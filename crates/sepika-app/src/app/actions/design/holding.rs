@@ -276,7 +276,6 @@ impl App {
             if !matches!(
                 elem.kind,
                 sepika_core::model::ElementKind::Beam
-                    | sepika_core::model::ElementKind::Fiber
                     | sepika_core::model::ElementKind::Brace { .. }
             ) {
                 continue;
@@ -594,7 +593,6 @@ impl App {
                     elem.kind,
                     sepika_core::model::ElementKind::Wall
                         | sepika_core::model::ElementKind::Beam
-                        | sepika_core::model::ElementKind::Fiber
                         | sepika_core::model::ElementKind::Brace { .. }
                 ) {
                     continue;
@@ -1429,7 +1427,7 @@ mod tests {
         let steel_id = steel.id;
         section.steel_material = Some(steel_id);
         model.materials.push(steel);
-        let mut app = rc_rank_portal(model, false, 3000.0, None);
+        let mut app = rc_rank_portal(model, false, 3000.0);
 
         for has_shear_yield in [false, true] {
             let run = app
@@ -1501,21 +1499,18 @@ mod tests {
 
         // 柱は両端各 300 mm の控除で内法 1350 mm となり、内法高さ比 2.25 で FB。
         // 梁の内法 300 mm では Qmu 約 1.70 MN が Qsu 約 0.82 MN を上回り FD。
-        for (target, circular, height_mm, beam_faces, expected) in [
-            (ElemId(0), false, 3000.0, None, FA),
-            (ElemId(0), false, 1950.0, None, FB),
-            (ElemId(0), true, 3000.0, None, FA),
-            (ElemId(0), true, 1950.0, None, FB),
-            (ElemId(2), false, 3000.0, Some((Some(0.0), Some(0.0))), FA),
-            (
-                ElemId(2),
-                false,
-                3000.0,
-                Some((Some(1800.0), Some(1900.0))),
-                FD,
-            ),
+        for (target, circular, height_mm, width_mm, expected) in [
+            (ElemId(0), false, 3000.0, 4000.0, FA),
+            (ElemId(0), false, 1950.0, 4000.0, FB),
+            (ElemId(0), true, 3000.0, 4000.0, FA),
+            (ElemId(0), true, 1950.0, 4000.0, FB),
+            (ElemId(2), false, 3000.0, 4000.0, FA),
+            (ElemId(2), false, 3000.0, 900.0, FD),
         ] {
-            let mut app = rc_rank_portal(expanded_model(), circular, height_mm, beam_faces);
+            let mut model = expanded_model();
+            model.nodes[1].coord[0] = width_mm;
+            model.nodes[3].coord[0] = width_mm;
+            let mut app = rc_rank_portal(model, circular, height_mm);
             let po = app
                 .core
                 .scoped
@@ -1550,21 +1545,11 @@ mod tests {
     }
 
     #[test]
-    fn rc_rank_ignores_uncomputed_faces_of_a_foundation_beam() {
+    fn rc_rank_ignores_a_foundation_beam() {
         use super::holding_clear_span::rc_rank_portal;
         use crate::app::rc_wall_side_column_tests::fixture::expanded_model;
-        use sepika_core::model::ElementKind;
-
-        let mut model = expanded_model();
-        let foundation_beam = &mut model.elements[3];
-        foundation_beam.kind = ElementKind::Fiber;
-        foundation_beam.rigid_zone.face_i = None;
-        foundation_beam.rigid_zone.face_j = None;
-
-        let mut app = rc_rank_portal(model, false, 3000.0, None);
+        let mut app = rc_rank_portal(expanded_model(), false, 3000.0);
         let (candidate, _) = app.compute_unconfirmed_holding_capacity().unwrap();
-        let zone = app.core.model.element(ElemId(3)).unwrap().rigid_zone;
-        assert_eq!((zone.face_i, zone.face_j), (None, None));
         let mut members: Vec<_> = candidate.member_ranks.iter().map(|(id, _)| *id).collect();
         members.sort_unstable();
         assert_eq!(members, [ElemId(0), ElemId(1), ElemId(2)]);

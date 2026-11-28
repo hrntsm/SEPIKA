@@ -136,7 +136,7 @@ fn line_elem(id: u32, n0: u32, n1: u32, sec: u32) -> ElementData {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: RigidZone::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -2334,7 +2334,6 @@ fn frame_node_counts_reject_direct_quantity_and_normal_two_nodes_have_independen
     assert!((q.items[0].formwork_m2 - 9.0).abs() < 1e-9);
     for kind in [
         ElementKind::Beam,
-        ElementKind::Fiber,
         ElementKind::Brace {
             tension_only: false,
         },

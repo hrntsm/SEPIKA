@@ -121,7 +121,7 @@ fn prepared_frame_analysis(
     let decisions = model
         .elements
         .iter()
-        .filter(|data| matches!(data.kind, ElementKind::Beam | ElementKind::Fiber))
+        .filter(|data| matches!(data.kind, ElementKind::Beam))
         .map(|data| {
             let wall_side_release = walls.release_axis(data, &model).is_some();
             let elastic_wall_girder = beam::is_elastic_wall_girder(&model, data);
@@ -885,7 +885,6 @@ mod tests {
     fn frame_node_counts_stop_prepare_before_mutating_input() {
         for kind in [
             ElementKind::Beam,
-            ElementKind::Fiber,
             ElementKind::Brace {
                 tension_only: false,
             },
@@ -955,7 +954,7 @@ mod tests {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,

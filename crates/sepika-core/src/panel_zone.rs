@@ -1827,35 +1827,34 @@ mod tests {
         let mut section = Section::zero(crate::ids::SectionId(0), "G1".into());
         section.frame_use = Some(FrameSectionUse::Girder);
         model.sections.push(section);
-        for kind in [ElementKind::Beam, ElementKind::Fiber] {
-            let element = ElementData {
-                id: ElemId(0),
-                kind,
-                nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
-                section: Some(crate::ids::SectionId(0)),
-                local_axis: crate::model::LocalAxis {
-                    ref_vector: [0.0, 1.0, 0.0],
-                },
-                end_cond: [crate::model::EndCondition::Fixed; 2],
-                force_regime: crate::model::ForceRegime::Auto,
-                rigid_zone: Default::default(),
-                end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-                plastic_zone: None,
-                spring: None,
-            };
-            assert_eq!(member_unit_axis(&model, &element), Some([1.0, 0.0, 0.0]));
-            assert_eq!(
-                member_orientation(&model, &element),
-                Some(MemberOrientation::Beam)
-            );
-            assert!(is_horizontal_or_vertical_member(&model, &element));
-            model.sections[0].frame_use = Some(FrameSectionUse::Column);
-            assert_eq!(
-                member_orientation(&model, &element),
-                Some(MemberOrientation::Column)
-            );
-            model.sections[0].frame_use = Some(FrameSectionUse::Girder);
-        }
+        let kind = ElementKind::Beam;
+        let element = ElementData {
+            id: ElemId(0),
+            kind,
+            nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
+            section: Some(crate::ids::SectionId(0)),
+            local_axis: crate::model::LocalAxis {
+                ref_vector: [0.0, 1.0, 0.0],
+            },
+            end_cond: [crate::model::EndCondition::Fixed; 2],
+            force_regime: crate::model::ForceRegime::default(),
+            rigid_zone: Default::default(),
+            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
+            plastic_zone: None,
+            spring: None,
+        };
+        assert_eq!(member_unit_axis(&model, &element), Some([1.0, 0.0, 0.0]));
+        assert_eq!(
+            member_orientation(&model, &element),
+            Some(MemberOrientation::Beam)
+        );
+        assert!(is_horizontal_or_vertical_member(&model, &element));
+        model.sections[0].frame_use = Some(FrameSectionUse::Column);
+        assert_eq!(
+            member_orientation(&model, &element),
+            Some(MemberOrientation::Column)
+        );
+        model.sections[0].frame_use = Some(FrameSectionUse::Girder);
     }
     use crate::ids::{MaterialId, SectionId};
     use crate::model::{ElementKind, MaterialCategory};
@@ -2101,7 +2100,7 @@ mod tests {
                 crate::model::EndCondition::Fixed,
                 crate::model::EndCondition::Fixed,
             ],
-            force_regime: crate::model::ForceRegime::Auto,
+            force_regime: crate::model::ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,

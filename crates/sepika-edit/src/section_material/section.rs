@@ -370,12 +370,7 @@ fn cft_section_references_are_valid(model: &Model, section: &sepika_core::model:
         .elements
         .iter()
         .filter(|element| element.section == Some(section_id))
-        .all(|element| {
-            matches!(
-                element.kind,
-                sepika_core::model::ElementKind::Beam | sepika_core::model::ElementKind::Fiber
-            )
-        })
+        .all(|element| matches!(element.kind, sepika_core::model::ElementKind::Beam))
         && model
             .beams()
             .chain(model.posts())
@@ -404,7 +399,6 @@ fn section_use_is_valid(
             matches!(
                 element.kind,
                 sepika_core::model::ElementKind::Beam
-                    | sepika_core::model::ElementKind::Fiber
                     | sepika_core::model::ElementKind::Brace { .. }
             )
         })
@@ -415,7 +409,7 @@ fn section_use_is_valid(
                     sepika_core::model::ElementKind::Brace { .. },
                     Some(sepika_core::model::FrameSectionUse::Brace),
                 ) | (
-                    sepika_core::model::ElementKind::Beam | sepika_core::model::ElementKind::Fiber,
+                    sepika_core::model::ElementKind::Beam,
                     Some(
                         sepika_core::model::FrameSectionUse::Girder
                             | sepika_core::model::FrameSectionUse::Column,

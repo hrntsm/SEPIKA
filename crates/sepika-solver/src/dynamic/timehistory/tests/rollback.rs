@@ -33,7 +33,7 @@ fn model(kind: ElementKind) -> Model {
                 ref_vector: [0., 1., 0.],
             },
             end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: Some(100.),
@@ -94,7 +94,7 @@ fn loaded_behaviors(model: &Model, kind: ElementKind, wall: bool) -> Vec<Box<dyn
         )];
     }
     let member: Box<dyn ElementBehavior> = match kind {
-        ElementKind::Fiber => {
+        ElementKind::Beam => {
             let mut member = sepika_element::frame::fiber::FiberBeam::with_plastic_zone(
                 data,
                 model,
@@ -164,7 +164,7 @@ fn assert_same_state(
 
 #[test]
 fn failed_step_restores_loaded_plastic_snapshot_and_retry_matches_control() {
-    let kind = ElementKind::Fiber;
+    let kind = ElementKind::Beam;
     for wall in [false, true] {
         let reason = "全体釣合いが反復上限 1 回までに収束しません";
         let mut model = model(kind);
@@ -207,7 +207,7 @@ fn failed_step_restores_loaded_plastic_snapshot_and_retry_matches_control() {
 
 #[test]
 fn public_entry_stops_at_nonfinite_step_after_a_converged_step() {
-    let model = model(ElementKind::Fiber);
+    let model = model(ElementKind::Beam);
     let map = DofMap::build(&model);
     let reducer = Reducer::build(&model, &map);
     for accumulation in [
@@ -250,7 +250,7 @@ fn public_entry_stops_at_nonfinite_step_after_a_converged_step() {
 
 #[test]
 fn long_term_full_load_commits_fixed_member_state_once_and_failure_restores_all_elements() {
-    let kind = ElementKind::Fiber;
+    let kind = ElementKind::Beam;
     let mut model = model(kind);
     for node in &mut model.nodes {
         node.restraint = Dof6Mask::FIXED;
@@ -316,7 +316,7 @@ fn long_term_full_load_commits_fixed_member_state_once_and_failure_restores_all_
 
 #[test]
 fn initial_newton_factor_failure_restores_preexisting_trial_and_committed_state() {
-    let kind = ElementKind::Fiber;
+    let kind = ElementKind::Beam;
     let mut model = model(kind);
     for node in &mut model.nodes {
         node.restraint = Dof6Mask::FIXED;

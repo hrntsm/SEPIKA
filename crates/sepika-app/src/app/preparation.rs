@@ -1336,7 +1336,7 @@ mod tests {
         }
 
         let mut before = app.core.model.clone();
-        app.core.model.elements[0].force_regime = ForceRegime::UniaxialBendingShear;
+        app.core.model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
         app.core.scoped.staleness.mark_edited();
         assert!(app.prepared_frame_analysis().is_err());
         app.run_preparation();
@@ -1367,7 +1367,7 @@ mod tests {
             Ok(sepika_design_jp::MemberKind::Column)
         );
         let mut after = app.core.model.clone();
-        after.elements[0].force_regime = ForceRegime::Auto;
+        after.elements[0].force_regime = ForceRegime::Fiber;
         before.seismic_weight_generation = None;
         after.seismic_weight_generation = None;
         assert!(before.eq_ignoring_dofmap(&after));

@@ -7,10 +7,9 @@ fn test_tmp() -> std::path::PathBuf {
     path
 }
 
-fn kinds() -> [ElementKind; 3] {
+fn kinds() -> [ElementKind; 2] {
     [
         ElementKind::Beam,
-        ElementKind::Fiber,
         ElementKind::Brace {
             tension_only: false,
         },
@@ -238,10 +237,9 @@ fn frame_node_counts_gui_member_button_creates_two_nodes_and_undo_redo_restores(
         |ui| crate::tables::members::members_table(ui, &mut app),
     );
     assert_eq!(app.core.model.elements.len(), before.elements.len() + 1);
-    assert_eq!(
-        app.core.model.elements.last().unwrap().nodes.as_slice(),
-        &[NodeId(0), NodeId(1)]
-    );
+    let added = app.core.model.elements.last().unwrap();
+    assert_eq!(added.nodes.as_slice(), &[NodeId(0), NodeId(1)]);
+    assert_eq!(added.force_regime, ForceRegime::Fiber);
     app.core.model.validate_frame_node_counts().unwrap();
     app.undo_action();
     assert!(before.eq_ignoring_dofmap(&app.core.model));

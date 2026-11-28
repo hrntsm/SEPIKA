@@ -83,7 +83,7 @@ fn model() -> Model {
                 ref_vector: [0., 0., 1.],
             },
             end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.]; 2],
             plastic_zone: None,
@@ -658,10 +658,9 @@ fn 同じ実配置の対応梁材種と要素表現で嵩上げ増分を変え�
             steel_weight_factor: 1.3,
             ..Default::default()
         });
-        for kind in [ElementKind::Beam, ElementKind::Fiber] {
-            m.elements[0].kind = kind;
-            assert!((weight(&m) - 2880.).abs() < 1e-7);
-        }
+        let kind = ElementKind::Beam;
+        m.elements[0].kind = kind;
+        assert!((weight(&m) - 2880.).abs() < 1e-7);
     }
 }
 

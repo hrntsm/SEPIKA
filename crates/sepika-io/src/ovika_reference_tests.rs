@@ -42,7 +42,7 @@ fn member_model(place: usize, sections: Vec<Section>, reference: Option<u32>) ->
                     ref_vector: [0., 0., 1.],
                 },
                 end_cond: [EndCondition::Fixed; 2],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,

@@ -6,7 +6,7 @@
 //!
 //! # 生成規則
 //!
-//! 1. **対象**は水平な 2 節点の梁要素（Beam・Fiber）のみ。両端の Z 差が
+//! 1. **対象**は水平な 2 節点の梁要素（Beam）のみ。両端の Z 差が
 //!    [`crate::geom::LEVEL_TOL_MM`] 以内のものを水平とみなす。柱・ブレース・壁・二次部材は対象にしない
 //!    （床領域の境界は大梁であるという定義による）。
 //! 2. **レベルごと**に分けて面を求める。同じ Z（[`crate::geom::LEVEL_TOL_MM`] 以内）の梁を 1 つの
@@ -354,7 +354,7 @@ mod tests {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,

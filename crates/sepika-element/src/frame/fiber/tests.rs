@@ -992,14 +992,14 @@ pub(super) fn build_test_model(shear_mod: Option<f64>) -> Model {
         ],
         elements: vec![ElementData {
             id: ElemId(0),
-            kind: ElementKind::Fiber,
+            kind: ElementKind::Beam,
             nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
             section: Some(SectionId(0)),
             local_axis: LocalAxis {
                 ref_vector: [0.0, 1.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -1495,14 +1495,14 @@ fn test_vertical_column_rz_nonsingular() {
         ],
         elements: vec![ElementData {
             id: ElemId(0),
-            kind: ElementKind::Fiber,
+            kind: ElementKind::Beam,
             nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
             section: Some(SectionId(0)),
             local_axis: LocalAxis {
                 ref_vector: [1.0, 0.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -2049,14 +2049,14 @@ pub(super) fn rc_fiber_model() -> Model {
         ],
         elements: vec![ElementData {
             id: ElemId(0),
-            kind: ElementKind::Fiber,
+            kind: ElementKind::Beam,
             nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
             section: Some(SectionId(0)),
             local_axis: LocalAxis {
                 ref_vector: [1.0, 0.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -3428,13 +3428,10 @@ fn src_nonlinear_entries_keep_validated_ns10_nominal_stiffness_and_torsion() {
     );
 
     let ctx = Ctx { model: &model };
-    for (kind, force_regime) in [
-        (ElementKind::Fiber, ForceRegime::Auto),
-        (ElementKind::Beam, ForceRegime::AxialBendingInteract),
-    ] {
+    {
         let mut data = data.clone();
-        data.kind = kind;
-        data.force_regime = force_regime;
+        data.kind = ElementKind::Beam;
+        data.force_regime = ForceRegime::Fiber;
         let behavior = crate::factory::build_nonlinear_behavior(
             &data,
             &model,
@@ -3498,13 +3495,10 @@ fn src_nonlinear_entries_reject_invalid_materials_instead_of_provisional_propert
             )
         }))
         .is_err());
-        for (kind, regime) in [
-            (ElementKind::Fiber, ForceRegime::Auto),
-            (ElementKind::Beam, ForceRegime::AxialBendingInteract),
-        ] {
+        {
             let mut data = data.clone();
-            data.kind = kind;
-            data.force_regime = regime;
+            data.kind = ElementKind::Beam;
+            data.force_regime = ForceRegime::Fiber;
             assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 crate::factory::build_nonlinear_behavior(
                     &data,

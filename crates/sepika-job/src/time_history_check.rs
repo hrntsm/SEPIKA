@@ -87,7 +87,7 @@ fn column_check_history<'a>(
         )
     } else {
         OutsideScope(match elem.kind {
-            ElementKind::Beam | ElementKind::Fiber | ElementKind::Brace { .. } => {
+            ElementKind::Beam | ElementKind::Brace { .. } => {
                 "対象のH形鋼柱ではないため、全確定時刻の柱照査の対象外です。"
             }
             _ => "この要素種別は断面検定の対象外です（ダンパー・節点ばね要素等）。",

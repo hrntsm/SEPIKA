@@ -1151,10 +1151,7 @@ mod static_analysis_settings_tests {
     #[test]
     fn gui_sync_background_single_and_batch_adopt_static_settings() {
         use sepika_core::model::ElementKind;
-        for kind in [
-            ElementKind::Fiber,
-            ElementKind::Brace { tension_only: true },
-        ] {
+        for kind in [ElementKind::Beam, ElementKind::Brace { tension_only: true }] {
             let factor = if matches!(kind, ElementKind::Brace { .. }) {
                 1e-12
             } else {

@@ -9,56 +9,11 @@ mod rc_fixture;
 
 #[test]
 fn rc_rank_and_ds_are_held_when_clear_span_is_unconfirmed() {
-    for (target, circular, height_mm, beam_faces, expected) in [
-        (
-            ElemId(2),
-            false,
-            3000.0,
-            Some((None, Some(0.0))),
-            "i端のフェース距離が未算定",
-        ),
-        (
-            ElemId(2),
-            false,
-            3000.0,
-            Some((Some(0.0), None)),
-            "j端のフェース距離が未算定",
-        ),
-        (
-            ElemId(2),
-            false,
-            3000.0,
-            Some((None, None)),
-            "両端のフェース距離が未算定",
-        ),
-        (
-            ElemId(2),
-            false,
-            3000.0,
-            Some((Some(-1.0), Some(0.0))),
-            "i端のフェース距離 -1 mm が有限な非負値ではありません",
-        ),
-        (
-            ElemId(2),
-            false,
-            3000.0,
-            Some((Some(0.0), Some(f64::INFINITY))),
-            "j端のフェース距離 inf mm が有限な非負値ではありません",
-        ),
-        (ElemId(0), false, 600.0, None, "正の内法長さが成立しません"),
-        (ElemId(0), true, 400.0, None, "正の内法長さが成立しません"),
-    ] {
-        let mut app = rc_rank_portal(
-            rc_fixture::expanded_model(),
-            circular,
-            height_mm,
-            beam_faces,
-        );
-        let section = if target == ElemId(0) { 0 } else { 1 };
-        let member = format!("部材 ID {}・断面 S{section}（ID {section}）", target.0);
+    for (circular, height_mm) in [(false, 600.0), (true, 400.0)] {
+        let mut app = rc_rank_portal(rc_fixture::expanded_model(), circular, height_mm);
         let error = app.compute_holding_capacity().err().expect("保留");
-        assert!(error.contains(&member), "{error}");
-        assert!(error.contains(expected), "{error}");
+        assert!(error.contains("部材 ID 0・断面 S0（ID 0）"), "{error}");
+        assert!(error.contains("正の内法長さが成立しません"), "{error}");
         assert!(
             error.contains("自動部材種別・Ds・必要保有水平耐力・合否を保留します"),
             "{error}"
@@ -93,16 +48,11 @@ fn rc_rank_and_ds_are_held_when_clear_span_is_unconfirmed() {
 }
 
 #[test]
-fn mixed_fiber_frame_reports_eccentricity_and_keeps_holding_capacity_adoption_separate() {
+fn eccentricity_requires_the_upper_cut_and_keeps_holding_capacity_adoption_separate() {
     use sepika_app::summary::{build_report_csv, seismic_story_metrics};
-    use sepika_core::model::ElementKind;
     use sepika_solver::statics::analysis::SeismicDir;
 
-    let mut model = rc_fixture::expanded_model();
-    model.elements[0].kind = ElementKind::Fiber;
-    model.elements[0].rigid_zone.face_i = Some(0.0);
-    model.elements[0].rigid_zone.face_j = Some(0.0);
-    let mut app = rc_rank_portal(model, false, 3000.0, None);
+    let mut app = rc_rank_portal(rc_fixture::expanded_model(), false, 3000.0);
     let metric = seismic_story_metrics(&app).remove(0);
     assert!(metric.re.unwrap().is_finite());
     assert!(metric.fes.unwrap().is_finite());
@@ -123,11 +73,12 @@ fn mixed_fiber_frame_reports_eccentricity_and_keeps_holding_capacity_adoption_se
         .iter_mut()
         .find(|(key, _)| *key == sepika_app::app::StaticCaseKey::Seismic(SeismicDir::X))
         .unwrap();
-    x.member_forces.retain(|(id, _)| *id != ElemId(0));
+    x.column_end_horizontal_forces
+        .retain(|(id, _)| *id != ElemId(0));
     let metric = seismic_story_metrics(&app).remove(0);
     let reason = metric.re.unwrap_err();
     assert!(
-        reason.contains("柱0") && reason.contains("始端の内力"),
+        reason.contains("柱0") && reason.contains("上端の負担水平力が欠損"),
         "{reason}"
     );
     assert_eq!(metric.fes.unwrap_err(), reason);

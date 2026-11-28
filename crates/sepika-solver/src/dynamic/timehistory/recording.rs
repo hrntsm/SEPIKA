@@ -18,7 +18,7 @@ use sepika_element::frame::member_load::{FrameStrongBendingSpan, LoadedFrameSect
 
 /// 時刻歴簡易検定で正負の局所 Mz 極値を記録する対象かを返す。
 pub fn uses_signed_bending_peaks(model: &Model, elem: &ElementData) -> bool {
-    matches!(elem.kind, ElementKind::Beam | ElementKind::Fiber)
+    matches!(elem.kind, ElementKind::Beam)
         && model.element_section(elem).is_some_and(|section| {
             section.frame_use == Some(FrameSectionUse::Column)
                 && section
@@ -135,10 +135,7 @@ pub(crate) fn member_forces_nonlinear(
             };
             let forces = behavior.state_member_forces(&ctx);
             let required = response.is_some()
-                || matches!(
-                    elem.kind,
-                    ElementKind::Beam | ElementKind::Fiber | ElementKind::Brace { .. }
-                );
+                || matches!(elem.kind, ElementKind::Beam | ElementKind::Brace { .. });
             let Some(forces) = forces else {
                 return if required {
                     Err(error("部材内力を取得できません"))
@@ -816,7 +813,7 @@ mod tests {
                         ref_vector: [1.0, 0.0, 0.0],
                     },
                     end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                    force_regime: ForceRegime::Auto,
+                    force_regime: ForceRegime::default(),
                     rigid_zone: Default::default(),
                     end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                     plastic_zone: None,
@@ -831,7 +828,7 @@ mod tests {
                         ref_vector: [1.0, 0.0, 0.0],
                     },
                     end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                    force_regime: ForceRegime::Auto,
+                    force_regime: ForceRegime::default(),
                     rigid_zone: Default::default(),
                     end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                     plastic_zone: None,

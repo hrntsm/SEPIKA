@@ -894,7 +894,7 @@ mod tests {
             ..model.sections[0].clone()
         };
         let girder_id = ElemId(2);
-        model.elements[girder_id.index()].force_regime = ForceRegime::AxialBendingInteract;
+        model.elements[girder_id.index()].force_regime = ForceRegime::Fiber;
         let path = std::env::temp_dir().join(format!("sepika-src552-{}.ovika", std::process::id()));
         sepika_io::ovika::save_ovika(&path, &model, Default::default()).unwrap();
         let mut model = sepika_io::ovika::load_ovika(&path).unwrap().model;
@@ -916,7 +916,7 @@ mod tests {
         let mut model = sepika_io::ovika::load_ovika(&path).unwrap().model;
         assert_eq!(
             model.element(girder_id).unwrap().force_regime,
-            ForceRegime::AxialBendingInteract
+            ForceRegime::Fiber
         );
         sepika_job::prepare::prepare_model_for_analysis(&mut model, &Default::default(), None)
             .unwrap();
@@ -936,7 +936,7 @@ mod tests {
         ensure_cache(&mut state, 0, model.sections[0].shape.as_ref().unwrap()).unwrap();
         assert_eq!(state.cache.as_ref().unwrap().shape, edited);
         let mut element = model.elements[0].clone();
-        element.kind = sepika_core::model::ElementKind::Fiber;
+        element.kind = sepika_core::model::ElementKind::Beam;
         sepika_element::factory::build_nonlinear_behavior(
             &element,
             &model,

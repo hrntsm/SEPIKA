@@ -357,7 +357,7 @@ fn wall_bay_model() -> Model {
         section: Some(SectionId(sec)),
         local_axis: LocalAxis { ref_vector: ref_v },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: RigidZone::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,

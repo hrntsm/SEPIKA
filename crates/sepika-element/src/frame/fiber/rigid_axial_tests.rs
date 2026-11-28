@@ -15,7 +15,7 @@ fn axial_trial(member: &mut dyn ElementBehavior, delta: f64, previous: &mut f64,
 
 #[test]
 fn usual_factory_rigid_axial_yield_unloading_and_work_use_node_length_and_actual_section() {
-    let kind = ElementKind::Fiber;
+    let kind = ElementKind::Beam;
     for end in [
         EndCondition::Fixed,
         EndCondition::Pinned,

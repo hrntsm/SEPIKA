@@ -191,7 +191,7 @@ fn asymmetric_material_and_geometry_keep_physical_compression_side_and_boundary_
 fn usual_rc_fiber_factory_keep_top_bottom_bending_under_end_swap_and_quarter_turn() {
     use sepika_core::ids::{MaterialId, SectionId};
     use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, SectionShape};
-    let kind = ElementKind::Fiber;
+    let kind = ElementKind::Beam;
     for reverse in [false, true] {
         for rotate in [false, true] {
             for curvature in [-1e-8, 1e-8] {

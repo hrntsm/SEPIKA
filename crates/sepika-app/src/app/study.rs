@@ -1807,13 +1807,10 @@ mod tests {
         };
         for (r, (regime, method)) in [
             (
-                ForceRegime::UniaxialBendingShear,
+                ForceRegime::ConcentratedSpring,
                 FrameAnalysisMethod::ConcentratedSpring,
             ),
-            (
-                ForceRegime::AxialBendingInteract,
-                FrameAnalysisMethod::Fiber,
-            ),
+            (ForceRegime::Fiber, FrameAnalysisMethod::Fiber),
         ]
         .into_iter()
         .enumerate()

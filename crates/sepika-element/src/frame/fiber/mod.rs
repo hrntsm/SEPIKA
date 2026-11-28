@@ -470,8 +470,7 @@ pub(crate) fn build_gauss_fibers(
     strength: StrengthParams,
     concrete_rule: HysteresisModel,
 ) -> Result<(FiberSection, Vec<Box<dyn UniaxialMaterial>>), RebarGeometryError> {
-    let result = shape
-        .filter(|s| !matches!(s, SectionShape::RcWall { .. }))
+    let result = gauss_section_shape(shape)
         .map(|s| {
             build_shape_fibers(
                 s,
@@ -509,6 +508,22 @@ pub(crate) fn build_gauss_fibers(
         f.z = -y;
     }
     Ok((FiberSection { fibers }, mats))
+}
+
+fn gauss_section_shape(shape: Option<&SectionShape>) -> Option<&SectionShape> {
+    shape.filter(|s| !matches!(s, SectionShape::RcWall { .. }))
+}
+
+pub(crate) fn has_concrete_fibers(
+    data: &sepika_core::model::ElementData,
+    model: &sepika_core::model::Model,
+) -> bool {
+    let shape = model.element_section(data).and_then(|s| s.shape.as_ref());
+    model
+        .element_material(data)
+        .and_then(|m| m.fc)
+        .is_some_and(|fc| fc > 0.0)
+        && gauss_section_shape(shape).is_none_or(SectionShape::is_concrete_like)
 }
 
 /// 断面形状に応じたファイバ配置と材料の構築。
@@ -999,7 +1014,7 @@ impl FiberBeam {
         kind: AnalysisKind,
     ) -> Result<Self, String> {
         if let Some(reason) =
-            crate::factory::member_rebar_material_strength_issue(data, model, basis)
+            crate::factory::member_rebar_material_strength_issue(data, model, basis, false)
         {
             return Err(reason);
         }

@@ -109,7 +109,7 @@ fn wall_model_sized(l: f64, h: f64, thickness: f64, wall_attr: Option<WallAttr>)
             ref_vector: [0.0, 1.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: RigidZone::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -132,7 +132,7 @@ fn wall_model_sized(l: f64, h: f64, thickness: f64, wall_attr: Option<WallAttr>)
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: RigidZone::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -835,7 +835,7 @@ fn rc_cross_joint_ultimate_is_skipped() {
             ref_vector: [1.0, 0.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: RigidZone::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -982,7 +982,7 @@ fn cross_joint_model(col_shape: SectionShape, beam_shape: SectionShape) -> Model
             },
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: RigidZone::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -2224,9 +2224,8 @@ fn reference_skeleton_report_caps_horizontal_rebar_and_diagnoses_missing_vertica
 
 #[test]
 fn reference_skeleton_uses_same_face_total_state_and_keeps_allowable_check_on_missing_side() {
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        reference_skeleton_for_frame_representation(kind);
-    }
+    let kind = ElementKind::Beam;
+    reference_skeleton_for_frame_representation(kind);
 }
 
 fn reference_skeleton_for_frame_representation(kind: ElementKind) {

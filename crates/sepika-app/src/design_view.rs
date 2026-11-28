@@ -699,43 +699,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
     ui.add_space(12.0);
     egui::CollapsingHeader::new("非線形解析の材端履歴則(増分)")
         .default_open(false)
-        .show(ui, |ui| {
-            ui.label(
-                "増分解析（保有水平耐力計算）の材端曲げバネの復元力履歴則。\
-                 既定は RC/SRC/CFT 梁=武田型、S 梁=標準型（部材表で個別指定可）。",
-            );
-            use std::collections::BTreeMap;
-            let mut counts: BTreeMap<&'static str, u32> = BTreeMap::new();
-            let mut overrides: Vec<String> = Vec::new();
-            for e in &app.core.model.elements {
-                if e.kind != sepika_core::model::ElementKind::Beam {
-                    continue;
-                }
-                let eff = sepika_element::factory::resolve_member_hysteresis(
-                    e,
-                    &app.core.model,
-                    sepika_core::model::AnalysisKind::Incremental,
-                );
-                *counts.entry(eff.label()).or_default() += 1;
-                if let Some(r) = app.core.model.member_hysteresis(e.id) {
-                    let mut line = format!("部材{}: {}", e.id.0, r.label());
-                    if let Some(r_th) = app.core.model.member_hysteresis_th_raw(e.id) {
-                        line.push_str(&format!("(時刻歴: {})", r_th.label()));
-                    }
-                    overrides.push(line);
-                }
-            }
-            if counts.is_empty() {
-                ui.label("梁部材がありません。");
-            } else {
-                for (label, cnt) in &counts {
-                    ui.label(format!("{}: {} 部材", label, cnt));
-                }
-            }
-            if !overrides.is_empty() {
-                ui.label(format!("個別指定: {}", overrides.join(", ")));
-            }
-        });
+        .show(ui, |ui| incremental_end_hysteresis_section(ui, app));
 
     story_metrics_section(ui, app);
 
@@ -1003,6 +967,51 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
     }
 
     floor_design_section(ui, app);
+}
+
+fn incremental_end_hysteresis_section(ui: &mut egui::Ui, app: &App) {
+    use sepika_core::model::AnalysisKind;
+    use sepika_element::factory::{resolve_member_hysteresis, FrameAnalysisMethod};
+    use std::collections::BTreeMap;
+
+    ui.label("増分解析で材端集中ばねの採用を確認できた部材の曲げ履歴則を集計します（部材表で個別指定可）。");
+    let prepared = match app.prepared_frame_analysis() {
+        Ok(prepared) => prepared,
+        Err(reason) => {
+            ui.label(reason);
+            return;
+        }
+    };
+    let kind = AnalysisKind::Incremental;
+    let model = &app.core.model;
+    let mut counts: BTreeMap<&'static str, u32> = BTreeMap::new();
+    let mut overrides = Vec::new();
+    for e in &model.elements {
+        if !matches!(
+            prepared.decision(e.id, Some(kind)),
+            Some(Ok(decision)) if decision.method == FrameAnalysisMethod::ConcentratedSpring
+        ) {
+            continue;
+        }
+        let eff = resolve_member_hysteresis(e, model, kind);
+        *counts.entry(eff.label()).or_default() += 1;
+        if let Some(r) = model.member_hysteresis(e.id) {
+            let mut line = format!("部材{}: {}", e.id.0, r.label());
+            if let Some(r_th) = model.member_hysteresis_th_raw(e.id) {
+                line.push_str(&format!("(時刻歴: {})", r_th.label()));
+            }
+            overrides.push(line);
+        }
+    }
+    if counts.is_empty() {
+        ui.label("増分解析で材端集中ばねの採用を確認できた部材はありません。");
+    }
+    for (label, cnt) in counts {
+        ui.label(format!("{label}: {cnt} 部材"));
+    }
+    if !overrides.is_empty() {
+        ui.label(format!("個別指定: {}", overrides.join(", ")));
+    }
 }
 
 /// 床の中での小梁・スラブ設計の表示（`ResultsBundle.beam_checks`/`slab_checks`）。
@@ -1598,6 +1607,94 @@ pub(crate) fn holding_rank_mode_input(ui: &mut egui::Ui, app: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incremental_end_hysteresis_summary_only_includes_adopted_springs() {
+        use sepika_core::ids::{ElemId, NodeId};
+        use sepika_core::model::{AnalysisKind, ElementData, ForceRegime, HysteresisModel, Node};
+        use sepika_element::factory::FrameAnalysisMethod;
+        use sepika_job::prepare::PreparedFrameIssue;
+
+        let mut model = crate::app::rc_wall_side_column_tests::fixture::input_model();
+        model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
+        model.elements[2].force_regime = ForceRegime::ConcentratedSpring;
+        model.nodes.push(Node {
+            id: NodeId(4),
+            coord: [8000.0, 0.0, 3000.0],
+            ..model.nodes[3].clone()
+        });
+        model.stories[1].node_ids.push(NodeId(4));
+        let girder = ElemId(4);
+        model.elements.push(ElementData {
+            id: girder,
+            nodes: [NodeId(3), NodeId(4)].into_iter().collect(),
+            force_regime: ForceRegime::ConcentratedSpring,
+            ..model.elements[2].clone()
+        });
+        for id in 0..5 {
+            model.set_member_hysteresis(ElemId(id), HysteresisModel::Standard);
+        }
+        model.set_member_hysteresis_th(girder, Some(HysteresisModel::OriginOriented));
+
+        let render = |app: &App| {
+            egui::Context::default()
+                .run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(1200.0, 400.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ui| incremental_end_hysteresis_section(ui, app),
+                )
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .skip(1)
+                .collect::<Vec<_>>()
+        };
+        let mut app = App::default();
+        assert!(app.load_model(model));
+        app.run_preparation();
+        let prepared = app.prepared_frame_analysis().unwrap();
+        let method = |id| {
+            prepared
+                .decision(ElemId(id), Some(AnalysisKind::Incremental))
+                .unwrap()
+                .as_ref()
+                .map(|decision| decision.method)
+        };
+        assert!(matches!(
+            method(0),
+            Err(PreparedFrameIssue::Inapplicable(_))
+        ));
+        assert_eq!(method(1).unwrap(), FrameAnalysisMethod::Fiber);
+        assert_eq!(method(2).unwrap(), FrameAnalysisMethod::Elastic);
+        assert_eq!(
+            render(&app),
+            [
+                "標準型: 1 部材",
+                "個別指定: 部材4: 標準型(時刻歴: 原点指向型)"
+            ]
+        );
+
+        assert!(
+            app.apply_model_edit(Box::new(sepika_edit::SetMemberForceRegime {
+                elem: girder,
+                method: ForceRegime::Fiber,
+            }))
+        );
+        assert_eq!(render(&app), ["現在の入力で準備計算を実行してください。"]);
+        app.run_preparation();
+        assert_eq!(
+            render(&app),
+            ["増分解析で材端集中ばねの採用を確認できた部材はありません。"]
+        );
+    }
 
     #[test]
     fn metrics_810_gui_csv_reject_edited_model_results() {

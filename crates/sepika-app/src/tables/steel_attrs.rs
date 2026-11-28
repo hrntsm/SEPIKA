@@ -2,7 +2,7 @@
 //! 継手フランジ／ウェブ欠損率・スカラップ欠損率、横座屈長さ lb の直接入力、
 //! 等間隔横補剛本数、座屈長さ lk_y/lk_z の直接入力、横座屈修正係数 C の
 //! 直接入力）の編集 UI。
-//! 対象は `ElementKind::Beam` の部材と、`Fiber` の SRC柱・CFT柱・一般H形鋼柱。
+//! 対象は柱・大梁・ブレース。
 //! 編集は `sepika_edit::{SetSteelDesignAttr, RemoveSteelDesignAttr}` 経由
 //! （undo 対応）。空（すべて既定値）を適用した場合は削除として扱う
 //! （[`SteelDesignAttr::is_empty`]）。
@@ -211,22 +211,7 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
     let target_elems: Vec<ElemId> = model
         .elements
         .iter()
-        .filter(|e| match e.kind {
-            ElementKind::Beam | ElementKind::Brace { .. } => true,
-            ElementKind::Fiber => {
-                is_symmetric_h_column(model, e) || model.element_section(e).is_some_and(|sec| {
-                    sec.frame_use == Some(FrameSectionUse::Column)
-                        && (sec.is_cft()
-                            || matches!(
-                                sec.shape,
-                                Some(
-                                    sepika_core::section_shape::SectionShape::SrcColumnRect { .. }
-                                )
-                            ))
-                })
-            }
-            _ => false,
-        })
+        .filter(|e| matches!(e.kind, ElementKind::Beam | ElementKind::Brace { .. }))
         .map(|e| e.id)
         .collect();
 
@@ -653,46 +638,45 @@ mod tests {
     #[test]
     fn general_h_column_support_confirmation_is_saved_and_invalidates_prior_design() {
         const CONFIRM: &str = "柱の両実材端で横移動・ねじれを拘束し、中間横補剛なし";
-        for kind in [ElementKind::Beam, ElementKind::Fiber] {
-            let mut model = crate::sample::portal_frame();
-            model.elements[0].kind = kind;
-            let mut app = App::default();
-            assert!(app.load_model(model));
-            app.core.scoped.results = Some(crate::app::ResultsBundle::default());
-            app.certify_design_fixture();
-            assert!(app.current_design_results().is_some());
+        let kind = ElementKind::Beam;
+        let mut model = crate::sample::portal_frame();
+        model.elements[0].kind = kind;
+        let mut app = App::default();
+        assert!(app.load_model(model));
+        app.core.scoped.results = Some(crate::app::ResultsBundle::default());
+        app.certify_design_fixture();
+        assert!(app.current_design_results().is_some());
 
-            let ctx = egui::Context::default();
-            click_text(&ctx, &mut app, "―");
-            click_text(&ctx, &mut app, "部材#0");
-            click_text(&ctx, &mut app, CONFIRM);
-            click_text(&ctx, &mut app, "✔ 適用");
-            let [attr] = app.core.model.steel_design_attrs.as_slice() else {
-                panic!("{:?}", app.core.model.steel_design_attrs);
-            };
-            assert!(attr.column_lateral_buckling_end_supports.is_some());
-            assert!(app.core.scoped.staleness.design_stale);
-            assert!(app.current_design_results().is_none());
+        let ctx = egui::Context::default();
+        click_text(&ctx, &mut app, "―");
+        click_text(&ctx, &mut app, "部材#0");
+        click_text(&ctx, &mut app, CONFIRM);
+        click_text(&ctx, &mut app, "✔ 適用");
+        let [attr] = app.core.model.steel_design_attrs.as_slice() else {
+            panic!("{:?}", app.core.model.steel_design_attrs);
+        };
+        assert!(attr.column_lateral_buckling_end_supports.is_some());
+        assert!(app.core.scoped.staleness.design_stale);
+        assert!(app.current_design_results().is_none());
 
-            let path = std::env::temp_dir()
-                .join(format!("sepika-column-lb-{}.ovika", uuid::Uuid::new_v4()));
-            app.save_project_to(path.clone());
-            assert!(app.core.scoped.last_error.is_none());
-            let mut app = App::default();
-            app.open_project_from(path.clone());
-            std::fs::remove_file(path).unwrap();
-            assert!(app.core.scoped.last_error.is_none());
-            assert!(app.current_design_results().is_none());
-            assert!(app.core.model.steel_design_attrs[0]
-                .column_lateral_buckling_end_supports
-                .is_some());
+        let path =
+            std::env::temp_dir().join(format!("sepika-column-lb-{}.ovika", uuid::Uuid::new_v4()));
+        app.save_project_to(path.clone());
+        assert!(app.core.scoped.last_error.is_none());
+        let mut app = App::default();
+        app.open_project_from(path.clone());
+        std::fs::remove_file(path).unwrap();
+        assert!(app.core.scoped.last_error.is_none());
+        assert!(app.current_design_results().is_none());
+        assert!(app.core.model.steel_design_attrs[0]
+            .column_lateral_buckling_end_supports
+            .is_some());
 
-            let ctx = egui::Context::default();
-            click_text(&ctx, &mut app, "✏");
-            click_text(&ctx, &mut app, CONFIRM);
-            click_text(&ctx, &mut app, "✔ 適用");
-            assert!(app.core.model.steel_design_attrs.is_empty());
-        }
+        let ctx = egui::Context::default();
+        click_text(&ctx, &mut app, "✏");
+        click_text(&ctx, &mut app, CONFIRM);
+        click_text(&ctx, &mut app, "✔ 適用");
+        assert!(app.core.model.steel_design_attrs.is_empty());
     }
 
     #[test]
@@ -777,7 +761,7 @@ mod tests {
     fn cft_column_fiber_edit_and_save_both_axes_at_full_precision() {
         use crate::app::cft_column_buckling_tests::input;
 
-        let kind = ElementKind::Fiber;
+        let kind = ElementKind::Beam;
         let mut model = input::cantilever(false, 1000.0);
         model.elements[0].kind = kind;
         let mut app = App::default();

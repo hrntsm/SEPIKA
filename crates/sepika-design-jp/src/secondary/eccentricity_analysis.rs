@@ -5,14 +5,13 @@
 
 use sepika_core::dof::Dof;
 use sepika_core::ids::{ElemId, NodeId, StoryId};
-use sepika_core::model::{ElementData, ElementKind, Model};
+use sepika_core::model::{ElementData, Model};
 use std::collections::HashMap;
 
 use super::story_columns::{analysis_story_columns, story_layer, StoryColumn};
 use super::story_rigidity::{
     coupling_reason, story_rigidity_requiring_coupled_analysis, ROUND_OFF,
 };
-use sepika_element::frame::beam::MemberForces;
 use sepika_element::transform::LocalFrame;
 use sepika_solver::statics::analysis::SeismicDir;
 use sepika_solver::statics::linear::StaticOnce;
@@ -36,71 +35,6 @@ fn actual_axis_ends(model: &Model, elem: &ElementData) -> Result<[[f64; 3]; 2], 
         .map_err(|reason| format!("部材 ID {} の局所座標: {reason}", elem.id.0))
 }
 
-fn resolved_columns(model: &Model, story: StoryId) -> Result<Vec<StoryColumn>, String> {
-    let columns = analysis_story_columns(model, story)?;
-    for column in &columns {
-        let members = column
-            .segments
-            .iter()
-            .map(|id| {
-                model.element(*id).ok_or_else(|| {
-                    format!(
-                        "Re: 階{}の柱{}の分割部材{}がありません",
-                        story.0, column.top_elem.0, id.0
-                    )
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        if members.iter().any(|elem| elem.kind != ElementKind::Beam) {
-            for elem in members {
-                let [p0, p1] = actual_axis_ends(model, elem)?;
-                if p0[..2] != p1[..2] || p0[2] == p1[2] {
-                    return Err(format!(
-                        "Re: 階{}の柱{}の分割部材{}の実材軸が鉛直でないため、ファイバー柱を含む連なりの水平剛性を算定できません",
-                        story.0, column.top_elem.0, elem.id.0
-                    ));
-                }
-                if [p0, p1]
-                    .iter()
-                    .zip(&elem.nodes)
-                    .any(|(end, node)| end[..2] != model.nodes[node.index()].coord[..2])
-                {
-                    return Err(format!(
-                        "Re: 階{}の柱{}の分割部材{}の実材軸端と接続節点の平面位置が異なるため、ファイバー柱を含む連なりの水平剛性を算定できません",
-                        story.0, column.top_elem.0, elem.id.0
-                    ));
-                }
-            }
-        }
-    }
-    Ok(columns)
-}
-
-fn member_start(forces: &HashMap<ElemId, &MemberForces>, elem: ElemId) -> Option<[f64; 6]> {
-    let &(xi, local) = forces.get(&elem)?.at.first()?;
-    (xi == 0.0).then_some(local)
-}
-
-/// 部材始端（xi=0）の局所内力 [N, Qy, Qz] を全体座標の力ベクトルへ
-/// 変換して返す。`ref_vec` は要素の局所軸参照ベクトル。
-fn station_force_global(
-    p0: [f64; 3],
-    p1: [f64; 3],
-    ref_vec: [f64; 3],
-    local: [f64; 6],
-) -> Result<[f64; 3], &'static str> {
-    let frame = LocalFrame::from_nodes(p0, p1, ref_vec)?;
-    let ex = frame.rot[0];
-    let ey = frame.rot[1];
-    let ez = frame.rot[2];
-    let (n, qy, qz) = (local[0], local[1], local[2]);
-    Ok([
-        n * ex[0] + qy * ey[0] + qz * ez[0],
-        n * ex[1] + qy * ey[1] + qz * ez[1],
-        n * ex[2] + qy * ey[2] + qz * ez[2],
-    ])
-}
-
 /// 地震時応力解析結果から柱の方向別水平剛性 `ki = Qi/δi` を算定する（精算層）。
 /// 剛心はその階の柱の水平方向剛性の中心であり、各柱の水平剛性は地震時応力解析
 /// 結果の負担水平力と層間変位から算定する。
@@ -116,7 +50,7 @@ pub fn column_stiffnesses_from_analysis(
     res_x: &StaticOnce,
     res_y: &StaticOnce,
 ) -> Result<Vec<ColumnStiffness>, String> {
-    let columns = resolved_columns(model, story)?;
+    let columns = analysis_story_columns(model, story)?;
     let x = horizontal_stiffnesses(model, story, &columns, res_x, SeismicDir::X, false)?;
     let y = horizontal_stiffnesses(model, story, &columns, res_y, SeismicDir::Y, false)?;
     Ok(columns
@@ -142,7 +76,7 @@ pub fn column_horizontal_stiffnesses(
     response: &StaticOnce,
     direction: SeismicDir,
 ) -> Result<Vec<f64>, String> {
-    let columns = resolved_columns(model, story)?;
+    let columns = analysis_story_columns(model, story)?;
     horizontal_stiffnesses(model, story, &columns, response, direction, false)
 }
 
@@ -154,7 +88,7 @@ pub fn planar_column_horizontal_stiffnesses(
     response: &StaticOnce,
     direction: SeismicDir,
 ) -> Result<Vec<f64>, String> {
-    let columns = resolved_columns(model, story)?;
+    let columns = analysis_story_columns(model, story)?;
     horizontal_stiffnesses(model, story, &columns, response, direction, true)
 }
 
@@ -228,11 +162,6 @@ fn horizontal_stiffnesses(
     direction: SeismicDir,
     require_common_planar_drift: bool,
 ) -> Result<Vec<f64>, String> {
-    let forces: HashMap<_, _> = response
-        .member_forces
-        .iter()
-        .map(|(id, f)| (*id, f))
-        .collect();
     let end_forces: HashMap<_, _> = response
         .column_end_horizontal_forces
         .iter()
@@ -280,21 +209,13 @@ fn horizontal_stiffnesses(
             let signed_delta =
                 column_drift_mm(column, response, axis).map_err(|reason| failure(&reason))?;
             let delta = signed_delta.abs();
-            let horizontal_force = if elem.kind == ElementKind::Beam {
-                let top = column_cut_end(model, column, elem, [p0, p1])
-                    .map_err(|reason| failure(&reason))?;
-                end_forces
-                    .get(&elem.id)
-                    .ok_or_else(|| failure("上端の負担水平力が欠損しています"))?
-                    .as_ref()
-                    .map_err(|reason| failure(reason))?[top][axis]
-            } else {
-                let local = member_start(&forces, elem.id)
-                    .filter(|local| local[..3].iter().all(|value| value.is_finite()))
-                    .ok_or_else(|| failure("部材始端の内力が欠損・不正です"))?;
-                station_force_global(p0, p1, elem.local_axis.ref_vector, local)
-                    .map_err(|reason| format!("部材 ID {} の局所座標: {reason}", elem.id.0))?[axis]
-            };
+            let top =
+                column_cut_end(model, column, elem, [p0, p1]).map_err(|reason| failure(&reason))?;
+            let horizontal_force = end_forces
+                .get(&elem.id)
+                .ok_or_else(|| failure("上端の負担水平力が欠損しています"))?
+                .as_ref()
+                .map_err(|reason| failure(reason))?[top][axis];
             if !horizontal_force.is_finite() {
                 return Err(failure("上端の負担水平力が不正です"));
             }
@@ -436,7 +357,7 @@ pub fn center_of_gravity_from_axial(
     story: StoryId,
     long_term: &StaticOnce,
 ) -> Result<Option<[f64; 2]>, String> {
-    let columns = resolved_columns(model, story)?;
+    let columns = analysis_story_columns(model, story)?;
     let forces: HashMap<_, _> = long_term
         .column_end_axial_forces
         .iter()
@@ -556,7 +477,7 @@ pub fn story_eccentricity_from_analysis(
 }
 
 pub(super) fn validate_rigidity_column_axes(model: &Model, story: StoryId) -> Result<(), String> {
-    for column in resolved_columns(model, story)? {
+    for column in analysis_story_columns(model, story)? {
         let element = model.element(column.top_elem).expect("列挙時に確認した柱");
         let [start, end] = actual_axis_ends(model, element)?;
         LocalFrame::from_nodes(start, end, element.local_axis.ref_vector)
@@ -568,14 +489,12 @@ pub(super) fn validate_rigidity_column_axes(model: &Model, story: StoryId) -> Re
 /// 層剛性を偏心率・質点系に採用できる柱区間と上端切断位置を確認する。
 /// 対象柱の有無を返し、区間・切断位置が定まらない場合は階・柱と理由を返す。
 pub fn validate_rigidity_column_sections(model: &Model, story: StoryId) -> Result<bool, String> {
-    let columns = resolved_columns(model, story)?;
+    let columns = analysis_story_columns(model, story)?;
     for column in &columns {
         let element = model.element(column.top_elem).expect("列挙時に確認した柱");
-        if element.kind == ElementKind::Beam {
-            let ends = actual_axis_ends(model, element)?;
-            column_cut_end(model, column, element, ends)
-                .map_err(|reason| format!("階{}の柱{}: {reason}", story.0, element.id.0))?;
-        }
+        let ends = actual_axis_ends(model, element)?;
+        column_cut_end(model, column, element, ends)
+            .map_err(|reason| format!("階{}の柱{}: {reason}", story.0, element.id.0))?;
     }
     Ok(!columns.is_empty())
 }
@@ -585,13 +504,12 @@ mod tests {
     use super::*;
     use crate::secondary::eccentricity::test_support::build_symmetric_frame;
     use sepika_core::ids::{LoadCaseId, NodeId};
-    use sepika_core::model::{LoadCase, LoadCaseKind, NodalLoad};
+    use sepika_core::model::{ForceRegime, LoadCase, LoadCaseKind, NodalLoad};
+    use sepika_element::frame::beam::MemberForces;
     use sepika_solver::statics::linear::linear_static_once;
 
     #[test]
-    fn static_rigidity_and_eccentricity_agree_for_beam_fiber_columns() {
-        use ElementKind::{Beam, Fiber};
-
+    fn static_rigidity_and_eccentricity_are_independent_of_the_nonlinear_method() {
         let (mut model, story) = build_symmetric_frame(None);
         model.elements.truncate(4);
         for node in &mut model.nodes[4..] {
@@ -645,28 +563,31 @@ mod tests {
         }
         assert!((ordinary.3.re_x.as_ref().unwrap() - 1200.0 / 18e6_f64.sqrt()).abs() < 1e-10);
         assert!((ordinary.3.re_y.as_ref().unwrap() - 600.0 / 18e6_f64.sqrt()).abs() < 1e-10);
-        for kinds in [[Fiber; 4], [Beam, Fiber, Fiber, Beam]] {
-            for (elem, kind) in model.elements.iter_mut().zip(kinds) {
-                elem.kind = kind;
-            }
-            assert_eq!(evaluate(&model), ordinary, "{kinds:?}");
-        }
+        model.elements[2].force_regime = ForceRegime::ConcentratedSpring;
+        assert_eq!(evaluate(&model), ordinary);
     }
 
     #[test]
-    fn nonlinear_column_geometry_and_missing_start_prevent_a_partial_story_evaluation() {
+    fn missing_upper_cut_prevents_a_partial_story_evaluation() {
         let (mut model, story) = build_symmetric_frame(None);
         let x = fabricate_static([10.0, 0.0], [[0.0, 0.0, 1000.0]; 4]);
         let y = fabricate_static([0.0, 10.0], [[0.0, 1000.0, 0.0]; 4]);
         let mut gravity = fabricate_static([0.0; 2], [[-1000.0, 0.0, 0.0]; 4]);
-        model.elements[0].kind = ElementKind::Fiber;
+        model.elements[0].end_offsets_mm = [[100.0, 0.0, 0.0]; 2];
         let mut missing = x.clone();
-        missing.member_forces[0].1.at[0].0 = 0.5;
-        let reason =
+        missing
+            .column_end_horizontal_forces
+            .retain(|(id, _)| *id != ElemId(0));
+        let expected =
             story_eccentricity_from_analysis(&model, story, &missing, &y, None).unwrap_err();
         assert!(
-            reason.contains("X方向の柱0") && reason.contains("始端の内力"),
-            "{reason}"
+            expected.contains("X方向の柱0") && expected.contains("上端の負担水平力が欠損"),
+            "{expected}"
+        );
+        model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
+        assert_eq!(
+            story_eccentricity_from_analysis(&model, story, &missing, &y, None),
+            Err(expected)
         );
         gravity
             .column_end_axial_forces
@@ -677,60 +598,6 @@ mod tests {
             reason.contains("柱0の長期軸力") && reason.contains("欠損"),
             "{reason}"
         );
-
-        for (ends, expected) in [
-            ([[0.0; 3], [1.0, 0.0, 0.0]], "実材軸が鉛直でない"),
-            ([[100.0, 0.0, 0.0]; 2], "接続節点の平面位置が異なる"),
-        ] {
-            model.elements[0].end_offsets_mm = ends;
-            let reason = story_eccentricity_from_analysis(&model, story, &x, &y, None).unwrap_err();
-            assert!(
-                reason.contains("柱0") && reason.contains(expected),
-                "{reason}"
-            );
-        }
-        assert!(crate::secondary::eccentricity::story_centers(&model, story)
-            .unwrap_err()
-            .contains("D値略算法は未対応"));
-    }
-
-    #[test]
-    fn a_sloped_segment_in_a_mixed_column_is_reported_even_with_aligned_sl_ends() {
-        let (mut model, story) = build_symmetric_frame(None);
-        let mut middle = model.nodes[4].clone();
-        middle.id = NodeId(8);
-        middle.coord = [100.0, 0.0, 1500.0];
-        model.nodes.push(middle);
-        let mut upper = model.elements[0].clone();
-        upper.id = ElemId(8);
-        upper.nodes[0] = NodeId(8);
-        model.elements.push(upper);
-        model.elements[0].nodes[1] = NodeId(8);
-        model.elements[0].kind = ElementKind::Fiber;
-        let [x, y] = [
-            fabricate_static([10.0, 0.0], [[0.0, 0.0, 1000.0]; 4]),
-            fabricate_static([0.0, 10.0], [[0.0, 1000.0, 0.0]; 4]),
-        ]
-        .map(|mut response| {
-            response.member_forces[0].0 = ElemId(8);
-            response.column_end_horizontal_forces[0].0 = ElemId(8);
-            response
-        });
-        let reason = story_eccentricity_from_analysis(&model, story, &x, &y, None).unwrap_err();
-        assert!(
-            reason.contains("柱8") && reason.contains("実材軸が鉛直でない"),
-            "{reason}"
-        );
-        let drifts =
-            crate::secondary::stiffness_ratio::column_drifts(&model, &x.disp, 0, story).unwrap();
-        assert!(drifts
-            .iter()
-            .any(|col| col.elem == ElemId(8) && col.drift == 10.0));
-        model.nodes[8].coord[0] = 0.0;
-        let columns = column_stiffnesses_from_analysis(&model, story, &x, &y).unwrap();
-        assert_eq!(columns.len(), 4);
-        assert_eq!(columns[0].dx, 100.0);
-        assert_eq!(columns[0].dy, 100.0);
     }
 
     #[test]
@@ -774,16 +641,6 @@ mod tests {
                 center_of_gravity_from_axial(&model, story, &x),
                 Err(reason.clone())
             );
-            let kind = ElementKind::Fiber;
-            for elem in [0, 1] {
-                model.elements[elem].kind = kind;
-                assert_eq!(
-                    story_eccentricity_from_analysis(&model, story, &x, &y, None),
-                    Err(reason.clone())
-                );
-                model.elements[elem].kind = ElementKind::Beam;
-            }
-            model.elements[0].kind = kind;
             let drifts =
                 crate::secondary::stiffness_ratio::column_drifts(&model, &x.disp, 0, story)
                     .unwrap();
@@ -794,7 +651,6 @@ mod tests {
                     .collect::<Vec<_>>(),
                 [ElemId(1), ElemId(2), ElemId(3)]
             );
-            model.elements[0].kind = ElementKind::Beam;
         }
     }
 
@@ -903,7 +759,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mixed_column_cannot_share_its_lower_segment_with_another_start_on_the_same_sl() {
+    fn columns_cannot_share_a_lower_segment_across_an_ambiguous_upper_sl_link() {
         let (mut model, story) = build_symmetric_frame(None);
         let mut lower_top = model.nodes[4].clone();
         lower_top.id = NodeId(8);
@@ -939,35 +795,15 @@ mod tests {
             }
             let reason = story_eccentricity_from_analysis(&model, story, &x, &y, None).unwrap_err();
             assert!(reason.contains("上階SLの柱8"), "{reason}");
-            let mixed_elements: &[usize] = if has_branch { &[0, 8, 9] } else { &[0, 8] };
-            for &elem in mixed_elements {
-                let kind = ElementKind::Fiber;
-                model.elements[elem].kind = kind;
-                let reason =
-                    story_eccentricity_from_analysis(&model, story, &x, &y, None).unwrap_err();
-                assert!(
-                    reason.contains("柱8") && reason.contains("層境界のSL節点どうし"),
-                    "{reason}"
-                );
-                model.elements[elem].kind = ElementKind::Beam;
-            }
+            assert!(reason.contains("層境界のSL節点どうし"), "{reason}");
         }
 
         model.elements.retain(|elem| elem.id != ElemId(0));
-        for kind in [ElementKind::Beam, ElementKind::Fiber] {
-            model
-                .elements
-                .iter_mut()
-                .find(|elem| elem.id == ElemId(8))
-                .unwrap()
-                .kind = kind;
-            let columns = column_stiffnesses_from_analysis(&model, story, &x, &y).unwrap();
-            assert_eq!(columns.len(), 3);
-            let eccentricity =
-                story_eccentricity_from_analysis(&model, story, &x, &y, None).unwrap();
-            assert!(eccentricity.re_x.unwrap().is_finite());
-            assert!(eccentricity.re_y.unwrap().is_finite());
-        }
+        let columns = column_stiffnesses_from_analysis(&model, story, &x, &y).unwrap();
+        assert_eq!(columns.len(), 3);
+        let eccentricity = story_eccentricity_from_analysis(&model, story, &x, &y, None).unwrap();
+        assert!(eccentricity.re_x.unwrap().is_finite());
+        assert!(eccentricity.re_y.unwrap().is_finite());
     }
 
     #[test]
@@ -1017,25 +853,22 @@ mod tests {
                 copy_column_forces(&mut response, &[ElemId(8), ElemId(9)]);
                 response
             });
-            for kind in [ElementKind::Beam, ElementKind::Fiber] {
-                model.elements[0].kind = kind;
-                let re = story_eccentricity_from_analysis(&model, story, &x, &y, None);
-                let drift = column_drifts(&model, &x.disp, 0, story);
-                if top_link || bottom_link {
-                    let reason = re.unwrap_err();
-                    assert_eq!(reason.contains("上階SLの柱8"), top_link, "{reason}");
-                    assert_eq!(reason.contains("下階SLの柱9"), bottom_link, "{reason}");
-                    assert_eq!(drift.unwrap_err(), reason);
-                } else {
-                    assert!(re.unwrap().re_x.unwrap().is_finite());
-                    assert_eq!(drift.unwrap().len(), 4);
-                }
+            let re = story_eccentricity_from_analysis(&model, story, &x, &y, None);
+            let drift = column_drifts(&model, &x.disp, 0, story);
+            if top_link || bottom_link {
+                let reason = re.unwrap_err();
+                assert_eq!(reason.contains("上階SLの柱8"), top_link, "{reason}");
+                assert_eq!(reason.contains("下階SLの柱9"), bottom_link, "{reason}");
+                assert_eq!(drift.unwrap_err(), reason);
+            } else {
+                assert!(re.unwrap().re_x.unwrap().is_finite());
+                assert_eq!(drift.unwrap().len(), 4);
             }
         }
     }
 
     #[test]
-    fn a_return_to_the_upper_sl_cannot_add_a_second_copy_of_a_mixed_column() {
+    fn a_return_to_the_upper_sl_does_not_add_load_to_the_eccentricity_evaluation() {
         use crate::secondary::stiffness_ratio::{column_drifts, max_column_drift};
 
         let (mut model, story) = build_symmetric_frame(None);
@@ -1069,15 +902,12 @@ mod tests {
         independent.elements.truncate(8);
         let expected = story_eccentricity_from_analysis(&independent, story, &x, &y, None).unwrap();
 
-        for kind in [ElementKind::Beam, ElementKind::Fiber] {
-            model.elements[4].kind = kind;
-            let old = max_column_drift(&model, &x.disp, 0, story)
-                .unwrap()
-                .unwrap();
-            assert_eq!((old.elem, old.drift), (ElemId(8), 40.0));
-        }
-        model.elements[4].kind = ElementKind::Beam;
+        let old = max_column_drift(&model, &x.disp, 0, story)
+            .unwrap()
+            .unwrap();
+        assert_eq!((old.elem, old.drift), (ElemId(8), 40.0));
         let ordinary_re = story_eccentricity_from_analysis(&model, story, &x, &y, None).unwrap();
+        assert_eq!(ordinary_re, expected);
         let ordinary_drifts = column_drifts(&model, &x.disp, 0, story).unwrap();
         model.stories.push(sepika_core::model::Story::new(
             StoryId(2),
@@ -1096,34 +926,14 @@ mod tests {
         upper_story_column.id = ElemId(10);
         upper_story_column.nodes = [NodeId(10), NodeId(11)].into_iter().collect();
         model.elements.push(upper_story_column);
-        for index in [1, 10] {
-            let kind = ElementKind::Fiber;
-            model.elements[index].kind = kind;
-            assert_eq!(
-                story_eccentricity_from_analysis(&model, story, &x, &y, None).unwrap(),
-                ordinary_re
-            );
-            assert_eq!(
-                column_drifts(&model, &x.disp, 0, story).unwrap(),
-                ordinary_drifts
-            );
-            model.elements[index].kind = ElementKind::Beam;
-        }
-        for index in [0, 8, 9] {
-            let kind = ElementKind::Fiber;
-            model.elements[index].kind = kind;
-            let columns = column_drifts(&model, &x.disp, 0, story).unwrap();
-            assert_eq!(columns.len(), 4);
-            let max = max_column_drift(&model, &x.disp, 0, story)
-                .unwrap()
-                .unwrap();
-            assert_eq!((max.elem, max.drift), (ElemId(0), 18.0));
-            assert_eq!(
-                story_eccentricity_from_analysis(&model, story, &x, &y, None).unwrap(),
-                expected
-            );
-            model.elements[index].kind = ElementKind::Beam;
-        }
+        assert_eq!(
+            story_eccentricity_from_analysis(&model, story, &x, &y, None).unwrap(),
+            ordinary_re
+        );
+        assert_eq!(
+            column_drifts(&model, &x.disp, 0, story).unwrap(),
+            ordinary_drifts
+        );
     }
 
     fn copy_column_forces(response: &mut StaticOnce, ids: &[ElemId]) {
@@ -1370,7 +1180,7 @@ mod tests {
                 ref_vector: [0.0, 1.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: RigidZone::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,

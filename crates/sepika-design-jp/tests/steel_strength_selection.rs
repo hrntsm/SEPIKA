@@ -249,7 +249,7 @@ fn primary_model() -> sepika_core::model::Model {
                 ref_vector: [0.0, 1.0, 0.0],
             },
             end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: RigidZone::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,

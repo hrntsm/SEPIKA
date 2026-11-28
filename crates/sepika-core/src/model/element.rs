@@ -1,7 +1,7 @@
 //! 要素（部材）の型。
 //!
 //! - [`ElementKind`] — 要素種別（梁・壁・ブレース・ダンパー等）。
-//! - [`ForceRegime`] — 応力評価の方式。
+//! - [`ForceRegime`] — 柱・大梁の非線形解析方式。
 //! - [`LocalAxis`] — 部材ローカル軸の基準ベクトル。
 //! - [`EndCondition`] — 部材端の接合条件。
 //! - [`ZoneSource`] — 剛域長の出所（自動／手動）。
@@ -13,8 +13,6 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ElementKind {
     Beam,
-    /// ファイバー梁要素（積分点断面のファイバー分割による端部塑性化域モデル）。
-    Fiber,
     Wall,
     PanelZone,
     /// 一般ブレース（軸材。軸剛性のみのトラス要素。材料力学）。
@@ -43,12 +41,12 @@ pub enum ElementKind {
 impl ElementKind {
     /// 床・壁の物理的な主架構支持材を表す解析種別。用途・節点数・幾何の条件は呼出側で判定する。
     pub fn is_primary_frame_support(self) -> bool {
-        matches!(self, Self::Beam | Self::Fiber)
+        self == Self::Beam
     }
 
     /// 自重の柱梁接続・仕上げ・被覆を扱う線材種別か（ブレースを除く）。
     pub fn is_weight_frame(self) -> bool {
-        matches!(self, Self::Beam | Self::Fiber)
+        self == Self::Beam
     }
 
     /// 剛性の算定に断面（`ElementData::section`）の割当が必須な要素種別か。
@@ -59,7 +57,7 @@ impl ElementKind {
     /// 割り当てられているか」と「その断面が材料を持つか」の 2 段になる
     /// （`Model::element_material`）。
     ///
-    /// 必須なのは線材（梁・ファイバー梁・ブレース）と
+    /// 必須なのは線材（柱・梁・ブレース）と
     /// 壁要素で、断面諸元と材料定数から剛性を作るため、いずれかが
     /// 未割当だとゼロ剛性となり解析が成立しない。
     ///
@@ -75,20 +73,82 @@ impl ElementKind {
     /// （ワイルドカードを使わない）。
     pub fn requires_section_and_material(self) -> bool {
         match self {
-            ElementKind::Beam
-            | ElementKind::Fiber
-            | ElementKind::Brace { .. }
-            | ElementKind::Wall => true,
+            ElementKind::Beam | ElementKind::Brace { .. } | ElementKind::Wall => true,
             ElementKind::PanelZone | ElementKind::NodalSpring | ElementKind::Damper => false,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ForceRegime {
-    UniaxialBendingShear,
-    AxialBendingInteract,
-    Auto,
+    #[default]
+    Fiber,
+    ConcentratedSpring,
+}
+
+fn deserialize_force_regime<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<ForceRegime, D::Error> {
+    use serde::de::{Error, IntoDeserializer, Visitor};
+    use serde::Deserialize;
+
+    struct Name;
+    impl Visitor<'_> for Name {
+        type Value = ForceRegime;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("Fiber or ConcentratedSpring")
+        }
+
+        fn visit_str<E: Error>(self, name: &str) -> Result<ForceRegime, E> {
+            ForceRegime::deserialize(name.into_deserializer())
+        }
+    }
+
+    de.deserialize_str(Name)
+}
+
+fn deserialize_element_kind<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<ElementKind, D::Error> {
+    use serde::de::{Error, IgnoredAny, IntoDeserializer, MapAccess, Visitor};
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct BraceInput {
+        tension_only: bool,
+    }
+
+    struct NamedKind;
+    impl<'de> Visitor<'de> for NamedKind {
+        type Value = ElementKind;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an element kind name or a Brace map")
+        }
+
+        fn visit_str<E: Error>(self, name: &str) -> Result<ElementKind, E> {
+            ElementKind::deserialize(name.into_deserializer())
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ElementKind, A::Error> {
+            let Some(name) = map.next_key::<String>()? else {
+                return Err(A::Error::missing_field("Brace"));
+            };
+            if name != "Brace" {
+                return Err(A::Error::unknown_variant(&name, &["Brace"]));
+            }
+            let brace: BraceInput = map.next_value()?;
+            if map.next_key::<IgnoredAny>()?.is_some() {
+                return Err(A::Error::custom("expected one element kind"));
+            }
+            Ok(ElementKind::Brace {
+                tension_only: brace.tension_only,
+            })
+        }
+    }
+
+    de.deserialize_any(NamedKind)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -311,11 +371,14 @@ impl RigidZone {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ElementData {
     pub id: ElemId,
+    #[serde(deserialize_with = "deserialize_element_kind")]
     pub kind: ElementKind,
     pub nodes: SmallVec<[NodeId; 8]>,
     pub section: Option<SectionId>,
     pub local_axis: LocalAxis,
     pub end_cond: [EndCondition; 2],
+    /// 通常の柱・大梁の非線形解析方式。未指定はファイバー。
+    #[serde(default, deserialize_with = "deserialize_force_regime")]
     pub force_regime: ForceRegime,
     /// 部材端の剛域。
     #[serde(default)]
@@ -339,10 +402,8 @@ pub struct ElementData {
 impl ElementData {
     /// 主架構線材は異なる2節点を必要とし、不正時は入力列を含む診断を返す。
     pub fn validate_frame_node_count(&self) -> Result<(), crate::error::CoreError> {
-        if matches!(
-            self.kind,
-            ElementKind::Beam | ElementKind::Fiber | ElementKind::Brace { .. }
-        ) && (self.nodes.len() != 2 || self.nodes[0] == self.nodes[1])
+        if matches!(self.kind, ElementKind::Beam | ElementKind::Brace { .. })
+            && (self.nodes.len() != 2 || self.nodes[0] == self.nodes[1])
         {
             return Err(crate::error::CoreError::InvalidInput(format!(
                 "ElemId({}): kind={:?}, 実節点数={}, 期待節点数=2（異なる2節点が必要）, 入力NodeId列={:?}",

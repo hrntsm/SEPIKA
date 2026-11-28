@@ -3,7 +3,7 @@
 //! 層間変位・偏心率など、当該層の柱を数える処理の判定ロジックの単一情報源。
 
 use sepika_core::ids::{ElemId, NodeId, StoryId};
-use sepika_core::model::{ElementKind, FrameSectionUse, Layer, Model};
+use sepika_core::model::{FrameSectionUse, Layer, Model};
 use std::collections::{HashMap, HashSet};
 
 /// 層に帰属する 1 本の柱（中間節点で分割された柱の連なりを束ねたもの）。
@@ -33,13 +33,7 @@ pub(super) fn analysis_story_columns(
         .ok_or_else(|| format!("上端階{}の上下階SL又はFL間高さが不正です", story.0))?;
     validate_column_elements(model)?;
     let adj = column_adjacency(model);
-    layer_column_connections(
-        model,
-        &layer,
-        &adj,
-        has_mixed_columns(model),
-        BoundaryLinkCheck::AllColumns,
-    )?;
+    validate_layer_column_connections(model, &layer, &adj)?;
 
     let mut columns = Vec::new();
     // 下階SLへ達する探索では直ちに算定を終了するため、未到達の成分だけが次の探索に残る。
@@ -149,7 +143,6 @@ pub(super) fn drift_story_columns(
     model: &Model,
     story: StoryId,
 ) -> Result<Vec<StoryColumn>, String> {
-    mixed_story_connections(model, story, BoundaryLinkCheck::MixedColumns)?;
     collect_story_columns(model, story, ColumnSelection::Drift)
 }
 
@@ -169,42 +162,18 @@ fn collect_story_columns(
     };
     validate_column_elements(model)?;
     let adj = column_adjacency(model);
-    let has_mixed_columns = has_mixed_columns(model);
     if selection == ColumnSelection::Nonbranching {
-        layer_column_connections(
-            model,
-            &layer,
-            &adj,
-            has_mixed_columns,
-            BoundaryLinkCheck::AllColumns,
-        )?;
+        validate_layer_column_connections(model, &layer, &adj)?;
     }
     let mut out = Vec::new();
-    let mut used_segments = HashMap::new();
     for node in &model.nodes {
         if model.on_diaphragm_level(story, node.coord[2]) {
-            if let Some((col, mixed_connection)) =
-                trace_column_down(model, &adj, node.id, &layer, selection, has_mixed_columns)
-            {
+            if let Some(col) = trace_column_down(model, &adj, node.id, &layer, selection) {
                 if selection == ColumnSelection::Drift {
                     if let Some(reason) =
                         boundary_link_error(story, drift_boundary_links(model, &adj, &layer, &col))
                     {
                         return Err(reason);
-                    }
-                }
-                if has_mixed_columns {
-                    for &segment in &col.segments {
-                        if let Some((other, other_mixed)) =
-                            used_segments.insert(segment, (col.top_elem, mixed_connection))
-                        {
-                            if mixed_connection || other_mixed {
-                                return Err(format!(
-                                    "階{}の柱{}と柱{}は中間節点で分岐し、部材{}を共有するため層内の柱を一意に特定できません",
-                                    story.0, other.0, col.top_elem.0, segment.0
-                                ));
-                            }
-                        }
                     }
                 }
                 out.push(col);
@@ -294,19 +263,6 @@ pub(super) fn story_layer(model: &Model, top_story: StoryId) -> Option<Layer> {
         .find(|layer| layer.top == top_story)
 }
 
-fn is_mixed_member(elem: &sepika_core::model::ElementData) -> bool {
-    matches!(elem.kind, ElementKind::Fiber)
-}
-
-fn has_mixed_columns(model: &Model) -> bool {
-    model.elements.iter().any(|elem| {
-        is_mixed_member(elem)
-            && model
-                .element_section(elem)
-                .is_some_and(|section| section.frame_use == Some(FrameSectionUse::Column))
-    })
-}
-
 fn is_layer_interior(model: &Model, layer: &Layer, z: f64) -> bool {
     layer.bottom_sl_mm < z
         && z < layer.top_sl_mm
@@ -314,36 +270,11 @@ fn is_layer_interior(model: &Model, layer: &Layer, z: f64) -> bool {
         && !model.on_diaphragm_level(layer.bottom, z)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum BoundaryLinkCheck {
-    MixedColumns,
-    AllColumns,
-}
-
-pub(super) fn mixed_story_connections(
-    model: &Model,
-    story: StoryId,
-    boundary_check: BoundaryLinkCheck,
-) -> Result<Vec<(NodeId, ElemId)>, String> {
-    let has_mixed_columns = has_mixed_columns(model);
-    if !has_mixed_columns && boundary_check == BoundaryLinkCheck::MixedColumns {
-        return Ok(Vec::new());
-    }
-    let Some(layer) = story_layer(model, story) else {
-        return Ok(Vec::new());
-    };
-    validate_column_elements(model)?;
-    let adj = column_adjacency(model);
-    layer_column_connections(model, &layer, &adj, has_mixed_columns, boundary_check)
-}
-
-fn layer_column_connections(
+fn validate_layer_column_connections(
     model: &Model,
     layer: &Layer,
     adj: &HashMap<NodeId, Vec<(NodeId, ElemId)>>,
-    has_mixed_columns: bool,
-    boundary_check: BoundaryLinkCheck,
-) -> Result<Vec<(NodeId, ElemId)>, String> {
+) -> Result<(), String> {
     let story = layer.top;
     let at_top = |z| model.on_diaphragm_level(story, z);
     let at_bottom = |z| model.on_diaphragm_level(layer.bottom, z);
@@ -356,7 +287,6 @@ fn layer_column_connections(
                     .all(|&height| model.on_diaphragm_level(level, height))
         })
     };
-    let is_mixed_kind = |id| model.element(id).is_some_and(is_mixed_member);
     let linked_sl: HashSet<_> = adj
         .iter()
         .filter(|&(&node, neighbors)| {
@@ -366,14 +296,13 @@ fn layer_column_connections(
         })
         .map(|(&node, _)| node)
         .collect();
-    if !has_mixed_columns && linked_sl.is_empty() {
-        return Ok(Vec::new());
+    if linked_sl.is_empty() {
+        return Ok(());
     }
     let mut visited = HashSet::new();
-    let mut connections = Vec::new();
     for top in model.nodes.iter().filter(|node| at_top(node.coord[2])) {
         let starts_at_boundary_link = linked_sl.contains(&top.id);
-        for &(start, top_elem) in adj.get(&top.id).into_iter().flatten() {
+        for &(start, _) in adj.get(&top.id).into_iter().flatten() {
             let z = model.nodes[start.index()].coord[2];
             let mut reaches_bottom = !starts_at_boundary_link && at_bottom(z);
             let mut stack = Vec::new();
@@ -390,48 +319,34 @@ fn layer_column_connections(
             } else if !reaches_bottom {
                 continue;
             }
-            let mut includes_mixed_kind = !starts_at_boundary_link && is_mixed_kind(top_elem);
             let mut boundary_links = [None; 2];
             while let Some(current) = stack.pop() {
-                let current_is_interior = inside(model.nodes[current.index()].coord[2]);
                 for &(next, elem) in &adj[&current] {
                     let z = model.nodes[next.index()].coord[2];
-                    let mixed = is_mixed_kind(elem);
                     for (link, linked) in boundary_links
                         .iter_mut()
                         .zip(link_boundaries(current, next))
                     {
-                        if linked && (link.is_none() || mixed) {
+                        if linked && link.is_none() {
                             *link = Some(elem);
                         }
                     }
                     reaches_bottom |= at_bottom(z);
                     // 明示的な境界内の柱接続がないSL節点を通ると、独立した柱まで連結してしまう。
-                    if inside(z) || linked_sl.contains(&next) {
-                        if visited.insert(next) {
-                            stack.push(next);
-                        }
-                    // 層内の中間節点に取り付く層外枝も、そこでの分岐を判定するために必要。
-                    } else if !current_is_interior && !at_top(z) && !at_bottom(z) {
-                        continue;
+                    if (inside(z) || linked_sl.contains(&next)) && visited.insert(next) {
+                        stack.push(next);
                     }
-                    includes_mixed_kind |= mixed;
                 }
             }
             if !reaches_bottom {
                 continue;
             }
-            if includes_mixed_kind || boundary_check == BoundaryLinkCheck::AllColumns {
-                if let Some(reason) = boundary_link_error(story, boundary_links) {
-                    return Err(reason);
-                }
-            }
-            if includes_mixed_kind {
-                connections.push((top.id, top_elem));
+            if let Some(reason) = boundary_link_error(story, boundary_links) {
+                return Err(reason);
             }
         }
     }
-    Ok(connections)
+    Ok(())
 }
 
 fn on_bottom_level(model: &Model, bottom: StoryId, z: f64) -> bool {
@@ -458,76 +373,30 @@ fn column_adjacency(model: &Model) -> HashMap<NodeId, Vec<(NodeId, ElemId)>> {
     adj
 }
 
-fn exclude_branches_without_lower_sl(
-    model: &Model,
-    adj: &HashMap<NodeId, Vec<(NodeId, ElemId)>>,
-    layer: &Layer,
-    candidates: &mut Vec<(NodeId, ElemId)>,
-) -> bool {
-    let mut includes_mixed_member = false;
-    let mut reaches_lower_sl = HashSet::new();
-    for &(start, representative) in candidates.iter() {
-        let mut stack = vec![(start, representative)];
-        let mut visited = HashSet::new();
-        while let Some((node, elem)) = stack.pop() {
-            includes_mixed_member |= model.element(elem).is_some_and(is_mixed_member);
-            let z = model.nodes[node.index()].coord[2];
-            if model.on_diaphragm_level(layer.bottom, z) {
-                reaches_lower_sl.insert(representative);
-            } else if is_layer_interior(model, layer, z) && visited.insert(node) {
-                stack.extend(adj[&node].iter().copied());
-            }
-        }
-    }
-    if includes_mixed_member {
-        candidates.retain(|(_, id)| reaches_lower_sl.contains(id));
-    }
-    includes_mixed_member
-}
-
 fn trace_column_down(
     model: &Model,
     adj: &HashMap<NodeId, Vec<(NodeId, ElemId)>>,
     top: NodeId,
     layer: &Layer,
     selection: ColumnSelection,
-    has_mixed_columns: bool,
-) -> Option<(StoryColumn, bool)> {
+) -> Option<StoryColumn> {
     let mut current = top;
     let mut top_elem = None;
     let mut segments = Vec::new();
     let mut visited = HashSet::new();
     visited.insert(top);
-    let mut crossed_boundary = false;
-    let mut mixed_connection = false;
 
     loop {
         let cur_node = &model.nodes[current.index()];
         if current != top && on_bottom_level(model, layer.bottom, cur_node.coord[2]) {
-            if crossed_boundary && mixed_connection {
-                return None;
-            }
-            return Some((
-                StoryColumn {
-                    top_elem: top_elem?,
-                    top,
-                    bottom: current,
-                    segments,
-                },
-                mixed_connection,
-            ));
+            return Some(StoryColumn {
+                top_elem: top_elem?,
+                top,
+                bottom: current,
+                segments,
+            });
         }
 
-        // 混在柱の層境界判定を通常柱の層間変形計算に広げない。
-        if current != top
-            && has_mixed_columns
-            && !is_layer_interior(model, layer, cur_node.coord[2])
-        {
-            crossed_boundary = true;
-        }
-        if crossed_boundary && mixed_connection {
-            return None;
-        }
         if current != top && adj.get(&current)?.len() != 2 {
             return None;
         }
@@ -551,23 +420,16 @@ fn trace_column_down(
             .copied()
             .collect();
 
-        if current == top && neighbors.len() > 1 {
-            if has_mixed_columns {
-                mixed_connection =
-                    exclude_branches_without_lower_sl(model, adj, layer, &mut neighbors);
-            }
-            if selection == ColumnSelection::Drift && neighbors.len() > 1 {
-                // 上階SL内の分割材を枝に数えると、曖昧な境界があっても経路を検査できない。
-                neighbors.retain(|(node, _)| {
-                    !model.on_diaphragm_level(layer.top, model.nodes[node.index()].coord[2])
-                });
-            }
+        if current == top && neighbors.len() > 1 && selection == ColumnSelection::Drift {
+            // 上階SL内の分割材を枝に数えると、曖昧な境界があっても経路を検査できない。
+            neighbors.retain(|(node, _)| {
+                !model.on_diaphragm_level(layer.top, model.nodes[node.index()].coord[2])
+            });
         }
         if neighbors.len() != 1 {
             return None;
         }
         let (next, elem) = neighbors[0];
-        mixed_connection |= has_mixed_columns && model.element(elem).is_some_and(is_mixed_member);
         if !visited.insert(next) {
             return None;
         }
@@ -634,7 +496,7 @@ mod tests {
                 ref_vector: [0.0, 1.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: RigidZone::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -686,33 +548,6 @@ mod tests {
             ..Default::default()
         };
         (model, top_story)
-    }
-
-    #[test]
-    fn mixed_column_reachability_stays_in_the_layer_and_stops_at_sl_nodes() {
-        let (mut model, top) = build_split_column_model();
-        model.elements[0].kind = ElementKind::Fiber;
-        assert_eq!(
-            mixed_story_connections(&model, top, BoundaryLinkCheck::MixedColumns).unwrap(),
-            [(NodeId(2), ElemId(0))]
-        );
-
-        let mut outside = model.nodes[0].clone();
-        outside.id = NodeId(3);
-        outside.coord[2] = -1000.0;
-        model.nodes.push(outside);
-        model.elements[1].nodes[0] = NodeId(3);
-        for (id, nodes) in [(2, [3, 0]), (3, [2, 0])] {
-            let mut elem = model.elements[1].clone();
-            elem.id = ElemId(id);
-            elem.nodes = nodes.map(NodeId).into_iter().collect();
-            model.elements.push(elem);
-        }
-        assert!(
-            mixed_story_connections(&model, top, BoundaryLinkCheck::MixedColumns)
-                .unwrap()
-                .is_empty()
-        );
     }
 
     #[test]

@@ -2125,7 +2125,7 @@ mod tests {
     #[test]
     fn hinge_view_key_changes_with_step() {
         let model = key_test_model();
-        let elem = key_test_elem(ElementKind::Beam, ForceRegime::UniaxialBendingShear);
+        let elem = key_test_elem(ElementKind::Beam, ForceRegime::ConcentratedSpring);
         assert_ne!(key_of(&model, &elem, 0), key_of(&model, &elem, 1));
     }
 
@@ -2134,7 +2134,7 @@ mod tests {
     #[test]
     fn hinge_view_key_ignores_step_for_non_concentrated() {
         let model = key_test_model();
-        let fiber = key_test_elem(ElementKind::Fiber, ForceRegime::AxialBendingInteract);
+        let fiber = key_test_elem(ElementKind::Beam, ForceRegime::Fiber);
         assert_eq!(key_of(&model, &fiber, 0), key_of(&model, &fiber, 1));
     }
 
@@ -2145,7 +2145,7 @@ mod tests {
     fn hinge_view_key_uses_step_for_history_rule_concentrated_spring() {
         let mut model = key_test_model();
         model.set_member_hysteresis(ElemId(0), HysteresisModel::Takeda);
-        let elem = key_test_elem(ElementKind::Beam, ForceRegime::UniaxialBendingShear);
+        let elem = key_test_elem(ElementKind::Beam, ForceRegime::ConcentratedSpring);
         assert!(
             resolves_to_concentrated_spring(&elem, &model),
             "テストモデルは集中ばねに判定される"
@@ -2163,7 +2163,7 @@ mod tests {
         model.set_member_hysteresis(ElemId(0), HysteresisModel::Takeda);
         model.sections[0].iy = 0.0;
         model.sections[0].iz = 0.0;
-        let elem = key_test_elem(ElementKind::Beam, ForceRegime::UniaxialBendingShear);
+        let elem = key_test_elem(ElementKind::Beam, ForceRegime::ConcentratedSpring);
         let view = build_hinge_view(
             &elem,
             &model,
@@ -2187,7 +2187,7 @@ mod tests {
     #[test]
     fn hinge_view_key_changes_with_element_geometry() {
         let model = key_test_model();
-        let elem = key_test_elem(ElementKind::Beam, ForceRegime::UniaxialBendingShear);
+        let elem = key_test_elem(ElementKind::Beam, ForceRegime::ConcentratedSpring);
         let k0 = key_of(&model, &elem, 1);
 
         let mut moved = model.clone();
@@ -2210,7 +2210,7 @@ mod tests {
         use std::time::Duration;
 
         let model = key_test_model();
-        let elem = key_test_elem(ElementKind::Beam, ForceRegime::UniaxialBendingShear);
+        let elem = key_test_elem(ElementKind::Beam, ForceRegime::ConcentratedSpring);
         let mut stale = Staleness {
             last_run: Some(SystemTime::UNIX_EPOCH),
             ..Default::default()
@@ -2229,7 +2229,7 @@ mod tests {
     #[test]
     fn hinge_view_key_changes_with_section_material_and_hysteresis() {
         let mut model = key_test_model();
-        let elem = key_test_elem(ElementKind::Beam, ForceRegime::UniaxialBendingShear);
+        let elem = key_test_elem(ElementKind::Beam, ForceRegime::ConcentratedSpring);
         let k0 = key_of(&model, &elem, 1);
 
         model.sections[0].area += 1.0;
@@ -2245,11 +2245,8 @@ mod tests {
         assert_ne!(k2, k3, "履歴則変更でキーが変わる");
     }
 
-    /// stale 中に剛床を追加→削除してもキーが変化する。`results_stale` は bool で
-    /// 単調増加しないため、剛床所属に由来する解決レジームがファイバー⇔材端集中ばねと
-    /// 変わっても、レジームをキーに含めなければ同一キーになりうる。
     #[test]
-    fn hinge_view_key_changes_with_rigid_diaphragm_toggle() {
+    fn hinge_view_key_preserves_the_fiber_branch_when_diaphragm_membership_changes() {
         use sepika_core::dof::Dof6Mask;
         use sepika_core::ids::{NodeId, StoryId};
         use sepika_core::model::{Constraint, Node};
@@ -2268,7 +2265,7 @@ mod tests {
             node(NodeId(1), [5000.0, 0.0, 0.0]),
             node(NodeId(2), [0.0, 0.0, 3000.0]),
         ];
-        let elem = key_test_elem(ElementKind::Beam, ForceRegime::Auto);
+        let elem = key_test_elem(ElementKind::Beam, ForceRegime::Fiber);
         let stale = Staleness {
             results_stale: true,
             last_run: Some(SystemTime::UNIX_EPOCH),
@@ -2286,20 +2283,12 @@ mod tests {
             NodeId(2),
             vec![NodeId(1)],
         ));
-        let concentrated = hinge_view_key(&model, &elem, 0, &stale);
+        let on_diaphragm = hinge_view_key(&model, &elem, 0, &stale);
         assert!(
-            resolves_to_concentrated_spring(&elem, &model),
-            "剛床所属の水平梁は材端集中ばね"
+            !resolves_to_concentrated_spring(&elem, &model),
+            "剛床へ所属しても指定したファイバーのまま"
         );
-        assert_ne!(fiber, concentrated, "剛床の追加でキーが変わる");
-
-        model.constraints.clear();
-        let fiber_again = hinge_view_key(&model, &elem, 0, &stale);
-        assert_ne!(
-            concentrated, fiber_again,
-            "stale のまま剛床を削除しても解決レジームの変化でキーが変わる"
-        );
-        assert_eq!(fiber, fiber_again, "剛床を戻せば元のキーと一致する");
+        assert_eq!(fiber, on_diaphragm);
     }
 
     /// 壁版から解析要素を展開するテスト用モデル（壁の解析要素は入力モデルに持たない）。
@@ -2328,7 +2317,7 @@ mod tests {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: RigidZone::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -2465,9 +2454,9 @@ mod tests {
         let mut cache = None;
         let mut initial_key = None;
         for regime in [
-            ForceRegime::Auto,
-            ForceRegime::UniaxialBendingShear,
-            ForceRegime::Auto,
+            ForceRegime::Fiber,
+            ForceRegime::ConcentratedSpring,
+            ForceRegime::Fiber,
         ] {
             let data = model
                 .elements
@@ -2483,7 +2472,7 @@ mod tests {
                 Some(AnalysisKind::Incremental),
             );
             if let Some(initial) = &initial_key {
-                assert_eq!(key == *initial, regime == ForceRegime::Auto);
+                assert_eq!(key == *initial, regime == ForceRegime::Fiber);
             } else {
                 initial_key = Some(key.clone());
             }
@@ -2492,7 +2481,7 @@ mod tests {
             let view = cached.view.as_ref().unwrap();
             assert_eq!(cached.key.generation, generation);
             assert_eq!(view.unavailability_reason, expected_reason);
-            if regime == ForceRegime::Auto {
+            if regime == ForceRegime::Fiber {
                 assert_eq!(view.model, AnalysisHingeModel::Fiber);
                 assert!(view.mn_surface.is_some());
             } else {
@@ -2507,7 +2496,7 @@ mod tests {
     #[test]
     fn stale_girder_cache_tracks_elastic_wall_role_and_return_to_fiber() {
         let (mut input, _) = wall_side_column_view_model();
-        input.elements[0].kind = ElementKind::Fiber;
+        input.elements[0].kind = ElementKind::Beam;
         let expanded = sepika_core::wall_expand::expand_wall_elements(&input).0;
         let staleness = Staleness {
             results_stale: true,
@@ -2554,7 +2543,7 @@ mod tests {
     #[test]
     fn hinge_view_key_ignores_non_display_fields_for_fiber() {
         let model = key_test_model_rc();
-        let elem = key_test_elem(ElementKind::Fiber, ForceRegime::AxialBendingInteract);
+        let elem = key_test_elem(ElementKind::Beam, ForceRegime::Fiber);
         let k0 = key_of(&model, &elem, 0);
 
         let mut rigid = elem.clone();
@@ -2599,7 +2588,7 @@ mod tests {
     #[test]
     fn hinge_view_key_includes_concentrated_display_fields_only() {
         let model = key_test_model();
-        let elem = key_test_elem(ElementKind::Beam, ForceRegime::UniaxialBendingShear);
+        let elem = key_test_elem(ElementKind::Beam, ForceRegime::ConcentratedSpring);
         assert!(
             resolves_to_concentrated_spring(&elem, &model),
             "テストモデルは集中ばねに判定される"
@@ -2623,43 +2612,12 @@ mod tests {
         assert_ne!(k0, key_of(&hist, &elem, 0), "履歴則は骨格に効く");
     }
 
-    /// 指定レジームそのものはキーに含めない。同じ分岐（材端集中ばね）に解決される
-    /// `Auto` と明示指定は表示ビューが同一のためキーも一致する。
     #[test]
-    fn hinge_view_key_treats_force_regime_via_resolved_branch() {
-        use sepika_core::dof::Dof6Mask;
-        use sepika_core::ids::{NodeId, StoryId};
-        use sepika_core::model::{Constraint, Node};
-
-        let node = |id: NodeId, coord: [f64; 3]| Node {
-            id,
-            coord,
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        };
-        let mut model = key_test_model();
-        model.nodes = vec![
-            node(NodeId(0), [0.0, 0.0, 0.0]),
-            node(NodeId(1), [5000.0, 0.0, 0.0]),
-            node(NodeId(2), [0.0, 0.0, 3000.0]),
-        ];
-        model.constraints.push(Constraint::rigid_diaphragm(
-            StoryId(0),
-            NodeId(2),
-            vec![NodeId(1)],
-        ));
-
-        let auto = key_test_elem(ElementKind::Beam, ForceRegime::Auto);
-        let explicit = key_test_elem(ElementKind::Beam, ForceRegime::UniaxialBendingShear);
-        assert!(resolves_to_concentrated_spring(&auto, &model));
-        assert!(resolves_to_concentrated_spring(&explicit, &model));
-        assert_eq!(
-            key_of(&model, &auto, 0),
-            key_of(&model, &explicit, 0),
-            "同じ分岐に解決されるレジームは同じキー"
-        );
+    fn hinge_view_key_changes_when_the_member_method_changes() {
+        let model = key_test_model();
+        let fiber = key_test_elem(ElementKind::Beam, ForceRegime::Fiber);
+        let spring = key_test_elem(ElementKind::Beam, ForceRegime::ConcentratedSpring);
+        assert_ne!(key_of(&model, &fiber, 0), key_of(&model, &spring, 0));
     }
 
     /// 引張（圧縮正で負値）でも集中ばねの N-M 線形相関の降伏モーメントが
@@ -2669,7 +2627,7 @@ mod tests {
     #[test]
     fn concentrated_backbone_reduces_under_tension() {
         let model = key_test_model();
-        let elem = key_test_elem(ElementKind::Beam, ForceRegime::UniaxialBendingShear);
+        let elem = key_test_elem(ElementKind::Beam, ForceRegime::ConcentratedSpring);
         let basis = StrengthBasis::MaterialStrength;
         let kind = AnalysisKind::Incremental;
         let backbone = |axial: f64| {
@@ -2708,7 +2666,7 @@ mod tests {
     fn concentrated_history_rule_has_no_mn_linear_and_no_nm_plot() {
         let mut model = key_test_model();
         model.set_member_hysteresis(ElemId(0), HysteresisModel::Takeda);
-        let elem = key_test_elem(ElementKind::Beam, ForceRegime::UniaxialBendingShear);
+        let elem = key_test_elem(ElementKind::Beam, ForceRegime::ConcentratedSpring);
         let view = build_hinge_view(
             &elem,
             &model,
@@ -2729,7 +2687,7 @@ mod tests {
     #[test]
     fn effective_bend_dir_z_forces_strong_axis_for_concentrated_spring() {
         let model = key_test_model();
-        let elem = key_test_elem(ElementKind::Beam, ForceRegime::UniaxialBendingShear);
+        let elem = key_test_elem(ElementKind::Beam, ForceRegime::ConcentratedSpring);
         let concentrated = build_hinge_view(
             &elem,
             &model,
@@ -2750,7 +2708,7 @@ mod tests {
         );
 
         let rc = key_test_model_rc();
-        let fiber = key_test_elem(ElementKind::Fiber, ForceRegime::AxialBendingInteract);
+        let fiber = key_test_elem(ElementKind::Beam, ForceRegime::Fiber);
         let fiber_view = build_hinge_view(
             &fiber,
             &rc,
@@ -2799,10 +2757,10 @@ mod tests {
         let mut app = App::default();
         app.core.model = key_test_model_rc();
         app.core.model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
-        app.core.model.elements.push(key_test_elem(
-            ElementKind::Beam,
-            ForceRegime::AxialBendingInteract,
-        ));
+        app.core
+            .model
+            .elements
+            .push(key_test_elem(ElementKind::Beam, ForceRegime::Fiber));
         app.core.scoped.staleness.mark_edited();
         let generation = (
             app.core.scoped.staleness.last_run,
@@ -2876,7 +2834,7 @@ mod tests {
         app.core.model.materials[0].density = 2.4e-9;
         app.core.model.elements.push(key_test_elem(
             ElementKind::Beam,
-            ForceRegime::UniaxialBendingShear,
+            ForceRegime::ConcentratedSpring,
         ));
         app.core
             .model
@@ -3025,7 +2983,7 @@ mod tests {
         use sepika_solver::statics::analysis::SeismicDir;
 
         let model = key_test_model();
-        let elem = key_test_elem(ElementKind::Beam, ForceRegime::UniaxialBendingShear);
+        let elem = key_test_elem(ElementKind::Beam, ForceRegime::ConcentratedSpring);
         let mut app = App::default();
         app.core.model = model;
         app.core.scoped.pushover_view_dir = SeismicDir::X;
@@ -3053,7 +3011,7 @@ mod tests {
         let kind = AnalysisKind::Incremental;
         let rc = key_test_model_rc();
 
-        let beam = key_test_elem(ElementKind::Beam, ForceRegime::UniaxialBendingShear);
+        let beam = key_test_elem(ElementKind::Beam, ForceRegime::ConcentratedSpring);
         let beam_view = build_hinge_view(
             &beam,
             &key_test_model(),
@@ -3067,7 +3025,7 @@ mod tests {
         assert_eq!(beam_view.model, AnalysisHingeModel::ConcentratedSpring);
         assert_eq!(mn_display(&beam_view), MnDisplay::Linear);
 
-        let fiber = key_test_elem(ElementKind::Fiber, ForceRegime::AxialBendingInteract);
+        let fiber = key_test_elem(ElementKind::Beam, ForceRegime::Fiber);
         let fiber_view = build_hinge_view(
             &fiber,
             &rc,
@@ -3085,7 +3043,7 @@ mod tests {
             ElementKind::Brace {
                 tension_only: false,
             },
-            ForceRegime::AxialBendingInteract,
+            ForceRegime::Fiber,
         );
         let other_view = build_hinge_view(
             &other,

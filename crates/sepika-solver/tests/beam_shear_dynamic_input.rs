@@ -46,7 +46,7 @@ fn cantilever(kind: ElementKind) -> Model {
                 ref_vector: [1.0, 0.0, 0.0],
             },
             end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -138,94 +138,93 @@ fn nodal_mass_assembly_preserves_mass_with_a_concrete_slab_on_steel_girders() {
 
 #[test]
 fn public_dynamic_entries_reject_invalid_beam_g_before_initial_resume_and_cached_solver_builds() {
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        let baseline = cantilever(kind);
-        let dofmap = DofMap::build(&baseline);
-        let reducer = Reducer::build(&baseline, &dofmap);
-        assert_eq!(reducer.n_indep, 1);
-        let mut solver = make_solver(SolverBackend::DirectSparseCholesky);
-        solver
-            .factorize(&reducer.reduce_k(&assemble_global_k(&baseline, &dofmap)))
-            .unwrap();
-        let wave = GroundMotion {
-            dt: 0.01,
-            accel_x: vec![0.0; 3],
-            accel_y: None,
-            accel_theta: None,
-        };
-        let newmark = NewmarkCfg::average_accel();
-        let damping = Damping::MassProportional { h: 0.0, omega: 1.0 };
-        let state = TimeStepState {
-            step: 0,
-            time: 0.0,
-            disp_red: vec![0.0],
-            vel_red: vec![0.0],
-            accel_red: vec![0.0],
-        };
-        for (shear, poisson, valid) in [
-            (Some(80000.0), -1.0, true),
-            (None, 0.3, true),
-            (Some(f64::NAN), 0.3, false),
-            (Some(f64::INFINITY), 0.3, false),
-            (Some(f64::NEG_INFINITY), 0.3, false),
-            (Some(0.0), 0.3, false),
-            (Some(-1.0), 0.3, false),
-            (None, -1.0, false),
-            (None, -2.0, false),
-            (None, f64::NAN, false),
-            (None, f64::INFINITY, false),
+    let kind = ElementKind::Beam;
+    let baseline = cantilever(kind);
+    let dofmap = DofMap::build(&baseline);
+    let reducer = Reducer::build(&baseline, &dofmap);
+    assert_eq!(reducer.n_indep, 1);
+    let mut solver = make_solver(SolverBackend::DirectSparseCholesky);
+    solver
+        .factorize(&reducer.reduce_k(&assemble_global_k(&baseline, &dofmap)))
+        .unwrap();
+    let wave = GroundMotion {
+        dt: 0.01,
+        accel_x: vec![0.0; 3],
+        accel_y: None,
+        accel_theta: None,
+    };
+    let newmark = NewmarkCfg::average_accel();
+    let damping = Damping::MassProportional { h: 0.0, omega: 1.0 };
+    let state = TimeStepState {
+        step: 0,
+        time: 0.0,
+        disp_red: vec![0.0],
+        vel_red: vec![0.0],
+        accel_red: vec![0.0],
+    };
+    for (shear, poisson, valid) in [
+        (Some(80000.0), -1.0, true),
+        (None, 0.3, true),
+        (Some(f64::NAN), 0.3, false),
+        (Some(f64::INFINITY), 0.3, false),
+        (Some(f64::NEG_INFINITY), 0.3, false),
+        (Some(0.0), 0.3, false),
+        (Some(-1.0), 0.3, false),
+        (None, -1.0, false),
+        (None, -2.0, false),
+        (None, f64::NAN, false),
+        (None, f64::INFINITY, false),
+    ] {
+        let mut model = baseline.clone();
+        model.materials[0].shear = shear;
+        model.materials[0].poisson = poisson;
+        if valid {
+            solver
+                .factorize(&reducer.reduce_k(&assemble_global_k(&model, &dofmap)))
+                .unwrap();
+        }
+        let expected = BeamElement::try_new(&model.elements[0], &model).err();
+        for result in [
+            solve_eigen(&model, &dofmap, &reducer, 1).map(|_| ()),
+            solve_eigen_with_solver(&model, &dofmap, &reducer, 1, solver.as_ref()).map(|_| ()),
+            linear_time_history_analysis(
+                &model,
+                &dofmap,
+                &reducer,
+                &wave,
+                &newmark,
+                &damping,
+                &[],
+                &[],
+                None,
+            )
+            .map(|_| ()),
+            linear_time_history_with_state(
+                &model,
+                &dofmap,
+                &reducer,
+                &wave,
+                &newmark,
+                &damping,
+                &[],
+                &[],
+                None,
+            )
+            .map(|_| ()),
+            linear_time_history_from_state(
+                &model, &dofmap, &reducer, &wave, &newmark, &damping, &state, None,
+            )
+            .map(|_| ()),
+            assemble_global_m(&model, &dofmap, MassOption::Consistent).map(|_| ()),
         ] {
-            let mut model = baseline.clone();
-            model.materials[0].shear = shear;
-            model.materials[0].poisson = poisson;
             if valid {
-                solver
-                    .factorize(&reducer.reduce_k(&assemble_global_k(&model, &dofmap)))
-                    .unwrap();
-            }
-            let expected = BeamElement::try_new(&model.elements[0], &model).err();
-            for result in [
-                solve_eigen(&model, &dofmap, &reducer, 1).map(|_| ()),
-                solve_eigen_with_solver(&model, &dofmap, &reducer, 1, solver.as_ref()).map(|_| ()),
-                linear_time_history_analysis(
-                    &model,
-                    &dofmap,
-                    &reducer,
-                    &wave,
-                    &newmark,
-                    &damping,
-                    &[],
-                    &[],
-                    None,
-                )
-                .map(|_| ()),
-                linear_time_history_with_state(
-                    &model,
-                    &dofmap,
-                    &reducer,
-                    &wave,
-                    &newmark,
-                    &damping,
-                    &[],
-                    &[],
-                    None,
-                )
-                .map(|_| ()),
-                linear_time_history_from_state(
-                    &model, &dofmap, &reducer, &wave, &newmark, &damping, &state, None,
-                )
-                .map(|_| ()),
-                assemble_global_m(&model, &dofmap, MassOption::Consistent).map(|_| ()),
-            ] {
-                if valid {
-                    result.unwrap();
-                } else {
-                    let SolveError::InvalidInput(reason) = result.unwrap_err() else {
-                        panic!("不正Gは入力不備として拒否する");
-                    };
-                    assert!(reason.contains(expected.as_ref().unwrap()), "{reason}");
-                    assert!(reason.contains("部材 ID 0") && reason.contains("せん断弾性係数 G"));
-                }
+                result.unwrap();
+            } else {
+                let SolveError::InvalidInput(reason) = result.unwrap_err() else {
+                    panic!("不正Gは入力不備として拒否する");
+                };
+                assert!(reason.contains(expected.as_ref().unwrap()), "{reason}");
+                assert!(reason.contains("部材 ID 0") && reason.contains("せん断弾性係数 G"));
             }
         }
     }

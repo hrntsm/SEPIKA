@@ -22,10 +22,7 @@ pub enum TorsionReleaseSkip {
 
 /// 線材か。
 fn is_line_member(kind: ElementKind) -> bool {
-    matches!(
-        kind,
-        ElementKind::Beam | ElementKind::Fiber | ElementKind::Brace { .. }
-    )
+    matches!(kind, ElementKind::Beam | ElementKind::Brace { .. })
 }
 
 /// 要素の材軸単位ベクトル。2 節点未満・退化長さは None。

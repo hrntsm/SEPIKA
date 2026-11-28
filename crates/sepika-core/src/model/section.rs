@@ -412,9 +412,7 @@ impl Section {
     /// RC 専用型を主架構に参照する場合、対応用途を持つ曲げフレームに限る。
     pub fn validate_rc_element_use(&self, kind: ElementKind) -> Result<(), String> {
         if let Some(expected) = self.rc_frame_use() {
-            if self.frame_use != Some(expected)
-                || !matches!(kind, ElementKind::Beam | ElementKind::Fiber)
-            {
+            if self.frame_use != Some(expected) || !matches!(kind, ElementKind::Beam) {
                 return Err(self.rc_purpose_error());
             }
         }

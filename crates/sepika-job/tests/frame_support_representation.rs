@@ -98,201 +98,176 @@ fn set_plate_section(model: &mut Model, wall: bool) {
 }
 
 #[test]
-fn 明示beam_fiber混在は準備後も同じ版荷重と合力一次モーメントを持つ() {
+fn 版荷重の合力と一次モーメントは準備で変わらない() {
     for wall in [false, true] {
-        let mut reference_loads = None;
-        let mut reference_prepared_loads = None;
-        for kinds in fixture::representations() {
-            let mut model = fixture::with_plate(wall, kinds);
-            fixture::assert_geometry(&model, wall);
-            set_plate_section(&mut model, wall);
-            let before = (
-                model.floor_assignment_regions.clone(),
-                model.wall_assignment_regions.clone(),
-            );
-            let direct = if wall {
-                sepika_load::wall_plate_load::distribute_enclosed_wall_plates(&model)
-                    .unwrap()
-                    .primary
-            } else {
-                sepika_load::slab_load::slab_beam_loads_with(
-                    &model,
-                    |_| 0.01035,
-                    false,
-                    &sepika_load::slab_load::beam_elem_map(&model),
-                )
+        let mut model = fixture::with_plate(wall, [ElementKind::Beam; 4]);
+        fixture::assert_geometry(&model, wall);
+        set_plate_section(&mut model, wall);
+        let before = (
+            model.floor_assignment_regions.clone(),
+            model.wall_assignment_regions.clone(),
+        );
+        let direct = if wall {
+            sepika_load::wall_plate_load::distribute_enclosed_wall_plates(&model)
                 .unwrap()
-            };
-            let (nodal, member) = sepika_load::slab_load::slab_load_case_content(&model, &direct);
-            let expected = if wall {
-                [124_200., 248_400_000., 0., 0.]
-            } else {
-                [165_600., 331_200_000., 331_200_000., 0.]
-            };
-            for (actual, expected) in resultant(&model, &nodal, &member).into_iter().zip(expected) {
-                assert!(
-                    (actual - expected).abs() < 1e-6,
-                    "wall={wall}, kinds={kinds:?}: {actual} != {expected}"
-                );
-            }
-            if let Some((ref_nodes, ref_members)) = &reference_loads {
-                assert_eq!(&nodal, ref_nodes);
-                assert_eq!(&member, ref_members);
-            } else {
-                reference_loads = Some((nodal, member));
-            }
-            prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None).unwrap();
-            model.validate_member_load_extents().unwrap();
-            fixture::assert_geometry(&model, wall);
-            assert_eq!(
-                (
-                    model.floor_assignment_regions.clone(),
-                    model.wall_assignment_regions.clone()
-                ),
-                before
+                .primary
+        } else {
+            sepika_load::slab_load::slab_beam_loads_with(
+                &model,
+                |_| 0.01035,
+                false,
+                &sepika_load::slab_load::beam_elem_map(&model),
+            )
+            .unwrap()
+        };
+        let (nodal, member) = sepika_load::slab_load::slab_load_case_content(&model, &direct);
+        let expected = if wall {
+            [124_200., 248_400_000., 0., 0.]
+        } else {
+            [165_600., 331_200_000., 331_200_000., 0.]
+        };
+        for (actual, expected) in resultant(&model, &nodal, &member).into_iter().zip(expected) {
+            assert!(
+                (actual - expected).abs() < 1e-6,
+                "wall={wall}: {actual} != {expected}"
             );
-            let dl = model
-                .load_cases
-                .iter()
-                .find(|case| case.name == DL_CASE_NAME)
-                .unwrap();
-            if let Some((ref_nodes, ref_members)) = &reference_prepared_loads {
-                assert_eq!(&dl.nodal, ref_nodes);
-                assert_eq!(&dl.member, ref_members);
-            } else {
-                reference_prepared_loads = Some((dl.nodal.clone(), dl.member.clone()));
-            }
-            for (actual, expected) in resultant(&model, &dl.nodal, &dl.member)
-                .into_iter()
-                .zip(expected)
-            {
-                assert!(
-                    (actual - expected).abs() < 1e-6,
-                    "準備 wall={wall}, kinds={kinds:?}: {actual} != {expected}"
-                );
-            }
+        }
+        prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None).unwrap();
+        model.validate_member_load_extents().unwrap();
+        fixture::assert_geometry(&model, wall);
+        assert_eq!(
+            (
+                model.floor_assignment_regions.clone(),
+                model.wall_assignment_regions.clone()
+            ),
+            before
+        );
+        let dl = model
+            .load_cases
+            .iter()
+            .find(|case| case.name == DL_CASE_NAME)
+            .unwrap();
+        for (actual, expected) in resultant(&model, &dl.nodal, &dl.member)
+            .into_iter()
+            .zip(expected)
+        {
+            assert!(
+                (actual - expected).abs() < 1e-6,
+                "準備 wall={wall}: {actual} != {expected}"
+            );
         }
     }
 }
 
 #[test]
-fn 中間アンカーの両端支持二次材と二分割版は全解析表現で準備後も同じ支持と荷重を保持する() {
+fn 中間アンカーの両端支持二次材と二分割版は準備後も支持と荷重を保持する() {
     use sepika_core::ids::*;
     for wall in [false, true] {
-        let mut reference_loads = None;
-        for kinds in fixture::representations() {
-            let mut model = fixture::with_plate(wall, kinds);
-            let mut slabs = model.slabs.clone();
-            let mut walls = model.wall_plates.clone();
-            model.slabs.clear();
-            model.wall_plates.clear();
-            for region in &mut model.floor_assignment_regions.regions {
-                region.assignment = PlateAssignment::Unset;
-            }
-            for region in &mut model.wall_assignment_regions.regions {
-                region.assignment = PlateAssignment::Unset;
-            }
-            let anchors = [
-                SecondaryMemberAnchor {
-                    support: SupportMemberId::Primary(ElemId(0)),
-                    position: 0.5,
-                },
-                SecondaryMemberAnchor {
-                    support: SupportMemberId::Primary(ElemId(2)),
-                    position: 0.5,
-                },
-            ];
-            let sm = SecondaryMember {
-                id: SecondaryMemberId(0),
-                end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-                kind: if wall {
-                    SecondaryMemberKind::Post
-                } else {
-                    SecondaryMemberKind::Beam
-                },
-                ends: SecondaryMemberEnds::Supported(anchors),
-                section: Some(SectionId(if wall { 1 } else { 0 })),
-                ..Default::default()
-            };
-            if wall {
-                model.unassigned_posts.push(sm);
+        let mut model = fixture::with_plate(wall, [ElementKind::Beam; 4]);
+        let mut slabs = model.slabs.clone();
+        let mut walls = model.wall_plates.clone();
+        model.slabs.clear();
+        model.wall_plates.clear();
+        for region in &mut model.floor_assignment_regions.regions {
+            region.assignment = PlateAssignment::Unset;
+        }
+        for region in &mut model.wall_assignment_regions.regions {
+            region.assignment = PlateAssignment::Unset;
+        }
+        let anchors = [
+            SecondaryMemberAnchor {
+                support: SupportMemberId::Primary(ElemId(0)),
+                position: 0.5,
+            },
+            SecondaryMemberAnchor {
+                support: SupportMemberId::Primary(ElemId(2)),
+                position: 0.5,
+            },
+        ];
+        let sm = SecondaryMember {
+            id: SecondaryMemberId(0),
+            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
+            kind: if wall {
+                SecondaryMemberKind::Post
             } else {
-                model.unassigned_beams.push(sm);
+                SecondaryMemberKind::Beam
+            },
+            ends: SecondaryMemberEnds::Supported(anchors),
+            section: Some(SectionId(if wall { 1 } else { 0 })),
+            ..Default::default()
+        };
+        if wall {
+            model.unassigned_posts.push(sm);
+        } else {
+            model.unassigned_beams.push(sm);
+        }
+        model.rebuild_assignment_regions().unwrap();
+        if wall {
+            let mut second = walls[0].clone();
+            second.id = WallPlateId(1);
+            walls.push(second);
+            model.wall_plates = walls;
+            for (i, region) in model.wall_assignment_regions.regions.iter_mut().enumerate() {
+                region.assignment = PlateAssignment::Plate(WallPlateId(i as u32));
             }
-            model.rebuild_assignment_regions().unwrap();
-            if wall {
-                let mut second = walls[0].clone();
-                second.id = WallPlateId(1);
-                walls.push(second);
-                model.wall_plates = walls;
-                for (i, region) in model.wall_assignment_regions.regions.iter_mut().enumerate() {
-                    region.assignment = PlateAssignment::Plate(WallPlateId(i as u32));
-                }
-            } else {
-                let mut second = slabs[0].clone();
-                second.id = SlabId(1);
-                slabs.push(second);
-                model.slabs = slabs;
-                for (i, region) in model
-                    .floor_assignment_regions
-                    .regions
-                    .iter_mut()
-                    .enumerate()
-                {
-                    region.assignment = PlateAssignment::Plate(SlabId(i as u32));
-                }
-            }
-            set_plate_section(&mut model, wall);
-            let before = (
-                model.floor_assignment_regions.clone(),
-                model.wall_assignment_regions.clone(),
-            );
-            prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None).unwrap();
-            model.validate_member_load_extents().unwrap();
-            assert_eq!(
-                model.secondary_member(SecondaryMemberId(0)).unwrap().ends,
-                SecondaryMemberEnds::Supported(anchors)
-            );
-            assert_eq!(
-                (
-                    model.floor_assignment_regions.clone(),
-                    model.wall_assignment_regions.clone()
-                ),
-                before
-            );
-            assert_eq!(
-                if wall {
-                    model.wall_assignment_regions.regions.len()
-                } else {
-                    model.floor_assignment_regions.regions.len()
-                },
-                2
-            );
-            let dl = model
-                .load_cases
-                .iter()
-                .find(|case| case.name == DL_CASE_NAME)
-                .unwrap();
-            let expected = if wall {
-                [124_200., 248_400_000., 0., 0.]
-            } else {
-                [165_600., 331_200_000., 331_200_000., 0.]
-            };
-            for (actual, expected) in resultant(&model, &dl.nodal, &dl.member)
-                .into_iter()
-                .zip(expected)
+        } else {
+            let mut second = slabs[0].clone();
+            second.id = SlabId(1);
+            slabs.push(second);
+            model.slabs = slabs;
+            for (i, region) in model
+                .floor_assignment_regions
+                .regions
+                .iter_mut()
+                .enumerate()
             {
-                assert!(
-                    (actual - expected).abs() < 1e-6,
-                    "wall={wall}, kinds={kinds:?}: {actual} != {expected}"
-                );
+                region.assignment = PlateAssignment::Plate(SlabId(i as u32));
             }
-            if let Some((ref_nodes, ref_members)) = &reference_loads {
-                assert_eq!(&dl.nodal, ref_nodes);
-                assert_eq!(&dl.member, ref_members);
+        }
+        set_plate_section(&mut model, wall);
+        let before = (
+            model.floor_assignment_regions.clone(),
+            model.wall_assignment_regions.clone(),
+        );
+        prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None).unwrap();
+        model.validate_member_load_extents().unwrap();
+        assert_eq!(
+            model.secondary_member(SecondaryMemberId(0)).unwrap().ends,
+            SecondaryMemberEnds::Supported(anchors)
+        );
+        assert_eq!(
+            (
+                model.floor_assignment_regions.clone(),
+                model.wall_assignment_regions.clone()
+            ),
+            before
+        );
+        assert_eq!(
+            if wall {
+                model.wall_assignment_regions.regions.len()
             } else {
-                reference_loads = Some((dl.nodal.clone(), dl.member.clone()));
-            }
+                model.floor_assignment_regions.regions.len()
+            },
+            2
+        );
+        let dl = model
+            .load_cases
+            .iter()
+            .find(|case| case.name == DL_CASE_NAME)
+            .unwrap();
+        let expected = if wall {
+            [124_200., 248_400_000., 0., 0.]
+        } else {
+            [165_600., 331_200_000., 331_200_000., 0.]
+        };
+        for (actual, expected) in resultant(&model, &dl.nodal, &dl.member)
+            .into_iter()
+            .zip(expected)
+        {
+            assert!(
+                (actual - expected).abs() < 1e-6,
+                "wall={wall}: {actual} != {expected}"
+            );
         }
     }
 }
@@ -437,21 +412,10 @@ fn assert_attached_floor_loads(model: &Model) {
 }
 
 #[test]
-fn 取付き床の全長連結混在支持は分割と統合阻止と独立荷重を保持する() {
-    use ElementKind::*;
-    for (split, kinds) in [
-        (false, vec![Beam]),
-        (false, vec![Fiber]),
-        (true, vec![Beam; 2]),
-        (true, vec![Fiber; 2]),
-        (true, vec![Beam, Fiber]),
-        (true, vec![Fiber, Beam]),
-    ] {
+fn 取付き床の全長支持は分割と統合阻止と独立荷重を保持する() {
+    for split in [false, true] {
         for presplit in [false, true] {
             let mut model = attached_floor(split, presplit);
-            for (element, kind) in model.elements.iter_mut().skip(1).zip(&kinds) {
-                element.kind = *kind;
-            }
             let original = model.slabs[0].clone();
             model.validate().unwrap();
             let input_slabs = model.slabs.clone();
@@ -465,7 +429,7 @@ fn 取付き床の全長連結混在支持は分割と統合阻止と独立荷�
             }
             let rebuilt = model.slabs.clone();
             sepika_core::region_rebuild::rebuild_floor_regions(&mut model);
-            assert_eq!(model.slabs, rebuilt, "kinds={kinds:?}, presplit={presplit}");
+            assert_eq!(model.slabs, rebuilt, "split={split}, presplit={presplit}");
             prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None).unwrap();
             model.validate().unwrap();
             assert_attached_floor(&model, &original, true);
@@ -481,21 +445,18 @@ fn 取付き床の全長連結混在支持は分割と統合阻止と独立荷�
 
 #[test]
 fn 取付き床の斜め未到達異レベルとパネルは分割支持にならない() {
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        for end in [[2500., 1500., 0.], [2000., 1000., 0.], [2000., 1500., 100.]] {
-            let mut model = attached_floor(false, false);
-            model.elements[1].kind = kind;
-            if end[2] != 0. {
-                model.nodes[2].coord[2] = end[2];
-            }
-            model.nodes[3].coord = end;
-            let original = model.slabs[0].clone();
-            model.validate().unwrap();
-            prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None).unwrap();
-            model.validate().unwrap();
-            assert_attached_floor(&model, &original, false);
-            assert_attached_floor_loads(&model);
+    for end in [[2500., 1500., 0.], [2000., 1000., 0.], [2000., 1500., 100.]] {
+        let mut model = attached_floor(false, false);
+        if end[2] != 0. {
+            model.nodes[2].coord[2] = end[2];
         }
+        model.nodes[3].coord = end;
+        let original = model.slabs[0].clone();
+        model.validate().unwrap();
+        prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None).unwrap();
+        model.validate().unwrap();
+        assert_attached_floor(&model, &original, false);
+        assert_attached_floor_loads(&model);
     }
     let mut model = attached_floor(false, false);
     model.elements[1].kind = ElementKind::PanelZone;

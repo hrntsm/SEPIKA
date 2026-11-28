@@ -40,7 +40,7 @@ fn model(splits_mm: &[f64], grouped: bool, distributed: bool) -> Model {
             let id = ElemId(part as u32 + 1);
             elem.id = id;
             elem.nodes = [ends[0].1, ends[1].1].into_iter().collect();
-            elem.force_regime = ForceRegime::AxialBendingInteract;
+            elem.force_regime = ForceRegime::Fiber;
             model.elements.push(elem);
             id
         })
@@ -257,7 +257,7 @@ fn axial_cancellation_model(loaded: NodeId) -> Model {
     let mut input = model(&[2_000.0], true, false);
     input.load_cases[0].member.clear();
     for id in input.girder_groups[0].clone() {
-        input.elements[id.index()].force_regime = ForceRegime::UniaxialBendingShear;
+        input.elements[id.index()].force_regime = ForceRegime::ConcentratedSpring;
         input.set_member_rc_beam_reference(
             id,
             Some(RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce),

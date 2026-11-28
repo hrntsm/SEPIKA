@@ -66,7 +66,7 @@ pub(crate) fn frame_element_section_ref_ok(
                 if section.frame_use != Some(FrameSectionUse::Column) {
                     return false;
                 }
-                if !matches!(element.kind, ElementKind::Beam | ElementKind::Fiber) {
+                if !matches!(element.kind, ElementKind::Beam) {
                     return false;
                 }
                 true

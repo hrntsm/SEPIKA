@@ -180,7 +180,7 @@ fn test_beam_new_src_cft_composite_props() {
             ref_vector: [1.0, 0.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -472,7 +472,7 @@ fn rc_beam_for_slab_factor(plate: Option<sepika_core::model::SlabPlate>) -> (Mod
             ref_vector: [0.0, 1.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -672,31 +672,30 @@ fn length_weighted_rc_slab_and_eccentric_connection_keep_independent_stiffness_a
         for element in &mut model.elements {
             element.end_offsets_mm = [[0.0, 0.0, e_mm]; 2];
         }
-        for kind in [ElementKind::Beam, ElementKind::Fiber] {
-            let mut shifted = model.elements[0].clone();
-            shifted.kind = kind;
-            model.validate_local_frames().unwrap();
-            let beam = BeamElement::try_new(&shifted, &model).unwrap();
-            assert!((beam.iz - 10307037269.681742).abs() < 1e-5);
-            let behavior = crate::factory::build_behavior(&shifted, &model);
-            let k = behavior.tangent_stiffness(&Ctx { model: &model });
-            let m = behavior.mass_matrix(MassOption::Consistent);
-            assert!((k.data[4] - e_mm * axial_stiffness_n_per_mm).abs() < 1e-6);
-            assert!((k.data[4 * 12] - e_mm * axial_stiffness_n_per_mm).abs() < 1e-6);
-            assert!(
-                (k.data[4 * 12 + 4]
-                    - reference_k.data[4 * 12 + 4]
-                    - e_mm.powi(2) * axial_stiffness_n_per_mm)
-                    .abs()
-                    < 1e-4
-            );
-            assert!((m.data[4] - e_mm * end_axial_mass).abs() < 1e-9);
-            assert!(
-                (m.data[4 * 12 + 4] - reference_m.data[4 * 12 + 4] - e_mm.powi(2) * end_axial_mass)
-                    .abs()
-                    < 1e-8
-            );
-        }
+        let kind = ElementKind::Beam;
+        let mut shifted = model.elements[0].clone();
+        shifted.kind = kind;
+        model.validate_local_frames().unwrap();
+        let beam = BeamElement::try_new(&shifted, &model).unwrap();
+        assert!((beam.iz - 10307037269.681742).abs() < 1e-5);
+        let behavior = crate::factory::build_behavior(&shifted, &model);
+        let k = behavior.tangent_stiffness(&Ctx { model: &model });
+        let m = behavior.mass_matrix(MassOption::Consistent);
+        assert!((k.data[4] - e_mm * axial_stiffness_n_per_mm).abs() < 1e-6);
+        assert!((k.data[4 * 12] - e_mm * axial_stiffness_n_per_mm).abs() < 1e-6);
+        assert!(
+            (k.data[4 * 12 + 4]
+                - reference_k.data[4 * 12 + 4]
+                - e_mm.powi(2) * axial_stiffness_n_per_mm)
+                .abs()
+                < 1e-4
+        );
+        assert!((m.data[4] - e_mm * end_axial_mass).abs() < 1e-9);
+        assert!(
+            (m.data[4 * 12 + 4] - reference_m.data[4 * 12 + 4] - e_mm.powi(2) * end_axial_mass)
+                .abs()
+                < 1e-8
+        );
     }
 }
 
@@ -1134,7 +1133,7 @@ fn steel_h_girder_with_slab() -> (Model, ElementData) {
             ref_vector: [0.0, 1.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -1381,7 +1380,7 @@ fn test_apply_auto_rigid_zones_and_manual_protection() {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: sepika_core::model::ForceRegime::Auto,
+        force_regime: sepika_core::model::ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -1506,7 +1505,7 @@ fn test_eval_sections_from_face_distance() {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: sepika_core::model::ForceRegime::Auto,
+            force_regime: sepika_core::model::ForceRegime::default(),
             rigid_zone: RigidZone {
                 face_i: Some(300.0),
                 face_j: Some(250.0),
@@ -1703,7 +1702,7 @@ fn test_auto_rigid_zone_wall_does_not_affect_orthogonal_search() {
                     ref_vector: [0.0, 0.0, 1.0],
                 },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: sepika_core::model::ForceRegime::Auto,
+                force_regime: sepika_core::model::ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -1718,7 +1717,7 @@ fn test_auto_rigid_zone_wall_does_not_affect_orthogonal_search() {
                     ref_vector: [0.0, 0.0, 1.0],
                 },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: sepika_core::model::ForceRegime::Auto,
+                force_regime: sepika_core::model::ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -1733,7 +1732,7 @@ fn test_auto_rigid_zone_wall_does_not_affect_orthogonal_search() {
                     ref_vector: [0.0, 0.0, 1.0],
                 },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: sepika_core::model::ForceRegime::Auto,
+                force_regime: sepika_core::model::ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -1823,7 +1822,7 @@ fn test_beam_new_wall_girder_bottom_edge_scales_stiffness() {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -1848,7 +1847,7 @@ fn test_beam_new_wall_girder_bottom_edge_scales_stiffness() {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -1863,7 +1862,7 @@ fn test_beam_new_wall_girder_bottom_edge_scales_stiffness() {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -1970,7 +1969,7 @@ fn test_beam_new_wall_girder_factor_not_applied_to_partial_shared_or_vertical() 
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -1985,7 +1984,7 @@ fn test_beam_new_wall_girder_factor_not_applied_to_partial_shared_or_vertical() 
             ref_vector: [1.0, 0.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -2000,7 +1999,7 @@ fn test_beam_new_wall_girder_factor_not_applied_to_partial_shared_or_vertical() 
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -2103,7 +2102,7 @@ fn test_beam_new_misc_wall_wing_augments_column_inplane_stiffness() {
             ref_vector: [1.0, 0.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -2118,7 +2117,7 @@ fn test_beam_new_misc_wall_wing_augments_column_inplane_stiffness() {
             ref_vector: [0.0, 1.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -2275,7 +2274,7 @@ fn test_beam_new_misc_wall_strip_augments_girder_iy_without_100x() {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -2290,7 +2289,7 @@ fn test_beam_new_misc_wall_strip_augments_girder_iy_without_100x() {
             ref_vector: [0.0, 1.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -2469,7 +2468,7 @@ fn test_column_face_slit_drops_wing_wall_but_keeps_girder_strip() {
             ref_vector: [1.0, 0.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -2484,7 +2483,7 @@ fn test_column_face_slit_drops_wing_wall_but_keeps_girder_strip() {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -2499,7 +2498,7 @@ fn test_column_face_slit_drops_wing_wall_but_keeps_girder_strip() {
             ref_vector: [0.0, 1.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -2710,7 +2709,7 @@ fn test_beam_new_seismic_wall_no_misc_wall_augmentation() {
             ref_vector: [1.0, 0.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -2725,7 +2724,7 @@ fn test_beam_new_seismic_wall_no_misc_wall_augmentation() {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -2740,7 +2739,7 @@ fn test_beam_new_seismic_wall_no_misc_wall_augmentation() {
             ref_vector: [0.0, 1.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -2755,7 +2754,7 @@ fn test_beam_new_seismic_wall_no_misc_wall_augmentation() {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -2870,7 +2869,7 @@ fn test_vertical_bending_stiffness_uses_section_strong_axis() {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -3103,7 +3102,7 @@ fn test_misc_wall_wing_eccentricity_is_independent_of_wall_node_order() {
             ref_vector: [1.0, 0.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -3118,7 +3117,7 @@ fn test_misc_wall_wing_eccentricity_is_independent_of_wall_node_order() {
             ref_vector: [0.0, 1.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -3202,7 +3201,7 @@ fn torsion_test_model(split_x: bool) -> Model {
             },
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -3328,7 +3327,7 @@ fn test_column_torsion_release_skipped_at_collinear_column_node() {
             ref_vector: [1.0, 0.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -3475,7 +3474,7 @@ fn t_joint_model(
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: sepika_core::model::ForceRegime::Auto,
+        force_regime: sepika_core::model::ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -3610,7 +3609,7 @@ fn portal_with_wing_wall(col_depth: f64, beam_depth: f64, wall_thickness: f64) -
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: sepika_core::model::ForceRegime::Auto,
+        force_regime: sepika_core::model::ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -3639,7 +3638,7 @@ fn portal_with_wing_wall(col_depth: f64, beam_depth: f64, wall_thickness: f64) -
                     ref_vector: [0.0, 0.0, 1.0],
                 },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: sepika_core::model::ForceRegime::Auto,
+                force_regime: sepika_core::model::ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,

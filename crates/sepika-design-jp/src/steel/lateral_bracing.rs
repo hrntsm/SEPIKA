@@ -134,7 +134,7 @@ fn explicit_use(model: &Model, elem: &ElementData, usage: FrameSectionUse) -> bo
 
 fn column_at(model: &Model, node: NodeId) -> bool {
     model.elements.iter().any(|e| {
-        matches!(e.kind, ElementKind::Beam | ElementKind::Fiber)
+        matches!(e.kind, ElementKind::Beam)
             && e.nodes.len() == 2
             && e.nodes.contains(&node)
             && explicit_use(model, e, FrameSectionUse::Column)
@@ -183,7 +183,7 @@ fn resolve(model: &Model, elem_id: ElemId) -> Result<LateralBracingReference, St
         if matches.next().is_some() {
             return Err("要素IDが重複しています".into());
         }
-        if !matches!(e.kind, ElementKind::Beam | ElementKind::Fiber)
+        if !matches!(e.kind, ElementKind::Beam)
             || e.nodes.len() != 2
             || !explicit_use(model, e, FrameSectionUse::Girder)
         {
@@ -356,7 +356,7 @@ mod tests {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: RigidZone::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,

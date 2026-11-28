@@ -38,7 +38,7 @@ fn public_spring_factory_rejects_unresolved_yield_with_the_precheck_reason() {
     }
     .to_section(SectionId(0), "G1".into());
     let mut model = beam_model(section, material);
-    model.elements[0].force_regime = ForceRegime::UniaxialBendingShear;
+    model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
     let reason = ensure_nonlinear_input(&model).unwrap_err();
     assert!(reason.contains("降伏強度"), "{reason}");
     let panic = std::panic::catch_unwind(|| {
@@ -155,7 +155,7 @@ fn beam_model_inner(section: Section, materials: Vec<Material>) -> Model {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -501,7 +501,7 @@ fn src_concentrated_spring_builder_and_hinge_view_share_unavailability_reason() 
     use sepika_core::model::AnalysisKind;
 
     let mut model = beam_model(src_section(), concrete_material());
-    model.elements[0].force_regime = ForceRegime::UniaxialBendingShear;
+    model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
     model.validate_local_frames().unwrap();
     let data = &model.elements[0];
     let index = WallSideColumnIndex::build(&model);
@@ -641,7 +641,7 @@ fn test_error_message_lists_head_and_remaining_count() {
 #[test]
 fn rc_ratio_factory_fixture_and_invalid_geometry_are_diagnosed() {
     let mut model = beam_model(rc_section(), concrete_material());
-    model.elements[0].force_regime = ForceRegime::UniaxialBendingShear;
+    model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
     model.nodes[1].coord[0] = 3600.0;
     model.materials[0].young = 20_000.0;
     model.materials[1].young = 200_000.0;
@@ -737,7 +737,7 @@ fn slab_cooperating_rc_concentrated_spring_stops_without_tension_slab_rebar() {
     use sepika_core::ids::{FloorRegionId, SlabId};
     use sepika_core::model::{FloorRegion, Slab, SlabPlate, SlabShape};
     let mut model = beam_model(rc_section(), concrete_material());
-    model.elements[0].force_regime = ForceRegime::UniaxialBendingShear;
+    model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
     model
         .sections
         .push(SectionShape::RcSlab { thickness: 150.0 }.to_section(SectionId(1), "S15".into()));
@@ -783,7 +783,7 @@ fn slab_cooperating_rc_concentrated_spring_stops_without_tension_slab_rebar() {
     for nodes in [[1, 2], [2, 3], [3, 0]] {
         let mut edge = model.elements[0].clone();
         edge.id = ElemId(model.elements.len() as u32);
-        edge.force_regime = ForceRegime::Auto;
+        edge.force_regime = ForceRegime::Fiber;
         edge.nodes = nodes.map(NodeId).into_iter().collect();
         model.elements.push(edge);
     }
@@ -841,7 +841,7 @@ fn missing_rc_beam_tension_rebar_stops_analysis_and_has_no_public_backbone() {
         (vec![6], vec![], "下端"),
     ] {
         let mut model = beam_model(rc_section(), concrete_material());
-        model.elements[0].force_regime = ForceRegime::UniaxialBendingShear;
+        model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
         if let Some(SectionShape::RcBeamRect { rebar, .. }) = model.sections[0].shape.as_mut() {
             rebar.top = top;
             rebar.bottom = bottom;
@@ -869,10 +869,7 @@ fn src_stiffness_errors_reach_nonlinear_input_diagnostics_and_public_factories()
     let mut model = beam_model(src_section(), concrete_material());
     model.materials[0].young = 20500.0;
     model.materials[0].poisson = 0.2;
-    for (kind, regime) in [
-        (ElementKind::Fiber, ForceRegime::Auto),
-        (ElementKind::Beam, ForceRegime::AxialBendingInteract),
-    ] {
+    for (kind, regime) in [(ElementKind::Beam, ForceRegime::Fiber)] {
         model.elements[0].kind = kind;
         model.elements[0].force_regime = regime;
         assert!(ensure_nonlinear_input(&model).is_ok());
@@ -953,7 +950,7 @@ fn explicit_rc_reference_fixture() -> Model {
     model.materials[0].young = 20000.0;
     model.materials[0].density = 2.4e-9;
     model.materials[1].young = 200000.0;
-    model.elements[0].force_regime = ForceRegime::UniaxialBendingShear;
+    model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
     model.set_member_hysteresis(ElemId(0), sepika_core::model::HysteresisModel::Retrograde);
     model.set_member_rc_beam_reference(
         ElemId(0),
@@ -1513,14 +1510,10 @@ fn unsupported_concentrated_rc_law_never_falls_through_to_takeda_without_basis()
 fn explicit_rc_basis_rejects_every_other_resolved_element_path() {
     use sepika_core::model::AnalysisKind;
     let base = explicit_rc_reference_fixture();
-    let mut variants = Vec::new();
-    for regime in [ForceRegime::AxialBendingInteract, ForceRegime::Auto] {
-        let mut model = base.clone();
-        model.elements[0].force_regime = regime;
-        variants.push(model);
-    }
+    let mut fiber = base.clone();
+    fiber.elements[0].force_regime = ForceRegime::Fiber;
+    let mut variants = vec![fiber];
     for element_kind in [
-        ElementKind::Fiber,
         ElementKind::Wall,
         ElementKind::PanelZone,
         ElementKind::Brace {
@@ -1567,31 +1560,28 @@ fn unspecified_rc_basis_preserves_the_existing_fiber_path() {
     use sepika_core::model::AnalysisKind;
     let mut model = explicit_rc_reference_fixture();
     model.set_member_rc_beam_reference(ElemId(0), None);
-    for element_kind in [ElementKind::Beam, ElementKind::Fiber] {
-        model.elements[0].kind = element_kind;
-        model.elements[0].force_regime = ForceRegime::AxialBendingInteract;
-        for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
-            assert!(ensure_nonlinear_input_for_kind(&model, kind).is_ok());
-            let view = crate::factory::build_hinge_view(
-                &model.elements[0],
-                &model,
-                crate::factory::StrengthBasis::Nominal,
-                kind,
-                0.0,
-                8,
-                24,
-            )
-            .unwrap();
-            assert!(view.unavailability_reason.is_none());
-            assert!(view.mn_surface.is_some());
-            let _element = crate::factory::build_nonlinear_behavior(
-                &model.elements[0],
-                &model,
-                crate::factory::StrengthBasis::Nominal,
-                kind,
-                None,
-            );
-        }
+    model.elements[0].force_regime = ForceRegime::Fiber;
+    for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
+        assert!(ensure_nonlinear_input_for_kind(&model, kind).is_ok());
+        let view = crate::factory::build_hinge_view(
+            &model.elements[0],
+            &model,
+            crate::factory::StrengthBasis::Nominal,
+            kind,
+            0.0,
+            8,
+            24,
+        )
+        .unwrap();
+        assert!(view.unavailability_reason.is_none());
+        assert!(view.mn_surface.is_some());
+        let _element = crate::factory::build_nonlinear_behavior(
+            &model.elements[0],
+            &model,
+            crate::factory::StrengthBasis::Nominal,
+            kind,
+            None,
+        );
     }
 }
 
@@ -1679,57 +1669,54 @@ fn rc_reference_backbone_diagnostics_follow_the_actual_strength_basis() {
 fn finite_extreme_g_rejects_computed_beam_stiffness_without_a_material_upper_limit() {
     use crate::behavior::{ElementBehavior, MassOption};
     use crate::frame::beam::BeamElement;
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        let mut model = beam_model(steel_h_section(), steel_material());
-        model.elements[0].kind = kind;
-        for end_cond in [
-            [EndCondition::Fixed; 2],
-            [EndCondition::Pinned, EndCondition::Fixed],
-            [
-                EndCondition::SemiRigid { k_theta: 1.0e9 },
-                EndCondition::Fixed,
-            ],
+    let kind = ElementKind::Beam;
+    let mut model = beam_model(steel_h_section(), steel_material());
+    model.elements[0].kind = kind;
+    for end_cond in [
+        [EndCondition::Fixed; 2],
+        [EndCondition::Pinned, EndCondition::Fixed],
+        [
+            EndCondition::SemiRigid { k_theta: 1.0e9 },
+            EndCondition::Fixed,
+        ],
+    ] {
+        model.elements[0].end_cond = end_cond;
+        model.materials[0].shear = Some(80_000.0);
+        let mut beam = BeamElement::try_new(&model.elements[0], &model).unwrap();
+        assert!(beam.try_mass_matrix(MassOption::Consistent).is_ok());
+        assert!(elastic_stiffness_input_issue(&model.elements[0], &model).is_none());
+        model.materials[0].shear = Some(f64::MAX);
+        let reason = BeamElement::try_new(&model.elements[0], &model)
+            .err()
+            .unwrap();
+        assert!(
+            reason.contains("部材 ID 0") && reason.contains("GJ/L") && reason.contains("非有限"),
+            "{reason}"
+        );
+        assert_eq!(
+            elastic_stiffness_input_issue(&model.elements[0], &model),
+            Some(reason.clone())
+        );
+        for analysis in [
+            sepika_core::model::AnalysisKind::Incremental,
+            sepika_core::model::AnalysisKind::TimeHistory,
         ] {
-            model.elements[0].end_cond = end_cond;
-            model.materials[0].shear = Some(80_000.0);
-            let mut beam = BeamElement::try_new(&model.elements[0], &model).unwrap();
-            assert!(beam.try_mass_matrix(MassOption::Consistent).is_ok());
-            assert!(elastic_stiffness_input_issue(&model.elements[0], &model).is_none());
-            model.materials[0].shear = Some(f64::MAX);
-            let reason = BeamElement::try_new(&model.elements[0], &model)
-                .err()
-                .unwrap();
-            assert!(
-                reason.contains("部材 ID 0")
-                    && reason.contains("GJ/L")
-                    && reason.contains("非有限"),
-                "{reason}"
-            );
-            assert_eq!(
-                elastic_stiffness_input_issue(&model.elements[0], &model),
-                Some(reason.clone())
-            );
-            for analysis in [
-                sepika_core::model::AnalysisKind::Incremental,
-                sepika_core::model::AnalysisKind::TimeHistory,
-            ] {
-                assert!(ensure_nonlinear_input_for_kind(&model, analysis)
-                    .unwrap_err()
-                    .contains(&reason));
-            }
-            beam.g = f64::MAX;
-            assert_eq!(
-                beam.try_mass_matrix(MassOption::Consistent).err().unwrap(),
-                reason
-            );
+            assert!(ensure_nonlinear_input_for_kind(&model, analysis)
+                .unwrap_err()
+                .contains(&reason));
         }
-        model.sections[0].shape = None;
-        model.sections[0].j = 0.0;
-        model.sections[0].property_basis.area = sepika_core::model::PropertyBasis::Supplied;
-        model.sections[0].property_basis.j = sepika_core::model::PropertyBasis::Supplied;
-        model.elements[0].end_cond = [EndCondition::Fixed; 2];
-        let beam = BeamElement::try_new(&model.elements[0], &model).unwrap();
-        assert_eq!(beam.g, f64::MAX);
-        assert!(beam.local_stiffness().data.iter().all(|v| v.is_finite()));
+        beam.g = f64::MAX;
+        assert_eq!(
+            beam.try_mass_matrix(MassOption::Consistent).err().unwrap(),
+            reason
+        );
     }
+    model.sections[0].shape = None;
+    model.sections[0].j = 0.0;
+    model.sections[0].property_basis.area = sepika_core::model::PropertyBasis::Supplied;
+    model.sections[0].property_basis.j = sepika_core::model::PropertyBasis::Supplied;
+    model.elements[0].end_cond = [EndCondition::Fixed; 2];
+    let beam = BeamElement::try_new(&model.elements[0], &model).unwrap();
+    assert_eq!(beam.g, f64::MAX);
+    assert!(beam.local_stiffness().data.iter().all(|v| v.is_finite()));
 }

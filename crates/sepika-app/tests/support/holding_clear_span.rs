@@ -6,15 +6,10 @@ use sepika_solver::statics::analysis::SeismicDir;
 #[path = "frame_gravity.rs"]
 mod frame_gravity;
 
-pub fn rc_rank_portal(
-    mut model: Model,
-    circular_column: bool,
-    story_height_mm: f64,
-    beam_faces: Option<(Option<f64>, Option<f64>)>,
-) -> App {
+pub fn rc_rank_portal(mut model: Model, circular_column: bool, story_height_mm: f64) -> App {
     use sepika_core::dof::{Dof, Dof6Mask};
     use sepika_core::ids::{NodeId, SectionId};
-    use sepika_core::model::{Constraint, ElementKind, EndCondition, GirderTorsionMode, Node};
+    use sepika_core::model::{Constraint, EndCondition, GirderTorsionMode, Node};
     use sepika_core::section_shape::{CircleColumnHoop, RcCircleColumnRebar, SectionShape};
 
     model.elements.pop();
@@ -32,9 +27,10 @@ pub fn rc_rank_portal(
         Constraint::rigid_diaphragm(story, right, vec![left])
     } else {
         let master = NodeId(model.nodes.len() as u32);
+        let midpoint_x = (model.nodes[2].coord[0] + model.nodes[3].coord[0]) / 2.0;
         model.nodes.push(Node {
             id: master,
-            coord: [2000.0, 0.0, story_height_mm],
+            coord: [midpoint_x, 0.0, story_height_mm],
             restraint: Dof6Mask(0b011100),
             mass: None,
             story: Some(story),
@@ -44,12 +40,6 @@ pub fn rc_rank_portal(
     };
     model.constraints.push(floor);
     model.elements[2].end_cond = [EndCondition::Pinned; 2];
-    if let Some(faces) = beam_faces {
-        let beam = &mut model.elements[2];
-        // 梁要素では準備計算がフェース距離を更新する。
-        beam.kind = ElementKind::Fiber;
-        (beam.rigid_zone.face_i, beam.rigid_zone.face_j) = faces;
-    }
     if circular_column {
         // 両端ピンの梁・円柱が剛床回転を拘束しないので、矩形柱のねじりを保持する。
         model.girder_torsion = GirderTorsionMode::Keep;
@@ -97,7 +87,7 @@ pub fn rc_rank_portal(
     app.run_pushover();
     assert!(
         app.core.scoped.last_error.is_none(),
-        "高さ {story_height_mm} mm・円柱 {circular_column}・梁フェース {beam_faces:?}: {:?}",
+        "高さ {story_height_mm} mm・円柱 {circular_column}: {:?}",
         app.core.scoped.last_error
     );
     app.core.design_rank_auto = true;

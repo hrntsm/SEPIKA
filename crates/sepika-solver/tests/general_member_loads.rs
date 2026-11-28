@@ -35,7 +35,7 @@ fn model(kind: ElementKind, cantilever: bool) -> Model {
                 ref_vector: [0., 1., 0.],
             },
             end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.]; 2],
             plastic_zone: Some(600.),
@@ -94,51 +94,49 @@ fn close(actual: f64, expected: f64) {
 
 #[test]
 fn eccentric_vertical_girder_self_weight_keeps_its_physical_line_of_action() {
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        let mut model = model(kind, false);
-        for node in &mut model.nodes {
-            node.restraint = Dof6Mask::FREE;
-        }
-        model.elements[0].end_offsets_mm = [[1000.0, 0.0, 0.0], [-5000.0, 0.0, 3000.0]];
-        let mut section = sepika_core::section_shape::SectionShape::SteelFlatBar {
-            width: 200.0,
-            thick: 400.0,
-        }
-        .to_section(SectionId(0), "鉛直実材軸の大梁".into());
-        section.frame_use = Some(FrameSectionUse::Girder);
-        section.material = Some(MaterialId(0));
-        model.sections[0] = section;
-        model.materials[0].density = 7.85e-9;
-        let (nodal, member) =
-            sepika_load::self_weight::self_weight_case_content(&model, &LoadCfg::default())
-                .unwrap();
-        assert!(nodal.is_empty());
-        assert_eq!(member.len(), 1);
-        model.load_cases[0].nodal = nodal;
-        model.load_cases[0].member = member;
-        model.validate_local_frames().unwrap();
-        let map = DofMap::build(&model);
-        let loads = sepika_solver::common::assemble::assemble_global_f(&model, &map, LoadCaseId(0));
-        let mut total_force = [0.0; 3];
-        let mut total_moment = [0.0; 3];
-        for node in &model.nodes {
-            let force = std::array::from_fn(|axis| {
-                loads[map.active(node.id.index() * 6 + axis).unwrap() as usize]
-            });
-            let arm = sepika_core::geom::vec3::cross(node.coord, force);
-            for axis in 0..3 {
-                total_force[axis] += force[axis];
-                total_moment[axis] +=
-                    loads[map.active(node.id.index() * 6 + 3 + axis).unwrap() as usize] + arm[axis];
-            }
-        }
-        close(total_force[0], 0.0);
-        close(total_force[1], 0.0);
-        close(total_force[2], -18840.0);
-        close(total_moment[0], 0.0);
-        close(total_moment[1], 18840000.0);
-        close(total_moment[2], 0.0);
+    let kind = ElementKind::Beam;
+    let mut model = model(kind, false);
+    for node in &mut model.nodes {
+        node.restraint = Dof6Mask::FREE;
     }
+    model.elements[0].end_offsets_mm = [[1000.0, 0.0, 0.0], [-5000.0, 0.0, 3000.0]];
+    let mut section = sepika_core::section_shape::SectionShape::SteelFlatBar {
+        width: 200.0,
+        thick: 400.0,
+    }
+    .to_section(SectionId(0), "鉛直実材軸の大梁".into());
+    section.frame_use = Some(FrameSectionUse::Girder);
+    section.material = Some(MaterialId(0));
+    model.sections[0] = section;
+    model.materials[0].density = 7.85e-9;
+    let (nodal, member) =
+        sepika_load::self_weight::self_weight_case_content(&model, &LoadCfg::default()).unwrap();
+    assert!(nodal.is_empty());
+    assert_eq!(member.len(), 1);
+    model.load_cases[0].nodal = nodal;
+    model.load_cases[0].member = member;
+    model.validate_local_frames().unwrap();
+    let map = DofMap::build(&model);
+    let loads = sepika_solver::common::assemble::assemble_global_f(&model, &map, LoadCaseId(0));
+    let mut total_force = [0.0; 3];
+    let mut total_moment = [0.0; 3];
+    for node in &model.nodes {
+        let force = std::array::from_fn(|axis| {
+            loads[map.active(node.id.index() * 6 + axis).unwrap() as usize]
+        });
+        let arm = sepika_core::geom::vec3::cross(node.coord, force);
+        for axis in 0..3 {
+            total_force[axis] += force[axis];
+            total_moment[axis] +=
+                loads[map.active(node.id.index() * 6 + 3 + axis).unwrap() as usize] + arm[axis];
+        }
+    }
+    close(total_force[0], 0.0);
+    close(total_force[1], 0.0);
+    close(total_force[2], -18840.0);
+    close(total_moment[0], 0.0);
+    close(total_moment[1], 18840000.0);
+    close(total_moment[2], 0.0);
 }
 
 fn run(model: &Model) -> ResponseResult {
@@ -192,20 +190,19 @@ fn run_with_tolerance(
 
 #[test]
 fn all_fixed_static_keeps_udl_end_and_midspan_forces_for_each_input_kind() {
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        let model = model(kind, false);
-        let result = linear_static_once(&model, LoadCaseId(0)).unwrap();
-        assert_eq!(result.member_forces.len(), 1);
-        for &(x, f) in &result.member_forces[0].1.at {
-            close(f[1], -3000. + 6000. * x);
-            close(f[5], 3e6 - 18e6 * x + 18e6 * x * x);
-        }
+    let kind = ElementKind::Beam;
+    let model = model(kind, false);
+    let result = linear_static_once(&model, LoadCaseId(0)).unwrap();
+    assert_eq!(result.member_forces.len(), 1);
+    for &(x, f) in &result.member_forces[0].1.at {
+        close(f[1], -3000. + 6000. * x);
+        close(f[5], 3e6 - 18e6 * x + 18e6 * x * x);
     }
 }
 
 #[test]
 fn cantilever_long_term_material_response_and_records_match_independent_elastic_values() {
-    let kind = ElementKind::Fiber;
+    let kind = ElementKind::Beam;
     let model = model(kind, true);
     let result = run(&model);
     let record = result.recording.unwrap();
@@ -223,41 +220,40 @@ fn cantilever_long_term_material_response_and_records_match_independent_elastic_
 
 #[test]
 fn zero_reduced_gravity_retains_loaded_fixed_beam_at_initial_and_following_records() {
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        let mut model = model(kind, false);
-        let mut node = model.nodes[1].clone();
-        node.id = NodeId(2);
-        node.coord[0] = 7000.;
-        node.restraint = Dof6Mask(0b111110);
-        model.nodes.push(node);
-        let mut extra = model.elements[0].clone();
-        extra.id = ElemId(1);
-        extra.nodes = smallvec::smallvec![NodeId(1), NodeId(2)];
-        extra.plastic_zone = Some(100.);
-        model.elements.push(extra);
-        let map = DofMap::build(&model);
-        let reducer = Reducer::build(&model, &map);
-        assert_eq!(reducer.n_indep, 1);
-        let result = run(&model);
-        assert!(result.applied_long_term);
-        let record = result.recording.unwrap();
-        for frame in &record.member_forces {
-            let at = &frame[0].as_ref().unwrap().at;
-            close(at[0].1[1], -3000.);
-            close(at[1].1[1], 3000.);
-            close(at[0].1[5], 3e6);
-            close(at[1].1[5], 3e6);
-        }
-        for &(x, f) in &record.peak_member_forces[0].as_ref().unwrap().at {
-            close(f[5], 3e6 - 18e6 * x + 18e6 * x * x);
-        }
+    let kind = ElementKind::Beam;
+    let mut model = model(kind, false);
+    let mut node = model.nodes[1].clone();
+    node.id = NodeId(2);
+    node.coord[0] = 7000.;
+    node.restraint = Dof6Mask(0b111110);
+    model.nodes.push(node);
+    let mut extra = model.elements[0].clone();
+    extra.id = ElemId(1);
+    extra.nodes = smallvec::smallvec![NodeId(1), NodeId(2)];
+    extra.plastic_zone = Some(100.);
+    model.elements.push(extra);
+    let map = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &map);
+    assert_eq!(reducer.n_indep, 1);
+    let result = run(&model);
+    assert!(result.applied_long_term);
+    let record = result.recording.unwrap();
+    for frame in &record.member_forces {
+        let at = &frame[0].as_ref().unwrap().at;
+        close(at[0].1[1], -3000.);
+        close(at[1].1[1], 3000.);
+        close(at[0].1[5], 3e6);
+        close(at[1].1[5], 3e6);
+    }
+    for &(x, f) in &record.peak_member_forces[0].as_ref().unwrap().at {
+        close(f[5], 3e6 - 18e6 * x + 18e6 * x * x);
     }
 }
 
 #[test]
 fn load_only_updates_material_end_equilibrium_work_and_checkpoint_without_accumulation() {
     for fy in [235., 1e10] {
-        let mut model = model(ElementKind::Fiber, false);
+        let mut model = model(ElementKind::Beam, false);
         model.materials[0].fy = Some(fy);
         let ctx = Ctx { model: &model };
         let build = || {
@@ -337,7 +333,7 @@ fn load_only_updates_material_end_equilibrium_work_and_checkpoint_without_accumu
 
 #[test]
 fn plastic_fixed_mp_member_load_clear_retains_history_and_support_moments() {
-    let kind = ElementKind::Fiber;
+    let kind = ElementKind::Beam;
     let mut model = model(kind, false);
     model.materials[0].fy = Some(235.);
     let ctx = Ctx { model: &model };
@@ -387,7 +383,7 @@ fn plastic_fixed_mp_member_load_clear_retains_history_and_support_moments() {
 
 #[test]
 fn mixed_time_history_member_rhs_keeps_axial_displacement_and_physical_records() {
-    let kind = ElementKind::Fiber;
+    let kind = ElementKind::Beam;
     let mut model = model(kind, false);
     let mut node = model.nodes[1].clone();
     node.id = NodeId(2);
@@ -397,7 +393,7 @@ fn mixed_time_history_member_rhs_keeps_axial_displacement_and_physical_records()
     let mut legacy = model.elements[0].clone();
     legacy.id = ElemId(1);
     legacy.kind = ElementKind::Beam;
-    legacy.force_regime = ForceRegime::UniaxialBendingShear;
+    legacy.force_regime = ForceRegime::ConcentratedSpring;
     legacy.nodes = smallvec::smallvec![NodeId(1), NodeId(2)];
     legacy.plastic_zone = Some(100.);
     model.elements.push(legacy);
@@ -445,41 +441,40 @@ fn mixed_time_history_member_rhs_keeps_axial_displacement_and_physical_records()
 
 #[test]
 fn all_fixed_time_history_retains_loaded_end_forces_at_every_recorded_step() {
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        let model = model(kind, false);
-        let map = DofMap::build(&model);
-        let reducer = Reducer::build(&model, &map);
-        assert_eq!(reducer.n_indep, 0);
-        for enabled in [true, false] {
-            let result = run_with_long_term(&model, enabled).unwrap();
-            assert_eq!(result.time, vec![0.0, 0.001, 0.002, 0.003]);
-            let record = result.recording.unwrap();
-            assert_eq!(record.member_forces.len(), 4);
-            let factor = if enabled { 1.0 } else { 0.0 };
-            for frame in &record.member_forces {
-                let at = &frame[0].as_ref().unwrap().at;
-                close(at[0].1[1], factor * -3000.0);
-                close(at[1].1[1], factor * 3000.0);
-                close(at[0].1[5], factor * 3e6);
-                close(at[1].1[5], factor * 3e6);
-            }
-            for &(x, f) in &record.peak_member_forces[0].as_ref().unwrap().at {
-                close(f[1], factor * (-3000.0 + 6000.0 * x));
-                close(f[5], factor * (3e6 - 18e6 * x + 18e6 * x * x));
-            }
-            assert!(record
-                .node_disp
-                .iter()
-                .flatten()
-                .flatten()
-                .all(|v| *v == 0.0));
+    let kind = ElementKind::Beam;
+    let model = model(kind, false);
+    let map = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &map);
+    assert_eq!(reducer.n_indep, 0);
+    for enabled in [true, false] {
+        let result = run_with_long_term(&model, enabled).unwrap();
+        assert_eq!(result.time, vec![0.0, 0.001, 0.002, 0.003]);
+        let record = result.recording.unwrap();
+        assert_eq!(record.member_forces.len(), 4);
+        let factor = if enabled { 1.0 } else { 0.0 };
+        for frame in &record.member_forces {
+            let at = &frame[0].as_ref().unwrap().at;
+            close(at[0].1[1], factor * -3000.0);
+            close(at[1].1[1], factor * 3000.0);
+            close(at[0].1[5], factor * 3e6);
+            close(at[1].1[5], factor * 3e6);
         }
+        for &(x, f) in &record.peak_member_forces[0].as_ref().unwrap().at {
+            close(f[1], factor * (-3000.0 + 6000.0 * x));
+            close(f[5], factor * (3e6 - 18e6 * x + 18e6 * x * x));
+        }
+        assert!(record
+            .node_disp
+            .iter()
+            .flatten()
+            .flatten()
+            .all(|v| *v == 0.0));
     }
 }
 
 #[test]
 fn all_fixed_time_history_reports_member_load_failure_and_keeps_empty_model_uncomputed() {
-    let mut model = model(ElementKind::Fiber, false);
+    let mut model = model(ElementKind::Beam, false);
     model.load_cases[0].member[0].kind = MemberLoadKind::Distributed {
         a: 0.0,
         b: 6000.0,
@@ -499,7 +494,7 @@ fn all_fixed_time_history_reports_member_load_failure_and_keeps_empty_model_unco
 #[test]
 fn concentrated_axial_cantilever_public_time_history_records_equilibrium_and_reaction() {
     let mut model = model(ElementKind::Beam, false);
-    model.elements[0].force_regime = ForceRegime::UniaxialBendingShear;
+    model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
     model.nodes[1].coord[0] = 1000.0;
     model.nodes[1].restraint = Dof6Mask(0b111110);
     model.load_cases[0].member = vec![MemberLoad::manual(
@@ -558,7 +553,7 @@ fn concentrated_internal_force_at_record(model: &Model, u: &[[f64; 6]]) -> Vec<f
 fn concentrated_transverse_public_time_history_records_udl_and_point_equilibrium() {
     for point in [false, true] {
         let mut model = model(ElementKind::Beam, true);
-        model.elements[0].force_regime = ForceRegime::UniaxialBendingShear;
+        model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
         if point {
             model.load_cases[0].member[0].kind = MemberLoadKind::Point {
                 a: 3000.0,
@@ -707,7 +702,7 @@ fn plastic_end_springs_public_time_history_with_tangent_damping_remains_finite()
     model.sections[0].iy = 1e8;
     model.sections[0].iz = 1e8;
     model.materials[0].fy = Some(20.0);
-    model.elements[0].force_regime = ForceRegime::UniaxialBendingShear;
+    model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
     model.load_cases.clear();
     let map = DofMap::build(&model);
     let reducer = Reducer::build(&model, &map);
@@ -772,7 +767,7 @@ fn initial_stiffness_damping_public_time_history_keeps_unloaded_basis_after_plas
     model.sections[0].iy = 1e8;
     model.sections[0].iz = 1e8;
     model.materials[0].fy = Some(20.0);
-    model.elements[0].force_regime = ForceRegime::UniaxialBendingShear;
+    model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
     model.load_cases[0].member.clear();
     model.load_cases[0].nodal = vec![
         NodalLoad {

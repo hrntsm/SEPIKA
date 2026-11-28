@@ -55,7 +55,7 @@ fn sdof_model() -> Model {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -553,14 +553,14 @@ fn fiber_column_model(fy: f64) -> Model {
         ],
         elements: vec![ElementData {
             id: ElemId(0),
-            kind: ElementKind::Fiber,
+            kind: ElementKind::Beam,
             nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
             section: Some(SectionId(0)),
             local_axis: LocalAxis {
                 ref_vector: [1.0, 0.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -1036,7 +1036,7 @@ fn test_maxwell_damper_reduces_free_vibration() {
                     ref_vector: [0.0, 0.0, 1.0],
                 },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -1381,7 +1381,7 @@ fn support_spring_sdof_model(k: f64, m: f64) -> Model {
                 ref_vector: [0.0, 1.0, 0.0],
             },
             end_cond: [EndCondition::Pinned, EndCondition::Pinned],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -1616,7 +1616,7 @@ fn rc_reference_actual_entries_use_material_strength_for_pushover_and_nominal_fo
     rebar.fc = None;
     rebar.fy = Some(345.0);
     model.materials.push(rebar);
-    model.elements[0].force_regime = ForceRegime::UniaxialBendingShear;
+    model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
     model.set_member_hysteresis(ElemId(1), HysteresisModel::Takeda);
     model.set_member_rc_beam_reference(
         ElemId(1),
@@ -1673,7 +1673,7 @@ fn concrete_auto_time_history_unloads_and_reloads_like_explicit_origin_oriented(
     use sepika_core::ids::LoadCaseId;
     use sepika_core::model::{HysteresisModel, LoadCase, LoadCaseKind, LoadSource, NodalLoad};
     let mut model = sdof_model();
-    model.elements[0].kind = ElementKind::Fiber;
+    model.elements[0].kind = ElementKind::Beam;
     model.elements[0].plastic_zone = Some(400.0);
     model.materials[0].category = MaterialCategory::Concrete;
     model.materials[0].young = 30000.0;

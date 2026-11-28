@@ -62,7 +62,7 @@ fn cantilever(material: Material, damper_weight: bool) -> Model {
                 ref_vector: [1.0, 0.0, 0.0],
             },
             end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::UniaxialBendingShear,
+            force_regime: ForceRegime::ConcentratedSpring,
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0; 3]; 2],
             plastic_zone: None,
@@ -299,7 +299,7 @@ fn rcとsrcの断面の配筋に鉄筋を割り当てると解析できる() {
             ..rebar()
         });
         if is_src {
-            model.elements[0].force_regime = ForceRegime::AxialBendingInteract;
+            model.elements[0].force_regime = ForceRegime::Fiber;
             section.steel_material = Some(MaterialId(2));
             model.materials.push(Material {
                 id: MaterialId(2),

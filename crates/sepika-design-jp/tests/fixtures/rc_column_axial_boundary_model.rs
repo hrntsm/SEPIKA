@@ -93,7 +93,7 @@ pub fn column_model(circle: bool, axial_load_n: f64) -> Model {
             ref_vector: [1.0, 0.0, 0.0],
         },
         end_cond: [EndCondition::Fixed; 2],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0; 3]; 2],
         plastic_zone: None,

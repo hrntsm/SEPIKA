@@ -48,7 +48,7 @@ pub fn model() -> Model {
             ref_vector: [0., 0., 1.],
         },
         end_cond: [EndCondition::Pinned; 2],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, -300.]; 2],
         plastic_zone: None,

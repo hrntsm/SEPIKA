@@ -214,7 +214,7 @@ fn normal_model(kind: RcKind, shared: bool) -> (Model, SectionId) {
                 },
             },
             end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,

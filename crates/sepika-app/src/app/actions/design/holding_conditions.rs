@@ -10,7 +10,7 @@ impl App {
             .elements
             .iter()
             .filter(|e| {
-                matches!(e.kind, ElementKind::Beam | ElementKind::Fiber)
+                matches!(e.kind, ElementKind::Beam)
                     && e.nodes.len() == 2
                     && matches!(
                         MemberKind::try_of_element(e, model),

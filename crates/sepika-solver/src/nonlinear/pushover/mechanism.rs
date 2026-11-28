@@ -67,10 +67,7 @@ pub(crate) fn compute_static_indeterminacy(model: &Model, dir: SeismicDir) -> us
     let mut counted = vec![false; model.nodes.len()];
     let mut m = 0usize;
     for e in &model.elements {
-        let is_line = matches!(
-            e.kind,
-            ElementKind::Beam | ElementKind::Fiber | ElementKind::Brace { .. }
-        );
+        let is_line = matches!(e.kind, ElementKind::Beam | ElementKind::Brace { .. });
         if !is_line || e.nodes.len() != 2 {
             continue;
         }

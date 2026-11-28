@@ -122,6 +122,32 @@ impl EditCommand for SetSectionMaterial {
     }
 }
 
+/// 柱・大梁の非線形解析方式を変更する。
+pub struct SetMemberForceRegime {
+    pub elem: ElemId,
+    pub method: sepika_core::model::ForceRegime,
+}
+
+impl EditCommand for SetMemberForceRegime {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let Some(elem) = model.elements.get_mut(self.elem.index()).filter(|elem| {
+            elem.id == self.elem
+                && elem.kind == sepika_core::model::ElementKind::Beam
+                && elem.force_regime != self.method
+        }) else {
+            return Box::new(Noop);
+        };
+        Box::new(Self {
+            elem: self.elem,
+            method: std::mem::replace(&mut elem.force_regime, self.method),
+        })
+    }
+
+    fn label(&self) -> &str {
+        "部材の非線形解析方式変更"
+    }
+}
+
 /// 部材の履歴則（復元力特性）変更（各履歴則の原典による）。
 /// `HysteresisModel::Auto` を指定すると個別指定を解除し既定へ戻す。
 pub struct SetMemberHysteresis {

@@ -6,6 +6,12 @@ use sepika_core::model::{
     EndCondition, FrameSectionUse, LocalAxis, Material, MaterialCategory, Node, Section,
 };
 
+fn member_strength_issue(data: &ElementData, model: &Model) -> Option<String> {
+    let method =
+        regime::frame_analysis_method(data, model, Some(AnalysisKind::Incremental)).unwrap();
+    input_check::member_strength_issue(data, model, method)
+}
+
 fn make_diaphragm_model() -> Model {
     let mut model = Model {
         nodes: vec![
@@ -131,7 +137,7 @@ fn elastic_wall_girder_model() -> Model {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed; 2],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -157,97 +163,81 @@ fn wall_girder_role_keeps_elastic_stiffness_force_mass_and_hinge_contract() {
     let mut bare_model = model.clone();
     bare_model.elements.retain(|e| e.kind != ElementKind::Wall);
     let bare = BeamElement::new(&model.elements[0], &bare_model);
-    for element_kind in [ElementKind::Beam, ElementKind::Fiber] {
-        for regime in [
-            ForceRegime::Auto,
-            ForceRegime::UniaxialBendingShear,
-            ForceRegime::AxialBendingInteract,
-        ] {
-            model.elements[0].kind = element_kind;
-            model.elements[0].force_regime = regime;
-            model.set_member_rc_beam_reference(
-                ElemId(0),
-                Some(sepika_core::model::RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce),
+    for regime in [ForceRegime::Fiber, ForceRegime::ConcentratedSpring] {
+        model.elements[0].force_regime = regime;
+        model.set_member_rc_beam_reference(
+            ElemId(0),
+            Some(sepika_core::model::RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce),
+        );
+        let data = &model.elements[0];
+        assert!(is_elastic_wall_girder(&model, data));
+        assert!(member_strength_issue(data, &model).is_none());
+        assert!(rc_beam_reference_input_issue(
+            data,
+            &model,
+            AnalysisKind::Incremental,
+            StrengthBasis::Nominal
+        )
+        .is_none());
+        assert!(!nonlinear_input_issues(&model)
+            .iter()
+            .any(|issue| issue.contains("部材 ID 0")));
+        let beam = BeamElement::new(data, &model);
+        assert_eq!(beam.mass_properties, bare.mass_properties);
+        let baseline_mass = [
+            beam.mass_matrix(MassOption::Lumped),
+            beam.mass_matrix(MassOption::Consistent),
+        ];
+        assert_eq!(beam.a, 100.0 * bare.a);
+        assert_eq!(beam.iy, 100.0 * bare.iy);
+        assert_eq!(beam.iz, 100.0 * bare.iz);
+        for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
+            let ctx = Ctx { model: &model };
+            let mut behavior =
+                build_nonlinear_behavior(data, &model, StrengthBasis::MaterialStrength, kind, None);
+            assert_eq!(
+                behavior.tangent_stiffness(&ctx).data,
+                beam.tangent_stiffness(&ctx).data
             );
-            let data = &model.elements[0];
-            assert!(is_elastic_wall_girder(&model, data));
-            assert!(input_check::member_strength_issue(data, &model).is_none());
-            assert!(rc_beam_reference_input_issue(
+            for (option, expected) in [MassOption::Lumped, MassOption::Consistent]
+                .into_iter()
+                .zip(&baseline_mass)
+            {
+                assert_eq!(behavior.mass_matrix(option).data, expected.data);
+            }
+            let mut increment = LocalVec {
+                data: smallvec::smallvec![0.0; 12],
+            };
+            increment.data[6] = 50.0;
+            behavior.update_state(&increment, true, &ctx).unwrap();
+            let expected_axial_force = 100.0 * 20000.0 * (300.0 * 600.0) / 5000.0 * 50.0;
+            assert!((behavior.internal_force(&ctx).data[6] - expected_axial_force).abs() < 1e-6);
+            assert_eq!(
+                behavior.tangent_stiffness(&ctx).data,
+                beam.tangent_stiffness(&ctx).data
+            );
+            assert!(behavior.fiber_section_states().is_none());
+            assert!(behavior.ductility_probe().is_none());
+            assert!(behavior.end_spring_rotations().is_none());
+            let view = build_hinge_view(
                 data,
                 &model,
-                AnalysisKind::Incremental,
-                StrengthBasis::Nominal
+                StrengthBasis::MaterialStrength,
+                kind,
+                0.0,
+                8,
+                24,
             )
-            .is_none());
-            assert!(!nonlinear_input_issues(&model)
-                .iter()
-                .any(|issue| issue.contains("部材 ID 0")));
-            let beam = BeamElement::new(data, &model);
-            assert_eq!(beam.mass_properties, bare.mass_properties);
-            let baseline_mass = [
-                beam.mass_matrix(MassOption::Lumped),
-                beam.mass_matrix(MassOption::Consistent),
-            ];
-            assert_eq!(beam.a, 100.0 * bare.a);
-            assert_eq!(beam.iy, 100.0 * bare.iy);
-            assert_eq!(beam.iz, 100.0 * bare.iz);
-            for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
-                let ctx = Ctx { model: &model };
-                let mut behavior = build_nonlinear_behavior(
-                    data,
-                    &model,
-                    StrengthBasis::MaterialStrength,
-                    kind,
-                    None,
-                );
-                assert_eq!(
-                    behavior.tangent_stiffness(&ctx).data,
-                    beam.tangent_stiffness(&ctx).data
-                );
-                for (option, expected) in [MassOption::Lumped, MassOption::Consistent]
-                    .into_iter()
-                    .zip(&baseline_mass)
-                {
-                    assert_eq!(behavior.mass_matrix(option).data, expected.data);
-                }
-                let mut increment = LocalVec {
-                    data: smallvec::smallvec![0.0; 12],
-                };
-                increment.data[6] = 50.0;
-                behavior.update_state(&increment, true, &ctx).unwrap();
-                let expected_axial_force = 100.0 * 20000.0 * (300.0 * 600.0) / 5000.0 * 50.0;
-                assert!(
-                    (behavior.internal_force(&ctx).data[6] - expected_axial_force).abs() < 1e-6
-                );
-                assert_eq!(
-                    behavior.tangent_stiffness(&ctx).data,
-                    beam.tangent_stiffness(&ctx).data
-                );
-                assert!(behavior.fiber_section_states().is_none());
-                assert!(behavior.ductility_probe().is_none());
-                assert!(behavior.end_spring_rotations().is_none());
-                let view = build_hinge_view(
-                    data,
-                    &model,
-                    StrengthBasis::MaterialStrength,
-                    kind,
-                    0.0,
-                    8,
-                    24,
-                )
-                .unwrap();
-                assert_eq!(view.model, AnalysisHingeModel::Other);
-                assert!(view
-                    .unavailability_reason
-                    .unwrap()
-                    .contains("材料降伏は評価しません"));
-                assert!(
-                    view.backbone.is_none()
-                        && view.mn_surface.is_none()
-                        && view.mn_linear.is_none()
-                );
-                assert!(!resolves_to_concentrated_spring(data, &model));
-            }
+            .unwrap();
+            assert_eq!(view.model, AnalysisHingeModel::Other);
+            assert!(view
+                .unavailability_reason
+                .unwrap()
+                .contains("材料降伏は評価しません"));
+            assert!(
+                view.backbone.is_none() && view.mn_surface.is_none() && view.mn_linear.is_none()
+            );
+            assert!(!resolves_to_concentrated_spring(data, &model));
         }
     }
 }
@@ -255,27 +245,23 @@ fn wall_girder_role_keeps_elastic_stiffness_force_mass_and_hinge_contract() {
 #[test]
 fn wall_girder_diagnostic_keeps_common_geometry_and_mass_requirements() {
     let mut model = elastic_wall_girder_model();
-    assert!(input_check::member_strength_issue(&model.elements[0], &model).is_none());
+    assert!(member_strength_issue(&model.elements[0], &model).is_none());
     model.materials[0].fc = None;
-    assert!(
-        input_check::member_strength_issue(&model.elements[0], &model)
-            .unwrap()
-            .contains("Fc")
-    );
+    assert!(member_strength_issue(&model.elements[0], &model)
+        .unwrap()
+        .contains("Fc"));
     model.materials[0].fc = Some(24.0);
     if let Some(sepika_core::section_shape::SectionShape::RcBeamRect { rebar, .. }) =
         &mut model.sections[0].shape
     {
         rebar.cover = 400.0;
     }
-    assert!(input_check::member_strength_issue(&model.elements[0], &model).is_some());
+    assert!(member_strength_issue(&model.elements[0], &model).is_some());
     let mut model = elastic_wall_girder_model();
     model.elements.retain(|e| e.kind != ElementKind::Wall);
-    assert!(
-        input_check::member_strength_issue(&model.elements[0], &model)
-            .unwrap()
-            .contains("主筋")
-    );
+    assert!(member_strength_issue(&model.elements[0], &model)
+        .unwrap()
+        .contains("主筋"));
 }
 
 #[test]
@@ -300,7 +286,7 @@ fn wall_girder_does_not_require_a_shear_reinforcement_material_category() {
 fn assert_wall_girder_factory_rejection(model: &Model) -> String {
     let data = &model.elements[0];
     assert!(crate::frame::beam::is_elastic_wall_girder(model, data));
-    let expected = input_check::member_strength_issue(data, model).expect("共通入力不備を診断する");
+    let expected = member_strength_issue(data, model).expect("共通入力不備を診断する");
     assert!(expected.contains("部材 ID 0"));
     assert!(nonlinear_input_issues(model).contains(&expected));
     for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
@@ -400,25 +386,24 @@ fn elastic_wall_girder_requires_positive_finite_actual_young_for_every_section()
         model.materials.push(material);
         model.sections[0].material = Some(MaterialId(1));
         model.sections[0].frame_use = Some(FrameSectionUse::Girder);
-        for kind in [ElementKind::Beam, ElementKind::Fiber] {
-            model.elements[0].kind = kind;
-            model.materials[1].young = 20000.0;
-            assert!(
-                input_check::member_strength_issue(&model.elements[0], &model).is_none(),
-                "{:?}",
-                input_check::member_strength_issue(&model.elements[0], &model)
-            );
-            build_nonlinear_behavior(
-                &model.elements[0],
-                &model,
-                StrengthBasis::Nominal,
-                AnalysisKind::Incremental,
-                None,
-            );
-            for young in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-                model.materials[1].young = young;
-                assert!(assert_wall_girder_factory_rejection(&model).contains("ヤング係数 E"));
-            }
+        let kind = ElementKind::Beam;
+        model.elements[0].kind = kind;
+        model.materials[1].young = 20000.0;
+        assert!(
+            member_strength_issue(&model.elements[0], &model).is_none(),
+            "{:?}",
+            member_strength_issue(&model.elements[0], &model)
+        );
+        build_nonlinear_behavior(
+            &model.elements[0],
+            &model,
+            StrengthBasis::Nominal,
+            AnalysisKind::Incremental,
+            None,
+        );
+        for young in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            model.materials[1].young = young;
+            assert!(assert_wall_girder_factory_rejection(&model).contains("ヤング係数 E"));
         }
     }
 }
@@ -426,133 +411,131 @@ fn elastic_wall_girder_requires_positive_finite_actual_young_for_every_section()
 #[test]
 fn elastic_wall_girders_reject_invalid_adopted_shear_modulus() {
     use crate::frame::beam::BeamElement;
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        let mut model = elastic_wall_girder_model();
-        for data in &mut model.elements[..2] {
-            data.kind = kind;
-        }
-        for (shear, poisson) in [
-            (Some(f64::NAN), 0.3),
-            (Some(f64::INFINITY), 0.3),
-            (Some(-1.0), 0.3),
-            (Some(0.0), 0.3),
-            (None, -1.0),
-            (None, -2.0),
-        ] {
-            model.materials[0].shear = shear;
-            model.materials[0].poisson = poisson;
-            for data in &model.elements[..2] {
-                let expected = match BeamElement::try_new(data, &model) {
-                    Ok(_) => panic!("壁上下梁G={shear:?}/nu={poisson}が受理された"),
-                    Err(error) => error,
-                };
-                assert!(expected.contains(&format!("部材 ID {}", data.id.0)));
-                assert_eq!(
-                    input_check::member_strength_issue(data, &model),
-                    Some(expected.clone())
-                );
-                assert!(nonlinear_input_issues(&model).contains(&expected));
-            }
-            assert_wall_girder_factory_rejection(&model);
-        }
-        model.materials[0].shear = Some(80000.0);
+    let kind = ElementKind::Beam;
+    let mut model = elastic_wall_girder_model();
+    for data in &mut model.elements[..2] {
+        data.kind = kind;
+    }
+    for (shear, poisson) in [
+        (Some(f64::NAN), 0.3),
+        (Some(f64::INFINITY), 0.3),
+        (Some(-1.0), 0.3),
+        (Some(0.0), 0.3),
+        (None, -1.0),
+        (None, -2.0),
+    ] {
+        model.materials[0].shear = shear;
+        model.materials[0].poisson = poisson;
         for data in &model.elements[..2] {
-            assert!(input_check::member_strength_issue(data, &model).is_none());
-            assert!(BeamElement::try_new(data, &model).is_ok());
-            build_nonlinear_behavior(
-                data,
-                &model,
-                StrengthBasis::Nominal,
-                AnalysisKind::Incremental,
-                None,
-            );
+            let expected = match BeamElement::try_new(data, &model) {
+                Ok(_) => panic!("壁上下梁G={shear:?}/nu={poisson}が受理された"),
+                Err(error) => error,
+            };
+            assert!(expected.contains(&format!("部材 ID {}", data.id.0)));
+            assert_eq!(member_strength_issue(data, &model), Some(expected.clone()));
+            assert!(nonlinear_input_issues(&model).contains(&expected));
         }
+        assert_wall_girder_factory_rejection(&model);
+    }
+    model.materials[0].shear = Some(80000.0);
+    for data in &model.elements[..2] {
+        assert!(member_strength_issue(data, &model).is_none());
+        assert!(BeamElement::try_new(data, &model).is_ok());
+        build_nonlinear_behavior(
+            data,
+            &model,
+            StrengthBasis::Nominal,
+            AnalysisKind::Incremental,
+            None,
+        );
     }
 }
 
 #[test]
 fn elastic_wall_girder_factory_rejects_common_geometry_category_and_mass_errors() {
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        for invalid in 0..3 {
-            let mut model = elastic_wall_girder_model();
-            model.elements[0].kind = kind;
-            match invalid {
-                0 => {
-                    if let Some(sepika_core::section_shape::SectionShape::RcBeamRect {
-                        rebar,
-                        ..
-                    }) = &mut model.sections[0].shape
-                    {
-                        rebar.cover = 400.0;
-                    }
+    let kind = ElementKind::Beam;
+    for invalid in 0..3 {
+        let mut model = elastic_wall_girder_model();
+        model.elements[0].kind = kind;
+        match invalid {
+            0 => {
+                if let Some(sepika_core::section_shape::SectionShape::RcBeamRect {
+                    rebar, ..
+                }) = &mut model.sections[0].shape
+                {
+                    rebar.cover = 400.0;
                 }
-                1 => model.materials[0].category = MaterialCategory::Rebar,
-                _ => model.materials[0].density = f64::NAN,
             }
-            assert_wall_girder_factory_rejection(&model);
+            1 => model.materials[0].category = MaterialCategory::Rebar,
+            _ => model.materials[0].density = f64::NAN,
         }
+        assert_wall_girder_factory_rejection(&model);
     }
 }
 
-/// フォースレジームの解決: 明示指定はそのまま、Auto はトポロジ
-/// （剛床所属 × 鉛直材か）から判定する。
 #[test]
-fn test_resolve_force_regime_explicit_and_auto() {
-    let model = make_diaphragm_model();
-    let make = |id: u32, nodes: [NodeId; 2], force_regime: ForceRegime| ElementData {
-        id: ElemId(id),
+fn nonlinear_frame_default_is_fiber_with_or_without_diaphragm_membership() {
+    use sepika_core::ids::StoryId;
+    use sepika_core::model::{Constraint, Story};
+
+    let mut model = make_diaphragm_model();
+    model.nodes[1].coord[2] = 3000.0;
+    let base = StoryId(0);
+    let top = StoryId(1);
+    model.stories = vec![
+        Story::new(base, "1F".into(), Some(0.0), Some(0.0)),
+        Story::new(top, "2F".into(), Some(3000.0), Some(0.0)),
+    ];
+    for (node, story) in model.nodes.iter_mut().zip([base, top, top]) {
+        node.story = Some(story);
+        model.stories[story.index()].node_ids.push(node.id);
+    }
+    model.constraints = vec![Constraint::rigid_diaphragm(top, NodeId(2), vec![NodeId(1)])];
+
+    let make = |id, nodes: [NodeId; 2], section| ElementData {
+        id,
         kind: ElementKind::Beam,
-        nodes: smallvec::smallvec![nodes[0], nodes[1]],
-        section: Some(if nodes[0] == NodeId(0) && nodes[1] == NodeId(2) {
-            SectionId(1)
-        } else {
-            SectionId(0)
-        }),
+        nodes: nodes.into_iter().collect(),
+        section: Some(section),
         local_axis: LocalAxis {
             ref_vector: [0.0, 1.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
         spring: None,
     };
 
-    let beam_explicit = make(0, [NodeId(0), NodeId(1)], ForceRegime::UniaxialBendingShear);
-    assert!(matches!(
-        resolve_force_regime(&beam_explicit, &model),
-        ResolvedRegime::ConcentratedSpring
-    ));
-    let col_explicit = make(1, [NodeId(0), NodeId(2)], ForceRegime::AxialBendingInteract);
-    assert!(matches!(
-        resolve_force_regime(&col_explicit, &model),
-        ResolvedRegime::Fiber
-    ));
-    let col_explicit_spring = make(2, [NodeId(0), NodeId(2)], ForceRegime::UniaxialBendingShear);
-    assert!(matches!(
-        resolve_force_regime(&col_explicit_spring, &model),
-        ResolvedRegime::ConcentratedSpring
-    ));
-
-    let beam_auto = make(0, [NodeId(0), NodeId(1)], ForceRegime::Auto);
-    assert!(matches!(
-        resolve_force_regime(&beam_auto, &model),
-        ResolvedRegime::ConcentratedSpring
-    ));
-    let col_auto = make(1, [NodeId(0), NodeId(2)], ForceRegime::Auto);
-    assert!(matches!(
-        resolve_force_regime(&col_auto, &model),
-        ResolvedRegime::Fiber
-    ));
+    model.elements = vec![
+        make(ElemId(0), [NodeId(2), NodeId(1)], SectionId(0)),
+        make(ElemId(1), [NodeId(0), NodeId(2)], SectionId(1)),
+    ];
+    model.validate().unwrap();
+    for on_diaphragm in [true, false] {
+        for node in [NodeId(1), NodeId(2)] {
+            assert_eq!(model.node_on_rigid_diaphragm(node), on_diaphragm);
+        }
+        for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
+            let behaviors = prepare_nonlinear_elements(&model, kind, StrengthBasis::Nominal)
+                .unwrap_or_else(|reason| panic!("{kind:?}, 剛床={on_diaphragm}: {reason}"))
+                .build(&[]);
+            assert_eq!(behaviors.len(), 2);
+            for (data, behavior) in model.elements.iter().zip(behaviors) {
+                assert!(
+                    behavior
+                        .fiber_section_states()
+                        .is_some_and(|sections| !sections.is_empty()),
+                    "{kind:?}, 剛床={on_diaphragm}, 部材 ID {}: ファイバー断面の状態なし",
+                    data.id.0
+                );
+            }
+        }
+        model.constraints.clear();
+    }
 }
 
-/// 線形弾性解析の要素生成は `ForceRegime` に依らず弾性 `BeamElement`。
-///
-/// 剛床に載る梁は `resolve_force_regime` では `ConcentratedSpring` に判定されるが、
-/// これは非線形解析だけの振り分けである。線形側がこれに従うと
-/// (1) 材端ばねが直列に入って弾性剛性が落ち、(2) 材端集中ばね梁は
-/// `recover_forces` を持たないため部材内力が丸ごと欠落する。
 #[test]
 fn test_build_behavior_linear_is_always_elastic_beam() {
     let model = make_diaphragm_model();
@@ -565,13 +548,14 @@ fn test_build_behavior_linear_is_always_elastic_beam() {
             ref_vector: [0.0, 1.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
         spring: None,
     };
-    let beam = make([NodeId(0), NodeId(1)]);
+    let mut beam = make([NodeId(0), NodeId(1)]);
+    beam.force_regime = ForceRegime::ConcentratedSpring;
     let col = make([NodeId(0), NodeId(2)]);
 
     let ctx = crate::behavior::Ctx { model: &model };
@@ -609,51 +593,17 @@ fn test_build_nonlinear_behavior_concentrated_spring_uses_spring_beam() {
             ref_vector: [0.0, 1.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::ConcentratedSpring,
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
         spring: None,
     };
-    let behavior = build_nonlinear_behavior(
-        &beam,
-        &model,
-        StrengthBasis::Nominal,
-        AnalysisKind::Incremental,
-        None,
-    );
-    assert_eq!(behavior.end_spring_rotations(), Some([0.0, 0.0]));
-}
-
-#[test]
-fn test_build_nonlinear_behavior_fiber_uses_fiber_beam() {
-    let model = make_diaphragm_model();
-    let col = ElementData {
-        id: ElemId(1),
-        kind: ElementKind::Fiber,
-        nodes: smallvec::smallvec![NodeId(0), NodeId(2)],
-        section: Some(SectionId(0)),
-        local_axis: LocalAxis {
-            ref_vector: [0.0, 1.0, 0.0],
-        },
-        end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
-    };
-    let behavior = build_nonlinear_behavior(
-        &col,
-        &model,
-        StrengthBasis::Nominal,
-        AnalysisKind::Incremental,
-        None,
-    );
-    let sections = behavior
-        .fiber_section_states()
-        .expect("ファイバー断面の状態");
-    assert!(!sections.is_empty());
+    for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
+        let behavior = build_nonlinear_behavior(&beam, &model, StrengthBasis::Nominal, kind, None);
+        assert_eq!(behavior.end_spring_rotations(), Some([0.0, 0.0]));
+        assert!(behavior.fiber_section_states().is_none());
+    }
 }
 
 /// ブレース要素の生成モデル用（2 節点・軸方向 4000mm・断面積 2000mm2）。
@@ -723,7 +673,7 @@ fn make_brace_model(tension_only: bool) -> (Model, ElementData) {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Pinned, EndCondition::Pinned],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -833,7 +783,7 @@ fn test_build_behavior_wall_opening_reduces_shear_stiffness() {
             ref_vector: [0.0, 1.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -973,7 +923,7 @@ fn test_resolve_member_hysteresis_and_flexural_springs() {
             ref_vector: [0.0, 1.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::ConcentratedSpring,
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -1069,7 +1019,7 @@ fn test_resolve_member_hysteresis_two_slots() {
             ref_vector: [0.0, 1.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -1111,14 +1061,14 @@ fn test_resolve_fiber_concrete_hysteresis_defaults_and_overrides() {
     let mut model = make_diaphragm_model();
     let col = ElementData {
         id: ElemId(0),
-        kind: ElementKind::Fiber,
+        kind: ElementKind::Beam,
         nodes: smallvec::smallvec![NodeId(0), NodeId(2)],
         section: Some(SectionId(0)),
         local_axis: LocalAxis {
             ref_vector: [0.0, 1.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -1142,7 +1092,7 @@ fn test_resolve_fiber_concrete_hysteresis_defaults_and_overrides() {
         resolve_wall_concrete_hysteresis(&col, &model, AnalysisKind::TimeHistory),
         HysteresisModel::OriginOriented
     );
-    for element_kind in [ElementKind::Fiber, ElementKind::Wall] {
+    for element_kind in [ElementKind::Beam, ElementKind::Wall] {
         let mut data = col.clone();
         data.kind = element_kind;
         for incremental in HysteresisModel::ALL {
@@ -1199,7 +1149,7 @@ fn test_resolve_wall_shear_hysteresis_defaults_and_overrides() {
             ref_vector: [0.0, 1.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -1258,7 +1208,7 @@ fn test_flexural_alpha_y_sugano_for_rc_beam() {
             ref_vector: [0.0, 1.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -1325,7 +1275,7 @@ fn test_rc_beam_flexural_spring_exhibits_takeda_degradation() {
             ref_vector: [0.0, 1.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::ConcentratedSpring,
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -1401,7 +1351,7 @@ fn test_steel_beam_flexural_spring_buckling_degrades() {
             ref_vector: [0.0, 1.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -1455,47 +1405,46 @@ fn axial_factor_preserves_nonaxial_stiffness_and_mass() {
     let mut model = make_diaphragm_model();
     model.materials[0].density = 7.85e-9;
     let ctx = crate::behavior::Ctx { model: &model };
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        let data = ElementData {
-            id: ElemId(0),
-            kind,
-            nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
-            section: Some(SectionId(0)),
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 1.0, 0.0],
-            },
-            end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::Auto,
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        };
-        let normal = build_behavior(&data, &model);
-        let reduced = build_behavior_with_axial_factor(&data, &model, 1e-6);
-        let kn = normal.tangent_stiffness(&ctx);
-        let kr = reduced.tangent_stiffness(&ctx);
+    let kind = ElementKind::Beam;
+    let data = ElementData {
+        id: ElemId(0),
+        kind,
+        nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
+        section: Some(SectionId(0)),
+        local_axis: LocalAxis {
+            ref_vector: [0.0, 1.0, 0.0],
+        },
+        end_cond: [EndCondition::Fixed; 2],
+        force_regime: ForceRegime::default(),
+        rigid_zone: Default::default(),
+        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
+        plastic_zone: None,
+        spring: None,
+    };
+    let normal = build_behavior(&data, &model);
+    let reduced = build_behavior_with_axial_factor(&data, &model, 1e-6);
+    let kn = normal.tangent_stiffness(&ctx);
+    let kr = reduced.tangent_stiffness(&ctx);
+    for i in 0..12 {
+        for j in 0..12 {
+            let expected = kn.get(i, j)
+                * if [0, 6].contains(&i) && [0, 6].contains(&j) {
+                    1e-6
+                } else {
+                    1.0
+                };
+            assert!((kr.get(i, j) - expected).abs() <= expected.abs() * 1e-12);
+        }
+    }
+    for option in [
+        crate::behavior::MassOption::Lumped,
+        crate::behavior::MassOption::Consistent,
+    ] {
+        let mn = normal.mass_matrix(option);
+        let mr = reduced.mass_matrix(option);
         for i in 0..12 {
             for j in 0..12 {
-                let expected = kn.get(i, j)
-                    * if [0, 6].contains(&i) && [0, 6].contains(&j) {
-                        1e-6
-                    } else {
-                        1.0
-                    };
-                assert!((kr.get(i, j) - expected).abs() <= expected.abs() * 1e-12);
-            }
-        }
-        for option in [
-            crate::behavior::MassOption::Lumped,
-            crate::behavior::MassOption::Consistent,
-        ] {
-            let mn = normal.mass_matrix(option);
-            let mr = reduced.mass_matrix(option);
-            for i in 0..12 {
-                for j in 0..12 {
-                    assert_eq!(mn.get(i, j), mr.get(i, j));
-                }
+                assert_eq!(mn.get(i, j), mr.get(i, j));
             }
         }
     }
@@ -1514,7 +1463,7 @@ fn zero_increment_concentrated_factory_keeps_equilibrium_tangent_force_and_histo
             ref_vector: [0.0, 1.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::ConcentratedSpring,
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -1643,45 +1592,43 @@ pub(super) fn wall_side_column_factory_model() -> Model {
 #[test]
 fn direct_side_column_factories_reject_conflicting_endpoint_and_section_ownership() {
     let model = wall_side_column_factory_model();
-    for representation in [ElementKind::Beam, ElementKind::Fiber] {
-        for conflict in 0..4 {
-            let mut data = model.elements[3].clone();
-            data.kind = representation;
-            match conflict {
-                0 => data.nodes = smallvec::smallvec![NodeId(1), NodeId(3)],
-                1 => data.section = Some(SectionId(0)),
-                2 => data.section = None,
-                _ => data.nodes = model.elements[0].nodes.clone(),
-            }
-            for analysis in [
-                None,
-                Some(AnalysisKind::Incremental),
-                Some(AnalysisKind::TimeHistory),
-            ] {
-                let reason =
-                    wall_side_column_input_issue(&data, &model, analysis).expect("物理所有の矛盾");
-                assert!(reason.contains("部材 ID 3") && reason.contains("壁 ID [2]"));
-                assert!(reason.contains(if conflict == 0 || conflict == 3 {
-                    "端点"
-                } else {
-                    "断面参照"
-                }));
-                let panic = std::panic::catch_unwind(|| match analysis {
-                    None => build_behavior(&data, &model),
-                    Some(kind) => {
-                        build_nonlinear_behavior(&data, &model, StrengthBasis::Nominal, kind, None)
-                    }
-                })
-                .err()
-                .expect("直接生成も同じ理由で拒否");
-                assert_eq!(panic.downcast_ref::<String>(), Some(&reason));
-                if let Some(kind) = analysis {
-                    let view =
-                        build_hinge_view(&data, &model, StrengthBasis::Nominal, kind, 0.0, 4, 8)
-                            .unwrap();
-                    assert_eq!(view.model, AnalysisHingeModel::Other);
-                    assert_eq!(view.unavailability_reason, Some(reason));
+    let representation = ElementKind::Beam;
+    for conflict in 0..4 {
+        let mut data = model.elements[3].clone();
+        data.kind = representation;
+        match conflict {
+            0 => data.nodes = smallvec::smallvec![NodeId(1), NodeId(3)],
+            1 => data.section = Some(SectionId(0)),
+            2 => data.section = None,
+            _ => data.nodes = model.elements[0].nodes.clone(),
+        }
+        for analysis in [
+            None,
+            Some(AnalysisKind::Incremental),
+            Some(AnalysisKind::TimeHistory),
+        ] {
+            let reason =
+                wall_side_column_input_issue(&data, &model, analysis).expect("物理所有の矛盾");
+            assert!(reason.contains("部材 ID 3") && reason.contains("壁 ID [2]"));
+            assert!(reason.contains(if conflict == 0 || conflict == 3 {
+                "端点"
+            } else {
+                "断面参照"
+            }));
+            let panic = std::panic::catch_unwind(|| match analysis {
+                None => build_behavior(&data, &model),
+                Some(kind) => {
+                    build_nonlinear_behavior(&data, &model, StrengthBasis::Nominal, kind, None)
                 }
+            })
+            .err()
+            .expect("直接生成も同じ理由で拒否");
+            assert_eq!(panic.downcast_ref::<String>(), Some(&reason));
+            if let Some(kind) = analysis {
+                let view = build_hinge_view(&data, &model, StrengthBasis::Nominal, kind, 0.0, 4, 8)
+                    .unwrap();
+                assert_eq!(view.model, AnalysisHingeModel::Other);
+                assert_eq!(view.unavailability_reason, Some(reason));
             }
         }
     }
@@ -1729,43 +1676,42 @@ fn side_column_construction_clones_allow_representation_reverse_ends_and_origina
     use crate::behavior::Ctx;
     let model = wall_side_column_factory_model();
     let ctx = Ctx { model: &model };
-    for representation in [ElementKind::Beam, ElementKind::Fiber] {
-        for reverse in [false, true] {
-            for condition in [
-                EndCondition::Fixed,
-                EndCondition::Pinned,
-                EndCondition::SemiRigid { k_theta: 1e8 },
-            ] {
-                for regime in [ForceRegime::Auto, ForceRegime::AxialBendingInteract] {
-                    let mut data = model.elements[3].clone();
-                    data.kind = representation;
-                    if reverse {
-                        data.nodes.reverse();
+    let representation = ElementKind::Beam;
+    for reverse in [false, true] {
+        for condition in [
+            EndCondition::Fixed,
+            EndCondition::Pinned,
+            EndCondition::SemiRigid { k_theta: 1e8 },
+        ] {
+            {
+                let mut data = model.elements[3].clone();
+                data.kind = representation;
+                if reverse {
+                    data.nodes.reverse();
+                }
+                data.end_cond[0] = condition;
+                data.force_regime = ForceRegime::Fiber;
+                for analysis in [None, Some(AnalysisKind::Incremental)] {
+                    assert!(wall_side_column_input_issue(&data, &model, analysis).is_none());
+                    let member = match analysis {
+                        None => build_behavior(&data, &model),
+                        Some(kind) => build_nonlinear_behavior(
+                            &data,
+                            &model,
+                            StrengthBasis::Nominal,
+                            kind,
+                            None,
+                        ),
+                    };
+                    let matrix = member.tangent_stiffness(&ctx);
+                    assert_eq!(member.n_dof(), 12);
+                    for i in 0..12 {
+                        for j in 0..12 {
+                            assert!(matrix.get(i, j).is_finite());
+                        }
                     }
-                    data.end_cond[0] = condition;
-                    data.force_regime = regime;
-                    for analysis in [None, Some(AnalysisKind::Incremental)] {
-                        assert!(wall_side_column_input_issue(&data, &model, analysis).is_none());
-                        let member = match analysis {
-                            None => build_behavior(&data, &model),
-                            Some(kind) => build_nonlinear_behavior(
-                                &data,
-                                &model,
-                                StrengthBasis::Nominal,
-                                kind,
-                                None,
-                            ),
-                        };
-                        let matrix = member.tangent_stiffness(&ctx);
-                        assert_eq!(member.n_dof(), 12);
-                        for i in 0..12 {
-                            for j in 0..12 {
-                                assert!(matrix.get(i, j).is_finite());
-                            }
-                        }
-                        if analysis.is_some() {
-                            assert!(member.fiber_section_states().is_some());
-                        }
+                    if analysis.is_some() {
+                        assert!(member.fiber_section_states().is_some());
                     }
                 }
             }
@@ -1776,188 +1722,182 @@ fn side_column_construction_clones_allow_representation_reverse_ends_and_origina
 #[test]
 fn wall_side_column_factories_preserve_initial_stiffness_release_and_axial_history() {
     use crate::behavior::{Ctx, LocalVec};
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        let mut model = wall_side_column_factory_model();
-        model.elements[3].kind = kind;
-        let data = &model.elements[3];
-        let ctx = Ctx { model: &model };
-        assert!(
-            wall_side_column_input_issue(data, &model, Some(AnalysisKind::Incremental)).is_none()
-        );
-        let mut linear = build_behavior(data, &model);
-        let mut nonlinear = build_nonlinear_behavior(
+    let kind = ElementKind::Beam;
+    let mut model = wall_side_column_factory_model();
+    model.elements[3].kind = kind;
+    let data = &model.elements[3];
+    let ctx = Ctx { model: &model };
+    assert!(wall_side_column_input_issue(data, &model, Some(AnalysisKind::Incremental)).is_none());
+    let mut linear = build_behavior(data, &model);
+    let mut nonlinear = build_nonlinear_behavior(
+        data,
+        &model,
+        StrengthBasis::Nominal,
+        AnalysisKind::Incremental,
+        None,
+    );
+    let k = linear.tangent_stiffness(&ctx);
+    let kn = nonlinear.tangent_stiffness(&ctx);
+    for i in 0..12 {
+        for j in 0..12 {
+            approx::assert_relative_eq!(
+                k.get(i, j),
+                kn.get(i, j),
+                epsilon = 1e-4,
+                max_relative = 1e-8
+            );
+        }
+    }
+    let mut u = vec![0.0; 12];
+    u[6] = 1.0;
+    linear
+        .update_state(
+            &LocalVec {
+                data: u.clone().into(),
+            },
+            false,
+            &ctx,
+        )
+        .unwrap();
+    nonlinear
+        .update_state(&LocalVec { data: u.into() }, false, &ctx)
+        .unwrap();
+    assert!(linear
+        .internal_force(&ctx)
+        .data
+        .iter()
+        .all(|f| f.abs() < 1e-3));
+    assert!(nonlinear
+        .internal_force(&ctx)
+        .data
+        .iter()
+        .all(|f| f.abs() < 1e-3));
+    let view = build_hinge_view(
+        data,
+        &model,
+        StrengthBasis::Nominal,
+        AnalysisKind::Incremental,
+        0.0,
+        4,
+        8,
+    )
+    .unwrap();
+    assert_eq!(view.model, AnalysisHingeModel::Fiber);
+    for sign in [-1.0, 1.0] {
+        let mut member = build_nonlinear_behavior(
             data,
             &model,
             StrengthBasis::Nominal,
             AnalysisKind::Incremental,
             None,
         );
-        let k = linear.tangent_stiffness(&ctx);
-        let kn = nonlinear.tangent_stiffness(&ctx);
-        for i in 0..12 {
-            for j in 0..12 {
-                approx::assert_relative_eq!(
-                    k.get(i, j),
-                    kn.get(i, j),
-                    epsilon = 1e-4,
-                    max_relative = 1e-8
-                );
+        let mut previous = 0.0;
+        let mut peak = 0.0;
+        for delta in [
+            sign * 0.05,
+            sign * 2.0,
+            sign * 10.0,
+            sign * 8.0,
+            sign * 10.0,
+        ] {
+            let mut du = vec![0.0; 12];
+            du[8] = delta - previous;
+            member
+                .update_state(&LocalVec { data: du.into() }, true, &ctx)
+                .unwrap();
+            let force = member.internal_force(&ctx).data[8];
+            assert!(force.is_finite());
+            if delta.abs() == 10.0 {
+                peak = force;
             }
+            previous = delta;
         }
-        let mut u = vec![0.0; 12];
-        u[6] = 1.0;
-        linear
-            .update_state(
-                &LocalVec {
-                    data: u.clone().into(),
-                },
-                false,
-                &ctx,
-            )
-            .unwrap();
-        nonlinear
-            .update_state(&LocalVec { data: u.into() }, false, &ctx)
-            .unwrap();
-        assert!(linear
-            .internal_force(&ctx)
-            .data
-            .iter()
-            .all(|f| f.abs() < 1e-3));
-        assert!(nonlinear
-            .internal_force(&ctx)
-            .data
-            .iter()
-            .all(|f| f.abs() < 1e-3));
-        let view = build_hinge_view(
-            data,
-            &model,
-            StrengthBasis::Nominal,
-            AnalysisKind::Incremental,
-            0.0,
-            4,
-            8,
-        )
-        .unwrap();
-        assert_eq!(view.model, AnalysisHingeModel::Fiber);
-        for sign in [-1.0, 1.0] {
-            let mut member = build_nonlinear_behavior(
-                data,
-                &model,
-                StrengthBasis::Nominal,
-                AnalysisKind::Incremental,
-                None,
-            );
-            let mut previous = 0.0;
-            let mut peak = 0.0;
-            for delta in [
-                sign * 0.05,
-                sign * 2.0,
-                sign * 10.0,
-                sign * 8.0,
-                sign * 10.0,
-            ] {
-                let mut du = vec![0.0; 12];
-                du[8] = delta - previous;
-                member
-                    .update_state(&LocalVec { data: du.into() }, true, &ctx)
-                    .unwrap();
-                let force = member.internal_force(&ctx).data[8];
-                assert!(force.is_finite());
-                if delta.abs() == 10.0 {
-                    peak = force;
-                }
-                previous = delta;
-            }
-            assert!(peak.abs() > 1.0);
-            assert!(!member.fiber_section_states().expect("材料履歴").is_empty());
-            let elastic = k.get(8, 8) * previous;
-            assert!(
-                (peak - elastic).abs() > elastic.abs() * 0.1,
-                "弾性置換ではない {kind:?} {sign}: {peak} vs {elastic}"
-            );
-        }
+        assert!(peak.abs() > 1.0);
+        assert!(!member.fiber_section_states().expect("材料履歴").is_empty());
+        let elastic = k.get(8, 8) * previous;
+        assert!(
+            (peak - elastic).abs() > elastic.abs() * 0.1,
+            "弾性置換ではない {kind:?} {sign}: {peak} vs {elastic}"
+        );
     }
 }
 
 #[test]
 fn wall_side_column_rejections_agree_on_analysis_ids_and_reasons() {
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        let mut model = wall_side_column_factory_model();
-        model.elements[3].kind = kind;
-        for analysis in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
-            model.elements[3].force_regime = ForceRegime::UniaxialBendingShear;
-            if kind != ElementKind::Beam && analysis == AnalysisKind::Incremental {
-                continue;
-            }
-            let data = &model.elements[3];
-            let issue =
-                wall_side_column_input_issue(data, &model, Some(analysis)).expect("未定式化");
-            assert!(issue.contains("部材 ID 3") && issue.contains("壁 ID [2]"));
-            assert!(nonlinear_input_issues_for_kind(&model, analysis).contains(&issue));
-            let view = build_hinge_view(data, &model, StrengthBasis::Nominal, analysis, 0.0, 4, 8)
-                .unwrap();
-            assert_eq!(view.model, AnalysisHingeModel::Other);
-            assert_eq!(view.unavailability_reason, Some(issue.clone()));
-            let panic = std::panic::catch_unwind(|| {
-                build_nonlinear_behavior(data, &model, StrengthBasis::Nominal, analysis, None)
-            })
-            .err()
-            .expect("直接factory拒否");
-            assert_eq!(panic.downcast_ref::<String>(), Some(&issue));
+    let kind = ElementKind::Beam;
+    let mut model = wall_side_column_factory_model();
+    model.elements[3].kind = kind;
+    for analysis in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
+        model.elements[3].force_regime = ForceRegime::ConcentratedSpring;
+        if kind != ElementKind::Beam && analysis == AnalysisKind::Incremental {
+            continue;
         }
-        model.elements[3].force_regime = ForceRegime::Auto;
-        model.sections[1].material = None;
         let data = &model.elements[3];
-        let issue = wall_side_column_input_issue(data, &model, None).unwrap();
-        assert!(issue.contains("材料が設定されていません"));
-        let panic = std::panic::catch_unwind(|| build_behavior(data, &model))
-            .err()
-            .unwrap();
+        let issue = wall_side_column_input_issue(data, &model, Some(analysis)).expect("未定式化");
+        assert!(issue.contains("部材 ID 3") && issue.contains("壁 ID [2]"));
+        assert!(nonlinear_input_issues_for_kind(&model, analysis).contains(&issue));
+        let view =
+            build_hinge_view(data, &model, StrengthBasis::Nominal, analysis, 0.0, 4, 8).unwrap();
+        assert_eq!(view.model, AnalysisHingeModel::Other);
+        assert_eq!(view.unavailability_reason, Some(issue.clone()));
+        let panic = std::panic::catch_unwind(|| {
+            build_nonlinear_behavior(data, &model, StrengthBasis::Nominal, analysis, None)
+        })
+        .err()
+        .expect("直接factory拒否");
         assert_eq!(panic.downcast_ref::<String>(), Some(&issue));
     }
+    model.elements[3].force_regime = ForceRegime::Fiber;
+    model.sections[1].material = None;
+    let data = &model.elements[3];
+    let issue = wall_side_column_input_issue(data, &model, None).unwrap();
+    assert!(issue.contains("材料が設定されていません"));
+    let panic = std::panic::catch_unwind(|| build_behavior(data, &model))
+        .err()
+        .unwrap();
+    assert_eq!(panic.downcast_ref::<String>(), Some(&issue));
 }
 
 #[test]
 fn beam_and_fiber_side_columns_do_not_connect_out_of_scope_rc_panel() {
     use crate::behavior::Ctx;
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        let mut model = wall_side_column_factory_model();
-        model.elements[3].kind = kind;
-        let mut panel = model.elements[3].clone();
-        panel.id = ElemId(5);
-        panel.kind = ElementKind::PanelZone;
-        panel.nodes = smallvec::smallvec![NodeId(0)];
-        model.elements.push(panel);
-        let data = &model.elements[3];
-        let ctx = Ctx { model: &model };
-        let no_panel = {
-            let mut bare = model.clone();
-            bare.elements.pop();
-            build_behavior(data, &bare).tangent_stiffness(&Ctx { model: &bare })
+    let kind = ElementKind::Beam;
+    let mut model = wall_side_column_factory_model();
+    model.elements[3].kind = kind;
+    let mut panel = model.elements[3].clone();
+    panel.id = ElemId(5);
+    panel.kind = ElementKind::PanelZone;
+    panel.nodes = smallvec::smallvec![NodeId(0)];
+    model.elements.push(panel);
+    let data = &model.elements[3];
+    let ctx = Ctx { model: &model };
+    let no_panel = {
+        let mut bare = model.clone();
+        bare.elements.pop();
+        build_behavior(data, &bare).tangent_stiffness(&Ctx { model: &bare })
+    };
+    for nonlinear in [false, true] {
+        let member = if nonlinear {
+            build_nonlinear_behavior(
+                data,
+                &model,
+                StrengthBasis::Nominal,
+                AnalysisKind::Incremental,
+                None,
+            )
+        } else {
+            build_behavior(data, &model)
         };
-        for nonlinear in [false, true] {
-            let member = if nonlinear {
-                build_nonlinear_behavior(
-                    data,
-                    &model,
-                    StrengthBasis::Nominal,
-                    AnalysisKind::Incremental,
-                    None,
-                )
-            } else {
-                build_behavior(data, &model)
-            };
-            assert_eq!(member.n_dof(), 12);
-            let k = member.tangent_stiffness(&ctx);
-            for i in 0..12 {
-                for j in 0..12 {
-                    approx::assert_relative_eq!(
-                        k.get(i, j),
-                        no_panel.get(i, j),
-                        epsilon = 1e-4,
-                        max_relative = 1e-8
-                    );
-                }
+        assert_eq!(member.n_dof(), 12);
+        let k = member.tangent_stiffness(&ctx);
+        for i in 0..12 {
+            for j in 0..12 {
+                approx::assert_relative_eq!(
+                    k.get(i, j),
+                    no_panel.get(i, j),
+                    epsilon = 1e-4,
+                    max_relative = 1e-8
+                );
             }
         }
     }
@@ -1998,7 +1938,7 @@ fn panel_757_valid_steel_joint_couples_each_factory_representation_once() {
             ref_vector: [0.6, 0.8, 0.0],
         },
         end_cond: [EndCondition::Fixed; 2],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -2033,64 +1973,63 @@ fn panel_757_valid_steel_joint_couples_each_factory_representation_once() {
         "{reason}"
     );
 
-    for representation in [ElementKind::Beam, ElementKind::Fiber] {
-        model.elements[0].kind = representation;
-        let mut bare = model.clone();
-        bare.elements.pop();
-        for nonlinear in [false, true] {
-            let build = |model: &Model| {
-                let data = &model.elements[0];
-                if nonlinear {
-                    build_nonlinear_behavior(
-                        data,
-                        model,
-                        StrengthBasis::Nominal,
-                        AnalysisKind::Incremental,
-                        None,
-                    )
-                } else {
-                    build_behavior(data, model)
-                }
-            };
-            let inner = build(&bare);
-            let wrapped = build(&model);
-            assert_eq!(inner.n_dof(), 12);
-            assert_eq!(wrapped.n_dof(), 14);
-            let expected = inner.tangent_stiffness(&Ctx { model: &bare });
-            let actual = wrapped.tangent_stiffness(&Ctx { model: &model });
-            for i in 0..12 {
-                for j in 0..12 {
-                    approx::assert_relative_eq!(
-                        actual.get(i, j),
-                        expected.get(i, j),
-                        epsilon = 1e-4,
-                        max_relative = 1e-8
-                    );
-                }
-                for axis in 0..2 {
-                    approx::assert_relative_eq!(
-                        actual.get(i, 12 + axis),
-                        0.5 * expected.get(i, 9 + axis),
-                        epsilon = 1e-4,
-                        max_relative = 1e-8
-                    );
-                    approx::assert_relative_eq!(
-                        actual.get(12 + axis, i),
-                        0.5 * expected.get(9 + axis, i),
-                        epsilon = 1e-4,
-                        max_relative = 1e-8
-                    );
-                }
+    let representation = ElementKind::Beam;
+    model.elements[0].kind = representation;
+    let mut bare = model.clone();
+    bare.elements.pop();
+    for nonlinear in [false, true] {
+        let build = |model: &Model| {
+            let data = &model.elements[0];
+            if nonlinear {
+                build_nonlinear_behavior(
+                    data,
+                    model,
+                    StrengthBasis::Nominal,
+                    AnalysisKind::Incremental,
+                    None,
+                )
+            } else {
+                build_behavior(data, model)
             }
-            for i in 0..2 {
-                for j in 0..2 {
-                    approx::assert_relative_eq!(
-                        actual.get(12 + i, 12 + j),
-                        0.25 * expected.get(9 + i, 9 + j),
-                        epsilon = 1e-4,
-                        max_relative = 1e-8
-                    );
-                }
+        };
+        let inner = build(&bare);
+        let wrapped = build(&model);
+        assert_eq!(inner.n_dof(), 12);
+        assert_eq!(wrapped.n_dof(), 14);
+        let expected = inner.tangent_stiffness(&Ctx { model: &bare });
+        let actual = wrapped.tangent_stiffness(&Ctx { model: &model });
+        for i in 0..12 {
+            for j in 0..12 {
+                approx::assert_relative_eq!(
+                    actual.get(i, j),
+                    expected.get(i, j),
+                    epsilon = 1e-4,
+                    max_relative = 1e-8
+                );
+            }
+            for axis in 0..2 {
+                approx::assert_relative_eq!(
+                    actual.get(i, 12 + axis),
+                    0.5 * expected.get(i, 9 + axis),
+                    epsilon = 1e-4,
+                    max_relative = 1e-8
+                );
+                approx::assert_relative_eq!(
+                    actual.get(12 + axis, i),
+                    0.5 * expected.get(9 + axis, i),
+                    epsilon = 1e-4,
+                    max_relative = 1e-8
+                );
+            }
+        }
+        for i in 0..2 {
+            for j in 0..2 {
+                approx::assert_relative_eq!(
+                    actual.get(12 + i, 12 + j),
+                    0.25 * expected.get(9 + i, 9 + j),
+                    epsilon = 1e-4,
+                    max_relative = 1e-8
+                );
             }
         }
     }
@@ -2100,9 +2039,8 @@ fn panel_757_valid_steel_joint_couples_each_factory_representation_once() {
 fn eccentric_beam_factory_preserves_work_stiffness_mass_and_committed_member_forces() {
     use crate::behavior::{Ctx, LocalVec, MassOption};
     for (kind, regime) in [
-        (ElementKind::Beam, ForceRegime::UniaxialBendingShear),
-        (ElementKind::Beam, ForceRegime::AxialBendingInteract),
-        (ElementKind::Fiber, ForceRegime::Auto),
+        (ElementKind::Beam, ForceRegime::ConcentratedSpring),
+        (ElementKind::Beam, ForceRegime::Fiber),
     ] {
         for offset in [-100.0, 0.0, 100.0] {
             let mut model = eccentric_member_model(kind, offset);
@@ -2196,7 +2134,7 @@ fn eccentric_member_model(kind: ElementKind, offset: f64) -> Model {
             ref_vector: [0.0, 1.0, 0.0],
         },
         end_cond: [EndCondition::Fixed; 2],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, offset]; 2],
         plastic_zone: Some(100.0),
@@ -2340,59 +2278,53 @@ fn eccentric_axis_uses_node_level_and_reports_each_unresolved_input() {
 
 #[test]
 fn eccentric_nonlinear_member_loads_keep_section_forces_separate_from_node_transfer() {
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        let model = eccentric_member_model(kind, 100.0);
-        let mut behavior = build_nonlinear_behavior(
-            &model.elements[0],
-            &model,
-            StrengthBasis::Nominal,
-            AnalysisKind::Incremental,
-            None,
-        );
-        let loads = [sepika_core::model::MemberLoad::manual(
-            ElemId(0),
-            [1.0, 0.0, 0.0],
-            sepika_core::model::MemberLoadKind::Distributed {
-                a: 0.0,
-                b: 1000.0,
-                w1: 2.0,
-                w2: 2.0,
-            },
-        )];
-        let zero = crate::behavior::LocalVec {
-            data: smallvec::smallvec![0.0; 12],
-        };
-        behavior
-            .update_state_with_member_loads(
-                &zero,
-                &loads,
-                true,
-                &crate::behavior::Ctx { model: &model },
-            )
-            .unwrap();
-        let state = behavior.state_frame_load_response().unwrap().unwrap();
-        for end in 0..2 {
-            assert!((state.nodal_residual.data[end * 6] + 1000.0).abs() < 1e-7);
-            assert!((state.nodal_residual.data[end * 6 + 4] + 100000.0).abs() < 1e-7);
-            assert!(state.physical_frame_end_force_global[end * 6 + 4].abs() < 1e-7);
-        }
-        let forces = state.section.recover(&[0.0, 0.5, 1.0]).unwrap();
-        assert!(forces
-            .at
-            .iter()
-            .all(|(_, f)| f[4].abs() < 1e-7 && f[5].abs() < 1e-7));
-        let saved = behavior.serialize_checkpoint();
-        behavior
-            .update_state_with_member_loads(
-                &zero,
-                &[],
-                false,
-                &crate::behavior::Ctx { model: &model },
-            )
-            .unwrap();
-        behavior.revert_state();
-        assert_eq!(behavior.serialize_checkpoint(), saved);
+    let kind = ElementKind::Beam;
+    let model = eccentric_member_model(kind, 100.0);
+    let mut behavior = build_nonlinear_behavior(
+        &model.elements[0],
+        &model,
+        StrengthBasis::Nominal,
+        AnalysisKind::Incremental,
+        None,
+    );
+    let loads = [sepika_core::model::MemberLoad::manual(
+        ElemId(0),
+        [1.0, 0.0, 0.0],
+        sepika_core::model::MemberLoadKind::Distributed {
+            a: 0.0,
+            b: 1000.0,
+            w1: 2.0,
+            w2: 2.0,
+        },
+    )];
+    let zero = crate::behavior::LocalVec {
+        data: smallvec::smallvec![0.0; 12],
+    };
+    behavior
+        .update_state_with_member_loads(
+            &zero,
+            &loads,
+            true,
+            &crate::behavior::Ctx { model: &model },
+        )
+        .unwrap();
+    let state = behavior.state_frame_load_response().unwrap().unwrap();
+    for end in 0..2 {
+        assert!((state.nodal_residual.data[end * 6] + 1000.0).abs() < 1e-7);
+        assert!((state.nodal_residual.data[end * 6 + 4] + 100000.0).abs() < 1e-7);
+        assert!(state.physical_frame_end_force_global[end * 6 + 4].abs() < 1e-7);
     }
+    let forces = state.section.recover(&[0.0, 0.5, 1.0]).unwrap();
+    assert!(forces
+        .at
+        .iter()
+        .all(|(_, f)| f[4].abs() < 1e-7 && f[5].abs() < 1e-7));
+    let saved = behavior.serialize_checkpoint();
+    behavior
+        .update_state_with_member_loads(&zero, &[], false, &crate::behavior::Ctx { model: &model })
+        .unwrap();
+    behavior.revert_state();
+    assert_eq!(behavior.serialize_checkpoint(), saved);
 }
 
 #[test]
@@ -2406,9 +2338,8 @@ fn xyz_end_offsets_keep_axial_equilibrium_and_physical_end_moments_in_all_formul
             [[100.0, 200.0, 300.0], [-50.0, 400.0, 600.0]],
         ] {
             for (kind, regime) in [
-                (ElementKind::Beam, ForceRegime::UniaxialBendingShear),
-                (ElementKind::Beam, ForceRegime::AxialBendingInteract),
-                (ElementKind::Fiber, ForceRegime::Auto),
+                (ElementKind::Beam, ForceRegime::ConcentratedSpring),
+                (ElementKind::Beam, ForceRegime::Fiber),
             ] {
                 for nonlinear in [false, true] {
                     for reversed in [false, true] {

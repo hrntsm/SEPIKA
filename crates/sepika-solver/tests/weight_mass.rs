@@ -53,7 +53,7 @@ fn model(kind: ElementKind, damper: bool) -> Model {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -187,7 +187,7 @@ fn ダンパー総重量は全体質量行列へ一度だけ計上し両方式�
         ElementKind::Brace {
             tension_only: false,
         },
-        ElementKind::Fiber,
+        ElementKind::Beam,
     ] {
         for method in [MassMethod::CorrectedLumped, MassMethod::LumpedOnly] {
             for synced in [false, true] {
@@ -253,32 +253,24 @@ fn ダンパー総重量は全体質量行列へ一度だけ計上し両方式�
 
 #[test]
 fn 通常線材は明示fiberでも全体行列の公称並進質量が一致する() {
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        for method in [MassMethod::CorrectedLumped, MassMethod::LumpedOnly] {
-            let mut model = model(kind, false);
-            let generated = generate_stories_with_opts(&model, &[], true, method).unwrap();
-            apply_stories(&mut model, generated, method);
-            for dof in [Dof::Ux, Dof::Uy] {
-                assert!(
-                    (assembled_translation_mass(&model, dof) - 0.1256).abs() < 1e-10,
-                    "{kind:?} {method:?}"
-                );
-            }
+    let kind = ElementKind::Beam;
+    for method in [MassMethod::CorrectedLumped, MassMethod::LumpedOnly] {
+        let mut model = model(kind, false);
+        let generated = generate_stories_with_opts(&model, &[], true, method).unwrap();
+        apply_stories(&mut model, generated, method);
+        for dof in [Dof::Ux, Dof::Uy] {
+            assert!(
+                (assembled_translation_mass(&model, dof) - 0.1256).abs() < 1e-10,
+                "{kind:?} {method:?}"
+            );
         }
     }
 }
 
 #[test]
 fn beam由来の非線形fiberでも元断面の質量を維持する() {
-    use sepika_element::factory::{
-        build_nonlinear_behavior, resolve_force_regime, AnalysisKind, ResolvedRegime, StrengthBasis,
-    };
-    let mut model = model(ElementKind::Beam, false);
-    model.elements[0].force_regime = ForceRegime::AxialBendingInteract;
-    assert!(matches!(
-        resolve_force_regime(&model.elements[0], &model),
-        ResolvedRegime::Fiber
-    ));
+    use sepika_element::factory::{build_nonlinear_behavior, AnalysisKind, StrengthBasis};
+    let model = model(ElementKind::Beam, false);
     let behavior = build_nonlinear_behavior(
         &model.elements[0],
         &model,
@@ -287,6 +279,7 @@ fn beam由来の非線形fiberでも元断面の質量を維持する() {
         None,
     );
     let dofmap = DofMap::build(&model);
+    assert!(behavior.fiber_section_states().is_some());
     let dofs = behavior.global_dofs(&dofmap);
     let matrix = behavior.mass_matrix(MassOption::Consistent);
     for d in 0..3 {

@@ -35,10 +35,7 @@ impl BeamElement {
     /// 採用 G [N/mm²]・可撓部剛性の不正や、床板の協力・合成剛性の未確定は部材ID付きエラー。
     pub fn try_new(data: &sepika_core::model::ElementData, model: &Model) -> Result<Self, String> {
         let beam = Self::resolve_properties(data, model)?;
-        if matches!(
-            data.kind,
-            sepika_core::model::ElementKind::Beam | sepika_core::model::ElementKind::Fiber
-        ) {
+        if matches!(data.kind, sepika_core::model::ElementKind::Beam) {
             beam.checked_stiffness_flex_raw()?;
         }
         Ok(beam)

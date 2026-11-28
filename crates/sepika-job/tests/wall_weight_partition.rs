@@ -187,7 +187,7 @@ fn preparation_reports_invalid_native_wall_rebar_strength() {
     }
 }
 
-const WALL_SYSTEM_KINDS: [ElementKind; 2] = [ElementKind::Beam, ElementKind::Fiber];
+const WALL_SYSTEM_KINDS: [ElementKind; 1] = [ElementKind::Beam];
 
 fn wall_system_mass_fixture(kind: ElementKind, generated: bool) -> Model {
     let mut model = if generated {
@@ -541,7 +541,7 @@ fn fixture(top: f64) -> Model {
                 },
             },
             end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,

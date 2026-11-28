@@ -10,7 +10,7 @@ use sepika_core::{
 };
 use smallvec::smallvec;
 
-fn member_model(shape: SectionShape, kind: ElementKind) -> Model {
+fn member_model(shape: SectionShape, force_regime: ForceRegime) -> Model {
     let nodes = [0.0, 400.0]
         .into_iter()
         .enumerate()
@@ -29,14 +29,14 @@ fn member_model(shape: SectionShape, kind: ElementKind) -> Model {
         nodes,
         elements: vec![ElementData {
             id: ElemId(0),
-            kind,
+            kind: ElementKind::Beam,
             nodes: smallvec![NodeId(0), NodeId(1)],
             section: Some(SectionId(0)),
             local_axis: LocalAxis {
                 ref_vector: [0.0, 1.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::UniaxialBendingShear,
+            force_regime,
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0; 3]; 2],
             plastic_zone: None,
@@ -89,8 +89,8 @@ fn transverse_mm(y: f64, z: f64) -> LocalVec {
 
 #[test]
 fn elastic_shear_and_loaded_face_forces_remain_identical_through_both_element_routes() {
-    for el in [ElementKind::Beam, ElementKind::Fiber] {
-        let mut model = member_model(h_shape(), el);
+    for method in [ForceRegime::ConcentratedSpring, ForceRegime::Fiber] {
+        let mut model = member_model(h_shape(), method);
         model.sections[0].frame_use = Some(FrameSectionUse::Girder);
         model.elements[0].end_offsets_mm = [[0.0, 5.0, 0.0]; 2];
         let ctx = Ctx { model: &model };
@@ -134,8 +134,8 @@ fn elastic_shear_and_loaded_face_forces_remain_identical_through_both_element_ro
 
 #[test]
 fn uniform_web_shear_post_yield_adds_ninety_nine_times_its_elastic_compliance() {
-    for el in [ElementKind::Beam, ElementKind::Fiber] {
-        let model = member_model(h_shape(), el);
+    for method in [ForceRegime::ConcentratedSpring, ForceRegime::Fiber] {
+        let model = member_model(h_shape(), method);
         let ctx = Ctx { model: &model };
         let elastic = BeamElement::new(&model.elements[0], &model);
         let mut behavior = build(&model, AnalysisKind::Incremental);
@@ -169,7 +169,7 @@ fn uniform_web_shear_post_yield_adds_ninety_nine_times_its_elastic_compliance() 
         let difference_tangent = (behavior.internal_force(&ctx).data[7] - force) / du;
         assert!(
             (difference_tangent / tangent - 1.0).abs() < 1e-5,
-            "{el:?}: {difference_tangent} vs {tangent}"
+            "{method:?}: {difference_tangent} vs {tangent}"
         );
         let snapshot = behavior.snapshot_state();
         let yielded_force = behavior.internal_force(&ctx).data[7];
@@ -194,7 +194,7 @@ fn uniform_web_shear_post_yield_adds_ninety_nine_times_its_elastic_compliance() 
 
 #[test]
 fn web_yield_and_unsupported_weak_axis_are_recorded_together() {
-    let model = member_model(h_shape(), ElementKind::Fiber);
+    let model = member_model(h_shape(), ForceRegime::Fiber);
     let ctx = Ctx { model: &model };
     let mut behavior = build(&model, AnalysisKind::Incremental);
     let initial = behavior.tangent_stiffness(&ctx);
@@ -220,7 +220,7 @@ fn web_yield_and_unsupported_weak_axis_are_recorded_together() {
 #[test]
 fn point_loads_at_flexible_faces_use_the_inward_cut_and_remain_in_global_equilibrium() {
     use sepika_core::model::RigidZone;
-    let mut model = member_model(h_shape(), ElementKind::Beam);
+    let mut model = member_model(h_shape(), ForceRegime::ConcentratedSpring);
     model.elements[0].rigid_zone = RigidZone {
         length_i: 50.0,
         length_j: 30.0,
@@ -259,7 +259,7 @@ fn point_loads_at_flexible_faces_use_the_inward_cut_and_remain_in_global_equilib
 
 #[test]
 fn distributed_load_can_yield_one_face_with_half_the_member_plastic_compliance() {
-    let model = member_model(h_shape(), ElementKind::Fiber);
+    let model = member_model(h_shape(), ForceRegime::Fiber);
     let ctx = Ctx { model: &model };
     let elastic = BeamElement::new(&model.elements[0], &model);
     let mut behavior = build(&model, AnalysisKind::Incremental);
@@ -297,7 +297,7 @@ fn distributed_load_can_yield_one_face_with_half_the_member_plastic_compliance()
 #[test]
 fn concentrated_member_loads_between_flexible_ends_can_govern_with_zero_end_shear() {
     use crate::frame::member_load::{FrameDeadLoadMap, LoadedFrameSection};
-    let model = member_model(h_shape(), ElementKind::Beam);
+    let model = member_model(h_shape(), ForceRegime::Fiber);
     let beam = BeamElement::new(&model.elements[0], &model);
     let capacity = ShearCapacity::from_model(&model, &model.elements[0])
         .unwrap()
@@ -343,7 +343,7 @@ fn box_associated_slip_preserves_the_elastic_direction_tangent_to_initial_yield(
             horizontal_thick: 10.0,
             corner_r: Some(0.0),
         },
-        ElementKind::Fiber,
+        ForceRegime::Fiber,
     );
     model.nodes[1].coord[0] = 250.0;
     let ctx = Ctx { model: &model };
@@ -397,7 +397,7 @@ fn rc_column_uses_each_trial_compression_at_the_same_face() {
             },
         },
     };
-    let mut model = member_model(shape, ElementKind::Fiber);
+    let mut model = member_model(shape, ForceRegime::Fiber);
     model.materials[0].name = "Fc30".into();
     model.materials[0].category = MaterialCategory::Concrete;
     model.materials[0].young = 25000.0;

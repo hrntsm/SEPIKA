@@ -69,7 +69,7 @@ pub fn evaluation_model(model: &Model, x: &StaticOnce, y: &StaticOnce) -> Result
                     ref_vector: [wall.dir[0], wall.dir[1], 0.0],
                 },
                 end_cond: [EndCondition::Fixed; 2],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 plastic_zone: None,
                 spring: Some([0.0, stiffness, 0.0, 0.0, 0.0, 0.0]),
@@ -864,7 +864,7 @@ mod tests {
             MiscWallStiffnessMethod::RepresentativeColumn,
         ] {
             let mut model = fixture(2);
-            model.elements[1].kind = ElementKind::Fiber;
+            model.elements[1].kind = ElementKind::Beam;
             model.stress_cfg.misc_wall_method = method;
             model.stress_cfg.misc_wall_representatives = vec![MiscWallRepresentativeColumn {
                 story: StoryId(2),

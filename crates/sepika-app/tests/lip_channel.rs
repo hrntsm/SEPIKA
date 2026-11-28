@@ -373,32 +373,31 @@ fn lip_channel_geometry_shared_mass_and_beam_fiber_reject_without_fallback() {
             thick: 2.3,
         });
         model.sections[0].property_basis = Default::default();
-        for kind in [ElementKind::Beam, ElementKind::Fiber] {
-            let mut element = model
-                .elements
-                .iter()
-                .find(|e| e.section == Some(SectionId(0)))
-                .unwrap()
-                .clone();
-            element.kind = kind;
-            assert!(model
-                .element_mass_properties(&element)
-                .unwrap_err()
-                .contains("H=150"));
-            assert!(BeamElement::try_new(&element, &model)
-                .err()
-                .unwrap()
-                .contains("H=150"));
-            assert!(FiberBeam::try_with_plastic_zone(
-                &element,
-                &model,
-                300.0,
-                sepika_element::factory::StrengthBasis::default(),
-                AnalysisKind::Incremental
-            )
+        let kind = ElementKind::Beam;
+        let mut element = model
+            .elements
+            .iter()
+            .find(|e| e.section == Some(SectionId(0)))
+            .unwrap()
+            .clone();
+        element.kind = kind;
+        assert!(model
+            .element_mass_properties(&element)
+            .unwrap_err()
+            .contains("H=150"));
+        assert!(BeamElement::try_new(&element, &model)
             .err()
             .unwrap()
             .contains("H=150"));
-        }
+        assert!(FiberBeam::try_with_plastic_zone(
+            &element,
+            &model,
+            300.0,
+            sepika_element::factory::StrengthBasis::default(),
+            AnalysisKind::Incremental
+        )
+        .err()
+        .unwrap()
+        .contains("H=150"));
     }
 }

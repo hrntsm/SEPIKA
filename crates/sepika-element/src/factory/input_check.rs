@@ -101,11 +101,23 @@ pub fn wall_side_column_input_issue_with_index(
     wall_side_column_normal_with_index(data, model, kind, index).err()
 }
 
-pub(super) fn wall_side_column_normal_with_index(
+fn wall_side_column_normal_with_index(
     data: &ElementData,
     model: &Model,
     kind: Option<sepika_core::model::AnalysisKind>,
     index: &sepika_core::model::WallSideColumnIndex,
+) -> Result<Option<[f64; 3]>, String> {
+    wall_side_column_normal(data, model, kind, index, || {
+        frame_analysis_method(data, model, kind)
+    })
+}
+
+fn wall_side_column_normal(
+    data: &ElementData,
+    model: &Model,
+    kind: Option<AnalysisKind>,
+    index: &WallSideColumnIndex,
+    method: impl FnOnce() -> Option<FrameAnalysisMethod>,
 ) -> Result<Option<[f64; 3]>, String> {
     if let Some(reason) = wall_steel_input_issue(data, model) {
         return Err(reason);
@@ -169,13 +181,7 @@ pub(super) fn wall_side_column_normal_with_index(
     if bindings.is_empty() || data.kind == ElementKind::Wall {
         return Ok(None);
     }
-    if kind.is_some()
-        && data.kind == ElementKind::Beam
-        && matches!(
-            super::resolve_force_regime(data, model),
-            super::ResolvedRegime::ConcentratedSpring
-        )
-    {
+    if method() == Some(FrameAnalysisMethod::ConcentratedSpring) {
         return Err(failure("材端集中ばねと壁法線まわりの解放の連成は未定式化です。ファイバー要素への暗黙置換は行いません。"));
     }
     if kind == Some(sepika_core::model::AnalysisKind::TimeHistory) {
@@ -252,7 +258,7 @@ fn shape_has_steel_fiber_region(shape: &SectionShape) -> bool {
 /// 非線形解析で降伏を扱う要素は、次の強度入力も検査する:
 /// - 耐震壁（`Wall`）: 面内せん断の終局強度 Qu
 ///   （[`crate::wall::wall_element::WallElement::wall_shear_capacity_issue`]）
-/// - 線材（`Beam` / `Fiber`）: 断面と主材料の適合、曲げ・せん断の終局耐力に要する材料強度
+/// - 柱・大梁: 断面と主材料の適合、曲げ・せん断の終局耐力に要する材料強度
 ///
 /// 壁上下の剛梁は主筋材料の区分と、弾性剛性・形状・質量に必要な入力を検査する。
 ///
@@ -339,13 +345,16 @@ fn nonlinear_element_input_issue(
     basis: StrengthBasis,
     method: Option<FrameAnalysisMethod>,
 ) -> Option<String> {
-    if method == Some(FrameAnalysisMethod::Elastic) {
-        return member_strength_issue(elem, model);
+    use FrameAnalysisMethod::{ConcentratedSpring, Elastic, Fiber};
+
+    if method == Some(Elastic) {
+        return member_strength_issue(elem, model, Elastic);
     }
-    if let Some(issue) = src_concentrated_spring_issue(elem, model) {
+    let concentrated = method == Some(ConcentratedSpring);
+    if let Some(issue) = src_concentrated_spring_issue(elem, model, concentrated) {
         return Some(issue);
     }
-    if let Some(issue) = rc_reference_target_diagnostic(elem, model) {
+    if let Some(issue) = rc_reference_target_diagnostic(elem, model, concentrated) {
         return Some(issue);
     }
     match elem.kind {
@@ -354,43 +363,49 @@ fn nonlinear_element_input_issue(
         ElementKind::Wall => crate::wall::wall_element::WallElement::nonlinear_wall_capacity_issue(
             elem, model, basis, kind,
         ),
-        ElementKind::Beam | ElementKind::Fiber => {
-            nonlinear_rebar_input_issue(elem, model, kind, basis)
-                .or_else(|| member_strength_issue(elem, model))
-                .or_else(|| {
+        ElementKind::Beam => nonlinear_rebar_input_issue(elem, model, kind, basis, concentrated)
+            .or_else(|| member_strength_issue(elem, model, method.expect("線材の方式判定")))
+            .or_else(|| {
+                if concentrated {
                     rc_reference_diagnostic(
                         elem,
                         model,
                         super::springs::resolve_member_hysteresis(elem, model, kind),
                         basis,
                     )
-                })
-                .or_else(|| {
-                    if method != Some(FrameAnalysisMethod::Fiber) {
-                        return None;
-                    }
-                    crate::frame::fiber::FiberBeam::try_with_plastic_zone(
-                        elem,
-                        model,
-                        super::springs::plastic_zone_length(elem, model),
-                        basis,
-                        kind,
-                    )
-                    .and_then(|beam| beam.validate_initial_section_stiffness())
-                    .err()
-                    .map(|reason| format!("部材 ID {} のファイバー初期断面: {reason}", elem.id.0))
-                })
-        }
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                if method != Some(Fiber) {
+                    return None;
+                }
+                crate::frame::fiber::FiberBeam::try_with_plastic_zone(
+                    elem,
+                    model,
+                    super::springs::plastic_zone_length(elem, model),
+                    basis,
+                    kind,
+                )
+                .and_then(|beam| beam.validate_initial_section_stiffness())
+                .err()
+                .map(|reason| format!("部材 ID {} のファイバー初期断面: {reason}", elem.id.0))
+            }),
         _ => None,
     }
 }
 
-pub(super) fn rc_reference_target_diagnostic(data: &ElementData, model: &Model) -> Option<String> {
-    super::springs::rc_reference_target_issue(data, model)
+pub(super) fn rc_reference_target_diagnostic(
+    data: &ElementData,
+    model: &Model,
+    concentrated: bool,
+) -> Option<String> {
+    super::springs::rc_reference_target_issue(data, model, concentrated)
         .map(|issue| format!("部材 ID {} のRC梁基準接続: {issue}", data.id.0))
 }
 
-pub(super) fn rc_reference_diagnostic(
+fn rc_reference_diagnostic(
     data: &ElementData,
     model: &Model,
     rule: sepika_core::model::HysteresisModel,
@@ -431,7 +446,7 @@ pub(super) fn frame_decision(
         if let Some(issue) = steel_section_primary_material_issue(data, model) {
             return Err(issue);
         }
-        let wall_normal = wall_side_column_normal_with_index(data, model, Some(kind), index)?;
+        let wall_normal = wall_side_column_normal(data, model, Some(kind), index, || Some(method))?;
         if let Some(issue) = nonlinear_element_input_issue(data, model, kind, basis, Some(method)) {
             return Err(issue);
         }
@@ -500,17 +515,17 @@ impl MissingMemberAssignment {
 }
 
 /// 壁側柱と壁上下剛梁の判定後に、矩形SRC梁・柱の材端集中ばねの適用外理由を返す。
-pub(super) fn src_concentrated_spring_issue(data: &ElementData, model: &Model) -> Option<String> {
-    if data.kind != ElementKind::Beam
+fn src_concentrated_spring_issue(
+    data: &ElementData,
+    model: &Model,
+    concentrated: bool,
+) -> Option<String> {
+    if !concentrated
         || !matches!(
             model
                 .element_section(data)
                 .and_then(|section| section.shape.as_ref()),
             Some(SectionShape::SrcBeamRect { .. } | SectionShape::SrcColumnRect { .. })
-        )
-        || !matches!(
-            super::resolve_force_regime(data, model),
-            super::ResolvedRegime::ConcentratedSpring
         )
     {
         return None;
@@ -526,8 +541,9 @@ fn nonlinear_rebar_input_issue(
     model: &Model,
     kind: AnalysisKind,
     basis: StrengthBasis,
+    concentrated: bool,
 ) -> Option<String> {
-    member_rebar_material_strength_issue(data, model, basis)
+    member_rebar_material_strength_issue(data, model, basis, concentrated)
         .or_else(|| shear_yield_rebar_issue(data, model, kind))
 }
 
@@ -576,13 +592,24 @@ pub fn rc_beam_reference_input_issue(
     kind: sepika_core::model::AnalysisKind,
     basis: super::StrengthBasis,
 ) -> Option<String> {
-    if crate::frame::beam::is_elastic_wall_girder(model, data) {
+    model.member_rc_beam_reference(data.id)?;
+    let method = frame_analysis_method(data, model, Some(kind));
+    if method == Some(FrameAnalysisMethod::Elastic) {
         return None;
     }
-    model.member_rc_beam_reference(data.id)?;
-    super::springs::rc_reference_target_issue(data, model)
-        .or_else(|| member_rebar_material_strength_issue(data, model, basis))
-        .or_else(|| member_strength_issue(data, model))
+    let concentrated = method == Some(FrameAnalysisMethod::ConcentratedSpring)
+        && super::springs::uses_rc_alpha_reference(data, model)
+        && wall_side_column_normal(
+            data,
+            model,
+            Some(kind),
+            &WallSideColumnIndex::build(model),
+            || method,
+        )
+        .is_ok();
+    super::springs::rc_reference_target_issue(data, model, concentrated)
+        .or_else(|| member_rebar_material_strength_issue(data, model, basis, concentrated))
+        .or_else(|| member_strength_issue(data, model, FrameAnalysisMethod::ConcentratedSpring))
         .or_else(|| {
             super::springs::rc_reference_issue(
                 data,
@@ -651,6 +678,7 @@ pub(crate) fn member_rebar_material_strength_issue(
     data: &ElementData,
     model: &Model,
     basis: super::StrengthBasis,
+    concentrated: bool,
 ) -> Option<String> {
     if !data.kind.is_primary_frame_support() {
         return None;
@@ -680,12 +708,7 @@ pub(crate) fn member_rebar_material_strength_issue(
     {
         return Some(format!("部材 ID {} の主筋の{reason}", data.id.0));
     }
-    if data.kind == ElementKind::Beam
-        && matches!(
-            super::resolve_force_regime(data, model),
-            super::ResolvedRegime::ConcentratedSpring
-        )
-    {
+    if concentrated {
         return None;
     }
     let factor = basis.rebar_factor(Some(material));
@@ -770,8 +793,12 @@ fn category_mismatch_issue(
 /// - 材料が設定されていない。
 /// - コンクリート系断面（RC/SRC/CFT）なのに材料の Fc が未設定または 0 以下。
 /// - 断面形状未設定の部材で、材料に正の fy も正の Fc もない。
-pub(crate) fn member_strength_issue(data: &ElementData, model: &Model) -> Option<String> {
-    let elastic_wall_girder = crate::frame::beam::is_elastic_wall_girder(model, data);
+pub(super) fn member_strength_issue(
+    data: &ElementData,
+    model: &Model,
+    method: FrameAnalysisMethod,
+) -> Option<String> {
+    let elastic_wall_girder = method == FrameAnalysisMethod::Elastic;
     let Some(sec) = data.section.and_then(|sid| model.sections.get(sid.index())) else {
         return Some(format!(
             "部材 ID {} に断面が設定されていません。\
@@ -793,7 +820,7 @@ pub(crate) fn member_strength_issue(data: &ElementData, model: &Model) -> Option
     }
     if elastic_wall_girder {
         if let Some(issue) =
-            member_rebar_material_strength_issue(data, model, super::StrengthBasis::Nominal)
+            member_rebar_material_strength_issue(data, model, super::StrengthBasis::Nominal, false)
         {
             return Some(issue);
         }
@@ -873,9 +900,7 @@ pub(crate) fn member_strength_issue(data: &ElementData, model: &Model) -> Option
                     }
                 }
             }
-            if super::hinge_view::resolves_to_concentrated_spring(data, model)
-                && stiffness.slab > 1.0 + 1e-12
-            {
+            if method == FrameAnalysisMethod::ConcentratedSpring && stiffness.slab > 1.0 + 1e-12 {
                 return Some(format!("部材 ID {} はスラブ協力付きRC梁ですが、集中ばねの方向別T形鉄筋比に必要なスラブ引張筋面積と正負別骨格を設定できません。矩形梁への代用は行わず解析を停止します", data.id.0));
             }
         }
@@ -959,13 +984,8 @@ pub(crate) fn member_strength_issue(data: &ElementData, model: &Model) -> Option
             return Some(format!("部材 ID {} の{}", data.id.0, msg));
         }
         let steel_mat = model.element_steel_material(data);
-        if sec.is_cft()
-            && (data.kind != ElementKind::Beam
-                || matches!(
-                    super::resolve_force_regime(data, model),
-                    super::ResolvedRegime::Fiber
-                ))
-        {
+        let is_fiber = method == FrameAnalysisMethod::Fiber;
+        if sec.is_cft() && is_fiber {
             return fiber_shape
                 .and_then(|shape| crate::frame::fiber::resolve_cft_fiber_fy(shape, steel_mat))
                 .and_then(Result::err)
@@ -985,12 +1005,7 @@ pub(crate) fn member_strength_issue(data: &ElementData, model: &Model) -> Option
                     steel_manufacture,
                     ..
                 } => {
-                    if data.kind != ElementKind::Beam
-                        || matches!(
-                            super::resolve_force_regime(data, model),
-                            super::ResolvedRegime::Fiber
-                        )
-                    {
+                    if is_fiber {
                         return crate::frame::fiber::resolve_src_fiber_fy(
                             steel_mat,
                             *steel_manufacture,
@@ -1160,7 +1175,7 @@ pub fn elastic_stiffness_input_issue(data: &ElementData, model: &Model) -> Optio
     let material = model.element_material(data)?;
     match crate::frame::beam::BeamElement::resolve_properties(data, model) {
         Ok(beam) => elastic_young_issue(data, beam.e).or_else(|| {
-            matches!(data.kind, ElementKind::Beam | ElementKind::Fiber)
+            matches!(data.kind, ElementKind::Beam)
                 .then(|| beam.validate_stiffness().err())
                 .flatten()
         }),
@@ -1182,8 +1197,7 @@ pub fn elastic_stiffness_input_issue(data: &ElementData, model: &Model) -> Optio
                 return Some(reason);
             }
             let g = material.shear_modulus();
-            (matches!(data.kind, ElementKind::Beam | ElementKind::Fiber)
-                && (!g.is_finite() || g <= 0.0))
+            (matches!(data.kind, ElementKind::Beam) && (!g.is_finite() || g <= 0.0))
                 .then_some(error)
         }
     }

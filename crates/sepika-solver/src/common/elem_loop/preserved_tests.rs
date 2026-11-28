@@ -39,7 +39,7 @@ fn damper_and_fiber_model(
             ref_vector: reference,
         },
         end_cond: [EndCondition::Fixed; 2],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: Some(300.0),
@@ -126,7 +126,7 @@ fn real_damper_and_failed_fiber_batch_preserves_uncommitted_state_in_both_modes(
     use sepika_core::model::{DamperKind, ElementKind};
     for parallel in [false, true] {
         for damper_kind in [DamperKind::Maxwell, DamperKind::HystereticBilinear] {
-            let kind = ElementKind::Fiber;
+            let kind = ElementKind::Beam;
             for trial_displacement in [1.0, 20.0] {
                 let model = damper_and_fiber_model(kind, damper_kind);
                 let dofmap = DofMap::build(&model);

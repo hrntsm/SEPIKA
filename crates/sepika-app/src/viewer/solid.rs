@@ -430,10 +430,7 @@ pub(super) fn draw_section_solids_with_displacements(
         if !frame_filter.shows(elem.id) {
             continue;
         }
-        let is_line_member = matches!(
-            elem.kind,
-            ElementKind::Beam | ElementKind::Fiber | ElementKind::Brace { .. }
-        );
+        let is_line_member = matches!(elem.kind, ElementKind::Beam | ElementKind::Brace { .. });
         if !is_line_member || elem.nodes.len() < 2 {
             continue;
         }

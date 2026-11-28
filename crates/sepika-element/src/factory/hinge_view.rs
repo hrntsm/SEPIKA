@@ -115,10 +115,8 @@ pub fn hinge_history_label(
             "履歴則",
             resolve_member_hysteresis(data, model, kind).label(),
         )),
-        AnalysisHingeModel::Fiber => Some((
-            "コンクリート除荷則",
-            super::resolve_fiber_concrete_hysteresis(data, model, kind).label(),
-        )),
+        AnalysisHingeModel::Fiber => super::adopted_fiber_concrete_hysteresis(data, model, kind)
+            .map(|rule| ("コンクリート除荷則", rule.label())),
         AnalysisHingeModel::Other => None,
     }
 }
@@ -178,7 +176,7 @@ pub fn build_hinge_view(
         None => {
             let mut view = HingeView::none(AnalysisHingeModel::Other);
             view.unavailability_reason = super::steel_section_primary_material_issue(data, model)
-                .or_else(|| super::input_check::rc_reference_target_diagnostic(data, model));
+                .or_else(|| super::input_check::rc_reference_target_diagnostic(data, model, false));
             Ok(view)
         }
     }
@@ -271,7 +269,8 @@ pub(crate) fn analysis_plastic_fibers(
     let Some(sec) = data.section.and_then(|sid| model.sections.get(sid.index())) else {
         return Ok(None);
     };
-    if super::input_check::member_strength_issue(data, model).is_some() {
+    if super::input_check::member_strength_issue(data, model, FrameAnalysisMethod::Fiber).is_some()
+    {
         return Ok(None);
     }
     if !fiber_yield_covers_shape(sec.shape.as_ref(), &resolve_fiber_yield(model, data)) {
@@ -345,8 +344,6 @@ mod tests {
         RcBeamRebar, RcRectColumnRebar, RectColumnHoop, SectionShape,
     };
 
-    /// 剛床所属の水平梁・鉛直柱を持つ小モデル。梁 [0,1] は集中ばね、
-    /// 柱 [0,2] はファイバーに判定される。
     fn make_model(shape: Option<SectionShape>, fc: Option<f64>) -> Model {
         Model {
             nodes: vec![
@@ -419,17 +416,17 @@ mod tests {
         }
     }
 
-    fn elem(kind: ElementKind, nodes: [NodeId; 2]) -> ElementData {
+    fn elem(force_regime: ForceRegime, nodes: [NodeId; 2]) -> ElementData {
         ElementData {
             id: ElemId(0),
-            kind,
+            kind: ElementKind::Beam,
             nodes: smallvec::smallvec![nodes[0], nodes[1]],
             section: Some(SectionId(0)),
             local_axis: LocalAxis {
                 ref_vector: [0.0, 1.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime,
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -504,7 +501,7 @@ mod tests {
     #[test]
     fn concentrated_spring_backbone_matches_material() {
         let model = make_model(None, None);
-        let beam = elem(ElementKind::Beam, [NodeId(0), NodeId(1)]);
+        let beam = elem(ForceRegime::ConcentratedSpring, [NodeId(0), NodeId(1)]);
         let basis = StrengthBasis::Nominal;
         let kind = AnalysisKind::Incremental;
 
@@ -572,9 +569,14 @@ mod tests {
         rc_model.sections[0].iz = 700.0 * 400.0_f64.powi(3) / 12.0;
         rc_model.sections[0].depth = 700.0;
         rc_model.sections[0].width = 400.0;
-        let rc_beam = elem(ElementKind::Beam, [NodeId(0), NodeId(1)]);
+        let rc_beam = elem(ForceRegime::ConcentratedSpring, [NodeId(0), NodeId(1)]);
         assert!(
-            crate::factory::input_check::member_strength_issue(&rc_beam, &rc_model).is_none(),
+            crate::factory::input_check::member_strength_issue(
+                &rc_beam,
+                &rc_model,
+                FrameAnalysisMethod::ConcentratedSpring
+            )
+            .is_none(),
             "正しい RC モデルは入力不備なし（早期 return 経路を通らない）"
         );
         let rc_view =
@@ -595,7 +597,7 @@ mod tests {
     fn concentrated_spring_missing_section_or_strength_returns_no_backbone() {
         for missing_section in [true, false] {
             let mut model = make_model(None, None);
-            let mut beam = elem(ElementKind::Beam, [NodeId(0), NodeId(1)]);
+            let mut beam = elem(ForceRegime::ConcentratedSpring, [NodeId(0), NodeId(1)]);
             if missing_section {
                 beam.section = None;
             } else {
@@ -623,7 +625,7 @@ mod tests {
         let basis = StrengthBasis::Nominal;
         let kind = AnalysisKind::Incremental;
         let mut model = make_model(None, None);
-        let beam = elem(ElementKind::Beam, [NodeId(0), NodeId(1)]);
+        let beam = elem(ForceRegime::ConcentratedSpring, [NodeId(0), NodeId(1)]);
         model.elements.push(beam.clone());
 
         model.set_member_hysteresis(ElemId(0), HysteresisModel::Retrograde);
@@ -647,7 +649,7 @@ mod tests {
     #[test]
     fn mn_limit_replaces_yield_points() {
         let model = make_model(None, None);
-        let beam = elem(ElementKind::Beam, [NodeId(0), NodeId(1)]);
+        let beam = elem(ForceRegime::ConcentratedSpring, [NodeId(0), NodeId(1)]);
         let basis = StrengthBasis::Nominal;
         let kind = AnalysisKind::Incremental;
 
@@ -686,7 +688,7 @@ mod tests {
 
         let rule = HysteresisModel::Standard;
         let mut model = make_model(None, None);
-        let beam = elem(ElementKind::Beam, [NodeId(0), NodeId(1)]);
+        let beam = elem(ForceRegime::ConcentratedSpring, [NodeId(0), NodeId(1)]);
         model.elements.push(beam.clone());
         model.set_member_hysteresis(ElemId(0), rule);
 
@@ -718,7 +720,7 @@ mod tests {
     #[test]
     fn steel_buckling_mn_points_match_set_yield_material() {
         let mut model = make_model(None, None);
-        let beam = elem(ElementKind::Beam, [NodeId(0), NodeId(1)]);
+        let beam = elem(ForceRegime::ConcentratedSpring, [NodeId(0), NodeId(1)]);
         model.elements.push(beam.clone());
         model.set_member_hysteresis(ElemId(0), HysteresisModel::SteelBuckling);
         let basis = StrengthBasis::Nominal;
@@ -751,7 +753,7 @@ mod tests {
     #[test]
     fn fiber_surface_uses_analysis_fiber_section() {
         let model = make_model(None, None);
-        let col = elem(ElementKind::Fiber, [NodeId(0), NodeId(2)]);
+        let col = elem(ForceRegime::Fiber, [NodeId(0), NodeId(2)]);
         let basis = StrengthBasis::Nominal;
         let kind = AnalysisKind::Incremental;
 
@@ -804,7 +806,7 @@ mod tests {
             fy: Some(345.0),
         });
         model.sections[0].rebar_material = Some(MaterialId(1));
-        let col = elem(ElementKind::Fiber, [NodeId(0), NodeId(2)]);
+        let col = elem(ForceRegime::Fiber, [NodeId(0), NodeId(2)]);
         let basis = StrengthBasis::Nominal;
         let kind = AnalysisKind::Incremental;
         let beam = crate::frame::fiber::FiberBeam::with_plastic_zone(
@@ -849,7 +851,7 @@ mod tests {
             fc: None,
             fy: Some(325.0),
         });
-        let src_col = elem(ElementKind::Fiber, [NodeId(0), NodeId(2)]);
+        let src_col = elem(ForceRegime::Fiber, [NodeId(0), NodeId(2)]);
         let src_beam = crate::frame::fiber::FiberBeam::with_plastic_zone(
             &src_col,
             &src_model,
@@ -879,7 +881,7 @@ mod tests {
     #[test]
     fn undefined_section_returns_no_surface() {
         let model = make_model(None, None);
-        let mut col = elem(ElementKind::Fiber, [NodeId(0), NodeId(2)]);
+        let mut col = elem(ForceRegime::Fiber, [NodeId(0), NodeId(2)]);
         col.section = None;
         let view = build_hinge_view(
             &col,
@@ -902,7 +904,7 @@ mod tests {
     fn concrete_shape_without_fc_returns_analysis_diagnostic_instead_of_surface() {
         let mut model = make_model(Some(rc_column_shape()), None);
         model.materials[0].category = MaterialCategory::Concrete;
-        let col = elem(ElementKind::Fiber, [NodeId(0), NodeId(2)]);
+        let col = elem(ForceRegime::Fiber, [NodeId(0), NodeId(2)]);
         model.elements.push(col.clone());
         let issues = super::super::nonlinear_input_issues(&model);
         let issue = issues.iter().find(|issue| issue.contains("Fc")).unwrap();
@@ -959,9 +961,11 @@ mod tests {
         };
 
         let model = make_model(None, None);
-        check(&elem(ElementKind::Beam, [NodeId(0), NodeId(1)]), &model);
-        check(&elem(ElementKind::Beam, [NodeId(0), NodeId(2)]), &model);
-        check(&elem(ElementKind::Fiber, [NodeId(0), NodeId(2)]), &model);
+        check(
+            &elem(ForceRegime::ConcentratedSpring, [NodeId(0), NodeId(1)]),
+            &model,
+        );
+        check(&elem(ForceRegime::Fiber, [NodeId(0), NodeId(2)]), &model);
 
         let (wall_model, column) = wall_side_column_model();
         check(&column, &wall_model);
@@ -984,7 +988,7 @@ mod tests {
         };
         let mut model = make_model(Some(shape), None);
         model.materials[0].fy = None;
-        let col = elem(ElementKind::Fiber, [NodeId(0), NodeId(2)]);
+        let col = elem(ForceRegime::Fiber, [NodeId(0), NodeId(2)]);
         assert!(analysis_plastic_fibers(
             &col,
             &model,
@@ -1027,10 +1031,15 @@ mod tests {
             fy: Some(345.0),
         });
         model.sections[0].rebar_material = Some(MaterialId(1));
-        let col = elem(ElementKind::Fiber, [NodeId(0), NodeId(2)]);
+        let col = elem(ForceRegime::Fiber, [NodeId(0), NodeId(2)]);
 
         assert!(
-            crate::factory::input_check::member_strength_issue(&col, &model).is_some(),
+            crate::factory::input_check::member_strength_issue(
+                &col,
+                &model,
+                FrameAnalysisMethod::Fiber
+            )
+            .is_some(),
             "内蔵鉄骨材料が未割当なら入力不備として扱う"
         );
         assert!(
@@ -1098,7 +1107,7 @@ mod tests {
             model.sections[0].steel_material = Some(MaterialId(1));
             model.sections[0].rebar_material = Some(MaterialId(2));
             model.sections[0].shear_rebar_material = Some(MaterialId(2));
-            let data = elem(ElementKind::Fiber, [NodeId(0), NodeId(2)]);
+            let data = elem(ForceRegime::Fiber, [NodeId(0), NodeId(2)]);
             model.elements.push(data.clone());
             for name in ["SM520", "SM520B", "SM520C"] {
                 model.materials[1].name = name.into();

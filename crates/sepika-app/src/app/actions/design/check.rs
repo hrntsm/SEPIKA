@@ -39,11 +39,9 @@ impl App {
         id: ElemId,
     ) -> bool {
         model.element(id).is_some_and(|elem| {
-            matches!(
-                elem.kind,
-                ElementKind::Beam | ElementKind::Fiber | ElementKind::Brace { .. }
-            ) && sepika_design_jp::MemberKind::try_of_element(elem, model)
-                == Ok(sepika_design_jp::MemberKind::Girder)
+            matches!(elem.kind, ElementKind::Beam | ElementKind::Brace { .. })
+                && sepika_design_jp::MemberKind::try_of_element(elem, model)
+                    == Ok(sepika_design_jp::MemberKind::Girder)
                 && model.element_section(elem).is_some_and(|sec| {
                     sepika_design_jp::steel::is_symmetric_h_section(sec)
                         && sepika_core::structure_kind::structure_kind_of(
