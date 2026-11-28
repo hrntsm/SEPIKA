@@ -516,7 +516,7 @@ pub fn generate_frame(spec: &FrameSpec) -> Result<FrameGenResult, String> {
             },
             section: None,
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,

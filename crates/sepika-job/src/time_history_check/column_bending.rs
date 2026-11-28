@@ -23,7 +23,7 @@ pub(crate) struct Column<'a> {
 
 /// 全確定時刻の強軸曲げ・横座屈照査の対象部材かを返す。
 pub fn targets(model: &Model, elem: &ElementData) -> bool {
-    matches!(elem.kind, ElementKind::Beam | ElementKind::Fiber)
+    matches!(elem.kind, ElementKind::Beam)
         && MemberKind::try_of_element(elem, model) == Ok(MemberKind::Column)
         && model.element_section(elem).is_some_and(|sec| {
             is_symmetric_h_section(sec)

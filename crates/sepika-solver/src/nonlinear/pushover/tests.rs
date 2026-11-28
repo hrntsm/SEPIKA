@@ -98,33 +98,32 @@ fn test_pushover_single_column_forms_hinge() {
 #[test]
 fn public_pushover_keeps_transverse_gravity_in_final_physical_member_response() {
     use sepika_core::model::{MemberLoad, MemberLoadKind};
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        let mut model = single_column_model(1e10, 1000.0);
-        model.elements[0].kind = kind;
-        model.load_cases[0].member.push(MemberLoad::manual(
-            ElemId(0),
-            [0.0, 1.0, 0.0],
-            MemberLoadKind::Distributed {
-                a: 0.0,
-                b: 3000.0,
-                w1: 1.0,
-                w2: 1.0,
-            },
-        ));
-        let map = DofMap::build(&model);
-        let reducer = Reducer::build(&model, &map);
-        let result = pushover_analysis(&model, &map, &reducer, SeismicDir::X, 2, 0.0).unwrap();
-        assert_eq!(result.steps[0].load_factor, 0.0);
-        let response = &result.member_response[0];
-        assert!(
-            (response.m_weak - 4.5e6).abs() < 1e-5,
-            "{kind:?}: {response:?}"
-        );
-        assert!(
-            (response.shear_weak - 3000.0).abs() < 1e-7,
-            "{kind:?}: {response:?}"
-        );
-    }
+    let kind = ElementKind::Beam;
+    let mut model = single_column_model(1e10, 1000.0);
+    model.elements[0].kind = kind;
+    model.load_cases[0].member.push(MemberLoad::manual(
+        ElemId(0),
+        [0.0, 1.0, 0.0],
+        MemberLoadKind::Distributed {
+            a: 0.0,
+            b: 3000.0,
+            w1: 1.0,
+            w2: 1.0,
+        },
+    ));
+    let map = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &map);
+    let result = pushover_analysis(&model, &map, &reducer, SeismicDir::X, 2, 0.0).unwrap();
+    assert_eq!(result.steps[0].load_factor, 0.0);
+    let response = &result.member_response[0];
+    assert!(
+        (response.m_weak - 4.5e6).abs() < 1e-5,
+        "{kind:?}: {response:?}"
+    );
+    assert!(
+        (response.shear_weak - 3000.0).abs() < 1e-7,
+        "{kind:?}: {response:?}"
+    );
 }
 
 #[test]
@@ -266,7 +265,7 @@ fn spring_column_model(kx: f64, support_kx: Option<f64>, seismic_weight: f64) ->
                 ref_vector: [0.0, 1.0, 0.0],
             },
             end_cond: [EndCondition::Pinned, EndCondition::Pinned],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -523,14 +522,14 @@ pub(super) fn two_story_model() -> Model {
         elements: vec![
             ElementData {
                 id: ElemId(0),
-                kind: ElementKind::Fiber,
+                kind: ElementKind::Beam,
                 nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
                 section: Some(SectionId(0)),
                 local_axis: LocalAxis {
                     ref_vector: [1.0, 0.0, 0.0],
                 },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -538,14 +537,14 @@ pub(super) fn two_story_model() -> Model {
             },
             ElementData {
                 id: ElemId(1),
-                kind: ElementKind::Fiber,
+                kind: ElementKind::Beam,
                 nodes: smallvec::smallvec![NodeId(1), NodeId(2)],
                 section: Some(SectionId(0)),
                 local_axis: LocalAxis {
                     ref_vector: [1.0, 0.0, 0.0],
                 },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -667,14 +666,14 @@ fn test_compute_static_indeterminacy_indeterminate_portal() {
     let elems = vec![
         ElementData {
             id: ElemId(0),
-            kind: ElementKind::Fiber,
+            kind: ElementKind::Beam,
             nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
             section: Some(SectionId(0)),
             local_axis: LocalAxis {
                 ref_vector: [1.0, 0.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -682,14 +681,14 @@ fn test_compute_static_indeterminacy_indeterminate_portal() {
         },
         ElementData {
             id: ElemId(1),
-            kind: ElementKind::Fiber,
+            kind: ElementKind::Beam,
             nodes: smallvec::smallvec![NodeId(1), NodeId(2)],
             section: Some(SectionId(0)),
             local_axis: LocalAxis {
                 ref_vector: [1.0, 0.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -697,14 +696,14 @@ fn test_compute_static_indeterminacy_indeterminate_portal() {
         },
         ElementData {
             id: ElemId(2),
-            kind: ElementKind::Fiber,
+            kind: ElementKind::Beam,
             nodes: smallvec::smallvec![NodeId(3), NodeId(2)],
             section: Some(SectionId(0)),
             local_axis: LocalAxis {
                 ref_vector: [1.0, 0.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -922,14 +921,14 @@ fn portal_frame_model(fy: f64, seismic_weight: f64) -> Model {
         elements: vec![
             ElementData {
                 id: ElemId(0),
-                kind: ElementKind::Fiber,
+                kind: ElementKind::Beam,
                 nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
                 section: Some(SectionId(0)),
                 local_axis: LocalAxis {
                     ref_vector: [1.0, 0.0, 0.0],
                 },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -937,14 +936,14 @@ fn portal_frame_model(fy: f64, seismic_weight: f64) -> Model {
             },
             ElementData {
                 id: ElemId(1),
-                kind: ElementKind::Fiber,
+                kind: ElementKind::Beam,
                 nodes: smallvec::smallvec![NodeId(1), NodeId(2)],
                 section: Some(SectionId(0)),
                 local_axis: LocalAxis {
                     ref_vector: [1.0, 0.0, 0.0],
                 },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -952,14 +951,14 @@ fn portal_frame_model(fy: f64, seismic_weight: f64) -> Model {
             },
             ElementData {
                 id: ElemId(2),
-                kind: ElementKind::Fiber,
+                kind: ElementKind::Beam,
                 nodes: smallvec::smallvec![NodeId(3), NodeId(2)],
                 section: Some(SectionId(0)),
                 local_axis: LocalAxis {
                     ref_vector: [1.0, 0.0, 0.0],
                 },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -1116,7 +1115,7 @@ fn test_portal_frame_collapse_load() {
     model.sections[0].material = Some(MaterialId(0));
     for column in [0, 2] {
         model.elements[column].kind = ElementKind::Beam;
-        model.elements[column].force_regime = ForceRegime::UniaxialBendingShear;
+        model.elements[column].force_regime = ForceRegime::ConcentratedSpring;
     }
     model.materials[0].shear = Some(78_846.0);
     let dofmap = DofMap::build(&model);
@@ -1758,14 +1757,14 @@ pub(super) fn rc_column_model_with_rigid_zone(
         ],
         elements: vec![ElementData {
             id: ElemId(0),
-            kind: ElementKind::Fiber,
+            kind: ElementKind::Beam,
             nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
             section: Some(SectionId(0)),
             local_axis: LocalAxis {
                 ref_vector: [1.0, 0.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -2116,14 +2115,14 @@ fn steel_hinge_model(name: &str, fy: f64, strength_factor: Option<f64>) -> Model
         ],
         elements: vec![ElementData {
             id: ElemId(0),
-            kind: ElementKind::Fiber,
+            kind: ElementKind::Beam,
             nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
             section: Some(SectionId(0)),
             local_axis: LocalAxis {
                 ref_vector: [1.0, 0.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -2219,7 +2218,7 @@ fn steel_grade_recognition_agrees_in_factory_and_hinge_consumers() {
         for (factor, expected_fy) in [(None, automatic_fy), (Some(1.07), 214.0)] {
             let mut model = steel_hinge_model(name, 200.0, factor);
             model.elements[0].kind = ElementKind::Beam;
-            model.elements[0].force_regime = ForceRegime::UniaxialBendingShear;
+            model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
             model.sections[0].iy = 5_000_000.0;
             model.sections[0].iz = 5_000_000.0;
             let expected_moment = expected_fy * 100_000.0;
@@ -2306,7 +2305,7 @@ fn rc_rebar_strength_in_pushover_capacity_and_yield_thresholds() {
 
             let mut concentrated = model.elements[0].clone();
             concentrated.kind = ElementKind::Beam;
-            concentrated.force_regime = ForceRegime::UniaxialBendingShear;
+            concentrated.force_regime = ForceRegime::ConcentratedSpring;
             let view = build_hinge_view(
                 &concentrated,
                 &model,
@@ -2491,7 +2490,7 @@ fn pushover_withholds_reference_backbone_for_concentrated_rc_beam_with_usd685() 
         local_axis: LocalAxis {
             ref_vector: [0.0, 0.0, 1.0],
         },
-        force_regime: ForceRegime::UniaxialBendingShear,
+        force_regime: ForceRegime::ConcentratedSpring,
         ..model.elements[0].clone()
     });
     model.elements.push(ElementData {
@@ -3125,7 +3124,7 @@ fn vnv_剛域つき門形フレームの系レベル保証() {
 /// (2) ヒンジ形成に伴い剛性が低下し、(3) 層間変形角 1/150 の初回到達で
 /// 解析が打ち切られることをエンドツーエンドで確認する。
 ///
-/// 材端集中ばね（一成分系、`ForceRegime::UniaxialBendingShear`）の門形ラーメン。
+/// 材端集中ばね（一成分系、`ForceRegime::ConcentratedSpring`）の門形ラーメン。
 /// 変位法ファイバー要素は端部ガウス点の積分重み（2Lp/L）が小さく部材降伏後も
 /// 要素剛性がほとんど低下しないため、ヒンジ形成に伴う剛性低下の系レベル検証は
 /// 材端集中ばね経路で行う。
@@ -3133,7 +3132,7 @@ fn portal_frame_spring_model(fy: f64, seismic_weight: f64) -> Model {
     let mut m = portal_frame_model(fy, seismic_weight);
     for e in &mut m.elements {
         e.kind = ElementKind::Beam;
-        e.force_regime = ForceRegime::UniaxialBendingShear;
+        e.force_regime = ForceRegime::ConcentratedSpring;
     }
     for mat in &mut m.materials {
         mat.shear = Some(78_846.0);
@@ -3297,7 +3296,7 @@ pub(super) fn wall_story_model_with(lw: f64, seismic_weight: f64) -> Model {
         section: Some(SectionId(1)),
         local_axis: LocalAxis { ref_vector },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -3323,7 +3322,7 @@ pub(super) fn wall_story_model_with(lw: f64, seismic_weight: f64) -> Model {
                     ref_vector: [0.0, 1.0, 0.0],
                 },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -3442,7 +3441,7 @@ pub(super) fn prepared_wall_story_model_with(lw: f64, seismic_weight: f64) -> Mo
             .find(|element| element.id == id)
             .unwrap();
         element.section = Some(SectionId(2));
-        element.force_regime = sepika_core::model::ForceRegime::AxialBendingInteract;
+        element.force_regime = sepika_core::model::ForceRegime::Fiber;
     }
     sepika_element::frame::beam::apply_auto_rigid_zones(&mut model, &Default::default());
     let face = sepika_core::face_distance::wall_support_face(
@@ -3882,7 +3881,7 @@ fn sm520_src_nonlinear_precheck_rejects_each_out_of_range_plate() {
 
 #[test]
 fn checked_fiber_trial_failures_reach_public_pushover_with_element_and_phase() {
-    let kind = ElementKind::Fiber;
+    let kind = ElementKind::Beam;
     let mut model = single_column_model(235.0, 1e307);
     model.elements[0].kind = kind;
     let dofmap = DofMap::build(&model);
@@ -3901,7 +3900,7 @@ fn checked_fiber_trial_failures_reach_public_pushover_with_element_and_phase() {
 
 #[test]
 fn public_pushover_rejects_finite_f64_responses_that_overflow_member_history() {
-    let kind = ElementKind::Fiber;
+    let kind = ElementKind::Beam;
     let weight = 1e139;
     let mut model = single_column_model(235.0, weight);
     model.elements[0].kind = kind;
@@ -3939,7 +3938,7 @@ fn public_pushover_rejects_finite_f64_responses_that_overflow_member_history() {
 
 #[test]
 fn public_pushover_preserves_finite_member_history_and_step_alignment() {
-    let kind = ElementKind::Fiber;
+    let kind = ElementKind::Beam;
     let mut model = single_column_model(235.0, 80_000.0);
     model.elements[0].kind = kind;
     let dofmap = DofMap::build(&model);
@@ -3982,31 +3981,29 @@ fn public_pushover_preserves_finite_member_history_and_step_alignment() {
 
 #[test]
 fn invalid_shear_modulus_is_a_public_pushover_input_error_before_factory_construction() {
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        for (shear, poisson) in [
-            (Some(f64::NAN), 0.3),
-            (Some(f64::INFINITY), 0.3),
-            (Some(-1.0), 0.3),
-            (Some(0.0), 0.3),
-            (None, -1.0),
-            (None, -2.0),
-        ] {
-            let mut model = single_column_model(235.0, 100_000.0);
-            model.elements[0].kind = kind;
-            model.materials[0].shear = shear;
-            model.materials[0].poisson = poisson;
-            let dofmap = DofMap::build(&model);
-            let reducer = Reducer::build(&model, &dofmap);
-            let expected =
-                match sepika_element::frame::beam::BeamElement::try_new(&model.elements[0], &model)
-                {
-                    Ok(_) => panic!("不正Gが受理された"),
-                    Err(error) => error,
-                };
-            let error =
-                pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 2, 0.0).unwrap_err();
-            assert!(error.contains(&expected), "{error}");
-        }
+    let kind = ElementKind::Beam;
+    for (shear, poisson) in [
+        (Some(f64::NAN), 0.3),
+        (Some(f64::INFINITY), 0.3),
+        (Some(-1.0), 0.3),
+        (Some(0.0), 0.3),
+        (None, -1.0),
+        (None, -2.0),
+    ] {
+        let mut model = single_column_model(235.0, 100_000.0);
+        model.elements[0].kind = kind;
+        model.materials[0].shear = shear;
+        model.materials[0].poisson = poisson;
+        let dofmap = DofMap::build(&model);
+        let reducer = Reducer::build(&model, &dofmap);
+        let expected =
+            match sepika_element::frame::beam::BeamElement::try_new(&model.elements[0], &model) {
+                Ok(_) => panic!("不正Gが受理された"),
+                Err(error) => error,
+            };
+        let error =
+            pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 2, 0.0).unwrap_err();
+        assert!(error.contains(&expected), "{error}");
     }
 }
 

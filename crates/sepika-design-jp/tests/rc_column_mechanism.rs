@@ -126,34 +126,33 @@ fn qd1_terminal_column_uses_full_head_girder_moment() {
 
 #[test]
 fn qd1_continuous_column_uses_half_head_girder_moment() {
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        let mut model = yielding_head_model();
-        model.elements[COLUMN.index()].nodes.swap(0, 1);
-        fixture::add_column_above(&mut model, NodeId(1), kind);
-        set_head_story_name(&mut model, "RF");
-        let upper = model.elements.last_mut().unwrap();
-        upper.nodes.swap(0, 1);
-        upper.end_offsets_mm[1] = [100.0, -70.0, 40.0];
-        if kind == ElementKind::Beam {
-            let steel = &mut model.materials[fixture::WRONG_REBAR.index()];
-            steel.name = "SN400B".into();
-            steel.fy = Some(235.0);
-            let steel_section = SectionId(2);
-            let mut section = SectionShape::SteelH {
-                height: 400.0,
-                width: 200.0,
-                web_thick: 8.0,
-                flange_thick: 13.0,
-                root_r: Some(0.0),
-            }
-            .to_section(steel_section, "上階の鉄骨柱".into());
-            section.frame_use = Some(FrameSectionUse::Column);
-            section.material = Some(steel.id);
-            model.sections.push(section);
-            upper.section = Some(steel_section);
+    let kind = ElementKind::Beam;
+    let mut model = yielding_head_model();
+    model.elements[COLUMN.index()].nodes.swap(0, 1);
+    fixture::add_column_above(&mut model, NodeId(1), kind);
+    set_head_story_name(&mut model, "RF");
+    let upper = model.elements.last_mut().unwrap();
+    upper.nodes.swap(0, 1);
+    upper.end_offsets_mm[1] = [100.0, -70.0, 40.0];
+    if kind == ElementKind::Beam {
+        let steel = &mut model.materials[fixture::WRONG_REBAR.index()];
+        steel.name = "SN400B".into();
+        steel.fy = Some(235.0);
+        let steel_section = SectionId(2);
+        let mut section = SectionShape::SteelH {
+            height: 400.0,
+            width: 200.0,
+            web_thick: 8.0,
+            flange_thick: 13.0,
+            root_r: Some(0.0),
         }
-        assert_qd1_shear_ratio(&model, CONTINUOUS_SHEAR_RATIO);
+        .to_section(steel_section, "上階の鉄骨柱".into());
+        section.frame_use = Some(FrameSectionUse::Column);
+        section.material = Some(steel.id);
+        model.sections.push(section);
+        upper.section = Some(steel_section);
     }
+    assert_qd1_shear_ratio(&model, CONTINUOUS_SHEAR_RATIO);
 }
 
 #[test]
@@ -1129,7 +1128,7 @@ fn qd1_keeps_existing_foot_girder_yield_when_the_head_has_no_direct_upper_column
 #[test]
 fn qd1_sloped_fiber_girder_contributes_without_counting_as_upper_column() {
     let mut model = yielding_head_model();
-    fixture::add_column_above(&mut model, NodeId(1), ElementKind::Fiber);
+    fixture::add_column_above(&mut model, NodeId(1), ElementKind::Beam);
     let top = model.nodes.last_mut().unwrap();
     top.coord[0] = 3000.0;
     let mut section = model.sections[GIRDER_SECTION.index()].clone();
@@ -1223,23 +1222,17 @@ fn assert_analyzed_column_qd1(mut model: Model, expected_qd1_n: f64, expected_pa
 }
 
 #[test]
-fn qd1_counts_both_opposing_girders_for_all_elastic_representations() {
-    for (positive, negative) in [
-        (ElementKind::Beam, ElementKind::Beam),
-        (ElementKind::Fiber, ElementKind::Beam),
-        (ElementKind::Beam, ElementKind::Fiber),
-        (ElementKind::Fiber, ElementKind::Fiber),
-    ] {
-        let mut model =
-            fixture::column_with_opposing_head_girders(column::column_model(false, 0.0), negative);
-        model.elements[fixture::GIRDER.index()].kind = positive;
-        model.validate().unwrap();
-        assert_analyzed_column_qd1(model.clone(), reference::TWO_GIRDER_QD1_N, false);
+fn qd1_counts_both_opposing_girders() {
+    let mut model = fixture::column_with_opposing_head_girders(
+        column::column_model(false, 0.0),
+        ElementKind::Beam,
+    );
+    model.validate().unwrap();
+    assert_analyzed_column_qd1(model.clone(), reference::TWO_GIRDER_QD1_N, false);
 
-        fixture::add_column_above(&mut model, NodeId(1), ElementKind::Beam);
-        model.validate().unwrap();
-        assert_analyzed_column_qd1(model, reference::CONTINUOUS_TWO_GIRDER_QD1_N, true);
-    }
+    fixture::add_column_above(&mut model, NodeId(1), ElementKind::Beam);
+    model.validate().unwrap();
+    assert_analyzed_column_qd1(model, reference::CONTINUOUS_TWO_GIRDER_QD1_N, true);
 }
 
 fn short_column_with_single_girder() -> Model {
@@ -1378,11 +1371,11 @@ fn qd1_short_column_with_pinned_girder_fails_while_rigid_connection_passes() {
 #[test]
 fn qd1_uses_only_opposing_girders_that_transfer_bending_at_the_column() {
     use reference::{BOTH_COLUMN_ENDS_QD1_N, ONE_GIRDER_QD1_N, TWO_GIRDER_QD1_N};
-    let kinds = [ElementKind::Beam, ElementKind::Fiber];
-    for (positive, negative) in kinds.into_iter().zip(kinds.into_iter().cycle().skip(1)) {
-        let mut model =
-            fixture::column_with_opposing_head_girders(column::column_model(false, 0.0), negative);
-        model.elements[fixture::GIRDER.index()].kind = positive;
+    {
+        let mut model = fixture::column_with_opposing_head_girders(
+            column::column_model(false, 0.0),
+            ElementKind::Beam,
+        );
         let i = fixture::GIRDER.index();
         let j = ElemId(3).index();
         for (i_ends, j_ends, expected) in [
@@ -1438,12 +1431,12 @@ fn qd1_accounts_for_the_analytical_rigid_zone_at_the_connected_end() {
     use reference::{BOTH_COLUMN_ENDS_QD1_N, ONE_GIRDER_QD1_N, TWO_GIRDER_QD1_N};
     let mut model = fixture::column_with_opposing_head_girders(
         column::column_model(false, 0.0),
-        ElementKind::Fiber,
+        ElementKind::Beam,
     );
     for (kind, id, end) in [
         (ElementKind::Beam, fixture::GIRDER, 0),
-        (ElementKind::Fiber, fixture::GIRDER, 0),
-        (ElementKind::Fiber, ElemId(3), 1),
+        (ElementKind::Beam, fixture::GIRDER, 0),
+        (ElementKind::Beam, ElemId(3), 1),
     ] {
         for (condition, lengths_mm, enabled, expected) in [
             (EndCondition::Fixed, [100.0, 0.0], true, TWO_GIRDER_QD1_N),
@@ -1485,7 +1478,7 @@ fn qd1_accounts_for_rigid_arm_moment_beyond_the_plan_direction_of_a_girder() {
 
     let mut model = fixture::column_with_opposing_head_girders(
         column::column_model(false, 0.0),
-        ElementKind::Fiber,
+        ElementKind::Beam,
     );
     let girder = fixture::GIRDER.index();
     let far = model.elements[girder].nodes[1].index();
@@ -1521,7 +1514,7 @@ fn qd1_accounts_for_rigid_arm_moment_beyond_the_plan_direction_of_a_girder() {
 fn qd1_keeps_the_orthogonal_girder_only_for_an_exactly_parallel_rigid_arm() {
     let mut model = fixture::column_with_opposing_head_girders(
         column::column_model(false, 0.0),
-        ElementKind::Fiber,
+        ElementKind::Beam,
     );
     model.elements[COLUMN.index()].local_axis.ref_vector = [3500.0, 2300.0, 0.0];
     model.nodes[3].coord[..2].copy_from_slice(&[-2300.0, 3500.0]);
@@ -1575,7 +1568,7 @@ fn qd1_uses_both_column_ends_for_an_inclined_column_with_a_pinned_girder_and_rig
 
     let mut model = fixture::column_with_opposing_head_girders(
         column::column_model(false, 0.0),
-        ElementKind::Fiber,
+        ElementKind::Beam,
     );
     model.elements[COLUMN.index()].local_axis.ref_vector = [3500.0, 2300.0, 0.0];
     model.nodes[0].coord = [-1000.0, 0.0, -3000.0];
@@ -1611,7 +1604,7 @@ fn qd1_uses_both_column_ends_for_an_inclined_column_with_a_pinned_girder_and_rig
 fn qd1_uses_column_ends_when_xyz_offsets_make_the_girder_mechanism_uncertain() {
     let mut model = fixture::column_with_opposing_head_girders(
         column::column_model(false, 0.0),
-        ElementKind::Fiber,
+        ElementKind::Beam,
     );
     let i = fixture::GIRDER.index();
     for (condition, offsets, expected_strong, expected_weak) in [
@@ -1711,19 +1704,18 @@ fn pinned_flexible_end_can_transfer_nodal_moment_through_a_rigid_arm_or_xyz_offs
 
 #[test]
 fn qd1_uses_both_column_ends_if_an_opposing_girder_lacks_yield_strength() {
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        let mut model =
-            fixture::column_with_opposing_head_girders(column::column_model(false, 0.0), kind);
-        fixture::remove_opposite_girder_yield_strength(&mut model);
-        model.validate().unwrap();
+    let kind = ElementKind::Beam;
+    let mut model =
+        fixture::column_with_opposing_head_girders(column::column_model(false, 0.0), kind);
+    fixture::remove_opposite_girder_yield_strength(&mut model);
+    model.validate().unwrap();
 
-        assert_analyzed_column_qd1(model, reference::BOTH_COLUMN_ENDS_QD1_N, false);
-    }
+    assert_analyzed_column_qd1(model, reference::BOTH_COLUMN_ENDS_QD1_N, false);
 }
 
 #[test]
 fn qd1_uses_both_column_ends_only_in_the_direction_of_unclassified_frame_members() {
-    let kind = ElementKind::Fiber;
+    let kind = ElementKind::Beam;
     for (unclassified, expected_qd1_n) in [
         (ElemId(3), reference::BOTH_COLUMN_ENDS_QD1_N),
         (ElemId(2), reference::TWO_GIRDER_QD1_N),
@@ -1872,7 +1864,7 @@ fn qd1_uses_the_explicit_constraint_that_survives_reduction() {
 fn invalid_girder_rebar_category_blocks_only_its_assigned_column_shear_direction() {
     for (kind, girder_xy, axis) in [
         (ElementKind::Beam, [4000.0, 0.0], "Qy"),
-        (ElementKind::Fiber, [0.0, 4000.0], "Qz"),
+        (ElementKind::Beam, [0.0, 4000.0], "Qz"),
         (ElementKind::Beam, [-4000.0, 0.0], "Qy"),
     ] {
         let mut model = fixture::column_with_girder(column::column_model(false, 0.0));
@@ -1925,7 +1917,7 @@ fn invalid_girder_rebar_category_blocks_only_its_assigned_column_shear_direction
 fn a_pinned_girder_needs_no_yield_strength_and_keeps_other_girder_diagnostics() {
     let mut model = fixture::column_with_opposing_head_girders(
         column::column_model(false, 0.0),
-        ElementKind::Fiber,
+        ElementKind::Beam,
     );
     let opposite = ElemId(3).index();
     fixture::remove_opposite_girder_yield_strength(&mut model);

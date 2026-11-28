@@ -1,17 +1,6 @@
 use sepika_core::ids::*;
 use sepika_core::model::*;
 
-pub fn representations() -> Vec<[ElementKind; 4]> {
-    use ElementKind::*;
-    vec![
-        [Beam; 4],
-        [Fiber; 4],
-        [Fiber, Beam, Beam, Beam],
-        [Beam, Fiber, Fiber, Fiber],
-        [Beam, Fiber, Beam, Fiber],
-    ]
-}
-
 pub fn rectangle(wall: bool, kinds: [ElementKind; 4]) -> Model {
     let mut model = Model {
         panel_zone: PanelZoneMode::None,
@@ -70,7 +59,7 @@ pub fn rectangle(wall: bool, kinds: [ElementKind; 4]) -> Model {
                 ref_vector: [0., 1., 0.],
             },
             end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,

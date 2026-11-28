@@ -133,7 +133,7 @@ pub fn expanded_model() -> Model {
                 },
             },
             end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::AxialBendingInteract,
+            force_regime: ForceRegime::Fiber,
             rigid_zone: RigidZone {
                 face_i: Some(300.0),
                 face_j: Some(300.0),
@@ -155,7 +155,7 @@ pub fn expanded_model() -> Model {
             ref_vector: [1.0, 0.0, 0.0],
         },
         end_cond: [EndCondition::Fixed; 2],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,

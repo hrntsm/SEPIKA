@@ -55,14 +55,14 @@ pub(crate) fn single_column_model(fy: f64, seismic_weight: f64) -> Model {
         ],
         elements: vec![ElementData {
             id: ElemId(0),
-            kind: ElementKind::Fiber,
+            kind: ElementKind::Beam,
             nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
             section: Some(SectionId(0)),
             local_axis: LocalAxis {
                 ref_vector: [1.0, 0.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -207,14 +207,14 @@ pub(super) fn rc_hinge_model() -> (
         ],
         elements: vec![ElementData {
             id: ElemId(0),
-            kind: ElementKind::Fiber,
+            kind: ElementKind::Beam,
             nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
             section: Some(SectionId(0)),
             local_axis: LocalAxis {
                 ref_vector: [1.0, 0.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,

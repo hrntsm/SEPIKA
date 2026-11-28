@@ -2,7 +2,7 @@
 //!
 //! 責務ごとにサブモジュールへ分割している:
 //!
-//! - `regime` —       フォースレジーム判定
+//! - `regime` —       柱・大梁の解析方式
 //! - `wall_opening` — 壁開口低減率
 //! - `springs` —      バネ / 履歴則パラメータ算定
 //! - `hinge_view` —   解析で使用した非線形特性の読み取り専用ビュー
@@ -35,11 +35,11 @@ pub use input_check::{
     wall_side_column_input_issue_with_index, wall_side_column_issue_message,
     MissingMemberAssignment,
 };
-pub use regime::{resolve_force_regime, FrameAnalysisMethod, ResolvedRegime};
+pub use regime::FrameAnalysisMethod;
 pub use sepika_core::model::AnalysisKind;
 pub use springs::{
-    plastic_zone_length, resolve_fiber_concrete_hysteresis, resolve_member_hysteresis,
-    resolve_wall_concrete_hysteresis, resolve_wall_shear_hysteresis,
+    adopted_fiber_concrete_hysteresis, plastic_zone_length, resolve_fiber_concrete_hysteresis,
+    resolve_member_hysteresis, resolve_wall_concrete_hysteresis, resolve_wall_shear_hysteresis,
 };
 pub(crate) use wall_opening::wall_opening_reduction;
 
@@ -51,7 +51,7 @@ use sepika_core::model::ForceRegime;
 use springs::{flexural_alpha_y, is_rc_like_section};
 
 /// 線形弾性解析用の要素生成。
-/// 線材（`Beam` / `Fiber`）は `ForceRegime` に依らず常に弾性
+/// 柱・大梁は非線形解析方式の指定に依らず常に弾性
 /// [`crate::frame::beam::BeamElement`] を組む。非線形要素の振り分けは
 /// [`build_nonlinear_behavior`] だけが行う。
 /// RC/SRC置換壁の側柱は、壁法線まわりの回転を解放する。
@@ -61,7 +61,7 @@ pub fn build_behavior(data: &ElementData, model: &Model) -> Box<dyn ElementBehav
     build_behavior_with_axial_factor(data, model, 1.0)
 }
 
-/// Beam・Fiber・Brace の軸剛性だけに正の有限な係数を乗じる。他種別の係数は1に限る。
+/// Beam・Brace の軸剛性だけに正の有限な係数を乗じる。他種別の係数は1に限る。
 /// 形状・質量・曲げ・せん断剛性は保持する。
 /// `model` は `Model::validate_local_frames` 済みを前提とする。
 pub fn build_behavior_with_axial_factor(
@@ -71,16 +71,13 @@ pub fn build_behavior_with_axial_factor(
 ) -> Box<dyn ElementBehavior> {
     assert!(axial_factor.is_finite() && axial_factor > 0.0);
     assert!(
-        matches!(
-            data.kind,
-            ElementKind::Beam | ElementKind::Fiber | ElementKind::Brace { .. }
-        ) || axial_factor == 1.0
+        matches!(data.kind, ElementKind::Beam | ElementKind::Brace { .. }) || axial_factor == 1.0
     );
     if let Some(issue) = wall_side_column_input_issue(data, model, None) {
         panic!("{issue}");
     }
     match data.kind {
-        ElementKind::Beam | ElementKind::Fiber => {
+        ElementKind::Beam => {
             let mut elem = crate::frame::beam::BeamElement::new(data, model);
             elem.a *= axial_factor;
             let inner: Box<dyn ElementBehavior> = if let Some(axis) =
@@ -245,7 +242,7 @@ pub fn build_nonlinear_behavior(
     if decision.is_none() {
         if let Some(issue) =
             wall_side_column_input_issue_with_index(data, model, Some(kind), &index)
-                .or_else(|| input_check::rc_reference_target_diagnostic(data, model))
+                .or_else(|| input_check::rc_reference_target_diagnostic(data, model, false))
                 .or_else(|| {
                     if data.kind == ElementKind::PanelZone {
                         crate::springs::panel::PanelZone::nonlinear_issue(data, model)
@@ -313,7 +310,7 @@ fn build_nonlinear_element(
         return build_behavior(data, model);
     }
     match data.kind {
-        ElementKind::Beam | ElementKind::Fiber => {
+        ElementKind::Beam => {
             let decision = decision.expect("線材の方式判定");
             let inner: Box<dyn ElementBehavior> = match decision.method {
                 FrameAnalysisMethod::ConcentratedSpring => {

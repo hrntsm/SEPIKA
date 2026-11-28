@@ -1,16 +1,18 @@
 use crate::app::App;
 use sepika_core::ids::{ElemId, NodeId, SectionId};
 use sepika_core::model::{
-    DamperDef, DamperKind, DamperProps, ElementData, ElementKind, EndCondition, ForceRegime,
-    HysteresisModel, LocalAxis, Model,
+    AnalysisKind, DamperDef, DamperKind, DamperProps, ElementData, ElementKind, EndCondition,
+    ForceRegime, HysteresisModel, LocalAxis, Model,
 };
 use sepika_core::units::to_display::{force_kn, stiffness_kn_per_mm, viscous_c0_kn};
 use sepika_core::units::to_internal;
 use sepika_core::wall_expand::{self, WallExpansionIndex};
 use sepika_edit::{
     AddDamper, AddMember, DeleteMember, DeleteWallPlate, SetDamperProps, SetElementSection,
-    SetMemberHysteresis, SetMemberHysteresisTh, SetMemberRcBeamReference,
+    SetMemberForceRegime, SetMemberHysteresis, SetMemberHysteresisTh, SetMemberRcBeamReference,
 };
+use sepika_element::factory::FrameAnalysisMethod;
+use sepika_job::prepare::PreparedFrameAnalysis;
 use std::borrow::Cow;
 
 /// 要素の節点 ID をカンマ区切りで並べたセル文字列。
@@ -49,28 +51,45 @@ fn resolve_damper_def_selection(
 /// 生成壁の `ElemId` は入力モデルの `elements` に存在しないため、
 /// [`SetMemberHysteresis`] は存在検証で Noop になる。履歴則は壁版のフィールドでもない。
 fn member_hysteresis_editable(is_generated_wall: bool, kind: ElementKind) -> bool {
-    !is_generated_wall
-        && matches!(
-            kind,
-            ElementKind::Beam | ElementKind::Fiber | ElementKind::Wall
-        )
+    !is_generated_wall && matches!(kind, ElementKind::Beam | ElementKind::Wall)
 }
 
-/// 「自動」解決表示用に、要素種別に応じた履歴則解決関数を使い分ける。
-/// 梁=材端曲げバネの履歴則、ファイバー柱・壁=コンクリート除荷則。
-fn resolve_member_hysteresis_for_kind(
+fn auto_hysteresis_label(
     elem: &ElementData,
-    model: &sepika_core::model::Model,
-    kind: sepika_core::model::AnalysisKind,
-) -> HysteresisModel {
-    match elem.kind {
-        ElementKind::Fiber => {
-            sepika_element::factory::resolve_fiber_concrete_hysteresis(elem, model, kind)
+    model: &Model,
+    kind: AnalysisKind,
+    prepared: Option<&PreparedFrameAnalysis>,
+) -> String {
+    use sepika_element::factory::{
+        adopted_fiber_concrete_hysteresis, resolve_member_hysteresis, resolve_wall_shear_hysteresis,
+    };
+    let rule = if elem.kind == ElementKind::Wall {
+        resolve_wall_shear_hysteresis(elem, model, kind)
+    } else {
+        let method = prepared
+            .and_then(|report| report.decision(elem.id, Some(kind)))
+            .and_then(|decision| decision.as_ref().ok())
+            .map(|decision| decision.method);
+        match method {
+            Some(FrameAnalysisMethod::Fiber) => {
+                let Some(rule) = adopted_fiber_concrete_hysteresis(elem, model, kind) else {
+                    return "自動".into();
+                };
+                rule
+            }
+            Some(FrameAnalysisMethod::ConcentratedSpring) => {
+                resolve_member_hysteresis(elem, model, kind)
+            }
+            _ => return "自動".into(),
         }
-        ElementKind::Wall => {
-            sepika_element::factory::resolve_wall_shear_hysteresis(elem, model, kind)
-        }
-        _ => sepika_element::factory::resolve_member_hysteresis(elem, model, kind),
+    };
+    format!("自動（{}）", rule.label())
+}
+
+fn force_regime_label(method: ForceRegime) -> &'static str {
+    match method {
+        ForceRegime::Fiber => "ファイバー",
+        ForceRegime::ConcentratedSpring => "材端集中ばね",
     }
 }
 
@@ -240,7 +259,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                         ref_vector: [0.0, 0.0, 1.0],
                     },
                     end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                    force_regime: ForceRegime::Auto,
+                    force_regime: ForceRegime::default(),
                     rigid_zone: Default::default(),
                     end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                     plastic_zone: None,
@@ -264,7 +283,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                         ref_vector: [0.0, 0.0, 1.0],
                     },
                     end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                    force_regime: ForceRegime::Auto,
+                    force_regime: ForceRegime::default(),
                     rigid_zone: Default::default(),
                     end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                     plastic_zone: None,
@@ -293,6 +312,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
     let (
         wall_index,
         pending_section,
+        pending_force_regime,
         pending_hysteresis,
         pending_hysteresis_th,
         pending_rc_reference,
@@ -336,6 +356,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
 
         let n = view.model.elements.len();
         let mut pending_section: Vec<(ElemId, u32)> = Vec::new();
+        let mut pending_force_regime = None;
         let mut pending_hysteresis: Vec<(ElemId, HysteresisModel)> = Vec::new();
         let mut pending_hysteresis_th: Vec<(ElemId, Option<HysteresisModel>)> = Vec::new();
         let mut pending_rc_reference = Vec::new();
@@ -348,7 +369,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
             &[
                 Col::id(),
                 Col::label("種別"),
-                Col::text("非線形方式の指定"),
+                Col::text("非線形解析方式"),
                 Col::text("準備計算の方式判定"),
                 Col::wide_num("節点"),
                 Col::name("断面"),
@@ -379,7 +400,6 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                     } else {
                         match elem.kind {
                             ElementKind::Beam => "Beam",
-                            ElementKind::Fiber => "Fiber",
                             ElementKind::Wall => "Wall",
                             ElementKind::Brace { .. } => "Brace",
                             ElementKind::Damper => "Damper",
@@ -394,20 +414,34 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                     });
                 });
                 row.col(|ui| {
-                    let label = match elem.kind {
-                        ElementKind::Fiber => "ファイバー（要素種別）",
-                        ElementKind::Beam => match elem.force_regime {
-                            ForceRegime::Auto => "自動",
-                            ForceRegime::UniaxialBendingShear => "一軸曲げせん断",
-                            ForceRegime::AxialBendingInteract => "軸曲げ連成",
+                    if elem.kind != ElementKind::Beam {
+                        table_util::text_cell(ui, "―");
+                        return;
+                    }
+                    table_util::cell_combo(
+                        ui,
+                        ("member_force_regime", elem.id),
+                        force_regime_label(elem.force_regime),
+                        |ui| {
+                            let mut method = elem.force_regime;
+                            for choice in [ForceRegime::Fiber, ForceRegime::ConcentratedSpring] {
+                                ui.selectable_value(
+                                    &mut method,
+                                    choice,
+                                    force_regime_label(choice),
+                                );
+                            }
+                            if method != elem.force_regime {
+                                pending_force_regime = Some(SetMemberForceRegime {
+                                    elem: elem.id,
+                                    method,
+                                });
+                            }
                         },
-                        _ => "―",
-                    };
-                    table_util::text_cell(ui, label);
+                    );
                 });
                 row.col(|ui| {
-                    use sepika_element::factory::FrameAnalysisMethod;
-                    if !matches!(elem.kind, ElementKind::Beam | ElementKind::Fiber) {
+                    if !matches!(elem.kind, ElementKind::Beam) {
                         ui.label("―");
                         return;
                     }
@@ -491,15 +525,8 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                 row.col(|ui| {
                     let current = app.core.model.member_hysteresis(elem.id);
                     let selected_text = match current {
+                        None | Some(HysteresisModel::Auto) => auto_hysteresis_label(elem, view.model.as_ref(), AnalysisKind::Incremental, prepared.ok()),
                         Some(r) => r.label().to_string(),
-                        None => {
-                            let eff = resolve_member_hysteresis_for_kind(
-                                elem,
-                                view.model.as_ref(),
-                                sepika_core::model::AnalysisKind::Incremental,
-                            );
-                            format!("自動（{}）", eff.label())
-                        }
                     };
                     let enabled = member_hysteresis_editable(generated_wall.is_some(), elem.kind);
                     ui.add_enabled_ui(enabled, |ui| {
@@ -525,10 +552,8 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                              履歴則の個別指定はできません（解析時は壁の既定＝原点指向型）"
                         } else {
                             "増分解析（保有水平耐力計算）の履歴則。\
-                                 梁=材端曲げバネ（自動: RC/SRC/CFT=武田型、S=標準型）。\
-                                 柱（ファイバー）・壁=コンクリート除荷則\
-                                 （逆行型／原点指向型のみ有効。\
-                                 自動: 柱=逆行型、壁=原点指向型）"
+                                  材端集中ばねは回転ばね、ファイバーはコンクリートの履歴則を指定します。\
+                                  採用方式が未確認または適用外の場合、自動の解決結果を表示しません。"
                         });
                     });
                 });
@@ -536,14 +561,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                     let current_th_raw = app.core.model.member_hysteresis_th_raw(elem.id);
                     let selected_text = match current_th_raw {
                         None => "増分と同じ".to_string(),
-                        Some(HysteresisModel::Auto) => {
-                            let eff = resolve_member_hysteresis_for_kind(
-                                elem,
-                                view.model.as_ref(),
-                                sepika_core::model::AnalysisKind::TimeHistory,
-                            );
-                            format!("自動（{}）", eff.label())
-                        }
+                        Some(HysteresisModel::Auto) => auto_hysteresis_label(elem, view.model.as_ref(), AnalysisKind::TimeHistory, prepared.ok()),
                         Some(r) => r.label().to_string(),
                     };
                     let enabled = member_hysteresis_editable(generated_wall.is_some(), elem.kind);
@@ -573,8 +591,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                              履歴則の個別指定はできません（解析時は壁の既定）"
                         } else {
                             "時刻歴応答解析の履歴則。「増分と同じ」で増分用の指定に従う。\
-                                 自動: 梁=増分と同じ既定、柱（ファイバー）・壁の\
-                                 コンクリートは原点指向型（壁は定義のみ、非線形時刻歴は未対応）"
+                                  採用方式が未確認または適用外の場合、自動の解決結果を表示しません。"
                         });
                     });
                 });
@@ -612,6 +629,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
         (
             view.wall_index,
             pending_section,
+            pending_force_regime,
             pending_hysteresis,
             pending_hysteresis_th,
             pending_rc_reference,
@@ -622,6 +640,9 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
 
     if let Some(id) = selected_member {
         app.select_member(id);
+    }
+    if let Some(edit) = pending_force_regime {
+        app.apply_model_edit(Box::new(edit));
     }
 
     let revision_before = app.core.scoped.undo.revision();
@@ -924,6 +945,171 @@ pub(crate) fn delete_frame_member(app: &mut App, id: ElemId) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn text_center(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() * 0.5),
+            egui::Shape::Vec(parts) => parts.iter().find_map(|part| text_center(part, label)),
+            _ => None,
+        }
+    }
+
+    fn draw(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) -> egui::FullOutput {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(3200.0, 1000.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| members_table(ui, app),
+        )
+    }
+
+    #[test]
+    fn table_method_edit_and_undo_redo_invalidate_results_and_prepared_labels() {
+        let ctx = egui::Context::default();
+        let click = |app: &mut App, text, in_menu| {
+            let output = draw(&ctx, app, vec![]);
+            let mut positions = output
+                .shapes
+                .iter()
+                .filter_map(|shape| text_center(&shape.shape, text));
+            let pos = if in_menu {
+                positions.next_back()
+            } else {
+                positions.next()
+            }
+            .unwrap_or_else(|| panic!("部材表の表示なし: {text}"));
+            for pressed in [true, false] {
+                draw(
+                    &ctx,
+                    app,
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+        };
+        let mut app = App::default();
+        let mut model = crate::sample::portal_frame();
+        model.panel_zone = sepika_core::model::PanelZoneMode::None;
+        assert!(app.load_model(model));
+        app.core.analysis_cfg.push_apply_long_term = false;
+        app.core.analysis_cfg.push_steps = 2;
+        let id = ElemId(0);
+        let label = |app: &App, kind| {
+            auto_hysteresis_label(
+                app.core.model.element(id).unwrap(),
+                &app.core.model,
+                kind,
+                app.prepared_frame_analysis().ok(),
+            )
+        };
+        let incremental = AnalysisKind::Incremental;
+        let history = AnalysisKind::TimeHistory;
+        assert_eq!(
+            app.core.model.element(id).unwrap().force_regime,
+            ForceRegime::Fiber
+        );
+        app.run_preparation();
+        assert_eq!(label(&app, incremental), "自動");
+        assert_eq!(label(&app, history), "自動");
+        app.run_pushover();
+        assert!(
+            app.displayed_pushover().is_some(),
+            "{:?}",
+            app.core.scoped.last_error
+        );
+        assert!(!app.core.scoped.staleness.results_stale);
+
+        let adopted = app
+            .prepared_frame_analysis()
+            .unwrap()
+            .decision(id, Some(incremental))
+            .unwrap()
+            .as_ref()
+            .unwrap();
+        assert_eq!(adopted.method, FrameAnalysisMethod::Fiber);
+        click(&mut app, "ファイバー", false);
+        click(&mut app, "材端集中ばね", true);
+        assert!(app.prepared_frame_analysis().is_err());
+        assert_eq!(
+            app.core.model.element(id).unwrap().force_regime,
+            ForceRegime::ConcentratedSpring
+        );
+        assert!(app.core.scoped.staleness.results_stale);
+        app.undo_action();
+        assert_eq!(
+            app.core.model.element(id).unwrap().force_regime,
+            ForceRegime::Fiber
+        );
+        assert!(app.prepared_frame_analysis().is_err());
+        app.redo_action();
+        assert_eq!(
+            app.core.model.element(id).unwrap().force_regime,
+            ForceRegime::ConcentratedSpring
+        );
+        assert!(app.prepared_frame_analysis().is_err());
+        app.run_preparation();
+        assert_eq!(
+            label(&app, incremental),
+            format!("自動（{}）", HysteresisModel::Standard.label())
+        );
+        assert_eq!(label(&app, history), label(&app, incremental));
+
+        click(&mut app, "材端集中ばね", false);
+        click(&mut app, "ファイバー", true);
+        assert_eq!(
+            app.core.model.element(id).unwrap().force_regime,
+            ForceRegime::Fiber
+        );
+    }
+
+    #[test]
+    fn rc_fiber_table_shows_incremental_auto_even_with_a_time_history_setting() {
+        let mut model = crate::app::rc_wall_side_column_tests::fixture::expanded_model();
+        model.elements.pop();
+        let column = ElemId(0);
+        for id in [ElemId(1), ElemId(2), ElemId(3)] {
+            model.set_member_hysteresis(id, HysteresisModel::Retrograde);
+        }
+        let mut app = App::default();
+        assert!(app.load_model(model));
+        let ctx = egui::Context::default();
+        for (rule_th, expected) in [
+            (HysteresisModel::Auto, "自動（原点指向型）"),
+            (HysteresisModel::OriginOriented, "原点指向型"),
+        ] {
+            assert!(app.apply_model_edit(Box::new(SetMemberHysteresisTh {
+                elem: column,
+                rule_th: Some(rule_th),
+            })));
+            assert_eq!(
+                app.core.model.member_hysteresis(column),
+                Some(HysteresisModel::Auto)
+            );
+            app.run_preparation();
+            let displayed = draw(&ctx, &mut app, vec![]);
+            for label in ["自動（逆行型）", expected] {
+                assert!(
+                    displayed
+                        .shapes
+                        .iter()
+                        .any(|shape| text_center(&shape.shape, label).is_some()),
+                    "部材表の表示なし: {label}"
+                );
+            }
+        }
+    }
 
     fn def(name: &str) -> DamperDef {
         DamperDef {

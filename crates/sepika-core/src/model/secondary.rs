@@ -452,7 +452,7 @@ impl Model {
 
     /// 節点 `node` が取り付く支持部材と材軸位置を解決する。`exclude` の二次部材は除く。
     ///
-    /// 主架構支持材（Beam・Fiber）の2節点材を要素 ID 昇順で調べ、材軸上（端点を含む）にあれば
+    /// 主架構支持材（Beam）の2節点材を要素 ID 昇順で調べ、材軸上（端点を含む）にあれば
     /// その要素を優先する。無ければ他の二次部材の内法に載るものを安定 ID 昇順で調べる。
     /// いずれも距離 `MEMBER_AXIS_TOL_MM` `[mm]` 以内で最も近い候補を採る。
     pub fn resolve_point_anchor(
@@ -940,7 +940,7 @@ mod tests {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,

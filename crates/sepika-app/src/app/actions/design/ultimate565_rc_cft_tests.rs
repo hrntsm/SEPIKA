@@ -1192,7 +1192,7 @@ fn actual_rc_beam_with_verified_zero_axial_force_displays_arakawa_mean_capacity(
     model.nodes[3]
         .restraint
         .set_fixed(sepika_core::dof::Dof::Uy);
-    model.elements[1].force_regime = ForceRegime::UniaxialBendingShear;
+    model.elements[1].force_regime = ForceRegime::ConcentratedSpring;
     model.set_member_rc_beam_reference(
         ElemId(1),
         Some(RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce),
@@ -1501,7 +1501,7 @@ fn actual_rc_beam_shear_uses_a_valid_physical_span_even_if_legacy_span_is_negati
     section.rebar_material = Some(MaterialId(1));
     section.shear_rebar_material = Some(MaterialId(1));
     model.sections[1] = section;
-    model.elements[1].force_regime = ForceRegime::UniaxialBendingShear;
+    model.elements[1].force_regime = ForceRegime::ConcentratedSpring;
     model.set_member_rc_beam_reference(
         ElemId(1),
         Some(RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce),
@@ -1648,7 +1648,7 @@ fn actual_rc_cantilever_with_member_load_displays_capacity_and_reference_mu() {
     for dof in [Dof::Uy, Dof::Rx, Dof::Rz] {
         model.nodes[3].restraint.set_fixed(dof);
     }
-    model.elements[1].force_regime = ForceRegime::AxialBendingInteract;
+    model.elements[1].force_regime = ForceRegime::Fiber;
     model.load_cases[0].nodal.push(NodalLoad::manual(
         NodeId(3),
         [0.0, 0.0, -10_000.0, 0.0, 0.0, 0.0],

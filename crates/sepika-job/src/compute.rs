@@ -664,11 +664,7 @@ mod static_settings_tests {
     #[test]
     fn production_static_job_adopts_column_and_brace_settings() {
         use sepika_core::model::ElementKind;
-        for kind in [
-            ElementKind::Beam,
-            ElementKind::Fiber,
-            ElementKind::Brace { tension_only: true },
-        ] {
+        for kind in [ElementKind::Beam, ElementKind::Brace { tension_only: true }] {
             let mut model = scalar_model(kind);
             model.stress_cfg.no_long_axial_column = true;
             model.stress_cfg.no_long_axial_brace = true;

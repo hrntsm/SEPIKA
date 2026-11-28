@@ -272,7 +272,7 @@ mod tests {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [sepika_core::model::EndCondition::Fixed; 2],
-            force_regime: sepika_core::model::ForceRegime::Auto,
+            force_regime: sepika_core::model::ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,

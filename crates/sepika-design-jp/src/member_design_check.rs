@@ -279,10 +279,7 @@ fn is_rc_column_target(model: &Model, elem: &ElementData) -> bool {
 }
 
 fn frame_check_target(elem: &ElementData) -> bool {
-    matches!(
-        elem.kind,
-        ElementKind::Beam | ElementKind::Fiber | ElementKind::Brace { .. }
-    )
+    matches!(elem.kind, ElementKind::Beam | ElementKind::Brace { .. })
 }
 
 /// RC・SRC・CFT部材の断面力に対する材軸ねじりの未算定理由を返す。厳密にゼロのMxは対象外とする。

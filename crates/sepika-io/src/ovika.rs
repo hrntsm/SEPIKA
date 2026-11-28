@@ -782,7 +782,7 @@ mod tests {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -850,7 +850,7 @@ mod tests {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -999,10 +999,70 @@ mod tests {
     }
 
     #[test]
+    fn frame_method_input_requires_names_and_defaults_only_when_omitted() {
+        use serde_json::json;
+
+        let mut model = make_rich_model();
+        model.elements[0].kind = ElementKind::Beam;
+        let path = crate::test_util::test_tmp().join("frame-method.ovika");
+        for (kind, method, expected) in [
+            (json!("Beam"), None, Some(ForceRegime::Fiber)),
+            (
+                json!("Beam"),
+                Some(json!("Fiber")),
+                Some(ForceRegime::Fiber),
+            ),
+            (
+                json!("Beam"),
+                Some(json!("ConcentratedSpring")),
+                Some(ForceRegime::ConcentratedSpring),
+            ),
+            (json!("Beam"), Some(json!(0)), None),
+            (json!("Beam"), Some(json!(1)), None),
+            (json!("Beam"), Some(json!(null)), None),
+            (json!("Beam"), Some(json!("Unknown")), None),
+            (json!(1), None, None),
+        ] {
+            let mut input = serde_json::to_value(&model).unwrap();
+            let elem = input["elements"][0].as_object_mut().unwrap();
+            elem.insert("kind".into(), kind);
+            elem.remove("force_regime");
+            if let Some(method) = method {
+                elem.insert("force_regime".into(), method);
+            }
+            let bytes = rmp_serde::to_vec_named(&input).unwrap();
+            let manifest = Manifest {
+                schema_version: CURRENT_SCHEMA_VERSION,
+                units: "internal: N-mm-s".into(),
+                created_by: "test".into(),
+                entries: vec![crate::manifest::EntryHash {
+                    name: "model.msgpack".into(),
+                    sha256: sha256_of(&bytes),
+                }],
+            };
+            write_zip_with_manifest(&path, &manifest, &bytes);
+            let decoded = rmp_serde::from_slice::<Model>(&bytes);
+            match expected {
+                Some(method) => {
+                    let loaded = load_ovika(&path).unwrap().model;
+                    for model in [decoded.unwrap(), loaded] {
+                        assert_eq!(model.elements[0].kind, ElementKind::Beam);
+                        assert_eq!(model.elements[0].force_regime, method);
+                    }
+                }
+                None => {
+                    assert!(decoded.is_err(), "{:?}", input["elements"][0]);
+                    assert!(matches!(load_ovika(&path), Err(IoError::Decode(_))));
+                }
+            }
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn frame_node_counts_reject_save_without_overwrite_and_correct_hash_load() {
         for (kind_index, kind) in [
             ElementKind::Beam,
-            ElementKind::Fiber,
             ElementKind::Brace {
                 tension_only: false,
             },
@@ -1020,7 +1080,7 @@ mod tests {
                     ref_vector: [0.0, 0.0, 1.0],
                 },
                 end_cond: [EndCondition::Fixed; 2],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -1204,7 +1264,7 @@ mod tests {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Pinned, EndCondition::Pinned],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: RigidZone::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -1704,7 +1764,7 @@ mod tests {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,

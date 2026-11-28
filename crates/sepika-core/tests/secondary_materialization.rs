@@ -89,7 +89,7 @@ fn posts_require_column_use_and_zero_analysis_offset() {
     assert!(!model.secondary_member_materialized(&model.unassigned_beams[0]));
     model.elements[0].end_offsets_mm = [[0.0; 3]; 2];
     assert!(model.secondary_member_materialized(&model.unassigned_beams[0]));
-    model.elements[0].kind = ElementKind::Fiber;
+    model.sections[0].frame_use = Some(FrameSectionUse::Girder);
     assert!(!model.secondary_member_materialized(&model.unassigned_beams[0]));
 }
 

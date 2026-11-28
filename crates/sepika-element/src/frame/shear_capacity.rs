@@ -77,7 +77,7 @@ impl ShearLimit {
 impl ShearCapacity {
     /// 増分解析のS造・RC造線材に使う断面の条件。今回の対象外は `None`。
     pub fn from_model(model: &Model, elem: &ElementData) -> Result<Option<Self>, String> {
-        if !matches!(elem.kind, ElementKind::Beam | ElementKind::Fiber)
+        if !matches!(elem.kind, ElementKind::Beam)
             || super::beam::is_elastic_wall_girder(model, elem)
         {
             return Ok(None);
@@ -346,14 +346,14 @@ mod tests {
                 .collect(),
             elements: vec![ElementData {
                 id: ElemId(0),
-                kind: ElementKind::Fiber,
+                kind: ElementKind::Beam,
                 nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
                 section: Some(SectionId(0)),
                 local_axis: LocalAxis {
                     ref_vector: [0.0, 1.0, 0.0],
                 },
                 end_cond: [EndCondition::Fixed; 2],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0; 3]; 2],
                 plastic_zone: None,

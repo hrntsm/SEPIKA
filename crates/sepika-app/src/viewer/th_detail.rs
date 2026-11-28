@@ -56,7 +56,7 @@ fn loop_kind_of(kind: &ElementKind) -> LoopKind {
         ElementKind::Brace { .. } | ElementKind::Damper | ElementKind::NodalSpring => {
             LoopKind::Axial
         }
-        ElementKind::Beam | ElementKind::Fiber => LoopKind::Flexural,
+        ElementKind::Beam => LoopKind::Flexural,
         ElementKind::Wall | ElementKind::PanelZone => LoopKind::Unsupported,
     }
 }
@@ -65,7 +65,6 @@ fn loop_kind_of(kind: &ElementKind) -> LoopKind {
 fn kind_label(kind: &ElementKind) -> &'static str {
     match kind {
         ElementKind::Beam => "梁・柱",
-        ElementKind::Fiber => "ファイバー梁",
         ElementKind::Wall => "耐震壁",
         ElementKind::PanelZone => "パネルゾーン",
         ElementKind::Brace { .. } => "ブレース",
@@ -188,7 +187,7 @@ fn elem_has_force_recording(rec: &ThRecording, elem_idx: usize) -> bool {
 fn design_member_kind(elem: &ElementData, model: &Model) -> Option<MemberKind> {
     match elem.kind {
         ElementKind::Brace { .. } => Some(MemberKind::Brace),
-        ElementKind::Beam | ElementKind::Fiber => Some(MemberKind::of_element(elem, model)),
+        ElementKind::Beam => Some(MemberKind::of_element(elem, model)),
         ElementKind::Wall => None,
         _ => None,
     }
@@ -777,10 +776,7 @@ fn column_check_history<'a>(
                 .and_then(|rec| rec.symmetric_column_bending.get(&index))
                 .ok_or("確定時刻ごとの補剛区間の照査記録がありません。先頭から解析を再実行してください。"),
         )
-    } else if matches!(
-        elem.kind,
-        ElementKind::Beam | ElementKind::Fiber | ElementKind::Brace { .. }
-    ) {
+    } else if matches!(elem.kind, ElementKind::Beam | ElementKind::Brace { .. }) {
         OutsideScope("対象のH形鋼柱ではないため、全確定時刻の柱照査の対象外です。")
     } else {
         OutsideScope("この要素種別は断面検定の対象外です（ダンパー・節点ばね要素等）。")
@@ -2180,7 +2176,7 @@ mod tests {
 
         let terminal = input::column_with_yielding_head_girders(column::column_model(false, 0.0));
         let mut continuous = terminal.clone();
-        input::add_column_above(&mut continuous, NodeId(1), ElementKind::Fiber);
+        input::add_column_above(&mut continuous, NodeId(1), ElementKind::Beam);
         for (model, expected_ratio) in [
             (terminal, TERMINAL_SHEAR_RATIO),
             (continuous, CONTINUOUS_SHEAR_RATIO),
@@ -2459,7 +2455,7 @@ mod tests {
             column::column_model(false, 0.0),
             ElementKind::Beam,
         );
-        model.elements[input::GIRDER.index()].kind = ElementKind::Fiber;
+        model.elements[input::GIRDER.index()].kind = ElementKind::Beam;
         let mut continuous = model.clone();
         input::add_column_above(&mut continuous, NodeId(1), ElementKind::Beam);
         let mut incomplete = model.clone();

@@ -287,7 +287,7 @@ fn failed_trial_snapshot_checkpoint_revert_and_retry_preserve_axial_history() {
 
 #[test]
 fn public_fiber_factory_keep_axial_plasticity_for_fixed_pinned_and_semirigid_ends() {
-    let kind = ElementKind::Fiber;
+    let kind = ElementKind::Beam;
     for end in [
         EndCondition::Fixed,
         EndCondition::Pinned,
@@ -583,7 +583,7 @@ fn original_rc_factory_combined_point_two_mm_trial_reaches_material_equilibrium(
 
 #[test]
 fn usual_factory_fiber_failed_trials_keep_exact_committed_and_trial_states() {
-    let kind = ElementKind::Fiber;
+    let kind = ElementKind::Beam;
     let mut model = super::tests::rc_fiber_model();
     model.elements[0].kind = kind;
     model.elements[0].plastic_zone = Some(250.0);

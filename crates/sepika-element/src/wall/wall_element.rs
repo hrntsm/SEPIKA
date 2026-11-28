@@ -1827,7 +1827,7 @@ mod tests {
                 ref_vector: [0.0, 1.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -2016,30 +2016,29 @@ mod tests {
                 beam.section = Some(if i % 2 == 0 { girder_id } else { column_id });
                 model.elements.push(beam);
             }
-            for kind in [ElementKind::Beam, ElementKind::Fiber] {
+            let kind = ElementKind::Beam;
+            model.elements.retain(|e| e.kind != ElementKind::Wall);
+            for frame in &mut model.elements {
+                frame.kind = kind;
+            }
+            for order in [[0, 1, 2, 3], [0, 3, 2, 1], [0, 3, 1, 2], [2, 0, 3, 1]] {
+                let mut reordered = data.clone();
+                reordered.nodes = order.into_iter().map(|i| data.nodes[i]).collect();
                 model.elements.retain(|e| e.kind != ElementKind::Wall);
-                for frame in &mut model.elements {
-                    frame.kind = kind;
-                }
-                for order in [[0, 1, 2, 3], [0, 3, 2, 1], [0, 3, 1, 2], [2, 0, 3, 1]] {
-                    let mut reordered = data.clone();
-                    reordered.nodes = order.into_iter().map(|i| data.nodes[i]).collect();
-                    model.elements.retain(|e| e.kind != ElementKind::Wall);
-                    model.elements.push(reordered.clone());
-                    let wall = WallElement::try_new(&reordered, &model).unwrap();
-                    let expected = expected_mass;
-                    for option in [MassOption::Lumped, MassOption::Consistent] {
-                        let mass = wall.mass_matrix(option);
-                        for dir in 0..3 {
-                            let total: f64 = (0..4)
-                                .flat_map(|i| (0..4).map(move |j| (i, j)))
-                                .map(|(i, j)| mass.get(i * 6 + dir, j * 6 + dir))
-                                .sum();
-                            assert!(
-                                (total - expected).abs() < 1e-10,
-                                "total={total} expected={expected}"
-                            );
-                        }
+                model.elements.push(reordered.clone());
+                let wall = WallElement::try_new(&reordered, &model).unwrap();
+                let expected = expected_mass;
+                for option in [MassOption::Lumped, MassOption::Consistent] {
+                    let mass = wall.mass_matrix(option);
+                    for dir in 0..3 {
+                        let total: f64 = (0..4)
+                            .flat_map(|i| (0..4).map(move |j| (i, j)))
+                            .map(|(i, j)| mass.get(i * 6 + dir, j * 6 + dir))
+                            .sum();
+                        assert!(
+                            (total - expected).abs() < 1e-10,
+                            "total={total} expected={expected}"
+                        );
                     }
                 }
             }
@@ -2403,7 +2402,7 @@ mod tests {
                     ref_vector: [1.0, 0.0, 0.0],
                 },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -2535,7 +2534,7 @@ mod geometry_tests {
                 ref_vector: [0.0, 1.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -2897,7 +2896,7 @@ mod capacity_issue_tests {
                     ref_vector: [1.0, 0.0, 0.0],
                 },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -2933,7 +2932,7 @@ mod capacity_issue_tests {
                 ref_vector: [0.0, 1.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -2991,33 +2990,30 @@ mod capacity_issue_tests {
 
     #[test]
     fn beam_fiber_share_independent_wall_section_and_both_capacity_limits() {
-        for kind in [ElementKind::Beam, ElementKind::Fiber] {
-            let (mut model, wall) = model_with(Some(rc_col(true)), 0.0025);
-            for member in model
-                .elements
-                .iter_mut()
-                .filter(|e| e.kind != ElementKind::Wall)
-            {
-                member.kind = kind;
-            }
-            let section = crate::wall::shear_section::WallSection::new(&wall, &model).unwrap();
-            assert!(section.columns.iter().all(Option::is_some));
-            let properties = section.properties().unwrap();
-            assert!((properties.area_mm2 - 1_400_000.0).abs() < 1e-6);
-            assert!((properties.elastic_centroid_mm - 2000.0).abs() < 1e-8);
+        let kind = ElementKind::Beam;
+        let (mut model, wall) = model_with(Some(rc_col(true)), 0.0025);
+        for member in model
+            .elements
+            .iter_mut()
+            .filter(|e| e.kind != ElementKind::Wall)
+        {
+            member.kind = kind;
+        }
+        let section = crate::wall::shear_section::WallSection::new(&wall, &model).unwrap();
+        assert!(section.columns.iter().all(Option::is_some));
+        let properties = section.properties().unwrap();
+        assert!((properties.area_mm2 - 1_400_000.0).abs() < 1e-6);
+        assert!((properties.elastic_centroid_mm - 2000.0).abs() < 1e-8);
+        assert!((properties.flexural_rigidity_n_mm2 / 81_803_333_333_333_330.0 - 1.0).abs() < 1e-6);
+        // D=4600、d=4300、te=300 mm、主筋10-D22、横筋比0.0025・345 MPa、N=0。
+        let capacity =
+            fixture_directional_capacity(&wall, &model, crate::factory::StrengthBasis::Nominal)
+                .unwrap();
+        for limit in capacity {
             assert!(
-                (properties.flexural_rigidity_n_mm2 / 81_803_333_333_333_330.0 - 1.0).abs() < 1e-6
+                (limit - 3_027_363.174_700_624).abs() < 1e-6,
+                "{kind:?}: {capacity:?}"
             );
-            // D=4600、d=4300、te=300 mm、主筋10-D22、横筋比0.0025・345 MPa、N=0。
-            let capacity =
-                fixture_directional_capacity(&wall, &model, crate::factory::StrengthBasis::Nominal)
-                    .unwrap();
-            for limit in capacity {
-                assert!(
-                    (limit - 3_027_363.174_700_624).abs() < 1e-6,
-                    "{kind:?}: {capacity:?}"
-                );
-            }
         }
     }
 
@@ -3052,62 +3048,57 @@ mod capacity_issue_tests {
 
     #[test]
     fn cft_wall_section_uses_each_explicit_material_and_keeps_capacity_gate() {
-        for kind in [ElementKind::Beam, ElementKind::Fiber] {
-            let (mut model, wall) = model_with(Some(rc_col(true)), 0.0025);
-            let steel_id = MaterialId(model.materials.len() as u32);
-            let mut steel = model.materials[0].clone();
-            steel.id = steel_id;
-            steel.category = MaterialCategory::Steel;
-            steel.young = 205000.0;
-            steel.shear = Some(80000.0);
-            steel.fy = Some(235.0);
-            model.materials.push(steel);
-            model.sections[1].shape = Some(SectionShape::CftBox {
-                height: 600.0,
-                width: 600.0,
-                thick: 20.0,
-                horizontal_thick: 20.0,
-                corner_r: Some(0.0),
-            });
-            model.sections[1].steel_material = Some(steel_id);
-            for member in model
-                .elements
-                .iter_mut()
-                .filter(|e| e.kind != ElementKind::Wall)
-            {
-                member.kind = kind;
-            }
-            let section = crate::wall::shear_section::WallSection::new(&wall, &model).unwrap();
-            assert!(section.columns.iter().all(Option::is_some));
-            let properties = section.properties().unwrap();
-            assert!((properties.area_mm2 - 1_400_000.0).abs() < 1e-6);
-            // Fc24・23 kN/m3のEc=22668.94590387348 MPa、鋼管600角t20、壁中央3400×200 mm。
-            assert!(
-                (properties.flexural_rigidity_n_mm2 / 1.4947382811333088e+17 - 1.0).abs() < 1e-6
-            );
-            let reason = WallElement::wall_shear_capacity_issue(
-                &wall,
-                &model,
-                crate::factory::StrengthBasis::Nominal,
-            )
-            .unwrap();
-            assert!(reason.contains("CFT") && reason.contains("適用外"));
-            assert!(fixture_capacity(&wall, &model).is_err());
-            model.sections[1].steel_material = None;
-            let error = crate::wall::shear_section::WallSection::new(&wall, &model)
-                .err()
-                .unwrap();
-            assert!(
-                error.contains("MissingSteelMaterial")
-                    && error.contains("0")
-                    && error.contains("3")
-            );
-            model.sections[1].steel_material = Some(MaterialId(0));
-            let error = crate::wall::shear_section::WallSection::new(&wall, &model)
-                .err()
-                .unwrap();
-            assert!(error.contains("InvalidSteelMaterial"));
+        let kind = ElementKind::Beam;
+        let (mut model, wall) = model_with(Some(rc_col(true)), 0.0025);
+        let steel_id = MaterialId(model.materials.len() as u32);
+        let mut steel = model.materials[0].clone();
+        steel.id = steel_id;
+        steel.category = MaterialCategory::Steel;
+        steel.young = 205000.0;
+        steel.shear = Some(80000.0);
+        steel.fy = Some(235.0);
+        model.materials.push(steel);
+        model.sections[1].shape = Some(SectionShape::CftBox {
+            height: 600.0,
+            width: 600.0,
+            thick: 20.0,
+            horizontal_thick: 20.0,
+            corner_r: Some(0.0),
+        });
+        model.sections[1].steel_material = Some(steel_id);
+        for member in model
+            .elements
+            .iter_mut()
+            .filter(|e| e.kind != ElementKind::Wall)
+        {
+            member.kind = kind;
         }
+        let section = crate::wall::shear_section::WallSection::new(&wall, &model).unwrap();
+        assert!(section.columns.iter().all(Option::is_some));
+        let properties = section.properties().unwrap();
+        assert!((properties.area_mm2 - 1_400_000.0).abs() < 1e-6);
+        // Fc24・23 kN/m3のEc=22668.94590387348 MPa、鋼管600角t20、壁中央3400×200 mm。
+        assert!((properties.flexural_rigidity_n_mm2 / 1.4947382811333088e+17 - 1.0).abs() < 1e-6);
+        let reason = WallElement::wall_shear_capacity_issue(
+            &wall,
+            &model,
+            crate::factory::StrengthBasis::Nominal,
+        )
+        .unwrap();
+        assert!(reason.contains("CFT") && reason.contains("適用外"));
+        assert!(fixture_capacity(&wall, &model).is_err());
+        model.sections[1].steel_material = None;
+        let error = crate::wall::shear_section::WallSection::new(&wall, &model)
+            .err()
+            .unwrap();
+        assert!(
+            error.contains("MissingSteelMaterial") && error.contains("0") && error.contains("3")
+        );
+        model.sections[1].steel_material = Some(MaterialId(0));
+        let error = crate::wall::shear_section::WallSection::new(&wall, &model)
+            .err()
+            .unwrap();
+        assert!(error.contains("InvalidSteelMaterial"));
     }
 
     #[test]

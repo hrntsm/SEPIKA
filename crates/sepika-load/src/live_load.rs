@@ -174,7 +174,7 @@ mod tests {
                     ref_vector: [1.0, 0.0, 0.0],
                 },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: RigidZone::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,

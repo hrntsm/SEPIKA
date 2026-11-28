@@ -48,6 +48,7 @@
 
 use sepika_app::app::{App, StaticCaseKey, ThDampingModel, ThDir, DL_CASE_NAME};
 use sepika_core::dof::Dof6Mask;
+use sepika_core::ids::SectionId;
 use sepika_core::model::{ElementKind, EndCondition, FrameSectionUse};
 use sepika_solver::statics::analysis::SeismicDir;
 
@@ -427,10 +428,18 @@ fn prepared() -> App {
     prepare_imported(imported())
 }
 
-fn prepared_without_panels() -> App {
+fn imported_with_spring_girders() -> App {
     let mut app = imported();
     app.core.model.panel_zone = sepika_core::model::PanelZoneMode::None;
-    prepare_imported(app)
+    for elem in &mut app.core.model.elements {
+        if elem.section.is_some_and(|id| {
+            app.core.model.sections[id.index()].frame_use
+                == Some(sepika_core::model::FrameSectionUse::Girder)
+        }) {
+            elem.force_regime = sepika_core::model::ForceRegime::ConcentratedSpring;
+        }
+    }
+    app
 }
 
 fn prepare_imported(mut app: App) -> App {
@@ -590,6 +599,13 @@ fn steel_portal_input(four_story: bool) -> App {
     } else {
         sepika_app::sample::portal_frame()
     };
+    for girder in model
+        .elements
+        .iter_mut()
+        .filter(|e| e.section == Some(SectionId(1)))
+    {
+        girder.force_regime = sepika_core::model::ForceRegime::ConcentratedSpring;
+    }
     model.panel_zone = sepika_core::model::PanelZoneMode::None;
     assert!(app.load_model(model));
     app
@@ -719,6 +735,8 @@ fn rectangular_rc_portal_input(beam_cover: f64) -> sepika_core::model::Model {
         .map(|element| element.id)
         .collect();
     for elem in rc_beams {
+        model.elements[elem.index()].force_regime =
+            sepika_core::model::ForceRegime::ConcentratedSpring;
         model.set_member_rc_beam_reference(
             elem,
             Some(sepika_core::model::RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce),
@@ -745,8 +763,7 @@ fn assert_t_beam_diagnostic(app: &App) {
 
 #[test]
 fn imported_t_beams_stop_pushover_and_nonlinear_time_history() {
-    let mut input = imported();
-    input.core.model.panel_zone = sepika_core::model::PanelZoneMode::None;
+    let mut input = imported_with_spring_girders();
     input.core.analysis_cfg.th_nonlinear = true;
     let direct = prepare_public(&input);
     let mut app = prepare_imported(input);
@@ -2741,7 +2758,7 @@ fn ovika_invalid_restored_model_is_not_installed() {
         .model
         .elements
         .iter()
-        .filter(|element| matches!(element.kind, ElementKind::Beam | ElementKind::Fiber))
+        .filter(|element| matches!(element.kind, ElementKind::Beam))
         .filter_map(|element| element.section)
         .find(|id| {
             app.core
@@ -3579,7 +3596,7 @@ fn snapshot_key_scalars() {
         );
     }
 
-    let mut nonlinear_app = prepared_without_panels();
+    let mut nonlinear_app = prepare_imported(imported_with_spring_girders());
     nonlinear_app.run_pushover();
     assert_t_beam_diagnostic(&nonlinear_app);
     assert!(nonlinear_app
@@ -4037,7 +4054,7 @@ fn prepared_src_spring_reason_matches_public_analysis_and_linear_stays_elastic()
         .find(|e| e.section == Some(sec.id))
         .unwrap();
     beam.section = Some(src.id);
-    beam.force_regime = ForceRegime::Auto;
+    beam.force_regime = ForceRegime::ConcentratedSpring;
     let member = beam.id;
     model.set_member_rc_beam_reference(member, None);
     model.sections.push(src);
@@ -4064,7 +4081,7 @@ fn prepared_src_spring_reason_matches_public_analysis_and_linear_stays_elastic()
     let column = &mut model.elements[1];
     assert_eq!(column.section, Some(sec.id));
     column.section = Some(src_column.id);
-    column.force_regime = ForceRegime::UniaxialBendingShear;
+    column.force_regime = ForceRegime::ConcentratedSpring;
     let column_id = column.id;
     model.sections.push(src_column);
     model.materials.push(steel);
@@ -4353,6 +4370,7 @@ fn gui_basement_depth_edit_rejects_conflicting_ground_in_all_standard_results() 
         sepika_core::ids::ElemId(11),
         Some(sepika_core::model::RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce),
     );
+    app.core.model.elements[11].force_regime = sepika_core::model::ForceRegime::ConcentratedSpring;
     app.run_seismic(sepika_solver::statics::analysis::SeismicDir::X);
     assert_no_error(&app, "GL跨ぎ混合構造の地震静的");
     let ex = app

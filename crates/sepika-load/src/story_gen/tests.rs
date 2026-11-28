@@ -100,7 +100,7 @@ fn two_story_model() -> Model {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -517,7 +517,7 @@ fn two_columns_with_dl_model() -> Model {
                 ref_vector: [1.0, 0.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -672,7 +672,7 @@ fn rc_base_column_with_base_beam_model() -> Model {
             ref_vector: [1.0, 0.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: RigidZone::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -687,7 +687,7 @@ fn rc_base_column_with_base_beam_model() -> Model {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: RigidZone::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -1129,7 +1129,7 @@ fn rc_beam_with_slab_model() -> Model {
             section: Some(SectionId(sec)),
             local_axis: LocalAxis { ref_vector },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: RigidZone::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -1287,7 +1287,7 @@ fn cft_column_model() -> Model {
             ref_vector: [1.0, 0.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: RigidZone::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -1792,7 +1792,7 @@ fn test_secondary_beam_steel_weight_factor_applies_to_design_and_mass() {
                 ref_vector: [1.0, 0.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: RigidZone::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -1946,7 +1946,7 @@ fn secondary_beam_on_girder_midspan_model(with_beam: bool) -> Model {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -2079,7 +2079,7 @@ fn single_beam_model(
             ref_vector: [1.0, 0.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -2175,7 +2175,7 @@ fn test_member_load_reaction_distribution_end_to_end() {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -2339,7 +2339,7 @@ fn test_face_reduction_applies_to_horizontal_concrete_beam() {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: RigidZone::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -2355,7 +2355,7 @@ fn test_face_reduction_applies_to_horizontal_concrete_beam() {
                 ref_vector: [1.0, 0.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: RigidZone::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -2533,7 +2533,7 @@ fn wall_model() -> Model {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -2666,7 +2666,7 @@ fn test_wall_self_weight_uses_clear_dimensions_of_boundary_members() {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -2709,7 +2709,7 @@ fn test_wall_self_weight_uses_clear_dimensions_of_boundary_members() {
     let factor = ((l - 2.0 * 250.0) / l) * ((h - 2.0 * 350.0) / h);
     let w_total = 2.4e-9 * 150.0 * (l * h * factor) * GRAVITY_MM_S2;
     let expected = w_total / 2.0;
-    let kind = ElementKind::Fiber;
+    let kind = ElementKind::Beam;
     let mut mixed = model.clone();
     mixed.elements[4].kind = kind;
     mixed.elements[6].kind = kind;
@@ -3171,7 +3171,7 @@ fn single_column_with_attached_wall(transfer: LoadTransfer) -> (Model, f64) {
                 ref_vector: [1.0, 0.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: RigidZone::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -3366,7 +3366,7 @@ fn 明示非線形線材は混在接続でもbeamとdl階重量物理質量が�
         let cfg = baseline.load_cfg.clone().unwrap_or_default();
         let expected_dl = crate::self_weight::self_weight_case_content(&baseline, &cfg).unwrap();
         assert!(!expected_dl.0.is_empty() || !expected_dl.1.is_empty());
-        let kind = ElementKind::Fiber;
+        let kind = ElementKind::Beam;
         for mixed in [false, true] {
             let mut model = baseline.clone();
             for (i, elem) in model.elements.iter_mut().enumerate() {
@@ -4188,7 +4188,7 @@ fn test_finish_area_weight_beam_perimeter_three_side() {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: RigidZone::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -4368,7 +4368,7 @@ fn test_base_column_depth_addition_depends_on_lower_connection() {
                 section: Some(SectionId(section)),
                 local_axis: LocalAxis { ref_vector },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: RigidZone::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -4508,7 +4508,7 @@ fn k_brace_model(rule: KBraceWeightRule) -> Model {
         section: Some(SectionId(0)),
         local_axis: axis,
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: RigidZone::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -4521,7 +4521,7 @@ fn k_brace_model(rule: KBraceWeightRule) -> Model {
         section: Some(SectionId(0)),
         local_axis: axis,
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: RigidZone::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -4536,7 +4536,7 @@ fn k_brace_model(rule: KBraceWeightRule) -> Model {
         section: Some(SectionId(1)),
         local_axis: axis,
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: RigidZone::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -4551,7 +4551,7 @@ fn k_brace_model(rule: KBraceWeightRule) -> Model {
         section: Some(SectionId(2)),
         local_axis: axis,
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: RigidZone::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -4936,7 +4936,6 @@ fn explicit_lowest_fl_is_not_replaced_or_extended_from_structure_bottom() {
 fn high_density_primary_kinds_and_cft_steel_reference_reject_design_only() {
     for kind in [
         ElementKind::Beam,
-        ElementKind::Fiber,
         ElementKind::Brace {
             tension_only: false,
         },

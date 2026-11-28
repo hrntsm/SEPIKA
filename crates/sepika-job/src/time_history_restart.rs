@@ -14,7 +14,7 @@ use sepika_solver::{
 };
 use sha2::{Digest, Sha256};
 
-const MAGIC: &[u8] = b"SEPIKA-LINEAR-RESTART\x02";
+const MAGIC: &[u8] = b"SEPIKA-LINEAR-RESTART\x03";
 
 /// 確定状態と開始からの結果。保存波形は全区間の未加工入力 [mm/s²]。
 #[derive(Clone, serde::Serialize, serde::Deserialize)]

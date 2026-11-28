@@ -130,7 +130,7 @@ pub(super) fn rc_wall_model() -> Model {
         *old = section;
     }
     for element in &mut model.elements {
-        element.force_regime = sepika_core::model::ForceRegime::AxialBendingInteract;
+        element.force_regime = sepika_core::model::ForceRegime::Fiber;
     }
     model
 }

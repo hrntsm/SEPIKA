@@ -703,10 +703,7 @@ impl Model {
             .map_err(CoreError::InvalidInput)?;
 
         for elem in &self.elements {
-            if matches!(
-                elem.kind,
-                ElementKind::Beam | ElementKind::Fiber | ElementKind::Brace { .. }
-            ) {
+            if matches!(elem.kind, ElementKind::Beam | ElementKind::Brace { .. }) {
                 let Some(section_id) = elem.section else {
                     continue;
                 };
@@ -722,10 +719,6 @@ impl Model {
                     (ElementKind::Brace { .. }, FrameSectionUse::Brace)
                         | (
                             ElementKind::Beam,
-                            FrameSectionUse::Girder | FrameSectionUse::Column
-                        )
-                        | (
-                            ElementKind::Fiber,
                             FrameSectionUse::Girder | FrameSectionUse::Column
                         )
                 );

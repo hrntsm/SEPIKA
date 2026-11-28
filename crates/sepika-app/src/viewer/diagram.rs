@@ -496,7 +496,7 @@ fn draw_component_with_view(
 
         let grad = component
             .moment_gradient_source()
-            .filter(|_| matches!(elem.kind, ElementKind::Beam | ElementKind::Fiber));
+            .filter(|_| matches!(elem.kind, ElementKind::Beam));
         let samples: Vec<(f64, f64)> = if let Some(q) = grad {
             let tri: Vec<(f64, f64, f64)> = mf
                 .at
@@ -1015,7 +1015,7 @@ mod tests {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,

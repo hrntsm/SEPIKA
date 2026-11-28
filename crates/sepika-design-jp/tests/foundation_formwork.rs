@@ -80,7 +80,7 @@ fn model() -> Model {
                 section: Some(section),
                 local_axis: LocalAxis { ref_vector },
                 end_cond: [EndCondition::Fixed; 2],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone,
                 end_offsets_mm: [[0.0; 3]; 2],
                 plastic_zone: None,

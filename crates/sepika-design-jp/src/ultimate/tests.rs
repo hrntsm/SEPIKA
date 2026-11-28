@@ -152,7 +152,7 @@ fn frame_element(id: u32, sec: u32, n0: u32, n1: u32) -> ElementData {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: RigidZone {
             face_i: Some(0.0),
             face_j: Some(0.0),

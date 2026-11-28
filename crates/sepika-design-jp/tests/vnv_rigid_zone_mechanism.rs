@@ -28,14 +28,14 @@ fn node(id: u32, coord: [f64; 3], restraint: Dof6Mask, story: Option<StoryId>) -
 fn fiber_elem(id: u32, i: u32, j: u32, section: u32, rigid: f64) -> ElementData {
     ElementData {
         id: ElemId(id),
-        kind: ElementKind::Fiber,
+        kind: ElementKind::Beam,
         nodes: smallvec::smallvec![NodeId(i), NodeId(j)],
         section: Some(SectionId(section)),
         local_axis: LocalAxis {
             ref_vector: [1.0, 0.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: RigidZone {
             length_i: rigid,
             length_j: rigid,

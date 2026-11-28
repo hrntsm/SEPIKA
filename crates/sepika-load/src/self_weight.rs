@@ -19,7 +19,7 @@ const DIR_DOWN: [f64; 3] = [0.0, 0.0, -1.0];
 
 /// 自重の荷重ケース内容（節点荷重・部材荷重）を生成する。
 ///
-/// - **柱（2 節点の鉛直 Beam/Fiber）**: 上端節点へ `total/2`、下端節点へ
+/// - **柱（2 節点の鉛直 Beam）**: 上端節点へ `total/2`、下端節点へ
 ///   `total/2 + extra_bottom` の節点荷重（下端は z 座標が低い側）。`extra_bottom` は
 ///   下階柱なしの RC/SRC・CFT 柱で梁最大せい相当を下端のみへ加える追加自重 `[N]`。
 /// - **梁・ブレース（非柱の線材）**: 総重量（自重算定長・スラブ厚控除・仕上げ・
@@ -283,7 +283,7 @@ mod tests {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,

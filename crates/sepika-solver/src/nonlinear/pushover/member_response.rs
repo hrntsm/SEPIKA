@@ -712,7 +712,7 @@ mod tests {
         }
         let first = &mut model.elements[0];
         first.kind = ElementKind::Beam;
-        first.force_regime = ForceRegime::AxialBendingInteract;
+        first.force_regime = ForceRegime::Fiber;
         first.local_axis.ref_vector = [0.0, 0.0, 1.0];
         let mut last = first.clone();
         last.id = ElemId(1);

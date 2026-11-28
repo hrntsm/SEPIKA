@@ -218,10 +218,7 @@ pub(super) fn member_load_pickable(
     model.elements.iter().any(|e| {
         e.id == id
             && e.nodes.len() == 2
-            && matches!(
-                e.kind,
-                ElementKind::Beam | ElementKind::Fiber | ElementKind::Brace { .. }
-            )
+            && matches!(e.kind, ElementKind::Beam | ElementKind::Brace { .. })
     })
 }
 
@@ -619,7 +616,7 @@ mod tests {
                     ref_vector: [0.0, 0.0, 1.0],
                 },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,

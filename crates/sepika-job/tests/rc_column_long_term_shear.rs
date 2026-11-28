@@ -2442,12 +2442,11 @@ fn 単独ケースは部材区間の最大せん断力で置き換えない() {
 }
 
 #[test]
-fn 準備時に材端フェースを確認できない線材で未算定になる() {
-    let kind = ElementKind::Fiber;
+fn 両材端のフェース情報が欠けた柱の長期せん断は未算定になる() {
     let mut model = model(false, false);
-    model.elements[0].kind = kind;
     let solved = analyze(&mut model);
-    assert!(!model.elements[0].rigid_zone.faces_computed(), "{kind:?}");
+    model.elements[0].rigid_zone.face_i = None;
+    model.elements[0].rigid_zone.face_j = None;
     assert!(check_combination(&model, &solved).iter().any(|(_, outcome)| matches!(
         outcome, CheckOutcome::Skipped { reason } if reason.contains("両材端フェース位置が未算定")
     )));

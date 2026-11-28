@@ -40,12 +40,12 @@ fn mixed_model(kind: ElementKind) -> Model {
         model.nodes.push(node);
     }
     for (id, kind, nodes, force_regime) in [
-        (5, kind, [4, 5], ForceRegime::AxialBendingInteract),
+        (5, kind, [4, 5], ForceRegime::Fiber),
         (
             6,
             ElementKind::Beam,
             [5, 6],
-            ForceRegime::UniaxialBendingShear,
+            ForceRegime::ConcentratedSpring,
         ),
     ] {
         let mut elem = model.elements[2].clone();
@@ -91,7 +91,7 @@ fn close(actual: f64, expected: f64) {
 
 #[test]
 fn mixed_gravity_and_confirmed_pushover_keep_all_member_load_paths_consistent() {
-    let kind = ElementKind::Fiber;
+    let kind = ElementKind::Beam;
     let model = mixed_model(kind);
     let map = DofMap::build(&model);
     let reducer = Reducer::build(&model, &map);
@@ -267,7 +267,7 @@ fn mixed_gravity_and_confirmed_pushover_keep_all_member_load_paths_consistent() 
 
 #[test]
 fn fixed_member_full_initial_load_matches_one_committed_trial_and_restores_on_failure() {
-    let kind = ElementKind::Fiber;
+    let kind = ElementKind::Beam;
     let mut model = super::super::tests::single_column_model(1e10, 0.);
     model.elements[0].kind = kind;
     for node in &mut model.nodes {

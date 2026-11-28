@@ -52,7 +52,7 @@ fn cantilever(shape: SectionShape, kind: ElementKind) -> Model {
                 ref_vector: [1.0, 0.0, 0.0],
             },
             end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -229,17 +229,16 @@ fn public_cft_beam_and_fiber_use_supplied_steel_j_and_actual_steel_g() {
     );
     let gc_mpa = concrete_young_modulus_gamma(24.0, gamma_c) / 2.4;
     for (shape, core_j_mm4) in [(pipe, pipe_core_j_mm4), (rounded_box, box_core_j_mm4)] {
-        for kind in [ElementKind::Beam, ElementKind::Fiber] {
-            let mut model = cantilever(shape.clone(), kind);
-            let shape_js_mm4 = model.sections[0].resolved_j().unwrap();
-            model.sections[0].j = 1.0;
-            assert_twist(&model, STEEL_G_MPA * shape_js_mm4 + gc_mpa * core_j_mm4);
-            for steel_g_mpa in [STEEL_G_MPA, 61_000.0] {
-                model.materials[0].shear = Some(steel_g_mpa);
-                model.sections[0].j = 8.0e8;
-                model.sections[0].property_basis.j = PropertyBasis::Supplied;
-                assert_twist(&model, steel_g_mpa * 8.0e8 + gc_mpa * core_j_mm4);
-            }
+        let kind = ElementKind::Beam;
+        let mut model = cantilever(shape.clone(), kind);
+        let shape_js_mm4 = model.sections[0].resolved_j().unwrap();
+        model.sections[0].j = 1.0;
+        assert_twist(&model, STEEL_G_MPA * shape_js_mm4 + gc_mpa * core_j_mm4);
+        for steel_g_mpa in [STEEL_G_MPA, 61_000.0] {
+            model.materials[0].shear = Some(steel_g_mpa);
+            model.sections[0].j = 8.0e8;
+            model.sections[0].property_basis.j = PropertyBasis::Supplied;
+            assert_twist(&model, steel_g_mpa * 8.0e8 + gc_mpa * core_j_mm4);
         }
     }
 }

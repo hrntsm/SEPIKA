@@ -14,7 +14,7 @@ fn no_long_axial_column_targets_fiber_by_section_use() {
     section.frame_use = Some(FrameSectionUse::Column);
     model.sections.push(section);
     model.stress_cfg.no_long_axial_column = true;
-    let kind = ElementKind::Fiber;
+    let kind = ElementKind::Beam;
     let elem = ElementData {
         id: ElemId(0),
         kind,
@@ -24,7 +24,7 @@ fn no_long_axial_column_targets_fiber_by_section_use() {
             ref_vector: [0.0, 1.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -117,7 +117,7 @@ fn ss_beam(l: f64, member: Vec<MemberLoad>) -> Model {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -299,40 +299,39 @@ fn wall_normal_release_retains_loaded_support_balance_without_end_moments() {
 
 #[test]
 fn ordinary_fixed_udl_reactions_balance_original_force_and_moment() {
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        let mut model = owned_udl_model();
-        model.nodes[1].coord = [6000.0, 0.0, 0.0];
-        model.elements[0].kind = kind;
-        model.elements[0].local_axis.ref_vector = [0.0, 1.0, 0.0];
-        model.load_cases[0].member[0] = sepika_core::model::MemberLoad::manual(
-            model.elements[0].id,
-            [0.0, 1.0, 0.0],
-            sepika_core::model::MemberLoadKind::Distributed {
-                a: 0.0,
-                b: 6000.0,
-                w1: 1.0,
-                w2: 1.0,
-            },
-        );
-        let map = DofMap::build(&model);
-        let reducer = Reducer::build(&model, &map);
-        let stiffness =
-            StaticStiffness::build(&model, &map, &reducer, model.load_cases[0].kind).unwrap();
-        let entries: Vec<_> = stiffness
-            .behaviors
-            .iter()
-            .map(|(id, b, g)| (*id, b.as_ref(), g.as_slice()))
-            .collect();
-        let ledger = PhysicalLoadLedger::new(&model, &model.load_cases[0]).unwrap();
-        let (_, reactions) = recover_static(&model, &map, &[], &ledger, &entries).unwrap();
-        for reaction in &reactions {
-            assert!((reaction[1] + 3000.0).abs() < 1e-8);
-        }
-        assert!((reactions[0][5] + 3e6).abs() < 1e-7);
-        assert!((reactions[1][5] - 3e6).abs() < 1e-7);
-        assert!((reactions[0][1] + reactions[1][1] + 6000.0).abs() < 1e-8);
-        assert!((reactions[0][5] + reactions[1][5] + 6000.0 * reactions[1][1] + 18e6).abs() < 1e-7);
+    let kind = ElementKind::Beam;
+    let mut model = owned_udl_model();
+    model.nodes[1].coord = [6000.0, 0.0, 0.0];
+    model.elements[0].kind = kind;
+    model.elements[0].local_axis.ref_vector = [0.0, 1.0, 0.0];
+    model.load_cases[0].member[0] = sepika_core::model::MemberLoad::manual(
+        model.elements[0].id,
+        [0.0, 1.0, 0.0],
+        sepika_core::model::MemberLoadKind::Distributed {
+            a: 0.0,
+            b: 6000.0,
+            w1: 1.0,
+            w2: 1.0,
+        },
+    );
+    let map = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &map);
+    let stiffness =
+        StaticStiffness::build(&model, &map, &reducer, model.load_cases[0].kind).unwrap();
+    let entries: Vec<_> = stiffness
+        .behaviors
+        .iter()
+        .map(|(id, b, g)| (*id, b.as_ref(), g.as_slice()))
+        .collect();
+    let ledger = PhysicalLoadLedger::new(&model, &model.load_cases[0]).unwrap();
+    let (_, reactions) = recover_static(&model, &map, &[], &ledger, &entries).unwrap();
+    for reaction in &reactions {
+        assert!((reaction[1] + 3000.0).abs() < 1e-8);
     }
+    assert!((reactions[0][5] + 3e6).abs() < 1e-7);
+    assert!((reactions[1][5] - 3e6).abs() < 1e-7);
+    assert!((reactions[0][1] + reactions[1][1] + 6000.0).abs() < 1e-8);
+    assert!((reactions[0][5] + reactions[1][5] + 6000.0 * reactions[1][1] + 18e6).abs() < 1e-7);
 }
 
 #[test]
@@ -531,7 +530,7 @@ fn make_axial_cantilever() -> Model {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -869,7 +868,7 @@ fn braced_frame(kind: sepika_core::model::LoadCaseKind) -> Model {
                     ref_vector: [1.0, 0.0, 0.0],
                 },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -884,7 +883,7 @@ fn braced_frame(kind: sepika_core::model::LoadCaseKind) -> Model {
                     ref_vector: [1.0, 0.0, 0.0],
                 },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -899,7 +898,7 @@ fn braced_frame(kind: sepika_core::model::LoadCaseKind) -> Model {
                     ref_vector: [0.0, 0.0, 1.0],
                 },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -916,7 +915,7 @@ fn braced_frame(kind: sepika_core::model::LoadCaseKind) -> Model {
                     ref_vector: [0.0, 0.0, 1.0],
                 },
                 end_cond: [EndCondition::Pinned, EndCondition::Pinned],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -1014,7 +1013,7 @@ fn column_with_parallel_vertical_brace() -> Model {
                     ref_vector: [1.0, 0.0, 0.0],
                 },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -1031,7 +1030,7 @@ fn column_with_parallel_vertical_brace() -> Model {
                     ref_vector: [1.0, 0.0, 0.0],
                 },
                 end_cond: [EndCondition::Pinned, EndCondition::Pinned],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -1316,7 +1315,7 @@ fn tension_only_portal(fx: f64, tension_only: bool) -> Model {
             ref_vector: [1.0, 0.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -1341,7 +1340,7 @@ fn tension_only_portal(fx: f64, tension_only: bool) -> Model {
                     ref_vector: [0.0, 0.0, 1.0],
                 },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -1356,7 +1355,7 @@ fn tension_only_portal(fx: f64, tension_only: bool) -> Model {
                     ref_vector: [0.0, 0.0, 1.0],
                 },
                 end_cond: [EndCondition::Pinned, EndCondition::Pinned],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -1437,7 +1436,7 @@ fn test_tension_only_iteration_compression_side_is_slack() {
 /// `with_rigid_floor` が true のとき、階（`Story`）に剛床を定義する。
 /// 自由度の拘束（`constraints`）は付けないため解は変わらないはずで、
 /// 剛床の有無で応力解析の結果が変わってはいけないことの検証に使う
-/// （`ForceRegime::Auto` の剛床判定が線形解析の要素種別へ漏れない）。
+/// （`ForceRegime::Fiber` の剛床判定が線形解析の要素種別へ漏れない）。
 fn rigid_floor_portal(with_rigid_floor: bool) -> Model {
     use sepika_core::model::Story;
     let l = 6000.0_f64;
@@ -1540,7 +1539,7 @@ fn rigid_floor_portal(with_rigid_floor: bool) -> Model {
             section: Some(SectionId(0)),
             local_axis: LocalAxis { ref_vector },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -1580,15 +1579,10 @@ fn rigid_floor_portal(with_rigid_floor: bool) -> Model {
     model
 }
 
-///
-/// `ForceRegime::Auto` は「剛床に載る水平材」を材端集中ばね（非線形要素）へ
-/// 振り分けるが、これは非線形解析だけの規則である。線形解析の要素生成が
-/// この振り分けに従うと、材端集中ばね梁が `recover_forces` を持たないため
-/// 当該梁が `member_forces` から丸ごと欠落し、応力図・検定比図に
-/// 何も表示されなくなる（RC 基礎梁など剛床に載らない梁だけが残る）。
 #[test]
 fn test_rigid_floor_linear_results_and_missing_force_diagnostics() {
-    let model = rigid_floor_portal(true);
+    let mut model = rigid_floor_portal(true);
+    model.elements[ElemId(2).index()].force_regime = ForceRegime::ConcentratedSpring;
     let res = linear_static_once(&model, LoadCaseId(1)).unwrap();
 
     for id in [ElemId(0), ElemId(1), ElemId(2)] {
@@ -1712,56 +1706,54 @@ fn assert_scalar_response(result: &StaticOnce, force: f64, factor: f64) {
 fn static_public_paths_adopt_all_column_kinds_and_load_classifications() {
     use crate::statics::analysis::Analysis;
     use sepika_core::model::LoadCaseKind::*;
-    for elem_kind in [ElementKind::Beam, ElementKind::Fiber] {
-        for column in [true, false] {
-            for enabled in [false, true] {
-                let mut model = scalar_axial_model(elem_kind, column);
-                model.stress_cfg.no_long_axial_column = enabled;
-                for (i, kind) in [Dead, Live, Snow, Other, LiveSeismic, Wind, Seismic]
-                    .into_iter()
-                    .enumerate()
-                {
-                    let mut case = model.load_cases[0].clone();
-                    case.id = LoadCaseId(i as u32 + 1);
-                    case.kind = kind;
-                    case.name = format!("{kind:?}");
-                    if i == 0 {
-                        model.load_cases.clear();
-                    }
-                    model.load_cases.push(case);
+    let elem_kind = ElementKind::Beam;
+    for column in [true, false] {
+        for enabled in [false, true] {
+            let mut model = scalar_axial_model(elem_kind, column);
+            model.stress_cfg.no_long_axial_column = enabled;
+            for (i, kind) in [Dead, Live, Snow, Other, LiveSeismic, Wind, Seismic]
+                .into_iter()
+                .enumerate()
+            {
+                let mut case = model.load_cases[0].clone();
+                case.id = LoadCaseId(i as u32 + 1);
+                case.kind = kind;
+                case.name = format!("{kind:?}");
+                if i == 0 {
+                    model.load_cases.clear();
                 }
-                let analysis = Analysis::prepare(&model).unwrap();
-                let order = [
-                    LoadCaseId(1),
-                    LoadCaseId(7),
-                    LoadCaseId(1),
-                    LoadCaseId(2),
-                    LoadCaseId(3),
-                    LoadCaseId(4),
-                    LoadCaseId(5),
-                    LoadCaseId(6),
-                ];
-                let batch = analysis.linear_static_batch(&order);
-                for (id, batched) in order.iter().zip(batch) {
-                    let kind = model
-                        .load_cases
-                        .iter()
-                        .find(|case| case.id == *id)
-                        .unwrap()
-                        .kind;
-                    let factor = if enabled && column && matches!(kind, Dead | Live | Snow | Other)
-                    {
-                        1e-6
-                    } else {
-                        1.0
-                    };
-                    for result in [
-                        linear_static_once(&model, *id).unwrap(),
-                        analysis.linear_static(*id).unwrap(),
-                        batched.unwrap(),
-                    ] {
-                        assert_scalar_response(&result, -1000.0, factor);
-                    }
+                model.load_cases.push(case);
+            }
+            let analysis = Analysis::prepare(&model).unwrap();
+            let order = [
+                LoadCaseId(1),
+                LoadCaseId(7),
+                LoadCaseId(1),
+                LoadCaseId(2),
+                LoadCaseId(3),
+                LoadCaseId(4),
+                LoadCaseId(5),
+                LoadCaseId(6),
+            ];
+            let batch = analysis.linear_static_batch(&order);
+            for (id, batched) in order.iter().zip(batch) {
+                let kind = model
+                    .load_cases
+                    .iter()
+                    .find(|case| case.id == *id)
+                    .unwrap()
+                    .kind;
+                let factor = if enabled && column && matches!(kind, Dead | Live | Snow | Other) {
+                    1e-6
+                } else {
+                    1.0
+                };
+                for result in [
+                    linear_static_once(&model, *id).unwrap(),
+                    analysis.linear_static(*id).unwrap(),
+                    batched.unwrap(),
+                ] {
+                    assert_scalar_response(&result, -1000.0, factor);
                 }
             }
         }
@@ -1886,43 +1878,42 @@ fn static_adoption_does_not_change_baseline_eigenvalues() {
 fn lip_channel_geometry_public_linear_result_rejects_beam_fiber_without_panic() {
     use sepika_core::section_shape::SectionShape;
     let mut failures = vec![];
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        for lip in [75.0, 80.0, 100.0] {
-            for fully_fixed in [false, true] {
-                let mut model = ss_beam(3000.0, vec![]);
-                model.elements[0].kind = kind;
-                model.sections[0].name = "LC544".into();
-                model.sections[0].shape = Some(SectionShape::SteelLipChannel {
-                    height: 150.0,
-                    width: 75.0,
-                    lip,
-                    thick: 2.3,
-                });
-                if fully_fixed {
-                    for node in &mut model.nodes {
-                        node.restraint = Dof6Mask::FIXED;
-                    }
+    let kind = ElementKind::Beam;
+    for lip in [75.0, 80.0, 100.0] {
+        for fully_fixed in [false, true] {
+            let mut model = ss_beam(3000.0, vec![]);
+            model.elements[0].kind = kind;
+            model.sections[0].name = "LC544".into();
+            model.sections[0].shape = Some(SectionShape::SteelLipChannel {
+                height: 150.0,
+                width: 75.0,
+                lip,
+                thick: 2.3,
+            });
+            if fully_fixed {
+                for node in &mut model.nodes {
+                    node.restraint = Dof6Mask::FIXED;
                 }
-                let before = format!("{model:?}");
-                let reason = model.validate_lip_channels().unwrap_err().to_string();
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    linear_static_once(&model, LoadCaseId(1))
-                })) {
-                    Ok(Err(SolveError::InvalidInput(error))) => {
-                        assert!(error.contains(&reason), "{error}")
-                    }
-                    Ok(Err(error)) => {
-                        failures.push(format!("{kind:?}/C{lip}/fixed{fully_fixed}: {error}"))
-                    }
-                    Ok(Ok(_)) => failures.push(format!(
-                        "{kind:?}/C{lip}/fixed{fully_fixed}: 不成立形状で成功"
-                    )),
-                    Err(_) => failures.push(format!(
-                        "{kind:?}/C{lip}/fixed{fully_fixed}: Result入口でpanic"
-                    )),
-                }
-                assert_eq!(format!("{model:?}"), before);
             }
+            let before = format!("{model:?}");
+            let reason = model.validate_lip_channels().unwrap_err().to_string();
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                linear_static_once(&model, LoadCaseId(1))
+            })) {
+                Ok(Err(SolveError::InvalidInput(error))) => {
+                    assert!(error.contains(&reason), "{error}")
+                }
+                Ok(Err(error)) => {
+                    failures.push(format!("{kind:?}/C{lip}/fixed{fully_fixed}: {error}"))
+                }
+                Ok(Ok(_)) => failures.push(format!(
+                    "{kind:?}/C{lip}/fixed{fully_fixed}: 不成立形状で成功"
+                )),
+                Err(_) => failures.push(format!(
+                    "{kind:?}/C{lip}/fixed{fully_fixed}: Result入口でpanic"
+                )),
+            }
+            assert_eq!(format!("{model:?}"), before);
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("; "));
@@ -1952,49 +1943,48 @@ fn invalid_young_modulus_reaches_both_public_static_entries_as_same_reason() {
 #[test]
 fn invalid_beam_shear_modulus_is_rejected_by_public_static_entries_and_constructor() {
     use sepika_element::frame::beam::BeamElement;
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        for (shear, poisson) in [
-            (Some(f64::NAN), 0.3),
-            (Some(f64::INFINITY), 0.3),
-            (Some(f64::NEG_INFINITY), 0.3),
-            (Some(-1.0), 0.3),
-            (Some(0.0), 0.3),
-            (None, -1.0),
-            (None, -2.0),
-            (None, f64::NAN),
-            (None, f64::INFINITY),
-        ] {
-            let mut model = ss_beam(1000.0, vec![]);
-            model.elements[0].kind = kind;
-            model.materials[0].shear = shear;
-            model.materials[0].poisson = poisson;
-            let error = match BeamElement::try_new(&model.elements[0], &model) {
-                Ok(_) => panic!("{kind:?}: G={shear:?}, nu={poisson} が受理された"),
-                Err(error) => error,
-            };
-            assert!(
-                error.contains("部材 ID 0") && error.contains("せん断弾性係数 G"),
-                "{error}"
-            );
-            let direct = linear_static_once(&model, model.load_cases[0].id)
-                .unwrap_err()
-                .to_string();
-            let prepared = match crate::statics::analysis::Analysis::prepare(&model) {
-                Ok(_) => panic!("不正Gは解析前に拒否する"),
-                Err(error) => error.to_string(),
-            };
-            assert!(direct.contains(&error), "{direct}");
-            assert!(prepared.contains(&error), "{prepared}");
-        }
-        for (shear, poisson) in [(None, 0.3), (Some(80000.0), -1.0)] {
-            let mut model = ss_beam(1000.0, vec![]);
-            model.elements[0].kind = kind;
-            model.materials[0].shear = shear;
-            model.materials[0].poisson = poisson;
-            assert!(BeamElement::try_new(&model.elements[0], &model).is_ok());
-            assert!(linear_static_once(&model, model.load_cases[0].id).is_ok());
-            assert!(crate::statics::analysis::Analysis::prepare(&model).is_ok());
-        }
+    let kind = ElementKind::Beam;
+    for (shear, poisson) in [
+        (Some(f64::NAN), 0.3),
+        (Some(f64::INFINITY), 0.3),
+        (Some(f64::NEG_INFINITY), 0.3),
+        (Some(-1.0), 0.3),
+        (Some(0.0), 0.3),
+        (None, -1.0),
+        (None, -2.0),
+        (None, f64::NAN),
+        (None, f64::INFINITY),
+    ] {
+        let mut model = ss_beam(1000.0, vec![]);
+        model.elements[0].kind = kind;
+        model.materials[0].shear = shear;
+        model.materials[0].poisson = poisson;
+        let error = match BeamElement::try_new(&model.elements[0], &model) {
+            Ok(_) => panic!("{kind:?}: G={shear:?}, nu={poisson} が受理された"),
+            Err(error) => error,
+        };
+        assert!(
+            error.contains("部材 ID 0") && error.contains("せん断弾性係数 G"),
+            "{error}"
+        );
+        let direct = linear_static_once(&model, model.load_cases[0].id)
+            .unwrap_err()
+            .to_string();
+        let prepared = match crate::statics::analysis::Analysis::prepare(&model) {
+            Ok(_) => panic!("不正Gは解析前に拒否する"),
+            Err(error) => error.to_string(),
+        };
+        assert!(direct.contains(&error), "{direct}");
+        assert!(prepared.contains(&error), "{prepared}");
+    }
+    for (shear, poisson) in [(None, 0.3), (Some(80000.0), -1.0)] {
+        let mut model = ss_beam(1000.0, vec![]);
+        model.elements[0].kind = kind;
+        model.materials[0].shear = shear;
+        model.materials[0].poisson = poisson;
+        assert!(BeamElement::try_new(&model.elements[0], &model).is_ok());
+        assert!(linear_static_once(&model, model.load_cases[0].id).is_ok());
+        assert!(crate::statics::analysis::Analysis::prepare(&model).is_ok());
     }
 }
 
@@ -2251,10 +2241,7 @@ fn building_rigid_zone_switch_reaches_incremental_and_timehistory_member_load_st
         },
     )];
     for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
-        for regime in [
-            ForceRegime::UniaxialBendingShear,
-            ForceRegime::AxialBendingInteract,
-        ] {
+        for regime in [ForceRegime::ConcentratedSpring, ForceRegime::Fiber] {
             let mut observed = vec![];
             for enabled in [true, false] {
                 let mut model = input.clone();

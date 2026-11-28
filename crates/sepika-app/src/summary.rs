@@ -2470,38 +2470,36 @@ mod tests {
         };
         let metric =
             |model: &Model| compute_story_metrics_with(model, SeismicDir::X, &ctx).remove(0);
-        for kind in [ElementKind::Beam, ElementKind::Fiber] {
-            model.elements[3].kind = kind;
-            let evaluated = metric(&model);
-            let reason = evaluated.re.unwrap_err();
-            assert!(
-                reason.contains("柱0") && reason.contains("中間節点の高さが順に下がらず"),
-                "{reason}"
-            );
-            assert_eq!(evaluated.re_ok, None);
-            assert_eq!(evaluated.fes.unwrap_err(), reason);
-            let drift = evaluated.drift.unwrap().unwrap();
-            assert_eq!(drift.column.elem, ElemId(0));
-            assert_eq!(drift.angle, 18.0 / 3000.0);
-        }
+        let kind = ElementKind::Beam;
+        model.elements[3].kind = kind;
+        let evaluated = metric(&model);
+        let reason = evaluated.re.unwrap_err();
+        assert!(
+            reason.contains("柱0") && reason.contains("中間節点の高さが順に下がらず"),
+            "{reason}"
+        );
+        assert_eq!(evaluated.re_ok, None);
+        assert_eq!(evaluated.fes.unwrap_err(), reason);
+        let drift = evaluated.drift.unwrap().unwrap();
+        assert_eq!(drift.column.elem, ElemId(0));
+        assert_eq!(drift.angle, 18.0 / 3000.0);
 
         model.elements[4].nodes = [NodeId(4), NodeId(0)].into_iter().collect();
         for branch_height_mm in [1000.0, -1000.0, 3500.0] {
             model.nodes[5].coord[2] = branch_height_mm;
-            for kind in [ElementKind::Beam, ElementKind::Fiber] {
-                model.elements[3].kind = kind;
-                let evaluated = metric(&model);
-                let reason = evaluated.re.unwrap_err();
-                assert!(
-                    reason.contains("柱0") && reason.contains("中間節点で分岐"),
-                    "{branch_height_mm}: {reason}"
-                );
-                assert_eq!(evaluated.re_ok, None);
-                assert_eq!(evaluated.fes.unwrap_err(), reason);
-                let drift = evaluated.drift.unwrap().unwrap();
-                assert_ne!(drift.column.elem, ElemId(0));
-                assert_eq!(drift.angle, 10.0 / 3000.0);
-            }
+            let kind = ElementKind::Beam;
+            model.elements[3].kind = kind;
+            let evaluated = metric(&model);
+            let reason = evaluated.re.unwrap_err();
+            assert!(
+                reason.contains("柱0") && reason.contains("中間節点で分岐"),
+                "{branch_height_mm}: {reason}"
+            );
+            assert_eq!(evaluated.re_ok, None);
+            assert_eq!(evaluated.fes.unwrap_err(), reason);
+            let drift = evaluated.drift.unwrap().unwrap();
+            assert_ne!(drift.column.elem, ElemId(0));
+            assert_eq!(drift.angle, 10.0 / 3000.0);
         }
 
         model.nodes[5].coord[2] = -1000.0;
@@ -2512,9 +2510,9 @@ mod tests {
     }
 
     #[test]
-    fn layer_metrics_keep_the_column_reaching_lower_sl_when_a_mixed_branch_cannot() {
+    fn layer_metrics_keep_eccentricity_separate_from_drift_when_a_top_branch_is_excluded() {
         use sepika_core::ids::{ElemId, NodeId, StoryId};
-        use sepika_core::model::{ElementKind, Story};
+        use sepika_core::model::Story;
 
         let (mut model, mut response) = drift_fixture();
         model.stories = [-3000.0, 0.0, 3000.0]
@@ -2582,21 +2580,10 @@ mod tests {
         model.elements.push(excluded_branch);
         for branch_end in [4, 8] {
             model.elements[6].nodes = [NodeId(2), NodeId(branch_end)].into_iter().collect();
-            assert_eq!(metric(&model).drift.unwrap().unwrap().angle, 6.0 / 3000.0);
-            let kind = ElementKind::Fiber;
-            for (column_kind, branch_kind) in [(kind, ElementKind::Beam), (ElementKind::Beam, kind)]
-            {
-                model.elements[0].kind = column_kind;
-                model.elements[6].kind = branch_kind;
-                let evaluated = metric(&model);
-                assert_eq!(evaluated.re.unwrap(), expected_re);
-                assert_eq!(evaluated.fes.unwrap(), expected_fes);
-                let drift = evaluated.drift.unwrap().unwrap();
-                assert_eq!(drift.column.elem, ElemId(0));
-                assert_eq!(drift.angle, 14.0 / 3000.0);
-            }
-            model.elements[0].kind = ElementKind::Beam;
-            model.elements[6].kind = ElementKind::Beam;
+            let evaluated = metric(&model);
+            assert_eq!(evaluated.re.unwrap(), expected_re);
+            assert_eq!(evaluated.fes.unwrap(), expected_fes);
+            assert_eq!(evaluated.drift.unwrap().unwrap().angle, 6.0 / 3000.0);
         }
     }
 
@@ -2839,7 +2826,7 @@ mod tests {
                     ref_vector: [0.0, 0.0, 1.0],
                 },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,

@@ -149,7 +149,7 @@ pub fn input_model() -> Model {
                     },
                 },
                 end_cond: [EndCondition::Fixed; 2],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0; 3]; 2],
                 plastic_zone: None,

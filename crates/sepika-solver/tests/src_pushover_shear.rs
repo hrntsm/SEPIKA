@@ -178,14 +178,14 @@ fn restrained_member_with_shape(
         ],
         elements: vec![ElementData {
             id: ELEMENT,
-            kind: ElementKind::Fiber,
+            kind: ElementKind::Beam,
             nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
             section: Some(sec.id),
             local_axis: LocalAxis {
                 ref_vector: local_y,
             },
             end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0; 3]; 2],
             plastic_zone: None,
@@ -837,13 +837,7 @@ fn assert_src_spring_issue(error: &str) {
 
 #[test]
 fn src_concentrated_spring_stops_pushover_and_time_history() {
-    use sepika_core::model::Constraint;
-
-    for (frame_use, force_regime) in [
-        (FrameSectionUse::Girder, ForceRegime::Auto),
-        (FrameSectionUse::Girder, ForceRegime::UniaxialBendingShear),
-        (FrameSectionUse::Column, ForceRegime::UniaxialBendingShear),
-    ] {
+    for frame_use in [FrameSectionUse::Girder, FrameSectionUse::Column] {
         for (manufacture, primary_fy) in [
             (SrcHManufacture::BuiltUp, None),
             (SrcHManufacture::BuiltUp, Some(120.0)),
@@ -851,13 +845,7 @@ fn src_concentrated_spring_stops_pushover_and_time_history() {
             (SrcHManufacture::Rolled, None),
         ] {
             let mut model = restrained_member(frame_use, 45.0, 13.0);
-            model.elements[0].kind = ElementKind::Beam;
-            model.elements[0].force_regime = force_regime;
-            if force_regime == ForceRegime::Auto {
-                model
-                    .constraints
-                    .push(Constraint::rigid_diaphragm(StoryId(1), NodeId(1), vec![]));
-            }
+            model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
             match model.sections[0].shape.as_mut().unwrap() {
                 SectionShape::SrcBeamRect {
                     steel_manufacture, ..
@@ -872,7 +860,7 @@ fn src_concentrated_spring_stops_pushover_and_time_history() {
             let Err(SolveError::InvalidInput(time_history_error)) =
                 run_time_history(&mut model.clone())
             else {
-                panic!("{frame_use:?} {force_regime:?} {manufacture:?}: 入力エラーが必要です");
+                panic!("{frame_use:?} {manufacture:?}: 入力エラーが必要です");
             };
             let pushover_error = run(&mut model, SeismicDir::Y, 1_000.0).unwrap_err();
             assert_src_spring_issue(&time_history_error);
@@ -887,7 +875,7 @@ fn rigid_diaphragm_src_girder_with_axial_bending_interaction_requires_manufactur
 
     let mut model = restrained_member(FrameSectionUse::Girder, 10.0, 13.0);
     model.elements[0].kind = ElementKind::Beam;
-    model.elements[0].force_regime = ForceRegime::AxialBendingInteract;
+    model.elements[0].force_regime = ForceRegime::Fiber;
     model
         .constraints
         .push(Constraint::rigid_diaphragm(StoryId(1), NodeId(1), vec![]));
@@ -916,35 +904,13 @@ fn rigid_diaphragm_src_girder_with_axial_bending_interaction_requires_manufactur
 fn src_built_up_h_fiber_models_still_run() {
     use sepika_core::model::Constraint;
 
-    for (frame_use, kind, force_regime, rigid_floor) in [
-        (
-            FrameSectionUse::Girder,
-            ElementKind::Beam,
-            ForceRegime::AxialBendingInteract,
-            true,
-        ),
-        (
-            FrameSectionUse::Girder,
-            ElementKind::Beam,
-            ForceRegime::Auto,
-            false,
-        ),
-        (
-            FrameSectionUse::Column,
-            ElementKind::Beam,
-            ForceRegime::Auto,
-            true,
-        ),
-        (
-            FrameSectionUse::Girder,
-            ElementKind::Fiber,
-            ForceRegime::UniaxialBendingShear,
-            true,
-        ),
+    for (frame_use, rigid_floor) in [
+        (FrameSectionUse::Girder, true),
+        (FrameSectionUse::Girder, false),
+        (FrameSectionUse::Column, true),
     ] {
         let mut model = restrained_member(frame_use, 45.0, 13.0);
-        model.elements[0].kind = kind;
-        model.elements[0].force_regime = force_regime;
+        model.elements[0].force_regime = ForceRegime::default();
         if rigid_floor {
             model
                 .constraints
@@ -952,13 +918,13 @@ fn src_built_up_h_fiber_models_still_run() {
         }
 
         let result = run_time_history(&mut model.clone())
-            .unwrap_or_else(|error| panic!("{frame_use:?} {kind:?} {force_regime:?}: {error}"));
+            .unwrap_or_else(|error| panic!("{frame_use:?}: {error}"));
         assert!(result.nonlinear);
         assert_eq!(result.time.len(), 3);
         assert!(result.history.node_disp.iter().any(|&u| u.abs() > 0.0));
 
         let result = run(&mut model, SeismicDir::Y, 1_000.0)
-            .unwrap_or_else(|error| panic!("{frame_use:?} {kind:?} {force_regime:?}: {error}"));
+            .unwrap_or_else(|error| panic!("{frame_use:?}: {error}"));
         let response = &result.member_response[0];
         let shear_n = if frame_use == FrameSectionUse::Column {
             response.shear_weak
@@ -977,7 +943,7 @@ fn src_concentrated_spring_selection_does_not_stop_linear_analysis() {
 
     let mut model = restrained_member(FrameSectionUse::Column, 45.0, 13.0);
     model.elements[0].kind = ElementKind::Beam;
-    model.elements[0].force_regime = ForceRegime::UniaxialBendingShear;
+    model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
     model.nodes[1].restraint.set_free(Dof::Uy);
     model.load_cases.push(LoadCase {
         id: LoadCaseId(0),

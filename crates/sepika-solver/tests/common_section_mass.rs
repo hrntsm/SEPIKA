@@ -26,274 +26,261 @@ use wall_side_column_fixture::{fixture, rebar, wall_connection_fixture};
 
 #[test]
 fn mass_assembly_rejects_invalid_wall_side_column_frame_before_building_behavior() {
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        let mut model = wall_connection_fixture(kind);
-        model.elements[0].local_axis.ref_vector = [f64::NAN, 0.0, 0.0];
-        let dofmap = DofMap::build(&model);
-        let reducer = Reducer::build(&model, &dofmap);
-        let solver = sepika_math::solver::make_solver(
-            sepika_math::solver::SolverBackend::DirectSparseCholesky,
-        );
-        let errors = [
-            assemble_global_m(&model, &dofmap, MassOption::Consistent)
-                .map(|_| ())
-                .unwrap_err(),
-            solve_eigen(&model, &dofmap, &reducer, 0)
-                .map(|_| ())
-                .unwrap_err(),
-            sepika_solver::dynamic::eigen::solve_eigen_with_solver(
-                &model,
-                &dofmap,
-                &reducer,
-                0,
-                solver.as_ref(),
-            )
+    let kind = ElementKind::Beam;
+    let mut model = wall_connection_fixture(kind);
+    model.elements[0].local_axis.ref_vector = [f64::NAN, 0.0, 0.0];
+    let dofmap = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &dofmap);
+    let solver =
+        sepika_math::solver::make_solver(sepika_math::solver::SolverBackend::DirectSparseCholesky);
+    let errors = [
+        assemble_global_m(&model, &dofmap, MassOption::Consistent)
             .map(|_| ())
             .unwrap_err(),
-        ];
-        for error in errors {
-            assert!(
-                matches!(error, SolveError::InvalidInput(reason) if reason.contains("部材 ID 0") && reason.contains("断面参照方向")),
-                "{kind:?}"
-            );
-        }
-        let error = sepika_element::factory::ensure_wall_side_column_analysis(
+        solve_eigen(&model, &dofmap, &reducer, 0)
+            .map(|_| ())
+            .unwrap_err(),
+        sepika_solver::dynamic::eigen::solve_eigen_with_solver(
             &model,
-            None,
-            "質量行列組立",
-            Some(MassOption::Consistent),
+            &dofmap,
+            &reducer,
+            0,
+            solver.as_ref(),
         )
-        .unwrap_err();
-        assert!(error.contains("部材 ID 0") && error.contains("断面参照方向"));
+        .map(|_| ())
+        .unwrap_err(),
+    ];
+    for error in errors {
+        assert!(
+            matches!(error, SolveError::InvalidInput(reason) if reason.contains("部材 ID 0") && reason.contains("断面参照方向")),
+            "{kind:?}"
+        );
     }
+    let error = sepika_element::factory::ensure_wall_side_column_analysis(
+        &model,
+        None,
+        "質量行列組立",
+        Some(MassOption::Consistent),
+    )
+    .unwrap_err();
+    assert!(error.contains("部材 ID 0") && error.contains("断面参照方向"));
 }
 
 #[test]
 fn wall_connection_options_gate_uses_actual_analysis_and_mass_path() {
     use sepika_element::factory::{build_behavior, ensure_wall_side_column_analysis};
     use sepika_element::frame::panel_offset::{PanelEnd, PanelOffsetMember};
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        let mut model = wall_connection_fixture(kind);
-        let index = sepika_core::model::WallSideColumnIndex::build(&model);
-        assert_eq!(index.replacement_bindings(ElemId(0)).unwrap().len(), 1);
-        assert!(ensure_wall_side_column_analysis(&model, None, "線形解析", None).is_ok());
-        assert!(ensure_wall_side_column_analysis(
-            &model,
-            Some(AnalysisKind::Incremental),
-            "増分解析",
-            None
-        )
-        .is_ok());
-        assert!(ensure_wall_side_column_analysis(
-            &model,
+    let kind = ElementKind::Beam;
+    let mut model = wall_connection_fixture(kind);
+    let index = sepika_core::model::WallSideColumnIndex::build(&model);
+    assert_eq!(index.replacement_bindings(ElemId(0)).unwrap().len(), 1);
+    assert!(ensure_wall_side_column_analysis(&model, None, "線形解析", None).is_ok());
+    assert!(ensure_wall_side_column_analysis(
+        &model,
+        Some(AnalysisKind::Incremental),
+        "増分解析",
+        None
+    )
+    .is_ok());
+    assert!(ensure_wall_side_column_analysis(
+        &model,
+        None,
+        "固有値解析",
+        Some(MassOption::Consistent)
+    )
+    .is_ok());
+    for element in &mut model.elements[..2] {
+        element.end_cond = [EndCondition::Fixed, EndCondition::Pinned];
+    }
+    let dofmap = DofMap::build(&model);
+    assemble_global_m(&model, &dofmap, MassOption::Lumped).unwrap();
+    let direct = build_behavior(&model.elements[0], &model).try_mass_matrix(MassOption::Consistent);
+    let gate =
+        ensure_wall_side_column_analysis(&model, None, "固有値解析", Some(MassOption::Consistent));
+    let direct_reason = direct
+        .err()
+        .expect("両端自由ねじりの共通ゲージは慣性を消せない");
+    assert!(direct_reason.contains("慣性"));
+    let wrapped = PanelOffsetMember::new(
+        build_behavior(&model.elements[0], &model),
+        [
+            Some(PanelEnd {
+                node: NodeId(0),
+                rotation: [[0.5, 0.0], [0.0, 0.5], [0.0, 0.0]],
+            }),
             None,
-            "固有値解析",
-            Some(MassOption::Consistent)
-        )
-        .is_ok());
-        for element in &mut model.elements[..2] {
-            element.end_cond = [EndCondition::Fixed, EndCondition::Pinned];
+        ],
+    );
+    assert!(
+        matches!(wrapped.try_mass_matrix(MassOption::Consistent), Err(reason) if reason == direct_reason)
+    );
+    assert!(gate.unwrap_err().ends_with(&direct_reason));
+    let mass = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assemble_global_m(&model, &dofmap, MassOption::Consistent)
+    }));
+    assert!(
+        matches!(mass.unwrap(), Err(SolveError::InvalidInput(reason)) if reason.ends_with(&direct_reason))
+    );
+    for fixed in [false, true] {
+        if fixed {
+            for node in &mut model.nodes {
+                node.restraint = Dof6Mask::FIXED;
+            }
         }
         let dofmap = DofMap::build(&model);
-        assemble_global_m(&model, &dofmap, MassOption::Lumped).unwrap();
-        let direct =
-            build_behavior(&model.elements[0], &model).try_mass_matrix(MassOption::Consistent);
-        let gate = ensure_wall_side_column_analysis(
-            &model,
-            None,
-            "固有値解析",
-            Some(MassOption::Consistent),
+        let reducer = Reducer::build(&model, &dofmap);
+        assert!(
+            matches!(solve_eigen(&model, &dofmap, &reducer, 0), Err(SolveError::InvalidInput(reason)) if reason.starts_with("固有値解析:") && reason.ends_with(&direct_reason))
         );
-        let direct_reason = direct
-            .err()
-            .expect("両端自由ねじりの共通ゲージは慣性を消せない");
-        assert!(direct_reason.contains("慣性"));
-        let wrapped = PanelOffsetMember::new(
-            build_behavior(&model.elements[0], &model),
-            [
-                Some(PanelEnd {
-                    node: NodeId(0),
-                    rotation: [[0.5, 0.0], [0.0, 0.5], [0.0, 0.0]],
-                }),
-                None,
-            ],
+        let solver = sepika_math::solver::make_solver(
+            sepika_math::solver::SolverBackend::DirectSparseCholesky,
         );
         assert!(
-            matches!(wrapped.try_mass_matrix(MassOption::Consistent), Err(reason) if reason == direct_reason)
+            matches!(sepika_solver::dynamic::eigen::solve_eigen_with_solver(&model, &dofmap, &reducer, 0, solver.as_ref()), Err(SolveError::InvalidInput(reason)) if reason.starts_with("固有値解析:") && reason.ends_with(&direct_reason))
         );
-        assert!(gate.unwrap_err().ends_with(&direct_reason));
-        let mass = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            assemble_global_m(&model, &dofmap, MassOption::Consistent)
-        }));
+        let wave = GroundMotion {
+            dt: 0.01,
+            accel_x: vec![0.0, 0.0],
+            accel_y: None,
+            accel_theta: None,
+        };
+        let result = linear_time_history_analysis(
+            &model,
+            &dofmap,
+            &reducer,
+            &wave,
+            &NewmarkCfg::average_accel(),
+            &Damping::MassProportional {
+                h: 0.05,
+                omega: 1.0,
+            },
+            &[],
+            &[],
+            None,
+        );
         assert!(
-            matches!(mass.unwrap(), Err(SolveError::InvalidInput(reason)) if reason.ends_with(&direct_reason))
+            matches!(result, Err(SolveError::InvalidInput(reason)) if reason.starts_with("線形時刻歴解析:") && reason.ends_with(&direct_reason))
         );
-        for fixed in [false, true] {
-            if fixed {
-                for node in &mut model.nodes {
-                    node.restraint = Dof6Mask::FIXED;
-                }
-            }
-            let dofmap = DofMap::build(&model);
-            let reducer = Reducer::build(&model, &dofmap);
-            assert!(
-                matches!(solve_eigen(&model, &dofmap, &reducer, 0), Err(SolveError::InvalidInput(reason)) if reason.starts_with("固有値解析:") && reason.ends_with(&direct_reason))
-            );
-            let solver = sepika_math::solver::make_solver(
-                sepika_math::solver::SolverBackend::DirectSparseCholesky,
-            );
-            assert!(
-                matches!(sepika_solver::dynamic::eigen::solve_eigen_with_solver(&model, &dofmap, &reducer, 0, solver.as_ref()), Err(SolveError::InvalidInput(reason)) if reason.starts_with("固有値解析:") && reason.ends_with(&direct_reason))
-            );
-            let wave = GroundMotion {
-                dt: 0.01,
-                accel_x: vec![0.0, 0.0],
-                accel_y: None,
-                accel_theta: None,
-            };
-            let result = linear_time_history_analysis(
-                &model,
-                &dofmap,
-                &reducer,
-                &wave,
-                &NewmarkCfg::average_accel(),
-                &Damping::MassProportional {
-                    h: 0.05,
-                    omega: 1.0,
-                },
-                &[],
-                &[],
-                None,
-            );
-            assert!(
-                matches!(result, Err(SolveError::InvalidInput(reason)) if reason.starts_with("線形時刻歴解析:") && reason.ends_with(&direct_reason))
-            );
-            let state = sepika_solver::dynamic::timehistory::TimeStepState {
-                step: 0,
-                time: 0.0,
-                disp_red: vec![],
-                vel_red: vec![],
-                accel_red: vec![],
-            };
-            let result = sepika_solver::dynamic::timehistory::linear_time_history_from_state(
-                &model,
-                &dofmap,
-                &reducer,
-                &wave,
-                &NewmarkCfg::average_accel(),
-                &Damping::MassProportional {
-                    h: 0.05,
-                    omega: 1.0,
-                },
-                &state,
-                None,
-            );
-            assert!(
-                matches!(result, Err(SolveError::InvalidInput(reason)) if reason.starts_with("線形時刻歴解析:") && reason.ends_with(&direct_reason))
-            );
-        }
-        model.mass_method = MassMethod::LumpedOnly;
-        assert!(ensure_wall_side_column_analysis(
+        let state = sepika_solver::dynamic::timehistory::TimeStepState {
+            step: 0,
+            time: 0.0,
+            disp_red: vec![],
+            vel_red: vec![],
+            accel_red: vec![],
+        };
+        let result = sepika_solver::dynamic::timehistory::linear_time_history_from_state(
             &model,
+            &dofmap,
+            &reducer,
+            &wave,
+            &NewmarkCfg::average_accel(),
+            &Damping::MassProportional {
+                h: 0.05,
+                omega: 1.0,
+            },
+            &state,
             None,
-            "固有値解析",
-            Some(MassOption::Consistent)
-        )
-        .is_ok());
-        assert!(assemble_global_m(&model, &DofMap::build(&model), MassOption::Consistent).is_ok());
-        model.mass_method = MassMethod::CorrectedLumped;
-        for element in &mut model.elements[..2] {
-            element.end_cond = [EndCondition::Pinned, EndCondition::Fixed];
-        }
-        assert!(build_behavior(&model.elements[0], &model)
-            .try_mass_matrix(MassOption::Consistent)
-            .is_ok());
-        let wrapped = PanelOffsetMember::new(
-            build_behavior(&model.elements[0], &model),
-            [
-                Some(PanelEnd {
-                    node: NodeId(0),
-                    rotation: [[0.5, 0.0], [0.0, 0.5], [0.0, 0.0]],
-                }),
-                None,
-            ],
         );
-        let checked = wrapped.try_mass_matrix(MassOption::Consistent).unwrap();
-        assert_eq!(checked.n, 14);
-        assert_eq!(
-            checked.data,
-            wrapped.mass_matrix(MassOption::Consistent).data
+        assert!(
+            matches!(result, Err(SolveError::InvalidInput(reason)) if reason.starts_with("線形時刻歴解析:") && reason.ends_with(&direct_reason))
         );
-        assert!(ensure_wall_side_column_analysis(
-            &model,
-            None,
-            "固有値解析",
-            Some(MassOption::Consistent)
-        )
-        .is_ok());
-        assert!(assemble_global_m(&model, &DofMap::build(&model), MassOption::Consistent).is_ok());
     }
+    model.mass_method = MassMethod::LumpedOnly;
+    assert!(ensure_wall_side_column_analysis(
+        &model,
+        None,
+        "固有値解析",
+        Some(MassOption::Consistent)
+    )
+    .is_ok());
+    assert!(assemble_global_m(&model, &DofMap::build(&model), MassOption::Consistent).is_ok());
+    model.mass_method = MassMethod::CorrectedLumped;
+    for element in &mut model.elements[..2] {
+        element.end_cond = [EndCondition::Pinned, EndCondition::Fixed];
+    }
+    assert!(build_behavior(&model.elements[0], &model)
+        .try_mass_matrix(MassOption::Consistent)
+        .is_ok());
+    let wrapped = PanelOffsetMember::new(
+        build_behavior(&model.elements[0], &model),
+        [
+            Some(PanelEnd {
+                node: NodeId(0),
+                rotation: [[0.5, 0.0], [0.0, 0.5], [0.0, 0.0]],
+            }),
+            None,
+        ],
+    );
+    let checked = wrapped.try_mass_matrix(MassOption::Consistent).unwrap();
+    assert_eq!(checked.n, 14);
+    assert_eq!(
+        checked.data,
+        wrapped.mass_matrix(MassOption::Consistent).data
+    );
+    assert!(ensure_wall_side_column_analysis(
+        &model,
+        None,
+        "固有値解析",
+        Some(MassOption::Consistent)
+    )
+    .is_ok());
+    assert!(assemble_global_m(&model, &DofMap::build(&model), MassOption::Consistent).is_ok());
 }
 
 #[test]
 fn wall_connection_gate_accepts_ordinary_frames_and_rejects_steel_walls() {
     use sepika_element::factory::ensure_wall_side_column_analysis;
-    for representation in [ElementKind::Beam, ElementKind::Fiber] {
-        let mut ordinary = wall_connection_fixture(representation);
-        ordinary
-            .elements
-            .retain(|element| element.kind != ElementKind::Wall);
-        ordinary.generated_wall_origins.clear();
-        ordinary.wall_plates.clear();
-        ordinary.wall_regions.clear();
-        ordinary.wall_assignment_regions = Default::default();
-        let mut steel = wall_connection_fixture(representation);
-        for (index, target_section) in steel.sections.iter_mut().enumerate().take(2) {
-            let mut section = SectionShape::SteelBox {
-                height: 600.0,
-                width: 600.0,
-                thick: 12.0,
-                horizontal_thick: 12.0,
-                corner_r: Some(0.0),
-            }
-            .to_section(SectionId(index as u32), "鋼材".into());
-            section.frame_use = target_section.frame_use;
-            section.material = Some(MaterialId(2));
-            *target_section = section;
+    let representation = ElementKind::Beam;
+    let mut ordinary = wall_connection_fixture(representation);
+    ordinary
+        .elements
+        .retain(|element| element.kind != ElementKind::Wall);
+    ordinary.generated_wall_origins.clear();
+    ordinary.wall_plates.clear();
+    ordinary.wall_regions.clear();
+    ordinary.wall_assignment_regions = Default::default();
+    let mut steel = wall_connection_fixture(representation);
+    for (index, target_section) in steel.sections.iter_mut().enumerate().take(2) {
+        let mut section = SectionShape::SteelBox {
+            height: 600.0,
+            width: 600.0,
+            thick: 12.0,
+            horizontal_thick: 12.0,
+            corner_r: Some(0.0),
         }
-        steel.sections[2].shape = None;
-        steel.sections[2].material = Some(MaterialId(2));
-        steel.sections[2].thickness = Some(6.0);
-        for kind in [
-            None,
-            Some(AnalysisKind::Incremental),
-            Some(AnalysisKind::TimeHistory),
-        ] {
-            assert!(ensure_wall_side_column_analysis(
-                &ordinary,
-                kind,
-                "実解析",
-                Some(MassOption::Consistent)
-            )
-            .is_ok());
-            let reason = ensure_wall_side_column_analysis(
-                &steel,
-                kind,
-                "実解析",
-                Some(MassOption::Consistent),
-            )
-            .unwrap_err();
-            assert!(reason.contains("鋼板壁版 ID 0"), "{reason}");
-        }
-        let dofmap = DofMap::build(&steel);
-        let error = assemble_global_m(&steel, &dofmap, MassOption::Consistent)
-            .err()
-            .unwrap();
-        assert!(matches!(
-            error,
-            SolveError::InvalidInput(ref reason) if reason.contains("鋼板壁版 ID 0")
-        ));
+        .to_section(SectionId(index as u32), "鋼材".into());
+        section.frame_use = target_section.frame_use;
+        section.material = Some(MaterialId(2));
+        *target_section = section;
     }
+    steel.sections[2].shape = None;
+    steel.sections[2].material = Some(MaterialId(2));
+    steel.sections[2].thickness = Some(6.0);
+    for kind in [
+        None,
+        Some(AnalysisKind::Incremental),
+        Some(AnalysisKind::TimeHistory),
+    ] {
+        assert!(ensure_wall_side_column_analysis(
+            &ordinary,
+            kind,
+            "実解析",
+            Some(MassOption::Consistent)
+        )
+        .is_ok());
+        let reason =
+            ensure_wall_side_column_analysis(&steel, kind, "実解析", Some(MassOption::Consistent))
+                .unwrap_err();
+        assert!(reason.contains("鋼板壁版 ID 0"), "{reason}");
+    }
+    let dofmap = DofMap::build(&steel);
+    let error = assemble_global_m(&steel, &dofmap, MassOption::Consistent)
+        .err()
+        .unwrap();
+    assert!(matches!(
+        error,
+        SolveError::InvalidInput(ref reason) if reason.contains("鋼板壁版 ID 0")
+    ));
 }
 
 fn src_fixture(count: u32, steel_height: f64) -> Model {
@@ -346,23 +333,22 @@ fn verify_direct_and_public(model: &Model, mass_t: f64) {
         for elem in [&beam as &dyn ElementBehavior, &fiber] {
             assert_mass(&elem.mass_matrix(opt), mass_t, opt);
         }
-        for kind in [ElementKind::Beam, ElementKind::Fiber] {
-            let mut model = model.clone();
-            model.elements[0].kind = kind;
-            let dofmap = DofMap::build(&model);
-            let global = assemble_global_m(&model, &dofmap, opt).unwrap().to_dense();
-            for d in 0..3 {
-                let indices = [
-                    dofmap.active(d).unwrap() as usize,
-                    dofmap.active(d + 6).unwrap() as usize,
-                ];
-                let total: f64 = indices
-                    .iter()
-                    .flat_map(|&i| indices.iter().map(move |&j| (i, j)))
-                    .map(|(i, j)| global[(i, j)])
-                    .sum();
-                assert!((total - mass_t).abs() < 1e-10);
-            }
+        let kind = ElementKind::Beam;
+        let mut model = model.clone();
+        model.elements[0].kind = kind;
+        let dofmap = DofMap::build(&model);
+        let global = assemble_global_m(&model, &dofmap, opt).unwrap().to_dense();
+        for d in 0..3 {
+            let indices = [
+                dofmap.active(d).unwrap() as usize,
+                dofmap.active(d + 6).unwrap() as usize,
+            ];
+            let total: f64 = indices
+                .iter()
+                .flat_map(|&i| indices.iter().map(move |&j| (i, j)))
+                .map(|(i, j)| global[(i, j)])
+                .sum();
+            assert!((total - mass_t).abs() < 1e-10);
         }
     }
 }
@@ -498,7 +484,6 @@ fn global_mass_projects_fixed_dofs_and_adds_node_mass() {
 fn both_mass_options_reject_invalid_density_with_element_id_and_lumped_only_bypasses_it() {
     for kind in [
         ElementKind::Beam,
-        ElementKind::Fiber,
         ElementKind::Brace {
             tension_only: false,
         },
@@ -709,75 +694,74 @@ fn public_mass_rejects_invalid_dimensions_radii_and_required_materials_before_fa
 
 #[test]
 fn public_eigen_and_timehistories_use_projected_common_mass_for_elastic_axial_response() {
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        let mut model = fixture(None, MaterialCategory::Steel);
-        model.elements[0].kind = kind;
-        model.sections[0].area = 20000.0;
-        model.sections[0].width = 100.0;
-        model.sections[0].depth = 200.0;
-        model.nodes[0].restraint = Dof6Mask::FIXED;
-        model.nodes[1].restraint = Dof6Mask(0b111110);
-        let dofmap = DofMap::build(&model);
-        let reducer = Reducer::build(&model, &dofmap);
-        let mass_t = 20000.0 * 7.85e-9 * LENGTH_MM / 3.0;
-        let stiffness_n_mm = 205000.0 * 20000.0 / LENGTH_MM;
-        let omega_sq = stiffness_n_mm / mass_t;
-        let eigen = solve_eigen(&model, &dofmap, &reducer, 1).unwrap();
-        assert!((eigen.omega2[0] / omega_sq - 1.0).abs() < 1e-10);
-        let dt = 0.0001;
-        let wave = GroundMotion {
-            dt,
-            accel_x: vec![0.0; 3],
-            accel_y: None,
-            accel_theta: None,
-        };
-        let newmark = NewmarkCfg::average_accel();
-        let damping = Damping::Rayleigh {
-            h1: 0.0,
-            w1: 1.0,
-            h2: 0.0,
-            w2: 2.0,
-        };
-        let u0 = [0.001];
-        let v0 = [0.0];
-        // 一自由度平均加速度法の自由振動2step理論解。
-        let step_cos = (1.0 - omega_sq * dt * dt / 4.0) / (1.0 + omega_sq * dt * dt / 4.0);
-        let expected = u0[0] * (2.0 * step_cos * step_cos - 1.0);
-        let linear = linear_time_history_analysis(
-            &model,
-            &dofmap,
-            &reducer,
-            &wave,
-            &newmark,
-            &damping,
-            &u0,
-            &v0,
-            Some(1),
-        )
-        .unwrap();
-        let nonlinear = nonlinear_time_history_analysis(
-            &model,
-            &dofmap,
-            &reducer,
-            &wave,
-            &newmark,
-            &damping,
-            DampingAccumulation::default(),
-            &u0,
-            &v0,
-            NonlinearThCfg {
-                apply_long_term: false,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        for result in [linear, nonlinear] {
-            assert_eq!(result.non_converged_steps, 0);
-            assert_eq!(result.time, vec![0.0, dt, 2.0 * dt]);
-            let recording = result.recording.unwrap();
-            let last = recording.node_disp.last().unwrap()[1][0];
-            assert!((last - expected).abs() < 1e-10, "{last} vs {expected}");
-        }
+    let kind = ElementKind::Beam;
+    let mut model = fixture(None, MaterialCategory::Steel);
+    model.elements[0].kind = kind;
+    model.sections[0].area = 20000.0;
+    model.sections[0].width = 100.0;
+    model.sections[0].depth = 200.0;
+    model.nodes[0].restraint = Dof6Mask::FIXED;
+    model.nodes[1].restraint = Dof6Mask(0b111110);
+    let dofmap = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &dofmap);
+    let mass_t = 20000.0 * 7.85e-9 * LENGTH_MM / 3.0;
+    let stiffness_n_mm = 205000.0 * 20000.0 / LENGTH_MM;
+    let omega_sq = stiffness_n_mm / mass_t;
+    let eigen = solve_eigen(&model, &dofmap, &reducer, 1).unwrap();
+    assert!((eigen.omega2[0] / omega_sq - 1.0).abs() < 1e-10);
+    let dt = 0.0001;
+    let wave = GroundMotion {
+        dt,
+        accel_x: vec![0.0; 3],
+        accel_y: None,
+        accel_theta: None,
+    };
+    let newmark = NewmarkCfg::average_accel();
+    let damping = Damping::Rayleigh {
+        h1: 0.0,
+        w1: 1.0,
+        h2: 0.0,
+        w2: 2.0,
+    };
+    let u0 = [0.001];
+    let v0 = [0.0];
+    // 一自由度平均加速度法の自由振動2step理論解。
+    let step_cos = (1.0 - omega_sq * dt * dt / 4.0) / (1.0 + omega_sq * dt * dt / 4.0);
+    let expected = u0[0] * (2.0 * step_cos * step_cos - 1.0);
+    let linear = linear_time_history_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        &wave,
+        &newmark,
+        &damping,
+        &u0,
+        &v0,
+        Some(1),
+    )
+    .unwrap();
+    let nonlinear = nonlinear_time_history_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        &wave,
+        &newmark,
+        &damping,
+        DampingAccumulation::default(),
+        &u0,
+        &v0,
+        NonlinearThCfg {
+            apply_long_term: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for result in [linear, nonlinear] {
+        assert_eq!(result.non_converged_steps, 0);
+        assert_eq!(result.time, vec![0.0, dt, 2.0 * dt]);
+        let recording = result.recording.unwrap();
+        let last = recording.node_disp.last().unwrap()[1][0];
+        assert!((last - expected).abs() < 1e-10, "{last} vs {expected}");
     }
 }
 
@@ -832,60 +816,58 @@ fn beam_delegates_share_both_mass_forms_and_reject_the_same_resolver_failure() {
 #[test]
 fn src_physical_self_weight_shares_inertial_mass_while_design_dl_distribution_is_preserved() {
     use sepika_core::model::{LoadCfg, MemberLoadKind};
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        let mut model = src_fixture(0, 400.0);
-        model.elements[0].kind = kind;
-        let (nodal, member) =
-            sepika_load::self_weight::self_weight_case_content(&model, &LoadCfg::default())
-                .unwrap();
-        assert!(nodal.is_empty());
-        assert_eq!(member.len(), 1);
-        assert_eq!(member[0].dir, [0.0, 0.0, -1.0]);
-        let MemberLoadKind::Distributed { a, b, w1, w2 } = member[0].kind else {
-            panic!("水平線材の等分布自重を期待する")
-        };
-        assert_eq!(a, 0.0);
-        assert_eq!(b, LENGTH_MM);
-        assert!((w1 - 4.2364728).abs() < 1e-12 && (w2 - 4.2364728).abs() < 1e-12);
-        for node in &mut model.nodes {
-            node.coord[2] = 3000.0;
-        }
-        model.nodes.push(Node {
-            id: NodeId(2),
-            coord: [0.0, 0.0, 0.0],
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-        model.stories = [0.0, 3000.0]
-            .into_iter()
-            .enumerate()
-            .map(|(i, fl)| {
-                sepika_core::model::Story::new(
-                    sepika_core::ids::StoryId(i as u32),
-                    format!("{}F", i + 1),
-                    Some(fl),
-                    Some(0.0),
-                )
-            })
-            .collect();
-        let generated = sepika_load::story_gen::generate_stories_with_opts(
-            &model,
-            &[],
-            true,
-            MassMethod::CorrectedLumped,
-        )
-        .unwrap();
-        let physical_n: f64 = generated
-            .stories
-            .iter()
-            .filter_map(|story| story.dynamic_mass)
-            .map(|mass| mass.mass_equiv_weight_n)
-            .sum();
-        assert!((physical_n - 13500.0).abs() < 1e-8);
-        assert!((physical_n / 9806.65 - SRC_MASS_T).abs() < 1e-12);
+    let kind = ElementKind::Beam;
+    let mut model = src_fixture(0, 400.0);
+    model.elements[0].kind = kind;
+    let (nodal, member) =
+        sepika_load::self_weight::self_weight_case_content(&model, &LoadCfg::default()).unwrap();
+    assert!(nodal.is_empty());
+    assert_eq!(member.len(), 1);
+    assert_eq!(member[0].dir, [0.0, 0.0, -1.0]);
+    let MemberLoadKind::Distributed { a, b, w1, w2 } = member[0].kind else {
+        panic!("水平線材の等分布自重を期待する")
+    };
+    assert_eq!(a, 0.0);
+    assert_eq!(b, LENGTH_MM);
+    assert!((w1 - 4.2364728).abs() < 1e-12 && (w2 - 4.2364728).abs() < 1e-12);
+    for node in &mut model.nodes {
+        node.coord[2] = 3000.0;
     }
+    model.nodes.push(Node {
+        id: NodeId(2),
+        coord: [0.0, 0.0, 0.0],
+        restraint: Dof6Mask::FREE,
+        mass: None,
+        story: None,
+        support_spring: None,
+    });
+    model.stories = [0.0, 3000.0]
+        .into_iter()
+        .enumerate()
+        .map(|(i, fl)| {
+            sepika_core::model::Story::new(
+                sepika_core::ids::StoryId(i as u32),
+                format!("{}F", i + 1),
+                Some(fl),
+                Some(0.0),
+            )
+        })
+        .collect();
+    let generated = sepika_load::story_gen::generate_stories_with_opts(
+        &model,
+        &[],
+        true,
+        MassMethod::CorrectedLumped,
+    )
+    .unwrap();
+    let physical_n: f64 = generated
+        .stories
+        .iter()
+        .filter_map(|story| story.dynamic_mass)
+        .map(|mass| mass.mass_equiv_weight_n)
+        .sum();
+    assert!((physical_n - 13500.0).abs() < 1e-8);
+    assert!((physical_n / 9806.65 - SRC_MASS_T).abs() < 1e-12);
 }
 
 #[test]
@@ -899,223 +881,221 @@ fn lip_channel_geometry_dynamic_results_reject_all_mass_methods_before_early_suc
 
     let mut failures = vec![];
     for mass_method in [MassMethod::LumpedOnly, MassMethod::CorrectedLumped] {
-        for kind in [ElementKind::Beam, ElementKind::Fiber] {
-            for lip in [75.0, 80.0, 100.0] {
-                for fixed in [false, true] {
-                    let mut model = fixture(
-                        Some(SectionShape::SteelLipChannel {
-                            height: 150.0,
-                            width: 75.0,
-                            lip: 20.0,
-                            thick: 2.3,
-                        }),
-                        MaterialCategory::Steel,
-                    );
-                    model.mass_method = mass_method;
-                    model.elements[0].kind = kind;
-                    model.sections[0].name = "LC544".into();
-                    model.sections[0].shape = Some(SectionShape::SteelLipChannel {
+        let kind = ElementKind::Beam;
+        for lip in [75.0, 80.0, 100.0] {
+            for fixed in [false, true] {
+                let mut model = fixture(
+                    Some(SectionShape::SteelLipChannel {
                         height: 150.0,
                         width: 75.0,
-                        lip,
+                        lip: 20.0,
                         thick: 2.3,
-                    });
-                    model.nodes[0].restraint = Dof6Mask::FIXED;
-                    for node in &mut model.nodes {
-                        node.mass = Some([1.0; 6]);
-                        if fixed {
-                            node.restraint = Dof6Mask::FIXED;
-                        }
+                    }),
+                    MaterialCategory::Steel,
+                );
+                model.mass_method = mass_method;
+                model.elements[0].kind = kind;
+                model.sections[0].name = "LC544".into();
+                model.sections[0].shape = Some(SectionShape::SteelLipChannel {
+                    height: 150.0,
+                    width: 75.0,
+                    lip,
+                    thick: 2.3,
+                });
+                model.nodes[0].restraint = Dof6Mask::FIXED;
+                for node in &mut model.nodes {
+                    node.mass = Some([1.0; 6]);
+                    if fixed {
+                        node.restraint = Dof6Mask::FIXED;
                     }
-                    let dofmap = DofMap::build(&model);
-                    let reducer = Reducer::build(&model, &dofmap);
-                    let n = reducer.n_indep.max(1);
-                    let mut solver = make_solver(SolverBackend::DirectSparseCholesky);
-                    solver
-                        .factorize(&assemble_csc(
-                            n,
-                            (0..n)
-                                .map(|i| Triplet {
-                                    row: i,
-                                    col: i,
-                                    val: 1.0,
-                                })
-                                .collect(),
-                        ))
-                        .unwrap();
-                    let wave = GroundMotion {
-                        dt: 0.01,
-                        accel_x: vec![0.0, 0.0],
-                        accel_y: None,
-                        accel_theta: None,
-                    };
-                    let newmark = NewmarkCfg {
-                        dt: 0.01,
-                        ..NewmarkCfg::average_accel()
-                    };
-                    let damping = Damping::MassProportional {
-                        h: 0.05,
-                        omega: 1.0,
-                    };
-                    let state = TimeStepState {
-                        step: 0,
-                        time: 0.0,
-                        disp_red: vec![0.0; reducer.n_indep],
-                        vel_red: vec![0.0; reducer.n_indep],
-                        accel_red: vec![0.0; reducer.n_indep],
-                    };
-                    let before = format!("{model:?}");
-                    let reason = model.validate_lip_channels().unwrap_err().to_string();
-                    let mut check =
-                        |entry: &str, outcome: std::thread::Result<Result<(), SolveError>>| {
-                            match outcome {
-                            Ok(Err(SolveError::InvalidInput(error))) if error == reason => {}
-                            Ok(Err(error)) => failures.push(format!("{mass_method:?}/{kind:?}/C{lip}/fixed{fixed}/{entry}: {error}")),
-                            Ok(Ok(())) => failures.push(format!("{mass_method:?}/{kind:?}/C{lip}/fixed{fixed}/{entry}: 不成立形状で成功")),
-                            Err(_) => failures.push(format!("{mass_method:?}/{kind:?}/C{lip}/fixed{fixed}/{entry}: Result入口でpanic")),
-                        }
-                        };
-                    check(
-                        "assemble_global_m",
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            assemble_global_m(&model, &dofmap, MassOption::Consistent).map(|_| ())
-                        })),
-                    );
-                    for n_modes in [0, 1] {
-                        check(
-                            &format!("solve_eigen({n_modes})"),
-                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                solve_eigen(&model, &dofmap, &reducer, n_modes).map(|_| ())
-                            })),
-                        );
-                    }
-                    check(
-                        "solve_eigen_with_solver",
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            solve_eigen_with_solver(&model, &dofmap, &reducer, 1, solver.as_ref())
-                                .map(|_| ())
-                        })),
-                    );
-                    check(
-                        "linear_time_history_analysis",
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            linear_time_history_analysis(
-                                &model,
-                                &dofmap,
-                                &reducer,
-                                &wave,
-                                &newmark,
-                                &damping,
-                                &[],
-                                &[],
-                                None,
-                            )
-                            .map(|_| ())
-                        })),
-                    );
-                    check(
-                        "linear_time_history_with_state",
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            linear_time_history_with_state(
-                                &model,
-                                &dofmap,
-                                &reducer,
-                                &wave,
-                                &newmark,
-                                &damping,
-                                &[],
-                                &[],
-                                None,
-                            )
-                            .map(|_| ())
-                        })),
-                    );
-                    check(
-                        "linear_time_history_from_state",
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            linear_time_history_from_state(
-                                &model, &dofmap, &reducer, &wave, &newmark, &damping, &state, None,
-                            )
-                            .map(|_| ())
-                        })),
-                    );
-                    check(
-                        "nonlinear_time_history_analysis",
-                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            nonlinear_time_history_analysis(
-                                &model,
-                                &dofmap,
-                                &reducer,
-                                &wave,
-                                &newmark,
-                                &damping,
-                                DampingAccumulation::default(),
-                                &[],
-                                &[],
-                                NonlinearThCfg {
-                                    apply_long_term: false,
-                                    ..Default::default()
-                                },
-                            )
-                            .map(|_| ())
-                        })),
-                    );
-                    assert_eq!(format!("{model:?}"), before);
                 }
+                let dofmap = DofMap::build(&model);
+                let reducer = Reducer::build(&model, &dofmap);
+                let n = reducer.n_indep.max(1);
+                let mut solver = make_solver(SolverBackend::DirectSparseCholesky);
+                solver
+                    .factorize(&assemble_csc(
+                        n,
+                        (0..n)
+                            .map(|i| Triplet {
+                                row: i,
+                                col: i,
+                                val: 1.0,
+                            })
+                            .collect(),
+                    ))
+                    .unwrap();
+                let wave = GroundMotion {
+                    dt: 0.01,
+                    accel_x: vec![0.0, 0.0],
+                    accel_y: None,
+                    accel_theta: None,
+                };
+                let newmark = NewmarkCfg {
+                    dt: 0.01,
+                    ..NewmarkCfg::average_accel()
+                };
+                let damping = Damping::MassProportional {
+                    h: 0.05,
+                    omega: 1.0,
+                };
+                let state = TimeStepState {
+                    step: 0,
+                    time: 0.0,
+                    disp_red: vec![0.0; reducer.n_indep],
+                    vel_red: vec![0.0; reducer.n_indep],
+                    accel_red: vec![0.0; reducer.n_indep],
+                };
+                let before = format!("{model:?}");
+                let reason = model.validate_lip_channels().unwrap_err().to_string();
+                let mut check =
+                    |entry: &str, outcome: std::thread::Result<Result<(), SolveError>>| {
+                        match outcome {
+                        Ok(Err(SolveError::InvalidInput(error))) if error == reason => {}
+                        Ok(Err(error)) => failures.push(format!("{mass_method:?}/{kind:?}/C{lip}/fixed{fixed}/{entry}: {error}")),
+                        Ok(Ok(())) => failures.push(format!("{mass_method:?}/{kind:?}/C{lip}/fixed{fixed}/{entry}: 不成立形状で成功")),
+                        Err(_) => failures.push(format!("{mass_method:?}/{kind:?}/C{lip}/fixed{fixed}/{entry}: Result入口でpanic")),
+                    }
+                    };
+                check(
+                    "assemble_global_m",
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        assemble_global_m(&model, &dofmap, MassOption::Consistent).map(|_| ())
+                    })),
+                );
+                for n_modes in [0, 1] {
+                    check(
+                        &format!("solve_eigen({n_modes})"),
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            solve_eigen(&model, &dofmap, &reducer, n_modes).map(|_| ())
+                        })),
+                    );
+                }
+                check(
+                    "solve_eigen_with_solver",
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        solve_eigen_with_solver(&model, &dofmap, &reducer, 1, solver.as_ref())
+                            .map(|_| ())
+                    })),
+                );
+                check(
+                    "linear_time_history_analysis",
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        linear_time_history_analysis(
+                            &model,
+                            &dofmap,
+                            &reducer,
+                            &wave,
+                            &newmark,
+                            &damping,
+                            &[],
+                            &[],
+                            None,
+                        )
+                        .map(|_| ())
+                    })),
+                );
+                check(
+                    "linear_time_history_with_state",
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        linear_time_history_with_state(
+                            &model,
+                            &dofmap,
+                            &reducer,
+                            &wave,
+                            &newmark,
+                            &damping,
+                            &[],
+                            &[],
+                            None,
+                        )
+                        .map(|_| ())
+                    })),
+                );
+                check(
+                    "linear_time_history_from_state",
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        linear_time_history_from_state(
+                            &model, &dofmap, &reducer, &wave, &newmark, &damping, &state, None,
+                        )
+                        .map(|_| ())
+                    })),
+                );
+                check(
+                    "nonlinear_time_history_analysis",
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        nonlinear_time_history_analysis(
+                            &model,
+                            &dofmap,
+                            &reducer,
+                            &wave,
+                            &newmark,
+                            &damping,
+                            DampingAccumulation::default(),
+                            &[],
+                            &[],
+                            NonlinearThCfg {
+                                apply_long_term: false,
+                                ..Default::default()
+                            },
+                        )
+                        .map(|_| ())
+                    })),
+                );
+                assert_eq!(format!("{model:?}"), before);
             }
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("; "));
     for mass_method in [MassMethod::LumpedOnly, MassMethod::CorrectedLumped] {
-        for kind in [ElementKind::Beam, ElementKind::Fiber] {
-            let mut model = fixture(
-                Some(SectionShape::SteelLipChannel {
-                    height: 150.0,
-                    width: 75.0,
-                    lip: 20.0,
-                    thick: 2.3,
-                }),
-                MaterialCategory::Steel,
-            );
-            model.mass_method = mass_method;
-            model.elements[0].kind = kind;
-            model.nodes[0].restraint = Dof6Mask::FIXED;
-            model.nodes[1].mass = Some([1.0; 6]);
-            let dofmap = DofMap::build(&model);
-            let reducer = Reducer::build(&model, &dofmap);
-            let before = format!("{model:?}");
-            assert!(assemble_global_m(&model, &dofmap, MassOption::Consistent).is_ok());
-            let modal = solve_eigen(&model, &dofmap, &reducer, 1).unwrap();
-            assert_eq!(modal.period.len(), 1);
-            assert!(modal.period[0].is_finite() && modal.period[0] > 0.0);
-            let wave = GroundMotion {
-                dt: 0.01,
-                accel_x: vec![0.0, 0.0],
-                accel_y: None,
-                accel_theta: None,
-            };
-            let newmark = NewmarkCfg {
-                dt: 0.01,
-                ..NewmarkCfg::average_accel()
-            };
-            let damping = Damping::MassProportional {
-                h: 0.05,
-                omega: 1.0,
-            };
-            assert!(linear_time_history_analysis(
-                &model,
-                &dofmap,
-                &reducer,
-                &wave,
-                &newmark,
-                &damping,
-                &[],
-                &[],
-                None
-            )
-            .is_ok());
-            assert_eq!(format!("{model:?}"), before);
-        }
+        let kind = ElementKind::Beam;
+        let mut model = fixture(
+            Some(SectionShape::SteelLipChannel {
+                height: 150.0,
+                width: 75.0,
+                lip: 20.0,
+                thick: 2.3,
+            }),
+            MaterialCategory::Steel,
+        );
+        model.mass_method = mass_method;
+        model.elements[0].kind = kind;
+        model.nodes[0].restraint = Dof6Mask::FIXED;
+        model.nodes[1].mass = Some([1.0; 6]);
+        let dofmap = DofMap::build(&model);
+        let reducer = Reducer::build(&model, &dofmap);
+        let before = format!("{model:?}");
+        assert!(assemble_global_m(&model, &dofmap, MassOption::Consistent).is_ok());
+        let modal = solve_eigen(&model, &dofmap, &reducer, 1).unwrap();
+        assert_eq!(modal.period.len(), 1);
+        assert!(modal.period[0].is_finite() && modal.period[0] > 0.0);
+        let wave = GroundMotion {
+            dt: 0.01,
+            accel_x: vec![0.0, 0.0],
+            accel_y: None,
+            accel_theta: None,
+        };
+        let newmark = NewmarkCfg {
+            dt: 0.01,
+            ..NewmarkCfg::average_accel()
+        };
+        let damping = Damping::MassProportional {
+            h: 0.05,
+            omega: 1.0,
+        };
+        assert!(linear_time_history_analysis(
+            &model,
+            &dofmap,
+            &reducer,
+            &wave,
+            &newmark,
+            &damping,
+            &[],
+            &[],
+            None
+        )
+        .is_ok());
+        assert_eq!(format!("{model:?}"), before);
     }
 }
 
@@ -1124,98 +1104,96 @@ fn linear_time_history_with_state_and_analysis_preserve_actual_wall_options_reas
     use sepika_element::factory::ensure_wall_side_column_analysis;
     use sepika_solver::dynamic::timehistory::linear_time_history_with_state;
     use sepika_solver::statics::analysis::Analysis;
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        let mut model = wall_connection_fixture(kind);
-        model.wall_plates[0].dl_support = Some(sepika_core::model::WallDlSupport::LowerBeam);
-        for element in &mut model.elements[..2] {
-            element.end_cond = [EndCondition::Fixed, EndCondition::Pinned];
-        }
-        for node in &mut model.nodes {
-            node.restraint = if node.coord[2] == 0.0 {
-                Dof6Mask::FIXED
-            } else {
-                Dof6Mask(0b111110)
-            };
-            node.mass = Some([1.0; 6]);
-        }
-        let dofmap = DofMap::build(&model);
-        let reducer = Reducer::build(&model, &dofmap);
-        let wave = GroundMotion {
-            dt: 0.01,
-            accel_x: vec![0.0, 0.0],
-            accel_y: None,
-            accel_theta: None,
-        };
-        let damping = Damping::MassProportional { h: 0.0, omega: 1.0 };
-        let expected = ensure_wall_side_column_analysis(
-            &model,
-            None,
-            "線形時刻歴解析",
-            Some(MassOption::Consistent),
-        )
-        .unwrap_err();
-        let error = linear_time_history_with_state(
-            &model,
-            &dofmap,
-            &reducer,
-            &wave,
-            &NewmarkCfg::average_accel(),
-            &damping,
-            &[],
-            &[],
-            None,
-        )
-        .unwrap_err();
-        assert!(matches!(error, SolveError::InvalidInput(reason) if reason == expected));
-        let error = Analysis::prepare(&model)
-            .unwrap()
-            .time_history(
-                &wave,
-                NewmarkCfg::average_accel(),
-                Damping::MassProportional { h: 0.0, omega: 1.0 },
-                None,
-            )
-            .unwrap_err();
-        assert!(matches!(error, SolveError::InvalidInput(reason) if reason == expected));
+    let kind = ElementKind::Beam;
+    let mut model = wall_connection_fixture(kind);
+    model.wall_plates[0].dl_support = Some(sepika_core::model::WallDlSupport::LowerBeam);
+    for element in &mut model.elements[..2] {
+        element.end_cond = [EndCondition::Fixed, EndCondition::Pinned];
     }
+    for node in &mut model.nodes {
+        node.restraint = if node.coord[2] == 0.0 {
+            Dof6Mask::FIXED
+        } else {
+            Dof6Mask(0b111110)
+        };
+        node.mass = Some([1.0; 6]);
+    }
+    let dofmap = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &dofmap);
+    let wave = GroundMotion {
+        dt: 0.01,
+        accel_x: vec![0.0, 0.0],
+        accel_y: None,
+        accel_theta: None,
+    };
+    let damping = Damping::MassProportional { h: 0.0, omega: 1.0 };
+    let expected = ensure_wall_side_column_analysis(
+        &model,
+        None,
+        "線形時刻歴解析",
+        Some(MassOption::Consistent),
+    )
+    .unwrap_err();
+    let error = linear_time_history_with_state(
+        &model,
+        &dofmap,
+        &reducer,
+        &wave,
+        &NewmarkCfg::average_accel(),
+        &damping,
+        &[],
+        &[],
+        None,
+    )
+    .unwrap_err();
+    assert!(matches!(error, SolveError::InvalidInput(reason) if reason == expected));
+    let error = Analysis::prepare(&model)
+        .unwrap()
+        .time_history(
+            &wave,
+            NewmarkCfg::average_accel(),
+            Damping::MassProportional { h: 0.0, omega: 1.0 },
+            None,
+        )
+        .unwrap_err();
+    assert!(matches!(error, SolveError::InvalidInput(reason) if reason == expected));
 }
 
 #[test]
 fn beam_736_wall_column_mass_gate_returns_finite_input_stiffness_diagnostics() {
     use sepika_solver::dynamic::eigen::solve_eigen_with_solver;
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        for g in [80_000.0, f64::MAX] {
-            let mut model = wall_connection_fixture(kind);
-            for node in &mut model.nodes {
-                node.restraint = Dof6Mask::FIXED;
-            }
-            model.materials[0].shear = Some(g);
-            let dofmap = DofMap::build(&model);
-            let reducer = Reducer::build(&model, &dofmap);
-            let solver = sepika_math::solver::make_solver(
-                sepika_math::solver::SolverBackend::DirectSparseCholesky,
-            );
-            let eigen = solve_eigen(&model, &dofmap, &reducer, 0).map(|_| ());
-            let eigen_with_solver =
-                solve_eigen_with_solver(&model, &dofmap, &reducer, 0, solver.as_ref()).map(|_| ());
-            let mass = assemble_global_m(&model, &dofmap, MassOption::Consistent).map(|_| ());
-            for (entry, result) in [
-                ("eigen", eigen),
-                ("eigen_with_solver", eigen_with_solver),
-                ("mass", mass),
-            ] {
-                println!("{kind:?}, G={g:e}, {entry}: {result:?}");
-                if g == 80_000.0 {
-                    result.unwrap();
-                } else {
-                    let error = result.unwrap_err().to_string();
-                    assert!(
-                        error.contains("部材 ID 0・壁 ID [4]")
-                            && error.contains("GJ/L")
-                            && error.contains("非有限"),
-                        "{entry}: {error}"
-                    );
-                }
+    let kind = ElementKind::Beam;
+    for g in [80_000.0, f64::MAX] {
+        let mut model = wall_connection_fixture(kind);
+        for node in &mut model.nodes {
+            node.restraint = Dof6Mask::FIXED;
+        }
+        model.materials[0].shear = Some(g);
+        let dofmap = DofMap::build(&model);
+        let reducer = Reducer::build(&model, &dofmap);
+        let solver = sepika_math::solver::make_solver(
+            sepika_math::solver::SolverBackend::DirectSparseCholesky,
+        );
+        let eigen = solve_eigen(&model, &dofmap, &reducer, 0).map(|_| ());
+        let eigen_with_solver =
+            solve_eigen_with_solver(&model, &dofmap, &reducer, 0, solver.as_ref()).map(|_| ());
+        let mass = assemble_global_m(&model, &dofmap, MassOption::Consistent).map(|_| ());
+        for (entry, result) in [
+            ("eigen", eigen),
+            ("eigen_with_solver", eigen_with_solver),
+            ("mass", mass),
+        ] {
+            println!("{kind:?}, G={g:e}, {entry}: {result:?}");
+            if g == 80_000.0 {
+                result.unwrap();
+            } else {
+                let error = result.unwrap_err().to_string();
+                assert!(
+                    error.contains("部材 ID 0・壁 ID [4]")
+                        && error.contains("GJ/L")
+                        && error.contains("非有限"),
+                    "{entry}: {error}"
+                );
             }
         }
     }
@@ -1223,85 +1201,84 @@ fn beam_736_wall_column_mass_gate_returns_finite_input_stiffness_diagnostics() {
 
 #[test]
 fn eccentric_ground_motion_drives_free_rotation_with_restrained_translations() {
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        for offset_mm in [-100.0_f64, 0.0, 100.0] {
-            let mut model = fixture(None, MaterialCategory::Steel);
-            model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
-            model.sections[0].area = 10000.0;
-            model.sections[0].width = 100.0;
-            model.sections[0].depth = 100.0;
-            model.sections[0].iy = 10000.0 * 10000.0 / 12.0;
-            model.sections[0].iz = 10000.0 * 10000.0 / 12.0;
-            model.sections[0].as_y = 1e100;
-            model.sections[0].as_z = 1e100;
-            model.materials[0].fy = Some(1e10);
-            model.elements[0].kind = kind;
-            model.elements[0].end_offsets_mm = [[0.0, 0.0, offset_mm]; 2];
-            model.elements[0].plastic_zone = Some(300.0);
-            model.nodes[0].restraint = Dof6Mask::FIXED;
-            model.nodes[1].restraint = Dof6Mask(0b101111);
-            let map = DofMap::build(&model);
-            let reducer = Reducer::build(&model, &map);
-            assert_eq!(reducer.n_indep, 1);
-            let density = 7.85e-9;
-            let area = 10000.0;
-            let inertia = area * 10000.0 / 12.0;
-            let length = LENGTH_MM;
-            let stiffness =
-                4.0 * 205000.0 * inertia / length + offset_mm.powi(2) * 205000.0 * area / length;
-            let mass = density * area * length.powi(3) / 105.0
-                + density * inertia * length * 2.0 / 15.0
-                + offset_mm.powi(2) * density * area * length / 3.0;
-            let actual_mass = assemble_global_m(&model, &map, MassOption::Consistent).unwrap();
-            assert!((actual_mass.to_dense()[(0, 0)] / mass - 1.0).abs() < 1e-12);
-            let eigen = solve_eigen(&model, &map, &reducer, 1).unwrap();
-            assert!((eigen.omega2[0] / (stiffness / mass) - 1.0).abs() < 1e-10);
-            let dt = 0.0001;
-            let wave = GroundMotion {
-                dt,
-                accel_x: vec![0.0, 1.0, 1.0],
-                accel_y: None,
-                accel_theta: None,
-            };
-            let expected =
-                -offset_mm * density * area * length / 2.0 / (stiffness + 4.0 * mass / (dt * dt));
-            let linear = linear_time_history_analysis(
-                &model,
-                &map,
-                &reducer,
-                &wave,
-                &NewmarkCfg::average_accel(),
-                &Damping::MassProportional { h: 0.0, omega: 1.0 },
-                &[],
-                &[],
-                Some(1),
-            )
-            .unwrap();
-            let nonlinear = nonlinear_time_history_analysis(
-                &model,
-                &map,
-                &reducer,
-                &wave,
-                &NewmarkCfg::average_accel(),
-                &Damping::MassProportional { h: 0.0, omega: 1.0 },
-                DampingAccumulation::default(),
-                &[],
-                &[],
-                NonlinearThCfg {
-                    apply_long_term: false,
-                    record_every: Some(1),
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-            for result in [linear, nonlinear] {
-                assert_eq!(result.non_converged_steps, 0);
-                let first = result.recording.unwrap().node_disp[1][1][4];
-                assert!(
-                    (first - expected).abs() < 1e-10 * expected.abs().max(1e-12),
-                    "{kind:?} e={offset_mm}: {first} != {expected}"
-                );
-            }
+    let kind = ElementKind::Beam;
+    for offset_mm in [-100.0_f64, 0.0, 100.0] {
+        let mut model = fixture(None, MaterialCategory::Steel);
+        model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
+        model.sections[0].area = 10000.0;
+        model.sections[0].width = 100.0;
+        model.sections[0].depth = 100.0;
+        model.sections[0].iy = 10000.0 * 10000.0 / 12.0;
+        model.sections[0].iz = 10000.0 * 10000.0 / 12.0;
+        model.sections[0].as_y = 1e100;
+        model.sections[0].as_z = 1e100;
+        model.materials[0].fy = Some(1e10);
+        model.elements[0].kind = kind;
+        model.elements[0].end_offsets_mm = [[0.0, 0.0, offset_mm]; 2];
+        model.elements[0].plastic_zone = Some(300.0);
+        model.nodes[0].restraint = Dof6Mask::FIXED;
+        model.nodes[1].restraint = Dof6Mask(0b101111);
+        let map = DofMap::build(&model);
+        let reducer = Reducer::build(&model, &map);
+        assert_eq!(reducer.n_indep, 1);
+        let density = 7.85e-9;
+        let area = 10000.0;
+        let inertia = area * 10000.0 / 12.0;
+        let length = LENGTH_MM;
+        let stiffness =
+            4.0 * 205000.0 * inertia / length + offset_mm.powi(2) * 205000.0 * area / length;
+        let mass = density * area * length.powi(3) / 105.0
+            + density * inertia * length * 2.0 / 15.0
+            + offset_mm.powi(2) * density * area * length / 3.0;
+        let actual_mass = assemble_global_m(&model, &map, MassOption::Consistent).unwrap();
+        assert!((actual_mass.to_dense()[(0, 0)] / mass - 1.0).abs() < 1e-12);
+        let eigen = solve_eigen(&model, &map, &reducer, 1).unwrap();
+        assert!((eigen.omega2[0] / (stiffness / mass) - 1.0).abs() < 1e-10);
+        let dt = 0.0001;
+        let wave = GroundMotion {
+            dt,
+            accel_x: vec![0.0, 1.0, 1.0],
+            accel_y: None,
+            accel_theta: None,
+        };
+        let expected =
+            -offset_mm * density * area * length / 2.0 / (stiffness + 4.0 * mass / (dt * dt));
+        let linear = linear_time_history_analysis(
+            &model,
+            &map,
+            &reducer,
+            &wave,
+            &NewmarkCfg::average_accel(),
+            &Damping::MassProportional { h: 0.0, omega: 1.0 },
+            &[],
+            &[],
+            Some(1),
+        )
+        .unwrap();
+        let nonlinear = nonlinear_time_history_analysis(
+            &model,
+            &map,
+            &reducer,
+            &wave,
+            &NewmarkCfg::average_accel(),
+            &Damping::MassProportional { h: 0.0, omega: 1.0 },
+            DampingAccumulation::default(),
+            &[],
+            &[],
+            NonlinearThCfg {
+                apply_long_term: false,
+                record_every: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for result in [linear, nonlinear] {
+            assert_eq!(result.non_converged_steps, 0);
+            let first = result.recording.unwrap().node_disp[1][1][4];
+            assert!(
+                (first - expected).abs() < 1e-10 * expected.abs().max(1e-12),
+                "{kind:?} e={offset_mm}: {first} != {expected}"
+            );
         }
     }
 }

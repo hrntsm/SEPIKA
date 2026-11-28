@@ -92,7 +92,7 @@ pub(super) fn element_draw_shape(kind: sepika_core::model::ElementKind) -> DrawS
     match kind {
         K::Wall => DrawShape::Polygon,
         K::PanelZone => DrawShape::None,
-        K::Beam | K::Fiber | K::Brace { .. } | K::NodalSpring | K::Damper => DrawShape::Line,
+        K::Beam | K::Brace { .. } | K::NodalSpring | K::Damper => DrawShape::Line,
     }
 }
 
@@ -1966,7 +1966,7 @@ mod tests {
                 ref_vector: [0.0, 1.0, 0.0],
             },
             end_cond: [sepika_core::model::EndCondition::Fixed; 2],
-            force_regime: sepika_core::model::ForceRegime::Auto,
+            force_regime: sepika_core::model::ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -1989,7 +1989,6 @@ mod tests {
         assert!(!draws_as_line(ElementKind::Wall));
         for kind in [
             ElementKind::Beam,
-            ElementKind::Fiber,
             ElementKind::Brace {
                 tension_only: false,
             },

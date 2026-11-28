@@ -30,72 +30,70 @@ use eccentricity_model::{
 
 #[test]
 fn long_term_center_and_eccentricity_use_the_upper_cut_in_both_end_orders() {
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        for reversed in [false, true] {
-            let mut model = column_model(&[[0.0, 0.0], [6000.0, 0.0]], 0.0, 0.0);
-            model.nodes[1].mass = Some([1.0; 6]);
-            model.elements[0].kind = kind;
-            if reversed {
-                model.elements[0].nodes.swap(0, 1);
-            }
-            let dead = add_case(&mut model, "G", [0.0; 6]);
-            model.load_cases[dead.index()].kind = LoadCaseKind::Dead;
-            model.load_cases[dead.index()]
-                .member
-                .push(MemberLoad::manual(
-                    ElemId(0),
-                    [0.0, 0.0, -1.0],
-                    MemberLoadKind::Point {
-                        a: 1500.0,
-                        p: 1000.0,
-                    },
-                ));
-            let live_load = [0.0, 0.0, -1000.0, 0.0, 0.0, 0.0];
-            let live = add_case(&mut model, "P", live_load);
-            model.load_cases[live.index()].kind = LoadCaseKind::Live;
-            model.load_cases[live.index()]
-                .nodal
-                .push(NodalLoad::manual(NodeId(3), live_load));
-            let [x, y] = [0, 1].map(|axis| {
-                let mut load = [0.0; 6];
-                load[axis] = 1000.0;
-                let id = add_case(&mut model, ["EX", "EY"][axis], load);
-                model.load_cases[id.index()]
-                    .nodal
-                    .push(NodalLoad::manual(NodeId(3), load));
-                linear_static_once(&model, id).unwrap()
-            });
-            let [dead, live] = [dead, live].map(|id| linear_static_once(&model, id).unwrap());
-            let combined = superpose_static(&[(&dead, 1.0), (&live, 1.0)]).unwrap();
-            let upper = usize::from(!reversed);
-            // 左柱の柱頭側には P の1000 N、柱脚側には G の材中荷重も伝わる。
-            let left = combined.column_end_axial_forces[0].1.as_ref().unwrap();
-            assert_relative_eq!(left[upper], 1000.0, epsilon = 1e-8);
-            assert_relative_eq!(left[1 - upper], 2000.0, epsilon = 1e-8);
-            for axial in combined.column_end_axial_forces[1].1.as_ref().unwrap() {
-                assert_relative_eq!(*axial, 1000.0, epsilon = 1e-8);
-            }
-            let [gx, gy] = center_of_gravity_from_axial(&model, TOP, &combined)
-                .unwrap()
-                .unwrap();
-            assert_relative_eq!(gx, 3000.0, epsilon = 1e-8);
-            assert_eq!(gy, 0.0);
-            let re =
-                story_eccentricity_from_analysis(&model, TOP, &x, &y, Some(&combined)).unwrap();
-            assert_relative_eq!(re.re_y.unwrap(), 0.0, epsilon = 1e-8);
-            let fallback = story_eccentricity_from_analysis(&model, TOP, &x, &y, None).unwrap();
-            assert_relative_eq!(fallback.re_y.unwrap(), 1.0, epsilon = 1e-8);
-
-            let mut missing = live.clone();
-            missing.column_end_axial_forces.clear();
-            let incomplete = superpose_static(&[(&dead, 1.0), (&missing, 1.0)]).unwrap();
-            let reason = story_eccentricity_from_analysis(&model, TOP, &x, &y, Some(&incomplete))
-                .unwrap_err();
-            assert!(
-                reason.contains("柱0の長期軸力") && reason.contains("合成対象ケース"),
-                "{reason}"
-            );
+    let kind = ElementKind::Beam;
+    for reversed in [false, true] {
+        let mut model = column_model(&[[0.0, 0.0], [6000.0, 0.0]], 0.0, 0.0);
+        model.nodes[1].mass = Some([1.0; 6]);
+        model.elements[0].kind = kind;
+        if reversed {
+            model.elements[0].nodes.swap(0, 1);
         }
+        let dead = add_case(&mut model, "G", [0.0; 6]);
+        model.load_cases[dead.index()].kind = LoadCaseKind::Dead;
+        model.load_cases[dead.index()]
+            .member
+            .push(MemberLoad::manual(
+                ElemId(0),
+                [0.0, 0.0, -1.0],
+                MemberLoadKind::Point {
+                    a: 1500.0,
+                    p: 1000.0,
+                },
+            ));
+        let live_load = [0.0, 0.0, -1000.0, 0.0, 0.0, 0.0];
+        let live = add_case(&mut model, "P", live_load);
+        model.load_cases[live.index()].kind = LoadCaseKind::Live;
+        model.load_cases[live.index()]
+            .nodal
+            .push(NodalLoad::manual(NodeId(3), live_load));
+        let [x, y] = [0, 1].map(|axis| {
+            let mut load = [0.0; 6];
+            load[axis] = 1000.0;
+            let id = add_case(&mut model, ["EX", "EY"][axis], load);
+            model.load_cases[id.index()]
+                .nodal
+                .push(NodalLoad::manual(NodeId(3), load));
+            linear_static_once(&model, id).unwrap()
+        });
+        let [dead, live] = [dead, live].map(|id| linear_static_once(&model, id).unwrap());
+        let combined = superpose_static(&[(&dead, 1.0), (&live, 1.0)]).unwrap();
+        let upper = usize::from(!reversed);
+        // 左柱の柱頭側には P の1000 N、柱脚側には G の材中荷重も伝わる。
+        let left = combined.column_end_axial_forces[0].1.as_ref().unwrap();
+        assert_relative_eq!(left[upper], 1000.0, epsilon = 1e-8);
+        assert_relative_eq!(left[1 - upper], 2000.0, epsilon = 1e-8);
+        for axial in combined.column_end_axial_forces[1].1.as_ref().unwrap() {
+            assert_relative_eq!(*axial, 1000.0, epsilon = 1e-8);
+        }
+        let [gx, gy] = center_of_gravity_from_axial(&model, TOP, &combined)
+            .unwrap()
+            .unwrap();
+        assert_relative_eq!(gx, 3000.0, epsilon = 1e-8);
+        assert_eq!(gy, 0.0);
+        let re = story_eccentricity_from_analysis(&model, TOP, &x, &y, Some(&combined)).unwrap();
+        assert_relative_eq!(re.re_y.unwrap(), 0.0, epsilon = 1e-8);
+        let fallback = story_eccentricity_from_analysis(&model, TOP, &x, &y, None).unwrap();
+        assert_relative_eq!(fallback.re_y.unwrap(), 1.0, epsilon = 1e-8);
+
+        let mut missing = live.clone();
+        missing.column_end_axial_forces.clear();
+        let incomplete = superpose_static(&[(&dead, 1.0), (&missing, 1.0)]).unwrap();
+        let reason =
+            story_eccentricity_from_analysis(&model, TOP, &x, &y, Some(&incomplete)).unwrap_err();
+        assert!(
+            reason.contains("柱0の長期軸力") && reason.contains("合成対象ケース"),
+            "{reason}"
+        );
     }
 }
 

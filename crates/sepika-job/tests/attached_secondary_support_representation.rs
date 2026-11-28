@@ -4,10 +4,6 @@ use sepika_core::{ids::*, model::*};
 use sepika_job::{prepare::prepare_model_for_analysis, settings::AnalysisSettings};
 use sepika_load::{floor, slab_load};
 
-fn representations() -> [ElementKind; 2] {
-    [ElementKind::Beam, ElementKind::Fiber]
-}
-
 fn anchors() -> SecondaryMemberEnds {
     SecondaryMemberEnds::Supported([
         SecondaryMemberAnchor {
@@ -21,7 +17,7 @@ fn anchors() -> SecondaryMemberEnds {
     ])
 }
 
-fn parallel_beam_model(kind: ElementKind) -> Model {
+fn parallel_beam_model() -> Model {
     let mut model = Model {
         panel_zone: PanelZoneMode::None,
         ..Default::default()
@@ -88,14 +84,14 @@ fn parallel_beam_model(kind: ElementKind) -> Model {
     {
         model.elements.push(ElementData {
             id: ElemId(i as u32),
-            kind: if i == 0 { kind } else { ElementKind::Beam },
+            kind: ElementKind::Beam,
             nodes: vec![NodeId(a), NodeId(b)].into(),
             section: Some(SectionId(0)),
             local_axis: LocalAxis {
                 ref_vector: [0., 0., 1.],
             },
             end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -146,8 +142,8 @@ fn parallel_beam_model(kind: ElementKind) -> Model {
     model
 }
 
-fn assert_input_geometry(model: &Model, kind: ElementKind) {
-    assert_eq!(model.elements[0].kind, kind);
+fn assert_input_geometry(model: &Model) {
+    assert_eq!(model.elements[0].kind, ElementKind::Beam);
     assert_eq!(model.nodes[0].coord, [0., 5., 0.]);
     assert_eq!(model.nodes[1].coord, [4000., 5., 0.]);
     assert_eq!(model.nodes[0].id, NodeId(0));
@@ -314,106 +310,95 @@ fn assert_primary_loads(
 }
 
 #[test]
-fn supported並走小梁は主架構表現だけを変えても所属と供給荷重の位置一次を保持する() {
-    let reference = bincode::serialize(&parallel_beam_model(ElementKind::Beam)).unwrap();
-    for kind in representations() {
-        let mut model = parallel_beam_model(kind);
-        let mut normalized = model.clone();
-        normalized.elements[0].kind = ElementKind::Beam;
-        assert_eq!(bincode::serialize(&normalized).unwrap(), reference);
+fn supported並走小梁は準備後も所属と供給荷重の位置一次を保持する() {
+    let mut model = parallel_beam_model();
+    model.validate().unwrap();
+    assert_input_geometry(&model);
+    assert_supply_distribution(&model);
+    let before = (
+        model.floor_assignment_regions.clone(),
+        model.floor_regions.clone(),
+        model.slabs.clone(),
+    );
+    for _ in 0..2 {
+        prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None).unwrap();
         model.validate().unwrap();
-        assert_input_geometry(&model, kind);
+        assert_input_geometry(&model);
         assert_supply_distribution(&model);
-        let before = (
-            model.floor_assignment_regions.clone(),
-            model.floor_regions.clone(),
-            model.slabs.clone(),
+        assert_eq!(
+            (
+                model.floor_assignment_regions.clone(),
+                model.floor_regions.clone(),
+                model.slabs.clone()
+            ),
+            before
         );
-        for _ in 0..2 {
-            prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None).unwrap();
-            model.validate().unwrap();
-            assert_input_geometry(&model, kind);
-            assert_supply_distribution(&model);
-            assert_eq!(
-                (
-                    model.floor_assignment_regions.clone(),
-                    model.floor_regions.clone(),
-                    model.slabs.clone()
-                ),
-                before
-            );
-        }
     }
 }
 
 #[test]
 fn 百mm版の実準備dlは供給分配とは別に総百五十七nと端反力を保持する() {
-    for kind in representations() {
-        let mut model = parallel_beam_model(kind);
+    let mut model = parallel_beam_model();
+    model.validate().unwrap();
+    close(
+        model.slab_self_weight_intensity(&model.slabs[0]).unwrap(),
+        0.00785,
+    );
+    close(model.slabs[0].plate.finish_intensity(), 0.);
+    assert_eq!(
+        floor::beam_self_weight_udl(
+            &model,
+            model.secondary_member(SecondaryMemberId(0)).unwrap()
+        )
+        .unwrap(),
+        None
+    );
+    let mut previous = None;
+    for _ in 0..2 {
+        prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None).unwrap();
         model.validate().unwrap();
-        close(
-            model.slab_self_weight_intensity(&model.slabs[0]).unwrap(),
-            0.00785,
+        assert_input_geometry(&model);
+        let dl = model
+            .load_cases
+            .iter()
+            .find(|case| case.name == DL_CASE_NAME)
+            .unwrap();
+        // 設計重量 78.5kN/m³、板厚100mm、面積20000mm²なので157N。
+        assert_primary_loads(
+            &model,
+            &dl.nodal,
+            &dl.member,
+            78.5,
+            39.25,
+            [157., 314_000., 392.5],
         );
-        close(model.slabs[0].plate.finish_intensity(), 0.);
-        assert_eq!(
-            floor::beam_self_weight_udl(
-                &model,
-                model.secondary_member(SecondaryMemberId(0)).unwrap()
-            )
-            .unwrap(),
-            None
-        );
-        let mut previous = None;
-        for _ in 0..2 {
-            prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None).unwrap();
-            model.validate().unwrap();
-            assert_input_geometry(&model, kind);
-            let dl = model
-                .load_cases
-                .iter()
-                .find(|case| case.name == DL_CASE_NAME)
-                .unwrap();
-            // 設計重量 78.5kN/m³、板厚100mm、面積20000mm²なので157N。
-            assert_primary_loads(
-                &model,
-                &dl.nodal,
-                &dl.member,
-                78.5,
-                39.25,
-                [157., 314_000., 392.5],
-            );
-            if let Some(previous) = &previous {
-                assert_eq!(&(dl.nodal.clone(), dl.member.clone()), previous);
-            }
-            previous = Some((dl.nodal.clone(), dl.member.clone()));
+        if let Some(previous) = &previous {
+            assert_eq!(&(dl.nodal.clone(), dl.member.clone()), previous);
         }
+        previous = Some((dl.nodal.clone(), dl.member.clone()));
     }
 }
 
 #[test]
-fn 両側床版なしのsupported小梁は全表現で分配なし理由を保持する() {
-    for kind in representations() {
-        let mut model = parallel_beam_model(kind);
-        model.slabs.clear();
-        for region in &mut model.floor_assignment_regions.regions {
-            region.assignment = PlateAssignment::NoPlate;
-        }
-        sepika_core::region_rebuild::rebuild_floor_regions(&mut model);
-        model.validate().unwrap();
-        prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None).unwrap();
-        model.validate().unwrap();
-        let (split, leftover) =
-            floor::secondary_beam_distribution_split(&model, |_| 0.005).unwrap();
-        assert!(split.is_empty());
-        assert!(leftover.is_empty());
-        assert_eq!(
-            floor::secondary_beam_distribution_gaps(&model).unwrap(),
-            floor::SecondaryBeamDistributionGaps {
-                missing_expected_slabs: 0,
-                short_cover: 0,
-                no_distribution: 1
-            }
-        );
+fn 両側床版なしのsupported小梁は分配なし理由を保持する() {
+    let mut model = parallel_beam_model();
+    model.slabs.clear();
+    for region in &mut model.floor_assignment_regions.regions {
+        region.assignment = PlateAssignment::NoPlate;
     }
+    sepika_core::region_rebuild::rebuild_floor_regions(&mut model);
+    model.validate().unwrap();
+    prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None).unwrap();
+    model.validate().unwrap();
+    let (split, leftover) = floor::secondary_beam_distribution_split(&model, |_| 0.005).unwrap();
+    assert!(split.is_empty());
+    assert!(leftover.is_empty());
+    assert_eq!(
+        floor::secondary_beam_distribution_gaps(&model).unwrap(),
+        floor::SecondaryBeamDistributionGaps {
+            missing_expected_slabs: 0,
+            short_cover: 0,
+            no_distribution: 1
+        }
+    );
 }

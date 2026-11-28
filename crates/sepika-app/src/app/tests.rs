@@ -860,7 +860,7 @@ fn test_request_analysis_waits_for_unset_region_confirmation() {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -1131,7 +1131,7 @@ fn aligned_portal_frame() -> sepika_core::model::Model {
             section: Some(SectionId(sec)),
             local_axis: LocalAxis { ref_vector },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -2204,7 +2204,7 @@ fn shear_model(n: usize) -> sepika_core::model::Model {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -3688,7 +3688,7 @@ fn test_holding_capacity_rank_auto_rc_rect_from_shape() {
             section: Some(SectionId(sec)),
             local_axis: LocalAxis { ref_vector },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -3725,6 +3725,7 @@ fn test_holding_capacity_rank_auto_rc_rect_from_shape() {
     });
 
     // ランク配線の検証では、長期分布荷重を扱う独立の標準型骨格を使う。
+    model.elements[ElemId(2).index()].force_regime = ForceRegime::ConcentratedSpring;
     model.set_member_hysteresis(ElemId(2), sepika_core::model::HysteresisModel::Standard);
 
     let mut app = App::default();
@@ -3894,7 +3895,7 @@ pub(super) fn make_square_slab_test_model() -> sepika_core::model::Model {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -3962,7 +3963,7 @@ fn ダンパー総重量はgui共通同期経路の再実行でも増殖しな�
         ElementKind::Brace {
             tension_only: false,
         },
-        ElementKind::Fiber,
+        ElementKind::Beam,
     ] {
         for method in [MassMethod::CorrectedLumped, MassMethod::LumpedOnly] {
             let mut app = App::default();
@@ -4416,7 +4417,7 @@ fn test_floor_design_skips_materialized_beam() {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Pinned, EndCondition::Pinned],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -5338,7 +5339,7 @@ fn test_floor_design_checks_secondary_beam_uses_same_level_slab() {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -5487,7 +5488,7 @@ fn test_floor_design_checks_secondary_beam_on_shared_edge_averages_width() {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -6067,7 +6068,7 @@ fn test_column_live_load_factors_three_story() {
                 ref_vector: [1.0, 0.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -6094,7 +6095,7 @@ fn test_column_live_load_factors_three_story() {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -7407,7 +7408,7 @@ fn rc_cantilever_frame() -> sepika_core::model::Model {
             section: Some(SectionId(sec)),
             local_axis: LocalAxis { ref_vector },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -7532,7 +7533,7 @@ fn test_compute_cft_ultimate_checks() {
             ref_vector: [1.0, 0.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -7918,7 +7919,7 @@ fn native_project_reopen_runs_dl_with_saved_supports_and_automatic_self_weight()
                 },
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -8061,7 +8062,7 @@ fn test_secondary_beam_subdivided_slab_dl_cmq_and_solve() {
             },
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -8592,7 +8593,7 @@ mod grid_headless {
                 ref_vector: [1.0, 0.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -8828,16 +8829,13 @@ mod grid_headless {
 }
 /// 剛床（階の剛床定義）に載る梁でも、応力図・検定比図の元データ
 /// （`member_forces` と `member_checks`）が生成されること（回帰）。
-///
-/// `ForceRegime::Auto` の「剛床に載る水平材＝材端集中ばね」は非線形解析だけの
-/// 振り分けであり、線形解析の要素生成が従うと当該梁の内力が丸ごと欠落し、
-/// 3D ビューの応力図・検定比図に何も表示されなくなる
-/// （剛床に載らない基礎梁と柱だけが残る症状）。
 #[test]
 fn test_rigid_floor_beam_has_forces_and_checks() {
     use sepika_core::model::Constraint;
 
     let mut model = aligned_portal_frame();
+    model.elements[ElemId(1).index()].force_regime =
+        sepika_core::model::ForceRegime::ConcentratedSpring;
     // 梁の両端（node1・node2）を剛床に載せる。剛床の情報源は拘束
     // （`Constraint::RigidDiaphragm`）のみなので、階と対で登録する。
     model.constraints.push(Constraint::rigid_diaphragm(
@@ -10335,7 +10333,7 @@ fn test_generate_axes_action_does_not_stale_results() {
                 ref_vector: [1.0, 0.0, 0.0],
             },
             end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -10571,7 +10569,7 @@ fn test_wall_has_src_boundary_column() {
             ref_vector: [1.0, 0.0, 0.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -13108,47 +13106,46 @@ mod wall_connection_entry_fixture {
 #[test]
 fn wall_connection_gui_diagnostic_preserves_shared_stop_reason() {
     use sepika_core::model::ElementKind;
-    for representation in [ElementKind::Beam, ElementKind::Fiber] {
-        let mut model = wall_connection_entry_fixture::wall_connection_fixture(representation);
-        for node in &mut model.nodes[..2] {
-            node.restraint = sepika_core::dof::Dof6Mask::FIXED;
-        }
-        model
-            .elements
-            .retain(|element| element.kind != ElementKind::Wall);
-        model.generated_wall_origins.clear();
-        let mut app = App::default();
-        app.load_model(model);
-        assert_eq!(app.core.model.nodes.len(), 4);
-        assert_eq!(app.core.model.elements.len(), 4);
-        let mut duplicate = app.core.model.elements[0].clone();
-        duplicate.id = ElemId(4);
-        app.core.model.elements.push(duplicate);
-        let expanded = sepika_core::wall_expand::expand_wall_elements(&app.core.model).0;
-        let expected = sepika_element::factory::ensure_wall_side_column_analysis(
-            &expanded,
-            None,
-            "線形解析",
-            None,
-        )
-        .unwrap_err();
-        assert!(expected.contains("同一側縁に側柱候補が重複"));
-        app.run_diagnostics();
-        assert!(
-            app.core
-                .scoped
-                .diagnostics
-                .iter()
-                .any(|issue| issue.message.contains(&expected)),
-            "{expected}: {:?}",
-            app.core.scoped.diagnostics
-        );
-        let error = sepika_solver::statics::analysis::Analysis::prepare(&expanded)
-            .err()
-            .expect("同じ構造判定で停止")
-            .to_string();
-        assert!(error.contains(&expected), "{error}");
+    let representation = ElementKind::Beam;
+    let mut model = wall_connection_entry_fixture::wall_connection_fixture(representation);
+    for node in &mut model.nodes[..2] {
+        node.restraint = sepika_core::dof::Dof6Mask::FIXED;
     }
+    model
+        .elements
+        .retain(|element| element.kind != ElementKind::Wall);
+    model.generated_wall_origins.clear();
+    let mut app = App::default();
+    app.load_model(model);
+    assert_eq!(app.core.model.nodes.len(), 4);
+    assert_eq!(app.core.model.elements.len(), 4);
+    let mut duplicate = app.core.model.elements[0].clone();
+    duplicate.id = ElemId(4);
+    app.core.model.elements.push(duplicate);
+    let expanded = sepika_core::wall_expand::expand_wall_elements(&app.core.model).0;
+    let expected = sepika_element::factory::ensure_wall_side_column_analysis(
+        &expanded,
+        None,
+        "線形解析",
+        None,
+    )
+    .unwrap_err();
+    assert!(expected.contains("同一側縁に側柱候補が重複"));
+    app.run_diagnostics();
+    assert!(
+        app.core
+            .scoped
+            .diagnostics
+            .iter()
+            .any(|issue| issue.message.contains(&expected)),
+        "{expected}: {:?}",
+        app.core.scoped.diagnostics
+    );
+    let error = sepika_solver::statics::analysis::Analysis::prepare(&expanded)
+        .err()
+        .expect("同じ構造判定で停止")
+        .to_string();
+    assert!(error.contains(&expected), "{error}");
 }
 
 fn fes_718_ready_app() -> App {

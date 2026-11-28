@@ -380,48 +380,47 @@ mod tests {
 
     #[test]
     fn frame_representations_preserve_common_face_and_reject_invalid_bindings() {
-        for kind in [ElementKind::Beam, ElementKind::Fiber] {
-            let mut model = fixture::expanded_model();
-            for frame in &mut model.elements[..4] {
-                frame.kind = kind;
-            }
-            let state = recover(&model, &rows()).unwrap();
-            assert_eq!(state.compression_n, 1_200_000.0);
-            assert_eq!(state.shear_n, 200_000.0);
-            assert_eq!(state.moment_nmm, -1.29e9);
-            assert_eq!(state.physical_area_mm2, 1_332_000.0);
-            assert_eq!(state.depth_mm, 4600.0);
-            if kind == ElementKind::Beam {
-                let original_method = model.stress_cfg.rc_wall_shear_method;
-                for (method, expected) in [
-                    (
-                        sepika_core::model::RcWallShearMethod::ArakawaMin,
-                        2_006_534.471365995,
-                    ),
-                    (
-                        sepika_core::model::RcWallShearMethod::ArakawaMean,
-                        2_676_420.1354640694,
-                    ),
-                ] {
-                    model.stress_cfg.rc_wall_shear_method = method;
-                    let qu =
-                    super::super::wall_element::WallElement::directional_shear_capacity_at_reference(
-                        &model.elements[4],
-                        &model,
-                        crate::factory::StrengthBasis::Nominal,
-                        state.compression_n,
-                        [6450.0 / 4600.0; 2],
-                    )
-                    .unwrap();
-                    assert!((qu[0] - expected).abs() < 1e-6);
-                    assert_eq!(qu[0], qu[1]);
-                }
-                model.stress_cfg.rc_wall_shear_method = original_method;
-            }
-            model.sections[0].frame_use = None;
-            let error = recover(&model, &rows()).unwrap_err();
-            assert!(error.contains("側柱には柱用断面が必要"), "{error}");
+        let kind = ElementKind::Beam;
+        let mut model = fixture::expanded_model();
+        for frame in &mut model.elements[..4] {
+            frame.kind = kind;
         }
+        let state = recover(&model, &rows()).unwrap();
+        assert_eq!(state.compression_n, 1_200_000.0);
+        assert_eq!(state.shear_n, 200_000.0);
+        assert_eq!(state.moment_nmm, -1.29e9);
+        assert_eq!(state.physical_area_mm2, 1_332_000.0);
+        assert_eq!(state.depth_mm, 4600.0);
+        if kind == ElementKind::Beam {
+            let original_method = model.stress_cfg.rc_wall_shear_method;
+            for (method, expected) in [
+                (
+                    sepika_core::model::RcWallShearMethod::ArakawaMin,
+                    2_006_534.471365995,
+                ),
+                (
+                    sepika_core::model::RcWallShearMethod::ArakawaMean,
+                    2_676_420.1354640694,
+                ),
+            ] {
+                model.stress_cfg.rc_wall_shear_method = method;
+                let qu =
+                super::super::wall_element::WallElement::directional_shear_capacity_at_reference(
+                    &model.elements[4],
+                    &model,
+                    crate::factory::StrengthBasis::Nominal,
+                    state.compression_n,
+                    [6450.0 / 4600.0; 2],
+                )
+                .unwrap();
+                assert!((qu[0] - expected).abs() < 1e-6);
+                assert_eq!(qu[0], qu[1]);
+            }
+            model.stress_cfg.rc_wall_shear_method = original_method;
+        }
+        model.sections[0].frame_use = None;
+        let error = recover(&model, &rows()).unwrap_err();
+        assert!(error.contains("側柱には柱用断面が必要"), "{error}");
     }
 
     #[test]

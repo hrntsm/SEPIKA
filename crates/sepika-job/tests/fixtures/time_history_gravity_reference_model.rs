@@ -122,7 +122,7 @@ pub(super) fn frame(
                     },
                 },
                 end_cond: [EndCondition::Fixed; 2],
-                force_regime: ForceRegime::UniaxialBendingShear,
+                force_regime: ForceRegime::ConcentratedSpring,
                 rigid_zone: RigidZone {
                     source_i: ZoneSource::Manual,
                     source_j: ZoneSource::Manual,

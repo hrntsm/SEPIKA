@@ -67,7 +67,7 @@ fn model(rotated: bool, kind: ElementKind) -> Model {
             ref_vector: if rotated { [-1., 0., 0.] } else { [0., 1., 0.] },
         },
         end_cond: [EndCondition::Fixed; 2],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: Some(100.),
@@ -114,7 +114,7 @@ fn close(actual: f64, expected: f64) {
 
 #[test]
 fn loaded_recording_keeps_signed_udl_sections_and_unstored_step_peaks() {
-    let kind = ElementKind::Fiber;
+    let kind = ElementKind::Beam;
     for rotated in [false, true] {
         let model = model(rotated, kind);
         let map = DofMap::build(&model);

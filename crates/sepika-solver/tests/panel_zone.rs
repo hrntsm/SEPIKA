@@ -85,7 +85,7 @@ fn member(id: u32, n0: u32, n1: u32, sec: u32, rigid: RigidZone) -> ElementData 
             },
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: rigid,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -1412,106 +1412,104 @@ fn beam_736_public_dynamic_entries() {
         linear_time_history_analysis, GroundMotion, NewmarkCfg,
     };
     for with_panel in [false, true] {
-        for kind in [ElementKind::Beam, ElementKind::Fiber] {
-            for g in [80_000.0, f64::MAX] {
-                let mut model = l_frame(with_panel);
-                model.elements[0].kind = kind;
-                model.materials[0].density = 7.85e-9;
-                model.materials[0].shear = Some(80_000.0);
-                let dof = DofMap::build(&model);
-                let reducer = sepika_solver::common::constraint::Reducer::build(&model, &dof);
-                let stiffness = sepika_solver::common::assemble::assemble_global_k(&model, &dof);
-                let mut solver = sepika_math::solver::make_solver(
-                    sepika_math::solver::SolverBackend::DirectSparseCholesky,
-                );
-                solver.factorize(&reducer.reduce_k(&stiffness)).unwrap();
-                model.materials[0].shear = Some(g);
-                let eigen = sepika_solver::dynamic::eigen::solve_eigen(&model, &dof, &reducer, 1);
-                let eigen_with_solver = sepika_solver::dynamic::eigen::solve_eigen_with_solver(
-                    &model,
-                    &dof,
-                    &reducer,
-                    1,
-                    solver.as_ref(),
-                );
-                let wave = GroundMotion {
-                    dt: 0.01,
-                    accel_x: vec![0.0, 1.0, 0.0],
-                    accel_y: None,
-                    accel_theta: None,
-                };
-                let damping = Damping::MassProportional { h: 0.0, omega: 1.0 };
-                let history = linear_time_history_analysis(
-                    &model,
-                    &dof,
-                    &reducer,
-                    &wave,
-                    &NewmarkCfg::average_accel(),
-                    &damping,
-                    &[],
-                    &[],
-                    None,
-                );
-                let state = sepika_solver::dynamic::timehistory::TimeStepState {
-                    step: 0,
-                    time: 0.0,
-                    disp_red: vec![0.0; reducer.n_indep],
-                    vel_red: vec![0.0; reducer.n_indep],
-                    accel_red: vec![0.0; reducer.n_indep],
-                };
-                let resumed = sepika_solver::dynamic::timehistory::linear_time_history_from_state(
-                    &model,
-                    &dof,
-                    &reducer,
-                    &wave,
-                    &NewmarkCfg::average_accel(),
-                    &damping,
-                    &state,
-                    None,
-                );
-                let linear =
-                    sepika_solver::statics::linear::linear_static_once(&model, LoadCaseId(1));
-                let mass = sepika_solver::common::assemble::assemble_global_m(
-                    &model,
-                    &dof,
-                    sepika_element::behavior::MassOption::Consistent,
-                );
-                let results = [
-                    eigen.map(|_| ()),
-                    eigen_with_solver.map(|_| ()),
-                    history.map(|_| ()),
-                    resumed.map(|_| ()),
-                    linear.map(|_| ()),
-                    mass.map(|_| ()),
-                ];
-                for (entry, result) in [
-                    "eigen",
-                    "eigen_with_solver",
-                    "history",
-                    "resumed",
-                    "linear",
-                    "mass",
-                ]
-                .into_iter()
-                .zip(results)
-                {
-                    println!("panel={with_panel}, kind={kind:?}, G={g:e}, {entry}: {result:?}");
-                    if g == 80_000.0 {
-                        result.unwrap();
+        let kind = ElementKind::Beam;
+        for g in [80_000.0, f64::MAX] {
+            let mut model = l_frame(with_panel);
+            model.elements[0].kind = kind;
+            model.materials[0].density = 7.85e-9;
+            model.materials[0].shear = Some(80_000.0);
+            let dof = DofMap::build(&model);
+            let reducer = sepika_solver::common::constraint::Reducer::build(&model, &dof);
+            let stiffness = sepika_solver::common::assemble::assemble_global_k(&model, &dof);
+            let mut solver = sepika_math::solver::make_solver(
+                sepika_math::solver::SolverBackend::DirectSparseCholesky,
+            );
+            solver.factorize(&reducer.reduce_k(&stiffness)).unwrap();
+            model.materials[0].shear = Some(g);
+            let eigen = sepika_solver::dynamic::eigen::solve_eigen(&model, &dof, &reducer, 1);
+            let eigen_with_solver = sepika_solver::dynamic::eigen::solve_eigen_with_solver(
+                &model,
+                &dof,
+                &reducer,
+                1,
+                solver.as_ref(),
+            );
+            let wave = GroundMotion {
+                dt: 0.01,
+                accel_x: vec![0.0, 1.0, 0.0],
+                accel_y: None,
+                accel_theta: None,
+            };
+            let damping = Damping::MassProportional { h: 0.0, omega: 1.0 };
+            let history = linear_time_history_analysis(
+                &model,
+                &dof,
+                &reducer,
+                &wave,
+                &NewmarkCfg::average_accel(),
+                &damping,
+                &[],
+                &[],
+                None,
+            );
+            let state = sepika_solver::dynamic::timehistory::TimeStepState {
+                step: 0,
+                time: 0.0,
+                disp_red: vec![0.0; reducer.n_indep],
+                vel_red: vec![0.0; reducer.n_indep],
+                accel_red: vec![0.0; reducer.n_indep],
+            };
+            let resumed = sepika_solver::dynamic::timehistory::linear_time_history_from_state(
+                &model,
+                &dof,
+                &reducer,
+                &wave,
+                &NewmarkCfg::average_accel(),
+                &damping,
+                &state,
+                None,
+            );
+            let linear = sepika_solver::statics::linear::linear_static_once(&model, LoadCaseId(1));
+            let mass = sepika_solver::common::assemble::assemble_global_m(
+                &model,
+                &dof,
+                sepika_element::behavior::MassOption::Consistent,
+            );
+            let results = [
+                eigen.map(|_| ()),
+                eigen_with_solver.map(|_| ()),
+                history.map(|_| ()),
+                resumed.map(|_| ()),
+                linear.map(|_| ()),
+                mass.map(|_| ()),
+            ];
+            for (entry, result) in [
+                "eigen",
+                "eigen_with_solver",
+                "history",
+                "resumed",
+                "linear",
+                "mass",
+            ]
+            .into_iter()
+            .zip(results)
+            {
+                println!("panel={with_panel}, kind={kind:?}, G={g:e}, {entry}: {result:?}");
+                if g == 80_000.0 {
+                    result.unwrap();
+                } else {
+                    let error = result.unwrap_err().to_string();
+                    let reason = if with_panel {
+                        "接合部 ID 0 のパネル未算定: 柱 ID 1: 強軸のせん断剛性 G・Ve"
                     } else {
-                        let error = result.unwrap_err().to_string();
-                        let reason = if with_panel {
-                            "接合部 ID 0 のパネル未算定: 柱 ID 1: 強軸のせん断剛性 G・Ve"
-                        } else {
-                            "部材 ID 0 の弾性梁"
-                        };
-                        assert!(error.contains(reason), "{entry}: {error}");
-                        if !with_panel {
-                            assert!(
-                                error.contains("GJ/L") && error.contains("非有限"),
-                                "{error}"
-                            );
-                        }
+                        "部材 ID 0 の弾性梁"
+                    };
+                    assert!(error.contains(reason), "{entry}: {error}");
+                    if !with_panel {
+                        assert!(
+                            error.contains("GJ/L") && error.contains("非有限"),
+                            "{error}"
+                        );
                     }
                 }
             }
@@ -1521,61 +1519,60 @@ fn beam_736_public_dynamic_entries() {
 
 #[test]
 fn beam_736_preparation_and_nonlinear_entries_return_stiffness_diagnostics() {
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        for g in [80_000.0, f64::MAX] {
-            let mut model = l_frame(false);
-            model.elements[0].kind = kind;
-            model.materials[0].fy = Some(235.0);
-            model.materials[0].shear = Some(g);
-            model.stories = [(0.0, vec![NodeId(2)]), (3000.0, vec![NodeId(0), NodeId(1)])]
-                .into_iter()
-                .enumerate()
-                .map(|(i, (elevation, node_ids))| sepika_core::model::Story {
-                    wall_weights: vec![],
-                    level_kind: Default::default(),
-                    structure: Default::default(),
-                    id: sepika_core::ids::StoryId(i as u32),
-                    name: format!("{i}F"),
-                    elevation: Some(elevation),
-                    sl_offset_mm: Some(0.0),
-                    node_ids,
-                    seismic_weight: Some(10_000.0),
-                    weight_override: None,
-                    dynamic_mass: None,
-                    standard_floor_load: None,
-                    column_finish_area_weight: 0.0,
-                    fireproof: Default::default(),
-                })
-                .collect();
-            let prepared = sepika_solver::statics::analysis::Analysis::prepare(&model)
-                .map(|_| ())
-                .map_err(|e| e.to_string());
-            let dof = DofMap::build(&model);
-            let reducer = sepika_solver::common::constraint::Reducer::build(&model, &dof);
-            let nonlinear = sepika_solver::nonlinear::pushover::pushover_analysis_recording(
-                &model,
-                &dof,
-                &reducer,
-                sepika_solver::statics::analysis::SeismicDir::X,
-                1,
-                sepika_solver::nonlinear::pushover::PushoverTarget::from_max_disp(10.0),
-                Default::default(),
-                false,
-                Default::default(),
-            )
-            .map(|_| ());
-            for (entry, result) in [("prepare", prepared), ("pushover", nonlinear)] {
-                if g == 80_000.0 {
-                    result.unwrap_or_else(|e| panic!("{kind:?} {entry}: {e}"));
-                } else {
-                    let error = result.unwrap_err();
-                    assert!(
-                        error.contains("部材 ID 0")
-                            && error.contains("GJ/L")
-                            && error.contains("非有限"),
-                        "{kind:?} {entry}: {error}"
-                    );
-                }
+    let kind = ElementKind::Beam;
+    for g in [80_000.0, f64::MAX] {
+        let mut model = l_frame(false);
+        model.elements[0].kind = kind;
+        model.materials[0].fy = Some(235.0);
+        model.materials[0].shear = Some(g);
+        model.stories = [(0.0, vec![NodeId(2)]), (3000.0, vec![NodeId(0), NodeId(1)])]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (elevation, node_ids))| sepika_core::model::Story {
+                wall_weights: vec![],
+                level_kind: Default::default(),
+                structure: Default::default(),
+                id: sepika_core::ids::StoryId(i as u32),
+                name: format!("{i}F"),
+                elevation: Some(elevation),
+                sl_offset_mm: Some(0.0),
+                node_ids,
+                seismic_weight: Some(10_000.0),
+                weight_override: None,
+                dynamic_mass: None,
+                standard_floor_load: None,
+                column_finish_area_weight: 0.0,
+                fireproof: Default::default(),
+            })
+            .collect();
+        let prepared = sepika_solver::statics::analysis::Analysis::prepare(&model)
+            .map(|_| ())
+            .map_err(|e| e.to_string());
+        let dof = DofMap::build(&model);
+        let reducer = sepika_solver::common::constraint::Reducer::build(&model, &dof);
+        let nonlinear = sepika_solver::nonlinear::pushover::pushover_analysis_recording(
+            &model,
+            &dof,
+            &reducer,
+            sepika_solver::statics::analysis::SeismicDir::X,
+            1,
+            sepika_solver::nonlinear::pushover::PushoverTarget::from_max_disp(10.0),
+            Default::default(),
+            false,
+            Default::default(),
+        )
+        .map(|_| ());
+        for (entry, result) in [("prepare", prepared), ("pushover", nonlinear)] {
+            if g == 80_000.0 {
+                result.unwrap_or_else(|e| panic!("{kind:?} {entry}: {e}"));
+            } else {
+                let error = result.unwrap_err();
+                assert!(
+                    error.contains("部材 ID 0")
+                        && error.contains("GJ/L")
+                        && error.contains("非有限"),
+                    "{kind:?} {entry}: {error}"
+                );
             }
         }
     }
@@ -1634,102 +1631,89 @@ fn public_nonlinear_time_history_accepts_two_sided_panels_and_rejects_one_sided_
 #[test]
 fn eccentric_panel_flange_applicability_uses_actual_end_heights_without_extending_staggered_scope()
 {
-    for kind in [ElementKind::Beam, ElementKind::Fiber] {
-        for reverse in [[false, false], [true, false], [false, true], [true, true]] {
-            let mut baseline = l_frame(false);
-            baseline
-                .nodes
-                .push(node(3, [-6000.0, 0.0, 3000.0], out_of_plane_fixed()));
-            baseline
-                .elements
-                .push(member(2, 3, 0, 0, Default::default()));
-            for (index, reversed) in [(0, reverse[0]), (2, reverse[1])] {
-                if reversed {
-                    baseline.elements[index].nodes.reverse();
-                }
+    let kind = ElementKind::Beam;
+    for reverse in [[false, false], [true, false], [false, true], [true, true]] {
+        let mut baseline = l_frame(false);
+        baseline
+            .nodes
+            .push(node(3, [-6000.0, 0.0, 3000.0], out_of_plane_fixed()));
+        baseline
+            .elements
+            .push(member(2, 3, 0, 0, Default::default()));
+        for (index, reversed) in [(0, reverse[0]), (2, reverse[1])] {
+            if reversed {
+                baseline.elements[index].nodes.reverse();
             }
-            let generated =
-                sepika_element::springs::panel_gen::apply_auto_panel_zones(&mut baseline).unwrap();
-            assert_eq!(
-                generated.len(),
-                1,
-                "{kind:?} {reverse:?}: {:?}",
-                sepika_core::panel_zone::resolve_panel_joint(
-                    &baseline,
-                    NodeId(0),
-                    &baseline.elements
-                )
-            );
-            baseline.elements[0].kind = kind;
-            baseline.elements[2].kind = kind;
-            let original = sepika_core::panel_zone::resolve_panel_joint(
-                &baseline,
-                NodeId(0),
-                &baseline.elements,
-            )
-            .unwrap()
-            .unwrap();
-            for offsets in [
-                [-100.0, -100.0],
-                [0.0, 0.0],
-                [100.0, 100.0],
-                [0.0, 100.0],
-                [0.0, -100.0],
-                [100.0, -100.0],
-            ] {
-                let mut model = baseline.clone();
-                model.elements[0].end_offsets_mm = [[0.0, 0.0, offsets[0]]; 2];
-                model.elements[2].end_offsets_mm = [[0.0, 0.0, offsets[1]]; 2];
-                let planes =
-                    sepika_core::panel_zone::panel_joint_planes(&model, NodeId(0), &model.elements);
-                assert_eq!(planes.len(), 1);
-                for (beam, offset) in planes[0].beams.iter().zip(offsets) {
-                    let flange = beam.flanges.as_ref().unwrap();
-                    assert_eq!(flange.upper, offset + (BEAM_H - BEAM_TF) / 2.0);
-                    assert_eq!(flange.lower, offset - (BEAM_H - BEAM_TF) / 2.0);
-                }
-                if kind == ElementKind::Beam {
-                    let mut automatic = model.clone();
-                    let generated =
-                        sepika_element::springs::panel_gen::apply_auto_panel_zones(&mut automatic)
-                            .unwrap();
-                    assert_eq!(generated.len(), usize::from(offsets[0] == offsets[1]));
-                }
-                let joint = sepika_core::panel_zone::resolve_panel_joint(
-                    &model,
-                    NodeId(0),
-                    &model.elements,
-                );
-                let solve =
-                    sepika_solver::statics::linear::linear_static_once(&model, LoadCaseId(1));
-                if offsets[0] == offsets[1] {
-                    assert_eq!(joint.unwrap().unwrap(), original);
-                    assert!(solve.is_ok(), "{offsets:?}: {:?}", solve.err());
-                } else {
-                    let reason = joint.unwrap_err().to_string();
-                    assert!(reason.contains("段違い"), "{reason}");
-                    assert!(
-                        reason.contains(&format!("上位置差={} mm", offsets[0] - offsets[1])),
-                        "{reason}"
-                    );
-                    assert!(
-                        reason.contains(&format!("下位置差={} mm", offsets[0] - offsets[1])),
-                        "{reason}"
-                    );
-                    assert!(solve.err().unwrap().to_string().contains(&reason));
-                }
-            }
-            baseline.elements[2].end_offsets_mm = [[0.0; 3]; 2];
-            assert!(sepika_core::panel_zone::resolve_panel_joint(
-                &baseline,
-                NodeId(0),
-                &baseline.elements,
-            )
-            .is_ok());
-            assert!(
-                sepika_solver::statics::linear::linear_static_once(&baseline, LoadCaseId(1))
-                    .is_ok()
-            );
         }
+        let generated =
+            sepika_element::springs::panel_gen::apply_auto_panel_zones(&mut baseline).unwrap();
+        assert_eq!(
+            generated.len(),
+            1,
+            "{kind:?} {reverse:?}: {:?}",
+            sepika_core::panel_zone::resolve_panel_joint(&baseline, NodeId(0), &baseline.elements)
+        );
+        baseline.elements[0].kind = kind;
+        baseline.elements[2].kind = kind;
+        let original =
+            sepika_core::panel_zone::resolve_panel_joint(&baseline, NodeId(0), &baseline.elements)
+                .unwrap()
+                .unwrap();
+        for offsets in [
+            [-100.0, -100.0],
+            [0.0, 0.0],
+            [100.0, 100.0],
+            [0.0, 100.0],
+            [0.0, -100.0],
+            [100.0, -100.0],
+        ] {
+            let mut model = baseline.clone();
+            model.elements[0].end_offsets_mm = [[0.0, 0.0, offsets[0]]; 2];
+            model.elements[2].end_offsets_mm = [[0.0, 0.0, offsets[1]]; 2];
+            let planes =
+                sepika_core::panel_zone::panel_joint_planes(&model, NodeId(0), &model.elements);
+            assert_eq!(planes.len(), 1);
+            for (beam, offset) in planes[0].beams.iter().zip(offsets) {
+                let flange = beam.flanges.as_ref().unwrap();
+                assert_eq!(flange.upper, offset + (BEAM_H - BEAM_TF) / 2.0);
+                assert_eq!(flange.lower, offset - (BEAM_H - BEAM_TF) / 2.0);
+            }
+            if kind == ElementKind::Beam {
+                let mut automatic = model.clone();
+                let generated =
+                    sepika_element::springs::panel_gen::apply_auto_panel_zones(&mut automatic)
+                        .unwrap();
+                assert_eq!(generated.len(), usize::from(offsets[0] == offsets[1]));
+            }
+            let joint =
+                sepika_core::panel_zone::resolve_panel_joint(&model, NodeId(0), &model.elements);
+            let solve = sepika_solver::statics::linear::linear_static_once(&model, LoadCaseId(1));
+            if offsets[0] == offsets[1] {
+                assert_eq!(joint.unwrap().unwrap(), original);
+                assert!(solve.is_ok(), "{offsets:?}: {:?}", solve.err());
+            } else {
+                let reason = joint.unwrap_err().to_string();
+                assert!(reason.contains("段違い"), "{reason}");
+                assert!(
+                    reason.contains(&format!("上位置差={} mm", offsets[0] - offsets[1])),
+                    "{reason}"
+                );
+                assert!(
+                    reason.contains(&format!("下位置差={} mm", offsets[0] - offsets[1])),
+                    "{reason}"
+                );
+                assert!(solve.err().unwrap().to_string().contains(&reason));
+            }
+        }
+        baseline.elements[2].end_offsets_mm = [[0.0; 3]; 2];
+        assert!(sepika_core::panel_zone::resolve_panel_joint(
+            &baseline,
+            NodeId(0),
+            &baseline.elements,
+        )
+        .is_ok());
+        assert!(
+            sepika_solver::statics::linear::linear_static_once(&baseline, LoadCaseId(1)).is_ok()
+        );
     }
 }

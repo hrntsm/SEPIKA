@@ -231,7 +231,6 @@ fn validate_scope(inp: &LumpedMassBuildInput<'_>) -> JobResult<()> {
             ElementKind::NodalSpring => "節点ばね",
             ElementKind::Damper => "制振ダンパー",
             ElementKind::Wall => "壁要素",
-            ElementKind::Fiber => "ファイバー要素",
             _ => "接続節点数が不正な骨組要素",
         };
         let location = element
@@ -541,7 +540,7 @@ mod tests {
     fn solved_frame_static_modes_and_plastic_response_comparison() {
         use sepika_core::ids::{LoadCaseId, MaterialId, SectionId};
         use sepika_core::model::{
-            ElementKind, FrameSectionUse, MassMethod, Material, MaterialCategory,
+            ElementKind, ForceRegime, FrameSectionUse, MassMethod, Material, MaterialCategory,
         };
         use sepika_solver::dynamic::lumped_mass::{bending_shear_element, lumped_mass_eigen};
         let (mut model, _) = fixture(SeismicDir::X, false, false);
@@ -578,6 +577,7 @@ mod tests {
                 let mut e = model.elements[0].clone();
                 e.id = ElemId(model.elements.len() as u32);
                 e.section = Some(SectionId(1));
+                e.force_regime = ForceRegime::ConcentratedSpring;
                 e.nodes = [NodeId(level * 4 + a), NodeId(level * 4 + b)]
                     .into_iter()
                     .collect();

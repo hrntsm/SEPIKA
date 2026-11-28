@@ -1000,7 +1000,7 @@ mod rc_gravity_contract_tests {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: sepika_core::model::RigidZone {
                 face_i: Some(0.0),
                 face_j: Some(0.0),

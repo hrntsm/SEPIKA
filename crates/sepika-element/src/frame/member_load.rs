@@ -854,12 +854,7 @@ pub fn cmq_with_rigid_zone(
     data: &sepika_core::model::ElementData,
     loads: &[MemberLoad],
 ) -> Result<crate::behavior::LoadedFrameResponse, String> {
-    if data.nodes.len() != 2
-        || !matches!(
-            data.kind,
-            sepika_core::model::ElementKind::Beam | sepika_core::model::ElementKind::Fiber
-        )
-    {
+    if data.nodes.len() != 2 || !matches!(data.kind, sepika_core::model::ElementKind::Beam) {
         return Err("CMQは2節点梁要素に限ります".into());
     }
     if let Some(reason) = crate::factory::wall_side_column_input_issue(data, model, None) {

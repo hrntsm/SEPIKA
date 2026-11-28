@@ -268,7 +268,7 @@ mod tests {
                     ref_vector: [0.0, 1.0, 0.0],
                 },
                 end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-                force_regime: ForceRegime::Auto,
+                force_regime: ForceRegime::default(),
                 rigid_zone: Default::default(),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 plastic_zone: None,
@@ -288,7 +288,7 @@ mod tests {
                 ref_vector: [1.0, 0.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -319,52 +319,50 @@ mod tests {
 
     #[test]
     fn beam_and_fiber_share_side_column_detection_and_index_selection() {
-        for kind in [ElementKind::Beam, ElementKind::Fiber] {
-            let mut model = make_wall_model();
-            for member in model.elements.iter_mut().filter(|e| e.id != ElemId(0)) {
-                member.kind = kind;
-            }
-            let index = SideColumnEdges::build(&model);
-            for id in [ElemId(3), ElemId(4)] {
-                let member = model.elements.iter().find(|e| e.id == id).unwrap();
-                assert_eq!(
-                    wall_side_column_release(member, &model),
-                    Some(ReleaseAxis::LocalDirection([0.0, 1.0]))
-                );
-                assert_eq!(
-                    index.release_axis(member, &model),
-                    Some(ReleaseAxis::LocalDirection([0.0, 1.0]))
-                );
-                assert_eq!(
-                    index
-                        .classification()
-                        .replacement_bindings(id)
-                        .unwrap()
-                        .len(),
-                    1
-                );
-            }
+        let kind = ElementKind::Beam;
+        let mut model = make_wall_model();
+        for member in model.elements.iter_mut().filter(|e| e.id != ElemId(0)) {
+            member.kind = kind;
+        }
+        let index = SideColumnEdges::build(&model);
+        for id in [ElemId(3), ElemId(4)] {
+            let member = model.elements.iter().find(|e| e.id == id).unwrap();
+            assert_eq!(
+                wall_side_column_release(member, &model),
+                Some(ReleaseAxis::LocalDirection([0.0, 1.0]))
+            );
+            assert_eq!(
+                index.release_axis(member, &model),
+                Some(ReleaseAxis::LocalDirection([0.0, 1.0]))
+            );
+            assert_eq!(
+                index
+                    .classification()
+                    .replacement_bindings(id)
+                    .unwrap()
+                    .len(),
+                1
+            );
         }
     }
 
     #[test]
     fn steel_wall_does_not_release_adjacent_columns() {
-        for kind in [ElementKind::Beam, ElementKind::Fiber] {
-            let mut model = make_wall_model();
-            model.materials[0].category = MaterialCategory::Steel;
-            model.materials[0].fy = Some(235.0);
-            model.sections[0].shape = None;
-            model.sections[0].thickness = Some(9.0);
-            for member in model.elements.iter_mut().filter(|e| e.id != ElemId(0)) {
-                member.kind = kind;
-            }
-            let index = SideColumnEdges::build(&model);
-            let member = model.elements.iter().find(|e| e.id == ElemId(3)).unwrap();
-            assert!(wall_side_column_release(member, &model).is_none());
-            assert!(index.release_axis(member, &model).is_none());
-            let classified = index.classification().classify(member, &model);
-            assert!(classified.bindings.is_empty());
+        let kind = ElementKind::Beam;
+        let mut model = make_wall_model();
+        model.materials[0].category = MaterialCategory::Steel;
+        model.materials[0].fy = Some(235.0);
+        model.sections[0].shape = None;
+        model.sections[0].thickness = Some(9.0);
+        for member in model.elements.iter_mut().filter(|e| e.id != ElemId(0)) {
+            member.kind = kind;
         }
+        let index = SideColumnEdges::build(&model);
+        let member = model.elements.iter().find(|e| e.id == ElemId(3)).unwrap();
+        assert!(wall_side_column_release(member, &model).is_none());
+        assert!(index.release_axis(member, &model).is_none());
+        let classified = index.classification().classify(member, &model);
+        assert!(classified.bindings.is_empty());
     }
 
     /// recover_forces（縮約剛性版）の内力場が i/j 分岐（ξ=0.5）をまたいで

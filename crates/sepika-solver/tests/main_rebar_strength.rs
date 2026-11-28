@@ -43,7 +43,7 @@ fn direct_input_main_rebar_strength_is_used_by_fiber_and_mn_surface() {
     let src_steel_plastic_axial_n = 3_567_450.0;
 
     for (mut model, steel_plastic_axial_n) in [(rc, 0.0), (src, src_steel_plastic_axial_n)] {
-        model.elements[0].kind = ElementKind::Fiber;
+        model.elements[0].kind = ElementKind::Beam;
         for (name, concrete_factor, rebar_factor, basis, kind, expected_fy) in [
             (
                 "直接入力主筋",
@@ -146,10 +146,7 @@ fn direct_input_main_rebar_invalid_strength_stops_pushover_and_hinge_view() {
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
 
-    for (kind, force_regime) in [
-        (ElementKind::Fiber, ForceRegime::Auto),
-        (ElementKind::Beam, ForceRegime::AxialBendingInteract),
-    ] {
+    for (kind, force_regime) in [(ElementKind::Beam, ForceRegime::Fiber)] {
         model.elements[0].kind = kind;
         model.elements[0].force_regime = force_regime;
         for (fy, factor, reason) in [

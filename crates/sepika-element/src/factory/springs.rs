@@ -134,6 +134,16 @@ pub fn resolve_fiber_concrete_hysteresis(
     }
 }
 
+/// 採用済みファイバー梁のコンクリート除荷則。コンクリートのない断面では `None`。
+pub fn adopted_fiber_concrete_hysteresis(
+    data: &ElementData,
+    model: &Model,
+    kind: AnalysisKind,
+) -> Option<HysteresisModel> {
+    crate::frame::fiber::has_concrete_fibers(data, model)
+        .then(|| resolve_fiber_concrete_hysteresis(data, model, kind))
+}
+
 /// 耐震壁の壁柱ファイバのコンクリート除荷則を解決する。
 pub fn resolve_wall_concrete_hysteresis(
     data: &ElementData,
@@ -401,10 +411,13 @@ fn rc_reference_crack_moment(data: &ElementData, model: &Model) -> Result<f64, S
     Ok(mc)
 }
 
-pub(super) fn rc_reference_target_issue(data: &ElementData, model: &Model) -> Option<String> {
+pub(super) fn rc_reference_target_issue(
+    data: &ElementData,
+    model: &Model,
+    concentrated: bool,
+) -> Option<String> {
     if model.member_rc_beam_reference(data.id).is_some()
-        && (!uses_rc_alpha_reference(data, model)
-            || !super::hinge_view::resolves_to_concentrated_spring(data, model))
+        && (!concentrated || !uses_rc_alpha_reference(data, model))
     {
         return Some(
             "指定RC梁基準は矩形RC梁の材端集中ばね専用です。現在の要素・断面・応力評価方式では使用できません".into(),
@@ -419,12 +432,7 @@ pub(super) fn rc_reference_issue(
     rule: HysteresisModel,
     basis: StrengthBasis,
 ) -> Option<String> {
-    if let Some(issue) = rc_reference_target_issue(data, model) {
-        return Some(issue);
-    }
-    if !uses_rc_alpha_reference(data, model)
-        || !super::hinge_view::resolves_to_concentrated_spring(data, model)
-    {
+    if !uses_rc_alpha_reference(data, model) {
         return None;
     }
 

@@ -135,7 +135,7 @@ fn test_validate_dangling_elem_node() {
                 ref_vector: [1.0, 0.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -502,7 +502,7 @@ fn test_slit_expresses_three_side_and_full() {
 }
 
 #[test]
-fn test_element_data_plastic_zone_default_missing_field() {
+fn element_input_defaults_absent_method_and_roundtrips_explicit_choices() {
     let json = r#"{
             "id": 0,
             "kind": "Beam",
@@ -511,12 +511,25 @@ fn test_element_data_plastic_zone_default_missing_field() {
             "material": null,
             "local_axis": { "ref_vector": [1.0, 0.0, 0.0] },
             "end_cond": ["Fixed", "Fixed"],
-            "force_regime": "Auto",
             "end_offsets_mm": [[0,0,0],[0,0,0]]
         }"#;
     let elem: ElementData = serde_json::from_str(json).unwrap();
+    assert_eq!(elem.force_regime, ForceRegime::Fiber);
     assert_eq!(elem.plastic_zone, None);
     assert_eq!(elem.rigid_zone, RigidZone::default());
+    for (value, method) in [
+        ("Fiber", ForceRegime::Fiber),
+        ("ConcentratedSpring", ForceRegime::ConcentratedSpring),
+    ] {
+        let mut input: serde_json::Value = serde_json::from_str(json).unwrap();
+        input["force_regime"] = value.into();
+        let explicit: ElementData = serde_json::from_value(input).unwrap();
+        assert_eq!(explicit.force_regime, method);
+        assert_eq!(
+            serde_json::to_value(&explicit).unwrap()["force_regime"],
+            value
+        );
+    }
 }
 
 /// 長期系（固定・積載・積雪・種別未指定）は長期、地震用積載・風・地震は短期
@@ -703,7 +716,6 @@ fn test_default_combinations() {
 fn test_requires_section_and_material_covers_line_and_area_elements() {
     for kind in [
         ElementKind::Beam,
-        ElementKind::Fiber,
         ElementKind::Brace {
             tension_only: false,
         },
@@ -1133,7 +1145,7 @@ fn test_validate_checks_anchor_span_bounds() {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed; 2],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -1494,7 +1506,7 @@ fn push_element_beam(model: &mut Model, id: u32, i: u32, j: u32) {
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -1819,7 +1831,6 @@ fn secondary_cft_is_rejected_for_both_kinds_and_locations_even_with_column_use()
 fn frame_node_count_matrix_and_support_axes() {
     for kind in [
         ElementKind::Beam,
-        ElementKind::Fiber,
         ElementKind::Brace {
             tension_only: false,
         },
@@ -1880,7 +1891,7 @@ fn frame_node_count_matrix_and_support_axes() {
                 ref_vector: [0.0, 0.0, 1.0],
             },
             end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: Default::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -1918,7 +1929,7 @@ fn frame_node_guard_keeps_four_node_area_elements_and_distinct_zero_length_sprin
             ref_vector: [0.0, 0.0, 1.0],
         },
         end_cond: [EndCondition::Fixed; 2],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -1960,7 +1971,7 @@ fn local_frame_guard_distinguishes_zero_length_members_from_nodal_spring() {
             ref_vector: [1.0, 0.0, 0.0],
         },
         end_cond: [EndCondition::Fixed; 2],
-        force_regime: ForceRegime::Auto,
+        force_regime: ForceRegime::default(),
         rigid_zone: Default::default(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         plastic_zone: None,
@@ -2145,7 +2156,7 @@ mod rc_section_reference_resolution {
                             ref_vector: [0.0, 0.0, 1.0],
                         },
                         end_cond: [EndCondition::Fixed; 2],
-                        force_regime: ForceRegime::Auto,
+                        force_regime: ForceRegime::default(),
                         rigid_zone: Default::default(),
                         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                         plastic_zone: None,

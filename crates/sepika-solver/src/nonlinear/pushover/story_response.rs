@@ -1249,73 +1249,71 @@ mod tests {
             finish_intensity: 0.0,
         });
         let totals = [40.0, 5.0, 10.0, 30.0, 5.0, 60.0, 0.0, 0.0, 0.0, 0.0];
-        for kind in [ElementKind::Beam, ElementKind::Fiber] {
+        let kind = ElementKind::Beam;
+        let mut m = m.clone();
+        for frame in m
+            .elements
+            .iter_mut()
+            .filter(|e| e.kind.is_primary_frame_support())
+        {
+            frame.kind = kind;
+        }
+        for dir in [SeismicDir::X, SeismicDir::Y] {
             let mut m = m.clone();
-            for frame in m
-                .elements
-                .iter_mut()
-                .filter(|e| e.kind.is_primary_frame_support())
-            {
-                frame.kind = kind;
+            if dir == SeismicDir::Y {
+                for n in &mut m.nodes {
+                    n.coord.swap(0, 1);
+                }
             }
-            for dir in [SeismicDir::X, SeismicDir::Y] {
-                let mut m = m.clone();
-                if dir == SeismicDir::Y {
-                    for n in &mut m.nodes {
-                        n.coord.swap(0, 1);
-                    }
-                }
-                for sign in [1.0, -1.0] {
-                    let d = usize::from(dir == SeismicDir::Y);
-                    let behaviors: Vec<Box<dyn ElementBehavior>> = m
-                        .elements
-                        .iter()
-                        .zip(totals)
-                        .map(|(e, q)| {
-                            let mut forces = vec![0.0; e.nodes.len() * 6];
-                            let upper = e
-                                .nodes
-                                .iter()
-                                .filter(|n| m.nodes[n.index()].coord[2] > 1500.0)
-                                .count();
-                            for (k, n) in e.nodes.iter().enumerate() {
-                                forces[k * 6 + d] = sign * q / upper.max(1) as f64
-                                    * if m.nodes[n.index()].coord[2] > 1500.0 {
-                                        1.0
-                                    } else {
-                                        -1.0
-                                    };
-                            }
-                            Box::new(Prescribed {
-                                nodes: e.nodes.to_vec(),
-                                forces,
-                            }) as Box<dyn ElementBehavior>
-                        })
-                        .collect();
-                    let mut c =
-                        record_cuts(&m, &sepika_core::dof::DofMap::build(&m), &behaviors, dir)
-                            .remove(0);
-                    c.external_n = sign * 150.0;
-                    c.reference_n = sign * 150.0;
-                    c.tolerance_n = 1e-6;
-                    let v = c.evaluate().unwrap();
-                    assert_eq!(v.wall_n, sign * 90.0);
-                    assert_eq!(v.frame_n, sign * 60.0);
-                    assert_eq!(v.beta_u, 0.6);
-                    assert_eq!(c.forces.iter().filter(|f| f.elem == ElemId(4)).count(), 1);
-                    let mut invalid = m.clone();
-                    invalid.sections[1].frame_use = None;
-                    let cut = record_cuts(
-                        &invalid,
-                        &sepika_core::dof::DofMap::build(&invalid),
-                        &behaviors,
-                        dir,
-                    )
+            for sign in [1.0, -1.0] {
+                let d = usize::from(dir == SeismicDir::Y);
+                let behaviors: Vec<Box<dyn ElementBehavior>> = m
+                    .elements
+                    .iter()
+                    .zip(totals)
+                    .map(|(e, q)| {
+                        let mut forces = vec![0.0; e.nodes.len() * 6];
+                        let upper = e
+                            .nodes
+                            .iter()
+                            .filter(|n| m.nodes[n.index()].coord[2] > 1500.0)
+                            .count();
+                        for (k, n) in e.nodes.iter().enumerate() {
+                            forces[k * 6 + d] = sign * q / upper.max(1) as f64
+                                * if m.nodes[n.index()].coord[2] > 1500.0 {
+                                    1.0
+                                } else {
+                                    -1.0
+                                };
+                        }
+                        Box::new(Prescribed {
+                            nodes: e.nodes.to_vec(),
+                            forces,
+                        }) as Box<dyn ElementBehavior>
+                    })
+                    .collect();
+                let mut c = record_cuts(&m, &sepika_core::dof::DofMap::build(&m), &behaviors, dir)
                     .remove(0);
-                    let reason = cut.unavailable.unwrap();
-                    assert!(reason.contains("側柱には柱用断面が必要"), "{reason}");
-                    assert!(reason.contains("増分解析"), "{reason}");
-                }
+                c.external_n = sign * 150.0;
+                c.reference_n = sign * 150.0;
+                c.tolerance_n = 1e-6;
+                let v = c.evaluate().unwrap();
+                assert_eq!(v.wall_n, sign * 90.0);
+                assert_eq!(v.frame_n, sign * 60.0);
+                assert_eq!(v.beta_u, 0.6);
+                assert_eq!(c.forces.iter().filter(|f| f.elem == ElemId(4)).count(), 1);
+                let mut invalid = m.clone();
+                invalid.sections[1].frame_use = None;
+                let cut = record_cuts(
+                    &invalid,
+                    &sepika_core::dof::DofMap::build(&invalid),
+                    &behaviors,
+                    dir,
+                )
+                .remove(0);
+                let reason = cut.unavailable.unwrap();
+                assert!(reason.contains("側柱には柱用断面が必要"), "{reason}");
+                assert!(reason.contains("増分解析"), "{reason}");
             }
         }
     }

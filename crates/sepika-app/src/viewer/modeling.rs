@@ -124,7 +124,7 @@ fn displayed_class(
     side_cols: &SideColumnEdges,
 ) -> ModelClass {
     match data.kind {
-        ElementKind::Beam | ElementKind::Fiber => match prepared.map(|p| p.method) {
+        ElementKind::Beam => match prepared.map(|p| p.method) {
             Some(FrameAnalysisMethod::Elastic)
                 if prepared.is_some_and(|p| p.wall_side_release && !p.elastic_wall_girder) =>
             {
@@ -1536,8 +1536,7 @@ mod tests {
     }
 
     fn classify(data: &ElementData, model: &Model, analysis: ModelingAnalysis) -> ModelClass {
-        let report = matches!(data.kind, ElementKind::Beam | ElementKind::Fiber)
-            .then(|| prepare_frame_report(model));
+        let report = matches!(data.kind, ElementKind::Beam).then(|| prepare_frame_report(model));
         let view = report
             .as_ref()
             .and_then(|report| report.decision(data.id, analysis.kind()))
@@ -1548,11 +1547,7 @@ mod tests {
     #[test]
     fn test_static_beam_is_elastic() {
         let mut model = crate::sample::portal_frame();
-        for regime in [
-            ForceRegime::Auto,
-            ForceRegime::UniaxialBendingShear,
-            ForceRegime::AxialBendingInteract,
-        ] {
+        for regime in [ForceRegime::Fiber, ForceRegime::ConcentratedSpring] {
             model.elements[2].force_regime = regime;
             assert_eq!(
                 classify(&model.elements[2], &model, ModelingAnalysis::Static),
@@ -1565,12 +1560,12 @@ mod tests {
     #[test]
     fn test_incremental_beam_regime_split() {
         let mut model = crate::sample::portal_frame();
-        model.elements[2].force_regime = ForceRegime::UniaxialBendingShear;
+        model.elements[2].force_regime = ForceRegime::ConcentratedSpring;
         assert_eq!(
             classify(&model.elements[2], &model, ModelingAnalysis::Incremental),
             ModelClass::ConcentratedPlastic
         );
-        model.elements[2].force_regime = ForceRegime::AxialBendingInteract;
+        model.elements[2].force_regime = ForceRegime::Fiber;
         assert_eq!(
             classify(&model.elements[2], &model, ModelingAnalysis::Incremental),
             ModelClass::Fiber
@@ -1716,7 +1711,7 @@ mod tests {
                 ref_vector: [0.0, 1.0, 0.0],
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::Auto,
+            force_regime: ForceRegime::default(),
             rigid_zone: RigidZone::default(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
@@ -1767,7 +1762,7 @@ mod tests {
                         ElementKind::Brace {
                             tension_only: false
                         },
-                        ForceRegime::Auto
+                        ForceRegime::Fiber
                     ),
                     &model,
                     analysis
@@ -1776,7 +1771,7 @@ mod tests {
             );
             assert_eq!(
                 classify(
-                    &elem(ElementKind::PanelZone, ForceRegime::Auto),
+                    &elem(ElementKind::PanelZone, ForceRegime::Fiber),
                     &model,
                     analysis
                 ),
@@ -1784,7 +1779,7 @@ mod tests {
             );
             assert_eq!(
                 classify(
-                    &elem(ElementKind::Damper, ForceRegime::Auto),
+                    &elem(ElementKind::Damper, ForceRegime::Fiber),
                     &model,
                     analysis
                 ),
@@ -1805,12 +1800,12 @@ mod tests {
             story: None,
             support_spring: None,
         };
-        let mut wall = elem(ElementKind::Wall, ForceRegime::Auto);
+        let mut wall = elem(ElementKind::Wall, ForceRegime::Fiber);
         wall.nodes = smallvec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)];
         wall.section = Some(SectionId(0));
 
         let edge = |id: u32, n0: u32, n1: u32| {
-            let mut e = elem(ElementKind::Beam, ForceRegime::Auto);
+            let mut e = elem(ElementKind::Beam, ForceRegime::Fiber);
             e.id = ElemId(id);
             e.nodes = smallvec![NodeId(n0), NodeId(n1)];
             e.section = Some(SectionId(if n0 == 0 && n1 == 3 || n0 == 1 && n1 == 2 {
@@ -2037,37 +2032,30 @@ mod tests {
             vec![2, 3],
             "付帯梁は上下の水平材のみ（鉛直辺は対象外）"
         );
-        for kind in [ElementKind::Beam, ElementKind::Fiber] {
-            for regime in [
-                ForceRegime::Auto,
-                ForceRegime::UniaxialBendingShear,
-                ForceRegime::AxialBendingInteract,
+        for regime in [ForceRegime::Fiber, ForceRegime::ConcentratedSpring] {
+            model.elements[2].force_regime = regime;
+            let girder = &model.elements[2];
+            let report = prepare_frame_report(&model);
+            for analysis in [
+                ModelingAnalysis::Static,
+                ModelingAnalysis::Incremental,
+                ModelingAnalysis::TimeHistory,
             ] {
-                model.elements[2].kind = kind;
-                model.elements[2].force_regime = regime;
-                let girder = &model.elements[2];
-                let report = prepare_frame_report(&model);
-                for analysis in [
-                    ModelingAnalysis::Static,
-                    ModelingAnalysis::Incremental,
-                    ModelingAnalysis::TimeHistory,
-                ] {
-                    let data = report
-                        .decision(girder.id, analysis.kind())
-                        .unwrap()
-                        .as_ref()
-                        .unwrap();
-                    let class = displayed_class(
-                        girder,
-                        &model,
-                        analysis,
-                        Some(data),
-                        &SideColumnEdges::build(&model),
-                    );
-                    assert_eq!(class, ModelClass::Elastic);
-                    assert_eq!(data.plastic_zone_mm, None);
-                    assert!(data.elastic_wall_girder);
-                }
+                let data = report
+                    .decision(girder.id, analysis.kind())
+                    .unwrap()
+                    .as_ref()
+                    .unwrap();
+                let class = displayed_class(
+                    girder,
+                    &model,
+                    analysis,
+                    Some(data),
+                    &SideColumnEdges::build(&model),
+                );
+                assert_eq!(class, ModelClass::Elastic);
+                assert_eq!(data.plastic_zone_mm, None);
+                assert!(data.elastic_wall_girder);
             }
         }
     }
@@ -2078,8 +2066,8 @@ mod tests {
     #[test]
     fn 端部塑性化域モデルの判定は増分解析のファイバーのみ() {
         let mut model = crate::sample::portal_frame();
-        model.elements[0].kind = ElementKind::Fiber;
-        model.elements[2].force_regime = ForceRegime::UniaxialBendingShear;
+        model.elements[0].kind = ElementKind::Beam;
+        model.elements[2].force_regime = ForceRegime::ConcentratedSpring;
         let report = prepare_frame_report(&model);
         let zone = |id, kind| {
             report
@@ -2101,8 +2089,13 @@ mod tests {
     #[test]
     fn 塑性化域長は要素生成の既定と一致する() {
         let mut model = crate::sample::portal_frame();
-        model.elements[2].kind = ElementKind::Fiber;
-        for (input, expected) in [(None, 200.0), (Some(600.0), 600.0), (Some(3000.0), 2700.0)] {
+        use sepika_core::model::ZoneSource;
+        let zone = &mut model.elements[2].rigid_zone;
+        zone.source_i = ZoneSource::Manual;
+        zone.source_j = ZoneSource::Manual;
+        zone.length_i = 300.0;
+        zone.length_j = 300.0;
+        for (input, expected) in [(None, 200.0), (Some(600.0), 600.0), (Some(3000.0), 2430.0)] {
             model.elements[2].plastic_zone = input;
             let report = prepare_frame_report(&model);
             let data = report
@@ -2110,7 +2103,11 @@ mod tests {
                 .unwrap()
                 .as_ref()
                 .unwrap();
-            assert!((data.plastic_zone_mm.unwrap() - expected).abs() < 1e-6);
+            let actual = data.plastic_zone_mm.unwrap();
+            assert!(
+                (actual - expected).abs() < 1e-6,
+                "{input:?}: {actual} != {expected}"
+            );
         }
     }
 
@@ -2118,7 +2115,7 @@ mod tests {
     /// 剛域長の合計が部材長以上の入力は剛域なしとして扱う。
     #[test]
     fn 可とう区間は要素側の剛域解決と一致する() {
-        let mut e = elem(ElementKind::Beam, ForceRegime::Auto);
+        let mut e = elem(ElementKind::Beam, ForceRegime::Fiber);
         e.rigid_zone = RigidZone {
             length_i: 400.0,
             length_j: 200.0,
@@ -2142,44 +2139,43 @@ mod tests {
     }
     #[test]
     fn 側柱の解放と材料履歴は解析種別に一致する() {
-        for kind in [ElementKind::Beam, ElementKind::Fiber] {
-            let mut model = crate::app::rc_wall_side_column_tests::fixture::input_model();
-            model.elements[0].kind = kind;
-            let column = &model.elements[0];
+        let kind = ElementKind::Beam;
+        let mut model = crate::app::rc_wall_side_column_tests::fixture::input_model();
+        model.elements[0].kind = kind;
+        let column = &model.elements[0];
+        assert_eq!(
+            classify(column, &model, ModelingAnalysis::Static),
+            ModelClass::SideColumnPin
+        );
+        let nonlinear = classify(column, &model, ModelingAnalysis::Incremental);
+        assert_eq!(nonlinear, ModelClass::Fiber);
+        assert_eq!(
+            classify(column, &model, ModelingAnalysis::TimeHistory),
+            ModelClass::Unconfirmed
+        );
+        let report = prepare_frame_report(&model);
+        let issue = report
+            .decision(column.id, ModelingAnalysis::TimeHistory.kind())
+            .unwrap()
+            .as_ref()
+            .err()
+            .unwrap()
+            .reason();
+        assert!(issue.contains("部材 ID 0") && issue.contains("非線形時刻歴解析"));
+        for condition in [
+            EndCondition::Pinned,
+            EndCondition::SemiRigid { k_theta: 1e8 },
+        ] {
+            let mut altered = model.clone();
+            altered.elements[0].end_cond[0] = condition;
             assert_eq!(
-                classify(column, &model, ModelingAnalysis::Static),
-                ModelClass::SideColumnPin
+                classify(
+                    &altered.elements[0],
+                    &altered,
+                    ModelingAnalysis::Incremental
+                ),
+                nonlinear
             );
-            let nonlinear = classify(column, &model, ModelingAnalysis::Incremental);
-            assert_eq!(nonlinear, ModelClass::Fiber);
-            assert_eq!(
-                classify(column, &model, ModelingAnalysis::TimeHistory),
-                ModelClass::Unconfirmed
-            );
-            let report = prepare_frame_report(&model);
-            let issue = report
-                .decision(column.id, ModelingAnalysis::TimeHistory.kind())
-                .unwrap()
-                .as_ref()
-                .err()
-                .unwrap()
-                .reason();
-            assert!(issue.contains("部材 ID 0") && issue.contains("非線形時刻歴解析"));
-            for condition in [
-                EndCondition::Pinned,
-                EndCondition::SemiRigid { k_theta: 1e8 },
-            ] {
-                let mut altered = model.clone();
-                altered.elements[0].end_cond[0] = condition;
-                assert_eq!(
-                    classify(
-                        &altered.elements[0],
-                        &altered,
-                        ModelingAnalysis::Incremental
-                    ),
-                    nonlinear
-                );
-            }
         }
     }
 }
