@@ -39,8 +39,8 @@ use bond::rc_beam_bond_check_1999;
 pub use bond::{rc_beam_bond_check_1991, Bond1991Result, BondCheckResult};
 pub use clear_span::{rc_member_clear_span, RcClearSpanError};
 pub use column_mechanism::{
-    compute_column_mechanism_sum_my, design_axial_for_mechanism,
-    time_history_column_mechanism_sum_my, ColumnMechanism, ColumnMechanismTopology,
+    compute_column_mechanism_sum_my, design_axial_for_mechanism, ColumnMechanism,
+    ColumnMechanismTopology,
 };
 pub(crate) use grouped_beam::grouped_beam_qd1_mechanism;
 pub use grouped_beam::{grouped_beam_qd1_axis, GroupedBeamQd1Axis};
@@ -78,9 +78,6 @@ pub(crate) enum ColumnGravityMode<'a> {
         gravity_error: Option<&'a str>,
         separate_provisions: bool,
     },
-    TimeHistory {
-        strict_gravity: bool,
-    },
 }
 
 impl ColumnGravityMode<'_> {
@@ -90,8 +87,6 @@ impl ColumnGravityMode<'_> {
             Self::Ordinary {
                 require_same_position_gravity: true,
                 ..
-            } | Self::TimeHistory {
-                strict_gravity: true
             }
         )
     }
@@ -121,61 +116,6 @@ impl DesignCheck for RcDesign {
 }
 
 impl RcDesign {
-    /// 時刻歴の簡易検定で未算定理由がある位置では、独立に確定した不適合を別に返す。
-    /// 損傷制御では確認済みの長期・水平合算断面力を渡す。安全確保の地震時RC柱は、重力参照欠損時も `ctx.seismic_qd` を設定する。
-    /// その他の安全確保で必要な重力参照内力を用意できない場合は `missing_gravity` に true を渡す。
-    pub fn check_outcomes(
-        &self,
-        forces: &MemberForcesAt,
-        sec: &Section,
-        mat: &Material,
-        ctx: &DesignCtx,
-        missing_gravity: bool,
-    ) -> impl Iterator<Item = CheckOutcome> {
-        self.check_time_history(forces, sec, mat, ctx, missing_gravity, None)
-    }
-
-    /// 損傷制御用の長期・水平合算応答を確認できないとき、せん断を未算定とする。
-    pub fn check_time_history(
-        &self,
-        forces: &MemberForcesAt,
-        sec: &Section,
-        mat: &Material,
-        ctx: &DesignCtx,
-        missing_gravity: bool,
-        damage_control_shear_issue: Option<&str>,
-    ) -> impl Iterator<Item = CheckOutcome> {
-        use crate::member_design_check::{concrete_member_torsion_reason, strength_outcomes};
-        let damage_control = ctx.term == crate::LoadTerm::Short && ctx.rc_damage_control;
-        let strict_column_gravity = ctx.term == crate::LoadTerm::Short
-            && !damage_control
-            && ctx.seismic_qd.is_some()
-            && matches!(
-                sec.shape,
-                Some(SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. })
-            );
-        let missing_shear_reference = if damage_control {
-            damage_control_shear_issue
-        } else {
-            (missing_gravity && !strict_column_gravity)
-                .then_some("設計用せん断力に必要な重力参照内力が不足しています")
-        };
-        let (outcome, incomplete) = self.check_with_gravity_mode(
-            forces,
-            sec,
-            mat,
-            ctx,
-            missing_shear_reference,
-            ColumnGravityMode::TimeHistory {
-                strict_gravity: strict_column_gravity,
-            },
-        );
-        let torsion =
-            concrete_member_torsion_reason(sepika_core::structure_kind::StructureKind::Rc, forces);
-        let reason = combine_incomplete_reasons(incomplete, torsion);
-        strength_outcomes(outcome, reason.as_deref())
-    }
-
     pub(crate) fn check_ordinary_with_incomplete(
         &self,
         forces: &MemberForcesAt,
@@ -220,17 +160,12 @@ impl RcDesign {
         let main_rebar_valid = material_issue.is_none();
         let shear_rebar_valid = shear_material_issue.is_none();
         let beam = matches!(sec.shape, Some(SectionShape::RcBeamRect { .. }));
-        let incomplete_damage_control =
-            matches!(column_gravity, ColumnGravityMode::TimeHistory { .. })
-                && ctx.term == crate::LoadTerm::Short
-                && ctx.rc_damage_control
-                && missing_shear_reference.is_some();
         let mut section_issue = None;
         let outcome = if let (false, true, true, Some(reason)) = (
             beam,
             main_rebar_valid,
             shear_rebar_valid,
-            missing_shear_reference.filter(|_| !incomplete_damage_control),
+            missing_shear_reference,
         ) {
             CheckOutcome::Skipped {
                 reason: reason.into(),
@@ -250,7 +185,7 @@ impl RcDesign {
         };
         let incomplete =
             combine_incomplete_reasons(material_issue, shear_material_issue.as_deref());
-        let incomplete = if beam || incomplete.is_some() || incomplete_damage_control {
+        let incomplete = if beam || incomplete.is_some() {
             combine_incomplete_reasons(incomplete, missing_shear_reference)
         } else {
             incomplete

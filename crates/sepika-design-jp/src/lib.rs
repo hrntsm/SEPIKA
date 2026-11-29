@@ -552,9 +552,7 @@ pub trait DesignCheck {
 
 /// 構造種別に対応する断面検定器を返す。
 ///
-/// 構造種別の判定は [`sepika_core::structure_kind`] が一元で行い、本関数は
-/// その結果を検定器へ写すだけとする。検定・設計タブ・時刻歴の詳細表示の
-/// いずれも同じ対応表を使うことで、経路によって適用される式が変わらないようにする。
+/// 構造種別は [`sepika_core::structure_kind`] で判定する。
 pub fn checker_for(kind: sepika_core::structure_kind::StructureKind) -> Box<dyn DesignCheck> {
     use sepika_core::structure_kind::StructureKind;
     match kind {

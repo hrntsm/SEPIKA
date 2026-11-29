@@ -33,7 +33,7 @@ QD1を使う両経路では、内法・支持条件と重力参照を満たす�
 
 ### 一時プローブの再現手順
 
-基点は `661da235a`。以下は [時刻歴簡易検定試験モジュール](../../crates/sepika-app/src/viewer/signed_q0_acceptance_tests.rs) に一時テスト `issue_1965_shell_only_beam_shear_probe` を追加したときの手順。床シェルが認識されない観測結果は恒久テストに固定しない。
+基点は `661da235a`。以下は [時刻歴簡易検定試験モジュール](https://github.com/hrntsm/SEPIKA/blob/51227d46c7730b5869082f6da4e45d99e9fd2e99/crates/sepika-app/src/viewer/signed_q0_acceptance_tests.rs) に一時テスト `issue_1965_shell_only_beam_shear_probe` を追加したときの手順。床シェルが認識されない観測結果は恒久テストに固定しない。
 
 1. `fixture::model()`（[荷重・組合せの入力モデル](../../crates/sepika-design-jp/tests/fixtures/signed_beam_gravity_model.rs)）を起点とし、j端の全体X座標を4000 mmとする。梁の断面0は [梁QD1の入力モデル](../../crates/sepika-design-jp/tests/fixtures/rc_beam_qd1_model.rs) の `model().sections[0]` に置き換える。両フェース距離は0 mm（解析準備後も直接支持の材端）。局所軸参照、材料と支持の設定は起点のまま。i端は全固定、j端はUz・Rx・Ry・Rzを固定する。梁は `ElemId(0)`、両端に偏心・解放はない。
 2. シェルありの2条件では `SectionShape::RcSlab { thickness: 150.0 }` を梁と同じFc24で断面1に登録する。梁と同じ高さZ = 0 mmに、平面座標 `(0,0), (4000,0), (4000,2000), (0,2000)` mmの四節点 `ElementKind::Shell` を1要素だけ追加する。新規節点は全固定とする。一端共有では最初の節点だけ梁i端のID 0を使い、二番目は梁j端と同座標だがIDが異なる。幾何上は辺が重なるが、解析モデル上は一点しか共有しない。両端共有では最初の2節点に梁のID 0・1を使うので、同じ水平RCシェルの隣接する境界辺を梁と共有する。床板登録・割当、一本部材指定は全条件で置かない。

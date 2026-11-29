@@ -49,7 +49,7 @@
 
 ## 再現と検証範囲
 
-[自動試験](../../crates/sepika-app/src/viewer/steel_time_history_c_tests.rs)は既存の柱フィクスチャを使い、公開通常検定の許容値・比・適否と、時刻歴部材詳細の表示を照合する。基準節点・材端の偏心ゼロ、理想支持、対称H形鋼柱、無欠損の一定強軸曲げが確認範囲である。実動的解析での座屈現象、他断面や複数補剛区間への一般化、手動GUI確認は対象外。
+[自動試験](https://github.com/hrntsm/SEPIKA/blob/51227d46c7730b5869082f6da4e45d99e9fd2e99/crates/sepika-app/src/viewer/steel_time_history_c_tests.rs)は既存の柱フィクスチャを使い、公開通常検定の許容値・比・適否と、時刻歴部材詳細の表示を照合する。基準節点・材端の偏心ゼロ、理想支持、対称H形鋼柱、無欠損の一定強軸曲げが確認範囲である。実動的解析での座屈現象、他断面や複数補剛区間への一般化、手動GUI確認は対象外。
 
 ```powershell
 cargo test -p sepika-app --features gui --lib --locked viewer::th_detail::steel_time_history_c_tests::h_column_direct_c_changes_static_but_not_time_history_check -- --exact

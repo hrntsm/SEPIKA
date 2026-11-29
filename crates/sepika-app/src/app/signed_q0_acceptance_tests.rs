@@ -1,6 +1,11 @@
 use super::*;
+use crate::app::rc_beam_asymmetric_tests::input as asymmetric;
 #[path = "../../../sepika-design-jp/tests/fixtures/signed_beam_gravity_model.rs"]
 pub(crate) mod fixture;
+
+#[path = "../../../sepika-design-jp/tests/fixtures/rc_beam_qd1_model.rs"]
+#[allow(dead_code)]
+mod rc_beam_qd1_model;
 
 fn app() -> App {
     let mut app = App::default();
@@ -269,4 +274,171 @@ fn grouped_rc_qd1_static_selected_combination_preserves_whole_span_demand() {
             }
         }
     }
+}
+
+#[test]
+fn slab_qd1_inputs_and_checked_warning_round_trip_in_ovika_without_changing_analysis_identity() {
+    use sepika_core::ids::ElemId;
+    use sepika_design_jp::{CheckKind, CheckOutcome, LoadTerm, MemberDesignCheckOptions, QdMethod};
+    use sepika_element::frame::beam::MemberForces;
+    use sepika_io::ovika::{load_ovika, save_ovika, OvikaExtras};
+
+    let mut model = rc_beam_qd1_model::beam_with_recorded_continuous_slab_rebar();
+    let original_analysis_identity = model.calculation_model();
+    let slab = model
+        .slabs
+        .iter_mut()
+        .find(|slab| {
+            slab.plate
+                .top_reinforcement
+                .as_ref()
+                .is_some_and(|layout| !layout.straight_bars.is_empty())
+        })
+        .unwrap();
+    slab.plate.top_reinforcement.as_mut().unwrap().straight_bars[0].ends_mm[1][0] = 6501.0;
+    assert!(original_analysis_identity.eq_ignoring_dofmap(&model.calculation_model()));
+
+    let response = [(
+        ElemId(0),
+        MemberForces {
+            at: vec![(0.5, [0.0, 60_000.0, 0.0, 0.0, 0.0, 10e6])],
+        },
+    )];
+    let gravity = [(
+        ElemId(0),
+        MemberForces {
+            at: vec![(0.5, [0.0, -10_000.0, 0.0, 0.0, 0.0, 0.0])],
+        },
+    )];
+    let q0_by_elem = std::collections::HashMap::from([(ElemId(0), 0.0)]);
+    let options = MemberDesignCheckOptions {
+        term: LoadTerm::Short,
+        qd_method: QdMethod::Qd1,
+        long_member_forces: Some(&gravity),
+        q_simple_by_elem: Some(&q0_by_elem),
+        ..Default::default()
+    };
+    let checks = sepika_design_jp::run_member_design_checks(&model, &response, &[], &options)
+        .unwrap()
+        .member_checks;
+    let path = std::env::temp_dir().join(format!("sepika-qd1-slab-{}.ovika", uuid::Uuid::new_v4()));
+    let results = rmp_serde::to_vec_named(&checks).unwrap();
+    save_ovika(
+        &path,
+        &model,
+        OvikaExtras {
+            results: Some(&results),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let restored = load_ovika(&path);
+    std::fs::remove_file(path).unwrap();
+    let restored = restored.unwrap();
+    assert_eq!(model.slabs, restored.model.slabs);
+    let restored_checks: Vec<(ElemId, f64, CheckOutcome)> =
+        rmp_serde::from_slice(&restored.results.unwrap()).unwrap();
+    assert_eq!(checks, restored_checks);
+    let CheckOutcome::Checked(checked) = &restored_checks[0].2 else {
+        panic!("{restored_checks:?}");
+    };
+    let shear = checked
+        .components
+        .iter()
+        .find(|c| c.kind == CheckKind::Shear)
+        .unwrap();
+    assert!(shear.ratio > 0.0 && shear.ratio <= 1.0);
+    assert!(shear
+        .rc_beam_qd1_slab_warning()
+        .unwrap()
+        .contains("過小評価"));
+}
+
+#[test]
+fn eccentric_beam_static_check_uses_saved_rotated_column_face_for_both_response_and_ql() {
+    use sepika_core::ids::{ElemId, StoryId};
+    use sepika_core::model::Story;
+    use sepika_design_jp::{CheckKind, CheckOutcome, QdMethod};
+    let mut model = rc_beam_qd1_model::model();
+    rc_beam_qd1_model::add_columns_at_outer_nodes(&mut model, [0.0, 1.0, 0.0]);
+    model.elements[0].end_offsets_mm = [[0.0, 0.0, 1000.0], [0.0, 0.0, -500.0]];
+    model.elements[2].local_axis.ref_vector = [1.0, 1.0, 0.0];
+    model.sections[1].rebar_material = model.sections[0].rebar_material;
+    model.sections[1].shear_rebar_material = model.sections[0].shear_rebar_material;
+    for node in &mut model.nodes {
+        node.coord[2] += 3000.0;
+    }
+    model.stories = vec![
+        Story::new(StoryId(0), "1F".into(), Some(0.0), Some(0.0)),
+        Story::new(StoryId(1), "2F".into(), Some(3000.0), Some(0.0)),
+    ];
+    for story in &mut model.stories {
+        story.weight_override = Some(100_000.0);
+    }
+    let source = fixture::model();
+    model.load_cases = source.load_cases;
+    model.combinations = source.combinations;
+    let mut app = App::default();
+    assert!(app.load_model(model));
+    app.core.analysis_cfg.rc_damage_control = false;
+    app.core.analysis_cfg.qd_method = QdMethod::Qd1;
+    app.run_preparation();
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "{:?}",
+        app.core.scoped.last_error
+    );
+    app.run_combination(0);
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "{:?}",
+        app.core.scoped.last_error
+    );
+    let result = app.current_static().unwrap();
+    let (_, member) = result
+        .member_forces
+        .iter()
+        .find(|(id, _)| *id == ElemId(0))
+        .unwrap();
+    let (_, faces) = result
+        .girder_column_face_forces
+        .iter()
+        .find(|(id, _)| *id == ElemId(0))
+        .unwrap();
+    assert!(faces[0].is_err());
+    let j = faces[1].as_ref().unwrap();
+    let xi = 1.0 - 250.0 * std::f64::consts::SQRT_2 / 4500.0;
+    let length_mm = f64::hypot(4500.0, 1500.0);
+    assert!((j.face.position_mm - xi * length_mm).abs() < 1e-8);
+    assert!(member.at.iter().all(|(pos, _)| (pos - xi).abs() > 1e-6));
+    let checked = app.current_design_results().unwrap();
+    let check = checked
+        .member_checks
+        .iter()
+        .find(|m| m.elem == ElemId(0))
+        .unwrap();
+    let row = check
+        .positions
+        .iter()
+        .find(|p| (p.xi - xi).abs() < 1e-12)
+        .unwrap();
+    let CheckOutcome::Checked(checked) = &row.outcome else {
+        panic!("{:?}", check.positions);
+    };
+    let demand_n = 1200.0 + 293_562_225.0 / (xi * length_mm);
+    let shear = checked
+        .components
+        .iter()
+        .find(|c| c.kind == CheckKind::Shear)
+        .unwrap();
+    assert!(
+        shear.detail.contains(&format!("QD={demand_n:.1} N")),
+        "{shear:?}"
+    );
+    assert!(checked
+        .components
+        .iter()
+        .any(|c| c.kind == CheckKind::Bending
+            && c.detail
+                .contains(&format!("|mz|={:.1}", j.forces.as_ref().unwrap()[5].abs()))));
 }

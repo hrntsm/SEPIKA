@@ -1,9 +1,8 @@
 use sepika_core::ids::{ElemId, LoadCaseId};
 use sepika_core::model::ElementKind;
 use sepika_design_jp::{
-    run_member_design_checks, CheckKind, CheckOutcome, DesignCtx, LoadTerm,
-    MemberDesignCheckOptions, MemberForcesAt, MemberKind, QdMethod, RcColumnLongTermShearInput,
-    RcDesign,
+    run_member_design_checks, CheckKind, CheckOutcome, LoadTerm, MemberDesignCheckOptions,
+    QdMethod, RcColumnLongTermShearInput,
 };
 use sepika_element::frame::beam::MemberForces;
 
@@ -239,48 +238,6 @@ fn common_product_entry_uses_required_force_components_for_qd1_and_minimum() {
                 assert_eq!(result.components.len(), 1);
                 assert_eq!(result.components[0].kind, CheckKind::Shear);
                 assert!(result.ratio().is_finite() && result.ratio() > 1.0);
-            }
-        }
-    }
-}
-
-#[test]
-fn time_history_without_seismic_design_shear_keeps_the_unchecked_bending_outcome() {
-    for circle in [false, true] {
-        let na_n = reference::axial_limit_n(circle);
-        let model = column_model(circle, na_n);
-        let ctx = DesignCtx {
-            kind: MemberKind::Column,
-            term: LoadTerm::Short,
-            length: 3_000.0,
-            rebar_material: Some(model.materials[1].clone()),
-            shear_rebar_material: Some(model.materials[1].clone()),
-            ..Default::default()
-        };
-        for (n, checked) in [(-0.5 * na_n, true), (-2.02 * na_n, false)] {
-            let forces = MemberForcesAt::from_local(
-                0.5,
-                [n, 1_000_000.0, 0.0, 0.0, 1_000_000.0, 2_000_000.0],
-            );
-            let outcomes: Vec<_> = RcDesign
-                .check_outcomes(
-                    &forces,
-                    &model.sections[0],
-                    &model.materials[0],
-                    &ctx,
-                    false,
-                )
-                .collect();
-            if checked {
-                assert!(
-                    matches!(outcomes.as_slice(), [CheckOutcome::Checked(result)] if result.components.iter().any(|component| component.kind == CheckKind::Shear && component.ratio > 1.0)),
-                    "{outcomes:?}"
-                );
-            } else {
-                assert!(
-                    matches!(outcomes.as_slice(), [CheckOutcome::Skipped { reason }] if reason.contains("許容曲げが非正")),
-                    "{outcomes:?}"
-                );
             }
         }
     }

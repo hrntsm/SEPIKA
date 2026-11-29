@@ -1,6 +1,6 @@
 # 床板筋の寄与を確認できないRC大梁による柱のせん断需要低減は保留する
 
-- Status: accepted
+- Status: partially superseded by ADR-0180（時刻歴の断面検定のみ廃止）
 - Date: 2026-11-25
 - Related: [#1936](https://github.com/hrntsm/SEPIKA/issues/1936)、[#1906](https://github.com/hrntsm/SEPIKA/issues/1906)
 

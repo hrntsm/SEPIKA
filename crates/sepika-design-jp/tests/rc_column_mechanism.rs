@@ -14,9 +14,7 @@ use sepika_core::model::{
     Story,
 };
 use sepika_core::section_shape::SectionShape;
-use sepika_design_jp::rc::{
-    compute_column_mechanism_sum_my, time_history_column_mechanism_sum_my, ColumnMechanismTopology,
-};
+use sepika_design_jp::rc::{compute_column_mechanism_sum_my, ColumnMechanismTopology};
 use sepika_design_jp::{
     run_member_design_checks, CheckKind, CheckOutcome, LoadTerm, MemberDesignCheckOptions, QdMethod,
 };
@@ -210,13 +208,16 @@ fn qd1_excludes_slab_supported_girder_yield_without_changing_qd2() {
     ] {
         let (mut model, edge) =
             fixture::column_with_slab_sensitive_head(column::column_model(false, 0.0), continuous);
-        let time_history_mechanism = |model: &Model| {
-            time_history_column_mechanism_sum_my(
+        let column_mechanism = |model: &Model| {
+            compute_column_mechanism_sum_my(
                 model,
                 &ColumnMechanismTopology::new(model),
                 &model.elements[COLUMN.index()],
-                [Some(-100_000.0); 2],
-                [Some(-100_000.0); 2],
+                -100_000.0,
+                -100_000.0,
+                -100_000.0,
+                -100_000.0,
+                1.0,
             )
             .unwrap()
         };
@@ -230,18 +231,22 @@ fn qd1_excludes_slab_supported_girder_yield_without_changing_qd2() {
             )
         };
         let bare_qd2 = qd2(&model);
-        let bare_th = time_history_mechanism(&model);
+        let bare_mechanism = column_mechanism(&model);
         assert_near(
-            *bare_th.qy.as_ref().unwrap().as_ref().unwrap() / height_mm,
+            *bare_mechanism.qy.as_ref().unwrap().as_ref().unwrap() / height_mm,
             bare_n,
             1e-6,
         );
         assert_qd1_shear_ratio(&model, bare_n / reference::COLUMN_ALLOWABLE_SHEAR_N);
         fixture::attach_slab(&mut model, edge);
         assert_qd1_shear_ratio(&model, slab_n / reference::COLUMN_ALLOWABLE_SHEAR_N);
-        let slab_th = time_history_mechanism(&model);
-        assert_near(slab_th.qy.unwrap().unwrap() / height_mm, slab_n, 1e-6);
-        assert_eq!(slab_th.qz.unwrap(), bare_th.qz.unwrap());
+        let slab_mechanism = column_mechanism(&model);
+        assert_near(
+            slab_mechanism.qy.unwrap().unwrap() / height_mm,
+            slab_n,
+            1e-6,
+        );
+        assert_eq!(slab_mechanism.qz.unwrap(), bare_mechanism.qz.unwrap());
 
         for method in [QdMethod::Qd1, QdMethod::Min] {
             let rows = check_stations(&model, method, Some(-100_000.0), forces, &[0.0, 0.5, 1.0]);
@@ -312,13 +317,16 @@ fn qd1_excludes_each_girder_supporting_a_split_attached_floor_plate() {
     fixture::attach_slab(&mut model, edge);
     let mut attached = model.slabs.pop().unwrap();
     let plate_section = attached.plate.section.take();
-    let time_history_qd1_n = |model: &Model| {
-        time_history_column_mechanism_sum_my(
+    let strong_qd1_n = |model: &Model| {
+        compute_column_mechanism_sum_my(
             model,
             &ColumnMechanismTopology::new(model),
             &model.elements[COLUMN.index()],
-            [Some(-100_000.0); 2],
-            [Some(-100_000.0); 2],
+            -100_000.0,
+            -100_000.0,
+            -100_000.0,
+            -100_000.0,
+            1.0,
         )
         .unwrap()
         .qy
@@ -337,7 +345,7 @@ fn qd1_excludes_each_girder_supporting_a_split_attached_floor_plate() {
             model.slabs.push(attached.clone());
         }
         assert_qd1_shear_ratio(&model, expected_n / reference::COLUMN_ALLOWABLE_SHEAR_N);
-        assert_near(time_history_qd1_n(&model), expected_n, 1e-6);
+        assert_near(strong_qd1_n(&model), expected_n, 1e-6);
         let rows = check_stations(
             &model,
             QdMethod::Qd1,
@@ -384,13 +392,16 @@ fn qd1_keeps_an_independent_girder_candidate_when_the_other_end_supports_a_slab(
             head_bars,
             foot_bars,
         );
-        let time_history_qd1_n = |model: &Model| {
-            time_history_column_mechanism_sum_my(
+        let strong_qd1_n = |model: &Model| {
+            compute_column_mechanism_sum_my(
                 model,
                 &ColumnMechanismTopology::new(model),
                 &model.elements[COLUMN.index()],
-                [Some(-100_000.0); 2],
-                [Some(-100_000.0); 2],
+                -100_000.0,
+                -100_000.0,
+                -100_000.0,
+                -100_000.0,
+                1.0,
             )
             .unwrap()
             .qy
@@ -399,13 +410,13 @@ fn qd1_keeps_an_independent_girder_candidate_when_the_other_end_supports_a_slab(
                 / 1500.0
         };
         assert_near(
-            time_history_qd1_n(&model),
+            strong_qd1_n(&model),
             reference::REVERSIBLE_ONE_BAR_FOOT_QD1_N,
             1e-6,
         );
         fixture::attach_slab(&mut model, slab_edge);
         assert_qd1_shear_ratio(&model, expected_n / reference::COLUMN_ALLOWABLE_SHEAR_N);
-        assert_near(time_history_qd1_n(&model), expected_n, 1e-6);
+        assert_near(strong_qd1_n(&model), expected_n, 1e-6);
     }
 }
 
@@ -432,7 +443,7 @@ fn qd1_new_head_yield_requires_the_girders_to_bend_about_the_column_axis() {
             fixture::column_with_reversible_girders(column::column_model(false, 0.0), 2, 4);
         model.nodes[2].coord = [4000.0, far_y, far_z];
         model.elements[1].local_axis.ref_vector = reference;
-        assert_time_history_qd1_demand(&model, expected_n);
+        assert_strong_qd1_demand(&model, expected_n);
     }
 }
 
@@ -530,21 +541,24 @@ fn qd1_issue1970_requires_matching_real_bending_axes_for_both_head_candidates() 
                 strong_ratio
             };
             assert_qd1_shear_ratio(&model, expected_ratio);
-            assert_time_history_qd1_demand(&model, expected_n);
+            assert_strong_qd1_demand(&model, expected_n);
         }
     }
 }
 
-fn assert_time_history_qd1_demand(model: &Model, expected_n: f64) {
-    let time_history = time_history_column_mechanism_sum_my(
+fn assert_strong_qd1_demand(model: &Model, expected_n: f64) {
+    let mechanism = compute_column_mechanism_sum_my(
         model,
         &ColumnMechanismTopology::new(model),
         &model.elements[COLUMN.index()],
-        [Some(-100_000.0); 2],
-        [Some(-100_000.0); 2],
+        -100_000.0,
+        -100_000.0,
+        -100_000.0,
+        -100_000.0,
+        1.0,
     )
     .unwrap();
-    assert_near(time_history.qy.unwrap().unwrap() / 1500.0, expected_n, 1e-6);
+    assert_near(mechanism.qy.unwrap().unwrap() / 1500.0, expected_n, 1e-6);
 }
 
 #[test]
@@ -570,7 +584,7 @@ fn qd1_issue1970_excludes_legacy_terminal_head_and_foot_candidates_with_rotated_
         terminal_foot.elements[6].local_axis.ref_vector = axis_reference;
         for (model, expected_n) in [(&terminal_head, head_n), (&terminal_foot, foot_n)] {
             assert_qd1_shear_ratio(model, expected_n / reference::COLUMN_ALLOWABLE_SHEAR_N);
-            assert_time_history_qd1_demand(model, expected_n);
+            assert_strong_qd1_demand(model, expected_n);
         }
     }
 }
@@ -665,7 +679,7 @@ fn qd1_issue1970_far_end_eccentricity_does_not_confirm_the_same_mechanism_as_sec
         girder.local_axis.ref_vector = reference_axis;
         girder.end_offsets_mm[1] = far_offset;
         assert_qd1_shear_ratio(&model, expected_n / reference::COLUMN_ALLOWABLE_SHEAR_N);
-        assert_time_history_qd1_demand(&model, expected_n);
+        assert_strong_qd1_demand(&model, expected_n);
     }
 }
 
@@ -704,7 +718,7 @@ fn qd1_issue1970_applies_end_conditions_to_a_skew_girder_outside_the_plan_assign
         girder.end_cond[0] = connection;
         girder.end_offsets_mm[1][1] = far_offset_y_mm;
         assert_qd1_shear_ratio(&model, expected_n / reference::COLUMN_ALLOWABLE_SHEAR_N);
-        assert_time_history_qd1_demand(&model, expected_n);
+        assert_strong_qd1_demand(&model, expected_n);
     }
 }
 
@@ -820,7 +834,7 @@ fn qd1_issue1970_unconfirmed_axis_without_end_axial_is_incomplete_only_for_that_
             );
         }
     }
-    assert_time_history_qd1_demand(&standard, reference::THREE_BAR_COLUMN_ENDS_QD1_N);
+    assert_strong_qd1_demand(&standard, reference::THREE_BAR_COLUMN_ENDS_QD1_N);
 
     for method in [QdMethod::Qd1, QdMethod::Min] {
         let mut axial_bending_ng = forces;

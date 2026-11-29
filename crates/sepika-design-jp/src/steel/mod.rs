@@ -755,7 +755,6 @@ impl StaticColumnSectionCheck {
 enum SteelCheckScope {
     Ordinary,
     StaticColumn(StaticColumnSectionCheck),
-    TimeHistory,
     SecondaryPost,
 }
 
@@ -776,7 +775,6 @@ pub enum SteelBeamMomentDiagram {
 }
 
 pub(crate) use beam::beam_lateral_buckling_length;
-pub use column::ColumnStrongBendingCheck;
 
 impl DesignCheck for SteelDesign {
     fn check(
@@ -807,177 +805,8 @@ impl SteelDesign {
         mat: &Material,
         ctx: &DesignCtx,
     ) -> impl Iterator<Item = CheckOutcome> {
-        self.check_outcomes_in_scope(forces, sec, mat, ctx, SteelCheckScope::Ordinary)
-    }
-
-    fn check_outcomes_in_scope(
-        &self,
-        forces: &MemberForcesAt,
-        sec: &Section,
-        mat: &Material,
-        ctx: &DesignCtx,
-        scope: SteelCheckScope,
-    ) -> impl Iterator<Item = CheckOutcome> {
-        let mut incomplete = None;
-        let outcome = self.check_section(forces, sec, mat, ctx, scope, &mut incomplete);
+        let (outcome, incomplete) = self.check_with_incomplete(forces, sec, mat, ctx);
         crate::member_design_check::strength_outcomes(outcome, incomplete.as_deref())
-    }
-
-    /// 確認済み単一区間の同一時刻の最大強軸曲げを短期照査する。
-    /// 補剛長は mm、最大曲げ位置の断面力は同じ区間分布の応答を指定する。適用外は理由付きエラー。
-    pub fn time_history_column_strong_bending(
-        &self,
-        sec: &Section,
-        mat: &Material,
-        ctx: &DesignCtx,
-        lb_mm: f64,
-        span: &sepika_element::frame::member_load::FrameStrongBendingSpan,
-        peak: &MemberForcesAt,
-    ) -> Result<ColumnStrongBendingCheck, String> {
-        column::time_history_column_strong_bending(sec, mat, ctx, lb_mm, span, peak)
-    }
-
-    /// 上下対称H形鋼柱の強軸曲げ [N·mm] が材料の許容上限を超える場合だけ、独立した不適合の比を返す。
-    pub fn time_history_column_bending_material_failure(
-        &self,
-        mz_nmm: f64,
-        sec: &Section,
-        mat: &Material,
-        ctx: &DesignCtx,
-    ) -> Option<f64> {
-        column::strong_bending_material_excess(mz_nmm, sec, mat, ctx).map(|(_, _, ratio)| ratio)
-    }
-
-    /// 対称H形鋼柱の強軸横座屈は別途区間で照査する。
-    /// 強軸曲げを含む行では既知の不適合のみを返し、包絡は成分を組み合わせない。
-    pub fn check_time_history_h_column_section(
-        &self,
-        forces: &MemberForcesAt,
-        sec: &Section,
-        mat: &Material,
-        ctx: &mut DesignCtx,
-        envelope: bool,
-    ) -> Vec<CheckOutcome> {
-        if forces.mz == 0.0 {
-            return self
-                .check_outcomes_in_scope(forces, sec, mat, ctx, SteelCheckScope::TimeHistory)
-                .collect();
-        }
-        let mut outcomes = Vec::new();
-        let mut known_checks = |sample: MemberForcesAt, ctx: &DesignCtx| {
-            outcomes.extend(
-                self.check_outcomes_in_scope(&sample, sec, mat, ctx, SteelCheckScope::TimeHistory)
-                    .filter_map(|outcome| {
-                        let CheckOutcome::Checked(mut result) = outcome else {
-                            return None;
-                        };
-                        result.components.retain(|c| c.ratio > 1.0);
-                        (!result.components.is_empty()).then_some(CheckOutcome::Checked(result))
-                    }),
-            );
-        };
-
-        let strong_issue = if envelope {
-            None
-        } else {
-            column::confirmed_time_history_strong_modulus(sec).err()
-        };
-        if envelope || strong_issue.is_some() {
-            for (component, value) in [forces.n, forces.qy, forces.qz, 0.0, forces.my]
-                .into_iter()
-                .enumerate()
-                .filter(|(_, value)| *value != 0.0)
-            {
-                let mut isolated = [0.0; 6];
-                isolated[component] = value;
-                known_checks(MemberForcesAt::from_local(forces.pos, isolated), ctx);
-            }
-            if let Some(failure) =
-                column::strong_bending_material_failure(forces, sec, mat, ctx, None)
-            {
-                outcomes.push(failure);
-            }
-        } else {
-            let previous_length = ctx.column_lateral_buckling_length.replace(Err(
-                "横座屈を考慮する組合せはこの評価位置だけから確定できません",
-            ));
-            known_checks(forces.clone(), ctx);
-            ctx.column_lateral_buckling_length = previous_length;
-        }
-
-        if let Some(reason) = strong_issue {
-            outcomes.push(CheckOutcome::Skipped {
-                reason: reason.into(),
-            });
-        }
-        if let Some(reason) = steel_torsion_reason(forces, sec) {
-            outcomes.push(CheckOutcome::Skipped {
-                reason: reason.into(),
-            });
-        }
-        if forces.n != 0.0 || forces.my != 0.0 || forces.qz != 0.0 {
-            let reason = if envelope {
-                "時刻歴の成分別包絡から、横座屈を考慮する組合せの適否は確定できません"
-            } else {
-                "軸力・弱軸曲げ・弱軸せん断との横座屈を考慮する組合せは未算定です"
-            };
-            outcomes.push(CheckOutcome::Skipped {
-                reason: reason.into(),
-            });
-        }
-        outcomes
-    }
-
-    /// 成分別の時刻歴包絡では、単一補剛区間の強軸曲げと組合せは未算定とする。
-    /// その場合は各成分だけから確定する不適合を別行で返す。
-    pub fn check_time_history_envelope_outcomes(
-        &self,
-        forces: &MemberForcesAt,
-        sec: &Section,
-        mat: &Material,
-        ctx: &mut DesignCtx,
-    ) -> Vec<CheckOutcome> {
-        let (lb, partial) = beam_lateral_buckling_length(ctx, forces.pos);
-        if ctx.kind != MemberKind::Girder
-            || !is_symmetric_h_section(sec)
-            || !lb.is_finite()
-            || lb <= 1e-9
-            || partial
-            || forces.mz == 0.0
-        {
-            return self
-                .check_outcomes_in_scope(forces, sec, mat, ctx, SteelCheckScope::TimeHistory)
-                .collect();
-        }
-        let diagram = std::mem::take(&mut ctx.steel_beam_moment_diagram);
-        let mut outcomes = Vec::new();
-        for (axis, force) in [
-            forces.n, forces.qy, forces.qz, forces.mx, forces.my, forces.mz,
-        ]
-        .into_iter()
-        .enumerate()
-        .filter(|(_, force)| *force != 0.0)
-        {
-            let mut isolated = [0.0; 6];
-            isolated[axis] = force;
-            let single = MemberForcesAt::from_local(forces.pos, isolated);
-            if let CheckOutcome::Checked(mut result) = self.check(&single, sec, mat, ctx) {
-                result
-                    .components
-                    .retain(|c| c.ratio.is_finite() && c.ratio > 1.0);
-                if !result.components.is_empty() {
-                    outcomes.push(CheckOutcome::Checked(result));
-                }
-            }
-        }
-        ctx.steel_beam_moment_diagram = diagram;
-        let mut reason = "単一補剛区間の強軸曲げ分布を確認できず、横座屈を考慮した強軸曲げは未算定です。時刻歴の成分別包絡から同時に作用する組合せを確定できません".to_owned();
-        if let Some(issue) = steel_torsion_reason(forces, sec) {
-            reason.push('。');
-            reason.push_str(issue);
-        }
-        outcomes.push(CheckOutcome::Skipped { reason });
-        outcomes
     }
 
     pub(crate) fn check_with_incomplete(
@@ -1109,7 +938,7 @@ impl SteelDesign {
                 })
             {
                 if let Some(CheckOutcome::Checked(bending)) = material_cap().and_then(|cap| {
-                    column::strong_bending_material_failure(forces, sec, mat, ctx, Some(cap))
+                    column::strong_bending_material_failure(forces, sec, mat, ctx, cap)
                 }) {
                     result.basis.push('。');
                     result.basis.push_str(&bending.basis);
@@ -1143,7 +972,7 @@ impl SteelDesign {
                     }));
                 }
                 if let Some(CheckOutcome::Checked(bending)) =
-                    column::strong_bending_material_failure(forces, sec, mat, ctx, Some(f_cap_mpa))
+                    column::strong_bending_material_failure(forces, sec, mat, ctx, f_cap_mpa)
                 {
                     components.extend(bending.components);
                 }
@@ -1172,52 +1001,6 @@ impl SteelDesign {
             }
         }
         (outcome, incomplete)
-    }
-
-    /// 上下非対称組立H形鋼柱の圧縮・強軸曲げに対し、上下縁の支配比と併記する未算定理由を返す。
-    /// 検定比は座屈等の未算定時には下限となり、1以下でも適合を確定できない。
-    pub fn asymmetric_column_section_check(
-        &self,
-        forces: &MemberForcesAt,
-        sec: &Section,
-        mat: &Material,
-        ctx: &DesignCtx,
-    ) -> Result<(f64, Vec<&'static str>), String> {
-        let shape = sec
-            .shape
-            .as_ref()
-            .filter(|shape| ctx.kind == MemberKind::Column && shape.is_asymmetric_built_h())
-            .ok_or("上下非対称組立H形鋼柱の断面が必要です")?;
-        if let Some(reason) = steel_torsion_reason(forces, sec) {
-            return Err(reason.into());
-        }
-        if ![forces.n, forces.mz, forces.my, forces.qy, forces.qz]
-            .iter()
-            .all(|v| v.is_finite())
-        {
-            return Err("断面力が非有限です".into());
-        }
-        if forces.n > 0.0 {
-            return Err(if forces.mz != 0.0 {
-                "引張軸力と強軸曲げが同時に作用する場合の上下非対称断面の適用条件が未確定です"
-            } else {
-                "引張軸力のみの位置は軸力極値の照査で確認してください"
-            }
-            .into());
-        }
-        let f = crate::material_strength::section_steel_f(sec, Some(mat))?;
-        let [strong, weak] = built_h_shear_reasons(forces, sec, true, true, None);
-        let combined = h_column_weak_shear_combination_reason(forces, sec, true, None);
-        let stress = column::asymmetric_built_h_section_stress(
-            forces,
-            sec,
-            shape,
-            mat,
-            ctx,
-            f,
-            [combined, strong, weak],
-        )?;
-        Ok((stress.ratio, stress.unavailable))
     }
 
     pub(crate) fn check_secondary_post(
@@ -1306,12 +1089,7 @@ impl SteelDesign {
         let asymmetric_girder =
             asymmetric_built_h.filter(|_| ctx.kind == MemberKind::Girder && forces.mz != 0.0);
         let symmetric_h_column = ctx.kind == MemberKind::Column && symmetric_h_web(sec).is_some();
-        let ordinary_weak_h_column = symmetric_h_column
-            && matches!(
-                scope,
-                SteelCheckScope::Ordinary | SteelCheckScope::StaticColumn(_)
-            )
-            && forces.my != 0.0;
+        let ordinary_weak_h_column = symmetric_h_column && !secondary_post && forces.my != 0.0;
         let check_plate_slenderness = if forces.my == 0.0 {
             forces.n < 0.0 || forces.mz != 0.0
         } else {

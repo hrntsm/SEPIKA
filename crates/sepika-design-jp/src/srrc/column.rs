@@ -583,7 +583,6 @@ pub(crate) fn src_column_check(
     f_value: f64,
     fc_raw: f64,
     missing_gravity: bool,
-    ordinary_shear_issue: Option<&str>,
     main_rebar_valid: bool,
     shear_rebar_valid: bool,
 ) -> (CheckResult, Option<String>) {
@@ -678,11 +677,7 @@ pub(crate) fn src_column_check(
 
         let ma_z = src_column_axis_ma(n_design, rnc, rnt, sa, s_ft, s_fc, sz_z, s_mo_z, &curve_z);
         let ma_y = src_column_axis_ma(n_design, rnc, rnt, sa, s_ft, s_fc, sz_y, s_mo_y, &curve_y);
-        if !long_term
-            && !short_seismic
-            && ordinary_shear_issue.is_none()
-            && (rnt..=rnc).contains(&n_design)
-        {
+        if !long_term && !short_seismic && (rnt..=rnc).contains(&n_design) {
             short_demands = [
                 (forces.qy, forces.mz, s_mo_z, ma_z),
                 (forces.qz, forces.my, s_mo_y, ma_y),
@@ -762,9 +757,6 @@ pub(crate) fn src_column_check(
         .join("。");
         (!reason.is_empty()).then(|| format!("SRC柱検定: {reason}"))
     };
-    if ordinary_shear_issue.is_some() {
-        return (result, incomplete_reason(ordinary_shear_issue));
-    }
     let rc_shear_available = [props_z.pw, props_y.pw].map(|pw| shear_rebar_valid || pw == 0.0);
     let demand_n = match src_column_seismic_qd(
         forces,
@@ -1038,13 +1030,6 @@ mod tests {
         assert!(
             (shear.ratio - 1.223_554_300_050_953).abs() < 1e-9,
             "{shear:?}"
-        );
-        let time_history: Vec<_> = crate::SrcDesign
-            .check_time_history_outcomes(&forces, &sec, &mat, &ctx, false)
-            .collect();
-        assert!(
-            matches!(time_history.as_slice(), [crate::CheckOutcome::Skipped { reason }] if reason.contains("時刻歴の地震内力")),
-            "{time_history:?}"
         );
         let pure_shear = MemberForcesAt { mz: 0.0, ..forces };
         let outcome = crate::SrcDesign.check(&pure_shear, &sec, &mat, &ctx);

@@ -663,7 +663,6 @@ pub(crate) fn beam_check(
         .into_iter()
         .all(|value| value.is_finite() && value > 0.0);
     let is_min = seismic_qd.is_some_and(|qd| qd.method == QdMethod::Min);
-    let mixed_min = is_min && qd1_haunches.is_some_and(|haunches| haunches.mixes_response_steps());
     let mut qd1_n = None;
     let adopted_qd = if !shear_reference_valid {
         None
@@ -690,7 +689,7 @@ pub(crate) fn beam_check(
     } else {
         Some(forces.qy.abs())
     }
-    .filter(|_| !mixed_min && forces.mz.is_finite());
+    .filter(|_| forces.mz.is_finite());
     let q_design = adopted_qd.filter(|_| forces.qy.is_finite());
     let bond_demand =
         if qd1_haunches.is_some() && seismic_qd.is_some_and(|qd| qd.method == QdMethod::Qd1) {
@@ -706,14 +705,8 @@ pub(crate) fn beam_check(
                 if let Some(qd1_n) = qd1_n {
                     detail.push_str(&format!("。確認済みの設計用せん断力QD1={qd1_n:.1} N"));
                 }
-                if mixed_min {
-                    detail.push_str(
-                        "。minの採用QDとそれを用いる付着検定は異時刻の包絡からは確定しません",
-                    );
-                } else if is_min {
-                    if let Some(q_design) = q_design {
-                        detail.push_str(&format!("、採用QD={q_design:.1} N"));
-                    }
+                if let Some(q_design) = q_design.filter(|_| is_min) {
+                    detail.push_str(&format!("、採用QD={q_design:.1} N"));
                 }
                 *section_issue = combine_incomplete_reasons(section_issue.take(), Some(&detail));
                 None

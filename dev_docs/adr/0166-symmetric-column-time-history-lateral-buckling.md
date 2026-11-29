@@ -1,6 +1,6 @@
 # 上下対称H形鋼柱の時刻歴横座屈を同時刻・補剛区間で照査する
 
-Status: accepted
+Status: superseded by ADR-0180
 
 Related: [#1953](https://github.com/hrntsm/SEPIKA/issues/1953)、[ADR 0148](0148-steel-calculation-sources.md)、[ADR 0118](0118-asymmetric-column-time-history-peaks.md)
 

@@ -403,21 +403,11 @@ pub(super) fn column_check(
     };
     let n_design = -forces.n;
     let mut bending_issue = None;
-    let missing_gravity = ctx.seismic_qd.as_ref().is_some_and(|qd| {
-        strict_gravity
-            && ([1, 2]
-                .into_iter()
-                .any(|index| super::column_qd2_reference_issue(qd, forces.pos, index).is_some())
-                || qd1_mechanism(ctx).is_some_and(|m| m.missing_gravity_axial))
-    });
     let girder_yield_held =
         qd1_mechanism(ctx).is_some_and(|m| m.girder_yield_holds.iter().any(Option::is_some));
     let finish_bending = |bending_issue: Option<String>, incomplete: &mut Option<String>| {
         if let Some(reason) = bending_issue {
-            if !(ordinary
-                || short_force_issue
-                || strict_gravity && (missing_gravity || girder_yield_held || incomplete.is_some()))
-            {
+            if !(ordinary || short_force_issue) {
                 return Err(CheckOutcome::Skipped { reason });
             }
             *incomplete = combine_incomplete_reasons(incomplete.take(), Some(&reason));
@@ -1182,7 +1172,6 @@ mod tests {
         ctx_dirs_missing.column_sum_my = Some(ColumnMechanism {
             qy: Ok(None),
             qz: Ok(None),
-            missing_gravity_axial: false,
             girder_yield_holds: [None, None],
             excluded_girder_axes: [false; 2],
         });

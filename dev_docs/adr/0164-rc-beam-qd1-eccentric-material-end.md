@@ -1,6 +1,6 @@
 # 偏心で実柱面を取れないRC梁端は実材端で検定する
 
-Status: accepted
+Status: partially superseded by ADR-0180（時刻歴の断面検定のみ廃止）
 
 Related: [#1882](https://github.com/hrntsm/SEPIKA/issues/1882)、[ADR 0162](0162-rc-beam-qd1-slab-reinforcement-source.md)、[ADR 0163](0163-rc-beam-qd1-support-path.md)
 
