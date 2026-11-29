@@ -7008,6 +7008,293 @@ fn tip_seismic_app() -> App {
 }
 
 #[test]
+fn tip_sync_keeps_independent_cases_without_accepting_incomplete_preparation() {
+    use sepika_core::{
+        ids::{ElemId, MaterialId, NodeId, SectionId, SlabId},
+        model::{
+            AreaLoad, ElementData, FrameSectionUse, LoadCase, LoadCaseKind, LoadCombination,
+            LoadSource, LoadTransfer, Material, MemberLoadKind, NodalLoad, RegionAnchor, Section,
+            SlabTipLoad, SlabUsage,
+        },
+    };
+
+    let a = LoadCaseId(2);
+    let b = LoadCaseId(3);
+    let dl = LoadCaseId(0);
+    let ll_frame = LoadCaseId(4);
+    let ll_seismic = LoadCaseId(5);
+    let standard = [dl, ll_frame, ll_seismic];
+    for full_preparation in [true, false] {
+        let sync = if full_preparation {
+            App::run_preparation
+        } else {
+            App::sync_gravity_load_cases_action
+        };
+        for (b_case, b_intensity, surface) in [
+            (b, 2.0, false),
+            (a, 2.0, false),
+            (dl, 2.0, false),
+            (dl, 0.0, true),
+        ] {
+            let mut app = tip_seismic_app();
+            let manual = NodalLoad::manual(NodeId(3), [0., 0., -500., 0., 0., 0.]);
+            let model = &mut app.core.model;
+            model.load_cases[dl.index()].name = DL_CASE_NAME.into();
+            model.load_cases[a.index()].name = "先端A".into();
+            model.load_cases[a.index()].kind = LoadCaseKind::Other;
+            model.load_cases.push(LoadCase {
+                origin: Default::default(),
+                id: b,
+                name: "先端B".into(),
+                kind: LoadCaseKind::Other,
+                nodal: vec![manual.clone()],
+                member: Vec::new(),
+            });
+            for (id, name, kind) in [
+                (ll_frame, LL_FRAME_CASE_NAME, LoadCaseKind::Live),
+                (ll_seismic, LL_SEISMIC_CASE_NAME, LoadCaseKind::LiveSeismic),
+            ] {
+                model.load_cases.push(LoadCase {
+                    origin: Default::default(),
+                    id,
+                    name: name.into(),
+                    kind,
+                    nodal: vec![manual.clone()],
+                    member: Vec::new(),
+                });
+            }
+            model.slabs[0].plate.usage = Some(SlabUsage::Office);
+            for case in standard {
+                let tip = model.slabs[0].tip_loads[0].clone();
+                model.slabs[0].tip_loads.push(SlabTipLoad { case, ..tip });
+            }
+            model.elements.push(ElementData {
+                id: ElemId(3),
+                nodes: [NodeId(0), NodeId(1)].into_iter().collect(),
+                ..model.elements[2].clone()
+            });
+            let column = SectionId(3);
+            model.sections.push(Section {
+                id: column,
+                name: "取付き柱".into(),
+                frame_use: Some(FrameSectionUse::Column),
+                ..model.sections[0].clone()
+            });
+            let massless = MaterialId(model.materials.len() as u32);
+            model.materials.push(Material {
+                id: massless,
+                name: "重量なし".into(),
+                density: 0.0,
+                ..model.materials[0].clone()
+            });
+            let slab_section = SectionId(4);
+            model.sections.push(Section {
+                id: slab_section,
+                name: "床B".into(),
+                material: Some(massless),
+                ..model.sections[2].clone()
+            });
+            let mut slab = Slab {
+                id: SlabId(1),
+                shape: SlabShape::Attached {
+                    anchor: RegionAnchor::Line {
+                        nodes: [NodeId(0), NodeId(1)],
+                        span: [0.25, 0.75],
+                        transfer: LoadTransfer::Anchor,
+                    },
+                    extent: [1500.0; 2],
+                },
+                reference_story: None,
+                vertical_eccentricity_mm: None,
+                ..model.slabs[0].clone()
+            };
+            slab.plate.section = Some(slab_section);
+            slab.plate.usage = None;
+            slab.tip_loads.truncate(1);
+            slab.tip_loads[0].case = b_case;
+            model.slabs.push(slab);
+            init_test_slab_placements(model);
+            model.combinations.push(LoadCombination {
+                name: "同期拒否のケースに依存".into(),
+                terms: vec![(b_case, 1.0)],
+            });
+            for id in standard {
+                model.combinations.push(LoadCombination {
+                    name: format!("標準 {}", id.0),
+                    terms: vec![(id, 1.0)],
+                });
+            }
+            app.run_static_all();
+            assert!(
+                app.core.scoped.last_error.is_none(),
+                "{:?}",
+                app.core.scoped.last_error
+            );
+            assert!(app
+                .core
+                .scoped
+                .results
+                .as_ref()
+                .unwrap()
+                .combos
+                .iter()
+                .any(|(name, _)| name == "同期拒否のケースに依存"));
+            let results = app.core.scoped.results.as_ref().unwrap();
+            for id in standard {
+                assert!(results
+                    .statics
+                    .iter()
+                    .any(|(key, _)| *key == StaticCaseKey::User(id)));
+                let combo = format!("標準 {}", id.0);
+                assert!(results.combos.iter().any(|(name, _)| *name == combo));
+            }
+
+            let model = &mut app.core.model;
+            model.elements[3].section = Some(column);
+            model.slabs[0].tip_loads[0].intensity = 3.0;
+            model.slabs[0].tip_loads[1].intensity = 4.0;
+            model.slabs[1].tip_loads[0].intensity = b_intensity;
+            if surface {
+                model.slabs[1].plate.loads.push(AreaLoad {
+                    kind: "仕上げ".into(),
+                    value: 0.001,
+                });
+            }
+            for id in standard {
+                model.load_cases[id.index()].nodal.push(NodalLoad {
+                    source: LoadSource::WallSelfWeight,
+                    ..manual.clone()
+                });
+            }
+            let before = model.clone();
+            assert_eq!(
+                sepika_job::auto_loads::compute_gravity_auto_load_cases(&before).is_err(),
+                surface
+            );
+            assert!(before.load_cases[b_case.index()]
+                .member
+                .iter()
+                .any(|load| load.source == LoadSource::SlabTip));
+            for id in standard {
+                assert!(before.load_cases[id.index()]
+                    .member
+                    .iter()
+                    .any(|load| load.source == LoadSource::Auto));
+                assert!(before.load_cases[id.index()]
+                    .member
+                    .iter()
+                    .any(|load| load.source == LoadSource::SlabTip));
+            }
+            let old_revision = app.core.scoped.undo.revision();
+            sync(&mut app);
+
+            let error = app.core.scoped.last_error.as_deref().unwrap();
+            assert!(
+                error.contains("Slab 1") && error.contains("大梁用途"),
+                "{error}"
+            );
+            let model = &app.core.model;
+            assert_eq!(model.slabs, before.slabs);
+            assert_eq!(model.elements, before.elements);
+            assert_eq!(model.load_cases[b.index()].nodal, [manual]);
+            assert!(model.load_cases[b_case.index()]
+                .member
+                .iter()
+                .all(|load| load.source != LoadSource::SlabTip));
+            let a_tips: Vec<_> = model.load_cases[a.index()]
+                .member
+                .iter()
+                .filter(|load| load.source == LoadSource::SlabTip)
+                .collect();
+            if b_case == a {
+                assert!(a_tips.is_empty());
+            } else {
+                assert_eq!(a_tips.len(), 1);
+                assert_eq!(a_tips[0].elem, ElemId(2));
+                assert_eq!(a_tips[0].dir, [1.0, 0.0, 0.0]);
+                assert!(matches!(
+                    a_tips[0].kind,
+                    MemberLoadKind::Distributed {
+                        w1: 3.0,
+                        w2: 3.0,
+                        ..
+                    }
+                ));
+            }
+            let results = app.core.scoped.results.as_ref().unwrap();
+            for id in standard {
+                let case = &model.load_cases[id.index()];
+                let previous = &before.load_cases[id.index()];
+                if full_preparation || surface || id == b_case {
+                    assert_eq!(
+                        case.nodal.iter().collect::<Vec<_>>(),
+                        previous
+                            .nodal
+                            .iter()
+                            .filter(|load| load.source == LoadSource::Manual)
+                            .collect::<Vec<_>>()
+                    );
+                    assert_eq!(
+                        case.member.iter().collect::<Vec<_>>(),
+                        previous
+                            .member
+                            .iter()
+                            .filter(|load| load.source == LoadSource::Manual)
+                            .collect::<Vec<_>>()
+                    );
+                    assert!(results
+                        .statics
+                        .iter()
+                        .all(|(key, _)| *key != StaticCaseKey::User(id)));
+                    let combo = format!("標準 {}", id.0);
+                    assert!(!results.combos.iter().any(|(name, _)| *name == combo));
+                } else {
+                    assert!(case
+                        .member
+                        .iter()
+                        .any(|load| load.source == LoadSource::Auto));
+                    if id == dl {
+                        assert!(case
+                            .member
+                            .iter()
+                            .any(|load| load.source == LoadSource::SlabTip
+                                && matches!(
+                                    load.kind,
+                                    MemberLoadKind::Distributed {
+                                        w1: 4.0,
+                                        w2: 4.0,
+                                        ..
+                                    }
+                                )));
+                    }
+                }
+            }
+            assert!(results
+                .statics
+                .iter()
+                .all(|(key, _)| *key != StaticCaseKey::User(b_case)));
+            assert!(results
+                .combos
+                .iter()
+                .all(|(name, _)| name != "同期拒否のケースに依存"));
+            assert!(app.core.scoped.undo.revision() > old_revision);
+            let revision = app.core.scoped.undo.revision();
+            sync(&mut app);
+            assert_eq!(app.core.scoped.undo.revision(), revision);
+            if full_preparation || surface || b_case == dl {
+                let after = app.core.model.clone();
+                app.core.scoped.undo.undo(&mut app.core.model);
+                assert!(app.core.model.eq_ignoring_dofmap(&before));
+                app.core.scoped.undo.redo(&mut app.core.model);
+                assert!(app.core.model.eq_ignoring_dofmap(&after));
+            }
+            app.start_load_case_job(a);
+            assert!(app.core.scoped.job.is_none(), "共通準備の失敗を迂回しない");
+        }
+    }
+}
+
+#[test]
 fn tip_ex_ey_failure_invalidates_previous_case_combo_and_display() {
     use sepika_core::ids::NodeId;
     use sepika_core::model::{LoadCombination, NodalLoad};

@@ -3,9 +3,9 @@
 //! **解析の直前に必ず通すこと。** 前処理を省くと、仕口パネルのない剛性で解いたり、
 //! 地震力ゼロで増分解析したりすることになる。
 
-use sepika_core::model::Model;
 use sepika_core::region_rebuild::rebuild_floor_regions;
 use sepika_core::wall_region_rebuild::rebuild_wall_regions;
+use sepika_core::{ids::LoadCaseId, model::Model};
 use sepika_element::springs::panel_gen::{
     apply_auto_panel_zones, validate_panel_generation_references,
 };
@@ -13,6 +13,7 @@ use sepika_element::springs::panel_gen::{
 use crate::auto_loads::{
     apply_auto_load_cases, apply_tip_loads, clear_failed_tip_seismic_cases,
     compute_gravity_auto_load_cases, compute_seismic_auto_load_cases, compute_tip_loads,
+    sync_gravity_and_tip_loads,
 };
 use crate::error::JobError;
 use crate::settings::AnalysisSettings;
@@ -288,7 +289,7 @@ pub fn apply_rigid_zones_and_panels(
 }
 
 /// 解析前処理を一括で行う（剛域・仕口パネル・荷重ケースの自動同期）。
-/// 部材荷重方向が不正、または仕口パネル生成前の参照検査に失敗した場合はモデルを変更しない。
+/// 失敗時の荷重の扱いは [`prepare_model`] と同じ。
 pub fn prepare_model_for_analysis(
     model: &mut Model,
     settings: &AnalysisSettings,
@@ -298,14 +299,18 @@ pub fn prepare_model_for_analysis(
 }
 
 /// 階に依存する準備では FL・ΔSL の明示入力を要求し、不足・所属不成立時は停止する。
-/// 階を持たない低水準の重力解析は `initialize_stories = false` で利用できる。
-/// 部材荷重方向が不正、または仕口パネル生成前の参照検査に失敗した場合はモデルを変更しない。
+/// 事前の参照・断面・部材荷重方向の検査で拒否された場合、モデルを変更しない。
+/// 算定に失敗した場合は、標準重力ケースの旧派生荷重を除き、独立した先端荷重だけを同期してエラーを返す。
 pub fn prepare_model(
     model: &mut Model,
     settings: &AnalysisSettings,
     design_period: Option<f64>,
     initialize_stories: bool,
 ) -> Result<PrepareReport, JobError> {
+    prepare_model_for_load_sync(model, settings, design_period, initialize_stories).0
+}
+
+fn validate_preparation_inputs(model: &Model) -> Result<(), JobError> {
     model
         .validate_wall_primary_materials()
         .map_err(JobError::InvalidInput)?;
@@ -324,36 +329,49 @@ pub fn prepare_model(
         .map_err(JobError::InvalidInput)?;
     model
         .validate_section_properties()
-        .map_err(|e| JobError::InvalidInput(e.to_string()))?;
-    if initialize_stories || !model.stories.is_empty() {
-        if let Err(error) = model.validate_story_structure_inputs() {
-            invalidate_design_weights(model);
-            return Err(JobError::InvalidInput(error));
-        }
+        .map_err(|e| JobError::InvalidInput(e.to_string()))
+}
+
+/// [`prepare_model`] と同じ準備を行い、荷重同期を拒否したケース ID と理由も返す。
+pub fn prepare_model_for_load_sync(
+    model: &mut Model,
+    settings: &AnalysisSettings,
+    design_period: Option<f64>,
+    initialize_stories: bool,
+) -> (Result<PrepareReport, JobError>, Vec<(LoadCaseId, String)>) {
+    if let Err(error) = validate_preparation_inputs(model) {
+        return (Err(error), Vec::new());
     }
-    let mut work = model.clone();
-    let _ = work.anchorize_secondary_members();
-    work.rebuild_assignment_regions()
-        .map_err(JobError::InvalidInput)?;
-    let report = prepare_work_model(&mut work, settings, design_period, initialize_stories);
-    match report {
-        Ok(report) => {
-            *model = work;
-            Ok(report)
+    let story_inputs = if initialize_stories || !model.stories.is_empty() {
+        model.validate_story_structure_inputs()
+    } else {
+        Ok(())
+    };
+    let error = if let Err(error) = story_inputs {
+        JobError::InvalidInput(error)
+    } else {
+        let mut work = model.clone();
+        let _ = work.anchorize_secondary_members();
+        if let Err(error) = work.rebuild_assignment_regions() {
+            return (Err(JobError::InvalidInput(error)), Vec::new());
         }
-        Err(error) => {
-            let seismic = compute_seismic_auto_load_cases(model, settings, design_period);
-            invalidate_design_weights(model);
-            if seismic.notices.is_empty() {
-                Err(error)
-            } else {
-                Err(JobError::InvalidInput(format!(
-                    "{error}; {}",
-                    seismic.notices.join("; ")
-                )))
+        match prepare_work_model(&mut work, settings, design_period, initialize_stories) {
+            Ok(report) => {
+                *model = work;
+                return (Ok(report), Vec::new());
+            }
+            Err(error) => {
+                let seismic = compute_seismic_auto_load_cases(model, settings, design_period);
+                if seismic.notices.is_empty() {
+                    error
+                } else {
+                    JobError::InvalidInput(format!("{error}; {}", seismic.notices.join("; ")))
+                }
             }
         }
-    }
+    };
+    invalidate_design_weights(model);
+    (Err(error), sync_gravity_and_tip_loads(model, None))
 }
 
 fn prepare_work_model(

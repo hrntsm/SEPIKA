@@ -1,15 +1,14 @@
 //! 重力（DL/LL）・地震（EX/EY）荷重ケースの自動生成（モデルは書き換えない）。
 //!
-//! GUI は [`compute_auto_load_cases`] で内容を求め、undo 付きの
-//! `SyncSlabLoadsToCase` で書き込む。解析準備用の作業コピーは
-//! [`apply_auto_load_cases`] で直接反映する。
+//! 算定と適用は別に行い、GUI は作業コピーの同期結果を Undo 可能な操作で採用する。
 
 use sepika_core::ids::LoadCaseId;
 #[cfg(test)]
 use sepika_core::ids::{ElemId, NodeId};
 use sepika_core::model::{
-    LoadCase, LoadCaseKind, LoadPurpose, MemberLoad, MemberLoadKind, Model, NodalLoad,
-    DL_CASE_NAME, EX_CASE_NAME, EY_CASE_NAME, LL_FRAME_CASE_NAME, LL_SEISMIC_CASE_NAME,
+    LoadCase, LoadCaseKind, LoadPurpose, LoadSource, MemberLoad, MemberLoadKind, Model, NodalLoad,
+    Slab, SlabTipLoad, DL_CASE_NAME, EX_CASE_NAME, EY_CASE_NAME, LL_FRAME_CASE_NAME,
+    LL_SEISMIC_CASE_NAME,
 };
 use sepika_load::floor::{self, BeamLoad, LoadShape, LoadTarget};
 use sepika_load::secondary::{resolve_nodal_to_primary, SPAN_TOL_MM};
@@ -22,118 +21,218 @@ use crate::settings::AnalysisSettings;
 pub fn compute_tip_loads(
     model: &Model,
 ) -> Result<Vec<(LoadCaseId, Vec<MemberLoad>)>, crate::error::JobError> {
+    let sync = compute_tip_load_sync(model);
+    if let Some((_, reason)) = sync.failures.into_iter().next() {
+        return Err(crate::error::JobError::InvalidInput(reason));
+    }
+    Ok(sync.updates)
+}
+
+/// 先端荷重のケース別同期内容。拒否したケースの旧先端荷重は残さない。
+pub struct TipLoadSync {
+    /// `SlabTip` の置換内容。失敗した実在ケースは空の内容で置換する。
+    pub updates: Vec<(LoadCaseId, Vec<MemberLoad>)>,
+    /// 拒否したケース（実在しない参照も含む）と理由。
+    pub failures: Vec<(LoadCaseId, String)>,
+}
+
+impl TipLoadSync {
+    fn rejects(&self, id: LoadCaseId) -> bool {
+        self.failures.iter().any(|(failed, _)| *failed == id)
+    }
+}
+
+fn is_standard_gravity_case(case: &LoadCase) -> bool {
+    matches!(
+        (case.kind, case.name.as_str()),
+        (LoadCaseKind::Dead, DL_CASE_NAME)
+            | (LoadCaseKind::Live, LL_FRAME_CASE_NAME)
+            | (LoadCaseKind::LiveSeismic, LL_SEISMIC_CASE_NAME)
+    )
+}
+
+/// 未採用の標準重力ケースから自動荷重を除き、対象のケース ID を返す。手入力は保持する。
+pub fn clear_unsynced_gravity_loads(model: &mut Model) -> Vec<LoadCaseId> {
+    model
+        .load_cases
+        .iter_mut()
+        .filter(|case| is_standard_gravity_case(case))
+        .map(|case| {
+            case.replace_auto_loads(Vec::new(), Vec::new());
+            case.replace_tip_loads(Vec::new());
+            case.id
+        })
+        .collect()
+}
+
+/// ケース単位で先端荷重を算定する。1 行でも拒否したケースには部分出力を残さない。
+pub fn compute_tip_load_sync(model: &Model) -> TipLoadSync {
     let mut cases: Vec<_> = model
         .load_cases
         .iter()
-        .map(|case| (case.id, Vec::new()))
+        .map(|case| (case.id, Some(Vec::new())))
         .collect();
+    let mut failures = Vec::new();
     for slab in &model.slabs {
         if slab.tip_loads.is_empty() {
             continue;
         }
-        let sepika_core::model::SlabShape::Attached {
-            anchor:
-                sepika_core::model::RegionAnchor::Line {
-                    transfer: sepika_core::model::LoadTransfer::Anchor,
-                    ..
-                },
-            extent,
-        } = slab.shape
-        else {
-            return Err(crate::error::JobError::InvalidInput(format!(
-                "床板 {} は先端荷重の対象ではありません",
-                slab.id.0
-            )));
-        };
-        model
-            .validate_attached_slab_geometry(slab)
-            .map_err(|error| crate::error::JobError::InvalidInput(error.to_string()))?;
-        let Some(coords) = slab.boundary_coords(model) else {
-            return Err(crate::error::JobError::InvalidInput(format!(
-                "床板 {} の先端辺を解決できません",
-                slab.id.0
-            )));
-        };
-        let length = (coords[1][0] - coords[0][0]).hypot(coords[1][1] - coords[0][1]);
-        let tip_length = length.hypot(extent[1] - extent[0]);
-        if length <= 0.0 || !length.is_finite() || !tip_length.is_finite() {
-            return Err(crate::error::JobError::InvalidInput(format!(
-                "床板 {} の辺の長さが不正です",
-                slab.id.0
-            )));
-        }
+        let tip_length = tip_edge_length(model, slab);
         let mut cover = None;
         for tip in &slab.tip_loads {
-            if !tip.intensity.is_finite() || tip.intensity < 0.0 {
-                return Err(crate::error::JobError::InvalidInput(format!(
-                    "床板 {} の先端荷重強度が不正です",
-                    slab.id.0
-                )));
-            }
-            let Some((_, loads)) = cases
+            let mut case = cases
                 .get_mut(tip.case.index())
                 .filter(|(id, _)| *id == tip.case)
-            else {
-                return Err(crate::error::JobError::InvalidInput(format!(
-                    "床板 {} の先端荷重ケースが存在しません",
-                    slab.id.0
-                )));
-            };
-            if tip.intensity == 0.0 {
-                continue;
-            }
-            let cover = match &mut cover {
-                Some(cover) => cover,
-                None => cover.insert(
-                    model
-                        .attached_slab_load_supports(slab)
-                        .map_err(|error| crate::error::JobError::InvalidInput(error.to_string()))?,
-                ),
-            };
-            for part in cover {
-                let elem = model
-                    .elements
-                    .iter()
-                    .find(|elem| elem.id == part.elem)
-                    .ok_or_else(|| {
-                        crate::error::JobError::InvalidInput(format!(
-                            "Slab {}: 支持梁 {} が存在しません",
-                            slab.id.0, part.elem.0
-                        ))
-                    })?;
-                let beam_length = sepika_core::geom::vec3::dist(
-                    model.nodes[elem.nodes[0].index()].coord,
-                    model.nodes[elem.nodes[1].index()].coord,
-                );
-                let a = part.span[0].min(part.span[1]) * beam_length;
-                let b = part.span[0].max(part.span[1]) * beam_length;
-                let w = tip.intensity * tip_length * part.fraction / (b - a);
-                if !w.is_finite() {
-                    return Err(crate::error::JobError::InvalidInput(format!(
-                        "床板 {} の先端荷重が有限値を超えました",
-                        slab.id.0
-                    )));
+                .map(|(_, loads)| loads);
+            let result = (|| {
+                let length = *tip_length.as_ref().map_err(Clone::clone)?;
+                if !tip.intensity.is_finite() || tip.intensity < 0.0 {
+                    return Err(format!("床板 {} の先端荷重強度が不正です", slab.id.0));
                 }
-                loads.push(MemberLoad {
-                    source: sepika_core::model::LoadSource::SlabTip,
-                    ..MemberLoad::auto(
-                        part.elem,
-                        tip.direction.vector(),
-                        MemberLoadKind::Distributed { a, b, w1: w, w2: w },
-                    )
-                });
+                let Some(loads) = case.as_deref_mut() else {
+                    return Err(format!("床板 {} の先端荷重ケースが存在しません", slab.id.0));
+                };
+                if let Some(loads) = loads.as_mut().filter(|_| tip.intensity != 0.0) {
+                    let supports = cover
+                        .get_or_insert_with(|| model.attached_slab_load_supports(slab))
+                        .as_ref()
+                        .map_err(ToString::to_string)?;
+                    append_tip_loads(model, slab, tip, length, supports, loads)?;
+                }
+                Ok(())
+            })();
+            if let Err(reason) = result {
+                if case.is_some_and(|loads| loads.take().is_none()) {
+                    continue;
+                }
+                failures.push((tip.case, reason));
             }
         }
     }
-    Ok(cases)
+    TipLoadSync {
+        updates: cases
+            .into_iter()
+            .map(|(id, loads)| (id, loads.unwrap_or_default()))
+            .collect(),
+        failures,
+    }
+}
+
+fn tip_edge_length(model: &Model, slab: &Slab) -> Result<f64, String> {
+    let sepika_core::model::SlabShape::Attached {
+        anchor:
+            sepika_core::model::RegionAnchor::Line {
+                transfer: sepika_core::model::LoadTransfer::Anchor,
+                ..
+            },
+        extent,
+    } = slab.shape
+    else {
+        return Err(format!("床板 {} は先端荷重の対象ではありません", slab.id.0));
+    };
+    model
+        .validate_attached_slab_geometry(slab)
+        .map_err(|error| error.to_string())?;
+    let coords = slab
+        .boundary_coords(model)
+        .ok_or_else(|| format!("床板 {} の先端辺を解決できません", slab.id.0))?;
+    let length = (coords[1][0] - coords[0][0]).hypot(coords[1][1] - coords[0][1]);
+    let tip_length = length.hypot(extent[1] - extent[0]);
+    if length <= 0.0 || !length.is_finite() || !tip_length.is_finite() {
+        return Err(format!("床板 {} の辺の長さが不正です", slab.id.0));
+    }
+    Ok(tip_length)
+}
+
+fn append_tip_loads(
+    model: &Model,
+    slab: &Slab,
+    tip: &SlabTipLoad,
+    tip_length: f64,
+    cover: &[sepika_core::model::AttachedSlabSupport],
+    loads: &mut Vec<MemberLoad>,
+) -> Result<(), String> {
+    for part in cover {
+        let elem = model
+            .elements
+            .iter()
+            .find(|elem| elem.id == part.elem)
+            .ok_or_else(|| format!("Slab {}: 支持梁 {} が存在しません", slab.id.0, part.elem.0))?;
+        let beam_length = sepika_core::geom::vec3::dist(
+            model.nodes[elem.nodes[0].index()].coord,
+            model.nodes[elem.nodes[1].index()].coord,
+        );
+        let a = part.span[0].min(part.span[1]) * beam_length;
+        let b = part.span[0].max(part.span[1]) * beam_length;
+        let w = tip.intensity * tip_length * part.fraction / (b - a);
+        if !w.is_finite() {
+            return Err(format!("床板 {} の先端荷重が有限値を超えました", slab.id.0));
+        }
+        loads.push(MemberLoad {
+            source: LoadSource::SlabTip,
+            ..MemberLoad::auto(
+                part.elem,
+                tip.direction.vector(),
+                MemberLoadKind::Distributed { a, b, w1: w, w2: w },
+            )
+        });
+    }
+    Ok(())
 }
 
 pub fn apply_tip_loads(model: &mut Model, cases: Vec<(LoadCaseId, Vec<MemberLoad>)>) {
     for (id, loads) in cases {
-        if let Some(case) = model.load_cases.get_mut(id.index()) {
+        if let Some(case) = model
+            .load_cases
+            .get_mut(id.index())
+            .filter(|case| case.id == id)
+        {
             case.replace_tip_loads(loads);
         }
     }
+}
+
+/// 重力と先端荷重をケース単位で同期し、拒否したケース ID と理由を返す。
+/// 重力荷重一式が未採用 (`None`) なら標準重力ケースをすべて拒否する。
+/// 拒否した標準重力ケースの旧派生荷重は除去し、手入力は保持する。
+pub fn sync_gravity_and_tip_loads(
+    model: &mut Model,
+    gravity: Option<Vec<AutoLoadCaseContent>>,
+) -> Vec<(LoadCaseId, String)> {
+    let mut tips = compute_tip_load_sync(model);
+    if let Some(mut cases) = gravity {
+        cases.retain(|computed| {
+            model
+                .load_cases
+                .iter()
+                .find(|case| case.name == computed.name)
+                .is_none_or(|case| !tips.rejects(case.id))
+        });
+        apply_auto_load_cases(model, &cases);
+    } else {
+        for case in model
+            .load_cases
+            .iter()
+            .filter(|case| is_standard_gravity_case(case))
+        {
+            if !tips.rejects(case.id) {
+                tips.failures
+                    .push((case.id, "重力荷重一式が未採用です".into()));
+            }
+        }
+    }
+    for case in &mut model.load_cases {
+        if is_standard_gravity_case(case) && tips.rejects(case.id) {
+            case.replace_auto_loads(Vec::new(), Vec::new());
+        }
+    }
+    for (id, loads) in &mut tips.updates {
+        if tips.failures.iter().any(|(failed, _)| failed == id) {
+            loads.clear();
+        }
+    }
+    apply_tip_loads(model, tips.updates);
+    tips.failures
 }
 
 /// 自動同期対象の 1 荷重ケース分の内容（書き込み前）。
@@ -1079,13 +1178,10 @@ mod tests {
             .all(|(_, loads)| loads.is_empty()));
     }
 
-    #[test]
-    fn zero_tip_line_does_not_block_an_independent_tip_load() {
+    fn two_tip_slabs() -> Model {
         use sepika_core::{ids::SlabId, model::FrameSectionUse};
 
         let mut model = tip_model();
-        let expected = compute_tip_loads(&model).unwrap();
-        assert_eq!(expected[0].1.len(), 1);
         for (id, x) in [(2, 0.0), (3, 8000.0)] {
             model.nodes.push(Node {
                 id: NodeId(id),
@@ -1117,8 +1213,15 @@ mod tests {
             },
             ..model.slabs[0].clone()
         });
+        model
+    }
 
-        for section in [None, Some(column)] {
+    #[test]
+    fn zero_tip_line_does_not_block_an_independent_tip_load() {
+        let expected = compute_tip_loads(&tip_model()).unwrap();
+        assert_eq!(expected[0].1.len(), 1);
+        let mut model = two_tip_slabs();
+        for section in [None, Some(SectionId(1))] {
             model.elements[1].section = section;
             model.slabs[1].tip_loads[0].intensity = 0.0;
             assert_eq!(compute_tip_loads(&model).unwrap(), expected);
@@ -1127,6 +1230,143 @@ mod tests {
             let reason = compute_tip_loads(&model).unwrap_err().to_string();
             for detail in ["Slab 1:", "支持部材 1", "大梁用途"] {
                 assert!(reason.contains(detail), "{reason}");
+            }
+        }
+    }
+
+    #[test]
+    fn tip_sync_is_atomic_per_case_and_clears_rejected_case_loads() {
+        let mut model = two_tip_slabs();
+        let case_a = LoadCaseId(0);
+        let case_b = LoadCaseId(5);
+        model.slabs[1].tip_loads[0].case = case_b;
+        let initial = compute_tip_loads(&model).unwrap();
+        apply_tip_loads(&mut model, initial);
+        let old_a = model.load_cases[case_a.index()].member.clone();
+        let old_b = model.load_cases[case_b.index()].member.clone();
+        assert_eq!((old_a.len(), old_b.len()), (1, 1));
+        let manual = MemberLoad::manual(
+            ElemId(1),
+            [0.0, 0.0, -1.0],
+            MemberLoadKind::Point { a: 500.0, p: 100.0 },
+        );
+        model.load_cases[case_b.index()].member.push(manual.clone());
+        model.elements[1].section = Some(SectionId(1));
+
+        let before = model.clone();
+        let sync = compute_tip_load_sync(&model);
+        assert!(model.eq_ignoring_dofmap(&before));
+        let [(rejected, reason)] = sync.failures.as_slice() else {
+            panic!("{:?}", sync.failures);
+        };
+        assert_eq!(*rejected, case_b);
+        assert!(
+            reason.contains("Slab 1:") && reason.contains("大梁用途"),
+            "{reason}"
+        );
+        assert!(compute_tip_loads(&model).is_err());
+        apply_tip_loads(&mut model, sync.updates);
+        assert_eq!(model.load_cases[case_a.index()].member, old_a);
+        assert_eq!(model.load_cases[case_b.index()].member, [manual]);
+        assert_eq!(model.slabs, before.slabs);
+        assert_eq!(model.elements, before.elements);
+
+        model.slabs[1].tip_loads[0].case = case_a;
+        let sync = compute_tip_load_sync(&model);
+        assert_eq!(sync.failures[0].0, case_a);
+        apply_tip_loads(&mut model, sync.updates);
+        assert!(model.load_cases[case_a.index()].member.is_empty());
+    }
+
+    #[test]
+    fn public_preparation_errors_clear_standard_gravity_and_sync_independent_tips() {
+        use crate::prepare::{prepare_model, prepare_model_for_analysis};
+        use sepika_core::model::SlabUsage;
+
+        let mut model = two_tip_slabs();
+        resolve_massless_slab_sections(&mut model);
+        model.slabs[0].plate.usage = Some(SlabUsage::Office);
+        let independent = LoadCaseId(5);
+        let dl_tip = model.slabs[0].tip_loads[0].clone();
+        for case in [LoadCaseId(1), LoadCaseId(2), independent] {
+            model.slabs[0].tip_loads.push(SlabTipLoad {
+                case,
+                ..dl_tip.clone()
+            });
+        }
+        let rejected = LoadCaseId(6);
+        model.load_cases.push(LoadCase {
+            origin: Default::default(),
+            id: rejected,
+            name: "先端荷重拒否".into(),
+            kind: LoadCaseKind::Other,
+            nodal: Vec::new(),
+            member: Vec::new(),
+        });
+        model.slabs[1].tip_loads[0].case = rejected;
+        let settings = AnalysisSettings::default();
+        assert!(prepare_model_for_analysis(&mut model, &settings, None).is_ok());
+        let manual = NodalLoad::manual(NodeId(0), [0., 0., -500., 0., 0., 0.]);
+        for case in &mut model.load_cases[..3] {
+            assert!(case
+                .member
+                .iter()
+                .any(|load| load.source == LoadSource::Auto));
+            assert!(case
+                .member
+                .iter()
+                .any(|load| load.source == LoadSource::SlabTip));
+            case.nodal.push(manual.clone());
+            case.nodal.push(NodalLoad {
+                source: LoadSource::WallSelfWeight,
+                ..manual.clone()
+            });
+        }
+        for surface in [false, true] {
+            let mut model = model.clone();
+            model.elements[1].section = Some(SectionId(1));
+            model.slabs[0].tip_loads.last_mut().unwrap().intensity = 3.0;
+            if surface {
+                model.slabs[1].tip_loads[0].intensity = 0.0;
+            } else {
+                model.slabs[1].plate.loads.clear();
+            }
+            assert_eq!(compute_gravity_auto_load_cases(&model).is_err(), surface);
+            let before = model.clone();
+            for entry in [false, true] {
+                let mut model = before.clone();
+                let result = if entry {
+                    prepare_model_for_analysis(&mut model, &settings, None)
+                } else {
+                    prepare_model(&mut model, &settings, None, false)
+                };
+                let reason = result.err().unwrap().to_string();
+                assert!(
+                    reason.contains("Slab 1:") && reason.contains("大梁用途"),
+                    "{reason}"
+                );
+                for case in &model.load_cases[..3] {
+                    assert!(case.member.is_empty());
+                    assert_eq!(case.nodal.as_slice(), std::slice::from_ref(&manual));
+                }
+                let [tip] = model.load_cases[independent.index()].member.as_slice() else {
+                    panic!("独立ケースには有効な先端荷重が一つ残る");
+                };
+                assert_eq!((tip.source, tip.elem), (LoadSource::SlabTip, ElemId(0)));
+                assert!(matches!(
+                    tip.kind,
+                    MemberLoadKind::Distributed {
+                        w1: 3.0,
+                        w2: 3.0,
+                        ..
+                    }
+                ));
+                assert_eq!(model.slabs, before.slabs);
+                assert_eq!(model.elements, before.elements);
+                assert_eq!(
+                    model.floor_assignment_regions,
+                    before.floor_assignment_regions
+                );
             }
         }
     }
