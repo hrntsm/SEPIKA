@@ -754,7 +754,7 @@ fn common_member_check_retains_only_independent_failures_when_beam_bending_is_un
 }
 
 #[test]
-fn simplified_beam_check_keeps_1999_bond_failure_with_bending_and_reference_issues() {
+fn direct_beam_check_reports_bending_and_reference_issues() {
     let model = input::model(true);
     let section = &model.sections[0];
     let concrete = &model.materials[0];
@@ -777,31 +777,6 @@ fn simplified_beam_check_keeps_1999_bond_failure_with_bending_and_reference_issu
         }),
         ..Default::default()
     };
-    for (qy, missing_gravity, reference) in [
-        (150_000.0, false, "Q0"),
-        (150_000.0, true, "重力参照"),
-        (f64::NAN, false, "Q0"),
-    ] {
-        forces.qy = qy;
-        let results: Vec<_> = RcDesign
-            .check_outcomes(&forces, section, concrete, &ctx, missing_gravity)
-            .collect();
-        let [CheckOutcome::Checked(ng), CheckOutcome::Skipped { reason }] = results.as_slice()
-        else {
-            panic!("{results:?}")
-        };
-        assert_eq!(ng.components.len(), 1);
-        assert_eq!(ng.components[0].kind, CheckKind::Bond);
-        assert!((ng.components[0].ratio - 2.254_053_998).abs() < 1e-8);
-        assert!(ng.components[0].detail.contains("1999"));
-        for expected in ["重心までの距離", "ねじり", reference] {
-            assert!(reason.contains(expected), "{reason}");
-        }
-        if !qy.is_finite() {
-            assert!(reason.contains("解析せん断力Qyが非有限"), "{reason}");
-        }
-    }
-    forces.qy = 150_000.0;
     assert!(matches!(
         RcDesign.check(&forces, section, concrete, &ctx),
         CheckOutcome::Skipped { reason } if reason.contains("重心までの距離") && reason.contains("Q0")
@@ -813,18 +788,16 @@ fn simplified_beam_check_keeps_1999_bond_failure_with_bending_and_reference_issu
     ] {
         forces.mz = mz;
         ctx.length = length;
-        let results: Vec<_> = RcDesign
-            .check_outcomes(&forces, section, concrete, &ctx, false)
-            .collect();
+        let outcome = RcDesign.check(&forces, section, concrete, &ctx);
         assert!(
-            matches!(results.as_slice(), [CheckOutcome::Skipped { .. }]),
-            "{results:?}"
+            matches!(outcome, CheckOutcome::Skipped { .. }),
+            "{outcome:?}"
         );
     }
 }
 
 #[test]
-fn simplified_beam_check_does_not_infer_shear_failure_without_tension_bars() {
+fn direct_beam_check_does_not_infer_shear_failure_without_tension_bars() {
     let model = input::model(true);
     let section = section(250.0, 350.0, 19.0, &[3], &[]);
     let concrete = &model.materials[0];
@@ -837,12 +810,10 @@ fn simplified_beam_check_does_not_infer_shear_failure_without_tension_bars() {
         bond_method: BondMethod::Rc1991,
         ..Default::default()
     };
-    let results: Vec<_> = RcDesign
-        .check_outcomes(&forces, &section, concrete, &ctx, false)
-        .collect();
+    let outcome = RcDesign.check(&forces, &section, concrete, &ctx);
     assert!(
-        matches!(results.as_slice(), [CheckOutcome::Skipped { reason }] if reason.contains("引張側の主筋がありません")),
-        "{results:?}"
+        matches!(&outcome, CheckOutcome::Skipped { reason } if reason.contains("引張側の主筋がありません")),
+        "{outcome:?}"
     );
 }
 
@@ -1089,7 +1060,7 @@ fn symmetric_beam_without_stirrups_retains_concrete_shear_and_1999_bond() {
 }
 
 #[test]
-fn simplified_zero_bending_beam_reports_unavailable_shear_instead_of_a_pass() {
+fn direct_zero_bending_beam_reports_unavailable_shear_instead_of_a_pass() {
     let model = input::model(true);
     let section = section(250.0, 350.0, 19.0, &[3], &[]);
     let concrete = &model.materials[0];
@@ -1106,13 +1077,10 @@ fn simplified_zero_bending_beam_reports_unavailable_shear_instead_of_a_pass() {
         (1e6, "引張側に主筋がなく"),
     ] {
         let forces = MemberForcesAt::from_local(0.0, [0.0, qy, 0.0, 0.0, 0.0, 0.0]);
-        let results: Vec<_> = RcDesign
-            .check_outcomes(&forces, &section, concrete, &ctx, false)
-            .collect();
+        let outcome = RcDesign.check(&forces, &section, concrete, &ctx);
         assert!(
-            matches!(results.as_slice(),
-            [CheckOutcome::Skipped { reason: actual }] if actual.contains(reason)),
-            "{results:?}"
+            matches!(&outcome, CheckOutcome::Skipped { reason: actual } if actual.contains(reason)),
+            "{outcome:?}"
         );
     }
 
@@ -1176,28 +1144,6 @@ fn round_main_rebar_holds_bond_but_retains_bending_and_shear_failures() {
                 .filter_map(|(_, pos, outcome)| (pos == face_i).then_some(outcome))
                 .collect::<Vec<_>>()
             };
-            let time_history = |model: &sepika_core::model::Model, mz, qy| {
-                let ctx = DesignCtx {
-                    term,
-                    bond_method: method,
-                    rc_damage_control: true,
-                    length: 1500.0,
-                    clear_length: Some(1000.0),
-                    rebar_material: Some(model.materials[2].clone()),
-                    shear_rebar_material: Some(model.materials[1].clone()),
-                    ..Default::default()
-                };
-                RcDesign
-                    .check_time_history(
-                        &MemberForcesAt::from_local(face_i, [0.0, qy, 0.0, 0.0, 0.0, mz]),
-                        &model.sections[0],
-                        &model.materials[0],
-                        &ctx,
-                        false,
-                        None,
-                    )
-                    .collect::<Vec<_>>()
-            };
             for grade in ["SR235", "SR295"] {
                 model.materials[2] = material(grade, MaterialCategory::Rebar);
                 model.materials[2].id = sepika_core::ids::MaterialId(2);
@@ -1217,37 +1163,24 @@ fn round_main_rebar_holds_bond_but_retains_bending_and_shear_failures() {
                     CheckOutcome::Skipped { .. } => true,
                 }));
 
-                let light = (1e6, 1_000.0);
-                let heavy = (400e6, 600_000.0);
-                for (entry, light, heavy) in [
-                    (
-                        "通常検定",
-                        outcomes(&model, light.0, light.1),
-                        outcomes(&model, heavy.0, heavy.1),
-                    ),
-                    (
-                        "時刻歴簡易検定",
-                        time_history(&model, light.0, light.1),
-                        time_history(&model, heavy.0, heavy.1),
-                    ),
-                ] {
-                    assert!(
-                        matches!(light.as_slice(), [CheckOutcome::Skipped { reason }] if is_round_bond_reason(reason)),
-                        "{entry} {grade} {term:?} {method:?}: {light:?}"
-                    );
-                    let [CheckOutcome::Checked(ng), CheckOutcome::Skipped { reason }] =
-                        heavy.as_slice()
-                    else {
-                        panic!("{entry} {grade} {term:?} {method:?}: {heavy:?}");
-                    };
-                    assert!(is_round_bond_reason(reason));
-                    assert!(!ng.ok());
-                    assert_eq!(
-                        ng.components.iter().map(|c| c.kind).collect::<Vec<_>>(),
-                        [CheckKind::Bending, CheckKind::Shear],
-                    );
-                    assert!(ng.components.iter().all(|c| c.ratio > 1.0));
-                }
+                let light = outcomes(&model, 1e6, 1_000.0);
+                let heavy = outcomes(&model, 400e6, 600_000.0);
+                assert!(
+                    matches!(light.as_slice(), [CheckOutcome::Skipped { reason }] if is_round_bond_reason(reason)),
+                    "{grade} {term:?} {method:?}: {light:?}"
+                );
+                let [CheckOutcome::Checked(ng), CheckOutcome::Skipped { reason }] =
+                    heavy.as_slice()
+                else {
+                    panic!("{grade} {term:?} {method:?}: {heavy:?}");
+                };
+                assert!(is_round_bond_reason(reason));
+                assert!(!ng.ok());
+                assert_eq!(
+                    ng.components.iter().map(|c| c.kind).collect::<Vec<_>>(),
+                    [CheckKind::Bending, CheckKind::Shear],
+                );
+                assert!(ng.components.iter().all(|c| c.ratio > 1.0));
             }
 
             let mut deformed = model.clone();

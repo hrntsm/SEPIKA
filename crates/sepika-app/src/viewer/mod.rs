@@ -669,7 +669,6 @@ pub(super) struct MemberAxisEndpoints {
     pub p_j: [f64; 3],
     pub n0: usize,
     pub n1: usize,
-    pub length: f64,
 }
 
 /// 部材の材軸端点。耐震壁は [`wall_element_geometry`] の壁柱（上下辺中点）を返す。
@@ -677,7 +676,6 @@ pub(super) fn member_axis_endpoints(
     elem: &sepika_core::model::ElementData,
     model: &sepika_core::model::Model,
 ) -> Option<MemberAxisEndpoints> {
-    use sepika_core::geom::vec3::dist as member_len3;
     use sepika_core::model::ElementKind;
     use sepika_element::wall::wall_element::wall_element_geometry;
 
@@ -688,8 +686,7 @@ pub(super) fn member_axis_endpoints(
         if model.nodes.get(n0).is_none() || model.nodes.get(n1).is_none() {
             return None;
         }
-        let length = g.h;
-        if length < 1e-9 {
+        if g.h < 1e-9 {
             return None;
         }
         return Some(MemberAxisEndpoints {
@@ -697,7 +694,6 @@ pub(super) fn member_axis_endpoints(
             p_j: g.top_center,
             n0,
             n1,
-            length,
         });
     }
     if elem.nodes.len() < 2 {
@@ -707,14 +703,7 @@ pub(super) fn member_axis_endpoints(
     let n1 = elem.nodes[1].index();
     let p_i = model.nodes.get(n0)?.coord;
     let p_j = model.nodes.get(n1)?.coord;
-    let length = member_len3(p_i, p_j);
-    Some(MemberAxisEndpoints {
-        p_i,
-        p_j,
-        n0,
-        n1,
-        length,
-    })
+    Some(MemberAxisEndpoints { p_i, p_j, n0, n1 })
 }
 
 pub use camera::CameraState;
@@ -1982,8 +1971,8 @@ mod wall_expanded_view_model_tests {
         let axis = member_axis_endpoints(wall, view.as_ref()).expect("axis");
         assert!((axis.p_i[2] - 0.0).abs() < 1e-6);
         assert!((axis.p_j[2] - 3000.0).abs() < 1e-6);
-        assert!((axis.length - 3000.0).abs() < 1e-6);
         assert!((axis.p_i[0] - 2000.0).abs() < 1e-6);
+        assert_eq!(axis.p_j[..2], axis.p_i[..2]);
 
         let mut app = App::default();
         app.load_model(model);

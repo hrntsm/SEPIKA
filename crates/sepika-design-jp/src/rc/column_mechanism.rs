@@ -475,7 +475,7 @@ impl ColumnMechanismTopology {
                 _ => {}
             }
         }
-        // 時刻歴の簡易検定では、壁が解析要素へ展開される前のモデルを受け取ることがある。
+        // 壁が解析要素に未展開のモデルでも、壁に接続する柱脚を候補に含めない。
         unconfirmed_reverse_joints.extend(
             model
                 .wall_plates
@@ -677,7 +677,6 @@ pub struct ColumnMechanism {
     pub qy: Result<Option<f64>, String>,
     /// Qz（弱軸）方向。
     pub qz: Result<Option<f64>, String>,
-    pub(crate) missing_gravity_axial: bool,
     pub(crate) girder_yield_holds: [Option<String>; 2],
     pub(crate) excluded_girder_axes: [bool; 2],
 }
@@ -695,72 +694,6 @@ pub fn compute_column_mechanism_sum_my(
     n_combo_i: f64,
     n_combo_j: f64,
     n_axial_factor: f64,
-) -> Option<ColumnMechanism> {
-    column_mechanism_sum_my(model, topology, column, false, |_| {
-        Ok([
-            design_axial_for_mechanism(n_long_i, n_combo_i, n_axial_factor),
-            design_axial_for_mechanism(n_long_j, n_combo_j, n_axial_factor),
-        ])
-    })
-}
-
-/// 時刻歴の柱端軸力 [N] から方向別の ΣMy [N·mm] を求める。
-/// 軸力は i端・j端の順で引張正。欠損・非有限があれば接続大梁の理由と併記する。
-pub fn time_history_column_mechanism_sum_my(
-    model: &Model,
-    topology: &ColumnMechanismTopology,
-    column: &ElementData,
-    long_end_n: [Option<f64>; 2],
-    response_end_n: [Option<f64>; 2],
-) -> Option<ColumnMechanism> {
-    let missing_gravity_axial = long_end_n.iter().any(|n| n.is_none_or(|n| !n.is_finite()));
-    column_mechanism_sum_my(
-        model,
-        topology,
-        column,
-        missing_gravity_axial,
-        |i_is_bottom| {
-            let mut reason = None;
-            let mut design_n = [0.0; 2];
-            for index in 0..2 {
-                let end = if (index == 0) == i_is_bottom {
-                    "柱脚"
-                } else {
-                    "柱頭"
-                };
-                let n_long = long_end_n[index].filter(|n| n.is_finite());
-                let n_response = response_end_n[index].filter(|n| n.is_finite());
-                for (value, source) in [(n_long, "重力参照"), (n_response, "時刻歴")] {
-                    if value.is_none() {
-                        reason = combine_incomplete_reasons(
-                            reason,
-                            Some(&format!("{end}の{source}軸力Nが不足または非有限です")),
-                        );
-                    }
-                }
-                if let (Some(n_long), Some(n_response)) = (n_long, n_response) {
-                    let n = design_axial_for_mechanism(n_long, n_response, 1.0);
-                    if n.is_finite() {
-                        design_n[index] = n;
-                    } else {
-                        reason = combine_incomplete_reasons(
-                            reason,
-                            Some(&format!("{end}の設計軸力Nが非有限です")),
-                        );
-                    }
-                }
-            }
-            reason.map_or(Ok(design_n), Err)
-        },
-    )
-}
-
-fn column_mechanism_sum_my(
-    model: &Model,
-    topology: &ColumnMechanismTopology,
-    column: &ElementData,
-    missing_gravity_axial: bool,
-    design_axial: impl FnOnce(bool) -> Result<[f64; 2], String>,
 ) -> Option<ColumnMechanism> {
     if column.kind != ElementKind::Beam || column.nodes.len() < 2 {
         return None;
@@ -800,7 +733,10 @@ fn column_mechanism_sum_my(
     let bending_z = bending_y.map(|[x, y]| [-y, x]);
 
     let i_is_bottom = p_i[2] <= p_j[2];
-    let design_n = design_axial(i_is_bottom);
+    let design_n = [
+        design_axial_for_mechanism(n_long_i, n_combo_i, n_axial_factor),
+        design_axial_for_mechanism(n_long_j, n_combo_j, n_axial_factor),
+    ];
     let (foot, head, head_z_mm) = if i_is_bottom {
         (ni, nj, p_j[2])
     } else {
@@ -882,14 +818,7 @@ fn column_mechanism_sum_my(
         }
         let (foot_beams, head_beams) = match beam_ends {
             Ok(beams) => beams,
-            Err(reason) => {
-                let reason = combine_incomplete_reasons(
-                    Some(reason),
-                    design_n.as_ref().err().map(String::as_str),
-                )
-                .expect("接続大梁の未算定理由");
-                return (Err(with_context(reason)), hold, excluded_girder_axis);
-            }
+            Err(reason) => return (Err(with_context(reason)), hold, excluded_girder_axis),
         };
         let allow_foot_yield = || {
             continuous_rc_joint_pair
@@ -918,13 +847,12 @@ fn column_mechanism_sum_my(
             }
         }
         let direction = (|| -> Result<Option<f64>, String> {
-            let n = design_n.as_ref().map_err(Clone::clone)?;
             if excluded_girder_axis && !confirmed_clear_height {
                 return Err("柱の内法高さを正の有限な値として確認できないため、設計用せん断力を算定できません".into());
             }
             let (Some(col_i), Some(col_j)) = (
-                column_my_at_n(model, column, n[0], strong),
-                column_my_at_n(model, column, n[1], strong),
+                column_my_at_n(model, column, design_n[0], strong),
+                column_my_at_n(model, column, design_n[1], strong),
             ) else {
                 return if hold.is_some() {
                     Err("両柱端の降伏曲げを確認できないため、設計用せん断力を算定できません".into())
@@ -985,7 +913,6 @@ fn column_mechanism_sum_my(
     Some(ColumnMechanism {
         qy,
         qz,
-        missing_gravity_axial,
         girder_yield_holds: [hold_y, hold_z],
         excluded_girder_axes: [excluded_y_axis, excluded_z_axis],
     })

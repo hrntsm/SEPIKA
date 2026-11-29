@@ -32,10 +32,8 @@ pub use nonlinear::{
 };
 pub use recording::uses_signed_bending_peaks;
 pub use result::{
-    AsymmetricColumnSectionHistory, AxialForcePeakSnapshot, AxialForcePeaks,
-    ColumnBendingMaterialFailure, ColumnBendingPeak, ForcePeakSnapshot, ResponseHistory,
-    ResponseResult, SectionForceCheckPeak, SectionForceCheckPosition, StoryResponse,
-    StrongAxisMomentPeaks, SymmetricColumnBendingHistory, ThRecording, TimeStepState,
+    AxialForcePeakSnapshot, AxialForcePeaks, ForcePeakSnapshot, ResponseHistory, ResponseResult,
+    StoryResponse, StrongAxisMomentPeaks, ThRecording, TimeStepState,
 };
 
 #[cfg(test)]

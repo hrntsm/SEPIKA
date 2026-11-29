@@ -260,53 +260,11 @@ impl SrcDesign {
         ctx: &DesignCtx,
         missing_gravity: bool,
     ) -> impl Iterator<Item = CheckOutcome> {
-        self.check_outcomes_with_shear_context(forces, sec, mat, ctx, missing_gravity, None)
-    }
-
-    /// 時刻歴の地震内力に対する短期検定。設計用せん断力の参照がない場合は、通常短期せん断を適用しない。
-    pub fn check_time_history_outcomes(
-        &self,
-        forces: &MemberForcesAt,
-        sec: &Section,
-        mat: &Material,
-        ctx: &DesignCtx,
-        missing_gravity: bool,
-    ) -> impl Iterator<Item = CheckOutcome> {
-        let ordinary_shear_issue = (ctx.term == LoadTerm::Short
-            && !missing_gravity
-            && ctx.seismic_qd.is_none()
-            && (forces.qy != 0.0 || forces.qz != 0.0))
-            .then_some("時刻歴の地震内力から設計用せん断力と材料別の負担曲げを確定できません");
-        self.check_outcomes_with_shear_context(
-            forces,
-            sec,
-            mat,
-            ctx,
-            missing_gravity,
-            ordinary_shear_issue,
-        )
-    }
-
-    fn check_outcomes_with_shear_context(
-        &self,
-        forces: &MemberForcesAt,
-        sec: &Section,
-        mat: &Material,
-        ctx: &DesignCtx,
-        missing_gravity: bool,
-        ordinary_shear_issue: Option<&str>,
-    ) -> impl Iterator<Item = CheckOutcome> {
         use crate::member_design_check::{
             combine_incomplete_reasons, concrete_member_torsion_reason, strength_outcomes,
         };
-        let (outcome, mut incomplete) = self.check_with_shear_context(
-            forces,
-            sec,
-            mat,
-            ctx,
-            missing_gravity,
-            ordinary_shear_issue,
-        );
+        let (outcome, mut incomplete) =
+            self.check_with_incomplete(forces, sec, mat, ctx, missing_gravity);
         if matches!(outcome, CheckOutcome::Skipped { .. })
             && ctx.term == LoadTerm::Short
             && ctx.src_column_route21_shear.is_none()
@@ -337,18 +295,6 @@ impl SrcDesign {
         ctx: &DesignCtx,
         missing_gravity: bool,
     ) -> (CheckOutcome, Option<String>) {
-        self.check_with_shear_context(forces, sec, mat, ctx, missing_gravity, None)
-    }
-
-    fn check_with_shear_context(
-        &self,
-        forces: &MemberForcesAt,
-        sec: &Section,
-        mat: &Material,
-        ctx: &DesignCtx,
-        missing_gravity: bool,
-        ordinary_shear_issue: Option<&str>,
-    ) -> (CheckOutcome, Option<String>) {
         let main_rebar = ctx.rebar_material.as_ref();
         let material_issue = crate::material_strength::main_rebar_category_issue(main_rebar)
             .or_else(|| {
@@ -363,21 +309,20 @@ impl SrcDesign {
             })
             .map(|reason| format!("SRC検定: 断面「{}」の{reason}", sec.name));
         let shear_material = ctx.shear_rebar_material.as_ref();
-        let uses_shear_rebar = ordinary_shear_issue.is_none()
-            && match sec.shape.as_ref() {
-                Some(SectionShape::SrcBeamRect { b, rebar, .. }) => {
-                    forces.qy != 0.0
-                        && rebar.pw(*b) > 0.0
-                        && (ctx.term != LoadTerm::Short
-                            || (!missing_gravity && ctx.seismic_qd.is_none()))
-                }
-                Some(SectionShape::SrcColumnRect { rebar, .. }) if ctx.term == LoadTerm::Short => {
-                    let seismic = column::is_short_seismic(ctx, missing_gravity);
-                    (rebar.aw_x_mm2() > 0.0 && (seismic || forces.qy != 0.0))
-                        || (rebar.aw_y_mm2() > 0.0 && (seismic || forces.qz != 0.0))
-                }
-                _ => false,
-            };
+        let uses_shear_rebar = match sec.shape.as_ref() {
+            Some(SectionShape::SrcBeamRect { b, rebar, .. }) => {
+                forces.qy != 0.0
+                    && rebar.pw(*b) > 0.0
+                    && (ctx.term != LoadTerm::Short
+                        || (!missing_gravity && ctx.seismic_qd.is_none()))
+            }
+            Some(SectionShape::SrcColumnRect { rebar, .. }) if ctx.term == LoadTerm::Short => {
+                let seismic = column::is_short_seismic(ctx, missing_gravity);
+                (rebar.aw_x_mm2() > 0.0 && (seismic || forces.qy != 0.0))
+                    || (rebar.aw_y_mm2() > 0.0 && (seismic || forces.qz != 0.0))
+            }
+            _ => false,
+        };
         let shear_material_issue = if uses_shear_rebar {
             crate::material_strength::shear_rebar_category_issue(sec, shear_material)
                 .or_else(|| {
@@ -412,7 +357,6 @@ impl SrcDesign {
             mat,
             ctx,
             missing_gravity,
-            ordinary_shear_issue,
             main_rebar_valid,
             shear_rebar_valid,
         ) {
@@ -420,7 +364,7 @@ impl SrcDesign {
                 CheckOutcome::Checked(result),
                 crate::member_design_check::combine_incomplete_reasons(
                     material_issue,
-                    incomplete.as_deref().or(ordinary_shear_issue),
+                    incomplete.as_deref(),
                 ),
             ),
             Err(reason) => (CheckOutcome::Skipped { reason }, material_issue),
@@ -434,7 +378,6 @@ impl SrcDesign {
         mat: &Material,
         ctx: &DesignCtx,
         missing_gravity: bool,
-        ordinary_shear_issue: Option<&str>,
         main_rebar_valid: bool,
         shear_rebar_valid: bool,
     ) -> Result<(crate::CheckResult, Option<String>), String> {
@@ -559,7 +502,6 @@ impl SrcDesign {
                     *steel_flange_thick,
                     f_value,
                     ctx.term == LoadTerm::Short && (missing_gravity || ctx.seismic_qd.is_some()),
-                    ordinary_shear_issue,
                     main_rebar_valid,
                     shear_rebar_valid,
                 ))
@@ -618,7 +560,6 @@ impl SrcDesign {
                     f_value,
                     fc_raw,
                     missing_gravity,
-                    ordinary_shear_issue,
                     main_rebar_valid,
                     shear_rebar_valid,
                 ))

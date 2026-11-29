@@ -24,7 +24,6 @@ pub(crate) fn src_beam_check(
     steel_flange_thick: f64,
     f_value: f64,
     short_seismic: bool,
-    ordinary_shear_issue: Option<&str>,
     main_rebar_valid: bool,
     shear_rebar_valid: bool,
 ) -> (CheckResult, Option<String>) {
@@ -99,9 +98,6 @@ pub(crate) fn src_beam_check(
             s_mo, r_ma, ma, forces.mz,
         ),
     });
-    if let Some(reason) = ordinary_shear_issue {
-        return (result, Some(reason.into()));
-    }
     if !forces.qy.is_finite() {
         return (result, Some("SRC梁検定: せん断力Qyが非有限です".into()));
     }

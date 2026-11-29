@@ -29,6 +29,40 @@ fn wave() -> GroundMotion {
     }
 }
 
+fn insert_old_section_checks(bytes: &mut Vec<u8>) {
+    let checks = std::collections::BTreeMap::from([
+        (
+            "asymmetric_column_sections",
+            std::collections::BTreeMap::from([(
+                0,
+                serde_json::json!({"committed_count": 3, "positions": [], "unavailable": []}),
+            )]),
+        ),
+        (
+            "symmetric_column_bending",
+            std::collections::BTreeMap::new(),
+        ),
+    ]);
+    let checks = rmp_serde::to_vec_named(&checks).unwrap();
+    let recording_key = rmp_serde::to_vec(&"recording").unwrap();
+    let first_field = rmp_serde::to_vec(&"record_every").unwrap();
+    let starts: Vec<_> = bytes
+        .windows(recording_key.len() + 1 + first_field.len())
+        .enumerate()
+        .filter(|(_, entry)| entry.starts_with(&recording_key) && entry.ends_with(&first_field))
+        .map(|(offset, _)| offset + recording_key.len())
+        .collect();
+    assert!(!starts.is_empty());
+    // 既存の応答を別の型で再直列化すると、要素添字の整数キーが変わり得る。
+    // MessagePack の fixmap に旧フィールドだけを挿入して、それ以外のバイトを保つ。
+    for start in starts.into_iter().rev() {
+        assert!((0x80..=0x8d).contains(&bytes[start]));
+        assert_eq!(checks[0], 0x82);
+        bytes[start] += 2;
+        bytes.splice(start + 1..start + 1, checks[1..].iter().copied());
+    }
+}
+
 #[test]
 fn 途中保存を別appで読み込みジョブ再開すると連続実行の全記録と全ピークになる() {
     let mut app = fixture();
@@ -236,7 +270,9 @@ fn 再開はモデル波形刻み設定契約自由度と破損の不一致を�
 }
 
 #[test]
-fn 非対称組立h柱の全確定時刻の照査と個別極値は再開しても一致する() {
+fn 旧検定項目付きの途中状態からの再開でも強軸曲げ極値を保持する() {
+    use sha2::{Digest, Sha256};
+
     let mut app = App::default();
     let model = super::steel_column_k_tests::asymmetric_built_h_cantilever();
     assert!(app.load_model(with_explicit_pushover_gravity(model)));
@@ -257,8 +293,14 @@ fn 非対称組立h柱の全確定時刻の照査と個別極値は再開して�
         sepika_job::compute::compute_time_history(model.clone(), cfg, wave.clone()).unwrap();
     let checkpoint = compute_checkpoint(model.clone(), cfg, wave.clone(), 2).unwrap();
     let mut saved = serde_json::to_value(&checkpoint).unwrap();
-    let restored =
-        LinearTimeHistoryCheckpoint::from_bytes(&checkpoint.to_bytes().unwrap()).unwrap();
+    let mut old_bytes = checkpoint.to_bytes().unwrap();
+    let magic_len = b"SEPIKA-LINEAR-RESTART".len() + 1;
+    let mut payload = old_bytes.split_off(magic_len + 32);
+    insert_old_section_checks(&mut payload);
+    old_bytes.truncate(magic_len);
+    old_bytes.extend_from_slice(&Sha256::digest(&payload));
+    old_bytes.extend(payload);
+    let restored = LinearTimeHistoryCheckpoint::from_bytes(&old_bytes).unwrap();
     let resumed = resume_checkpoint(model.clone(), cfg, wave.clone(), restored).unwrap();
 
     let recording = continuous.recording.as_ref().unwrap();
@@ -270,27 +312,6 @@ fn 非対称組立h柱の全確定時刻の照査と個別極値は再開して�
     assert_eq!(
         bincode::serialize(&resumed).unwrap(),
         bincode::serialize(&continuous).unwrap()
-    );
-
-    let section = &recording.asymmetric_column_sections[&0];
-    assert_eq!(section.committed_count, continuous.time.len());
-    assert!(section
-        .positions
-        .iter()
-        .all(|p| p.observed_count == section.committed_count));
-
-    let mut old_recording = saved.clone();
-    old_recording["result"]["recording"]
-        .as_object_mut()
-        .unwrap()
-        .remove("asymmetric_column_sections");
-    let old = serde_json::from_value(old_recording).unwrap();
-    let error = resume_checkpoint(model.clone(), cfg, wave.clone(), old)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("全確定時刻の断面照査がありません。再計算"),
-        "{error}"
     );
 
     saved["result"]["recording"]
@@ -305,6 +326,81 @@ fn 非対称組立h柱の全確定時刻の照査と個別極値は再開して�
         error.contains("正負の強軸曲げ極値がありません。再計算"),
         "{error}"
     );
+}
+
+#[cfg(feature = "gui")]
+#[test]
+fn 旧検定項目付きのプロジェクトでも時刻歴詳細に応答履歴を表示する() {
+    use sepika_io::ovika::{load_ovika, save_ovika, OvikaExtras};
+
+    let mut app = fixture();
+    app.run_time_history(wave());
+    assert!(app.core.scoped.last_error.is_none());
+    let expected = bincode::serialize(
+        app.core
+            .scoped
+            .results
+            .as_ref()
+            .unwrap()
+            .time_history
+            .as_ref()
+            .unwrap(),
+    )
+    .unwrap();
+    let dir = test_tmp();
+    let path = dir.join("response.ovika");
+    app.save_project_to_opts(path.clone(), Some(true));
+    assert!(app.core.scoped.last_error.is_none());
+    let saved = load_ovika(&path).unwrap();
+    let mut results = saved.results.unwrap();
+    insert_old_section_checks(&mut results);
+    let old_path = dir.join("response_with_old_checks.ovika");
+    save_ovika(
+        &old_path,
+        &saved.model,
+        OvikaExtras {
+            studies: saved.studies.as_deref(),
+            preparation: saved.preparation.as_deref(),
+            analysis_settings: saved.analysis_settings.as_deref(),
+            results: Some(&results),
+        },
+    )
+    .unwrap();
+
+    let mut restored = App::default();
+    restored.open_project_from(old_path);
+    assert!(restored.core.scoped.last_error.is_none());
+    let mut view = crate::viewer::ViewportState::default();
+    view.capture_result_sources(&restored);
+    let result = view.spatial_result(&restored).unwrap();
+    assert_eq!(bincode::serialize(result).unwrap(), expected);
+
+    restored.ui.scoped.th_detail_elem = Some(restored.core.model.elements[0].id);
+    let ctx = egui::Context::default();
+    let draw = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1200.0, 1200.0),
+        )),
+        ..Default::default()
+    };
+    let mut show = |ui: &mut egui::Ui| {
+        crate::viewer::th_detail::show_th_detail_window_at(ui, &mut restored, &view);
+    };
+    let _ = ctx.run_ui(draw(), &mut show);
+    let output = ctx.run_ui(draw(), &mut show);
+    let labels = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(labels.contains("荷重変形関係の履歴ループ"), "{labels}");
+    assert!(labels.contains("現在フレーム"), "{labels}");
+    assert!(!labels.contains("検定"), "{labels}");
 }
 
 #[test]

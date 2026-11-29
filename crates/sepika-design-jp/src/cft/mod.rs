@@ -9,28 +9,17 @@
 //! [`crate::srrc`] の共通ヘルパ（断面諸元抽出等）には依存しない
 //! （断面形状・N-M 相関の算定方法が SRC 矩形断面と異なるため）。
 
-use crate::member_design_check::{
-    combine_incomplete_reasons, concrete_member_torsion_reason, strength_outcomes,
-};
-use crate::rc::{column_design_shear, column_qd2_reference_issue, concrete_allowable_compression};
+use crate::rc::{concrete_allowable_compression, legacy_column_design_shear};
 use crate::steel::{steel_fs, steel_ft};
 use crate::{
     effective_slenderness, CheckComponent, CheckKind, CheckOutcome, CheckResult, DesignCheck,
-    DesignCtx, LoadTerm, MemberForcesAt, QdMethod, SeismicQd,
+    DesignCtx, LoadTerm, MemberForcesAt, QdMethod,
 };
 use sepika_core::ids::ElemId;
 use sepika_core::model::{Material, Section, SteelDesignAttr};
 use sepika_core::section_shape::{RoundedRectangle, SectionShape};
-use sepika_core::structure_kind::StructureKind;
 
 use crate::ratio_or_large;
-
-/// QD2 を算定・比較する位置で、同位置の有限な重力参照せん断力を取得できない方向を返す。
-pub fn qd2_reference_issue(qd: &SeismicQd, pos: f64) -> Option<String> {
-    [1, 2].into_iter().fold(None, |reason, index| {
-        combine_incomplete_reasons(reason, column_qd2_reference_issue(qd, pos, index))
-    })
-}
 
 /// CFT柱の直接座屈長さを mm で返す。順序は強軸・弱軸。
 /// 両軸とも有限な正値が必要。不足・不正の軸は理由に示す。
@@ -311,43 +300,12 @@ fn cft_pipe_steel_props(outer_dia: f64, thick: f64) -> (f64, f64) {
     (a, sz)
 }
 
-/// 指定方向のせん断需要（N）。降伏モーメント和の算定がエラーなら、先にその理由を返す。
-/// 通常検定では設計用せん断力を適用しない場合や同位置の重力参照がない場合、応答せん断力の絶対値を返す。
-/// 時刻歴の地震時検定では、必要な同位置の有限な重力参照が不足する方向を `Ok(None)` とする。
-fn cft_q_design(
-    ctx: &DesignCtx,
-    forces: &MemberForcesAt,
-    q_index: usize,
-    sum_c_my: Result<f64, String>,
-    strict_gravity: bool,
-    incomplete: &mut Option<String>,
-) -> Result<Option<f64>, String> {
-    let q_signed = if q_index == 1 { forces.qy } else { forces.qz };
-    if !strict_gravity {
-        return Ok(Some(crate::rc::legacy_column_design_shear(
-            ctx, forces.pos, q_signed, q_index, sum_c_my?,
-        )));
-    }
-    let qd = ctx.seismic_qd.as_ref().expect("設計用せん断力を使う条件");
-    match column_design_shear(qd, forces.pos, q_signed, q_index, sum_c_my?) {
-        Ok(value) => Ok(Some(value)),
-        Err(reason) => {
-            if qd.method == QdMethod::Qd1 {
-                *incomplete = combine_incomplete_reasons(incomplete.take(), Some(reason));
-            }
-            Ok(None)
-        }
-    }
-}
-
 fn cft_box_check(
     forces: &MemberForcesAt,
     mat: &Material,
     ctx: &DesignCtx,
     shape: &SectionShape,
     fc_raw: f64,
-    strict_gravity: bool,
-    incomplete: &mut Option<String>,
 ) -> Result<CheckResult, String> {
     let SectionShape::CftBox {
         height,
@@ -422,7 +380,7 @@ fn cft_box_check(
     let s_aw_z = 2.0 * thick * (width - 2.0 * thick).max(0.0);
     let s_qa_y = s_aw_y * s_fs;
     let s_qa_z = s_aw_z * s_fs;
-    let sum_c_my = |lk: f64, weak_axis| {
+    let sum_c_my = |lk: f64, weak_axis| -> Result<f64, String> {
         if !ctx
             .seismic_qd
             .as_ref()
@@ -441,37 +399,30 @@ fn cft_box_check(
         }
         Ok(2.0 * mu)
     };
-    let directions = [
-        (1, "Qy", s_qa_y, ctx.lk_y.unwrap_or(ctx.length), false),
-        (2, "Qz", s_qa_z, ctx.lk_z.unwrap_or(ctx.length), true),
-    ];
-    let mut shear_errors = Vec::new();
-    let mut ratio_shear = None;
-    for (index, axis, qa, lk, weak_axis) in directions {
-        match cft_q_design(
-            ctx,
-            forces,
-            index,
-            sum_c_my(lk, weak_axis),
-            strict_gravity,
-            incomplete,
-        ) {
-            Ok(Some(q)) => {
-                let ratio = if qa > 1e-9 { q / qa } else { 0.0 };
-                ratio_shear = Some(ratio_shear.map_or(ratio, |other| f64::max(ratio, other)));
-            }
-            Ok(None) => {}
-            Err(reason) if strict_gravity => shear_errors.push((axis, reason)),
-            Err(reason) => return Err(reason),
-        }
-    }
-    for (axis, reason) in shear_errors {
-        if incomplete.is_none() {
-            return Err(reason);
-        }
-        *incomplete =
-            combine_incomplete_reasons(incomplete.take(), Some(&format!("{axis}方向: {reason}")));
-    }
+    let q_design_y = legacy_column_design_shear(
+        ctx,
+        forces.pos,
+        forces.qy,
+        1,
+        sum_c_my(ctx.lk_y.unwrap_or(ctx.length), false)?,
+    );
+    let q_design_z = legacy_column_design_shear(
+        ctx,
+        forces.pos,
+        forces.qz,
+        2,
+        sum_c_my(ctx.lk_z.unwrap_or(ctx.length), true)?,
+    );
+    let ratio_y_shear = if s_qa_y > 1e-9 {
+        q_design_y / s_qa_y
+    } else {
+        0.0
+    };
+    let ratio_z_shear = if s_qa_z > 1e-9 {
+        q_design_z / s_qa_z
+    } else {
+        0.0
+    };
 
     let basis = "CFT柱(角形): SRC規準に基づく累加強度式".to_string();
     let axial_bending_detail = format!(
@@ -485,18 +436,18 @@ fn cft_box_check(
     );
     let detail = String::new();
 
-    let mut components = vec![CheckComponent {
-        kind: CheckKind::AxialBending,
-        ratio: ratio_axial.max(ratio_biaxial),
-        detail: axial_bending_detail,
-    }];
-    if let Some(ratio) = ratio_shear {
-        components.push(CheckComponent {
+    let components = vec![
+        CheckComponent {
+            kind: CheckKind::AxialBending,
+            ratio: ratio_axial.max(ratio_biaxial),
+            detail: axial_bending_detail,
+        },
+        CheckComponent {
             kind: CheckKind::Shear,
-            ratio,
+            ratio: ratio_y_shear.max(ratio_z_shear),
             detail: shear_detail,
-        });
-    }
+        },
+    ];
 
     Ok(CheckResult {
         basis,
@@ -505,7 +456,6 @@ fn cft_box_check(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
 fn cft_pipe_check(
     forces: &MemberForcesAt,
     mat: &Material,
@@ -513,8 +463,6 @@ fn cft_pipe_check(
     outer_dia: f64,
     thick: f64,
     fc_raw: f64,
-    strict_gravity: bool,
-    incomplete: &mut Option<String>,
 ) -> Result<CheckResult, String> {
     let long_term = ctx.term == LoadTerm::Long;
     let fc_allow = concrete_allowable_compression(fc_raw, long_term);
@@ -569,32 +517,11 @@ fn cft_pipe_check(
     } else {
         Ok(0.0)
     };
-    let ratio_shear = match sum_c_my {
-        Ok(sum) => {
-            let q_design_y = cft_q_design(ctx, forces, 1, Ok(sum), strict_gravity, incomplete)?;
-            let q_design_z = cft_q_design(ctx, forces, 2, Ok(sum), strict_gravity, incomplete)?;
-            match (q_design_y, q_design_z) {
-                (Some(y), Some(z)) => {
-                    let q_res = (y.powi(2) + z.powi(2)).sqrt();
-                    Some(if s_qa > 1e-9 { q_res / s_qa } else { 0.0 })
-                }
-                (Some(q), None) | (None, Some(q)) if s_qa > 1e-9 && q / s_qa > 1.0 => {
-                    let axis = if q_design_y.is_some() { "Qy" } else { "Qz" };
-                    *incomplete = combine_incomplete_reasons(
-                        incomplete.take(),
-                        Some(&format!("せん断のNGは{axis}方向のみで確定し、表示する検定比は合力による検定比の下限です")),
-                    );
-                    Some(q / s_qa)
-                }
-                _ => None,
-            }
-        }
-        Err(reason) if strict_gravity && incomplete.is_some() => {
-            *incomplete = combine_incomplete_reasons(incomplete.take(), Some(&reason));
-            None
-        }
-        Err(reason) => return Err(reason),
-    };
+    let sum_c_my = sum_c_my?;
+    let q_design_y = legacy_column_design_shear(ctx, forces.pos, forces.qy, 1, sum_c_my);
+    let q_design_z = legacy_column_design_shear(ctx, forces.pos, forces.qz, 2, sum_c_my);
+    let q_resultant = (q_design_y.powi(2) + q_design_z.powi(2)).sqrt();
+    let ratio_shear = if s_qa > 1e-9 { q_resultant / s_qa } else { 0.0 };
 
     let basis = "CFT柱(円形): SRC規準に基づく累加強度式".to_string();
     let axial_bending_detail = format!(
@@ -608,18 +535,18 @@ fn cft_pipe_check(
     );
     let detail = String::new();
 
-    let mut components = vec![CheckComponent {
-        kind: CheckKind::AxialBending,
-        ratio: ratio_axial.max(ratio_biaxial),
-        detail: axial_bending_detail,
-    }];
-    if let Some(ratio) = ratio_shear {
-        components.push(CheckComponent {
+    let components = vec![
+        CheckComponent {
+            kind: CheckKind::AxialBending,
+            ratio: ratio_axial.max(ratio_biaxial),
+            detail: axial_bending_detail,
+        },
+        CheckComponent {
             kind: CheckKind::Shear,
-            ratio,
+            ratio: ratio_shear,
             detail: shear_detail,
-        });
-    }
+        },
+    ];
 
     Ok(CheckResult {
         basis,
@@ -649,39 +576,6 @@ impl DesignCheck for CftDesign {
         sec: &Section,
         mat: &Material,
         ctx: &DesignCtx,
-    ) -> CheckOutcome {
-        Self::check_section(forces, sec, mat, ctx, false, &mut None)
-    }
-}
-
-impl CftDesign {
-    /// 短期地震時の検定で必要な重力参照が不足する場合、理由と独立に確定した不適合を返す。
-    pub fn check_outcomes(
-        &self,
-        forces: &MemberForcesAt,
-        sec: &Section,
-        mat: &Material,
-        ctx: &DesignCtx,
-    ) -> impl Iterator<Item = CheckOutcome> {
-        let seismic = ctx
-            .seismic_qd
-            .as_ref()
-            .filter(|_| ctx.term == LoadTerm::Short);
-        let mut incomplete = seismic.and_then(|qd| qd2_reference_issue(qd, forces.pos));
-        let outcome =
-            Self::check_section(forces, sec, mat, ctx, seismic.is_some(), &mut incomplete);
-        let torsion = concrete_member_torsion_reason(StructureKind::Cft, forces);
-        let reason = combine_incomplete_reasons(incomplete, torsion);
-        strength_outcomes(outcome, reason.as_deref())
-    }
-
-    fn check_section(
-        forces: &MemberForcesAt,
-        sec: &Section,
-        mat: &Material,
-        ctx: &DesignCtx,
-        strict_gravity: bool,
-        incomplete: &mut Option<String>,
     ) -> CheckOutcome {
         let fc_raw = mat.fc.unwrap_or(0.0);
         if !fc_raw.is_finite() || fc_raw <= 0.0 {
@@ -721,25 +615,12 @@ impl CftDesign {
         }
 
         let cr = match &sec.shape {
-            Some(shape @ SectionShape::CftBox { .. }) => cft_box_check(
-                forces,
-                steel_mat,
-                ctx,
-                shape,
-                fc_raw,
-                strict_gravity,
-                incomplete,
-            ),
-            Some(SectionShape::CftPipe { outer_dia, thick }) => cft_pipe_check(
-                forces,
-                steel_mat,
-                ctx,
-                *outer_dia,
-                *thick,
-                fc_raw,
-                strict_gravity,
-                incomplete,
-            ),
+            Some(shape @ SectionShape::CftBox { .. }) => {
+                cft_box_check(forces, steel_mat, ctx, shape, fc_raw)
+            }
+            Some(SectionShape::CftPipe { outer_dia, thick }) => {
+                cft_pipe_check(forces, steel_mat, ctx, *outer_dia, *thick, fc_raw)
+            }
             _ => {
                 return CheckOutcome::Skipped {
                     reason:

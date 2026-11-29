@@ -18,7 +18,6 @@ pub struct BeamQd1Haunches {
     general_depths_mm: [Option<f64>; 2],
     sections: Result<[Option<ValidatedFace>; 2], String>,
     alpha: Result<f64, String>,
-    mixed_response: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -52,17 +51,6 @@ impl BeamQd1Haunches {
             .map_err(Clone::clone)
     }
 
-    /// 時刻歴の保存断面行だけでは実フェース間の曲げ分布を確定しない。同一確定ステップかどうかは需要側に伝える。
-    pub fn set_time_history_reference(&mut self, same_step: bool) {
-        self.mixed_response = !same_step;
-        self.alpha = Err(if same_step {
-            "確定ステップの保存断面力だけでは実フェース間の最大曲げ位置とせん断力を確認できません"
-        } else {
-            "異時刻の内力包絡では実フェース間の最大曲げ位置とせん断力を確認できません"
-        }
-        .into());
-    }
-
     pub(crate) fn set_static_shear_span_reference(
         &mut self,
         model: &Model,
@@ -89,10 +77,6 @@ impl BeamQd1Haunches {
 
     pub(super) fn shear_alpha(&self) -> Result<f64, &str> {
         self.alpha.as_ref().copied().map_err(String::as_str)
-    }
-
-    pub(super) fn mixes_response_steps(&self) -> bool {
-        self.mixed_response
     }
 
     fn resolve_shear_alpha(&self, span: FrameStrongBendingSpan) -> Result<f64, String> {
@@ -220,7 +204,6 @@ pub fn beam_qd1_haunches(
         general_depths_mm,
         sections,
         alpha: Err("同じ確定応答の曲げ分布を確認できません".into()),
-        mixed_response: false,
     })
 }
 

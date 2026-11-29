@@ -16,7 +16,7 @@ use sepika_element::behavior::{Ctx, ElementBehavior, LoadedFrameResponse};
 use sepika_element::frame::beam::MemberForces;
 use sepika_element::frame::member_load::{FrameStrongBendingSpan, LoadedFrameSection};
 
-/// 時刻歴簡易検定で正負の局所 Mz 極値を記録する対象かを返す。
+/// 正負の局所 Mz 極値を記録する対象かを返す。
 pub fn uses_signed_bending_peaks(model: &Model, elem: &ElementData) -> bool {
     matches!(elem.kind, ElementKind::Beam)
         && model.element_section(elem).is_some_and(|section| {
@@ -592,8 +592,6 @@ impl<'a, 'env> ThRecorder<'a, 'env> {
             peak_member_forces: self.peak_member_forces,
             axial_force_peaks: self.axial_force_peaks,
             strong_axis_moment_peaks: self.strong_axis_moment_peaks,
-            asymmetric_column_sections: BTreeMap::new(),
-            symmetric_column_bending: BTreeMap::new(),
         }
     }
 }
