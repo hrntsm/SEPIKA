@@ -11,9 +11,9 @@ use sepika_element::springs::panel_gen::{
 };
 
 use crate::auto_loads::{
-    apply_auto_load_cases, apply_gravity_and_tip_load_sync, apply_tip_loads,
+    apply_auto_load_cases, apply_gravity_and_tip_load_sync, apply_tip_loads, auto_load_case_index,
     clear_failed_tip_seismic_cases, compute_gravity_auto_load_cases,
-    compute_seismic_auto_load_cases, compute_tip_load_sync,
+    compute_seismic_auto_load_cases, compute_tip_load_sync, standard_seismic_case_indices,
 };
 use crate::error::JobError;
 use crate::settings::AnalysisSettings;
@@ -576,12 +576,8 @@ fn prepare_work_model(
 pub fn invalidate_design_weights(model: &mut Model) {
     invalidate_generated_weights(model);
     clear_standard_seismic_auto(model);
-    for case in &mut model.load_cases {
-        if case.kind == sepika_core::model::LoadCaseKind::Dead
-            && case.name == sepika_core::model::DL_CASE_NAME
-        {
-            case.replace_auto_loads(Vec::new(), Vec::new());
-        }
+    if let Some(index) = auto_load_case_index(model, sepika_core::model::DL_CASE_NAME) {
+        model.load_cases[index].replace_auto_loads(Vec::new(), Vec::new());
     }
 }
 
@@ -606,13 +602,8 @@ fn invalidate_generated_weights(model: &mut Model) {
 
 /// 失敗した準備で旧自動地震力を使用させない。手入力荷重は保持する。
 pub fn clear_standard_seismic_auto(model: &mut Model) {
-    use sepika_core::model::{LoadCaseKind, EX_CASE_NAME, EY_CASE_NAME};
-    for case in &mut model.load_cases {
-        if case.kind == LoadCaseKind::Seismic
-            && matches!(case.name.as_str(), EX_CASE_NAME | EY_CASE_NAME)
-        {
-            case.replace_auto_loads(Vec::new(), Vec::new());
-        }
+    for (_, index) in standard_seismic_case_indices(model).into_iter().flatten() {
+        model.load_cases[index].replace_auto_loads(Vec::new(), Vec::new());
     }
 }
 

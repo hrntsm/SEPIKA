@@ -7328,6 +7328,137 @@ fn tip_sync_keeps_independent_cases_without_accepting_incomplete_preparation() {
 }
 
 #[test]
+fn rejected_tip_invalidates_saved_ai_cases_even_after_changing_kind() {
+    use sepika_core::{
+        ids::{MaterialId, NodeId, SectionId},
+        model::{LoadCaseKind, LoadCombination, LoadSource, NodalLoad},
+    };
+
+    for full_preparation in [true, false] {
+        let mut app = tip_seismic_app();
+        let model = &mut app.core.model;
+        let material = MaterialId(model.materials.len() as u32);
+        model.materials.push(sepika_core::model::Material {
+            id: material,
+            density: 0.0,
+            ..model.materials[0].clone()
+        });
+        model.sections[2].material = Some(material);
+        let ex = LoadCaseId(2);
+        let manual = NodalLoad::manual(NodeId(2), [1000.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        model.load_cases[ex.index()].nodal.push(manual.clone());
+        app.run_preparation();
+        let ey = app.seismic_case_id(SeismicDir::Y).unwrap();
+        app.core.model.combinations = vec![
+            LoadCombination {
+                name: "EX依存".into(),
+                terms: vec![(ex, 1.0)],
+            },
+            LoadCombination {
+                name: "EY依存".into(),
+                terms: vec![(ey, 1.0)],
+            },
+            LoadCombination {
+                name: "独立".into(),
+                terms: vec![(LoadCaseId(0), 1.0)],
+            },
+        ];
+        app.run_static_all();
+        assert!(
+            app.core.scoped.last_error.is_none(),
+            "{:?}",
+            app.core.scoped.last_error
+        );
+        app.select_displayed_result(StaticKey::Combo(0));
+        let results = app.core.scoped.results.as_ref().unwrap();
+        for dir in [SeismicDir::X, SeismicDir::Y] {
+            assert!(results.seismic(dir).is_some());
+        }
+        assert!(results.combos.iter().any(|(name, _)| name == "EX依存"));
+        for id in [ex, ey] {
+            assert!(app.core.model.load_cases[id.index()]
+                .nodal
+                .iter()
+                .any(|load| load.source == LoadSource::Auto));
+            assert!(app.core.scoped.undo.run(
+                &mut app.core.model,
+                Box::new(sepika_edit::SetLoadCaseKind {
+                    id,
+                    kind: LoadCaseKind::Other
+                }),
+            ));
+        }
+        assert!(app.core.model.load_cases[ex.index()]
+            .member
+            .iter()
+            .any(|load| load.source == LoadSource::SlabTip));
+        app.core.model.elements[2].section = Some(SectionId(0));
+        let before = app.core.model.clone();
+        before.validate_story_structure_inputs().unwrap();
+        before.validate_attached_slabs_geometry().unwrap();
+        assert!(sepika_job::auto_loads::compute_gravity_auto_load_cases(&before).is_ok());
+        if full_preparation {
+            app.run_preparation();
+            assert!(app.core.scoped.preparation.is_none());
+        } else {
+            app.sync_gravity_load_cases_action();
+        }
+        assert!(app
+            .core
+            .scoped
+            .last_error
+            .as_deref()
+            .unwrap()
+            .contains("大梁用途"));
+        let model = &app.core.model;
+        assert_eq!(model.load_cases[ex.index()].kind, LoadCaseKind::Other);
+        assert_eq!(model.load_cases[ex.index()].nodal, [manual]);
+        assert!(model.load_cases[ex.index()].member.is_empty());
+        assert_eq!(model.load_cases[ey.index()].kind, LoadCaseKind::Other);
+        assert_eq!(model.slabs, before.slabs);
+        assert_eq!(model.elements, before.elements);
+        assert_eq!(
+            model.floor_assignment_regions,
+            before.floor_assignment_regions
+        );
+        let results = app.core.scoped.results.as_ref().unwrap();
+        assert!(results.seismic(SeismicDir::X).is_none());
+        assert!(results.combos.iter().all(|(name, _)| name != "EX依存"));
+        assert!(results.combos.iter().any(|(name, _)| name == "独立"));
+        assert!(app.current_static().is_none());
+        if full_preparation {
+            assert!(model.load_cases[ey.index()].nodal.is_empty());
+            assert!(results.seismic(SeismicDir::Y).is_none());
+            assert!(results.combos.iter().all(|(name, _)| name != "EY依存"));
+            app.start_load_case_job(ex);
+            assert!(app.core.scoped.job.is_none());
+            let path = test_tmp().join("failed-ai-preserve-edited-kind.ovika");
+            app.save_project_to(path.clone());
+            assert!(
+                app.core.scoped.last_error.is_none(),
+                "{:?}",
+                app.core.scoped.last_error
+            );
+            let mut reopened = App::default();
+            reopened.open_project_from(path.clone());
+            assert!(
+                reopened.core.scoped.last_error.is_none(),
+                "{:?}",
+                reopened.core.scoped.last_error
+            );
+            assert_eq!(
+                reopened.core.model.load_cases[ex.index()],
+                app.core.model.load_cases[ex.index()]
+            );
+            std::fs::remove_file(path).unwrap();
+        } else {
+            assert_eq!(model.load_cases[ey.index()], before.load_cases[ey.index()]);
+            assert!(results.seismic(SeismicDir::Y).is_some());
+        }
+    }
+}
+
+#[test]
 fn tip_ex_ey_failure_invalidates_previous_case_combo_and_display() {
     use sepika_core::ids::NodeId;
     use sepika_core::model::{LoadCombination, NodalLoad};

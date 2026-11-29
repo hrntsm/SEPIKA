@@ -59,10 +59,13 @@ impl App {
                 None
             }
         };
+        let gravity_failed = gravity.is_none();
         let failures = sync_gravity_and_tip_loads(&mut prepared, gravity);
         if !self.adopt_prepared_model(prepared) {
             self.invalidate_unadopted_loads(&failures);
             errors.push(self.preparation_adoption_error());
+        } else if gravity_failed {
+            self.invalidate_missing_standard_seismic_auto_results();
         }
         errors.extend(self.reject_tip_load_cases(failures));
         if !errors.is_empty() {
@@ -203,25 +206,14 @@ impl App {
         if result.as_ref().is_ok_and(|report| report.nodes_renumbered) {
             self.handle_prepared_node_renumbering(true);
         }
-        let failed: Vec<_> = prepared
-            .load_cases
-            .iter()
-            .filter(|case| {
-                case.kind == sepika_core::model::LoadCaseKind::Seismic
-                    && matches!(case.name.as_str(), EX_CASE_NAME | EY_CASE_NAME)
-                    && sepika_job::compute::missing_seismic_horizontal_load(case)
-            })
-            .map(|case| case.id)
-            .collect();
         if !self.adopt_prepared_model(prepared) {
             self.invalidate_unadopted_loads(&tip_failures);
-            self.invalidate_missing_tip_seismic(&failed);
             let mut errors = vec![self.preparation_adoption_error()];
             errors.extend(self.reject_tip_load_cases(tip_failures));
             self.report_error(errors.join("\n"));
             return;
         }
-        self.invalidate_missing_tip_seismic(&failed);
+        self.invalidate_missing_standard_seismic_auto_results();
         match result {
             Ok(report) => {
                 self.core.scoped.generated_panels = report.panels;
@@ -270,6 +262,13 @@ impl App {
         for (id, _) in tip_failures {
             self.clear_rejected_tip_loads(*id);
         }
+        self.invalidate_missing_standard_seismic_auto_results();
+    }
+
+    fn invalidate_missing_standard_seismic_auto_results(&mut self) {
+        let failed: Vec<_> =
+            sepika_job::auto_loads::missing_standard_seismic_auto_cases(&self.core.model).collect();
+        self.invalidate_static_cases(&failed);
     }
 
     fn preparation_adoption_error(&self) -> String {
@@ -293,7 +292,7 @@ impl App {
         result: &sepika_job::auto_loads::AutoLoadComputeResult,
     ) {
         for case in &result.cases {
-            if case.kind == sepika_core::model::LoadCaseKind::Seismic
+            if matches!(case.name, EX_CASE_NAME | EY_CASE_NAME)
                 && case.nodal.is_empty()
                 && case.member.is_empty()
             {
@@ -303,18 +302,10 @@ impl App {
                     std::slice::from_ref(case),
                 );
                 assert!(self.adopt_prepared_model(prepared));
-                let ids: Vec<_> = self
-                    .core
-                    .model
-                    .load_cases
-                    .iter()
-                    .filter(|lc| lc.name == case.name && lc.kind == case.kind)
-                    .map(|lc| lc.id)
-                    .collect();
-                self.invalidate_missing_tip_seismic(&ids);
                 self.report_notice(format!("{} の Ai 地震力を再生成できないため、旧 Auto 水平力と単体・依存組合せの旧結果を除去しました。準備計算の条件を修正してください（手入力水平力だけでは解析できません）。", case.name));
             }
         }
+        self.invalidate_missing_standard_seismic_auto_results();
     }
 
     fn reject_tip_load_cases(&mut self, failures: Vec<(LoadCaseId, String)>) -> Vec<String> {

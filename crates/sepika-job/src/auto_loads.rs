@@ -48,13 +48,40 @@ impl TipLoadSync {
     }
 }
 
-fn auto_load_case_index(model: &Model, name: &str) -> Option<usize> {
+pub(crate) fn auto_load_case_index(model: &Model, name: &str) -> Option<usize> {
     model.load_cases.iter().position(|case| case.name == name)
 }
 
 fn standard_gravity_case_indices(model: &Model) -> [Option<usize>; 3] {
     [DL_CASE_NAME, LL_FRAME_CASE_NAME, LL_SEISMIC_CASE_NAME]
         .map(|name| auto_load_case_index(model, name))
+}
+
+const STANDARD_SEISMIC_AUTO_CASES: [(SeismicDir, &str); 2] =
+    [(SeismicDir::X, EX_CASE_NAME), (SeismicDir::Y, EY_CASE_NAME)];
+
+pub(crate) fn standard_seismic_case_indices(model: &Model) -> [Option<(SeismicDir, usize)>; 2] {
+    STANDARD_SEISMIC_AUTO_CASES
+        .map(|(dir, name)| auto_load_case_index(model, name).map(|index| (dir, index)))
+}
+
+/// Ai 自動荷重の同期先を方向順（X、Y）に返す。同期先は種別にかかわらず同名の先頭ケース。
+pub fn standard_seismic_auto_cases(model: &Model) -> impl Iterator<Item = (SeismicDir, &LoadCase)> {
+    standard_seismic_case_indices(model)
+        .into_iter()
+        .flatten()
+        .map(|(dir, index)| (dir, &model.load_cases[index]))
+}
+
+/// 方向に対応する Auto 水平力を欠く Ai 同期先の ID。手入力や先端荷重は代用しない。
+pub fn missing_standard_seismic_auto_cases(model: &Model) -> impl Iterator<Item = LoadCaseId> + '_ {
+    standard_seismic_auto_cases(model).filter_map(|(dir, case)| {
+        let axis = match dir {
+            SeismicDir::X => 0,
+            SeismicDir::Y => 1,
+        };
+        (!crate::compute::has_auto_horizontal_load(case, axis)).then_some(case.id)
+    })
 }
 
 /// 未採用の標準重力ケースから自動荷重を除き、対象のケース ID を返す。手入力は保持する。
@@ -200,7 +227,7 @@ pub fn apply_tip_loads(model: &mut Model, cases: Vec<(LoadCaseId, Vec<MemberLoad
 
 /// 重力と先端荷重をケース単位で同期し、拒否したケース ID と理由を返す。
 /// 重力荷重一式が未採用 (`None`) なら標準重力ケースをすべて拒否する。
-/// 拒否した標準重力ケースの旧派生荷重は除去し、手入力は保持する。
+/// 拒否した標準重力・地震ケースの旧派生荷重は除去し、手入力と種別は保持する。
 pub fn sync_gravity_and_tip_loads(
     model: &mut Model,
     gravity: Option<Vec<AutoLoadCaseContent>>,
@@ -229,7 +256,12 @@ pub(crate) fn apply_gravity_and_tip_load_sync(
             );
         }
     }
-    for index in standard.into_iter().flatten() {
+    let seismic = standard_seismic_case_indices(model);
+    for index in standard
+        .into_iter()
+        .flatten()
+        .chain(seismic.into_iter().flatten().map(|(_, index)| index))
+    {
         let case = &mut model.load_cases[index];
         if tips.rejects(case.id) {
             case.replace_auto_loads(Vec::new(), Vec::new());
@@ -630,7 +662,7 @@ pub fn compute_seismic_auto_load_cases(
         return AutoLoadComputeResult { cases, notices };
     };
 
-    for (dir, name) in [(SeismicDir::X, EX_CASE_NAME), (SeismicDir::Y, EY_CASE_NAME)] {
+    for (dir, name) in STANDARD_SEISMIC_AUTO_CASES {
         let cfg = analysis::SeismicCfg {
             dir,
             mode: settings.ai_mode,
@@ -654,11 +686,11 @@ pub fn compute_seismic_auto_load_cases(
 
 /// 標準 EX/EY の Ai 再生成失敗時に、旧 Auto 水平力を除去する同期内容を補う。
 pub fn clear_failed_tip_seismic_cases(model: &Model, result: &mut AutoLoadComputeResult) {
-    let complete = [EX_CASE_NAME, EY_CASE_NAME].iter().all(|name| {
+    let complete = STANDARD_SEISMIC_AUTO_CASES.into_iter().all(|(_, name)| {
         result
             .cases
             .iter()
-            .any(|case| case.name == *name && !(case.nodal.is_empty() && case.member.is_empty()))
+            .any(|case| case.name == name && !(case.nodal.is_empty() && case.member.is_empty()))
     });
     if complete {
         return;
@@ -666,15 +698,11 @@ pub fn clear_failed_tip_seismic_cases(model: &Model, result: &mut AutoLoadComput
     result
         .cases
         .retain(|case| !matches!(case.name, EX_CASE_NAME | EY_CASE_NAME));
-    for name in [EX_CASE_NAME, EY_CASE_NAME] {
-        if model
-            .load_cases
-            .iter()
-            .any(|case| case.name == name && case.kind == LoadCaseKind::Seismic)
-        {
+    for (_, name) in STANDARD_SEISMIC_AUTO_CASES {
+        if let Some(index) = auto_load_case_index(model, name) {
             result.cases.push(AutoLoadCaseContent {
                 name,
-                kind: LoadCaseKind::Seismic,
+                kind: model.load_cases[index].kind,
                 nodal: Vec::new(),
                 member: Vec::new(),
             });
@@ -1448,6 +1476,14 @@ mod tests {
         ));
 
         model.slabs.clear();
+        model.load_cases[3].kind = LoadCaseKind::Other;
+        model.load_cases[4].kind = LoadCaseKind::Other;
+        model.load_cases[3]
+            .nodal
+            .push(NodalLoad::auto(NodeId(0), [100.0, 0.0, 0.0, 0.0, 0.0, 0.0]));
+        model.load_cases[4]
+            .nodal
+            .push(NodalLoad::auto(NodeId(0), [0.0, 200.0, 0.0, 0.0, 0.0, 0.0]));
         let mut partial = AutoLoadComputeResult {
             cases: vec![AutoLoadCaseContent {
                 name: EX_CASE_NAME,
@@ -1469,6 +1505,8 @@ mod tests {
             .iter()
             .any(|load| load.source == LoadSource::Manual));
         assert!(model.load_cases[4].nodal.is_empty());
+        assert_eq!(model.load_cases[3].kind, LoadCaseKind::Other);
+        assert_eq!(model.load_cases[4].kind, LoadCaseKind::Other);
     }
 
     #[test]
