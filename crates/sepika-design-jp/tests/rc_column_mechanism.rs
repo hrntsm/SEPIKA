@@ -1728,29 +1728,28 @@ fn qd1_uses_both_column_ends_if_an_opposing_girder_lacks_yield_strength() {
 }
 
 #[test]
-fn qd1_uses_both_column_ends_only_in_the_direction_of_unclassified_frame_members() {
-    let kind = ElementKind::Beam;
-    for (unclassified, expected_qd1_n) in [
-        (ElemId(3), reference::BOTH_COLUMN_ENDS_QD1_N),
-        (ElemId(2), reference::TWO_GIRDER_QD1_N),
-    ] {
-        let mut model = fixture::column_with_opposing_head_girders(
-            column::column_model(false, 0.0),
-            ElementKind::Beam,
-        );
-        let mut section = model.sections[GIRDER_SECTION.index()].clone();
-        section.id = SectionId(2);
-        section.name = "断面用途未設定の汎用断面".into();
-        section.shape = None;
-        section.property_basis = Default::default();
-        section.frame_use = None;
-        let member = &mut model.elements[unclassified.index()];
-        member.kind = kind;
-        member.section = Some(section.id);
-        model.sections.push(section);
+fn linear_analysis_rejects_assigned_section_without_registered_use() {
+    let mut model = fixture::column_with_opposing_head_girders(
+        column::column_model(false, 0.0),
+        ElementKind::Beam,
+    );
+    let mut section = model.sections[GIRDER_SECTION.index()].clone();
+    section.id = SectionId(2);
+    section.name = "汎用断面".into();
+    section.shape = None;
+    section.property_basis = Default::default();
+    section.frame_use = None;
+    model.elements[3].section = Some(section.id);
+    model.sections.push(section);
 
-        assert_analyzed_column_qd1(model, expected_qd1_n, false);
-    }
+    let reason = sepika_solver::statics::analysis::Analysis::prepare(&model)
+        .err()
+        .expect("登録用途を指定していない断面で解析しない")
+        .to_string();
+    assert!(
+        reason.contains("SectionId(2)") && reason.contains("登録断面の用途"),
+        "{reason}"
+    );
 }
 
 #[test]

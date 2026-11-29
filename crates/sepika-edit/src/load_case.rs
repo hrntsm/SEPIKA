@@ -315,6 +315,7 @@ impl EditCommand for AssignSlabToFloorPlateRegion {
         if let Some(reason) = crate::refs::rc_plate_section_error(
             model,
             self.plate.section,
+            sepika_core::model::FrameSectionUse::Slab,
             SlabId(model.slabs.len() as u32),
         ) {
             return Box::new(crate::RejectedEdit(reason));
@@ -322,7 +323,10 @@ impl EditCommand for AssignSlabToFloorPlateRegion {
         if !crate::refs::plate_section_ref_ok(model, self.plate.section) {
             return Box::new(Noop);
         }
-        if model.floor_assignment_region_nodes(self.region).is_none() {
+        if model
+            .floor_assignment_region_coords(self.region)
+            .is_none_or(|coords| coords.len() < 3)
+        {
             return Box::new(Noop);
         }
         let new_id = SlabId(model.slabs.len() as u32);

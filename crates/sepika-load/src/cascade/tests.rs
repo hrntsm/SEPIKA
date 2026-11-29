@@ -8,8 +8,8 @@ use super::*;
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::{ElemId, MaterialId, SectionId};
 use sepika_core::model::{
-    ElementData, ElementKind, EndCondition, ForceRegime, LoadCfg, LocalAxis, Material,
-    MaterialCategory, Node, Section,
+    ElementData, ElementKind, EndCondition, ForceRegime, FrameSectionUse, LoadCfg, LocalAxis,
+    Material, MaterialCategory, Node, Section,
 };
 
 /// 設計用単位体積重量 [N/mm³]（テストの期待値算定用。鋼材 78.5 kN/m³）。
@@ -85,7 +85,7 @@ fn base_model() -> Model {
         strength_factor: None,
     });
     m.sections.push(Section {
-        frame_use: None,
+        frame_use: Some(FrameSectionUse::Girder),
         id: SectionId(0),
         name: "H".into(),
         floor: None,
@@ -156,6 +156,196 @@ fn face_model(span: f64, widths: [f64; 2]) -> Model {
         ..Default::default()
     });
     model
+}
+
+#[test]
+fn validates_the_selected_primary_receiver_not_only_the_anchor() {
+    let mut m = face_model(4000., [200.; 2]);
+    let mut section = m.sections[0].clone();
+    section.id = SectionId(2);
+    section.name = "小梁".into();
+    section.frame_use = Some(FrameSectionUse::Beam);
+    m.sections.push(section);
+    m.unassigned_beams[0].section = Some(SectionId(2));
+    let expected = solve(&m, |_| 0., true).unwrap().primary_loads(&m).1;
+    assert_eq!(expected.len(), 2);
+
+    m.nodes
+        .extend([node(4, -1000., -1000., 0.), node(5, 1000., 1000., 0.)]);
+    m.elements.insert(0, element_beam(0, 4, 5));
+    for (i, e) in m.elements.iter_mut().enumerate() {
+        e.id = ElemId(i as u32);
+    }
+    let sepika_core::model::SecondaryMemberEnds::Supported(ref mut ends) =
+        m.unassigned_beams[0].ends
+    else {
+        panic!()
+    };
+    ends[0].support = sepika_core::model::SupportMemberId::Primary(ElemId(1));
+    ends[1].support = sepika_core::model::SupportMemberId::Primary(ElemId(2));
+    let mut column = m.sections[0].clone();
+    column.id = SectionId(3);
+    column.name = "柱".into();
+    column.frame_use = Some(FrameSectionUse::Column);
+    m.sections.push(column);
+    for usage in [None, Some(SectionId(3))] {
+        m.elements[0].section = usage;
+        let before = m.clone();
+        let reason = solve(&m, |_| 0., true).unwrap_err().to_string();
+        assert!(
+            reason.contains("二次部材 10 の始端")
+                && reason.contains("支持部材 0")
+                && reason.contains("大梁用途"),
+            "{reason}"
+        );
+        assert!(m.eq_ignoring_dofmap(&before));
+    }
+    m.elements[0].section = Some(SectionId(0));
+    let (nodal, actual) = solve(&m, |_| 0., true).unwrap().primary_loads(&m);
+    assert!(nodal.is_empty());
+    assert_eq!(
+        actual.iter().map(|l| l.elem).collect::<Vec<_>>(),
+        vec![ElemId(0), ElemId(2)]
+    );
+    assert_eq!(actual[0].cmq.q_i, expected[0].cmq.q_i);
+
+    m.elements.remove(0);
+    m.elements[0].id = ElemId(0);
+    m.elements[1].id = ElemId(1);
+    let sepika_core::model::SecondaryMemberEnds::Supported(ref mut ends) =
+        m.unassigned_beams[0].ends
+    else {
+        unreachable!()
+    };
+    ends[0].support = sepika_core::model::SupportMemberId::Primary(ElemId(0));
+    ends[1].support = sepika_core::model::SupportMemberId::Primary(ElemId(1));
+    m.elements[0].section = Some(SectionId(3));
+    let before = m.clone();
+    let partial = solve_for_design(&m, |_| 0., true).unwrap();
+    let reason = partial.member_support_error(SecondaryMemberId(10)).unwrap();
+    assert!(
+        reason.contains("二次部材 10 の始端")
+            && reason.contains("支持部材 0")
+            && reason.contains("大梁用途"),
+        "{reason}"
+    );
+    assert!(partial.primary_loads(&m).1.is_empty());
+    assert!(solve(&m, |_| 0., true).is_err());
+    assert!(m.eq_ignoring_dofmap(&before));
+}
+
+#[test]
+fn ineligible_end_does_not_pass_the_other_reaction_to_a_receiving_beam() {
+    let mut model = face_model(4000., [200.; 2]);
+    let beam = SectionId(2);
+    let column = SectionId(3);
+    for (id, name, usage) in [
+        (beam, "小梁", FrameSectionUse::Beam),
+        (column, "柱", FrameSectionUse::Column),
+    ] {
+        model.sections.push(Section {
+            id,
+            name: name.into(),
+            frame_use: Some(usage),
+            ..model.sections[0].clone()
+        });
+    }
+    model.unassigned_beams[0].section = Some(beam);
+    model
+        .nodes
+        .extend([node(4, 3000., 1000., 0.), node(5, 3000., 3000., 0.)]);
+    model.elements.push(element_beam(2, 4, 5));
+    for (id, points) in [
+        (11, [[0., 2000., 0.], [3000., 2000., 0.]]),
+        (12, [[500., 0., 0.], [500., 4000., 0.]]),
+    ] {
+        model.unassigned_beams.push(SecondaryMember {
+            id: SecondaryMemberId(id),
+            ends: sepika_core::model::SecondaryMemberEnds::Detached(points),
+            section: Some(beam),
+            ..Default::default()
+        });
+    }
+    let baseline = solve(&model, |_| 0., true).unwrap();
+    let feeder = SecondaryMemberId(11);
+    let receiver = SecondaryMemberId(10);
+    let independent = SecondaryMemberId(12);
+    assert!(baseline.members[&receiver]
+        .member_loads
+        .iter()
+        .any(|l| matches!(l, MemberLoadKind::Point { .. })));
+    model.elements[2].section = Some(column);
+    for reversed in [false, true] {
+        if reversed {
+            let sepika_core::model::SecondaryMemberEnds::Detached(ref mut points) =
+                model.unassigned_beams[1].ends
+            else {
+                unreachable!()
+            };
+            points.reverse();
+        }
+        let before = model.clone();
+        let partial = solve_for_design(&model, |_| 0., true).unwrap();
+        assert!(partial
+            .member_support_error(feeder)
+            .unwrap()
+            .contains("大梁用途"));
+        assert!(partial.has_incomplete_dependency(receiver));
+        assert!(!partial.members.contains_key(&receiver));
+        assert_eq!(
+            partial.members[&independent].reactions,
+            baseline.members[&independent].reactions
+        );
+        assert!(solve(&model, |_| 0., true).is_err());
+        assert!(model.eq_ignoring_dofmap(&before));
+    }
+
+    use sepika_core::model::{SecondaryMemberAnchor, SecondaryMemberEnds, SupportMemberId};
+    model.elements[2].section = Some(SectionId(0));
+    model.unassigned_beams[1].ends = SecondaryMemberEnds::Supported([
+        SecondaryMemberAnchor {
+            support: SupportMemberId::Secondary(receiver),
+            position: 0.5,
+        },
+        SecondaryMemberAnchor {
+            support: SupportMemberId::Primary(ElemId(2)),
+            position: 0.5,
+        },
+    ]);
+    let valid = solve(&model, |_| 0., true).unwrap();
+    assert!(valid.members[&receiver]
+        .member_loads
+        .iter()
+        .any(|load| { matches!(load, MemberLoadKind::Point { p, .. } if *p > 0.0) }));
+    model.unassigned_beams[0].section = None;
+    let before = model.clone();
+    let local = solve_for_design(&model, |_| 0., true).unwrap();
+    let reason = local.member_support_error(feeder).unwrap();
+    assert!(
+        reason.contains("SecondaryMemberId(10)") && reason.contains("断面"),
+        "{reason}"
+    );
+    assert!(!local.members.contains_key(&feeder));
+    assert!(local.has_incomplete_dependency(receiver));
+    assert_eq!(
+        local.members[&independent].reactions,
+        valid.members[&independent].reactions
+    );
+    assert!(matches!(
+        solve(&model, |_| 0., true),
+        Err(FloorDistributionError::SelfWeight(_))
+    ));
+    assert!(model.eq_ignoring_dofmap(&before));
+
+    model.unassigned_beams[1].section = Some(SectionId(4));
+    let mut invalid = model.sections[beam.index()].clone();
+    invalid.id = SectionId(4);
+    invalid.area = -1.0;
+    model.sections.push(invalid);
+    assert!(matches!(
+        solve_for_design(&model, |_| 0., true),
+        Err(FloorDistributionError::SelfWeight(_))
+    ));
 }
 
 #[test]
@@ -478,6 +668,7 @@ fn secondary_fireproof_support_reactions_design_loads_and_mass() {
 #[test]
 fn 小梁支持と非対称反力は芯々スパンを保持する() {
     let mut model = face_model(3000.0, [300.0, 200.0]);
+    model.sections[1].frame_use = Some(FrameSectionUse::Beam);
     let support = SecondaryMember {
         id: SecondaryMemberId(20),
         section: Some(SectionId(1)),
@@ -515,6 +706,7 @@ fn 小梁支持と非対称反力は芯々スパンを保持する() {
 #[test]
 fn 勾配小梁と勾配支持小梁は鉛直基準の投影フェースと三次元軸を使う() {
     let mut model = face_model(4000.0, [400.0; 2]);
+    model.sections[1].frame_use = Some(FrameSectionUse::Beam);
     model.nodes[2].coord[2] = 3000.0;
     model.nodes[3].coord[2] = 3000.0;
     let support = SecondaryMember {
@@ -838,6 +1030,14 @@ fn beam_on_beam_cascades_to_primary() {
     m.elements.push(element_beam(2, 1, 3));
     m.unassigned_beams.push(secondary_beam(&m, 4, 5, "A"));
     m.unassigned_beams.push(secondary_beam(&m, 6, 7, "B"));
+    let mut beam = m.sections[0].clone();
+    beam.id = SectionId(1);
+    beam.name = "小梁H".into();
+    beam.frame_use = Some(FrameSectionUse::Beam);
+    m.sections.push(beam);
+    for member in &mut m.unassigned_beams {
+        member.section = Some(SectionId(1));
+    }
 
     let t = solved(&mut m);
     let ka = sepika_core::ids::SecondaryMemberId(4);
@@ -1185,18 +1385,17 @@ fn floating_beam_without_load_is_not_reported() {
     assert!(t.unresolved.is_empty(), "{:?}", t.unresolved);
 }
 
-/// 実部材化された二次部材（両端を持つ実 `Beam` がある）は逐次伝達の対象外。
 #[test]
-fn materialized_beam_is_skipped() {
+fn complete_overlap_stops_self_weight_transfer() {
     let mut m = base_model();
-    m.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
     m.nodes.push(node(0, 0.0, 0.0, 0.0));
     m.nodes.push(node(1, 4000.0, 0.0, 0.0));
     m.elements.push(element_beam(0, 0, 1));
     m.unassigned_beams.push(secondary_beam(&m, 0, 1, "SB"));
 
-    let t = solved(&mut m);
-    assert!(t.members.is_empty(), "実部材化済みは対象外");
+    let error = solve(&m, |_| 0.0, true).err().unwrap().to_string();
+    assert!(error.contains("完全に重複"), "{error}");
+    assert_eq!(m.unassigned_beams.len(), 1);
 }
 
 /// 大梁 0-1 に載る片持ち小梁の自重は、基端の反力だけになって主架構へ渡る。
@@ -1265,6 +1464,12 @@ fn cantilever_beam_base_at_second_node() {
 #[test]
 fn tip_rib_on_cantilever_free_ends_cascades_to_bases() {
     let mut m = base_model();
+    m.sections.push(Section {
+        id: SectionId(1),
+        name: "B".into(),
+        frame_use: Some(FrameSectionUse::Beam),
+        ..m.sections[0].clone()
+    });
     for (i, c) in [
         [0.0, 0.0, 0.0],
         [6000.0, 0.0, 0.0],
@@ -1282,6 +1487,9 @@ fn tip_rib_on_cantilever_free_ends_cascades_to_bases() {
     m.unassigned_beams.push(secondary_beam(&m, 2, 3, "CA"));
     m.unassigned_beams.push(secondary_beam(&m, 4, 5, "CB"));
     m.unassigned_beams.push(secondary_beam(&m, 3, 5, "RIB"));
+    for beam in &mut m.unassigned_beams {
+        beam.section = Some(SectionId(1));
+    }
 
     let t = solved(&mut m);
     let ca = t
@@ -1397,6 +1605,11 @@ fn midspan_beam_floor_conserves_total_through_cascade() {
     let w = 0.005_f64;
     let area = 6000.0 * 4000.0;
     let mut m = base_model();
+    let mut beam = m.sections[0].clone();
+    beam.id = SectionId(1);
+    beam.name = "B".into();
+    beam.frame_use = Some(FrameSectionUse::Beam);
+    m.sections.push(beam);
     for (i, c) in [
         [0.0, 0.0, 0.0],
         [6000.0, 0.0, 0.0],
@@ -1429,7 +1642,7 @@ fn midspan_beam_floor_conserves_total_through_cascade() {
                 position: 0.5,
             },
         ]),
-        section: Some(SectionId(0)),
+        section: Some(SectionId(1)),
         name: "SB".into(),
     });
     let report = m.rebuild_floor_assignment_regions();

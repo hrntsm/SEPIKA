@@ -598,15 +598,16 @@ fn preparation_rebuild_clears_generated_wall_selection_only() {
             support_spring: None,
         });
     }
-    app.core.model.sections.push(
-        SectionShape::RcWall {
+    app.core.model.sections.push(sepika_core::model::Section {
+        frame_use: Some(sepika_core::model::FrameSectionUse::Wall),
+        ..SectionShape::RcWall {
             thickness: 180.0,
             pwh_ratio: None,
             pwv_ratio: None,
             ps: 0.0025,
         }
-        .to_section(SectionId(0), "壁".into()),
-    );
+        .to_section(SectionId(0), "壁".into())
+    });
     let boundary = (0..4).map(NodeId).collect::<Vec<_>>();
     app.core.model.add_enclosed_wall_plate_from_nodes(
         &boundary,
@@ -664,6 +665,12 @@ fn preparation_wall_rebuild_preserves_assigned_boundary_and_node_selection() {
     }
     model.elements.remove(2);
     model.elements[2].id = ElemId(2);
+    let mut beam = model.sections[1].clone();
+    beam.id = SectionId(model.sections.len() as u32);
+    beam.name = "小梁".into();
+    beam.frame_use = Some(sepika_core::model::FrameSectionUse::Beam);
+    let beam_id = beam.id;
+    model.sections.push(beam);
     model.unassigned_beams.push(SecondaryMember {
         id: SecondaryMemberId(0),
         kind: SecondaryMemberKind::Beam,
@@ -677,7 +684,7 @@ fn preparation_wall_rebuild_preserves_assigned_boundary_and_node_selection() {
                 position: 1.0,
             },
         ]),
-        section: Some(sepika_core::ids::SectionId(1)),
+        section: Some(beam_id),
         ..Default::default()
     });
     model.rebuild_assignment_regions().unwrap();
@@ -1652,6 +1659,7 @@ fn tip_ex_failed_ai_rejects_single_and_combo_and_removes_batch_results() {
     let section = SectionId(app.core.model.sections.len() as u32);
     let mut slab_section = sepika_core::section_shape::SectionShape::RcSlab { thickness: 150.0 }
         .to_section(section, "床".into());
+    slab_section.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     slab_section.material = Some(app.core.model.materials[0].id);
     app.core.model.sections.push(slab_section);
     app.core.model.slabs.push(Slab {
@@ -4229,10 +4237,11 @@ fn test_floor_design_checks_slab() {
     // 事務室用途（床用積載 2900 N/m² = 2.9e-3 N/mm²）＋固定荷重 0.005。
     model.slabs[0].plate.usage = Some(SlabUsage::Office);
     let slab_sec_id = SectionId(model.sections.len() as u32);
-    model.sections.push(
-        sepika_core::section_shape::SectionShape::RcSlab { thickness: 150.0 }
-            .to_section(slab_sec_id, "S15".into()),
-    );
+    model.sections.push(sepika_core::model::Section {
+        frame_use: Some(sepika_core::model::FrameSectionUse::Slab),
+        ..sepika_core::section_shape::SectionShape::RcSlab { thickness: 150.0 }
+            .to_section(slab_sec_id, "S15".into())
+    });
     model.slabs[0].plate.section = Some(slab_sec_id);
     model.validate().expect("validate");
     let app = App {
@@ -4243,7 +4252,7 @@ fn test_floor_design_checks_slab() {
         ..App::default()
     };
 
-    let (_beams, slabs) = app.floor_design_checks().unwrap();
+    let (_, slabs, _) = app.floor_design_checks().unwrap();
     assert_eq!(slabs.len(), 1, "矩形スラブが1件設計される");
     let (_sid, sr) = &slabs[0];
     assert!((sr.span - 4000.0).abs() < 1e-6, "短辺スパン");
@@ -4272,6 +4281,7 @@ fn slab_only_design_does_not_require_unused_primary_local_axis() {
     let slab_section = sepika_core::ids::SectionId(model.sections.len() as u32);
     let mut slab_shape = sepika_core::section_shape::SectionShape::RcSlab { thickness: 150.0 }
         .to_section(slab_section, "S15".into());
+    slab_shape.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     slab_shape.material = Some(concrete);
     model.sections.push(slab_shape);
     model.slabs[0].plate.section = Some(slab_section);
@@ -4310,10 +4320,11 @@ fn slab_only_design_does_not_require_unused_primary_local_axis() {
 fn issue561_floor_design_checks_skip_skew_and_preserve_rotated_rectangle() {
     let mut model = make_square_slab_test_model();
     let section_id = sepika_core::ids::SectionId(model.sections.len() as u32);
-    model.sections.push(
-        sepika_core::section_shape::SectionShape::RcSlab { thickness: 150. }
-            .to_section(section_id, "S15".into()),
-    );
+    model.sections.push(sepika_core::model::Section {
+        frame_use: Some(sepika_core::model::FrameSectionUse::Slab),
+        ..sepika_core::section_shape::SectionShape::RcSlab { thickness: 150. }
+            .to_section(section_id, "S15".into())
+    });
     model.slabs[0].plate.section = Some(section_id);
     let mut app = App {
         core: AppCore {
@@ -4337,7 +4348,7 @@ fn issue561_floor_design_checks_skip_skew_and_preserve_rotated_rectangle() {
                     0.,
                 ];
             }
-            let (_, checks) = app.floor_design_checks().unwrap();
+            let (_, checks, _) = app.floor_design_checks().unwrap();
             if polygon {
                 assert!(checks.is_empty());
             } else {
@@ -4350,9 +4361,8 @@ fn issue561_floor_design_checks_skip_skew_and_preserve_rotated_rectangle() {
     }
 }
 
-/// 実部材化された小梁は全体 FEM で検定するため、床設計（小梁）の対象外になる。
 #[test]
-fn test_floor_design_skips_materialized_beam() {
+fn test_floor_design_reports_complete_overlap_instead_of_silent_aggregation() {
     use sepika_core::ids::SectionId;
     use sepika_core::model::{
         ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, SecondaryMember,
@@ -4361,7 +4371,7 @@ fn test_floor_design_skips_materialized_beam() {
 
     let mut model = make_square_slab_test_model();
     model.sections.push(Section {
-        frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
+        frame_use: Some(sepika_core::model::FrameSectionUse::Beam),
         id: SectionId(0),
         name: "H".into(),
         area: 1.0,
@@ -4382,6 +4392,11 @@ fn test_floor_design_skips_materialized_beam() {
         steel_material: None,
         property_basis: Default::default(),
     });
+    let mut girder = model.sections[0].clone();
+    girder.id = SectionId(1);
+    girder.name = "G".into();
+    girder.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
+    model.sections.push(girder);
     let mk_mid = |id: u32, x: f64, y: f64| sepika_core::model::Node {
         id: NodeId(id),
         coord: [x, y, 0.0],
@@ -4412,7 +4427,7 @@ fn test_floor_design_skips_materialized_beam() {
         id: ElemId(next),
         kind: ElementKind::Beam,
         nodes: [NodeId(4), NodeId(5)].into_iter().collect(),
-        section: Some(SectionId(0)),
+        section: Some(SectionId(1)),
         local_axis: LocalAxis {
             ref_vector: [0.0, 0.0, 1.0],
         },
@@ -4424,8 +4439,10 @@ fn test_floor_design_skips_materialized_beam() {
         spring: None,
     });
     set_floor_test_self_weight_geometry(&mut model);
+    let material = model.sections[0].material.unwrap();
+    model.materials[material.index()].density = 7.85e-9;
     model.validate().expect("validate");
-    let app = App {
+    let mut app = App {
         core: AppCore {
             model,
             ..Default::default()
@@ -4433,11 +4450,16 @@ fn test_floor_design_skips_materialized_beam() {
         ..App::default()
     };
 
-    let (beams, _slabs) = app.floor_design_checks().unwrap();
-    assert!(
-        beams.is_empty(),
-        "実部材化された小梁は床設計の対象外（全体 FEM で検定）"
-    );
+    let (beams, slabs, reasons) = app.floor_design_checks().unwrap();
+    assert!(reasons.iter().any(|reason| reason.contains("重複")));
+    assert_eq!(beams.len(), 1);
+    assert!(beams.iter().all(|(_, _, result)| result.unchecked));
+
+    app.core.model.floor_regions[0].secondary_beams[0].section = None;
+    let (beams, after_release, reasons) = app.floor_design_checks().unwrap();
+    assert!(reasons.is_empty(), "{reasons:?}");
+    assert!(beams[0].2.unchecked);
+    assert_eq!(after_release[0].1.moment, slabs[0].1.moment);
 }
 
 fn assign_massless_slab_sections(model: &mut sepika_core::model::Model) {
@@ -4461,6 +4483,7 @@ fn assign_massless_slab_sections(model: &mut sepika_core::model::Model) {
     let section = SectionId(model.sections.len() as u32);
     let mut plate = sepika_core::section_shape::SectionShape::RcSlab { thickness: 100.0 }
         .to_section(section, "分配検証用の無質量床板".into());
+    plate.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     plate.material = Some(material);
     model.sections.push(plate);
     for slab in &mut model.slabs {
@@ -4471,7 +4494,7 @@ fn assign_massless_slab_sections(model: &mut sepika_core::model::Model) {
     }
 }
 
-fn set_floor_test_self_weight_geometry(model: &mut sepika_core::model::Model) {
+pub(super) fn set_floor_test_self_weight_geometry(model: &mut sepika_core::model::Model) {
     init_test_slab_placements(model);
     use sepika_core::ids::{MaterialId, SectionId};
     use sepika_core::model::{FrameSectionUse, Material, MaterialCategory};
@@ -4525,7 +4548,7 @@ pub(super) fn make_floor_secondary_beam_test_model() -> sepika_core::model::Mode
     let mut model = make_square_slab_test_model();
     model.slabs[0].plate.usage = Some(SlabUsage::Office);
     model.sections.push(Section {
-        frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
+        frame_use: Some(sepika_core::model::FrameSectionUse::Beam),
         id: SectionId(0),
         name: "H-400".into(),
         area: 10000.0,
@@ -4597,6 +4620,132 @@ pub(super) fn make_floor_secondary_beam_test_model() -> sepika_core::model::Mode
     set_floor_test_self_weight_geometry(&mut model);
     model.validate().expect("validate");
     model
+}
+
+#[cfg(feature = "gui")]
+#[test]
+fn member_section_edit_reports_different_use_and_preserves_history() {
+    use sepika_core::{ids::SectionId, model::FrameSectionUse};
+    let mut app = App::default();
+    app.core.model = make_floor_secondary_beam_test_model();
+    let id = SectionId(app.core.model.sections.len() as u32);
+    let mut column = app.core.model.sections[0].clone();
+    column.id = id;
+    column.name = "C".into();
+    column.frame_use = Some(FrameSectionUse::Column);
+    app.core.model.sections.push(column);
+    let before = app.core.model.clone();
+    let revision = app.core.scoped.undo.revision();
+    assert!(
+        !app.apply_model_edit(Box::new(sepika_edit::SetElementSection {
+            elem: ElemId(0),
+            section: Some(id),
+        }))
+    );
+    assert!(app
+        .core
+        .scoped
+        .last_error
+        .as_deref()
+        .unwrap()
+        .contains("明示解除"));
+    assert_eq!(app.core.scoped.undo.revision(), revision);
+    assert!(before.eq_ignoring_dofmap(&app.core.model));
+}
+
+#[test]
+fn released_primary_use_stays_unset_after_project_reload() {
+    use sepika_core::model::FrameSectionUse;
+    let mut app = App::default();
+    assert!(app.load_model(crate::sample::portal_frame()));
+    let manual = app.core.model.load_cases[0].member.clone();
+    assert!(!manual.is_empty());
+    let elem = app
+        .core
+        .model
+        .elements
+        .iter()
+        .find(|e| {
+            app.core
+                .model
+                .element_section(e)
+                .is_some_and(|s| s.frame_use == Some(FrameSectionUse::Girder))
+        })
+        .unwrap()
+        .id;
+    let column = app
+        .core
+        .model
+        .sections
+        .iter()
+        .find(|s| s.frame_use == Some(FrameSectionUse::Column))
+        .unwrap()
+        .id;
+    assert!(app.core.scoped.undo.run(
+        &mut app.core.model,
+        Box::new(sepika_edit::SetElementSection {
+            elem,
+            section: None,
+        })
+    ));
+    let path = std::env::temp_dir().join(format!(
+        "sepika-released-member-{}.ovika",
+        std::process::id()
+    ));
+    app.save_project_to(path.clone());
+    assert!(app.core.scoped.last_error.is_none());
+    let mut reopened = App::default();
+    reopened.open_project_from(path.clone());
+    std::fs::remove_file(path).unwrap();
+    assert!(reopened.core.scoped.last_error.is_none());
+    assert_eq!(reopened.core.model.load_cases[0].member, manual);
+    assert_eq!(reopened.core.model.element(elem).unwrap().section, None);
+    assert!(reopened.core.scoped.undo.run(
+        &mut reopened.core.model,
+        Box::new(sepika_edit::SetElementSection {
+            elem,
+            section: Some(column),
+        })
+    ));
+    assert_eq!(
+        reopened.core.model.element(elem).unwrap().section,
+        Some(column)
+    );
+}
+
+#[test]
+fn opening_a_project_with_mismatched_use_preserves_installed_model_and_history() {
+    use sepika_core::model::FrameSectionUse;
+    let mut app = App::default();
+    assert!(app.load_model(crate::sample::portal_frame()));
+    assert!(app.core.scoped.undo.run(
+        &mut app.core.model,
+        Box::new(sepika_edit::AddNode {
+            coord: [123.0, 456.0, 789.0],
+            restraint: Default::default(),
+        }),
+    ));
+    let revision = app.core.scoped.undo.revision();
+    let before = app.core.model.clone();
+    let mut invalid = before.clone();
+    invalid.sections[0].frame_use = Some(FrameSectionUse::Brace);
+    let path = std::env::temp_dir().join(format!(
+        "sepika-mismatched-use-{}.ovika",
+        std::process::id()
+    ));
+    super::secondary_cft_tests::write_invalid_container(&path, &invalid);
+    app.open_project_from(path.clone());
+    std::fs::remove_file(path).unwrap();
+    assert!(app
+        .core
+        .scoped
+        .last_error
+        .as_deref()
+        .unwrap()
+        .contains("用途"));
+    assert!(before.eq_ignoring_dofmap(&app.core.model));
+    assert_eq!(app.core.scoped.undo.revision(), revision);
+    assert!(app.core.scoped.undo.can_undo());
 }
 
 #[test]
@@ -4693,7 +4842,7 @@ fn test_floor_design_checks_secondary_member_beam_high_density_steel() {
         ..App::default()
     };
 
-    let (beams, _slabs) = app.floor_design_checks().unwrap();
+    let (beams, _, _) = app.floor_design_checks().unwrap();
     assert_eq!(beams.len(), 1, "二次部材小梁が1件設計される");
     let (_sid, target, jr) = &beams[0];
     assert!(matches!(
@@ -4733,6 +4882,7 @@ fn test_floor_design_checks_secondary_member_beam_high_density_steel() {
         let mut slab_section =
             sepika_core::section_shape::SectionShape::RcSlab { thickness: 100.0 }
                 .to_section(slab_section_id, "床検定用スラブ".into());
+        slab_section.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
         slab_section.material = Some(material_id);
         check_app.core.model.sections.push(slab_section);
         for slab in &mut check_app.core.model.slabs {
@@ -4769,6 +4919,7 @@ fn test_floor_design_checks_secondary_member_beam_high_density_steel() {
     let section = SectionId(app.core.model.sections.len() as u32);
     let mut plate = sepika_core::section_shape::SectionShape::RcSlab { thickness: 100.0 }
         .to_section(section, "鋼床板".into());
+    plate.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     plate.material = Some(material);
     app.core.model.sections.push(plate);
     for slab in &mut app.core.model.slabs {
@@ -4889,12 +5040,13 @@ fn test_floor_design_checks_beam_uses_beam_live_load() {
 
     let mut model = make_square_slab_test_model();
     let slab_sid = SectionId(model.sections.len() as u32);
-    model
-        .sections
-        .push(SectionShape::RcSlab { thickness: 150.0 }.to_section(slab_sid, "S15".into()));
+    model.sections.push(Section {
+        frame_use: Some(sepika_core::model::FrameSectionUse::Slab),
+        ..SectionShape::RcSlab { thickness: 150.0 }.to_section(slab_sid, "S15".into())
+    });
     let beam_sid = SectionId(model.sections.len() as u32);
     model.sections.push(Section {
-        frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
+        frame_use: Some(sepika_core::model::FrameSectionUse::Beam),
         id: beam_sid,
         name: "H-400".into(),
         area: 10000.0,
@@ -4980,7 +5132,7 @@ fn test_floor_design_checks_beam_uses_beam_live_load() {
         ..App::default()
     };
 
-    let (beams, slabs) = app.floor_design_checks().unwrap();
+    let (beams, slabs, _) = app.floor_design_checks().unwrap();
 
     // 小梁検定: 固定 DL 5.0 + 小梁用 2.5 = 7.5e-3 N/mm²。45° 分配の共有辺（4000 スパン）は
     // w_equiv = 1500 × 面荷重 なので 11.25。床用（8.0e-3 → 12.0）ではない。
@@ -5025,7 +5177,7 @@ fn test_floor_design_checks_beam_uses_beam_live_load() {
     let id = app.core.model.load_cases.last().unwrap().id;
     app.core.scoped.last_static = Some(StaticKey::Case(StaticCaseKey::User(id)));
     app.core.design_term = LoadTerm::Short;
-    let (short_beams, short_slabs) = app.floor_design_checks().unwrap();
+    let (short_beams, short_slabs, _) = app.floor_design_checks().unwrap();
     assert_eq!(short_beams[0].2.m_max, beams[0].2.m_max);
     assert_eq!(short_beams[0].2.ratio, beams[0].2.ratio);
     assert_eq!(short_slabs[0].1.moment, slabs[0].1.moment);
@@ -5081,7 +5233,7 @@ fn test_floor_design_checks_cantilever_beam() {
     let mut model = make_square_slab_test_model();
     model.slabs[0].plate.usage = Some(SlabUsage::Office);
     model.sections.push(Section {
-        frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
+        frame_use: Some(sepika_core::model::FrameSectionUse::Beam),
         id: SectionId(0),
         name: "H-400".into(),
         area: 10000.0,
@@ -5112,7 +5264,7 @@ fn test_floor_design_checks_cantilever_beam() {
     };
     model.nodes.push(mk_mid(4, 2000.0, 0.0));
     model.nodes.push(mk_mid(5, 2000.0, 4000.0));
-    // 中央の大梁を1要素にすると、片持ち小梁が実部材化済みと判定され設計対象から外れる。
+    // 中央の大梁と片持ち小梁の両端が同じ位置にならないようにする。
     model.nodes.push(mk_mid(6, 2000.0, 2000.0));
     let plate = model.slabs[0].plate.clone();
     model.slabs.clear();
@@ -5162,7 +5314,7 @@ fn test_floor_design_checks_cantilever_beam() {
         ..App::default()
     };
 
-    let (beams, _slabs) = app.floor_design_checks().unwrap();
+    let (beams, _, _) = app.floor_design_checks().unwrap();
     assert_eq!(beams.len(), 1, "片持ち小梁が1件設計される");
     let (_sid, _target, jr) = &beams[0];
     let bolts = jr.bolts.as_ref().unwrap();
@@ -5192,14 +5344,14 @@ fn test_floor_design_checks_cantilever_beam() {
         },
         ..App::default()
     };
-    let (beams2, _) = app2.floor_design_checks().unwrap();
+    let (beams2, _, _) = app2.floor_design_checks().unwrap();
     assert_eq!(beams2.len(), 1);
     assert!(beams2[0].2.unchecked, "未割当の非片持ち小梁は検定しない");
 }
 
 /// 断面未割当の二次部材小梁は対象を示す入力エラーになる。
 #[test]
-fn test_floor_design_checks_secondary_beam_without_section_is_input_error() {
+fn test_floor_design_checks_loaded_secondary_beam_without_section_is_unchecked() {
     use sepika_core::model::{SecondaryMember, SecondaryMemberKind};
 
     let mut model = make_square_slab_test_model();
@@ -5266,10 +5418,14 @@ fn test_floor_design_checks_secondary_beam_without_section_is_input_error() {
         },
         ..App::default()
     };
-    let error = app.floor_design_checks().unwrap_err();
+    let (checks, _, errors) = app.floor_design_checks().unwrap();
+    assert_eq!(checks.len(), 1);
+    assert!(checks[0].2.unchecked);
     assert!(
-        error.contains("小梁 0") && error.contains("断面"),
-        "{error}"
+        errors.iter().any(|error| error.contains("床板")
+            && error.contains("支持部材 0")
+            && error.contains("小梁用途")),
+        "{errors:?}"
     );
 }
 
@@ -5289,7 +5445,7 @@ fn test_floor_design_checks_secondary_beam_uses_same_level_slab() {
 
     let mut model = make_square_slab_test_model();
     model.sections.push(Section {
-        frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
+        frame_use: Some(sepika_core::model::FrameSectionUse::Beam),
         id: SectionId(0),
         name: "H-400".into(),
         area: 10000.0,
@@ -5417,7 +5573,7 @@ fn test_floor_design_checks_secondary_beam_uses_same_level_slab() {
         ..App::default()
     };
 
-    let (beams, _slabs) = app.floor_design_checks().unwrap();
+    let (beams, _, _) = app.floor_design_checks().unwrap();
     assert_eq!(beams.len(), 1, "二次部材小梁が1件設計される");
     let (sid, _target, jr) = &beams[0];
     assert_eq!(*sid, Some(SlabId(1)), "上階床領域の代表床板で検定される");
@@ -5442,7 +5598,7 @@ fn test_floor_design_checks_secondary_beam_on_shared_edge_averages_width() {
 
     let mut model = make_square_slab_test_model();
     model.sections.push(Section {
-        frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
+        frame_use: Some(sepika_core::model::FrameSectionUse::Beam),
         id: SectionId(0),
         name: "H-400".into(),
         area: 10000.0,
@@ -5555,7 +5711,7 @@ fn test_floor_design_checks_secondary_beam_on_shared_edge_averages_width() {
         ..App::default()
     };
 
-    let (beams, _slabs) = app.floor_design_checks().unwrap();
+    let (beams, _, _) = app.floor_design_checks().unwrap();
     assert_eq!(beams.len(), 1, "境界辺の小梁が1件設計される");
     // 2000 幅 + 4000 幅の 2 枚。三角/台形分配の重ね合わせ（8.75 N/mm）。
     assert!(
@@ -5578,7 +5734,7 @@ fn test_floor_design_checks_secondary_beam_on_slab_edge() {
         ..App::default()
     };
 
-    let (beams, _slabs) = app.floor_design_checks().unwrap();
+    let (beams, _, _) = app.floor_design_checks().unwrap();
     assert_eq!(beams.len(), 1, "床板境界上の二次部材小梁が1件設計される");
 }
 
@@ -5604,10 +5760,11 @@ fn test_slab_design_span_respects_one_way() {
                 mk_node(2, lx, ly),
                 mk_node(3, 0.0, ly),
             ],
-            sections: vec![
-                sepika_core::section_shape::SectionShape::RcSlab { thickness: 150.0 }
-                    .to_section(sepika_core::ids::SectionId(0), "S15".into()),
-            ],
+            sections: vec![sepika_core::model::Section {
+                frame_use: Some(sepika_core::model::FrameSectionUse::Slab),
+                ..sepika_core::section_shape::SectionShape::RcSlab { thickness: 150.0 }
+                    .to_section(sepika_core::ids::SectionId(0), "S15".into())
+            }],
             ..Default::default()
         };
         m.add_enclosed_slab_from_nodes(
@@ -5624,6 +5781,7 @@ fn test_slab_design_span_respects_one_way() {
                 one_way,
             },
         );
+        set_floor_test_self_weight_geometry(&mut m);
         m
     };
 
@@ -5634,7 +5792,7 @@ fn test_slab_design_span_respects_one_way() {
         },
         ..App::default()
     };
-    let (_j, slabs_x) = app_x.floor_design_checks().unwrap();
+    let (_, slabs_x, _) = app_x.floor_design_checks().unwrap();
     assert!(
         (slabs_x[0].1.span - 6000.0).abs() < 1e-6,
         "X一方向は長辺6000で設計"
@@ -5647,7 +5805,7 @@ fn test_slab_design_span_respects_one_way() {
         },
         ..App::default()
     };
-    let (_j, slabs_y) = app_y.floor_design_checks().unwrap();
+    let (_, slabs_y, _) = app_y.floor_design_checks().unwrap();
     assert!(
         (slabs_y[0].1.span - 3000.0).abs() < 1e-6,
         "Y一方向は短辺3000で設計"
@@ -5660,7 +5818,7 @@ fn test_slab_design_span_respects_one_way() {
         },
         ..App::default()
     };
-    let (_j, slabs_n) = app_n.floor_design_checks().unwrap();
+    let (_, slabs_n, _) = app_n.floor_design_checks().unwrap();
     assert!(
         (slabs_n[0].1.span - 3000.0).abs() < 1e-6,
         "両方向は短辺3000で設計"
@@ -5674,7 +5832,7 @@ fn test_slab_design_span_respects_one_way() {
         },
         ..App::default()
     };
-    let (_j, slabs) = app.floor_design_checks().unwrap();
+    let (_, slabs, _) = app.floor_design_checks().unwrap();
     assert!((slabs[0].1.span - 4000.0).abs() < 1e-6);
     assert_eq!(short_model.slabs[0].one_way(), Some(OneWayDir::Short));
 
@@ -5688,7 +5846,7 @@ fn test_slab_design_span_respects_one_way() {
         },
         ..App::default()
     };
-    let (_j, slabs) = app.floor_design_checks().unwrap();
+    let (_, slabs, _) = app.floor_design_checks().unwrap();
     assert!((slabs[0].1.span - 3500.0).abs() < 1e-6);
     assert_eq!(short_model.slabs[0].one_way(), Some(OneWayDir::Short));
 
@@ -5728,9 +5886,10 @@ fn test_attached_cantilever_slab_check_coef_2() {
 
     let mut model = make_square_slab_test_model();
     let sid = SectionId(model.sections.len() as u32);
-    model
-        .sections
-        .push(SectionShape::RcSlab { thickness: 150.0 }.to_section(sid, "S15".into()));
+    model.sections.push(sepika_core::model::Section {
+        frame_use: Some(sepika_core::model::FrameSectionUse::Slab),
+        ..SectionShape::RcSlab { thickness: 150.0 }.to_section(sid, "S15".into())
+    });
     model.slabs[0].plate = rc_slab_plate(sid);
     let attached_id = SlabId(1);
     model.slabs.push(Slab {
@@ -5756,7 +5915,7 @@ fn test_attached_cantilever_slab_check_coef_2() {
         },
         ..App::default()
     };
-    let (_j, slabs) = app.floor_design_checks().unwrap();
+    let (_, slabs, _) = app.floor_design_checks().unwrap();
     let enclosed = slabs
         .iter()
         .find(|(id, _)| *id == SlabId(0))
@@ -5801,9 +5960,10 @@ fn test_attached_trapezoid_slab_check_survives_none_dimensions() {
 
     let mut model = make_square_slab_test_model();
     let sid = SectionId(model.sections.len() as u32);
-    model
-        .sections
-        .push(SectionShape::RcSlab { thickness: 150.0 }.to_section(sid, "S15".into()));
+    model.sections.push(sepika_core::model::Section {
+        frame_use: Some(sepika_core::model::FrameSectionUse::Slab),
+        ..SectionShape::RcSlab { thickness: 150.0 }.to_section(sid, "S15".into())
+    });
     model.floor_regions.clear();
     model.slabs.clear();
     model.floor_assignment_regions = Default::default();
@@ -5832,7 +5992,7 @@ fn test_attached_trapezoid_slab_check_survives_none_dimensions() {
         },
         ..App::default()
     };
-    let (_j, slabs) = app.floor_design_checks().unwrap();
+    let (_, slabs, _) = app.floor_design_checks().unwrap();
     assert_eq!(slabs.len(), 1, "slab_dimensions が None でも検定する");
     let w = app
         .core
@@ -5856,9 +6016,10 @@ fn test_attached_point_slab_check_coef_2() {
 
     let mut model = make_square_slab_test_model();
     let sid = SectionId(model.sections.len() as u32);
-    model
-        .sections
-        .push(SectionShape::RcSlab { thickness: 150.0 }.to_section(sid, "S15".into()));
+    model.sections.push(sepika_core::model::Section {
+        frame_use: Some(sepika_core::model::FrameSectionUse::Slab),
+        ..SectionShape::RcSlab { thickness: 150.0 }.to_section(sid, "S15".into())
+    });
     model.floor_regions.clear();
     model.slabs.clear();
     model.floor_assignment_regions = Default::default();
@@ -5881,7 +6042,7 @@ fn test_attached_point_slab_check_coef_2() {
         },
         ..App::default()
     };
-    let (_j, slabs) = app.floor_design_checks().unwrap();
+    let (_, slabs, _) = app.floor_design_checks().unwrap();
     assert_eq!(slabs.len(), 1);
     let w = app
         .core
@@ -6036,10 +6197,20 @@ fn test_auto_generate_combinations_missing_dead_or_live_is_error() {
 fn test_column_live_load_factors_three_story() {
     use sepika_core::ids::StoryId;
     use sepika_core::model::{
-        ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Node,
+        ElementData, ElementKind, EndCondition, ForceRegime, FrameSectionUse, LocalAxis, Node,
+        Section,
     };
 
     let mut model = sepika_core::model::Model::default();
+    for (id, role) in [FrameSectionUse::Column, FrameSectionUse::Girder]
+        .into_iter()
+        .enumerate()
+    {
+        model.sections.push(Section {
+            frame_use: Some(role),
+            ..Section::zero(SectionId(id as u32), role.label().into())
+        });
+    }
     for (i, z) in [0.0, 3000.0, 6000.0, 9000.0].iter().enumerate() {
         model.nodes.push(Node {
             id: NodeId(i as u32),
@@ -6058,12 +6229,12 @@ fn test_column_live_load_factors_three_story() {
             support_spring: None,
         });
     }
-    let mut push_elem = |id: u32, a: u32, b: u32| {
+    let mut push_elem = |id: u32, a: u32, b: u32, section| {
         model.elements.push(ElementData {
             id: ElemId(id),
             kind: ElementKind::Beam,
             nodes: [NodeId(a), NodeId(b)].into_iter().collect(),
-            section: None,
+            section,
             local_axis: LocalAxis {
                 ref_vector: [1.0, 0.0, 0.0],
             },
@@ -6075,9 +6246,11 @@ fn test_column_live_load_factors_three_story() {
             spring: None,
         });
     };
-    push_elem(0, 0, 1);
-    push_elem(1, 1, 2);
-    push_elem(2, 2, 3);
+    push_elem(0, 0, 1, Some(SectionId(0)));
+    push_elem(1, 1, 2, Some(SectionId(0)));
+    push_elem(2, 2, 3, Some(SectionId(0)));
+    push_elem(3, 0, 1, None);
+    push_elem(4, 1, 2, Some(SectionId(1)));
     model.nodes.push(Node {
         id: NodeId(4),
         coord: [4000.0, 0.0, 9000.0],
@@ -6087,10 +6260,10 @@ fn test_column_live_load_factors_three_story() {
         support_spring: None,
     });
     model.elements.push(ElementData {
-        id: ElemId(3),
+        id: ElemId(5),
         kind: ElementKind::Beam,
         nodes: [NodeId(3), NodeId(4)].into_iter().collect(),
-        section: None,
+        section: Some(SectionId(0)),
         local_axis: LocalAxis {
             ref_vector: [0.0, 0.0, 1.0],
         },
@@ -6796,6 +6969,7 @@ fn tip_seismic_app() -> App {
         sepika_core::section_shape::SectionShape::RcSlab { thickness: 150.0 }
             .to_section(SectionId(2), "床".into()),
     );
+    model.sections[2].frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     model.sections[2].material = Some(model.materials[0].id);
     model.load_cases.push(LoadCase {
         origin: Default::default(),
@@ -8121,6 +8295,7 @@ fn test_secondary_beam_subdivided_slab_dl_cmq_and_solve() {
             {
                 let mut sec = sepika_core::section_shape::SectionShape::RcSlab { thickness: 150.0 }
                     .to_section(SectionId(1), "S15".into());
+                sec.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
                 sec.material = Some(MaterialId(0));
                 sec
             },
@@ -8234,6 +8409,12 @@ fn test_secondary_beam_subdivided_slab_dl_cmq_and_solve() {
             element.end_offsets_mm = [[0.0, 0.0, -300.0]; 2];
         }
     }
+    let mut secondary_section = model.sections[2].clone();
+    secondary_section.id = SectionId(3);
+    secondary_section.name = "RC400x600小梁".into();
+    secondary_section.frame_use = Some(sepika_core::model::FrameSectionUse::Beam);
+    model.sections.push(secondary_section);
+    model.unassigned_beams[0].section = Some(SectionId(3));
     model.rebuild_floor_assignment_regions();
     let first = model
         .assign_enclosed_slab_to_matching_region(
@@ -9349,10 +9530,11 @@ fn test_prep_sections_count_slab_reference() {
     let mut model = make_square_slab_test_model();
     set_floor_test_self_weight_geometry(&mut model);
     let slab_sec = SectionId(model.sections.len() as u32);
-    model.sections.push(
-        sepika_core::section_shape::SectionShape::RcSlab { thickness: 150.0 }
-            .to_section(slab_sec, "S15".into()),
-    );
+    model.sections.push(sepika_core::model::Section {
+        frame_use: Some(sepika_core::model::FrameSectionUse::Slab),
+        ..sepika_core::section_shape::SectionShape::RcSlab { thickness: 150.0 }
+            .to_section(slab_sec, "S15".into())
+    });
     model.slabs[0].plate = SlabPlate {
         top_reinforcement: None,
         section: Some(slab_sec),
@@ -11107,6 +11289,7 @@ fn rounded_partial_supplied_story_action_does_not_apply_dl_mass_or_success() {
     .input_section(id, "未知H".into())
     .unwrap();
     sec.material = app.core.model.sections[0].material;
+    sec.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
     sec.area = 8184.0;
     sec.property_basis.area = PropertyBasis::Supplied;
     app.core.model.sections.push(sec);
@@ -11136,12 +11319,18 @@ fn rounded_partial_supplied_story_action_does_not_apply_dl_mass_or_success() {
     support.id = ElemId(3);
     support.nodes = [NodeId(4), NodeId(5)].into_iter().collect();
     app.core.model.elements.push(support);
+    let mut beam = app.core.model.sections[id.index()].clone();
+    beam.id = SectionId(app.core.model.sections.len() as u32);
+    beam.name = "未知小梁".into();
+    beam.frame_use = Some(sepika_core::model::FrameSectionUse::Beam);
+    let beam_id = beam.id;
+    app.core.model.sections.push(beam);
     app.core
         .model
         .unassigned_beams
         .push(sepika_core::model::SecondaryMember {
             id: sepika_core::ids::SecondaryMemberId(0),
-            section: Some(id),
+            section: Some(beam_id),
             ends: sepika_core::model::SecondaryMemberEnds::Supported([
                 sepika_core::model::SecondaryMemberAnchor {
                     support: sepika_core::model::SupportMemberId::Primary(ElemId(2)),
@@ -13003,6 +13192,7 @@ fn native_rebar_gui_pointer_apply_undo_and_save() {
         synced_focus: Some(SectionId(1)),
         synced_shape: app.core.model.sections[1].shape.clone(),
         synced_frame_use: app.core.model.sections[1].frame_use,
+        frame_use: app.core.model.sections[1].frame_use,
         name: before.sections[1].name.clone(),
         rc_b: 400.0,
         rc_d: 700.0,
@@ -13396,6 +13586,7 @@ fn steel601_secondary_input_failure_clears_design_results() {
     let sid = SectionId(model.sections.len() as u32);
     let mut section = model.sections[0].clone();
     section.id = sid;
+    section.frame_use = Some(sepika_core::model::FrameSectionUse::Beam);
     model.sections.push(section);
     model.unassigned_beams.push(SecondaryMember {
         id: SecondaryMemberId(601),
@@ -13921,22 +14112,23 @@ mod secondary_materialization_fixture;
 
 #[test]
 fn independent_eccentric_beam_remains_in_floor_design_targets() {
-    for (eccentricity, expected_count) in [(-300.0, 1), (0.0, 0)] {
-        let mut app = App::default();
-        app.core.model = secondary_materialization_fixture::model();
-        app.core.model.elements[0].end_offsets_mm = [[0.0, 0.0, eccentricity]; 2];
-        let (beams, _) = app.floor_design_checks().unwrap();
-        assert_eq!(beams.len(), expected_count, "{eccentricity:?}");
-        if expected_count == 1 {
-            assert!(beams[0].2.unchecked);
-        }
-    }
+    let mut app = App::default();
+    app.core.model = secondary_materialization_fixture::model();
+    app.core.model.elements[0].end_offsets_mm = [[0.0, 0.0, -300.0]; 2];
+    let (beams, _, _) = app.floor_design_checks().unwrap();
+    assert_eq!(beams.len(), 1);
+    assert!(beams[0].2.unchecked);
+    app.core.model.elements[0].end_offsets_mm = [[0.0; 3]; 2];
+    let (beams, _, reasons) = app.floor_design_checks().unwrap();
+    assert!(reasons.iter().any(|reason| reason.contains("重複")));
+    assert_eq!(beams.len(), 1);
+    assert!(beams[0].2.unchecked);
 }
 
 #[cfg(feature = "gui")]
 #[test]
 fn independent_eccentric_beam_is_visible_in_secondary_list() {
-    for (eccentricity, visible) in [(-300.0, true), (0.0, false)] {
+    for eccentricity in [-300.0, 0.0] {
         let mut app = App::default();
         app.core.model = secondary_materialization_fixture::model();
         app.core.model.elements[0].end_offsets_mm = [[0.0, 0.0, eccentricity]; 2];
@@ -13966,7 +14158,7 @@ fn independent_eccentric_beam_is_visible_in_secondary_list() {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        assert_eq!(text.contains("SM0"), visible, "{eccentricity:?}: {text}");
+        assert!(text.contains("SM0"), "{eccentricity:?}: {text}");
     }
 }
 

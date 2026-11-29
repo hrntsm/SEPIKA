@@ -54,8 +54,12 @@ fn secondary_purpose_selects_canonical_then_first_fallback_section_without_wrong
         (7, true, true),
         (7, false, false),
     ] {
-        let typed = rc.to_section(SectionId(id), "RC梁".into());
-        let numeric = Section::zero(SectionId(id), "直接入力".into());
+        let mut typed = rc.to_section(SectionId(id), "RC梁".into());
+        typed.frame_use = Some(FrameSectionUse::Beam);
+        let numeric = Section {
+            frame_use: Some(FrameSectionUse::Post),
+            ..Section::zero(SectionId(id), "直接入力".into())
+        };
         let mut model = Model {
             sections: if rc_first {
                 vec![typed, numeric]
@@ -76,7 +80,10 @@ fn secondary_purpose_selects_canonical_then_first_fallback_section_without_wrong
     }
     let mut model = Model {
         sections: vec![
-            Section::zero(SectionId(1), "直接入力".into()),
+            Section {
+                frame_use: Some(FrameSectionUse::Post),
+                ..Section::zero(SectionId(1), "直接入力".into())
+            },
             rc.to_section(SectionId(9), "無関係なRC梁".into()),
         ],
         ..Default::default()
@@ -175,19 +182,9 @@ fn test_validate_dangling_slab_boundary() {
 
 #[test]
 fn test_validate_secondary_member_kind_matches_region() {
-    for (floor, required, wrong, message) in [
-        (
-            true,
-            SecondaryMemberKind::Beam,
-            SecondaryMemberKind::Post,
-            "は Beam でない",
-        ),
-        (
-            false,
-            SecondaryMemberKind::Post,
-            SecondaryMemberKind::Beam,
-            "は Post でない",
-        ),
+    for (floor, required, wrong) in [
+        (true, SecondaryMemberKind::Beam, SecondaryMemberKind::Post),
+        (false, SecondaryMemberKind::Post, SecondaryMemberKind::Beam),
     ] {
         let mut model = Model::default();
         let member = test_secondary(required, 0, "secondary");
@@ -215,7 +212,9 @@ fn test_validate_secondary_member_kind_matches_region() {
             model.wall_regions[0].posts[0].kind = wrong;
         }
         assert!(
-            matches!(model.validate(), Err(crate::error::CoreError::DanglingRef(reason)) if reason.contains(message)),
+            matches!(model.validate(), Err(crate::error::CoreError::InvalidInput(reason))
+                if reason.contains("SecondaryMemberId(0)")
+                    && reason.contains(&format!("格納先「{}」", required.section_use().label()))),
             "floor={floor}"
         );
     }
@@ -250,29 +249,31 @@ fn test_validate_rejects_duplicate_secondary_member_ids() {
 }
 
 #[test]
-fn test_validate_allows_secondary_sections_with_any_frame_use() {
-    let frame_uses = [None, Some(FrameSectionUse::Brace)];
-    let mut model = Model::default();
-    for (index, frame_use) in frame_uses.into_iter().enumerate() {
-        let section_id = SectionId(index as u32);
-        let mut section = Section::zero(section_id, format!("S{index}"));
-        section.frame_use = frame_use;
-        model.sections.push(section);
-
-        let mut beam = test_secondary(SecondaryMemberKind::Beam, index as u32, "B");
-        beam.section = Some(section_id);
-        model.unassigned_beams.push(beam);
-
-        let post_id = (index + frame_uses.len()) as u32;
-        let mut post = test_secondary(SecondaryMemberKind::Post, post_id, "P");
-        post.section = Some(section_id);
-        model.unassigned_posts.push(post);
+fn secondary_assignments_reject_missing_or_mismatched_use() {
+    for kind in [SecondaryMemberKind::Beam, SecondaryMemberKind::Post] {
+        let mut model = Model::default();
+        let section_id = SectionId(0);
+        model.sections.push(Section::zero(section_id, "S".into()));
+        let mut member = test_secondary(kind, 0, "二次");
+        member.section = Some(section_id);
+        match kind {
+            SecondaryMemberKind::Beam => model.unassigned_beams.push(member),
+            SecondaryMemberKind::Post => model.unassigned_posts.push(member),
+        }
+        assert!(model
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("用途が未指定"));
+        model.sections[0].frame_use = Some(FrameSectionUse::Brace);
+        assert!(model
+            .validate()
+            .unwrap_err()
+            .to_string()
+            .contains("一致しません"));
+        model.sections[0].frame_use = Some(kind.section_use());
+        assert!(model.validate().is_ok());
     }
-
-    assert!(
-        model.validate().is_ok(),
-        "二次部材の断面用途だけでは拒否しない"
-    );
 }
 
 #[test]
@@ -2101,39 +2102,40 @@ mod rc_section_reference_resolution {
             shape.validate_rebar().unwrap();
             for id in [SectionId(7), SectionId(1)] {
                 for assigned in [false, true] {
-                    let section = shape.to_section(id, "RC".into());
+                    let normal_kind = match wrong_kind {
+                        SecondaryMemberKind::Beam => SecondaryMemberKind::Post,
+                        SecondaryMemberKind::Post => SecondaryMemberKind::Beam,
+                    };
+                    let mut section = shape.to_section(id, "RC".into());
+                    section.frame_use = Some(normal_kind.section_use());
+                    let unrelated = || Section {
+                        frame_use: Some(FrameSectionUse::Girder),
+                        ..Section::zero(SectionId(9), "別ID".into())
+                    };
                     let mut model = secondary_model(section.clone(), wrong_kind, assigned);
                     if id == SectionId(1) {
-                        model
-                            .sections
-                            .push(Section::zero(SectionId(9), "別ID".into()));
+                        model.sections.push(unrelated());
                     }
                     assert_eq!(model.section(id), Some(&section));
-                    let error = model.validate_rc_section_usage().unwrap_err().to_string();
+                    let error = model.validate_section_uses().unwrap_err().to_string();
                     assert!(
                         error.contains("SecondaryMemberId(674)")
                             && error.contains(&format!("SectionId({})", id.0))
                             && error.contains(reason),
                         "{error}"
                     );
-                    let normal_kind = match wrong_kind {
-                        SecondaryMemberKind::Beam => SecondaryMemberKind::Post,
-                        SecondaryMemberKind::Post => SecondaryMemberKind::Beam,
-                    };
                     let mut normal = secondary_model(section, normal_kind, assigned);
                     if id == SectionId(1) {
-                        normal
-                            .sections
-                            .push(Section::zero(SectionId(9), "別ID".into()));
+                        normal.sections.push(unrelated());
                     }
-                    assert!(normal.validate_rc_section_usage().is_ok());
+                    assert!(normal.validate_section_uses().is_ok());
                 }
             }
         }
     }
 
     #[test]
-    fn noncanonical_primary_rc_sections_keep_none_and_brace_rejection() {
+    fn noncanonical_primary_rc_sections_reject_missing_use_or_brace_assignment() {
         for (shape, correct_use, _, reason) in purpose_shapes() {
             for kind in [
                 ElementKind::Beam,
@@ -2164,13 +2166,16 @@ mod rc_section_reference_resolution {
                     }],
                     ..Default::default()
                 };
-                let error = model.validate_rc_section_usage().unwrap_err().to_string();
-                assert!(
-                    error.contains("ElemId(674)")
-                        && error.contains("SectionId(7)")
-                        && error.contains(reason),
-                    "{error}"
-                );
+                let error = model.validate_section_uses().unwrap_err().to_string();
+                assert!(error.contains("SectionId(7)"), "{error}");
+                if kind == ElementKind::Beam {
+                    assert!(error.contains("用途が未指定"), "{error}");
+                } else {
+                    assert!(
+                        error.contains("ElemId(674)") && error.contains(reason),
+                        "{error}"
+                    );
+                }
             }
         }
     }
@@ -2184,8 +2189,12 @@ mod rc_section_reference_resolution {
             (7, true, true),
             (7, false, false),
         ] {
-            let rc = shape.to_section(SectionId(id), "RC梁".into());
-            let general = Section::zero(SectionId(id), "直接入力".into());
+            let mut rc = shape.to_section(SectionId(id), "RC梁".into());
+            rc.frame_use = Some(FrameSectionUse::Beam);
+            let general = Section {
+                frame_use: Some(FrameSectionUse::Post),
+                ..Section::zero(SectionId(id), "直接入力".into())
+            };
             let mut model = secondary_model(rc.clone(), SecondaryMemberKind::Post, false);
             model.sections = if rc_first {
                 vec![rc, general]
@@ -2196,7 +2205,7 @@ mod rc_section_reference_resolution {
                 model.section(SectionId(id)).unwrap().shape.is_some(),
                 reject
             );
-            let result = model.validate_rc_section_usage();
+            let result = model.validate_section_uses();
             if reject {
                 let error = result.unwrap_err().to_string();
                 assert!(
@@ -2208,13 +2217,20 @@ mod rc_section_reference_resolution {
             }
         }
         let mut general = secondary_model(
-            Section::zero(SectionId(7), "直接入力".into()),
+            Section {
+                frame_use: Some(FrameSectionUse::Post),
+                ..Section::zero(SectionId(7), "直接入力".into())
+            },
             SecondaryMemberKind::Post,
             false,
         );
         general.unassigned_posts[0].section = Some(SectionId(99));
         assert!(general.section(SectionId(99)).is_none());
-        assert!(general.validate_rc_section_usage().is_ok());
+        assert!(general
+            .validate_section_uses()
+            .unwrap_err()
+            .to_string()
+            .contains("SectionId(99)"));
     }
 }
 

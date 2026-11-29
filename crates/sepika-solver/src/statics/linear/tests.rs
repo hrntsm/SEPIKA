@@ -672,6 +672,40 @@ fn test_linear_static_once_tension_only_unknown_load_case_rejected_at_entry() {
 }
 
 #[test]
+fn public_linear_and_self_weight_reject_missing_and_mismatched_assigned_uses() {
+    use sepika_core::model::{FrameSectionUse, LoadCfg};
+    let mut model = tension_only_portal(1.0e5, false);
+    assert!(linear_static_once(&model, LoadCaseId(1)).is_ok());
+    assert!(
+        sepika_load::self_weight::self_weight_case_content(&model, &LoadCfg::default()).is_ok()
+    );
+    for (section, elem, usage) in [
+        (1, 3, Some(FrameSectionUse::Girder)),
+        (0, 0, Some(FrameSectionUse::Beam)),
+        (0, 0, None),
+    ] {
+        let old = std::mem::replace(&mut model.sections[section].frame_use, usage);
+        let static_error = linear_static_once(&model, LoadCaseId(1))
+            .unwrap_err()
+            .to_string();
+        let weight_error =
+            sepika_load::self_weight::self_weight_case_content(&model, &LoadCfg::default())
+                .unwrap_err();
+        for reason in [&static_error, &weight_error] {
+            assert!(reason.contains(&format!("ElemId({elem})")), "{reason}");
+            match usage {
+                Some(usage) => assert!(
+                    reason.contains(usage.label()) && reason.contains("一致しません"),
+                    "{reason}"
+                ),
+                None => assert!(reason.contains("用途が未指定"), "{reason}"),
+            }
+        }
+        model.sections[section].frame_use = old;
+    }
+}
+
+#[test]
 fn axial_distributed_gravity_recovers_full_base_compression() {
     let mut model = make_axial_cantilever();
     model.nodes[1].coord = [0.0, 0.0, 1000.0];
@@ -910,7 +944,7 @@ fn braced_frame(kind: sepika_core::model::LoadCaseKind) -> Model {
                     tension_only: false,
                 },
                 nodes: smallvec::smallvec![NodeId(0), NodeId(3)],
-                section: Some(SectionId(0)),
+                section: Some(SectionId(1)),
                 local_axis: LocalAxis {
                     ref_vector: [0.0, 0.0, 1.0],
                 },
@@ -922,7 +956,15 @@ fn braced_frame(kind: sepika_core::model::LoadCaseKind) -> Model {
                 spring: None,
             },
         ],
-        sections: vec![sec],
+        sections: vec![
+            sec.clone(),
+            Section {
+                id: SectionId(1),
+                name: "ブレース".into(),
+                frame_use: Some(sepika_core::model::FrameSectionUse::Brace),
+                ..sec
+            },
+        ],
         materials: vec![mat],
         load_cases: vec![LoadCase {
             origin: Default::default(),
@@ -1025,7 +1067,7 @@ fn column_with_parallel_vertical_brace() -> Model {
                     tension_only: false,
                 },
                 nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
-                section: Some(SectionId(0)),
+                section: Some(SectionId(1)),
                 local_axis: LocalAxis {
                     ref_vector: [1.0, 0.0, 0.0],
                 },
@@ -1037,7 +1079,15 @@ fn column_with_parallel_vertical_brace() -> Model {
                 spring: None,
             },
         ],
-        sections: vec![sec],
+        sections: vec![
+            sec.clone(),
+            Section {
+                id: SectionId(1),
+                name: "ブレース".into(),
+                frame_use: Some(sepika_core::model::FrameSectionUse::Brace),
+                ..sec
+            },
+        ],
         materials: vec![mat],
         load_cases: vec![LoadCase {
             origin: Default::default(),
@@ -1350,7 +1400,7 @@ fn tension_only_portal(fx: f64, tension_only: bool) -> Model {
                 id: ElemId(3),
                 kind: ElementKind::Brace { tension_only },
                 nodes: smallvec::smallvec![NodeId(0), NodeId(3)],
-                section: Some(SectionId(0)),
+                section: Some(SectionId(1)),
                 local_axis: LocalAxis {
                     ref_vector: [0.0, 0.0, 1.0],
                 },
@@ -1362,7 +1412,15 @@ fn tension_only_portal(fx: f64, tension_only: bool) -> Model {
                 spring: None,
             },
         ],
-        sections: vec![sec],
+        sections: vec![
+            sec.clone(),
+            Section {
+                id: SectionId(1),
+                name: "ブレース".into(),
+                frame_use: Some(sepika_core::model::FrameSectionUse::Brace),
+                ..sec
+            },
+        ],
         materials: vec![mat],
         load_cases: vec![LoadCase {
             origin: Default::default(),

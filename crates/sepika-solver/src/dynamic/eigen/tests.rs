@@ -51,7 +51,7 @@ fn make_1dof_spring_model() -> Model {
             spring: None,
         }],
         sections: vec![Section {
-            frame_use: None,
+            frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
             id: SectionId(0),
             name: "spring".into(),
             area: 1.0,
@@ -127,7 +127,7 @@ fn make_shear_2dof_model() -> Model {
         ],
         elements: vec![beam(1, 0, 1), beam(2, 1, 2)],
         sections: vec![Section {
-            frame_use: None,
+            frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
             id: SectionId(0),
             name: "spring".into(),
             area: 1.0,
@@ -196,7 +196,7 @@ fn make_portal_frame_like_model(top_mass: f64) -> Model {
         })
         .collect();
     let col_section = Section {
-        frame_use: None,
+        frame_use: Some(sepika_core::model::FrameSectionUse::Column),
         id: SectionId(0),
         name: "col".into(),
         area: 11980.0,
@@ -218,7 +218,7 @@ fn make_portal_frame_like_model(top_mass: f64) -> Model {
         property_basis: Default::default(),
     };
     let beam_section = Section {
-        frame_use: None,
+        frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
         id: SectionId(1),
         name: "beam".into(),
         area: 8337.0,
@@ -549,7 +549,7 @@ fn test_eigen_mass_method_lumped_only_skips_element_mass() {
 /// マスターには並進(Ux,Uy)と回転(Rz)の集中質量を与える（質量ランクは3）。
 fn make_diaphragm_columns_model(top_mass: f64, rot_mass: f64) -> Model {
     let col_section = Section {
-        frame_use: None,
+        frame_use: Some(sepika_core::model::FrameSectionUse::Column),
         id: SectionId(0),
         name: "col".into(),
         area: 11980.0,
@@ -753,7 +753,7 @@ fn test_eigen_node_shapes_rigid_diaphragm_kinematics() {
 /// 柱4本＋剛床の1層モデル。柱頭4節点をスレーブとし、床重心の浮遊マスター節点に集中質量を与える（質量ランクは3）。
 fn make_four_column_diaphragm_model(top_mass: f64, rot_mass: f64) -> Model {
     let col_section = Section {
-        frame_use: None,
+        frame_use: Some(sepika_core::model::FrameSectionUse::Column),
         id: SectionId(0),
         name: "col".into(),
         area: 11980.0,
@@ -959,7 +959,7 @@ fn make_mass_chain_model(n_masses: usize) -> Model {
         nodes,
         elements,
         sections: vec![Section {
-            frame_use: None,
+            frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
             id: SectionId(0),
             name: "spring".into(),
             area: 1.0,
@@ -1111,7 +1111,7 @@ fn test_eigen_consistent_mass_orientation_invariant() {
             },
         ];
         let section = Section {
-            frame_use: None,
+            frame_use: Some(sepika_core::model::FrameSectionUse::Column),
             id: SectionId(0),
             name: "sym".into(),
             area: 10000.0,

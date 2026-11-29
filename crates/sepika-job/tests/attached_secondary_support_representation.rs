@@ -53,10 +53,16 @@ fn parallel_beam_model() -> Model {
     model.materials.push(plate_material);
     let mut plate_section = sepika_core::section_shape::SectionShape::RcSlab { thickness: 100. }
         .to_section(SectionId(1), "100mm版".into());
+    plate_section.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     plate_section.shape = None;
     plate_section.property_basis.area = sepika_core::model::PropertyBasis::Supplied;
     plate_section.material = Some(MaterialId(1));
     model.sections.push(plate_section);
+    let mut beam = model.sections[0].clone();
+    beam.id = SectionId(2);
+    beam.name = "小梁H400".into();
+    beam.frame_use = Some(FrameSectionUse::Beam);
+    model.sections.push(beam);
     // 最初の近傍節点を選ぶ実部材化判定で、5mm離れた下梁端点を拾わせない。
     for (i, coord) in [
         [0., 5., 0.],
@@ -103,7 +109,7 @@ fn parallel_beam_model() -> Model {
         kind: SecondaryMemberKind::Beam,
         end_offsets_mm: [[0.0, 0.0, -50.0]; 2],
         ends: anchors(),
-        section: Some(SectionId(0)),
+        section: Some(SectionId(2)),
         ..Default::default()
     });
     model
@@ -151,12 +157,12 @@ fn assert_input_geometry(model: &Model) {
     let member = model.secondary_member(SecondaryMemberId(0)).unwrap();
     assert_eq!(member.ends, anchors());
     assert_eq!(member.kind, SecondaryMemberKind::Beam);
-    assert_eq!(member.section, Some(SectionId(0)));
+    assert_eq!(member.section, Some(SectionId(2)));
     assert_eq!(
         model.secondary_member_axis(member),
         Some(([0., 5., 0.], [4000., 5., 0.], 4000.))
     );
-    assert!(!model.secondary_member_materialized(member));
+    assert_eq!(model.secondary_primary_overlap(member), None);
     assert!(model.unassigned_beams.is_empty());
     assert_eq!(model.floor_regions.len(), 1);
     let owner = model.floor_region_of_beam(member.id).unwrap();

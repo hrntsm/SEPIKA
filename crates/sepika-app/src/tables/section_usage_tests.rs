@@ -3,10 +3,9 @@ use crate::app::App;
 use sepika_core::{
     ids::{FloorRegionId, SecondaryMemberId, SectionId, SlabId, WallPlateId, WallRegionId},
     model::{
-        FloorRegion, SecondaryMember, SecondaryMemberKind, Slab, SlabPlate, SlabShape, WallPlate,
-        WallPlateShape, WallRegion,
+        FloorRegion, FrameSectionUse, SecondaryMember, SecondaryMemberKind, Section, Slab,
+        SlabPlate, SlabShape, WallPlate, WallPlateShape, WallRegion,
     },
-    section_shape::SectionShape,
 };
 use sepika_edit::DeleteSection;
 
@@ -69,12 +68,20 @@ fn section_usage_table_counts_each_reference_and_only_deletes_unused_sections() 
         "unassigned_post",
     ] {
         let mut model = crate::sample::portal_frame();
+        let frame_use = match usage {
+            "wall_plate" => FrameSectionUse::Wall,
+            "slab" => FrameSectionUse::Slab,
+            "element" => FrameSectionUse::Column,
+            "region_beam" | "unassigned_beam" => FrameSectionUse::Beam,
+            "region_post" | "unassigned_post" => FrameSectionUse::Post,
+            _ => unreachable!(),
+        };
         model.sections = ["使用中", "未使用"]
             .into_iter()
             .enumerate()
-            .map(|(i, name)| {
-                SectionShape::RcSlab { thickness: 150.0 }
-                    .to_section(SectionId(i as u32), name.into())
+            .map(|(i, name)| Section {
+                frame_use: Some(frame_use),
+                ..Section::zero(SectionId(i as u32), name.into())
             })
             .collect();
         let mut element = model.elements[0].clone();
@@ -133,7 +140,7 @@ fn section_usage_table_counts_each_reference_and_only_deletes_unused_sections() 
         model.floor_regions.push(floor_region);
         model.wall_regions.push(wall_region);
         let mut app = App::default();
-        app.load_model(model);
+        assert!(app.load_model(model));
         let ctx = egui::Context::default();
         draw(&ctx, &mut app, Vec::new());
         let output = draw(&ctx, &mut app, Vec::new());

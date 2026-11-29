@@ -36,7 +36,7 @@ struct Candidate {
     density: f64,
 }
 
-/// 主架構と未実部材化小梁の嵩上げ区間を一度ずつ列挙する。
+/// 主架構と小梁の嵩上げ区間を列挙する。
 pub fn all_beam_upstand_segments(model: &Model) -> Result<Vec<BeamUpstandSegment>, String> {
     let mut segments = Vec::new();
     for element in model
@@ -49,14 +49,12 @@ pub fn all_beam_upstand_segments(model: &Model) -> Result<Vec<BeamUpstandSegment
             SupportMemberId::Primary(element.id),
         )?);
     }
-    for sm in model
-        .beams()
-        .filter(|sm| !model.secondary_member_materialized(sm))
-    {
-        segments.extend(beam_upstand_segments(
-            model,
-            SupportMemberId::Secondary(sm.id),
-        )?);
+    for sm in model.beams() {
+        let upstand = beam_upstand_segments(model, SupportMemberId::Secondary(sm.id))?;
+        if upstand.iter().any(|segment| segment.volume_mm3 > 0.0) {
+            model.validate_secondary_primary_overlap(sm)?;
+        }
+        segments.extend(upstand);
     }
     Ok(segments)
 }
@@ -89,7 +87,7 @@ pub fn beam_upstand_segments(
             let sm = model
                 .secondary_member(id)
                 .ok_or_else(|| fail("小梁がありません"))?;
-            if sm.kind != SecondaryMemberKind::Beam || model.secondary_member_materialized(sm) {
+            if sm.kind != SecondaryMemberKind::Beam {
                 return Ok(Vec::new());
             }
             sepika_core::face_distance::secondary_self_weight_interval(model, sm)?
@@ -98,48 +96,9 @@ pub fn beam_upstand_segments(
     let mut relevant = Vec::new();
     for region in &model.floor_assignment_regions.regions {
         for edge in &region.boundary {
-            let mut edge = *edge;
-            if edge.support != member {
-                let (SupportMemberId::Primary(id), SupportMemberId::Secondary(secondary)) =
-                    (member, edge.support)
-                else {
-                    continue;
-                };
-                let Some(sm) = model.secondary_member(secondary) else {
-                    continue;
-                };
-                if !model.secondary_member_materialized(sm) {
-                    continue;
-                }
-                let e = model.element(id).ok_or_else(|| fail("部材がありません"))?;
-                if sm.section != e.section
-                    || model.secondary_material(sm).map(|m| m.id)
-                        != model.element_material(e).map(|m| m.id)
-                    || e.end_offsets_mm != [[0.0; 3]; 2]
-                {
-                    continue;
-                }
-                let Some((a, b)) = model.secondary_member_end_points(sm) else {
-                    continue;
-                };
-                let (Some(p), Some(q)) = (
-                    e.nodes.first().and_then(|id| model.node(*id)),
-                    e.nodes.last().and_then(|id| model.node(*id)),
-                ) else {
-                    continue;
-                };
-                let near = |a, b| {
-                    sepika_core::geom::vec3::dist(a, b) <= sepika_core::geom::MEMBER_AXIS_TOL_MM
-                };
-                if near(a, p.coord) && near(b, q.coord) {
-                } else if near(a, q.coord) && near(b, p.coord) {
-                    edge.span = edge.span.map(|t| 1.0 - t);
-                } else {
-                    continue;
-                }
-                edge.support = member;
+            if edge.support == member {
+                relevant.push((region, *edge));
             }
-            relevant.push((region, edge));
         }
     }
     let mut attached = Vec::new();

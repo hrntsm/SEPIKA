@@ -502,10 +502,13 @@ fn fixture(top: f64) -> Model {
         ps: 0.0025,
     }
     .to_section(SectionId(0), "壁".into());
+    section.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     section.material = Some(MaterialId(0));
     model.sections.push(section);
     let mut support = model.sections[0].clone();
     support.id = SectionId(1);
+    support.name = "支持梁".into();
+    support.frame_use = Some(FrameSectionUse::Girder);
     support.shape = None;
     support.property_basis.area = PropertyBasis::Supplied;
     support.property_basis.j = PropertyBasis::Supplied;
@@ -787,6 +790,27 @@ fn real_assembly_preserves_physical_wall_mass_in_both_routes_and_methods() {
         for generated in [true, false] {
             for method in [MassMethod::CorrectedLumped, MassMethod::LumpedOnly] {
                 let mut model = fixture(6000.0);
+                let column = SectionId(model.sections.len() as u32);
+                let steel = MaterialId(model.materials.len() as u32);
+                model.materials.push(Material {
+                    id: steel,
+                    name: "質量なしの支持鋼材".into(),
+                    category: MaterialCategory::Steel,
+                    young: 205000.0,
+                    poisson: 0.3,
+                    density: 0.0,
+                    fc: None,
+                    fy: Some(235.0),
+                    ..model.materials[0].clone()
+                });
+                let mut section =
+                    SectionShape::SteelRoundBar { dia: 200.0 }.to_section(column, "支持柱".into());
+                section.frame_use = Some(FrameSectionUse::Column);
+                section.material = Some(steel);
+                model.sections.push(section);
+                for index in [1, 3] {
+                    model.elements[index].section = Some(column);
+                }
                 model.mass_method = method;
                 if slit {
                     model.wall_plates[0].slit.column_face = [true, true];
@@ -848,31 +872,53 @@ fn real_assembly_preserves_physical_wall_mass_in_both_routes_and_methods() {
 
 #[test]
 fn asymmetric_real_faces_separate_wall_midpoint_from_floor_midpoint() {
-    use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop};
+    use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, RcRectColumnRebar, RectColumnHoop};
     let mut model = fixture(6000.0);
-    for (id, depth) in [(2, 400.0), (3, 800.0)] {
-        let mut section = SectionShape::RcColumnRect {
+    let mut column = SectionShape::RcColumnRect {
+        b: 400.0,
+        d: 400.0,
+        rebar: RcRectColumnRebar {
+            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
+            x: vec![4],
+            y: vec![4],
+            cover: 40.0,
+            hoop: RectColumnHoop {
+                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
+                pitch: 100.0,
+                legs_x: 2,
+                legs_y: 2,
+            },
+        },
+    }
+    .to_section(SectionId(2), "支持柱".into());
+    column.frame_use = Some(FrameSectionUse::Column);
+    model.sections.push(column);
+    for (id, depth) in [(3, 800.0), (4, 400.0)] {
+        let mut section = SectionShape::RcBeamRect {
             b: 400.0,
             d: depth,
-            rebar: RcRectColumnRebar {
+            rebar: RcBeamRebar {
                 main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-                x: vec![4],
-                y: vec![4],
+                top: vec![4],
+                bottom: vec![4],
                 cover: 40.0,
-                hoop: RectColumnHoop {
+                stirrup: BeamStirrup {
                     dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
                     pitch: 100.0,
-                    legs_x: 2,
-                    legs_y: 2,
+                    legs: 2,
                 },
             },
         }
-        .to_section(SectionId(id), "支持矩形".into());
-        section.material = Some(MaterialId(0));
+        .to_section(SectionId(id), format!("支持梁{depth}"));
+        section.frame_use = Some(FrameSectionUse::Girder);
         model.sections.push(section);
     }
     for e in &mut model.elements {
-        e.section = Some(SectionId(if e.id == ElemId(2) { 3 } else { 2 }));
+        e.section = Some(SectionId(match e.id.0 {
+            0 => 4,
+            2 => 3,
+            _ => 2,
+        }));
     }
     let mut support_material = model.materials[0].clone();
     support_material.id = MaterialId(1);
@@ -889,8 +935,8 @@ fn asymmetric_real_faces_separate_wall_midpoint_from_floor_midpoint() {
     close(ratios[0] * w.totals.design_n, 20736.0);
     close(ratios[2] * w.totals.design_n, 20736.0);
     for section in model.sections.iter_mut().skip(2) {
-        if let Some(SectionShape::RcColumnRect { b, d, rebar }) = section.shape.clone() {
-            section.shape = Some(SectionShape::SrcColumnRect {
+        section.shape = Some(match section.shape.clone().unwrap() {
+            SectionShape::RcColumnRect { b, d, rebar } => SectionShape::SrcColumnRect {
                 b,
                 d,
                 rebar,
@@ -899,8 +945,19 @@ fn asymmetric_real_faces_separate_wall_midpoint_from_floor_midpoint() {
                 steel_web_thick: 8.0,
                 steel_flange_thick: 10.0,
                 steel_manufacture: Default::default(),
-            });
-        }
+            },
+            SectionShape::RcBeamRect { b, d, rebar } => SectionShape::SrcBeamRect {
+                b,
+                d,
+                rebar,
+                steel_height: 200.0,
+                steel_width: 150.0,
+                steel_web_thick: 8.0,
+                steel_flange_thick: 10.0,
+                steel_manufacture: Default::default(),
+            },
+            _ => unreachable!(),
+        });
     }
     close(
         model
@@ -919,6 +976,57 @@ fn asymmetric_real_faces_separate_wall_midpoint_from_floor_midpoint() {
         12000000.0,
     );
 }
+#[test]
+fn wall_support_ratio_uses_geometry_until_a_nonzero_weight_needs_a_receiver() {
+    let mut model = fixture(6000.0);
+    let mut column = model.sections[1].clone();
+    column.id = SectionId(2);
+    column.name = "C".into();
+    column.frame_use = Some(FrameSectionUse::Column);
+    column.shape = Some(SectionShape::SteelFlatBar {
+        width: 100.0,
+        thick: 100.0,
+    });
+    let mut steel = model.materials[0].clone();
+    steel.id = MaterialId(1);
+    steel.name = "SN400".into();
+    steel.category = MaterialCategory::Steel;
+    steel.fc = None;
+    steel.fy = Some(235.0);
+    steel.density = 7.85e-9;
+    column.material = Some(steel.id);
+    model.materials.push(steel);
+    model.sections.push(column);
+    model.elements[0].section = Some(SectionId(2));
+    model.wall_plates[0].dl_support = Some(WallDlSupport::LowerBeam);
+    let weight = model.wall_plates[0].section.take();
+
+    let ratios = sepika_load::wall_plate_load::dl_ratios(&model, &model.wall_plates[0]).unwrap();
+    assert_eq!(ratios, vec![1.0, 0.0, 0.0, 0.0]);
+    let zero = compute_gravity_auto_load_cases(&model).unwrap();
+    assert!(zero
+        .cases
+        .iter()
+        .flat_map(|case| &case.member)
+        .all(|load| load.source != LoadSource::WallSelfWeight));
+
+    model.wall_plates[0].section = weight;
+    let before = model.clone();
+    let reason = compute_gravity_auto_load_cases(&model)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        reason.contains("壁版 0")
+            && reason.contains("Primary(ElemId(0))")
+            && reason.contains("用途"),
+        "{reason}"
+    );
+    assert!(before.eq_ignoring_dofmap(&model));
+    model.elements[0].section = Some(SectionId(1));
+    assert!(compute_gravity_auto_load_cases(&model).is_ok());
+}
+
 #[test]
 fn rotated_trapezoid_and_arbitrary_edges_keep_independent_geometry() {
     let mut model = fixture(6000.0);
@@ -1064,6 +1172,12 @@ fn enclosed_secondary_beam_receives_all_dl_before_reaction_cascade() {
         });
         model.elements[0].nodes = vec![NodeId(4), NodeId(7)].into();
         let key = SecondaryMemberId(0);
+        let mut beam = model.sections[1].clone();
+        beam.id = SectionId(model.sections.len() as u32);
+        beam.name = "小梁支持".into();
+        beam.frame_use = Some(FrameSectionUse::Beam);
+        let beam_id = beam.id;
+        model.sections.push(beam);
         model.unassigned_beams.push(SecondaryMember {
             display_local_axis: None,
             id: key,
@@ -1078,7 +1192,7 @@ fn enclosed_secondary_beam_receives_all_dl_before_reaction_cascade() {
                     position: 0.0,
                 },
             ]),
-            section: Some(SectionId(1)),
+            section: Some(beam_id),
             name: "支持小梁".into(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
@@ -1245,6 +1359,7 @@ fn generated_wall_origin_preserves_plate_identity_and_deduplicates_assignments()
         ps: 0.0025,
     }
     .to_section(SectionId(2), model.sections[0].name.clone());
+    section.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     section.material = model.sections[0].material;
     model.sections.push(section);
     second.section = Some(SectionId(2));
@@ -1313,6 +1428,12 @@ fn enclosed_partial_beam_spans_and_midspan_posts_support_all_dl_modes() {
     }
     model.nodes[6].coord[0] = -1000.0;
     model.wall_regions[0].wall_plate_ids.clear();
+    let mut post = model.sections[1].clone();
+    post.id = SectionId(model.sections.len() as u32);
+    post.name = "間柱断面".into();
+    post.frame_use = Some(FrameSectionUse::Post);
+    let post_id = post.id;
+    model.sections.push(post);
     for (id, lower_t, upper_t) in [(0, 1.0 / 6.0, 5.0 / 6.0), (1, 5.0 / 6.0, 1.0 / 6.0)] {
         model.unassigned_posts.push(SecondaryMember {
             display_local_axis: None,
@@ -1328,7 +1449,7 @@ fn enclosed_partial_beam_spans_and_midspan_posts_support_all_dl_modes() {
                     position: upper_t,
                 },
             ]),
-            section: Some(SectionId(1)),
+            section: Some(post_id),
             name: "梁中間の間柱".into(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: Some([1.0, 0.0]),

@@ -294,6 +294,31 @@ struct SavedStudy {
     decisions: Vec<adoption::Decision>,
 }
 
+fn validate_study_inputs<'a>(
+    purpose: &str,
+    proposals: impl ExactSizeIterator<Item = (&'a str, &'a sepika_core::model::Model)>,
+    baseline: &sepika_core::model::Model,
+) -> Result<(), String> {
+    if proposals.len() == 0 {
+        return Err("検討の基準案がありません".into());
+    }
+    for (name, model) in proposals {
+        let context = |reason| format!("検討「{purpose}」の案「{name}」: {reason}");
+        model
+            .validate_reference_ids()
+            .map_err(|err| context(err.to_string()))?;
+        model
+            .validate_section_uses()
+            .map_err(|err| context(err.to_string()))?;
+        model.validate_wall_primary_materials().map_err(context)?;
+    }
+    let context = |reason| format!("検討「{purpose}」の比較案作成用の基準入力: {reason}");
+    baseline
+        .validate_section_uses()
+        .map_err(|err| context(err.to_string()))?;
+    baseline.validate_wall_primary_materials().map_err(context)
+}
+
 enum StudyWorkerOutcome {
     Confirmation(Box<AppCore>),
     Finished(Box<StudyRun>),
@@ -602,18 +627,19 @@ impl App {
         }
         Ok(previous_view)
     }
-    fn proposal_input(&self, s: usize, p: usize) -> StudyInput {
+    fn proposal_core(&self, s: usize, p: usize) -> &AppCore {
         if self.studies.active == Location::Proposal(s, p) {
-            StudyInput::capture(&self.core)
+            &self.core
         } else {
-            StudyInput::capture(
-                &self.studies.items[s].proposals[p]
-                    .state
-                    .as_ref()
-                    .expect("非表示案")
-                    .core,
-            )
+            &self.studies.items[s].proposals[p]
+                .state
+                .as_ref()
+                .expect("非表示案")
+                .core
         }
+    }
+    fn proposal_input(&self, s: usize, p: usize) -> StudyInput {
+        StudyInput::capture(self.proposal_core(s, p))
     }
     pub fn create_comparison(&mut self, s: usize, name: String) -> Result<usize, String> {
         let study = self.studies.items.get(s).ok_or("検討がありません")?;
@@ -852,9 +878,32 @@ impl App {
                 .collect(),
         }
     }
+    pub(super) fn validate_saved_study_inputs(&self) -> Result<(), String> {
+        for (s, study) in self.studies.items.iter().enumerate() {
+            validate_study_inputs(
+                &study.purpose,
+                study
+                    .proposals
+                    .iter()
+                    .enumerate()
+                    .map(|(p, proposal)| (proposal.name.as_str(), &self.proposal_core(s, p).model)),
+                &study.baseline.model,
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn restore_studies(&mut self, saved: SavedStudies) -> Result<(), String> {
         let mut items = Vec::new();
         for study in saved.items {
+            validate_study_inputs(
+                &study.purpose,
+                study
+                    .proposals
+                    .iter()
+                    .map(|(name, input)| (name.as_str(), &input.model)),
+                &study.baseline.model,
+            )?;
             let targets: Vec<_> = study
                 .fixed
                 .iter()
@@ -867,15 +916,7 @@ impl App {
                 })
                 .collect();
             let mut proposals = Vec::new();
-            if study.proposals.is_empty() {
-                return Err("検討の基準案がありません".into());
-            }
             for (p, (name, input)) in study.proposals.into_iter().enumerate() {
-                input
-                    .model
-                    .validate_reference_ids()
-                    .map_err(|e| e.to_string())?;
-                input.model.validate_wall_primary_materials()?;
                 let mut slot = Slot::new(&input);
                 slot.core.scoped.undo.restrict_sections(if p == 0 {
                     Vec::new()
@@ -887,7 +928,6 @@ impl App {
                     state: Some(slot),
                 });
             }
-            study.baseline.model.validate_wall_primary_materials()?;
             for evidence in &study.quantity_evidence {
                 evidence.model.validate_wall_primary_materials()?;
             }
@@ -1785,6 +1825,88 @@ mod tests {
             assert!(error.contains("鋼板壁版 ID 0"), "{target}: {error}");
             assert!(reopened.studies.items.is_empty());
         }
+    }
+
+    #[test]
+    fn ovika_save_and_read_check_the_same_study_editing_inputs() {
+        use sepika_core::model::FrameSectionUse;
+        let mut app = app();
+        let study = app
+            .create_study("梁断面の検討".into(), vec![ElemId(2)])
+            .unwrap();
+        let proposal = app.create_comparison(study, "案A".into()).unwrap();
+        let path = crate::app::tests::test_tmp().join("2042-invalid-proposal.ovika");
+        let invalid_path = path.with_file_name("2042-import-invalid-proposal.ovika");
+        let main = bytes(&app.core.model);
+        app.switch_study(Location::Proposal(study, proposal))
+            .unwrap();
+        assert!(assign(&mut app, 2));
+        app.save_project_to(path.clone());
+        assert!(
+            app.core.scoped.last_error.is_none(),
+            "{:?}",
+            app.core.scoped.last_error
+        );
+        let file = std::fs::read(&path).unwrap();
+        let mut valid = App::default();
+        valid.open_project_from(path.clone());
+        valid
+            .switch_study(Location::Proposal(study, proposal))
+            .unwrap();
+        assert_eq!(bytes(&valid.core.model), bytes(&app.core.model));
+        for (baseline, usage, reason) in [
+            (false, None, "用途が未指定"),
+            (false, Some(FrameSectionUse::Beam), "一致しません"),
+            (true, None, "用途が未指定"),
+            (true, Some(FrameSectionUse::Beam), "一致しません"),
+        ] {
+            let section = if baseline {
+                &mut app.studies.items[study].baseline.model.sections[1]
+            } else {
+                &mut app.core.model.sections[2]
+            };
+            section.frame_use = usage;
+            let input = bytes(&app.core.model);
+            let revision = app.core.scoped.undo.revision();
+            app.save_project_to(path.clone());
+            let save_error = app.core.scoped.last_error.as_deref().unwrap().to_owned();
+            assert_eq!(std::fs::read(&path).unwrap(), file);
+            assert_eq!(app.studies.active, Location::Proposal(study, proposal));
+            assert_eq!(app.core.scoped.undo.revision(), revision);
+            assert!(app.core.scoped.undo.can_undo());
+            assert_eq!(bytes(&app.core.model), input);
+
+            let payload = rmp_serde::to_vec_named(&app.saved_studies()).unwrap();
+            sepika_io::ovika::save_ovika(
+                &invalid_path,
+                &valid.studies.main.as_ref().unwrap().core.model,
+                sepika_io::ovika::OvikaExtras {
+                    studies: Some(&payload),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut opened = App::default();
+            opened.open_project_from(invalid_path.clone());
+            assert_eq!(bytes(&opened.core.model), main);
+            assert!(opened.studies.items.is_empty());
+            let error = opened.core.scoped.last_error.as_deref().unwrap();
+            assert!(
+                error.contains("梁断面の検討")
+                    && error.contains(if baseline { "基準入力" } else { "案A" })
+                    && error.contains(reason),
+                "{error}"
+            );
+            assert!(
+                save_error.contains(error.split_once("検討「").map(|(_, tail)| tail).unwrap()),
+                "{save_error}"
+            );
+            app.studies.items[study].baseline.model.sections[1].frame_use =
+                Some(FrameSectionUse::Girder);
+            app.core.model.sections[2].frame_use = Some(FrameSectionUse::Girder);
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_file(invalid_path).unwrap();
     }
 
     #[test]

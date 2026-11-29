@@ -206,7 +206,7 @@ fn wall_bay_model() -> Model {
     // shapeがなければ壁ランク判定がスキップされ、壁固有のDs経路を検証できない。
     // 壁の面内剛性は板厚・配筋比・節点座標で組み立てるため、線材の断面性能値は使わない。
     model.sections.push(Section {
-        frame_use: None,
+        frame_use: Some(FrameSectionUse::Wall),
         id: SectionId(2),
         name: "耐震壁 t150".into(),
         area: 150.0 * 3000.0,
@@ -320,7 +320,7 @@ fn wall_bay_model() -> Model {
         fy: Some(345.0),
     });
     model.sections.push(Section {
-        frame_use: None,
+        frame_use: Some(FrameSectionUse::Wall),
         id: SectionId(5),
         name: "パラペット t120".into(),
         area: 120.0 * 900.0,

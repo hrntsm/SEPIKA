@@ -107,7 +107,7 @@ pub fn expanded_model() -> Model {
         section.frame_use = match i {
             0 => Some(FrameSectionUse::Column),
             1 => Some(FrameSectionUse::Girder),
-            _ => None,
+            _ => Some(FrameSectionUse::Wall),
         };
         section.material = Some(MaterialId(0));
         section.rebar_material = Some(MaterialId(1));

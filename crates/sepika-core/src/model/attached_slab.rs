@@ -12,7 +12,28 @@ pub struct AttachedSlabSupport {
 }
 
 impl Model {
-    /// 有限で正面積の取付き線を一意に覆う梁区間を返す。
+    /// 取付き線を一意に覆い、大梁用途を確認できる支持区間を返す。
+    pub fn attached_slab_load_supports(
+        &self,
+        slab: &Slab,
+    ) -> Result<Vec<AttachedSlabSupport>, CoreError> {
+        let supports = self.attached_slab_supports(slab)?;
+        for support in &supports {
+            if self
+                .element(support.elem)
+                .and_then(|e| self.element_section(e))
+                .is_none_or(|s| s.require_use(FrameSectionUse::Girder).is_err())
+            {
+                return Err(CoreError::InvalidInput(format!(
+                    "Slab {}: 取付き線の支持部材 {} の大梁用途を確認できません",
+                    slab.id.0, support.elem.0
+                )));
+            }
+        }
+        Ok(supports)
+    }
+
+    /// 有限で正面積の取付き線を一意に覆う線材区間を返す。断面用途は問わない。
     /// 不正な幾何・参照、支持の欠落または正長の重複は床板 ID と理由付きで拒否する。
     pub fn attached_slab_supports(
         &self,
@@ -107,6 +128,14 @@ impl Model {
         Ok(())
     }
 
+    /// 全ての取り付く床板の入力幾何を検査する。荷重支持先は検査しない。
+    pub fn validate_attached_slabs_geometry(&self) -> Result<(), CoreError> {
+        for slab in &self.slabs {
+            self.validate_attached_slab_geometry(slab)?;
+        }
+        Ok(())
+    }
+
     /// 取り付く床板の入力幾何（mm、XY 正面積）を検査する。支持先は検査せず、囲まれた床板は対象外。
     pub fn validate_attached_slab_geometry(&self, slab: &Slab) -> Result<(), CoreError> {
         let SlabShape::Attached { anchor, extent } = slab.shape else {
@@ -186,6 +215,24 @@ impl Model {
 
     /// 取り付く床板の有限座標・正面積・支持先を検査する。囲まれた床板は対象外。
     pub fn validate_attached_slab(&self, slab: &Slab) -> Result<(), CoreError> {
+        if matches!(
+            slab.shape,
+            SlabShape::Attached {
+                anchor: RegionAnchor::Line {
+                    transfer: LoadTransfer::Anchor,
+                    ..
+                },
+                ..
+            }
+        ) {
+            self.attached_slab_load_supports(slab)?;
+            return Ok(());
+        }
+        self.validate_attached_slab_placement(slab)
+    }
+
+    /// 配置時に取付き先の幾何・接続を検証する。断面用途は問わない。
+    pub fn validate_attached_slab_placement(&self, slab: &Slab) -> Result<(), CoreError> {
         let SlabShape::Attached { anchor, .. } = slab.shape else {
             return Ok(());
         };
@@ -249,6 +296,10 @@ mod tests {
     use crate::dof::Dof6Mask;
     fn model() -> Model {
         let mut model = Model::default();
+        model.sections.push(Section {
+            frame_use: Some(FrameSectionUse::Girder),
+            ..Section::zero(crate::ids::SectionId(0), "G".into())
+        });
         for (i, x) in [0.0, 4000.0].into_iter().enumerate() {
             model.nodes.push(Node {
                 id: NodeId(i as u32),
@@ -263,7 +314,7 @@ mod tests {
             id: ElemId(0),
             kind: ElementKind::Beam,
             nodes: vec![NodeId(0), NodeId(1)].into(),
-            section: None,
+            section: Some(crate::ids::SectionId(0)),
             local_axis: LocalAxis {
                 ref_vector: [0.0, 0.0, 1.0],
             },

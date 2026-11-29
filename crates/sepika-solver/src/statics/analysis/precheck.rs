@@ -137,7 +137,7 @@ pub fn model_issues(model: &Model) -> Vec<ModelIssue> {
     if let Err(error) = model.validate_member_load_directions() {
         issues.push(ModelIssue::model(error));
     }
-    if let Err(error) = model.validate_attached_slabs() {
+    if let Err(error) = model.validate_attached_slabs_geometry() {
         issues.push(ModelIssue::model(error.to_string()));
         return issues;
     }
@@ -328,58 +328,6 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
             MissingMemberAssignment::EmbeddedSteel.reason(),
             "断面タブで内蔵鉄骨の材料を割り当ててください。",
         ));
-    }
-
-    {
-        let mut beam_shape_on_column: Vec<ElemId> = Vec::new();
-        let mut column_shape_on_beam: Vec<ElemId> = Vec::new();
-        for e in model
-            .elements
-            .iter()
-            .filter(|e| e.kind.requires_section_and_material())
-        {
-            let Some(section) = model.element_section(e) else {
-                continue;
-            };
-            if section.is_cft() {
-                continue;
-            }
-            let (Some(n0), Some(n1)) = (e.nodes.first(), e.nodes.get(1)) else {
-                continue;
-            };
-            let (Some(n0), Some(n1)) = (model.nodes.get(n0.index()), model.nodes.get(n1.index()))
-            else {
-                continue;
-            };
-            let vertical = sepika_core::geom::is_vertical_axis(n0.coord, n1.coord);
-            match section.frame_use {
-                Some(sepika_core::model::FrameSectionUse::Girder) if vertical => {
-                    beam_shape_on_column.push(e.id)
-                }
-                Some(sepika_core::model::FrameSectionUse::Column) if !vertical => {
-                    column_shape_on_beam.push(e.id)
-                }
-                _ => {}
-            }
-        }
-        if !beam_shape_on_column.is_empty() {
-            issues.push(ModelIssue::members(
-                "梁用断面を柱部材に割り当てています",
-                "ID ",
-                beam_shape_on_column,
-                "梁用断面が柱部材に割り当てられています",
-                "断面タブで柱用断面を割り当てるか、部材の用途を確認してください。",
-            ));
-        }
-        if !column_shape_on_beam.is_empty() {
-            issues.push(ModelIssue::members(
-                "柱用断面を梁部材に割り当てています",
-                "ID ",
-                column_shape_on_beam,
-                "柱用断面が梁部材に割り当てられています",
-                "断面タブで梁用断面を割り当てるか、部材の用途を確認してください。",
-            ));
-        }
     }
 
     {
@@ -847,7 +795,7 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
             Ok(gaps) => gaps,
             Err(error) => {
                 issues.push(ModelIssue::model(error.to_string()));
-                return issues;
+                Default::default()
             }
         };
         if gaps.missing_expected_slabs != 0 {
@@ -879,7 +827,7 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
                 Ok(transfer) => transfer,
                 Err(error) => {
                     issues.push(ModelIssue::model(error.to_string()));
-                    return issues;
+                    Default::default()
                 }
             };
             if !transfer.invalid_end_shares.is_empty() {
@@ -932,8 +880,7 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
                 .beams()
                 .chain(model.posts())
                 .filter(|sm| {
-                    !model.secondary_member_materialized(sm)
-                        && sm.is_cantilever()
+                    sm.is_cantilever()
                         && model
                             .secondary_member_end_points(sm)
                             .is_some_and(|(_, free)| {
@@ -955,8 +902,7 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
                 .beams()
                 .chain(model.posts())
                 .filter(|sm| {
-                    !model.secondary_member_materialized(sm)
-                        && sm.is_cantilever()
+                    sm.is_cantilever()
                         && model
                             .secondary_member_end_points(sm)
                             .is_some_and(|(_, free)| {

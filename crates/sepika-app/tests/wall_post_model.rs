@@ -121,6 +121,7 @@ fn wall_post_model() -> Model {
         ps: 0.0025,
     }
     .to_section(SectionId(2), "壁 t150".into());
+    wall_sec.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     wall_sec.material = Some(MaterialId(1));
     model.sections.push(wall_sec);
     let mut post_section = SectionShape::SteelH {
@@ -131,7 +132,7 @@ fn wall_post_model() -> Model {
         flange_thick: 8.0,
     }
     .to_section(SectionId(3), "間柱 H-200x100".into());
-    post_section.frame_use = Some(FrameSectionUse::Column);
+    post_section.frame_use = Some(FrameSectionUse::Post);
     model.sections.push(post_section);
     model.materials.push(Material {
         strength_factor: None,

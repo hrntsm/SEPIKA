@@ -89,6 +89,7 @@ fn model() -> Model {
 fn slab(model: &mut Model, side: usize, thickness: f64, top: f64) {
     let sid = SectionId(model.sections.len() as u32);
     let mut section = SectionShape::RcSlab { thickness }.to_section(sid, "S616".into());
+    section.frame_use = Some(FrameSectionUse::Slab);
     section.material = Some(MaterialId(1));
     model.sections.push(section);
     let boundary = if side == 0 {
@@ -153,6 +154,7 @@ fn strip_cross_edge(model: &mut Model, position: f64) -> SupportBoundary {
 fn slab_strip(model: &mut Model, span: [f64; 2], thickness: f64) {
     let section = SectionId(model.sections.len() as u32);
     let mut data = SectionShape::RcSlab { thickness }.to_section(section, "分割床".into());
+    data.frame_use = Some(FrameSectionUse::Slab);
     data.material = Some(MaterialId(1));
     model.sections.push(data);
     let right = strip_cross_edge(model, span[1]);
@@ -618,8 +620,17 @@ fn girder_overlap_only_applies_to_rectangular_rc_src_girders() {
         assert!(girder_self_weight_breakdown(&model, &model.elements[0])
             .unwrap()
             .is_none());
-        assert!((dl_weight(&model) - 40320.).abs() < 1e-6);
+        let error = self_weight_case_content(&model, &LoadCfg::default()).unwrap_err();
+        assert!(
+            error.contains("ElemId(0)") && error.contains("RC 梁用断面"),
+            "{error}"
+        );
     }
+    let mut column = base.clone();
+    column.sections[1].shape = None;
+    column.sections[1].property_basis = Default::default();
+    column.sections[1].frame_use = Some(FrameSectionUse::Column);
+    assert!((dl_weight(&column) - 40320.).abs() < 1e-6);
     let kind = ElementKind::Beam;
     let mut model = base.clone();
     model.elements[0].kind = kind;
@@ -672,7 +683,7 @@ fn 二次小梁の表示偏心を変えても嵩上げを含む直接設計は�
         corner_r: Some(0.),
     }
     .to_section(SectionId(1), "小梁".into());
-    base.sections[1].frame_use = Some(FrameSectionUse::Girder);
+    base.sections[1].frame_use = Some(FrameSectionUse::Beam);
     base.sections[1].material = Some(MaterialId(0));
     base.elements.remove(0);
     for (i, e) in base.elements.iter_mut().enumerate() {
@@ -719,7 +730,7 @@ fn 二次小梁の表示偏心を変えても嵩上げを含む直接設計は�
     let design = |model: Model| {
         let mut app = App::default();
         app.core.model = model;
-        let (checks, _) = app.floor_design_checks().unwrap();
+        let (checks, _, _) = app.floor_design_checks().unwrap();
         checks
             .into_iter()
             .find(|(_, target, _)| {
@@ -858,7 +869,7 @@ fn beam_upstand_edits_undo_redo_save_reload_and_preparation_keep_material_mass_b
             Box::new(EditSectionShape {
                 section: SectionId(2),
                 new_shape: SectionShape::RcSlab { thickness: 175. },
-                frame_use: None,
+                frame_use: Some(FrameSectionUse::Slab),
             }),
             1440.,
         ),
@@ -956,7 +967,7 @@ fn girder_overlap_edits_undo_redo_and_save_reload_update_weights_and_invalidate_
             Box::new(EditSectionShape {
                 section: SectionId(2),
                 new_shape: SectionShape::RcSlab { thickness: 200. },
-                frame_use: None,
+                frame_use: Some(FrameSectionUse::Slab),
             }),
             28800.,
         ),

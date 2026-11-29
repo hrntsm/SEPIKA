@@ -339,7 +339,7 @@ mod tests {
         model.sections.push(Section {
             id: SectionId(1),
             name: "壁".into(),
-            frame_use: None,
+            frame_use: Some(FrameSectionUse::Wall),
             thickness: Some(0.001),
             material: Some(MaterialId(1)),
             ..model.sections[0].clone()

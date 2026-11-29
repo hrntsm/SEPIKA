@@ -167,6 +167,23 @@ pub fn valid_study_section(model: &Model, section: &sepika_core::model::Section)
             .all(|v| *v != sepika_core::model::PropertyBasis::PendingShape)
 }
 
+fn validate_attached_slab_placement_changes(before: &Model, model: &Model) -> Result<(), String> {
+    for slab in &model.slabs {
+        if let Err(error) = model.validate_attached_slab_placement(slab) {
+            model
+                .validate_attached_slab_geometry(slab)
+                .map_err(|e| e.to_string())?;
+            // 読込時から支持未解決の床板まで拒むと、無関係な編集や支持の修復ができない。
+            if !before.slabs.iter().any(|old| {
+                old.shape == slab.shape && before.validate_attached_slab_placement(old).is_err()
+            }) {
+                return Err(error.to_string());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub struct UndoStack {
     done: Vec<Box<dyn EditCommand>>,
     undone: Vec<Box<dyn EditCommand>>,
@@ -242,11 +259,11 @@ impl UndoStack {
             self.last_error = Some(error);
             return false;
         }
-        if let Err(error) = candidate.validate_rc_section_usage() {
+        if let Err(error) = candidate.validate_section_uses() {
             self.last_error = Some(error.to_string());
             return false;
         }
-        if let Err(error) = candidate.validate_attached_slabs() {
+        if let Err(error) = validate_attached_slab_placement_changes(model, &candidate) {
             self.last_error = Some(error.to_string());
             return false;
         }
@@ -378,11 +395,11 @@ impl UndoStack {
             self.last_error = Some(format!("モデル・履歴は未更新: {error}"));
             return;
         }
-        if let Err(error) = candidate.validate_rc_section_usage() {
+        if let Err(error) = candidate.validate_section_uses() {
             self.last_error = Some(format!("モデル・履歴は未更新: {error}"));
             return;
         }
-        if let Err(error) = candidate.validate_attached_slabs() {
+        if let Err(error) = validate_attached_slab_placement_changes(model, &candidate) {
             self.last_error = Some(format!("モデル・履歴は未更新: {error}"));
             return;
         }
@@ -449,6 +466,7 @@ macro_rules! id_indexed_delete_insert {
         vec = $vecf:ident,
         shift = $shift:expr,
         guard = $guard:expr,
+        $(validate_insert = $validate_insert:expr,)?
         $(remap = ($removed:ident, $inserted:ident),)?
         del_label = $dl:literal,
         ins_label = $il:literal $(,)?
@@ -500,6 +518,9 @@ macro_rules! id_indexed_delete_insert {
                 if self.index > model.$vecf.len() {
                     return Box::new(Noop);
                 }
+                $(if let Err(reason) = ($validate_insert)(model, &self.old) {
+                    return Box::new(RejectedEdit(reason));
+                })?
                 let id = $id_ty(self.index as u32);
                 $shift(model, |x: &mut $id_ty| {
                     if x.0 >= id.0 {

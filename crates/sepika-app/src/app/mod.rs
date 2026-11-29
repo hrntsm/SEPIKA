@@ -555,8 +555,7 @@ pub struct ResultsBundle {
     /// 節点単位の検定結果（柱梁接合部・パネルゾーンなど）。
     pub joint_checks: Vec<JointCheck>,
     pub wall_checks: Vec<sepika_design_jp::wall_check::WallCheck>,
-    /// 床の中での小梁設計（単純梁・片持ち梁）。実部材化された小梁は全体 FEM で検定する
-    /// ためここには含めない。
+    /// 床の中での小梁設計（単純梁・片持ち梁）。
     pub beam_checks: Vec<BeamCheck>,
     /// スラブ（床）の設計（一方向曲げ）。
     pub slab_checks: Vec<SlabCheck>,
@@ -1613,11 +1612,10 @@ use sepika_core::geom::is_vertical_pair;
 /// 実適用はまだ行っていない**（解析パイプラインへの侵襲が大きいため残課題。
 /// 本関数は表示用の集計のみを提供する）。
 ///
-/// 柱の判定は `ElementKind::Beam` の部材のうち両端節点の水平距離が 1mm 未満
-/// （鉛直材）のものとする。所属階は `Node.story`（階の自動生成で
-/// 設定される）を用いるため、階が未生成のモデルでは全部材が 0 層扱いになる。
+/// 現在の割当断面が柱用途で、両端節点の水平距離が 1 mm 未満の曲げ線材を表示する。
+/// 所属階が未設定なら支持床数は 0。
 pub fn column_live_load_factors(model: &sepika_core::model::Model) -> Vec<(ElemId, usize, f64)> {
-    use sepika_core::model::ElementKind;
+    use sepika_core::model::{ElementKind, FrameSectionUse};
 
     let node_story: Vec<Option<sepika_core::ids::StoryId>> =
         model.nodes.iter().map(|n| n.story).collect();
@@ -1625,7 +1623,12 @@ pub fn column_live_load_factors(model: &sepika_core::model::Model) -> Vec<(ElemI
     model
         .elements
         .iter()
-        .filter(|e| e.kind == ElementKind::Beam && e.nodes.len() >= 2)
+        .filter(|e| {
+            e.kind == ElementKind::Beam
+                && model.element_section(e).and_then(|s| s.frame_use)
+                    == Some(FrameSectionUse::Column)
+                && e.nodes.len() >= 2
+        })
         .filter_map(|e| {
             let ni = e.nodes[0].index();
             let nj = e.nodes[1].index();

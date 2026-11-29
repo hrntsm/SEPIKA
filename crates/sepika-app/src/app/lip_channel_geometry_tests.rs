@@ -111,6 +111,7 @@ fn lip_channel_geometry_egui_form_reports_reason_and_preserves_disabled_draft() 
     let mut app = App::default();
     app.ui.scoped.section_draft = SectionEditorDraft {
         kind: ShapeKind::SteelLipChannel,
+        frame_use: Some(FrameSectionUse::Girder),
         h: 150.0,
         b: 75.0,
         t: 2.3,

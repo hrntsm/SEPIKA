@@ -29,6 +29,7 @@ mod polygon;
 mod rect;
 pub mod response;
 mod types;
+pub(crate) use beam_design::secondary_beam_distribution;
 
 pub use beam_design::{
     beam_distribution_is_ready, beam_distribution_is_sufficient, beam_expected_slabs_covered,
@@ -69,6 +70,7 @@ pub enum FloorDistributionError {
     Polygon(PolygonDistributionError),
     InvalidBoundary(String),
     InvalidAttachedSlab(String),
+    Support(String),
     SelfWeight(String),
     ShortDirectionOnSquare { slab_id: sepika_core::ids::SlabId },
     ShortDirectionRequiresRectangle { slab_id: sepika_core::ids::SlabId },
@@ -80,6 +82,7 @@ impl std::fmt::Display for FloorDistributionError {
             Self::Polygon(error) => error.fmt(f),
             Self::InvalidBoundary(message) => f.write_str(message),
             Self::InvalidAttachedSlab(message) => f.write_str(message),
+            Self::Support(message) => f.write_str(message),
             Self::SelfWeight(message) => f.write_str(message),
             Self::ShortDirectionOnSquare { slab_id } => write!(
                 f,
@@ -160,7 +163,7 @@ pub fn distribute_slab(
 /// 分岐ロジックは [`distribute_slab`] と同一で、荷重源だけを引数 `w` に差し替える。
 /// これにより DL（固定荷重）と LL（積載荷重）を別々の荷重ケースへ分配できる
 /// （用途別（床用/小梁用/大梁・柱・基礎用/地震力用）の積載荷重の使い分けや、荷重組合せでの DL/LL 係数分けに用いる）。
-/// ゼロ荷重でも境界・支持参照を検査する。
+/// ゼロ荷重でも境界の幾何と参照を検査する。
 pub fn distribute_slab_w(
     model: &Model,
     slab: &Slab,
@@ -173,24 +176,53 @@ pub fn distribute_slab_w(
 }
 
 /// 面荷重 [N/mm²] を分配し、多角形では辺別面積・格子・誤差上界も返す。
-/// 要求誤差は多角形経路に適用する。境界・支持参照異常はゼロ荷重時もエラー。
+/// 要求誤差は多角形経路に適用する。境界の幾何・参照異常はゼロ荷重時もエラー。
 pub fn distribute_slab_w_with_diagnostics(
     model: &Model,
     slab: &Slab,
     w: f64,
     options: PolygonIntegrationOptions,
 ) -> Result<SlabDistribution, FloorDistributionError> {
+    let distribution = distribute_slab_geometry(model, slab, w, options)?;
+    resolve_distribution_supports(model, slab, &distribution.loads)?;
+    if matches!(slab.shape, SlabShape::Enclosed) {
+        let resolved = resolve_edges_to_span(model, slab, distribution.loads.clone(), None);
+        beam_design::validate_enclosed_distribution(model, slab, &resolved)?;
+    }
+    Ok(distribution)
+}
+
+fn distribute_slab_geometry(
+    model: &Model,
+    slab: &Slab,
+    w: f64,
+    options: PolygonIntegrationOptions,
+) -> Result<SlabDistribution, FloorDistributionError> {
     let mut loads = Vec::new();
+    if let Some(id) = slab.section() {
+        model
+            .section(id)
+            .ok_or_else(|| {
+                FloorDistributionError::InvalidBoundary(format!(
+                    "床板 {}: 断面 {} がありません",
+                    slab.id.0, id.0
+                ))
+            })?
+            .require_use(sepika_core::model::FrameSectionUse::Slab)
+            .map_err(|reason| {
+                FloorDistributionError::InvalidBoundary(format!("床板 {}: {reason}", slab.id.0))
+            })?;
+    }
     if !w.is_finite() {
         return Err(FloorDistributionError::InvalidBoundary(
             "床板の面荷重が非有限".into(),
         ));
     }
     model
-        .validate_attached_slab(slab)
+        .validate_attached_slab_geometry(slab)
         .map_err(|e| FloorDistributionError::InvalidAttachedSlab(e.to_string()))?;
     if matches!(slab.shape, SlabShape::Enclosed) {
-        validate_enclosed_supports(model, slab)?;
+        validate_enclosed_boundary(model, slab)?;
     }
     let coords = boundary_coords(model, slab).ok_or_else(|| {
         FloorDistributionError::InvalidBoundary(format!(
@@ -243,7 +275,38 @@ pub fn distribute_slab_w_with_diagnostics(
     Ok(SlabDistribution { loads, polygon })
 }
 
-fn validate_enclosed_supports(model: &Model, slab: &Slab) -> Result<(), FloorDistributionError> {
+fn resolve_distribution_supports(
+    model: &Model,
+    slab: &Slab,
+    loads: &[BeamLoad],
+) -> Result<Option<Vec<sepika_core::model::AttachedSlabSupport>>, FloorDistributionError> {
+    if slab.supports_tip_loads() && !loads.is_empty() {
+        return model
+            .attached_slab_load_supports(slab)
+            .map(Some)
+            .map_err(|e| FloorDistributionError::Support(e.to_string()));
+    }
+    if !loads.is_empty() {
+        model
+            .validate_attached_slab_placement(slab)
+            .map_err(|e| FloorDistributionError::Support(e.to_string()))?;
+    }
+    for load in loads {
+        if let (LoadTarget::Node(node), LoadShape::Point { p, .. }) = (load.target, load.shape) {
+            if p.abs() > 1e-9 {
+                crate::secondary::validate_plate_nodal_receiver(model, node)
+                    .map_err(|reason| floor_support_error(slab, reason))?;
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn floor_support_error(slab: &Slab, reason: String) -> FloorDistributionError {
+    FloorDistributionError::Support(format!("床板 {}: {reason}", slab.id.0))
+}
+
+fn validate_enclosed_boundary(model: &Model, slab: &Slab) -> Result<(), FloorDistributionError> {
     let invalid = |reason: String| {
         FloorDistributionError::InvalidBoundary(format!("床板 {}: {reason}", slab.id.0))
     };
@@ -272,9 +335,12 @@ fn validate_enclosed_supports(model: &Model, slab: &Slab) -> Result<(), FloorDis
         if let SupportMemberId::Primary(id) = edge.support {
             if model
                 .element(id)
-                .is_none_or(|element| element.nodes.len() != 2)
+                .is_none_or(|e| !e.kind.is_primary_frame_support() || e.nodes.len() != 2)
             {
-                return Err(invalid("支持大梁は2節点線分のみ対応".into()));
+                return Err(invalid(format!(
+                    "支持部材 {} は2節点の曲げ線材ではありません",
+                    id.0
+                )));
             }
         }
         let at = |t: f64| {
@@ -354,7 +420,8 @@ fn resolve_edges_to_span(
     model: &Model,
     slab: &Slab,
     loads: Vec<BeamLoad>,
-) -> Result<Vec<BeamLoad>, FloorDistributionError> {
+    attached_supports: Option<Vec<sepika_core::model::AttachedSlabSupport>>,
+) -> Vec<BeamLoad> {
     let attached_anchor_t = match &slab.shape {
         SlabShape::Attached {
             anchor: RegionAnchor::Line { span, .. },
@@ -366,13 +433,10 @@ fn resolve_edges_to_span(
         SlabShape::Enclosed => model.slab_assignment_region(slab.id),
         SlabShape::Attached { .. } => None,
     };
-    if slab.supports_tip_loads() {
-        let supports = model
-            .attached_slab_supports(slab)
-            .map_err(|e| FloorDistributionError::InvalidAttachedSlab(e.to_string()))?;
+    if let Some(supports) = attached_supports {
         let boundary = boundary_coords(model, slab).expect("検証済み取付き線");
         let attach_length = sepika_core::geom::vec3::dist(boundary[0], boundary[1]);
-        return Ok(loads
+        return loads
             .into_iter()
             .flat_map(|load| {
                 if load.target != LoadTarget::Edge(0) {
@@ -404,9 +468,9 @@ fn resolve_edges_to_span(
                     })
                     .collect::<Vec<_>>()
             })
-            .collect());
+            .collect();
     }
-    Ok(loads
+    loads
         .into_iter()
         .map(|mut bl| {
             let LoadTarget::Edge(k) = bl.target else {
@@ -477,7 +541,7 @@ fn resolve_edges_to_span(
             }
             bl
         })
-        .collect())
+        .collect()
 }
 
 /// [`distribute_slab_w`] の戻り値を `resolve_edges_to_span` で解決した版。
@@ -486,12 +550,20 @@ fn resolve_edges_to_span(
 /// 見つからない浮き床板）を、床領域とは独立に分配する用途に使う
 /// （`sepika-job::auto_loads` 参照）。戻り値の `LoadTarget` は `Node`/`Span`/
 /// `Secondary` と、支持先を解決できなかった辺の `Edge`。
+/// 囲まれた床板は単体の分配で必要な支持を検査し、反力の逐次伝達前の境界荷重を返す。
 pub fn distribute_slab_resolved(
     model: &Model,
     slab: &Slab,
     w: f64,
 ) -> Result<Vec<BeamLoad>, FloorDistributionError> {
-    resolve_edges_to_span(model, slab, distribute_slab_w(model, slab, w)?)
+    let distribution =
+        distribute_slab_geometry(model, slab, w, PolygonIntegrationOptions::default())?;
+    let supports = resolve_distribution_supports(model, slab, &distribution.loads)?;
+    let resolved = resolve_edges_to_span(model, slab, distribution.loads, supports);
+    if matches!(slab.shape, SlabShape::Enclosed) {
+        beam_design::validate_enclosed_distribution(model, slab, &resolved)?;
+    }
+    Ok(resolved)
 }
 
 /// 床領域（大梁の 1 スパン区画）の面荷重を、床領域内の床板へ束ねて分配する。
@@ -511,8 +583,7 @@ pub fn distribute_region(
         let slab = model.slab(sid).ok_or_else(|| {
             FloorDistributionError::InvalidBoundary(format!("床領域の床板 {} は参照不明", sid.0))
         })?;
-        let slab_loads = distribute_slab_w(model, slab, w_of(slab))?;
-        loads.extend(resolve_edges_to_span(model, slab, slab_loads)?);
+        loads.extend(distribute_slab_resolved(model, slab, w_of(slab))?);
     }
     Ok(loads)
 }

@@ -13,6 +13,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn model(shape: SectionShape, cft: bool) -> Model {
     let mut section = shape.to_section(SectionId(0), "ねじり断面".into());
+    section.frame_use = Some(sepika_core::model::FrameSectionUse::Column);
     section.material = Some(MaterialId(if cft { 1 } else { 0 }));
     section.steel_material = cft.then_some(MaterialId(0));
     Model {

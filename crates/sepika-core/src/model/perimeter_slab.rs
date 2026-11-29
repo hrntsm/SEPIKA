@@ -13,7 +13,7 @@ pub struct PerimeterSlab {
 pub enum PerimeterSlabError {
     MissingBeamSection(ElemId),
     MissingColumn { beam: ElemId, node: NodeId },
-    MissingColumnSection { beam: ElemId, node: NodeId },
+    MissingColumnUse { beam: ElemId, node: NodeId },
     InvalidColumnDimension { beam: ElemId, node: NodeId },
     EccentricColumn { beam: ElemId, column: ElemId },
 }
@@ -27,9 +27,9 @@ impl std::fmt::Display for PerimeterSlabError {
             Self::MissingColumn { beam, node } => {
                 write!(f, "大梁 {} の端部柱（節点 {}）が未解決です", beam.0, node.0)
             }
-            Self::MissingColumnSection { beam, node } => write!(
+            Self::MissingColumnUse { beam, node } => write!(
                 f,
-                "大梁 {} の端部柱（節点 {}）の断面が未解決です",
+                "外周スラブの支持部材 {}: 下向きの線材（節点 {}）の柱用途を確認できません",
                 beam.0, node.0
             ),
             Self::EccentricColumn { beam, column } => write!(
@@ -116,7 +116,7 @@ fn column_dimension(
         if current != node && (current_z - bottom).abs() <= crate::model::DIAPHRAGM_LEVEL_TOL_MM {
             break;
         }
-        let lower: Vec<_> = model
+        let mut lower: Vec<_> = model
             .elements
             .iter()
             .enumerate()
@@ -139,6 +139,19 @@ fn column_dimension(
                     .then_some((index, other))
             })
             .collect();
+        if !lower.is_empty() {
+            lower.retain(|(i, _)| {
+                model
+                    .element_section(&model.elements[*i])
+                    .is_some_and(|s| s.require_use(FrameSectionUse::Column).is_ok())
+            });
+            if lower.is_empty() {
+                return Err(PerimeterSlabError::MissingColumnUse {
+                    beam: beam.id,
+                    node: current,
+                });
+            }
+        }
         if lower.len() != 1 || !visited.insert(lower[0].1) {
             return Err(PerimeterSlabError::MissingColumn {
                 beam: beam.id,
@@ -160,13 +173,7 @@ fn column_dimension(
             column: column.id,
         });
     }
-    let section =
-        model
-            .element_section(column)
-            .ok_or(PerimeterSlabError::MissingColumnSection {
-                beam: beam.id,
-                node,
-            })?;
+    let section = model.element_section(column).expect("検証済みの柱断面");
     let ref_vec = [
         column.local_axis.ref_vector[0],
         column.local_axis.ref_vector[1],
@@ -223,6 +230,21 @@ fn column_dimension(
 
 /// 標準床荷重が設定された階の外周スラブ形状を算定する。
 pub fn perimeter_slabs(model: &Model) -> Result<Vec<PerimeterSlab>, PerimeterSlabError> {
+    perimeter_slabs_matching(model, |_| true)
+}
+
+/// 指定した荷重用途の強度が非零の階だけ、外周スラブ形状を算定する。
+pub fn perimeter_slabs_for_load(
+    model: &Model,
+    purpose: Option<LoadPurpose>,
+) -> Result<Vec<PerimeterSlab>, PerimeterSlabError> {
+    perimeter_slabs_matching(model, |load| load.intensity(purpose) != 0.0)
+}
+
+fn perimeter_slabs_matching(
+    model: &Model,
+    includes: impl Fn(&StandardFloorLoad) -> bool,
+) -> Result<Vec<PerimeterSlab>, PerimeterSlabError> {
     let mut result = Vec::new();
     for beam in model
         .elements
@@ -243,6 +265,9 @@ pub fn perimeter_slabs(model: &Model) -> Result<Vec<PerimeterSlab>, PerimeterSla
         }) else {
             continue;
         };
+        if !story.standard_floor_load.as_ref().is_some_and(&includes) {
+            continue;
+        }
         let edges: Vec<_> = model
             .floor_regions
             .iter()
@@ -371,6 +396,7 @@ mod tests {
             Section {
                 id: SectionId(0),
                 name: "B".into(),
+                frame_use: Some(FrameSectionUse::Girder),
                 depth: 400.0,
                 width: 200.0,
                 ..Section::zero(SectionId(0), "B".into())
@@ -378,6 +404,7 @@ mod tests {
             Section {
                 id: SectionId(1),
                 name: "C".into(),
+                frame_use: Some(FrameSectionUse::Column),
                 depth: 400.0,
                 width: 400.0,
                 ..Section::zero(SectionId(1), "C".into())
@@ -385,6 +412,7 @@ mod tests {
             Section {
                 id: SectionId(2),
                 name: "C2".into(),
+                frame_use: Some(FrameSectionUse::Column),
                 depth: 400.0,
                 width: 800.0,
                 ..Section::zero(SectionId(2), "C2".into())
@@ -465,6 +493,7 @@ mod tests {
                 Section {
                     id: SectionId(0),
                     name: "B".into(),
+                    frame_use: Some(FrameSectionUse::Girder),
                     depth: 400.0,
                     width: 200.0,
                     ..Section::zero(SectionId(0), "B".into())
@@ -472,6 +501,7 @@ mod tests {
                 Section {
                     id: SectionId(1),
                     name: "C".into(),
+                    frame_use: Some(FrameSectionUse::Column),
                     depth,
                     width,
                     ..Section::zero(SectionId(1), "C".into())
@@ -551,6 +581,7 @@ mod tests {
             Section {
                 id: SectionId(0),
                 name: "梁".into(),
+                frame_use: Some(FrameSectionUse::Girder),
                 depth: 300.0,
                 width: 300.0,
                 ..Section::zero(SectionId(0), "梁".into())
@@ -558,6 +589,7 @@ mod tests {
             Section {
                 id: SectionId(1),
                 name: "下階柱".into(),
+                frame_use: Some(FrameSectionUse::Column),
                 depth: 400.0,
                 width: 400.0,
                 ..Section::zero(SectionId(1), "下階柱".into())
@@ -565,6 +597,7 @@ mod tests {
             Section {
                 id: SectionId(2),
                 name: "上階柱".into(),
+                frame_use: Some(FrameSectionUse::Column),
                 depth: 800.0,
                 width: 800.0,
                 ..Section::zero(SectionId(2), "上階柱".into())
@@ -572,6 +605,7 @@ mod tests {
             Section {
                 id: SectionId(3),
                 name: "斜材".into(),
+                frame_use: Some(FrameSectionUse::Girder),
                 depth: 1200.0,
                 width: 1200.0,
                 ..Section::zero(SectionId(3), "斜材".into())

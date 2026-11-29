@@ -385,6 +385,7 @@ impl EditCommand for AddAttachedSlab {
         if let Some(reason) = crate::refs::rc_plate_section_error(
             model,
             self.plate.section,
+            sepika_core::model::FrameSectionUse::Slab,
             SlabId(model.slabs.len() as u32),
         ) {
             return Box::new(RejectedEdit(reason));
@@ -404,7 +405,7 @@ impl EditCommand for AddAttachedSlab {
             vertical_eccentricity_mm: None,
             tip_loads: Vec::new(),
         };
-        if let Err(error) = model.validate_attached_slab(&slab) {
+        if let Err(error) = model.validate_attached_slab_placement(&slab) {
             return Box::new(RejectedEdit(error.to_string()));
         }
         model.slabs.push(slab);
@@ -438,7 +439,7 @@ impl EditCommand for SetAttachedExtent {
         };
         let old = *extent;
         *extent = self.extent;
-        if let Err(error) = model.validate_attached_slab(&candidate) {
+        if let Err(error) = model.validate_attached_slab_placement(&candidate) {
             return Box::new(RejectedEdit(error.to_string()));
         }
         model.slabs[idx] = candidate;
@@ -475,7 +476,7 @@ impl EditCommand for SetAttachedAnchor {
         };
         let old = *anchor;
         *anchor = self.anchor;
-        if let Err(error) = model.validate_attached_slab(&candidate) {
+        if let Err(error) = model.validate_attached_slab_placement(&candidate) {
             return Box::new(RejectedEdit(error.to_string()));
         }
         if !model.slabs[idx].tip_loads.is_empty()
@@ -736,6 +737,7 @@ impl EditCommand for AddAttachedWallPlate {
         if let Some(reason) = crate::refs::rc_plate_section_error(
             model,
             self.section,
+            sepika_core::model::FrameSectionUse::Wall,
             WallPlateId(model.wall_plates.len() as u32),
         ) {
             return Box::new(RejectedEdit(reason));
@@ -789,6 +791,7 @@ impl EditCommand for AssignWallPlateToRegion {
         if let Some(reason) = crate::refs::rc_plate_section_error(
             model,
             self.section,
+            sepika_core::model::FrameSectionUse::Wall,
             WallPlateId(model.wall_plates.len() as u32),
         ) {
             return Box::new(RejectedEdit(reason));
@@ -796,7 +799,10 @@ impl EditCommand for AssignWallPlateToRegion {
         if !crate::refs::plate_section_ref_ok(model, self.section) {
             return Box::new(Noop);
         }
-        if model.wall_assignment_region_nodes(self.region).is_none() {
+        if model
+            .wall_assignment_region_coords(self.region)
+            .is_none_or(|coords| coords.len() < 3)
+        {
             return Box::new(Noop);
         }
         let new_id = WallPlateId(model.wall_plates.len() as u32);
@@ -1064,7 +1070,12 @@ impl EditCommand for SetWallPlateSection {
         if idx >= model.wall_plates.len() || model.wall_plates[idx].id != self.id {
             return Box::new(Noop);
         }
-        if let Some(reason) = crate::refs::rc_plate_section_error(model, self.section, self.id) {
+        if let Some(reason) = crate::refs::rc_plate_section_error(
+            model,
+            self.section,
+            sepika_core::model::FrameSectionUse::Wall,
+            self.id,
+        ) {
             return Box::new(RejectedEdit(reason));
         }
         if !crate::refs::plate_section_ref_ok(model, self.section) {
@@ -1258,7 +1269,12 @@ impl EditCommand for SetSlabSection {
         if idx >= model.slabs.len() || model.slabs[idx].id != self.id {
             return Box::new(Noop);
         }
-        if let Some(reason) = crate::refs::rc_plate_section_error(model, self.section, self.id) {
+        if let Some(reason) = crate::refs::rc_plate_section_error(
+            model,
+            self.section,
+            sepika_core::model::FrameSectionUse::Slab,
+            self.id,
+        ) {
             return Box::new(RejectedEdit(reason));
         }
         if !crate::refs::plate_section_ref_ok(model, self.section) {

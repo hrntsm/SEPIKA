@@ -159,6 +159,7 @@ pub fn beam_with_recorded_continuous_slab_rebar() -> Model {
     assert_eq!(report.regions, 4);
     let section_id = SectionId(model.sections.len() as u32);
     let mut section = SectionShape::RcSlab { thickness: 150.0 }.to_section(section_id, "S1".into());
+    section.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     section.material = model.sections[0].material;
     model.sections.push(section);
     for (idx, region) in model

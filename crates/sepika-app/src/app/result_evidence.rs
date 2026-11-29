@@ -1251,6 +1251,7 @@ mod tests {
         app.core.model.materials.push(material);
         let mut section = sepika_core::section_shape::SectionShape::RcSlab { thickness: 150.0 }
             .to_section(SectionId(2), "固定床板".into());
+        section.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
         section.material = Some(MaterialId(1));
         app.core.model.sections.push(section);
         for (id, coord) in [(4, [6000.0, 3000.0, 3500.0]), (5, [0.0, 3000.0, 3500.0])] {
@@ -1273,10 +1274,15 @@ mod tests {
                 element.section = Some(SectionId(1));
             }
         }
+        let mut beam = app.core.model.sections[1].clone();
+        beam.id = SectionId(3);
+        beam.name = "固定小梁断面".into();
+        beam.frame_use = Some(sepika_core::model::FrameSectionUse::Beam);
+        app.core.model.sections.push(beam);
         app.core.model.unassigned_beams.push(SecondaryMember {
             id: SecondaryMemberId(557),
             name: "固定小梁".into(),
-            section: Some(SectionId(1)),
+            section: Some(SectionId(3)),
             ends: SecondaryMemberEnds::Detached([[0.0, 1500.0, 3500.0], [6000.0, 1500.0, 3500.0]]),
             ..Default::default()
         });

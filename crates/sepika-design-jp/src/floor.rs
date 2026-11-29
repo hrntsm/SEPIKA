@@ -222,13 +222,16 @@ pub fn secondary_beam_steel_e_and_ft<'a>(
     member: &sepika_core::model::SecondaryMember,
 ) -> Result<Option<(&'a sepika_core::model::Section, f64, f64)>, String> {
     use sepika_core::model::SecondaryMemberKind;
-    if member.kind != SecondaryMemberKind::Beam || model.secondary_member_materialized(member) {
+    if member.kind != SecondaryMemberKind::Beam {
         return Ok(None);
     }
+    model.validate_secondary_primary_overlap(member)?;
     let sec = member
         .section
         .and_then(|id| model.section(id))
         .ok_or_else(|| format!("小梁 {}: 断面が未割当または参照先が不明です", member.id.0))?;
+    sec.require_use(member.kind.section_use())
+        .map_err(|reason| format!("小梁 {}: {reason}", member.id.0))?;
     if sec.shape.as_ref().is_some_and(|shape| {
         sepika_core::structure_kind::shape_default_kind(shape)
             != sepika_core::structure_kind::StructureKind::S

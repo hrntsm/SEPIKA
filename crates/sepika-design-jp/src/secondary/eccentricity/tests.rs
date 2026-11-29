@@ -229,6 +229,7 @@ fn push_wall_section(model: &mut sepika_core::Model) -> sepika_core::ids::Sectio
     sec.id = id;
     sec.name = "wall".to_string();
     sec.thickness = Some(100.0);
+    sec.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     let mut material = model.materials[0].clone();
     material.id = sepika_core::ids::MaterialId(model.materials.len() as u32);
     material.category = sepika_core::model::MaterialCategory::Concrete;

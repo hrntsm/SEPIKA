@@ -239,6 +239,33 @@ pub fn node_connected_flags(model: &Model) -> Vec<bool> {
     connected
 }
 
+pub(crate) fn validate_plate_nodal_receiver(
+    model: &Model,
+    node: sepika_core::ids::NodeId,
+) -> Result<(), String> {
+    let point = model
+        .node(node)
+        .ok_or_else(|| format!("支持節点 {} がありません", node.0))?;
+    if model.elements.iter().any(|elem| elem.nodes.contains(&node)) {
+        return Ok(());
+    }
+    let (elem, _) = beam_span_position(model, point.coord, SPAN_TOL_MM)
+        .ok_or_else(|| format!("支持節点 {} の実際の荷重支持先が欠落しています", node.0))?;
+    validate_girder_receiver(model, elem)
+}
+
+pub(crate) fn validate_girder_receiver(model: &Model, elem: ElemId) -> Result<(), String> {
+    let Some(section) = model.element(elem).and_then(|e| model.element_section(e)) else {
+        return Err(format!(
+            "支持部材 {} の大梁用途を確認できません（断面なし）",
+            elem.0
+        ));
+    };
+    section
+        .require_use(sepika_core::model::FrameSectionUse::Girder)
+        .map_err(|reason| format!("支持部材 {} の大梁用途を確認できません: {reason}", elem.0))
+}
+
 /// 「要素が接続しない節点」への節点荷重を、その節点が載っている主架構梁の
 /// 中間集中荷重（CMQ）へ変換する。
 ///

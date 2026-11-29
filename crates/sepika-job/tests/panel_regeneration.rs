@@ -2,9 +2,10 @@ use sepika_core::ids::{
     ElemId, LoadCaseId, MaterialId, NodeId, SectionId, SlabId, StoryId, WallPlateId,
 };
 use sepika_core::model::{
-    AreaLoad, DistributionMethod, ElementKind, MaterialCategory, OneWayDir, PlateAssignment,
-    SecondaryMember, SecondaryMemberAnchor, SecondaryMemberEnds, SecondaryMemberKind, Slab,
-    SlabPlate, SlabShape, SupportMemberId, WallDlSupport, WallPlate, WallPlateShape,
+    AreaLoad, DistributionMethod, ElementKind, FrameSectionUse, MaterialCategory, OneWayDir,
+    PlateAssignment, SecondaryMember, SecondaryMemberAnchor, SecondaryMemberEnds,
+    SecondaryMemberKind, Slab, SlabPlate, SlabShape, SupportMemberId, WallDlSupport, WallPlate,
+    WallPlateShape,
 };
 use sepika_core::model::{
     DamperSpec, LoadCase, LoadCaseKind, LoadCfg, MemberDetailAttr, MemberJoint, MemberLoad,
@@ -257,20 +258,27 @@ fn frame_with_panel_before_supports(wall: bool) -> Model {
         element.id = ElemId(index as u32);
     }
 
+    let mut section = model.sections[2].clone();
+    let kind = if wall {
+        SecondaryMemberKind::Post
+    } else {
+        SecondaryMemberKind::Beam
+    };
+    section.id = SectionId(model.sections.len() as u32);
+    section.name = kind.section_use().label().into();
+    section.frame_use = Some(kind.section_use());
+    let section_id = section.id;
+    model.sections.push(section);
     let secondary = SecondaryMember {
         id: model.alloc_secondary_member_id(),
-        kind: if wall {
-            SecondaryMemberKind::Post
-        } else {
-            SecondaryMemberKind::Beam
-        },
+        kind,
         ends: SecondaryMemberEnds::Supported([ElemId(3), ElemId(5)].map(|elem| {
             SecondaryMemberAnchor {
                 support: SupportMemberId::Primary(elem),
                 position: 0.5,
             }
         })),
-        section: Some(SectionId(2)),
+        section: Some(section_id),
         name: if wall { "間柱P1" } else { "小梁B1" }.into(),
         ..Default::default()
     };
@@ -299,7 +307,13 @@ fn frame_with_panel_before_supports(wall: bool) -> Model {
     } else {
         SectionShape::RcSlab { thickness: 100. }
     };
-    let mut section = shape.to_section(SectionId(3), "版断面".into());
+    let plate_section = SectionId(model.sections.len() as u32);
+    let mut section = shape.to_section(plate_section, "版断面".into());
+    section.frame_use = Some(if wall {
+        FrameSectionUse::Wall
+    } else {
+        FrameSectionUse::Slab
+    });
     section.material = Some(MaterialId(1));
     section.shape = None;
     section.property_basis.area = sepika_core::model::PropertyBasis::Supplied;
@@ -310,7 +324,7 @@ fn frame_with_panel_before_supports(wall: bool) -> Model {
             src_steel_plate: None,
             id: WallPlateId(0),
             shape: WallPlateShape::Enclosed,
-            section: Some(SectionId(3)),
+            section: Some(plate_section),
             opening_area: 0.,
             opening_weight: 0.,
             openings: vec![],
@@ -336,7 +350,7 @@ fn frame_with_panel_before_supports(wall: bool) -> Model {
             id: SlabId(0),
             shape: SlabShape::Enclosed,
             plate: SlabPlate {
-                section: Some(SectionId(3)),
+                section: Some(plate_section),
                 loads: vec![AreaLoad {
                     kind: "仕上げ".into(),
                     value: 0.002,

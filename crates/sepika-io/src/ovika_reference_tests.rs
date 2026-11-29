@@ -21,6 +21,15 @@ fn member_model(place: usize, sections: Vec<Section>, reference: Option<u32>) ->
         ends: SecondaryMemberEnds::Detached([[0., 0., 0.], [1000., 0., 0.]]),
         ..Default::default()
     };
+    for sec in &mut model.sections {
+        if sec.frame_use.is_none() {
+            sec.frame_use = Some(if place == 0 {
+                FrameSectionUse::Girder
+            } else {
+                member.kind.section_use()
+            });
+        }
+    }
     match place {
         0 => {
             model.nodes = (0..2)
@@ -136,7 +145,8 @@ fn ovika_rejects_inconsistent_shape_area_and_preserves_supplied_area() {
         horizontal_thick: 16.0,
         corner_r: Some(40.0),
     };
-    let section = shape.to_section(SectionId(0), "BOX400".into());
+    let mut section = shape.to_section(SectionId(0), "BOX400".into());
+    section.frame_use = Some(FrameSectionUse::Column);
     let mut model = Model {
         sections: vec![section.clone()],
         ..Default::default()
@@ -353,13 +363,6 @@ fn all_member_locations_reject_noncanonical_section_references_and_keep_incomple
             let label = format!("member-{place}-{name}");
             if accepted {
                 assert!(model.validate_reference_ids().is_ok(), "{label}");
-                if place == 0 && reference.is_some() {
-                    assert!(model
-                        .validate()
-                        .unwrap_err()
-                        .to_string()
-                        .contains("断面用途が未設定"));
-                }
                 assert_roundtrip(&model, &label);
             } else {
                 assert_rejected_preserving_input(&model, &label, "Section");
@@ -452,8 +455,16 @@ fn reference_model() -> Model {
     model.sections[0].steel_material = Some(MaterialId(0));
     model.floor_regions[0].slab_ids.push(SlabId(0));
     model.wall_regions[0].wall_plate_ids.push(WallPlateId(0));
-    model.slabs[0].plate.section = Some(SectionId(0));
-    model.wall_plates[0].section = Some(SectionId(0));
+    model.sections.push(Section {
+        frame_use: Some(FrameSectionUse::Slab),
+        ..section(1, "床")
+    });
+    model.sections.push(Section {
+        frame_use: Some(FrameSectionUse::Wall),
+        ..section(2, "壁")
+    });
+    model.slabs[0].plate.section = Some(SectionId(1));
+    model.wall_plates[0].section = Some(SectionId(2));
     model.girder_groups.push(vec![ElemId(0)]);
     model
 }
@@ -631,10 +642,14 @@ fn built_box_ovika_roundtrip_keeps_both_thicknesses_pending_properties_and_refer
                 corner_r: Some(0.0),
             }
         };
-        let mut s = shape.input_section(SectionId(0), "異厚BOX".into()).unwrap();
-        s.frame_use = Some(FrameSectionUse::Column);
         for place in 0..if cft { 1 } else { 5 } {
-            let mut model = member_model(place, vec![s.clone(), section(1, "別断面")], Some(0));
+            let mut s = shape.input_section(SectionId(0), "異厚BOX".into()).unwrap();
+            s.frame_use = match place {
+                0 => Some(FrameSectionUse::Column),
+                2 | 4 => Some(FrameSectionUse::Post),
+                _ => Some(FrameSectionUse::Beam),
+            };
+            let mut model = member_model(place, vec![s, section(1, "別断面")], Some(0));
             model.visit_section_ids(|id| id.0 = 1 - id.0);
             model.sections.reverse();
             assert_eq!(

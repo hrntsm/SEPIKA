@@ -2345,6 +2345,7 @@ mod tests {
             ps: 0.0025,
         }
         .to_section(SectionId(2), "W150".into());
+        wall_section.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
         wall_section.material = Some(MaterialId(0));
         model.sections.push(wall_section);
         model.elements = vec![

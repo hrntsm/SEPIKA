@@ -113,6 +113,7 @@ pub fn two_storeys_with_weightless_steel_girders() -> Model {
     model.sections.push(section);
     let mut slab_section = sepika_core::section_shape::SectionShape::RcSlab { thickness: 100.0 }
         .to_section(SectionId(2), "床版".into());
+    slab_section.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     slab_section.material = Some(MaterialId(1));
     model.sections.push(slab_section);
     for (id, (i, j, section)) in [

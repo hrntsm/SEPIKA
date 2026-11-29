@@ -35,7 +35,7 @@ impl App {
             self.report_error(format!("読込モデルの検証エラー: {error}"));
             return false;
         }
-        if let Err(error) = model.validate_secondary_section_usage() {
+        if let Err(error) = model.validate_section_uses() {
             self.report_error(format!("読込モデルの検証エラー: {error}"));
             return false;
         }
@@ -85,6 +85,10 @@ impl App {
         path: std::path::PathBuf,
         include_recording: Option<bool>,
     ) {
+        if let Err(error) = self.validate_saved_study_inputs() {
+            self.report_error(format!("検討の保存エラー: {error}"));
+            return;
+        }
         let active = self.studies.active;
         if active != study::Location::Main {
             if let Err(reason) = self.switch_study(study::Location::Main) {

@@ -104,6 +104,7 @@ pub fn analysis_input_model(embedded: bool) -> Model {
         *thickness = 240.0;
     }
     let mut section = shape.to_section(previous.id, previous.name.clone());
+    section.frame_use = previous.frame_use;
     section.material = previous.material;
     section.rebar_material = previous.rebar_material;
     section.shear_rebar_material = previous.shear_rebar_material;

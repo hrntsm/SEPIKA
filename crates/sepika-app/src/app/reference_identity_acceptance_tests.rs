@@ -158,43 +158,39 @@ fn reference_identity_save_rejection_preserves_results_and_existing_file() {
 
 #[test]
 fn reference_identity_incomplete_models_save_and_load_without_gui_completion_requirements() {
-    for no_section in [false, true] {
-        let mut model = crate::sample::portal_frame();
-        if no_section {
-            for element in &mut model.elements {
-                element.section = None;
-            }
-        } else {
-            for section in &mut model.sections {
-                section.frame_use = None;
-            }
-            assert!(model.validate().is_err());
-        }
-        model.validate_reference_ids().unwrap();
-        let mut app = App::default();
-        assert!(app.load_model(model));
-        let before = bytes(&app.core.model);
-        let file = path(if no_section { "none" } else { "frame-use-none" });
-        app.save_project_to(file.clone());
-        assert!(
-            app.core.scoped.last_error.is_none(),
-            "{:?}",
-            app.core.scoped.last_error
-        );
-        assert_eq!(bytes(&app.core.model), before);
-        assert_eq!(
-            bytes(&sepika_io::ovika::load_ovika(&file).unwrap().model),
-            before
-        );
-        assert!(!app.core.scoped.staleness.unsaved_changes);
-        if !no_section {
-            let mut reopened = App::default();
-            reopened.open_project_from(file.clone());
-            assert!(reopened.core.scoped.last_error.is_some());
-            assert!(reopened.core.model.elements.is_empty());
-        }
-        std::fs::remove_file(file).unwrap();
+    let mut model = crate::sample::portal_frame();
+    for element in &mut model.elements {
+        element.section = None;
     }
+    let mut app = App::default();
+    assert!(app.load_model(model));
+    let before = bytes(&app.core.model);
+    let file = path("none");
+    app.save_project_to(file.clone());
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "{:?}",
+        app.core.scoped.last_error
+    );
+    assert_eq!(bytes(&app.core.model), before);
+    assert_eq!(
+        bytes(&sepika_io::ovika::load_ovika(&file).unwrap().model),
+        before
+    );
+    assert!(!app.core.scoped.staleness.unsaved_changes);
+    std::fs::remove_file(file).unwrap();
+
+    let mut invalid = app.core.model.clone();
+    invalid.sections[0].frame_use = None;
+    assert!(!app.load_model(invalid));
+    assert!(app
+        .core
+        .scoped
+        .last_error
+        .as_deref()
+        .unwrap()
+        .contains("用途が未指定"));
+    assert_eq!(bytes(&app.core.model), before);
 }
 
 #[test]

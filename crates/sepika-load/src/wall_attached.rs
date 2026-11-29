@@ -79,6 +79,8 @@ pub fn attached_wall_beam_loads(model: &Model) -> Result<Vec<BeamLoad>, String> 
         if plan_len <= 1e-9 || len <= 1e-9 {
             continue;
         }
+        let plate_load_start = loads.len();
+        let invalid = |reason| format!("壁版 {}: {reason}", plate.id.0);
         for [a, b, w1, w2] in parts {
             let piece_len = (b - a) * len / plan_len;
             let t0 = span[0] + (span[1] - span[0]) * a / plan_len;
@@ -121,6 +123,21 @@ pub fn attached_wall_beam_loads(model: &Model) -> Result<Vec<BeamLoad>, String> 
                     push_node_load(&mut loads, nodes[0], total * (1.0 - t));
                     push_node_load(&mut loads, nodes[1], total * t);
                 }
+            }
+        }
+        for piece in &loads[plate_load_start..] {
+            let (nodal, member) =
+                crate::slab_load::slab_load_case_content(model, std::slice::from_ref(piece));
+            if nodal.is_empty() && member.is_empty() && (piece.cmq.q_i + piece.cmq.q_j).abs() > 1e-9
+            {
+                return Err(invalid("載荷区間を解決できません".into()));
+            }
+            for load in nodal {
+                crate::secondary::validate_plate_nodal_receiver(model, load.node)
+                    .map_err(invalid)?;
+            }
+            for load in member {
+                crate::secondary::validate_girder_receiver(model, load.elem).map_err(invalid)?;
             }
         }
     }
@@ -254,8 +271,8 @@ mod tests {
     use super::*;
     use sepika_core::ids::{MaterialId, SectionId};
     use sepika_core::model::{
-        DistributionMethod, FloorRegion, Material, MaterialCategory, Node, Section, SlabPlate,
-        WallPlate,
+        DistributionMethod, FloorRegion, FrameSectionUse, Material, MaterialCategory, Node,
+        Section, SlabPlate, WallPlate,
     };
 
     const THICKNESS_MM: f64 = 150.0;
@@ -295,7 +312,7 @@ mod tests {
             fy: None,
         });
         m.sections.push(Section {
-            frame_use: None,
+            frame_use: Some(FrameSectionUse::Wall),
             id: SectionId(0),
             name: "壁 t150".into(),
             area: 0.0,
@@ -315,6 +332,25 @@ mod tests {
             shear_rebar_material: None,
             steel_material: None,
             property_basis: Default::default(),
+        });
+        m.sections.push(Section {
+            frame_use: Some(FrameSectionUse::Girder),
+            ..Section::zero(SectionId(1), "支持大梁".into())
+        });
+        m.elements.push(sepika_core::model::ElementData {
+            id: ElemId(0),
+            nodes: vec![NodeId(0), NodeId(1)].into(),
+            kind: sepika_core::model::ElementKind::Beam,
+            section: Some(SectionId(1)),
+            local_axis: sepika_core::model::LocalAxis {
+                ref_vector: [0., 0., 1.],
+            },
+            end_cond: [sepika_core::model::EndCondition::Fixed; 2],
+            force_regime: Default::default(),
+            rigid_zone: Default::default(),
+            end_offsets_mm: [[0.; 3]; 2],
+            plastic_zone: None,
+            spring: None,
         });
         m
     }
@@ -406,6 +442,71 @@ mod tests {
         );
     }
 
+    #[test]
+    fn partial_wall_anchor_keeps_nearest_receiver_with_parallel_girder() {
+        let mut model = model_with_line_anchor_nodes();
+        model.wall_plates.push(line_attached_plate(
+            [0.25, 0.75],
+            [1000.; 2],
+            LoadTransfer::Anchor,
+        ));
+        model
+            .nodes
+            .extend([mk_node(2, 0., 5., 3000.), mk_node(3, 4000., 5., 3000.)]);
+        let mut parallel = model.elements[0].clone();
+        parallel.id = ElemId(1);
+        parallel.nodes = vec![NodeId(2), NodeId(3)].into();
+        model.elements.push(parallel);
+        let loads = attached_wall_beam_loads(&model).unwrap();
+        let (nodal, member) = crate::slab_load::slab_load_case_content(&model, &loads);
+        assert!(nodal.is_empty());
+        assert_eq!(member.len(), 1);
+        assert_eq!(member[0].elem, ElemId(0));
+        let sepika_core::model::MemberLoadKind::Distributed { a, b, w1, w2 } = member[0].kind
+        else {
+            panic!("分布荷重が必要");
+        };
+        assert_eq!([a, b], [1000., 3000.]);
+        let expected =
+            2_000_000. * THICKNESS_MM * DENSITY_TON_MM3 * sepika_core::units::GRAVITY_MM_S2;
+        assert!(((w1 + w2) * (b - a) / 2. - expected).abs() < 1e-6);
+    }
+
+    #[test]
+    fn full_wall_anchor_ignores_a_short_overlap_on_a_parallel_member() {
+        let mut model = model_with_line_anchor_nodes();
+        model.wall_plates.push(line_attached_plate(
+            [0.0, 1.0],
+            [1000.0; 2],
+            LoadTransfer::Anchor,
+        ));
+        let baseline = crate::slab_load::slab_load_case_content(
+            &model,
+            &attached_wall_beam_loads(&model).unwrap(),
+        );
+        assert!(baseline.0.is_empty());
+        assert!(matches!(
+            baseline.1.as_slice(),
+            [load] if load.elem == ElemId(0) && matches!(
+                load.kind, sepika_core::model::MemberLoadKind::Distributed { a: 0.0, b: 4000.0, .. }
+            )
+        ));
+        model.nodes.extend([
+            mk_node(2, 3996.0, 5.0, 3000.0),
+            mk_node(3, 6000.0, 5.0, 3000.0),
+        ]);
+        let mut parallel = model.elements[0].clone();
+        parallel.id = ElemId(1);
+        parallel.nodes = vec![NodeId(2), NodeId(3)].into();
+        parallel.section = None;
+        model.elements.push(parallel);
+        let loads = attached_wall_beam_loads(&model).unwrap();
+        assert_eq!(
+            crate::slab_load::slab_load_case_content(&model, &loads),
+            baseline
+        );
+    }
+
     /// `Columns`（集中）・全区間: 取付き線両端の柱2本へ半分ずつ。
     #[test]
     fn columns_transfer_full_span_splits_evenly() {
@@ -425,6 +526,101 @@ mod tests {
                 panic!("Point を期待");
             };
             assert!((p - total / 2.0).abs() / total < 1e-9);
+        }
+    }
+
+    #[test]
+    fn columns_transfer_checks_unconnected_nodes_without_changing_direct_nodal_loads() {
+        let mut model = model_with_line_anchor_nodes();
+        model.wall_plates.push(line_attached_plate(
+            [0.0, 1.0],
+            [1000.0; 2],
+            LoadTransfer::Columns,
+        ));
+        model.sections[1].frame_use = Some(FrameSectionUse::Column);
+        let direct = attached_wall_beam_loads(&model).unwrap();
+        assert_eq!(direct.len(), 2);
+        model.nodes.extend([
+            mk_node(2, -1000.0, 0.0, 3000.0),
+            mk_node(3, 5000.0, 0.0, 3000.0),
+        ]);
+        model.elements[0].nodes = vec![NodeId(2), NodeId(3)].into();
+        for section in [Some(SectionId(1)), None] {
+            model.elements[0].section = section;
+            let reason = attached_wall_beam_loads(&model).unwrap_err();
+            assert!(
+                reason.contains("壁版 0")
+                    && reason.contains("支持部材 0")
+                    && reason.contains("大梁用途"),
+                "{reason}"
+            );
+        }
+        let plate = model.wall_plates[0].clone();
+        model.elements.clear();
+        let reason = attached_wall_beam_loads(&model).unwrap_err();
+        assert!(
+            reason.contains("壁版 0") && reason.contains("荷重支持先が欠落"),
+            "{reason}"
+        );
+        assert_eq!(model.wall_plates, [plate]);
+    }
+
+    #[test]
+    fn narrow_opening_uses_existing_span_or_nodal_conversion() {
+        let mut model = model_with_line_anchor_nodes();
+        let mut plate = line_attached_plate([0.0, 1.0], [1000.0; 2], LoadTransfer::Anchor);
+        plate.openings.push(sepika_core::model::WallOpening {
+            width: 5.0,
+            height: 500.0,
+            offset: Some([1700.0, 250.0]),
+        });
+        model.wall_plates.push(plate);
+        for split in [false, true] {
+            if split {
+                model.nodes.push(mk_node(2, 1702.5, 0.0, 3000.0));
+                let mut end = model.elements[0].clone();
+                end.id = ElemId(1);
+                end.nodes[0] = NodeId(2);
+                model.elements[0].nodes[1] = NodeId(2);
+                model.elements.push(end);
+            }
+            let loads = attached_wall_beam_loads(&model).unwrap();
+            let (nodal, member) = crate::slab_load::slab_load_case_content(&model, &loads);
+            let per_area = DENSITY_TON_MM3 * sepika_core::units::GRAVITY_MM_S2 * THICKNESS_MM;
+            let mut force = 0.0;
+            let mut moment = 0.0;
+            if split {
+                assert_eq!(
+                    nodal.iter().map(|l| l.node).collect::<Vec<_>>(),
+                    [NodeId(0), NodeId(1)]
+                );
+                for load in nodal {
+                    let p = -load.values[2];
+                    assert!((p - 1250.0 * per_area).abs() < 1e-6);
+                    force += p;
+                    moment += p * model.node(load.node).unwrap().coord[0];
+                }
+            } else {
+                assert!(nodal.is_empty());
+            }
+            for load in member {
+                let elem = model.element(load.elem).unwrap();
+                let origin_x = model.node(elem.nodes[0]).unwrap().coord[0];
+                let sepika_core::model::MemberLoadKind::Distributed { a, b, w1, w2 } = load.kind
+                else {
+                    panic!("分布荷重が必要");
+                };
+                assert!((w1 - w2).abs() < 1e-10);
+                force += w1 * (b - a);
+                moment += w1 * (b - a) * (origin_x + (a + b) / 2.0);
+            }
+            assert!((force - (4_000_000.0 - 2500.0) * per_area).abs() < 1e-6);
+            let expected_moment = if split {
+                (4_000_000.0 * 2000.0 - 5000.0 * 1702.5 + 2500.0 * 2000.0) * per_area
+            } else {
+                (4_000_000.0 * 2000.0 - 2500.0 * 1702.5) * per_area
+            };
+            assert!((moment - expected_moment).abs() < 1e-3);
         }
     }
 

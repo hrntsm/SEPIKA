@@ -17,6 +17,7 @@ pub fn model() -> Model {
         },
     }
     .to_section(SectionId(0), "B300x600".into());
+    beam.frame_use = Some(FrameSectionUse::Beam);
     beam.material = Some(MaterialId(0));
     let mut steel = SectionShape::SteelFlatBar {
         width: 100.0,

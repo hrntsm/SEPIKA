@@ -83,7 +83,7 @@ fn fixture(
                 width: 100.0,
                 thick: 200.0,
             },
-            FrameSectionUse::Girder,
+            FrameSectionUse::Beam,
         ),
     ] {
         apply(
@@ -214,7 +214,9 @@ fn check_design(
             near(a[k] + (b[k] - a[k]) * s / length, point[k]);
         }
     }
-    near(beam_self_weight_udl(model, member).unwrap().unwrap(), 1.57);
+    let udl = beam_self_weight_udl(model, member).unwrap().unwrap();
+    near(udl, 1.57);
+    near(udl * (interval[1] - interval[0]), expected_dl_n);
     let result =
         cascade::solve_with_basis(model, |_| 0.0, true, cascade::SelfWeightBasis::Design).unwrap();
     let output = &result.members[&member.id];
@@ -231,6 +233,23 @@ fn check_design(
     }
     near(output.reactions[0], expected_dl_n / 2.0);
     near(output.reactions[1], expected_dl_n / 2.0);
+    if member
+        .ends
+        .anchors()
+        .iter()
+        .all(|a| a.position > 0.0 && a.position < 1.0)
+    {
+        let (nodal, loads) = result.primary_loads(model);
+        assert!(nodal.is_empty());
+        assert_eq!(loads.len(), 2);
+        for id in [ElemId(0), ElemId(1)] {
+            let load = loads.iter().find(|l| l.elem == id).unwrap();
+            let sepika_load::floor::LoadShape::Point { p, .. } = load.shape else {
+                panic!("{load:?}");
+            };
+            near(p, expected_dl_n / 2.0);
+        }
+    }
     let mass = SectionMassProperties::try_from_section(
         &model.sections[1],
         model.secondary_material(member),
@@ -430,6 +449,90 @@ fn 鋼管とcft円柱は空洞内面と材料界面を除外する() {
 }
 
 #[test]
+fn 傾斜間柱への小梁の反力と投影フェースを保つ() {
+    let mut model = fixture(
+        rectangle(),
+        [6000.0, 0.0, 0.0],
+        [[0.0, 4000.0], [0.0, 3000.0]],
+        [1.0, 0.0, 0.0],
+        false,
+    );
+    for node in &mut model.nodes[..2] {
+        node.coord[1] = -1000.0;
+    }
+    model.nodes[1].coord[2] = 6000.0;
+    for (id, z) in [(4, 0.0), (5, 6000.0)] {
+        model.nodes.push(Node {
+            id: NodeId(id),
+            coord: [0.0, 1000.0, z],
+            ..model.nodes[1].clone()
+        });
+    }
+    model.elements.push(ElementData {
+        id: ElemId(2),
+        nodes: [NodeId(4), NodeId(5)].into_iter().collect(),
+        ..model.elements[0].clone()
+    });
+    model.sections.push(Section {
+        id: SectionId(2),
+        name: "間柱断面".into(),
+        frame_use: Some(FrameSectionUse::Post),
+        ..model.sections[0].clone()
+    });
+    let post = SecondaryMemberId(43);
+    let mut edits = UndoStack::new();
+    apply(
+        &mut model,
+        &mut edits,
+        AddUnassignedPost {
+            sm: SecondaryMember {
+                id: post,
+                kind: SecondaryMemberKind::Post,
+                section: Some(SectionId(2)),
+                ends: SecondaryMemberEnds::Supported([
+                    SecondaryMemberAnchor {
+                        support: SupportMemberId::Primary(ElemId(0)),
+                        position: 1.0 / 3.0,
+                    },
+                    SecondaryMemberAnchor {
+                        support: SupportMemberId::Primary(ElemId(2)),
+                        position: 2.0 / 3.0,
+                    },
+                ]),
+                ..Default::default()
+            },
+        },
+    );
+    model.post_design_inputs.push(PostDesignInput {
+        member: post,
+        strong_direction_deg: Some(0.0),
+        ..Default::default()
+    });
+    let beam = &mut model.unassigned_beams[0];
+    let SecondaryMemberEnds::Supported(anchors) = &mut beam.ends else {
+        unreachable!();
+    };
+    anchors[0] = SecondaryMemberAnchor {
+        support: SupportMemberId::Secondary(post),
+        position: 0.5,
+    };
+    let [a, b] = secondary_self_weight_interval(&model, &model.unassigned_beams[0]).unwrap();
+    near(a, 200.0);
+    near(b, 5800.0);
+
+    let transfer = cascade::solve(&model, |_| 0.0, true).unwrap();
+    let beam = &transfer.members[&SecondaryMemberId(42)];
+    near(beam.reactions[0], 4396.0);
+    near(beam.reactions[1], 4396.0);
+    let post_loads = &transfer.members[&post].member_loads;
+    assert!(post_loads.iter().any(|load| matches!(
+        load,
+        MemberLoadKind::Point { a, p }
+            if (a - 1000.0 * 2.0_f64.sqrt()).abs() < 1e-7 && (p - 4396.0).abs() < 1e-7
+    )));
+}
+
+#[test]
 fn 角丸cft柱は実外角を保持し矩形置換と材料界面を採らない() {
     let root2 = 2.0_f64.sqrt();
     let distance = 160.0 * root2 + 40.0;
@@ -444,7 +547,7 @@ fn 角丸cft柱は実外角を保持し矩形置換と材料界面を採らな�
                 corner_r: Some(40.0),
             },
             delta,
-            [[0.0, 4000.0]; 2],
+            [[0.0, 3000.0]; 2],
             [0.6, 0.8, 0.0],
             reversed,
         );
@@ -486,25 +589,19 @@ fn 角丸cft柱は実外角を保持し矩形置換と材料界面を採らな�
             other => panic!("{other:?}"),
         }
         let (nodal, primary) = transfer.primary_loads(&model);
-        assert!(nodal.is_empty());
-        assert_eq!(primary.len(), 2);
-        for (index, load) in primary.iter().enumerate() {
-            assert_eq!(load.elem, ElemId(index as u32));
-            match load.shape {
-                sepika_load::floor::LoadShape::Point { p, x } => {
-                    near(p, expected_weight_n / 2.0);
-                    near(x, 3000.0);
-                }
-                ref other => panic!("{other:?}"),
-            }
-        }
+        assert!(primary.is_empty());
+        let [(NodeId(1), first), (NodeId(3), second)] = nodal.as_slice() else {
+            panic!("{nodal:?}");
+        };
+        near(*first, expected_weight_n / 2.0);
+        near(*second, expected_weight_n / 2.0);
         let mut node_mass_equiv_n = vec![0.0; 4];
         sepika_load::wall_plate_load::accumulate_wall_and_secondary_dl_mass_equiv(
             &model,
             &mut node_mass_equiv_n,
         )
         .unwrap();
-        for (actual, fraction) in node_mass_equiv_n.iter().zip([0.125, 0.375, 0.125, 0.375]) {
+        for (actual, fraction) in node_mass_equiv_n.iter().zip([0.0, 0.5, 0.0, 0.5]) {
             near(*actual, expected_weight_n * fraction);
         }
         near(
@@ -563,6 +660,11 @@ fn 角丸cftの共通大梁と壁フェースも実外角を使い未知角rを�
             reversed,
         );
         let mut edits = UndoStack::new();
+        let mut girder = model.sections[1].clone();
+        girder.id = SectionId(2);
+        girder.name = "大梁".into();
+        girder.frame_use = Some(FrameSectionUse::Girder);
+        model.sections.push(girder);
         let mut nodes = [NodeId(1), NodeId(3)];
         if reversed {
             nodes.reverse();
@@ -575,7 +677,7 @@ fn 角丸cftの共通大梁と壁フェースも実外角を使い未知角rを�
                     id: ElemId(2),
                     kind: ElementKind::Beam,
                     nodes: nodes.into_iter().collect(),
-                    section: Some(SectionId(1)),
+                    section: Some(SectionId(2)),
                     local_axis: LocalAxis {
                         ref_vector: [0.0, 0.0, 1.0],
                     },

@@ -24,6 +24,7 @@ fn beam_contact_fixture() -> sepika_core::model::Model {
     for (id, t) in [(1, 150.0), (2, 100.0)] {
         let mut section =
             SectionShape::RcSlab { thickness: t }.to_section(SectionId(id), "床".into());
+        section.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
         section.material = Some(MaterialId(0));
         sections.push(section);
     }

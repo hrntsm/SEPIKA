@@ -69,7 +69,7 @@ pub(crate) fn single_column_model(fy: f64, seismic_weight: f64) -> Model {
             spring: None,
         }],
         sections: vec![Section {
-            frame_use: None,
+            frame_use: Some(sepika_core::model::FrameSectionUse::Column),
             id: SectionId(0),
             name: "col".to_string(),
             area: 10000.0,

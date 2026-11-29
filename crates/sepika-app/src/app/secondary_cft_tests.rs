@@ -91,7 +91,7 @@ fn secondary_cft_public_entries_reject_all_kinds_shapes_and_locations() {
                     corner_r: Some(0.0),
                 }
                 .to_section(SectionId(0), "正常対照".into());
-                steel_section.frame_use = Some(FrameSectionUse::Column);
+                steel_section.frame_use = Some(kind.section_use());
                 control.sections[0] = steel_section;
                 control.validate().unwrap();
                 let reason =
@@ -501,6 +501,7 @@ fn rc_steel_src_secondary_members_keep_edit_save_quantity_and_prepare_contract()
                 shape.clone()
             };
             let mut section = shape.to_section(SectionId(2), "正常二次材".into());
+            section.frame_use = Some(kind.section_use());
             section.material = Some(MaterialId(if idx == 0 { 0 } else { 1 }));
             if idx == 2 {
                 section.steel_material = Some(MaterialId(0));

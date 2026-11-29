@@ -282,6 +282,9 @@ pub(crate) fn secondary_member_placement_form(
          決まらない端は配置できません（片持ちへの読み替えはしません）。",
     );
 
+    if ui.button("配置領域の候補を追加").clicked() {
+        app.apply_model_edit(Box::new(sepika_edit::DetectPlacementRegions { kind }));
+    }
     let parents = parent_options(app, kind);
     {
         let draft = &mut app.ui.scoped.secondary_draft;
@@ -429,7 +432,13 @@ pub(crate) fn secondary_member_placement_form(
             .selected_text(label)
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut app.ui.scoped.secondary_draft.section, None, "―");
-                for sec in &app.core.model.sections {
+                for sec in app
+                    .core
+                    .model
+                    .sections
+                    .iter()
+                    .filter(|s| s.frame_use == Some(kind.section_use()))
+                {
                     ui.selectable_value(
                         &mut app.ui.scoped.secondary_draft.section,
                         Some(sec.id),
@@ -493,25 +502,14 @@ pub(crate) fn secondary_member_placement_form(
 pub(crate) fn secondary_member_list(app: &mut App, ui: &mut egui::Ui, kind: SecondaryMemberKind) {
     super::beam_placement::beam_eccentricities(ui, app, Some(kind));
     let members: Vec<SecondaryMember> = match kind {
-        SecondaryMemberKind::Beam => app
-            .core
-            .model
-            .beams()
-            .filter(|sm| !app.core.model.secondary_member_materialized(sm))
-            .cloned()
-            .collect(),
-        SecondaryMemberKind::Post => app
-            .core
-            .model
-            .posts()
-            .filter(|sm| !app.core.model.secondary_member_materialized(sm))
-            .cloned()
-            .collect(),
+        SecondaryMemberKind::Beam => app.core.model.beams().cloned().collect(),
+        SecondaryMemberKind::Post => app.core.model.posts().cloned().collect(),
     };
     if kind == SecondaryMemberKind::Post {
         post_design_inputs(app, ui, &members);
     }
     let mut pending_end_support: Vec<(SecondaryMemberId, [EndSupport; 2])> = Vec::new();
+    let mut pending_section = Vec::new();
     let mut pending_delete: Vec<SecondaryMemberId> = Vec::new();
     let owner_of = |app: &App, id: SecondaryMemberId| -> Option<String> {
         match kind {
@@ -574,7 +572,31 @@ pub(crate) fn secondary_member_list(app: &mut App, ui: &mut egui::Ui, kind: Seco
                     .and_then(|sid| app.core.model.sections.get(sid.index()))
                     .map(|sec| sec.display_name())
                     .unwrap_or_else(|| "―".to_string());
-                table_util::text_cell(ui, &label);
+                table_util::cell_combo(ui, (table_id, sm.id.0, "section"), &label, |ui| {
+                    if ui
+                        .selectable_label(sm.section.is_none(), "―（未割当）")
+                        .clicked()
+                    {
+                        pending_section.push((sm.id, None));
+                    }
+                    for section in app
+                        .core
+                        .model
+                        .sections
+                        .iter()
+                        .filter(|s| s.require_use(kind.section_use()).is_ok())
+                    {
+                        if ui
+                            .selectable_label(
+                                sm.section == Some(section.id),
+                                section.display_name(),
+                            )
+                            .clicked()
+                        {
+                            pending_section.push((sm.id, Some(section.id)));
+                        }
+                    }
+                });
             });
             row.col(|ui| {
                 table_util::cell_combo(
@@ -609,6 +631,12 @@ pub(crate) fn secondary_member_list(app: &mut App, ui: &mut egui::Ui, kind: Seco
         },
     );
     let mut edited = false;
+    for (member, section) in pending_section {
+        app.apply_model_edit(Box::new(sepika_edit::SetSecondaryMemberSection {
+            member,
+            section,
+        }));
+    }
     for (member, end_support) in pending_end_support {
         edited |= app.apply_model_edit(Box::new(SetSecondaryMemberEndSupport {
             member,
@@ -1080,6 +1108,98 @@ mod tests {
             egui::Shape::Vec(values) => values.iter().find_map(|s| text_center(s, text)),
             _ => None,
         }
+    }
+
+    #[test]
+    fn placement_button_exposes_floor_and_wall_assignments_without_preparation() {
+        use sepika_core::frame_gen::{frame_model, FrameSpec};
+        use sepika_core::model::{AreaLoad, NodalLoad, SlabPlate};
+        let mut app = App::default();
+        let mut model = frame_model(&FrameSpec {
+            with_slabs: false,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(model.elements.iter().all(|e| e.section.is_none()));
+        model.load_cases[0].nodal.push(NodalLoad {
+            node: NodeId(0),
+            values: [0., 0., -100., 0., 0., 0.],
+            name: "手入力".into(),
+            source: Default::default(),
+        });
+        assert!(app.load_model(model));
+        let context = egui::Context::default();
+        crate::app::install_japanese_fonts(&context);
+        for kind in [SecondaryMemberKind::Beam, SecondaryMemberKind::Post] {
+            let frame = |app: &mut App, events| {
+                context.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| secondary_member_placement_form(app, ui, kind),
+                )
+            };
+            let click = |app: &mut App| {
+                let output = frame(app, vec![]);
+                let pos = output
+                    .shapes
+                    .iter()
+                    .find_map(|s| text_center(&s.shape, "配置領域の候補を追加"))
+                    .unwrap();
+                for pressed in [true, false] {
+                    frame(
+                        app,
+                        vec![
+                            egui::Event::PointerMoved(pos),
+                            egui::Event::PointerButton {
+                                pos,
+                                button: egui::PointerButton::Primary,
+                                pressed,
+                                modifiers: Default::default(),
+                            },
+                        ],
+                    );
+                }
+            };
+            let before = app.core.model.clone();
+            click(&mut app);
+            let detected = app.core.model.clone();
+            assert_eq!(detected.load_cases, before.load_cases);
+            assert_eq!(detected.slabs, before.slabs);
+            assert_eq!(detected.wall_plates, before.wall_plates);
+            assert!(app.core.scoped.preparation.is_none());
+            app.core.scoped.undo.undo(&mut app.core.model);
+            assert!(app.core.model.eq_ignoring_dofmap(&before));
+            app.core.scoped.undo.redo(&mut app.core.model);
+            assert!(app.core.model.eq_ignoring_dofmap(&detected));
+            let command: Box<dyn sepika_edit::EditCommand> = match kind {
+                SecondaryMemberKind::Beam => Box::new(sepika_edit::AssignSlabToFloorPlateRegion {
+                    region: detected.floor_assignment_regions.regions[0].id,
+                    plate: SlabPlate {
+                        loads: vec![AreaLoad {
+                            kind: "手入力".into(),
+                            value: 0.001,
+                        }],
+                        ..Default::default()
+                    },
+                }),
+                SecondaryMemberKind::Post => Box::new(sepika_edit::AssignWallPlateToRegion {
+                    region: detected.wall_assignment_regions.regions[0].id,
+                    section: None,
+                    opening_area: 0.0,
+                    opening_weight: 0.0,
+                }),
+            };
+            assert!(app.apply_model_edit(command));
+            let placed = app.core.model.clone();
+            let revision = app.core.scoped.undo.revision();
+            click(&mut app);
+            assert_eq!(app.core.scoped.undo.revision(), revision);
+            assert!(app.core.model.eq_ignoring_dofmap(&placed));
+        }
+        assert_eq!(app.core.model.slabs.len(), 1);
+        assert_eq!(app.core.model.wall_plates.len(), 1);
     }
 
     #[test]

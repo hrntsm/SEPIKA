@@ -314,6 +314,7 @@ impl MemberKind {
             sepika_core::model::FrameSectionUse::Girder => MemberKind::Girder,
             sepika_core::model::FrameSectionUse::Column => MemberKind::Column,
             sepika_core::model::FrameSectionUse::Brace => MemberKind::Brace,
+            _ => return Err(format!("要素 {} と断面用途が不整合です", elem.id.0)),
         };
         match (elem.kind, kind) {
             (sepika_core::model::ElementKind::Brace { .. }, MemberKind::Brace)

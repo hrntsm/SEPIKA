@@ -317,6 +317,9 @@ pub fn prepare_model(
         .validate_frame_node_counts()
         .map_err(|e| JobError::InvalidInput(e.to_string()))?;
     model
+        .validate_section_uses()
+        .map_err(|e| JobError::InvalidInput(e.to_string()))?;
+    model
         .validate_local_frames()
         .map_err(JobError::InvalidInput)?;
     model
@@ -365,7 +368,7 @@ fn prepare_work_model(
         return Err(JobError::InvalidInput(reason));
     }
     model
-        .validate_attached_slabs()
+        .validate_attached_slabs_geometry()
         .map_err(|e| JobError::InvalidInput(e.to_string()))?;
     sepika_load::floor::validate_one_way_directions(model)
         .map_err(|e| JobError::InvalidInput(e.to_string()))?;
@@ -863,6 +866,7 @@ mod tests {
             }
             .to_section(SectionId(0), "LC544".into()),
         );
+        model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
         model.load_cases = sepika_core::model::default_load_cases();
         model.generated_masters.push(NodeId(544));
         model.sections[0].shape = Some(SectionShape::SteelLipChannel {
@@ -1085,9 +1089,10 @@ mod tests {
             beam(5, 5, 0),
         ]);
         let sid = SectionId(0);
-        model
-            .sections
-            .push(SectionShape::RcSlab { thickness: 150.0 }.to_section(sid, "S150".into()));
+        model.sections.push(sepika_core::model::Section {
+            frame_use: Some(sepika_core::model::FrameSectionUse::Slab),
+            ..SectionShape::RcSlab { thickness: 150.0 }.to_section(sid, "S150".into())
+        });
         model.materials.push(sepika_core::model::Material {
             id: sepika_core::ids::MaterialId(0),
             name: "自重除外".into(),
@@ -1109,7 +1114,12 @@ mod tests {
         .to_section(SectionId(1), "自重除外支持梁".into());
         frame.material = Some(sepika_core::ids::MaterialId(0));
         frame.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
+        let mut beam_section = frame.clone();
+        beam_section.id = SectionId(2);
+        beam_section.name = "自重除外小梁".into();
+        beam_section.frame_use = Some(sepika_core::model::FrameSectionUse::Beam);
         model.sections.push(frame);
+        model.sections.push(beam_section);
         for element in &mut model.elements {
             element.section = Some(SectionId(1));
         }
@@ -1131,7 +1141,7 @@ mod tests {
                         position: 0.0,
                     },
                 ]),
-                section: Some(SectionId(1)),
+                section: Some(SectionId(2)),
                 name: "J".into(),
             });
         model.rebuild_floor_assignment_regions();
@@ -1371,6 +1381,7 @@ mod tests {
             ps: 0.0025,
         }
         .to_section(wall_section_id(), "耐震壁 t150".into());
+        wall_sec.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
         wall_sec.material = Some(MaterialId(0));
         with_wall.sections.push(wall_sec);
         with_wall.add_enclosed_wall_plate_from_nodes(

@@ -489,6 +489,12 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                                 pending_section.push((elem.id, u32::MAX));
                             }
                             for sec in &app.core.model.sections {
+                                if !sec
+                                    .frame_use
+                                    .is_some_and(|usage| usage.accepts_element(elem.kind))
+                                {
+                                    continue;
+                                }
                                 if elem.kind == ElementKind::Wall
                                     && app.core.model.wall_section_uses_steel(sec)
                                 {
@@ -650,12 +656,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
         let section = if sec_id == u32::MAX {
             None
         } else {
-            let sid = SectionId(sec_id);
-            if app.core.model.sections.iter().any(|s| s.id == sid) {
-                Some(sid)
-            } else {
-                None
-            }
+            Some(SectionId(sec_id))
         };
         if let Some(plate_id) = wall_index
             .as_ref()
@@ -663,13 +664,10 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
         {
             super::wall_plates::set_wall_plate_section(app, plate_id, section);
         } else {
-            app.core.scoped.undo.run(
-                &mut app.core.model,
-                Box::new(SetElementSection {
-                    elem: elem_id,
-                    section,
-                }),
-            );
+            app.apply_model_edit(Box::new(SetElementSection {
+                elem: elem_id,
+                section,
+            }));
         }
     }
     for (elem_id, rule) in pending_hysteresis {

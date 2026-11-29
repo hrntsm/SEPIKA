@@ -18,7 +18,7 @@ use sepika_solver::statics::analysis::{self, AiMode, SeismicDir};
 use crate::settings::AnalysisSettings;
 
 /// 先端辺の線荷重 [N/mm] を、ケース ID ごとの実梁区間 `[mm]` の等分布荷重に変換する。
-/// 不正な取付き幾何・参照・支持先は共通の床板 ID と理由付きで拒否する。
+/// 不正な取付き幾何・参照や、非ゼロ荷重に必要な支持先の不備は床板 ID と理由付きで拒否する。
 pub fn compute_tip_loads(
     model: &Model,
 ) -> Result<Vec<(LoadCaseId, Vec<MemberLoad>)>, crate::error::JobError> {
@@ -45,8 +45,8 @@ pub fn compute_tip_loads(
                 slab.id.0
             )));
         };
-        let cover = model
-            .attached_slab_supports(slab)
+        model
+            .validate_attached_slab_geometry(slab)
             .map_err(|error| crate::error::JobError::InvalidInput(error.to_string()))?;
         let Some(coords) = slab.boundary_coords(model) else {
             return Err(crate::error::JobError::InvalidInput(format!(
@@ -62,6 +62,7 @@ pub fn compute_tip_loads(
                 slab.id.0
             )));
         }
+        let mut cover = None;
         for tip in &slab.tip_loads {
             if !tip.intensity.is_finite() || tip.intensity < 0.0 {
                 return Err(crate::error::JobError::InvalidInput(format!(
@@ -81,7 +82,15 @@ pub fn compute_tip_loads(
             if tip.intensity == 0.0 {
                 continue;
             }
-            for part in &cover {
+            let cover = match &mut cover {
+                Some(cover) => cover,
+                None => cover.insert(
+                    model
+                        .attached_slab_load_supports(slab)
+                        .map_err(|error| crate::error::JobError::InvalidInput(error.to_string()))?,
+                ),
+            };
+            for part in cover {
                 let elem = model
                     .elements
                     .iter()
@@ -156,7 +165,7 @@ fn perimeter_beam_loads(
     purpose: Option<LoadPurpose>,
 ) -> Result<Vec<BeamLoad>, crate::error::JobError> {
     let mut loads = Vec::new();
-    for slab in sepika_core::model::perimeter_slabs(model)
+    for slab in sepika_core::model::perimeter_slabs_for_load(model, purpose)
         .map_err(|e| crate::error::JobError::InvalidInput(e.to_string()))?
     {
         let Some(story) = model.stories.iter().find(|s| s.id == slab.story) else {
@@ -168,22 +177,29 @@ fn perimeter_beam_loads(
         let Some(standard) = story.standard_floor_load else {
             continue;
         };
-        let q = standard.intensity(purpose);
-        if q == 0.0 {
+        let w = standard.intensity(purpose) * slab.extent_mm;
+        if w == 0.0 {
             continue;
         }
+        let beam = model.element(slab.beam).expect("外周スラブの境界部材");
+        let invalid = |reason| {
+            crate::error::JobError::InvalidInput(format!(
+                "外周スラブ（階 {}、支持部材 {}）: {reason}",
+                slab.story.0, slab.beam.0
+            ))
+        };
+        model
+            .element_section(beam)
+            .ok_or_else(|| invalid("大梁用途を確認できません（断面なし）".into()))?
+            .require_use(sepika_core::model::FrameSectionUse::Girder)
+            .map_err(invalid)?;
         loads.push(BeamLoad {
             elem: slab.beam,
             target: LoadTarget::Span {
-                nodes: [
-                    model.element(slab.beam).unwrap().nodes[0],
-                    model.element(slab.beam).unwrap().nodes[1],
-                ],
+                nodes: [beam.nodes[0], beam.nodes[1]],
                 t: [0.0, 1.0],
             },
-            shape: LoadShape::Uniform {
-                w: q * slab.extent_mm,
-            },
+            shape: LoadShape::Uniform { w },
             cmq: floor::Cmq {
                 c_i: 0.0,
                 c_j: 0.0,
@@ -252,13 +268,6 @@ pub fn compute_gravity_auto_load_cases(
             .wall_weight(plate)
             .and_then(|w| w.projected_design_line_loads())
             .map_err(crate::error::JobError::InvalidInput)?;
-    }
-    let missing = sepika_load::wall_plate_load::wall_plates_without_load_path(model);
-    if !missing.is_empty() {
-        return Err(crate::error::JobError::InvalidInput(format!(
-            "壁版 {:?}: DL支持辺へ伝達できません（スリット・区間・支持部材を確認）",
-            missing.iter().map(|id| id.0).collect::<Vec<_>>()
-        )));
     }
     let mut full = compute_gravity_auto_load_cases_impl(model)?;
     if model.wall_plates.is_empty() {
@@ -360,7 +369,7 @@ fn compute_gravity_auto_load_cases_impl(
     model: &Model,
 ) -> Result<AutoLoadComputeResult, crate::error::JobError> {
     model
-        .validate_attached_slabs()
+        .validate_attached_slabs_geometry()
         .map_err(|e| crate::error::JobError::InvalidInput(e.to_string()))?;
     sepika_load::floor::validate_one_way_directions(model)
         .map_err(|e| crate::error::JobError::InvalidInput(e.to_string()))?;
@@ -399,13 +408,13 @@ fn compute_gravity_auto_load_cases_impl(
         sepika_load::cascade::SelfWeightBasis::MassEquiv,
     )
     .map_err(|e| crate::error::JobError::InvalidInput(e.to_string()))?;
-    if !model.wall_plates.is_empty()
-        && (!transfer.unresolved.is_empty() || !transfer.cyclic.is_empty())
-    {
+    transfer
+        .validate_resolved_reactions()
+        .map_err(crate::error::JobError::InvalidInput)?;
+    if !model.wall_plates.is_empty() && !transfer.cyclic.is_empty() {
         return Err(crate::error::JobError::InvalidInput(format!(
-            "壁版 {:?}: 二次支持の伝達先未解決 {:?}・循環 {:?}",
+            "壁版 {:?}: 二次支持の循環 {:?}",
             model.wall_plates.iter().map(|p| p.id.0).collect::<Vec<_>>(),
-            transfer.unresolved,
             transfer.cyclic
         )));
     }
@@ -659,6 +668,7 @@ mod tests {
             }
             .input_section(SectionId(id), format!("H{id}"))
             .unwrap();
+            sec.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
             sec.material = Some(MaterialId(0));
             sec.area = 8184.0;
             sec.property_basis.area = PropertyBasis::Supplied;
@@ -678,6 +688,7 @@ mod tests {
         for elem in &mut model.elements {
             elem.section = Some(SectionId(0));
         }
+        model.sections[1].frame_use = Some(sepika_core::model::FrameSectionUse::Beam);
         model
             .unassigned_beams
             .push(sepika_core::model::SecondaryMember {
@@ -724,6 +735,7 @@ mod tests {
         let section_id = SectionId(model.sections.len() as u32);
         let mut section = sepika_core::section_shape::SectionShape::RcSlab { thickness: 100.0 }
             .to_section(section_id, "自重除外床板".into());
+        section.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
         section.material = Some(material_id);
         model.sections.push(section);
         for section in &mut model.sections {
@@ -915,6 +927,12 @@ mod tests {
     }
 
     fn tip_model() -> Model {
+        let mut section = sepika_core::section_shape::SectionShape::SteelFlatBar {
+            width: 200.0,
+            thick: 400.0,
+        }
+        .to_section(SectionId(0), "取付き大梁".into());
+        section.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
         let node = |id, x| Node {
             id: NodeId(id),
             coord: [x, 0.0, 0.0],
@@ -929,7 +947,7 @@ mod tests {
                 id: ElemId(0),
                 kind: ElementKind::Beam,
                 nodes: [NodeId(0), NodeId(1)].into_iter().collect(),
-                section: None,
+                section: Some(section.id),
                 local_axis: LocalAxis {
                     ref_vector: [0.0, 0.0, 1.0],
                 },
@@ -940,6 +958,7 @@ mod tests {
                 plastic_zone: None,
                 spring: None,
             }],
+            sections: vec![section],
             load_cases: sepika_core::model::default_load_cases(),
             ..Default::default()
         };
@@ -977,6 +996,139 @@ mod tests {
             }],
         });
         model
+    }
+
+    #[test]
+    fn gravity_reports_unresolved_secondary_reactions_even_without_walls() {
+        use sepika_core::ids::{MaterialId, SecondaryMemberId};
+        use sepika_core::model::{
+            Material, MaterialCategory, SecondaryMember, SecondaryMemberEnds,
+        };
+        let mut model = tip_model();
+        model.slabs.clear();
+        model.materials.push(Material {
+            id: MaterialId(0),
+            name: "SN400".into(),
+            category: MaterialCategory::Steel,
+            young: 205_000.0,
+            poisson: 0.3,
+            density: 7.85e-9,
+            shear: None,
+            fc: None,
+            fy: Some(235.0),
+            concrete_class: Default::default(),
+            strength_factor: None,
+        });
+        model.sections[0].material = Some(MaterialId(0));
+        model.sections.push(Section {
+            id: SectionId(1),
+            name: "J".into(),
+            frame_use: Some(FrameSectionUse::Beam),
+            ..model.sections[0].clone()
+        });
+        let key = SecondaryMemberId(17);
+        model.unassigned_beams.push(SecondaryMember {
+            id: key,
+            ends: SecondaryMemberEnds::Detached([[0., 0., 0.], [0., 3000., 0.]]),
+            ..Default::default()
+        });
+        assert!(compute_gravity_auto_load_cases(&model).is_ok());
+        model.unassigned_beams[0].section = Some(SectionId(1));
+        let before = model.clone();
+        let diagnostic = sepika_load::cascade::solve(&model, |_| 0.0, true).unwrap();
+        assert_eq!(diagnostic.unresolved, [key]);
+        assert!(diagnostic.members[&key].reactions[1] > 0.0);
+        let reason = compute_gravity_auto_load_cases(&model)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            reason.contains("二次部材 [17]") && reason.contains("非零反力"),
+            "{reason}"
+        );
+        assert!(model.eq_ignoring_dofmap(&before));
+    }
+
+    #[test]
+    fn unloaded_line_attachment_needs_no_load_receiver_but_tip_and_surface_loads_do() {
+        let mut model = tip_model();
+        model.elements.clear();
+        resolve_massless_slab_sections(&mut model);
+        let before = model.clone();
+        assert!(compute_tip_loads(&model).is_err());
+        let gravity = compute_gravity_auto_load_cases(&model)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            gravity.contains("Slab 0") && gravity.contains("荷重支持先が欠落"),
+            "{gravity}"
+        );
+        assert!(model.eq_ignoring_dofmap(&before));
+
+        model.slabs[0].plate.loads.clear();
+        model.slabs[0].tip_loads.clear();
+        let cases = compute_gravity_auto_load_cases(&model).unwrap();
+        assert!(cases
+            .cases
+            .iter()
+            .all(|c| c.member.is_empty() && c.nodal.is_empty()));
+        assert!(compute_tip_loads(&model)
+            .unwrap()
+            .iter()
+            .all(|(_, loads)| loads.is_empty()));
+    }
+
+    #[test]
+    fn zero_tip_line_does_not_block_an_independent_tip_load() {
+        use sepika_core::{ids::SlabId, model::FrameSectionUse};
+
+        let mut model = tip_model();
+        let expected = compute_tip_loads(&model).unwrap();
+        assert_eq!(expected[0].1.len(), 1);
+        for (id, x) in [(2, 0.0), (3, 8000.0)] {
+            model.nodes.push(Node {
+                id: NodeId(id),
+                coord: [x, 3000.0, 0.0],
+                ..model.nodes[0].clone()
+            });
+        }
+        let column = SectionId(1);
+        model.sections.push(Section {
+            id: column,
+            name: "柱".into(),
+            frame_use: Some(FrameSectionUse::Column),
+            ..model.sections[0].clone()
+        });
+        model.elements.push(ElementData {
+            id: ElemId(1),
+            nodes: [NodeId(2), NodeId(3)].into_iter().collect(),
+            ..model.elements[0].clone()
+        });
+        model.slabs.push(Slab {
+            id: SlabId(1),
+            shape: SlabShape::Attached {
+                anchor: RegionAnchor::Line {
+                    nodes: [NodeId(2), NodeId(3)],
+                    span: [0.25, 0.75],
+                    transfer: LoadTransfer::Anchor,
+                },
+                extent: [1500.0; 2],
+            },
+            ..model.slabs[0].clone()
+        });
+
+        for section in [None, Some(column)] {
+            model.elements[1].section = section;
+            model.slabs[1].tip_loads[0].intensity = 0.0;
+            assert_eq!(compute_tip_loads(&model).unwrap(), expected);
+
+            model.slabs[1].tip_loads[0].intensity = 1.0;
+            let reason = compute_tip_loads(&model).unwrap_err().to_string();
+            for detail in ["Slab 1:", "支持部材 1", "大梁用途"] {
+                assert!(reason.contains(detail), "{reason}");
+            }
+        }
     }
 
     #[test]
@@ -1271,6 +1423,7 @@ mod tests {
     fn tip_input_errors_remain_distinct_from_attached_geometry_validation() {
         for intensity in [f64::NAN, f64::INFINITY, -1.0] {
             let mut model = tip_model();
+            model.elements[0].section = None;
             model.slabs[0].tip_loads[0].intensity = intensity;
             assert!(compute_tip_loads(&model)
                 .unwrap_err()
@@ -1278,11 +1431,19 @@ mod tests {
                 .contains("先端荷重強度が不正"));
         }
         let mut model = tip_model();
+        model.elements[0].section = None;
+        model.slabs[0].tip_loads[0].intensity = 0.0;
         model.slabs[0].tip_loads[0].case = LoadCaseId(99);
         assert!(compute_tip_loads(&model)
             .unwrap_err()
             .to_string()
             .contains("先端荷重ケースが存在しません"));
+        model.slabs[0].tip_loads[0].case = LoadCaseId(0);
+        model.nodes[1].coord[0] = f64::NAN;
+        assert!(compute_tip_loads(&model)
+            .unwrap_err()
+            .to_string()
+            .contains("取付き先の節点座標が非有限"));
         model.slabs[0].shape = SlabShape::Attached {
             anchor: RegionAnchor::Point(NodeId(0)),
             extent: [1000.0; 2],
@@ -1570,6 +1731,7 @@ mod tests {
             Section {
                 id: SectionId(0),
                 name: "B".into(),
+                frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
                 depth: 400.0,
                 width: 200.0,
                 ..Section::zero(SectionId(0), "B".into())
@@ -1577,6 +1739,7 @@ mod tests {
             Section {
                 id: SectionId(1),
                 name: "C".into(),
+                frame_use: Some(sepika_core::model::FrameSectionUse::Column),
                 depth: 400.0,
                 width: 600.0,
                 ..Section::zero(SectionId(1), "C".into())
@@ -1628,6 +1791,48 @@ mod tests {
         assert_eq!(loads.len(), 1);
         assert_eq!(loads[0].elem, ElemId(0));
         assert!(matches!(loads[0].shape, LoadShape::Uniform { w } if (w - 1.8).abs() < 1e-12));
+        let mut other = model.elements[1].clone();
+        other.id = ElemId(3);
+        other.section = Some(SectionId(0));
+        model.elements.push(other);
+        let with_other = perimeter_beam_loads(&model, Some(LoadPurpose::Frame)).unwrap();
+        assert!(matches!(with_other[0].shape, LoadShape::Uniform { w } if (w - 1.8).abs() < 1e-12));
+        for section in [None, Some(SectionId(0))] {
+            model.elements[1].section = section;
+            let before = model.clone();
+            assert!(perimeter_beam_loads(&model, None).unwrap().is_empty());
+            let reason = perimeter_beam_loads(&model, Some(LoadPurpose::Frame))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                reason.contains("支持部材 0") && reason.contains("柱用途"),
+                "{reason}"
+            );
+            assert!(model.eq_ignoring_dofmap(&before));
+        }
+        model.elements.pop();
+        model.elements[1].section = Some(SectionId(1));
+        model.elements[0].section = Some(SectionId(1));
+        let before = model.clone();
+        assert_eq!(
+            sepika_core::model::perimeter_slabs(&model).unwrap().len(),
+            1
+        );
+        assert!(perimeter_beam_loads(&model, None).unwrap().is_empty());
+        let reason = perimeter_beam_loads(&model, Some(LoadPurpose::Frame))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            reason.contains("外周スラブ")
+                && reason.contains("支持部材 0")
+                && reason.contains("大梁"),
+            "{reason}"
+        );
+        assert!(model.eq_ignoring_dofmap(&before));
+        model.stories[1].standard_floor_load = None;
+        assert!(perimeter_beam_loads(&model, Some(LoadPurpose::Frame))
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -1742,6 +1947,15 @@ mod tests {
             steel_material: None,
             property_basis: Default::default(),
         });
+        for element in &mut model.elements {
+            element.section = Some(SectionId(0));
+        }
+        model.sections.push(Section {
+            id: SectionId(1),
+            name: "J".into(),
+            frame_use: Some(FrameSectionUse::Beam),
+            ..model.sections[0].clone()
+        });
         model.unassigned_beams.push(SecondaryMember {
             display_local_axis: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
@@ -1749,7 +1963,7 @@ mod tests {
             id: SecondaryMemberId(0),
             kind: sepika_core::model::SecondaryMemberKind::Beam,
             ends: SecondaryMemberEnds::Detached([[3000.0, 0.0, 0.0], [3000.0, 4000.0, 0.0]]),
-            section: Some(SectionId(0)),
+            section: Some(SectionId(1)),
             name: "SB".into(),
         });
 
@@ -1816,7 +2030,7 @@ mod tests {
             fy: None,
         });
         model.sections.push(Section {
-            frame_use: Some(FrameSectionUse::Girder),
+            frame_use: Some(FrameSectionUse::Wall),
             id: SectionId(0),
             name: "壁 t150".into(),
             area: 0.0,
@@ -2116,9 +2330,17 @@ mod attached_anchor_tests {
     use super::*;
     use sepika_core::ids::{SectionId, SlabId};
     use sepika_core::model::{
-        AreaLoad, ElementData, ElementKind, EndCondition, ForceRegime, LoadTransfer, LocalAxis,
-        MemberLoadKind, Node, RegionAnchor, Slab, SlabPlate, SlabShape,
+        AreaLoad, ElementData, ElementKind, EndCondition, ForceRegime, FrameSectionUse,
+        LoadTransfer, LocalAxis, MemberLoadKind, Node, RegionAnchor, Section, Slab, SlabPlate,
+        SlabShape,
     };
+
+    fn registered_girder() -> Section {
+        Section {
+            frame_use: Some(FrameSectionUse::Girder),
+            ..Section::zero(SectionId(0), "G".into())
+        }
+    }
 
     fn node(id: u32, x: f64) -> Node {
         Node {
@@ -2198,6 +2420,7 @@ mod attached_anchor_tests {
         for split in [false, true] {
             for slope in [0.0, 1000.0] {
                 let mut model = Model {
+                    sections: vec![registered_girder()],
                     nodes: vec![node(0, 0.0), node(1, 4000.0), node(2, 2000.0)],
                     ..Default::default()
                 };
@@ -2339,6 +2562,7 @@ mod attached_anchor_tests {
         const W: f64 = 0.003;
 
         let mut model = Model {
+            sections: vec![registered_girder()],
             nodes: vec![node(0, 0.0), node(1, L / 2.0), node(2, L)],
             elements: vec![beam(0, 0, 1), beam(1, 1, 2)],
             ..Default::default()
@@ -2397,6 +2621,7 @@ mod attached_anchor_tests {
             ([0.5, 1.0], 2000.0, 4000.0),
         ] {
             let mut model = Model {
+                sections: vec![registered_girder()],
                 nodes: vec![node(0, 0.0), node(1, L)],
                 elements: vec![beam(0, 0, 1)],
                 ..Default::default()
@@ -2529,6 +2754,7 @@ mod attached_anchor_tests {
         const T: [f64; 2] = [0.25, 0.75];
 
         let mut model = Model {
+            sections: vec![registered_girder()],
             nodes: vec![node(0, 0.0), node(1, L / 2.0), node(2, L)],
             elements: vec![beam(0, 0, 1), beam(1, 1, 2)],
             ..Default::default()
@@ -2691,7 +2917,7 @@ mod cascade_tests {
             id: ElemId(id),
             kind: ElementKind::Beam,
             nodes: [NodeId(i), NodeId(j)].into_iter().collect(),
-            section: None,
+            section: Some(SectionId(1)),
             local_axis: LocalAxis {
                 ref_vector: [0.0, 0.0, 1.0],
             },
@@ -2797,8 +3023,8 @@ mod cascade_tests {
             concrete_class: Default::default(),
             strength_factor: None,
         }];
-        let sections = vec![Section {
-            frame_use: Some(FrameSectionUse::Girder),
+        let mut sections = vec![Section {
+            frame_use: Some(FrameSectionUse::Beam),
             id: SectionId(0),
             name: "H".into(),
             floor: None,
@@ -2819,6 +3045,11 @@ mod cascade_tests {
             steel_material: None,
             property_basis: Default::default(),
         }];
+        let mut girder = sections[0].clone();
+        girder.id = SectionId(1);
+        girder.name = "G".into();
+        girder.frame_use = Some(FrameSectionUse::Girder);
+        sections.push(girder);
         model.unassigned_beams.clear();
         model.floor_regions.push(region);
         model.materials = materials;

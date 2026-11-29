@@ -8,6 +8,7 @@ use sepika_element::frame::beam::MemberForces;
 use sepika_solver::statics::linear::StaticOnce;
 
 type SavedSteelBeamInput = (Vec<(LoadCaseId, f64)>, HashMap<ElemId, &'static str>);
+type FloorDesignChecks = (Vec<BeamCheck>, Vec<SlabCheck>, Vec<String>);
 
 fn unique_static_result<'a>(
     mut responses: impl Iterator<Item = &'a StaticOnce>,
@@ -281,10 +282,28 @@ impl App {
             self.report_error(error.to_string());
             return;
         }
+        let mut blocked_slabs = HashSet::new();
+        let mut support_errors = Vec::new();
         for slab in &self.core.model.slabs {
-            if let Err(error) = sepika_load::floor::distribute_slab(&self.core.model, slab) {
-                self.report_error(format!("床板・小梁検定: {error}"));
-                return;
+            let model = &self.core.model;
+            let distribution = sepika_load::floor::distribute_slab(model, slab).and_then(|loads| {
+                let w = model.slab_intensity(slab, sepika_core::model::LoadPurpose::Floor);
+                if w == model.slab_dead_intensity(slab) {
+                    Ok(loads)
+                } else {
+                    sepika_load::floor::distribute_slab_w(model, slab, w)
+                }
+            });
+            match distribution {
+                Ok(_) => {}
+                Err(sepika_load::floor::FloorDistributionError::Support(reason)) => {
+                    blocked_slabs.insert(slab.id);
+                    support_errors.push(reason);
+                }
+                Err(error) => {
+                    self.report_error(format!("床板・小梁検定: {error}"));
+                    return;
+                }
             }
         }
         let state = self.selected_design_load_state();
@@ -681,13 +700,15 @@ impl App {
                 outcome,
             })
             .collect();
-        let (beam_checks, slab_checks) = match self.floor_design_checks() {
+        let (beam_checks, mut slab_checks, transfer_errors) = match self.floor_design_checks() {
             Ok(checks) => checks,
             Err(reason) => {
                 self.report_error(reason);
                 return;
             }
         };
+        slab_checks.retain(|(id, _)| !blocked_slabs.contains(id));
+        support_errors.extend(transfer_errors);
 
         let member_checks = group_member_checks(report.member_checks);
 
@@ -704,6 +725,11 @@ impl App {
             self.clear_result_contract_notice();
         }
         self.record_design_input();
+        if !support_errors.is_empty() {
+            support_errors.sort();
+            support_errors.dedup();
+            self.report_error(format!("床板・小梁検定: {}", support_errors.join(" / ")));
+        }
     }
 
     /// 床の中での小梁・スラブ設計を算定する（`run_design_check` から呼ぶ）。
@@ -711,17 +737,18 @@ impl App {
     /// - 二次部材小梁: 二次部材の反力の逐次伝達（[`sepika_load::cascade`]）が求めた荷重
     ///   （床板分配の辺荷重・自重・架け側から渡された集中荷重）を単純梁または片持ち梁と
     ///   して検定する。
-    /// - 実部材化された小梁は全体 FEM で検定するため対象外。
+    /// - 主架構と両端の実位置が完全に重複する小梁は、理由付きで検定を止める。
     /// - 鋼小梁の材料・必要板厚・Fの不備はエラーを返す。対象外の二次部材や分配荷重不足は「未」とする。
     /// - スラブ: 矩形スラブの短辺を設計スパンとし、一方向版として設計曲げモーメントと
     ///   必要鉄筋量を算定する（鋼小梁・SD295 鉄筋の既定値を用いる）。
-    pub(crate) fn floor_design_checks(
-        &self,
-    ) -> Result<(Vec<crate::app::BeamCheck>, Vec<crate::app::SlabCheck>), String> {
+    pub(crate) fn floor_design_checks(&self) -> Result<FloorDesignChecks, String> {
         use sepika_core::model::LoadPurpose;
         use sepika_design_jp::floor as fd;
 
         for beam in self.core.model.beams() {
+            if beam.section.is_none() || self.core.model.secondary_primary_overlap(beam).is_some() {
+                continue;
+            }
             if let Some((sec, _, _)) = fd::secondary_beam_steel_e_and_ft(&self.core.model, beam)? {
                 for (name, value) in [
                     ("断面せい [mm]", sec.depth),
@@ -780,15 +807,17 @@ impl App {
             }
         }
 
-        self.design_secondary_beam_checks(&mut beam_checks)?;
+        let mut support_errors = Vec::new();
+        self.design_secondary_beam_checks(&mut beam_checks, &mut support_errors)?;
 
-        Ok((beam_checks, slab_checks))
+        Ok((beam_checks, slab_checks, support_errors))
     }
 
     /// 二次部材の独立検定。小梁は長期略算、間柱は保存した検定専用の条件を使う。
     fn design_secondary_beam_checks(
         &self,
         beam_checks: &mut Vec<crate::app::BeamCheck>,
+        support_errors: &mut Vec<String>,
     ) -> Result<(), String> {
         use sepika_core::model::{LoadPurpose, SecondaryMemberKind};
         use sepika_design_jp::floor as fd;
@@ -796,13 +825,14 @@ impl App {
 
         let w_of =
             |s: &sepika_core::model::Slab| self.core.model.slab_intensity(s, LoadPurpose::Beam);
-        let transfer = match sepika_load::cascade::solve(&self.core.model, w_of, true) {
+        let transfer = match sepika_load::cascade::solve_for_design(&self.core.model, w_of, true) {
             Ok(transfer) => transfer,
             Err(sepika_load::floor::FloorDistributionError::SelfWeight(reason)) => {
                 return Err(format!("床板・小梁検定: {reason}"));
             }
             Err(_) => return Ok(()),
         };
+        support_errors.extend_from_slice(transfer.support_errors());
 
         for sm in self.core.model.posts() {
             let Some((_, _, span)) = self.core.model.secondary_member_axis(sm) else {
@@ -838,9 +868,6 @@ impl App {
             if sm.kind != SecondaryMemberKind::Beam {
                 continue;
             }
-            if self.core.model.secondary_member_materialized(sm) {
-                continue;
-            }
             let Some((_, _, span)) = self.core.model.secondary_member_axis(sm) else {
                 continue;
             };
@@ -855,10 +882,20 @@ impl App {
                 Some(r) => self.core.model.floor_region_on_single_diaphragm(r),
                 None => sm.is_cantilever(),
             };
-            if !on_single_diaphragm {
+            if !on_single_diaphragm || sm.section.is_none() {
                 beam_checks.push((slab_id, target, fd::beam_unchecked(span)));
                 continue;
             }
+            if let Some(reason) = transfer.member_support_error(sm.id) {
+                support_errors.push(format!("小梁 {} の荷重伝達が未確定: {reason}", sm.id.0));
+                beam_checks.push((slab_id, target, fd::beam_unchecked(span)));
+                continue;
+            }
+
+            let Some(entry) = entry.filter(|e| e.distribution_ready) else {
+                beam_checks.push((slab_id, target, fd::beam_unchecked(span)));
+                continue;
+            };
 
             let Some((sec, e, ft)) = fd::secondary_beam_steel_e_and_ft(&self.core.model, sm)?
             else {
@@ -866,11 +903,6 @@ impl App {
                 continue;
             };
             let z = sec.iy / (sec.depth / 2.0);
-
-            let Some(entry) = entry.filter(|e| e.distribution_ready) else {
-                beam_checks.push((slab_id, target, fd::beam_unchecked(span)));
-                continue;
-            };
             let ex = if sm.is_cantilever() {
                 cantilever_extremes(&entry.member_loads, span, e, sec.iy)
             } else {

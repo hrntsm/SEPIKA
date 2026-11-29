@@ -24,12 +24,14 @@ pub fn steel_post_model() -> Model {
     }
     .to_section(SectionId(0), "P1".into());
     sec.material = Some(MaterialId(0));
-    sec.frame_use = Some(FrameSectionUse::Column);
+    sec.frame_use = Some(FrameSectionUse::Post);
     m.sections.push(sec.clone());
     sec.id = SectionId(1);
+    sec.name = "G1".into();
     sec.frame_use = Some(FrameSectionUse::Girder);
     m.sections.push(sec.clone());
     sec.id = SectionId(2);
+    sec.name = "C1".into();
     sec.frame_use = Some(FrameSectionUse::Column);
     m.sections.push(sec);
     for (i, coord) in [

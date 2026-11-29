@@ -3,8 +3,8 @@
 use super::*;
 use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId, WallPlateId, WallRegionId};
 use sepika_core::model::{
-    ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Material, MaterialCategory,
-    Node, SecondaryMember, SecondaryMemberKind, WallPlate, WallRegion,
+    ElementData, ElementKind, EndCondition, ForceRegime, FrameSectionUse, LocalAxis, Material,
+    MaterialCategory, Node, SecondaryMember, SecondaryMemberKind, WallPlate, WallRegion,
 };
 
 const T: f64 = 150.0;
@@ -85,16 +85,25 @@ fn bay() -> Model {
         ps: 0.0025,
     }
     .to_section(SectionId(0), "W150".into());
+    wall_sec.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     wall_sec.material = Some(MaterialId(0));
     let mut beam_sec = wall_sec.clone();
     beam_sec.id = SectionId(1);
+    beam_sec.name = "G".into();
+    beam_sec.frame_use = Some(FrameSectionUse::Girder);
     beam_sec.area = 0.0;
     beam_sec.shape = None;
     beam_sec.property_basis.area = sepika_core::model::PropertyBasis::Supplied;
     beam_sec.thickness = None;
     beam_sec.width = 0.0;
     beam_sec.depth = 0.0;
-    m.sections = vec![wall_sec, beam_sec];
+    let mut col = beam_sec.clone();
+    col.id = SectionId(2);
+    col.name = "C".into();
+    col.frame_use = Some(FrameSectionUse::Column);
+    m.elements[0].section = Some(col.id);
+    m.elements[1].section = Some(col.id);
+    m.sections = vec![wall_sec, beam_sec, col];
     m.materials = vec![Material {
         strength_factor: None,
         concrete_class: Default::default(),
@@ -119,6 +128,11 @@ fn full_weight() -> f64 {
 /// 間柱で 2 枚に分割された壁領域を作る。
 fn split_by_post() -> Model {
     let mut m = bay();
+    let mut post = m.sections[2].clone();
+    post.id = SectionId(3);
+    post.name = "P".into();
+    post.frame_use = Some(FrameSectionUse::Post);
+    m.sections.push(post);
     m.unassigned_posts.push(SecondaryMember {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
@@ -135,7 +149,7 @@ fn split_by_post() -> Model {
                 position: 0.5,
             },
         ]),
-        section: Some(SectionId(1)),
+        section: Some(SectionId(3)),
         name: "P1".into(),
     });
     m.rebuild_wall_assignment_regions();
@@ -170,6 +184,42 @@ fn split_by_post() -> Model {
         posts: vec![post],
     }];
     m
+}
+
+#[test]
+fn missing_clear_width_support_blocks_the_post_that_needs_the_wall_load() {
+    let mut model = split_by_post();
+    let post = SecondaryMemberId(0);
+    assert!(crate::cascade::solve_for_design(&model, |_| 0., true)
+        .unwrap()
+        .members[&post]
+        .member_loads
+        .iter()
+        .any(|load| matches!(load, MemberLoadKind::Distributed { w1, .. } if *w1 > 0.)));
+
+    for reference in ["断面", "材料"] {
+        if reference == "断面" {
+            model.elements[0].section = None;
+        } else {
+            model.elements[0].section = Some(SectionId(2));
+            model.sections[2].material = None;
+        }
+        let strict = distribute_enclosed_wall_plates(&model).unwrap_err();
+        assert!(
+            strict.contains("壁版 0") && strict.contains(&format!("周辺支持材の{reference}")),
+            "{strict}"
+        );
+        let local = crate::cascade::solve_for_design(&model, |_| 0., true).unwrap();
+        assert!(local.member_support_error(post).unwrap().contains("壁版 0"));
+        assert!(!local.members.contains_key(&post));
+    }
+
+    model.sections[2].material = Some(MaterialId(0));
+    model.wall_plates[0].opening_weight = f64::NAN;
+    assert!(matches!(
+        crate::cascade::solve_for_design(&model, |_| 0., true),
+        Err(FloorDistributionError::SelfWeight(reason)) if reason.contains("開口部重量")
+    ));
 }
 
 /// 壁版が壁領域全体を覆う場合、壁エレメントになるので分配しない。
@@ -306,7 +356,7 @@ fn 指定した辺がスリットで切れていれば別の辺へ振り替え�
         &m.wall_plates[0],
         crate::cascade::SelfWeightBasis::Design
     )
-    .is_empty());
+    .is_err());
 }
 
 /// 負担率を指定した梁際の辺がスリットで切れていると、その壁版は自重を伝えられない。
@@ -325,7 +375,7 @@ fn 梁際スリットで切れた辺に負担率を指定すると振り替え�
         &m.wall_plates[0],
         crate::cascade::SelfWeightBasis::Design
     )
-    .is_empty());
+    .is_err());
 }
 
 /// 明示した負担率どおりの辺へ配る。左右に柱があっても、指定した辺だけが受ける。
@@ -337,7 +387,8 @@ fn 指定した辺の負担率どおりに壁自重を配る() {
         &m,
         &m.wall_plates[0],
         crate::cascade::SelfWeightBasis::Design,
-    );
+    )
+    .unwrap();
     assert_eq!(out.len(), 2);
     assert_eq!(out[0].support, SupportMemberId::Primary(ElemId(2)));
     assert_eq!(out[1].support, SupportMemberId::Primary(ElemId(3)));
@@ -358,7 +409,8 @@ fn 負担率を明示した壁版は梁際スリットで切れていない上�
             &m,
             &m.wall_plates[0],
             crate::cascade::SelfWeightBasis::Design,
-        );
+        )
+        .unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].support, SupportMemberId::Primary(support));
         assert!(out[0].post().is_none());
@@ -389,7 +441,7 @@ fn 未指定や不正な負担率は配らず診断する() {
             &m.wall_plates[0],
             crate::cascade::SelfWeightBasis::Design
         )
-        .is_empty());
+        .is_err());
     }
 }
 
@@ -430,7 +482,8 @@ fn 支持区間が重複しても割当領域の支持部材へ配る() {
         &m,
         &m.wall_plates[0],
         crate::cascade::SelfWeightBasis::Design,
-    );
+    )
+    .unwrap();
     assert_eq!(out.len(), 1);
     assert_eq!(
         out[0].support,
@@ -483,6 +536,26 @@ fn dl支持反力は総和を保存する() {
             node_weight[n]
         );
     }
+}
+
+#[test]
+fn slit_at_loaded_girder_does_not_block_post_loaded_by_other_wall() {
+    let mut model = split_by_post();
+    model.wall_plates[0].dl_support = Some(sepika_core::model::WallDlSupport::LowerBeam);
+    model.wall_plates[0].self_weight_shares.clear();
+    let post = SecondaryMemberId(0);
+    let before = crate::cascade::solve(&model, |_| 0.0, true).unwrap();
+    assert!(before.members[&post].reactions[0] > 0.0);
+
+    model.wall_plates[0].slit.beam_face[0] = true;
+    assert!(crate::cascade::solve(&model, |_| 0.0, true).is_err());
+    let partial = crate::cascade::solve_for_design(&model, |_| 0.0, true).unwrap();
+    assert!(partial.support_errors()[0].contains("スリット"));
+    assert!(!partial.has_incomplete_dependency(post));
+    assert_eq!(
+        partial.members[&post].reactions,
+        before.members[&post].reactions
+    );
 }
 
 /// 柱の材軸に並走する間柱は、割当領域の再構築で境界から外れ、柱（主架構）が残る。
@@ -545,6 +618,11 @@ fn 柱に並走する間柱は柱の荷重を奪わない() {
 /// ノードは四隅のみで、間柱端は節点を持たない。
 fn midspan_post_bay() -> Model {
     let mut m = bay();
+    let mut section = m.sections[2].clone();
+    section.id = SectionId(3);
+    section.name = "P".into();
+    section.frame_use = Some(FrameSectionUse::Post);
+    m.sections.push(section);
     m.nodes.retain(|n| n.id.0 < 4);
     m.unassigned_posts.push(SecondaryMember {
         display_local_axis: None,
@@ -562,10 +640,45 @@ fn midspan_post_bay() -> Model {
                 position: 0.5,
             },
         ]),
-        section: Some(SectionId(1)),
+        section: Some(SectionId(3)),
         name: "P1".into(),
     });
     m
+}
+
+#[test]
+fn selected_unresolved_wall_support_blocks_dl_without_blocking_wall_weight() {
+    use sepika_core::model::WallDlSupport;
+    let mut model = bay();
+    add_plate(&mut model, 0, [0, 1, 2, 3], [0.0; 4]);
+    model.wall_plates[0].self_weight_shares.clear();
+    model.wall_plates[0].dl_support = Some(WallDlSupport::LowerBeam);
+    let initial = model.wall_plates[0].clone();
+    let assignment = model.wall_assignment_regions.clone();
+    for section in [None, Some(SectionId(2))] {
+        model.elements[2].section = section;
+        assert_eq!(
+            dl_ratios(&model, &model.wall_plates[0]).unwrap(),
+            vec![1.0, 0.0, 0.0, 0.0]
+        );
+        let error = distribute_enclosed_wall_plates(&model).err().unwrap();
+        assert!(
+            error.contains("壁版 0") && error.contains("ElemId(2)"),
+            "{error}"
+        );
+        if section.is_some() {
+            assert!(error.contains("用途"), "{error}");
+            let weight = model.wall_weight(&model.wall_plates[0]).unwrap();
+            assert!((weight.totals.design_n - full_weight()).abs() < 1e-6);
+        }
+        assert_eq!(model.wall_plates[0], initial);
+        assert_eq!(model.wall_assignment_regions, assignment);
+    }
+    model.elements[2].section = Some(SectionId(1));
+    model.elements[3].section = Some(SectionId(2));
+    let loads = distribute_enclosed_wall_plates(&model).unwrap();
+    assert_eq!(loads.primary.len(), 1);
+    assert_eq!(loads.primary[0].elem, ElemId(2));
 }
 
 /// 間柱端が梁の材軸中間にありモデル節点が無くても、割当領域の `SupportBoundary` から
@@ -603,7 +716,8 @@ fn 間柱端が梁中間にある壁版も割当領域の支持部材へ自重�
         &m,
         &m.wall_plates[0],
         crate::cascade::SelfWeightBasis::Design,
-    );
+    )
+    .unwrap();
     assert_eq!(shares.len(), 1);
     assert_eq!(
         shares[0].support,

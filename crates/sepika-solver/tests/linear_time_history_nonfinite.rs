@@ -17,6 +17,7 @@ fn axial_beam() -> Model {
         thick: 1.0,
     }
     .to_section(SectionId(0), "PL-1×1".into());
+    section.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
     section.material = Some(MaterialId(0));
     Model {
         nodes: vec![
@@ -185,6 +186,7 @@ fn linear_time_history_rejects_nonfinite_initial_section_forces_before_observati
     .to_section(SectionId(0), "PL-100×100".into());
     section.material = Some(MaterialId(0));
     model.sections[0] = section;
+    model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
 

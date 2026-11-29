@@ -43,10 +43,16 @@ pub fn fixture(shape: Option<SectionShape>, category: MaterialCategory) -> Model
     );
     section.frame_use = match section.shape {
         Some(SectionShape::RcBeamRect { .. }) => Some(sepika_core::model::FrameSectionUse::Girder),
-        Some(SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. }) => {
-            Some(sepika_core::model::FrameSectionUse::Column)
-        }
-        _ => section.frame_use,
+        Some(
+            SectionShape::RcColumnRect { .. }
+            | SectionShape::RcColumnCircle { .. }
+            | SectionShape::SrcColumnRect { .. }
+            | SectionShape::CftBox { .. }
+            | SectionShape::CftPipe { .. },
+        ) => Some(sepika_core::model::FrameSectionUse::Column),
+        _ => section
+            .frame_use
+            .or(Some(sepika_core::model::FrameSectionUse::Girder)),
     };
     section.material = Some(MaterialId(0));
     section.rebar_material = Some(MaterialId(1));
@@ -171,6 +177,7 @@ pub fn wall_connection_fixture(kind: ElementKind) -> Model {
         ps: 0.0025,
     }
     .to_section(SectionId(2), "W".into());
+    wall.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     wall.material = Some(MaterialId(0));
     model.sections.extend([girder, wall]);
     let node = model.nodes[0].clone();

@@ -19,7 +19,7 @@ fn circular_post_model() -> sepika_core::model::Model {
     }
     .to_section(SectionId(0), "円形断面".into());
     section.material = Some(MaterialId(0));
-    section.frame_use = Some(sepika_core::model::FrameSectionUse::Column);
+    section.frame_use = Some(sepika_core::model::FrameSectionUse::Post);
     section.width = 900.0;
     section.depth = 700.0;
     let ends = [[0.0, 0.0, 0.0], [0.0, 0.0, 3000.0]];

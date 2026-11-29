@@ -132,14 +132,11 @@ fn section(
     section
 }
 
-fn normal_model(kind: RcKind, shared: bool) -> (Model, SectionId) {
+fn normal_model(kind: RcKind) -> (Model, SectionId) {
     let horizontal = matches!(kind, RcKind::Beam);
     let primary_section = SectionId(if horizontal { 1 } else { 0 });
-    let secondary_section = if shared {
-        primary_section
-    } else {
-        SectionId(2)
-    };
+    let secondary_section = SectionId(2);
+    let usage = kind.secondary_kind().section_use();
     let coords = if horizontal {
         [
             [0.0, 0.0, 3000.0],
@@ -174,16 +171,11 @@ fn normal_model(kind: RcKind, shared: bool) -> (Model, SectionId) {
         girder_torsion: GirderTorsionMode::Keep,
         ..Default::default()
     };
-    if shared {
-        model.sections[primary_section.index()] =
-            section(kind, primary_section, 20.0, Some(kind.frame_use()));
-    } else {
-        model.sections[primary_section.index()] =
-            section(kind, primary_section, 0.0, Some(kind.frame_use()));
-        model
-            .sections
-            .push(section(kind, secondary_section, 20.0, None));
-    }
+    model.sections[primary_section.index()] =
+        section(kind, primary_section, 0.0, Some(kind.frame_use()));
+    model
+        .sections
+        .push(section(kind, secondary_section, 20.0, Some(usage)));
     model.nodes = coords
         .into_iter()
         .enumerate()
@@ -274,7 +266,7 @@ fn normal_model(kind: RcKind, shared: bool) -> (Model, SectionId) {
             Box::new(EditSectionShape {
                 section: secondary_section,
                 new_shape: kind.shape(0.0),
-                frame_use: shared.then_some(kind.frame_use()),
+                frame_use: Some(usage),
             })
         ),
         "{:?}",
@@ -303,22 +295,19 @@ fn normal_model(kind: RcKind, shared: bool) -> (Model, SectionId) {
     (model, secondary_section)
 }
 
-fn assert_normal_path(kind: RcKind, shared: bool, label: &str) {
-    let (model, section_id) = normal_model(kind, shared);
+fn assert_normal_path(kind: RcKind, label: &str) {
+    let (model, section_id) = normal_model(kind);
     model.validate().unwrap();
     let secondary = model.beams().chain(model.posts()).next().unwrap();
     assert_eq!(secondary.section, Some(section_id));
     let section = &model.sections[section_id.index()];
-    assert_eq!(section.frame_use, shared.then_some(kind.frame_use()));
+    assert_eq!(section.frame_use, Some(kind.secondary_kind().section_use()));
     assert_eq!(section.shape, Some(kind.shape(0.0)));
     assert!((section.area - kind.expected_area_mm2()).abs() < 1e-8);
-    assert_eq!(
-        model
-            .elements
-            .iter()
-            .any(|element| element.section == Some(section_id)),
-        shared
-    );
+    assert!(!model
+        .elements
+        .iter()
+        .any(|element| element.section == Some(section_id)));
     let path = std::env::temp_dir().join(format!(
         "sepika-rc-purpose-{}-{label}.ovika",
         std::process::id()
@@ -353,44 +342,26 @@ fn assert_normal_path(kind: RcKind, shared: bool, label: &str) {
 }
 
 #[test]
-fn rc_beam_section_is_shared_by_girder_and_secondary_beam() {
-    assert_normal_path(RcKind::Beam, true, "beam-shared");
+fn rc_secondary_beam_uses_its_own_registered_section() {
+    assert_normal_path(RcKind::Beam, "beam");
 }
 
 #[test]
-fn rc_beam_secondary_section_keeps_no_frame_use() {
-    assert_normal_path(RcKind::Beam, false, "beam-none");
+fn rc_rect_post_uses_its_own_registered_section() {
+    assert_normal_path(RcKind::RectColumn, "rect");
 }
 
 #[test]
-fn rc_rect_column_section_is_shared_by_column_and_post() {
-    assert_normal_path(RcKind::RectColumn, true, "rect-shared");
-}
-
-#[test]
-fn rc_rect_column_post_section_keeps_no_frame_use() {
-    assert_normal_path(RcKind::RectColumn, false, "rect-none");
-}
-
-#[test]
-fn rc_circle_column_section_is_shared_by_column_and_post() {
-    assert_normal_path(RcKind::CircleColumn, true, "circle-shared");
-}
-
-#[test]
-fn rc_circle_column_post_section_keeps_no_frame_use() {
-    assert_normal_path(RcKind::CircleColumn, false, "circle-none");
+fn rc_circular_post_uses_its_own_registered_section() {
+    assert_normal_path(RcKind::CircleColumn, "circle");
 }
 
 fn plate_model(wall: bool, numeric: bool) -> Model {
-    let (mut model, _) = normal_model(
-        if wall {
-            RcKind::RectColumn
-        } else {
-            RcKind::Beam
-        },
-        false,
-    );
+    let (mut model, _) = normal_model(if wall {
+        RcKind::RectColumn
+    } else {
+        RcKind::Beam
+    });
     model
         .floor_regions
         .iter_mut()
@@ -411,6 +382,11 @@ fn plate_model(wall: bool, numeric: bool) -> Model {
     } else {
         SectionShape::RcSlab { thickness: 180.0 }.to_section(SectionId(3), "板".into())
     };
+    plate_section.frame_use = Some(if wall {
+        FrameSectionUse::Wall
+    } else {
+        FrameSectionUse::Slab
+    });
     plate_section.material = Some(MaterialId(0));
     if numeric {
         plate_section.shape = None;
@@ -553,14 +529,16 @@ fn rc_frame_sections_reject_plate_assignment_and_shape_edit_without_state_change
         for numeric in [false, true] {
             for kind in [RcKind::Beam, RcKind::RectColumn, RcKind::CircleColumn] {
                 let mut model = plate_model(wall, numeric);
-                model.sections.push(section(kind, SectionId(4), 0.0, None));
+                model
+                    .sections
+                    .push(section(kind, SectionId(4), 0.0, Some(kind.frame_use())));
                 for (command, expected_id) in [
                     (plate_section_command(wall, Some(SectionId(4))), 4),
                     (
                         Box::new(EditSectionShape {
                             section: SectionId(3),
                             new_shape: kind.shape(0.0),
-                            frame_use: None,
+                            frame_use: model.sections[3].frame_use,
                         }) as Box<dyn sepika_edit::EditCommand>,
                         3,
                     ),

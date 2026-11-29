@@ -130,10 +130,7 @@ pub fn save_ovika(path: &Path, model: &Model, extras: OvikaExtras<'_>) -> Result
         .validate_section_properties()
         .map_err(|e| IoError::Decode(e.to_string()))?;
     model
-        .validate_rc_section_usage()
-        .map_err(|e| IoError::Decode(e.to_string()))?;
-    model
-        .validate_secondary_section_usage()
+        .validate_section_uses()
         .map_err(|e| IoError::Decode(e.to_string()))?;
     model
         .validate_member_load_extents()
@@ -279,14 +276,11 @@ pub fn load_ovika(path: &Path) -> Result<OvikaContents, IoError> {
         .validate_section_properties()
         .map_err(|e| IoError::Decode(e.to_string()))?;
     model
-        .validate_attached_slabs()
+        .validate_attached_slabs_geometry()
         .map_err(|e| IoError::Decode(e.to_string()))?;
 
     model
-        .validate_rc_section_usage()
-        .map_err(|e| IoError::Decode(e.to_string()))?;
-    model
-        .validate_secondary_section_usage()
+        .validate_section_uses()
         .map_err(|e| IoError::Decode(e.to_string()))?;
     model
         .validate_member_load_extents()
@@ -485,6 +479,99 @@ mod tests {
         }
     }
 
+    #[test]
+    fn seven_registered_uses_round_trip_and_missing_use_does_not_overwrite() {
+        use sepika_core::ids::SectionId;
+        use sepika_core::model::Section;
+        let mut model = Model::default();
+        for (id, usage) in FrameSectionUse::ALL.into_iter().enumerate() {
+            let mut sec = Section::zero(SectionId(id as u32), usage.label().into());
+            sec.frame_use = Some(usage);
+            model.sections.push(sec);
+        }
+        let path = crate::test_util::test_tmp().join("seven-section-uses.ovika");
+        save_ovika(&path, &model, OvikaExtras::default()).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let loaded = load_ovika(&path).unwrap().model;
+        assert_eq!(loaded.sections, model.sections);
+
+        model.sections[0].frame_use = None;
+        let error = save_ovika(&path, &model, OvikaExtras::default()).unwrap_err();
+        assert!(error.to_string().contains("SectionId(0)") && error.to_string().contains("用途"));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let bytes = rmp_serde::to_vec_named(&model).unwrap();
+        let manifest = Manifest {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            created_by: "test".into(),
+            units: "internal: N-mm-s".into(),
+            entries: vec![crate::manifest::EntryHash {
+                name: "model.msgpack".into(),
+                sha256: sha256_of(&bytes),
+            }],
+        };
+        write_zip_with_manifest(&path, &manifest, &bytes);
+        assert!(load_ovika(&path)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("用途"));
+    }
+
+    #[test]
+    fn ovika_rejects_secondary_kind_in_the_wrong_collection() {
+        let path = crate::test_util::test_tmp().join("secondary-wrong-collection.ovika");
+        save_ovika(&path, &Model::default(), OvikaExtras::default()).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        for assigned in [false, true] {
+            let mut model = Model::default();
+            let kind = if assigned {
+                SecondaryMemberKind::Post
+            } else {
+                SecondaryMemberKind::Beam
+            };
+            model.sections.push(Section {
+                frame_use: Some(kind.section_use()),
+                ..Section::zero(SectionId(0), "二次材".into())
+            });
+            let member = SecondaryMember {
+                id: SecondaryMemberId(42),
+                kind,
+                section: Some(SectionId(0)),
+                ends: SecondaryMemberEnds::Detached([[0.0; 3], [1000.0, 0.0, 0.0]]),
+                ..Default::default()
+            };
+            if assigned {
+                let mut region = FloorRegion::new(FloorRegionId(0), vec![]);
+                region.secondary_beams.push(member);
+                model.floor_regions.push(region);
+            } else {
+                model.unassigned_posts.push(member);
+            }
+            let invalid = |reason: &str| {
+                reason.contains("SecondaryMemberId(42)") && reason.contains("格納先")
+            };
+            assert!(
+                matches!(save_ovika(&path, &model, OvikaExtras::default()), Err(IoError::Decode(reason)) if invalid(&reason))
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            let bytes = rmp_serde::to_vec_named(&model).unwrap();
+            let manifest = Manifest {
+                schema_version: CURRENT_SCHEMA_VERSION,
+                created_by: "test".into(),
+                units: "internal: N-mm-s".into(),
+                entries: vec![crate::manifest::EntryHash {
+                    name: "model.msgpack".into(),
+                    sha256: sha256_of(&bytes),
+                }],
+            };
+            let invalid_path = path.with_file_name("secondary-wrong-collection-input.ovika");
+            write_zip_with_manifest(&invalid_path, &manifest, &bytes);
+            assert!(
+                matches!(load_ovika(&invalid_path), Err(IoError::Decode(reason)) if invalid(&reason))
+            );
+        }
+    }
+
     fn rc_purpose_shapes() -> Vec<(
         SectionShape,
         FrameSectionUse,
@@ -633,6 +720,10 @@ mod tests {
                     }
                 }
                 let expected = |message: &str| {
+                    if mode % 2 != 0 {
+                        return message.contains("SectionId(0)")
+                            && message.contains("用途が未指定");
+                    }
                     message.contains(reason)
                         && (mode < 5
                             || (message.contains("SectionId(0)")
@@ -675,19 +766,23 @@ mod tests {
         let path = crate::test_util::test_tmp().join("rc-purpose-noncanonical-preserved.ovika");
         save_ovika(&path, &Model::default(), OvikaExtras::default()).unwrap();
         let original = std::fs::read(&path).unwrap();
-        for (index, (shape, _, wrong_kind, reason)) in rc_purpose_shapes().into_iter().enumerate() {
+        for (index, (shape, usage, wrong_kind, reason)) in
+            rc_purpose_shapes().into_iter().enumerate()
+        {
             shape.validate_rebar().unwrap();
             for id in [SectionId(7), SectionId(1)] {
                 for assigned in [false, true] {
-                    let section = shape.clone().to_section(id, "RC用途".into());
+                    let mut section = shape.clone().to_section(id, "RC用途".into());
+                    section.frame_use = Some(usage);
                     let mut model = Model {
                         sections: vec![section],
                         ..Default::default()
                     };
                     if id == SectionId(1) {
-                        model
-                            .sections
-                            .push(Section::zero(SectionId(9), "別ID".into()));
+                        model.sections.push(Section {
+                            frame_use: Some(FrameSectionUse::Girder),
+                            ..Section::zero(SectionId(9), "別ID".into())
+                        });
                     }
                     let sm = SecondaryMember {
                         display_local_axis: None,
@@ -720,7 +815,7 @@ mod tests {
                             && message.contains(&format!("SectionId({})", id.0))
                     };
                     assert!(expected(
-                        &model.validate_rc_section_usage().unwrap_err().to_string()
+                        &model.validate_section_uses().unwrap_err().to_string()
                     ));
                     let expected = |message: &str| {
                         message.contains("sections[0]")
@@ -755,7 +850,10 @@ mod tests {
             }
         }
         let general = Model {
-            sections: vec![Section::zero(SectionId(0), "直接入力".into())],
+            sections: vec![Section {
+                frame_use: Some(FrameSectionUse::Post),
+                ..Section::zero(SectionId(0), "直接入力".into())
+            }],
             unassigned_posts: vec![SecondaryMember {
                 id: SecondaryMemberId(674),
                 kind: SecondaryMemberKind::Post,
@@ -948,6 +1046,7 @@ mod tests {
                 .input_section(id, format!("SRC{}", id.0))
                 .unwrap(),
             );
+            model.sections[id.index()].frame_use = Some(FrameSectionUse::Column);
         }
         let path = crate::test_util::test_tmp().join("src_h_manufacture.ovika");
         save_ovika(&path, &model, OvikaExtras::default()).unwrap();
@@ -989,6 +1088,7 @@ mod tests {
                         .input_section(id, format!("フィレット半径・角R{}", id.0))
                         .unwrap(),
                 );
+                model.sections[id.index()].frame_use = Some(FrameSectionUse::Column);
             }
         }
         let path = crate::test_util::test_tmp().join("surface_radii.ovika");
@@ -1136,6 +1236,7 @@ mod tests {
             }
             .to_section(SectionId(0), "LC544".into()),
         );
+        model.sections[0].frame_use = Some(FrameSectionUse::Girder);
         let path = crate::test_util::test_tmp().join("lip-channel544.ovika");
         save_ovika(&path, &model, OvikaExtras::default()).unwrap();
         assert!(model.eq_ignoring_dofmap(&load_ovika(&path).unwrap().model));
@@ -1254,6 +1355,7 @@ mod tests {
         model
             .sections
             .push(shape.to_section(SectionId(0), "H-400x200x9x12".to_string()));
+        model.sections[0].frame_use = Some(FrameSectionUse::Brace);
 
         model.elements.push(ElementData {
             id: ElemId(0),

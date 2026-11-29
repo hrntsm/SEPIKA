@@ -83,7 +83,22 @@ fn wait(app: &mut App) {
 fn representative_manual_study_retains_three_completed_runs() {
     let mut app = fixture();
     let target = target(&app);
-    let candidates = [section(&app, "GY2", Some("2")), section(&app, "b6", None)];
+    let mut girder = app
+        .core
+        .model
+        .sections
+        .iter()
+        .find(|s| s.name == "b6" && s.floor.is_none())
+        .unwrap()
+        .clone();
+    girder.id = SectionId(app.core.model.sections.len() as u32);
+    girder.name = "G-b6".into();
+    girder.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
+    assert!(app.core.scoped.undo.run(
+        &mut app.core.model,
+        Box::new(sepika_edit::AddCatalogSection { section: girder })
+    ));
+    let candidates = [section(&app, "GY2", Some("2")), section(&app, "G-b6", None)];
     let model = app.core.model.clone();
     let path = std::env::var_os("SEPIKA_ISSUE985_OUTPUT")
         .map(std::path::PathBuf::from)
@@ -93,7 +108,7 @@ fn representative_manual_study_retains_three_completed_runs() {
     let s = app
         .create_study("Issue985 G43の既存断面比較".into(), vec![target])
         .unwrap();
-    for (name, section) in [("A GY2", candidates[0]), ("B b6", candidates[1])] {
+    for (name, section) in [("A GY2", candidates[0]), ("B G-b6", candidates[1])] {
         let p = app.create_comparison(s, name.into()).unwrap();
         app.switch_study(Location::Proposal(s, p)).unwrap();
         assert!(app.core.scoped.undo.run(
@@ -340,6 +355,10 @@ fn issue985_representative_candidates_resolve_without_replacement() {
         );
         let section = candidates[0];
         assert_eq!(section.depth, depth);
+        if name == "b6" {
+            assert!(!sepika_edit::valid_study_section(&app.core.model, section));
+            continue;
+        }
         assert!(
             sepika_edit::valid_study_section(&app.core.model, section),
             "候補{name}が検討に割当可能な鉄骨大梁断面である: {section:?}"

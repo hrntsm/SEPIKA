@@ -22,10 +22,7 @@ impl Contacts {
         self.areas.get(&support).copied().unwrap_or(0.0)
     }
 
-    pub(super) fn from_model(
-        model: &Model,
-        secondary: &HashMap<sepika_core::ids::SecondaryMemberId, super::SecondaryQuantity>,
-    ) -> Result<Self, String> {
+    pub(super) fn from_model(model: &Model) -> Result<Self, String> {
         let mut rectangles: HashMap<SupportMemberId, [Vec<Rect>; 2]> = HashMap::new();
         for region in &model.floor_assignment_regions.regions {
             match region.assignment {
@@ -73,7 +70,6 @@ impl Contacts {
                         let side = usize::from((edge.span[1] - edge.span[0]) * winding < 0.0);
                         add_contact(
                             model,
-                            secondary,
                             edge.support,
                             edge.span,
                             (slab_z, horizontal),
@@ -129,7 +125,6 @@ impl Contacts {
                         for (span, side) in local_contact_spans(&pts, a, b, i, span) {
                             add_contact(
                                 model,
-                                secondary,
                                 support,
                                 span,
                                 (slab_z, horizontal),
@@ -233,24 +228,12 @@ fn support_section(model: &Model, support: SupportMemberId) -> Result<Option<&Se
 
 fn add_contact(
     model: &Model,
-    secondary: &HashMap<sepika_core::ids::SecondaryMemberId, super::SecondaryQuantity>,
     support: SupportMemberId,
     span: [f64; 2],
     (slab_z, horizontal): ([f64; 2], bool),
     side: usize,
     out: &mut HashMap<SupportMemberId, [Vec<Rect>; 2]>,
 ) -> Result<(), String> {
-    let (support, span, side) = match support {
-        SupportMemberId::Secondary(id) => match secondary[&id].materialized {
-            Some((elem, reverse)) => (
-                SupportMemberId::Primary(elem),
-                if reverse { span.map(|s| 1.0 - s) } else { span },
-                if reverse { 1 - side } else { side },
-            ),
-            None => (support, span, side),
-        },
-        _ => (support, span, side),
-    };
     let (a, b) = model
         .support_member_axis(support)
         .ok_or_else(|| format!("支持材 {support:?}: 材軸の参照が不明です"))?;

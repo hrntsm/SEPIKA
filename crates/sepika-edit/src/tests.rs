@@ -888,7 +888,8 @@ fn test_edit_section_shape_roundtrip() {
         web_thick: 10.0,
         flange_thick: 15.0,
     };
-    let sec = shape1.to_section(SectionId(0), "H-300".into());
+    let mut sec = shape1.to_section(SectionId(0), "H-300".into());
+    sec.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
     let area_h = sec.area;
     model.sections.push(sec);
 
@@ -955,6 +956,7 @@ fn test_edit_section_shape_rejects_use_change_for_references() {
     assert_eq!(model.sections[0], old);
 
     model.elements.clear();
+    model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Beam);
     model
         .unassigned_beams
         .push(sepika_core::model::SecondaryMember {
@@ -988,7 +990,7 @@ fn test_edit_section_shape_rejects_use_change_for_references() {
         .apply(&mut model)
         .is_noop());
     }
-    assert!(stack.run(
+    assert!(!stack.run(
         &mut model,
         Box::new(EditSectionShape {
             section: SectionId(0),
@@ -996,7 +998,10 @@ fn test_edit_section_shape_rejects_use_change_for_references() {
             frame_use: None,
         }),
     ));
-    assert_eq!(model.sections[0].frame_use, None);
+    assert_eq!(
+        model.sections[0].frame_use,
+        Some(sepika_core::model::FrameSectionUse::Beam)
+    );
 }
 
 #[test]
@@ -1015,9 +1020,10 @@ fn editing_a_wall_section_preserves_its_wall_reference() {
         ps: 0.0,
     };
     let mut model = Model::default();
-    model
-        .sections
-        .push(old_shape.to_section(SectionId(0), "W".into()));
+    model.sections.push(sepika_core::model::Section {
+        frame_use: Some(sepika_core::model::FrameSectionUse::Wall),
+        ..old_shape.to_section(SectionId(0), "W".into())
+    });
     model.elements.push(ElementData {
         id: ElemId(0),
         kind: ElementKind::Wall,
@@ -1037,7 +1043,7 @@ fn editing_a_wall_section_preserves_its_wall_reference() {
     assert!(!EditSectionShape {
         section: SectionId(0),
         new_shape: new_shape.clone(),
-        frame_use: None,
+        frame_use: Some(sepika_core::model::FrameSectionUse::Wall),
     }
     .apply(&mut model)
     .is_noop());
@@ -1109,7 +1115,8 @@ fn test_duplicate_section_for_member_roundtrip() {
         web_thick: 10.0,
         flange_thick: 15.0,
     };
-    let sec = shape.to_section(SectionId(0), "H-300".into());
+    let mut sec = shape.to_section(SectionId(0), "H-300".into());
+    sec.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
     model.sections.push(sec);
 
     model.elements.push(ElementData {
@@ -1140,6 +1147,7 @@ fn test_duplicate_section_for_member_roundtrip() {
     stack.redo(&mut model);
     assert_eq!(model.sections.len(), 2);
     assert_eq!(model.elements[0].section, Some(SectionId(1)));
+    assert_eq!(model.sections[0].frame_use, model.sections[1].frame_use);
 }
 
 #[test]
@@ -1193,7 +1201,7 @@ fn test_duplicate_section_no_section_noop() {
 /// 形状を持たない最小の断面（材料参照の検証用）。
 fn bare_section(id: SectionId, material: Option<MaterialId>) -> sepika_core::model::Section {
     sepika_core::model::Section {
-        frame_use: None,
+        frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
         id,
         name: format!("S{}", id.0),
         area: 100.0,
@@ -1266,9 +1274,7 @@ fn test_delete_section_in_use_is_noop_and_renumbers() {
         };
         if referenced {
             for i in 0..2u32 {
-                let mut section = bare_section(SectionId(i), None);
-                section.frame_use = (i == 1).then_some(FrameSectionUse::Girder);
-                model.sections.push(section);
+                model.sections.push(bare_section(SectionId(i), None));
             }
             model.elements[0].section = Some(SectionId(1));
         } else {
@@ -1282,6 +1288,7 @@ fn test_delete_section_in_use_is_noop_and_renumbers() {
                 }
                 .to_section(SectionId(0), "H-300".into()),
             );
+            model.sections[0].frame_use = Some(FrameSectionUse::Girder);
         }
         let mut stack = UndoStack::new();
         if referenced {
@@ -1316,7 +1323,7 @@ fn test_delete_section_referenced_by_beam() {
     let mut model = seeded_model(4, 0);
     for i in 0..2u32 {
         let mut section = bare_section(SectionId(i), None);
-        section.frame_use = (i == 1).then_some(sepika_core::model::FrameSectionUse::Girder);
+        section.frame_use = Some(sepika_core::model::FrameSectionUse::Beam);
         model.sections.push(section);
     }
     let mut region = sepika_core::model::FloorRegion::new(
@@ -1343,6 +1350,9 @@ fn test_delete_section_referenced_by_beam() {
     stack.run(&mut model, Box::new(DeleteSection { id: SectionId(1) }));
     assert_eq!(model.sections.len(), 2, "小梁参照中の断面は削除されない");
 
+    let mut wall = bare_section(SectionId(2), None);
+    wall.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
+    model.sections.push(wall);
     model.wall_plates.push(WallPlate {
         src_wall_detailing_confirmed: false,
         src_steel_plate: None,
@@ -1350,7 +1360,7 @@ fn test_delete_section_referenced_by_beam() {
         self_weight_shares: Vec::new(),
         id: WallPlateId(0),
         shape: WallPlateShape::Enclosed,
-        section: Some(SectionId(1)),
+        section: Some(SectionId(2)),
         opening_area: 0.0,
         opening_weight: 0.0,
         openings: Vec::new(),
@@ -1359,13 +1369,13 @@ fn test_delete_section_referenced_by_beam() {
     });
 
     stack.run(&mut model, Box::new(DeleteSection { id: SectionId(0) }));
-    assert_eq!(model.sections.len(), 1);
+    assert_eq!(model.sections.len(), 2);
     assert_eq!(
         model.floor_regions[0].secondary_beams[0].section,
         Some(SectionId(0)),
         "小梁の断面参照が繰り上がりに追随"
     );
-    assert_eq!(model.wall_plates[0].section, Some(SectionId(0)));
+    assert_eq!(model.wall_plates[0].section, Some(SectionId(1)));
 }
 
 #[test]
@@ -1540,6 +1550,7 @@ fn test_set_slab_section_roundtrip() {
 
     let mut model = square_with_region();
     model.sections.push(bare_section(SectionId(0), None));
+    model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     let region = model.floor_assignment_regions.regions[0].id;
     let mut stack = UndoStack::new();
     assert!(stack.run(
@@ -1585,6 +1596,7 @@ fn test_slab_section_reference_is_guarded_and_shifted() {
     for i in 0..2u32 {
         model.sections.push(bare_section(SectionId(i), None));
     }
+    model.sections[1].frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     let region = model.floor_assignment_regions.regions[0].id;
     let mut stack = UndoStack::new();
     assert!(stack.run(
@@ -2845,7 +2857,7 @@ fn model_with_enclosed_wall_plate() -> Model {
         });
     }
     model.sections.push(Section {
-        frame_use: None,
+        frame_use: Some(sepika_core::model::FrameSectionUse::Wall),
         id: SectionId(0),
         name: "壁 t150".into(),
         area: 150.0 * 3000.0,
@@ -4020,6 +4032,7 @@ fn test_delete_section_material_shift_and_guard_secondary_refs() {
     let mut sm = make_sm(0, sepika_core::model::SecondaryMemberKind::Beam);
     sm.name = "小梁".into();
     sm.section = Some(SectionId(1));
+    model.sections[1].frame_use = Some(sepika_core::model::FrameSectionUse::Beam);
     model.unassigned_beams.push(sm);
     let mut stack = UndoStack::new();
 
@@ -4221,7 +4234,8 @@ fn test_edit_section_shape_keeps_name_and_floor() {
 fn test_add_catalog_section_rejects_duplicate_key() {
     let mut model = Model::default();
     let mut stack = UndoStack::new();
-    let sec = h_shape().to_section(SectionId(0), "H-300x150x6.5x9".into());
+    let mut sec = h_shape().to_section(SectionId(0), "H-300x150x6.5x9".into());
+    sec.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
 
     stack.run(
         &mut model,
@@ -4684,6 +4698,8 @@ fn test_copy_story_assigns_sections_with_target_floor_name() {
 
     let mut stack = UndoStack::new();
     assert!(stack.run(&mut model, Box::new(cmd)));
+    let inserted = IdChange::SectionInserted(SectionId(n_sections as u32));
+    assert_eq!(stack.id_changes(), &[inserted]);
     let copied = model
         .sections
         .iter()
@@ -4699,12 +4715,19 @@ fn test_copy_story_assigns_sections_with_target_floor_name() {
     assert!(model.validate().is_ok(), "{:?}", model.validate());
 
     stack.undo(&mut model);
+    assert_eq!(
+        stack.id_changes(),
+        &[IdChange::SectionRemoved(SectionId(n_sections as u32))]
+    );
     assert_eq!(model.sections.len(), n_sections, "複製した断面が消える");
     assert!(model
         .elements
         .iter()
         .filter(|e| model.member_story(e) == Some(StoryId(2)))
         .all(|e| e.section.is_none()));
+    stack.redo(&mut model);
+    assert_eq!(stack.id_changes(), &[inserted]);
+    assert_eq!(model.sections.len(), n_sections + 1);
 }
 
 /// 階への複製を 2 回実行しても、荷重が二重にならない（足すのではなく載せ替える）。
@@ -5424,6 +5447,7 @@ fn test_copy_story_distinguishes_brace_from_girder() {
         .expect("2F のブレース");
     let sec = SectionId(model.sections.len() as u32);
     let mut br = bare_section(sec, None);
+    br.frame_use = Some(sepika_core::model::FrameSectionUse::Brace);
     br.name = "BR1".into();
     br.floor = Some("2F".into());
     model.sections.push(br);
@@ -5663,6 +5687,7 @@ fn push_cft_section(model: &mut Model) -> SectionId {
         }
         .to_section(id, "CFT".into()),
     );
+    model.sections[id.index()].frame_use = Some(sepika_core::model::FrameSectionUse::Column);
     id
 }
 
@@ -5675,9 +5700,8 @@ fn push_steel_section(model: &mut Model) -> SectionId {
     id
 }
 
-/// 未割当小梁の追加・削除を確認する（D6）。
 #[test]
-fn add_delete_unassigned_beam() {
+fn 未割当小梁と間柱を削除してundo_redoできる() {
     use sepika_core::model::SecondaryMemberKind;
     let mut model = seeded_model(4, 1);
     let mut stack = UndoStack::new();
@@ -5703,6 +5727,17 @@ fn add_delete_unassigned_beam() {
     stack.undo(&mut model);
     assert_eq!(model.unassigned_beams.len(), 2);
     assert!(model.validate().is_ok());
+    stack.redo(&mut model);
+    assert_eq!(model.unassigned_beams.len(), 1);
+
+    let post = make_sm(2, SecondaryMemberKind::Post);
+    assert!(stack.run(&mut model, Box::new(AddUnassignedPost { sm: post.clone() }),));
+    assert!(stack.run(&mut model, Box::new(DeleteUnassignedPost { index: 0 })));
+    assert!(model.unassigned_posts.is_empty());
+    stack.undo(&mut model);
+    assert_eq!(model.unassigned_posts, [post]);
+    stack.redo(&mut model);
+    assert!(model.unassigned_posts.is_empty());
 }
 
 /// 床領域小梁リストの全置換と undo。
@@ -5714,7 +5749,7 @@ fn set_floor_region_secondary_beams_roundtrip() {
         FloorRegionId(0),
         vec![NodeId(0), NodeId(1)],
     ));
-    let beam = make_sm(0, SecondaryMemberKind::Beam);
+    let beam = make_sm(1, SecondaryMemberKind::Beam);
     let mut stack = UndoStack::new();
     stack.run(
         &mut model,
@@ -5899,6 +5934,7 @@ fn set_floor_region_beam_section() {
     use sepika_core::model::SecondaryMemberKind;
     let mut model = seeded_model(4, 1);
     model.sections.push(bare_section(SectionId(0), None));
+    model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Beam);
     model.floor_regions.push(FloorRegion::new(
         FloorRegionId(0),
         vec![NodeId(0), NodeId(1)],
@@ -5983,9 +6019,12 @@ fn test_copy_story_rejects_horizontal_primary_cft() {
         overwrite: true,
     };
     let report = cmd.preview(&model);
-    assert!(report.sections_rejected > 0, "{report:?}");
+    assert!(!report.changed());
+    let reason = report.rejection.unwrap();
+    assert!(reason.contains("CFT"), "{reason}");
     let mut stack = UndoStack::new();
     assert!(!stack.run(&mut model, Box::new(cmd)));
+    assert_eq!(stack.last_error(), Some(reason.as_str()));
     assert!(model
         .elements
         .iter()
@@ -6010,7 +6049,7 @@ fn test_copy_story_rejects_horizontal_primary_cft() {
 }
 
 #[test]
-fn test_copy_story_rejects_resolved_cft_for_primary_target() {
+fn copy_story_reports_resolved_use_mismatch_and_preserves_target_assignment() {
     use crate::{CopyStory, CopyTargets};
     use sepika_core::frame_gen::{frame_model, FrameSpec};
     use sepika_core::ids::StoryId;
@@ -6054,11 +6093,11 @@ fn test_copy_story_rejects_resolved_cft_for_primary_target() {
     let source_section = push_steel_section(&mut model);
     model.sections[source_section.index()].name = "階コピー検証".into();
     model.sections[source_section.index()].floor = Some(model.stories[1].name.clone());
-    let target_section = push_cft_section(&mut model);
-    model.sections[target_section.index()].name = "階コピー検証".into();
-    model.sections[target_section.index()].floor = Some(model.stories[2].name.clone());
-    model.sections[target_section.index()].frame_use =
-        Some(sepika_core::model::FrameSectionUse::Girder);
+    let reused = push_steel_section(&mut model);
+    model.sections[reused.index()].name = "階コピー検証".into();
+    model.sections[reused.index()].floor = Some(model.stories[2].name.clone());
+    model.sections[reused.index()].frame_use = Some(sepika_core::model::FrameSectionUse::Column);
+    let target_section = push_steel_section(&mut model);
     model.elements[source.id.index()].section = Some(source_section);
     model.elements[target.index()].section = Some(target_section);
 
@@ -6071,12 +6110,28 @@ fn test_copy_story_rejects_resolved_cft_for_primary_target() {
         },
         overwrite: true,
     };
+    assert!(model.validate().is_ok());
     let report = cmd.preview(&model);
-    assert!(report.sections_rejected > 0, "{report:?}");
+    assert_eq!(report.sections_rejected, 1, "{report:?}");
+    let expected = |message: &str| {
+        message.contains(&format!("ElemId({})", target.0))
+            && message.contains("「大梁」から「柱」")
+            && message.contains("明示解除")
+    };
+    assert!(expected(&report.summary()), "{report:?}");
     assert_eq!(model.elements[target.index()].section, Some(target_section));
 
+    let skip = CopyStory {
+        overwrite: false,
+        to: cmd.to.clone(),
+        ..cmd
+    };
     let mut stack = UndoStack::new();
     assert!(!stack.run(&mut model, Box::new(cmd)));
+    assert!(expected(stack.last_error().unwrap()));
+    assert!(!stack.can_undo());
+    assert_eq!(skip.preview(&model).sections_rejected, 0);
+    assert!(!stack.run(&mut model, Box::new(skip)));
     assert_eq!(model.elements[target.index()].section, Some(target_section));
 }
 
@@ -6253,6 +6308,7 @@ fn set_wall_region_post_section_accepts_steel() {
     use sepika_core::model::{SecondaryMemberKind, WallRegion};
     let mut model = seeded_model(4, 1);
     model.sections.push(bare_section(SectionId(0), None));
+    model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Post);
     model
         .wall_regions
         .push(WallRegion::new(WallRegionId(0), vec![NodeId(0), NodeId(1)]));
@@ -6304,6 +6360,7 @@ fn add_unassigned_beam_accepts_steel_section() {
     use sepika_core::model::SecondaryMemberKind;
     let mut model = seeded_model(4, 1);
     let steel = push_steel_section(&mut model);
+    model.sections[steel.index()].frame_use = Some(sepika_core::model::FrameSectionUse::Beam);
     let mut sm = make_sm(0, SecondaryMemberKind::Beam);
     sm.section = Some(steel);
     let mut stack = UndoStack::new();
@@ -6403,6 +6460,7 @@ fn place_secondary_member_accepts_steel_section() {
     ));
     model.rebuild_floor_assignment_regions();
     let steel = push_steel_section(&mut model);
+    model.sections[steel.index()].frame_use = Some(sepika_core::model::FrameSectionUse::Beam);
     let anchor = |elem: u32, position: f64| SecondaryMemberAnchor {
         support: SupportMemberId::Primary(ElemId(elem)),
         position,
@@ -6437,10 +6495,13 @@ fn test_copy_story_secondary_creates_unassigned_beam() {
         .filter(|n| n.story == Some(StoryId(1)))
         .map(|n| n.id)
         .collect();
-    let ends = sepika_core::model::SecondaryMemberEnds::Detached([
-        model.nodes[n2f[0].index()].coord,
-        model.nodes[n2f[1].index()].coord,
-    ]);
+    let first = model.nodes[n2f[0].index()].coord;
+    let diagonal = n2f
+        .iter()
+        .map(|n| model.nodes[n.index()].coord)
+        .find(|p| p[0] != first[0] && p[1] != first[1])
+        .unwrap();
+    let ends = sepika_core::model::SecondaryMemberEnds::Detached([first, diagonal]);
     model
         .unassigned_beams
         .push(sepika_core::model::SecondaryMember {
@@ -6455,9 +6516,7 @@ fn test_copy_story_secondary_creates_unassigned_beam() {
         });
     assert!(model.validate().is_ok(), "前提: {:?}", model.validate());
 
-    let mut stack = UndoStack::new();
-    assert!(stack.run(
-        &mut model,
+    let command = || {
         Box::new(CopyStory {
             from: StoryId(1),
             to: vec![StoryId(2)],
@@ -6466,14 +6525,47 @@ fn test_copy_story_secondary_creates_unassigned_beam() {
                 ..Default::default()
             },
             overwrite: true,
-        }),
-    ));
+        })
+    };
+    let mut duplicate = model.clone();
+    duplicate.unassigned_beams[0].ends = sepika_core::model::SecondaryMemberEnds::Detached([
+        first,
+        model.nodes[n2f[1].index()].coord,
+    ]);
+    let before = duplicate.clone();
+    let preview = command().preview(&duplicate);
+    assert!(preview.summary().contains("完全に重複"));
+    let mut stack = UndoStack::new();
+    assert!(!stack.run(&mut duplicate, command()));
+    assert!(duplicate.eq_ignoring_dofmap(&before));
+    assert!(!stack.can_undo());
+
+    let section = push_steel_section(&mut model);
+    model.sections[section.index()].frame_use = Some(sepika_core::model::FrameSectionUse::Beam);
+    model.sections[section.index()].floor = Some("2F".into());
+    let conflicting_section = push_steel_section(&mut model);
+    model.sections[conflicting_section.index()].floor = Some("3F".into());
+    model.unassigned_beams[0].section = Some(section);
+    let before = model.clone();
+    let preview = command().preview(&model);
+    assert_eq!(preview.secondary_created, 1);
+    assert_eq!(preview.sections_rejected, 1);
+    let reason = preview.summary();
+    for label in ["3F の新規小梁", "S (3F)", "大梁", "一致しません"] {
+        assert!(reason.contains(label), "{reason}");
+    }
+
+    assert!(stack.run(&mut model, command()), "{:?}", stack.last_error());
     assert_eq!(model.unassigned_beams.len(), 2, "3F へ 1 本複製される");
+    assert_eq!(model.unassigned_beams[1].section, None);
+    assert_eq!(model.sections, before.sections);
     assert!(model.validate().is_ok(), "{:?}", model.validate());
 
+    let copied = model.clone();
     stack.undo(&mut model);
-    assert_eq!(model.unassigned_beams.len(), 1);
-    assert!(model.validate().is_ok());
+    assert!(model.eq_ignoring_dofmap(&before));
+    stack.redo(&mut model);
+    assert!(model.eq_ignoring_dofmap(&copied));
 }
 
 /// 階コピーで新規作成する二次部材にも CFT 割当拒否を適用する。
@@ -6516,42 +6608,30 @@ fn test_copy_story_rejects_secondary_cft() {
         },
         overwrite: true,
     };
-    let report = cmd.preview(&model);
-    assert_eq!(report.sections_rejected, 2);
-    assert_eq!(report.secondary_created, 1);
+    let before = model.clone();
     let mut stack = UndoStack::new();
-    assert!(stack.run(&mut model, Box::new(cmd)));
-    assert_eq!(
-        model
-            .unassigned_beams
-            .iter()
-            .filter(|sm| sm.name == "CFT小梁")
-            .count(),
-        2,
-        "3F の小梁が作られる"
-    );
-    assert_eq!(
-        model
-            .unassigned_beams
-            .iter()
-            .filter(|sm| sm.name == "CFT小梁")
-            .filter(|sm| sm.section.is_none())
-            .count(),
-        1
-    );
+    assert!(!stack.run(&mut model, Box::new(cmd)));
+    assert!(stack.last_error().unwrap().contains("CFT"));
+    assert!(model.eq_ignoring_dofmap(&before));
+    assert!(!stack.can_undo());
 }
 
-/// CFT 床板を上書きすると、既存床板の断面も解除し、preview と実行結果を一致させる。
 #[test]
-fn test_copy_story_overwrite_cft_slab_clears_existing_section_idempotently() {
+fn test_copy_story_overwrite_incompatible_slab_keeps_existing_section() {
     use crate::{CopyStory, CopyTargets};
     use sepika_core::frame_gen::{frame_model, FrameSpec};
     use sepika_core::ids::StoryId;
 
     let mut model = frame_model(&FrameSpec::default()).unwrap();
     assign_node_stories(&mut model);
-    let cft = push_cft_section(&mut model);
+    let section = model.sections[0].id;
+    model.sections[0].floor = Some("2F".into());
+    let conflict = push_steel_section(&mut model);
+    model.sections[conflict.index()].name = model.sections[0].name.clone();
+    model.sections[conflict.index()].floor = Some("3F".into());
     let target_section = push_steel_section(&mut model);
+    model.sections[target_section.index()].frame_use =
+        Some(sepika_core::model::FrameSectionUse::Slab);
     let source_slab = model
         .slabs
         .iter()
@@ -6576,7 +6656,7 @@ fn test_copy_story_overwrite_cft_slab_clears_existing_section_idempotently() {
         })
         .expect("3F の床板がある")
         .id;
-    model.slabs[source_slab.index()].plate.section = Some(cft);
+    model.slabs[source_slab.index()].plate.section = Some(section);
     model.slabs[target_slab.index()].plate.section = Some(target_section);
 
     let cmd = CopyStory {
@@ -6589,29 +6669,14 @@ fn test_copy_story_overwrite_cft_slab_clears_existing_section_idempotently() {
         overwrite: true,
     };
     let preview = cmd.preview(&model);
-    assert_eq!(preview.sections_rejected, 1);
-    assert_eq!(preview.sections_cleared, 1);
+    assert!(preview.sections_rejected >= 1);
+    assert_eq!(preview.sections_cleared, 0);
+    let mut stack = UndoStack::new();
+    stack.run(&mut model, Box::new(cmd));
     assert_eq!(
         model.slabs[target_slab.index()].plate.section,
         Some(target_section)
     );
-
-    let mut stack = UndoStack::new();
-    assert!(stack.run(&mut model, Box::new(cmd)));
-    assert_eq!(model.slabs[target_slab.index()].plate.section, None);
-
-    let second = CopyStory {
-        from: StoryId(1),
-        to: vec![StoryId(2)],
-        targets: CopyTargets {
-            sections: true,
-            ..Default::default()
-        },
-        overwrite: true,
-    };
-    let second_preview = second.preview(&model);
-    assert_eq!(second_preview.sections_cleared, 0);
-    assert!(!stack.run(&mut model, Box::new(second)));
 }
 
 /// 大梁の材軸中間へアンカーした（端に節点を持たない）二次部材は複製できない。
@@ -7007,6 +7072,7 @@ fn test_set_slab_section_sets_and_clears_section() {
 
     let mut model = seeded_model(4, 0);
     model.sections.push(bare_section(SectionId(0), None));
+    model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     model.slabs.push(Slab {
         id: SlabId(0),
         shape: SlabShape::Enclosed,
@@ -7276,21 +7342,7 @@ fn test_copy_story_rejects_cft_slab_section_and_reports_it() {
         .expect("2F の床板");
     let cft = push_cft_section(&mut model);
     model.slabs[src].plate.section = Some(cft);
-    let to_z = model.stories[2].sl_mm().unwrap();
-    let doomed: Vec<_> = model
-        .slabs
-        .iter()
-        .filter(|sl| {
-            sl.boundary_nodes(&model)
-                .is_some_and(|b| (model.nodes[b[0].index()].coord[2] - to_z).abs() < 1.0)
-        })
-        .map(|sl| sl.id)
-        .collect();
-    for id in doomed.into_iter().rev() {
-        crate::DeleteSlab { id }.apply(&mut model);
-    }
-
-    let report = CopyStory {
+    let cmd = CopyStory {
         from: StoryId(1),
         to: vec![StoryId(2)],
         targets: CopyTargets {
@@ -7298,13 +7350,14 @@ fn test_copy_story_rejects_cft_slab_section_and_reports_it() {
             ..Default::default()
         },
         overwrite: true,
-    }
-    .preview(&model);
-    assert!(report.sections_rejected > 0, "{report:?}");
-    assert!(
-        report.slabs_created > 0,
-        "CFT 床板も形状は複製する: {report:?}"
-    );
+    };
+    let report = cmd.preview(&model);
+    assert!(!report.changed());
+    let reason = report.rejection.unwrap();
+    assert!(reason.contains("CFT"), "{reason}");
+    let mut undo = UndoStack::new();
+    assert!(!undo.run(&mut model, Box::new(cmd)));
+    assert_eq!(undo.last_error(), Some(reason.as_str()));
 }
 
 /// 取り付く壁版（`Line` アンカー）を追加し、undo で消える。
@@ -8410,42 +8463,6 @@ fn 複合編集全体を拒否した場合はid変更も履歴も確定しない
 }
 
 #[test]
-fn 階コピーの断面復元は末尾の挿入削除情報を返す() {
-    let mut model = Model {
-        sections: (0..3).map(|id| bare_section(SectionId(id), None)).collect(),
-        ..Default::default()
-    };
-    let mut before = model.clone();
-    before.sections.truncate(1);
-    let mut undo = UndoStack::new();
-    assert!(undo.run(&mut model, Box::new(RestoreModel { old: before })));
-    assert_eq!(
-        undo.id_changes(),
-        &[
-            IdChange::SectionRemoved(SectionId(2)),
-            IdChange::SectionRemoved(SectionId(1)),
-        ]
-    );
-    undo.undo(&mut model);
-    assert_eq!(
-        undo.id_changes(),
-        &[
-            IdChange::SectionInserted(SectionId(1)),
-            IdChange::SectionInserted(SectionId(2)),
-        ]
-    );
-    undo.redo(&mut model);
-    assert_eq!(model.sections.len(), 1);
-    assert_eq!(
-        undo.id_changes(),
-        &[
-            IdChange::SectionRemoved(SectionId(2)),
-            IdChange::SectionRemoved(SectionId(1)),
-        ]
-    );
-}
-
-#[test]
 fn rc_reference_selection_undo_redo_preserves_hysteresis() {
     use sepika_core::model::{HysteresisModel, RcBeamReference};
     let mut model = seeded_model(2, 1);
@@ -8501,7 +8518,8 @@ fn supplied_rc_depth_edit_preserves_shape_geometry_and_other_properties() {
             },
         },
     };
-    let original = shape.to_section(SectionId(0), "RC幾何".into());
+    let mut original = shape.to_section(SectionId(0), "RC幾何".into());
+    original.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
     let mut model = Model::default();
     model.sections.push(original.clone());
     let mut stack = UndoStack::new();
@@ -8563,6 +8581,7 @@ fn secondary_cft_assignment_placement_and_shape_changes_leave_model_and_undo_unc
             for assigned in [false, true] {
                 let mut model = seeded_model(4, 1);
                 model.sections.push(bare_section(SectionId(0), None));
+                model.sections[0].frame_use = Some(kind.section_use());
                 let mut section = shape.clone().to_section(SectionId(1), "CFT".into());
                 section.frame_use = Some(FrameSectionUse::Column);
                 model.sections.push(section);
@@ -8598,6 +8617,7 @@ fn secondary_cft_assignment_placement_and_shape_changes_leave_model_and_undo_unc
                     let mut model = model.clone();
                     if !cft {
                         model.sections[1].shape = None;
+                        model.sections[1].frame_use = Some(kind.section_use());
                     }
                     let before = model;
                     let mut commands: Vec<Box<dyn EditCommand>> = vec![
@@ -8608,10 +8628,10 @@ fn secondary_cft_assignment_placement_and_shape_changes_leave_model_and_undo_unc
                             } else {
                                 allowed_shape.clone()
                             },
-                            frame_use: Some(if !cft && kind == SecondaryMemberKind::Beam {
-                                FrameSectionUse::Girder
-                            } else {
+                            frame_use: Some(if cft {
                                 FrameSectionUse::Column
+                            } else {
+                                kind.section_use()
                             }),
                         }),
                         Box::new(PlaceSecondaryMember {
@@ -9454,10 +9474,12 @@ mod rc_section_purpose {
     #[test]
     fn rc_secondary_inverse_kinds_reject_creation_assignment_and_referenced_shape_edit() {
         for (shape, correct, wrong_kind, reason) in shapes() {
-            for usage in [None, Some(correct)] {
+            {
+                let usage = Some(correct);
                 for assigned in [false, true] {
                     let mut model = seeded_model(4, 1);
                     model.sections.push(bare_section(SectionId(0), None));
+                    model.sections[0].frame_use = Some(wrong_kind.section_use());
                     let mut section = shape.clone().to_section(SectionId(1), "RC".into());
                     section.frame_use = usage;
                     model.sections.push(section);
@@ -9488,7 +9510,7 @@ mod rc_section_purpose {
                         Box::new(EditSectionShape {
                             section: SectionId(0),
                             new_shape: shape.clone(),
-                            frame_use: usage,
+                            frame_use: Some(wrong_kind.section_use()),
                         }),
                         Box::new(PlaceSecondaryMember {
                             parent: SecondaryParent::Unassigned,
@@ -9587,7 +9609,7 @@ mod rc_section_purpose {
                     .is_some_and(|error| error.contains(reason)));
                 assert!(actual.eq_ignoring_dofmap(&model));
             }
-            let error = model.validate_rc_section_usage().unwrap_err().to_string();
+            let error = model.validate_section_uses().unwrap_err().to_string();
             assert!(
                 error.contains(reason) && error.contains("SectionId(1)"),
                 "{error}"
@@ -9697,9 +9719,10 @@ fn built_box_edit_undo_redo_and_renumber_preserve_horizontal_thickness() {
         corner_r: Some(0.0),
     };
     let mut model = seeded_model(2, 1);
-    model
-        .sections
-        .push(Section::zero(SectionId(0), "未使用".into()));
+    model.sections.push(Section {
+        frame_use: Some(FrameSectionUse::Girder),
+        ..Section::zero(SectionId(0), "未使用".into())
+    });
     let mut s = shape(9.0).to_section(SectionId(1), "BOX".into());
     s.frame_use = Some(FrameSectionUse::Girder);
     model.sections.push(s.clone());

@@ -4,7 +4,18 @@ use super::element::BeamElement;
 use super::stiffness_factors::breakdown_with;
 use crate::frame::section_lookup::{get_material, get_section, sec_material};
 use sepika_core::ids::NodeId;
-use sepika_core::model::Model;
+use sepika_core::model::{ElementKind, FrameSectionUse, Model};
+
+pub(crate) enum BeamPropertyError {
+    WallSupport(String),
+    Other(String),
+}
+
+impl From<String> for BeamPropertyError {
+    fn from(reason: String) -> Self {
+        Self::Other(reason)
+    }
+}
 
 /// 材軸長 [mm] から節点芯・危険断面の端部フェース・材中央・付帯情報の断面位置 ξ を昇順で返す。
 /// ξ は材軸の正規化座標で、長さが 1e-12 mm 以下では節点芯と材中央を返す。
@@ -34,7 +45,9 @@ impl BeamElement {
 
     /// 採用 G [N/mm²]・可撓部剛性の不正や、床板の協力・合成剛性の未確定は部材ID付きエラー。
     pub fn try_new(data: &sepika_core::model::ElementData, model: &Model) -> Result<Self, String> {
-        let beam = Self::resolve_properties(data, model)?;
+        let beam = Self::resolve_properties(data, model).map_err(|error| match error {
+            BeamPropertyError::WallSupport(reason) | BeamPropertyError::Other(reason) => reason,
+        })?;
         if matches!(data.kind, sepika_core::model::ElementKind::Beam) {
             beam.checked_stiffness_flex_raw()?;
         }
@@ -44,13 +57,14 @@ impl BeamElement {
     pub(crate) fn resolve_properties(
         data: &sepika_core::model::ElementData,
         model: &Model,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, BeamPropertyError> {
         if model.primary_frame_axis_ends(data)?.is_some() && model.element_material(data).is_none()
         {
             return Err(format!(
                 "部材 ID {} i/j端の材料: 未指定または参照先がありません",
                 data.id.0
-            ));
+            )
+            .into());
         }
         let geom = crate::transform::EndGeometry::try_of_element(data, model)?;
         let [n0, n1] = geom.nodes;
@@ -112,7 +126,8 @@ impl BeamElement {
             return Err(format!(
                 "部材 ID {} の弾性梁のせん断弾性係数 G は正の有限値が必要です",
                 data.id.0
-            ));
+            )
+            .into());
         }
         let a_stiff = composite.map_or(sec.area, |p| p.area_ax);
         let (sec_iy, sec_iz, j, sec_as_y, sec_as_z) = match &composite {
@@ -149,6 +164,17 @@ impl BeamElement {
         };
         if !misc_walls.is_empty() {
             let is_vertical_member = sepika_core::geom::is_vertical_axis(p0, p1);
+            let require_wall_support = |wall, part, expected| {
+                if data.kind != ElementKind::Beam {
+                    return Ok(());
+                }
+                sec.require_use(expected).map_err(|reason| {
+                    BeamPropertyError::WallSupport(format!(
+                        "壁版 {wall} の{part}合成・部材 ID {}: {reason}",
+                        data.id.0
+                    ))
+                })
+            };
 
             let same_pair = |a: [NodeId; 2], b: (NodeId, NodeId)| -> bool {
                 (a[0] == b.0 && a[1] == b.1) || (a[0] == b.1 && a[1] == b.0)
@@ -187,6 +213,7 @@ impl BeamElement {
                         if lww <= 0.0 {
                             continue;
                         }
+                        require_wall_support(wall.plate.0, "袖壁", FrameSectionUse::Column)?;
                         let e_wall = wall.bottom_dir;
                         let dot_ey_signed = axis.rot[1][0] * e_wall[0]
                             + axis.rot[1][1] * e_wall[1]
@@ -243,6 +270,7 @@ impl BeamElement {
                     if hw <= 0.0 {
                         continue;
                     }
+                    require_wall_support(wall.plate.0, "腰壁・垂れ壁", FrameSectionUse::Girder)?;
                     let aw = wall.t * hw;
                     let e_i = sign * (d_beam / 2.0 + hw / 2.0);
                     let self_i = wall.t * hw.powi(3) / 12.0;

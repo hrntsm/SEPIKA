@@ -120,16 +120,14 @@ pub struct AddSectionShape {
 
 impl EditCommand for AddSectionShape {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        if self.new_id.index() != model.sections.len() {
+            return Box::new(crate::RejectedEdit(format!(
+                "SectionId({}): 新規断面の ID が末尾と一致しません",
+                self.new_id.0
+            )));
+        }
         if let Err(reason) = self.shape.validate_corner_radius_input() {
             return Box::new(crate::RejectedEdit(reason));
-        }
-        let non_frame = matches!(
-            &self.shape,
-            sepika_core::section_shape::SectionShape::RcWall { .. }
-                | sepika_core::section_shape::SectionShape::RcSlab { .. }
-        );
-        if (!non_frame && self.frame_use.is_none()) || (non_frame && self.frame_use.is_some()) {
-            return Box::new(Noop);
         }
         let mut candidate = match if self.shape.has_unequal_box_thickness() {
             self.shape.input_section(self.new_id, self.name.clone())
@@ -143,11 +141,8 @@ impl EditCommand for AddSectionShape {
             return Box::new(Noop);
         }
         candidate.frame_use = self.frame_use;
-        if let Err(reason) = candidate.validate_rc_frame_use() {
+        if let Err(reason) = candidate.registered_use() {
             return Box::new(crate::RejectedEdit(reason));
-        }
-        if !candidate.cft_frame_use_allowed() {
-            return Box::new(Noop);
         }
         if sepika_core::model::section_key_taken(
             &model.sections,
@@ -156,10 +151,8 @@ impl EditCommand for AddSectionShape {
         ) {
             return Box::new(Noop);
         }
-        let mut sec = candidate;
-        sec.floor = self.floor.clone();
-        sec.frame_use = self.frame_use;
-        model.sections.push(sec);
+        candidate.floor = self.floor.clone();
+        model.sections.push(candidate);
         Box::new(DeleteSection { id: self.new_id })
     }
 
@@ -225,11 +218,6 @@ impl EditCommand for EditSectionShape {
         if self.new_shape.validate_surface_radius().is_err() {
             return Box::new(Noop);
         }
-        let non_frame = matches!(
-            &self.new_shape,
-            sepika_core::section_shape::SectionShape::RcWall { .. }
-                | sepika_core::section_shape::SectionShape::RcSlab { .. }
-        );
         let idx = self.section.index();
         if idx >= model.sections.len() || model.sections[idx].id != self.section {
             return Box::new(Noop);
@@ -239,14 +227,10 @@ impl EditCommand for EditSectionShape {
             frame_use: self.frame_use,
             ..model.sections[idx].clone()
         };
-        if let Err(reason) = model.validate_rc_section_references(&candidate) {
+        if let Err(reason) = model.validate_section_update(&candidate) {
             return Box::new(crate::RejectedEdit(reason));
         }
-        if (non_frame && self.frame_use.is_some())
-            || !section_use_is_valid(model, self.section, self.frame_use)
-            || !candidate.cft_frame_use_allowed()
-            || (candidate.is_cft() && !cft_section_references_are_valid(model, &candidate))
-        {
+        if candidate.is_cft() && !cft_section_references_are_valid(model, &candidate) {
             return Box::new(Noop);
         }
         let old = model.sections[idx].clone();
@@ -386,58 +370,6 @@ fn cft_section_references_are_valid(model: &Model, section: &sepika_core::model:
             .any(|plate| plate.section == Some(section_id))
 }
 
-fn section_use_is_valid(
-    model: &Model,
-    section_id: SectionId,
-    frame_use: Option<sepika_core::model::FrameSectionUse>,
-) -> bool {
-    let element_valid = model
-        .elements
-        .iter()
-        .filter(|element| element.section == Some(section_id))
-        .filter(|element| {
-            matches!(
-                element.kind,
-                sepika_core::model::ElementKind::Beam
-                    | sepika_core::model::ElementKind::Brace { .. }
-            )
-        })
-        .all(|element| {
-            matches!(
-                (element.kind, frame_use),
-                (
-                    sepika_core::model::ElementKind::Brace { .. },
-                    Some(sepika_core::model::FrameSectionUse::Brace),
-                ) | (
-                    sepika_core::model::ElementKind::Beam,
-                    Some(
-                        sepika_core::model::FrameSectionUse::Girder
-                            | sepika_core::model::FrameSectionUse::Column,
-                    ),
-                )
-            )
-        });
-    let secondary_valid = model
-        .beams()
-        .chain(model.posts())
-        .filter(|member| member.section == Some(section_id))
-        .all(|member| {
-            matches!(
-                (member.kind, frame_use),
-                (_, None)
-                    | (
-                        sepika_core::model::SecondaryMemberKind::Beam,
-                        Some(sepika_core::model::FrameSectionUse::Girder),
-                    )
-                    | (
-                        sepika_core::model::SecondaryMemberKind::Post,
-                        Some(sepika_core::model::FrameSectionUse::Column),
-                    )
-            )
-        });
-    element_valid && secondary_valid
-}
-
 /// 断面データを指定した Section で復元する（EditSectionShape の逆操作）。
 pub struct RestoreSection {
     pub old: sepika_core::model::Section,
@@ -448,6 +380,9 @@ impl EditCommand for RestoreSection {
         let idx = self.old.id.index();
         if idx >= model.sections.len() || model.sections[idx].id != self.old.id {
             return Box::new(Noop);
+        }
+        if let Err(reason) = model.validate_section_update(&self.old) {
+            return Box::new(crate::RejectedEdit(reason));
         }
         let replaced = std::mem::replace(&mut model.sections[idx], self.old.clone());
         Box::new(RestoreSection { old: replaced })
@@ -462,8 +397,7 @@ impl EditCommand for RestoreSection {
 ///
 /// 断面性能はカタログの表値をそのまま用いるため形状からは作れず、
 /// [`AddSectionShape`] とは別の経路になる。符号＋階が既存の断面と衝突する追加は
-/// [`Noop`] として拒否する。逆操作の [`AddSection`] は削除の取り消し専用で
-/// 衝突判定を持たないため、新規追加はこちらを使う。
+/// [`Noop`] として拒否する。
 pub struct AddCatalogSection {
     pub section: sepika_core::model::Section,
 }
@@ -476,12 +410,10 @@ impl EditCommand for AddCatalogSection {
             }
         }
         let mut sec = self.section.clone();
-        if let Err(reason) = sec.validate_rc_frame_use() {
+        if let Err(reason) = sec.registered_use() {
             return Box::new(crate::RejectedEdit(reason));
         }
-        if !sec.cft_frame_use_allowed()
-            || sepika_core::model::section_key_taken(&model.sections, sec.key(), None)
-        {
+        if sepika_core::model::section_key_taken(&model.sections, sec.key(), None) {
             return Box::new(Noop);
         }
         let new_id = SectionId(model.sections.len() as u32);
@@ -560,11 +492,10 @@ impl EditCommand for DuplicateSectionForMember {
     }
 }
 
-/// DuplicateSectionForMember の逆操作。
-pub struct RestoreElementSectionAndDeleteSection {
-    pub elem: ElemId,
-    pub old_section: Option<SectionId>,
-    pub new_section: SectionId,
+struct RestoreElementSectionAndDeleteSection {
+    elem: ElemId,
+    old_section: Option<SectionId>,
+    new_section: SectionId,
 }
 
 impl EditCommand for RestoreElementSectionAndDeleteSection {
@@ -609,6 +540,16 @@ id_indexed_delete_insert!(
     vec = sections,
     shift = shift_section_ids,
     guard = section_in_use,
+    validate_insert = |model: &Model, section: &sepika_core::model::Section| {
+        section.registered_use()?;
+        if sepika_core::model::section_key_taken(&model.sections, section.key(), None) {
+            return Err(format!(
+                "断面「{}」の符号と階は既に登録されています",
+                section.display_name()
+            ));
+        }
+        Ok(())
+    },
     remap = (SectionRemoved, SectionInserted),
     del_label = "断面削除",
     ins_label = "断面追加",

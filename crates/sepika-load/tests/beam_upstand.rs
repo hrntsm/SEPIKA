@@ -21,6 +21,7 @@ fn model() -> Model {
     beam.frame_use = Some(FrameSectionUse::Girder);
     beam.material = Some(MaterialId(0));
     let mut slab = SectionShape::RcSlab { thickness: 150. }.to_section(SectionId(1), "床".into());
+    slab.frame_use = Some(FrameSectionUse::Slab);
     slab.material = Some(MaterialId(1));
     let mut material = Material {
         id: MaterialId(0),
@@ -401,10 +402,16 @@ fn 二次小梁は内法区間の嵩上げを設計荷重と支持反力へ一�
             }
         }
     }
+    let mut beam = m.sections[0].clone();
+    beam.id = SectionId(m.sections.len() as u32);
+    beam.name = "小梁".into();
+    beam.frame_use = Some(FrameSectionUse::Beam);
+    let beam_id = beam.id;
+    m.sections.push(beam);
     m.unassigned_beams.push(SecondaryMember {
         id: SecondaryMemberId(0),
         kind: SecondaryMemberKind::Beam,
-        section: Some(SectionId(0)),
+        section: Some(beam_id),
         end_offsets_mm: [[0.0, 0.0, 0.]; 2],
         ends: SecondaryMemberEnds::Supported([
             SecondaryMemberAnchor {
@@ -446,12 +453,18 @@ fn 二次小梁は内法区間の嵩上げを設計荷重と支持反力へ一�
 }
 
 #[test]
-fn 実部材化済み小梁は主架構でのみ嵩上げを持つ() {
+fn 重複する小梁は嵩上げの対象外でも自重の逐次伝達を止める() {
     let mut m = model();
+    let mut beam = m.sections[0].clone();
+    beam.id = SectionId(m.sections.len() as u32);
+    beam.name = "小梁".into();
+    beam.frame_use = Some(FrameSectionUse::Beam);
+    let beam_id = beam.id;
+    m.sections.push(beam);
     m.unassigned_beams.push(SecondaryMember {
         id: SecondaryMemberId(0),
         kind: SecondaryMemberKind::Beam,
-        section: Some(SectionId(0)),
+        section: Some(beam_id),
         end_offsets_mm: [[0.0, 0.0, 0.]; 2],
         ends: SecondaryMemberEnds::Supported([
             SecondaryMemberAnchor {
@@ -465,15 +478,13 @@ fn 実部材化済み小梁は主架構でのみ嵩上げを持つ() {
         ]),
         ..Default::default()
     });
-    assert!(m.secondary_member_materialized(&m.unassigned_beams[0]));
     assert!(
         beam_upstand_segments(&m, SupportMemberId::Secondary(SecondaryMemberId(0)))
             .unwrap()
             .is_empty()
     );
-    assert!((weight(&m) - 2880.).abs() < 1e-7);
-    let transfer = sepika_load::cascade::solve(&m, |_| 0., true).unwrap();
-    assert!(!transfer.members.contains_key(&SecondaryMemberId(0)));
+    let error = sepika_load::cascade::solve(&m, |_| 0., true).unwrap_err();
+    assert!(error.to_string().contains("重複"));
 }
 
 #[test]

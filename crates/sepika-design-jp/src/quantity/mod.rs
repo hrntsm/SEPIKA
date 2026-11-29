@@ -570,7 +570,6 @@ fn validate_circular_rc_posts(model: &Model) -> Result<(), String> {
 }
 
 struct SecondaryQuantity {
-    materialized: Option<(ElemId, bool)>,
     story: Option<StoryId>,
 }
 
@@ -638,8 +637,8 @@ fn resolve_secondary_quantities(
     model: &Model,
 ) -> Result<HashMap<SecondaryMemberId, SecondaryQuantity>, String> {
     let mut resolved = HashMap::new();
-    let mut materialized_ids = HashSet::new();
     for sm in model.beams().chain(model.posts()) {
+        model.validate_secondary_primary_overlap(sm)?;
         let error = |reason| format!("{:?}: {reason}", sm.id);
         let sec = sm
             .section
@@ -650,6 +649,7 @@ fn resolve_secondary_quantities(
                     sm.section
                 ))
             })?;
+        Model::validate_secondary_section_use(sm, sec).map_err(|e| e.to_string())?;
         let mat = model
             .secondary_material(sm)
             .ok_or_else(|| error("主材料の参照が未設定または不明です".to_string()))?;
@@ -690,63 +690,10 @@ fn resolve_secondary_quantities(
                 "解決端点間実長 L [mm] は有限かつ正である必要があります".into(),
             ));
         }
-        let equal = |p, q| dist3(p, q) <= 1e-6;
-        let candidates: Vec<_> = model
-            .elements
-            .iter()
-            .filter_map(|e| {
-                if e.kind != ElementKind::Beam || e.nodes.len() != 2 {
-                    return None;
-                }
-                if e.end_offsets_mm != [[0.0; 3]; 2] {
-                    return None;
-                }
-                let (p, q) = (model.node(e.nodes[0])?.coord, model.node(e.nodes[1])?.coord);
-                if equal(a, p) && equal(b, q) {
-                    Some((e, false))
-                } else if equal(a, q) && equal(b, p) {
-                    Some((e, true))
-                } else {
-                    None
-                }
-            })
-            .collect();
-        let materialized = match candidates.as_slice() {
-            [] => None,
-            [(elem, reverse)] => {
-                let expected_use = match sm.kind {
-                    SecondaryMemberKind::Beam => FrameSectionUse::Girder,
-                    SecondaryMemberKind::Post => FrameSectionUse::Column,
-                };
-                if elem.section != Some(sec.id)
-                    || sec.frame_use != Some(expected_use)
-                    || model.element_material(elem).map(|m| m.id) != Some(mat.id)
-                {
-                    return Err(error(format!(
-                        "対応実材 {:?} の種別・用途・断面・解決材料が一致しません",
-                        elem.id
-                    )));
-                }
-                if !materialized_ids.insert(elem.id) {
-                    return Err(error(format!(
-                        "対応実材 {:?} を複数の二次部材が参照しています",
-                        elem.id
-                    )));
-                }
-                Some((elem.id, *reverse))
-            }
-            _ => {
-                return Err(error(format!(
-                    "対応実材が複数あります: {:?}",
-                    candidates.iter().map(|(e, _)| e.id).collect::<Vec<_>>()
-                )))
-            }
-        };
         if resolved
             .insert(
                 sm.id,
                 SecondaryQuantity {
-                    materialized,
                     story: secondary_story(model, sm, &mut HashSet::new())?,
                 },
             )
@@ -794,9 +741,6 @@ pub fn try_compute_quantity_takeoff(
     model.validate_wall_attr_refs().map_err(|e| e.to_string())?;
     model
         .validate_rc_section_usage()
-        .map_err(|e| e.to_string())?;
-    model
-        .validate_secondary_section_usage()
         .map_err(|e| e.to_string())?;
     for plate in &model.wall_plates {
         if matches!(plate.shape, WallPlateShape::Attached { extent: None, .. }) {
@@ -866,7 +810,8 @@ pub fn try_compute_quantity_takeoff(
     validate_circular_rc_posts(model)?;
     let secondary = resolve_secondary_quantities(model)?;
     model.validate_lip_channels().map_err(|e| e.to_string())?;
-    let contacts = contact::Contacts::from_model(model, &secondary)?;
+    let contacts = contact::Contacts::from_model(model)?;
+    model.validate_section_uses().map_err(|e| e.to_string())?;
     let ids: HashSet<_> = model
         .elements
         .iter()
@@ -898,10 +843,7 @@ pub fn try_compute_quantity_takeoff(
         let item = out
             .items
             .iter_mut()
-            .find(|item| match secondary[&sm.id].materialized {
-                Some((elem, _)) => item.elem == Some(elem),
-                None => item.secondary == Some(sm.id),
-            })
+            .find(|item| item.secondary == Some(sm.id))
             .ok_or_else(|| format!("{:?}: 数量明細を解決できません", sm.id))?;
         item.story = secondary[&sm.id]
             .story
@@ -1028,7 +970,7 @@ fn compute_quantity_takeoff_validated(
                         .push((idx, [-dir[0], -dir[1]]));
                 }
             }
-            None | Some(FrameSectionUse::Brace) => {}
+            _ => {}
         }
     }
 
@@ -1133,7 +1075,7 @@ fn build_notes(model: &Model, cfg: &QuantityCfg) -> Vec<String> {
         "基礎フーチングはモデルに定義がないため計上しない。".to_string(),
         "梁端ハンチは部材付帯情報（ハンチ長・せい増分・幅増分）から幅・せいが線形変化する区間の増分体積を積分して加算する（未入力の部材はハンチなし）。".to_string(),
         "鉄筋継手は個所数（圧接個所数）として集計する（梁 0.5 個所/本＋5m 毎 0.5、柱 1 個所/本＋7m 毎 1）。".to_string(),
-        "二次部材の小梁・間柱は解決端点間の実長で数量に含める。完全端点対・用途・断面・解決材料が一致する一意の実材がある場合は線材側へ集約する。".to_string(),
+        "二次部材の小梁・間柱は解決端点間の実長で数量に含める。主架構の曲げ線材と両端の実位置が完全に重複する場合は積算を止める。".to_string(),
         "鉄骨継手（部材付帯情報の継手位置）は位置・種別の保持のみで、プレート・ボルト重量は計上しない。".to_string(),
     ];
     if !model.slabs.is_empty() {
@@ -1145,13 +1087,10 @@ fn build_notes(model: &Model, cfg: &QuantityCfg) -> Vec<String> {
     notes
 }
 
-/// 解析要素ではない二次部材（小梁・間柱）の数量。実部材化済みの二次部材は線材側で数える。
+/// 二次部材（小梁・間柱）の数量。
 fn secondary_member_quantity(ctx: &Ctx, sm: &SecondaryMember) -> Option<MemberQuantity> {
     let model = ctx.model;
     let resolved = &ctx.secondary[&sm.id];
-    if resolved.materialized.is_some() {
-        return None;
-    }
     let sec = model.sections.get(sm.section?.index())?;
     let mat = model.secondary_material(sm)?;
     let (ci, cj) = model.secondary_member_end_points(sm)?;
@@ -1244,7 +1183,7 @@ fn line_member_quantity(ctx: &Ctx, elem_idx: usize, elem: &ElementData) -> Optio
     let vertical = match sec.frame_use {
         Some(FrameSectionUse::Column) => true,
         Some(FrameSectionUse::Girder) => false,
-        None | Some(FrameSectionUse::Brace) => return None,
+        _ => return None,
     };
     let structure = sepika_core::structure_kind::structure_kind_of(Some(sec), Some(mat.category));
 

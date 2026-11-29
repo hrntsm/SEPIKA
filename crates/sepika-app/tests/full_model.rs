@@ -2751,8 +2751,12 @@ fn ovika_corrupt_optional_payloads_report_notices() {
 }
 
 #[test]
-fn ovika_invalid_restored_model_is_not_installed() {
+fn ovika_save_refuses_missing_use_and_keeps_previous_project() {
     let mut app = imported();
+    let path = test_tmp().join("invalid_restored_model.ovika");
+    app.save_project_to(path.clone());
+    assert_no_error(&app, "最初の保存");
+    let original_file = std::fs::read(&path).unwrap();
     let section_id = app
         .core
         .model
@@ -2774,24 +2778,15 @@ fn ovika_invalid_restored_model_is_not_installed() {
         .validate()
         .unwrap_err()
         .to_string()
-        .contains("主架構断面用途が未設定"));
-    let path = test_tmp().join("invalid_restored_model.ovika");
+        .contains("登録断面の用途が未指定"));
     app.save_project_to(path.clone());
-    assert_no_error(&app, "未完成モデルの保存");
-    assert!(sepika_io::ovika::load_ovika(&path).is_ok());
-    let original_file = std::fs::read(&path).unwrap();
-    let mut reopened = App::default();
-    let original = reopened.core.model.clone();
-    reopened.open_project_from(path.clone());
-    assert!(reopened
+    assert!(app
         .core
         .scoped
         .last_error
         .as_ref()
         .unwrap()
-        .contains("読込モデルの検証エラー"));
-    assert!(original.eq_ignoring_dofmap(&reopened.core.model));
-    assert!(reopened.core.scoped.project_path.is_none());
+        .contains("用途"));
     assert_eq!(std::fs::read(&path).unwrap(), original_file);
     std::fs::remove_file(path).unwrap();
 }
@@ -3704,9 +3699,6 @@ fn slab_floor_load_reaches_primary_frame() {
         .map(|c| c.effective_steel_factor())
         .unwrap_or(1.0);
     for sm in model.beams().chain(model.posts()) {
-        if model.secondary_member_materialized(sm) {
-            continue;
-        }
         let (Some(sec), Some(mat)) = (
             sm.section.and_then(|id| model.sections.get(id.index())),
             model.secondary_material(sm),

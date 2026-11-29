@@ -1603,6 +1603,7 @@ fn directional_bond_requires_a_uniform_standalone_section_and_one_beam_element()
     let mut slab = plain.clone();
     let mut section =
         SectionShape::RcSlab { thickness: 150.0 }.to_section(SectionId(1), "S15".into());
+    section.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     section.material = Some(MaterialId(0));
     slab.sections.push(section);
     slab.slabs.push(Slab {

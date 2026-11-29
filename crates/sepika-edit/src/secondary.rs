@@ -3,15 +3,124 @@
 use super::*;
 use sepika_core::ids::*;
 use sepika_core::model::{
-    EndSupport, SecondaryMember, SecondaryMemberAnchor, SecondaryMemberEnds, SecondaryMemberKind,
+    EndSupport, FloorPlateAssignmentRegions, FloorRegion, SecondaryMember, SecondaryMemberAnchor,
+    SecondaryMemberEnds, SecondaryMemberKind, WallPlateAssignmentRegions, WallRegion,
 };
 use std::collections::HashSet;
+
+/// 二次部材の親領域と版割当領域を幾何から追加する。既存領域・割当・荷重は変更しない。
+pub struct DetectPlacementRegions {
+    pub kind: SecondaryMemberKind,
+}
+
+impl EditCommand for DetectPlacementRegions {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let inverse = match self.kind {
+            SecondaryMemberKind::Beam => RemoveDetectedPlacementRegions::Floor(
+                model.floor_regions.len(),
+                model.floor_assignment_regions.clone(),
+            ),
+            SecondaryMemberKind::Post => RemoveDetectedPlacementRegions::Wall(
+                model.wall_regions.len(),
+                model.wall_assignment_regions.clone(),
+            ),
+        };
+        let assignments_added = match model.add_plate_assignment_candidates(self.kind) {
+            Ok(added) => added,
+            Err(reason) => return Box::new(crate::RejectedEdit(reason)),
+        };
+        let key = |boundary: &[NodeId]| {
+            let mut ids = boundary.to_vec();
+            ids.sort_unstable();
+            ids
+        };
+        let (before, after) = match self.kind {
+            SecondaryMemberKind::Beam => {
+                let scan = sepika_core::region_gen::floor::scan_region_boundaries(model);
+                let regions = &mut model.floor_regions;
+                let before = regions.len();
+                let mut known: HashSet<_> = regions.iter().map(|r| key(&r.boundary)).collect();
+                for candidate in scan.boundaries {
+                    if known.insert(key(&candidate.boundary)) {
+                        regions.push(FloorRegion::new(
+                            FloorRegionId(regions.len() as u32),
+                            candidate.boundary,
+                        ));
+                    }
+                }
+                (before, regions.len())
+            }
+            SecondaryMemberKind::Post => {
+                let scan = sepika_core::region_gen::wall::scan_wall_region_boundaries(model);
+                let regions = &mut model.wall_regions;
+                let before = regions.len();
+                let mut known: HashSet<_> = regions.iter().map(|r| key(&r.boundary)).collect();
+                for candidate in scan.boundaries {
+                    if known.insert(key(&candidate.boundary)) {
+                        regions.push(WallRegion::new(
+                            WallRegionId(regions.len() as u32),
+                            candidate.boundary,
+                        ));
+                    }
+                }
+                (before, regions.len())
+            }
+        };
+        if before == after && !assignments_added {
+            Box::new(Noop)
+        } else {
+            Box::new(inverse)
+        }
+    }
+
+    fn label(&self) -> &str {
+        "配置領域の候補を追加"
+    }
+}
+
+enum RemoveDetectedPlacementRegions {
+    Floor(usize, FloorPlateAssignmentRegions),
+    Wall(usize, WallPlateAssignmentRegions),
+}
+
+impl EditCommand for RemoveDetectedPlacementRegions {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let kind = match self {
+            Self::Floor(before, assignments) => {
+                model.floor_regions.truncate(*before);
+                model.floor_assignment_regions = assignments.clone();
+                SecondaryMemberKind::Beam
+            }
+            Self::Wall(before, assignments) => {
+                model.wall_regions.truncate(*before);
+                model.wall_assignment_regions = assignments.clone();
+                SecondaryMemberKind::Post
+            }
+        };
+        Box::new(DetectPlacementRegions { kind })
+    }
+
+    fn label(&self) -> &str {
+        "配置領域の候補追加を取り消し"
+    }
+}
 
 fn secondary_member_ok(model: &Model, sm: &SecondaryMember) -> bool {
     crate::refs::secondary_section_ref_ok(model, sm.section)
         && model
             .secondary_member_axis(sm)
             .is_some_and(|(_, _, len)| len > 1e-9)
+}
+
+fn duplicate_boundary_error(
+    model: &Model,
+    member: &SecondaryMember,
+) -> Option<crate::RejectedEdit> {
+    let id = model.secondary_boundary_overlap(member)?;
+    Some(crate::RejectedEdit(format!(
+        "主架構境界の部材 {} と両端の実位置が完全に重複します",
+        id.0
+    )))
 }
 
 fn secondary_offset_error(model: &Model, sm: &SecondaryMember) -> Option<String> {
@@ -90,6 +199,9 @@ impl EditCommand for AddUnassignedBeam {
         if model.beams().any(|sm| sm.id == self.sm.id) {
             return Box::new(Noop);
         }
+        if let Some(error) = duplicate_boundary_error(model, &self.sm) {
+            return Box::new(error);
+        }
         let index = model.unassigned_beams.len();
         model.unassigned_beams.push(self.sm.clone());
         Box::new(DeleteUnassignedBeam { index })
@@ -100,7 +212,7 @@ impl EditCommand for AddUnassignedBeam {
     }
 }
 
-/// 未割当小梁を削除する。逆操作は [`InsertUnassignedBeam`]。
+/// 未割当小梁を削除する。
 pub struct DeleteUnassignedBeam {
     pub index: usize,
 }
@@ -123,9 +235,9 @@ impl EditCommand for DeleteUnassignedBeam {
 }
 
 /// [`DeleteUnassignedBeam`] の逆操作。
-pub struct InsertUnassignedBeam {
-    pub index: usize,
-    pub sm: SecondaryMember,
+struct InsertUnassignedBeam {
+    index: usize,
+    sm: SecondaryMember,
 }
 
 impl EditCommand for InsertUnassignedBeam {
@@ -163,6 +275,9 @@ impl EditCommand for AddUnassignedPost {
         if model.posts().any(|sm| sm.id == self.sm.id) {
             return Box::new(Noop);
         }
+        if let Some(error) = duplicate_boundary_error(model, &self.sm) {
+            return Box::new(error);
+        }
         let index = model.unassigned_posts.len();
         model.unassigned_posts.push(self.sm.clone());
         Box::new(DeleteUnassignedPost { index })
@@ -191,26 +306,6 @@ impl EditCommand for DeleteUnassignedPost {
 
     fn label(&self) -> &str {
         "未割当間柱削除"
-    }
-}
-
-/// [`DeleteUnassignedPost`] の逆操作。
-pub struct InsertUnassignedPost {
-    pub index: usize,
-    pub sm: SecondaryMember,
-}
-
-impl EditCommand for InsertUnassignedPost {
-    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        if self.index > model.unassigned_posts.len() {
-            return Box::new(Noop);
-        }
-        model.unassigned_posts.insert(self.index, self.sm.clone());
-        Box::new(DeleteUnassignedPost { index: self.index })
-    }
-
-    fn label(&self) -> &str {
-        "未割当間柱削除の取り消し"
     }
 }
 
@@ -257,6 +352,14 @@ impl EditCommand for RestoreFloorRegionSecondaryBeams {
 impl EditCommand for SetFloorRegionSecondaryBeams {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
         for sm in &self.beams {
+            if let Some(error) = model
+                .secondary_member(sm.id)
+                .is_none()
+                .then(|| duplicate_boundary_error(model, sm))
+                .flatten()
+            {
+                return Box::new(error);
+            }
             if let Some(reason) = secondary_offset_error(model, sm) {
                 return Box::new(crate::RejectedEdit(reason));
             }
@@ -315,19 +418,57 @@ pub struct SetFloorRegionBeamSection {
     pub section: Option<SectionId>,
 }
 
+/// 小梁・間柱の断面を部材 ID で変更する。`None` は割当解除。
+pub struct SetSecondaryMemberSection {
+    pub member: SecondaryMemberId,
+    pub section: Option<SectionId>,
+}
+
+impl EditCommand for SetSecondaryMemberSection {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let Some(member) = model.secondary_member(self.member) else {
+            return Box::new(Noop);
+        };
+        if let Some(reason) =
+            crate::refs::rc_secondary_section_error(model, member.kind, self.section)
+        {
+            return Box::new(crate::RejectedEdit(format!(
+                "SecondaryMemberId({}): {reason}",
+                self.member.0
+            )));
+        }
+        if member.section == self.section
+            || !crate::refs::secondary_section_ref_ok(model, self.section)
+        {
+            return Box::new(Noop);
+        }
+        let old = member.section;
+        find_secondary_mut(model, self.member).unwrap().section = self.section;
+        Box::new(Self {
+            member: self.member,
+            section: old,
+        })
+    }
+
+    fn label(&self) -> &str {
+        "二次部材の断面変更"
+    }
+}
+
 impl EditCommand for SetFloorRegionBeamSection {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        if let Some(reason) =
-            crate::refs::rc_secondary_section_error(model, SecondaryMemberKind::Beam, self.section)
-        {
-            return Box::new(crate::RejectedEdit(reason));
-        }
         let ri = self.region.index();
         if ri >= model.floor_regions.len() || model.floor_regions[ri].id != self.region {
             return Box::new(Noop);
         }
         if self.index >= model.floor_regions[ri].secondary_beams.len() {
             return Box::new(Noop);
+        }
+        if let Some(reason) =
+            crate::refs::rc_secondary_section_error(model, SecondaryMemberKind::Beam, self.section)
+        {
+            let id = model.floor_regions[ri].secondary_beams[self.index].id;
+            return Box::new(crate::RejectedEdit(format!("{id:?}: {reason}")));
         }
         if !crate::refs::secondary_section_ref_ok(model, self.section) {
             return Box::new(Noop);
@@ -411,6 +552,14 @@ impl EditCommand for RestoreWallRegionPosts {
 impl EditCommand for SetWallRegionPosts {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
         for sm in &self.posts {
+            if let Some(error) = model
+                .secondary_member(sm.id)
+                .is_none()
+                .then(|| duplicate_boundary_error(model, sm))
+                .flatten()
+            {
+                return Box::new(error);
+            }
             if let Some(reason) = secondary_offset_error(model, sm) {
                 return Box::new(crate::RejectedEdit(reason));
             }
@@ -468,17 +617,18 @@ pub struct SetWallRegionPostSection {
 
 impl EditCommand for SetWallRegionPostSection {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        if let Some(reason) =
-            crate::refs::rc_secondary_section_error(model, SecondaryMemberKind::Post, self.section)
-        {
-            return Box::new(crate::RejectedEdit(reason));
-        }
         let ri = self.region.index();
         if ri >= model.wall_regions.len() || model.wall_regions[ri].id != self.region {
             return Box::new(Noop);
         }
         if self.index >= model.wall_regions[ri].posts.len() {
             return Box::new(Noop);
+        }
+        if let Some(reason) =
+            crate::refs::rc_secondary_section_error(model, SecondaryMemberKind::Post, self.section)
+        {
+            let id = model.wall_regions[ri].posts[self.index].id;
+            return Box::new(crate::RejectedEdit(format!("{id:?}: {reason}")));
         }
         if !crate::refs::secondary_section_ref_ok(model, self.section) {
             return Box::new(Noop);
@@ -756,6 +906,9 @@ impl EditCommand for PlaceSecondaryMember {
             || !support_ends_in_parent(model, self.parent, &self.ends)
         {
             return Box::new(Noop);
+        }
+        if let Some(error) = duplicate_boundary_error(model, &candidate) {
+            return Box::new(error);
         }
         let snapshot = snapshot_secondary(model);
         let id = model.alloc_secondary_member_id();

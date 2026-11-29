@@ -68,6 +68,84 @@ fn multiple_beams() -> App {
 }
 
 #[test]
+fn failed_slab_stops_its_joist_and_the_receiving_joist_but_not_an_independent_one() {
+    use sepika_core::model::{FrameSectionUse, LoadTransfer, RegionAnchor, SlabShape};
+    let mut app = multiple_beams();
+    let model = &mut app.core.model;
+    model
+        .secondary_beam_bolts
+        .insert(model.sections[0].name.clone(), connection(2));
+    let member = model.elements.len() as u32;
+    let first = model.nodes.len() as u32;
+    let supported = &model.floor_regions[0].secondary_beams[2];
+    let (a, b, _) = model.secondary_member_axis(supported).unwrap();
+    for (i, t) in [0.25, 0.75].into_iter().enumerate() {
+        let mut node = model.nodes[0].clone();
+        node.id = NodeId(first + i as u32);
+        node.coord = std::array::from_fn(|j| a[j] + t * (b[j] - a[j]));
+        model.nodes.push(node);
+    }
+    let mut support = model.elements[0].clone();
+    support.id = ElemId(member);
+    support.nodes = [NodeId(first), NodeId(first + 1)].into_iter().collect();
+    let mut column = model.element_section(&support).unwrap().clone();
+    column.id = SectionId(model.sections.len() as u32);
+    column.name = "C".into();
+    column.frame_use = Some(FrameSectionUse::Column);
+    let column_id = column.id;
+    model.sections.push(column);
+    model.elements.push(support);
+    let mut slab = model.slabs[0].clone();
+    slab.id = SlabId(model.slabs.len() as u32);
+    slab.shape = SlabShape::Attached {
+        anchor: RegionAnchor::Line {
+            nodes: [NodeId(first), NodeId(first + 1)],
+            span: [0., 1.],
+            transfer: LoadTransfer::Anchor,
+        },
+        extent: [1000.; 2],
+    };
+    model.slabs.push(slab);
+
+    app.run_design_check();
+    let baseline = app.current_design_results().unwrap().beam_checks.clone();
+    assert!(baseline.iter().all(|(_, _, r)| !r.unchecked));
+
+    app.core.model.elements[member as usize].section = Some(column_id);
+    app.core.scoped.staleness.mark_edited();
+    let before = app.core.model.clone();
+    app.run_design_check();
+    let checks = &app.current_design_results().unwrap().beam_checks;
+    assert!(checks[0].2.unchecked && checks[2].2.unchecked);
+    assert_eq!(checks[1].2, baseline[1].2);
+    assert!(app
+        .core
+        .scoped
+        .last_error
+        .as_deref()
+        .unwrap()
+        .contains("大梁用途"));
+    assert!(before.eq_ignoring_dofmap(&app.core.model));
+
+    // 受け側の別の床荷重だけが欠けても、架け側には戻らない。
+    let model = &mut app.core.model;
+    model.elements[member as usize].section = model.elements[0].section;
+    let (x, y, _) = model
+        .secondary_member_axis(&model.floor_regions[0].secondary_beams[0])
+        .unwrap();
+    for (i, t) in [0.625, 0.875].into_iter().enumerate() {
+        model.nodes[(first as usize) + i].coord = std::array::from_fn(|j| x[j] + t * (y[j] - x[j]));
+    }
+    model.elements[member as usize].section = Some(column_id);
+    app.core.scoped.staleness.mark_edited();
+    app.run_design_check();
+    let checks = &app.current_design_results().unwrap().beam_checks;
+    assert!(checks[0].2.unchecked);
+    assert_eq!(checks[1].2, baseline[1].2);
+    assert!(!checks[2].2.unchecked);
+}
+
+#[test]
 fn symbol_counts_apply_to_all_beams_and_follow_assignment_changes() {
     let mut app = multiple_beams();
     let symbol = app.core.model.sections[0].name.clone();

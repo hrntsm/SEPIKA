@@ -84,8 +84,7 @@ struct CmqElemGroup {
 
 /// 表示中荷重ケースの `member` を要素（大梁）単位でグループ化する。大梁の中間区間
 /// （小梁がとりつく位置）の荷重も同じ `ElemId` に変換済みのため、大梁1本=1グループに
-/// なる。小梁・柱・スラブには `MemberLoad` が付かない（または実部材化小梁として
-/// `is_primary_beam_for_cmq` で除外される）ため自然に描画対象から外れる。柱への
+/// なる。主架構大梁以外の荷重は描画対象から外れる。柱への
 /// 節点集中荷重（`NodalLoad`）はそもそも `member` に含まれないため、同じ理由で
 /// 梁の図に出ない（梁に載らない荷重であり、これは正しい）。
 fn group_member_loads_by_elem(model: &Model, case: &LoadCase) -> Vec<CmqElemGroup> {
@@ -785,6 +784,7 @@ mod tests {
         };
         let mut section =
             sepika_core::model::Section::zero(sepika_core::ids::SectionId(0), "CMQ".into());
+        section.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
         section.area = 1000.0;
         section.iy = 1e7;
         section.iz = 1e7;
