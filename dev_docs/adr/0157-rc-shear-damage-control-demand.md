@@ -1,6 +1,6 @@
 # RC梁・柱の損傷制御では長期・水平の合算応答を用いる
 
-- Status: accepted
+- Status: partially superseded by ADR-0180（時刻歴の断面検定のみ廃止）
 - Date: 2026-11-25
 - Related: [#1880](https://github.com/hrntsm/SEPIKA/issues/1880)
 

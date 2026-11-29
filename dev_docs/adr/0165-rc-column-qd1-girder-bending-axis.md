@@ -1,6 +1,6 @@
 # RC柱QD1の片端梁降伏は検討曲げ軸に対応する場合に採用する
 
-- Status: accepted
+- Status: partially superseded by ADR-0180（時刻歴の断面検定のみ廃止）
 - Date: 2026-11-26
 - Related: [#1970](https://github.com/hrntsm/SEPIKA/issues/1970)、[#1907](https://github.com/hrntsm/SEPIKA/issues/1907)
 

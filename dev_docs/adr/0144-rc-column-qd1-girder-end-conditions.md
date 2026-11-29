@@ -1,6 +1,6 @@
 # RC柱の短期地震時QD1では柱側梁端の曲げ伝達条件を確認する
 
-- Status: accepted
+- Status: partially superseded by ADR-0180（時刻歴の断面検定のみ廃止）
 - Date: 2026-11-22
 - Related: [#1839](https://github.com/hrntsm/SEPIKA/issues/1839)
 

@@ -17,7 +17,7 @@
 | 時刻歴簡易検定 | RC梁とSRC梁の部材中央の確認で、重力参照を用意できない場合の材料診断と確定した曲げ不適合を比較した。 |
 | 保存結果 | 検定版98で保存された検定を失効させ、現行解析版の保存内力を保持したまま再検定し、検定版99を記録する契約を確認した。 |
 
-公開検定の回帰は [材料区分の試験](../../crates/sepika-design-jp/tests/shear_rebar_category.rs)、[長期たわみの試験](../../crates/sepika-design-jp/tests/girder_deflection.rs)、[SRC柱の曲げ方式の試験](../../crates/sepika-design-jp/tests/src_column_seismic_bending.rs)、時刻歴は [簡易検定の試験](../../crates/sepika-app/src/viewer/signed_q0_acceptance_tests.rs)、保存は [保存契約の試験](../../crates/sepika-app/src/app/result_contract_tests.rs) を参照。
+公開検定の回帰は [材料区分の試験](../../crates/sepika-design-jp/tests/shear_rebar_category.rs)、[長期たわみの試験](../../crates/sepika-design-jp/tests/girder_deflection.rs)、[SRC柱の曲げ方式の試験](../../crates/sepika-design-jp/tests/src_column_seismic_bending.rs)、時刻歴は [簡易検定の試験](https://github.com/hrntsm/SEPIKA/blob/51227d46c7730b5869082f6da4e45d99e9fd2e99/crates/sepika-app/src/viewer/signed_q0_acceptance_tests.rs)、保存は [保存契約の試験](../../crates/sepika-app/src/app/result_contract_tests.rs) を参照。
 
 ## 確認範囲
 

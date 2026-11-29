@@ -1,6 +1,6 @@
 # RC梁のハンチ付き材端のQD1は確認済みの実フェース・有効主筋を使う
 
-Status: accepted
+Status: partially superseded by ADR-0180（時刻歴の断面検定のみ廃止）
 
 Related: [#1883](https://github.com/hrntsm/SEPIKA/issues/1883)、[ADR 0162](0162-rc-beam-qd1-slab-reinforcement-source.md)、[ADR 0163](0163-rc-beam-qd1-support-path.md)、[ADR 0164](0164-rc-beam-qd1-eccentric-material-end.md)
 

@@ -171,7 +171,7 @@ ST-Bridge 固有の入出力・保存・編集・診断は [ADR 0141](0141-remov
 
 | [0113](0113-cft-column-explicit-buckling-length.md) | accepted | CFT柱は両軸に有限な正の座屈長さ直接指定を必要とする |
 
-| [0114](0114-steel-buckling-length-defaults.md) | accepted | 通常S部材に軸別の座屈長さ既定値を用いる |
+| [0114](0114-steel-buckling-length-defaults.md) | partially superseded by ADR-0180（時刻歴の断面検定のみ廃止） | 通常S部材に軸別の座屈長さ既定値を用いる |
 
 | [0115](0115-h-column-weak-axis-combined-stress.md) | accepted | H形鋼柱の弱軸せん断と軸曲げの同一点評価を適用制限する |
 
@@ -179,7 +179,7 @@ ST-Bridge 固有の入出力・保存・編集・診断は [ADR 0141](0141-remov
 
 | [0117](0117-unequal-built-h-strong-axis-shear.md) | accepted | 上下のフランジ厚が異なる組立H形鋼の強軸せん断を未算定とする |
 
-| [0118](0118-asymmetric-column-time-history-peaks.md) | accepted | 上下非対称組立H形鋼柱の時刻歴簡易検定で全確定時刻の断面を照査する |
+| [0118](0118-asymmetric-column-time-history-peaks.md) | superseded by ADR-0180 | 上下非対称組立H形鋼柱の時刻歴簡易検定で全確定時刻の断面を照査する |
 
 | [0119](0119-standard-rebar-designation.md) | accepted | RC・SRC梁柱の標準異形鉄筋の呼び名と数値径を区別する |
 
@@ -207,38 +207,39 @@ ST-Bridge 固有の入出力・保存・編集・診断は [ADR 0141](0141-remov
 | [0141](0141-remove-st-bridge.md) | accepted | ST-Bridge の入出力と専用情報の保持を廃止する |
 | [0142](0142-remove-pca-members.md) | accepted | PCa 部材への対応を廃止する |
 | [0143](0143-rc-column-head-shear-factor.md) | accepted | RC柱の短期地震時せん断の柱頭係数を接続節点から決める |
-| [0144](0144-rc-column-qd1-girder-end-conditions.md) | accepted | RC柱の短期地震時QD1では柱側梁端の曲げ伝達条件を確認する |
+| [0144](0144-rc-column-qd1-girder-end-conditions.md) | partially superseded by ADR-0180（時刻歴の断面検定のみ廃止） | RC柱の短期地震時QD1では柱側梁端の曲げ伝達条件を確認する |
 | [0145](0145-rc-column-long-term-shear-span.md) | accepted | RC柱の長期設計用せん断力を両材端フェース間で求める |
 | [0146](0146-rc-column-long-term-shear-alpha.md) | accepted | RC柱の長期せん断で必要な方向に両材端フェースの小さい割増係数を使う |
 | [0147](0147-rc-calculation-sources.md) | accepted | RCの算定根拠を技術基準解説書とRC規準にそろえる |
 | [0148](0148-steel-calculation-sources.md) | accepted | S造・SRC造の算定根拠を指定の5資料にそろえる |
 | [0149](0149-src-shear-wall-scope.md) | accepted | SRC耐震壁は両側SRC柱付きの壁を対象にする |
 | [0150](0150-rc-beam-directional-bond-stress.md) | accepted | 非降伏RC梁の大地震時付着照査は確認済みの方向別応力度から行う |
-| [0151](0151-rc-column-qd1-mechanism-comparison.md) | partially superseded by ADR-0155 / ADR-0165 | 一般階のRC柱のQD1は適用条件を満たす片側梁降伏を係数適用後に比較する |
+| [0151](0151-rc-column-qd1-mechanism-comparison.md) | partially superseded by ADR-0155 / ADR-0165 / ADR-0180（時刻歴の断面検定のみ廃止） | 一般階のRC柱のQD1は適用条件を満たす片側梁降伏を係数適用後に比較する |
 | [0152](0152-rc-beam-directional-hinge-shear-demand.md) | accepted | RC梁の方向別両端降伏による要求せん断力は独立した直接入力で求める |
 | [0153](0153-rc-column-ductility-advisory.md) | accepted | RC柱の短期圧縮靱性推奨は設計者の適用判断と独立した付記で扱う |
 | [0154](0154-src-column-route21-shear-evidence.md) | accepted | SRC柱のルート2-1設計用せん断力には組合せと方向に対応する確認済み入力を用いる |
-| [0155](0155-rc-column-qd1-floor-girder-hold.md) | accepted | 床板筋の寄与を確認できないRC大梁による柱のせん断需要低減は保留する |
+| [0155](0155-rc-column-qd1-floor-girder-hold.md) | partially superseded by ADR-0180（時刻歴の断面検定のみ廃止） | 床板筋の寄与を確認できないRC大梁による柱のせん断需要低減は保留する |
 | [0156](0156-src-h-manufacture-plate-strength.md) | accepted | SRC内蔵H形断面の軸力・曲げの材料強度は製造区分と各母材の実板厚から選ぶ |
-| [0157](0157-rc-shear-damage-control-demand.md) | accepted | RC梁・柱の損傷制御では長期・水平の合算応答を用いる |
+| [0157](0157-rc-shear-damage-control-demand.md) | partially superseded by ADR-0180（時刻歴の断面検定のみ廃止） | RC梁・柱の損傷制御では長期・水平の合算応答を用いる |
 | [0158](0158-grouped-steel-girder-lateral-buckling.md) | accepted | 一本部材の鋼梁横座屈は明示した単一補剛区間全体で照合する |
-| [0159](0159-rc-beam-round-bar-primary-bond-hold.md) | accepted | 丸鋼主筋を使うRC梁の一次付着は未算定とする |
+| [0159](0159-rc-beam-round-bar-primary-bond-hold.md) | partially superseded by ADR-0180（時刻歴の断面検定のみ廃止） | 丸鋼主筋を使うRC梁の一次付着は未算定とする |
 | [0160](0160-steel-beam-intermediate-bracing.md) | accepted | 等間隔の中間横補剛を指定したH形鋼梁は区間ごとに最大曲げを照査する |
 | [0161](0161-rc-grouped-beam-qd1.md) | accepted | 一本部材のRC矩形梁は物理スパン全体の釣合いでQD1を求める |
 | [0162](0162-rc-beam-qd1-slab-reinforcement-source.md) | accepted | RC梁のQD1に用いるスラブ筋は床版の実配筋から判定する |
 | [0163](0163-rc-beam-qd1-support-path.md) | accepted | RC梁のQD1の算定条件に接続先の支持経路を含めない |
-| [0164](0164-rc-beam-qd1-eccentric-material-end.md) | accepted | 偏心で実柱面を取れないRC梁端は実材端で検定する |
-| [0165](0165-rc-column-qd1-girder-bending-axis.md) | accepted | RC柱QD1の片端梁降伏は検討曲げ軸に対応する場合に採用する |
-| [0166](0166-symmetric-column-time-history-lateral-buckling.md) | accepted | 上下対称H形鋼柱の時刻歴横座屈を同時刻・補剛区間で照査する |
+| [0164](0164-rc-beam-qd1-eccentric-material-end.md) | partially superseded by ADR-0180（時刻歴の断面検定のみ廃止） | 偏心で実柱面を取れないRC梁端は実材端で検定する |
+| [0165](0165-rc-column-qd1-girder-bending-axis.md) | partially superseded by ADR-0180（時刻歴の断面検定のみ廃止） | RC柱QD1の片端梁降伏は検討曲げ軸に対応する場合に採用する |
+| [0166](0166-symmetric-column-time-history-lateral-buckling.md) | superseded by ADR-0180 | 上下対称H形鋼柱の時刻歴横座屈を同時刻・補剛区間で照査する |
 | [0167](0167-rc-physical-beam-ultimate-shear.md) | accepted | RC梁の終局せん断は採用ステップの一本部材全体の内力から求める |
 | [0170](0170-src-concentrated-spring-flexural-backbone-hold.md) | partially superseded by ADR-0176（マルチスプリングへの適用のみ失効） | 矩形SRC梁・柱の材端集中ばねは曲げ復元力の適用条件を確認できるまで使わない |
 | [0171](0171-rc-column-real-girder-face.md) | accepted | RC柱の通常検定では接続大梁が定める実材端面の静的応答を採る |
-| [0173](0173-rc-beam-qd1-confirmed-haunch-face.md) | accepted | RC梁のハンチ付き材端のQD1は確認済みの実フェース・有効主筋を使う |
+| [0173](0173-rc-beam-qd1-confirmed-haunch-face.md) | partially superseded by ADR-0180（時刻歴の断面検定のみ廃止） | RC梁のハンチ付き材端のQD1は確認済みの実フェース・有効主筋を使う |
 | [0174](0174-steel-column-static-braced-span.md) | accepted | 上下対称H形鋼柱の通常検定は同じ補剛区間全体で照査する |
 | [0176](0176-remove-explicit-multi-spring.md) | accepted | 非線形線材のマルチスプリング指定を廃止する |
 | [0177](0177-remove-shell-elements.md) | accepted | シェル要素による解析を廃止する |
 | [0178](0178-member-analysis-method-from-preparation.md) | accepted | 部材表と解析モデルの3D表示は準備計算の方式判定を共有する |
 | [0179](0179-single-member-nonlinear-analysis-setting.md) | accepted | 柱・大梁の非線形解析方式は部材の一つの設定で指定する |
+| [0180](0180-remove-time-history-section-checks.md) | accepted | 時刻歴応答を用いた断面検定を廃止する |
 
 ## 規約
 
