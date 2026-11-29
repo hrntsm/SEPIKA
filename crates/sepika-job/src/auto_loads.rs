@@ -40,24 +40,30 @@ impl TipLoadSync {
     fn rejects(&self, id: LoadCaseId) -> bool {
         self.failures.iter().any(|(failed, _)| *failed == id)
     }
+
+    pub(crate) fn reject(&mut self, id: LoadCaseId, reason: String) {
+        if !self.rejects(id) {
+            self.failures.push((id, reason));
+        }
+    }
 }
 
-fn is_standard_gravity_case(case: &LoadCase) -> bool {
-    matches!(
-        (case.kind, case.name.as_str()),
-        (LoadCaseKind::Dead, DL_CASE_NAME)
-            | (LoadCaseKind::Live, LL_FRAME_CASE_NAME)
-            | (LoadCaseKind::LiveSeismic, LL_SEISMIC_CASE_NAME)
-    )
+fn auto_load_case_index(model: &Model, name: &str) -> Option<usize> {
+    model.load_cases.iter().position(|case| case.name == name)
+}
+
+fn standard_gravity_case_indices(model: &Model) -> [Option<usize>; 3] {
+    [DL_CASE_NAME, LL_FRAME_CASE_NAME, LL_SEISMIC_CASE_NAME]
+        .map(|name| auto_load_case_index(model, name))
 }
 
 /// 未採用の標準重力ケースから自動荷重を除き、対象のケース ID を返す。手入力は保持する。
 pub fn clear_unsynced_gravity_loads(model: &mut Model) -> Vec<LoadCaseId> {
-    model
-        .load_cases
-        .iter_mut()
-        .filter(|case| is_standard_gravity_case(case))
-        .map(|case| {
+    standard_gravity_case_indices(model)
+        .into_iter()
+        .flatten()
+        .map(|index| {
+            let case = &mut model.load_cases[index];
             case.replace_auto_loads(Vec::new(), Vec::new());
             case.replace_tip_loads(Vec::new());
             case.id
@@ -199,30 +205,33 @@ pub fn sync_gravity_and_tip_loads(
     model: &mut Model,
     gravity: Option<Vec<AutoLoadCaseContent>>,
 ) -> Vec<(LoadCaseId, String)> {
-    let mut tips = compute_tip_load_sync(model);
+    let tips = compute_tip_load_sync(model);
+    apply_gravity_and_tip_load_sync(model, gravity, tips)
+}
+
+pub(crate) fn apply_gravity_and_tip_load_sync(
+    model: &mut Model,
+    gravity: Option<Vec<AutoLoadCaseContent>>,
+    mut tips: TipLoadSync,
+) -> Vec<(LoadCaseId, String)> {
+    let standard = standard_gravity_case_indices(model);
     if let Some(mut cases) = gravity {
         cases.retain(|computed| {
-            model
-                .load_cases
-                .iter()
-                .find(|case| case.name == computed.name)
-                .is_none_or(|case| !tips.rejects(case.id))
+            auto_load_case_index(model, computed.name)
+                .is_none_or(|index| !tips.rejects(model.load_cases[index].id))
         });
         apply_auto_load_cases(model, &cases);
     } else {
-        for case in model
-            .load_cases
-            .iter()
-            .filter(|case| is_standard_gravity_case(case))
-        {
-            if !tips.rejects(case.id) {
-                tips.failures
-                    .push((case.id, "重力荷重一式が未採用です".into()));
-            }
+        for index in standard.into_iter().flatten() {
+            tips.reject(
+                model.load_cases[index].id,
+                "重力荷重一式が未採用です".into(),
+            );
         }
     }
-    for case in &mut model.load_cases {
-        if is_standard_gravity_case(case) && tips.rejects(case.id) {
+    for index in standard.into_iter().flatten() {
+        let case = &mut model.load_cases[index];
+        if tips.rejects(case.id) {
             case.replace_auto_loads(Vec::new(), Vec::new());
         }
     }
@@ -705,7 +714,7 @@ pub fn apply_auto_load_cases(model: &mut Model, cases: &[AutoLoadCaseContent]) {
         }
 
         let empty = case.nodal.is_empty() && case.member.is_empty();
-        if let Some(idx) = model.load_cases.iter().position(|lc| lc.name == case.name) {
+        if let Some(idx) = auto_load_case_index(model, case.name) {
             model.load_cases[idx].apply_generated_kind(case.kind);
             model.load_cases[idx].replace_auto_loads(case.nodal.clone(), case.member.clone());
         } else if !empty {
@@ -1279,7 +1288,7 @@ mod tests {
     }
 
     #[test]
-    fn public_preparation_errors_clear_standard_gravity_and_sync_independent_tips() {
+    fn public_preparation_errors_keep_only_complete_load_cases() {
         use crate::prepare::{prepare_model, prepare_model_for_analysis};
         use sepika_core::model::SlabUsage;
 
@@ -1294,16 +1303,6 @@ mod tests {
                 ..dl_tip.clone()
             });
         }
-        let rejected = LoadCaseId(6);
-        model.load_cases.push(LoadCase {
-            origin: Default::default(),
-            id: rejected,
-            name: "先端荷重拒否".into(),
-            kind: LoadCaseKind::Other,
-            nodal: Vec::new(),
-            member: Vec::new(),
-        });
-        model.slabs[1].tip_loads[0].case = rejected;
         let settings = AnalysisSettings::default();
         assert!(prepare_model_for_analysis(&mut model, &settings, None).is_ok());
         let manual = NodalLoad::manual(NodeId(0), [0., 0., -500., 0., 0., 0.]);
@@ -1322,15 +1321,22 @@ mod tests {
                 ..manual.clone()
             });
         }
-        for surface in [false, true] {
+        for (surface, change_kind) in [(false, false), (false, true), (true, true)] {
             let mut model = model.clone();
             model.elements[1].section = Some(SectionId(1));
-            model.slabs[0].tip_loads.last_mut().unwrap().intensity = 3.0;
+            model.slabs[0].plate.usage = Some(SlabUsage::Classroom);
+            if change_kind {
+                model.load_cases[if surface { 1 } else { 0 }].kind = LoadCaseKind::Other;
+            }
+            for tip in &mut model.slabs[0].tip_loads {
+                tip.intensity = 3.0;
+            }
             if surface {
                 model.slabs[1].tip_loads[0].intensity = 0.0;
             } else {
                 model.slabs[1].plate.loads.clear();
             }
+            model.validate_story_structure_inputs().unwrap();
             assert_eq!(compute_gravity_auto_load_cases(&model).is_err(), surface);
             let before = model.clone();
             for entry in [false, true] {
@@ -1346,7 +1352,45 @@ mod tests {
                     "{reason}"
                 );
                 for case in &model.load_cases[..3] {
-                    assert!(case.member.is_empty());
+                    if surface || case.id == LoadCaseId(0) {
+                        assert!(case.member.is_empty(), "{}", case.name);
+                        assert_eq!(case.kind, before.load_cases[case.id.index()].kind);
+                    } else {
+                        let auto_n: f64 = case
+                            .member
+                            .iter()
+                            .filter_map(|load| match (load.source, &load.kind) {
+                                (
+                                    LoadSource::Auto,
+                                    MemberLoadKind::Distributed { a, b, w1, w2 },
+                                ) => Some((b - a) * (w1 + w2) / 2.0),
+                                _ => None,
+                            })
+                            .sum();
+                        // 教室の骨組用 2100、地震用 1100 N/m² を 6 m² に載荷する。
+                        let expected_n = if case.id == LoadCaseId(1) {
+                            12_600.0
+                        } else {
+                            6_600.0
+                        };
+                        assert!(
+                            (auto_n - expected_n).abs() < 1e-6,
+                            "{}: {auto_n}",
+                            case.name
+                        );
+                        assert!(case
+                            .member
+                            .iter()
+                            .any(|load| load.source == LoadSource::SlabTip
+                                && matches!(
+                                    load.kind,
+                                    MemberLoadKind::Distributed {
+                                        w1: 3.0,
+                                        w2: 3.0,
+                                        ..
+                                    }
+                                )));
+                    }
                     assert_eq!(case.nodal.as_slice(), std::slice::from_ref(&manual));
                 }
                 let [tip] = model.load_cases[independent.index()].member.as_slice() else {
@@ -1362,6 +1406,7 @@ mod tests {
                     }
                 ));
                 assert_eq!(model.slabs, before.slabs);
+                assert_eq!(model.nodes, before.nodes);
                 assert_eq!(model.elements, before.elements);
                 assert_eq!(
                     model.floor_assignment_regions,

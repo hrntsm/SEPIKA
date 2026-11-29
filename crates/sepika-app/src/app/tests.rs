@@ -7030,11 +7030,13 @@ fn tip_sync_keeps_independent_cases_without_accepting_incomplete_preparation() {
         } else {
             App::sync_gravity_load_cases_action
         };
-        for (b_case, b_intensity, surface) in [
-            (b, 2.0, false),
-            (a, 2.0, false),
-            (dl, 2.0, false),
-            (dl, 0.0, true),
+        for (b_case, b_intensity, surface, change_kind) in [
+            (b, 2.0, false, false),
+            (a, 2.0, false, false),
+            (dl, 2.0, false, false),
+            (dl, 2.0, false, true),
+            (ll_frame, 2.0, false, true),
+            (dl, 0.0, true, false),
         ] {
             let mut app = tip_seismic_app();
             let manual = NodalLoad::manual(NodeId(3), [0., 0., -500., 0., 0., 0.]);
@@ -7149,10 +7151,21 @@ fn tip_sync_keeps_independent_cases_without_accepting_incomplete_preparation() {
                 assert!(results.combos.iter().any(|(name, _)| *name == combo));
             }
 
+            if change_kind {
+                assert!(app.core.scoped.undo.run(
+                    &mut app.core.model,
+                    Box::new(sepika_edit::SetLoadCaseKind {
+                        id: b_case,
+                        kind: LoadCaseKind::Other
+                    }),
+                ));
+            }
             let model = &mut app.core.model;
             model.elements[3].section = Some(column);
             model.slabs[0].tip_loads[0].intensity = 3.0;
-            model.slabs[0].tip_loads[1].intensity = 4.0;
+            for tip in &mut model.slabs[0].tip_loads[1..] {
+                tip.intensity = 4.0;
+            }
             model.slabs[1].tip_loads[0].intensity = b_intensity;
             if surface {
                 model.slabs[1].plate.loads.push(AreaLoad {
@@ -7167,6 +7180,7 @@ fn tip_sync_keeps_independent_cases_without_accepting_incomplete_preparation() {
                 });
             }
             let before = model.clone();
+            before.validate_story_structure_inputs().unwrap();
             assert_eq!(
                 sepika_job::auto_loads::compute_gravity_auto_load_cases(&before).is_err(),
                 surface
@@ -7194,8 +7208,20 @@ fn tip_sync_keeps_independent_cases_without_accepting_incomplete_preparation() {
                 "{error}"
             );
             let model = &app.core.model;
+            if full_preparation {
+                assert!(app.core.scoped.preparation.is_none());
+            }
+            assert_eq!(model.nodes, before.nodes);
             assert_eq!(model.slabs, before.slabs);
             assert_eq!(model.elements, before.elements);
+            assert_eq!(
+                model.floor_assignment_regions,
+                before.floor_assignment_regions
+            );
+            assert_eq!(
+                model.load_cases[b_case.index()].kind,
+                before.load_cases[b_case.index()].kind
+            );
             assert_eq!(model.load_cases[b.index()].nodal, [manual]);
             assert!(model.load_cases[b_case.index()]
                 .member
@@ -7225,7 +7251,8 @@ fn tip_sync_keeps_independent_cases_without_accepting_incomplete_preparation() {
             for id in standard {
                 let case = &model.load_cases[id.index()];
                 let previous = &before.load_cases[id.index()];
-                if full_preparation || surface || id == b_case {
+                let combo = format!("標準 {}", id.0);
+                if surface || id == b_case {
                     assert_eq!(
                         case.nodal.iter().collect::<Vec<_>>(),
                         previous
@@ -7246,27 +7273,33 @@ fn tip_sync_keeps_independent_cases_without_accepting_incomplete_preparation() {
                         .statics
                         .iter()
                         .all(|(key, _)| *key != StaticCaseKey::User(id)));
-                    let combo = format!("標準 {}", id.0);
                     assert!(!results.combos.iter().any(|(name, _)| *name == combo));
                 } else {
                     assert!(case
                         .member
                         .iter()
                         .any(|load| load.source == LoadSource::Auto));
-                    if id == dl {
-                        assert!(case
-                            .member
-                            .iter()
-                            .any(|load| load.source == LoadSource::SlabTip
-                                && matches!(
-                                    load.kind,
-                                    MemberLoadKind::Distributed {
-                                        w1: 4.0,
-                                        w2: 4.0,
-                                        ..
-                                    }
-                                )));
-                    }
+                    assert!(case
+                        .nodal
+                        .iter()
+                        .all(|load| load.source != LoadSource::WallSelfWeight));
+                    assert!(case
+                        .member
+                        .iter()
+                        .any(|load| load.source == LoadSource::SlabTip
+                            && matches!(
+                                load.kind,
+                                MemberLoadKind::Distributed {
+                                    w1: 4.0,
+                                    w2: 4.0,
+                                    ..
+                                }
+                            )));
+                    assert!(results
+                        .statics
+                        .iter()
+                        .any(|(key, _)| *key == StaticCaseKey::User(id)));
+                    assert!(results.combos.iter().any(|(name, _)| *name == combo));
                 }
             }
             assert!(results
@@ -7281,7 +7314,7 @@ fn tip_sync_keeps_independent_cases_without_accepting_incomplete_preparation() {
             let revision = app.core.scoped.undo.revision();
             sync(&mut app);
             assert_eq!(app.core.scoped.undo.revision(), revision);
-            if full_preparation || surface || b_case == dl {
+            {
                 let after = app.core.model.clone();
                 app.core.scoped.undo.undo(&mut app.core.model);
                 assert!(app.core.model.eq_ignoring_dofmap(&before));

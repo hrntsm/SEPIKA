@@ -11,9 +11,9 @@ use sepika_element::springs::panel_gen::{
 };
 
 use crate::auto_loads::{
-    apply_auto_load_cases, apply_tip_loads, clear_failed_tip_seismic_cases,
-    compute_gravity_auto_load_cases, compute_seismic_auto_load_cases, compute_tip_loads,
-    sync_gravity_and_tip_loads,
+    apply_auto_load_cases, apply_gravity_and_tip_load_sync, apply_tip_loads,
+    clear_failed_tip_seismic_cases, compute_gravity_auto_load_cases,
+    compute_seismic_auto_load_cases, compute_tip_load_sync,
 };
 use crate::error::JobError;
 use crate::settings::AnalysisSettings;
@@ -300,7 +300,7 @@ pub fn prepare_model_for_analysis(
 
 /// 階に依存する準備では FL・ΔSL の明示入力を要求し、不足・所属不成立時は停止する。
 /// 事前の参照・断面・部材荷重方向の検査で拒否された場合、モデルを変更しない。
-/// 算定に失敗した場合は、標準重力ケースの旧派生荷重を除き、独立した先端荷重だけを同期してエラーを返す。
+/// 算定に失敗した場合はエラーを返し、元モデルに同期できるケースだけを更新する。
 pub fn prepare_model(
     model: &mut Model,
     settings: &AnalysisSettings,
@@ -347,8 +347,8 @@ pub fn prepare_model_for_load_sync(
     } else {
         Ok(())
     };
-    let error = if let Err(error) = story_inputs {
-        JobError::InvalidInput(error)
+    let (mut error, rejected_tips) = if let Err(error) = story_inputs {
+        (JobError::InvalidInput(error), Vec::new())
     } else {
         let mut work = model.clone();
         let _ = work.anchorize_secondary_members();
@@ -360,18 +360,55 @@ pub fn prepare_model_for_load_sync(
                 *model = work;
                 return (Ok(report), Vec::new());
             }
-            Err(error) => {
+            Err(failure) => {
+                let (error, rejected_tips) = match failure {
+                    PrepareWorkError::Other(error) => (error, Vec::new()),
+                    PrepareWorkError::TipLoads(failures) => {
+                        (JobError::InvalidInput(failures[0].1.clone()), failures)
+                    }
+                };
                 let seismic = compute_seismic_auto_load_cases(model, settings, design_period);
-                if seismic.notices.is_empty() {
+                let error = if seismic.notices.is_empty() {
                     error
                 } else {
                     JobError::InvalidInput(format!("{error}; {}", seismic.notices.join("; ")))
-                }
+                };
+                (error, rejected_tips)
+            }
+        }
+    };
+    let gravity = if rejected_tips.is_empty() {
+        None
+    } else {
+        // 作業コピーで生成・更新された部材を元モデルの荷重の参照先には使えない。
+        match compute_gravity_auto_load_cases(model) {
+            Ok(gravity) => Some(gravity.cases),
+            Err(gravity_error) => {
+                error = JobError::InvalidInput(format!("{error}; {gravity_error}"));
+                None
             }
         }
     };
     invalidate_design_weights(model);
-    (Err(error), sync_gravity_and_tip_loads(model, None))
+    let mut tips = compute_tip_load_sync(model);
+    for (id, reason) in rejected_tips {
+        tips.reject(id, reason);
+    }
+    (
+        Err(error),
+        apply_gravity_and_tip_load_sync(model, gravity, tips),
+    )
+}
+
+enum PrepareWorkError {
+    Other(JobError),
+    TipLoads(Vec<(LoadCaseId, String)>),
+}
+
+impl From<JobError> for PrepareWorkError {
+    fn from(error: JobError) -> Self {
+        Self::Other(error)
+    }
 }
 
 fn prepare_work_model(
@@ -379,11 +416,11 @@ fn prepare_work_model(
     settings: &AnalysisSettings,
     design_period: Option<f64>,
     initialize_stories: bool,
-) -> Result<PrepareReport, JobError> {
+) -> Result<PrepareReport, PrepareWorkError> {
     if let Some(reason) = model.elements.iter().find_map(|element| {
         sepika_element::factory::steel_section_primary_material_issue(element, model)
     }) {
-        return Err(JobError::InvalidInput(reason));
+        return Err(JobError::InvalidInput(reason).into());
     }
     model
         .validate_attached_slabs_geometry()
@@ -416,7 +453,7 @@ fn prepare_work_model(
                     panel_notices.push(format!("{reason}。パネルせん断変形をモデル化できません"));
                 }
                 Err(reason) => {
-                    return Err(JobError::InvalidInput(reason.to_string()));
+                    return Err(JobError::InvalidInput(reason.to_string()).into());
                 }
                 Ok(Some(_)) => {}
                 Ok(None) => {}
@@ -425,9 +462,12 @@ fn prepare_work_model(
     }
     let panels = apply_rigid_zones_and_panels(model).map_err(JobError::InvalidInput)?;
     let gravity = compute_gravity_auto_load_cases(model)?;
-    let tip_loads = compute_tip_loads(model)?;
+    let tips = compute_tip_load_sync(model);
+    if !tips.failures.is_empty() {
+        return Err(PrepareWorkError::TipLoads(tips.failures));
+    }
     apply_auto_load_cases(model, &gravity.cases);
-    apply_tip_loads(model, tip_loads);
+    apply_tip_loads(model, tips.updates);
     let mut notices = gravity.notices;
     notices.extend(panel_notices);
     let mut weight_preparation_failure = None;
