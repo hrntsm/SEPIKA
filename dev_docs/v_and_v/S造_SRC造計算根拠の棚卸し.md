@@ -2,6 +2,8 @@
 
 確認日 2026-11-23。算定根拠と対象範囲は[ADR 0148](../adr/0148-steel-calculation-sources.md)による。対象はS造・SRC造の固有の算定と、共通処理の変更で影響するCFTの検定・解析。CFT固有の方式は後日の原典照合に委ねる。
 
+鋼部材のねじり検定の調査・追跡先は棚卸し時点の記録。材軸ねじりを部材検定の対象外としたため、[#1514](https://github.com/hrntsm/SEPIKA/issues/1514) は継続しない。[ADR 0189](../adr/0189-member-torsion-outside-design-checks.md)
+
 ## 指定原典
 
 | 資料 | 照合した版・刷 |
