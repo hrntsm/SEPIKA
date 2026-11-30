@@ -3,10 +3,7 @@ use crate::frame::member_load::FrameDeadLoadMap;
 use sepika_core::dof::DofMap;
 use sepika_core::error::RebarGeometryError;
 use sepika_core::ids::NodeId;
-use sepika_core::material_grade::{steel_f_value_issue, steel_f_value_prefix};
-use sepika_core::model::{
-    AnalysisKind, HysteresisModel, Material, MaterialCategory, MemberLoad, SectionMassProperties,
-};
+use sepika_core::model::{AnalysisKind, HysteresisModel, MemberLoad, SectionMassProperties};
 use sepika_core::section_shape::SectionShape;
 use sepika_material::uniaxial::{MenegottoPinto, UniaxialMaterial};
 use sepika_section::fiber::{Fiber, FiberSection};
@@ -79,11 +76,10 @@ pub(crate) fn concrete_fiber_material(
 pub(crate) struct FiberYield {
     /// 主材料の fy（形状を持たない断面の格子に用いる）。
     pub main: Option<f64>,
-    /// 主筋の σy（RC・SRC 断面）。
+    /// 主筋の σy（RC 断面）。
     pub rebar: Option<f64>,
-    /// 鋼材領域の fy（SRC は内蔵鉄骨、CFT は鋼管、それ以外は主材料）。
+    /// 主材料が鋼材の場合の降伏強度 fy。
     pub steel: Option<f64>,
-    pub src_web: Option<f64>,
 }
 
 pub(crate) fn resolve_fiber_yield(
@@ -93,117 +89,11 @@ pub(crate) fn resolve_fiber_yield(
     let main = model.element_material(data).and_then(|m| m.fy);
     let rebar =
         sepika_core::material_grade::rebar_yield_strength(model.element_rebar_material(data));
-    let (steel, src_web) = match model.element_section(data).and_then(|s| s.shape.as_ref()) {
-        Some(
-            SectionShape::SrcBeamRect {
-                steel_web_thick,
-                steel_flange_thick,
-                steel_manufacture,
-                ..
-            }
-            | SectionShape::SrcColumnRect {
-                steel_web_thick,
-                steel_flange_thick,
-                steel_manufacture,
-                ..
-            },
-        ) => model
-            .element_steel_material(data)
-            .and_then(|m| {
-                resolve_src_fiber_fy(m, *steel_manufacture, *steel_web_thick, *steel_flange_thick)
-                    .ok()
-            })
-            .map_or((None, None), |[web, flange]| (Some(flange), Some(web))),
-        Some(shape @ (SectionShape::CftBox { .. } | SectionShape::CftPipe { .. })) => (
-            resolve_cft_fiber_fy(shape, model.element_steel_material(data)).and_then(Result::ok),
-            None,
-        ),
-        _ => (main, None),
-    };
     FiberYield {
         main,
         rebar,
-        steel,
-        src_web,
+        steel: main,
     }
-}
-
-pub(crate) fn resolve_cft_fiber_fy(
-    shape: &SectionShape,
-    steel: Option<&Material>,
-) -> Option<Result<f64, String>> {
-    let thickness_mm = match shape {
-        SectionShape::CftBox {
-            thick,
-            horizontal_thick,
-            ..
-        } => thick.max(*horizontal_thick),
-        SectionShape::CftPipe { thick, .. } => *thick,
-        _ => return None,
-    };
-    let Some(steel) = steel else {
-        return Some(Err(
-            "鋼管材料が設定されていません。断面タブで鋼管材料を割り当ててください。".into(),
-        ));
-    };
-    let reason = if let Some(reason) = steel_f_value_issue(&steel.name, thickness_mm) {
-        reason
-    } else {
-        match steel_f_value_prefix(&steel.name, thickness_mm).or(steel.fy) {
-            Some(fy) if fy.is_finite() && fy > 0.0 => return Some(Ok(fy)),
-            Some(_) => "材種名から基準強度 F を求められません。明示 fy には正の有限値が必要です。材料タブで設定を見直してください。".into(),
-            None => "材種名から基準強度 F を求められず、明示 fy も未入力です。材料タブで正の有限値を設定してください。".into(),
-        }
-    };
-    Some(Err(format!(
-        "鋼管材料「{}」の降伏強度 fy を確定できません。{reason}",
-        steel.name
-    )))
-}
-
-pub(crate) fn resolve_src_fiber_fy(
-    steel: &Material,
-    manufacture: sepika_core::section_shape::SrcHManufacture,
-    web_thick_mm: f64,
-    flange_thick_mm: f64,
-) -> Result<[f64; 2], String> {
-    use sepika_core::material_grade::{resolve_steel_f, src_h_steel_minimum_thickness_mm};
-    use sepika_core::section_shape::SrcHManufacture;
-
-    if steel.category != MaterialCategory::Steel {
-        return Err(format!(
-            "材料区分は「{}」です。内蔵鉄骨には材料区分が「鋼材」の材料を割り当ててください。",
-            steel.category.label()
-        ));
-    }
-    match manufacture {
-        SrcHManufacture::Unknown => {
-            return Err(
-                "内蔵H形断面の製造区分が不明です。断面の製造区分を確認してください。".into(),
-            );
-        }
-        SrcHManufacture::Rolled => {
-            return Err("圧延H形鋼のウェブ・フランジに適用する降伏強度の根拠が未確認です。".into());
-        }
-        SrcHManufacture::BuiltUp => {}
-    }
-    if steel.name.trim() == "SN400A" {
-        return Err("SN400A鋼板の溶接部に必要な品質を現在の断面入力から確認できません。".into());
-    }
-    let minimum_mm = src_h_steel_minimum_thickness_mm(steel)?;
-    let resolve = |label, thickness_mm| {
-        if thickness_mm < minimum_mm {
-            return Err(format!(
-                "{label}の実板厚 {thickness_mm} mm は適用範囲外です。{minimum_mm} mm 以上が必要です"
-            ));
-        }
-        resolve_steel_f(Some(steel), Some(thickness_mm))
-            .map_err(|reason| format!("{label}: {reason}"))
-    };
-    Ok([
-        resolve("ウェブ", web_thick_mm)?,
-        resolve("フランジ", flange_thick_mm)?,
-    ])
 }
 
 /// 断面形状が生成するファイバ領域の降伏点が [`FiberYield`] から解決できるか。
@@ -217,10 +107,6 @@ pub(crate) fn fiber_yield_covers_shape(shape: Option<&SectionShape>, yield_: &Fi
         Some(SectionShape::RcBeamRect { .. })
         | Some(SectionShape::RcColumnRect { .. })
         | Some(SectionShape::RcColumnCircle { .. }) => rebar,
-        Some(SectionShape::SrcBeamRect { .. }) | Some(SectionShape::SrcColumnRect { .. }) => {
-            rebar && steel && yield_.src_web.is_some()
-        }
-        Some(SectionShape::CftBox { .. }) | Some(SectionShape::CftPipe { .. }) => steel,
         Some(SectionShape::RcWall { .. }) | None => true,
         Some(SectionShape::RcSlab { .. }) => true,
         Some(_) => steel,
@@ -242,57 +128,14 @@ pub(crate) fn fiber_strength_params(
     )
 }
 
-fn fiber_steel_material<'a>(
-    data: &sepika_core::model::ElementData,
-    model: &'a sepika_core::model::Model,
-) -> Option<&'a sepika_core::model::Material> {
-    let main = model.element_material(data);
-    match model.element_section(data).and_then(|s| s.shape.as_ref()) {
-        Some(SectionShape::SrcBeamRect { .. } | SectionShape::SrcColumnRect { .. }) => {
-            model.element_steel_material(data).or(main)
-        }
-        Some(SectionShape::CftBox { .. } | SectionShape::CftPipe { .. }) => {
-            model.element_steel_material(data)
-        }
-        _ => main,
-    }
-}
-
 pub(crate) fn fiber_young_moduli(
     data: &sepika_core::model::ElementData,
     model: &sepika_core::model::Model,
 ) -> (f64, f64) {
-    let mat_ref = model.element_material(data);
-    let shape = model.element_section(data).and_then(|s| s.shape.as_ref());
-    let concrete_e = match (shape, mat_ref) {
-        (Some(SectionShape::CftBox { .. } | SectionShape::CftPipe { .. }), Some(m)) => {
-            m.fc.filter(|fc| *fc > 0.0)
-                .map(|fc| {
-                    let gamma = sepika_core::units::concrete_unit_weight_kn_m3(
-                        fc,
-                        m.concrete_class,
-                        sepika_core::units::ConcreteComposition::Plain,
-                    );
-                    sepika_core::section_shape::concrete_young_modulus_gamma(fc, gamma)
-                })
-                .unwrap_or(0.0)
-        }
-        (_, Some(m)) => m.young,
-        _ => 0.0,
-    };
-    let steel_e = match shape {
-        Some(
-            SectionShape::SrcBeamRect { .. }
-            | SectionShape::SrcColumnRect { .. }
-            | SectionShape::CftBox { .. }
-            | SectionShape::CftPipe { .. },
-        ) => model
-            .element_steel_material(data)
-            .map(|m| m.young)
-            .unwrap_or(0.0),
-        _ => mat_ref.map(|m| m.young).unwrap_or(0.0),
-    };
-    (concrete_e, steel_e)
+    let e = model
+        .element_material(data)
+        .map_or(0.0, |material| material.young);
+    (e, e)
 }
 
 /// 解決済みの [`FiberYield`] を渡す内部版。呼び出し元が [`resolve_fiber_yield`] を
@@ -305,7 +148,7 @@ fn fiber_strength_params_from_yield(
     rebar_factor: f64,
 ) -> StrengthParams {
     let mat_ref = model.element_material(data);
-    let steel_mat_ref = fiber_steel_material(data, model);
+    let steel_mat_ref = model.element_material(data);
     let (_, steel_e) = fiber_young_moduli(data, model);
     let fc = mat_ref.and_then(|m| m.fc);
     let rebar_fy = yield_.rebar.or(yield_.main);
@@ -313,63 +156,9 @@ fn fiber_strength_params_from_yield(
     let steel_factor = basis.steel_factor(steel_mat_ref);
     StrengthParams {
         steel_fy: steel_fy.unwrap_or(235.0) * steel_factor,
-        src_web_fy: yield_.src_web.map(|fy| fy * steel_factor),
         rebar_fy: rebar_fy.unwrap_or(345.0) * rebar_factor,
         concrete_fc: fc.unwrap_or(24.0),
         steel_e,
-    }
-}
-
-pub(crate) fn resolve_steel_fiber_fy(
-    shape: Option<&SectionShape>,
-    steel_mat: Option<&sepika_core::model::Material>,
-    mat_fy: Option<f64>,
-) -> Option<f64> {
-    let thickness = match shape {
-        Some(
-            SectionShape::SrcBeamRect {
-                steel_flange_thick, ..
-            }
-            | SectionShape::SrcColumnRect {
-                steel_flange_thick, ..
-            },
-        ) => Some(*steel_flange_thick),
-        Some(SectionShape::CftBox {
-            thick,
-            horizontal_thick,
-            ..
-        }) => Some(thick.max(*horizontal_thick)),
-        Some(SectionShape::CftPipe { thick, .. }) => Some(*thick),
-        _ => None,
-    };
-    if let (Some(m), Some(t)) = (steel_mat, thickness) {
-        if steel_f_value_issue(&m.name, t).is_some() {
-            return None;
-        }
-    }
-    match shape {
-        Some(
-            SectionShape::SrcBeamRect {
-                steel_flange_thick, ..
-            }
-            | SectionShape::SrcColumnRect {
-                steel_flange_thick, ..
-            },
-        ) => steel_mat
-            .and_then(|m| steel_f_value_prefix(&m.name, *steel_flange_thick).or(m.fy))
-            .or(mat_fy),
-        Some(
-            box_shape @ SectionShape::CftBox { thick, .. }
-            | box_shape @ SectionShape::CftPipe { thick, .. },
-        ) => steel_mat
-            .and_then(|m| {
-                let thick = box_shape
-                    .box_thicknesses()
-                    .map_or(*thick, |(t1, t2)| t1.max(t2));
-                steel_f_value_prefix(&m.name, thick).or(m.fy)
-            })
-            .or(mat_fy),
-        _ => mat_fy,
     }
 }
 
@@ -391,41 +180,8 @@ pub(crate) fn build_gauss_fiber_pair(
     let shape = model.element_section(data).and_then(|s| s.shape.as_ref());
     let fc = mat_ref.and_then(|m| m.fc);
     let (concrete_e, steel_e) = fiber_young_moduli(data, model);
-    let steel_factor = basis.steel_factor(fiber_steel_material(data, model));
+    let steel_factor = basis.steel_factor(model.element_material(data));
     let yield_ = resolve_fiber_yield(model, data);
-    if let Some(
-        SectionShape::SrcBeamRect {
-            steel_manufacture,
-            steel_web_thick,
-            steel_flange_thick,
-            ..
-        }
-        | SectionShape::SrcColumnRect {
-            steel_manufacture,
-            steel_web_thick,
-            steel_flange_thick,
-            ..
-        },
-    ) = shape
-    {
-        if yield_.steel.is_none() {
-            let steel = model.element_steel_material(data).ok_or_else(|| {
-                RebarGeometryError::SectionGeometry("SRC断面の内蔵鉄骨材料が未割当です".into())
-            })?;
-            resolve_src_fiber_fy(
-                steel,
-                *steel_manufacture,
-                *steel_web_thick,
-                *steel_flange_thick,
-            )
-            .map_err(RebarGeometryError::SectionGeometry)?;
-        }
-        if !(steel_factor > 0.0 && steel_factor <= 1.1) {
-            return Err(RebarGeometryError::SectionGeometry(format!(
-                "内蔵鉄骨の材料強度割増 {steel_factor} は範囲外です。0より大きく1.1以下を指定してください。"
-            )));
-        }
-    }
     let rebar_factor = basis.rebar_factor(model.element_rebar_material(data));
     let strength = fiber_strength_params_from_yield(data, model, basis, yield_, rebar_factor);
     let concrete_rule = crate::factory::resolve_fiber_concrete_hysteresis(data, model, kind);
@@ -552,7 +308,6 @@ fn build_shape_fibers(
 
     let mut concrete: Option<Box<dyn UniaxialMaterial>> = None;
     let mut steel: Option<Box<dyn UniaxialMaterial>> = None;
-    let mut src_web: Option<Box<dyn UniaxialMaterial>> = None;
     let mut rebar: Option<Box<dyn UniaxialMaterial>> = None;
 
     let mut fibers = Vec::with_capacity(placed.len());
@@ -571,12 +326,7 @@ fn build_shape_fibers(
                 (1usize, template.clone_box())
             }
             FiberRegion::Steel => {
-                let template = if f.sigma_t == strength.steel_fy {
-                    &mut steel
-                } else {
-                    &mut src_web
-                };
-                let template = template.get_or_insert_with(|| {
+                let template = steel.get_or_insert_with(|| {
                     steel_fiber_material(steel_e, yield_.steel.map(|_| f.sigma_t))
                 });
                 (2usize, template.clone_box())

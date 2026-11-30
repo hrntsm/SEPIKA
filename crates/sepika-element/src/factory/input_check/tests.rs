@@ -55,7 +55,7 @@ fn public_spring_factory_rejects_unresolved_yield_with_the_precheck_reason() {
     assert_eq!(panic.downcast_ref::<String>(), Some(&reason));
 }
 
-/// コンクリート区分の材料（RC・SRC 断面の部材に割り当てる）。
+/// コンクリート区分の材料（RC 断面の部材に割り当てる）。
 fn concrete_material() -> Material {
     Material {
         category: MaterialCategory::Concrete,
@@ -66,7 +66,7 @@ fn concrete_material() -> Material {
     }
 }
 
-/// 主筋・せん断補強筋の材料（`MaterialId(1)`）。RC・SRC 断面へ割り当てる。
+/// 主筋・せん断補強筋の材料（`MaterialId(1)`）。RC 断面へ割り当てる。
 fn rebar_material() -> Material {
     Material {
         id: MaterialId(1),
@@ -78,7 +78,7 @@ fn rebar_material() -> Material {
     }
 }
 
-/// 内蔵鉄骨の材料（`MaterialId(2)`）。鋼種名から F 値を引くため名前が要る。
+/// 鋼材（`MaterialId(2)`）。鋼種名から F 値を引くため名前が要る。
 fn steel_grade_material(grade: &str) -> Material {
     Material {
         id: MaterialId(2),
@@ -124,7 +124,7 @@ fn rc_section_without_rebar_material() -> Section {
 /// 1 部材（2 節点の梁）だけのモデル。断面形状・材料は引数で差し替える。
 ///
 /// 材料は断面が持つため、`material` は断面の主材料として割り当てる。主筋
-/// （`MaterialId(1)`）・内蔵鉄骨（`MaterialId(2)`）はモデルへ常に登録しておき、
+/// （`MaterialId(1)`）・鋼材（`MaterialId(2)`）はモデルへ常に登録しておき、
 /// 断面側の割り当ての有無で不備を作り分ける。
 fn beam_model(mut section: Section, material: Material) -> Model {
     section.material = Some(MaterialId(0));
@@ -187,9 +187,6 @@ fn test_valid_inputs_produce_no_issues() {
     assert!(nonlinear_input_issues(&model).is_empty());
 
     let model = beam_model(steel_h_section(), steel_material());
-    assert!(nonlinear_input_issues(&model).is_empty());
-
-    let model = beam_model(src_section(), concrete_material());
     assert!(nonlinear_input_issues(&model).is_empty());
 }
 
@@ -341,23 +338,12 @@ fn steel_h_section() -> Section {
 }
 
 #[test]
-fn adopted_shear_modulus_is_checked_for_regular_rc_src_and_cft_beams() {
+fn adopted_shear_modulus_is_checked_for_regular_rc_and_steel_beams() {
     use crate::frame::beam::BeamElement;
-    let mut cft = SectionShape::CftBox {
-        width: 400.0,
-        height: 400.0,
-        thick: 16.0,
-        horizontal_thick: 16.0,
-        corner_r: Some(0.0),
-    }
-    .to_section(SectionId(0), "CFT".into());
-    cft.steel_material = Some(MaterialId(2));
     let mut failures = Vec::new();
     for (section, material, adopted) in [
         (steel_h_section(), steel_material(), 0),
         (rc_section(), concrete_material(), 0),
-        (src_section(), concrete_material(), 0),
-        (cft, concrete_material(), 2),
     ] {
         let baseline = beam_model(section, material);
         assert!(BeamElement::try_new(&baseline.elements[0], &baseline).is_ok());
@@ -382,23 +368,7 @@ fn adopted_shear_modulus_is_checked_for_regular_rc_src_and_cft_beams() {
                 )),
                 Err(error) => {
                     assert!(error.contains("部材 ID 0"), "{error}");
-                    if matches!(
-                        invalid.sections[0].shape,
-                        Some(
-                            SectionShape::SrcBeamRect { .. }
-                                | SectionShape::SrcColumnRect { .. }
-                                | SectionShape::CftBox { .. }
-                                | SectionShape::CftPipe { .. }
-                        )
-                    ) {
-                        assert!(
-                            elastic_stiffness_input_issue(&invalid.elements[0], &invalid).is_none()
-                        );
-                        let composite_error =
-                            crate::frame::beam::composite_props_of(&invalid, &invalid.elements[0])
-                                .unwrap_err();
-                        assert_eq!(composite_error, error);
-                    } else {
+                    {
                         assert_eq!(
                             elastic_stiffness_input_issue(&invalid.elements[0], &invalid),
                             Some(error.clone())
@@ -451,86 +421,6 @@ fn test_issue_when_steel_shape_has_no_fy() {
     assert_eq!(issues.len(), 1, "{:?}", issues);
     assert!(issues[0].contains("fy"), "{}", issues[0]);
     assert!(ensure_nonlinear_input(&model).is_err());
-}
-
-/// SRC 断面（内蔵鉄骨あり）。内蔵鉄骨の材料は `MaterialId(2)` を割り当てる。
-fn src_section() -> Section {
-    let mut sec = src_section_bare();
-    sec.rebar_material = Some(MaterialId(1));
-    sec.shear_rebar_material = Some(MaterialId(1));
-    sec.steel_material = Some(MaterialId(2));
-    sec
-}
-
-/// 内蔵鉄骨・鉄筋の材料を割り当てていない SRC 断面。
-fn src_section_bare() -> Section {
-    let rebar = match rc_section().shape {
-        Some(SectionShape::RcBeamRect { rebar, .. }) => rebar,
-        _ => unreachable!(),
-    };
-    SectionShape::SrcBeamRect {
-        b: 500.0,
-        d: 700.0,
-        rebar,
-        steel_height: 300.0,
-        steel_width: 150.0,
-        steel_web_thick: 6.5,
-        steel_flange_thick: 9.0,
-        steel_manufacture: sepika_core::section_shape::SrcHManufacture::BuiltUp,
-    }
-    .to_section(SectionId(0), "SRC".into())
-}
-
-/// SRC 断面で内蔵鉄骨の材料も主材料 fy も解決できない部材はエラーとする。
-/// Fc・主筋の材料が揃っていても、内蔵鉄骨のファイバに降伏強度が要る。
-#[test]
-fn test_issue_when_src_section_has_no_steel_yield() {
-    let mut sec = src_section();
-    sec.steel_material = None;
-    let model = beam_model(sec, concrete_material());
-    let issues = nonlinear_input_issues(&model);
-    assert_eq!(issues.len(), 1, "{:?}", issues);
-    assert!(issues[0].contains("降伏強度"), "{}", issues[0]);
-}
-
-#[test]
-fn src_concentrated_spring_builder_and_hinge_view_share_unavailability_reason() {
-    use crate::factory::{
-        build_hinge_view, build_nonlinear_behavior, AnalysisHingeModel, StrengthBasis,
-    };
-    use sepika_core::model::AnalysisKind;
-
-    let mut model = beam_model(src_section(), concrete_material());
-    model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
-    model.validate_local_frames().unwrap();
-    let data = &model.elements[0];
-    let index = WallSideColumnIndex::build(&model);
-    for (kind, basis) in [
-        (AnalysisKind::Incremental, StrengthBasis::MaterialStrength),
-        (AnalysisKind::TimeHistory, StrengthBasis::Nominal),
-    ] {
-        let issues = nonlinear_input_issues_with_basis(&model, kind, basis);
-        assert_eq!(issues.len(), 1, "{issues:?}");
-        assert!(issues[0].contains("部材 ID 0 のSRC材端集中ばね"));
-        assert_eq!(
-            nonlinear_frame_analysis_decision(data, &model, kind, basis, &index),
-            Some(Err(issues[0].clone()))
-        );
-
-        let panic = std::panic::catch_unwind(|| {
-            build_nonlinear_behavior(data, &model, basis, kind, None);
-        })
-        .expect_err("材端集中ばねを直接生成してはならない");
-        assert_eq!(panic.downcast_ref::<String>(), Some(&issues[0]));
-
-        let view = build_hinge_view(data, &model, basis, kind, 0.0, 8, 24).unwrap();
-        assert_eq!(view.model, AnalysisHingeModel::ConcentratedSpring);
-        assert_eq!(view.unavailability_reason.as_ref(), Some(&issues[0]));
-        assert!(view.backbone.is_none());
-        assert!(view.total_backbone.is_none());
-        assert!(view.mn_linear.is_none());
-        assert!(view.mn_surface.is_none());
-    }
 }
 
 /// 断面に材料が割り当てられていない部材はエラーとする。
@@ -861,65 +751,6 @@ fn missing_rc_beam_tension_rebar_stops_analysis_and_has_no_public_backbone() {
         )
         .unwrap();
         assert!(view.backbone.is_none());
-    }
-}
-
-#[test]
-fn src_stiffness_errors_reach_nonlinear_input_diagnostics_and_public_factories() {
-    let mut model = beam_model(src_section(), concrete_material());
-    model.materials[0].young = 20500.0;
-    model.materials[0].poisson = 0.2;
-    for (kind, regime) in [(ElementKind::Beam, ForceRegime::Fiber)] {
-        model.elements[0].kind = kind;
-        model.elements[0].force_regime = regime;
-        assert!(ensure_nonlinear_input(&model).is_ok());
-        let _behavior = crate::factory::build_nonlinear_behavior(
-            &model.elements[0],
-            &model,
-            crate::factory::StrengthBasis::Nominal,
-            sepika_core::model::AnalysisKind::Incremental,
-            None,
-        );
-        for field in ["Ec", "Fc", "nu"] {
-            let bad_values = if field == "nu" {
-                vec![-1.0, 0.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY]
-            } else {
-                vec![0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY]
-            };
-            for bad in bad_values {
-                let mut invalid = model.clone();
-                match field {
-                    "Ec" => invalid.materials[0].young = bad,
-                    "Fc" => invalid.materials[0].fc = Some(bad),
-                    _ => invalid.materials[0].poisson = bad,
-                }
-                let reason =
-                    crate::frame::beam::stiffness_breakdown(&invalid, &invalid.elements[0])
-                        .unwrap_err();
-                let error = ensure_nonlinear_input(&invalid).unwrap_err();
-                assert!(error.contains("部材 ID 0"), "{error}");
-                assert!(error.contains(&reason), "{error}");
-                let factory_error = public_generation_diagnostic(&invalid);
-                let expected_reason = if field == "Fc" { "Fc" } else { &reason };
-                assert!(factory_error.contains(expected_reason), "{factory_error}");
-            }
-        }
-        let mut missing_fc = model.clone();
-        missing_fc.materials[0].fc = None;
-        assert!(ensure_nonlinear_input(&missing_fc)
-            .unwrap_err()
-            .contains("Fc"));
-        assert!(public_generation_diagnostic(&missing_fc).contains("Fc"));
-        let mut missing_material = model.clone();
-        missing_material.sections[0].material = None;
-        assert!(ensure_nonlinear_input(&missing_material)
-            .unwrap_err()
-            .contains("材料"));
-        let factory_error = public_generation_diagnostic(&missing_material);
-        assert!(
-            factory_error.contains("材料") || factory_error.contains("Fc"),
-            "{factory_error}"
-        );
     }
 }
 

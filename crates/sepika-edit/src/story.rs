@@ -59,7 +59,7 @@ impl EditCommand for SetColumnFinishAreaWeight {
     }
 
     fn label(&self) -> &str {
-        "RC/SRC柱の階共通仕上げ面重量変更"
+        "RC柱の階共通仕上げ面重量変更"
     }
 }
 

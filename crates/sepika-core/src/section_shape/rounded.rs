@@ -119,7 +119,7 @@ impl RoundedRectangle {
 }
 
 impl SectionShape {
-    /// H のフィレット、角形鋼管・角形 CFT の角Rを反映した鋼材性能。
+    /// H のフィレット、角形鋼管 の角Rを反映した鋼材性能。
     /// 対象外は `Ok(None)`。必要な寸法が未知・不正ならエラー。
     pub fn rounded_steel_properties(&self) -> Result<Option<RoundedSectionProperties>, String> {
         self.validate_surface_radius()?;
@@ -158,13 +158,6 @@ impl SectionShape {
                 thick: t,
                 horizontal_thick: t2,
                 corner_r,
-            }
-            | Self::CftBox {
-                height: h,
-                width: b,
-                thick: t,
-                horizontal_thick: t2,
-                corner_r,
             } => {
                 let ro = corner_r.ok_or("断面性能の算定に必要な角Rが未知です")?;
                 Ok(Some(
@@ -179,26 +172,6 @@ impl SectionShape {
             }
             _ => Ok(None),
         }
-    }
-
-    /// 角形 CFT の内角Rを反映した充填コンクリートの幾何性能。
-    /// 対象外は `Ok(None)`。角Rが未知・不正ならエラー。
-    pub fn rounded_core_properties(&self) -> Result<Option<RoundedSectionProperties>, String> {
-        let Self::CftBox {
-            height: h,
-            width: b,
-            thick: t,
-            horizontal_thick: t2,
-            corner_r,
-        } = *self
-        else {
-            return Ok(None);
-        };
-        self.validate_surface_radius()?;
-        let ro = corner_r.ok_or("コア領域の算定に必要な角Rが未知です")?;
-        Ok(Some(
-            rounded_rectangle(h - 2.0 * t2, b - 2.0 * t, (ro - t).max(0.0)).validate()?,
-        ))
     }
 }
 
@@ -252,7 +225,7 @@ mod tests {
     fn material_properties_converge_as_radius_steps_shrink() {
         for (h, b) in [(400.0_f64, 400.0_f64), (600.0, 400.0), (400.0, 600.0)] {
             let props = |r| {
-                let shape = SectionShape::CftBox {
+                let shape = SectionShape::SteelBox {
                     height: h,
                     width: b,
                     thick: 16.0,
@@ -260,7 +233,6 @@ mod tests {
                     corner_r: Some(r),
                 };
                 let steel = shape.rounded_steel_properties().unwrap().unwrap();
-                let core = shape.rounded_core_properties().unwrap().unwrap();
                 [
                     steel.area,
                     steel.iy,
@@ -268,15 +240,11 @@ mod tests {
                     steel.iy * 2.0 / h,
                     steel.iz * 2.0 / b,
                     steel.plastic_modulus_strong,
-                    core.area,
-                    core.iy,
-                    core.iz,
-                    core.plastic_modulus_strong,
                 ]
             };
             for boundary in [0.0, 16.0] {
                 let at = props(boundary);
-                let mut previous = [f64::INFINITY; 10];
+                let mut previous = [f64::INFINITY; 6];
                 for eps in [0.1_f64, 0.01, 0.001] {
                     let left = props((boundary - eps).max(0.0));
                     let right = props(boundary + eps);
@@ -345,12 +313,12 @@ mod tests {
     }
 
     #[test]
-    fn box_and_core_independent_integration() {
+    fn steel_box_independent_integration() {
         for (h, b) in [(400.0_f64, 400.0_f64), (500.0, 300.0)] {
             for r in [0.0, 5.0, 10.0, 30.0, b / 2.0] {
                 let t = 10.0;
                 let ri = (r - t).max(0.0);
-                let shape = SectionShape::CftBox {
+                let shape = SectionShape::SteelBox {
                     height: h,
                     width: b,
                     thick: t,
@@ -358,27 +326,17 @@ mod tests {
                     corner_r: Some(r),
                 };
                 let steel = shape.rounded_steel_properties().unwrap().unwrap();
-                let core = shape.rounded_core_properties().unwrap().unwrap();
-                let outer_ref = integrate(h, |z| width(h, b, r, z));
-                let core_ref = integrate(h - 2.0 * t, |z| width(h - 2.0 * t, b - 2.0 * t, ri, z));
-                compare(core, core_ref);
+                let outer = integrate(h, |z| width(h, b, r, z));
+                let inner = integrate(h - 2.0 * t, |z| width(h - 2.0 * t, b - 2.0 * t, ri, z));
                 compare(
                     steel,
                     (
-                        outer_ref.0 - core_ref.0,
-                        outer_ref.1 - core_ref.1,
-                        outer_ref.2 - core_ref.2,
-                        outer_ref.3 - core_ref.3,
+                        outer.0 - inner.0,
+                        outer.1 - inner.1,
+                        outer.2 - inner.2,
+                        outer.3 - inner.3,
                     ),
                 );
-                let outer = rounded_rectangle(h, b, r);
-                for (sum, total) in [
-                    (steel.area + core.area, outer.area),
-                    (steel.iy + core.iy, outer.iy),
-                    (steel.iz + core.iz, outer.iz),
-                ] {
-                    assert!((sum / total - 1.0).abs() < 1.0e-14);
-                }
             }
         }
     }
@@ -424,7 +382,7 @@ mod tests {
             Some(f64::INFINITY),
             Some(151.0),
         ] {
-            let shape = SectionShape::CftBox {
+            let shape = SectionShape::SteelBox {
                 height: 500.0,
                 width: 300.0,
                 thick: 10.0,
@@ -432,7 +390,6 @@ mod tests {
                 corner_r: r,
             };
             assert!(shape.rounded_steel_properties().is_err());
-            assert!(shape.rounded_core_properties().is_err());
         }
         for r in [
             None,
@@ -479,13 +436,6 @@ mod tests {
                 root_r: None,
             },
             SectionShape::SteelBox {
-                height: 400.0,
-                width: 300.0,
-                thick: 10.0,
-                horizontal_thick: 10.0,
-                corner_r: None,
-            },
-            SectionShape::CftBox {
                 height: 400.0,
                 width: 300.0,
                 thick: 10.0,

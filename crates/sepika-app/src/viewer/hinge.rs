@@ -309,7 +309,6 @@ struct HingeViewKey {
     section: Option<SectionFingerprint>,
     material: Option<MaterialFingerprint>,
     rebar_material: Option<MaterialFingerprint>,
-    steel_material: Option<MaterialFingerprint>,
 }
 
 /// 要素の両端節点座標と局所軸の基準ベクトル。
@@ -350,7 +349,6 @@ struct SectionFingerprint {
     material: Option<MaterialId>,
     rebar_material: Option<MaterialId>,
     shear_rebar_material: Option<MaterialId>,
-    steel_material: Option<MaterialId>,
 }
 
 impl From<&Section> for SectionFingerprint {
@@ -371,7 +369,6 @@ impl From<&Section> for SectionFingerprint {
             material: s.material,
             rebar_material: s.rebar_material,
             shear_rebar_material: s.shear_rebar_material,
-            steel_material: s.steel_material,
         }
     }
 }
@@ -431,9 +428,6 @@ fn hinge_view_key(
         material: model.element_material(elem).map(MaterialFingerprint::from),
         rebar_material: model
             .element_rebar_material(elem)
-            .map(MaterialFingerprint::from),
-        steel_material: model
-            .element_steel_material(elem)
             .map(MaterialFingerprint::from),
     }
 }
@@ -1289,7 +1283,7 @@ fn fiber_category(f: &FiberStateSample) -> usize {
 
 /// ファイバー材料区分（(material 値, 表示名, 塗り円半径)）。
 /// `sepika_element::behavior::FiberStateSample::material` の規約
-/// （0=コンクリート／1=主筋（鉄筋）／2=鋼材（形鋼・鋼管・内蔵鉄骨））に対応する。
+/// （0=コンクリート／1=主筋（鉄筋）／2=鋼材（形鋼・鋼管））に対応する。
 const FIBER_MATERIALS: &[(usize, &str, f32)] =
     &[(0, "コンクリート", 2.5), (1, "主筋", 4.5), (2, "鋼材", 4.5)];
 
@@ -1869,7 +1863,6 @@ mod tests {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }
     }
@@ -1910,7 +1903,6 @@ mod tests {
         let shape = sec.shape.clone().unwrap();
         let strength = StrengthParams {
             steel_fy: 235.0,
-            src_web_fy: None,
             rebar_fy: 345.0,
             concrete_fc: 24.0,
             steel_e: 205_000.0,
@@ -1963,7 +1955,6 @@ mod tests {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         };
         let (outer, inner) = fiber_frame_outline(&sec).unwrap();
@@ -1973,7 +1964,6 @@ mod tests {
         let shape = sec.shape.clone().unwrap();
         let strength = StrengthParams {
             steel_fy: 235.0,
-            src_web_fy: None,
             rebar_fy: 345.0,
             concrete_fc: 24.0,
             steel_e: 205_000.0,
@@ -2039,7 +2029,6 @@ mod tests {
             material: Some(MaterialId(0)),
             rebar_material: Some(MaterialId(1)),
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         };
         let material = |id, name: &str, category, fy: f64| Material {
@@ -2358,8 +2347,6 @@ mod tests {
         model.add_enclosed_wall_plate_from_nodes(
             &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
             WallPlate {
-                src_wall_detailing_confirmed: false,
-                src_steel_plate: None,
                 dl_support: None,
                 self_weight_shares: Vec::new(),
                 id: WallPlateId(0),

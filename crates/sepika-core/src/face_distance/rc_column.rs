@@ -43,10 +43,7 @@ fn girder_normal(
     inward: [f64; 3],
     girder: ElemId,
 ) -> Result<usize, String> {
-    if matches!(
-        shape,
-        SectionShape::RcBeamRect { .. } | SectionShape::SrcBeamRect { .. }
-    ) {
+    if matches!(shape, SectionShape::RcBeamRect { .. }) {
         if let Some(normal) = (1..=2).find(|&i| norm(cross(axes[i], inward)) <= 32.0 * f64::EPSILON)
         {
             return Ok(normal);
@@ -404,7 +401,7 @@ fn contact_distance(
     girder: JointGirder<'_>,
 ) -> Result<FaceAtJoint, String> {
     let (b, d) = match girder.beam.section_shape {
-        SectionShape::RcBeamRect { b, d, .. } | SectionShape::SrcBeamRect { b, d, .. } => (b, d),
+        SectionShape::RcBeamRect { b, d, .. } => (b, d),
         _ => unreachable!(),
     };
     let beam_half = [girder.length_mm / 2.0, d / 2.0, b / 2.0];

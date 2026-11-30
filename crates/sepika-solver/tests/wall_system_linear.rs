@@ -293,8 +293,6 @@ fn opening_audit_plate_expansion(direct: &Model) -> Model {
     let plate = input.add_enclosed_wall_plate_from_nodes(
         &boundary,
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             id: WallPlateId(0),
             shape: WallPlateShape::Enclosed,
             section: wall.section,
@@ -334,7 +332,7 @@ fn rc_wall_capacity_uses_both_physical_columns_for_each_representation() {
         for side in 0..2 {
             let binding = bindings.iter().find(|b| b.side == side).unwrap();
             assert_eq!(binding.column, ElemId(side as u32));
-            assert_eq!(binding.role, WallSideColumnRole::RcSrcReplacement);
+            assert_eq!(binding.role, WallSideColumnRole::RcReplacement);
             assert_eq!(binding.frame_use, Some(FrameSectionUse::Column));
         }
         // D=4400、d=4200、j=3675、A=1040000、te=236.36363636363637、左右8D20、N=0。

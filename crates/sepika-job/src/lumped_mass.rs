@@ -1185,8 +1185,6 @@ mod tests {
         model.wall_weight_generation =
             Some(sepika_core::model::WallWeightGenerationMode::GravityCasesOnly);
         model.wall_plates.push(WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             id: WallPlateId(0),
             shape: WallPlateShape::Attached {
                 anchor: RegionAnchor::FloorRegion {

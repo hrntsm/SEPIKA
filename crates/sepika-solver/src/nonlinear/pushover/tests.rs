@@ -473,7 +473,6 @@ pub(super) fn two_story_model() -> Model {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let mat = Material {
@@ -732,7 +731,6 @@ fn test_compute_static_indeterminacy_indeterminate_portal() {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }],
         materials: vec![Material {
@@ -984,7 +982,6 @@ fn portal_frame_model(fy: f64, seismic_weight: f64) -> Model {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }],
         materials: vec![Material {
@@ -1223,29 +1220,6 @@ fn test_compute_shear_yield_qy_static_formulas_and_guards() {
         ),
         f64::INFINITY
     );
-}
-
-#[test]
-fn src_members_do_not_use_rc_or_steel_fallback_display_thresholds() {
-    let (mut model, rebar, b, d) = rc_column_model_with_rigid_zone(Default::default());
-    model.sections[0].shape = Some(SectionShape::SrcColumnRect {
-        b,
-        d,
-        rebar,
-        steel_height: 400.0,
-        steel_width: 200.0,
-        steel_web_thick: 8.0,
-        steel_flange_thick: 12.0,
-        steel_manufacture: Default::default(),
-    });
-    for material_yield in [None, Some(235.0)] {
-        model.materials[0].fy = material_yield;
-        let shear = build_shear_yield_thresholds(&model);
-        assert!(!shear[0].y.qy(0.0).is_finite());
-        assert!(!shear[0].z.qy(0.0).is_finite());
-        let hinge = compute_hinge_thresholds(&model);
-        assert_eq!((hinge[0].mc, hinge[0].my), (0.0, 0.0));
-    }
 }
 
 #[test]
@@ -2147,7 +2121,6 @@ fn steel_hinge_model(name: &str, fy: f64, strength_factor: Option<f64>) -> Model
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }],
         materials: vec![Material {
@@ -3022,7 +2995,6 @@ fn portal_frame_rigid_zone_model(fy: f64, seismic_weight: f64, rigid: f64) -> Mo
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     model.sections.push(strong);
@@ -3846,38 +3818,6 @@ fn assert_wall_committed_history(result: &PushoverResult) {
         .is_err());
     assert!(result.hinges.iter().all(|h| h.elem != ElemId(0)));
     assert!(result.shear_yields.iter().all(|e| e.elem != ElemId(0)));
-}
-
-#[test]
-fn sm520_src_nonlinear_precheck_rejects_each_out_of_range_plate() {
-    for name in ["SM520B", "SM520C"] {
-        for fy in [None, Some(177.0), Some(235.0), Some(335.0), Some(999.0)] {
-            for (tw, tf) in [(100.001, 80.0), (80.0, 100.001)] {
-                let (mut model, rebar, b, d) = rc_column_model_with_rigid_zone(Default::default());
-                let shape = SectionShape::SrcColumnRect {
-                    b,
-                    d,
-                    rebar,
-                    steel_height: 400.0,
-                    steel_width: 200.0,
-                    steel_web_thick: tw,
-                    steel_flange_thick: tf,
-                    steel_manufacture: sepika_core::section_shape::SrcHManufacture::BuiltUp,
-                };
-                model.sections[0].shape = Some(shape);
-                model.sections[0].steel_material = Some(MaterialId(3));
-                let mut steel = model.materials[1].clone();
-                steel.id = MaterialId(3);
-                steel.name = name.into();
-                steel.category = MaterialCategory::Steel;
-                steel.fy = fy;
-                model.materials.push(steel);
-                assert!(sepika_element::factory::ensure_nonlinear_input(&model)
-                    .unwrap_err()
-                    .contains("適用範囲"));
-            }
-        }
-    }
 }
 
 #[test]

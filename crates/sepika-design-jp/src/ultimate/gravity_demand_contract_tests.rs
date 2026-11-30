@@ -1,28 +1,5 @@
 use super::*;
 
-fn cft_model() -> sepika_core::model::Model {
-    let mut cft = super::tests::column_and_beam_model();
-    cft.elements.truncate(1);
-    cft.sections[0].shape = Some(sepika_core::section_shape::SectionShape::CftBox {
-        height: 400.0,
-        width: 400.0,
-        thick: 12.0,
-        horizontal_thick: 12.0,
-        corner_r: Some(0.0),
-    });
-    let mut steel = cft.materials[0].clone();
-    let steel_id = sepika_core::ids::MaterialId(cft.materials.len() as u32);
-    steel.id = steel_id;
-    steel.name = "SN400B".into();
-    steel.category = sepika_core::model::MaterialCategory::Steel;
-    steel.fy = Some(235.0);
-    steel.fc = None;
-    cft.materials.push(steel);
-    cft.sections[0].steel_material = Some(steel_id);
-    cft.steel_design_attrs = super::tests::cft_test_direct_lengths();
-    cft
-}
-
 fn static_demands(
     model: &sepika_core::model::Model,
 ) -> Vec<(sepika_core::ids::ElemId, MemberDemand)> {
@@ -166,33 +143,6 @@ fn direct_rc_total_uses_total_q_once_and_rejects_nonunit_amplification_and_added
     }
 }
 
-#[test]
-fn direct_collectors_reject_unspecified_combination_and_cft_missing_axial() {
-    let mut rc = super::tests::column_and_beam_model();
-    let demand = static_demands(&rc);
-    rc.ultimate_gravity_combination = None;
-    assert!(
-        collect_rc_ultimate_checks(&rc, &demand, &UltimateShearOptions::default())
-            .unwrap_err()
-            .contains("gravity_combination_missing")
-    );
-    let mut cft = cft_model();
-    assert!(collect_cft_ultimate_checks(&cft, &[])
-        .unwrap_err()
-        .contains("ultimate_demand_missing"));
-    let id = cft.elements[0].id;
-    let complete = collect_cft_ultimate_checks(&cft, &[(id, 150000.0)]).unwrap();
-    assert_eq!(complete[0].n_design, 150000.0);
-    println!(
-        "direct CFT observed N={} margin={}",
-        complete[0].n_design, complete[0].axial_margin
-    );
-    cft.ultimate_gravity_combination = None;
-    assert!(collect_cft_ultimate_checks(&cft, &[(id, 150000.0)])
-        .unwrap_err()
-        .contains("gravity_combination_missing"));
-}
-
 fn assert_resolved_demand_context(reason: &str, cause: &str, member: u32) {
     assert!(reason.contains(cause), "{reason}");
     assert!(reason.contains(&format!("member={member}")), "{reason}");
@@ -233,54 +183,36 @@ fn direct_rc_rejection_identifies_member_frame_purpose_cases_coefficients_and_ca
 }
 
 #[test]
-fn direct_cft_rejection_identifies_member_frame_purpose_cases_coefficients_and_cause() {
-    let model = cft_model();
-    let id = model.elements[0].id;
-    for (demand, cause) in [
-        (vec![], "ultimate_demand_missing"),
-        (
-            vec![(id, 150000.0), (id, 150000.0)],
-            "ultimate_demand_duplicate",
-        ),
-        (vec![(id, f64::NAN)], "ultimate_demand_nonfinite"),
-    ] {
-        let reason = collect_cft_ultimate_checks(&model, &demand).unwrap_err();
-        assert_resolved_demand_context(&reason, cause, id.0);
-        println!("direct CFT rejection: {reason}");
-    }
-}
-
-#[test]
 fn unresolved_gravity_is_reported_as_unresolved_in_direct_collector_errors() {
     for broken_reference in [false, true] {
-        let mut rc = super::tests::column_and_beam_model();
-        let mut cft = cft_model();
-        for model in [&mut rc, &mut cft] {
-            if broken_reference {
-                model.combinations[0]
-                    .terms
-                    .push((sepika_core::ids::LoadCaseId(99), 0.0));
-            } else {
-                model.ultimate_gravity_combination = None;
-            }
+        let mut model = super::tests::column_and_beam_model();
+        if broken_reference {
+            model.combinations[0]
+                .terms
+                .push((sepika_core::ids::LoadCaseId(99), 0.0));
+        } else {
+            model.ultimate_gravity_combination = None;
         }
-        let rc_reason =
-            collect_rc_ultimate_checks(&rc, &static_demands(&rc), &UltimateShearOptions::default())
-                .unwrap_err();
-        let cft_reason =
-            collect_cft_ultimate_checks(&cft, &[(cft.elements[0].id, 150000.0)]).unwrap_err();
-        for reason in [rc_reason, cft_reason] {
-            assert!(reason.contains("member=0"), "{reason}");
-            assert!(reason.contains("purpose=frame_long"), "{reason}");
-            assert!(reason.contains("gravity_terms=unresolved"), "{reason}");
-            assert!(reason.contains("gravity_resolution="), "{reason}");
-            if broken_reference {
-                assert!(reason.contains("case=99 coefficient=0"), "{reason}");
-            } else {
-                assert!(reason.contains("selected_terms=unresolved"), "{reason}");
-            }
-            println!("direct unresolved rejection: {reason}");
+        let reason = collect_rc_ultimate_checks(
+            &model,
+            &static_demands(&model),
+            &UltimateShearOptions::default(),
+        )
+        .unwrap_err();
+        for expected in [
+            "member=0",
+            "purpose=frame_long",
+            "gravity_terms=unresolved",
+            "gravity_resolution=",
+        ] {
+            assert!(reason.contains(expected), "{reason}");
         }
+        let expected = if broken_reference {
+            "case=99 coefficient=0"
+        } else {
+            "selected_terms=unresolved"
+        };
+        assert!(reason.contains(expected), "{reason}");
     }
 }
 
@@ -293,9 +225,4 @@ fn material_diagnostics_precede_demand_context_when_material_input_is_missing() 
             .unwrap_err()
             .contains("材料が未設定")
     );
-    let mut cft = cft_model();
-    cft.materials[0].fc = None;
-    assert!(collect_cft_ultimate_checks(&cft, &[])
-        .unwrap_err()
-        .contains("Fc が未設定または不正"));
 }

@@ -558,8 +558,6 @@ fn compute_gravity_auto_load_cases_impl(
     model
         .validate_slab_placements()
         .map_err(crate::error::JobError::InvalidInput)?;
-    sepika_load::story_gen::validate_cft_steel_materials(model)
-        .map_err(crate::error::JobError::InvalidInput)?;
     let mut dl_beam_loads = compute_dl_beam_loads(model).map_err(|error| {
         let reason = JobError::InvalidInput(error.to_string());
         match error {
@@ -574,7 +572,7 @@ fn compute_gravity_auto_load_cases_impl(
     let (mut dl_nodal, mut dl_member) = slab_load_case_content(model, &dl_beam_loads);
     let load_cfg = model.load_cfg.clone().unwrap_or_default();
     let initialized =
-        if model.stories.is_empty() && model.elements.iter().any(|e| model.is_rc_src_column(e)) {
+        if model.stories.is_empty() && model.elements.iter().any(|e| model.is_rc_column(e)) {
             let mut initial = model.clone();
             initial.stories = sepika_load::story_gen::generate_stories_with_opts(
                 model,
@@ -2338,7 +2336,6 @@ mod tests {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         });
         for element in &mut model.elements {
@@ -2442,7 +2439,6 @@ mod tests {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         });
     }
@@ -2457,8 +2453,6 @@ mod tests {
         let mut model = make_square_slab_model();
         add_wall_self_weight_section(&mut model);
         let plate = WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
@@ -2534,8 +2528,6 @@ mod tests {
         let mut model = make_square_slab_model();
         add_wall_self_weight_section(&mut model);
         let plate = WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
@@ -2622,8 +2614,6 @@ mod tests {
             });
         }
         let plate = WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
@@ -3436,7 +3426,6 @@ mod cascade_tests {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }];
         let mut girder = sections[0].clone();

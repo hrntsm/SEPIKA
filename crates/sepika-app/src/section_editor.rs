@@ -10,7 +10,7 @@ use sepika_core::ids::SectionId;
 use sepika_core::model::{FrameSectionUse, Section};
 use sepika_core::section_shape::{
     BeamStirrup, CircleColumnHoop, RcBeamRebar, RcCircleColumnRebar, RcRectColumnRebar, RebarSize,
-    RectColumnHoop, SectionShape, SrcHManufacture, StandardRebar,
+    RectColumnHoop, SectionShape, StandardRebar,
 };
 use sepika_edit::{
     AddCatalogSection, AddSectionShape, EditSectionShape, SectionField, SetSectionField,
@@ -36,10 +36,9 @@ pub struct SectionEditorDraft {
     pub b: f64,
     pub tw: f64,
     pub tf: f64,
-    pub src_h_manufacture: SrcHManufacture,
     pub t: f64,
     pub horizontal_thick: f64,
-    /// H のフィレット半径、角形鋼管・角形 CFT の角R `[mm]`。None は未知。
+    /// H のフィレット半径、角形鋼管 の角R `[mm]`。None は未知。
     pub r: Option<f64>,
     pub lip: f64,
     pub upper_width: f64,
@@ -92,7 +91,6 @@ impl Default for SectionEditorDraft {
             b: 200.0,
             tw: 8.0,
             tf: 12.0,
-            src_h_manufacture: SrcHManufacture::Unknown,
             t: 12.0,
             horizontal_thick: 12.0,
             r: None,
@@ -142,8 +140,6 @@ pub enum ShapeKind {
     RcBeamRect,
     RcColumnRect,
     RcColumnCircle,
-    SrcBeamRect,
-    SrcColumnRect,
     RcSlab,
     RcWall,
 }
@@ -164,13 +160,11 @@ impl ShapeKind {
             ShapeKind::RcBeamRect => "RC 矩形梁",
             ShapeKind::RcColumnRect => "RC 矩形柱",
             ShapeKind::RcColumnCircle => "RC 円形柱",
-            ShapeKind::SrcBeamRect => "SRC 矩形梁",
-            ShapeKind::SrcColumnRect => "SRC 矩形柱",
             ShapeKind::RcSlab => "RC スラブ",
             ShapeKind::RcWall => "RC 耐震壁",
         }
     }
-    pub const ALL: [ShapeKind; 17] = [
+    pub const ALL: [ShapeKind; 15] = [
         ShapeKind::SteelH,
         ShapeKind::SteelBox,
         ShapeKind::SteelAngle,
@@ -184,8 +178,6 @@ impl ShapeKind {
         ShapeKind::RcBeamRect,
         ShapeKind::RcColumnRect,
         ShapeKind::RcColumnCircle,
-        ShapeKind::SrcBeamRect,
-        ShapeKind::SrcColumnRect,
         ShapeKind::RcSlab,
         ShapeKind::RcWall,
     ];
@@ -357,9 +349,7 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
     let focused_radius = focused.and_then(|sec| {
         let radius = match sec.shape.as_ref()? {
             SectionShape::SteelH { root_r, .. } => *root_r,
-            SectionShape::SteelBox { corner_r, .. } | SectionShape::CftBox { corner_r, .. } => {
-                *corner_r
-            }
+            SectionShape::SteelBox { corner_r, .. } => *corner_r,
             _ => return None,
         };
         Some((sec.id, radius, sec.shape.clone()?))
@@ -401,11 +391,6 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
                 let current = &app.core.model.sections[section.index()];
                 let mut new_shape = current.shape.clone().unwrap();
                 if let SectionShape::SteelBox {
-                    thick,
-                    horizontal_thick,
-                    ..
-                }
-                | SectionShape::CftBox {
                     thick,
                     horizontal_thick,
                     ..
@@ -507,27 +492,6 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
             }
             ShapeKind::RcColumnCircle => {
                 rc_circle_column_fields(ui, draft);
-            }
-            ShapeKind::SrcBeamRect | ShapeKind::SrcColumnRect => {
-                if draft.kind == ShapeKind::SrcBeamRect {
-                    rc_beam_fields(ui, draft);
-                } else {
-                    rc_rect_column_fields(ui, draft);
-                }
-                ui.horizontal(|ui| {
-                    egui::ComboBox::from_id_salt("src_h_manufacture")
-                        .selected_text(draft.src_h_manufacture.label())
-                        .show_ui(ui, |ui| {
-                            for manufacture in [SrcHManufacture::Unknown, SrcHManufacture::Rolled, SrcHManufacture::BuiltUp] {
-                                ui.selectable_value(&mut draft.src_h_manufacture, manufacture, manufacture.label());
-                            }
-                        });
-                    ui.label("内蔵H形鋼 [mm]");
-                    for (label, value) in [("H", &mut draft.h), ("B", &mut draft.b), ("tw", &mut draft.tw), ("tf", &mut draft.tf)] {
-                        ui.label(label);
-                        num_field(ui, value);
-                    }
-                });
             }
             ShapeKind::RcWall => {
                 ui.horizontal(|ui| {
@@ -1174,13 +1138,8 @@ fn same_loaded_shape(previous: Option<&SectionShape>, current: Option<&SectionSh
 
 fn sync_concrete_shape(draft: &mut SectionEditorDraft, shape: &SectionShape) -> bool {
     match shape {
-        SectionShape::RcBeamRect { b, d, rebar }
-        | SectionShape::SrcBeamRect { b, d, rebar, .. } => {
-            draft.kind = if matches!(shape, SectionShape::SrcBeamRect { .. }) {
-                ShapeKind::SrcBeamRect
-            } else {
-                ShapeKind::RcBeamRect
-            };
+        SectionShape::RcBeamRect { b, d, rebar } => {
+            draft.kind = ShapeKind::RcBeamRect;
             (draft.rc_b, draft.rc_d) = (*b, *d);
             draft.main_dia = rebar.main_dia;
             draft.main_top.clone_from(&rebar.top);
@@ -1190,13 +1149,8 @@ fn sync_concrete_shape(draft: &mut SectionEditorDraft, shape: &SectionShape) -> 
             draft.shear_pitch = rebar.stirrup.pitch;
             draft.shear_legs = rebar.stirrup.legs;
         }
-        SectionShape::RcColumnRect { b, d, rebar }
-        | SectionShape::SrcColumnRect { b, d, rebar, .. } => {
-            draft.kind = if matches!(shape, SectionShape::SrcColumnRect { .. }) {
-                ShapeKind::SrcColumnRect
-            } else {
-                ShapeKind::RcColumnRect
-            };
+        SectionShape::RcColumnRect { b, d, rebar } => {
+            draft.kind = ShapeKind::RcColumnRect;
             (draft.rc_b, draft.rc_d) = (*b, *d);
             draft.main_dia = rebar.main_dia;
             draft.main_x.clone_from(&rebar.x);
@@ -1229,31 +1183,6 @@ fn sync_concrete_shape(draft: &mut SectionEditorDraft, shape: &SectionShape) -> 
             draft.wall_pwv_ratio = *pwv_ratio;
         }
         _ => return false,
-    }
-    if let SectionShape::SrcBeamRect {
-        steel_height,
-        steel_width,
-        steel_web_thick,
-        steel_flange_thick,
-        steel_manufacture,
-        ..
-    }
-    | SectionShape::SrcColumnRect {
-        steel_height,
-        steel_width,
-        steel_web_thick,
-        steel_flange_thick,
-        steel_manufacture,
-        ..
-    } = shape
-    {
-        draft.src_h_manufacture = *steel_manufacture;
-        (draft.h, draft.b, draft.tw, draft.tf) = (
-            *steel_height,
-            *steel_width,
-            *steel_web_thick,
-            *steel_flange_thick,
-        );
     }
     true
 }
@@ -1314,7 +1243,7 @@ fn build_shape(d: &SectionEditorDraft) -> SectionShape {
             lower_thick: d.lower_thick,
             web_thick: d.tw,
         },
-        ShapeKind::RcBeamRect | ShapeKind::SrcBeamRect => {
+        ShapeKind::RcBeamRect => {
             let rebar = RcBeamRebar {
                 main_dia: d.main_dia,
                 top: d.main_top.clone(),
@@ -1326,26 +1255,13 @@ fn build_shape(d: &SectionEditorDraft) -> SectionShape {
                     legs: d.shear_legs,
                 },
             };
-            if d.kind == ShapeKind::SrcBeamRect {
-                SectionShape::SrcBeamRect {
-                    b: d.rc_b,
-                    d: d.rc_d,
-                    rebar,
-                    steel_height: d.h,
-                    steel_width: d.b,
-                    steel_web_thick: d.tw,
-                    steel_flange_thick: d.tf,
-                    steel_manufacture: d.src_h_manufacture,
-                }
-            } else {
-                SectionShape::RcBeamRect {
-                    b: d.rc_b,
-                    d: d.rc_d,
-                    rebar,
-                }
+            SectionShape::RcBeamRect {
+                b: d.rc_b,
+                d: d.rc_d,
+                rebar,
             }
         }
-        ShapeKind::RcColumnRect | ShapeKind::SrcColumnRect => {
+        ShapeKind::RcColumnRect => {
             let rebar = RcRectColumnRebar {
                 main_dia: d.main_dia,
                 x: d.main_x.clone(),
@@ -1358,23 +1274,10 @@ fn build_shape(d: &SectionEditorDraft) -> SectionShape {
                     legs_y: d.shear_legs_y,
                 },
             };
-            if d.kind == ShapeKind::SrcColumnRect {
-                SectionShape::SrcColumnRect {
-                    b: d.rc_b,
-                    d: d.rc_d,
-                    rebar,
-                    steel_height: d.h,
-                    steel_width: d.b,
-                    steel_web_thick: d.tw,
-                    steel_flange_thick: d.tf,
-                    steel_manufacture: d.src_h_manufacture,
-                }
-            } else {
-                SectionShape::RcColumnRect {
-                    b: d.rc_b,
-                    d: d.rc_d,
-                    rebar,
-                }
+            SectionShape::RcColumnRect {
+                b: d.rc_b,
+                d: d.rc_d,
+                rebar,
             }
         }
         ShapeKind::RcColumnCircle => SectionShape::RcColumnCircle {
@@ -1534,28 +1437,6 @@ mod tests {
     }
 
     #[test]
-    fn src_section_editor_retains_the_selected_steel_manufacture() {
-        for kind in [ShapeKind::SrcBeamRect, ShapeKind::SrcColumnRect] {
-            for manufacture in [
-                SrcHManufacture::BuiltUp,
-                SrcHManufacture::Rolled,
-                SrcHManufacture::Unknown,
-            ] {
-                let draft = SectionEditorDraft {
-                    kind,
-                    src_h_manufacture: manufacture,
-                    ..Default::default()
-                };
-                let shape = build_shape(&draft);
-                let mut reopened = SectionEditorDraft::default();
-                assert!(sync_concrete_shape(&mut reopened, &shape));
-                assert_eq!(reopened.src_h_manufacture, manufacture);
-                assert_eq!(build_shape(&reopened), shape);
-            }
-        }
-    }
-
-    #[test]
     fn rebar_size_display_preserves_numeric_diameter_and_section_data() {
         for (dia, label) in [
             (RebarSize::DiameterMm(28.6), "28.6 mm"),
@@ -1567,8 +1448,6 @@ mod tests {
                 ShapeKind::RcBeamRect,
                 ShapeKind::RcColumnRect,
                 ShapeKind::RcColumnCircle,
-                ShapeKind::SrcBeamRect,
-                ShapeKind::SrcColumnRect,
             ] {
                 let mut draft = SectionEditorDraft {
                     kind,

@@ -4,15 +4,11 @@
 //! 断面性能の欄は読み取り専用にしている。断面を作る・形状を変える・符号や階を
 //! 直すのは断面作成パネル（[`crate::section_editor`]）が担う。
 //!
-//! 材料は断面が持つため、割り当てはこの表で行う。主材料に加えて、RC・SRC 断面では
-//! 主筋・せん断補強筋・内蔵鉄骨、CFT 断面では鋼管の材料も個別に指定できる。断面形状から使わないと
+//! 材料は断面が持つため、割り当てはこの表で行う。主材料に加えて、RC断面では
+//! 主筋・せん断補強筋の材料も個別に指定できる。断面形状から使わないと
 //! わかる欄（鋼断面の主筋など）は淡色の「—」にして選べないようにしている。
 //!
 //! 断面性能は cm 系で表示する（内部は mm 系で保持。準備計算の断面性能表と同じ表記）。
-
-#[cfg(test)]
-#[path = "cft_material_tests.rs"]
-mod cft_material_tests;
 
 #[cfg(test)]
 #[path = "section_delete_tests.rs"]
@@ -33,7 +29,7 @@ use sepika_core::units::to_display::{area_cm2 as to_cm2, inertia_cm4 as to_cm4};
 
 /// 材料の役割ごとに、その断面形状で使う欄かどうかを返す。
 ///
-/// 形状定義を持たない断面（断面性能の数値直入力）は鉄筋量も内蔵鉄骨も持たない
+/// 形状定義を持たない断面（断面性能の数値直入力）は鉄筋量を持たない
 /// ため、主材料の欄だけを有効にする。
 fn role_applies(shape: Option<&SectionShape>, role: SectionMaterialRole) -> bool {
     let Some(shape) = shape else {
@@ -46,16 +42,7 @@ fn role_applies(shape: Option<&SectionShape>, role: SectionMaterialRole) -> bool
             SectionShape::RcBeamRect { .. }
                 | SectionShape::RcColumnRect { .. }
                 | SectionShape::RcColumnCircle { .. }
-                | SectionShape::SrcBeamRect { .. }
-                | SectionShape::SrcColumnRect { .. }
                 | SectionShape::RcWall { .. }
-        ),
-        SectionMaterialRole::Steel => matches!(
-            shape,
-            SectionShape::SrcBeamRect { .. }
-                | SectionShape::SrcColumnRect { .. }
-                | SectionShape::CftBox { .. }
-                | SectionShape::CftPipe { .. }
         ),
     }
 }
@@ -68,7 +55,7 @@ mod tests {
     use sepika_edit::SectionMaterialRole;
 
     #[test]
-    fn new_rc_and_src_shapes_expose_material_roles() {
+    fn new_rc_shapes_expose_material_roles() {
         use sepika_core::section_shape::{
             BeamStirrup, CircleColumnHoop, RcBeamRebar, RcCircleColumnRebar, RcRectColumnRebar,
             RectColumnHoop,
@@ -124,34 +111,6 @@ mod tests {
         for shape in &rc_shapes {
             assert!(role_applies(Some(shape), SectionMaterialRole::Rebar));
             assert!(role_applies(Some(shape), SectionMaterialRole::ShearRebar));
-            assert!(!role_applies(Some(shape), SectionMaterialRole::Steel));
-        }
-        let src_shapes = [
-            SectionShape::SrcBeamRect {
-                b: 400.0,
-                d: 600.0,
-                rebar: beam_rebar,
-                steel_height: 400.0,
-                steel_width: 200.0,
-                steel_web_thick: 10.0,
-                steel_flange_thick: 16.0,
-                steel_manufacture: Default::default(),
-            },
-            SectionShape::SrcColumnRect {
-                b: 400.0,
-                d: 600.0,
-                rebar: column_rebar,
-                steel_height: 400.0,
-                steel_width: 200.0,
-                steel_web_thick: 10.0,
-                steel_flange_thick: 16.0,
-                steel_manufacture: Default::default(),
-            },
-        ];
-        for shape in &src_shapes {
-            assert!(role_applies(Some(shape), SectionMaterialRole::Rebar));
-            assert!(role_applies(Some(shape), SectionMaterialRole::ShearRebar));
-            assert!(role_applies(Some(shape), SectionMaterialRole::Steel));
         }
     }
 }
@@ -165,7 +124,6 @@ fn role_material(
         SectionMaterialRole::Main => sec.material,
         SectionMaterialRole::Rebar => sec.rebar_material,
         SectionMaterialRole::ShearRebar => sec.shear_rebar_material,
-        SectionMaterialRole::Steel => sec.steel_material,
     }
 }
 
@@ -194,12 +152,6 @@ fn material_cell(
             pending.push((sec.id, role, None));
         }
         for mat in &model.materials {
-            if sec.is_cft()
-                && role == SectionMaterialRole::Steel
-                && mat.category != sepika_core::model::MaterialCategory::Steel
-            {
-                continue;
-            }
             if ui
                 .selectable_label(current == Some(mat.id), &mat.name)
                 .clicked()
@@ -251,7 +203,6 @@ pub fn sections_table(ui: &mut egui::Ui, app: &mut App) {
             Col::name("材料"),
             Col::name("主筋"),
             Col::name("せん断補強筋"),
-            Col::name("内蔵鉄骨・鋼管"),
             Col::num("部材数"),
             Col::wide_num("D×B [mm]"),
             Col::num("A [cm²]"),
@@ -313,16 +264,6 @@ pub fn sections_table(ui: &mut egui::Ui, app: &mut App) {
                     sec,
                     SectionMaterialRole::ShearRebar,
                     "sec_shear_mat",
-                    &mut pending_material,
-                );
-            });
-            row.col(|ui| {
-                material_cell(
-                    ui,
-                    &app.core.model,
-                    sec,
-                    SectionMaterialRole::Steel,
-                    "sec_steel_mat",
                     &mut pending_material,
                 );
             });

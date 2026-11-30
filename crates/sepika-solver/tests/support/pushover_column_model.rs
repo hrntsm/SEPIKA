@@ -87,7 +87,6 @@ pub(crate) fn single_column_model(fy: f64, seismic_weight: f64) -> Model {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }],
         materials: vec![Material {

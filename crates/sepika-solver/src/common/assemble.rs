@@ -154,8 +154,6 @@ fn validate_mass_inputs(
                 && !model.uses_damper_total_weight(elem)
     }) {
         if elem.kind.is_primary_frame_support() {
-            sepika_element::frame::beam::composite_props_of(model, elem)
-                .map_err(sepika_math::solver::SolveError::InvalidInput)?;
             let issue = sepika_element::factory::elastic_stiffness_input_issue(elem, model);
             if let Some(reason) = issue {
                 return Err(sepika_math::solver::SolveError::InvalidInput(reason));

@@ -23,7 +23,6 @@ use sepika_core::model::{
     NodalLoad, Node, RigidZone, SecondaryMember, SecondaryMemberKind, Section, WallPlate,
     WallPlateShape, WallRegion,
 };
-use sepika_core::section_shape::concrete_young_modulus;
 use sepika_core::section_shape::SectionShape;
 
 /// 2 層 × 1 スパンの平面ラーメン（各レベル 2 節点）。
@@ -73,7 +72,6 @@ fn two_story_model() -> Model {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     model.materials.push(Material {
@@ -507,7 +505,6 @@ fn two_columns_with_dl_model() -> Model {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     model.materials.push(Material {
@@ -641,7 +638,6 @@ fn rc_base_column_with_base_beam_model() -> Model {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     model.sections.push(Section {
@@ -663,7 +659,6 @@ fn rc_base_column_with_base_beam_model() -> Model {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     model.materials.push(Material {
@@ -1158,7 +1153,6 @@ fn rc_beam_with_slab_model() -> Model {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     // 自重ゼロ（A=0）の柱断面。せい 800 で水平梁のフェイス控除 400×2 を作る。
@@ -1181,7 +1175,6 @@ fn rc_beam_with_slab_model() -> Model {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     model.materials.push(Material {
@@ -1304,86 +1297,13 @@ fn test_steel_weight_factor_increment_is_physical_based_in_corrected_lumped() {
     );
 }
 
-/// 基部 z=0・上端 z=3000 の CFT 柱 1 本（鋼管 400×400×16、充填 Fc36）。
-/// 主材料は鋼材区分＋ `fc`。質量行列は鋼管と充填コンクリートを別領域で計上する。
-fn cft_column_model() -> Model {
-    let shape = SectionShape::CftBox {
-        corner_r: Some(0.0),
-        height: 400.0,
-        width: 400.0,
-        thick: 16.0,
-        horizontal_thick: 16.0,
-    };
-    let mut section = shape.to_section(SectionId(0), "CFT".into());
-    section.frame_use = Some(FrameSectionUse::Column);
-    section.material = Some(MaterialId(0));
-    section.steel_material = Some(MaterialId(1));
-    let mut model = Model {
-        stories: explicit_stories(&[0.0, 3000.0]),
-        ..Default::default()
-    };
-    for (id, z, restraint) in [(0u32, 0.0, Dof6Mask::FIXED), (1, 3000.0, Dof6Mask::FREE)] {
-        model.nodes.push(Node {
-            id: NodeId(id),
-            coord: [0.0, 0.0, z],
-            restraint,
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-    }
-    model.sections.push(section);
-    model.materials.push(Material {
-        strength_factor: None,
-        concrete_class: Default::default(),
-        id: MaterialId(0),
-        name: "CFT".into(),
-        category: MaterialCategory::Concrete,
-        young: concrete_young_modulus(36.0),
-        poisson: 0.3,
-        density: 7.85e-9,
-        shear: None,
-        fc: Some(36.0),
-        fy: None,
-    });
-    model.materials.push(Material {
-        strength_factor: None,
-        concrete_class: Default::default(),
-        id: MaterialId(1),
-        name: "SN490B".into(),
-        category: MaterialCategory::Steel,
-        young: 205000.0,
-        poisson: 0.3,
-        density: 7.85e-9,
-        shear: None,
-        fc: None,
-        fy: Some(325.0),
-    });
-    model.elements.push(ElementData {
-        id: ElemId(0),
-        kind: ElementKind::Beam,
-        nodes: [NodeId(0), NodeId(1)].into_iter().collect(),
-        section: Some(SectionId(0)),
-        local_axis: LocalAxis {
-            ref_vector: [1.0, 0.0, 0.0],
-        },
-        end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::default(),
-        rigid_zone: RigidZone::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
-    });
-    model
-}
-
 #[test]
 fn rounded_partial_supplied_mass_errors_are_not_zero_filled() {
     use sepika_core::model::{PropertyBasis, SectionPropertyBasis};
-    let mut model = cft_column_model();
+    let mut model = rounded_column_model();
     model.sections[0] = steel_h_shape().to_section(SectionId(0), "正常H".into());
     model.sections[0].frame_use = Some(FrameSectionUse::Column);
-    model.sections[0].material = Some(MaterialId(1));
+    model.sections[0].material = Some(MaterialId(0));
     let mut unknown = SectionShape::SteelH {
         height: 400.0,
         width: 200.0,
@@ -1394,7 +1314,7 @@ fn rounded_partial_supplied_mass_errors_are_not_zero_filled() {
     .input_section(SectionId(1), "未知H".into())
     .unwrap();
     unknown.frame_use = Some(FrameSectionUse::Column);
-    unknown.material = Some(MaterialId(1));
+    unknown.material = Some(MaterialId(0));
     unknown.area = 8184.0;
     unknown.property_basis.area = PropertyBasis::Supplied;
     assert_eq!(unknown.resolved_area().unwrap(), 8184.0);
@@ -1421,72 +1341,6 @@ fn rounded_partial_supplied_mass_errors_are_not_zero_filled() {
 }
 
 #[test]
-fn rounded_cft_supplied_area_preserves_dl_and_all_story_mass_modes() {
-    use sepika_core::model::PropertyBasis;
-    let mut model = cft_column_model();
-    model.sections[0] = SectionShape::CftBox {
-        height: 500.0,
-        width: 300.0,
-        thick: 10.0,
-        horizontal_thick: 10.0,
-        corner_r: Some(30.0),
-    }
-    .to_section(SectionId(0), "角丸CFT".into());
-    model.sections[0].frame_use = Some(FrameSectionUse::Column);
-    model.sections[0].material = Some(MaterialId(0));
-    model.sections[0].steel_material = Some(MaterialId(1));
-    model.sections[0].area = 15600.0;
-    model.sections[0].property_basis.area = PropertyBasis::Supplied;
-    let k = 4.0 - std::f64::consts::PI;
-    let steel_area = 15600.0 - k * (30.0_f64.powi(2) - 20.0_f64.powi(2));
-    let core_area = 480.0 * 280.0 - k * 20.0_f64.powi(2);
-    let steel_mass = 7.85e-9 * steel_area * 3000.0;
-    assert!((steel_mass - 0.357272253496).abs() < 1e-12);
-    let core_mass = model.materials[0].cft_core_mass_density() * core_area * 3000.0;
-    for factor in [1.0, 1.3] {
-        let cfg = LoadCfg {
-            steel_weight_factor: factor,
-            extra_line_weight: vec![(ElemId(0), 0.2)],
-            ..Default::default()
-        };
-        model.load_cfg = Some(cfg.clone());
-        let physical = (steel_mass * factor + core_mass) * GRAVITY_MM_S2 + 600.0;
-        let matrix = (steel_mass + core_mass) * GRAVITY_MM_S2;
-        let design = 78.5e-6 * 15600.0 * factor * 3000.0
-            + model.materials[0].cft_core_design_unit_weight_n_per_mm3() * core_area * 3000.0
-            + 600.0;
-        let (nodal, member) = crate::self_weight::self_weight_case_content(&model, &cfg).unwrap();
-        assert!((nodal.iter().map(|n| -n.values[2]).sum::<f64>() - design).abs() < 1e-8);
-        model.load_cases = vec![LoadCase {
-            origin: Default::default(),
-            id: LoadCaseId(0),
-            kind: LoadCaseKind::Dead,
-            name: "DL".into(),
-            nodal,
-            member,
-        }];
-        for method in [MassMethod::LumpedOnly, MassMethod::CorrectedLumped] {
-            let direct = generate_stories_with_opts(&model, &[], true, method).unwrap();
-            let synced =
-                generate_stories_with_synced_self_weight(&model, &[LoadCaseId(0)], method).unwrap();
-            for result in [direct, synced] {
-                let dm = result.stories[1].dynamic_mass.unwrap();
-                assert!((dm.mass_equiv_weight_n - physical / 2.0).abs() < 1e-8);
-                assert!((result.stories[1].seismic_weight.unwrap() - design / 2.0).abs() < 1e-8);
-                let nodal_mass = result.rep_nodes[1].mass.map_or(0.0, |m| m[0]);
-                let expected = if method == MassMethod::LumpedOnly {
-                    physical
-                } else {
-                    physical - matrix
-                };
-                assert!((nodal_mass * GRAVITY_MM_S2 - expected / 2.0).abs() < 1e-8);
-            }
-        }
-        assert_eq!(model.sections[0].area, 15600.0);
-    }
-}
-
-#[test]
 fn rounded_h_box_supplied_area_uses_shape_mass_but_saved_design_area() {
     use sepika_core::model::PropertyBasis;
     for shape in [
@@ -1506,10 +1360,10 @@ fn rounded_h_box_supplied_area_uses_shape_mass_but_saved_design_area() {
         },
         steel_h_shape(),
     ] {
-        let mut model = cft_column_model();
+        let mut model = rounded_column_model();
         model.sections[0] = shape.to_section(SectionId(0), "保護A".into());
         model.sections[0].frame_use = Some(FrameSectionUse::Column);
-        model.sections[0].material = Some(MaterialId(1));
+        model.sections[0].material = Some(MaterialId(0));
         model.sections[0].area = 20000.0;
         model.sections[0].property_basis.area = PropertyBasis::Supplied;
         let p = model.element_mass_properties(&model.elements[0]).unwrap();
@@ -1540,70 +1394,6 @@ fn rounded_h_box_supplied_area_uses_shape_mass_but_saved_design_area() {
         assert!(crate::self_weight::self_weight_case_content(&model, &LoadCfg::default()).is_err());
         assert!(generate_stories(&model, None).is_err());
     }
-}
-
-#[test]
-fn test_cft_steel_weight_factor_applies_to_steel_mass_only() {
-    for factor in [1.0, 1.3] {
-        let mut model = cft_column_model();
-        model.load_cfg = (factor != 1.0).then_some(LoadCfg {
-            steel_weight_factor: factor,
-            ..Default::default()
-        });
-        let (corrected, lumped) = generate_and_check_mass_methods(&model);
-        let (as_area, ac_area) = (24576.0, 135424.0);
-        let rho_core = 23.0e-6 / GRAVITY_MM_S2;
-        let expected = (7.85e-9 * as_area * factor + rho_core * ac_area) * 3000.0 / 2.0;
-        let mass = lumped.rep_nodes[1].mass.expect("質点質量");
-        assert!(
-            (mass[0] - expected).abs() < 1e-9 * expected,
-            "factor={factor}"
-        );
-        let dm = corrected.stories[1].dynamic_mass.expect("階の動的質量");
-        let expected_weight =
-            (7.85e-9 * as_area * factor + rho_core * ac_area) * 3000.0 * GRAVITY_MM_S2 / 2.0;
-        assert!(
-            (dm.mass_equiv_weight_n - expected_weight).abs() < 1e-9 * expected_weight,
-            "factor={factor}"
-        );
-    }
-}
-
-/// 自重同期済み DL（[`generate_stories_with_synced_self_weight`]）でも、CFT 柱の質点質量が
-/// `node_weight − design_sw + physical_sw` の置換で「鋼管部×factor ＋ 充填コンクリート部」
-/// の物理質量になる。
-#[test]
-fn test_synced_self_weight_cft_column_mass_excludes_core_from_factor() {
-    let cfg = LoadCfg {
-        steel_weight_factor: 1.3,
-        ..Default::default()
-    };
-    let mut model = cft_column_model();
-    model.load_cfg = Some(cfg.clone());
-    let (nodal, member) = crate::self_weight::self_weight_case_content(&model, &cfg).unwrap();
-    model.load_cases.clear();
-    model.load_cases.push(LoadCase {
-        origin: Default::default(),
-        kind: LoadCaseKind::Dead,
-        id: LoadCaseId(0),
-        name: "DL".into(),
-        nodal,
-        member,
-    });
-
-    let gen =
-        generate_stories_with_synced_self_weight(&model, &[LoadCaseId(0)], MassMethod::LumpedOnly)
-            .unwrap();
-    let (as_area, ac_area) = (24576.0, 135424.0);
-    let rho_core = 23.0e-6 / GRAVITY_MM_S2;
-    let physical_half = (7.85e-9 * as_area * 1.3 + rho_core * ac_area) * 3000.0 / 2.0;
-    let m = gen.rep_nodes[1].mass.expect("自重同期済み DL の質点質量");
-    assert!(
-        (m[0] - physical_half).abs() < 1e-9 * physical_half,
-        "質点質量={} expected={}",
-        m[0],
-        physical_half
-    );
 }
 
 /// ダンパー総重量は設計・物理質量相当で同値。
@@ -1739,7 +1529,6 @@ fn secondary_beam_model() -> Model {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     model.materials.push(Material {
@@ -1854,7 +1643,6 @@ fn test_secondary_beam_steel_weight_factor_applies_to_design_and_mass() {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     model.sections.push(mk_section(
@@ -1993,7 +1781,6 @@ fn secondary_beam_on_girder_midspan_model(with_beam: bool) -> Model {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     model.sections.push(Section {
@@ -2015,7 +1802,6 @@ fn secondary_beam_on_girder_midspan_model(with_beam: bool) -> Model {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     model.materials.push(Material {
@@ -2150,7 +1936,6 @@ fn single_beam_model(
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     model.materials.push(Material {
@@ -2340,7 +2125,7 @@ fn test_face_reduction_applies_only_to_concrete() {
 
 #[test]
 fn test_face_reduction_applies_to_horizontal_concrete_beam() {
-    // §1.8: RC/SRC の水平材（梁）は柱面間距離（len − face_i − face_j）で算定する。
+    // §1.8: RC の水平材（梁）は柱面間距離（len − face_i − face_j）で算定する。
     let len = 6000.0;
     let area = 400.0 * 700.0;
     let density = 2.4e-9;
@@ -2389,7 +2174,6 @@ fn test_face_reduction_applies_to_horizontal_concrete_beam() {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     model.materials.push(Material {
@@ -2427,7 +2211,6 @@ fn test_face_reduction_applies_to_horizontal_concrete_beam() {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     model.elements.push(ElementData {
@@ -2597,7 +2380,6 @@ fn wall_model() -> Model {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     model.materials.push(Material {
@@ -2655,8 +2437,6 @@ fn wall_model() -> Model {
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: Some(sepika_core::model::WallDlSupport::HeightMidpoint),
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
@@ -2744,7 +2524,6 @@ fn test_wall_self_weight_uses_clear_dimensions_of_boundary_members() {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     model.sections.push(Section {
@@ -2766,7 +2545,6 @@ fn test_wall_self_weight_uses_clear_dimensions_of_boundary_members() {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     model.sections[1].shape = Some(rc_rect_shape_with_size(500.0));
@@ -3089,12 +2867,9 @@ fn test_density_seismic_weight_includes_attached_wall_plate() {
         material: Some(MaterialId(1)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     let plate = WallPlate {
-        src_wall_detailing_confirmed: false,
-        src_steel_plate: None,
         dl_support: None,
         self_weight_shares: Vec::new(),
         id: WallPlateId(0),
@@ -3224,7 +2999,6 @@ fn single_column_with_attached_wall(transfer: LoadTransfer) -> (Model, f64) {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     let mut wall_sec = model.sections[0].clone();
@@ -3276,8 +3050,6 @@ fn single_column_with_attached_wall(transfer: LoadTransfer) -> (Model, f64) {
         });
     }
     model.wall_plates.push(WallPlate {
-        src_wall_detailing_confirmed: false,
-        src_steel_plate: None,
         dl_support: None,
         self_weight_shares: Vec::new(),
         id: WallPlateId(0),
@@ -3430,23 +3202,6 @@ fn 明示非線形線材は混在接続でもbeamとdl階重量物理質量が�
     steel.stories[1].fireproof.steel_kind = FireproofKind::Spray;
     steel.stories[1].fireproof.steel_column_area_weight = 0.001;
     steel.load_cfg.as_mut().unwrap().finish_area_weight = vec![(ElemId(0), 0.002)];
-    let mut cft = fireproof_model(
-        SectionShape::CftBox {
-            height: 400.0,
-            width: 400.0,
-            thick: 16.0,
-            horizontal_thick: 16.0,
-            corner_r: Some(0.0),
-        },
-        FrameSectionUse::Column,
-    );
-    cft.stories[1].fireproof.cft_kind = FireproofKind::Board;
-    cft.stories[1].fireproof.cft_column_area_weight = 0.001;
-    cft.load_cfg = Some(LoadCfg {
-        steel_weight_factor: 1.3,
-        extra_line_weight: vec![(ElemId(0), 0.4)],
-        ..Default::default()
-    });
     let mut lower_columns = two_story_model();
     lower_columns.materials[0].category = MaterialCategory::Concrete;
     lower_columns.materials[0].fc = Some(24.0);
@@ -3455,7 +3210,6 @@ fn 明示非線形線材は混在接続でもbeamとdl階重量物理質量が�
     for baseline in [
         rc,
         steel,
-        cft,
         rc_base_column_with_base_beam_model(),
         rc_beam_with_slab_model(),
         lower_columns,
@@ -3550,16 +3304,8 @@ fn ダンパー総重量の不正入力と参照は診断する() {
 }
 
 fn fireproof_model(shape: SectionShape, usage: sepika_core::model::FrameSectionUse) -> Model {
-    let cft = matches!(
-        shape,
-        SectionShape::CftBox { .. } | SectionShape::CftPipe { .. }
-    );
-    let mut model = if cft {
-        cft_column_model()
-    } else {
-        column_finish_model()
-    };
-    if !cft {
+    let mut model = column_finish_model();
+    {
         model.materials[0].category = MaterialCategory::Steel;
         model.materials[0].fc = None;
         model.materials[0].density = 7.85e-9;
@@ -3568,7 +3314,6 @@ fn fireproof_model(shape: SectionShape, usage: sepika_core::model::FrameSectionU
     let old = model.sections[0].clone();
     model.sections[0] = shape.to_section(SectionId(0), "被覆対象".into());
     model.sections[0].material = old.material;
-    model.sections[0].steel_material = old.steel_material;
     model.sections[0].frame_use = Some(usage);
     model.load_cfg = Some(LoadCfg {
         steel_weight_factor: 1.9,
@@ -3626,35 +3371,9 @@ fn fireproof_shapes_roles_and_weight_paths_agree_without_steel_markup() {
             pi * 400.0,
             pi * 400.0,
         ),
-        (
-            SectionShape::CftBox {
-                height: 400.0,
-                width: 300.0,
-                thick: 12.0,
-                horizontal_thick: 12.0,
-                corner_r: Some(30.0),
-            },
-            1400.0 - (8.0 - 2.0 * pi) * 30.0,
-            1400.0,
-        ),
-        (
-            SectionShape::CftPipe {
-                outer_dia: 400.0,
-                thick: 12.0,
-            },
-            pi * 400.0,
-            pi * 400.0,
-        ),
     ];
     for (shape, surface, envelope) in shapes {
-        let cft = matches!(
-            shape,
-            SectionShape::CftBox { .. } | SectionShape::CftPipe { .. }
-        );
         for usage in [FrameSectionUse::Column, FrameSectionUse::Girder] {
-            if cft && usage == FrameSectionUse::Girder {
-                continue;
-            }
             for coating in [
                 FireproofKind::None,
                 FireproofKind::Spray,
@@ -3675,12 +3394,8 @@ fn fireproof_shapes_roles_and_weight_paths_agree_without_steel_markup() {
                     steel_kind: coating,
                     steel_column_area_weight: 0.001,
                     steel_beam_area_weight: 0.002,
-                    cft_kind: coating,
-                    cft_column_area_weight: 0.003,
                 };
-                let q = if cft {
-                    0.003
-                } else if usage == FrameSectionUse::Column {
+                let q = if usage == FrameSectionUse::Column {
                     0.001
                 } else {
                     0.002
@@ -3792,8 +3507,6 @@ fn fireproof_story_difference_and_exclusions() {
         steel_kind: FireproofKind::Spray,
         steel_column_area_weight: 0.001,
         steel_beam_area_weight: 0.002,
-        cft_kind: FireproofKind::Board,
-        cft_column_area_weight: 0.004,
     };
     model.stories[2].fireproof = StoryFireproof {
         steel_column_area_weight: 0.003,
@@ -3826,85 +3539,6 @@ fn fireproof_story_difference_and_exclusions() {
         crate::fireproof::primary_line_weight(&rc, &rc.elements[0]).unwrap(),
         0.0
     );
-    let SectionShape::RcColumnRect { b, d, rebar } = rc.sections[0].shape.clone().unwrap() else {
-        panic!("RC柱")
-    };
-    rc.sections[0].shape = Some(SectionShape::SrcColumnRect {
-        b,
-        d,
-        rebar,
-        steel_height: 400.0,
-        steel_width: 200.0,
-        steel_web_thick: 8.0,
-        steel_flange_thick: 13.0,
-        steel_manufacture: Default::default(),
-    });
-    assert_eq!(
-        crate::fireproof::primary_line_weight(&rc, &rc.elements[0]).unwrap(),
-        0.0
-    );
-}
-
-#[test]
-fn fireproof_mixed_steel_and_cft_conditions_are_independent() {
-    use sepika_core::model::{FireproofKind, FrameSectionUse, StoryFireproof};
-    let mut model = fireproof_model(
-        SectionShape::SteelPipe {
-            outer_dia: 400.0,
-            thick: 12.0,
-        },
-        FrameSectionUse::Column,
-    );
-    let cft = cft_column_model();
-    let mut concrete = cft.materials[0].clone();
-    concrete.id = MaterialId(1);
-    model.materials.push(concrete);
-    let mut section = cft.sections[0].clone();
-    section.id = SectionId(1);
-    section.material = Some(MaterialId(1));
-    section.steel_material = Some(MaterialId(0));
-    section.frame_use = Some(FrameSectionUse::Column);
-    model.sections.push(section);
-    for (id, z) in [(2, 0.0), (3, 3000.0)] {
-        model.nodes.push(Node {
-            id: NodeId(id),
-            coord: [1000.0, 0.0, z],
-            ..model.nodes[0].clone()
-        });
-    }
-    model.elements.push(ElementData {
-        id: ElemId(1),
-        section: Some(SectionId(1)),
-        nodes: [NodeId(2), NodeId(3)].into_iter().collect(),
-        ..model.elements[0].clone()
-    });
-    let mut beam = model.sections[0].clone();
-    beam.id = SectionId(2);
-    beam.frame_use = Some(FrameSectionUse::Girder);
-    model.sections.push(beam);
-    model.elements.push(ElementData {
-        id: ElemId(2),
-        section: Some(SectionId(2)),
-        nodes: [NodeId(1), NodeId(3)].into_iter().collect(),
-        ..model.elements[0].clone()
-    });
-    let baseline = line_weights(&model);
-    model.stories[1].fireproof = StoryFireproof {
-        steel_kind: FireproofKind::Spray,
-        steel_column_area_weight: 0.001,
-        steel_beam_area_weight: 0.002,
-        cft_kind: FireproofKind::Board,
-        cft_column_area_weight: 0.004,
-    };
-    let weights = line_weights(&model);
-    let pi = std::f64::consts::PI;
-    for (index, expected) in [
-        (0, 0.001 * pi * 400.0 * 3000.0),
-        (1, 0.004 * 1600.0 * 3000.0),
-        (2, 0.002 * pi * 400.0 * 1000.0),
-    ] {
-        assert!((weights[index] - baseline[index] - expected).abs() < 1e-7);
-    }
 }
 
 #[test]
@@ -3965,46 +3599,29 @@ fn fireproof_active_unresolved_inputs_are_errors() {
 #[test]
 fn fireproof_unresolved_structure_is_not_rc_exclusion() {
     use sepika_core::model::{FireproofKind, FrameSectionUse};
-    for cft in [false, true] {
-        let shape = if cft {
-            SectionShape::CftBox {
-                height: 400.0,
-                width: 300.0,
-                thick: 12.0,
-                horizontal_thick: 12.0,
-                corner_r: Some(30.0),
-            }
-        } else {
+    {
+        let shape = {
             SectionShape::SteelPipe {
                 outer_dia: 400.0,
                 thick: 12.0,
             }
         };
         let mut model = fireproof_model(shape, FrameSectionUse::Column);
-        if cft {
-            model.stories[1].fireproof.cft_kind = FireproofKind::Board;
-            model.stories[1].fireproof.cft_column_area_weight = 0.001;
-        } else {
+        {
             model.stories[1].fireproof.steel_kind = FireproofKind::Spray;
             model.stories[1].fireproof.steel_column_area_weight = 0.001;
             model.sections[0].material = None;
         }
         model.sections[0].shape = None;
-        assert!(
-            enumerate_self_weight(&model, model.load_cfg.as_ref().unwrap()).is_err(),
-            "cft={cft}"
-        );
-        assert!(generate_stories(&model, None).is_err(), "cft={cft}");
+        assert!(enumerate_self_weight(&model, model.load_cfg.as_ref().unwrap()).is_err());
+        assert!(generate_stories(&model, None).is_err());
     }
 }
 
 #[test]
-fn rc_src柱仕上げは階共通値と実形状を使いdlと地震用重量で一致する() {
+fn rc柱仕上げは階共通値と実形状を使いdlと地震用重量で一致する() {
     use sepika_core::section_shape::{CircleColumnHoop, RcCircleColumnRebar, SectionShape};
     let rect = column_finish_model().sections[0].shape.clone().unwrap();
-    let SectionShape::RcColumnRect { rebar, .. } = rect.clone() else {
-        unreachable!()
-    };
     let shapes = [
         (rect, 2400.0),
         (
@@ -4021,19 +3638,6 @@ fn rc_src柱仕上げは階共通値と実形状を使いdlと地震用重量で
                 },
             },
             std::f64::consts::PI * 600.0,
-        ),
-        (
-            SectionShape::SrcColumnRect {
-                b: 500.0,
-                d: 700.0,
-                rebar,
-                steel_height: 300.0,
-                steel_width: 200.0,
-                steel_web_thick: 10.0,
-                steel_flange_thick: 20.0,
-                steel_manufacture: Default::default(),
-            },
-            2400.0,
         ),
     ];
     for (shape, phi) in shapes {
@@ -4261,7 +3865,6 @@ fn test_finish_area_weight_beam_perimeter_three_side() {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     model.materials.push(Material {
@@ -4453,7 +4056,6 @@ fn test_base_column_depth_addition_depends_on_lower_connection() {
                 material: Some(MaterialId(u32::from(weightless))),
                 rebar_material: None,
                 shear_rebar_material: None,
-                steel_material: None,
                 property_basis: Default::default(),
             });
         }
@@ -4557,7 +4159,6 @@ fn k_brace_model(rule: KBraceWeightRule) -> Model {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     model.sections.push(Section {
@@ -4579,7 +4180,6 @@ fn k_brace_model(rule: KBraceWeightRule) -> Model {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     model.sections.push(Section {
@@ -4601,7 +4201,6 @@ fn k_brace_model(rule: KBraceWeightRule) -> Model {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     model.materials.push(Material {
@@ -4792,6 +4391,14 @@ fn rc_rect_shape_with_size(size_mm: f64) -> SectionShape {
     }
 }
 
+fn rounded_column_model() -> Model {
+    let mut model = fireproof_model(steel_h_shape(), FrameSectionUse::Column);
+    model.nodes[1].coord = [0.0, 0.0, 3000.0];
+    model.stories = explicit_stories(&[0.0, 3000.0]);
+    model.load_cfg = None;
+    model
+}
+
 fn steel_h_shape() -> sepika_core::section_shape::SectionShape {
     sepika_core::section_shape::SectionShape::SteelH {
         root_r: Some(0.0),
@@ -4876,7 +4483,6 @@ fn test_regeneration_keeps_user_defined_story_fields() {
     model.stories[0].column_finish_area_weight = 0.002;
     model.stories[0].fireproof.steel_column_area_weight = 0.001;
     model.stories[0].fireproof.steel_beam_area_weight = 0.002;
-    model.stories[0].fireproof.cft_column_area_weight = 0.003;
     model.stories[0].seismic_weight = Some(12345.0);
     model.stories[0].standard_floor_load = Some(StandardFloorLoad {
         dead: 0.001,
@@ -5070,57 +4676,6 @@ fn explicit_lowest_fl_is_not_replaced_or_extended_from_structure_bottom() {
 }
 
 #[test]
-fn high_density_primary_kinds_and_cft_steel_reference_reject_design_only() {
-    for kind in [
-        ElementKind::Beam,
-        ElementKind::Brace {
-            tension_only: false,
-        },
-    ] {
-        let mut model = two_story_model();
-        model.elements[0].kind = kind;
-        if matches!(kind, ElementKind::Brace { .. }) {
-            model.sections.push(Section {
-                id: SectionId(2),
-                name: "B".into(),
-                frame_use: Some(FrameSectionUse::Brace),
-                ..model.sections[0].clone()
-            });
-            model.elements[0].section = Some(SectionId(2));
-        }
-        model.materials[0].density = 85e-6 / 9806.65;
-        let error = generate_stories(&model, None).unwrap_err();
-        assert!(
-            error.contains("材料 0") && error.contains("要素 0") && error.contains("過小評価"),
-            "{error}"
-        );
-        assert!(model.element_mass_properties(&model.elements[0]).is_ok());
-    }
-    let mut cft = cft_column_model();
-    cft.materials[0].density = 85e-6 / 9806.65;
-    assert!(generate_stories(&cft, None).is_ok());
-    cft.materials[1].density = 85e-6 / 9806.65;
-    let error = generate_stories(&cft, None).unwrap_err();
-    assert!(
-        error.contains("材料 1") && error.contains("過小評価"),
-        "{error}"
-    );
-    assert!(cft.element_mass_properties(&cft.elements[0]).is_ok());
-    let mut pipe = cft.clone();
-    pipe.sections[0] = SectionShape::CftPipe {
-        outer_dia: 400.0,
-        thick: 12.0,
-    }
-    .to_section(SectionId(0), "CFT円形".into());
-    pipe.sections[0].frame_use = Some(FrameSectionUse::Column);
-    pipe.sections[0].material = Some(MaterialId(0));
-    pipe.sections[0].steel_material = Some(MaterialId(1));
-    assert!(generate_stories(&pipe, None)
-        .unwrap_err()
-        .contains("材料 1"));
-}
-
-#[test]
 fn one_cubic_metre_steel_keeps_independent_design_weight_and_physical_mass() {
     let mut model = two_story_model();
     model.elements.truncate(1);
@@ -5150,37 +4705,6 @@ fn one_cubic_metre_steel_keeps_independent_design_weight_and_physical_mass() {
             .abs()
             < 1e-12
     );
-}
-
-#[test]
-fn src_embedded_steel_high_density_does_not_apply_steel_threshold_to_total_section() {
-    let mut model = column_finish_model();
-    let SectionShape::RcColumnRect { b, d, rebar } = model.sections[0].shape.clone().unwrap()
-    else {
-        panic!("RC柱")
-    };
-    model.sections[0].shape = Some(SectionShape::SrcColumnRect {
-        b,
-        d,
-        rebar,
-        steel_height: 300.0,
-        steel_width: 200.0,
-        steel_web_thick: 10.0,
-        steel_flange_thick: 20.0,
-        steel_manufacture: Default::default(),
-    });
-    let mut steel = model.materials[0].clone();
-    steel.id = MaterialId(model.materials.len() as u32);
-    steel.category = MaterialCategory::Steel;
-    steel.name = "SN400B".into();
-    steel.young = 205000.0;
-    steel.fc = None;
-    steel.fy = Some(235.0);
-    steel.density = 85e-6 / 9806.65;
-    model.sections[0].steel_material = Some(steel.id);
-    model.materials.push(steel);
-    assert!(generate_stories(&model, None).is_ok());
-    assert!(model.element_mass_properties(&model.elements[0]).is_ok());
 }
 
 #[test]

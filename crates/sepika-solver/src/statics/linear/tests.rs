@@ -142,7 +142,6 @@ fn ss_beam(l: f64, member: Vec<MemberLoad>) -> Model {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }],
         materials: vec![Material {
@@ -555,7 +554,6 @@ fn make_axial_cantilever() -> Model {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }],
         materials: vec![Material {
@@ -861,7 +859,6 @@ fn braced_frame(kind: sepika_core::model::LoadCaseKind) -> Model {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let mat = Material {
@@ -1006,7 +1003,6 @@ fn column_with_parallel_vertical_brace() -> Model {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let mat = Material {
@@ -1213,89 +1209,6 @@ fn test_axial_cut_not_applied_to_short_term_case() {
     );
 }
 
-/// SRC柱の軸剛性を低減しても、曲げ・せん断・ねじり剛性と質量は保持する。
-#[test]
-fn test_axial_cut_applies_to_composite_src_column() {
-    use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop, SectionShape};
-
-    let mut model = column_with_parallel_vertical_brace();
-    model.sections[0].shape = Some(SectionShape::SrcColumnRect {
-        b: 600.0,
-        d: 600.0,
-        rebar: RcRectColumnRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            x: vec![8],
-            y: vec![8],
-            cover: 50.0,
-            hoop: RectColumnHoop {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs_x: 2,
-                legs_y: 2,
-            },
-        },
-        steel_height: 400.0,
-        steel_width: 200.0,
-        steel_web_thick: 9.0,
-        steel_flange_thick: 12.0,
-        steel_manufacture: Default::default(),
-    });
-    model.materials[0].fc = Some(24.0);
-    model.materials[0].density = 2.4e-9;
-    model.materials[0].young = 2.27e4;
-
-    let elem = &model.elements[0];
-    let normal = build_behavior_with_axial_factor(elem, &model, 1.0);
-    let reduced = build_behavior_with_axial_factor(elem, &model, AXIAL_DISABLE_FACTOR);
-    let ctx = Ctx { model: &model };
-    let normal_k = normal.tangent_stiffness(&ctx);
-    let reduced_k = reduced.tangent_stiffness(&ctx);
-    for row in 0..12 {
-        for col in 0..12 {
-            let factor = if [2, 8].contains(&row) && [2, 8].contains(&col) {
-                AXIAL_DISABLE_FACTOR
-            } else {
-                1.0
-            };
-            let expected = normal_k.get(row, col) * factor;
-            assert!(
-                (reduced_k.get(row, col) - expected).abs() <= expected.abs().max(1.0) * 1e-12,
-                "剛性成分 ({row}, {col})"
-            );
-        }
-    }
-    for mass in [
-        sepika_element::behavior::MassOption::Lumped,
-        sepika_element::behavior::MassOption::Consistent,
-    ] {
-        assert_eq!(
-            normal.mass_matrix(mass).data,
-            reduced.mass_matrix(mass).data
-        );
-    }
-
-    let base = linear_static_once(&model, LoadCaseId(1)).unwrap();
-    let base_col = axial_force(&base, ElemId(0)).abs();
-    assert!(
-        base_col > 1.0,
-        "SRC柱の基準軸力が有意であること: {base_col}"
-    );
-
-    model.stress_cfg.no_long_axial_column = true;
-    let cut = linear_static_once(&model, LoadCaseId(1)).unwrap();
-    let cut_col = axial_force(&cut, ElemId(0)).abs();
-    let cut_brace = axial_force(&cut, ElemId(1)).abs();
-
-    assert!(
-        cut_col <= base_col * 1e-3,
-        "SRC柱でも軸力が無効化されるはず: base={base_col} cut={cut_col}"
-    );
-    assert!(
-        (cut_brace - 1.0e5).abs() / 1.0e5 < 1e-3,
-        "荷重はブレースが全量負担するはず: {cut_brace}"
-    );
-}
-
 /// 引張専用ブレース検証用の1スパン門型フレーム。
 ///
 /// - N0[0,0,0]・N1[L,0,0]: 基部固定
@@ -1340,7 +1253,6 @@ fn tension_only_portal(fx: f64, tension_only: bool) -> Model {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let mat = Material {
@@ -1554,7 +1466,6 @@ fn rigid_floor_portal(with_rigid_floor: bool) -> Model {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }],
         materials: vec![Material {

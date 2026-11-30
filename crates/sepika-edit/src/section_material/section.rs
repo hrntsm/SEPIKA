@@ -162,7 +162,7 @@ impl EditCommand for AddSectionShape {
 }
 
 /// 断面形状を変更し、符号・階・材料割当を維持する。
-/// RC・SRC梁柱で配筋以外の形状と用途が同じなら、断面性能・算定元・仕口パネル板厚も維持する。
+/// RC梁柱で配筋以外の形状と用途が同じなら、断面性能・算定元・仕口パネル板厚も維持する。
 pub struct EditSectionShape {
     pub section: SectionId,
     pub new_shape: sepika_core::section_shape::SectionShape,
@@ -186,10 +186,7 @@ impl EditCommand for SetSectionSurfaceRadius {
         if self.radius_mm.is_none()
             && matches!(
                 section.shape,
-                Some(
-                    sepika_core::section_shape::SectionShape::SteelBox { .. }
-                        | sepika_core::section_shape::SectionShape::CftBox { .. }
-                )
+                Some(sepika_core::section_shape::SectionShape::SteelBox { .. })
             )
         {
             return Box::new(crate::RejectedEdit(
@@ -230,16 +227,12 @@ impl EditCommand for EditSectionShape {
         if let Err(reason) = model.validate_section_update(&candidate) {
             return Box::new(crate::RejectedEdit(reason));
         }
-        if candidate.is_cft() && !cft_section_references_are_valid(model, &candidate) {
-            return Box::new(Noop);
-        }
         let old = model.sections[idx].clone();
         let without_radius = |shape: &sepika_core::section_shape::SectionShape| {
             let mut dimensions = shape.clone();
             let radius = match &mut dimensions {
                 sepika_core::section_shape::SectionShape::SteelH { root_r, .. } => root_r.take(),
-                sepika_core::section_shape::SectionShape::SteelBox { corner_r, .. }
-                | sepika_core::section_shape::SectionShape::CftBox { corner_r, .. } => {
+                sepika_core::section_shape::SectionShape::SteelBox { corner_r, .. } => {
                     corner_r.take()
                 }
                 _ => return None,
@@ -275,7 +268,6 @@ impl EditCommand for EditSectionShape {
         new_sec.material = old.material;
         new_sec.rebar_material = old.rebar_material;
         new_sec.shear_rebar_material = old.shear_rebar_material;
-        new_sec.steel_material = old.steel_material;
         if let Err(reason) = self.new_shape.validate_rebar_size_materials(
             old.rebar_material
                 .and_then(|id| model.materials.get(id.index())),
@@ -312,62 +304,11 @@ fn same_geometry_ignoring_rebar(
         return false;
     }
     let dimensions = |shape: &sepika_core::section_shape::SectionShape| match *shape {
-        RcBeamRect { b, d, rebar: _ } | RcColumnRect { b, d, rebar: _ } => Some((b, d, None)),
-        RcColumnCircle { d, rebar: _ } => Some((d, d, None)),
-        SrcBeamRect {
-            b,
-            d,
-            rebar: _,
-            steel_height,
-            steel_width,
-            steel_web_thick,
-            steel_flange_thick,
-            ..
-        }
-        | SrcColumnRect {
-            b,
-            d,
-            rebar: _,
-            steel_height,
-            steel_width,
-            steel_web_thick,
-            steel_flange_thick,
-            ..
-        } => Some((
-            b,
-            d,
-            Some([
-                steel_height,
-                steel_width,
-                steel_web_thick,
-                steel_flange_thick,
-            ]),
-        )),
+        RcBeamRect { b, d, rebar: _ } | RcColumnRect { b, d, rebar: _ } => Some((b, d)),
+        RcColumnCircle { d, rebar: _ } => Some((d, d)),
         _ => None,
     };
     dimensions(old).is_some_and(|old_dimensions| dimensions(new) == Some(old_dimensions))
-}
-
-fn cft_section_references_are_valid(model: &Model, section: &sepika_core::model::Section) -> bool {
-    let section_id = section.id;
-    model
-        .elements
-        .iter()
-        .filter(|element| element.section == Some(section_id))
-        .all(|element| matches!(element.kind, sepika_core::model::ElementKind::Beam))
-        && model
-            .beams()
-            .chain(model.posts())
-            .filter(|member| member.section == Some(section_id))
-            .all(|member| Model::validate_secondary_section_use(member, section).is_ok())
-        && !model
-            .slabs
-            .iter()
-            .any(|slab| slab.section() == Some(section_id))
-        && !model
-            .wall_plates
-            .iter()
-            .any(|plate| plate.section == Some(section_id))
 }
 
 /// 断面データを指定した Section で復元する（EditSectionShape の逆操作）。
@@ -587,16 +528,8 @@ mod corner_radius_input_tests {
     use sepika_core::{model::FrameSectionUse, section_shape::SectionShape};
     #[test]
     fn box_radius_missing_rejects_all_setting_commands_without_changing_model_or_history() {
-        for cft in [false, true] {
-            let shape = if cft {
-                SectionShape::CftBox {
-                    height: 300.0,
-                    width: 300.0,
-                    thick: 12.0,
-                    horizontal_thick: 12.0,
-                    corner_r: Some(0.0),
-                }
-            } else {
+        {
+            let shape = {
                 SectionShape::SteelBox {
                     height: 300.0,
                     width: 300.0,
@@ -628,9 +561,7 @@ mod corner_radius_input_tests {
             history.undo(&mut m);
             let mut unknown = shape;
             match &mut unknown {
-                SectionShape::SteelBox { corner_r, .. } | SectionShape::CftBox { corner_r, .. } => {
-                    *corner_r = None
-                }
+                SectionShape::SteelBox { corner_r, .. } => *corner_r = None,
                 _ => unreachable!(),
             }
             let mut catalog = m.sections[0].clone();

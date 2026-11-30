@@ -70,31 +70,24 @@ pub enum StoryStructure {
     #[default]
     Rc,
     S,
-    Src,
 }
 
 impl StoryStructure {
     /// 部材の構造種別を階の構造種別へ畳み込む。
-    /// CFT は SRC と同じ区分とし、S には算入しない。
     pub fn of_structure_kind(kind: crate::structure_kind::StructureKind) -> Self {
         use crate::structure_kind::StructureKind;
         match kind {
             StructureKind::Rc => StoryStructure::Rc,
             StructureKind::S => StoryStructure::S,
-            StructureKind::Src | StructureKind::Cft => StoryStructure::Src,
         }
     }
 
-    /// 種別ごとの部材本数から階の主要構造種別を決める。最多の種別を採用し、
-    /// 同数の場合は RC → SRC → S の順で優先し、対象部材がない場合は RC を返す。
-    pub fn majority(n_rc: usize, n_s: usize, n_src: usize) -> Self {
-        let max = n_rc.max(n_s).max(n_src);
-        if max == 0 || n_rc == max {
-            StoryStructure::Rc
-        } else if n_src == max {
-            StoryStructure::Src
+    /// 部材本数が同数か、対象部材がないときはRCを返す。
+    pub fn majority(n_rc: usize, n_s: usize) -> Self {
+        if n_s > n_rc {
+            Self::S
         } else {
-            StoryStructure::S
+            Self::Rc
         }
     }
 }
@@ -181,20 +174,13 @@ pub struct StoryFireproof {
     pub steel_column_area_weight: f64,
     /// S梁の面重量 [N/mm²]。既定は0。
     pub steel_beam_area_weight: f64,
-    pub cft_kind: FireproofKind,
-    /// CFT柱の面重量 [N/mm²]。既定は0。
-    pub cft_column_area_weight: f64,
 }
 
 impl StoryFireproof {
     pub fn validate(&self) -> Result<(), String> {
-        if [
-            self.steel_column_area_weight,
-            self.steel_beam_area_weight,
-            self.cft_column_area_weight,
-        ]
-        .iter()
-        .all(|q| q.is_finite() && *q >= 0.0)
+        if [self.steel_column_area_weight, self.steel_beam_area_weight]
+            .iter()
+            .all(|q| q.is_finite() && *q >= 0.0)
         {
             Ok(())
         } else {
@@ -239,10 +225,10 @@ pub struct Story {
     /// 外周スラブに用いる標準床荷重（未設定なら外周スラブを生成しない）。
     #[serde(default)]
     pub standard_floor_load: Option<StandardFloorLoad>,
-    /// RC/SRC 柱の階共通仕上げ面重量 [N/mm²]。未設定は 0。
+    /// RC 柱の階共通仕上げ面重量 [N/mm²]。未設定は 0。
     #[serde(default)]
     pub column_finish_area_weight: f64,
-    /// 階共通の耐火被覆条件。既定はS・CFTとも被覆なし。
+    /// 階共通の耐火被覆条件。既定は被覆なし。
     #[serde(default)]
     pub fireproof: StoryFireproof,
     /// 物理壁版IDごとの独立階帯集計。空は壁なしまたは未生成。
@@ -493,16 +479,14 @@ impl Model {
         Some(story)
     }
 
-    pub fn is_rc_src_column(&self, elem: &ElementData) -> bool {
+    /// 断面用途が柱のRC主架構部材か。
+    pub fn is_rc_column(&self, elem: &ElementData) -> bool {
         elem.kind.is_weight_frame()
-            && self.element_section(elem).is_some_and(|sec| {
-                sec.frame_use == Some(FrameSectionUse::Column)
-                    && matches!(
-                        crate::structure_kind::member_structure_kind(self, elem),
-                        crate::structure_kind::StructureKind::Rc
-                            | crate::structure_kind::StructureKind::Src
-                    )
-            })
+            && self
+                .element_section(elem)
+                .is_some_and(|sec| sec.frame_use == Some(FrameSectionUse::Column))
+            && crate::structure_kind::member_structure_kind(self, elem)
+                == crate::structure_kind::StructureKind::Rc
     }
 
     /// 入力済みの隣接階対から層を返す。階情報が不成立なら空。

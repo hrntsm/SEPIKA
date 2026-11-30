@@ -64,7 +64,6 @@ fn make_diaphragm_model() -> Model {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }],
         materials: vec![Material {
@@ -647,7 +646,6 @@ fn make_brace_model(tension_only: bool) -> (Model, ElementData) {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }],
         materials: vec![Material {
@@ -757,7 +755,6 @@ fn test_build_behavior_wall_opening_reduces_shear_stiffness() {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }],
         materials: vec![Material {

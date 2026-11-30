@@ -1390,7 +1390,7 @@ mod tests {
         use sepika_core::model::MaterialCategory;
         use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop, SectionShape};
         let mut model = crate::sample::portal_frame();
-        model.sections[0] = SectionShape::SrcColumnRect {
+        model.sections[0] = SectionShape::RcColumnRect {
             b: 400.0,
             d: 600.0,
             rebar: RcRectColumnRebar {
@@ -1405,13 +1405,8 @@ mod tests {
                     legs_y: 2,
                 },
             },
-            steel_height: 400.0,
-            steel_width: 200.0,
-            steel_web_thick: 10.0,
-            steel_flange_thick: 16.0,
-            steel_manufacture: Default::default(),
         }
-        .to_section(SectionId(0), "役割別SRC柱".into());
+        .to_section(SectionId(0), "役割別RC柱".into());
         for (id, name, category, fc, fy) in [
             (
                 1,
@@ -1428,13 +1423,6 @@ mod tests {
                 None,
                 Some(295.0),
             ),
-            (
-                4,
-                "割当内蔵鉄骨",
-                MaterialCategory::Steel,
-                None,
-                Some(325.0),
-            ),
         ] {
             let mut material = model.materials[0].clone();
             material.id = MaterialId(id);
@@ -1448,7 +1436,7 @@ mod tests {
         section.material = Some(MaterialId(1));
         section.rebar_material = Some(MaterialId(2));
         section.shear_rebar_material = Some(MaterialId(3));
-        section.steel_material = Some(MaterialId(4));
+
         model
     }
 
@@ -1461,7 +1449,6 @@ mod tests {
             "主材料: #1 割当コンクリート",
             "主筋: #2 割当主筋",
             "せん断補強筋: #3 割当せん断補強筋",
-            "内蔵鉄骨・鋼管: #4 割当内蔵鉄骨",
         ] {
             assert!(
                 lines.iter().any(|line| line.contains(expected)),
@@ -1471,7 +1458,7 @@ mod tests {
         let mut app = App::default();
         app.load_model(model.clone());
         app.ui.scoped.reference_snapshot = Some((
-            "固定SRC材料".into(),
+            "固定RC材料".into(),
             RecordedCalculationInput {
                 model: model.clone(),
                 settings: references::RecordedSettings::Quantity,
@@ -1511,7 +1498,6 @@ mod tests {
             "主材料: #1 割当コンクリート",
             "主筋: #2 割当主筋",
             "せん断補強筋: #3 割当せん断補強筋",
-            "内蔵鉄骨・鋼管: #4 割当内蔵鉄骨",
             "Fc=Some(30.0)",
             "Fy=Some(390.0)",
         ] {
@@ -1522,10 +1508,10 @@ mod tests {
         let mut missing = model;
         missing.sections[0].rebar_material = None;
         missing.sections[0].shear_rebar_material = None;
-        missing.sections[0].steel_material = None;
+
         let mut lines = Vec::new();
         append_member_input(&mut lines, &missing, ElemId(0));
-        for role in ["主筋", "せん断補強筋", "内蔵鉄骨・鋼管"] {
+        for role in ["主筋", "せん断補強筋"] {
             assert!(
                 lines
                     .iter()
@@ -1582,7 +1568,7 @@ mod tests {
         });
         model.unassigned_beams.push(SecondaryMember {
             id: SecondaryMemberId(557),
-            name: "固定SRC小梁".into(),
+            name: "固定RC小梁".into(),
             section: Some(SectionId(0)),
             ends: SecondaryMemberEnds::Detached([[0.0; 3], [2000.0, 0.0, 0.0]]),
             ..Default::default()
@@ -1617,10 +1603,9 @@ mod tests {
             "種別 Concrete",
             "壁の開口面積 1200 mm²",
             "width: 30.0",
-            "二次部材 #557 固定SRC小梁 / 種別 Beam",
+            "二次部材 #557 固定RC小梁 / 種別 Beam",
             "二次部材 #557 / 主筋: #2 割当主筋",
             "二次部材 #557 / せん断補強筋: #3 割当せん断補強筋",
-            "二次部材 #557 / 内蔵鉄骨・鋼管: #4 割当内蔵鉄骨",
         ] {
             assert!(text.contains(expected), "{expected}: {text}");
         }
@@ -1703,7 +1688,6 @@ mod tests {
         let bytes = rmp_serde::to_vec_named(&saved).unwrap();
         let cfg = rmp_serde::to_vec_named(&SavedAnalysisSettings {
             design_settings: None,
-            src_column_route21: Vec::new(),
             references: Some(app.saved_references()),
             cfg: app.core.analysis_cfg,
             wave_name: None,

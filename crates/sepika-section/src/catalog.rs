@@ -137,7 +137,6 @@ pub fn to_section(entry: &CatalogEntry, id: SectionId) -> Section {
         material: None,
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     }
 }

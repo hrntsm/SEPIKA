@@ -32,7 +32,7 @@ pub enum PrepView {
     Sections,
     /// 鋼断面の幅厚比・部材ランク。
     WidthThickness,
-    /// 部材単位の剛性割増し・SRC/CFT 等価断面。
+    /// 部材単位の剛性割増し。
     MemberStiffness,
     /// 荷重ケースの集計。
     Loads,
@@ -477,7 +477,7 @@ fn torsion_section(ui: &mut egui::Ui, prep: &PreparationResult) {
 
 /// 仕口パネル（柱梁接合部パネル）。
 ///
-/// S 造（CFT を除く）の柱梁接合節点に生成したパネルの寸法とせん断剛性を一覧する。
+/// S 造の柱梁接合節点に生成したパネルの寸法とせん断剛性を一覧する。
 /// 柱の強軸・弱軸の順に、生成された仕口パネルの諸元を表示する。
 fn panel_zone_section(ui: &mut egui::Ui, prep: &PreparationResult) {
     if !prep.panel_modeling_enabled {
@@ -497,8 +497,7 @@ fn panel_zone_section(ui: &mut egui::Ui, prep: &PreparationResult) {
          H 形鋼と角形鋼管は G・Ve です。\
          H 形柱の弱軸側はフランジ2枚の純せん断モデルで、曲げによる耐力低下を\
          含めず、耐力を過大評価する可能性があります。\
-         RC・SRC・CFT の接合部はモデル化の対象外で、従来どおり剛域で有限寸法を評価します\
-         （CFT の断面算定は従来どおり行います）。",
+         RC の接合部は仕口パネルの対象外です。",
     );
     ui.add_space(6.0);
 
@@ -842,7 +841,7 @@ fn width_thickness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
     );
 }
 
-/// 部材単位の剛性割増し・SRC/CFT 等価断面。
+/// 部材単位の剛性割増し。
 fn member_stiffness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
     ui.label(format!(
         "部材剛性の表示対象 {} / 梁要素 {}",
@@ -881,26 +880,7 @@ fn member_stiffness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
                 ui.label(member_kind_label(r.kind));
             });
             row.col(|ui| {
-                let (text, hover) = match (&r.composite, &r.unavailable_reason) {
-                    (Some(c), _) => (
-                        format!("{}（等価換算）", r.section_name),
-                        format!(
-                            "SRC/CFT 等価断面: A={:.1} cm², Iy={:.0} cm⁴, Iz={:.0} cm⁴,\n\
-                                 J={:.0} cm⁴, Asy={:.1} cm², Asz={:.1} cm²",
-                            c.area_ax * 1e-2,
-                            c.iy * 1e-4,
-                            c.iz * 1e-4,
-                            c.j * 1e-4,
-                            c.as_y * 1e-2,
-                            c.as_z * 1e-2
-                        ),
-                    ),
-                    (None, Some(reason)) => {
-                        (format!("{}（未算定）", r.section_name), reason.clone())
-                    }
-                    (None, None) => (r.section_name.clone(), "等価換算なし".to_string()),
-                };
-                ui.label(text).on_hover_text(hover);
+                ui.label(&r.section_name);
             });
             row.col(|ui| {
                 crate::table_util::text_cell(ui, &r.material);
@@ -935,10 +915,8 @@ fn member_stiffness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
         crate::theme::UI_MUTED,
         "「スラブ」は RC 矩形梁のスラブ協力幅（T 形断面）による\
          強軸曲げの増大率、「壁上下梁」は壁エレメント上下大梁の一律倍率です。\
-         「実効 Iy」は等価換算とこれらをすべて適用した強軸曲げ剛性用の値で、\
-          フレーム内雑壁（腰壁・垂壁・袖壁）の算入分は含みません。\
-          SRC の材料が不正な場合は準備計算を停止し、理由をエラー表示します。\
-          CFT の剛性を算定できない場合は未算定と理由を表示します。",
+         「実効 Iy」はこれらをすべて適用した強軸曲げ剛性用の値で、\
+          フレーム内雑壁（腰壁・垂壁・袖壁）の算入分は含みません。",
     );
 }
 
@@ -998,7 +976,7 @@ fn loads_section(ui: &mut egui::Ui, prep: &PreparationResult) {
         ui.add_space(4.0);
     }
     if !prep.girder_self_weights.is_empty() {
-        ui.label("矩形RC/SRC大梁の自重内訳（仕上げ・付加重量を除く）");
+        ui.label("矩形RC大梁の自重内訳（仕上げ・付加重量を除く）");
         crate::table_util::standard_table(
             ui,
             "prep_girder_self_weights",

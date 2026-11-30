@@ -89,15 +89,12 @@ pub struct Section {
     /// `None` は未割当。
     #[serde(default)]
     pub material: Option<MaterialId>,
-    /// 主筋の材料（RC・SRC 断面のみ意味を持つ）。
+    /// 主筋の材料（RC 断面のみ意味を持つ）。
     #[serde(default)]
     pub rebar_material: Option<MaterialId>,
-    /// せん断補強筋の材料（RC・SRC 断面のみ意味を持つ）。`None` は未設定。
+    /// せん断補強筋の材料（RC 断面のみ意味を持つ）。`None` は未設定。
     #[serde(default)]
     pub shear_rebar_material: Option<MaterialId>,
-    /// SRC 断面の内蔵鉄骨、CFT 断面の鋼管の材料。
-    #[serde(default)]
-    pub steel_material: Option<MaterialId>,
     pub property_basis: SectionPropertyBasis,
 }
 
@@ -236,7 +233,7 @@ impl Section {
     }
 
     /// ねじり定数 J `[mm⁴]`。供給値を優先し、形状算定では現在の形状を用いる。
-    /// 未算定・形状欠落・適用域外・不正な供給値はエラー。CFT は鋼管単体の値。
+    /// 未算定・形状欠落・適用域外・不正な供給値はエラー。
     pub fn resolved_j(&self) -> Result<f64, String> {
         let error = |reason| format!("断面 {}「{}」の J: {reason}", self.id.0, self.name);
         if let Some(shape) = self
@@ -272,7 +269,7 @@ impl Section {
     }
 
     /// 断面積 A `[mm²]`。形状算定では記録値と現在形状の一致を検証し、供給値は記録値を使う。
-    /// 未算定、形状算定値の形状欠落・不一致、不正値はエラー。CFT の形状算定面積は鋼管単体。
+    /// 未算定、形状算定値の形状欠落・不一致、不正値はエラー。
     pub fn resolved_area(&self) -> Result<f64, String> {
         self.validate_lip_channel()?;
         self.validate_shape_area()?;
@@ -336,9 +333,7 @@ impl Section {
         let shape = result.shape.as_mut().ok_or("断面形状が未設定です")?;
         match shape {
             SectionShape::SteelH { root_r, .. } => *root_r = radius_mm,
-            SectionShape::SteelBox { corner_r, .. } | SectionShape::CftBox { corner_r, .. } => {
-                *corner_r = radius_mm
-            }
+            SectionShape::SteelBox { corner_r, .. } => *corner_r = radius_mm,
             _ => return Err("フィレット半径・角Rの編集対象ではありません".into()),
         }
         shape.validate_surface_radius()?;
@@ -394,21 +389,6 @@ impl Section {
         Ok(result)
     }
 
-    pub fn is_cft(&self) -> bool {
-        matches!(
-            self.shape,
-            Some(
-                crate::section_shape::SectionShape::CftBox { .. }
-                    | crate::section_shape::SectionShape::CftPipe { .. }
-            )
-        )
-    }
-
-    /// 小梁・間柱には CFT 断面を割り当てられない（柱用途でも禁止）。
-    pub fn secondary_member_use_allowed(&self) -> bool {
-        !self.is_cft()
-    }
-
     /// RC 専用型の主架構用途。その他の型は用途を限定しない。
     pub fn rc_frame_use(&self) -> Option<FrameSectionUse> {
         use crate::section_shape::SectionShape;
@@ -445,12 +425,6 @@ impl Section {
         let uses = self
             .frame_use
             .ok_or_else(|| format!("SectionId({}): 登録断面の用途が未指定です", self.id.0))?;
-        if !self.cft_frame_use_allowed() {
-            return Err(format!(
-                "SectionId({}): CFT は主架構の柱専用です",
-                self.id.0
-            ));
-        }
         if matches!(
             self.shape,
             Some(SectionShape::RcSlab { .. } | SectionShape::RcWall { .. })
@@ -523,12 +497,6 @@ impl Section {
         if matches!(expected, FrameSectionUse::Slab | FrameSectionUse::Wall) {
             self.validate_rc_plate_use()?;
         }
-        if self.is_cft() && expected != FrameSectionUse::Column {
-            return Err(format!(
-                "SectionId({}): CFT は主架構の柱専用です",
-                self.id.0
-            ));
-        }
         let usage = self.registered_use()?;
         if usage != expected {
             return Err(format!(
@@ -539,10 +507,6 @@ impl Section {
             ));
         }
         Ok(())
-    }
-
-    pub fn cft_frame_use_allowed(&self) -> bool {
-        !self.is_cft() || self.frame_use == Some(FrameSectionUse::Column)
     }
 
     /// 物性がすべてゼロ・形状も材料も持たない断面。
@@ -566,7 +530,6 @@ impl Section {
             material: None,
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: SectionPropertyBasis::default(),
         }
     }
@@ -624,7 +587,7 @@ impl Model {
             .get(self.element_section(elem)?.rebar_material?.index())
     }
 
-    /// 要素のせん断補強筋材料（RC・SRC 断面のみ）。
+    /// 要素のせん断補強筋材料（RC 断面のみ）。
     pub fn element_shear_rebar_material(&self, elem: &ElementData) -> Option<&Material> {
         self.materials
             .get(self.element_section(elem)?.shear_rebar_material?.index())
@@ -640,11 +603,5 @@ impl Model {
     pub fn secondary_shear_rebar_material(&self, sm: &SecondaryMember) -> Option<&Material> {
         self.materials
             .get(self.section(sm.section?)?.shear_rebar_material?.index())
-    }
-
-    /// 要素の内蔵鉄骨・鋼管材料。
-    pub fn element_steel_material(&self, elem: &ElementData) -> Option<&Material> {
-        self.materials
-            .get(self.element_section(elem)?.steel_material?.index())
     }
 }

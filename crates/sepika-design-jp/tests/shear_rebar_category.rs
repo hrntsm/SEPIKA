@@ -2,8 +2,6 @@
 mod rc_beam;
 #[path = "fixtures/rc_column_axial_boundary_model.rs"]
 mod rc_column;
-#[path = "fixtures/src_h_steel_product_model.rs"]
-mod src;
 
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::{ElemId, MaterialId};
@@ -50,13 +48,6 @@ fn rc_members() -> [(Model, &'static str); 3] {
     ]
 }
 
-fn src_members() -> [(Model, &'static str); 2] {
-    [
-        (src::model(false, "SN400B", 0.0, 0.0), "SRC梁"),
-        (src::model(true, "SN400B", 0.0, 0.0), "SRC柱"),
-    ]
-}
-
 fn allowable(
     model: &Model,
     forces: [f64; 6],
@@ -93,12 +84,8 @@ fn allowable_requires_rebar_category_and_rechecks_same_grade_and_fy_after_correc
         bond_method: BondMethod::Rc1999,
         ..Default::default()
     };
-    for (mut model, member) in rc_members().into_iter().chain(src_members()) {
-        let mz = if member.starts_with("SRC") {
-            280.0e6
-        } else {
-            1.0e6
-        };
+    for (mut model, member) in rc_members() {
+        let mz = 1.0e6;
         let demand = [0.0, 1_000.0, 0.0, 0.0, 0.0, mz];
         let (normal, diagnostics) = allowable(&model, demand, &opts);
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
@@ -204,55 +191,26 @@ fn allowable_retains_rc_beam_shear_if_reinforcement_term_is_zero() {
 }
 
 #[test]
-fn allowable_src_keeps_the_combined_long_term_column_shear() {
-    let mut model = src::model(true, "SN400B", 0.0, 0.0);
-    let opts = MemberDesignCheckOptions {
-        term: LoadTerm::Long,
-        ..Default::default()
-    };
-    let demand = [0.0, 10_000_000.0, 0.0, 0.0, 0.0, 2_000_000_000.0];
-    let normal = allowable(&model, demand, &opts);
-    assert!(normal
-        .0
-        .iter()
-        .any(|row| row.kind == CheckKind::Shear && row.ratio > 1.0));
-    assert!(normal.1.is_empty());
-    assign_shear_rebar(&mut model, MaterialCategory::Steel);
-    assert_eq!(allowable(&model, demand, &opts), normal);
-    model.sections[0].shear_rebar_material = None;
-    assert_eq!(allowable(&model, demand, &opts), normal);
-}
-
-#[test]
 fn allowable_beams_keep_bending_failure_and_material_diagnostic_without_gravity() {
-    for (mut model, member) in [
-        rc_members().into_iter().next().unwrap(),
-        src_members().into_iter().next().unwrap(),
-    ] {
-        assign_shear_rebar(&mut model, MaterialCategory::Steel);
-        let (partial, diagnostics) = allowable(
-            &model,
-            [0.0, 1_000_000.0, 0.0, 0.0, 0.0, 2_000_000_000.0],
-            &MemberDesignCheckOptions {
-                term: LoadTerm::Short,
-                bond_method: BondMethod::Rc1991,
-                long_member_forces: Some(&[]),
-                qd_method: QdMethod::Qd2,
-                ..Default::default()
-            },
-        );
-        assert_eq!(partial.len(), 1, "{partial:?}");
-        assert_eq!(partial[0].kind, CheckKind::Bending);
-        assert!(partial[0].ratio > 1.0);
-        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-        if member == "RC梁" {
-            assert_diagnostic(&diagnostics[0], &model, member, MaterialCategory::Steel);
-            assert!(diagnostics[0].contains("重力参照内力が不足"));
-        } else {
-            assert!(diagnostics[0].contains("付1.4-4"));
-            assert!(!diagnostics[0].contains("せん断補強筋材料"));
-        }
-    }
+    let mut model = rc_beam::model(false);
+    assign_shear_rebar(&mut model, MaterialCategory::Steel);
+    let (partial, diagnostics) = allowable(
+        &model,
+        [0.0, 1_000_000.0, 0.0, 0.0, 0.0, 2_000_000_000.0],
+        &MemberDesignCheckOptions {
+            term: LoadTerm::Short,
+            bond_method: BondMethod::Rc1991,
+            long_member_forces: Some(&[]),
+            qd_method: QdMethod::Qd2,
+            ..Default::default()
+        },
+    );
+    assert_eq!(partial.len(), 1, "{partial:?}");
+    assert_eq!(partial[0].kind, CheckKind::Bending);
+    assert!(partial[0].ratio > 1.0);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_diagnostic(&diagnostics[0], &model, "RC梁", MaterialCategory::Steel);
+    assert!(diagnostics[0].contains("重力参照内力が不足"));
 }
 
 fn ultimate(model: &Model, demand: MemberDemand, opts: &UltimateShearOptions) -> UltimateCheck {
@@ -799,21 +757,4 @@ fn both_invalid_rebar_assignments_keep_independent_failures_and_both_diagnostics
     );
     assert!(!result.ok && result.unchecked_reason.is_some());
     assert_both_diagnostics(&result.detail, &model, "RC梁");
-
-    for (mut model, member) in src_members() {
-        let main = model.sections[0].rebar_material.unwrap();
-        assign_shear_rebar(&mut model, MaterialCategory::Concrete);
-        model.materials[main.index()].category = MaterialCategory::Steel;
-        let (partial, diagnostics) = allowable(
-            &model,
-            [0.0, 10e6, 0.0, 0.0, 0.0, 0.0],
-            &MemberDesignCheckOptions {
-                term: LoadTerm::Short,
-                ..Default::default()
-            },
-        );
-        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-        assert_both_diagnostics(&diagnostics[0], &model, member);
-        assert!(partial.is_empty(), "{partial:?}");
-    }
 }

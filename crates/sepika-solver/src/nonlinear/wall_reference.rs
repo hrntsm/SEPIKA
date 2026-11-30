@@ -6,9 +6,7 @@ use crate::statics::analysis::{
 };
 use sepika_core::ids::{ElemId, LoadCaseId};
 use sepika_core::model::{ElementKind, LoadCase, LoadCaseKind, Model};
-use sepika_core::src_wall_capacity::{is_src_wall_candidate, resolve_src_wall};
 use sepika_element::factory::StrengthBasis;
-use sepika_element::wall::src_face::{src_wall_shear_strength, SrcWallFaces};
 use sepika_element::wall::static_face::StaticWallFace;
 use sepika_element::wall::wall_element::WallElement;
 
@@ -60,19 +58,14 @@ fn resolve_inputs(
         .iter()
         .filter(|w| {
             w.kind == ElementKind::Wall
-                && ((sepika_element::wall::misc_wall::is_rc_wall(w, model)
-                    && sepika_element::wall::misc_wall::wall_is_seismic(w, model))
-                    || is_src_wall_candidate(model, w))
+                && sepika_element::wall::misc_wall::is_rc_wall(w, model)
+                && sepika_element::wall::misc_wall::wall_is_seismic(w, model)
         })
         .collect();
     if walls.is_empty() {
         return Ok(Vec::new());
     }
-    let wall_kind = if walls.iter().any(|w| is_src_wall_candidate(model, w)) {
-        "耐震壁"
-    } else {
-        "RC壁"
-    };
+    let wall_kind = "RC壁";
     let rc_context = |reason| {
         format!(
             "RC壁 {}: {reason}",
@@ -81,11 +74,7 @@ fn resolve_inputs(
     };
     let rc_faces: Vec<_> = walls
         .iter()
-        .map(|wall| {
-            (!is_src_wall_candidate(model, wall))
-                .then(|| StaticWallFace::new(wall, model).map_err(rc_context))
-                .transpose()
-        })
+        .map(|wall| StaticWallFace::new(wall, model).map_err(rc_context))
         .collect::<Result<_, _>>()?;
     let mut gravity = LoadCase {
         origin: Default::default(),
@@ -101,7 +90,7 @@ fn resolve_inputs(
             gravity.member.extend(case.member.clone());
         }
     }
-    for face in rc_faces.iter().flatten() {
+    for face in &rc_faces {
         face.ensure_loads(std::slice::from_ref(&gravity), true)
             .map_err(rc_context)?;
     }
@@ -155,12 +144,6 @@ fn resolve_inputs(
                 nodal: Vec::new(),
                 member: Vec::new(),
             };
-            if is_src_wall_candidate(model, w) {
-                case.nodal
-                    .extend(reference_model.load_cases[0].nodal.clone());
-                case.member
-                    .extend(reference_model.load_cases[0].member.clone());
-            }
             for (base, factor) in [(&ex, sign * g.ex_bottom[0]), (&ey, sign * g.ex_bottom[1])] {
                 for load in &base.nodal {
                     let mut load = load.clone();
@@ -175,7 +158,7 @@ fn resolve_inputs(
         Analysis::prepare(&reference_model).map_err(|e| format!("{wall_kind}一次参照: {e}"))?;
     let has_gravity = !reference_model.load_cases[0].nodal.is_empty()
         || !reference_model.load_cases[0].member.is_empty();
-    let gravity_result = (has_gravity && rc_faces.iter().any(Option::is_some))
+    let gravity_result = has_gravity
         .then(|| analysis.linear_static(LoadCaseId(0)))
         .transpose()
         .map_err(|e| format!("{wall_kind}一次参照G: {e}"))?;
@@ -189,44 +172,7 @@ fn resolve_inputs(
         })
         .unwrap_or_default();
     let mut capacities = Vec::new();
-    for (i, (w, rc_face)) in walls.iter().zip(rc_faces).enumerate() {
-        let Some(face) = rc_face else {
-            let faces = SrcWallFaces::new(w, model)?;
-            let rule = resolve_src_wall(model, w)?
-                .ok_or_else(|| format!("SRC耐震壁 ID {} の静的一次参照断面がありません", w.id.0))?;
-            let mut branches = [None; 2];
-            for case in &reference_model.load_cases[1 + 2 * i..3 + 2 * i] {
-                faces.ensure_loads(std::slice::from_ref(case))?;
-                let result = analysis
-                    .linear_static(case.id)
-                    .map_err(|error| error.to_string())?;
-                let batch: Vec<_> = result
-                    .member_forces
-                    .iter()
-                    .map(|(id, forces)| (*id, forces.at.as_slice()))
-                    .collect();
-                let end = faces.recover(&batch)?;
-                let shear_n = end[0].shear_n;
-                if shear_n == 0.0 || branches[usize::from(shear_n > 0.0)].is_some() {
-                    return Err(format!(
-                        "SRC耐震壁 ID {} の静的一次参照で局所正負の分岐を確認できません",
-                        w.id.0
-                    ));
-                }
-                let limit_n = src_wall_shear_strength(&rule, end)
-                    .map_err(|reason| format!("SRC耐震壁 ID {} の静的一次参照: {reason}", w.id.0))?
-                    .ok_or_else(|| format!("SRC耐震壁 ID {} の静的一次参照Quが不明です", w.id.0))?;
-                branches[usize::from(shear_n > 0.0)] = Some(limit_n);
-            }
-            let [Some(positive), Some(negative)] = branches else {
-                return Err(format!(
-                    "SRC耐震壁 ID {} の静的一次参照Quの正負両分岐が必要です",
-                    w.id.0
-                ));
-            };
-            capacities.push((w.id, [positive, negative]));
-            continue;
-        };
+    for (i, (w, face)) in walls.iter().zip(rc_faces).enumerate() {
         let ng = if has_gravity {
             face.recover(&gravity_batch)
                 .map_err(rc_context)?

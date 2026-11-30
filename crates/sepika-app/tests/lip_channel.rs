@@ -175,7 +175,6 @@ fn lip_channel_invalid_geometry_is_rejected_by_existing_mass_input() {
             &sec,
             Some(&model.materials[0]),
             None,
-            None,
             None
         )
         .is_err());
@@ -362,7 +361,7 @@ fn lip_channel_geometry_shared_mass_and_beam_fiber_reject_without_fallback() {
     let material = model.element_material(&model.elements[0]).unwrap();
     let section = &model.sections[0];
     let mass =
-        SectionMassProperties::try_from_section(section, Some(material), None, None, None).unwrap();
+        SectionMassProperties::try_from_section(section, Some(material), None, None).unwrap();
     assert!((mass.mass_per_length - 5.972594e-6).abs() < 1e-15);
     assert!((mass.total_mass(3000.0) - 0.017917782).abs() < 1e-12);
     for lip in [75.0, 80.0, 100.0] {

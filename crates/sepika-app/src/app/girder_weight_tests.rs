@@ -611,59 +611,6 @@ fn damper_total_weight_replaces_girder_body_in_preparation_dl_and_seismic_weight
 }
 
 #[test]
-fn girder_overlap_only_applies_to_rectangular_rc_src_girders() {
-    let mut base = model();
-    slab(&mut base, 0, 150., 0.);
-    for usage in [FrameSectionUse::Column, FrameSectionUse::Brace] {
-        let mut model = base.clone();
-        model.sections[1].frame_use = Some(usage);
-        assert!(girder_self_weight_breakdown(&model, &model.elements[0])
-            .unwrap()
-            .is_none());
-        let error = self_weight_case_content(&model, &LoadCfg::default()).unwrap_err();
-        assert!(
-            error.contains("ElemId(0)") && error.contains("RC 梁用断面"),
-            "{error}"
-        );
-    }
-    let mut column = base.clone();
-    column.sections[1].shape = None;
-    column.sections[1].property_basis = Default::default();
-    column.sections[1].frame_use = Some(FrameSectionUse::Column);
-    assert!((dl_weight(&column) - 40320.).abs() < 1e-6);
-    let kind = ElementKind::Beam;
-    let mut model = base.clone();
-    model.elements[0].kind = kind;
-    assert!((weight(&model) - 31680.).abs() < 1e-6);
-    let mut src = base.clone();
-    let rebar = src.sections[1]
-        .shape
-        .as_ref()
-        .unwrap()
-        .beam_rebar()
-        .unwrap()
-        .clone();
-    src.sections[1].shape = Some(SectionShape::SrcBeamRect {
-        b: 400.,
-        d: 700.,
-        rebar,
-        steel_height: 300.,
-        steel_width: 150.,
-        steel_web_thick: 8.,
-        steel_flange_thick: 12.,
-        steel_manufacture: Default::default(),
-    });
-    src.sections[1].steel_material = Some(MaterialId(0));
-    assert!((weight(&src) - 31680.).abs() < 1e-6);
-    assert!((dl_weight(&src) - 31680.).abs() < 1e-6);
-    let mut model = base;
-    model.elements[0].section = Some(SectionId(0));
-    assert!(girder_self_weight_breakdown(&model, &model.elements[0])
-        .unwrap()
-        .is_none());
-}
-
-#[test]
 fn 二次小梁の表示偏心を変えても嵩上げを含む直接設計は変わらない() {
     let mut base = model();
     slab(&mut base, 0, 150., 0.);

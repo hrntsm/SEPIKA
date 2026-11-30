@@ -44,7 +44,6 @@ impl EditCommand for SetElementSection {
 /// どれを変更するかは [`SectionMaterialRole`] で指定する。
 ///
 /// 実在しない材料を指定した場合は何もしない（`Noop`。crate::refs の規約）。
-/// CFT の鋼管に鋼材以外を指定した場合は拒否する。`None` は割当解除。
 pub struct SetSectionMaterial {
     pub section: sepika_core::ids::SectionId,
     pub role: SectionMaterialRole,
@@ -60,8 +59,6 @@ pub enum SectionMaterialRole {
     Rebar,
     /// せん断補強筋。
     ShearRebar,
-    /// SRC 断面の内蔵鉄骨、または CFT 断面の鋼管。
-    Steel,
 }
 
 impl SectionMaterialRole {
@@ -73,7 +70,6 @@ impl SectionMaterialRole {
             SectionMaterialRole::Main => &mut sec.material,
             SectionMaterialRole::Rebar => &mut sec.rebar_material,
             SectionMaterialRole::ShearRebar => &mut sec.shear_rebar_material,
-            SectionMaterialRole::Steel => &mut sec.steel_material,
         }
     }
 }
@@ -86,16 +82,6 @@ impl EditCommand for SetSectionMaterial {
         }
         if !crate::refs::material_ref_ok(model, self.material) {
             return Box::new(Noop);
-        }
-        if model.sections[idx].is_cft()
-            && self.role == SectionMaterialRole::Steel
-            && self.material.is_some_and(|id| {
-                model.materials[id.index()].category != sepika_core::model::MaterialCategory::Steel
-            })
-        {
-            return Box::new(crate::RejectedEdit(
-                "CFT の鋼管材料には鋼材を指定してください".into(),
-            ));
         }
         if let Some(shape) = &model.sections[idx].shape {
             let material = self.material.and_then(|id| model.materials.get(id.index()));

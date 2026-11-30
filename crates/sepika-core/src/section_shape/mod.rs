@@ -7,14 +7,11 @@
 //! - `material` — 材料換算関数（Ec, 壁せん断形状係数）
 //! - `geometry` — 断面幾何量のヘルパ
 //! - `properties` — 基本断面性能（A, Iy, Iz, J, ...）
-//! - `composite` — SRC/CFT の複合換算断面性能
 //! - `builder` — Section 生成
 //! - `label` — 形状と寸法の表記（`H-500x250x9x16` 等）
 
 mod builder;
-mod composite;
 mod constants;
-mod core_torsion;
 pub mod face_geometry;
 mod geometry;
 mod label;
@@ -29,11 +26,7 @@ mod types;
 #[cfg(test)]
 mod tests;
 
-pub use composite::{CftCoreProps, CftCoreTorsion, CompositeProps};
-pub use constants::{E_STEEL, KAPPA_RC, N_S_EQ};
-pub use core_torsion::{
-    CoreTorsionAttempt, CoreTorsionError, CoreTorsionLevel, CoreTorsionSolution,
-};
+pub use constants::{E_STEEL, KAPPA_RC};
 pub use material::{
     concrete_young_modulus, concrete_young_modulus_gamma, wall_shear_shape_factor_isection,
 };
@@ -46,5 +39,5 @@ pub use shear::{
 };
 pub use types::{
     one_bar_area, BeamStirrup, CircleColumnHoop, RcBeamRebar, RcCircleColumnRebar,
-    RcRectColumnRebar, RebarPoint, RectColumnHoop, SectionShape, SrcHManufacture,
+    RcRectColumnRebar, RebarPoint, RectColumnHoop, SectionShape,
 };

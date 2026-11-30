@@ -1,6 +1,4 @@
-pub(crate) mod src_column_route21;
 use crate::app::App;
-mod src_holding;
 
 use sepika_core::units::to_display::{
     area_load_kn_per_m2, force_kn, moment_kn_m, moment_kn_m_per_m,
@@ -277,7 +275,6 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
     }
 
     ui.strong("部材検定（許容応力度）");
-    src_column_route21::section(ui, app);
     app.result_origin_ui(ui, crate::app::references::ResultInputKey::Design);
     ui.collapsing("保持された検定結果の位置・根拠（履歴を含む）", |ui| {
         let recorded_model = app.calculation_snapshot(&crate::app::references::ResultInputKey::Design).ok().map(|(_, model)| model);
@@ -725,14 +722,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                 FrameType::SteelBrace,
                 "Sブレース",
             );
-            ui.selectable_value(&mut app.core.design_frame, FrameType::SrcFrame, "SRC造");
         });
-        if app.core.design_frame
-            == sepika_design_jp::secondary::holding_capacity::FrameType::SrcFrame
-        {
-            src_holding::inputs(ui, app);
-            return;
-        }
         holding_rank_mode_input(ui, app);
         ui.horizontal(|ui| {
             use sepika_design_jp::secondary::holding_capacity::MemberRank;
@@ -770,17 +760,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         }
         Ok((result, story_ranks)) => {
             if let Some(source) = &app.core.scoped.holding_capacity_source {
-                if let Some(all_ok) = source.src_both_directions_ok {
-                    ui.strong(if all_ok {
-                        "X±・Y± 全階の保有水平耐力比較 OK"
-                    } else {
-                        "X±・Y± の保有水平耐力比較 NG"
-                    });
-                }
-                let direction = source.src_sign.map_or_else(
-                    || format!("{:?}", source.direction),
-                    |sign| crate::app::src_holding::case_label(source.direction, sign),
-                );
+                let direction = format!("{:?}", source.direction);
                 ui.label(format!(
                     "採用方向: {}、Ds部材応答の採用ステップ: {}、保有耐力比較・変形の採用ステップ: {}",
                     direction,
@@ -811,15 +791,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                     Col::num("Fes"),
                     Col::num("Qun[kN]"),
                     Col::label("判定"),
-                    Col::label(
-                        if app.core.design_frame
-                            == sepika_design_jp::secondary::holding_capacity::FrameType::SrcFrame
-                        {
-                            "柱種別の最低"
-                        } else {
-                            "採用ランク"
-                        },
-                    ),
+                    Col::label("採用ランク"),
                 ],
                 result.stories.len(),
                 |row| {
@@ -908,10 +880,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                     ),
                 );
             }
-            if !app.core.scoped.ds_wall_details.is_empty()
-                && app.core.design_frame
-                    != sepika_design_jp::secondary::holding_capacity::FrameType::SrcFrame
-            {
+            if !app.core.scoped.ds_wall_details.is_empty() {
                 ui.label("RC耐力壁: τu/Fc = |Q_Ds| / (t × l_cc × Fc)、s = min(内法長さ, 内法高さ)。側柱は Ac ≥ st/2、最小径 ≥ √(st/3) かつ ≥ 2t を両側で満たすと適格です。");
                 ui.hyperlink_to(
                     "採用根拠: 2015年版の公開引用（報告書 本文44頁）",

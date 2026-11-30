@@ -5,14 +5,11 @@
 
 mod common;
 mod rc_joint;
-mod src_panel;
-mod src_wall;
 mod steel_panel;
 mod wall;
 
 pub use self::common::ForcesAt;
 use self::common::MemberInfo;
-pub(crate) use self::src_panel::GirderFaceForces;
 
 #[cfg(test)]
 pub(crate) use crate::rc::wall::{rc_wall_shear_check, RcWallInput};
@@ -20,16 +17,13 @@ pub(crate) use crate::rc::wall::{rc_wall_shear_check, RcWallInput};
 pub(crate) use crate::wall_opening::equivalent_opening;
 
 use crate::{CheckOutcome, LoadTerm, MemberKind};
-use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::ids::{ElemId, NodeId};
-use sepika_core::model::{ElementKind, FrameSectionUse, Model};
+use sepika_core::model::Model;
 use sepika_solver::statics::linear::SteelPanelColumnFaceForce;
-use std::collections::HashMap;
 
 /// モデルと部材内力から節点単位の検定を一括実行する。
 ///
 /// 戻り値: `(節点, 種別ラベル, 検定結果/検定不能)` のリスト。
-/// SRC接合部では、解析から求めた実柱面の評価点を部材内力に含める。
 pub fn collect_joint_checks(
     model: &Model,
     member_forces: &[(ElemId, ForcesAt<'_>)],
@@ -40,7 +34,7 @@ pub fn collect_joint_checks(
 
 /// `panel_moments` には、仕口パネルをモデル化した接合部で解析が出力した
 /// せん断モーメント `{MSX, MSY}` [N·mm] を節点ごとに渡す。該当する節点の
-/// S/CFT 造仕口パネル検定は、柱2主軸へ仕事共役な逆変換で復元する。
+/// S造仕口パネル検定は、柱2主軸へ仕事共役な逆変換で復元する。
 /// 応答がない節点では鉛直柱の材端力を符号付きで集約する。非鉛直柱の材端力組立は未算定。
 /// 標準形式と方向別のフランジ高さ・dbが不整合な軸は理由付き未算定。
 pub fn collect_joint_checks_with_panel_moments(
@@ -49,22 +43,13 @@ pub fn collect_joint_checks_with_panel_moments(
     panel_moments: &[(NodeId, [f64; 2])],
     term: LoadTerm,
 ) -> Vec<(NodeId, String, CheckOutcome)> {
-    collect_joint_checks_impl(
-        model,
-        member_forces,
-        panel_moments,
-        GirderFaceForces::EvaluationPoints(member_forces),
-        None,
-        term,
-        true,
-    )
+    collect_joint_checks_impl(model, member_forces, panel_moments, None, term, true)
 }
 
 pub(crate) fn collect_joint_checks_impl(
     model: &Model,
     member_forces: &[(ElemId, ForcesAt<'_>)],
     panel_moments: &[(NodeId, [f64; 2])],
-    src_face_forces: GirderFaceForces<'_>,
     steel_panel_face_forces: Option<&[SteelPanelColumnFaceForce]>,
     term: LoadTerm,
     include_walls: bool,
@@ -72,22 +57,6 @@ pub(crate) fn collect_joint_checks_impl(
     let mut out = Vec::new();
 
     let members = member_infos(model, member_forces);
-    let adjacency = NodeAdjacency::primary_frame(model);
-    let mut connected_braces = HashMap::new();
-    for element in &model.elements {
-        if matches!(element.kind, ElementKind::Brace { .. })
-            || (element.kind.is_primary_frame_support()
-                && model
-                    .element_section(element)
-                    .and_then(|section| section.frame_use)
-                    == Some(FrameSectionUse::Brace))
-        {
-            for &node in &element.nodes {
-                connected_braces.entry(node).or_insert(element.id);
-            }
-        }
-    }
-
     if include_walls {
         wall::check_walls(
             model,
@@ -102,15 +71,6 @@ pub(crate) fn collect_joint_checks_impl(
 
     for node in &model.nodes {
         let nid = node.id;
-        src_panel::check_src_panel(
-            model,
-            &adjacency,
-            src_face_forces,
-            nid,
-            connected_braces.get(&nid).copied(),
-            term,
-            &mut out,
-        );
         let cols: Vec<&MemberInfo> = members
             .iter()
             .filter(|m| m.is_column() && m.elem.nodes.contains(&nid))
@@ -127,20 +87,16 @@ pub(crate) fn collect_joint_checks_impl(
                         section.frame_use == Some(sepika_core::model::FrameSectionUse::Column)
                     })
             }) {
-                if sepika_core::structure_kind::member_structure_kind(model, column)
-                    != sepika_core::structure_kind::StructureKind::Src
-                {
-                    out.push((
-                        nid,
-                        "柱梁接合部".into(),
-                        CheckOutcome::Skipped {
-                            reason: format!(
-                                "接合部 ID {}・柱 ID {}: 非0XYZ偏心柱の柱梁接合部式は未対応です",
-                                nid.0, column.id.0
-                            ),
-                        },
-                    ));
-                }
+                out.push((
+                    nid,
+                    "柱梁接合部".into(),
+                    CheckOutcome::Skipped {
+                        reason: format!(
+                            "接合部 ID {}・柱 ID {}: 非0XYZ偏心柱の柱梁接合部式は未対応です",
+                            nid.0, column.id.0
+                        ),
+                    },
+                ));
                 continue;
             }
         }
@@ -186,7 +142,6 @@ fn member_infos<'a>(
         let mat = model.element_material(elem);
         let rebar_mat = model.element_rebar_material(elem);
         let shear_mat = model.element_shear_rebar_material(elem);
-        let steel_mat = model.element_steel_material(elem);
         let (Some(sec), Some(mat)) = (sec, mat) else {
             continue;
         };
@@ -203,7 +158,6 @@ fn member_infos<'a>(
             mat,
             rebar_mat,
             shear_mat,
-            steel_mat,
             forces,
             member_kind,
             length,
@@ -230,8 +184,6 @@ pub fn collect_wall_design_checks(
             index,
             case,
             load_terms,
-            gravity_forces: None,
-            src_holding_reviewed: false,
         },
     )
 }
@@ -242,8 +194,6 @@ pub(crate) struct WallDesignInputs<'a> {
     pub index: Option<&'a sepika_core::wall_expand::WallExpansionIndex>,
     pub case: &'a str,
     pub load_terms: Option<&'a [(sepika_core::ids::LoadCaseId, f64)]>,
-    pub gravity_forces: Option<&'a [(ElemId, ForcesAt<'a>)]>,
-    pub src_holding_reviewed: bool,
 }
 
 pub(crate) fn collect_wall_design_checks_for_case(

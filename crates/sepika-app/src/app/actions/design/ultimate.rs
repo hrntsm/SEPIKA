@@ -179,8 +179,6 @@ impl App {
                     sepika_core::section_shape::SectionShape::RcBeamRect { .. }
                         | sepika_core::section_shape::SectionShape::RcColumnRect { .. }
                         | sepika_core::section_shape::SectionShape::RcColumnCircle { .. }
-                        | sepika_core::section_shape::SectionShape::CftBox { .. }
-                        | sepika_core::section_shape::SectionShape::CftPipe { .. }
                 )
             ) && !line_response
                 .iter()
@@ -194,31 +192,6 @@ impl App {
         sepika_job::member_demand_from_pushover(&line_response, None)
             .ok_or_else(|| "ultimate_response_missing: 有限な確定総応答がありません".into())
     }
-
-    /// CFT 柱の軸終局検定（CFT指針）: CftBox/CftPipe 柱の
-    /// 軸圧縮終局耐力 Ncu・軸引張終局耐力 Ntu に対する軸余裕度を算定する。
-    ///
-    /// 対象 CFT 柱が 1 つもない場合は `Err` を返す（UI 側で案内表示）。
-    pub fn compute_cft_ultimate_checks(
-        &mut self,
-    ) -> Result<Vec<sepika_design_jp::ultimate::CftUltimateCheck>, String> {
-        self.apply_rigid_zones_for_analysis()?;
-        let axial: Vec<(ElemId, f64)> = self
-            .ultimate_demand_by_elem()?
-            .into_iter()
-            .map(|(id, d)| (id, d.n_axial))
-            .collect();
-        let checks =
-            sepika_design_jp::ultimate::collect_cft_ultimate_checks(&self.core.model, &axial)?;
-        if checks.is_empty() {
-            return Err(
-                "終局検定の対象（CftBox/CftPipe の CFT 柱）がありません。CFT 断面と\
-                 コンクリート強度 Fc を設定してください。"
-                    .to_string(),
-            );
-        }
-        Ok(checks)
-    }
 }
 
 #[cfg(test)]
@@ -226,5 +199,5 @@ impl App {
 mod tests;
 
 #[cfg(test)]
-#[path = "ultimate565_rc_cft_tests.rs"]
-mod rc_cft_tests;
+#[path = "ultimate565_rc_tests.rs"]
+mod rc_tests;

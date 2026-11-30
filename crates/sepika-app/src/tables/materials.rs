@@ -2,10 +2,7 @@ use super::finite_input::{parse_finite, EmptyInput};
 use crate::app::App;
 use sepika_core::material_grade::{material_presets, MaterialPreset};
 use sepika_core::model::MaterialCategory;
-use sepika_core::units::{
-    concrete_unit_weight_kn_m3, to_internal::mass_density_from_unit_weight_kn_m3, ConcreteClass,
-    ConcreteComposition,
-};
+use sepika_core::units::ConcreteClass;
 use sepika_edit::{
     AddMaterial, DeleteMaterial, MaterialField, SetMaterialCategory, SetMaterialField,
     SetMaterialName,
@@ -17,14 +14,12 @@ const STRENGTH_FACTOR_HELP: &str = "保有水平耐力計算（増分解析）�
     SD490の主筋・壁縦筋はFy=490 N/mm²、割増は空欄または1.0。\
     大臣認定品を梁・柱の主筋に使う場合、認定・指定条件を確認し、Fyに指定書の材料強度、割増に1.0を入力。";
 
-/// プリセット追加 UI の選択状態（区分・グレード名・SRC造トグル）。
+/// プリセット追加 UI の選択状態（区分・グレード名）。
 /// `ui.data`/`data_mut` の temp storage に保持する。
 #[derive(Clone, Debug)]
 struct PresetDraft {
     category: MaterialCategory,
     name: String,
-    /// コンクリート区分のみ有効。ON のとき密度を γSRC 由来に差し替える。
-    src: bool,
 }
 
 impl PresetDraft {
@@ -32,7 +27,6 @@ impl PresetDraft {
         Self {
             category,
             name: first_name_in(presets, category),
-            src: false,
         }
     }
 }
@@ -52,16 +46,6 @@ fn preset_hover_text(p: &MaterialPreset) -> String {
         MaterialCategory::Rebar => format!("降伏点 {}", p.fy.unwrap_or_default()),
         MaterialCategory::Concrete => format!("Fc={}, Ec={:.0}", p.fc.unwrap_or_default(), p.young),
     }
-}
-
-/// SRC造（鉄骨鉄筋コンクリート）トグル適用時の材料名・密度を計算する。
-///
-/// `fc` は元プリセットのコンクリート設計基準強度。密度は単位体積重量表の
-/// γSRC（鉄骨鉄筋込み。普通コンクリート・Fc≤36 帯で 25.0 kN/m³）から導出する。
-fn apply_src_toggle(name: &str, fc: f64) -> (String, f64) {
-    let gamma = concrete_unit_weight_kn_m3(fc, ConcreteClass::Normal, ConcreteComposition::Src);
-    let rho = mass_density_from_unit_weight_kn_m3(gamma);
-    (format!("{name}(SRC)"), rho)
 }
 
 fn young_editable(category: MaterialCategory, concrete_class: ConcreteClass) -> bool {
@@ -96,7 +80,6 @@ pub fn materials_table(ui: &mut egui::Ui, app: &mut App) {
             {
                 draft.category = cat;
                 draft.name = first_name_in(&presets, cat);
-                draft.src = false;
             }
         }
     });
@@ -128,17 +111,10 @@ pub fn materials_table(ui: &mut egui::Ui, app: &mut App) {
                     }
                 }
             });
-        if draft.category == MaterialCategory::Concrete {
-            ui.checkbox(&mut draft.src, "SRC造(γSRC)");
-        }
 
         let selected = grades.iter().find(|p| p.name == draft.name).copied();
         if let Some(preset) = selected {
-            let (name, density) = if draft.category == MaterialCategory::Concrete && draft.src {
-                apply_src_toggle(preset.name, preset.fc.unwrap_or_default())
-            } else {
-                (preset.name.to_string(), preset.density)
-            };
+            let (name, density) = (preset.name.to_string(), preset.density);
             if ui.button("+ 追加").clicked() {
                 app.core.scoped.undo.run(
                     &mut app.core.model,
@@ -462,13 +438,7 @@ pub fn materials_table(ui: &mut egui::Ui, app: &mut App) {
             }
             row.col(|ui| {
                 let in_use = app.core.model.sections.iter().any(|s| {
-                    [
-                        s.material,
-                        s.rebar_material,
-                        s.shear_rebar_material,
-                        s.steel_material,
-                    ]
-                    .contains(&Some(mat_id))
+                    [s.material, s.rebar_material, s.shear_rebar_material].contains(&Some(mat_id))
                 });
                 let blocked = in_use.then_some("断面から参照中のため削除できません");
                 if table_util::delete_cell(ui, "この材料を削除", blocked) {
@@ -659,36 +629,6 @@ mod tests {
         assert_eq!(app.core.model.materials[0].young, 204000.0);
         app.core.model.materials.clear();
         assert!(apply_material_text(&mut app, MaterialId(0), MaterialField::Density, "1").is_err());
-    }
-
-    /// SRC造トグル適用時の密度が γSRC=25.0 kN/m³ 由来であることを確認する
-    /// （Fc≤36 帯。`apply_src_toggle` に切り出したロジックを直接検証する）。
-    #[test]
-    fn test_apply_src_toggle_uses_gamma_src() {
-        let src_density = mass_density_from_unit_weight_kn_m3(25.0);
-        let (name, density) = apply_src_toggle("Fc24", 24.0);
-        assert_eq!(name, "Fc24(SRC)");
-        assert!(
-            (density - src_density).abs() < 1e-18,
-            "density={density} expected={src_density}"
-        );
-    }
-
-    #[test]
-    fn standard_rc_and_src_have_same_concrete_young_modulus() {
-        let preset = material_presets()
-            .into_iter()
-            .find(|preset| preset.name == "Fc36")
-            .unwrap();
-        let fc = preset.fc.unwrap();
-        let rc_gamma =
-            concrete_unit_weight_kn_m3(fc, ConcreteClass::Normal, ConcreteComposition::Rc);
-        let src_gamma =
-            concrete_unit_weight_kn_m3(fc, ConcreteClass::Normal, ConcreteComposition::Src);
-        let rc = sepika_core::section_shape::concrete_young_modulus_gamma(fc, rc_gamma - 1.0);
-        let src = sepika_core::section_shape::concrete_young_modulus_gamma(fc, src_gamma - 2.0);
-        assert_eq!(rc, src);
-        assert_eq!(preset.young, rc);
     }
 
     #[test]

@@ -106,7 +106,6 @@ fn base_model() -> Model {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     m
@@ -891,13 +890,6 @@ fn rounded_secondary_supplied_area_mass_reaches_stories_and_unknown_is_error() {
             horizontal_thick: 10.0,
             corner_r: Some(30.0),
         },
-        SectionShape::CftBox {
-            height: 500.0,
-            width: 300.0,
-            thick: 10.0,
-            horizontal_thick: 10.0,
-            corner_r: Some(30.0),
-        },
     ] {
         let mut model = face_model(4000.0, [400.0; 2]);
         model.stories = [-3000.0, 0.0]
@@ -919,20 +911,10 @@ fn rounded_secondary_supplied_area_mass_reaches_stories_and_unknown_is_error() {
             steel_weight_factor: 1.3,
             ..Default::default()
         });
-        let is_cft = matches!(shape, SectionShape::CftBox { .. });
         let mut section = shape.to_section(SectionId(2), "保護A小梁".into());
         section.material = Some(MaterialId(0));
         section.area = 20000.0;
         section.property_basis.area = PropertyBasis::Supplied;
-        if is_cft {
-            let mut concrete = model.materials[0].clone();
-            concrete.id = MaterialId(1);
-            concrete.category = MaterialCategory::Concrete;
-            concrete.fc = Some(36.0);
-            model.materials.push(concrete);
-            section.material = Some(MaterialId(1));
-            section.steel_material = Some(MaterialId(0));
-        }
         model.sections.push(section);
         model.unassigned_beams[0].section = Some(SectionId(2));
         let sec = &model.sections[2];
@@ -944,16 +926,10 @@ fn rounded_secondary_supplied_area_mass_reaches_stories_and_unknown_is_error() {
             Some(main),
             None,
             None,
-            Some(&model.materials[0]),
         )
         .unwrap()
         .mass_per_length;
-        let core_mu = if is_cft {
-            main.cft_core_mass_density() * shape.try_cft_core_props().unwrap().unwrap().area
-        } else {
-            0.0
-        };
-        let expected = (mu + 0.3 * (mu - core_mu)) * sepika_core::units::GRAVITY_MM_S2 * 3600.0;
+        let expected = (mu * 1.3) * sepika_core::units::GRAVITY_MM_S2 * 3600.0;
         let transfer = solve_with_basis(&model, |_| 0.0, true, SelfWeightBasis::MassEquiv).unwrap();
         assert!(
             (transfer.members[&SecondaryMemberId(10)]
@@ -979,9 +955,9 @@ fn rounded_secondary_supplied_area_mass_reaches_stories_and_unknown_is_error() {
         let design_udl = beam_self_weight_udl(&model, &model.unassigned_beams[0])
             .unwrap()
             .unwrap();
-        let factor = if is_cft { 1.0 } else { 1.3 };
+        let factor = 1.3;
         assert!((design_udl - main.design_unit_weight_n_per_mm3() * 20000.0 * factor).abs() < 1e-9);
-        if !is_cft {
+        {
             let mut unknown = shape;
             match &mut unknown {
                 SectionShape::SteelH { root_r, .. } => *root_r = None,

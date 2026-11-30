@@ -1,56 +1,5 @@
 //! 断面形状の型定義。
 
-pub(super) fn validate_src_steel_fit(
-    b_mm: f64,
-    d_mm: f64,
-    h_mm: f64,
-    w_mm: f64,
-    tw_mm: f64,
-    tf_mm: f64,
-) -> Result<(), String> {
-    if h_mm > d_mm {
-        return Err(format!(
-            "内蔵 H 形鋼のせい {h_mm} mm が SRC 断面せい {d_mm} mm を超えています"
-        ));
-    }
-    if w_mm > b_mm {
-        return Err(format!(
-            "内蔵 H 形鋼の幅 {w_mm} mm が SRC 断面幅 {b_mm} mm を超えています"
-        ));
-    }
-    if tw_mm > w_mm {
-        return Err(format!(
-            "内蔵 H 形鋼のウェブ厚 {tw_mm} mm がフランジ幅 {w_mm} mm を超えています"
-        ));
-    }
-    if h_mm <= 2.0 * tf_mm {
-        let web_height_mm = h_mm - 2.0 * tf_mm;
-        return Err(format!(
-            "内蔵 H 形鋼のウェブ内法せい {web_height_mm} mm は正の値が必要です（鋼材せい {h_mm} mm、フランジ厚 {tf_mm} mm）"
-        ));
-    }
-    Ok(())
-}
-
-/// SRC内蔵H形断面の製造区分。組立はウェブ・上下フランジに同一材種を使う。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum SrcHManufacture {
-    #[default]
-    Unknown,
-    Rolled,
-    BuiltUp,
-}
-
-impl SrcHManufacture {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Unknown => "不明",
-            Self::Rolled => "圧延H形鋼",
-            Self::BuiltUp => "鋼板組立H形断面",
-        }
-    }
-}
-
 /// Parametric section shape definition.
 ///
 /// Each variant carries the minimal parameters needed to define the geometry.
@@ -138,43 +87,6 @@ pub enum SectionShape {
     },
     /// RC 円形柱（実配筋）。
     RcColumnCircle { d: f64, rebar: RcCircleColumnRebar },
-    /// SRC 梁（RC 梁 + 内蔵 H 形鉄骨）。
-    SrcBeamRect {
-        b: f64,
-        d: f64,
-        rebar: RcBeamRebar,
-        steel_height: f64,
-        steel_width: f64,
-        steel_web_thick: f64,
-        steel_flange_thick: f64,
-        #[serde(default)]
-        steel_manufacture: SrcHManufacture,
-    },
-    /// SRC 矩形柱（RC 矩形柱 + 内蔵 H 形鉄骨）。
-    SrcColumnRect {
-        b: f64,
-        d: f64,
-        rebar: RcRectColumnRebar,
-        steel_height: f64,
-        steel_width: f64,
-        steel_web_thick: f64,
-        steel_flange_thick: f64,
-        #[serde(default)]
-        steel_manufacture: SrcHManufacture,
-    },
-    /// CFT 角形（角形鋼管 + 充填コンクリート）。検定では `Material.fc` の充填コンクリート強度を用いる。
-    CftBox {
-        height: f64,
-        width: f64,
-        /// 左右の縦板厚 `[mm]`。
-        thick: f64,
-        /// 上下の横板厚 `[mm]`。異厚は明示した鋭角形状のみ。
-        horizontal_thick: f64,
-        /// 角R `[mm]`。None は未知、Some(0) は明示した直角。
-        corner_r: Option<f64>,
-    },
-    /// CFT 円形（円形鋼管 + 充填コンクリート）。
-    CftPipe { outer_dia: f64, thick: f64 },
     /// RC 耐震壁（壁エレメント用）。
     ///
     /// `thickness`: 壁板厚 `[mm]`、`ps`: 壁板の直交する各方向のせん断補強筋比の
@@ -193,15 +105,11 @@ pub enum SectionShape {
 }
 
 impl SectionShape {
-    /// RC・SRC梁柱の主筋とせん断補強筋の順に返す。対象外の形状は `None`。
+    /// RC梁柱の主筋とせん断補強筋の順に返す。対象外の形状は `None`。
     pub fn rebar_sizes(&self) -> Option<(super::RebarSize, super::RebarSize)> {
         match self {
-            Self::RcBeamRect { rebar, .. } | Self::SrcBeamRect { rebar, .. } => {
-                Some((rebar.main_dia, rebar.stirrup.dia))
-            }
-            Self::RcColumnRect { rebar, .. } | Self::SrcColumnRect { rebar, .. } => {
-                Some((rebar.main_dia, rebar.hoop.dia))
-            }
+            Self::RcBeamRect { rebar, .. } => Some((rebar.main_dia, rebar.stirrup.dia)),
+            Self::RcColumnRect { rebar, .. } => Some((rebar.main_dia, rebar.hoop.dia)),
             Self::RcColumnCircle { rebar, .. } => Some((rebar.main_dia, rebar.hoop.dia)),
             _ => None,
         }
@@ -250,9 +158,7 @@ impl SectionShape {
     /// 梁の実配筋を持つ形状はその参照を返す。
     pub fn beam_rebar(&self) -> Option<&RcBeamRebar> {
         match self {
-            SectionShape::RcBeamRect { rebar, .. } | SectionShape::SrcBeamRect { rebar, .. } => {
-                Some(rebar)
-            }
+            SectionShape::RcBeamRect { rebar, .. } => Some(rebar),
             _ => None,
         }
     }
@@ -260,8 +166,7 @@ impl SectionShape {
     /// 矩形柱の実配筋を持つ形状はその参照を返す。
     pub fn rect_column_rebar(&self) -> Option<&RcRectColumnRebar> {
         match self {
-            SectionShape::RcColumnRect { rebar, .. }
-            | SectionShape::SrcColumnRect { rebar, .. } => Some(rebar),
+            SectionShape::RcColumnRect { rebar, .. } => Some(rebar),
             _ => None,
         }
     }
@@ -274,109 +179,18 @@ impl SectionShape {
         }
     }
 
-    /// 実配筋型（`RcBeamRect`・`RcColumnRect`・`RcColumnCircle`・`SrcBeamRect`・
-    /// `SrcColumnRect`）の幾何検証。実鉄筋座標を生成できない場合は
+    /// 実配筋型（`RcBeamRect`・`RcColumnRect`・`RcColumnCircle`）の幾何検証。実鉄筋座標を生成できない場合は
     /// [`crate::error::RebarGeometryError`] を返す。実配筋を持たない形状は `Ok(())`。
     pub fn validate_rebar(&self) -> Result<(), crate::error::RebarGeometryError> {
         match self {
             SectionShape::RcBeamRect { b, d, rebar } => rebar.validate(*b, *d),
             SectionShape::RcColumnRect { b, d, rebar } => rebar.validate(*b, *d),
             SectionShape::RcColumnCircle { d, rebar } => rebar.validate(*d),
-            SectionShape::SrcBeamRect { .. } | SectionShape::SrcColumnRect { .. } => {
-                self.validate_src_geometry()
-            }
             _ => Ok(()),
         }
     }
 
-    /// 矩形SRCの寸法・内蔵Hと実主筋の干渉を検証する。対象外は成功する。
-    pub fn validate_src_geometry(&self) -> Result<(), crate::error::RebarGeometryError> {
-        use crate::error::RebarGeometryError;
-        let (Self::SrcBeamRect {
-            b,
-            d,
-            steel_height: h,
-            steel_width: w,
-            steel_web_thick: tw,
-            steel_flange_thick: tf,
-            ..
-        }
-        | Self::SrcColumnRect {
-            b,
-            d,
-            steel_height: h,
-            steel_width: w,
-            steel_web_thick: tw,
-            steel_flange_thick: tf,
-            ..
-        }) = *self
-        else {
-            return Ok(());
-        };
-        for (field, value) in [
-            ("SRC b", b),
-            ("SRC d", d),
-            ("SRC Hせい", h),
-            ("SRC H幅", w),
-            ("SRC web厚", tw),
-            ("SRC flange厚", tf),
-        ] {
-            if !value.is_finite() || value <= 0.0 {
-                return Err(RebarGeometryError::InvalidDimension { field });
-            }
-        }
-        validate_src_steel_fit(b, d, h, w, tw, tf).map_err(RebarGeometryError::SectionGeometry)?;
-        let web_height_mm = h - 2.0 * tf;
-        let as_mm2 = 2.0 * w * tf + tw * web_height_mm;
-        for value in [
-            b * d - as_mm2,
-            as_mm2,
-            b * d.powi(3) / 12.0,
-            d * b.powi(3) / 12.0,
-            w * tf.powi(3) / 12.0,
-            tw * web_height_mm.powi(3) / 12.0,
-        ] {
-            if !value.is_finite() || value <= 0.0 {
-                return Err(RebarGeometryError::SectionGeometry(
-                    "SRCの材料面積・断面二次モーメントは正の有限値が必要です".into(),
-                ));
-            }
-        }
-        let (points, dia) = match self {
-            Self::SrcBeamRect { rebar, .. } => (rebar.bar_positions(b, d)?, rebar.main_dia),
-            Self::SrcColumnRect { rebar, .. } => (rebar.bar_positions(b, d)?, rebar.main_dia),
-            _ => unreachable!(),
-        };
-        let diameter_mm = dia.designation_or_diameter_mm();
-        let radius = diameter_mm / 2.0;
-        for (i, p) in points.iter().enumerate() {
-            if p.x.abs() + radius > b / 2.0 || p.y.abs() + radius > d / 2.0 {
-                return Err(RebarGeometryError::SectionGeometry(format!(
-                    "SRC主筋{}が断面外です",
-                    i + 1
-                )));
-            }
-            for (cy, cz, width, height) in [
-                (0.0, (h - tf) / 2.0, w, tf),
-                (0.0, -(h - tf) / 2.0, w, tf),
-                (0.0, 0.0, tw, web_height_mm),
-            ] {
-                let dy = ((p.x - cy).abs() - width / 2.0).max(0.0);
-                let dz = ((p.y - cz).abs() - height / 2.0).max(0.0);
-                if dy.hypot(dz) < radius {
-                    return Err(RebarGeometryError::SectionGeometry(format!(
-                        "SRC主筋{}（径 {diameter_mm} mm、中心位置 ({}, {}) mm）が内蔵 H 形鋼 {h}×{w}×{tw}×{tf} mm と干渉します",
-                        i + 1,
-                        p.x,
-                        p.y
-                    )));
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// 主材料に鋼材を用いる鋼断面形状か。SRC・CFT は含まない。
+    /// 主材料に鋼材を用いる鋼断面形状か。
     pub fn is_steel(&self) -> bool {
         match self {
             Self::SteelH { .. }
@@ -392,26 +206,18 @@ impl SectionShape {
             Self::RcBeamRect { .. }
             | Self::RcColumnRect { .. }
             | Self::RcColumnCircle { .. }
-            | Self::SrcBeamRect { .. }
-            | Self::SrcColumnRect { .. }
-            | Self::CftBox { .. }
-            | Self::CftPipe { .. }
             | Self::RcWall { .. }
             | Self::RcSlab { .. } => false,
         }
     }
 
-    /// コンクリート系（RC / SRC / CFT）の断面形状か。
+    /// コンクリート系（RC）の断面形状か。
     pub fn is_concrete_like(&self) -> bool {
         matches!(
             self,
             SectionShape::RcBeamRect { .. }
                 | SectionShape::RcColumnRect { .. }
                 | SectionShape::RcColumnCircle { .. }
-                | SectionShape::SrcBeamRect { .. }
-                | SectionShape::SrcColumnRect { .. }
-                | SectionShape::CftBox { .. }
-                | SectionShape::CftPipe { .. }
                 | SectionShape::RcWall { .. }
                 | SectionShape::RcSlab { .. }
         )
@@ -525,15 +331,10 @@ pub struct RebarPoint {
 }
 
 impl SectionShape {
-    /// 角形鋼管・角形CFTの（左右縦板厚、上下横板厚）`[mm]`。他形状は `None`。
+    /// 角形鋼管の（左右縦板厚、上下横板厚）`[mm]`。他形状は `None`。
     pub fn box_thicknesses(&self) -> Option<(f64, f64)> {
         match *self {
             Self::SteelBox {
-                thick,
-                horizontal_thick,
-                ..
-            }
-            | Self::CftBox {
                 thick,
                 horizontal_thick,
                 ..

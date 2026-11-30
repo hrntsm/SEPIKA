@@ -639,27 +639,17 @@ fn quantity_ratio_fixture() -> Model {
     let mut steel = crate::sample::portal_frame().materials.remove(0);
     steel.id = MaterialId(3);
     model.materials.push(steel);
-    let rc = &model.sections[1];
-    let Some(SectionShape::RcBeamRect { rebar, .. }) = &rc.shape else {
-        unreachable!()
-    };
-    let mut src = SectionShape::SrcBeamRect {
-        b: 600.0,
-        d: 600.0,
-        rebar: rebar.clone(),
-        steel_height: 400.0,
-        steel_width: 200.0,
-        steel_web_thick: 8.0,
-        steel_flange_thick: 13.0,
-        steel_manufacture: Default::default(),
+    let mut girder = SectionShape::SteelH {
+        height: 600.0,
+        width: 200.0,
+        web_thick: 8.0,
+        flange_thick: 13.0,
+        root_r: Some(13.0),
     }
-    .to_section(SectionId(3), "SRC小梁".into());
-    src.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
-    src.material = rc.material;
-    src.rebar_material = rc.rebar_material;
-    src.shear_rebar_material = rc.shear_rebar_material;
-    src.steel_material = Some(MaterialId(3));
-    model.sections.push(src);
+    .to_section(SectionId(3), "鋼製小梁".into());
+    girder.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
+    girder.material = Some(MaterialId(3));
+    model.sections.push(girder);
 
     for (id, x_mm, y_mm) in [(4, 4600.0, 2000.0), (5, 0.0, 2000.0), (6, 0.0, 4000.0)] {
         let mut node = model.nodes[2].clone();
@@ -693,7 +683,7 @@ fn quantity_ratio_fixture() -> Model {
         id: SlabId(1),
         shape: SlabShape::Attached {
             anchor: RegionAnchor::Line {
-                // RC梁の床板協力剛性は取り付く床板に未対応なので、SRC梁に取り付ける。
+                // RC梁の床板協力幅はこの床板形式を扱わないため、S梁に取り付ける。
                 nodes: [NodeId(4), NodeId(5)],
                 span: [0.0, 1.0],
                 transfer: LoadTransfer::Anchor,
@@ -760,7 +750,6 @@ fn quantity_ratio_inputs_change_only_their_estimates_and_roundtrip_without_stali
     let initial = takeoff(&app);
     for (category, structure) in [
         (MemberCategory::Beam, StructureKind::Rc),
-        (MemberCategory::Beam, StructureKind::Src),
         (MemberCategory::Slab, StructureKind::Rc),
         (MemberCategory::CantileverSlab, StructureKind::Rc),
         (MemberCategory::Girder, StructureKind::Rc),
@@ -1106,7 +1095,7 @@ fn saved_quantity_ratios_show_all_invalid_inputs_in_panel_and_csv() {
 #[test]
 fn saved_zero_quantity_ratios_are_calculated_as_zero() {
     use sepika_design_jp::quantity::{
-        try_compute_quantity_takeoff, MemberCategory, QuantityStatus, RebarUsage,
+        try_compute_quantity_takeoff, MemberCategory, QuantityStatus, RebarUsage, StructureKind,
     };
 
     let mut model = quantity_ratio_fixture();
@@ -1126,15 +1115,15 @@ fn saved_zero_quantity_ratios_are_calculated_as_zero() {
     assert!(csv.contains("[数量積算 明細]"), "{csv}");
     assert!(!csv.contains("[数量積算 未算定]"), "{csv}");
     for (category, usage, expected_count) in [
-        (MemberCategory::Beam, RebarUsage::BeamMain, 2),
-        (MemberCategory::Beam, RebarUsage::BeamStirrup, 2),
+        (MemberCategory::Beam, RebarUsage::BeamMain, 1),
+        (MemberCategory::Beam, RebarUsage::BeamStirrup, 1),
         (MemberCategory::Slab, RebarUsage::SlabBar, 1),
         (MemberCategory::CantileverSlab, RebarUsage::SlabBar, 1),
     ] {
         let items: Vec<_> = takeoff
             .items
             .iter()
-            .filter(|item| item.category == category)
+            .filter(|item| item.category == category && item.structure == StructureKind::Rc)
             .collect();
         assert_eq!(items.len(), expected_count);
         for item in items {
@@ -1148,13 +1137,14 @@ fn saved_zero_quantity_ratios_are_calculated_as_zero() {
             assert_eq!(rebar.weight_t, 0.0);
         }
     }
-    for label in ["小梁主筋", "小梁スターラップ", "床筋"] {
+    for (label, expected_count) in [("小梁主筋", 1), ("小梁スターラップ", 1), ("床筋", 2)]
+    {
         let row_suffix = format!(",{label},,0.000000,0.000000,算定済み概算,");
         assert_eq!(
             csv.lines()
                 .filter(|line| line.ends_with(&row_suffix))
                 .count(),
-            2,
+            expected_count,
             "{csv}"
         );
     }

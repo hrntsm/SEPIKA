@@ -203,32 +203,6 @@ impl App {
         ),
         String,
     > {
-        use sepika_design_jp::secondary::holding_capacity::FrameType;
-
-        if self.core.design_frame == FrameType::SrcFrame || self.has_src_holding_members() {
-            self.core.scoped.holding_capacity_source = None;
-            self.core.scoped.ds_beta_u_by_story.clear();
-            self.core.scoped.ds_wall_details.clear();
-            self.core.scoped.ds_beta_u_unavailable = false;
-            self.core.scoped.ds_rank_fallback_stories.clear();
-            let results = self.src_holding_results()?;
-            let all_ok = results
-                .iter()
-                .all(|r| r.result.stories.iter().all(|s| s.ok));
-            let mut current = results
-                .into_iter()
-                .find(|r| {
-                    r.source.direction == self.core.scoped.pushover_view_dir
-                        && r.source.src_sign == Some(self.core.scoped.src_holding_sign)
-                })
-                .expect("4加力方向の結果を算定済み");
-            current.source.src_both_directions_ok = Some(all_ok);
-            self.core.scoped.ds_beta_u_by_story =
-                current.source.ds_forces.iter().map(|f| f.beta_u).collect();
-            self.core.scoped.ds_wall_details = current.details;
-            self.core.scoped.holding_capacity_source = Some(current.source);
-            return Ok((current.result, current.ranks));
-        }
         let candidate = self.compute_unconfirmed_holding_capacity()?;
         let mut reasons = self.holding_adoption_unavailable_reasons();
         if let Some(reason) = self.holding_ds_conditions_unavailable_reason() {
@@ -283,17 +257,7 @@ impl App {
             let Some(sec) = self.core.model.element_section(elem) else {
                 continue;
             };
-            let material = if sec.shape.as_ref().is_some_and(|s| {
-                matches!(
-                    s,
-                    SectionShape::SrcBeamRect { .. }
-                        | SectionShape::SrcColumnRect { .. }
-                        | SectionShape::CftBox { .. }
-                        | SectionShape::CftPipe { .. }
-                )
-            }) {
-                self.core.model.element_steel_material(elem)
-            } else if elem_is_steel(elem, &self.core.model) {
+            let material = if elem_is_steel(elem, &self.core.model) {
                 self.core.model.element_material(elem)
             } else {
                 None
@@ -617,8 +581,6 @@ impl App {
                                     SectionShape::RcBeamRect { .. }
                                         | SectionShape::RcColumnRect { .. }
                                         | SectionShape::RcColumnCircle { .. }
-                                        | SectionShape::SrcBeamRect { .. }
-                                        | SectionShape::SrcColumnRect { .. }
                                 )
                             )
                         })
@@ -633,7 +595,6 @@ impl App {
                 };
                 let rebar_mat = model.element_rebar_material(elem);
                 let shear_mat = model.element_shear_rebar_material(elem);
-                let steel_material = model.element_steel_material(elem);
                 let is_brace_elem =
                     matches!(elem.kind, sepika_core::model::ElementKind::Brace { .. })
                         || (!matches!(elem.kind, sepika_core::model::ElementKind::Wall)
@@ -644,11 +605,7 @@ impl App {
                     return Err(reason);
                 }
                 let thickness = sepika_design_jp::material_strength::plate_thickness(sec);
-                let grade = if elem_steel {
-                    mat.name.as_str()
-                } else {
-                    steel_material.map_or("", |material| material.name.as_str())
-                };
+                let grade = if elem_steel { mat.name.as_str() } else { "" };
                 if let Some(reason) =
                     sepika_core::material_grade::steel_f_value_issue(grade, thickness)
                 {
@@ -688,93 +645,71 @@ impl App {
                         continue;
                     };
                     rank
-                } else if matches!(
-                    sec.shape.as_ref(),
-                    Some(SectionShape::SrcBeamRect { .. } | SectionShape::SrcColumnRect { .. },)
-                ) {
-                    if sepika_design_jp::MemberKind::of_element(elem, model)
-                        != sepika_design_jp::MemberKind::Column
-                        || story_index.is_none()
-                    {
-                        continue;
-                    }
-                    return Err(format!(
-                        "部材 {:?}・断面 {:?}: SRC 柱の自動部材種別と自動 Ds は保留です。告示用の圧縮耐力 N0、柱全体と鉄骨部分の曲げ耐力 M0・sM0 の定義、および崩壊形における破壊状況の根拠が不足しています。せん断降伏イベントの有無だけでは破壊状況を確定できません。",
-                        elem.id, sec.id
-                    ));
                 } else if let Some(SectionShape::RcWall { thickness, .. }) = sec.shape.as_ref() {
-                    if wall_has_src_boundary_column(elem, model) {
+                    if mat.category != sepika_core::model::MaterialCategory::Concrete {
+                        return Err(format!("壁要素 {:?}: RC材料を確認できません", elem.id));
+                    }
+                    let fc = mat
+                        .fc
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                        .ok_or_else(|| {
+                            format!("壁要素 {:?}: Fc が未設定または不正です", elem.id)
+                        })?;
+                    let wall = po
+                        .wall_response_at(elem.id, ds_step)
+                        .map_err(|reason| reason.description().to_string())?;
+                    let wgeom =
+                        sepika_element::wall::wall_element::wall_element_geometry(elem, model)
+                            .ok_or_else(|| format!("壁要素 {:?}: 壁幾何が不正です", elem.id))?;
+                    let geometry = rc_wall_ds_geometry(elem, model, wall_index.plate_of(elem.id))
+                        .map_err(|reason| format!("壁要素 {:?}: {reason}", elem.id))?;
+                    let Some(tau_over_fc) =
+                        rc_wall_tau_over_fc(wall.qw_n, *thickness, wgeom.lw, fc)
+                    else {
+                        return Err(format!("壁要素 {:?}: τu/Fc の入力が不正です", elem.id));
+                    };
+                    let capacities = po
+                        .wall_capacities
+                        .iter()
+                        .find(|(id, _)| *id == elem.id)
+                        .map(|(_, qu)| *qu)
+                        .ok_or_else(|| {
+                            format!("壁 ID {}: 採用runの初期Quが未解決です", elem.id.0)
+                        })?;
+                    let qu = capacities[usize::from(wall.qw_n < 0.0)];
+                    if !qu.is_finite() || qu <= 0.0 {
                         return Err(format!(
-                            "壁要素 {:?}: SRC耐震壁の自動部材種別と自動 Ds は保留です。崩壊形における破壊状況を確定する結果がありません。",
+                            "壁要素 {:?}: 正負別せん断耐力を算定できません",
                             elem.id
                         ));
-                    } else {
-                        if mat.category != sepika_core::model::MaterialCategory::Concrete {
-                            return Err(format!("壁要素 {:?}: RC材料を確認できません", elem.id));
-                        }
-                        let fc = mat
-                            .fc
-                            .filter(|v| v.is_finite() && *v > 0.0)
-                            .ok_or_else(|| {
-                                format!("壁要素 {:?}: Fc が未設定または不正です", elem.id)
-                            })?;
-                        let wall = po
-                            .wall_response_at(elem.id, ds_step)
-                            .map_err(|reason| reason.description().to_string())?;
-                        let wgeom =
-                            sepika_element::wall::wall_element::wall_element_geometry(elem, model)
-                                .ok_or_else(|| format!("壁要素 {:?}: 壁幾何が不正です", elem.id))?;
-                        let geometry =
-                            rc_wall_ds_geometry(elem, model, wall_index.plate_of(elem.id))
-                                .map_err(|reason| format!("壁要素 {:?}: {reason}", elem.id))?;
-                        let Some(tau_over_fc) =
-                            rc_wall_tau_over_fc(wall.qw_n, *thickness, wgeom.lw, fc)
-                        else {
-                            return Err(format!("壁要素 {:?}: τu/Fc の入力が不正です", elem.id));
-                        };
-                        let capacities = po
-                            .wall_capacities
-                            .iter()
-                            .find(|(id, _)| *id == elem.id)
-                            .map(|(_, qu)| *qu)
-                            .ok_or_else(|| {
-                                format!("壁 ID {}: 採用runの初期Quが未解決です", elem.id.0)
-                            })?;
-                        let qu = capacities[usize::from(wall.qw_n < 0.0)];
-                        if !qu.is_finite() || qu <= 0.0 {
-                            return Err(format!(
-                                "壁要素 {:?}: 正負別せん断耐力を算定できません",
-                                elem.id
-                            ));
-                        }
-                        let brittle = rc_wall_shear_brittle(wall.qw_n.abs(), qu);
-                        let eligible = geometry.columns.map(|(_, area, diameter)| {
-                            sepika_design_jp::secondary::ds_group::rc_wall_side_column_eligible(
-                                geometry.clear_length_mm,
-                                geometry.clear_height_mm,
-                                *thickness,
-                                area,
-                                diameter,
-                            )
-                            .ok_or_else(|| {
-                                format!("壁要素 {:?}: 側柱寸法条件の入力が不正です", elem.id)
-                            })
-                        });
-                        let [left, right] = eligible;
-                        let eligible = [left?, right?];
-                        let wall_structure = self.core.wall_structure || eligible.contains(&false);
-                        self.core.scoped.ds_wall_details.push(format!(
-                            "壁 ID {} / 壁版 ID {}: Q_Ds={:.3} N, t={:.3} mm, l_cc={:.3} mm, Fc={:.3} N/mm², τu/Fc={:.9}; 内法 {:.3}×{:.3} mm; 側柱 ID {} (Ac={:.3} mm², 最小径={:.3} mm): {} / ID {} (Ac={:.3} mm², 最小径={:.3} mm): {}; 適用表: {}。2015年版引用（日本建築防災協会 2024年3月報告書 本文44頁）",
-                            elem.id.0, geometry.plate.0, wall.qw_n, thickness, wgeom.lw, fc, tau_over_fc,
-                            geometry.clear_length_mm, geometry.clear_height_mm,
-                            geometry.columns[0].0.0, geometry.columns[0].1, geometry.columns[0].2,
-                            if eligible[0] { "適格" } else { "寸法不足" },
-                            geometry.columns[1].0.0, geometry.columns[1].1, geometry.columns[1].2,
-                            if eligible[1] { "適格" } else { "寸法不足" },
-                            if wall_structure { "壁式構造用" } else { "通常" },
-                        ));
-                        rc_wall_type(tau_over_fc, wall_structure, brittle)
                     }
+                    let brittle = rc_wall_shear_brittle(wall.qw_n.abs(), qu);
+                    let eligible = geometry.columns.map(|(_, area, diameter)| {
+                        sepika_design_jp::secondary::ds_group::rc_wall_side_column_eligible(
+                            geometry.clear_length_mm,
+                            geometry.clear_height_mm,
+                            *thickness,
+                            area,
+                            diameter,
+                        )
+                        .ok_or_else(|| {
+                            format!("壁要素 {:?}: 側柱寸法条件の入力が不正です", elem.id)
+                        })
+                    });
+                    let [left, right] = eligible;
+                    let eligible = [left?, right?];
+                    let wall_structure = self.core.wall_structure || eligible.contains(&false);
+                    self.core.scoped.ds_wall_details.push(format!(
+                        "壁 ID {} / 壁版 ID {}: Q_Ds={:.3} N, t={:.3} mm, l_cc={:.3} mm, Fc={:.3} N/mm², τu/Fc={:.9}; 内法 {:.3}×{:.3} mm; 側柱 ID {} (Ac={:.3} mm², 最小径={:.3} mm): {} / ID {} (Ac={:.3} mm², 最小径={:.3} mm): {}; 適用表: {}。2015年版引用（日本建築防災協会 2024年3月報告書 本文44頁）",
+                        elem.id.0, geometry.plate.0, wall.qw_n, thickness, wgeom.lw, fc, tau_over_fc,
+                        geometry.clear_length_mm, geometry.clear_height_mm,
+                        geometry.columns[0].0.0, geometry.columns[0].1, geometry.columns[0].2,
+                        if eligible[0] { "適格" } else { "寸法不足" },
+                        geometry.columns[1].0.0, geometry.columns[1].1, geometry.columns[1].2,
+                        if eligible[1] { "適格" } else { "寸法不足" },
+                        if wall_structure { "壁式構造用" } else { "通常" },
+                    ));
+                    rc_wall_type(tau_over_fc, wall_structure, brittle)
                 } else if let Some(SectionShape::RcBeamRect { b, d, rebar }) = sec.shape.as_ref() {
                     if sepika_design_jp::MemberKind::of_element(elem, model)
                         != sepika_design_jp::MemberKind::Girder
@@ -976,8 +911,6 @@ impl App {
             ds_mechanism: mechanism.clone(),
             ds_conditions,
             capacity_conditions,
-            src_both_directions_ok: None,
-            src_sign: None,
         });
         Ok((result, story_ranks))
     }
@@ -1283,213 +1216,6 @@ mod tests {
     use sepika_core::section_shape::{BeamStirrup, RcBeamRebar};
     use sepika_design_jp::secondary::holding_capacity::MemberRank;
     use sepika_design_jp::secondary::member_rank::worst_rank;
-
-    #[test]
-    fn invalid_src_column_geometry_prevents_automatic_holding_capacity() {
-        use crate::app::rc_wall_side_column_tests::fixture::expanded_model;
-        use crate::app::{DiagSeverity, DiagTarget};
-        use sepika_core::ids::MaterialId;
-        use sepika_core::section_shape::{RebarSize, SectionShape};
-        use SeismicDir::{X, Y};
-
-        for ([height_mm, width_mm, web_mm], expected) in [
-            ([400.0, 90.0, 95.0], ["ウェブ厚 95 mm", "フランジ幅 90 mm"]),
-            (
-                [650.0, 200.0, 8.0],
-                ["鋼のせい 650 mm", "SRC 断面せい 600 mm"],
-            ),
-        ] {
-            let mut model = expanded_model();
-            model.elements.pop();
-            model.sections.truncate(2);
-            let mut steel = rank_input().1;
-            steel.id = MaterialId(model.materials.len() as u32);
-            steel.name = "SN400B".into();
-            let section = &mut model.sections[0];
-            let Some(SectionShape::RcColumnRect { b, d, mut rebar }) = section.shape.take() else {
-                unreachable!()
-            };
-            rebar.main_dia = RebarSize::DiameterMm(25.0);
-            rebar.y = vec![2];
-            section.shape = Some(SectionShape::SrcColumnRect {
-                b,
-                d,
-                rebar,
-                steel_height: height_mm,
-                steel_width: width_mm,
-                steel_web_thick: web_mm,
-                steel_flange_thick: 13.0,
-                steel_manufacture: Default::default(),
-            });
-            section.steel_material = Some(steel.id);
-            model.materials.push(steel);
-            let mut app = App::default();
-            assert!(app.load_model(crate::app::tests::with_explicit_pushover_gravity(model)));
-            app.core.analysis_cfg.threads = 1;
-            app.core.design_rank_auto = true;
-
-            let assert_geometry_error = |reason: &str| {
-                for detail in ["柱 0", "超えています"].into_iter().chain(expected) {
-                    assert!(
-                        reason.contains(detail),
-                        "「{detail}」がありません: {reason}"
-                    );
-                }
-            };
-            app.run_preparation();
-            assert_geometry_error(
-                app.core
-                    .scoped
-                    .last_error
-                    .as_deref()
-                    .expect("準備計算で停止"),
-            );
-            assert!(app.core.scoped.preparation.is_none());
-            assert!(app.core.scoped.diagnostics.iter().any(|diagnostic| {
-                diagnostic.severity == DiagSeverity::Error
-                    && diagnostic.target == Some(DiagTarget::Member(ElemId(0)))
-                    && expected
-                        .iter()
-                        .all(|detail| diagnostic.message.contains(detail))
-            }));
-
-            for dir in [X, Y] {
-                app.run_seismic(dir);
-                assert_geometry_error(
-                    app.core
-                        .scoped
-                        .last_error
-                        .as_deref()
-                        .expect("地震静的解析で停止"),
-                );
-                assert!(app
-                    .require_result_input(ResultInputKey::Static(StaticCaseKey::Seismic(dir)))
-                    .is_err());
-            }
-            app.run_pushover();
-            assert_geometry_error(
-                app.core
-                    .scoped
-                    .last_error
-                    .as_deref()
-                    .expect("増分解析で停止"),
-            );
-            assert!(app.pushover_for(X).is_none());
-            assert!(app.pushover_for(Y).is_none());
-            assert!(app
-                .core
-                .scoped
-                .results
-                .as_ref()
-                .is_none_or(|results| !results.has_analysis_results()));
-
-            let error = app
-                .compute_holding_capacity()
-                .err()
-                .expect("保有水平耐力は未判定");
-            assert!(error.contains("SRC用の保有水平耐力判定"), "{error}");
-            app.core.design_frame =
-                sepika_design_jp::secondary::holding_capacity::FrameType::SrcFrame;
-            assert!(app.compute_holding_capacity().is_err());
-            assert!(app.core.scoped.holding_capacity_source.is_none());
-        }
-    }
-
-    #[test]
-    fn src_column_auto_rank_stays_pending_without_verified_failure_mode() {
-        use super::holding_clear_span::rc_rank_portal;
-        use crate::app::rc_wall_side_column_tests::fixture::expanded_model;
-        use sepika_core::ids::MaterialId;
-        use sepika_core::section_shape::{RebarSize, SectionShape};
-        use sepika_solver::nonlinear::pushover::ShearYieldEvent;
-
-        let mut model = expanded_model();
-        let mut steel = rank_input().1;
-        steel.id = MaterialId(model.materials.len() as u32);
-        steel.name = "SN400B".into();
-        steel.fy = Some(100.0);
-        let section = &mut model.sections[0];
-        let Some(SectionShape::RcColumnRect { b, d, mut rebar }) = section.shape.take() else {
-            unreachable!()
-        };
-        rebar.main_dia = RebarSize::DiameterMm(25.0);
-        rebar.y = vec![2];
-        section.shape = Some(SectionShape::SrcColumnRect {
-            b,
-            d,
-            rebar,
-            steel_height: 400.0,
-            steel_width: 200.0,
-            steel_web_thick: 8.0,
-            steel_flange_thick: 13.0,
-            steel_manufacture: sepika_core::section_shape::SrcHManufacture::BuiltUp,
-        });
-        let steel_id = steel.id;
-        section.steel_material = Some(steel_id);
-        model.materials.push(steel);
-        let mut app = rc_rank_portal(model, false, 3000.0);
-
-        for has_shear_yield in [false, true] {
-            let run = app
-                .core
-                .scoped
-                .results
-                .as_mut()
-                .unwrap()
-                .pushover_x
-                .as_mut()
-                .unwrap();
-            let step = run.ds_evaluation.as_ref().unwrap().step;
-            let record = run
-                .confirmed_history
-                .as_mut()
-                .unwrap()
-                .iter_mut()
-                .find(|record| record.step == step)
-                .unwrap();
-            let column = record
-                .members
-                .iter_mut()
-                .find(|member| member.elem == ElemId(0))
-                .unwrap();
-            assert!(column.m_strong > column.m_weak);
-            column.axial = 3_300_000.0;
-            run.shear_yields.retain(|event| event.elem != ElemId(0));
-            if has_shear_yield {
-                run.shear_yields.push(ShearYieldEvent {
-                    step,
-                    elem: ElemId(0),
-                    detail: None,
-                });
-            }
-
-            let reason = app
-                .compute_unconfirmed_holding_capacity()
-                .err()
-                .expect("Ds は採用保留");
-            for expected in [
-                "部材 ElemId(0)・断面 SectionId(0)",
-                "SRC 柱の自動部材種別と自動 Ds は保留",
-                "告示用の圧縮耐力 N0",
-                "曲げ耐力 M0・sM0 の定義",
-                "崩壊形における破壊状況の根拠",
-            ] {
-                assert!(reason.contains(expected), "{reason}");
-            }
-            assert!(app.core.scoped.holding_capacity_source.is_none());
-            assert!(app.core.scoped.ds_beta_u_by_story.is_empty());
-        }
-        app.core.design_rank_auto = false;
-        app.core.design_rank = MemberRank::FB;
-        let (candidate, ranks) = app.compute_unconfirmed_holding_capacity().unwrap();
-        assert_eq!(ranks, vec![MemberRank::FB]);
-        assert!(candidate.member_ranks.is_empty());
-        assert!(app
-            .compute_holding_capacity()
-            .err()
-            .expect("他種用Dsでは未判定")
-            .contains("SRC用の保有水平耐力判定"));
-    }
 
     #[test]
     fn rc_rank_candidates_use_both_confirmed_faces() {

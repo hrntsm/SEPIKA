@@ -67,7 +67,7 @@ fn frame_node_counts_public_solver_csv_and_app_open_preserve_state() {
                 "frame562-{kind_index}-{}.ovika",
                 model.elements[0].nodes.len()
             ));
-            super::secondary_cft_tests::write_invalid_container(&path, &model);
+            super::ovika_test_helpers::write_invalid_container(&path, &model);
             for raw_open in [false, true] {
                 if raw_open {
                     app.open_project_from(path.clone());
@@ -361,7 +361,7 @@ fn removed_element_kinds_fail_model_load_without_replacing_the_open_project() {
         let expected = format!("unknown variant `{kind}`");
         let error = serde_json::from_value::<Model>(document.clone()).unwrap_err();
         assert!(error.to_string().contains(&expected), "{error}");
-        super::secondary_cft_tests::write_invalid_container(&path, &document);
+        super::ovika_test_helpers::write_invalid_container(&path, &document);
         let error = sepika_io::ovika::load_ovika(&path).err().unwrap();
         assert!(
             matches!(
@@ -382,4 +382,155 @@ fn removed_element_kinds_fail_model_load_without_replacing_the_open_project() {
         assert_eq!(app.core.scoped.undo.revision(), revision);
     }
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn removed_composite_shapes_do_not_replace_the_open_project() {
+    let model = crate::sample::portal_frame();
+    let mut app = App::default();
+    assert!(app.load_model(model.clone()));
+    app.run_linear_static(LoadCaseId(0));
+    assert!(app.current_static().is_some());
+    let before = rmp_serde::to_vec_named(&app.core.model).unwrap();
+    let results = rmp_serde::to_vec_named(&app.core.scoped.results).unwrap();
+    let path = test_tmp().join("removed-composite-shapes.ovika");
+
+    for shape in ["SrcBeamRect", "SrcColumnRect", "CftBox", "CftPipe"] {
+        let mut document = serde_json::to_value(&model).unwrap();
+        document["sections"][0]["shape"] = serde_json::json!({ (shape): {} });
+        super::ovika_test_helpers::write_invalid_container(&path, &document);
+        app.open_project_from(path.clone());
+        let reason = app.core.scoped.last_error.as_deref().unwrap();
+        assert!(
+            reason.contains(&format!("unknown variant `{shape}`")),
+            "{reason}"
+        );
+        assert_eq!(rmp_serde::to_vec_named(&app.core.model).unwrap(), before);
+        assert_eq!(
+            rmp_serde::to_vec_named(&app.core.scoped.results).unwrap(),
+            results
+        );
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn rc_and_steel_share_the_model_without_changing_the_material_or_saved_results() {
+    use sepika_core::structure_kind::{member_structure_kind, StructureKind};
+    use sepika_design_jp::CheckOutcome;
+
+    let model = mixed_rc_steel_model();
+    let mut app = App::default();
+    assert!(app.load_model(model));
+    app.run_linear_static(LoadCaseId(0));
+    let disp = app.current_static().unwrap().disp.clone();
+    assert!(disp.iter().flatten().any(|v| v.abs() > 0.0));
+    app.run_design_check();
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "{:?}",
+        app.core.scoped.last_error
+    );
+    let bundle = app.current_design_results().unwrap();
+    for id in [ElemId(0), ElemId(1)] {
+        assert!(
+            bundle.member_checks.iter().any(|check| check.elem == id
+                && check
+                    .positions
+                    .iter()
+                    .any(|pos| matches!(pos.outcome, CheckOutcome::Checked(_)))),
+            "部材 {id:?}: {:?}",
+            bundle.member_checks
+        );
+    }
+    let path = test_tmp().join("mixed-rc-steel.ovika");
+    app.save_project_to(path.clone());
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "{:?}",
+        app.core.scoped.last_error
+    );
+    let mut loaded = App::default();
+    loaded.open_project_from(path.clone());
+    assert!(
+        loaded.core.scoped.last_error.is_none(),
+        "{:?}",
+        loaded.core.scoped.last_error
+    );
+    let loaded_model = &loaded.core.model;
+    let rc = loaded_model.element(ElemId(0)).unwrap();
+    let steel = loaded_model.element(ElemId(1)).unwrap();
+    assert_eq!(member_structure_kind(loaded_model, rc), StructureKind::Rc);
+    assert_eq!(member_structure_kind(loaded_model, steel), StructureKind::S);
+    assert!(
+        (loaded_model
+            .element_mass_properties(rc)
+            .unwrap()
+            .mass_per_length
+            - 6.0 / sepika_core::units::GRAVITY_MM_S2)
+            .abs()
+            < 1e-12
+    );
+    assert!(
+        loaded_model
+            .element_mass_properties(steel)
+            .unwrap()
+            .mass_per_length
+            > 0.0
+    );
+    assert_eq!(loaded.current_static().unwrap().disp, disp);
+    assert!(loaded.current_design_results().is_some());
+    assert_eq!(
+        crate::summary::build_report_csv(&loaded),
+        crate::summary::build_report_csv(&app)
+    );
+    std::fs::remove_file(path).unwrap();
+}
+
+fn mixed_rc_steel_model() -> Model {
+    use sepika_core::section_shape::{RcRectColumnRebar, RebarSize, RectColumnHoop, SectionShape};
+
+    let mut model = crate::sample::portal_frame();
+    let mut concrete = model.materials[0].clone();
+    concrete.id = MaterialId(1);
+    concrete.name = "Fc24".into();
+    concrete.category = MaterialCategory::Concrete;
+    concrete.young = 22_700.0;
+    concrete.poisson = 0.2;
+    concrete.density = 2.4e-9;
+    concrete.fy = None;
+    concrete.fc = Some(24.0);
+    model.materials.push(concrete);
+    let mut rebar = model.materials[0].clone();
+    rebar.id = MaterialId(2);
+    rebar.name = "SD345".into();
+    rebar.category = MaterialCategory::Rebar;
+    rebar.fy = Some(345.0);
+    model.materials.push(rebar);
+    let mut column = SectionShape::RcColumnRect {
+        b: 500.0,
+        d: 500.0,
+        rebar: RcRectColumnRebar {
+            main_dia: RebarSize::DiameterMm(25.0),
+            x: vec![4],
+            y: vec![4],
+            cover: 45.0,
+            hoop: RectColumnHoop {
+                dia: RebarSize::DiameterMm(10.0),
+                pitch: 100.0,
+                legs_x: 2,
+                legs_y: 2,
+            },
+        },
+    }
+    .to_section(SectionId(2), "RC柱".into());
+    column.frame_use = Some(FrameSectionUse::Column);
+    column.material = Some(MaterialId(1));
+    column.rebar_material = Some(MaterialId(2));
+    column.shear_rebar_material = Some(MaterialId(2));
+    model.sections.push(column);
+    model.elements[0].section = Some(SectionId(2));
+    model.panel_zone = PanelZoneMode::None;
+
+    model
 }

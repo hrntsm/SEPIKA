@@ -53,27 +53,10 @@ fn fixed_steel_matches_the_same_member_in_complete_whole_model_takeoff() {
 #[test]
 fn fixed_steel_stays_available_when_another_members_nonfinite_length_makes_whole_takeoff_unavailable(
 ) {
-    for cft in [false, true] {
+    {
         for x in [f64::NAN, 1e160] {
             let mut model = steel_members_fixture();
-            let section = if cft {
-                let mut section = SectionShape::CftBox {
-                    height: 500.0,
-                    width: 300.0,
-                    thick: 12.0,
-                    horizontal_thick: 12.0,
-                    corner_r: Some(20.0),
-                }
-                .to_section(SectionId(1), "CFT".into());
-                section.frame_use = Some(FrameSectionUse::Column);
-                section.material = Some(MaterialId(1));
-                section.steel_material = Some(MaterialId(0));
-                model.materials.push(rc_material(1));
-                model.sections.push(section);
-                1
-            } else {
-                0
-            };
+            let section = { 0 };
             model
                 .nodes
                 .extend([node(2, x, 0.0, 1000.0), node(3, 4000.0, 0.0, 1000.0)]);
@@ -82,7 +65,7 @@ fn fixed_steel_stays_available_when_another_members_nonfinite_length_makes_whole
             assert_eq!(fixed.len(), 1);
             assert!((fixed[0].volume_m3 - 0.05022145175425633).abs() < 1e-12);
             let reason = try_compute_quantity_takeoff(&model, &model.quantity_cfg).unwrap_err();
-            assert!(reason.contains("有限"), "S/CFT={cft}, x={x}: {reason}");
+            assert!(reason.contains("有限"), "x={x}: {reason}");
         }
     }
 }
@@ -688,8 +671,6 @@ fn test_wall_quantity_via_wall_plate_is_included() {
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(3), NodeId(2)],
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
@@ -741,8 +722,6 @@ fn test_attached_wall_plate_quantity_is_included_as_misc_wall() {
     sec.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     model.sections.push(sec);
     model.wall_plates.push(WallPlate {
-        src_wall_detailing_confirmed: false,
-        src_steel_plate: None,
         dl_support: None,
         self_weight_shares: Vec::new(),
         id: WallPlateId(0),
@@ -1471,43 +1450,36 @@ fn secondary_rectangular_and_steel_paths_are_preserved() {
     let SectionShape::RcColumnRect { rebar, .. } = rc_column_section(0).shape.unwrap() else {
         unreachable!()
     };
-    for shape in [
-        SectionShape::RcColumnRect {
-            b: 400.0,
-            d: 400.0,
-            rebar: rebar.clone(),
-        },
-        SectionShape::SrcColumnRect {
-            b: 400.0,
-            d: 400.0,
-            rebar,
-            steel_height: 200.0,
-            steel_width: 100.0,
-            steel_web_thick: 8.0,
-            steel_flange_thick: 10.0,
-            steel_manufacture: Default::default(),
-        },
-    ] {
-        model.sections[0] = with_rc_materials(shape.to_section(SectionId(0), "矩形".into()));
-        model.sections[0].frame_use = Some(FrameSectionUse::Post);
-        let q = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap();
-        assert!((q.items[0].concrete_m3 - 0.48).abs() < 1e-9);
-        assert!((q.items[0].formwork_m2 - 4.8).abs() < 1e-9);
-    }
+    let shape = SectionShape::RcColumnRect {
+        b: 400.0,
+        d: 400.0,
+        rebar,
+    };
+    model.sections[0] = with_rc_materials(shape.to_section(SectionId(0), "矩形".into()));
+    model.sections[0].frame_use = Some(FrameSectionUse::Post);
+    let q = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap();
+    assert!((q.items[0].concrete_m3 - 0.48).abs() < 1e-9);
+    assert!((q.items[0].formwork_m2 - 4.8).abs() < 1e-9);
     model.unassigned_beams = std::mem::take(&mut model.unassigned_posts);
     model.unassigned_beams[0].kind = SecondaryMemberKind::Beam;
+    model.sections[0] = with_rc_materials(
+        SectionShape::RcBeamRect {
+            b: 400.0,
+            d: 400.0,
+            rebar: rc_beam_rebar(),
+        }
+        .to_section(SectionId(0), "矩形小梁".into()),
+    );
     model.sections[0].frame_use = Some(FrameSectionUse::Beam);
     let q = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap();
     assert_eq!(q.items[0].category, MemberCategory::Beam);
     assert!((q.items[0].concrete_m3 - 0.48).abs() < 1e-9);
     assert!((q.items[0].formwork_m2 - 3.6).abs() < 1e-9);
-    model.elements.push(line_elem(0, 0, 1, 0));
-    assert!(
-        try_compute_quantity_takeoff(&model, &QuantityCfg::default())
-            .unwrap_err()
-            .contains("完全に重複")
-    );
-    model.elements.clear();
+    let mut overlap = model.clone();
+    overlap.sections.push(rc_column_section(1));
+    overlap.elements.push(line_elem(0, 0, 1, 1));
+    let error = try_compute_quantity_takeoff(&overlap, &QuantityCfg::default()).unwrap_err();
+    assert!(error.contains("完全に重複"), "{error}");
     for kind in [SecondaryMemberKind::Beam, SecondaryMemberKind::Post] {
         if kind == SecondaryMemberKind::Post {
             model.unassigned_posts = std::mem::take(&mut model.unassigned_beams);
@@ -2444,8 +2416,6 @@ fn directional_wall_quantity_fixture() -> Model {
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(3), NodeId(2)],
         sepika_core::model::WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             id: WallPlateId(0),
             shape: WallPlateShape::Enclosed,
             section: Some(SectionId(2)),
@@ -3131,8 +3101,6 @@ fn automatic_wall_quantity_requires_the_immediate_floor_input() {
         .to_section(SectionId(2), "W15".into())
     });
     model.wall_plates.push(WallPlate {
-        src_wall_detailing_confirmed: false,
-        src_steel_plate: None,
         id: WallPlateId(0),
         shape: WallPlateShape::Attached {
             anchor: RegionAnchor::FloorRegion {
@@ -3260,19 +3228,13 @@ fn 梁の実材軸と床の独立した鉛直偏心から接触上下端を求�
             let mut model = contact_model();
             if src {
                 model.sections[0] = with_rc_materials(
-                    SectionShape::SrcBeamRect {
+                    SectionShape::RcBeamRect {
                         b: 300.0,
                         d: 600.0,
                         rebar: rc_beam_rebar(),
-                        steel_height: 400.0,
-                        steel_width: 200.0,
-                        steel_web_thick: 10.0,
-                        steel_flange_thick: 20.0,
-                        steel_manufacture: Default::default(),
                     }
-                    .to_section(SectionId(0), "SRC梁".into()),
+                    .to_section(SectionId(0), "RC梁".into()),
                 );
-                model.sections[0].steel_material = Some(MaterialId(2));
                 model.sections[0].frame_use = Some(FrameSectionUse::Girder);
                 model.materials.push(steel_material(2));
             }
@@ -3340,9 +3302,7 @@ fn 梁の実材軸と床の独立した鉛直偏心から接触上下端を求�
             }
             model.slabs[0].vertical_eccentricity_mm = Some(3400.0);
             match model.sections[0].shape.as_mut().unwrap() {
-                SectionShape::RcBeamRect { d, .. } | SectionShape::SrcBeamRect { d, .. } => {
-                    *d = 800.0
-                }
+                SectionShape::RcBeamRect { d, .. } => *d = 800.0,
                 _ => unreachable!(),
             }
             model.sections[0].area = 300.0 * 800.0;

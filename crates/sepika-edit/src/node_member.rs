@@ -12,7 +12,6 @@ use sepika_core::model::{
 /// 再構築が変更しうる派生データ（床領域・壁領域・割当領域・版）を退避する。
 #[derive(Clone)]
 struct AssignmentTopology {
-    src_joint_hoops: Vec<sepika_core::model::SrcJointHoopAssignment>,
     floor_regions: Vec<FloorRegion>,
     wall_regions: Vec<WallRegion>,
     floor_assignment_regions: FloorPlateAssignmentRegions,
@@ -26,7 +25,6 @@ struct AssignmentTopology {
 impl AssignmentTopology {
     fn capture(model: &Model) -> Self {
         Self {
-            src_joint_hoops: model.src_joint_hoops.clone(),
             floor_regions: model.floor_regions.clone(),
             wall_regions: model.wall_regions.clone(),
             floor_assignment_regions: model.floor_assignment_regions.clone(),
@@ -39,7 +37,6 @@ impl AssignmentTopology {
     }
 
     fn restore(self, model: &mut Model) {
-        model.src_joint_hoops = self.src_joint_hoops;
         model.floor_regions = self.floor_regions;
         model.wall_regions = self.wall_regions;
         model.floor_assignment_regions = self.floor_assignment_regions;
@@ -354,8 +351,6 @@ impl EditCommand for DeleteNode {
                 }
             }
         }
-        let src_joint_hoops = model.src_joint_hoops.clone();
-        model.src_joint_hoops.retain(|entry| entry.node != self.id);
         let removed = model.nodes.remove(idx);
         shift_node_ids(model, |id| {
             if id.0 > self.id.0 {
@@ -364,7 +359,6 @@ impl EditCommand for DeleteNode {
         });
         Box::new(InsertNode {
             seismic_weight_generation,
-            src_joint_hoops,
             index: idx,
             coord: removed.coord,
             restraint: removed.restraint,
@@ -384,7 +378,6 @@ impl EditCommand for DeleteNode {
 
 /// 指定インデックスへ節点を再挿入する（[`DeleteNode`] の逆操作専用）。
 pub struct InsertNode {
-    pub src_joint_hoops: Vec<sepika_core::model::SrcJointHoopAssignment>,
     pub seismic_weight_generation: Option<sepika_core::model::SeismicWeightGeneration>,
     pub story_membership: Vec<Vec<NodeId>>,
     pub index: usize,
@@ -427,7 +420,6 @@ impl EditCommand for InsertNode {
             }
         }
         model.seismic_weight_generation = self.seismic_weight_generation.clone();
-        model.src_joint_hoops = self.src_joint_hoops.clone();
         for (story, nodes) in model.stories.iter_mut().zip(&self.story_membership) {
             story.node_ids = nodes.clone();
         }
@@ -725,12 +717,6 @@ impl EditCommand for DeleteMember {
                 .iter()
                 .any(|edge| lost_supports.contains(&edge.support))
         });
-        for assignment in &mut model.src_joint_hoops {
-            if assignment.columns.contains(&self.id) || assignment.beams.contains(&self.id) {
-                assignment.columns.clear();
-                assignment.beams.clear();
-            }
-        }
         let removed = model.elements.remove(idx);
         shift_elem_ids(model, |id| {
             if id.0 > self.id.0 {

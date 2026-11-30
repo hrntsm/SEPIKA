@@ -136,7 +136,9 @@ pub fn quantity_panel(ui: &mut egui::Ui, app: &mut App) {
 
     let totals = takeoff.totals();
     let steel_volume_m3 = totals.steel_t / sepika_core::units::STEEL_UNIT_WEIGHT_TAKEOFF_T_M3;
-    ui.label(format!("鋼材体積 {steel_volume_m3:.6} m³ / 鉄骨数量の対象（S・SRC・CFT・ブレース）。鉄筋を含みません。"));
+    ui.label(format!(
+        "鋼材体積 {steel_volume_m3:.6} m³ / 鉄骨数量の対象（S・ブレース）。鉄筋を含みません。"
+    ));
     if ui.button("体積・数量の対象と集計時入力を見る").clicked() {
         let reference = app.quantity_evidence_reference();
         if let Err(reason) = app.open_result_evidence(&reference) {

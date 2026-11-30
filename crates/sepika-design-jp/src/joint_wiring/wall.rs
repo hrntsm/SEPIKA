@@ -72,9 +72,6 @@ fn check_walls_selected(
         if elem.kind != ElementKind::Wall {
             continue;
         }
-        if sepika_core::src_wall_capacity::is_src_wall_candidate(model, elem) {
-            continue;
-        }
         let Some(sec) = model.element_section(elem) else {
             continue;
         };
@@ -251,7 +248,6 @@ fn check_walls_selected(
         let mut sum_col_depth = 0.0;
         let mut nonlinear_issue = (mat.concrete_class != sepika_core::units::ConcreteClass::Normal)
             .then(|| "通常コンクリート以外の参考骨格は未対応です".to_string());
-        let mut steel_strength_issue = None;
         let mut column_geometry = [None; 2];
         let wall_geometry = sepika_core::model::wall_element_geometry(elem, model);
         if !wall_geometry.as_ref().is_some_and(|geometry| {
@@ -267,40 +263,6 @@ fn check_walls_selected(
             if !bindings.iter().any(|binding| binding.column == m.elem.id) {
                 continue;
             }
-            let steel_shear = match m.sec.shape {
-                Some(
-                    SectionShape::SrcBeamRect {
-                        steel_height,
-                        steel_web_thick,
-                        steel_flange_thick,
-                        ..
-                    }
-                    | SectionShape::SrcColumnRect {
-                        steel_height,
-                        steel_web_thick,
-                        steel_flange_thick,
-                        ..
-                    },
-                ) => {
-                    let as_web =
-                        (steel_web_thick * (steel_height - 2.0 * steel_flange_thick)).max(0.0);
-                    let steel_name = m.steel_mat.map(|mm| mm.name.as_str()).unwrap_or("");
-                    if let Some(reason) = sepika_core::material_grade::steel_f_value_issue(
-                        steel_name,
-                        steel_flange_thick.max(steel_web_thick),
-                    ) {
-                        steel_strength_issue = Some(reason);
-                        continue;
-                    }
-                    let f = crate::steel::steel_f_value_prefix(
-                        steel_name,
-                        steel_flange_thick.max(steel_web_thick),
-                    )
-                    .unwrap_or(235.0);
-                    crate::steel::steel_fs(f, term) * as_web
-                }
-                _ => 0.0,
-            };
             let Some((b, d, d_eff, pw, _)) = wall_side_column_props(m.sec.shape.as_ref()) else {
                 continue;
             };
@@ -317,7 +279,6 @@ fn check_walls_selected(
                     m.shear_mat.map(|mm| mm.name.as_str()).unwrap_or(""),
                     term == LoadTerm::Long,
                 ),
-                steel_shear,
             });
             sum_col_depth += d;
         }
@@ -424,10 +385,6 @@ fn check_walls_selected(
             q_design,
             long_term: term == LoadTerm::Long,
         };
-        if let Some(reason) = steel_strength_issue {
-            allowable_issue = Some(reason.clone());
-            nonlinear_issue = Some(reason);
-        }
         let outcome = match allowable_issue {
             Some(msg) => CheckOutcome::Skipped {
                 reason: format!("耐震壁 ID {} の{}", elem.id.0, msg),
@@ -749,8 +706,7 @@ fn wall_rebar_strength(
 /// 実配筋モデルの API から算定する。円形柱は等価正方形断面として扱う。
 fn wall_side_column_props(shape: Option<&SectionShape>) -> Option<(f64, f64, f64, f64, f64)> {
     match shape? {
-        SectionShape::RcColumnRect { b, d, rebar }
-        | SectionShape::SrcColumnRect { b, d, rebar, .. } => {
+        SectionShape::RcColumnRect { b, d, rebar } => {
             let dt = rebar.cover
                 + rebar.hoop.dia.designation_or_diameter_mm()
                 + rebar.main_dia.designation_or_diameter_mm() / 2.0;
@@ -766,8 +722,7 @@ fn wall_side_column_props(shape: Option<&SectionShape>) -> Option<(f64, f64, f64
             let d_eff = rebar.equivalent_effective_depth_mm(*d);
             Some((side, side, d_eff, rebar.pw(side), rebar.total_main_area()))
         }
-        SectionShape::RcBeamRect { b, d, rebar }
-        | SectionShape::SrcBeamRect { b, d, rebar, .. } => {
+        SectionShape::RcBeamRect { b, d, rebar } => {
             let dt = rebar
                 .top_centroid_from_edge()
                 .max(rebar.bottom_centroid_from_edge());
@@ -784,7 +739,6 @@ fn reference_shear_method(
     section
         .filter(|section| {
             matches!(section.shape, Some(SectionShape::RcWall { .. }))
-                && section.steel_material.is_none()
                 && section
                     .material
                     .and_then(|id| model.materials.get(id.index()).filter(|m| m.id == id))
@@ -823,15 +777,6 @@ pub(super) fn collect_wall_design_checks(
     }
     for (plate_id, elem) in candidates {
         let plate = plate_id.and_then(|id| model.wall_plate(id));
-        let src_candidate = elem
-            .is_some_and(|e| sepika_core::src_wall_capacity::is_src_wall_candidate(model, e))
-            || plate.is_some_and(|p| p.src_steel_plate.is_some() || p.src_wall_detailing_confirmed);
-        if src_candidate {
-            out.extend(super::src_wall::check_wall(
-                model, plate_id, elem, forces, inputs,
-            ));
-            continue;
-        }
         let input_invalid = elem
             .and_then(|e| model.element_section(e))
             .and_then(|s| s.shape.as_ref())
@@ -900,10 +845,6 @@ pub(super) fn collect_wall_design_checks(
             let sec = section.unwrap();
             let mat = model.materials.get(sec.material.unwrap().index()).unwrap();
             match sec.shape.as_ref() {
-                _ if sec.steel_material.is_some() => Some((
-                    WallSkipKind::NotImplemented,
-                    "SRC内蔵鋼板壁の検定は未実装です（RC壁の式は適用しません）".into(),
-                )),
                 Some(SectionShape::RcWall { .. })
                     if mat.category != sepika_core::model::MaterialCategory::Concrete =>
                 {

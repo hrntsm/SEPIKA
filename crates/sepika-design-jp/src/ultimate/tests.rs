@@ -50,7 +50,6 @@ fn rc_beam_rect_section(
         material: Some(MaterialId(0)),
         rebar_material: Some(MaterialId(1)),
         shear_rebar_material: Some(MaterialId(1)),
-        steel_material: None,
         property_basis: Default::default(),
     }
 }
@@ -96,7 +95,6 @@ fn rc_column_rect_section(
         material: Some(MaterialId(0)),
         rebar_material: Some(MaterialId(1)),
         shear_rebar_material: Some(MaterialId(1)),
-        steel_material: None,
         property_basis: Default::default(),
     }
 }
@@ -429,115 +427,6 @@ fn test_ultimate_check_biaxial_bending() {
     assert!(beam_bi.biaxial_bending_margin.is_none());
 }
 
-/// プッシュオーバー応答からの部材別 Rp・設計用せん断力（強軸・2 軸せん断の
-/// 弱軸）の直接反映が機能する。
-pub(super) fn cft_test_direct_lengths() -> Vec<sepika_core::model::SteelDesignAttr> {
-    vec![sepika_core::model::SteelDesignAttr {
-        elem: ElemId(0),
-        joint_flange_loss: 0.0,
-        joint_web_loss: 0.0,
-        scallop_web_loss: 0.0,
-        lb_direct: None,
-        lateral_brace_count: None,
-        column_lateral_buckling_end_supports: None,
-        lk_y_direct: Some(3000.0),
-        lk_z_direct: Some(3000.0),
-        c_direct: None,
-    }]
-}
-
-/// CFT 角形柱 1 本のモデルで軸終局検定ドライバが Ncu/Ntu・軸余裕度を算定する。
-#[test]
-fn test_collect_cft_ultimate_checks() {
-    let cft_shape = SectionShape::CftBox {
-        corner_r: Some(0.0),
-        height: 400.0,
-        width: 400.0,
-        thick: 12.0,
-        horizontal_thick: 12.0,
-    };
-    let sec = Section {
-        frame_use: Some(sepika_core::model::FrameSectionUse::Column),
-        id: SectionId(0),
-        name: "CFT400".into(),
-        area: cft_shape.calc_area(),
-        iy: cft_shape.calc_iy(),
-        iz: cft_shape.calc_iz(),
-        j: 1.0,
-        depth: 400.0,
-        width: 400.0,
-        as_y: 0.0,
-        as_z: 0.0,
-        floor: None,
-        panel_thickness: None,
-        thickness: None,
-        shape: Some(cft_shape),
-        material: Some(MaterialId(0)),
-        rebar_material: None,
-        shear_rebar_material: None,
-        steel_material: Some(MaterialId(1)),
-        property_basis: Default::default(),
-    };
-    let mat = Material {
-        strength_factor: None,
-        concrete_class: Default::default(),
-        id: MaterialId(0),
-        name: "BCR295".to_string(),
-        category: MaterialCategory::Concrete,
-        young: 205000.0,
-        poisson: 0.3,
-        density: 2.4e-9,
-        shear: None,
-        fc: Some(30.0),
-        fy: None,
-    };
-    let steel = Material {
-        id: MaterialId(1),
-        name: "BCR295".to_string(),
-        category: MaterialCategory::Steel,
-        young: 205000.0,
-        poisson: 0.3,
-        density: 7.85e-9,
-        shear: None,
-        fc: None,
-        fy: None,
-        concrete_class: Default::default(),
-        strength_factor: None,
-    };
-    let model = Model {
-        load_cases: sepika_core::model::default_load_cases(),
-        combinations: sepika_core::model::default_combinations(),
-        ultimate_gravity_combination: Some(0),
-        nodes: vec![node(0, [0.0, 0.0, 0.0]), node(1, [0.0, 0.0, 3000.0])],
-        sections: vec![sec],
-        materials: vec![mat, steel],
-        elements: vec![frame_element(0, 0, 0, 1)],
-        steel_design_attrs: cft_test_direct_lengths(),
-        ..Default::default()
-    };
-    let axial = vec![(ElemId(0), 3_000_000.0)];
-    let checks = collect_cft_ultimate_checks(&model, &axial).unwrap();
-    assert_eq!(checks.len(), 1);
-    let c = &checks[0];
-    assert!(c.ncu > 0.0 && c.ntu > 0.0);
-    assert!((c.axial_margin - c.ncu / 3_000_000.0).abs() < 1e-6);
-    // lk=3000, D=400 → lk/D=7.5 → 中柱。
-    assert_eq!(c.class, CftColumnClass::Medium);
-    assert!(
-        c.mu_nm.as_ref().is_ok_and(|mu| *mu > 0.0),
-        "mu_nm={:?}",
-        c.mu_nm
-    );
-    let mut rounded = model.clone();
-    rounded.sections[0] = rounded.sections[0].with_surface_radius(Some(30.0)).unwrap();
-    let checks = collect_cft_ultimate_checks(&rounded, &axial).unwrap();
-    assert_eq!(checks.len(), 1);
-    assert!(checks[0].ncu > 0.0 && checks[0].ntu > 0.0);
-    assert_ne!(checks[0].ncu, c.ncu);
-    assert!(checks[0].mu_nm.as_ref().unwrap() > &0.0);
-    assert!(!checks[0].detail.contains("未算定"));
-}
-
 /// 実配筋モデルの断面から 1 部材のモデルを作る（部材軸は `horizontal` で切替）。
 fn single_shape_model(shape: SectionShape, b: f64, d: f64, horizontal: bool) -> Model {
     let sec = Section {
@@ -559,7 +448,6 @@ fn single_shape_model(shape: SectionShape, b: f64, d: f64, horizontal: bool) -> 
         material: Some(MaterialId(0)),
         rebar_material: Some(MaterialId(1)),
         shear_rebar_material: Some(MaterialId(1)),
-        steel_material: None,
         property_basis: Default::default(),
     };
     let nodes = if horizontal {

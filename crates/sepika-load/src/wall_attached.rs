@@ -330,7 +330,6 @@ mod tests {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         });
         m.sections.push(Section {
@@ -357,8 +356,6 @@ mod tests {
 
     fn line_attached_plate(span: [f64; 2], extent: [f64; 2], transfer: LoadTransfer) -> WallPlate {
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: sepika_core::ids::WallPlateId(0),
@@ -774,8 +771,6 @@ mod tests {
     /// 自立壁の壁版（節点 0-1 の間、Z=3000）。
     fn self_standing_plate() -> WallPlate {
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: sepika_core::ids::WallPlateId(0),

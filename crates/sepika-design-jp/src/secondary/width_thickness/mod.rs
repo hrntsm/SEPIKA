@@ -302,29 +302,6 @@ mod tests {
         assert_eq!(column_box_rank, beam_box_rank);
     }
 
-    /// CftBox・CftPipe も鋼管部分として同様に扱われる（形状違いのみ）。
-    #[test]
-    fn test_s_member_rank_by_kihon_cft_treated_as_steel() {
-        let steel_box = SectionShape::SteelBox {
-            height: 400.0,
-            width: 400.0,
-            thick: 12.0,
-            horizontal_thick: 12.0,
-            corner_r: Some(0.0),
-        };
-        let cft_box = SectionShape::CftBox {
-            corner_r: Some(0.0),
-            height: 400.0,
-            width: 400.0,
-            thick: 12.0,
-            horizontal_thick: 12.0,
-        };
-        assert_eq!(
-            s_member_rank_by_kihon(&steel_box, SteelMemberUse::Column, "STKR400"),
-            s_member_rank_by_kihon(&cft_box, SteelMemberUse::Column, "STKR400")
-        );
-    }
-
     /// 未知の鋼種名は F 値が解決できないため 490級（安全側）にフォールバックする。
     /// H形フランジで b/t=9.5 は 400級なら FA だが 490級だと FB になる境界値を使う。
     #[test]

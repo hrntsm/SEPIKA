@@ -13,7 +13,7 @@ pub enum ConcreteClass {
     UserDefined,
 }
 
-/// コンクリート系構造の区分（γC/γRC/γSRC の列に対応）。
+/// コンクリート系構造の区分（γC/γRC の列に対応）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ConcreteComposition {
     /// 無筋（気乾単位体積重量 γC）
@@ -21,8 +21,6 @@ pub enum ConcreteComposition {
     /// 鉄筋コンクリート（γRC = γC + 1.0）
     #[default]
     Rc,
-    /// 鉄骨鉄筋コンクリート（γSRC = γC + 2.0）
-    Src,
 }
 
 /// コンクリートの単位体積重量 [kN/m³]。
@@ -52,10 +50,8 @@ pub fn concrete_unit_weight_kn_m3(fc: f64, class: ConcreteClass, comp: ConcreteC
     };
     match (class, comp) {
         (ConcreteClass::Lightweight1, ConcreteComposition::Rc) if fc > 27.0 => 22.0,
-        (ConcreteClass::Lightweight1, ConcreteComposition::Src) if fc > 27.0 => 23.0,
         (_, ConcreteComposition::Plain) => gamma_c,
         (_, ConcreteComposition::Rc) => gamma_c + 1.0,
-        (_, ConcreteComposition::Src) => gamma_c + 2.0,
     }
 }
 
@@ -261,7 +257,6 @@ mod tests {
         for class in [Normal, UserDefined] {
             assert_eq!(concrete_unit_weight_kn_m3(24.0, class, Plain), 23.0);
             assert_eq!(concrete_unit_weight_kn_m3(24.0, class, Rc), 24.0);
-            assert_eq!(concrete_unit_weight_kn_m3(24.0, class, Src), 25.0);
             assert_eq!(concrete_unit_weight_kn_m3(42.0, class, Rc), 24.5);
             assert_eq!(concrete_unit_weight_kn_m3(60.0, class, Rc), 25.0);
             assert_eq!(concrete_unit_weight_kn_m3(100.0, class, Rc), 25.0);
@@ -269,7 +264,6 @@ mod tests {
         }
         assert_eq!(concrete_unit_weight_kn_m3(24.0, Lightweight1, Rc), 20.0);
         assert_eq!(concrete_unit_weight_kn_m3(30.0, Lightweight1, Rc), 22.0);
-        assert_eq!(concrete_unit_weight_kn_m3(30.0, Lightweight1, Src), 23.0);
         assert_eq!(concrete_unit_weight_kn_m3(21.0, Lightweight2, Rc), 18.0);
     }
 

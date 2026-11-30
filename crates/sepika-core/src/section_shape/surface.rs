@@ -21,12 +21,9 @@ fn radius(value: Option<f64>, limit: f64) -> Result<(), String> {
 }
 
 impl SectionShape {
-    /// 断面設定時の角形鋼管・角形CFTの角部外半径。未指定はエラー、明示0は許容する。
+    /// 断面設定時の角形鋼管の角部外半径。未指定はエラー、明示0は許容する。
     pub fn validate_corner_radius_input(&self) -> Result<(), String> {
-        if matches!(
-            self,
-            Self::SteelBox { corner_r: None, .. } | Self::CftBox { corner_r: None, .. }
-        ) {
+        if matches!(self, Self::SteelBox { corner_r: None, .. }) {
             return Err("角形断面の角部外半径（角R）が未設定です。実寸を入力してください。溶接組立BOXの直角は0を明示してください".into());
         }
         self.validate_surface_radius()
@@ -52,13 +49,6 @@ impl SectionShape {
                 )
             }
             Self::SteelBox {
-                height,
-                width,
-                thick,
-                horizontal_thick,
-                corner_r,
-            }
-            | Self::CftBox {
                 height,
                 width,
                 thick,
@@ -99,12 +89,6 @@ impl SectionShape {
                 width,
                 corner_r,
                 ..
-            }
-            | Self::CftBox {
-                height,
-                width,
-                corner_r,
-                ..
             } => 2.0 * (height + width) - (8.0 - 2.0 * PI) * corner_r.ok_or_else(unknown)?,
             Self::SteelBuiltH {
                 height,
@@ -127,7 +111,7 @@ impl SectionShape {
                 }
                 2.0 * (upper_width + lower_width + height - web_thick)
             }
-            Self::SteelPipe { outer_dia, thick } | Self::CftPipe { outer_dia, thick } => {
+            Self::SteelPipe { outer_dia, thick } => {
                 positive(&[outer_dia, thick])?;
                 if outer_dia <= 2.0 * thick {
                     return Err("鋼管の被覆外周寸法が不正です".into());
@@ -154,9 +138,9 @@ impl SectionShape {
     pub fn coating_envelope_perimeter(&self) -> Result<f64, String> {
         self.validate_surface_radius()?;
         let p = match *self {
-            Self::SteelH { height, width, .. }
-            | Self::SteelBox { height, width, .. }
-            | Self::CftBox { height, width, .. } => 2.0 * (height + width),
+            Self::SteelH { height, width, .. } | Self::SteelBox { height, width, .. } => {
+                2.0 * (height + width)
+            }
             Self::SteelBuiltH {
                 height,
                 upper_width,
@@ -166,7 +150,7 @@ impl SectionShape {
                 self.coating_surface_perimeter()?;
                 2.0 * (height + upper_width.max(lower_width))
             }
-            Self::SteelPipe { .. } | Self::CftPipe { .. } => self.coating_surface_perimeter()?,
+            Self::SteelPipe { .. } => self.coating_surface_perimeter()?,
             Self::SteelFlatBar { .. } | Self::SteelRoundBar { .. } => {
                 self.coating_surface_perimeter()?
             }
@@ -191,23 +175,14 @@ mod tests {
             root_r: r,
         }
     }
-    fn boxes(r: Option<f64>) -> [SectionShape; 2] {
-        [
-            SectionShape::SteelBox {
-                height: 400.0,
-                width: 300.0,
-                thick: 12.0,
-                horizontal_thick: 12.0,
-                corner_r: r,
-            },
-            SectionShape::CftBox {
-                height: 400.0,
-                width: 300.0,
-                thick: 12.0,
-                horizontal_thick: 12.0,
-                corner_r: r,
-            },
-        ]
+    fn steel_box(r: Option<f64>) -> SectionShape {
+        SectionShape::SteelBox {
+            height: 400.0,
+            width: 300.0,
+            thick: 12.0,
+            horizontal_thick: 12.0,
+            corner_r: r,
+        }
     }
     #[test]
     fn 実外周と包絡を区別する() {
@@ -220,19 +195,18 @@ mod tests {
             assert_eq!(h(Some(r)).coating_envelope_perimeter().unwrap(), 1200.0);
         }
         for r in [0.0, 30.0, 150.0] {
-            for shape in boxes(Some(r)) {
-                assert!(
-                    (shape.coating_surface_perimeter().unwrap() - (1400.0 - (8.0 - 2.0 * PI) * r))
-                        .abs()
-                        < 1e-10
-                );
-                assert_eq!(shape.coating_envelope_perimeter().unwrap(), 1400.0);
-            }
+            let shape = steel_box(Some(r));
+            assert!(
+                (shape.coating_surface_perimeter().unwrap() - (1400.0 - (8.0 - 2.0 * PI) * r))
+                    .abs()
+                    < 1e-10
+            );
+            assert_eq!(shape.coating_envelope_perimeter().unwrap(), 1400.0);
         }
     }
     #[test]
     fn 未知と不正半径は直角へ読み替えない() {
-        for shape in [h(None), boxes(None)[0].clone(), boxes(None)[1].clone()] {
+        for shape in [h(None), steel_box(None)] {
             assert!(shape.validate_surface_radius().is_ok());
             assert!(shape
                 .coating_surface_perimeter()
@@ -241,11 +215,7 @@ mod tests {
             assert!(shape.coating_envelope_perimeter().is_ok());
         }
         for r in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 151.0] {
-            for shape in [
-                h(Some(r)),
-                boxes(Some(r))[0].clone(),
-                boxes(Some(r))[1].clone(),
-            ] {
+            for shape in [h(Some(r)), steel_box(Some(r))] {
                 assert!(shape.validate_surface_radius().is_err());
                 assert!(shape.coating_surface_perimeter().is_err());
                 assert!(shape.coating_envelope_perimeter().is_err());
@@ -257,8 +227,7 @@ mod tests {
     fn フィレット半径と角rは幾何性能を更新しboxのjにも反映する() {
         for (a, b) in [
             (h(Some(0.0)), h(Some(13.0))),
-            (boxes(Some(0.0))[0].clone(), boxes(Some(30.0))[0].clone()),
-            (boxes(Some(0.0))[1].clone(), boxes(Some(30.0))[1].clone()),
+            (steel_box(Some(0.0)), steel_box(Some(30.0))),
         ] {
             assert_ne!(a.calc_area(), b.calc_area());
             assert_ne!(a.calc_iy(), b.calc_iy());
@@ -267,11 +236,6 @@ mod tests {
                 assert_eq!(a.calc_j(), b.calc_j());
             } else {
                 assert_ne!(a.calc_j(), b.calc_j());
-            }
-            if let (Some(a), Some(b)) = (a.cft_core_props(), b.cft_core_props()) {
-                assert_ne!(a.area, b.area);
-                assert_ne!(a.iy, b.iy);
-                assert_ne!(a.iz, b.iz);
             }
         }
     }
@@ -287,19 +251,12 @@ mod tests {
         };
         assert_eq!(shape.coating_surface_perimeter().unwrap(), 1784.0);
         assert_eq!(shape.coating_envelope_perimeter().unwrap(), 1400.0);
-        for shape in [
-            SectionShape::SteelPipe {
-                outer_dia: 400.0,
-                thick: 12.0,
-            },
-            SectionShape::CftPipe {
-                outer_dia: 400.0,
-                thick: 12.0,
-            },
-        ] {
-            assert_eq!(shape.coating_surface_perimeter().unwrap(), PI * 400.0);
-            assert_eq!(shape.coating_envelope_perimeter().unwrap(), PI * 400.0);
-        }
+        let pipe = SectionShape::SteelPipe {
+            outer_dia: 400.0,
+            thick: 12.0,
+        };
+        assert_eq!(pipe.coating_surface_perimeter().unwrap(), PI * 400.0);
+        assert_eq!(pipe.coating_envelope_perimeter().unwrap(), PI * 400.0);
         assert!(SectionShape::SteelAngle {
             leg_a: 100.0,
             leg_b: 100.0,

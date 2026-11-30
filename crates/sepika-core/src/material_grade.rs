@@ -166,99 +166,6 @@ pub fn resolve_steel_f(mat: Option<&Material>, thickness_mm: Option<f64>) -> Res
     })
 }
 
-/// SRC耐震壁の内蔵鋼板の製品実板厚 `[mm]` に対する基準強度 F `[N/mm²]`。
-/// 材料・製品または板厚が適用範囲外の場合は理由を返す。
-pub fn resolve_src_wall_plate_f(mat: &Material, thickness_mm: f64) -> Result<f64, String> {
-    if mat.category != MaterialCategory::Steel {
-        return Err(format!("材料「{}」は鋼材ではありません", mat.name));
-    }
-    if !thickness_mm.is_finite() || thickness_mm <= 0.0 {
-        return Err("内蔵鋼板の実板厚には正の有限値 [mm] が必要です".into());
-    }
-    let name = mat.name.trim();
-    let grade = steel_grade_base(name);
-    if is_tube_steel_grade(name)
-        || matches!(grade, Some("SNR400" | "SNR490" | "SSC400" | "SWH400"))
-        || matches!(name, "SCW410-CF" | "SCW480-CF" | "SCW490-CF" | "SCW520-CF")
-    {
-        return Err(format!(
-            "材料「{name}」は鋼管・棒鋼・形鋼用の材種で、内蔵鋼板に適用できません"
-        ));
-    }
-    if src_steel_has_weld_restriction(name) {
-        return Err(format!("内蔵鋼板「{name}」は溶接を使用する部分に適用できません。現在の入力から溶接を使用しないことを確認できません"));
-    }
-    if name == "SM490Y" {
-        return Err("内蔵鋼板「SM490Y」の JIS の種類記号が不完全です".into());
-    }
-    if let Some((suffix, table_grade)) = [("SMA400", "SM400"), ("SMA490", "SM490")]
-        .into_iter()
-        .find_map(|(base, table_grade)| {
-            let suffix = name.strip_prefix(base)?;
-            matches!(
-                suffix,
-                "" | "A" | "B" | "C" | "AW" | "BW" | "CW" | "AP" | "BP" | "CP"
-            )
-            .then_some((suffix, table_grade))
-        })
-    {
-        if matches!(suffix, "A" | "B" | "C") {
-            return Err(format!("内蔵鋼板「{name}」の JIS の種類記号が不完全です"));
-        }
-        if thickness_mm > 100.0 {
-            return Err(format!("内蔵鋼板「{name}」の実板厚 {thickness_mm} mm は基準強度 F の適用範囲（0 < t ≤ 100 mm）外です"));
-        }
-        return steel_f_value(table_grade, thickness_mm).ok_or_else(|| {
-            format!("内蔵鋼板「{name}」の実板厚 {thickness_mm} mm に対する基準強度 F が未定義です")
-        });
-    }
-    if matches!(grade, Some("SN400" | "SN490" | "SM400" | "SM490" | "SM520")) {
-        let minimum_mm = src_h_steel_minimum_thickness_mm(mat)?;
-        if thickness_mm < minimum_mm {
-            return Err(format!(
-                "内蔵鋼板「{name}」の実板厚は {minimum_mm} mm 以上が必要です"
-            ));
-        }
-    }
-    resolve_steel_f(Some(mat), Some(thickness_mm))
-}
-
-/// SRC 内蔵 H 形鋼に適用できる材種の最小板厚 \[mm\]。分類・材種が不適合なら理由を返す。
-pub fn src_h_steel_minimum_thickness_mm(steel: &Material) -> Result<f64, String> {
-    if steel.category != MaterialCategory::Steel {
-        return Err(format!("材料「{}」は鋼材ではありません", steel.name));
-    }
-    let name = steel.name.trim();
-    let minimum_mm = match name {
-        "SN400A" | "SN400B" | "SN490B" => 6.0,
-        "SN400C" | "SN490C" => 16.0,
-        "SS400" | "SM400A" | "SM400B" | "SM400C" | "SM490A" | "SM490B" | "SM490C" | "SM490YA"
-        | "SM490YB" | "SM520B" | "SM520C" => 0.0,
-        _ if src_steel_has_weld_restriction(name) => {
-            return Err(format!("内蔵鉄骨「{name}」は溶接を使用する部分に適用できません。断面入力から溶接を使用する部分か確認できません"));
-        }
-        "SM400" | "SM490" | "SM520" | "SN400" | "SN490" => {
-            return Err(format!("内蔵鉄骨「{name}」の JIS の種類記号が不完全です"));
-        }
-        _ if is_tube_steel_grade(name) => {
-            return Err(format!(
-                "内蔵鉄骨「{name}」は鋼管用として登録されている材料名で、H 形鋼としての適用根拠が未確定です"
-            ));
-        }
-        _ => {
-            return Err(format!(
-                "内蔵鉄骨「{name}」の H 形鋼としての適用根拠が未確定です。材料名と直接入力した降伏応力だけでは個別認定の番号・対象形状・板厚・基準強度を確認できません"
-            ));
-        }
-    };
-    Ok(minimum_mm)
-}
-
-/// SRC規準で溶接を使用する部分への適用が制限される既知の鋼種。
-pub fn src_steel_has_weld_restriction(name: &str) -> bool {
-    matches!(name.trim(), "SS490" | "SS540")
-}
-
 /// 既知の鋼管専用材種なら真。未知名は鋼管専用とみなさない。
 pub fn is_tube_steel_grade(name: &str) -> bool {
     matches!(
@@ -276,63 +183,6 @@ pub fn is_tube_steel_grade(name: &str) -> bool {
                 | "BCP325"
         )
     )
-}
-
-/// SRC部材の内蔵H形鋼のフランジ・ウェブの幅厚比を、板ごとのF `[N/mm²]` で照合する。
-pub fn validate_src_h_width_thickness(
-    flange_ratio: f64,
-    web_ratio: f64,
-    flange_f: f64,
-    web_f: f64,
-    is_column: bool,
-) -> Result<(), &'static str> {
-    let limits = |f: f64| match f {
-        235.0 => Some((23.0, 106.0, 95.0)),
-        275.0 => Some((22.0, 98.0, 87.0)),
-        325.0 => Some((20.0, 90.0, 80.0)),
-        355.0 => Some((19.0, 87.0, 77.0)),
-        _ => None,
-    };
-    let flange_limit = limits(flange_f).map(|row| row.0);
-    let web_limit = limits(web_f).map(|(_, beam, column)| if is_column { column } else { beam });
-    if flange_limit.is_some_and(|limit| flange_ratio > 0.0 && flange_ratio <= limit)
-        && web_limit.is_some_and(|limit| web_ratio > 0.0 && web_ratio <= limit)
-    {
-        Ok(())
-    } else {
-        Err("内蔵鉄骨がSRC規準解説表7.1の幅厚比の適用条件を満たしません")
-    }
-}
-
-/// ウェブとフランジの実板厚 \[mm\] のいずれかが材種の下限を下回れば理由を返す。
-pub fn validate_src_h_steel_thickness(
-    steel_name: &str,
-    tw_mm: f64,
-    tf_mm: f64,
-    minimum_mm: f64,
-) -> Result<(), String> {
-    let name = steel_name.trim();
-    // 断面形状だけでは圧延形鋼と鋼板組立を区別できない。
-    if tw_mm < minimum_mm || tf_mm < minimum_mm {
-        return Err(format!(
-            "内蔵鉄骨「{name}」の実板厚（ウェブ {tw_mm} mm、フランジ {tf_mm} mm）は JIS G 3136 の適用範囲外です。両方に {minimum_mm} mm 以上が必要です"
-        ));
-    }
-    Ok(())
-}
-
-/// CFT 鋼管材料の F [N/mm²] を材料名と板厚 `[mm]` から解決し、未知名は明示 fy を用いる。
-/// 非鋼材・非正または非有限の明示 fy・SM520 系列の適用範囲外は `None`。
-pub fn cft_steel_f_value(mat: &crate::model::Material, thickness: f64) -> Option<f64> {
-    if mat.category != crate::model::MaterialCategory::Steel
-        || steel_f_value_issue(&mat.name, thickness).is_some()
-    {
-        return None;
-    }
-    if mat.fy.is_some_and(|fy| !fy.is_finite() || fy <= 0.0) {
-        return None;
-    }
-    steel_f_value_prefix(&mat.name, thickness).or(mat.fy)
 }
 
 /// 保有水平耐力計算（プッシュオーバー）用の材料強度割増係数。
@@ -396,14 +246,6 @@ pub fn rebar_tension_limits(grade: &str, diameter: f64) -> Option<(f64, f64)> {
         "SD490" => Some((high_grade_long, 490.0)),
         _ => None,
     }
-}
-
-/// SRC梁・柱の検定で対応する異形主筋の材種。
-pub fn is_src_main_rebar_grade(grade: &str) -> bool {
-    matches!(
-        grade.trim(),
-        "SD295A" | "SD295B" | "SD345" | "SD390" | "SD490"
-    )
 }
 
 fn ordinary_jis_rebar_fy(grade: &str) -> Option<f64> {
@@ -1211,25 +1053,6 @@ mod steel_f_resolution_tests {
     }
 
     #[test]
-    fn src_wall_plate_sma_uses_the_table_at_both_thickness_boundaries() {
-        for (grade, thin_f, thick_f) in [("SMA400", 235.0, 215.0), ("SMA490", 325.0, 295.0)] {
-            for suffix in ["", "AW", "BW", "CW", "AP", "BP", "CP"] {
-                let material = steel(&format!("{grade}{suffix}"), Some(999.0));
-                for (thickness, expected_f) in [(40.0, thin_f), (40.001, thick_f), (100.0, thick_f)]
-                {
-                    assert_eq!(
-                        resolve_src_wall_plate_f(&material, thickness),
-                        Ok(expected_f)
-                    );
-                }
-                assert!(resolve_src_wall_plate_f(&material, 100.001)
-                    .unwrap_err()
-                    .contains("適用範囲"));
-            }
-        }
-    }
-
-    #[test]
     fn direct_steel_uses_positive_finite_fy_without_a_thickness_bucket() {
         let material = steel("直接入力", Some(287.0));
         assert_eq!(resolve_steel_f(Some(&material), None), Ok(287.0));
@@ -1287,33 +1110,5 @@ mod sm520_contract_tests {
                 assert!(steel_f_value_issue(name, t).unwrap().contains("適用範囲"));
             }
         }
-    }
-    #[test]
-    fn cft_explicit_fy_cannot_restore_out_of_range_sm520_but_unknown_names_keep_direct_input() {
-        for name in ["SM520", "SM520B", "SM520C", " SM520C "] {
-            for fy in [None, Some(177.0), Some(235.0), Some(335.0), Some(999.0)] {
-                let steel = crate::model::Material {
-                    id: crate::ids::MaterialId(0),
-                    name: name.into(),
-                    category: MaterialCategory::Steel,
-                    young: 205000.0,
-                    poisson: 0.3,
-                    density: 7.85e-9,
-                    shear: None,
-                    fc: None,
-                    fy,
-                    concrete_class: Default::default(),
-                    strength_factor: None,
-                };
-                assert_eq!(cft_steel_f_value(&steel, 100.001), None);
-                let mut unknown = steel.clone();
-                unknown.name = "未知材種".into();
-                assert_eq!(cft_steel_f_value(&unknown, 100.001), fy);
-                unknown.name = "sm520b".into();
-                assert_eq!(cft_steel_f_value(&unknown, 100.001), fy);
-            }
-        }
-        assert_eq!(steel_f_value_prefix("SS400", 100.001), Some(215.0));
-        assert_eq!(steel_f_value_prefix("SM490", 100.001), Some(295.0));
     }
 }

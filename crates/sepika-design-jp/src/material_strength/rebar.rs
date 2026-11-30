@@ -19,8 +19,6 @@ pub(crate) fn shear_rebar_category_issue(
     let member = match sec.shape.as_ref()? {
         SectionShape::RcBeamRect { .. } => "RC梁",
         SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. } => "RC柱",
-        SectionShape::SrcBeamRect { .. } => "SRC梁",
-        SectionShape::SrcColumnRect { .. } => "SRC柱",
         _ => return None,
     };
     let material = material.filter(|material| material.category != MaterialCategory::Rebar)?;

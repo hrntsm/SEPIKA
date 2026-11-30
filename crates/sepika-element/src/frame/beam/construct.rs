@@ -78,16 +78,7 @@ impl BeamElement {
         let section_error =
             |error| format!("部材 ID {} の断面「{}」: {error}", data.id.0, sec.name);
         sec.ensure_properties_resolved().map_err(section_error)?;
-        if let Some(shape) = &sec.shape {
-            shape.validate_src_geometry().map_err(|error| {
-                format!(
-                    "部材 ID {} の断面 ID {} のSRC幾何が不正です: {error}",
-                    data.id.0, sec.id.0
-                )
-            })?;
-        }
         let mat = get_material(model, sec_material(model, data));
-        let steel_mat = model.element_steel_material(data);
 
         let eval_sections = eval_sections_of(data, model, len);
 
@@ -102,26 +93,11 @@ impl BeamElement {
             sepika_core::model::rect_shear_area(sec.area)
         };
 
-        use sepika_core::section_shape::SectionShape;
         if let Some(shape) = sec.shape.as_ref() {
-            super::stiffness_factors::validate_composite_material(shape, &mat, steel_mat)
+            super::stiffness_factors::validate_rc_concrete_material(shape, &mat)
                 .map_err(section_error)?;
         }
-        let (e, g) = match sec.shape.as_ref() {
-            Some(SectionShape::SrcBeamRect { .. } | SectionShape::SrcColumnRect { .. }) => {
-                let concrete = model
-                    .element_material(data)
-                    .ok_or_else(|| section_error("SRC 主材料が未割当です".to_string()))?;
-                (mat.young, concrete.shear_modulus())
-            }
-            Some(SectionShape::CftBox { .. } | SectionShape::CftPipe { .. }) => {
-                let steel =
-                    steel_mat.ok_or_else(|| "CFT 断面の鋼管材料が未設定です".to_string())?;
-                (steel.young, steel.shear_modulus())
-            }
-            _ => (mat.young, mat.shear_modulus()),
-        };
-        let composite = super::stiffness_factors::composite_props_of(model, data)?;
+        let (e, g) = (mat.young, mat.shear_modulus());
         if !g.is_finite() || g <= 0.0 {
             return Err(format!(
                 "部材 ID {} の弾性梁のせん断弾性係数 G は正の有限値が必要です",
@@ -129,19 +105,9 @@ impl BeamElement {
             )
             .into());
         }
-        let a_stiff = composite.map_or(sec.area, |p| p.area_ax);
-        let (sec_iy, sec_iz, j, sec_as_y, sec_as_z) = match &composite {
-            Some(p) => (p.iy, p.iz, p.j, p.as_y, p.as_z),
-            None => (
-                sec.iy,
-                sec.iz,
-                sec.resolved_j().map_err(section_error)?,
-                as_y,
-                as_z,
-            ),
-        };
-
-        let (iy, iz, as_y, as_z) = (sec_iz, sec_iy, sec_as_z, sec_as_y);
+        let a_stiff = sec.area;
+        let j = sec.resolved_j().map_err(section_error)?;
+        let (iy, iz, as_y, as_z) = (sec.iz, sec.iy, as_z, as_y);
 
         let lp = ((p1[0] - p0[0]).powi(2) + (p1[1] - p0[1]).powi(2)).sqrt();
         let is_horizontal = lp > 1e-9 && (p1[2] - p0[2]).abs() <= 0.05 * lp;

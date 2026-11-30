@@ -1,6 +1,6 @@
 //! [`SectionShape`] から [`Section`] を生成するビルダ（[`SectionShape::to_section`]）。
 
-use super::constants::{KAPPA_RC, N_S_EQ};
+use super::constants::KAPPA_RC;
 use super::geometry::h_web_shear_area;
 use super::types::SectionShape;
 use crate::ids::SectionId;
@@ -37,9 +37,7 @@ impl SectionShape {
             .map_err(|error| format!("断面 {}「{}」: {error}", id.0, name))?;
         let unknown_radius = matches!(
             self,
-            Self::SteelH { root_r: None, .. }
-                | Self::SteelBox { corner_r: None, .. }
-                | Self::CftBox { corner_r: None, .. }
+            Self::SteelH { root_r: None, .. } | Self::SteelBox { corner_r: None, .. }
         );
         let j = self.try_calc_j();
         let pending_j = j.is_err();
@@ -103,12 +101,6 @@ impl SectionShape {
                 width,
                 thick,
                 ..
-            }
-            | SectionShape::CftBox {
-                height,
-                width,
-                thick,
-                ..
             } => (
                 height,
                 width,
@@ -136,7 +128,7 @@ impl SectionShape {
                 width * flange_thick,
                 h_web_shear_area(height, web_thick),
             ),
-            SectionShape::SteelPipe { outer_dia, .. } | SectionShape::CftPipe { outer_dia, .. } => {
+            SectionShape::SteelPipe { outer_dia, .. } => {
                 (outer_dia, outer_dia, area / 2.0, area / 2.0)
             }
             SectionShape::SteelFlatBar { width, thick } => (
@@ -170,34 +162,6 @@ impl SectionShape {
                 upper_width * upper_thick + lower_width * lower_thick,
                 h_web_shear_area(height, web_thick),
             ),
-            SectionShape::SrcBeamRect {
-                b,
-                d,
-                steel_height,
-                steel_width,
-                steel_web_thick,
-                steel_flange_thick,
-                ..
-            }
-            | SectionShape::SrcColumnRect {
-                b,
-                d,
-                steel_height,
-                steel_width,
-                steel_web_thick,
-                steel_flange_thick,
-                ..
-            } => {
-                let rc_as = b * d / KAPPA_RC;
-                let s_web = h_web_shear_area(steel_height, steel_web_thick);
-                let s_flange = 2.0 * steel_width * steel_flange_thick;
-                (
-                    d,
-                    b,
-                    rc_as + (N_S_EQ - 1.0) * s_flange,
-                    rc_as + (N_S_EQ - 1.0) * s_web,
-                )
-            }
             SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
                 (d, b, b * d / KAPPA_RC, b * d / KAPPA_RC)
             }
@@ -210,12 +174,6 @@ impl SectionShape {
             ),
         };
         let thickness = match *self {
-            SectionShape::CftBox {
-                thick,
-                horizontal_thick,
-                ..
-            } => Some(thick.max(horizontal_thick)),
-            SectionShape::CftPipe { thick, .. } => Some(thick),
             SectionShape::RcWall { thickness, .. } | SectionShape::RcSlab { thickness } => {
                 Some(thickness)
             }
@@ -240,7 +198,6 @@ impl SectionShape {
             material: None,
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: crate::model::SectionPropertyBasis::SHAPE,
         }
     }

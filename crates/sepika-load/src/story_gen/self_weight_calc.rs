@@ -70,11 +70,11 @@ pub(crate) enum SelfWeightItem {
     ///   柱以外・S 柱・下階柱ありは 0）。
     /// - `mass_equiv` は通常部の物理質量相当の重量 [N]。躯体分は解析の質量行列と同じ
     ///   幾何（総断面・節点間長）で物理密度（×g）により算定し、鉄骨重量割増 `factor` を
-    ///   乗じる。CFT は鋼管部に `factor` を乗じ、充填コンクリート部（γC）には乗じない。
+    ///   乗じる。
     ///   付加重量（仕上げ・付加線重量）はそのまま残す。
     /// - `extra_bottom_mass_equiv` は `extra_bottom_load` に対応する物理質量相当 [N]。
     /// - `matrix_mass_equiv` は通常部のうち解析の質量行列（部材密度質量）が受け持つ分 [N]。
-    ///   付加重量・下端付加分は質量行列に対応物がないため含めない。躯体分（CFT は鋼管部）
+    ///   付加重量・下端付加分は質量行列に対応物がないため含めない。躯体分
     ///   の割増増分と付加重量が `mass_equiv − matrix_mass_equiv` に残る。
     /// - `is_column` は 2 節点の鉛直 Beam（ブレースは false）。
     Line {
@@ -102,12 +102,12 @@ pub(crate) enum SelfWeightItem {
 ///   重量×A×L。付加線重量・仕上げを含む）と物理質量相当（質量行列と同じ総断面・
 ///   節点間長で物理密度×g を算定し、鉄骨重量割増を掛けて付加重量を足したもの）を
 ///   別々に持つ。
-///   §1.8: 自重算定長 L は、Concrete 材料で `mat.fc` のある RC/SRC の Girder 用途は
+///   §1.8: 自重算定長 L は、Concrete 材料で `mat.fc` のある RC の Girder 用途は
 ///   柱面間距離（非正の控除後長さはエラー）、鉛直材（柱）は
 ///   床上面から床上面まで（＝節点間距離。フェイス控除しない）、鋼材（S 梁・柱）は
-///   節点間距離（RC/SRC 大梁は柱面間距離、
-///   RC/SRC 柱は床上面から床上面、S 梁・柱は節点間距離）。
-///   矩形RC/SRC大梁は、支持する囲まれた床板との実重複を設計重量から控除する。
+///   節点間距離（RC 大梁は柱面間距離、
+///   RC 柱は床上面から床上面、S 梁・柱は節点間距離）。
+///   矩形RC大梁は、支持する囲まれた床板との実重複を設計重量から控除する。
 ///   §柱の長さ: コンクリート柱（2 節点の鉛直 Beam）で下端へ別の柱
 ///   （同じく 2 節点の鉛直 Beam）が接続しない場合、下端節点に取り付く
 ///   非鉛直 Beam の最大せい [mm] に相当する重量を
@@ -115,8 +115,7 @@ pub(crate) enum SelfWeightItem {
 ///   下階柱ありは 0。ブレースは柱とみなさない）。総重量は `w·(L+Dmax)` で保存する。
 ///   ギャップ対応: 鋼材のみ `load_cfg.effective_steel_factor()`（鉄骨重量割増率）を
 ///   設計重量と物理質量の両方の躯体分に乗じ（物理質量では増分も物理密度ベース）、
-///   CFT は鋼管部を鋼材と同じ扱いとして `factor` を乗じ、充填コンクリート部は γC で
-///   `factor` を乗じない。階共通耐火被覆・`load_cfg.extra_line_weight`（例外的な付加線重量 [N/mm]）・
+///   階共通耐火被覆・`load_cfg.extra_line_weight`（例外的な付加線重量 [N/mm]）・
 ///   `load_cfg.finish_area_weight`（仕上げ面重量 w_f、周長 φ から自動換算）が
 ///   あれば自重算定長を掛けて加算する。
 /// - 壁版: 本列挙から除外する。物理壁版IDの共通実領域からDL支持と階帯を別々に生成する。
@@ -145,7 +144,6 @@ pub(crate) fn enumerate_self_weight(
         sepika_core::wall_expand::expand_wall_elements(model);
     expanded.load_cfg = Some(load_cfg.clone());
     let model = &expanded;
-    validate_cft_steel_materials(model)?;
     let mut items = Vec::new();
     let node_adj = node_adjacency(model);
     let story_spans = model.story_spans();
@@ -195,17 +193,6 @@ pub(crate) fn enumerate_self_weight(
                     && sec.frame_use == Some(sepika_core::model::FrameSectionUse::Column)
                     && is_vertical;
                 let is_concrete = mat.fc.is_some();
-                let is_cft = matches!(
-                    sec.shape.as_ref(),
-                    Some(SectionShape::CftBox { .. } | SectionShape::CftPipe { .. })
-                );
-                let steel_mat = if is_cft {
-                    Some(model.element_steel_material(elem).ok_or_else(|| {
-                        format!("CFT要素 {} の鋼管材料を解決できません", elem.id.0)
-                    })?)
-                } else {
-                    None
-                };
                 let eff_len = if is_concrete
                     && mat.category == sepika_core::model::MaterialCategory::Concrete
                     && sec.frame_use == Some(sepika_core::model::FrameSectionUse::Girder)
@@ -275,18 +262,11 @@ pub(crate) fn enumerate_self_weight(
                     }
                 }
 
-                let factor = if is_cft || !is_concrete {
+                let factor = if !is_concrete {
                     load_cfg.effective_steel_factor()
                 } else {
                     1.0
                 };
-                let core_area = sec
-                    .shape
-                    .as_ref()
-                    .map(|s| s.try_cft_core_props())
-                    .transpose()?
-                    .flatten()
-                    .map_or(0.0, |c| c.area);
                 let mut extras_per_length = coating_per_length;
                 if let Some(&(_, lw)) = load_cfg
                     .extra_line_weight
@@ -295,16 +275,13 @@ pub(crate) fn enumerate_self_weight(
                 {
                     extras_per_length += lw;
                 }
-                if model.is_rc_src_column(elem) {
+                if model.is_rc_column(elem) {
                     let top_z = ci[2].max(cj[2]);
                     let story = model
                         .story_at(&story_spans, top_z)
                         .and_then(|id| model.stories.get(id.index()))
                         .ok_or_else(|| {
-                            format!(
-                                "RC/SRC柱 {} の最上端節点の所属階を解決できません",
-                                elem.id.0
-                            )
+                            format!("RC柱 {} の最上端節点の所属階を解決できません", elem.id.0)
                         })?;
                     let wf = story.column_finish_area_weight;
                     if !wf.is_finite() || wf < 0.0 {
@@ -314,23 +291,24 @@ pub(crate) fn enumerate_self_weight(
                         0.0
                     } else {
                         match sec.shape.as_ref() {
-                            Some(
-                                SectionShape::RcColumnRect { b, d, .. }
-                                | SectionShape::SrcColumnRect { b, d, .. },
-                            ) if *b > 0.0 && *d > 0.0 => 2.0 * (b + d),
+                            Some(SectionShape::RcColumnRect { b, d, .. })
+                                if *b > 0.0 && *d > 0.0 =>
+                            {
+                                2.0 * (b + d)
+                            }
                             Some(SectionShape::RcColumnCircle { d, .. }) if *d > 0.0 => {
                                 std::f64::consts::PI * d
                             }
                             _ => {
                                 return Err(format!(
-                                    "RC/SRC柱 {} の仕上げ周長を解決できません",
+                                    "RC柱 {} の仕上げ周長を解決できません",
                                     elem.id.0
                                 ))
                             }
                         }
                     };
                     if !phi.is_finite() || (wf > 0.0 && phi <= 0.0) {
-                        return Err(format!("RC/SRC柱 {} の仕上げ周長が不正です", elem.id.0));
+                        return Err(format!("RC柱 {} の仕上げ周長が不正です", elem.id.0));
                     }
                     extras_per_length += wf * phi;
                 } else if let Some(&(_, wf)) = load_cfg
@@ -341,16 +319,12 @@ pub(crate) fn enumerate_self_weight(
                     let phi = finish_perimeter(sec.width, sec.depth, is_vertical);
                     extras_per_length += wf * phi;
                 }
-                steel_mat.unwrap_or(mat).validate_design_self_weight(
+                mat.validate_design_self_weight(
                     &format!("要素 {}", elem.id.0),
                     "主架構のDL・地震用重量",
                 )?;
-                let design_per_length = steel_mat.map_or(mat.design_unit_weight_n_per_mm3(), |m| {
-                    m.design_unit_weight_n_per_mm3()
-                }) * area_mm2
-                    * factor
-                    + mat.cft_core_design_unit_weight_n_per_mm3() * core_area
-                    + extras_per_length;
+                let design_per_length =
+                    mat.design_unit_weight_n_per_mm3() * area_mm2 * factor + extras_per_length;
                 let load = if let Some(weight) = girder_weight {
                     weight.body_weight_n - weight.slab_overlap_weight_n
                         + extras_per_length * eff_len
@@ -359,13 +333,7 @@ pub(crate) fn enumerate_self_weight(
                 };
                 let matrix_mass_per_length = analysis_mass_per_length(model, elem)?;
                 let matrix_mass_equiv = matrix_mass_per_length * len * GRAVITY_MM_S2;
-                let factored_mass_per_length = if is_cft {
-                    let core_mass_per_length = mat.cft_core_mass_density() * core_area;
-                    matrix_mass_per_length
-                        + (factor - 1.0) * (matrix_mass_per_length - core_mass_per_length)
-                } else {
-                    matrix_mass_per_length * factor
-                };
+                let factored_mass_per_length = matrix_mass_per_length * factor;
                 let mass_equiv =
                     factored_mass_per_length * len * GRAVITY_MM_S2 + extras_per_length * eff_len;
                 let physical_per_length =
@@ -395,46 +363,4 @@ pub(crate) fn enumerate_self_weight(
     }
 
     Ok(items)
-}
-
-pub fn validate_cft_steel_materials(model: &Model) -> Result<(), String> {
-    model.validate_damper_weights()?;
-    for elem in &model.elements {
-        if model.uses_damper_total_weight(elem) {
-            continue;
-        }
-        let Some(section) = model.element_section(elem) else {
-            continue;
-        };
-        let Some(shape) = section.shape.as_ref() else {
-            continue;
-        };
-        let thickness = match shape {
-            SectionShape::CftBox {
-                thick,
-                horizontal_thick,
-                ..
-            } => thick.max(*horizontal_thick),
-            SectionShape::CftPipe { thick, .. } => *thick,
-            _ => continue,
-        };
-        let Some(material) = model.element_steel_material(elem) else {
-            return Err(format!(
-                "CFT要素 {} の鋼管材料（Section.steel_material）が未設定です",
-                elem.id.0
-            ));
-        };
-        if let Some(reason) =
-            sepika_core::material_grade::steel_f_value_issue(&material.name, thickness)
-        {
-            return Err(format!("CFT要素 {}: {reason}", elem.id.0));
-        }
-        if sepika_core::material_grade::cft_steel_f_value(material, thickness).is_none() {
-            return Err(format!(
-                "CFT要素 {} の鋼管材料から F 値を解決できません",
-                elem.id.0
-            ));
-        }
-    }
-    Ok(())
 }

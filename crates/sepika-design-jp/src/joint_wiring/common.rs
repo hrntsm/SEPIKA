@@ -12,12 +12,10 @@ pub(super) struct MemberInfo<'a> {
     pub(super) elem: &'a ElementData,
     pub(super) sec: &'a Section,
     pub(super) mat: &'a Material,
-    /// 断面が持つ主筋の材料（RC・SRC のみ。降伏点 σy の解決に用いる）。
+    /// 断面が持つ主筋の材料（RC のみ。降伏点 σy の解決に用いる）。
     pub(super) rebar_mat: Option<&'a Material>,
-    /// 断面が持つせん断補強筋の材料（RC・SRC のみ。許容応力度 w_ft の解決に用いる）。
+    /// 断面が持つせん断補強筋の材料（RC のみ。許容応力度 w_ft の解決に用いる）。
     pub(super) shear_mat: Option<&'a Material>,
-    /// 断面が持つ内蔵鉄骨の材料（SRC のみ。鋼種名・F 値の解決に用いる）。
-    pub(super) steel_mat: Option<&'a Material>,
     pub(super) forces: ForcesAt<'a>,
     pub(super) member_kind: MemberKind,
     pub(super) length: f64,

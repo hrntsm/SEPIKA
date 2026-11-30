@@ -158,7 +158,6 @@ pub(crate) fn recorded_member_material_lines(
         ("主材料", model.element_material(member)),
         ("主筋", model.element_rebar_material(member)),
         ("せん断補強筋", model.element_shear_rebar_material(member)),
-        ("内蔵鉄骨・鋼管", model.element_steel_material(member)),
     ].into_iter().map(|(role, material)| {
         material.map_or_else(
             || format!("計算時の実解決材料 / {role}: 未割当・解決不能（形状により対象外の役割を含む）"),
@@ -1684,8 +1683,7 @@ impl App {
                 for member in model.floor_regions.iter().flat_map(|region| &region.secondary_beams).chain(model.wall_regions.iter().flat_map(|region| &region.posts)).chain(&model.unassigned_beams).chain(&model.unassigned_posts) {
                     ui.label(format!("二次部材 #{} {} / 種別 {:?} / 断面 {:?} / 支持位置 {:?} / 端別XYZ偏心 {:?} mm", member.id.0, member.name, member.kind, member.section, member.ends, member.end_offsets_mm));
                     ui.label(format!("二次部材 #{} の両端 [mm]: {}", member.id.0, model.secondary_member_end_points(member).map_or_else(|| "取得不能".into(), |coords| format!("{coords:?}"))));
-                    let steel = member.section.and_then(|id| model.section(id)).and_then(|section| section.steel_material).and_then(|id| model.materials.get(id.index()));
-                    for (role, material) in [("主材料", model.secondary_material(member)), ("主筋", model.secondary_rebar_material(member)), ("せん断補強筋", model.secondary_shear_rebar_material(member)), ("内蔵鉄骨・鋼管", steel)] {
+                    for (role, material) in [("主材料", model.secondary_material(member)), ("主筋", model.secondary_rebar_material(member)), ("せん断補強筋", model.secondary_shear_rebar_material(member))] {
                         ui.label(material.map_or_else(|| format!("二次部材 #{} / {role}: 未割当・解決不能（形状により対象外の役割を含む）", member.id.0), |material| format!("二次部材 #{} / {role}: #{} {} / Fc={:?} N/mm² / Fy={:?} N/mm²", member.id.0, material.id.0, material.name, material.fc, material.fy)));
                     }
                 }
@@ -1728,7 +1726,7 @@ impl App {
                     "#{} {} / A={} mm² / Iy={} mm⁴ / Iz={} mm⁴",
                     section.id.0, section.name, section.area, section.iy, section.iz
                 ));
-                ui.label(format!("断面の明示割当: 主材料 {:?} / 主筋 {:?} / せん断補強筋 {:?} / 内蔵鉄骨・鋼管 {:?}", section.material, section.rebar_material, section.shear_rebar_material, section.steel_material));
+                ui.label(format!("断面の明示割当: 主材料 {:?} / 主筋 {:?} / せん断補強筋 {:?}", section.material, section.rebar_material, section.shear_rebar_material));
                 ui.label(format!("断面形状・配筋 {:?}", section.shape));
                 ui.label(format!("断面用途 {:?} / 幅 {} mm / せい {} mm / 実板厚 {:?} mm / 断面積の採用元 {:?}", section.frame_use, section.width, section.depth, section.thickness, section.property_basis.area));
             }

@@ -20,27 +20,9 @@ impl Model {
 
     /// 鋼材を主材料とする壁版の ID と是正理由を返す。
     pub fn wall_plate_steel_input_issue(&self, plate: &WallPlate) -> Option<String> {
-        if self.wall_plate_uses_steel(plate) {
-            return Some(format!(
-                "鋼板壁版 ID {} は解析の対象外です。鋼板の重量は荷重として入力してください。",
-                plate.id.0
-            ));
-        }
-        let steel = plate.src_steel_plate?;
-        let invalid = !self.wall_plate_becomes_element(plate)
-            || plate.slit.any()
-            || plate.opening_area != 0.0
-            || !plate.openings.is_empty()
-            || !self.wall_plate_section(plate).and_then(|s| s.shape.as_ref()).is_some_and(|shape| {
-                matches!(shape, SectionShape::RcWall { thickness, .. }
-                    if steel.thickness_mm.is_finite() && steel.thickness_mm > 0.0 && steel.thickness_mm < *thickness)
-            })
-            || self.materials.get(steel.material.index()).is_none_or(|m| {
-                m.id != steel.material || m.category != MaterialCategory::Steel
-            });
-        invalid.then(|| {
+        self.wall_plate_uses_steel(plate).then(|| {
             format!(
-                "壁版 ID {} の内蔵鋼板は無開口・無スリットのRC耐震壁版、鋼材、および壁厚未満の正の鋼板厚が必要です。",
+                "鋼板壁版 ID {} は解析の対象外です。鋼板の重量は荷重として入力してください。",
                 plate.id.0
             )
         })
@@ -169,19 +151,7 @@ pub fn wall_frame_category_issue(data: &ElementData, model: &Model) -> Option<St
         let Some(mat) = model.element_material(e) else {
             continue;
         };
-        let cft_column = edges[2..]
-            .iter()
-            .any(|(a, b)| (*a == n0 && *b == n1) || (*a == n1 && *b == n0))
-            && model
-                .element_section(e)
-                .and_then(|s| s.shape.as_ref())
-                .is_some_and(|s| {
-                    matches!(
-                        s,
-                        SectionShape::CftBox { .. } | SectionShape::CftPipe { .. }
-                    )
-                });
-        if mat.category != MaterialCategory::Concrete && !cft_column {
+        if mat.category != MaterialCategory::Concrete {
             return Some(format!(
                 "耐震壁 ID {} はRC 造ですが、周辺架構の部材 ID {} の材料「{}」の区分は{}です。\
                  耐震壁と周辺架構の構造種別を揃えてください。\

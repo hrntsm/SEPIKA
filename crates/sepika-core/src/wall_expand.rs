@@ -287,15 +287,12 @@ mod tests {
             material: None,
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }
     }
 
     fn quad_plate(id: u32, section: Option<SectionId>) -> WallPlate {
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: crate::ids::WallPlateId(id),
@@ -556,8 +553,6 @@ mod tests {
     fn test_attached_plate_is_not_generated() {
         let mut m = base_model();
         m.wall_plates.push(WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: crate::ids::WallPlateId(0),

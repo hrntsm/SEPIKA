@@ -5,9 +5,7 @@ use sepika_core::model::{
     LoadCase, LoadCaseKind, LoadCfg, LoadCombination, LocalAxis, Material, MaterialCategory, Model,
     Node, Story, DL_CASE_NAME,
 };
-use sepika_core::section_shape::{
-    RcRectColumnRebar, RectColumnHoop, SectionShape, SrcHManufacture,
-};
+use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop, SectionShape};
 use sepika_element::factory::{
     build_hinge_view, ensure_nonlinear_input, nonlinear_input_issues_for_kind, AnalysisHingeModel,
     HingeView, StrengthBasis,
@@ -256,7 +254,7 @@ fn 鋼主材料を割り当てると自重方式ごとに重力を伝え骨格�
 }
 
 #[test]
-fn rcとsrcの断面の配筋に鉄筋を割り当てると解析できる() {
+fn rc断面の配筋に鉄筋を割り当てると解析できる() {
     let rebar_layout = RcRectColumnRebar {
         main_dia: sepika_core::section_shape::RebarSize::DiameterMm(19.0),
         x: vec![3],
@@ -274,47 +272,26 @@ fn rcとsrcの断面の配筋に鉄筋を割り当てると解析できる() {
         d: 600.0,
         rebar: rebar_layout.clone(),
     };
-    let src = SectionShape::SrcColumnRect {
-        b: 400.0,
-        d: 600.0,
-        rebar: rebar_layout,
-        steel_height: 300.0,
-        steel_width: 150.0,
-        steel_web_thick: 6.5,
-        steel_flange_thick: 9.0,
-        steel_manufacture: SrcHManufacture::BuiltUp,
-    };
     // 0.4 m × 0.6 m × 3 m、入力密度 2.4 t/m³ と重力加速度 9.80665 m/s² による自重の半分。
     let self_weight_at_top_n = 8_472.945_6;
-    for shape in [rc, src] {
-        let mut model = cantilever(concrete(None), false);
-        let is_src = matches!(shape, SectionShape::SrcColumnRect { .. });
-        let mut section = shape.to_section(SectionId(0), "C1".into());
-        section.frame_use = Some(FrameSectionUse::Column);
-        section.material = Some(MaterialId(0));
-        section.rebar_material = Some(MaterialId(1));
-        section.shear_rebar_material = Some(MaterialId(1));
-        model.materials.push(Material {
-            id: MaterialId(1),
-            ..rebar()
-        });
-        if is_src {
-            model.elements[0].force_regime = ForceRegime::Fiber;
-            section.steel_material = Some(MaterialId(2));
-            model.materials.push(Material {
-                id: MaterialId(2),
-                name: "SN400B".into(),
-                ..steel()
-            });
-        }
-        model.sections[0] = section;
+    let shape = rc;
+    let mut model = cantilever(concrete(None), false);
+    let mut section = shape.to_section(SectionId(0), "C1".into());
+    section.frame_use = Some(FrameSectionUse::Column);
+    section.material = Some(MaterialId(0));
+    section.rebar_material = Some(MaterialId(1));
+    section.shear_rebar_material = Some(MaterialId(1));
+    model.materials.push(Material {
+        id: MaterialId(1),
+        ..rebar()
+    });
+    model.sections[0] = section;
 
-        prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None).unwrap();
-        ensure_nonlinear_input(&model).unwrap();
-        let result = compute_linear_static(model, DL).unwrap();
-        let axial_n = result.member_forces[0].1.at[0].1[0];
-        assert!((axial_n + self_weight_at_top_n).abs() < 1e-6, "{axial_n}");
-    }
+    prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None).unwrap();
+    ensure_nonlinear_input(&model).unwrap();
+    let result = compute_linear_static(model, DL).unwrap();
+    let axial_n = result.member_forces[0].1.at[0].1[0];
+    assert!((axial_n + self_weight_at_top_n).abs() < 1e-6, "{axial_n}");
 }
 
 #[test]

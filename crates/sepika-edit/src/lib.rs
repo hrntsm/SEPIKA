@@ -1,8 +1,6 @@
 use sepika_core::ids::{MaterialId, SectionId};
 use sepika_core::model::Model;
 
-mod src_wall_confirmation;
-
 /// 編集適用前から適用後への材料・断面 ID の挿入・削除。列挙順に適用する。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IdChange {
@@ -267,7 +265,7 @@ impl UndoStack {
             self.last_error = Some(error.to_string());
             return false;
         }
-        let inv = src_wall_confirmation::invalidate_changed(model, &mut candidate, inv);
+
         *model = candidate;
         self.affects_calculation = affects_calculation;
         self.id_changes = inv.inverse_id_changes();
@@ -545,7 +543,6 @@ macro_rules! id_indexed_delete_insert {
 
 mod axis;
 mod beam_placement;
-mod composite;
 mod load_case;
 mod member_detail;
 mod node_member;
@@ -553,20 +550,19 @@ mod refs;
 mod secondary;
 pub use beam_placement::*;
 mod section_material;
-mod src_joint_hoops;
 mod steel_design;
 mod story;
 mod story_copy;
 mod wall_misc;
 
 pub use axis::*;
+mod composite;
 pub use composite::*;
 pub use load_case::*;
 pub use member_detail::*;
 pub use node_member::*;
 pub use secondary::*;
 pub use section_material::*;
-pub use src_joint_hoops::*;
 pub use steel_design::*;
 pub use story::*;
 pub use story_copy::*;

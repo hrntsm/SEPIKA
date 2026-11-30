@@ -1,13 +1,12 @@
 use crate::transform::LocalFrame;
 use sepika_core::geom::vec3::dot;
 use sepika_core::model::{
-    wall_element_geometry, wall_steel_input_issue, ElementData, Material, MaterialCategory, Model,
-    WallSideColumnIndex,
+    wall_element_geometry, wall_steel_input_issue, ElementData, Model, WallSideColumnIndex,
 };
 use sepika_core::section_shape::face_geometry::{Primitive, SectionGeometry};
 use sepika_core::section_shape::{
-    concrete_young_modulus_gamma, material_strip_section_properties, MaterialSectionStrip,
-    MaterialStripSectionProperties, SectionShape,
+    material_strip_section_properties, MaterialSectionStrip, MaterialStripSectionProperties,
+    SectionShape,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -30,48 +29,6 @@ pub(super) struct WallSection {
     length: f64,
     thickness: f64,
     material: Elasticity,
-    embedded: Option<EmbeddedStrip>,
-}
-
-struct EmbeddedStrip {
-    limits_mm: [f64; 2],
-    thickness_mm: f64,
-    material: Elasticity,
-}
-
-pub(super) fn embedded_plate<'a>(
-    wall: &ElementData,
-    model: &'a Model,
-    thickness_mm: f64,
-) -> Result<Option<(f64, &'a Material)>, String> {
-    let Some(plate) = model
-        .generated_wall_origins
-        .get(&wall.id)
-        .and_then(|id| model.wall_plate(*id))
-        .and_then(|wall| wall.src_steel_plate)
-    else {
-        return Ok(None);
-    };
-    if !plate.force_transfer_confirmed {
-        return Err("内蔵鋼板とコンクリート・周辺鉄骨との一体性と軸力・曲げ・せん断の伝達を確認してください".into());
-    }
-    if !plate.thickness_mm.is_finite()
-        || !(0.0 < plate.thickness_mm && plate.thickness_mm < thickness_mm)
-    {
-        return Err("内蔵鋼板厚は壁厚未満の有限正値が必要です".into());
-    }
-    let steel = model
-        .materials
-        .get(plate.material.index())
-        .filter(|m| m.id == plate.material && m.category == MaterialCategory::Steel)
-        .ok_or("内蔵鋼板の鋼材が不明です")?;
-    if ![steel.young, steel.shear_modulus(), steel.density]
-        .iter()
-        .all(|v| v.is_finite() && *v > 0.0)
-    {
-        return Err("内蔵鋼板のヤング係数・せん断弾性係数・密度は有限正値が必要です".into());
-    }
-    Ok(Some((plate.thickness_mm, steel)))
 }
 
 impl WallSection {
@@ -111,7 +68,6 @@ impl WallSection {
                 young: wall_young,
                 shear,
             },
-            embedded: None,
         };
         let index = WallSideColumnIndex::build(model);
         let bindings = index
@@ -135,9 +91,7 @@ impl WallSection {
             match shape {
                 SectionShape::RcBeamRect { .. }
                 | SectionShape::RcColumnRect { .. }
-                | SectionShape::RcColumnCircle { .. }
-                | SectionShape::SrcBeamRect { .. }
-                | SectionShape::SrcColumnRect { .. } => {
+                | SectionShape::RcColumnCircle { .. } => {
                     let young = mat.young;
                     materials[0] = Elasticity {
                         young,
@@ -146,41 +100,6 @@ impl WallSection {
                             .filter(|shear| shear.is_finite() && *shear > 0.0)
                             .unwrap_or_else(|| young / (2.0 * (1.0 + mat.poisson))),
                     };
-                    if matches!(
-                        shape,
-                        SectionShape::SrcBeamRect { .. } | SectionShape::SrcColumnRect { .. }
-                    ) {
-                        let steel = model
-                            .element_steel_material(e)
-                            .ok_or("SRC側柱の内蔵鉄骨材料が未指定です")?;
-                        materials.push(Elasticity {
-                            young: steel.young,
-                            shear: steel.shear_modulus(),
-                        });
-                    }
-                }
-                SectionShape::CftBox { .. } | SectionShape::CftPipe { .. } => {
-                    let steel = model
-                        .element_steel_material(e)
-                        .ok_or("CFT側柱の鋼管材料が未指定です")?;
-                    materials[0] = Elasticity {
-                        young: steel.young,
-                        shear: steel.shear_modulus(),
-                    };
-                    let fc = mat
-                        .fc
-                        .filter(|f| f.is_finite() && *f > 0.0)
-                        .ok_or("CFT側柱の充填コンクリート強度が未指定・不正です")?;
-                    let gamma_c = sepika_core::units::concrete_unit_weight_kn_m3(
-                        fc,
-                        mat.concrete_class,
-                        sepika_core::units::ConcreteComposition::Plain,
-                    );
-                    let young = concrete_young_modulus_gamma(fc, gamma_c);
-                    materials.push(Elasticity {
-                        young,
-                        shear: young / 2.4,
-                    });
                 }
                 _ => {}
             }
@@ -223,39 +142,7 @@ impl WallSection {
         {
             return Err("壁・側柱の寸法または材料定数が不正です".into());
         }
-        if let Some((thickness_mm, steel)) = embedded_plate(data, model, thickness)? {
-            let rule = sepika_core::src_wall_capacity::resolve_src_wall(model, data)?
-                .ok_or("内蔵鋼板には両側SRC柱を持つSRC耐震壁が必要です")?;
-            let limits_mm = result.clear_width_limits_mm()?;
-            if (limits_mm[1] - limits_mm[0] - rule.clear_length_mm()).abs() > 1e-9 * geometry.lw {
-                return Err("内蔵鋼板の内法幅が耐力断面と一致しません".into());
-            }
-            if matches!(section.shape, Some(SectionShape::RcWall { pwv_ratio: Some(pwv), .. })
-                if thickness_mm + thickness * pwv >= thickness)
-            {
-                return Err("内蔵鋼板と縦筋を除いた壁板コンクリート厚が正になりません".into());
-            }
-            result.embedded = Some(EmbeddedStrip {
-                limits_mm,
-                thickness_mm,
-                material: Elasticity {
-                    young: steel.young,
-                    shear: steel.shear_modulus(),
-                },
-            });
-        }
         Ok(result)
-    }
-
-    pub(super) fn clear_width_limits_mm(&self) -> Result<[f64; 2], String> {
-        let [Some(left), Some(right)] = &self.columns else {
-            return Err("壁板の内法幅には両側柱が必要です".into());
-        };
-        let limits = [left.center + left.extent[1], right.center + right.extent[0]];
-        if limits[0] < 0.0 || limits[0] >= limits[1] || limits[1] > self.length {
-            return Err("壁板の内法幅が不正です".into());
-        }
-        Ok(limits)
     }
 
     fn strip(&self, x: f64, length_mm: f64) -> Result<MaterialSectionStrip, String> {
@@ -279,17 +166,11 @@ impl WallSection {
         } else {
             None
         };
-        let plate = self
-            .embedded
-            .as_ref()
-            .filter(|p| (p.limits_mm[0]..=p.limits_mm[1]).contains(&x));
-        let plate_edges = plate.map(|p| [-0.5 * p.thickness_mm, 0.5 * p.thickness_mm]);
         let mut edges: Vec<_> = intervals
             .iter()
             .flatten()
             .flat_map(|(span, _)| *span)
             .chain(wall.into_iter().flatten())
-            .chain(plate_edges.into_iter().flatten())
             .collect();
         edges.sort_by(f64::total_cmp);
         edges.dedup();
@@ -314,13 +195,7 @@ impl WallSection {
             }
             if owner.is_none() && !void && wall.is_some_and(|span| span[0] <= mid && mid <= span[1])
             {
-                owner = Some(
-                    if let Some(plate) = plate.filter(|p| 2.0 * mid.abs() < p.thickness_mm) {
-                        plate.material
-                    } else {
-                        self.material
-                    },
-                );
+                owner = Some(self.material);
             }
             if let Some(mat) = owner {
                 let b = pair[1] - pair[0];
@@ -342,9 +217,6 @@ impl WallSection {
 
     pub fn properties(&self) -> Result<MaterialStripSectionProperties, String> {
         let mut boundaries = vec![0.0, self.length];
-        if let Some(plate) = &self.embedded {
-            boundaries.extend(plate.limits_mm);
-        }
         for c in self.columns.iter().flatten() {
             for (p, _) in &c.geometry.parts {
                 boundaries.extend(p.breaks(c.direction).iter().map(|x| x + c.center));
@@ -502,7 +374,6 @@ mod tests {
             length: 4000.0,
             thickness: 150.0,
             material,
-            embedded: None,
         }
     }
 
@@ -537,44 +408,6 @@ mod tests {
         let overlap = h * (r * r - h * h).sqrt() + r * r * (h / r).asin();
         let expected = 600000.0 + std::f64::consts::PI * r * r - overlap;
         assert!((p.area_mm2 / expected - 1.0).abs() < 2e-6);
-    }
-
-    #[test]
-    fn composite_material_widths_preserve_each_modulus() {
-        for shape in [
-            SectionShape::SrcColumnRect {
-                b: 600.0,
-                d: 800.0,
-                rebar: column_rebar(),
-                steel_height: 500.0,
-                steel_width: 300.0,
-                steel_web_thick: 12.0,
-                steel_flange_thick: 20.0,
-                steel_manufacture: Default::default(),
-            },
-            SectionShape::CftBox {
-                corner_r: Some(0.0),
-                height: 800.0,
-                width: 600.0,
-                thick: 20.0,
-                horizontal_thick: 20.0,
-            },
-            SectionShape::CftPipe {
-                outer_dia: 600.0,
-                thick: 20.0,
-            },
-        ] {
-            let mut wall = section(&shape, 0.37);
-            let original = wall.properties().unwrap();
-            wall.columns[0].as_mut().unwrap().materials[1].shear *= 2.0;
-            let changed = wall.properties().unwrap();
-            assert!(changed.shear_rigidity_n > original.shear_rigidity_n);
-            assert!((changed.area_mm2 / original.area_mm2 - 1.0).abs() < 2e-6);
-            assert!(
-                (changed.flexural_rigidity_n_mm2 / original.flexural_rigidity_n_mm2 - 1.0).abs()
-                    < 2e-6
-            );
-        }
     }
 
     #[test]

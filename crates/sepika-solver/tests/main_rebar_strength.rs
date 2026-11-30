@@ -1,7 +1,5 @@
 use sepika_core::dof::DofMap;
-use sepika_core::ids::MaterialId;
-use sepika_core::model::{ElementKind, ForceRegime, Material, MaterialCategory};
-use sepika_core::section_shape::SectionShape;
+use sepika_core::model::{ElementKind, ForceRegime};
 use sepika_solver::common::constraint::Reducer;
 use sepika_solver::nonlinear::pushover::pushover_analysis;
 use sepika_solver::statics::analysis::SeismicDir;
@@ -19,30 +17,8 @@ fn direct_input_main_rebar_strength_is_used_by_fiber_and_mn_surface() {
         AnalysisHingeModel, StrengthBasis,
     };
 
-    let (rc, rebar, b, d) = rc_hinge_model();
-    let mut src = rc.clone();
-    src.sections[0].shape = Some(SectionShape::SrcColumnRect {
-        b,
-        d,
-        rebar: rebar.clone(),
-        steel_height: 300.0,
-        steel_width: 150.0,
-        steel_web_thick: 45.0,
-        steel_flange_thick: 13.0,
-        steel_manufacture: sepika_core::section_shape::SrcHManufacture::BuiltUp,
-    });
-    src.sections[0].steel_material = Some(MaterialId(3));
-    src.materials.push(Material {
-        id: MaterialId(3),
-        name: "SN400B".into(),
-        category: MaterialCategory::Steel,
-        fy: Some(235.0),
-        strength_factor: Some(1.05),
-        ..rc.materials[1].clone()
-    });
-    let src_steel_plastic_axial_n = 3_567_450.0;
-
-    for (mut model, steel_plastic_axial_n) in [(rc, 0.0), (src, src_steel_plastic_axial_n)] {
+    let (rc, rebar, _b, _d) = rc_hinge_model();
+    for (mut model, steel_plastic_axial_n) in [(rc, 0.0)] {
         model.elements[0].kind = ElementKind::Beam;
         for (name, concrete_factor, rebar_factor, basis, kind, expected_fy) in [
             (

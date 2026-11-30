@@ -931,7 +931,7 @@ mod tests {
         assert!((n2 - 1400.0).abs() < 1e-9);
     }
 
-    /// 加力方向の梁 My が取れない（SRC 等）とその方向のメカニズムは破棄される。
+    /// 加力方向の梁 My が取れないとその方向のメカニズムは破棄される。
     #[test]
     fn missing_beam_my_discards_mechanism_direction() {
         use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
@@ -939,9 +939,7 @@ mod tests {
             ElementData, ElementKind, EndCondition, ForceRegime, FrameSectionUse, LocalAxis,
             Material, MaterialCategory, Node, RigidZone,
         };
-        use sepika_core::section_shape::{
-            BeamStirrup, RcBeamRebar, RcRectColumnRebar, RectColumnHoop,
-        };
+        use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop};
         use sepika_core::Dof6Mask;
         use smallvec::smallvec;
 
@@ -962,27 +960,14 @@ mod tests {
             d: 500.0,
             rebar: col_rebar,
         };
-        let beam_shape = SectionShape::SrcBeamRect {
-            b: 300.0,
-            d: 600.0,
-            rebar: RcBeamRebar {
-                main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-                top: vec![4],
-                bottom: vec![4],
-                cover: 40.0,
-                stirrup: BeamStirrup {
-                    dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                    pitch: 100.0,
-                    legs: 2,
-                },
-            },
-            steel_height: 400.0,
-            steel_width: 200.0,
-            steel_web_thick: 9.0,
-            steel_flange_thick: 16.0,
-            steel_manufacture: Default::default(),
+        let beam_shape = SectionShape::SteelH {
+            height: 600.0,
+            width: 300.0,
+            web_thick: 12.0,
+            flange_thick: 16.0,
+            root_r: Some(0.0),
         };
-        let materials = vec![
+        let mut materials = vec![
             Material {
                 id: MaterialId(0),
                 name: "Fc24".into(),
@@ -1010,14 +995,20 @@ mod tests {
                 strength_factor: None,
             },
         ];
+        materials.push(Material {
+            id: MaterialId(2),
+            name: "SN400B".into(),
+            category: MaterialCategory::Steel,
+            fy: Some(235.0),
+            ..materials[1].clone()
+        });
         let mut col_sec = col_shape.to_section(SectionId(0), "C".into());
         col_sec.frame_use = Some(FrameSectionUse::Column);
         col_sec.material = Some(MaterialId(0));
         col_sec.rebar_material = Some(MaterialId(1));
-        let mut beam_sec = beam_shape.to_section(SectionId(1), "B-SRC".into());
+        let mut beam_sec = beam_shape.to_section(SectionId(1), "B-S".into());
         beam_sec.frame_use = Some(FrameSectionUse::Girder);
-        beam_sec.material = Some(MaterialId(0));
-        beam_sec.rebar_material = Some(MaterialId(1));
+        beam_sec.material = Some(MaterialId(2));
 
         let line = |id: u32, n0: u32, n1: u32, sid: u32| ElementData {
             id: ElemId(id),
@@ -1071,7 +1062,7 @@ mod tests {
         let qy = sum
             .qy
             .unwrap()
-            .expect("SRC 梁付き方向は端軸力の Mu_i+Mu_j で確定");
+            .expect("梁付き方向は端軸力の Mu_i+Mu_j で確定");
         let qz = sum.qz.unwrap().expect("梁無し方向は柱ヒンジで確定");
         assert!((qy - qz).abs() / qy < 1e-9, "qy={qy}, qz={qz}");
     }

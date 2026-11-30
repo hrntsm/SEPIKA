@@ -7,7 +7,7 @@ use sepika_core::model::{
 };
 use sepika_core::section_shape::SectionShape;
 
-/// 矩形RC/SRC大梁の自重内訳 `[N]`。仕上げ・付加重量・嵩上げは含まない。
+/// 矩形RC大梁の自重内訳 `[N]`。仕上げ・付加重量・嵩上げは含まない。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct GirderSelfWeightBreakdown {
     pub element: ElemId,
@@ -30,9 +30,7 @@ pub fn girder_self_weight_breakdown(
         return Ok(None);
     }
     let (b, d) = match sec.shape {
-        Some(SectionShape::RcBeamRect { b, d, .. } | SectionShape::SrcBeamRect { b, d, .. }) => {
-            (b, d)
-        }
+        Some(SectionShape::RcBeamRect { b, d, .. }) => (b, d),
         _ => return Ok(None),
     };
     let fail = |reason: &str| format!("大梁 {} の床板重複控除: {reason}", elem.id.0);
@@ -45,7 +43,7 @@ pub fn girder_self_weight_breakdown(
     if mat.category != MaterialCategory::Concrete
         || mat.fc.is_none_or(|fc| !fc.is_finite() || fc <= 0.0)
     {
-        return Err(fail("RC/SRCのコンクリート材料を解決できません"));
+        return Err(fail("RCのコンクリート材料を解決できません"));
     }
     mat.validate_design_self_weight(&format!("大梁 {}", elem.id.0), "床板重複控除")?;
     let beam = model.calculation_beam_placement(SupportMemberId::Primary(elem.id))?;

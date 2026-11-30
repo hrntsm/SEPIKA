@@ -220,9 +220,9 @@ pub enum GirderTorsionMode {
 
 /// 仕口パネル（柱梁接合部パネル）のモデル化（建物一律のモデル化方針）。
 ///
-/// 有効にすると、S 造（CFT を除く）の柱梁接合節点へ仕口パネル要素を設け、
+/// 有効にすると、S 造の柱梁接合節点へ仕口パネル要素を設け、
 /// 接合部のせん断変形を解析へ反映する。
-/// 対象は S 造（CFT を除く）。検定は本設定によらず常に実行する。
+/// 検定は本設定によらず実行する。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PanelZoneMode {
     /// 仕口パネルをモデル化する（既定）。
@@ -325,7 +325,7 @@ impl RigidZone {
     /// 節点間長 `geom_len` から両端の柱フェース距離を差し引いた**内法長** `[mm]`。
     ///
     /// 両端とも算定済みのときだけ `Some` を返す。未算定（`None`）のまま
-    /// 節点間長で代用すると、RC/SRC 梁の自重・数量・終局耐力が過大になるため、
+    /// 節点間長で代用すると、RC 梁の自重・数量・終局耐力が過大になるため、
     /// 呼び出し側に未算定を気づかせる。負にはならないよう 0 で下限を切る。
     pub fn clear_span_from(&self, geom_len: f64) -> Option<f64> {
         let (fi, fj) = (self.face_i?, self.face_j?);

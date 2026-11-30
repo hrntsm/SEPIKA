@@ -30,15 +30,6 @@
 
 use super::*;
 
-/// 壁板の内法全体を覆い、壁厚中央に配置する鋼板1枚。
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct SrcWallSteelPlate {
-    pub thickness_mm: f64,
-    pub material: MaterialId,
-    /// コンクリート・周辺SRC鉄骨との一体性および軸力・曲げ・せん断の伝達を確認済み。
-    pub force_transfer_confirmed: bool,
-}
-
 /// 壁版の形。[`super::SlabShape`] と同型（囲まれた領域 / 主架構・床領域に取り付く領域）。
 ///
 /// 囲まれた壁版の境界は壁版自身に持たず、[`Model::wall_plate_assignment_region`] が
@@ -80,11 +71,6 @@ pub enum WallPlateShape {
 /// （パラペット・腰壁・垂れ壁・自立壁）ごとに 1 つ。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WallPlate {
-    /// 壁筋の周辺定着・径・間隔・複筋配置の確認済み状態。
-    #[serde(default)]
-    pub src_wall_detailing_confirmed: bool,
-    /// SRC耐震壁の内蔵鋼板。通常のRC壁板では `None`。
-    pub src_steel_plate: Option<SrcWallSteelPlate>,
     /// 境界辺順の自重負担率。空は支持先未指定。指定時は非負・有限で総和 1。
     #[serde(default)]
     pub self_weight_shares: Vec<f64>,
@@ -381,8 +367,6 @@ impl Model {
         }
         let plate_id = WallPlateId(self.wall_plates.len() as u32);
         self.wall_plates.push(WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             id: plate_id,
             shape: WallPlateShape::Enclosed,
             ..plate
@@ -424,8 +408,6 @@ impl Model {
             .map(|region| region.id)?;
         let plate_id = WallPlateId(self.wall_plates.len() as u32);
         self.wall_plates.push(WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             id: plate_id,
             shape: WallPlateShape::Enclosed,
             ..plate
@@ -851,8 +833,6 @@ mod tests {
     /// 囲まれた壁版の仕様のみを持つ雛形（境界は割当領域が持つ）。
     fn enclosed_plate() -> WallPlate {
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
@@ -897,8 +877,6 @@ mod tests {
         assert_eq!(coords[1], [4100.0, 0.0, 0.0]);
 
         let attached = WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(1),
@@ -988,8 +966,6 @@ mod tests {
         );
 
         let attached = WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(99),
@@ -1020,8 +996,6 @@ mod tests {
     fn test_attached_line_extrudes_upward_not_sideways() {
         let m = model_with_nodes(&[[0.0, 0.0, 3000.0], [4000.0, 0.0, 3000.0]]);
         let p = WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
@@ -1055,8 +1029,6 @@ mod tests {
     fn attached_area_uses_abs_height_when_extent_sign_reverses() {
         let m = model_with_nodes(&[[0.0, 0.0, 3000.0], [4000.0, 0.0, 3000.0]]);
         let p = WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
@@ -1089,8 +1061,6 @@ mod tests {
     fn test_attached_floor_region_anchor_uses_its_own_nodes_for_length() {
         let m = model_with_nodes(&[[0.0, 0.0, 3000.0], [2000.0, 0.0, 3000.0]]);
         let p = WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
@@ -1115,8 +1085,6 @@ mod tests {
     fn test_attached_point_anchor_is_unsupported_for_wall() {
         let m = model_with_nodes(&[[0.0, 0.0, 3000.0]]);
         let p = WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
@@ -1212,8 +1180,6 @@ mod tests {
             });
         }
         let p = WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
@@ -1253,8 +1219,6 @@ mod tests {
             })
             .collect();
         let p = WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             id: WallPlateId(0),
             shape: WallPlateShape::Attached {
                 anchor: RegionAnchor::FloorRegion {
@@ -1361,7 +1325,6 @@ mod tests {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         });
         m
@@ -1372,8 +1335,6 @@ mod tests {
     #[test]
     fn test_total_opening_area_falls_back_to_opening_area_field() {
         let p = WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
@@ -1449,8 +1410,6 @@ mod tests {
             });
         }
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
@@ -1609,8 +1568,6 @@ mod tests {
     fn coverage_is_none_for_enclosed() {
         let m = model_two_regions();
         let p = WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),

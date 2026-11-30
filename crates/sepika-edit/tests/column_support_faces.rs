@@ -71,10 +71,6 @@ fn fixture(
             },
         );
     }
-    let cft = matches!(
-        shape,
-        SectionShape::CftBox { .. } | SectionShape::CftPipe { .. }
-    );
     for (id, shape, usage) in [
         (0, shape, FrameSectionUse::Column),
         (
@@ -103,20 +99,9 @@ fn fixture(
             SetSectionMaterial {
                 section: SectionId(id),
                 role: SectionMaterialRole::Main,
-                material: Some(MaterialId(if id == 0 && cft { 1 } else { 0 })),
+                material: Some(MaterialId(0)),
             },
         );
-        if id == 0 && cft {
-            apply(
-                &mut model,
-                &mut edits,
-                SetSectionMaterial {
-                    section: SectionId(id),
-                    role: SectionMaterialRole::Steel,
-                    material: Some(MaterialId(0)),
-                },
-            );
-        }
     }
     for coord in [
         [0.0, 0.0, limits[0][0]],
@@ -253,7 +238,6 @@ fn check_design(
     let mass = SectionMassProperties::try_from_section(
         &model.sections[1],
         model.secondary_material(member),
-        None,
         None,
         None,
     )
@@ -405,17 +389,11 @@ fn 回転h柱は近いウェブでなく最外フランジを採りその点の�
 }
 
 #[test]
-fn 鋼管とcft円柱は空洞内面と材料界面を除外する() {
-    for shape in [
-        SectionShape::SteelPipe {
-            outer_dia: 400.0,
-            thick: 20.0,
-        },
-        SectionShape::CftPipe {
-            outer_dia: 400.0,
-            thick: 20.0,
-        },
-    ] {
+fn 円形鋼管は空洞内面と材料界面を除外する() {
+    for shape in [SectionShape::SteelPipe {
+        outer_dia: 400.0,
+        thick: 20.0,
+    }] {
         for reversed in [false, true] {
             for horizontal in [false, true] {
                 let (delta, distance, rise) = if horizontal {
@@ -533,13 +511,13 @@ fn 傾斜間柱への小梁の反力と投影フェースを保つ() {
 }
 
 #[test]
-fn 角丸cft柱は実外角を保持し矩形置換と材料界面を採らない() {
+fn 角丸鋼管柱は実外角を保持し矩形置換と材料界面を採らない() {
     let root2 = 2.0_f64.sqrt();
     let distance = 160.0 * root2 + 40.0;
     let delta = [-1200.0 / root2, 8400.0 / root2, 0.0];
     for reversed in [false, true] {
         let model = fixture(
-            SectionShape::CftBox {
+            SectionShape::SteelBox {
                 height: 400.0,
                 width: 400.0,
                 thick: 20.0,
@@ -641,13 +619,13 @@ fn 平行小梁と形状欠落を支持id付きで拒否し寸法ゼロでも実
 }
 
 #[test]
-fn 角丸cftの共通大梁と壁フェースも実外角を使い未知角rを推定しない() {
+fn 角丸鋼管の共通大梁と壁フェースも実外角を使い未知角rを推定しない() {
     let root2 = 2.0_f64.sqrt();
     let distance = 160.0 * root2 + 40.0;
     let delta = [-1200.0 / root2, 8400.0 / root2, 0.0];
     for reversed in [false, true] {
         let mut model = fixture(
-            SectionShape::CftBox {
+            SectionShape::SteelBox {
                 height: 400.0,
                 width: 400.0,
                 thick: 20.0,
@@ -704,7 +682,7 @@ fn 角丸cftの共通大梁と壁フェースも実外角を使い未知角rを�
                 distance,
             );
         }
-        model.sections[0].shape = Some(SectionShape::CftBox {
+        model.sections[0].shape = Some(SectionShape::SteelBox {
             height: 400.0,
             width: 400.0,
             thick: 20.0,

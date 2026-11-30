@@ -91,13 +91,9 @@ fn shape_of(sec: &Section) -> (ShapeCategory, f64, f64) {
             SectionShape::SteelLipChannel { thick, .. } => {
                 return (ShapeCategory::Other, thick, thick)
             }
-            SectionShape::CftBox { thick, .. } => return (ShapeCategory::Box, thick, thick),
-            SectionShape::CftPipe { thick, .. } => return (ShapeCategory::Pipe, thick, thick),
             SectionShape::RcBeamRect { .. }
             | SectionShape::RcColumnRect { .. }
             | SectionShape::RcColumnCircle { .. }
-            | SectionShape::SrcBeamRect { .. }
-            | SectionShape::SrcColumnRect { .. }
             | SectionShape::RcWall { .. }
             | SectionShape::RcSlab { .. } => return (ShapeCategory::Other, 0.0, 0.0),
         }
@@ -293,7 +289,7 @@ pub(crate) fn buckling_lengths_with_defaults(
     }
 }
 
-/// 通常S部材・SRC柱の座屈長さ（強軸、弱軸）[mm]。欠落した軸に節点間距離から得る既定値を用いる。
+/// S部材の座屈長さ（強軸、弱軸）[mm]。欠落した軸に節点間距離から得る既定値を用いる。
 pub fn frame_buckling_lengths(
     model: &sepika_core::model::Model,
     elem: &sepika_core::model::ElementData,
@@ -1633,7 +1629,6 @@ pub(crate) mod test_support {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }
     }

@@ -44,9 +44,8 @@ impl SectionMassProperties {
         main: Option<&Material>,
         rebar: Option<&Material>,
         shear_rebar: Option<&Material>,
-        steel: Option<&Material>,
     ) -> Self {
-        Self::try_from_section(section, main, rebar, shear_rebar, steel)
+        Self::try_from_section(section, main, rebar, shear_rebar)
             .unwrap_or_else(|error| panic!("断面質量特性を解決できません: {error}"))
     }
 
@@ -55,11 +54,10 @@ impl SectionMassProperties {
         main: Option<&Material>,
         rebar: Option<&Material>,
         shear_rebar: Option<&Material>,
-        steel: Option<&Material>,
     ) -> Result<Self, String> {
         section.validate_lip_channel()?;
         section.validate_shape_area()?;
-        validate_section_materials(section, main, rebar, shear_rebar, steel)?;
+        validate_section_materials(section, main, rebar, shear_rebar)?;
 
         validate_section_geometry(section)?;
 
@@ -126,12 +124,8 @@ impl SectionMassProperties {
                 geometry.iz,
             ));
         }
-        if matches!(shape, SectionShape::CftBox { .. }) {
-            shape.rounded_steel_properties()?;
-            shape.try_cft_core_props()?;
-        }
 
-        let properties = shaped_mass(shape, main, steel);
+        let properties = shaped_mass(shape, main);
         if valid_mass_properties(properties) {
             Ok(properties)
         } else {
@@ -158,7 +152,6 @@ pub fn validate_section_materials(
     main: Option<&Material>,
     rebar: Option<&Material>,
     shear_rebar: Option<&Material>,
-    steel: Option<&Material>,
 ) -> Result<(), String> {
     if let Some(material) = main {
         if !material.density.is_finite() || material.density < 0.0 {
@@ -196,55 +189,28 @@ pub fn validate_section_materials(
             | SectionShape::RcSlab { .. }
     );
     if concrete_shape && main.is_none() {
-        return Err(format!("RC/SRC断面{}の主材料が未設定です", section.name));
+        return Err(format!("RC断面{}の主材料が未設定です", section.name));
     }
     if concrete_shape
         && main.is_some_and(|material| material.category != super::MaterialCategory::Concrete)
     {
         return Err(format!(
-            "RC/SRC断面{}の主材料がコンクリートではありません",
+            "RC断面{}の主材料がコンクリートではありません",
             section.name
         ));
     }
 
-    if matches!(
-        shape,
-        SectionShape::SrcBeamRect { .. } | SectionShape::SrcColumnRect { .. }
-    ) {
-        let Some(main) = main else {
-            return Err(format!("SRC断面{}の主材料が未設定です", section.name));
-        };
-        if !matches!(
-            main.category,
-            super::MaterialCategory::Concrete | super::MaterialCategory::Steel
-        ) {
-            return Err(format!(
-                "SRC断面{}の主材料はコンクリートまたは鋼材である必要があります",
-                section.name
-            ));
-        }
-        if main.fc.is_none_or(|fc| !fc.is_finite() || fc <= 0.0) {
-            return Err(format!(
-                "SRC断面{}の主材料のコンクリート材料のFcが未設定または不正です",
-                section.name
-            ));
-        }
-    }
     if concrete_shape
         && main
             .and_then(|material| material.fc)
             .is_none_or(|fc| !fc.is_finite() || fc <= 0.0)
     {
         return Err(format!(
-            "RC/SRC断面{}のコンクリート材料のFcが未設定または不正です",
+            "RC断面{}のコンクリート材料のFcが未設定または不正です",
             section.name
         ));
     }
-    if (concrete_shape
-        || matches!(
-            shape,
-            SectionShape::SrcBeamRect { .. } | SectionShape::SrcColumnRect { .. }
-        ))
+    if concrete_shape
         && main.is_some_and(|material| !material.density.is_finite() || material.density <= 0.0)
     {
         return Err(format!(
@@ -262,42 +228,6 @@ pub fn validate_section_materials(
                 "鋼材断面{}の主材料が鋼材ではありません",
                 section.name
             ));
-        }
-    }
-
-    if matches!(
-        shape,
-        SectionShape::CftBox { .. } | SectionShape::CftPipe { .. }
-    ) {
-        let Some(main) = main else {
-            return Err(format!(
-                "CFT断面{}の充填コンクリート材料が未設定です",
-                section.name
-            ));
-        };
-        if main.category != super::MaterialCategory::Concrete {
-            return Err(format!(
-                "CFT断面{}の充填コンクリート材料がコンクリートではありません",
-                section.name
-            ));
-        }
-        if main.fc.is_none_or(|fc| !fc.is_finite() || fc <= 0.0) {
-            return Err(format!(
-                "CFT断面{}の充填コンクリートFcが未設定または不正です",
-                section.name
-            ));
-        }
-        let Some(steel) = steel else {
-            return Err(format!("CFT断面{}の鋼管材料が未設定です", section.name));
-        };
-        if steel.category != super::MaterialCategory::Steel {
-            return Err(format!(
-                "CFT断面{}の鋼管材料が鋼材ではありません",
-                section.name
-            ));
-        }
-        if !steel.density.is_finite() || steel.density <= 0.0 {
-            return Err(format!("CFT断面{}の鋼管材料の密度が不正です", section.name));
         }
     }
 
@@ -413,25 +343,6 @@ fn validate_section_geometry(section: &Section) -> Result<(), String> {
             )?;
             relation("width > 2 * thick", *width > 2.0 * *thick)?;
         }
-        SectionShape::CftBox {
-            height,
-            width,
-            thick,
-            horizontal_thick,
-            ..
-        } => {
-            dimensions.extend([
-                ("height", *height),
-                ("width", *width),
-                ("thick", *thick),
-                ("horizontal_thick", *horizontal_thick),
-            ]);
-            relation(
-                "height > 2 * horizontal_thick",
-                *height > 2.0 * *horizontal_thick,
-            )?;
-            relation("width > 2 * thick", *width > 2.0 * *thick)?;
-        }
         SectionShape::SteelAngle {
             leg_a,
             leg_b,
@@ -441,8 +352,7 @@ fn validate_section_geometry(section: &Section) -> Result<(), String> {
             relation("leg_a >= thick", *leg_a >= *thick)?;
             relation("leg_b >= thick", *leg_b >= *thick)?;
         }
-        SectionShape::SteelPipe { outer_dia, thick }
-        | SectionShape::CftPipe { outer_dia, thick } => {
+        SectionShape::SteelPipe { outer_dia, thick } => {
             dimensions.extend([("outer_dia", *outer_dia), ("thick", *thick)]);
             relation("outer_dia > 2 * thick", *outer_dia > 2.0 * *thick)?;
         }
@@ -474,10 +384,7 @@ fn validate_section_geometry(section: &Section) -> Result<(), String> {
             relation("lower_width >= web_thick", *lower_width >= *web_thick)?;
         }
         SectionShape::SteelLipChannel { .. } => {}
-        SectionShape::RcBeamRect { b, d, .. }
-        | SectionShape::RcColumnRect { b, d, .. }
-        | SectionShape::SrcBeamRect { b, d, .. }
-        | SectionShape::SrcColumnRect { b, d, .. } => {
+        SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
             dimensions.extend([("b", *b), ("d", *d)]);
         }
         SectionShape::RcColumnCircle { d, .. } => {
@@ -926,7 +833,6 @@ impl Model {
             self.element_material(elem),
             self.element_rebar_material(elem),
             self.element_shear_rebar_material(elem),
-            self.element_steel_material(elem),
         )
     }
 }
@@ -961,11 +867,7 @@ impl WeightedMass {
     }
 }
 
-fn shaped_mass(
-    shape: &SectionShape,
-    main: Option<&Material>,
-    steel: Option<&Material>,
-) -> SectionMassProperties {
+fn shaped_mass(shape: &SectionShape, main: Option<&Material>) -> SectionMassProperties {
     let main_density = main.map_or(0.0, |m| m.density);
     let rc_density = concrete_density(main, ConcreteComposition::Rc);
     let mut result = WeightedMass::default();
@@ -978,26 +880,6 @@ fn shaped_mass(
         SectionShape::RcColumnCircle { d, .. } => {
             let gross = circle_geometry(*d);
             result.add(rc_density, gross);
-        }
-        SectionShape::SrcBeamRect { b, d, .. } | SectionShape::SrcColumnRect { b, d, .. } => {
-            let gross = rectangle_geometry(*b, *d);
-            result.add(concrete_density(main, ConcreteComposition::Src), gross);
-        }
-        SectionShape::CftBox { .. } | SectionShape::CftPipe { .. } => {
-            let steel_geometry = GeometryMass {
-                area: shape.calc_area(),
-                iy: shape.calc_iy(),
-                iz: shape.calc_iz(),
-            };
-            result.add(steel.map_or(0.0, |m| m.density), steel_geometry);
-            if let Some(core) = shape.cft_core_props() {
-                let concrete = GeometryMass {
-                    area: core.area,
-                    iy: core.iy,
-                    iz: core.iz,
-                };
-                result.add(cft_core_density(main), concrete);
-            }
         }
         SectionShape::RcWall { thickness, .. } => {
             let gross = rectangle_geometry(1000.0, *thickness);
@@ -1044,10 +926,6 @@ fn circle_geometry(dia: f64) -> GeometryMass {
         iy: inertia.max(0.0),
         iz: inertia.max(0.0),
     }
-}
-
-fn cft_core_density(material: Option<&Material>) -> f64 {
-    material.map_or(0.0, Material::cft_core_mass_density)
 }
 
 fn concrete_density(material: Option<&Material>, composition: ConcreteComposition) -> f64 {
@@ -1127,7 +1005,6 @@ mod tests {
             Some(&material(0, MaterialCategory::Steel, 2.0, None)),
             None,
             None,
-            None,
         );
         assert_eq!(properties.mass_per_length, 200.0);
         assert_eq!(properties.rotary_inertia_y_per_length, 400.0);
@@ -1141,7 +1018,7 @@ mod tests {
             ..Section::zero(SectionId(0), "unassigned".into())
         };
         assert!(
-            SectionMassProperties::try_from_section(&section, None, None, None, None)
+            SectionMassProperties::try_from_section(&section, None, None, None)
                 .expect_err("正の断面諸元には主材料が必要")
                 .contains("主材料")
         );
@@ -1151,7 +1028,7 @@ mod tests {
     fn 形状なしでゼロ断面かつ主材料なしは意図的な無質量として許可する() {
         let section = Section::zero(SectionId(0), "massless".into());
         assert_eq!(
-            SectionMassProperties::try_from_section(&section, None, None, None, None).unwrap(),
+            SectionMassProperties::try_from_section(&section, None, None, None).unwrap(),
             SectionMassProperties::default()
         );
     }
@@ -1184,13 +1061,8 @@ mod tests {
             (Some(&main), Some(&main)),
             (Some(&changed_rebar), Some(&changed_rebar)),
         ] {
-            let actual = SectionMassProperties::from_section(
-                &section,
-                Some(&concrete),
-                rebar,
-                shear_rebar,
-                None,
-            );
+            let actual =
+                SectionMassProperties::from_section(&section, Some(&concrete), rebar, shear_rebar);
             assert_eq!(actual, expected);
         }
     }
@@ -1216,10 +1088,9 @@ mod tests {
         let section = shape.to_section(SectionId(0), "RC".into());
         let normal = material(0, MaterialCategory::Concrete, 1.0, Some(24.0));
         let high_strength = material(1, MaterialCategory::Concrete, 1.0, Some(42.0));
-        let normal_mass =
-            SectionMassProperties::from_section(&section, Some(&normal), None, None, None);
+        let normal_mass = SectionMassProperties::from_section(&section, Some(&normal), None, None);
         let high_strength_mass =
-            SectionMassProperties::from_section(&section, Some(&high_strength), None, None, None);
+            SectionMassProperties::from_section(&section, Some(&high_strength), None, None);
         assert!(high_strength_mass.mass_per_length > normal_mass.mass_per_length);
     }
 
@@ -1254,7 +1125,6 @@ mod tests {
                     Some(&concrete),
                     None,
                     shear_rebar,
-                    None,
                 )
                 .unwrap();
                 assert_eq!(
@@ -1266,160 +1136,6 @@ mod tests {
                     }
                 );
             }
-        }
-    }
-
-    #[test]
-    fn srcは内蔵鉄骨をコンクリート領域へ二重計上しない() {
-        use crate::section_shape::{BeamStirrup, RcBeamRebar, SectionShape};
-
-        let shape = SectionShape::SrcBeamRect {
-            b: 600.0,
-            d: 600.0,
-            rebar: RcBeamRebar {
-                main_dia: crate::section_shape::RebarSize::DiameterMm(22.0),
-                top: vec![],
-                bottom: vec![],
-                cover: 50.0,
-                stirrup: BeamStirrup {
-                    dia: crate::section_shape::RebarSize::DiameterMm(10.0),
-                    pitch: 100.0,
-                    legs: 2,
-                },
-            },
-            steel_height: 400.0,
-            steel_width: 200.0,
-            steel_web_thick: 9.0,
-            steel_flange_thick: 12.0,
-            steel_manufacture: Default::default(),
-        };
-        let section = shape.to_section(SectionId(0), "SRC".into());
-        let concrete = material(0, MaterialCategory::Concrete, 2.0, Some(24.0));
-        let steel = material(1, MaterialCategory::Steel, 8.0, None);
-        let rebar = material(2, MaterialCategory::Rebar, 8.0, None);
-        let properties = SectionMassProperties::from_section(
-            &section,
-            Some(&concrete),
-            Some(&rebar),
-            Some(&rebar),
-            Some(&steel),
-        );
-        let expected = concrete_density(Some(&concrete), ConcreteComposition::Src) * 600.0 * 600.0;
-        assert!((properties.mass_per_length - expected).abs() < 1e-9);
-        let heavier_steel = material(1, MaterialCategory::Steel, 100.0, None);
-        let changed = SectionMassProperties::from_section(
-            &section,
-            Some(&concrete),
-            Some(&rebar),
-            Some(&rebar),
-            Some(&heavier_steel),
-        );
-        assert_eq!(properties, changed);
-    }
-
-    #[test]
-    fn cftは主材料のfcからコア密度を導く() {
-        let shape = SectionShape::CftBox {
-            corner_r: Some(0.0),
-            height: 400.0,
-            width: 400.0,
-            thick: 12.0,
-            horizontal_thick: 12.0,
-        };
-        let section = shape.to_section(SectionId(0), "CFT".into());
-        let concrete = material(0, MaterialCategory::Concrete, 2.0, Some(24.0));
-        let steel = material(1, MaterialCategory::Steel, 8.0, None);
-        let properties = SectionMassProperties::from_section(
-            &section,
-            Some(&concrete),
-            None,
-            None,
-            Some(&steel),
-        );
-        let core = shape.cft_core_props().unwrap();
-        let rho_core = cft_core_density(Some(&concrete));
-        let expected = 8.0 * shape.calc_area() + rho_core * core.area;
-        assert!((properties.mass_per_length - expected).abs() < 1e-9);
-        assert!((rho_core - 23.0e-6 / crate::units::GRAVITY_MM_S2).abs() < 1e-18);
-    }
-
-    #[test]
-    fn cftはfc未設定なら質量特性を解決できない() {
-        let shape = SectionShape::CftBox {
-            corner_r: Some(0.0),
-            height: 400.0,
-            width: 400.0,
-            thick: 12.0,
-            horizontal_thick: 12.0,
-        };
-        let section = shape.to_section(SectionId(0), "CFT".into());
-        let concrete = material(0, MaterialCategory::Concrete, 2.0, None);
-        let steel = material(1, MaterialCategory::Steel, 8.0, None);
-        let error = SectionMassProperties::try_from_section(
-            &section,
-            Some(&concrete),
-            None,
-            None,
-            Some(&steel),
-        )
-        .expect_err("Fc未設定のCFTは質量を計算してはならない");
-        assert!(error.contains("CFT"));
-    }
-
-    #[test]
-    fn cftの主材料が鋼材ならエラーになる() {
-        let shape = SectionShape::CftBox {
-            corner_r: Some(0.0),
-            height: 400.0,
-            width: 400.0,
-            thick: 12.0,
-            horizontal_thick: 12.0,
-        };
-        let section = shape.to_section(SectionId(0), "CFT".into());
-        let steel = material(0, MaterialCategory::Steel, 8.0, None);
-        let concrete = material(1, MaterialCategory::Concrete, 2.4e-9, Some(24.0));
-        let error = SectionMassProperties::try_from_section(
-            &section,
-            Some(&steel),
-            None,
-            None,
-            Some(&concrete),
-        )
-        .expect_err("CFTの主材料に鋼材を使ってはならない");
-        assert!(error.contains("コンクリート"));
-    }
-
-    #[test]
-    fn cftはfcの非有限値を受け付けない() {
-        let shape = SectionShape::CftBox {
-            corner_r: Some(0.0),
-            height: 400.0,
-            width: 400.0,
-            thick: 12.0,
-            horizontal_thick: 12.0,
-        };
-        let section = shape.to_section(SectionId(0), "CFT".into());
-        let mut concrete = material(0, MaterialCategory::Concrete, 2.0, Some(24.0));
-        let steel = material(1, MaterialCategory::Steel, 8.0, None);
-        assert!(SectionMassProperties::try_from_section(
-            &section,
-            Some(&concrete),
-            None,
-            None,
-            Some(&steel),
-        )
-        .is_ok());
-        for fc in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            concrete.fc = Some(fc);
-            let error = SectionMassProperties::try_from_section(
-                &section,
-                Some(&concrete),
-                None,
-                None,
-                Some(&steel),
-            )
-            .unwrap_err();
-            assert!(error.contains("充填コンクリートFc"), "{fc}: {error}");
         }
     }
 
@@ -1446,7 +1162,6 @@ mod tests {
             let error = SectionMassProperties::try_from_section(
                 &section,
                 Some(&material(0, MaterialCategory::Steel, density, None)),
-                None,
                 None,
                 None,
             )
@@ -1478,7 +1193,6 @@ mod tests {
         let error = SectionMassProperties::try_from_section(
             &section,
             Some(&material(0, MaterialCategory::Concrete, 2.4e-9, None)),
-            None,
             None,
             None,
         )
@@ -1515,26 +1229,6 @@ mod tests {
                 d: 400.0,
                 rebar: new_circle_rebar(8),
             },
-            SectionShape::SrcColumnRect {
-                b: 400.0,
-                d: 400.0,
-                rebar: new_column_rebar(),
-                steel_height: 200.0,
-                steel_width: 200.0,
-                steel_web_thick: 9.0,
-                steel_flange_thick: 12.0,
-                steel_manufacture: Default::default(),
-            },
-            SectionShape::SrcBeamRect {
-                b: 400.0,
-                d: 600.0,
-                rebar: beam,
-                steel_height: 300.0,
-                steel_width: 200.0,
-                steel_web_thick: 9.0,
-                steel_flange_thick: 12.0,
-                steel_manufacture: Default::default(),
-            },
             SectionShape::RcWall {
                 thickness: 150.0,
                 pwh_ratio: None,
@@ -1544,68 +1238,32 @@ mod tests {
             SectionShape::RcSlab { thickness: 150.0 },
         ];
         for (index, shape) in shapes.into_iter().enumerate() {
-            let src = matches!(
-                shape,
-                SectionShape::SrcColumnRect { .. } | SectionShape::SrcBeamRect { .. }
-            );
-            let section = shape.to_section(SectionId(index as u32), "RC/SRC".into());
+            let section = shape.to_section(SectionId(index as u32), "RC".into());
             let concrete = material(0, MaterialCategory::Concrete, 2.4e-9, Some(24.0));
             assert!(
-                SectionMassProperties::try_from_section(
-                    &section,
-                    Some(&concrete),
-                    None,
-                    None,
-                    None,
-                )
-                .is_ok(),
+                SectionMassProperties::try_from_section(&section, Some(&concrete), None, None,)
+                    .is_ok(),
                 "{shape:?}"
             );
-            let error = SectionMassProperties::try_from_section(&section, None, None, None, None)
-                .unwrap_err();
+            let error =
+                SectionMassProperties::try_from_section(&section, None, None, None).unwrap_err();
             assert!(error.contains("主材料"), "{shape:?}: {error}");
             let invalid_fc = material(0, MaterialCategory::Concrete, 2.4e-9, Some(0.0));
-            let error = SectionMassProperties::try_from_section(
-                &section,
-                Some(&invalid_fc),
-                None,
-                None,
-                None,
-            )
-            .unwrap_err();
+            let error =
+                SectionMassProperties::try_from_section(&section, Some(&invalid_fc), None, None)
+                    .unwrap_err();
             assert!(error.contains("Fc"), "{shape:?}: {error}");
             for density in [2.4e-9, 8.0] {
                 let steel_fc = material(0, MaterialCategory::Steel, density, Some(24.0));
-                let result = SectionMassProperties::try_from_section(
-                    &section,
-                    Some(&steel_fc),
-                    None,
-                    None,
-                    None,
-                );
-                assert_eq!(
-                    result.is_ok(),
-                    src,
-                    "{shape:?}, density={density}: {result:?}"
-                );
+                let result =
+                    SectionMassProperties::try_from_section(&section, Some(&steel_fc), None, None);
+                assert!(result.is_err(), "{shape:?}, density={density}: {result:?}");
             }
             let steel_no_fc = material(0, MaterialCategory::Steel, 8.0, None);
-            let error = SectionMassProperties::try_from_section(
-                &section,
-                Some(&steel_no_fc),
-                None,
-                None,
-                None,
-            )
-            .unwrap_err();
-            assert!(
-                error.contains(if src {
-                    "主材料"
-                } else {
-                    "コンクリート"
-                }),
-                "{shape:?}: {error}"
-            );
+            let error =
+                SectionMassProperties::try_from_section(&section, Some(&steel_no_fc), None, None)
+                    .unwrap_err();
+            assert!(error.contains("コンクリート"), "{shape:?}: {error}");
         }
     }
 
@@ -1644,7 +1302,6 @@ mod tests {
                 Some(&material(0, MaterialCategory::Concrete, 2.4e-9, Some(24.0))),
                 None,
                 None,
-                None,
             )
             .is_err());
         }
@@ -1659,9 +1316,7 @@ mod tests {
                 iz,
                 ..Section::zero(SectionId(0), "invalid-properties".into())
             };
-            assert!(
-                SectionMassProperties::try_from_section(&section, None, None, None, None).is_err()
-            );
+            assert!(SectionMassProperties::try_from_section(&section, None, None, None).is_err());
         }
     }
 
@@ -1686,14 +1341,9 @@ mod tests {
         };
         let section = shape.to_section(SectionId(0), "RC矩形".into());
         let concrete = material(0, MaterialCategory::Concrete, 2.4e-9, Some(24.0));
-        assert!(SectionMassProperties::try_from_section(
-            &section,
-            Some(&concrete),
-            None,
-            None,
-            None
-        )
-        .is_ok());
+        assert!(
+            SectionMassProperties::try_from_section(&section, Some(&concrete), None, None).is_ok()
+        );
     }
 
     #[test]
@@ -1704,51 +1354,9 @@ mod tests {
         };
         let section = shape.to_section(SectionId(0), "RC円形".into());
         let concrete = material(0, MaterialCategory::Concrete, 2.4e-9, Some(24.0));
-        assert!(SectionMassProperties::try_from_section(
-            &section,
-            Some(&concrete),
-            None,
-            None,
-            None
-        )
-        .is_ok());
-    }
-
-    #[test]
-    fn srcの母断面外内蔵鉄骨でも質量特性を解決する() {
-        use crate::section_shape::{BeamStirrup, RcBeamRebar};
-
-        let shape = SectionShape::SrcBeamRect {
-            b: 400.0,
-            d: 400.0,
-            rebar: RcBeamRebar {
-                main_dia: crate::section_shape::RebarSize::DiameterMm(0.0),
-                top: vec![],
-                bottom: vec![],
-                cover: 40.0,
-                stirrup: BeamStirrup {
-                    dia: crate::section_shape::RebarSize::DiameterMm(0.0),
-                    pitch: 0.0,
-                    legs: 0,
-                },
-            },
-            steel_height: 500.0,
-            steel_width: 200.0,
-            steel_web_thick: 9.0,
-            steel_flange_thick: 12.0,
-            steel_manufacture: Default::default(),
-        };
-        let section = shape.to_section(SectionId(0), "SRC".into());
-        let concrete = material(0, MaterialCategory::Concrete, 2.4e-9, Some(24.0));
-        let steel = material(1, MaterialCategory::Steel, 8.0, None);
-        assert!(SectionMassProperties::try_from_section(
-            &section,
-            Some(&concrete),
-            None,
-            None,
-            Some(&steel),
-        )
-        .is_ok());
+        assert!(
+            SectionMassProperties::try_from_section(&section, Some(&concrete), None, None).is_ok()
+        );
     }
 
     #[test]
@@ -1763,13 +1371,9 @@ mod tests {
             flange_thick: 12.0,
         }
         .to_section(SectionId(0), "H".into());
-        assert!(SectionMassProperties::try_from_section(&h, None, None, None, None).is_err());
-        assert!(
-            SectionMassProperties::try_from_section(&h, Some(&concrete), None, None, None).is_err()
-        );
-        assert!(
-            SectionMassProperties::try_from_section(&h, Some(&steel), None, None, None).is_ok()
-        );
+        assert!(SectionMassProperties::try_from_section(&h, None, None, None).is_err());
+        assert!(SectionMassProperties::try_from_section(&h, Some(&concrete), None, None).is_err());
+        assert!(SectionMassProperties::try_from_section(&h, Some(&steel), None, None).is_ok());
 
         for shape in [
             SectionShape::SteelH {
@@ -1795,14 +1399,10 @@ mod tests {
                 shape: Some(shape),
                 ..Section::zero(SectionId(1), "invalid-steel".into())
             };
-            assert!(SectionMassProperties::try_from_section(
-                &section,
-                Some(&steel),
-                None,
-                None,
-                None,
-            )
-            .is_err());
+            assert!(
+                SectionMassProperties::try_from_section(&section, Some(&steel), None, None,)
+                    .is_err()
+            );
         }
     }
 
@@ -1823,7 +1423,6 @@ mod tests {
             Some(&concrete),
             Some(&rebar),
             None,
-            None,
         )
         .is_ok());
         let slab =
@@ -1833,7 +1432,6 @@ mod tests {
             Some(&concrete),
             Some(&rebar),
             None,
-            None,
         )
         .is_ok());
         for section in [wall, slab] {
@@ -1841,7 +1439,6 @@ mod tests {
                 &section,
                 Some(&concrete),
                 Some(&steel),
-                None,
                 None,
             )
             .is_ok());
@@ -1873,15 +1470,14 @@ mod tests {
         };
         let section = shape.to_section(SectionId(0), "RC".into());
         let concrete = material(0, MaterialCategory::Concrete, 0.0, Some(24.0));
-        let error =
-            SectionMassProperties::try_from_section(&section, Some(&concrete), None, None, None)
-                .unwrap_err();
+        let error = SectionMassProperties::try_from_section(&section, Some(&concrete), None, None)
+            .unwrap_err();
         assert!(error.contains("密度が不正"));
     }
     #[test]
     fn rounded_material_mass_and_rotary_inertias_match_independent_geometry() {
         let steel = material(0, MaterialCategory::Steel, 7.85e-9, None);
-        let concrete = material(1, MaterialCategory::Concrete, 2.4e-9, Some(24.0));
+        let _concrete = material(1, MaterialCategory::Concrete, 2.4e-9, Some(24.0));
         let rho_c = 23.0e-6 / 9806.65;
         for (shape, reference, core) in [
             (
@@ -1906,28 +1502,11 @@ mod tests {
                 [15170.79632679, 517817051.0231, 237343309.2454],
                 [0.0; 3],
             ),
-            (
-                SectionShape::CftBox {
-                    height: 500.0,
-                    width: 300.0,
-                    thick: 10.0,
-                    horizontal_thick: 10.0,
-                    corner_r: Some(30.0),
-                },
-                [15170.79632679, 517817051.0231, 237343309.2454],
-                [134056.6370614, 2561426897.480, 871767904.0575],
-            ),
         ] {
             let section = shape.to_section(SectionId(0), "独立積分断面".into());
-            let cft = section.is_cft();
-            let actual = SectionMassProperties::try_from_section(
-                &section,
-                Some(if cft { &concrete } else { &steel }),
-                None,
-                None,
-                cft.then_some(&steel),
-            )
-            .unwrap();
+            let actual =
+                SectionMassProperties::try_from_section(&section, Some(&steel), None, None)
+                    .unwrap();
             let expected = [
                 steel.density * reference[0] + rho_c * core[0],
                 steel.density * reference[1] + rho_c * core[1],

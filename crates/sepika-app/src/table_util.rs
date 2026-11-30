@@ -39,7 +39,7 @@ const SAMPLE_ID: &str = "00000";
 const SAMPLE_NUM: &str = "-00000.00";
 const SAMPLE_WIDE_NUM: &str = "00000 × 00000";
 const SAMPLE_LABEL: &str = "PH000";
-const SAMPLE_NAME: &str = "STKR400(SRC)";
+const SAMPLE_NAME: &str = "STKR400";
 const SAMPLE_TEXT: &str = "BOX-300x300x12 (溶接組立)";
 const SAMPLE_ACTIONS: &str = "🗑";
 

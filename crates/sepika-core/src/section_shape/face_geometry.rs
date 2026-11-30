@@ -1,4 +1,4 @@
-use super::{types::validate_src_steel_fit, SectionShape};
+use super::SectionShape;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Primitive {
@@ -202,55 +202,8 @@ impl SectionGeometry {
             parts.push((Primitive::Rectangle { y, z }, material));
         };
         match *shape {
-            SectionShape::RcBeamRect { b, d, .. }
-            | SectionShape::RcColumnRect { b, d, .. }
-            | SectionShape::SrcBeamRect { b, d, .. }
-            | SectionShape::SrcColumnRect { b, d, .. } => {
+            SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
                 rect([-d / 2.0, d / 2.0], [-b / 2.0, b / 2.0], Some(0));
-                if let SectionShape::SrcBeamRect {
-                    steel_height: h,
-                    steel_width: w,
-                    steel_web_thick: tw,
-                    steel_flange_thick: tf,
-                    ..
-                }
-                | SectionShape::SrcColumnRect {
-                    steel_height: h,
-                    steel_width: w,
-                    steel_web_thick: tw,
-                    steel_flange_thick: tf,
-                    ..
-                } = *shape
-                {
-                    validate_src_steel_fit(b, d, h, w, tw, tf)?;
-                    rect([-h / 2.0, -h / 2.0 + tf], [-w / 2.0, w / 2.0], Some(1));
-                    rect([h / 2.0 - tf, h / 2.0], [-w / 2.0, w / 2.0], Some(1));
-                    rect(
-                        [-h / 2.0 + tf, h / 2.0 - tf],
-                        [-tw / 2.0, tw / 2.0],
-                        Some(1),
-                    );
-                }
-            }
-            SectionShape::CftBox {
-                height: h,
-                width: w,
-                thick: t,
-                horizontal_thick: t2,
-                corner_r,
-            } => {
-                if t <= 0.0 || t2 <= 0.0 || 2.0 * t >= w || 2.0 * t2 >= h {
-                    return Err("CFT鋼管厚が不正です".into());
-                }
-                let r = corner_r.ok_or("角形 CFT の角Rが未知です")?;
-                rounded_rectangle(&mut parts, h, w, r, Some(0));
-                rounded_rectangle(
-                    &mut parts,
-                    h - 2.0 * t2,
-                    w - 2.0 * t,
-                    (r - t).max(0.0),
-                    Some(1),
-                );
             }
             SectionShape::SteelH {
                 height: h,
@@ -336,10 +289,6 @@ impl SectionGeometry {
             SectionShape::SteelPipe {
                 outer_dia: d,
                 thick: t,
-            }
-            | SectionShape::CftPipe {
-                outer_dia: d,
-                thick: t,
             } => {
                 if t <= 0.0 {
                     return Err("鋼管厚が不正です".into());
@@ -356,11 +305,7 @@ impl SectionGeometry {
                         center: [0.0; 2],
                         radius: d / 2.0 - t,
                     },
-                    if matches!(shape, SectionShape::CftPipe { .. }) {
-                        Some(1)
-                    } else {
-                        None
-                    },
+                    { None },
                 ));
             }
             SectionShape::SteelBox {
@@ -500,20 +445,6 @@ mod face_tests {
                 horizontal_thick: 10.0,
                 corner_r: Some(5.0),
             },
-            SectionShape::CftBox {
-                height: 500.0,
-                width: 300.0,
-                thick: 10.0,
-                horizontal_thick: 10.0,
-                corner_r: Some(30.0),
-            },
-            SectionShape::CftBox {
-                height: 400.0,
-                width: 400.0,
-                thick: 10.0,
-                horizontal_thick: 10.0,
-                corner_r: Some(200.0),
-            },
         ] {
             let geometry = SectionGeometry::of(&shape).unwrap();
             let mut breaks: Vec<_> = geometry
@@ -556,7 +487,7 @@ mod face_tests {
                 }
             }
             let steel = shape.rounded_steel_properties().unwrap().unwrap();
-            let core = shape.rounded_core_properties().unwrap();
+            let core: Option<crate::section_shape::RoundedSectionProperties> = None;
             for (i, p) in [Some(steel), core].into_iter().enumerate() {
                 if let Some(p) = p {
                     for (actual, expected) in result[i].into_iter().zip([p.area, p.iy, p.iz]) {
@@ -574,10 +505,6 @@ mod face_tests {
     fn 中空断面は内面でなく外側フェースを使い丸角も実形状で求める() {
         for shape in [
             SectionShape::SteelPipe {
-                outer_dia: 400.0,
-                thick: 20.0,
-            },
-            SectionShape::CftPipe {
                 outer_dia: 400.0,
                 thick: 20.0,
             },

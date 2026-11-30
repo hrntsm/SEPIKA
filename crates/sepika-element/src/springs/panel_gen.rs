@@ -1,13 +1,12 @@
 //! 仕口パネル要素の自動生成（準備計算の前処理）。
 //!
-//! S 造（CFT を除く）の柱梁接合節点を検出し、[`ElementKind::PanelZone`] の要素を
+//! S 造の柱梁接合節点を検出し、[`ElementKind::PanelZone`] の要素を
 //! モデルへ生成する。解析に先立って 1 回適用する冪等な前処理である。
 //!
 //! # 生成条件
 //!
 //! 柱とはりが 1 本以上ずつ取り付き、それらがすべて S 系で、諸元を解決できる
-//! 柱があり `Ve` が正の節点である。取り付く柱に CFT が 1 本でもある接合部は
-//! 対象外とする。
+//! 柱があり、実効体積が正の節点を対象とする。
 //!
 //! # パネル分のオフセットをモデルへ書き込む
 //!
@@ -340,7 +339,7 @@ mod tests {
     use sepika_core::model::MaterialCategory;
     use sepika_core::model::{FrameSectionUse, Material, Node, Section};
     use sepika_core::panel_zone::resolve_panel_joint;
-    use sepika_core::panel_zone::PanelGeometry;
+
     use sepika_core::section_shape::SectionShape;
 
     fn h_shape(height: f64, width: f64, tw: f64, tf: f64) -> SectionShape {
@@ -379,7 +378,6 @@ mod tests {
             shape: Some(shape),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }
     }
@@ -594,36 +592,7 @@ mod tests {
         assert_eq!(model.elements.len(), 2);
     }
 
-    /// CFT 柱の接合部にはパネルを設けない（充填コンクリートと通しダイアフラムが
-    /// 接合部のせん断挙動に関与し、鋼管のみの実効体積では剛性を表せないため）。
-    /// 断面検定は CFT も対象に含めるため、検定側の判定とは分かれる。
-    #[test]
-    fn test_cft_column_is_not_modeling_target() {
-        for shape in [
-            SectionShape::CftBox {
-                corner_r: Some(0.0),
-                height: 400.0,
-                width: 400.0,
-                thick: 16.0,
-                horizontal_thick: 16.0,
-            },
-            SectionShape::CftPipe {
-                outer_dia: 400.0,
-                thick: 12.0,
-            },
-        ] {
-            let mut model = l_frame(shape);
-            let panels = apply_auto_panel_zones(&mut model).unwrap();
-            assert!(panels.is_empty(), "CFT 柱はモデル化の対象外");
-            assert_eq!(model.elements.len(), 2, "パネル要素は生成されない");
-
-            let geom = PanelGeometry::from_column(&model.sections[1]).expect("諸元は解決できる");
-            assert!(geom.filled, "モデル化対象ではない");
-            assert!(geom.effective_volume(500.0) > 0.0, "検定用の Ve は求まる");
-        }
-    }
-
-    /// 角形鋼管・円形鋼管（CFT でない S 造）はモデル化の対象になる。
+    /// 角形鋼管・円形鋼管はモデル化の対象になる。
     #[test]
     fn test_steel_tube_columns_are_modeling_targets() {
         for shape in [
@@ -716,13 +685,8 @@ mod tests {
             if disabled {
                 candidate.panel_zone = PanelZoneMode::None;
             } else {
-                candidate.sections[1].shape = Some(SectionShape::CftBox {
-                    height: 400.0,
-                    width: 200.0,
-                    thick: 12.0,
-                    horizontal_thick: 12.0,
-                    corner_r: Some(0.0),
-                });
+                candidate.sections[0].shape = Some(rc_shape(400.0, 600.0));
+                candidate.sections[0].material = Some(MaterialId(1));
             }
             apply_auto_panel_zones(&mut candidate).unwrap();
             assert!(candidate
