@@ -31,3 +31,7 @@ Windows、Rust stable 1.100.1 で実行した。公開確定応答・通常検�
 - cargo fmt -p sepika-core -p sepika-design-jp -p sepika-solver -p sepika-app -- --check、xtask check-docs、mdbook build docs
 
   成功。
+
+## 検定断面の表示
+
+検定表で「i端」「中央」「j端」と数値位置が同じセルに表示され、CSVの「検定断面」列が各行の数値位置・検定比に対応することを確認した。SRC大梁の非対称な材端フェースとハンチ端・継手、算定できない行の断面名も確認した。表示修正後の sepika-app（GUI有効）・sepika-design-jp の回帰テストは2,651件成功、失敗0件、既定の除外4件。両クレートの Clippy、文書リンク検査、mdBook ビルドは成功。
