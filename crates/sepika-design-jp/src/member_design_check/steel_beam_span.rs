@@ -100,7 +100,10 @@ pub(super) fn bending_span(
                 loads.recover_strong_bending_span(elem, ctx.length, demand, forces)
             }
         }?;
-        return Ok(RecoveredBending::Single(span.into()));
+        return Ok(RecoveredBending::Single {
+            diagram: beam_diagram(&span),
+            cuts: span.demand_peaks,
+        });
     }
     if count > 10_000 {
         return Err("等間隔横補剛本数が通常検定の上限（10,000）を超えています".into());
@@ -127,35 +130,34 @@ pub(super) fn bending_span(
                 bounds_mm: [bounds[0], bounds[1]],
                 bounds_xi: [bounds[0] / ctx.length, bounds[1] / ctx.length],
                 length_mm,
-                span: span.into(),
+                diagram: beam_diagram(&span),
+                boundary_cuts: span
+                    .demand_peaks
+                    .into_iter()
+                    .filter(|cut| cut.x_mm == bounds[0] || cut.x_mm == bounds[1])
+                    .collect(),
             })
             .collect(),
     ))
 }
 
-impl From<sepika_element::frame::member_load::FrameStrongBendingSpan> for SteelBeamSpan {
-    fn from(span: sepika_element::frame::member_load::FrameStrongBendingSpan) -> Self {
-        let diagram = if span.interior_maximum {
-            SteelBeamMomentDiagram::InteriorMaximum
-        } else if span.monotonic {
-            SteelBeamMomentDiagram::Monotonic(span.end_moments_nmm)
-        } else {
-            SteelBeamMomentDiagram::Unverified
-        };
-        Self {
-            diagram,
-            demand_peaks: span.demand_peaks,
-        }
+fn beam_diagram(
+    span: &sepika_element::frame::member_load::FrameStrongBendingSpan,
+) -> SteelBeamMomentDiagram {
+    if span.interior_maximum {
+        SteelBeamMomentDiagram::InteriorMaximum
+    } else if span.monotonic {
+        SteelBeamMomentDiagram::Monotonic(span.end_moments_nmm)
+    } else {
+        SteelBeamMomentDiagram::Unverified
     }
 }
 
-pub(super) struct SteelBeamSpan {
-    pub diagram: SteelBeamMomentDiagram,
-    pub demand_peaks: Vec<FrameStrongBendingPeak>,
-}
-
 pub(super) enum RecoveredBending {
-    Single(SteelBeamSpan),
+    Single {
+        diagram: SteelBeamMomentDiagram,
+        cuts: Vec<FrameStrongBendingPeak>,
+    },
     Multiple(Vec<SteelBeamInterval>),
 }
 
@@ -163,12 +165,18 @@ pub(super) struct SteelBeamInterval {
     pub bounds_mm: [f64; 2],
     pub bounds_xi: [f64; 2],
     pub length_mm: f64,
-    pub span: SteelBeamSpan,
+    pub diagram: SteelBeamMomentDiagram,
+    pub boundary_cuts: Vec<FrameStrongBendingPeak>,
 }
 
 pub(super) enum GroupBending {
-    WithoutWholeSpan { length_mm: Option<f64> },
-    Whole { length_mm: f64, span: SteelBeamSpan },
+    WithoutWholeSpan {
+        length_mm: Option<f64>,
+    },
+    Whole {
+        length_mm: f64,
+        diagram: SteelBeamMomentDiagram,
+    },
 }
 
 struct GroupMember<'a> {
@@ -490,40 +498,20 @@ fn grouped_bending_span(
 
     let demand = [faces[0], total_mm - faces[1]];
     let loads: Vec<_> = loads.iter().map(|(factor, load)| (*factor, load)).collect();
-    let span = SteelBeamSpan::from(frame_strong_bending_span_mm(
+    let span = frame_strong_bending_span_mm(
         &outer_frame.expect("一本部材の構成要素あり"),
         total_mm,
         demand,
         &loads,
         &rows,
-    )?);
+    )?;
+    let diagram = beam_diagram(&span);
     spans.extend(members.into_iter().map(|member| {
-        let demand_peaks = span
-            .demand_peaks
-            .iter()
-            .filter_map(|peak| {
-                if !(member.start_mm..=member.end_mm).contains(&peak.x_mm) {
-                    return None;
-                }
-                let x_mm = (peak.x_mm - member.start_mm).clamp(0.0, member.length_mm);
-                Some(FrameStrongBendingPeak {
-                    xi: x_mm / member.length_mm,
-                    x_mm,
-                    left: peak.left,
-                    right: peak.right.clone(),
-                    is_i_face: peak.is_i_face,
-                    is_j_face: peak.is_j_face,
-                })
-            })
-            .collect();
         (
             member.elem.id,
             Ok(GroupBending::Whole {
                 length_mm: total_mm,
-                span: SteelBeamSpan {
-                    diagram: span.diagram,
-                    demand_peaks,
-                },
+                diagram,
             }),
         )
     }));

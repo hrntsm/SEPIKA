@@ -36,7 +36,10 @@ pub use rc_column_ductility::{
 };
 use rc_column_long_term_shear::{missing_design_positions, ColumnShearLoads};
 
-use crate::design_position::{design_positions, is_near_design_position};
+use crate::design_position::{
+    design_positions, girder_positions_at_confirmed_faces, is_near_design_position,
+    normal_design_positions,
+};
 use crate::{
     beam_has_attached_slab, checker_for, girder_deflection, BondMethod, CheckOutcome, CheckResult,
     DesignCheck, DesignCtx, LoadTerm, MemberForcesAt, MemberKind, QdMethod, SeismicQd,
@@ -387,7 +390,8 @@ pub fn validate_model_steel_inputs(model: &Model) -> Result<(), String> {
 /// 呼出側が指定した断面力を使う低水準の許容応力度検定。解析結果の由来は認定しない。
 ///
 /// 部材ループ（DesignCtx 組み立て → 危険断面位置での検定）のほか、
-/// 大梁の長期たわみと節点単位検定も含む。床の小梁・スラブ設計は
+/// 大梁の長期たわみと節点単位検定も含む。大梁・柱の通常断面検定は部材全長の適否を示さない。
+/// 床の小梁・スラブ設計は
 /// 呼び出し側（`sepika-app`）の責務とする。鋼材入力不備は対象ID付きエラー。
 pub fn run_member_design_checks(
     model: &Model,
@@ -399,12 +403,17 @@ pub fn run_member_design_checks(
 }
 
 /// 計算モデルと一体の線形静的結果から許容応力度検定を実行する。
-/// 鋼梁の区間応答には結果に結び付いた実効荷重を使い、呼出側から渡された荷重係数では上書きしない。
+/// 大梁・柱の通常断面検定は、準備済みモデルの検定断面の局所断面力を使う。結果は部材全長の適否を示さない。
+/// 補剛区間には結果に結び付いた実効荷重を使い、呼出側の係数では上書きしない。
 pub fn run_confirmed_static_member_design_checks(
     solved: &ConfirmedStaticResult<'_>,
     options: &MemberDesignCheckOptions<'_>,
 ) -> Result<MemberDesignCheckReport, String> {
+    let result = solved.result();
     let options = MemberDesignCheckOptions {
+        rc_column_face_forces: &result.rc_column_face_forces,
+        rc_beam_qd1_face_forces: &result.girder_column_face_forces,
+        rc_beam_qd1_haunch_load_terms: Some(solved.effective_terms()),
         steel_beam_span_load_terms: Some(solved.effective_terms()),
         saved_steel_beam_load_terms: None,
         steel_beam_span_source_error: None,
@@ -453,7 +462,8 @@ fn run_member_design_checks_impl(
         .saved_steel_beam_load_terms
         .map(|terms| StaticMemberLoads::from_terms(model, Some(terms)));
     let beam_span_loads = saved_beam_loads.as_ref().unwrap_or(&steel_column_loads);
-    let confirmed_beam_responses = solved.map(ConfirmedStaticResult::member_responses);
+    let confirmed_responses = solved.map(ConfirmedStaticResult::member_responses);
+    let prepared_sections = solved.is_some() || options.steel_beam_span_source_error.is_some();
     let mut haunch_span_loads = None;
     let mut column_mechanism_topology = None;
     let mut rc_beam_adjacency = None;
@@ -550,6 +560,7 @@ fn run_member_design_checks_impl(
     let mut unavailable_src_ids = HashSet::new();
     let mut unavailable_beam_ids = HashSet::new();
     let mut unavailable_steel_column_ids = HashSet::new();
+    let mut unavailable_frame_ids = HashSet::new();
     for elem in model
         .elements
         .iter()
@@ -590,7 +601,35 @@ fn run_member_design_checks_impl(
             ));
             continue;
         }
+        let kind = MemberKind::try_of_element(elem, model);
         if structure != StructureKind::S || !crate::steel::is_symmetric_h_section(sec) {
+            if row_count != 1
+                && matches!(kind, Ok(MemberKind::Girder | MemberKind::Column))
+                && !rc_column_geometry.contains_key(&elem.id)
+                && !(requires_column_envelope && is_rc_column_target(model, elem))
+                && prepared_sections
+                && unavailable_frame_ids.insert(elem.id)
+            {
+                let reason = if row_count == 0 {
+                    "部材の解析断面力がありません"
+                } else {
+                    "部材の解析断面力が重複し、一意の解析応答を確認できません"
+                };
+                for pos in normal_design_positions(
+                    elem,
+                    model,
+                    model.member_length(elem),
+                    structure == StructureKind::S && kind == Ok(MemberKind::Girder),
+                ) {
+                    member_checks.push((
+                        elem.id,
+                        pos,
+                        CheckOutcome::Skipped {
+                            reason: reason.into(),
+                        },
+                    ));
+                }
+            }
             continue;
         }
         if row_count != 1
@@ -636,7 +675,7 @@ fn run_member_design_checks_impl(
         } else {
             steel_beam_span::requires_bending_span(sec, structure, &ctx)
         };
-        let confirmed_beam = confirmed_beam_responses.is_some() || saved_beam_loads.is_some();
+        let confirmed_beam = confirmed_responses.is_some() || saved_beam_loads.is_some();
         if (beam_source_error.is_some() || (confirmed_beam || needs_span) && row_count != 1)
             && unavailable_beam_ids.insert(elem.id)
         {
@@ -662,6 +701,7 @@ fn run_member_design_checks_impl(
         if unavailable_beam_ids.contains(elem_id)
             || unavailable_src_ids.contains(elem_id)
             || unavailable_steel_column_ids.contains(elem_id)
+            || unavailable_frame_ids.contains(elem_id)
         {
             continue;
         }
@@ -722,6 +762,10 @@ fn run_member_design_checks_impl(
         let torsion_reason =
             |forces: &MemberForcesAt| concrete_member_torsion_reason(structure, forces);
         let length = model.member_length(elem);
+        let kind = MemberKind::try_of_element(elem, model);
+        let normal_frame = matches!(kind, Ok(MemberKind::Girder | MemberKind::Column));
+        let steel_girder = structure == StructureKind::S && kind == Ok(MemberKind::Girder);
+        let default_positions = || normal_design_positions(elem, model, length, steel_girder);
         if let Err(reason) = sec.ensure_properties_resolved() {
             if structure == StructureKind::S
                 && MemberKind::try_of_element(elem, model) == Ok(MemberKind::Column)
@@ -759,7 +803,11 @@ fn run_member_design_checks_impl(
                     continue;
                 }
             }
+            let positions = default_positions();
             for (pos, forces) in &mf.at {
+                if normal_frame && !positions.contains(pos) {
+                    continue;
+                }
                 push_strength_outcome(
                     &mut member_checks,
                     *elem_id,
@@ -787,7 +835,7 @@ fn run_member_design_checks_impl(
         if let Some(reference) = &reference {
             lateral_bracing_references.push((*elem_id, reference.clone()));
         }
-        let kind = MemberKind::of_element(elem, model);
+        let kind = kind?;
         let rc_damage_control = structure == StructureKind::Rc
             && options.term == LoadTerm::Short
             && options.rc_damage_control;
@@ -846,9 +894,9 @@ fn run_member_design_checks_impl(
         let buckling_lengths = match buckling_lengths {
             Ok(lengths) => lengths,
             Err(reason) => {
-                let positions = design_positions(elem, model, group.map_or(length, |g| g.length));
+                let positions = default_positions();
                 for (pos, forces) in &mf.at {
-                    if is_near_design_position(*pos, &positions) {
+                    if positions.contains(pos) {
                         push_strength_outcome(
                             &mut member_checks,
                             *elem_id,
@@ -1244,13 +1292,16 @@ fn run_member_design_checks_impl(
             }
             if let Some(grouped) = grouped_beam_span {
                 return match grouped? {
-                    GroupBending::Whole { span, .. } => Ok(RecoveredBending::Single(span)),
+                    GroupBending::Whole { diagram, .. } => Ok(RecoveredBending::Single {
+                        diagram,
+                        cuts: Vec::new(),
+                    }),
                     GroupBending::WithoutWholeSpan { .. } => {
                         Err("一本部材に指定した横座屈長さから補剛端の位置を確認できません".into())
                     }
                 };
             }
-            let input = match &confirmed_beam_responses {
+            let input = match &confirmed_responses {
                 Some(Ok(responses)) => BendingInput::Confirmed(responses.member(*elem_id)?),
                 Some(Err(reason)) => return Err((*reason).into()),
                 None => {
@@ -1260,28 +1311,14 @@ fn run_member_design_checks_impl(
             steel_beam_span::bending_span(input, elem, &ctx)
         });
         let middle_bracing = steel_beam_span::has_middle_bracing(&ctx);
-        let mut beam_peaks = Vec::new();
         let mut intervals = &[][..];
+        let mut single_cuts = &[][..];
         match &beam_span {
-            Some(Ok(RecoveredBending::Single(span))) => {
-                ctx.steel_beam_moment_diagram = span.diagram;
-                beam_peaks.extend(
-                    span.demand_peaks
-                        .iter()
-                        .filter(|peak| peak.left[5] != 0.0)
-                        .map(|peak| (peak, None)),
-                );
+            Some(Ok(RecoveredBending::Single { diagram, cuts })) => {
+                ctx.steel_beam_moment_diagram = *diagram;
+                single_cuts = cuts;
             }
-            Some(Ok(RecoveredBending::Multiple(spans))) => {
-                intervals = spans;
-                beam_peaks.extend(spans.iter().flat_map(|interval| {
-                    interval
-                        .span
-                        .demand_peaks
-                        .iter()
-                        .map(move |peak| (peak, Some(interval)))
-                }));
-            }
+            Some(Ok(RecoveredBending::Multiple(spans))) => intervals = spans,
             Some(Err(_)) if grouped_steel_beam && !grouped_partial => {
                 ctx.steel_beam_moment_diagram =
                     crate::steel::SteelBeamMomentDiagram::UnverifiedGroup;
@@ -1294,18 +1331,48 @@ fn run_member_design_checks_impl(
         }
         let checker: Box<dyn DesignCheck> = checker_for(structure);
 
-        let position_length = if grouped_steel_beam || checks_grouped_rc_qd1 {
-            model.member_length(elem)
-        } else {
-            length
-        };
-        let positions = match (column_geometry, &qd1_positions) {
+        let length_mm = model.member_length(elem);
+        let mut positions = match (column_geometry, &qd1_positions) {
             (Some(geometry), _) => {
-                rc_column_faces::regular_positions(geometry, elem, model, length)
+                rc_column_faces::regular_positions(geometry, elem, model, length_mm)
             }
             (None, Some(positions)) => positions.clone(),
-            _ => design_positions(elem, model, position_length),
+            _ => default_positions(),
         };
+        if prepared_sections
+            && kind == MemberKind::Girder
+            && !steel_girder
+            && qd1_positions.is_none()
+        {
+            let face_known = [elem.rigid_zone.face_i, elem.rigid_zone.face_j]
+                .map(|face| face.is_some_and(|mm| mm.is_finite() && mm >= 0.0));
+            if face_known.contains(&false) {
+                positions = girder_positions_at_confirmed_faces(elem, model, length_mm, face_known);
+            }
+            for (side, known) in face_known.into_iter().enumerate() {
+                if known {
+                    continue;
+                }
+                let (xi, name) = if side == 0 {
+                    (0.0, "i端")
+                } else {
+                    (1.0, "j端")
+                };
+                let refers_to_haunch = model.member_detail(*elem_id).is_some_and(|detail| {
+                    if side == 0 {
+                        detail.haunch_i.is_some()
+                    } else {
+                        detail.haunch_j.is_some()
+                    }
+                });
+                let reason = if refers_to_haunch {
+                    format!("大梁の{name}の材端フェースと、そのフェースを起点とするハンチ端の位置を確認できません")
+                } else {
+                    format!("大梁の{name}の材端フェース位置を確認できません")
+                };
+                member_checks.push((*elem_id, xi, CheckOutcome::Skipped { reason }));
+            }
+        }
         if let Some(positions) = &qd1_positions {
             for &pos in positions {
                 if let Some(reason) = station_issue(pos, &mf.at) {
@@ -1365,7 +1432,7 @@ fn run_member_design_checks_impl(
         let mut has_long_shear_row = false;
 
         let first_row = member_checks.len();
-        let mut peak_sections = Vec::new();
+        let mut confirmed_sections = Vec::new();
         let mut column_face_gravity = Vec::new();
         let mut column_face_issues = Vec::new();
         let face_qd2 = options.term == LoadTerm::Short
@@ -1405,7 +1472,7 @@ fn run_member_design_checks_impl(
                         if let Some(reason) = rc_column_faces::component_issues(forces) {
                             column_face_issues.push((pos, reason));
                         }
-                        peak_sections.push((pos, rc_column_faces::numerical_forces(forces), None, None));
+                        confirmed_sections.push((pos, rc_column_faces::numerical_forces(forces), None, None));
                     }
                     Err(reason) => member_checks.push((*elem_id, pos, CheckOutcome::Skipped {
                         reason: format!("RC柱の{name}の実材端面検定は未算定です（{reason}）。{recovered_shear_detail}"),
@@ -1413,70 +1480,87 @@ fn run_member_design_checks_impl(
                 }
             }
         }
-        for &(peak, interval) in &beam_peaks {
-            if !matches!(peak.right, Ok(None)) {
-                if !peak.is_i_face {
-                    peak_sections.push((peak.xi, peak.left, Some("集中荷重の左側"), interval));
+        let mut recovered_cut_positions = Vec::new();
+        let cuts = single_cuts
+            .iter()
+            .filter(|cut| !matches!(cut.right, Ok(None)))
+            .map(|cut| (cut, None))
+            .chain(intervals.iter().flat_map(|interval| {
+                interval
+                    .boundary_cuts
+                    .iter()
+                    .map(move |cut| (cut, Some(interval)))
+            }));
+        for (cut, interval) in cuts {
+            let Some(&pos) = positions.iter().find(|&&pos| {
+                pos * length_mm == cut.x_mm
+                    && mf.at.iter().filter(|(xi, _)| *xi == pos).count() == 1
+                    && beam_span_loads
+                        .as_ref()
+                        .is_ok_and(|loads| loads.confirm_recorded_section_cut(elem, pos).is_ok())
+            }) else {
+                continue;
+            };
+            recovered_cut_positions.push(pos);
+            if !cut.is_i_face || matches!(cut.right, Ok(None)) {
+                let side = (!matches!(cut.right, Ok(None))).then_some("集中荷重の左側");
+                confirmed_sections.push((pos, cut.left, side, interval));
+            }
+            match &cut.right {
+                Ok(Some(right)) => {
+                    confirmed_sections.push((pos, *right, Some("集中荷重の右側"), interval))
                 }
-                match &peak.right {
-                    Ok(Some(right)) => {
-                        peak_sections.push((peak.xi, *right, Some("集中荷重の右側"), interval))
-                    }
-                    Ok(None) => unreachable!(),
-                    Err(reason) => member_checks.push((
-                        *elem_id,
-                        peak.xi,
-                        CheckOutcome::Skipped {
-                            reason: format!("集中荷重の右側の組合せは未算定です。{reason}"),
-                        },
-                    )),
-                }
-            } else {
-                peak_sections.push((peak.xi, peak.left, None, interval));
+                Ok(None) => {}
+                Err(reason) => member_checks.push((
+                    *elem_id,
+                    pos,
+                    CheckOutcome::Skipped {
+                        reason: format!("集中荷重の右側の組合せは未算定です。{reason}"),
+                    },
+                )),
             }
         }
-        // 既定のjフェースのξと、物理座標から求めるξは演算順序の違いで一致しない場合がある。
-        let sampled_j_face = elem
-            .rigid_zone
-            .face_j
-            .map(|face| (1.0 - face / position_length).clamp(0.5 + 1e-9, 1.0));
-        let covered_by_peak = |pos| {
-            beam_peaks.iter().any(|(peak, _)| {
-                peak.xi == pos
-                    || (peak.is_j_face
-                        && sampled_j_face == Some(pos)
-                        && (peak.xi - pos).abs() <= f64::EPSILON)
-            })
-        };
         let interval_at = |pos| {
             let index = intervals.partition_point(|interval| interval.bounds_xi[1] < pos);
             intervals.get(index.min(intervals.len().saturating_sub(1)))
         };
-        let confirm_beam_sections =
-            steel_beam && (confirmed_beam_responses.is_some() || saved_beam_loads.is_some());
-        let mut verified_beam_sections = Vec::new();
-        if confirm_beam_sections {
-            let confirmed = confirmed_beam_responses.as_ref().map(|responses| {
+        let ordinary_sections = normal_frame
+            && qd1_positions.is_none()
+            && regular_column_matches.is_none()
+            && route21_matches.is_none()
+            && long_term_shear.is_none();
+        let verify_sections = ordinary_sections
+            && (confirmed_responses.is_some()
+                || steel_beam && saved_beam_loads.is_some()
+                || steel_column_loads.is_ok());
+        let mut verified_sections = Vec::new();
+        if verify_sections {
+            let confirmed = confirmed_responses.as_ref().map(|responses| {
                 responses
                     .as_ref()
                     .map_err(|&reason| reason)
                     .and_then(|responses| responses.member(*elem_id))
             });
-            for &pos in positions.iter().filter(|&&pos| !covered_by_peak(pos)) {
+            for &pos in positions
+                .iter()
+                .filter(|&&pos| !recovered_cut_positions.contains(&pos))
+            {
                 let local = match &confirmed {
                     Some(response) => response
                         .as_ref()
                         .map_err(|&reason| reason)
                         .and_then(|response| response.recorded_section_forces(pos)),
-                    None => beam_span_loads
-                        .as_ref()
-                        .map_err(|&reason| reason)
-                        .and_then(|loads| loads.recorded_section_forces(elem, mf, pos)),
+                    None => (if steel_beam {
+                        beam_span_loads
+                    } else {
+                        &steel_column_loads
+                    })
+                    .as_ref()
+                    .map_err(|&reason| reason)
+                    .and_then(|loads| loads.recorded_section_forces(elem, mf, pos)),
                 };
                 match local {
-                    Ok(forces) => {
-                        verified_beam_sections.push((pos, forces, None, interval_at(pos)))
-                    }
+                    Ok(forces) => verified_sections.push((pos, forces, None, interval_at(pos))),
                     Err(reason) => member_checks.push((
                         *elem_id,
                         pos,
@@ -1487,12 +1571,28 @@ fn run_member_design_checks_impl(
                 }
             }
         }
+        if ordinary_sections && !verify_sections && (prepared_sections || steel_beam) {
+            for &pos in &positions {
+                let reason = match mf.at.iter().filter(|(xi, _)| *xi == pos).count() {
+                    0 => "検定位置の解析断面力がありません",
+                    1 => continue,
+                    _ => "検定位置の解析断面力が重複し、一意の応答を確認できません",
+                };
+                member_checks.push((
+                    *elem_id,
+                    pos,
+                    CheckOutcome::Skipped {
+                        reason: reason.into(),
+                    },
+                ));
+            }
+        }
         let section_forces = mf
             .at
             .iter()
             .enumerate()
             .filter(|(row, (pos, _))| {
-                if confirm_beam_sections {
+                if verify_sections {
                     return false;
                 }
                 let selected_position = match &route21_matches {
@@ -1506,16 +1606,20 @@ fn run_member_design_checks_impl(
                             .iter()
                             .zip(counts)
                             .any(|(target, count)| target == pos && *count == 1),
+                        None if ordinary_sections => {
+                            positions.contains(pos)
+                                && mf.at.iter().filter(|(xi, _)| xi == pos).count() == 1
+                        }
                         None => is_near_design_position(*pos, &positions),
                     },
                 };
                 selected_position
                     && !repeated_stations.contains(&station_key(*pos))
-                    && !covered_by_peak(*pos)
+                    && !recovered_cut_positions.contains(pos)
             })
             .map(|(_, &(pos, forces))| (pos, forces, None, interval_at(pos)))
-            .chain(verified_beam_sections)
-            .chain(peak_sections);
+            .chain(verified_sections)
+            .chain(confirmed_sections);
         for (pos, forces, cut_side, interval) in section_forces {
             let at_rc_column_face = column_geometry.is_some_and(|geometry| {
                 geometry
@@ -1547,10 +1651,10 @@ fn run_member_design_checks_impl(
             if let Some(interval) = interval {
                 ctx.lb = Some(interval.length_mm);
                 ctx.steel_beam_moment_diagram =
-                    if interval.span.diagram == crate::steel::SteelBeamMomentDiagram::Unverified {
+                    if interval.diagram == crate::steel::SteelBeamMomentDiagram::Unverified {
                         crate::steel::SteelBeamMomentDiagram::UnverifiedBracing
                     } else {
-                        interval.span.diagram
+                        interval.diagram
                     };
             }
             let mfa = MemberForcesAt::from_local(pos, forces);
@@ -1776,13 +1880,15 @@ fn run_member_design_checks_impl(
         if let Some(span) = beam_span {
             let issue = match span {
                 Err(reason) => Some(reason),
-                Ok(RecoveredBending::Single(span)) if span.diagram == crate::steel::SteelBeamMomentDiagram::Unverified => {
+                Ok(RecoveredBending::Single {
+                    diagram: crate::steel::SteelBeamMomentDiagram::Unverified, ..
+                }) => {
                     Some(
                         "符号付き強軸曲げの単調性または区間内部の絶対値最大を確認できません".into(),
                     )
                 }
                 Ok(RecoveredBending::Multiple(spans)) => spans.iter().find_map(|interval| {
-                    (interval.span.diagram == crate::steel::SteelBeamMomentDiagram::Unverified)
+                    (interval.diagram == crate::steel::SteelBeamMomentDiagram::Unverified)
                         .then_some("符号付き強軸曲げの単調性または区間内部の絶対値最大を確認できない補剛区間があります".into())
                 }),
                 Ok(_) => None,
@@ -1909,6 +2015,7 @@ fn run_member_design_checks_impl(
             };
             let nearest = member_checks[first_row..]
                 .iter_mut()
+                .filter(|(_, pos, _)| mf.at.iter().any(|(xi, _)| xi == pos))
                 .min_by(|(_, a, _), (_, b, _)| (a - 0.5).abs().total_cmp(&(b - 0.5).abs()))
                 .map(|(_, _, outcome)| outcome);
             match nearest {

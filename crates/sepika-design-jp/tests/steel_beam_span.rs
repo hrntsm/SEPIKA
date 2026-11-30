@@ -86,6 +86,27 @@ fn check_bending(result: &CheckResult, ratio: f64, detail: &str) {
     assert!(bend.detail.contains(detail), "{}", bend.detail);
 }
 
+fn add_splices(model: &mut Model, id: ElemId, locations_mm: &[f64]) {
+    use sepika_core::model::{MemberDetailAttr, MemberJoint};
+    model.member_detail_attrs.push(MemberDetailAttr {
+        joints: locations_mm
+            .iter()
+            .map(|&distance| MemberJoint {
+                distance,
+                kind: Default::default(),
+            })
+            .collect(),
+        ..MemberDetailAttr::new(id)
+    });
+}
+
+fn assert_design_positions(rows: &[(f64, CheckOutcome)], xs: &[f64]) {
+    let mut positions: Vec<_> = rows.iter().map(|(pos, _)| *pos).collect();
+    positions.sort_by(f64::total_cmp);
+    positions.dedup();
+    assert_eq!(positions, xs);
+}
+
 #[test]
 fn confirmed_static_check_keeps_its_own_nodal_case_and_effective_combination() {
     let model = input::nodal_only_cases();
@@ -195,12 +216,11 @@ fn middle_brace_checks_both_intervals_against_their_own_long_and_short_allowable
 
     // M(L/4)=3PL/16=225 kN·m、M(L/2)=PL/8=150 kN·m。
     // 左は区間内最大、右は単調で端部比0。Z=1,148,243.4133 mm³。
-    for (term, left_fb, right_fb, left_peak, left_end, right_end) in [
+    for (term, left_fb, right_fb, left_end, right_end) in [
         (
             LoadTerm::Long,
             "fb=112.3707",
             "fb=144.5830",
-            1.743_795_729,
             1.162_530_486,
             0.903_524_681,
         ),
@@ -208,7 +228,6 @@ fn middle_brace_checks_both_intervals_against_their_own_long_and_short_allowable
             LoadTerm::Short,
             "fb=168.5560",
             "fb=216.8745",
-            1.162_530_486,
             0.775_020_324,
             0.602_349_787,
         ),
@@ -230,9 +249,9 @@ fn middle_brace_checks_both_intervals_against_their_own_long_and_short_allowable
                 .all(|(_, row)| matches!(row, CheckOutcome::Checked(_))),
             "{rows:?}"
         );
+        assert_design_positions(&rows, &[0.0, 0.5, 1.0]);
         for (pos, interval, count, ratio, fb) in [
             (0.0, "[0.000, 4000.000]", 1, 0.0, left_fb),
-            (0.25, "[0.000, 4000.000]", 2, left_peak, left_fb),
             (0.5, "[0.000, 4000.000]", 1, left_end, left_fb),
             (0.5, "[4000.000, 8000.000]", 1, right_end, right_fb),
             (1.0, "[4000.000, 8000.000]", 1, 0.0, right_fb),
@@ -429,13 +448,11 @@ fn uniform_load_checks_both_intervals_at_the_zero_shear_brace() {
     );
 
     let exact_without_saved_center = report(0.0, None);
-    assert_eq!(
-        exact_without_saved_center
-            .iter()
-            .filter(|(xi, row)| *xi == 0.5 && matches!(row, CheckOutcome::Checked(_)))
-            .count(),
-        2
-    );
+    assert!(exact_without_saved_center.iter().any(|(xi, row)| *xi == 0.5
+        && matches!(row, CheckOutcome::Skipped { reason } if reason.contains("解析断面力がありません"))));
+    assert!(!exact_without_saved_center
+        .iter()
+        .any(|(xi, row)| *xi == 0.5 && matches!(row, CheckOutcome::Checked(_))));
 
     for (recovered, saved) in [
         (0.0, -1e-11),
@@ -477,7 +494,7 @@ fn point_load_at_the_brace_uses_each_intervals_inner_cut() {
 }
 
 #[test]
-fn point_load_between_design_sections_makes_the_saved_short_combination_fail_bending() {
+fn between_sections_peak_changes_the_allowable_but_is_not_a_check() {
     let model = input::short_point_combination();
     let combo = &model.combinations[0];
     let solved = Analysis::prepare(&model)
@@ -493,13 +510,15 @@ fn point_load_between_design_sections_makes_the_saved_short_combination_fail_ben
     }
     assert_eq!(sampled.len(), 3);
     for (term, ratio, fb) in [
-        (LoadTerm::Long, 1.793_841_894, "fb=65.5414"),
-        (LoadTerm::Short, 1.195_894_596, "fb=98.3121"),
+        (LoadTerm::Long, 1.328_771_773, "fb=65.5414"),
+        (LoadTerm::Short, 0.885_847_849, "fb=98.3121"),
     ] {
         let result = check(&model, &solved, term, Some(&combo.terms));
-        let peak = at(&result, 0.25);
-        assert!(!peak.ok());
-        check_bending(peak, ratio, fb);
+        assert_design_positions(&result, &[0.0, 0.5, 1.0]);
+        let end = at(&result, 0.0);
+        check_bending(end, ratio, fb);
+        assert_eq!(end.ok(), term == LoadTerm::Short);
+        check_bending(end, ratio, "C=1.0000");
         assert!(
             result
                 .iter()
@@ -510,7 +529,7 @@ fn point_load_between_design_sections_makes_the_saved_short_combination_fail_ben
 }
 
 #[test]
-fn asymmetric_distributed_load_finds_the_shear_zero_without_sampling() {
+fn unsampled_shear_zero_still_governs_the_bending_allowable() {
     let model = input::cantilever(
         20_000.0,
         0.0,
@@ -526,13 +545,13 @@ fn asymmetric_distributed_load_finds_the_shear_zero_without_sampling() {
         .linear_static(input::DEAD)
         .unwrap();
     let terms = [(input::DEAD, 1.0)];
-    let xi = 1.0 - 0.4_f64.sqrt();
     for (term, expected) in [
-        (LoadTerm::Long, 0.896_414_996),
-        (LoadTerm::Short, 0.597_609_997),
+        (LoadTerm::Long, 0.841_555_456),
+        (LoadTerm::Short, 0.561_036_971),
     ] {
         let results = check(&model, &solved, term, Some(&terms));
-        let peak = at(&results, xi);
+        assert_design_positions(&results, &[0.0, 0.5, 1.0]);
+        let peak = at(&results, 0.5);
         check_bending(peak, expected, "C=1.0000, 塑性限界細長比=0.3000");
         assert!(peak.ok());
     }
@@ -637,7 +656,7 @@ fn interior_plateau_equal_to_an_endpoint_uses_the_interior_maximum_coefficients(
 }
 
 #[test]
-fn moment_diagram_uses_the_full_span_but_demand_does_not_add_points_inside_rigid_ends() {
+fn steel_girder_checks_actual_axis_ends_instead_of_nominal_faces() {
     let mut model = input::cantilever(
         22_500.0,
         0.0,
@@ -653,10 +672,10 @@ fn moment_diagram_uses_the_full_span_but_demand_does_not_add_points_inside_rigid
         .unwrap();
     let terms = [(input::DEAD, 1.0)];
     let results = check(&model, &solved, LoadTerm::Short, Some(&terms));
-    let face = at(&results, 0.375);
-    check_bending(face, 0.996_578_830, "C=1.0000, 塑性限界細長比=0.3000");
+    let face = at(&results, 0.0);
+    check_bending(face, 0.885_847_849, "C=1.0000, 塑性限界細長比=0.3000");
     assert!(face.ok());
-    assert!(results.iter().all(|(xi, _)| *xi >= 0.375), "{results:?}");
+    assert_design_positions(&results, &[0.0, 0.5, 1.0]);
 }
 
 #[test]
@@ -754,6 +773,7 @@ fn strong_bending_at_a_point_load_checks_both_simultaneous_cut_sides() {
             p: 150_000.0,
         },
     ));
+    add_splices(&mut model, input::BEAM, &[2_000.0]);
     let solved = Analysis::prepare(&model)
         .unwrap()
         .linear_static(input::DEAD)
@@ -798,7 +818,7 @@ fn strong_bending_at_a_point_load_checks_both_simultaneous_cut_sides() {
 }
 
 #[test]
-fn all_equal_moment_peak_candidates_use_forces_at_their_own_location() {
+fn two_specified_sections_with_equal_moments_use_their_own_axial_force() {
     let mut model = input::cantilever(0.0, 0.0, None);
     let loads = &mut model.load_cases[0].member;
     for (a, p) in [
@@ -820,6 +840,7 @@ fn all_equal_moment_peak_candidates_use_forces_at_their_own_location() {
             MemberLoadKind::Point { a, p },
         ));
     }
+    add_splices(&mut model, input::BEAM, &[1_000.0, 3_000.0]);
     let solved = Analysis::prepare(&model)
         .unwrap()
         .linear_static(input::DEAD)
@@ -850,9 +871,12 @@ fn the_recovered_demand_range_uses_unclamped_faces_and_rejects_unconfirmed_faces
         .unwrap();
     let terms = [(input::DEAD, 1.0)];
     let rows = check(&model, &solved, LoadTerm::Short, Some(&terms));
-    let face = at(&rows, 0.625);
-    check_bending(face, 0.597_947_298, "C=1.0000, 塑性限界細長比=0.3000");
-    assert!(rows.iter().all(|(xi, _)| *xi != 0.5625), "{rows:?}");
+    let center = at(&rows, 0.5);
+    assert!(center
+        .components
+        .iter()
+        .any(|c| c.detail.contains("C=1.0000")));
+    assert_design_positions(&rows, &[0.0, 0.5, 1.0]);
 
     for (face, expected) in [
         (None, "材端フェース位置が未確認"),
@@ -909,7 +933,7 @@ fn confirmed_midspan_keeps_its_check_before_a_nearby_point_load() {
 }
 
 #[test]
-fn confirmed_beam_does_not_check_the_rounded_right_cut_at_a_nonmaximum_j_face() {
+fn confirmed_beam_reports_no_result_at_an_unspecified_j_face() {
     let model = input::cantilever_with_axial_point_at_j_face();
     let solved = Analysis::prepare(&model)
         .unwrap()
@@ -948,10 +972,7 @@ fn confirmed_beam_does_not_check_the_rounded_right_cut_at_a_nonmaximum_j_face() 
         .into_iter()
         .map(|(_, xi, outcome)| (xi, outcome))
         .collect();
-    assert!(
-        matches!(&rows.iter().find(|(xi, _)| *xi == face_xi).unwrap().1,
-        CheckOutcome::Skipped { reason } if reason.contains("切断側を確定できません"))
-    );
+    assert_design_positions(&rows, &[0.0, 0.5, 1.0]);
     assert!(at(&rows, 0.0)
         .components
         .iter()
@@ -1023,10 +1044,11 @@ fn confirmed_beam_does_not_check_the_left_limit_before_the_joint() {
 }
 
 #[test]
-fn nonmaximum_j_face_accepts_only_an_exactly_cancelled_point_jump() {
-    let model = input::cantilever_with_axial_point_at_j_face();
+fn a_specified_section_accepts_only_an_exactly_cancelled_point_jump() {
+    let mut model = input::cantilever_with_axial_point_at_j_face();
     let point_mm = 7_897.3_f64;
     let face_xi = 1.0 - 498.3 / 8_395.6;
+    add_splices(&mut model, input::BEAM, &[point_mm]);
     let check_face = |model: &Model| {
         let solved = Analysis::prepare(model)
             .unwrap()
@@ -1075,7 +1097,7 @@ fn nonmaximum_j_face_accepts_only_an_exactly_cancelled_point_jump() {
 }
 
 #[test]
-fn the_j_face_uses_the_physical_left_cut_even_when_xi_rounds_to_the_right() {
+fn span_can_resolve_a_j_face_cut_without_adding_it_to_the_design_check() {
     for face_j_mm in [498.3, 499.1] {
         assert_j_face_inside_cut(face_j_mm);
     }
@@ -1140,19 +1162,11 @@ fn assert_j_face_inside_cut(face_j_mm: f64) {
     near(face.left[0].abs(), 150_000.0);
 
     let rows = check(&model, solved, LoadTerm::Short, Some(&terms));
-    let at_face = at(&rows, xi);
-    assert_eq!(
-        rows.iter()
-            .filter(|(pos, _)| (pos - xi).abs() <= f64::EPSILON)
-            .count(),
-        1
-    );
-    check_bending(at_face, 1.117_006_539, "σax=18.3105");
-    assert!(!at_face.ok());
+    assert_design_positions(&rows, &[0.0, 0.5, 1.0]);
 }
 
 #[test]
-fn split_and_unsplit_girders_have_the_same_verified_interior_maximum_and_allowable_stress() {
+fn split_and_unsplit_have_the_same_allowable_at_the_shared_design_section() {
     let whole = input::short_point_combination();
     let divided = split_cantilever(whole.clone(), SPLIT_MM);
     let solve = |model: &Model| {
@@ -1170,16 +1184,16 @@ fn split_and_unsplit_girders_have_the_same_verified_interior_maximum_and_allowab
     near(divided_j.at.last().unwrap().1[5] / 1e6, 0.0);
     let whole_response = solve(&whole);
     for (term, ratio, fb) in [
-        (LoadTerm::Long, 1.793_841_894, "fb=65.5414"),
-        (LoadTerm::Short, 1.195_894_596, "fb=98.3121"),
+        (LoadTerm::Long, 1.328_771_773, "fb=65.5414"),
+        (LoadTerm::Short, 0.885_847_849, "fb=98.3121"),
     ] {
         for (model, response, xi) in [
-            (&whole, &whole_response, 0.25),
-            (&divided, &divided_response, 2_000.0 / SPLIT_MM),
+            (&whole, &whole_response, 0.0),
+            (&divided, &divided_response, 0.0),
         ] {
             let result = check(model, response, term, Some(&model.combinations[0].terms));
             let peak = at(&result, xi);
-            assert!(!peak.ok());
+            assert_design_positions(&result, &[0.0, 0.5, 1.0]);
             check_bending(peak, ratio, fb);
             check_bending(peak, ratio, "C=1.0000, 塑性限界細長比=0.3000");
         }
@@ -1267,7 +1281,7 @@ fn unverified_split_girder_keeps_independent_bending_failure() {
 }
 
 #[test]
-fn split_distributed_load_finds_the_maximum_on_the_later_element() {
+fn split_distributed_load_uses_global_moment_shape_without_adding_a_local_check() {
     let split_mm = 1_600.0;
     let model = input::cantilever(
         20_000.0,
@@ -1298,7 +1312,13 @@ fn split_distributed_load_finds_the_maximum_on_the_later_element() {
     let later = check_member(&model, &solved, LoadTerm::Short, Some(&terms), SECOND_BEAM);
     // 自由端側の荷重合力が釣り合う位置は全長比 1−√0.4。
     let xi_local = ((1.0 - 0.4_f64.sqrt()) * input::LENGTH_MM - split_mm) / 6_400.0;
-    check_bending(at(&later, xi_local), 0.597_609_997, "fb=98.3121");
+    assert!(!later.iter().any(|(xi, _)| *xi == xi_local));
+    let center = at(&later, 0.5);
+    assert!(center
+        .components
+        .iter()
+        .any(|c| c.detail.contains("fb=98.3121")));
+    assert_design_positions(&later, &[0.0, 0.5, 1.0]);
 }
 
 #[test]
@@ -1398,8 +1418,8 @@ fn a_single_elements_partial_bracing_does_not_verify_either_part_of_the_girder()
 
 #[test]
 fn split_girder_preserves_the_left_cut_at_a_saved_point_load_station() {
-    let load_mm = 2_000.5;
-    let whole = input::cantilever(
+    let load_mm = 2_000.0;
+    let mut whole = input::cantilever(
         22_500.0,
         0.0,
         Some(MemberLoadKind::Point {
@@ -1407,7 +1427,8 @@ fn split_girder_preserves_the_left_cut_at_a_saved_point_load_station() {
             p: -40_000.0,
         }),
     );
-    let split = split_cantilever(whole.clone(), 4_001.0);
+    let split = split_cantilever(whole.clone(), 4_000.0);
+    add_splices(&mut whole, input::BEAM, &[load_mm]);
     let terms = [(input::DEAD, 1.0)];
     for (model, xi) in [(&whole, load_mm / input::LENGTH_MM), (&split, 0.5)] {
         let solved = Analysis::prepare(model)
@@ -1415,8 +1436,8 @@ fn split_girder_preserves_the_left_cut_at_a_saved_point_load_station() {
             .linear_static(input::DEAD)
             .unwrap();
         for (term, expected, fb) in [
-            (LoadTerm::Long, 1.793_692_407, "fb=65.5414"),
-            (LoadTerm::Short, 1.195_794_938, "fb=98.3121"),
+            (LoadTerm::Long, 1.793_841_894, "fb=65.5414"),
+            (LoadTerm::Short, 1.195_894_596, "fb=98.3121"),
         ] {
             let results = check(model, &solved, term, Some(&terms));
             check_bending(at(&results, xi), expected, fb);
@@ -1429,14 +1450,7 @@ fn split_girder_preserves_the_left_cut_at_a_saved_point_load_station() {
                     _ => None,
                 })
                 .collect();
-            assert!(
-                cuts.iter().any(|detail| detail.contains("集中荷重の左側")),
-                "{results:?}"
-            );
-            assert!(
-                cuts.iter().any(|detail| detail.contains("集中荷重の右側")),
-                "{results:?}"
-            );
+            assert!(!cuts.is_empty(), "{results:?}");
         }
     }
 }
@@ -1469,7 +1483,7 @@ fn later_element_verifies_saved_cut_before_rounding_into_global_coordinates() {
     let split_mm = 4_096.4;
     let local_load_mm = 1_951.8;
     let load_mm = split_mm + local_load_mm;
-    let whole = input::cantilever(
+    let mut whole = input::cantilever(
         60_000.0,
         0.0,
         Some(MemberLoadKind::Point {
@@ -1492,6 +1506,7 @@ fn later_element_verifies_saved_cut_before_rounding_into_global_coordinates() {
             .linear_static(input::DEAD)
             .unwrap()
     };
+    add_splices(&mut whole, input::BEAM, &[load_mm]);
     let whole_response = solve(&whole);
     let split_response = solve(&split);
     near(split_response.member_forces[1].1.at[1].1[1], -60_000.0);
@@ -1569,5 +1584,126 @@ fn invalid_group_and_local_lengths_do_not_confirm_brace_positions() {
             .iter()
             .all(|(_, row)| !matches!(row, CheckOutcome::Checked(known)
             if known.components.iter().any(|c| c.kind == CheckKind::Bending))));
+    }
+}
+
+#[test]
+fn only_specified_sections_are_checked_with_multiple_intermediate_braces() {
+    let mut model = input::simply_supported_with_middle_brace(1_000.0, 100_000.0);
+    model.steel_design_attrs[0].lateral_brace_count = Some(3);
+    let solved = Analysis::prepare(&model)
+        .unwrap()
+        .confirmed_linear_static(input::DEAD)
+        .unwrap();
+    let report = sepika_design_jp::run_confirmed_static_member_design_checks(
+        &solved,
+        &MemberDesignCheckOptions {
+            term: LoadTerm::Short,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let rows = report
+        .member_checks
+        .into_iter()
+        .map(|(_, xi, row)| (xi, row))
+        .collect::<Vec<_>>();
+    assert_design_positions(&rows, &[0.0, 0.5, 1.0]);
+    // R_j = 12.5 kN。補剛端 2, 4, 6 m の曲げは 75, 50, 25 kN·m。
+    let center = rows
+        .iter()
+        .filter_map(|(xi, row)| match row {
+            CheckOutcome::Checked(row) if *xi == 0.5 => Some(row),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(center.len(), 2, "{rows:?}");
+    for (row, interval, c, fb, ratio) in [
+        (
+            center[0],
+            "[2000.000, 4000.000]",
+            "C=1.1833",
+            "fb=227.1922",
+            0.191_664_941,
+        ),
+        (
+            center[1],
+            "[4000.000, 6000.000]",
+            "C=1.3000",
+            "fb=227.8716",
+            0.191_093_451,
+        ),
+    ] {
+        assert!(row.detail.contains(interval), "{row:?}");
+        check_bending(row, ratio, c);
+        check_bending(row, ratio, fb);
+    }
+}
+
+#[test]
+fn unequal_xyz_offsets_check_actual_sections_without_transferring_moments_to_nodes() {
+    let mut model = input::cantilever(-1_000.0, 0.0, None);
+    model.nodes[1].coord = [8000.0, -520.0, -300.0];
+    model
+        .steel_design_attrs
+        .push(sepika_core::model::SteelDesignAttr {
+            elem: input::BEAM,
+            lb_direct: Some((7500.0, 7500.0, 7500.0)),
+            joint_flange_loss: 0.0,
+            joint_web_loss: 0.0,
+            scallop_web_loss: 0.0,
+            lateral_brace_count: None,
+            lk_y_direct: None,
+            lk_z_direct: None,
+            c_direct: None,
+            column_lateral_buckling_end_supports: None,
+        });
+    let elem = &mut model.elements[0];
+    elem.end_offsets_mm = [[200.0, -520.0, 150.0], [-300.0, 0.0, 450.0]];
+    let ends = model
+        .primary_frame_axis_ends(&model.elements[0])
+        .unwrap()
+        .unwrap();
+    assert_eq!(ends, [[200.0, -520.0, 150.0], [7700.0, -520.0, 150.0]]);
+    let solved = Analysis::prepare(&model)
+        .unwrap()
+        .confirmed_linear_static(input::DEAD)
+        .unwrap();
+    let report = sepika_design_jp::run_confirmed_static_member_design_checks(
+        &solved,
+        &MemberDesignCheckOptions {
+            term: LoadTerm::Short,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let rows = report
+        .member_checks
+        .into_iter()
+        .map(|(_, xi, row)| (xi, row))
+        .collect::<Vec<_>>();
+    assert_design_positions(&rows, &[0.0, 0.5, 1.0]);
+    let responses = solved.member_responses().unwrap();
+    let beam = responses.member(input::BEAM).unwrap();
+    // j節点の鉛直点荷重の釣合い。節点のまわりは 0 だが、実材端のまわりは非零。
+    for (xi, [x, _y, _z]) in [
+        (0.0, [200.0, -520.0, 150.0]),
+        (0.5, [3950.0, -520.0, 150.0]),
+        (1.0, [7700.0, -520.0, 150.0]),
+    ] {
+        let mz: f64 = (8000.0 - x) * 1000.0;
+        let forces = beam.recorded_section_forces(xi).unwrap();
+        near(forces[0], 0.0);
+        near(forces[1].abs(), 1000.0);
+        near(forces[5].abs() / 1e6, mz.abs() / 1e6);
+        let result = at(&rows, xi);
+        let stress = format!("σby={:.4}", mz.abs() / 1_148_243.413_333_333_3);
+        assert!(
+            result.components.iter().any(|c| c.detail.contains(&stress)),
+            "{result:?}"
+        );
+        if xi == 1.0 {
+            assert!(forces[5].abs() > 250_000.0);
+        }
     }
 }

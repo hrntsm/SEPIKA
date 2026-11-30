@@ -229,6 +229,11 @@ impl App {
                             .map(|m| m.positions.as_slice())
                             .unwrap_or(&[]);
                         ui.label(format!("検定結果（{} 件）", positions.len()));
+                        let designated =
+                            crate::app::designated_section_member(&self.core.model, elem_id);
+                        if designated && !positions.is_empty() {
+                            ui.label(crate::app::DESIGNATED_SECTION_SCOPE);
+                        }
                         for p in positions.iter().take(8) {
                             match &p.outcome {
                                 sepika_design_jp::CheckOutcome::Checked(cr) => {
@@ -239,10 +244,12 @@ impl App {
                                         evaluation.known_ng
                                     } {
                                         let (color, state) = crate::theme::ratio_status(ratio);
-                                        let state = if evaluation.complete {
-                                            state
-                                        } else {
+                                        let state = if !evaluation.complete {
                                             "NG（未評価あり）"
+                                        } else if designated && ratio <= 1.0 {
+                                            "算定比 ≤ 1"
+                                        } else {
+                                            state
                                         };
                                         ui.colored_label(
                                             color,

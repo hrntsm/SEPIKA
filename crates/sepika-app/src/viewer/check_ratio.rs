@@ -770,6 +770,7 @@ pub(super) fn show_check_tooltip(ui: &egui::Ui, app: &App, elem_id: ElemId) {
         CheckOutcome::Skipped { reason } => reason.as_str(),
     });
     let (kinds, rows) = build_tooltip_rows(positions);
+    let designated = crate::app::designated_section_member(&app.core.model, elem_id);
 
     #[allow(deprecated)]
     egui::show_tooltip_at_pointer(
@@ -791,6 +792,9 @@ pub(super) fn show_check_tooltip(ui: &egui::Ui, app: &App, elem_id: ElemId) {
             }
             if positions.is_empty() {
                 return;
+            }
+            if designated {
+                ui.label(crate::app::DESIGNATED_SECTION_SCOPE);
             }
             egui::Grid::new("check_ratio_tooltip_grid")
                 .striped(true)
@@ -815,7 +819,7 @@ pub(super) fn show_check_tooltip(ui: &egui::Ui, app: &App, elem_id: ElemId) {
                         }
                         match &row.verdict {
                             RowVerdict::Ok => {
-                                ui.label("OK");
+                                ui.label(if designated { "算定比 ≤ 1" } else { "OK" });
                             }
                             RowVerdict::NgUnrated => {
                                 ui.colored_label(theme::PARETO_RED, "NG（未評価あり）");

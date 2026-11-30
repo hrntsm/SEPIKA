@@ -282,7 +282,7 @@ fn flat_bar_shear_reason_reaches_report_gui_and_saved_project() {
                 "{csv}"
             );
         }
-        assert!(!csv.contains(",OK,"), "{csv}");
+        assert!(!csv.contains(",算定比≤1"), "{csv}");
         rmp_serde::to_vec_named(&results.member_checks).unwrap()
     };
     let expected = assert_unchecked(&app);
@@ -324,7 +324,9 @@ fn flat_bar_shear_reason_reaches_report_gui_and_saved_project() {
                 detail: String::new(),
             }],
         });
-    assert!(crate::summary::build_report_csv(&app).contains(&format!(",OK,{legacy_basis}")));
+    assert!(crate::summary::build_report_csv(&app).contains(&format!(
+        ",算定比≤1（指定断面の検定は全長適合を示さない）,{legacy_basis}"
+    )));
     for version in [57, 58] {
         let (mut old, path) = super::result_contract_tests::restore(
             &app,
@@ -465,7 +467,9 @@ fn check_h_column_combination_report(
                 detail: String::new(),
             }],
         });
-    assert!(crate::summary::build_report_csv(&app).contains(&format!(",OK,{legacy_basis}")));
+    assert!(crate::summary::build_report_csv(&app).contains(&format!(
+        ",算定比≤1（指定断面の検定は全長適合を示さない）,{legacy_basis}"
+    )));
     let (mut old, path) = super::result_contract_tests::restore(
         &app,
         Some(ANALYSIS_CONTRACT_VERSION),

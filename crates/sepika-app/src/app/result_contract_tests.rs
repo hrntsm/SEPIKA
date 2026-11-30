@@ -2599,7 +2599,7 @@ fn cft916_app_analysis_and_report_distinguish_concrete_strength_lower_bound() {
         } else {
             assert_cft767_ratio(&app, 0.0);
             let csv = crate::summary::build_report_csv(&app);
-            assert!(csv.contains(",0.0000,OK,"));
+            assert!(csv.contains(",0.0000,算定比≤1（指定断面の検定は全長適合を示さない）,"));
             assert!(!csv.contains("下限24 N/mm²未満"));
         }
         assert_eq!(app.core.model.materials[1].fc, Some(fc_n_mm2));

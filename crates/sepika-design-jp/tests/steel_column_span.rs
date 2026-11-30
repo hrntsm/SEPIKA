@@ -56,50 +56,62 @@ fn close(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
 }
 
-#[test]
-fn reported_off_center_maximum_uses_both_cuts_and_ignores_a_favorable_direct_c() {
-    let terms = [(input::CASE, 1.0)];
-    for direct in [None, Some(2.3)] {
-        let mut model = input::column(125_000.0, -135_000.0);
-        model.steel_design_attrs[0].c_direct = direct;
-        let force = linear_static_once(&model, input::CASE)
-            .unwrap()
-            .member_forces
-            .remove(0)
-            .1;
-        assert!(!force.at.iter().any(|(xi, _)| *xi == 1.0 / 3.0));
-        close(force.at[0].1[5] / 1e6, 240.0);
-        close(force.at[1].1[5] / 1e6, 187.5);
+fn add_splice(model: &mut Model, distance: f64) {
+    use sepika_core::model::{MemberDetailAttr, MemberJoint};
+    model.member_detail_attrs.push(MemberDetailAttr {
+        joints: vec![MemberJoint {
+            distance,
+            kind: Default::default(),
+        }],
+        ..MemberDetailAttr::new(model.elements[0].id)
+    });
+}
 
-        let results = rows(&model, force, Some(&terms));
-        assert!(
-            results
-                .iter()
-                .all(|(_, outcome)| matches!(outcome, CheckOutcome::Checked(_))),
-            "{results:?}"
+#[test]
+fn an_unspecified_peak_governs_the_allowable_but_not_the_demand() {
+    use sepika_solver::statics::analysis::Analysis;
+    for direct_c in [None, Some(2.3)] {
+        let mut model = input::column(115_000.0, -135_000.0);
+        model.steel_design_attrs[0].c_direct = direct_c;
+        let solved = Analysis::prepare(&model)
+            .unwrap()
+            .confirmed_linear_static(input::CASE)
+            .unwrap();
+        let report = sepika_design_jp::run_confirmed_static_member_design_checks(
+            &solved,
+            &MemberDesignCheckOptions {
+                term: LoadTerm::Short,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let results = report
+            .member_checks
+            .into_iter()
+            .map(|(_, xi, row)| (xi, row))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            results.iter().map(|(xi, _)| *xi).collect::<Vec<_>>(),
+            vec![0.0, 0.5, 1.0]
         );
-        let governed = checked(&results, 1.0 / 3.0).collect::<Vec<_>>();
-        assert_eq!(governed.len(), 2, "{results:?}");
-        for (&result, side) in governed.iter().zip(["左側", "右側"]) {
-            assert!(!result.ok(), "{result:?}");
-            close(ratio(result), 1.131_706_715_914_949_4);
-            for detail in [
-                "補剛区間 [0, 3000.000] mm",
-                "x=1000.000000 mm",
-                "Mz=250.000000 kN·m",
-                "区間内部に絶対値最大",
-                "C=1.0000",
-                "pλb=0.3000",
-                side,
-            ] {
-                assert!(result.detail.contains(detail), "{result:?}");
-            }
-            assert!(
-                result.components[0].detail.contains("fbX=192.3854"),
-                "{result:?}"
-            );
-            if direct.is_some() {
-                assert!(result.detail.contains("C直接入力は不使用"));
+        // M(0)=210、M(1000)=230、M(1500)=172.5 kN·m。C=1、短期 fb=192.3854、Z=1148243.4133。
+        let nmm_per_ratio = 250e6 / 1.131_706_715_914_949_4;
+        assert!(230e6 / nmm_per_ratio > 1.0);
+        let responses = solved.member_responses().unwrap();
+        let column = responses.member(model.elements[0].id).unwrap();
+        for (xi, mz_knm) in [(0.0, 210.0), (0.5, 172.5), (1.0, 0.0)] {
+            let forces = column.recorded_section_forces(xi).unwrap();
+            close(forces[0], 0.0);
+            close(forces[5] / 1e6, mz_knm);
+            let result = checked(&results, xi).next().unwrap();
+            assert!(result.ok(), "{result:?}");
+            close(ratio(result), mz_knm * 1e6 / nmm_per_ratio);
+            assert!(result.detail.contains("C=1.0000, pλb=0.3000"), "{result:?}");
+            if mz_knm != 0.0 {
+                assert!(
+                    result.components[0].detail.contains("fbX=192.3854"),
+                    "{result:?}"
+                );
             }
         }
     }
@@ -107,17 +119,18 @@ fn reported_off_center_maximum_uses_both_cuts_and_ignores_a_favorable_direct_c()
 
 #[test]
 fn missing_shear_at_another_cut_does_not_hide_the_reported_strong_bending_ng() {
-    let model = input::column(125_000.0, -135_000.0);
+    let mut model = input::column(125_000.0, -135_000.0);
+    add_splice(&mut model, 1000.0);
     let response = linear_static_once(&model, input::CASE)
         .unwrap()
         .member_forces
         .remove(0)
         .1;
     for (station, missing, expect_bending) in [
-        (1, 2, true),
-        (0, 2, false),
-        (1, 1, false),
-        (1, 5, false),
+        (2, 2, true),
+        (0, 2, true),
+        (2, 1, false),
+        (2, 5, false),
         (0, 1, false),
         (0, 5, false),
     ] {
@@ -304,28 +317,7 @@ fn a_web_shear_failure_requires_confirmed_absence_of_torsion_on_the_same_cut() {
                 "{results:?}"
             );
         }
-        for (x_mm, side) in [(1400.0, "右側"), (1600.0, "左側")] {
-            let xi = x_mm / 3000.0;
-            let shear = checked(&results, xi)
-                .filter(|row| row.detail.contains(side))
-                .flat_map(|row| &row.components)
-                .find(|c| c.kind == CheckKind::Shear && c.ratio > 1.0);
-            if recovered_mx == 0.0 && saved_mx == 0.0 {
-                let shear = shear.unwrap_or_else(|| panic!("{x_mm} mm {side}: {results:?}"));
-                if end_qz.is_finite() && mid_my.is_finite() && weak_inertia.is_finite() {
-                    close(shear.ratio, 1.243_814_729_114_235);
-                }
-            } else {
-                assert!(shear.is_none(), "{x_mm} mm {side}: {results:?}");
-                if recovered_mx == 0.0 {
-                    assert!(results.iter().any(|(pos, row)| {
-                        (*pos - xi).abs() < 1e-12 && matches!(row,
-                            CheckOutcome::Skipped { reason }
-                            if reason.contains(side) && reason.contains("材軸ねじりがないことを確認できません"))
-                    }), "{x_mm} mm {side}: {results:?}");
-                }
-            }
-        }
+        assert!(results.iter().all(|(xi, _)| [0.0, 0.5, 1.0].contains(xi)));
     }
 }
 
@@ -451,7 +443,7 @@ fn duplicate_i_end_rows_do_not_hide_the_unique_middle_cuts_torsion_disagreement(
         };
         saved.at.insert(0, saved.at[0]);
         let result = rows(&model, saved, Some(&[(input::CASE, 1.0)]));
-        assert!(!result.iter().any(|(xi, _)| *xi == 0.0), "{result:?}");
+        assert!(checked(&result, 0.0).next().is_none(), "{result:?}");
         let shear = checked(&result, 0.5)
             .flat_map(|row| &row.components)
             .find(|c| c.kind == CheckKind::Shear);
@@ -540,15 +532,14 @@ fn monotonic_distribution_uses_signed_ends_and_the_matching_default_span() {
 #[test]
 fn missing_provenance_keeps_only_independent_ng_at_a_saved_section() {
     let mut model = input::column(125_000.0, -135_000.0);
+    add_splice(&mut model, 300.0);
     model.load_cases[0].nodal[0].values[2] = -1_500_000.0;
-    let mut force = linear_static_once(&model, input::CASE)
+    let force = linear_static_once(&model, input::CASE)
         .unwrap()
         .member_forces
         .remove(0)
         .1;
-    force
-        .at
-        .insert(1, (0.1, [-1_500_000.0, 10_000.0, 0.0, 0.0, 0.0, 243e6]));
+    assert!(force.at.iter().any(|(xi, _)| *xi == 0.1));
     let results = rows(&model, force.clone(), None);
     let saved = checked(&results, 0.1).next().unwrap();
     assert!(ratio(saved) > 1.0, "{results:?}");
@@ -737,7 +728,7 @@ fn a_missing_weak_shear_series_does_not_hide_confirmed_compression_slenderness()
 }
 
 #[test]
-fn a_zero_crossing_from_a_saved_cut_checks_pure_compression_inside_the_span() {
+fn a_zero_crossing_from_a_saved_cut_does_not_add_a_check() {
     use sepika_core::section_shape::SectionShape;
 
     let mut model = input::column(24_000.0, 0.0);
@@ -754,7 +745,7 @@ fn a_zero_crossing_from_a_saved_cut_checks_pure_compression_inside_the_span() {
     thinner_web.frame_use = sec.frame_use;
     *sec = thinner_web;
     model.steel_design_attrs[0].column_lateral_buckling_end_supports = None;
-    for (saved_j_nmm, expect_pass) in [(-0.25, false), (0.25, true)] {
+    for saved_j_nmm in [-0.25, 0.25] {
         let forces = MemberForces {
             at: [
                 (0.0, 72_000_000.25),
@@ -766,28 +757,11 @@ fn a_zero_crossing_from_a_saved_cut_checks_pure_compression_inside_the_span() {
         };
         let results = rows(&model, forces, Some(&[(input::CASE, 1.0)]));
         assert!(!results.is_empty());
-        if expect_pass {
-            assert!(
-                results
-                    .iter()
-                    .all(|(_, row)| matches!(row, CheckOutcome::Checked(result) if result.ok())),
-                "{results:?}"
-            );
-        } else {
-            assert!(
-                results
-                    .iter()
-                    .all(|(_, row)| !matches!(row, CheckOutcome::Checked(result) if result.ok())),
-                "{results:?}"
-            );
-            assert!(
-                results
-                    .iter()
-                    .any(|(_, row)| matches!(row, CheckOutcome::Skipped { reason }
-                if reason.contains("強軸曲げがゼロになる断面") && reason.contains("d/t=62.3333"))),
-                "{results:?}"
-            );
-        }
+        assert!(results.iter().all(|(xi, _)| [0.0, 0.5, 1.0].contains(xi)));
+        assert!(!results
+            .iter()
+            .any(|(_, row)| matches!(row, CheckOutcome::Skipped { reason }
+            if reason.contains("強軸曲げがゼロになる断面"))));
     }
 }
 
@@ -1134,15 +1108,11 @@ fn verified_saved_point_load_right_cut_keeps_its_unrounded_shear_failure() {
         })
         .to_vec();
     let terms = [(input::CASE, 1.0)];
-    for (saved_xi, offset_n, ng) in [
-        (0.5, 0.0005, true),
-        (0.5, 0.0, false),
-        (0.25, 0.0005, false),
-    ] {
+    for (offset_n, ng) in [(0.0005, true), (0.0, false)] {
         let forces = MemberForces {
             at: [
                 (0.0, 100_000.0, -150e6),
-                (saved_xi, 100_000.0 + offset_n, -150e6 + 300e6 * saved_xi),
+                (0.5, 100_000.0 + offset_n, 0.0),
                 (1.0, 0.0, 4_059.465_21),
             ]
             .map(|(xi, qy, mz)| (xi, [0.0, qy, 0.0, 0.0, 0.0, mz]))
@@ -1168,13 +1138,7 @@ fn verified_saved_point_load_right_cut_keeps_its_unrounded_shear_failure() {
         );
         assert_eq!(right.detail.contains("保存断面力による照査"), ng);
         let nearby: Vec<_> = checked(&result, 1500.01 / 3000.0).collect();
-        assert_eq!(nearby.len(), 2, "{result:?}");
-        for row in nearby {
-            assert!(
-                row.ok() && !row.detail.contains("保存断面力による照査"),
-                "{row:?}"
-            );
-        }
+        assert!(nearby.is_empty(), "{result:?}");
     }
 }
 
@@ -1531,7 +1495,7 @@ fn the_zero_shear_cut_keeps_its_local_ng_with_axial_variation_elsewhere() {
         )
     })
     .to_vec();
-    for (mid_nmm, expected) in [(300e6, true), (250e6, false)] {
+    for mid_nmm in [300e6, 250e6] {
         let forces = MemberForces {
             at: [
                 (0.0, 0.0, 37_500.0, mid_nmm - 28.125e6),
@@ -1545,21 +1509,14 @@ fn the_zero_shear_cut_keeps_its_local_ng_with_axial_variation_elsewhere() {
         let combined = checked(&result, 0.5)
             .flat_map(|r| &r.components)
             .find(|c| c.detail.contains("式(5.24)"));
-        assert_eq!(combined.is_some(), expected, "{result:?}");
-        if let Some(co) = combined {
-            close(co.ratio, 1.039_515_670_123_936);
-        }
-        assert!(
-            result.iter().any(|(xi, row)| *xi == 0.5
-                && matches!(row, CheckOutcome::Skipped { reason }
-            if reason.contains("軸方向の分布荷重"))),
-            "{result:?}"
-        );
+        let combined = combined.unwrap_or_else(|| panic!("{result:?}"));
+        close(combined.ratio, 1.039_515_670_123_936 * mid_nmm / 300e6);
+        assert!(result.iter().all(|(xi, _)| [0.0, 0.5, 1.0].contains(xi)));
     }
 }
 
 #[test]
-fn an_unsaved_web_shear_peak_survives_an_unrelated_nonfinite_sample() {
+fn an_unsampled_web_shear_peak_is_not_substituted_for_a_design_section() {
     let mut model = input::column(0.0, 0.0);
     for (a, p) in [(1000.0, 500_000.0), (1100.0, -500_000.0)] {
         model.load_cases[0].member.push(MemberLoad::manual(
@@ -1581,25 +1538,7 @@ fn an_unsaved_web_shear_peak_survives_an_unrelated_nonfinite_sample() {
             forces.at[2].1[1] = 100_000.0;
         }
         let result = rows(&model, forces, Some(&[(input::CASE, 1.0)]));
-        let web_ng = checked(&result, 1.0 / 3.0).find(|r| r.detail.contains("集中荷重の右側"));
-        assert_eq!(
-            web_ng.is_some(),
-            missing == 4 && !incompatible,
-            "{result:?}"
-        );
-        if let Some(row) = web_ng {
-            let [shear] = row.components.as_slice() else {
-                panic!("{row:?}")
-            };
-            assert_eq!(shear.kind, CheckKind::Shear);
-            close(shear.ratio, 1.231_689_332_950_902_7);
-        }
-        assert!(
-            result
-                .iter()
-                .all(|(_, r)| !matches!(r, CheckOutcome::Checked(r) if r.ok())),
-            "{result:?}"
-        );
+        assert!(result.iter().all(|(xi, _)| [0.0, 0.5, 1.0].contains(xi)));
         assert!(result.iter().any(|(_, row)| matches!(row, CheckOutcome::Skipped { reason }
             if reason.contains(if incompatible { "釣合いを確認できません" } else { "保存断面力に非有限な成分" }))), "{result:?}");
     }
@@ -1636,11 +1575,10 @@ fn duplicate_cuts_do_not_certify_a_column_without_strong_bending() {
             saved.at.push(saved.at[2]);
         }
         let results = rows(&model, saved, Some(&[(input::CASE, 1.0)]));
-        assert_eq!(results.len(), if duplicate { 2 } else { 3 }, "{results:?}");
+        assert_eq!(results.len(), 3, "{results:?}");
         if duplicate {
             assert!(
-                results.iter().all(|(xi, row)| *xi < 1.0
-                    && matches!(row,
+                results.iter().all(|(_, row)| matches!(row,
                 CheckOutcome::Skipped { reason } if reason.contains("重複"))),
                 "{results:?}"
             );
@@ -1714,6 +1652,7 @@ fn an_interior_maximum_tied_with_an_end_needs_agreement_with_saved_cuts() {
 #[test]
 fn a_partial_response_evaluates_only_local_formulas_with_confirmed_inputs() {
     let mut model = input::column(0.0, 0.0);
+    add_splice(&mut model, 1100.0);
     for (peak_qy_n, initial_mz_nmm, missing_at, missing_component, expected_kind, expected_ratio) in [
         (
             500_000.0,
@@ -1756,6 +1695,28 @@ fn a_partial_response_evaluates_only_local_formulas_with_confirmed_inputs() {
             f[5] += 100.0 * peak_qy_n;
         }
         forces.at[missing_at].1[missing_component] = f64::NAN;
+        forces.at.insert(
+            1,
+            (
+                1100.0 / 3000.0,
+                [
+                    0.0,
+                    peak_qy_n,
+                    0.0,
+                    0.0,
+                    if missing_at == 0 && missing_component == 4 {
+                        f64::NAN
+                    } else {
+                        0.0
+                    },
+                    if missing_at == 0 && missing_component == 5 {
+                        f64::NAN
+                    } else {
+                        initial_mz_nmm + 100.0 * peak_qy_n
+                    },
+                ],
+            ),
+        );
         let result = rows(&model, forces, Some(&[(input::CASE, 1.0)]));
         let left = checked(&result, 1100.0 / 3000.0).find(|r| r.detail.contains("集中荷重の左側"));
         assert_eq!(left.is_some(), expected_kind.is_some(), "{result:?}");
@@ -1941,10 +1902,7 @@ fn identical_duplicate_middle_rows_keep_the_independent_tension_edge_at_the_uniq
         forces.at.insert(1, forces.at[1]);
         forces.at[2].1[5] += change_nmm;
         let result = rows(&model, forces, Some(&[(input::CASE, 1.0)]));
-        assert!(
-            !result.iter().any(|(xi, _)| *xi == 0.5 && expect_ng),
-            "{result:?}"
-        );
+        assert!(checked(&result, 0.5).next().is_none(), "{result:?}");
         let at_j: Vec<_> = checked(&result, 1.0)
             .flat_map(|row| &row.components)
             .collect();
@@ -2601,7 +2559,7 @@ fn an_inclined_columns_exactly_transverse_load_is_distinguished_from_a_rounded_z
 }
 
 #[test]
-fn zero_at_all_saved_stations_does_not_hide_a_nonzero_internal_moment() {
+fn an_internal_moment_with_zero_design_section_demand_is_not_checked() {
     let mut model = input::column(0.0, 0.0);
     model.load_cases[0].member = [
         (250.0, 600_000.0),
@@ -2618,9 +2576,13 @@ fn zero_at_all_saved_stations_does_not_hide_a_nonzero_internal_moment() {
     .to_vec();
     let forces = support_column::moments(0.0);
     let results = rows(&model, forces.clone(), Some(&[(input::CASE, 1.0)]));
-    let result = checked(&results, 0.25).next().unwrap();
-    assert!(ratio(result) > 1.35, "{result:?}");
-    assert!(result.detail.contains("Mz=300.000000 kN·m"), "{result:?}");
+    assert_eq!(
+        results.iter().map(|(xi, _)| *xi).collect::<Vec<_>>(),
+        vec![0.0, 0.5, 1.0]
+    );
+    assert!(results
+        .iter()
+        .all(|(_, row)| matches!(row, CheckOutcome::Checked(row) if row.ok())));
     let unknown = rows(&model, forces, None);
     assert!(
         unknown.iter().all(
@@ -2662,6 +2624,7 @@ fn the_off_center_combination_uses_axial_force_on_its_own_side_of_the_point_load
             p: 100_000.0,
         },
     ));
+    add_splice(&mut model, 1000.0);
     let force = linear_static_once(&model, input::CASE)
         .unwrap()
         .member_forces
@@ -2682,7 +2645,7 @@ fn the_off_center_combination_uses_axial_force_on_its_own_side_of_the_point_load
 }
 
 #[test]
-fn starting_and_ending_at_a_lower_ratio_does_not_certify_a_varying_axial_combination() {
+fn local_axial_bending_does_not_require_the_combination_peak_over_the_span() {
     let mut model = input::column(166_204.932_293_937_1, 0.0);
     model.load_cases[0].nodal[0].values[2] = -597_051.689_031_022_3;
     model.load_cases[0].member = [
@@ -2709,15 +2672,19 @@ fn starting_and_ending_at_a_lower_ratio_does_not_certify_a_varying_axial_combina
         .remove(0)
         .1;
     let results = rows(&model, force, Some(&[(input::CASE, 1.0)]));
-    assert!(
-        results.iter().all(
-            |(_, outcome)| matches!(outcome, CheckOutcome::Skipped { reason }
-        if reason.contains("軸方向の分布荷重があるため"))
-        ),
-        "{results:?}"
+    assert_eq!(
+        results.iter().map(|(xi, _)| *xi).collect::<Vec<_>>(),
+        vec![0.0, 0.5, 1.0]
     );
-    assert!(results.iter().any(|(xi, outcome)| (*xi - 0.3).abs() < 1e-12
-        && matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("x=900.000000"))), "{results:?}");
+    for (xi, expected) in [
+        (0.0, 0.750_897_959_183_673_3),
+        (0.5, 0.996_510_204_081_632_8),
+        (1.0, 0.436),
+    ] {
+        let result = checked(&results, xi).next().unwrap();
+        close(ratio(result), expected);
+        assert!(result.ok());
+    }
 }
 
 #[test]
@@ -2759,6 +2726,7 @@ fn compressive_side_with_section_loss_does_not_use_the_gross_allowable_bending_s
 #[test]
 fn unavailable_weak_inertia_does_not_hide_a_verified_strong_material_failure() {
     let mut model = input::column(150_000.0, -162_000.0);
+    add_splice(&mut model, 1000.0);
     let forces = linear_static_once(&model, input::CASE)
         .unwrap()
         .member_forces
@@ -2863,7 +2831,7 @@ fn an_independent_axial_failure_does_not_use_the_weaker_plate_as_the_material_up
 }
 
 #[test]
-fn welded_symmetric_h_checks_the_off_center_maximum_of_a_uniform_load() {
+fn welded_symmetric_h_uses_its_allowable_at_a_specified_splice() {
     use sepika_core::section_shape::SectionShape;
 
     let mut model = input::column(40_000.0, 0.0);
@@ -2894,6 +2862,7 @@ fn welded_symmetric_h_checks_the_off_center_maximum_of_a_uniform_load() {
     ));
     model.load_cases[0].nodal[0].values[4] = 210e6;
     // M'=20000-20x [N]。i端240 kN·mから1000 mmで250 kN·mになる。
+    add_splice(&mut model, 1000.0);
     let force = linear_static_once(&model, input::CASE)
         .unwrap()
         .member_forces

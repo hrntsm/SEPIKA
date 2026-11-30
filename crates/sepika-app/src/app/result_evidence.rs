@@ -293,6 +293,10 @@ impl App {
             "部材 #{} / 材軸位置 ξ={position:.3}（始端0・終端1） / 検定比 [無次元]",
             elem.0
         )];
+        let designated = crate::app::designated_section_member(&self.core.model, elem);
+        if designated {
+            lines.push(crate::app::DESIGNATED_SECTION_SCOPE.into());
+        }
         if let Some(bundle) = &self.core.scoped.results {
             for check in bundle
                 .member_checks
@@ -327,7 +331,13 @@ impl App {
                             lines.push(format!(
                                 "検定比 {:.4} / {} / 式名・根拠: {}",
                                 check.ratio(),
-                                if check.ok() { "OK" } else { "NG" },
+                                if !check.ok() {
+                                    "NG"
+                                } else if designated {
+                                    "算定比 ≤ 1"
+                                } else {
+                                    "OK"
+                                },
                                 check.basis
                             ));
                             lines.push(if check.detail.is_empty() {
@@ -1931,11 +1941,11 @@ mod tests {
             .lines
             .join("\n");
         assert!(
-            lines.contains("0.6000 / OK / 式名・根拠: RC梁の長期曲げ"),
+            lines.contains("0.6000 / 算定比 ≤ 1 / 式名・根拠: RC梁の長期曲げ"),
             "{lines}"
         );
         assert!(
-            lines.contains("0.4000 / OK / 式名・根拠: RC梁の短期曲げ"),
+            lines.contains("0.4000 / 算定比 ≤ 1 / 式名・根拠: RC梁の短期曲げ"),
             "{lines}"
         );
         assert!(

@@ -121,7 +121,7 @@ fn lip_channel_actual_member_checks_and_report_remain_unchecked() {
         .next()
         .unwrap();
     assert!(rows.contains(",-,検定不能,リップ溝形鋼:"), "{rows}");
-    assert!(!rows.contains(",OK,"));
+    assert!(!rows.contains(",算定比≤1"));
     assert!(!rows.contains(",NG,"));
     assert!(rows.contains("[局部座屈]"));
     assert!(rows.contains("[ゆがみ座屈]"));
@@ -350,7 +350,7 @@ fn mixed_egui_design_table_counts_only_checked_positions_as_checked() {
         )),
         "{text}"
     );
-    assert!(text.contains("OK"), "{text}");
+    assert!(text.contains("算定比 ≤ 1"), "{text}");
     assert!(text.contains("検定不能"), "{text}");
 }
 

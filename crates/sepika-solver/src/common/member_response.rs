@@ -185,6 +185,16 @@ impl<'a> StaticMemberLoads<'a> {
         xi: f64,
     ) -> Result<[f64; 6], &'static str> {
         let local = recorded_forces_at(forces, xi)?;
+        self.confirm_recorded_section_cut(elem, xi)?;
+        Ok(local)
+    }
+
+    /// 評価位置 ξ と集中部材荷重が記録と同じ切断側にあることを確認する。個々の断面力の値は照合しない。
+    pub fn confirm_recorded_section_cut(
+        &self,
+        elem: &ElementData,
+        xi: f64,
+    ) -> Result<(), &'static str> {
         let length_mm = self.model.member_length(elem);
         if !length_mm.is_finite() || length_mm <= 0.0 {
             return Err("有効な材軸長を取得できません");
@@ -203,7 +213,7 @@ impl<'a> StaticMemberLoads<'a> {
                 loads.iter().copied(),
             )?;
         }
-        Ok(local)
+        Ok(())
     }
 
     /// 両実材端間の強軸曲げを、指定した断面力と荷重の釣合いから回復する低水準操作。

@@ -191,14 +191,20 @@ fn steel_girder_without_a_center_force_explains_unavailable_deflection_on_a_reta
         },
     )
     .unwrap();
-    assert_eq!(report.member_checks.len(), 2);
+    assert_eq!(report.member_checks.len(), 3);
     let detail = &report.steel_deflection_references[0].1;
     assert!(
         detail.contains("中央の解析曲げが不足しています"),
         "{detail}"
     );
     let mut displayed_references = 0;
-    for (_, _, outcome) in &report.member_checks {
+    for (_, xi, outcome) in &report.member_checks {
+        if *xi == 0.5 {
+            assert!(
+                matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("解析断面力がありません"))
+            );
+            continue;
+        }
         let CheckOutcome::Checked(result) = outcome else {
             panic!("{outcome:?}");
         };
@@ -304,4 +310,103 @@ fn rc_girder_with_wrong_shear_rebar_keeps_a_deflection_failure_without_showing_a
             .iter()
             .all(|component| { component.kind == CheckKind::Deflection && component.ratio > 1.0 }));
     }
+}
+
+#[test]
+fn rc_girder_uses_both_prepared_faces_and_the_node_span_center() {
+    use sepika_core::model::{Haunch, MemberDetailAttr, MemberJoint};
+    use sepika_solver::statics::analysis::Analysis;
+
+    let mut model = girder(false, true, 0.0, 0.0);
+    model.elements[0].rigid_zone.face_i = Some(400.0);
+    model.elements[0].rigid_zone.face_j = Some(1000.0);
+    for with_detail in [false, true] {
+        let mut expected = vec![400.0 / 6000.0, 0.5, 1.0 - 1000.0 / 6000.0];
+        if with_detail {
+            model.member_detail_attrs.push(MemberDetailAttr {
+                haunch_i: Some(Haunch {
+                    length: 800.0,
+                    depth_increase: 100.0,
+                    width_increase: 0.0,
+                    qd1_face: None,
+                }),
+                joints: vec![MemberJoint {
+                    distance: 4200.0,
+                    kind: Default::default(),
+                }],
+                ..MemberDetailAttr::new(ElemId(0))
+            });
+            expected = vec![expected[0], 0.2, 0.5, 0.7, expected[2]];
+        }
+        let solved = Analysis::prepare(&model)
+            .unwrap()
+            .confirmed_linear_static(LoadCaseId(0))
+            .unwrap();
+        let report = sepika_design_jp::run_confirmed_static_member_design_checks(
+            &solved,
+            &MemberDesignCheckOptions {
+                term: LoadTerm::Short,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let achieved = report
+            .member_checks
+            .iter()
+            .map(|(_, xi, _)| *xi)
+            .collect::<Vec<_>>();
+        assert_eq!(achieved, expected);
+        assert!(
+            report
+                .member_checks
+                .iter()
+                .all(|(_, _, row)| matches!(row, CheckOutcome::Checked(_))),
+            "{report:?}"
+        );
+        assert!(!achieved.contains(&0.45));
+    }
+}
+
+#[test]
+fn verified_rc_girder_does_not_substitute_a_node_end_for_an_unprepared_face() {
+    use sepika_core::model::{Haunch, MemberDetailAttr, MemberJoint};
+    use sepika_solver::statics::analysis::Analysis;
+    let mut model = girder(false, true, 0.0, 0.0);
+    model.elements[0].rigid_zone.face_i = None;
+    model.member_detail_attrs.push(MemberDetailAttr {
+        haunch_i: Some(Haunch {
+            length: 900.0,
+            depth_increase: 100.0,
+            width_increase: 0.0,
+            qd1_face: None,
+        }),
+        joints: vec![MemberJoint {
+            distance: 1200.0,
+            kind: Default::default(),
+        }],
+        ..MemberDetailAttr::new(ElemId(0))
+    });
+    let solved = Analysis::prepare(&model)
+        .unwrap()
+        .confirmed_linear_static(LoadCaseId(0))
+        .unwrap();
+    let report = sepika_design_jp::run_confirmed_static_member_design_checks(
+        &solved,
+        &MemberDesignCheckOptions {
+            term: LoadTerm::Short,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(report
+        .member_checks
+        .iter()
+        .all(|(_, xi, row)| *xi != 0.0 || !matches!(row, CheckOutcome::Checked(_))));
+    assert!(report.member_checks.iter().any(|(_, xi, row)| *xi == 0.0
+        && matches!(row, CheckOutcome::Skipped { reason } if reason.contains("ハンチ端の位置を確認できません"))));
+    assert!(!report.member_checks.iter().any(|(_, xi, _)| *xi == 0.15));
+    assert!(report
+        .member_checks
+        .iter()
+        .any(|(_, xi, row)| *xi == 0.2 && matches!(row, CheckOutcome::Checked(_))));
 }

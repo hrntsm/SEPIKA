@@ -26,6 +26,7 @@ pub(super) fn check(
     section_issue: Option<&str>,
     outcomes: &mut Vec<(ElemId, f64, CheckOutcome)>,
 ) -> bool {
+    let positions = crate::design_position::design_positions(elem, model, ctx.length);
     let duplicate = forces.at.windows(2).any(|pair| pair[0].0 == pair[1].0);
     if !duplicate
         && !forces.at.is_empty()
@@ -114,22 +115,8 @@ pub(super) fn check(
                     format!("実材軸 [0, {length_mm:.3}] mm")
                 }
             });
-            if let Some(issue) = span.combination_issue {
-                span_reason = combine_incomplete_reasons(span_reason, Some(issue));
-            } else if let Some(n) = span
-                .compression_at_zero_crossing_n
-                .filter(|_| section_issue.is_none())
-            {
-                let uniaxial_compression =
-                    MemberForcesAt::from_local(0.0, [n, 0.0, 0.0, 0.0, 0.0, 0.0]);
-                if let Err(reason) =
-                    check_symmetric_h_plate_slenderness(&uniaxial_compression, sec, mat)
-                {
-                    span_reason = combine_incomplete_reasons(
-                        span_reason,
-                        Some(&format!("強軸曲げがゼロになる断面。{reason}")),
-                    );
-                }
+            if partial_recovery {
+                span_reason = combine_incomplete_reasons(span_reason, span.combination_issue);
             }
             verified.ok()
         }
@@ -326,15 +313,42 @@ pub(super) fn check(
                 .any(|(_, load)| at_i_end(&load.kind))
         },
     );
-    for &(xi, force) in &forces.at {
-        if matches!(recovered, Err(Stations(_)))
-            || !(0.0..=1.0).contains(&xi)
-            || forces.at.iter().filter(|&&(pos, _)| xi == pos).count() != 1
-            || xi == 0.0 && load_at_i_end
-            || sections.iter().any(|section| {
-                section.recovered.x_mm == xi * ctx.length && section.saved_left.is_some()
-            })
-        {
+    let mut recorded_positions = Vec::with_capacity(positions.len());
+    for xi in positions {
+        let mut hits = forces.at.iter().filter(|(pos, _)| *pos == xi);
+        let force = hits.next().map(|&(_, force)| force);
+        let missing = if hits.next().is_some() {
+            Some("鋼柱の検定位置の解析断面力が重複しています")
+        } else if force.is_none() {
+            Some("鋼柱の検定位置の解析断面力がありません")
+        } else if matches!(recovered, Err(Stations(_))) {
+            Some("鋼柱の検定位置の解析断面力を照合できません")
+        } else {
+            loads
+                .ok()
+                .and_then(|loads| loads.confirm_recorded_section_cut(elem, xi).err())
+        };
+        if let Some(reason) = missing {
+            let reason = combine_incomplete_reasons(Some(reason.into()), span_reason.as_deref())
+                .expect("未算定理由あり");
+            outcomes.push((elem.id, xi, CheckOutcome::Skipped { reason }));
+            continue;
+        }
+        let force = force.expect("一意な検定断面力");
+        recorded_positions.push(xi);
+        if sections.iter().any(|section| {
+            section.recovered.x_mm == xi * ctx.length && section.saved_left.is_some()
+        }) {
+            continue;
+        }
+        if xi == 0.0 && load_at_i_end {
+            outcomes.push((
+                elem.id,
+                xi,
+                CheckOutcome::Skipped {
+                    reason: "鋼柱i端の集中荷重の部材内側の断面力を確認できません".into(),
+                },
+            ));
             continue;
         }
         outcomes.extend(
@@ -344,8 +358,14 @@ pub(super) fn check(
         );
     }
     for section in sections {
-        let [left_zero_limit, right_zero_limit] = section.zero_shear_limits;
         let cut = &section.recovered;
+        let Some(&xi) = recorded_positions
+            .iter()
+            .find(|&&xi| xi * ctx.length == cut.x_mm && section.saved_left.is_some())
+        else {
+            continue;
+        };
+        let [left_zero_limit, right_zero_limit] = section.zero_shear_limits;
         let right = cut.right.as_ref().ok().and_then(Option::as_ref);
         if !cut.is_i_face || right.is_none() {
             let side = if right.is_some() {
@@ -355,7 +375,7 @@ pub(super) fn check(
             };
             outcomes.extend(
                 check_same_cut(
-                    cut.xi,
+                    xi,
                     cut.x_mm,
                     cut.left,
                     section.saved_left,
@@ -363,13 +383,13 @@ pub(super) fn check(
                     left_zero_limit,
                 )
                 .into_iter()
-                .map(|outcome| (elem.id, cut.xi, outcome)),
+                .map(|outcome| (elem.id, xi, outcome)),
             );
         }
         if let Some(&force) = right {
             let side = "（集中荷重の右側）";
             let mut checked = check_same_cut(
-                cut.xi,
+                xi,
                 cut.x_mm,
                 force,
                 section.saved_right.as_ref().ok().copied().flatten(),
@@ -391,11 +411,7 @@ pub(super) fn check(
                         .collect();
                 }
             }
-            outcomes.extend(
-                checked
-                    .into_iter()
-                    .map(|outcome| (elem.id, cut.xi, outcome)),
-            );
+            outcomes.extend(checked.into_iter().map(|outcome| (elem.id, xi, outcome)));
         }
     }
     if outcomes.len() == first {

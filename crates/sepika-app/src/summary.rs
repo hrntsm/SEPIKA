@@ -681,7 +681,13 @@ pub fn build_report_csv(app: &App) -> String {
                             m.elem.0,
                             p.xi,
                             ratio,
-                            status,
+                            if status == "OK"
+                                && crate::app::designated_section_member(&app.core.model, m.elem)
+                            {
+                                "算定比≤1（指定断面の検定は全長適合を示さない）"
+                            } else {
+                                status
+                            },
                             basis.replace(',', ";")
                         ));
                     }
@@ -1704,7 +1710,10 @@ mod tests {
             vec![1.25, f64::NAN],
         ] {
             let csv = build_report_csv(&incomplete_check_app(&ratios));
-            assert!(!csv.contains(",OK,"), "{ratios:?}: {csv}");
+            assert!(
+                !csv.contains(",OK,") && !csv.contains(",算定比≤1"),
+                "{ratios:?}: {csv}"
+            );
             assert_eq!(
                 csv.matches(crate::app::INVALID_CHECK_COMPONENTS).count(),
                 3,
@@ -1724,8 +1733,12 @@ mod tests {
             let csv = build_report_csv(&incomplete_check_app(&[ratio]));
             assert_eq!(
                 csv.matches(&format!("{ratio:.4},{status},")).count(),
-                3,
+                if ratio <= 1.0 { 2 } else { 3 },
                 "{csv}"
+            );
+            assert_eq!(
+                csv.matches(&format!("{ratio:.4},算定比≤1")).count(),
+                usize::from(ratio <= 1.0)
             );
             assert!(!csv.contains(crate::app::INVALID_CHECK_COMPONENTS));
         }
@@ -1745,9 +1758,9 @@ mod tests {
                 vec![1.25, f64::NAN],
                 "NG（未評価あり） pos=0.50 検定比=1.250",
             ),
-            (vec![0.0], "良好 pos=0.50 検定比=0.000"),
-            (vec![0.5], "良好 pos=0.50 検定比=0.500"),
-            (vec![1.0], "注意 pos=0.50 検定比=1.000"),
+            (vec![0.0], "算定比 ≤ 1 pos=0.50 検定比=0.000"),
+            (vec![0.5], "算定比 ≤ 1 pos=0.50 検定比=0.500"),
+            (vec![1.0], "算定比 ≤ 1 pos=0.50 検定比=1.000"),
             (vec![1.25], "超過 pos=0.50 検定比=1.250"),
         ] {
             let mut app = incomplete_check_app(&ratios);
@@ -1777,7 +1790,7 @@ mod tests {
                     text.contains(crate::app::INVALID_CHECK_COMPONENTS),
                     "{text}"
                 );
-                assert!(!text.contains("良好"), "{text}");
+                assert!(!text.contains("算定比 ≤ 1"), "{text}");
             } else {
                 assert!(
                     !text.contains(crate::app::INVALID_CHECK_COMPONENTS),

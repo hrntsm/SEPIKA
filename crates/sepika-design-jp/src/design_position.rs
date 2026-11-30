@@ -25,6 +25,49 @@ pub fn design_positions(elem: &ElementData, model: &Model, geom_len: f64) -> Vec
     xs
 }
 
+pub(crate) fn normal_design_positions(
+    elem: &ElementData,
+    model: &Model,
+    length_mm: f64,
+    steel_girder: bool,
+) -> Vec<f64> {
+    if !steel_girder {
+        return design_positions(elem, model, length_mm);
+    }
+    let mut positions = vec![0.0, 0.5, 1.0];
+    finish_positions(&mut positions, elem, model, length_mm);
+    positions
+}
+
+pub(crate) fn girder_positions_at_confirmed_faces(
+    elem: &ElementData,
+    model: &Model,
+    length_mm: f64,
+    face_known: [bool; 2],
+) -> Vec<f64> {
+    let mut positions = vec![0.5];
+    for (xi, known) in prepared_end_positions(elem, length_mm)
+        .into_iter()
+        .zip(face_known)
+    {
+        if known {
+            positions.push(xi);
+        }
+    }
+    if let Some(mut detail) = model.member_detail(elem.id).cloned() {
+        if !face_known[0] {
+            detail.haunch_i = None;
+        }
+        if !face_known[1] {
+            detail.haunch_j = None;
+        }
+        positions.extend(detail.extra_check_positions(&elem.rigid_zone, length_mm));
+    }
+    positions.sort_by(f64::total_cmp);
+    positions.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    positions
+}
+
 pub(crate) fn prepared_end_positions(elem: &ElementData, geom_len: f64) -> [f64; 2] {
     if geom_len > 1e-12 {
         [

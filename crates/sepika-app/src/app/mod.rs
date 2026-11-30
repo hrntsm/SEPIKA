@@ -423,6 +423,20 @@ pub type SlabCheck = (
     sepika_design_jp::floor::SlabDesignResult,
 );
 
+#[cfg(feature = "gui")]
+pub(crate) const DESIGNATED_SECTION_SCOPE: &str =
+    "大梁・柱の通常断面検定は指定断面のみです。部材全長の適合を示しません。長期せん断やたわみ等は各照査の規則によります。";
+
+pub(crate) fn designated_section_member(model: &sepika_core::model::Model, id: ElemId) -> bool {
+    use sepika_design_jp::MemberKind;
+    model.element(id).is_some_and(|elem| {
+        matches!(
+            MemberKind::try_of_element(elem, model),
+            Ok(MemberKind::Girder | MemberKind::Column)
+        )
+    })
+}
+
 /// 1 検定位置の結果（部材内の位置 `xi` と検定結果/検定不能）。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PositionCheck {
