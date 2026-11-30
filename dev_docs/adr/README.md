@@ -153,7 +153,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0101](0101-secondary-beam-bolt-symbol.md) | accepted | 小梁のボルト条件を断面符号名で共有し、部分検定と総合判定を分ける |
 | [0102](0102-secondary-beam-invalid-input.md) | accepted | 小梁の必要入力が不正な場合は検定全体をエラーにする |
 
-| [0103](0103-linear-timehistory-restart.md) | accepted | 線形時刻歴の再開状態に前半結果と生成条件を保持する |
+| [0103](0103-linear-timehistory-restart.md) | superseded by ADR-0190 | 線形時刻歴の再開状態に前半結果と生成条件を保持する |
 
 | [0104](0104-remove-axial-geometric-stiffness.md) | accepted | 軸力による幾何剛性を削除し、材料非線形と軸力を維持する |
 
@@ -243,7 +243,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0177](0177-remove-shell-elements.md) | accepted | シェル要素による解析を廃止する |
 | [0178](0178-member-analysis-method-from-preparation.md) | accepted | 部材表と解析モデルの3D表示は準備計算の方式判定を共有する |
 | [0179](0179-single-member-nonlinear-analysis-setting.md) | accepted | 柱・大梁の非線形解析方式は部材の一つの設定で指定する |
-| [0180](0180-remove-time-history-section-checks.md) | accepted | 時刻歴応答を用いた断面検定を廃止する |
+| [0180](0180-remove-time-history-section-checks.md) | partially superseded by ADR-0190（途中状態の継続利用のみ廃止） | 時刻歴応答を用いた断面検定を廃止する |
 | [0181](0181-registered-section-use.md) | accepted | 柱・大梁の用途は割当断面で決め、配置候補と計算上の支持を分ける |
 | [0182](0182-normal-design-check-sections.md) | partially superseded by ADR-0184（複数要素の一本部材指定を廃止） | 大梁・柱の通常断面検定は指定断面に限る |
 | [0183](0183-remove-src-cft.md) | accepted | SRC造・CFT造の製品対応を廃止する |
@@ -253,6 +253,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0187](0187-remove-quantity-takeoff.md) | accepted | 概算数量積算を廃止し、構造計算用の重量を維持する |
 | [0188](0188-planar-lumped-mass-single-diaphragm.md) | accepted | 二次元質点系の自動生成は各階一剛床とし、線形せん断型は層 Q/δ を用いる |
 | [0189](0189-member-torsion-outside-design-checks.md) | accepted | 材軸ねじりを部材検定の対象にしない |
+| [0190](0190-remove-linear-timehistory-restart.md) | accepted | 立体線形時刻歴の途中保存・再開を廃止し、全区間の完了結果を保存する |
 
 ## 規約
 
