@@ -38,13 +38,8 @@ pub struct SectionEditorDraft {
     pub tf: f64,
     pub t: f64,
     pub horizontal_thick: f64,
-    /// H のフィレット半径、角形鋼管 の角R `[mm]`。None は未知。
+    /// H のフィレット半径、角形鋼管の角R `[mm]`。未入力は H 形だけ 0 とする。
     pub r: Option<f64>,
-    pub lip: f64,
-    pub upper_width: f64,
-    pub upper_thick: f64,
-    pub lower_width: f64,
-    pub lower_thick: f64,
     pub leg_a: f64,
     pub leg_b: f64,
     pub leg_thick: f64,
@@ -94,11 +89,6 @@ impl Default for SectionEditorDraft {
             t: 12.0,
             horizontal_thick: 12.0,
             r: None,
-            lip: 20.0,
-            upper_width: 200.0,
-            upper_thick: 12.0,
-            lower_width: 300.0,
-            lower_thick: 16.0,
             leg_a: 75.0,
             leg_b: 75.0,
             leg_thick: 9.0,
@@ -135,8 +125,6 @@ pub enum ShapeKind {
     SteelPipe,
     SteelFlatBar,
     SteelRoundBar,
-    SteelLipChannel,
-    SteelBuiltH,
     RcBeamRect,
     RcColumnRect,
     RcColumnCircle,
@@ -155,8 +143,6 @@ impl ShapeKind {
             ShapeKind::SteelPipe => "鋼 丸鋼管",
             ShapeKind::SteelFlatBar => "鋼 平鋼",
             ShapeKind::SteelRoundBar => "鋼 中実丸鋼",
-            ShapeKind::SteelLipChannel => "鋼 リップ溝形",
-            ShapeKind::SteelBuiltH => "鋼 非対称組立H形",
             ShapeKind::RcBeamRect => "RC 矩形梁",
             ShapeKind::RcColumnRect => "RC 矩形柱",
             ShapeKind::RcColumnCircle => "RC 円形柱",
@@ -164,7 +150,7 @@ impl ShapeKind {
             ShapeKind::RcWall => "RC 耐震壁",
         }
     }
-    pub const ALL: [ShapeKind; 15] = [
+    pub const ALL: [ShapeKind; 13] = [
         ShapeKind::SteelH,
         ShapeKind::SteelBox,
         ShapeKind::SteelAngle,
@@ -173,8 +159,6 @@ impl ShapeKind {
         ShapeKind::SteelPipe,
         ShapeKind::SteelFlatBar,
         ShapeKind::SteelRoundBar,
-        ShapeKind::SteelLipChannel,
-        ShapeKind::SteelBuiltH,
         ShapeKind::RcBeamRect,
         ShapeKind::RcColumnRect,
         ShapeKind::RcColumnCircle,
@@ -356,12 +340,13 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
     });
     if let Some((section, mut radius, shape)) = focused_radius {
         ui.horizontal(|ui| {
-            ui.label(if matches!(shape, SectionShape::SteelH { .. }) {
-                "選択断面のフィレット半径 [mm]（0＝直角）"
+            let is_h = matches!(shape, SectionShape::SteelH { .. });
+            ui.label(if is_h {
+                "選択断面のフィレット半径 [mm]（空欄・0＝直角）"
             } else {
                 "選択断面の角R [mm]（0＝直角）"
             });
-            if radius_field(ui, &mut radius) {
+            if radius_field(ui, &mut radius, if is_h { "0で算定" } else { "未知" }) {
                 match app.core.model.sections[section.index()].with_surface_radius(radius) {
                     Ok(_) => {
                         app.core.scoped.undo.run(
@@ -477,12 +462,6 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
             }
             ShapeKind::SteelRoundBar => {
                 steel_round_bar_fields(ui, draft);
-            }
-            ShapeKind::SteelLipChannel => {
-                steel_lip_channel_fields(ui, draft);
-            }
-            ShapeKind::SteelBuiltH => {
-                steel_built_h_fields(ui, draft);
             }
             ShapeKind::RcBeamRect => {
                 rc_beam_fields(ui, draft);
@@ -825,8 +804,8 @@ fn steel_h_fields(ui: &mut egui::Ui, d: &mut SectionEditorDraft) {
         num_field(ui, &mut d.tw);
         ui.label("tf:");
         num_field(ui, &mut d.tf);
-        ui.label("フィレット半径 [mm]（0＝直角）:");
-        radius_field(ui, &mut d.r);
+        ui.label("フィレット半径 [mm]（空欄・0＝直角）:");
+        radius_field(ui, &mut d.r, "0で算定");
     });
 }
 
@@ -841,11 +820,11 @@ fn steel_box_fields(ui: &mut egui::Ui, d: &mut SectionEditorDraft) {
         ui.label("t2 上下板厚:");
         num_field(ui, &mut d.horizontal_thick);
         ui.label("角R [mm]（0＝直角）:");
-        radius_field(ui, &mut d.r);
+        radius_field(ui, &mut d.r, "未知");
     });
 }
 
-fn radius_field(ui: &mut egui::Ui, radius: &mut Option<f64>) -> bool {
+fn radius_field(ui: &mut egui::Ui, radius: &mut Option<f64>, unset_label: &str) -> bool {
     let mut known = radius.is_some();
     let mut changed = ui.checkbox(&mut known, "寸法既知").changed();
     if changed {
@@ -854,7 +833,7 @@ fn radius_field(ui: &mut egui::Ui, radius: &mut Option<f64>) -> bool {
     if let Some(value) = radius {
         changed |= ui.add(egui::DragValue::new(value).speed(1.0)).changed();
     } else {
-        ui.label("未知");
+        ui.label(unset_label);
     }
     changed
 }
@@ -905,40 +884,6 @@ fn steel_round_bar_fields(ui: &mut egui::Ui, d: &mut SectionEditorDraft) {
     ui.horizontal(|ui| {
         ui.label("D 径:");
         num_field(ui, &mut d.outer_dia);
-    });
-}
-
-fn steel_lip_channel_fields(ui: &mut egui::Ui, d: &mut SectionEditorDraft) {
-    ui.horizontal(|ui| {
-        ui.label("H せい:");
-        num_field(ui, &mut d.h);
-        ui.label("B 幅:");
-        num_field(ui, &mut d.b);
-        ui.label("C リップ:");
-        num_field(ui, &mut d.lip);
-        ui.label("t 板厚:");
-        num_field(ui, &mut d.t);
-    });
-}
-
-fn steel_built_h_fields(ui: &mut egui::Ui, d: &mut SectionEditorDraft) {
-    ui.horizontal(|ui| {
-        ui.label("H せい:");
-        num_field(ui, &mut d.h);
-        ui.label("tw ウェブ厚:");
-        num_field(ui, &mut d.tw);
-    });
-    ui.horizontal(|ui| {
-        ui.label("上フランジ 幅:");
-        num_field(ui, &mut d.upper_width);
-        ui.label("厚:");
-        num_field(ui, &mut d.upper_thick);
-    });
-    ui.horizontal(|ui| {
-        ui.label("下フランジ 幅:");
-        num_field(ui, &mut d.lower_width);
-        ui.label("厚:");
-        num_field(ui, &mut d.lower_thick);
     });
 }
 
@@ -1229,20 +1174,6 @@ fn build_shape(d: &SectionEditorDraft) -> SectionShape {
             thick: d.t,
         },
         ShapeKind::SteelRoundBar => SectionShape::SteelRoundBar { dia: d.outer_dia },
-        ShapeKind::SteelLipChannel => SectionShape::SteelLipChannel {
-            height: d.h,
-            width: d.b,
-            lip: d.lip,
-            thick: d.t,
-        },
-        ShapeKind::SteelBuiltH => SectionShape::SteelBuiltH {
-            height: d.h,
-            upper_width: d.upper_width,
-            upper_thick: d.upper_thick,
-            lower_width: d.lower_width,
-            lower_thick: d.lower_thick,
-            web_thick: d.tw,
-        },
         ShapeKind::RcBeamRect => {
             let rebar = RcBeamRebar {
                 main_dia: d.main_dia,
@@ -2038,18 +1969,16 @@ mod tests {
     #[test]
     fn test_to_section_preview_matches_drafted_shape() {
         let mut d = SectionEditorDraft::default();
-        assert!(build_shape(&d)
-            .try_to_section(SectionId(0), "未知".into())
-            .unwrap_err()
-            .contains("フィレット半径が未知"));
-        for r in [0.0, 13.0] {
-            d.r = Some(r);
+        for (radius, expected_area_mm2) in [
+            (None, 7808.0),
+            (Some(0.0), 7808.0),
+            (Some(13.0), 7953.070841543326),
+        ] {
+            d.r = radius;
             let sec = build_shape(&d)
                 .try_to_section(SectionId(0), "test".into())
                 .unwrap();
-            let expected =
-                2.0 * 200.0 * 12.0 + (400.0 - 24.0) * 8.0 + (4.0 - std::f64::consts::PI) * r * r;
-            assert!((sec.area - expected).abs() < 1e-9);
+            assert!((sec.area - expected_area_mm2).abs() < 1e-9);
         }
     }
 

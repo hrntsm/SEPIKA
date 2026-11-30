@@ -132,6 +132,70 @@ fn steel() -> Material {
     }
 }
 
+#[test]
+fn symmetric_h_and_unlipped_channel_keep_mass_analysis_and_design() {
+    use sepika_core::model::{NodalLoad, SectionMassProperties};
+    use sepika_design_jp::{
+        CheckOutcome, DesignCheck, DesignCtx, MemberForcesAt, MemberKind, SteelDesign,
+    };
+
+    let h = |root_r| SectionShape::SteelH {
+        height: 400.0,
+        width: 200.0,
+        web_thick: 8.0,
+        flange_thick: 13.0,
+        root_r,
+    };
+    for (shape, expected_mass_t_per_mm) in [
+        (h(None), 0.000_064_307_2),
+        (h(Some(13.0)), 0.000_065_446_006_106_115_11),
+        (
+            SectionShape::SteelChannel {
+                height: 150.0,
+                width: 75.0,
+                web_thick: 6.0,
+                flange_thick: 8.0,
+            },
+            0.000_015_731_4,
+        ),
+    ] {
+        let mut model = cantilever(steel(), false);
+        let mut section = shape.input_section(SectionId(0), "C1".into()).unwrap();
+        section.frame_use = Some(FrameSectionUse::Column);
+        section.material = Some(MaterialId(0));
+        let mass =
+            SectionMassProperties::try_from_section(&section, model.materials.first(), None, None)
+                .unwrap();
+        assert!((mass.mass_per_length - expected_mass_t_per_mm).abs() < 1e-12);
+        model.sections[0] = section;
+        model.load_cases[1].nodal.push(NodalLoad {
+            node: NodeId(1),
+            values: [0.0, 0.0, 1000.0, 0.0, 0.0, 0.0],
+            name: "軸引張".into(),
+            source: Default::default(),
+        });
+        prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None).unwrap();
+        let solved = compute_linear_static(model.clone(), LoadCaseId(1)).unwrap();
+        let (pos, forces) = solved.member_forces[0].1.at[0];
+        assert!((forces[0] - 1000.0).abs() < 1e-6, "{forces:?}");
+        let ctx = DesignCtx {
+            kind: MemberKind::Column,
+            length: 3000.0,
+            ..DesignCtx::default()
+        };
+        let outcome = SteelDesign.check(
+            &MemberForcesAt::from_local(pos, forces),
+            &model.sections[0],
+            &model.materials[0],
+            &ctx,
+        );
+        assert!(
+            matches!(&outcome, CheckOutcome::Checked(result) if result.ok()),
+            "{outcome:?}"
+        );
+    }
+}
+
 fn rebar() -> Material {
     Material {
         name: "SD295".into(),

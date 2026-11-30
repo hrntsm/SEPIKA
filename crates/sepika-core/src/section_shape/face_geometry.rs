@@ -212,24 +212,11 @@ impl SectionGeometry {
                 flange_thick: tf,
                 root_r,
             } => {
-                let r = root_r.ok_or("H 形鋼のフィレット半径が未知です")?;
+                let r = root_r.unwrap_or(0.0);
                 parts = Self::h_geometry(h, w, tw, tf, r, false).parts;
             }
             SectionShape::SteelFlatBar { width: w, thick: h } => {
                 rect([-h / 2.0, h / 2.0], [-w / 2.0, w / 2.0], Some(0))
-            }
-            SectionShape::SteelBuiltH {
-                height: h,
-                upper_width: uw,
-                upper_thick: ut,
-                lower_width: lw,
-                lower_thick: lt,
-                web_thick: tw,
-            } => {
-                rect([0.0, lt], [-lw / 2.0, lw / 2.0], Some(0));
-                rect([h - ut, h], [-uw / 2.0, uw / 2.0], Some(0));
-                rect([lt, h - ut], [-tw / 2.0, tw / 2.0], Some(0));
-                center_rectangles(&mut parts);
             }
             SectionShape::SteelAngle {
                 leg_a: a,
@@ -259,22 +246,6 @@ impl SectionGeometry {
                 rect([0.0, tf], [0.0, w], Some(0));
                 rect([h - tf, h], [0.0, w], Some(0));
                 rect([tf, h - tf], [0.0, tw], Some(0));
-                center_rectangles(&mut parts);
-            }
-            SectionShape::SteelLipChannel {
-                height: h,
-                width: w,
-                lip: l,
-                thick: t,
-            } => {
-                if l > h / 2.0 {
-                    return Err("リップが重なる断面です".into());
-                }
-                rect([0.0, h], [0.0, t], Some(0));
-                rect([0.0, t], [t, w], Some(0));
-                rect([h - t, h], [t, w], Some(0));
-                rect([t, l], [w - t, w], Some(0));
-                rect([h - l, h - t], [w - t, w], Some(0));
                 center_rectangles(&mut parts);
             }
             SectionShape::RcColumnCircle { d, .. } | SectionShape::SteelRoundBar { dia: d } => {
@@ -534,29 +505,16 @@ mod face_tests {
     }
 
     #[test]
-    fn 非対称tと組立hは図心から取付き側別の距離を返す() {
-        let shapes = [
-            (
-                SectionShape::SteelTee {
-                    height: 300.0,
-                    width: 200.0,
-                    web_thick: 10.0,
-                    flange_thick: 20.0,
-                },
-                (2800.0 * 140.0 + 4000.0 * 290.0) / 6800.0,
-            ),
-            (
-                SectionShape::SteelBuiltH {
-                    height: 300.0,
-                    upper_width: 200.0,
-                    upper_thick: 20.0,
-                    lower_width: 100.0,
-                    lower_thick: 10.0,
-                    web_thick: 10.0,
-                },
-                (1000.0 * 5.0 + 2700.0 * 145.0 + 4000.0 * 290.0) / 7700.0,
-            ),
-        ];
+    fn t形は図心から取付き側別の距離を返す() {
+        let shapes = [(
+            SectionShape::SteelTee {
+                height: 300.0,
+                width: 200.0,
+                web_thick: 10.0,
+                flange_thick: 20.0,
+            },
+            (2800.0 * 140.0 + 4000.0 * 290.0) / 6800.0,
+        )];
         for (shape, centroid) in shapes {
             let geometry = SectionGeometry::of(&shape).unwrap();
             assert!(
@@ -601,16 +559,5 @@ mod face_tests {
         assert!((angle.face_distance([-1.0, 0.0]).unwrap() - cy).abs() < 1e-9);
         let range = angle.projected_range([1.0, 0.0]).unwrap();
         assert!((range[0] + cy).abs() < 1e-9 && (range[1] - (100.0 - cy)).abs() < 1e-9);
-        let lip = SectionGeometry::of(&SectionShape::SteelLipChannel {
-            height: 300.0,
-            width: 100.0,
-            lip: 30.0,
-            thick: 10.0,
-        })
-        .unwrap();
-        assert!(lip.face_distance([0.0, -1.0]).unwrap() > 0.0);
-        assert!(lip.face_distance([0.0, 1.0]).is_err());
-        let range = lip.projected_range([0.0, 1.0]).unwrap();
-        assert!((range[1] - range[0] - 100.0).abs() < 1e-9);
     }
 }

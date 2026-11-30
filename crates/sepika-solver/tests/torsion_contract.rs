@@ -122,7 +122,7 @@ fn public_analysis_uses_current_h_and_rounded_box_j_in_tl_over_gj() {
             ElementKind::Beam,
         );
         model.sections[0].j = 1.0;
-        assert_twist(&model, STEEL_G_MPA * 356_762.666_666_666_7);
+        assert_twist(&model, STEEL_G_MPA * 358_981.333_333_333_3);
     }
     let mut model = cantilever(
         SectionShape::SteelBox {

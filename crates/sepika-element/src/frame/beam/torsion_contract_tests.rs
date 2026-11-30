@@ -129,10 +129,10 @@ fn h_root_radius_preserves_conventional_j_in_actual_beam_and_fiber_torque_respon
         m.sections[0].j = 123.0;
         relative(
             m.sections[0].resolved_j().unwrap(),
-            356762.6666666667,
+            358981.3333333333,
             1.0e-10,
         );
-        let gj = m.materials[0].shear_modulus() * 356762.6666666667;
+        let gj = m.materials[0].shear_modulus() * 358981.3333333333;
         observe_torsion(
             &mut BeamElement::try_new(&m.elements[0], &m).unwrap(),
             &m,

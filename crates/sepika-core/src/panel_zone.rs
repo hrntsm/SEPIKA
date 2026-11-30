@@ -42,15 +42,13 @@
 //! # 柱断面ごとの扱い
 //!
 //! 諸元を解決できるのは H 形鋼・角形鋼管・円形鋼管である。
-//! 組立 H 形（`SteelBuiltH`）は上下フランジが異なりパネル形状係数 κ の標準式が
-//! 適用できないため対象外とする。
 //!
 //! **モデル化と断面検定で対象範囲が異なる**点に注意する。
 //!
 //! | 柱断面 | モデル化 | 断面検定 |
 //! |---|---|---|
 //! | H 形鋼・角形鋼管・円形鋼管 | 対象 | 対象 |
-//! | RC・組立 H 形 | 対象外 | 対象外 |
+//! | RC | 対象外 | 対象外 |
 //!
 
 use crate::geom;
@@ -541,7 +539,7 @@ impl PanelGeometry {
         Some([strong, weak])
     }
 
-    /// 柱せい方向のパネル諸元を解決する。RC・組立 H 形・形状未定義は `None`。
+    /// 柱せい方向のパネル諸元を解決する。RC・形状未定義は `None`。
     /// `tp` は正値の明示指定を優先し、未指定時は抵抗板の実板厚 `[mm]` を用いる。
     pub fn from_column(sec: &Section) -> Option<Self> {
         let (kind, dc, tp) = match sec.shape {
@@ -926,24 +924,15 @@ fn model_beam_flanges(
                 .into(),
         );
     }
-    let (h, mut upper, mut lower) = match sec.shape {
+    let (height, flange_thick) = match sec.shape {
         Some(SectionShape::SteelH {
             height,
             flange_thick,
             ..
-        }) => (height, flange_thick, flange_thick),
-        Some(SectionShape::SteelBuiltH {
-            height,
-            upper_thick,
-            lower_thick,
-            ..
-        }) => (height, upper_thick, lower_thick),
+        }) => (height, flange_thick),
         _ => unreachable!(),
     };
-    if ey[2] < 0.0 {
-        std::mem::swap(&mut upper, &mut lower);
-    }
-    BeamFlangePositions::from_dimensions(h, upper, lower, vertical_offset_mm)
+    BeamFlangePositions::from_dimensions(height, flange_thick, flange_thick, vertical_offset_mm)
 }
 
 /// 相対する材軸で梁を検討面へ分ける。端部反転・要素順は結果に影響しない。
@@ -986,9 +975,7 @@ pub fn panel_joint_planes<'a>(
         axis = axis.map(|v| if v.abs() < 1e-12 { 0.0 } else { v });
         let flanges = model_beam_flanges(model, beam, node);
         let outer_depth = model.element_section(beam).and_then(|sec| match sec.shape {
-            Some(
-                SectionShape::SteelH { height, .. } | SectionShape::SteelBuiltH { height, .. },
-            ) => Some(height),
+            Some(SectionShape::SteelH { height, .. }) => Some(height),
             _ => None,
         });
         let entry = PanelPlaneBeam {
@@ -1508,7 +1495,7 @@ pub struct BeamPanelProperties {
 /// 梁のフランジ板厚中心間距離 `[mm]` と式の適用可否を別々に返す。
 pub fn beam_panel_properties(sec: &Section) -> BeamPanelProperties {
     let applicability = match sec.shape {
-        Some(SectionShape::SteelH { .. } | SectionShape::SteelBuiltH { .. }) => Ok(()),
+        Some(SectionShape::SteelH { .. }) => Ok(()),
         _ => Err("この梁形状・接合詳細へのH梁パネル式の適用根拠未確認".into()),
     };
     BeamPanelProperties {
@@ -1532,26 +1519,6 @@ pub fn beam_panel_depth(sec: &Section) -> Result<f64, String> {
             flange_thick,
             flange_thick,
             vec![height, width, web_thick, flange_thick],
-        ),
-        Some(SectionShape::SteelBuiltH {
-            height,
-            upper_width,
-            upper_thick,
-            lower_width,
-            lower_thick,
-            web_thick,
-        }) => (
-            height,
-            upper_thick,
-            lower_thick,
-            vec![
-                height,
-                upper_width,
-                upper_thick,
-                lower_width,
-                lower_thick,
-                web_thick,
-            ],
         ),
         None => return Err("断面形状未定義: フランジ対を解決できません".into()),
         _ => return Err("梁フランジ対とその板厚中心間距離の定義が未対応".into()),
@@ -2500,7 +2467,7 @@ mod tests {
 
     #[test]
     fn invalid_lower_column_never_falls_back_to_valid_upper_column() {
-        for invalid in 0..14 {
+        for invalid in (0..14).filter(|&case| case != 9) {
             let mut m = two_column_joint();
             match invalid {
                 0 => m.elements[1].section = None,
@@ -2512,16 +2479,6 @@ mod tests {
                 6 => m.sections[1].panel_thickness = Some(f64::NAN),
                 7 => m.sections[1].panel_thickness = Some(0.0),
                 8 => m.sections[1].panel_thickness = Some(f64::INFINITY),
-                9 => {
-                    m.sections[1].shape = Some(SectionShape::SteelBuiltH {
-                        height: 400.0,
-                        upper_width: 400.0,
-                        upper_thick: 21.0,
-                        lower_width: 400.0,
-                        lower_thick: 21.0,
-                        web_thick: 13.0,
-                    })
-                }
                 10 => m.nodes[2].coord = [3000.0, 0.0, 0.0],
                 11 => {
                     m.sections[1].shape = Some(SectionShape::SteelH {
@@ -2875,24 +2832,12 @@ mod tests {
         assert!(beam_panel_depth(&b).is_err());
     }
     #[test]
-    fn shape_dimensions_define_h_and_built_h_depth() {
+    fn shape_dimensions_define_h_depth() {
         let mut h = sec(h_beam(), 650.0, None);
         if let Some(SectionShape::SteelH { flange_thick, .. }) = &mut h.shape {
             *flange_thick = 20.0;
         }
         assert_eq!(beam_panel_depth(&h), Ok(580.0));
-        for (upper_thick, lower_thick) in [(20.0, 30.0), (30.0, 20.0)] {
-            h.shape = Some(SectionShape::SteelBuiltH {
-                height: 600.0,
-                upper_width: 200.0,
-                upper_thick,
-                lower_width: 250.0,
-                lower_thick,
-                web_thick: 12.0,
-            });
-            assert_eq!(beam_panel_depth(&h), Ok(575.0));
-            assert_eq!(beam_panel_properties(&h).applicability, Ok(()));
-        }
     }
 
     #[test]
@@ -2993,29 +2938,9 @@ mod tests {
         );
     }
     #[test]
-    fn beam_504_all_shape_dimensions_and_built_column_scope_are_checked() {
-        let shape = SectionShape::SteelBuiltH {
-            height: 600.0,
-            upper_width: 200.0,
-            upper_thick: 20.0,
-            lower_width: 250.0,
-            lower_thick: 30.0,
-            web_thick: 12.0,
-        };
-        let mut section = sec(shape, 650.0, None);
-        assert!(PanelGeometry::from_column(&section).is_none());
+    fn beam_panel_depth_rejects_invalid_width_and_web_thickness() {
+        let mut section = sec(h_beam(), 650.0, None);
         for invalid in [f64::NAN, 0.0, -1.0] {
-            for dim in 0..3 {
-                section.shape = Some(SectionShape::SteelBuiltH {
-                    height: 600.0,
-                    upper_width: if dim == 0 { invalid } else { 200.0 },
-                    upper_thick: 20.0,
-                    lower_width: if dim == 1 { invalid } else { 250.0 },
-                    lower_thick: 30.0,
-                    web_thick: if dim == 2 { invalid } else { 12.0 },
-                });
-                assert!(beam_panel_depth(&section).is_err());
-            }
             section.shape = Some(SectionShape::SteelH {
                 height: 600.0,
                 width: invalid,
@@ -3033,15 +2958,6 @@ mod tests {
             });
             assert!(beam_panel_depth(&section).is_err());
         }
-        section.shape = Some(SectionShape::SteelBuiltH {
-            height: 600.0,
-            upper_width: 200.0,
-            upper_thick: 20.0,
-            lower_width: 250.0,
-            lower_thick: 580.0,
-            web_thick: 12.0,
-        });
-        assert!(beam_panel_depth(&section).is_err());
     }
     #[test]
     fn panel_505_pure_flange_positions_and_closed_tolerance() {
@@ -3175,57 +3091,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn panel_505_reversed_built_h_maps_flange_thicknesses_to_global_up_and_down() {
-        let shape = SectionShape::SteelBuiltH {
-            height: 600.0,
-            upper_width: 200.0,
-            upper_thick: 20.0,
-            lower_width: 250.0,
-            lower_thick: 30.0,
-            web_thick: 12.0,
-        };
-        let mut m = joint_model(shape, 600.0, h_col());
-        let upright = panel_joint_planes(&m, NodeId(0), &m.elements)[0].beams[0]
-            .flanges
-            .clone()
-            .unwrap();
-        assert_eq!(
-            upright,
-            BeamFlangePositions {
-                upper: 290.0,
-                lower: -285.0
-            }
-        );
-        m.elements[0].local_axis.ref_vector = [0.0, 0.0, -1.0];
-        let reversed = panel_joint_planes(&m, NodeId(0), &m.elements)[0].beams[0]
-            .flanges
-            .clone()
-            .unwrap();
-        assert_eq!(
-            reversed,
-            BeamFlangePositions {
-                upper: 285.0,
-                lower: -290.0
-            }
-        );
-        assert_eq!(upright.db(), reversed.db());
-        m.elements[0].nodes.reverse();
-        assert_eq!(
-            panel_joint_planes(&m, NodeId(0), &m.elements)[0].beams[0]
-                .flanges
-                .clone()
-                .unwrap(),
-            reversed
-        );
-        m.nodes.push(node(3, [-6000.0, 0.0, 3000.0]));
-        m.elements.push(member(2, 3, 0, 0));
-        let reason = resolve_panel_joint(&m, NodeId(0), &m.elements)
-            .unwrap_err()
-            .to_string();
-        assert!(reason.contains("上位置差=-5 mm"));
-        assert!(reason.contains("下位置差=-5 mm"));
-    }
     #[test]
     fn xyz_beam_offsets_outside_existing_panel_scope_report_joint_and_member() {
         for offsets in [

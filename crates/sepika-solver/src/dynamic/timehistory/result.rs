@@ -6,8 +6,6 @@
 //!   部材履歴用の詳細記録（間引きあり）
 //! - [`TimeStepState`] — 1 時点の状態（チェックポイント／再開）
 
-use std::collections::BTreeMap;
-
 use sepika_element::frame::beam::MemberForces;
 
 /// 時刻歴応答解析の結果。
@@ -97,16 +95,10 @@ pub struct ThRecording {
     /// 旧結果では空。
     #[serde(default)]
     pub axial_force_peaks: Vec<AxialForcePeaks>,
-    /// 上下非対称組立H形鋼柱の正負の強軸曲げ極値を取る確定時刻の記録（要素添字で参照）。
-    /// 旧結果では対象の登録がない。
-    #[serde(default)]
-    pub strong_axis_moment_peaks: BTreeMap<usize, StrongAxisMomentPeaks>,
 }
 
 /// 各評価位置で引張・圧縮軸力が極値となった確定時刻の部材内力。
 pub type AxialForcePeaks = SignedForcePeaks<0>;
-/// 各評価位置で正・負の局所 Mz が極値となった確定時刻の部材内力。
-pub type StrongAxisMomentPeaks = SignedForcePeaks<5>;
 pub type AxialForcePeakSnapshot = ForcePeakSnapshot;
 
 /// 各評価位置・成分符号で絶対値最大となった確定時刻の部材内力。

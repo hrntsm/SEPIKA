@@ -149,7 +149,7 @@ fn parse_shape_from_name(shape: CatalogShape, name: &str) -> Option<SectionShape
     match shape {
         CatalogShape::H => {
             let dims = parse_dims_after_prefix(name, "H-")?;
-            if dims.len() < 4 {
+            if !matches!(dims.len(), 4 | 5) {
                 return None;
             }
             Some(SectionShape::SteelH {

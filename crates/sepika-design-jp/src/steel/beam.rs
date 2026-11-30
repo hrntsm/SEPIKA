@@ -4,247 +4,17 @@
 //! （長期のみ）も併せて算定する。
 
 use crate::material_strength::{steel_fc, steel_fs, steel_ft};
-use crate::{
-    CheckComponent, CheckKind, CheckOutcome, CheckResult, DesignCtx, LoadTerm, MemberForcesAt,
-};
-use sepika_core::material_grade::resolve_steel_f;
-use sepika_core::model::{Material, PropertyBasis, Section};
-use sepika_core::section_shape::SectionShape;
+use crate::{CheckComponent, CheckKind, CheckResult, DesignCtx, LoadTerm, MemberForcesAt};
+use sepika_core::model::{Material, Section};
 
 use super::section::{
-    built_h_strong_axis_moduli, resolve_lb, steel_beam_lateral_parameters, steel_c_factor,
-    steel_fb_h_asd2019, steel_warping_constant,
+    resolve_lb, steel_beam_lateral_parameters, steel_c_factor, steel_fb_h_asd2019,
+    steel_warping_constant,
 };
 use super::{
     nonzero, safe_denom, section_modulus, shape_of, shear_component, strong_axis_h_tension,
     strong_axis_tension_bending_ratios, ShapeCategory,
 };
-
-pub(super) fn asymmetric_built_h_combination_reasons(
-    forces: &MemberForcesAt,
-) -> impl Iterator<Item = &'static str> {
-    [
-        (forces.n != 0.0).then_some("軸力Nと強軸曲げMzの組合せは未算定です"),
-        (forces.my != 0.0).then_some("弱軸曲げMyと強軸曲げMzの組合せは未算定です"),
-        (forces.qy != 0.0).then_some("強軸せん断Qyと強軸曲げMzの同一点の組合せ応力度は未算定です"),
-        (forces.qz != 0.0).then_some("弱軸せん断Qzと強軸曲げMzの同一点の組合せ応力度は未算定です"),
-    ]
-    .into_iter()
-    .flatten()
-}
-
-fn check_built_h_girder_plate_slenderness(
-    shape: &SectionShape,
-    mat: &Material,
-    upper_in_compression: bool,
-) -> Result<(), String> {
-    let SectionShape::SteelBuiltH {
-        height,
-        upper_width,
-        upper_thick,
-        lower_width,
-        lower_thick,
-        web_thick,
-    } = *shape
-    else {
-        unreachable!("上下非対称組立H形鋼大梁だけを検定する");
-    };
-    if !mat.young.is_finite() || mat.young <= 0.0 {
-        return Err("ヤング係数が正の有限値でなく、幅厚比の限界値を算定できません".into());
-    }
-    let (flange, flange_half_width_mm, flange_thick_mm) = if upper_in_compression {
-        ("上フランジ b/t", upper_width / 2.0, upper_thick)
-    } else {
-        ("下フランジ b/t", lower_width / 2.0, lower_thick)
-    };
-    for (label, width_mm, thickness_mm, coefficient) in [
-        (flange, flange_half_width_mm, flange_thick_mm, 0.53),
-        (
-            "ウェブ d/t",
-            height - upper_thick - lower_thick,
-            web_thick,
-            2.4,
-        ),
-    ] {
-        let f_mpa = resolve_steel_f(Some(mat), Some(thickness_mm))
-            .map_err(|reason| format!("{label} の幅厚比の限界値を算定できません。{reason}"))?;
-        let ratio = width_mm / thickness_mm;
-        let limit = coefficient * (mat.young / f_mpa).sqrt();
-        if !ratio.is_finite() || ratio <= 0.0 || !limit.is_finite() || limit <= 0.0 {
-            return Err(format!(
-                "{label} の幅厚比または限界値を正の有限値で算定できません"
-            ));
-        }
-        if ratio > limit {
-            return Err(format!(
-                "局部座屈の影響を省ける幅厚比の条件を満たしません。{label}={ratio:.4}（上限 {limit:.4}）"
-            ));
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn check_asymmetric_built_h(
-    forces: &MemberForcesAt,
-    sec: &Section,
-    shape: &SectionShape,
-    mat: &Material,
-    ctx: &DesignCtx,
-    f: f64,
-    shear_reasons: [Option<&'static str>; 2],
-) -> CheckOutcome {
-    let checked = || -> Result<CheckResult, String> {
-        let reasons = [
-            (![
-                forces.n, forces.mz, forces.my, forces.qy, forces.qz,
-            ]
-            .iter()
-            .all(|force| force.is_finite()))
-            .then_some("断面力が非有限です"),
-            (sec.property_basis.iy != PropertyBasis::Shape)
-                .then_some("図心と断面性能の対応を確定するには、形状から求めた強軸断面二次モーメントが必要です"),
-        ]
-        .into_iter()
-        .flatten()
-        .chain(asymmetric_built_h_combination_reasons(forces))
-        .collect::<Vec<_>>();
-        if !reasons.is_empty() {
-            return Err(reasons.join("。"));
-        }
-        if !(0.0..=1.0).contains(&forces.pos) {
-            return Err("検定位置が無効です".into());
-        }
-        let direct_lb_mm = ctx.lb.or_else(|| {
-            let lengths = ctx.steel_attr.as_ref()?.lb_direct?;
-            Some(resolve_lb(forces.pos, ctx.length, Some(lengths), None))
-        });
-        let lateral_buckling_reason = match direct_lb_mm {
-            Some(lb_mm) if !lb_mm.is_finite() || lb_mm < 0.0 => {
-                return Err("横座屈長さの直接入力が負または非有限です".into());
-            }
-            Some(0.0) => None,
-            Some(_) => Some("正の横座屈長さに対する上下非対称断面の横座屈の算定条件が未確定です"),
-            None if !ctx.length.is_finite() || ctx.length < 0.0 => {
-                return Err("横座屈長さの既定値に使う部材長が負または非有限です".into());
-            }
-            None => Some("評価位置の横座屈長さが0と直接指定されておらず、上下非対称断面の横座屈の算定条件が未確定です"),
-        };
-
-        let (z_upper_mm3, z_lower_mm3) = built_h_strong_axis_moduli(shape)?;
-        let ft_mpa = steel_ft(f, ctx.term);
-        if ![z_upper_mm3, z_lower_mm3, ft_mpa]
-            .iter()
-            .all(|value| value.is_finite() && *value > 0.0)
-        {
-            return Err("上下の断面係数と許容応力度を有限な正値で算定できません".into());
-        }
-
-        let sigma_upper_mpa = -forces.mz / z_upper_mm3;
-        let sigma_lower_mpa = forces.mz / z_lower_mm3;
-        let upper_in_compression = forces.mz > 0.0;
-        let (compression_side, tension_side, compression_mpa, tension_mpa) = if upper_in_compression
-        {
-            ("上", "下", -sigma_upper_mpa, sigma_lower_mpa)
-        } else {
-            ("下", "上", -sigma_lower_mpa, sigma_upper_mpa)
-        };
-        // 横座屈の算定条件が未確定なら、圧縮縁の許容曲げ応力度の上限で不適合だけを確定する。
-        let fb_limit_mpa = ft_mpa;
-        let compression_ratio = compression_mpa / fb_limit_mpa;
-        let tension_ratio = tension_mpa / ft_mpa;
-        if !compression_ratio.is_finite() || !tension_ratio.is_finite() {
-            return Err("上下縁の応力度比を有限値で算定できません".into());
-        }
-        let ratio = compression_ratio.max(tension_ratio);
-        let term = match ctx.term {
-            LoadTerm::Long => "長期",
-            LoadTerm::Short => "短期",
-        };
-        let mut basis =
-            format!("鋼構造許容応力度設計規準2019年版 {term} 上下非対称組立H形鋼大梁の強軸曲げ");
-        if lateral_buckling_reason.is_none() {
-            if let Err(reason) =
-                check_built_h_girder_plate_slenderness(shape, mat, upper_in_compression)
-            {
-                let SectionShape::SteelBuiltH {
-                    upper_thick,
-                    lower_thick,
-                    ..
-                } = *shape
-                else {
-                    unreachable!("上下非対称組立H形鋼大梁だけを検定する");
-                };
-                let Ok(upper_f_mpa) = resolve_steel_f(Some(mat), Some(upper_thick)) else {
-                    return Err(reason);
-                };
-                let Ok(lower_f_mpa) = resolve_steel_f(Some(mat), Some(lower_thick)) else {
-                    return Err(reason);
-                };
-                let upper_ft_mpa = steel_ft(upper_f_mpa, ctx.term);
-                let lower_ft_mpa = steel_ft(lower_f_mpa, ctx.term);
-                // 有効断面の図心が移動するため、全断面の片側の縁応力度は下限に使えない。
-                let ratio_lower_bound =
-                    (compression_mpa + tension_mpa) / (upper_ft_mpa + lower_ft_mpa);
-                if !ratio_lower_bound.is_finite() || ratio_lower_bound <= 1.0 {
-                    return Err(reason);
-                }
-                basis.push_str("（上下いずれかの縁の許容上限による不適合）。");
-                basis.push_str(&reason);
-                basis.push_str("。有効断面による曲げ照査は未算定です。表示する検定比は下限です");
-                return Ok(CheckResult {
-                    basis,
-                    detail: super::lateral_bracing::UNCONFIRMED_DETAIL.to_string(),
-                    components: vec![CheckComponent {
-                        kind: CheckKind::Bending,
-                        ratio: ratio_lower_bound,
-                        detail: format!(
-                            "全断面の上下縁の曲げ応力度の絶対値の和={:.4} N/mm², \
-                             上縁の許容上限={upper_ft_mpa:.4} N/mm², 下縁の許容上限={lower_ft_mpa:.4} N/mm², \
-                             曲げ比の下限={ratio_lower_bound:.4}",
-                            compression_mpa + tension_mpa
-                        ),
-                    }],
-                });
-            }
-        }
-        let (fb_label, ratio_label) = if let Some(reason) = lateral_buckling_reason {
-            if ratio <= 1.0 {
-                return Err(reason.into());
-            }
-            basis.push_str("（材料の許容上限による不適合）。");
-            basis.push_str(reason);
-            ("fb上限", "曲げ比の下限")
-        } else {
-            basis.push_str("（横座屈長さ0の断面照査）");
-            ("fb", "曲げ比")
-        };
-        Ok(CheckResult {
-            basis,
-            detail: super::lateral_bracing::UNCONFIRMED_DETAIL.to_string(),
-            components: vec![CheckComponent {
-                kind: CheckKind::Bending,
-                ratio,
-                detail: format!(
-                    "Z上={z_upper_mm3:.4} mm³, Z下={z_lower_mm3:.4} mm³, 圧縮側={compression_side}、引張側={tension_side}, \
-                     σb上={sigma_upper_mpa:.4} N/mm², σb下={sigma_lower_mpa:.4} N/mm², \
-                     {fb_label}={fb_limit_mpa:.4} N/mm², ft={ft_mpa:.4} N/mm², \
-                     {ratio_label}（圧縮側）={compression_ratio:.4}, {ratio_label}（引張側）={tension_ratio:.4}"
-                ),
-            }],
-        })
-    };
-    match checked() {
-        Ok(result) => CheckOutcome::Checked(result),
-        Err(reason) => {
-            let mut reason = format!("上下非対称組立H形鋼大梁の強軸曲げは未算定です。{reason}");
-            for shear_reason in shear_reasons.into_iter().flatten() {
-                reason.push('。');
-                reason.push_str(shear_reason);
-            }
-            CheckOutcome::Skipped { reason }
-        }
-    }
-}
 
 pub(crate) fn beam_lateral_buckling_length(ctx: &DesignCtx, pos: f64) -> (f64, bool) {
     let specified = ctx.lb.or_else(|| {
@@ -423,7 +193,7 @@ mod tests {
     use crate::steel::section::steel_p_lambda_b;
     use crate::steel::test_support::{h_section, mat, rect_section};
     use crate::steel::{SteelBeamMomentDiagram, SteelDesign};
-    use crate::{DesignCheck, MemberKind};
+    use crate::{CheckOutcome, DesignCheck, MemberKind};
 
     #[test]
     fn beam_uses_node_span_for_unspecified_lateral_buckling_and_keeps_explicit_input() {
@@ -607,7 +377,9 @@ mod tests {
     fn test_check_beam_c_direct_overrides_auto() {
         use sepika_core::ids::ElemId;
         use sepika_core::model::SteelDesignAttr;
-        let sec = h_section(400.0, 200.0, 8.0, 13.0);
+        let mut sec = h_section(400.0, 200.0, 8.0, 13.0);
+        sec.j = 356_762.666_666_666_7;
+        sec.property_basis.j = sepika_core::model::PropertyBasis::Supplied;
         let m = mat("SN400B");
         let forces = MemberForcesAt {
             pos: 0.5,
@@ -670,7 +442,9 @@ mod tests {
     fn test_check_beam_c_direct_prevents_partial_lb_fallback_to_1_0() {
         use sepika_core::ids::ElemId;
         use sepika_core::model::SteelDesignAttr;
-        let sec = h_section(400.0, 200.0, 8.0, 13.0);
+        let mut sec = h_section(400.0, 200.0, 8.0, 13.0);
+        sec.j = 356_762.666_666_666_7;
+        sec.property_basis.j = sepika_core::model::PropertyBasis::Supplied;
         let m = mat("SN400B");
         let forces = MemberForcesAt {
             pos: 0.5,
@@ -735,7 +509,9 @@ mod tests {
     fn test_check_beam_c_direct_non_positive_falls_back_to_auto() {
         use sepika_core::ids::ElemId;
         use sepika_core::model::SteelDesignAttr;
-        let sec = h_section(400.0, 200.0, 8.0, 13.0);
+        let mut sec = h_section(400.0, 200.0, 8.0, 13.0);
+        sec.j = 356_762.666_666_666_7;
+        sec.property_basis.j = sepika_core::model::PropertyBasis::Supplied;
         let m = mat("SN400B");
         let forces = MemberForcesAt {
             pos: 0.5,
@@ -887,7 +663,9 @@ mod tests {
     /// 圧縮軸力+二軸曲げ（H形）: σc/fc+σby/fb+σbz/ft を手計算照合する。
     #[test]
     fn test_beam_check_compression_biaxial_bending_hand_calc() {
-        let sec = h_section(400.0, 200.0, 8.0, 13.0);
+        let mut sec = h_section(400.0, 200.0, 8.0, 13.0);
+        sec.j = 356_762.666_666_666_7;
+        sec.property_basis.j = sepika_core::model::PropertyBasis::Supplied;
         let mat_v = mat("SN400B");
         let forces = MemberForcesAt {
             pos: 0.5,

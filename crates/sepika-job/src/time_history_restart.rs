@@ -5,9 +5,8 @@ use sepika_core::{dof::DofMap, model::Model};
 use sepika_solver::{
     common::constraint::Reducer,
     dynamic::timehistory::{
-        linear_time_history_from_state, linear_time_history_until, uses_signed_bending_peaks,
-        ForcePeakSnapshot, GroundMotion, NewmarkCfg, ResponseResult, StoryResponse, ThRecording,
-        TimeStepState,
+        linear_time_history_from_state, linear_time_history_until, ForcePeakSnapshot, GroundMotion,
+        NewmarkCfg, ResponseResult, StoryResponse, ThRecording, TimeStepState,
     },
     statics::analysis::Analysis,
 };
@@ -141,14 +140,6 @@ impl LinearTimeHistoryCheckpoint {
         } else {
             self.cfg.th_record_every
         };
-        if self.model.elements.iter().enumerate().any(|(index, elem)| {
-            uses_signed_bending_peaks(&self.model, elem)
-                && !recording.strong_axis_moment_peaks.contains_key(&index)
-        }) {
-            return Err(invalid(
-                "再開状態に上下非対称組立H形鋼柱の正負の強軸曲げ極値がありません。再計算してください。",
-            ));
-        }
         let times: Vec<_> = (0..=step)
             .step_by(every)
             .map(|s| s as f64 * self.wave.dt)
@@ -172,7 +163,7 @@ impl LinearTimeHistoryCheckpoint {
             })
             || recording.member_forces.iter().any(|row| !valid_forces(row))
             || !valid_forces(&recording.peak_member_forces)
-            || !valid_force_peaks(recording, &self.result.time, &self.model)
+            || !valid_force_peaks(recording, &self.result.time)
             || !valid_story(&recording.story_x, self.model.layer_count(), frames)
             || !valid_story(&recording.story_y, self.model.layer_count(), frames)
             || self
@@ -197,47 +188,20 @@ impl LinearTimeHistoryCheckpoint {
     }
 }
 
-fn valid_force_peaks(recording: &ThRecording, times: &[f64], model: &Model) -> bool {
+fn valid_force_peaks(recording: &ThRecording, times: &[f64]) -> bool {
     recording.axial_force_peaks.len() == recording.peak_member_forces.len()
-        && recording.strong_axis_moment_peaks.keys().all(|&i| {
-            model
-                .elements
-                .get(i)
-                .is_some_and(|elem| uses_signed_bending_peaks(model, elem))
-        })
         && recording
             .axial_force_peaks
             .iter()
             .enumerate()
-            .all(|(i, axial)| {
-                let moment = recording.strong_axis_moment_peaks.get(&i);
-                valid_component_peaks(
-                    recording,
-                    times,
-                    i,
-                    0,
-                    &axial.snapshots,
-                    moment.map_or(&[], |peaks| peaks.snapshots.as_slice()),
-                ) && moment.is_none_or(|peaks| {
-                    valid_component_peaks(
-                        recording,
-                        times,
-                        i,
-                        5,
-                        &peaks.snapshots,
-                        &axial.snapshots,
-                    )
-                })
-            })
+            .all(|(i, axial)| valid_component_peaks(recording, times, i, &axial.snapshots))
 }
 
 fn valid_component_peaks(
     recording: &ThRecording,
     times: &[f64],
     element: usize,
-    component: usize,
     snapshots: &[ForcePeakSnapshot],
-    other_snapshots: &[ForcePeakSnapshot],
 ) -> bool {
     let mut frames = recording
         .member_forces
@@ -264,7 +228,7 @@ fn valid_component_peaks(
                     let Some((_, forces)) = snapshot.forces.at.get(i) else {
                         return false;
                     };
-                    let value = forces[component];
+                    let value = forces[0];
                     value != 0.0
                         && extrema[i][usize::from(value < 0.0)]
                             .replace(value)
@@ -281,24 +245,22 @@ fn valid_component_peaks(
             .iter()
             .zip(&extrema)
             .all(|((_, forces), extrema)| {
-                let value = forces[component];
+                let value = forces[0];
                 value == 0.0 || extrema[usize::from(value < 0.0)] == Some(value)
             })
-        && snapshots.iter().chain(other_snapshots).all(|snapshot| {
+        && snapshots.iter().all(|snapshot| {
             snapshot.forces.at.len() == envelope.at.len()
                 && snapshot
                     .forces
                     .at
                     .iter()
                     .enumerate()
-                    .all(|(i, (_, forces))| covers(i, forces[component]))
+                    .all(|(i, (_, forces))| covers(i, forces[0]))
         })
         && frames.all(|frame| {
             if frame.at.len() == envelope.at.len() {
                 frame.at.iter().zip(&envelope.at).enumerate().all(
-                    |(i, ((x, forces), (expected_x, _)))| {
-                        x == expected_x && covers(i, forces[component])
-                    },
+                    |(i, ((x, forces), (expected_x, _)))| x == expected_x && covers(i, forces[0]),
                 )
             } else {
                 frame.at.iter().all(|(x, forces)| {
@@ -306,7 +268,7 @@ fn valid_component_peaks(
                         .at
                         .iter()
                         .position(|(expected_x, _)| x == expected_x)
-                        .is_some_and(|i| covers(i, forces[component]))
+                        .is_some_and(|i| covers(i, forces[0]))
                 })
             }
         })
@@ -496,12 +458,6 @@ fn merge(mut a: ResponseResult, b: ResponseResult) -> ResponseResult {
     merge_story(&mut ar.story_y, br.story_y);
     for (a, b) in ar.axial_force_peaks.iter_mut().zip(br.axial_force_peaks) {
         a.merge(b);
-    }
-    for (i, peaks) in br.strong_axis_moment_peaks {
-        ar.strong_axis_moment_peaks
-            .get_mut(&i)
-            .unwrap()
-            .merge(peaks);
     }
     for (a, b) in ar.peak_member_forces.iter_mut().zip(br.peak_member_forces) {
         match (a.as_mut(), b) {

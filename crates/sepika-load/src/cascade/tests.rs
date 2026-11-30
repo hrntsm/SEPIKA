@@ -971,12 +971,16 @@ fn rounded_secondary_supplied_area_mass_reaches_stories_and_unknown_is_error() {
             model.sections[2].area = 20000.0;
             model.sections[2].property_basis.area = PropertyBasis::Supplied;
             assert!(beam_self_weight_udl(&model, &model.unassigned_beams[0]).is_ok());
-            assert!(solve_with_basis(&model, |_| 0.0, true, SelfWeightBasis::MassEquiv).is_err());
-            let error = crate::story_gen::generate_stories(&model, None).unwrap_err();
-            assert!(
-                error.contains("フィレット") || error.contains("角R"),
-                "{error}"
-            );
+            let mass_result = solve_with_basis(&model, |_| 0.0, true, SelfWeightBasis::MassEquiv);
+            let stories = crate::story_gen::generate_stories(&model, None);
+            if matches!(model.sections[2].shape, Some(SectionShape::SteelH { .. })) {
+                assert!(mass_result.is_ok());
+                assert!(stories.is_ok());
+            } else {
+                assert!(mass_result.is_err());
+                let error = stories.unwrap_err();
+                assert!(error.contains("角R"), "{error}");
+            }
         }
     }
 }

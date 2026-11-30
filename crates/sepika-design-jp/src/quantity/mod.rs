@@ -423,11 +423,8 @@ fn quantity_area_with_basis(
     match shape.try_calc_area() {
         Ok(area) => Ok((area, sepika_core::model::PropertyBasis::Shape)),
         Err(_)
-            if matches!(
-                shape,
-                SectionShape::SteelH { root_r: None, .. }
-                    | SectionShape::SteelBox { corner_r: None, .. }
-            ) && section.property_basis.area == sepika_core::model::PropertyBasis::Supplied =>
+            if matches!(shape, SectionShape::SteelBox { corner_r: None, .. })
+                && section.property_basis.area == sepika_core::model::PropertyBasis::Supplied =>
         {
             section
                 .resolved_area()
@@ -721,7 +718,6 @@ pub fn try_compute_quantity_takeoff(
     }
     validate_circular_rc_posts(model)?;
     let secondary = resolve_secondary_quantities(model)?;
-    model.validate_lip_channels().map_err(|e| e.to_string())?;
     let contacts = contact::Contacts::from_model(model)?;
     model.validate_section_uses().map_err(|e| e.to_string())?;
     let ids: HashSet<_> = model

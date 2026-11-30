@@ -207,7 +207,6 @@ impl Model {
                     if !intersects_envelope([-depth, depth], width)? {
                         return Ok(None);
                     }
-                    // フィレット未指定時もフランジとウェブの板領域には鋼材がある。
                     let cap_proof = SectionGeometry::h_geometry(
                         height,
                         width,
@@ -222,35 +221,11 @@ impl Model {
                     )? {
                         return Ok(None);
                     }
-                    let known = if root_r.is_some() {
-                        SectionGeometry::of(shape)?
-                    } else {
-                        cap_proof
-                    };
-                    if root_r.is_some() && !intersects_complete_section(&known)? {
+                    let known = SectionGeometry::of(shape)?;
+                    if !intersects_complete_section(&known)? {
                         return Ok(None);
                     }
                     let face = flange_face_mm(p, v, [-depth, depth], [width; 2]);
-                    (face, known)
-                }
-                SectionShape::SteelBuiltH {
-                    lower_width,
-                    upper_width,
-                    web_thick,
-                    ..
-                } => {
-                    let known = SectionGeometry::of(shape)?;
-                    let depth = known.projected_range([1.0, 0.0])?;
-                    if !intersects_envelope(depth, lower_width.max(upper_width))?
-                        || exits_only_at_cap(
-                            &known,
-                            web_band(depth, web_thick.min(lower_width).min(upper_width)),
-                        )?
-                        || !intersects_complete_section(&known)?
-                    {
-                        return Ok(None);
-                    }
-                    let face = flange_face_mm(p, v, depth, [lower_width, upper_width]);
                     (face, known)
                 }
                 SectionShape::SteelBox {

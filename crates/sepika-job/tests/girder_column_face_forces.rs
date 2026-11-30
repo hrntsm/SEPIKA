@@ -469,11 +469,8 @@ fn 既知の鋼材に届かない上柱だけを除く() {
     *root_r = None;
     model.sections[3].property_basis = Default::default();
     let result = solve(model);
-    let reason = faces(&result)[0].as_ref().unwrap_err();
-    assert!(
-        reason.contains("柱 ID 3") && reason.contains("外周を確定できません"),
-        "{reason}"
-    );
+    let face = faces(&result)[0].as_ref().unwrap();
+    assert_eq!(face.face.columns, [ElemId(0)]);
 }
 
 #[test]

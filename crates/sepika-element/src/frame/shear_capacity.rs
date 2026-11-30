@@ -104,17 +104,6 @@ impl ShearCapacity {
                 flange_thick,
                 ..
             } => Self::web(height - 2.0 * flange_thick, web_thick, strength(web_thick)?)?,
-            SectionShape::SteelBuiltH {
-                height,
-                web_thick,
-                upper_thick,
-                lower_thick,
-                ..
-            } => Self::web(
-                height - upper_thick - lower_thick,
-                web_thick,
-                strength(web_thick)?,
-            )?,
             SectionShape::SteelBox {
                 height,
                 width,

@@ -76,7 +76,10 @@ fn member_model(place: usize, sections: Vec<Section>, reference: Option<u32>) ->
 }
 
 fn correct_hash_file(path: &Path, model: &Model) {
-    let bytes = rmp_serde::to_vec_named(model).unwrap();
+    correct_hash_payload_file(path, rmp_serde::to_vec_named(model).unwrap());
+}
+
+fn correct_hash_payload_file(path: &Path, bytes: Vec<u8>) {
     let manifest = Manifest {
         schema_version: CURRENT_SCHEMA_VERSION,
         units: "internal: N-mm-s".into(),
@@ -238,26 +241,21 @@ fn assert_roundtrip(model: &Model, label: &str) -> Model {
 }
 
 #[test]
-fn ovika_preserves_asymmetric_built_h_and_rolled_member_placement() {
+fn ovika_preserves_symmetric_h_and_rotated_member_placement() {
     use sepika_core::section_shape::SectionShape;
 
     let sine = (6.0_f64.sqrt() - 2.0_f64.sqrt()) / 4.0;
     let cosine = (6.0_f64.sqrt() + 2.0_f64.sqrt()) / 4.0;
     let expected_axes = [[1.0, 0.0, 0.0], [0.0, -sine, cosine], [0.0, -cosine, -sine]];
-    for (lower_width, lower_thick, area_mm2) in [
-        (150.0, 10.0, 14_340.0),
-        (150.0, 20.0, 15_720.0),
-        (300.0, 10.0, 15_840.0),
-    ] {
-        let shape = SectionShape::SteelBuiltH {
+    for (root_r, area_mm2) in [(None, 18_720.0), (Some(13.0), 18_865.070841543326)] {
+        let shape = SectionShape::SteelH {
             height: 600.0,
-            upper_width: 300.0,
-            upper_thick: 20.0,
-            lower_width,
-            lower_thick,
+            width: 300.0,
+            flange_thick: 20.0,
             web_thick: 12.0,
+            root_r,
         };
-        let mut section = shape.to_section(SectionId(0), "非対称組立H".into());
+        let mut section = shape.to_section(SectionId(0), "H-600x300x12x20".into());
         section.frame_use = Some(FrameSectionUse::Girder);
         let mut model = member_model(0, vec![section], Some(0));
         model.nodes[0].coord = [0.0, 0.0, 3000.0];
@@ -265,9 +263,9 @@ fn ovika_preserves_asymmetric_built_h_and_rolled_member_placement() {
         model.elements[0].end_offsets_mm = [[0.0, 0.0, -300.0]; 2];
         let (sin, cos) = 15.0_f64.to_radians().sin_cos();
         model.elements[0].local_axis.ref_vector = [0.0, -sin, cos];
-        let saved = assert_roundtrip(&model, &format!("built-h-{lower_width}-{lower_thick}"));
+        let saved = assert_roundtrip(&model, &format!("h-{root_r:?}"));
         assert_eq!(saved.elements[0].section, Some(SectionId(0)));
-        assert_eq!(saved.sections[0].area, area_mm2);
+        assert!((saved.sections[0].area - area_mm2).abs() < 1e-8);
         let placement = saved
             .beam_placement(SupportMemberId::Primary(ElemId(0)))
             .unwrap();
@@ -287,7 +285,50 @@ fn ovika_preserves_asymmetric_built_h_and_rolled_member_placement() {
 }
 
 #[test]
-fn ovika_preserves_steel_bar_and_lip_channel_shapes_and_member_assignments() {
+fn removed_steel_section_variants_fail_model_decode_and_ovika_load() {
+    use serde_json::json;
+
+    let model = member_model(0, vec![section(0, "H-400x200x8x13")], Some(0));
+    for (label, variant, shape) in [
+        (
+            "different-widths",
+            "SteelBuiltH",
+            json!({"SteelBuiltH": {
+                "height":400.0, "upper_width":200.0, "lower_width":180.0,
+                "upper_thick":13.0, "lower_thick":13.0, "web_thick":8.0
+            }}),
+        ),
+        (
+            "different-thicknesses",
+            "SteelBuiltH",
+            json!({"SteelBuiltH": {
+                "height":400.0, "upper_width":200.0, "lower_width":200.0,
+                "upper_thick":13.0, "lower_thick":12.0, "web_thick":8.0
+            }}),
+        ),
+        (
+            "lipped-channel",
+            "SteelLipChannel",
+            json!({"SteelLipChannel": {
+                "height":150.0, "width":75.0, "lip":20.0, "thick":2.3
+            }}),
+        ),
+    ] {
+        let mut legacy_model = serde_json::to_value(&model).unwrap();
+        legacy_model["sections"][0]["shape"] = shape;
+        let error = serde_json::from_value::<Model>(legacy_model.clone()).unwrap_err();
+        assert!(error.to_string().contains(variant), "{error}");
+
+        let path = crate::test_util::test_tmp().join(format!("removed-{label}.ovika"));
+        correct_hash_payload_file(&path, rmp_serde::to_vec_named(&legacy_model).unwrap());
+        assert!(matches!(load_ovika(&path), Err(IoError::Decode(reason))
+            if reason.contains("unknown variant") && reason.contains(variant)));
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn ovika_preserves_steel_bar_and_channel_shapes_and_member_assignments() {
     use sepika_core::section_shape::SectionShape;
 
     for (shape, area_mm2, label) in [
@@ -305,14 +346,14 @@ fn ovika_preserves_steel_bar_and_lip_channel_shapes_and_member_assignments() {
             "round-bar",
         ),
         (
-            SectionShape::SteelLipChannel {
+            SectionShape::SteelChannel {
                 height: 150.0,
                 width: 75.0,
-                lip: 20.0,
-                thick: 2.3,
+                web_thick: 6.0,
+                flange_thick: 8.0,
             },
-            760.84,
-            "lip-channel",
+            2004.0,
+            "channel",
         ),
     ] {
         let mut section = shape.to_section(SectionId(0), label.into());

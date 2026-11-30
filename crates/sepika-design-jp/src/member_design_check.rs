@@ -499,7 +499,7 @@ fn run_member_design_checks_impl(
         };
         let structure = structure_kind_of(Some(sec), Some(mat.category));
         let kind = MemberKind::try_of_element(elem, model);
-        if structure != StructureKind::S || !crate::steel::is_symmetric_h_section(sec) {
+        if structure != StructureKind::S || !crate::steel::requires_h_section_verification(sec) {
             if row_count != 1
                 && matches!(kind, Ok(MemberKind::Girder | MemberKind::Column))
                 && !rc_column_geometry.contains_key(&elem.id)
@@ -654,7 +654,7 @@ fn run_member_design_checks_impl(
         if let Err(reason) = sec.ensure_properties_resolved() {
             if structure == StructureKind::S
                 && MemberKind::try_of_element(elem, model) == Ok(MemberKind::Column)
-                && crate::steel::is_symmetric_h_section(sec)
+                && crate::steel::requires_h_section_verification(sec)
             {
                 let kind = MemberKind::Column;
                 let steel_attr = model
@@ -974,7 +974,7 @@ fn run_member_design_checks_impl(
                 .then(|| crate::steel::frame_node_span_mm(model, elem)),
             column_lateral_buckling_length: (structure == StructureKind::S
                 && kind == MemberKind::Column
-                && crate::steel::is_symmetric_h_section(sec))
+                && crate::steel::requires_h_section_verification(sec))
             .then(|| {
                 crate::steel::column_lateral_buckling_length(model, elem, steel_attr.as_ref())
             }),
@@ -1015,7 +1015,7 @@ fn run_member_design_checks_impl(
 
         let steel_beam = structure == StructureKind::S
             && kind == MemberKind::Girder
-            && crate::steel::is_symmetric_h_section(sec);
+            && crate::steel::requires_h_section_verification(sec);
         let needs_beam_span = steel_beam_span::requires_bending_span(sec, structure, &ctx);
         let station_key = |xi: f64| if xi == 0.0 { 0 } else { xi.to_bits() };
         let repeated_stations: HashSet<_> = if needs_beam_span {

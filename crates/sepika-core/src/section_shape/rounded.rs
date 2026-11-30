@@ -131,7 +131,7 @@ impl SectionShape {
                 flange_thick: tf,
                 root_r,
             } => {
-                let r = root_r.ok_or("断面性能の算定に必要なフィレット半径が未知です")?;
+                let r = root_r.unwrap_or(0.0);
                 let hw = h - 2.0 * tf;
                 let a = (1.0 - PI / 4.0) * r.powi(2);
                 let m = r.powi(3) / 6.0;
@@ -374,14 +374,8 @@ mod tests {
     }
 
     #[test]
-    fn unknown_and_invalid_dimensions_are_errors() {
-        for r in [
-            None,
-            Some(-1.0),
-            Some(f64::NAN),
-            Some(f64::INFINITY),
-            Some(151.0),
-        ] {
+    fn invalid_dimensions_are_errors() {
+        for r in [Some(-1.0), Some(f64::NAN), Some(f64::INFINITY), Some(151.0)] {
             let shape = SectionShape::SteelBox {
                 height: 500.0,
                 width: 300.0,
@@ -391,13 +385,7 @@ mod tests {
             };
             assert!(shape.rounded_steel_properties().is_err());
         }
-        for r in [
-            None,
-            Some(-1.0),
-            Some(f64::NAN),
-            Some(f64::INFINITY),
-            Some(96.0),
-        ] {
+        for r in [Some(-1.0), Some(f64::NAN), Some(f64::INFINITY), Some(96.0)] {
             let shape = SectionShape::SteelH {
                 height: 400.0,
                 width: 200.0,
@@ -424,41 +412,31 @@ mod tests {
     }
 
     #[test]
-    fn unknown_input_keeps_shape_and_pending_properties_until_radius_is_resolved() {
+    fn unknown_box_radius_keeps_shape_and_pending_properties_until_resolved() {
         use crate::ids::SectionId;
         use crate::model::PropertyBasis;
-        for shape in [
-            SectionShape::SteelH {
-                height: 400.0,
-                width: 200.0,
-                web_thick: 9.0,
-                flange_thick: 12.0,
-                root_r: None,
-            },
-            SectionShape::SteelBox {
-                height: 400.0,
-                width: 300.0,
-                thick: 10.0,
-                horizontal_thick: 10.0,
-                corner_r: None,
-            },
-        ] {
-            assert!(shape.try_to_section(SectionId(0), "未入力".into()).is_err());
-            let pending = shape.input_section(SectionId(0), "未入力".into()).unwrap();
-            assert_eq!(pending.shape.as_ref(), Some(&shape));
-            assert_eq!(pending.property_basis.area, PropertyBasis::PendingShape);
-            assert!(pending.resolved_area().is_err());
-            assert!(pending.ensure_properties_resolved().is_err());
-            let decoded: crate::model::Section =
-                serde_json::from_str(&serde_json::to_string(&pending).unwrap()).unwrap();
-            assert_eq!(decoded, pending);
-            let resolved = decoded.with_surface_radius(Some(0.0)).unwrap();
-            assert_eq!(resolved.property_basis.area, PropertyBasis::Shape);
-            assert_eq!(
-                resolved.resolved_area().unwrap(),
-                resolved.shape.as_ref().unwrap().calc_area()
-            );
-            assert!(resolved.ensure_properties_resolved().is_ok());
-        }
+        let shape = SectionShape::SteelBox {
+            height: 400.0,
+            width: 300.0,
+            thick: 10.0,
+            horizontal_thick: 10.0,
+            corner_r: None,
+        };
+        assert!(shape.try_to_section(SectionId(0), "未入力".into()).is_err());
+        let pending = shape.input_section(SectionId(0), "未入力".into()).unwrap();
+        assert_eq!(pending.shape.as_ref(), Some(&shape));
+        assert_eq!(pending.property_basis.area, PropertyBasis::PendingShape);
+        assert!(pending.resolved_area().is_err());
+        assert!(pending.ensure_properties_resolved().is_err());
+        let decoded: crate::model::Section =
+            serde_json::from_str(&serde_json::to_string(&pending).unwrap()).unwrap();
+        assert_eq!(decoded, pending);
+        let resolved = decoded.with_surface_radius(Some(0.0)).unwrap();
+        assert_eq!(resolved.property_basis.area, PropertyBasis::Shape);
+        assert_eq!(
+            resolved.resolved_area().unwrap(),
+            resolved.shape.as_ref().unwrap().calc_area()
+        );
+        assert!(resolved.ensure_properties_resolved().is_ok());
     }
 }

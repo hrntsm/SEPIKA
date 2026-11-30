@@ -29,40 +29,6 @@ fn wave() -> GroundMotion {
     }
 }
 
-fn insert_old_section_checks(bytes: &mut Vec<u8>) {
-    let checks = std::collections::BTreeMap::from([
-        (
-            "asymmetric_column_sections",
-            std::collections::BTreeMap::from([(
-                0,
-                serde_json::json!({"committed_count": 3, "positions": [], "unavailable": []}),
-            )]),
-        ),
-        (
-            "symmetric_column_bending",
-            std::collections::BTreeMap::new(),
-        ),
-    ]);
-    let checks = rmp_serde::to_vec_named(&checks).unwrap();
-    let recording_key = rmp_serde::to_vec(&"recording").unwrap();
-    let first_field = rmp_serde::to_vec(&"record_every").unwrap();
-    let starts: Vec<_> = bytes
-        .windows(recording_key.len() + 1 + first_field.len())
-        .enumerate()
-        .filter(|(_, entry)| entry.starts_with(&recording_key) && entry.ends_with(&first_field))
-        .map(|(offset, _)| offset + recording_key.len())
-        .collect();
-    assert!(!starts.is_empty());
-    // 既存の応答を別の型で再直列化すると、要素添字の整数キーが変わり得る。
-    // MessagePack の fixmap に旧フィールドだけを挿入して、それ以外のバイトを保つ。
-    for start in starts.into_iter().rev() {
-        assert!((0x80..=0x8d).contains(&bytes[start]));
-        assert_eq!(checks[0], 0x82);
-        bytes[start] += 2;
-        bytes.splice(start + 1..start + 1, checks[1..].iter().copied());
-    }
-}
-
 #[test]
 fn 途中保存を別appで読み込みジョブ再開すると連続実行の全記録と全ピークになる() {
     let mut app = fixture();
@@ -177,12 +143,6 @@ fn 再開はモデル波形刻み設定契約自由度と破損の不一致を�
     saved["result"]["recording"]
         .as_object_mut()
         .unwrap()
-        .remove("strong_axis_moment_peaks");
-    let old: LinearTimeHistoryCheckpoint = serde_json::from_value(saved.clone()).unwrap();
-    assert!(old.to_bytes().is_ok());
-    saved["result"]["recording"]
-        .as_object_mut()
-        .unwrap()
         .remove("axial_force_peaks");
     let invalid: LinearTimeHistoryCheckpoint = serde_json::from_value(saved).unwrap();
     assert!(resume_checkpoint(model.clone(), cfg, wave(), invalid)
@@ -269,70 +229,9 @@ fn 再開はモデル波形刻み設定契約自由度と破損の不一致を�
     assert!(LinearTimeHistoryCheckpoint::from_bytes(&corrupt).is_err());
 }
 
-#[test]
-fn 旧検定項目付きの途中状態からの再開でも強軸曲げ極値を保持する() {
-    use sha2::{Digest, Sha256};
-
-    let mut app = App::default();
-    let model = super::steel_column_k_tests::asymmetric_built_h_cantilever();
-    assert!(app.load_model(with_explicit_pushover_gravity(model)));
-    app.generate_stories_action();
-    app.ensure_preparation();
-    assert!(
-        app.core.scoped.last_error.is_none(),
-        "{:?}",
-        app.core.scoped.last_error
-    );
-    let model = app.core.model;
-    let cfg = AnalysisSettings {
-        th_record_every: 5,
-        ..app.core.analysis_cfg
-    };
-    let wave = wave();
-    let continuous =
-        sepika_job::compute::compute_time_history(model.clone(), cfg, wave.clone()).unwrap();
-    let checkpoint = compute_checkpoint(model.clone(), cfg, wave.clone(), 2).unwrap();
-    let mut saved = serde_json::to_value(&checkpoint).unwrap();
-    let mut old_bytes = checkpoint.to_bytes().unwrap();
-    let magic_len = b"SEPIKA-LINEAR-RESTART".len() + 1;
-    let mut payload = old_bytes.split_off(magic_len + 32);
-    insert_old_section_checks(&mut payload);
-    old_bytes.truncate(magic_len);
-    old_bytes.extend_from_slice(&Sha256::digest(&payload));
-    old_bytes.extend(payload);
-    let restored = LinearTimeHistoryCheckpoint::from_bytes(&old_bytes).unwrap();
-    let resumed = resume_checkpoint(model.clone(), cfg, wave.clone(), restored).unwrap();
-
-    let recording = continuous.recording.as_ref().unwrap();
-    assert!(!recording.strong_axis_moment_peaks[&0].snapshots.is_empty());
-    assert!(recording.strong_axis_moment_peaks[&0]
-        .snapshots
-        .iter()
-        .any(|s| !recording.frame_time.contains(&s.time)));
-    assert_eq!(
-        bincode::serialize(&resumed).unwrap(),
-        bincode::serialize(&continuous).unwrap()
-    );
-
-    saved["result"]["recording"]
-        .as_object_mut()
-        .unwrap()
-        .remove("strong_axis_moment_peaks");
-    let old: LinearTimeHistoryCheckpoint = serde_json::from_value(saved).unwrap();
-    let error = resume_checkpoint(model, cfg, wave, old)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("正負の強軸曲げ極値がありません。再計算"),
-        "{error}"
-    );
-}
-
 #[cfg(feature = "gui")]
 #[test]
-fn 旧検定項目付きのプロジェクトでも時刻歴詳細に応答履歴を表示する() {
-    use sepika_io::ovika::{load_ovika, save_ovika, OvikaExtras};
-
+fn 保存したプロジェクトを開いて時刻歴詳細に応答履歴を表示する() {
     let mut app = fixture();
     app.run_time_history(wave());
     assert!(app.core.scoped.last_error.is_none());
@@ -351,24 +250,9 @@ fn 旧検定項目付きのプロジェクトでも時刻歴詳細に応答履�
     let path = dir.join("response.ovika");
     app.save_project_to_opts(path.clone(), Some(true));
     assert!(app.core.scoped.last_error.is_none());
-    let saved = load_ovika(&path).unwrap();
-    let mut results = saved.results.unwrap();
-    insert_old_section_checks(&mut results);
-    let old_path = dir.join("response_with_old_checks.ovika");
-    save_ovika(
-        &old_path,
-        &saved.model,
-        OvikaExtras {
-            studies: saved.studies.as_deref(),
-            preparation: saved.preparation.as_deref(),
-            analysis_settings: saved.analysis_settings.as_deref(),
-            results: Some(&results),
-        },
-    )
-    .unwrap();
 
     let mut restored = App::default();
-    restored.open_project_from(old_path);
+    restored.open_project_from(path);
     assert!(restored.core.scoped.last_error.is_none());
     let mut view = crate::viewer::ViewportState::default();
     view.capture_result_sources(&restored);

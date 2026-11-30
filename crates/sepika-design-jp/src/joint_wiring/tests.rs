@@ -2213,18 +2213,6 @@ fn panel_504_check_uses_shape_depth_and_reports_unsupported_beams() {
     let result = checks[0].clone().unwrap_checked();
     assert!((result.components[0].ratio - 0.26940244887479575).abs() < 1e-12);
     assert!(result.components[0].detail.contains("Ve=2857660.0 mm3"));
-    model.sections[1].shape = Some(SectionShape::SteelBuiltH {
-        height: 600.0,
-        upper_width: 200.0,
-        upper_thick: 20.0,
-        lower_width: 250.0,
-        lower_thick: 30.0,
-        web_thick: 12.0,
-    });
-    let built_checks = panel_758_checks(&model, &forces, Some([0.0, 100_000_000.0]));
-    let built = built_checks[0].clone().unwrap_checked();
-    assert!((built.components[0].ratio - 0.2717450788650114).abs() < 1e-12);
-    assert!(built.components[0].detail.contains("Ve=2833025.0 mm3"));
     model.sections[1].shape = Some(SectionShape::SteelPipe {
         outer_dia: 600.0,
         thick: 20.0,

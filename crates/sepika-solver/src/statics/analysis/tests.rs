@@ -489,15 +489,15 @@ fn test_prepare_reports_diagnostics() {
 }
 
 #[test]
-fn brace_unknown_fillet_input_is_returned_as_prepare_error_before_factory_construction() {
+fn brace_unknown_box_radius_is_returned_as_prepare_error_before_factory_construction() {
     use sepika_core::section_shape::SectionShape;
     let mut model = make_cantilever_model();
-    let mut section = SectionShape::SteelH {
+    let mut section = SectionShape::SteelBox {
         height: 400.0,
         width: 200.0,
-        web_thick: 9.0,
-        flange_thick: 12.0,
-        root_r: None,
+        thick: 12.0,
+        horizontal_thick: 12.0,
+        corner_r: None,
     }
     .input_section(SectionId(0), "未知ブレース".into())
     .unwrap();
@@ -510,7 +510,7 @@ fn brace_unknown_fillet_input_is_returned_as_prepare_error_before_factory_constr
     let error = Analysis::prepare(&model)
         .err()
         .expect("未知寸法は公開解析入口でエラーにする");
-    assert!(error.to_string().contains("フィレット半径"));
+    assert!(error.to_string().contains("角R"));
     assert!(error.to_string().contains("未算定"));
 }
 

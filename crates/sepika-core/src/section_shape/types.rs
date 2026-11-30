@@ -7,13 +7,13 @@
 /// and produce a `sepika_core::Section`.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SectionShape {
-    /// Steel H‑shape (H形鋼).
+    /// 上下対称のH形断面。
     SteelH {
         height: f64,
         width: f64,
         web_thick: f64,
         flange_thick: f64,
-        /// フィレット半径 `[mm]`。None は未知、Some(0) は明示した直角。
+        /// フィレット半径 `[mm]`。未指定は 0（直角）とする。
         root_r: Option<f64>,
     },
     /// Steel rectangular hollow section / box (角形鋼管).
@@ -54,29 +54,6 @@ pub enum SectionShape {
     ///
     /// `dia`: 直径 D `[mm]`。
     SteelRoundBar { dia: f64 },
-    /// Steel welded built-up H with unequal flanges (非対称組立 H 形鋼).
-    ///
-    /// 上下フランジの幅・厚が異なる溶接組立断面。`height`: せい H（外〜外）、
-    /// `upper_width`/`upper_thick`: 上フランジ、`lower_width`/`lower_thick`: 下フランジ、
-    /// `web_thick`: ウェブ厚。
-    SteelBuiltH {
-        height: f64,
-        upper_width: f64,
-        upper_thick: f64,
-        lower_width: f64,
-        lower_thick: f64,
-        web_thick: f64,
-    },
-    /// Steel cold-formed lipped channel (リップ溝形鋼).
-    ///
-    /// `height`: せい H `[mm]`（Y 方向）、`width`: フランジ幅 B `[mm]`（Z 方向。ウェブ外面〜
-    /// フランジ先端）、`lip`: リップ長 C `[mm]`（Y 方向）、`thick`: 板厚 t `[mm]`（全要素一様）。
-    SteelLipChannel {
-        height: f64,
-        width: f64,
-        lip: f64,
-        thick: f64,
-    },
     /// RC 梁（実配筋）。`b`: 幅 `[mm]`, `d`: せい `[mm]`。
     RcBeamRect { b: f64, d: f64, rebar: RcBeamRebar },
     /// RC 矩形柱（実配筋）。
@@ -141,20 +118,6 @@ impl SectionShape {
         Ok(())
     }
 
-    /// 組立H形鋼の上下フランジで幅または厚さが異なる場合に true を返す。
-    pub fn is_asymmetric_built_h(&self) -> bool {
-        matches!(
-            self,
-            Self::SteelBuiltH {
-                upper_width,
-                upper_thick,
-                lower_width,
-                lower_thick,
-                ..
-            } if upper_width != lower_width || upper_thick != lower_thick
-        )
-    }
-
     /// 梁の実配筋を持つ形状はその参照を返す。
     pub fn beam_rebar(&self) -> Option<&RcBeamRebar> {
         match self {
@@ -200,9 +163,7 @@ impl SectionShape {
             | Self::SteelTee { .. }
             | Self::SteelPipe { .. }
             | Self::SteelFlatBar { .. }
-            | Self::SteelRoundBar { .. }
-            | Self::SteelBuiltH { .. }
-            | Self::SteelLipChannel { .. } => true,
+            | Self::SteelRoundBar { .. } => true,
             Self::RcBeamRect { .. }
             | Self::RcColumnRect { .. }
             | Self::RcColumnCircle { .. }

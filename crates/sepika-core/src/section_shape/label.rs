@@ -36,24 +36,6 @@ impl SectionShape {
                 flange_thick,
                 ..
             } => format!("H-{}", dims(&[*height, *width, *web_thick, *flange_thick])),
-            SectionShape::SteelBuiltH {
-                height,
-                upper_width,
-                upper_thick,
-                lower_width,
-                lower_thick,
-                web_thick,
-            } => format!(
-                "BH-{}",
-                dims(&[
-                    *height,
-                    *upper_width,
-                    *upper_thick,
-                    *lower_width,
-                    *lower_thick,
-                    *web_thick,
-                ])
-            ),
             SectionShape::SteelBox {
                 height,
                 width,
@@ -83,12 +65,6 @@ impl SectionShape {
                 web_thick,
                 flange_thick,
             } => format!("CH-{}", dims(&[*height, *width, *web_thick, *flange_thick])),
-            SectionShape::SteelLipChannel {
-                height,
-                width,
-                lip,
-                thick,
-            } => format!("LC-{}", dims(&[*height, *width, *lip, *thick])),
             SectionShape::SteelTee {
                 height,
                 width,

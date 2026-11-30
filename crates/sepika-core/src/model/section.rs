@@ -137,44 +137,7 @@ impl SectionPropertyBasis {
 pub type SectionKey<'a> = (&'a str, Option<&'a str>);
 
 impl Section {
-    /// リップ溝形の寸法と性能を検証する。他形状・形状なし断面は対象外。
-    pub fn validate_lip_channel(&self) -> Result<(), String> {
-        let Some(
-            shape @ crate::section_shape::SectionShape::SteelLipChannel {
-                height,
-                width,
-                lip,
-                thick,
-            },
-        ) = &self.shape
-        else {
-            return Ok(());
-        };
-        let check = || {
-            shape.validate_lip_channel()?;
-            for (name, value) in [
-                ("A", self.area),
-                ("Iy", self.iy),
-                ("Iz", self.iz),
-                ("J", self.resolved_j()?),
-                ("せい", self.depth),
-                ("幅", self.width),
-                ("Asy", self.as_y),
-                ("Asz", self.as_z),
-            ] {
-                if !value.is_finite() || value < 0.0 {
-                    return Err(format!(
-                        "リップ溝形 H={height}, B={width}, C={lip}, t={thick} mm: {name} は有限な非負値が必要です"
-                    ));
-                }
-            }
-            Ok(())
-        };
-        check().map_err(|reason| format!("断面 {}「{}」: {reason}", self.id.0, self.name))
-    }
-
     pub fn ensure_properties_resolved(&self) -> Result<(), String> {
-        self.validate_lip_channel()?;
         if self
             .shape
             .as_ref()
@@ -271,7 +234,6 @@ impl Section {
     /// 断面積 A `[mm²]`。形状算定では記録値と現在形状の一致を検証し、供給値は記録値を使う。
     /// 未算定、形状算定値の形状欠落・不一致、不正値はエラー。
     pub fn resolved_area(&self) -> Result<f64, String> {
-        self.validate_lip_channel()?;
         self.validate_shape_area()?;
         if !self.area.is_finite() || self.area < 0.0 {
             return Err(format!(

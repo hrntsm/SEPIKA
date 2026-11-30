@@ -55,7 +55,6 @@ impl SectionMassProperties {
         rebar: Option<&Material>,
         shear_rebar: Option<&Material>,
     ) -> Result<Self, String> {
-        section.validate_lip_channel()?;
         section.validate_shape_area()?;
         validate_section_materials(section, main, rebar, shear_rebar)?;
 
@@ -90,17 +89,14 @@ impl SectionMassProperties {
                     iz: p.iz,
                 },
                 Err(error)
-                    if matches!(
-                        shape,
-                        SectionShape::SteelH { root_r: None, .. }
-                            | SectionShape::SteelBox { corner_r: None, .. }
-                    ) && [
-                        section.property_basis.area,
-                        section.property_basis.iy,
-                        section.property_basis.iz,
-                    ]
-                    .iter()
-                    .all(|basis| *basis == super::PropertyBasis::Supplied) =>
+                    if matches!(shape, SectionShape::SteelBox { corner_r: None, .. })
+                        && [
+                            section.property_basis.area,
+                            section.property_basis.iy,
+                            section.property_basis.iz,
+                        ]
+                        .iter()
+                        .all(|basis| *basis == super::PropertyBasis::Supplied) =>
                 {
                     if ![section.area, section.iy, section.iz]
                         .iter()
@@ -360,30 +356,6 @@ fn validate_section_geometry(section: &Section) -> Result<(), String> {
             dimensions.extend([("width", *width), ("thick", *thick)])
         }
         SectionShape::SteelRoundBar { dia } => dimensions.push(("dia", *dia)),
-        SectionShape::SteelBuiltH {
-            height,
-            upper_width,
-            upper_thick,
-            lower_width,
-            lower_thick,
-            web_thick,
-        } => {
-            dimensions.extend([
-                ("height", *height),
-                ("upper_width", *upper_width),
-                ("upper_thick", *upper_thick),
-                ("lower_width", *lower_width),
-                ("lower_thick", *lower_thick),
-                ("web_thick", *web_thick),
-            ]);
-            relation(
-                "height > upper_thick + lower_thick",
-                *height > *upper_thick + *lower_thick,
-            )?;
-            relation("upper_width >= web_thick", *upper_width >= *web_thick)?;
-            relation("lower_width >= web_thick", *lower_width >= *web_thick)?;
-        }
-        SectionShape::SteelLipChannel { .. } => {}
         SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
             dimensions.extend([("b", *b), ("d", *d)]);
         }
@@ -1474,6 +1446,27 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("密度が不正"));
     }
+    #[test]
+    fn h_with_unrepresentable_geometry_cannot_use_supplied_mass_properties() {
+        let steel = material(0, MaterialCategory::Steel, 7.85e-9, None);
+        let mut section = SectionShape::SteelH {
+            height: 400.0,
+            width: 200.0,
+            web_thick: 9.0,
+            flange_thick: 12.0,
+            root_r: None,
+        }
+        .to_section(SectionId(0), "H".into());
+        let Some(SectionShape::SteelH { height, .. }) = section.shape.as_mut() else {
+            unreachable!();
+        };
+        *height = 1.0e200;
+        section.property_basis = Default::default();
+        assert!(
+            SectionMassProperties::try_from_section(&section, Some(&steel), None, None).is_err()
+        );
+    }
+
     #[test]
     fn rounded_material_mass_and_rotary_inertias_match_independent_geometry() {
         let steel = material(0, MaterialCategory::Steel, 7.85e-9, None);

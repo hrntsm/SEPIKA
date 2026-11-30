@@ -52,7 +52,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0036](0036-stbridge-section-use-explicit-mapping.md) | partially superseded by ADR-0141 | ST-Bridge 断面と主架構用途の対応を明示する |
 | [0037](0037-cantilever-slab-load-to-attachment-girder.md) | superseded by ADR-0185 | 線アンカーの取り付く床板は取付き大梁だけへ等分布伝達する |
 | [0038](0038-cantilever-slab-tip-load-transfer.md) | superseded by ADR-0185 | 片持ちスラブの先端荷重は取付き梁へ力のみ等分布伝達する |
-| [0039](0039-section-property-basis.md) | accepted | 断面性能の算定元を項目別に区別し、フィレット半径・角Rの編集時の更新を分ける |
+| [0039](0039-section-property-basis.md) | partially superseded by ADR-0186（H形の形状算定におけるフィレット半径の既定値） | 断面性能の算定元を項目別に区別し、フィレット半径・角Rの編集時の更新を分ける |
 | [0040](0040-damper-total-weight-and-mass-source.md) | partially superseded by ADR-0176（マルチスプリングへの適用のみ失効） | ダンパーはモデル化範囲の総重量を直接入力し、断面由来質量を置き換える |
 | [0041](0041-holding-result-input-validity.md) | accepted | 保有水平耐力に採用する結果ごとに生成入力を照合する（検定・時刻歴の入力所属にも適用） |
 
@@ -147,7 +147,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0094](0094-prepared-ai-study-requests.md) | superseded by ADR-0140 | AI依頼を未開始から保存し、確認元入力を編集対象と分離する |
 | [0095](0095-fixed-steel-quantity-evidence.md) | accepted | 固定したS造部材の鋼材数量と全体数量の算定状態を分離する |
 | [0096](0096-stbridge-built-box-provenance.md) | superseded by ADR-0141 | ST-Bridge組立BOXの再出力は原形状の来歴で区別する |
-| [0097](0097-secondary-steel-post-check.md) | accepted | 鋼製間柱の独立検定条件を鉛直荷重伝達と分離する |
+| [0097](0097-secondary-steel-post-check.md) | partially superseded by ADR-0186（H形の未指定フィレット半径） | 鋼製間柱の独立検定条件を鉛直荷重伝達と分離する |
 | [0098](0098-fixed-elastic-story-yield.md) | accepted | 共通弾性静的応答を固定した層骨格と未同定診断を分離する |
 | [0100](0100-rounded-cft-flexure.md) | superseded by ADR-0183 | 角形CFTの許容・終局曲げで同じ角部材料領域を積分する |
 | [0101](0101-secondary-beam-bolt-symbol.md) | accepted | 小梁のボルト条件を断面符号名で共有し、部分検定と総合判定を分ける |
@@ -181,18 +181,18 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 
 | [0116](0116-steel-girder-slab-composite-applicability.md) | superseded by ADR-0148 | H形鋼大梁の合成剛性を床板主材料と設計者の明示確認で制限する |
 
-| [0117](0117-unequal-built-h-strong-axis-shear.md) | accepted | 上下のフランジ厚が異なる組立H形鋼の強軸せん断を未算定とする |
+| [0117](0117-unequal-built-h-strong-axis-shear.md) | superseded by ADR-0186 | 上下のフランジ厚が異なる組立H形鋼の強軸せん断を未算定とする |
 
 | [0118](0118-asymmetric-column-time-history-peaks.md) | superseded by ADR-0180 | 上下非対称組立H形鋼柱の時刻歴簡易検定で全確定時刻の断面を照査する |
 
 | [0119](0119-standard-rebar-designation.md) | accepted | RC・SRC梁柱の標準異形鉄筋の呼び名と数値径を区別する |
 
 | [0120](0120-rc-beam-static-hinge-applicability.md) | accepted | RC矩形梁の静的略算に両端の曲げ降伏機構の確認を求める |
-| [0121](0121-asymmetric-built-h-weak-axis-shear.md) | accepted | 上下非対称組立H形鋼の弱軸せん断を未算定とする |
-| [0122](0122-asymmetric-built-h-girder-bending.md) | accepted | 上下非対称組立H形鋼大梁の強軸曲げは上下縁と横座屈長さの直接指定で照査する |
-| [0123](0123-asymmetric-built-h-column-pure-bending.md) | accepted | 上下非対称組立H形鋼柱の軸力ゼロの強軸曲げは実縁で照査する |
-| [0124](0124-asymmetric-built-h-girder-local-buckling.md) | accepted | 上下非対称組立H形鋼大梁の全断面照査に幅厚比の条件を設ける |
-| [0125](0125-asymmetric-built-h-column-compression-local-buckling.md) | accepted | 上下非対称組立H形鋼柱の圧縮と強軸曲げに局部座屈を省く条件を適用する |
+| [0121](0121-asymmetric-built-h-weak-axis-shear.md) | superseded by ADR-0186 | 上下非対称組立H形鋼の弱軸せん断を未算定とする |
+| [0122](0122-asymmetric-built-h-girder-bending.md) | superseded by ADR-0186 | 上下非対称組立H形鋼大梁の強軸曲げは上下縁と横座屈長さの直接指定で照査する |
+| [0123](0123-asymmetric-built-h-column-pure-bending.md) | superseded by ADR-0186 | 上下非対称組立H形鋼柱の軸力ゼロの強軸曲げは実縁で照査する |
+| [0124](0124-asymmetric-built-h-girder-local-buckling.md) | superseded by ADR-0186 | 上下非対称組立H形鋼大梁の全断面照査に幅厚比の条件を設ける |
+| [0125](0125-asymmetric-built-h-column-compression-local-buckling.md) | superseded by ADR-0186 | 上下非対称組立H形鋼柱の圧縮と強軸曲げに局部座屈を省く条件を適用する |
 | [0126](0126-src-column-rank-steel-material.md) | superseded by ADR-0183 | SRC柱の部材種別の候補計算を内蔵H形鋼の材種表と実板厚で制限する |
 | [0127](0127-src-column-seismic-bending-demand.md) | superseded by ADR-0183 | SRC柱の短期地震時せん断に適用確認済みの曲げ耐力を用いる |
 | [0128](0128-src-primary-h-steel-applicability.md) | superseded by ADR-0183 | SRC梁・柱の一次検定で内蔵H形鋼の材種と実板厚を確認する |
@@ -249,6 +249,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0183](0183-remove-src-cft.md) | accepted | SRC造・CFT造の製品対応を廃止する |
 | [0184](0184-single-element-frame-members.md) | accepted | 線材部材は一つの等断面要素で表す |
 | [0185](0185-remove-attached-plates.md) | accepted | 床板・壁版は割当領域へ割り当てる形式に限る |
+| [0186](0186-unify-symmetric-h-section-shapes.md) | accepted | 上下対称H形断面を製法で分類しない |
 
 ## 規約
 
