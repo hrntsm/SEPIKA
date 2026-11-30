@@ -1,6 +1,6 @@
 # ADR-0042: 取り付く床板の幾何と支持先を入力境界で共通検査する
 
-- Status: accepted
+- Status: partially superseded by ADR-0185（取付き床板のみ廃止）
 - Date: 2026-10-10
 - Issue: #458
 
