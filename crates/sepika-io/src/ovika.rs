@@ -1254,7 +1254,6 @@ mod tests {
     ///
     /// - 断面 shape（`SectionShape::SteelH`）
     /// - 一般ブレース要素（`ElementKind::Brace { tension_only: true }`）
-    /// - 部材付帯情報（両端ハンチ・片端ハンチ・現場／工場継手）
     /// - スラブ厚・二次部材の次安定 ID・壁版・未割当二次部材
     fn make_rich_model() -> Model {
         let mut model = make_3node_model();
@@ -1316,58 +1315,6 @@ mod tests {
             spring: None,
         });
 
-        model.member_detail_attrs = vec![
-            MemberDetailAttr {
-                elem: ElemId(0),
-                haunch_i: Some(Haunch {
-                    length: 700.0,
-                    depth_increase: 200.0,
-                    width_increase: 50.0,
-                    qd1_face: Some(HaunchQd1Face {
-                        distance_mm: 250.0,
-                        width_mm: 400.25,
-                        depth_mm: 800.125,
-                        top: HaunchQd1Tension {
-                            area_mm2: 859.5,
-                            yield_strength_n_mm2: 385.25,
-                            effective_depth_mm: 750.0,
-                        },
-                        bottom: HaunchQd1Tension {
-                            area_mm2: 1_146.0,
-                            yield_strength_n_mm2: 390.25,
-                            effective_depth_mm: 730.75,
-                        },
-                    }),
-                }),
-                haunch_j: Some(Haunch {
-                    length: 500.0,
-                    depth_increase: 150.0,
-                    width_increase: 0.0,
-                    qd1_face: None,
-                }),
-                joints: vec![
-                    MemberJoint {
-                        distance: 1000.0,
-                        kind: JointKind::Site,
-                    },
-                    MemberJoint {
-                        distance: 3000.0,
-                        kind: JointKind::Shop,
-                    },
-                ],
-            },
-            MemberDetailAttr {
-                elem: ElemId(0),
-                haunch_i: Some(Haunch {
-                    length: 400.0,
-                    depth_increase: 100.0,
-                    width_increase: 0.0,
-                    qd1_face: None,
-                }),
-                haunch_j: None,
-                joints: Vec::new(),
-            },
-        ];
         model
     }
 
@@ -1732,10 +1679,6 @@ mod tests {
             back.elements[0].kind,
             ElementKind::Brace { tension_only: true },
             "一般ブレースの構造体バリアントが往復で保持される"
-        );
-        assert_eq!(
-            back.member_detail_attrs, model.member_detail_attrs,
-            "部材付帯情報（ハンチ・継手）が往復で保持される"
         );
         assert_eq!(back.wall_plates, model.wall_plates);
         assert_eq!(back.unassigned_posts, model.unassigned_posts);

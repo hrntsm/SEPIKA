@@ -905,6 +905,57 @@ impl App {
 mod tests {
     use super::*;
 
+    #[test]
+    fn connected_beam_keeps_distinct_real_end_and_face_forces_after_reopening() {
+        use crate::app::steel_beam_span_tests::input;
+        use sepika_core::model::{MemberLoad, MemberLoadKind};
+        use sepika_io::ovika::{load_ovika, save_ovika, OvikaExtras};
+        use sepika_solver::statics::linear::{linear_static_once, StaticOnce};
+
+        let mut model = input::split_cantilever(input::cantilever(0.0, 0.0, None), input::SPLIT_MM);
+        model.steel_design_attrs.clear();
+        let length_mm = input::LENGTH_MM - input::SPLIT_MM;
+        let face_mm = 1.6e-6;
+        let xi = 1.0 - face_mm / length_mm;
+        model.elements[1].rigid_zone.face_j = Some(face_mm);
+        model.load_cases[0].member.push(MemberLoad::manual(
+            input::SECOND_BEAM,
+            [0.0, 0.0, 1.0],
+            MemberLoadKind::Point {
+                a: length_mm - face_mm / 2.0,
+                p: 3000.0,
+            },
+        ));
+        let response = linear_static_once(&model, input::DEAD).unwrap();
+        let cuts = |response: &StaticOnce| {
+            let forces = &response
+                .member_forces
+                .iter()
+                .find(|(id, _)| *id == input::SECOND_BEAM)
+                .unwrap()
+                .1;
+            [xi, 1.0].map(|target| forces.at.iter().find(|(pos, _)| *pos == target).unwrap().1)
+        };
+        let original = cuts(&response);
+        assert!((original[0][1].abs() - 3000.0).abs() < 1e-4, "{original:?}");
+        assert!(original[1][1].abs() < 1e-4, "{original:?}");
+        let path = std::env::temp_dir().join(format!("sepika-face-{}.ovika", std::process::id()));
+        let results = rmp_serde::to_vec_named(&response).unwrap();
+        save_ovika(
+            &path,
+            &model,
+            OvikaExtras {
+                results: Some(&results),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let loaded = load_ovika(&path).unwrap();
+        let loaded_response: StaticOnce = rmp_serde::from_slice(&loaded.results.unwrap()).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(cuts(&loaded_response), original);
+    }
+
     fn lifecycle_app() -> App {
         let mut app = App::default();
         app.load_model(crate::sample::portal_frame());

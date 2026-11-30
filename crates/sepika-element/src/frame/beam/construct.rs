@@ -17,24 +17,16 @@ impl From<String> for BeamPropertyError {
     }
 }
 
-/// 材軸長 [mm] から節点芯・危険断面の端部フェース・材中央・付帯情報の断面位置 ξ を昇順で返す。
+/// 材軸長 [mm] から実材端・材端フェース・材中央の断面位置 ξ を昇順で返す。
 /// ξ は材軸の正規化座標で、長さが 1e-12 mm 以下では節点芯と材中央を返す。
-pub fn eval_sections_of(
-    data: &sepika_core::model::ElementData,
-    model: &Model,
-    length: f64,
-) -> Vec<f64> {
+pub fn eval_sections_of(data: &sepika_core::model::ElementData, length: f64) -> Vec<f64> {
     if length <= 1e-12 {
         return vec![0.0, 0.5, 1.0];
     }
     let xi_i = (data.rigid_zone.face_i_or_zero() / length).clamp(0.0, 0.5 - 1e-9);
     let xi_j = (1.0 - data.rigid_zone.face_j_or_zero() / length).clamp(0.5 + 1e-9, 1.0);
     let mut xs = vec![0.0, xi_i, 0.5, xi_j, 1.0];
-    if let Some(detail) = model.member_detail(data.id) {
-        xs.extend(detail.extra_check_positions(&data.rigid_zone, length));
-    }
-    xs.sort_by(|a, b| a.total_cmp(b));
-    xs.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+    xs.dedup();
     xs
 }
 
@@ -80,7 +72,7 @@ impl BeamElement {
         sec.ensure_properties_resolved().map_err(section_error)?;
         let mat = get_material(model, sec_material(model, data));
 
-        let eval_sections = eval_sections_of(data, model, len);
+        let eval_sections = eval_sections_of(data, len);
 
         let as_y = if sec.as_y != 0.0 {
             sec.as_y

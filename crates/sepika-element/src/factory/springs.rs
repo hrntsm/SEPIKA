@@ -307,12 +307,6 @@ pub(super) fn rc_reference_stiffness(data: &ElementData, model: &Model) -> Resul
     {
         return Err("逆対称RC基準の対象曲げ面に端部解放を設定できません".into());
     }
-    if model
-        .member_detail(data.id)
-        .is_some_and(|detail| detail.haunch_i.is_some() || detail.haunch_j.is_some())
-    {
-        return Err("逆対称RC基準はハンチのない同一一様半部材に限定します".into());
-    }
     if [
         data.rigid_zone.length_i,
         data.rigid_zone.length_j,

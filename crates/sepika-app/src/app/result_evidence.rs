@@ -1522,11 +1522,11 @@ mod tests {
     }
 
     #[test]
-    fn issue978_数量採用入力の内法長ハンチ断面寸法階開口二次材を固定入力から描画する() {
+    fn issue978_数量採用入力の内法長断面寸法階開口二次材を固定入力から描画する() {
         use sepika_core::ids::{SecondaryMemberId, StoryId};
         use sepika_core::model::{
-            ElementKind, FrameSectionUse, Haunch, MemberDetailAttr, PropertyBasis, SecondaryMember,
-            SecondaryMemberEnds, WallAttr, WallOpening,
+            ElementKind, FrameSectionUse, PropertyBasis, SecondaryMember, SecondaryMemberEnds,
+            WallAttr, WallOpening,
         };
         let mut model = role_material_model();
         model.nodes[0].story = Some(StoryId(0));
@@ -1536,17 +1536,6 @@ mod tests {
         model.elements[0].rigid_zone.face_j = Some(23.0);
         model.elements[0].end_offsets_mm = [[0.0, 0.0, 17.0]; 2];
         model.elements[0].local_axis.ref_vector = [0.0, 1.0, 0.0];
-        model.member_detail_attrs.push(MemberDetailAttr {
-            elem: ElemId(0),
-            haunch_i: Some(Haunch {
-                length: 111.0,
-                depth_increase: 22.0,
-                width_increase: 33.0,
-                qd1_face: None,
-            }),
-            haunch_j: None,
-            joints: vec![],
-        });
         model.sections[0].frame_use = Some(FrameSectionUse::Column);
         model.sections[0].width = 444.0;
         model.sections[0].depth = 666.0;
@@ -1597,7 +1586,6 @@ mod tests {
             "フェース距離 i=None mm・j=Some(23.0)",
             "端別XYZ偏心 [[0.0, 0.0, 17.0], [0.0, 0.0, 17.0]]",
             "局所軸参照方向 [0.0, 1.0, 0.0]",
-            "length: 111.0",
             "断面用途 Some(Column) / 幅 444 mm / せい 666 mm / 実板厚 Some(77.0)",
             "断面積の採用元 Supplied",
             "種別 Concrete",

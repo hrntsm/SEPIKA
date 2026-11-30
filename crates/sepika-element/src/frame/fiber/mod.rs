@@ -868,7 +868,7 @@ impl FiberBeam {
             k_shear,
             axis,
             hinge,
-            eval_sections: crate::frame::beam::eval_sections_of(data, model, length),
+            eval_sections: crate::frame::beam::eval_sections_of(data, length),
             committed_disp: [0.0; 12],
             trial_disp: [0.0; 12],
         })

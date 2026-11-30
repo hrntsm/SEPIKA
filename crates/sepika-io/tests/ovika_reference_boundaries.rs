@@ -140,18 +140,72 @@ const TARGETS: &[&str] = &[
     "record.mpc.term",
 ];
 fn independent_file(path: &Path, m: &Model) {
-    let model = rmp_serde::to_vec_named(m).unwrap();
-    let manifest = serde_json::json!({"schema_version":1,"units":"internal: N-mm-s","created_by":"independent probe681","entries":[{"name":"model.msgpack","sha256":format!("{:x}",Sha256::digest(&model))}]});
+    independent_encoded_file(path, &rmp_serde::to_vec_named(m).unwrap(), None);
+}
+
+fn independent_encoded_file(path: &Path, model: &[u8], results: Option<&[u8]>) {
+    let mut entries = vec![("model.msgpack", model)];
+    if let Some(results) = results {
+        entries.push(("results.msgpack", results));
+    }
+    let hashes: Vec<_> = entries
+        .iter()
+        .map(|(name, bytes)| serde_json::json!({"name":name,"sha256":format!("{:x}",Sha256::digest(bytes))}))
+        .collect();
+    let manifest = serde_json::json!({"schema_version":1,"units":"internal: N-mm-s","created_by":"independent probe681","entries":hashes});
     let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
     let opts = zip::write::FileOptions::<()>::default();
-    for (name, bytes) in [
-        ("manifest.json", serde_json::to_vec(&manifest).unwrap()),
-        ("model.msgpack", model),
-    ] {
+    z.start_file("manifest.json", opts).unwrap();
+    z.write_all(&serde_json::to_vec(&manifest).unwrap())
+        .unwrap();
+    for (name, bytes) in entries {
         z.start_file(name, opts).unwrap();
-        z.write_all(&bytes).unwrap();
+        z.write_all(bytes).unwrap();
     }
     z.finish().unwrap();
+}
+
+#[test]
+fn ovika_rejects_removed_member_inputs_before_exposing_saved_results() {
+    let current = serde_json::to_value(baseline()).unwrap();
+    let path = std::env::temp_dir().join(format!("sepika-2065-{}.ovika", std::process::id()));
+    let cases = [
+        (
+            "member_detail_attrs",
+            serde_json::json!([{"elem":0,"haunch_i":{"length":600.0,"depth_increase":100.0}}]),
+        ),
+        (
+            "member_detail_attrs",
+            serde_json::json!([{"elem":0,"joints":[{"distance":800.0,"kind":"Site"}]}]),
+        ),
+        ("member_detail_attrs", serde_json::json!([])),
+        ("girder_groups", serde_json::json!([[0, 1]])),
+        ("joint_flange_loss", serde_json::json!(5.0)),
+        ("joint_web_loss", serde_json::json!(5.0)),
+        ("scallop_web_loss", serde_json::json!(0.0)),
+    ];
+    for (key, value) in cases {
+        let mut old = current.clone();
+        if key.ends_with("_loss") {
+            let mut attrs = serde_json::json!({"elem":0,"lb_direct":[1000.0,1000.0,1000.0]});
+            attrs[key] = value;
+            old["steel_design_attrs"] = serde_json::json!([attrs]);
+        } else {
+            old[key] = value;
+        }
+        assert!(serde_json::from_value::<Model>(old.clone())
+            .unwrap_err()
+            .to_string()
+            .contains(key));
+        independent_encoded_file(
+            &path,
+            &rmp_serde::to_vec_named(&old).unwrap(),
+            Some(b"old result"),
+        );
+        let error = load_ovika(&path).err().expect("廃止入力は読み込めない");
+        assert!(error.to_string().contains(key), "{error}");
+    }
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
@@ -175,48 +229,6 @@ fn ovika_rejects_steel_design_attr_without_a_member() {
         );
     }
     assert_eq!(std::fs::read(&path).unwrap(), original);
-    std::fs::remove_file(path).unwrap();
-}
-
-#[test]
-fn ovika_rejects_joint_and_haunch_refs_to_missing_members() {
-    let path =
-        std::env::temp_dir().join(format!("sepika1762-invalid-{}.ovika", std::process::id()));
-    let mut model = baseline();
-    for attr in [
-        MemberDetailAttr {
-            joints: vec![MemberJoint {
-                distance: 800.0,
-                kind: Default::default(),
-            }],
-            ..MemberDetailAttr::new(ElemId(2))
-        },
-        MemberDetailAttr {
-            haunch_j: Some(Haunch {
-                length: 700.0,
-                depth_increase: 100.0,
-                width_increase: 25.0,
-                qd1_face: None,
-            }),
-            ..MemberDetailAttr::new(ElemId(2))
-        },
-    ] {
-        model.member_detail_attrs = vec![attr];
-        independent_file(&path, &model);
-        let original = std::fs::read(&path).unwrap();
-
-        let load = load_ovika(&path).err().unwrap();
-        let save = save_ovika(&path, &model, OvikaExtras::default()).unwrap_err();
-        for error in [load, save] {
-            assert!(
-                error
-                    .to_string()
-                    .contains("部材の付帯情報（継手・ハンチ） -> 部材 2"),
-                "{error}"
-            );
-        }
-        assert_eq!(std::fs::read(&path).unwrap(), original);
-    }
     std::fs::remove_file(path).unwrap();
 }
 

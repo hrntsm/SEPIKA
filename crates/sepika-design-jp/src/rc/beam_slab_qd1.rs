@@ -1,5 +1,5 @@
 use super::beam::{beam_qd1_face_distance, frame_end_positions};
-use super::{axis_props_from_shape, beam_supports_slab, has_beam_qd1_haunch};
+use super::{axis_props_from_shape, beam_supports_slab};
 use crate::material_strength::{main_rebar_grade, rebar_sigma_y_of};
 use crate::ultimate::rc_props::RcDirection;
 use sepika_core::adjacency::NodeAdjacency;
@@ -67,8 +67,8 @@ pub fn beam_qd1_slab_end_moments(
     };
     let top_z_mm = start[2] + props.d_full / 2.0;
     let face_mm = [
-        beam_qd1_face_distance(model, adjacency, elem, 0, ez, None).ok()?,
-        span_mm - beam_qd1_face_distance(model, adjacency, elem, 1, ez, None).ok()?,
+        beam_qd1_face_distance(model, adjacency, elem, 0, ez).ok()?,
+        span_mm - beam_qd1_face_distance(model, adjacency, elem, 1, ez).ok()?,
     ];
     let mat = model.element_rebar_material(elem);
     let grade = main_rebar_grade(mat);
@@ -471,9 +471,6 @@ fn slab_support_width(
             .element_material(elem)
             .is_some_and(|mat| mat.is_standard_concrete())
     {
-        return None;
-    }
-    if has_beam_qd1_haunch(model, elem) {
         return None;
     }
     let section = model.element_section(elem)?;

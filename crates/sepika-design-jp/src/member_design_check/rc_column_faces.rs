@@ -2,10 +2,10 @@ use std::collections::HashMap;
 
 use sepika_core::face_distance::{RcColumnGirderFace, RcColumnGirderFaces};
 use sepika_core::ids::ElemId;
-use sepika_core::model::{ElementData, Model};
+use sepika_core::model::ElementData;
 use sepika_solver::statics::linear::{RcColumnFaceEnds, RcColumnSectionForces};
 
-use crate::design_position::{finish_positions, prepared_end_positions};
+use crate::design_position::prepared_end_positions;
 use crate::{CheckOutcome, CheckResult};
 
 pub(super) fn response_index(
@@ -71,7 +71,6 @@ pub(super) fn component_issues(forces: &RcColumnSectionForces) -> Option<String>
 pub(super) fn regular_positions(
     geometry: &RcColumnGirderFaces,
     elem: &ElementData,
-    model: &Model,
     length_mm: f64,
 ) -> Vec<f64> {
     if !geometry.has_positive_span {
@@ -86,7 +85,8 @@ pub(super) fn regular_positions(
             result.push(xi);
         }
     }
-    finish_positions(&mut result, elem, model, length_mm);
+    result.sort_by(f64::total_cmp);
+    result.dedup();
     let limits = geometry.ends.each_ref().map(|end| {
         end.as_ref()
             .and_then(|end| end.as_ref().ok())

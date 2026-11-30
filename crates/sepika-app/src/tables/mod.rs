@@ -6,7 +6,6 @@ mod finite_input;
 pub mod load_cfg;
 pub mod loads;
 pub mod materials;
-pub mod member_details;
 pub mod members;
 pub mod nodes;
 pub mod secondary;

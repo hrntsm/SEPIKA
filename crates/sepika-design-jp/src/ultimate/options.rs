@@ -77,7 +77,6 @@ pub struct MemberDemand {
     /// 部材荷重がなく、両フェースを含む区間の確定総応答として曲げとせん断を確認し、最小軸力を得た場合にだけ指定できる。
     pub min_axial_for_shear_n: Option<f64>,
     /// 個別部材の終局せん断用内力。直接指定する場合も、同一ステップの実フェース間に正の内法が成立し、範囲を確認済みであること。
-    /// 一本部材グループの照査には用いない。
     pub rc_ultimate_shear: Option<sepika_core::rc_capacity::RcUltimateShearActions>,
     /// 実フェース間の梁全体の同一確定ステップの内力または不成立理由。分割梁では各区間で同じ結果が必要。
     pub rc_beam_ultimate_shear: Option<sepika_core::rc_capacity::RcBeamUltimateShearResponse>,

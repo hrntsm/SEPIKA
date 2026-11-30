@@ -50,12 +50,9 @@ fn short_column_context() -> DesignCtx {
     }
 }
 
-fn column_flange_loss() -> SteelDesignAttr {
+fn column_attributes() -> SteelDesignAttr {
     SteelDesignAttr {
         elem: ElemId(0),
-        joint_flange_loss: 5.0,
-        joint_web_loss: 0.0,
-        scallop_web_loss: 0.0,
         lb_direct: None,
         lateral_brace_count: None,
         column_lateral_buckling_end_supports: None,
@@ -155,8 +152,7 @@ fn zero_axial_force_checks_both_edges_for_each_strong_axis_bending_direction() {
 #[test]
 fn zero_axial_force_preserves_only_independent_bending_failure_in_unsupported_combinations() {
     let model = asymmetric_column(MZ);
-    let mut direct_lengths = column_flange_loss();
-    direct_lengths.joint_flange_loss = 0.0;
+    let mut direct_lengths = column_attributes();
     direct_lengths.lb_direct = Some((0.0, 1.0, 0.0));
     for (forces, ctx, reason) in [
         (
@@ -286,14 +282,6 @@ fn zero_axial_force_skips_when_applicable_edge_stresses_cannot_be_confirmed() {
     let model = asymmetric_column(MZ);
     let ctx = short_column_context();
     for (forces, ctx, reason) in [
-        (
-            PURE_BENDING,
-            DesignCtx {
-                steel_attr: Some(column_flange_loss()),
-                ..short_column_context()
-            },
-            "断面欠損",
-        ),
         (
             MemberForcesAt {
                 mx: 1.0,
@@ -615,8 +603,7 @@ fn local_moment_from_rotated_model_selects_the_expected_flange_and_retains_only_
         ([150e6, 0.0, 0.0], -150e6, 0.0, "下"),
     ] {
         let mut model = asymmetric_column(MZ);
-        let mut attr = column_flange_loss();
-        attr.joint_flange_loss = 0.0;
+        let mut attr = column_attributes();
         attr.lk_y_direct = Some(3600.0);
         attr.lk_z_direct = Some(3000.0);
         model.steel_design_attrs.push(attr);
@@ -671,18 +658,6 @@ fn local_moment_from_rotated_model_selects_the_expected_flange_and_retains_only_
                 "{component:?}"
             );
             assert!(component.detail.contains("軸曲げ比の下限"), "{component:?}");
-        }
-        if expected_mz == MZ {
-            model.steel_design_attrs[0].joint_flange_loss = 5.0;
-            let with_loss = check_model(&model);
-            assert_eq!(with_loss.len(), 3);
-            for (_, _, outcome) in with_loss {
-                assert!(
-                    matches!(&outcome, CheckOutcome::Skipped { reason }
-                        if reason.contains("断面欠損")),
-                    "{outcome:?}"
-                );
-            }
         }
     }
 }
@@ -748,13 +723,13 @@ fn unsupported_simultaneous_forces_never_turn_the_independent_bound_into_a_pass(
 }
 
 #[test]
-fn slenderness_failure_preserves_loss_and_stability_reasons() {
+fn slenderness_failure_preserves_stability_reasons() {
     let model = asymmetric_column(MZ);
     let ctx = DesignCtx {
         length: 20_000.0,
         lk_y: Some(20_000.0),
         lk_z: Some(20_000.0),
-        steel_attr: Some(column_flange_loss()),
+        steel_attr: Some(column_attributes()),
         ..short_column_context()
     };
 
@@ -765,7 +740,6 @@ fn slenderness_failure_preserves_loss_and_stability_reasons() {
         let provision = &result.components[0];
         assert_eq!(provision.kind, CheckKind::Provision);
         assert!(result.basis.contains("有効細長比上限"), "{result:?}");
-        assert!(result.basis.contains("断面欠損"), "{result:?}");
         assert!(result.basis.contains(NO_STABILITY_CHECK), "{result:?}");
         assert_eq!(
             provision.detail.contains("ねじりモーメントMx"),
@@ -815,17 +789,6 @@ fn incompatible_section_or_nonfinite_forces_do_not_return_a_stress_result() {
             "{outcome:?}"
         );
     }
-    let ctx = DesignCtx {
-        steel_attr: Some(column_flange_loss()),
-        ..short_column_context()
-    };
-    let outcome = check(&model, &FORCES, &ctx);
-    assert!(
-        matches!(&outcome, CheckOutcome::Skipped { reason }
-        if reason.contains("断面欠損")),
-        "{outcome:?}"
-    );
-
     model.sections[0].property_basis.iy = PropertyBasis::Supplied;
     let outcome = check(&model, &FORCES, &short_column_context());
     assert!(

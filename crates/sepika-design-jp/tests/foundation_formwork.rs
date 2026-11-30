@@ -1,7 +1,7 @@
 use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
 use sepika_core::model::{
-    ElementData, ElementKind, EndCondition, ForceRegime, Haunch, LocalAxis, Material,
-    MaterialCategory, MemberDetailAttr, Model, Node, RigidZone,
+    ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Material, MaterialCategory,
+    Model, Node, RigidZone,
 };
 use sepika_core::section_shape::{
     BeamStirrup, RcBeamRebar, RcRectColumnRebar, RectColumnHoop, SectionShape,
@@ -128,56 +128,21 @@ fn model() -> Model {
 }
 
 #[test]
-fn foundation_formwork_width_increment_counts_twice_the_bottom_projection() {
-    let mut model = model();
-    let width = Haunch {
-        length: 1000.0,
-        depth_increase: 0.0,
-        width_increase: 100.0,
-        qd1_face: None,
-    };
-    let combined = Haunch {
-        depth_increase: 200.0,
-        ..width
-    };
-    let another_width = Haunch {
-        length: 500.0,
-        width_increase: 60.0,
-        ..width
-    };
-    // 6 m の内法で、幅ハンチの投影は i 端が 0.050 m²、j 端の短いハンチが 0.015 m²。
-    for (haunch_i, haunch_j, girder_m2, foundation_m2) in [
-        (None, None, 9.0, 5.4),
-        (Some(width), None, 9.05, 5.5),
-        (None, Some(width), 9.05, 5.5),
-        (Some(combined), None, 9.25, 5.6),
-        (Some(combined), Some(another_width), 9.265, 5.63),
-    ] {
-        model.member_detail_attrs = [ElemId(2), ElemId(3)]
-            .into_iter()
-            .map(|elem| MemberDetailAttr {
-                elem,
-                haunch_i,
-                haunch_j,
-                joints: vec![],
-            })
-            .collect();
-        let takeoff = try_compute_quantity_takeoff(&model, &model.quantity_cfg).unwrap();
-        for (elem, category, expected_m2) in [
-            (ElemId(2), MemberCategory::Girder, girder_m2),
-            (ElemId(3), MemberCategory::FoundationGirder, foundation_m2),
-        ] {
-            let item = takeoff
-                .items
-                .iter()
-                .find(|item| item.elem == Some(elem))
-                .unwrap();
-            assert_eq!(item.category, category);
-            assert!(
-                (item.formwork_m2 - expected_m2).abs() < 1e-9,
-                "{elem:?}: {haunch_i:?}, {haunch_j:?}: {} m²",
-                item.formwork_m2
-            );
-        }
-    }
+fn equal_sections_use_two_sides_for_girders_and_one_for_foundation_girders() {
+    let quantities = try_compute_quantity_takeoff(&model(), &Default::default()).unwrap();
+    let girder = quantities
+        .items
+        .iter()
+        .find(|item| item.category == MemberCategory::Girder)
+        .unwrap();
+    let foundation = quantities
+        .items
+        .iter()
+        .find(|item| item.category == MemberCategory::FoundationGirder)
+        .unwrap();
+    assert!((girder.formwork_m2 - 9.0).abs() < 1e-9, "{girder:?}");
+    assert!(
+        (foundation.formwork_m2 - 5.4).abs() < 1e-9,
+        "{foundation:?}"
+    );
 }

@@ -10,8 +10,8 @@ mod column_input;
 use input::{distributed, COLUMN, LENGTH_MM};
 use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId};
 use sepika_core::model::{
-    ElementKind, FrameSectionUse, JointKind, MaterialCategory, MemberDetailAttr, MemberJoint,
-    MemberLoad, MemberLoadKind, Model, NodalLoad, Section,
+    ElementKind, FrameSectionUse, MaterialCategory, MemberLoad, MemberLoadKind, Model, NodalLoad,
+    Section,
 };
 use sepika_core::section_shape::{RebarSize, SectionShape};
 use sepika_design_jp::{
@@ -915,51 +915,6 @@ fn 平行移動しても柱軸方向の微小な隙間を真の接触と区別�
 }
 
 #[test]
-fn 接合側の大梁ハンチだけが実面の確定に影響する() {
-    for reversed in [false, true] {
-        let mut model = model(false, false);
-        if reversed {
-            model.elements[1].nodes.swap(0, 1);
-        }
-        for (side, increase, supported) in [
-            (usize::from(reversed), 40.0, false),
-            (usize::from(!reversed), 40.0, true),
-            (usize::from(reversed), 0.0, true),
-        ] {
-            let mut detail = MemberDetailAttr::new(ElemId(1));
-            let haunch = Some(sepika_core::model::Haunch {
-                length: 750.0,
-                depth_increase: 0.0,
-                width_increase: increase,
-                qd1_face: None,
-            });
-            if side == 0 {
-                detail.haunch_i = haunch;
-            } else {
-                detail.haunch_j = haunch;
-            }
-            model.member_detail_attrs = vec![detail];
-            let adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(&model);
-            let faces = sepika_core::face_distance::rc_column_girder_faces(
-                &model,
-                &model.elements[0],
-                &adjacency,
-            )
-            .unwrap();
-            let i = faces.ends[0].as_ref().unwrap();
-            if supported {
-                assert_eq!(i.as_ref().unwrap().position_mm, 300.0);
-            } else {
-                assert!(
-                    matches!(i, Err(reason) if reason.contains("接合側にハンチ")),
-                    "{i:?}"
-                );
-            }
-        }
-    }
-}
-
-#[test]
 fn 汎用柱応答の重複で専用実面と構造規定の不適合を消さない() {
     let mut model = model(false, false);
     model.elements[1].local_axis.ref_vector = Y;
@@ -1031,7 +986,7 @@ fn 区間外の中央で構造規定が警告のみなら偽の未検定行を�
 }
 
 #[test]
-fn 短期圧縮靱性は実面の軸力で比較し柱のハンチ範囲はその実面から測る() {
+fn 短期圧縮靱性は実面の軸力で比較する() {
     use sepika_design_jp::RcColumnDuctilityComparison as Comparison;
     let mut model = model(false, false);
     model.elements[1].local_axis.ref_vector = Y;
@@ -1081,28 +1036,6 @@ fn 短期圧縮靱性は実面の軸力で比較し柱のハンチ範囲はそ�
     assert_eq!(
         run(&model, &response, false)[0],
         (0.05, Comparison::Unavailable)
-    );
-    let mut detail = MemberDetailAttr::new(COLUMN);
-    detail.haunch_i = Some(sepika_core::model::Haunch {
-        length: 1300.0,
-        depth_increase: 70.0,
-        width_increase: 0.0,
-        qd1_face: None,
-    });
-    model.member_detail_attrs.push(detail);
-    let response = analyze(&mut model);
-    let rows = run(&model, &response, true);
-    assert_eq!(rows[0], (0.05, Comparison::Unavailable));
-    assert!(
-        rows.iter().any(|(xi, outcome)| *xi == 0.5
-            && matches!(
-                outcome,
-                Comparison::Compared {
-                    exceeds_standard: false,
-                    ..
-                }
-            )),
-        "{rows:?}"
     );
 }
 
@@ -1176,12 +1109,6 @@ fn 軸力曲げの検定位置を欠く場合も材端を復元してせん断�
                     distributed(X, 1100.0, 1150.0, w, w),
                 ]);
             }
-            let mut detail = MemberDetailAttr::new(COLUMN);
-            detail.joints.push(MemberJoint {
-                distance: 1200.0,
-                kind: JointKind::Site,
-            });
-            model.member_detail_attrs.push(detail);
             let mut girder_tip = model.nodes[2].clone();
             girder_tip.id = NodeId(3);
             girder_tip.coord[2] = LENGTH_MM;
@@ -1195,7 +1122,7 @@ fn 軸力曲げの検定位置を欠く場合も材端を復元してせん断�
             let zone = model.elements[0].rigid_zone;
             assert_eq!((zone.face_i, zone.face_j), (Some(300.0), Some(300.0)));
             let complete = check_combination(&model, &solved);
-            let nominal = [0.1, 0.4, 0.5, 0.9];
+            let nominal = [0.1, 0.5, 0.9];
             assert_eq!(
                 complete.iter().map(|(xi, _)| *xi).collect::<Vec<_>>(),
                 nominal
@@ -1207,14 +1134,14 @@ fn 軸力曲げの検定位置を欠く場合も材端を復元してせん断�
                     .contains(&format!("局所Qy最大 |Qy|={demand_n:.3} N")));
                 assert_eq!(component.ratio > 1.0, w > 0.0);
             }
-            for omitted in [nominal.as_slice(), &[0.5], &[0.4]] {
+            for omitted in [nominal.as_slice(), &[0.5]] {
                 let mut incomplete = solved.clone();
                 let column = incomplete
                     .member_forces
                     .iter_mut()
                     .find(|(id, _)| *id == COLUMN)
                     .unwrap();
-                assert_eq!(column.1.at.len(), 6);
+                assert_eq!(column.1.at.len(), 5);
                 column.1.at.retain(|(xi, _)| !omitted.contains(xi));
                 if let Some((_, ends)) = incomplete
                     .rc_column_face_forces

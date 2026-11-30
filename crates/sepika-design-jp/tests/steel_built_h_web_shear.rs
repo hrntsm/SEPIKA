@@ -1,7 +1,5 @@
-use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, SectionId};
-use sepika_core::model::{
-    FrameSectionUse, Material, MaterialCategory, PropertyBasis, Section, SteelDesignAttr,
-};
+use sepika_core::ids::{LoadCaseId, MaterialId, SectionId};
+use sepika_core::model::{FrameSectionUse, Material, MaterialCategory, Section};
 use sepika_core::section_shape::SectionShape;
 use sepika_design_jp::{
     run_member_design_checks, CheckKind, CheckOutcome, CheckResult, DesignCheck, DesignCtx,
@@ -316,48 +314,28 @@ fn axial_material_limit_failure_retains_the_strong_shear_reason() {
 }
 
 #[test]
-fn axial_material_limit_failure_requires_a_shape_area_and_no_section_loss() {
-    let intact = section(12.0, 20.0);
-    let mut supplied = intact.clone();
-    supplied.property_basis.area = PropertyBasis::Supplied;
+fn axial_material_limit_failure_requires_a_shape_area() {
+    let mut supplied = section(12.0, 20.0);
+    supplied.property_basis.area = sepika_core::model::PropertyBasis::Supplied;
     for kind in MEMBERS {
-        let context = DesignCtx {
+        let ctx = DesignCtx {
             kind,
             term: LoadTerm::Short,
             ..Default::default()
         };
-        let with_loss = DesignCtx {
-            steel_attr: Some(SteelDesignAttr {
-                elem: ElemId(0),
-                joint_flange_loss: 5.0,
-                joint_web_loss: 0.0,
-                scallop_web_loss: 0.0,
-                lb_direct: None,
-                lateral_brace_count: None,
-                column_lateral_buckling_end_supports: None,
-                lk_y_direct: None,
-                lk_z_direct: None,
-                c_direct: None,
-            }),
-            kind,
-            term: LoadTerm::Short,
-            ..Default::default()
-        };
-        for (section, ctx) in [(&supplied, &context), (&intact, &with_loss)] {
-            for (forces, expected) in [(FORCE, UNCHECKED), (WEAK_FORCE, WEAK_UNCHECKED)] {
-                let outcome = check_with_context(
-                    section,
-                    MemberForcesAt {
-                        n: 2_000_000.0,
-                        ..forces
-                    },
-                    ctx,
-                );
-                assert!(
-                    matches!(&outcome, CheckOutcome::Skipped { reason } if reason.contains(expected)),
-                    "{outcome:?}"
-                );
-            }
+        for (forces, expected) in [(FORCE, UNCHECKED), (WEAK_FORCE, WEAK_UNCHECKED)] {
+            let outcome = check_with_context(
+                &supplied,
+                MemberForcesAt {
+                    n: 2_000_000.0,
+                    ..forces
+                },
+                &ctx,
+            );
+            assert!(
+                matches!(&outcome, CheckOutcome::Skipped { reason } if reason.contains(expected)),
+                "{outcome:?}"
+            );
         }
     }
 }

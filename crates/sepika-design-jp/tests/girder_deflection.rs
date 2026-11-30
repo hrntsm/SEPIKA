@@ -62,9 +62,6 @@ fn girder(steel: bool, fixed: bool, m_i_knm: f64, m_j_knm: f64) -> Model {
             elem: ElemId(0),
             lateral_brace_count: None,
             column_lateral_buckling_end_supports: None,
-            joint_flange_loss: 0.0,
-            joint_web_loss: 0.0,
-            scallop_web_loss: 0.0,
             lb_direct: Some((0.0, 0.0, 0.0)),
             lk_y_direct: None,
             lk_z_direct: None,
@@ -228,13 +225,10 @@ fn unsupported_conditions_keep_the_strength_results_and_explain_missing_deflecti
         let mut face = girder(steel, false, 0.0, 0.0);
         face.elements[0].rigid_zone.face_i = Some(500.0);
         face.elements[0].rigid_zone.face_j = Some(1000.0);
-        let mut group = girder(steel, false, 0.0, 0.0);
-        group.girder_groups = vec![vec![ElemId(0)]];
         for (model, terms, reason) in [
             (point, Some(&TERMS[..]), "集中荷重"),
             (cantilever, Some(&TERMS[..]), "鉛直拘束"),
             (face, Some(&TERMS[..]), "柱フェース"),
-            (group, Some(&TERMS[..]), "一本部材"),
             (girder(steel, false, 0.0, 0.0), None, "荷重ケース"),
         ] {
             let report = analyze(&model, LoadTerm::Long, terms);
@@ -314,78 +308,45 @@ fn rc_girder_with_wrong_shear_rebar_keeps_a_deflection_failure_without_showing_a
 
 #[test]
 fn rc_girder_uses_both_prepared_faces_and_the_node_span_center() {
-    use sepika_core::model::{Haunch, MemberDetailAttr, MemberJoint};
     use sepika_solver::statics::analysis::Analysis;
 
     let mut model = girder(false, true, 0.0, 0.0);
     model.elements[0].rigid_zone.face_i = Some(400.0);
     model.elements[0].rigid_zone.face_j = Some(1000.0);
-    for with_detail in [false, true] {
-        let mut expected = vec![400.0 / 6000.0, 0.5, 1.0 - 1000.0 / 6000.0];
-        if with_detail {
-            model.member_detail_attrs.push(MemberDetailAttr {
-                haunch_i: Some(Haunch {
-                    length: 800.0,
-                    depth_increase: 100.0,
-                    width_increase: 0.0,
-                    qd1_face: None,
-                }),
-                joints: vec![MemberJoint {
-                    distance: 4200.0,
-                    kind: Default::default(),
-                }],
-                ..MemberDetailAttr::new(ElemId(0))
-            });
-            expected = vec![expected[0], 0.2, 0.5, 0.7, expected[2]];
-        }
-        let solved = Analysis::prepare(&model)
-            .unwrap()
-            .confirmed_linear_static(LoadCaseId(0))
-            .unwrap();
-        let report = sepika_design_jp::run_confirmed_static_member_design_checks(
-            &solved,
-            &MemberDesignCheckOptions {
-                term: LoadTerm::Short,
-                ..Default::default()
-            },
-        )
+    let expected = vec![400.0 / 6000.0, 0.5, 1.0 - 1000.0 / 6000.0];
+    let solved = Analysis::prepare(&model)
+        .unwrap()
+        .confirmed_linear_static(LoadCaseId(0))
         .unwrap();
-        let achieved = report
+    let report = sepika_design_jp::run_confirmed_static_member_design_checks(
+        &solved,
+        &MemberDesignCheckOptions {
+            term: LoadTerm::Short,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let achieved = report
+        .member_checks
+        .iter()
+        .map(|(_, xi, _)| *xi)
+        .collect::<Vec<_>>();
+    assert_eq!(achieved, expected);
+    assert!(
+        report
             .member_checks
             .iter()
-            .map(|(_, xi, _)| *xi)
-            .collect::<Vec<_>>();
-        assert_eq!(achieved, expected);
-        assert!(
-            report
-                .member_checks
-                .iter()
-                .all(|(_, _, row)| matches!(row, CheckOutcome::Checked(_))),
-            "{report:?}"
-        );
-        assert!(!achieved.contains(&0.45));
-    }
+            .all(|(_, _, row)| matches!(row, CheckOutcome::Checked(_))),
+        "{report:?}"
+    );
+    assert!(!achieved.contains(&0.45));
 }
 
 #[test]
 fn verified_rc_girder_does_not_substitute_a_node_end_for_an_unprepared_face() {
-    use sepika_core::model::{Haunch, MemberDetailAttr, MemberJoint};
     use sepika_solver::statics::analysis::Analysis;
     let mut model = girder(false, true, 0.0, 0.0);
     model.elements[0].rigid_zone.face_i = None;
-    model.member_detail_attrs.push(MemberDetailAttr {
-        haunch_i: Some(Haunch {
-            length: 900.0,
-            depth_increase: 100.0,
-            width_increase: 0.0,
-            qd1_face: None,
-        }),
-        joints: vec![MemberJoint {
-            distance: 1200.0,
-            kind: Default::default(),
-        }],
-        ..MemberDetailAttr::new(ElemId(0))
-    });
     let solved = Analysis::prepare(&model)
         .unwrap()
         .confirmed_linear_static(LoadCaseId(0))
@@ -403,10 +364,10 @@ fn verified_rc_girder_does_not_substitute_a_node_end_for_an_unprepared_face() {
         .iter()
         .all(|(_, xi, row)| *xi != 0.0 || !matches!(row, CheckOutcome::Checked(_))));
     assert!(report.member_checks.iter().any(|(_, xi, row)| *xi == 0.0
-        && matches!(row, CheckOutcome::Skipped { reason } if reason.contains("ハンチ端の位置を確認できません"))));
+        && matches!(row, CheckOutcome::Skipped { reason } if reason.contains("材端フェース位置を確認できません"))));
     assert!(!report.member_checks.iter().any(|(_, xi, _)| *xi == 0.15));
     assert!(report
         .member_checks
         .iter()
-        .any(|(_, xi, row)| *xi == 0.2 && matches!(row, CheckOutcome::Checked(_))));
+        .any(|(_, xi, row)| *xi == 0.5 && matches!(row, CheckOutcome::Checked(_))));
 }

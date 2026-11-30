@@ -478,9 +478,6 @@ fn saved_expected_targets_positions_and_component_multisets_reject_missing_resul
         .steel_design_attrs
         .push(sepika_core::model::SteelDesignAttr {
             elem: ElemId(2),
-            joint_flange_loss: 0.0,
-            joint_web_loss: 0.0,
-            scallop_web_loss: 0.0,
             lb_direct: None,
             lateral_brace_count: Some(1),
             lk_y_direct: None,

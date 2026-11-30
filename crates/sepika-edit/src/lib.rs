@@ -544,7 +544,6 @@ macro_rules! id_indexed_delete_insert {
 mod axis;
 mod beam_placement;
 mod load_case;
-mod member_detail;
 mod node_member;
 mod refs;
 mod secondary;
@@ -559,7 +558,6 @@ pub use axis::*;
 mod composite;
 pub use composite::*;
 pub use load_case::*;
-pub use member_detail::*;
 pub use node_member::*;
 pub use secondary::*;
 pub use section_material::*;

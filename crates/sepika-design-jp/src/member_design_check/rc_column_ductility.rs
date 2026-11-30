@@ -1,9 +1,8 @@
 use std::collections::HashMap;
-use std::ops::RangeInclusive;
 
 use sepika_core::face_distance::RcColumnGirderFaces;
 use sepika_core::ids::ElemId;
-use sepika_core::model::{Haunch, Model};
+use sepika_core::model::Model;
 use sepika_core::section_shape::SectionShape;
 use sepika_element::frame::beam::MemberForces;
 use sepika_solver::statics::linear::RcColumnFaceEnds;
@@ -86,9 +85,9 @@ pub(super) fn collect(
                     let geometry = geometries.get(&elem.id);
                     let positions = match geometry {
                         Some(geometry) => {
-                            rc_column_faces::regular_positions(geometry, elem, model, length_mm)
+                            rc_column_faces::regular_positions(geometry, elem, length_mm)
                         }
-                        None => design_positions(elem, model, length_mm),
+                        None => design_positions(elem, length_mm),
                     };
                     let mut demands = positions
                         .into_iter()
@@ -101,10 +100,6 @@ pub(super) fn collect(
                             (xi, axial_n)
                         })
                         .collect::<Vec<_>>();
-                    let mut face_distances_mm = [
-                        Some(elem.rigid_zone.face_i_or_zero()),
-                        Some(elem.rigid_zone.face_j_or_zero()),
-                    ];
                     if let Some(geometry) = geometry {
                         let prepared = prepared_end_positions(elem, length_mm);
                         for (side, end) in geometry.ends.iter().enumerate() {
@@ -120,15 +115,9 @@ pub(super) fn collect(
                                     .ok()
                                     .and_then(|forces| forces[0].as_ref().ok())
                                     .map(|n| -*n);
-                                    face_distances_mm[side] = Some(if side == 0 {
-                                        face.position_mm
-                                    } else {
-                                        face.length_mm - face.position_mm
-                                    });
                                     demands.push((xi, axial_n));
                                 }
                                 Some(Err(_)) => {
-                                    face_distances_mm[side] = None;
                                     demands.push((prepared[side], None));
                                 }
                                 None => {}
@@ -136,11 +125,6 @@ pub(super) fn collect(
                         }
                         demands.sort_by(|(a, _), (b, _)| a.total_cmp(b));
                     }
-                    let haunches = model
-                        .member_detail(elem.id)
-                        .map_or([None; 2], |detail| [detail.haunch_i, detail.haunch_j]);
-                    let nominal_range =
-                        nominal_section_range(length_mm, face_distances_mm, haunches);
                     let area_mm2 = model
                         .element_section(elem)
                         .and_then(|section| section.shape.as_ref())
@@ -152,14 +136,7 @@ pub(super) fn collect(
                         .filter(|&standard| positive_finite(standard));
                     demands
                         .into_iter()
-                        .map(|(xi, axial_n)| {
-                            let area_mm2 = area_mm2.filter(|_| {
-                                nominal_range
-                                    .as_ref()
-                                    .is_some_and(|range| range.contains(&xi))
-                            });
-                            (xi, compare(axial_n, area_mm2, standard_n_per_mm2))
-                        })
+                        .map(|(xi, axial_n)| (xi, compare(axial_n, area_mm2, standard_n_per_mm2)))
                         .collect()
                 }
             };
@@ -174,45 +151,6 @@ pub(super) fn collect(
 
 fn positive_finite(value: f64) -> bool {
     value.is_finite() && value > 0.0
-}
-
-fn nominal_section_range(
-    length_mm: f64,
-    face_distances_mm: [Option<f64>; 2],
-    haunches: [Option<Haunch>; 2],
-) -> Option<RangeInclusive<f64>> {
-    let haunches = haunches
-        .map(|option| option.filter(|h| h.depth_increase != 0.0 || h.width_increase != 0.0));
-    if haunches.iter().all(Option::is_none) {
-        return Some(0.0..=1.0);
-    }
-    if !positive_finite(length_mm) {
-        return None;
-    }
-
-    let mut inner_distances_mm = [0.0; 2];
-    for (side, haunch) in haunches.into_iter().enumerate() {
-        if let Some(h) = haunch {
-            let face_mm = face_distances_mm[side]?;
-            if !positive_finite(h.length)
-                || !face_mm.is_finite()
-                || face_mm < 0.0
-                || ![h.depth_increase, h.width_increase]
-                    .into_iter()
-                    .all(|increase| increase.is_finite() && increase >= 0.0)
-            {
-                return None;
-            }
-            inner_distances_mm[side] = face_mm + h.length;
-        }
-    }
-    if inner_distances_mm.iter().sum::<f64>() > length_mm {
-        return None;
-    }
-
-    // 検定位置のクランプを使うと、中央をまたぐハンチを途中で打ち切ってしまう。
-    let [i, j] = inner_distances_mm.map(|distance_mm| distance_mm / length_mm);
-    Some(i..=1.0 - j)
 }
 
 fn gross_concrete_area_mm2(shape: &SectionShape) -> Option<f64> {

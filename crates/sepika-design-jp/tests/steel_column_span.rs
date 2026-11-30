@@ -56,15 +56,8 @@ fn close(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
 }
 
-fn add_splice(model: &mut Model, distance: f64) {
-    use sepika_core::model::{MemberDetailAttr, MemberJoint};
-    model.member_detail_attrs.push(MemberDetailAttr {
-        joints: vec![MemberJoint {
-            distance,
-            kind: Default::default(),
-        }],
-        ..MemberDetailAttr::new(model.elements[0].id)
-    });
+fn set_face(model: &mut Model, distance: f64) {
+    model.elements[0].rigid_zone.face_i = Some(distance);
 }
 
 #[test]
@@ -120,7 +113,7 @@ fn an_unspecified_peak_governs_the_allowable_but_not_the_demand() {
 #[test]
 fn missing_shear_at_another_cut_does_not_hide_the_reported_strong_bending_ng() {
     let mut model = input::column(125_000.0, -135_000.0);
-    add_splice(&mut model, 1000.0);
+    set_face(&mut model, 1000.0);
     let response = linear_static_once(&model, input::CASE)
         .unwrap()
         .member_forces
@@ -532,7 +525,7 @@ fn monotonic_distribution_uses_signed_ends_and_the_matching_default_span() {
 #[test]
 fn missing_provenance_keeps_only_independent_ng_at_a_saved_section() {
     let mut model = input::column(125_000.0, -135_000.0);
-    add_splice(&mut model, 300.0);
+    set_face(&mut model, 300.0);
     model.load_cases[0].nodal[0].values[2] = -1_500_000.0;
     let force = linear_static_once(&model, input::CASE)
         .unwrap()
@@ -1652,7 +1645,7 @@ fn an_interior_maximum_tied_with_an_end_needs_agreement_with_saved_cuts() {
 #[test]
 fn a_partial_response_evaluates_only_local_formulas_with_confirmed_inputs() {
     let mut model = input::column(0.0, 0.0);
-    add_splice(&mut model, 1100.0);
+    set_face(&mut model, 1100.0);
     for (peak_qy_n, initial_mz_nmm, missing_at, missing_component, expected_kind, expected_ratio) in [
         (
             500_000.0,
@@ -2624,7 +2617,7 @@ fn the_off_center_combination_uses_axial_force_on_its_own_side_of_the_point_load
             p: 100_000.0,
         },
     ));
-    add_splice(&mut model, 1000.0);
+    set_face(&mut model, 1000.0);
     let force = linear_static_once(&model, input::CASE)
         .unwrap()
         .member_forces
@@ -2688,45 +2681,9 @@ fn local_axial_bending_does_not_require_the_combination_peak_over_the_span() {
 }
 
 #[test]
-fn compressive_side_with_section_loss_does_not_use_the_gross_allowable_bending_stress() {
-    let mut model = input::column(0.0, 0.0);
-    model.steel_design_attrs[0].joint_flange_loss = 0.1;
-    let force = support_column::moments(215e6);
-    let results = rows(&model, force, Some(&[(input::CASE, 1.0)]));
-    assert!(
-        results.iter().all(
-            |(_, outcome)| matches!(outcome, CheckOutcome::Skipped { reason }
-        if reason.contains("断面欠損の位置と断面性能を確定できない"))
-        ),
-        "{results:?}"
-    );
-
-    model.load_cases[0].nodal[0].values[2] = -2e6;
-    model.load_cases[0].nodal[0].values[4] = 20e6;
-    let mut forces = support_column::moments(20e6);
-    for (_, force) in &mut forces.at {
-        force[0] = -2e6;
-    }
-    let results = rows(&model, forces, Some(&[(input::CASE, 1.0)]));
-    let failure = checked(&results, 0.5)
-        .next()
-        .unwrap_or_else(|| panic!("{results:?}"));
-    assert_eq!(failure.components.len(), 1, "{failure:?}");
-    assert_eq!(failure.components[0].kind, CheckKind::Axial);
-    close(failure.components[0].ratio, 1.0388962765957446);
-    assert!(
-        results.iter().any(
-            |(_, outcome)| matches!(outcome, CheckOutcome::Skipped { reason }
-        if reason.contains("断面欠損の位置と断面性能を確定できない"))
-        ),
-        "{results:?}"
-    );
-}
-
-#[test]
 fn unavailable_weak_inertia_does_not_hide_a_verified_strong_material_failure() {
     let mut model = input::column(150_000.0, -162_000.0);
-    add_splice(&mut model, 1000.0);
+    set_face(&mut model, 1000.0);
     let forces = linear_static_once(&model, input::CASE)
         .unwrap()
         .member_forces
@@ -2812,69 +2769,6 @@ fn an_independent_axial_failure_does_not_use_the_weaker_plate_as_the_material_up
     *sec = mixed;
     model.materials[0].name = "SS400".into();
     model.materials[0].fy = None;
-    model.steel_design_attrs[0].joint_flange_loss = 0.001;
-    model.load_cases[0].nodal[0].values[2] = -2_360_000.0;
-    model.load_cases[0].nodal[0].values[4] = 20e6;
-    let mut forces = support_column::moments(20e6);
-    for (_, force) in &mut forces.at {
-        force[0] = -2_360_000.0;
-    }
-    // 断面積10880 mm² × フランジF215は2.3392 MNだが、ウェブF235を含む断面全体の材料限界ではない。
-    let results = rows(&model, forces, Some(&[(input::CASE, 1.0)]));
-    assert!(
-        results.iter().all(
-            |(_, outcome)| matches!(outcome, CheckOutcome::Skipped { reason }
-        if reason.contains("断面欠損の位置と断面性能を確定できない"))
-        ),
-        "{results:?}"
-    );
-}
-
-#[test]
-fn welded_symmetric_h_uses_its_allowable_at_a_specified_splice() {
-    use sepika_core::section_shape::SectionShape;
-
-    let mut model = input::column(40_000.0, 0.0);
-    let sec = &mut model.sections[0];
-    let mut welded = SectionShape::SteelBuiltH {
-        height: 400.0,
-        upper_width: 200.0,
-        upper_thick: 13.0,
-        lower_width: 200.0,
-        lower_thick: 13.0,
-        web_thick: 8.0,
-    }
-    .to_section(sec.id, "溶接組立H".into());
-    welded.material = sec.material;
-    welded.frame_use = sec.frame_use;
-    *sec = welded;
-    model.steel_design_attrs[0].column_lateral_buckling_end_supports =
-        model.column_end_supports(&model.elements[0]);
-    model.load_cases[0].member.push(MemberLoad::manual(
-        model.elements[0].id,
-        [1.0, 0.0, 0.0],
-        MemberLoadKind::Distributed {
-            a: 0.0,
-            b: 3000.0,
-            w1: -20.0,
-            w2: -20.0,
-        },
-    ));
-    model.load_cases[0].nodal[0].values[4] = 210e6;
-    // M'=20000-20x [N]。i端240 kN·mから1000 mmで250 kN·mになる。
-    add_splice(&mut model, 1000.0);
-    let force = linear_static_once(&model, input::CASE)
-        .unwrap()
-        .member_forces
-        .remove(0)
-        .1;
-    let results = rows(&model, force, Some(&[(input::CASE, 1.0)]));
-    let peak = checked(&results, 1.0 / 3.0)
-        .next()
-        .unwrap_or_else(|| panic!("{results:?}"));
-    // フランジ二枚の弱軸断面性能による組立Hの Iw=648999000000 mm⁶、短期 fb=192.3698302 N/mm²。
-    close(ratio(peak), 1.131_798_422_428_444_3);
-    assert!(peak.detail.contains("Mz=250.000000 kN·m"), "{peak:?}");
 }
 
 #[test]

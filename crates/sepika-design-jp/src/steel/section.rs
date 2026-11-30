@@ -1,15 +1,12 @@
 //! 鉄骨の断面検定に用いる断面性能と横座屈。
 //!
 //! 横座屈を考慮した許容曲げ応力度 fb、
-//! 断面欠損（継手部・スカラップ）を考慮した断面係数 Z'・横座屈長さ lb の
 //! 解決を扱う。
 
 use crate::material_strength::steel_ft;
 use crate::{DesignCtx, LoadTerm};
 use sepika_core::model::Section;
 use sepika_core::section_shape::{face_geometry::SectionGeometry, SectionShape};
-
-use super::section_modulus;
 
 /// 図心基準の強軸断面係数 [mm³] を上縁、下縁の順に返す。
 pub(super) fn built_h_strong_axis_moduli(shape: &SectionShape) -> Result<(f64, f64), String> {
@@ -205,36 +202,6 @@ pub(crate) fn steel_warping_constant(sec: &Section, tf: f64) -> f64 {
             sec.iz * (h - tf).powi(2) / 4.0
         }
     }
-}
-
-/// 欠損を考慮したH形鋼の強軸断面係数 `[mm³]` を返す。寸法はmm、欠損率は%。
-/// フランジ/ウェブ継手欠損を適用し、`is_end=true` の場合だけスカラップ欠損も併用する。
-/// 全欠損率が0なら全断面の断面係数に一致する。
-#[allow(clippy::too_many_arguments)]
-pub fn steel_h_z_with_loss(
-    h: f64,
-    b: f64,
-    tw: f64,
-    tf: f64,
-    beta_f: f64,
-    beta_w: f64,
-    alpha_w: f64,
-    is_end: bool,
-) -> f64 {
-    let hw = (h - 2.0 * tf).max(0.0);
-    let i_f = (b * h.powi(3) - b * hw.powi(3)) / 12.0;
-    let i_f_prime = i_f * (1.0 - beta_f / 100.0).max(0.0);
-
-    let i_w_prime = if is_end {
-        let hw_scallop = hw * (1.0 - alpha_w / 100.0).max(0.0);
-        let i_w_scallop = tw * hw_scallop.powi(3) / 12.0;
-        i_w_scallop * (1.0 - beta_w / 100.0).max(0.0)
-    } else {
-        let i_w = tw * hw.powi(3) / 12.0;
-        i_w * (1.0 - beta_w / 100.0).max(0.0)
-    };
-
-    section_modulus(i_f_prime + i_w_prime, h / 2.0)
 }
 
 /// 横座屈長さ `[mm]` を、直接入力・等間隔横補剛・部材長の優先順で返す。
@@ -454,9 +421,6 @@ mod tests {
             end_moments_z: Some((100.0, -100.0)),
             steel_attr: Some(SteelDesignAttr {
                 elem: ElemId(0),
-                joint_flange_loss: 0.0,
-                joint_web_loss: 0.0,
-                scallop_web_loss: 0.0,
                 lb_direct: None,
                 lateral_brace_count: None,
                 column_lateral_buckling_end_supports: None,
@@ -493,9 +457,6 @@ mod tests {
         let ctx_zero = DesignCtx {
             steel_attr: Some(SteelDesignAttr {
                 elem: ElemId(0),
-                joint_flange_loss: 0.0,
-                joint_web_loss: 0.0,
-                scallop_web_loss: 0.0,
                 lb_direct: None,
                 lateral_brace_count: None,
                 column_lateral_buckling_end_supports: None,
@@ -511,9 +472,6 @@ mod tests {
         let ctx_neg = DesignCtx {
             steel_attr: Some(SteelDesignAttr {
                 elem: ElemId(0),
-                joint_flange_loss: 0.0,
-                joint_web_loss: 0.0,
-                scallop_web_loss: 0.0,
                 lb_direct: None,
                 lateral_brace_count: None,
                 column_lateral_buckling_end_supports: None,
@@ -524,69 +482,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(steel_c_factor(&ctx_neg, true), 1.0);
-    }
-
-    /// βf=βw=αw=0 のとき、通常の H形強軸断面係数 Z=Iy/(H/2) に一致する
-    /// （`Iy` は [`sepika_core::section_shape::SectionShape::SteelH`] と同一の
-    /// `(B・H³ − (B−tw)・(H−2tf)³)/12` 式）。
-    #[test]
-    fn test_z_with_loss_zero_matches_normal_z() {
-        let (h, b, tw, tf): (f64, f64, f64, f64) = (500.0, 200.0, 9.0, 14.0);
-        let hw = h - 2.0 * tf;
-        let iy = (b * h.powi(3) - (b - tw) * hw.powi(3)) / 12.0;
-        let z_expected = iy / (h / 2.0);
-
-        let z_mid = steel_h_z_with_loss(h, b, tw, tf, 0.0, 0.0, 0.0, false);
-        let z_end = steel_h_z_with_loss(h, b, tw, tf, 0.0, 0.0, 0.0, true);
-        assert!(
-            (z_mid - z_expected).abs() < 1e-6,
-            "z_mid={} expected={}",
-            z_mid,
-            z_expected
-        );
-        assert!(
-            (z_end - z_expected).abs() < 1e-6,
-            "z_end={} expected={}",
-            z_end,
-            z_expected
-        );
-    }
-
-    /// βf=100（フランジ全損）ならフランジ寄与 If' が消え、ウェブ寄与のみが
-    /// 残る（Z' = Iw'/(H/2)）。
-    #[test]
-    fn test_z_with_loss_beta_f_100_removes_flange_contribution() {
-        let (h, b, tw, tf): (f64, f64, f64, f64) = (500.0, 200.0, 9.0, 14.0);
-        let hw = h - 2.0 * tf;
-        let i_w = tw * hw.powi(3) / 12.0;
-        let z_expected = i_w / (h / 2.0);
-
-        let z = steel_h_z_with_loss(h, b, tw, tf, 100.0, 0.0, 0.0, false);
-        assert!(
-            (z - z_expected).abs() < 1e-6,
-            "z={} expected={}",
-            z,
-            z_expected
-        );
-    }
-
-    /// スカラップ αw の 3 乗効果: is_end=true で αw を大きくすると
-    /// Iw''=tw・(hw・(1−αw/100))³/12 は (1−αw/100)³ に比例して小さくなる。
-    #[test]
-    fn test_z_with_loss_scallop_cubic_effect() {
-        let (h, b, tw, tf): (f64, f64, f64, f64) = (500.0, 200.0, 9.0, 14.0);
-        let z_no_scallop = steel_h_z_with_loss(h, b, tw, tf, 0.0, 0.0, 0.0, true);
-        let z_scallop = steel_h_z_with_loss(h, b, tw, tf, 0.0, 0.0, 50.0, true);
-
-        assert!(
-            z_scallop < z_no_scallop,
-            "z_scallop={} z_no_scallop={}",
-            z_scallop,
-            z_no_scallop
-        );
-        let z_mid_with_alpha = steel_h_z_with_loss(h, b, tw, tf, 0.0, 0.0, 50.0, false);
-        let z_mid_no_alpha = steel_h_z_with_loss(h, b, tw, tf, 0.0, 0.0, 0.0, false);
-        assert!((z_mid_with_alpha - z_mid_no_alpha).abs() < 1e-9);
     }
 
     /// resolve_lb: 直接入力があれば位置に応じて始端/中央/終端を返す。

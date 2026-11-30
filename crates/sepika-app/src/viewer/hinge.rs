@@ -2836,9 +2836,9 @@ mod tests {
     }
 
     #[test]
-    fn rc_reference_cache_tracks_release_haunch_and_column_diagnostics_while_stale() {
-        use sepika_core::model::{EndCondition, FrameSectionUse, Haunch, MemberDetailAttr};
-        for edit in 0..4 {
+    fn rc_reference_cache_tracks_release_and_column_diagnostics_while_stale() {
+        use sepika_core::model::{EndCondition, FrameSectionUse};
+        for edit in 0..2 {
             let mut app = reference_cache_app();
             assert_eq!(refresh_reference_cache(&mut app).0, None);
             let generation = (
@@ -2850,22 +2850,6 @@ mod tests {
                 0 => {
                     app.core.model.elements[0].end_cond[0] = EndCondition::Pinned;
                     "端部解放"
-                }
-                1 | 2 => {
-                    let mut detail = MemberDetailAttr::new(ElemId(0));
-                    let haunch = Some(Haunch {
-                        length: 700.0,
-                        depth_increase: 100.0,
-                        width_increase: 0.0,
-                        qd1_face: None,
-                    });
-                    if edit == 1 {
-                        detail.haunch_i = haunch;
-                    } else {
-                        detail.haunch_j = haunch;
-                    }
-                    app.core.model.member_detail_attrs.push(detail);
-                    "ハンチ"
                 }
                 _ => {
                     app.core.model.sections[0].frame_use = Some(FrameSectionUse::Column);

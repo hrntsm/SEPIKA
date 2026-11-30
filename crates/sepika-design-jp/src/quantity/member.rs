@@ -3,7 +3,6 @@
 //! 入力は内部単位系（mm）、出力も mm 系（mm³ / mm² / mm / 個所）。
 //! 単位換算（m³・m²・t）は呼び出し側（[`super::try_compute_quantity_takeoff`]）で行う。
 //!
-//! - [`Haunch`] — 梁端ハンチ寸法
 //! - [`girder_concrete_volume`] — 大梁・基礎梁のコンクリート体積
 //! - [`girder_formwork_area`] / [`foundation_girder_formwork_area`] — 型枠面積
 //! - [`girder_main_bar_length`] — 大梁主筋 1 本の長さ（1断面・全断面）
@@ -13,73 +12,19 @@
 //! - [`beam_concrete_volume`] / [`beam_formwork_area`] — 小梁
 //! - [`wall_bar_length`] — 壁筋（横筋・縦筋）総長さ
 
-/// フェイスでの全幅 Bi・全せい Di と、フェイスから内側へのハンチ長 Li `[mm]`。
-/// 未入力端は呼出側で `None` とする。全寸法は基準断面への増分を含む。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Haunch {
-    /// フェイスでの全幅 Bi `[mm]`。
-    pub b: f64,
-    /// フェイスでの全せい Di `[mm]`。
-    pub d: f64,
-    /// ハンチ長さ Li `[mm]`。
-    pub len: f64,
+/// 大梁・基礎梁のコンクリート体積 [mm³]。断面幅・せい・内法長は [mm]。
+pub fn girder_concrete_volume(b: f64, d: f64, l: f64) -> f64 {
+    b * d * l
 }
 
-/// 大梁・基礎梁のコンクリート体積 `[mm³]`。寸法・内法全長は `[mm]`。
-/// ハンチの幅・せいはフェイスの全寸法から基準寸法へ線形に変化する。
-/// 有限・非負の増分、正のハンチ長、内法内で重ならない両端区間を前提とする。
-pub fn girder_concrete_volume(
-    b: f64,
-    d: f64,
-    l: f64,
-    haunch_i: Option<Haunch>,
-    haunch_j: Option<Haunch>,
-) -> f64 {
-    let mut v = b * d * l;
-    for h in [haunch_i, haunch_j].into_iter().flatten() {
-        let delta_b = h.b - b;
-        let delta_d = h.d - d;
-        v += ((b * delta_d + d * delta_b) / 2.0 + delta_b * delta_d / 3.0) * h.len;
-    }
-    v
+/// 大梁の両側面・底面の概算型枠面積 [mm²]。断面と内法長の寸法は [mm]。
+pub fn girder_formwork_area(b: f64, d_side1: f64, d_side2: f64, l: f64) -> f64 {
+    (d_side1 + d_side2) * l + b * l
 }
 
-/// 大梁の両側面・底面の概算型枠面積 `[mm²]`。寸法・内法長は `[mm]`。
-/// ハンチは投影面積を用いる。集計時は両側せいに断面せいを渡し、床接触を別途控除する。
-pub fn girder_formwork_area(
-    b: f64,
-    d_side1: f64,
-    d_side2: f64,
-    l: f64,
-    haunch_i: Option<Haunch>,
-    haunch_j: Option<Haunch>,
-) -> f64 {
-    let mut area = (d_side1 + d_side2) * l;
-    for h in [haunch_i, haunch_j].into_iter().flatten() {
-        area += (h.d - d_side1.max(d_side2)).max(0.0) / 2.0 * h.len * 2.0;
-    }
-    area += b * l;
-    for h in [haunch_i, haunch_j].into_iter().flatten() {
-        area += (h.b - b).max(0.0) / 2.0 * h.len;
-    }
-    area
-}
-
-/// 基礎梁の概算型枠面積 `[mm²]`。寸法・内法長は `[mm]`、側面は1面分を計上する。
-/// 集計時の `d_side` は床厚を控除しない断面せいとし、床接触のある基礎梁は数量全体を未算定とする。
-pub fn foundation_girder_formwork_area(
-    b: f64,
-    d_side: f64,
-    l: f64,
-    haunch_i: Option<Haunch>,
-    haunch_j: Option<Haunch>,
-) -> f64 {
-    let mut area = d_side * l + b * l;
-    for h in [haunch_i, haunch_j].into_iter().flatten() {
-        area += (h.d - d_side).max(0.0) / 2.0 * h.len;
-        area += (h.b - b).max(0.0) * h.len;
-    }
-    area
+/// 基礎梁の側面1面・底面の概算型枠面積 [mm²]。断面幅・せい・内法長は [mm]。
+pub fn foundation_girder_formwork_area(b: f64, d_side: f64, l: f64) -> f64 {
+    d_side * l + b * l
 }
 
 /// 梁端部の主筋定着条件。
@@ -203,7 +148,7 @@ mod tests {
 
     #[test]
     fn test_girder_formwork_slab_deduction() {
-        let area_mm2 = girder_formwork_area(400.0, 800.0, 650.0, 6_000.0, None, None);
+        let area_mm2 = girder_formwork_area(400.0, 800.0, 650.0, 6_000.0);
         assert_eq!(area_mm2, 11_100_000.0);
     }
 

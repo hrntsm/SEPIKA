@@ -7,7 +7,6 @@ use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::dof::Dof;
 use sepika_core::face_distance::girder_column_faces;
 use sepika_core::geom::vec3::local_frame_axes;
-use sepika_core::ids::ElemId;
 use sepika_core::model::{ElementData, MaterialCategory, Model};
 use sepika_solver::statics::analysis::SeismicDir;
 
@@ -101,15 +100,6 @@ impl RcUltimateBeamHingeShearChecks {
 pub(super) const BOND_HINGE_CONFLICT: &str =
     "同じ地震荷重方向で梁の曲げ非降伏と両端曲げ降伏が指定され、矛盾します";
 
-pub(super) fn has_haunch(model: &Model, id: ElemId) -> bool {
-    model.member_detail(id).is_some_and(|detail| {
-        [detail.haunch_i, detail.haunch_j]
-            .into_iter()
-            .flatten()
-            .any(|haunch| haunch.depth_increase != 0.0 || haunch.width_increase != 0.0)
-    })
-}
-
 fn verified_faces(
     model: &Model,
     elem: &ElementData,
@@ -132,14 +122,8 @@ fn verified_faces(
             return Err(format!("{name}が曲げ解放または回転剛性不正です"));
         }
     }
-    if beam_supports_slab(model, elem)
-        || has_haunch(model, elem.id)
-        || model
-            .girder_groups
-            .iter()
-            .any(|group| group.len() >= 2 && group.contains(&elem.id))
-    {
-        return Err("スラブ付き、ハンチ付き、または複数要素で構成するRC梁は適用外です".into());
+    if beam_supports_slab(model, elem) {
+        return Err("スラブ付きRC梁は適用外です".into());
     }
     let [input_i_mm, input_j_mm] = input.face_positions_mm;
     for (name, position_mm) in ["i端", "j端"].into_iter().zip(input.face_positions_mm) {
@@ -159,11 +143,6 @@ fn verified_faces(
     let [_, _, strong_axis] = local_frame_axes(i, j, elem.local_axis.ref_vector)?;
     for (side, (face, input_position_mm)) in faces.iter().zip(input.face_positions_mm).enumerate() {
         let name = ["i端", "j端"][side];
-        if face.columns.iter().any(|&id| has_haunch(model, id)) {
-            return Err(format!(
-                "{name}はハンチ付きの接続柱で、実支持フェースを確認できません"
-            ));
-        }
         let near = model
             .node(elem.nodes[side])
             .ok_or_else(|| format!("{name}の梁接合節点を確認できません"))?;

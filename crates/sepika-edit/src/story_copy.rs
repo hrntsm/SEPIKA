@@ -359,9 +359,6 @@ impl CopyStory {
             model
                 .validate_damper_attr_refs()
                 .map_err(|e| e.to_string())?;
-            model
-                .validate_member_detail_attr_refs()
-                .map_err(|e| e.to_string())?;
         }
         model.validate_section_uses().map_err(|e| e.to_string())?;
         let mut probe = model.clone();

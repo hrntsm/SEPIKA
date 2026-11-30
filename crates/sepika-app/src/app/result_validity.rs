@@ -1,8 +1,7 @@
 use super::*;
-use std::collections::{HashMap, HashSet};
 
 use sepika_core::result_contract::{ANALYSIS_CONTRACT_VERSION, DESIGN_CONTRACT_VERSION};
-use sepika_design_jp::{CheckOutcome, MemberDesignCheckOptions};
+use sepika_design_jp::CheckOutcome;
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ResultInputKey {
@@ -387,20 +386,6 @@ impl App {
                 })
             {
                 let verification = self.saved_steel_beam_input();
-                let mut affected = HashSet::new();
-                let mut rechecked = Ok(HashMap::new());
-                if let Ok((terms, row_errors)) = &verification {
-                    affected = self.affected_split_steel_beams(row_errors);
-                    if affected.iter().any(|id| !row_errors.contains_key(id)) {
-                        rechecked = self.recheck_restored_split_steel_beams(
-                            bundle, &affected, terms, row_errors,
-                        );
-                    }
-                }
-                let (mut rechecked, recheck_error) = match rechecked {
-                    Ok(rows) => (rows, None),
-                    Err(reason) => (HashMap::new(), Some(reason)),
-                };
                 let bundle = self.core.scoped.results.as_mut().unwrap();
                 let mut unavailable = None;
                 for check in bundle.member_checks.iter_mut().filter(|check| {
@@ -410,24 +395,8 @@ impl App {
                             .iter()
                             .any(|p| matches!(p.outcome, CheckOutcome::Checked(_)))
                 }) {
-                    if let Some(positions) = rechecked.remove(&check.elem) {
-                        if positions
-                            .iter()
-                            .any(|p| matches!(p.outcome, CheckOutcome::Skipped { .. }))
-                        {
-                            unavailable.get_or_insert("一本部材の補剛区間を確認できません");
-                        }
-                        check.positions = positions;
-                        continue;
-                    }
                     let reason = match &verification {
-                        Ok((_, errors)) => errors.get(&check.elem).copied().or_else(|| {
-                            affected.contains(&check.elem).then(|| {
-                                recheck_error
-                                    .as_deref()
-                                    .unwrap_or("一本部材の補剛区間を確認できません")
-                            })
-                        }),
+                        Ok((_, errors)) => errors.get(&check.elem).copied(),
                         Err(reason) => Some(reason.as_str()),
                     };
                     let Some(reason) = reason else { continue };
@@ -445,45 +414,6 @@ impl App {
                 }
             }
         }
-    }
-
-    fn recheck_restored_split_steel_beams(
-        &self,
-        bundle: &ResultsBundle,
-        affected: &HashSet<ElemId>,
-        terms: &[(LoadCaseId, f64)],
-        row_errors: &HashMap<ElemId, &'static str>,
-    ) -> Result<HashMap<ElemId, Vec<PositionCheck>>, String> {
-        let term = match self.selected_design_load_state()?.duration {
-            sepika_core::load_combo::LoadDuration::Long => LoadTerm::Long,
-            sepika_core::load_combo::LoadDuration::Short => LoadTerm::Short,
-        };
-        let forces: Vec<_> = bundle
-            .member_forces
-            .iter()
-            .filter(|(id, _)| affected.contains(id))
-            .cloned()
-            .collect();
-        let report = sepika_design_jp::run_member_design_checks(
-            &self.core.model,
-            &forces,
-            &[],
-            &MemberDesignCheckOptions {
-                term,
-                saved_steel_beam_load_terms: Some(terms),
-                steel_beam_span_source_error: Some(Ok(row_errors)),
-                ..Default::default()
-            },
-        )?;
-        let rows = report
-            .member_checks
-            .into_iter()
-            .filter(|(id, _, _)| affected.contains(id) && !row_errors.contains_key(id))
-            .collect();
-        Ok(group_member_checks(rows)
-            .into_iter()
-            .map(|check| (check.elem, check.positions))
-            .collect())
     }
 
     pub(super) fn reject_result_contracts(&mut self) -> bool {
@@ -937,9 +867,6 @@ impl App {
                     .top_reinforcement
                     .clone_from(&input.plate.top_reinforcement);
             }
-            model
-                .member_detail_attrs
-                .clone_from(&self.core.model.member_detail_attrs);
         }
         rmp_serde::to_vec_named(&(
             model,

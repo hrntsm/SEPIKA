@@ -400,9 +400,6 @@ fn duplicated_beam_source_preserves_the_steel_column_bending_distribution() {
         .push(sepika_core::model::SteelDesignAttr {
             elem: ElemId(1),
             column_lateral_buckling_end_supports: model.column_end_supports(&model.elements[1]),
-            joint_flange_loss: 0.0,
-            joint_web_loss: 0.0,
-            scallop_web_loss: 0.0,
             lb_direct: None,
             lateral_brace_count: None,
             lk_y_direct: None,
@@ -454,9 +451,6 @@ fn zero_span_beam(mut model: sepika_core::model::Model) -> App {
         .steel_design_attrs
         .push(sepika_core::model::SteelDesignAttr {
             elem: input::BEAM,
-            joint_flange_loss: 0.0,
-            joint_web_loss: 0.0,
-            scallop_web_loss: 0.0,
             lb_direct: Some((0.0, 0.0, 0.0)),
             lateral_brace_count: None,
             lk_y_direct: None,
@@ -529,89 +523,6 @@ fn zero_span_beam_reports_its_missing_saved_force_row() {
         [(0.5, CheckOutcome::Skipped { reason })] if reason.contains("鋼梁の解析断面力がありません")),
         "{rows:?}"
     );
-}
-
-#[test]
-fn unverified_split_girder_keeps_independent_bending_failure_on_recheck_and_restore() {
-    for missing in [true, false] {
-        let mut app = App::default();
-        assert!(app.load_model(input::split_cantilever(
-            input::cantilever(50_000.0, 0.0, None),
-            input::SPLIT_MM,
-        )));
-        app.run_linear_static(input::DEAD);
-        let outcomes = |app: &App, id| {
-            app.current_design_results()
-                .unwrap()
-                .member_checks
-                .iter()
-                .find(|member| member.elem == id)
-                .unwrap()
-                .positions
-                .clone()
-        };
-        assert!(outcomes(&app, input::SECOND_BEAM)
-            .iter()
-            .any(|row| matches!(&row.outcome, CheckOutcome::Checked(check) if check.ok())));
-
-        let bundle = app.core.scoped.results.as_mut().unwrap();
-        let (interval_reason, own_reason) = if missing {
-            bundle
-                .member_forces
-                .retain(|(id, _)| *id != input::SECOND_BEAM);
-            (
-                "一本部材の一意な解析断面力がありません",
-                "表示側に鋼梁の解析断面力がありません",
-            )
-        } else {
-            let rear = bundle
-                .member_forces
-                .iter_mut()
-                .find(|(id, _)| *id == input::SECOND_BEAM)
-                .unwrap();
-            rear.1.at.iter_mut().find(|(xi, _)| *xi == 0.5).unwrap().1[2] += 1.0;
-            (
-                "一本部材の参照先の解析断面力を照合できません",
-                "保存解析結果と一致しません",
-            )
-        };
-        let (restored, path) = super::result_contract_tests::restore(
-            &app,
-            Some(ANALYSIS_CONTRACT_VERSION),
-            Some(DESIGN_CONTRACT_VERSION),
-            &format!("steel-beam-split-missing-{missing}"),
-        );
-        std::fs::remove_file(path).unwrap();
-        app.run_design_check();
-        for (path, app) in [("再検定", &app), ("復元", &restored)] {
-            let front = outcomes(app, input::BEAM);
-            assert!(
-                front.iter().any(|row| row.xi == 0.0
-                    && matches!(&row.outcome, CheckOutcome::Checked(check) if !check.ok()
-                    && check.components.iter().any(|c| c.kind == CheckKind::Bending
-                        && (c.ratio - 2.223_562_930).abs() < 1e-8
-                        && c.detail.contains("fb上限=156.6667")))),
-                "{path}: {front:?}"
-            );
-            assert!(front.iter().any(|row| matches!(&row.outcome, CheckOutcome::Skipped { reason }
-                if reason.contains("単一補剛区間の強軸曲げ・横座屈は未算定") && reason.contains(interval_reason))),
-                "{path}: {front:?}");
-            assert!(front
-                .iter()
-                .all(|row| !matches!(&row.outcome, CheckOutcome::Checked(check) if check.ok())));
-            let rear = outcomes(app, input::SECOND_BEAM);
-            assert!(rear
-                .iter()
-                .all(|row| matches!(&row.outcome, CheckOutcome::Skipped { .. })));
-            assert!(
-                rear.iter().any(
-                    |row| matches!(&row.outcome, CheckOutcome::Skipped { reason }
-                if reason.contains(own_reason))
-                ),
-                "{path}: {rear:?}"
-            );
-        }
-    }
 }
 
 #[test]

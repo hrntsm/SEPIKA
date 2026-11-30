@@ -994,7 +994,6 @@ fn test_load_model_keeps_view_settings() {
     assert_eq!(app.core.analysis_cfg.push_steps, 37);
 }
 
-/// 一本部材指定（girder_groups）: 2 分割梁のグループ合成値
 /// 剛域自動算定・危険断面フィルタのテスト用モデル。
 /// `sample::portal_frame`（対角材を含む変則的な接続）と異なり、
 /// 柱(node0-node1)・梁(node1-node2)・柱(node2-node3)が各節点で厳密に直交する
@@ -1269,60 +1268,6 @@ fn test_run_design_check_filters_to_design_positions() {
         !col_positions.iter().any(|p| (*p - 1.0).abs() < 1e-6),
         "柱頭の節点芯が検定対象に残っている: {:?}",
         col_positions
-    );
-}
-
-/// 部材付帯情報（`MemberDetailAttr`）を持つ部材で設計検定を実行すると、
-/// ハンチ端・継手位置の検定結果が `checks` に含まれること
-/// （`design_positions` が `Model::member_detail` の追加検定位置を
-/// 取り込んでいるかの確認）。
-#[test]
-fn test_run_design_check_includes_member_detail_positions() {
-    use sepika_core::model::{Haunch, JointKind, MemberDetailAttr, MemberJoint};
-
-    let mut model = aligned_portal_frame();
-    // i端は柱と直交(face_i=150、自動剛域算定後)のため、ハンチ端位置は
-    // (150+700)/4000 = 0.2125、継手位置は 1000/4000 = 0.25 になる。
-    model.member_detail_attrs.push(MemberDetailAttr {
-        elem: ElemId(1),
-        haunch_i: Some(Haunch {
-            length: 700.0,
-            depth_increase: 100.0,
-            width_increase: 0.0,
-            qd1_face: None,
-        }),
-        haunch_j: None,
-        joints: vec![MemberJoint {
-            distance: 1000.0,
-            kind: JointKind::Site,
-        }],
-    });
-
-    let mut app = App::default();
-    app.load_model(model);
-    app.run_linear_static(LoadCaseId(0));
-    assert!(
-        app.core.scoped.last_error.is_none(),
-        "{:?}",
-        app.core.scoped.last_error
-    );
-
-    let member_checks = &app.core.scoped.results.as_ref().unwrap().member_checks;
-    let beam_positions: Vec<f64> = member_checks
-        .iter()
-        .find(|m| m.elem == ElemId(1))
-        .map(|m| m.positions.iter().map(|p| p.xi).collect())
-        .unwrap_or_default();
-
-    assert!(
-        beam_positions.iter().any(|p| (*p - 0.2125).abs() < 1e-6),
-        "ハンチ端の検定位置が抜けている: {:?}",
-        beam_positions
-    );
-    assert!(
-        beam_positions.iter().any(|p| (*p - 0.25).abs() < 1e-6),
-        "継手位置の検定位置が抜けている: {:?}",
-        beam_positions
     );
 }
 
@@ -11859,9 +11804,6 @@ fn load_state_gui_contract_model() -> sepika_core::model::Model {
             elem: ElemId(0),
             lk_y_direct: Some(6000.0),
             lk_z_direct: Some(6000.0),
-            joint_flange_loss: 0.0,
-            joint_web_loss: 0.0,
-            scallop_web_loss: 0.0,
             lb_direct: None,
             lateral_brace_count: None,
             column_lateral_buckling_end_supports: None,
@@ -12696,162 +12638,76 @@ fn lateral_bracing_gui_entry_uses_column_span_for_panel_on_off_and_keeps_existin
     use sepika_design_jp::steel::lateral_bracing::{
         resolve_lateral_bracing_reference, LateralBracingReference,
     };
-    for split in [false, true] {
-        for panel in [PanelZoneMode::None, PanelZoneMode::Model] {
-            let mut model = lateral_bracing_fixture::frame_with_independent_section_bracing(split);
-            model.panel_zone = panel;
-            let mut app = App::default();
-            app.load_model(model);
-            app.run_linear_static(LoadCaseId(0));
-            assert!(
-                app.core.scoped.last_error.is_none(),
-                "{:?}",
-                app.core.scoped.last_error
-            );
-            app.run_design_check();
-            let reference = resolve_lateral_bracing_reference(&app.core.model, ElemId(0));
-            let LateralBracingReference::Available {
-                required_count,
-                length_mm,
-                lambda_y,
-                ..
-            } = reference
-            else {
-                panic!("{reference:?}")
-            };
-            assert_eq!((required_count, length_mm, lambda_y), (2, 20000.0, 200.0));
-            let rows = &app.core.scoped.results.as_ref().unwrap().member_checks;
-            let beam = rows.iter().find(|r| r.elem == ElemId(0)).unwrap();
-            for row in &beam.positions {
-                let sepika_design_jp::CheckOutcome::Checked(result) = &row.outcome else {
-                    panic!("{:?}", row.outcome)
-                };
-                assert!(result.detail.contains("（参考）n=2"));
-                assert!(result.detail.contains("L=20000.000"));
-                assert!(result.detail.contains("実配置・補剛性能は未検定"));
-                assert!(!result.detail.contains("端条件未確認"));
-                assert_eq!(result.components.len(), 2);
-            }
-            let last = if split { 4 } else { 0 };
-            app.core.model.elements[last].end_cond[1] = EndCondition::Pinned;
-            app.run_design_check();
-            assert!(app
-                .core
-                .scoped
-                .last_error
-                .as_ref()
-                .unwrap()
-                .contains("一致しません"));
-            assert!(app
-                .core
-                .scoped
-                .results
-                .as_ref()
-                .unwrap()
-                .member_checks
-                .is_empty());
-            app.core.model.elements[last].end_cond[1] = EndCondition::SemiRigid { k_theta: 1.0e10 };
-            app.run_linear_static(LoadCaseId(0));
-            assert!(
-                app.core.scoped.last_error.is_none(),
-                "{:?}",
-                app.core.scoped.last_error
-            );
-            let rows = &app.core.scoped.results.as_ref().unwrap().member_checks;
-            let beam = rows.iter().find(|r| r.elem == ElemId(0)).unwrap();
-            for row in &beam.positions {
-                let sepika_design_jp::CheckOutcome::Checked(result) = &row.outcome else {
-                    panic!("{:?}", row.outcome)
-                };
-                assert!(result.detail.contains("算定不能（柱間両外端Fixed/Fixed"));
-                assert_eq!(result.components.len(), 2);
-            }
-        }
-    }
-}
-
-#[test]
-fn lateral_bracing_gui_invalid_group_reference_keeps_bending_and_shear() {
-    let model = lateral_bracing_fixture::frame_with_independent_section_bracing(true);
-    let mut app = App::default();
-    app.load_model(model);
-    app.run_linear_static(LoadCaseId(0));
-    assert!(app.core.scoped.last_error.is_none());
-    app.core.model.girder_groups[0].swap(1, 2);
-    app.run_design_check();
-    assert!(app
-        .core
-        .scoped
-        .last_error
-        .as_ref()
-        .unwrap()
-        .contains("一致しません"));
-    assert!(app
-        .core
-        .scoped
-        .results
-        .as_ref()
-        .unwrap()
-        .member_checks
-        .is_empty());
-    app.run_linear_static(LoadCaseId(0));
-    assert!(
-        app.core.scoped.last_error.is_none(),
-        "{:?}",
-        app.core.scoped.last_error
-    );
-    let rows = &app.core.scoped.results.as_ref().unwrap().member_checks;
-    for beam in rows.iter().filter(|r| [0, 3, 4].contains(&r.elem.0)) {
+    for panel in [PanelZoneMode::None, PanelZoneMode::Model] {
+        let mut model = lateral_bracing_fixture::frame_with_independent_section_bracing(false);
+        model.panel_zone = panel;
+        let mut app = App::default();
+        app.load_model(model);
+        app.run_linear_static(LoadCaseId(0));
+        assert!(
+            app.core.scoped.last_error.is_none(),
+            "{:?}",
+            app.core.scoped.last_error
+        );
+        app.run_design_check();
+        let reference = resolve_lateral_bracing_reference(&app.core.model, ElemId(0));
+        let LateralBracingReference::Available {
+            required_count,
+            length_mm,
+            lambda_y,
+            ..
+        } = reference
+        else {
+            panic!("{reference:?}")
+        };
+        assert_eq!((required_count, length_mm, lambda_y), (2, 20000.0, 200.0));
+        let rows = &app.core.scoped.results.as_ref().unwrap().member_checks;
+        let beam = rows.iter().find(|r| r.elem == ElemId(0)).unwrap();
         for row in &beam.positions {
             let sepika_design_jp::CheckOutcome::Checked(result) = &row.outcome else {
                 panic!("{:?}", row.outcome)
             };
-            assert!(result.detail.contains("算定不能（group節点"));
-            assert!(result.detail.contains("連続"));
-            assert!(!result.detail.contains("（参考）n="));
-            assert!(result.components.iter().any(|component| {
-                component.kind == sepika_design_jp::CheckKind::Bending
-                    && component.detail.contains("lb=0 mm")
-            }));
+            assert!(result.detail.contains("（参考）n=2"));
+            assert!(result.detail.contains("L=20000.000"));
+            assert!(result.detail.contains("実配置・補剛性能は未検定"));
+            assert!(!result.detail.contains("端条件未確認"));
+            assert_eq!(result.components.len(), 2);
+        }
+        let last = 0;
+        app.core.model.elements[last].end_cond[1] = EndCondition::Pinned;
+        app.run_design_check();
+        assert!(app
+            .core
+            .scoped
+            .last_error
+            .as_ref()
+            .unwrap()
+            .contains("一致しません"));
+        assert!(app
+            .core
+            .scoped
+            .results
+            .as_ref()
+            .unwrap()
+            .member_checks
+            .is_empty());
+        app.core.model.elements[last].end_cond[1] = EndCondition::SemiRigid { k_theta: 1.0e10 };
+        app.run_linear_static(LoadCaseId(0));
+        assert!(
+            app.core.scoped.last_error.is_none(),
+            "{:?}",
+            app.core.scoped.last_error
+        );
+        let rows = &app.core.scoped.results.as_ref().unwrap().member_checks;
+        let beam = rows.iter().find(|r| r.elem == ElemId(0)).unwrap();
+        for row in &beam.positions {
+            let sepika_design_jp::CheckOutcome::Checked(result) = &row.outcome else {
+                panic!("{:?}", row.outcome)
+            };
+            assert!(result.detail.contains("算定不能（柱間両外端Fixed/Fixed"));
             assert_eq!(result.components.len(), 2);
         }
     }
-}
-
-#[test]
-fn lateral_bracing_gui_unknown_group_span_keeps_independent_shear_failure() {
-    use sepika_core::model::{MemberLoad, MemberLoadKind};
-    use sepika_design_jp::{CheckKind, CheckOutcome};
-
-    let mut model = lateral_bracing_fixture::frame(true);
-    model.girder_groups[0].swap(1, 2);
-    model.load_cases[0].member.push(MemberLoad::manual(
-        ElemId(0),
-        [0.0, 0.0, 1.0],
-        MemberLoadKind::Point {
-            a: 2_500.0,
-            p: -2_000_000.0,
-        },
-    ));
-    let mut app = App::default();
-    app.load_model(model);
-    app.run_linear_static(LoadCaseId(0));
-    assert!(
-        app.core.scoped.last_error.is_none(),
-        "{:?}",
-        app.core.scoped.last_error
-    );
-    let rows = &app.core.scoped.results.as_ref().unwrap().member_checks;
-    let beam = rows.iter().find(|row| row.elem == ElemId(0)).unwrap();
-    assert!(beam.positions.iter().any(|row| matches!(&row.outcome,
-        CheckOutcome::Skipped { reason } if reason.contains("一本部材") && reason.contains("連続していません"))), "{beam:?}");
-    assert!(beam.positions.iter().any(|row| matches!(&row.outcome,
-        CheckOutcome::Checked(result) if result.components.iter().any(|c| c.kind == CheckKind::Shear && c.ratio > 1.0))), "{beam:?}");
-    assert!(
-        beam.positions.iter().all(|row| !matches!(&row.outcome,
-        CheckOutcome::Checked(result) if result.ok())),
-        "{beam:?}"
-    );
 }
 
 #[cfg(feature = "gui")]

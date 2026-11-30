@@ -1,14 +1,11 @@
 //! S 造部材の断面検定用属性（`Model.steel_design_attrs` = `SteelDesignAttr`:
-//! 継手フランジ／ウェブ欠損率・スカラップ欠損率、横座屈長さ lb の直接入力、
+//! 横座屈長さ lb の直接入力、
 //! 等間隔横補剛本数、座屈長さ lk_y/lk_z の直接入力、横座屈修正係数 C の
 //! 直接入力）の編集 UI。
 //! 対象は柱・大梁・ブレース。
 //! 編集は `sepika_edit::{SetSteelDesignAttr, RemoveSteelDesignAttr}` 経由
 //! （undo 対応）。空（すべて既定値）を適用した場合は削除として扱う
 //! （[`SteelDesignAttr::is_empty`]）。
-//!
-//! `member_details.rs` のドラフト同期パターン（`elem`/`synced_for`、選択時に
-//! model 値でバッファ初期化、「適用」で Set／空なら Remove）を踏襲する。
 
 use crate::app::App;
 use sepika_core::ids::ElemId;
@@ -26,12 +23,6 @@ pub struct SteelAttrDraft {
     pub elem: Option<ElemId>,
     /// バッファを初期化した対象（`elem` と異なれば model 値で再同期する）。
     pub synced_for: Option<ElemId>,
-    /// 継手フランジ欠損率 βf [%] の入力バッファ（空欄=0）。
-    pub joint_flange_loss: String,
-    /// 継手ウェブ欠損率 βw [%] の入力バッファ（空欄=0）。
-    pub joint_web_loss: String,
-    /// スカラップ欠損率 αw [%] の入力バッファ（空欄=0）。
-    pub scallop_web_loss: String,
     /// 横座屈長さ lb 直接入力・始端 `[mm]` の入力バッファ（空欄=自動）。
     pub lb_start: String,
     /// 横座屈長さ lb 直接入力・中央 `[mm]` の入力バッファ（空欄=自動）。
@@ -56,13 +47,10 @@ impl SteelAttrDraft {
     /// バッファは全項目を上書きする（前の対象の値が残ると、編集していない項目まで
     /// 別部材の値で保存されてしまう）。
     ///
-    /// 欠損率と座屈長さ lb/lk_y/lk_z は元の値を復元できる桁を保持する。未設定の長さは空欄にする。
+    /// 座屈長さ lb/lk_y/lk_z は元の値を復元できる桁を保持する。未設定の長さは空欄にする。
     fn sync_from(&mut self, attr: &SteelDesignAttr) {
         self.elem = Some(attr.elem);
         self.synced_for = Some(attr.elem);
-        self.joint_flange_loss = attr.joint_flange_loss.to_string();
-        self.joint_web_loss = attr.joint_web_loss.to_string();
-        self.scallop_web_loss = attr.scallop_web_loss.to_string();
         let (lb_s, lb_m, lb_e) = attr
             .lb_direct
             .map(|(s, m, e)| (s.to_string(), m.to_string(), e.to_string()))
@@ -92,17 +80,6 @@ fn is_symmetric_h_column(model: &Model, elem: &ElementData) -> bool {
         })
         && sepika_core::structure_kind::structure_kind_of(section, material)
             == sepika_core::structure_kind::StructureKind::S
-}
-
-/// 欠損率入力（βf/βw/αw共通）をパースする。空欄は 0（欠損なし）とする
-/// （egui 非依存の純関数）。
-fn parse_loss_percent(s: &str, label: &str) -> Result<f64, String> {
-    let s = s.trim();
-    if s.is_empty() {
-        return Ok(0.0);
-    }
-    s.parse()
-        .map_err(|_| format!("不正な{label}「{s}」: 数値ではありません"))
 }
 
 /// 横座屈長さ lb 直接入力（始端/中央/終端）をパースする。3 欄すべて空欄なら
@@ -199,7 +176,7 @@ const STEEL_BUCKLING_GUIDANCE: &str =
 
 pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
     ui.label(
-        "S造部材の断面検定用属性（継手・スカラップ欠損率、横座屈長さ lb の直接入力、\
+        "S造部材の断面検定用属性（横座屈長さ lb の直接入力、\
          等間隔横補剛本数、座屈長さ lk_y/lk_z の直接入力、横座屈修正係数 C の直接入力）\
          を設定します。\
          C の直接入力は自動算定（材端モーメント比・上限2.3）より優先されます。",
@@ -228,12 +205,9 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
         for attr in &app.core.model.steel_design_attrs {
             ui.horizontal(|ui| {
                 ui.label(format!(
-                    "部材#{}: βf={}% βw={}% αw={}% / lb={} / 横補剛n={} / \
+                    "部材#{}: lb={} / 横補剛n={} / \
                      lk_y={} lk_z={} / C={}",
                     attr.elem.0,
-                    attr.joint_flange_loss,
-                    attr.joint_web_loss,
-                    attr.scallop_web_loss,
                     lb_direct_desc(attr.lb_direct),
                     opt_count_desc(attr.lateral_brace_count),
                     opt_len_desc(attr.lk_y_direct),
@@ -310,9 +284,6 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
                 .cloned();
             let attr = existing.unwrap_or(SteelDesignAttr {
                 elem: eid,
-                joint_flange_loss: 0.0,
-                joint_web_loss: 0.0,
-                scallop_web_loss: 0.0,
                 lb_direct: None,
                 lateral_brace_count: None,
                 column_lateral_buckling_end_supports: None,
@@ -323,24 +294,6 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
             app.ui.scoped.steel_attr_draft.sync_from(&attr);
         }
     }
-
-    ui.horizontal(|ui| {
-        ui.label("βf 継手フランジ欠損率[%]:");
-        ui.add(
-            egui::TextEdit::singleline(&mut app.ui.scoped.steel_attr_draft.joint_flange_loss)
-                .desired_width(60.0),
-        );
-        ui.label("βw 継手ウェブ欠損率[%]:");
-        ui.add(
-            egui::TextEdit::singleline(&mut app.ui.scoped.steel_attr_draft.joint_web_loss)
-                .desired_width(60.0),
-        );
-        ui.label("αw スカラップ欠損率[%]:");
-        ui.add(
-            egui::TextEdit::singleline(&mut app.ui.scoped.steel_attr_draft.scallop_web_loss)
-                .desired_width(60.0),
-        );
-    });
 
     ui.horizontal(|ui| {
         ui.label("横座屈長さ lb 直接入力[mm] 始端:");
@@ -441,9 +394,6 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
         "直接入力に対応する部材では指定値をそのまま採用し、自動算定の上限2.3は適用しません。上下対称H形鋼柱の通常検定では、この入力を使わず補剛区間全体の曲げ分布から算定します。",
     );
 
-    let parsed_flange = parse_loss_percent(&app.ui.scoped.steel_attr_draft.joint_flange_loss, "βf");
-    let parsed_web = parse_loss_percent(&app.ui.scoped.steel_attr_draft.joint_web_loss, "βw");
-    let parsed_scallop = parse_loss_percent(&app.ui.scoped.steel_attr_draft.scallop_web_loss, "αw");
     let parsed_lb = parse_lb_direct(
         &app.ui.scoped.steel_attr_draft.lb_start,
         &app.ui.scoped.steel_attr_draft.lb_mid,
@@ -455,9 +405,6 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
     let parsed_c = parse_lk_direct(&app.ui.scoped.steel_attr_draft.c_direct, "C係数");
 
     for (label, r) in [
-        ("βf", parsed_flange.as_ref().err()),
-        ("βw", parsed_web.as_ref().err()),
-        ("αw", parsed_scallop.as_ref().err()),
         ("lb", parsed_lb.as_ref().err()),
         ("横補剛本数", parsed_brace_count.as_ref().err()),
         ("lk_y", parsed_lk_y.as_ref().err()),
@@ -470,9 +417,6 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
     }
 
     let can_apply = app.ui.scoped.steel_attr_draft.elem.is_some()
-        && parsed_flange.is_ok()
-        && parsed_web.is_ok()
-        && parsed_scallop.is_ok()
         && parsed_lb.is_ok()
         && parsed_brace_count.is_ok()
         && parsed_lk_y.is_ok()
@@ -488,9 +432,6 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
         {
             if let (
                 Some(elem),
-                Ok(joint_flange_loss),
-                Ok(joint_web_loss),
-                Ok(scallop_web_loss),
                 Ok(lb_direct),
                 Ok(lateral_brace_count),
                 Ok(lk_y_direct),
@@ -498,9 +439,6 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
                 Ok(c_direct),
             ) = (
                 app.ui.scoped.steel_attr_draft.elem,
-                parsed_flange,
-                parsed_web,
-                parsed_scallop,
                 parsed_lb,
                 parsed_brace_count,
                 parsed_lk_y,
@@ -509,9 +447,6 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
             ) {
                 let attr = SteelDesignAttr {
                     elem,
-                    joint_flange_loss,
-                    joint_web_loss,
-                    scallop_web_loss,
                     lb_direct,
                     lateral_brace_count,
                     column_lateral_buckling_end_supports: app
@@ -736,20 +671,6 @@ mod tests {
         let _app = App::default();
     }
 
-    /// 空欄は 0（欠損なし）として扱われること。
-    #[test]
-    fn test_parse_loss_percent_empty_is_zero() {
-        assert_eq!(parse_loss_percent("", "βf").unwrap(), 0.0);
-        assert_eq!(parse_loss_percent("   ", "βf").unwrap(), 0.0);
-    }
-
-    /// 数値でない入力はエラーになること。
-    #[test]
-    fn test_parse_loss_percent_rejects_non_numeric() {
-        let err = parse_loss_percent("abc", "βf").unwrap_err();
-        assert!(err.contains("βf"), "err={err}");
-    }
-
     /// 3欄すべて空欄なら None（自動）になること。
     #[test]
     fn test_parse_lb_direct_all_empty_is_none() {
@@ -789,9 +710,6 @@ mod tests {
             let mut model = crate::sample::portal_frame();
             let attr = SteelDesignAttr {
                 elem: model.elements[2].id,
-                joint_flange_loss: 0.04,
-                joint_web_loss: 0.025,
-                scallop_web_loss: 0.005,
                 lb_direct,
                 lateral_brace_count: None,
                 column_lateral_buckling_end_supports: None,
@@ -813,7 +731,7 @@ mod tests {
                     ..attr
                 }]
             );
-            let expected_label = format!("βf=0.04% βw=0.025% αw=0.005% / lb={lb_label} /");
+            let expected_label = format!("lb={lb_label} /");
             assert!(
                 draw(&ctx, &mut app, vec![]).shapes.iter().any(|s| {
                     matches!(&s.shape, egui::Shape::Text(text)

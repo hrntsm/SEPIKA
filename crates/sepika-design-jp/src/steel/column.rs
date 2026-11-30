@@ -13,8 +13,8 @@ use super::section::{
     steel_warping_constant,
 };
 use super::{
-    has_section_loss, nonzero, safe_denom, section_modulus, shape_of, shear_component,
-    strong_axis_h_tension, strong_axis_tension_bending_ratios, ShapeCategory,
+    nonzero, safe_denom, section_modulus, shape_of, shear_component, strong_axis_h_tension,
+    strong_axis_tension_bending_ratios, ShapeCategory,
 };
 
 fn confirmed_strong_modulus(sec: &Section) -> Option<f64> {
@@ -60,9 +60,6 @@ fn strong_bending_material_excess_at_f(
     ctx: &DesignCtx,
     f_mpa: f64,
 ) -> Option<(f64, f64, f64)> {
-    if has_section_loss(ctx) {
-        return None;
-    }
     let z_mm3 = confirmed_strong_modulus(sec)?;
     let m_only = MemberForcesAt::from_local(0.0, [0.0, 0.0, 0.0, 0.0, 0.0, mz_nmm]);
     check_symmetric_h_plate_slenderness(&m_only, sec, mat).ok()?;
@@ -75,16 +72,12 @@ fn strong_bending_material_excess_at_f(
 pub(super) fn asymmetric_built_h_section_reason(
     forces: &MemberForcesAt,
     sec: &Section,
-    ctx: &DesignCtx,
 ) -> Option<&'static str> {
     if ![forces.n, forces.mz, forces.my, forces.qy, forces.qz]
         .iter()
         .all(|value| value.is_finite())
     {
         return Some("断面力が非有限です");
-    }
-    if has_section_loss(ctx) {
-        return Some("断面欠損を控除した断面係数の適用条件が未確定です");
     }
     let basis = sec.property_basis;
     [basis.area, basis.iy, basis.iz]
@@ -675,7 +668,7 @@ pub(super) fn asymmetric_built_h_section_stress(
     shear_reasons: [Option<&'static str>; 3],
 ) -> Result<AsymmetricColumnSectionStress, String> {
     let check = || -> Result<AsymmetricColumnSectionStress, String> {
-        if let Some(reason) = asymmetric_built_h_section_reason(forces, sec, ctx) {
+        if let Some(reason) = asymmetric_built_h_section_reason(forces, sec) {
             return Err(reason.into());
         }
         let pure_bending = forces.n == 0.0;

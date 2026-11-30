@@ -178,24 +178,6 @@ pub fn rc_column_girder_faces(
                 let reference = fallback_reference.unwrap_or(other.local_axis.ref_vector);
                 let normal = girder_normal(&beam.section_shape, beam_axes, inward, other.id)?;
                 let beam_side = usize::from(other.nodes.first() != Some(&nodes[side]));
-                if model
-                    .member_detail(other.id)
-                    .and_then(|detail| {
-                        if beam_side == 0 {
-                            detail.haunch_i
-                        } else {
-                            detail.haunch_j
-                        }
-                    })
-                    .is_some_and(|haunch| {
-                        haunch.depth_increase != 0.0 || haunch.width_increase != 0.0
-                    })
-                {
-                    return Err(format!(
-                        "大梁 ID {} の接合側にハンチがあり、実外形を確認できません",
-                        other.id.0
-                    ));
-                }
                 let beam_axis = cardinal_axis(beam_axes[0]).filter(|&axis| {
                     (0..3)
                         .filter(|&k| k != axis)

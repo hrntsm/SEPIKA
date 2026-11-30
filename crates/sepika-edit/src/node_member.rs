@@ -504,9 +504,6 @@ impl EditCommand for AddMember {
         if let Err(error) = model.validate_damper_attr_refs() {
             return Box::new(RejectedEdit(error.to_string()));
         }
-        if let Err(error) = model.validate_member_detail_attr_refs() {
-            return Box::new(RejectedEdit(error.to_string()));
-        }
         let snapshot = AssignmentTopology::capture(model);
         model.elements.push(self.elem.clone());
         Box::new(RestoreAssignmentTopology {
@@ -555,9 +552,6 @@ impl EditCommand for AddDamper {
             return Box::new(RejectedEdit(error.to_string()));
         }
         if let Err(error) = model.validate_damper_attr_refs() {
-            return Box::new(RejectedEdit(error.to_string()));
-        }
-        if let Err(error) = model.validate_member_detail_attr_refs() {
             return Box::new(RejectedEdit(error.to_string()));
         }
         let id = self.elem.id;
@@ -665,9 +659,6 @@ impl EditCommand for DeleteMember {
         if let Err(error) = model.validate_damper_attr_refs() {
             return Box::new(RejectedEdit(error.to_string()));
         }
-        if let Err(error) = model.validate_member_detail_attr_refs() {
-            return Box::new(RejectedEdit(error.to_string()));
-        }
         let detached = match detached_secondary_ends(model, self.id) {
             Ok(detached) => detached,
             Err(reason) => return Box::new(RejectedEdit(reason)),
@@ -693,18 +684,6 @@ impl EditCommand for DeleteMember {
             }
         }
         let removed_attrs = model.take_elem_attrs(self.id);
-        let mut removed_group_refs = Vec::new();
-        for (gi, group) in model.girder_groups.iter_mut().enumerate() {
-            let mut pos = 0;
-            while pos < group.len() {
-                if group[pos] == self.id {
-                    group.remove(pos);
-                    removed_group_refs.push((gi, pos));
-                } else {
-                    pos += 1;
-                }
-            }
-        }
         model.floor_assignment_regions.regions.retain(|region| {
             !region
                 .boundary
@@ -730,7 +709,6 @@ impl EditCommand for DeleteMember {
                 elem: removed,
                 member_loads: removed_loads,
                 elem_attrs: removed_attrs,
-                girder_group_refs: removed_group_refs,
             }),
         })
     }
@@ -748,8 +726,6 @@ pub struct InsertMember {
     pub member_loads: Vec<(usize, usize, sepika_core::model::MemberLoad)>,
     /// 削除時に退避した側テーブル属性。
     pub elem_attrs: sepika_core::model::ElemAttrs,
-    /// 削除時に一本部材指定から外した参照の (グループ index, グループ内位置)。
-    pub girder_group_refs: Vec<(usize, usize)>,
 }
 
 impl EditCommand for InsertMember {
@@ -764,9 +740,6 @@ impl EditCommand for InsertMember {
             return Box::new(RejectedEdit(error.to_string()));
         }
         if let Err(error) = model.validate_damper_attr_refs() {
-            return Box::new(RejectedEdit(error.to_string()));
-        }
-        if let Err(error) = model.validate_member_detail_attr_refs() {
             return Box::new(RejectedEdit(error.to_string()));
         }
         let id = ElemId(self.index as u32);
@@ -785,11 +758,6 @@ impl EditCommand for InsertMember {
             }
         }
         model.restore_elem_attrs(id, self.elem_attrs.clone());
-        for &(gi, pos) in self.girder_group_refs.iter().rev() {
-            if let Some(group) = model.girder_groups.get_mut(gi) {
-                group.insert(pos.min(group.len()), id);
-            }
-        }
         Box::new(DeleteMember { id })
     }
 

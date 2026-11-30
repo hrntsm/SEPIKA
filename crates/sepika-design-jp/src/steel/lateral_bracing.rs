@@ -32,7 +32,7 @@ impl LateralBracingReference {
     pub(crate) fn detail(&self) -> String {
         match self {
             Self::Available { required_count, length_mm, governing_element, section_name, material_name, lambda_y, .. } => format!(
-                "必要横補剛箇所数（参考）n={required_count} (柱間節点全長L={length_mm:.3} mm, 支配要素={}, 断面={section_name}, 材種={material_name}, λy={lambda_y:.3})。モデルに表現された区間断面のみ評価。未表現の断面変化・実配置・補剛性能は未検定", governing_element.0),
+                "必要横補剛箇所数（参考）n={required_count} (柱間節点全長L={length_mm:.3} mm, 要素={}, 断面={section_name}, 材種={material_name}, λy={lambda_y:.3})。モデルに表現された区間断面のみ評価。未表現の断面変化・実配置・補剛性能は未検定", governing_element.0),
             Self::Unavailable { reason } => format!("必要横補剛箇所数（参考）: 算定不能（{reason}）。実配置・補剛性能は未検定"),
         }
     }
@@ -143,7 +143,7 @@ fn column_at(model: &Model, node: NodeId) -> bool {
     })
 }
 
-/// 保存groupまたは柱へ直接接続した単一大梁を確認する。失敗時に分割長へ代替しない。
+/// 両端の節点に柱が接続する大梁の必要横補剛数を返す。確認できなければ理由を返す。
 pub fn resolve_lateral_bracing_reference(
     model: &Model,
     elem_id: ElemId,
@@ -155,144 +155,52 @@ pub fn resolve_lateral_bracing_reference(
 }
 
 fn resolve(model: &Model, elem_id: ElemId) -> Result<LateralBracingReference, String> {
-    let groups: Vec<_> = model
-        .girder_groups
-        .iter()
-        .filter(|g| g.contains(&elem_id))
-        .collect();
-    if groups.len() > 1 {
-        return Err("要素が重複groupに所属しています".into());
+    let mut matches = model.elements.iter().filter(|e| e.id == elem_id);
+    let e = matches.next().ok_or("大梁の要素IDが欠落しています")?;
+    if matches.next().is_some() {
+        return Err("要素IDが重複しています".into());
     }
-    let ids = groups
-        .first()
-        .map_or_else(|| vec![elem_id], |g| (*g).clone());
-    let mut parts = Vec::new();
-    for id in &ids {
-        if ids.iter().filter(|other| *other == id).count() != 1
-            || model
-                .girder_groups
-                .iter()
-                .filter(|g| g.contains(id))
-                .count()
-                > 1
-        {
-            return Err("group内IDまたは所属が重複しています".into());
-        }
-        let mut matches = model.elements.iter().filter(|e| e.id == *id);
-        let e = matches.next().ok_or("group要素IDが欠落しています")?;
-        if matches.next().is_some() {
-            return Err("要素IDが重複しています".into());
-        }
-        if !matches!(e.kind, ElementKind::Beam)
-            || e.nodes.len() != 2
-            || !explicit_use(model, e, FrameSectionUse::Girder)
-        {
-            return Err(format!("要素{}は明示した2節点大梁でありません", id.0));
-        }
-        for node in &e.nodes {
-            if model.nodes.get(node.index()).is_none_or(|n| n.id != *node) {
-                return Err("材長計算用の節点IDと添字が不整合です".into());
-            }
-            let n = model
-                .node(*node)
-                .filter(|n| n.id == *node)
-                .ok_or("節点IDが欠落しています")?;
-            if !n.coord.iter().all(|v| v.is_finite()) {
-                return Err("節点座標が非有限です".into());
-            }
-        }
-        positive(model.member_length(e), "節点間L")?;
-        parts.push(e);
-    }
-    let first = *parts.first().ok_or("groupが空です")?;
-    let first_start = if let Some(next) = parts.get(1) {
-        match (
-            next.nodes.contains(&first.nodes[0]),
-            next.nodes.contains(&first.nodes[1]),
-        ) {
-            (false, true) => 0,
-            (true, false) => 1,
-            _ => return Err("group節点が一意に連続していません".into()),
-        }
-    } else {
-        0
-    };
-    let mut oriented = vec![(first, first_start, 1 - first_start)];
-    for e in parts.iter().skip(1) {
-        let (previous, _, end_index) = oriented.last().unwrap();
-        let shared = previous.nodes[*end_index];
-        let start_index = if e.nodes[0] == shared {
-            0
-        } else if e.nodes[1] == shared {
-            1
-        } else {
-            return Err("group節点が連続していません".into());
-        };
-        if column_at(model, shared) {
-            return Err("group内節点に柱が接続し複数柱間です".into());
-        }
-        oriented.push((*e, start_index, 1 - start_index));
-    }
-    let (first, start_index, _) = oriented.first().unwrap();
-    let (last, _, end_index) = oriented.last().unwrap();
-    if first.end_cond[*start_index] != EndCondition::Fixed
-        || last.end_cond[*end_index] != EndCondition::Fixed
+    if !matches!(e.kind, ElementKind::Beam)
+        || e.nodes.len() != 2
+        || !explicit_use(model, e, FrameSectionUse::Girder)
     {
+        return Err(format!("要素{}は明示した2節点大梁でありません", elem_id.0));
+    }
+    if e.end_cond != [EndCondition::Fixed; 2] {
         return Err("柱間両外端Fixed/Fixed以外は対象外です".into());
     }
-    if !column_at(model, first.nodes[*start_index]) || !column_at(model, last.nodes[*end_index]) {
-        return Err("柱間両外端の同一NodeIdへの明示Column接続が未確認です".into());
+    for &id in &e.nodes {
+        let node = model
+            .node(id)
+            .filter(|n| n.id == id)
+            .ok_or("節点IDが欠落しています")?;
+        if !node.coord.iter().all(|v| v.is_finite()) {
+            return Err("節点座標が非有限です".into());
+        }
+        if !column_at(model, id) {
+            return Err("柱間両外端の同一NodeIdへの明示Column接続が未確認です".into());
+        }
     }
-    let physical_ends = |element: &ElementData| {
-        model
-            .primary_frame_axis_ends(element)?
-            .ok_or_else(|| format!("要素{}の大梁実材軸を解決できません", element.id.0))
-    };
-    let start = physical_ends(first)?[*start_index];
-    let end = physical_ends(last)?[*end_index];
-    let delta: [f64; 3] = std::array::from_fn(|k| end[k] - start[k]);
-    let length = delta.iter().map(|v| v * v).sum::<f64>().sqrt();
+    positive(model.member_length(e), "節点間L")?;
+    let [start, end] = model
+        .primary_frame_axis_ends(e)?
+        .ok_or_else(|| format!("要素{}の大梁実材軸を解決できません", elem_id.0))?;
+    let length = sepika_core::geom::vec3::dist(start, end);
     positive(length, "柱間全長L")?;
-    let axis = delta.map(|v| v / length);
-    let mut previous_end = None;
-    for (e, start_index, end_index) in &oriented {
-        let ends = physical_ends(e)?;
-        let a = ends[*start_index];
-        let b = ends[*end_index];
-        if previous_end.is_some_and(|previous| {
-            sepika_core::geom::vec3::dist(previous, a) > 1e-6 * model.member_length(e)
-        }) {
-            return Err(format!("要素{}: groupの実材軸が連続していません", e.id.0));
-        }
-        previous_end = Some(b);
-        let segment: [f64; 3] = std::array::from_fn(|k| b[k] - a[k]);
-        let projection: f64 = segment.iter().zip(axis).map(|(s, d)| s * d).sum();
-        let residual = segment
-            .iter()
-            .zip(axis)
-            .map(|(s, d)| (s - projection * d).powi(2))
-            .sum::<f64>()
-            .sqrt();
-        if !projection.is_finite()
-            || projection <= 0.0
-            || !residual.is_finite()
-            || residual > 1e-6 * model.member_length(e)
-        {
-            return Err("groupが折返しまたは非共線です".into());
-        }
-    }
-    let mut governing: Option<LateralBracingReference> = None;
-    for e in parts {
-        let sec = model.element_section(e).ok_or("断面が欠落しています")?;
-        sec.ensure_properties_resolved()?;
-        let mat = model.element_material(e).ok_or("材料が欠落しています")?;
-        let (n, lambda_y) =
-            count(length, sec, mat).map_err(|reason| format!("要素{}: {reason}", e.id.0))?;
-        if governing.as_ref().is_none_or(|r| matches!(r, LateralBracingReference::Available { required_count, .. } if n > *required_count)) {
-            governing = Some(LateralBracingReference::Available { required_count: n, length_mm: length, governing_element: e.id, section: sec.id, section_name: sec.name.clone(), material_name: mat.name.clone(), lambda_y });
-        }
-    }
-    governing.ok_or("支配区間が未確認です".into())
+    let sec = model.element_section(e).ok_or("断面が欠落しています")?;
+    sec.ensure_properties_resolved()?;
+    let mat = model.element_material(e).ok_or("材料が欠落しています")?;
+    let (required_count, lambda_y) =
+        count(length, sec, mat).map_err(|reason| format!("要素{}: {reason}", elem_id.0))?;
+    Ok(LateralBracingReference::Available {
+        required_count,
+        length_mm: length,
+        governing_element: e.id,
+        section: sec.id,
+        section_name: sec.name.clone(),
+        material_name: mat.name.clone(),
+        lambda_y,
+    })
 }
 
 #[cfg(test)]
@@ -363,11 +271,11 @@ mod tests {
             spring: None,
         }
     }
-    fn model(split: bool) -> Model {
+    fn model() -> Model {
         let mut column = section();
         column.id = SectionId(1);
         column.frame_use = Some(FrameSectionUse::Column);
-        let mut model = Model {
+        Model {
             nodes: vec![
                 node(0, 0.0, 0.0),
                 node(1, 20000.0, 0.0),
@@ -382,32 +290,6 @@ mod tests {
                 element(2, 3, 1, 1),
             ],
             ..Default::default()
-        };
-        if split {
-            model.nodes.push(node(4, 5000.0, 0.0));
-            model.nodes.push(node(5, 15000.0, 0.0));
-            model.elements[0].nodes[1] = NodeId(4);
-            model.elements.push(element(3, 4, 5, 0));
-            model.elements.push(element(4, 5, 1, 0));
-            model.girder_groups = vec![vec![ElemId(0), ElemId(3), ElemId(4)]];
-        }
-        model
-    }
-    fn available(model: &Model, elem: u32, expected: u32, expected_elem: u32, lambda: f64) {
-        match resolve_lateral_bracing_reference(model, ElemId(elem)) {
-            LateralBracingReference::Available {
-                required_count,
-                length_mm,
-                governing_element,
-                lambda_y,
-                ..
-            } => {
-                assert_eq!(required_count, expected);
-                assert_eq!(length_mm, 20000.0);
-                assert_eq!(governing_element, ElemId(expected_elem));
-                assert!((lambda_y - lambda).abs() < 1e-9);
-            }
-            other => panic!("{other:?}"),
         }
     }
     fn unavailable(model: &Model, reason: &str) {
@@ -442,8 +324,8 @@ mod tests {
     }
 
     #[test]
-    fn reference_uses_physical_group_length_and_rejects_offset_discontinuity() {
-        let mut extended = model(false);
+    fn reference_uses_the_elements_actual_axis_length() {
+        let mut extended = model();
         extended.elements[0].end_offsets_mm = [[0.0; 3], [5000.0, 0.0, 0.0]];
         match resolve_lateral_bracing_reference(&extended, ElemId(0)) {
             LateralBracingReference::Available {
@@ -458,9 +340,6 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        let mut discontinuous = model(true);
-        discontinuous.elements[3].end_offsets_mm = [[0.0, 100.0, 0.0]; 2];
-        unavailable(&discontinuous, "実材軸が連続していません");
     }
     #[test]
     fn reference_material_allowlist_does_not_classify_by_f() {
@@ -560,140 +439,23 @@ mod tests {
             flange_thick: 15.0,
         });
         assert!(count(20000.0, &sec, &material("SS400")).is_err());
-        let mut m = model(false);
+        let mut m = model();
         m.sections[0].frame_use = None;
         unavailable(&m, "大梁");
-        let mut m = model(false);
+        let mut m = model();
         m.elements[0].end_cond[1] = EndCondition::Pinned;
         unavailable(&m, "Fixed");
         m.elements[0].end_cond[1] = EndCondition::SemiRigid { k_theta: 1e8 };
         unavailable(&m, "Fixed");
     }
     #[test]
-    fn reference_uses_column_node_connections_and_full_group_length() {
-        available(&model(false), 0, 2, 0, 200.0);
-        let mut m = model(true);
-        available(&m, 0, 2, 0, 200.0);
-        available(&m, 3, 2, 0, 200.0);
-        available(&m, 4, 2, 0, 200.0);
-        for id in [0, 3, 4] {
-            m.elements[id].nodes.swap(0, 1);
-        }
-        available(&m, 0, 2, 0, 200.0);
-        m.elements[0].end_cond[1] = EndCondition::Pinned;
-        unavailable(&m, "Fixed");
-        m.elements[0].end_cond[1] = EndCondition::Fixed;
-        m.girder_groups.clear();
-        unavailable(&m, "Column");
-        let mut m = model(false);
-        m.elements[2].section = Some(SectionId(0));
-        unavailable(&m, "Column");
-        let mut m = model(false);
-        m.nodes.push(node(4, 20000.0, 0.0));
-        m.elements[2].nodes[1] = NodeId(4);
-        unavailable(&m, "Column");
-    }
-    #[test]
-    fn reference_governing_segment_keeps_section_material_and_lambda_together_including_ties() {
-        for governing in [0, 3, 4] {
-            let mut m = model(true);
-            let mut sec = section();
-            sec.id = SectionId(2);
-            sec.name = format!("governing-{governing}");
-            sec.iz = 25_000_000.0;
-            m.sections.push(sec);
-            m.elements[governing as usize].section = Some(SectionId(2));
-            available(&m, 0, 12, governing, 400.0);
-            match resolve_lateral_bracing_reference(&m, ElemId(3)) {
-                LateralBracingReference::Available {
-                    section,
-                    section_name,
-                    material_name,
-                    lambda_y,
-                    ..
-                } => {
-                    assert_eq!(section, SectionId(2));
-                    assert_eq!(section_name, format!("governing-{governing}"));
-                    assert_eq!(material_name, "SS400");
-                    assert_eq!(lambda_y, 400.0);
-                }
-                other => panic!("{other:?}"),
-            }
-        }
-        for governing in [0, 3, 4] {
-            let mut m = model(true);
-            let mut sec = section();
-            sec.id = SectionId(2);
-            sec.material = Some(MaterialId(1));
-            m.sections.push(sec);
-            m.materials.push(Material {
-                id: MaterialId(1),
-                ..material("SN490B")
-            });
-            m.elements[governing].section = Some(SectionId(2));
-            available(&m, 0, 4, governing as u32, 200.0);
-            assert!(
-                matches!(resolve_lateral_bracing_reference(&m, ElemId(0)), LateralBracingReference::Available { material_name, .. } if material_name == "SN490B")
-            );
-        }
-        let mut m = model(true);
-        let mut sec = section();
-        sec.id = SectionId(2);
-        sec.iz = 95_000_000.0;
-        m.sections.push(sec);
-        m.elements[3].section = Some(SectionId(2));
-        available(&m, 0, 2, 0, 200.0);
-        m.materials.push(Material {
-            id: MaterialId(1),
-            ..material("FY235")
-        });
-        m.sections[2].material = Some(MaterialId(1));
-        unavailable(&m, "材種FY235");
-    }
-    #[test]
-    fn reference_invalid_groups_cannot_fall_back_to_single_member() {
-        let mut m = model(true);
-        m.girder_groups[0].push(ElemId(999));
-        unavailable(&m, "欠落");
-        let mut m = model(true);
-        m.girder_groups[0].push(ElemId(0));
-        unavailable(&m, "重複");
-        let mut m = model(true);
-        m.girder_groups.push(vec![ElemId(3), ElemId(4)]);
-        unavailable(&m, "重複");
-        let mut m = model(true);
-        m.girder_groups[0].swap(1, 2);
-        unavailable(&m, "連続");
-        let mut m = model(true);
-        m.nodes[4].coord[1] = 10.0;
-        unavailable(&m, "非共線");
-        let mut m = model(true);
-        m.nodes[5].coord[0] = 4000.0;
-        unavailable(&m, "折返し");
-        let mut m = model(true);
-        m.nodes[5].coord[0] = f64::NAN;
-        unavailable(&m, "非有限");
-        let mut m = model(true);
-        m.elements.push(element(5, 2, 4, 1));
-        unavailable(&m, "複数柱間");
-        let mut m = model(true);
-        m.elements[4].end_cond[1] = EndCondition::Pinned;
-        unavailable(&m, "Fixed");
-        let mut m = model(true);
-        m.elements.push(m.elements[3].clone());
-        unavailable(&m, "IDが重複");
-    }
-    #[test]
     fn reference_shared_check_entry_preserves_bending_shear_and_lb() {
-        let mut m = model(true);
+        let mut m = model();
         m.steel_design_attrs
             .push(sepika_core::model::SteelDesignAttr {
                 elem: ElemId(0),
                 lateral_brace_count: None,
                 column_lateral_buckling_end_supports: None,
-                joint_flange_loss: 0.0,
-                joint_web_loss: 0.0,
-                scallop_web_loss: 0.0,
                 lb_direct: Some((0.0, 0.0, 0.0)),
                 lk_y_direct: None,
                 lk_z_direct: None,
@@ -732,7 +494,7 @@ mod tests {
                 }
             })
             .collect();
-        m.elements[4].end_cond[1] = EndCondition::Pinned;
+        m.elements[0].end_cond[1] = EndCondition::Pinned;
         let unavailable_report =
             run_member_design_checks(&m, &forces, &[], &MemberDesignCheckOptions::default())
                 .unwrap();
@@ -755,7 +517,7 @@ mod tests {
                 ratios
             );
         }
-        m.elements[4].end_cond[1] = EndCondition::Fixed;
+        m.elements[0].end_cond[1] = EndCondition::Fixed;
         let reference = resolve_lateral_bracing_reference(&m, ElemId(0));
         assert!(matches!(
             reference,
@@ -773,7 +535,7 @@ mod tests {
     fn sm520_out_of_range_lateral_bracing_public_resolver_keeps_reason_before_fy_fallback() {
         for name in ["SM520", "SM520B", "SM520C"] {
             for fy in [None, Some(177.0), Some(235.0), Some(335.0), Some(999.0)] {
-                let mut model = model(false);
+                let mut model = model();
                 model.materials[0].name = name.into();
                 model.materials[0].fy = fy;
                 model.sections[0].shape = Some(SectionShape::SteelH {
