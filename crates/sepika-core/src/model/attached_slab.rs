@@ -24,10 +24,10 @@ impl Model {
                 .and_then(|e| self.element_section(e))
                 .is_none_or(|s| s.require_use(FrameSectionUse::Girder).is_err())
             {
-                return Err(CoreError::InvalidInput(format!(
-                    "Slab {}: 取付き線の支持部材 {} の大梁用途を確認できません",
-                    slab.id.0, support.elem.0
-                )));
+                return Err(CoreError::AttachedSlabSupportUse {
+                    slab: slab.id,
+                    elem: support.elem,
+                });
             }
         }
         Ok(supports)

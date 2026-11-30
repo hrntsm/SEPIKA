@@ -14,6 +14,7 @@ use sepika_load::floor::{self, BeamLoad, LoadShape, LoadTarget};
 use sepika_load::secondary::{resolve_nodal_to_primary, SPAN_TOL_MM};
 use sepika_solver::statics::analysis::{self, AiMode, SeismicDir};
 
+use crate::error::JobError;
 use crate::settings::AnalysisSettings;
 
 /// 先端辺の線荷重 [N/mm] を、ケース ID ごとの実梁区間 `[mm]` の等分布荷重に変換する。
@@ -52,9 +53,11 @@ pub(crate) fn auto_load_case_index(model: &Model, name: &str) -> Option<usize> {
     model.load_cases.iter().position(|case| case.name == name)
 }
 
+const STANDARD_GRAVITY_CASE_NAMES: [&str; 3] =
+    [DL_CASE_NAME, LL_FRAME_CASE_NAME, LL_SEISMIC_CASE_NAME];
+
 fn standard_gravity_case_indices(model: &Model) -> [Option<usize>; 3] {
-    [DL_CASE_NAME, LL_FRAME_CASE_NAME, LL_SEISMIC_CASE_NAME]
-        .map(|name| auto_load_case_index(model, name))
+    STANDARD_GRAVITY_CASE_NAMES.map(|name| auto_load_case_index(model, name))
 }
 
 const STANDARD_SEISMIC_AUTO_CASES: [(SeismicDir, &str); 2] =
@@ -71,17 +74,6 @@ pub fn standard_seismic_auto_cases(model: &Model) -> impl Iterator<Item = (Seism
         .into_iter()
         .flatten()
         .map(|(dir, index)| (dir, &model.load_cases[index]))
-}
-
-/// 方向に対応する Auto 水平力を欠く Ai 同期先の ID。手入力や先端荷重は代用しない。
-pub fn missing_standard_seismic_auto_cases(model: &Model) -> impl Iterator<Item = LoadCaseId> + '_ {
-    standard_seismic_auto_cases(model).filter_map(|(dir, case)| {
-        let axis = match dir {
-            SeismicDir::X => 0,
-            SeismicDir::Y => 1,
-        };
-        (!crate::compute::has_auto_horizontal_load(case, axis)).then_some(case.id)
-    })
 }
 
 /// 未採用の標準重力ケースから自動荷重を除き、対象のケース ID を返す。手入力は保持する。
@@ -226,8 +218,8 @@ pub fn apply_tip_loads(model: &mut Model, cases: Vec<(LoadCaseId, Vec<MemberLoad
 }
 
 /// 重力と先端荷重をケース単位で同期し、拒否したケース ID と理由を返す。
-/// 重力荷重一式が未採用 (`None`) なら標準重力ケースをすべて拒否する。
-/// 拒否した標準重力・地震ケースの旧派生荷重は除去し、手入力と種別は保持する。
+/// 重力荷重を採用できない標準ケースには先端荷重だけを適用しない。
+/// 拒否したケースの旧派生荷重は除去し、手入力と種別は保持する。
 pub fn sync_gravity_and_tip_loads(
     model: &mut Model,
     gravity: Option<Vec<AutoLoadCaseContent>>,
@@ -238,42 +230,55 @@ pub fn sync_gravity_and_tip_loads(
 
 pub(crate) fn apply_gravity_and_tip_load_sync(
     model: &mut Model,
-    gravity: Option<Vec<AutoLoadCaseContent>>,
+    mut gravity: Option<Vec<AutoLoadCaseContent>>,
     mut tips: TipLoadSync,
 ) -> Vec<(LoadCaseId, String)> {
-    let standard = standard_gravity_case_indices(model);
-    if let Some(mut cases) = gravity {
+    for (name, index) in STANDARD_GRAVITY_CASE_NAMES
+        .into_iter()
+        .zip(standard_gravity_case_indices(model))
+    {
+        let Some(index) = index else {
+            continue;
+        };
+        if gravity
+            .as_ref()
+            .is_none_or(|cases| !cases.iter().any(|case| case.name == name))
+        {
+            tips.reject(
+                model.load_cases[index].id,
+                "ケースの重力荷重が未採用です".into(),
+            );
+        }
+    }
+    if let Some(cases) = gravity.as_mut() {
         cases.retain(|computed| {
             auto_load_case_index(model, computed.name)
                 .is_none_or(|index| !tips.rejects(model.load_cases[index].id))
         });
+    }
+    clear_rejected_case_loads(model, &tips.failures);
+    if let Some(cases) = gravity {
         apply_auto_load_cases(model, &cases);
-    } else {
-        for index in standard.into_iter().flatten() {
-            tips.reject(
-                model.load_cases[index].id,
-                "重力荷重一式が未採用です".into(),
-            );
-        }
     }
-    let seismic = standard_seismic_case_indices(model);
-    for index in standard
-        .into_iter()
-        .flatten()
-        .chain(seismic.into_iter().flatten().map(|(_, index)| index))
-    {
-        let case = &mut model.load_cases[index];
-        if tips.rejects(case.id) {
-            case.replace_auto_loads(Vec::new(), Vec::new());
-        }
-    }
-    for (id, loads) in &mut tips.updates {
-        if tips.failures.iter().any(|(failed, _)| failed == id) {
-            loads.clear();
-        }
-    }
+    tips.updates
+        .retain(|(id, _)| !tips.failures.iter().any(|(failed, _)| failed == id));
     apply_tip_loads(model, tips.updates);
     tips.failures
+}
+
+/// 拒否したケース ID の旧派生荷重を除く。手入力と種別は保持する。
+pub fn clear_rejected_case_loads(model: &mut Model, failures: &[(LoadCaseId, String)]) {
+    for (id, _) in failures {
+        let index = id.index();
+        if let Some(case) = model
+            .load_cases
+            .get_mut(index)
+            .filter(|case| case.id == *id)
+        {
+            case.replace_auto_loads(Vec::new(), Vec::new());
+            case.replace_tip_loads(Vec::new());
+        }
+    }
 }
 
 /// 自動同期対象の 1 荷重ケース分の内容（書き込み前）。
@@ -377,9 +382,45 @@ pub fn compute_dl_beam_loads(
 }
 
 /// 重力系（DL・LL(架構用)・LL(地震用)）の自動生成内容を計算する。
-pub fn compute_gravity_auto_load_cases(
+pub fn compute_gravity_auto_load_cases(model: &Model) -> Result<AutoLoadComputeResult, JobError> {
+    try_compute_gravity_auto_load_cases(model).map_err(|error| match error {
+        GravityLoadError::DeadSlabSupport(error) | GravityLoadError::Other(error) => error,
+    })
+}
+
+pub(crate) enum GravityLoadError {
+    DeadSlabSupport(JobError),
+    Other(JobError),
+}
+
+impl From<JobError> for GravityLoadError {
+    fn from(error: JobError) -> Self {
+        Self::Other(error)
+    }
+}
+
+/// 一括算定した標準重力ケースを返す。失敗時はエラーも返す。
+/// 固定面荷重の支持用途が不適格な場合のみ、完全に算定できた LL を返す。それ以外の失敗では `None`。
+pub fn compute_gravity_for_load_sync(
     model: &Model,
-) -> Result<AutoLoadComputeResult, crate::error::JobError> {
+) -> (Option<Vec<AutoLoadCaseContent>>, Option<JobError>) {
+    match try_compute_gravity_auto_load_cases(model) {
+        Ok(gravity) => (Some(gravity.cases), None),
+        Err(GravityLoadError::DeadSlabSupport(error)) => (
+            Some(
+                compute_live_auto_load_cases(model)
+                    .filter_map(Result::ok)
+                    .collect(),
+            ),
+            Some(error),
+        ),
+        Err(GravityLoadError::Other(error)) => (None, Some(error)),
+    }
+}
+
+pub(crate) fn try_compute_gravity_auto_load_cases(
+    model: &Model,
+) -> Result<AutoLoadComputeResult, GravityLoadError> {
     model
         .validate_wall_primary_materials()
         .map_err(crate::error::JobError::InvalidInput)?;
@@ -400,7 +441,8 @@ pub fn compute_gravity_auto_load_cases(
             return Err(crate::error::JobError::InvalidInput(format!(
                 "壁版 {}: 取付き壁に梁三方式・任意辺率は適用できません",
                 plate.id.0
-            )));
+            ))
+            .into());
         }
     }
     for plate in model.wall_plates.iter().filter(|p| p.is_attached()) {
@@ -507,7 +549,7 @@ pub fn compute_gravity_auto_load_cases(
 
 fn compute_gravity_auto_load_cases_impl(
     model: &Model,
-) -> Result<AutoLoadComputeResult, crate::error::JobError> {
+) -> Result<AutoLoadComputeResult, GravityLoadError> {
     model
         .validate_attached_slabs_geometry()
         .map_err(|e| crate::error::JobError::InvalidInput(e.to_string()))?;
@@ -518,9 +560,15 @@ fn compute_gravity_auto_load_cases_impl(
         .map_err(crate::error::JobError::InvalidInput)?;
     sepika_load::story_gen::validate_cft_steel_materials(model)
         .map_err(crate::error::JobError::InvalidInput)?;
-    let beam_map = beam_elem_map(model);
-    let mut dl_beam_loads = compute_dl_beam_loads(model)
-        .map_err(|e| crate::error::JobError::InvalidInput(e.to_string()))?;
+    let mut dl_beam_loads = compute_dl_beam_loads(model).map_err(|error| {
+        let reason = JobError::InvalidInput(error.to_string());
+        match error {
+            floor::FloorDistributionError::AttachedSlabSupportUse(_) => {
+                GravityLoadError::DeadSlabSupport(reason)
+            }
+            _ => GravityLoadError::Other(reason),
+        }
+    })?;
     dl_beam_loads.extend(perimeter_beam_loads(model, None)?);
 
     let (mut dl_nodal, mut dl_member) = slab_load_case_content(model, &dl_beam_loads);
@@ -556,7 +604,8 @@ fn compute_gravity_auto_load_cases_impl(
             "壁版 {:?}: 二次支持の循環 {:?}",
             model.wall_plates.iter().map(|p| p.id.0).collect::<Vec<_>>(),
             transfer.cyclic
-        )));
+        ))
+        .into());
     }
     let (sw_nodal, sw_member) =
         sepika_load::self_weight::self_weight_case_content(self_weight_model, &load_cfg)
@@ -571,48 +620,46 @@ fn compute_gravity_auto_load_cases_impl(
     let (dl_nodal, extra_member) = resolve_nodal_to_primary(model, dl_nodal, SPAN_TOL_MM);
     dl_member.extend(extra_member);
 
-    let mut ll_beam_loads = slab_beam_loads_with(
-        model,
-        |slab| slab.live_intensity(LoadPurpose::Frame),
-        false,
-        &beam_map,
-    )
-    .map_err(|e| crate::error::JobError::InvalidInput(e.to_string()))?;
-    ll_beam_loads.extend(perimeter_beam_loads(model, Some(LoadPurpose::Frame))?);
-    let (ll_nodal, ll_member) = slab_load_case_content(model, &ll_beam_loads);
-
-    let mut ls_beam_loads = slab_beam_loads_with(
-        model,
-        |slab| slab.live_intensity(LoadPurpose::Seismic),
-        false,
-        &beam_map,
-    )
-    .map_err(|e| crate::error::JobError::InvalidInput(e.to_string()))?;
-    ls_beam_loads.extend(perimeter_beam_loads(model, Some(LoadPurpose::Seismic))?);
-    let (ls_nodal, ls_member) = slab_load_case_content(model, &ls_beam_loads);
-
+    let mut cases = vec![AutoLoadCaseContent {
+        name: DL_CASE_NAME,
+        kind: LoadCaseKind::Dead,
+        nodal: dl_nodal,
+        member: dl_member,
+    }];
+    for live in compute_live_auto_load_cases(model) {
+        cases.push(live?);
+    }
     Ok(AutoLoadComputeResult {
-        cases: vec![
-            AutoLoadCaseContent {
-                name: DL_CASE_NAME,
-                kind: LoadCaseKind::Dead,
-                nodal: dl_nodal,
-                member: dl_member,
-            },
-            AutoLoadCaseContent {
-                name: LL_FRAME_CASE_NAME,
-                kind: LoadCaseKind::Live,
-                nodal: ll_nodal,
-                member: ll_member,
-            },
-            AutoLoadCaseContent {
-                name: LL_SEISMIC_CASE_NAME,
-                kind: LoadCaseKind::LiveSeismic,
-                nodal: ls_nodal,
-                member: ls_member,
-            },
-        ],
+        cases,
         notices: Vec::new(),
+    })
+}
+
+fn compute_live_auto_load_cases(
+    model: &Model,
+) -> impl Iterator<Item = Result<AutoLoadCaseContent, JobError>> + '_ {
+    let beam_map = beam_elem_map(model);
+    [
+        (LoadPurpose::Frame, LL_FRAME_CASE_NAME, LoadCaseKind::Live),
+        (
+            LoadPurpose::Seismic,
+            LL_SEISMIC_CASE_NAME,
+            LoadCaseKind::LiveSeismic,
+        ),
+    ]
+    .into_iter()
+    .map(move |(purpose, name, kind)| {
+        let mut loads =
+            slab_beam_loads_with(model, |slab| slab.live_intensity(purpose), false, &beam_map)
+                .map_err(|error| JobError::InvalidInput(error.to_string()))?;
+        loads.extend(perimeter_beam_loads(model, Some(purpose))?);
+        let (nodal, member) = slab_load_case_content(model, &loads);
+        Ok(AutoLoadCaseContent {
+            name,
+            kind,
+            nodal,
+            member,
+        })
     })
 }
 
@@ -699,10 +746,12 @@ pub fn clear_failed_tip_seismic_cases(model: &Model, result: &mut AutoLoadComput
         .cases
         .retain(|case| !matches!(case.name, EX_CASE_NAME | EY_CASE_NAME));
     for (_, name) in STANDARD_SEISMIC_AUTO_CASES {
-        if let Some(index) = auto_load_case_index(model, name) {
+        if auto_load_case_index(model, name)
+            .is_some_and(|index| model.load_cases[index].kind == LoadCaseKind::Seismic)
+        {
             result.cases.push(AutoLoadCaseContent {
                 name,
-                kind: model.load_cases[index].kind,
+                kind: LoadCaseKind::Seismic,
                 nodal: Vec::new(),
                 member: Vec::new(),
             });
@@ -1200,6 +1249,7 @@ mod tests {
             gravity.contains("Slab 0") && gravity.contains("荷重支持先が欠落"),
             "{gravity}"
         );
+        assert!(compute_gravity_for_load_sync(&model).0.is_none());
         assert!(model.eq_ignoring_dofmap(&before));
 
         model.slabs[0].plate.loads.clear();
@@ -1349,12 +1399,23 @@ mod tests {
                 ..manual.clone()
             });
         }
-        for (surface, change_kind) in [(false, false), (false, true), (true, true)] {
+        for (surface, change_kind, rename, bad_live_frame) in [
+            (false, false, false, false),
+            (false, true, false, false),
+            (true, false, false, false),
+            (true, true, false, false),
+            (false, false, true, false),
+            (true, false, false, true),
+        ] {
             let mut model = model.clone();
+            let support = model.elements[1].section;
             model.elements[1].section = Some(SectionId(1));
             model.slabs[0].plate.usage = Some(SlabUsage::Classroom);
             if change_kind {
                 model.load_cases[if surface { 1 } else { 0 }].kind = LoadCaseKind::Other;
+            }
+            if rename {
+                model.load_cases[0].name = "改名した固定荷重".into();
             }
             for tip in &mut model.slabs[0].tip_loads {
                 tip.intensity = 3.0;
@@ -1363,6 +1424,14 @@ mod tests {
                 model.slabs[1].tip_loads[0].intensity = 0.0;
             } else {
                 model.slabs[1].plate.loads.clear();
+            }
+            if bad_live_frame {
+                model.slabs[1].plate.usage = Some(SlabUsage::Custom {
+                    floor: 0.0,
+                    beam: 0.0,
+                    frame: 0.001,
+                    seismic: 0.0,
+                });
             }
             model.validate_story_structure_inputs().unwrap();
             assert_eq!(compute_gravity_auto_load_cases(&model).is_err(), surface);
@@ -1380,9 +1449,10 @@ mod tests {
                     "{reason}"
                 );
                 for case in &model.load_cases[..3] {
-                    if surface || case.id == LoadCaseId(0) {
+                    if case.id == LoadCaseId(0) || (bad_live_frame && case.id == LoadCaseId(1)) {
                         assert!(case.member.is_empty(), "{}", case.name);
                         assert_eq!(case.kind, before.load_cases[case.id.index()].kind);
+                        assert_eq!(case.name, before.load_cases[case.id.index()].name);
                     } else {
                         let auto_n: f64 = case
                             .member
@@ -1440,6 +1510,11 @@ mod tests {
                     model.floor_assignment_regions,
                     before.floor_assignment_regions
                 );
+                let rejected = model.clone();
+                assert!(prepare_model_for_analysis(&mut model, &settings, None).is_err());
+                assert!(model.eq_ignoring_dofmap(&rejected));
+                model.elements[1].section = support;
+                assert!(prepare_model_for_analysis(&mut model, &settings, None).is_ok());
             }
         }
     }
@@ -1476,8 +1551,6 @@ mod tests {
         ));
 
         model.slabs.clear();
-        model.load_cases[3].kind = LoadCaseKind::Other;
-        model.load_cases[4].kind = LoadCaseKind::Other;
         model.load_cases[3]
             .nodal
             .push(NodalLoad::auto(NodeId(0), [100.0, 0.0, 0.0, 0.0, 0.0, 0.0]));
@@ -1505,8 +1578,6 @@ mod tests {
             .iter()
             .any(|load| load.source == LoadSource::Manual));
         assert!(model.load_cases[4].nodal.is_empty());
-        assert_eq!(model.load_cases[3].kind, LoadCaseKind::Other);
-        assert_eq!(model.load_cases[4].kind, LoadCaseKind::Other);
     }
 
     #[test]

@@ -393,14 +393,24 @@ impl App {
     }
 
     pub(super) fn invalidate_static_cases(&mut self, affected: &[LoadCaseId]) {
-        let seismic_keys = sepika_job::auto_loads::standard_seismic_auto_cases(&self.core.model)
-            .filter(|(_, case)| affected.contains(&case.id))
-            .map(|(dir, _)| StaticCaseKey::Seismic(dir));
+        self.invalidate_static_cases_with_keys(affected, []);
+    }
+
+    pub(super) fn invalidate_static_cases_with_keys(
+        &mut self,
+        affected: &[LoadCaseId],
+        extra_keys: impl IntoIterator<Item = StaticCaseKey>,
+    ) {
         let keys = affected
             .iter()
             .copied()
             .map(StaticCaseKey::User)
-            .chain(seismic_keys)
+            .chain(
+                affected
+                    .iter()
+                    .filter_map(|id| self.standard_lateral_case(*id)),
+            )
+            .chain(extra_keys)
             .collect();
         let combos = self
             .core

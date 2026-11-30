@@ -43,7 +43,7 @@ impl App {
     /// 算入を無効にして二重計上を防ぐ。
     ///
     pub fn sync_gravity_load_cases_action(&mut self) {
-        use sepika_job::auto_loads::{compute_gravity_auto_load_cases, sync_gravity_and_tip_loads};
+        use sepika_job::auto_loads::{compute_gravity_for_load_sync, sync_gravity_and_tip_loads};
 
         if !self.study_is_main() {
             self.report_error("比較案では入力荷重を変更できません");
@@ -51,21 +51,15 @@ impl App {
         }
         let mut prepared = self.core.model.clone();
         let mut errors = Vec::new();
-        let gravity = match compute_gravity_auto_load_cases(&prepared) {
-            Ok(gravity) => Some(gravity.cases),
-            Err(error) => {
-                sepika_job::prepare::invalidate_design_weights(&mut prepared);
-                errors.push(error.to_string());
-                None
-            }
-        };
-        let gravity_failed = gravity.is_none();
+        let (gravity, error) = compute_gravity_for_load_sync(&prepared);
+        if let Some(error) = error {
+            sepika_job::prepare::invalidate_design_weights(&mut prepared);
+            errors.push(error.to_string());
+        }
         let failures = sync_gravity_and_tip_loads(&mut prepared, gravity);
         if !self.adopt_prepared_model(prepared) {
             self.invalidate_unadopted_loads(&failures);
             errors.push(self.preparation_adoption_error());
-        } else if gravity_failed {
-            self.invalidate_missing_standard_seismic_auto_results();
         }
         errors.extend(self.reject_tip_load_cases(failures));
         if !errors.is_empty() {
@@ -259,15 +253,15 @@ impl App {
         sepika_job::prepare::invalidate_design_weights(&mut self.core.model);
         let gravity = sepika_job::auto_loads::clear_unsynced_gravity_loads(&mut self.core.model);
         self.invalidate_static_cases(&gravity);
-        for (id, _) in tip_failures {
-            self.clear_rejected_tip_loads(*id);
-        }
+        sepika_job::auto_loads::clear_rejected_case_loads(&mut self.core.model, tip_failures);
         self.invalidate_missing_standard_seismic_auto_results();
     }
 
     fn invalidate_missing_standard_seismic_auto_results(&mut self) {
-        let failed: Vec<_> =
-            sepika_job::auto_loads::missing_standard_seismic_auto_cases(&self.core.model).collect();
+        let failed: Vec<_> = sepika_job::auto_loads::standard_seismic_auto_cases(&self.core.model)
+            .filter(|(_, case)| sepika_job::compute::missing_seismic_horizontal_load(case))
+            .map(|(_, case)| case.id)
+            .collect();
         self.invalidate_static_cases(&failed);
     }
 
@@ -320,7 +314,12 @@ impl App {
                     .map(|case| case.id)
             })
             .collect();
-        self.invalidate_static_cases(&affected);
+        let seismic_keys: Vec<_> =
+            sepika_job::auto_loads::standard_seismic_auto_cases(&self.core.model)
+                .filter(|(_, case)| affected.contains(&case.id))
+                .map(|(dir, _)| StaticCaseKey::Seismic(dir))
+                .collect();
+        self.invalidate_static_cases_with_keys(&affected, seismic_keys);
         failures
             .into_iter()
             .map(
@@ -330,18 +329,6 @@ impl App {
                 },
             )
             .collect()
-    }
-
-    fn clear_rejected_tip_loads(&mut self, id: LoadCaseId) {
-        if let Some(case) = self
-            .core
-            .model
-            .load_cases
-            .get_mut(id.index())
-            .filter(|case| case.id == id)
-        {
-            case.replace_tip_loads(Vec::new());
-        }
     }
 
     /// 組合せが参照する水平力欠損ケースの名前を返す。

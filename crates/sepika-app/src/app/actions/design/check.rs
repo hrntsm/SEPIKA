@@ -296,7 +296,10 @@ impl App {
             });
             match distribution {
                 Ok(_) => {}
-                Err(sepika_load::floor::FloorDistributionError::Support(reason)) => {
+                Err(
+                    sepika_load::floor::FloorDistributionError::Support(reason)
+                    | sepika_load::floor::FloorDistributionError::AttachedSlabSupportUse(reason),
+                ) => {
                     blocked_slabs.insert(slab.id);
                     support_errors.push(reason);
                 }

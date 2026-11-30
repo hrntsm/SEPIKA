@@ -7161,6 +7161,7 @@ fn tip_sync_keeps_independent_cases_without_accepting_incomplete_preparation() {
                 ));
             }
             let model = &mut app.core.model;
+            let support = model.elements[3].section;
             model.elements[3].section = Some(column);
             model.slabs[0].tip_loads[0].intensity = 3.0;
             for tip in &mut model.slabs[0].tip_loads[1..] {
@@ -7252,15 +7253,22 @@ fn tip_sync_keeps_independent_cases_without_accepting_incomplete_preparation() {
                 let case = &model.load_cases[id.index()];
                 let previous = &before.load_cases[id.index()];
                 let combo = format!("標準 {}", id.0);
-                if surface || id == b_case {
-                    assert_eq!(
-                        case.nodal.iter().collect::<Vec<_>>(),
-                        previous
-                            .nodal
-                            .iter()
-                            .filter(|load| load.source == LoadSource::Manual)
-                            .collect::<Vec<_>>()
-                    );
+                assert_eq!(
+                    case.nodal
+                        .iter()
+                        .filter(|load| load.source == LoadSource::Manual)
+                        .collect::<Vec<_>>(),
+                    previous
+                        .nodal
+                        .iter()
+                        .filter(|load| load.source == LoadSource::Manual)
+                        .collect::<Vec<_>>()
+                );
+                if id == b_case {
+                    assert!(case
+                        .nodal
+                        .iter()
+                        .all(|load| load.source == LoadSource::Manual));
                     assert_eq!(
                         case.member.iter().collect::<Vec<_>>(),
                         previous
@@ -7321,8 +7329,35 @@ fn tip_sync_keeps_independent_cases_without_accepting_incomplete_preparation() {
                 app.core.scoped.undo.redo(&mut app.core.model);
                 assert!(app.core.model.eq_ignoring_dofmap(&after));
             }
-            app.start_load_case_job(a);
+            app.start_load_case_job(if surface { ll_frame } else { a });
             assert!(app.core.scoped.job.is_none(), "共通準備の失敗を迂回しない");
+            assert!(app
+                .core
+                .scoped
+                .last_error
+                .as_deref()
+                .unwrap()
+                .contains("大梁用途"));
+
+            app.core.model.elements[3].section = support;
+            app.core.scoped.last_error = None;
+            sync(&mut app);
+            assert!(
+                app.core.scoped.last_error.is_none(),
+                "{:?}",
+                app.core.scoped.last_error
+            );
+            app.run_static_all();
+            assert!(
+                app.core.scoped.last_error.is_none(),
+                "{:?}",
+                app.core.scoped.last_error
+            );
+            let results = app.core.scoped.results.as_ref().unwrap();
+            assert!(results
+                .combos
+                .iter()
+                .any(|(combo, _)| combo == "同期拒否のケースに依存"));
         }
     }
 }
@@ -7426,12 +7461,33 @@ fn rejected_tip_invalidates_saved_ai_cases_even_after_changing_kind() {
         assert!(results.combos.iter().all(|(name, _)| name != "EX依存"));
         assert!(results.combos.iter().any(|(name, _)| name == "独立"));
         assert!(app.current_static().is_none());
+        assert_eq!(model.load_cases[ey.index()], before.load_cases[ey.index()]);
+        assert!(results.seismic(SeismicDir::Y).is_some());
+        assert!(results.combos.iter().any(|(name, _)| name == "EY依存"));
+        let after = model.clone();
+        app.core.scoped.undo.undo(&mut app.core.model);
+        assert!(app.core.model.eq_ignoring_dofmap(&before));
+        app.core.scoped.undo.redo(&mut app.core.model);
+        assert!(app.core.model.eq_ignoring_dofmap(&after));
         if full_preparation {
-            assert!(model.load_cases[ey.index()].nodal.is_empty());
-            assert!(results.seismic(SeismicDir::Y).is_none());
-            assert!(results.combos.iter().all(|(name, _)| name != "EY依存"));
             app.start_load_case_job(ex);
             assert!(app.core.scoped.job.is_none());
+            assert!(app
+                .core
+                .scoped
+                .last_error
+                .as_deref()
+                .unwrap()
+                .contains("大梁用途"));
+            app.start_combination_job(0);
+            assert!(app.core.scoped.job.is_none());
+            assert!(app
+                .core
+                .scoped
+                .last_error
+                .as_deref()
+                .unwrap()
+                .contains("大梁用途"));
             let path = test_tmp().join("failed-ai-preserve-edited-kind.ovika");
             app.save_project_to(path.clone());
             assert!(
@@ -7451,9 +7507,6 @@ fn rejected_tip_invalidates_saved_ai_cases_even_after_changing_kind() {
                 app.core.model.load_cases[ex.index()]
             );
             std::fs::remove_file(path).unwrap();
-        } else {
-            assert_eq!(model.load_cases[ey.index()], before.load_cases[ey.index()]);
-            assert!(results.seismic(SeismicDir::Y).is_some());
         }
     }
 }
@@ -12023,14 +12076,132 @@ fn rejected_support_deletion_preserves_preparation_and_result_validity() {
 
 #[test]
 fn preparation_seismic_invalid_coefficient_is_not_a_zero_result() {
+    use sepika_core::model::{LoadCombination, LoadSource, NodalLoad};
+
     let mut app = App::default();
     app.load_model(crate::sample::portal_frame());
     app.generate_stories_action();
+    let ex = app.seismic_case_id(SeismicDir::X).unwrap();
+    let ey = app.seismic_case_id(SeismicDir::Y).unwrap();
+    app.core.model.load_cases[ex.index()]
+        .nodal
+        .push(NodalLoad::manual(
+            NodeId(2),
+            [100.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ));
+    app.core.model.combinations = vec![LoadCombination {
+        name: "EX依存".into(),
+        terms: vec![(ex, 1.0)],
+    }];
+    app.run_static_all();
+    assert!(app.core.scoped.last_error.is_none());
+    let results = app.core.scoped.results.as_ref().unwrap();
+    assert!(results.seismic(SeismicDir::X).is_some() && results.seismic(SeismicDir::Y).is_some());
+    assert!(!results.combos.is_empty());
     app.core.analysis_cfg.c0 = 0.1;
     app.run_preparation();
     let prep = app.core.scoped.preparation.as_ref().unwrap();
     assert!(prep.seismic.is_none());
     assert!(prep.seismic_note.as_ref().unwrap().contains("C0"));
+    for (id, dir) in [(ex, SeismicDir::X), (ey, SeismicDir::Y)] {
+        assert!(app.core.model.load_cases[id.index()]
+            .nodal
+            .iter()
+            .all(|load| load.source == LoadSource::Manual));
+        assert!(app
+            .core
+            .scoped
+            .results
+            .as_ref()
+            .unwrap()
+            .seismic(dir)
+            .is_none());
+    }
+    assert!(app.core.scoped.results.as_ref().unwrap().combos.is_empty());
+    app.run_combination(0);
+    assert!(app
+        .core
+        .scoped
+        .last_error
+        .as_deref()
+        .unwrap()
+        .contains("水平力"));
+}
+
+#[test]
+fn invalid_c0_does_not_change_same_named_custom_loads_or_remove_their_results() {
+    use sepika_core::model::{LoadCaseKind, LoadCombination, LoadSource, NodalLoad};
+    let ex = LoadCaseId(2);
+    for had_ai in [false, true] {
+        let mut app = tip_seismic_app();
+        if !had_ai {
+            app.core.model.slabs[0].tip_loads.clear();
+            app.core.model.load_cases[ex.index()].kind = LoadCaseKind::Other;
+            app.core.analysis_cfg.c0 = 0.15;
+        }
+        app.core.model.load_cases[ex.index()]
+            .nodal
+            .push(NodalLoad::manual(
+                NodeId(2),
+                [100.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ));
+        app.core.model.combinations = vec![LoadCombination {
+            name: "EX参照".into(),
+            terms: vec![(ex, 1.0)],
+        }];
+        app.run_static_all();
+        let results = app.core.scoped.results.as_ref().unwrap();
+        let key = if had_ai {
+            StaticCaseKey::Seismic(SeismicDir::X)
+        } else {
+            StaticCaseKey::User(ex)
+        };
+        assert!(results.statics.iter().any(|(k, _)| *k == key));
+        let (_, previous) = results
+            .combos
+            .iter()
+            .find(|(name, _)| name == "EX参照")
+            .unwrap();
+        let displacement = previous.disp[2][0];
+        assert!(displacement.abs() > 1e-10);
+        if had_ai {
+            assert!(app.core.scoped.undo.run(
+                &mut app.core.model,
+                Box::new(sepika_edit::SetLoadCaseKind {
+                    id: ex,
+                    kind: LoadCaseKind::Other
+                }),
+            ));
+        }
+        let before = app.core.model.load_cases[ex.index()].clone();
+        assert_eq!(
+            before
+                .nodal
+                .iter()
+                .any(|load| load.source == LoadSource::Auto),
+            had_ai
+        );
+        app.core.analysis_cfg.c0 = 0.1;
+        app.run_preparation();
+        let prep = app.core.scoped.preparation.as_ref().unwrap();
+        assert!(prep.seismic_note.as_ref().unwrap().contains("C0"));
+        assert_eq!(app.core.model.load_cases[ex.index()], before);
+        let results = app.core.scoped.results.as_ref().unwrap();
+        assert!(results.statics.iter().any(|(k, _)| *k == key));
+        assert!(results.combos.iter().any(|(name, _)| name == "EX参照"));
+        app.run_combination(0);
+        assert!(app.core.scoped.last_error.is_none());
+        assert!((app.current_static().unwrap().disp[2][0] - displacement).abs() < 1e-10);
+
+        app.core.analysis_cfg.c0 = 0.2;
+        app.run_preparation();
+        let case = &app.core.model.load_cases[ex.index()];
+        assert_eq!((case.id, case.kind), (ex, LoadCaseKind::Seismic));
+        assert!(case
+            .nodal
+            .iter()
+            .any(|load| load.source == LoadSource::Auto));
+    }
 }
 
 #[test]

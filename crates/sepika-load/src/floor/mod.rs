@@ -71,6 +71,7 @@ pub enum FloorDistributionError {
     InvalidBoundary(String),
     InvalidAttachedSlab(String),
     Support(String),
+    AttachedSlabSupportUse(String),
     SelfWeight(String),
     ShortDirectionOnSquare { slab_id: sepika_core::ids::SlabId },
     ShortDirectionRequiresRectangle { slab_id: sepika_core::ids::SlabId },
@@ -82,7 +83,7 @@ impl std::fmt::Display for FloorDistributionError {
             Self::Polygon(error) => error.fmt(f),
             Self::InvalidBoundary(message) => f.write_str(message),
             Self::InvalidAttachedSlab(message) => f.write_str(message),
-            Self::Support(message) => f.write_str(message),
+            Self::Support(message) | Self::AttachedSlabSupportUse(message) => f.write_str(message),
             Self::SelfWeight(message) => f.write_str(message),
             Self::ShortDirectionOnSquare { slab_id } => write!(
                 f,
@@ -284,7 +285,12 @@ fn resolve_distribution_supports(
         return model
             .attached_slab_load_supports(slab)
             .map(Some)
-            .map_err(|e| FloorDistributionError::Support(e.to_string()));
+            .map_err(|error| match error {
+                sepika_core::error::CoreError::AttachedSlabSupportUse { .. } => {
+                    FloorDistributionError::AttachedSlabSupportUse(error.to_string())
+                }
+                other => FloorDistributionError::Support(other.to_string()),
+            });
     }
     if !loads.is_empty() {
         model

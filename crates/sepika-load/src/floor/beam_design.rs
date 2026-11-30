@@ -735,7 +735,13 @@ pub(crate) fn secondary_beam_distribution(
         )?;
         let supports = match resolve_distribution_supports(model, slab, &d.loads) {
             Ok(supports) => supports,
-            Err(FloorDistributionError::Support(reason)) => {
+            Err(error @ FloorDistributionError::AttachedSlabSupportUse(_)) if !issues.local => {
+                return Err(error);
+            }
+            Err(
+                FloorDistributionError::Support(reason)
+                | FloorDistributionError::AttachedSlabSupportUse(reason),
+            ) => {
                 issues.report(&reason)?;
                 failed_slabs.insert(slab.id, reason);
                 None

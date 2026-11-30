@@ -35,7 +35,7 @@ pub type SecondaryKey = SecondaryMemberId;
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SupportIssues {
-    local: bool,
+    pub(crate) local: bool,
     messages: Vec<String>,
     blocked: HashMap<SecondaryKey, String>,
 }

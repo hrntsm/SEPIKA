@@ -60,14 +60,11 @@ pub fn missing_seismic_horizontal_load(case: &LoadCase) -> bool {
         (EY_CASE_NAME, LoadCaseKind::Seismic) => 1,
         _ => return false,
     };
-    !has_auto_horizontal_load(case, axis)
-}
-
-pub(crate) fn has_auto_horizontal_load(case: &LoadCase, axis: usize) -> bool {
-    case.nodal
+    !case
+        .nodal
         .iter()
         .any(|load| load.source == LoadSource::Auto && load.values[axis] != 0.0)
-        || case.member.iter().any(|load| {
+        && !case.member.iter().any(|load| {
             load.source == LoadSource::Auto
                 && load.dir[axis] != 0.0
                 && match load.kind {

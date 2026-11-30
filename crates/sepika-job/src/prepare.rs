@@ -12,8 +12,9 @@ use sepika_element::springs::panel_gen::{
 
 use crate::auto_loads::{
     apply_auto_load_cases, apply_gravity_and_tip_load_sync, apply_tip_loads, auto_load_case_index,
-    clear_failed_tip_seismic_cases, compute_gravity_auto_load_cases,
+    clear_failed_tip_seismic_cases, compute_gravity_auto_load_cases, compute_gravity_for_load_sync,
     compute_seismic_auto_load_cases, compute_tip_load_sync, standard_seismic_case_indices,
+    try_compute_gravity_auto_load_cases, GravityLoadError,
 };
 use crate::error::JobError;
 use crate::settings::AnalysisSettings;
@@ -347,8 +348,8 @@ pub fn prepare_model_for_load_sync(
     } else {
         Ok(())
     };
-    let (mut error, rejected_tips) = if let Err(error) = story_inputs {
-        (JobError::InvalidInput(error), Vec::new())
+    let (mut error, rejected_tips, dead_slab_support) = if let Err(error) = story_inputs {
+        (JobError::InvalidInput(error), Vec::new(), false)
     } else {
         let mut work = model.clone();
         let _ = work.anchorize_secondary_members();
@@ -361,11 +362,14 @@ pub fn prepare_model_for_load_sync(
                 return (Ok(report), Vec::new());
             }
             Err(failure) => {
-                let (error, rejected_tips) = match failure {
-                    PrepareWorkError::Other(error) => (error, Vec::new()),
-                    PrepareWorkError::TipLoads(failures) => {
-                        (JobError::InvalidInput(failures[0].1.clone()), failures)
-                    }
+                let (error, rejected_tips, dead_slab_support) = match failure {
+                    PrepareWorkError::Other(error) => (error, Vec::new(), false),
+                    PrepareWorkError::DeadSlabSupport(error) => (error, Vec::new(), true),
+                    PrepareWorkError::TipLoads(failures) => (
+                        JobError::InvalidInput(failures[0].1.clone()),
+                        failures,
+                        false,
+                    ),
                 };
                 let seismic = compute_seismic_auto_load_cases(model, settings, design_period);
                 let error = if seismic.notices.is_empty() {
@@ -373,11 +377,15 @@ pub fn prepare_model_for_load_sync(
                 } else {
                     JobError::InvalidInput(format!("{error}; {}", seismic.notices.join("; ")))
                 };
-                (error, rejected_tips)
+                (error, rejected_tips, dead_slab_support)
             }
         }
     };
-    let gravity = if rejected_tips.is_empty() {
+    let gravity = if dead_slab_support {
+        // 元モデルでも同じ種類の失敗が起き、LL だけを算定できた場合に限って採用する。
+        let (cases, failure) = compute_gravity_for_load_sync(model);
+        cases.filter(|_| failure.is_some())
+    } else if rejected_tips.is_empty() {
         None
     } else {
         // 作業コピーで生成・更新された部材を元モデルの荷重の参照先には使えない。
@@ -402,6 +410,7 @@ pub fn prepare_model_for_load_sync(
 
 enum PrepareWorkError {
     Other(JobError),
+    DeadSlabSupport(JobError),
     TipLoads(Vec<(LoadCaseId, String)>),
 }
 
@@ -461,7 +470,10 @@ fn prepare_work_model(
         }
     }
     let panels = apply_rigid_zones_and_panels(model).map_err(JobError::InvalidInput)?;
-    let gravity = compute_gravity_auto_load_cases(model)?;
+    let gravity = try_compute_gravity_auto_load_cases(model).map_err(|error| match error {
+        GravityLoadError::DeadSlabSupport(error) => PrepareWorkError::DeadSlabSupport(error),
+        GravityLoadError::Other(error) => PrepareWorkError::Other(error),
+    })?;
     let tips = compute_tip_load_sync(model);
     if !tips.failures.is_empty() {
         return Err(PrepareWorkError::TipLoads(tips.failures));
@@ -603,7 +615,10 @@ fn invalidate_generated_weights(model: &mut Model) {
 /// 失敗した準備で旧自動地震力を使用させない。手入力荷重は保持する。
 pub fn clear_standard_seismic_auto(model: &mut Model) {
     for (_, index) in standard_seismic_case_indices(model).into_iter().flatten() {
-        model.load_cases[index].replace_auto_loads(Vec::new(), Vec::new());
+        let case = &mut model.load_cases[index];
+        if case.kind == sepika_core::model::LoadCaseKind::Seismic {
+            case.replace_auto_loads(Vec::new(), Vec::new());
+        }
     }
 }
 
