@@ -37,6 +37,9 @@ pub fn solve_eigen(
     reducer: &Reducer,
     n_modes: usize,
 ) -> Result<ModalResult, SolveError> {
+    model
+        .validate_load_case_ids()
+        .map_err(SolveError::InvalidInput)?;
     sepika_element::factory::ensure_wall_side_column_analysis(
         model,
         None,
@@ -88,6 +91,9 @@ pub fn solve_eigen_with_solver(
     n_modes: usize,
     solver: &dyn LinearSolver,
 ) -> Result<ModalResult, SolveError> {
+    model
+        .validate_load_case_ids()
+        .map_err(SolveError::InvalidInput)?;
     sepika_element::factory::ensure_wall_side_column_analysis(
         model,
         None,

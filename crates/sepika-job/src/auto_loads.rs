@@ -498,8 +498,6 @@ pub fn compute_auto_load_cases(
 
 /// `cases` の内容を model の同名ケースへ Auto 分として書き込む（無ければ作成）。undo なし。
 pub fn apply_auto_load_cases(model: &mut Model, cases: &[AutoLoadCaseContent]) {
-    use sepika_core::ids::LoadCaseId;
-
     for case in cases {
         if !case
             .nodal
@@ -515,7 +513,9 @@ pub fn apply_auto_load_cases(model: &mut Model, cases: &[AutoLoadCaseContent]) {
             model.load_cases[idx].apply_generated_kind(case.kind);
             model.load_cases[idx].replace_auto_loads(case.nodal.clone(), case.member.clone());
         } else if !empty {
-            let new_id = LoadCaseId(model.load_cases.len() as u32);
+            let Some(new_id) = model.next_load_case_id() else {
+                continue;
+            };
             let mut lc = LoadCase {
                 origin: sepika_core::model::LoadCaseOrigin::Generated,
                 id: new_id,

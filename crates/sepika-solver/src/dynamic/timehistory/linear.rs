@@ -71,6 +71,9 @@ pub fn linear_time_history_with_force_observer(
     record_every: Option<usize>,
     observer: Option<&mut CommittedMemberForcesObserver<'_>>,
 ) -> Result<ResponseResult, SolveError> {
+    model
+        .validate_load_case_ids()
+        .map_err(SolveError::InvalidInput)?;
     validate_wall_connection(model)?;
     crate::common::assemble::validate_global_mass_inputs(model)?;
     sepika_math::parallelism::apply_to_faer();

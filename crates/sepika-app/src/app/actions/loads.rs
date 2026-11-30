@@ -306,14 +306,7 @@ impl App {
     fn reject_auto_load_cases(&mut self, failures: Vec<(LoadCaseId, String)>) -> Vec<String> {
         let affected: Vec<_> = failures
             .iter()
-            .filter_map(|(id, _)| {
-                self.core
-                    .model
-                    .load_cases
-                    .get(id.index())
-                    .filter(|case| case.id == *id)
-                    .map(|case| case.id)
-            })
+            .filter_map(|(id, _)| self.core.model.load_case(*id).map(|case| case.id))
             .collect();
         let seismic_keys: Vec<_> =
             sepika_job::auto_loads::standard_seismic_auto_cases(&self.core.model)
@@ -323,12 +316,10 @@ impl App {
         self.invalidate_static_cases_with_keys(&affected, seismic_keys);
         failures
             .into_iter()
-            .map(
-                |(id, reason)| match self.core.model.load_cases.get(id.index()) {
-                    Some(case) if case.id == id => format!("荷重ケース「{}」: {reason}", case.name),
-                    _ => format!("荷重ケース ID {}: {reason}", id.0),
-                },
-            )
+            .map(|(id, reason)| match self.core.model.load_case(id) {
+                Some(case) => format!("荷重ケース「{}」: {reason}", case.name),
+                _ => format!("荷重ケース ID {}: {reason}", id.0),
+            })
             .collect()
     }
 

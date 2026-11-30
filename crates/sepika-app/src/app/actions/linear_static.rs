@@ -889,10 +889,11 @@ impl App {
 
     fn check_seismic_period_for_synced_case(&self, id: LoadCaseId) -> Result<(), String> {
         if self.core.analysis_cfg.ai_mode == AiMode::SemiPrecise
-            && self.core.model.load_cases[id.index()]
-                .nodal
-                .iter()
-                .any(|load| load.source == sepika_core::model::LoadSource::Auto)
+            && self.core.model.load_case(id).is_some_and(|case| {
+                case.nodal
+                    .iter()
+                    .any(|load| load.source == sepika_core::model::LoadSource::Auto)
+            })
         {
             self.design_seismic_period()?;
         }

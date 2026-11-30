@@ -11,10 +11,9 @@ pub struct SetLoadCaseName {
 
 impl EditCommand for SetLoadCaseName {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let idx = self.id.index();
-        if idx >= model.load_cases.len() || model.load_cases[idx].id != self.id {
+        let Some(idx) = model.load_case_index(self.id) else {
             return Box::new(Noop);
-        }
+        };
         if model.load_cases[idx].name == self.name {
             return Box::new(Noop);
         }
@@ -35,12 +34,6 @@ impl EditCommand for SetLoadCaseName {
     }
 }
 
-/// 荷重ケースが存在すれば添字を返す（`id == 添字` 規約の検証込み）。
-fn load_case_index(model: &Model, lc: LoadCaseId) -> Option<usize> {
-    let idx = lc.index();
-    (idx < model.load_cases.len() && model.load_cases[idx].id == lc).then_some(idx)
-}
-
 /// 節点荷重を荷重ケースへ追加。逆操作は末尾要素の削除。
 /// 1 つの節点に何件でも追加できる（解析では全件が加算される）。
 ///
@@ -56,7 +49,7 @@ pub struct AddNodalLoad {
 
 impl EditCommand for AddNodalLoad {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let Some(idx) = load_case_index(model, self.lc) else {
+        let Some(idx) = model.load_case_index(self.lc) else {
             return Box::new(Noop);
         };
         if self.load.source.is_auto() || !crate::refs::node_exists(model, self.load.node) {
@@ -90,7 +83,7 @@ pub struct SetNodalLoad {
 
 impl EditCommand for SetNodalLoad {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let Some(idx) = load_case_index(model, self.lc) else {
+        let Some(idx) = model.load_case_index(self.lc) else {
             return Box::new(Noop);
         };
         if !crate::refs::node_exists(model, self.load.node) {
@@ -127,7 +120,7 @@ pub struct DeleteNodalLoad {
 
 impl EditCommand for DeleteNodalLoad {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let Some(idx) = load_case_index(model, self.lc) else {
+        let Some(idx) = model.load_case_index(self.lc) else {
             return Box::new(Noop);
         };
         let nodal = &mut model.load_cases[idx].nodal;
@@ -161,7 +154,7 @@ pub struct InsertNodalLoad {
 
 impl EditCommand for InsertNodalLoad {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let Some(idx) = load_case_index(model, self.lc) else {
+        let Some(idx) = model.load_case_index(self.lc) else {
             return Box::new(Noop);
         };
         let nodal = &mut model.load_cases[idx].nodal;
@@ -194,7 +187,7 @@ pub struct AddMemberLoad {
 
 impl EditCommand for AddMemberLoad {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let Some(idx) = load_case_index(model, self.lc) else {
+        let Some(idx) = model.load_case_index(self.lc) else {
             return Box::new(Noop);
         };
         if self.load.source.is_auto() || !crate::refs::elem_exists(model, self.load.elem) {
@@ -240,7 +233,7 @@ pub struct SetMemberLoad {
 
 impl EditCommand for SetMemberLoad {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let Some(idx) = load_case_index(model, self.lc) else {
+        let Some(idx) = model.load_case_index(self.lc) else {
             return Box::new(Noop);
         };
         if !crate::refs::elem_exists(model, self.load.elem) {
@@ -285,7 +278,7 @@ pub struct DeleteMemberLoad {
 
 impl EditCommand for DeleteMemberLoad {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let Some(idx) = load_case_index(model, self.lc) else {
+        let Some(idx) = model.load_case_index(self.lc) else {
             return Box::new(Noop);
         };
         let member = &mut model.load_cases[idx].member;
@@ -319,7 +312,7 @@ pub struct InsertMemberLoad {
 
 impl EditCommand for InsertMemberLoad {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let Some(idx) = load_case_index(model, self.lc) else {
+        let Some(idx) = model.load_case_index(self.lc) else {
             return Box::new(Noop);
         };
         let member = &mut model.load_cases[idx].member;

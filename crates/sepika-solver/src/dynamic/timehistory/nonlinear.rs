@@ -124,6 +124,9 @@ pub fn nonlinear_time_history_with_force_observer(
     cfg: NonlinearThCfg,
     observer: Option<&mut CommittedMemberForcesObserver<'_>>,
 ) -> Result<ResponseResult, SolveError> {
+    model
+        .validate_load_case_ids()
+        .map_err(SolveError::InvalidInput)?;
     crate::common::assemble::validate_global_mass_inputs(model)?;
     sepika_math::parallelism::apply_to_faer();
 
@@ -168,6 +171,10 @@ pub fn nonlinear_time_history_with_prepared_elements(
         sepika_element::factory::AnalysisKind::TimeHistory
     );
     assert_eq!(elements.basis(), StrengthBasis::Nominal);
+    elements
+        .model()
+        .validate_load_case_ids()
+        .map_err(SolveError::InvalidInput)?;
     crate::common::assemble::validate_global_mass_inputs(elements.model())?;
     sepika_math::parallelism::apply_to_faer();
     run_nonlinear_time_history(
