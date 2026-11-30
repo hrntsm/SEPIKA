@@ -356,6 +356,8 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                 .unwrap_or("⚠ 要再計算です。解析または検定を再実行してください。"),
         );
     }
+    ui.label(sepika_design_jp::MEMBER_TORSION_CHECK_SCOPE);
+
     struct CheckRow {
         elem: sepika_core::ids::ElemId,
         pos: f64,

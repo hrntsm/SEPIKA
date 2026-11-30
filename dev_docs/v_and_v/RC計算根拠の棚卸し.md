@@ -2,6 +2,8 @@
 
 確認日 2026-11-22。RCの採用原典と維持する解析モデルは[ADR 0147](../adr/0147-rc-calculation-sources.md)による。この棚卸しでは資料の掲載範囲、現行方式との差、未確認の適用条件を記録した。算定の実装と保存形式の変更は各Issueで扱う。
 
+ねじり検定の調査・追跡先は棚卸し時点の記録。RCの通常・終局検定で材軸ねじりを対象外としたため、[#1548](https://github.com/hrntsm/SEPIKA/issues/1548) と [#1888](https://github.com/hrntsm/SEPIKA/issues/1888) は継続しない。[ADR 0189](../adr/0189-member-torsion-outside-design-checks.md)
+
 ## 採用原典
 
 - **技術基準解説書** — 『2025年版 建築物の構造関係技術基準解説書』第2版第1刷。法令・告示は同書の掲載箇所と条項を対応づける。

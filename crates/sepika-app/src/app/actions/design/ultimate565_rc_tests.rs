@@ -328,7 +328,14 @@ fn rc_ultimate_table_and_bond_hover_distinguish_disabled_and_unavailable_bond() 
         );
         assert!(labels.iter().any(|label| label == "必要延長"), "{labels:?}");
         assert!(labels.iter().any(|label| label == verdict), "{labels:?}");
+        let scope = "材軸ねじりとそれを含む組合せは検定対象外";
+        assert!(labels.iter().any(|label| label == scope), "{labels:?}");
+        assert!(
+            labels.iter().any(|label| label == "照査項目の判定"),
+            "{labels:?}"
+        );
         let check = &app.compute_ultimate_checks().unwrap()[0];
+        assert!(check.detail.contains(scope), "{check:?}");
         if include_bond {
             assert!(check.bond_stress.is_none() && check.bond_margin.is_nan());
         } else {

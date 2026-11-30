@@ -172,6 +172,7 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
     ui.label(
         demand_source_note(app).unwrap_or_else(|reason| format!("需要由来は未検定: {reason}")),
     );
+    ui.label(sepika_design_jp::MEMBER_TORSION_CHECK_SCOPE);
     ui.label(if app.core.ultimate_use_pushover {
         "終局せん断には、採用ステップの危険断面フェース間の確定内力が必要です。保存応答に記録がなければ増分解析を再実行して採用ステップを指定してください。"
     } else {
@@ -208,7 +209,7 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
                 if ng == 0 && unchecked == 0 {
                     ui.colored_label(
                         crate::theme::GOOD_GREEN,
-                        "対象部材の限定検定 OK（全体判定は未完了）",
+                        "照査した項目に不適合なし（部材全体の判定ではありません）",
                     );
                 }
             });
@@ -234,7 +235,7 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
             };
             ui.label(demand_note);
             if mode == UltimateDemandMode::ConfirmedTotal {
-                ui.label("せん断余裕度は軸別の Qsu/|Qtotal|。軸表示なしは強軸。材軸ねじりとの組合せは未評価。");
+                ui.label("せん断余裕度は軸別の Qsu/|Qtotal|。軸表示なしは強軸。");
             }
             if include_bond {
                 ui.label("付着余裕度は Kfb/τD。「一部」は算定済みの範囲だけの値です。必要延長はカットオフ筋の別判定です。付着の欄にカーソルを合わせると詳細を確認できます。");
@@ -253,7 +254,7 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
                     Col::num("Kfb[N/mm²]"),
                     Col::wide_num("付着余裕度"),
                     Col::wide_num("必要延長"),
-                    Col::label("検定結果"),
+                    Col::label("照査項目の判定"),
                 ],
                 checks.len(),
                 |row| {
@@ -360,7 +361,8 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
                             ui.colored_label(crate::theme::UI_MUTED, "未検定")
                                 .on_hover_text(reason);
                         } else if c.ok {
-                            ui.colored_label(crate::theme::GOOD_GREEN, "OK");
+                            ui.colored_label(crate::theme::GOOD_GREEN, "照査項目 OK")
+                                .on_hover_text(&c.detail);
                         } else {
                             ui.colored_label(crate::theme::ERROR_RED, "NG")
                                 .on_hover_text(&c.detail);

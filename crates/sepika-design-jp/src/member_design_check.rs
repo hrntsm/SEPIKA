@@ -145,7 +145,7 @@ pub enum RcColumnLongTermShearInput<'a> {
 #[derive(Clone, Debug, Default)]
 pub struct MemberDesignCheckReport {
     /// 部材断面検定（危険断面位置を含む）。
-    /// RCでねじりモーメントが非零または非有限の位置には未算定行を返す。
+    /// 材軸ねじりとそれを含む組合せを含まない。
     pub member_checks: Vec<(ElemId, f64, CheckOutcome)>,
     /// RC柱の短期圧縮靱性推奨の付記。長期は空で、許容応力度の検定比・合否に含めない。
     pub rc_column_ductility_advisories: Vec<RcColumnDuctilityAdvisory>,
@@ -243,28 +243,13 @@ fn frame_check_target(elem: &ElementData) -> bool {
     matches!(elem.kind, ElementKind::Beam | ElementKind::Brace { .. })
 }
 
-/// RC部材の断面力に対する材軸ねじりの未算定理由を返す。厳密にゼロのMxは対象外とする。
-pub fn concrete_member_torsion_reason(
-    structure: StructureKind,
-    &MemberForcesAt {
-        n,
-        qy,
-        qz,
-        mx,
-        my,
-        mz,
-        ..
-    }: &MemberForcesAt,
-) -> Option<&'static str> {
-    if !matches!(structure, StructureKind::Rc) || mx == 0.0 {
-        return None;
-    }
-    if !mx.is_finite() {
-        Some("ねじりモーメントMxが非有限のため、応力度検定は未算定です")
-    } else if [n, qy, qz, my, mz].into_iter().all(|force| force == 0.0) {
-        Some("純ねじり（Mx）が作用しています。ねじりの許容耐力と適用条件が未確定のため、応力度検定は未算定です")
+pub(crate) fn member_torsion_exclusion_reason(forces: &MemberForcesAt) -> Option<&'static str> {
+    if !forces.mx.is_finite() {
+        Some("ねじりモーメントMxが非有限です。材軸ねじりとそれを含む組合せは検定対象外です")
+    } else if forces.mx != 0.0 {
+        Some("ねじりモーメントMxが作用しています。材軸ねじりとそれを含む組合せは検定対象外です")
     } else {
-        Some("ねじりモーメントMxが作用しています。ねじりと他の断面力が同時に作用する場合の検定条件が未確定のため、応力度検定は未算定です")
+        None
     }
 }
 
@@ -305,12 +290,12 @@ pub fn strength_outcomes(
 
 pub(crate) fn combine_incomplete_reasons(
     incomplete: Option<String>,
-    torsion: Option<&str>,
+    additional: Option<&str>,
 ) -> Option<String> {
-    match (incomplete, torsion) {
-        (Some(incomplete), Some(torsion)) => Some(format!("{incomplete}。{torsion}")),
+    match (incomplete, additional) {
+        (Some(incomplete), Some(additional)) => Some(format!("{incomplete}。{additional}")),
         (Some(incomplete), None) => Some(incomplete),
-        (None, torsion) => torsion.map(str::to_owned),
+        (None, additional) => additional.map(str::to_owned),
     }
 }
 
@@ -644,8 +629,11 @@ fn run_member_design_checks_impl(
             .and_then(|shear| shear.as_ref().ok())
             .map(crate::rc::recovered_long_shear_detail)
             .unwrap_or_default();
-        let torsion_reason =
-            |forces: &MemberForcesAt| concrete_member_torsion_reason(structure, forces);
+        let rc_torsion_reason = |forces: &MemberForcesAt| {
+            (structure == StructureKind::Rc)
+                .then(|| member_torsion_exclusion_reason(forces))
+                .flatten()
+        };
         let length = model.member_length(elem);
         let kind = MemberKind::try_of_element(elem, model);
         let normal_frame = matches!(kind, Ok(MemberKind::Girder | MemberKind::Column));
@@ -700,7 +688,7 @@ fn run_member_design_checks_impl(
                     crate::CheckOutcome::Skipped {
                         reason: format!("{reason}{recovered_shear_detail}"),
                     },
-                    torsion_reason(&MemberForcesAt::from_local(*pos, *forces)),
+                    member_torsion_exclusion_reason(&MemberForcesAt::from_local(*pos, *forces)),
                 );
             }
             if long_term_shear.is_some() {
@@ -1467,7 +1455,8 @@ fn run_member_design_checks_impl(
                 let reason = format!("RC柱の長期せん断は未算定です（{issue}）");
                 check_incomplete = combine_incomplete_reasons(check_incomplete, Some(&reason));
             }
-            let mut incomplete = combine_incomplete_reasons(check_incomplete, torsion_reason(&mfa));
+            let mut incomplete =
+                combine_incomplete_reasons(check_incomplete, rc_torsion_reason(&mfa));
             if long_term_shear.is_some() || column_geometry.is_some() {
                 if let Some((_, reason)) = column_face_issues.iter().find(|(xi, _)| *xi == pos) {
                     incomplete = combine_incomplete_reasons(incomplete, Some(reason));

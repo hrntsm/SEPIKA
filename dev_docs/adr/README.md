@@ -252,6 +252,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0186](0186-unify-symmetric-h-section-shapes.md) | accepted | 上下対称H形断面を製法で分類しない |
 | [0187](0187-remove-quantity-takeoff.md) | accepted | 概算数量積算を廃止し、構造計算用の重量を維持する |
 | [0188](0188-planar-lumped-mass-single-diaphragm.md) | accepted | 二次元質点系の自動生成は各階一剛床とし、線形せん断型は層 Q/δ を用いる |
+| [0189](0189-member-torsion-outside-design-checks.md) | accepted | 材軸ねじりを部材検定の対象にしない |
 
 ## 規約
 

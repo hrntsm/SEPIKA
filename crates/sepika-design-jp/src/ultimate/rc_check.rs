@@ -39,7 +39,8 @@ use super::rc_strength::{biaxial_margin, column_mu, member_shear_strength};
 const BEAM_SHEAR_UPPER_BOUND_UNVERIFIED: &str =
     "ultimate_beam_hinge_shear_upper_bound_unverified: 保証設計の要求せん断力を過小評価しない曲げ耐力側の強度・係数を確認できません";
 
-/// 1 部材分の終局検定結果。未検定で算定条件を確認できない値は NaN とする。
+/// 1 部材分の終局検定結果。材軸ねじりとそれを含む組合せは対象外。
+/// 未検定で算定条件を確認できない値は NaN とする。
 #[derive(Clone, Debug)]
 pub struct UltimateCheck {
     /// 部材 ID。
@@ -82,7 +83,7 @@ pub struct UltimateCheck {
     pub bond_margin: f64,
     /// 軸終局耐力（柱のみ Some）。
     pub axial: Option<RcAxialUltimate>,
-    /// 有効にした照査がすべて成立した場合だけ true。
+    /// 対象範囲内の有効な照査がすべて成立した場合だけ true。部材全体の適合を示さない。
     pub ok: bool,
     /// 部材・重力用途・組合せを付記した未検定理由。採用した方式で NG の部材では `None`。
     pub unchecked_reason: Option<String>,
@@ -1455,6 +1456,8 @@ pub fn collect_rc_ultimate_checks(
             if let Some(by_direction) = &check.beam_hinge_shear {
                 by_direction.append_detail(&mut check.detail);
             }
+            check.detail.push('。');
+            check.detail.push_str(crate::MEMBER_TORSION_CHECK_SCOPE);
             out.push(check);
         }
     }
