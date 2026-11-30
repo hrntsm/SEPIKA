@@ -1,12 +1,12 @@
 //! 質点系モデルの生成（静解析の線形ばね／増分のトリリニア）。
 
 use crate::error::{JobError, JobResult};
+use sepika_core::dof::structural_nodes;
 use sepika_core::model::{Layer, Model};
 use sepika_core::units::GRAVITY_MM_S2;
 use sepika_design_jp::secondary::eccentricity::{center_of_rigidity, eccentricity};
 use sepika_design_jp::secondary::eccentricity_analysis::{
-    column_stiffnesses_from_analysis, planar_column_horizontal_stiffnesses,
-    validate_rigidity_column_sections,
+    column_stiffnesses_from_analysis, validate_rigidity_column_sections,
 };
 use sepika_design_jp::secondary::story_rigidity::{
     coupling_reason, story_rigidity_requiring_coupled_analysis, RigidFloorStoryRigidity,
@@ -37,7 +37,8 @@ pub struct LumpedMassBuildInput<'a> {
     pub po_y: Option<&'a PushoverResult>,
 }
 
-/// ダンパー指定・生成質量の整合を検証し、質点系を生成する。不備は `InvalidInput`。
+/// 立体モデルから質点系を生成する。二次元は各階一剛床、線形せん断型は層 Q/δ のみ。
+/// 床条件、ダンパー指定又は生成質量に不備があれば `InvalidInput`。
 pub fn build_lumped_mass(inp: LumpedMassBuildInput<'_>) -> JobResult<LumpedMassModel> {
     inp.model
         .validate_wall_primary_materials()
@@ -49,12 +50,109 @@ pub fn build_lumped_mass(inp: LumpedMassBuildInput<'_>) -> JobResult<LumpedMassM
     inp.model
         .validate_damper_mass_placement()
         .map_err(JobError::InvalidInput)?;
+    if inp.dim == StickDim::Planar {
+        validate_planar_lumped_floors(inp.model)?;
+        if inp.model_type == LumpedMassType::EquivalentShear
+            && !inp.nonlinear
+            && inp.source != LumpedStiffnessSource::StoryQd
+        {
+            return Err(JobError::InvalidInput(
+                "二次元線形せん断型の層剛性は層 Q/δ のみを指定できます".into(),
+            ));
+        }
+    }
     let result = build_lumped_mass_inner(inp);
     if inp.nonlinear {
         result.map_err(|error| identification_error(&inp, inp.dir, error))
     } else {
         result
     }
+}
+
+/// 二次元質点系の自動生成に必要な階・剛床を確認する。対象外の階と理由を返す。
+pub fn validate_planar_lumped_floors(model: &Model) -> JobResult<()> {
+    let invalid =
+        |reason| JobError::InvalidInput(format!("二次元質点系を生成できません。{reason}"));
+    let levels = model.story_level_diagnostics();
+    if !levels.is_empty() {
+        return Err(invalid(levels.join(" / ")));
+    }
+    let mut floor_owners = vec![None; model.nodes.len()];
+    for story in &model.stories {
+        let mut diaphragms = model.diaphragms_of(story.id);
+        let Some(floor) = diaphragms.next() else {
+            return Err(invalid(format!("階 {} に剛床がありません", story.name)));
+        };
+        if diaphragms.next().is_some() {
+            return Err(invalid(format!("階 {} に剛床が複数あります", story.name)));
+        }
+        for &id in std::iter::once(&floor.master).chain(floor.slaves) {
+            let Some(owner) = floor_owners.get_mut(id.index()).filter(|_| {
+                model.node(id).is_some_and(|node| {
+                    id == floor.master || model.on_diaphragm_level(story.id, node.coord[2])
+                })
+            }) else {
+                return Err(invalid(format!(
+                    "階 {} の剛床節点 {} が存在しないか、構造基準レベル上にありません",
+                    story.name, id.0
+                )));
+            };
+            if owner.is_some_and(|other| other != story.id) {
+                return Err(invalid(format!(
+                    "階 {} の剛床節点 {} が別の階の剛床にも属しています",
+                    story.name, id.0
+                )));
+            }
+            *owner = Some(story.id);
+        }
+    }
+    for (index, structural) in structural_nodes(model).into_iter().enumerate() {
+        let node = &model.nodes[index];
+        if !structural
+            || floor_owners[index]
+                .is_some_and(|story| model.on_diaphragm_level(story, node.coord[2]))
+        {
+            continue;
+        }
+        if let Some(story) = model
+            .stories
+            .iter()
+            .find(|story| model.on_diaphragm_level(story.id, node.coord[2]))
+        {
+            return Err(invalid(format!(
+                "階 {} の構造節点 {} が剛床に属していません",
+                story.name, node.id.0
+            )));
+        }
+    }
+    let owners = model.node_stories();
+    let owner = |node: &sepika_core::ids::NodeId| {
+        owners
+            .get(node.index())
+            .copied()
+            .flatten()
+            .filter(|story| story.index() < model.stories.len())
+    };
+    for region in &model.floor_regions {
+        let Some(story) = region.boundary.iter().find_map(owner) else {
+            return Err(invalid(format!(
+                "床領域 {} の所属階を特定できません",
+                region.id.0
+            )));
+        };
+        if !region
+            .boundary
+            .iter()
+            .all(|node| floor_owners.get(node.index()).copied().flatten() == Some(story))
+        {
+            return Err(invalid(format!(
+                "階 {} の床領域 {} が剛床に属していません",
+                model.stories[story.index()].name,
+                region.id.0
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn identification_error(
@@ -122,7 +220,7 @@ fn build_planar(inp: LumpedMassBuildInput<'_>) -> JobResult<LumpedMassModel> {
         Ok(lm)
     } else {
         let res = static_of(&inp, inp.dir)?;
-        let k = story_stiffness(inp.model, res, inp.dir, inp.source)?;
+        let k = planar_story_stiffness(inp.model, res, inp.dir)?;
         let mut stories = Vec::new();
         for (layer, &ki) in inp.model.layers().iter().zip(k.iter()) {
             stories.push(StoryStick {
@@ -133,7 +231,6 @@ fn build_planar(inp: LumpedMassBuildInput<'_>) -> JobResult<LumpedMassModel> {
             });
         }
         let mut lm = LumpedMassModel::from_stories(LumpedMassType::EquivalentShear, stories);
-        lm.stiffness_source = inp.source;
         lm.dir = inp.dir;
         lm.nonlinear = false;
         Ok(lm)
@@ -382,43 +479,19 @@ fn layer_inertia(layer: &Layer) -> JobResult<f64> {
     Ok(j)
 }
 
-fn story_stiffness(
-    model: &Model,
-    res: &StaticOnce,
-    dir: SeismicDir,
-    source: LumpedStiffnessSource,
-) -> JobResult<Vec<f64>> {
-    let layers = model.layers();
-    let mut k = Vec::with_capacity(layers.len());
-    match source {
-        LumpedStiffnessSource::StoryQd => {
-            let drifts = story_drifts(model, res, dir);
-            let shears = story_shears(model, res, dir)?;
-            for (q, d) in shears.iter().zip(drifts.iter()) {
-                if d.abs() < 1e-9 {
-                    return Err(JobError::InvalidInput(
-                        "層間変位がほぼ 0 のため層剛性 K=Q/δ を算定できません".into(),
-                    ));
-                }
-                k.push(q.abs() / d.abs());
+fn planar_story_stiffness(model: &Model, res: &StaticOnce, dir: SeismicDir) -> JobResult<Vec<f64>> {
+    story_shears(model, res, dir)?
+        .into_iter()
+        .zip(story_drifts(model, res, dir))
+        .map(|(q, d)| {
+            if d.abs() < 1e-9 {
+                return Err(JobError::InvalidInput(
+                    "層間変位がほぼ 0 のため層剛性 K=Q/δ を算定できません".into(),
+                ));
             }
-        }
-        LumpedStiffnessSource::ColumnKi => {
-            for layer in &layers {
-                let cols = planar_column_horizontal_stiffnesses(model, layer.top, res, dir)
-                    .map_err(JobError::InvalidInput)?;
-                let sum: f64 = cols.iter().sum();
-                if sum <= 0.0 {
-                    return Err(JobError::InvalidInput(format!(
-                        "階 {} の柱剛性合計が 0 です",
-                        layer.name
-                    )));
-                }
-                k.push(sum);
-            }
-        }
-    }
-    Ok(k)
+            Ok(q.abs() / d.abs())
+        })
+        .collect()
 }
 
 fn story_drifts(model: &Model, res: &StaticOnce, dir: SeismicDir) -> Vec<f64> {
@@ -531,7 +604,7 @@ mod tests {
 
     #[test]
     fn planar_linear_requires_static() {
-        let model = Model::default();
+        let model = two_story_column_model();
         let err =
             build_lumped_mass(input(&model, StickDim::Planar, SeismicDir::X, false)).unwrap_err();
         assert!(err.to_string().contains("EX"), "{err}");
@@ -539,7 +612,7 @@ mod tests {
 
     #[test]
     fn planar_nonlinear_requires_pushover() {
-        let model = Model::default();
+        let model = two_story_column_model();
         let err =
             build_lumped_mass(input(&model, StickDim::Planar, SeismicDir::Y, true)).unwrap_err();
         assert!(err.to_string().contains("Y"), "{err}");
@@ -1034,7 +1107,7 @@ mod tests {
     }
 
     #[test]
-    fn torsional_cancellation_between_two_diaphragms_holds_lumped_mass_generation() {
+    fn torsional_cancellation_between_two_levels_holds_spatial_lumped_mass_generation() {
         use sepika_core::dof::Dof;
         use sepika_core::ids::{ElemId, NodeId, StoryId};
         use sepika_core::model::Constraint;
@@ -1077,10 +1150,10 @@ mod tests {
             common_rotation.disp[id][Dof::Uy as usize] = displacement;
             common_rotation.disp[id][Dof::Rz as usize] = 0.00005;
         }
-        for (dim, source) in [
-            (StickDim::Planar, LumpedStiffnessSource::ColumnKi),
-            (StickDim::Spatial, LumpedStiffnessSource::ColumnKi),
-            (StickDim::Spatial, LumpedStiffnessSource::StoryQd),
+        let dim = StickDim::Spatial;
+        for source in [
+            LumpedStiffnessSource::ColumnKi,
+            LumpedStiffnessSource::StoryQd,
         ] {
             let mut inp = input(&model, dim, SeismicDir::Y, false);
             inp.source = source;

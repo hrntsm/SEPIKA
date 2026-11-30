@@ -731,7 +731,7 @@ docs deployはPRでは適用外のskipであり、公開サイトへのdeploy成
 
 ## シェル解析の廃止（#2033）
 
-[モデル読込の回帰](../../crates/sepika-app/src/app/frame_node_count_tests.rs)は、現行の要素種別にない `Shell` を含む入力の復号に失敗し、開いていたモデル・成果・編集履歴を保持することを確認する。通常入力の回帰は[床板の物理質量](../../crates/sepika-job/tests/slab_physical_mass.rs)、[床板付き大梁を考慮するRC柱の検定](../../crates/sepika-design-jp/tests/rc_column_mechanism.rs)、[複数剛床](../../crates/sepika-job/tests/planar_column_ki_torsional_cancellation.rs)、[壁版の重量](../../crates/sepika-job/tests/wall_weight_partition.rs)を参照。
+[モデル読込の回帰](../../crates/sepika-app/src/app/frame_node_count_tests.rs)は、現行の要素種別にない `Shell` を含む入力の復号に失敗し、開いていたモデル・成果・編集履歴を保持することを確認する。通常入力の回帰は[床板の物理質量](../../crates/sepika-job/tests/slab_physical_mass.rs)、[床板付き大梁を考慮するRC柱の検定](../../crates/sepika-design-jp/tests/rc_column_mechanism.rs)、[複数剛床](../../crates/sepika-job/tests/planar_lumped_floor_scope.rs)、[壁版の重量](../../crates/sepika-job/tests/wall_weight_partition.rs)を参照。
 
 ## レポート目録
 
@@ -1187,8 +1187,9 @@ Issue #879の重点項目→入口・ハーネス・独立値は[詳細記録](�
 | 1698 | 方向間で連成する層の設計方向と正負載荷 | 独立Python / sepika-design-jp / sepika-app | 弾性立体解析、増分釣合い、塑性上下界、設計値の保留 | [再現と現行経路](方向間で連成する層の設計載荷_Issue1698_照合記録.md#再現と現行経路) | 二次設計 | 🔶（対象有限例のVerification。設計採用は個別根拠が必要） |
 | 1595 / 1680 | ねじれによる柱の層間変位相殺と偏心率 | sepika-design-jp / sepika-solver / sepika-app / sepika-job | tests/torsional_cancellation_eccentricity.rs、summary.rs、stiffness_ratio.rs、lumped_mass.rs | [独立釣合いと修正後の公開経路](ねじれで柱の層間変位が相殺される場合の偏心率_Issue1595_照合記録.md#1680-の修正後の照合) | 二次設計 | 🔶（単一剛床での算定保留。並進架構等による再評価・Validation未） |
 | 1683 | 複数剛床の柱の層間変位相殺 | sepika-design-jp / sepika-solver | tests/multi_floor_torsional_cancellation.rs | [一様変位と線形応答の照合](複数剛床と床面内変形による柱の層間変位相殺_Issue1683_照合記録.md#再現と未確認の範囲) | 二次設計 | 🔶（複数剛床1例の柱比とRe・Fesの算定可否。シェル床は廃止前の履歴。設計値の採用・Validation未） |
-| 1701 / 1705 | 複数剛床の2次元質点系層剛性 | sepika-job / sepika-solver | tests/planar_column_ki_torsional_cancellation.rs、lumped_mass.rs | [公開入口と独立並進対照](複数剛床とシェル床の二次元質点系層剛性_Issue1701_照合記録.md#再現) | 動的解析 | 🔶（複数剛床1例の診断付き保留・層ばね・1自由度周期。シェル床は廃止前の履歴。時刻歴応答・Validation未） |
-| 1706 | 複数剛床への地震用重量と物理質量の帰属 | sepika-job / sepika-load / sepika-solver | tests/planar_column_ki_torsional_cancellation.rs、tests/seismic_freshness.rs | [公開準備からの再現](複数剛床の代表節点と地震用重量_Issue1706_照合記録.md#再現と未確認範囲) | 荷重・動的解析 | 🔶（1層2剛床の準備と独立対照。立体の動的応答・Validation未） |
+| 1701 / 1705 | 複数剛床の2次元質点系層剛性 | sepika-job / sepika-solver | 廃止前の統合試験、lumped_mass.rs | [公開入口と独立並進対照](複数剛床とシェル床の二次元質点系層剛性_Issue1701_照合記録.md#再現) | 動的解析 | 🔶（複数剛床1例の診断付き保留・層ばね・1自由度周期。シェル床は廃止前の履歴。時刻歴応答・Validation未） |
+| 1706 | 複数剛床への地震用重量と物理質量の帰属 | sepika-job / sepika-load / sepika-solver | tests/planar_lumped_floor_scope.rs、tests/seismic_freshness.rs | [公開準備からの再現](複数剛床の代表節点と地震用重量_Issue1706_照合記録.md#再現と未確認範囲) | 荷重・動的解析 | 🔶（1層2剛床の準備と独立対照。立体の動的応答・Validation未） |
+| 2069 / 2076 | 二次元質点系の自動生成の床条件と層剛性 | sepika-job / sepika-app | tests/planar_lumped_floor_scope.rs、lumped_mass.rs | [独立対照と観測](二次元質点系の床条件と層剛性_Issue2069_2076_検証.md#独立対照と観測) | 動的解析 | 🔶（線形1層の数値対照、診断、保存契約。実建物・実験Validation未） |
 | 718 | Fes 算定不能の伝播 | sepika-design-jp / sepika-app / sepika-job | secondary/holding_capacity・stiffness_ratio・eccentricity、summary、actions/design/holding、lumped_mass | [独立期待値と直接入口](Fes算定不能の伝播_Issue718_2026-10.md#独立期待値と直接入口) | 横断 | 🔶（Scope 内の自動 Verification 成功、手動 GUI・原典/Validation・最終ゲートは未確認） |
 | 15 | プッシュオーバー | sepika-solver / sepika-job / sepika-app / sepika-mcp | nonlinear/pushover/driver.rs・tests.rs / compute.rs | [Issue433既存増分回帰](弧長法削除と既存増分回帰_Issue433_2026-10.md#既存回帰と観測)、[柱4材端の形成荷重（#1160）](剛域_保有水平耐力_系レベル検証.md#柱4材端の形成荷重を独立に照合する模型) | P5 | 🔶（弧長削除、固有材端の初回降伏の識別、1層門形架構の柱4材端でVerification。4方向等は未検証） |
 | 15a | 壁単体の確定step応答 | sepika-solver / sepika-app / sepika-job / sepika-mcp | nonlinear/pushover/wall_response.rs・tests.rs, tests/wall_model.rs, ultimate_demand.rs, job/pushover.rs | [Issue443検証](壁の確定ステップ応答_Issue443_2026-10.md)の試験対応表 | — | ✅（Scope内Verification） |

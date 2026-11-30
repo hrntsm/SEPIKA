@@ -4,14 +4,12 @@
 //! 方向間連成が疑われる層の剛性評価は [`super::story_rigidity`] に従う。
 
 use sepika_core::dof::Dof;
-use sepika_core::ids::{ElemId, NodeId, StoryId};
+use sepika_core::ids::{NodeId, StoryId};
 use sepika_core::model::{ElementData, Model};
 use std::collections::HashMap;
 
 use super::story_columns::{analysis_story_columns, story_layer, StoryColumn};
-use super::story_rigidity::{
-    coupling_reason, story_rigidity_requiring_coupled_analysis, ROUND_OFF,
-};
+use super::story_rigidity::{coupling_reason, story_rigidity_requiring_coupled_analysis};
 use sepika_element::transform::LocalFrame;
 use sepika_solver::statics::analysis::SeismicDir;
 use sepika_solver::statics::linear::StaticOnce;
@@ -51,8 +49,8 @@ pub fn column_stiffnesses_from_analysis(
     res_y: &StaticOnce,
 ) -> Result<Vec<ColumnStiffness>, String> {
     let columns = analysis_story_columns(model, story)?;
-    let x = horizontal_stiffnesses(model, story, &columns, res_x, SeismicDir::X, false)?;
-    let y = horizontal_stiffnesses(model, story, &columns, res_y, SeismicDir::Y, false)?;
+    let x = horizontal_stiffnesses(model, story, &columns, res_x, SeismicDir::X)?;
+    let y = horizontal_stiffnesses(model, story, &columns, res_y, SeismicDir::Y)?;
     Ok(columns
         .iter()
         .zip(x)
@@ -77,19 +75,7 @@ pub fn column_horizontal_stiffnesses(
     direction: SeismicDir,
 ) -> Result<Vec<f64>, String> {
     let columns = analysis_story_columns(model, story)?;
-    horizontal_stiffnesses(model, story, &columns, response, direction, false)
-}
-
-/// 二次元線形せん断型の「柱 ki」に用いる指定方向の柱水平剛性 [N/mm] を返す。
-/// 単一剛床による照合ができない層では、加力方向の層間変位が柱間で一致せず、又は直交方向の層間変位が 0 でなければ Err。
-pub fn planar_column_horizontal_stiffnesses(
-    model: &Model,
-    story: StoryId,
-    response: &StaticOnce,
-    direction: SeismicDir,
-) -> Result<Vec<f64>, String> {
-    let columns = analysis_story_columns(model, story)?;
-    horizontal_stiffnesses(model, story, &columns, response, direction, true)
+    horizontal_stiffnesses(model, story, &columns, response, direction)
 }
 
 fn layer_rotations(
@@ -160,7 +146,6 @@ fn horizontal_stiffnesses(
     columns: &[StoryColumn],
     response: &StaticOnce,
     direction: SeismicDir,
-    require_common_planar_drift: bool,
 ) -> Result<Vec<f64>, String> {
     let end_forces: HashMap<_, _> = response
         .column_end_horizontal_forces
@@ -177,9 +162,6 @@ fn horizontal_stiffnesses(
     };
     let cancellation_input = if let Some(first) = columns.first() {
         let rotations = layer_rotations(model, story, columns, response, direction)?;
-        if require_common_planar_drift && rotations.is_none() {
-            validate_common_planar_drift(story, columns, response, direction, axis)?;
-        }
         rotations
             .filter(|angles| *angles != [0.0, 0.0])
             .map(|rotations| {
@@ -264,57 +246,6 @@ fn column_drift_mm(
         return Err("層間変位差が非有限です".into());
     }
     Ok(delta)
-}
-
-fn validate_common_planar_drift(
-    story: StoryId,
-    columns: &[StoryColumn],
-    response: &StaticOnce,
-    direction: SeismicDir,
-    axis: usize,
-) -> Result<(), String> {
-    let failure = |column: ElemId, reason: &str| {
-        format!(
-            "階{}・{direction:?}方向の柱{}: {reason}。柱 ki 方式の生成を保留しました",
-            story.0, column.0
-        )
-    };
-    let drifts = columns
-        .iter()
-        .map(|column| {
-            let drift = |component, label| {
-                column_drift_mm(column, response, component)
-                    .map_err(|reason| failure(column.top_elem, &format!("{label}の{reason}")))
-            };
-            Ok((
-                column.top_elem,
-                drift(axis, "加力方向")?,
-                drift(1 - axis, "直交方向")?,
-            ))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    let Some(&(reference, common_mm, _)) = drifts
-        .iter()
-        .max_by(|(_, a, _), (_, b, _)| a.abs().total_cmp(&b.abs()))
-    else {
-        return Ok(());
-    };
-    let scale_mm = common_mm.abs();
-    if scale_mm == 0.0 {
-        return Err(failure(reference, "加力方向の層間変位が0です"));
-    }
-    for (column, along_mm, transverse_mm) in drifts {
-        if (along_mm / scale_mm - common_mm / scale_mm).abs() > ROUND_OFF {
-            return Err(failure(
-                column,
-                &format!("加力方向の層間変位が柱{}と一致しません", reference.0),
-            ));
-        }
-        if (transverse_mm / scale_mm).abs() > ROUND_OFF {
-            return Err(failure(column, "直交方向に層間変位があります"));
-        }
-    }
-    Ok(())
 }
 
 fn column_cut_end(
@@ -502,6 +433,7 @@ pub fn validate_rigidity_column_sections(model: &Model, story: StoryId) -> Resul
 mod tests {
     use super::*;
     use crate::secondary::eccentricity::test_support::build_symmetric_frame;
+    use sepika_core::ids::ElemId;
     use sepika_core::ids::{LoadCaseId, NodeId};
     use sepika_core::model::{ForceRegime, LoadCase, LoadCaseKind, NodalLoad};
     use sepika_element::frame::beam::MemberForces;

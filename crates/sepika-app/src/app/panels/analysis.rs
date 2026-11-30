@@ -763,34 +763,30 @@ impl App {
             ui.selectable_value(&mut cfg.lumped_dir, SeismicDir::X, "X");
             ui.selectable_value(&mut cfg.lumped_dir, SeismicDir::Y, "Y");
             ui.separator();
-            ui.label("剛性:");
-            let stiff_enabled =
-                !cfg.lumped_nonlinear && cfg.lumped_mass_type == LumpedMassType::EquivalentShear;
-            ui.add_enabled_ui(stiff_enabled, |ui| {
-                egui::ComboBox::from_id_salt("lumped_stiffness")
-                    .selected_text(cfg.lumped_stiffness.label())
+            if cfg.lumped_nonlinear {
+                ui.label("増分の初期剛性");
+            } else if cfg.lumped_mass_type == LumpedMassType::EquivalentBendingShear {
+                ui.label("曲げを差し引いた層 Q/δs");
+            } else {
+                ui.label("剛性:");
+                if cfg.lumped_dim == StickDim::Planar {
+                    ui.label(LumpedStiffnessSource::StoryQd.label());
+                    return;
+                }
+                egui::ComboBox::from_id_salt("spatial_lumped_stiffness")
+                    .selected_text(cfg.spatial_lumped_stiffness.label())
                     .show_ui(ui, |ui| {
                         ui.selectable_value(
-                            &mut cfg.lumped_stiffness,
+                            &mut cfg.spatial_lumped_stiffness,
                             LumpedStiffnessSource::StoryQd,
                             LumpedStiffnessSource::StoryQd.label(),
                         );
                         ui.selectable_value(
-                            &mut cfg.lumped_stiffness,
+                            &mut cfg.spatial_lumped_stiffness,
                             LumpedStiffnessSource::ColumnKi,
                             LumpedStiffnessSource::ColumnKi.label(),
                         );
                     });
-            });
-            if !stiff_enabled {
-                ui.colored_label(
-                    crate::theme::UI_MUTED,
-                    if cfg.lumped_nonlinear {
-                        "非線形時の並進剛性は増分の初期剛性です"
-                    } else {
-                        "曲げを差し引いた層 Q/δs から自動算定します"
-                    },
-                );
             }
         });
         ui.horizontal_wrapped(|ui| {

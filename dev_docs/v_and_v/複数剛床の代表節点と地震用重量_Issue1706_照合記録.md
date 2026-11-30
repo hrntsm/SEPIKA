@@ -49,10 +49,10 @@
 
 ## 再現と未確認範囲
 
-[統合試験](../../crates/sepika-job/tests/planar_column_ki_torsional_cancellation.rs)の `two_diaphragms_require_unique_ownership_and_explicit_user_weights` が、共通入力から各変種を組み、標準ケースの自動成分、保持された剛床設定、階の算定と質量行列の値を確認する。
+[統合試験](../../crates/sepika-job/tests/planar_lumped_floor_scope.rs)の `two_diaphragms_require_unique_ownership_and_explicit_user_weights` が、共通入力から各変種を組み、標準ケースの自動成分、保持された剛床設定、階の算定と質量行列の値を確認する。
 
 ```bash
-cargo test --locked -p sepika-job --test planar_column_ki_torsional_cancellation -- --nocapture
+cargo test --locked -p sepika-job --test planar_lumped_floor_scope -- --nocapture
 cargo test --locked -p sepika-job --test seismic_freshness
 ```
 

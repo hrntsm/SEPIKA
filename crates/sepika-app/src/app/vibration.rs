@@ -40,7 +40,7 @@ pub(crate) fn vibration_settings(cfg: AnalysisSettings, lumped: bool) -> Analysi
     if lumped {
         relevant.lumped_mass_type = cfg.lumped_mass_type;
         relevant.lumped_dim = cfg.lumped_dim;
-        relevant.lumped_stiffness = cfg.lumped_stiffness;
+        relevant.spatial_lumped_stiffness = cfg.lumped_stiffness_source();
         relevant.lumped_dir = cfg.lumped_dir;
         relevant.lumped_nonlinear = cfg.lumped_nonlinear;
         relevant.lumped_secant_ratio = cfg.lumped_secant_ratio;

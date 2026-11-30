@@ -426,7 +426,7 @@ pub fn compute_lumped_mass(
         model_type: cfg.lumped_mass_type,
         model: &model,
         dim: cfg.lumped_dim,
-        source: cfg.lumped_stiffness,
+        source: cfg.lumped_stiffness_source(),
         dir: cfg.lumped_dir,
         nonlinear: cfg.lumped_nonlinear,
         secant_ratio: cfg.lumped_secant_ratio,

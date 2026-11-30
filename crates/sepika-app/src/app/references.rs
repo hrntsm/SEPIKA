@@ -1792,10 +1792,10 @@ impl App {
                         cfg.th_duration, cfg.th_period, cfg.th_amp
                     ));
                     ui.label(format!(
-                        "質点系: {:?} / {:?} / 剛性 {:?} / 割線剛性比 {} / モード数 {}",
+                        "質点系: {:?} / {:?} / 剛性 {} / 割線剛性比 {} / モード数 {}",
                         cfg.lumped_dim,
                         cfg.lumped_mass_type,
-                        cfg.lumped_stiffness,
+                        cfg.spatial_lumped_stiffness.label(),
                         cfg.lumped_secant_ratio,
                         cfg.lumped_n_modes
                     ));

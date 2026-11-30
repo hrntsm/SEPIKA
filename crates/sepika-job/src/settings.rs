@@ -1,5 +1,6 @@
 //! 解析条件（GUI の「解析」タブの設定値に対応する。GUI 非依存）。
 
+use sepika_solver::dynamic::lumped_mass::{LumpedStiffnessSource, StickDim};
 use sepika_solver::statics::analysis::{AiMode, SeismicDir};
 
 /// 解析タブの設定値（GUI 非依存）。
@@ -89,10 +90,10 @@ pub struct AnalysisSettings {
     pub mass_method: sepika_core::model::MassMethod,
     /// 質点系の次元（2 次元せん断串 / 3 次元 Ux,Uy,θz）。
     #[serde(default)]
-    pub lumped_dim: sepika_solver::dynamic::lumped_mass::StickDim,
-    /// 層並進剛性の定義（層 Q/δ または柱 ki）。
-    #[serde(default)]
-    pub lumped_stiffness: sepika_solver::dynamic::lumped_mass::LumpedStiffnessSource,
+    pub lumped_dim: StickDim,
+    /// 三次元質点系の層並進剛性の定義（層 Q/δ または柱 ki）。
+    #[serde(default, rename = "lumped_stiffness")]
+    pub spatial_lumped_stiffness: LumpedStiffnessSource,
     /// 質点系を非線形で解くか。
     #[serde(default)]
     pub lumped_nonlinear: bool,
@@ -161,6 +162,16 @@ pub enum ThDampingModel {
     TangentH1,
 }
 
+impl AnalysisSettings {
+    /// 二次元では層 Q/δ、三次元では指定された層並進剛性の定義を返す。
+    pub fn lumped_stiffness_source(&self) -> LumpedStiffnessSource {
+        match self.lumped_dim {
+            StickDim::Planar => LumpedStiffnessSource::StoryQd,
+            StickDim::Spatial => self.spatial_lumped_stiffness,
+        }
+    }
+}
+
 impl Default for AnalysisSettings {
     fn default() -> Self {
         Self {
@@ -208,8 +219,8 @@ impl Default for AnalysisSettings {
             bond_method: sepika_design_jp::BondMethod::Rc1999,
             threads: 0,
             mass_method: sepika_core::model::MassMethod::default(),
-            lumped_dim: sepika_solver::dynamic::lumped_mass::StickDim::default(),
-            lumped_stiffness: sepika_solver::dynamic::lumped_mass::LumpedStiffnessSource::default(),
+            lumped_dim: StickDim::default(),
+            spatial_lumped_stiffness: LumpedStiffnessSource::default(),
             lumped_nonlinear: false,
             lumped_dir: SeismicDir::X,
             lumped_n_modes: 3,

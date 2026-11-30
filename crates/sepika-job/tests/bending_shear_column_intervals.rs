@@ -2,7 +2,8 @@
 mod bending_shear_model;
 
 use bending_shear_model::bending_shear_response;
-use sepika_core::model::Model;
+use sepika_core::ids::NodeId;
+use sepika_core::model::{Constraint, Model};
 use sepika_job::{build_lumped_mass, LumpedMassBuildInput};
 use sepika_solver::dynamic::lumped_mass::{
     LumpedMassModel, LumpedMassType, LumpedStiffnessSource, StickDim,
@@ -49,12 +50,12 @@ fn planar_bending_shear_selects_a_unique_column_interval() {
 
 #[test]
 fn bending_shear_reports_the_layer_column_and_ambiguous_sl_boundary() {
-    let (mut model, mut response_x) = bending_shear_response(SeismicDir::X, false, true);
-    let (_, mut response_y) = bending_shear_response(SeismicDir::Y, false, true);
-    for (height_mm, displacement_x_mm, displacement_y_mm, boundary) in [
-        (2999.5, 0.15, 0.075, "上階SLの柱1"),
-        (0.5, 0.0, 0.0, "下階SLの柱0"),
+    for (height_mm, displacement_x_mm, displacement_y_mm, level, boundary) in [
+        (2999.5, 0.15, 0.075, 1, "上階SLの柱1"),
+        (0.5, 0.0, 0.0, 0, "下階SLの柱0"),
     ] {
+        let (mut model, mut response_x) = bending_shear_response(SeismicDir::X, false, true);
+        let (_, mut response_y) = bending_shear_response(SeismicDir::Y, false, true);
         model.nodes[12].coord[2] = height_mm;
         response_x.disp[12][2] = displacement_x_mm;
         response_y.disp[12][2] = displacement_y_mm;
@@ -62,6 +63,14 @@ fn bending_shear_reports_the_layer_column_and_ambiguous_sl_boundary() {
             (StickDim::Planar, None),
             (StickDim::Spatial, Some(&response_y)),
         ] {
+            let mut model = model.clone();
+            if dim == StickDim::Planar {
+                let Constraint::RigidDiaphragm { slaves, .. } = &mut model.constraints[level]
+                else {
+                    unreachable!()
+                };
+                slaves.push(NodeId(12));
+            }
             let error = build(&model, dim, &response_x, ey).unwrap_err().to_string();
             assert!(
                 error.contains("階 1F")
