@@ -1529,11 +1529,9 @@ fn reaching_yield_before_amplification_contradicts_non_yielding_without_hiding_l
 }
 
 #[test]
-fn directional_bond_requires_a_uniform_standalone_section_and_one_beam_element() {
+fn directional_bond_requires_a_standalone_section() {
     use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId, SlabId};
-    use sepika_core::model::{
-        Haunch, LoadTransfer, MemberDetailAttr, RegionAnchor, Slab, SlabPlate, SlabShape,
-    };
+    use sepika_core::model::{LoadTransfer, RegionAnchor, Slab, SlabPlate, SlabShape};
     use RcUltimateBeamBondTensionSide::{Bottom, Top};
 
     let plain = model();
@@ -1575,31 +1573,6 @@ fn directional_bond_requires_a_uniform_standalone_section_and_one_beam_element()
         Some(false)
     );
 
-    let haunched = |depth_increase, width_increase| {
-        let mut model = plain.clone();
-        model.member_detail_attrs.push(MemberDetailAttr {
-            haunch_i: Some(Haunch {
-                length: 600.0,
-                depth_increase,
-                width_increase,
-                qd1_face: None,
-            }),
-            ..MemberDetailAttr::new(ElemId(0))
-        });
-        model
-    };
-    let mut grouped = plain.clone();
-    let mut end = grouped.nodes[1].clone();
-    end.id = NodeId(2);
-    end.coord[0] = 6000.0;
-    grouped.nodes.push(end);
-    let mut segment = grouped.elements[0].clone();
-    segment.id = ElemId(1);
-    segment.nodes[0] = NodeId(1);
-    segment.nodes[1] = NodeId(2);
-    grouped.elements.push(segment);
-    grouped.girder_groups = vec![vec![ElemId(0), ElemId(1)]];
-
     let mut slab = plain.clone();
     let mut section =
         SectionShape::RcSlab { thickness: 150.0 }.to_section(SectionId(1), "S15".into());
@@ -1625,12 +1598,7 @@ fn directional_bond_requires_a_uniform_standalone_section_and_one_beam_element()
         tip_loads: Vec::new(),
     });
 
-    for (model, reason) in [
-        (haunched(100.0, 0.0), "ハンチ付きRC梁"),
-        (haunched(0.0, 100.0), "ハンチ付きRC梁"),
-        (grouped, "複数要素で構成する一本部材グループ"),
-        (slab, "スラブ付きRC梁"),
-    ] {
+    for (model, reason) in [(slab, "スラブ付きRC梁")] {
         model.validate().unwrap();
         let checks = |demand| {
             let demands = model

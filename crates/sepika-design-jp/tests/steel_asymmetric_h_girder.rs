@@ -58,9 +58,6 @@ fn context() -> DesignCtx {
 fn attributes(lb_direct: Option<(f64, f64, f64)>) -> SteelDesignAttr {
     SteelDesignAttr {
         elem: ElemId(0),
-        joint_flange_loss: 0.0,
-        joint_web_loss: 0.0,
-        scallop_web_loss: 0.0,
         lb_direct,
         lateral_brace_count: None,
         column_lateral_buckling_end_supports: None,
@@ -426,13 +423,6 @@ fn inapplicable_conditions_do_not_return_a_pure_bending_result() {
             &["横座屈長さの直接入力が負または非有限"],
         );
     }
-    let mut loss = attributes(None);
-    loss.joint_flange_loss = 1.0;
-    let ctx = DesignCtx {
-        steel_attr: Some(loss),
-        ..context()
-    };
-    assert_skipped(check(&model, FORCES, &ctx), &["断面欠損を控除した断面係数"]);
     model.sections[0].property_basis.iy = PropertyBasis::Supplied;
     assert_skipped(
         check(&model, FORCES, &context()),

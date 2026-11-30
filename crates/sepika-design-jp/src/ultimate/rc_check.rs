@@ -19,9 +19,7 @@ use sepika_core::material_grade::{rebar_f_value, MAIN_REBAR_GRADES};
 use sepika_core::model::{
     Constraint, ElementData, ElementKind, EndCondition, Material, Model, Section,
 };
-use sepika_core::rc_capacity::{
-    rc_mu_simple, RcBeamUltimateShearIssue, RcBeamUltimateShearResponse, RcCapacityInput,
-};
+use sepika_core::rc_capacity::{rc_mu_simple, RcCapacityInput};
 use sepika_core::section_shape::{RebarSize, SectionShape};
 
 use super::options::{
@@ -29,9 +27,7 @@ use super::options::{
     UltimateShearOptions,
 };
 use super::rc_axial::{rc_column_axial_ultimate, RcAxialUltimate};
-use super::rc_beam_hinge_shear::{
-    self, has_haunch, RcUltimateBeamHingeShearChecks, BOND_HINGE_CONFLICT,
-};
+use super::rc_beam_hinge_shear::{self, RcUltimateBeamHingeShearChecks, BOND_HINGE_CONFLICT};
 use super::rc_bond::{
     RcUltimateBeamBondChecks, RcUltimateBeamBondDirectionCheck, RcUltimateBeamBondDirectionDemand,
     RcUltimateBeamBondSection, RcUltimateBeamBondTensionSide, RcUltimateBondAxis,
@@ -493,15 +489,7 @@ fn check_member(
     let whole_beam_shear = (is_beam && demand.mode == UltimateDemandMode::ConfirmedTotal)
         .then_some(demand.rc_beam_ultimate_shear)
         .flatten();
-    let in_girder_group = |min_elements| {
-        model
-            .girder_groups
-            .iter()
-            .any(|group| group.len() >= min_elements && group.contains(&elem.id))
-    };
-    let grouped_beam = is_beam && in_girder_group(1);
     let supports_slab = || beam_supports_slab(model, elem);
-    let has_section_haunch = || has_haunch(model, elem.id);
     let check_bond_input = |input: RcUltimateBondInput,
                             section: Option<RcUltimateBeamBondSection>,
                             shared_side: bool,
@@ -666,15 +654,8 @@ fn check_member(
     } else if let Some(reason) = &round_bond_reason {
         (None, Some(reason.as_str()), None)
     } else if let Some(by_direction) = demand.beam_bond.filter(|_| is_beam) {
-        let scope_issue = if in_girder_group(2) {
-            Some("複数要素で構成する一本部材グループは、全区間の断面と部材端を確認できません")
-        } else if supports_slab() {
-            Some("スラブ付きRC梁は、矩形単独断面として付着照査の条件を確認できません")
-        } else if has_section_haunch() {
-            Some("ハンチ付きRC梁は、内法区間で一定の矩形断面と確認できません")
-        } else {
-            None
-        };
+        let scope_issue = supports_slab()
+            .then_some("スラブ付きRC梁は、矩形単独断面として付着照査の条件を確認できません");
         let conflict = if demand.bond.is_some() {
             Some("方向別の非降伏RC梁の付着照査入力に、方向を指定しない付着照査入力が併用されています")
         } else if demand.static_beam_hinge_mechanism.is_some() {
@@ -931,11 +912,7 @@ fn check_member(
             (None, Some(reason.as_str()))
         }
         Err(span_reason) => {
-            let reason = whole_beam_shear
-                .and_then(Result::err)
-                .filter(|_| grouped_beam)
-                .map(|issue| format!("{span_reason}。{}", issue.reason()));
-            let reason = reason.as_deref().unwrap_or(span_reason);
+            let reason = span_reason;
             return if beam_bond.is_some() {
                 unchecked_bending(reason)
             } else {
@@ -1017,7 +994,7 @@ fn check_member(
     });
     let [(mz, qz), (my, qy)] = valid_shear_actions
         .map(|actions| actions.max_mq)
-        .or(if grouped_beam { None } else { direct_mq })
+        .or(direct_mq)
         .unwrap_or_default();
     let strong_action = mz != 0.0 || qz != 0.0;
     let weak_action = my != 0.0 || qy != 0.0;
@@ -1037,8 +1014,6 @@ fn check_member(
         Err(reason.reason())
     } else if kind == MemberKind::Girder && supports_slab() {
         Err("スラブ付きRC梁の終局せん断の適用条件を確認できません")
-    } else if has_section_haunch() {
-        Err("ハンチ付き部材は内法区間で同じ矩形断面と確認できません")
     } else if has_cutoff {
         Err("カットオフ筋があるため内法区間で一様な配筋を確認できません")
     } else if !mat.is_standard_concrete() || !(18.0..=60.0).contains(&fc) {
@@ -1118,7 +1093,6 @@ fn check_member(
     }
 
     let qmu = match (demand.shear, legacy_span_mm) {
-        (Some(_), _) if grouped_beam && valid_shear_actions.is_none() => Ok(f64::NAN),
         (Some(_), _) => Ok(qz.abs()),
         (None, Some(span_mm)) if sigma_y.is_some() => {
             static_hinge_shear(mu, opts.upper_strength_factor, span_mm, "強軸")
@@ -1378,7 +1352,6 @@ pub fn collect_rc_ultimate_checks(
 ) -> Result<Vec<UltimateCheck>, String> {
     let connection_counts = node_connection_counts(model);
     let hinge_adjacency = OnceCell::new();
-    let grouped_shear = grouped_beam_shear_actions(model, demand_by_elem);
     let mut out = Vec::new();
     for elem in &model.elements {
         let Some(sec) = elem.section.and_then(|sid| model.sections.get(sid.index())) else {
@@ -1405,7 +1378,7 @@ pub fn collect_rc_ultimate_checks(
         sepika_core::load_combo::ultimate_gravity_terms(model)
             .map_err(|reason| diagnose(format!("RC部材 ID {}: {reason}", elem.id.0)))?;
         let mut demands = demand_by_elem.iter().filter(|(id, _)| *id == elem.id);
-        let mut demand = demands.next().map(|(_, d)| *d).ok_or_else(|| {
+        let demand = demands.next().map(|(_, d)| *d).ok_or_else(|| {
             diagnose(format!(
                 "ultimate_demand_missing: RC部材 ID {} の長期架構用需要が不足しています",
                 elem.id.0
@@ -1416,11 +1389,6 @@ pub fn collect_rc_ultimate_checks(
                 "ultimate_demand_duplicate: RC部材 ID {} の需要が重複しています",
                 elem.id.0
             )));
-        }
-        if demand.mode == UltimateDemandMode::ConfirmedTotal {
-            if let Some(&actions) = grouped_shear.get(&elem.id) {
-                demand.rc_beam_ultimate_shear = Some(actions);
-            }
         }
         if [demand.n_axial, demand.mz, demand.my]
             .iter()
@@ -1491,66 +1459,4 @@ pub fn collect_rc_ultimate_checks(
         }
     }
     Ok(out)
-}
-
-fn grouped_beam_shear_actions(
-    model: &Model,
-    demands: &[(ElemId, MemberDemand)],
-) -> HashMap<ElemId, RcBeamUltimateShearResponse> {
-    use RcBeamUltimateShearIssue as Issue;
-
-    if model.girder_groups.is_empty() {
-        return HashMap::new();
-    }
-    let demands: HashMap<_, _> = demands.iter().copied().collect();
-    let mut grouped = HashMap::new();
-    for group in &model.girder_groups {
-        let actions = (|| {
-            let mut expected = None;
-            let mut slab = false;
-            let mut cutoff = false;
-            for id in group {
-                let elem = model.element(*id).ok_or(Issue::GroupTopology)?;
-                if !model.element_section(elem).is_some_and(|section| {
-                    section.frame_use == Some(sepika_core::model::FrameSectionUse::Girder)
-                        && matches!(section.shape, Some(SectionShape::RcBeamRect { .. }))
-                }) {
-                    return Err(Issue::Section);
-                }
-                let demand = demands
-                    .get(id)
-                    .filter(|d| d.mode == UltimateDemandMode::ConfirmedTotal)
-                    .ok_or(Issue::MissingGroupRecord)?;
-                let actions = demand
-                    .rc_beam_ultimate_shear
-                    .ok_or(Issue::MissingGroupRecord)?;
-                if *expected.get_or_insert(actions) != actions {
-                    return Err(Issue::MissingGroupRecord);
-                }
-                slab |= beam_supports_slab(model, elem);
-                cutoff |= demand.bond.is_some_and(RcUltimateBondDemand::has_cutoff)
-                    || demand.beam_bond.is_some_and(|bond| {
-                        [bond.positive, bond.negative]
-                            .into_iter()
-                            .flatten()
-                            .any(|input| input.bars.has_cutoff())
-                    });
-            }
-            let actions = expected.ok_or(Issue::MissingGroupRecord)??;
-            if slab {
-                Err(Issue::Slab)
-            } else if cutoff {
-                Err(Issue::Cutoff)
-            } else {
-                Ok(actions)
-            }
-        })();
-        for &id in group {
-            grouped
-                .entry(id)
-                .and_modify(|previous| *previous = Err(Issue::GroupTopology))
-                .or_insert(actions);
-        }
-    }
-    grouped
 }

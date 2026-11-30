@@ -1189,38 +1189,14 @@ fn test_eval_sections_from_face_distance() {
     let beam_zero = BeamElement::new(&model_zero.elements[0], &model_zero);
     assert_eq!(beam_zero.eval_sections, vec![0.0, 0.5, 1.0]);
 
-    use sepika_core::model::{Haunch, JointKind, MemberDetailAttr, MemberJoint};
-    let mut model_detail = model.clone();
-    model_detail.member_detail_attrs.push(MemberDetailAttr {
-        elem: ElemId(0),
-        haunch_i: Some(Haunch {
-            length: 700.0,
-            depth_increase: 200.0,
-            width_increase: 0.0,
-            qd1_face: None,
-        }),
-        haunch_j: None,
-        joints: vec![MemberJoint {
-            distance: 3000.0,
-            kind: JointKind::Site,
-        }],
-    });
-    let beam_detail = BeamElement::new(&model_detail.elements[0], &model_detail);
-    let expected_detail = [0.0, 0.075, 0.25, 0.5, 0.75, 0.9375, 1.0];
-    assert_eq!(beam_detail.eval_sections.len(), expected_detail.len());
-    for (a, b) in beam_detail.eval_sections.iter().zip(expected_detail.iter()) {
-        assert!(
-            (a - b).abs() < 1e-9,
-            "eval_sections={:?}",
-            beam_detail.eval_sections
-        );
-    }
-
-    let beam_base = BeamElement::new(&model.elements[0], &model);
+    let mut near = model.elements[0].clone();
+    near.rigid_zone.face_i = Some(1e-6);
+    near.rigid_zone.face_j = Some(1e-6);
+    let length = model.member_length(&near);
+    let positions = super::eval_sections_of(&near, length);
     assert_eq!(
-        beam_base.local_stiffness().data,
-        beam_detail.local_stiffness().data,
-        "付帯情報の有無で剛性行列が変わってはならない"
+        positions,
+        [0.0, 1e-6 / length, 0.5, 1.0 - 1e-6 / length, 1.0]
     );
 }
 

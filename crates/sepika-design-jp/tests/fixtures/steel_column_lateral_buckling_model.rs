@@ -13,9 +13,6 @@ pub fn column(offset_mm: f64, support_confirmed: bool) -> Model {
         support_confirmed.then(|| model.column_end_supports(&model.elements[0]).unwrap());
     model.steel_design_attrs.push(SteelDesignAttr {
         elem: model.elements[0].id,
-        joint_flange_loss: 0.0,
-        joint_web_loss: 0.0,
-        scallop_web_loss: 0.0,
         lb_direct: None,
         lateral_brace_count: None,
         column_lateral_buckling_end_supports: end_supports,

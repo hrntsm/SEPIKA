@@ -4,7 +4,7 @@
 
 use crate::transform::LocalFrame;
 use sepika_core::geom::vec3;
-use sepika_core::model::{MemberDetailAttr, MemberLoad, MemberLoadKind, RigidZone};
+use sepika_core::model::{MemberLoad, MemberLoadKind, RigidZone};
 
 mod section_extrema;
 mod shear_envelope;
@@ -27,7 +27,6 @@ pub fn confirm_frame_recorded_section_cut<'a>(
     frame: &LocalFrame,
     length_mm: f64,
     rigid_zone: &RigidZone,
-    detail: Option<&MemberDetailAttr>,
     xi: f64,
     loads: impl Iterator<Item = (f64, &'a MemberLoad)> + Clone,
 ) -> Result<(), &'static str> {
@@ -71,9 +70,6 @@ pub fn confirm_frame_recorded_section_cut<'a>(
     };
     for (position, distance_mm) in fixed_positions {
         visit(position, distance_mm);
-    }
-    if let Some(detail) = detail {
-        detail.for_each_extra_check_position(rigid_zone, length_mm, visit);
     }
     if bounds_mm == Some([x_mm; 2]) {
         return Ok(());
@@ -479,13 +475,11 @@ impl LoadedFrameSection {
         &self,
         xi: f64,
         rigid_zone: &RigidZone,
-        detail: Option<&MemberDetailAttr>,
     ) -> Result<(), &'static str> {
         confirm_frame_recorded_section_cut(
             self.frame(),
             self.map.length_mm,
             rigid_zone,
-            detail,
             xi,
             self.map.loads.iter().map(|load| (1.0, load)),
         )
@@ -888,7 +882,7 @@ pub fn cmq_with_rigid_zone(
 mod tests {
     use super::*;
     use sepika_core::ids::ElemId;
-    use sepika_core::model::{MemberJoint, MemberLoad, MemberLoadKind};
+    use sepika_core::model::{MemberLoad, MemberLoadKind};
 
     fn canonical_frame() -> LocalFrame {
         LocalFrame {
@@ -897,7 +891,7 @@ mod tests {
     }
 
     #[test]
-    fn recorded_cut_must_agree_with_all_positions_sharing_its_xi() {
+    fn recorded_cut_uses_known_face_instead_of_nearby_point_load() {
         let length_mm = 8_000.0;
         let face_i_mm = 2_001.0_f64;
         let joint_mm = face_i_mm.next_down();
@@ -908,14 +902,7 @@ mod tests {
             face_i: Some(face_i_mm),
             ..Default::default()
         };
-        let detail = MemberDetailAttr {
-            joints: vec![MemberJoint {
-                distance: joint_mm,
-                kind: Default::default(),
-            }],
-            ..MemberDetailAttr::new(ElemId(0))
-        };
-        let check = |a, rigid_zone, detail| {
+        let check = |a, rigid_zone| {
             let load = MemberLoad::manual(
                 ElemId(0),
                 [1.0, 0.0, 0.0],
@@ -925,17 +912,14 @@ mod tests {
                 &canonical_frame(),
                 length_mm,
                 rigid_zone,
-                detail,
                 xi,
                 std::iter::once((1.0, &load)),
             )
         };
-        for a in [joint_mm.next_down(), face_i_mm] {
-            assert!(check(a, &rigid_zone, Some(&detail)).is_ok());
+        for a in [joint_mm.next_down(), joint_mm, face_i_mm] {
+            assert!(check(a, &rigid_zone).is_ok());
         }
-        assert!(matches!(check(joint_mm, &rigid_zone, Some(&detail)),
-            Err(reason) if reason.contains("切断側を確定できません")));
-        assert!(matches!(check(face_i_mm, &RigidZone::default(), None),
+        assert!(matches!(check(face_i_mm, &RigidZone::default()),
             Err(reason) if reason.contains("切断側を確定できません")));
     }
 

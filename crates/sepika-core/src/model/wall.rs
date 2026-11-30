@@ -214,20 +214,11 @@ impl WallAttr {
     }
 }
 
-/// S 造部材の断面検定用属性（鋼構造設計規準。鉄骨の断面検定における
-/// 断面性能）。継手部・スカラップによる断面欠損と横座屈長さの指定に用いる。
+/// S 造部材の座屈長さと横補剛の検定用属性。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SteelDesignAttr {
     pub elem: ElemId,
-    /// 継手部のフランジ欠損率 βf [%]（0=欠損なし）
-    #[serde(default)]
-    pub joint_flange_loss: f64,
-    /// 継手部のウェブ欠損率 βw [%]
-    #[serde(default)]
-    pub joint_web_loss: f64,
-    /// スカラップによるウェブ欠損率 αw [%]（端部断面に適用）
-    #[serde(default)]
-    pub scallop_web_loss: f64,
     /// 横座屈長さの直接入力 (始端, 中央, 終端) `[mm]`（None=自動）
     #[serde(default)]
     pub lb_direct: Option<(f64, f64, f64)>,
@@ -250,25 +241,9 @@ pub struct SteelDesignAttr {
 }
 
 impl SteelDesignAttr {
-    /// 継手またはスカラップによる断面欠損が入力されていれば真。
-    pub fn has_section_loss(&self) -> bool {
-        [
-            self.joint_flange_loss,
-            self.joint_web_loss,
-            self.scallop_web_loss,
-        ]
-        .into_iter()
-        .any(|loss| loss != 0.0)
-    }
-
-    /// 欠損率が全て 0・横座屈長さ関連の指定が全て `None` か（＝側テーブルから
-    /// 削除してよいか）。[`MemberDetailAttr::is_empty`](super::MemberDetailAttr::is_empty)
-    /// の流儀に合わせる。
+    /// 座屈長さ・横補剛に関する指定がないかを返す。
     pub fn is_empty(&self) -> bool {
-        self.joint_flange_loss == 0.0
-            && self.joint_web_loss == 0.0
-            && self.scallop_web_loss == 0.0
-            && self.lb_direct.is_none()
+        self.lb_direct.is_none()
             && self.lateral_brace_count.is_none()
             && self.column_lateral_buckling_end_supports.is_none()
             && self.lk_y_direct.is_none()

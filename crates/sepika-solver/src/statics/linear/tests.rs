@@ -2,9 +2,8 @@ use super::*;
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId, StoryId};
 use sepika_core::model::{
-    ElementData, ElementKind, EndCondition, ForceRegime, FrameSectionUse, JointKind, LoadCase,
-    LocalAxis, Material, MaterialCategory, MemberDetailAttr, MemberJoint, MemberLoad,
-    MemberLoadKind, Model, NodalLoad, Node, Section,
+    ElementData, ElementKind, EndCondition, ForceRegime, FrameSectionUse, LoadCase, LocalAxis,
+    Material, MaterialCategory, MemberLoad, MemberLoadKind, Model, NodalLoad, Node, Section,
 };
 
 #[test]
@@ -414,7 +413,7 @@ fn mid_value(mf: &sepika_element::frame::beam::MemberForces, comp: usize) -> f64
 ///
 /// 静定梁の手計算: 支点反力 R_i = P·b/L（b = L−a）、M(x) = R_i·x − P·(x−a)、
 /// Qy(x) = R_i − P。評価断面 x=3L/8 は既定の評価断面（0, L/2, L）に含まれない
-/// ため、部材付帯情報の継手位置で追加する（剛性・応力解析には影響しない）。
+/// ため、i端フェースに指定する。
 #[test]
 fn simply_supported_off_center_point_load_internal_force() {
     let l = 1000.0_f64;
@@ -431,15 +430,7 @@ fn simply_supported_off_center_point_load_internal_force() {
             MemberLoadKind::Point { a, p },
         )],
     );
-    model.member_detail_attrs.push(MemberDetailAttr {
-        elem: ElemId(0),
-        haunch_i: None,
-        haunch_j: None,
-        joints: vec![MemberJoint {
-            distance: x,
-            kind: JointKind::Site,
-        }],
-    });
+    model.elements[0].rigid_zone.face_i = Some(x);
     let res = linear_static_once(&model, LoadCaseId(1)).expect("solve");
     let (_, mf) = res
         .member_forces

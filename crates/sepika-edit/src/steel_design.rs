@@ -1,5 +1,4 @@
-//! S 造部材の断面検定用属性（`SteelDesignAttr`: 継手・スカラップ欠損率、
-//! 横座屈長さ・座屈長さの直接入力）の編集コマンド。
+//! S 造部材の断面検定用属性（`SteelDesignAttr`: 横座屈長さ・座屈長さの直接入力）の編集コマンド。
 
 use super::*;
 use sepika_core::ids::*;
@@ -8,7 +7,7 @@ use sepika_core::ids::*;
 /// 一致する既存エントリがあれば置換し、なければ末尾に追加する。逆操作は変更前の
 /// 状態への復元（既存エントリの置換なら変更前の `SteelDesignAttr` で
 /// [`SetSteelDesignAttr`] を再実行、新規追加なら [`RemoveSteelDesignAttr`] で
-/// 取り消す）。[`SetMemberDetailAttr`](crate::SetMemberDetailAttr) と同じパターン。
+/// 取り消す）。
 pub struct SetSteelDesignAttr {
     pub attr: sepika_core::model::SteelDesignAttr,
 }

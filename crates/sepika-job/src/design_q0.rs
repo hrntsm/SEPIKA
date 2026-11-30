@@ -168,7 +168,6 @@ where
 
 /// 選択重力termsのQD1専用Q0 `[N]`。RC 梁は端別の係数付き合成後に最大絶対値を採る。
 /// 空terms・参照不明ケースはRC結果なし。有効な無荷重・相殺・Qy直交は0を返す。
-/// 一本部材に指定したRC梁は結果に含めない。通常検定の全スパンQ0は [`rc_grouped_beam_q0_by_terms`] を使う。
 /// 算定対象の RC 梁で局所基底を解決できなければ、部材 ID と理由を含む `Err` を返す。
 pub fn simple_beam_q0_by_terms(
     model: &Model,
@@ -187,7 +186,6 @@ pub fn simple_beam_q0_by_terms(
 /// 1 荷重ケースの部材荷重から、単純梁支持の端部せん断 Q0 `[N]` を算定する。
 /// RC 梁は符号付き local Qy 端反力の最大絶対値とし、入力不足の部材は返さない。
 /// その他の部材は荷重の絶対値と材軸直交成分から算定する。
-/// 一本部材に指定したRC梁は結果に含めない。通常検定の全スパンQ0は [`rc_grouped_beam_q0_by_terms`] を使う。
 /// 算定対象の RC 梁で局所基底を解決できなければ、部材 ID と理由を含む `Err` を返す。
 pub fn simple_beam_q0_by_elem(
     model: &Model,
@@ -247,7 +245,6 @@ fn rc_beam_q0_by_terms(
     terms: &[(LoadCaseId, f64)],
     elements: &[ElementData],
 ) -> Result<HashMap<ElemId, f64>, String> {
-    use std::collections::HashSet;
     if terms.is_empty() {
         return Ok(HashMap::new());
     }
@@ -256,12 +253,8 @@ fn rc_beam_q0_by_terms(
             return Ok(HashMap::new());
         }
     }
-    let grouped: HashSet<_> = model.girder_groups.iter().flatten().copied().collect();
     let mut reactions: HashMap<ElemId, Option<(f64, f64)>> = HashMap::new();
-    for elem in elements
-        .iter()
-        .filter(|elem| is_rc_beam(model, elem) && !grouped.contains(&elem.id))
-    {
+    for elem in elements.iter().filter(|elem| is_rc_beam(model, elem)) {
         reactions.insert(elem.id, rc_beam_geometry(model, elem)?.map(|_| (0.0, 0.0)));
     }
     for (id, factor) in terms {
@@ -339,126 +332,6 @@ fn rc_q0_load_resultants(
     ))
 }
 
-/// 一本部材に指定したRC矩形梁の全スパンQ0 [N]（全区間の要素IDで同じ結果を参照）。
-/// 選択重力項の部材荷重を用いる。対応を確認できない区間・荷重は理由付き未算定とする。
-pub fn rc_grouped_beam_q0_by_terms(
-    model: &Model,
-    terms: &[(LoadCaseId, f64)],
-) -> HashMap<ElemId, Result<f64, String>> {
-    let mut results = HashMap::new();
-    for group in &model.girder_groups {
-        if !group.iter().any(|id| {
-            model
-                .element(*id)
-                .is_some_and(|elem| is_rc_beam(model, elem))
-        }) {
-            continue;
-        }
-        let result = rc_grouped_beam_q0(model, terms, group);
-        for id in group {
-            results.insert(*id, result.clone());
-        }
-    }
-    results
-}
-
-fn rc_grouped_beam_q0(
-    model: &Model,
-    terms: &[(LoadCaseId, f64)],
-    group: &[ElemId],
-) -> Result<f64, String> {
-    use std::collections::HashSet;
-
-    let span = sepika_design_jp::rc::grouped_beam_qd1_axis(model, group)?;
-    let interior_nodes: HashSet<_> = span
-        .parts
-        .iter()
-        .skip(1)
-        .map(|(elem, _)| elem.nodes[0])
-        .collect();
-    let mut offset_mm = 0.0;
-    let parts: HashMap<_, _> = span
-        .parts
-        .iter()
-        .map(|(elem, length_mm)| {
-            let part = (elem.id, (offset_mm, *length_mm));
-            offset_mm += length_mm;
-            part
-        })
-        .collect();
-    let span_mm = offset_mm;
-    if !span_mm.is_finite() || span_mm <= 0.0 {
-        return Err("QD1用の一本部材の全長が不正です".into());
-    }
-
-    let mut valid_case = false;
-    let mut ri_n = 0.0;
-    let mut rj_n = 0.0;
-    for (id, factor) in terms.iter().copied().filter(|(_, factor)| *factor != 0.0) {
-        if !factor.is_finite() {
-            return Err("QD1用の一本部材の長期荷重係数が非有限です".into());
-        }
-        let case = model
-            .load_cases
-            .iter()
-            .find(|case| case.id == id)
-            .ok_or_else(|| format!("QD1用の一本部材の長期荷重ケース {} を確認できません", id.0))?;
-        if !matches!(
-            case.kind,
-            LoadCaseKind::Dead | LoadCaseKind::Live | LoadCaseKind::Snow
-        ) {
-            return Err(format!(
-                "QD1用の一本部材の荷重ケース {} は選択重力ケースではありません",
-                id.0
-            ));
-        }
-        valid_case = true;
-        if let Some(load) = case.nodal.iter().find(|load| {
-            interior_nodes.contains(&load.node) && load.values.iter().any(|v| *v != 0.0)
-        }) {
-            return Err(format!(
-                "QD1用の一本部材の中間節点 {} の節点荷重をスパンの部材荷重に対応付けられません",
-                load.node.0
-            ));
-        }
-        for load in &case.member {
-            if model.element(load.elem).is_none() {
-                return Err(format!(
-                    "QD1用の一本部材の長期荷重の対象部材 {} を確認できません",
-                    load.elem.0
-                ));
-            }
-            let Some(&(start_mm, length_mm)) = parts.get(&load.elem) else {
-                continue;
-            };
-            let invalid_load = |reason| {
-                format!(
-                    "QD1用の一本部材の区間 {} の長期部材荷重: {reason}",
-                    load.elem.0
-                )
-            };
-            load.validate_extent(length_mm).map_err(invalid_load)?;
-            load.validate_direction().map_err(invalid_load)?;
-            let (total_n, moment_n_mm, projection) =
-                rc_q0_load_resultants(load, length_mm, span.axes[1]).ok_or_else(|| {
-                    invalid_load("有限な荷重合力と一次モーメントを求められません".into())
-                })?;
-            let rj_load_n = start_mm / span_mm * total_n + moment_n_mm / span_mm;
-            let ri_contribution_n = (total_n - rj_load_n) * projection * factor;
-            let rj_contribution_n = rj_load_n * projection * factor;
-            ri_n += ri_contribution_n;
-            rj_n += rj_contribution_n;
-            if !ri_n.is_finite() || !rj_n.is_finite() {
-                return Err("QD1用の一本部材の長期荷重端反力が非有限です".into());
-            }
-        }
-    }
-    if !valid_case {
-        return Err("QD1用の一本部材の長期荷重ケースが不足しています".into());
-    }
-    Ok(ri_n.abs().max(rj_n.abs()))
-}
-
 fn other_beam_q0_by_elem(model: &Model, lc: LoadCaseId) -> HashMap<ElemId, f64> {
     let mut acc: HashMap<ElemId, (f64, f64)> = HashMap::new();
     let Some(case) = model.load_cases.iter().find(|c| c.id == lc) else {
@@ -527,15 +400,13 @@ fn other_beam_q0_by_elem(model: &Model, lc: LoadCaseId) -> HashMap<ElemId, f64> 
 }
 
 /// 検定用G+PのQD1専用Q0 `[N]`。RC 梁は端別合成後に最大絶対値、他はケース別Q0の和。
-/// 一本部材に指定したRC梁は結果に含めない。通常検定の全スパンQ0は [`rc_grouped_beam_q0_by_terms`] を使う。
 /// 算定対象の RC 梁で局所基底を解決できなければ、部材 ID と理由を含む `Err` を返す。
 pub fn simple_beam_q0_by_gravity_cases(model: &Model) -> Result<HashMap<ElemId, f64>, String> {
     simple_beam_q0_by_terms(model, &design_gravity_unit_terms(model))
 }
 
 /// モデル内の指定RC梁について、検定用G+PのQD1専用Q0 `[N]` を返す。
-/// 一本部材に指定したRC梁と入力不足の場合は `None`。対象梁の局所基底が不明なら理由付き `Err` を返す。
-/// 通常検定の全スパンQ0は [`rc_grouped_beam_q0_by_terms`] を使う。
+/// 入力不足の場合は `None`。対象梁の局所基底が不明なら理由付き `Err` を返す。
 pub fn rc_beam_q0_for_gravity_cases(
     model: &Model,
     elem: &ElementData,

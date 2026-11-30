@@ -1,6 +1,6 @@
 # RC梁の終局せん断は採用ステップの一本部材全体の内力から求める
 
-- Status: accepted
+- Status: partially superseded by ADR-0184（複数要素の合成を廃止）
 - Date: 2026-11-26
 - Related: [#1889](https://github.com/hrntsm/SEPIKA/issues/1889), [ADR 0147](0147-rc-calculation-sources.md)
 

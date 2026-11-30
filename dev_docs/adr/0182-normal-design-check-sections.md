@@ -1,6 +1,6 @@
 # 大梁・柱の通常断面検定は指定断面に限る
 
-Status: accepted
+Status: partially superseded by ADR-0184（複数要素の一本部材指定を廃止）
 
 Related: [#2045](https://github.com/hrntsm/SEPIKA/issues/2045)、[#2044](https://github.com/hrntsm/SEPIKA/issues/2044)、[ADR 0160](0160-steel-beam-intermediate-bracing.md)、[ADR 0174](0174-steel-column-static-braced-span.md)
 

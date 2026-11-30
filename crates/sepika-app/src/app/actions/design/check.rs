@@ -150,21 +150,6 @@ impl App {
         Ok((terms, errors))
     }
 
-    pub(in crate::app) fn affected_split_steel_beams(
-        &self,
-        row_errors: &HashMap<ElemId, &'static str>,
-    ) -> HashSet<ElemId> {
-        let model = &self.core.model;
-        model
-            .girder_groups
-            .iter()
-            .filter(|group| group.iter().any(|id| row_errors.contains_key(id)))
-            .flatten()
-            .copied()
-            .filter(|&id| Self::is_saved_steel_beam_target(model, id))
-            .collect()
-    }
-
     /// 選択対象の保存係数・種別による状態。単独ケースと組合せを区別する。
     pub fn selected_design_load_state(
         &self,
@@ -463,20 +448,12 @@ impl App {
             Vec::new()
         };
         let long_member_forces = gravity_long_owned.as_deref().filter(|_| is_seismic_combo);
-        let mut group_overrides =
-            sepika_design_jp::girder_group_overrides(&self.core.model, &results.member_forces);
-        let (q0_by_elem, grouped_rc_q0) = if !damage_control
+        let q0_by_elem = if !damage_control
             && long_member_forces.is_some()
             && self.core.analysis_cfg.qd_method != sepika_design_jp::QdMethod::Qd2
         {
             match sepika_job::simple_beam_q0_by_terms(&self.core.model, &gravity_terms) {
-                Ok(q0) => (
-                    q0,
-                    sepika_job::design_q0::rc_grouped_beam_q0_by_terms(
-                        &self.core.model,
-                        &gravity_terms,
-                    ),
-                ),
+                Ok(q0) => q0,
                 Err(reason) => {
                     self.report_error(reason);
                     return;
@@ -548,11 +525,6 @@ impl App {
         let saved_beam_input = steel_beam_source
             .as_ref()
             .and_then(|source| source.as_ref().ok());
-        if let Some((_, row_errors)) = saved_beam_input {
-            for id in self.affected_split_steel_beams(row_errors) {
-                group_overrides.remove(&id);
-            }
-        }
         let beam_source_error = steel_beam_source.as_ref().map(|source| match source {
             Ok((_, errors)) => Ok(errors),
             Err(reason) => Err(reason.as_str()),
@@ -586,7 +558,6 @@ impl App {
                     saved_steel_beam_load_terms: saved_beam_input
                         .map(|(terms, _)| terms.as_slice()),
                     steel_beam_span_source_error: beam_source_error,
-                    rc_beam_qd1_haunch_load_terms: verified_member_load_terms,
                     rc_column_long_term_shear,
                     rc_column_face_forces: selected_response
                         .filter(|_| matches_saved_member_forces)
@@ -598,8 +569,6 @@ impl App {
                     qd_method: self.core.analysis_cfg.qd_method,
                     long_member_forces,
                     q_simple_by_elem: Some(&q0_by_elem),
-                    rc_grouped_beam_q0: Some(&grouped_rc_q0),
-                    girder_group_overrides: Some(&group_overrides),
                     rc_column_ductility_applicability: None,
                 },
             )

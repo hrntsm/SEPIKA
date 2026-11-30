@@ -15,7 +15,6 @@ pub mod design_position;
 pub mod floor;
 pub mod floor_bolt;
 mod girder_deflection;
-pub mod girder_group;
 pub mod joint_wiring;
 /// 材料強度・許容応力度（各構造規準の材料強度・許容応力度）。材種横断の
 /// 許容応力度・材料定数を集約する。構成則モデルの `sepika-material`
@@ -33,13 +32,12 @@ pub mod wall_opening;
 
 pub mod secondary;
 
-pub use girder_group::girder_group_overrides;
 pub use material_strength::{steel_f_value, steel_f_value_prefix};
 pub use member_design_check::{
     run_confirmed_static_member_design_checks, run_member_design_checks,
-    validate_model_steel_inputs, GirderGroupContextOverride, MemberDesignCheckOptions,
-    MemberDesignCheckReport, RcColumnDuctilityAdvisory, RcColumnDuctilityApplicability,
-    RcColumnDuctilityComparison, RcColumnLongTermShearInput,
+    validate_model_steel_inputs, MemberDesignCheckOptions, MemberDesignCheckReport,
+    RcColumnDuctilityAdvisory, RcColumnDuctilityApplicability, RcColumnDuctilityComparison,
+    RcColumnLongTermShearInput,
 };
 pub use rc::RcDesign;
 pub use steel::SteelDesign;
@@ -376,18 +374,14 @@ pub struct DesignCtx {
     /// RC矩形梁のQD1を適用できない理由。QD1/minで `None` を渡す呼出側は、
     /// 両端の強軸曲げ伝達と、有限で正のフェース間内法を確認する。
     pub rc_beam_qd1_issue: Option<String>,
-    /// ハンチのあるRC矩形梁でQD1/minを使う場合に指定する、一般部範囲と材端降伏曲げ。
-    pub rc_beam_qd1_haunches: Option<rc::BeamQd1Haunches>,
     /// 床板が取り付き、QD1でスラブ筋の寄与を確定できない場合に true。
     pub rc_beam_qd1_slab_unverified: bool,
-    /// 実材端またはハンチ付き梁の実フェースを採るQD1で、重力の保存断面位置を照合する場合に true。
+    /// 実材端を採るQD1で、重力の保存断面位置を照合する場合に true。
     pub rc_beam_qd1_at_material_end: bool,
     /// i端・j端それぞれで上端引張時に算入する床板筋の寄与 [N·mm]。
     pub rc_beam_qd1_slab_end_moments_nmm: Option<[f64; 2]>,
-    /// 一本部材の外端断面から確認した正負方向の降伏曲げ和の最大値 [N·mm]。
-    pub rc_grouped_beam_qd1_sum_my_nmm: Option<f64>,
-    /// S 造部材の断面検定属性（継手・スカラップ欠損率、横座屈長さ入力）。
-    /// `Model::steel_design_attrs` 由来。None は欠損なし。一般H形鋼柱の横座屈支点は未確認。
+    /// S 造部材の断面検定属性（座屈長さ・横補剛）。
+    /// `Model::steel_design_attrs` 由来。None の場合、一般H形鋼柱の横座屈支点は未確認。
     pub steel_attr: Option<SteelDesignAttr>,
 }
 
@@ -416,11 +410,9 @@ impl Default for DesignCtx {
             column_sum_my: None,
             beam_has_slab: false,
             rc_beam_qd1_issue: None,
-            rc_beam_qd1_haunches: None,
             rc_beam_qd1_slab_unverified: false,
             rc_beam_qd1_at_material_end: false,
             rc_beam_qd1_slab_end_moments_nmm: None,
-            rc_grouped_beam_qd1_sum_my_nmm: None,
             steel_attr: None,
         }
     }

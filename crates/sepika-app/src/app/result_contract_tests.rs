@@ -387,7 +387,7 @@ fn ovika_old_design_keeps_forces_until_explicit_recheck_without_display_save_or_
 ) {
     let mut app = App::default();
     app.load_model(
-        super::tests::lateral_bracing_fixture::frame_with_independent_section_bracing(true),
+        super::tests::lateral_bracing_fixture::frame_with_independent_section_bracing(false),
     );
     app.run_linear_static(LoadCaseId(0));
     assert!(app.core.scoped.last_error.is_none());
@@ -2495,9 +2495,6 @@ fn issue901_calculated() -> App {
         .iter()
         .map(|e| sepika_core::model::SteelDesignAttr {
             elem: e.id,
-            joint_flange_loss: 0.0,
-            joint_web_loss: 0.0,
-            scallop_web_loss: 0.0,
             lb_direct: None,
             lateral_brace_count: None,
             column_lateral_buckling_end_supports: None,

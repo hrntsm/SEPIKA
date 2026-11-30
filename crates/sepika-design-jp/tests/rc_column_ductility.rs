@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use sepika_core::ids::ElemId;
-use sepika_core::model::{MemberDetailAttr, MemberJoint, Model};
+use sepika_core::model::Model;
 use sepika_core::section_shape::SectionShape;
 use sepika_design_jp::{
     run_member_design_checks, CheckOutcome, LoadTerm, MemberDesignCheckOptions,
@@ -193,16 +193,9 @@ fn no_compression_missing_positions_invalid_forces_and_long_term_are_distinct() 
     let mut model = column_model(false);
     model.elements[0].rigid_zone.face_i = Some(300.0);
     model.elements[0].rigid_zone.face_j = Some(300.0);
-    let mut detail = MemberDetailAttr::new(COLUMN);
-    detail.joints.push(MemberJoint {
-        distance: 750.0,
-        kind: Default::default(),
-    });
-    model.member_detail_attrs.push(detail);
     let rows = [
         (0.0, 3_000_000.0),
         (0.1, 0.0),
-        (0.25, -1_000_000.0),
         (0.5, f64::NEG_INFINITY),
         (1.0, 3_000_000.0),
     ];
@@ -216,7 +209,6 @@ fn no_compression_missing_positions_invalid_forces_and_long_term_are_distinct() 
         short.rc_column_ductility_advisories[0].positions,
         [
             (0.1, Comparison::NoCompression),
-            (0.25, Comparison::NoCompression),
             (0.5, Comparison::Unavailable),
             (0.9, Comparison::Unavailable),
         ]
@@ -280,76 +272,4 @@ fn load_state_rejection_discards_the_numeric_comparison_but_not_the_applicabilit
             (1.0, Comparison::Unavailable)
         ]
     );
-}
-
-#[test]
-fn haunch_keeps_comparison_at_the_inner_boundary_center_and_opposite_end() {
-    for (i_end, near_face, within_haunch, boundary, opposite_face) in
-        [(true, 0.05, 0.2, 0.3, 0.95), (false, 0.95, 0.8, 0.7, 0.05)]
-    {
-        let mut model = column_model(false);
-        model.elements[0].rigid_zone.face_i = Some(150.0);
-        model.elements[0].rigid_zone.face_j = Some(150.0);
-        let mut detail = MemberDetailAttr::new(COLUMN);
-        let haunch = Some(sepika_core::model::Haunch {
-            length: 750.0,
-            depth_increase: 100.0,
-            width_increase: 0.0,
-            qd1_face: None,
-        });
-        if i_end {
-            detail.haunch_i = haunch;
-        } else {
-            detail.haunch_j = haunch;
-        }
-        detail.joints.push(MemberJoint {
-            distance: within_haunch * 3000.0,
-            kind: Default::default(),
-        });
-        model.member_detail_attrs.push(detail);
-        let rows = [
-            (near_face, 3_000_000.0),
-            (within_haunch, 3_000_000.0),
-            (boundary, 2_000_000.0),
-            (0.5, 3_000_000.0),
-            (opposite_face, 3_000_000.0),
-        ];
-        let report = run(&model, &rows, LoadTerm::Short, None);
-        let positions = &report.rc_column_ductility_advisories[0].positions;
-        let at = |xi| positions.iter().find(|(pos, _)| *pos == xi).unwrap().1;
-        assert_eq!(at(near_face), Comparison::Unavailable);
-        assert_eq!(at(within_haunch), Comparison::Unavailable);
-        assert_comparison(at(boundary), 8.0, false);
-        assert_comparison(at(0.5), 12.0, true);
-        assert_comparison(at(opposite_face), 12.0, true);
-    }
-}
-
-#[test]
-fn a_clamped_station_does_not_shorten_the_haunch() {
-    let mut model = column_model(false);
-    let mut detail = MemberDetailAttr::new(COLUMN);
-    detail.haunch_i = Some(sepika_core::model::Haunch {
-        length: 1800.0,
-        depth_increase: 100.0,
-        width_increase: 0.0,
-        qd1_face: None,
-    });
-    model.member_detail_attrs.push(detail);
-    let rows = [(0.5, 3_000_000.0), (1.0, 3_000_000.0)];
-    let report = run(&model, &rows, LoadTerm::Short, None);
-    let positions = &report.rc_column_ductility_advisories[0].positions;
-    assert_eq!(positions[2], (0.5, Comparison::Unavailable));
-    assert_comparison(positions[3].1, 12.0, true);
-
-    model.member_detail_attrs[0]
-        .haunch_i
-        .as_mut()
-        .unwrap()
-        .length = f64::NAN;
-    let report = run(&model, &rows, LoadTerm::Short, None);
-    assert!(report.rc_column_ductility_advisories[0]
-        .positions
-        .iter()
-        .all(|(_, comparison)| *comparison == Comparison::Unavailable));
 }

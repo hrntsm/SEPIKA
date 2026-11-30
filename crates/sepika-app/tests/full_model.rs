@@ -1520,7 +1520,6 @@ fn design_check_covers_every_member() {
         } else {
             sepika_design_jp::design_position::design_positions(
                 elem,
-                &app.core.model,
                 app.core.model.member_length(elem),
             )
         };

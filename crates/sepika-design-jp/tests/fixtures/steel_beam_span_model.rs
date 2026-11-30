@@ -22,15 +22,11 @@ pub fn split_cantilever(mut model: Model, split_mm: f64) -> Model {
     second.nodes[0] = NodeId(2);
     model.elements[0].nodes[1] = NodeId(2);
     model.elements.push(second);
-    model.girder_groups = vec![vec![BEAM, SECOND_BEAM]];
     let length = LENGTH_MM;
     model.steel_design_attrs = [BEAM, SECOND_BEAM]
         .into_iter()
         .map(|elem| SteelDesignAttr {
             elem,
-            joint_flange_loss: 0.0,
-            joint_web_loss: 0.0,
-            scallop_web_loss: 0.0,
             lb_direct: Some((length, length, length)),
             lateral_brace_count: None,
             lk_y_direct: None,
@@ -153,9 +149,6 @@ pub fn simply_supported_with_middle_brace(point_mm: f64, load_n: f64) -> Model {
         lk_y_direct: None,
         lk_z_direct: None,
         column_lateral_buckling_end_supports: None,
-        joint_flange_loss: 0.0,
-        joint_web_loss: 0.0,
-        scallop_web_loss: 0.0,
     });
     model
 }

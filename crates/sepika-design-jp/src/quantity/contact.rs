@@ -364,14 +364,6 @@ fn add_contact(
         ));
     }
     if let SupportMemberId::Primary(id) = support {
-        if model.member_detail(id).is_some_and(|dt| {
-            dt.haunch_i.as_ref().is_some_and(|h| h.length > 0.0)
-                || dt.haunch_j.as_ref().is_some_and(|h| h.length > 0.0)
-        }) {
-            return Err(format!(
-                "支持材 {support:?}: ハンチ梁との接触型枠は未対応です"
-            ));
-        }
         let min_z = model
             .elements
             .iter()

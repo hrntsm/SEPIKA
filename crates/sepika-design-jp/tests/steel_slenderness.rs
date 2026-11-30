@@ -164,9 +164,6 @@ fn model() -> Model {
         }],
         steel_design_attrs: vec![SteelDesignAttr {
             elem: ElemId(0),
-            joint_flange_loss: 0.0,
-            joint_web_loss: 0.0,
-            scallop_web_loss: 0.0,
             lb_direct: None,
             lateral_brace_count: None,
             column_lateral_buckling_end_supports: None,
@@ -401,62 +398,5 @@ fn girder_and_brace_keep_direct_axes_independent_of_eccentricity() {
                 _ => panic!("{outcome:?}"),
             }
         }
-    }
-}
-
-#[test]
-fn girder_group_direct_lateral_length_does_not_establish_brace_positions() {
-    use sepika_element::frame::beam::MemberForces;
-    let mut model = model();
-    model.steel_design_attrs[0].lk_y_direct = None;
-    model.steel_design_attrs[0].lk_z_direct = None;
-    model.sections[0].shape = Some(sepika_core::section_shape::SectionShape::SteelH {
-        height: 400.0,
-        width: 200.0,
-        web_thick: 10.0,
-        flange_thick: 15.0,
-        root_r: Some(0.0),
-    });
-    model.sections[0].j = 600_000.0;
-    let mut end = model.nodes[1].clone();
-    end.id = NodeId(2);
-    end.coord[0] = 5_500.0;
-    model.nodes.push(end);
-    let mut second = model.elements[0].clone();
-    second.id = ElemId(1);
-    second.nodes = [NodeId(1), NodeId(2)].into_iter().collect();
-    model.elements.push(second);
-    model.girder_groups = vec![vec![ElemId(0), ElemId(1)]];
-    let mf = MemberForces {
-        at: vec![(0.5, [0.0, 0.0, 0.0, 0.0, 0.0, 20_000_000.0])],
-    };
-    let group = std::collections::HashMap::from([(
-        ElemId(0),
-        sepika_design_jp::GirderGroupContextOverride {
-            length: 5500.0,
-            clear_length: 5000.0,
-            shear_span: None,
-            end_moments_z: None,
-            mid_moment_z: None,
-        },
-    )]);
-    for mid_lb_mm in [700.0, 4500.0] {
-        model.steel_design_attrs[0].lb_direct = Some((600.0, mid_lb_mm, 800.0));
-        let report = sepika_design_jp::run_member_design_checks(
-            &model,
-            &[(ElemId(0), mf.clone())],
-            &[],
-            &sepika_design_jp::MemberDesignCheckOptions {
-                girder_group_overrides: Some(&group),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let (_, _, outcome) = report
-            .member_checks
-            .into_iter()
-            .find(|(id, xi, _)| *id == ElemId(0) && *xi == 0.5)
-            .unwrap();
-        assert!(matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("補剛区間")));
     }
 }

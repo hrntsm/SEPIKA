@@ -13,11 +13,11 @@ use sepika_core::section_shape::SectionShape;
 
 use super::section::{
     built_h_strong_axis_moduli, resolve_lb, steel_beam_lateral_parameters, steel_c_factor,
-    steel_fb_h_asd2019, steel_h_z_with_loss, steel_warping_constant,
+    steel_fb_h_asd2019, steel_warping_constant,
 };
 use super::{
-    has_section_loss, nonzero, safe_denom, section_modulus, shape_of, shear_component,
-    strong_axis_h_tension, strong_axis_tension_bending_ratios, ShapeCategory,
+    nonzero, safe_denom, section_modulus, shape_of, shear_component, strong_axis_h_tension,
+    strong_axis_tension_bending_ratios, ShapeCategory,
 };
 
 pub(super) fn asymmetric_built_h_combination_reasons(
@@ -101,7 +101,6 @@ pub(super) fn check_asymmetric_built_h(
             .iter()
             .all(|force| force.is_finite()))
             .then_some("断面力が非有限です"),
-            has_section_loss(ctx).then_some("断面欠損を控除した断面係数の適用条件が未確定です"),
             (sec.property_basis.iy != PropertyBasis::Shape)
                 .then_some("図心と断面性能の対応を確定するには、形状から求めた強軸断面二次モーメントが必要です"),
         ]
@@ -273,28 +272,9 @@ pub(crate) fn check_beam(
     let h = sec.depth;
     let b = sec.width;
     let area = nonzero(sec.area);
-    let (shape, tf, tw) = shape_of(sec);
+    let (shape, tf, _) = shape_of(sec);
 
-    let z_strong = match (&ctx.steel_attr, shape) {
-        (Some(attr), ShapeCategory::H)
-            if attr.joint_flange_loss > 0.0
-                || attr.joint_web_loss > 0.0
-                || attr.scallop_web_loss > 0.0 =>
-        {
-            let is_end = !(0.25 < forces.pos && forces.pos < 0.75);
-            nonzero(steel_h_z_with_loss(
-                h,
-                b,
-                tw,
-                tf,
-                attr.joint_flange_loss,
-                attr.joint_web_loss,
-                attr.scallop_web_loss,
-                is_end,
-            ))
-        }
-        _ => nonzero(section_modulus(sec.iy, h / 2.0)),
-    };
+    let z_strong = nonzero(section_modulus(sec.iy, h / 2.0));
     let z_weak = nonzero(section_modulus(sec.iz, b / 2.0));
 
     let sigma_ax = forces.n.abs() / area;
@@ -311,18 +291,6 @@ pub(crate) fn check_beam(
     let mut fb_label = "fb";
     let mut moment_parameters = None;
     let (fb_strong, lateral_length_mm) = match shape {
-        ShapeCategory::H
-            if ctx.steel_beam_moment_diagram == super::SteelBeamMomentDiagram::UnverifiedGroup =>
-        {
-            if forces.mz != 0.0 {
-                *incomplete = crate::member_design_check::combine_incomplete_reasons(
-                    incomplete.take(),
-                    Some("一本部材の補剛区間を確認できず、横座屈を考慮した強軸曲げは未算定です"),
-                );
-                fb_label = "fb上限";
-            }
-            (ft_val, None)
-        }
         ShapeCategory::H => {
             let (lb, partial) = beam_lateral_buckling_length(ctx, forces.pos);
             let length_is_direct_or_braced = ctx.lb.is_some()
@@ -483,9 +451,6 @@ mod tests {
         ] {
             ctx.steel_attr = Some(SteelDesignAttr {
                 elem: ElemId(1),
-                joint_flange_loss: 0.0,
-                joint_web_loss: 0.0,
-                scallop_web_loss: 0.0,
                 lb_direct,
                 lateral_brace_count,
                 lk_y_direct: None,
@@ -586,59 +551,6 @@ mod tests {
     }
 
     #[test]
-    fn test_check_beam_applies_section_loss_attr() {
-        use sepika_core::ids::ElemId;
-        use sepika_core::model::SteelDesignAttr;
-        let sec = h_section(400.0, 200.0, 8.0, 13.0);
-        let m = mat("SN400B");
-        let forces = MemberForcesAt {
-            pos: 0.0,
-            n: 0.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 1.0e8,
-        };
-        let ctx_base = DesignCtx {
-            kind: MemberKind::Girder,
-            steel_beam_moment_diagram: SteelBeamMomentDiagram::InteriorMaximum,
-            length: 4000.0,
-            ..Default::default()
-        };
-        let base = SteelDesign
-            .check(&forces, &sec, &m, &ctx_base)
-            .unwrap_checked();
-        let ctx_loss = DesignCtx {
-            kind: MemberKind::Girder,
-            steel_beam_moment_diagram: SteelBeamMomentDiagram::InteriorMaximum,
-            length: 4000.0,
-            steel_attr: Some(SteelDesignAttr {
-                elem: ElemId(0),
-                joint_flange_loss: 10.0,
-                joint_web_loss: 0.0,
-                scallop_web_loss: 20.0,
-                lb_direct: None,
-                lateral_brace_count: None,
-                column_lateral_buckling_end_supports: None,
-                lk_y_direct: None,
-                lk_z_direct: None,
-                c_direct: None,
-            }),
-            ..Default::default()
-        };
-        let with_loss = SteelDesign
-            .check(&forces, &sec, &m, &ctx_loss)
-            .unwrap_checked();
-        assert!(
-            with_loss.ratio() > base.ratio(),
-            "loss ratio={} <= base ratio={}",
-            with_loss.ratio(),
-            base.ratio()
-        );
-    }
-
-    #[test]
     fn test_check_beam_lb_from_attr_brace_count() {
         use sepika_core::ids::ElemId;
         use sepika_core::model::SteelDesignAttr;
@@ -668,9 +580,6 @@ mod tests {
             length: 12_000.0,
             steel_attr: Some(SteelDesignAttr {
                 elem: ElemId(0),
-                joint_flange_loss: 0.0,
-                joint_web_loss: 0.0,
-                scallop_web_loss: 0.0,
                 lb_direct: None,
                 lateral_brace_count: Some(5),
                 column_lateral_buckling_end_supports: None,
@@ -727,9 +636,6 @@ mod tests {
             steel_beam_moment_diagram: SteelBeamMomentDiagram::Monotonic([100e6, -100e6]),
             steel_attr: Some(SteelDesignAttr {
                 elem: ElemId(0),
-                joint_flange_loss: 0.0,
-                joint_web_loss: 0.0,
-                scallop_web_loss: 0.0,
                 lb_direct: None,
                 lateral_brace_count: None,
                 column_lateral_buckling_end_supports: None,
@@ -781,9 +687,6 @@ mod tests {
             length: 6000.0,
             steel_attr: Some(SteelDesignAttr {
                 elem: ElemId(0),
-                joint_flange_loss: 0.0,
-                joint_web_loss: 0.0,
-                scallop_web_loss: 0.0,
                 lb_direct: None,
                 lateral_brace_count: Some(1),
                 column_lateral_buckling_end_supports: None,
@@ -808,9 +711,6 @@ mod tests {
             length: 6000.0,
             steel_attr: Some(SteelDesignAttr {
                 elem: ElemId(0),
-                joint_flange_loss: 0.0,
-                joint_web_loss: 0.0,
-                scallop_web_loss: 0.0,
                 lb_direct: None,
                 lateral_brace_count: Some(1),
                 column_lateral_buckling_end_supports: None,
@@ -853,9 +753,6 @@ mod tests {
             length: 6000.0,
             steel_attr: Some(SteelDesignAttr {
                 elem: ElemId(0),
-                joint_flange_loss: 0.0,
-                joint_web_loss: 0.0,
-                scallop_web_loss: 0.0,
                 lb_direct: None,
                 lateral_brace_count: None,
                 column_lateral_buckling_end_supports: None,
@@ -1276,9 +1173,6 @@ mod tests {
             end_moments_z: Some((100.0, -100.0)),
             steel_attr: Some(SteelDesignAttr {
                 elem: ElemId(0),
-                joint_flange_loss: 0.0,
-                joint_web_loss: 0.0,
-                scallop_web_loss: 0.0,
                 lb_direct: None,
                 lateral_brace_count: Some(1),
                 column_lateral_buckling_end_supports: None,

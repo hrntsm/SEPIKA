@@ -59,7 +59,7 @@ pub struct GeneratedPanel {
     pub k_panel: [f64; 2],
 }
 
-/// 壁属性・部材別重量・履歴則指定・ダンパー特性・継手やハンチの参照先が不正な場合や、
+/// 壁属性・部材別重量・履歴則指定・ダンパー特性の参照先が不正な場合や、
 /// 入力が削除対象の仕口パネルを参照する場合は失敗する。
 pub fn validate_panel_generation_references(model: &Model) -> Result<(), String> {
     model
@@ -73,9 +73,6 @@ pub fn validate_panel_generation_references(model: &Model) -> Result<(), String>
         .map_err(|error| error.to_string())?;
     model
         .validate_damper_attr_refs()
-        .map_err(|error| error.to_string())?;
-    model
-        .validate_member_detail_attr_refs()
         .map_err(|error| error.to_string())?;
     if !model
         .elements
@@ -546,7 +543,6 @@ mod tests {
         model.nodes.push(far);
         let added = member(3, 1, 3, 0);
         model.elements.push(added);
-        model.girder_groups = vec![vec![ElemId(3)]];
 
         apply_auto_panel_zones(&mut model).unwrap();
         model.validate().expect("配列添字 == ElemId が保たれる");
@@ -557,7 +553,6 @@ mod tests {
             .position(|e| e.nodes.as_slice() == [NodeId(1), NodeId(3)])
             .expect("追加した部材");
         assert_eq!(model.elements[added_idx].id.index(), added_idx);
-        assert_eq!(model.girder_groups[0][0], model.elements[added_idx].id);
     }
 
     /// RC 矩形柱断面。
@@ -1059,7 +1054,6 @@ mod tests {
         far.coord[1] = 4_000.0;
         model.nodes.push(far);
         model.elements.push(member(3, 1, 3, 0));
-        model.girder_groups = vec![vec![ElemId(3)]];
         model.set_member_hysteresis(ElemId(3), sepika_core::model::HysteresisModel::Standard);
         model.load_cases.push(LoadCase {
             origin: Default::default(),

@@ -100,9 +100,6 @@ pub fn portal(beam_i_ratio: f64) -> Model {
     for id in 0..2 {
         model.steel_design_attrs.push(SteelDesignAttr {
             elem: ElemId(id),
-            joint_flange_loss: 0.0,
-            joint_web_loss: 0.0,
-            scallop_web_loss: 0.0,
             lb_direct: None,
             lateral_brace_count: None,
             column_lateral_buckling_end_supports: None,

@@ -1239,9 +1239,6 @@ fn column_context(model: &Model, term: LoadTerm) -> DesignCtx {
         lb: Some(1000.0),
         steel_attr: Some(sepika_core::model::SteelDesignAttr {
             elem: model.elements[0].id,
-            joint_flange_loss: 0.0,
-            joint_web_loss: 0.0,
-            scallop_web_loss: 0.0,
             lb_direct: None,
             lateral_brace_count: None,
             column_lateral_buckling_end_supports: None,
@@ -1305,7 +1302,7 @@ fn other_tension_cases_keep_their_ratios_without_reporting_the_strong_axis_formu
 }
 
 #[test]
-fn tension_and_strong_bending_keep_the_section_loss_and_lateral_support_limits() {
+fn tension_and_strong_bending_keep_lateral_support_limits() {
     let model = issue_model();
     let forces = MemberForcesAt {
         mz: 215e6,
@@ -1313,12 +1310,6 @@ fn tension_and_strong_bending_keep_the_section_loss_and_lateral_support_limits()
         ..ISSUE_FORCES
     };
     let mut ctx = column_context(&model, LoadTerm::Short);
-    ctx.steel_attr.as_mut().unwrap().joint_flange_loss = 5.0;
-    let outcome = SteelDesign.check(&forces, &model.sections[0], &model.materials[0], &ctx);
-    assert!(matches!(outcome, CheckOutcome::Skipped { reason }
-        if reason.contains("断面欠損") && reason.contains("有効断面積") && reason.contains("断面係数")));
-
-    ctx.steel_attr.as_mut().unwrap().joint_flange_loss = 0.0;
     let support_reason = "横座屈長さは未算定です";
     ctx.column_lateral_buckling_length = Some(Err(support_reason));
     let outcome = SteelDesign.check(&forces, &model.sections[0], &model.materials[0], &ctx);

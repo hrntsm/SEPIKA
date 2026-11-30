@@ -462,7 +462,6 @@ fn reference_model() -> Model {
     });
     model.slabs[0].plate.section = Some(SectionId(1));
     model.wall_plates[0].section = Some(SectionId(2));
-    model.girder_groups.push(vec![ElemId(0)]);
     model
 }
 
@@ -596,11 +595,6 @@ fn indexed_ids_and_existing_reference_families_are_checked_before_persistence() 
                 }
             },
             "WallPlate 0 -> Node 7",
-        ),
-        (
-            "girder-element",
-            |m| m.girder_groups[0][0] = ElemId(7),
-            "GirderGroup 0 -> Elem 7",
         ),
     ];
     let normal = reference_model();

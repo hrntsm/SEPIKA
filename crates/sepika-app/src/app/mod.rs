@@ -34,9 +34,7 @@ pub enum ModelTab {
     Slabs,
     /// 壁版（断面・開口・柱際スリット・取付き先）
     WallPlates,
-    /// 部材付帯情報（ハンチ・継手位置）
-    MemberDetails,
-    /// S造検定属性（継手・スカラップ欠損率、横座屈長さ・座屈長さの直接入力）
+    /// S造検定属性（横座屈長さ・座屈長さの直接入力）
     SteelAttrs,
     /// 通り芯（各通りの呼称。構造計算には用いない）
     Axes,
@@ -1270,9 +1268,7 @@ pub struct UiModelScoped {
     /// 荷重タブ「荷重計算条件」フォームのドラフト状態
     #[cfg(feature = "gui")]
     pub load_cfg_draft: crate::tables::load_cfg::LoadCfgDraft,
-    /// モデルタブ「部材付帯情報」フォームのドラフト状態
     #[cfg(feature = "gui")]
-    pub member_detail_draft: crate::tables::member_details::MemberDetailDraft,
     /// モデルタブ「S造検定属性」フォームのドラフト状態
     #[cfg(feature = "gui")]
     pub steel_attr_draft: crate::tables::steel_attrs::SteelAttrDraft,
@@ -1371,7 +1367,6 @@ impl Default for UiModelScoped {
             #[cfg(feature = "gui")]
             load_cfg_draft: crate::tables::load_cfg::LoadCfgDraft::default(),
             #[cfg(feature = "gui")]
-            member_detail_draft: crate::tables::member_details::MemberDetailDraft::default(),
             #[cfg(feature = "gui")]
             steel_attr_draft: crate::tables::steel_attrs::SteelAttrDraft::default(),
         }

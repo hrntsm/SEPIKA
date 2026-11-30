@@ -26,7 +26,7 @@ pub(super) fn check(
     section_issue: Option<&str>,
     outcomes: &mut Vec<(ElemId, f64, CheckOutcome)>,
 ) -> bool {
-    let positions = crate::design_position::design_positions(elem, model, ctx.length);
+    let positions = crate::design_position::design_positions(elem, ctx.length);
     let duplicate = forces.at.windows(2).any(|pair| pair[0].0 == pair[1].0);
     if !duplicate
         && !forces.at.is_empty()

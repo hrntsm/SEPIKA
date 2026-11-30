@@ -229,9 +229,6 @@ fn lip_app_with_direct_buckling_length(length_mm: f64) -> App {
         .iter()
         .map(|elem| sepika_core::model::SteelDesignAttr {
             elem: elem.id,
-            joint_flange_loss: 0.0,
-            joint_web_loss: 0.0,
-            scallop_web_loss: 0.0,
             lb_direct: None,
             lateral_brace_count: None,
             column_lateral_buckling_end_supports: None,

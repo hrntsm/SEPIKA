@@ -495,9 +495,6 @@ fn h_column_combination_report_keeps_confirmed_axial_bending_ng_and_reason() {
         .steel_design_attrs
         .push(sepika_core::model::SteelDesignAttr {
             elem: ElemId(0),
-            joint_flange_loss: 0.0,
-            joint_web_loss: 0.0,
-            scallop_web_loss: 0.0,
             lb_direct: None,
             lateral_brace_count: None,
             lk_y_direct: Some(3600.0),

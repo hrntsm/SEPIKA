@@ -9,7 +9,6 @@ const WALL_ATTR_LABEL: &str = "壁属性（開口・耐震スリット・仕上�
 const STEEL_DESIGN_ATTR_LABEL: &str = "鉄骨部材の検定属性";
 const MEMBER_HYSTERESIS_ATTR_LABEL: &str = "部材の履歴則指定";
 const DAMPER_ATTR_LABEL: &str = "制振ダンパー属性";
-const MEMBER_DETAIL_ATTR_LABEL: &str = "部材の付帯情報（継手・ハンチ）";
 
 macro_rules! for_each_elem_attr_collection {
     ($visit:ident) => {
@@ -22,8 +21,6 @@ macro_rules! for_each_elem_attr_collection {
         $visit!(steel_design_attrs, elem, STEEL_DESIGN_ATTR_LABEL);
         $visit!(member_hysteresis_attrs, elem, MEMBER_HYSTERESIS_ATTR_LABEL);
         $visit!(damper_attrs, elem, DAMPER_ATTR_LABEL);
-        $visit!(member_detail_attrs, elem, MEMBER_DETAIL_ATTR_LABEL);
-        $visit!(girder_groups);
         $visit!(load_cfg);
     };
 }
@@ -41,8 +38,6 @@ pub struct ElemAttrs {
     pub hysteresis: Vec<(usize, MemberHysteresisAttr)>,
     /// 元の配列位置と制振ダンパー属性。
     pub damper: Vec<(usize, DamperAttr)>,
-    /// 元の配列位置と部材の付帯情報。
-    pub detail: Vec<(usize, MemberDetailAttr)>,
     /// 削除前の配列位置と付加線重量 [N/mm]。
     pub extra_line_weight: Vec<(usize, f64)>,
     /// 削除前の配列位置と仕上げ面重量 [N/mm²]。
@@ -114,8 +109,7 @@ pub struct Model {
     /// 応力解析の計算条件（令82条の応力解析。長期軸力を負担させない部材の指定）。
     #[serde(default)]
     pub stress_cfg: StressAnalysisCfg,
-    /// S 造部材の断面検定用属性（継手部・スカラップ欠損、横座屈長さ指定。
-    /// 鋼構造設計規準）。
+    /// S 造部材の座屈・横補剛の検定用属性。
     #[serde(default)]
     pub steel_design_attrs: Vec<SteelDesignAttr>,
     /// 部材の履歴則の個別指定（各履歴則の原典）。
@@ -125,24 +119,12 @@ pub struct Model {
     /// 制振ダンパー要素（`ElementKind::Damper`）の特性（各制振部材の力学モデル）。
     #[serde(default)]
     pub damper_attrs: Vec<DamperAttr>,
-    /// 部材の付帯情報（端部ハンチ・継手位置）。剛性・応力解析には影響しない
-    /// （剛性は基準断面のまま）。断面算定の検定位置の追加
-    /// （ハンチ端・継手位置）と数量拾いに用いる。
-    #[serde(default)]
-    pub member_detail_attrs: Vec<MemberDetailAttr>,
     /// 所属未割当の小梁（`rebuild_floor_regions` でどの床領域にも入らなかったもの）。
     #[serde(default)]
     pub unassigned_beams: Vec<SecondaryMember>,
     /// 所属未割当の間柱（`rebuild_wall_regions` でどの壁領域にも入らなかったもの）。
     #[serde(default)]
     pub unassigned_posts: Vec<SecondaryMember>,
-    /// 一本部材の指定（断面検定の採用応力。一本部材指定時の採用応力の扱い）。
-    /// 各エントリは**軸方向に連続する梁要素の ID を並び順**で持ち、
-    /// 断面検定の採用応力（端部・中央モーメント、部材長、内法長、せん断スパン比
-    /// 代表値）をグループ 1 本の部材として評価する。要素の解析（剛性・内力）は
-    /// 分割部材のまま行い、検定の文脈だけを合成する。
-    #[serde(default)]
-    pub girder_groups: Vec<Vec<ElemId>>,
     /// 名前付き制振ダンパー定義（プリセットライブラリ）。`ElemId` への参照を
     /// 持たないため、要素の追加・削除に伴う ID 繰上げ／繰下げ（`shift_elem_attr_refs`・
     /// `take_elem_attrs`・`restore_elem_attrs`）の対象外。部材への割当は
@@ -285,7 +267,7 @@ impl Model {
     }
 
     /// 節点・要素・断面・材料・階・床/壁領域・床板/壁版の添字 ID と、
-    /// 主架構・二次部材・版・領域・通り芯・一本部材・階・拘束・荷重・部材別重量・生成記録の参照を検査する。
+    /// 主架構・二次部材・版・領域・通り芯・階・拘束・荷重・部材別重量・生成記録の参照を検査する。
     /// 壁属性の参照先は壁要素に限る。二次部材 ID は一意性だけを要求する。
     /// 未割当 `None`・断面用途・幾何・入力完成度は検査しない。
     pub fn validate_reference_ids(&self) -> Result<(), crate::error::CoreError> {
@@ -324,7 +306,6 @@ impl Model {
         self.validate_member_weight_refs()?;
         self.validate_member_hysteresis_attr_refs()?;
         self.validate_damper_attr_refs()?;
-        self.validate_member_detail_attr_refs()?;
 
         for sec in &self.sections {
             for (role, mid) in [
@@ -616,17 +597,6 @@ impl Model {
                     return Err(CoreError::DanglingRef(format!(
                         "二次部材の安定 ID が重複しています（{:?}）",
                         sm.id
-                    )));
-                }
-            }
-        }
-
-        for (gi, group) in self.girder_groups.iter().enumerate() {
-            for &eid in group {
-                if eid.index() >= self.elements.len() || self.elements[eid.index()].id != eid {
-                    return Err(CoreError::DanglingRef(format!(
-                        "GirderGroup {} -> Elem {}",
-                        gi, eid.0
                     )));
                 }
             }
@@ -1162,14 +1132,6 @@ impl Model {
         for slab in &mut model.slabs {
             slab.plate.top_reinforcement = None;
         }
-        for detail in &mut model.member_detail_attrs {
-            for haunch in [&mut detail.haunch_i, &mut detail.haunch_j]
-                .into_iter()
-                .flatten()
-            {
-                haunch.qd1_face = None;
-            }
-        }
         model.quantity_cfg = QuantityCfg::default();
         model.stress_cfg.drift_limit_denom = StressAnalysisCfg::default().drift_limit_denom;
         model.vibration_cases.clear();
@@ -1210,11 +1172,9 @@ impl Model {
             && self.unassigned_beams == other.unassigned_beams
             && self.unassigned_posts == other.unassigned_posts
             && self.axes == other.axes
-            && self.girder_groups == other.girder_groups
             && self.member_hysteresis_attrs == other.member_hysteresis_attrs
             && self.damper_attrs == other.damper_attrs
             && self.damper_defs == other.damper_defs
-            && self.member_detail_attrs == other.member_detail_attrs
             && self.girder_torsion == other.girder_torsion
             && self.panel_zone == other.panel_zone
             && self.wall_regions == other.wall_regions
@@ -1458,7 +1418,7 @@ impl Model {
     }
 
     /// モデル内の全ての `ElemId` 参照（要素自身の ID・部材荷重・部材別重量・側テーブル属性・
-    /// 一本部材指定・二次部材の主架構アンカー）へ `f` を適用する（[`Model::visit_node_ids`] と同じ規約）。
+    /// 二次部材の主架構アンカー）へ `f` を適用する（[`Model::visit_node_ids`] と同じ規約）。
     pub fn visit_elem_ids(&mut self, mut f: impl FnMut(&mut ElemId)) {
         for elem in &mut self.elements {
             f(&mut elem.id);
@@ -1562,43 +1522,12 @@ impl Model {
         Ok(())
     }
 
-    /// 継手・ハンチの対象部材が存在しなければ、部材番号付きエラーを返す。
-    pub fn validate_member_detail_attr_ref(
-        &self,
-        elem: ElemId,
-    ) -> Result<(), crate::error::CoreError> {
-        if self
-            .elements
-            .get(elem.index())
-            .is_some_and(|element| element.id == elem)
-        {
-            Ok(())
-        } else {
-            Err(crate::error::CoreError::DanglingRef(format!(
-                "{MEMBER_DETAIL_ATTR_LABEL} -> 部材 {}",
-                elem.0
-            )))
-        }
-    }
-
-    /// 参照先が存在しない最初の継手・ハンチ指定を、部材番号付きエラーで返す。
-    pub fn validate_member_detail_attr_refs(&self) -> Result<(), crate::error::CoreError> {
-        self.member_detail_attrs
-            .iter()
-            .try_for_each(|attr| self.validate_member_detail_attr_ref(attr.elem))
-    }
-
-    /// 条件に一致する部材属性・部材別重量・一本部材指定の参照先と入力種別を返す。
+    /// 条件に一致する部材属性・部材別重量指定の参照先と入力種別を返す。
     pub fn find_elem_attr_ref(
         &self,
         mut matches: impl FnMut(ElemId) -> bool,
     ) -> Option<(ElemId, &'static str)> {
         macro_rules! find {
-            (girder_groups) => {
-                if let Some(id) = self.girder_groups.iter().flatten().copied().find(|id| matches(*id)) {
-                    return Some((id, "一本部材の指定"));
-                }
-            };
             (load_cfg) => {
                 if let Some(reference) = self.load_cfg.as_ref().and_then(|cfg| cfg.find_member_weight_ref(&mut matches)) {
                     return Some(reference);
@@ -1614,16 +1543,11 @@ impl Model {
         None
     }
 
-    /// 要素に紐づく全ての側テーブル属性・部材別重量・一本部材指定の参照に `f` を適用する。
+    /// 要素に紐づく全ての側テーブル属性・部材別重量指定の参照に `f` を適用する。
     /// 要素の追加・削除に伴う ID 繰上げ／繰下げで、参照整合を保つために用いる
     /// （要素自身の ID・部材荷重も含めた全参照は [`Model::visit_elem_ids`]）。
     pub fn shift_elem_attr_refs(&mut self, mut f: impl FnMut(&mut ElemId)) {
         macro_rules! shift {
-            (girder_groups) => {
-                for id in self.girder_groups.iter_mut().flatten() {
-                    f(id);
-                }
-            };
             (load_cfg) => {
                 if let Some(cfg) = &mut self.load_cfg {
                     cfg.visit_member_weight_refs(&mut f);
@@ -1687,9 +1611,6 @@ impl Model {
             damper: take_ordered(&mut self.damper_attrs, |attr| {
                 (attr.elem == elem).then_some(*attr)
             }),
-            detail: take_ordered(&mut self.member_detail_attrs, |attr| {
-                (attr.elem == elem).then(|| attr.clone())
-            }),
             extra_line_weight,
             finish_area_weight,
             damper_weight,
@@ -1719,11 +1640,6 @@ impl Model {
             self.damper_attrs
                 .insert(index.min(self.damper_attrs.len()), attr);
         }
-        for (index, mut attr) in attrs.detail {
-            attr.elem = elem;
-            self.member_detail_attrs
-                .insert(index.min(self.member_detail_attrs.len()), attr);
-        }
         if !attrs.extra_line_weight.is_empty()
             || !attrs.finish_area_weight.is_empty()
             || !attrs.damper_weight.is_empty()
@@ -1744,11 +1660,6 @@ impl Model {
                 );
             }
         }
-    }
-
-    /// 指定部材のハンチ・継手位置のうち先頭のエントリを返す。未指定なら `None`。
-    pub fn member_detail(&self, elem: ElemId) -> Option<&MemberDetailAttr> {
-        self.member_detail_attrs.iter().find(|a| a.elem == elem)
     }
 
     /// 部材に指定された履歴則（増分解析用）を返す（未指定は `None`＝既定に従う）。

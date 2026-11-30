@@ -3352,131 +3352,6 @@ fn test_damper_def_removal_does_not_affect_assigned_member() {
 }
 
 #[test]
-fn test_set_member_detail_attr_add_replace_and_remove_roundtrip() {
-    use sepika_core::model::{Haunch, JointKind, MemberDetailAttr, MemberJoint};
-    let mut model = seeded_model(2, 1);
-    let mut stack = UndoStack::new();
-
-    let attr1 = MemberDetailAttr {
-        elem: ElemId(0),
-        haunch_i: Some(Haunch {
-            length: 700.0,
-            depth_increase: 200.0,
-            width_increase: 0.0,
-            qd1_face: None,
-        }),
-        haunch_j: None,
-        joints: vec![],
-    };
-    stack.run(
-        &mut model,
-        Box::new(SetMemberDetailAttr {
-            attr: attr1.clone(),
-        }),
-    );
-    assert_eq!(model.member_detail_attrs, vec![attr1.clone()]);
-
-    stack.undo(&mut model);
-    assert!(model.member_detail_attrs.is_empty());
-
-    stack.redo(&mut model);
-    assert_eq!(model.member_detail_attrs, vec![attr1.clone()]);
-
-    let attr2 = MemberDetailAttr {
-        elem: ElemId(0),
-        haunch_i: None,
-        haunch_j: Some(Haunch {
-            length: 500.0,
-            depth_increase: 150.0,
-            width_increase: 0.0,
-            qd1_face: None,
-        }),
-        joints: vec![MemberJoint {
-            distance: 1000.0,
-            kind: JointKind::Shop,
-        }],
-    };
-    stack.run(
-        &mut model,
-        Box::new(SetMemberDetailAttr {
-            attr: attr2.clone(),
-        }),
-    );
-    assert_eq!(model.member_detail_attrs, vec![attr2.clone()]);
-
-    stack.undo(&mut model);
-    assert_eq!(model.member_detail_attrs, vec![attr1.clone()]);
-
-    stack.run(
-        &mut model,
-        Box::new(RemoveMemberDetailAttr { elem: ElemId(0) }),
-    );
-    assert!(model.member_detail_attrs.is_empty());
-
-    stack.undo(&mut model);
-    assert_eq!(model.member_detail_attrs, vec![attr1]);
-}
-
-#[test]
-fn test_remove_member_detail_attr_missing_is_noop() {
-    let mut model = Model::default();
-    let mut stack = UndoStack::new();
-    stack.run(
-        &mut model,
-        Box::new(RemoveMemberDetailAttr { elem: ElemId(0) }),
-    );
-    assert!(model.member_detail_attrs.is_empty());
-    assert!(!stack.can_undo());
-}
-
-#[test]
-fn edits_reject_details_for_a_missing_member_without_changing_model_or_history() {
-    use sepika_core::model::MemberDetailAttr;
-
-    let mut model = seeded_model(4, 2);
-    let attr = MemberDetailAttr::new(ElemId(1));
-    let mut member = model.elements[1].clone();
-    member.local_axis.ref_vector = [0.0, 0.0, 1.0];
-    let mut damper = member.clone();
-    damper.kind = ElementKind::Damper;
-    let mut stack = UndoStack::new();
-    assert!(stack.run(&mut model, Box::new(DeleteMember { id: attr.elem })));
-
-    let before_assignment = model.clone();
-    let revision = stack.revision();
-    assert!(!stack.run(
-        &mut model,
-        Box::new(SetMemberDetailAttr { attr: attr.clone() })
-    ));
-    let diagnostic = "部材の付帯情報（継手・ハンチ） -> 部材 1";
-    assert!(stack.last_error().unwrap().contains(diagnostic));
-    assert!(model.eq_ignoring_dofmap(&before_assignment));
-    assert_eq!(stack.revision(), revision);
-
-    model.member_detail_attrs.push(attr);
-    let before = model.clone();
-    for command in [
-        Box::new(AddMember { elem: member }) as Box<dyn EditCommand>,
-        Box::new(AddDamper {
-            elem: damper,
-            props: Default::default(),
-        }),
-        Box::new(DeleteMember { id: ElemId(0) }),
-    ] {
-        assert!(!stack.run(&mut model, command));
-        assert!(stack.last_error().unwrap().contains(diagnostic));
-        assert!(model.eq_ignoring_dofmap(&before));
-        assert_eq!(stack.revision(), revision);
-    }
-    stack.undo(&mut model);
-    assert!(stack.last_error().unwrap().contains(diagnostic));
-    assert!(model.eq_ignoring_dofmap(&before));
-    assert_eq!(stack.revision(), revision);
-    assert!(stack.can_undo());
-    assert!(!stack.can_redo());
-}
-
-#[test]
 fn test_set_steel_design_attr_add_replace_and_remove_roundtrip() {
     use sepika_core::model::SteelDesignAttr;
     let mut model = seeded_model(3, 2);
@@ -3484,9 +3359,6 @@ fn test_set_steel_design_attr_add_replace_and_remove_roundtrip() {
 
     let attr1 = SteelDesignAttr {
         elem: ElemId(0),
-        joint_flange_loss: 10.0,
-        joint_web_loss: 0.0,
-        scallop_web_loss: 0.0,
         lb_direct: None,
         lateral_brace_count: None,
         column_lateral_buckling_end_supports: None,
@@ -3510,9 +3382,6 @@ fn test_set_steel_design_attr_add_replace_and_remove_roundtrip() {
 
     let attr2 = SteelDesignAttr {
         elem: ElemId(0),
-        joint_flange_loss: 0.0,
-        joint_web_loss: 0.0,
-        scallop_web_loss: 20.0,
         lb_direct: Some((1000.0, 2000.0, 3000.0)),
         lateral_brace_count: Some(3),
         column_lateral_buckling_end_supports: None,
@@ -3659,7 +3528,7 @@ fn deleting_a_member_removes_all_hysteresis_rows_and_undo_restores_their_order()
 
 #[test]
 fn test_delete_member_shifts_and_restores_side_table_attrs() {
-    use sepika_core::model::{DamperProps, Haunch, HysteresisModel, MemberDetailAttr};
+    use sepika_core::model::{DamperProps, HysteresisModel};
     let mut model = seeded_model(3, 2);
     model.set_member_hysteresis(ElemId(0), HysteresisModel::Takeda);
     let props = DamperProps {
@@ -3669,25 +3538,12 @@ fn test_delete_member_shifts_and_restores_side_table_attrs() {
         ..Default::default()
     };
     model.set_damper_props(ElemId(1), Some(props));
-    let attr = MemberDetailAttr {
-        elem: ElemId(0),
-        haunch_i: Some(Haunch {
-            length: 700.0,
-            depth_increase: 200.0,
-            width_increase: 0.0,
-            qd1_face: None,
-        }),
-        haunch_j: None,
-        joints: vec![],
-    };
-    model.member_detail_attrs.push(attr.clone());
     let before = model.clone();
 
     let mut stack = UndoStack::new();
     stack.run(&mut model, Box::new(DeleteMember { id: ElemId(0) }));
     assert_eq!(model.elements.len(), 1);
     assert_eq!(model.member_hysteresis(ElemId(0)), None);
-    assert!(model.member_detail(ElemId(0)).is_none());
     assert_eq!(model.damper_props(ElemId(0)), Some(props));
     assert!(model.validate().is_ok());
 
@@ -3698,12 +3554,10 @@ fn test_delete_member_shifts_and_restores_side_table_attrs() {
         Some(HysteresisModel::Takeda)
     );
     assert_eq!(model.damper_props(ElemId(1)), Some(props));
-    assert_eq!(model.member_detail(ElemId(0)), Some(&attr));
 
     stack.redo(&mut model);
     assert_eq!(model.damper_props(ElemId(0)), Some(props));
     assert_eq!(model.member_hysteresis(ElemId(0)), None);
-    assert!(model.member_detail(ElemId(0)).is_none());
 
     let mut elem = before.elements[0].clone();
     elem.id = ElemId(1);
@@ -3711,7 +3565,6 @@ fn test_delete_member_shifts_and_restores_side_table_attrs() {
     assert_eq!(model.damper_props(ElemId(0)), Some(props));
     assert_eq!(model.damper_props(ElemId(1)), None);
     assert_eq!(model.member_hysteresis(ElemId(1)), None);
-    assert!(model.member_detail(ElemId(1)).is_none());
     model.validate_reference_ids().unwrap();
 }
 
@@ -3880,34 +3733,6 @@ fn test_delete_section_material_shift_and_guard_secondary_refs() {
         "二次部材が参照する断面は削除できない"
     );
     assert_eq!(model.materials.len(), 1, "断面が参照する材料は削除できない");
-}
-
-/// 部材削除が一本部材指定（girder_groups）から当該部材を連動削除し、
-/// 残る参照は ID 繰り上げに追従し、undo で完全復元されること。
-/// 従来は girder_groups が繰り上げの対象外で、部材削除後にグループが
-/// 無関係な部材のモーメントを検定に合成していた。
-#[test]
-fn test_delete_member_cascades_girder_groups_and_restores() {
-    let mut model = seeded_model(3, 2);
-    model.girder_groups = vec![vec![ElemId(0), ElemId(1)]];
-    let before = model.clone();
-    let mut stack = UndoStack::new();
-
-    stack.run(&mut model, Box::new(DeleteMember { id: ElemId(0) }));
-    assert_eq!(model.girder_groups, vec![vec![ElemId(0)]]);
-    assert!(model.validate().is_ok());
-
-    stack.undo(&mut model);
-    assert!(model.eq_ignoring_dofmap(&before));
-    assert!(model.validate().is_ok());
-}
-
-/// `Model::validate` が girder_groups のダングリング参照を検出すること。
-#[test]
-fn test_validate_detects_dangling_girder_group() {
-    let mut model = seeded_model(3, 2);
-    model.girder_groups = vec![vec![ElemId(5)]];
-    assert!(model.validate().is_err());
 }
 
 /// 失敗したコマンドが redo 履歴を消さないこと。従来は失敗（Noop）でも
@@ -4904,7 +4729,7 @@ fn test_copy_story_without_overwrite_keeps_existing() {
 
 #[test]
 fn copying_a_story_slab_rejects_dangling_attributes_before_generating_boundary_beams() {
-    use sepika_core::model::{HysteresisModel, MemberDetailAttr, RcBeamReference, Story};
+    use sepika_core::model::{HysteresisModel, RcBeamReference, Story};
 
     let mut model = seeded_model(6, 0);
     for (i, z_mm) in [3000.0, 6000.0].into_iter().enumerate() {
@@ -4952,13 +4777,9 @@ fn copying_a_story_slab_rejects_dangling_attributes_before_generating_boundary_b
         new_beam,
         Some(RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce),
     );
-    model
-        .member_detail_attrs
-        .push(MemberDetailAttr::new(new_beam));
 
     for (mut model, expected) in [
         (dangling_hysteresis, "部材の履歴則指定 -> 部材 3"),
-        (model, "部材の付帯情報（継手・ハンチ） -> 部材 3"),
         (dangling_damper, "制振ダンパー属性 -> 部材 3"),
     ] {
         let before = model.clone();
@@ -9022,198 +8843,6 @@ fn misc740_階挿入とundoで代表内柱の対象階を維持する() {
         model.stress_cfg.misc_wall_representatives[0].story,
         StoryId(1)
     );
-}
-
-#[test]
-fn non_finite_member_details_leave_model_and_both_histories_unchanged() {
-    use sepika_core::model::{Haunch, JointKind, MemberDetailAttr, MemberJoint};
-    let valid = MemberDetailAttr {
-        elem: ElemId(0),
-        haunch_i: Some(Haunch {
-            length: 700.25,
-            depth_increase: -200.125,
-            width_increase: 0.0,
-            qd1_face: None,
-        }),
-        haunch_j: Some(Haunch {
-            length: 500.75,
-            depth_increase: 100.625,
-            width_increase: 25.875,
-            qd1_face: None,
-        }),
-        joints: vec![MemberJoint {
-            distance: 1000.25,
-            kind: JointKind::Site,
-        }],
-    };
-    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        for field in 0..7 {
-            let mut model = seeded_model(2, 1);
-            let mut stack = UndoStack::new();
-            assert!(stack.run(
-                &mut model,
-                Box::new(SetMemberDetailAttr {
-                    attr: valid.clone()
-                })
-            ));
-            assert!(stack.run(
-                &mut model,
-                Box::new(RemoveMemberDetailAttr { elem: valid.elem })
-            ));
-            stack.undo(&mut model);
-            let baseline = model.clone();
-            let revision = stack.revision();
-            let mut invalid = valid.clone();
-            match field {
-                0 => invalid.haunch_i.as_mut().unwrap().length = value,
-                1 => invalid.haunch_i.as_mut().unwrap().depth_increase = value,
-                2 => invalid.haunch_i.as_mut().unwrap().width_increase = value,
-                3 => invalid.haunch_j.as_mut().unwrap().length = value,
-                4 => invalid.haunch_j.as_mut().unwrap().depth_increase = value,
-                5 => invalid.haunch_j.as_mut().unwrap().width_increase = value,
-                _ => invalid.joints[0].distance = value,
-            }
-            let command = SetMemberDetailAttr { attr: invalid };
-            let inverse = command.apply(&mut model);
-            assert!(inverse.rejection().unwrap().contains("有限"));
-            assert!(model.eq_ignoring_dofmap(&baseline));
-            assert!(!stack.run(&mut model, Box::new(command)));
-            assert!(stack.last_error().unwrap().contains("有限"));
-            assert!(model.eq_ignoring_dofmap(&baseline));
-            assert_eq!(stack.revision(), revision);
-            assert!(stack.can_undo());
-            assert!(stack.can_redo());
-            stack.redo(&mut model);
-            assert!(model.member_detail_attrs.is_empty());
-            stack.undo(&mut model);
-            assert!(model.eq_ignoring_dofmap(&baseline));
-            stack.undo(&mut model);
-            assert!(model.member_detail_attrs.is_empty());
-        }
-    }
-}
-
-#[test]
-fn member_details_reject_incomplete_or_invalid_haunch_qd1_input_without_an_edit() {
-    use sepika_core::model::{Haunch, HaunchQd1Face, HaunchQd1Tension, MemberDetailAttr};
-
-    let valid = HaunchQd1Face {
-        distance_mm: 250.0,
-        width_mm: 400.0,
-        depth_mm: 800.0,
-        top: HaunchQd1Tension {
-            area_mm2: 859.5,
-            yield_strength_n_mm2: 385.0,
-            effective_depth_mm: 750.0,
-        },
-        bottom: HaunchQd1Tension {
-            area_mm2: 1_146.0,
-            yield_strength_n_mm2: 385.0,
-            effective_depth_mm: 730.0,
-        },
-    };
-    let mut model = seeded_model(2, 1);
-    let mut stack = UndoStack::new();
-    let baseline = model.clone();
-    let mut attr = MemberDetailAttr::new(ElemId(0));
-    let invalid = [
-        (
-            HaunchQd1Face {
-                distance_mm: -1.0,
-                ..valid
-            },
-            "距離",
-        ),
-        (
-            HaunchQd1Face {
-                width_mm: f64::INFINITY,
-                ..valid
-            },
-            "実幅",
-        ),
-        (
-            HaunchQd1Face {
-                top: HaunchQd1Tension {
-                    yield_strength_n_mm2: f64::NAN,
-                    ..valid.top
-                },
-                ..valid
-            },
-            "上端引張",
-        ),
-        (
-            HaunchQd1Face {
-                bottom: HaunchQd1Tension {
-                    effective_depth_mm: 800.0,
-                    ..valid.bottom
-                },
-                ..valid
-            },
-            "下端引張",
-        ),
-        (
-            HaunchQd1Face {
-                top: HaunchQd1Tension {
-                    effective_depth_mm: 50.0,
-                    ..valid.top
-                },
-                ..valid
-            },
-            "重心",
-        ),
-    ];
-    for (face, expected_reason) in invalid {
-        attr.haunch_i = Some(Haunch {
-            length: 600.0,
-            depth_increase: 200.0,
-            width_increase: 50.0,
-            qd1_face: Some(face),
-        });
-        assert!(!stack.run(
-            &mut model,
-            Box::new(SetMemberDetailAttr { attr: attr.clone() })
-        ));
-        assert!(stack.last_error().unwrap().contains(expected_reason));
-        assert!(model.eq_ignoring_dofmap(&baseline));
-        assert!(!stack.can_undo() && !stack.can_redo());
-    }
-    attr.haunch_i.as_mut().unwrap().qd1_face = Some(valid);
-    assert!(stack.run(
-        &mut model,
-        Box::new(SetMemberDetailAttr { attr: attr.clone() })
-    ));
-    assert_eq!(model.member_detail(ElemId(0)), Some(&attr));
-    stack.undo(&mut model);
-    assert!(model.eq_ignoring_dofmap(&baseline));
-}
-
-#[test]
-fn undo_rejects_non_finite_old_member_detail_without_consuming_history() {
-    use sepika_core::model::{Haunch, MemberDetailAttr};
-    let mut model = seeded_model(2, 1);
-    let mut old = MemberDetailAttr {
-        elem: ElemId(0),
-        haunch_i: Some(Haunch {
-            length: f64::NAN,
-            depth_increase: 0.0,
-            width_increase: 0.0,
-            qd1_face: None,
-        }),
-        haunch_j: None,
-        joints: Vec::new(),
-    };
-    model.member_detail_attrs.push(old.clone());
-    old.haunch_i.as_mut().unwrap().length = 700.25;
-    let mut stack = UndoStack::new();
-    assert!(stack.run(&mut model, Box::new(SetMemberDetailAttr { attr: old })));
-    let baseline = model.clone();
-    let revision = stack.revision();
-    stack.undo(&mut model);
-    assert!(stack.last_error().unwrap().contains("i端ハンチ長は有限"));
-    assert!(model.eq_ignoring_dofmap(&baseline));
-    assert_eq!(stack.revision(), revision);
-    assert!(stack.can_undo());
-    assert!(!stack.can_redo());
 }
 
 #[test]

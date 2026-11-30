@@ -96,14 +96,6 @@ impl ShearCapacity {
             return RcSection::from_model(model, elem, shape, material)
                 .map(|section| Some(Self(Capacity::Rc(Box::new(section)))));
         }
-        if model.steel_design_attrs.iter().any(|attr| {
-            attr.elem == elem.id
-                && (attr.joint_web_loss != 0.0
-                    || attr.joint_flange_loss != 0.0
-                    || attr.scallop_web_loss != 0.0)
-        }) {
-            return Err("断面欠損のあるS造線材のせん断降伏は適用範囲外です".into());
-        }
         let strength = |thickness_mm| resolve_steel_f(Some(material), Some(thickness_mm));
         let capacity = match *shape {
             SectionShape::SteelH {

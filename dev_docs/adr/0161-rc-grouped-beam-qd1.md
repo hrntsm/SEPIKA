@@ -1,6 +1,6 @@
 # 一本部材のRC矩形梁は物理スパン全体の釣合いでQD1を求める
 
-- Status: accepted
+- Status: superseded by ADR-0184
 - Date: 2026-11-26
 - Related: [#1881](https://github.com/hrntsm/SEPIKA/issues/1881), [#1851](https://github.com/hrntsm/SEPIKA/issues/1851), [#1885](https://github.com/hrntsm/SEPIKA/issues/1885)
 

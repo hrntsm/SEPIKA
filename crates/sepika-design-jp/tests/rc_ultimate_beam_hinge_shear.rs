@@ -319,9 +319,6 @@ fn model_disqualifications_override_designer_confirmation() {
     model.nodes[1].coord[0] = 500.0;
     model.nodes[3].coord[0] = 500.0;
     assert_rejected(&model, "接続柱の側面間に梁区間がありません");
-    model = original;
-    model.girder_groups.push(vec![ElemId(0), ElemId(1)]);
-    assert_rejected(&model, "複数要素");
 }
 
 #[test]

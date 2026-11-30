@@ -27,7 +27,7 @@ mod shear_contract_tests;
 mod torsion_contract_tests;
 
 pub(crate) use section::column_span_parameters;
-pub use section::{resolve_lb, steel_fb_h_asd2019, steel_h_z_with_loss};
+pub use section::{resolve_lb, steel_fb_h_asd2019};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ShapeCategory {
@@ -200,9 +200,7 @@ fn shear_component(
     fs_mpa: f64,
 ) -> Option<CheckComponent> {
     let (tau_mpa, basis) = match symmetric_h_web(sec) {
-        Some((height, web_depth, web_thick))
-            if (forces.qy != 0.0 || forces.qz == 0.0) && !has_section_loss(ctx) =>
-        {
+        Some((height, web_depth, web_thick)) if (forces.qy != 0.0 || forces.qz == 0.0) => {
             let web_depth_mm = if ctx.kind == MemberKind::Girder {
                 height
             } else {
@@ -347,19 +345,18 @@ fn check_same_point_shear(
         return None;
     }
     let stresses = if let Some(SectionShape::SteelPipe { .. }) = sec.shape {
-        (forces.my == 0.0 && forces.mz == 0.0 && !has_section_loss(ctx)).then(|| {
+        (forces.my == 0.0 && forces.mz == 0.0).then(|| {
             (
                 forces.n.abs() / sec.area,
                 forces.qy.hypot(forces.qz) / (sec.area / 2.0),
             )
         })
     } else if static_column {
-        static_column_web_stresses(forces, sec, ctx)
+        static_column_web_stresses(forces, sec)
     } else if let Some((_, web_depth_mm, tw)) = symmetric_h_web(sec) {
-        (!has_section_loss(ctx)
-            && [web_depth_mm, tw, sec.area, sec.iy, sec.iz]
-                .iter()
-                .all(|v| v.is_finite() && *v > 0.0))
+        ([web_depth_mm, tw, sec.area, sec.iy, sec.iz]
+            .iter()
+            .all(|v| v.is_finite() && *v > 0.0))
         .then(|| {
             (
                 forces.n.abs() / sec.area
@@ -390,12 +387,8 @@ fn check_same_point_shear(
     Some("式(5.24)の同一点の垂直応力度とせん断応力度を確定できません")
 }
 
-fn static_column_web_stresses(
-    forces: &MemberForcesAt,
-    sec: &Section,
-    ctx: &DesignCtx,
-) -> Option<(f64, f64)> {
-    if has_section_loss(ctx) || forces.mx != 0.0 || forces.qz != 0.0 {
+fn static_column_web_stresses(forces: &MemberForcesAt, sec: &Section) -> Option<(f64, f64)> {
+    if forces.mx != 0.0 || forces.qz != 0.0 {
         return None;
     }
     let (_, web_depth_mm, tw) = symmetric_h_web(sec)?;
@@ -470,7 +463,6 @@ fn static_column_tension_edge_failure(
         || forces.mx != 0.0
         || !forces.mz.is_finite()
         || forces.mz == 0.0
-        || has_section_loss(ctx)
         || [sec.property_basis.iy, sec.property_basis.depth].contains(&PropertyBasis::PendingShape)
     {
         return None;
@@ -519,18 +511,6 @@ fn nonzero(z: f64) -> f64 {
     }
 }
 
-fn has_section_loss(ctx: &DesignCtx) -> bool {
-    ctx.steel_attr.as_ref().is_some_and(|attr| {
-        [
-            attr.joint_flange_loss,
-            attr.joint_web_loss,
-            attr.scallop_web_loss,
-        ]
-        .iter()
-        .any(|&loss| loss != 0.0)
-    })
-}
-
 fn independent_axial_failure(
     forces: &MemberForcesAt,
     sec: &Section,
@@ -542,7 +522,6 @@ fn independent_axial_failure(
         || forces.my != 0.0
         || forces.mz != 0.0
         || sec.property_basis.area != PropertyBasis::Shape
-        || has_section_loss(ctx)
     {
         return None;
     }
@@ -764,8 +743,6 @@ pub enum SteelBeamMomentDiagram {
     /// 単調または内部最大を確認できていない。
     #[default]
     Unverified,
-    /// 一本部材の補剛区間が未確認。要素単体の長さや部分区間指定で代替しない。
-    UnverifiedGroup,
     /// 中間横補剛の位置または区間分布を確認できていない。
     UnverifiedBracing,
 }
@@ -839,8 +816,6 @@ impl SteelDesign {
                 .any(|value| !value.is_finite())
             {
                 Some(NONFINITE_STATIC_COLUMN_FORCE)
-            } else if has_section_loss(ctx) {
-                Some("断面欠損の位置と断面性能を確定できないため、上下対称H形鋼柱の強軸曲げ・横座屈は未算定です")
             } else if [sec.area, sec.iy, sec.iz, sec.depth, sec.width]
                 .into_iter()
                 .any(|value| !value.is_finite() || value <= 0.0)
@@ -889,8 +864,7 @@ impl SteelDesign {
         };
         let compression_slenderness = || {
             let compressive = |n: f64| n.is_finite() && n < 0.0;
-            (!has_section_loss(ctx)
-                && compressive(forces.n)
+            (compressive(forces.n)
                 && scope
                     .other_cut_on_disagreement
                     .is_none_or(|other| compressive(other[0])))
@@ -1178,7 +1152,7 @@ impl SteelDesign {
                     }
                 }
                 if let (Some(_), CheckOutcome::Checked(result)) = (asymmetric_shape, &mut outcome) {
-                    for reason in column::asymmetric_built_h_section_reason(forces, sec, ctx)
+                    for reason in column::asymmetric_built_h_section_reason(forces, sec)
                         .into_iter()
                         .chain(column::asymmetric_built_h_combination_reasons(forces, ctx))
                     {
@@ -1297,15 +1271,6 @@ impl SteelDesign {
             }
         };
         let term = ctx.term;
-        if ctx.kind != MemberKind::Brace
-            && strong_axis_h_tension(forces, sec)
-            && has_section_loss(ctx)
-        {
-            return CheckOutcome::Skipped {
-                reason: "断面欠損がある引張材の有効断面積と断面係数を確定できません".into(),
-            };
-        }
-
         if let Some(shape) = asymmetric_girder {
             return beam::check_asymmetric_built_h(
                 forces,

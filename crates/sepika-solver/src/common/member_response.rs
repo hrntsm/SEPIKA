@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use sepika_core::ids::{ElemId, LoadCaseId};
-use sepika_core::model::{ElementData, MemberDetailAttr, MemberLoad, Model, RigidZone};
+use sepika_core::model::{ElementData, MemberLoad, Model, RigidZone};
 use sepika_element::behavior::LoadedFrameResponse;
 use sepika_element::frame::beam::MemberForces;
 use sepika_element::frame::member_load::{
@@ -30,11 +30,7 @@ pub struct ConfirmedMemberResponse<'a> {
     id: ElemId,
     state: ConfirmedLoadState<'a>,
     forces: Option<&'a MemberForces>,
-    loaded_section: Option<(
-        &'a LoadedFrameSection,
-        &'a RigidZone,
-        Option<&'a MemberDetailAttr>,
-    )>,
+    loaded_section: Option<(&'a LoadedFrameSection, &'a RigidZone)>,
     bending: BendingSource<'a>,
 }
 
@@ -61,8 +57,8 @@ impl ConfirmedMemberResponse<'_> {
             return loads.recorded_section_forces(elem, forces, xi);
         }
         let local = recorded_forces_at(forces, xi)?;
-        if let Some((section, rigid_zone, detail)) = self.loaded_section {
-            section.confirm_recorded_section_cut(xi, rigid_zone, detail)?;
+        if let Some((section, rigid_zone)) = self.loaded_section {
+            section.confirm_recorded_section_cut(xi, rigid_zone)?;
         }
         Ok(local)
     }
@@ -208,7 +204,6 @@ impl<'a> StaticMemberLoads<'a> {
                 &frame,
                 length_mm,
                 &elem.rigid_zone,
-                self.model.member_detail(elem.id),
                 xi,
                 loads.iter().copied(),
             )?;
@@ -382,7 +377,6 @@ impl ConfirmedTimeHistoryStep<'_> {
                 (
                     &load.section,
                     &self.members.model.elements[index].rigid_zone,
-                    self.members.model.member_detail(id),
                 )
             }),
             bending: BendingSource::TimeHistory(self.bending, index),

@@ -9,7 +9,7 @@
 //! - 節点単位検定（[`crate::joint_wiring`]）
 //!
 //! 呼び出し側は解析結果（部材内力・パネルモーメント）と
-//! [`MemberDesignCheckOptions`] を渡す。地震時短期 QD 割増・一本部材グループ合成・
+//! [`MemberDesignCheckOptions`] を渡す。地震時短期 QD 割増・
 //! 床設計など app 固有の前処理は呼び出し側で行い、本関数は与えられた
 //! オプションをそのまま検定文脈へ反映する。
 
@@ -50,7 +50,6 @@ fn with_qd1_column_faces(
     rows: &MemberForces,
     geometry: crate::rc::BeamQd1Geometry,
     saved_faces: &[(ElemId, GirderColumnFaceEnds)],
-    allow_partial: bool,
 ) -> MemberForces {
     use crate::design_position::same_qd1_station;
     let mut at = rows.at.clone();
@@ -67,7 +66,7 @@ fn with_qd1_column_faces(
             if (face.face.length_mm - geometry.axis_length_mm).abs()
                 <= 32.0 * f64::EPSILON * geometry.axis_length_mm
                 && same_qd1_station(xi, face.face.position_mm / face.face.length_mm)
-                && (allow_partial || forces.iter().all(|value| value.is_finite()))
+                && forces.iter().all(|value| value.is_finite())
             {
                 at.push((xi, forces));
             }
@@ -75,24 +74,6 @@ fn with_qd1_column_faces(
     }
     at.sort_by(|a, b| a.0.total_cmp(&b.0));
     MemberForces { at }
-}
-
-/// 一本部材グループ合成値（断面検定の採用応力上書き用）。
-///
-/// `Model.girder_groups` から合成した部材長・端部/中央モーメント等を、
-/// 所属する分割梁要素の検定文脈へ上書きする。合成ロジックは [`crate::girder_group::girder_group_overrides`]。
-#[derive(Clone, Debug, PartialEq)]
-pub struct GirderGroupContextOverride {
-    /// 一本部材の全長 L `[mm]`（分割部材長の総和）。
-    pub length: f64,
-    /// 一本部材両端の強軸曲げ `(M_i端, M_j端)` [N·mm]。
-    pub end_moments_z: Option<(f64, f64)>,
-    /// 一本部材中央の強軸曲げ Mc [N·mm]。
-    pub mid_moment_z: Option<f64>,
-    /// グループ内 |Mz| 最大位置の `(|M|, |Q|)`（せん断スパン比の代表値）。
-    pub shear_span: Option<(f64, f64)>,
-    /// 一本部材の内法長（両外端の剛域控除後）`[mm]`。
-    pub clear_length: f64,
 }
 
 /// 部材断面検定オーケストレーションの実行オプション。
@@ -120,9 +101,6 @@ pub struct MemberDesignCheckOptions<'a> {
     pub saved_steel_beam_load_terms: Option<&'a [(sepika_core::ids::LoadCaseId, f64)]>,
     /// 鋼梁の断面力の照合に失敗した部材と理由。ケース全体の失敗は `Err`。
     pub steel_beam_span_source_error: Option<Result<&'a HashMap<ElemId, &'static str>, &'a str>>,
-    /// ハンチ付きRC梁の許容せん断力を確認する、同じ線形静的応答の荷重ケースID・係数。
-    /// モデルは解析時の部材荷重を持つこと。未指定時は正確な曲げ分布を確認できない。
-    pub rc_beam_qd1_haunch_load_terms: Option<&'a [(sepika_core::ids::LoadCaseId, f64)]>,
     /// 通常の長期RC柱検定に渡す線形静的解析結果の由来。
     pub rc_column_long_term_shear: RcColumnLongTermShearInput<'a>,
     /// 通常RC柱検定と同じ荷重ケース・組合せの実材端面断面力。欠損端を節点・剛域の断面力で補わない。
@@ -149,11 +127,6 @@ pub struct MemberDesignCheckOptions<'a> {
     pub long_member_forces: Option<&'a [(ElemId, MemberForces)]>,
     /// RC 梁 QD1 用の単純梁せん断 Q0 `[N]`（部材 ID → 絶対値）。RC梁のQD1で不足すれば未検定。
     pub q_simple_by_elem: Option<&'a HashMap<ElemId, f64>>,
-    /// 一本部材として指定したRC矩形梁のスパン全体のQ0 [N] または未算定理由（全区間の要素IDで参照）。
-    /// 不足時は区間のQ0を代用しない。
-    pub rc_grouped_beam_q0: Option<&'a HashMap<ElemId, Result<f64, String>>>,
-    /// 一本部材グループの検定文脈上書き（梁のみ適用）。None なら部材単体の値を用いる。
-    pub girder_group_overrides: Option<&'a HashMap<ElemId, GirderGroupContextOverride>>,
 }
 
 /// 通常の長期RC柱検定に用いる部材内力の由来。
@@ -394,7 +367,6 @@ pub fn run_confirmed_static_member_design_checks(
     let options = MemberDesignCheckOptions {
         rc_column_face_forces: &result.rc_column_face_forces,
         rc_beam_qd1_face_forces: &result.girder_column_face_forces,
-        rc_beam_qd1_haunch_load_terms: Some(solved.effective_terms()),
         steel_beam_span_load_terms: Some(solved.effective_terms()),
         saved_steel_beam_load_terms: None,
         steel_beam_span_source_error: None,
@@ -445,37 +417,12 @@ fn run_member_design_checks_impl(
     let beam_span_loads = saved_beam_loads.as_ref().unwrap_or(&steel_column_loads);
     let confirmed_responses = solved.map(ConfirmedStaticResult::member_responses);
     let prepared_sections = solved.is_some() || options.steel_beam_span_source_error.is_some();
-    let mut haunch_span_loads = None;
     let mut column_mechanism_topology = None;
     let mut rc_beam_adjacency = None;
     let mut member_checks: Vec<(ElemId, f64, CheckOutcome)> = Vec::new();
     let mut lateral_bracing_references = Vec::new();
     let mut steel_deflection_references = Vec::new();
     let mut standalone_deflection_checks = Vec::new();
-    let grouped_girders: HashSet<_> = model.girder_groups.iter().flatten().copied().collect();
-    let mut grouped_rc_qd1 = HashMap::new();
-    if options.term == LoadTerm::Short
-        && options.long_member_forces.is_some()
-        && options.qd_method != QdMethod::Qd2
-        && !options.rc_damage_control
-    {
-        let adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(model);
-        for group in &model.girder_groups {
-            let Some(id) = group.first() else { continue };
-            let Some(q0) = options.rc_grouped_beam_q0.and_then(|q0| q0.get(id)) else {
-                continue;
-            };
-            let value = crate::rc::grouped_beam_qd1_mechanism(model, &adjacency, group).and_then(
-                |(span_mm, sum_my_nmm)| {
-                    q0.clone()
-                        .map(|q0_n| (span_mm, Some(sum_my_nmm), Some(q0_n)))
-                },
-            );
-            for id in group {
-                grouped_rc_qd1.insert(*id, value.clone());
-            }
-        }
-    }
     let column_shear_loads = (options.term == LoadTerm::Long
         && model
             .elements
@@ -527,14 +474,7 @@ fn run_member_design_checks_impl(
         })
         .map(|elem| (elem.id, MemberForces { at: Vec::new() }))
         .collect();
-    use steel_beam_span::{BendingInput, GroupBending, RecoveredBending};
-    let mut grouped_beam_spans = steel_beam_span::grouped_bending_spans(
-        model,
-        member_forces,
-        &force_rows,
-        options.steel_beam_span_source_error.and_then(Result::ok),
-        beam_span_loads.as_ref(),
-    );
+    use steel_beam_span::{BendingInput, RecoveredBending};
     let mut unavailable_beam_ids = HashSet::new();
     let mut unavailable_steel_column_ids = HashSet::new();
     let mut unavailable_frame_ids = HashSet::new();
@@ -574,7 +514,6 @@ fn run_member_design_checks_impl(
                 };
                 for pos in normal_design_positions(
                     elem,
-                    model,
                     model.member_length(elem),
                     structure == StructureKind::S && kind == Ok(MemberKind::Girder),
                 ) {
@@ -610,12 +549,9 @@ fn run_member_design_checks_impl(
         let Ok(MemberKind::Girder) = MemberKind::try_of_element(elem, model) else {
             continue;
         };
-        let group = options
-            .girder_group_overrides
-            .and_then(|groups| groups.get(&elem.id));
         let ctx = DesignCtx {
             kind: MemberKind::Girder,
-            length: group.map_or_else(|| model.member_length(elem), |group| group.length),
+            length: model.member_length(elem),
             node_span_mm: Some(crate::steel::frame_node_span_mm(model, elem)),
             steel_attr: model
                 .steel_design_attrs
@@ -624,14 +560,7 @@ fn run_member_design_checks_impl(
                 .cloned(),
             ..Default::default()
         };
-        let needs_span = if group.is_some() || grouped_girders.contains(&elem.id) {
-            !matches!(
-                grouped_beam_spans.get(&elem.id),
-                Some(Ok(GroupBending::WithoutWholeSpan { length_mm: None }))
-            )
-        } else {
-            steel_beam_span::requires_bending_span(sec, structure, &ctx)
-        };
+        let needs_span = steel_beam_span::requires_bending_span(sec, structure, &ctx);
         let confirmed_beam = confirmed_responses.is_some() || saved_beam_loads.is_some();
         if (beam_source_error.is_some() || (confirmed_beam || needs_span) && row_count != 1)
             && unavailable_beam_ids.insert(elem.id)
@@ -721,7 +650,7 @@ fn run_member_design_checks_impl(
         let kind = MemberKind::try_of_element(elem, model);
         let normal_frame = matches!(kind, Ok(MemberKind::Girder | MemberKind::Column));
         let steel_girder = structure == StructureKind::S && kind == Ok(MemberKind::Girder);
-        let default_positions = || normal_design_positions(elem, model, length, steel_girder);
+        let default_positions = || normal_design_positions(elem, length, steel_girder);
         if let Err(reason) = sec.ensure_properties_resolved() {
             if structure == StructureKind::S
                 && MemberKind::try_of_element(elem, model) == Ok(MemberKind::Column)
@@ -775,7 +704,7 @@ fn run_member_design_checks_impl(
                 );
             }
             if long_term_shear.is_some() {
-                for pos in missing_design_positions(&design_positions(elem, model, length), mf) {
+                for pos in missing_design_positions(&design_positions(elem, length), mf) {
                     member_checks.push((*elem_id, pos, CheckOutcome::Skipped {
                             reason: format!("RC柱の軸力・曲げを検定する断面位置の解析内力がありません。{reason}{recovered_shear_detail}"),
                     }));
@@ -828,11 +757,6 @@ fn run_member_design_checks_impl(
             .iter()
             .find(|a| a.elem == *elem_id)
             .cloned();
-        let group = if kind == MemberKind::Girder {
-            options.girder_group_overrides.and_then(|m| m.get(elem_id))
-        } else {
-            None
-        };
         let frame_buckling = structure == StructureKind::S;
         let buckling_lengths = frame_buckling
             .then(|| crate::steel::frame_buckling_lengths(model, elem, kind, steel_attr.as_ref()));
@@ -843,16 +767,12 @@ fn run_member_design_checks_impl(
                 .map(|attr| (attr.lk_y_direct, attr.lk_z_direct))
                 .unwrap_or_default(),
         };
-        let (length, shear_span, end_moments_z, mid_moment_z) = match group {
-            Some(g) => (g.length, g.shear_span, g.end_moments_z, g.mid_moment_z),
-            None => (length, shear_span, end_moments_z, m_at(0.5)),
-        };
-
+        let mid_moment_z = m_at(0.5);
         let face_sum = elem.rigid_zone.face_i_or_zero() + elem.rigid_zone.face_j_or_zero();
-        let clear_span = match group {
-            Some(g) => g.clear_length,
-            None if length - face_sum > 0.0 => length - face_sum,
-            None => length,
+        let clear_span = if length - face_sum > 0.0 {
+            length - face_sum
+        } else {
+            length
         };
 
         let mut single_qd1_geometry = None;
@@ -863,63 +783,31 @@ fn run_member_design_checks_impl(
             && options.long_member_forces.is_some()
             && options.qd_method != QdMethod::Qd2)
             .then(|| {
-                if grouped_girders.contains(elem_id) {
-                    return grouped_rc_qd1.get(elem_id).cloned().unwrap_or_else(|| {
-                        Err("QD1用の一本部材全スパンの重力反力を確認できません".into())
-                    });
-                }
                 let adjacency = rc_beam_adjacency.get_or_insert_with(|| {
                     sepika_core::adjacency::NodeAdjacency::primary_frame(model)
                 });
                 crate::rc::beam_qd1_geometry(model, adjacency, elem).and_then(|geometry| {
                     single_qd1_geometry = Some(geometry);
-                    let q0_n = options
-                        .q_simple_by_elem
-                        .and_then(|m| m.get(elem_id).copied());
-                    geometry
-                        .demand_clear_span_mm()
-                        .map(|span_mm| (span_mm, None, q0_n))
+                    geometry.demand_clear_span_mm()
                 })
             });
-        let qd1_positions = single_qd1_geometry.and_then(|geometry| {
-            crate::design_position::rc_beam_qd1_positions(model, elem, geometry)
-        });
-        let has_qd1_haunch = rc_beam_qd1.is_some() && crate::rc::has_beam_qd1_haunch(model, elem);
-        let station_issue = |pos, rows: &[_]| {
-            if has_qd1_haunch {
-                crate::design_position::qd1_haunch_station_issue(pos, rows)
-            } else {
-                crate::design_position::qd1_saved_station_issue(pos, rows)
-            }
-        };
+        let qd1_positions =
+            single_qd1_geometry.and_then(crate::design_position::rc_beam_qd1_positions);
+        let station_issue = crate::design_position::qd1_saved_station_issue;
         let mf_long = long_mf_by_id
             .as_ref()
             .filter(|_| !rc_damage_control)
             .and_then(|map| map.get(elem_id).copied());
         let verified_geometry = single_qd1_geometry.filter(|_| qd1_positions.is_some());
         let response_with_faces = verified_geometry.map(|geometry| {
-            with_qd1_column_faces(
-                *elem_id,
-                mf,
-                geometry,
-                options.rc_beam_qd1_face_forces,
-                has_qd1_haunch,
-            )
+            with_qd1_column_faces(*elem_id, mf, geometry, options.rc_beam_qd1_face_forces)
         });
         let gravity_with_faces = verified_geometry.zip(mf_long).map(|(geometry, long)| {
-            with_qd1_column_faces(
-                *elem_id,
-                long,
-                geometry,
-                options.rc_beam_qd1_gravity_faces,
-                has_qd1_haunch,
-            )
+            with_qd1_column_faces(*elem_id, long, geometry, options.rc_beam_qd1_gravity_faces)
         });
-        let analysis_mf = mf;
         let mf = response_with_faces.as_ref().unwrap_or(mf);
         let mf_long = gravity_with_faces.as_ref().or(mf_long);
-        let checks_grouped_rc_qd1 = grouped_girders.contains(elem_id) && rc_beam_qd1.is_some();
-        let seismic_qd = (mf_long.is_some() || checks_grouped_rc_qd1).then(|| SeismicQd {
+        let seismic_qd = mf_long.is_some().then(|| SeismicQd {
             long_at: mf_long.map_or_else(Vec::new, |mf| match &qd1_positions {
                 Some(positions) => mf
                     .at
@@ -936,15 +824,11 @@ fn run_member_design_checks_impl(
             }),
             n_factor: 1.5,
             n_mechanism: 1.0,
-            q_simple: match &rc_beam_qd1 {
-                Some(Ok((_, _, q0))) => *q0,
-                Some(Err(_)) if grouped_girders.contains(elem_id) => None,
-                _ => options
-                    .q_simple_by_elem
-                    .and_then(|m| m.get(elem_id).copied()),
-            },
+            q_simple: options
+                .q_simple_by_elem
+                .and_then(|m| m.get(elem_id).copied()),
             clear_length: match &rc_beam_qd1 {
-                Some(Ok((span_mm, _, _))) => *span_mm,
+                Some(Ok(span_mm)) => *span_mm,
                 Some(Err(_)) => f64::NAN,
                 None => clear_span,
             },
@@ -1077,29 +961,9 @@ fn run_member_design_checks_impl(
             }
         };
 
-        let mut rc_beam_qd1_haunches = rc_beam_qd1
-            .as_ref()
-            .and_then(|_| crate::rc::beam_qd1_haunches(model, elem, single_qd1_geometry));
-        if let Some(haunches) = &mut rc_beam_qd1_haunches {
-            let loads = haunch_span_loads.get_or_insert_with(|| {
-                StaticMemberLoads::from_terms(model, options.rc_beam_qd1_haunch_load_terms)
-            });
-            haunches.set_static_shear_span_reference(
-                model,
-                elem,
-                single_qd1_geometry,
-                loads
-                    .as_ref()
-                    .map(|loads| loads.for_member(*elem_id))
-                    .map_err(|reason| *reason),
-                analysis_mf,
-            );
-        }
-        let slab_moments_nmm = (matches!(rc_beam_qd1, Some(Ok(_)))
-            && rc_beam_qd1_haunches.is_none()
-            && !grouped_girders.contains(elem_id))
-        .then(|| crate::rc::beam_qd1_slab_end_moments(model, rc_beam_adjacency.as_ref()?, elem))
-        .flatten();
+        let slab_moments_nmm = matches!(rc_beam_qd1, Some(Ok(_)))
+            .then(|| crate::rc::beam_qd1_slab_end_moments(model, rc_beam_adjacency.as_ref()?, elem))
+            .flatten();
         let mut ctx = DesignCtx {
             rebar_material: rebar_material.cloned(),
             shear_rebar_material: shear_rebar_material.cloned(),
@@ -1128,18 +992,11 @@ fn run_member_design_checks_impl(
             seismic_qd,
             column_sum_my,
             beam_has_slab: kind == MemberKind::Girder && beam_has_attached_slab(model, elem),
-            rc_grouped_beam_qd1_sum_my_nmm: rc_beam_qd1
-                .as_ref()
-                .and_then(|value| value.as_ref().ok())
-                .and_then(|(_, sum_my, _)| *sum_my),
             rc_beam_qd1_slab_end_moments_nmm: slab_moments_nmm,
             rc_beam_qd1_at_material_end: qd1_positions.is_some(),
             rc_beam_qd1_slab_unverified: slab_moments_nmm.is_none()
-                && matches!(rc_beam_qd1, Some(Ok(_)))
-                && rc_beam_qd1_haunches.is_none()
-                && !grouped_girders.contains(elem_id),
+                && matches!(rc_beam_qd1, Some(Ok(_))),
             rc_beam_qd1_issue: rc_beam_qd1.and_then(Result::err),
-            rc_beam_qd1_haunches,
             steel_attr,
         };
         if ctx.column_lateral_buckling_length.is_some()
@@ -1159,35 +1016,7 @@ fn run_member_design_checks_impl(
         let steel_beam = structure == StructureKind::S
             && kind == MemberKind::Girder
             && crate::steel::is_symmetric_h_section(sec);
-        let grouped_steel_beam =
-            steel_beam && (group.is_some() || grouped_girders.contains(elem_id));
-        let grouped_beam_span = grouped_steel_beam.then(|| {
-            grouped_beam_spans
-                .remove(elem_id)
-                .unwrap_or_else(|| Err("一本部材の構成要素が未確認です".into()))
-        });
-        let grouped_partial = matches!(
-            grouped_beam_span,
-            Some(Ok(GroupBending::WithoutWholeSpan { length_mm: Some(_) }))
-        );
-        let needs_beam_span = match &grouped_beam_span {
-            Some(Ok(GroupBending::WithoutWholeSpan { length_mm: None })) => false,
-            Some(Ok(GroupBending::WithoutWholeSpan { length_mm: Some(_) })) => true,
-            Some(_) => true,
-            None => steel_beam_span::requires_bending_span(sec, structure, &ctx),
-        };
-        if let Some(Ok(
-            GroupBending::WithoutWholeSpan {
-                length_mm: Some(length_mm),
-            }
-            | GroupBending::Whole { length_mm, .. },
-        )) = &grouped_beam_span
-        {
-            ctx.length = *length_mm;
-        }
-        if let Some(Ok(GroupBending::Whole { length_mm, .. })) = &grouped_beam_span {
-            ctx.lb = Some(*length_mm);
-        }
+        let needs_beam_span = steel_beam_span::requires_bending_span(sec, structure, &ctx);
         let station_key = |xi: f64| if xi == 0.0 { 0 } else { xi.to_bits() };
         let repeated_stations: HashSet<_> = if needs_beam_span {
             let mut observed = HashSet::new();
@@ -1204,17 +1033,6 @@ fn run_member_design_checks_impl(
                 return Err(
                     "同一の評価位置で解析断面力が重複し、強軸曲げ分布を確認できません".into(),
                 );
-            }
-            if let Some(grouped) = grouped_beam_span {
-                return match grouped? {
-                    GroupBending::Whole { diagram, .. } => Ok(RecoveredBending::Single {
-                        diagram,
-                        cuts: Vec::new(),
-                    }),
-                    GroupBending::WithoutWholeSpan { .. } => {
-                        Err("一本部材に指定した横座屈長さから補剛端の位置を確認できません".into())
-                    }
-                };
             }
             let input = match &confirmed_responses {
                 Some(Ok(responses)) => BendingInput::Confirmed(responses.member(*elem_id)?),
@@ -1234,11 +1052,7 @@ fn run_member_design_checks_impl(
                 single_cuts = cuts;
             }
             Some(Ok(RecoveredBending::Multiple(spans))) => intervals = spans,
-            Some(Err(_)) if grouped_steel_beam && !grouped_partial => {
-                ctx.steel_beam_moment_diagram =
-                    crate::steel::SteelBeamMomentDiagram::UnverifiedGroup;
-            }
-            Some(Err(_)) if middle_bracing || grouped_partial => {
+            Some(Err(_)) if middle_bracing => {
                 ctx.steel_beam_moment_diagram =
                     crate::steel::SteelBeamMomentDiagram::UnverifiedBracing;
             }
@@ -1247,9 +1061,7 @@ fn run_member_design_checks_impl(
 
         let length_mm = model.member_length(elem);
         let mut positions = match (column_geometry, &qd1_positions) {
-            (Some(geometry), _) => {
-                rc_column_faces::regular_positions(geometry, elem, model, length_mm)
-            }
+            (Some(geometry), _) => rc_column_faces::regular_positions(geometry, elem, length_mm),
             (None, Some(positions)) => positions.clone(),
             _ => default_positions(),
         };
@@ -1261,7 +1073,7 @@ fn run_member_design_checks_impl(
             let face_known = [elem.rigid_zone.face_i, elem.rigid_zone.face_j]
                 .map(|face| face.is_some_and(|mm| mm.is_finite() && mm >= 0.0));
             if face_known.contains(&false) {
-                positions = girder_positions_at_confirmed_faces(elem, model, length_mm, face_known);
+                positions = girder_positions_at_confirmed_faces(elem, length_mm, face_known);
             }
             for (side, known) in face_known.into_iter().enumerate() {
                 if known {
@@ -1272,18 +1084,7 @@ fn run_member_design_checks_impl(
                 } else {
                     (1.0, "j端")
                 };
-                let refers_to_haunch = model.member_detail(*elem_id).is_some_and(|detail| {
-                    if side == 0 {
-                        detail.haunch_i.is_some()
-                    } else {
-                        detail.haunch_j.is_some()
-                    }
-                });
-                let reason = if refers_to_haunch {
-                    format!("大梁の{name}の材端フェースと、そのフェースを起点とするハンチ端の位置を確認できません")
-                } else {
-                    format!("大梁の{name}の材端フェース位置を確認できません")
-                };
+                let reason = format!("大梁の{name}の材端フェース位置を確認できません");
                 member_checks.push((*elem_id, xi, CheckOutcome::Skipped { reason }));
             }
         }
@@ -1294,11 +1095,7 @@ fn run_member_design_checks_impl(
                         *elem_id,
                         pos,
                         CheckOutcome::Skipped {
-                            reason: ctx
-                                .rc_beam_qd1_haunches
-                                .as_ref()
-                                .and_then(|haunches| haunches.section_issue(pos))
-                                .unwrap_or_else(|| reason.into()),
+                            reason: reason.into(),
                         },
                     ));
                 }
@@ -1771,7 +1568,7 @@ fn run_member_design_checks_impl(
                     *elem_id,
                     0.5,
                     CheckOutcome::Skipped {
-                        reason: if middle_bracing || grouped_partial {
+                        reason: if middle_bracing {
                             format!("各補剛区間の強軸曲げ・横座屈は未算定です。{reason}")
                         } else {
                             format!("単一補剛区間の強軸曲げ・横座屈は未算定です。{reason}")
@@ -1858,11 +1655,7 @@ fn run_member_design_checks_impl(
         {
             continue;
         }
-        let deflection = if group.is_some() || grouped_girders.contains(elem_id) {
-            Err("一本部材のたわみは対象外です".into())
-        } else {
-            girder_deflection::maximum(model, elem, sec, mat, mf, options.load_terms)
-        };
+        let deflection = girder_deflection::maximum(model, elem, sec, mat, mf, options.load_terms);
         if structure == StructureKind::S {
             let detail = match deflection {
                 Ok(value) => value.steel_detail(),
@@ -1933,7 +1726,7 @@ fn run_member_design_checks_impl(
     if requires_column_envelope {
         for elem in &model.elements {
             if !checked_column_ids.contains(&elem.id) && is_rc_column_target(model, elem) {
-                for pos in design_positions(elem, model, model.member_length(elem)) {
+                for pos in design_positions(elem, model.member_length(elem)) {
                     member_checks.push((
                         elem.id,
                         pos,

@@ -70,30 +70,10 @@ impl<'a> CheckPositionLabels<'a> {
         if let Some(name) = at_end(ends) {
             return Some(name);
         }
-        if let Some(detail) = self.model.member_detail(id) {
-            if detail
-                .joints
-                .iter()
-                .any(|joint| same_qd1_station(joint.distance / length_mm, xi))
-            {
-                return Some("継手");
-            }
-            if detail
-                .extra_check_positions(&elem.rigid_zone, length_mm)
-                .into_iter()
-                .any(|pos| same_qd1_station(pos, xi))
-            {
-                return Some(if xi < 0.5 {
-                    "i側ハンチ端"
-                } else {
-                    "j側ハンチ端"
-                });
-            }
-        }
         if kind == MemberKind::Girder && matches!(shape, Some(SectionShape::RcBeamRect { .. })) {
             let geometry =
                 sepika_design_jp::rc::beam_qd1_geometry(self.model, self.adjacency(), elem).ok()?;
-            rc_beam_qd1_positions(self.model, elem, geometry)?;
+            rc_beam_qd1_positions(geometry)?;
             return at_end(geometry.end_positions);
         }
         None
@@ -117,10 +97,9 @@ impl<'a> CheckPositionLabels<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sepika_core::model::{Haunch, MemberDetailAttr, MemberJoint};
 
     #[test]
-    fn girder_names_faces_and_input_details_at_their_own_positions() {
+    fn girder_names_ordinary_faces_and_center() {
         let mut model: Model = serde_json::from_str(include_str!(
             "../../tests/fixtures/member_load_direction_rc.json"
         ))
@@ -129,25 +108,10 @@ mod tests {
         let id = elem.id;
         elem.rigid_zone.face_i = Some(600.0);
         elem.rigid_zone.face_j = Some(1200.0);
-        model.member_detail_attrs.push(MemberDetailAttr {
-            haunch_i: Some(Haunch {
-                length: 600.0,
-                depth_increase: 100.0,
-                width_increase: 0.0,
-                qd1_face: None,
-            }),
-            joints: vec![MemberJoint {
-                distance: 4200.0,
-                kind: Default::default(),
-            }],
-            ..MemberDetailAttr::new(id)
-        });
         let labels = CheckPositionLabels::new(&model);
         for (xi, name) in [
             (0.1, Some("i端")),
-            (0.2, Some("i側ハンチ端")),
             (0.5, Some("中央")),
-            (0.7, Some("継手")),
             (0.8, Some("j端")),
             (0.0, None),
             (0.45, None),

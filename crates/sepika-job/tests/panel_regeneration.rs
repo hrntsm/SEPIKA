@@ -8,8 +8,8 @@ use sepika_core::model::{
     WallPlateShape,
 };
 use sepika_core::model::{
-    DamperSpec, LoadCase, LoadCaseKind, LoadCfg, MemberDetailAttr, MemberJoint, MemberLoad,
-    MemberLoadKind, Model, PanelZoneMode, DL_CASE_NAME,
+    DamperSpec, LoadCase, LoadCaseKind, LoadCfg, MemberLoad, MemberLoadKind, Model, PanelZoneMode,
+    DL_CASE_NAME,
 };
 use sepika_core::section_shape::SectionShape;
 use sepika_job::settings::AnalysisSettings;
@@ -18,34 +18,6 @@ use sepika_job::{apply_rigid_zones_and_panels, prepare_model_for_analysis};
 #[path = "fixtures/steel_panel_model.rs"]
 mod fixture;
 use fixture::steel_panel_model;
-
-#[test]
-fn preparation_rejects_a_member_detail_ref_to_a_new_panel_number() {
-    let mut model = steel_panel_model();
-    let mut valid = model.clone();
-    assert_eq!(apply_rigid_zones_and_panels(&mut valid).unwrap().len(), 1);
-    let new_panel = ElemId(3);
-    assert_eq!(valid.elements[3].kind, ElementKind::PanelZone);
-    assert!(model.element(new_panel).is_none());
-    let mut attr = MemberDetailAttr::new(new_panel);
-    attr.joints.push(MemberJoint {
-        distance: 800.0,
-        kind: Default::default(),
-    });
-    model.member_detail_attrs.push(attr);
-    let before = model.clone();
-    let diagnostic = "部材の付帯情報（継手・ハンチ） -> 部材 3";
-
-    let error = apply_rigid_zones_and_panels(&mut model).unwrap_err();
-    assert!(error.contains(diagnostic), "{error}");
-    assert!(model.eq_ignoring_dofmap(&before));
-    let error = prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None)
-        .err()
-        .unwrap()
-        .to_string();
-    assert!(error.contains(diagnostic), "{error}");
-    assert!(model.eq_ignoring_dofmap(&before));
-}
 
 #[test]
 fn preparation_rejects_references_to_removed_panels_without_changing_input() {
@@ -65,10 +37,7 @@ fn preparation_rejects_references_to_removed_panels_without_changing_input() {
         )],
     });
     type AssignInput = fn(&mut Model, ElemId);
-    let inputs: [(&str, AssignInput); 5] = [
-        ("部材の付帯情報", |model, elem| {
-            model.member_detail_attrs.push(MemberDetailAttr::new(elem));
-        }),
+    let inputs: [(&str, AssignInput); 4] = [
         ("部材荷重", |model, elem| {
             model.load_cases[0].member.push(MemberLoad::manual(
                 elem,
@@ -134,7 +103,7 @@ fn preparation_rejects_references_to_removed_panels_without_changing_input() {
 }
 
 #[test]
-fn preparation_keeps_attributes_loads_and_weights_on_the_surviving_member() {
+fn preparation_keeps_loads_and_weights_on_the_surviving_member() {
     let mut input = steel_panel_model();
     input.stories.clear();
     assert_eq!(apply_rigid_zones_and_panels(&mut input).unwrap().len(), 1);
@@ -142,12 +111,6 @@ fn preparation_keeps_attributes_loads_and_weights_on_the_surviving_member() {
     input.elements[2].id = ElemId(2);
     input.elements[3].id = ElemId(3);
     let beam = &input.elements[3];
-    let mut attr = MemberDetailAttr::new(beam.id);
-    attr.joints.push(MemberJoint {
-        distance: 1_500.0,
-        kind: Default::default(),
-    });
-    input.member_detail_attrs.push(attr.clone());
     let load = MemberLoad::full_length_uniform(beam.id, [0.0, 0.0, -1.0], 6_000.0, 2.0);
     input.load_cases.push(LoadCase {
         origin: Default::default(),
@@ -183,13 +146,6 @@ fn preparation_keeps_attributes_loads_and_weights_on_the_surviving_member() {
             [DamperSpec {
                 elem: ElemId(2),
                 total_weight: 4500.0,
-            }]
-        );
-        assert_eq!(
-            model.member_detail_attrs,
-            [MemberDetailAttr {
-                elem: ElemId(2),
-                ..attr.clone()
             }]
         );
         assert_eq!(

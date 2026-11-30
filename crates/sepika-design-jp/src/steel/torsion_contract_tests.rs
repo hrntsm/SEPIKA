@@ -168,9 +168,6 @@ fn asd2019_requires_j_only_above_the_resolved_buckling_length_threshold() {
                     _ => {
                         ctx.steel_attr = Some(sepika_core::model::SteelDesignAttr {
                             elem: sepika_core::ids::ElemId(0),
-                            joint_flange_loss: 0.0,
-                            joint_web_loss: 0.0,
-                            scallop_web_loss: 0.0,
                             lb_direct: Some((lb_mm, lb_mm, lb_mm)),
                             lateral_brace_count: None,
                             column_lateral_buckling_end_supports: None,

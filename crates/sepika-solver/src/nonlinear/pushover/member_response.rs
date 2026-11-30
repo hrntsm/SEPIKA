@@ -203,12 +203,6 @@ pub(crate) fn compute_member_response(
         .iter()
         .any(|elem| super::rc_beam_shear::beam_section(model, elem).is_some())
         .then(|| super::rc_beam_shear::BeamShearStep::new(case, force_scale));
-    let grouped_rc_actions = super::rc_beam_shear::grouped_actions(
-        model,
-        responses,
-        &mut shear_face_geometry,
-        applied.as_ref(),
-    );
     for ((elem, b), response) in model.elements.iter().zip(behaviors).zip(responses) {
         if elem.nodes.len() != 2 {
             continue;
@@ -245,18 +239,13 @@ pub(crate) fn compute_member_response(
         let shear_weak = dot3(f_i, ez).abs().max(dot3(f_j, ez).abs());
         let axial = axial_compression(f_i, f_j, ex);
         let rc_beam_ultimate_shear = super::rc_beam_shear::beam_section(model, elem).map(|_| {
-            grouped_rc_actions
-                .get(&elem.id)
-                .copied()
-                .unwrap_or_else(|| {
-                    super::rc_beam_shear::beam_actions(
-                        model,
-                        std::slice::from_ref(&elem.id),
-                        responses,
-                        &mut shear_face_geometry,
-                        applied.as_ref(),
-                    )
-                })
+            super::rc_beam_shear::beam_actions(
+                model,
+                elem.id,
+                responses,
+                &mut shear_face_geometry,
+                applied.as_ref(),
+            )
         });
         let rc_ultimate_shear = if rc_beam_ultimate_shear.is_none() {
             response.as_ref().and_then(|response| {
@@ -388,15 +377,6 @@ impl RcShearFaceGeometry {
     }
 }
 
-pub(super) fn has_haunch(model: &Model, id: sepika_core::ids::ElemId) -> bool {
-    model.member_detail(id).is_some_and(|detail| {
-        [detail.haunch_i, detail.haunch_j]
-            .into_iter()
-            .flatten()
-            .any(|haunch| haunch.depth_increase != 0.0 || haunch.width_increase != 0.0)
-    })
-}
-
 fn column_beam_face_distance<'a>(
     model: &Model,
     others: impl Iterator<Item = &'a ElementData>,
@@ -409,9 +389,6 @@ fn column_beam_face_distance<'a>(
     let mut continuation = false;
     for other in others {
         let section = model.element_section(other)?;
-        if has_haunch(model, other.id) {
-            return None;
-        }
         match section.frame_use? {
             FrameSectionUse::Column => {
                 let side = other.nodes.iter().position(|&id| id == node)?;
@@ -588,7 +565,7 @@ mod tests {
             } else {
                 super::super::rc_beam_shear::beam_actions(
                     model,
-                    &[elem.id],
+                    elem.id,
                     &[None, Some(response)],
                     &mut None,
                     None,
@@ -609,249 +586,6 @@ mod tests {
         assert!((girder - 1_850.0).abs() < 1e-9, "{girder}");
         model.elements[1].rigid_zone.face_j = Some(25.0);
         assert!(moment_shear_ratio(&model, 1, 8).is_none());
-
-        use sepika_core::rc_capacity::RcBeamUltimateShearIssue as Issue;
-        let mut split = model.nodes[2].clone();
-        split.id = NodeId(3);
-        split.coord = [0.0, 100.0, 3_000.0];
-        split.restraint = Dof6Mask::FREE;
-        model.nodes.push(split);
-        model.nodes[2].coord[2] = 3_000.0;
-        let first = &mut model.elements[1];
-        first.end_offsets_mm = [[0.0; 3]; 2];
-        first.nodes[1] = NodeId(3);
-        first.rigid_zone = RigidZone {
-            face_i: Some(200.0),
-            face_j: Some(0.0),
-            ..Default::default()
-        };
-        let mut last = first.clone();
-        last.id = ElemId(2);
-        last.nodes = [NodeId(3), NodeId(2)].into_iter().collect();
-        last.rigid_zone.face_i = Some(0.0);
-        model.elements.push(last);
-        let group = [ElemId(1), ElemId(2)];
-        model.girder_groups.push(group.to_vec());
-        let response_at = |index, dof| {
-            let mut disp = [0.0; 12];
-            disp[dof] = 1.0;
-            BeamElement::new(&model.elements[index], &model)
-                .frame_load_response(&disp, &[])
-                .unwrap()
-        };
-        let mut responses = [None, response_at(1, 2), response_at(2, 8)];
-        let reference_n = responses[2].as_ref().unwrap().section.at(0.0).unwrap()[1].abs();
-        assert!(responses[1].as_ref().unwrap().section.at(0.0).unwrap()[1].abs() > reference_n);
-        let beam_actions = super::super::rc_beam_shear::beam_actions;
-        let result = beam_actions(&model, &group, &responses, &mut None, None).unwrap();
-        let (m, q) = result.max_mq[0];
-        // 実柱面は始端から200 mm。100 mmの第1区間は内法に含まない。
-        assert_eq!(q, reference_n);
-        assert!((m / q - 1_750.0).abs() < 1e-9, "{result:?}");
-        let outside_load = sepika_core::model::MemberLoad::manual(
-            ElemId(1),
-            [0.0, 1e-16, -1.0],
-            sepika_core::model::MemberLoadKind::Point { a: 50.0, p: 50.0 },
-        );
-        responses[1] = BeamElement::new(&model.elements[1], &model)
-            .frame_load_response(&[0.0; 12], &[outside_load])
-            .unwrap();
-        assert_eq!(
-            beam_actions(&model, &group, &responses, &mut None, None),
-            Err(Issue::Recovery)
-        );
-        responses[1] = None;
-        assert_eq!(
-            beam_actions(&model, &group, &responses, &mut None, None),
-            Err(Issue::MissingResponse)
-        );
-    }
-
-    fn split_rc_beam_for_axial_cuts(coords: [[f64; 3]; 3]) -> Model {
-        use sepika_core::dof::Dof;
-        use sepika_core::model::ForceRegime;
-        let (mut model, _, b, d) =
-            super::super::tests::rc_column_model_with_rigid_zone(RigidZone {
-                face_i: Some(0.0),
-                face_j: Some(0.0),
-                ..Default::default()
-            });
-        let shape = SectionShape::RcBeamRect {
-            b,
-            d,
-            rebar: RcBeamRebar {
-                main_dia: RebarSize::DiameterMm(25.0),
-                top: vec![4],
-                bottom: vec![4],
-                cover: 40.0,
-                stirrup: BeamStirrup {
-                    dia: RebarSize::DiameterMm(10.0),
-                    pitch: 100.0,
-                    legs: 2,
-                },
-            },
-        };
-        let template = &model.sections[0];
-        let mut section = shape.to_section(template.id, "RC梁".into());
-        section.frame_use = Some(FrameSectionUse::Girder);
-        section.material = template.material;
-        section.rebar_material = template.rebar_material;
-        section.shear_rebar_material = template.shear_rebar_material;
-        model.sections[0] = section;
-        model.nodes.push(model.nodes[1].clone());
-        for (index, (node, coord)) in model.nodes.iter_mut().zip(coords).enumerate() {
-            node.id = NodeId(index as u32);
-            node.coord = coord;
-            node.restraint = Dof6Mask::FREE;
-            if index != 1 {
-                node.restraint.set_fixed(Dof::Ux);
-            }
-        }
-        let first = &mut model.elements[0];
-        first.kind = ElementKind::Beam;
-        first.force_regime = ForceRegime::Fiber;
-        first.local_axis.ref_vector = [0.0, 0.0, 1.0];
-        let mut last = first.clone();
-        last.id = ElemId(1);
-        last.nodes = [NodeId(1), NodeId(2)].into_iter().collect();
-        model.elements.push(last);
-        model
-    }
-
-    fn check_axial_cut_with_zero_recovery(
-        model: &Model,
-        case: &LoadCase,
-    ) -> sepika_core::rc_capacity::RcBeamUltimateShearResponse {
-        use super::super::rc_beam_shear::{beam_actions, BeamShearStep};
-        let responses: Vec<_> = model
-            .elements
-            .iter()
-            .map(|elem| {
-                let member: Vec<_> = case
-                    .member
-                    .iter()
-                    .filter(|load| load.elem == elem.id)
-                    .cloned()
-                    .collect();
-                BeamElement::new(elem, model)
-                    .frame_load_response(&[0.0; 12], &member)
-                    .unwrap()
-            })
-            .collect();
-        let group = [ElemId(0), ElemId(1)];
-        let actions = beam_actions(model, &group, &responses, &mut None, None).unwrap();
-        assert_eq!(actions.axial_range_n, [0.0; 2]);
-        let applied = BeamShearStep::new(case, 1.0);
-        beam_actions(model, &group, &responses, &mut None, Some(&applied))
-    }
-
-    #[test]
-    fn lost_axial_action_is_rejected_at_member_interiors_and_free_joints() {
-        use sepika_core::model::{MemberLoad, MemberLoadKind, NodalLoad};
-        use sepika_core::rc_capacity::RcBeamUltimateShearIssue as Issue;
-
-        let model =
-            split_rc_beam_for_axial_cuts([[0.0; 3], [2_000.0, 0.0, 0.0], [4_000.0, 0.0, 0.0]]);
-        let mut case = super::super::loads::PhysicalPushoverLoads::empty().reference;
-        // 3つの入力の合力は1 N。通常加算後のゼロから、釣合いは確認できない。
-        let loads_n = [1e16, 1.0, -1e16];
-        case.nodal = loads_n
-            .map(|n| NodalLoad::manual(NodeId(1), [n, 0.0, 0.0, 0.0, 0.0, 0.0]))
-            .into();
-        assert_eq!(
-            check_axial_cut_with_zero_recovery(&model, &case),
-            Err(Issue::Equilibrium)
-        );
-        case.nodal.clear();
-        for (elem, a) in [(ElemId(0), 2_000.0), (ElemId(1), 0.0), (ElemId(1), 1_000.0)] {
-            case.member = loads_n
-                .map(|p| MemberLoad::manual(elem, [1.0, 0.0, 0.0], MemberLoadKind::Point { a, p }))
-                .into();
-            assert_eq!(
-                check_axial_cut_with_zero_recovery(&model, &case),
-                Err(Issue::Equilibrium),
-                "{elem:?} at {a} mm"
-            );
-        }
-    }
-
-    #[test]
-    fn member_point_loads_at_two_axial_restraints_do_not_act_between_them() {
-        use sepika_core::dof::Dof;
-        use sepika_core::model::{MemberLoad, MemberLoadKind};
-        let mut model =
-            split_rc_beam_for_axial_cuts([[0.0; 3], [2_000.0, 0.0, 0.0], [4_000.0, 0.0, 0.0]]);
-        model.nodes[1].restraint.set_fixed(Dof::Ux);
-        let mut case = super::super::loads::PhysicalPushoverLoads::empty().reference;
-        case.member = [0.0, 2_000.0]
-            .map(|a| {
-                MemberLoad::manual(
-                    ElemId(1),
-                    [1.0, 0.0, 0.0],
-                    MemberLoadKind::Point { a, p: 1_000.0 },
-                )
-            })
-            .into();
-        let result = check_axial_cut_with_zero_recovery(&model, &case).unwrap();
-        assert_eq!(result.axial_range_n, [0.0; 2]);
-    }
-
-    #[test]
-    fn collinear_beam_with_unequal_part_lengths_still_checks_axial_equilibrium() {
-        use sepika_core::model::NodalLoad;
-        use sepika_core::rc_capacity::RcBeamUltimateShearIssue as Issue;
-
-        let model = split_rc_beam_for_axial_cuts([
-            [0.0; 3],
-            [1_003.0, 2_006.0, 0.0],
-            [4_000.0, 8_000.0, 0.0],
-        ]);
-        let mut case = super::super::loads::PhysicalPushoverLoads::empty().reference;
-        // 2区間は同一直線上でも、正規化した局所軸は浮動小数点上で一致しない。
-        assert!(check_axial_cut_with_zero_recovery(&model, &case).is_ok());
-        case.nodal = [1e16, 1.0, -1e16]
-            .map(|n| NodalLoad::manual(NodeId(1), [n, 0.0, 0.0, 0.0, 0.0, 0.0]))
-            .into();
-        assert_eq!(
-            check_axial_cut_with_zero_recovery(&model, &case),
-            Err(Issue::Equilibrium)
-        );
-    }
-
-    #[test]
-    fn axial_components_at_a_shared_node_include_the_adjacent_parts_axis() {
-        use sepika_core::model::{MemberLoad, MemberLoadKind, NodalLoad};
-        use sepika_core::rc_capacity::RcBeamUltimateShearIssue as Issue;
-
-        let model = split_rc_beam_for_axial_cuts([
-            [0.0; 3],
-            [1_024.0, 0.0, 0.0],
-            [2_048.0, 0.0, 2.0_f64.powi(-38)],
-        ]);
-        let mut case = super::super::loads::PhysicalPushoverLoads::empty().reference;
-        case.nodal = [1e32, 1.0, -1e32]
-            .map(|p| NodalLoad::manual(NodeId(1), [0.0, 0.0, p, 0.0, 0.0, 0.0]))
-            .into();
-        assert_eq!(
-            check_axial_cut_with_zero_recovery(&model, &case),
-            Err(Issue::Equilibrium)
-        );
-
-        // 第1区間では直交荷重でも、節点を共有する第2区間の軸には成分がある。
-        case.nodal.clear();
-        case.member = [1e32, 1.0, -1e32]
-            .map(|p| {
-                MemberLoad::manual(
-                    ElemId(0),
-                    [0.0, 0.0, 1.0],
-                    MemberLoadKind::Point { a: 1_024.0, p },
-                )
-            })
-            .into();
-        assert_eq!(
-            check_axial_cut_with_zero_recovery(&model, &case),
-            Err(Issue::Equilibrium)
-        );
     }
 
     #[test]
