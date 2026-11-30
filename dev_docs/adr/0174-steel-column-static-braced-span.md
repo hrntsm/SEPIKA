@@ -1,8 +1,10 @@
 # 上下対称H形鋼柱の通常検定は同じ補剛区間全体で照査する
 
-Status: accepted
+Status: partially superseded by ADR-0182（通常断面検定の需要位置のみ）
 
 Related: [#1981](https://github.com/hrntsm/SEPIKA/issues/1981)、[ADR 0132](0132-steel-column-lateral-buckling-end-supports.md)、[ADR 0148](0148-steel-calculation-sources.md)、[ADR 0166](0166-symmetric-column-time-history-lateral-buckling.md)
+
+通常断面検定の需要位置は [ADR 0182](0182-normal-design-check-sections.md) に置き換えた。補剛区間の曲げ分布と同じ切断側の応答を使う判断は維持する。
 
 ## 背景
 

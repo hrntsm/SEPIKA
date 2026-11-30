@@ -1472,7 +1472,6 @@ fn design_check_covers_every_member() {
     let mut slab_girder_checked = 0usize;
     let adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(&app.core.model);
     let mut max_rc_src_mx_nmm = 0.0_f64;
-    let mut recovered_h_girder_peaks = 0;
     let mut symmetric_h_girders = 0;
     let mut h_girders_with_lb_input = 0;
     let mut unverified_h_girder_shears = Vec::new();
@@ -1493,9 +1492,9 @@ fn design_check_covers_every_member() {
         let is_steel = structure == StructureKind::S;
         let is_steel_column =
             is_steel && section.frame_use == Some(sepika_core::model::FrameSectionUse::Column);
-        let is_h_girder = is_steel
-            && section.frame_use == Some(FrameSectionUse::Girder)
-            && sepika_design_jp::steel::is_symmetric_h_section(section);
+        let is_steel_girder = is_steel && section.frame_use == Some(FrameSectionUse::Girder);
+        let is_h_girder =
+            is_steel_girder && sepika_design_jp::steel::is_symmetric_h_section(section);
         if is_h_girder {
             symmetric_h_girders += 1;
             h_girders_with_lb_input +=
@@ -1516,6 +1515,8 @@ fn design_check_covers_every_member() {
             assert_eq!(g.clear_span_mm, expected_span_mm, "部材 {:?}", mc.elem);
             assert_eq!(g.uses_material_end, [true, true]);
             vec![0.0, 0.5, 1.0]
+        } else if is_steel_girder {
+            vec![0.0, 0.5, 1.0]
         } else {
             sepika_design_jp::design_position::design_positions(
                 elem,
@@ -1531,9 +1532,7 @@ fn design_check_covers_every_member() {
             "部材 {:?} の既定の検定位置: {positions:?} / {regular_positions:?}",
             mc.elem
         );
-        if !is_h_girder {
-            assert_eq!(positions.len(), 3, "部材 {:?}: {positions:?}", mc.elem);
-        }
+        assert_eq!(positions.len(), 3, "部材 {:?}: {positions:?}", mc.elem);
         let (_, forces) = results
             .member_forces
             .iter()
@@ -1577,25 +1576,6 @@ fn design_check_covers_every_member() {
                     false
                 })
                 .collect();
-            if !regular_positions.iter().any(|pos| (xi - pos).abs() < 1e-9) {
-                assert!(is_h_girder, "部材 {:?} の追加曲げ極値 {xi}", mc.elem);
-                let length_mm = app.core.model.member_length(elem);
-                let face_i = elem.rigid_zone.face_i.unwrap() / length_mm;
-                let face_j = 1.0 - elem.rigid_zone.face_j.unwrap() / length_mm;
-                assert!(
-                    (face_i..=face_j).contains(&xi),
-                    "部材 {:?} の追加曲げ極値 {xi}",
-                    mc.elem
-                );
-                assert!(!outcomes.is_empty());
-                assert!(outcomes.iter().all(|outcome| match outcome {
-                    CheckOutcome::Checked(result) =>
-                        result.ratio().is_finite() && result.ratio() >= 0.0,
-                    CheckOutcome::Skipped { reason } => !reason.is_empty(),
-                }));
-                recovered_h_girder_peaks += 1;
-                continue;
-            }
             let (_, local_forces) = forces
                 .at
                 .iter()
@@ -1757,7 +1737,7 @@ fn design_check_covers_every_member() {
             }
         }
     }
-    println!("一般H形鋼梁={symmetric_h_girders}, 横座屈長さ・補剛本数の指定あり={h_girders_with_lb_input}, 追加ピーク={recovered_h_girder_peaks}, 強軸曲げ・横座屈未算定={unverified_h_girder_spans:?}");
+    println!("一般H形鋼梁={symmetric_h_girders}, 横座屈長さ・補剛本数の指定あり={h_girders_with_lb_input}, 強軸曲げ・横座屈未算定={unverified_h_girder_spans:?}");
     let observed_reversals = unverified_h_girder_shears
         .iter()
         .filter(|(_, lo, hi)| *lo < 0.0 && *hi > 0.0)

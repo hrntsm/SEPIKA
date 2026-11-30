@@ -532,6 +532,7 @@ pub(super) fn draw_check_ratio_with_view(
     let markers = view.check_ratio_markers;
     let label_all = view.check_ratio_label_all;
 
+    let labels = crate::app::CheckPositionLabels::new(&app.core.model);
     let elem_ratios = member_ratios_for_filter(&results.member_checks, filter);
     let (node_ratios, incomplete_nodes) = joint_ratios_for_filter(&results.joint_checks, filter);
 
@@ -631,25 +632,21 @@ pub(super) fn draw_check_ratio_with_view(
             continue;
         }
 
-        let dominant = if filter == CheckRatioFilter::Max {
-            positions
-                .iter()
-                .filter_map(|p| match &p.outcome {
-                    CheckOutcome::Checked(cr) if crate::app::checked_ratio(cr).is_some() => {
-                        Some(cr)
-                    }
-                    CheckOutcome::Checked(_) => None,
-                    CheckOutcome::Skipped { .. } => None,
-                })
-                .max_by(|a, b| {
-                    crate::app::checked_ratio(a)
-                        .unwrap()
-                        .partial_cmp(&crate::app::checked_ratio(b).unwrap())
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .and_then(dominant_kind)
+        let governing = positions
+            .iter()
+            .rev()
+            .find(|p| ratio_for_filter(&p.outcome, filter).is_some_and(|(r, _)| r == ratio));
+        let dominant = governing
+            .filter(|_| filter == CheckRatioFilter::Max)
+            .and_then(|p| match &p.outcome {
+                CheckOutcome::Checked(result) => dominant_kind(result),
+                CheckOutcome::Skipped { .. } => None,
+            });
+        let ratio_label = mid_label_text(ratio, dominant);
+        let ratio_label = if let Some(name) = governing.and_then(|p| labels.name(elem.id, p.xi)) {
+            format!("{name} {ratio_label}")
         } else {
-            None
+            ratio_label
         };
         let mid = egui::pos2((p0.x + p1.x) * 0.5, (p0.y + p1.y) * 0.5);
         let (font_size, label_color) = if ok {
@@ -661,9 +658,9 @@ pub(super) fn draw_check_ratio_with_view(
             mid,
             egui::Align2::CENTER_BOTTOM,
             if incomplete {
-                format!("{}（未検定あり）", mid_label_text(ratio, dominant))
+                format!("{ratio_label}（未検定あり）")
             } else {
-                mid_label_text(ratio, dominant)
+                ratio_label
             },
             egui::FontId::proportional(font_size),
             label_color,
@@ -770,6 +767,7 @@ pub(super) fn show_check_tooltip(ui: &egui::Ui, app: &App, elem_id: ElemId) {
         CheckOutcome::Skipped { reason } => reason.as_str(),
     });
     let (kinds, rows) = build_tooltip_rows(positions);
+    let labels = crate::app::CheckPositionLabels::new(&app.core.model);
 
     #[allow(deprecated)]
     egui::show_tooltip_at_pointer(
@@ -795,14 +793,14 @@ pub(super) fn show_check_tooltip(ui: &egui::Ui, app: &App, elem_id: ElemId) {
             egui::Grid::new("check_ratio_tooltip_grid")
                 .striped(true)
                 .show(ui, |ui| {
-                    ui.label("位置");
+                    ui.label("検定位置");
                     for k in &kinds {
                         ui.label(k.label());
                     }
                     ui.label("判定");
                     ui.end_row();
                     for row in &rows {
-                        ui.label(format!("{:.2}", row.xi));
+                        ui.label(labels.detail(elem_id, row.xi));
                         for v in &row.values {
                             match v {
                                 Some(r) => {

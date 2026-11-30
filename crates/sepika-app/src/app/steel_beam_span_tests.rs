@@ -6,7 +6,7 @@ use sepika_design_jp::{CheckKind, CheckOutcome};
 #[path = "../../../sepika-design-jp/tests/fixtures/steel_beam_span_model.rs"]
 pub(crate) mod input;
 
-fn assert_short_bending_failure(app: &App) {
+fn assert_only_designated_short_bending(app: &App) {
     let result = app
         .current_design_results()
         .unwrap()
@@ -14,25 +14,31 @@ fn assert_short_bending_failure(app: &App) {
         .iter()
         .find(|member| member.elem == input::BEAM)
         .unwrap();
-    let peak = result
-        .positions
-        .iter()
-        .find(|position| position.xi == 0.25)
-        .unwrap();
-    let CheckOutcome::Checked(checked) = &peak.outcome else {
-        panic!("{:?}", peak.outcome);
+    assert_eq!(
+        result
+            .positions
+            .iter()
+            .map(|row| row.xi)
+            .collect::<Vec<_>>(),
+        vec![0.0, 0.5, 1.0]
+    );
+    assert!(result.positions.iter().all(|row| matches!(&row.outcome,
+        CheckOutcome::Checked(result) if result.ok())));
+    let end = &result.positions[0];
+    let CheckOutcome::Checked(checked) = &end.outcome else {
+        panic!("{:?}", end.outcome);
     };
     let bending = checked
         .components
         .iter()
         .find(|c| c.kind == CheckKind::Bending)
         .unwrap();
-    assert!((bending.ratio - 1.195_894_596).abs() < 1e-8, "{bending:?}");
-    assert!(!checked.ok());
+    assert!((bending.ratio - 0.885_847_849).abs() < 1e-8, "{bending:?}");
+    assert!(bending.detail.contains("C=1.0000"));
 }
 
 #[test]
-fn steel_beam_span_short_ng_survives_save_and_old_design_recheck_without_reanalysis() {
+fn steel_beam_designated_sections_survive_save_and_old_design_recheck_without_reanalysis() {
     let mut app = App::default();
     assert!(app.load_model(input::short_point_combination()));
     let combo_index = app
@@ -48,9 +54,58 @@ fn steel_beam_span_short_ng_survives_save_and_old_design_recheck_without_reanaly
         "{:?}",
         app.core.scoped.last_error
     );
-    assert_short_bending_failure(&app);
+    assert_only_designated_short_bending(&app);
 
-    for version in [113, DESIGN_CONTRACT_VERSION] {
+    let solved = sepika_solver::statics::analysis::Analysis::prepare(&app.core.model)
+        .unwrap()
+        .confirmed_linear_combination(&app.core.model.combinations[combo_index])
+        .unwrap();
+    let api = sepika_design_jp::run_confirmed_static_member_design_checks(
+        &solved,
+        &sepika_design_jp::MemberDesignCheckOptions {
+            term: sepika_design_jp::LoadTerm::Short,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let gui = beam_outcomes(&app);
+    let api = api
+        .member_checks
+        .into_iter()
+        .filter_map(|(id, xi, row)| (id == input::BEAM).then_some((xi, row)))
+        .collect::<Vec<_>>();
+    assert_eq!(api.len(), gui.len());
+    for ((api_xi, api_row), (gui_xi, gui_row)) in api.into_iter().zip(&gui) {
+        assert_eq!(api_xi, *gui_xi);
+        let (CheckOutcome::Checked(api), CheckOutcome::Checked(gui)) = (api_row, gui_row) else {
+            panic!("応力が確認できる指定断面");
+        };
+        assert!((api.ratio() - gui.ratio()).abs() < 1e-10);
+    }
+    let csv = crate::summary::build_report_csv(&app);
+    let section_rows = csv
+        .split_once("[部材検定]\n")
+        .unwrap()
+        .1
+        .lines()
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .map(|line| line.split(',').collect::<Vec<_>>())
+        .collect::<Vec<_>>();
+    assert_eq!(section_rows.len(), gui.len());
+    for ((row, (xi, outcome)), name) in section_rows.iter().zip(&gui).zip(["i端", "中央", "j端"])
+    {
+        let CheckOutcome::Checked(result) = outcome else {
+            panic!("{outcome:?}")
+        };
+        assert_eq!(row[1], format!("{xi:.3}"));
+        assert_eq!(row[2], format!("{:.4}", result.ratio()));
+        assert_eq!(row[3], "OK");
+        assert_eq!(row[5], name);
+    }
+    assert!(!csv.contains("全長適合"));
+
+    for version in [113, DESIGN_CONTRACT_VERSION - 1, DESIGN_CONTRACT_VERSION] {
         let (mut loaded, path) = super::result_contract_tests::restore(
             &app,
             Some(ANALYSIS_CONTRACT_VERSION),
@@ -72,7 +127,7 @@ fn steel_beam_span_short_ng_survives_save_and_old_design_recheck_without_reanaly
                 loaded.core.scoped.last_error
             );
         }
-        assert_short_bending_failure(&loaded);
+        assert_only_designated_short_bending(&loaded);
         assert_eq!(
             loaded
                 .core
@@ -126,9 +181,8 @@ fn steel_beam_middle_brace_preserves_distinct_checks_at_the_same_position_after_
         };
         let at_point = ratios(0.25);
         let at_brace = ratios(0.5);
-        assert_eq!(at_point.len(), 2, "{member:?}");
+        assert!(at_point.is_empty(), "{member:?}");
         assert_eq!(at_brace.len(), 2, "{member:?}");
-        assert!((at_point[0] - 1.743_795_729).abs() < 1e-8, "{at_point:?}");
         assert!((at_brace[0] - 0.903_524_681).abs() < 1e-8, "{at_brace:?}");
         assert!((at_brace[1] - 1.162_530_486).abs() < 1e-8, "{at_brace:?}");
     };
@@ -242,7 +296,7 @@ fn steel_beam_span_missing_saved_end_leaves_bending_unchecked() {
 }
 
 #[test]
-fn saved_beam_does_not_check_the_rounded_right_cut_at_a_nonmaximum_j_face() {
+fn saved_beam_does_not_check_an_unspecified_j_face() {
     use sepika_core::dof::{Dof, Dof6Mask};
     use sepika_core::ids::{NodeId, SectionId};
     use sepika_core::model::FrameSectionUse;
@@ -300,10 +354,7 @@ fn saved_beam_does_not_check_the_rounded_right_cut_at_a_nonmaximum_j_face() {
         .find(|(xi, _)| *xi == face_xi)
         .unwrap();
     assert!(saved_face.1[0].abs() < 1e-6, "{saved_face:?}");
-    assert!(
-        matches!(&rows.iter().find(|row| row.xi == face_xi).unwrap().outcome,
-        CheckOutcome::Skipped { reason } if reason.contains("切断側を確定できません"))
-    );
+    assert!(rows.iter().all(|row| [0.0, 0.5, 1.0].contains(&row.xi)));
     for xi in [0.0, 0.5] {
         assert!(
             rows.iter().any(|row| row.xi == xi

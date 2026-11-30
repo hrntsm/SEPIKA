@@ -87,14 +87,14 @@ fn signed_q0_gui_invalid_direction_repaired_invalid_never_revives_saved_success(
     app.run_combination(0);
     assert!(app.core.scoped.last_error.is_none());
     assert!(shear_demand(&app) > 1000.0);
-    assert!(crate::summary::build_report_csv(&app).contains(",OK"));
+    assert!(crate::summary::build_report_csv(&app).contains(",OK,"));
     for valid in [false, true, false] {
         app.core.model.load_cases[0].member[0].dir =
             if valid { [0.0, 0.0, -1.0] } else { [0.0; 3] };
         app.core.scoped.staleness.mark_edited();
         assert!(app.require_selected_static_input().is_err());
         assert!(app.current_design_results().is_none());
-        assert!(!crate::summary::build_report_csv(&app).contains(",OK"));
+        assert!(!crate::summary::build_report_csv(&app).contains(",OK,"));
         let before = rmp_serde::to_vec_named(&app.core.model).unwrap();
         app.run_combination(0);
         if valid {
@@ -110,7 +110,7 @@ fn signed_q0_gui_invalid_direction_repaired_invalid_never_revives_saved_success(
             assert!(app.require_selected_static_input().is_err());
             assert!(app.current_static().is_none());
             assert!(app.current_design_results().is_none());
-            assert!(!crate::summary::build_report_csv(&app).contains(",OK"));
+            assert!(!crate::summary::build_report_csv(&app).contains(",OK,"));
         }
     }
 }

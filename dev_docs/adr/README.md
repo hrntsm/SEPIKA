@@ -223,7 +223,7 @@ ST-Bridge 固有の入出力・保存・編集・診断は [ADR 0141](0141-remov
 | [0157](0157-rc-shear-damage-control-demand.md) | partially superseded by ADR-0180（時刻歴の断面検定のみ廃止） | RC梁・柱の損傷制御では長期・水平の合算応答を用いる |
 | [0158](0158-grouped-steel-girder-lateral-buckling.md) | accepted | 一本部材の鋼梁横座屈は明示した単一補剛区間全体で照合する |
 | [0159](0159-rc-beam-round-bar-primary-bond-hold.md) | partially superseded by ADR-0180（時刻歴の断面検定のみ廃止） | 丸鋼主筋を使うRC梁の一次付着は未算定とする |
-| [0160](0160-steel-beam-intermediate-bracing.md) | accepted | 等間隔の中間横補剛を指定したH形鋼梁は区間ごとに最大曲げを照査する |
+| [0160](0160-steel-beam-intermediate-bracing.md) | partially superseded by ADR-0182（通常断面検定の需要位置のみ） | 等間隔の中間横補剛を指定したH形鋼梁は区間ごとに最大曲げを照査する |
 | [0161](0161-rc-grouped-beam-qd1.md) | accepted | 一本部材のRC矩形梁は物理スパン全体の釣合いでQD1を求める |
 | [0162](0162-rc-beam-qd1-slab-reinforcement-source.md) | accepted | RC梁のQD1に用いるスラブ筋は床版の実配筋から判定する |
 | [0163](0163-rc-beam-qd1-support-path.md) | accepted | RC梁のQD1の算定条件に接続先の支持経路を含めない |
@@ -234,13 +234,14 @@ ST-Bridge 固有の入出力・保存・編集・診断は [ADR 0141](0141-remov
 | [0170](0170-src-concentrated-spring-flexural-backbone-hold.md) | partially superseded by ADR-0176（マルチスプリングへの適用のみ失効） | 矩形SRC梁・柱の材端集中ばねは曲げ復元力の適用条件を確認できるまで使わない |
 | [0171](0171-rc-column-real-girder-face.md) | accepted | RC柱の通常検定では接続大梁が定める実材端面の静的応答を採る |
 | [0173](0173-rc-beam-qd1-confirmed-haunch-face.md) | partially superseded by ADR-0180（時刻歴の断面検定のみ廃止） | RC梁のハンチ付き材端のQD1は確認済みの実フェース・有効主筋を使う |
-| [0174](0174-steel-column-static-braced-span.md) | accepted | 上下対称H形鋼柱の通常検定は同じ補剛区間全体で照査する |
+| [0174](0174-steel-column-static-braced-span.md) | partially superseded by ADR-0182（通常断面検定の需要位置のみ） | 上下対称H形鋼柱の通常検定は同じ補剛区間全体で照査する |
 | [0176](0176-remove-explicit-multi-spring.md) | accepted | 非線形線材のマルチスプリング指定を廃止する |
 | [0177](0177-remove-shell-elements.md) | accepted | シェル要素による解析を廃止する |
 | [0178](0178-member-analysis-method-from-preparation.md) | accepted | 部材表と解析モデルの3D表示は準備計算の方式判定を共有する |
 | [0179](0179-single-member-nonlinear-analysis-setting.md) | accepted | 柱・大梁の非線形解析方式は部材の一つの設定で指定する |
 | [0180](0180-remove-time-history-section-checks.md) | accepted | 時刻歴応答を用いた断面検定を廃止する |
 | [0181](0181-registered-section-use.md) | accepted | 柱・大梁の用途は割当断面で決め、配置候補と計算上の支持を分ける |
+| [0182](0182-normal-design-check-sections.md) | accepted | 大梁・柱の通常断面検定は指定断面に限る |
 
 ## 規約
 

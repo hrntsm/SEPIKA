@@ -314,7 +314,7 @@ fn issue901_composite_checkers_do_not_apply_ordinary_steel_limit() {
 }
 
 #[test]
-fn issue901_public_batch_uses_face_positions_without_node_center_axial_substitution() {
+fn steel_girder_axial_check_uses_designated_ends_and_center() {
     use sepika_element::frame::beam::MemberForces;
     let mut model = model();
     model.elements[0].rigid_zone.face_i = Some(300.0);
@@ -337,8 +337,8 @@ fn issue901_public_batch_uses_face_positions_without_node_center_axial_substitut
     .unwrap();
     assert_eq!(report.member_checks.len(), 3);
     for (_, pos, outcome) in report.member_checks {
-        assert!([0.1, 0.5, 0.9].contains(&pos));
-        assert_eq!(result(outcome).ok(), pos != 0.5);
+        assert!([0.0, 0.5, 1.0].contains(&pos));
+        assert!(!result(outcome).ok());
     }
 }
 
@@ -523,7 +523,7 @@ fn girder_group_direct_lateral_length_does_not_establish_brace_positions() {
         let (_, _, outcome) = report
             .member_checks
             .into_iter()
-            .find(|(id, _, _)| *id == ElemId(0))
+            .find(|(id, xi, _)| *id == ElemId(0) && *xi == 0.5)
             .unwrap();
         assert!(matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("補剛区間")));
     }

@@ -447,6 +447,8 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
 
     rc_column_ductility_section(ui, app);
 
+    let labels =
+        crate::app::CheckPositionLabels::new(recorded_model.as_ref().unwrap_or(&app.core.model));
     let n = checks.len();
     let mut focus: Option<sepika_core::ids::ElemId> = None;
     let mut evidence = None;
@@ -455,7 +457,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         "design_member_checks",
         &[
             Col::id_named("部材"),
-            Col::num("位置"),
+            Col::name("検定位置"),
             Col::wide_num("検定比・表示状態"),
             Col::label("判定"),
             Col::text("根拠"),
@@ -478,13 +480,15 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                 }
             });
             row.col(|ui| {
-                ui.label(format!("{:.3}", r.pos));
+                ui.label(labels.detail(r.elem, r.pos));
             });
             row.col(|ui| match r.ratio {
                 Some(ratio) => {
-                    let (color, state) = crate::theme::ratio_status(ratio);
                     if ui
-                        .button(egui::RichText::new(format!("{ratio:.4} {state}")).color(color))
+                        .button(
+                            egui::RichText::new(format!("{ratio:.4}"))
+                                .color(crate::theme::status_color(ratio)),
+                        )
                         .on_hover_text("検定位置・支配条件・既存詳細・計算時入力を開く")
                         .clicked()
                     {

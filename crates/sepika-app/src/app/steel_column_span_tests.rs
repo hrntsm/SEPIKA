@@ -11,7 +11,7 @@ mod input;
 #[allow(dead_code)]
 pub(crate) mod support_column;
 
-fn assert_off_center_result(app: &App) {
+fn assert_designated_results(app: &App) {
     let result = app
         .current_design_results()
         .unwrap()
@@ -19,34 +19,33 @@ fn assert_off_center_result(app: &App) {
         .iter()
         .find(|row| row.elem == app.core.model.elements[0].id)
         .unwrap();
-    let rows = result
-        .positions
-        .iter()
-        .filter(|row| (row.xi - 1.0 / 3.0).abs() < 1e-12)
-        .collect::<Vec<_>>();
-    assert_eq!(rows.len(), 2, "{result:?}");
-    for (row, side) in rows.into_iter().zip(["左側", "右側"]) {
+    assert_eq!(
+        result
+            .positions
+            .iter()
+            .map(|row| row.xi)
+            .collect::<Vec<_>>(),
+        vec![0.0, 0.5, 1.0]
+    );
+    for (row, mz_knm) in result.positions.iter().zip([210.0, 172.5, 0.0]) {
         let CheckOutcome::Checked(result) = &row.outcome else {
             panic!("{row:?}");
         };
-        assert!(!result.ok(), "{result:?}");
-        assert!(result.detail.contains(side), "{result:?}");
+        assert!(result.ok(), "{result:?}");
         assert!(result.detail.contains("C=1.0000"), "{result:?}");
         let bending = result
             .components
             .iter()
             .find(|c| c.kind == CheckKind::AxialBending)
             .unwrap();
-        assert!(
-            (bending.ratio - 1.131_706_715_914_949_4).abs() < 1e-8,
-            "{bending:?}"
-        );
+        let ratio = mz_knm / 250.0 * 1.131_706_715_914_949_4;
+        assert!((bending.ratio - ratio).abs() < 1e-8, "{bending:?}");
     }
 }
 
 #[test]
 fn steel_column_span_short_combination_rechecks_old_saved_design_without_reanalysis() {
-    let mut model = input::column(125_000.0, -135_000.0);
+    let mut model = input::column(115_000.0, -135_000.0);
     let member_loads = std::mem::take(&mut model.load_cases[0].member);
     let snow = LoadCaseId(11);
     let live = LoadCaseId(12);
@@ -88,9 +87,9 @@ fn steel_column_span_short_combination_rechecks_old_saved_design_without_reanaly
         "{:?}",
         app.core.scoped.last_error
     );
-    assert_off_center_result(&app);
+    assert_designated_results(&app);
 
-    for version in [128, 130, 131, 132, 133, 134, DESIGN_CONTRACT_VERSION] {
+    for version in [134, DESIGN_CONTRACT_VERSION - 1, DESIGN_CONTRACT_VERSION] {
         let (mut restored, path) = super::result_contract_tests::restore(
             &app,
             Some(ANALYSIS_CONTRACT_VERSION),
@@ -112,7 +111,7 @@ fn steel_column_span_short_combination_rechecks_old_saved_design_without_reanaly
                 restored.core.scoped.last_error
             );
         }
-        assert_off_center_result(&restored);
+        assert_designated_results(&restored);
         let bundle = restored.core.scoped.results.as_ref().unwrap();
         assert_eq!(&bundle.member_forces, expected_analysis);
         assert_eq!(

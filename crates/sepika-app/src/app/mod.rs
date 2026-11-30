@@ -1806,6 +1806,8 @@ pub(crate) fn steel_width_thickness_rank(
     )
 }
 
+mod check_positions;
+pub(crate) use check_positions::CheckPositionLabels;
 pub mod references;
 #[cfg(feature = "gui")]
 pub mod result_evidence;
