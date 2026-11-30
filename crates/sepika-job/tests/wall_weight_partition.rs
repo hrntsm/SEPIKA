@@ -89,7 +89,6 @@ fn analysis_jobs_reject_a_damper_attr_before_assigning_its_number_to_a_wall() {
         compute_eigen, compute_linear_static, compute_lumped_mass, compute_pushover,
         compute_seismic, compute_time_history,
     };
-    use sepika_job::time_history_restart::compute_checkpoint;
     use sepika_job::{AnalysisSettings, JobError};
     use sepika_solver::dynamic::timehistory::GroundMotion;
 
@@ -123,7 +122,6 @@ fn analysis_jobs_reject_a_damper_attr_before_assigning_its_number_to_a_wall() {
         compute_time_history(model.clone(), linear, wave.clone()).err(),
         compute_time_history(model.clone(), nonlinear, wave.clone()).err(),
         compute_lumped_mass(model.clone(), linear, None, None, None, None, None).err(),
-        compute_checkpoint(model, linear, wave, 1).err(),
     ] {
         assert!(
             matches!(&error, Some(JobError::InvalidInput(reason)) if reason.contains(&expected)),

@@ -4,7 +4,6 @@
 //! - [`ResponseHistory`] — UI 描画用の代表応答時刻歴
 //! - [`ThRecording`] / [`StoryResponse`] — 3D アニメーション・層応答グラフ・
 //!   部材履歴用の詳細記録（間引きあり）
-//! - [`TimeStepState`] — 1 時点の状態（チェックポイント／再開）
 
 use sepika_element::frame::beam::MemberForces;
 
@@ -53,17 +52,6 @@ pub struct ResponseHistory {
     pub base_shear: Vec<f64>,
     /// 最上階の層間変形角 `[rad]`（符号付き。階が未定義なら 0）。
     pub top_drift_angle: Vec<f64>,
-}
-
-/// 時刻歴応答の1時点の状態（縮約空間）。チェックポイント／再開で使用。
-/// `step` は確定済み積分数、`time` は step×dt `[s]`。u/v/a は相対応答（並進は mm 系、回転は rad 系）。
-#[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq, Debug)]
-pub struct TimeStepState {
-    pub step: u64,
-    pub time: f64,
-    pub disp_red: Vec<f64>,
-    pub vel_red: Vec<f64>,
-    pub accel_red: Vec<f64>,
 }
 
 /// 時刻歴応答の詳細記録（3D アニメーション・層応答グラフ・部材履歴用）。
@@ -163,13 +151,6 @@ impl<const COMPONENT: usize> SignedForcePeaks<COMPONENT> {
                 forces: forces.clone(),
                 positions,
             });
-        }
-    }
-
-    /// 直後の区間の記録を合成する。共通の境界時刻がある場合は前半を先に採用する。
-    pub fn merge(&mut self, later: Self) {
-        for snapshot in later.snapshots {
-            self.record(snapshot.time, &snapshot.forces);
         }
     }
 }

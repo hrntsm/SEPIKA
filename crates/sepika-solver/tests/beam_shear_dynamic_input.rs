@@ -9,10 +9,7 @@ use sepika_solver::common::assemble::{assemble_global_k, assemble_global_m};
 use sepika_solver::common::constraint::Reducer;
 use sepika_solver::dynamic::damping::Damping;
 use sepika_solver::dynamic::eigen::{solve_eigen, solve_eigen_with_solver};
-use sepika_solver::dynamic::timehistory::{
-    linear_time_history_analysis, linear_time_history_from_state, linear_time_history_with_state,
-    GroundMotion, NewmarkCfg, TimeStepState,
-};
+use sepika_solver::dynamic::timehistory::{linear_time_history_analysis, GroundMotion, NewmarkCfg};
 
 fn cantilever(kind: ElementKind) -> Model {
     let mut section = SectionShape::SteelFlatBar {
@@ -137,7 +134,7 @@ fn nodal_mass_assembly_preserves_mass_with_a_concrete_slab_on_steel_girders() {
 }
 
 #[test]
-fn public_dynamic_entries_reject_invalid_beam_g_before_initial_resume_and_cached_solver_builds() {
+fn public_dynamic_entries_reject_invalid_beam_g() {
     let kind = ElementKind::Beam;
     let baseline = cantilever(kind);
     let dofmap = DofMap::build(&baseline);
@@ -155,13 +152,6 @@ fn public_dynamic_entries_reject_invalid_beam_g_before_initial_resume_and_cached
     };
     let newmark = NewmarkCfg::average_accel();
     let damping = Damping::MassProportional { h: 0.0, omega: 1.0 };
-    let state = TimeStepState {
-        step: 0,
-        time: 0.0,
-        disp_red: vec![0.0],
-        vel_red: vec![0.0],
-        accel_red: vec![0.0],
-    };
     for (shear, poisson, valid) in [
         (Some(80000.0), -1.0, true),
         (None, 0.3, true),
@@ -197,22 +187,6 @@ fn public_dynamic_entries_reject_invalid_beam_g_before_initial_resume_and_cached
                 &[],
                 &[],
                 None,
-            )
-            .map(|_| ()),
-            linear_time_history_with_state(
-                &model,
-                &dofmap,
-                &reducer,
-                &wave,
-                &newmark,
-                &damping,
-                &[],
-                &[],
-                None,
-            )
-            .map(|_| ()),
-            linear_time_history_from_state(
-                &model, &dofmap, &reducer, &wave, &newmark, &damping, &state, None,
             )
             .map(|_| ()),
             assemble_global_m(&model, &dofmap, MassOption::Consistent).map(|_| ()),

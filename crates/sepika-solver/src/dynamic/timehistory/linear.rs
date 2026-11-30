@@ -1,8 +1,6 @@
 //! 線形時刻歴応答解析（Newmark-β 法、基盤一様加振）。
 //!
 //! - [`linear_time_history_analysis`] — 線形時刻歴応答解析
-//! - [`linear_time_history_with_state`] — 最終状態付き（チェックポイント保存用）
-//! - [`linear_time_history_from_state`] — チェックポイントからの再開
 
 use super::common::{
     accel_dir_at, accel_xy_at, empty_response, reduced_vec_from, resolve_dt, solve_initial_accel,
@@ -13,7 +11,7 @@ use super::history::{
     choose_record_dir_y, pick_record_node, record_history_step, total_mass, update_story_drift,
 };
 use super::recording::{confirmed_full_span, member_forces_linear, ThRecorder};
-use super::result::{ResponseHistory, ResponseResult, TimeStepState};
+use super::result::{ResponseHistory, ResponseResult};
 use super::CommittedMemberForcesObserver;
 use crate::common::assemble::{assemble_global_k, assemble_global_m};
 use crate::common::constraint::Reducer;
@@ -45,34 +43,7 @@ pub fn linear_time_history_analysis(
     initial_vel: &[f64],
     record_every: Option<usize>,
 ) -> Result<ResponseResult, SolveError> {
-    let (result, _state) = linear_time_history_with_state(
-        model,
-        dofmap,
-        reducer,
-        wave,
-        newmark,
-        damping,
-        initial_disp,
-        initial_vel,
-        record_every,
-    )?;
-    Ok(result)
-}
-
-/// 線形時刻歴応答解析（最終状態付き）。チェックポイント保存用に最終状態を返す。
-#[allow(clippy::too_many_arguments)]
-pub fn linear_time_history_with_state(
-    model: &Model,
-    dofmap: &DofMap,
-    reducer: &Reducer,
-    wave: &GroundMotion,
-    newmark: &NewmarkCfg,
-    damping: &Damping,
-    initial_disp: &[f64],
-    initial_vel: &[f64],
-    record_every: Option<usize>,
-) -> Result<(ResponseResult, TimeStepState), SolveError> {
-    linear_time_history_until(
+    linear_time_history_with_force_observer(
         model,
         dofmap,
         reducer,
@@ -86,10 +57,9 @@ pub fn linear_time_history_with_state(
     )
 }
 
-/// 全波形の記録方向・間引き格子を保ち、指定した確定ステップまで計算する。
-/// `end_step == None` は波形終端。終端を超える指定は拒否する。
+/// 初期点と全区間の各確定ステップの部材応答を、詳細記録の間引き前に観測する。
 #[allow(clippy::too_many_arguments)]
-pub fn linear_time_history_until(
+pub fn linear_time_history_with_force_observer(
     model: &Model,
     dofmap: &DofMap,
     reducer: &Reducer,
@@ -99,61 +69,16 @@ pub fn linear_time_history_until(
     initial_disp: &[f64],
     initial_vel: &[f64],
     record_every: Option<usize>,
-    end_step: Option<u64>,
-) -> Result<(ResponseResult, TimeStepState), SolveError> {
-    linear_time_history_until_with_force_observer(
-        model,
-        dofmap,
-        reducer,
-        wave,
-        newmark,
-        damping,
-        initial_disp,
-        initial_vel,
-        record_every,
-        end_step,
-        None,
-    )
-}
-
-/// 各確定時刻の内力を観測する。初期点または再開点も渡す。
-#[allow(clippy::too_many_arguments)]
-pub fn linear_time_history_until_with_force_observer(
-    model: &Model,
-    dofmap: &DofMap,
-    reducer: &Reducer,
-    wave: &GroundMotion,
-    newmark: &NewmarkCfg,
-    damping: &Damping,
-    initial_disp: &[f64],
-    initial_vel: &[f64],
-    record_every: Option<usize>,
-    end_step: Option<u64>,
     observer: Option<&mut CommittedMemberForcesObserver<'_>>,
-) -> Result<(ResponseResult, TimeStepState), SolveError> {
+) -> Result<ResponseResult, SolveError> {
     validate_wall_connection(model)?;
     crate::common::assemble::validate_global_mass_inputs(model)?;
     sepika_math::parallelism::apply_to_faer();
 
     let dt = resolve_dt(newmark.dt, wave)?;
-    if end_step.is_some_and(|step| step > (wave.accel_x.len() - 1) as u64) {
-        return Err(SolveError::InvalidInput(
-            "停止ステップが波形の終端を超えています。".into(),
-        ));
-    }
-
     let n_indep = reducer.n_indep;
     if n_indep == 0 {
-        return Ok((
-            empty_response(model, false, false),
-            TimeStepState {
-                step: 0,
-                time: 0.0,
-                disp_red: vec![],
-                vel_red: vec![],
-                accel_red: vec![],
-            },
-        ));
+        return Ok(empty_response(model, false, false));
     }
 
     let mut setup = LinearSetup::build(model, dofmap, reducer, newmark, damping, dt)?;
@@ -180,116 +105,11 @@ pub fn linear_time_history_until_with_force_observer(
         reducer,
         wave,
         dt,
-        0,
         &mut setup,
         u,
         v,
         a,
         record_every,
-        end_step,
-        observer,
-    )
-}
-
-/// チェックポイントから線形時刻歴を再開する。
-/// `state.step` の次のステップから `wave` の終端まで進める。
-/// `wave` は全ステップ分の地震波（先頭から）。`state.step + 1` 以降を更新に使用する。
-///
-/// 戻り値の `ResponseResult` は**再開区間のみ**の部分記録である
-/// （`time`・`history`・`recording`・`peak_disp`・`story_drift_angle` いずれも
-/// `state.step` 以降のステップのみを対象に集計される。それ以前のステップの
-/// 応答・ピークは含まれないため、チェックポイント再開前後の全区間を通じた
-/// ピークが必要な場合は、区間ごとの `ResponseResult` を呼び出し側で合成すること）。
-#[allow(clippy::too_many_arguments)]
-pub fn linear_time_history_from_state(
-    model: &Model,
-    dofmap: &DofMap,
-    reducer: &Reducer,
-    wave: &GroundMotion,
-    newmark: &NewmarkCfg,
-    damping: &Damping,
-    state: &TimeStepState,
-    record_every: Option<usize>,
-) -> Result<(ResponseResult, TimeStepState), SolveError> {
-    linear_time_history_from_state_with_force_observer(
-        model,
-        dofmap,
-        reducer,
-        wave,
-        newmark,
-        damping,
-        state,
-        record_every,
-        None,
-    )
-}
-
-/// 各確定時刻の内力を観測する。初期点または再開点も渡す。
-#[allow(clippy::too_many_arguments)]
-pub fn linear_time_history_from_state_with_force_observer(
-    model: &Model,
-    dofmap: &DofMap,
-    reducer: &Reducer,
-    wave: &GroundMotion,
-    newmark: &NewmarkCfg,
-    damping: &Damping,
-    state: &TimeStepState,
-    record_every: Option<usize>,
-    observer: Option<&mut CommittedMemberForcesObserver<'_>>,
-) -> Result<(ResponseResult, TimeStepState), SolveError> {
-    validate_wall_connection(model)?;
-    crate::common::assemble::validate_global_mass_inputs(model)?;
-    sepika_math::parallelism::apply_to_faer();
-
-    let dt = resolve_dt(newmark.dt, wave)?;
-
-    if state.step > (wave.accel_x.len() - 1) as u64 {
-        return Err(SolveError::InvalidInput(
-            "再開ステップが波形の終端を超えています。".into(),
-        ));
-    }
-    if state.time != state.step as f64 * dt
-        || state
-            .disp_red
-            .iter()
-            .chain(&state.vel_red)
-            .chain(&state.accel_red)
-            .any(|v| !v.is_finite())
-    {
-        return Err(SolveError::InvalidInput(
-            "再開状態の時刻または応答値が不正です。".into(),
-        ));
-    }
-    let n_indep = reducer.n_indep;
-    if n_indep == 0
-        || state.disp_red.len() != n_indep
-        || state.vel_red.len() != n_indep
-        || state.accel_red.len() != n_indep
-    {
-        return Err(SolveError::InvalidInput(
-            "再開状態の自由度数が解析モデルと一致しません。".into(),
-        ));
-    }
-
-    let mut setup = LinearSetup::build(model, dofmap, reducer, newmark, damping, dt)?;
-
-    let u = state.disp_red.clone();
-    let v = state.vel_red.clone();
-    let a = state.accel_red.clone();
-
-    run_steps(
-        model,
-        dofmap,
-        reducer,
-        wave,
-        dt,
-        state.step,
-        &mut setup,
-        u,
-        v,
-        a,
-        record_every,
-        None,
         observer,
     )
 }
@@ -370,9 +190,6 @@ fn step_error(step: u64, time_s: f64, reason: &str) -> SolveError {
     ))
 }
 
-/// 時刻歴ステップを `start_step` から `wave` の終端まで進める内部関数。
-/// `start_step` は既に確定した状態（u, v, a は step `start_step` の値）。
-/// 次のステップ `start_step` → `start_step+1` は `wave[start_step + 1]` を使う。
 #[allow(clippy::too_many_arguments)]
 fn run_steps(
     model: &Model,
@@ -380,15 +197,13 @@ fn run_steps(
     reducer: &Reducer,
     wave: &GroundMotion,
     dt: f64,
-    start_step: u64,
     setup: &mut LinearSetup,
     mut u: Vec<f64>,
     mut v: Vec<f64>,
     mut a: Vec<f64>,
     record_every: Option<usize>,
-    end_step: Option<u64>,
     observer: Option<&mut CommittedMemberForcesObserver<'_>>,
-) -> Result<(ResponseResult, TimeStepState), SolveError> {
+) -> Result<ResponseResult, SolveError> {
     let LinearSetup {
         behaviors,
         m_free,
@@ -422,13 +237,7 @@ fn run_steps(
     let mut story_drift_angle = vec![0.0f64; model.layer_count()];
 
     let n_steps = wave.accel_x.len() - 1;
-    let end_step = end_step.unwrap_or(n_steps as u64);
-    if start_step > end_step || end_step > n_steps as u64 {
-        return Err(SolveError::InvalidInput(
-            "再開ステップが波形の終端を超えています。".into(),
-        ));
-    }
-    let mut time = Vec::with_capacity((end_step - start_step + 1) as usize);
+    let mut time = Vec::with_capacity(n_steps + 1);
     let mut ma_free = vec![0.0f64; n_free];
 
     let mut recorder =
@@ -453,12 +262,12 @@ fn run_steps(
     let mut p_eff_buf = vec![0.0f64; n_indep];
     let mut u_next_buf = vec![0.0f64; n_indep];
 
-    for step in start_step..=end_step {
+    for step in 0..=n_steps as u64 {
         let time_s = step as f64 * dt;
         if !time_s.is_finite() {
             return Err(step_error(step, time_s, "時刻が非有限です"));
         }
-        if step > start_step {
+        if step > 0 {
             infl.force_at_into(wave, step as usize, &mut p_free_buf);
             reducer.reduce_f_into(&p_free_buf, &mut p_red_buf);
 
@@ -564,31 +373,18 @@ fn run_steps(
         );
     }
 
-    let final_step = end_step;
-    let final_time = final_step as f64 * dt;
-    let final_state = TimeStepState {
-        step: final_step,
-        time: final_time,
-        disp_red: u,
-        vel_red: v,
-        accel_red: a,
-    };
-
     let peak_disp = dofmap.expand_to_nodes(&peak_disp_free, model.nodes.len());
 
-    Ok((
-        ResponseResult {
-            wall_capacities: Vec::new(),
-            rc_wall_shear_method: model.stress_cfg.rc_wall_shear_method,
-            non_converged_steps: 0,
-            time,
-            peak_disp,
-            story_drift_angle,
-            history,
-            recording: Some(recorder.finish()),
-            nonlinear: false,
-            applied_long_term: false,
-        },
-        final_state,
-    ))
+    Ok(ResponseResult {
+        wall_capacities: Vec::new(),
+        rc_wall_shear_method: model.stress_cfg.rc_wall_shear_method,
+        non_converged_steps: 0,
+        time,
+        peak_disp,
+        story_drift_angle,
+        history,
+        recording: Some(recorder.finish()),
+        nonlinear: false,
+        applied_long_term: false,
+    })
 }

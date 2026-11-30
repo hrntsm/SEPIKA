@@ -480,8 +480,8 @@ fn assert_public_mass_error(model: &Model) {
     use sepika_solver::dynamic::damping::{Damping, DampingAccumulation};
     use sepika_solver::dynamic::eigen::{solve_eigen, solve_eigen_with_solver};
     use sepika_solver::dynamic::timehistory::{
-        linear_time_history_analysis, linear_time_history_from_state,
-        nonlinear_time_history_analysis, GroundMotion, NewmarkCfg, NonlinearThCfg, TimeStepState,
+        linear_time_history_analysis, nonlinear_time_history_analysis, GroundMotion, NewmarkCfg,
+        NonlinearThCfg,
     };
     let dofmap = DofMap::build(model);
     let reducer = Reducer::build(model, &dofmap);
@@ -534,19 +534,6 @@ fn assert_public_mass_error(model: &Model) {
             &init,
             &init,
             NonlinearThCfg::default(),
-        )
-        .unwrap_err(),
-    );
-    let state = TimeStepState {
-        step: 0,
-        time: 0.0,
-        disp_red: init.clone(),
-        vel_red: init.clone(),
-        accel_red: init,
-    };
-    check(
-        linear_time_history_from_state(
-            model, &dofmap, &reducer, &wave, &newmark, &damping, &state, None,
         )
         .unwrap_err(),
     );

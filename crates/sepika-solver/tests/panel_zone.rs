@@ -1352,31 +1352,6 @@ fn panel_728_public_dynamic_entries() {
             &[],
             None,
         );
-        let state = sepika_solver::dynamic::timehistory::TimeStepState {
-            step: 0,
-            time: 0.0,
-            disp_red: vec![0.0; reducer.n_indep],
-            vel_red: vec![0.0; reducer.n_indep],
-            accel_red: vec![0.0; reducer.n_indep],
-        };
-        let resumed = sepika_solver::dynamic::timehistory::linear_time_history_from_state(
-            &model,
-            &dof,
-            &reducer,
-            &wave,
-            &NewmarkCfg::average_accel(),
-            &Damping::MassProportional { h: 0.0, omega: 1.0 },
-            &state,
-            None,
-        );
-        println!(
-            "{label}: eigen_with_solver={:?}; resumed={:?}",
-            eigen_with_solver
-                .as_ref()
-                .map(|_| "ok")
-                .map_err(|e| e.to_string()),
-            resumed.as_ref().map(|_| "ok").map_err(|e| e.to_string())
-        );
         println!(
             "{label}: eigen={:?}; linear_time_history={:?}",
             eigen.as_ref().map(|_| "ok").map_err(|e| e.to_string()),
@@ -1386,7 +1361,6 @@ fn panel_728_public_dynamic_entries() {
             assert!(eigen.is_ok());
             assert!(history.is_ok());
             assert!(eigen_with_solver.is_ok());
-            assert!(resumed.is_ok());
         } else {
             let reason = format!(
                 "接合部 ID 0 のパネル未算定: 柱 ID 1: {} は有限の正値が必要です",
@@ -1399,7 +1373,6 @@ fn panel_728_public_dynamic_entries() {
             assert!(eigen.unwrap_err().to_string().contains(&reason));
             assert!(history.err().unwrap().to_string().contains(&reason));
             assert!(eigen_with_solver.unwrap_err().to_string().contains(&reason));
-            assert!(resumed.err().unwrap().to_string().contains(&reason));
         }
     }
 }
@@ -1451,23 +1424,6 @@ fn beam_736_public_dynamic_entries() {
                 &[],
                 None,
             );
-            let state = sepika_solver::dynamic::timehistory::TimeStepState {
-                step: 0,
-                time: 0.0,
-                disp_red: vec![0.0; reducer.n_indep],
-                vel_red: vec![0.0; reducer.n_indep],
-                accel_red: vec![0.0; reducer.n_indep],
-            };
-            let resumed = sepika_solver::dynamic::timehistory::linear_time_history_from_state(
-                &model,
-                &dof,
-                &reducer,
-                &wave,
-                &NewmarkCfg::average_accel(),
-                &damping,
-                &state,
-                None,
-            );
             let linear = sepika_solver::statics::linear::linear_static_once(&model, LoadCaseId(1));
             let mass = sepika_solver::common::assemble::assemble_global_m(
                 &model,
@@ -1478,20 +1434,12 @@ fn beam_736_public_dynamic_entries() {
                 eigen.map(|_| ()),
                 eigen_with_solver.map(|_| ()),
                 history.map(|_| ()),
-                resumed.map(|_| ()),
                 linear.map(|_| ()),
                 mass.map(|_| ()),
             ];
-            for (entry, result) in [
-                "eigen",
-                "eigen_with_solver",
-                "history",
-                "resumed",
-                "linear",
-                "mass",
-            ]
-            .into_iter()
-            .zip(results)
+            for (entry, result) in ["eigen", "eigen_with_solver", "history", "linear", "mass"]
+                .into_iter()
+                .zip(results)
             {
                 println!("panel={with_panel}, kind={kind:?}, G={g:e}, {entry}: {result:?}");
                 if g == 80_000.0 {

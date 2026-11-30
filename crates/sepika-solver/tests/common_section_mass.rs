@@ -159,29 +159,6 @@ fn wall_connection_options_gate_uses_actual_analysis_and_mass_path() {
         assert!(
             matches!(result, Err(SolveError::InvalidInput(reason)) if reason.starts_with("線形時刻歴解析:") && reason.ends_with(&direct_reason))
         );
-        let state = sepika_solver::dynamic::timehistory::TimeStepState {
-            step: 0,
-            time: 0.0,
-            disp_red: vec![],
-            vel_red: vec![],
-            accel_red: vec![],
-        };
-        let result = sepika_solver::dynamic::timehistory::linear_time_history_from_state(
-            &model,
-            &dofmap,
-            &reducer,
-            &wave,
-            &NewmarkCfg::average_accel(),
-            &Damping::MassProportional {
-                h: 0.05,
-                omega: 1.0,
-            },
-            &state,
-            None,
-        );
-        assert!(
-            matches!(result, Err(SolveError::InvalidInput(reason)) if reason.starts_with("線形時刻歴解析:") && reason.ends_with(&direct_reason))
-        );
     }
     model.mass_method = MassMethod::LumpedOnly;
     assert!(ensure_wall_side_column_analysis(
@@ -700,9 +677,8 @@ fn beam_delegates_share_both_mass_forms_and_reject_the_same_resolver_failure() {
 }
 
 #[test]
-fn linear_time_history_with_state_and_analysis_preserve_actual_wall_options_reason() {
+fn linear_time_history_entries_preserve_actual_wall_options_reason() {
     use sepika_element::factory::ensure_wall_side_column_analysis;
-    use sepika_solver::dynamic::timehistory::linear_time_history_with_state;
     use sepika_solver::statics::analysis::Analysis;
     let kind = ElementKind::Beam;
     let mut model = wall_connection_fixture(kind);
@@ -734,7 +710,7 @@ fn linear_time_history_with_state_and_analysis_preserve_actual_wall_options_reas
         Some(MassOption::Consistent),
     )
     .unwrap_err();
-    let error = linear_time_history_with_state(
+    let error = linear_time_history_analysis(
         &model,
         &dofmap,
         &reducer,

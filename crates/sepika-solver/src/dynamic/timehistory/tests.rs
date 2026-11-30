@@ -224,7 +224,7 @@ fn test_2dof_mode_superposition_consistency() {
         dt,
     };
 
-    let (result, final_state) = linear_time_history_with_state(
+    let result = linear_time_history_analysis(
         &model,
         &dofmap,
         &reducer,
@@ -245,7 +245,9 @@ fn test_2dof_mode_superposition_consistency() {
         phi_ratio
     );
 
-    let final_ratio = final_state.disp_red[1].abs() / final_state.disp_red[0].abs();
+    let recording = result.recording.unwrap();
+    let final_disp = recording.node_disp.last().unwrap();
+    let final_ratio = final_disp[2][0].abs() / final_disp[1][0].abs();
     assert!(
         (final_ratio - phi_ratio).abs() / phi_ratio < 0.02,
         "final disp ratio {} should match mode shape ratio {} within 2%",
@@ -285,105 +287,6 @@ fn test_newmark_schemes_in_stable_ranges() {
         assert!(
             peak.is_finite() && peak < 1e6,
             "beta={beta}, dt={dt}, peak={peak}"
-        );
-    }
-}
-
-/// チェックポイント再開のビット一致。
-/// 連続実行の最終状態と、途中保存→再開の最終状態がビット完全一致すること。
-#[test]
-fn test_checkpoint_restart_bit_exact() {
-    let model = sdof_model();
-    let dofmap = DofMap::build(&model);
-    let reducer = Reducer::build(&model, &dofmap);
-
-    let omega = (1000.0_f64 / 1.0).sqrt();
-    let damping = Damping::StiffnessProportional {
-        h: 0.02,
-        omega,
-        basis: StiffnessKind::Initial,
-    };
-
-    let dt = 0.001;
-    let n_total = 500;
-    let m = 200;
-
-    let wave_full = zero_wave(dt, n_total);
-    let newmark = NewmarkCfg {
-        beta: 0.25,
-        gamma: 0.5,
-        dt,
-    };
-
-    let (_result_cont, state_cont) = linear_time_history_with_state(
-        &model,
-        &dofmap,
-        &reducer,
-        &wave_full,
-        &newmark,
-        &damping,
-        &[1.0],
-        &[0.0],
-        None,
-    )
-    .expect("continuous run");
-
-    let wave_half = zero_wave(dt, m);
-    let (_result_half, state_half) = linear_time_history_with_state(
-        &model,
-        &dofmap,
-        &reducer,
-        &wave_half,
-        &newmark,
-        &damping,
-        &[1.0],
-        &[0.0],
-        None,
-    )
-    .expect("first half");
-    assert_eq!(state_half.step, m as u64);
-
-    let bytes = bincode::serialize(&state_half).expect("serialize state");
-    let state_loaded: TimeStepState = bincode::deserialize(&bytes).expect("deserialize state");
-
-    let (_result_restart, state_restart) = linear_time_history_from_state(
-        &model,
-        &dofmap,
-        &reducer,
-        &wave_full,
-        &newmark,
-        &damping,
-        &state_loaded,
-        None,
-    )
-    .expect("restart");
-
-    assert_eq!(state_restart.step, state_cont.step);
-    assert_eq!(state_restart.disp_red.len(), state_cont.disp_red.len());
-    for i in 0..state_cont.disp_red.len() {
-        assert_eq!(
-            state_restart.disp_red[i].to_bits(),
-            state_cont.disp_red[i].to_bits(),
-            "disp[{}] restart={} continuous={}",
-            i,
-            state_restart.disp_red[i],
-            state_cont.disp_red[i]
-        );
-    }
-    for i in 0..state_cont.vel_red.len() {
-        assert_eq!(
-            state_restart.vel_red[i].to_bits(),
-            state_cont.vel_red[i].to_bits(),
-            "vel[{}] mismatch",
-            i
-        );
-    }
-    for i in 0..state_cont.accel_red.len() {
-        assert_eq!(
-            state_restart.accel_red[i].to_bits(),
-            state_cont.accel_red[i].to_bits(),
-            "accel[{}] mismatch",
-            i
         );
     }
 }

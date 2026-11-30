@@ -5,7 +5,7 @@
 //!
 //! 責務ごとにサブモジュールへ分割している:
 //! - `config` — 入力設定（NewmarkCfg / GroundMotion）
-//! - `result` — 結果型（ResponseResult / ResponseHistory / TimeStepState）
+//! - `result` — 結果型（ResponseResult / ResponseHistory）
 //! - `common` — 積分スキーム共通の下位ルーチン
 //! - `history` — 代表応答記録・層間変形角集計
 //! - `recording` — 詳細記録（[`ThRecording`]）の組立（層別集計・部材内力包絡・間引き）
@@ -21,18 +21,14 @@ mod recording;
 mod result;
 
 pub use config::{GroundMotion, NewmarkCfg};
-pub use linear::{
-    linear_time_history_analysis, linear_time_history_from_state,
-    linear_time_history_from_state_with_force_observer, linear_time_history_until,
-    linear_time_history_until_with_force_observer, linear_time_history_with_state,
-};
+pub use linear::{linear_time_history_analysis, linear_time_history_with_force_observer};
 pub use nonlinear::{
     nonlinear_time_history_analysis, nonlinear_time_history_with_force_observer,
     nonlinear_time_history_with_prepared_elements, NonlinearThCfg,
 };
 pub use result::{
     AxialForcePeakSnapshot, AxialForcePeaks, ForcePeakSnapshot, ResponseHistory, ResponseResult,
-    StoryResponse, ThRecording, TimeStepState,
+    StoryResponse, ThRecording,
 };
 
 #[cfg(test)]

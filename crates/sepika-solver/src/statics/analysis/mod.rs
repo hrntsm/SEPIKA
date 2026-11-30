@@ -320,7 +320,7 @@ impl<'m> Analysis<'m> {
         observer: Option<&mut crate::dynamic::timehistory::CommittedMemberForcesObserver<'_>>,
     ) -> Result<ResponseResult, sepika_math::solver::SolveError> {
         let init = vec![0.0; self.n_indep];
-        crate::dynamic::timehistory::linear_time_history_until_with_force_observer(
+        crate::dynamic::timehistory::linear_time_history_with_force_observer(
             self.model,
             &self.dofmap,
             &self.reducer,
@@ -330,10 +330,8 @@ impl<'m> Analysis<'m> {
             &init,
             &init,
             record_every,
-            None,
             observer,
         )
-        .map(|(result, _)| result)
     }
 }
 
