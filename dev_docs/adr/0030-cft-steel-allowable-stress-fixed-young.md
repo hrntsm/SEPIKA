@@ -1,6 +1,6 @@
 # CFT の鋼管材料を専用参照で保持する
 
-Status: accepted
+Status: superseded by ADR-0183
 
 ## 決定
 

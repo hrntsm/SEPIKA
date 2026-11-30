@@ -1,6 +1,6 @@
 # ADR 0131: SRC柱梁接合部の許容せん断を構面別に評価する
 
-- Status: accepted
+- Status: superseded by ADR-0183
 - Date: 2026-11-20
 
 ## 背景
