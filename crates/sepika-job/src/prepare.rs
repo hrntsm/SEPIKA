@@ -862,37 +862,6 @@ mod tests {
     }
 
     #[test]
-    fn lip_channel_geometry_stops_prepare_before_mutating_input() {
-        let mut model = Model::default();
-        model.sections.push(
-            SectionShape::SteelLipChannel {
-                height: 150.0,
-                width: 75.0,
-                lip: 20.0,
-                thick: 2.3,
-            }
-            .to_section(SectionId(0), "LC544".into()),
-        );
-        model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
-        model.load_cases = sepika_core::model::default_load_cases();
-        model.generated_masters.push(NodeId(544));
-        model.sections[0].shape = Some(SectionShape::SteelLipChannel {
-            height: 150.0,
-            width: 75.0,
-            lip: 100.0,
-            thick: 2.3,
-        });
-        let before = format!("{model:?}");
-        let reason = model.validate_lip_channels().unwrap_err().to_string();
-        for initialize in [true, false] {
-            let error = prepare_model(&mut model, &AnalysisSettings::default(), None, initialize)
-                .err()
-                .unwrap();
-            assert!(error.to_string().contains(&reason));
-            assert_eq!(format!("{model:?}"), before);
-        }
-    }
-    #[test]
     fn frame_node_counts_stop_prepare_before_mutating_input() {
         for kind in [
             ElementKind::Beam,

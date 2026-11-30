@@ -55,7 +55,7 @@ fn asd2019_h_uses_current_shape_j_instead_of_saved_cache() {
             .to_section(SectionId(416), "横座屈J算定元".into());
             let mut supplied = section.clone();
             supplied.property_basis.j = PropertyBasis::Supplied;
-            supplied.j = 356_762.666_666_666_7;
+            supplied.j = 358_981.333_333_333_3;
             let expected = checked(&supplied, &ctx);
             assert_eq!(section.property_basis.j, PropertyBasis::Shape);
             for cache_mm4 in [0.0, 1.0, 1e12, f64::NAN] {

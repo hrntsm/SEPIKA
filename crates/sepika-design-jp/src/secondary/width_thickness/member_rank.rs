@@ -287,12 +287,6 @@ pub fn s_member_rank_by_kihon(
             flange_thick,
             ..
         } => web_thick.max(flange_thick),
-        SectionShape::SteelBuiltH {
-            web_thick,
-            upper_thick,
-            lower_thick,
-            ..
-        } => web_thick.max(upper_thick).max(lower_thick),
         SectionShape::SteelBox {
             thick,
             horizontal_thick,
@@ -335,41 +329,6 @@ pub fn s_member_rank_by_kihon(
             let web_rank = rank_from_limits(web_wt, &web_limits);
             worst_rank(&[flange_rank, web_rank])
         }
-        SectionShape::SteelBuiltH {
-            height,
-            upper_width,
-            upper_thick,
-            lower_width,
-            lower_thick,
-            web_thick,
-        } => {
-            if upper_thick <= 0.0 || lower_thick <= 0.0 || web_thick <= 0.0 {
-                return None;
-            }
-            let web_clear = height - upper_thick - lower_thick;
-            if web_clear < 0.0 {
-                return None;
-            }
-            let uf_rank = rank_from_limits(
-                (upper_width / 2.0) / upper_thick,
-                &h_flange_limits(member_use, is_490_class(grade_name, upper_thick)).scaled(
-                    high_strength_scale(f_value_of(grade_name, upper_thick), false),
-                ),
-            );
-            let lf_rank = rank_from_limits(
-                (lower_width / 2.0) / lower_thick,
-                &h_flange_limits(member_use, is_490_class(grade_name, lower_thick)).scaled(
-                    high_strength_scale(f_value_of(grade_name, lower_thick), false),
-                ),
-            );
-            let web_rank = rank_from_limits(
-                web_clear / web_thick,
-                &h_web_limits(member_use, is_490_class(grade_name, web_thick)).scaled(
-                    high_strength_scale(f_value_of(grade_name, web_thick), false),
-                ),
-            );
-            worst_rank(&[uf_rank, lf_rank, web_rank])
-        }
         SectionShape::SteelBox { height, thick, .. } => {
             if thick <= 0.0 {
                 return None;
@@ -394,7 +353,6 @@ pub fn s_member_rank_by_kihon(
         | SectionShape::SteelAngle { .. }
         | SectionShape::SteelFlatBar { .. }
         | SectionShape::SteelRoundBar { .. }
-        | SectionShape::SteelLipChannel { .. }
         | SectionShape::RcBeamRect { .. }
         | SectionShape::RcColumnRect { .. }
         | SectionShape::RcColumnCircle { .. }
@@ -415,14 +373,6 @@ mod sm520_tests {
                 web_thick: 100.001,
                 flange_thick: 80.0,
                 root_r: Some(0.0),
-            },
-            SectionShape::SteelBuiltH {
-                height: 1000.0,
-                upper_width: 400.0,
-                lower_width: 400.0,
-                upper_thick: 100.001,
-                lower_thick: 80.0,
-                web_thick: 80.0,
             },
             SectionShape::SteelBox {
                 height: 1000.0,

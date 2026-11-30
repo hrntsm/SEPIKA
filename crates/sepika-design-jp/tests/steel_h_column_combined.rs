@@ -182,16 +182,15 @@ fn a_slender_plate_is_checked_only_if_it_has_compression() {
 }
 
 #[test]
-fn rolled_and_welded_h_use_different_web_widths() {
+fn fillet_radius_changes_the_web_width_used_in_design() {
     let model = issue_model();
     let rolled = rolled_h(200.0, 7.5, 16.0);
-    let built = SectionShape::SteelBuiltH {
+    let built = SectionShape::SteelH {
         height: 400.0,
-        upper_width: 200.0,
-        upper_thick: 13.0,
-        lower_width: 200.0,
-        lower_thick: 13.0,
+        width: 200.0,
+        flange_thick: 13.0,
         web_thick: 7.5,
+        root_r: Some(0.0),
     }
     .to_section(SectionId(0), "溶接組立H形鋼".into());
     let forces = MemberForcesAt {
@@ -270,8 +269,7 @@ fn a_rolled_section_with_supplied_properties_can_use_the_web_clear_depth() {
             LoadTerm::Short,
             MemberKind::Column,
         );
-        assert!(matches!(outcome, CheckOutcome::Skipped { reason }
-            if reason.contains("フィレット半径が未知") && reason.contains("全断面性能を確定できません")));
+        assert!(matches!(outcome, CheckOutcome::Checked(result) if result.ok()));
     }
     section.property_basis.iy = PropertyBasis::PendingShape;
     assert!(
@@ -309,13 +307,12 @@ fn inconsistent_shape_derived_properties_cannot_establish_plate_compression() {
 fn slenderness_uses_each_plates_actual_thickness_to_select_f() {
     let mut model = issue_model();
     model.materials[0].name = "SN400B".into();
-    let section = SectionShape::SteelBuiltH {
+    let section = SectionShape::SteelH {
         height: 870.0,
-        upper_width: 1440.0,
-        upper_thick: 45.0,
-        lower_width: 1440.0,
-        lower_thick: 45.0,
+        width: 1440.0,
+        flange_thick: 45.0,
         web_thick: 16.0,
+        root_r: Some(0.0),
     }
     .to_section(SectionId(0), "溶接組立H形鋼".into());
     let forces = MemberForcesAt {
@@ -466,7 +463,7 @@ fn issue_1931_checks_the_flange_that_can_be_in_compression() {
 }
 
 #[test]
-fn issue_1931_requires_known_flat_web_area_to_relax_the_compression_limit() {
+fn omitted_radius_uses_the_same_compression_limit_as_explicit_zero() {
     let model = issue_model();
     let with_fillet = rolled_h(200.0, 6.0, 16.0);
     let mut unknown = with_fillet.clone();
@@ -492,18 +489,25 @@ fn issue_1931_requires_known_flat_web_area_to_relax_the_compression_limit() {
         MemberKind::Column,
     );
     assert!(matches!(known, CheckOutcome::Checked(result) if result.ok()));
-    let unresolved = check(
+    let omitted = check(
         &model,
         &unknown,
         &forces,
         LoadTerm::Short,
         MemberKind::Column,
     );
-    assert!(
-        matches!(&unresolved, CheckOutcome::Skipped { reason }
-        if reason.contains("ウェブ d/t=62.3333（上限 47.2567）")),
-        "{unresolved:?}"
+    let explicit = unknown.with_surface_radius(Some(0.0)).unwrap();
+    assert_eq!(
+        omitted,
+        check(
+            &model,
+            &explicit,
+            &forces,
+            LoadTerm::Short,
+            MemberKind::Column
+        )
     );
+    assert!(matches!(omitted, CheckOutcome::Checked(result) if result.ok()));
     let pure_bending = check(
         &model,
         &unknown,
@@ -598,26 +602,15 @@ const WEAK_BENDING_ONLY: MemberForcesAt = MemberForcesAt {
     ..ISSUE_FORCES
 };
 
-fn symmetric_h(width: f64, tw: f64, tf: f64, built: bool) -> Section {
-    let shape = if built {
-        SectionShape::SteelBuiltH {
-            height: 400.0,
-            upper_width: width,
-            upper_thick: tf,
-            lower_width: width,
-            lower_thick: tf,
-            web_thick: tw,
-        }
-    } else {
-        SectionShape::SteelH {
-            height: 400.0,
-            width,
-            flange_thick: tf,
-            web_thick: tw,
-            root_r: Some(0.0),
-        }
-    };
-    shape.to_section(SectionId(0), "上下対称H形鋼".into())
+fn symmetric_h(width: f64, tw: f64, tf: f64, omit_radius: bool) -> Section {
+    SectionShape::SteelH {
+        height: 400.0,
+        width,
+        flange_thick: tf,
+        web_thick: tw,
+        root_r: (!omit_radius).then_some(0.0),
+    }
+    .to_section(SectionId(0), "上下対称H形鋼".into())
 }
 
 fn weak_bending_check(model: &Model, section: &Section, forces: &MemberForcesAt) -> CheckOutcome {
@@ -1346,21 +1339,10 @@ fn tension_and_strong_bending_keep_lateral_support_limits() {
 fn simultaneous_strong_bending_and_weak_shear_leave_combination_unchecked_for_h_shapes() {
     let model = issue_model();
     let rolled = &model.sections[0];
-    let built = SectionShape::SteelBuiltH {
-        height: 400.0,
-        upper_width: 200.0,
-        upper_thick: 13.0,
-        lower_width: 180.0,
-        lower_thick: 12.0,
-        web_thick: 8.0,
-    }
-    .to_section(SectionId(0), "組立断面".into());
     let mut from_name = rolled.clone();
     from_name.shape = None;
     from_name.property_basis.j = PropertyBasis::Supplied;
-    for (section, unequal_flange_thickness) in
-        [(rolled, false), (&built, true), (&from_name, false)]
-    {
+    for section in [rolled, &from_name] {
         for term in [LoadTerm::Long, LoadTerm::Short] {
             for (n, condition) in [
                 (77_000.0, "引張軸力が同時に作用"),
@@ -1384,9 +1366,7 @@ fn simultaneous_strong_bending_and_weak_shear_leave_combination_unchecked_for_h_
                     assert!(
                         matches!(&outcome, CheckOutcome::Skipped { reason }
                             if reason.contains(condition)
-                                && reason.contains(UNAVAILABLE)
-                                && reason.contains("実ウェブの内法寸法に対する規準上の公称せん断応力度")
-                                    == (unequal_flange_thickness && qy != 0.0)),
+                                && reason.contains(UNAVAILABLE)),
                         "{outcome:?}"
                     );
                 }

@@ -194,55 +194,6 @@ pub(super) fn section_outline(sec: &Section) -> Option<Vec<[f64; 2]>> {
         SectionShape::SteelPipe { outer_dia, .. } => circle_outline(*outer_dia),
         SectionShape::SteelFlatBar { width, thick } => rect_outline(*thick, *width),
         SectionShape::SteelRoundBar { dia } => circle_outline(*dia),
-        SectionShape::SteelBuiltH {
-            height,
-            upper_width,
-            upper_thick,
-            lower_width,
-            lower_thick,
-            web_thick,
-        } => {
-            let h = height * 0.5;
-            let (ub, ut) = (upper_width * 0.5, *upper_thick);
-            let (lb, lt) = (lower_width * 0.5, *lower_thick);
-            let tw = web_thick * 0.5;
-            vec![
-                [h, -ub],
-                [h, ub],
-                [h - ut, ub],
-                [h - ut, tw],
-                [-h + lt, tw],
-                [-h + lt, lb],
-                [-h, lb],
-                [-h, -lb],
-                [-h + lt, -lb],
-                [-h + lt, -tw],
-                [h - ut, -tw],
-                [h - ut, -ub],
-            ]
-        }
-        SectionShape::SteelLipChannel {
-            height,
-            width,
-            lip,
-            thick,
-        } => {
-            let (h, b, c, t) = (height * 0.5, width * 0.5, *lip, *thick);
-            vec![
-                [h, -b],
-                [h, b],
-                [h - c, b],
-                [h - c, b - t],
-                [h - t, b - t],
-                [h - t, -b + t],
-                [-h + t, -b + t],
-                [-h + t, b - t],
-                [-h + c, b - t],
-                [-h + c, b],
-                [-h, b],
-                [-h, -b],
-            ]
-        }
         SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
             rect_outline(*d, *b)
         }
@@ -254,8 +205,6 @@ pub(super) fn section_outline(sec: &Section) -> Option<Vec<[f64; 2]>> {
         SectionShape::SteelAngle { .. }
             | SectionShape::SteelChannel { .. }
             | SectionShape::SteelTee { .. }
-            | SectionShape::SteelBuiltH { .. }
-            | SectionShape::SteelLipChannel { .. }
     ) {
         let geometry =
             sepika_core::section_shape::face_geometry::SectionGeometry::of(shape).ok()?;

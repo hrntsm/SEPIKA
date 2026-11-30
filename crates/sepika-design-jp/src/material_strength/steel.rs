@@ -17,7 +17,6 @@ pub fn section_steel_f(sec: &Section, mat: Option<&Material>) -> Result<f64, Str
     if let Some(shape) = &sec.shape {
         shape
             .validate_surface_radius()
-            .and_then(|()| shape.validate_lip_channel())
             .map_err(|reason| format!("断面「{}」: {reason}", sec.name))?;
         let (dimensions_mm, inner_dimensions_valid) = match *shape {
             SectionShape::SteelBox {
@@ -29,17 +28,6 @@ pub fn section_steel_f(sec: &Section, mat: Option<&Material>) -> Result<f64, Str
             } => (
                 vec![height, width],
                 height > 2.0 * horizontal_thick && width > 2.0 * thick,
-            ),
-            SectionShape::SteelBuiltH {
-                height,
-                upper_width,
-                upper_thick,
-                lower_width,
-                lower_thick,
-                web_thick,
-            } => (
-                vec![height, upper_width, lower_width],
-                height > upper_thick + lower_thick && upper_width.min(lower_width) >= web_thick,
             ),
             SectionShape::SteelChannel {
                 height,
@@ -97,17 +85,10 @@ pub fn section_steel_f(sec: &Section, mat: Option<&Material>) -> Result<f64, Str
                 ..
             },
         ) => vec![*web_thick, *flange_thick],
-        Some(SectionShape::SteelBuiltH {
-            web_thick,
-            upper_thick,
-            lower_thick,
-            ..
-        }) => vec![*web_thick, *upper_thick, *lower_thick],
         Some(
             SectionShape::SteelAngle { thick, .. }
             | SectionShape::SteelPipe { thick, .. }
-            | SectionShape::SteelFlatBar { thick, .. }
-            | SectionShape::SteelLipChannel { thick, .. },
+            | SectionShape::SteelFlatBar { thick, .. },
         ) => vec![*thick],
         Some(SectionShape::SteelRoundBar { dia }) => vec![*dia],
         _ => sec.thickness.into_iter().collect(),
@@ -152,15 +133,8 @@ pub fn plate_thickness(sec: &Section) -> f64 {
             } => return web_thick.max(flange_thick),
             SectionShape::SteelAngle { thick, .. }
             | SectionShape::SteelPipe { thick, .. }
-            | SectionShape::SteelFlatBar { thick, .. }
-            | SectionShape::SteelLipChannel { thick, .. } => return thick,
+            | SectionShape::SteelFlatBar { thick, .. } => return thick,
             SectionShape::SteelRoundBar { dia } => return dia,
-            SectionShape::SteelBuiltH {
-                web_thick,
-                upper_thick,
-                lower_thick,
-                ..
-            } => return web_thick.max(upper_thick).max(lower_thick),
             SectionShape::RcBeamRect { .. }
             | SectionShape::RcColumnRect { .. }
             | SectionShape::RcColumnCircle { .. }

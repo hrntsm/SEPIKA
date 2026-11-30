@@ -12,6 +12,8 @@ pub fn cantilever(axial_n: f64, strong_moment_nmm: f64, weak_shear_n: f64) -> Mo
         root_r: Some(0.0),
     }
     .to_section(SectionId(0), "H-400x200x8x13".into());
+    section.j = 356_762.666_666_666_7;
+    section.property_basis.j = PropertyBasis::Supplied;
     section.material = Some(MaterialId(0));
     section.frame_use = Some(FrameSectionUse::Column);
 

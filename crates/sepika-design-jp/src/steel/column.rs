@@ -9,8 +9,7 @@ use sepika_core::model::{Material, PropertyBasis, Section};
 use sepika_core::section_shape::SectionShape;
 
 use super::section::{
-    built_h_strong_axis_moduli, steel_c_factor, steel_fb_h_asd2019, steel_p_lambda_b,
-    steel_warping_constant,
+    steel_c_factor, steel_fb_h_asd2019, steel_p_lambda_b, steel_warping_constant,
 };
 use super::{
     nonzero, safe_denom, section_modulus, shape_of, shear_component, strong_axis_h_tension,
@@ -69,46 +68,6 @@ fn strong_bending_material_excess_at_f(
     (ratio.is_finite() && ratio > 1.0).then_some((sigma_b_mpa, ft_mpa, ratio))
 }
 
-pub(super) fn asymmetric_built_h_section_reason(
-    forces: &MemberForcesAt,
-    sec: &Section,
-) -> Option<&'static str> {
-    if ![forces.n, forces.mz, forces.my, forces.qy, forces.qz]
-        .iter()
-        .all(|value| value.is_finite())
-    {
-        return Some("断面力が非有限です");
-    }
-    let basis = sec.property_basis;
-    [basis.area, basis.iy, basis.iz]
-        .iter()
-        .any(|&property| property != PropertyBasis::Shape)
-        .then_some("図心と断面性能の対応を確定するには、形状から求めた断面積と両軸の断面二次モーメントが必要です")
-}
-
-fn has_nonzero_stability_length(ctx: &DesignCtx) -> bool {
-    [
-        ctx.length,
-        ctx.lk_y.unwrap_or(0.0),
-        ctx.lk_z.unwrap_or(0.0),
-        ctx.lb.unwrap_or(0.0),
-    ]
-    .iter()
-    .any(|&length| length != 0.0)
-        || ctx.steel_attr.as_ref().is_some_and(|attr| {
-            let (i, mid, j) = attr.lb_direct.unwrap_or_default();
-            [
-                i,
-                mid,
-                j,
-                attr.lk_y_direct.unwrap_or(0.0),
-                attr.lk_z_direct.unwrap_or(0.0),
-            ]
-            .iter()
-            .any(|&length| length != 0.0)
-        })
-}
-
 pub(super) enum ColumnLateralBuckling {
     OutsideScope,
     NoStrongAxisBending,
@@ -118,7 +77,7 @@ pub(super) enum ColumnLateralBuckling {
 
 impl ColumnLateralBuckling {
     pub(super) fn resolve(ctx: &DesignCtx, sec: &Section, forces: &MemberForcesAt) -> Self {
-        if ctx.kind != crate::MemberKind::Column || !super::is_symmetric_h_section(sec) {
+        if ctx.kind != crate::MemberKind::Column || !super::requires_h_section_verification(sec) {
             return Self::OutsideScope;
         }
         if forces.mz == 0.0 {
@@ -152,19 +111,6 @@ impl ColumnLateralBuckling {
     }
 }
 
-pub(super) fn asymmetric_built_h_combination_reasons(
-    forces: &MemberForcesAt,
-    ctx: &DesignCtx,
-) -> impl Iterator<Item = &'static str> {
-    [
-        has_nonzero_stability_length(ctx).then_some("上下非対称断面の横座屈・曲げねじり座屈の算定条件が未確定です"),
-        (forces.my != 0.0).then_some("弱軸曲げMyが同時に作用する場合の上下非対称断面の二軸曲げ照査は未算定です"),
-        (forces.qy != 0.0).then_some("強軸せん断Qyが同時に作用する場合の上下非対称断面のウェブ内同一点の組合せ応力度は未算定です"),
-    ]
-    .into_iter()
-    .flatten()
-}
-
 pub(crate) fn check_symmetric_h_plate_slenderness(
     forces: &MemberForcesAt,
     sec: &Section,
@@ -183,13 +129,6 @@ pub(crate) fn check_symmetric_h_plate_slenderness(
             web_thick,
             root_r,
         } => (height, width, flange_thick, web_thick, root_r),
-        SectionShape::SteelBuiltH {
-            height,
-            upper_width,
-            upper_thick,
-            web_thick,
-            ..
-        } => (height, upper_width, upper_thick, web_thick, Some(0.0)),
         _ => unreachable!("上下対称H形鋼だけを検定する"),
     };
     let web_flat_mm = height_mm - 2.0 * flange_thick_mm - 2.0 * root_r_mm.unwrap_or(0.0);
@@ -238,7 +177,7 @@ pub(crate) fn check_symmetric_h_plate_slenderness(
             1.6
         } else if forces.n == 0.0 {
             2.4
-        } else if forces.n < 0.0 && forces.mz != 0.0 && root_r_mm.is_some() {
+        } else if forces.n < 0.0 && forces.mz != 0.0 {
             let web_area_mm2 = web_flat_mm * web_thick_mm;
             if !web_area_mm2.is_finite() || web_area_mm2 <= 0.0 {
                 return Err("局部座屈の幅厚比照査に必要なウェブ平板部の面積を確定できません");
@@ -551,292 +490,6 @@ fn tension_compressed_plates(
     ))
 }
 
-fn validate_built_h_plate_slenderness(
-    shape: &SectionShape,
-    mat: &Material,
-    compressed_flanges: [bool; 2],
-    compressed_web: bool,
-) -> Result<(), String> {
-    let SectionShape::SteelBuiltH {
-        height,
-        upper_width,
-        upper_thick,
-        lower_width,
-        lower_thick,
-        web_thick,
-    } = *shape
-    else {
-        unreachable!("上下非対称組立H形鋼だけを検定する");
-    };
-    if compressed_web {
-        let web_f_mpa = resolve_steel_f(Some(mat), Some(web_thick))?;
-        let web_limit = 1.6 * (mat.young / web_f_mpa).sqrt();
-        if !web_limit.is_finite() || web_limit <= 0.0 {
-            return Err("ヤング係数から幅厚比の限界値を算定できません".into());
-        }
-        let web_ratio = (height - upper_thick - lower_thick) / web_thick;
-        if web_ratio > web_limit {
-            return Err(format!(
-                "局部座屈を省く幅厚比の条件を満たしません。ウェブ d/t={web_ratio:.4}（上限 {web_limit:.4}）"
-            ));
-        }
-    }
-
-    for (side, width_mm, thick_mm, compressed) in [
-        ("上", upper_width, upper_thick, compressed_flanges[0]),
-        ("下", lower_width, lower_thick, compressed_flanges[1]),
-    ] {
-        if !compressed {
-            continue;
-        }
-        let flange_f_mpa = resolve_steel_f(Some(mat), Some(thick_mm))?;
-        let flange_limit = 0.53 * (mat.young / flange_f_mpa).sqrt();
-        if !flange_limit.is_finite() || flange_limit <= 0.0 {
-            return Err("ヤング係数から幅厚比の限界値を算定できません".into());
-        }
-        let flange_ratio = width_mm / 2.0 / thick_mm;
-        if flange_ratio > flange_limit {
-            return Err(format!(
-                "局部座屈を省く幅厚比の条件を満たしません。{side}フランジ b/t={flange_ratio:.4}（上限 {flange_limit:.4}）"
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn compressed_built_h_plates(
-    shape: &SectionShape,
-    mz_nmm: f64,
-    sigma_c_mpa: f64,
-    sigma_b_outer_mpa: [f64; 2],
-) -> Result<([bool; 2], bool), String> {
-    let SectionShape::SteelBuiltH {
-        upper_thick,
-        lower_thick,
-        ..
-    } = *shape
-    else {
-        unreachable!("上下非対称組立H形鋼だけを検定する");
-    };
-    let stress_gradient_mpa_per_mm = mz_nmm / shape.try_calc_iy()?;
-    let [upper_outer_mpa, lower_outer_mpa] =
-        sigma_b_outer_mpa.map(|stress_mpa| stress_mpa - sigma_c_mpa);
-    let upper_inner_mpa = upper_outer_mpa + stress_gradient_mpa_per_mm * upper_thick;
-    let lower_inner_mpa = lower_outer_mpa - stress_gradient_mpa_per_mm * lower_thick;
-    if ![
-        upper_outer_mpa,
-        lower_outer_mpa,
-        upper_inner_mpa,
-        lower_inner_mpa,
-    ]
-    .iter()
-    .all(|stress| stress.is_finite())
-    {
-        return Err("フランジの内縁・外縁とウェブ両端の合成応力度を有限値で算定できません".into());
-    }
-    let compressed_flanges = [
-        upper_outer_mpa.min(upper_inner_mpa) < 0.0,
-        lower_outer_mpa.min(lower_inner_mpa) < 0.0,
-    ];
-    let compressed_web = upper_inner_mpa.min(lower_inner_mpa) < 0.0;
-    Ok((compressed_flanges, compressed_web))
-}
-
-pub(super) struct AsymmetricColumnSectionStress {
-    area_mm2: f64,
-    z_upper_mm3: f64,
-    z_lower_mm3: f64,
-    ft_mpa: f64,
-    sigma_c_mpa: f64,
-    sigma_b_upper_mpa: f64,
-    sigma_b_lower_mpa: f64,
-    compression_side: &'static str,
-    tension_side: &'static str,
-    compression_ratio: f64,
-    tension_ratio: f64,
-    pub(super) ratio: f64,
-    pub(super) unavailable: Vec<&'static str>,
-}
-
-pub(super) fn asymmetric_built_h_section_stress(
-    forces: &MemberForcesAt,
-    sec: &Section,
-    shape: &SectionShape,
-    mat: &Material,
-    ctx: &DesignCtx,
-    f: f64,
-    shear_reasons: [Option<&'static str>; 3],
-) -> Result<AsymmetricColumnSectionStress, String> {
-    let check = || -> Result<AsymmetricColumnSectionStress, String> {
-        if let Some(reason) = asymmetric_built_h_section_reason(forces, sec) {
-            return Err(reason.into());
-        }
-        let pure_bending = forces.n == 0.0;
-        let with_combination_reasons = |mut reason: String| {
-            for combination_reason in asymmetric_built_h_combination_reasons(forces, ctx) {
-                reason.push('。');
-                reason.push_str(combination_reason);
-            }
-            reason
-        };
-        if pure_bending {
-            let compressed_flanges = [
-                forces.my != 0.0 || forces.mz > 0.0,
-                forces.my != 0.0 || forces.mz < 0.0,
-            ];
-            validate_built_h_plate_slenderness(shape, mat, compressed_flanges, true)
-                .map_err(with_combination_reasons)?;
-        }
-        let (z_upper_mm3, z_lower_mm3) = built_h_strong_axis_moduli(shape)?;
-        let area_mm2 = shape.try_calc_area()?;
-        let ft_mpa = steel_ft(f, ctx.term);
-        if ![area_mm2, z_upper_mm3, z_lower_mm3, ft_mpa]
-            .iter()
-            .all(|v| v.is_finite() && *v > 0.0)
-        {
-            return Err("全断面積・上下の断面係数・許容応力度を有限な正値で算定できません".into());
-        }
-
-        let sigma_c_mpa = if pure_bending {
-            0.0
-        } else {
-            -forces.n / area_mm2
-        };
-        let sigma_b_upper_mpa = -forces.mz / z_upper_mm3;
-        let sigma_b_lower_mpa = forces.mz / z_lower_mm3;
-        if !pure_bending && !has_nonzero_stability_length(ctx) {
-            let (compressed_flanges, compressed_web) = if forces.my != 0.0 {
-                ([true; 2], true)
-            } else {
-                compressed_built_h_plates(
-                    shape,
-                    forces.mz,
-                    sigma_c_mpa,
-                    [sigma_b_upper_mpa, sigma_b_lower_mpa],
-                )
-                .map_err(with_combination_reasons)?
-            };
-            validate_built_h_plate_slenderness(
-                shape,
-                mat,
-                compressed_flanges,
-                compressed_web || forces.qy != 0.0 || forces.qz != 0.0,
-            )
-            .map_err(with_combination_reasons)?;
-        }
-        let (compression_side, tension_side, sigma_bc_mpa, sigma_bt_mpa) = if forces.mz > 0.0 {
-            ("上", "下", -sigma_b_upper_mpa, sigma_b_lower_mpa)
-        } else {
-            ("下", "上", -sigma_b_lower_mpa, sigma_b_upper_mpa)
-        };
-        // 有限長に対称断面の fc・fb を流用すると適合を誤判定しうるため、各許容値の上限で不適合だけを確定する。
-        let compression_ratio = sigma_c_mpa / ft_mpa + sigma_bc_mpa / ft_mpa;
-        let tension_ratio = (sigma_bt_mpa - sigma_c_mpa) / ft_mpa;
-        if !compression_ratio.is_finite() || !tension_ratio.is_finite() {
-            return Err("上下縁の応力度比を有限値で算定できません".into());
-        }
-        let ratio = compression_ratio.max(tension_ratio);
-
-        let unavailable = asymmetric_built_h_combination_reasons(forces, ctx)
-            .chain(shear_reasons.into_iter().flatten())
-            .collect::<Vec<_>>();
-        Ok(AsymmetricColumnSectionStress {
-            area_mm2,
-            z_upper_mm3,
-            z_lower_mm3,
-            ft_mpa,
-            sigma_c_mpa,
-            sigma_b_upper_mpa,
-            sigma_b_lower_mpa,
-            compression_side,
-            tension_side,
-            compression_ratio,
-            tension_ratio,
-            ratio,
-            unavailable,
-        })
-    };
-    check().map_err(|reason| {
-        let mut reason = format!("上下非対称組立H形鋼柱は未算定です。{reason}");
-        for shear_reason in shear_reasons.into_iter().flatten() {
-            reason.push('。');
-            reason.push_str(shear_reason);
-        }
-        reason
-    })
-}
-
-pub(super) fn check_asymmetric_built_h(
-    forces: &MemberForcesAt,
-    sec: &Section,
-    shape: &SectionShape,
-    mat: &Material,
-    ctx: &DesignCtx,
-    f: f64,
-    shear_reasons: [Option<&'static str>; 3],
-) -> CheckOutcome {
-    let AsymmetricColumnSectionStress {
-        area_mm2,
-        z_upper_mm3,
-        z_lower_mm3,
-        ft_mpa,
-        sigma_c_mpa,
-        sigma_b_upper_mpa,
-        sigma_b_lower_mpa,
-        compression_side,
-        tension_side,
-        compression_ratio,
-        tension_ratio,
-        ratio,
-        unavailable,
-    } = match asymmetric_built_h_section_stress(forces, sec, shape, mat, ctx, f, shear_reasons) {
-        Ok(stress) => stress,
-        Err(reason) => return CheckOutcome::Skipped { reason },
-    };
-    if !unavailable.is_empty() && ratio <= 1.0 {
-        return CheckOutcome::Skipped {
-            reason: unavailable.join("。"),
-        };
-    }
-    let pure_bending = forces.n == 0.0;
-    let term = match ctx.term {
-        LoadTerm::Long => "長期",
-        LoadTerm::Short => "短期",
-    };
-    let (check, kind, ratio_label) = if pure_bending {
-        ("強軸曲げ", CheckKind::Bending, "曲げ比")
-    } else {
-        ("式(6.1)・(6.2)", CheckKind::AxialBending, "軸曲げ比")
-    };
-    let mut basis = format!("鋼構造許容応力度設計規準 {term} 上下非対称組立H形鋼柱 {check}");
-    let (fb_label, ratio_suffix) = if !unavailable.is_empty() {
-        basis.push_str("（上下縁の応力度照査による不適合）。");
-        basis.push_str(&unavailable.join("。"));
-        ("fb上限", "の下限")
-    } else {
-        basis.push_str("（座屈長さ0の断面照査）");
-        ("fb", "")
-    };
-    CheckOutcome::Checked(CheckResult {
-        basis,
-        detail: String::new(),
-        components: vec![CheckComponent {
-            kind,
-            ratio,
-            detail: format!(
-                "A={area_mm2:.4} mm², Z上={z_upper_mm3:.4} mm³, Z下={z_lower_mm3:.4} mm³, \
-                 σc={sigma_c_mpa:.4} N/mm², 曲げの圧縮側={compression_side}、引張側={tension_side}, \
-                 σb上={sigma_b_upper_mpa:.4} N/mm², σb下={sigma_b_lower_mpa:.4} N/mm², \
-                 {fb_label}={ft_mpa:.4} N/mm², ft={ft_mpa:.4} N/mm², \
-                 {ratio_label}{ratio_suffix}（圧縮側）={compression_ratio:.4}, \
-                 {ratio_label}{ratio_suffix}（引張側）={tension_ratio:.4}"
-            ),
-        }],
-    })
-}
-
-/// 鉄骨造柱の断面検定。
-///
 pub(super) fn check_column(
     forces: &MemberForcesAt,
     sec: &Section,

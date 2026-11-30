@@ -199,20 +199,9 @@ fn wall_plate_node_refs(model: &Model, plate: &WallPlate) -> Vec<NodeId> {
 }
 
 impl Model {
-    /// モデル内のリップ溝形の寸法と性能を検証する。他形状は対象外。
-    pub fn validate_lip_channels(&self) -> Result<(), crate::error::CoreError> {
-        for section in &self.sections {
-            section
-                .validate_lip_channel()
-                .map_err(crate::error::CoreError::InvalidInput)?;
-        }
-        Ok(())
-    }
-
-    /// リップ溝形の寸法と性能、および形状算定の断面積と現在形状の一致を検証する。
+    /// 形状算定の断面積と現在形状の一致を検証する。
     /// 断面積の未算定とカタログ・直接入力は面積の照合対象外。
     pub fn validate_section_properties(&self) -> Result<(), crate::error::CoreError> {
-        self.validate_lip_channels()?;
         for section in &self.sections {
             section
                 .validate_shape_area()

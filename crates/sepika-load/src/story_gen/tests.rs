@@ -1303,14 +1303,14 @@ fn rounded_partial_supplied_mass_errors_are_not_zero_filled() {
     model.sections[0] = steel_h_shape().to_section(SectionId(0), "正常H".into());
     model.sections[0].frame_use = Some(FrameSectionUse::Column);
     model.sections[0].material = Some(MaterialId(0));
-    let mut unknown = SectionShape::SteelH {
+    let mut unknown = SectionShape::SteelBox {
         height: 400.0,
         width: 200.0,
-        web_thick: 8.0,
-        flange_thick: 13.0,
-        root_r: None,
+        thick: 12.0,
+        horizontal_thick: 12.0,
+        corner_r: None,
     }
-    .input_section(SectionId(1), "未知H".into())
+    .input_section(SectionId(1), "角R未入力".into())
     .unwrap();
     unknown.frame_use = Some(FrameSectionUse::Column);
     unknown.material = Some(MaterialId(0));
@@ -1329,7 +1329,7 @@ fn rounded_partial_supplied_mass_errors_are_not_zero_filled() {
         crate::self_weight::self_weight_case_content(&model, &LoadCfg::default()).unwrap_err(),
         generate_stories(&model, None).unwrap_err(),
     ] {
-        assert!(error.contains("フィレット"), "{error}");
+        assert!(error.contains("角R") || error.contains("外角"), "{error}");
     }
     assert!(generate_stories_with_opts(&model, &[], false, MassMethod::LumpedOnly).is_ok());
     model.sections[1].iy = 1e8;

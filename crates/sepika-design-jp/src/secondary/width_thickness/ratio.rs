@@ -40,19 +40,6 @@ pub fn max_width_thickness(shape: &SectionShape) -> Option<f64> {
             let wi = ratio(width - 2.0 * thick, horizontal_thick)?;
             Some(hi.max(wi))
         }
-        SectionShape::SteelBuiltH {
-            height,
-            upper_width,
-            upper_thick,
-            lower_width,
-            lower_thick,
-            web_thick,
-        } => {
-            let uf = ratio(upper_width, 2.0 * upper_thick)?;
-            let lf = ratio(lower_width, 2.0 * lower_thick)?;
-            let web = ratio(height - upper_thick - lower_thick, web_thick)?;
-            Some(uf.max(lf).max(web))
-        }
         SectionShape::SteelChannel {
             height,
             width,
@@ -81,7 +68,6 @@ pub fn max_width_thickness(shape: &SectionShape) -> Option<f64> {
         SectionShape::SteelPipe { .. } => None,
         SectionShape::SteelFlatBar { .. }
         | SectionShape::SteelRoundBar { .. }
-        | SectionShape::SteelLipChannel { .. }
         | SectionShape::RcBeamRect { .. }
         | SectionShape::RcColumnRect { .. }
         | SectionShape::RcColumnCircle { .. }

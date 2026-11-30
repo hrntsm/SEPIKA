@@ -30,10 +30,9 @@ pub use nonlinear::{
     nonlinear_time_history_analysis, nonlinear_time_history_with_force_observer,
     nonlinear_time_history_with_prepared_elements, NonlinearThCfg,
 };
-pub use recording::uses_signed_bending_peaks;
 pub use result::{
     AxialForcePeakSnapshot, AxialForcePeaks, ForcePeakSnapshot, ResponseHistory, ResponseResult,
-    StoryResponse, StrongAxisMomentPeaks, ThRecording, TimeStepState,
+    StoryResponse, ThRecording, TimeStepState,
 };
 
 #[cfg(test)]

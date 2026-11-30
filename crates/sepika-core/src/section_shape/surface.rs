@@ -82,7 +82,7 @@ impl SectionShape {
             } => {
                 4.0 * width + 2.0 * height
                     - 2.0 * web_thick
-                    - (8.0 - 2.0 * PI) * root_r.ok_or_else(unknown)?
+                    - (8.0 - 2.0 * PI) * root_r.unwrap_or(0.0)
             }
             Self::SteelBox {
                 height,
@@ -90,27 +90,6 @@ impl SectionShape {
                 corner_r,
                 ..
             } => 2.0 * (height + width) - (8.0 - 2.0 * PI) * corner_r.ok_or_else(unknown)?,
-            Self::SteelBuiltH {
-                height,
-                upper_width,
-                upper_thick,
-                lower_width,
-                lower_thick,
-                web_thick,
-            } => {
-                positive(&[
-                    height,
-                    upper_width,
-                    upper_thick,
-                    lower_width,
-                    lower_thick,
-                    web_thick,
-                ])?;
-                if height <= upper_thick + lower_thick || upper_width.min(lower_width) < web_thick {
-                    return Err("組立Hの板組輪郭寸法が不正です".into());
-                }
-                2.0 * (upper_width + lower_width + height - web_thick)
-            }
             Self::SteelPipe { outer_dia, thick } => {
                 positive(&[outer_dia, thick])?;
                 if outer_dia <= 2.0 * thick {
@@ -140,15 +119,6 @@ impl SectionShape {
         let p = match *self {
             Self::SteelH { height, width, .. } | Self::SteelBox { height, width, .. } => {
                 2.0 * (height + width)
-            }
-            Self::SteelBuiltH {
-                height,
-                upper_width,
-                lower_width,
-                ..
-            } => {
-                self.coating_surface_perimeter()?;
-                2.0 * (height + upper_width.max(lower_width))
             }
             Self::SteelPipe { .. } => self.coating_surface_perimeter()?,
             Self::SteelFlatBar { .. } | Self::SteelRoundBar { .. } => {
@@ -205,15 +175,15 @@ mod tests {
         }
     }
     #[test]
-    fn 未知と不正半径は直角へ読み替えない() {
-        for shape in [h(None), steel_box(None)] {
-            assert!(shape.validate_surface_radius().is_ok());
-            assert!(shape
-                .coating_surface_perimeter()
-                .unwrap_err()
-                .contains("未知"));
-            assert!(shape.coating_envelope_perimeter().is_ok());
-        }
+    fn hの未入力は直角とし箱形の未入力や不正半径は読み替えない() {
+        assert_eq!(h(None).coating_surface_perimeter().unwrap(), 1584.0);
+        let unknown_box = steel_box(None);
+        assert!(unknown_box.validate_surface_radius().is_ok());
+        assert!(unknown_box
+            .coating_surface_perimeter()
+            .unwrap_err()
+            .contains("未知"));
+        assert!(unknown_box.coating_envelope_perimeter().is_ok());
         for r in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 151.0] {
             for shape in [h(Some(r)), steel_box(Some(r))] {
                 assert!(shape.validate_surface_radius().is_err());
@@ -241,16 +211,15 @@ mod tests {
     }
     #[test]
     fn 板組輪郭と円周を使い未対応形状はエラー() {
-        let shape = SectionShape::SteelBuiltH {
+        let shape = SectionShape::SteelH {
             height: 400.0,
-            upper_width: 200.0,
-            upper_thick: 12.0,
-            lower_width: 300.0,
-            lower_thick: 16.0,
+            width: 200.0,
+            flange_thick: 12.0,
             web_thick: 8.0,
+            root_r: Some(0.0),
         };
-        assert_eq!(shape.coating_surface_perimeter().unwrap(), 1784.0);
-        assert_eq!(shape.coating_envelope_perimeter().unwrap(), 1400.0);
+        assert_eq!(shape.coating_surface_perimeter().unwrap(), 1584.0);
+        assert_eq!(shape.coating_envelope_perimeter().unwrap(), 1200.0);
         let pipe = SectionShape::SteelPipe {
             outer_dia: 400.0,
             thick: 12.0,

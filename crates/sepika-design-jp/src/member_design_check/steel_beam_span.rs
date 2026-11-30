@@ -14,7 +14,7 @@ pub(super) fn requires_bending_span(
 ) -> bool {
     structure == StructureKind::S
         && ctx.kind == MemberKind::Girder
-        && crate::steel::is_symmetric_h_section(sec)
+        && crate::steel::requires_h_section_verification(sec)
         && (has_equal_brace_count(ctx) || has_positive_buckling_length(ctx))
 }
 

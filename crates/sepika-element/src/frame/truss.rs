@@ -402,42 +402,32 @@ mod tests {
     fn unknown_and_invalid_geometry_is_a_checked_constructor_error() {
         use sepika_core::model::PropertyBasis;
         use sepika_core::section_shape::SectionShape;
-        for shape in [
-            SectionShape::SteelH {
-                height: 400.0,
-                width: 200.0,
-                web_thick: 9.0,
-                flange_thick: 12.0,
-                root_r: None,
-            },
-            SectionShape::SteelBox {
-                height: 500.0,
-                width: 300.0,
-                thick: 10.0,
-                horizontal_thick: 10.0,
-                corner_r: None,
-            },
-        ] {
-            let (mut model, data) = make_model([0.0; 3], [3000.0, 0.0, 0.0]);
-            let mut section = shape
-                .input_section(SectionId(0), "未知寸法".into())
-                .unwrap();
-            section.material = Some(MaterialId(0));
-            model.sections[0] = section;
-            assert!(TrussElement::try_new(&data, &model)
-                .err()
-                .unwrap()
-                .contains("未算定"));
-            model.sections[0].area = 8184.0;
-            model.sections[0].property_basis.area = PropertyBasis::Supplied;
-            assert!(TrussElement::try_new(&data, &model)
-                .err()
-                .unwrap()
-                .contains("未知"));
-            model.sections[0].property_basis = Default::default();
-            let table_only = TrussElement::try_new(&data, &model).unwrap();
-            assert_total_mass(&table_only, 7.85e-9 * 8184.0 * 3000.0);
-        }
+        let shape = SectionShape::SteelBox {
+            height: 500.0,
+            width: 300.0,
+            thick: 10.0,
+            horizontal_thick: 10.0,
+            corner_r: None,
+        };
+        let (mut model, data) = make_model([0.0; 3], [3000.0, 0.0, 0.0]);
+        let mut section = shape
+            .input_section(SectionId(0), "未知寸法".into())
+            .unwrap();
+        section.material = Some(MaterialId(0));
+        model.sections[0] = section;
+        assert!(TrussElement::try_new(&data, &model)
+            .err()
+            .unwrap()
+            .contains("未算定"));
+        model.sections[0].area = 8184.0;
+        model.sections[0].property_basis.area = PropertyBasis::Supplied;
+        assert!(TrussElement::try_new(&data, &model)
+            .err()
+            .unwrap()
+            .contains("未知"));
+        model.sections[0].property_basis = Default::default();
+        let table_only = TrussElement::try_new(&data, &model).unwrap();
+        assert_total_mass(&table_only, 7.85e-9 * 8184.0 * 3000.0);
         for r in [Some(-1.0), Some(f64::NAN), Some(f64::INFINITY), Some(151.0)] {
             let (mut model, data) = make_model([0.0; 3], [3000.0, 0.0, 0.0]);
             model.sections[0].shape = Some(SectionShape::SteelBox {

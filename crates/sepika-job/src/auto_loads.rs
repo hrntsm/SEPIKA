@@ -560,16 +560,26 @@ mod tests {
             concrete_class: Default::default(),
             strength_factor: None,
         });
-        for (id, root_r) in [(0, Some(13.0)), (1, None)] {
-            let mut sec = SectionShape::SteelH {
+        let shapes = [
+            SectionShape::SteelH {
                 height: 400.0,
                 width: 200.0,
                 web_thick: 8.0,
                 flange_thick: 13.0,
-                root_r,
-            }
-            .input_section(SectionId(id), format!("H{id}"))
-            .unwrap();
+                root_r: Some(13.0),
+            },
+            SectionShape::SteelBox {
+                height: 400.0,
+                width: 200.0,
+                thick: 12.0,
+                horizontal_thick: 12.0,
+                corner_r: None,
+            },
+        ];
+        for (id, shape) in (0..).zip(shapes) {
+            let mut sec = shape
+                .input_section(SectionId(id), format!("S{id}"))
+                .unwrap();
             sec.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
             sec.material = Some(MaterialId(0));
             sec.area = 8184.0;
@@ -583,7 +593,7 @@ mod tests {
             .err()
             .expect("部分成功なし")
             .to_string();
-        assert!(error.contains("フィレット"), "{error}");
+        assert!(error.contains("角R") || error.contains("外角"), "{error}");
         assert_eq!(model.load_cases, before.load_cases);
         assert_eq!(model.stories, before.stories);
         assert_eq!(model.nodes, before.nodes);
@@ -612,7 +622,7 @@ mod tests {
             .err()
             .expect("二次質量の部分成功なし")
             .to_string();
-        assert!(error.contains("フィレット"), "{error}");
+        assert!(error.contains("角R") || error.contains("外角"), "{error}");
         assert_eq!(model.load_cases, before.load_cases);
         assert_eq!(model.stories, before.stories);
     }

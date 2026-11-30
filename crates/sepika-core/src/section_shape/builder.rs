@@ -14,7 +14,7 @@ impl SectionShape {
             .unwrap_or_else(|error| panic!("断面性能を算定できません: {error}"))
     }
 
-    /// 形状から断面を生成する。必要なフィレット半径・角Rが未知・不正、またはリップ溝形が不成立・算定不能ならエラー。
+    /// 形状から断面を生成する。不正な寸法または必要な角Rが未知ならエラー。
     pub fn try_to_section(&self, id: SectionId, name: String) -> Result<Section, String> {
         let result = (|| {
             Ok(self.build_section(
@@ -33,12 +33,7 @@ impl SectionShape {
     /// 不正な寸法はエラー。未算定値を用いる計算は `Section` の解決検証で拒否する。
     pub fn input_section(&self, id: SectionId, name: String) -> Result<Section, String> {
         self.validate_surface_radius()?;
-        self.validate_lip_channel()
-            .map_err(|error| format!("断面 {}「{}」: {error}", id.0, name))?;
-        let unknown_radius = matches!(
-            self,
-            Self::SteelH { root_r: None, .. } | Self::SteelBox { corner_r: None, .. }
-        );
+        let unknown_radius = matches!(self, Self::SteelBox { corner_r: None, .. });
         let j = self.try_calc_j();
         let pending_j = j.is_err();
         let (area, iy, iz) = if unknown_radius {
@@ -138,30 +133,6 @@ impl SectionShape {
                 width * thick / KAPPA_RC,
             ),
             SectionShape::SteelRoundBar { dia } => (dia, dia, area * 0.9, area * 0.9),
-            SectionShape::SteelLipChannel {
-                height,
-                width,
-                thick,
-                ..
-            } => (
-                height,
-                width,
-                2.0 * (width - thick) * thick,
-                h_web_shear_area(height, thick),
-            ),
-            SectionShape::SteelBuiltH {
-                height,
-                upper_width,
-                upper_thick,
-                lower_width,
-                lower_thick,
-                web_thick,
-            } => (
-                height,
-                upper_width.max(lower_width),
-                upper_width * upper_thick + lower_width * lower_thick,
-                h_web_shear_area(height, web_thick),
-            ),
             SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
                 (d, b, b * d / KAPPA_RC, b * d / KAPPA_RC)
             }

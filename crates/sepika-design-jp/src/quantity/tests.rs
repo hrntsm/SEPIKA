@@ -2601,52 +2601,6 @@ fn secondary_overlap_does_not_depend_on_story_affiliation() {
     }
 }
 
-#[test]
-fn secondary_invalid_lip_channel_reports_member_id_and_dimension_cause() {
-    for thick in [0.0, -2.0, f64::NAN] {
-        let mut model = nonnodal_beam_model();
-        model.sections[1].shape = Some(SectionShape::SteelLipChannel {
-            height: 200.0,
-            width: 75.0,
-            lip: 20.0,
-            thick,
-        });
-        model.materials[0] = steel_material(0);
-        let error = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap_err();
-        assert!(error.contains("SecondaryMemberId(557)"), "{error}");
-        assert!(error.contains("H/B/C/t"), "{error}");
-    }
-}
-
-#[test]
-fn invalid_lip_channel_is_rejected_for_primary_and_unreferenced_sections() {
-    for referenced in [false, true] {
-        let mut model = nonnodal_beam_model();
-        let section_id = if referenced {
-            SectionId(0)
-        } else {
-            SectionId(model.sections.len() as u32)
-        };
-        if referenced {
-            model.unassigned_beams.clear();
-        } else {
-            let mut section = model.sections[0].clone();
-            section.id = section_id;
-            section.name = "未参照不正リップ溝形".into();
-            model.sections.push(section);
-        }
-        model.sections[section_id.index()].shape = Some(SectionShape::SteelLipChannel {
-            height: 200.0,
-            width: 75.0,
-            lip: 20.0,
-            thick: 0.0,
-        });
-        let error = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap_err();
-        assert!(error.contains(&format!("断面 {}", section_id.0)), "{error}");
-        assert!(error.contains("H/B/C/t"), "{error}");
-    }
-}
-
 fn set_test_slab_placements(model: &mut Model) {
     use sepika_core::{ids::StoryId, model::Story};
     if model.stories.is_empty() {

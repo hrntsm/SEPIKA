@@ -6,14 +6,7 @@
 use crate::material_strength::steel_ft;
 use crate::{DesignCtx, LoadTerm};
 use sepika_core::model::Section;
-use sepika_core::section_shape::{face_geometry::SectionGeometry, SectionShape};
-
-/// 図心基準の強軸断面係数 [mm³] を上縁、下縁の順に返す。
-pub(super) fn built_h_strong_axis_moduli(shape: &SectionShape) -> Result<(f64, f64), String> {
-    let [y_lower_mm, y_upper_mm] = SectionGeometry::of(shape)?.projected_range([1.0, 0.0])?;
-    let inertia_mm4 = shape.try_calc_iy()?;
-    Ok((inertia_mm4 / y_upper_mm, inertia_mm4 / -y_lower_mm))
-}
+use sepika_core::section_shape::SectionShape;
 
 /// 座屈区間の強軸モーメントから横座屈修正係数Cを返す。自動算定の上限は2.3。
 /// 端部モーメントが未設定、または中央の絶対値が両端より大きい場合は1。
@@ -176,32 +169,16 @@ pub(crate) fn steel_p_lambda_b(ctx: &DesignCtx, lb_is_partial: bool) -> f64 {
 }
 
 /// H形鋼の曲げねじり定数Iw `[mm⁶]` を返す。tfはmm。
-/// 非対称組立H形はshape寸法、それ以外はsecのせい・弱軸断面二次モーメントとtfを用いる。
 pub(crate) fn steel_warping_constant(sec: &Section, tf: f64) -> f64 {
-    match &sec.shape {
-        Some(SectionShape::SteelBuiltH {
+    let flange_centroid_distance_mm = match sec.shape {
+        Some(SectionShape::SteelH {
             height,
-            upper_width,
-            upper_thick,
-            lower_width,
-            lower_thick,
+            flange_thick,
             ..
-        }) => {
-            let hf = height - (upper_thick + lower_thick) / 2.0;
-            let i_u = upper_thick * upper_width.powi(3) / 12.0;
-            let i_l = lower_thick * lower_width.powi(3) / 12.0;
-            let denom = i_u + i_l;
-            if denom > 1e-12 {
-                hf * hf * i_u * i_l / denom
-            } else {
-                0.0
-            }
-        }
-        _ => {
-            let h = sec.depth;
-            sec.iz * (h - tf).powi(2) / 4.0
-        }
-    }
+        }) => height - flange_thick,
+        _ => sec.depth - tf,
+    };
+    sec.iz * flange_centroid_distance_mm.powi(2) / 4.0
 }
 
 /// 横座屈長さ `[mm]` を、直接入力・等間隔横補剛・部材長の優先順で返す。
@@ -232,6 +209,51 @@ mod tests {
     use super::*;
     use sepika_core::ids::ElemId;
     use sepika_core::model::SteelDesignAttr;
+
+    #[test]
+    fn symmetric_h_warping_uses_full_weak_axis_inertia_and_flange_centroid_distance() {
+        for root_r in [None, Some(0.0), Some(13.0)] {
+            let mut section = SectionShape::SteelH {
+                height: 400.0,
+                width: 200.0,
+                web_thick: 8.0,
+                flange_thick: 13.0,
+                root_r,
+            }
+            .to_section(sepika_core::ids::SectionId(0), "H-400x200x8x13".into());
+            section.iz = 17_400_000.0;
+            section.property_basis.iz = sepika_core::model::PropertyBasis::Supplied;
+            section.depth = 450.0;
+            let iw_mm6 = steel_warping_constant(&section, 13.0);
+            assert!((iw_mm6 - 651_495_150_000.0).abs() < 0.01, "{iw_mm6}");
+        }
+    }
+
+    #[test]
+    fn a_sharp_symmetric_h_uses_aij_torsion_in_the_lateral_buckling_allowable() {
+        let section = SectionShape::SteelH {
+            height: 600.0,
+            width: 180.0,
+            web_thick: 16.0,
+            flange_thick: 18.0,
+            root_r: None,
+        }
+        .to_section(sepika_core::ids::SectionId(0), "H-600x180x16x18".into());
+        let fb_mpa = steel_fb_h_asd2019(
+            235.0,
+            LoadTerm::Long,
+            6500.0,
+            section.iz,
+            steel_warping_constant(&section, 18.0),
+            section.resolved_j().unwrap(),
+            205_000.0,
+            79_000.0,
+            section.iy / 300.0,
+            1.0,
+            0.3,
+        );
+        assert!((fb_mpa - 68.886_921_214_189_61).abs() < 1e-9, "{fb_mpa}");
+    }
 
     #[test]
     fn asd2019_fb_uses_the_unrounded_elastic_limit_in_both_load_terms() {

@@ -9461,14 +9461,14 @@ fn rounded_partial_supplied_story_action_does_not_apply_dl_mass_or_success() {
     app.load_model(crate::sample::portal_frame());
     let original_girder_section = app.core.model.elements.last().unwrap().section;
     let id = SectionId(app.core.model.sections.len() as u32);
-    let mut sec = SectionShape::SteelH {
+    let mut sec = SectionShape::SteelBox {
         height: 400.0,
         width: 200.0,
-        web_thick: 8.0,
-        flange_thick: 13.0,
-        root_r: None,
+        thick: 12.0,
+        horizontal_thick: 12.0,
+        corner_r: None,
     }
-    .input_section(id, "未知H".into())
+    .input_section(id, "角R未入力".into())
     .unwrap();
     sec.material = app.core.model.sections[0].material;
     sec.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
@@ -9479,7 +9479,7 @@ fn rounded_partial_supplied_story_action_does_not_apply_dl_mass_or_success() {
     let before = app.core.model.clone();
     app.generate_stories_action();
     let error = app.core.scoped.last_error.as_ref().expect("理由付き失敗");
-    assert!(error.contains("フィレット"), "{error}");
+    assert!(error.contains("角R") || error.contains("外角"), "{error}");
     assert_eq!(app.core.model.load_cases, before.load_cases);
     assert_eq!(app.core.model.stories, before.stories);
     assert_eq!(app.core.model.nodes, before.nodes);
@@ -9533,7 +9533,7 @@ fn rounded_partial_supplied_story_action_does_not_apply_dl_mass_or_success() {
         .last_error
         .as_ref()
         .expect("二次質量の理由付き失敗");
-    assert!(error.contains("フィレット"), "{error}");
+    assert!(error.contains("角R") || error.contains("外角"), "{error}");
     assert_eq!(app.core.model.load_cases, before.load_cases);
     assert_eq!(app.core.model.stories, before.stories);
     assert_eq!(app.core.model.nodes, before.nodes);

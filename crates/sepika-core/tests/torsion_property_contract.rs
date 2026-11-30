@@ -32,15 +32,15 @@ fn close(actual: f64, expected: f64) {
 }
 
 #[test]
-fn h_conventional_torsion_is_available_without_root_radius() {
+fn h_torsion_matches_aij_reference_and_does_not_depend_on_root_radius() {
     for r in [Some(0.0), Some(13.0), None] {
         let shape = h(r);
-        close(shape.try_calc_j().unwrap(), 356_762.666_666_666_7);
+        close(shape.try_calc_j().unwrap(), 358_981.333_333_333_3);
         let section = shape.input_section(SectionId(0), "H".into()).unwrap();
-        close(section.resolved_j().unwrap(), 356_762.666_666_666_7);
-        if r.is_none() {
-            assert_eq!(section.property_basis.area, PropertyBasis::PendingShape);
-            assert!(section.resolved_area().is_err());
+        close(section.resolved_j().unwrap(), 358_981.333_333_333_3);
+        if r.is_none() || r == Some(0.0) {
+            assert_eq!(section.property_basis.area, PropertyBasis::Shape);
+            close(section.resolved_area().unwrap(), 8192.0);
         }
     }
 }
@@ -152,20 +152,4 @@ fn radius_edits_and_input_keep_geometry_when_only_j_is_unavailable() {
         assert_eq!(unknown.property_basis.j, PropertyBasis::PendingShape);
         assert!(unknown.resolved_j().unwrap_err().contains("未知"));
     }
-}
-
-#[test]
-fn lip_channel_shape_j_resolution_does_not_recurse_or_consume_stale_cache() {
-    let mut section = SectionShape::SteelLipChannel {
-        height: 150.0,
-        width: 75.0,
-        lip: 20.0,
-        thick: 2.3,
-    }
-    .try_to_section(SectionId(0), "LC".into())
-    .unwrap();
-    section.j = f64::NAN;
-    close(section.resolved_j().unwrap(), 1_341.614_533_333_333_3);
-    assert!(section.validate_lip_channel().is_ok());
-    assert!(section.ensure_properties_resolved().is_ok());
 }

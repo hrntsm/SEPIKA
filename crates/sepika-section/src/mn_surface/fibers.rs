@@ -410,13 +410,6 @@ pub fn max_dimension(shape: &SectionShape) -> f64 {
         SectionShape::SteelPipe { outer_dia, .. } => outer_dia,
         SectionShape::SteelFlatBar { width, thick } => width.max(thick),
         SectionShape::SteelRoundBar { dia } => dia,
-        SectionShape::SteelLipChannel { height, width, .. } => height.max(width),
-        SectionShape::SteelBuiltH {
-            height,
-            upper_width,
-            lower_width,
-            ..
-        } => height.max(upper_width).max(lower_width),
         SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => b.max(d),
         SectionShape::RcColumnCircle { d, .. } => d,
         SectionShape::RcWall { thickness, .. } | SectionShape::RcSlab { thickness } => {
@@ -480,9 +473,7 @@ pub fn plastic_fibers_at(
                 &mut fibers,
                 height - 2.0 * flange_thick,
                 web_thick,
-                root_r.ok_or_else(|| {
-                    RebarGeometryError::SectionGeometry("フィレット半径が未知です".into())
-                })?,
+                root_r.unwrap_or(0.0),
                 target,
                 steel,
             );
@@ -615,77 +606,6 @@ pub fn plastic_fibers_at(
                 steel,
             );
         }
-        SectionShape::SteelLipChannel {
-            height,
-            width,
-            lip,
-            thick,
-        } => {
-            let t = thick;
-            mesh_rect(
-                &mut fibers,
-                [t / 2.0, height / 2.0],
-                t,
-                height,
-                target,
-                steel,
-            );
-            for ysign in [1.0, -1.0] {
-                mesh_rect(
-                    &mut fibers,
-                    [(t + width) / 2.0, height / 2.0 + ysign * (height - t) / 2.0],
-                    width - t,
-                    t,
-                    target,
-                    steel,
-                );
-                mesh_rect(
-                    &mut fibers,
-                    [
-                        width - t / 2.0,
-                        height / 2.0 + ysign * (height - lip - t) / 2.0,
-                    ],
-                    t,
-                    lip - t,
-                    target,
-                    steel,
-                );
-            }
-        }
-        SectionShape::SteelBuiltH {
-            height,
-            upper_width,
-            upper_thick,
-            lower_width,
-            lower_thick,
-            web_thick,
-        } => {
-            let hw = (height - upper_thick - lower_thick).max(0.0);
-            mesh_rect(
-                &mut fibers,
-                [0.0, height - upper_thick / 2.0],
-                upper_width,
-                upper_thick,
-                target,
-                steel,
-            );
-            mesh_rect(
-                &mut fibers,
-                [0.0, lower_thick / 2.0],
-                lower_width,
-                lower_thick,
-                target,
-                steel,
-            );
-            mesh_rect(
-                &mut fibers,
-                [0.0, lower_thick + hw / 2.0],
-                web_thick,
-                hw,
-                target,
-                steel,
-            );
-        }
         SectionShape::RcBeamRect { b, d, ref rebar } => {
             mesh_rect(&mut fibers, [0.0, 0.0], b, d, target, conc);
             let positions = rebar.bar_positions(b, d)?;
@@ -736,8 +656,6 @@ pub fn plastic_fibers_at(
         SectionShape::SteelAngle { .. }
             | SectionShape::SteelChannel { .. }
             | SectionShape::SteelTee { .. }
-            | SectionShape::SteelLipChannel { .. }
-            | SectionShape::SteelBuiltH { .. }
     ) {
         let a_sum: f64 = fibers.iter().map(|f| f.area).sum();
         if a_sum > 0.0 {

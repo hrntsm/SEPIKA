@@ -1,73 +1,17 @@
 //! [`SectionShape`] の基本断面性能（A, Zp, Iy, Iz, J, 軸剛性用断面積）。
 
-use super::geometry::{
-    angle_centroid, built_h_centroid_y, lip_channel_centroid_z, plastic_modulus_strips,
-    rect_torsion_j, tee_centroid,
-};
+use super::geometry::{angle_centroid, plastic_modulus_strips, rect_torsion_j, tee_centroid};
 use super::types::SectionShape;
 
 impl SectionShape {
-    /// 単一・直角・一様厚リップ溝形の寸法 `[mm]` と総断面性能を検証する。
-    /// 他形状には適用しない。不成立寸法・非有限性能は理由付きエラー。
-    pub fn validate_lip_channel(&self) -> Result<(), String> {
-        let Self::SteelLipChannel {
-            height,
-            width,
-            lip,
-            thick,
-        } = *self
-        else {
-            return Ok(());
-        };
-        let error = |reason: &str| {
-            format!("リップ溝形 H={height}, B={width}, C={lip}, t={thick} mm: {reason}")
-        };
-        if [height, width, lip, thick]
-            .into_iter()
-            .any(|v| !v.is_finite() || v <= 0.0)
-        {
-            return Err(error("H/B/C/t は有限な正値が必要です"));
-        }
-        if lip <= thick {
-            return Err(error("C > t が必要です（リップ高さが不成立）"));
-        }
-        if lip >= height / 2.0 {
-            return Err(error(if lip == height / 2.0 {
-                "上下リップが接触します（C < H/2 が必要）"
-            } else {
-                "上下リップが重複します（C < H/2 が必要）"
-            }));
-        }
-        if thick >= width / 2.0 {
-            return Err(error(
-                "ウェブとリップが接触または重複します（t < B/2 が必要）",
-            ));
-        }
-        for (name, value) in [
-            ("A", self.rectangular_area()),
-            ("Iy", self.rectangular_iy()),
-            ("Iz", self.rectangular_iz()),
-            ("J", self.rectangular_j()),
-            ("Zp", self.rectangular_plastic_modulus_strong().unwrap()),
-            ("Asy", 2.0 * (width - thick) * thick),
-            ("Asz", super::geometry::h_web_shear_area(height, thick)),
-        ] {
-            if !value.is_finite() || value <= 0.0 {
-                return Err(error(&format!("{name} の算定値が有限な正値ではありません")));
-            }
-        }
-        Ok(())
-    }
-
     /// 断面積 `[mm²]`。算定不能なら panic。入力値の検証には `try_calc_area` を用いる。
     pub fn calc_area(&self) -> f64 {
         self.try_calc_area()
             .unwrap_or_else(|error| panic!("{error}"))
     }
 
-    /// 断面積 `[mm²]`。必要なフィレット半径・角Rが未知・不正、またはリップ溝形が不成立・算定不能ならエラー。
+    /// 断面積 `[mm²]`。寸法が不正、または必要な角Rが未知ならエラー。
     pub fn try_calc_area(&self) -> Result<f64, String> {
-        self.validate_lip_channel()?;
         Ok(match self.rounded_steel_properties()? {
             Some(p) => p.area,
             None => self.rectangular_area(),
@@ -115,33 +59,6 @@ impl SectionShape {
             SectionShape::SteelRoundBar { dia } | SectionShape::RcColumnCircle { d: dia, .. } => {
                 std::f64::consts::PI * dia * dia / 4.0
             }
-            SectionShape::SteelLipChannel {
-                height,
-                width,
-                lip,
-                thick,
-            } => {
-                let (_, area) = lip_channel_centroid_z(height, width, lip, thick);
-                area
-            }
-            SectionShape::SteelBuiltH {
-                height,
-                upper_width,
-                upper_thick,
-                lower_width,
-                lower_thick,
-                web_thick,
-            } => {
-                let (_, area) = built_h_centroid_y(
-                    height,
-                    upper_width,
-                    upper_thick,
-                    lower_width,
-                    lower_thick,
-                    web_thick,
-                );
-                area
-            }
             SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
                 b * d
             }
@@ -164,9 +81,8 @@ impl SectionShape {
             .unwrap_or_else(|error| panic!("{error}"))
     }
 
-    /// 強軸の塑性断面係数 `[mm³]`。必要なフィレット半径・角Rが未知・不正、またはリップ溝形が不成立・算定不能ならエラー。
+    /// 強軸の塑性断面係数 `[mm³]`。寸法が不正、または必要な角Rが未知ならエラー。
     pub fn try_plastic_modulus_strong(&self) -> Result<Option<f64>, String> {
-        self.validate_lip_channel()?;
         Ok(match self.rounded_steel_properties()? {
             Some(p) if matches!(self, Self::SteelH { .. } | Self::SteelBox { .. }) => {
                 Some(p.plastic_modulus_strong)
@@ -220,30 +136,6 @@ impl SectionShape {
                 (0.0, height - flange_thick, web_thick),
                 (height - flange_thick, height, width),
             ])),
-            SectionShape::SteelBuiltH {
-                height,
-                upper_width,
-                upper_thick,
-                lower_width,
-                lower_thick,
-                web_thick,
-            } => Some(plastic_modulus_strips(&[
-                (0.0, lower_thick, lower_width),
-                (lower_thick, height - upper_thick, web_thick),
-                (height - upper_thick, height, upper_width),
-            ])),
-            SectionShape::SteelLipChannel {
-                height,
-                width,
-                lip,
-                thick,
-            } => Some(plastic_modulus_strips(&[
-                (0.0, height, thick),
-                (0.0, thick, width - thick),
-                (height - thick, height, width - thick),
-                (thick, lip, thick),
-                (height - lip, height - thick, thick),
-            ])),
             SectionShape::SteelAngle {
                 leg_a,
                 leg_b,
@@ -262,9 +154,8 @@ impl SectionShape {
         self.try_calc_iy().unwrap_or_else(|error| panic!("{error}"))
     }
 
-    /// y 軸まわりの断面二次モーメント `[mm⁴]`。必要なフィレット半径・角Rが未知・不正、またはリップ溝形が不成立・算定不能ならエラー。
+    /// y 軸まわりの断面二次モーメント `[mm⁴]`。寸法が不正、または必要な角Rが未知ならエラー。
     pub fn try_calc_iy(&self) -> Result<f64, String> {
-        self.validate_lip_channel()?;
         Ok(match self.rounded_steel_properties()? {
             Some(p) => p.iy,
             None => self.rectangular_iy(),
@@ -336,50 +227,6 @@ impl SectionShape {
             SectionShape::SteelRoundBar { dia } | SectionShape::RcColumnCircle { d: dia, .. } => {
                 std::f64::consts::PI * dia.powi(4) / 64.0
             }
-            SectionShape::SteelLipChannel {
-                height,
-                width,
-                lip,
-                thick,
-            } => {
-                let t = thick;
-                let i_web = t * height.powi(3) / 12.0;
-                let a_f = (width - t) * t;
-                let off_f = (height - t) / 2.0;
-                let i_f = (width - t) * t.powi(3) / 12.0 + a_f * off_f.powi(2);
-                let a_l = t * (lip - t);
-                let off_l = (height - lip - t) / 2.0;
-                let i_l = t * (lip - t).powi(3) / 12.0 + a_l * off_l.powi(2);
-                i_web + 2.0 * i_f + 2.0 * i_l
-            }
-            SectionShape::SteelBuiltH {
-                height,
-                upper_width,
-                upper_thick,
-                lower_width,
-                lower_thick,
-                web_thick,
-            } => {
-                let (y_bar, _) = built_h_centroid_y(
-                    height,
-                    upper_width,
-                    upper_thick,
-                    lower_width,
-                    lower_thick,
-                    web_thick,
-                );
-                let hw = (height - upper_thick - lower_thick).max(0.0);
-                let a_uf = upper_width * upper_thick;
-                let y_uf = height - upper_thick / 2.0;
-                let i_uf = upper_width * upper_thick.powi(3) / 12.0 + a_uf * (y_uf - y_bar).powi(2);
-                let a_lf = lower_width * lower_thick;
-                let y_lf = lower_thick / 2.0;
-                let i_lf = lower_width * lower_thick.powi(3) / 12.0 + a_lf * (y_lf - y_bar).powi(2);
-                let a_w = web_thick * hw;
-                let y_w = lower_thick + hw / 2.0;
-                let i_w = web_thick * hw.powi(3) / 12.0 + a_w * (y_w - y_bar).powi(2);
-                i_uf + i_lf + i_w
-            }
             SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
                 b * d.powi(3) / 12.0
             }
@@ -395,9 +242,8 @@ impl SectionShape {
         self.try_calc_iz().unwrap_or_else(|error| panic!("{error}"))
     }
 
-    /// z 軸まわりの断面二次モーメント `[mm⁴]`。必要なフィレット半径・角Rが未知・不正、またはリップ溝形が不成立・算定不能ならエラー。
+    /// z 軸まわりの断面二次モーメント `[mm⁴]`。寸法が不正、または必要な角Rが未知ならエラー。
     pub fn try_calc_iz(&self) -> Result<f64, String> {
-        self.validate_lip_channel()?;
         Ok(match self.rounded_steel_properties()? {
             Some(p) => p.iz,
             None => self.rectangular_iz(),
@@ -474,37 +320,6 @@ impl SectionShape {
             | SectionShape::RcWall { .. }
             | SectionShape::RcSlab { .. } => self.calc_iy(),
             SectionShape::SteelFlatBar { width, thick } => thick * width.powi(3) / 12.0,
-            SectionShape::SteelLipChannel {
-                height,
-                width,
-                lip,
-                thick,
-            } => {
-                let t = thick;
-                let (z_bar, _) = lip_channel_centroid_z(height, width, lip, thick);
-                let a_web = t * height;
-                let i_web = height * t.powi(3) / 12.0 + a_web * (t / 2.0 - z_bar).powi(2);
-                let a_f = (width - t) * t;
-                let z_f = (t + width) / 2.0;
-                let i_f = t * (width - t).powi(3) / 12.0 + a_f * (z_f - z_bar).powi(2);
-                let a_l = t * (lip - t);
-                let z_l = width - t / 2.0;
-                let i_l = (lip - t) * t.powi(3) / 12.0 + a_l * (z_l - z_bar).powi(2);
-                i_web + 2.0 * i_f + 2.0 * i_l
-            }
-            SectionShape::SteelBuiltH {
-                height,
-                upper_width,
-                upper_thick,
-                lower_width,
-                lower_thick,
-                web_thick,
-            } => {
-                let hw = (height - upper_thick - lower_thick).max(0.0);
-                upper_thick * upper_width.powi(3) / 12.0
-                    + lower_thick * lower_width.powi(3) / 12.0
-                    + hw * web_thick.powi(3) / 12.0
-            }
             SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
                 d * b.powi(3) / 12.0
             }
@@ -519,7 +334,6 @@ impl SectionShape {
     /// ねじり定数 J `[mm⁴]`。H は慣用薄肉式、Box は明示角Rの適用域内で算定する。
     /// 不正寸法・Box の未知角R・適用域外・非有限算定値は理由付きエラー。
     pub fn try_calc_j(&self) -> Result<f64, String> {
-        self.validate_lip_channel()?;
         self.validate_surface_radius()?;
         if self.has_unequal_box_thickness() {
             return Err("異厚BOXのねじり定数 J は採用式・適用条件が未確認のため未算定です".into());
@@ -568,8 +382,11 @@ impl SectionShape {
                 web_thick,
                 flange_thick,
                 ..
+            } => {
+                (2.0 * width * flange_thick.powi(3) + (height - flange_thick) * web_thick.powi(3))
+                    / 3.0
             }
-            | SectionShape::SteelChannel {
+            SectionShape::SteelChannel {
                 height,
                 width,
                 web_thick,
@@ -608,29 +425,6 @@ impl SectionShape {
             SectionShape::SteelFlatBar { width, thick } => rect_torsion_j(width, thick),
             SectionShape::SteelRoundBar { dia } | SectionShape::RcColumnCircle { d: dia, .. } => {
                 std::f64::consts::PI * dia.powi(4) / 32.0
-            }
-            SectionShape::SteelLipChannel {
-                height,
-                width,
-                lip,
-                thick,
-            } => {
-                let len = height + 2.0 * (width - thick) + 2.0 * (lip - thick);
-                len * thick.powi(3) / 3.0
-            }
-            SectionShape::SteelBuiltH {
-                height,
-                upper_width,
-                upper_thick,
-                lower_width,
-                lower_thick,
-                web_thick,
-            } => {
-                let hw = (height - upper_thick - lower_thick).max(0.0);
-                (upper_width * upper_thick.powi(3)
-                    + lower_width * lower_thick.powi(3)
-                    + hw * web_thick.powi(3))
-                    / 3.0
             }
             SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
                 rect_torsion_j(b, d)

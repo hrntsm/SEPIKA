@@ -46,9 +46,7 @@ pub fn shape_default_kind(shape: &SectionShape) -> StructureKind {
         | SectionShape::SteelTee { .. }
         | SectionShape::SteelPipe { .. }
         | SectionShape::SteelFlatBar { .. }
-        | SectionShape::SteelRoundBar { .. }
-        | SectionShape::SteelLipChannel { .. }
-        | SectionShape::SteelBuiltH { .. } => StructureKind::S,
+        | SectionShape::SteelRoundBar { .. } => StructureKind::S,
     }
 }
 

@@ -958,26 +958,6 @@ mod tests {
         assert!(apply_auto_panel_zones(&mut model).unwrap().is_empty());
     }
     #[test]
-    fn panel_504_built_h_beam_generates_575_mm_depth() {
-        let mut model = l_frame(h_shape(400.0, 400.0, 13.0, 21.0));
-        model.sections[0].depth = 650.0;
-        model.sections[0].shape = Some(SectionShape::SteelBuiltH {
-            height: 600.0,
-            upper_width: 200.0,
-            upper_thick: 20.0,
-            lower_width: 250.0,
-            lower_thick: 30.0,
-            web_thick: 12.0,
-        });
-        let panels = apply_auto_panel_zones(&mut model).unwrap();
-        assert_eq!(panels[0].db[0], 575.0);
-        assert_eq!(panels[0].ve[0], 2_833_025.0);
-        let manual = crate::springs::panel::PanelZone::new(model.elements.last().unwrap(), &model);
-        assert_eq!(manual.db[0], 575.0);
-        assert_eq!(manual.ve[0], 2_833_025.0);
-        assert!((manual.k_panel[0] - 223_373_125_000.0).abs() < 1.0);
-    }
-    #[test]
     fn panel_505_old_panel_is_rejected_and_regeneration_removes_unsupported_panel() {
         let mut model = l_frame(h_shape(400.0, 400.0, 13.0, 21.0));
         apply_auto_panel_zones(&mut model).unwrap();

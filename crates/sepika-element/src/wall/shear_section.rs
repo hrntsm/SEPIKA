@@ -470,20 +470,6 @@ mod tests {
                 thick: 15.0,
             },
             SectionShape::SteelRoundBar { dia: 100.0 },
-            SectionShape::SteelBuiltH {
-                height: 500.0,
-                upper_width: 300.0,
-                upper_thick: 20.0,
-                lower_width: 200.0,
-                lower_thick: 15.0,
-                web_thick: 10.0,
-            },
-            SectionShape::SteelLipChannel {
-                height: 300.0,
-                width: 100.0,
-                lip: 30.0,
-                thick: 5.0,
-            },
         ] {
             assert!(
                 section(&shape, 0.37).properties().unwrap().shear_rigidity_n > 0.0,

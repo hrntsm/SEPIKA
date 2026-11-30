@@ -423,15 +423,6 @@ mod tests {
             corner_r: None,
         });
         assert!(count(20000.0, &sec, &material("SS400")).is_err());
-        sec.shape = Some(SectionShape::SteelBuiltH {
-            height: 400.0,
-            upper_width: 200.0,
-            lower_width: 200.0,
-            web_thick: 10.0,
-            upper_thick: 15.0,
-            lower_thick: 15.0,
-        });
-        assert!(count(20000.0, &sec, &material("SS400")).is_err());
         sec.shape = Some(SectionShape::SteelTee {
             height: 400.0,
             width: 200.0,

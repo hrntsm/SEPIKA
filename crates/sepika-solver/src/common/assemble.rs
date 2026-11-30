@@ -98,9 +98,6 @@ fn validate_mass_inputs(
         .validate_member_load_directions()
         .map_err(sepika_math::solver::SolveError::InvalidInput)?;
     model
-        .validate_lip_channels()
-        .map_err(|e| sepika_math::solver::SolveError::InvalidInput(e.to_string()))?;
-    model
         .validate_rc_section_usage()
         .map_err(|e| sepika_math::solver::SolveError::InvalidInput(e.to_string()))?;
     model

@@ -18,7 +18,6 @@ mod column;
 pub(crate) use column::check_symmetric_h_plate_slenderness;
 pub(crate) use column::column_allowables;
 pub mod lateral_bracing;
-mod lip_channel;
 pub mod panel_zone;
 mod section;
 #[cfg(test)]
@@ -65,12 +64,6 @@ fn shape_of(sec: &Section) -> (ShapeCategory, f64, f64) {
                 flange_thick,
                 ..
             } => return (ShapeCategory::H, flange_thick, web_thick),
-            SectionShape::SteelBuiltH {
-                web_thick,
-                upper_thick,
-                lower_thick,
-                ..
-            } => return (ShapeCategory::H, upper_thick.min(lower_thick), web_thick),
             SectionShape::SteelBox { thick, .. } => return (ShapeCategory::Box, thick, thick),
             SectionShape::SteelPipe { thick, .. } => return (ShapeCategory::Pipe, thick, thick),
             SectionShape::SteelChannel {
@@ -88,9 +81,6 @@ fn shape_of(sec: &Section) -> (ShapeCategory, f64, f64) {
                 return (ShapeCategory::Other, thick, thick)
             }
             SectionShape::SteelRoundBar { dia } => return (ShapeCategory::Other, dia, dia),
-            SectionShape::SteelLipChannel { thick, .. } => {
-                return (ShapeCategory::Other, thick, thick)
-            }
             SectionShape::RcBeamRect { .. }
             | SectionShape::RcColumnRect { .. }
             | SectionShape::RcColumnCircle { .. }
@@ -102,13 +92,14 @@ fn shape_of(sec: &Section) -> (ShapeCategory, f64, f64) {
     (classify_shape(&sec.name), t, t)
 }
 
-/// 断面検定上、上下対称のH形鋼として扱う断面か。
+/// 上下対称H形の形状が明示された断面か。断面符号からは判定しない。
 pub fn is_symmetric_h_section(sec: &Section) -> bool {
+    matches!(&sec.shape, Some(SectionShape::SteelH { .. }))
+}
+
+/// H形専用の条件の確認が必要か。名称だけでは条件を満たしたとみなさない。
+pub(crate) fn requires_h_section_verification(sec: &Section) -> bool {
     shape_of(sec).0 == ShapeCategory::H
-        && !sec
-            .shape
-            .as_ref()
-            .is_some_and(SectionShape::is_asymmetric_built_h)
 }
 
 /// 形状を持つ対称H形鋼の（全せい、ウェブ内法せい、ウェブ厚）[mm]。
@@ -119,13 +110,7 @@ pub(crate) fn symmetric_h_web(sec: &Section) -> Option<(f64, f64, f64)> {
             flange_thick,
             web_thick,
             ..
-        })
-        | Some(SectionShape::SteelBuiltH {
-            height,
-            upper_thick: flange_thick,
-            web_thick,
-            ..
-        }) if is_symmetric_h_section(sec) => Some((height, height - 2.0 * flange_thick, web_thick)),
+        }) => Some((height, height - 2.0 * flange_thick, web_thick)),
         _ => None,
     }
 }
@@ -511,24 +496,6 @@ fn nonzero(z: f64) -> f64 {
     }
 }
 
-fn independent_axial_failure(
-    forces: &MemberForcesAt,
-    sec: &Section,
-    ctx: &DesignCtx,
-    f: f64,
-) -> Option<CheckComponent> {
-    if !forces.qy.is_finite()
-        || !forces.qz.is_finite()
-        || forces.my != 0.0
-        || forces.mz != 0.0
-        || sec.property_basis.area != PropertyBasis::Shape
-    {
-        return None;
-    }
-    let area_mm2 = sec.shape.as_ref()?.try_calc_area().ok()?;
-    axial_material_limit_failure(forces.n, area_mm2, ctx.term, f)
-}
-
 fn axial_material_limit_failure(
     axial_n: f64,
     area_mm2: f64,
@@ -693,13 +660,10 @@ fn compression_slenderness_failure(
 
 /// 鋼部材の許容応力度検定。
 /// 平鋼の柱・大梁で片方向でもせん断力が非零なら、理由付きの未算定とする。
-/// 上下のフランジ厚が異なる組立H形鋼の柱・大梁では、強軸せん断力が非零または非有限の位置のせん断検定を理由付きで未算定とする。
-/// 上下非対称組立H形鋼の柱・大梁では、弱軸せん断力が非零または非有限の位置のせん断検定を理由付きで未算定とする。
+///
 /// H形鋼柱で弱軸せん断と強軸曲げが同時に作用する位置は理由付きで未算定とする。
 /// 圧縮・軸力なしでは確認済みの不適合を保持し、組合せの未算定理由を併記する。
-/// 上下非対称組立H形鋼柱の圧縮・強軸曲げは、無欠損の断面単独照査と独立して確定できる不適合を返す。
-/// 軸力ゼロでの同柱の強軸曲げは、材長と各座屈長さが0で局部座屈の影響を省ける無欠損断面を照査する。
-/// 上下非対称組立H形鋼大梁の単独強軸曲げは、明示された横座屈長さ0で照査する。
+///
 /// 非零または非有限のねじりモーメントでは応力度検定を未算定とし、法定細長比の不適合時も理由を併記する。
 pub struct SteelDesign;
 
@@ -1024,21 +988,6 @@ impl SteelDesign {
             *incomplete = Some(reason.to_owned());
         }
         let torsion_reason = steel_torsion_reason(forces, sec);
-        let primary_column_or_girder =
-            !secondary_post && matches!(ctx.kind, MemberKind::Column | MemberKind::Girder);
-        let asymmetric_built_h = sec
-            .shape
-            .as_ref()
-            .filter(|shape| primary_column_or_girder && shape.is_asymmetric_built_h());
-        let [built_h_strong_shear_reason, built_h_weak_shear_reason] = built_h_shear_reasons(
-            forces,
-            sec,
-            primary_column_or_girder,
-            asymmetric_built_h.is_some(),
-            torsion_reason,
-        );
-        let built_h_shear_reasons = [built_h_strong_shear_reason, built_h_weak_shear_reason];
-        let built_h_shear_unavailable = built_h_shear_reasons.iter().any(Option::is_some);
         let h_combined_reason = h_column_weak_shear_combination_reason(
             forces,
             sec,
@@ -1046,18 +995,6 @@ impl SteelDesign {
             torsion_reason,
         )
         .filter(|_| static_column.is_none() || forces.qz.is_finite());
-        let built_h_unavailable_reasons = || {
-            built_h_shear_reasons
-                .into_iter()
-                .flatten()
-                .chain(h_combined_reason)
-                .collect::<Vec<_>>()
-                .join("。")
-        };
-        let asymmetric_shape = asymmetric_built_h
-            .filter(|_| ctx.kind == MemberKind::Column && forces.n <= 0.0 && forces.mz != 0.0);
-        let asymmetric_girder =
-            asymmetric_built_h.filter(|_| ctx.kind == MemberKind::Girder && forces.mz != 0.0);
         let symmetric_h_column = ctx.kind == MemberKind::Column && symmetric_h_web(sec).is_some();
         let ordinary_weak_h_column = symmetric_h_column && !secondary_post && forces.my != 0.0;
         let check_plate_slenderness = if forces.my == 0.0 {
@@ -1133,7 +1070,6 @@ impl SteelDesign {
                 for shear_reason in h_combined_reason
                     .filter(|_| forces.n <= 0.0)
                     .into_iter()
-                    .chain(built_h_shear_reasons.into_iter().flatten())
                     .chain(weak_shear_reason)
                     .chain(invalid_shear_reason)
                     .chain(plate_slenderness_reason.as_deref())
@@ -1149,23 +1085,6 @@ impl SteelDesign {
                             reason.push('。');
                             reason.push_str(shear_reason);
                         }
-                    }
-                }
-                if let (Some(_), CheckOutcome::Checked(result)) = (asymmetric_shape, &mut outcome) {
-                    for reason in column::asymmetric_built_h_section_reason(forces, sec)
-                        .into_iter()
-                        .chain(column::asymmetric_built_h_combination_reasons(forces, ctx))
-                    {
-                        result.basis.push('。');
-                        result.basis.push_str(reason);
-                    }
-                }
-                if let (Some(_), None, CheckOutcome::Checked(result)) =
-                    (asymmetric_girder, torsion_reason, &mut outcome)
-                {
-                    for reason in beam::asymmetric_built_h_combination_reasons(forces) {
-                        result.basis.push('。');
-                        result.basis.push_str(reason);
                     }
                 }
                 let independent_axial = if incomplete_weak_h_column
@@ -1217,11 +1136,6 @@ impl SteelDesign {
                 reason: reason.into(),
             };
         }
-        if matches!(sec.shape, Some(SectionShape::SteelLipChannel { .. })) {
-            return CheckOutcome::Skipped {
-                reason: lip_channel::unsupported_reason(forces, sec, ctx),
-            };
-        }
         if matches!(ctx.kind, MemberKind::Girder | MemberKind::Column)
             && matches!(sec.shape, Some(SectionShape::SteelFlatBar { .. }))
             && (forces.qy != 0.0 || forces.qz != 0.0)
@@ -1230,9 +1144,11 @@ impl SteelDesign {
                 reason: "平鋼のせん断応力度の評価方法と適用する許容値の組合せが未確定のため、鋼部材検定は未算定です".into(),
             };
         }
-        if h_combined_reason.is_some() && forces.n > 0.0 && symmetric_h_web(sec).is_none() {
+        if let Some(reason) =
+            h_combined_reason.filter(|_| forces.n > 0.0 && symmetric_h_web(sec).is_none())
+        {
             return CheckOutcome::Skipped {
-                reason: built_h_unavailable_reasons(),
+                reason: reason.into(),
             };
         }
         if let Some(shape) = sec
@@ -1259,7 +1175,6 @@ impl SteelDesign {
                 let mut reason = reason;
                 for issue in h_combined_reason
                     .into_iter()
-                    .chain(built_h_shear_reasons.into_iter().flatten())
                     .chain(weak_shear_reason)
                     .chain(invalid_shear_reason)
                     .chain(plate_slenderness_reason.as_deref())
@@ -1271,68 +1186,11 @@ impl SteelDesign {
             }
         };
         let term = ctx.term;
-        if let Some(shape) = asymmetric_girder {
-            return beam::check_asymmetric_built_h(
-                forces,
-                sec,
-                shape,
-                mat,
-                ctx,
-                f,
-                built_h_shear_reasons,
-            );
-        }
-        if let Some(shape) = asymmetric_shape {
-            let outcome = column::check_asymmetric_built_h(
-                forces,
-                sec,
-                shape,
-                mat,
-                ctx,
-                f,
-                [
-                    h_combined_reason,
-                    built_h_strong_shear_reason,
-                    built_h_weak_shear_reason,
-                ],
-            );
-            if matches!(outcome, CheckOutcome::Checked(_)) {
-                for reason in h_combined_reason
-                    .into_iter()
-                    .chain(built_h_shear_reasons.into_iter().flatten())
-                {
-                    *incomplete = crate::member_design_check::combine_incomplete_reasons(
-                        incomplete.take(),
-                        Some(reason),
-                    );
-                }
-            }
-            return outcome;
-        }
-        if built_h_shear_unavailable && h_combined_reason.is_none() {
-            let reason = built_h_unavailable_reasons();
-            return match independent_axial_failure(forces, sec, ctx, f) {
-                Some(component) => {
-                    *incomplete = crate::member_design_check::combine_incomplete_reasons(
-                        incomplete.take(),
-                        Some(&reason),
-                    );
-                    CheckOutcome::Checked(CheckResult {
-                        basis: "軸応力度が材料の許容上限を超えるため不適合".into(),
-                        detail: String::new(),
-                        components: vec![component],
-                    })
-                }
-                None => CheckOutcome::Skipped { reason },
-            };
-        }
         if invalid_shear && !incomplete_weak_h_column && static_column.is_none() {
             return CheckOutcome::Skipped {
                 reason: NONFINITE_SHEAR_FORCE.into(),
             };
         }
-        let combined_and_shear = built_h_shear_unavailable.then(built_h_unavailable_reasons);
-        let h_combined_reason = combined_and_shear.as_deref().or(h_combined_reason);
         if let Some(reason) = plate_slenderness_reason {
             for other_reason in [
                 h_combined_reason.or(weak_shear_reason),
@@ -1498,39 +1356,6 @@ fn steel_torsion_reason(forces: &MemberForcesAt, sec: &Section) -> Option<&'stat
     } else {
         None
     }
-}
-
-fn built_h_shear_reasons(
-    forces: &MemberForcesAt,
-    sec: &Section,
-    primary_column_or_girder: bool,
-    asymmetric_built_h: bool,
-    torsion_reason: Option<&str>,
-) -> [Option<&'static str>; 2] {
-    let built_h_strong_shear_reason = (primary_column_or_girder
-        && torsion_reason.is_none()
-        && forces.qy != 0.0
-        && matches!(
-            sec.shape,
-            Some(SectionShape::SteelBuiltH {
-                upper_thick,
-                lower_thick,
-                ..
-            }) if upper_thick != lower_thick
-        ))
-    .then_some(if forces.qy.is_finite() {
-        "上下のフランジ厚が異なる組立H形鋼では、実ウェブの内法寸法に対する規準上の公称せん断応力度の評価方法と許容値の適用条件を確定できないため、強軸せん断検定は未算定です"
-    } else {
-        "上下のフランジ厚が異なる組立H形鋼の強軸せん断力Qyが非有限のため、強軸せん断検定は未算定です"
-    });
-    let built_h_weak_shear_reason =
-        (asymmetric_built_h && torsion_reason.is_none() && forces.qz != 0.0)
-            .then_some(if forces.qz.is_finite() {
-                "上下非対称組立H形鋼では、弱軸せん断に対する規準上の公称せん断応力度の評価方法と材料の許容せん断応力度の適用条件を確定できないため、弱軸せん断検定は未算定です"
-            } else {
-                "上下非対称組立H形鋼の弱軸せん断力Qzが非有限のため、弱軸せん断検定は未算定です"
-            });
-    [built_h_strong_shear_reason, built_h_weak_shear_reason]
 }
 
 fn h_column_weak_shear_combination_reason(

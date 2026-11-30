@@ -140,13 +140,12 @@ fn issue601_supplied_properties_do_not_hide_invalid_actual_dimensions() {
             width: f64::NAN,
             thick: 12.0,
         },
-        SectionShape::SteelBuiltH {
+        SectionShape::SteelH {
             height: 40.0,
-            upper_width: 300.0,
-            upper_thick: 20.0,
-            lower_width: 300.0,
-            lower_thick: 20.0,
+            width: 300.0,
+            flange_thick: 20.0,
             web_thick: 12.0,
+            root_r: Some(0.0),
         },
     ] {
         let sec = Section {
