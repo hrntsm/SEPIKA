@@ -1,13 +1,24 @@
 use super::*;
 use sepika_core::model::{
-    SecondaryMember, SecondaryMemberAnchor, SecondaryMemberEnds, SecondaryMemberKind,
-    SupportMemberId,
+    FrameSectionUse, Model, SecondaryMember, SecondaryMemberAnchor, SecondaryMemberEnds,
+    SecondaryMemberKind, SupportMemberId,
 };
 use sepika_edit::SetMemberEndOffsets;
+
+fn register_copy(model: &mut Model, source: SectionId, usage: FrameSectionUse) -> SectionId {
+    let mut section = model.sections[source.index()].clone();
+    section.id = SectionId(model.sections.len() as u32);
+    section.name = usage.label().into();
+    section.frame_use = Some(usage);
+    let id = section.id;
+    model.sections.push(section);
+    id
+}
 
 fn app() -> App {
     let mut app = App::default();
     let mut model = crate::sample::portal_frame();
+    let section = register_copy(&mut model, SectionId(1), FrameSectionUse::Beam);
     let support = SupportMemberId::Primary(ElemId(2));
     model.unassigned_beams.push(SecondaryMember {
         display_local_axis: None,
@@ -16,7 +27,7 @@ fn app() -> App {
         ends: SecondaryMemberEnds::Supported(
             [0.25, 0.75].map(|position| SecondaryMemberAnchor { support, position }),
         ),
-        section: Some(SectionId(1)),
+        section: Some(section),
         name: "B1".into(),
         gravity_end_shares: None,
         end_offsets_mm: [[0.0; 3]; 2],
@@ -30,12 +41,13 @@ fn changing_cantilever_support_preserves_asymmetric_display_and_end_offsets_thro
 {
     let mut app = app();
     let section_id = SectionId(app.core.model.sections.len() as u32);
-    let section = sepika_core::section_shape::SectionShape::SteelAngle {
+    let mut section = sepika_core::section_shape::SectionShape::SteelAngle {
         leg_a: 100.0,
         leg_b: 80.0,
         thick: 10.0,
     }
     .to_section(section_id, "表示用L".into());
+    section.frame_use = Some(sepika_core::model::FrameSectionUse::Beam);
     app.core.model.sections.push(section);
     app.core.model.unassigned_beams[0].section = Some(section_id);
     app.core.model.unassigned_beams[0].end_offsets_mm = [[10.0, 20.0, 30.0], [-40.0, 20.0, 30.0]];
@@ -313,7 +325,11 @@ fn column_and_post_xyz_edits_keep_distinct_freshness_and_round_trip_undo() {
     let mut app = app();
     let mut post = app.core.model.unassigned_beams.remove(0);
     post.kind = SecondaryMemberKind::Post;
-    post.section = Some(SectionId(0));
+    post.section = Some(register_copy(
+        &mut app.core.model,
+        SectionId(0),
+        FrameSectionUse::Post,
+    ));
     post.ends =
         SecondaryMemberEnds::Supported([0.25, 0.75].map(|position| SecondaryMemberAnchor {
             support: SupportMemberId::Primary(ElemId(0)),
@@ -371,7 +387,8 @@ fn column_and_post_xyz_edits_keep_distinct_freshness_and_round_trip_undo() {
 fn xyz_brace_gui_edit_invalidates_results_and_round_trips_undo_save() {
     let mut app = app();
     app.core.model.elements[0].kind = sepika_core::model::ElementKind::Brace { tension_only: true };
-    app.core.model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Brace);
+    let section = register_copy(&mut app.core.model, SectionId(0), FrameSectionUse::Brace);
+    app.core.model.elements[0].section = Some(section);
     let nodes = app.core.model.nodes.clone();
     let offsets = [[100.0, 200.0, 300.0], [-400.0, 500.0, -600.0]];
     app.core.scoped.staleness.mark_fresh();
@@ -410,7 +427,8 @@ fn xyz_brace_study_copies_input_rejects_proposal_edits_and_keeps_main_identity()
     app.core.model.elements[0].kind = sepika_core::model::ElementKind::Brace {
         tension_only: false,
     };
-    app.core.model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Brace);
+    let section = register_copy(&mut app.core.model, SectionId(0), FrameSectionUse::Brace);
+    app.core.model.elements[0].section = Some(section);
     let offsets = [[100.0, 200.0, 300.0]; 2];
     assert!(app.apply_model_edit(Box::new(SetMemberEndOffsets {
         member: SupportMemberId::Primary(ElemId(0)),

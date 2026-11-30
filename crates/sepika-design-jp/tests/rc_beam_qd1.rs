@@ -1038,6 +1038,7 @@ fn a_slab_assigned_to_part_of_the_beam_warns_for_qd1_and_blocks_rectangular_ulti
     let slab_section = SectionId(1);
     let mut section =
         SectionShape::RcSlab { thickness: 150.0 }.to_section(slab_section, "S1".into());
+    section.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     section.material = model.sections[0].material;
     model.sections.push(section);
     model.slabs.push(Slab {

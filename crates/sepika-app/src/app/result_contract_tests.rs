@@ -720,10 +720,11 @@ fn empty_bundle_is_not_an_unknown_result_and_direct_floor_design_survives_stale_
     for stale in [false, true] {
         let mut model = super::tests::make_square_slab_test_model();
         let slab_section = SectionId(model.sections.len() as u32);
-        model.sections.push(
-            sepika_core::section_shape::SectionShape::RcSlab { thickness: 150.0 }
-                .to_section(slab_section, "S15".into()),
-        );
+        model.sections.push(sepika_core::model::Section {
+            frame_use: Some(sepika_core::model::FrameSectionUse::Slab),
+            ..sepika_core::section_shape::SectionShape::RcSlab { thickness: 150.0 }
+                .to_section(slab_section, "S15".into())
+        });
         let mut concrete = crate::sample::portal_frame().materials[0].clone();
         concrete.category = sepika_core::model::MaterialCategory::Concrete;
         concrete.fc = Some(24.0);
@@ -731,6 +732,7 @@ fn empty_bundle_is_not_an_unknown_result_and_direct_floor_design_survives_stale_
         model.sections[slab_section.0 as usize].material = Some(concrete.id);
         model.materials.push(concrete);
         model.slabs[0].plate.section = Some(slab_section);
+        super::tests::set_floor_test_self_weight_geometry(&mut model);
         let mut app = App::default();
         app.load_model(model);
         app.core.scoped.staleness.results_stale = stale;
@@ -801,6 +803,7 @@ pub(super) fn direct_secondary_beam_app() -> App {
     let section_id = SectionId(model.sections.len() as u32);
     let mut slab_section = sepika_core::section_shape::SectionShape::RcSlab { thickness: 100.0 }
         .to_section(section_id, "床検定用スラブ".into());
+    slab_section.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     slab_section.material = Some(material_id);
     model.sections.push(slab_section);
     for slab in &mut model.slabs {

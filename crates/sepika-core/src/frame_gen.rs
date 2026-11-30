@@ -643,6 +643,7 @@ pub fn generate_frame(spec: &FrameSpec) -> Result<FrameGenResult, String> {
             thickness: spec.slab_thickness,
         }
         .to_section(sec_id, SLAB_SECTION_NAME.to_string());
+        section.frame_use = Some(crate::model::FrameSectionUse::Slab);
         section.material = Some(mat_id);
         sections.push(section);
         let mut girders: std::collections::HashMap<(u32, u32), (ElemId, bool)> =

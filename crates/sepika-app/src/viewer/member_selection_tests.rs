@@ -415,6 +415,11 @@ fn secondary_member_click_follows_display_offsets_and_shows_its_properties() {
     for kind in [SecondaryMemberKind::Beam, SecondaryMemberKind::Post] {
         let mut app = App::default();
         let mut model = crate::sample::portal_frame();
+        let mut section = model.sections[usize::from(kind == SecondaryMemberKind::Beam)].clone();
+        section.id = SectionId(2);
+        section.name = kind.section_use().label().into();
+        section.frame_use = Some(kind.section_use());
+        model.sections.push(section);
         let member = SecondaryMember {
             id: SecondaryMemberId(0),
             kind,
@@ -428,11 +433,7 @@ fn secondary_member_click_follows_display_offsets_and_shows_its_properties() {
                     position,
                 }
             })),
-            section: Some(SectionId(if kind == SecondaryMemberKind::Beam {
-                1
-            } else {
-                0
-            })),
+            section: Some(SectionId(2)),
             name: "選択小梁".into(),
             ..Default::default()
         };

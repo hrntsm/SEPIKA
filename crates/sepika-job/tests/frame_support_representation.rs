@@ -37,7 +37,7 @@ fn resultant(model: &Model, nodal: &[NodalLoad], member: &[MemberLoad]) -> [f64;
 }
 
 fn set_plate_section(model: &mut Model, wall: bool) {
-    let plate_id = sepika_core::ids::SectionId(2);
+    let plate_id = sepika_core::ids::SectionId(model.sections.len() as u32);
     let shape = if wall {
         sepika_core::section_shape::SectionShape::RcWall {
             thickness: 100.,
@@ -49,6 +49,11 @@ fn set_plate_section(model: &mut Model, wall: bool) {
         sepika_core::section_shape::SectionShape::RcSlab { thickness: 100. }
     };
     let mut section = shape.to_section(plate_id, "100mm版".into());
+    section.frame_use = Some(if wall {
+        FrameSectionUse::Wall
+    } else {
+        FrameSectionUse::Slab
+    });
     let mut plate_material = model.materials[0].clone();
     plate_material.id = sepika_core::ids::MaterialId(1);
     plate_material.name = "板材".into();
@@ -184,16 +189,23 @@ fn 中間アンカーの両端支持二次材と二分割版は準備後も支�
                 position: 0.5,
             },
         ];
+        let mut section = model.sections[usize::from(wall)].clone();
+        let kind = if wall {
+            SecondaryMemberKind::Post
+        } else {
+            SecondaryMemberKind::Beam
+        };
+        section.id = SectionId(model.sections.len() as u32);
+        section.name = kind.section_use().label().into();
+        section.frame_use = Some(kind.section_use());
+        let section_id = section.id;
+        model.sections.push(section);
         let sm = SecondaryMember {
             id: SecondaryMemberId(0),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            kind: if wall {
-                SecondaryMemberKind::Post
-            } else {
-                SecondaryMemberKind::Beam
-            },
+            kind,
             ends: SecondaryMemberEnds::Supported(anchors),
-            section: Some(SectionId(if wall { 1 } else { 0 })),
+            section: Some(section_id),
             ..Default::default()
         };
         if wall {
@@ -460,6 +472,7 @@ fn 取付き床の斜め未到達異レベルとパネルは分割支持にな�
     }
     let mut model = attached_floor(false, false);
     model.elements[1].kind = ElementKind::PanelZone;
+    model.elements[1].section = None;
     for (coord, column) in [([2000., -1000., 0.], false), ([2000., 0., -1000.], true)] {
         let mut far = model.nodes[0].clone();
         far.id = sepika_core::ids::NodeId(model.nodes.len() as u32);
@@ -529,6 +542,7 @@ fn 取付き床のbrace用途不整合とwall準備拒否は正式受理対照�
         pwv_ratio: None,
     }
     .to_section(section_id, "W150".into());
+    section.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     section.material = Some(material_id);
     wall.sections.push(section);
     wall.elements[1].kind = ElementKind::Wall;

@@ -10,6 +10,11 @@ pub enum CoreError {
     IndexMismatch(String),
     #[error("入力が不正です: {0}")]
     InvalidInput(String),
+    #[error("入力が不正です: Slab {}: 取付き線の支持部材 {} の大梁用途を確認できません", slab.0, elem.0)]
+    AttachedSlabSupportUse {
+        slab: crate::ids::SlabId,
+        elem: crate::ids::ElemId,
+    },
 }
 
 /// 実配筋とファイバー断面の幾何検証エラー。

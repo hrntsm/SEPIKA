@@ -3,7 +3,7 @@ mod fixture;
 use sepika_core::{ids::*, model::*};
 
 #[test]
-fn independent_beam_keeps_self_weight_transfer_and_design_target() {
+fn unassigned_complete_overlap_stops_transfer_quantity_and_design_without_changing_input() {
     for (primary, secondary, expected_count) in [
         (-300.0, 0.0, 1),
         (-300.0, -300.0, 1),
@@ -13,6 +13,35 @@ fn independent_beam_keeps_self_weight_transfer_and_design_target() {
         let mut model = fixture::model();
         model.elements[0].end_offsets_mm = [[0.0, 0.0, primary]; 2];
         model.unassigned_beams[0].end_offsets_mm = [[0.0, 0.0, secondary]; 2];
+        if expected_count == 0 {
+            let before = model.clone();
+            for error in [
+                sepika_load::cascade::solve(&model, |_| 0., true)
+                    .unwrap_err()
+                    .to_string(),
+                sepika_design_jp::quantity::try_compute_quantity_takeoff(
+                    &model,
+                    &QuantityCfg::default(),
+                )
+                .unwrap_err(),
+                sepika_design_jp::floor::secondary_beam_steel_e_and_ft(
+                    &model,
+                    &model.unassigned_beams[0],
+                )
+                .unwrap_err(),
+            ] {
+                assert!(
+                    error.contains("二次部材 0 と主架構部材 0") && error.contains("重複"),
+                    "{error}"
+                );
+            }
+            assert!(model.eq_ignoring_dofmap(&before));
+            model.unassigned_beams[0].section = None;
+            let without_weight = sepika_load::cascade::solve(&model, |_| 0., true).unwrap();
+            let (nodal, member) = without_weight.primary_loads(&model);
+            assert!(nodal.is_empty() && member.is_empty());
+            continue;
+        }
         let transfer = sepika_load::cascade::solve(&model, |_| 0., true).unwrap();
         assert_eq!(transfer.members.len(), expected_count);
         assert!(transfer.unresolved.is_empty());
@@ -47,7 +76,7 @@ fn independent_beam_keeps_self_weight_transfer_and_design_target() {
 }
 
 #[test]
-fn precheck_keeps_free_end_warning_for_distinct_eccentricity() {
+fn precheck_keeps_free_end_warning_without_suppressing_a_duplicate() {
     let mut model = fixture::model();
     model.unassigned_beams[0].ends = SecondaryMemberEnds::Cantilever {
         support: SecondaryMemberAnchor {
@@ -64,7 +93,7 @@ fn precheck_keeps_free_end_warning_for_distinct_eccentricity() {
     };
     assert_eq!(warnings(&model), 1);
     model.elements[0].end_offsets_mm = [[0.0, 0.0, 0.]; 2];
-    assert_eq!(warnings(&model), 0);
+    assert_eq!(warnings(&model), 1);
 }
 
 #[test]
@@ -96,7 +125,7 @@ fn multistage_secondary_display_offsets_leave_transfer_weight_quantity_and_desig
                 position: 1.0,
             },
         ]),
-        section: Some(SectionId(0)),
+        section: Some(SectionId(1)),
         ..Default::default()
     });
     let design = |model: &Model, transfer: &sepika_load::cascade::SecondaryTransfer| {
@@ -128,8 +157,8 @@ fn multistage_secondary_display_offsets_leave_transfer_weight_quantity_and_desig
             })
             .collect::<Vec<_>>()
     };
-    for materialized in [false, true] {
-        model.elements[0].end_offsets_mm = [[0.0, 0.0, if materialized { 0.0 } else { -300.0 }]; 2];
+    for offset in [-300.0, 300.0] {
+        model.elements[0].end_offsets_mm = [[0.0, 0.0, offset]; 2];
         let baseline_transfer = sepika_load::cascade::solve(&model, |_| 0.003, true).unwrap();
         let baseline_quantity = sepika_design_jp::quantity::try_compute_quantity_takeoff(
             &model,
@@ -259,7 +288,9 @@ fn column_static_response_keeps_physical_axial_force_and_transfers_support_momen
     let source = post_fixture::steel_post_model();
     let mut model = Model::with_default_load_cases();
     model.materials = source.materials.clone();
-    model.sections.push(source.sections[0].clone());
+    let mut column = source.sections[2].clone();
+    column.id = SectionId(0);
+    model.sections.push(column);
     let mut bottom = source.nodes[0].clone();
     bottom.coord = [0.0, 0.0, 0.0];
     let mut top = source.nodes[2].clone();

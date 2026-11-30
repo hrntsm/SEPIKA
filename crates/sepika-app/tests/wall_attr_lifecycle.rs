@@ -48,6 +48,7 @@ fn adjacent_walls() -> Model {
         ps: 0.0025,
     }
     .to_section(SectionId(0), "W150".into());
+    section.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     section.material = Some(material.id);
     let mut panels = [
         element(0, ElementKind::Wall, &[0, 1, 4, 3]),

@@ -3,16 +3,18 @@
 //! **解析の直前に必ず通すこと。** 前処理を省くと、仕口パネルのない剛性で解いたり、
 //! 地震力ゼロで増分解析したりすることになる。
 
-use sepika_core::model::Model;
 use sepika_core::region_rebuild::rebuild_floor_regions;
 use sepika_core::wall_region_rebuild::rebuild_wall_regions;
+use sepika_core::{ids::LoadCaseId, model::Model};
 use sepika_element::springs::panel_gen::{
     apply_auto_panel_zones, validate_panel_generation_references,
 };
 
 use crate::auto_loads::{
-    apply_auto_load_cases, apply_tip_loads, clear_failed_tip_seismic_cases,
-    compute_gravity_auto_load_cases, compute_seismic_auto_load_cases, compute_tip_loads,
+    apply_auto_load_cases, apply_gravity_and_tip_load_sync, apply_tip_loads, auto_load_case_index,
+    clear_failed_tip_seismic_cases, compute_gravity_auto_load_cases, compute_gravity_for_load_sync,
+    compute_seismic_auto_load_cases, compute_tip_load_sync, standard_seismic_case_indices,
+    try_compute_gravity_auto_load_cases, GravityLoadError,
 };
 use crate::error::JobError;
 use crate::settings::AnalysisSettings;
@@ -288,7 +290,7 @@ pub fn apply_rigid_zones_and_panels(
 }
 
 /// 解析前処理を一括で行う（剛域・仕口パネル・荷重ケースの自動同期）。
-/// 部材荷重方向が不正、または仕口パネル生成前の参照検査に失敗した場合はモデルを変更しない。
+/// 失敗時の荷重の扱いは [`prepare_model`] と同じ。
 pub fn prepare_model_for_analysis(
     model: &mut Model,
     settings: &AnalysisSettings,
@@ -298,14 +300,18 @@ pub fn prepare_model_for_analysis(
 }
 
 /// 階に依存する準備では FL・ΔSL の明示入力を要求し、不足・所属不成立時は停止する。
-/// 階を持たない低水準の重力解析は `initialize_stories = false` で利用できる。
-/// 部材荷重方向が不正、または仕口パネル生成前の参照検査に失敗した場合はモデルを変更しない。
+/// 事前の参照・断面・部材荷重方向の検査で拒否された場合、モデルを変更しない。
+/// 算定に失敗した場合はエラーを返し、元モデルに同期できるケースだけを更新する。
 pub fn prepare_model(
     model: &mut Model,
     settings: &AnalysisSettings,
     design_period: Option<f64>,
     initialize_stories: bool,
 ) -> Result<PrepareReport, JobError> {
+    prepare_model_for_load_sync(model, settings, design_period, initialize_stories).0
+}
+
+fn validate_preparation_inputs(model: &Model) -> Result<(), JobError> {
     model
         .validate_wall_primary_materials()
         .map_err(JobError::InvalidInput)?;
@@ -317,39 +323,100 @@ pub fn prepare_model(
         .validate_frame_node_counts()
         .map_err(|e| JobError::InvalidInput(e.to_string()))?;
     model
+        .validate_section_uses()
+        .map_err(|e| JobError::InvalidInput(e.to_string()))?;
+    model
         .validate_local_frames()
         .map_err(JobError::InvalidInput)?;
     model
         .validate_section_properties()
-        .map_err(|e| JobError::InvalidInput(e.to_string()))?;
-    if initialize_stories || !model.stories.is_empty() {
-        if let Err(error) = model.validate_story_structure_inputs() {
-            invalidate_design_weights(model);
-            return Err(JobError::InvalidInput(error));
-        }
+        .map_err(|e| JobError::InvalidInput(e.to_string()))
+}
+
+/// [`prepare_model`] と同じ準備を行い、荷重同期を拒否したケース ID と理由も返す。
+pub fn prepare_model_for_load_sync(
+    model: &mut Model,
+    settings: &AnalysisSettings,
+    design_period: Option<f64>,
+    initialize_stories: bool,
+) -> (Result<PrepareReport, JobError>, Vec<(LoadCaseId, String)>) {
+    if let Err(error) = validate_preparation_inputs(model) {
+        return (Err(error), Vec::new());
     }
-    let mut work = model.clone();
-    let _ = work.anchorize_secondary_members();
-    work.rebuild_assignment_regions()
-        .map_err(JobError::InvalidInput)?;
-    let report = prepare_work_model(&mut work, settings, design_period, initialize_stories);
-    match report {
-        Ok(report) => {
-            *model = work;
-            Ok(report)
+    let story_inputs = if initialize_stories || !model.stories.is_empty() {
+        model.validate_story_structure_inputs()
+    } else {
+        Ok(())
+    };
+    let (mut error, rejected_tips, dead_slab_support) = if let Err(error) = story_inputs {
+        (JobError::InvalidInput(error), Vec::new(), false)
+    } else {
+        let mut work = model.clone();
+        let _ = work.anchorize_secondary_members();
+        if let Err(error) = work.rebuild_assignment_regions() {
+            return (Err(JobError::InvalidInput(error)), Vec::new());
         }
-        Err(error) => {
-            let seismic = compute_seismic_auto_load_cases(model, settings, design_period);
-            invalidate_design_weights(model);
-            if seismic.notices.is_empty() {
-                Err(error)
-            } else {
-                Err(JobError::InvalidInput(format!(
-                    "{error}; {}",
-                    seismic.notices.join("; ")
-                )))
+        match prepare_work_model(&mut work, settings, design_period, initialize_stories) {
+            Ok(report) => {
+                *model = work;
+                return (Ok(report), Vec::new());
+            }
+            Err(failure) => {
+                let (error, rejected_tips, dead_slab_support) = match failure {
+                    PrepareWorkError::Other(error) => (error, Vec::new(), false),
+                    PrepareWorkError::DeadSlabSupport(error) => (error, Vec::new(), true),
+                    PrepareWorkError::TipLoads(failures) => (
+                        JobError::InvalidInput(failures[0].1.clone()),
+                        failures,
+                        false,
+                    ),
+                };
+                let seismic = compute_seismic_auto_load_cases(model, settings, design_period);
+                let error = if seismic.notices.is_empty() {
+                    error
+                } else {
+                    JobError::InvalidInput(format!("{error}; {}", seismic.notices.join("; ")))
+                };
+                (error, rejected_tips, dead_slab_support)
             }
         }
+    };
+    let gravity = if dead_slab_support {
+        // 元モデルでも同じ種類の失敗が起き、LL だけを算定できた場合に限って採用する。
+        let (cases, failure) = compute_gravity_for_load_sync(model);
+        cases.filter(|_| failure.is_some())
+    } else if rejected_tips.is_empty() {
+        None
+    } else {
+        // 作業コピーで生成・更新された部材を元モデルの荷重の参照先には使えない。
+        match compute_gravity_auto_load_cases(model) {
+            Ok(gravity) => Some(gravity.cases),
+            Err(gravity_error) => {
+                error = JobError::InvalidInput(format!("{error}; {gravity_error}"));
+                None
+            }
+        }
+    };
+    invalidate_design_weights(model);
+    let mut tips = compute_tip_load_sync(model);
+    for (id, reason) in rejected_tips {
+        tips.reject(id, reason);
+    }
+    (
+        Err(error),
+        apply_gravity_and_tip_load_sync(model, gravity, tips),
+    )
+}
+
+enum PrepareWorkError {
+    Other(JobError),
+    DeadSlabSupport(JobError),
+    TipLoads(Vec<(LoadCaseId, String)>),
+}
+
+impl From<JobError> for PrepareWorkError {
+    fn from(error: JobError) -> Self {
+        Self::Other(error)
     }
 }
 
@@ -358,14 +425,14 @@ fn prepare_work_model(
     settings: &AnalysisSettings,
     design_period: Option<f64>,
     initialize_stories: bool,
-) -> Result<PrepareReport, JobError> {
+) -> Result<PrepareReport, PrepareWorkError> {
     if let Some(reason) = model.elements.iter().find_map(|element| {
         sepika_element::factory::steel_section_primary_material_issue(element, model)
     }) {
-        return Err(JobError::InvalidInput(reason));
+        return Err(JobError::InvalidInput(reason).into());
     }
     model
-        .validate_attached_slabs()
+        .validate_attached_slabs_geometry()
         .map_err(|e| JobError::InvalidInput(e.to_string()))?;
     sepika_load::floor::validate_one_way_directions(model)
         .map_err(|e| JobError::InvalidInput(e.to_string()))?;
@@ -395,7 +462,7 @@ fn prepare_work_model(
                     panel_notices.push(format!("{reason}。パネルせん断変形をモデル化できません"));
                 }
                 Err(reason) => {
-                    return Err(JobError::InvalidInput(reason.to_string()));
+                    return Err(JobError::InvalidInput(reason.to_string()).into());
                 }
                 Ok(Some(_)) => {}
                 Ok(None) => {}
@@ -403,10 +470,16 @@ fn prepare_work_model(
         }
     }
     let panels = apply_rigid_zones_and_panels(model).map_err(JobError::InvalidInput)?;
-    let gravity = compute_gravity_auto_load_cases(model)?;
-    let tip_loads = compute_tip_loads(model)?;
+    let gravity = try_compute_gravity_auto_load_cases(model).map_err(|error| match error {
+        GravityLoadError::DeadSlabSupport(error) => PrepareWorkError::DeadSlabSupport(error),
+        GravityLoadError::Other(error) => PrepareWorkError::Other(error),
+    })?;
+    let tips = compute_tip_load_sync(model);
+    if !tips.failures.is_empty() {
+        return Err(PrepareWorkError::TipLoads(tips.failures));
+    }
     apply_auto_load_cases(model, &gravity.cases);
-    apply_tip_loads(model, tip_loads);
+    apply_tip_loads(model, tips.updates);
     let mut notices = gravity.notices;
     notices.extend(panel_notices);
     let mut weight_preparation_failure = None;
@@ -515,12 +588,8 @@ fn prepare_work_model(
 pub fn invalidate_design_weights(model: &mut Model) {
     invalidate_generated_weights(model);
     clear_standard_seismic_auto(model);
-    for case in &mut model.load_cases {
-        if case.kind == sepika_core::model::LoadCaseKind::Dead
-            && case.name == sepika_core::model::DL_CASE_NAME
-        {
-            case.replace_auto_loads(Vec::new(), Vec::new());
-        }
+    if let Some(index) = auto_load_case_index(model, sepika_core::model::DL_CASE_NAME) {
+        model.load_cases[index].replace_auto_loads(Vec::new(), Vec::new());
     }
 }
 
@@ -545,11 +614,9 @@ fn invalidate_generated_weights(model: &mut Model) {
 
 /// 失敗した準備で旧自動地震力を使用させない。手入力荷重は保持する。
 pub fn clear_standard_seismic_auto(model: &mut Model) {
-    use sepika_core::model::{LoadCaseKind, EX_CASE_NAME, EY_CASE_NAME};
-    for case in &mut model.load_cases {
-        if case.kind == LoadCaseKind::Seismic
-            && matches!(case.name.as_str(), EX_CASE_NAME | EY_CASE_NAME)
-        {
+    for (_, index) in standard_seismic_case_indices(model).into_iter().flatten() {
+        let case = &mut model.load_cases[index];
+        if case.kind == sepika_core::model::LoadCaseKind::Seismic {
             case.replace_auto_loads(Vec::new(), Vec::new());
         }
     }
@@ -863,6 +930,7 @@ mod tests {
             }
             .to_section(SectionId(0), "LC544".into()),
         );
+        model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
         model.load_cases = sepika_core::model::default_load_cases();
         model.generated_masters.push(NodeId(544));
         model.sections[0].shape = Some(SectionShape::SteelLipChannel {
@@ -1085,9 +1153,10 @@ mod tests {
             beam(5, 5, 0),
         ]);
         let sid = SectionId(0);
-        model
-            .sections
-            .push(SectionShape::RcSlab { thickness: 150.0 }.to_section(sid, "S150".into()));
+        model.sections.push(sepika_core::model::Section {
+            frame_use: Some(sepika_core::model::FrameSectionUse::Slab),
+            ..SectionShape::RcSlab { thickness: 150.0 }.to_section(sid, "S150".into())
+        });
         model.materials.push(sepika_core::model::Material {
             id: sepika_core::ids::MaterialId(0),
             name: "自重除外".into(),
@@ -1109,7 +1178,12 @@ mod tests {
         .to_section(SectionId(1), "自重除外支持梁".into());
         frame.material = Some(sepika_core::ids::MaterialId(0));
         frame.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
+        let mut beam_section = frame.clone();
+        beam_section.id = SectionId(2);
+        beam_section.name = "自重除外小梁".into();
+        beam_section.frame_use = Some(sepika_core::model::FrameSectionUse::Beam);
         model.sections.push(frame);
+        model.sections.push(beam_section);
         for element in &mut model.elements {
             element.section = Some(SectionId(1));
         }
@@ -1131,7 +1205,7 @@ mod tests {
                         position: 0.0,
                     },
                 ]),
-                section: Some(SectionId(1)),
+                section: Some(SectionId(2)),
                 name: "J".into(),
             });
         model.rebuild_floor_assignment_regions();
@@ -1371,6 +1445,7 @@ mod tests {
             ps: 0.0025,
         }
         .to_section(wall_section_id(), "耐震壁 t150".into());
+        wall_sec.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
         wall_sec.material = Some(MaterialId(0));
         with_wall.sections.push(wall_sec);
         with_wall.add_enclosed_wall_plate_from_nodes(

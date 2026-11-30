@@ -303,6 +303,7 @@ fn shared_secondary_inputs_reject_missing_and_wrong_assignments_and_preserve_rc_
     use sepika_core::model::SecondaryMember;
     let mut model = primary_model();
     model.elements.clear();
+    model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Beam);
     model.unassigned_beams.push(SecondaryMember {
         section: Some(SectionId(0)),
         ..Default::default()

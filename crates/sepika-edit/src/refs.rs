@@ -53,24 +53,7 @@ pub(crate) fn frame_element_section_ref_ok(
     element: &ElementData,
     id: Option<SectionId>,
 ) -> bool {
-    section_ref_ok(model, id)
-        && id
-            .and_then(|sid| model.sections.get(sid.index()))
-            .is_none_or(|section| {
-                if section.validate_rc_element_use(element.kind).is_err() {
-                    return false;
-                }
-                if !section.is_cft() {
-                    return true;
-                }
-                if section.frame_use != Some(FrameSectionUse::Column) {
-                    return false;
-                }
-                if !matches!(element.kind, ElementKind::Beam) {
-                    return false;
-                }
-                true
-            })
+    rc_element_section_error(model, element, id).is_none()
 }
 
 pub(crate) fn plate_section_ref_ok(model: &Model, id: Option<SectionId>) -> bool {
@@ -83,10 +66,16 @@ pub(crate) fn plate_section_ref_ok(model: &Model, id: Option<SectionId>) -> bool
 pub(crate) fn rc_plate_section_error(
     model: &Model,
     id: Option<SectionId>,
+    expected: FrameSectionUse,
     plate: impl std::fmt::Debug,
 ) -> Option<String> {
-    id.and_then(|sid| model.section(sid))
-        .and_then(|section| section.validate_rc_plate_use().err())
+    let id = id?;
+    let Some(section) = model.sections.get(id.index()).filter(|s| s.id == id) else {
+        return Some(format!("{plate:?}: 断面 {} がありません", id.0));
+    };
+    section
+        .require_use(expected)
+        .err()
         .map(|reason| format!("{plate:?}: {reason}"))
 }
 
@@ -116,9 +105,28 @@ pub(crate) fn rc_element_section_error(
     element: &ElementData,
     id: Option<SectionId>,
 ) -> Option<String> {
-    id.and_then(|sid| model.section(sid))
-        .and_then(|section| section.validate_rc_element_use(element.kind).err())
-        .map(|reason| format!("ElemId({}): {reason}", element.id.0))
+    let id = id?;
+    let fail = |reason| format!("ElemId({}): {reason}", element.id.0);
+    let Some(section) = model.sections.get(id.index()).filter(|s| s.id == id) else {
+        return Some(fail(format!("断面 {} がありません", id.0)));
+    };
+    if let Err(reason) = section.validate_element_use(element.kind) {
+        return Some(fail(reason));
+    }
+    if element.kind == ElementKind::Beam {
+        if let Some(old) = element.section.and_then(|old| model.section(old)) {
+            if old.frame_use != section.frame_use {
+                let label =
+                    |usage: Option<FrameSectionUse>| usage.map_or("未指定", FrameSectionUse::label);
+                return Some(fail(format!(
+                    "断面用途「{}」から「{}」への差し替えには断面割当の明示解除が必要です",
+                    label(old.frame_use),
+                    label(section.frame_use)
+                )));
+            }
+        }
+    }
+    None
 }
 
 pub(crate) fn rc_secondary_section_error(
@@ -126,6 +134,12 @@ pub(crate) fn rc_secondary_section_error(
     kind: sepika_core::model::SecondaryMemberKind,
     id: Option<SectionId>,
 ) -> Option<String> {
-    id.and_then(|sid| model.section(sid))
-        .and_then(|section| section.validate_rc_secondary_use(kind).err())
+    let id = id?;
+    let Some(section) = model.sections.get(id.index()).filter(|s| s.id == id) else {
+        return Some(format!("断面 {} がありません", id.0));
+    };
+    section
+        .validate_rc_secondary_use(kind)
+        .and_then(|()| section.require_use(kind.section_use()))
+        .err()
 }

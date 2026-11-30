@@ -428,24 +428,17 @@ fn test_rc_portal_categories_concrete_and_rebar() {
 }
 
 #[test]
-fn test_unset_frame_use_of_supplied_section_is_not_counted_as_beam() {
+fn unset_use_of_supplied_section_rejects_quantity_instead_of_skipping_member() {
     let mut model = rc_portal_model();
     model.sections[0].shape = None;
     model.sections[0].property_basis.area = sepika_core::model::PropertyBasis::Supplied;
     model.sections[0].frame_use = None;
 
-    let q = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap();
-    assert_eq!(
-        q.items
-            .iter()
-            .filter(|item| item.category == MemberCategory::Column)
-            .count(),
-        2
+    let reason = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap_err();
+    assert!(
+        reason.contains("SectionId(0)") && reason.contains("用途が未指定"),
+        "{reason}"
     );
-    assert!(!q.items.iter().any(|item| matches!(
-        item.category,
-        MemberCategory::Girder | MemberCategory::FoundationGirder
-    )));
 }
 
 #[test]
@@ -467,6 +460,7 @@ fn test_girder_formwork_slab_deduction() {
     model.slab_thickness = 150.0;
     let mut slab_sec =
         SectionShape::RcSlab { thickness: 150.0 }.to_section(SectionId(2), "S15".into());
+    slab_sec.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     slab_sec.material = Some(MaterialId(0));
     model.sections.push(slab_sec);
     model.nodes.push(node(4, 0.0, 5_000.0, 3_500.0));
@@ -568,6 +562,7 @@ fn test_brace_length_and_weight() {
     };
     let a = shape.calc_area();
     let mut sec = shape.to_section(SectionId(2), "L-90x90x7".to_string());
+    sec.frame_use = Some(FrameSectionUse::Brace);
     sec.material = Some(MaterialId(2));
     model.sections.push(sec);
     model.materials.push(steel_material(2));
@@ -597,10 +592,11 @@ fn test_slab_quantity() {
     model.nodes.push(node(4, 0.0, 5_000.0, 3_500.0));
     model.nodes.push(node(5, 6_000.0, 5_000.0, 3_500.0));
     let slab_sec = sepika_core::ids::SectionId(model.sections.len() as u32);
-    model.sections.push(
-        sepika_core::section_shape::SectionShape::RcSlab { thickness: 150.0 }
-            .to_section(slab_sec, "S15".into()),
-    );
+    model.sections.push(Section {
+        frame_use: Some(sepika_core::model::FrameSectionUse::Slab),
+        ..sepika_core::section_shape::SectionShape::RcSlab { thickness: 150.0 }
+            .to_section(slab_sec, "S15".into())
+    });
     model.add_enclosed_slab_from_nodes(
         &[NodeId(2), NodeId(3), NodeId(5), NodeId(4)],
         SlabPlate {
@@ -637,7 +633,8 @@ fn test_wall_quantity_with_opening() {
         pwv_ratio: Some(0.0025),
         ps: 0.0025,
     };
-    let sec = shape.to_section(SectionId(2), "W20".to_string());
+    let mut sec = shape.to_section(SectionId(2), "W20".to_string());
+    sec.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     model.sections.push(sec);
     let mut wall = line_elem(4, 0, 1, 2);
     wall.kind = ElementKind::Wall;
@@ -685,7 +682,8 @@ fn test_wall_quantity_via_wall_plate_is_included() {
         pwv_ratio: None,
         ps: 0.0025,
     };
-    let sec = shape.to_section(SectionId(2), "W20".to_string());
+    let mut sec = shape.to_section(SectionId(2), "W20".to_string());
+    sec.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     model.sections.push(sec);
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(3), NodeId(2)],
@@ -739,7 +737,8 @@ fn test_attached_wall_plate_quantity_is_included_as_misc_wall() {
         pwv_ratio: None,
         ps: 0.0,
     };
-    let sec = shape.to_section(SectionId(2), "W15".to_string());
+    let mut sec = shape.to_section(SectionId(2), "W15".to_string());
+    sec.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     model.sections.push(sec);
     model.wall_plates.push(WallPlate {
         src_wall_detailing_confirmed: false,
@@ -1060,6 +1059,7 @@ fn test_formwork_plateless_no_deduction_attached_deducts() {
     let mut attached = rc_portal_model();
     let mut slab_sec =
         SectionShape::RcSlab { thickness: 150.0 }.to_section(SectionId(2), "S15".into());
+    slab_sec.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     slab_sec.material = Some(MaterialId(0));
     attached.sections.push(slab_sec);
     attached.slabs.push(Slab {
@@ -1326,7 +1326,7 @@ fn test_new_rc_rebar_unset_yields_zero_without_panic() {
 fn circular_rc_post_model(end_mm: [f64; 3]) -> Model {
     use sepika_core::ids::{SecondaryMemberId, StoryId};
     use sepika_core::model::{SecondaryMemberEnds, Story};
-    let section = with_rc_materials(
+    let mut section = with_rc_materials(
         SectionShape::RcColumnCircle {
             d: 400.0,
             rebar: RcCircleColumnRebar {
@@ -1341,6 +1341,7 @@ fn circular_rc_post_model(end_mm: [f64; 3]) -> Model {
         }
         .to_section(SectionId(0), "円形断面".into()),
     );
+    section.frame_use = Some(FrameSectionUse::Post);
     let mut lower = node(0, 0.0, 0.0, 0.0);
     lower.story = Some(StoryId(0));
     Model {
@@ -1416,6 +1417,7 @@ fn circular_rc_post_common_entry_uses_diameter_and_actual_length() {
             "円形断面"
         );
         model.unassigned_posts.clear();
+        model.sections[0].frame_use = Some(FrameSectionUse::Column);
         model.elements.push(line_elem(0, 0, 1, 0));
         let primary = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap();
         assert_circular_post_quantity(&primary);
@@ -1425,14 +1427,17 @@ fn circular_rc_post_common_entry_uses_diameter_and_actual_length() {
 }
 
 #[test]
-fn circular_rc_post_materialized_is_counted_once_in_both_directions() {
+fn circular_rc_post_complete_overlap_is_rejected_in_both_directions() {
     for (start, end) in [(0, 1), (1, 0)] {
         let mut model = circular_rc_post_model([0.0, 0.0, 3000.0]);
         model.unassigned_posts[0].end_offsets_mm = [[0.0; 3]; 2];
-        model.elements.push(line_elem(0, start, end, 0));
-        let q = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap();
-        assert_circular_post_quantity(&q);
-        assert_eq!(q.items[0].elem, Some(ElemId(0)));
+        let column = add_section_with_use(&mut model, 0, FrameSectionUse::Column);
+        model.elements.push(line_elem(0, start, end, column.0));
+        let error = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap_err();
+        assert!(
+            error.contains("448") && error.contains("完全に重複"),
+            "{error}"
+        );
     }
 }
 
@@ -1484,23 +1489,23 @@ fn secondary_rectangular_and_steel_paths_are_preserved() {
         },
     ] {
         model.sections[0] = with_rc_materials(shape.to_section(SectionId(0), "矩形".into()));
+        model.sections[0].frame_use = Some(FrameSectionUse::Post);
         let q = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap();
         assert!((q.items[0].concrete_m3 - 0.48).abs() < 1e-9);
         assert!((q.items[0].formwork_m2 - 4.8).abs() < 1e-9);
     }
     model.unassigned_beams = std::mem::take(&mut model.unassigned_posts);
     model.unassigned_beams[0].kind = SecondaryMemberKind::Beam;
+    model.sections[0].frame_use = Some(FrameSectionUse::Beam);
     let q = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap();
     assert_eq!(q.items[0].category, MemberCategory::Beam);
     assert!((q.items[0].concrete_m3 - 0.48).abs() < 1e-9);
     assert!((q.items[0].formwork_m2 - 3.6).abs() < 1e-9);
     model.elements.push(line_elem(0, 0, 1, 0));
-    assert_eq!(
+    assert!(
         try_compute_quantity_takeoff(&model, &QuantityCfg::default())
-            .unwrap()
-            .items
-            .len(),
-        1
+            .unwrap_err()
+            .contains("完全に重複")
     );
     model.elements.clear();
     for kind in [SecondaryMemberKind::Beam, SecondaryMemberKind::Post] {
@@ -1516,6 +1521,7 @@ fn secondary_rectangular_and_steel_paths_are_preserved() {
             flange_thick: 13.0,
         };
         let mut section = shape.to_section(SectionId(0), "鋼材".into());
+        section.frame_use = Some(kind.section_use());
         section.material = Some(MaterialId(0));
         model.sections[0] = section;
         model.materials[0] = steel_material(0);
@@ -1544,6 +1550,16 @@ fn circular_rc_post_without_endpoint_nodes_keeps_quantity_and_reports_unknown_st
     assert_eq!(q.totals_by_story()[0].0, "-");
 }
 
+fn add_section_with_use(model: &mut Model, from: usize, usage: FrameSectionUse) -> SectionId {
+    let mut section = model.sections[from].clone();
+    let id = SectionId(model.sections.len() as u32);
+    section.id = id;
+    section.name = usage.label().into();
+    section.frame_use = Some(usage);
+    model.sections.push(section);
+    id
+}
+
 fn contact_model() -> Model {
     let mut section = with_rc_materials(
         SectionShape::RcBeamRect {
@@ -1569,6 +1585,7 @@ fn contact_model() -> Model {
 fn contact_slab(model: &mut Model, span: [f64; 2], side: f64, t: f64, top: f64) {
     let sec = SectionId(model.sections.len() as u32);
     let mut section = SectionShape::RcSlab { thickness: t }.to_section(sec, "床".into());
+    section.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     section.material = Some(MaterialId(0));
     model.sections.push(section);
     let n = model.nodes.len() as u32;
@@ -1729,9 +1746,10 @@ fn beam_contact_rejects_unknown_invalid_and_unsupported_inputs() {
     );
     let mut model = contact_model();
     let sec = SectionId(1);
-    model
-        .sections
-        .push(SectionShape::RcSlab { thickness: 150.0 }.to_section(sec, "床".into()));
+    model.sections.push(Section {
+        frame_use: Some(sepika_core::model::FrameSectionUse::Slab),
+        ..SectionShape::RcSlab { thickness: 150.0 }.to_section(sec, "床".into())
+    });
     for (i, (x, y)) in [(0.0, 0.0), (3000.0, 2000.0), (0.0, 2000.0), (3000.0, 0.0)]
         .into_iter()
         .enumerate()
@@ -1772,6 +1790,7 @@ fn beam_contact_direct_support_span_secondary_and_vertical_union() {
     assert!((contact_formwork(&model) - 7.8).abs() <= 1e-9);
     let mut model = contact_model();
     model.elements.clear();
+    model.sections[0].frame_use = Some(FrameSectionUse::Beam);
     let secondary_ends = contact_secondary_ends(&mut model);
     model.unassigned_beams.push(SecondaryMember {
         display_local_axis: None,
@@ -1908,9 +1927,10 @@ fn beam_contact_nonconvex_slab_side_occupancy_is_local_to_contact_interval() {
         ),
     ] {
         let mut model = contact_model();
-        model
-            .sections
-            .push(SectionShape::RcSlab { thickness: 150.0 }.to_section(SectionId(1), "床".into()));
+        model.sections.push(Section {
+            frame_use: Some(sepika_core::model::FrameSectionUse::Slab),
+            ..SectionShape::RcSlab { thickness: 150.0 }.to_section(SectionId(1), "床".into())
+        });
         let mut boundary = Vec::new();
         for (x, y) in coords {
             let id = model.nodes.len() as u32;
@@ -1941,9 +1961,10 @@ fn beam_contact_three_node_primary_is_unavailable_without_negative_quantity() {
     let mut boundary = line_elem(1, 0, 1, 0);
     boundary.section = None;
     model.elements.push(boundary);
-    model
-        .sections
-        .push(SectionShape::RcSlab { thickness: 600.0 }.to_section(SectionId(1), "床".into()));
+    model.sections.push(Section {
+        frame_use: Some(sepika_core::model::FrameSectionUse::Slab),
+        ..SectionShape::RcSlab { thickness: 600.0 }.to_section(SectionId(1), "床".into())
+    });
     for side in [-1.0, 1.0] {
         model.slabs.push(Slab {
             id: SlabId(model.slabs.len() as u32),
@@ -1998,7 +2019,7 @@ fn beam_contact_unknown_beam_section_is_unavailable() {
                     id: sepika_core::ids::SecondaryMemberId(451),
                     kind: sepika_core::model::SecondaryMemberKind::Beam,
                     ends: sepika_core::model::SecondaryMemberEnds::Detached([
-                        [0.0, 0.0, 3000.0],
+                        [1000.0, 0.0, 3000.0],
                         [6000.0, 0.0, 3000.0],
                     ]),
                     section: Some(SectionId(999)),
@@ -2075,10 +2096,11 @@ fn beam_contact_uses_shared_mm_tolerance_and_ignores_unrelated_slope() {
 }
 
 #[test]
-fn beam_contact_non_nodal_secondary_is_counted_and_materialized_is_counted_once() {
+fn beam_contact_counts_non_nodal_secondary_and_rejects_complete_overlap() {
     use sepika_core::ids::SecondaryMemberId;
     let mut model = contact_model();
     model.elements[0].end_offsets_mm = [[0.0; 3]; 2];
+    let beam = add_section_with_use(&mut model, 0, FrameSectionUse::Beam);
     let secondary_ends = sepika_core::model::SecondaryMemberEnds::Detached([
         [0.0, 0.0, 3000.0],
         [6000.0, 0.0, 3000.0],
@@ -2088,18 +2110,21 @@ fn beam_contact_non_nodal_secondary_is_counted_and_materialized_is_counted_once(
         id: SecondaryMemberId(451),
         kind: SecondaryMemberKind::Beam,
         ends: secondary_ends,
-        section: Some(SectionId(0)),
+        section: Some(beam),
         name: "二次小梁451".into(),
         end_offsets_mm: [[0.0, 0.0, -300.0]; 2],
         gravity_end_shares: None,
     });
     contact_slab(&mut model, [0.0, 3000.0], 1.0, 150.0, 3000.0);
-    let q = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap();
-    assert!(!q.items.iter().any(|i| i.label == "二次小梁451"));
-    assert!((contact_formwork(&model) - 8.55).abs() <= 1e-9);
+    let error = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap_err();
+    assert!(
+        error.contains("451") && error.contains("完全に重複"),
+        "{error}"
+    );
     let mut model = contact_model();
     model.elements.clear();
     model.nodes.clear();
+    model.sections[0].frame_use = Some(FrameSectionUse::Beam);
     let secondary_ends = contact_secondary_ends(&mut model);
     model.unassigned_beams.push(SecondaryMember {
         display_local_axis: None,
@@ -2123,7 +2148,7 @@ fn beam_contact_non_nodal_secondary_is_counted_and_materialized_is_counted_once(
 }
 
 #[test]
-fn secondary_beam_materialization_ignores_display_offsets() {
+fn secondary_beam_overlap_ignores_display_offsets() {
     for (primary_offset, secondary_offset, expected_count, expected_concrete, expected_formwork) in [
         (-300.0, -300.0, 2, 2.16, 18.0),
         (-300.0, 0.0, 2, 2.16, 18.0),
@@ -2133,6 +2158,7 @@ fn secondary_beam_materialization_ignores_display_offsets() {
         for reverse_primary in [false, true] {
             for reverse_secondary in [false, true] {
                 let mut model = contact_model();
+                let beam = add_section_with_use(&mut model, 0, FrameSectionUse::Beam);
                 model.elements[0].end_offsets_mm = [[0.0, 0.0, primary_offset]; 2];
                 if reverse_primary {
                     model.elements[0].nodes.reverse();
@@ -2150,11 +2176,16 @@ fn secondary_beam_materialization_ignores_display_offsets() {
                             position,
                         },
                     )),
-                    section: Some(SectionId(0)),
+                    section: Some(beam),
                     end_offsets_mm: [[0.0, 0.0, secondary_offset]; 2],
                     ..Default::default()
                 });
-                let q = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap();
+                let result = try_compute_quantity_takeoff(&model, &QuantityCfg::default());
+                if primary_offset == 0.0 {
+                    assert!(result.unwrap_err().contains("完全に重複"));
+                    continue;
+                }
+                let q = result.unwrap();
                 assert_eq!(q.items.len(), expected_count);
                 assert_eq!(
                     q.items
@@ -2179,6 +2210,7 @@ fn secondary_beam_different_eccentricity_retains_contact_deduction_and_totals() 
             .unwrap()
             .totals();
         let mut positions = [0.0, 1.0];
+        let beam = add_section_with_use(&mut model, 0, FrameSectionUse::Beam);
         if reverse {
             positions.reverse();
         }
@@ -2191,7 +2223,7 @@ fn secondary_beam_different_eccentricity_retains_contact_deduction_and_totals() 
                     position,
                 }
             })),
-            section: Some(SectionId(0)),
+            section: Some(beam),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             ..Default::default()
         });
@@ -2215,8 +2247,9 @@ fn secondary_beam_different_eccentricity_retains_contact_deduction_and_totals() 
 }
 
 #[test]
-fn secondary_beam_materialization_rejects_duplicate_owners_regardless_of_display_offsets() {
+fn secondary_beam_overlap_is_reported_regardless_of_display_offsets() {
     let mut model = contact_model();
+    let beam = add_section_with_use(&mut model, 0, FrameSectionUse::Beam);
     model.elements.push(ElementData {
         id: ElemId(1),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
@@ -2230,7 +2263,7 @@ fn secondary_beam_materialization_rejects_duplicate_owners_regardless_of_display
                 [0.0, 0.0, 3000.0],
                 [6000.0, 0.0, 3000.0],
             ]),
-            section: Some(SectionId(0)),
+            section: Some(beam),
             end_offsets_mm: [[0.0, 0.0, offset]; 2],
             ..Default::default()
         });
@@ -2238,13 +2271,13 @@ fn secondary_beam_materialization_rejects_duplicate_owners_regardless_of_display
     assert!(
         try_compute_quantity_takeoff(&model, &QuantityCfg::default())
             .unwrap_err()
-            .contains("複数の二次部材")
+            .contains("完全に重複")
     );
     model.unassigned_beams[1].end_offsets_mm = [[0.0, 0.0, -300.0]; 2];
     assert!(
         try_compute_quantity_takeoff(&model, &QuantityCfg::default())
             .unwrap_err()
-            .contains("複数の二次部材")
+            .contains("完全に重複")
     );
 }
 
@@ -2257,6 +2290,7 @@ fn secondary_steel_beam_different_eccentricity_preserves_independent_weight() {
     model.sections[0].property_basis.area = sepika_core::model::PropertyBasis::Supplied;
     model.sections[0].rebar_material = None;
     model.sections[0].shear_rebar_material = None;
+    let beam = add_section_with_use(&mut model, 0, FrameSectionUse::Beam);
     model.unassigned_beams.push(SecondaryMember {
         id: SecondaryMemberId(792),
         kind: SecondaryMemberKind::Beam,
@@ -2264,7 +2298,7 @@ fn secondary_steel_beam_different_eccentricity_preserves_independent_weight() {
             [0.0, 0.0, 3000.0],
             [6000.0, 0.0, 3000.0],
         ]),
-        section: Some(SectionId(0)),
+        section: Some(beam),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         ..Default::default()
     });
@@ -2404,6 +2438,7 @@ fn directional_wall_quantity_fixture() -> Model {
         pwv_ratio: Some(0.002),
     }
     .to_section(SectionId(2), "W20".into());
+    section.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     section.material = Some(MaterialId(0));
     model.sections.push(section);
     model.add_enclosed_wall_plate_from_nodes(
@@ -2649,6 +2684,12 @@ fn nonnodal_beam_model() -> Model {
         }
         .to_section(SectionId(0), "B300x600".into()),
     );
+    model.sections[0].frame_use = Some(FrameSectionUse::Girder);
+    let mut sec = model.sections[0].clone();
+    sec.id = SectionId(1);
+    sec.name = "B300x600小梁".into();
+    sec.frame_use = Some(FrameSectionUse::Beam);
+    model.sections.push(sec);
     model.elements = vec![line_elem(0, 0, 1, 0), line_elem(1, 2, 3, 0)];
     model.unassigned_beams.push(SecondaryMember {
         display_local_axis: None,
@@ -2658,7 +2699,7 @@ fn nonnodal_beam_model() -> Model {
             support: SupportMemberId::Primary(ElemId(id)),
             position: 0.5,
         })),
-        section: Some(SectionId(0)),
+        section: Some(SectionId(1)),
         name: "小梁557".into(),
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
@@ -2713,7 +2754,7 @@ fn nonnodal_beam_three_end_modes_and_node_addition_preserve_independent_quantiti
         assert_eq!(
             secondary_557(&try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap())
                 .label,
-            "B300x600"
+            "B300x600小梁"
         );
     }
 }
@@ -2735,14 +2776,15 @@ fn nonnodal_rectangular_post_and_supplied_steel_area_use_actual_sloping_length()
             }
             .to_section(SectionId(0), "Post".into()),
         );
+        model.sections[0].frame_use = Some(FrameSectionUse::Post);
         let q = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap();
         assert!((q.items[0].concrete_m3 - 0.36).abs() < 1e-12);
         assert!((q.items[0].formwork_m2 - 4.2).abs() < 1e-12);
     }
     let mut model = nonnodal_beam_model();
-    model.sections[0].shape = None;
-    model.sections[0].area = 10000.0;
-    model.sections[0].property_basis.area = sepika_core::model::PropertyBasis::Supplied;
+    model.sections[1].shape = None;
+    model.sections[1].area = 10000.0;
+    model.sections[1].property_basis.area = sepika_core::model::PropertyBasis::Supplied;
     model.materials[0] = steel_material(0);
     let support = model.unassigned_beams[0].ends.anchors()[0];
     for ends in [
@@ -2759,7 +2801,7 @@ fn nonnodal_rectangular_post_and_supplied_steel_area_use_actual_sloping_length()
         assert_eq!(steel.length_m, 3.0);
         assert!((steel.weight_t - 0.2355).abs() < 1e-12);
     }
-    model.sections[0].material = None;
+    model.sections[1].material = None;
     let error = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap_err();
     assert!(
         error.contains("SecondaryMemberId(557)") && error.contains("材料"),
@@ -2781,7 +2823,7 @@ fn nonnodal_secondary_invalid_references_and_geometry_never_disappear() {
         );
     }
     let mut model = base.clone();
-    model.sections[0].material = Some(MaterialId(999));
+    model.sections[1].material = Some(MaterialId(999));
     assert!(
         try_compute_quantity_takeoff(&model, &QuantityCfg::default())
             .unwrap_err()
@@ -2876,7 +2918,7 @@ fn nonnodal_secondary_story_priority_conflict_and_recursive_support_preserve_qua
 }
 
 #[test]
-fn nonnodal_secondary_materialization_requires_unique_full_pair_section_use_and_material() {
+fn nonnodal_secondary_overlap_is_not_an_assignment_even_when_the_axis_matches() {
     let base = nonnodal_beam_model();
     for reverse in [false, true] {
         let mut model = base.clone();
@@ -2889,41 +2931,24 @@ fn nonnodal_secondary_materialization_requires_unique_full_pair_section_use_and_
         } else {
             line_elem(2, 4, 5, 0)
         });
-        let q = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap();
-        assert_eq!(q.items.iter().filter(|i| i.secondary.is_some()).count(), 0);
-        assert_eq!(q.items.len(), 3);
-        model.elements.push(line_elem(3, 4, 5, 0));
         let error = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap_err();
-        assert!(error.contains("557") && error.contains("複数"), "{error}");
-        model.elements.pop();
-        let mut other = model.sections[0].clone();
-        other.id = SectionId(1);
-        other.name = "異断面".into();
-        model.sections.push(other);
-        model.elements[2].section = Some(SectionId(1));
-        let error = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap_err();
-        assert!(error.contains("557") && error.contains("一致"), "{error}");
-        model.elements[2].section = Some(SectionId(0));
-        model.sections[0].shape = None;
-        model.sections[0].frame_use = Some(FrameSectionUse::Column);
         assert!(
-            try_compute_quantity_takeoff(&model, &QuantityCfg::default())
-                .unwrap_err()
-                .contains("557")
+            error.contains("557") && error.contains("完全に重複"),
+            "{error}"
         );
     }
 }
 
 #[test]
-fn secondary_overflow_is_id_error_before_and_after_materialization() {
-    for materialized in [false, true] {
+fn secondary_extreme_quantity_and_complete_overlap_report_separate_reasons() {
+    for overlap in [false, true] {
         let mut model = nonnodal_beam_model();
-        model.sections[0].shape = None;
-        model.sections[0].area = 1e306;
-        model.sections[0].property_basis.area = sepika_core::model::PropertyBasis::Supplied;
+        model.sections[1].shape = None;
+        model.sections[1].area = 1e306;
+        model.sections[1].property_basis.area = sepika_core::model::PropertyBasis::Supplied;
         model.materials[0] = steel_material(0);
         model.materials[0].density = 0.0;
-        if materialized {
+        if overlap {
             model.nodes.extend([
                 node(4, 1500.0, 0.0, 3000.0),
                 node(5, 1500.0, 3000.0, 3000.0),
@@ -2932,21 +2957,25 @@ fn secondary_overflow_is_id_error_before_and_after_materialization() {
         }
         let error = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap_err();
         assert!(
-            error.contains("SecondaryMemberId(557)") && error.contains("有限範囲"),
+            if overlap {
+                error.contains("557") && error.contains("完全に重複")
+            } else {
+                error.contains("SecondaryMemberId(557)") && error.contains("有限範囲")
+            },
             "{error}"
         );
     }
 }
 
 #[test]
-fn nonnodal_secondary_section_material_is_preserved_and_inconsistent_section_is_rejected() {
+fn nonnodal_secondary_section_material_is_preserved_without_sharing_primary_section() {
     let mut model = nonnodal_beam_model();
     let mut fc30 = rc_material(2);
     fc30.name = "Fc30".into();
     fc30.fc = Some(30.0);
     model.materials.push(fc30);
     let sid = SectionId(model.sections.len() as u32);
-    let mut alternate = model.sections[0].clone();
+    let mut alternate = model.sections[1].clone();
     alternate.id = sid;
     alternate.material = Some(MaterialId(2));
     model.sections.push(alternate);
@@ -2974,22 +3003,18 @@ fn nonnodal_secondary_section_material_is_preserved_and_inconsistent_section_is_
     model.elements.push(line_elem(2, 4, 5, 0));
     let error = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap_err();
     assert!(
-        error.contains("557") && error.contains("解決材料"),
+        error.contains("557") && error.contains("完全に重複"),
         "{error}"
     );
-    model.elements[2].section = Some(sid);
-    let q = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap();
-    assert_eq!(q.items.len(), 3);
-    assert!(q.items.iter().all(|i| i.secondary.is_none()));
 }
 
 #[test]
-fn materialized_secondary_contact_reversal_uses_same_union_as_primary() {
+fn complete_secondary_overlap_remains_an_error_with_floor_contact_and_reversal() {
     for reverse in [false, true] {
         let mut model = contact_model();
         model.elements[0].end_offsets_mm = [[0.0; 3]; 2];
         contact_slab(&mut model, [0.0, 3000.0], 1.0, 150.0, 3000.0);
-        let before = contact_formwork(&model);
+        assert!(contact_formwork(&model) > 0.0);
         let mut ends = [[0.0, 0.0, 3000.0], [6000.0, 0.0, 3000.0]];
         if reverse {
             ends.reverse();
@@ -3004,27 +3029,22 @@ fn materialized_secondary_contact_reversal_uses_same_union_as_primary() {
             end_offsets_mm: [[0.0, 0.0, -300.0]; 2],
             gravity_end_shares: None,
         });
-        assert!((contact_formwork(&model) - before).abs() < 1e-12);
+        let reason = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap_err();
+        assert!(
+            reason.contains("557") && reason.contains("完全に重複"),
+            "{reason}"
+        );
     }
 }
 
 #[test]
-fn materialized_secondary_story_uses_unique_support_instead_of_first_nearby_node() {
+fn secondary_overlap_does_not_depend_on_story_affiliation() {
     let mut model = nonnodal_beam_model();
     model.nodes.extend([
         node(4, 1500.0, 0.0, 3000.0),
         node(5, 1500.0, 3000.0, 3000.0),
     ]);
     model.elements.push(line_elem(2, 4, 5, 0));
-    let q = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap();
-    assert_eq!(
-        q.items
-            .iter()
-            .find(|i| i.elem == Some(ElemId(2)))
-            .unwrap()
-            .story,
-        "1F"
-    );
     let mut story = model.stories[0].clone();
     story.id = StoryId(1);
     story.name = "2F".into();
@@ -3036,19 +3056,11 @@ fn materialized_secondary_story_uses_unique_support_instead_of_first_nearby_node
         near.story = Some(order[1]);
         model.nodes.push(near);
         model.nodes[1].story = Some(StoryId(1));
-        let q = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap();
-        assert_eq!(
-            q.items
-                .iter()
-                .find(|i| i.elem == Some(ElemId(2)))
-                .unwrap()
-                .story,
-            "-"
+        let error = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap_err();
+        assert!(
+            error.contains("557") && error.contains("完全に重複"),
+            "{error}"
         );
-        assert!(q
-            .notes
-            .iter()
-            .any(|n| n.contains("557") && n.contains("階帰属未確定")));
     }
 }
 
@@ -3056,7 +3068,7 @@ fn materialized_secondary_story_uses_unique_support_instead_of_first_nearby_node
 fn secondary_invalid_lip_channel_reports_member_id_and_dimension_cause() {
     for thick in [0.0, -2.0, f64::NAN] {
         let mut model = nonnodal_beam_model();
-        model.sections[0].shape = Some(SectionShape::SteelLipChannel {
+        model.sections[1].shape = Some(SectionShape::SteelLipChannel {
             height: 200.0,
             width: 75.0,
             lip: 20.0,
@@ -3076,7 +3088,7 @@ fn invalid_lip_channel_is_rejected_for_primary_and_unreferenced_sections() {
         let section_id = if referenced {
             SectionId(0)
         } else {
-            SectionId(1)
+            SectionId(model.sections.len() as u32)
         };
         if referenced {
             model.unassigned_beams.clear();
@@ -3108,15 +3120,16 @@ fn automatic_wall_quantity_requires_the_immediate_floor_input() {
         .enumerate()
         .map(|(i, fl)| Story::new(StoryId(i as u32), format!("{i}F"), Some(fl), Some(0.0)))
         .collect();
-    model.sections.push(
-        SectionShape::RcWall {
+    model.sections.push(Section {
+        frame_use: Some(sepika_core::model::FrameSectionUse::Wall),
+        ..SectionShape::RcWall {
             thickness: 150.0,
             pwh_ratio: None,
             pwv_ratio: None,
             ps: 0.0,
         }
-        .to_section(SectionId(2), "W15".into()),
-    );
+        .to_section(SectionId(2), "W15".into())
+    });
     model.wall_plates.push(WallPlate {
         src_wall_detailing_confirmed: false,
         src_steel_plate: None,
@@ -3260,10 +3273,12 @@ fn 梁の実材軸と床の独立した鉛直偏心から接触上下端を求�
                     .to_section(SectionId(0), "SRC梁".into()),
                 );
                 model.sections[0].steel_material = Some(MaterialId(2));
+                model.sections[0].frame_use = Some(FrameSectionUse::Girder);
                 model.materials.push(steel_material(2));
             }
             if secondary {
                 model.elements.clear();
+                model.sections[0].frame_use = Some(FrameSectionUse::Beam);
                 let ends = contact_secondary_ends(&mut model);
                 model.unassigned_beams.push(SecondaryMember {
                     display_local_axis: None,
@@ -3357,6 +3372,7 @@ fn 梁実配置の未解決理由と未対応断面姿勢を数量に残す() {
         let mut model = contact_model();
         if secondary {
             model.elements.clear();
+            model.sections[0].frame_use = Some(FrameSectionUse::Beam);
             let ends = contact_secondary_ends(&mut model);
             model.unassigned_beams.push(SecondaryMember {
                 display_local_axis: None,
@@ -3390,6 +3406,7 @@ fn 梁実配置の未解決理由と未対応断面姿勢を数量に残す() {
     }
     let mut detached = contact_model();
     detached.elements.clear();
+    detached.sections[0].frame_use = Some(FrameSectionUse::Beam);
     detached.unassigned_beams.push(SecondaryMember {
         display_local_axis: None,
         id: SecondaryMemberId(789),

@@ -11,6 +11,15 @@ pub enum SecondaryMemberKind {
     Post,
 }
 
+impl SecondaryMemberKind {
+    pub fn section_use(self) -> FrameSectionUse {
+        match self {
+            Self::Beam => FrameSectionUse::Beam,
+            Self::Post => FrameSectionUse::Post,
+        }
+    }
+}
+
 /// 二次部材の端部支持条件。
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
@@ -147,7 +156,7 @@ fn point_on_axis_interior(p: [f64; 3], a: [f64; 3], b: [f64; 3], tol: f64) -> Op
     (s > tol && s < len - tol).then_some((t, d))
 }
 
-/// 実部材化していない二次部材小梁の材軸。
+/// 二次部材小梁の材軸。
 #[derive(Clone, Copy, Debug)]
 pub struct SecondaryBeamAxis {
     /// 対応する二次部材の安定 ID。
@@ -219,14 +228,11 @@ impl Model {
         })
     }
 
-    /// 実部材化していない二次部材小梁の基準材軸を集める。
+    /// 二次部材小梁の基準材軸を集める。
     pub fn secondary_beam_axes(&self) -> Vec<SecondaryBeamAxis> {
         let mut out = Vec::new();
         for sm in self.beams() {
             if sm.kind != SecondaryMemberKind::Beam {
-                continue;
-            }
-            if self.secondary_member_materialized(sm) {
                 continue;
             }
             let Some((a, b, len)) = self.secondary_member_axis(sm) else {
@@ -323,49 +329,79 @@ impl Model {
         (len > 1e-9).then_some((p0, p1, len))
     }
 
-    /// 基準端点が丸め誤差（1e-6mm）内で一致する2節点 `Beam` と、断面・用途・解決主材料が一致するとき実部材化済み。
-    /// 実部材化先は偏心0を要し、小梁・間柱の表示偏心は比較しない。材端の順序は問わない。
-    pub fn secondary_member_materialized(&self, sm: &SecondaryMember) -> bool {
-        self.matches_materialized_secondary(sm, &self.elements)
+    /// 二次部材と実材軸の両端 [mm] が一致する主架構曲げ線材。両端の順序と表示専用偏心は問わない。
+    pub fn secondary_primary_overlap(&self, sm: &SecondaryMember) -> Option<ElemId> {
+        self.secondary_primary_overlap_where(sm, |_| true)
     }
 
-    fn matches_materialized_secondary(
-        &self,
-        sm: &SecondaryMember,
-        elements: &[ElementData],
-    ) -> bool {
-        let Some(section) = sm.section.and_then(|id| self.section(id)) else {
-            return false;
-        };
-        let expected_use = match sm.kind {
-            SecondaryMemberKind::Beam => FrameSectionUse::Girder,
-            SecondaryMemberKind::Post => FrameSectionUse::Column,
-        };
-        if section.frame_use != Some(expected_use) {
-            return false;
-        }
-        let Some(material) = self.secondary_material(sm) else {
-            return false;
-        };
-        let Some((a, b)) = self.secondary_member_end_points(sm) else {
-            return false;
-        };
-        elements.iter().any(|element| {
-            if element.kind != ElementKind::Beam
-                || element.nodes.len() != 2
-                || element.section != Some(section.id)
-                || element.end_offsets_mm != [[0.0; 3]; 2]
-                || self.element_material(element).map(|m| m.id) != Some(material.id)
-            {
-                return false;
-            }
-            let (Some(p), Some(q)) = (self.node(element.nodes[0]), self.node(element.nodes[1]))
-            else {
+    /// 二次部材と両端の実位置が一致する、対応する版の主架構境界。
+    pub fn secondary_boundary_overlap(&self, sm: &SecondaryMember) -> Option<ElemId> {
+        self.secondary_primary_overlap_where(sm, |id| {
+            let support = SupportMemberId::Primary(id);
+            let Some(element) = self.element(id) else {
                 return false;
             };
-            let equal = |left, right| crate::geom::vec3::dist(left, right) <= 1e-6;
-            (equal(a, p.coord) && equal(b, q.coord)) || (equal(a, q.coord) && equal(b, p.coord))
+            let on_boundary = |nodes: &[NodeId]| {
+                nodes
+                    .iter()
+                    .zip(nodes.iter().cycle().skip(1))
+                    .any(|(a, b)| {
+                        element.nodes.as_slice() == [*a, *b] || element.nodes.as_slice() == [*b, *a]
+                    })
+            };
+            match sm.kind {
+                SecondaryMemberKind::Beam => {
+                    self.floor_assignment_regions
+                        .regions
+                        .iter()
+                        .any(|r| r.boundary.iter().any(|e| e.support == support))
+                        || self.floor_regions.iter().any(|r| on_boundary(&r.boundary))
+                }
+                SecondaryMemberKind::Post => {
+                    self.wall_assignment_regions
+                        .regions
+                        .iter()
+                        .any(|r| r.boundary.iter().any(|e| e.support == support))
+                        || self.wall_regions.iter().any(|r| on_boundary(&r.boundary))
+                }
+            }
         })
+    }
+
+    fn secondary_primary_overlap_where(
+        &self,
+        sm: &SecondaryMember,
+        includes: impl Fn(ElemId) -> bool,
+    ) -> Option<ElemId> {
+        use crate::geom::vec3::{add, dist};
+        let (a, b, _) = self.secondary_member_axis(sm)?;
+        let equal = |p, q| dist(p, q) <= 1e-6;
+        self.elements.iter().find_map(|element| {
+            if !element.kind.is_primary_frame_support() || element.nodes.len() != 2 {
+                return None;
+            }
+            let p = add(
+                self.node(element.nodes[0])?.coord,
+                element.end_offsets_mm[0],
+            );
+            let q = add(
+                self.node(element.nodes[1])?.coord,
+                element.end_offsets_mm[1],
+            );
+            ((equal(a, p) && equal(b, q) || equal(a, q) && equal(b, p)) && includes(element.id))
+                .then_some(element.id)
+        })
+    }
+
+    /// 二次部材を主架構と別に計上できない場合は、両方の ID と理由を返す。
+    pub fn validate_secondary_primary_overlap(&self, sm: &SecondaryMember) -> Result<(), String> {
+        if let Some(id) = self.secondary_primary_overlap(sm) {
+            return Err(format!(
+                "二次部材 {} と主架構部材 {} は両端の実位置が完全に重複しています",
+                sm.id.0, id.0
+            ));
+        }
+        Ok(())
     }
 
     /// 点 `p` が主架構または他の二次部材の内法に幾何的に載るか。`exclude` の部材は除く。

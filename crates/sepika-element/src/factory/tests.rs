@@ -126,6 +126,7 @@ fn elastic_wall_girder_model() -> Model {
         ps: 0.0025,
     }
     .to_section(SectionId(2), "W1".into());
+    wall_section.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     wall_section.material = Some(MaterialId(0));
     model.sections.push(wall_section);
     let girder = ElementData {

@@ -819,6 +819,7 @@ fn src_physical_self_weight_shares_inertial_mass_while_design_dl_distribution_is
     let kind = ElementKind::Beam;
     let mut model = src_fixture(0, 400.0);
     model.elements[0].kind = kind;
+    model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
     let (nodal, member) =
         sepika_load::self_weight::self_weight_case_content(&model, &LoadCfg::default()).unwrap();
     assert!(nodal.is_empty());

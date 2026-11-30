@@ -58,10 +58,16 @@ fn fixture() -> Model {
         pwv_ratio: None,
     }
     .to_section(SectionId(2), "壁t150".into());
+    wall.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     wall.material = Some(MaterialId(1));
     wall.shape = None;
     wall.property_basis.area = sepika_core::model::PropertyBasis::Supplied;
     model.sections.push(wall);
+    let mut beam = model.sections[0].clone();
+    beam.id = SectionId(3);
+    beam.name = "小梁".into();
+    beam.frame_use = Some(FrameSectionUse::Beam);
+    model.sections.push(beam);
     for (i, coord) in [
         [0., 0., 0.],
         [4000., 0., 0.],
@@ -136,7 +142,7 @@ fn fixture() -> Model {
                 position: 1.,
             },
         ]),
-        section: Some(SectionId(0)),
+        section: Some(SectionId(3)),
         ..Default::default()
     });
     model.rebuild_assignment_regions().unwrap();

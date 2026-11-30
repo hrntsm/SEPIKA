@@ -176,6 +176,10 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
         combinations: Vec::new(),
         reasons: Vec::new(),
     };
+    if let Err(reason) = model.validate_secondary_primary_overlap(sm) {
+        result.reasons.push(reason);
+        return result;
+    }
     let Some(input) = input else {
         result.reasons.push("間柱検定条件が未設定です".into());
         return result;
@@ -187,10 +191,8 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
     {
         result.reasons.push("壁領域に所属していません".into());
     }
-    if sm.is_detached() || model.secondary_member_materialized(sm) {
-        result
-            .reasons
-            .push("支持先未解決または全体解析の実部材であるため独立検定対象外です".into());
+    if sm.is_detached() {
+        result.reasons.push("支持先が未解決です".into());
     }
     if sm.is_cantilever() && input.lateral_support != PostLateralSupport::FixedStart {
         result
@@ -208,6 +210,10 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
         result.reasons.push("断面が未設定です".into());
         return result;
     };
+    if let Err(reason) = sec.require_use(sepika_core::model::FrameSectionUse::Post) {
+        result.reasons.push(reason);
+        return result;
+    }
     let Some(mat) = model.secondary_material(sm) else {
         result.reasons.push("材料が未設定です".into());
         return result;
@@ -316,7 +322,7 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
                     );
                     gravity_valid = false;
                 } else {
-                    let transfer = sepika_load::cascade::solve(
+                    let transfer = sepika_load::cascade::solve_for_design(
                         model,
                         |s| match case.kind {
                             LoadCaseKind::Dead => model.slab_dead_intensity(s),
@@ -333,6 +339,11 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
                         case.kind == LoadCaseKind::Dead,
                     );
                     match transfer {
+                        Ok(t) if t.member_support_error(sm.id).is_some() => {
+                            let reason = t.member_support_error(sm.id).unwrap();
+                            c.reasons.push(format!("鉛直荷重伝達: {reason}"));
+                            gravity_valid = false;
+                        }
                         Ok(t) => {
                             if !t.cyclic.is_empty()
                                 || !t.invalid_end_shares.is_empty()
@@ -1309,7 +1320,7 @@ mod tests {
         let mut m = fixture::steel_post_model();
         let mut sec = crate::steel::test_support::h_section(200.0, 100.0, 6.0, 8.0);
         sec.material = Some(sepika_core::ids::MaterialId(0));
-        sec.frame_use = Some(sepika_core::model::FrameSectionUse::Column);
+        sec.frame_use = Some(sepika_core::model::FrameSectionUse::Post);
         m.sections[0] = sec;
         let base = run(&m);
         m.post_design_inputs[0].lateral_buckling_length_mm = Some(10000.0);
@@ -1332,10 +1343,25 @@ mod tests {
     fn incoming_secondary_reaction_is_counted_once_and_changes_axial_force_at_its_position() {
         use sepika_core::{ids::*, model::*};
         let mut m = fixture::steel_post_model();
+        let mut beam = m.sections[1].clone();
+        beam.id = SectionId(3);
+        beam.name = "B1".into();
+        beam.frame_use = Some(FrameSectionUse::Beam);
+        m.sections.push(beam);
+        let joint = NodeId(4);
+        let mut node = m.nodes[1].clone();
+        node.id = joint;
+        node.coord[2] = 1500.0;
+        m.nodes.push(node);
+        let mut upper = m.elements[3].clone();
+        upper.id = ElemId(4);
+        upper.nodes[0] = joint;
+        m.elements[3].nodes[1] = joint;
+        m.elements.push(upper);
         m.unassigned_beams.push(SecondaryMember {
             id: SecondaryMemberId(1),
             kind: SecondaryMemberKind::Beam,
-            section: Some(SectionId(1)),
+            section: Some(SectionId(3)),
             ends: SecondaryMemberEnds::Supported([
                 SecondaryMemberAnchor {
                     support: SupportMemberId::Secondary(SecondaryMemberId(0)),
@@ -1343,7 +1369,7 @@ mod tests {
                 },
                 SecondaryMemberAnchor {
                     support: SupportMemberId::Primary(ElemId(3)),
-                    position: 0.5,
+                    position: 1.0,
                 },
             ]),
             name: "架け側".into(),
@@ -1354,7 +1380,10 @@ mod tests {
         assert!(!r.complete());
         let c = &r.combinations[0];
         // 鉄骨線重量0.356704 N/mm、架け側の面間自重区間800 mmの半分142.6816 Nを受ける。
-        assert!((c.gravity_reactions.unwrap().iter().sum::<f64>() - 1212.7936).abs() < 1e-6);
+        let reactions = c
+            .gravity_reactions
+            .unwrap_or_else(|| panic!("{:?}", c.reasons));
+        assert!((reactions.iter().sum::<f64>() - 1212.7936).abs() < 1e-6);
         let forces: Vec<_> = c
             .positions
             .iter()

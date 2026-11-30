@@ -64,7 +64,7 @@ fn gui_direction_edit_save_undo_and_material_edit_invalidate_previous_analysis()
         app.apply_model_edit(Box::new(sepika_edit::EditSectionShape {
             section: SectionId(2),
             new_shape: edited.clone(),
-            frame_use: None
+            frame_use: Some(sepika_core::model::FrameSectionUse::Wall)
         }))
     );
     assert!(app.core.scoped.staleness.results_stale && app.core.scoped.staleness.preparation_stale);
@@ -457,7 +457,7 @@ fn directional_wall_quantity_model_edit_csv_gui_and_ovika_keep_independent_value
             app.apply_model_edit(Box::new(sepika_edit::EditSectionShape {
                 section: SectionId(2),
                 new_shape: shape,
-                frame_use: None
+                frame_use: Some(sepika_core::model::FrameSectionUse::Wall)
             }))
         );
         let after = wall_quantity(&app.core.model);
@@ -654,7 +654,7 @@ fn quantity_ratio_fixture() -> Model {
         steel_manufacture: Default::default(),
     }
     .to_section(SectionId(3), "SRC小梁".into());
-    src.frame_use = rc.frame_use;
+    src.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
     src.material = rc.material;
     src.rebar_material = rc.rebar_material;
     src.shear_rebar_material = rc.shear_rebar_material;
@@ -678,6 +678,7 @@ fn quantity_ratio_fixture() -> Model {
     let slab_section = SectionId(4);
     let mut section =
         SectionShape::RcSlab { thickness: 150.0 }.to_section(slab_section, "床断面".into());
+    section.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     section.material = Some(MaterialId(0));
     model.sections.push(section);
     let plate = SlabPlate {

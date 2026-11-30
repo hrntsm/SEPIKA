@@ -245,7 +245,10 @@ fn changing_section_kind_dimensions_or_use_redefines_properties() {
         d: 700.0,
         rebar: beam_rebar(),
     };
-    for (edited, frame_use) in [(rc_beam, Some(Girder)), (original.clone(), None)] {
+    for (edited, frame_use) in [
+        (rc_beam, Some(Girder)),
+        (original.clone(), Some(FrameSectionUse::Beam)),
+    ] {
         let mut model = model_with_direct_section_properties(&original, Girder);
         edit_section(&mut model, edited.clone(), frame_use);
         let section = &model.sections[0];

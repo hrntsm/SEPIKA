@@ -313,7 +313,7 @@ pub fn member_orientation(model: &Model, elem: &ElementData) -> Option<MemberOri
     match section.frame_use? {
         FrameSectionUse::Column => Some(MemberOrientation::Column),
         FrameSectionUse::Girder => Some(MemberOrientation::Beam),
-        FrameSectionUse::Brace => None,
+        _ => None,
     }
 }
 
@@ -1380,7 +1380,7 @@ fn resolve_panel_joint_impl<'a>(
             Some(FrameSectionUse::Column) => columns.push(e),
             Some(FrameSectionUse::Girder) => beams.push(e),
             Some(FrameSectionUse::Brace) => {}
-            None => unidentified.push(e),
+            _ => unidentified.push(e),
         }
     }
     if columns.is_empty()

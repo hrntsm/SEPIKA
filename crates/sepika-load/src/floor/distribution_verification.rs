@@ -5,11 +5,11 @@ use super::tests::{make_rect_slab_model, make_square_slab_model, polygon_slab_mo
 use super::*;
 use sepika_core::geom::polygon as geom_polygon;
 use sepika_core::geom::polygon::area_xy;
-use sepika_core::ids::{ElemId, FloorRegionId, NodeId, SecondaryMemberId, SlabId};
+use sepika_core::ids::{ElemId, FloorRegionId, NodeId, SecondaryMemberId, SectionId, SlabId};
 use sepika_core::model::{
     AreaLoad, DistributionMethod, ElementData, ElementKind, EndCondition, FloorRegion, ForceRegime,
-    LocalAxis, Node, SecondaryMember, SecondaryMemberAnchor, SecondaryMemberEnds,
-    SecondaryMemberKind, SlabPlate, SupportMemberId,
+    FrameSectionUse, LocalAxis, Node, SecondaryMember, SecondaryMemberAnchor, SecondaryMemberEnds,
+    SecondaryMemberKind, Section, SlabPlate, SupportMemberId,
 };
 
 /// 格子の最大辺長 [mm]。
@@ -312,7 +312,7 @@ fn beam_floor_model(w: f64) -> (Model, SlabId, SlabId) {
         id: ElemId(id),
         kind: ElementKind::Beam,
         nodes: [NodeId(i), NodeId(j)].into_iter().collect(),
-        section: None,
+        section: Some(SectionId(0)),
         local_axis: LocalAxis {
             ref_vector: [0.0, 0.0, 1.0],
         },
@@ -365,12 +365,22 @@ fn beam_floor_model(w: f64) -> (Model, SlabId, SlabId) {
                 position: 3500.0 / 6000.0,
             },
         ]),
-        section: None,
+        section: Some(SectionId(1)),
         name: "J".into(),
     }];
     let mut model = Model {
         nodes,
         elements,
+        sections: vec![
+            Section {
+                frame_use: Some(FrameSectionUse::Girder),
+                ..Section::zero(SectionId(0), "G".into())
+            },
+            Section {
+                frame_use: Some(FrameSectionUse::Beam),
+                ..Section::zero(SectionId(1), "J".into())
+            },
+        ],
         floor_regions: vec![region],
         ..Default::default()
     };

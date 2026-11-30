@@ -315,7 +315,9 @@ pub(crate) fn wall_section_selectable(
     model: &sepika_core::model::Model,
     section: &sepika_core::model::Section,
 ) -> bool {
-    section.thickness.is_some_and(|t| t > 0.0) && !model.wall_section_uses_steel(section)
+    section.frame_use == Some(sepika_core::model::FrameSectionUse::Wall)
+        && section.thickness.is_some_and(|t| t > 0.0)
+        && !model.wall_section_uses_steel(section)
 }
 
 pub(crate) fn set_wall_plate_section(app: &mut App, id: WallPlateId, section: Option<SectionId>) {
@@ -1417,7 +1419,7 @@ fn add_enclosed_form(ui: &mut egui::Ui, app: &mut App) {
     struct RegionRow {
         id: WallPlateAssignmentRegionId,
         assignment: PlateAssignment<WallPlateId>,
-        nodes: usize,
+        vertices: usize,
     }
     let rows: Vec<RegionRow> = app
         .core
@@ -1428,17 +1430,17 @@ fn add_enclosed_form(ui: &mut egui::Ui, app: &mut App) {
         .map(|region| RegionRow {
             id: region.id,
             assignment: region.assignment,
-            nodes: app
+            vertices: app
                 .core
                 .model
-                .wall_assignment_region_nodes(region.id)
+                .wall_assignment_region_coords(region.id)
                 .map(|n| n.len())
                 .unwrap_or(0),
         })
         .collect();
 
     if rows.is_empty() {
-        ui.label("壁版割当領域がありません。柱・梁・間柱を配置し準備計算を実行してください");
+        ui.label("壁版割当領域がありません。間柱の「配置領域の候補を追加」で、準備計算をせずに候補を追加できます。");
         return;
     }
 
@@ -1458,7 +1460,7 @@ fn add_enclosed_form(ui: &mut egui::Ui, app: &mut App) {
                     PlateAssignment::NoPlate => ui.label("版なし"),
                     PlateAssignment::Plate(pid) => ui.label(format!("壁版 N{}", pid.0)),
                 };
-                ui.label(format!("{} 節点", row.nodes));
+                ui.label(format!("{} 頂点", row.vertices));
                 ui.horizontal(|ui| match row.assignment {
                     PlateAssignment::Plate(_) => {
                         if ui.button("版なし").clicked() {
@@ -1469,7 +1471,7 @@ fn add_enclosed_form(ui: &mut egui::Ui, app: &mut App) {
                         }
                     }
                     PlateAssignment::Unset | PlateAssignment::NoPlate => {
-                        let enabled = row.nodes >= 3;
+                        let enabled = row.vertices >= 3;
                         if ui
                             .add_enabled(enabled, egui::Button::new("割当"))
                             .on_hover_text("この領域へ壁版を割り当てます")
@@ -2017,6 +2019,7 @@ mod tests {
     fn assert_section_change_preserves_selection(selected_plate: WallPlateId) {
         let (mut model, ids) = plate_model();
         let mut section = crate::sample::portal_frame().sections[0].clone();
+        section.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
         section.thickness = Some(180.0);
         model.sections.push(section.clone());
         section.id = SectionId(1);
@@ -2054,6 +2057,7 @@ mod tests {
         model
             .sections
             .push(crate::sample::portal_frame().sections[0].clone());
+        model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
         for id in 0..2 {
             add_distinct_wall(&mut model, &ids, id, (id == 1).then_some(SectionId(0)));
         }
@@ -2085,6 +2089,7 @@ mod tests {
         model
             .sections
             .push(crate::sample::portal_frame().sections[0].clone());
+        model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
         for id in 0..2 {
             add_distinct_wall(&mut model, &ids, id, (id == 1).then_some(SectionId(0)));
         }
@@ -2110,6 +2115,7 @@ mod tests {
         model
             .sections
             .push(crate::sample::portal_frame().sections[0].clone());
+        model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
         for id in 0..2 {
             add_distinct_wall(&mut model, &ids, id, Some(SectionId(0)));
         }

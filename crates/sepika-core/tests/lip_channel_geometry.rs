@@ -96,6 +96,7 @@ fn assert_rejected_at_all_result_entries(shape: &SectionShape, expected: &str) {
     }
     let mut section =
         lip_channel(150.0, 75.0, 20.0, 2.3).to_section(SectionId(0), "LC-invalid".into());
+    section.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
     section.shape = Some(shape.clone());
     section.property_basis = SectionPropertyBasis::default();
     assert!(section

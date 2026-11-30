@@ -161,6 +161,11 @@ pub(crate) fn enumerate_self_weight(
             });
             continue;
         }
+        if elem.kind.is_weight_frame() || matches!(elem.kind, ElementKind::Brace { .. }) {
+            model
+                .validate_element_section_usage(elem)
+                .map_err(|e| e.to_string())?;
+        }
         let coating_per_length = crate::fireproof::primary_line_weight(model, elem)?;
         let girder_weight = crate::self_weight::girder_self_weight_breakdown(model, elem)?;
 
@@ -187,7 +192,7 @@ pub(crate) fn enumerate_self_weight(
                 let is_vertical = is_vertical_pair(ci, cj);
                 let is_column = elem.kind.is_weight_frame()
                     && elem.nodes.len() == 2
-                    && sec.frame_use != Some(sepika_core::model::FrameSectionUse::Girder)
+                    && sec.frame_use == Some(sepika_core::model::FrameSectionUse::Column)
                     && is_vertical;
                 let is_concrete = mat.fc.is_some();
                 let is_cft = matches!(
@@ -223,23 +228,37 @@ pub(crate) fn enumerate_self_weight(
                         .unwrap_or(&[]);
                     let has_column_below = adj_at_bottom.iter().any(|&idx| {
                         let e2 = &model.elements[idx];
-                        e2.id != elem.id && e2.kind.is_weight_frame() && e2.nodes.len() == 2 && {
-                            let (a, b) = (
-                                model.nodes[e2.nodes[0].index()].coord,
-                                model.nodes[e2.nodes[1].index()].coord,
-                            );
-                            is_vertical_pair(a, b) && {
-                                let other = if e2.nodes[0] == bottom_id { b } else { a };
-                                other[2] < bottom_z - LEVEL_TOL_MM
+                        e2.id != elem.id
+                            && e2.kind.is_weight_frame()
+                            && e2.nodes.len() == 2
+                            && model.element_section(e2).is_some_and(|s| {
+                                s.frame_use == Some(sepika_core::model::FrameSectionUse::Column)
+                            })
+                            && {
+                                let (a, b) = (
+                                    model.nodes[e2.nodes[0].index()].coord,
+                                    model.nodes[e2.nodes[1].index()].coord,
+                                );
+                                is_vertical_pair(a, b) && {
+                                    let other = if e2.nodes[0] == bottom_id { b } else { a };
+                                    other[2] < bottom_z - LEVEL_TOL_MM
+                                }
                             }
-                        }
                     });
                     if !has_column_below {
                         max_depth = adj_at_bottom
                             .iter()
                             .filter_map(|&idx| {
                                 let e2 = &model.elements[idx];
-                                if !e2.kind.is_weight_frame() || e2.id == elem.id {
+                                if !e2.kind.is_weight_frame()
+                                    || e2.nodes.len() != 2
+                                    || e2.id == elem.id
+                                {
+                                    return None;
+                                }
+                                let s = model.element_section(e2)?;
+                                if s.frame_use != Some(sepika_core::model::FrameSectionUse::Girder)
+                                {
                                     return None;
                                 }
                                 let (a, b) = (
@@ -249,9 +268,7 @@ pub(crate) fn enumerate_self_weight(
                                 if is_vertical_pair(a, b) {
                                     None
                                 } else {
-                                    e2.section
-                                        .and_then(|sid| model.sections.get(sid.index()))
-                                        .map(|s| s.depth)
+                                    Some(s.depth)
                                 }
                             })
                             .fold(0.0_f64, f64::max);

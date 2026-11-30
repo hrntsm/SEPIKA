@@ -338,7 +338,10 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
         .model
         .sections
         .iter()
-        .filter(|sec| sec.thickness.is_some_and(|t| t > 0.0))
+        .filter(|sec| {
+            sec.frame_use == Some(sepika_core::model::FrameSectionUse::Slab)
+                && sec.thickness.is_some_and(|t| t > 0.0)
+        })
         .map(|sec| (sec.id, sec.display_name()))
         .collect();
 
@@ -605,8 +608,8 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
         .collect();
     if region_ids.is_empty() {
         ui.label(
-            "床板割当領域がありません。解析前処理（割当領域の再構築）を実行すると、\
-             大梁・小梁で分割された領域が作られます。",
+            "床板割当領域がありません。小梁の「配置領域の候補を追加」で、\
+             準備計算をせずに候補を追加できます。",
         );
     }
     table_util::standard_table(
@@ -688,7 +691,10 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
                 .slab_draft
                 .section
                 .and_then(|sid| app.core.model.sections.get(sid.index()))
-                .filter(|sec| sec.thickness.is_some_and(|t| t > 0.0));
+                .filter(|sec| {
+                    sec.frame_use == Some(sepika_core::model::FrameSectionUse::Slab)
+                        && sec.thickness.is_some_and(|t| t > 0.0)
+                });
             if resolved.is_none() {
                 app.ui.scoped.slab_draft.section = None;
             }
@@ -700,7 +706,9 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut app.ui.scoped.slab_draft.section, None, "―");
                     for sec in &app.core.model.sections {
-                        if sec.thickness.is_some_and(|t| t > 0.0) {
+                        if sec.frame_use == Some(sepika_core::model::FrameSectionUse::Slab)
+                            && sec.thickness.is_some_and(|t| t > 0.0)
+                        {
                             ui.selectable_value(
                                 &mut app.ui.scoped.slab_draft.section,
                                 Some(sec.id),
@@ -1186,7 +1194,7 @@ fn attached_section(ui: &mut egui::Ui, app: &mut App) {
     let error = candidate.as_ref().and_then(|slab| {
         app.core
             .model
-            .validate_attached_slab(slab)
+            .validate_attached_slab_placement(slab)
             .err()
             .map(|error| error.to_string())
     });

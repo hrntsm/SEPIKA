@@ -214,7 +214,7 @@ mod tests {
 
     fn rc_section(area: f64, width: f64, depth: f64) -> Section {
         Section {
-            frame_use: None,
+            frame_use: Some(sepika_core::model::FrameSectionUse::Column),
             id: SectionId(0),
             name: "RC".into(),
             area,
@@ -516,8 +516,8 @@ mod tests {
     /// 一致すること（算定規則の単一ソースオブトゥルースの検証）。
     #[test]
     fn test_self_weight_matches_story_gen_totals() {
-        let model = Model {
-            stories: [0.0, 3000.0]
+        let mut model = Model {
+            stories: [0.0, 3500.0]
                 .into_iter()
                 .enumerate()
                 .map(|(i, fl)| {
@@ -540,6 +540,16 @@ mod tests {
             elements: vec![beam_elem(0, 0, 1), beam_elem(1, 1, 2), beam_elem(2, 3, 2)],
             ..Default::default()
         };
+        let mut girder = model.sections[0].clone();
+        girder.id = SectionId(1);
+        girder.name = "G".into();
+        girder.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
+        model.sections.push(girder);
+        model.elements[1].section = Some(SectionId(1));
+        model.sections[0].shape = Some(rc_column_shape(500.0, 500.0));
+        for i in [0, 2] {
+            model.elements[i].local_axis.ref_vector = [1.0, 0.0, 0.0];
+        }
 
         let cfg = LoadCfg::default();
         let (nodal, member) = self_weight_case_content(&model, &cfg).unwrap();
@@ -598,10 +608,13 @@ mod tests {
             }
         };
         let mut sections = vec![rc_section(90000.0, 300.0, 300.0)];
+        if is_concrete {
+            sections[0].shape = Some(rc_column_shape(300.0, 300.0));
+        }
         let beam_nodes = [NodeId(2), NodeId(3)];
         for (k, &depth) in depths.iter().enumerate() {
             sections.push(Section {
-                frame_use: None,
+                frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
                 id: SectionId((k + 1) as u32),
                 name: format!("Beam{depth}"),
                 area: 0.0,
@@ -624,6 +637,7 @@ mod tests {
             });
         }
         let mut elements = vec![beam_elem(0, 0, 1)];
+        elements[0].local_axis.ref_vector = [1.0, 0.0, 0.0];
         for (k, node) in beam_nodes.iter().enumerate().take(depths.len()) {
             let mut e = beam_elem((k + 1) as u32, 0, node.0);
             e.section = Some(SectionId((k + 1) as u32));
@@ -773,6 +787,7 @@ mod tests {
     /// CFT 柱 1 本（基部 z=0・上端 z=3000）。主材料は鋼材区分＋充填コンクリート Fc36。
     fn cft_column_model(shape: SectionShape) -> Model {
         let mut section = shape.to_section(SectionId(0), "CFT".into());
+        section.frame_use = Some(sepika_core::model::FrameSectionUse::Column);
         section.material = Some(MaterialId(0));
         section.steel_material = Some(MaterialId(1));
         Model {
@@ -995,6 +1010,7 @@ mod tests {
             thick: 16.0,
             horizontal_thick: 16.0,
         });
+        model.elements[0].local_axis.ref_vector = [1.0, 0.0, 0.0];
         model.nodes.extend([
             simple_node(2, [4000.0, 0.0, 0.0]),
             simple_node(3, [0.0, 4000.0, 0.0]),
@@ -1002,7 +1018,7 @@ mod tests {
         let beam_nodes = [NodeId(2), NodeId(3)];
         for (k, &depth) in depths.iter().enumerate() {
             model.sections.push(Section {
-                frame_use: None,
+                frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
                 id: SectionId((k + 1) as u32),
                 name: format!("Beam{depth}"),
                 area: 0.0,

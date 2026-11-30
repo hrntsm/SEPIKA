@@ -46,10 +46,10 @@ impl EditCommand for CompositeCommand {
         if inverse.rejection().is_some() {
             return inverse;
         }
-        if let Err(error) = model.validate_rc_section_usage() {
+        if let Err(error) = model.validate_section_uses() {
             return Box::new(crate::RejectedEdit(error.to_string()));
         }
-        if let Err(error) = model.validate_attached_slabs() {
+        if let Err(error) = validate_attached_slab_placement_changes(before, model) {
             return Box::new(crate::RejectedEdit(error.to_string()));
         }
         if let Err(reason) = crate::node_member::validate_coordinate_loads(before, model) {

@@ -37,8 +37,10 @@ fn push_resolved_loads(
             LoadTarget::Span {
                 nodes: [n0, n1], ..
             } => {
-                if let Some(elem) = find_beam(n0, n1) {
-                    bl.elem = elem;
+                if bl.elem == ElemId(u32::MAX) {
+                    if let Some(elem) = find_beam(n0, n1) {
+                        bl.elem = elem;
+                    }
                 }
                 out.push(bl);
             }
@@ -60,6 +62,9 @@ pub fn slab_beam_loads_with(
     beam_map: &HashMap<(NodeId, NodeId), ElemId>,
 ) -> Result<Vec<BeamLoad>, crate::floor::FloorDistributionError> {
     let transfer = crate::cascade::solve(model, &w_of, include_secondary_self_weight)?;
+    transfer
+        .validate_resolved_reactions()
+        .map_err(crate::floor::FloorDistributionError::Support)?;
     Ok(transfer_loads(model, transfer, beam_map))
 }
 

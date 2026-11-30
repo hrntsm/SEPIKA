@@ -1158,9 +1158,11 @@ pub fn time_history_long_term_cases(
         .collect()
 }
 
-/// 線材の鋼断面と主材料の区分の不一致、E・採用 G、弾性梁の剛性・端部縮約の不備を部材 ID 付きで返す。
+/// 線材の材料、E・採用 G、弾性梁の剛性・端部縮約や雑壁合成の不備を部材 ID 付きで返す。
 /// SRC/CFT の構築不備と他の入力不備は既存の断面・材料診断で扱う。
 pub fn elastic_stiffness_input_issue(data: &ElementData, model: &Model) -> Option<String> {
+    use crate::frame::beam::BeamPropertyError;
+
     if let Some(reason) = steel_section_primary_material_issue(data, model) {
         return Some(reason);
     }
@@ -1179,7 +1181,8 @@ pub fn elastic_stiffness_input_issue(data: &ElementData, model: &Model) -> Optio
                 .then(|| beam.validate_stiffness().err())
                 .flatten()
         }),
-        Err(error) => {
+        Err(BeamPropertyError::WallSupport(reason)) => Some(reason),
+        Err(BeamPropertyError::Other(error)) => {
             let composite = matches!(
                 section.shape,
                 Some(

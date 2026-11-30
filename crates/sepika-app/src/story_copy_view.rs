@@ -156,6 +156,8 @@ pub fn story_copy_window(ctx: &egui::Context, app: &mut App) {
             app.core.scoped.staleness.mark_edited();
             app.report_notice(format!("階へ複製しました: {}", report.summary()));
             app.ui.scoped.story_copy.report = Some(report);
+        } else if let Some(reason) = app.core.scoped.undo.last_error() {
+            app.report_error(format!("階への複製: {reason}"));
         } else {
             app.report_notice("複製するものがありませんでした");
         }
@@ -364,4 +366,132 @@ fn preview_section(ui: &mut egui::Ui, app: &mut App) -> bool {
         );
     }
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sepika_core::{
+        frame_gen::{frame_model, FrameSpec},
+        ids::SectionId,
+        model::{FrameSectionUse, Section},
+    };
+
+    fn text_center(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(value) if value.galley.text().contains(text) => {
+                Some(value.visual_bounding_rect().center())
+            }
+            egui::Shape::Vec(values) => values.iter().find_map(|s| text_center(s, text)),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn 階複製画面は床の用途衝突を示し形状だけを複製する() {
+        let mut model = frame_model(&FrameSpec {
+            x_spans: vec![4000.0],
+            y_spans: vec![3000.0],
+            ..Default::default()
+        })
+        .unwrap();
+        for node in &mut model.nodes {
+            node.story = model
+                .stories
+                .iter()
+                .find(|s| s.sl_mm() == Some(node.coord[2]))
+                .map(|s| s.id);
+        }
+        let from = StoryId(1);
+        let to = StoryId(2);
+        let at_destination = |model: &sepika_core::model::Model,
+                              slab: &sepika_core::model::Slab| {
+            slab.boundary_nodes(model).is_some_and(|nodes| {
+                nodes
+                    .iter()
+                    .all(|id| model.node(*id).unwrap().story == Some(to))
+            })
+        };
+        let destination = model
+            .slabs
+            .iter()
+            .find(|slab| at_destination(&model, slab))
+            .unwrap()
+            .id;
+        let mut app = App::default();
+        assert!(app.core.scoped.undo.run(
+            &mut model,
+            Box::new(sepika_edit::DeleteSlab { id: destination })
+        ));
+        let symbol = model.sections[0].name.clone();
+        model.sections[0].floor = Some("2F".into());
+        model.sections.push(Section {
+            floor: Some("3F".into()),
+            frame_use: Some(FrameSectionUse::Girder),
+            ..Section::zero(SectionId(model.sections.len() as u32), symbol.clone())
+        });
+        assert!(app.load_model(model));
+        let before = app.core.model.clone();
+        open(&mut app, from);
+        app.ui.scoped.story_copy.to[to.index()] = true;
+        app.ui.scoped.story_copy.targets.slabs = true;
+        app.ui.scoped.story_copy.targets.sections = true;
+
+        let ctx = egui::Context::default();
+        crate::app::install_japanese_fonts(&ctx);
+        let frame = |app: &mut App, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| story_copy_window(ui.ctx(), app),
+            )
+        };
+        frame(&mut app, vec![]);
+        let output = frame(&mut app, vec![]);
+        let position_of = |text: &str| {
+            output
+                .shapes
+                .iter()
+                .find_map(|s| text_center(&s.shape, text))
+        };
+        assert!(position_of("3F の新規床板").is_some());
+        assert!(position_of(&format!("{symbol} (3F)")).is_some());
+        let position = position_of("この内容で複製").unwrap();
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(position),
+                    egui::Event::PointerButton {
+                        pos: position,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+        let report = app.ui.scoped.story_copy.report.as_ref().unwrap();
+        assert_eq!((report.slabs_created, report.sections_rejected), (1, 1));
+        assert!(report.summary().contains("一致しません"));
+        assert!(report.mismatched_sections.is_empty());
+        assert_eq!(app.core.model.sections, before.sections);
+        assert_eq!(
+            app.core
+                .model
+                .slabs
+                .iter()
+                .find(|slab| at_destination(&app.core.model, slab))
+                .unwrap()
+                .section(),
+            None
+        );
+        let copied = app.core.model.clone();
+        app.core.scoped.undo.undo(&mut app.core.model);
+        assert!(app.core.model.eq_ignoring_dofmap(&before));
+        app.core.scoped.undo.redo(&mut app.core.model);
+        assert!(app.core.model.eq_ignoring_dofmap(&copied));
+    }
 }

@@ -393,15 +393,24 @@ impl App {
     }
 
     pub(super) fn invalidate_static_cases(&mut self, affected: &[LoadCaseId]) {
+        self.invalidate_static_cases_with_keys(affected, []);
+    }
+
+    pub(super) fn invalidate_static_cases_with_keys(
+        &mut self,
+        affected: &[LoadCaseId],
+        extra_keys: impl IntoIterator<Item = StaticCaseKey>,
+    ) {
         let keys = affected
             .iter()
-            .flat_map(|id| {
-                [
-                    self.standard_lateral_case(*id)
-                        .unwrap_or(StaticCaseKey::User(*id)),
-                    StaticCaseKey::User(*id),
-                ]
-            })
+            .copied()
+            .map(StaticCaseKey::User)
+            .chain(
+                affected
+                    .iter()
+                    .filter_map(|id| self.standard_lateral_case(*id)),
+            )
+            .chain(extra_keys)
             .collect();
         let combos = self
             .core

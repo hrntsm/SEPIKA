@@ -133,14 +133,23 @@ fn rc_purpose_rejects_inverse_primary_and_secondary_uses_before_public_analysis(
             model.sections.push(section);
             let before = model.clone();
             let issues = model_issues(&model);
+            let model_reason = if secondary_use == Some(None) {
+                "登録断面の用途が未指定"
+            } else {
+                reason
+            };
             assert_eq!(issues.len(), 1);
             assert_eq!(issues[0].severity, IssueSeverity::Error);
-            assert!(issues[0].message.contains(reason), "{}", issues[0].message);
+            assert!(
+                issues[0].message.contains(model_reason),
+                "{}",
+                issues[0].message
+            );
             let error = match Analysis::prepare(&model) {
                 Ok(_) => panic!("逆用途を受理"),
                 Err(error) => error.to_string(),
             };
-            assert!(error.contains(reason), "{error}");
+            assert!(error.contains(model_reason), "{error}");
             let error = match linear_static_once(&model, LoadCaseId(0)) {
                 Ok(_) => panic!("逆用途を受理"),
                 Err(error) => error.to_string(),

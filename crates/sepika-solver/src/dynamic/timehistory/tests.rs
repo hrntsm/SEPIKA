@@ -62,7 +62,7 @@ fn sdof_model() -> Model {
             spring: None,
         }],
         sections: vec![Section {
-            frame_use: None,
+            frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
             id: SectionId(0),
             name: "spring".into(),
             area: 1.0,
@@ -567,7 +567,7 @@ fn fiber_column_model(fy: f64) -> Model {
             spring: None,
         }],
         sections: vec![Section {
-            frame_use: None,
+            frame_use: Some(sepika_core::model::FrameSectionUse::Column),
             id: SectionId(0),
             name: "col".to_string(),
             area: 10000.0,

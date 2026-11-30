@@ -510,18 +510,21 @@ fn story_ratio(
         let h = (adjacent_z - z).abs();
         let mut adjacent_count = 0;
         for beam in adjacency.elements_at(model, end) {
+            if !beam.kind.is_primary_frame_support() {
+                continue;
+            }
             match model
                 .element_section(beam)
                 .and_then(|section| section.frame_use)
             {
                 Some(FrameSectionUse::Column | FrameSectionUse::Brace) => continue,
-                None => {
+                Some(FrameSectionUse::Girder) => {}
+                _ => {
                     return Err(format!(
                     "隣階の接続部材 ID {} の断面または断面用途が未設定のため柱内法高さが未確定です",
                     beam.id.0
                 ))
                 }
-                Some(FrameSectionUse::Girder) => {}
             }
             let axis = model
                 .primary_frame_axis_ends(beam)

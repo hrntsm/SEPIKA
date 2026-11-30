@@ -18,7 +18,7 @@ fn portal_with_wall_plate() -> sepika_core::model::Model {
     let mut section = model.sections[1].clone();
     section.id = SectionId(2);
     section.name = "壁".into();
-    section.frame_use = None;
+    section.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     section.shape = None;
     section.property_basis.area = PropertyBasis::Supplied;
     section.property_basis.j = PropertyBasis::Supplied;

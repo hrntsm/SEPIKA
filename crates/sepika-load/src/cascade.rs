@@ -22,7 +22,8 @@ use sepika_core::ids::SlabId;
 
 use crate::floor::{
     beam_distribution_is_ready, beam_mass_equiv_udl, beam_self_weight_udl,
-    secondary_beam_distribution_split, simple_reactions, BeamLoad, Cmq, LoadShape, LoadTarget,
+    secondary_beam_distribution, simple_reactions, BeamLoad, Cmq, FloorDistributionError,
+    LoadShape, LoadTarget,
 };
 use crate::secondary::project_on_segment;
 
@@ -31,6 +32,27 @@ use crate::secondary::project_on_segment;
 /// 二次部材はモデル節点を持たないため、安定 [`SecondaryMemberId`] で識別する
 /// （`Model::validate` が ID の重複を拒否する）。
 pub type SecondaryKey = SecondaryMemberId;
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SupportIssues {
+    pub(crate) local: bool,
+    messages: Vec<String>,
+    blocked: HashMap<SecondaryKey, String>,
+}
+
+impl SupportIssues {
+    pub(crate) fn report(&mut self, reason: &str) -> Result<(), FloorDistributionError> {
+        if !self.local {
+            return Err(FloorDistributionError::Support(reason.into()));
+        }
+        self.messages.push(reason.into());
+        Ok(())
+    }
+
+    pub(crate) fn block(&mut self, key: SecondaryKey, reason: &str) {
+        self.blocked.entry(key).or_insert_with(|| reason.into());
+    }
+}
 
 /// 二次部材の端部が載る先。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,46 +108,79 @@ pub struct SecondaryTransfer {
     /// 二重計上になる）。
     pub leftover_region_loads: Vec<BeamLoad>,
     incomplete_dependencies: HashSet<SecondaryKey>,
+    support_issues: SupportIssues,
+    primary_receivers: HashMap<SecondaryKey, [Option<PrimaryReceiver>; 2]>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum PrimaryReceiver {
+    Node(NodeId),
+    Span {
+        elem: sepika_core::ids::ElemId,
+        a: f64,
+        reference_node: Option<NodeId>,
+    },
 }
 
 impl SecondaryTransfer {
+    /// 非零反力の行き先を解決できない部材があれば、対象 ID と理由を返す。
+    pub fn validate_resolved_reactions(&self) -> Result<(), String> {
+        if self.unresolved.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "二次部材 {:?}: 非零反力の伝達先が未解決です",
+            self.unresolved.iter().map(|id| id.0).collect::<Vec<_>>()
+        ))
+    }
+
     /// 自身の支持が未解決か、自身または上流で循環・端部負担率不備により伝達を省いたか。
     pub fn has_incomplete_dependency(&self, member: SecondaryKey) -> bool {
-        self.unresolved.contains(&member) || self.incomplete_dependencies.contains(&member)
+        self.unresolved.contains(&member)
+            || self.incomplete_dependencies.contains(&member)
+            || self.support_issues.blocked.contains_key(&member)
+    }
+
+    /// 検定用の分配・支持の失敗理由。影響を受けない部材の検定は継続できる。
+    pub fn support_errors(&self) -> &[String] {
+        &self.support_issues.messages
+    }
+
+    /// 検定用の部材荷重または反力を確定できなかった理由。
+    pub fn member_support_error(&self, key: SecondaryKey) -> Option<&str> {
+        self.support_issues.blocked.get(&key).map(String::as_str)
     }
 
     /// 主架構へ渡す荷重（節点荷重と、大梁材軸へ載せる中間集中荷重）を返す。
     ///
-    /// 終端（[`SupportAt::Primary`]）の端部だけを返す。端部座標に一致するモデル節点が
-    /// あれば節点荷重として積む（[`crate::secondary::resolve_nodal_to_primary`] が
-    /// 必要に応じて大梁の中間集中荷重へ変換する）。一致する節点が無い場合は、
-    /// 端部が載る大梁を特定して、その材軸位置への中間集中荷重（[`LoadShape::Point`]、
-    /// 支持大梁の全長 `t = [0, 1]`）として返す。ここで捨てると、大梁の材軸中間へ
-    /// アンカーした二次部材の反力が失われ、応力・変形を過小評価する（危険側）。
+    /// 検証済みの終端（[`SupportAt::Primary`]）だけを返す。材間では `t = [0, 1]`。
     pub fn primary_loads(&self, model: &Model) -> (Vec<(NodeId, f64)>, Vec<BeamLoad>) {
-        let candidates = crate::secondary::beam_span_candidates(model);
+        self.primary_loads_at(model, false)
+    }
+
+    pub(crate) fn primary_loads_at(
+        &self,
+        model: &Model,
+        reference_nodes: bool,
+    ) -> (Vec<(NodeId, f64)>, Vec<BeamLoad>) {
         let mut nodal = Vec::new();
         let mut member = Vec::new();
-        for m in self.members.values() {
-            for k in 0..2 {
-                if m.supports[k] != SupportAt::Primary || m.reactions[k].abs() <= 1e-9 {
-                    continue;
-                }
-                if let Some(node) = model
-                    .nodes
-                    .iter()
-                    .find(|n| points_equal(n.coord, m.end_points[k]))
-                    .map(|n| n.id)
-                {
-                    nodal.push((node, m.reactions[k]));
-                    continue;
-                }
-                let Some((elem, a)) = crate::secondary::best_span_position(
-                    &candidates,
-                    m.end_points[k],
-                    MEMBER_AXIS_TOL_MM,
-                ) else {
-                    continue;
+        for (key, ends) in &self.primary_receivers {
+            for (receiver, p) in ends.iter().zip(self.members[key].reactions) {
+                let (elem, a) = match *receiver {
+                    Some(PrimaryReceiver::Node(node)) => {
+                        nodal.push((node, p));
+                        continue;
+                    }
+                    Some(PrimaryReceiver::Span {
+                        reference_node: Some(node),
+                        ..
+                    }) if reference_nodes => {
+                        nodal.push((node, p));
+                        continue;
+                    }
+                    Some(PrimaryReceiver::Span { elem, a, .. }) => (elem, a),
+                    None => continue,
                 };
                 let Some(e) = model.element(elem) else {
                     continue;
@@ -139,14 +194,11 @@ impl SecondaryTransfer {
                         nodes: [e.nodes[0], e.nodes[1]],
                         t: [0.0, 1.0],
                     },
-                    shape: LoadShape::Point {
-                        p: m.reactions[k],
-                        x: a,
-                    },
+                    shape: LoadShape::Point { p, x: a },
                     cmq: Cmq {
                         c_i: 0.0,
                         c_j: 0.0,
-                        q_i: m.reactions[k],
+                        q_i: p,
                         q_j: 0.0,
                     },
                 });
@@ -154,10 +206,15 @@ impl SecondaryTransfer {
         }
         nodal.sort_by(|a, b| a.0 .0.cmp(&b.0 .0).then(a.1.total_cmp(&b.1)));
         member.sort_by(|a, b| {
+            let position = |load: &BeamLoad| match load.shape {
+                LoadShape::Point { x, .. } => x,
+                _ => unreachable!("二次部材反力は集中荷重"),
+            };
             a.elem
                 .0
                 .cmp(&b.elem.0)
                 .then(a.cmq.q_i.total_cmp(&b.cmq.q_i))
+                .then_with(|| position(a).total_cmp(&position(b)))
         });
         (nodal, member)
     }
@@ -167,6 +224,30 @@ impl SecondaryTransfer {
 fn points_equal(a: [f64; 3], b: [f64; 3]) -> bool {
     let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= MEMBER_AXIS_TOL_MM * MEMBER_AXIS_TOL_MM
+}
+
+fn primary_receiver(
+    model: &Model,
+    point: [f64; 3],
+    connected: &[bool],
+    candidates: &[crate::secondary::BeamSpanCandidate],
+) -> Option<PrimaryReceiver> {
+    let node = model.nodes.iter().find(|n| points_equal(n.coord, point));
+    if let Some(node) = node {
+        if connected.get(node.id.index()).copied().unwrap_or(false) {
+            return Some(PrimaryReceiver::Node(node.id));
+        }
+    }
+    crate::secondary::best_span_position(
+        candidates,
+        node.map_or(point, |n| n.coord),
+        MEMBER_AXIS_TOL_MM,
+    )
+    .map(|(elem, a)| PrimaryReceiver::Span {
+        elem,
+        a,
+        reference_node: node.map(|n| n.id),
+    })
 }
 
 /// 二次部材の幾何（逐次伝達の作業用）。
@@ -189,8 +270,7 @@ fn end_support_of(sm: &SecondaryMember) -> [EndSupport; 2] {
 
 /// 逐次伝達の対象となる二次部材の材軸を集める。
 ///
-/// 実部材化済み・退化（長さ 0）・材軸が引けないものは
-/// 対象外（解析要素として直接扱われる、または荷重を持てない）。
+/// 退化（長さ 0）または材軸が引けないものは対象外。
 fn axes(model: &Model) -> Vec<Axis> {
     let mut out: Vec<Axis> = model
         .secondary_beam_axes()
@@ -204,9 +284,6 @@ fn axes(model: &Model) -> Vec<Axis> {
         })
         .collect();
     for sm in model.posts() {
-        if model.secondary_member_materialized(sm) {
-            continue;
-        }
         let Some((a, b)) = model.secondary_member_end_points(sm) else {
             continue;
         };
@@ -398,20 +475,64 @@ pub fn solve_with_basis(
     include_self_weight: bool,
     basis: SelfWeightBasis,
 ) -> Result<SecondaryTransfer, crate::floor::FloorDistributionError> {
+    solve_transfer(
+        model,
+        w_of,
+        include_self_weight,
+        basis,
+        SupportIssues::default(),
+    )
+}
+
+/// 検定用の逐次伝達。支持不良とその影響先を記録し、確定できた部材荷重だけを残す。
+/// 不完全な部材は `member_support_error` で識別する。解析用荷重の生成には使わない。
+pub fn solve_for_design(
+    model: &Model,
+    w_of: impl Fn(&Slab) -> f64,
+    include_self_weight: bool,
+) -> Result<SecondaryTransfer, FloorDistributionError> {
+    solve_transfer(
+        model,
+        w_of,
+        include_self_weight,
+        SelfWeightBasis::Design,
+        SupportIssues {
+            local: true,
+            ..SupportIssues::default()
+        },
+    )
+}
+
+fn solve_transfer(
+    model: &Model,
+    w_of: impl Fn(&Slab) -> f64,
+    include_self_weight: bool,
+    basis: SelfWeightBasis,
+    mut issues: SupportIssues,
+) -> Result<SecondaryTransfer, FloorDistributionError> {
+    let mut weight_face_errors = HashMap::new();
     if include_self_weight {
-        for sm in model.beams() {
+        for sm in model.beams().chain(model.posts()) {
+            if sm.kind != SecondaryMemberKind::Beam {
+                continue;
+            }
             crate::fireproof::secondary_line_weight(model, sm)
                 .map_err(crate::floor::FloorDistributionError::SelfWeight)?;
-            if sm.section.is_some() && !model.secondary_member_materialized(sm) && !sm.is_detached()
-            {
+            if sm.section.is_some() && !sm.is_detached() {
                 if model.secondary_material(sm).is_none() {
                     return Err(crate::floor::FloorDistributionError::SelfWeight(format!(
                         "二次部材 {} の自重材料を解決できません",
                         sm.id.0
                     )));
                 }
-                sepika_core::face_distance::secondary_self_weight_interval(model, sm)
-                    .map_err(crate::floor::FloorDistributionError::SelfWeight)?;
+                if let Err(reason) =
+                    sepika_core::face_distance::secondary_self_weight_interval_checked(model, sm)
+                {
+                    if !issues.local {
+                        return Err(FloorDistributionError::SelfWeight(reason.to_string()));
+                    }
+                    weight_face_errors.insert(sm.id, reason);
+                }
             }
         }
     }
@@ -420,10 +541,12 @@ pub fn solve_with_basis(
         SelfWeightBasis::MassEquiv => beam_mass_equiv_udl(model, sm),
     };
     let axes = axes(model);
+    let (distribution, leftover_region_loads) =
+        secondary_beam_distribution(model, w_of, &mut issues)?;
     if axes.is_empty() {
-        let (_, leftover) = secondary_beam_distribution_split(model, w_of)?;
         return Ok(SecondaryTransfer {
-            leftover_region_loads: leftover,
+            leftover_region_loads,
+            support_issues: issues,
             ..SecondaryTransfer::default()
         });
     }
@@ -482,10 +605,15 @@ pub fn solve_with_basis(
         supports.insert(ax.key, ends);
     }
 
-    let (distribution, leftover_region_loads) = secondary_beam_distribution_split(model, w_of)?;
     let wall_loads = if include_self_weight {
-        crate::wall_plate_load::distribute_enclosed_wall_plates_with_basis(model, basis)
-            .map_err(crate::floor::FloorDistributionError::SelfWeight)?
+        let local = issues.local;
+        crate::wall_plate_load::enclosed_wall_loads(model, basis, &mut issues)
+            .map_err(|e| match e {
+                FloorDistributionError::Support(reason) if !local => {
+                    FloorDistributionError::SelfWeight(reason)
+                }
+                other => other,
+            })?
             .posts
     } else {
         HashMap::new()
@@ -506,7 +634,41 @@ pub fn solve_with_basis(
             loads.extend(wall.member_loads.iter().cloned());
         }
         if include_self_weight {
-            if let Some(sm) = by_key.get(&ax.key) {
+            if let Some(sm) = by_key
+                .get(&ax.key)
+                .filter(|sm| !issues.local || sm.section.is_some())
+            {
+                if let Some(error) = weight_face_errors.remove(&ax.key) {
+                    use sepika_core::face_distance::SecondaryWeightFaceError;
+                    let weight = self_weight_udl(sm).map_err(FloorDistributionError::SelfWeight)?;
+                    let invalid = match &error {
+                        SecondaryWeightFaceError::MissingSupportSection(reason) => {
+                            Some(reason.clone())
+                        }
+                        SecondaryWeightFaceError::UnsupportedColumnFace { end, .. }
+                            if (!loads.is_empty() || weight.is_some())
+                                && supports[&ax.key][*end] == SupportAt::Primary =>
+                        {
+                            checked_primary_receiver(
+                                model,
+                                sm,
+                                *end,
+                                [ax.a, ax.b][*end],
+                                &connected,
+                                &beams,
+                            )
+                            .err()
+                            .map(|reason| end_support_reason(ax.key, *end, &reason))
+                        }
+                        _ => None,
+                    };
+                    if let Some(reason) = invalid {
+                        issues.report(&reason)?;
+                        issues.block(ax.key, &reason);
+                        continue;
+                    }
+                    return Err(FloorDistributionError::SelfWeight(error.to_string()));
+                }
                 let upstand = crate::self_weight::beam_upstand_segments(
                     model,
                     sepika_core::model::SupportMemberId::Secondary(sm.id),
@@ -534,22 +696,33 @@ pub fn solve_with_basis(
                 }
             }
         }
+        if !issues.local && !loads.is_empty() {
+            model
+                .validate_secondary_primary_overlap(by_key[&ax.key])
+                .map_err(crate::floor::FloorDistributionError::Support)?;
+        }
         base.insert(ax.key, loads);
     }
 
     let (order, cyclic) = transfer_order(&axes, &supports);
 
     let mut members: HashMap<SecondaryKey, TransferredMember> = HashMap::new();
+    let mut primary_receivers = HashMap::new();
     let index: HashMap<SecondaryKey, &Axis> = axes.iter().map(|a| (a.key, a)).collect();
     let mut extra: HashMap<SecondaryKey, Vec<MemberLoadKind>> = HashMap::new();
 
     for key in &order {
         let Some(ax) = index.get(key) else { continue };
+        let mut loads = base.remove(key).unwrap_or_default();
+        loads.extend(extra.remove(key).unwrap_or_default());
+        let sup = supports[key];
+        if let Some(reason) = issues.blocked.get(key).cloned() {
+            block_secondary_receivers(&mut issues, sup, [true; 2], &reason);
+            continue;
+        }
         if invalid_end_shares.contains(key) {
             continue;
         }
-        let mut loads = base.remove(key).unwrap_or_default();
-        loads.extend(extra.remove(key).unwrap_or_default());
 
         let mut r = [0.0_f64; 2];
         for l in &loads {
@@ -569,19 +742,69 @@ pub fn solve_with_basis(
             _ => {}
         }
 
-        let sup = supports
-            .get(key)
-            .copied()
-            .unwrap_or([SupportAt::Unresolved; 2]);
-        for k in 0..2 {
-            if let SupportAt::Secondary { key: onto, a } = sup[k] {
-                if r[k].abs() > 1e-9 {
-                    extra
-                        .entry(onto)
-                        .or_default()
-                        .push(MemberLoadKind::Point { a, p: r[k] });
-                }
+        if !loads.is_empty() {
+            if let Err(reason) = model.validate_secondary_primary_overlap(by_key[key]) {
+                issues.report(&reason)?;
+                issues.block(*key, &reason);
+                block_secondary_receivers(&mut issues, sup, r.map(|r| r.abs() > 1e-9), &reason);
+                continue;
             }
+        }
+
+        let needed = r.map(|reaction| reaction.abs() > 1e-9);
+        let mut receivers = [None; 2];
+        let mut incomplete = false;
+        for (k, (support, receiver)) in sup.into_iter().zip(&mut receivers).enumerate() {
+            if !needed[k] {
+                continue;
+            }
+            let point = [ax.a, ax.b][k];
+            let checked = match support {
+                SupportAt::Primary => {
+                    checked_primary_receiver(model, by_key[key], k, point, &connected, &beams)
+                        .map(|at| *receiver = Some(at))
+                }
+                SupportAt::Secondary { key: onto, .. } => {
+                    let support = by_key[&onto];
+                    support
+                        .section
+                        .and_then(|id| model.section(id))
+                        .ok_or_else(|| {
+                            format!("支持二次部材 {} の断面が未割当または参照切れです", onto.0)
+                        })
+                        .and_then(|section| {
+                            Model::validate_secondary_section_use(support, section)
+                                .map_err(|e| e.to_string())
+                        })
+                }
+                SupportAt::Unresolved if issues.local => Err("非零反力の伝達先が未解決です".into()),
+                _ => Ok(()),
+            };
+            if let Err(reason) = checked {
+                let reason = end_support_reason(*key, k, &reason);
+                issues.report(&reason)?;
+                issues.block(*key, &reason);
+                block_secondary_receivers(&mut issues, sup, needed, &reason);
+                incomplete = true;
+                break;
+            }
+        }
+        if incomplete {
+            continue;
+        }
+        for (support, (reaction, needed)) in sup.into_iter().zip(r.into_iter().zip(needed)) {
+            if !needed {
+                continue;
+            }
+            if let SupportAt::Secondary { key: onto, a } = support {
+                extra
+                    .entry(onto)
+                    .or_default()
+                    .push(MemberLoadKind::Point { a, p: reaction });
+            }
+        }
+        if receivers.iter().any(Option::is_some) {
+            primary_receivers.insert(*key, receivers);
         }
 
         let (distribution_ready, rep_slab_id) = ready.get(key).copied().unwrap_or((false, None));
@@ -633,7 +856,107 @@ pub fn solve_with_basis(
         cyclic,
         leftover_region_loads,
         incomplete_dependencies,
+        support_issues: issues,
+        primary_receivers,
     })
+}
+
+fn end_support_reason(key: SecondaryKey, end: usize, reason: &str) -> String {
+    format!(
+        "二次部材 {} の{}端: {reason}",
+        key.0,
+        if end == 0 { "始" } else { "終" }
+    )
+}
+
+fn checked_primary_receiver(
+    model: &Model,
+    member: &SecondaryMember,
+    end: usize,
+    point: [f64; 3],
+    connected: &[bool],
+    beams: &[crate::secondary::BeamSpanCandidate],
+) -> Result<PrimaryReceiver, String> {
+    let at = primary_receiver(model, point, connected, beams)
+        .ok_or("実際の主架構の荷重支持先が欠落しています")?;
+    match at {
+        PrimaryReceiver::Span { elem, .. } => validate_span_receiver(model, member, end, elem)?,
+        PrimaryReceiver::Node(node) => validate_nodal_anchor(model, member, end, node)?,
+    }
+    Ok(at)
+}
+
+fn validate_nodal_anchor(
+    model: &Model,
+    member: &SecondaryMember,
+    end: usize,
+    node: NodeId,
+) -> Result<(), String> {
+    use sepika_core::model::SupportMemberId;
+    if let Some(SupportMemberId::Primary(id)) = member.ends.anchors().get(end).map(|a| a.support) {
+        if let Some(elem) = model.element(id).filter(|e| e.nodes.contains(&node)) {
+            return validate_explicit_primary_support(model, elem);
+        }
+    }
+    Ok(())
+}
+
+fn validate_span_receiver(
+    model: &Model,
+    member: &SecondaryMember,
+    end: usize,
+    id: sepika_core::ids::ElemId,
+) -> Result<(), String> {
+    use sepika_core::model::{FrameSectionUse, SupportMemberId};
+    let support = SupportMemberId::Primary(id);
+    if member
+        .ends
+        .anchors()
+        .get(end)
+        .is_some_and(|a| a.support == support)
+    {
+        if let Some(elem) = model.element(id) {
+            let vertical_column = model
+                .element_section(elem)
+                .is_some_and(|s| s.frame_use == Some(FrameSectionUse::Column))
+                && model
+                    .support_member_axis(support)
+                    .is_some_and(|(a, b)| a[..2] == b[..2] && a[2] != b[2]);
+            if member.kind == SecondaryMemberKind::Post || vertical_column {
+                return validate_explicit_primary_support(model, elem);
+            }
+        }
+    }
+    crate::secondary::validate_girder_receiver(model, id)
+}
+
+fn validate_explicit_primary_support(
+    model: &Model,
+    elem: &sepika_core::model::ElementData,
+) -> Result<(), String> {
+    let invalid = |reason| format!("支持部材 {}: {reason}", elem.id.0);
+    if !elem.kind.is_primary_frame_support() {
+        return Err(invalid("主架構の曲げ線材ではありません".into()));
+    }
+    let section = model
+        .element_section(elem)
+        .ok_or_else(|| invalid("断面が未割当です".into()))?;
+    section.validate_element_use(elem.kind).map_err(invalid)
+}
+
+fn block_secondary_receivers(
+    issues: &mut SupportIssues,
+    supports: [SupportAt; 2],
+    needed: [bool; 2],
+    reason: &str,
+) {
+    for (support, needed) in supports.into_iter().zip(needed) {
+        if let SupportAt::Secondary { key, .. } = support {
+            if needed {
+                issues.block(key, reason);
+            }
+        }
+    }
 }
 
 /// 節点を共有せず交差している二次部材の組（診断専用。§3.4 F5）。

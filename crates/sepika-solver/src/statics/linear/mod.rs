@@ -504,6 +504,9 @@ pub fn linear_static_once(model: &Model, lc: LoadCaseId) -> Result<StaticOnce, S
     for elem in model.elements.iter().filter(|elem| {
         elem.kind.is_primary_frame_support() || matches!(elem.kind, ElementKind::Brace { .. })
     }) {
+        model
+            .validate_element_section_usage(elem)
+            .map_err(|e| SolveError::InvalidInput(e.to_string()))?;
         if matches!(elem.kind, ElementKind::Beam) {
             sepika_element::frame::beam::composite_props_of(model, elem)
                 .map_err(SolveError::InvalidInput)?;

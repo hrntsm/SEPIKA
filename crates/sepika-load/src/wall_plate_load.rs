@@ -9,12 +9,12 @@ use std::collections::HashMap;
 use sepika_core::geom::MEMBER_AXIS_TOL_MM;
 use sepika_core::ids::{NodeId, SecondaryMemberId, WallPlateId};
 use sepika_core::model::{
-    MemberLoadKind, Model, NodalLoad, SupportMemberId, WallPlate, WallPlateShape,
+    MemberLoadKind, Model, SupportMemberId, WallPlate, WallPlateShape, WallWeight, WallWeightError,
 };
 
-use crate::cascade::SecondaryKey;
+use crate::cascade::{SecondaryKey, SupportIssues};
 
-use crate::floor::{fem_uniform, BeamLoad, LoadShape, LoadTarget};
+use crate::floor::{fem_uniform, BeamLoad, FloorDistributionError, LoadShape, LoadTarget};
 
 /// 1 枚の壁版の自重のうち、1 つの境界辺が受け持つぶん。
 #[derive(Clone, Copy, Debug)]
@@ -174,63 +174,165 @@ fn edge_shares_with(
     model: &Model,
     plate: &WallPlate,
     basis: crate::cascade::SelfWeightBasis,
-) -> Vec<WallEdgeShare> {
+) -> Result<Vec<WallEdgeShare>, String> {
+    edge_shares(model, plate, basis, &mut SupportIssues::default()).map_err(|e| e.to_string())
+}
+
+fn edge_shares(
+    model: &Model,
+    plate: &WallPlate,
+    basis: crate::cascade::SelfWeightBasis,
+    issues: &mut SupportIssues,
+) -> Result<Vec<WallEdgeShare>, FloorDistributionError> {
     if !matches!(plate.shape, WallPlateShape::Enclosed) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
 
-    let total = match basis {
-        crate::cascade::SelfWeightBasis::Design => model.wall_plate_self_weight(plate, model),
-        crate::cascade::SelfWeightBasis::MassEquiv => {
-            model.wall_plate_physical_weight(plate, model)
+    let weight = match model.wall_weight_checked(plate) {
+        Ok(weight) => weight,
+        Err(error @ WallWeightError::MissingSupportReference { .. }) => {
+            let reason = error.to_string();
+            issues
+                .report(&reason)
+                .map_err(|_| FloorDistributionError::SelfWeight(reason.clone()))?;
+            // 重量が未算定なら中央高さで分担する両辺が影響を受けうる。
+            let ratios = wall_support_ratios(model, plate, issues, || Ok([1.0; 2])).ok();
+            block_wall_secondary_edges(model, plate, issues, ratios.as_deref(), &reason);
+            return Ok(Vec::new());
         }
+        Err(error) => return Err(FloorDistributionError::SelfWeight(error.to_string())),
     };
-    let Some(total) = total else {
-        return Vec::new();
+    let total = match basis {
+        crate::cascade::SelfWeightBasis::Design => weight.totals.design_n,
+        crate::cascade::SelfWeightBasis::MassEquiv => weight.totals.physical_n,
     };
     if total <= 0.0 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let Some(region) = model.wall_plate_assignment_region(plate.id) else {
-        return Vec::new();
+    let ratios = match wall_support_ratios(model, plate, issues, || midpoint_ratios(&weight)) {
+        Ok(ratios) => ratios,
+        Err(FloorDistributionError::Support(reason)) => {
+            issues.report(&reason)?;
+            block_wall_secondary_edges(model, plate, issues, None, &reason);
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(error),
     };
-    let boundary = &region.boundary;
-    if boundary.len() < 3 {
-        return Vec::new();
-    }
-    let slit_edge = resolved_slit_edge_flags(model, plate, boundary.len())
-        .unwrap_or_else(|| vec![false; boundary.len()]);
+    let region = model
+        .wall_plate_assignment_region(plate.id)
+        .expect("検証済み壁版割当領域");
     let mut shares = Vec::new();
-    let Ok(ratios) = dl_ratios(model, plate) else {
-        return Vec::new();
-    };
     for (i, &ratio) in ratios.iter().enumerate() {
         if ratio == 0.0 {
             continue;
         }
-        if slit_edge[i] {
-            return Vec::new();
+        let edge = region.boundary[i];
+        if let Err(reason) = validate_wall_receiver(model, plate, edge.support) {
+            issues.report(&reason)?;
+            if let SupportMemberId::Secondary(key) = edge.support {
+                issues.block(key, &reason);
+            }
+            continue;
         }
-        let edge = boundary[i];
         shares.push(WallEdgeShare {
             support: edge.support,
             span: edge.span,
             total: total * ratio,
         });
     }
-    shares
+    Ok(shares)
 }
 
-/// DL支持比。指定辺・梁三方式・スリット例外を同時適用しない。
+fn block_wall_secondary_edges(
+    model: &Model,
+    plate: &WallPlate,
+    issues: &mut SupportIssues,
+    ratios: Option<&[f64]>,
+    reason: &str,
+) {
+    if let Some(region) = model.wall_plate_assignment_region(plate.id) {
+        for (i, edge) in region.boundary.iter().enumerate() {
+            if let SupportMemberId::Secondary(key) = edge.support {
+                if ratios.is_none_or(|ratios| ratios[i] > 0.0) {
+                    issues.block(key, reason);
+                }
+            }
+        }
+    }
+}
+
+/// DL支持比の入力を検査する。実際に非零荷重を受ける部材の用途は分配時に検査する。
 pub fn dl_ratios(model: &Model, plate: &WallPlate) -> Result<Vec<f64>, String> {
-    use sepika_core::model::WallDlSupport;
+    wall_support_ratios(model, plate, &mut SupportIssues::default(), || {
+        let weight = model
+            .wall_weight(plate)
+            .map_err(FloorDistributionError::SelfWeight)?;
+        midpoint_ratios(&weight)
+    })
+    .map_err(|e| e.to_string())
+}
+
+fn validate_wall_receiver(
+    model: &Model,
+    plate: &WallPlate,
+    support: SupportMemberId,
+) -> Result<(), String> {
+    use sepika_core::model::FrameSectionUse;
     let err = |s: &str| format!("壁版 {}: {s}", plate.id.0);
+    let explicit_edges = plate.dl_support.is_none() && !plate.self_weight_shares.is_empty();
+    if model.support_member_axis(support).is_none() {
+        return Err(err(&format!("支持部材 {support:?} の材軸を確認できません")));
+    }
+    let valid = match support {
+        SupportMemberId::Primary(id) => model.element(id).is_some_and(|e| {
+            e.kind.is_primary_frame_support()
+                && e.nodes.len() == 2
+                && model.element_section(e).is_some_and(|s| {
+                    s.require_use(FrameSectionUse::Girder).is_ok()
+                        || (explicit_edges && s.require_use(FrameSectionUse::Column).is_ok())
+                })
+        }),
+        SupportMemberId::Secondary(id) => {
+            let Some(member) = model.secondary_member(id) else {
+                return Err(err(&format!("支持部材 {support:?} がありません")));
+            };
+            model
+                .validate_secondary_primary_overlap(member)
+                .map_err(|reason| err(&reason))?;
+            member
+                .section
+                .and_then(|id| model.section(id))
+                .is_some_and(|s| {
+                    (explicit_edges || member.kind.section_use() == FrameSectionUse::Beam)
+                        && s.require_use(member.kind.section_use()).is_ok()
+                })
+        }
+    };
+    if !valid {
+        return Err(err(&format!(
+            "支持部材 {support:?} の用途が未確定または不整合です"
+        )));
+    }
+    Ok(())
+}
+
+fn wall_support_ratios(
+    model: &Model,
+    plate: &WallPlate,
+    issues: &mut SupportIssues,
+    midpoint: impl FnOnce() -> Result<[f64; 2], FloorDistributionError>,
+) -> Result<Vec<f64>, FloorDistributionError> {
+    use sepika_core::model::WallDlSupport;
+    let err = |s: &str| FloorDistributionError::Support(format!("壁版 {}: {s}", plate.id.0));
     if plate.is_attached() {
         return Err(err("取付き壁のDLは取付き先と伝達規則で決めます"));
     }
     let region = model
         .wall_plate_assignment_region(plate.id)
         .ok_or_else(|| err("壁版割当領域が未設定です"))?;
+    if region.boundary.len() < 3 {
+        return Err(err("支持境界が不足しています"));
+    }
     if plate.dl_support.is_some() && !plate.self_weight_shares.is_empty() {
         return Err(err("DL梁方式と任意辺負担率の同時指定はできません"));
     }
@@ -240,9 +342,19 @@ pub fn dl_ratios(model: &Model, plate: &WallPlate) -> Result<Vec<f64>, String> {
     } else {
         vec![false; region.boundary.len()]
     };
-    let checked = |ratios: Vec<f64>| {
-        if ratios.iter().zip(&flags).any(|(r, s)| *r > 0.0 && *s) {
-            return Err(err("選択したDL支持辺がスリットで切れています"));
+    let mut checked = |mut ratios: Vec<f64>| {
+        for ((ratio, slit), edge) in ratios.iter_mut().zip(&flags).zip(&region.boundary) {
+            if *ratio > 0.0 && *slit {
+                let reason = format!(
+                    "壁版 {}: 選択したDL支持辺がスリットで切れています",
+                    plate.id.0
+                );
+                issues.report(&reason)?;
+                if let SupportMemberId::Secondary(key) = edge.support {
+                    issues.block(key, &reason);
+                }
+                *ratio = 0.0;
+            }
         }
         Ok(ratios)
     };
@@ -280,18 +392,24 @@ pub fn dl_ratios(model: &Model, plate: &WallPlate) -> Result<Vec<f64>, String> {
             WallDlSupport::LowerBeam => ratios[lower] = 1.0,
             WallDlSupport::UpperBeam => ratios[upper] = 1.0,
             WallDlSupport::HeightMidpoint => {
-                let w = model.wall_weight(plate)?;
-                let cut = (w.z_range_mm[0] + w.z_range_mm[1]) / 2.0;
-                let a = w.band(w.z_range_mm[0] - 1.0, cut)?.design_n;
-                if w.totals.design_n == 0.0 {
-                    return checked(ratios);
-                }
-                ratios[lower] = a / w.totals.design_n;
-                ratios[upper] = 1.0 - ratios[lower];
+                [ratios[lower], ratios[upper]] = midpoint()?;
             }
         }
     }
     checked(ratios)
+}
+
+fn midpoint_ratios(w: &WallWeight) -> Result<[f64; 2], FloorDistributionError> {
+    let cut = (w.z_range_mm[0] + w.z_range_mm[1]) / 2.0;
+    let a = w
+        .band(w.z_range_mm[0] - 1.0, cut)
+        .map_err(FloorDistributionError::SelfWeight)?
+        .design_n;
+    if w.totals.design_n == 0.0 {
+        return Ok([0.0; 2]);
+    }
+    let lower = a / w.totals.design_n;
+    Ok([lower, 1.0 - lower])
 }
 
 /// 要素にならない全壁版の自重を分配する（設計重量基準）。
@@ -305,15 +423,27 @@ pub fn distribute_enclosed_wall_plates_with_basis(
     model: &Model,
     basis: crate::cascade::SelfWeightBasis,
 ) -> Result<EnclosedWallLoads, String> {
-    model.validate_wall_primary_materials()?;
+    enclosed_wall_loads(model, basis, &mut SupportIssues::default()).map_err(|e| e.to_string())
+}
+
+pub(crate) fn enclosed_wall_loads(
+    model: &Model,
+    basis: crate::cascade::SelfWeightBasis,
+    issues: &mut SupportIssues,
+) -> Result<EnclosedWallLoads, FloorDistributionError> {
+    model
+        .validate_wall_primary_materials()
+        .map_err(FloorDistributionError::SelfWeight)?;
     if basis == crate::cascade::SelfWeightBasis::Design {
         for plate in &model.wall_plates {
-            model.validate_wall_design_self_weight(plate)?;
+            model
+                .validate_wall_design_self_weight(plate)
+                .map_err(FloorDistributionError::SelfWeight)?;
         }
     }
     let mut out = EnclosedWallLoads::default();
     for plate in &model.wall_plates {
-        for share in edge_shares_with(model, plate, basis) {
+        for share in edge_shares(model, plate, basis, issues)? {
             match share.post() {
                 Some(key) => push_post_share(model, &mut out, key, &share),
                 None => push_primary_share(model, &mut out.primary, &share),
@@ -461,9 +591,6 @@ fn accumulate_wall_and_secondary_with_basis(
     resolve_to_primary: bool,
 ) -> Result<(), String> {
     model.validate_wall_primary_materials()?;
-    if !wall_plates_without_load_path(model).is_empty() {
-        return Err("壁版の自重支持辺が未指定・不正、または支持先へ荷重を伝えられません".into());
-    }
     let transfer =
         crate::cascade::solve_with_basis(model, |_| 0.0, true, basis).map_err(|e| e.to_string())?;
     if !transfer.invalid_end_shares.is_empty()
@@ -473,7 +600,7 @@ fn accumulate_wall_and_secondary_with_basis(
         return Err("二次部材の端部負担率または支持先が不正で、自重を伝えられません".into());
     }
     for plate in &model.wall_plates {
-        for share in edge_shares_with(model, plate, basis)
+        for share in edge_shares_with(model, plate, basis)?
             .into_iter()
             .filter(|s| s.post().is_none())
         {
@@ -505,25 +632,9 @@ fn accumulate_wall_and_secondary_with_basis(
             node_weight[element.nodes[1].index()] += rj;
         }
     }
-    let (nodal, member) = transfer.primary_loads(model);
-    if resolve_to_primary {
-        // 梁中間への変換前に節点重量へ加算すると、重力ケースと荷重の所属が異なる。
-        let loads: Vec<NodalLoad> = nodal
-            .into_iter()
-            .map(|(node, w)| NodalLoad::auto(node, [0.0, 0.0, -w, 0.0, 0.0, 0.0]))
-            .collect();
-        let (nodal, resolved_member) =
-            crate::secondary::resolve_nodal_to_primary(model, loads, crate::secondary::SPAN_TOL_MM);
-        for nl in &nodal {
-            node_weight[nl.node.index()] += -nl.values[2];
-        }
-        for load in resolved_member {
-            add_point_load_reactions(model, node_weight, load.elem, &load.kind);
-        }
-    } else {
-        for (node, weight) in nodal {
-            node_weight[node.index()] += weight;
-        }
+    let (nodal, member) = transfer.primary_loads_at(model, !resolve_to_primary);
+    for (node, weight) in nodal {
+        node_weight[node.index()] += weight;
     }
     for load in member {
         let Some(elem) = model.element(load.elem) else {
@@ -542,24 +653,6 @@ fn accumulate_wall_and_secondary_with_basis(
     Ok(())
 }
 
-/// 主架構梁へ載る部材荷重を単純梁の静定反力として両端節点へ加算する。
-fn add_point_load_reactions(
-    model: &Model,
-    node_weight: &mut [f64],
-    elem: sepika_core::ids::ElemId,
-    kind: &MemberLoadKind,
-) {
-    let Some(element) = model.element(elem) else {
-        return;
-    };
-    if element.nodes.len() != 2 {
-        return;
-    }
-    let (ri, rj) = crate::floor::simple_reactions(kind, model.member_length(element));
-    node_weight[element.nodes[0].index()] += ri;
-    node_weight[element.nodes[1].index()] += rj;
-}
-
 /// 自重を持つ非要素の囲まれた壁版のうち、支持先へ伝達できないものを返す。負担率の
 /// 不備・割当領域の境界欠落・正の負担率の辺がスリットで切れている場合のみを判定し、
 /// 支持部材の実在・種別・材軸解決・材端節点が 2 つであることは `Model::validate` が
@@ -576,8 +669,7 @@ pub fn wall_plates_without_load_path(model: &Model) -> Vec<WallPlateId> {
             model
                 .wall_plate_self_weight(plate, model)
                 .is_some_and(|w| w > 0.0)
-                && edge_shares_with(model, plate, crate::cascade::SelfWeightBasis::Design)
-                    .is_empty()
+                && edge_shares_with(model, plate, crate::cascade::SelfWeightBasis::Design).is_err()
         })
         .map(|plate| plate.id)
         .collect()

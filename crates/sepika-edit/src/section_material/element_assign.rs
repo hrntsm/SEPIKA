@@ -5,7 +5,7 @@ use sepika_core::ids::*;
 
 /// 部材の断面割当変更。
 ///
-/// 実在しない断面を指定した場合は何もしない（`Noop`。crate::refs の規約）。
+/// 未割当なら用途を確定する。異用途への直接差替えは拒否し、`None` で明示解除する。
 pub struct SetElementSection {
     pub elem: ElemId,
     pub section: Option<SectionId>,
@@ -24,9 +24,6 @@ impl EditCommand for SetElementSection {
             crate::refs::rc_element_section_error(model, &model.elements[idx], self.section)
         {
             return Box::new(RejectedEdit(reason));
-        }
-        if !crate::refs::frame_element_section_ref_ok(model, &model.elements[idx], self.section) {
-            return Box::new(Noop);
         }
         let old = model.elements[idx].section;
         model.elements[idx].section = self.section;

@@ -1,6 +1,24 @@
 use sepika_core::{frame_gen::*, ids::*, model::*};
 use sepika_element::{frame::member_load::FrameDeadLoadMap, transform::LocalFrame};
 
+fn assign_slab_support_sections(model: &mut Model) {
+    let section = SectionId(model.sections.len() as u32);
+    model.sections.push(Section {
+        frame_use: Some(FrameSectionUse::Girder),
+        ..Section::zero(section, "支持大梁".into())
+    });
+    for id in model.floor_assignment_regions.regions[0]
+        .boundary
+        .iter()
+        .filter_map(|edge| match edge.support {
+            SupportMemberId::Primary(id) => Some(id),
+            _ => None,
+        })
+    {
+        model.elements[id.index()].section = Some(section);
+    }
+}
+
 #[test]
 fn 床平面荷重の実材長換算は傾斜梁の三次元等価節点力と仮想仕事を保つ() {
     let mut model = frame_model(&FrameSpec {
@@ -9,6 +27,7 @@ fn 床平面荷重の実材長換算は傾斜梁の三次元等価節点力と�
         ..Default::default()
     })
     .unwrap();
+    assign_slab_support_sections(&mut model);
     model.slabs[0].plate.method = DistributionMethod::OneWay;
     model.slabs[0].plate.one_way = Some(OneWayDir::Y);
     let boundary = model.slabs[0].boundary_nodes(&model).unwrap();
@@ -100,6 +119,7 @@ fn 水平床の先端荷重は傾斜支持材長ではなく床先端の実長�
         ..Default::default()
     })
     .unwrap();
+    assign_slab_support_sections(&mut model);
     let boundary = model.slabs[0].boundary_nodes(&model).unwrap();
     model.nodes[boundary[0].index()].coord[2] = -3000.;
     model.slabs[0].shape = SlabShape::Attached {

@@ -1,6 +1,6 @@
 //! 支持部材で囲まれた床板・壁版の割当領域。
 
-use super::{Model, SlabShape, WallPlateShape};
+use super::{Model, SecondaryMemberKind, SlabShape, WallPlateShape};
 use crate::error::CoreError;
 use crate::ids::{
     ElemId, FloorPlateAssignmentRegionId, NodeId, SecondaryMemberId, SlabId,
@@ -1174,7 +1174,7 @@ impl Model {
         report
     }
 
-    fn scan_floor_assignment_regions(&mut self) -> PlateAssignmentRegionRebuildReport {
+    fn floor_assignment_candidates(&self) -> (Vec<Vec<SupportBoundary>>, usize) {
         let mut boundaries: Vec<Vec<SupportBoundary>> = Vec::new();
         let mut unclosed = 0usize;
         for level in self.horizontal_beam_levels() {
@@ -1184,6 +1184,11 @@ impl Model {
             boundaries.append(&mut level_boundaries);
             unclosed += level_unclosed;
         }
+        (boundaries, unclosed)
+    }
+
+    fn scan_floor_assignment_regions(&mut self) -> PlateAssignmentRegionRebuildReport {
+        let (mut boundaries, unclosed) = self.floor_assignment_candidates();
         for region in &self.floor_assignment_regions.regions {
             let Some(segments) = self.support_boundary_segments(&region.boundary) else {
                 continue;
@@ -1301,7 +1306,7 @@ impl Model {
         report
     }
 
-    fn scan_wall_assignment_regions(&mut self) -> PlateAssignmentRegionRebuildReport {
+    fn wall_assignment_candidates(&self) -> (Vec<Vec<SupportBoundary>>, usize) {
         let mut boundaries: Vec<Vec<SupportBoundary>> = Vec::new();
         let mut unclosed = 0usize;
         for (origin, direction) in crate::region_gen::wall::wall_planes(self) {
@@ -1311,9 +1316,55 @@ impl Model {
             boundaries.append(&mut plane_boundaries);
             unclosed += plane_unclosed;
         }
+        (boundaries, unclosed)
+    }
+
+    fn scan_wall_assignment_regions(&mut self) -> PlateAssignmentRegionRebuildReport {
+        let (mut boundaries, unclosed) = self.wall_assignment_candidates();
         dedup_boundaries(&mut boundaries);
         self.wall_assignment_regions
             .replace_boundaries(boundaries, unclosed)
+    }
+
+    /// 幾何から未設定の版割当領域だけを追加する。既存境界の順序・ID・割当は保持する。
+    pub fn add_plate_assignment_candidates(
+        &mut self,
+        kind: SecondaryMemberKind,
+    ) -> Result<bool, String> {
+        let (mut candidates, unclosed) = match kind {
+            SecondaryMemberKind::Beam => self.floor_assignment_candidates(),
+            SecondaryMemberKind::Post => self.wall_assignment_candidates(),
+        };
+        let mut boundaries: Vec<_> = match kind {
+            SecondaryMemberKind::Beam => self
+                .floor_assignment_regions
+                .regions
+                .iter()
+                .map(|r| r.boundary.clone())
+                .collect(),
+            SecondaryMemberKind::Post => self
+                .wall_assignment_regions
+                .regions
+                .iter()
+                .map(|r| r.boundary.clone())
+                .collect(),
+        };
+        self.validate_assignment_region_identity()?;
+        let before = boundaries.len();
+        boundaries.append(&mut candidates);
+        dedup_boundaries(&mut boundaries);
+        if boundaries.len() == before {
+            return Ok(false);
+        }
+        let report = match kind {
+            SecondaryMemberKind::Beam => self
+                .floor_assignment_regions
+                .replace_boundaries(boundaries, unclosed),
+            SecondaryMemberKind::Post => self
+                .wall_assignment_regions
+                .replace_boundaries(boundaries, unclosed),
+        };
+        report.rejection.map_or(Ok(true), Err)
     }
 
     /// 支持境界・領域 ID・版割当の重複を検査する。幾何・親名は同一性判定に使わない。

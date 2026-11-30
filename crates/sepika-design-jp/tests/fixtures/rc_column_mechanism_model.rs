@@ -268,6 +268,7 @@ pub fn add_wall_below_reversible_column(model: &mut Model) {
         pwv_ratio: Some(0.0025),
     }
     .to_section(section, "柱脚に接する壁".into());
+    wall_section.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     wall_section.material = model.sections[0].material;
     wall_section.rebar_material = Some(REBAR);
     model.sections.push(wall_section);
@@ -296,6 +297,7 @@ pub fn add_wall_below_reversible_column(model: &mut Model) {
 pub fn attach_slab(model: &mut Model, nodes: [NodeId; 2]) {
     let section = SectionId(model.sections.len() as u32);
     let mut slab = SectionShape::RcSlab { thickness: 150.0 }.to_section(section, "床板".into());
+    slab.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     slab.material = model.sections[0].material;
     model.sections.push(slab);
     model.slabs.push(Slab {

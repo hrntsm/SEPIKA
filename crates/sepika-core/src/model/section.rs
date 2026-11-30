@@ -6,12 +6,49 @@ pub fn rect_shear_area(area: f64) -> f64 {
     area * 5.0 / 6.0
 }
 
-/// 主架構線材の設計上の断面用途。
+/// 登録断面の割当先の用途。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FrameSectionUse {
     Girder,
     Column,
     Brace,
+    Slab,
+    Wall,
+    Beam,
+    Post,
+}
+
+impl FrameSectionUse {
+    pub const ALL: [Self; 7] = [
+        Self::Column,
+        Self::Girder,
+        Self::Brace,
+        Self::Slab,
+        Self::Wall,
+        Self::Beam,
+        Self::Post,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Column => "柱",
+            Self::Girder => "大梁",
+            Self::Brace => "ブレース",
+            Self::Slab => "床",
+            Self::Wall => "壁",
+            Self::Beam => "小梁",
+            Self::Post => "間柱",
+        }
+    }
+
+    pub fn accepts_element(self, kind: ElementKind) -> bool {
+        matches!(
+            (self, kind),
+            (Self::Column | Self::Girder, ElementKind::Beam)
+                | (Self::Brace, ElementKind::Brace { .. })
+                | (Self::Wall, ElementKind::Wall)
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -19,7 +56,8 @@ pub struct Section {
     pub id: SectionId,
     /// 断面符号。単独では断面を一意に定めない。
     pub name: String,
-    /// 主架構線材として使用するときの断面用途。床・壁用断面では `None`。
+    /// 登録断面の用途。`None` は登録前の断面性能データに限る。
+    #[serde(rename = "section_use")]
     pub frame_use: Option<FrameSectionUse>,
     /// 階。[`Story`](crate::model::Story) への参照ではない。
     ///
@@ -383,14 +421,48 @@ impl Section {
         }
     }
 
-    /// RC 専用型と明示した主架構用途の不一致を拒否する。未使用・二次専用の未設定は許容する。
+    /// RC 専用型と明示した用途の不一致を拒否する。登録前の未指定は許容する。
     pub fn validate_rc_frame_use(&self) -> Result<(), String> {
         if let Some(expected) = self.rc_frame_use() {
-            if self.frame_use.is_some_and(|usage| usage != expected) {
+            if self.frame_use.is_some_and(|usage| {
+                usage != expected
+                    && !matches!(
+                        (expected, usage),
+                        (FrameSectionUse::Girder, FrameSectionUse::Beam)
+                            | (FrameSectionUse::Column, FrameSectionUse::Post)
+                    )
+            }) {
                 return Err(self.rc_purpose_error());
             }
         }
         Ok(())
+    }
+
+    /// 登録に必要な用途を返す。未指定または形状と不整合なら断面 ID と理由を返す。
+    pub fn registered_use(&self) -> Result<FrameSectionUse, String> {
+        use crate::section_shape::SectionShape;
+        self.validate_rc_frame_use()?;
+        let uses = self
+            .frame_use
+            .ok_or_else(|| format!("SectionId({}): 登録断面の用途が未指定です", self.id.0))?;
+        if !self.cft_frame_use_allowed() {
+            return Err(format!(
+                "SectionId({}): CFT は主架構の柱専用です",
+                self.id.0
+            ));
+        }
+        if matches!(
+            self.shape,
+            Some(SectionShape::RcSlab { .. } | SectionShape::RcWall { .. })
+        ) && !matches!(uses, FrameSectionUse::Slab | FrameSectionUse::Wall)
+        {
+            return Err(format!(
+                "SectionId({}): 断面形状に用途「{}」は指定できません",
+                self.id.0,
+                uses.label()
+            ));
+        }
+        Ok(uses)
     }
 
     fn rc_purpose_error(&self) -> String {
@@ -419,7 +491,7 @@ impl Section {
         Ok(())
     }
 
-    /// RC 梁型は小梁、RC 柱型は間柱に限る。二次専用断面の主架構用途は未設定でもよい。
+    /// RC 梁型は小梁、RC 柱型は間柱に限る。登録用途の一致は別途検査する。
     pub fn validate_rc_secondary_use(&self, kind: SecondaryMemberKind) -> Result<(), String> {
         self.validate_rc_frame_use()?;
         if let Some(expected) = self.rc_frame_use() {
@@ -430,6 +502,41 @@ impl Section {
             if expected != actual {
                 return Err(self.rc_purpose_error());
             }
+        }
+        Ok(())
+    }
+
+    pub fn validate_element_use(&self, kind: ElementKind) -> Result<(), String> {
+        self.validate_rc_element_use(kind)?;
+        let usage = self.registered_use()?;
+        if !usage.accepts_element(kind) {
+            return Err(format!(
+                "SectionId({}): 用途「{}」は割当先 {kind:?} と一致しません",
+                self.id.0,
+                usage.label()
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn require_use(&self, expected: FrameSectionUse) -> Result<(), String> {
+        if matches!(expected, FrameSectionUse::Slab | FrameSectionUse::Wall) {
+            self.validate_rc_plate_use()?;
+        }
+        if self.is_cft() && expected != FrameSectionUse::Column {
+            return Err(format!(
+                "SectionId({}): CFT は主架構の柱専用です",
+                self.id.0
+            ));
+        }
+        let usage = self.registered_use()?;
+        if usage != expected {
+            return Err(format!(
+                "SectionId({}): 断面の用途「{}」は割当先「{}」と一致しません",
+                self.id.0,
+                usage.label(),
+                expected.label()
+            ));
         }
         Ok(())
     }

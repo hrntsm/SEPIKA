@@ -18,10 +18,10 @@ use super::*;
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::{ElemId, FloorRegionId, MaterialId, SectionId, WallPlateId, WallRegionId};
 use sepika_core::model::{
-    DamperSpec, ElementData, EndCondition, FloorRegion, ForceRegime, LoadCase, LoadCaseKind,
-    LoadCfg, LoadTransfer, LocalAxis, Material, MaterialCategory, MemberLoad, NodalLoad, Node,
-    RigidZone, SecondaryMember, SecondaryMemberKind, Section, WallPlate, WallPlateShape,
-    WallRegion,
+    DamperSpec, ElementData, EndCondition, FloorRegion, ForceRegime, FrameSectionUse, LoadCase,
+    LoadCaseKind, LoadCfg, LoadTransfer, LocalAxis, Material, MaterialCategory, MemberLoad,
+    NodalLoad, Node, RigidZone, SecondaryMember, SecondaryMemberKind, Section, WallPlate,
+    WallPlateShape, WallRegion,
 };
 use sepika_core::section_shape::concrete_young_modulus;
 use sepika_core::section_shape::SectionShape;
@@ -55,7 +55,7 @@ fn two_story_model() -> Model {
         });
     }
     model.sections.push(Section {
-        frame_use: None,
+        frame_use: Some(FrameSectionUse::Column),
         id: SectionId(0),
         name: "S".into(),
         area: 10000.0,
@@ -90,14 +90,24 @@ fn two_story_model() -> Model {
         fy: None,
     });
     let conn: [(u32, u32); 6] = [(0, 2), (1, 3), (2, 4), (3, 5), (2, 3), (4, 5)];
+    model.sections.push(Section {
+        id: SectionId(1),
+        name: "G".into(),
+        frame_use: Some(FrameSectionUse::Girder),
+        ..model.sections[0].clone()
+    });
     for (i, (a, b)) in conn.iter().enumerate() {
         model.elements.push(ElementData {
             id: ElemId(i as u32),
             kind: ElementKind::Beam,
             nodes: [NodeId(*a), NodeId(*b)].into_iter().collect(),
-            section: Some(SectionId(0)),
+            section: Some(SectionId(u32::from(i >= 4))),
             local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
+                ref_vector: if i < 4 {
+                    [1.0, 0.0, 0.0]
+                } else {
+                    [0.0, 0.0, 1.0]
+                },
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
             force_regime: ForceRegime::default(),
@@ -242,6 +252,12 @@ fn test_generate_two_stories() {
 #[test]
 fn test_base_master_ignores_non_structural_slaves() {
     let mut model = two_story_model();
+    model.sections.push(Section {
+        id: SectionId(2),
+        name: "J".into(),
+        frame_use: Some(FrameSectionUse::Beam),
+        ..model.sections[0].clone()
+    });
     let free_id = NodeId(model.nodes.len() as u32);
     model.nodes.push(Node {
         id: free_id,
@@ -262,11 +278,11 @@ fn test_base_master_ignores_non_structural_slaves() {
         id: sepika_core::ids::SecondaryMemberId(0),
         kind: SecondaryMemberKind::Beam,
         ends,
-        section: Some(SectionId(0)),
+        section: Some(SectionId(2)),
         name: "B1".into(),
     });
 
-    let mut base_beam = model.elements[0].clone();
+    let mut base_beam = model.elements[4].clone();
     base_beam.id = ElemId(model.elements.len() as u32);
     base_beam.nodes = [NodeId(0), NodeId(1)].into_iter().collect();
     model.elements.push(base_beam);
@@ -473,7 +489,7 @@ fn two_columns_with_dl_model() -> Model {
         });
     }
     model.sections.push(Section {
-        frame_use: None,
+        frame_use: Some(FrameSectionUse::Column),
         id: SectionId(0),
         name: "COL".into(),
         area: 10000.0,
@@ -607,7 +623,7 @@ fn rc_base_column_with_base_beam_model() -> Model {
         });
     }
     model.sections.push(Section {
-        frame_use: None,
+        frame_use: Some(FrameSectionUse::Column),
         id: SectionId(0),
         name: "Col".into(),
         area: 90000.0,
@@ -621,7 +637,7 @@ fn rc_base_column_with_base_beam_model() -> Model {
         floor: None,
         panel_thickness: None,
         thickness: None,
-        shape: None,
+        shape: Some(rc_rect_shape_with_size(300.0)),
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
@@ -629,7 +645,7 @@ fn rc_base_column_with_base_beam_model() -> Model {
         property_basis: Default::default(),
     });
     model.sections.push(Section {
-        frame_use: None,
+        frame_use: Some(FrameSectionUse::Girder),
         id: SectionId(1),
         name: "Beam".into(),
         area: 0.0,
@@ -705,15 +721,13 @@ fn test_master_mass_corrected_lumped_keeps_base_column_extra_bottom() {
     let gen = generate_stories_with_opts(&model, &[], true, MassMethod::CorrectedLumped).unwrap();
     assert_eq!(gen.rep_nodes.len(), 2, "基部の床の分を含む");
 
-    // 柱の単位長さ自重（RC・断面積 90000）と、柱脚梁の最大せい 800 分の追加自重。
-    let per_mm = 2.4e-9 * 90000.0 * GRAVITY_MM_S2;
-    let wextra = per_mm * 800.0;
+    // Fc24 の RC 実断面 300 × 300 mm、柱脚の追加長さ 800 mm。
+    let expected_mt = 24.0e-6 * 90000.0 * 800.0 / GRAVITY_MM_S2;
 
     let rep = &gen.rep_nodes[0];
     let mass = rep
         .mass
         .expect("柱脚梁せい相当の追加自重が基部階の質点質量に残る");
-    let expected_mt = wextra / GRAVITY_MM_S2;
     assert!(
         (mass[0] - expected_mt).abs() < 1e-9 * expected_mt,
         "mt={} expected={}",
@@ -721,6 +735,72 @@ fn test_master_mass_corrected_lumped_keeps_base_column_extra_bottom() {
         expected_mt
     );
     assert_eq!(mass[0], mass[1], "並進質量 Ux=Uy");
+}
+
+#[test]
+fn column_base_weight_uses_registered_column_and_girder_roles() {
+    let mut model = rc_base_column_with_base_beam_model();
+    model.materials[0].density = 24.0e-6 / GRAVITY_MM_S2;
+    model.sections[1].depth = 400.0;
+    let bottom_force = |model: &Model| {
+        let (nodal, _) =
+            crate::self_weight::self_weight_case_content(model, &Default::default()).unwrap();
+        -nodal.iter().find(|l| l.node == NodeId(0)).unwrap().values[2]
+    };
+    let w0 = 24.0e-6 * 90_000.0;
+    assert!((bottom_force(&model) - w0 * 1900.0).abs() < 1e-8);
+
+    model.nodes.extend([
+        Node {
+            id: NodeId(3),
+            coord: [0.0, 4000.0, 0.0],
+            ..model.nodes[1].clone()
+        },
+        Node {
+            id: NodeId(4),
+            coord: [0.0, 0.0, -3000.0],
+            ..model.nodes[1].clone()
+        },
+    ]);
+    let mut horizontal_column = model.sections[0].clone();
+    horizontal_column.id = SectionId(2);
+    horizontal_column.name = "水平柱".into();
+    horizontal_column.depth = 1200.0;
+    horizontal_column.area = 0.0;
+    model.sections.push(horizontal_column);
+    let mut steel = model.materials[0].clone();
+    steel.id = MaterialId(1);
+    steel.name = "SN400".into();
+    steel.category = MaterialCategory::Steel;
+    steel.density = 7.85e-9;
+    steel.fc = None;
+    steel.fy = Some(235.0);
+    model.materials.push(steel);
+    let mut vertical_girder = model.sections[1].clone();
+    vertical_girder.id = SectionId(3);
+    vertical_girder.name = "鉛直大梁".into();
+    vertical_girder.material = Some(MaterialId(1));
+    vertical_girder.shape = Some(SectionShape::SteelFlatBar {
+        width: 100.0,
+        thick: 100.0,
+    });
+    model.sections.push(vertical_girder);
+    model.elements.push(ElementData {
+        id: ElemId(2),
+        nodes: [NodeId(0), NodeId(3)].into_iter().collect(),
+        section: Some(SectionId(2)),
+        ..model.elements[1].clone()
+    });
+    assert!((bottom_force(&model) - w0 * 1900.0).abs() < 1e-8);
+    model.elements.push(ElementData {
+        id: ElemId(3),
+        nodes: [NodeId(0), NodeId(4)].into_iter().collect(),
+        section: Some(SectionId(3)),
+        ..model.elements[0].clone()
+    });
+    assert!((bottom_force(&model) - w0 * 1900.0).abs() < 1e-8);
+    model.sections[3].frame_use = Some(FrameSectionUse::Column);
+    assert!((bottom_force(&model) - w0 * 1500.0).abs() < 1e-8);
 }
 
 #[test]
@@ -1060,7 +1140,7 @@ fn rc_beam_with_slab_model() -> Model {
     }
     // 梁断面（b=400, D=700, A=280000）。スラブ厚 150 の控除で設計重量の断面積は 220000。
     model.sections.push(Section {
-        frame_use: None,
+        frame_use: Some(FrameSectionUse::Girder),
         id: SectionId(0),
         name: "RC梁".into(),
         area: 400.0 * 700.0,
@@ -1083,7 +1163,7 @@ fn rc_beam_with_slab_model() -> Model {
     });
     // 自重ゼロ（A=0）の柱断面。せい 800 で水平梁のフェイス控除 400×2 を作る。
     model.sections.push(Section {
-        frame_use: None,
+        frame_use: Some(FrameSectionUse::Column),
         id: SectionId(1),
         name: "RC柱(重量なし)".into(),
         area: 0.0,
@@ -1097,7 +1177,7 @@ fn rc_beam_with_slab_model() -> Model {
         floor: None,
         panel_thickness: None,
         thickness: None,
-        shape: None,
+        shape: Some(rc_rect_shape_with_size(800.0)),
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
@@ -1235,6 +1315,7 @@ fn cft_column_model() -> Model {
         horizontal_thick: 16.0,
     };
     let mut section = shape.to_section(SectionId(0), "CFT".into());
+    section.frame_use = Some(FrameSectionUse::Column);
     section.material = Some(MaterialId(0));
     section.steel_material = Some(MaterialId(1));
     let mut model = Model {
@@ -1301,6 +1382,7 @@ fn rounded_partial_supplied_mass_errors_are_not_zero_filled() {
     use sepika_core::model::{PropertyBasis, SectionPropertyBasis};
     let mut model = cft_column_model();
     model.sections[0] = steel_h_shape().to_section(SectionId(0), "正常H".into());
+    model.sections[0].frame_use = Some(FrameSectionUse::Column);
     model.sections[0].material = Some(MaterialId(1));
     let mut unknown = SectionShape::SteelH {
         height: 400.0,
@@ -1311,6 +1393,7 @@ fn rounded_partial_supplied_mass_errors_are_not_zero_filled() {
     }
     .input_section(SectionId(1), "未知H".into())
     .unwrap();
+    unknown.frame_use = Some(FrameSectionUse::Column);
     unknown.material = Some(MaterialId(1));
     unknown.area = 8184.0;
     unknown.property_basis.area = PropertyBasis::Supplied;
@@ -1349,6 +1432,7 @@ fn rounded_cft_supplied_area_preserves_dl_and_all_story_mass_modes() {
         corner_r: Some(30.0),
     }
     .to_section(SectionId(0), "角丸CFT".into());
+    model.sections[0].frame_use = Some(FrameSectionUse::Column);
     model.sections[0].material = Some(MaterialId(0));
     model.sections[0].steel_material = Some(MaterialId(1));
     model.sections[0].area = 15600.0;
@@ -1424,6 +1508,7 @@ fn rounded_h_box_supplied_area_uses_shape_mass_but_saved_design_area() {
     ] {
         let mut model = cft_column_model();
         model.sections[0] = shape.to_section(SectionId(0), "保護A".into());
+        model.sections[0].frame_use = Some(FrameSectionUse::Column);
         model.sections[0].material = Some(MaterialId(1));
         model.sections[0].area = 20000.0;
         model.sections[0].property_basis.area = PropertyBasis::Supplied;
@@ -1636,7 +1721,7 @@ fn secondary_beam_model() -> Model {
         support_spring: None,
     });
     model.sections.push(Section {
-        frame_use: None,
+        frame_use: Some(FrameSectionUse::Beam),
         id: SectionId(0),
         name: "JOIST".into(),
         area: 5000.0,
@@ -1684,10 +1769,17 @@ fn secondary_beam_model() -> Model {
         section: Some(SectionId(0)),
         name: "G1".into(),
     });
+    model.sections.push(Section {
+        id: SectionId(1),
+        name: "柱".into(),
+        frame_use: Some(FrameSectionUse::Column),
+        ..model.sections[0].clone()
+    });
     for top in [1, 2] {
         let mut column = two_story_model().elements[0].clone();
         column.id = ElemId(model.elements.len() as u32);
         column.nodes = [NodeId(0), NodeId(top)].into_iter().collect();
+        column.section = Some(SectionId(1));
         model.elements.push(column);
     }
     model
@@ -1743,8 +1835,8 @@ fn test_secondary_beam_steel_weight_factor_applies_to_design_and_mass() {
             support_spring: None,
         });
     }
-    let mk_section = |id: SectionId, name: &str, area: f64| Section {
-        frame_use: None,
+    let mk_section = |id: SectionId, name: &str, area: f64, usage| Section {
+        frame_use: Some(usage),
         id,
         name: name.into(),
         area,
@@ -1765,10 +1857,18 @@ fn test_secondary_beam_steel_weight_factor_applies_to_design_and_mass() {
         steel_material: None,
         property_basis: Default::default(),
     };
-    model
-        .sections
-        .push(mk_section(SectionId(0), "JOIST", 5000.0));
-    model.sections.push(mk_section(SectionId(1), "ZERO", 0.0));
+    model.sections.push(mk_section(
+        SectionId(0),
+        "JOIST",
+        5000.0,
+        FrameSectionUse::Beam,
+    ));
+    model.sections.push(mk_section(
+        SectionId(1),
+        "ZERO",
+        0.0,
+        FrameSectionUse::Column,
+    ));
     model.materials.push(Material {
         strength_factor: None,
         concrete_class: Default::default(),
@@ -1875,7 +1975,7 @@ fn secondary_beam_on_girder_midspan_model(with_beam: bool) -> Model {
         });
     }
     model.sections.push(Section {
-        frame_use: None,
+        frame_use: Some(FrameSectionUse::Girder),
         id: SectionId(0),
         name: "G".into(),
         area: 8000.0,
@@ -1897,7 +1997,7 @@ fn secondary_beam_on_girder_midspan_model(with_beam: bool) -> Model {
         property_basis: Default::default(),
     });
     model.sections.push(Section {
-        frame_use: None,
+        frame_use: Some(FrameSectionUse::Beam),
         id: SectionId(1),
         name: "J".into(),
         area: 5000.0,
@@ -2032,7 +2132,7 @@ fn single_beam_model(
         support_spring: None,
     });
     model.sections.push(Section {
-        frame_use: None,
+        frame_use: Some(FrameSectionUse::Column),
         id: SectionId(0),
         name: "S".into(),
         area,
@@ -2479,7 +2579,7 @@ fn wall_model() -> Model {
         });
     }
     model.sections.push(Section {
-        frame_use: None,
+        frame_use: Some(FrameSectionUse::Wall),
         id: SectionId(0),
         name: "Wall".into(),
         area: 0.0,
@@ -2515,8 +2615,16 @@ fn wall_model() -> Model {
     });
     let mut support = model.sections[0].clone();
     support.id = SectionId(1);
+    support.name = "G".into();
     support.thickness = None;
+    support.frame_use = Some(FrameSectionUse::Girder);
+    let mut column = support.clone();
+    column.id = SectionId(2);
+    column.name = "C".into();
+    column.frame_use = Some(FrameSectionUse::Column);
+    column.shape = Some(rc_rect_shape());
     model.sections.push(support);
+    model.sections.push(column);
     // 後から追加する断面付き部材とのID衝突を避けるため、境界支持材は100番台を使う。
     for (id, (a, b)) in [
         (100u32, (0u32, 1u32)),
@@ -2528,9 +2636,13 @@ fn wall_model() -> Model {
             id: ElemId(id),
             kind: ElementKind::Beam,
             nodes: [NodeId(a), NodeId(b)].into_iter().collect(),
-            section: Some(SectionId(1)),
+            section: Some(SectionId(1 + id % 2)),
             local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
+                ref_vector: if id % 2 == 0 {
+                    [0.0, 0.0, 1.0]
+                } else {
+                    [1.0, 0.0, 0.0]
+                },
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
             force_regime: ForceRegime::default(),
@@ -2612,9 +2724,9 @@ fn test_wall_self_weight_uses_clear_dimensions_of_boundary_members() {
     // 側柱 500 角 ×2、上下梁 400×700 を壁の 4 辺に配置すると、
     // 内法係数 = (L−500/2×2)/L × (H−700/2×2)/H が芯々面積に乗じられる。
     let mut model = wall_model();
-    model.sections.pop();
+    model.sections.truncate(1);
     model.sections.push(Section {
-        frame_use: None,
+        frame_use: Some(FrameSectionUse::Column),
         id: SectionId(1),
         name: "C500".into(),
         area: 0.0, // 自重 0（壁重量のみを観測するため）
@@ -2636,7 +2748,7 @@ fn test_wall_self_weight_uses_clear_dimensions_of_boundary_members() {
         property_basis: Default::default(),
     });
     model.sections.push(Section {
-        frame_use: None,
+        frame_use: Some(FrameSectionUse::Girder),
         id: SectionId(2),
         name: "G400x700".into(),
         area: 0.0,
@@ -2657,32 +2769,7 @@ fn test_wall_self_weight_uses_clear_dimensions_of_boundary_members() {
         steel_material: None,
         property_basis: Default::default(),
     });
-    let line = |id: u32, sec: u32, n0: u32, n1: u32| ElementData {
-        id: ElemId(id),
-        kind: ElementKind::Beam,
-        nodes: [NodeId(n0), NodeId(n1)].into_iter().collect(),
-        section: Some(SectionId(sec)),
-        local_axis: LocalAxis {
-            ref_vector: [0.0, 0.0, 1.0],
-        },
-        end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
-    };
-    model.elements.push(line(1, 1, 1, 2));
-    model.elements.push(line(2, 1, 3, 0));
-    model.elements.push(line(3, 2, 0, 1));
-    model.elements.push(line(4, 2, 2, 3));
-
-    let mut shape = rc_rect_shape();
-    if let SectionShape::RcColumnRect { b, d, .. } = &mut shape {
-        *b = 500.0;
-        *d = 500.0;
-    }
-    model.sections[1].shape = Some(shape);
+    model.sections[1].shape = Some(rc_rect_shape_with_size(500.0));
     model.sections[2].shape = Some(SectionShape::RcBeamRect {
         b: 400.0,
         d: 700.0,
@@ -2709,18 +2796,15 @@ fn test_wall_self_weight_uses_clear_dimensions_of_boundary_members() {
     let factor = ((l - 2.0 * 250.0) / l) * ((h - 2.0 * 350.0) / h);
     let w_total = 2.4e-9 * 150.0 * (l * h * factor) * GRAVITY_MM_S2;
     let expected = w_total / 2.0;
-    let kind = ElementKind::Beam;
-    let mut mixed = model.clone();
-    mixed.elements[4].kind = kind;
-    mixed.elements[6].kind = kind;
-    let actual = generate_stories(&mixed, None).unwrap();
-    assert_eq!(actual.stories, gen.stories);
-    assert_eq!(actual.rep_nodes, gen.rep_nodes);
+    model.wall_plates.clear();
+    model.wall_regions.clear();
+    model.wall_assignment_regions.regions.clear();
+    let baseline = generate_stories(&model, None).unwrap();
+    let actual =
+        gen.stories[1].seismic_weight.unwrap() - baseline.stories[1].seismic_weight.unwrap();
     assert!(
-        (gen.stories[1].seismic_weight.unwrap() - expected).abs() < 1e-6,
-        "got={}, expected={}",
-        gen.stories[1].seismic_weight.unwrap(),
-        expected
+        (actual - expected).abs() < 1e-6,
+        "got={actual}, expected={expected}",
     );
 }
 
@@ -2987,8 +3071,8 @@ fn test_density_seismic_weight_includes_attached_wall_plate() {
     concrete.fy = None;
     model.materials.push(concrete);
     model.sections.push(Section {
-        frame_use: None,
-        id: SectionId(1),
+        frame_use: Some(FrameSectionUse::Wall),
+        id: SectionId(2),
         name: "壁 t150".into(),
         area: 0.0,
         iy: 1.0,
@@ -3022,7 +3106,7 @@ fn test_density_seismic_weight_includes_attached_wall_plate() {
             },
             extent: Some([1000.0, 1000.0]),
         },
-        section: Some(SectionId(1)),
+        section: Some(SectionId(2)),
         opening_area: 0.0,
         opening_weight: 0.0,
         openings: Vec::new(),
@@ -3122,7 +3206,7 @@ fn single_column_with_attached_wall(transfer: LoadTransfer) -> (Model, f64) {
         support_spring: None,
     });
     model.sections.push(Section {
-        frame_use: None,
+        frame_use: Some(FrameSectionUse::Column),
         id: SectionId(0),
         name: "Col".into(),
         area: 0.0,
@@ -3136,7 +3220,7 @@ fn single_column_with_attached_wall(transfer: LoadTransfer) -> (Model, f64) {
         floor: None,
         panel_thickness: None,
         thickness: None,
-        shape: None,
+        shape: Some(rc_rect_shape_with_size(300.0)),
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
@@ -3146,8 +3230,17 @@ fn single_column_with_attached_wall(transfer: LoadTransfer) -> (Model, f64) {
     let mut wall_sec = model.sections[0].clone();
     wall_sec.id = SectionId(1);
     wall_sec.name = "Wall".into();
+    wall_sec.frame_use = Some(FrameSectionUse::Wall);
     wall_sec.thickness = Some(120.0);
+    wall_sec.shape = None;
     model.sections.push(wall_sec);
+    model.sections.push(Section {
+        id: SectionId(2),
+        name: "G".into(),
+        frame_use: Some(FrameSectionUse::Girder),
+        shape: None,
+        ..model.sections[0].clone()
+    });
     model.materials.push(Material {
         strength_factor: None,
         concrete_class: Default::default(),
@@ -3166,9 +3259,13 @@ fn single_column_with_attached_wall(transfer: LoadTransfer) -> (Model, f64) {
             id: ElemId(id),
             kind: ElementKind::Beam,
             nodes: [NodeId(i), NodeId(j)].into_iter().collect(),
-            section: Some(SectionId(0)),
+            section: Some(SectionId(if id == 0 { 0 } else { 2 })),
             local_axis: LocalAxis {
-                ref_vector: [1.0, 0.0, 0.0],
+                ref_vector: if id == 0 {
+                    [1.0, 0.0, 0.0]
+                } else {
+                    [0.0, 0.0, 1.0]
+                },
             },
             end_cond: [EndCondition::Fixed, EndCondition::Fixed],
             force_regime: ForceRegime::default(),
@@ -3354,6 +3451,7 @@ fn 明示非線形線材は混在接続でもbeamとdl階重量物理質量が�
     lower_columns.materials[0].category = MaterialCategory::Concrete;
     lower_columns.materials[0].fc = Some(24.0);
     lower_columns.materials[0].density = 2.4e-9;
+    lower_columns.sections[0].shape = Some(rc_rect_shape_with_size(300.0));
     for baseline in [
         rc,
         steel,
@@ -4081,14 +4179,14 @@ fn 階未解決と不正柱仕上げは重量を欠落させずエラーにす�
 }
 
 #[test]
-fn 階共通柱仕上げは用途未設定とブレースとs柱に適用しない() {
+fn 階共通柱仕上げはブレースとs柱に適用しない() {
     use sepika_core::model::FrameSectionUse;
-    for case in 0..4 {
+    for case in 1..3 {
         let mut model = column_finish_model();
         match case {
-            0 => model.sections[0].frame_use = None,
-            1 => model.sections[0].frame_use = Some(FrameSectionUse::Brace),
-            2 => {
+            1 => {
+                model.sections[0].shape = None;
+                model.sections[0].frame_use = Some(FrameSectionUse::Brace);
                 model.elements[0].kind = ElementKind::Brace {
                     tension_only: false,
                 }
@@ -4145,7 +4243,7 @@ fn test_finish_area_weight_beam_perimeter_three_side() {
         support_spring: None,
     });
     model.sections.push(Section {
-        frame_use: None,
+        frame_use: Some(FrameSectionUse::Girder),
         id: SectionId(0),
         name: "Beam".into(),
         area: 90000.0,
@@ -4262,7 +4360,7 @@ fn test_base_column_depth_addition_depends_on_lower_connection() {
             600.0,
         ),
         (
-            "下階3節点梁",
+            "下階3節点線材",
             vec![-3000.0, 0.0, 3000.0],
             vec![
                 ([0.0, 0.0, 0.0], Dof6Mask::FIXED),
@@ -4324,8 +4422,13 @@ fn test_base_column_depth_addition_depends_on_lower_connection() {
             });
         }
         for (index, (name, area, depth, width)) in sections.into_iter().enumerate() {
+            let weightless = matches!(name, "ColLower" | "VBeam3");
             model.sections.push(Section {
-                frame_use: None,
+                frame_use: Some(match name {
+                    "Col" | "ColLower" | "VBeam3" => FrameSectionUse::Column,
+                    "Brace" => FrameSectionUse::Brace,
+                    _ => FrameSectionUse::Girder,
+                }),
                 id: SectionId(index as u32),
                 name: name.into(),
                 area,
@@ -4339,8 +4442,15 @@ fn test_base_column_depth_addition_depends_on_lower_connection() {
                 floor: None,
                 panel_thickness: None,
                 thickness: None,
-                shape: None,
-                material: Some(MaterialId(0)),
+                shape: match name {
+                    "Col" => Some(rc_rect_shape_with_size(300.0)),
+                    "ColLower" | "VBeam3" => Some(SectionShape::SteelFlatBar {
+                        width,
+                        thick: depth,
+                    }),
+                    _ => None,
+                },
+                material: Some(MaterialId(u32::from(weightless))),
                 rebar_material: None,
                 shear_rebar_material: None,
                 steel_material: None,
@@ -4359,6 +4469,15 @@ fn test_base_column_depth_addition_depends_on_lower_connection() {
             shear: None,
             fc: Some(24.0),
             fy: None,
+        });
+        model.materials.push(Material {
+            id: MaterialId(1),
+            name: "自重除外鋼材".into(),
+            category: MaterialCategory::Steel,
+            density: 0.0,
+            fc: None,
+            fy: Some(235.0),
+            ..model.materials[0].clone()
         });
         for (index, (kind, nodes, section, ref_vector)) in elements.into_iter().enumerate() {
             model.elements.push(ElementData {
@@ -4420,7 +4539,7 @@ fn k_brace_model(rule: KBraceWeightRule) -> Model {
     }
     // 柱(自重ゼロ、node2/node3 を「基準節点」化するために存在)
     model.sections.push(Section {
-        frame_use: None,
+        frame_use: Some(FrameSectionUse::Column),
         id: SectionId(0),
         name: "Col".into(),
         area: 0.0,
@@ -4442,7 +4561,7 @@ fn k_brace_model(rule: KBraceWeightRule) -> Model {
         property_basis: Default::default(),
     });
     model.sections.push(Section {
-        frame_use: None,
+        frame_use: Some(FrameSectionUse::Brace),
         id: SectionId(1),
         name: "Brace1".into(),
         area: 10000.0,
@@ -4464,7 +4583,7 @@ fn k_brace_model(rule: KBraceWeightRule) -> Model {
         property_basis: Default::default(),
     });
     model.sections.push(Section {
-        frame_use: None,
+        frame_use: Some(FrameSectionUse::Brace),
         id: SectionId(2),
         name: "Brace2".into(),
         area: 20000.0,
@@ -4632,14 +4751,32 @@ fn two_story_model_with_shapes(
     }
     model.sections[0].material = Some(MaterialId(0));
     model.sections[1].material = Some(MaterialId(1));
+    for i in 0..2 {
+        model.sections[i].frame_use = Some(FrameSectionUse::Column);
+        let mut girder = model.sections[i].clone();
+        girder.id = SectionId((i + 2) as u32);
+        girder.name.push_str("大梁");
+        girder.frame_use = Some(FrameSectionUse::Girder);
+        if girder.rc_frame_use() == Some(FrameSectionUse::Column) {
+            girder.shape = None;
+            girder.property_basis = Default::default();
+        }
+        model.sections.push(girder);
+    }
+    model.elements[4].section = Some(SectionId(2));
+    model.elements[5].section = Some(SectionId(3));
     model
 }
 
 fn rc_rect_shape() -> sepika_core::section_shape::SectionShape {
+    rc_rect_shape_with_size(600.0)
+}
+
+fn rc_rect_shape_with_size(size_mm: f64) -> SectionShape {
     use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop};
     sepika_core::section_shape::SectionShape::RcColumnRect {
-        b: 600.0,
-        d: 600.0,
+        b: size_mm,
+        d: size_mm,
         rebar: RcRectColumnRebar {
             main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
             x: vec![4],
@@ -4942,6 +5079,15 @@ fn high_density_primary_kinds_and_cft_steel_reference_reject_design_only() {
     ] {
         let mut model = two_story_model();
         model.elements[0].kind = kind;
+        if matches!(kind, ElementKind::Brace { .. }) {
+            model.sections.push(Section {
+                id: SectionId(2),
+                name: "B".into(),
+                frame_use: Some(FrameSectionUse::Brace),
+                ..model.sections[0].clone()
+            });
+            model.elements[0].section = Some(SectionId(2));
+        }
         model.materials[0].density = 85e-6 / 9806.65;
         let error = generate_stories(&model, None).unwrap_err();
         assert!(
@@ -4966,6 +5112,7 @@ fn high_density_primary_kinds_and_cft_steel_reference_reject_design_only() {
         thick: 12.0,
     }
     .to_section(SectionId(0), "CFT円形".into());
+    pipe.sections[0].frame_use = Some(FrameSectionUse::Column);
     pipe.sections[0].material = Some(MaterialId(0));
     pipe.sections[0].steel_material = Some(MaterialId(1));
     assert!(generate_stories(&pipe, None)

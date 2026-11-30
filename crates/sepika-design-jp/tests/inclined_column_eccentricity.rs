@@ -809,6 +809,7 @@ fn rotated_column_with_an_isotropic_section_needs_evaluation_when_a_wing_wall_ch
         pwv_ratio: None,
     }
     .to_section(SectionId(1), "袖壁断面".into());
+    wall_section.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     wall_section.material = Some(model.materials[0].id);
     model.sections.push(wall_section);
     let boundary = [NodeId(0), NodeId(2), NodeId(3), NodeId(1)];
@@ -923,6 +924,7 @@ fn d_value_entry_points_hold_when_an_unexpanded_wall_plane_is_diagonal() {
         pwv_ratio: None,
     }
     .to_section(SectionId(1), "斜め壁断面".into());
+    section.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     section.material = Some(model.materials[0].id);
     model.sections.push(section);
     let boundary = [NodeId(0), NodeId(2), NodeId(3), NodeId(1)];

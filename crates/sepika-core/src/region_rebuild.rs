@@ -339,7 +339,7 @@ fn split_attached_slabs_between_members(model: &mut Model) {
     }
 }
 
-/// 取り付く床板の分割・統合に使う材軸。実部材化していない小梁と、端点一致と
+/// 取り付く床板の分割・統合に使う材軸。小梁と、端点一致と
 /// 同一直線で連結した 2 節点の主架構支持材（途中節点の分割を 1 本へ束ねる）。
 fn attachment_split_axes(model: &Model) -> Vec<([f64; 3], [f64; 3])> {
     let mut axes: Vec<([f64; 3], [f64; 3])> = model
@@ -547,12 +547,12 @@ fn split_attached_shape(
 }
 
 /// 現状の床領域で、中点がちょうど 1 領域に厳密内包されない小梁の本数
-/// （片持ち小梁と実部材化済みの小梁は支持辺・実要素として扱うため除く）。
+/// 片持ち小梁は数えない。
 pub fn unassigned_beam_count(model: &Model) -> usize {
     model
         .unassigned_beams
         .iter()
-        .filter(|sm| !sm.is_cantilever() && !model.secondary_member_materialized(sm))
+        .filter(|sm| !sm.is_cantilever())
         .count()
 }
 
@@ -643,7 +643,7 @@ fn assign_beams(model: &mut Model) -> usize {
     let beams = std::mem::take(&mut model.unassigned_beams);
     let mut unassigned = 0;
     for sm in beams {
-        let counted = !sm.is_cantilever() && !model.secondary_member_materialized(&sm);
+        let counted = !sm.is_cantilever();
         let Some((xy, z)) = beam_midpoint(model, &sm) else {
             if counted {
                 unassigned += 1;
@@ -723,9 +723,10 @@ mod tests {
 
     fn push_slab_section(model: &mut Model, thickness: f64) -> SectionId {
         let id = SectionId(model.sections.len() as u32);
-        model
-            .sections
-            .push(SectionShape::RcSlab { thickness }.to_section(id, format!("S{thickness:.0}")));
+        model.sections.push(crate::model::Section {
+            frame_use: Some(crate::model::FrameSectionUse::Slab),
+            ..SectionShape::RcSlab { thickness }.to_section(id, format!("S{thickness:.0}"))
+        });
         id
     }
 

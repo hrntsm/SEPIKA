@@ -416,6 +416,7 @@ fn rc_beam_for_slab_factor(plate: Option<sepika_core::model::SlabPlate>) -> (Mod
     beam_sec.material = Some(MaterialId(0));
     let mut slab_sec =
         SectionShape::RcSlab { thickness: 150.0 }.to_section(SectionId(1), "S15".into());
+    slab_sec.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     slab_sec.material = Some(MaterialId(0));
     let boundary = vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)];
     let slabs = match plate {
@@ -2047,7 +2048,7 @@ fn test_beam_new_misc_wall_wing_augments_column_inplane_stiffness() {
         support_spring: None,
     };
     let col_sec = Section {
-        frame_use: None,
+        frame_use: Some(sepika_core::model::FrameSectionUse::Column),
         id: SectionId(0),
         name: "col".into(),
         area: 90_000.0,
@@ -2198,6 +2199,10 @@ fn test_beam_new_misc_wall_wing_augments_column_inplane_stiffness() {
         "as_z={}",
         column.as_z
     );
+    model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
+    let reason = BeamElement::try_new(&column_elem, &model).err().unwrap();
+    assert!(reason.contains("壁版 0 の袖壁合成・部材 ID 0"), "{reason}");
+    assert!(reason.contains("大梁") && reason.contains("柱"), "{reason}");
 }
 
 /// 同じ大開口壁の下辺梁（節点0-1）への腰壁算入。鉛直曲げ（要素座標系では
@@ -2219,7 +2224,7 @@ fn test_beam_new_misc_wall_strip_augments_girder_iy_without_100x() {
         support_spring: None,
     };
     let beam_sec = Section {
-        frame_use: None,
+        frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
         id: SectionId(0),
         name: "beam".into(),
         area: 200_000.0,
@@ -2376,6 +2381,41 @@ fn test_beam_new_misc_wall_strip_augments_girder_iy_without_100x() {
         "as_z={}",
         beam.as_z
     );
+
+    use sepika_core::model::{FrameSectionUse, RegionAnchor, WallPlateShape};
+    model.wall_plates[0].shape = WallPlateShape::Attached {
+        anchor: RegionAnchor::Line {
+            nodes: [NodeId(0), NodeId(1)],
+            span: [0.0, 1.0],
+            transfer: Default::default(),
+        },
+        extent: Some([750.0; 2]),
+    };
+    model.wall_plates[0].openings.clear();
+    let attached = BeamElement::try_new(&beam_elem, &model).unwrap();
+    assert!((attached.iz - expected_iz).abs() / expected_iz < 1e-9);
+
+    model.sections[0].frame_use = Some(FrameSectionUse::Column);
+    let reason = BeamElement::try_new(&beam_elem, &model).err().unwrap();
+    assert!(
+        reason.contains("壁版 0 の腰壁・垂れ壁合成・部材 ID 0"),
+        "{reason}"
+    );
+    assert!(reason.contains("柱") && reason.contains("大梁"), "{reason}");
+    assert_eq!(
+        crate::factory::elastic_stiffness_input_issue(&beam_elem, &model),
+        Some(reason)
+    );
+    model.wall_plates[0].shape = WallPlateShape::Attached {
+        anchor: RegionAnchor::Line {
+            nodes: [NodeId(0), NodeId(1)],
+            span: [0.0, 0.9],
+            transfer: Default::default(),
+        },
+        extent: Some([750.0; 2]),
+    };
+    let unrelated = BeamElement::try_new(&beam_elem, &model).unwrap();
+    assert_eq!(unrelated.iz, beam_sec.iy);
 }
 
 /// 柱際スリットは、切れている側の柱への袖壁算入だけを落とし、梁への腰壁・垂れ壁
@@ -2397,7 +2437,7 @@ fn test_column_face_slit_drops_wing_wall_but_keeps_girder_strip() {
         support_spring: None,
     };
     let col_sec = Section {
-        frame_use: None,
+        frame_use: Some(sepika_core::model::FrameSectionUse::Column),
         id: SectionId(0),
         name: "C300x300".into(),
         area: 90000.0,
@@ -2419,7 +2459,7 @@ fn test_column_face_slit_drops_wing_wall_but_keeps_girder_strip() {
         property_basis: Default::default(),
     };
     let beam_sec = Section {
-        frame_use: None,
+        frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
         id: SectionId(2),
         name: "G400x600".into(),
         area: 240000.0,
@@ -3045,7 +3085,7 @@ fn test_misc_wall_wing_eccentricity_is_independent_of_wall_node_order() {
         support_spring: None,
     };
     let col_sec = Section {
-        frame_use: None,
+        frame_use: Some(sepika_core::model::FrameSectionUse::Column),
         id: SectionId(0),
         name: "col".into(),
         area: 90_000.0,

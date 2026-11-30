@@ -42,6 +42,10 @@ fn model(kind: ElementKind, cantilever: bool) -> Model {
             spring: None,
         }],
         sections: vec![Section {
+            frame_use: Some(match kind {
+                ElementKind::Brace { .. } => FrameSectionUse::Brace,
+                _ => FrameSectionUse::Girder,
+            }),
             area: 80000.,
             width: 200.,
             depth: 400.,

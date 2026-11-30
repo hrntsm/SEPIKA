@@ -333,6 +333,22 @@ pub fn girder_self_weight_interval(model: &Model, elem: &ElementData) -> Result<
     checked_interval(&label, length_mm, deductions)
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum SecondaryWeightFaceError {
+    #[error("{0}")]
+    MissingSupportSection(String),
+    #[error("{reason}")]
+    UnsupportedColumnFace { end: usize, reason: String },
+    #[error("{0}")]
+    Invalid(String),
+}
+
+impl From<String> for SecondaryWeightFaceError {
+    fn from(reason: String) -> Self {
+        Self::Invalid(reason)
+    }
+}
+
 /// 二次部材の自重作用区間 `[mm]`。間柱・Detached は芯々区間を保持する。
 /// 小梁の断面方向は鉛直を材軸直交面へ投影して決める。
 /// 鉛直 Column の最外側面交点が支持柱の有限閉区間外ならエラー。
@@ -340,12 +356,20 @@ pub fn secondary_self_weight_interval(
     model: &Model,
     member: &SecondaryMember,
 ) -> Result<[f64; 2], String> {
+    secondary_self_weight_interval_checked(model, member).map_err(|error| error.to_string())
+}
+
+/// 二次部材の自重作用区間 `[mm]`。支持断面の欠落・非対応の柱面と他の入力不良を区別する。
+pub fn secondary_self_weight_interval_checked(
+    model: &Model,
+    member: &SecondaryMember,
+) -> Result<[f64; 2], SecondaryWeightFaceError> {
     let label = format!("二次部材 {}", member.id.0);
     let (a, b, len) = model
         .secondary_member_axis(member)
         .ok_or_else(|| format!("{label} の材軸を解決できません"))?;
     if member.kind != SecondaryMemberKind::Beam || member.is_detached() {
-        return checked_interval(&label, len, [0.0; 2]);
+        return Ok(checked_interval(&label, len, [0.0; 2])?);
     }
     let direction = axis_direction(a, b)?;
     let anchors = match member.ends {
@@ -364,14 +388,22 @@ pub fn secondary_self_weight_interval(
                 anchor.support
             )
         })?;
-        let (section, reference) = match anchor.support {
+        let missing_section = || {
+            SecondaryWeightFaceError::MissingSupportSection(format!(
+                "{label} の支持材 {:?} の断面を解決できません",
+                anchor.support
+            ))
+        };
+        let vertical = sa[0] == sb[0] && sa[1] == sb[1];
+        let (section, reference, vertical_post) = match anchor.support {
             SupportMemberId::Primary(id) => {
                 let element = model
                     .element(id)
                     .ok_or_else(|| format!("支持材 {} がありません", id.0))?;
                 (
-                    model.element_section(element),
+                    model.element_section(element).ok_or_else(missing_section)?,
                     element.local_axis.ref_vector,
+                    false,
                 )
             }
             SupportMemberId::Secondary(id) => {
@@ -381,7 +413,8 @@ pub fn secondary_self_weight_interval(
                 (
                     support
                         .section
-                        .and_then(|id| model.sections.get(id.index())),
+                        .and_then(|id| model.section(id))
+                        .ok_or_else(missing_section)?,
                     if support.kind == SecondaryMemberKind::Post {
                         let angle = model
                             .post_design_inputs
@@ -395,52 +428,47 @@ pub fn secondary_self_weight_interval(
                     } else {
                         [0.0, 0.0, 1.0]
                     },
+                    support.kind == SecondaryMemberKind::Post && vertical,
                 )
             }
         };
-        let section = section.ok_or_else(|| {
-            format!(
-                "{label} の支持材 {:?} の断面を解決できません",
-                anchor.support
-            )
-        })?;
         let support_axis = axis_direction(sa, sb)?;
         let inward = vec3::scale(direction, if end == 0 { 1.0 } else { -1.0 });
-        let column = section.frame_use == Some(FrameSectionUse::Column);
+        let column = matches!(anchor.support, SupportMemberId::Primary(_))
+            && section.frame_use == Some(FrameSectionUse::Column);
+        let eccentric_column = column
+            && matches!(anchor.support, SupportMemberId::Primary(id)
+                if model.element(id).unwrap().end_offsets_mm != [[0.0; 3]; 2]);
+        let origin = if end == 0 { a } else { b };
+        let at_support =
+            |error| format!("{label} の端 {end}・支持材 {:?}: {error}", anchor.support);
+        if column && !eccentric_column && !vertical {
+            return Err(SecondaryWeightFaceError::UnsupportedColumnFace {
+                end,
+                reason: at_support("傾斜柱の支持側面には対応していません".into()),
+            });
+        }
         deductions[end] = (|| {
-            if let SupportMemberId::Primary(id) = anchor.support {
-                let element = model.element(id).unwrap();
-                if column && element.end_offsets_mm != [[0.0; 3]; 2] {
-                    model
-                        .calculation_beam_placement(anchor.support)?
-                        .connection_face_distance_mm(if end == 0 { a } else { b }, inward)
-                } else {
-                    secondary_support_face(
-                        section,
-                        reference,
-                        support_axis,
-                        [sa, sb],
-                        if end == 0 { a } else { b },
-                        inward,
-                        column,
-                    )
-                }
+            if eccentric_column {
+                model
+                    .calculation_beam_placement(anchor.support)?
+                    .connection_face_distance_mm(origin, inward)
             } else {
                 secondary_support_face(
                     section,
                     reference,
                     support_axis,
                     [sa, sb],
-                    if end == 0 { a } else { b },
+                    origin,
                     inward,
-                    column,
+                    column || vertical_post,
                 )
             }
         })()
-        .map_err(|error| format!("{label} の端 {end}・支持材 {:?}: {error}", anchor.support))?;
+        .map_err(at_support)?;
     }
     checked_interval(&label, len, deductions)
-        .map_err(|error| format!("{error}（支持端 {:?}）", member.ends))
+        .map_err(|error| format!("{error}（支持端 {:?}）", member.ends).into())
 }
 
 fn secondary_support_face(
@@ -450,26 +478,22 @@ fn secondary_support_face(
     support_ends: [[f64; 3]; 2],
     origin: [f64; 3],
     inward: [f64; 3],
-    column: bool,
+    vertical_face: bool,
 ) -> Result<f64, String> {
     let [sa, sb] = support_ends;
-    if column {
-        if sa[0] != sb[0] || sa[1] != sb[1] {
-            Err("傾斜柱の支持側面には対応していません".into())
-        } else {
-            section_face(section, support_axis, reference, inward).and_then(|distance| {
-                let height_mm = origin[2] + distance * inward[2];
-                if height_mm < sa[2].min(sb[2]) || height_mm > sa[2].max(sb[2]) {
-                    Err(format!(
-                        "最外側面交点の高さ {height_mm} mm が支持柱の有限区間 [{}, {}] mm の外です",
-                        sa[2].min(sb[2]),
-                        sa[2].max(sb[2])
-                    ))
-                } else {
-                    Ok(distance)
-                }
-            })
-        }
+    if vertical_face {
+        section_face(section, support_axis, reference, inward).and_then(|distance| {
+            let height_mm = origin[2] + distance * inward[2];
+            if height_mm < sa[2].min(sb[2]) || height_mm > sa[2].max(sb[2]) {
+                Err(format!(
+                    "最外側面交点の高さ {height_mm} mm が支持柱の有限区間 [{}, {}] mm の外です",
+                    sa[2].min(sb[2]),
+                    sa[2].max(sb[2])
+                ))
+            } else {
+                Ok(distance)
+            }
+        })
     } else {
         beam_projected_face(section, support_axis, reference, inward)
     }

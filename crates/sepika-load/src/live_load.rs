@@ -130,7 +130,7 @@ mod tests {
             });
         }
         model.sections.push(Section {
-            frame_use: None,
+            frame_use: Some(sepika_core::model::FrameSectionUse::Column),
             id: SectionId(0),
             name: "Col".into(),
             area: 90000.0,

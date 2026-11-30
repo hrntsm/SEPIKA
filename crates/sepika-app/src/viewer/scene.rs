@@ -886,7 +886,7 @@ mod tests {
     fn resolve_test_placements(app: &mut App) {
         use sepika_core::{
             ids::{SectionId, StoryId},
-            model::Story,
+            model::{FrameSectionUse, Story},
             section_shape::SectionShape,
         };
         if app.core.model.stories.is_empty() {
@@ -898,10 +898,9 @@ mod tests {
             ));
         }
         let sid = SectionId(app.core.model.sections.len() as u32);
-        app.core
-            .model
-            .sections
-            .push(SectionShape::RcSlab { thickness: 150. }.to_section(sid, "S15".into()));
+        let mut section = SectionShape::RcSlab { thickness: 150. }.to_section(sid, "S15".into());
+        section.frame_use = Some(FrameSectionUse::Slab);
+        app.core.model.sections.push(section);
         let levels: Vec<_> = app
             .core
             .model
@@ -1089,10 +1088,11 @@ mod tests {
         app.core
             .model
             .add_enclosed_wall_plate_from_nodes(&enclosed, enclosed_plate());
+        let wall_section = SectionId(app.core.model.sections.len() as u32);
         app.core.model.sections.push(Section {
-            id: SectionId(0),
+            id: wall_section,
             name: "壁".into(),
-            frame_use: None,
+            frame_use: Some(sepika_core::model::FrameSectionUse::Wall),
             floor: None,
             area: 450000.0,
             iy: 1.0,
@@ -1112,7 +1112,7 @@ mod tests {
             property_basis: Default::default(),
         });
         let mut plate = enclosed_plate();
-        plate.section = Some(SectionId(0));
+        plate.section = Some(wall_section);
         let id = app
             .core
             .model
@@ -1125,9 +1125,6 @@ mod tests {
             posts: Vec::new(),
         });
         resolve_test_placements(&mut app);
-        for (i, section) in app.core.model.sections.iter_mut().enumerate() {
-            section.id = sepika_core::ids::SectionId(i as u32);
-        }
         app
     }
 

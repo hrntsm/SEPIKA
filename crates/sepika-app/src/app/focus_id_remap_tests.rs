@@ -358,6 +358,7 @@ fn app_with_abc_and_generated_wall() -> App {
         ps: 0.0025,
     }
     .to_section(SectionId(2), "C".into());
+    app.core.model.sections[2].frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     app.core.model.sections[2].material = Some(MaterialId(2));
     app.core.model.materials[2].category = sepika_core::model::MaterialCategory::Concrete;
     app.core.model.materials[2].fc = Some(24.0);

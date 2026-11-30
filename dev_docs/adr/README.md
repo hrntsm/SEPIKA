@@ -240,6 +240,7 @@ ST-Bridge 固有の入出力・保存・編集・診断は [ADR 0141](0141-remov
 | [0178](0178-member-analysis-method-from-preparation.md) | accepted | 部材表と解析モデルの3D表示は準備計算の方式判定を共有する |
 | [0179](0179-single-member-nonlinear-analysis-setting.md) | accepted | 柱・大梁の非線形解析方式は部材の一つの設定で指定する |
 | [0180](0180-remove-time-history-section-checks.md) | accepted | 時刻歴応答を用いた断面検定を廃止する |
+| [0181](0181-registered-section-use.md) | accepted | 柱・大梁の用途は割当断面で決め、配置候補と計算上の支持を分ける |
 
 ## 規約
 

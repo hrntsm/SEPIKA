@@ -361,15 +361,16 @@ mod selection_tests {
 
     fn wall_app() -> App {
         let mut app = App::default();
-        app.core.model.sections.push(
-            SectionShape::RcWall {
+        app.core.model.sections.push(Section {
+            frame_use: Some(FrameSectionUse::Wall),
+            ..SectionShape::RcWall {
                 thickness: 180.0,
                 pwh_ratio: None,
                 pwv_ratio: None,
                 ps: 0.0025,
             }
-            .to_section(SectionId(0), "壁".into()),
-        );
+            .to_section(SectionId(0), "壁".into())
+        });
         for wall in 0..2u32 {
             let offset = wall * 4;
             for (i, (x, z)) in [(0.0, 0.0), (4000.0, 0.0), (4000.0, 3000.0), (0.0, 3000.0)]

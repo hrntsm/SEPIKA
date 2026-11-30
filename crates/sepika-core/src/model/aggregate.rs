@@ -689,10 +689,9 @@ impl Model {
         self.validate_wall_primary_materials()
             .map_err(CoreError::InvalidInput)?;
         self.validate_frame_node_counts()?;
-        self.validate_secondary_section_usage()?;
-        self.validate_rc_section_usage()?;
+        self.validate_section_uses()?;
         self.validate_section_properties()?;
-        self.validate_attached_slabs()?;
+        self.validate_attached_slabs_geometry()?;
         self.stress_cfg
             .validate_misc_wall_n()
             .map_err(CoreError::InvalidInput)?;
@@ -701,35 +700,6 @@ impl Model {
 
         self.validate_damper_weights()
             .map_err(CoreError::InvalidInput)?;
-
-        for elem in &self.elements {
-            if matches!(elem.kind, ElementKind::Beam | ElementKind::Brace { .. }) {
-                let Some(section_id) = elem.section else {
-                    continue;
-                };
-                let section = self.sections.get(section_id.index());
-                let Some(usage) = section.and_then(|section| section.frame_use) else {
-                    return Err(CoreError::DanglingRef(format!(
-                        "Elem {} の主架構断面用途が未設定です",
-                        elem.id.0
-                    )));
-                };
-                let valid = matches!(
-                    (elem.kind, usage),
-                    (ElementKind::Brace { .. }, FrameSectionUse::Brace)
-                        | (
-                            ElementKind::Beam,
-                            FrameSectionUse::Girder | FrameSectionUse::Column
-                        )
-                );
-                if !valid {
-                    return Err(CoreError::DanglingRef(format!(
-                        "Elem {} と断面用途が不整合です",
-                        elem.id.0
-                    )));
-                }
-            }
-        }
 
         crate::panel_zone::validate_explicit_panel_connections(self, panel_validation)
             .map_err(CoreError::InvalidInput)?;
@@ -820,41 +790,6 @@ impl Model {
                 }
             }
         }
-        for region in &self.floor_regions {
-            for (ji, sm) in region.secondary_beams.iter().enumerate() {
-                if sm.kind != SecondaryMemberKind::Beam {
-                    return Err(CoreError::DanglingRef(format!(
-                        "FloorRegion {} secondary_beams[{ji}] は Beam でない",
-                        region.id.0
-                    )));
-                }
-            }
-        }
-        for (i, sm) in self.unassigned_beams.iter().enumerate() {
-            if sm.kind != SecondaryMemberKind::Beam {
-                return Err(CoreError::DanglingRef(format!(
-                    "unassigned_beams[{i}] は Beam でない"
-                )));
-            }
-        }
-        for region in &self.wall_regions {
-            for (pi, sm) in region.posts.iter().enumerate() {
-                if sm.kind != SecondaryMemberKind::Post {
-                    return Err(CoreError::DanglingRef(format!(
-                        "WallRegion {} posts[{pi}] は Post でない",
-                        region.id.0
-                    )));
-                }
-            }
-        }
-        for (i, sm) in self.unassigned_posts.iter().enumerate() {
-            if sm.kind != SecondaryMemberKind::Post {
-                return Err(CoreError::DanglingRef(format!(
-                    "unassigned_posts[{i}] は Post でない"
-                )));
-            }
-        }
-
         self.validate_secondary_member_anchor_ends()?;
         self.floor_assignment_regions.validate(self)?;
         self.wall_assignment_regions.validate(self)?;
@@ -2005,7 +1940,7 @@ impl Model {
         }
     }
 
-    /// RC 専用型の用途と、主架構・二次部材・床板・壁版からの参照を検証する。
+    /// 解析で参照する RC 専用形状の適用条件を検証する。
     pub fn validate_rc_section_usage(&self) -> Result<(), crate::error::CoreError> {
         use crate::error::CoreError;
         for section in &self.sections {
@@ -2014,7 +1949,7 @@ impl Model {
                 .map_err(CoreError::InvalidInput)?;
         }
         for element in &self.elements {
-            if let Some(section) = element.section.and_then(|id| self.section(id)) {
+            if let Some(section) = self.element_section(element) {
                 section
                     .validate_rc_element_use(element.kind)
                     .map_err(|reason| {
@@ -2022,40 +1957,118 @@ impl Model {
                     })?;
             }
         }
-        for sm in self.beams().chain(self.posts()) {
-            if let Some(section) = sm.section.and_then(|id| self.section(id)) {
+        for member in self.beams().chain(self.posts()) {
+            if let Some(section) = member.section.and_then(|id| self.section(id)) {
                 section
-                    .validate_rc_secondary_use(sm.kind)
+                    .validate_rc_secondary_use(member.kind)
                     .map_err(|reason| {
                         CoreError::InvalidInput(format!(
                             "SecondaryMemberId({}) {:?}: {reason}",
-                            sm.id.0, sm.kind
+                            member.id.0, member.kind
                         ))
                     })?;
             }
         }
-        for slab in &self.slabs {
-            if let Some(section) = slab.plate.section.and_then(|id| self.section(id)) {
-                section.validate_rc_plate_use().map_err(|reason| {
-                    CoreError::InvalidInput(format!("SlabId({}): {reason}", slab.id.0))
-                })?;
-            }
-        }
-        for plate in &self.wall_plates {
-            if let Some(section) = plate.section.and_then(|id| self.section(id)) {
-                section.validate_rc_plate_use().map_err(|reason| {
-                    CoreError::InvalidInput(format!("WallPlateId({}): {reason}", plate.id.0))
-                })?;
+        for (id, section) in self
+            .slabs
+            .iter()
+            .map(|s| (format!("SlabId({})", s.id.0), s.section()))
+            .chain(
+                self.wall_plates
+                    .iter()
+                    .map(|w| (format!("WallPlateId({})", w.id.0), w.section)),
+            )
+        {
+            if let Some(section) = section.and_then(|id| self.section(id)) {
+                section
+                    .validate_rc_plate_use()
+                    .map_err(|reason| CoreError::InvalidInput(format!("{id}: {reason}")))?;
             }
         }
         Ok(())
     }
 
-    /// 指定した RC 断面候補の用途と既存参照を検証する。他型は制限しない。
-    pub fn validate_rc_section_references(&self, section: &Section) -> Result<(), String> {
-        section.validate_rc_frame_use()?;
-        if section.rc_frame_use().is_none() {
+    /// 登録断面の用途と、各割当先の参照・用途一致を検証する。断面の未割当は許容する。
+    pub fn validate_section_uses(&self) -> Result<(), crate::error::CoreError> {
+        use crate::error::CoreError;
+        let assigned = |id| {
+            self.section(id).ok_or_else(|| {
+                CoreError::DanglingRef(format!("SectionId({}): 断面がありません", id.0))
+            })
+        };
+        for section in &self.sections {
+            section.registered_use().map_err(CoreError::InvalidInput)?;
+        }
+        for element in &self.elements {
+            self.validate_element_section_usage(element)?;
+        }
+        self.validate_secondary_section_usage()?;
+        for slab in &self.slabs {
+            if let Some(id) = slab.plate.section {
+                assigned(id)?
+                    .require_use(FrameSectionUse::Slab)
+                    .map_err(|reason| {
+                        CoreError::InvalidInput(format!("SlabId({}): {reason}", slab.id.0))
+                    })?;
+            }
+        }
+        for plate in &self.wall_plates {
+            if let Some(id) = plate.section {
+                assigned(id)?
+                    .require_use(FrameSectionUse::Wall)
+                    .map_err(|reason| {
+                        CoreError::InvalidInput(format!("WallPlateId({}): {reason}", plate.id.0))
+                    })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 割当済みの部材の断面参照と用途を検証する。未割当は許容する。
+    pub fn validate_element_section_usage(
+        &self,
+        element: &ElementData,
+    ) -> Result<(), crate::error::CoreError> {
+        use crate::error::CoreError;
+        let Some(id) = element.section else {
             return Ok(());
+        };
+        let section = self.section(id).ok_or_else(|| {
+            CoreError::DanglingRef(format!(
+                "ElemId({}) -> SectionId({}): 断面がありません",
+                element.id.0, id.0
+            ))
+        })?;
+        section
+            .validate_element_use(element.kind)
+            .map_err(|reason| {
+                CoreError::InvalidInput(format!("ElemId({}): {reason}", element.id.0))
+            })
+    }
+
+    /// 登録断面の更新候補を検証する。割当中の断面の用途は変更できない。
+    pub fn validate_section_update(&self, section: &Section) -> Result<(), String> {
+        if section.frame_use.is_none() {
+            return section.registered_use().map(|_| ());
+        }
+        if self
+            .section(section.id)
+            .is_some_and(|old| old.frame_use != section.frame_use)
+            && (self.elements.iter().any(|e| e.section == Some(section.id))
+                || self
+                    .beams()
+                    .chain(self.posts())
+                    .any(|m| m.section == Some(section.id))
+                || self.slabs.iter().any(|s| s.section() == Some(section.id))
+                || self
+                    .wall_plates
+                    .iter()
+                    .any(|p| p.section == Some(section.id)))
+        {
+            return Err(format!(
+                "SectionId({}): 割当中の断面の用途は変更できません",
+                section.id.0
+            ));
         }
         for element in self
             .elements
@@ -2063,7 +2076,7 @@ impl Model {
             .filter(|e| e.section == Some(section.id))
         {
             section
-                .validate_rc_element_use(element.kind)
+                .validate_element_use(element.kind)
                 .map_err(|reason| format!("ElemId({}): {reason}", element.id.0))?;
         }
         for sm in self
@@ -2072,7 +2085,7 @@ impl Model {
             .filter(|sm| sm.section == Some(section.id))
         {
             section
-                .validate_rc_secondary_use(sm.kind)
+                .require_use(sm.kind.section_use())
                 .map_err(|reason| {
                     format!("SecondaryMemberId({}) {:?}: {reason}", sm.id.0, sm.kind)
                 })?;
@@ -2083,7 +2096,7 @@ impl Model {
             .filter(|slab| slab.plate.section == Some(section.id))
         {
             section
-                .validate_rc_plate_use()
+                .require_use(FrameSectionUse::Slab)
                 .map_err(|reason| format!("SlabId({}): {reason}", slab.id.0))?;
         }
         for plate in self
@@ -2092,17 +2105,35 @@ impl Model {
             .filter(|plate| plate.section == Some(section.id))
         {
             section
-                .validate_rc_plate_use()
+                .require_use(FrameSectionUse::Wall)
                 .map_err(|reason| format!("WallPlateId({}): {reason}", plate.id.0))?;
         }
-        Ok(())
+        section.registered_use().map(|_| ())
     }
 
     /// 領域内・未割当の全小梁・間柱の断面用途を検証する。
-    /// 断面は [`Self::section`] と同じ優先順で解決し、未割当・参照先欠落は検査しない。
+    /// 未割当は許容し、存在しない参照は拒否する。
     pub fn validate_secondary_section_usage(&self) -> Result<(), crate::error::CoreError> {
-        for sm in self.beams().chain(self.posts()) {
-            if let Some(section) = sm.section.and_then(|id| self.section(id)) {
+        for (sm, expected) in self
+            .beams()
+            .map(|sm| (sm, SecondaryMemberKind::Beam))
+            .chain(self.posts().map(|sm| (sm, SecondaryMemberKind::Post)))
+        {
+            if sm.kind != expected {
+                return Err(crate::error::CoreError::InvalidInput(format!(
+                    "SecondaryMemberId({}): 種別「{}」が格納先「{}」と一致しません",
+                    sm.id.0,
+                    sm.kind.section_use().label(),
+                    expected.section_use().label()
+                )));
+            }
+            if let Some(id) = sm.section {
+                let section = self.section(id).ok_or_else(|| {
+                    crate::error::CoreError::DanglingRef(format!(
+                        "SecondaryMemberId({}) -> SectionId({})",
+                        sm.id.0, id.0
+                    ))
+                })?;
                 Self::validate_secondary_section_use(sm, section)?;
             }
         }
@@ -2128,6 +2159,14 @@ impl Model {
                 sm.id.0, sm.kind, section.id.0
             )));
         }
+        section
+            .require_use(sm.kind.section_use())
+            .map_err(|reason| {
+                crate::error::CoreError::InvalidInput(format!(
+                    "SecondaryMemberId({}): {reason}",
+                    sm.id.0
+                ))
+            })?;
         Ok(())
     }
 

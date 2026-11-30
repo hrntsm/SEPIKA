@@ -126,11 +126,44 @@ fn validate_polygon(poly: &[[f64; 2]]) -> Result<(), String> {
     Ok(())
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum WallWeightError {
+    #[error("壁版 {}: 周辺支持材の{reference}が未設定または参照不明です ({support:?})", plate.0)]
+    MissingSupportReference {
+        plate: crate::ids::WallPlateId,
+        support: SupportMemberId,
+        reference: &'static str,
+    },
+    #[error("{0}")]
+    Invalid(String),
+}
+
+impl From<String> for WallWeightError {
+    fn from(reason: String) -> Self {
+        Self::Invalid(reason)
+    }
+}
+
+impl From<&str> for WallWeightError {
+    fn from(reason: &str) -> Self {
+        Self::Invalid(reason.into())
+    }
+}
+
 impl Model {
     /// 物理壁版IDごとの設計・物理・matrix総量を算定する。入力不正はID付きエラー。
     pub fn wall_weight(&self, plate: &WallPlate) -> Result<WallWeight, String> {
-        self.wall_weight_inner(plate)
-            .map_err(|e| format!("壁版 {}: {e}", plate.id.0))
+        self.wall_weight_checked(plate).map_err(|e| e.to_string())
+    }
+
+    /// 壁版の重量 `[N]`。内法を決める支持材の断面・材料の欠落と他の重量入力不良を区別する。
+    pub fn wall_weight_checked(&self, plate: &WallPlate) -> Result<WallWeight, WallWeightError> {
+        self.wall_weight_inner(plate).map_err(|e| match e {
+            WallWeightError::Invalid(reason) => {
+                WallWeightError::Invalid(format!("壁版 {}: {reason}", plate.id.0))
+            }
+            support => support,
+        })
     }
 
     /// 壁版の設計自重に参照される鋼材を検査する。物理重量の算定は制限しない。
@@ -155,7 +188,7 @@ impl Model {
         Ok(())
     }
 
-    fn wall_weight_inner(&self, plate: &WallPlate) -> Result<WallWeight, String> {
+    fn wall_weight_inner(&self, plate: &WallPlate) -> Result<WallWeight, WallWeightError> {
         scalar(plate.opening_area, false, "開口面積")?;
         scalar(plate.opening_weight, false, "開口部重量")?;
         for l in &plate.loads {
@@ -238,13 +271,18 @@ impl Model {
                     }
                     SupportMemberId::Secondary(id) => self
                         .secondary_member(id)
-                        .and_then(|e| self.sections.get(e.section?.index())),
+                        .and_then(|e| self.section(e.section?)),
                 };
-                let s = section.ok_or("周辺支持材の断面が未設定です")?;
+                let missing = |reference| WallWeightError::MissingSupportReference {
+                    plate: plate.id,
+                    support: e.support,
+                    reference,
+                };
+                let s = section.ok_or_else(|| missing("断面"))?;
                 let material = s
                     .material
-                    .and_then(|id| self.materials.get(id.index()))
-                    .ok_or("周辺支持材の材料が未設定です")?;
+                    .and_then(|id| self.materials.get(id.index()).filter(|m| m.id == id))
+                    .ok_or_else(|| missing("材料"))?;
                 let concrete = material.category == MaterialCategory::Concrete;
                 if !concrete {
                     continue;

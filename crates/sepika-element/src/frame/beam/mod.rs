@@ -2,6 +2,7 @@
 
 mod behavior;
 mod construct;
+pub(crate) use construct::BeamPropertyError;
 mod element;
 mod forces;
 mod loaded_response;

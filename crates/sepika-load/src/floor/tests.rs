@@ -330,12 +330,110 @@ pub(super) fn make_rect_slab_model(
             one_way: None,
         },
     );
+    let section_id = add_girder_section(&mut model);
+    for element in &mut model.elements {
+        element.section = Some(section_id);
+    }
     let slab = model.slabs[slab_id.index()].clone();
     (model, slab)
 }
 
+fn add_girder_section(model: &mut Model) -> sepika_core::ids::SectionId {
+    use sepika_core::{
+        ids::SectionId,
+        model::{FrameSectionUse, Section},
+    };
+    let id = SectionId(model.sections.len() as u32);
+    model.sections.push(Section {
+        frame_use: Some(FrameSectionUse::Girder),
+        ..Section::zero(id, "G".into())
+    });
+    id
+}
+
 pub(super) fn total_load(loads: &[BeamLoad]) -> f64 {
     loads.iter().map(|l| l.cmq.q_i + l.cmq.q_j).sum()
+}
+
+#[test]
+fn floor_boundary_with_unknown_or_column_use_keeps_plate_but_cannot_distribute() {
+    use sepika_core::{ids::SectionId, model::FrameSectionUse};
+    let w = 0.005;
+    let (mut model, slab) = make_square_slab_model(4000.0, DistributionMethod::TriTrapezoid, w);
+    let boundary = model.floor_assignment_regions.clone();
+    model.elements[0].section = None;
+    let error = distribute_slab_w(&model, &slab, w).unwrap_err().to_string();
+    assert!(
+        error.contains("支持部材 0") && error.contains("大梁用途"),
+        "{error}"
+    );
+    let mut column = model.sections[0].clone();
+    column.id = SectionId(1);
+    column.name = "C".into();
+    column.frame_use = Some(FrameSectionUse::Column);
+    model.sections.push(column);
+    model.elements[0].section = Some(SectionId(1));
+    assert_eq!(model.floor_assignment_regions, boundary);
+    assert_eq!(model.slabs[0], slab);
+    assert!(distribute_slab_w(&model, &slab, w).is_err());
+    assert_eq!(slab_dimensions(&model, &slab), Some((4000.0, 4000.0)));
+    let mut one_way = slab.clone();
+    one_way.plate.method = DistributionMethod::OneWay;
+    one_way.plate.one_way = Some(sepika_core::model::OneWayDir::X);
+    assert!((total_load(&distribute_slab_w(&model, &one_way, w).unwrap()) - 80_000.0).abs() < 1e-6);
+    one_way.plate.one_way = Some(sepika_core::model::OneWayDir::Y);
+    assert!(matches!(
+        distribute_slab_w(&model, &one_way, w),
+        Err(FloorDistributionError::Support(_))
+    ));
+    model.elements[0].section = Some(SectionId(0));
+    assert!((total_load(&distribute_slab_w(&model, &slab, w).unwrap()) - 80_000.0).abs() < 1e-6);
+}
+
+#[test]
+fn attached_floor_concentration_checks_the_actual_span_receiver() {
+    use sepika_core::{ids::NodeId, model::FrameSectionUse};
+    let (mut model, mut slab) = make_square_slab_model(4000.0, DistributionMethod::OneWay, 0.005);
+    for (id, x) in [(NodeId(4), 1000.0), (NodeId(5), 3000.0)] {
+        model.nodes.push(sepika_core::model::Node {
+            id,
+            coord: [x, 0.0, 0.0],
+            ..model.nodes[0].clone()
+        });
+    }
+    for anchor in [
+        RegionAnchor::Point(NodeId(4)),
+        RegionAnchor::Line {
+            nodes: [NodeId(4), NodeId(5)],
+            span: [0.0, 1.0],
+            transfer: LoadTransfer::Columns,
+        },
+    ] {
+        slab.shape = SlabShape::Attached {
+            anchor,
+            extent: [1000.0; 2],
+        };
+        for usage in [
+            None,
+            Some(FrameSectionUse::Column),
+            Some(FrameSectionUse::Girder),
+        ] {
+            model.sections[0].frame_use = usage;
+            assert!(model.validate_attached_slab_placement(&slab).is_ok());
+            let result = distribute_slab_w(&model, &slab, 0.005);
+            if usage == Some(FrameSectionUse::Girder) {
+                let (nodal, member) =
+                    crate::slab_load::slab_load_case_content(&model, &result.unwrap());
+                assert!(nodal.is_empty());
+                assert!(!member.is_empty() && member.iter().all(|load| load.elem.0 == 0));
+            } else {
+                assert!(
+                    matches!(result, Err(FloorDistributionError::Support(reason))
+                    if reason.contains("床板 0") && reason.contains("支持部材 0") && reason.contains("大梁用途"))
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -538,6 +636,10 @@ pub(super) fn polygon_slab_model(
             one_way: None,
         },
     );
+    let section = add_girder_section(&mut model);
+    for element in &mut model.elements {
+        element.section = Some(section);
+    }
     let slab = model.slabs[slab_id.index()].clone();
     (model, slab)
 }
@@ -918,6 +1020,10 @@ fn test_cantilever_real_beam_inside_slab_after_rebuild() {
             model.nodes.push(mk_node(5, 2000.0, depth));
             model.elements.push(mk_element_beam(1, 4, 5));
         }
+        let girder = add_girder_section(&mut model);
+        for element in &mut model.elements {
+            element.section = Some(girder);
+        }
         model.slabs.push(Slab {
             id: SlabId(0),
             shape: SlabShape::Attached {
@@ -1105,6 +1211,10 @@ fn test_distribute_region_conserves_total_over_multiple_slabs() {
         method: DistributionMethod::TriTrapezoid,
         ..SlabPlate::default()
     };
+    let section = add_girder_section(&mut model);
+    for ends in [[0, 1], [1, 4], [4, 2], [2, 3], [3, 5], [5, 0], [4, 5]] {
+        push_test_girder(&mut model, section, ends);
+    }
     let first = model
         .add_enclosed_slab_from_nodes(&[NodeId(0), NodeId(1), NodeId(4), NodeId(5)], plate.clone());
     let second =
@@ -1125,13 +1235,18 @@ fn test_distribute_region_conserves_total_over_multiple_slabs() {
 }
 
 fn attach_support(model: &mut Model) {
+    let section = add_girder_section(model);
+    push_test_girder(model, section, [0, 1]);
+}
+
+fn push_test_girder(model: &mut Model, section: sepika_core::ids::SectionId, ends: [u32; 2]) {
     use sepika_core::ids::*;
     use sepika_core::model::*;
     model.elements.push(ElementData {
         id: ElemId(model.elements.len() as u32),
         kind: ElementKind::Beam,
-        nodes: vec![NodeId(0), NodeId(1)].into(),
-        section: None,
+        nodes: ends.into_iter().map(NodeId).collect(),
+        section: Some(section),
         local_axis: LocalAxis {
             ref_vector: [0.0, 0.0, 1.0],
         },
@@ -1391,7 +1506,7 @@ fn issue561_product_entry_preserves_geometry_loads_and_physical_edges() {
                                         id: ElemId(e),
                                         kind: ElementKind::Beam,
                                         nodes: nodes.into_iter().collect(),
-                                        section: None,
+                                        section: Some(sepika_core::ids::SectionId(0)),
                                         local_axis: LocalAxis {
                                             ref_vector: [0., 0., 1.],
                                         },

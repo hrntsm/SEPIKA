@@ -81,7 +81,7 @@ impl Default for SectionEditorDraft {
     fn default() -> Self {
         Self {
             kind: ShapeKind::SteelH,
-            frame_use: Some(FrameSectionUse::Girder),
+            frame_use: None,
             name: "断面1".to_string(),
             floor: String::new(),
             synced_focus: None,
@@ -302,34 +302,53 @@ pub fn catalog_section_panel(ui: &mut egui::Ui, app: &mut App) {
 
         let new_id = SectionId(app.core.model.sections.len() as u32);
         let mut sec = sepika_section::catalog::to_section(entry, new_id);
-        sec.frame_use = app
-            .ui
-            .scoped
-            .section_draft
-            .frame_use
-            .or(Some(FrameSectionUse::Girder));
+        section_use_picker(
+            ui,
+            "カタログの断面用途",
+            &mut app.ui.scoped.section_draft.frame_use,
+            |_| true,
+        );
+        sec.frame_use = app.ui.scoped.section_draft.frame_use;
         let taken =
             sepika_core::model::section_key_taken(&app.core.model.sections, sec.key(), None);
-        let add_resp = ui.add_enabled(!taken, egui::Button::new("+ 追加"));
+        let add_resp = ui.add_enabled(
+            !taken && sec.frame_use.is_some(),
+            egui::Button::new("+ 追加"),
+        );
         if taken {
             add_resp.on_hover_text(format!(
                 "符号「{}」の断面が既にあります（符号は断面作成パネルで変更できます）",
                 sec.name
             ));
         } else if add_resp.clicked() {
-            app.core.scoped.undo.run(
-                &mut app.core.model,
-                Box::new(AddCatalogSection { section: sec }),
-            );
-            app.core.scoped.staleness.mark_edited();
+            app.apply_model_edit(Box::new(AddCatalogSection { section: sec }));
         }
     });
+}
+
+fn section_use_picker(
+    ui: &mut egui::Ui,
+    label: &str,
+    selected: &mut Option<FrameSectionUse>,
+    allowed: impl Fn(FrameSectionUse) -> bool,
+) {
+    egui::ComboBox::from_label(label)
+        .selected_text(selected.map_or("未設定", FrameSectionUse::label))
+        .show_ui(ui, |ui| {
+            for usage in FrameSectionUse::ALL
+                .into_iter()
+                .filter(|&usage| allowed(usage))
+            {
+                ui.selectable_value(selected, Some(usage), usage.label());
+            }
+        });
 }
 
 /// 断面作成パネル。モデルタブの断面サブタブに併置。
 pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
     secondary_beam_bolt_panel(ui, app);
     let mut pending_tp: Option<(SectionId, f64)> = None;
+    let mut pending_shape = None;
 
     let focused = focused_section_index(app.ui.scoped.nav.focus_section, &app.core.model.sections)
         .map(|idx| &app.core.model.sections[idx]);
@@ -598,51 +617,32 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
             None => draft.name.clone(),
         };
 
-        let has_frame_use = !matches!(draft.kind, ShapeKind::RcSlab | ShapeKind::RcWall);
-        if has_frame_use {
-            let allowed_use = sec.as_ref().ok().and_then(|section| section.rc_frame_use());
-            egui::ComboBox::from_label("主架構用途")
-                .selected_text(match draft.frame_use {
-                    Some(FrameSectionUse::Girder) => "梁",
-                    Some(FrameSectionUse::Column) => "柱",
-                    Some(FrameSectionUse::Brace) => "ブレース",
-                    None => "未設定",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut draft.frame_use, None, "未設定");
-                    if allowed_use.is_none_or(|usage| usage == FrameSectionUse::Girder) {
-                        ui.selectable_value(&mut draft.frame_use, Some(FrameSectionUse::Girder), "梁");
-                    }
-                    if allowed_use.is_none_or(|usage| usage == FrameSectionUse::Column) {
-                        ui.selectable_value(&mut draft.frame_use, Some(FrameSectionUse::Column), "柱");
-                    }
-                    if allowed_use.is_none_or(|usage| usage == FrameSectionUse::Brace) {
-                        ui.selectable_value(&mut draft.frame_use, Some(FrameSectionUse::Brace), "ブレース");
-                    }
-                });
-        }
-
-        let frame_use = if has_frame_use { draft.frame_use } else { None };
+        section_use_picker(ui, "断面用途", &mut draft.frame_use, |usage| {
+            sec.as_ref().ok().is_none_or(|section| {
+                let mut candidate = section.clone();
+                candidate.frame_use = Some(usage);
+                candidate.registered_use().is_ok()
+            })
+        });
+        let frame_use = draft.frame_use;
         let purpose_validation = sec.as_ref().ok().map(|section| {
             let mut candidate = section.clone();
             candidate.frame_use = frame_use;
-            candidate.validate_rc_frame_use().map_err(|_| {
-                "RC 梁型は梁、RC 柱型は柱の主架構用途を選択してください".to_owned()
-            })
+            candidate.registered_use().map(|_| ())
         }).unwrap_or(Ok(()));
         if let Err(reason) = &purpose_validation {
             ui.colored_label(egui::Color32::RED, reason);
         }
 
         ui.horizontal(|ui| {
-            let needs_use = has_frame_use && frame_use.is_none();
+            let needs_use = frame_use.is_none();
             let can_add = !needs_use && purpose_validation.is_ok() && key_free_for_add && !draft.name.trim().is_empty() && rebar_validation.is_ok() && sec.is_ok();
             let add_resp = ui.add_enabled(can_add, egui::Button::new("+ 追加"));
             if !can_add {
                 add_resp.on_hover_text(if draft.name.trim().is_empty() {
                     "符号を入力してください".to_string()
                 } else if needs_use {
-                    "新規線材断面の主架構用途を選択してください".to_string()
+                    "断面用途を選択してください".to_string()
                 } else if let Err(reason) = &purpose_validation {
                     reason.clone()
                 } else if let Err(error) = &sec {
@@ -691,17 +691,11 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
                         ))
                     };
                     if apply_resp.clicked() {
-                        let applied = app.core.scoped.undo.run(
-                            &mut app.core.model,
-                            Box::new(EditSectionShape {
-                                section: sid,
-                                new_shape: shape.clone(),
-                                frame_use,
-                            }),
-                        );
-                        if applied {
-                            app.core.scoped.staleness.mark_edited();
-                        }
+                        pending_shape = Some(EditSectionShape {
+                            section: sid,
+                            new_shape: shape.clone(),
+                            frame_use,
+                        });
                     }
                     let can_rename = key_free_for_rename && !draft.name.trim().is_empty();
                     let rename_resp =
@@ -741,6 +735,9 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
         });
     });
 
+    if let Some(command) = pending_shape {
+        app.apply_model_edit(Box::new(command));
+    }
     if let Some((id, value)) = pending_tp {
         app.core.scoped.undo.run(
             &mut app.core.model,
@@ -1497,7 +1494,10 @@ mod tests {
             pwv_ratio: None,
         };
         assert!(app.load_model(sepika_core::model::Model {
-            sections: vec![shape.to_section(sid, "W1".into())],
+            sections: vec![sepika_core::model::Section {
+                frame_use: Some(FrameSectionUse::Wall),
+                ..shape.to_section(sid, "W1".into())
+            }],
             ..Default::default()
         }));
         app.ui.scoped.nav.focus_section = Some(sid);
@@ -1738,7 +1738,7 @@ mod tests {
     }
 
     #[test]
-    fn editing_an_rc_post_keeps_unset_frame_use_and_tracks_purpose_only_undo() {
+    fn editing_an_rc_post_preserves_use_and_rejects_an_assigned_use_change() {
         use sepika_core::model::{
             Model, SecondaryMember, SecondaryMemberEnds, SecondaryMemberKind,
         };
@@ -1749,8 +1749,8 @@ mod tests {
             ..Default::default()
         };
         let shape = build_shape(&source);
-        let section = shape.to_section(sid, "間柱".into());
-        assert_eq!(section.frame_use, None);
+        let mut section = shape.to_section(sid, "間柱".into());
+        section.frame_use = Some(FrameSectionUse::Post);
         let mut app = App::default();
         assert!(app.load_model(Model {
             sections: vec![section],
@@ -1767,26 +1767,66 @@ mod tests {
         let _ = context.run_ui(egui::RawInput::default(), |ui| {
             section_editor_panel(ui, &mut app)
         });
-        assert_eq!(app.ui.scoped.section_draft.frame_use, None);
+        assert_eq!(
+            app.ui.scoped.section_draft.frame_use,
+            Some(FrameSectionUse::Post)
+        );
 
         let numeric = RebarSize::DiameterMm(19.0);
         app.ui.scoped.section_draft.main_dia = numeric;
-        let output = context.run_ui(egui::RawInput::default(), |ui| {
+        let apply = "✏ 選択断面へ適用";
+        click_panel_text(&context, &mut app, apply);
+        let section = &app.core.model.sections[0];
+        assert_eq!(section.frame_use, Some(FrameSectionUse::Post));
+        assert_eq!(
+            section.shape.as_ref().unwrap().rebar_sizes(),
+            Some((numeric, source.shear_dia))
+        );
+        let edited_shape = section.shape.clone().unwrap();
+
+        let before = app.core.model.clone();
+        let revision = app.core.scoped.undo.revision();
+        let _ = context.run_ui(egui::RawInput::default(), |ui| {
             section_editor_panel(ui, &mut app)
         });
-        let apply = rendered_text(&output)
-            .into_iter()
-            .find(|(text, _)| text.contains("選択断面へ適用"))
+        app.ui.scoped.section_draft.frame_use = Some(FrameSectionUse::Column);
+        click_panel_text(&context, &mut app, apply);
+        assert!(app.core.model.eq_ignoring_dofmap(&before));
+        assert!(app
+            .core
+            .scoped
+            .last_error
+            .as_deref()
             .unwrap()
+            .contains("割当中"));
+        assert_eq!(app.core.scoped.undo.revision(), revision);
+        app.core.scoped.undo.undo(&mut app.core.model);
+        let draft = &mut app.ui.scoped.section_draft;
+        sync_selected_section(draft, Some(&app.core.model.sections[0]));
+        assert_eq!(draft.frame_use, Some(FrameSectionUse::Post));
+        app.core.scoped.undo.redo(&mut app.core.model);
+        sync_selected_section(draft, Some(&app.core.model.sections[0]));
+        assert_eq!(draft.frame_use, Some(FrameSectionUse::Post));
+        assert_eq!(build_shape(draft), edited_shape);
+    }
+
+    fn click_panel_text(context: &egui::Context, app: &mut App, label: &str) {
+        let output = context.run_ui(egui::RawInput::default(), |ui| {
+            section_editor_panel(ui, app)
+        });
+        let point = rendered_text(&output)
+            .into_iter()
+            .find(|(text, _)| text == label)
+            .unwrap_or_else(|| panic!("missing control {label}"))
             .1
             .center();
         for pressed in [true, false] {
             let _ = context.run_ui(
                 egui::RawInput {
                     events: vec![
-                        egui::Event::PointerMoved(apply),
+                        egui::Event::PointerMoved(point),
                         egui::Event::PointerButton {
-                            pos: apply,
+                            pos: point,
                             button: egui::PointerButton::Primary,
                             pressed,
                             modifiers: Default::default(),
@@ -1794,70 +1834,32 @@ mod tests {
                     ],
                     ..Default::default()
                 },
-                |ui| section_editor_panel(ui, &mut app),
+                |ui| section_editor_panel(ui, app),
             );
         }
-        let section = &app.core.model.sections[0];
-        assert_eq!(section.frame_use, None);
-        assert_eq!(
-            section.shape.as_ref().unwrap().rebar_sizes(),
-            Some((numeric, source.shear_dia))
-        );
-        let edited_shape = section.shape.clone().unwrap();
+    }
 
-        assert!(app.core.scoped.undo.run(
-            &mut app.core.model,
-            Box::new(EditSectionShape {
-                section: sid,
-                new_shape: edited_shape.clone(),
-                frame_use: Some(FrameSectionUse::Column),
-            })
-        ));
-        let draft = &mut app.ui.scoped.section_draft;
-        sync_selected_section(draft, Some(&app.core.model.sections[0]));
-        assert_eq!(draft.frame_use, Some(FrameSectionUse::Column));
-        app.core.scoped.undo.undo(&mut app.core.model);
-        sync_selected_section(draft, Some(&app.core.model.sections[0]));
-        assert_eq!(draft.frame_use, None);
-        app.core.scoped.undo.redo(&mut app.core.model);
-        sync_selected_section(draft, Some(&app.core.model.sections[0]));
-        assert_eq!(draft.frame_use, Some(FrameSectionUse::Column));
-        assert_eq!(build_shape(draft), edited_shape);
+    #[test]
+    fn gui_registration_requires_a_section_use() {
+        let context = egui::Context::default();
+        let mut app = App::default();
+        app.ui.scoped.section_draft.r = Some(0.0);
+        click_panel_text(&context, &mut app, "+ 追加");
+        assert!(app.core.model.sections.is_empty());
+        assert!(!app.core.scoped.undo.can_undo());
+
+        app.ui.scoped.section_draft.frame_use = Some(FrameSectionUse::Beam);
+        click_panel_text(&context, &mut app, "+ 追加");
+        assert_eq!(app.core.model.sections.len(), 1);
+        assert_eq!(
+            app.core.model.sections[0].frame_use,
+            Some(FrameSectionUse::Beam)
+        );
     }
 
     #[test]
     fn changing_to_a_steel_section_requires_choosing_a_shape_before_applying() {
         use sepika_core::model::Model;
-
-        fn click_panel_text(context: &egui::Context, app: &mut App, label: &str) {
-            let output = context.run_ui(egui::RawInput::default(), |ui| {
-                section_editor_panel(ui, app)
-            });
-            let point = rendered_text(&output)
-                .into_iter()
-                .find(|(text, _)| text == label)
-                .unwrap_or_else(|| panic!("missing control {label}"))
-                .1
-                .center();
-            for pressed in [true, false] {
-                let _ = context.run_ui(
-                    egui::RawInput {
-                        events: vec![
-                            egui::Event::PointerMoved(point),
-                            egui::Event::PointerButton {
-                                pos: point,
-                                button: egui::PointerButton::Primary,
-                                pressed,
-                                modifiers: Default::default(),
-                            },
-                        ],
-                        ..Default::default()
-                    },
-                    |ui| section_editor_panel(ui, app),
-                );
-            }
-        }
-
         let concrete_id = SectionId(0);
         let steel_id = SectionId(1);
         let other_steel_id = SectionId(2);
@@ -1879,7 +1881,13 @@ mod tests {
                 rc.to_section(concrete_id, "RC梁".into()),
                 steel.to_section(steel_id, "鋼梁".into()),
                 steel.to_section(other_steel_id, "鋼梁2".into()),
-            ],
+            ]
+            .into_iter()
+            .map(|mut section| {
+                section.frame_use = Some(FrameSectionUse::Girder);
+                section
+            })
+            .collect(),
             ..Default::default()
         }));
         app.ui.scoped.section_draft = steel_form.clone();
@@ -2180,7 +2188,8 @@ mod tests {
         };
         let old_shape = build_shape(&old_draft);
         let sid = SectionId(0);
-        let old_sec = old_shape.to_section(sid, "既存断面".to_string());
+        let mut old_sec = old_shape.to_section(sid, "既存断面".to_string());
+        old_sec.frame_use = Some(FrameSectionUse::Girder);
         let old_area = old_sec.area;
 
         let mut model = Model::default();
@@ -2192,6 +2201,7 @@ mod tests {
             b: 250.0,
             tw: 10.0,
             tf: 15.0,
+            frame_use: Some(FrameSectionUse::Girder),
             ..SectionEditorDraft::default()
         };
         let new_shape = build_shape(&new_draft);

@@ -5,9 +5,10 @@ fn enclosed() -> Model {
     model
         .stories
         .push(Story::new(StoryId(0), "2F".into(), Some(0.0), Some(-300.0)));
-    model
-        .sections
-        .push(SectionShape::RcSlab { thickness: 150.0 }.to_section(SectionId(0), "S15".into()));
+    model.sections.push(sepika_core::model::Section {
+        frame_use: Some(sepika_core::model::FrameSectionUse::Slab),
+        ..SectionShape::RcSlab { thickness: 150.0 }.to_section(SectionId(0), "S15".into())
+    });
     for (i, coord) in [
         [0., 0., -300.],
         [4000., 0., -300.],

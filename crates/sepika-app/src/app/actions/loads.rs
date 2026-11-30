@@ -36,34 +36,35 @@ impl App {
     ///   分配。`gravity_cases_for_seismic_weight` が LiveSeismic を優先採用するため、
     ///   地震用重量にはこの（骨組用より小さい）地震用値が算入される（令85条1項）。
     ///
-    /// 各ケースについて現在の自動計算値を求め、既存ケースの内容と一致するなら
-    /// 何もしない（undo 履歴・stale フラグを汚さない）。差分があれば
-    /// `SyncSlabLoadsToCase`（全置換、undo 対応）を発行する。
-    /// 対応するケースがなく内容も空の場合は空ケースを作らない。
+    /// 標準ケースは重力・先端荷重が揃った場合だけ同期する。差分は一括で Undo できる。
+    /// 無変更時は履歴を追加せず、対応するケースがなく内容も空の場合は新設しない。
     ///
     /// DL に自重を含めるため、階の自動生成（地震用重量）では密度からの自重直接
     /// 算入を無効にして二重計上を防ぐ。
     ///
-    /// 解析実行系（`sync_auto_load_cases_action` 経由）・`generate_stories_action`
-    /// の入口で毎回呼ぶことを想定した冪等な同期アクション。
     pub fn sync_gravity_load_cases_action(&mut self) {
+        use sepika_job::auto_loads::{compute_gravity_for_load_sync, sync_gravity_and_tip_loads};
+
         if !self.study_is_main() {
             self.report_error("比較案では入力荷重を変更できません");
             return;
         }
-        let result = match sepika_job::auto_loads::compute_gravity_auto_load_cases(&self.core.model)
-        {
-            Ok(result) => result,
-            Err(error) => {
-                sepika_job::prepare::invalidate_design_weights(&mut self.core.model);
-                self.report_error(error.to_string());
-                return;
-            }
-        };
-        for case in result.cases {
-            self.sync_one_auto_case(case.name, case.kind, case.nodal, case.member);
+        let mut prepared = self.core.model.clone();
+        let mut errors = Vec::new();
+        let (gravity, error) = compute_gravity_for_load_sync(&prepared);
+        if let Some(error) = error {
+            sepika_job::prepare::invalidate_design_weights(&mut prepared);
+            errors.push(error.to_string());
         }
-        self.sync_tip_load_cases_action();
+        let failures = sync_gravity_and_tip_loads(&mut prepared, gravity);
+        if !self.adopt_prepared_model(prepared) {
+            self.invalidate_unadopted_loads(&failures);
+            errors.push(self.preparation_adoption_error());
+        }
+        errors.extend(self.reject_tip_load_cases(failures));
+        if !errors.is_empty() {
+            self.report_error(errors.join("\n"));
+        }
     }
 
     /// 地震荷重の標準ケース（EX・EY、kind=Seismic）へ Ai 分布の水平力を同期する。
@@ -189,7 +190,7 @@ impl App {
             None
         };
         let mut prepared = self.core.model.clone();
-        let result = sepika_job::prepare::prepare_model(
+        let (result, tip_failures) = sepika_job::prepare::prepare_model_for_load_sync(
             &mut prepared,
             &self.core.analysis_cfg,
             period,
@@ -199,35 +200,14 @@ impl App {
         if result.as_ref().is_ok_and(|report| report.nodes_renumbered) {
             self.handle_prepared_node_renumbering(true);
         }
-        let failed: Vec<_> = prepared
-            .load_cases
-            .iter()
-            .filter(|case| {
-                case.kind == sepika_core::model::LoadCaseKind::Seismic
-                    && matches!(case.name.as_str(), EX_CASE_NAME | EY_CASE_NAME)
-                    && sepika_job::compute::missing_seismic_horizontal_load(case)
-            })
-            .map(|case| case.id)
-            .collect();
-        if !self.core.model.eq_ignoring_dofmap(&prepared) {
-            let input = self.input_reference();
-            let revision = self.core.scoped.undo.revision();
-            if !self.core.scoped.undo.run(
-                &mut self.core.model,
-                Box::new(sepika_edit::ApplyPreparedModel { prepared }),
-            ) {
-                sepika_job::prepare::invalidate_design_weights(&mut self.core.model);
-                self.invalidate_missing_tip_seismic(&failed);
-                self.report_error(format!(
-                    "準備結果を採用できません: {}",
-                    self.core.scoped.undo.last_error().unwrap_or("入力の不整合")
-                ));
-                return;
-            }
-            self.account_preparation_revision(&input, revision);
-            self.core.scoped.staleness.mark_edited();
+        if !self.adopt_prepared_model(prepared) {
+            self.invalidate_unadopted_loads(&tip_failures);
+            let mut errors = vec![self.preparation_adoption_error()];
+            errors.extend(self.reject_tip_load_cases(tip_failures));
+            self.report_error(errors.join("\n"));
+            return;
         }
-        self.invalidate_missing_tip_seismic(&failed);
+        self.invalidate_missing_standard_seismic_auto_results();
         match result {
             Ok(report) => {
                 self.core.scoped.generated_panels = report.panels;
@@ -242,10 +222,54 @@ impl App {
                 self.core.scoped.auto_load_sync_hash = Some(self.compute_auto_load_sync_hash());
             }
             Err(error) => {
-                self.report_notice("解析前処理に失敗したため、荷重を再生成できない状態です。");
-                self.report_error(error.to_string());
+                self.report_notice(
+                    "解析前処理に失敗し、自動荷重一式を再生成できない状態です。一部のケースで先端荷重を同期できても解析は実行できません。",
+                );
+                let mut errors = vec![error.to_string()];
+                errors.extend(self.reject_tip_load_cases(tip_failures));
+                self.report_error(errors.join("\n"));
             }
         }
+    }
+
+    fn adopt_prepared_model(&mut self, prepared: sepika_core::model::Model) -> bool {
+        if self.core.model.eq_ignoring_dofmap(&prepared) {
+            return true;
+        }
+        let input = self.input_reference();
+        let revision = self.core.scoped.undo.revision();
+        if !self.core.scoped.undo.run(
+            &mut self.core.model,
+            Box::new(sepika_edit::ApplyPreparedModel { prepared }),
+        ) {
+            return false;
+        }
+        self.account_preparation_revision(&input, revision);
+        self.core.scoped.staleness.mark_edited();
+        true
+    }
+
+    fn invalidate_unadopted_loads(&mut self, tip_failures: &[(LoadCaseId, String)]) {
+        sepika_job::prepare::invalidate_design_weights(&mut self.core.model);
+        let gravity = sepika_job::auto_loads::clear_unsynced_gravity_loads(&mut self.core.model);
+        self.invalidate_static_cases(&gravity);
+        sepika_job::auto_loads::clear_rejected_case_loads(&mut self.core.model, tip_failures);
+        self.invalidate_missing_standard_seismic_auto_results();
+    }
+
+    fn invalidate_missing_standard_seismic_auto_results(&mut self) {
+        let failed: Vec<_> = sepika_job::auto_loads::standard_seismic_auto_cases(&self.core.model)
+            .filter(|(_, case)| sepika_job::compute::missing_seismic_horizontal_load(case))
+            .map(|(_, case)| case.id)
+            .collect();
+        self.invalidate_static_cases(&failed);
+    }
+
+    fn preparation_adoption_error(&self) -> String {
+        format!(
+            "準備結果を採用できません: {}",
+            self.core.scoped.undo.last_error().unwrap_or("入力の不整合")
+        )
     }
 
     #[cfg(feature = "gui")]
@@ -262,91 +286,49 @@ impl App {
         result: &sepika_job::auto_loads::AutoLoadComputeResult,
     ) {
         for case in &result.cases {
-            if case.kind == sepika_core::model::LoadCaseKind::Seismic
+            if matches!(case.name, EX_CASE_NAME | EY_CASE_NAME)
                 && case.nodal.is_empty()
                 && case.member.is_empty()
             {
-                self.sync_one_auto_case(case.name, case.kind, Vec::new(), Vec::new());
-                let ids: Vec<_> = self
-                    .core
-                    .model
-                    .load_cases
-                    .iter()
-                    .filter(|lc| lc.name == case.name && lc.kind == case.kind)
-                    .map(|lc| lc.id)
-                    .collect();
-                self.invalidate_missing_tip_seismic(&ids);
+                let mut prepared = self.core.model.clone();
+                sepika_job::auto_loads::apply_auto_load_cases(
+                    &mut prepared,
+                    std::slice::from_ref(case),
+                );
+                assert!(self.adopt_prepared_model(prepared));
                 self.report_notice(format!("{} の Ai 地震力を再生成できないため、旧 Auto 水平力と単体・依存組合せの旧結果を除去しました。準備計算の条件を修正してください（手入力水平力だけでは解析できません）。", case.name));
             }
         }
+        self.invalidate_missing_standard_seismic_auto_results();
     }
 
-    fn sync_tip_load_cases_action(&mut self) {
-        let cases = match sepika_job::auto_loads::compute_tip_loads(&self.core.model) {
-            Ok(cases) => cases,
-            Err(error) => {
-                self.report_error(error.to_string());
-                return;
-            }
-        };
-        self.apply_tip_load_cases(cases);
-    }
-
-    fn apply_tip_load_cases(
-        &mut self,
-        cases: Vec<(LoadCaseId, Vec<sepika_core::model::MemberLoad>)>,
-    ) {
-        for (id, member) in cases {
-            if self.core.model.load_cases[id.index()].tip_loads_match(&member) {
-                continue;
-            }
-            let input = self.input_reference();
-            let revision = self.core.scoped.undo.revision();
-            self.core.scoped.undo.run(
-                &mut self.core.model,
-                Box::new(sepika_edit::SyncTipLoadsToCase { id, member }),
-            );
-            self.account_preparation_revision(&input, revision);
-            self.core.scoped.staleness.mark_edited();
-        }
-    }
-
-    /// 名前付き荷重ケースを指定の `kind`・内容へ冪等に同期する
-    /// （`sync_gravity_load_cases_action`／`sync_seismic_load_cases_action`
-    /// の各ケース同期の共通処理）。
-    ///
-    /// 同期の対象は自動生成分（`LoadSource::Auto`）だけで、利用者が同じケースへ
-    /// 手入力した荷重は残す。要否判定も自動生成分どうしの比較で行う
-    /// （手入力を足しただけで同期が走ると、undo 履歴が無意味に伸びる）。
-    fn sync_one_auto_case(
-        &mut self,
-        name: &str,
-        kind: sepika_core::model::LoadCaseKind,
-        nodal: Vec<sepika_core::model::NodalLoad>,
-        member: Vec<sepika_core::model::MemberLoad>,
-    ) {
-        let existing = self.core.model.load_cases.iter().find(|lc| lc.name == name);
-        let needs_create = existing.is_none() && !(nodal.is_empty() && member.is_empty());
-        let needs_update = existing
-            .map(|lc| lc.kind != kind || !lc.auto_loads_match(&nodal, &member))
-            .unwrap_or(false);
-        if !needs_create && !needs_update {
-            return;
-        }
-
-        let input = self.input_reference();
-        let revision = self.core.scoped.undo.revision();
-        self.core.scoped.undo.run(
-            &mut self.core.model,
-            Box::new(sepika_edit::SyncSlabLoadsToCase {
-                name: name.to_string(),
-                kind,
-                nodal,
-                member,
-            }),
-        );
-        self.account_preparation_revision(&input, revision);
-        self.core.scoped.staleness.mark_edited();
+    fn reject_tip_load_cases(&mut self, failures: Vec<(LoadCaseId, String)>) -> Vec<String> {
+        let affected: Vec<_> = failures
+            .iter()
+            .filter_map(|(id, _)| {
+                self.core
+                    .model
+                    .load_cases
+                    .get(id.index())
+                    .filter(|case| case.id == *id)
+                    .map(|case| case.id)
+            })
+            .collect();
+        let seismic_keys: Vec<_> =
+            sepika_job::auto_loads::standard_seismic_auto_cases(&self.core.model)
+                .filter(|(_, case)| affected.contains(&case.id))
+                .map(|(dir, _)| StaticCaseKey::Seismic(dir))
+                .collect();
+        self.invalidate_static_cases_with_keys(&affected, seismic_keys);
+        failures
+            .into_iter()
+            .map(
+                |(id, reason)| match self.core.model.load_cases.get(id.index()) {
+                    Some(case) if case.id == id => format!("荷重ケース「{}」: {reason}", case.name),
+                    _ => format!("荷重ケース ID {}: {reason}", id.0),
+                },
+            )
+            .collect()
     }
 
     /// 組合せが参照する水平力欠損ケースの名前を返す。

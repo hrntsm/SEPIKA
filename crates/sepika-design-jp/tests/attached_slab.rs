@@ -62,6 +62,7 @@ fn t_shape_model(slabs: Vec<Slab>) -> Model {
     let mut sec = shape.to_section(SectionId(0), "G1".into());
     sec.material = Some(MaterialId(0));
     let mut slab = SectionShape::RcSlab { thickness: 150.0 }.to_section(SectionId(1), "S15".into());
+    slab.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     slab.material = Some(MaterialId(0));
     Model {
         nodes: vec![

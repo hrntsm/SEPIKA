@@ -25,7 +25,12 @@ pub fn model() -> Model {
     .to_section(SectionId(0), "H400".into());
     section.frame_use = Some(FrameSectionUse::Girder);
     section.material = Some(MaterialId(0));
+    let mut secondary = section.clone();
+    secondary.id = SectionId(1);
+    secondary.name = "H400小梁".into();
+    secondary.frame_use = Some(FrameSectionUse::Beam);
     model.sections.push(section);
+    model.sections.push(secondary);
     for (i, coord) in [[0., 0., 3000.], [6000., 0., 3000.]]
         .into_iter()
         .enumerate()
@@ -67,7 +72,7 @@ pub fn model() -> Model {
                 position: 0.,
             },
         ]),
-        section: Some(SectionId(0)),
+        section: Some(SectionId(1)),
         name: "独立小梁794".into(),
         end_offsets_mm: [[0.0, 0.0, 0.]; 2],
         ..Default::default()

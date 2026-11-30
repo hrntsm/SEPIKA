@@ -9,8 +9,7 @@
 //! [`CopyStory::overwrite`] が真なら複製先の余分（複製元で断面が未割当・床が無い・
 //! 荷重が無い相手）は解除・削除される。偽なら複製先が空いているところにだけ入れ、
 //! 既存には触れない。どちらでも 2 回実行した結果は 1 回と同じになる（冪等）。
-//! 床板の複製元が CFT 断面の場合は床板へ割り当てず、上書き時は複製先の床板断面も
-//! 未割当にする。上書きしない場合は既存の複製先断面を保持する。
+//! 用途不一致で断面を割り当てられない場合、複製先の割当を保持する。
 //!
 //! # 何を対象にするか
 //!
@@ -46,7 +45,8 @@
 use super::*;
 use sepika_core::ids::{ElemId, NodeId, SectionId, SlabId, StoryId};
 use sepika_core::model::{
-    SecondaryMember, SecondaryMemberEnds, SecondaryMemberKind, Section, Slab, SlabPlate, SlabUsage,
+    FrameSectionUse, SecondaryMember, SecondaryMemberEnds, SecondaryMemberKind, Section, Slab,
+    SlabPlate, SlabUsage,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -80,8 +80,7 @@ impl CopyTargets {
 pub struct CopyStoryReport {
     /// 断面を割り当てた部材の数。
     pub sections_assigned: usize,
-    /// 断面の割当を解除した部材・床板の数（複製元が未割当、または床板へ CFT 断面を
-    /// 複製できないため）。
+    /// 複製元が未割当のため断面を解除した部材・床板の数。
     pub sections_cleared: usize,
     /// 新しく作った断面の数。
     pub sections_created: usize,
@@ -112,11 +111,20 @@ pub struct CopyStoryReport {
     pub secondary_deleted: usize,
     /// 複製先に相手が見つからず飛ばした数（部材・床・二次部材の合計）。
     pub skipped: usize,
-    /// CFT のため断面を割り当てなかった数。
+    /// 用途などの制約により断面を割り当てなかった数。
     pub sections_rejected: usize,
+    /// 断面割当を拒否した対象と理由。
+    pub section_rejection_reasons: Vec<String>,
+    /// 複製全体を適用できない場合の理由。
+    pub rejection: Option<String>,
 }
 
 impl CopyStoryReport {
+    fn reject_section(&mut self, reason: String) {
+        self.sections_rejected += 1;
+        self.section_rejection_reasons.push(reason);
+    }
+
     /// 何か 1 つでも複製したか。
     pub fn changed(&self) -> bool {
         self.sections_assigned > 0
@@ -141,6 +149,9 @@ impl CopyStoryReport {
 
     /// 利用者へ出す 1 行の要約。
     pub fn summary(&self) -> String {
+        if let Some(reason) = &self.rejection {
+            return reason.clone();
+        }
         let mut parts = Vec::new();
         if self.sections_assigned > 0 {
             parts.push(format!(
@@ -200,6 +211,10 @@ impl CopyStoryReport {
                 "。制約により断面を割り当てなかった {} 件",
                 self.sections_rejected
             ));
+            for reason in &self.section_rejection_reasons {
+                s.push('\n');
+                s.push_str(reason);
+            }
         }
         s
     }
@@ -327,9 +342,51 @@ impl CopyStory {
     /// 新しく作る断面の一覧も同じ結果（[`CopyStoryReport::created_sections`]）へ含める。
     /// モデルを丸ごと複製して試算するため、一覧のためだけにもう一度走らせない。
     pub fn preview(&self, model: &Model) -> CopyStoryReport {
-        let mut probe = model.clone();
-        copy_into(&mut probe, self)
+        match self.copied_model(model) {
+            Ok((_, report)) => report,
+            Err(reason) => CopyStoryReport {
+                rejection: Some(reason),
+                ..Default::default()
+            },
+        }
     }
+
+    fn copied_model(&self, model: &Model) -> Result<(Model, CopyStoryReport), String> {
+        if self.targets.slabs {
+            model
+                .validate_member_hysteresis_attr_refs()
+                .map_err(|e| e.to_string())?;
+            model
+                .validate_damper_attr_refs()
+                .map_err(|e| e.to_string())?;
+            model
+                .validate_member_detail_attr_refs()
+                .map_err(|e| e.to_string())?;
+        }
+        model.validate_section_uses().map_err(|e| e.to_string())?;
+        let mut probe = model.clone();
+        let report = copy_into(&mut probe, self);
+        if let Some(reason) = copied_secondary_overlap(model, &probe) {
+            return Err(reason);
+        }
+        probe.validate_section_uses().map_err(|e| e.to_string())?;
+        Ok((probe, report))
+    }
+}
+
+fn copied_secondary_overlap(before: &Model, after: &Model) -> Option<String> {
+    after
+        .beams()
+        .chain(after.posts())
+        .filter(|member| before.secondary_member(member.id).is_none())
+        .find_map(|member| {
+            after.secondary_boundary_overlap(member).map(|id| {
+                format!(
+                    "複製先で二次部材「{}」が主架構境界の部材 {} と完全に重複します",
+                    member.name, id.0
+                )
+            })
+        })
 }
 
 impl EditCommand for CopyStory {
@@ -337,30 +394,17 @@ impl EditCommand for CopyStory {
         if !self.targets.any() {
             return Box::new(Noop);
         }
-        if self.targets.slabs {
-            if let Err(error) = model.validate_member_hysteresis_attr_refs() {
-                return Box::new(crate::RejectedEdit(error.to_string()));
-            }
-            if let Err(error) = model.validate_damper_attr_refs() {
-                return Box::new(crate::RejectedEdit(error.to_string()));
-            }
-            if let Err(error) = model.validate_member_detail_attr_refs() {
-                return Box::new(crate::RejectedEdit(error.to_string()));
-            }
-        }
-        if let Err(error) = model.validate_rc_section_usage() {
-            return Box::new(crate::RejectedEdit(error.to_string()));
-        }
-        let before = model.clone();
-        let report = copy_into(model, self);
-        if let Err(error) = model.validate_rc_section_usage() {
-            *model = before;
-            return Box::new(crate::RejectedEdit(error.to_string()));
-        }
+        let (candidate, report) = match self.copied_model(model) {
+            Ok(result) => result,
+            Err(reason) => return Box::new(crate::RejectedEdit(reason)),
+        };
         if !report.changed() {
-            *model = before;
+            if report.sections_rejected != 0 {
+                return Box::new(crate::RejectedEdit(report.summary()));
+            }
             return Box::new(Noop);
         }
+        let before = std::mem::replace(model, candidate);
         let changes = (before.sections.len()..model.sections.len())
             .map(|index| IdChange::SectionInserted(SectionId(index as u32)))
             .collect();
@@ -373,8 +417,8 @@ impl EditCommand for CopyStory {
 }
 
 /// モデル全体を復元する逆操作（[`CopyStory`] 専用）。
-pub struct RestoreModel {
-    pub old: Model,
+struct RestoreModel {
+    old: Model,
 }
 
 impl EditCommand for RestoreModel {
@@ -510,6 +554,9 @@ fn copy_one(
     let dz = dst_sl - src_sl;
     let dst_story_name = dst_story.name.clone();
 
+    if cmd.targets.sections {
+        copy_sections(model, ctx, cmd, to, &dst_story_name, report);
+    }
     let created_slabs = if cmd.targets.slabs {
         copy_slabs(model, ctx, cmd, to, dz, &dst_story_name, report)
     } else {
@@ -517,9 +564,6 @@ fn copy_one(
     };
     if cmd.targets.secondary {
         copy_secondary(model, ctx, cmd, to, dz, &dst_story_name, report);
-    }
-    if cmd.targets.sections {
-        copy_sections(model, ctx, cmd, to, &dst_story_name, report);
     }
     if cmd.targets.loads {
         copy_slab_loads(model, ctx, cmd, to, &created_slabs, report);
@@ -719,13 +763,15 @@ fn copy_sections(
             continue;
         };
         let current = model.elements.get(elem.index()).and_then(|e| e.section);
-        if (cmd.overwrite || current.is_none())
-            && model.elements.get(elem.index()).is_some_and(|target| {
-                !crate::refs::frame_element_section_ref_ok(model, target, src_sec)
-            })
-        {
-            report.sections_rejected += 1;
-            continue;
+        if cmd.overwrite || current.is_none() {
+            if let Some(reason) = model
+                .elements
+                .get(elem.index())
+                .and_then(|target| crate::refs::rc_element_section_error(model, target, src_sec))
+            {
+                report.reject_section(reason);
+                continue;
+            }
         }
         let Some(next) = resolve_section(
             model,
@@ -738,12 +784,12 @@ fn copy_sections(
         ) else {
             continue;
         };
-        if model
+        if let Some(reason) = model
             .elements
             .get(elem.index())
-            .is_some_and(|target| !crate::refs::frame_element_section_ref_ok(model, target, next))
+            .and_then(|target| crate::refs::rc_element_section_error(model, target, next))
         {
-            report.sections_rejected += 1;
+            report.reject_section(reason);
             continue;
         }
         if let Some(e) = model.elements.get_mut(elem.index()) {
@@ -769,17 +815,13 @@ fn copy_sections(
             continue;
         };
         let current = model.slabs.get(sid.index()).and_then(|sl| sl.section());
-        if cft_section(model, src_sec) {
-            report.sections_rejected += 1;
-            if cmd.overwrite {
-                if let Some(sl) = model.slabs.get_mut(sid.index()) {
-                    if sl.plate.section.is_some() {
-                        count_section_change(sl.plate.section, None, report);
-                        sl.plate.section = None;
-                    }
-                }
+        if cmd.overwrite || current.is_none() {
+            if let Some(reason) =
+                crate::refs::rc_plate_section_error(model, src_sec, FrameSectionUse::Slab, sid)
+            {
+                report.reject_section(reason);
+                continue;
             }
-            continue;
         }
         let Some(next) = resolve_section(
             model,
@@ -792,16 +834,10 @@ fn copy_sections(
         ) else {
             continue;
         };
-        if !crate::refs::plate_section_ref_ok(model, next) {
-            report.sections_rejected += 1;
-            if cmd.overwrite {
-                if let Some(sl) = model.slabs.get_mut(sid.index()) {
-                    if sl.plate.section.is_some() {
-                        count_section_change(sl.plate.section, None, report);
-                        sl.plate.section = None;
-                    }
-                }
-            }
+        if let Some(reason) =
+            crate::refs::rc_plate_section_error(model, next, FrameSectionUse::Slab, sid)
+        {
+            report.reject_section(reason);
             continue;
         }
         if let Some(sl) = model.slabs.get_mut(sid.index()) {
@@ -828,14 +864,16 @@ fn copy_sections(
         let Some(&slot) = dst_sec.get(&key) else {
             continue;
         };
-        let current = secondary_at(model, slot).and_then(|sm| sm.section);
-        if (cmd.overwrite || current.is_none())
-            && src_sec
-                .and_then(|sid| model.sections.get(sid.index()))
-                .is_some_and(|section| !section.secondary_member_use_allowed())
-        {
-            report.sections_rejected += 1;
+        let Some(target) = secondary_at(model, slot) else {
             continue;
+        };
+        let id = target.id;
+        let current = target.section;
+        if cmd.overwrite || current.is_none() {
+            if let Some(reason) = crate::refs::rc_secondary_section_error(model, key.0, src_sec) {
+                report.reject_section(format!("{id:?}: {reason}"));
+                continue;
+            }
         }
         let Some(next) = resolve_section(
             model,
@@ -848,8 +886,8 @@ fn copy_sections(
         ) else {
             continue;
         };
-        if !crate::refs::secondary_section_ref_ok(model, next) {
-            report.sections_rejected += 1;
+        if let Some(reason) = crate::refs::rc_secondary_section_error(model, key.0, next) {
+            report.reject_section(format!("{id:?}: {reason}"));
             continue;
         }
         let Some(sm) = secondary_at_mut(model, slot) else {
@@ -878,15 +916,9 @@ fn resolve_section(
     let Some(src_sec) = src_sec else {
         return cmd.overwrite.then_some(None);
     };
-    let dst = match mapped.get(&src_sec) {
-        Some(&s) => s,
-        None => {
-            let s = section_for_story(model, src_sec, dst_story_name, report);
-            mapped.insert(src_sec, s);
-            s
-        }
-    };
-    Some(Some(dst))
+    section_for_story(model, mapped, src_sec, dst_story_name, None, report)
+        .ok()
+        .map(Some)
 }
 
 /// 断面の割当・解除の件数を数える。
@@ -905,18 +937,28 @@ fn count_section_change(
 /// 複製先の階名を持つ断面を返す。無ければ複製元の断面を複製して作る。
 fn section_for_story(
     model: &mut Model,
+    mapped: &mut HashMap<SectionId, SectionId>,
     src: SectionId,
     dst_story_name: &str,
+    required_use: Option<FrameSectionUse>,
     report: &mut CopyStoryReport,
-) -> SectionId {
+) -> Result<SectionId, String> {
+    if let Some(&id) = mapped.get(&src) {
+        return Ok(id);
+    }
     let Some(src_sec) = model.sections.get(src.index()).cloned() else {
-        return src;
+        return Err(format!("断面 {} がありません", src.0));
     };
     if src_sec.floor.is_none() {
-        return src;
+        return Ok(src);
     }
     let key = (src_sec.name.as_str(), Some(dst_story_name));
     if let Some(found) = model.sections.iter().find(|s| s.key() == key) {
+        if let Some(usage) = required_use {
+            found
+                .require_use(usage)
+                .map_err(|reason| format!("断面「{}」: {reason}", found.display_name()))?;
+        }
         report.sections_reused += 1;
         let same_content = Section {
             id: found.id,
@@ -926,7 +968,8 @@ fn section_for_story(
         if !same_content {
             report.mismatched_sections.push(found.display_name());
         }
-        return found.id;
+        mapped.insert(src, found.id);
+        return Ok(found.id);
     }
     let id = SectionId(model.sections.len() as u32);
     let created = Section {
@@ -937,12 +980,31 @@ fn section_for_story(
     report.created_sections.push(created.display_name());
     model.sections.push(created);
     report.sections_created += 1;
-    id
+    mapped.insert(src, id);
+    Ok(id)
 }
 
-fn cft_section(model: &Model, id: Option<SectionId>) -> bool {
-    id.and_then(|sid| model.sections.get(sid.index()))
-        .is_some_and(|section| section.is_cft())
+fn section_for_new_member(
+    model: &mut Model,
+    mapped: &mut HashMap<SectionId, SectionId>,
+    src: Option<SectionId>,
+    story: &str,
+    usage: FrameSectionUse,
+    target_id: u32,
+    report: &mut CopyStoryReport,
+) -> Option<SectionId> {
+    match section_for_story(model, mapped, src?, story, Some(usage), report) {
+        Ok(id) => Some(id),
+        Err(reason) => {
+            let kind = if usage == FrameSectionUse::Slab {
+                "床板"
+            } else {
+                usage.label()
+            };
+            report.reject_section(format!("{story} の新規{kind} ID {target_id}: {reason}"));
+            None
+        }
+    }
 }
 
 /// 床板（境界の形）を配る。新しく作った床板の ID を返す。
@@ -1020,23 +1082,7 @@ fn copy_slabs(
             report.skipped += 1;
             continue;
         };
-        let rejected_section = cft_section(model, sl.section());
-        if rejected_section {
-            report.sections_rejected += 1;
-        }
-        let section = (!rejected_section)
-            .then(|| sl.section())
-            .flatten()
-            .map(|s| match mapped.get(&s) {
-                Some(&d) => d,
-                None => {
-                    let d = section_for_story(model, s, dst_story_name, report);
-                    mapped.insert(s, d);
-                    d
-                }
-            });
         let plate = SlabPlate {
-            section,
             method: sl.method(),
             one_way: sl.one_way(),
             ..Default::default()
@@ -1046,6 +1092,15 @@ fn copy_slabs(
             Some(id) => id,
             None => model.add_enclosed_slab_from_nodes(&boundary, plate),
         };
+        model.slabs[id.index()].plate.section = section_for_new_member(
+            model,
+            &mut mapped,
+            sl.section(),
+            dst_story_name,
+            FrameSectionUse::Slab,
+            id.0,
+            report,
+        );
         model.slabs[id.index()].reference_story = sl.reference_story.map(|_| to);
         model.slabs[id.index()].vertical_eccentricity_mm = sl.vertical_eccentricity_mm;
         created.push(id);
@@ -1242,25 +1297,6 @@ fn copy_secondary(
             report.skipped += 1;
             continue;
         };
-        let rejected_section = sm
-            .section
-            .and_then(|sid| model.sections.get(sid.index()))
-            .is_some_and(|section| !section.secondary_member_use_allowed());
-        if rejected_section {
-            report.sections_rejected += 1;
-        }
-        let section = (!rejected_section)
-            .then(|| {
-                sm.section.map(|s| match mapped.get(&s) {
-                    Some(&d) => d,
-                    None => {
-                        let d = section_for_story(model, s, dst_story_name, report);
-                        mapped.insert(s, d);
-                        d
-                    }
-                })
-            })
-            .flatten();
         let (Some(ca), Some(cb)) = (
             model.nodes.get(a.index()).map(|n| n.coord),
             model.nodes.get(b.index()).map(|n| n.coord),
@@ -1274,6 +1310,15 @@ fn copy_secondary(
         };
         let id = model.alloc_secondary_member_id();
         let ends = model.secondary_ends_from_coords(id, sm.kind, [ca, cb], supported);
+        let section = section_for_new_member(
+            model,
+            &mut mapped,
+            sm.section,
+            dst_story_name,
+            sm.kind.section_use(),
+            id.0,
+            report,
+        );
         let new_sm = SecondaryMember {
             display_local_axis: sm.display_local_axis,
             id,

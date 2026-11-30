@@ -29,6 +29,7 @@ fn fixture() -> App {
         pwv_ratio: None,
     }
     .to_section(SectionId(2), "RC壁".into());
+    rc.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     rc.material = Some(MaterialId(1));
     rc.rebar_material = Some(MaterialId(2));
     rc.shear_rebar_material = Some(MaterialId(2));
