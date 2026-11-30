@@ -206,16 +206,13 @@ mod tests {
         for termination in [
             PushoverTermination::Unknown,
             PushoverTermination::TargetReached,
-            PushoverTermination::ScheduleCompleted,
+            PushoverTermination::StepLimit {
+                steps: 30,
+                load_factor: 0.7,
+            },
             PushoverTermination::LambdaCap { lambda: 1.0 },
-            PushoverTermination::NonConvergence {
-                phase: "変位制御".into(),
-                load_factor: 1.0,
-            },
-            PushoverTermination::TangentSingular {
-                phase: "変位制御".into(),
-                load_factor: 1.0,
-            },
+            PushoverTermination::NonConvergence { load_factor: 1.0 },
+            PushoverTermination::TangentSingular { load_factor: 1.0 },
         ] {
             for mechanism in [MechanismType::Overall, MechanismType::Partial] {
                 let po = app

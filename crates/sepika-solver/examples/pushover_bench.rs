@@ -1,13 +1,8 @@
 //! 増分解析（プッシュオーバー）のベンチマーク（高速化前後の比較計測用）。
 //!
 //! 5層×3スパン×3スパンのS造立体フレーム（柱・梁、剛床、階の地震用重量、
-//! 長期荷重ケース）を solver 単体で生成し、以下 2 ケースの所要時間を計測する。
-//!
-//! - (a) 段階制御（荷重制御→変位制御。既定の `PushoverControl::Phased`、
-//!   終了目標は最大層間変形角 1/50）
-//! - (b) 荷重増分のみ（`PushoverControl::LoadOnly`、同じ終了目標）
-//!
-//! 各ケースは 3 回実行して最小値を採用する（OS ノイズの影響を減らすため）。
+//! 長期荷重ケース）を solver 単体で生成し、最大層間変形角 1/50 を終了目標として計測する。
+//! 3 回実行して最小値を採用する（OS ノイズの影響を減らすため）。
 //! 数値結果の非退行確認用に、最終ステップの頂部変位・ベースシア・確定ステップ数・
 //! ヒンジ数を毎回表示する（高速化前後で完全一致すべき値）。
 //!
@@ -24,7 +19,7 @@ use sepika_core::model::{
 };
 use sepika_solver::common::constraint::Reducer;
 use sepika_solver::nonlinear::pushover::{
-    pushover_analysis_recording, DuctilityMethod, PushoverControl, PushoverResult, PushoverTarget,
+    pushover_analysis_recording, DuctilityMethod, PushoverResult, PushoverTarget,
 };
 use sepika_solver::statics::analysis::SeismicDir;
 
@@ -135,7 +130,7 @@ fn make_frame(nx: usize, ny: usize, nz: usize) -> Model {
 }
 
 /// 計測1回分: プッシュオーバー解析を実行して所要時間と結果を返す。
-fn run_case(control: PushoverControl) -> (f64, PushoverResult) {
+fn run_case() -> (f64, PushoverResult) {
     let model = make_frame(3, 3, 5);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
@@ -151,7 +146,6 @@ fn run_case(control: PushoverControl) -> (f64, PushoverResult) {
         SeismicDir::X,
         50,
         target,
-        control,
         true,
         DuctilityMethod::default(),
     )
@@ -160,11 +154,11 @@ fn run_case(control: PushoverControl) -> (f64, PushoverResult) {
 }
 
 /// 3回実行して最小時間と最後の結果を返す。
-fn bench(control: PushoverControl) -> (f64, PushoverResult) {
+fn bench() -> (f64, PushoverResult) {
     let mut best = f64::INFINITY;
     let mut last = None;
     for _ in 0..3 {
-        let (t, r) = run_case(control);
+        let (t, r) = run_case();
         best = best.min(t);
         last = Some(r);
     }
@@ -194,14 +188,9 @@ fn main() {
         dofmap.n_active(),
     );
     println!();
-    println!("--- 各ケース3回実行、最小値を採用 ---");
-
-    let (t_phased, r_phased) = bench(PushoverControl::Phased);
-    print_result("(a) 段階制御 Phased  ", t_phased, &r_phased);
-
-    let (t_load, r_load) = bench(PushoverControl::LoadOnly);
-    print_result("(b) 荷重増分 LoadOnly", t_load, &r_load);
-
+    println!("--- 3回実行し、最小値を採用 ---");
+    let (secs, result) = bench();
+    print_result("荷重増分", secs, &result);
     println!();
     println!("=== 計測完了 ===");
 }

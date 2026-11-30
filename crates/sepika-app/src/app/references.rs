@@ -1740,7 +1740,7 @@ impl App {
             } => {
                 Self::recorded_analysis_settings_ui(ui, cfg);
                 if matches!(kind, ResultInputKey::Pushover(_)) {
-                    ui.label(format!("増分解析方向: {:?} / 最大ステップ数: {} / 目標変位 [mm]: {} / 制御方式: {:?} / 長期荷重: {} / 靭性評価方式: {:?}", cfg.push_dir, cfg.push_steps, cfg.push_max_disp, cfg.push_control, cfg.push_apply_long_term, cfg.ductility_method));
+                    ui.label(format!("増分解析方向: {:?} / 基準分割数: {} / 目標変位 [mm]: {} / 長期荷重: {} / 靭性評価方式: {:?}", cfg.push_dir, cfg.push_steps, cfg.push_max_disp, cfg.push_apply_long_term, cfg.ductility_method));
                     ui.label(format!(
                         "目標変位条件: {} / 層間変形角条件: {} / 変形角分母: {}",
                         cfg.push_use_max_disp, cfg.push_use_drift_angle, cfg.push_drift_denom

@@ -202,7 +202,7 @@ impl App {
             ui.colored_label(
                 crate::theme::SECONDARY_AMBER,
                 format!(
-                    "⚠ 増分解析は目標到達前に打ち切られました（{}）。性能曲線が途中で\
+                    "⚠ 増分解析を途中で打ち切りました（{}）。性能曲線が途中で\
                      途切れており、最大ベースシアはその時点までの最大値です。",
                     po.termination.describe()
                 ),
@@ -248,11 +248,7 @@ impl App {
             ui.separator();
             ui.label(format!("ヒンジ発生 {} 件", po.hinges.len()));
             ui.separator();
-            let control = match po.control {
-                sepika_solver::nonlinear::pushover::PushoverControl::Phased => "段階制御",
-                sepika_solver::nonlinear::pushover::PushoverControl::LoadOnly => "荷重増分のみ",
-            };
-            ui.label(format!("増分方式: {}", control));
+            ui.label(format!("終了理由: {}", po.termination.describe()));
         });
         ui.horizontal(|ui| {
             use sepika_solver::nonlinear::pushover::DuctilityMethod;

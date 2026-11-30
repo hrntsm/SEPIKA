@@ -741,7 +741,6 @@ mod tests {
             mechanism: sepika_solver::nonlinear::pushover::MechanismType::Overall,
             qu: 0.0,
             member_response: Vec::new(),
-            control: Default::default(),
             member_history: Vec::new(),
             fiber_states: Vec::new(),
             termination: Default::default(),

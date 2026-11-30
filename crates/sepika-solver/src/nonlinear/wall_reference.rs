@@ -315,7 +315,7 @@ mod tests {
     fn public_pushover_preparation_saves_capped_capacity_and_rejects_unknown_vertical_ratio() {
         use crate::common::constraint::Reducer;
         use crate::nonlinear::pushover::{
-            pushover_analysis_recording, DuctilityMethod, PushoverControl, PushoverTarget,
+            pushover_analysis_recording, DuctilityMethod, PushoverTarget,
         };
         use sepika_core::dof::DofMap;
         use sepika_core::section_shape::SectionShape;
@@ -349,7 +349,6 @@ mod tests {
                 SeismicDir::X,
                 1,
                 PushoverTarget::default(),
-                PushoverControl::default(),
                 false,
                 DuctilityMethod::default(),
             )
@@ -390,7 +389,6 @@ mod tests {
             SeismicDir::X,
             1,
             PushoverTarget::default(),
-            PushoverControl::default(),
             false,
             DuctilityMethod::default(),
         )

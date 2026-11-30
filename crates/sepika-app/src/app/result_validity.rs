@@ -712,7 +712,6 @@ impl App {
             relevant.push_use_max_disp = cfg.push_use_max_disp;
             relevant.push_use_drift_angle = cfg.push_use_drift_angle;
             relevant.push_drift_denom = cfg.push_drift_denom;
-            relevant.push_control = cfg.push_control;
             relevant.push_apply_long_term = cfg.push_apply_long_term;
             relevant.ductility_method = cfg.ductility_method;
         }

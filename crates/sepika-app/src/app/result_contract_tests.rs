@@ -650,19 +650,26 @@ fn old_analysis_is_excluded_before_partial_success_or_failure_without_restamping
         .unwrap()
         .pushover_x
         .is_some());
+    let (current, current_path) = restore(
+        &app,
+        Some(ANALYSIS_CONTRACT_VERSION),
+        Some(DESIGN_CONTRACT_VERSION),
+        "current-pushover-adoptions",
+    );
+    let current_bundle = current.core.scoped.results.as_ref().unwrap();
+    assert!(current_bundle.pushover_x.is_some());
+    assert_eq!(current_bundle.holding_evaluations.len(), 2);
+    std::fs::remove_file(current_path).unwrap();
     let (mut loaded, path) = restore(
         &app,
-        Some(0),
+        Some(125),
         Some(DESIGN_CONTRACT_VERSION),
-        "all-analysis-old",
+        "pre-load-increments-only",
     );
-    assert!(!loaded
-        .core
-        .scoped
-        .results
-        .as_ref()
-        .unwrap()
-        .has_analysis_results());
+    let old_bundle = loaded.core.scoped.results.as_ref().unwrap();
+    assert!(!old_bundle.has_analysis_results());
+    assert!(old_bundle.pushover_x.is_none() && old_bundle.holding_evaluations.is_empty());
+    assert_eq!(loaded.core.analysis_cfg.push_steps, 2);
     #[cfg(feature = "gui")]
     assert!(loaded.ui.scoped.time_history_data.time.is_empty());
     assert!(loaded.core.scoped.stick_response.is_none());

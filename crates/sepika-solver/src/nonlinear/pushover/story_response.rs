@@ -617,7 +617,6 @@ mod tests {
             mechanism: super::super::MechanismType::Overall,
             qu: 0.0,
             member_response: vec![],
-            control: Default::default(),
             member_history: vec![],
             fiber_states: vec![],
             termination: Default::default(),

@@ -1329,6 +1329,10 @@ fn snapshot_wall_response_and_ds_hold() {
     );
     let po = app.displayed_pushover().unwrap();
     assert_eq!(
+        po.termination,
+        sepika_solver::nonlinear::pushover::PushoverTermination::LambdaCap { lambda: 10.0 }
+    );
+    assert_eq!(
         po.rc_wall_shear_method,
         sepika_core::model::RcWallShearMethod::ArakawaMean
     );

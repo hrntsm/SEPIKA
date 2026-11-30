@@ -263,12 +263,14 @@ impl App {
             ui.label("方向:");
             ui.selectable_value(&mut cfg.push_dir, SeismicDir::X, "X");
             ui.selectable_value(&mut cfg.push_dir, SeismicDir::Y, "Y");
-            ui.label("ステップ:");
+            ui.label("基準分割数:").on_hover_text(
+                "荷重係数 λ=1 までの基準分割数です。収束しない刻みは半減して再試行します。",
+            );
             ui.add(egui::DragValue::new(&mut cfg.push_steps).range(1..=100));
         });
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut cfg.push_use_drift_angle, "目標層間変形角:")
-                .on_hover_text("全層の層間変形角がこの値に達した時点で解析を打ち切ります");
+                .on_hover_text("いずれかの層の層間変形角がこの値に達した時点で解析を打ち切ります");
             ui.label("1/");
             ui.add_enabled(
                 cfg.push_use_drift_angle,
@@ -289,7 +291,7 @@ impl App {
         if !cfg.push_use_max_disp && !cfg.push_use_drift_angle {
             ui.colored_label(
                 crate::theme::UI_MUTED,
-                "目標未設定: 荷重制御(λ=1)までで終了します。",
+                "目標未設定時の荷重係数上限は λ=1 です。",
             );
         }
         ui.horizontal_wrapped(|ui| {
@@ -328,36 +330,10 @@ impl App {
                          無視されます。",
                 );
         });
-        ui.horizontal_wrapped(|ui| {
-            use sepika_solver::nonlinear::pushover::PushoverControl;
-            ui.label("増分方式:").on_hover_text(
-                "荷重増分のみは比較検証用。変位制御へ移行せず、終了目標が有効な場合は\
-                         λ=1 を超えて荷重を増分し、収束しなくなった時点（耐力ピーク近傍）で\
-                         打ち切ります。耐力低下域は追跡できません。",
-            );
-            egui::ComboBox::from_id_salt("push_control")
-                .selected_text(match cfg.push_control {
-                    PushoverControl::Phased => "段階制御（荷重→変位）",
-                    PushoverControl::LoadOnly => "荷重増分のみ",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut cfg.push_control,
-                        PushoverControl::Phased,
-                        "段階制御（荷重→変位）",
-                    );
-                    ui.selectable_value(
-                        &mut cfg.push_control,
-                        PushoverControl::LoadOnly,
-                        "荷重増分のみ",
-                    )
-                    .on_hover_text(
-                        "比較検証用。変位制御へ移行せず、終了目標が有効な場合は\
-                                 λ=1 を超えて荷重を増分し、収束しなくなった時点（耐力ピーク近傍）\
-                                 で打ち切ります。耐力低下域は追跡できません。",
-                    );
-                });
-        });
+        ui.colored_label(
+            crate::theme::UI_MUTED,
+            "Ai分布に基づき荷重を増やします。荷重が低下する釣合い経路は追跡できません。非収束は耐力ピークの到達を意味しません。",
+        );
         self.commit_analysis_settings(cfg);
 
         ui.horizontal_wrapped(|ui| {

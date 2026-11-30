@@ -126,7 +126,7 @@ impl App {
                 result.identify_wall_input(input.clone());
                 if result.termination.is_premature() {
                     self.append_analysis_notice(format!(
-                        "⚠ 増分解析は目標到達前に打ち切られました（{}）。最大ベースシアはその時点までの最大値です。",
+                        "⚠ 増分解析を途中で打ち切りました（{}）。最大ベースシアはその時点までの最大値です。",
                         result.termination.describe()
                     ));
                 }
@@ -192,16 +192,13 @@ mod tests {
         app.run_pushover();
         let mut result = app.displayed_pushover().unwrap().clone();
         result.mechanism = MechanismType::Partial;
-        result.termination = PushoverTermination::TangentSingular {
-            phase: "荷重制御".into(),
-            load_factor: 0.5,
-        };
+        result.termination = PushoverTermination::TangentSingular { load_factor: 0.5 };
         let qu = result.qu;
         let curve_len = result.capacity_curve.len();
         app.apply_pushover_result(Ok(result));
 
         let notice = app.core.scoped.last_notice.as_ref().unwrap();
-        assert!(notice.contains("目標到達前に打ち切られました"));
+        assert!(notice.contains("増分解析を途中で打ち切りました"));
         assert!(notice.contains("接線剛性の数値的な特異性・精度限界"));
         assert!(notice.contains("最大ベースシアはその時点までの最大値"));
         assert!(!notice.contains("機構形成・耐力喪失"));
