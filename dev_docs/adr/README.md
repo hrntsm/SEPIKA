@@ -205,7 +205,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0135](0135-torsional-cancellation-holds-column-stiffness.md) | accepted | ねじれで柱の層間変位が相殺される層の水平剛性を保留する |
 | [0136](0136-coupled-story-rigidity.md) | accepted | 方向間連成層の剛心とねじり剛性を剛床応答から求める |
 | [0137](0137-column-axial-force-gravity-center.md) | accepted | 長期軸力重心には柱頭の層側断面の材軸圧縮力を使う |
-| [0138](0138-common-planar-column-drift.md) | accepted | 二次元線形せん断型の柱剛性に加力方向の共通層間変位を求める |
+| [0138](0138-common-planar-column-drift.md) | superseded by ADR-0188 | 二次元線形せん断型の柱剛性に加力方向の共通層間変位を求める |
 | [0139](0139-rc-beam-ultimate-shear-demand.md) | accepted | RC矩形梁の要求せん断力の上側評価を静的終局検定の条件とする |
 | [0140](0140-remove-mcp-and-local-ai.md) | accepted | MCP サーバと GUI の外部 AI 接続を廃止する |
 | [0141](0141-remove-st-bridge.md) | accepted | ST-Bridge の入出力と専用情報の保持を廃止する |
@@ -251,6 +251,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0185](0185-remove-attached-plates.md) | accepted | 床板・壁版は割当領域へ割り当てる形式に限る |
 | [0186](0186-unify-symmetric-h-section-shapes.md) | accepted | 上下対称H形断面を製法で分類しない |
 | [0187](0187-remove-quantity-takeoff.md) | accepted | 概算数量積算を廃止し、構造計算用の重量を維持する |
+| [0188](0188-planar-lumped-mass-single-diaphragm.md) | accepted | 二次元質点系の自動生成は各階一剛床とし、線形せん断型は層 Q/δ を用いる |
 
 ## 規約
 

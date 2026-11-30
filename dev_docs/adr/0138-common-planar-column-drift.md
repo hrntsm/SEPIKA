@@ -1,6 +1,6 @@
 # 二次元線形せん断型の柱剛性に加力方向の共通層間変位を求める
 
-Status: accepted
+Status: superseded by ADR-0188
 
 複数剛床や面内変形する床では、層を一つの並進と回転で表せることを前提とする [ADR 0135](0135-torsional-cancellation-holds-column-stiffness.md) の相殺判定を適用できない。柱の負担水平力が残ったまま局所の層間変位が小さくなると、柱の力と変位の比を使う二次元線形せん断型の層ばねは、独立した一様並進の対照より過大になる。[公開生成と独立対照の照合 #1701](https://github.com/hrntsm/SEPIKA/issues/1701)
 
