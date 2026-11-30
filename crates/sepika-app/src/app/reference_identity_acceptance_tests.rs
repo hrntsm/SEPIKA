@@ -82,7 +82,7 @@ fn reference_identity_rejected_load_and_correct_hash_open_preserve_app_state_and
     let mut invalid = crate::sample::portal_frame();
     invalid.elements[0].section = Some(SectionId(678));
     let file = path("invalid-open");
-    super::secondary_cft_tests::write_invalid_container(&file, &invalid);
+    super::ovika_test_helpers::write_invalid_container(&file, &invalid);
     let original_file = std::fs::read(&file).unwrap();
     for open_file in [false, true] {
         if open_file {
@@ -217,8 +217,6 @@ fn reference_identity_wall_plate_without_parent_wall_region_keeps_stable_assignm
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             id: WallPlateId(0),
             shape: WallPlateShape::Enclosed,
             section: None,
@@ -509,7 +507,7 @@ fn internal_reference_app_entries_accept_existing_targets_and_preserve_rejected_
         for absent in [next_absent, u32::MAX] {
             let invalid = reference.model(crate::sample::portal_frame(), Some(absent));
             let input = path(&format!("681-input-{reference:?}-{absent}"));
-            super::secondary_cft_tests::write_invalid_container(&input, &invalid);
+            super::ovika_test_helpers::write_invalid_container(&input, &invalid);
             let input_bytes = std::fs::read(&input).unwrap();
             let output = path(&format!("681-output-{reference:?}-{absent}"));
             sepika_io::ovika::save_ovika(&output, &normal, Default::default()).unwrap();

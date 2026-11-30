@@ -63,7 +63,6 @@ fn make_cantilever_model() -> Model {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }],
         materials: vec![Material {
@@ -663,43 +662,21 @@ fn test_model_issues_detects_new_rc_column_material_missing() {
     );
 }
 
-/// 診断用の新型 SRC 矩形柱の実配筋。
-fn src_column_rebar() -> sepika_core::section_shape::RcRectColumnRebar {
-    use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop};
-    RcRectColumnRebar {
-        main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-        x: vec![4],
-        y: vec![4],
-        cover: 40.0,
-        hoop: RectColumnHoop {
-            dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-            pitch: 100.0,
-            legs_x: 2,
-            legs_y: 2,
-        },
-    }
-}
-
 #[test]
 fn test_model_issues_rejects_a_secondary_section_on_a_primary_member() {
     use super::precheck::{model_issues, precheck_model, IssueSeverity};
     use sepika_core::section_shape::SectionShape;
 
     let mut model = make_cantilever_model();
-    let mut sec = SectionShape::SrcColumnRect {
-        b: 600.0,
-        d: 600.0,
-        rebar: src_column_rebar(),
-        steel_height: 400.0,
-        steel_width: 200.0,
-        steel_web_thick: 9.0,
-        steel_flange_thick: 12.0,
-        steel_manufacture: Default::default(),
+    let mut sec = SectionShape::SteelBox {
+        height: 300.0,
+        width: 300.0,
+        thick: 12.0,
+        horizontal_thick: 12.0,
+        corner_r: Some(0.0),
     }
-    .to_section(SectionId(0), "SRCC".into());
-    sec.rebar_material = Some(MaterialId(0));
-    sec.shear_rebar_material = Some(MaterialId(0));
-    sec.steel_material = Some(MaterialId(0));
+    .to_section(SectionId(0), "間柱用鋼管".into());
+    sec.material = Some(MaterialId(0));
     sec.frame_use = Some(FrameSectionUse::Post);
     model.sections[0] = sec;
 
@@ -717,125 +694,6 @@ fn test_model_issues_rejects_a_secondary_section_on_a_primary_member() {
             .collect::<Vec<_>>()
     );
     assert!(precheck_model(&model).is_err());
-}
-
-/// 新型 SRC 矩形柱の内蔵鉄骨材料が未割当のとき、エラーとして検出する。
-#[test]
-fn test_model_issues_detects_new_src_column_steel_missing() {
-    use super::precheck::{model_issues, precheck_model, IssueSeverity};
-    use sepika_core::section_shape::SectionShape;
-
-    let mut model = make_cantilever_model();
-    model.nodes[1].coord = [0.0, 0.0, 3000.0];
-    let mut sec = SectionShape::SrcColumnRect {
-        b: 600.0,
-        d: 600.0,
-        rebar: src_column_rebar(),
-        steel_height: 400.0,
-        steel_width: 200.0,
-        steel_web_thick: 9.0,
-        steel_flange_thick: 12.0,
-        steel_manufacture: Default::default(),
-    }
-    .to_section(SectionId(0), "SRCC".into());
-    sec.rebar_material = Some(MaterialId(0));
-    sec.shear_rebar_material = Some(MaterialId(0));
-    sec.steel_material = None;
-    sec.frame_use = Some(FrameSectionUse::Column);
-    model.sections[0] = sec;
-
-    let issues = model_issues(&model);
-    assert!(
-        issues
-            .iter()
-            .any(|i| i.severity == IssueSeverity::Error
-                && i.message.contains("内蔵鉄骨の材料が未割当")),
-        "{:?}",
-        issues.iter().map(|i| &i.message).collect::<Vec<_>>()
-    );
-    assert!(precheck_model(&model).is_err());
-}
-
-/// 診断用の SRC 断面（内蔵 H 形鉄骨付き）。
-fn src_shape() -> sepika_core::section_shape::SectionShape {
-    use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop, SectionShape};
-    SectionShape::SrcColumnRect {
-        b: 600.0,
-        d: 600.0,
-        rebar: RcRectColumnRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            x: vec![8],
-            y: vec![8],
-            cover: 50.0,
-            hoop: RectColumnHoop {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs_x: 2,
-                legs_y: 2,
-            },
-        },
-        steel_height: 400.0,
-        steel_width: 200.0,
-        steel_web_thick: 9.0,
-        steel_flange_thick: 12.0,
-        steel_manufacture: Default::default(),
-    }
-}
-
-/// 診断用の CFT 角形断面。
-fn cft_shape() -> sepika_core::section_shape::SectionShape {
-    sepika_core::section_shape::SectionShape::CftBox {
-        corner_r: Some(0.0),
-        height: 400.0,
-        width: 400.0,
-        thick: 16.0,
-        horizontal_thick: 16.0,
-    }
-}
-
-#[test]
-fn test_model_issues_errors_on_invalid_src_fc() {
-    use super::precheck::{model_issues, IssueSeverity, IssueTargets};
-
-    for fc in [None, Some(0.0), Some(f64::NAN)] {
-        let mut model = make_cantilever_model();
-        model.sections[0].shape = Some(src_shape());
-        model.materials[0].fc = fc;
-
-        let issues = model_issues(&model);
-        let issue = issues
-            .iter()
-            .find(|i| i.short == "コンクリート Fc が未設定、0 以下、または非有限値です")
-            .expect("不正な SRC の Fc は入力不備になるはず");
-        assert_eq!(issue.severity, IssueSeverity::Error);
-        assert_eq!(issue.targets, IssueTargets::Members(vec![ElemId(0)]));
-        assert!(!issues
-            .iter()
-            .any(|i| i.short == "等価断面性能を算定できません"));
-    }
-}
-
-#[test]
-fn test_model_issues_errors_on_invalid_cft_fc() {
-    use super::precheck::{model_issues, IssueSeverity, IssueTargets};
-
-    for fc in [None, Some(0.0), Some(f64::NAN)] {
-        let mut model = make_cantilever_model();
-        model.sections[0].shape = Some(cft_shape());
-        model.sections[0].frame_use = Some(FrameSectionUse::Column);
-        model.materials[0].fc = fc;
-
-        let issues = model_issues(&model);
-        let issue = issues
-            .iter()
-            .find(|i| i.short == "コンクリート Fc が未設定、0 以下、または非有限値です")
-            .expect("不正な CFT の Fc は入力不備になるはず");
-        assert_eq!(issue.severity, IssueSeverity::Error);
-        assert_eq!(issue.targets, IssueTargets::Members(vec![ElemId(0)]));
-        assert!(!issues
-            .iter()
-            .any(|i| i.short == "等価断面性能を算定できません"));
-    }
 }
 
 #[test]
@@ -868,59 +726,6 @@ fn test_model_issues_errors_on_invalid_rc_material() {
         assert_eq!(issue.severity, IssueSeverity::Error);
         assert_eq!(issue.targets, IssueTargets::Members(vec![ElemId(0)]));
     }
-}
-
-#[test]
-fn test_model_issues_rejects_cft_composite_with_zero_core() {
-    use super::precheck::{model_issues, IssueSeverity, IssueTargets};
-
-    let mut model = make_cantilever_model();
-    model.sections[0].shape = Some(sepika_core::section_shape::SectionShape::CftBox {
-        corner_r: Some(0.0),
-        height: 400.0,
-        width: 400.0,
-        thick: 200.0,
-        horizontal_thick: 200.0,
-    });
-    model.materials[0].fc = Some(24.0);
-    model.sections[0].frame_use = Some(FrameSectionUse::Column);
-    model.materials[0].young = 205000.0;
-
-    let issue = model_issues(&model)
-        .into_iter()
-        .find(|i| i.message.contains("内法"))
-        .expect("内法が消えた CFT は算定エラーとなる");
-    assert_eq!(issue.severity, IssueSeverity::Error);
-    assert!(issue.message.contains("内法"));
-    assert_eq!(issue.targets, IssueTargets::Members(vec![ElemId(0)]));
-}
-
-/// 材料由来の等価断面性能を算定できる（Fc がある）場合はフォールバック警告を出さない。
-#[test]
-fn test_model_issues_no_composite_fallback_warning_with_fc() {
-    use super::precheck::model_issues;
-
-    let mut src = make_cantilever_model();
-    src.sections[0].shape = Some(src_shape());
-    src.materials[0].fc = Some(24.0);
-    src.materials[0].density = 2.4e-9;
-    assert!(
-        !model_issues(&src)
-            .iter()
-            .any(|i| i.short == "等価断面性能を算定できません"),
-        "Fc があれば SRC のフォールバック警告は出ない"
-    );
-
-    let mut cft = make_cantilever_model();
-    cft.sections[0].shape = Some(cft_shape());
-    cft.sections[0].steel_material = Some(sepika_core::ids::MaterialId(0));
-    cft.materials[0].fc = Some(24.0);
-    assert!(
-        !model_issues(&cft)
-            .iter()
-            .any(|i| i.short == "等価断面性能を算定できません"),
-        "Fc があれば CFT のフォールバック警告は出ない"
-    );
 }
 
 /// 断面が未割当のスラブ・断面の材料が未割当のスラブは解析前チェックで止まる。
@@ -1186,7 +991,6 @@ fn make_two_story_diaphragm_model(
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }],
         materials: vec![Material {
@@ -1817,7 +1621,6 @@ fn ss_beam_udl(l: f64, w: f64) -> Model {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }],
         materials: vec![Material {
@@ -2193,205 +1996,6 @@ fn test_model_issues_warns_unassigned_beam() {
         .iter()
         .any(|issue| issue.severity == IssueSeverity::Error
             && issue.message.contains("どの床領域にも所属しない小梁")));
-}
-
-/// 二次部材（小梁・間柱）に CFT 断面が割り当てられていると、解析前チェックでエラーにする。
-/// CFT は柱専用で、二次部材の自重式は充填コンクリートを扱わないため危険側になる。
-#[test]
-fn test_model_issues_errors_cft_secondary_section() {
-    use super::precheck::precheck_model;
-    use sepika_core::model::{
-        SecondaryMember, SecondaryMemberAnchor, SecondaryMemberEnds, SecondaryMemberKind,
-        SupportMemberId,
-    };
-
-    let mut model = make_cantilever_model();
-    model
-        .sections
-        .push(cft_shape().to_section(SectionId(1), "CFT小梁".into()));
-    model.sections[1].frame_use = Some(FrameSectionUse::Column);
-    model.materials[0].fc = Some(24.0);
-    model.unassigned_beams.push(SecondaryMember {
-        display_local_axis: None,
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        gravity_end_shares: None,
-        id: sepika_core::ids::SecondaryMemberId(0),
-        kind: SecondaryMemberKind::Beam,
-        ends: SecondaryMemberEnds::Cantilever {
-            support: SecondaryMemberAnchor {
-                support: SupportMemberId::Primary(ElemId(0)),
-                position: 0.5,
-            },
-            free_end_vector: [0.0, 1000.0],
-        },
-        section: Some(SectionId(1)),
-        name: "CFT小梁".into(),
-    });
-
-    let err = precheck_model(&model).expect_err("CFT 断面の二次部材はエラーにする");
-    assert!(
-        err.to_string().contains("CFT") && err.to_string().contains("二次部材"),
-        "{err}"
-    );
-}
-
-/// Column 用途の水平な主架構 Beam への CFT 割当は解析前チェックを通す。
-#[test]
-fn test_model_issues_allows_cft_horizontal_primary_column() {
-    use super::precheck::precheck_model;
-
-    let mut model = make_cantilever_model();
-    model.sections[0].shape = Some(cft_shape());
-    model.sections[0].frame_use = Some(FrameSectionUse::Column);
-    model.sections[0].steel_material = Some(MaterialId(1));
-    model.materials[0].category = MaterialCategory::Concrete;
-    model.materials[0].fc = Some(24.0);
-    model.materials.push(Material {
-        id: MaterialId(1),
-        name: "SN490".into(),
-        category: MaterialCategory::Steel,
-        young: 205000.0,
-        poisson: 0.3,
-        density: 7.85e-9,
-        shear: None,
-        fc: None,
-        fy: Some(325.0),
-        concrete_class: Default::default(),
-        strength_factor: None,
-    });
-
-    precheck_model(&model).expect("Column 用途の水平 CFT 線材は許可する");
-}
-
-#[test]
-fn test_model_issues_errors_cft_on_non_frame_elements() {
-    use super::precheck::precheck_model;
-
-    for kind in [
-        ElementKind::Wall,
-        ElementKind::PanelZone,
-        ElementKind::NodalSpring,
-        ElementKind::Damper,
-    ] {
-        let mut model = make_cantilever_model();
-        model.elements[0].kind = kind;
-        model.sections[0].shape = Some(cft_shape());
-        model.sections[0].frame_use = Some(FrameSectionUse::Column);
-        model.materials[0].fc = Some(24.0);
-        if kind == ElementKind::Wall {
-            model.materials[0].category = MaterialCategory::Concrete;
-        }
-        if kind == ElementKind::PanelZone {
-            model.materials[0].fy = Some(235.0);
-            let mut far = model.nodes[0].clone();
-            far.id = NodeId(2);
-            far.coord = [0.0, 0.0, -1000.0];
-            model.nodes.push(far);
-            for usage in [FrameSectionUse::Column, FrameSectionUse::Girder] {
-                let id = SectionId(model.sections.len() as u32);
-                let mut section = sepika_core::section_shape::SectionShape::SteelH {
-                    height: 400.0,
-                    width: 200.0,
-                    web_thick: 8.0,
-                    flange_thick: 13.0,
-                    root_r: Some(0.0),
-                }
-                .to_section(id, "パネル参照部材".into());
-                section.frame_use = Some(usage);
-                section.material = Some(MaterialId(0));
-                model.sections.push(section);
-                let mut member = model.elements[0].clone();
-                member.id = ElemId(model.elements.len() as u32);
-                member.kind = ElementKind::Beam;
-                member.section = Some(id);
-                if usage == FrameSectionUse::Column {
-                    member.nodes = smallvec::smallvec![NodeId(2), NodeId(0)];
-                    member.local_axis.ref_vector = [1.0, 0.0, 0.0];
-                }
-                model.elements.push(member);
-            }
-            model.elements[1].rigid_zone.panel_offset_j = 200.0;
-            model.elements[2].rigid_zone.panel_offset_i = 200.0;
-            assert!(sepika_core::panel_zone::resolve_explicit_panel_joint(
-                &model,
-                NodeId(0),
-                &model.elements
-            )
-            .unwrap()
-            .is_some());
-        }
-        if kind == ElementKind::Damper {
-            model.load_cfg = Some(sepika_core::model::LoadCfg {
-                dampers: vec![sepika_core::model::DamperSpec {
-                    elem: ElemId(0),
-                    total_weight: 0.0,
-                }],
-                ..Default::default()
-            });
-        }
-
-        let err = precheck_model(&model).expect_err("CFT の非線材への割当はエラーにする");
-        assert!(err.to_string().contains("用途"), "{err}");
-    }
-}
-
-#[test]
-fn test_model_issues_errors_cft_non_column_primary_references() {
-    use super::precheck::model_issues;
-
-    for frame_use in [
-        None,
-        Some(FrameSectionUse::Girder),
-        Some(FrameSectionUse::Brace),
-    ] {
-        let mut model = make_cantilever_model();
-        model.sections[0].shape = Some(cft_shape());
-        model.sections[0].frame_use = frame_use;
-        model.materials[0].fc = Some(24.0);
-
-        let issues = model_issues(&model);
-        assert!(
-            issues
-                .iter()
-                .any(|issue| issue.message.contains("CFT") || issue.message.contains("用途")),
-            "CFT の {:?} 用途参照はエラーにする: {:?}",
-            frame_use,
-            issues
-                .iter()
-                .map(|issue| &issue.message)
-                .collect::<Vec<_>>()
-        );
-    }
-}
-
-#[test]
-fn test_model_issues_does_not_use_axis_angle_for_cft_column() {
-    use super::precheck::model_issues;
-    use sepika_core::model::FrameSectionUse;
-
-    let mut model = make_cantilever_model();
-    model.nodes[1].coord = [1000.0, 0.0, 1000.0];
-    model.sections[0].shape = Some(cft_shape());
-    model.sections[0].frame_use = Some(FrameSectionUse::Column);
-    model.materials[0].fc = Some(24.0);
-
-    assert!(!model_issues(&model)
-        .iter()
-        .any(|issue| issue.message.contains("用途が不正な CFT")));
-}
-
-#[test]
-fn test_model_issues_errors_on_unreferenced_invalid_cft_section() {
-    use super::precheck::model_issues;
-    use sepika_core::model::FrameSectionUse;
-
-    let mut model = make_cantilever_model();
-    let mut unreferenced = cft_shape().to_section(SectionId(1), "未参照CFT".into());
-    unreferenced.frame_use = Some(FrameSectionUse::Girder);
-    model.sections.push(unreferenced);
-    assert!(model_issues(&model)
-        .iter()
-        .any(|issue| issue.message.contains("SectionId(1)") && issue.message.contains("CFT")));
 }
 
 /// 通常の鋼材断面の二次部材はエラーにせず、解析前チェックを通す。
@@ -2802,8 +2406,6 @@ fn test_model_issues_errors_on_both_beam_face_slit() {
     model.add_enclosed_wall_plate_from_nodes(
         &boundary,
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: vec![0.0, 0.5, 0.0, 0.5],
             id: WallPlateId(0),
@@ -2882,8 +2484,6 @@ fn test_model_issues_errors_on_both_beam_face_slit_on_element_plate() {
     let plate_id = model.add_enclosed_wall_plate_from_nodes(
         &boundary,
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: vec![0.0, 0.5, 0.0, 0.5],
             id: WallPlateId(0),
@@ -2963,8 +2563,6 @@ fn test_model_issues_warns_ignored_slit_on_non_quad_plate() {
             NodeId(n + 1),
         ],
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
@@ -3095,8 +2693,6 @@ fn test_model_issues_warns_ignored_slit_without_boundary_nodes() {
         .expect("間柱を辺に持つ 4 辺の壁版割当領域");
     let plate_id = WallPlateId(0);
     model.wall_plates.push(WallPlate {
-        src_wall_detailing_confirmed: false,
-        src_steel_plate: None,
         dl_support: None,
         self_weight_shares: vec![1.0, 0.0, 0.0, 0.0],
         id: plate_id,
@@ -3168,8 +2764,6 @@ fn test_model_issues_reports_unexpanded_walls_and_unresolved_weight_inputs() {
             NodeId(n + 1),
         ],
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
@@ -3185,8 +2779,6 @@ fn test_model_issues_reports_unexpanded_walls_and_unresolved_weight_inputs() {
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(n), NodeId(n + 1)],
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(1),
@@ -3200,8 +2792,6 @@ fn test_model_issues_reports_unexpanded_walls_and_unresolved_weight_inputs() {
         },
     );
     model.wall_plates.push(WallPlate {
-        src_wall_detailing_confirmed: false,
-        src_steel_plate: None,
         dl_support: None,
         self_weight_shares: Vec::new(),
         id: WallPlateId(2),
@@ -3221,8 +2811,6 @@ fn test_model_issues_reports_unexpanded_walls_and_unresolved_weight_inputs() {
         slit: Default::default(),
     });
     model.wall_plates.push(WallPlate {
-        src_wall_detailing_confirmed: false,
-        src_steel_plate: None,
         dl_support: None,
         self_weight_shares: Vec::new(),
         id: WallPlateId(3),
@@ -3313,8 +2901,6 @@ fn self_standing_wall_off_the_floor_is_an_error() {
         });
     }
     model.wall_plates.push(WallPlate {
-        src_wall_detailing_confirmed: false,
-        src_steel_plate: None,
         dl_support: None,
         self_weight_shares: Vec::new(),
         id: WallPlateId(model.wall_plates.len() as u32),
@@ -3511,29 +3097,6 @@ fn seismic_basement_entry_adds_above_shear_at_depth_boundaries() {
         let lc = build_seismic_load_case_from_model(&model, cfg, 0.5).unwrap();
         assert!((lc.nodal.iter().map(|l| l.values[1]).sum::<f64>() - expected_q).abs() < 1e-8);
         assert!(lc.nodal.iter().all(|l| l.values[0] == 0.0));
-    }
-}
-
-#[test]
-fn src_invalid_ec_and_poisson_are_analysis_errors() {
-    use super::precheck::{model_issues, precheck_model, IssueSeverity};
-    let mut model = make_cantilever_model();
-    model.sections[0].shape = Some(src_shape());
-    model.materials[0].fc = Some(27.0);
-    for ec in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        model.materials[0].young = ec;
-        assert!(precheck_model(&model).is_err());
-        assert!(model_issues(&model)
-            .iter()
-            .any(|i| i.severity == IssueSeverity::Error && i.short.contains("Ec")));
-    }
-    model.materials[0].young = 20500.0;
-    for nu in [-1.0, 0.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        model.materials[0].poisson = nu;
-        assert!(precheck_model(&model).is_err());
-        assert!(model_issues(&model)
-            .iter()
-            .any(|i| i.severity == IssueSeverity::Error && i.short.contains("νc")));
     }
 }
 

@@ -208,8 +208,6 @@ pub fn wall_side_column_issue_message(
         R::InvalidWallGeometry => "壁の幾何条件が不正です",
         R::MissingMaterial => "材料が設定されていません",
         R::InvalidPrimaryMaterial => "主材料の区分が不適合です",
-        R::MissingSteelMaterial => "内蔵鉄骨・鋼管の材料が設定されていません",
-        R::InvalidSteelMaterial => "内蔵鉄骨・鋼管の材料区分が不適合です",
         R::ShapeUseMismatch => "断面形状と柱梁用途が一致しません",
         R::ShapeMaterialMismatch => "断面形状と材料区分が一致しません",
         R::ColumnUseRequired => "側柱には柱用断面が必要です",
@@ -240,21 +238,9 @@ pub fn wall_side_column_issue_message(
     )
 }
 
-/// ファイバー断面に鋼材領域（形鋼・鋼管・内蔵鉄骨・管壁）を持つ形状か。
-fn shape_has_steel_fiber_region(shape: &SectionShape) -> bool {
-    !matches!(
-        shape,
-        SectionShape::RcBeamRect { .. }
-            | SectionShape::RcColumnRect { .. }
-            | SectionShape::RcColumnCircle { .. }
-            | SectionShape::RcWall { .. }
-    )
-}
-
 /// 非線形解析を開始できない部材の設定不備を列挙する（是正内容を示す日本語文）。
 ///
-/// 矩形SRC梁・柱の材端集中ばねは、復元力の適用条件を確認できないため診断する。
-/// 線材は、降伏の扱いにかかわらず鋼断面の主材料と RC・SRC 梁柱の主筋材料の区分を診断する。
+/// 線材は、降伏の扱いにかかわらず鋼断面の主材料と RC 梁柱の主筋材料の区分を診断する。
 /// 非線形解析で降伏を扱う要素は、次の強度入力も検査する:
 /// - 耐震壁（`Wall`）: 面内せん断の終局強度 Qu
 ///   （[`crate::wall::wall_element::WallElement::wall_shear_capacity_issue`]）
@@ -351,9 +337,6 @@ fn nonlinear_element_input_issue(
         return member_strength_issue(elem, model, Elastic);
     }
     let concentrated = method == Some(ConcentratedSpring);
-    if let Some(issue) = src_concentrated_spring_issue(elem, model, concentrated) {
-        return Some(issue);
-    }
     if let Some(issue) = rc_reference_target_diagnostic(elem, model, concentrated) {
         return Some(issue);
     }
@@ -464,7 +447,6 @@ pub enum MissingMemberAssignment {
     Material,
     MainRebar,
     ShearRebar,
-    EmbeddedSteel,
 }
 
 impl MissingMemberAssignment {
@@ -476,27 +458,21 @@ impl MissingMemberAssignment {
         match self {
             Self::Section => data.section.is_none(),
             Self::Material => data.section.is_some() && model.element_material(data).is_none(),
-            Self::MainRebar | Self::ShearRebar | Self::EmbeddedSteel => {
+            Self::MainRebar | Self::ShearRebar => {
                 let Some(section) = model.element_section(data) else {
                     return false;
                 };
-                let src = matches!(
+                let has_rebar = matches!(
                     section.shape,
-                    Some(SectionShape::SrcBeamRect { .. } | SectionShape::SrcColumnRect { .. })
+                    Some(
+                        SectionShape::RcBeamRect { .. }
+                            | SectionShape::RcColumnRect { .. }
+                            | SectionShape::RcColumnCircle { .. }
+                    )
                 );
-                let has_rebar = src
-                    || matches!(
-                        section.shape,
-                        Some(
-                            SectionShape::RcBeamRect { .. }
-                                | SectionShape::RcColumnRect { .. }
-                                | SectionShape::RcColumnCircle { .. }
-                        )
-                    );
                 match self {
                     Self::MainRebar => has_rebar && section.rebar_material.is_none(),
                     Self::ShearRebar => has_rebar && section.shear_rebar_material.is_none(),
-                    Self::EmbeddedSteel => src && section.steel_material.is_none(),
                     _ => unreachable!(),
                 }
             }
@@ -509,31 +485,8 @@ impl MissingMemberAssignment {
             Self::Material => "断面に材料が未割当です",
             Self::MainRebar => "断面に主筋の材料が未割当です",
             Self::ShearRebar => "断面にせん断補強筋の材料が未割当です",
-            Self::EmbeddedSteel => "断面に内蔵鉄骨の材料が未割当です",
         }
     }
-}
-
-/// 壁側柱と壁上下剛梁の判定後に、矩形SRC梁・柱の材端集中ばねの適用外理由を返す。
-fn src_concentrated_spring_issue(
-    data: &ElementData,
-    model: &Model,
-    concentrated: bool,
-) -> Option<String> {
-    if !concentrated
-        || !matches!(
-            model
-                .element_section(data)
-                .and_then(|section| section.shape.as_ref()),
-            Some(SectionShape::SrcBeamRect { .. } | SectionShape::SrcColumnRect { .. })
-        )
-    {
-        return None;
-    }
-    Some(format!(
-        "部材 ID {} のSRC材端集中ばね: 曲げ降伏点およびひび割れ後から最大点までの復元力の適用条件を確認できません。",
-        data.id.0
-    ))
 }
 
 fn nonlinear_rebar_input_issue(
@@ -561,8 +514,6 @@ fn shear_yield_rebar_issue(
         SectionShape::RcBeamRect { .. }
             | SectionShape::RcColumnRect { .. }
             | SectionShape::RcColumnCircle { .. }
-            | SectionShape::SrcBeamRect { .. }
-            | SectionShape::SrcColumnRect { .. }
     ) {
         return None;
     }
@@ -772,8 +723,6 @@ fn category_mismatch_issue(
             SectionShape::RcBeamRect { .. }
                 | SectionShape::RcColumnRect { .. }
                 | SectionShape::RcColumnCircle { .. }
-                | SectionShape::SrcBeamRect { .. }
-                | SectionShape::SrcColumnRect { .. }
         )
     });
     if has_rebar && mat.category == MaterialCategory::Steel {
@@ -791,7 +740,7 @@ fn category_mismatch_issue(
 ///
 /// 検出する不備:
 /// - 材料が設定されていない。
-/// - コンクリート系断面（RC/SRC/CFT）なのに材料の Fc が未設定または 0 以下。
+/// - コンクリート系断面（RC）なのに材料の Fc が未設定または 0 以下。
 /// - 断面形状未設定の部材で、材料に正の fy も正の Fc もない。
 pub(super) fn member_strength_issue(
     data: &ElementData,
@@ -825,15 +774,8 @@ pub(super) fn member_strength_issue(
             return Some(issue);
         }
     }
-    let shear_material = if sec.is_cft() {
-        model.element_steel_material(data)
-    } else {
-        Some(mat)
-    };
-    if let Some(material) =
-        shear_material.filter(|material| material.young.is_finite() && material.young > 0.0)
-    {
-        let g = material.shear_modulus();
+    if mat.young.is_finite() && mat.young > 0.0 {
+        let g = mat.shear_modulus();
         if !g.is_finite() || g <= 0.0 {
             if let Err(reason) = crate::frame::beam::BeamElement::try_new(data, model) {
                 return Some(reason);
@@ -956,96 +898,10 @@ pub(super) fn member_strength_issue(
                 data.id.0
             ));
         }
-        let fiber_shape = sec.shape.as_ref();
-        let is_src = matches!(
-            fiber_shape,
-            Some(SectionShape::SrcBeamRect { .. } | SectionShape::SrcColumnRect { .. })
-        );
-        if is_src {
-            let Some(steel_mat) = model.element_steel_material(data) else {
-                return Some(format!(
-                    "部材 ID {} の SRC 断面に内蔵鉄骨の材料が設定されていません。\
-                     断面タブで内蔵鉄骨の材料を割り当ててください。\
-                     ファイバー断面は内蔵鉄骨の材料からヤング係数 E と降伏強度を算定します.",
-                    data.id.0
-                ));
-            };
-            if !steel_mat.young.is_finite() || steel_mat.young <= 0.0 {
-                return Some(format!(
-                    "部材 ID {} の SRC 断面に割り当てた内蔵鉄骨材料「{}」のヤング係数 E が未設定または不正です。\
-                     材料タブで正のヤング係数 E を設定してください。",
-                    data.id.0, steel_mat.name
-                ));
-            }
-        }
         if let Some(msg) = sepika_core::material_grade::shear_rebar_material_issue(
             model.element_shear_rebar_material(data),
         ) {
             return Some(format!("部材 ID {} の{}", data.id.0, msg));
-        }
-        let steel_mat = model.element_steel_material(data);
-        let is_fiber = method == FrameAnalysisMethod::Fiber;
-        if sec.is_cft() && is_fiber {
-            return fiber_shape
-                .and_then(|shape| crate::frame::fiber::resolve_cft_fiber_fy(shape, steel_mat))
-                .and_then(Result::err)
-                .map(|reason| format!("部材 ID {} の CFT 断面の{reason}", data.id.0));
-        }
-        if let (Some(shape), Some(steel_mat)) = (fiber_shape, steel_mat) {
-            let thickness = match shape {
-                SectionShape::SrcBeamRect {
-                    steel_web_thick,
-                    steel_flange_thick,
-                    steel_manufacture,
-                    ..
-                }
-                | SectionShape::SrcColumnRect {
-                    steel_web_thick,
-                    steel_flange_thick,
-                    steel_manufacture,
-                    ..
-                } => {
-                    if is_fiber {
-                        return crate::frame::fiber::resolve_src_fiber_fy(
-                            steel_mat,
-                            *steel_manufacture,
-                            *steel_web_thick,
-                            *steel_flange_thick,
-                        )
-                        .err()
-                        .map(|reason| {
-                            format!(
-                                "部材 ID {} の SRC 断面の内蔵鉄骨材料「{}」: {reason}",
-                                data.id.0, steel_mat.name
-                            )
-                        });
-                    }
-                    Some(steel_web_thick.max(*steel_flange_thick))
-                }
-                SectionShape::CftBox {
-                    thick,
-                    horizontal_thick,
-                    ..
-                } => Some(thick.max(*horizontal_thick)),
-                SectionShape::CftPipe { thick, .. } => Some(*thick),
-                _ => None,
-            };
-            if let Some(reason) = thickness
-                .and_then(|t| sepika_core::material_grade::steel_f_value_issue(&steel_mat.name, t))
-            {
-                return Some(format!("部材 ID {}: {reason}", data.id.0));
-            }
-        }
-        if fiber_shape.is_some_and(shape_has_steel_fiber_region)
-            && !crate::frame::fiber::resolve_steel_fiber_fy(fiber_shape, steel_mat, mat.fy)
-                .is_some_and(|fy| fy > 0.0)
-        {
-            return Some(format!(
-                "部材 ID {} の断面は鋼材領域（内蔵鉄骨・鋼管）を含みますが、鋼材の降伏強度を\
-                 解決できません。断面へ内蔵鉄骨の材料を割り当てるか、材料「{}」の fy を\
-                 設定してください。ファイバー断面は鋼材の降伏進展を追うため必須です。",
-                data.id.0, mat.name
-            ));
         }
         return None;
     }
@@ -1159,7 +1015,6 @@ pub fn time_history_long_term_cases(
 }
 
 /// 線材の材料、E・採用 G、弾性梁の剛性・端部縮約や雑壁合成の不備を部材 ID 付きで返す。
-/// SRC/CFT の構築不備と他の入力不備は既存の断面・材料診断で扱う。
 pub fn elastic_stiffness_input_issue(data: &ElementData, model: &Model) -> Option<String> {
     use crate::frame::beam::BeamPropertyError;
 
@@ -1173,7 +1028,7 @@ pub fn elastic_stiffness_input_issue(data: &ElementData, model: &Model) -> Optio
         };
     }
 
-    let section = model.element_section(data)?;
+    model.element_section(data)?;
     let material = model.element_material(data)?;
     match crate::frame::beam::BeamElement::resolve_properties(data, model) {
         Ok(beam) => elastic_young_issue(data, beam.e).or_else(|| {
@@ -1183,19 +1038,6 @@ pub fn elastic_stiffness_input_issue(data: &ElementData, model: &Model) -> Optio
         }),
         Err(BeamPropertyError::WallSupport(reason)) => Some(reason),
         Err(BeamPropertyError::Other(error)) => {
-            let composite = matches!(
-                section.shape,
-                Some(
-                    SectionShape::SrcBeamRect { .. }
-                        | SectionShape::SrcColumnRect { .. }
-                        | SectionShape::CftBox { .. }
-                        | SectionShape::CftPipe { .. }
-                )
-            );
-            if composite {
-                // ここで診断を確定すると、材料別・部材群別の具体的な不備理由を先取りしてしまう。
-                return None;
-            }
             if let Some(reason) = elastic_young_issue(data, material.young) {
                 return Some(reason);
             }

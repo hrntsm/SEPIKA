@@ -1,6 +1,6 @@
 # 断面 J の算定元を解決し、CFT コアの数値ねじりを幾何性能から分離する
 
-- Status: accepted
+- Status: partially superseded by ADR-0183（CFTコアの算定のみ失効）
 - Date: 2026-10-18
 - Related: [#416](https://github.com/hrntsm/SEPIKA/issues/416)、[ADR 0039](0039-section-property-basis.md)、[ADR 0014](0014-schema-compatibility.md)
 

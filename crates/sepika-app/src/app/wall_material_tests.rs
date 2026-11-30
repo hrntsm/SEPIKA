@@ -28,8 +28,6 @@ fn portal_with_wall_plate() -> sepika_core::model::Model {
     model.add_enclosed_wall_plate_from_nodes(
         &boundary,
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             id: WallPlateId(0),
             shape: WallPlateShape::Enclosed,
             section: Some(SectionId(2)),
@@ -148,7 +146,6 @@ fn 壁版の断面候補は鋼材主材料を除外する() {
     let id = MaterialId(rc.materials.len() as u32);
     rc.materials
         .push(sepika_core::model::Material { id, ..embedded });
-    rc.sections[2].steel_material = Some(id);
     assert!(wall_section_selectable(&rc, &rc.sections[2]));
 }
 

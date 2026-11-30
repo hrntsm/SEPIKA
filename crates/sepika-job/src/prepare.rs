@@ -1307,7 +1307,7 @@ mod tests {
     /// の張り出しを剛域長へ反映する技術基準の規定）が壁の有無に関わらず常に
     /// 無効化されてしまう。
     ///
-    /// 柱・梁を全周 RC にそろえる（`all_rc_src_at` が全節点で成立する構成に
+    /// 柱・梁を全周 RC にそろえる（`all_rc_at` が全節点で成立する構成に
     /// する）必要がある点に注意。RC/S 混在フレームでは「1 本でも S 系が
     /// 集まる仕口には剛域を設けない」規則が優先し、壁の有無による差が
     /// 現れない（この規則自体が §5.14 の `wall_bay_model` 回帰網を偶然素通り
@@ -1451,8 +1451,6 @@ mod tests {
         with_wall.add_enclosed_wall_plate_from_nodes(
             &[NodeId(0), NodeId(1), NodeId(5), NodeId(4)],
             WallPlate {
-                src_wall_detailing_confirmed: false,
-                src_steel_plate: None,
                 dl_support: None,
                 self_weight_shares: Vec::new(),
                 id: WallPlateId(0),

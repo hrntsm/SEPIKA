@@ -229,7 +229,7 @@ pub struct MemberQuantity {
     pub rebar: Vec<RebarItem>,
     /// 未算定方向と理由。空なら対象鉄筋は算定済み概算。
     pub rebar_issues: Vec<RebarIssue>,
-    /// 鉄骨数量（S・SRC・CFT・ブレース）。
+    /// 鉄骨数量（S・ブレース）。
     pub steel: Option<SteelItem>,
     /// 鉄筋継手個所数（圧接個所数の集計。柱・大梁・基礎梁）。
     pub rebar_joints: f64,
@@ -409,35 +409,6 @@ use sepika_core::model::FrameSectionUse;
 /// 平面多角形（3D 座標）の面積 [mm²]。算定の情報源は `sepika-core` に置く。
 use sepika_core::geom::polygon::area_3d as polygon_area_3d;
 
-/// SRC 内蔵 H 形鉄骨の断面積 [mm²]。
-fn src_steel_area(shape: &SectionShape) -> Option<f64> {
-    match *shape {
-        SectionShape::SrcBeamRect {
-            steel_height,
-            steel_width,
-            steel_web_thick,
-            steel_flange_thick,
-            ..
-        }
-        | SectionShape::SrcColumnRect {
-            steel_height,
-            steel_width,
-            steel_web_thick,
-            steel_flange_thick,
-            ..
-        } => Some(
-            2.0 * steel_width * steel_flange_thick
-                + (steel_height - 2.0 * steel_flange_thick) * steel_web_thick,
-        ),
-        _ => None,
-    }
-}
-
-/// CFT の充填コンクリート断面積 [mm²]。
-fn cft_infill_area(shape: &SectionShape) -> Option<f64> {
-    shape.cft_core_props().map(|core| core.area)
-}
-
 fn quantity_area(section: &Section) -> Result<f64, String> {
     quantity_area_with_basis(section).map(|(area, _)| area)
 }
@@ -483,7 +454,7 @@ fn validate_girder_haunches(model: &Model, quantities: &QuantityTakeoff) -> Resu
         if !matches!(
             item.category,
             MemberCategory::Girder | MemberCategory::FoundationGirder
-        ) || !matches!(item.structure, StructureKind::Rc | StructureKind::Src)
+        ) || !matches!(item.structure, StructureKind::Rc)
         {
             continue;
         }
@@ -653,15 +624,11 @@ fn resolve_secondary_quantities(
         let mat = model
             .secondary_material(sm)
             .ok_or_else(|| error("主材料の参照が未設定または不明です".to_string()))?;
-        let steel = sec
-            .steel_material
-            .and_then(|id| model.materials.get(id.index()));
         sepika_core::model::SectionMassProperties::try_from_section(
             sec,
             Some(mat),
             model.secondary_rebar_material(sm),
             model.secondary_shear_rebar_material(sm),
-            steel,
         )
         .map_err(error)?;
         if sec.shape.is_none()
@@ -705,7 +672,7 @@ fn resolve_secondary_quantities(
     Ok(resolved)
 }
 
-/// 二次 CFT、必要な材料領域・床接触が未知、不正または適用対象外の場合は理由付きエラー。
+/// 必要な材料領域・床接触が未知、不正または適用対象外の場合は理由付きエラー。
 /// 壁版は壁属性の参照を確認してから展開する。未参照断面の未入力は許容する。
 /// 円形RC間柱の直径・解決実長 `[mm]` が有限かつ正でない場合は部材 ID と原因を返す。
 /// 鉄筋の概算用体積比が負値または非有限の場合は、該当する全項目の名前と原因を返す。
@@ -829,13 +796,6 @@ pub fn try_compute_quantity_takeoff(
         .collect();
     for section in model.sections.iter().filter(|s| ids.contains(&s.id)) {
         quantity_area(section)?;
-        if section.is_cft() {
-            section
-                .shape
-                .as_ref()
-                .ok_or("CFT の形状が未設定です")?
-                .try_cft_core_props()?;
-        }
     }
     let mut out = compute_quantity_takeoff_validated(model, cfg, &contacts, &secondary);
     validate_girder_haunches(model, &out)?;
@@ -1067,7 +1027,6 @@ fn compute_quantity_takeoff_validated(
 fn build_notes(model: &Model, cfg: &QuantityCfg) -> Vec<String> {
     let mut notes = vec![
         "鉄筋のフック・余長・重ね継手長さ・溶接継手長さは考慮しない（各部位共通事項）。".to_string(),
-        "SRC のコンクリート体積は鉄骨体積を差し引かずに計算する（各部位共通事項）。".to_string(),
         "鉄骨重量は W=L×A×7.85（単位重量 7.85t/m³ 固定）による。".to_string(),
         "主筋は全長 1 断面（全断面）配筋として算定する（カットオフ筋の +15d は対象外）。".to_string(),
         "梁の腹筋・幅止筋は段数情報がモデルにないため計上しない。".to_string(),
@@ -1126,7 +1085,7 @@ fn secondary_member_quantity(ctx: &Ctx, sm: &SecondaryMember) -> Option<MemberQu
         steel: None,
         rebar_joints: 0.0,
     };
-    if structure == StructureKind::S || structure == StructureKind::Cft {
+    if structure == StructureKind::S {
         let area = quantity_area(sec).expect("数量積算の断面積を解決できません");
         item.steel = Some(SteelItem {
             section_name: sec.name.clone(),
@@ -1143,12 +1102,8 @@ fn secondary_member_quantity(ctx: &Ctx, sm: &SecondaryMember) -> Option<MemberQu
         }
     }
     let (width, depth) = match sec.shape.as_ref() {
-        Some(SectionShape::RcBeamRect { b, d, .. } | SectionShape::SrcBeamRect { b, d, .. }) => {
-            (*b, *d)
-        }
-        Some(
-            SectionShape::RcColumnRect { b, d, .. } | SectionShape::SrcColumnRect { b, d, .. },
-        ) => (*b, *d),
+        Some(SectionShape::RcBeamRect { b, d, .. }) => (*b, *d),
+        Some(SectionShape::RcColumnRect { b, d, .. }) => (*b, *d),
         _ => (sec.width, sec.depth),
     };
     if sm.kind == SecondaryMemberKind::Post {
@@ -1202,7 +1157,7 @@ enum ColumnRebar<'a> {
     Circle(&'a RcCircleColumnRebar),
 }
 
-/// 矩形RC/SRC柱の主筋・帯筋数量と継手数をitemへ追加する。
+/// 矩形RC柱の主筋・帯筋数量と継手数をitemへ追加する。
 /// b・d・hはmm。配筋未入力ならitemを変更しない。
 fn push_rect_column_rebar(
     item: &mut MemberQuantity,
@@ -1319,10 +1274,9 @@ fn column_quantity(
     };
 
     match (structure, sec.shape.as_ref()) {
-        (StructureKind::Rc | StructureKind::Src, shape) => {
+        (StructureKind::Rc, shape) => {
             let (vol, form, rebar): (f64, f64, Option<ColumnRebar>) = match shape {
-                Some(SectionShape::RcColumnRect { b, d, rebar })
-                | Some(SectionShape::SrcColumnRect { b, d, rebar, .. }) => (
+                Some(SectionShape::RcColumnRect { b, d, rebar }) => (
                     member::column_concrete_volume(*b, *d, h),
                     member::column_formwork_area(*b, *d, h),
                     Some(ColumnRebar::Rect(rebar)),
@@ -1344,8 +1298,7 @@ fn column_quantity(
             match rebar {
                 Some(ColumnRebar::Rect(rebar)) => {
                     let (b, d) = match shape {
-                        Some(SectionShape::RcColumnRect { b, d, .. })
-                        | Some(SectionShape::SrcColumnRect { b, d, .. }) => (*b, *d),
+                        Some(SectionShape::RcColumnRect { b, d, .. }) => (*b, *d),
                         _ => (sec.width, sec.depth),
                     };
                     push_rect_column_rebar(&mut item, rebar, b, d, h);
@@ -1359,30 +1312,9 @@ fn column_quantity(
                 }
                 None => {}
             }
-
-            if structure == StructureKind::Src {
-                if let Some(a_s) = sec.shape.as_ref().and_then(src_steel_area) {
-                    item.steel = Some(SteelItem {
-                        section_name: sec.name.clone(),
-                        length_m: h / 1_000.0,
-                        weight_t: a_s * h * STEEL_UNIT_WEIGHT_T_PER_MM3,
-                    });
-                }
-            }
         }
         (StructureKind::S, _) => {
             item.steel = Some(steel_item(sec, h).expect("数量積算の鋼材を解決できません"));
-        }
-        (StructureKind::Cft, shape) => {
-            let a = quantity_area(sec).expect("数量積算の断面積を解決できません");
-            item.steel = Some(SteelItem {
-                section_name: sec.name.clone(),
-                length_m: h / 1_000.0,
-                weight_t: a * h * STEEL_UNIT_WEIGHT_T_PER_MM3,
-            });
-            if let Some(ai) = shape.and_then(cft_infill_area) {
-                item.concrete_m3 = ai * h * 1e-9;
-            }
         }
     }
     item
@@ -1432,7 +1364,7 @@ fn beam_quantity(
         rebar_joints: 0.0,
     };
 
-    if structure == StructureKind::S || structure == StructureKind::Cft {
+    if structure == StructureKind::S {
         item.steel = Some(steel_item(sec, len).expect("数量積算の鋼材を解決できません"));
         return item;
     }
@@ -1440,7 +1372,6 @@ fn beam_quantity(
     let lo = elem.rigid_zone.clear_span_from(len).unwrap_or(len);
     let (b, d, rebar): (f64, f64, Option<&RcBeamRebar>) = match sec.shape.as_ref() {
         Some(SectionShape::RcBeamRect { b, d, rebar }) => (*b, *d, Some(rebar)),
-        Some(SectionShape::SrcBeamRect { b, d, rebar, .. }) => (*b, *d, Some(rebar)),
         _ => (sec.width, sec.depth, None),
     };
 
@@ -1532,16 +1463,6 @@ fn beam_quantity(
                 item.rebar_joints = main_bars as f64 * member::beam_joint_count(lo);
             }
             Some(_) | None => {}
-        }
-
-        if structure == StructureKind::Src {
-            if let Some(a_s) = sec.shape.as_ref().and_then(src_steel_area) {
-                item.steel = Some(SteelItem {
-                    section_name: sec.name.clone(),
-                    length_m: len / 1_000.0,
-                    weight_t: a_s * len * STEEL_UNIT_WEIGHT_T_PER_MM3,
-                });
-            }
         }
     }
     item.formwork_m2 -= ctx
@@ -1726,25 +1647,6 @@ fn wall_quantity(ctx: &Ctx, elem: &ElementData) -> Option<MemberQuantity> {
     };
 
     item.wall_plate = model.generated_wall_origins.get(&elem.id).copied();
-    if sepika_core::src_wall_capacity::is_src_wall_candidate(model, elem) {
-        item.structure = StructureKind::Src;
-        if let Some(plate) = item.wall_plate.and_then(|id| model.wall_plate(id)) {
-            if let (Some(steel), Ok(weight)) = (plate.src_steel_plate, model.wall_weight(plate)) {
-                let height_mm = weight.z_range_mm[1] - weight.z_range_mm[0];
-                item.steel = Some(SteelItem {
-                    section_name: format!(
-                        "SRC壁内蔵鋼板 {} t{}",
-                        model.materials[steel.material.index()].name,
-                        steel.thickness_mm
-                    ),
-                    length_m: height_mm / 1_000.0,
-                    weight_t: weight.net_area_mm2
-                        * steel.thickness_mm
-                        * STEEL_UNIT_WEIGHT_T_PER_MM3,
-                });
-            }
-        }
-    }
     let dia_mm = ctx.cfg.assumed_wall_bar_dia;
     let anchorage_factor = ctx.cfg.anchorage_dia_factor;
     for (usage, ratio, span_mm, other_mm) in [

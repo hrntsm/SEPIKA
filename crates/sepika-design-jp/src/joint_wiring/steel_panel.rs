@@ -1,7 +1,7 @@
-//! S/CFT 造仕口パネルの柱2主軸への検定配線。
+//! S 造仕口パネルの柱2主軸への検定配線。
 
 use super::common::MemberInfo;
-use crate::steel::panel_zone::{check_panel, supported_steel_panel_yield, SPanelInput};
+use crate::steel::panel_zone::{s_panel_zone_check, supported_steel_panel_yield, SPanelInput};
 use crate::CheckOutcome;
 use sepika_core::geom::vec3::{cross, dot};
 use sepika_core::ids::NodeId;
@@ -12,7 +12,7 @@ use sepika_core::panel_zone::{
     PanelGeometry, PanelPlane, PanelShapeKind, PANEL_DIRECTION_TOL,
 };
 use sepika_core::section_shape::SectionShape;
-use sepika_core::structure_kind::{member_structure_kind, StructureKind};
+use sepika_core::structure_kind::member_structure_kind;
 use sepika_solver::statics::linear::SteelPanelColumnFaceForce;
 
 enum PanelCheckError {
@@ -93,18 +93,13 @@ pub(super) fn check_s_panel(
     {
         return;
     }
-    let pure_steel = attached
+    if attached
         .iter()
-        .all(|e| member_structure_kind(model, e) == StructureKind::S);
-    if pure_steel
-        && attached
-            .iter()
-            .filter(|e| {
-                sepika_core::panel_zone::member_orientation(model, e)
-                    == Some(MemberOrientation::Column)
-            })
-            .count()
-            != 2
+        .filter(|e| {
+            sepika_core::panel_zone::member_orientation(model, e) == Some(MemberOrientation::Column)
+        })
+        .count()
+        != 2
     {
         if has_panel_action(panel_moment, cols, beams, nid) {
             append_scope_diagnostic(nid, "上下に柱が1本ずつある標準形式の対象外です", out);
@@ -119,12 +114,9 @@ pub(super) fn check_s_panel(
     let geometry = model
         .element_section(column)
         .and_then(PanelGeometry::from_column_axes);
-    let circular =
-        pure_steel && geometry.is_some_and(|directions| directions[0].kind == PanelShapeKind::Pipe);
-    let square = pure_steel
-        && geometry.is_some_and(|directions| directions[0].kind == PanelShapeKind::SquareBox);
-    if pure_steel && geometry.is_some_and(|directions| !supported_steel_panel_yield(directions[0]))
-    {
+    let circular = geometry.is_some_and(|directions| directions[0].kind == PanelShapeKind::Pipe);
+    let square = geometry.is_some_and(|directions| directions[0].kind == PanelShapeKind::SquareBox);
+    if geometry.is_some_and(|directions| !supported_steel_panel_yield(directions[0])) {
         if has_panel_action(panel_moment, cols, beams, nid) {
             append_scope_diagnostic(nid, "標準形式の対象断面ではありません", out);
         }
@@ -134,8 +126,8 @@ pub(super) fn check_s_panel(
     let mut demands = [0.0; 2];
     let mut axis_results = Vec::new();
     for index in 0..if circular { 1 } else { 2 } {
-        let unsupported_axis = pure_steel
-            && geometry.is_some_and(|directions| !supported_steel_panel_yield(directions[index]));
+        let unsupported_axis =
+            geometry.is_some_and(|directions| !supported_steel_panel_yield(directions[index]));
         let axis_label = if circular {
             "合成"
         } else if index == 0 {
@@ -207,7 +199,7 @@ pub(super) fn check_s_panel(
             let col = cols.iter().find(|c| c.elem.id == seed.column);
             let axial_n = if unsupported_axis {
                 None
-            } else if pure_steel {
+            } else {
                 let cuts = steel_panel_column_sections(
                     model,
                     nid,
@@ -216,8 +208,6 @@ pub(super) fn check_s_panel(
                     attached.iter().copied(),
                 )?;
                 Some(mean_panel_axial_n(cuts, cols, steel_panel_face_forces)?.abs())
-            } else {
-                Some((-panel_end_axial_n(col.ok_or("採用柱の検定用応力が未取得")?, nid)?).max(0.0))
             };
             let demand = if let Some(moment) = panel_moment {
                 let analysis_db = planes
@@ -268,15 +258,8 @@ pub(super) fn check_s_panel(
                     thick,
                     horizontal_thick,
                     ..
-                }
-                | SectionShape::CftBox {
-                    thick,
-                    horizontal_thick,
-                    ..
                 } => [*thick, *horizontal_thick][index],
-                SectionShape::SteelPipe { thick, .. } | SectionShape::CftPipe { thick, .. } => {
-                    *thick
-                }
+                SectionShape::SteelPipe { thick, .. } => *thick,
                 _ => return Err("抵抗板の実板厚が未解決".into()),
             };
             if [
@@ -291,16 +274,7 @@ pub(super) fn check_s_panel(
             {
                 return Err("パネル寸法・実板厚・実効体積・形状係数は有限の正値が必要です".into());
             }
-            let material = if geometry.filled {
-                col.steel_mat.ok_or_else(|| {
-                    format!(
-                        "採用柱 ID {} の鋼管専用材料・基準強度Fが未解決",
-                        seed.column.0
-                    )
-                })?
-            } else {
-                col.mat
-            };
+            let material = col.mat;
             let fy = sepika_core::material_grade::resolve_steel_f(Some(material), Some(thickness))?;
             let area_mm2 = col.sec.area;
             if !area_mm2.is_finite() || area_mm2 <= 0.0 {
@@ -326,13 +300,11 @@ pub(super) fn check_s_panel(
                 col_shear_lower: 0.0,
                 design_moment: Some(demand),
             };
-            let mut result = check_panel(&input, pure_steel)?;
-            if pure_steel {
-                if let Some((plastic_moment, _)) =
-                    geometry.steel_plastic_moment(db, fy, area_mm2, axial_ratio, thickness)
-                {
-                    result.detail = format!("（参考）全塑性耐力 pMp={plastic_moment:.1} N·mm");
-                }
+            let mut result = s_panel_zone_check(&input)?;
+            if let Some((plastic_moment, _)) =
+                geometry.steel_plastic_moment(db, fy, area_mm2, axial_ratio, thickness)
+            {
+                result.detail = format!("（参考）全塑性耐力 pMp={plastic_moment:.1} N·mm");
             }
             Ok(Some(result))
         })();
@@ -444,20 +416,6 @@ fn append_scope_diagnostic(
             reason: format!("接合部 ID {}: {reason}", node.0),
         },
     ));
-}
-
-fn panel_end_axial_n(column: &MemberInfo<'_>, node: NodeId) -> Result<f64, String> {
-    let force = column
-        .end_forces(node)
-        .ok_or_else(|| format!("柱 ID {} の検定用応力が未取得", column.elem.id.0))?;
-    if force[0].is_finite() {
-        Ok(force[0])
-    } else {
-        Err(format!(
-            "柱 ID {} の軸力は有限値が必要です",
-            column.elem.id.0
-        ))
-    }
 }
 
 fn mean_panel_axial_n(
@@ -652,19 +610,12 @@ pub(crate) fn validate_steel_panel_inputs(model: &Model) -> Result<(), String> {
                 flange_thick,
                 ..
             }) => vec![*web_thick, *flange_thick],
-            Some(
-                SectionShape::SteelBox {
-                    thick,
-                    horizontal_thick,
-                    ..
-                }
-                | SectionShape::CftBox {
-                    thick,
-                    horizontal_thick,
-                    ..
-                },
-            ) => vec![*thick, *horizontal_thick],
-            Some(SectionShape::SteelPipe { thick, .. } | SectionShape::CftPipe { thick, .. }) => {
+            Some(SectionShape::SteelBox {
+                thick,
+                horizontal_thick,
+                ..
+            }) => vec![*thick, *horizontal_thick],
+            Some(SectionShape::SteelPipe { thick, .. }) => {
                 vec![*thick]
             }
             None => {
@@ -675,14 +626,7 @@ pub(crate) fn validate_steel_panel_inputs(model: &Model) -> Result<(), String> {
             }
             Some(_) => continue,
         };
-        let material = if matches!(
-            sec.shape,
-            Some(SectionShape::CftBox { .. } | SectionShape::CftPipe { .. })
-        ) {
-            model.element_steel_material(column)
-        } else {
-            model.element_material(column)
-        };
+        let material = { model.element_material(column) };
         crate::material_strength::section_steel_f(sec, material)
             .map_err(|reason| format!("接合部 {} 採用柱 {}: {reason}", node.id.0, column.id.0))?;
         if sec

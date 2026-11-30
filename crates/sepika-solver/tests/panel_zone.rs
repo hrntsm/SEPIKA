@@ -66,7 +66,6 @@ fn steel_section(id: u32, shape: SectionShape, depth: f64, width: f64, area: f64
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     }
 }

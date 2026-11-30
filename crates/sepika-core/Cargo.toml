@@ -9,9 +9,6 @@ serde     = { workspace = true }
 smallvec  = { workspace = true }
 thiserror = { workspace = true }
 i_overlay = { workspace = true }
-spade     = { workspace = true }
-faer      = { workspace = true }
-lru       = { workspace = true }
 num-rational = "0.4"
 num-traits   = "0.2"
 

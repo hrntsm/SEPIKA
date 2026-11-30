@@ -18,16 +18,8 @@ fn built_box_strength_uses_largest_real_plate_thickness() {
         concrete_class: Default::default(),
     };
     for (t1, t2) in [(9.0, 41.0), (41.0, 9.0)] {
-        for cft in [false, true] {
-            let shape = if cft {
-                SectionShape::CftBox {
-                    height: 300.0,
-                    width: 200.0,
-                    thick: t1,
-                    horizontal_thick: t2,
-                    corner_r: Some(0.0),
-                }
-            } else {
+        {
+            let shape = {
                 SectionShape::SteelBox {
                     height: 300.0,
                     width: 200.0,

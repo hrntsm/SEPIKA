@@ -17,7 +17,6 @@ fn app_with_abc() -> App {
         section.material = None;
         section.rebar_material = None;
         section.shear_rebar_material = None;
-        section.steel_material = None;
         app.core.model.sections.push(section);
     }
     app
@@ -367,8 +366,6 @@ fn app_with_abc_and_generated_wall() -> App {
     app.core.model.add_enclosed_wall_plate_from_nodes(
         &boundary,
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             id: WallPlateId(0),
             shape: WallPlateShape::Enclosed,
             section: Some(SectionId(2)),

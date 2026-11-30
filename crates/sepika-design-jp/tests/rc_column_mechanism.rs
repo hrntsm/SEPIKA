@@ -1189,7 +1189,6 @@ fn assert_analyzed_column_qd1(mut model: Model, expected_qd1_n: f64, expected_pa
             term: LoadTerm::Short,
             qd_method: QdMethod::Qd1,
             long_member_forces: Some(&gravity.member_forces),
-            girder_column_face_forces: &short.girder_column_face_forces,
             rc_column_face_forces: &short.rc_column_face_forces,
             rc_column_gravity_face_forces: &gravity.rc_column_face_forces,
             ..Default::default()

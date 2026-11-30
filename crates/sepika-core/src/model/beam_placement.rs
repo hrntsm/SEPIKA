@@ -95,7 +95,6 @@ impl Model {
                 SectionShape::RcColumnCircle { .. }
                     | SectionShape::SteelRoundBar { .. }
                     | SectionShape::SteelPipe { .. }
-                    | SectionShape::CftPipe { .. }
             )
         {
             return Err(fail("断面の向きを解決できません"));
@@ -259,12 +258,6 @@ impl Model {
                     width,
                     corner_r: None,
                     ..
-                }
-                | SectionShape::CftBox {
-                    height,
-                    width,
-                    corner_r: None,
-                    ..
                 } => {
                     let depth = height / 2.0;
                     if !intersects_envelope([-depth, depth], width)? {
@@ -282,14 +275,11 @@ impl Model {
                     (face, guaranteed_outer)
                 }
                 SectionShape::RcColumnRect { .. }
-                | SectionShape::SrcColumnRect { .. }
                 | SectionShape::RcColumnCircle { .. }
                 | SectionShape::SteelRoundBar { .. }
                 | SectionShape::SteelFlatBar { .. }
                 | SectionShape::SteelPipe { .. }
-                | SectionShape::CftPipe { .. }
-                | SectionShape::SteelBox { .. }
-                | SectionShape::CftBox { .. } => {
+                | SectionShape::SteelBox { .. } => {
                     let placement = BeamPlacement::new(
                         SupportMemberId::Primary(column.id),
                         reference_ends,
@@ -1103,24 +1093,11 @@ mod tests {
         }
     }
 
-    fn section(depth_mm: f64, src: bool) -> Section {
-        let shape = if src {
-            SectionShape::SrcBeamRect {
-                b: 400.0,
-                d: depth_mm,
-                rebar: rebar(),
-                steel_height: 400.0,
-                steel_width: 200.0,
-                steel_web_thick: 10.0,
-                steel_flange_thick: 20.0,
-                steel_manufacture: Default::default(),
-            }
-        } else {
-            SectionShape::RcBeamRect {
-                b: 400.0,
-                d: depth_mm,
-                rebar: rebar(),
-            }
+    fn section(depth_mm: f64) -> Section {
+        let shape = SectionShape::RcBeamRect {
+            b: 400.0,
+            d: depth_mm,
+            rebar: rebar(),
         };
         let mut section = shape.to_section(SectionId(0), "G1".into());
         section.frame_use = Some(FrameSectionUse::Girder);
@@ -1148,49 +1125,11 @@ mod tests {
     }
 
     #[test]
-    fn rc_src_horizontal_explicit_positive_negative_zero_and_depth() {
-        for src in [false, true] {
-            for (offset, axis, bottom, top) in [
-                (0.0, -500.0, -800.0, -200.0),
-                (100.0, -400.0, -700.0, -100.0),
-                (-100.0, -600.0, -900.0, -300.0),
-            ] {
-                let p = placement(
-                    [[0.0, 0.0, -500.0], [4000.0, 0.0, -500.0]],
-                    offset,
-                    &section(600.0, src),
-                    [0.0, 0.0, 1.0],
-                );
-                assert_eq!(p.actual_ends, [[0.0, 0.0, axis], [4000.0, 0.0, axis]]);
-                assert_eq!(
-                    p.vertical_range([2000.0, 0.0]).unwrap(),
-                    Some([bottom, top])
-                );
-                near(
-                    p.horizontal_width([2000.0, 0.0, axis]).unwrap().unwrap(),
-                    400.0,
-                );
-                let deeper = placement(
-                    p.reference_ends,
-                    offset,
-                    &section(700.0, src),
-                    [0.0, 0.0, 1.0],
-                );
-                assert_eq!(deeper.actual_ends, p.actual_ends);
-                assert_eq!(
-                    deeper.vertical_range([2000.0, 0.0]).unwrap(),
-                    Some([bottom - 50.0, top + 50.0])
-                );
-            }
-        }
-    }
-
-    #[test]
     fn sloped_beam_keeps_reference_slope_and_length() {
         let p = placement(
             [[0.0, 0.0, -500.0], [4000.0, 0.0, -400.0]],
             100.0,
-            &section(600.0, false),
+            &section(600.0),
             [0.0, 0.0, 1.0],
         );
         assert_eq!(p.actual_ends, [[0.0, 0.0, -400.0], [4000.0, 0.0, -300.0]]);
@@ -1207,7 +1146,7 @@ mod tests {
         let p = placement(
             [[0.0, 0.0, 0.0], [3464.1016151377544, 0.0, 2000.0]],
             0.0,
-            &section(600.0, false),
+            &section(600.0),
             [0.0, 0.0, 1.0],
         );
         let range = p
@@ -1239,12 +1178,7 @@ mod tests {
         // ウェブ面積11600、フランジ面積8000、下端からの図心は412.4489795918mm。
         near(bottom, -412.44897959183675);
         near(top, 187.55102040816325);
-        let rotated = placement(
-            p.reference_ends,
-            0.0,
-            &section(600.0, false),
-            [0.0, 1.0, 0.0],
-        );
+        let rotated = placement(p.reference_ends, 0.0, &section(600.0), [0.0, 1.0, 0.0]);
         assert_eq!(
             rotated.vertical_range([2000.0, 0.0]).unwrap(),
             Some([-200.0, 200.0])
@@ -1279,7 +1213,7 @@ mod tests {
 
     #[test]
     fn missing_and_invalid_inputs_report_member_and_reason() {
-        let s = section(600.0, false);
+        let s = section(600.0);
         for e in [[[f64::NAN; 3]; 2], [[f64::INFINITY; 3]; 2]] {
             assert!(BeamPlacement::new(
                 SupportMemberId::Primary(ElemId(12)),
@@ -1319,7 +1253,7 @@ mod tests {
     #[test]
     fn primary_secondary_placements_follow_nodes_not_sl_and_preserve_supports() {
         let mut model = Model {
-            sections: vec![section(600.0, false)],
+            sections: vec![section(600.0)],
             ..Default::default()
         };
         for (i, coord) in [[0.0, 0.0, -500.0], [4000.0, 0.0, -400.0]]
@@ -1446,7 +1380,7 @@ mod tests {
     #[test]
     fn xyz_offsets_preserve_common_translation_and_use_each_physical_end() {
         let ends = [[0.0, 0.0, 0.0], [6000.0, 0.0, 0.0]];
-        let section = section(600.0, false);
+        let section = section(600.0);
         let make = |offsets| {
             BeamPlacement::new(
                 SupportMemberId::Primary(ElemId(0)),
@@ -1487,7 +1421,7 @@ mod tests {
     #[test]
     fn column_xyz_placement_uses_independent_coordinates_and_reversed_local_axis() {
         let mut model = Model {
-            sections: vec![section(600.0, false)],
+            sections: vec![section(600.0)],
             ..Default::default()
         };
         model.sections[0].frame_use = Some(FrameSectionUse::Column);
@@ -1581,7 +1515,7 @@ mod tests {
     }
     #[test]
     fn eccentric_column_support_face_uses_actual_shape_and_rejects_remote_crossings() {
-        let section = section(600.0, false);
+        let section = section(600.0);
         let placement = BeamPlacement::new(
             SupportMemberId::Primary(ElemId(7)),
             [[0.0, 0.0, 0.0], [0.0, 0.0, 3000.0]],

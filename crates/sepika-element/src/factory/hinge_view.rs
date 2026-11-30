@@ -396,7 +396,6 @@ mod tests {
                 material: Some(MaterialId(0)),
                 rebar_material: None,
                 shear_rebar_material: None,
-                steel_material: None,
                 property_basis: Default::default(),
             }],
             materials: vec![Material {
@@ -469,30 +468,6 @@ mod tests {
                     legs_y: 2,
                 },
             },
-        }
-    }
-
-    fn src_shape() -> SectionShape {
-        SectionShape::SrcColumnRect {
-            b: 500.0,
-            d: 700.0,
-            rebar: RcRectColumnRebar {
-                main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-                x: vec![4],
-                y: vec![4],
-                cover: 50.0,
-                hoop: RectColumnHoop {
-                    dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                    pitch: 100.0,
-                    legs_x: 2,
-                    legs_y: 2,
-                },
-            },
-            steel_height: 400.0,
-            steel_width: 200.0,
-            steel_web_thick: 9.0,
-            steel_flange_thick: 12.0,
-            steel_manufacture: sepika_core::section_shape::SrcHManufacture::BuiltUp,
         }
     }
 
@@ -834,47 +809,6 @@ mod tests {
         assert_eq!(p.young, expected_concrete_e);
         assert_eq!(mat.probe(0.0).1, expected_concrete_e);
         assert_eq!(p.young, mat.probe(0.0).1);
-
-        let mut src_model = model;
-        src_model.sections[0].shape = Some(src_shape());
-        src_model.sections[0].steel_material = Some(MaterialId(2));
-        src_model.materials.push(Material {
-            strength_factor: None,
-            concrete_class: Default::default(),
-            id: MaterialId(2),
-            name: "SN490B".into(),
-            category: MaterialCategory::Steel,
-            young: 198_000.0,
-            poisson: 0.3,
-            density: 0.0,
-            shear: None,
-            fc: None,
-            fy: Some(325.0),
-        });
-        let src_col = elem(ForceRegime::Fiber, [NodeId(0), NodeId(2)]);
-        let src_beam = crate::frame::fiber::FiberBeam::with_plastic_zone(
-            &src_col,
-            &src_model,
-            crate::factory::plastic_zone_length(&src_col, &src_model),
-            basis,
-            kind,
-        );
-        let src_plastic = analysis_plastic_fibers(&src_col, &src_model, basis, kind)
-            .expect("配筋は妥当")
-            .expect("SRC はファイバを返す");
-        let (p, (_, mat)) = src_plastic
-            .iter()
-            .zip(
-                src_beam.gauss_points[0]
-                    .section
-                    .fibers
-                    .iter()
-                    .zip(src_beam.gauss_points[0].mats.iter()),
-            )
-            .find(|(_, (fiber, _))| fiber.material == 2)
-            .expect("内蔵鉄骨ファイバー");
-        assert_eq!(p.young, 198_000.0);
-        assert_eq!(mat.probe(0.0).1, p.young);
     }
 
     /// 断面未定義では曲面を生成せず `None` を返す。
@@ -1009,146 +943,5 @@ mod tests {
         .expect("配筋は妥当");
         assert_eq!(view.model, AnalysisHingeModel::Fiber);
         assert!(view.mn_surface.is_none());
-    }
-
-    /// SRC 矩形で内蔵鉄骨材料が未割当のとき、入力チェックで不備を検出する。
-    /// 表示 API は panic せず曲面を返さない。
-    #[test]
-    fn src_shape_without_steel_material_returns_no_surface() {
-        let mut model = make_model(Some(src_shape()), Some(24.0));
-        model.materials[0].category = MaterialCategory::Concrete;
-        model.materials.push(Material {
-            strength_factor: None,
-            concrete_class: Default::default(),
-            id: MaterialId(1),
-            name: "SD345".into(),
-            category: MaterialCategory::Rebar,
-            young: 205000.0,
-            poisson: 0.3,
-            density: 0.0,
-            shear: None,
-            fc: None,
-            fy: Some(345.0),
-        });
-        model.sections[0].rebar_material = Some(MaterialId(1));
-        let col = elem(ForceRegime::Fiber, [NodeId(0), NodeId(2)]);
-
-        assert!(
-            crate::factory::input_check::member_strength_issue(
-                &col,
-                &model,
-                FrameAnalysisMethod::Fiber
-            )
-            .is_some(),
-            "内蔵鉄骨材料が未割当なら入力不備として扱う"
-        );
-        assert!(
-            resolve_fiber_yield(&model, &col).steel.is_none(),
-            "ファイバ生成が要求する鋼材降伏点は解決できない"
-        );
-        assert!(analysis_plastic_fibers(
-            &col,
-            &model,
-            StrengthBasis::Nominal,
-            AnalysisKind::Incremental,
-        )
-        .expect("配筋は妥当")
-        .is_none());
-
-        let view = build_hinge_view(
-            &col,
-            &model,
-            StrengthBasis::Nominal,
-            AnalysisKind::Incremental,
-            0.0,
-            8,
-            24,
-        )
-        .expect("配筋は妥当");
-        assert_eq!(view.model, AnalysisHingeModel::Fiber);
-        assert!(view.mn_surface.is_none());
-    }
-    #[test]
-    fn sm520_fiber_rejects_explicit_steel_and_main_fy_before_surface_generation() {
-        let mut src = src_shape();
-        if let SectionShape::SrcColumnRect {
-            steel_flange_thick, ..
-        } = &mut src
-        {
-            *steel_flange_thick = 100.001;
-        }
-        for shape in [
-            src,
-            SectionShape::CftBox {
-                height: 1000.0,
-                width: 1000.0,
-                thick: 100.001,
-                horizontal_thick: 100.001,
-                corner_r: Some(0.0),
-            },
-            SectionShape::CftPipe {
-                outer_dia: 1000.0,
-                thick: 100.001,
-            },
-        ] {
-            let is_src = matches!(shape, SectionShape::SrcColumnRect { .. });
-            let mut model = make_model(Some(shape), Some(24.0));
-            model.materials[0].category = MaterialCategory::Concrete;
-            model.materials[0].fy = Some(999.0);
-            let mut steel = model.materials[0].clone();
-            steel.id = MaterialId(1);
-            steel.category = MaterialCategory::Steel;
-            let mut rebar = steel.clone();
-            rebar.id = MaterialId(2);
-            rebar.name = "SD345".into();
-            rebar.category = MaterialCategory::Rebar;
-            rebar.fy = Some(345.0);
-            model.materials.extend([steel, rebar]);
-            model.sections[0].steel_material = Some(MaterialId(1));
-            model.sections[0].rebar_material = Some(MaterialId(2));
-            model.sections[0].shear_rebar_material = Some(MaterialId(2));
-            let data = elem(ForceRegime::Fiber, [NodeId(0), NodeId(2)]);
-            model.elements.push(data.clone());
-            for name in ["SM520", "SM520B", "SM520C"] {
-                model.materials[1].name = name.into();
-                for fy in [None, Some(999.0)] {
-                    model.materials[1].fy = fy;
-                    assert!(resolve_fiber_yield(&model, &data).steel.is_none());
-                    assert!(crate::frame::fiber::resolve_steel_fiber_fy(
-                        model.sections[0].shape.as_ref(),
-                        Some(&model.materials[1]),
-                        Some(999.0),
-                    )
-                    .is_none());
-                    let reason = crate::factory::ensure_nonlinear_input(&model).unwrap_err();
-                    let expected = if is_src && name == "SM520" {
-                        "種類記号が不完全"
-                    } else {
-                        "適用範囲"
-                    };
-                    assert!(reason.contains(expected), "{reason}");
-                    assert!(analysis_plastic_fibers(
-                        &data,
-                        &model,
-                        StrengthBasis::Nominal,
-                        AnalysisKind::Incremental,
-                    )
-                    .unwrap()
-                    .is_none());
-                }
-            }
-            model.materials[1].name = "任意鋼材".into();
-            for fy in [177.0, 235.0, 335.0, 999.0] {
-                model.materials[1].fy = Some(fy);
-                assert_eq!(
-                    resolve_fiber_yield(&model, &data).steel,
-                    (!is_src).then_some(fy)
-                );
-                assert_eq!(
-                    crate::factory::ensure_nonlinear_input(&model).is_ok(),
-                    !is_src
-                );
-            }
-        }
     }
 }

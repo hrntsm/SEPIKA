@@ -250,19 +250,6 @@ fn member_property_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
                     "断面の入力値と算定元を確認してください。",
                 ));
             }
-            if section.is_cft() {
-                if let Some(shape) = &section.shape {
-                    if let Err(reason) = shape.try_cft_core_props() {
-                        issues.push(ModelIssue::members(
-                            "CFT の材料領域を算定できません",
-                            "ID ",
-                            vec![elem.id],
-                            &reason,
-                            "角Rと内法寸法を確認してください。",
-                        ));
-                    }
-                }
-            }
         }
     }
 }
@@ -319,40 +306,6 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
             "断面タブでせん断補強筋の材料を割り当ててください。",
         ));
     }
-    let no_steel = collect_ids(MissingMemberAssignment::EmbeddedSteel);
-    if !no_steel.is_empty() {
-        issues.push(ModelIssue::members(
-            "内蔵鉄骨の材料が未割当の SRC 断面を使う部材があります",
-            "ID ",
-            no_steel,
-            MissingMemberAssignment::EmbeddedSteel.reason(),
-            "断面タブで内蔵鉄骨の材料を割り当ててください。",
-        ));
-    }
-
-    {
-        let mut cft_on_invalid_use: Vec<ElemId> = Vec::new();
-        for e in model.elements.iter() {
-            let Some(section) = model.element_section(e) else {
-                continue;
-            };
-            if section.is_cft()
-                && (!section.cft_frame_use_allowed() || !matches!(e.kind, ElementKind::Beam))
-            {
-                cft_on_invalid_use.push(e.id);
-            }
-        }
-        if !cft_on_invalid_use.is_empty() {
-            issues.push(ModelIssue::members(
-                "用途が不正な CFT 断面を主架構部材に割り当てています",
-                "ID ",
-                cft_on_invalid_use,
-                "用途が不正な CFT 断面が割り当てられています",
-                "CFT は柱専用です。断面用途を柱に変更してください。",
-            ));
-        }
-    }
-
     {
         let mut invalid_rebar: Vec<(ElemId, u32, String, String)> = Vec::new();
         for e in model
@@ -409,7 +362,7 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
         ));
     }
 
-    let invalid_composite_fc: Vec<ElemId> = model
+    let invalid_concrete_fc: Vec<ElemId> = model
         .elements
         .iter()
         .filter(|e| matches!(e.kind, ElementKind::Beam))
@@ -420,10 +373,6 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
                 SectionShape::RcBeamRect { .. }
                     | SectionShape::RcColumnRect { .. }
                     | SectionShape::RcColumnCircle { .. }
-                    | SectionShape::SrcBeamRect { .. }
-                    | SectionShape::SrcColumnRect { .. }
-                    | SectionShape::CftBox { .. }
-                    | SectionShape::CftPipe { .. }
             ) {
                 return None;
             }
@@ -434,175 +383,14 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
             .then_some(e.id)
         })
         .collect();
-    if !invalid_composite_fc.is_empty() {
+    if !invalid_concrete_fc.is_empty() {
         issues.push(ModelIssue::members(
-            "RC/SRC/CFT 断面のコンクリート Fc が不正です",
+            "RC 断面のコンクリート Fc が不正です",
             "ID ",
-            invalid_composite_fc,
+            invalid_concrete_fc,
             "コンクリート Fc が未設定、0 以下、または非有限値です",
-            "材料タブで RC/SRC/CFT のコンクリート Fc に正の有限値を設定してください。\
-             不正な Fc のまま既定の等価断面性能へ切り替えて解析することはできません。",
+            "材料タブで RC のコンクリート Fc に正の有限値を設定してください。",
         ));
-    }
-
-    for elem in &model.elements {
-        let Some(section) = model.element_section(elem) else {
-            continue;
-        };
-        let Some(SectionShape::CftBox { thick, .. } | SectionShape::CftPipe { thick, .. }) =
-            section.shape.as_ref()
-        else {
-            continue;
-        };
-        let Some(mat) = model.element_steel_material(elem) else {
-            continue;
-        };
-        let thickness = section
-            .shape
-            .as_ref()
-            .and_then(SectionShape::box_thicknesses)
-            .map_or(*thick, |(t1, t2)| t1.max(t2));
-        if let Some(reason) = sepika_core::material_grade::steel_f_value_issue(&mat.name, thickness)
-        {
-            issues.push(ModelIssue::members("CFT 断面の基準強度適用範囲外", "ID ", vec![elem.id], &reason,
-                "SM520 系列は有効板厚 100 mm 以下で指定してください。範囲外を明示 fy で補完できません。"));
-        }
-    }
-    let invalid_cft_steel: Vec<ElemId> = model
-        .elements
-        .iter()
-        .filter(|e| matches!(e.kind, ElementKind::Beam))
-        .filter_map(|e| {
-            let section = model.element_section(e)?;
-            if section.frame_use != Some(sepika_core::model::FrameSectionUse::Column) {
-                return None;
-            }
-            let thickness = match section.shape.as_ref()? {
-                SectionShape::CftBox {
-                    thick,
-                    horizontal_thick,
-                    ..
-                } => thick.max(*horizontal_thick),
-                SectionShape::CftPipe { thick, .. } => *thick,
-                _ => return None,
-            };
-            (!section
-                .steel_material
-                .and_then(|id| model.materials.get(id.index()))
-                .is_some_and(|mat| {
-                    sepika_core::material_grade::cft_steel_f_value(mat, thickness).is_some()
-                }))
-            .then_some(e.id)
-        })
-        .collect();
-    if !invalid_cft_steel.is_empty() {
-        issues.push(ModelIssue::members(
-            "CFT 断面の鋼管材料が不正です",
-            "ID ",
-            invalid_cft_steel,
-            "鋼管材料が未設定、鋼種名・板厚から F 値を解決できない、または fy が不正です",
-            "Section.steel_material に鋼材材料を設定し、鋼種名と実板厚または正の有限値 fy を指定してください。SM520 系列の適用範囲外は明示 fy でも補完できません。",
-        ));
-    }
-
-    let mut cft_groups = std::collections::HashMap::new();
-    for e in &model.elements {
-        if !matches!(e.kind, ElementKind::Beam) {
-            continue;
-        }
-        let Some(section) = model.element_section(e).filter(|section| section.is_cft()) else {
-            continue;
-        };
-        let key = (
-            section.id,
-            model.element_material(e).map(|material| material.id),
-            model.element_steel_material(e).map(|material| material.id),
-        );
-        cft_groups.entry(key).or_insert_with(Vec::new).push(e);
-    }
-    let mut cft_groups: Vec<_> = cft_groups.into_values().collect();
-    cft_groups.sort_unstable_by_key(|group| group[0].id.0);
-    for group in cft_groups {
-        let first = group[0];
-        let Some((reason, member_message)) =
-            sepika_element::frame::beam::cft_equivalent_input_issue(first, model)
-        else {
-            continue;
-        };
-        let section = model.element_section(first).expect("集約済みの断面");
-        issues.push(ModelIssue::members(
-            &format!("CFT 断面「{}」の等価断面性能を算定できません: {member_message}", section.name),
-            "ID ",
-            group.iter().map(|element| element.id).collect(),
-            &reason,
-            "鋼管・コンクリート材料、断面寸法とコアねじり算定の理由を確認してください。未算定のまま解析できません。",
-        ));
-    }
-
-    for e in &model.elements {
-        if matches!(e.kind, ElementKind::Beam) {
-            if !model
-                .element_section(e)
-                .and_then(|s| s.shape.as_ref())
-                .is_some_and(|shape| {
-                    matches!(
-                        shape,
-                        sepika_core::section_shape::SectionShape::SrcBeamRect { .. }
-                            | sepika_core::section_shape::SectionShape::SrcColumnRect { .. }
-                    )
-                })
-            {
-                continue;
-            }
-            if let Err(error) = sepika_element::frame::beam::composite_props_of(model, e) {
-                issues.push(ModelIssue::members(
-                    "SRC の材料由来の等価断面性能を算定できません",
-                    "ID ",
-                    vec![e.id],
-                    &error,
-                    "主材料の Fc・Ec・νc と断面寸法を確認してください。暫定値では解析しません。",
-                ));
-            }
-        }
-    }
-    let composite_fallback: Vec<ElemId> = model
-        .elements
-        .iter()
-        .filter(|e| matches!(e.kind, ElementKind::Beam))
-        .filter(|e| {
-            model
-                .element_section(e)
-                .and_then(|s| s.shape.as_ref())
-                .is_some_and(|shape| {
-                    matches!(
-                        shape,
-                        SectionShape::SrcBeamRect { .. } | SectionShape::SrcColumnRect { .. }
-                    )
-                })
-        })
-        .filter(|e| model.element_material(e).is_some())
-        .filter(|e| {
-            model
-                .element_material(e)
-                .and_then(|m| m.fc)
-                .is_some_and(|fc| fc.is_finite() && fc > 0.0)
-        })
-        .filter(|e| {
-            sepika_element::frame::beam::composite_props_of(model, e).is_ok_and(|p| p.is_none())
-        })
-        .map(|e| e.id)
-        .collect();
-    if !composite_fallback.is_empty() {
-        issues.push(
-            ModelIssue::members(
-                "材料由来の等価断面性能を算定できない SRC 断面を使う部材があります",
-                "ID ",
-                composite_fallback,
-                "等価断面性能を算定できません",
-                "断面タブで主材料のコンクリート Fc とヤング係数を設定してください。",
-            )
-            .warn(),
-        );
     }
 }
 
@@ -713,69 +501,6 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
                     issues.push(ModelIssue::model(error.to_string()));
                 }
             }
-        }
-        let cft_slabs: Vec<u32> = model
-            .slabs
-            .iter()
-            .filter(|slab| {
-                slab.section()
-                    .and_then(|sid| model.sections.get(sid.index()))
-                    .is_some_and(|section| section.is_cft())
-            })
-            .map(|slab| slab.id.0)
-            .collect();
-        if !cft_slabs.is_empty() {
-            issues.push(ModelIssue::model(id_list_message(
-                "床板に CFT 断面が割り当てられています",
-                "ID ",
-                &cft_slabs,
-                "CFT は柱専用です。床板の断面を RC または鋼材に変更してください。",
-            )));
-        }
-        let cft_walls: Vec<u32> = model
-            .wall_plates
-            .iter()
-            .filter(|plate| {
-                plate
-                    .section
-                    .and_then(|sid| model.sections.get(sid.index()))
-                    .is_some_and(|section| section.is_cft())
-            })
-            .map(|plate| plate.id.0)
-            .collect();
-        if !cft_walls.is_empty() {
-            issues.push(ModelIssue::model(id_list_message(
-                "壁版に CFT 断面が割り当てられています",
-                "ID ",
-                &cft_walls,
-                "CFT は柱専用です。壁版の断面を RC または鋼材に変更してください。",
-            )));
-        }
-        let referenced: std::collections::HashSet<_> = model
-            .elements
-            .iter()
-            .filter_map(|element| element.section)
-            .chain(
-                model
-                    .beams()
-                    .chain(model.posts())
-                    .filter_map(|member| member.section),
-            )
-            .chain(model.slabs.iter().filter_map(|slab| slab.section()))
-            .chain(model.wall_plates.iter().filter_map(|plate| plate.section))
-            .collect();
-        let invalid_cft_sections: Vec<String> = model
-            .sections
-            .iter()
-            .filter(|section| !referenced.contains(&section.id))
-            .filter(|section| !section.cft_frame_use_allowed())
-            .map(|section| section.display_name())
-            .collect();
-        if !invalid_cft_sections.is_empty() {
-            issues.push(ModelIssue::model(format!(
-                "未参照の CFT 断面の用途が不正です（{}）。CFT は柱専用です。断面用途を柱に変更してください。",
-                invalid_cft_sections.join("、")
-            )));
         }
         let n = sepika_core::region_rebuild::unassigned_beam_count(model);
         if n != 0 {

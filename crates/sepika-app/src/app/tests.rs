@@ -612,8 +612,6 @@ fn preparation_rebuild_clears_generated_wall_selection_only() {
     app.core.model.add_enclosed_wall_plate_from_nodes(
         &boundary,
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             id: WallPlateId(0),
             shape: WallPlateShape::Enclosed,
             section: Some(SectionId(0)),
@@ -2252,7 +2250,6 @@ fn shear_model(n: usize) -> sepika_core::model::Model {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }],
         materials: vec![Material {
@@ -4389,7 +4386,6 @@ fn test_floor_design_reports_complete_overlap_instead_of_silent_aggregation() {
         material: None,
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     let mut girder = model.sections[0].clone();
@@ -4566,7 +4562,6 @@ pub(super) fn make_floor_secondary_beam_test_model() -> sepika_core::model::Mode
         material: None,
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     let mk_mid = |id: u32, x: f64, y: f64| sepika_core::model::Node {
@@ -4733,7 +4728,7 @@ fn opening_a_project_with_mismatched_use_preserves_installed_model_and_history()
         "sepika-mismatched-use-{}.ovika",
         std::process::id()
     ));
-    super::secondary_cft_tests::write_invalid_container(&path, &invalid);
+    super::ovika_test_helpers::write_invalid_container(&path, &invalid);
     app.open_project_from(path.clone());
     std::fs::remove_file(path).unwrap();
     assert!(app
@@ -5064,7 +5059,6 @@ fn test_floor_design_checks_beam_uses_beam_live_load() {
         material: None,
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     let mk_mid = |id: u32, x: f64, y: f64| sepika_core::model::Node {
@@ -5251,7 +5245,6 @@ fn test_floor_design_checks_cantilever_beam() {
         material: None,
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     let mk_mid = |id: u32, x: f64, y: f64| sepika_core::model::Node {
@@ -5463,7 +5456,6 @@ fn test_floor_design_checks_secondary_beam_uses_same_level_slab() {
         material: None,
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     let mk_node = |id: u32, x: f64, y: f64, z: f64| Node {
@@ -5616,7 +5608,6 @@ fn test_floor_design_checks_secondary_beam_on_shared_edge_averages_width() {
         material: None,
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     let mk = |id: u32, x: f64, y: f64| Node {
@@ -8129,115 +8120,6 @@ fn test_compute_ultimate_checks_rc_frame() {
     assert!(col.bond_stress.is_none() && col.bond_margin.is_nan());
 }
 
-/// CFT 柱の軸終局検定を App 経由で算定する。
-#[test]
-fn test_compute_cft_ultimate_checks() {
-    use sepika_core::dof::Dof6Mask;
-    use sepika_core::ids::MaterialId;
-    use sepika_core::model::{
-        ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Material, Model, Node,
-        Section,
-    };
-    use sepika_core::section_shape::SectionShape;
-
-    let cft_shape = SectionShape::CftBox {
-        corner_r: Some(32.0),
-        height: 400.0,
-        width: 400.0,
-        thick: 12.0,
-        horizontal_thick: 12.0,
-    };
-    let mut model = Model {
-        nodes: vec![
-            Node {
-                id: NodeId(0),
-                coord: [0.0, 0.0, 0.0],
-                restraint: Dof6Mask::FIXED,
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-            Node {
-                id: NodeId(1),
-                coord: [0.0, 0.0, 3000.0],
-                restraint: Dof6Mask::FREE,
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-        ],
-        sections: vec![Section {
-            frame_use: Some(sepika_core::model::FrameSectionUse::Column),
-            material: Some(MaterialId(0)),
-            steel_material: Some(MaterialId(1)),
-            ..cft_shape.to_section(SectionId(0), "CFT400".into())
-        }],
-        materials: vec![
-            Material {
-                strength_factor: None,
-                concrete_class: Default::default(),
-                id: MaterialId(0),
-                name: "BCR295".into(),
-                category: MaterialCategory::Concrete,
-                young: 25000.0,
-                poisson: 0.3,
-                density: 2.4e-9,
-                shear: None,
-                fc: Some(30.0),
-                fy: None,
-            },
-            Material {
-                strength_factor: None,
-                concrete_class: Default::default(),
-                id: MaterialId(1),
-                name: "BCR295".into(),
-                category: MaterialCategory::Steel,
-                young: 205000.0,
-                poisson: 0.3,
-                density: 7.85e-9,
-                shear: None,
-                fc: None,
-                fy: None,
-            },
-        ],
-        ..Default::default()
-    };
-    model.elements.push(ElementData {
-        id: ElemId(0),
-        kind: ElementKind::Beam,
-        nodes: [NodeId(0), NodeId(1)].into_iter().collect(),
-        section: Some(SectionId(0)),
-        local_axis: LocalAxis {
-            ref_vector: [1.0, 0.0, 0.0],
-        },
-        end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
-    });
-
-    model.steel_design_attrs = vec![super::cft_column_buckling_tests::input::direct_lengths(
-        ElemId(0),
-        Some(3000.0),
-        Some(3000.0),
-    )];
-    let mut app = App::default();
-    app.load_model(model.clone());
-    assert!(app
-        .compute_cft_ultimate_checks()
-        .unwrap_err()
-        .contains("gravity_combination_missing"));
-    app.load_model(with_explicit_frame_gravity(model));
-    analyze_frame_gravity(&mut app);
-    let checks = app
-        .compute_cft_ultimate_checks()
-        .expect("CFT 柱があれば Ok のはず");
-    assert_eq!(checks.len(), 1);
-    assert!(checks[0].ncu > 0.0 && checks[0].ntu > 0.0);
-}
-
 /// DL の自動同期にスラブ固定荷重と躯体自重の両方が含まれることを確認する
 /// （DL＝自重＋スラブ重量の自動計算。「自重(自動)」ケースは作られない）。
 #[test]
@@ -8265,7 +8147,6 @@ fn test_sync_gravity_dl_includes_self_weight_and_slab() {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     model.materials.push(Material {
@@ -8793,7 +8674,6 @@ fn test_secondary_beam_subdivided_slab_dl_cmq_and_solve() {
                 material: Some(MaterialId(0)),
                 rebar_material: None,
                 shear_rebar_material: None,
-                steel_material: None,
                 property_basis: Default::default(),
             },
             {
@@ -10238,363 +10118,6 @@ fn test_stale_preparation_not_persisted() {
     let _ = std::fs::remove_file(&path);
 }
 
-#[test]
-fn test_preparation_member_stiffness_reports_composite_props() {
-    use sepika_core::ids::SectionId;
-    use sepika_core::section_shape::SectionShape;
-
-    let mut model = crate::sample::portal_frame();
-    let cft = SectionShape::CftBox {
-        corner_r: Some(32.0),
-        height: 400.0,
-        width: 400.0,
-        thick: 16.0,
-        horizontal_thick: 16.0,
-    };
-    model.sections[0] = sepika_core::model::Section {
-        material: Some(sepika_core::ids::MaterialId(0)),
-        steel_material: Some(sepika_core::ids::MaterialId(0)),
-        frame_use: Some(sepika_core::model::FrameSectionUse::Column),
-        ..cft.to_section(SectionId(0), "CFT-□400x400x16".into())
-    };
-    let mut concrete = model.materials[0].clone();
-    concrete.id = sepika_core::ids::MaterialId(model.materials.len() as u32);
-    concrete.category = sepika_core::model::MaterialCategory::Concrete;
-    concrete.fc = Some(36.0);
-    concrete.fy = None;
-    concrete.density = 2.4e-9;
-    concrete.young = sepika_core::section_shape::concrete_young_modulus(36.0);
-    model.sections[0].material = Some(concrete.id);
-    model.materials.push(concrete);
-
-    let mut app = App::default();
-    app.load_model(model);
-    app.run_preparation();
-
-    let prep = app.core.scoped.preparation.as_ref().unwrap();
-    let row = prep
-        .member_stiffness
-        .iter()
-        .find(|r| r.kind == sepika_design_jp::MemberKind::Column)
-        .expect("CFT 柱の行があるはず");
-    let c = row.composite.expect("等価断面性能が算定されるはず");
-    assert!(c.iy > row.section_iy, "{} vs {}", c.iy, row.section_iy);
-    assert!(c.area_ax > 0.0);
-    assert_eq!(row.slab_factor, 1.0);
-    assert_eq!(row.wall_girder_factor, 1.0);
-    assert_eq!(row.effective_iy, Some(c.iy));
-    assert_eq!(row.effective_area, Some(c.area_ax));
-
-    let elem = app
-        .core
-        .model
-        .elements
-        .iter()
-        .find(|e| e.id == row.elem)
-        .unwrap();
-    let props = sepika_element::frame::beam::composite_props_of(&app.core.model, elem)
-        .expect("材料が有効なはず")
-        .expect("要素側でも算定できるはず");
-    assert_eq!(props.iy, c.iy);
-    assert_eq!(props.area_ax, c.area_ax);
-}
-
-/// SRC の必要な材料入力が欠けた場合は準備計算の成功結果を公開しない。
-#[test]
-fn test_preparation_rejects_src_without_fc() {
-    use sepika_core::ids::SectionId;
-    use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop, SectionShape};
-
-    let src = SectionShape::SrcColumnRect {
-        b: 600.0,
-        d: 600.0,
-        rebar: RcRectColumnRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            x: vec![8],
-            y: vec![8],
-            cover: 50.0,
-            hoop: RectColumnHoop {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs_x: 2,
-                legs_y: 2,
-            },
-        },
-        steel_height: 400.0,
-        steel_width: 200.0,
-        steel_web_thick: 9.0,
-        steel_flange_thick: 12.0,
-        steel_manufacture: Default::default(),
-    };
-
-    let mut model = crate::sample::portal_frame();
-    model.sections[0] = sepika_core::model::Section {
-        frame_use: Some(sepika_core::model::FrameSectionUse::Column),
-        material: Some(sepika_core::ids::MaterialId(0)),
-        ..src.to_section(SectionId(0), "SRC-600".into())
-    };
-    model.materials[0].fc = None;
-
-    let mut app = App::default();
-    app.load_model(model);
-    app.run_preparation();
-
-    assert!(app.core.scoped.preparation.is_none());
-    assert!(app.core.scoped.last_error.as_ref().unwrap().contains("Fc"));
-}
-
-/// CFT の必要な材料入力が欠けた場合は準備計算の成功結果を公開しない。
-#[test]
-fn test_preparation_rejects_cft_without_fc() {
-    use sepika_core::ids::SectionId;
-    use sepika_core::section_shape::SectionShape;
-
-    let cft = SectionShape::CftBox {
-        corner_r: Some(32.0),
-        height: 400.0,
-        width: 400.0,
-        thick: 16.0,
-        horizontal_thick: 16.0,
-    };
-    let mut model = crate::sample::portal_frame();
-    model.sections[0] = sepika_core::model::Section {
-        frame_use: Some(sepika_core::model::FrameSectionUse::Column),
-        material: Some(sepika_core::ids::MaterialId(0)),
-        steel_material: Some(sepika_core::ids::MaterialId(0)),
-        ..cft.to_section(SectionId(0), "CFT-□400x400x16".into())
-    };
-    model.materials[0].fc = None;
-
-    let mut concrete = model.materials[0].clone();
-    concrete.id = sepika_core::ids::MaterialId(model.materials.len() as u32);
-    concrete.category = sepika_core::model::MaterialCategory::Concrete;
-    concrete.fy = None;
-    model.sections[0].material = Some(concrete.id);
-    model.materials.push(concrete);
-
-    let mut app = App::default();
-    app.load_model(model);
-    app.run_preparation();
-
-    assert!(app.core.scoped.preparation.is_none());
-    assert!(app.core.scoped.last_error.as_ref().unwrap().contains("Fc"));
-}
-
-/// 内法が消えた CFT は鋼管のみへ読み替えず、寸法エラーを診断する。
-#[test]
-fn test_preparation_rejects_cft_with_zero_core() {
-    use sepika_core::ids::SectionId;
-    use sepika_core::section_shape::SectionShape;
-
-    let cft = SectionShape::CftBox {
-        corner_r: Some(32.0),
-        height: 400.0,
-        width: 400.0,
-        thick: 200.0,
-        horizontal_thick: 200.0,
-    };
-    let mut model = crate::sample::portal_frame();
-    model.sections[0] = sepika_core::model::Section {
-        frame_use: Some(sepika_core::model::FrameSectionUse::Column),
-        material: Some(sepika_core::ids::MaterialId(0)),
-        steel_material: Some(sepika_core::ids::MaterialId(0)),
-        shape: Some(cft),
-        ..sepika_core::model::Section::zero(SectionId(0), "CFT-□400x400x200".into())
-    };
-    model.materials[0].fc = Some(36.0);
-    model.materials[0].young = 205000.0;
-
-    let mut app = App::default();
-    app.load_model(model);
-    app.run_preparation();
-
-    app.run_diagnostics();
-    assert!(app
-        .core
-        .scoped
-        .diagnostics
-        .iter()
-        .any(|d| d.severity == DiagSeverity::Error && d.message.contains("内法")));
-}
-
-#[test]
-fn cft_ultimate_app_exposes_axial_and_rounded_bending_capacity() {
-    use sepika_core::model::{FrameSectionUse, Material, MaterialCategory};
-    use sepika_core::section_shape::SectionShape;
-    let mut model = crate::sample::portal_frame();
-    let main_id = MaterialId(model.materials.len() as u32);
-    model.materials.push(Material {
-        id: main_id,
-        name: "Fc24".into(),
-        category: MaterialCategory::Concrete,
-        young: 25000.0,
-        poisson: 0.2,
-        density: 2.4e-9,
-        shear: None,
-        fc: Some(24.0),
-        fy: None,
-        concrete_class: Default::default(),
-        strength_factor: None,
-    });
-    let mut section = SectionShape::CftBox {
-        height: 400.0,
-        width: 300.0,
-        thick: 10.0,
-        horizontal_thick: 10.0,
-        corner_r: Some(30.0),
-    }
-    .to_section(SectionId(0), "CFT角R30".into());
-    section.frame_use = Some(FrameSectionUse::Column);
-    section.material = Some(main_id);
-    section.steel_material = Some(MaterialId(0));
-    model.sections[0] = section;
-    model.steel_design_attrs = model
-        .elements
-        .iter()
-        .filter(|elem| elem.section == Some(SectionId(0)))
-        .map(|elem| {
-            super::cft_column_buckling_tests::input::direct_lengths(
-                elem.id,
-                Some(3000.0),
-                Some(3000.0),
-            )
-        })
-        .collect();
-    let mut app = App::default();
-    app.load_model(model.clone());
-    assert!(app
-        .compute_cft_ultimate_checks()
-        .unwrap_err()
-        .contains("gravity_combination_missing"));
-    app.load_model(with_explicit_frame_gravity(model));
-    analyze_frame_gravity(&mut app);
-    let rows = app.compute_cft_ultimate_checks().unwrap();
-    assert!(!rows.is_empty());
-    let previous_mu = *rows[0].mu_nm.as_ref().unwrap();
-    for row in rows {
-        assert!(row.ncu > 0.0 && row.ntu > 0.0);
-        assert!(row.mu_nm.unwrap() > 0.0);
-        assert!(!row.detail.contains("未算定"));
-    }
-    app.run_design_check();
-    assert!(app.require_design_input().is_ok());
-    #[cfg(feature = "gui")]
-    assert!(
-        app.apply_model_edit(Box::new(sepika_edit::SetSectionSurfaceRadius {
-            section: SectionId(0),
-            radius_mm: Some(40.0),
-        }))
-    );
-    #[cfg(not(feature = "gui"))]
-    {
-        app.core.model.sections[0] = app.core.model.sections[0]
-            .with_surface_radius(Some(40.0))
-            .unwrap();
-        app.core.scoped.staleness.mark_edited();
-    }
-    assert!(app.require_design_input().is_err());
-    assert!(app.current_design_results().is_none());
-    assert!(app.compute_cft_ultimate_checks().is_err());
-    let path = test_tmp().join("rounded-cft-stale-radius.ovika");
-    app.save_project_to(path.clone());
-    assert!(app.core.scoped.last_error.is_none());
-    let mut reopened = App::default();
-    reopened.open_project_from(path.clone());
-    assert!(reopened.core.scoped.last_error.is_none());
-    assert!(reopened.current_design_results().is_none());
-    analyze_frame_gravity(&mut reopened);
-    let current = reopened.compute_cft_ultimate_checks().unwrap();
-    assert!(*current[0].mu_nm.as_ref().unwrap() > 0.0);
-    assert_ne!(*current[0].mu_nm.as_ref().unwrap(), previous_mu);
-    std::fs::remove_file(path).unwrap();
-}
-
-pub(super) fn cft_long_case2_app(n_compression_n: f64) -> App {
-    use sepika_core::model::{MaterialCategory, NodalLoad};
-    use sepika_core::section_shape::SectionShape;
-    let mut model = crate::sample::portal_frame();
-    model.nodes = vec![model.nodes[0].clone(), model.nodes[2].clone()];
-    model.nodes[1].id = NodeId(1);
-    model.nodes[1].coord = [0.0, 0.0, 7200.0];
-    model.stories = explicit_story_inputs(&[0.0, 7200.0]);
-    model.elements.truncate(1);
-    model.elements[0].nodes = [NodeId(0), NodeId(1)].into_iter().collect();
-    model.materials[0].fy = Some(235.0);
-    let mut concrete = model.materials[0].clone();
-    concrete.id = MaterialId(1);
-    concrete.name = "Fc30".into();
-    concrete.category = MaterialCategory::Concrete;
-    concrete.young = 25000.0;
-    concrete.poisson = 0.2;
-    concrete.density = 2.4e-9;
-    concrete.fc = Some(30.0);
-    concrete.fy = None;
-    model.materials.push(concrete);
-    model.sections = vec![sepika_core::model::Section {
-        frame_use: Some(sepika_core::model::FrameSectionUse::Column),
-        material: Some(MaterialId(1)),
-        steel_material: Some(MaterialId(0)),
-        ..SectionShape::CftBox {
-            height: 400.0,
-            width: 400.0,
-            thick: 12.0,
-            horizontal_thick: 12.0,
-            corner_r: Some(0.0),
-        }
-        .to_section(SectionId(0), "CFT400長柱Case2".into())
-    }];
-    model.load_cases.truncate(1);
-    model.load_cases[0].kind = sepika_core::model::LoadCaseKind::Dead;
-    model.load_cases[0].name = "指定軸力".into();
-    model.load_cases[0].member.clear();
-    model.load_cases[0].nodal = vec![NodalLoad::manual(
-        NodeId(1),
-        [0.0, 0.0, -n_compression_n, 0.0, 0.0, 0.0],
-    )];
-    model.panel_zone = sepika_core::model::PanelZoneMode::None;
-    model.steel_design_attrs = vec![super::cft_column_buckling_tests::input::direct_lengths(
-        ElemId(0),
-        Some(7200.0),
-        Some(7200.0),
-    )];
-    let mut app = App::default();
-    app.load_model(with_explicit_frame_gravity(model));
-    app.core.analysis_cfg.threads = 1;
-    analyze_frame_gravity(&mut app);
-    assert!(
-        app.core.scoped.last_error.is_none(),
-        "{:?}",
-        app.core.scoped.last_error
-    );
-    app
-}
-
-#[test]
-fn cft_long_case2_app_exposes_calculated_mu_and_axial_failure_reason() {
-    for (n_n, axial_ok) in [(4_000_000.0, true), (8_000_000.0, false)] {
-        let mut app = cft_long_case2_app(n_n);
-        let rows = app.compute_cft_ultimate_checks().unwrap();
-        assert_eq!(rows.len(), 1);
-        let row = &rows[0];
-        assert_eq!(
-            row.class,
-            sepika_design_jp::ultimate::cft::CftColumnClass::Long
-        );
-        assert!((row.n_design - n_n).abs() < 0.01, "{}", row.n_design);
-        assert!((row.ncu - 7_468_425.346_669_381).abs() < 0.01);
-        assert_eq!(row.ok, axial_ok);
-        if axial_ok {
-            assert!((row.mu_nm.as_ref().unwrap() - 450_915_163.991_432_7).abs() < 0.1);
-            assert!(!row.detail.contains("未算定"));
-        } else {
-            let reason = row.mu_nm.as_ref().unwrap_err();
-            assert!(reason.contains("軸NG"));
-            assert!(row.detail.contains("未算定") && row.detail.contains(reason));
-            assert!(row.axial_margin < 1.0);
-        }
-    }
-}
-
 /// 解析結果はプロジェクトファイル（.ovika）へ保存され、読込で復元される。
 /// 復元できた場合は再計算不要（stale でない）扱いになる。
 #[test]
@@ -11172,146 +10695,6 @@ fn test_time_history_and_pushover_run_preparation() {
     assert!(
         !app.core.scoped.staleness.preparation_stale,
         "増分解析の実行で準備計算が走るべき"
-    );
-}
-
-/// SRC 耐震壁の判定（`wall_has_src_boundary_column`）: 壁と節点を共有する
-/// 鉛直線材が SRC矩形柱断面のとき真、RC 断面のときは偽となる。
-#[test]
-fn test_wall_has_src_boundary_column() {
-    use sepika_core::model::{
-        ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Node,
-    };
-    use sepika_core::section_shape::SectionShape;
-
-    let mut model = sepika_core::model::Model::default();
-    for (i, c) in [
-        [0.0, 0.0, 0.0],
-        [2000.0, 0.0, 0.0],
-        [2000.0, 0.0, 3000.0],
-        [0.0, 0.0, 3000.0],
-    ]
-    .iter()
-    .enumerate()
-    {
-        model.nodes.push(Node {
-            id: NodeId(i as u32),
-            coord: *c,
-            restraint: sepika_core::dof::Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-    }
-    let rebar = sepika_core::section_shape::RcRectColumnRebar {
-        main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-        x: vec![4],
-        y: vec![4],
-        cover: 40.0,
-        hoop: sepika_core::section_shape::RectColumnHoop {
-            dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-            pitch: 100.0,
-            legs_x: 2,
-            legs_y: 2,
-        },
-    };
-    let wall_shape = SectionShape::RcWall {
-        thickness: 180.0,
-        pwh_ratio: None,
-        pwv_ratio: None,
-        ps: 0.0025,
-    };
-    let src_shape = SectionShape::SrcColumnRect {
-        b: 600.0,
-        d: 600.0,
-        rebar: rebar.clone(),
-        steel_height: 300.0,
-        steel_width: 300.0,
-        steel_web_thick: 10.0,
-        steel_flange_thick: 15.0,
-        steel_manufacture: Default::default(),
-    };
-    let rc_shape = SectionShape::RcColumnRect {
-        b: 600.0,
-        d: 600.0,
-        rebar,
-    };
-    model
-        .sections
-        .push(wall_shape.to_section(SectionId(0), "W180".into()));
-    model
-        .sections
-        .push(src_shape.to_section(SectionId(1), "SRC柱".into()));
-    model
-        .sections
-        .push(rc_shape.to_section(SectionId(2), "RC柱".into()));
-
-    let elem = |id: u32, kind: ElementKind, nodes: &[u32], sec: u32| ElementData {
-        id: ElemId(id),
-        kind,
-        nodes: nodes.iter().map(|&n| NodeId(n)).collect(),
-        section: Some(SectionId(sec)),
-        local_axis: LocalAxis {
-            ref_vector: [1.0, 0.0, 0.0],
-        },
-        end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
-    };
-    model
-        .elements
-        .push(elem(0, ElementKind::Wall, &[0, 1, 2, 3], 0));
-    model.elements.push(elem(1, ElementKind::Beam, &[0, 3], 1));
-
-    let wall = model.elements[0].clone();
-    assert!(
-        wall_has_src_boundary_column(&wall, &model),
-        "SRC 断面の鉛直材が壁節点を共有 → SRC 耐震壁"
-    );
-
-    model.elements[1].section = Some(SectionId(2));
-    assert!(
-        !wall_has_src_boundary_column(&wall, &model),
-        "周辺柱が RC のみなら SRC 耐震壁ではない"
-    );
-
-    model.nodes.push(Node {
-        id: NodeId(4),
-        coord: [8000.0, 0.0, 0.0],
-        restraint: sepika_core::dof::Dof6Mask::FREE,
-        mass: None,
-        story: None,
-        support_spring: None,
-    });
-    model.nodes.push(Node {
-        id: NodeId(5),
-        coord: [8000.0, 0.0, 3000.0],
-        restraint: sepika_core::dof::Dof6Mask::FREE,
-        mass: None,
-        story: None,
-        support_spring: None,
-    });
-    model.elements.push(elem(2, ElementKind::Beam, &[4, 5], 1));
-    assert!(
-        !wall_has_src_boundary_column(&wall, &model),
-        "節点を共有しない SRC 柱は対象外"
-    );
-
-    model.nodes.push(Node {
-        id: NodeId(6),
-        coord: [0.0, 0.0, 6000.0],
-        restraint: sepika_core::dof::Dof6Mask::FREE,
-        mass: None,
-        story: None,
-        support_spring: None,
-    });
-    model.elements.push(elem(3, ElementKind::Beam, &[3, 6], 1));
-    assert!(
-        !wall_has_src_boundary_column(&wall, &model),
-        "片側 1 節点のみ共有する上階柱は側柱ではない"
     );
 }
 
@@ -12204,251 +11587,6 @@ fn invalid_c0_does_not_change_same_named_custom_loads_or_remove_their_results() 
     }
 }
 
-#[test]
-fn src_loaded_and_edited_materials_never_use_provisional_analysis_properties() {
-    use sepika_core::ids::{MaterialId, SectionId};
-    use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop, SectionShape};
-    use sepika_edit::{MaterialField, SetMaterialField, UndoStack};
-    use sepika_element::frame::beam::{composite_props_of, stiffness_breakdown, BeamElement};
-
-    let shape = SectionShape::SrcColumnRect {
-        b: 300.0,
-        d: 600.0,
-        rebar: RcRectColumnRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(0.0),
-            x: vec![],
-            y: vec![],
-            cover: 40.0,
-            hoop: RectColumnHoop {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(0.0),
-                pitch: 100.0,
-                legs_x: 0,
-                legs_y: 0,
-            },
-        },
-        steel_height: 400.0,
-        steel_width: 200.0,
-        steel_web_thick: 8.0,
-        steel_flange_thick: 12.0,
-        steel_manufacture: Default::default(),
-    };
-    let mut model = crate::sample::portal_frame();
-    model.panel_zone = sepika_core::model::PanelZoneMode::None;
-    model.sections[0] = sepika_core::model::Section {
-        material: Some(MaterialId(1)),
-        steel_material: Some(MaterialId(0)),
-        frame_use: Some(sepika_core::model::FrameSectionUse::Column),
-        ..shape.to_section(SectionId(0), "SRC434".into())
-    };
-    let mut concrete = model.materials[0].clone();
-    concrete.id = MaterialId(1);
-    let mat = &mut concrete;
-    mat.category = sepika_core::model::MaterialCategory::Concrete;
-    mat.concrete_class = sepika_core::units::ConcreteClass::UserDefined;
-    mat.fc = Some(27.0);
-    mat.young = 20500.0;
-    mat.poisson = 0.2;
-    mat.shear = None;
-    mat.density = 2.4e-9;
-    model.materials.push(concrete);
-    let elem = model
-        .elements
-        .iter()
-        .find(|e| e.section == Some(SectionId(0)))
-        .unwrap()
-        .clone();
-    let p = composite_props_of(&model, &elem).unwrap().unwrap();
-    assert_eq!(p.area_ax, 250272.0);
-    assert!((p.iy - 7345337856.0).abs() < 1e-5);
-    let beam = BeamElement::try_new(&elem, &model).unwrap();
-    assert_eq!(beam.a, p.area_ax);
-    assert_eq!(beam.iz, p.iy);
-    assert!((beam.mass_properties.mass_per_length - 25.0 / 9.80665e9 * 180000.0).abs() < 1e-12);
-    assert!((beam.e * beam.iz - 150579426048000.0).abs() < 0.1);
-    let mut app = App::default();
-    app.load_model(model.clone());
-    app.run_preparation();
-    assert!(
-        app.core.scoped.preparation.is_some(),
-        "{:?}",
-        app.core.scoped.last_error
-    );
-    let row = app
-        .core
-        .scoped
-        .preparation
-        .as_ref()
-        .unwrap()
-        .member_stiffness
-        .iter()
-        .find(|r| r.elem == elem.id)
-        .unwrap();
-    assert_eq!(row.effective_area, Some(p.area_ax));
-    assert_eq!(row.effective_iy, Some(p.iy));
-    let displayed = row.composite.unwrap();
-    let gc = 20_500.0 / 2.4;
-    for (actual, expected) in [
-        (gc * displayed.as_z, 1_506_224_358.974359),
-        (gc * displayed.as_y, 1_618_711_538.4615383),
-        (gc * displayed.j, 31_694_524_592_227.566),
-    ] {
-        assert!((actual / expected - 1.0).abs() < 1.0e-12);
-    }
-
-    let mut preparation_edits = UndoStack::new();
-    preparation_edits.run(
-        &mut app.core.model,
-        Box::new(SetMaterialField {
-            id: MaterialId(1),
-            field: MaterialField::Young,
-            value: Some(0.0),
-        }),
-    );
-    app.run_preparation();
-    assert!(app.core.scoped.preparation.is_none());
-    assert!(app.core.scoped.last_error.is_some());
-    preparation_edits.undo(&mut app.core.model);
-    app.run_preparation();
-    assert!(app.core.scoped.preparation.is_some());
-
-    model.materials[0].young = 120000.0;
-    model.materials[1].fc = Some(48.0);
-    assert_eq!(composite_props_of(&model, &elem).unwrap(), Some(p));
-    model.materials[1].fc = Some(27.0);
-    model.materials[1].shear = Some(20_000.0);
-    app.load_model(model.clone());
-    app.run_preparation();
-    let displayed = app
-        .core
-        .scoped
-        .preparation
-        .as_ref()
-        .unwrap()
-        .member_stiffness
-        .iter()
-        .find(|r| r.elem == elem.id)
-        .unwrap()
-        .composite
-        .unwrap();
-    for (actual, expected) in [
-        (20_000.0 * displayed.as_z, 3_188_307_692.3076925),
-        (20_000.0 * displayed.as_y, 3_282_461_538.4615383),
-        (20_000.0 * displayed.j, 74_180_413_264_102.56),
-    ] {
-        assert!((actual / expected - 1.0).abs() < 1.0e-12);
-    }
-    for shear in [
-        0.0,
-        -1.0,
-        f64::NAN,
-        f64::INFINITY,
-        f64::NEG_INFINITY,
-        f64::MAX,
-    ] {
-        model.materials[1].shear = Some(shear);
-        assert!(composite_props_of(&model, &elem).is_err());
-        assert!(BeamElement::try_new(&elem, &model).is_err());
-        app.load_model(model.clone());
-        app.run_preparation();
-        assert!(app.core.scoped.preparation.is_none(), "Gc={shear}");
-        assert!(
-            app.core
-                .scoped
-                .last_error
-                .as_ref()
-                .is_some_and(|error| error.contains("SRC434") && error.contains("正の有限値")),
-            "{:?}",
-            app.core.scoped.last_error
-        );
-    }
-    model.materials[1].shear = None;
-
-    let mut stack = UndoStack::new();
-    let cases = [
-        (MaterialField::Young, Some(0.0)),
-        (MaterialField::Young, Some(-1.0)),
-        (MaterialField::Young, Some(f64::NAN)),
-        (MaterialField::Young, Some(f64::INFINITY)),
-        (MaterialField::Young, Some(f64::NEG_INFINITY)),
-        (MaterialField::Poisson, Some(-1.0)),
-        (MaterialField::Poisson, Some(0.5)),
-        (MaterialField::Poisson, Some(f64::NAN)),
-        (MaterialField::Poisson, Some(f64::INFINITY)),
-        (MaterialField::Poisson, Some(f64::NEG_INFINITY)),
-        (MaterialField::Fc, None),
-        (MaterialField::Fc, Some(0.0)),
-        (MaterialField::Fc, Some(-1.0)),
-        (MaterialField::Fc, Some(f64::NAN)),
-        (MaterialField::Fc, Some(f64::INFINITY)),
-        (MaterialField::Fc, Some(f64::NEG_INFINITY)),
-    ];
-    let path = std::env::temp_dir().join(format!("sepika-src434-{}.ovika", std::process::id()));
-    for (field, value) in cases {
-        let before = model.clone();
-        let applied = stack.run(
-            &mut model,
-            Box::new(SetMaterialField {
-                id: MaterialId(1),
-                field,
-                value,
-            }),
-        );
-        let nonfinite = value.is_some_and(|v| !v.is_finite());
-        if nonfinite {
-            assert!(!applied);
-            assert!(model.eq_ignoring_dofmap(&before));
-            assert!(stack.last_error().unwrap().contains("非有限"));
-            match field {
-                MaterialField::Young => model.materials[1].young = value.unwrap(),
-                MaterialField::Poisson => model.materials[1].poisson = value.unwrap(),
-                MaterialField::Fc => model.materials[1].fc = value,
-                _ => unreachable!(),
-            }
-        } else {
-            assert!(applied);
-        }
-        assert!(
-            composite_props_of(&model, &elem).is_err(),
-            "{field:?}={value:?}"
-        );
-        assert!(stiffness_breakdown(&model, &elem).is_err());
-        assert!(BeamElement::try_new(&elem, &model).is_err());
-        sepika_io::ovika::save_ovika(&path, &model, Default::default()).unwrap();
-        let loaded = sepika_io::ovika::load_ovika(&path).unwrap().model;
-        assert!(composite_props_of(&loaded, &elem).is_err());
-        assert!(BeamElement::try_new(&elem, &loaded).is_err());
-        app.load_model(loaded);
-        app.run_preparation();
-        assert!(app.core.scoped.preparation.is_none(), "{field:?}={value:?}");
-        assert!(app.core.scoped.last_error.is_some());
-        if nonfinite {
-            model = before;
-        } else {
-            stack.undo(&mut model);
-        }
-        assert!(composite_props_of(&model, &elem).unwrap().is_some());
-    }
-    std::fs::remove_file(path).unwrap();
-    model.sections[0].material = None;
-    assert!(composite_props_of(&model, &elem)
-        .unwrap_err()
-        .contains("未割当"));
-    assert!(BeamElement::try_new(&elem, &model).is_err());
-    app.load_model(model);
-    app.run_preparation();
-    assert!(app.core.scoped.preparation.is_none());
-    assert!(
-        app.core
-            .scoped
-            .last_error
-            .as_ref()
-            .unwrap()
-            .contains("未割当"),
-        "{:?}",
-        app.core.scoped.last_error
-    );
-}
-
 mod seismic_freshness_fixture {
     include!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -12662,8 +11800,6 @@ fn wall_opening_edit_undo_and_preparation_refresh_independent_band_weight() {
     app.core.scoped.undo.run(
         &mut app.core.model,
         Box::new(sepika_edit::SetWallPlateAttrs {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             id: p.id,
             dl_support: p.dl_support,
             self_weight_shares: p.self_weight_shares,

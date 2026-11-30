@@ -13,7 +13,7 @@
 //!
 //! 重量は「自重(線材: ρ·A·L·g、壁: ρ·t·A·g) + 指定荷重ケースの
 //! 鉛直下向き荷重」を節点に配分し、階ごとに合計する簡易法(節点支配)による。
-//! 柱（2 節点の鉛直梁）は上下節点へ 1/2 ずつ配分し、下階柱なしの RC/SRC 柱は
+//! 柱（2 節点の鉛直梁）は上下節点へ 1/2 ずつ配分し、下階柱なしの RC 柱は
 //! 梁最大せい相当の追加分を下端節点のみへ加算する。梁・ブレースの自重は等分布
 //! 荷重の両端 1/2 ずつ、指定荷重ケースの部材荷重は単純支持梁の静定反力
 //! （`static_reactions`）で両端に配分する（令88条の地震用重量算定における
@@ -69,7 +69,6 @@ pub use generate::{
     generate_stories, generate_stories_multi, generate_stories_with_opts,
     generate_stories_with_synced_self_weight, StoryGenResult,
 };
-pub use self_weight_calc::validate_cft_steel_materials;
 pub(crate) use self_weight_calc::{enumerate_self_weight, SelfWeightItem};
 
 #[cfg(test)]

@@ -430,10 +430,7 @@ fn column_beam_face_distance<'a>(
                 continuation = true;
             }
             FrameSectionUse::Girder => {
-                if !matches!(
-                    section.shape.as_ref()?,
-                    SectionShape::RcBeamRect { .. } | SectionShape::SrcBeamRect { .. }
-                ) {
+                if !matches!(section.shape.as_ref()?, SectionShape::RcBeamRect { .. }) {
                     return None;
                 }
                 let placement = model

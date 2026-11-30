@@ -228,7 +228,7 @@ pub enum ViewMode {
 /// - 増分解析（弾塑性）は降伏を考慮するため、軸力変動する部材はファイバー要素、
 ///   剛床上で軸力変動が小さい梁は材端集中塑性（材端回転ばね）へ振り分けられる。
 ///
-/// RC/SRC置換壁の側柱は壁法線まわりの回転を解放し、増分解析では軸・面外の材料履歴を保持する。
+/// RC置換壁の側柱は壁法線まわりの回転を解放し、増分解析では軸・面外の材料履歴を保持する。
 /// この非線形接続の時刻歴解析は対象外とする。
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum ModelingAnalysis {
@@ -1924,14 +1924,11 @@ mod wall_expanded_view_model_tests {
             material: None,
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         });
         model.add_enclosed_wall_plate_from_nodes(
             &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
             WallPlate {
-                src_wall_detailing_confirmed: false,
-                src_steel_plate: None,
                 dl_support: None,
                 self_weight_shares: Vec::new(),
                 id: WallPlateId(0),

@@ -54,39 +54,6 @@ fn column_fills_each_missing_buckling_length_for_compression() {
 }
 
 #[test]
-fn cft_column_requires_direct_lengths_with_primary_steel_material() {
-    let mut model = input::portal(1.0);
-    model.materials[0].fc = Some(24.0);
-    model.sections[0].steel_material = Some(sepika_core::ids::MaterialId(0));
-    model.sections[0].shape = Some(sepika_core::section_shape::SectionShape::CftBox {
-        height: 400.0,
-        width: 400.0,
-        thick: 10.0,
-        horizontal_thick: 10.0,
-        corner_r: Some(0.0),
-    });
-    let solved =
-        sepika_solver::statics::linear::linear_static_once(&model, sepika_core::ids::LoadCaseId(0))
-            .unwrap();
-    let report = run_member_design_checks(
-        &model,
-        &solved.member_forces,
-        &solved.panel_moments,
-        &MemberDesignCheckOptions::default(),
-    )
-    .unwrap();
-    let columns: Vec<_> = report
-        .member_checks
-        .iter()
-        .filter(|(id, _, _)| id.0 < 2)
-        .collect();
-    assert_eq!(columns.len(), 6);
-    assert!(columns.iter().all(|(_, _, outcome)| matches!(outcome,
-        CheckOutcome::Skipped { reason } if reason.contains("強軸の座屈長さを有限な正値で直接指定")
-    )));
-}
-
-#[test]
 fn column_invalid_direct_axis_never_falls_back() {
     let mut model = input::portal(1.0);
     let solved =

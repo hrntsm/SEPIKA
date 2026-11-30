@@ -69,7 +69,6 @@ fn make_1dof_spring_model() -> Model {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }],
         materials: vec![Material {
@@ -145,7 +144,6 @@ fn make_shear_2dof_model() -> Model {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }],
         materials: vec![Material {
@@ -214,7 +212,6 @@ fn make_portal_frame_like_model(top_mass: f64) -> Model {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let beam_section = Section {
@@ -236,7 +233,6 @@ fn make_portal_frame_like_model(top_mass: f64) -> Model {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let members = [(0u32, 1u32, 2u32, 0u32), (1, 1, 3, 0), (2, 2, 3, 1)];
@@ -567,7 +563,6 @@ fn make_diaphragm_columns_model(top_mass: f64, rot_mass: f64) -> Model {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let mut master_restraint = Dof6Mask::FREE;
@@ -771,7 +766,6 @@ fn make_four_column_diaphragm_model(top_mass: f64, rot_mass: f64) -> Model {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let mut master_restraint = Dof6Mask::FREE;
@@ -977,7 +971,6 @@ fn make_mass_chain_model(n_masses: usize) -> Model {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }],
         materials: vec![Material {
@@ -1129,7 +1122,6 @@ fn test_eigen_consistent_mass_orientation_invariant() {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         };
         let elements = vec![ElementData {

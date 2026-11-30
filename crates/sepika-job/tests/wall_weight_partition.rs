@@ -554,8 +554,6 @@ fn fixture(top: f64) -> Model {
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             id: WallPlateId(0),
             shape: WallPlateShape::Enclosed,
             section: Some(SectionId(0)),
@@ -924,57 +922,6 @@ fn asymmetric_real_faces_separate_wall_midpoint_from_floor_midpoint() {
     support_material.id = MaterialId(1);
     support_material.fc = None;
     model.materials.push(support_material);
-    for section in model.sections.iter_mut().skip(2) {
-        section.material = Some(MaterialId(1));
-    }
-    let w = model.wall_weight(&model.wall_plates[0]).unwrap();
-    close(w.totals.design_n, 41472.0);
-    close(w.band(3000.0, 4500.0).unwrap().design_n, 22464.0);
-    close(w.band(4500.0, 6000.0).unwrap().design_n, 19008.0);
-    let ratios = sepika_load::wall_plate_load::dl_ratios(&model, &model.wall_plates[0]).unwrap();
-    close(ratios[0] * w.totals.design_n, 20736.0);
-    close(ratios[2] * w.totals.design_n, 20736.0);
-    for section in model.sections.iter_mut().skip(2) {
-        section.shape = Some(match section.shape.clone().unwrap() {
-            SectionShape::RcColumnRect { b, d, rebar } => SectionShape::SrcColumnRect {
-                b,
-                d,
-                rebar,
-                steel_height: 200.0,
-                steel_width: 150.0,
-                steel_web_thick: 8.0,
-                steel_flange_thick: 10.0,
-                steel_manufacture: Default::default(),
-            },
-            SectionShape::RcBeamRect { b, d, rebar } => SectionShape::SrcBeamRect {
-                b,
-                d,
-                rebar,
-                steel_height: 200.0,
-                steel_width: 150.0,
-                steel_web_thick: 8.0,
-                steel_flange_thick: 10.0,
-                steel_manufacture: Default::default(),
-            },
-            _ => unreachable!(),
-        });
-    }
-    close(
-        model
-            .wall_weight(&model.wall_plates[0])
-            .unwrap()
-            .totals
-            .design_n,
-        41472.0,
-    );
-    model.materials[1].category = MaterialCategory::Steel;
-    close(
-        model
-            .wall_weight(&model.wall_plates[0])
-            .unwrap()
-            .net_area_mm2,
-        12000000.0,
-    );
 }
 #[test]
 fn wall_support_ratio_uses_geometry_until_a_nonzero_weight_needs_a_receiver() {
@@ -1280,8 +1227,6 @@ fn attached_waist_hanging_parapet_and_partial_trapezoid_use_geometry_bands() {
         model.wall_regions.clear();
         model.wall_assignment_regions.regions.clear();
         model.wall_plates.push(WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             id: WallPlateId(0),
             shape: WallPlateShape::Attached {
                 anchor: RegionAnchor::Line {

@@ -10,7 +10,7 @@ use super::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum HysteresisModel {
     /// 既定の履歴則。材端曲げばねでは [`default_member_hysteresis`] に従い、
-    /// RC/SRC/CFT 造は武田型、S 造は標準型となる。
+    /// RC 造は武田型、S 造は標準型となる。
     #[default]
     Auto,
     /// 逆行型（常にスケルトン上、履歴ループなし）。
@@ -22,7 +22,7 @@ pub enum HysteresisModel {
     OriginOriented,
     /// 最大点指向型（Clough 系。反対側の最大経験点を指向）。
     MaxPointOriented,
-    /// 武田型（剛性低下型トリリニア。RC/SRC/CFT 梁の既定）。
+    /// 武田型（剛性低下型トリリニア。RC 梁の既定）。
     Takeda,
     /// 鉄骨大梁の座屈考慮履歴（耐力劣化型＋RO 除荷。局部/横/連成座屈）。
     SteelBuckling,
@@ -65,9 +65,9 @@ pub enum AnalysisKind {
 }
 
 /// 既定の部材曲げ履歴則（本実装の既定の非線形特性。各履歴則の原典による）。
-/// 材端集中バネの曲げは **RC/SRC/CFT 造＝武田型（トリリニア）**、
+/// 材端集中バネの曲げは **RC 造＝武田型（トリリニア）**、
 /// **S 造＝標準型（バイリニア）** を既定とする（増分・時刻歴共通）。
-/// ブレースの軸は S 造＝標準型。`rc_like` は RC/SRC/CFT（コンクリート系）か否か。
+/// ブレースの軸は S 造＝標準型。`rc_like` は RC（コンクリート系）か否か。
 pub fn default_member_hysteresis(rc_like: bool) -> HysteresisModel {
     if rc_like {
         HysteresisModel::Takeda

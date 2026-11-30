@@ -32,8 +32,8 @@ fn lip_channel_independent_rectangle_integrals_and_mass() {
         concrete_class: Default::default(),
         strength_factor: None,
     };
-    let mass = SectionMassProperties::try_from_section(&section, Some(&material), None, None, None)
-        .unwrap();
+    let mass =
+        SectionMassProperties::try_from_section(&section, Some(&material), None, None).unwrap();
     assert!((mass.mass_per_length - 5.972594e-6).abs() < 1e-15);
     assert!((mass.total_mass(3000.0) - 0.017917782).abs() < 1e-12);
 }
@@ -105,7 +105,7 @@ fn assert_rejected_at_all_result_entries(shape: &SectionShape, expected: &str) {
         .contains(expected));
     assert!(section.resolved_area().unwrap_err().contains(expected));
     assert!(
-        SectionMassProperties::try_from_section(&section, None, None, None, None)
+        SectionMassProperties::try_from_section(&section, None, None, None)
             .unwrap_err()
             .contains(expected)
     );

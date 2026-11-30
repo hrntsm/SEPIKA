@@ -23,7 +23,7 @@ pub struct AnnulusRes {
     pub n_theta: usize,
     /// 薄肉円環（鋼管壁）の径方向分割数。
     pub n_r_thin: usize,
-    /// 中実円（丸鋼・RC 円形・CFT 充填部）の径方向分割数。
+    /// 中実円（丸鋼・RC 円形）の径方向分割数。
     pub n_r_solid: usize,
 }
 
@@ -37,17 +37,6 @@ pub(crate) fn mesh_rect(
     mat: FiberMat,
 ) {
     mesh_rect_grid(fibers, center, [w, h], target, mat, false);
-}
-
-fn mesh_symmetric_rect(
-    fibers: &mut Vec<PlasticFiber>,
-    center: [f64; 2],
-    w: f64,
-    h: f64,
-    target: f64,
-    mat: FiberMat,
-) {
-    mesh_rect_grid(fibers, center, [w, h], target, mat, true);
 }
 
 fn mesh_rect_grid(
@@ -165,43 +154,6 @@ fn mesh_h_plates(
     mesh_rect(fibers, [0.0, 0.0], web_thick, hw, target, web_mat);
 }
 
-fn mesh_src_concrete(
-    fibers: &mut Vec<PlasticFiber>,
-    outer: [f64; 2],
-    h: [f64; 4],
-    target: f64,
-    mat: FiberMat,
-) {
-    let [b, d] = outer;
-    let [height, width, tw, tf] = h;
-    for sign in [-1.0, 1.0] {
-        mesh_rect(
-            fibers,
-            [0.0, sign * (d + height) / 4.0],
-            b,
-            (d - height) / 2.0,
-            target,
-            mat,
-        );
-        mesh_rect(
-            fibers,
-            [sign * (b + width) / 4.0, 0.0],
-            (b - width) / 2.0,
-            height,
-            target,
-            mat,
-        );
-        mesh_rect(
-            fibers,
-            [sign * (width + tw) / 4.0, 0.0],
-            (width - tw) / 2.0,
-            height - 2.0 * tf,
-            target,
-            mat,
-        );
-    }
-}
-
 /// 箱形の 4 枚板をメッシュ化して追加する。
 fn mesh_box_plates(
     fibers: &mut Vec<PlasticFiber>,
@@ -273,41 +225,6 @@ fn push_geometry_fiber(fibers: &mut Vec<PlasticFiber>, center: [f64; 2], area: f
         young: mat.young,
         region: mat.region,
     });
-}
-
-fn mesh_rounded_rect(
-    fibers: &mut Vec<PlasticFiber>,
-    h: f64,
-    b: f64,
-    r: f64,
-    target: f64,
-    mat: FiberMat,
-) {
-    if r == 0.0 {
-        mesh_rect(fibers, [0.0, 0.0], b, h, target, mat);
-        return;
-    }
-    mesh_symmetric_rect(fibers, [0.0, 0.0], b - 2.0 * r, h, target, mat);
-    for sy in [-1.0, 1.0] {
-        mesh_symmetric_rect(
-            fibers,
-            [sy * (b - r) / 2.0, 0.0],
-            r,
-            h - 2.0 * r,
-            target,
-            mat,
-        );
-        for sz in [-1.0, 1.0] {
-            mesh_quarter_annulus(
-                fibers,
-                [sy * (b / 2.0 - r), sz * (h / 2.0 - r)],
-                [0.0, r],
-                [sy, sz],
-                target,
-                mat,
-            );
-        }
-    }
 }
 
 fn mesh_rounded_box(
@@ -500,13 +417,8 @@ pub fn max_dimension(shape: &SectionShape) -> f64 {
             lower_width,
             ..
         } => height.max(upper_width).max(lower_width),
-        SectionShape::RcBeamRect { b, d, .. }
-        | SectionShape::RcColumnRect { b, d, .. }
-        | SectionShape::SrcBeamRect { b, d, .. }
-        | SectionShape::SrcColumnRect { b, d, .. } => b.max(d),
+        SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => b.max(d),
         SectionShape::RcColumnCircle { d, .. } => d,
-        SectionShape::CftBox { height, width, .. } => height.max(width),
-        SectionShape::CftPipe { outer_dia, .. } => outer_dia,
         SectionShape::RcWall { thickness, .. } | SectionShape::RcSlab { thickness } => {
             thickness.max(1000.0)
         }
@@ -531,29 +443,6 @@ pub fn plastic_fibers_at(
     shape
         .rounded_steel_properties()
         .map_err(RebarGeometryError::SectionGeometry)?;
-    shape.validate_src_geometry()?;
-    if matches!(
-        shape,
-        SectionShape::SrcBeamRect { .. } | SectionShape::SrcColumnRect { .. }
-    ) {
-        for value in [strength.concrete_fc, strength.steel_fy, strength.steel_e] {
-            if !value.is_finite() || value <= 0.0 {
-                return Err(RebarGeometryError::SectionGeometry(
-                    "SRCのFc・鉄骨fy・Eは正の有限値が必要です".into(),
-                ));
-            }
-        }
-    }
-    let src_has_rebar = match shape {
-        SectionShape::SrcBeamRect { rebar, .. } => !rebar.is_unset(),
-        SectionShape::SrcColumnRect { rebar, .. } => !rebar.is_unset(),
-        _ => false,
-    };
-    if src_has_rebar && (!strength.rebar_fy.is_finite() || strength.rebar_fy <= 0.0) {
-        return Err(RebarGeometryError::SectionGeometry(
-            "SRC主筋fyは正の有限値が必要です".into(),
-        ));
-    }
     let fy = strength.steel_fy;
     let fc = strength.concrete_fc;
     let steel = FiberMat {
@@ -561,20 +450,6 @@ pub fn plastic_fibers_at(
         sigma_c: -fy,
         young: strength.steel_e,
         region: FiberRegion::Steel,
-    };
-    let src_web = if let Some(fy) = strength.src_web_fy {
-        if !fy.is_finite() || fy <= 0.0 {
-            return Err(RebarGeometryError::SectionGeometry(
-                "SRCウェブの降伏強度は正の有限値が必要です".into(),
-            ));
-        }
-        FiberMat {
-            sigma_t: fy,
-            sigma_c: -fy,
-            ..steel
-        }
-    } else {
-        steel
     };
     let conc = FiberMat {
         sigma_t: 0.0,
@@ -844,137 +719,6 @@ pub fn plastic_fibers_at(
                 strength.steel_e,
             );
         }
-        SectionShape::SrcBeamRect {
-            b,
-            d,
-            ref rebar,
-            steel_height,
-            steel_width,
-            steel_web_thick,
-            steel_flange_thick,
-            ..
-        } => {
-            mesh_src_concrete(
-                &mut fibers,
-                [b, d],
-                [
-                    steel_height,
-                    steel_width,
-                    steel_web_thick,
-                    steel_flange_thick,
-                ],
-                target,
-                conc,
-            );
-            let positions = rebar.bar_positions(b, d)?;
-            rebar_fibers_from_points(
-                &mut fibers,
-                &positions,
-                rebar.main_dia,
-                strength.rebar_fy,
-                strength.steel_e,
-            );
-            mesh_h_plates(
-                &mut fibers,
-                steel_height,
-                steel_width,
-                steel_web_thick,
-                steel_flange_thick,
-                target,
-                [steel, src_web],
-            );
-        }
-        SectionShape::SrcColumnRect {
-            b,
-            d,
-            ref rebar,
-            steel_height,
-            steel_width,
-            steel_web_thick,
-            steel_flange_thick,
-            ..
-        } => {
-            mesh_src_concrete(
-                &mut fibers,
-                [b, d],
-                [
-                    steel_height,
-                    steel_width,
-                    steel_web_thick,
-                    steel_flange_thick,
-                ],
-                target,
-                conc,
-            );
-            let positions = rebar.bar_positions(b, d)?;
-            rebar_fibers_from_points(
-                &mut fibers,
-                &positions,
-                rebar.main_dia,
-                strength.rebar_fy,
-                strength.steel_e,
-            );
-            mesh_h_plates(
-                &mut fibers,
-                steel_height,
-                steel_width,
-                steel_web_thick,
-                steel_flange_thick,
-                target,
-                [steel, src_web],
-            );
-        }
-        SectionShape::CftBox {
-            height,
-            width,
-            thick,
-            horizontal_thick,
-            corner_r,
-        } => {
-            let r = corner_r
-                .ok_or_else(|| RebarGeometryError::SectionGeometry("角Rが未知です".into()))?;
-            if shape.has_unequal_box_thickness() {
-                mesh_box_plates(
-                    &mut fibers,
-                    height,
-                    width,
-                    [thick, horizontal_thick],
-                    target,
-                    steel,
-                );
-            } else {
-                mesh_rounded_box(&mut fibers, height, width, thick, r, target, steel);
-            }
-            mesh_rounded_rect(
-                &mut fibers,
-                height - 2.0 * horizontal_thick,
-                width - 2.0 * thick,
-                (r - thick).max(0.0),
-                target,
-                conc,
-            );
-        }
-        SectionShape::CftPipe { outer_dia, thick } => {
-            mesh_annulus(
-                &mut fibers,
-                outer_dia,
-                thick,
-                ring.n_theta,
-                ring.n_r_thin,
-                steel,
-            );
-            let di = outer_dia - 2.0 * thick;
-            if di > 0.0 {
-                mesh_annulus(
-                    &mut fibers,
-                    di,
-                    di / 2.0,
-                    ring.n_theta,
-                    ring.n_r_solid,
-                    conc,
-                );
-            }
-        }
         SectionShape::RcWall { thickness, .. } | SectionShape::RcSlab { thickness } => {
             mesh_rect(
                 &mut fibers,
@@ -1013,50 +757,6 @@ pub fn plastic_fibers_at(
         return Err(RebarGeometryError::SectionGeometry(
             "ファイバーの面積・図心を有限値で算定できません。寸法と分割を確認してください".into(),
         ));
-    }
-    if matches!(
-        shape,
-        SectionShape::SrcBeamRect { .. } | SectionShape::SrcColumnRect { .. }
-    ) {
-        let mut total_i = [0.0; 2];
-        for region in [FiberRegion::Concrete, FiberRegion::Steel] {
-            let sums =
-                fibers
-                    .iter()
-                    .filter(|f| f.region == region)
-                    .fold([0.0; 5], |mut sums, f| {
-                        sums[0] += f.area;
-                        sums[1] += f.area * f.y;
-                        sums[2] += f.area * f.z;
-                        sums[3] += f.area * f.y.powi(2);
-                        sums[4] += f.area * f.z.powi(2);
-                        sums
-                    });
-            if sums.iter().any(|v| !v.is_finite()) || sums[0] <= 0.0 {
-                return Err(RebarGeometryError::SectionGeometry(
-                    "SRCの生成材料面積・一次/二次モーメントが不正です".into(),
-                ));
-            }
-            total_i[0] += sums[3];
-            total_i[1] += sums[4];
-        }
-        let stiffness = fibers.iter().fold([0.0; 3], |mut stiffness, f| {
-            let ea = f.young * f.area;
-            stiffness[0] += ea;
-            stiffness[1] += ea * f.y.powi(2);
-            stiffness[2] += ea * f.z.powi(2);
-            stiffness
-        });
-        if stiffness.iter().any(|v| !v.is_finite() || *v <= 0.0) {
-            return Err(RebarGeometryError::SectionGeometry(
-                "SRCの生成断面EA/EIは正の有限値が必要です".into(),
-            ));
-        }
-        if total_i.iter().any(|v| !v.is_finite() || *v <= 0.0) {
-            return Err(RebarGeometryError::SectionGeometry(
-                "SRCの生成断面Iは正の有限値が必要です".into(),
-            ));
-        }
     }
     Ok(fibers)
 }
@@ -1099,16 +799,6 @@ mod rounded_tests {
         }
     }
 
-    fn rounded_width(h: f64, b: f64, r: f64, z: f64) -> f64 {
-        if z.abs() >= h / 2.0 {
-            0.0
-        } else if z.abs() <= h / 2.0 - r {
-            b
-        } else {
-            b - 2.0 * r + 2.0 * (r * r - (z.abs() - h / 2.0 + r).powi(2)).sqrt()
-        }
-    }
-
     fn intervals(shape: &SectionShape, z: f64, region: FiberRegion) -> Vec<[f64; 2]> {
         match *shape {
             SectionShape::SteelH {
@@ -1131,27 +821,6 @@ mod rounded_tests {
                 };
                 vec![[-width / 2.0, width / 2.0]]
             }
-            SectionShape::CftBox {
-                height: h,
-                width: b,
-                thick: t,
-                horizontal_thick: t2,
-                corner_r: Some(r),
-            } => {
-                let outer = rounded_width(h, b, r, z);
-                let inner = rounded_width(h - 2.0 * t2, b - 2.0 * t, (r - t).max(0.0), z);
-                if region == FiberRegion::Concrete {
-                    if inner == 0.0 {
-                        vec![]
-                    } else {
-                        vec![[-inner / 2.0, inner / 2.0]]
-                    }
-                } else if inner == 0.0 {
-                    vec![[-outer / 2.0, outer / 2.0]]
-                } else {
-                    vec![[-outer / 2.0, -inner / 2.0], [inner / 2.0, outer / 2.0]]
-                }
-            }
             _ => unreachable!(),
         }
     }
@@ -1160,7 +829,7 @@ mod rounded_tests {
         let n = 262_144;
         let dt = PI / n as f64;
         let h = match *shape {
-            SectionShape::SteelH { height, .. } | SectionShape::CftBox { height, .. } => height,
+            SectionShape::SteelH { height, .. } => height,
             _ => unreachable!(),
         };
         let mut result = [0.0; 6];
@@ -1203,17 +872,6 @@ mod rounded_tests {
     #[test]
     fn exact_material_area_and_refined_geometry_and_capacity() {
         let mut shapes = vec![];
-        for (h, b) in [(400.0_f64, 400.0_f64), (500.0, 300.0)] {
-            for r in [0.0, 5.0, 10.0, 30.0, b / 2.0] {
-                shapes.push(SectionShape::CftBox {
-                    height: h,
-                    width: b,
-                    thick: 10.0,
-                    horizontal_thick: 10.0,
-                    corner_r: Some(r),
-                });
-            }
-        }
         for r in [0.0, 13.0, 95.5] {
             shapes.push(SectionShape::SteelH {
                 height: 400.0,
@@ -1232,7 +890,6 @@ mod rounded_tests {
         for shape in shapes {
             let dim = max_dimension(&shape);
             let steel = shape.rounded_steel_properties().unwrap().unwrap();
-            let core = shape.rounded_core_properties().unwrap();
             let loadings = [
                 (0.0, 0.0),
                 (PI / 2.0, 0.0),
@@ -1244,27 +901,18 @@ mod rounded_tests {
             let references: Vec<_> = loadings
                 .iter()
                 .map(|&(theta, offset)| {
-                    let s = independent(&shape, FiberRegion::Steel, theta, offset);
-                    let c = if core.is_some() {
-                        independent(&shape, FiberRegion::Concrete, theta, offset)
-                    } else {
-                        [0.0; 6]
-                    };
-                    [s[3] + c[3], s[4] + c[4], s[5] + c[5]]
+                    let values = independent(&shape, FiberRegion::Steel, theta, offset);
+                    [values[3], values[4], values[5]]
                 })
                 .collect();
-            let norm_n = steel.area * 235.0 + core.map_or(0.0, |p| p.area * 24.0);
+            let norm_n = steel.area * 235.0;
             for divisions in [4, 40, 2560] {
                 let fibers =
                     plastic_fibers_at(&shape, &strengths, dim / divisions as f64, ring).unwrap();
                 let mut max_i_error = 0.0_f64;
-                for (region, p) in [
-                    (FiberRegion::Steel, Some(steel)),
-                    (FiberRegion::Concrete, core),
-                ] {
-                    let Some(p) = p else {
-                        continue;
-                    };
+                {
+                    let p = steel;
+                    let region = FiberRegion::Steel;
                     let moments = fibers.iter().filter(|f| f.region == region).fold(
                         [0.0; 3],
                         |mut sum, f| {
@@ -1332,7 +980,7 @@ mod rounded_tests {
             Some(f64::INFINITY),
             Some(201.0),
         ] {
-            let shape = SectionShape::CftBox {
+            let shape = SectionShape::SteelBox {
                 height: 400.0,
                 width: 400.0,
                 thick: 10.0,
@@ -1383,34 +1031,6 @@ mod rounded_tests {
                 flange_thick: 12.0,
                 root_r: Some(13.0),
             },
-            SectionShape::CftBox {
-                height: 400.0,
-                width: 400.0,
-                thick: 10.0,
-                horizontal_thick: 10.0,
-                corner_r: Some(0.0),
-            },
-            SectionShape::CftBox {
-                height: 400.0,
-                width: 400.0,
-                thick: 10.0,
-                horizontal_thick: 10.0,
-                corner_r: Some(30.0),
-            },
-            SectionShape::CftBox {
-                height: 500.0,
-                width: 300.0,
-                thick: 10.0,
-                horizontal_thick: 10.0,
-                corner_r: Some(0.0),
-            },
-            SectionShape::CftBox {
-                height: 500.0,
-                width: 300.0,
-                thick: 10.0,
-                horizontal_thick: 10.0,
-                corner_r: Some(30.0),
-            },
         ] {
             let dim = max_dimension(&shape);
             let loads = [
@@ -1421,13 +1041,8 @@ mod rounded_tests {
             let reference: Vec<_> = loads
                 .iter()
                 .map(|&(theta, offset)| {
-                    let s = independent(&shape, FiberRegion::Steel, theta, offset);
-                    let c = if matches!(shape, SectionShape::CftBox { .. }) {
-                        independent(&shape, FiberRegion::Concrete, theta, offset)
-                    } else {
-                        [0.0; 6]
-                    };
-                    [s[3] + c[3], s[4] + c[4], s[5] + c[5]]
+                    let values = independent(&shape, FiberRegion::Steel, theta, offset);
+                    [values[3], values[4], values[5]]
                 })
                 .collect();
             let target = dim / 2560.0;

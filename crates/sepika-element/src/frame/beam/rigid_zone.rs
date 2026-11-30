@@ -147,10 +147,7 @@ fn max_orth_face(
     lf_max
 }
 
-/// 節点 `node` に集合する柱・大梁がすべて RC/SRC 系か。
-///
-/// 柱・大梁以外と二次部材は判定の対象外。
-fn all_rc_src_at(model: &Model, node: sepika_core::ids::NodeId, adjacency: &NodeAdjacency) -> bool {
+fn all_rc_at(model: &Model, node: sepika_core::ids::NodeId, adjacency: &NodeAdjacency) -> bool {
     adjacency.indices_at(node).iter().all(|&ei| {
         let e = &model.elements[ei];
         e.kind != sepika_core::model::ElementKind::Beam
@@ -228,8 +225,8 @@ fn rigid_zone_with_adjacency(
     };
 
     let (mut length_i, mut length_j) = (
-        lambda(lf_i, all_rc_src_at(model, node_i, adjacency)),
-        lambda(lf_j, all_rc_src_at(model, node_j, adjacency)),
+        lambda(lf_i, all_rc_at(model, node_i, adjacency)),
+        lambda(lf_j, all_rc_at(model, node_j, adjacency)),
     );
 
     let len = ((cj[0] - ci[0]).powi(2) + (cj[1] - ci[1]).powi(2) + (cj[2] - ci[2]).powi(2)).sqrt();

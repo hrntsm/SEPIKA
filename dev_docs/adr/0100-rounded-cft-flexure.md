@@ -1,6 +1,6 @@
 # 角形CFTの許容・終局曲げで同じ角部材料領域を積分する
 
-Status: accepted
+Status: superseded by ADR-0183
 
 ## 判断
 

@@ -1004,7 +1004,7 @@ fn generate_stories_impl(
 /// - 階の種別: 対象部材の種別ごとの本数の最多（[`StoryStructure::majority`]）。
 fn assign_story_structures(model: &Model, node_story: &[Option<StoryId>], stories: &mut [Story]) {
     use sepika_core::model::StoryStructure;
-    let mut counts: std::collections::HashMap<StoryId, (usize, usize, usize)> =
+    let mut counts: std::collections::HashMap<StoryId, (usize, usize)> =
         std::collections::HashMap::with_capacity(stories.len());
     for e in &model.elements {
         if !e.kind.is_weight_frame() || e.nodes.len() < 2 {
@@ -1027,12 +1027,11 @@ fn assign_story_structures(model: &Model, node_story: &[Option<StoryId>], storie
         )) {
             StoryStructure::Rc => slot.0 += 1,
             StoryStructure::S => slot.1 += 1,
-            StoryStructure::Src => slot.2 += 1,
         }
     }
     for story in stories.iter_mut() {
-        let (n_rc, n_s, n_src) = counts.get(&story.id).copied().unwrap_or_default();
-        story.structure = StoryStructure::majority(n_rc, n_s, n_src);
+        let (n_rc, n_s) = counts.get(&story.id).copied().unwrap_or_default();
+        story.structure = StoryStructure::majority(n_rc, n_s);
     }
 }
 

@@ -409,24 +409,11 @@ pub(super) fn breakdown_with(
 }
 
 /// 部材の剛性算定で適用される割増し率を、モデルと要素データから求める。
-/// 床板の協力剛性が未確定、またはSRC材料が不正なときは理由付きエラー。
+/// 床板の協力剛性が未確定のときは理由付きエラー。
 pub fn stiffness_breakdown(
     model: &Model,
     data: &sepika_core::model::ElementData,
 ) -> Result<StiffnessBreakdown, String> {
-    if model
-        .element_section(data)
-        .and_then(|s| s.shape.as_ref())
-        .is_some_and(|shape| {
-            matches!(
-                shape,
-                sepika_core::section_shape::SectionShape::SrcBeamRect { .. }
-                    | sepika_core::section_shape::SectionShape::SrcColumnRect { .. }
-            )
-        })
-    {
-        composite_props_of(model, data)?;
-    }
     if data.nodes.len() < 2 {
         return Ok(StiffnessBreakdown::default());
     }
@@ -458,93 +445,9 @@ pub fn is_elastic_wall_girder(model: &Model, data: &sepika_core::model::ElementD
         && stiffness_breakdown(model, data).is_ok_and(|b| b.wall_girder > 1.0)
 }
 
-/// SRC/CFT 等価性能。対象外は `Ok(None)`、材料や断面性能の不正は理由付きエラー。
-pub fn composite_props_of(
-    model: &Model,
-    data: &sepika_core::model::ElementData,
-) -> Result<Option<sepika_core::section_shape::CompositeProps>, String> {
-    composite_props_for_member(model, data)
-        .map_err(|(issue, section)| issue.member_message(data.id, &section.name))
-}
-
-enum CompositePropsIssue {
-    MissingPrimaryMaterial,
-    Invalid(String),
-}
-
-impl CompositePropsIssue {
-    fn reason(&self) -> &str {
-        match self {
-            Self::MissingPrimaryMaterial => "SRC/CFT 主材料が未割当です",
-            Self::Invalid(reason) => reason,
-        }
-    }
-
-    fn member_message(&self, id: sepika_core::ids::ElemId, section_name: &str) -> String {
-        let reason = self.reason();
-        match self {
-            Self::MissingPrimaryMaterial => {
-                format!("部材 ID {} の断面「{section_name}」の {reason}", id.0)
-            }
-            Self::Invalid(_) => format!("部材 ID {} の断面「{section_name}」: {reason}", id.0),
-        }
-    }
-}
-
-fn composite_props_for_member<'a>(
-    model: &'a Model,
-    data: &sepika_core::model::ElementData,
-) -> Result<
-    Option<sepika_core::section_shape::CompositeProps>,
-    (CompositePropsIssue, &'a sepika_core::model::Section),
-> {
-    let Some(sec) = data.section.and_then(|sid| model.sections.get(sid.index())) else {
-        return Ok(None);
-    };
-    let Some(shape) = sec.shape.as_ref() else {
-        return Ok(None);
-    };
-    let Some(mat) = model.element_material(data) else {
-        if matches!(
-            shape,
-            sepika_core::section_shape::SectionShape::SrcBeamRect { .. }
-                | sepika_core::section_shape::SectionShape::SrcColumnRect { .. }
-                | sepika_core::section_shape::SectionShape::CftBox { .. }
-                | sepika_core::section_shape::SectionShape::CftPipe { .. }
-        ) {
-            return Err((CompositePropsIssue::MissingPrimaryMaterial, sec));
-        }
-        return Ok(None);
-    };
-    composite_props_with(sec, mat, model.element_steel_material(data))
-        .map_err(|reason| (CompositePropsIssue::Invalid(reason), sec))
-}
-
-/// CFT の等価断面が使えない場合、部材を含まない理由と部材付き診断をこの順で返す。
-pub fn cft_equivalent_input_issue(
-    data: &sepika_core::model::ElementData,
-    model: &Model,
-) -> Option<(String, String)> {
-    model
-        .element_section(data)
-        .filter(|section| section.is_cft())?;
-    match composite_props_for_member(model, data) {
-        Ok(Some(_)) => None,
-        Ok(None) => {
-            let reason = String::from("CFT の等価断面性能が未算定です");
-            Some((reason.clone(), reason))
-        }
-        Err((issue, section)) => Some((
-            issue.reason().into(),
-            issue.member_message(data.id, &section.name),
-        )),
-    }
-}
-
-pub(super) fn validate_composite_material(
+pub(super) fn validate_rc_concrete_material(
     shape: &sepika_core::section_shape::SectionShape,
     mat: &sepika_core::model::Material,
-    steel: Option<&sepika_core::model::Material>,
 ) -> Result<(), String> {
     use sepika_core::section_shape::SectionShape;
     if matches!(
@@ -552,72 +455,11 @@ pub(super) fn validate_composite_material(
         SectionShape::RcBeamRect { .. }
             | SectionShape::RcColumnRect { .. }
             | SectionShape::RcColumnCircle { .. }
-            | SectionShape::SrcBeamRect { .. }
-            | SectionShape::SrcColumnRect { .. }
-            | SectionShape::CftBox { .. }
-            | SectionShape::CftPipe { .. }
     ) && !mat.fc.is_some_and(|fc| fc.is_finite() && fc > 0.0)
     {
-        return Err("RC/SRC/CFT 断面のコンクリート Fc が未設定または不正です".into());
-    }
-    if matches!(
-        shape,
-        SectionShape::CftBox { .. } | SectionShape::CftPipe { .. }
-    ) {
-        shape.rounded_steel_properties()?;
-        shape.try_cft_core_props()?;
-        let Some(steel) = steel else {
-            return Err("CFT 断面の鋼管材料が未設定です".into());
-        };
-        if steel.category != sepika_core::model::MaterialCategory::Steel {
-            return Err("CFT 断面の鋼管材料が鋼材ではありません".into());
-        }
-        if !steel.young.is_finite() || steel.young <= 0.0 {
-            return Err("CFT 断面の鋼管ヤング係数 E が未設定または不正です".into());
-        }
-        if !steel.poisson.is_finite() {
-            return Err("CFT 断面の鋼管ポアソン比 ν が不正です".into());
-        }
+        return Err("RC 断面のコンクリート Fc が未設定または不正です".into());
     }
     Ok(())
-}
-
-pub(super) fn composite_props_with(
-    sec: &sepika_core::model::Section,
-    mat: &sepika_core::model::Material,
-    steel: Option<&sepika_core::model::Material>,
-) -> Result<Option<sepika_core::section_shape::CompositeProps>, String> {
-    use sepika_core::section_shape::SectionShape;
-    let Some(shape) = sec.shape.as_ref() else {
-        return Ok(None);
-    };
-    match shape {
-        SectionShape::SrcBeamRect { .. } | SectionShape::SrcColumnRect { .. } => {
-            if !mat.fc.is_some_and(|fc| fc.is_finite() && fc > 0.0) {
-                return Err("SRC の Fc は設定済みの正の有限値が必要です".into());
-            }
-            shape.src_equivalent_props(mat.young, mat.poisson, mat.shear_modulus())
-        }
-        SectionShape::CftBox { .. } | SectionShape::CftPipe { .. } => {
-            validate_composite_material(shape, mat, steel)?;
-            let fc = mat.fc.ok_or_else(|| "CFT の Fc が未設定です".to_string())?;
-            let gamma_c = sepika_core::units::concrete_unit_weight_kn_m3(
-                fc,
-                mat.concrete_class,
-                sepika_core::units::ConcreteComposition::Plain,
-            );
-            let steel = steel.ok_or_else(|| "CFT 断面の鋼管材料が未設定です".to_string())?;
-            shape.try_cft_equivalent_props(
-                steel.young,
-                steel.poisson,
-                steel.shear_modulus(),
-                fc,
-                gamma_c,
-                sec.resolved_j()?,
-            )
-        }
-        _ => Ok(None),
-    }
 }
 
 /// 自部材（両端節点 n0, n1）が壁エレメントモデルの上辺・下辺大梁かどうかを判定する。

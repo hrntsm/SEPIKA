@@ -262,7 +262,7 @@ fn add_contact(
     };
     if !matches!(
         sepika_core::structure_kind::structure_kind_of(Some(sec), structure.map(|m| m.category)),
-        super::StructureKind::Rc | super::StructureKind::Src
+        super::StructureKind::Rc
     ) {
         return Ok(());
     }
@@ -290,9 +290,7 @@ fn add_contact(
         (span[0].max(span[1]) * len).min(end),
     ];
     let (width_mm, d) = match sec.shape {
-        Some(SectionShape::RcBeamRect { b, d, .. } | SectionShape::SrcBeamRect { b, d, .. }) => {
-            (b, d)
-        }
+        Some(SectionShape::RcBeamRect { b, d, .. }) => (b, d),
         _ => (sec.width, sec.depth),
     };
     if !width_mm.is_finite() || width_mm <= 0.0 || !d.is_finite() || d <= 0.0 {
@@ -360,10 +358,7 @@ fn add_contact(
             format!("支持材 {support:?}: 水平幾何判定の許容差内でも高さが一定でない梁の接触型枠は未対応です")
         });
     }
-    if !matches!(
-        sec.shape,
-        Some(SectionShape::RcBeamRect { .. } | SectionShape::SrcBeamRect { .. })
-    ) {
+    if !matches!(sec.shape, Some(SectionShape::RcBeamRect { .. })) {
         return Err(format!(
             "支持材 {support:?}: 一定矩形断面以外の接触型枠は未対応です"
         ));

@@ -1696,7 +1696,6 @@ mod tests {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }
     }
@@ -1891,8 +1890,6 @@ mod tests {
         ]
         .into_iter()
         .map(|(id, section, span)| WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             id: WallPlateId(id),
             shape: WallPlateShape::Attached {
                 anchor: RegionAnchor::Line {

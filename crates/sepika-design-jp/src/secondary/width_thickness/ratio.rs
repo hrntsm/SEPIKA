@@ -79,26 +79,12 @@ pub fn max_width_thickness(shape: &SectionShape) -> Option<f64> {
             thick,
         } => ratio(leg_a.max(leg_b), thick),
         SectionShape::SteelPipe { .. } => None,
-        SectionShape::CftBox {
-            height,
-            width,
-            thick,
-            horizontal_thick,
-            ..
-        } => {
-            let hi = ratio(height - 2.0 * horizontal_thick, thick)?;
-            let wi = ratio(width - 2.0 * thick, horizontal_thick)?;
-            Some(hi.max(wi))
-        }
-        SectionShape::CftPipe { .. } => None,
         SectionShape::SteelFlatBar { .. }
         | SectionShape::SteelRoundBar { .. }
         | SectionShape::SteelLipChannel { .. }
         | SectionShape::RcBeamRect { .. }
         | SectionShape::RcColumnRect { .. }
         | SectionShape::RcColumnCircle { .. }
-        | SectionShape::SrcBeamRect { .. }
-        | SectionShape::SrcColumnRect { .. }
         | SectionShape::RcWall { .. }
         | SectionShape::RcSlab { .. } => None,
     }

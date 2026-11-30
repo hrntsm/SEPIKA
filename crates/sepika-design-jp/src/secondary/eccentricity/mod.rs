@@ -73,7 +73,6 @@ pub(crate) mod test_support {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         };
         let sec_right = Section {
@@ -103,7 +102,6 @@ pub(crate) mod test_support {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         };
 

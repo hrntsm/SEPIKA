@@ -79,19 +79,6 @@ fn rect_column_rebar() -> RcRectColumnRebar {
     }
 }
 
-fn src_beam() -> SectionShape {
-    SectionShape::SrcBeamRect {
-        b: 600.0,
-        d: 700.0,
-        rebar: beam_rebar(),
-        steel_height: 300.0,
-        steel_width: 150.0,
-        steel_web_thick: 10.0,
-        steel_flange_thick: 16.0,
-        steel_manufacture: Default::default(),
-    }
-}
-
 #[test]
 fn rebar_edits_preserve_properties_and_update_design_and_fiber_inputs() {
     use FrameSectionUse::{Column, Girder};
@@ -134,22 +121,6 @@ fn rebar_edits_preserve_properties_and_update_design_and_fiber_inputs() {
             12,
             16,
         ),
-        (src_beam(), Girder, 7, 9),
-        (
-            SrcColumnRect {
-                b: 600.0,
-                d: 700.0,
-                rebar: rect_column_rebar(),
-                steel_height: 300.0,
-                steel_width: 150.0,
-                steel_web_thick: 10.0,
-                steel_flange_thick: 16.0,
-                steel_manufacture: Default::default(),
-            },
-            Column,
-            12,
-            14,
-        ),
     ] {
         original.validate_rebar().unwrap();
         let mut model = model_with_direct_section_properties(&original, frame_use);
@@ -159,11 +130,11 @@ fn rebar_edits_preserve_properties_and_update_design_and_fiber_inputs() {
 
         let mut edited = original;
         match &mut edited {
-            RcBeamRect { rebar, .. } | SrcBeamRect { rebar, .. } => {
+            RcBeamRect { rebar, .. } => {
                 rebar.top = vec![5];
                 rebar.stirrup.pitch = 100.0;
             }
-            RcColumnRect { rebar, .. } | SrcColumnRect { rebar, .. } => {
+            RcColumnRect { rebar, .. } => {
                 rebar.x = vec![5];
                 rebar.hoop.pitch = 100.0;
             }
@@ -187,10 +158,10 @@ fn rebar_edits_preserve_properties_and_update_design_and_fiber_inputs() {
         ] {
             shape.validate_rebar().unwrap();
             let (main_area_mm2, positions) = match shape {
-                RcBeamRect { b, d, rebar } | SrcBeamRect { b, d, rebar, .. } => {
+                RcBeamRect { b, d, rebar } => {
                     (rebar.total_main_area(), rebar.bar_positions(*b, *d))
                 }
-                RcColumnRect { b, d, rebar } | SrcColumnRect { b, d, rebar, .. } => {
+                RcColumnRect { b, d, rebar } => {
                     (rebar.total_main_area(), rebar.bar_positions(*b, *d))
                 }
                 RcColumnCircle { d, rebar } => (rebar.total_main_area(), rebar.bar_positions(*d)),
@@ -206,29 +177,17 @@ fn rebar_edits_preserve_properties_and_update_design_and_fiber_inputs() {
 #[test]
 fn changing_section_kind_dimensions_or_use_redefines_properties() {
     use FrameSectionUse::Girder;
-    let original = src_beam();
-    for changed_dimension in 0..6 {
+    let original = SectionShape::RcBeamRect {
+        b: 600.0,
+        d: 700.0,
+        rebar: beam_rebar(),
+    };
+    for changed_dimension in 0..2 {
         let mut edited = original.clone();
-        let SectionShape::SrcBeamRect {
-            b,
-            d,
-            steel_height,
-            steel_width,
-            steel_web_thick,
-            steel_flange_thick,
-            ..
-        } = &mut edited
-        else {
+        let SectionShape::RcBeamRect { b, d, .. } = &mut edited else {
             unreachable!();
         };
-        *[
-            b,
-            d,
-            steel_height,
-            steel_width,
-            steel_web_thick,
-            steel_flange_thick,
-        ][changed_dimension] += 1.0;
+        *[b, d][changed_dimension] += 1.0;
         edited.validate_rebar().unwrap();
 
         let mut model = model_with_direct_section_properties(&original, Girder);
@@ -241,7 +200,7 @@ fn changing_section_kind_dimensions_or_use_redefines_properties() {
     }
 
     let rc_beam = SectionShape::RcBeamRect {
-        b: 600.0,
+        b: 650.0,
         d: 700.0,
         rebar: beam_rebar(),
     };

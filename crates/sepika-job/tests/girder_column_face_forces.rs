@@ -192,19 +192,6 @@ fn 非正方柱の方位とコンクリート外周から実柱面力を取得�
             },
             true,
         ),
-        (
-            SectionShape::SrcColumnRect {
-                b: 400.0,
-                d: 600.0,
-                rebar,
-                steel_height: 400.0,
-                steel_width: 200.0,
-                steel_web_thick: 10.0,
-                steel_flange_thick: 16.0,
-                steel_manufacture: Default::default(),
-            },
-            true,
-        ),
     ] {
         for (reference, expected_mm) in [
             ([1.0, 0.0, 0.0], 300.0),
@@ -238,9 +225,6 @@ fn 非正方柱の方位とコンクリート外周から実柱面力を取得�
             if is_concrete {
                 model.sections[0].rebar_material = Some(MaterialId(2));
                 model.sections[0].shear_rebar_material = Some(MaterialId(2));
-            }
-            if matches!(shape, SectionShape::SrcColumnRect { .. }) {
-                model.sections[0].steel_material = Some(MaterialId(0));
             }
             model.elements[0].local_axis.ref_vector = reference;
             let result = solve(model);

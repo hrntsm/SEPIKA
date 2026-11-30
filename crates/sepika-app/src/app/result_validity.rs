@@ -39,7 +39,6 @@ pub(super) fn decode_recorded_input(
                 bool,
                 sepika_design_jp::BondMethod,
                 sepika_design_jp::QdMethod,
-                bool,
                 Option<(ResultInputKey, Option<Vec<u8>>)>,
             );
             let (
@@ -48,7 +47,6 @@ pub(super) fn decode_recorded_input(
                 rc_damage_control,
                 bond_method,
                 qd_method,
-                _src_holding_reviewed,
                 source,
             ): DesignInput = rmp_serde::from_slice(bytes).map_err(unavailable)?;
             let source = source.map(|(key, input)| {
@@ -99,9 +97,6 @@ pub struct HoldingEvaluationInput {
     pub point: sepika_solver::nonlinear::pushover::story_response::EvaluationPoint,
     pub conditions: AnalysisSettings,
     pub run: sepika_solver::nonlinear::pushover::PushoverResult,
-    #[serde(default)]
-    pub(crate) src_confirmation:
-        Option<super::actions::design::src_holding::SrcHoldingConfirmation>,
 }
 
 #[derive(Clone, Debug)]
@@ -121,8 +116,6 @@ pub struct HoldingCapacitySource {
     pub ds_mechanism: sepika_solver::nonlinear::pushover::MechanismType,
     pub ds_conditions: AnalysisSettings,
     pub capacity_conditions: AnalysisSettings,
-    pub src_both_directions_ok: Option<bool>,
-    pub src_sign: Option<sepika_solver::nonlinear::pushover::PushoverSign>,
 }
 
 pub(crate) const INVALID_CHECK_COMPONENTS: &str =
@@ -220,7 +213,6 @@ impl ResultsBundle {
             || !self.panel_moments.is_empty()
             || self.pushover_x.is_some()
             || self.pushover_y.is_some()
-            || !self.src_pushover_negative.is_empty()
             || !self.holding_evaluations.is_empty()
             || self.time_history.is_some()
             || !self.time_histories.is_empty()
@@ -687,13 +679,14 @@ impl App {
         purpose: sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose,
     ) -> Result<(), String> {
         use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
-        use sepika_solver::nonlinear::pushover::PushoverSign;
-        if sign == PushoverSign::Positive {
-            self.require_result_input(ResultInputKey::Pushover(dir))?;
+        self.require_result_input(ResultInputKey::Pushover(dir))?;
+        let po = self
+            .pushover_for(dir)
+            .ok_or("対象方向の増分解析結果がありません")?;
+        let conditions = self.core.analysis_cfg;
+        if self::holding_run_sign(po) != sign {
+            return Err("対象方向・符号の増分解析結果がありません".into());
         }
-        let (conditions, po) = self
-            .src_latest_pushover(dir, sign)
-            .ok_or("対象方向・符号の増分解析結果がありません")?;
         let point = if purpose == EvaluationPurpose::Ds {
             &po.ds_evaluation
         } else {
@@ -711,20 +704,7 @@ impl App {
         po.confirmed_response(&point, purpose)?;
         let mut run = po.clone();
         if let Some(history) = &mut run.confirmed_history {
-            if run
-                .wall_run
-                .as_ref()
-                .is_some_and(|id| !id.src_wall_elements.is_empty())
-            {
-                history.retain(|r| r.step <= point.step);
-                for record in history.iter_mut().filter(|record| record.step < point.step) {
-                    record.members.clear();
-                    record.cuts.clear();
-                    record.src_frame_faces.clear();
-                }
-            } else {
-                history.retain(|r| r.step == point.step);
-            }
+            history.retain(|r| r.step == point.step);
         }
         if let Some(history) = &mut run.wall_history {
             history.retain(|r| r.step == point.step);
@@ -738,7 +718,6 @@ impl App {
             point,
             conditions,
             run,
-            src_confirmation: None,
         };
         self.core
             .scoped
@@ -908,36 +887,7 @@ impl App {
         }
     }
 
-    pub(super) fn src_wall_holding_reviewed(&self, seismic_combination: bool) -> bool {
-        seismic_combination
-            && self
-                .core
-                .model
-                .wall_plates
-                .iter()
-                .any(|p| p.src_wall_detailing_confirmed)
-            && self.src_holding_results().is_ok()
-    }
-
     fn design_input(&self, source: Option<ResultInputKey>) -> Vec<u8> {
-        let baseline = self.design_input_without_route21(source.clone());
-        let Some(ResultInputKey::Combo(combo)) = source else {
-            return baseline;
-        };
-        if !self.has_route21_registrations(&combo) {
-            return baseline;
-        }
-        let route_source = self.route21_source(&combo, &baseline);
-        let mut registrations: Vec<_> = route_source
-            .as_ref()
-            .into_iter()
-            .flat_map(|source| self.route21_registrations(source))
-            .collect();
-        registrations.sort_unstable_by_key(|record| record.elem.0);
-        rmp_serde::to_vec_named(&(baseline, registrations)).expect("SRC柱ルート2-1検定入力の直列化")
-    }
-
-    pub(super) fn design_input_without_route21(&self, source: Option<ResultInputKey>) -> Vec<u8> {
         let state = match &source {
             Some(ResultInputKey::Static(key)) => {
                 let id = match key {
@@ -978,11 +928,6 @@ impl App {
             (key, input)
         });
         let mut model = self.calculation_model();
-        if term {
-            model
-                .src_joint_hoops
-                .clone_from(&self.core.model.src_joint_hoops);
-        }
         if seismic_combination
             && !self.core.analysis_cfg.rc_damage_control
             && self.core.analysis_cfg.qd_method != sepika_design_jp::QdMethod::Qd2
@@ -1002,7 +947,6 @@ impl App {
             self.core.analysis_cfg.rc_damage_control,
             self.core.analysis_cfg.bond_method,
             self.core.analysis_cfg.qd_method,
-            self.src_wall_holding_reviewed(seismic_combination),
             source,
         ))
         .expect("検定入力の直列化")

@@ -2,15 +2,29 @@ use super::*;
 use sepika_core::ids::LoadCaseId;
 use sepika_core::model::{LoadCase, LoadCaseKind, LoadCombination, Model};
 
+fn set_rc_section(model: &mut Model) {
+    use sepika_core::section_shape::{RcRectColumnRebar, RebarSize, RectColumnHoop, SectionShape};
+    model.sections[0].shape = Some(SectionShape::RcColumnRect {
+        b: 100.0,
+        d: 100.0,
+        rebar: RcRectColumnRebar {
+            main_dia: RebarSize::DiameterMm(10.0),
+            x: vec![2],
+            y: vec![2],
+            cover: 15.0,
+            hoop: RectColumnHoop {
+                dia: RebarSize::DiameterMm(6.0),
+                pitch: 100.0,
+                legs_x: 2,
+                legs_y: 2,
+            },
+        },
+    });
+}
+
 fn fixture() -> (Model, Vec<Vec<(ElemId, MemberForces)>>) {
     let mut model = super::tests::axial_column(-150000.0, false, [1.0, 0.0, 0.0]);
-    model.sections[0].shape = Some(sepika_core::section_shape::SectionShape::CftBox {
-        height: 100.0,
-        width: 100.0,
-        thick: 5.0,
-        horizontal_thick: 5.0,
-        corner_r: Some(0.0),
-    });
+    set_rc_section(&mut model);
     let model = Model {
         load_cases: [
             LoadCaseKind::Dead,
@@ -223,21 +237,19 @@ fn actual_vertical_column_frame_gravity_preserves_compression_and_tension_in_all
         for reversed in [false, true] {
             for axis in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
                 let mut model = super::tests::axial_column(load, reversed, axis);
-                model.sections[0].shape = Some(sepika_core::section_shape::SectionShape::CftBox {
-                    height: 100.0,
-                    width: 100.0,
-                    thick: 5.0,
-                    horizontal_thick: 5.0,
-                    corner_r: Some(0.0),
-                });
-                let mut steel = model.materials[0].clone();
-                steel.id = sepika_core::ids::MaterialId(1);
-                model.sections[0].steel_material = Some(steel.id);
+                set_rc_section(&mut model);
+                let mut rebar = model.materials[0].clone();
+                rebar.id = sepika_core::ids::MaterialId(1);
+                rebar.name = "SD345".into();
+                rebar.category = sepika_core::model::MaterialCategory::Rebar;
+                rebar.fy = Some(345.0);
+                model.sections[0].rebar_material = Some(rebar.id);
+                model.sections[0].shear_rebar_material = Some(rebar.id);
                 model.materials[0].category = sepika_core::model::MaterialCategory::Concrete;
                 model.materials[0].young = 25000.0;
                 model.materials[0].fc = Some(24.0);
                 model.materials[0].fy = None;
-                model.materials.push(steel);
+                model.materials.push(rebar);
                 model.load_cases.push(LoadCase {
                     origin: Default::default(),
                     id: LoadCaseId(1),

@@ -1,10 +1,9 @@
 use sepika_core::dof::{Dof6Mask, DofMap};
-use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId};
+use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
 use sepika_core::model::{
-    AnalysisKind, ElementKind, EndCondition, LoadCase, LoadCaseKind, MassMethod, MaterialCategory,
-    Model, Node,
+    AnalysisKind, ElementKind, EndCondition, MassMethod, MaterialCategory, Model,
 };
-use sepika_core::section_shape::{SectionShape, SrcHManufacture};
+use sepika_core::section_shape::SectionShape;
 use sepika_element::behavior::{Ctx, ElementBehavior, LocalMat, LocalVec, MassOption};
 use sepika_element::factory::StrengthBasis;
 use sepika_element::frame::{beam::BeamElement, fiber::FiberBeam};
@@ -18,7 +17,6 @@ use sepika_solver::dynamic::timehistory::{
 };
 
 const LENGTH_MM: f64 = 3000.0;
-const SRC_MASS_T: f64 = 1.3766168875202032;
 
 #[path = "support/wall_side_column.rs"]
 mod wall_side_column_fixture;
@@ -283,20 +281,17 @@ fn wall_connection_gate_accepts_ordinary_frames_and_rejects_steel_walls() {
     ));
 }
 
-fn src_fixture(count: u32, steel_height: f64) -> Model {
-    let shape = SectionShape::SrcColumnRect {
-        b: 300.0,
-        d: 600.0,
-        rebar: rebar(count),
-        steel_height,
-        steel_width: 100.0,
-        steel_web_thick: 6.0,
-        steel_flange_thick: 9.0,
-        steel_manufacture: SrcHManufacture::BuiltUp,
-    };
-    let mut model = fixture(Some(shape), MaterialCategory::Concrete);
-    model.materials[2].name = "SS400".into();
-    model
+const RC_MASS_T: f64 = 180_000.0 * 24.0 / 9.80665e9 * LENGTH_MM;
+
+fn mass_column() -> Model {
+    fixture(
+        Some(SectionShape::RcColumnRect {
+            b: 300.0,
+            d: 600.0,
+            rebar: rebar(4),
+        }),
+        MaterialCategory::Concrete,
+    )
 }
 
 fn assert_mass(matrix: &LocalMat, expected_t: f64, opt: MassOption) {
@@ -372,51 +367,13 @@ fn geometry_and_adopted_density_are_independent_mass_oracles_for_all_frame_forms
         MaterialCategory::Concrete,
     );
     verify_direct_and_public(&rc, 180000.0 * 24.0 / 9.80665e9 * LENGTH_MM);
-    let src = src_fixture(0, 400.0);
-    verify_direct_and_public(&src, SRC_MASS_T);
-    assert!((SRC_MASS_T - 1.296).abs() > 0.01);
-    assert!((SRC_MASS_T - 1.3522176).abs() > 0.01);
-    for thick in [10.0, 20.0] {
-        let cft = fixture(
-            Some(SectionShape::CftBox {
-                height: 600.0,
-                width: 300.0,
-                thick,
-                horizontal_thick: thick,
-                corner_r: Some(0.0),
-            }),
-            MaterialCategory::Concrete,
-        );
-        let core_area = (600.0 - 2.0 * thick) * (300.0 - 2.0 * thick);
-        let steel_area = 180000.0 - core_area;
-        let mass_t = (steel_area * 7.85e-9 + core_area * 23.0 / 9.80665e9) * LENGTH_MM;
-        verify_direct_and_public(&cft, mass_t);
-    }
     let shapeless = fixture(None, MaterialCategory::Steel);
     verify_direct_and_public(&shapeless, 12345.0 * 7.85e-9 * LENGTH_MM);
 }
 
 #[test]
-fn reinforcement_and_src_steel_area_do_not_change_inclusive_mass() {
-    for count in [0, 2, 4] {
-        let rc = fixture(
-            Some(SectionShape::RcColumnRect {
-                b: 300.0,
-                d: 600.0,
-                rebar: rebar(count),
-            }),
-            MaterialCategory::Concrete,
-        );
-        verify_direct_and_public(&rc, 180000.0 * 24.0 / 9.80665e9 * LENGTH_MM);
-        for h in [200.0, 400.0] {
-            verify_direct_and_public(&src_fixture(count, h), SRC_MASS_T);
-        }
-    }
-}
-
-#[test]
 fn fiber_gauss_points_tangents_history_and_missing_mesh_do_not_supply_mass() {
-    let model = src_fixture(0, 400.0);
+    let model = mass_column();
     let data = &model.elements[0];
     let mut fiber = FiberBeam::with_plastic_zone(
         data,
@@ -461,13 +418,13 @@ fn fiber_gauss_points_tangents_history_and_missing_mesh_do_not_supply_mass() {
     }
     fiber.gauss_points.clear();
     for opt in [MassOption::Lumped, MassOption::Consistent] {
-        assert_mass(&fiber.mass_matrix(opt), SRC_MASS_T, opt);
+        assert_mass(&fiber.mass_matrix(opt), RC_MASS_T, opt);
     }
 }
 
 #[test]
 fn global_mass_projects_fixed_dofs_and_adds_node_mass() {
-    let mut model = src_fixture(0, 400.0);
+    let mut model = mass_column();
     model.nodes[0].restraint = Dof6Mask::FIXED;
     model.nodes[1].mass = Some([0.1, 0.2, 0.3, 0.0, 0.0, 0.0]);
     let dofmap = DofMap::build(&model);
@@ -476,7 +433,7 @@ fn global_mass_projects_fixed_dofs_and_adds_node_mass() {
         .to_dense();
     for d in 0..3 {
         let active = dofmap.active(6 + d).unwrap() as usize;
-        assert!((global[(active, active)] - SRC_MASS_T / 2.0 - 0.1 * (d + 1) as f64).abs() < 1e-12);
+        assert!((global[(active, active)] - RC_MASS_T / 2.0 - 0.1 * (d + 1) as f64).abs() < 1e-12);
     }
 }
 
@@ -510,63 +467,6 @@ fn both_mass_options_reject_invalid_density_with_element_id_and_lumped_only_bypa
     let mut zero = fixture(None, MaterialCategory::Steel);
     zero.materials[0].density = 0.0;
     verify_direct_and_public(&zero, 0.0);
-}
-
-fn constrained(model: &mut Model) {
-    model.nodes[0].restraint = Dof6Mask::FIXED;
-    model.load_cases.push(LoadCase {
-        origin: Default::default(),
-        id: LoadCaseId(0),
-        name: "質量不要".into(),
-        kind: LoadCaseKind::Dead,
-        nodal: vec![],
-        member: vec![],
-    });
-}
-
-#[test]
-fn cft_member_mass_rejects_nonpositive_or_nonfinite_tube_density() {
-    let mut model = fixture(
-        Some(SectionShape::CftBox {
-            height: 600.0,
-            width: 300.0,
-            thick: 10.0,
-            horizontal_thick: 10.0,
-            corner_r: Some(0.0),
-        }),
-        MaterialCategory::Concrete,
-    );
-    let steel = model.sections[0].steel_material.unwrap();
-    assert!(model.element_mass_properties(&model.elements[0]).is_ok());
-    for density in [0.0, -7.85e-9, f64::NAN, f64::INFINITY] {
-        model.materials[steel.index()].density = density;
-        let reason = model
-            .element_mass_properties(&model.elements[0])
-            .unwrap_err();
-        assert!(
-            reason.contains("鋼管材料の密度が不正"),
-            "{density}: {reason}"
-        );
-    }
-}
-
-#[test]
-fn cft_mass_only_failure_allows_static_but_public_dynamic_analyses_return_diagnostics() {
-    let mut model = fixture(
-        Some(SectionShape::CftBox {
-            height: 600.0,
-            width: 300.0,
-            thick: 10.0,
-            horizontal_thick: 10.0,
-            corner_r: Some(0.0),
-        }),
-        MaterialCategory::Concrete,
-    );
-    constrained(&mut model);
-    model.materials[0].density = f64::NAN;
-    assert!(BeamElement::try_new(&model.elements[0], &model).is_ok());
-    assert!(sepika_solver::statics::linear::linear_static_once(&model, LoadCaseId(0)).is_ok());
-    assert_public_dynamic_mass_error(&model);
 }
 
 fn assert_public_dynamic_mass_error(model: &Model) {
@@ -616,7 +516,7 @@ fn assert_public_dynamic_mass_error(model: &Model) {
 
 #[test]
 fn angled_rotated_rigid_and_released_members_preserve_geometry_mass() {
-    let mut model = src_fixture(0, 400.0);
+    let mut model = mass_column();
     model.nodes[1].coord = [1000.0, 2000.0, 2000.0];
     model.elements[0].local_axis.ref_vector = [0.2, 0.7, -0.3];
     model.elements[0].rigid_zone.length_i = 200.0;
@@ -627,13 +527,13 @@ fn angled_rotated_rigid_and_released_members_preserve_geometry_mass() {
         EndCondition::SemiRigid { k_theta: 2.0e8 },
     ] {
         model.elements[0].end_cond[0] = condition;
-        verify_direct_and_public(&model, SRC_MASS_T);
+        verify_direct_and_public(&model, RC_MASS_T);
     }
 }
 
 #[test]
 fn direct_mass_api_retains_errors_instead_of_density_or_zero_fallbacks() {
-    let mut model = src_fixture(0, 400.0);
+    let mut model = mass_column();
     model.materials[0].density = f64::NAN;
     let data = &model.elements[0];
     let beam = BeamElement::try_new(data, &model).unwrap();
@@ -656,30 +556,16 @@ fn direct_mass_api_retains_errors_instead_of_density_or_zero_fallbacks() {
 
 #[test]
 fn public_mass_rejects_invalid_dimensions_radii_and_required_materials_before_factory() {
-    for mutation in 0..5 {
-        let mut model = fixture(
-            Some(SectionShape::CftBox {
-                height: 600.0,
-                width: 300.0,
-                thick: 10.0,
-                horizontal_thick: 10.0,
-                corner_r: Some(0.0),
-            }),
-            MaterialCategory::Concrete,
-        );
+    for mutation in 0..4 {
+        let mut model = mass_column();
         match mutation {
             0 => {
-                if let Some(SectionShape::CftBox { thick, .. }) = &mut model.sections[0].shape {
-                    *thick = 200.0;
+                if let Some(SectionShape::RcColumnRect { b, .. }) = &mut model.sections[0].shape {
+                    *b = 0.0;
                 }
             }
-            1 => {
-                if let Some(SectionShape::CftBox { corner_r, .. }) = &mut model.sections[0].shape {
-                    *corner_r = None;
-                }
-            }
-            2 => model.sections[0].steel_material = None,
-            3 => model.materials[0].fc = None,
+            1 => model.materials[0].density = f64::NAN,
+            2 => model.materials[0].fc = None,
             _ => model.sections[0].material = None,
         }
         let dofmap = DofMap::build(&model);
@@ -772,7 +658,7 @@ fn beam_delegates_share_both_mass_forms_and_reject_the_same_resolver_failure() {
     use sepika_element::wall::side_column::{InPlaneReleasedColumn, ReleaseAxis};
     use sepika_material::uniaxial::Bilinear;
     for invalid in [false, true] {
-        let mut model = src_fixture(0, 400.0);
+        let mut model = mass_column();
         if invalid {
             model.materials[0].density = f64::NAN;
         }
@@ -806,69 +692,11 @@ fn beam_delegates_share_both_mass_forms_and_reject_the_same_resolver_failure() {
                     ))
                     .is_err());
                 } else {
-                    assert_mass(&element.mass_matrix(opt), SRC_MASS_T, opt);
+                    assert_mass(&element.mass_matrix(opt), RC_MASS_T, opt);
                 }
             }
         }
     }
-}
-
-#[test]
-fn src_physical_self_weight_shares_inertial_mass_while_design_dl_distribution_is_preserved() {
-    use sepika_core::model::{LoadCfg, MemberLoadKind};
-    let kind = ElementKind::Beam;
-    let mut model = src_fixture(0, 400.0);
-    model.elements[0].kind = kind;
-    model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
-    let (nodal, member) =
-        sepika_load::self_weight::self_weight_case_content(&model, &LoadCfg::default()).unwrap();
-    assert!(nodal.is_empty());
-    assert_eq!(member.len(), 1);
-    assert_eq!(member[0].dir, [0.0, 0.0, -1.0]);
-    let MemberLoadKind::Distributed { a, b, w1, w2 } = member[0].kind else {
-        panic!("水平線材の等分布自重を期待する")
-    };
-    assert_eq!(a, 0.0);
-    assert_eq!(b, LENGTH_MM);
-    assert!((w1 - 4.2364728).abs() < 1e-12 && (w2 - 4.2364728).abs() < 1e-12);
-    for node in &mut model.nodes {
-        node.coord[2] = 3000.0;
-    }
-    model.nodes.push(Node {
-        id: NodeId(2),
-        coord: [0.0, 0.0, 0.0],
-        restraint: Dof6Mask::FREE,
-        mass: None,
-        story: None,
-        support_spring: None,
-    });
-    model.stories = [0.0, 3000.0]
-        .into_iter()
-        .enumerate()
-        .map(|(i, fl)| {
-            sepika_core::model::Story::new(
-                sepika_core::ids::StoryId(i as u32),
-                format!("{}F", i + 1),
-                Some(fl),
-                Some(0.0),
-            )
-        })
-        .collect();
-    let generated = sepika_load::story_gen::generate_stories_with_opts(
-        &model,
-        &[],
-        true,
-        MassMethod::CorrectedLumped,
-    )
-    .unwrap();
-    let physical_n: f64 = generated
-        .stories
-        .iter()
-        .filter_map(|story| story.dynamic_mass)
-        .map(|mass| mass.mass_equiv_weight_n)
-        .sum();
-    assert!((physical_n - 13500.0).abs() < 1e-8);
-    assert!((physical_n / 9806.65 - SRC_MASS_T).abs() < 1e-12);
 }
 
 #[test]

@@ -20,11 +20,6 @@ pub struct WallSideColumn {
     pub pw: f64,
     /// 帯筋の短期許容引張応力度 [N/mm²]。
     pub w_ft: f64,
-    /// SRC 側柱の内蔵鉄骨によるせん断負担分 `sfs・As` `[N]`（RC 側柱・鉄骨なしは
-    /// 0.0）。`sfs`: 鉄骨の許容せん断応力度、`As`: 側柱内蔵鉄骨のせん断断面積
-    /// （ウェブ全せい×ウェブ厚）。[`rc_wall_shear_check`] の `Qc` に単純加算する
-    /// （下記 doc 参照）。
-    pub steel_shear: f64,
 }
 
 /// RC 造耐震壁のせん断検定の入力。
@@ -90,7 +85,7 @@ pub fn rc_wall_shear_check(inp: &RcWallInput) -> CheckResult {
         .map(|c| {
             let j = 7.0 / 8.0 * c.d_eff;
             let pw_term = (c.pw - 0.002).max(0.0);
-            c.b * j * (1.5 * fs + 0.5 * c.w_ft * pw_term) + c.steel_shear
+            c.b * j * (1.5 * fs + 0.5 * c.w_ft * pw_term)
         })
         .sum();
     let q2 = r * (qw + sum_qc);
@@ -136,14 +131,12 @@ mod tests {
                     d_eff: 500.0,
                     pw: 0.004,
                     w_ft: 195.0,
-                    steel_shear: 0.0,
                 },
                 WallSideColumn {
                     b: 500.0,
                     d_eff: 500.0,
                     pw: 0.004,
                     w_ft: 195.0,
-                    steel_shear: 0.0,
                 },
             ],
             opening: None,
@@ -209,32 +202,5 @@ mod tests {
         let res_n = rc_wall_shear_check(&normal);
         let res_l = rc_wall_shear_check(&light);
         assert!((res_l.ratio() / res_n.ratio() - 1.0 / 0.9).abs() < 1e-9);
-    }
-
-    #[test]
-    fn rc_wall_steel_shear_adds_to_qc() {
-        let mut inp = base_wall_input();
-        inp.side_columns[0].steel_shear = 100_000.0;
-        let res_with_steel = rc_wall_shear_check(&inp);
-        let res_without = rc_wall_shear_check(&base_wall_input());
-        assert!(res_with_steel.ratio() < res_without.ratio());
-
-        let fs = crate::rc::concrete_allowable_shear(inp.fc, false);
-        let q1 = inp.t * inp.l * fs;
-        let le = inp.l_clear;
-        let qw = inp.ps * inp.t * le * inp.w_ft;
-        let sum_qc: f64 = inp
-            .side_columns
-            .iter()
-            .map(|c| {
-                let j = 7.0 / 8.0 * c.d_eff;
-                let pw_term = (c.pw - 0.002).max(0.0);
-                c.b * j * (1.5 * fs + 0.5 * c.w_ft * pw_term) + c.steel_shear
-            })
-            .sum();
-        let q2 = qw + sum_qc;
-        let qa = q1.max(q2);
-        let expected_ratio = inp.q_design.abs() / qa;
-        assert!((res_with_steel.ratio() - expected_ratio).abs() < 1e-6);
     }
 }

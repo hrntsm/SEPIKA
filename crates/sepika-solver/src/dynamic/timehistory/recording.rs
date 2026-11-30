@@ -852,7 +852,6 @@ mod tests {
                 material: Some(MaterialId(0)),
                 rebar_material: None,
                 shear_rebar_material: None,
-                steel_material: None,
                 property_basis: Default::default(),
             }],
             materials: vec![Material {

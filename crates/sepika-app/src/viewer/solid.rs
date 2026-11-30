@@ -70,15 +70,13 @@ fn face_shade(quad: &[[f32; 3]; 4]) -> f32 {
     0.45 + 0.55 * (n[2].abs() / len)
 }
 
-/// 断面の基本色。RC/SRC 系はコンクリートのグレー、鋼・CFT 系はスチールブルー。
+/// 断面の基本色。RC 系はコンクリートのグレー、鋼はスチールブルー。
 fn base_color(shape: Option<&SectionShape>) -> egui::Color32 {
     match shape {
         Some(
             SectionShape::RcBeamRect { .. }
             | SectionShape::RcColumnRect { .. }
             | SectionShape::RcColumnCircle { .. }
-            | SectionShape::SrcBeamRect { .. }
-            | SectionShape::SrcColumnRect { .. }
             | SectionShape::RcWall { .. }
             | SectionShape::RcSlab { .. },
         ) => theme::GRAY_300,
@@ -193,9 +191,7 @@ pub(super) fn section_outline(sec: &Section) -> Option<Vec<[f64; 2]>> {
                 [h - tf, -b],
             ]
         }
-        SectionShape::SteelPipe { outer_dia, .. } | SectionShape::CftPipe { outer_dia, .. } => {
-            circle_outline(*outer_dia)
-        }
+        SectionShape::SteelPipe { outer_dia, .. } => circle_outline(*outer_dia),
         SectionShape::SteelFlatBar { width, thick } => rect_outline(*thick, *width),
         SectionShape::SteelRoundBar { dia } => circle_outline(*dia),
         SectionShape::SteelBuiltH {
@@ -247,12 +243,10 @@ pub(super) fn section_outline(sec: &Section) -> Option<Vec<[f64; 2]>> {
                 [-h, -b],
             ]
         }
-        SectionShape::RcBeamRect { b, d, .. }
-        | SectionShape::RcColumnRect { b, d, .. }
-        | SectionShape::SrcBeamRect { b, d, .. }
-        | SectionShape::SrcColumnRect { b, d, .. } => rect_outline(*d, *b),
+        SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
+            rect_outline(*d, *b)
+        }
         SectionShape::RcColumnCircle { d, .. } => circle_outline(*d),
-        SectionShape::CftBox { height, width, .. } => rect_outline(*height, *width),
         SectionShape::RcWall { .. } | SectionShape::RcSlab { .. } => return None,
     };
     if matches!(
@@ -279,7 +273,7 @@ pub(super) fn section_outline(sec: &Section) -> Option<Vec<[f64; 2]>> {
     Some(outline)
 }
 
-/// 中空断面（SteelBox・SteelPipe・CftBox・CftPipe）の内側輪郭（局所 (y, z)
+/// 中空断面（SteelBox・SteelPipe）の内側輪郭（局所 (y, z)
 /// 座標 [mm] の閉多角形。中心は外形と共通）。断面押し出しソリッド（本ファイル
 /// の他の描画）は外形の面のみで十分なため未使用だが、ヒンジ詳細ウィンドウの
 /// ファイバー塑性化マップでは外形だけでは中空判定ができないため
@@ -293,19 +287,12 @@ pub(super) fn section_inner_outline(sec: &Section) -> Option<Vec<[f64; 2]>> {
             width,
             thick,
             ..
-        }
-        | SectionShape::CftBox {
-            height,
-            width,
-            thick,
-            ..
         } => {
             let (_, t2) = shape.box_thicknesses()?;
             let (hi, wi) = (height - 2.0 * t2, width - 2.0 * thick);
             (hi > 0.0 && wi > 0.0).then(|| rect_outline(hi, wi))
         }
-        SectionShape::SteelPipe { outer_dia, thick }
-        | SectionShape::CftPipe { outer_dia, thick } => {
+        SectionShape::SteelPipe { outer_dia, thick } => {
             let di = outer_dia - 2.0 * thick;
             (di > 0.0).then(|| circle_outline(di))
         }

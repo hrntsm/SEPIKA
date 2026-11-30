@@ -88,7 +88,7 @@ impl fmt::Display for StandardRebar {
     }
 }
 
-/// RC・SRC梁柱の鉄筋寸法。標準呼び名は文字列、数値径 \[mm\] は数値として入出力する。
+/// RC梁柱の鉄筋寸法。標準呼び名は文字列、数値径 \[mm\] は数値として入出力する。
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum RebarSize {

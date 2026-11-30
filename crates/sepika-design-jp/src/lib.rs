@@ -1,8 +1,8 @@
 //! 断面算定（許容応力度検定）と二次設計の日本基準実装。
 //!
 //! 一次設計（許容応力度検定）は令82条および各構造規準（RC規準・鋼構造設計
-//! 規準・SRC規準）に準拠し、構造種別ごとにモジュールへ分割する
-//! （材種ごとに `rc`/`steel`/`cft`/`srrc`、材料強度・許容応力度は
+//! 規準）に準拠し、構造種別ごとにモジュールへ分割する
+//! （材種ごとに `rc`/`steel`、材料強度・許容応力度は
 //! `material_strength`、節点単位の検定の入力組み立ては `joint_wiring`）。
 //!
 //! 二次設計（保有水平耐力計算）は [`secondary`] モジュール
@@ -10,7 +10,6 @@
 #[cfg(test)]
 extern crate self as sepika_design_jp;
 
-pub mod cft;
 /// 危険断面位置（断面検定を行う部材軸上の位置）。
 pub mod design_position;
 pub mod floor;
@@ -27,7 +26,6 @@ pub mod member_design_check;
 /// 数量積算（部位別の概算数量集計）。
 pub mod quantity;
 pub mod rc;
-pub mod srrc;
 pub mod steel;
 /// 部材の終局せん断・曲げ・軸力と大地震時の付着を照査する。
 pub mod ultimate;
@@ -35,7 +33,6 @@ pub mod wall_opening;
 
 pub mod secondary;
 
-pub use cft::CftDesign;
 pub use girder_group::girder_group_overrides;
 pub use material_strength::{steel_f_value, steel_f_value_prefix};
 pub use member_design_check::{
@@ -45,11 +42,6 @@ pub use member_design_check::{
     RcColumnDuctilityComparison, RcColumnLongTermShearInput,
 };
 pub use rc::RcDesign;
-pub use srrc::{
-    SrcColumnHeadLimit, SrcColumnRoute21RcShear, SrcColumnRoute21Shear, SrcColumnRoute21ShearAxis,
-    SrcColumnSeismicBending, SrcColumnSeismicBendingAxis, SrcColumnSeismicBendingEnd,
-    SrcColumnSeismicSense, SrcDesign,
-};
 pub use steel::SteelDesign;
 
 use sepika_core::model::{Material, Section, SteelDesignAttr};
@@ -92,18 +84,6 @@ impl QdMethod {
             QdMethod::Qd2 => qd2,
             QdMethod::Min => qd1.min(qd2),
         }
-    }
-}
-
-/// 検定比 M/MA。MA<=0 の場合に検定比が発散しないよう、大きな有限値で代用する
-/// （M も 0 なら 0。RC・SRC・CFT の累加強度式検定で共通の規約）。
-pub(crate) fn ratio_or_large(m: f64, ma: f64) -> f64 {
-    if ma > 1e-9 {
-        m.abs() / ma
-    } else if m.abs() > 1e-9 {
-        1.0e9
-    } else {
-        0.0
     }
 }
 
@@ -336,14 +316,12 @@ impl MemberKind {
 
 /// 検定コンテキスト（部材単位で一定の情報）。
 pub struct DesignCtx {
-    /// 断面が持つ主筋の材料（`Section::rebar_material` の実体）。RC・SRC の
+    /// 断面が持つ主筋の材料（`Section::rebar_material` の実体）。RC の
     /// 主筋降伏点 σy と付着・定着のグレード判定に用いる。**材料は断面が持つ**ため、
     /// 検定側は部材ではなく断面の材料を見る。未割当は `None`。
     pub rebar_material: Option<sepika_core::model::Material>,
     /// 断面が持つせん断補強筋の材料（`Section::shear_rebar_material` の実体）。
     pub shear_rebar_material: Option<sepika_core::model::Material>,
-    /// 断面が持つ内蔵鉄骨・CFT鋼管の材料（`Section::steel_material` の実体）。
-    pub steel_material: Option<sepika_core::model::Material>,
     pub term: LoadTerm,
     pub kind: MemberKind,
     /// 実材軸長 `[mm]`。
@@ -360,10 +338,8 @@ pub struct DesignCtx {
     /// 自動算定値や部材長から得た0は、この断面照査の条件として採用しない。
     pub lb: Option<f64>,
     /// 強軸まわり座屈長さ lk_y `[mm]`（断面二次半径 i_y=√(Iy/A) と対）。
-    /// 通常S部材・SRC柱の単独検定では `None` のとき柱は `1.2 × length`、梁・ブレースは `length`。
     pub lk_y: Option<f64>,
     /// 弱軸まわり座屈長さ lk_z `[mm]`（断面二次半径 i_z=√(Iz/A) と対）。
-    /// 通常S部材・SRC柱の単独検定で `None` の場合の既定値は [`Self::lk_y`] と同じ。
     pub lk_z: Option<f64>,
     /// せん断スパン比 M/(Q·d) 算定用の部材代表値 `(|Mz|max, 対応する |Qy|)`
     /// （強軸曲げ方向）。「モーメントが最大となる検定位置の値を採用」の規定に
@@ -390,12 +366,7 @@ pub struct DesignCtx {
     /// 地震時短期の設計用せん断力 QD = min(QD1, QD2) の算定文脈（RC）。
     /// None の場合は解析せん断力をそのまま用いる。
     pub seismic_qd: Option<SeismicQd>,
-    /// SRC柱の短期地震時Qd1に適用できることを呼出側が確認した材料別曲げ耐力。
-    /// 未指定時、SRC柱の短期地震時Qd1は未算定となる。
-    pub src_column_seismic_bending: Option<SrcColumnSeismicBending>,
-    /// SRC柱ルート2-1の確認済み入力。指定時は共通の地震時せん断方式・重力参照を用いない。
     /// Errは指定を要する条件で入力を確定できない理由。
-    pub src_column_route21_shear: Option<Result<SrcColumnRoute21Shear, &'static str>>,
     /// RC 柱の方向別メカニズム ΣMy [N·mm]。適用できる算定値が未指定の方向は
     /// 検定位置軸力の `2·Mu` で代替する。材料区分の不適合は QD1 に伝える。
     pub column_sum_my: Option<rc::ColumnMechanism>,
@@ -425,7 +396,6 @@ impl Default for DesignCtx {
         DesignCtx {
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             term: LoadTerm::Long,
             kind: MemberKind::Girder,
             length: 0.0,
@@ -443,8 +413,6 @@ impl Default for DesignCtx {
             mid_moment_z: None,
             steel_beam_moment_diagram: steel::SteelBeamMomentDiagram::Unverified,
             seismic_qd: None,
-            src_column_seismic_bending: None,
-            src_column_route21_shear: None,
             column_sum_my: None,
             beam_has_slab: false,
             rc_beam_qd1_issue: None,
@@ -478,12 +446,11 @@ pub fn beam_has_attached_slab(
 }
 
 /// 強軸・弱軸の座屈長さを個別に扱った有効細長比 λ の算定
-/// （鋼構造設計規準・SRC規準の柱・梁・ブレース・CFT 柱で共用）。
+/// （S造の柱・梁・ブレースで共用）。
 ///
 /// `λ = max(λ_y, λ_z)`（`λ_y = lk_y/i_y`、`λ_z = lk_z/i_z`）。
 /// - `i_y = √(max(Iy,0)/A)`、`i_z = √(max(Iz,0)/A)`（`iy`/`iz`/`area` は
-///   呼び出し側が渡す断面二次モーメント・断面積。CFT 柱は鋼管単体の値を渡す
-///   ことで鋼管単体の i で評価する）。
+///   呼び出し側が渡す断面二次モーメント・断面積）。
 /// - `lk_y`/`lk_z` が `None` の場合は `length` を用いる（座屈長さ係数 K=1 相当）。
 /// - 各軸の `i` が極小、または対応する座屈長さが 0 以下の場合は、その軸の
 ///   λ を 0（座屈無視）とする。
@@ -559,8 +526,6 @@ pub fn checker_for(kind: sepika_core::structure_kind::StructureKind) -> Box<dyn 
     match kind {
         StructureKind::Rc => Box::new(RcDesign),
         StructureKind::S => Box::new(SteelDesign),
-        StructureKind::Src => Box::new(SrcDesign),
-        StructureKind::Cft => Box::new(CftDesign),
     }
 }
 

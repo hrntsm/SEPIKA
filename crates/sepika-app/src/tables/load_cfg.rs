@@ -63,7 +63,7 @@ fn selectable_elem(model: &sepika_core::model::Model, id_salt: &str, id: ElemId)
     model
         .elements
         .get(id.index())
-        .is_some_and(|elem| id_salt != "load_cfg_finish_elem" || !model.is_rc_src_column(elem))
+        .is_some_and(|elem| id_salt != "load_cfg_finish_elem" || !model.is_rc_column(elem))
 }
 
 /// (ElemId, f64) リストの表示・削除と追加フォームの共通 UI。
@@ -113,7 +113,7 @@ fn elem_value_table(
     result
 }
 
-/// 部材選択 ComboBox。部材別仕上げは RC/SRC 柱を除く。
+/// 部材選択 ComboBox。部材別仕上げは RC 柱を除く。
 fn elem_selector(
     ui: &mut egui::Ui,
     model: &sepika_core::model::Model,
@@ -236,7 +236,9 @@ pub fn load_cfg_panel(ui: &mut egui::Ui, app: &mut App) {
     ui.add_space(4.0);
 
     ui.label(egui::RichText::new("階共通耐火被覆（面重量 [N/m²]）").strong());
-    ui.label("S柱・S梁（小梁を含む）とCFT柱の条件を独立に指定します。既定は被覆なし。最上端の所属階を適用します。");
+    ui.label(
+        "S柱・S梁（小梁を含む）の面重量を指定します。既定は被覆なし。最上端の所属階を適用します。",
+    );
     let mut fireproof_edit = None;
     for story in &app.core.model.stories {
         let mut conditions = story.fireproof;
@@ -253,12 +255,6 @@ pub fn load_cfg_panel(ui: &mut egui::Ui, app: &mut App) {
                 changed |= fireproof_area_weight(ui, value);
             }
         });
-        ui.horizontal(|ui| {
-            ui.label("CFT:");
-            changed |= fireproof_kind(ui, (story.id.0, "CFT"), &mut conditions.cft_kind);
-            ui.label("柱");
-            changed |= fireproof_area_weight(ui, &mut conditions.cft_column_area_weight);
-        });
         if changed {
             fireproof_edit = Some((story.id, conditions));
         }
@@ -271,7 +267,7 @@ pub fn load_cfg_panel(ui: &mut egui::Ui, app: &mut App) {
         app.core.scoped.staleness.mark_edited();
         return;
     }
-    ui.label(egui::RichText::new("RC/SRC柱の階共通仕上げ面重量 [N/mm²]").strong());
+    ui.label(egui::RichText::new("RC柱の階共通仕上げ面重量 [N/mm²]").strong());
     ui.label("最上端節点の所属階の値を柱全体へ適用します。未設定は0。個別例外は追加荷重を入力してください。");
     let mut column_edit = None;
     for story in &app.core.model.stories {
@@ -301,7 +297,7 @@ pub fn load_cfg_panel(ui: &mut egui::Ui, app: &mut App) {
         app.core.scoped.staleness.mark_edited();
         return;
     }
-    ui.label(egui::RichText::new("部材別仕上げ面重量（RC/SRC柱は対象外）").strong());
+    ui.label(egui::RichText::new("部材別仕上げ面重量（RC柱は対象外）").strong());
     if let Some(new_rows) = elem_value_table(
         ui,
         &app.core.model,
@@ -436,7 +432,7 @@ mod tests {
     use sepika_core::section_shape::{CircleColumnHoop, RcCircleColumnRebar, SectionShape};
 
     #[test]
-    fn 部材別仕上げの選択はrc_src柱だけを除外し追加荷重の選択は残す() {
+    fn 部材別仕上げの選択はrc柱だけを除外し追加荷重の選択は残す() {
         let shape = SectionShape::RcColumnCircle {
             d: 600.0,
             rebar: RcCircleColumnRebar {

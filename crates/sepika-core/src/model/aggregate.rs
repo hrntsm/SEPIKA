@@ -62,9 +62,6 @@ pub struct Model {
     pub lumped_skeleton_intervals: Vec<LumpedSkeletonInterval>,
     #[serde(default)]
     pub post_design_inputs: Vec<PostDesignInput>,
-    /// SRC柱梁接合部の構面ごとの帯筋指定。
-    #[serde(default)]
-    pub src_joint_hoops: Vec<SrcJointHoopAssignment>,
     /// 数量積算専用の設定。解析・検定の計算入力には含めない。
     #[serde(default)]
     pub quantity_cfg: QuantityCfg,
@@ -322,25 +319,6 @@ impl Model {
             }
         }
 
-        for assignment in &self.src_joint_hoops {
-            if self.node(assignment.node).is_none() {
-                return Err(CoreError::DanglingRef(format!(
-                    "SRC柱梁接合部の帯筋 -> 節点 {}",
-                    assignment.node.0
-                )));
-            }
-            for &id in assignment.columns.iter().chain(&assignment.beams) {
-                if !self
-                    .element(id)
-                    .is_some_and(|elem| elem.kind.is_primary_frame_support())
-                {
-                    return Err(CoreError::DanglingRef(format!(
-                        "SRC柱梁接合部 節点 {} の帯筋 -> 部材 {}",
-                        assignment.node.0, id.0
-                    )));
-                }
-            }
-        }
         self.validate_wall_attr_refs()?;
         self.validate_steel_design_attr_refs()?;
         self.validate_member_weight_refs()?;
@@ -353,7 +331,6 @@ impl Model {
                 ("Material", sec.material),
                 ("RebarMaterial", sec.rebar_material),
                 ("ShearRebarMaterial", sec.shear_rebar_material),
-                ("SteelMaterial", sec.steel_material),
             ] {
                 if let Some(mid) = mid {
                     if mid.index() >= self.materials.len() || self.materials[mid.index()].id != mid
@@ -584,18 +561,6 @@ impl Model {
             }
         }
         for plate in &self.wall_plates {
-            if let Some(steel) = plate.src_steel_plate {
-                if self
-                    .materials
-                    .get(steel.material.index())
-                    .is_none_or(|m| m.id != steel.material)
-                {
-                    return Err(CoreError::DanglingRef(format!(
-                        "WallPlate {} -> Material {}",
-                        plate.id.0, steel.material.0
-                    )));
-                }
-            }
             for nid in wall_plate_node_refs(self, plate) {
                 if nid.index() >= self.nodes.len() || self.nodes[nid.index()].id != nid {
                     return Err(CoreError::DanglingRef(format!(
@@ -1170,7 +1135,7 @@ impl Model {
             })
     }
 
-    /// 通り芯・保存波形設定・数量設定・層間変形角の参考比較設定・SRC接合部の帯筋指定を除いた計算入力照合用モデルを返す。
+    /// 通り芯・保存波形設定・数量設定・層間変形角の参考比較設定を除いた計算入力照合用モデルを返す。
     pub fn calculation_model(&self) -> Self {
         let mut model = self.clone();
         for sm in model
@@ -1194,7 +1159,6 @@ impl Model {
             sm.display_local_axis = None;
         }
         model.axes.clear();
-        model.src_joint_hoops.clear();
         for slab in &mut model.slabs {
             slab.plate.top_reinforcement = None;
         }
@@ -1216,7 +1180,6 @@ impl Model {
     pub fn eq_ignoring_dofmap(&self, other: &Self) -> bool {
         self.lumped_skeleton_intervals == other.lumped_skeleton_intervals
             && self.post_design_inputs == other.post_design_inputs
-            && self.src_joint_hoops == other.src_joint_hoops
             && self.secondary_beam_bolts == other.secondary_beam_bolts
             && self.quantity_cfg == other.quantity_cfg
             && self.nodes == other.nodes
@@ -1289,9 +1252,6 @@ impl Model {
     /// **`NodeId` を持つフィールドを `Model` へ追加したら必ずここへ追随すること**
     /// （`validate`・`eq_ignoring_dofmap` と同様）。
     pub fn visit_node_ids(&mut self, mut f: impl FnMut(&mut NodeId)) {
-        for assignment in &mut self.src_joint_hoops {
-            f(&mut assignment.node);
-        }
         for node in &mut self.nodes {
             f(&mut node.id);
         }
@@ -1488,17 +1448,11 @@ impl Model {
                 &mut sec.material,
                 &mut sec.rebar_material,
                 &mut sec.shear_rebar_material,
-                &mut sec.steel_material,
             ]
             .into_iter()
             .flatten()
             {
                 f(mid);
-            }
-        }
-        for plate in &mut self.wall_plates {
-            if let Some(steel) = &mut plate.src_steel_plate {
-                f(&mut steel.material);
             }
         }
     }
@@ -1664,13 +1618,6 @@ impl Model {
     /// 要素の追加・削除に伴う ID 繰上げ／繰下げで、参照整合を保つために用いる
     /// （要素自身の ID・部材荷重も含めた全参照は [`Model::visit_elem_ids`]）。
     pub fn shift_elem_attr_refs(&mut self, mut f: impl FnMut(&mut ElemId)) {
-        for member in self
-            .src_joint_hoops
-            .iter_mut()
-            .flat_map(|assignment| assignment.columns.iter_mut().chain(&mut assignment.beams))
-        {
-            f(member);
-        }
         macro_rules! shift {
             (girder_groups) => {
                 for id in self.girder_groups.iter_mut().flatten() {
@@ -2153,12 +2100,6 @@ impl Model {
                     sm.id.0, sm.kind
                 ))
             })?;
-        if !section.secondary_member_use_allowed() {
-            return Err(crate::error::CoreError::InvalidInput(format!(
-                "SecondaryMemberId({}) {:?} -> SectionId({}): 二次部材（小梁・間柱）に CFT 断面は使用できません。CFT は主架構の柱専用です",
-                sm.id.0, sm.kind, section.id.0
-            )));
-        }
         section
             .require_use(sm.kind.section_use())
             .map_err(|reason| {
@@ -2427,8 +2368,6 @@ mod node_reference_tests {
             .push(WallRegion::new(WallRegionId(0), vec![NodeId(5)]));
 
         model.wall_plates.push(WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
@@ -2441,8 +2380,6 @@ mod node_reference_tests {
             slit: Default::default(),
         });
         model.wall_plates.push(WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(1),
@@ -2482,8 +2419,6 @@ mod node_reference_tests {
         });
 
         model.wall_plates.push(WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(2),

@@ -75,7 +75,6 @@ pub fn two_story_column_model() -> Model {
         material: None,
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     for i in 0..2u32 {

@@ -544,7 +544,6 @@ mod tests {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         };
         let member = |id: u32, n0: u32, n1: u32, sec: u32| ElementData {
@@ -1289,28 +1288,5 @@ mod tests {
             .contains("接合部 ID 0")
             && reason.contains("参照柱が存在しません")));
         assert_eq!(panel.k_panel, [0.0; 2]);
-    }
-
-    #[test]
-    fn explicit_cft_joint_remains_outside_the_nonlinear_panel_gate() {
-        let (mut model, data) = cross_joint_model();
-        model.sections[1].shape = Some(SectionShape::CftBox {
-            height: 400.0,
-            width: 400.0,
-            thick: 12.0,
-            horizontal_thick: 12.0,
-            corner_r: Some(0.0),
-        });
-        assert!(PanelZone::nonlinear_issue(&data, &model).is_none());
-        let behavior = crate::factory::build_nonlinear_behavior(
-            &data,
-            &model,
-            crate::factory::StrengthBasis::Nominal,
-            crate::factory::AnalysisKind::TimeHistory,
-            None,
-        );
-        let ctx = Ctx { model: &model };
-        assert_eq!(behavior.n_dof(), 2);
-        assert_eq!(behavior.tangent_stiffness(&ctx).get(0, 0), 1.0e14);
     }
 }

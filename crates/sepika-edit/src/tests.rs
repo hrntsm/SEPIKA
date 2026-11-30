@@ -647,13 +647,6 @@ fn surface_radius_edit_preserves_properties_and_undo() {
             horizontal_thick: 12.0,
             corner_r: None,
         },
-        SectionShape::CftBox {
-            height: 400.0,
-            width: 300.0,
-            thick: 12.0,
-            horizontal_thick: 12.0,
-            corner_r: None,
-        },
     ] {
         let mut model = Model::default();
         let mut section = sepika_core::model::Section {
@@ -665,7 +658,6 @@ fn surface_radius_edit_preserves_properties_and_undo() {
             ..sepika_core::model::Section::zero(SectionId(0), "フィレット半径・角R編集".into())
         };
         section.material = Some(MaterialId(3));
-        section.steel_material = Some(MaterialId(4));
         section.floor = Some("2F".into());
         let old = section.clone();
         model.sections.push(section);
@@ -692,18 +684,9 @@ fn surface_radius_edit_preserves_properties_and_undo() {
                     current.iz,
                     current.j,
                     current.material,
-                    current.steel_material,
                     &current.floor
                 ),
-                (
-                    old.area,
-                    old.iy,
-                    old.iz,
-                    old.j,
-                    old.material,
-                    old.steel_material,
-                    &old.floor
-                )
+                (old.area, old.iy, old.iz, old.j, old.material, &old.floor)
             );
             let expected = current.shape.clone();
             stack.undo(&mut model);
@@ -745,19 +728,11 @@ fn radius_edit_updates_only_shape_properties_and_restores_basis() {
             horizontal_thick: 12.0,
             corner_r: Some(0.0),
         },
-        SectionShape::CftBox {
-            height: 400.0,
-            width: 300.0,
-            thick: 12.0,
-            horizontal_thick: 12.0,
-            corner_r: Some(0.0),
-        },
     ] {
         let mut section = shape.to_section(SectionId(0), "C1".into());
         section.material = Some(MaterialId(2));
         section.rebar_material = Some(MaterialId(3));
         section.shear_rebar_material = Some(MaterialId(4));
-        section.steel_material = Some(MaterialId(5));
         section.floor = Some("2F".into());
         section.frame_use = Some(sepika_core::model::FrameSectionUse::Column);
         let original = section.clone();
@@ -797,13 +772,9 @@ fn radius_edit_updates_only_shape_properties_and_restores_basis() {
         assert_eq!(changed.material, original.material);
         assert_eq!(changed.rebar_material, original.rebar_material);
         assert_eq!(changed.shear_rebar_material, original.shear_rebar_material);
-        assert_eq!(changed.steel_material, original.steel_material);
         assert_eq!(changed.floor, original.floor);
         assert_eq!(changed.frame_use, original.frame_use);
-        if matches!(
-            changed.shape,
-            Some(SectionShape::SteelBox { .. } | SectionShape::CftBox { .. })
-        ) {
+        if matches!(changed.shape, Some(SectionShape::SteelBox { .. })) {
             assert!(!stack.run(
                 &mut model,
                 Box::new(SetSectionSurfaceRadius {
@@ -969,19 +940,7 @@ fn test_edit_section_shape_rejects_use_change_for_references() {
             section: Some(SectionId(0)),
             name: "B1".into(),
         });
-    for new_shape in [
-        sepika_core::section_shape::SectionShape::CftBox {
-            corner_r: Some(0.0),
-            height: 400.0,
-            width: 400.0,
-            thick: 16.0,
-            horizontal_thick: 16.0,
-        },
-        sepika_core::section_shape::SectionShape::CftPipe {
-            outer_dia: 400.0,
-            thick: 16.0,
-        },
-    ] {
+    for new_shape in [] {
         assert!(EditSectionShape {
             section: SectionId(0),
             new_shape,
@@ -1048,59 +1007,6 @@ fn editing_a_wall_section_preserves_its_wall_reference() {
     .apply(&mut model)
     .is_noop());
     assert_eq!(model.sections[0].shape, Some(new_shape));
-}
-
-#[test]
-fn test_edit_section_shape_rejects_cft_for_non_target_element_reference() {
-    for kind in [
-        ElementKind::Wall,
-        ElementKind::PanelZone,
-        ElementKind::NodalSpring,
-        ElementKind::Damper,
-    ] {
-        let old_shape = sepika_core::section_shape::SectionShape::SteelBox {
-            height: 200.0,
-            width: 200.0,
-            thick: 12.0,
-            horizontal_thick: 12.0,
-            corner_r: Some(0.0),
-        };
-        let new_shape = sepika_core::section_shape::SectionShape::CftBox {
-            corner_r: Some(0.0),
-            height: 400.0,
-            width: 400.0,
-            thick: 16.0,
-            horizontal_thick: 16.0,
-        };
-        let mut model = Model::default();
-        let mut section = old_shape.to_section(SectionId(0), "S".into());
-        section.frame_use = Some(sepika_core::model::FrameSectionUse::Column);
-        model.sections.push(section);
-        model.elements.push(ElementData {
-            id: ElemId(0),
-            kind,
-            nodes: smallvec![],
-            section: Some(SectionId(0)),
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        });
-
-        assert!(EditSectionShape {
-            section: SectionId(0),
-            new_shape,
-            frame_use: Some(sepika_core::model::FrameSectionUse::Column),
-        }
-        .apply(&mut model)
-        .is_noop());
-        assert_eq!(model.sections[0].shape, Some(old_shape));
-    }
 }
 
 #[test]
@@ -1219,7 +1125,6 @@ fn bare_section(id: SectionId, material: Option<MaterialId>) -> sepika_core::mod
         material,
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     }
 }
@@ -1354,8 +1259,6 @@ fn test_delete_section_referenced_by_beam() {
     wall.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     model.sections.push(wall);
     model.wall_plates.push(WallPlate {
-        src_wall_detailing_confirmed: false,
-        src_steel_plate: None,
         dl_support: None,
         self_weight_shares: Vec::new(),
         id: WallPlateId(0),
@@ -1481,13 +1384,11 @@ fn test_set_section_material_roundtrip_for_every_role() {
         SectionMaterialRole::Main => m.sections[0].material,
         SectionMaterialRole::Rebar => m.sections[0].rebar_material,
         SectionMaterialRole::ShearRebar => m.sections[0].shear_rebar_material,
-        SectionMaterialRole::Steel => m.sections[0].steel_material,
     };
     for role in [
         SectionMaterialRole::Main,
         SectionMaterialRole::Rebar,
         SectionMaterialRole::ShearRebar,
-        SectionMaterialRole::Steel,
     ] {
         assert_eq!(slot(&model, role), None, "{role:?} の初期値は未割当");
         stack.run(
@@ -1507,7 +1408,6 @@ fn test_set_section_material_roundtrip_for_every_role() {
             SectionMaterialRole::Main,
             SectionMaterialRole::Rebar,
             SectionMaterialRole::ShearRebar,
-            SectionMaterialRole::Steel,
         ] {
             if other != role {
                 assert_eq!(slot(&model, other), None, "{other:?} は変わらない");
@@ -2875,14 +2775,11 @@ fn model_with_enclosed_wall_plate() -> Model {
         material: None,
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     });
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
@@ -2909,8 +2806,6 @@ fn test_set_wall_plate_attrs_roundtrip() {
     stack.run(
         &mut model,
         Box::new(SetWallPlateAttrs {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: Some(sepika_core::model::WallDlSupport::LowerBeam),
             self_weight_shares: Vec::new(),
             id,
@@ -2959,8 +2854,6 @@ fn test_set_wall_plate_attrs_missing_id_is_noop() {
     stack.run(
         &mut model,
         Box::new(SetWallPlateAttrs {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
@@ -3006,69 +2899,6 @@ fn test_set_wall_plate_section_roundtrip_and_rejects_dangling() {
     );
     assert_eq!(model.wall_plates[0].section, None);
     assert!(!stack.can_undo());
-}
-
-#[test]
-fn wall_plate_rejects_steel_as_primary_material_and_keeps_embedded_steel() {
-    let mut model = model_with_enclosed_wall_plate();
-    let mut stack = UndoStack::new();
-    assert!(stack.run(
-        &mut model,
-        Box::new(AddMaterial {
-            name: "鋼材".into(),
-            category: MaterialCategory::Steel,
-            young: 205000.0,
-            poisson: 0.3,
-            density: 7.85e-9,
-            fc: None,
-            fy: Some(235.0),
-            strength_factor: None,
-            concrete_class: Default::default(),
-        })
-    ));
-    let plate = model.wall_plates[0].id;
-    let steel = MaterialId(0);
-    let base = model.sections[0].id;
-    let mut steel_section = model.sections[0].clone();
-    steel_section.id = SectionId(1);
-    steel_section.material = Some(steel);
-    model.sections.push(steel_section);
-    assert!(stack.run(
-        &mut model,
-        Box::new(SetWallPlateSection {
-            id: plate,
-            section: Some(base),
-        })
-    ));
-    assert!(stack.run(
-        &mut model,
-        Box::new(SetSectionMaterial {
-            section: base,
-            role: SectionMaterialRole::Steel,
-            material: Some(steel),
-        })
-    ));
-
-    let before = model.clone();
-    let revision = stack.revision();
-    let edits: [Box<dyn EditCommand>; 2] = [
-        Box::new(SetWallPlateSection {
-            id: plate,
-            section: Some(SectionId(1)),
-        }),
-        Box::new(SetSectionMaterial {
-            section: base,
-            role: SectionMaterialRole::Main,
-            material: Some(steel),
-        }),
-    ];
-    for edit in edits {
-        assert!(!stack.run(&mut model, edit));
-        let error = stack.last_error().unwrap();
-        assert!(error.contains("鋼板壁版 ID 0") && error.contains("重量は荷重として入力"));
-        assert!(model.eq_ignoring_dofmap(&before));
-        assert_eq!(stack.revision(), revision);
-    }
 }
 
 #[test]
@@ -4356,8 +4186,6 @@ fn story_fireproof_edit_undo_and_story_insertion() {
         steel_kind: FireproofKind::Spray,
         steel_column_area_weight: 0.001,
         steel_beam_area_weight: 0.002,
-        cft_kind: FireproofKind::Board,
-        cft_column_area_weight: 0.003,
     };
     let mut undo = UndoStack::new();
     assert!(undo.run(
@@ -5674,23 +5502,6 @@ fn make_sm(
     }
 }
 
-/// CFT 角形断面を末尾へ追加し、その ID を返す（テスト用ヘルパー）。
-fn push_cft_section(model: &mut Model) -> SectionId {
-    let id = SectionId(model.sections.len() as u32);
-    model.sections.push(
-        sepika_core::section_shape::SectionShape::CftBox {
-            corner_r: Some(0.0),
-            height: 400.0,
-            width: 400.0,
-            thick: 16.0,
-            horizontal_thick: 16.0,
-        }
-        .to_section(id, "CFT".into()),
-    );
-    model.sections[id.index()].frame_use = Some(sepika_core::model::FrameSectionUse::Column);
-    id
-}
-
 /// 形状を持たない鋼材断面を末尾へ追加し、その ID を返す（テスト用ヘルパー）。
 fn push_steel_section(model: &mut Model) -> SectionId {
     let id = SectionId(model.sections.len() as u32);
@@ -5957,97 +5768,6 @@ fn set_floor_region_beam_section() {
     );
 }
 
-/// CFT 断面の小梁への断面変更は Noop で、断面は変わらない。
-#[test]
-fn set_floor_region_beam_section_rejects_cft() {
-    use sepika_core::model::SecondaryMemberKind;
-    let mut model = seeded_model(4, 1);
-    push_cft_section(&mut model);
-    model.floor_regions.push(FloorRegion::new(
-        FloorRegionId(0),
-        vec![NodeId(0), NodeId(1)],
-    ));
-    model.floor_regions[0]
-        .secondary_beams
-        .push(make_sm(0, SecondaryMemberKind::Beam));
-    let mut stack = UndoStack::new();
-    let applied = stack.run(
-        &mut model,
-        Box::new(SetFloorRegionBeamSection {
-            region: FloorRegionId(0),
-            index: 0,
-            section: Some(SectionId(0)),
-        }),
-    );
-    assert!(!applied, "CFT 断面は小梁へ設定しない");
-    assert_eq!(model.floor_regions[0].secondary_beams[0].section, None);
-}
-
-/// 階コピーでも Column 用途に一致しない主架構線材へ CFT 断面を割り当てない。
-#[test]
-fn test_copy_story_rejects_horizontal_primary_cft() {
-    use crate::{CopyStory, CopyTargets};
-    use sepika_core::frame_gen::{frame_model, FrameSpec};
-    use sepika_core::ids::StoryId;
-
-    let mut model = frame_model(&FrameSpec::default()).unwrap();
-    assign_node_stories(&mut model);
-    let cft = push_cft_section(&mut model);
-    model.sections[cft.index()].frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
-    model.sections[cft.index()].floor = Some("2F".into());
-    let source = model
-        .elements
-        .iter()
-        .find(|e| {
-            model.member_story(e) == Some(StoryId(1))
-                && e.kind == ElementKind::Beam
-                && !sepika_core::geom::is_vertical_axis(
-                    model.nodes[e.nodes[0].index()].coord,
-                    model.nodes[e.nodes[1].index()].coord,
-                )
-        })
-        .expect("2F の水平 Beam がある")
-        .id;
-    model.elements[source.index()].section = Some(cft);
-    let cmd = CopyStory {
-        from: StoryId(1),
-        to: vec![StoryId(2)],
-        targets: CopyTargets {
-            sections: true,
-            ..Default::default()
-        },
-        overwrite: true,
-    };
-    let report = cmd.preview(&model);
-    assert!(!report.changed());
-    let reason = report.rejection.unwrap();
-    assert!(reason.contains("CFT"), "{reason}");
-    let mut stack = UndoStack::new();
-    assert!(!stack.run(&mut model, Box::new(cmd)));
-    assert_eq!(stack.last_error(), Some(reason.as_str()));
-    assert!(model
-        .elements
-        .iter()
-        .find(|e| {
-            model.member_story(e) == Some(StoryId(2))
-                && e.kind == ElementKind::Beam
-                && !sepika_core::geom::is_vertical_axis(
-                    model.nodes[e.nodes[0].index()].coord,
-                    model.nodes[e.nodes[1].index()].coord,
-                )
-                && e.section.is_some_and(|id| {
-                    matches!(
-                        model.sections[id.index()].shape,
-                        Some(
-                            sepika_core::section_shape::SectionShape::CftBox { .. }
-                                | sepika_core::section_shape::SectionShape::CftPipe { .. }
-                        )
-                    )
-                })
-        })
-        .is_none());
-}
-
 #[test]
 fn copy_story_reports_resolved_use_mismatch_and_preserves_target_assignment() {
     use crate::{CopyStory, CopyTargets};
@@ -6135,173 +5855,6 @@ fn copy_story_reports_resolved_use_mismatch_and_preserves_target_assignment() {
     assert_eq!(model.elements[target.index()].section, Some(target_section));
 }
 
-/// Column 用途の主架構 Beam には、水平・傾斜を問わず CFT 断面を割り当てる。
-#[test]
-fn set_element_section_allows_column_cft_for_horizontal_and_inclined_beam() {
-    let mut model = seeded_model(2, 1);
-    let cft = push_cft_section(&mut model);
-    model.sections[cft.index()].frame_use = Some(sepika_core::model::FrameSectionUse::Column);
-    let mut stack = UndoStack::new();
-    assert!(stack.run(
-        &mut model,
-        Box::new(SetElementSection {
-            elem: ElemId(0),
-            section: Some(cft),
-        }),
-    ));
-    model.elements[0].section = None;
-    model.nodes[1].coord = [1000.0, 0.0, 1000.0];
-    assert!(stack.run(
-        &mut model,
-        Box::new(SetElementSection {
-            elem: ElemId(0),
-            section: Some(cft),
-        }),
-    ));
-}
-
-#[test]
-fn set_element_section_rejects_cft_for_non_column_use_or_kind() {
-    for frame_use in [
-        None,
-        Some(sepika_core::model::FrameSectionUse::Girder),
-        Some(sepika_core::model::FrameSectionUse::Brace),
-    ] {
-        let mut model = seeded_model(2, 1);
-        let cft = push_cft_section(&mut model);
-        model.sections[cft.index()].frame_use = frame_use;
-        let mut stack = UndoStack::new();
-        assert!(!stack.run(
-            &mut model,
-            Box::new(SetElementSection {
-                elem: ElemId(0),
-                section: Some(cft),
-            }),
-        ));
-    }
-
-    for kind in [
-        ElementKind::Brace {
-            tension_only: false,
-        },
-        ElementKind::Wall,
-    ] {
-        let mut model = seeded_model(2, 1);
-        model.elements[0].kind = kind;
-        let cft = push_cft_section(&mut model);
-        model.sections[cft.index()].frame_use = Some(sepika_core::model::FrameSectionUse::Column);
-        let mut stack = UndoStack::new();
-        assert!(!stack.run(
-            &mut model,
-            Box::new(SetElementSection {
-                elem: ElemId(0),
-                section: Some(cft),
-            }),
-        ));
-    }
-}
-
-#[test]
-fn add_member_rejects_horizontal_cft_but_allows_column_and_unassigned() {
-    let mut model = seeded_model(2, 1);
-    model.nodes.push(Node {
-        id: NodeId(2),
-        coord: [0.0, 0.0, 3000.0],
-        restraint: Dof6Mask::FREE,
-        mass: None,
-        story: None,
-        support_spring: None,
-    });
-    let cft = push_cft_section(&mut model);
-    model.sections[cft.index()].frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
-    let pipe = SectionId(model.sections.len() as u32);
-    model.sections.push(
-        sepika_core::section_shape::SectionShape::CftPipe {
-            outer_dia: 400.0,
-            thick: 16.0,
-        }
-        .to_section(pipe, "CFTP".into()),
-    );
-    let member = |id: u32, nodes: (NodeId, NodeId), section: Option<SectionId>| ElementData {
-        id: ElemId(id),
-        kind: ElementKind::Beam,
-        nodes: smallvec![nodes.0, nodes.1],
-        section,
-        local_axis: LocalAxis {
-            ref_vector: [1.0, 0.0, 0.0],
-        },
-        end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
-    };
-    let mut stack = UndoStack::new();
-    assert!(!stack.run(
-        &mut model,
-        Box::new(AddMember {
-            elem: member(1, (NodeId(0), NodeId(1)), Some(cft)),
-        }),
-    ));
-    assert_eq!(model.elements.len(), 1);
-
-    model.sections[cft.index()].frame_use = Some(sepika_core::model::FrameSectionUse::Column);
-    model.sections[pipe.index()].frame_use = Some(sepika_core::model::FrameSectionUse::Column);
-    assert!(stack.run(
-        &mut model,
-        Box::new(AddMember {
-            elem: member(1, (NodeId(0), NodeId(2)), Some(pipe)),
-        }),
-    ));
-    let steel = push_steel_section(&mut model);
-    assert!(stack.run(
-        &mut model,
-        Box::new(AddMember {
-            elem: member(2, (NodeId(0), NodeId(1)), Some(steel)),
-        }),
-    ));
-    assert!(stack.run(
-        &mut model,
-        Box::new(AddMember {
-            elem: member(3, (NodeId(0), NodeId(1)), None),
-        }),
-    ));
-    assert_eq!(model.elements[2].section, Some(steel));
-    assert_eq!(model.elements[3].section, None);
-}
-
-/// CFT 断面の間柱への断面変更は Noop で、断面は変わらない。
-#[test]
-fn set_wall_region_post_section_rejects_cft() {
-    use sepika_core::model::{SecondaryMemberKind, WallRegion};
-    let mut model = seeded_model(4, 1);
-    model.sections.push(
-        sepika_core::section_shape::SectionShape::CftPipe {
-            outer_dia: 400.0,
-            thick: 12.0,
-        }
-        .to_section(SectionId(0), "CFT".into()),
-    );
-    model
-        .wall_regions
-        .push(WallRegion::new(WallRegionId(0), vec![NodeId(0), NodeId(1)]));
-    model.wall_regions[0]
-        .posts
-        .push(make_sm(0, SecondaryMemberKind::Post));
-    let mut stack = UndoStack::new();
-    let applied = stack.run(
-        &mut model,
-        Box::new(SetWallRegionPostSection {
-            region: WallRegionId(0),
-            index: 0,
-            section: Some(SectionId(0)),
-        }),
-    );
-    assert!(!applied, "CFT 断面は間柱へ設定しない");
-    assert_eq!(model.wall_regions[0].posts[0].section, None);
-}
-
 /// 鋼材断面は間柱へ設定できる。
 #[test]
 fn set_wall_region_post_section_accepts_steel() {
@@ -6328,33 +5881,7 @@ fn set_wall_region_post_section_accepts_steel() {
     assert_eq!(model.wall_regions[0].posts[0].section, Some(SectionId(0)));
 }
 
-/// CFT 断面の未割当小梁は追加できない（Noop）。
-#[test]
-fn add_unassigned_beam_rejects_cft_section() {
-    use sepika_core::model::SecondaryMemberKind;
-    let mut model = seeded_model(4, 1);
-    let cft = push_cft_section(&mut model);
-    let mut sm = make_sm(0, SecondaryMemberKind::Beam);
-    sm.section = Some(cft);
-    let mut stack = UndoStack::new();
-    assert!(!stack.run(&mut model, Box::new(AddUnassignedBeam { sm })));
-    assert!(model.unassigned_beams.is_empty());
-}
-
-/// CFT 断面の未割当間柱は追加できない（Noop）。
-#[test]
-fn add_unassigned_post_rejects_cft_section() {
-    use sepika_core::model::SecondaryMemberKind;
-    let mut model = seeded_model(4, 1);
-    let cft = push_cft_section(&mut model);
-    let mut sm = make_sm(0, SecondaryMemberKind::Post);
-    sm.section = Some(cft);
-    let mut stack = UndoStack::new();
-    assert!(!stack.run(&mut model, Box::new(AddUnassignedPost { sm })));
-    assert!(model.unassigned_posts.is_empty());
-}
-
-/// 鋼材断面の未割当小梁は従来どおり追加できる（CFT 判定で有効な入力を弾かない）。
+/// 鋼材断面の未割当小梁は従来どおり追加できる。
 #[test]
 fn add_unassigned_beam_accepts_steel_section() {
     use sepika_core::model::SecondaryMemberKind;
@@ -6366,85 +5893,6 @@ fn add_unassigned_beam_accepts_steel_section() {
     let mut stack = UndoStack::new();
     assert!(stack.run(&mut model, Box::new(AddUnassignedBeam { sm })));
     assert_eq!(model.unassigned_beams.len(), 1);
-}
-
-/// CFT 断面を含む床領域小梁リストは置換できない（Noop）。
-#[test]
-fn set_floor_region_secondary_beams_rejects_cft_section() {
-    use sepika_core::model::SecondaryMemberKind;
-    let mut model = seeded_model(4, 1);
-    let cft = push_cft_section(&mut model);
-    model.floor_regions.push(FloorRegion::new(
-        FloorRegionId(0),
-        vec![NodeId(0), NodeId(1)],
-    ));
-    let mut beam = make_sm(0, SecondaryMemberKind::Beam);
-    beam.section = Some(cft);
-    let mut stack = UndoStack::new();
-    let applied = stack.run(
-        &mut model,
-        Box::new(SetFloorRegionSecondaryBeams {
-            region: FloorRegionId(0),
-            beams: vec![beam],
-        }),
-    );
-    assert!(!applied, "CFT 断面を含む小梁リストは置換しない");
-    assert!(model.floor_regions[0].secondary_beams.is_empty());
-}
-
-/// CFT 断面を含む壁領域間柱リストは置換できない（Noop）。
-#[test]
-fn set_wall_region_posts_rejects_cft_section() {
-    use sepika_core::model::{SecondaryMemberKind, WallRegion};
-    let mut model = seeded_model(4, 1);
-    let cft = push_cft_section(&mut model);
-    model
-        .wall_regions
-        .push(WallRegion::new(WallRegionId(0), vec![NodeId(0), NodeId(1)]));
-    let mut post = make_sm(0, SecondaryMemberKind::Post);
-    post.section = Some(cft);
-    let mut stack = UndoStack::new();
-    let applied = stack.run(
-        &mut model,
-        Box::new(SetWallRegionPosts {
-            region: WallRegionId(0),
-            posts: vec![post],
-        }),
-    );
-    assert!(!applied, "CFT 断面を含む間柱リストは置換しない");
-    assert!(model.wall_regions[0].posts.is_empty());
-}
-
-/// CFT 断面の二次部材は配置できない（Noop）。
-#[test]
-fn place_secondary_member_rejects_cft_section() {
-    use sepika_core::model::{
-        SecondaryMemberAnchor, SecondaryMemberEnds, SecondaryMemberKind, SupportMemberId,
-    };
-    let mut model = square_with_region();
-    model.floor_regions.push(FloorRegion::new(
-        FloorRegionId(0),
-        vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
-    ));
-    model.rebuild_floor_assignment_regions();
-    let cft = push_cft_section(&mut model);
-    let anchor = |elem: u32, position: f64| SecondaryMemberAnchor {
-        support: SupportMemberId::Primary(ElemId(elem)),
-        position,
-    };
-    let mut stack = UndoStack::new();
-    let applied = stack.run(
-        &mut model,
-        Box::new(PlaceSecondaryMember {
-            parent: SecondaryParent::Floor(FloorRegionId(0)),
-            kind: SecondaryMemberKind::Beam,
-            ends: SecondaryMemberEnds::Supported([anchor(0, 0.5), anchor(2, 0.5)]),
-            section: Some(cft),
-            name: "CFT小梁".into(),
-        }),
-    );
-    assert!(!applied, "CFT 断面の二次部材は配置しない");
-    assert_eq!(model.beams().count(), 0);
 }
 
 /// 鋼材断面の二次部材は従来どおり配置できる。
@@ -6566,54 +6014,6 @@ fn test_copy_story_secondary_creates_unassigned_beam() {
     assert!(model.eq_ignoring_dofmap(&before));
     stack.redo(&mut model);
     assert!(model.eq_ignoring_dofmap(&copied));
-}
-
-/// 階コピーで新規作成する二次部材にも CFT 割当拒否を適用する。
-#[test]
-fn test_copy_story_rejects_secondary_cft() {
-    use crate::{CopyStory, CopyTargets};
-    use sepika_core::frame_gen::{frame_model, FrameSpec};
-    use sepika_core::ids::StoryId;
-    use sepika_core::model::{SecondaryMember, SecondaryMemberEnds, SecondaryMemberKind};
-
-    let mut model = frame_model(&FrameSpec::default()).unwrap();
-    assign_node_stories(&mut model);
-    let n2f: Vec<NodeId> = model
-        .nodes
-        .iter()
-        .filter(|n| n.story == Some(StoryId(1)))
-        .map(|n| n.id)
-        .collect();
-    let cft = push_cft_section(&mut model);
-    model.unassigned_beams.push(SecondaryMember {
-        display_local_axis: None,
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        gravity_end_shares: None,
-        id: sepika_core::ids::SecondaryMemberId(0),
-        kind: SecondaryMemberKind::Beam,
-        ends: SecondaryMemberEnds::Detached([
-            model.nodes[n2f[0].index()].coord,
-            model.nodes[n2f[1].index()].coord,
-        ]),
-        section: Some(cft),
-        name: "CFT小梁".into(),
-    });
-    let cmd = CopyStory {
-        from: StoryId(1),
-        to: vec![StoryId(2)],
-        targets: CopyTargets {
-            secondary: true,
-            sections: true,
-            ..Default::default()
-        },
-        overwrite: true,
-    };
-    let before = model.clone();
-    let mut stack = UndoStack::new();
-    assert!(!stack.run(&mut model, Box::new(cmd)));
-    assert!(stack.last_error().unwrap().contains("CFT"));
-    assert!(model.eq_ignoring_dofmap(&before));
-    assert!(!stack.can_undo());
 }
 
 #[test]
@@ -7107,54 +6507,6 @@ fn test_set_slab_section_sets_and_clears_section() {
     );
 }
 
-#[test]
-fn test_plate_section_commands_reject_cft() {
-    use sepika_core::ids::{SectionId, SlabId, WallPlateId};
-    use sepika_core::model::{Slab, SlabPlate, SlabShape, WallPlate, WallPlateShape};
-
-    let mut model = seeded_model(4, 0);
-    let cft = push_cft_section(&mut model);
-    model.slabs.push(Slab {
-        id: SlabId(0),
-        shape: SlabShape::Enclosed,
-        plate: SlabPlate::default(),
-        reference_story: None,
-        vertical_eccentricity_mm: None,
-        tip_loads: Vec::new(),
-    });
-    model.wall_plates.push(WallPlate {
-        src_wall_detailing_confirmed: false,
-        src_steel_plate: None,
-        dl_support: None,
-        self_weight_shares: Vec::new(),
-        id: WallPlateId(0),
-        shape: WallPlateShape::Enclosed,
-        section: None,
-        opening_area: 0.0,
-        opening_weight: 0.0,
-        openings: Vec::new(),
-        loads: Vec::new(),
-        slit: Default::default(),
-    });
-    let mut undo = UndoStack::default();
-    assert!(!undo.run(
-        &mut model,
-        Box::new(crate::SetSlabSection {
-            id: SlabId(0),
-            section: Some(cft),
-        })
-    ));
-    assert!(!undo.run(
-        &mut model,
-        Box::new(crate::SetWallPlateSection {
-            id: WallPlateId(0),
-            section: Some(SectionId(cft.0)),
-        })
-    ));
-    assert!(model.slabs[0].section().is_none());
-    assert!(model.wall_plates[0].section.is_none());
-}
-
 /// 床領域の名前を変更し、undo で戻る。同じ名前・存在しない ID は Noop。
 #[test]
 fn test_set_floor_region_name_roundtrip() {
@@ -7323,43 +6675,6 @@ fn test_copy_story_keeps_sectionless_enclosed_slab() {
     );
 }
 
-#[test]
-fn test_copy_story_rejects_cft_slab_section_and_reports_it() {
-    use crate::{CopyStory, CopyTargets};
-    use sepika_core::frame_gen::{frame_model, FrameSpec};
-    use sepika_core::ids::StoryId;
-
-    let mut model = frame_model(&FrameSpec::default()).unwrap();
-    assign_node_stories(&mut model);
-    let src_z = model.stories[1].sl_mm().unwrap();
-    let src = model
-        .slabs
-        .iter()
-        .position(|sl| {
-            sl.boundary_nodes(&model)
-                .is_some_and(|b| (model.nodes[b[0].index()].coord[2] - src_z).abs() < 1.0)
-        })
-        .expect("2F の床板");
-    let cft = push_cft_section(&mut model);
-    model.slabs[src].plate.section = Some(cft);
-    let cmd = CopyStory {
-        from: StoryId(1),
-        to: vec![StoryId(2)],
-        targets: CopyTargets {
-            slabs: true,
-            ..Default::default()
-        },
-        overwrite: true,
-    };
-    let report = cmd.preview(&model);
-    assert!(!report.changed());
-    let reason = report.rejection.unwrap();
-    assert!(reason.contains("CFT"), "{reason}");
-    let mut undo = UndoStack::new();
-    assert!(!undo.run(&mut model, Box::new(cmd)));
-    assert_eq!(undo.last_error(), Some(reason.as_str()));
-}
-
 /// 取り付く壁版（`Line` アンカー）を追加し、undo で消える。
 /// 取付き先が実在しない節点、または壁の取付き先として使わない `Point` は Noop。
 #[test]
@@ -7503,8 +6818,6 @@ fn test_set_attached_wall_plate_extent_and_anchor_noop() {
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
@@ -7614,8 +6927,6 @@ fn test_wall_plate_region_assignment_roundtrip() {
     let first = model.add_enclosed_wall_plate_from_nodes(
         &boundary,
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: sepika_core::ids::WallPlateId(0),
@@ -7711,8 +7022,6 @@ fn test_unset_wall_plate_region_restores_wall_region_membership() {
     let plate_id = model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
@@ -7764,8 +7073,6 @@ fn test_delete_wall_plate_cascades_region_ids_and_undoes() {
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
@@ -8540,158 +7847,6 @@ fn supplied_rc_depth_edit_preserves_shape_geometry_and_other_properties() {
     assert_eq!(changed.width, original.width);
     stack.undo(&mut model);
     assert_eq!(model.sections[0], original);
-}
-
-#[test]
-fn secondary_cft_assignment_placement_and_shape_changes_leave_model_and_undo_unchanged() {
-    use sepika_core::model::{
-        FrameSectionUse, SecondaryMemberAnchor, SecondaryMemberEnds, SecondaryMemberKind,
-        SupportMemberId, WallRegion,
-    };
-    use sepika_core::section_shape::SectionShape;
-    for (shape, allowed_shape) in [
-        (
-            SectionShape::CftBox {
-                height: 400.0,
-                width: 400.0,
-                thick: 10.0,
-                horizontal_thick: 10.0,
-                corner_r: Some(0.0),
-            },
-            SectionShape::SteelBox {
-                height: 400.0,
-                width: 400.0,
-                thick: 10.0,
-                horizontal_thick: 10.0,
-                corner_r: Some(0.0),
-            },
-        ),
-        (
-            SectionShape::CftPipe {
-                outer_dia: 400.0,
-                thick: 10.0,
-            },
-            SectionShape::SteelPipe {
-                outer_dia: 400.0,
-                thick: 10.0,
-            },
-        ),
-    ] {
-        for kind in [SecondaryMemberKind::Beam, SecondaryMemberKind::Post] {
-            for assigned in [false, true] {
-                let mut model = seeded_model(4, 1);
-                model.sections.push(bare_section(SectionId(0), None));
-                model.sections[0].frame_use = Some(kind.section_use());
-                let mut section = shape.clone().to_section(SectionId(1), "CFT".into());
-                section.frame_use = Some(FrameSectionUse::Column);
-                model.sections.push(section);
-                let mut sm = make_sm(0, kind);
-                let ends = SecondaryMemberEnds::Supported([
-                    SecondaryMemberAnchor {
-                        support: SupportMemberId::Primary(ElemId(0)),
-                        position: 0.0,
-                    },
-                    SecondaryMemberAnchor {
-                        support: SupportMemberId::Primary(ElemId(0)),
-                        position: 1.0,
-                    },
-                ]);
-                sm.ends = ends;
-                sm.section = Some(SectionId(0));
-                match (kind, assigned) {
-                    (SecondaryMemberKind::Beam, false) => model.unassigned_beams.push(sm),
-                    (SecondaryMemberKind::Post, false) => model.unassigned_posts.push(sm),
-                    (SecondaryMemberKind::Beam, true) => {
-                        let mut r = FloorRegion::new(FloorRegionId(0), vec![]);
-                        r.secondary_beams.push(sm);
-                        model.floor_regions.push(r);
-                    }
-                    (SecondaryMemberKind::Post, true) => {
-                        let mut r = WallRegion::new(WallRegionId(0), vec![]);
-                        r.posts.push(sm);
-                        model.wall_regions.push(r);
-                    }
-                }
-                assert!(model.validate().is_ok(), "{:?}", model.validate());
-                for cft in [false, true] {
-                    let mut model = model.clone();
-                    if !cft {
-                        model.sections[1].shape = None;
-                        model.sections[1].frame_use = Some(kind.section_use());
-                    }
-                    let before = model;
-                    let mut commands: Vec<Box<dyn EditCommand>> = vec![
-                        Box::new(EditSectionShape {
-                            section: SectionId(0),
-                            new_shape: if cft {
-                                shape.clone()
-                            } else {
-                                allowed_shape.clone()
-                            },
-                            frame_use: Some(if cft {
-                                FrameSectionUse::Column
-                            } else {
-                                kind.section_use()
-                            }),
-                        }),
-                        Box::new(PlaceSecondaryMember {
-                            parent: SecondaryParent::Unassigned,
-                            kind,
-                            ends,
-                            section: Some(SectionId(1)),
-                            name: "禁止二次CFT".into(),
-                        }),
-                    ];
-                    if assigned {
-                        commands.push(match kind {
-                            SecondaryMemberKind::Beam => Box::new(SetFloorRegionBeamSection {
-                                region: FloorRegionId(0),
-                                index: 0,
-                                section: Some(SectionId(1)),
-                            }),
-                            SecondaryMemberKind::Post => Box::new(SetWallRegionPostSection {
-                                region: WallRegionId(0),
-                                index: 0,
-                                section: Some(SectionId(1)),
-                            }),
-                        });
-                    } else {
-                        let candidate = sepika_core::model::SecondaryMember {
-                            section: Some(SectionId(1)),
-                            ends,
-                            ..make_sm(1, kind)
-                        };
-                        commands.push(match kind {
-                            SecondaryMemberKind::Beam => {
-                                Box::new(AddUnassignedBeam { sm: candidate })
-                            }
-                            SecondaryMemberKind::Post => {
-                                Box::new(AddUnassignedPost { sm: candidate })
-                            }
-                        });
-                    }
-                    for command in commands {
-                        let mut actual = before.clone();
-                        let mut stack = UndoStack::new();
-                        let label = command.label().to_owned();
-                        assert_eq!(
-                            stack.run(&mut actual, command),
-                            !cft,
-                            "{label}: {kind:?}, assigned={assigned}, cft={cft}"
-                        );
-                        if cft {
-                            assert!(actual.eq_ignoring_dofmap(&before));
-                            assert_eq!(stack.revision(), 0);
-                            assert!(!stack.can_undo());
-                        } else {
-                            stack.undo(&mut actual);
-                            assert!(actual.eq_ignoring_dofmap(&before));
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 mod fixed_distance_input_contract {

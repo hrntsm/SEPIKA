@@ -4,9 +4,7 @@ use crate::ids::{MaterialId, SectionId};
 use crate::model::{
     EndCondition, ForceRegime, LocalAxis, Material, Node, Section, WallAttr, WallSlit,
 };
-use crate::section_shape::{
-    BeamStirrup, RcBeamRebar, RcRectColumnRebar, RectColumnHoop, SectionShape,
-};
+use crate::section_shape::SectionShape;
 
 fn member(id: u32, kind: ElementKind, nodes: &[u32], section: u32) -> ElementData {
     ElementData {
@@ -117,10 +115,7 @@ fn c00_c01_c02_beam_and_fiber_have_identical_physical_roles() {
         ]
     );
     let result = classify(&model, 3);
-    assert_eq!(
-        result.bindings[0].role,
-        WallSideColumnRole::RcSrcReplacement
-    );
+    assert_eq!(result.bindings[0].role, WallSideColumnRole::RcReplacement);
     assert_eq!(result.bindings[0].column_structure, Some(StructureKind::Rc));
     assert_eq!(result.bindings[0].normal, [0., -1., 0.]);
     assert!(result.issues.is_empty(), "{result:?}");
@@ -402,121 +397,6 @@ fn c12_nonparallel_shared_walls_report_all_wall_ids_in_stable_order() {
     assert_eq!(classify(&model, 3), result);
 }
 
-fn src_shape() -> SectionShape {
-    SectionShape::SrcColumnRect {
-        b: 600.,
-        d: 600.,
-        rebar: RcRectColumnRebar {
-            main_dia: crate::section_shape::RebarSize::DiameterMm(22.),
-            x: vec![4],
-            y: vec![4],
-            cover: 40.,
-            hoop: RectColumnHoop {
-                dia: crate::section_shape::RebarSize::DiameterMm(10.),
-                pitch: 100.,
-                legs_x: 2,
-                legs_y: 2,
-            },
-        },
-        steel_height: 300.,
-        steel_width: 200.,
-        steel_web_thick: 8.,
-        steel_flange_thick: 12.,
-        steel_manufacture: Default::default(),
-    }
-}
-
-#[test]
-fn c13_c14_src_is_recognized_for_symmetric_and_one_sided_frames() {
-    for asymmetric in [false, true] {
-        let mut model = fixture(ElementKind::Beam);
-        model.sections[2].shape = Some(src_shape());
-        model.sections[2].steel_material = Some(MaterialId(1));
-        if asymmetric {
-            let mut sec = model.sections[2].clone();
-            sec.id = SectionId(3);
-            sec.shape = None;
-            model.sections.push(sec);
-            model.elements[4].section = Some(SectionId(3));
-        } else {
-            model.sections[1].shape = Some(SectionShape::SrcBeamRect {
-                b: 600.,
-                d: 600.,
-                rebar: RcBeamRebar {
-                    main_dia: crate::section_shape::RebarSize::DiameterMm(22.),
-                    top: vec![4],
-                    bottom: vec![4],
-                    cover: 40.,
-                    stirrup: BeamStirrup {
-                        dia: crate::section_shape::RebarSize::DiameterMm(10.),
-                        pitch: 100.,
-                        legs: 2,
-                    },
-                },
-                steel_height: 300.,
-                steel_width: 200.,
-                steel_web_thick: 8.,
-                steel_flange_thick: 12.,
-                steel_manufacture: Default::default(),
-            });
-            model.sections[1].steel_material = Some(MaterialId(1));
-        }
-        let result = classify(&model, 3);
-        assert_eq!(
-            result.bindings[0].column_structure,
-            Some(StructureKind::Src)
-        );
-        assert_eq!(
-            result.bindings[0].role,
-            WallSideColumnRole::RcSrcReplacement
-        );
-        assert!(result.issues.is_empty(), "{result:?}");
-        assert_eq!(
-            classify(&model, 4).bindings[0].column_structure,
-            Some(if asymmetric {
-                StructureKind::Rc
-            } else {
-                StructureKind::Src
-            })
-        );
-    }
-}
-
-#[test]
-fn c15_cft_recognition_does_not_claim_qu_or_nonlinear_applicability() {
-    let mut model = fixture(ElementKind::Beam);
-    model.sections[2].shape = Some(SectionShape::CftBox {
-        height: 600.,
-        width: 600.,
-        thick: 16.,
-        horizontal_thick: 16.,
-        corner_r: Some(32.),
-    });
-    model.sections[2].steel_material = Some(MaterialId(1));
-    let result = classify(&model, 3);
-    assert_eq!(
-        result.bindings[0].column_structure,
-        Some(StructureKind::Cft)
-    );
-    assert_eq!(
-        result.bindings[0].role,
-        WallSideColumnRole::RcSrcReplacement
-    );
-    assert!(result.issues.is_empty());
-    model.sections[2].steel_material = None;
-    assert!(has(
-        &classify(&model, 3),
-        WallSideColumnReason::MissingSteelMaterial
-    ));
-    model.sections[2].material = None;
-    let result = classify(&model, 3);
-    assert_eq!(
-        result.bindings[0].column_structure,
-        Some(StructureKind::Cft)
-    );
-    assert!(has(&result, WallSideColumnReason::MissingMaterial));
-}
-
 #[test]
 fn c16_rc_wall_with_steel_column_or_girder_is_material_conflict() {
     for section in [1, 2] {
@@ -542,23 +422,6 @@ fn steel_wall_is_rejected_without_classifying_side_columns() {
     assert_eq!(issues[0].walls, vec![wall.id]);
     assert!(!wall_is_seismic(wall, &model));
     assert!(model.validate_wall_primary_materials().is_err());
-}
-
-#[test]
-fn c19_embedded_steel_in_concrete_wall_is_not_pure_steel_plate() {
-    let mut model = fixture(ElementKind::Beam);
-    model.sections[0].shape = Some(SectionShape::RcWall {
-        thickness: 150.,
-        ps: 0.0025,
-        pwh_ratio: None,
-        pwv_ratio: None,
-    });
-    model.sections[0].steel_material = Some(MaterialId(1));
-    assert!(model.validate_wall_primary_materials().is_ok());
-    assert_eq!(
-        classify(&model, 3).bindings[0].role,
-        WallSideColumnRole::RcSrcReplacement
-    );
 }
 
 #[test]

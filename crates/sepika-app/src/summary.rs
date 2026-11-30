@@ -354,8 +354,6 @@ pub(crate) fn metric_verdict_text(value: Option<bool>) -> &'static str {
 
 /// 解析・検定結果を CSV テキストにまとめる（レポートタブの出力）。
 pub fn build_report_csv(app: &App) -> String {
-    use sepika_solver::nonlinear::pushover::PushoverSign;
-
     let mut out = String::new();
     let model = &app.core.model;
 
@@ -452,48 +450,10 @@ pub fn build_report_csv(app: &App) -> String {
         }
     }
 
-    let use_src_holding = app.has_src_holding_members()
-        || app.core.design_frame
-            == sepika_design_jp::secondary::holding_capacity::FrameType::SrcFrame;
-    let holding_reasons = if use_src_holding {
-        match app.src_holding_results() {
-            Ok(results) => {
-                let ok = results
-                    .iter()
-                    .all(|r| r.result.stories.iter().all(|s| s.ok));
-                out.push_str(&format!("\n[SRC 保有水平耐力]\nX±・Y±全階,{}\n方向,階,Qu[N],Ds,Fes,Qud[N],Qun[N],判定\n", if ok { "OK" } else { "NG" }));
-                for r in results {
-                    let label = crate::app::src_holding::case_label(
-                        r.source.direction,
-                        r.source.src_sign.unwrap(),
-                    );
-                    for s in &r.result.stories {
-                        out.push_str(&format!(
-                            "{label},{},{},{},{},{},{},{}\n",
-                            s.story.0 + 1,
-                            s.qu,
-                            s.ds,
-                            s.fes,
-                            s.qud,
-                            s.qun,
-                            if s.ok { "OK" } else { "NG" }
-                        ));
-                    }
-                    for detail in &r.details {
-                        out.push_str(&format!("{label},{}\n", csv_cell(detail)));
-                    }
-                }
-                Vec::new()
-            }
-            Err(reason) => vec![reason],
-        }
-    } else {
-        let mut reasons = app.holding_adoption_unavailable_reasons();
-        if let Some(reason) = app.holding_ds_conditions_unavailable_reason() {
-            reasons.push(reason);
-        }
-        reasons
-    };
+    let mut holding_reasons = app.holding_adoption_unavailable_reasons();
+    if let Some(reason) = app.holding_ds_conditions_unavailable_reason() {
+        holding_reasons.push(reason);
+    }
     if !holding_reasons.is_empty() {
         out.push_str(&format!(
             "\n必要保有水平耐力・合否,算定不能,{}\n",
@@ -809,29 +769,11 @@ pub fn build_report_csv(app: &App) -> String {
         }
     }
 
-    if use_src_holding {
-        for (direction, sign) in crate::app::src_holding::SRC_HOLDING_CASES {
-            if let Some((_, po)) = app.src_latest_pushover(direction, sign) {
-                let case = crate::app::src_holding::case_label(direction, sign);
-                push_pushover_report(&mut out, model, po, &format!(" {case}"));
-            }
-        }
-    } else if let Some(po) = app.displayed_pushover() {
+    if let Some(po) = app.displayed_pushover() {
         push_pushover_report(&mut out, model, po, "");
     }
     for input in &results.holding_evaluations {
-        let case = if use_src_holding {
-            crate::app::src_holding::case_label(
-                input.point.direction,
-                input
-                    .run
-                    .wall_run
-                    .as_ref()
-                    .map_or(PushoverSign::Positive, |id| id.sign),
-            )
-        } else {
-            format!("{:?}", input.point.direction)
-        };
+        let case = format!("{:?}", input.point.direction);
         out.push_str(&format!(
             "\n[目的別採用run {:?} {case}]\n解析条件,{}\n",
             input.point.purpose,
@@ -1149,18 +1091,16 @@ pub fn build_preparation_csv(app: &App) -> String {
 
     if !p.member_stiffness.is_empty() {
         out.push_str(&format!(
-            "\n[部材剛性の割増し・等価換算]\n該当部材数,{}\n梁要素数,{}\n",
+            "\n[部材剛性の割増し]\n該当部材数,{}\n梁要素数,{}\n",
             p.member_stiffness.len(),
             p.member_stiffness_candidates
         ));
         out.push_str(
-            "部材ID,種別,断面,材料,スラブ増大率,壁上下梁倍率,元A[mm2],元Iy[mm4],実効A[mm2],実効Iy[mm4],総増大率,等価Aax[mm2],等価Iy[mm4],等価Iz[mm4],等価J[mm4],等価Asy[mm2],等価Asz[mm2],未算定理由\n",
+            "部材ID,種別,断面,材料,スラブ増大率,壁上下梁倍率,元A[mm2],元Iy[mm4],実効A[mm2],実効Iy[mm4],総増大率\n",
         );
         for r in &p.member_stiffness {
-            let c = r.composite;
-            let fmt = |v: Option<f64>| v.map(|x| format!("{:.4e}", x)).unwrap_or_default();
             out.push_str(&format!(
-                "{},{},{},{},{:.4},{:.1},{:.1},{:.4e},{},{},{},{},{},{},{},{},{},{}\n",
+                "{},{},{},{},{:.4},{:.1},{:.1},{:.4e},{},{},{}\n",
                 r.elem.0,
                 member_kind_label(r.kind),
                 r.section_name,
@@ -1179,13 +1119,6 @@ pub fn build_preparation_csv(app: &App) -> String {
                     .filter(|_| r.section_iy > 0.0)
                     .map(|v| format!("{:.4}", v / r.section_iy))
                     .unwrap_or_default(),
-                fmt(c.map(|c| c.area_ax)),
-                fmt(c.map(|c| c.iy)),
-                fmt(c.map(|c| c.iz)),
-                fmt(c.map(|c| c.j)),
-                fmt(c.map(|c| c.as_y)),
-                fmt(c.map(|c| c.as_z)),
-                r.unavailable_reason.as_deref().unwrap_or(""),
             ));
         }
     }
@@ -1218,7 +1151,7 @@ pub fn build_preparation_csv(app: &App) -> String {
         }
     }
     if !p.girder_self_weights.is_empty() {
-        out.push_str("\n[矩形RC/SRC大梁自重（仕上げ・付加重量を除く）]\n部材ID,梁本体[kN],床板重複控除[kN],嵩上げ加算[kN],合計[kN]\n");
+        out.push_str("\n[矩形RC大梁自重（仕上げ・付加重量を除く）]\n部材ID,梁本体[kN],床板重複控除[kN],嵩上げ加算[kN],合計[kN]\n");
         for w in &p.girder_self_weights {
             let upstand: f64 = p
                 .beam_upstands
@@ -1404,7 +1337,6 @@ pub fn has_report_content(results: &Option<ResultsBundle>) -> bool {
                 || r.modal.is_some()
                 || r.pushover_x.is_some()
                 || r.pushover_y.is_some()
-                || !r.src_pushover_negative.is_empty()
                 || r.time_history.is_some()
                 || r.lumped.is_some()
         })

@@ -254,9 +254,9 @@ fn is_490_class(grade_name: &str, thickness: f64) -> bool {
 /// - `SteelH`: フランジ `b/t2`（`b`=B/2、フランジ半幅／フランジ厚）と
 ///   ウェブ `d/t1`（`d`=H−2·t2、内法せい／ウェブ厚）をそれぞれ判定し、
 ///   悪い方（FA<FB<FC<FD の順で不利な方）を採用する。
-/// - `SteelBox`（`CftBox` は鋼管部分として同様に扱う）: `d/t`（`d`=H、全せい。
+/// - `SteelBox`: `d/t`（`d`=H、全せい。
 ///   内法寸法ではない点に注意）。
-/// - `SteelPipe`（`CftPipe` は鋼管部分として同様に扱う）: `d/t`（`d`=D、外径）。
+/// - `SteelPipe`: `d/t`（`d`=D、外径）。
 /// - 上記以外（RC・溝形・T形・山形等）は `None`。
 ///
 /// # 部材用途と表の行
@@ -297,13 +297,8 @@ pub fn s_member_rank_by_kihon(
             thick,
             horizontal_thick,
             ..
-        }
-        | SectionShape::CftBox {
-            thick,
-            horizontal_thick,
-            ..
         } => thick.max(horizontal_thick),
-        SectionShape::SteelPipe { thick, .. } | SectionShape::CftPipe { thick, .. } => thick,
+        SectionShape::SteelPipe { thick, .. } => thick,
         _ => 40.0,
     };
     if sepika_core::material_grade::steel_f_value_issue(grade_name, thickness).is_some() {
@@ -375,8 +370,7 @@ pub fn s_member_rank_by_kihon(
             );
             worst_rank(&[uf_rank, lf_rank, web_rank])
         }
-        SectionShape::SteelBox { height, thick, .. }
-        | SectionShape::CftBox { height, thick, .. } => {
+        SectionShape::SteelBox { height, thick, .. } => {
             if thick <= 0.0 {
                 return None;
             }
@@ -385,8 +379,7 @@ pub fn s_member_rank_by_kihon(
                 .scaled(high_strength_scale(f_value_of(grade_name, thick), false));
             Some(rank_from_limits(wt, &limits))
         }
-        SectionShape::SteelPipe { outer_dia, thick }
-        | SectionShape::CftPipe { outer_dia, thick } => {
+        SectionShape::SteelPipe { outer_dia, thick } => {
             if thick <= 0.0 {
                 return None;
             }
@@ -405,8 +398,6 @@ pub fn s_member_rank_by_kihon(
         | SectionShape::RcBeamRect { .. }
         | SectionShape::RcColumnRect { .. }
         | SectionShape::RcColumnCircle { .. }
-        | SectionShape::SrcBeamRect { .. }
-        | SectionShape::SrcColumnRect { .. }
         | SectionShape::RcWall { .. }
         | SectionShape::RcSlab { .. } => None,
     }
@@ -441,17 +432,6 @@ mod sm520_tests {
                 corner_r: Some(0.0),
             },
             SectionShape::SteelPipe {
-                outer_dia: 1000.0,
-                thick: 100.001,
-            },
-            SectionShape::CftBox {
-                height: 1000.0,
-                width: 1000.0,
-                thick: 100.001,
-                horizontal_thick: 100.001,
-                corner_r: Some(0.0),
-            },
-            SectionShape::CftPipe {
                 outer_dia: 1000.0,
                 thick: 100.001,
             },

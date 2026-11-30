@@ -71,319 +71,6 @@ fn consistent_mass_does_not_replace_resolver_errors_with_zero_mass() {
     beam.mass_matrix(MassOption::Consistent);
 }
 
-/// SRC/CFT の複合換算が要素生成へ配線されていること。
-#[test]
-fn test_beam_new_src_cft_composite_props() {
-    use sepika_core::dof::Dof6Mask;
-    use sepika_core::ids::{MaterialId, SectionId};
-    use sepika_core::model::{EndCondition, ForceRegime, LocalAxis, Model};
-    use sepika_core::section_shape::{
-        RcRectColumnRebar, RectColumnHoop, SectionShape, E_STEEL, N_S_EQ,
-    };
-
-    let src_shape = SectionShape::SrcColumnRect {
-        b: 600.0,
-        d: 600.0,
-        rebar: RcRectColumnRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            x: vec![8],
-            y: vec![8],
-            cover: 50.0,
-            hoop: RectColumnHoop {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs_x: 2,
-                legs_y: 2,
-            },
-        },
-        steel_height: 400.0,
-        steel_width: 200.0,
-        steel_web_thick: 9.0,
-        steel_flange_thick: 12.0,
-        steel_manufacture: Default::default(),
-    };
-    let cft_shape = SectionShape::CftBox {
-        corner_r: Some(0.0),
-        height: 400.0,
-        width: 400.0,
-        thick: 12.0,
-        horizontal_thick: 12.0,
-    };
-
-    let mut model = Model {
-        nodes: vec![
-            Node {
-                id: NodeId(0),
-                coord: [0.0, 0.0, 0.0],
-                restraint: Dof6Mask::FIXED,
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-            Node {
-                id: NodeId(1),
-                coord: [0.0, 0.0, 3000.0],
-                restraint: Dof6Mask::FREE,
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-        ],
-        sections: vec![
-            Section {
-                material: Some(MaterialId(0)),
-                steel_material: Some(MaterialId(1)),
-                ..src_shape.to_section(SectionId(0), "SRC-600".into())
-            },
-            Section {
-                material: Some(MaterialId(0)),
-                steel_material: Some(MaterialId(1)),
-                ..cft_shape.to_section(SectionId(1), "CFT-400".into())
-            },
-        ],
-        materials: vec![
-            Material {
-                strength_factor: None,
-                concrete_class: Default::default(),
-                id: MaterialId(0),
-                name: "FC24".into(),
-                category: MaterialCategory::Concrete,
-                young: 23000.0,
-                poisson: 0.2,
-                density: 2.4e-9,
-                shear: None,
-                fc: Some(24.0),
-                fy: None,
-            },
-            Material {
-                strength_factor: None,
-                concrete_class: Default::default(),
-                id: MaterialId(1),
-                name: "BCR295(充填FC36)".into(),
-                category: MaterialCategory::Steel,
-                young: 205000.0,
-                poisson: 0.3,
-                density: 7.85e-9,
-                shear: None,
-                fc: Some(36.0),
-                fy: Some(295.0),
-            },
-        ],
-        ..Default::default()
-    };
-    let make_elem = |sec: u32| ElementData {
-        id: ElemId(0),
-        kind: ElementKind::Beam,
-        nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
-        section: Some(sepika_core::ids::SectionId(sec)),
-        local_axis: LocalAxis {
-            ref_vector: [1.0, 0.0, 0.0],
-        },
-        end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
-    };
-
-    let src_beam = BeamElement::new(&make_elem(0), &model);
-    let ec = model.materials[0].young;
-    let p = src_shape
-        .src_equivalent_props(ec, 0.2, ec / 2.4)
-        .unwrap()
-        .unwrap();
-    assert!((src_beam.e - ec).abs() < 1e-9);
-    assert!((src_beam.g - ec / (2.0 * (1.0 + 0.2))).abs() < 1e-9);
-    assert!(
-        (src_beam.local_stiffness_raw().get(0, 0) - ec * src_beam.a / src_beam.length).abs() < 1e-6
-    );
-    assert!((src_beam.a - p.area_ax).abs() < 1e-6);
-    assert!((src_beam.iz - p.iy).abs() / p.iy < 1e-12);
-    assert!((src_beam.j - p.j).abs() / p.j < 1e-12);
-    assert!((src_beam.as_y - p.as_z).abs() < 1e-6);
-    let ns = E_STEEL / ec;
-    assert!((ns - N_S_EQ).abs() > 1.0);
-    assert!(
-        (src_beam.mass_properties.total_mass(src_beam.length)
-            - 25.0 / 9.80665e9 * 360_000.0 * 3000.0)
-            .abs()
-            < 1e-9
-    );
-
-    let cft_beam = BeamElement::new(&make_elem(1), &model);
-    let pc = cft_shape
-        .cft_equivalent_props(
-            205000.0,
-            0.3,
-            205000.0 / 2.6,
-            24.0,
-            23.0,
-            model.sections[1].resolved_j().unwrap(),
-        )
-        .unwrap();
-    assert!((cft_beam.a - pc.area_ax).abs() < 1e-6);
-    assert!((cft_beam.iz - pc.iy).abs() / pc.iy < 1e-12);
-    assert!((cft_beam.j - pc.j).abs() / pc.j < 1e-12);
-
-    let mut invalid_cft_material = model.materials[0].clone();
-    invalid_cft_material.fc = Some(f64::NAN);
-    assert!(super::stiffness_factors::composite_props_with(
-        &model.sections[1],
-        &invalid_cft_material,
-        Some(&model.materials[1]),
-    )
-    .is_err());
-    invalid_cft_material.fc = Some(0.0);
-    assert!(super::stiffness_factors::composite_props_with(
-        &model.sections[1],
-        &invalid_cft_material,
-        Some(&model.materials[1]),
-    )
-    .is_err());
-    invalid_cft_material.fc = Some(36.0);
-    invalid_cft_material.young = 0.0;
-    assert!(super::stiffness_factors::validate_composite_material(
-        &cft_shape,
-        &invalid_cft_material,
-        Some(&{
-            let mut steel = model.materials[1].clone();
-            steel.young = 0.0;
-            steel
-        })
-    )
-    .is_err());
-    invalid_cft_material.young = 205000.0;
-    invalid_cft_material.poisson = f64::NAN;
-    assert!(super::stiffness_factors::validate_composite_material(
-        &cft_shape,
-        &invalid_cft_material,
-        Some(&{
-            let mut steel = model.materials[1].clone();
-            steel.poisson = f64::NAN;
-            steel
-        })
-    )
-    .is_err());
-
-    model.materials[1].density = 12.0e-9;
-    let cft_beam_with_changed_density = BeamElement::new(&make_elem(1), &model);
-    assert!((cft_beam_with_changed_density.a - cft_beam.a).abs() < 1e-6);
-    assert!((cft_beam_with_changed_density.iz - cft_beam.iz).abs() < 1e-6);
-    assert!((cft_beam_with_changed_density.j - cft_beam.j).abs() < 1e-6);
-
-    use crate::behavior::{ElementBehavior, MassOption};
-    for sec in [0, 1] {
-        let beam = BeamElement::new(&make_elem(sec), &model);
-        let mass = beam.mass_matrix(MassOption::Lumped);
-        let nodal_mass = mass.get(0, 0) + mass.get(6, 6);
-        assert!((nodal_mass - beam.mass_properties.total_mass(beam.length)).abs() < 1e-9);
-    }
-    model.materials[1].density = 7.85e-9;
-    model.sections[1] = Section {
-        material: Some(MaterialId(0)),
-        steel_material: Some(MaterialId(1)),
-        ..SectionShape::CftBox {
-            height: 500.0,
-            width: 300.0,
-            thick: 10.0,
-            horizontal_thick: 10.0,
-            corner_r: Some(30.0),
-        }
-        .to_section(SectionId(1), "保護A角丸CFT".into())
-    };
-    model.sections[1].area = 15600.0;
-    model.sections[1].property_basis.area = sepika_core::model::PropertyBasis::Supplied;
-    let k = 4.0 - std::f64::consts::PI;
-    let steel_mass = (15600.0 - k * 500.0) * 7.85e-9 * 3000.0;
-    let core_mass =
-        (480.0 * 280.0 - k * 400.0) * model.materials[0].cft_core_mass_density() * 3000.0;
-    let beam = BeamElement::new(&make_elem(1), &model);
-    for option in [MassOption::Lumped, MassOption::Consistent] {
-        let mass = beam.mass_matrix(option);
-        for dof in 0..3 {
-            let total = mass.get(dof, dof)
-                + mass.get(dof, dof + 6)
-                + mass.get(dof + 6, dof)
-                + mass.get(dof + 6, dof + 6);
-            assert!((total - steel_mass - core_mass).abs() < 1e-10);
-        }
-    }
-    let rc_rebar = match &src_shape {
-        SectionShape::SrcColumnRect { rebar, .. } => rebar.clone(),
-        _ => unreachable!(),
-    };
-    model.sections[0] = SectionShape::RcColumnRect {
-        b: 600.0,
-        d: 600.0,
-        rebar: rc_rebar.clone(),
-    }
-    .to_section(SectionId(0), "RC-600".into());
-    model.sections[0].material = Some(MaterialId(0));
-    let beam = BeamElement::new(&make_elem(0), &model);
-    assert!((beam.e - ec).abs() < 1e-9);
-    let mass = beam.mass_matrix(MassOption::Lumped);
-    assert!(
-        (mass.get(0, 0) + mass.get(6, 6) - beam.mass_properties.total_mass(beam.length)).abs()
-            < 1e-9
-    );
-
-    model.sections[0] = SectionShape::RcColumnCircle {
-        d: 600.0,
-        rebar: sepika_core::section_shape::RcCircleColumnRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            count: 16,
-            cover: 50.0,
-            hoop: sepika_core::section_shape::CircleColumnHoop {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-            },
-        },
-    }
-    .to_section(SectionId(0), "RC-circle-600".into());
-    model.sections[0].material = Some(MaterialId(0));
-    let circle_beam = BeamElement::new(&make_elem(0), &model);
-    assert!((circle_beam.e - ec).abs() < 1e-9);
-
-    model.sections[0] = Section {
-        material: Some(MaterialId(0)),
-        steel_material: Some(MaterialId(1)),
-        ..src_shape.to_section(SectionId(0), "SRC-600".into())
-    };
-    model.materials[0].fc = None;
-    let error = BeamElement::try_new(&make_elem(0), &model)
-        .err()
-        .expect("不正な Fc は要素構築に失敗する");
-    assert!(error.contains("Fc が未設定または不正"));
-
-    model.materials[0].fc = Some(24.0);
-    model.materials[0].density = 0.0;
-    let beam = BeamElement::try_new(&make_elem(0), &model).expect("明示 E は密度によらず使う");
-    assert_eq!(beam.e, model.materials[0].young);
-
-    model.materials[0].density = f64::NAN;
-    let beam = BeamElement::try_new(&make_elem(0), &model).expect("明示 E は密度によらず使う");
-    assert_eq!(beam.e, model.materials[0].young);
-
-    model.sections[0] = SectionShape::RcColumnRect {
-        b: 600.0,
-        d: 600.0,
-        rebar: rc_rebar,
-    }
-    .to_section(SectionId(0), "RC-600-invalid".into());
-    model.sections[0].material = Some(MaterialId(0));
-    model.materials[0].fc = None;
-    let error = BeamElement::try_new(&make_elem(0), &model)
-        .err()
-        .expect("不正な RC の Fc は要素構築に失敗する");
-    assert!(error.contains("Fc が未設定または不正"));
-
-    model.materials[0].fc = Some(24.0);
-    model.materials[0].density = 0.0;
-    let beam = BeamElement::try_new(&make_elem(0), &model).expect("明示 E は密度によらず使う");
-    assert_eq!(beam.e, model.materials[0].young);
-}
-
 fn rc_beam_for_slab_factor(plate: Option<sepika_core::model::SlabPlate>) -> (Model, ElementData) {
     use sepika_core::dof::Dof6Mask;
     use sepika_core::ids::{FloorRegionId, MaterialId, SectionId, SlabId};
@@ -1012,39 +699,6 @@ fn rc_slab_invalid_and_unconfirmed_inputs_are_diagnosed() {
     check(&m, "適用範囲外");
 }
 
-/// SRC 梁はスラブ協力幅の対象外で倍率 1.0（RC 矩形梁のみ増大）。
-///
-/// 版あり床板が取り付いても増大しないことを固定する。
-#[test]
-fn test_src_beam_slab_stiffness_falls_back_to_one() {
-    use sepika_core::ids::SectionId;
-    use sepika_core::section_shape::SectionShape;
-
-    let (mut m_plated, e) = rc_beam_for_slab_factor(Some(sepika_core::model::SlabPlate {
-        section: Some(SectionId(1)),
-        ..Default::default()
-    }));
-    let Some(SectionShape::RcBeamRect { b, d, rebar }) = m_plated.sections[0].shape.clone() else {
-        panic!("RC 矩形梁のはず");
-    };
-    m_plated.sections[0].shape = Some(SectionShape::SrcBeamRect {
-        b,
-        d,
-        rebar,
-        steel_height: 400.0,
-        steel_width: 200.0,
-        steel_web_thick: 9.0,
-        steel_flange_thick: 12.0,
-        steel_manufacture: Default::default(),
-    });
-    let got = stiffness_breakdown(&m_plated, &e).unwrap();
-    assert!(
-        (got.slab - 1.0).abs() < 1e-12,
-        "SRC 梁のスラブ協力幅は 1.0、got {}",
-        got.slab
-    );
-}
-
 fn steel_h_girder_with_slab() -> (Model, ElementData) {
     use sepika_core::dof::Dof6Mask;
     use sepika_core::ids::{FloorRegionId, MaterialId, SectionId, SlabId};
@@ -1361,7 +1015,6 @@ fn test_apply_auto_rigid_zones_and_manual_protection() {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let mk_node = |id: u32, c: [f64; 3]| Node {
@@ -1462,7 +1115,6 @@ fn test_eval_sections_from_face_distance() {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let mat = Material {
@@ -1597,7 +1249,6 @@ fn test_auto_rigid_zone_wall_does_not_affect_orthogonal_search() {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let beam_sec = Section {
@@ -1619,7 +1270,6 @@ fn test_auto_rigid_zone_wall_does_not_affect_orthogonal_search() {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let wall_sec = Section {
@@ -1641,7 +1291,6 @@ fn test_auto_rigid_zone_wall_does_not_affect_orthogonal_search() {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let mat = Material {
@@ -1784,7 +1433,6 @@ fn test_beam_new_wall_girder_bottom_edge_scales_stiffness() {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let mat = Material {
@@ -1930,7 +1578,6 @@ fn test_beam_new_wall_girder_factor_not_applied_to_partial_shared_or_vertical() 
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let mat = Material {
@@ -2066,7 +1713,6 @@ fn test_beam_new_misc_wall_wing_augments_column_inplane_stiffness() {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let wall_shape = SectionShape::RcWall {
@@ -2150,8 +1796,6 @@ fn test_beam_new_misc_wall_wing_augments_column_inplane_stiffness() {
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         sepika_core::model::WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: sepika_core::ids::WallPlateId(0),
@@ -2242,7 +1886,6 @@ fn test_beam_new_misc_wall_strip_augments_girder_iy_without_100x() {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let wall_shape = SectionShape::RcWall {
@@ -2326,8 +1969,6 @@ fn test_beam_new_misc_wall_strip_augments_girder_iy_without_100x() {
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         sepika_core::model::WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: sepika_core::ids::WallPlateId(0),
@@ -2455,7 +2096,6 @@ fn test_column_face_slit_drops_wing_wall_but_keeps_girder_strip() {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let beam_sec = Section {
@@ -2477,7 +2117,6 @@ fn test_column_face_slit_drops_wing_wall_but_keeps_girder_strip() {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let wall_shape = SectionShape::RcWall {
@@ -2578,8 +2217,6 @@ fn test_column_face_slit_drops_wing_wall_but_keeps_girder_strip() {
         model.add_enclosed_wall_plate_from_nodes(
             &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
             sepika_core::model::WallPlate {
-                src_wall_detailing_confirmed: false,
-                src_steel_plate: None,
                 dl_support: None,
                 self_weight_shares: Vec::new(),
                 id: sepika_core::ids::WallPlateId(0),
@@ -2690,7 +2327,6 @@ fn test_beam_new_seismic_wall_no_misc_wall_augmentation() {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let beam_sec = Section {
@@ -2712,7 +2348,6 @@ fn test_beam_new_seismic_wall_no_misc_wall_augmentation() {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let wall_shape = SectionShape::RcWall {
@@ -2884,7 +2519,6 @@ fn test_vertical_bending_stiffness_uses_section_strong_axis() {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let mat = Material {
@@ -3103,7 +2737,6 @@ fn test_misc_wall_wing_eccentricity_is_independent_of_wall_node_order() {
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let wall_shape = SectionShape::RcWall {
@@ -3285,7 +2918,6 @@ fn torsion_test_model(split_x: bool) -> Model {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }],
         materials: vec![Material {
@@ -3494,7 +3126,6 @@ fn t_joint_model(
         material: Some(MaterialId(mat)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let mk_node = |id: u32, c: [f64; 3]| Node {
@@ -3539,7 +3170,7 @@ fn t_joint_model(
     }
 }
 
-/// 剛域を設けるのは、節点に集合する柱・大梁がすべて RC/SRC のときだけ。
+/// 剛域を設けるのは、節点に集合する柱・大梁がすべて RC のときだけ。
 /// 1 本でも S 系があればその端の剛域は 0 になる。
 #[test]
 fn test_auto_rigid_zone_only_when_all_members_are_rc() {
@@ -3629,7 +3260,6 @@ fn portal_with_wing_wall(col_depth: f64, beam_depth: f64, wall_thickness: f64) -
         material: Some(MaterialId(0)),
         rebar_material: None,
         shear_rebar_material: None,
-        steel_material: None,
         property_basis: Default::default(),
     };
     let mk_node = |id: u32, c: [f64; 3]| Node {
@@ -3696,8 +3326,6 @@ fn portal_with_wing_wall(col_depth: f64, beam_depth: f64, wall_thickness: f64) -
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(4), NodeId(5), NodeId(1)],
         sepika_core::model::WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: sepika_core::ids::WallPlateId(0),

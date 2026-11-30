@@ -4,41 +4,27 @@ use sepika_core::model::{
 };
 use sepika_core::structure_kind::{structure_kind_of, StructureKind};
 
-fn condition(
-    story: &sepika_core::model::Story,
-    kind: StructureKind,
-    column: bool,
-) -> (FireproofKind, f64) {
+fn condition(story: &sepika_core::model::Story, column: bool) -> (FireproofKind, f64) {
     let c = story.fireproof;
-    if kind == StructureKind::Cft {
-        (c.cft_kind, c.cft_column_area_weight)
-    } else {
-        (
-            c.steel_kind,
-            if column {
-                c.steel_column_area_weight
-            } else {
-                c.steel_beam_area_weight
-            },
-        )
-    }
+    (
+        c.steel_kind,
+        if column {
+            c.steel_column_area_weight
+        } else {
+            c.steel_beam_area_weight
+        },
+    )
 }
 
-fn enabled(model: &Model, kind: StructureKind, column: bool) -> bool {
+fn enabled(model: &Model, column: bool) -> bool {
     model.stories.iter().any(|story| {
-        let (kind, q) = condition(story, kind, column);
+        let (kind, q) = condition(story, column);
         kind != FireproofKind::None && q != 0.0
     })
 }
 
-fn line_weight(
-    model: &Model,
-    section: &Section,
-    kind: StructureKind,
-    column: bool,
-    z: f64,
-) -> Result<f64, String> {
-    if !enabled(model, kind, column) {
+fn line_weight(model: &Model, section: &Section, column: bool, z: f64) -> Result<f64, String> {
+    if !enabled(model, column) {
         return Ok(0.0);
     }
     let spans = model.story_spans();
@@ -51,7 +37,7 @@ fn line_weight(
                 section.name
             )
         })?;
-    let (coating, q) = condition(story, kind, column);
+    let (coating, q) = condition(story, column);
     if coating == FireproofKind::None {
         return Ok(0.0);
     }
@@ -87,9 +73,7 @@ pub(crate) fn primary_line_weight(model: &Model, element: &ElementData) -> Resul
     if !element.kind.is_weight_frame() {
         return Ok(0.0);
     }
-    let active = enabled(model, StructureKind::S, true)
-        || enabled(model, StructureKind::S, false)
-        || enabled(model, StructureKind::Cft, true);
+    let active = enabled(model, true) || enabled(model, false);
     let Some(section) = model.element_section(element) else {
         return if active {
             Err(format!(
@@ -102,37 +86,24 @@ pub(crate) fn primary_line_weight(model: &Model, element: &ElementData) -> Resul
     };
     match section.frame_use {
         Some(FrameSectionUse::Brace) => return Ok(0.0),
-        Some(FrameSectionUse::Girder) if !enabled(model, StructureKind::S, false) => {
-            return Ok(0.0)
-        }
-        Some(FrameSectionUse::Column)
-            if !enabled(model, StructureKind::S, true)
-                && !enabled(model, StructureKind::Cft, true) =>
-        {
-            return Ok(0.0)
-        }
+        Some(FrameSectionUse::Girder) if !enabled(model, false) => return Ok(0.0),
+        Some(FrameSectionUse::Column) if !enabled(model, true) => return Ok(0.0),
         _ => {}
     }
     let material = model.element_material(element);
-    if active
-        && section.shape.is_none()
-        && (material.is_none()
-            || (section.steel_material.is_some()
-                && section.frame_use != Some(FrameSectionUse::Girder)
-                && enabled(model, StructureKind::Cft, true)))
-    {
+    if active && section.shape.is_none() && material.is_none() {
         return Err(format!(
             "部材 {} の耐火被覆対象構造種別を解決できません",
             element.id.0
         ));
     }
     let kind = structure_kind_of(Some(section), material.map(|m| m.category));
-    if !matches!(kind, StructureKind::S | StructureKind::Cft) {
+    if kind != StructureKind::S {
         return Ok(0.0);
     }
     let column = match section.frame_use {
         Some(FrameSectionUse::Column) => true,
-        Some(FrameSectionUse::Girder) if kind == StructureKind::S => false,
+        Some(FrameSectionUse::Girder) => false,
         Some(_) => return Ok(0.0),
         None => {
             return if active {
@@ -145,7 +116,7 @@ pub(crate) fn primary_line_weight(model: &Model, element: &ElementData) -> Resul
             }
         }
     };
-    if !enabled(model, kind, column) {
+    if !enabled(model, column) {
         return Ok(0.0);
     }
     let z = element
@@ -157,7 +128,7 @@ pub(crate) fn primary_line_weight(model: &Model, element: &ElementData) -> Resul
         .ok_or_else(|| format!("部材 {} の耐火被覆算定節点を解決できません", element.id.0))?
         .into_iter()
         .fold(f64::NEG_INFINITY, f64::max);
-    let w = line_weight(model, section, kind, column, z)?;
+    let w = line_weight(model, section, column, z)?;
     if w > 0.0 && material.is_none() {
         return Err(format!("部材 {} の自重材料を解決できません", element.id.0));
     }
@@ -168,7 +139,7 @@ pub(crate) fn secondary_line_weight(
     model: &Model,
     member: &SecondaryMember,
 ) -> Result<f64, String> {
-    if member.kind != SecondaryMemberKind::Beam || !enabled(model, StructureKind::S, false) {
+    if member.kind != SecondaryMemberKind::Beam || !enabled(model, false) {
         return Ok(0.0);
     }
     let section = member
@@ -188,7 +159,7 @@ pub(crate) fn secondary_line_weight(
     let (a, b, _) = model
         .secondary_member_axis(member)
         .ok_or_else(|| format!("小梁 {} の耐火被覆算定材軸を解決できません", member.id.0))?;
-    let w = line_weight(model, section, StructureKind::S, false, a[2].max(b[2]))?;
+    let w = line_weight(model, section, false, a[2].max(b[2]))?;
     if w > 0.0 && material.is_none() {
         return Err(format!("小梁 {} の自重材料を解決できません", member.id.0));
     }

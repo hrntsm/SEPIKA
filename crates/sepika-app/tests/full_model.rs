@@ -1130,7 +1130,7 @@ fn preparation_computes_stories_and_seismic_forces() {
 
 /// 準備計算は 1 回目から冪等である（何度実行しても階・地震用重量・固定荷重が同じ）。
 ///
-/// RC/SRC 梁の自重は柱面間の内法長（節点間長 − 両端の柱フェース距離
+/// RC 梁の自重は柱面間の内法長（節点間長 − 両端の柱フェース距離
 /// `RigidZone::face_i/face_j`）で算定するため、自重の同期は
 /// フェース距離の算定より後に行わなければならない。かつては
 /// `generate_stories_action` が同期を先に行っており、1 回目の準備計算だけ
@@ -1467,11 +1467,11 @@ fn design_check_covers_every_member() {
     assert_eq!(ordinary_steel_columns, 40);
     let mut steel_column_positions = 0usize;
     let mut steel_unavailable_shear_positions = 0usize;
-    let mut rc_src_zero_torsion_positions = 0usize;
+    let mut rc_zero_torsion_positions = 0usize;
     let mut slab_girder_positions = 0usize;
     let mut slab_girder_checked = 0usize;
     let adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(&app.core.model);
-    let mut max_rc_src_mx_nmm = 0.0_f64;
+    let mut max_rc_mx_nmm = 0.0_f64;
     let mut symmetric_h_girders = 0;
     let mut h_girders_with_lb_input = 0;
     let mut unverified_h_girder_shears = Vec::new();
@@ -1488,7 +1488,7 @@ fn design_check_covers_every_member() {
                 .element_material(elem)
                 .map(|mat| mat.category),
         );
-        let is_rc_src = matches!(structure, StructureKind::Rc | StructureKind::Src);
+        let is_rc_src = matches!(structure, StructureKind::Rc);
         let is_steel = structure == StructureKind::S;
         let is_steel_column =
             is_steel && section.frame_use == Some(sepika_core::model::FrameSectionUse::Column);
@@ -1584,9 +1584,9 @@ fn design_check_covers_every_member() {
             let mx_nmm = local_forces[3];
             if is_rc_src {
                 if mx_nmm == 0.0 {
-                    rc_src_zero_torsion_positions += 1;
+                    rc_zero_torsion_positions += 1;
                 } else {
-                    max_rc_src_mx_nmm = max_rc_src_mx_nmm.max(mx_nmm.abs());
+                    max_rc_mx_nmm = max_rc_mx_nmm.max(mx_nmm.abs());
                 }
             }
             if SLAB_GIRDERS.contains(&mc.elem.0) {
@@ -1746,11 +1746,11 @@ fn design_check_covers_every_member() {
     assert_eq!(steel_column_positions, 120, "通常S柱40本・各3位置");
     assert!(steel_unavailable_shear_positions > 0);
     assert!(
-        rc_src_zero_torsion_positions > 0,
-        "RC/SRC 部材に Mx が 0 の検定位置がない"
+        rc_zero_torsion_positions > 0,
+        "RC 部材に Mx が 0 の検定位置がない"
     );
-    assert!(max_rc_src_mx_nmm > 0.0, "RC/SRC 部材に非零の Mx がない");
-    println!("RC/SRC 部材の検定位置の最大 |Mx| = {max_rc_src_mx_nmm} N·mm");
+    assert!(max_rc_mx_nmm > 0.0, "RC 部材に非零の Mx がない");
+    println!("RC 部材の検定位置の最大 |Mx| = {max_rc_mx_nmm} N·mm");
     assert_eq!(slab_girder_positions, SLAB_GIRDERS.len() * 3);
     assert!(slab_girder_checked > 0);
 
@@ -3988,191 +3988,6 @@ fn prepared_member_reports_actual_rebar_error_for_its_own_section() {
         .unwrap_err()
         .to_string();
     assert!(error.contains(&detail), "{error}");
-}
-
-#[test]
-fn prepared_src_spring_reason_matches_public_analysis_and_linear_stays_elastic() {
-    use sepika_core::ids::{MaterialId, SectionId};
-    use sepika_core::model::{AnalysisKind, ForceRegime};
-    use sepika_core::section_shape::{SectionShape, SrcHManufacture};
-    use sepika_element::factory::FrameAnalysisMethod;
-
-    let mut model = rectangular_rc_portal_input(40.0);
-    let sec = &model.sections[1];
-    let Some(SectionShape::RcBeamRect { b, d, rebar }) = sec.shape.clone() else {
-        panic!("RC梁")
-    };
-    let mut steel = sepika_app::sample::portal_frame().materials.remove(0);
-    steel.id = MaterialId(model.materials.len() as u32);
-    let mut src = SectionShape::SrcBeamRect {
-        b,
-        d,
-        rebar,
-        steel_height: 300.0,
-        steel_width: 150.0,
-        steel_web_thick: 6.5,
-        steel_flange_thick: 9.0,
-        steel_manufacture: SrcHManufacture::BuiltUp,
-    }
-    .to_section(SectionId(model.sections.len() as u32), "SRC梁".into());
-    src.frame_use = sec.frame_use;
-    src.material = sec.material;
-    src.rebar_material = sec.rebar_material;
-    src.shear_rebar_material = sec.shear_rebar_material;
-    src.steel_material = Some(steel.id);
-    let beam = model
-        .elements
-        .iter_mut()
-        .find(|e| e.section == Some(sec.id))
-        .unwrap();
-    beam.section = Some(src.id);
-    beam.force_regime = ForceRegime::ConcentratedSpring;
-    let member = beam.id;
-    model.set_member_rc_beam_reference(member, None);
-    model.sections.push(src);
-    let sec = &model.sections[0];
-    let Some(SectionShape::RcColumnRect { b, d, rebar }) = sec.shape.clone() else {
-        panic!("RC柱")
-    };
-    let mut src_column = SectionShape::SrcColumnRect {
-        b,
-        d,
-        rebar,
-        steel_height: 300.0,
-        steel_width: 150.0,
-        steel_web_thick: 6.5,
-        steel_flange_thick: 9.0,
-        steel_manufacture: SrcHManufacture::BuiltUp,
-    }
-    .to_section(SectionId(model.sections.len() as u32), "SRC柱".into());
-    src_column.frame_use = sec.frame_use;
-    src_column.material = sec.material;
-    src_column.rebar_material = sec.rebar_material;
-    src_column.shear_rebar_material = sec.shear_rebar_material;
-    src_column.steel_material = Some(steel.id);
-    let column = &mut model.elements[1];
-    assert_eq!(column.section, Some(sec.id));
-    column.section = Some(src_column.id);
-    column.force_regime = ForceRegime::ConcentratedSpring;
-    let column_id = column.id;
-    model.sections.push(src_column);
-    model.materials.push(steel);
-    let mut app = App::default();
-    assert!(app.load_model(model));
-    app.core.analysis_cfg.threads = 1;
-    app.core.analysis_cfg.push_apply_long_term = false;
-    app.core.analysis_cfg.th_apply_long_term = false;
-    app.core.analysis_cfg.th_nonlinear = true;
-    let cfg = app.core.analysis_cfg;
-    let mut public = app.core.model.clone();
-    let prepared = sepika_job::prepare_model_for_analysis(&mut public, &cfg, None).unwrap();
-    let public_report = prepared.frame_preparation.analysis(&public, &cfg).unwrap();
-    app.run_preparation();
-    let push = sepika_job::compute::compute_pushover(public.clone(), cfg)
-        .err()
-        .unwrap()
-        .to_string();
-    let history = sepika_job::compute::compute_time_history(
-        public,
-        cfg,
-        sepika_job::sample_ground_motion(&cfg).unwrap(),
-    )
-    .err()
-    .unwrap()
-    .to_string();
-    for (kind, error) in [
-        (AnalysisKind::Incremental, push),
-        (AnalysisKind::TimeHistory, history),
-    ] {
-        match kind {
-            AnalysisKind::Incremental => app.run_pushover(),
-            AnalysisKind::TimeHistory => app.run_time_history_sample(),
-        }
-        assert_eq!(app.core.scoped.last_error.as_deref(), Some(error.as_str()));
-        let report = app.prepared_frame_analysis().unwrap();
-        for id in [member, column_id] {
-            let reason = report
-                .decision(id, Some(kind))
-                .unwrap()
-                .as_ref()
-                .err()
-                .unwrap()
-                .reason();
-            assert!(
-                reason.starts_with(&format!("部材 ID {} のSRC材端集中ばね", id.0)),
-                "{reason}"
-            );
-            assert!(error.contains(reason), "{error}");
-            assert_eq!(
-                public_report
-                    .decision(id, Some(kind))
-                    .unwrap()
-                    .as_ref()
-                    .err()
-                    .unwrap()
-                    .reason(),
-                reason
-            );
-            for prepared in [report, &public_report] {
-                assert_eq!(
-                    prepared
-                        .decision(id, None)
-                        .unwrap()
-                        .as_ref()
-                        .unwrap()
-                        .method,
-                    FrameAnalysisMethod::Elastic
-                );
-            }
-        }
-    }
-    assert!(app.core.scoped.results.is_none());
-
-    let src = app.core.model.element(member).unwrap();
-    let section = src.section.unwrap();
-    let mut invalid_concrete = app.core.model.element_material(src).unwrap().clone();
-    invalid_concrete.id = MaterialId(app.core.model.materials.len() as u32);
-    invalid_concrete.poisson = 0.5;
-    app.core.model.sections[section.index()].material = Some(invalid_concrete.id);
-    app.core.model.materials.push(invalid_concrete);
-    app.core.scoped.staleness.mark_edited();
-    let mut public = app.core.model.clone();
-    let public_report = sepika_job::prepare_model_for_analysis(&mut public, &cfg, None)
-        .unwrap()
-        .frame_preparation
-        .analysis(&public, &cfg)
-        .unwrap();
-    app.run_preparation();
-    assert!(app.core.scoped.preparation.is_none());
-    assert!(app.core.scoped.staleness.preparation_stale);
-    let error = app.core.scoped.last_error.as_deref().unwrap();
-    assert!(error.contains("SRC の νc"), "{error}");
-    let report = app.prepared_frame_analysis().expect("共通準備は成立済み");
-    let issue = |report: &sepika_job::prepare::PreparedFrameAnalysis| {
-        report
-            .decision(member, None)
-            .unwrap()
-            .as_ref()
-            .err()
-            .unwrap()
-            .reason()
-            .to_string()
-    };
-    assert!(issue(report).contains("SRC の νc"));
-    assert_eq!(issue(report), issue(&public_report));
-    for prepared in [report, &public_report] {
-        assert_eq!(
-            prepared
-                .decision(app.core.model.elements[0].id, None)
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .method,
-            FrameAnalysisMethod::Elastic
-        );
-    }
-    app.core.scoped.staleness.mark_edited();
-    assert!(app.prepared_frame_analysis().is_err());
 }
 
 #[test]

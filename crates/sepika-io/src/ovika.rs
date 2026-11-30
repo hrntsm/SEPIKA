@@ -679,8 +679,6 @@ mod tests {
                         });
                     } else {
                         model.wall_plates.push(WallPlate {
-                            src_wall_detailing_confirmed: false,
-                            src_steel_plate: None,
                             id: WallPlateId(0),
                             shape: WallPlateShape::Enclosed,
                             section: Some(SectionId(0)),
@@ -1008,52 +1006,6 @@ mod tests {
         save_ovika(&path, &model, OvikaExtras::default()).unwrap();
         assert!(matches!(load_ovika(&path),Err(IoError::Decode(reason)) if reason==expected));
     }
-    #[test]
-    fn src_h_manufacture_roundtrips_in_ovika() {
-        use sepika_core::section_shape::{
-            RcRectColumnRebar, RebarSize, RectColumnHoop, SrcHManufacture,
-        };
-        let mut model = Model::default();
-        let values = [
-            SrcHManufacture::Unknown,
-            SrcHManufacture::Rolled,
-            SrcHManufacture::BuiltUp,
-        ];
-        for manufacture in values {
-            let id = SectionId(model.sections.len() as u32);
-            model.sections.push(
-                SectionShape::SrcColumnRect {
-                    b: 400.0,
-                    d: 600.0,
-                    rebar: RcRectColumnRebar {
-                        main_dia: RebarSize::DiameterMm(19.0),
-                        x: vec![],
-                        y: vec![],
-                        cover: 40.0,
-                        hoop: RectColumnHoop {
-                            dia: RebarSize::DiameterMm(10.0),
-                            pitch: 100.0,
-                            legs_x: 2,
-                            legs_y: 2,
-                        },
-                    },
-                    steel_height: 300.0,
-                    steel_width: 150.0,
-                    steel_web_thick: 45.0,
-                    steel_flange_thick: 13.0,
-                    steel_manufacture: manufacture,
-                }
-                .input_section(id, format!("SRC{}", id.0))
-                .unwrap(),
-            );
-            model.sections[id.index()].frame_use = Some(FrameSectionUse::Column);
-        }
-        let path = crate::test_util::test_tmp().join("src_h_manufacture.ovika");
-        save_ovika(&path, &model, OvikaExtras::default()).unwrap();
-        let loaded = load_ovika(&path).unwrap().model;
-        assert!(model.eq_ignoring_dofmap(&loaded));
-        std::fs::remove_file(path).unwrap();
-    }
 
     #[test]
     fn surface_radii_ovika_roundtrip() {
@@ -1068,13 +1020,6 @@ mod tests {
                     root_r: radius,
                 },
                 SectionShape::SteelBox {
-                    height: 400.0,
-                    width: 300.0,
-                    thick: 12.0,
-                    horizontal_thick: 12.0,
-                    corner_r: radius,
-                },
-                SectionShape::CftBox {
                     height: 400.0,
                     width: 300.0,
                     thick: 12.0,
@@ -1316,8 +1261,6 @@ mod tests {
         model.slab_thickness = 150.0;
         model.next_secondary_member_id = 7;
         model.wall_plates.push(sepika_core::model::WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: vec![0.75, 0.25, 0.0],
             id: sepika_core::ids::WallPlateId(0),
@@ -1448,8 +1391,6 @@ mod tests {
         let mut model = make_3node_model();
         model.wall_weight_generation = Some(WallWeightGenerationMode::GravityCasesOnly);
         model.wall_plates.push(WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             id: sepika_core::ids::WallPlateId(0),
             shape: WallPlateShape::Attached {
                 anchor: sepika_core::model::RegionAnchor::Point(NodeId(0)),
@@ -1700,8 +1641,6 @@ mod tests {
                     steel_kind: FireproofKind::Spray,
                     steel_column_area_weight: 0.001 * (i + 1) as f64,
                     steel_beam_area_weight: 0.002,
-                    cft_kind: FireproofKind::Board,
-                    cft_column_area_weight: 0.003,
                 },
             })
             .collect();

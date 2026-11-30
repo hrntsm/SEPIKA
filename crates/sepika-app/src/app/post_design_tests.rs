@@ -359,8 +359,6 @@ fn invalid_enclosed_wall_support_does_not_suppress_post_lateral_results() {
             openings: Vec::new(),
             loads: Vec::new(),
             slit: Default::default(),
-            src_steel_plate: None,
-            src_wall_detailing_confirmed: false,
         },
     );
     let mut floor = sepika_core::section_shape::SectionShape::RcSlab { thickness: 150. }

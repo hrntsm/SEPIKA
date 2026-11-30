@@ -2,8 +2,6 @@
 mod rc_beam;
 #[path = "fixtures/rc_column_axial_boundary_model.rs"]
 mod rc_column;
-#[path = "fixtures/src_h_steel_product_model.rs"]
-mod src;
 
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::{ElemId, MaterialId, SectionId};
@@ -49,17 +47,7 @@ fn allowable_checks(
     torsion_nmm: f64,
     options: &MemberDesignCheckOptions<'_>,
 ) -> Vec<(ElemId, f64, CheckOutcome)> {
-    let qy = if matches!(
-        model.sections[0].shape,
-        Some(
-            sepika_core::section_shape::SectionShape::SrcBeamRect { .. }
-                | sepika_core::section_shape::SectionShape::SrcColumnRect { .. }
-        )
-    ) {
-        0.0
-    } else {
-        1_000.0
-    };
+    let qy = { 1_000.0 };
     allowable_checks_with_demand(
         model,
         [0.0, qy, 0.0, torsion_nmm, 0.0, 1_000_000.0],
@@ -406,38 +394,6 @@ fn rc_allowable_keeps_qd2_failure_without_replacing_unknown_qd1() {
     }
 }
 
-#[test]
-fn src_allowable_preserves_long_term_column_shear_failure() {
-    for column in [false, true] {
-        let model = src::model(column, "SN400B", 0.0, 0.0);
-        let demand = [0.0, 10_000_000.0, 0.0, 0.0, 0.0, 1_000_000.0];
-        for term in [LoadTerm::Long, LoadTerm::Short] {
-            let options = MemberDesignCheckOptions {
-                term,
-                ..Default::default()
-            };
-            let components = components_with_wrong_material(&model, demand, &options);
-            if column && term == LoadTerm::Long {
-                let correct = checked_components(
-                    allowable_checks_with_demand(&model, demand, &options)
-                        .remove(0)
-                        .2,
-                );
-                assert_eq!(components.len(), 1, "{components:?}");
-                assert_eq!(
-                    &components[0],
-                    correct
-                        .iter()
-                        .find(|row| row.kind == CheckKind::Shear)
-                        .unwrap()
-                );
-            } else {
-                assert!(components.is_empty(), "{components:?}");
-            }
-        }
-    }
-}
-
 fn short_term() -> MemberDesignCheckOptions<'static> {
     MemberDesignCheckOptions {
         term: LoadTerm::Short,
@@ -485,13 +441,6 @@ fn rc_allowable_checks_require_rebar_for_beam_and_columns() {
 }
 
 #[test]
-fn src_allowable_checks_require_rebar_for_beam_and_column() {
-    for column in [false, true] {
-        assert_allowable_requires_rebar(src::model(column, "SN400B", 0.0, 0.0));
-    }
-}
-
-#[test]
 fn allowable_checks_keep_both_material_and_torsion_diagnostics() {
     let mut model = rc_beam::model(false);
     assign_main_rebar(&mut model, MaterialCategory::Steel);
@@ -508,10 +457,7 @@ fn allowable_checks_keep_both_material_and_torsion_diagnostics() {
 
 #[test]
 fn allowable_beam_keeps_material_and_missing_gravity_diagnostics() {
-    for (mut model, needs_gravity) in [
-        (rc_beam::model(false), true),
-        (src::model(false, "SN400B", 0.0, 0.0), false),
-    ] {
+    for (mut model, needs_gravity) in [(rc_beam::model(false), true)] {
         assign_main_rebar(&mut model, MaterialCategory::Steel);
         let checks = allowable_checks(
             &model,

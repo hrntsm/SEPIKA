@@ -54,7 +54,7 @@ use springs::{flexural_alpha_y, is_rc_like_section};
 /// 柱・大梁は非線形解析方式の指定に依らず常に弾性
 /// [`crate::frame::beam::BeamElement`] を組む。非線形要素の振り分けは
 /// [`build_nonlinear_behavior`] だけが行う。
-/// RC/SRC置換壁の側柱は、壁法線まわりの回転を解放する。
+/// RC置換壁の側柱は、壁法線まわりの回転を解放する。
 /// 壁のせん断断面が不正・未対応ならpanicする。呼び出し前に入力診断を行うこと。
 /// `model` は `Model::validate_local_frames` 済みを前提とする。
 pub fn build_behavior(data: &ElementData, model: &Model) -> Box<dyn ElementBehavior> {
@@ -370,14 +370,6 @@ fn build_nonlinear_element(
                 "壁 ID {}: runのQuは有限正値が必要です",
                 data.id.0
             );
-            if sepika_core::src_wall_capacity::is_src_wall_candidate(model, data) {
-                assert_eq!(
-                    kind,
-                    AnalysisKind::Incremental,
-                    "SRC耐震壁 ID {} の非線形時刻歴解析は未対応です",
-                    data.id.0
-                );
-            }
             let panel = WallElement::try_new_scaled(data, model, 1.0)
                 .unwrap_or_else(|| panic!("壁要素ID {}を生成できません", data.id.0))
                 .with_fiber_flexure(data, model, basis, kind)

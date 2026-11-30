@@ -43,13 +43,9 @@ pub fn fixture(shape: Option<SectionShape>, category: MaterialCategory) -> Model
     );
     section.frame_use = match section.shape {
         Some(SectionShape::RcBeamRect { .. }) => Some(sepika_core::model::FrameSectionUse::Girder),
-        Some(
-            SectionShape::RcColumnRect { .. }
-            | SectionShape::RcColumnCircle { .. }
-            | SectionShape::SrcColumnRect { .. }
-            | SectionShape::CftBox { .. }
-            | SectionShape::CftPipe { .. },
-        ) => Some(sepika_core::model::FrameSectionUse::Column),
+        Some(SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. }) => {
+            Some(sepika_core::model::FrameSectionUse::Column)
+        }
         _ => section
             .frame_use
             .or(Some(sepika_core::model::FrameSectionUse::Girder)),
@@ -57,7 +53,6 @@ pub fn fixture(shape: Option<SectionShape>, category: MaterialCategory) -> Model
     section.material = Some(MaterialId(0));
     section.rebar_material = Some(MaterialId(1));
     section.shear_rebar_material = Some(MaterialId(1));
-    section.steel_material = Some(MaterialId(2));
     let material = |id, category, density, young, fc, fy| Material {
         id: MaterialId(id),
         name: format!("material-{id}"),
@@ -229,8 +224,6 @@ pub fn wall_connection_fixture(kind: ElementKind) -> Model {
     model.wall_assignment_regions.regions[0].assignment =
         sepika_core::model::PlateAssignment::Plate(WallPlateId(0));
     model.wall_plates.push(WallPlate {
-        src_wall_detailing_confirmed: false,
-        src_steel_plate: None,
         id: WallPlateId(0),
         shape: WallPlateShape::Enclosed,
         section: Some(SectionId(2)),

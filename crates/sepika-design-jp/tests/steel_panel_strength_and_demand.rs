@@ -15,7 +15,6 @@ fn box_panel() -> SPanelInput {
             kind: PanelShapeKind::SquareBox,
             dc: 384.0,
             tp: 16.0,
-            filled: false,
         },
         db: 500.0,
         fy: 235.0,

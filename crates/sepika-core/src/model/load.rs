@@ -438,7 +438,7 @@ pub struct LoadCfg {
     pub steel_weight_factor: f64,
     /// 部材固有の例外的な付加線重量 [N/mm]。
     pub extra_line_weight: Vec<(ElemId, f64)>,
-    /// 部材ごとの仕上げ面重量 w_f [N/mm²]。RC/SRC Column は対象外。
+    /// 部材ごとの仕上げ面重量 w_f [N/mm²]。RC Column は対象外。
     /// その他の部材は鉛直材 2(b+D)、それ以外 b+2D で線重量へ換算する。
     #[serde(default)]
     pub finish_area_weight: Vec<(ElemId, f64)>,

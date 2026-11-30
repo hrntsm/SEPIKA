@@ -1,6 +1,6 @@
 //! 仕口パネル（柱梁接合部パネル）の諸元解決。
 //!
-//! 断面用途が柱・梁である線材だけを S/CFT 等の仕口パネル候補として扱い、
+//! 断面用途が柱・梁である線材だけを S 造の仕口パネル候補として扱い、
 //! Wall および斜材は対象外とする。断面用途（柱・梁という意味論）による判定と、
 //! 部材軸が水平・鉛直など既存パネル式の幾何適用条件は分離する。
 //! 候補の断面形状からパネルの寸法（柱せい `dc`・板厚 `tp`・梁せい `db`）と、
@@ -28,7 +28,7 @@
 //! （[`resolve_panel_joint`]）。モデル化と断面検定は同じ判定を通る。
 //!
 //! - 用途が柱の部材が 1 本以上・用途が梁の部材が 1 本以上取り付く
-//! - 取り付く部材がすべて S/CFT 系（`StructureKind::is_steel_like`）
+//! - 取り付く部材がすべて S 造（`StructureKind::is_steel_like`）
 //! - 採用柱の諸元を解決でき、実効体積 `Ve` が有限の正値
 //!
 //! 斜材（ブレース等）は資料が接合位置と係数 ζ を定めておらずパネル自由度と
@@ -41,7 +41,7 @@
 //!
 //! # 柱断面ごとの扱い
 //!
-//! 諸元を解決できるのは H 形鋼・角形鋼管・円形鋼管・CFT（角形・円形）である。
+//! 諸元を解決できるのは H 形鋼・角形鋼管・円形鋼管である。
 //! 組立 H 形（`SteelBuiltH`）は上下フランジが異なりパネル形状係数 κ の標準式が
 //! 適用できないため対象外とする。
 //!
@@ -50,12 +50,8 @@
 //! | 柱断面 | モデル化 | 断面検定 |
 //! |---|---|---|
 //! | H 形鋼・角形鋼管・円形鋼管 | 対象 | 対象 |
-//! | CFT（角形・円形） | **対象外** | 対象 |
-//! | RC・SRC・組立 H 形 | 対象外 | 対象外 |
+//! | RC・組立 H 形 | 対象外 | 対象外 |
 //!
-//! CFT を諸元解決の対象に残したまま、モデル化からは
-//! [`PanelJoint::has_filled_column`] で除外する。CFT の接合部では充填コンクリートと
-//! 通しダイアフラムがせん断挙動に関与するため、接合部を剛節点として扱う。
 
 use crate::geom;
 use crate::ids::{ElemId, NodeId};
@@ -493,9 +489,9 @@ pub enum PanelShapeKind {
     HWeak,
     /// S 造の正方形等厚鋼管柱。パネルは抵抗板 2 枚。
     SquareBox,
-    /// 角形鋼管柱（CFT 角形を含む）。`bc`: 柱幅。パネルはウェブ 2 枚。
+    /// 角形鋼管柱。`bc`: 柱幅。パネルはウェブ 2 枚。
     Box { bc: f64 },
-    /// 円形鋼管柱（CFT 円形を含む）。パネルは円筒。
+    /// 円形鋼管柱。パネルは円筒。
     Pipe,
 }
 
@@ -507,8 +503,6 @@ pub struct PanelGeometry {
     pub dc: f64,
     /// 抵抗板 1 枚あたりの有効板厚 `tp` `[mm]`。
     pub tp: f64,
-    /// 充填コンクリートを持つ柱（CFT）か。断面検定は鋼管部を評価し、仕口パネル要素は生成しない。
-    pub filled: bool,
 }
 
 impl PanelGeometry {
@@ -526,15 +520,8 @@ impl PanelGeometry {
                 kind: PanelShapeKind::HWeak,
                 dc: *width,
                 tp: sec.panel_thickness.unwrap_or(*flange_thick),
-                filled: false,
             },
             SectionShape::SteelBox {
-                height,
-                width,
-                thick,
-                ..
-            }
-            | SectionShape::CftBox {
                 height,
                 width,
                 thick,
@@ -547,18 +534,17 @@ impl PanelGeometry {
                 },
                 dc: width - thick,
                 tp: sec.panel_thickness.unwrap_or(shape.box_thicknesses()?.1),
-                ..strong
             },
-            SectionShape::SteelPipe { .. } | SectionShape::CftPipe { .. } => strong,
+            SectionShape::SteelPipe { .. } => strong,
             _ => return None,
         };
         Some([strong, weak])
     }
 
-    /// 柱せい方向のパネル諸元を解決する。RC・SRC・組立 H 形・形状未定義は `None`。
+    /// 柱せい方向のパネル諸元を解決する。RC・組立 H 形・形状未定義は `None`。
     /// `tp` は正値の明示指定を優先し、未指定時は抵抗板の実板厚 `[mm]` を用いる。
     pub fn from_column(sec: &Section) -> Option<Self> {
-        let (kind, dc, tp, filled) = match sec.shape {
+        let (kind, dc, tp) = match sec.shape {
             Some(SectionShape::SteelH {
                 height,
                 width,
@@ -572,7 +558,6 @@ impl PanelGeometry {
                 },
                 height - flange_thick,
                 web_thick,
-                false,
             ),
             Some(SectionShape::SteelBox {
                 height,
@@ -588,24 +573,9 @@ impl PanelGeometry {
                 },
                 height - horizontal_thick,
                 thick,
-                false,
-            ),
-            Some(SectionShape::CftBox {
-                height,
-                width,
-                thick,
-                ..
-            }) => (
-                PanelShapeKind::Box { bc: width },
-                height - sec.shape.as_ref()?.box_thicknesses()?.1,
-                thick,
-                true,
             ),
             Some(SectionShape::SteelPipe { outer_dia, thick }) => {
-                (PanelShapeKind::Pipe, outer_dia - thick, thick, false)
-            }
-            Some(SectionShape::CftPipe { outer_dia, thick }) => {
-                (PanelShapeKind::Pipe, outer_dia - thick, thick, true)
+                (PanelShapeKind::Pipe, outer_dia - thick, thick)
             }
             _ => return None,
         };
@@ -613,12 +583,7 @@ impl PanelGeometry {
             Some(t) if t > 0.0 => t,
             _ => tp,
         };
-        Some(Self {
-            kind,
-            dc,
-            tp,
-            filled,
-        })
+        Some(Self { kind, dc, tp })
     }
 
     /// パネルのせん断形状係数 κ（無次元）。
@@ -659,8 +624,7 @@ impl PanelGeometry {
         axial_ratio: f64,
         product_thickness_mm: f64,
     ) -> Option<(f64, Option<f64>)> {
-        if self.filled
-            || self.tp != product_thickness_mm
+        if self.tp != product_thickness_mm
             || [
                 self.dc,
                 self.tp,
@@ -733,8 +697,7 @@ impl PanelGeometry {
         outer_radius_mm: f64,
     ) -> Option<(f64, f64)> {
         let outer_mm = self.dc + product_thickness_mm;
-        if self.filled
-            || self.kind != PanelShapeKind::SquareBox
+        if self.kind != PanelShapeKind::SquareBox
             || self.tp != product_thickness_mm
             || [self.dc, self.tp, db_mm, fy_n_mm2]
                 .iter()
@@ -799,8 +762,6 @@ pub struct PanelJoint {
     pub ve: f64,
     /// 諸元を採った柱の要素 ID（軸力比 `n`・基準強度 `F` の解決に用いる）。
     pub column: ElemId,
-    /// 取り付く柱に充填断面（CFT）が 1 本でもあるか。`true` の接合部は仕口パネル要素の生成対象外。
-    pub has_filled_column: bool,
 }
 
 /// 局所座標のフランジ位置比較用公差 `[mm]`。閉区間で比較する。
@@ -1081,8 +1042,6 @@ impl std::error::Error for PanelJointError {}
 ///
 /// 判定規則はモジュール冒頭「対象とする接合部」のとおりで、モデル化と断面検定の
 /// 双方がこの関数を通る。採用柱・梁の不正や柱の識別不能は接合部/部材ID付きエラー、候補外は `Ok(None)`。
-/// モデル化はさらに [`PanelJoint::has_filled_column`] が
-/// `false` であることを要求する。
 pub fn resolve_panel_joint<'a>(
     model: &Model,
     node: NodeId,
@@ -1105,7 +1064,7 @@ pub fn resolve_explicit_panel_joint<'a>(
     Ok(joint)
 }
 
-/// 自動生成する S 造仕口パネルの強軸・弱軸諸元を解決する。CFT を含む接合部は `None`。
+/// 自動生成する S 造仕口パネルの強軸・弱軸諸元を解決する。
 /// 採用柱・標準梁形式・両方向の材料と剛性の不備は理由付きエラー。
 pub fn resolve_panel_analysis_joint<'a>(
     model: &Model,
@@ -1115,10 +1074,9 @@ pub fn resolve_panel_analysis_joint<'a>(
     resolve_panel_joint_impl(model, node, members, false)?
         .map(|joint| panel_analysis_joint(model, node, &joint, PanelValidation::Analysis))
         .transpose()
-        .map(Option::flatten)
 }
 
-/// 明示 S 造仕口パネルの強軸・弱軸諸元を解決する。CFT を含む接合部は `None`。
+/// 明示 S 造仕口パネルの強軸・弱軸諸元を解決する。
 /// 参照柱がない場合も理由付きエラー。
 pub fn resolve_explicit_panel_analysis_joint<'a>(
     model: &Model,
@@ -1137,7 +1095,6 @@ fn resolve_explicit_panel_analysis_joint_impl<'a>(
     resolve_panel_joint_impl(model, node, members, true)?
         .map(|joint| panel_analysis_joint(model, node, &joint, validation))
         .transpose()
-        .map(Option::flatten)
 }
 
 fn panel_analysis_joint(
@@ -1145,10 +1102,7 @@ fn panel_analysis_joint(
     node: NodeId,
     joint: &PanelJoint,
     validation: PanelValidation,
-) -> Result<Option<PanelAnalysisJoint>, PanelJointError> {
-    if joint.has_filled_column {
-        return Ok(None);
-    }
+) -> Result<PanelAnalysisJoint, PanelJointError> {
     let invalid = |reason: String| {
         PanelJointError::InvalidInput(format!(
             "接合部 ID {} のパネル未算定: 柱 ID {}: {reason}",
@@ -1275,13 +1229,13 @@ fn panel_analysis_joint(
             panel_connection_offset(model, node, column, member)?;
         }
     }
-    Ok(Some(PanelAnalysisJoint {
+    Ok(PanelAnalysisJoint {
         column: joint.column,
         db: joint.db,
         panels,
         moment_axes,
         g,
-    }))
+    })
 }
 
 /// 接合部の参照柱を物理下側優先で一意に選択する。上下・材軸・候補数の不備はエラー。
@@ -1536,14 +1490,11 @@ fn resolve_panel_joint_impl<'a>(
             .map_err(PanelJointError::BeamInapplicable)?;
     }
 
-    let geometry_of = |e: &&ElementData| section_of(e).and_then(PanelGeometry::from_column);
-    let has_filled_column = columns.iter().filter_map(geometry_of).any(|g| g.filled);
     Ok(Some(PanelJoint {
         geometry,
         db,
         ve,
         column: selected.id,
-        has_filled_column,
     }))
 }
 
@@ -1627,7 +1578,6 @@ mod tests {
             kind: PanelShapeKind::SquareBox,
             dc: 384.0,
             tp: 16.0,
-            filled: false,
         };
         let mp = |panel: PanelGeometry, n| {
             panel.steel_plastic_moment(583.0, 295.0, 23_700.0, n, panel.tp)
@@ -1665,7 +1615,6 @@ mod tests {
                 kind,
                 dc: (limit - 1.0) * 16.0,
                 tp: 16.0,
-                filled: false,
             };
             assert!(panel
                 .steel_plastic_moment(500.0, 295.0, 23_700.0, 0.0, 16.0)
@@ -1879,7 +1828,6 @@ mod tests {
             material: None,
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }
     }
@@ -1918,7 +1866,6 @@ mod tests {
         assert!((g.tp - 13.0).abs() < 1e-9);
         let db = 600.0;
         assert!((g.effective_volume(db) - 2_956_200.0).abs() < 1e-6);
-        assert!(!g.filled);
     }
 
     /// 角形・円形はウェブ 2 枚相当で Ve が 2 倍になる。
@@ -1938,7 +1885,6 @@ mod tests {
         let g = PanelGeometry::from_column(&b).expect("角形は対象");
         let db = 500.0;
         assert!((g.effective_volume(db) - 6_144_000.0).abs() < 1e-6);
-        assert!(!g.filled);
 
         let p = sec(
             SectionShape::SteelPipe {
@@ -1951,7 +1897,6 @@ mod tests {
         let gp = PanelGeometry::from_column(&p).expect("円形は対象");
         assert!((gp.dc - (400.0 - 12.0)).abs() < 1e-9);
         assert!((gp.effective_volume(db) - 4_656_000.0).abs() < 1e-6);
-        assert!(!gp.filled);
         assert!((gp.kappa() - 4.0 / std::f64::consts::PI).abs() < 1e-12);
     }
 
@@ -1967,74 +1912,6 @@ mod tests {
                 "{panel_thickness:?}"
             );
         }
-    }
-
-    /// CFT は諸元を解決できるが、モデル化の対象外とする。断面検定は鋼管部を
-    /// S 造と同じ式で評価するため、諸元解決自体は成功させる必要がある。
-    #[test]
-    fn test_cft_resolves_but_is_not_modeling_target() {
-        let cases = [
-            (
-                SectionShape::CftBox {
-                    corner_r: Some(0.0),
-                    height: 400.0,
-                    width: 400.0,
-                    thick: 16.0,
-                    horizontal_thick: 16.0,
-                },
-                PanelShapeKind::Box { bc: 400.0 },
-            ),
-            (
-                SectionShape::CftPipe {
-                    outer_dia: 400.0,
-                    thick: 12.0,
-                },
-                PanelShapeKind::Pipe,
-            ),
-        ];
-        for (shape, kind) in cases {
-            let s = sec(shape, 400.0, None);
-            let g = PanelGeometry::from_column(&s).expect("CFT も諸元は解決できる");
-            assert_eq!(g.kind, kind);
-            assert!(g.filled, "CFT は充填断面");
-            assert!(g.effective_volume(500.0) > 0.0);
-            assert!(g.kappa() > 0.0);
-        }
-    }
-
-    #[test]
-    fn square_steel_and_cft_tube_share_volume_but_use_distinct_yield_shape_factors() {
-        let steel = sec(
-            SectionShape::SteelBox {
-                height: 400.0,
-                width: 400.0,
-                thick: 16.0,
-                horizontal_thick: 16.0,
-                corner_r: Some(0.0),
-            },
-            400.0,
-            None,
-        );
-        let cft = sec(
-            SectionShape::CftBox {
-                corner_r: Some(0.0),
-                height: 400.0,
-                width: 400.0,
-                thick: 16.0,
-                horizontal_thick: 16.0,
-            },
-            400.0,
-            None,
-        );
-        let (gs, gc) = (
-            PanelGeometry::from_column(&steel).expect("角形"),
-            PanelGeometry::from_column(&cft).expect("CFT 角形"),
-        );
-        assert!((gs.dc - gc.dc).abs() < 1e-12);
-        assert!((gs.tp - gc.tp).abs() < 1e-12);
-        assert_eq!(gs.kappa(), 1.125);
-        assert!((gc.kappa() - 1.121_212_121_212_121_3).abs() < 1e-12);
-        assert!((gs.effective_volume(500.0) - gc.effective_volume(500.0)).abs() < 1e-9);
     }
 
     #[test]
@@ -2203,7 +2080,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_panel_g_validation_does_not_change_design_or_filled_column_targets() {
+    fn explicit_panel_g_validation_does_not_change_design_target() {
         let mut model = joint_model(h_beam(), 600.0, h_col());
         model.materials[0].shear = Some(f64::NAN);
         assert!(resolve_panel_joint(&model, NodeId(0), &model.elements)
@@ -2213,17 +2090,6 @@ mod tests {
             resolve_explicit_panel_joint(&model, NodeId(0), &model.elements),
             Err(PanelJointError::InvalidInput(_))
         ));
-        model.sections[1].shape = Some(SectionShape::CftBox {
-            height: 400.0,
-            width: 400.0,
-            thick: 16.0,
-            horizontal_thick: 16.0,
-            corner_r: Some(0.0),
-        });
-        let joint = resolve_explicit_panel_joint(&model, NodeId(0), &model.elements)
-            .unwrap()
-            .unwrap();
-        assert!(joint.has_filled_column);
     }
 
     #[test]
@@ -2425,29 +2291,8 @@ mod tests {
     }
 
     #[test]
-    fn filled_and_mixed_joints_remain_outside_the_analysis_panel_scope() {
+    fn mixed_joints_remain_outside_the_analysis_panel_scope() {
         let mut model = joint_model(h_beam(), 600.0, h_col());
-        model.sections[1].shape = Some(SectionShape::CftBox {
-            height: 400.0,
-            width: 400.0,
-            thick: 16.0,
-            horizontal_thick: 16.0,
-            corner_r: Some(0.0),
-        });
-        let joint = resolve_panel_joint(&model, NodeId(0), &model.elements)
-            .unwrap()
-            .expect("検定の対象にはなる");
-        assert!(joint.has_filled_column, "モデル化からは除外する");
-        model.materials[0].name = "直接入力".into();
-        assert_eq!(
-            resolve_panel_analysis_joint(&model, NodeId(0), &model.elements).unwrap(),
-            None
-        );
-        assert_eq!(
-            resolve_explicit_panel_analysis_joint(&model, NodeId(0), &model.elements).unwrap(),
-            None
-        );
-        model.sections[1].shape = Some(h_col());
         model.sections[0].material = Some(MaterialId(1));
         assert_eq!(
             resolve_panel_analysis_joint(&model, NodeId(0), &model.elements).unwrap(),
@@ -2464,7 +2309,6 @@ mod tests {
             .expect("S 造接合部");
         assert!((joint.db - (600.0 - 17.0)).abs() < 1e-9);
         assert_eq!(joint.column, ElemId(1));
-        assert!(!joint.has_filled_column);
     }
 
     /// RC 梁が 1 本でもあれば対象外（柱が S でも接合部は RC になる）。

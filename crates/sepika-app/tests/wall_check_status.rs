@@ -34,16 +34,11 @@ fn fixture() -> App {
     rc.rebar_material = Some(MaterialId(2));
     rc.shear_rebar_material = Some(MaterialId(2));
     model.sections.push(rc.clone());
-    let mut src = rc.clone();
-    src.id = SectionId(3);
-    src.name = "SRC壁".into();
-    src.steel_material = Some(MaterialId(0));
-    model.sections.push(src);
-    rc.id = SectionId(4);
+    rc.id = SectionId(3);
     rc.shear_rebar_material = None;
     model.sections.push(rc);
     let mut steel_column = model.sections[0].clone();
-    steel_column.id = SectionId(5);
+    steel_column.id = SectionId(4);
     model.sections.push(steel_column);
     for (id, shape) in [
         (
@@ -93,31 +88,9 @@ fn fixture() -> App {
     }
     let column_axis = model.elements[0].local_axis;
     let girder_axis = model.elements[2].local_axis;
-    for (index, section) in [2, 3, 4].into_iter().enumerate() {
+    for (index, section) in [2, 3].into_iter().enumerate() {
         let boundary = if index == 0 {
             [NodeId(0), NodeId(1), NodeId(3), NodeId(2)]
-        } else if index == 1 {
-            let first = model.nodes.len() as u32;
-            for (offset, coord) in [
-                [0.0, 6000.0, 0.0],
-                [6000.0, 6000.0, 0.0],
-                [6000.0, 6000.0, 3500.0],
-                [0.0, 6000.0, 3500.0],
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let mut node = model.nodes[if offset < 2 { 0 } else { 2 }].clone();
-                node.id = NodeId(first + offset as u32);
-                node.coord = coord;
-                model.nodes.push(node);
-            }
-            [
-                NodeId(first),
-                NodeId(first + 1),
-                NodeId(first + 2),
-                NodeId(first + 3),
-            ]
         } else {
             let first = model.nodes.len() as u32;
             for (offset, coord) in [
@@ -155,8 +128,6 @@ fn fixture() -> App {
         model.add_enclosed_wall_plate_from_nodes(
             &boundary,
             WallPlate {
-                src_wall_detailing_confirmed: false,
-                src_steel_plate: None,
                 id: WallPlateId(0),
                 dl_support: Some(sepika_core::model::WallDlSupport::LowerBeam),
                 self_weight_shares: vec![],
@@ -244,17 +215,16 @@ fn fixture() -> App {
 fn wall_status_app_csv_save_and_recalculation_keep_keys_and_none() {
     let mut app = fixture();
     let checks = &app.core.scoped.results.as_ref().unwrap().wall_checks;
-    assert_eq!(checks.len(), 6);
+    assert_eq!(checks.len(), 4);
     assert!(checks.iter().all(|w| w.case == "combo:0:保存G+P+W"));
     let s = WallCheckSummary::for_kind(checks, WallCheckKind::AllowableShear);
-    assert_eq!((s.n_walls, s.n_ok, s.n_skipped), (3, 1, 2), "{checks:?}");
+    assert_eq!((s.n_walls, s.n_ok, s.n_skipped), (2, 1, 1), "{checks:?}");
     assert_eq!(s.max_ratio, Some(0.0));
     let csv = sepika_app::summary::build_report_csv(&app);
     assert!(
-        csv.contains("[耐震壁種別集計]\n種別,壁枚数,合格,NG,未検定,対象外\n許容せん断,3,1,0,2,0"),
+        csv.contains("[耐震壁種別集計]\n種別,壁枚数,合格,NG,未検定,対象外\n許容せん断,2,1,0,1,0"),
         "{csv}"
     );
-    assert!(csv.contains("SRC内蔵鋼板壁の検定は未実装です"));
     assert!(csv.contains(",\"combo:0:保存G+P+W\",許容せん断,,未検定,MissingInput"));
     let expected_checks = format!("{checks:?}");
     let path = std::env::temp_dir().join(format!(
@@ -270,7 +240,7 @@ fn wall_status_app_csv_save_and_recalculation_keep_keys_and_none() {
     let saved = sepika_io::ovika::load_ovika(&path).unwrap();
     let restored: sepika_app::app::SavedResults =
         rmp_serde::from_slice(saved.results.as_ref().unwrap()).unwrap();
-    assert_eq!(restored.bundle.wall_checks.len(), 6);
+    assert_eq!(restored.bundle.wall_checks.len(), 4);
     assert_eq!(
         format!("{:?}", restored.bundle.wall_checks),
         expected_checks
@@ -373,7 +343,7 @@ fn wall_status_app_csv_save_and_recalculation_keep_keys_and_none() {
         .unwrap()
         .wall_checks
         .is_empty());
-    assert!(!sepika_app::summary::build_report_csv(&app).contains("許容せん断,3,1,0,2,0"));
+    assert!(!sepika_app::summary::build_report_csv(&app).contains("許容せん断,2,1,0,1,0"));
     app.run_combination(2);
     assert!(
         app.core.scoped.last_error.is_none(),
@@ -381,7 +351,7 @@ fn wall_status_app_csv_save_and_recalculation_keep_keys_and_none() {
         app.core.scoped.last_error
     );
     let checks = &app.core.scoped.results.as_ref().unwrap().wall_checks;
-    assert_eq!(checks.len(), 6);
+    assert_eq!(checks.len(), 4);
     assert_eq!(
         checks
             .iter()
@@ -403,7 +373,7 @@ fn wall_status_app_csv_save_and_recalculation_keep_keys_and_none() {
         .filter(|w| w.plate == Some(WallPlateId(0)))
         .all(|w| w.skip_kind == Some(WallSkipKind::MissingResponse)));
     let csv = sepika_app::summary::build_report_csv(&app);
-    assert!(csv.contains("3,6,0,0,6,0,\n"));
+    assert!(csv.contains("2,4,0,0,4,0,\n"));
     app.core.model.nodes[0].coord[0] += 1.0;
     app.core.scoped.staleness.mark_edited();
     assert!(app.core.scoped.staleness.design_stale);
@@ -411,11 +381,11 @@ fn wall_status_app_csv_save_and_recalculation_keep_keys_and_none() {
     assert!(csv.contains("[検定結果状態]\n利用不可"));
     assert!(!csv.contains("[耐震壁検定集計]"));
     app.core.model.nodes[0].coord[0] -= 1.0;
-    app.core.model.elements[0].section = Some(SectionId(5));
+    app.core.model.elements[0].section = Some(SectionId(4));
     app.run_combination(2);
     let error = app.core.scoped.last_error.as_ref().unwrap();
     assert!(
-        error.contains("壁 ID [12]")
+        error.contains("壁 ID [8]")
             && error.contains("部材 ID [0]")
             && error.contains("構造種別が不適合"),
         "{error}"
@@ -447,7 +417,7 @@ fn wall_status_app_csv_save_and_recalculation_keep_keys_and_none() {
         .wall_checks
         .is_empty());
     app.core.model.materials[1].fc = Some(24.0);
-    app.core.model.sections[4].material = None;
+    app.core.model.sections[3].material = None;
     app.run_combination(2);
     assert!(app
         .core
@@ -499,11 +469,9 @@ fn wall_status_real_egui_design_table_shows_counts_and_reasons() {
         .collect::<Vec<_>>()
         .join("\n");
     for expected in [
-        "許容せん断：合格 1・NG 0・未検定 2",
+        "許容せん断：合格 1・NG 0・未検定 1",
         "壁版 1",
-        "壁版 2",
         "combo:0:保存G+P+W",
-        "SRC内蔵鋼板壁の検定は未実装です",
         "横筋材料が未割当",
     ] {
         assert!(text.contains(expected), "{expected}: {text}");

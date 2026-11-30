@@ -154,10 +154,9 @@ where
         .filter_map(
             |elem| match model.element_section(elem).and_then(|s| s.shape.as_ref())? {
                 SectionShape::RcBeamRect { .. } => Some((elem.id, true)),
-                SectionShape::RcColumnRect { .. }
-                | SectionShape::RcColumnCircle { .. }
-                | SectionShape::CftBox { .. }
-                | SectionShape::CftPipe { .. } => Some((elem.id, false)),
+                SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. } => {
+                    Some((elem.id, false))
+                }
                 _ => None,
             },
         )

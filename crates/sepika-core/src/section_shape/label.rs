@@ -26,10 +26,7 @@ impl SectionShape {
     /// 形状と各寸法を表す表記（例 `H-500x250x9x16`・`RCB-300x600`）。
     ///
     /// 記号は ASCII のみで、断面の種別が接頭辞から一意に読み取れるようにしている。
-    /// RC・SRC は用途で記号を分ける（梁 `RCB-`/`SRCB-`、矩形柱 `RCC-`/`SRCC-`、
-    /// 円形柱 `RD-`）。円形は用途で記号を分ける（鋼管 `P-`、中実丸鋼 `RB-`）。
-    /// SRC は内蔵鉄骨の寸法まで含める（外形が同じで内蔵鉄骨だけが違う断面を
-    /// 表記で見分けられるようにするため）。
+    /// RC は梁・矩形柱・円形柱で記号を分ける。
     pub fn dimension_label(&self) -> String {
         match self {
             SectionShape::SteelH {
@@ -105,60 +102,6 @@ impl SectionShape {
             SectionShape::RcBeamRect { b, d, .. } => format!("RCB-{}", dims(&[*b, *d])),
             SectionShape::RcColumnRect { b, d, .. } => format!("RCC-{}", dims(&[*b, *d])),
             SectionShape::RcColumnCircle { d, .. } => format!("RD-{}", dim(*d)),
-            SectionShape::SrcBeamRect {
-                b,
-                d,
-                steel_height,
-                steel_width,
-                steel_web_thick,
-                steel_flange_thick,
-                ..
-            } => format!(
-                "SRCB-{}+H-{}",
-                dims(&[*b, *d]),
-                dims(&[
-                    *steel_height,
-                    *steel_width,
-                    *steel_web_thick,
-                    *steel_flange_thick,
-                ])
-            ),
-            SectionShape::SrcColumnRect {
-                b,
-                d,
-                steel_height,
-                steel_width,
-                steel_web_thick,
-                steel_flange_thick,
-                ..
-            } => format!(
-                "SRCC-{}+H-{}",
-                dims(&[*b, *d]),
-                dims(&[
-                    *steel_height,
-                    *steel_width,
-                    *steel_web_thick,
-                    *steel_flange_thick,
-                ])
-            ),
-            SectionShape::CftBox {
-                height,
-                width,
-                thick,
-                ..
-            } => format!(
-                "CFT-BOX-{}",
-                dims(
-                    &if let Some((_, t2)) = self.box_thicknesses().filter(|(_, t2)| *t2 != *thick) {
-                        vec![*height, *width, *thick, t2]
-                    } else {
-                        vec![*height, *width, *thick]
-                    }
-                )
-            ),
-            SectionShape::CftPipe { outer_dia, thick } => {
-                format!("CFT-P-{}", dims(&[*outer_dia, *thick]))
-            }
             SectionShape::RcWall { thickness, .. } => format!("W-t{}", dim(*thickness)),
             SectionShape::RcSlab { thickness } => format!("S-t{}", dim(*thickness)),
         }

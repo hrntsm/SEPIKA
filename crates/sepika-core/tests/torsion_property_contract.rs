@@ -12,16 +12,8 @@ fn h(r: Option<f64>) -> SectionShape {
     }
 }
 
-fn tube(height: f64, width: f64, thick: f64, r: Option<f64>, cft: bool) -> SectionShape {
-    if cft {
-        SectionShape::CftBox {
-            height,
-            width,
-            thick,
-            horizontal_thick: thick,
-            corner_r: r,
-        }
-    } else {
+fn tube(height: f64, width: f64, thick: f64, r: Option<f64>) -> SectionShape {
+    {
         SectionShape::SteelBox {
             height,
             width,
@@ -55,7 +47,7 @@ fn h_conventional_torsion_is_available_without_root_radius() {
 
 #[test]
 fn box_centerline_j_matches_fixed_values_and_axis_exchange() {
-    for cft in [false, true] {
+    {
         for (r, expected) in [
             (0.0, 443_315_557.491_124_3),
             (12.0, 446_472_065.379_393_4),
@@ -63,45 +55,39 @@ fn box_centerline_j_matches_fixed_values_and_axis_exchange() {
         ] {
             for (height, width) in [(400.0, 300.0), (300.0, 400.0)] {
                 close(
-                    tube(height, width, 12.0, Some(r), cft)
-                        .try_calc_j()
-                        .unwrap(),
+                    tube(height, width, 12.0, Some(r)).try_calc_j().unwrap(),
                     expected,
                 );
             }
         }
-        assert!(tube(400.0, 300.0, 12.0, Some(150.0), cft)
-            .try_calc_j()
-            .is_ok());
-        assert!(tube(400.0, 300.0, 12.0, Some(150.0001), cft)
+        assert!(tube(400.0, 300.0, 12.0, Some(150.0)).try_calc_j().is_ok());
+        assert!(tube(400.0, 300.0, 12.0, Some(150.0001))
             .try_calc_j()
             .is_err());
-        assert!(tube(120.0, 120.0, 12.0, Some(12.0), cft)
-            .try_calc_j()
-            .is_ok());
-        assert!(tube(119.99, 120.0, 12.0, Some(12.0), cft)
+        assert!(tube(120.0, 120.0, 12.0, Some(12.0)).try_calc_j().is_ok());
+        assert!(tube(119.99, 120.0, 12.0, Some(12.0))
             .try_calc_j()
             .unwrap_err()
             .contains("min(H, B)/t"));
-        assert!(tube(60.0, 60.0, 12.0, Some(0.0), cft).try_calc_j().is_ok());
+        assert!(tube(60.0, 60.0, 12.0, Some(0.0)).try_calc_j().is_ok());
     }
 }
 
 #[test]
 fn box_rejects_unknown_invalid_and_out_of_domain_with_specific_reasons() {
-    for cft in [false, true] {
-        assert!(tube(400.0, 300.0, 12.0, None, cft)
+    {
+        assert!(tube(400.0, 300.0, 12.0, None)
             .try_calc_j()
             .unwrap_err()
             .contains("未知"));
         for r in [0.001, 11.999] {
-            assert!(tube(400.0, 300.0, 12.0, Some(r), cft)
+            assert!(tube(400.0, 300.0, 12.0, Some(r))
                 .try_calc_j()
                 .unwrap_err()
                 .contains("0 < 外角R < 板厚"));
         }
         for r in [-1.0, f64::NAN, f64::INFINITY] {
-            assert!(tube(400.0, 300.0, 12.0, Some(r), cft).try_calc_j().is_err());
+            assert!(tube(400.0, 300.0, 12.0, Some(r)).try_calc_j().is_err());
         }
         for (height, width, thick) in [
             (0.0, 300.0, 12.0),
@@ -109,16 +95,14 @@ fn box_rejects_unknown_invalid_and_out_of_domain_with_specific_reasons() {
             (400.0, 300.0, 0.0),
             (24.0, 300.0, 12.0),
         ] {
-            assert!(tube(height, width, thick, Some(0.0), cft)
-                .try_calc_j()
-                .is_err());
+            assert!(tube(height, width, thick, Some(0.0)).try_calc_j().is_err());
         }
     }
 }
 
 #[test]
 fn property_basis_controls_j_instead_of_stored_cache() {
-    let mut section = tube(400.0, 300.0, 12.0, Some(30.0), false)
+    let mut section = tube(400.0, 300.0, 12.0, Some(30.0))
         .try_to_section(SectionId(0), "Box".into())
         .unwrap();
     for stale in [443_315_557.491_124_3, f64::NAN, -1.0] {
@@ -147,8 +131,8 @@ fn property_basis_controls_j_instead_of_stored_cache() {
 
 #[test]
 fn radius_edits_and_input_keep_geometry_when_only_j_is_unavailable() {
-    for cft in [false, true] {
-        let shape = tube(400.0, 300.0, 12.0, Some(6.0), cft);
+    {
+        let shape = tube(400.0, 300.0, 12.0, Some(6.0));
         assert!(shape.try_to_section(SectionId(0), "Box".into()).is_err());
         let section = shape.input_section(SectionId(0), "Box".into()).unwrap();
         assert_eq!(section.property_basis.j, PropertyBasis::PendingShape);

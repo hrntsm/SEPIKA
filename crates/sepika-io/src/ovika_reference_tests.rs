@@ -426,8 +426,6 @@ fn reference_model() -> Model {
         tip_loads: vec![],
     });
     model.wall_plates.push(WallPlate {
-        src_wall_detailing_confirmed: false,
-        src_steel_plate: None,
         id: WallPlateId(0),
         shape: WallPlateShape::Enclosed,
         section: None,
@@ -452,7 +450,6 @@ fn reference_model() -> Model {
     model.sections[0].material = Some(MaterialId(0));
     model.sections[0].rebar_material = Some(MaterialId(0));
     model.sections[0].shear_rebar_material = Some(MaterialId(0));
-    model.sections[0].steel_material = Some(MaterialId(0));
     model.floor_regions[0].slab_ids.push(SlabId(0));
     model.wall_regions[0].wall_plate_ids.push(WallPlateId(0));
     model.sections.push(Section {
@@ -495,7 +492,6 @@ fn indexed_ids_and_existing_reference_families_are_checked_before_persistence() 
                 m.sections[0].material = None;
                 m.sections[0].rebar_material = None;
                 m.sections[0].shear_rebar_material = None;
-                m.sections[0].steel_material = None;
                 m.materials[0].id = MaterialId(7);
             },
             "MaterialId(7)",
@@ -543,11 +539,6 @@ fn indexed_ids_and_existing_reference_families_are_checked_before_persistence() 
             "shear-material",
             |m| m.sections[0].shear_rebar_material = Some(MaterialId(7)),
             "Section 0 -> ShearRebarMaterial 7",
-        ),
-        (
-            "steel-material",
-            |m| m.sections[0].steel_material = Some(MaterialId(7)),
-            "Section 0 -> SteelMaterial 7",
         ),
         (
             "axis-node",
@@ -624,16 +615,8 @@ fn indexed_ids_and_existing_reference_families_are_checked_before_persistence() 
 #[test]
 fn built_box_ovika_roundtrip_keeps_both_thicknesses_pending_properties_and_references() {
     use sepika_core::section_shape::SectionShape;
-    for cft in [false, true] {
-        let shape = if cft {
-            SectionShape::CftBox {
-                height: 300.0,
-                width: 200.0,
-                thick: 9.0,
-                horizontal_thick: 12.0,
-                corner_r: Some(0.0),
-            }
-        } else {
+    {
+        let shape = {
             SectionShape::SteelBox {
                 height: 300.0,
                 width: 200.0,
@@ -642,7 +625,7 @@ fn built_box_ovika_roundtrip_keeps_both_thicknesses_pending_properties_and_refer
                 corner_r: Some(0.0),
             }
         };
-        for place in 0..if cft { 1 } else { 5 } {
+        for place in 0..5 {
             let mut s = shape.input_section(SectionId(0), "異厚BOX".into()).unwrap();
             s.frame_use = match place {
                 0 => Some(FrameSectionUse::Column),
@@ -656,7 +639,7 @@ fn built_box_ovika_roundtrip_keeps_both_thicknesses_pending_properties_and_refer
                 model.sections[1].shape.as_ref().unwrap().box_thicknesses(),
                 Some((9.0, 12.0))
             );
-            assert_roundtrip(&model, &format!("built-box-{cft}-{place}"));
+            assert_roundtrip(&model, &format!("built-box-{place}"));
             assert_eq!(
                 (
                     model.sections[1].area,

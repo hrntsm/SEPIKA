@@ -1,6 +1,5 @@
 //! [`SectionShape`] の基本断面性能（A, Zp, Iy, Iz, J, 軸剛性用断面積）。
 
-use super::constants::N_S_EQ;
 use super::geometry::{
     angle_centroid, built_h_centroid_y, lip_channel_centroid_z, plastic_modulus_strips,
     rect_torsion_j, tee_centroid,
@@ -95,12 +94,6 @@ impl SectionShape {
                 width,
                 thick,
                 ..
-            }
-            | SectionShape::CftBox {
-                height,
-                width,
-                thick,
-                ..
             } => width * height - (width - 2.0 * thick) * (height - 2.0 * thick),
             SectionShape::SteelAngle {
                 leg_a,
@@ -113,8 +106,7 @@ impl SectionShape {
                 web_thick,
                 flange_thick,
             } => width * flange_thick + (height - flange_thick) * web_thick,
-            SectionShape::SteelPipe { outer_dia, thick }
-            | SectionShape::CftPipe { outer_dia, thick } => {
+            SectionShape::SteelPipe { outer_dia, thick } => {
                 let r = outer_dia / 2.0;
                 let ri = r - thick;
                 std::f64::consts::PI * (r * r - ri * ri)
@@ -150,17 +142,16 @@ impl SectionShape {
                 );
                 area
             }
-            SectionShape::RcBeamRect { b, d, .. }
-            | SectionShape::RcColumnRect { b, d, .. }
-            | SectionShape::SrcBeamRect { b, d, .. }
-            | SectionShape::SrcColumnRect { b, d, .. } => b * d,
+            SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
+                b * d
+            }
             SectionShape::RcWall { thickness, .. } | SectionShape::RcSlab { thickness } => {
                 thickness * 1000.0
             }
         }
     }
 
-    /// 鉄骨断面の塑性断面係数 Zp `[mm³]`（強軸）。RC・SRC・CFT・不明形状は `None`
+    /// 鉄骨断面の塑性断面係数 Zp `[mm³]`（強軸）。RC・不明形状は `None`
     /// を返す（鉄骨梁の全塑性モーメント Mp=Zp·σy の算定に用いる。材料力学）。
     ///
     /// H・箱・パイプ・中実丸鋼は閉形式、それ以外は矩形分解から等面積軸まわりで
@@ -176,9 +167,6 @@ impl SectionShape {
     /// 強軸の塑性断面係数 `[mm³]`。必要なフィレット半径・角Rが未知・不正、またはリップ溝形が不成立・算定不能ならエラー。
     pub fn try_plastic_modulus_strong(&self) -> Result<Option<f64>, String> {
         self.validate_lip_channel()?;
-        if matches!(self, Self::CftBox { .. } | Self::CftPipe { .. }) {
-            return Ok(None);
-        }
         Ok(match self.rounded_steel_properties()? {
             Some(p) if matches!(self, Self::SteelH { .. } | Self::SteelBox { .. }) => {
                 Some(p.plastic_modulus_strong)
@@ -306,12 +294,6 @@ impl SectionShape {
                 width,
                 thick,
                 ..
-            }
-            | SectionShape::CftBox {
-                height,
-                width,
-                thick,
-                ..
             } => {
                 let hi = height - 2.0 * thick;
                 (width * height.powi(3) - (width - 2.0 * thick) * hi.powi(3)) / 12.0
@@ -345,8 +327,7 @@ impl SectionShape {
                     + a_w * ((height - flange_thick) / 2.0 - y_bar).powi(2);
                 i_f + i_w
             }
-            SectionShape::SteelPipe { outer_dia, thick }
-            | SectionShape::CftPipe { outer_dia, thick } => {
+            SectionShape::SteelPipe { outer_dia, thick } => {
                 let r = outer_dia / 2.0;
                 let ri = r - thick;
                 std::f64::consts::PI / 4.0 * (r.powi(4) - ri.powi(4))
@@ -399,31 +380,6 @@ impl SectionShape {
                 let i_w = web_thick * hw.powi(3) / 12.0 + a_w * (y_w - y_bar).powi(2);
                 i_uf + i_lf + i_w
             }
-            SectionShape::SrcBeamRect {
-                b,
-                d,
-                steel_height,
-                steel_width,
-                steel_web_thick,
-                steel_flange_thick,
-                ..
-            }
-            | SectionShape::SrcColumnRect {
-                b,
-                d,
-                steel_height,
-                steel_width,
-                steel_web_thick,
-                steel_flange_thick,
-                ..
-            } => {
-                let i_c = b * d.powi(3) / 12.0;
-                let hw = steel_height - 2.0 * steel_flange_thick;
-                let i_s = (steel_width * steel_height.powi(3)
-                    - (steel_width - steel_web_thick) * hw.powi(3))
-                    / 12.0;
-                i_c + (N_S_EQ - 1.0) * i_s
-            }
             SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
                 b * d.powi(3) / 12.0
             }
@@ -461,12 +417,6 @@ impl SectionShape {
                 (2.0 * flange_thick * width.powi(3) + hw * web_thick.powi(3)) / 12.0
             }
             SectionShape::SteelBox {
-                height,
-                width,
-                thick,
-                ..
-            }
-            | SectionShape::CftBox {
                 height,
                 width,
                 thick,
@@ -521,7 +471,6 @@ impl SectionShape {
             SectionShape::SteelPipe { .. }
             | SectionShape::SteelRoundBar { .. }
             | SectionShape::RcColumnCircle { .. }
-            | SectionShape::CftPipe { .. }
             | SectionShape::RcWall { .. }
             | SectionShape::RcSlab { .. } => self.calc_iy(),
             SectionShape::SteelFlatBar { width, thick } => thick * width.powi(3) / 12.0,
@@ -556,31 +505,6 @@ impl SectionShape {
                     + lower_thick * lower_width.powi(3) / 12.0
                     + hw * web_thick.powi(3) / 12.0
             }
-            SectionShape::SrcBeamRect {
-                b,
-                d,
-                steel_height,
-                steel_width,
-                steel_web_thick,
-                steel_flange_thick,
-                ..
-            }
-            | SectionShape::SrcColumnRect {
-                b,
-                d,
-                steel_height,
-                steel_width,
-                steel_web_thick,
-                steel_flange_thick,
-                ..
-            } => {
-                let i_c = d * b.powi(3) / 12.0;
-                let hw = steel_height - 2.0 * steel_flange_thick;
-                let i_s = (2.0 * steel_flange_thick * steel_width.powi(3)
-                    + hw * steel_web_thick.powi(3))
-                    / 12.0;
-                i_c + (N_S_EQ - 1.0) * i_s
-            }
             SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
                 d * b.powi(3) / 12.0
             }
@@ -602,13 +526,6 @@ impl SectionShape {
         }
         let j = match *self {
             Self::SteelBox {
-                height,
-                width,
-                thick,
-                horizontal_thick: _,
-                corner_r,
-            }
-            | Self::CftBox {
                 height,
                 width,
                 thick,
@@ -667,12 +584,6 @@ impl SectionShape {
                 width,
                 thick,
                 ..
-            }
-            | SectionShape::CftBox {
-                height,
-                width,
-                thick,
-                ..
             } => {
                 let a0 = (height - thick) * (width - thick);
                 let perim = 2.0 * (height + width - 2.0 * thick);
@@ -689,8 +600,7 @@ impl SectionShape {
                 web_thick,
                 flange_thick,
             } => (width * flange_thick.powi(3) + (height - flange_thick) * web_thick.powi(3)) / 3.0,
-            SectionShape::SteelPipe { outer_dia, thick }
-            | SectionShape::CftPipe { outer_dia, thick } => {
+            SectionShape::SteelPipe { outer_dia, thick } => {
                 let r = outer_dia / 2.0;
                 let ri = r - thick;
                 std::f64::consts::PI / 2.0 * (r.powi(4) - ri.powi(4))
@@ -722,44 +632,12 @@ impl SectionShape {
                     + hw * web_thick.powi(3))
                     / 3.0
             }
-            SectionShape::RcBeamRect { b, d, .. }
-            | SectionShape::RcColumnRect { b, d, .. }
-            | SectionShape::SrcBeamRect { b, d, .. }
-            | SectionShape::SrcColumnRect { b, d, .. } => rect_torsion_j(b, d),
+            SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
+                rect_torsion_j(b, d)
+            }
             SectionShape::RcWall { thickness, .. } | SectionShape::RcSlab { thickness } => {
                 1000.0 * thickness.powi(3) / 3.0
             }
-        }
-    }
-
-    /// 形状だけからの軸剛性用面積 `[mm²]`。SRC は暫定比 `N_S_EQ` を使う。
-    /// SRC 解析は材料検証済みの等価性能を要し、この値へ代替しない。
-    /// 質量用の実面積 `calc_area` と区別する。他形状は `calc_area` と同値。
-    pub fn calc_axial_stiffness_area(&self) -> f64 {
-        match *self {
-            SectionShape::SrcBeamRect {
-                b,
-                d,
-                steel_height,
-                steel_width,
-                steel_web_thick,
-                steel_flange_thick,
-                ..
-            }
-            | SectionShape::SrcColumnRect {
-                b,
-                d,
-                steel_height,
-                steel_width,
-                steel_web_thick,
-                steel_flange_thick,
-                ..
-            } => {
-                let s_a = 2.0 * steel_width * steel_flange_thick
-                    + (steel_height - 2.0 * steel_flange_thick) * steel_web_thick;
-                b * d + (N_S_EQ - 1.0) * s_a
-            }
-            _ => self.calc_area(),
         }
     }
 }

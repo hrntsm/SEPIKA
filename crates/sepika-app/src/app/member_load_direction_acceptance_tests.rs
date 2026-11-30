@@ -6,9 +6,9 @@ fn bytes(value: &impl serde::Serialize) -> Vec<u8> {
     rmp_serde::to_vec_named(value).unwrap()
 }
 
-fn src_app() -> App {
+fn rc_app() -> App {
     let mut model: Model = serde_json::from_str(include_str!(
-        "../../tests/fixtures/member_load_direction_src.json"
+        "../../tests/fixtures/member_load_direction_rc.json"
     ))
     .unwrap();
     model.load_cases[0].member[0].name = "手動P100kN".into();
@@ -56,15 +56,26 @@ fn assert_calculated(app: &mut App, stage: &str) {
     assert_eq!(bytes(manual(app)), manual_before);
     assert_eq!(manual(app).dir, [0.0, 0.0, -2.0]);
     let checks = &app.core.scoped.results.as_ref().unwrap().member_checks;
-    assert!(!checks.is_empty());
-    assert!(checks
-        .iter()
-        .flat_map(|m| &m.positions)
-        .any(|p| { matches!(&p.outcome, CheckOutcome::Skipped { reason } if reason.contains("地震時の設計用せん断力")) }));
-    let csv = crate::summary::build_report_csv(app);
     assert!(
-        csv.lines()
-            .any(|line| line.starts_with("0,") && line.contains("地震時の設計用せん断力")),
+        checks
+            .iter()
+            .filter(|m| m.elem == ElemId(0))
+            .flat_map(|m| &m.positions)
+            .any(|p| matches!(&p.outcome, CheckOutcome::Checked(_))),
+        "{checks:?}"
+    );
+    let csv = crate::summary::build_report_csv(app);
+    let rows = csv.split_once("[部材検定]\n").unwrap().1;
+    assert!(
+        rows.lines()
+            .take_while(|line| !line.is_empty())
+            .any(|line| {
+                line.starts_with("0,")
+                    && line
+                        .split(',')
+                        .nth(2)
+                        .is_some_and(|value| value.parse::<f64>().is_ok())
+            }),
         "{csv}"
     );
     eprintln!("{stage}: manual={:?}\n{csv}", manual(app));
@@ -110,7 +121,7 @@ fn assert_rejected(app: &mut App, stage: &str) {
 
 #[test]
 fn direction_gate_keeps_existing_auto_horizontal_loads_and_records_actual_notice() {
-    let mut app = src_app();
+    let mut app = rc_app();
     for (id, name, axis) in [(3, "EX", 0), (4, "EY", 1)] {
         let mut case = app.core.model.load_cases[2].clone();
         case.id = LoadCaseId(id);
@@ -147,7 +158,7 @@ fn direction_gate_keeps_existing_auto_horizontal_loads_and_records_actual_notice
 
 #[test]
 fn public_app_actions_reject_bad_direction_and_undo_redo_never_restore_old_ok() {
-    let mut app = src_app();
+    let mut app = rc_app();
     app.run_combination(1);
     assert!(
         app.core.scoped.last_error.is_none(),
@@ -196,7 +207,7 @@ fn finite_zero_point_and_distributed_direction_save_open_and_repair_without_data
             },
         ),
     ] {
-        let mut app = src_app();
+        let mut app = rc_app();
         app.core.model.load_cases[0].member[0].kind = kind;
         assert_calculated(&mut app, &format!("{label}-normal"));
         set_direction(&mut app, [0.0; 3]);

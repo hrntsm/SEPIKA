@@ -3,7 +3,7 @@ mod input;
 
 use sepika_core::{
     dof::Dof6Mask,
-    ids::{ElemId, SectionId},
+    ids::ElemId,
     model::{MaterialCategory, Model},
     section_shape::{
         RebarSize::{DiameterMm, Standard},
@@ -16,7 +16,7 @@ use sepika_design_jp::{
         collect_rc_ultimate_checks, MemberDemand, StaticBeamHingeMechanism, UltimateShearOptions,
     },
     BondMethod, CheckKind, CheckOutcome, CheckResult, DesignCheck, DesignCtx, LoadTerm,
-    MemberForcesAt, MemberKind, RcDesign, SrcDesign,
+    MemberForcesAt, MemberKind, RcDesign,
 };
 use std::f64::consts::PI;
 
@@ -156,17 +156,14 @@ fn beam_bond_checks_use_perimeter_and_transverse_area() {
 }
 
 #[test]
-fn rc_and_src_beam_bending_and_rc_beam_shear_use_nominal_areas() {
+fn rc_beam_bending_and_shear_use_nominal_areas() {
     let mut model = beam_model();
-    let mut ctx = beam_ctx(&model);
-    ctx.steel_material = Some(input::material("SS400", MaterialCategory::Steel));
+    let ctx = beam_ctx(&model);
     let forces = beam_forces();
 
     let j = 481.25;
     let fc_shear = 0.73;
     let alpha = 4.0 / (1.0 + 30e6 / (20_000.0 * 550.0));
-    // 内蔵 H-250×100×20×12 の断面係数。外形矩形からウェブ両側の矩形を控除。
-    let z_steel = (100.0 * 250.0_f64.powi(3) - 80.0 * 226.0_f64.powi(3)) / (6.0 * 250.0);
 
     for (main, shear, at, aw) in [
         (
@@ -183,7 +180,6 @@ fn rc_and_src_beam_bending_and_rc_beam_shear_use_nominal_areas() {
         };
         rebar.main_dia = main;
         rebar.stirrup.dia = shear;
-        let rebar = rebar.clone();
         let pw = aw / 35_000.0;
         let rc_ma = at * 215.0 * j;
         let rc = checked(RcDesign.check(&forces, sec, &model.materials[0], &ctx));
@@ -192,25 +188,6 @@ fn rc_and_src_beam_bending_and_rc_beam_shear_use_nominal_areas() {
             ratio(&rc, CheckKind::Shear),
             20_000.0 / (350.0 * j * (alpha * fc_shear + 97.5 * (pw - 0.002))),
         );
-
-        let src = SectionShape::SrcBeamRect {
-            b: 350.0,
-            d: 609.5,
-            rebar,
-            steel_height: 250.0,
-            steel_width: 100.0,
-            steel_web_thick: 20.0,
-            steel_flange_thick: 12.0,
-            steel_manufacture: Default::default(),
-        }
-        .to_section(SectionId(0), "SRC梁".into());
-        let src_forces = MemberForcesAt { qy: 0.0, ..forces };
-        let src = checked(SrcDesign.check(&src_forces, &src, &model.materials[0], &ctx));
-        assert_near(
-            ratio(&src, CheckKind::Bending),
-            30e6 / (z_steel * 235.0 / 1.5 + rc_ma),
-        );
-        assert_eq!(src.components.len(), 1);
     }
 }
 

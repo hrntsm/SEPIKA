@@ -120,26 +120,24 @@ mod tests {
     use sepika_core::model::{Haunch, MemberDetailAttr, MemberJoint};
 
     #[test]
-    fn src_girder_names_faces_and_input_details_at_their_own_positions() {
-        let app = super::super::src_ql_acceptance_tests::src_beam_app(
-            true,
-            sepika_design_jp::QdMethod::Qd2,
-        );
-        let mut model = app.core.model;
-        let length_mm = model.member_length(&model.elements[0]);
+    fn girder_names_faces_and_input_details_at_their_own_positions() {
+        let mut model: Model = serde_json::from_str(include_str!(
+            "../../tests/fixtures/member_load_direction_rc.json"
+        ))
+        .unwrap();
         let elem = &mut model.elements[0];
         let id = elem.id;
-        elem.rigid_zone.face_i = Some(0.1 * length_mm);
-        elem.rigid_zone.face_j = Some(0.2 * length_mm);
+        elem.rigid_zone.face_i = Some(600.0);
+        elem.rigid_zone.face_j = Some(1200.0);
         model.member_detail_attrs.push(MemberDetailAttr {
             haunch_i: Some(Haunch {
-                length: 0.1 * length_mm,
+                length: 600.0,
                 depth_increase: 100.0,
                 width_increase: 0.0,
                 qd1_face: None,
             }),
             joints: vec![MemberJoint {
-                distance: 0.7 * length_mm,
+                distance: 4200.0,
                 kind: Default::default(),
             }],
             ..MemberDetailAttr::new(id)

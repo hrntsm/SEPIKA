@@ -54,10 +54,9 @@ pub struct PreparationResult {
     pub sections: Vec<PrepSectionRow>,
     /// 鋼断面の幅厚比・部材ランク（断面 × 部材用途 × 材料でまとめる）。
     pub width_thickness: Vec<PrepWidthThicknessRow>,
-    /// 部材単位の剛性割増し（スラブ協力幅・壁エレメント上下大梁）と
-    /// SRC/CFT 等価断面。
+    /// 部材単位の剛性割増し（スラブ協力幅・壁エレメント上下大梁）。
     pub member_stiffness: Vec<PrepMemberStiffnessRow>,
-    /// 剛性割増し・等価換算の算定対象となった梁要素の総数。
+    /// 剛性割増しの算定対象となった梁要素の総数。
     pub member_stiffness_candidates: usize,
     /// ねじり解放（i 端ねじれピン）の対象外となり、ねじり剛性が残る部材。
     /// 部材 ID 昇順。設定が OFF（全部材で保持）のときは空。
@@ -74,7 +73,7 @@ pub struct PreparationResult {
     pub panel_modeling_enabled: bool,
     /// 荷重ケースの集計（`model.load_cases` と同順）。
     pub load_cases: Vec<PrepLoadCaseRow>,
-    /// 矩形RC/SRC大梁の梁本体・床板実重複控除 `[N]`。仕上げ・付加重量・嵩上げは含まない。
+    /// 矩形RC大梁の梁本体・床板実重複控除 `[N]`。仕上げ・付加重量・嵩上げは含まない。
     pub girder_self_weights: Vec<sepika_load::self_weight::GirderSelfWeightBreakdown>,
     /// 床板ID・採用材料・左右・作用区間別の嵩上げ設計重量と物理質量。
     pub beam_upstands: Vec<sepika_load::self_weight::BeamUpstandSegment>,
@@ -217,8 +216,8 @@ pub struct PrepTorsionSkipRow {
 
 /// 生成した仕口パネル 1 箇所分。
 ///
-/// S 造（CFT を除く）の柱梁接合節点に設けたパネルの寸法とせん断剛性を示す。
-/// `Model::panel_zone` が無効なとき、および RC・SRC 接合部では空になる。
+/// S 造の柱梁接合節点に設けたパネルの寸法とせん断剛性を示す。
+/// `Model::panel_zone` が無効なとき、および RC 接合部では空になる。
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PrepPanelRow {
     /// 接合部の節点。
@@ -265,7 +264,7 @@ pub struct PrepRigidZoneRow {
 
 /// 断面性能 1 行（弾性解析に用いる断面諸量）。
 ///
-/// J は算定元に従って解決し、未算定は理由とともに保持する。CFT の J は鋼管単体値。
+/// J は算定元に従って解決し、未算定は理由とともに保持する。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PrepSectionRow {
     pub section: SectionId,
@@ -282,7 +281,7 @@ pub struct PrepSectionRow {
     /// 断面二次モーメント Iy・Iz `[mm⁴]`（y=強軸まわり）。
     pub iy: Option<f64>,
     pub iz: Option<f64>,
-    /// ねじり定数 J `[mm⁴]`。未算定は `None`。CFT は鋼管単体値。
+    /// ねじり定数 J `[mm⁴]`。未算定は `None`。
     pub j: Option<f64>,
     /// せん断有効断面積 Asy・Asz `[mm²]`。
     pub as_y: f64,
@@ -321,13 +320,7 @@ pub struct PrepWidthThicknessRow {
     pub reason: Option<String>,
 }
 
-/// 部材単位の剛性割増し・SRC/CFT 等価断面 1 行。
-///
-/// 断面性能の表（断面単位）では表せない、**部材ごとに決まる**剛性の割増しを示す。
-/// 値は [`sepika_element::frame::beam::stiffness_breakdown`] ・
-/// [`sepika_element::frame::beam::composite_props_of`] を通した、要素構築が実際に
-/// 適用するものと同じ算定結果。
-/// SRC の算定不能は準備計算を停止する。CFT は未確定理由を保持する。
+/// 部材の剛性割増しを示す行。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PrepMemberStiffnessRow {
     pub elem: ElemId,
@@ -339,10 +332,6 @@ pub struct PrepMemberStiffnessRow {
     pub slab_factor: f64,
     /// 壁エレメントモデルの上下大梁の剛性倍率（軸・曲げ・ねじり・せん断に一律）。
     pub wall_girder_factor: f64,
-    /// SRC/CFT 等価断面性能（対象外・算定不能なら `None`）。
-    pub composite: Option<PrepCompositeProps>,
-    /// 剛性が未確定の理由。算定できた場合は `None`。
-    pub unavailable_reason: Option<String>,
     /// 元断面の A・Iy（強軸）[mm²・mm⁴]。等価換算・割増しとの比較用。
     pub section_area: f64,
     pub section_iy: f64,
@@ -351,22 +340,6 @@ pub struct PrepMemberStiffnessRow {
     pub effective_iy: Option<f64>,
     /// 同じく軸剛性用の断面積 `[mm²]`。
     pub effective_area: Option<f64>,
-}
-
-/// SRC/CFT の等価断面性能（[`sepika_core::section_shape::CompositeProps`] の
-/// 保存・表示用の写し）。
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
-pub struct PrepCompositeProps {
-    /// 軸剛性用断面積 `[mm²]`。
-    pub area_ax: f64,
-    /// 強軸・弱軸の断面二次モーメント `[mm⁴]`。
-    pub iy: f64,
-    pub iz: f64,
-    /// ねじり定数 `[mm⁴]`。
-    pub j: f64,
-    /// せん断有効断面積 `[mm²]`。
-    pub as_y: f64,
-    pub as_z: f64,
 }
 
 /// 荷重ケースの集計 1 行。
@@ -523,7 +496,7 @@ impl App {
         let (seismic, seismic_note) = self.build_prep_seismic();
         let (rigid_zones, rigid_zone_candidates) = self.build_prep_rigid_zones();
         let (member_stiffness, member_stiffness_candidates) = self.build_prep_member_stiffness()?;
-        let torsion_skipped = self.build_prep_torsion_skipped(&member_stiffness);
+        let torsion_skipped = self.build_prep_torsion_skipped();
         Ok(PreparationResult {
             beam_upstands: sepika_load::self_weight::all_beam_upstand_segments(&self.core.model)?,
             girder_self_weights: self
@@ -791,22 +764,11 @@ impl App {
     /// 部材（[`sepika_element::frame::beam::TorsionReleaseSkip::UnrestrainedRotation`]）
     /// だけを載せる。ねじり剛性をもともと持たない部材は、解放してもしなくても
     /// 剛性が 0 で設計上の影響がないため対象外とする。
-    fn build_prep_torsion_skipped(
-        &self,
-        stiffness: &[PrepMemberStiffnessRow],
-    ) -> Vec<PrepTorsionSkipRow> {
+    fn build_prep_torsion_skipped(&self) -> Vec<PrepTorsionSkipRow> {
         use sepika_element::frame::beam::TorsionReleaseSkip;
         let model = &self.core.model;
-        let unavailable: std::collections::HashSet<_> = stiffness
-            .iter()
-            .filter(|row| row.unavailable_reason.is_some())
-            .map(|row| row.elem)
-            .collect();
         let mut rows = Vec::new();
         for e in &model.elements {
-            if unavailable.contains(&e.id) {
-                continue;
-            }
             let Some(TorsionReleaseSkip::UnrestrainedRotation { node }) =
                 sepika_element::frame::beam::i_end_torsion_release_skip(e, model)
             else {
@@ -948,12 +910,7 @@ impl App {
         rows
     }
 
-    /// 部材単位の剛性割増し（スラブ協力幅・壁エレメント上下大梁）と
-    /// SRC/CFT 等価断面を一覧化する。返り値は `(該当部材の行, 梁要素の総数)`。
-    ///
-    /// 割増しも等価換算も生じ得ないモデル（スラブ剛性を考慮しない・壁がない・
-    /// SRC/CFT 断面がない）では、部材ごとの判定（`O(部材数)` の走査を含む）を
-    /// 行わずに空を返す。
+    /// スラブ協力幅・壁エレメント上下大梁の剛性割増しを一覧化する。
     ///
     /// 壁の解析要素（`ElementKind::Wall`）は `self.core.model` には存在しない生成物
     /// （D5）のため、壁上下大梁の剛性割増しを確認表へ出すには壁展開モデルを
@@ -964,7 +921,6 @@ impl App {
     /// 避け、`self.core.model` をそのまま見る。
     fn build_prep_member_stiffness(&self) -> Result<(Vec<PrepMemberStiffnessRow>, usize), String> {
         use sepika_core::model::{ElementKind, Model};
-        use sepika_core::section_shape::SectionShape;
 
         let expanded_storage;
         let model: &Model =
@@ -976,21 +932,6 @@ impl App {
             } else {
                 &self.core.model
             };
-        for elem in &model.elements {
-            if model
-                .element_section(elem)
-                .and_then(|s| s.shape.as_ref())
-                .is_some_and(|shape| {
-                    matches!(
-                        shape,
-                        SectionShape::SrcBeamRect { .. } | SectionShape::SrcColumnRect { .. }
-                    )
-                })
-            {
-                sepika_element::frame::beam::composite_props_of(model, elem)
-                    .map_err(|error| format!("部材 #{}: {error}", elem.id.0))?;
-            }
-        }
         let candidates = model
             .elements
             .iter()
@@ -1007,18 +948,11 @@ impl App {
             .elements
             .iter()
             .any(|e| matches!(e.kind, ElementKind::Wall) && e.nodes.len() >= 4);
-        let has_composite_section = model.sections.iter().any(|s| {
-            s.shape
-                .as_ref()
-                .and_then(sepika_core::structure_kind::shape_composite_kind)
-                .is_some()
-        });
-        if !(slab_stiffness_enabled || has_wall_element || has_composite_section) {
+        if !(slab_stiffness_enabled || has_wall_element) {
             return Ok((Vec::new(), candidates));
         }
 
         let mut rows = Vec::new();
-        let mut cft_props = std::collections::HashMap::new();
         for e in &model.elements {
             if !matches!(e.kind, ElementKind::Beam) || e.nodes.len() < 2 {
                 continue;
@@ -1026,57 +960,13 @@ impl App {
             let Some(sec) = model.element_section(e) else {
                 continue;
             };
-            let is_cft = matches!(
-                sec.shape.as_ref(),
-                Some(SectionShape::CftBox { .. } | SectionShape::CftPipe { .. })
-            );
-            if !is_cft && sec.ensure_properties_resolved().is_err() {
+            if sec.ensure_properties_resolved().is_err() {
                 continue;
             }
             let factors = sepika_element::frame::beam::stiffness_breakdown(model, e)?;
-            let resolved_composite = if is_cft {
-                let key = (
-                    sec.id,
-                    model.element_material(e).map(std::ptr::from_ref),
-                    model.element_steel_material(e).map(std::ptr::from_ref),
-                );
-                let (source_elem, result) = cft_props.entry(key).or_insert_with(|| {
-                    (
-                        e.id,
-                        sepika_element::frame::beam::composite_props_of(model, e),
-                    )
-                });
-                result.clone().map_err(|reason| {
-                    reason.replacen(
-                        &format!("部材 ID {} ", source_elem.0),
-                        &format!("部材 ID {} ", e.id.0),
-                        1,
-                    )
-                })
-            } else {
-                sepika_element::frame::beam::composite_props_of(model, e)
-            };
-            let (composite, unavailable_reason) = match resolved_composite {
-                Ok(composite) => (composite, None),
-                Err(error) if is_cft => (None, Some(error)),
-                Err(error) => return Err(error),
-            };
-            let base_iy = composite.map_or(sec.iy, |p| p.iy);
-            let base_area = composite.map_or(sec.area, |p| p.area_ax);
-            if factors.slab == 1.0
-                && factors.wall_girder == 1.0
-                && composite.is_none()
-                && unavailable_reason.is_none()
-                && base_area == sec.area
-            {
+            if factors.slab == 1.0 && factors.wall_girder == 1.0 {
                 continue;
             }
-            let effective_iy = unavailable_reason
-                .is_none()
-                .then_some(base_iy * factors.slab * factors.wall_girder);
-            let effective_area = unavailable_reason
-                .is_none()
-                .then_some(base_area * factors.wall_girder);
             rows.push(PrepMemberStiffnessRow {
                 elem: e.id,
                 kind: sepika_design_jp::MemberKind::of_element(e, model),
@@ -1087,19 +977,10 @@ impl App {
                     .unwrap_or_else(|| "未割当".into()),
                 slab_factor: factors.slab,
                 wall_girder_factor: factors.wall_girder,
-                composite: composite.map(|p| PrepCompositeProps {
-                    area_ax: p.area_ax,
-                    iy: p.iy,
-                    iz: p.iz,
-                    j: p.j,
-                    as_y: p.as_y,
-                    as_z: p.as_z,
-                }),
-                unavailable_reason,
                 section_area: sec.area,
                 section_iy: sec.iy,
-                effective_iy,
-                effective_area,
+                effective_iy: Some(sec.iy * factors.slab * factors.wall_girder),
+                effective_area: Some(sec.area * factors.wall_girder),
             });
         }
         Ok((rows, candidates))
@@ -1152,8 +1033,6 @@ pub fn section_shape_label(shape: &sepika_core::section_shape::SectionShape) -> 
         SectionShape::RcColumnCircle { .. } => "RC 円形柱",
         SectionShape::RcWall { .. } => "RC 壁",
         SectionShape::RcSlab { .. } => "RC スラブ",
-        SectionShape::SrcBeamRect { .. } => "SRC 梁",
-        SectionShape::SrcColumnRect { .. } => "SRC 矩形柱",
         SectionShape::SteelH { .. } => "H 形鋼",
         SectionShape::SteelBuiltH { .. } => "組立 H 形鋼",
         SectionShape::SteelBox { .. } => "角形鋼管",
@@ -1164,8 +1043,6 @@ pub fn section_shape_label(shape: &sepika_core::section_shape::SectionShape) -> 
         SectionShape::SteelTee { .. } => "T 形鋼",
         SectionShape::SteelFlatBar { .. } => "平鋼",
         SectionShape::SteelRoundBar { .. } => "丸鋼",
-        SectionShape::CftBox { .. } => "CFT 角形",
-        SectionShape::CftPipe { .. } => "CFT 円形",
     }
 }
 
@@ -1198,7 +1075,6 @@ pub fn story_structure_label(s: StoryStructure) -> &'static str {
     match s {
         StoryStructure::Rc => "RC",
         StoryStructure::S => "S",
-        StoryStructure::Src => "SRC",
     }
 }
 
@@ -1273,10 +1149,10 @@ pub fn ai_mode_label(m: AiMode) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sepika_core::model::{MaterialCategory, PropertyBasis};
+    use sepika_core::model::PropertyBasis;
     use sepika_core::section_shape::SectionShape;
 
-    fn section_app(shape: SectionShape, cft: bool) -> App {
+    fn section_app(shape: SectionShape) -> App {
         let mut model = crate::sample::portal_frame();
         let previous_material = model.sections[0].material;
         let previous_frame_use = model.sections[0].frame_use;
@@ -1285,20 +1161,6 @@ mod tests {
             .unwrap();
         model.sections[0].material = previous_material;
         model.sections[0].frame_use = previous_frame_use;
-        if cft {
-            let mut concrete = model.materials[0].clone();
-            concrete.id = MaterialId(model.materials.len() as u32);
-            concrete.category = MaterialCategory::Concrete;
-            concrete.fc = Some(36.0);
-            concrete.fy = None;
-            concrete.young = sepika_core::section_shape::concrete_young_modulus(36.0);
-            concrete.poisson = 0.2;
-            concrete.shear = None;
-            concrete.density = 2.4e-9;
-            model.sections[0].material = Some(concrete.id);
-            model.sections[0].steel_material = Some(MaterialId(0));
-            model.materials.push(concrete);
-        }
         let mut app = App::default();
         assert!(app.load_model(model));
         app
@@ -1531,16 +1393,13 @@ mod tests {
 
     #[test]
     fn preparation_and_report_use_current_shape_j_and_preserve_supplied_j() {
-        let mut app = section_app(
-            SectionShape::SteelBox {
-                height: 400.0,
-                width: 300.0,
-                thick: 12.0,
-                horizontal_thick: 12.0,
-                corner_r: Some(30.0),
-            },
-            false,
-        );
+        let mut app = section_app(SectionShape::SteelBox {
+            height: 400.0,
+            width: 300.0,
+            thick: 12.0,
+            horizontal_thick: 12.0,
+            corner_r: Some(30.0),
+        });
         app.core.model.sections[0].j = 999_000_000.0;
         app.run_preparation();
         let row = &app.core.scoped.preparation.as_ref().unwrap().sections[0];
@@ -1562,16 +1421,13 @@ mod tests {
 
     #[test]
     fn pending_j_keeps_geometry_weight_and_explicit_unavailable_values() {
-        let mut app = section_app(
-            SectionShape::CftBox {
-                height: 400.0,
-                width: 300.0,
-                thick: 12.0,
-                horizontal_thick: 12.0,
-                corner_r: Some(6.0),
-            },
-            true,
-        );
+        let mut app = section_app(SectionShape::SteelBox {
+            height: 400.0,
+            width: 300.0,
+            thick: 12.0,
+            horizontal_thick: 12.0,
+            corner_r: Some(6.0),
+        });
         assert_eq!(
             app.core.model.sections[0].property_basis.j,
             PropertyBasis::PendingShape
@@ -1591,18 +1447,10 @@ mod tests {
         assert_eq!(section.j, None);
         assert!(section.unavailable_reason.is_some());
         assert!(prep.summary.total_seismic_weight > 0.0);
-        let rows: Vec<_> = prep
+        assert!(prep
             .member_stiffness
             .iter()
-            .filter(|r| r.section_name == "J観測断面")
-            .collect();
-        assert!(!rows.is_empty());
-        for row in rows {
-            assert!(row.composite.is_none());
-            assert_eq!(row.effective_area, None);
-            assert_eq!(row.effective_iy, None);
-            assert!(row.unavailable_reason.as_ref().unwrap().contains("J"));
-        }
+            .all(|row| row.section_name != "J観測断面"));
         let json = serde_json::to_value(section).unwrap();
         assert!(json["j"].is_null());
         let csv = crate::summary::build_preparation_csv(&app);
@@ -1611,157 +1459,6 @@ mod tests {
             .find(|line| line.starts_with("0,J観測断面,"))
             .unwrap();
         assert_eq!(line.split(',').nth(9), Some("未算定"));
-    }
-
-    #[test]
-    fn cft_numerical_failure_keeps_preparation_geometry_and_weight_without_steel_only_stiffness() {
-        let shape = SectionShape::CftBox {
-            height: 400.0,
-            width: 1e-9,
-            thick: 1e-10,
-            horizontal_thick: 1e-10,
-            corner_r: Some(0.0),
-        };
-        let failure = shape.try_cft_core_torsion().unwrap_err();
-        let mut app = section_app(shape, true);
-        app.core.model.sections[0].property_basis.j = PropertyBasis::Supplied;
-        app.core.model.sections[0].j = 1e8;
-        app.run_preparation();
-        let prep = app
-            .core
-            .scoped
-            .preparation
-            .as_ref()
-            .expect("コア数値失敗で準備結果を失わない");
-        assert_eq!(prep.sections[0].j, Some(1e8));
-        assert!(prep.sections[0].area.unwrap() > 0.0);
-        assert!(prep.summary.total_seismic_weight > 0.0);
-        let rows: Vec<_> = prep
-            .member_stiffness
-            .iter()
-            .filter(|r| r.section_name == "J観測断面")
-            .collect();
-        assert_eq!(
-            rows.len(),
-            app.core
-                .model
-                .elements
-                .iter()
-                .filter(|e| e.section == Some(SectionId(0)))
-                .count()
-        );
-        assert!(rows.len() > 1);
-        let grouped = sepika_solver::statics::analysis::precheck::model_issues(&app.core.model)
-            .into_iter()
-            .find(|issue| {
-                issue
-                    .message
-                    .starts_with("CFT 断面「J観測断面」の等価断面性能を算定できません")
-            })
-            .unwrap();
-        let first = rows[0].elem;
-        assert!(grouped
-            .message
-            .contains(&format!("部材 ID {} の断面", first.0)));
-        let public_error = sepika_job::compute::compute_linear_static(
-            app.core.model.clone(),
-            sepika_core::ids::LoadCaseId(0),
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(public_error.contains(&grouped.message), "{public_error}");
-        for row in rows {
-            assert!(row.composite.is_none());
-            assert_eq!(row.effective_area, None);
-            assert_eq!(row.effective_iy, None);
-            let reason = row.unavailable_reason.as_ref().unwrap();
-            assert!(reason.contains(&failure.reason), "{reason}");
-            let report = app
-                .prepared_frame_analysis()
-                .expect("局所不備で共通準備を失わない");
-            let issue = report
-                .decision(row.elem, None)
-                .unwrap()
-                .as_ref()
-                .err()
-                .unwrap();
-            assert!(
-                issue.reason().contains(&failure.reason),
-                "{}",
-                issue.reason()
-            );
-            assert_eq!(
-                issue.reason(),
-                format!("部材 ID {}: {}", row.elem.0, grouped.short)
-            );
-            assert_eq!(issue.reason().matches("部材 ID ").count(), 1);
-            assert!(
-                reason.contains(&format!("部材 ID {} ", row.elem.0)),
-                "{reason}"
-            );
-        }
-        let csv = crate::summary::build_preparation_csv(&app);
-        assert!(csv.contains(&failure.reason));
-        assert!(!csv.contains("鋼管のみ"));
-    }
-
-    #[test]
-    fn cft_preparation_distinguishes_supplied_steel_j_from_composite_j_and_actual_steel_g() {
-        let mut app = section_app(
-            SectionShape::CftPipe {
-                outer_dia: 400.0,
-                thick: 12.0,
-            },
-            true,
-        );
-        let js = 123_000_000.0;
-        app.core.model.sections[0].property_basis.j = PropertyBasis::Supplied;
-        app.core.model.sections[0].j = js;
-        let mut equivalent_j = Vec::new();
-        for gs in [40_000.0, 80_000.0] {
-            app.core.model.materials[0].shear = Some(gs);
-            app.run_preparation();
-            let prep = app.core.scoped.preparation.as_ref().unwrap();
-            assert_eq!(prep.sections[0].j, Some(js));
-            let row = prep
-                .member_stiffness
-                .iter()
-                .find(|r| r.section_name == "J観測断面")
-                .unwrap();
-            assert!(row.unavailable_reason.is_none());
-            let composite = row.composite.unwrap();
-            assert!(composite.j > js);
-            let elem = app
-                .core
-                .model
-                .elements
-                .iter()
-                .find(|e| e.id == row.elem)
-                .unwrap();
-            let beam =
-                sepika_element::frame::beam::BeamElement::try_new(elem, &app.core.model).unwrap();
-            assert_eq!(beam.g, gs);
-            assert_eq!(beam.j, composite.j);
-            equivalent_j.push(composite.j);
-        }
-        assert!(((equivalent_j[0] - js) / (equivalent_j[1] - js) - 2.0).abs() < 1e-12);
-        assert_eq!(app.core.model.sections[0].j, js);
-        app.core.model.materials[0].shear = Some(0.0);
-        app.run_preparation();
-        let row = app
-            .core
-            .scoped
-            .preparation
-            .as_ref()
-            .unwrap()
-            .member_stiffness
-            .iter()
-            .find(|r| r.section_name == "J観測断面")
-            .unwrap();
-        assert!(row.composite.is_none());
-        assert!(row.unavailable_reason.is_some());
-        assert_eq!(row.effective_iy, None);
-        assert_eq!(row.effective_area, None);
     }
 
     #[test]

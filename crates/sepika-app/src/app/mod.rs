@@ -38,7 +38,6 @@ pub enum ModelTab {
     MemberDetails,
     /// S造検定属性（継手・スカラップ欠損率、横座屈長さ・座屈長さの直接入力）
     SteelAttrs,
-    SrcJointHoops,
     /// 通り芯（各通りの呼称。構造計算には用いない）
     Axes,
 }
@@ -507,8 +506,6 @@ pub struct SavedResults {
 pub struct SavedAnalysisSettings {
     #[serde(default)]
     pub references: Option<references::ProjectReferences>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) src_column_route21: Vec<src_column_route21::Route21Registration>,
     pub cfg: AnalysisSettings,
     #[serde(default)]
     pub design_settings: Option<study::StudySettings>,
@@ -534,12 +531,6 @@ pub struct ResultsBundle {
     pub reference_sources: Vec<(result_validity::ResultInputKey, references::InputReference)>,
     #[serde(default)]
     pub holding_evaluations: Vec<result_validity::HoldingEvaluationInput>,
-    #[serde(default)]
-    pub(crate) src_pushover_negative: Vec<(
-        SeismicDir,
-        AnalysisSettings,
-        sepika_solver::nonlinear::pushover::PushoverResult,
-    )>,
     pub statics: Vec<(StaticCaseKey, sepika_solver::statics::linear::StaticOnce)>,
     /// 荷重組合せの解析結果（組合せ名で保持）
     pub combos: Vec<(String, sepika_solver::statics::linear::StaticOnce)>,
@@ -641,11 +632,6 @@ pub struct StaticAllComputed {
 /// 送る結果。
 pub enum JobResult {
     Pushover(Box<Result<sepika_solver::nonlinear::pushover::PushoverResult, String>>),
-    SrcPushover {
-        result: Box<Result<sepika_solver::nonlinear::pushover::PushoverResult, String>>,
-        conditions: AnalysisSettings,
-        input: Vec<u8>,
-    },
     /// 固有値解析（モード数は起動時の `analysis_cfg.n_modes`）。
     Modal(Result<sepika_solver::dynamic::eigen::ModalResult, String>),
     /// 時刻歴応答解析。`ResponseResult` は詳細記録を含み大きいため Box で運ぶ。
@@ -955,7 +941,6 @@ type FramePreparationState = Result<CachedFrameAnalysis, (u64, String)>;
 /// [`App::load_model`] が `Default::default()` の代入で丸ごと破棄するため、
 /// ここへ足したフィールドは自動的にリセット対象になる。
 pub struct ModelScoped {
-    pub(crate) route21_registrations: Vec<src_column_route21::Route21Registration>,
     pub(crate) reference_preparation_revisions: u64,
     pub reference_session: String,
     pub(crate) applying_result_source: Option<references::InputReference>,
@@ -1012,7 +997,6 @@ pub struct ModelScoped {
     /// `compute_holding_capacity` が設定する（表示用）。
     pub ds_beta_u_by_story: Vec<f64>,
     pub ds_wall_details: Vec<String>,
-    pub(crate) src_holding_sign: sepika_solver::nonlinear::pushover::PushoverSign,
     pub holding_capacity_source: Option<HoldingCapacitySource>,
     /// 架構種別が耐力壁付き／筋かい付きなのに耐力壁・筋かいを検出できず、βu を
     /// 算定できなかったため架構種別別 Ds 表へフォールバックしたか（表示用）。
@@ -1074,7 +1058,6 @@ pub struct ModelScoped {
 impl Default for ModelScoped {
     fn default() -> Self {
         Self {
-            route21_registrations: Vec::new(),
             reference_preparation_revisions: 0,
             reference_session: uuid::Uuid::new_v4().to_string(),
             references: references::ProjectReferences::default(),
@@ -1100,7 +1083,6 @@ impl Default for ModelScoped {
             prepared_frame_analysis: None,
             ds_beta_u_by_story: Vec::new(),
             ds_wall_details: Vec::new(),
-            src_holding_sign: sepika_solver::nonlinear::pushover::PushoverSign::Positive,
             holding_capacity_source: None,
             ds_beta_u_unavailable: false,
             ds_rank_fallback_stories: Vec::new(),
@@ -1142,8 +1124,6 @@ pub struct UiState {
 pub struct UiModelScoped {
     #[cfg(feature = "gui")]
     pub(crate) modeling_analysis: crate::viewer::ModelingAnalysis,
-    #[cfg(feature = "gui")]
-    pub(crate) src_column_route21: crate::design_view::src_column_route21::Route21Draft,
     #[cfg(feature = "gui")]
     pub(crate) search: search::Search,
     #[cfg(feature = "gui")]
@@ -1296,8 +1276,6 @@ pub struct UiModelScoped {
     /// モデルタブ「S造検定属性」フォームのドラフト状態
     #[cfg(feature = "gui")]
     pub steel_attr_draft: crate::tables::steel_attrs::SteelAttrDraft,
-    #[cfg(feature = "gui")]
-    pub(crate) src_joint_hoop_draft: Option<crate::tables::src_joint_hoops::Draft>,
 }
 
 impl Default for UiModelScoped {
@@ -1315,8 +1293,6 @@ impl Default for UiModelScoped {
             reference_snapshot_return: None,
             #[cfg(feature = "gui")]
             result_evidence: None,
-            #[cfg(feature = "gui")]
-            src_column_route21: Default::default(),
             selection: GeometrySelection::default(),
             node_edit: Vec::new(),
             #[cfg(feature = "gui")]
@@ -1398,8 +1374,6 @@ impl Default for UiModelScoped {
             member_detail_draft: crate::tables::member_details::MemberDetailDraft::default(),
             #[cfg(feature = "gui")]
             steel_attr_draft: crate::tables::steel_attrs::SteelAttrDraft::default(),
-            #[cfg(feature = "gui")]
-            src_joint_hoop_draft: None,
         }
     }
 }
@@ -1728,43 +1702,6 @@ pub(crate) fn ground_motion_from_wave_content(
     })
 }
 
-/// 壁要素の側柱（壁と**両端の**節点を共有する鉛直線材）に SRC 造の柱があるか。
-///
-/// SRC 耐震壁（部材種別 WA/WC の判定対象）かどうかの判定に用いる。壁自体の
-/// 断面は RC 壁（`RcWall`）のままモデル化されるため、壁の構造種別は側柱の
-/// 構造種別（`member_structure_kind`）から推定する。
-///
-/// 側柱は柱頭・柱脚の双方が壁の隅節点に一致するため、**両端**の共有を課す。
-/// 片側 1 節点の共有まで許すと、壁上辺の隅節点から立ち上がる上階の柱にも
-/// 反応し、SRC 階→RC 階の切替部で RC 側の耐震壁を SRC 壁と誤判定する。
-/// 鉛直判定は側柱ピン化（`side_column`）と同じ 45° 余弦基準。
-fn wall_has_src_boundary_column(
-    wall: &sepika_core::model::ElementData,
-    model: &sepika_core::model::Model,
-) -> bool {
-    use sepika_core::model::ElementKind;
-    use sepika_core::structure_kind::{member_structure_kind, StructureKind};
-    let wall_nodes: std::collections::HashSet<sepika_core::ids::NodeId> =
-        wall.nodes.iter().copied().collect();
-    model.elements.iter().any(|e| {
-        if e.id == wall.id
-            || !matches!(e.kind, ElementKind::Beam)
-            || e.nodes.len() < 2
-            || !e.nodes.iter().take(2).all(|n| wall_nodes.contains(n))
-        {
-            return false;
-        }
-        let (Some(a), Some(b)) = (
-            model.nodes.get(e.nodes[0].index()),
-            model.nodes.get(e.nodes[1].index()),
-        ) else {
-            return false;
-        };
-        sepika_core::geom::is_vertical_axis(a.coord, b.coord)
-            && member_structure_kind(model, e) == StructureKind::Src
-    })
-}
-
 /// 幅厚比ランク表の行（柱／梁）を部材から選ぶ。柱以外（梁・ブレース）は梁の行を用いる。
 pub(crate) fn steel_member_use_of(
     elem: &sepika_core::model::ElementData,
@@ -1812,9 +1749,6 @@ pub mod references;
 #[cfg(feature = "gui")]
 pub mod result_evidence;
 mod result_validity;
-pub(crate) mod src_column_route21;
-#[cfg(test)]
-mod src_column_route21_tests;
 pub mod study;
 pub use result_validity::HoldingCapacitySource;
 pub(crate) use result_validity::ResultInputKey;
@@ -1824,7 +1758,6 @@ pub(crate) use result_validity::{
     displayed_wall_checks, displayed_wall_summary, evaluate_check, INVALID_CHECK_COMPONENTS,
 };
 mod actions;
-pub(crate) use actions::design::src_holding;
 pub mod node_grid;
 #[cfg(test)]
 mod node_grid_tests;
@@ -2480,7 +2413,7 @@ impl App {
     }
 }
 
-/// 要素の構造種別が鋼系（S・CFT）か。
+/// 要素の構造種別が鋼系（S）か。
 ///
 /// 判定は断面と材料から `sepika_core::structure_kind` が行う。断面形状は
 /// 見た目であって力学的な性質ではないため、材料の区分を主体に判定する。
@@ -2529,8 +2462,6 @@ mod coordinate_edit_tests;
 #[cfg(test)]
 mod assignment_identity_tests;
 
-#[cfg(all(test, feature = "gui"))]
-mod cft_material_tests;
 #[cfg(test)]
 pub(crate) mod design_input_tests;
 #[cfg(test)]
@@ -2542,9 +2473,6 @@ pub(crate) mod shear_area_acceptance_tests;
 
 #[cfg(test)]
 pub(crate) mod signed_q0_acceptance_tests;
-
-#[cfg(test)]
-mod secondary_cft_tests;
 
 #[cfg(test)]
 mod reference_identity_acceptance_tests;
@@ -2562,8 +2490,6 @@ mod rc_wall_direction_tests;
 mod rc_wall_cracking_tests;
 #[cfg(test)]
 pub(crate) mod rc_wall_side_column_tests;
-#[cfg(all(test, feature = "gui"))]
-mod src_panel_tests;
 
 #[cfg(test)]
 mod time_history_restart_tests;
@@ -2572,9 +2498,6 @@ mod vibration_ownership_tests;
 
 #[cfg(all(test, feature = "gui"))]
 mod nonnodal_quantity_acceptance_tests;
-
-#[cfg(test)]
-pub(crate) mod src_ql_acceptance_tests;
 
 #[cfg(all(test, feature = "gui"))]
 mod beam_placement_tests;
@@ -2608,8 +2531,6 @@ mod beam_bolt_tests;
 mod post_design_tests;
 
 #[cfg(test)]
-pub(crate) mod cft_column_buckling_tests;
-#[cfg(test)]
 pub(crate) mod rc_beam_asymmetric_tests;
 #[cfg(test)]
 pub(crate) mod rc_column_boundary_tests;
@@ -2621,3 +2542,6 @@ pub(crate) mod steel_beam_span_tests;
 pub(crate) mod steel_column_k_tests;
 #[cfg(test)]
 pub(crate) mod steel_column_span_tests;
+
+#[cfg(test)]
+mod ovika_test_helpers;

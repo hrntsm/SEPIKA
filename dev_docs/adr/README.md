@@ -6,6 +6,8 @@ Squid-n の重要な設計判断の正本。用語の意味はルートの [CONT
 
 ST-Bridge 固有の入出力・保存・編集・診断は [ADR 0141](0141-remove-st-bridge.md#既存-adr-の適用範囲) で廃止しました。
 
+SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-src-cft.md) で廃止しました。RC造・S造と共用していた設計判断は、対応を残した範囲に限り引き継ぎます。
+
 ## 一覧
 
 | # | Status | タイトル |
@@ -37,9 +39,9 @@ ST-Bridge 固有の入出力・保存・編集・診断は [ADR 0141](0141-remov
 | [0025](0025-consistent-mass-section-properties.md) | partially superseded by ADR-0176（マルチスプリングへの適用のみ失効） | Beam と Fiber の整合質量は共通の断面質量特性から算定する |
 | [0026](0026-current-spec-single-source-docs.md) | partially superseded by ADR-0140 | 現在仕様の正本は docs とし、フェーズ実装仕様書を置かない |
 | [0027](0027-calc-docs-use-code-units.md) | accepted | 計算根拠の単位表記は法令・規準の単位に従う |
-| [0028](0028-src-cft-ns-material-or-fallback.md) | partially superseded by ADR-0062 | SRC/CFT の等価断面剛性は材料由来 ns を通常とし、算定不能時は N_S_EQ=15 へフォールバックして通知する |
+| [0028](0028-src-cft-ns-material-or-fallback.md) | superseded by ADR-0183 | SRC/CFT の等価断面剛性は材料由来 ns を通常とし、算定不能時は N_S_EQ=15 へフォールバックして通知する |
 | [0029](0029-live-load-four-purposes.md) | accepted | 積載荷重を床用・小梁用・大梁用・地震力用の 4 区分とする |
-| [0030](0030-cft-steel-allowable-stress-fixed-young.md) | accepted | CFT の鋼管を専用材料で参照し、許容圧縮には正の有限な材料Eを用いる |
+| [0030](0030-cft-steel-allowable-stress-fixed-young.md) | superseded by ADR-0183 | CFT の鋼管を専用材料で参照し、許容圧縮には正の有限な材料Eを用いる |
 | [0031](0031-withdraw-high-strength-shear-reinforcement.md) | accepted | 高強度せん断補強筋の製品別対応を撤回する |
 | [0032](0032-concrete-allowable-stress-basis.md) | accepted | コンクリートの許容圧縮・せん断応力度の採用値 |
 | [0033](0033-steel-design-weight-vs-physical-mass.md) | accepted | 鋼材の設計重量（78.5 kN/m³）と物理質量（7.85 t/m³）を分離する |
@@ -70,7 +72,7 @@ ST-Bridge 固有の入出力・保存・編集・診断は [ADR 0141](0141-remov
 
 | [0052](0052-stbridge-rebar-source-and-analysis-boundary.md) | superseded by ADR-0141 | 標準配筋の元入力と解析用配筋を分離する |
 
-| [0053](0053-src-material-regions-and-discrete-rebar.md) | accepted | 矩形SRCの内蔵H控除と離散主筋近似・独立質量を分離する |
+| [0053](0053-src-material-regions-and-discrete-rebar.md) | superseded by ADR-0183 | 矩形SRCの内蔵H控除と離散主筋近似・独立質量を分離する |
 
 | [0054](0054-mcp-result-publication-provenance.md) | superseded by ADR-0140 | MCP 保存成果の開始入力・計算契約と公開ファイルを結び付ける |
 
@@ -88,7 +90,7 @@ ST-Bridge 固有の入出力・保存・編集・診断は [ADR 0141](0141-remov
 
 | [0061](0061-ultimate-gravity-demand-modes.md) | partially superseded by ADR-0120 | 終局需要を静的ヒンジ略算と初期重力を含む確定総応答に分ける |
 
-| [0062](0062-cft-core-torsion-resolution.md) | accepted | 断面 J の算定元を解決し、CFT コアの数値ねじりを幾何性能から分離する |
+| [0062](0062-cft-core-torsion-resolution.md) | partially superseded by ADR-0183（CFTコアの算定のみ失効） | 断面 J の算定元を解決し、CFT コアの数値ねじりを幾何性能から分離する |
 
 | [0063](0063-wall-side-column-foundations.md) | accepted | 側柱の物理分類・回転接続・局所釣合いを要素表現から分離する |
 
@@ -145,7 +147,7 @@ ST-Bridge 固有の入出力・保存・編集・診断は [ADR 0141](0141-remov
 | [0096](0096-stbridge-built-box-provenance.md) | superseded by ADR-0141 | ST-Bridge組立BOXの再出力は原形状の来歴で区別する |
 | [0097](0097-secondary-steel-post-check.md) | accepted | 鋼製間柱の独立検定条件を鉛直荷重伝達と分離する |
 | [0098](0098-fixed-elastic-story-yield.md) | accepted | 共通弾性静的応答を固定した層骨格と未同定診断を分離する |
-| [0100](0100-rounded-cft-flexure.md) | accepted | 角形CFTの許容・終局曲げで同じ角部材料領域を積分する |
+| [0100](0100-rounded-cft-flexure.md) | superseded by ADR-0183 | 角形CFTの許容・終局曲げで同じ角部材料領域を積分する |
 | [0101](0101-secondary-beam-bolt-symbol.md) | accepted | 小梁のボルト条件を断面符号名で共有し、部分検定と総合判定を分ける |
 | [0102](0102-secondary-beam-invalid-input.md) | accepted | 小梁の必要入力が不正な場合は検定全体をエラーにする |
 
@@ -169,7 +171,7 @@ ST-Bridge 固有の入出力・保存・編集・診断は [ADR 0141](0141-remov
 
 | [0112](0112-flat-bar-shear-unresolved.md) | accepted | 平鋼の柱・大梁のせん断に検定不能を適用する |
 
-| [0113](0113-cft-column-explicit-buckling-length.md) | accepted | CFT柱は両軸に有限な正の座屈長さ直接指定を必要とする |
+| [0113](0113-cft-column-explicit-buckling-length.md) | superseded by ADR-0183 | CFT柱は両軸に有限な正の座屈長さ直接指定を必要とする |
 
 | [0114](0114-steel-buckling-length-defaults.md) | partially superseded by ADR-0180（時刻歴の断面検定のみ廃止） | 通常S部材に軸別の座屈長さ既定値を用いる |
 
@@ -189,12 +191,12 @@ ST-Bridge 固有の入出力・保存・編集・診断は [ADR 0141](0141-remov
 | [0123](0123-asymmetric-built-h-column-pure-bending.md) | accepted | 上下非対称組立H形鋼柱の軸力ゼロの強軸曲げは実縁で照査する |
 | [0124](0124-asymmetric-built-h-girder-local-buckling.md) | accepted | 上下非対称組立H形鋼大梁の全断面照査に幅厚比の条件を設ける |
 | [0125](0125-asymmetric-built-h-column-compression-local-buckling.md) | accepted | 上下非対称組立H形鋼柱の圧縮と強軸曲げに局部座屈を省く条件を適用する |
-| [0126](0126-src-column-rank-steel-material.md) | accepted | SRC柱の部材種別の候補計算を内蔵H形鋼の材種表と実板厚で制限する |
-| [0127](0127-src-column-seismic-bending-demand.md) | accepted | SRC柱の短期地震時せん断に適用確認済みの曲げ耐力を用いる |
-| [0128](0128-src-primary-h-steel-applicability.md) | accepted | SRC梁・柱の一次検定で内蔵H形鋼の材種と実板厚を確認する |
-| [0129](0129-src-pushover-shear-steel-applicability.md) | accepted | SRC矩形梁・柱の増分解析でせん断降伏に用いる内蔵H形鋼の基準強度を確認する |
-| [0130](0130-src-joint-hoops-by-plane.md) | accepted | SRC接合部帯筋を節点と構面ごとに登録する |
-| [0131](0131-src-joint-allowable-shear.md) | accepted | SRC柱梁接合部を構面別に評価し、応力欠落と応力伝達の別途確認を保持する |
+| [0126](0126-src-column-rank-steel-material.md) | superseded by ADR-0183 | SRC柱の部材種別の候補計算を内蔵H形鋼の材種表と実板厚で制限する |
+| [0127](0127-src-column-seismic-bending-demand.md) | superseded by ADR-0183 | SRC柱の短期地震時せん断に適用確認済みの曲げ耐力を用いる |
+| [0128](0128-src-primary-h-steel-applicability.md) | superseded by ADR-0183 | SRC梁・柱の一次検定で内蔵H形鋼の材種と実板厚を確認する |
+| [0129](0129-src-pushover-shear-steel-applicability.md) | superseded by ADR-0183 | SRC矩形梁・柱の増分解析でせん断降伏に用いる内蔵H形鋼の基準強度を確認する |
+| [0130](0130-src-joint-hoops-by-plane.md) | superseded by ADR-0183 | SRC接合部帯筋を節点と構面ごとに登録する |
+| [0131](0131-src-joint-allowable-shear.md) | superseded by ADR-0183 | SRC柱梁接合部を構面別に評価し、応力欠落と応力伝達の別途確認を保持する |
 | [0132](0132-steel-column-lateral-buckling-end-supports.md) | superseded by ADR-0148 | 一般H形鋼柱の横座屈長さに実材端支持の確認を求める |
 | [0133](0133-column-horizontal-force-section.md) | accepted | 通常柱の負担水平力を上階SL接続節点の層側で求める |
 | [0134](0134-story-column-paths-for-rigidity.md) | accepted | 偏心率は上下階SL間の区間が定まる柱をすべて集計する |
@@ -212,14 +214,14 @@ ST-Bridge 固有の入出力・保存・編集・診断は [ADR 0141](0141-remov
 | [0146](0146-rc-column-long-term-shear-alpha.md) | accepted | RC柱の長期せん断で必要な方向に両材端フェースの小さい割増係数を使う |
 | [0147](0147-rc-calculation-sources.md) | accepted | RCの算定根拠を技術基準解説書とRC規準にそろえる |
 | [0148](0148-steel-calculation-sources.md) | accepted | S造・SRC造の算定根拠を指定の5資料にそろえる |
-| [0149](0149-src-shear-wall-scope.md) | accepted | SRC耐震壁は両側SRC柱付きの壁を対象にする |
+| [0149](0149-src-shear-wall-scope.md) | superseded by ADR-0183 | SRC耐震壁は両側SRC柱付きの壁を対象にする |
 | [0150](0150-rc-beam-directional-bond-stress.md) | accepted | 非降伏RC梁の大地震時付着照査は確認済みの方向別応力度から行う |
 | [0151](0151-rc-column-qd1-mechanism-comparison.md) | partially superseded by ADR-0155 / ADR-0165 / ADR-0180（時刻歴の断面検定のみ廃止） | 一般階のRC柱のQD1は適用条件を満たす片側梁降伏を係数適用後に比較する |
 | [0152](0152-rc-beam-directional-hinge-shear-demand.md) | accepted | RC梁の方向別両端降伏による要求せん断力は独立した直接入力で求める |
 | [0153](0153-rc-column-ductility-advisory.md) | accepted | RC柱の短期圧縮靱性推奨は設計者の適用判断と独立した付記で扱う |
-| [0154](0154-src-column-route21-shear-evidence.md) | accepted | SRC柱のルート2-1設計用せん断力には組合せと方向に対応する確認済み入力を用いる |
+| [0154](0154-src-column-route21-shear-evidence.md) | superseded by ADR-0183 | SRC柱のルート2-1設計用せん断力には組合せと方向に対応する確認済み入力を用いる |
 | [0155](0155-rc-column-qd1-floor-girder-hold.md) | partially superseded by ADR-0180（時刻歴の断面検定のみ廃止） | 床板筋の寄与を確認できないRC大梁による柱のせん断需要低減は保留する |
-| [0156](0156-src-h-manufacture-plate-strength.md) | accepted | SRC内蔵H形断面の軸力・曲げの材料強度は製造区分と各母材の実板厚から選ぶ |
+| [0156](0156-src-h-manufacture-plate-strength.md) | superseded by ADR-0183 | SRC内蔵H形断面の軸力・曲げの材料強度は製造区分と各母材の実板厚から選ぶ |
 | [0157](0157-rc-shear-damage-control-demand.md) | partially superseded by ADR-0180（時刻歴の断面検定のみ廃止） | RC梁・柱の損傷制御では長期・水平の合算応答を用いる |
 | [0158](0158-grouped-steel-girder-lateral-buckling.md) | accepted | 一本部材の鋼梁横座屈は明示した単一補剛区間全体で照合する |
 | [0159](0159-rc-beam-round-bar-primary-bond-hold.md) | partially superseded by ADR-0180（時刻歴の断面検定のみ廃止） | 丸鋼主筋を使うRC梁の一次付着は未算定とする |
@@ -231,7 +233,7 @@ ST-Bridge 固有の入出力・保存・編集・診断は [ADR 0141](0141-remov
 | [0165](0165-rc-column-qd1-girder-bending-axis.md) | partially superseded by ADR-0180（時刻歴の断面検定のみ廃止） | RC柱QD1の片端梁降伏は検討曲げ軸に対応する場合に採用する |
 | [0166](0166-symmetric-column-time-history-lateral-buckling.md) | superseded by ADR-0180 | 上下対称H形鋼柱の時刻歴横座屈を同時刻・補剛区間で照査する |
 | [0167](0167-rc-physical-beam-ultimate-shear.md) | accepted | RC梁の終局せん断は採用ステップの一本部材全体の内力から求める |
-| [0170](0170-src-concentrated-spring-flexural-backbone-hold.md) | partially superseded by ADR-0176（マルチスプリングへの適用のみ失効） | 矩形SRC梁・柱の材端集中ばねは曲げ復元力の適用条件を確認できるまで使わない |
+| [0170](0170-src-concentrated-spring-flexural-backbone-hold.md) | superseded by ADR-0183 | 矩形SRC梁・柱の材端集中ばねは曲げ復元力の適用条件を確認できるまで使わない |
 | [0171](0171-rc-column-real-girder-face.md) | accepted | RC柱の通常検定では接続大梁が定める実材端面の静的応答を採る |
 | [0173](0173-rc-beam-qd1-confirmed-haunch-face.md) | partially superseded by ADR-0180（時刻歴の断面検定のみ廃止） | RC梁のハンチ付き材端のQD1は確認済みの実フェース・有効主筋を使う |
 | [0174](0174-steel-column-static-braced-span.md) | partially superseded by ADR-0182（通常断面検定の需要位置のみ） | 上下対称H形鋼柱の通常検定は同じ補剛区間全体で照査する |
@@ -242,6 +244,7 @@ ST-Bridge 固有の入出力・保存・編集・診断は [ADR 0141](0141-remov
 | [0180](0180-remove-time-history-section-checks.md) | accepted | 時刻歴応答を用いた断面検定を廃止する |
 | [0181](0181-registered-section-use.md) | accepted | 柱・大梁の用途は割当断面で決め、配置候補と計算上の支持を分ける |
 | [0182](0182-normal-design-check-sections.md) | accepted | 大梁・柱の通常断面検定は指定断面に限る |
+| [0183](0183-remove-src-cft.md) | accepted | SRC造・CFT造の製品対応を廃止する |
 
 ## 規約
 

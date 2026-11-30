@@ -204,14 +204,7 @@ fn section_geometry(sec: &Section) -> Result<SectionGeometry, String> {
             sec.id.0, sec.depth, sec.width
         )
     })?;
-    match shape {
-        crate::section_shape::SectionShape::CftPipe { outer_dia, .. } => {
-            SectionGeometry::of(&crate::section_shape::SectionShape::SteelRoundBar {
-                dia: *outer_dia,
-            })
-        }
-        _ => SectionGeometry::of(shape),
-    }
+    SectionGeometry::of(shape)
 }
 
 fn section_face(
@@ -724,7 +717,6 @@ mod tests {
             material: Some(MaterialId(0)),
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }
     }

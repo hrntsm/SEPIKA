@@ -2,6 +2,7 @@ use super::*;
 use crate::CheckResult;
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
+use sepika_core::model::ElementKind;
 use sepika_core::model::{
     ElementData, EndCondition, ForceRegime, LocalAxis, Material, MaterialCategory,
     MultiOpeningMode, Node, RigidZone, Section, WallAttr, WallOpening,
@@ -60,7 +61,6 @@ fn wall_model_sized(l: f64, h: f64, thickness: f64, wall_attr: Option<WallAttr>)
         material: Some(MaterialId(0)),
         rebar_material: Some(MaterialId(1)),
         shear_rebar_material: Some(MaterialId(1)),
-        steel_material: None,
         property_basis: Default::default(),
     }];
     let mut girder = Section::zero(SectionId(1), "G".into());
@@ -777,11 +777,9 @@ fn rc_cross_joint_ultimate_is_skipped() {
     }
     let with_mats = |mut sec: Section| {
         sec.frame_use = Some(match &sec.shape {
-            Some(
-                SectionShape::RcColumnRect { .. }
-                | SectionShape::RcColumnCircle { .. }
-                | SectionShape::SrcColumnRect { .. },
-            ) => sepika_core::model::FrameSectionUse::Column,
+            Some(SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. }) => {
+                sepika_core::model::FrameSectionUse::Column
+            }
             _ => sepika_core::model::FrameSectionUse::Girder,
         });
         sec.material = Some(MaterialId(0));
@@ -906,17 +904,14 @@ fn cross_joint_model(col_shape: SectionShape, beam_shape: SectionShape) -> Model
     }
     let with_mats = |mut sec: Section| {
         sec.frame_use = Some(match &sec.shape {
-            Some(
-                SectionShape::RcColumnRect { .. }
-                | SectionShape::RcColumnCircle { .. }
-                | SectionShape::SrcColumnRect { .. },
-            ) => sepika_core::model::FrameSectionUse::Column,
+            Some(SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. }) => {
+                sepika_core::model::FrameSectionUse::Column
+            }
             _ => sepika_core::model::FrameSectionUse::Girder,
         });
         sec.material = Some(MaterialId(0));
         sec.rebar_material = Some(MaterialId(1));
         sec.shear_rebar_material = Some(MaterialId(1));
-        sec.steel_material = Some(MaterialId(2));
         sec
     };
     let sections = vec![
@@ -1176,283 +1171,6 @@ fn rc_joint_with_invalid_beam_rebar_is_skipped() {
             CheckOutcome::Checked(_) => panic!("{label} は不整合時に検定してはならない"),
         }
     }
-}
-
-/// 実配筋モデル（`SrcBeamRect`＋`SrcColumnRect`）の SRC 十字形接合部で、
-/// パネルゾーン検定が出力される。
-#[test]
-fn src_cross_panel_uses_signed_column_face_moments_and_direction() {
-    use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, RcRectColumnRebar, RectColumnHoop};
-
-    let col_shape = SectionShape::SrcColumnRect {
-        b: 600.0,
-        d: 600.0,
-        rebar: RcRectColumnRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(25.0),
-            x: vec![2],
-            y: vec![2],
-            cover: 40.0,
-            hoop: RectColumnHoop {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs_x: 2,
-                legs_y: 2,
-            },
-        },
-        steel_height: 400.0,
-        steel_width: 200.0,
-        steel_web_thick: 9.0,
-        steel_flange_thick: 16.0,
-        steel_manufacture: Default::default(),
-    };
-    let beam_shape = SectionShape::SrcBeamRect {
-        b: 400.0,
-        d: 600.0,
-        rebar: RcBeamRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(25.0),
-            top: vec![4, 2],
-            bottom: vec![3, 2],
-            cover: 40.0,
-            stirrup: BeamStirrup {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs: 2,
-            },
-        },
-        steel_height: 400.0,
-        steel_width: 200.0,
-        steel_web_thick: 9.0,
-        steel_flange_thick: 16.0,
-        steel_manufacture: Default::default(),
-    };
-    let mut model = cross_joint_model(col_shape, beam_shape);
-
-    for (index, coord, start) in [
-        (5, [6000.0, 0.0, 0.0], NodeId(1)),
-        (6, [6000.0, 0.0, 6000.0], NodeId(2)),
-        (7, [0.0, 6000.0, 3000.0], NodeId(0)),
-    ] {
-        model.nodes.push(Node {
-            id: NodeId(index),
-            coord,
-            ..model.nodes[4].clone()
-        });
-        model.elements.push(ElementData {
-            id: ElemId(index - 1),
-            nodes: [start, NodeId(index)].into_iter().collect(),
-            ..model.elements[3].clone()
-        });
-    }
-    let left = [(0.95, [0.0, 0.0, 0.0, 0.0, 0.0, -80e6]), (1.0, [0.0; 6])];
-    let right = [(0.0, [0.0; 6]), (0.05, [0.0, 0.0, 0.0, 0.0, 0.0, 120e6])];
-    let member_forces: [(ElemId, ForcesAt); 2] = [(ElemId(2), &left), (ElemId(3), &right)];
-    let label = "柱梁接合部(SRC) 検討面 [1.000, 0.000, 0.000]";
-    let checks = collect_joint_checks(&model, &member_forces, LoadTerm::Long);
-    let result = checks
-        .iter()
-        .find(|(id, l, _)| *id == NodeId(0) && l == label)
-        .expect("SRC 十字形接合部のX構面");
-    let check = result.2.clone().unwrap_checked();
-    assert!(check.basis.contains("(20.1) 十字形・長期"));
-    assert!(check.components[0].detail.contains("設計値 160.000 kN·m"));
-    assert!(checks.iter().any(|(id, label, check)| *id == NodeId(0)
-        && label.ends_with("応力伝達")
-        && matches!(check, CheckOutcome::Skipped { reason } if reason.contains("別途確認"))));
-    assert!(checks.iter().any(|(id, label, check)| *id == NodeId(0)
-        && label.contains("[0.000, 1.000, 0.000]")
-        && matches!(check, CheckOutcome::Skipped { reason } if reason.contains("弱軸"))));
-
-    let reversed_left = [(0.05, left[0].1)];
-    model.elements[2].nodes.swap(0, 1);
-    let reversed = collect_joint_checks(
-        &model,
-        &[(ElemId(2), &reversed_left), (ElemId(3), &right)],
-        LoadTerm::Long,
-    );
-    assert!(reversed.iter().any(|row| row == result));
-    model.elements[2].nodes.swap(0, 1);
-
-    let opposing_left = [(0.95, right[1].1)];
-    let balanced = collect_joint_checks(
-        &model,
-        &[(ElemId(2), &opposing_left), (ElemId(3), &right)],
-        LoadTerm::Long,
-    );
-    assert!(balanced.iter().any(|(id, l, check)| *id == NodeId(0)
-        && l == label
-        && matches!(check, CheckOutcome::Checked(cr) if cr.ratio() == 0.0)));
-
-    let center_only = [(1.0, [0.0; 6])];
-    for forces in [
-        [
-            (ElemId(2), center_only.as_slice()),
-            (ElemId(3), right.as_slice()),
-        ]
-        .as_slice(),
-        [(ElemId(2), &[][..]), (ElemId(3), right.as_slice())].as_slice(),
-        &member_forces[1..],
-        &[][..],
-    ] {
-        let missing = collect_joint_checks(&model, forces, LoadTerm::Long);
-        assert!(missing.iter().any(|(id, l, check)| *id == NodeId(0)
-            && l == label
-            && matches!(check, CheckOutcome::Skipped { reason } if reason.contains("大梁 ID 2 j端の実柱面曲げ"))));
-    }
-    let short = collect_joint_checks(&model, &member_forces, LoadTerm::Short);
-    assert!(short.iter().any(|(id, l, check)| *id == NodeId(0)
-        && l == label
-        && matches!(check, CheckOutcome::Skipped { reason } if reason.contains("帯筋"))));
-    for checks in [short, collect_joint_checks(&model, &[], LoadTerm::Long)] {
-        assert!(checks.iter().any(|(id, name, check)| *id == NodeId(0)
-            && name == &format!("{label} 応力伝達")
-            && matches!(check, CheckOutcome::Skipped { reason } if reason.contains("別途確認"))));
-    }
-
-    for skew in [true, false] {
-        let mut coupled = model.clone();
-        if skew {
-            coupled.nodes[7].coord[0] = 400.0;
-        } else {
-            coupled.elements[6].end_offsets_mm = [[100.0, 0.0, 0.0]; 2];
-        }
-        let checks = collect_joint_checks(&coupled, &member_forces, LoadTerm::Long);
-        assert!(checks.iter().any(|(id, l, check)| *id == NodeId(0)
-            && l == label
-            && matches!(check, CheckOutcome::Skipped { reason } if reason.contains("検討面を独立に算定できません"))));
-    }
-    let mut sloped = model.clone();
-    sloped.nodes[7].coord[2] += 400.0;
-    let checks = collect_joint_checks(&sloped, &member_forces, LoadTerm::Long);
-    assert!(checks.iter().any(|(id, l, check)| *id == NodeId(0)
-        && l == label
-        && matches!(check, CheckOutcome::Skipped { reason }
-            if reason.contains("梁 ID 6") && reason.contains("勾配"))));
-
-    for no_section in [true, false] {
-        let mut unresolved = model.clone();
-        if no_section {
-            unresolved.elements[2].section = None;
-        } else {
-            let section_id = SectionId(2);
-            unresolved.sections.push(Section {
-                id: section_id,
-                frame_use: None,
-                ..unresolved.sections[1].clone()
-            });
-            unresolved.elements[2].section = Some(section_id);
-        }
-        let checks = collect_joint_checks(&unresolved, &member_forces, LoadTerm::Long);
-        assert!(checks.iter().any(|(id, l, check)| *id == NodeId(0)
-            && l == label
-            && matches!(check, CheckOutcome::Skipped { reason }
-                if reason.contains("接続部材 ID 2 の断面または断面用途が未設定"))));
-    }
-    let mut only_unresolved_girder = model.clone();
-    only_unresolved_girder.elements.truncate(3);
-    only_unresolved_girder.elements[2].section = None;
-    let checks = collect_joint_checks(&only_unresolved_girder, &[], LoadTerm::Long);
-    assert!(checks.iter().any(|(id, label, check)| *id == NodeId(0)
-        && label.contains("検討面未確定")
-        && matches!(check, CheckOutcome::Skipped { reason }
-            if reason.contains("接続部材 ID 2 の断面または断面用途が未設定"))));
-    assert!(checks.iter().any(|(id, label, check)| *id == NodeId(0)
-        && label == "柱梁接合部(SRC) 検討面未確定 応力伝達"
-        && matches!(check, CheckOutcome::Skipped { reason } if reason.contains("別途確認"))));
-    only_unresolved_girder.elements.truncate(2);
-    assert!(collect_joint_checks(&only_unresolved_girder, &[], LoadTerm::Long).is_empty());
-
-    let mut unresolved_column = model.clone();
-    unresolved_column.sections[0].frame_use = None;
-    let checks = collect_joint_checks(&unresolved_column, &member_forces, LoadTerm::Long);
-    for (target, reason_text) in [
-        (label.to_owned(), "断面用途が未設定"),
-        (format!("{label} 応力伝達"), "別途確認"),
-    ] {
-        assert!(checks.iter().any(|(id, name, check)| *id == NodeId(0)
-            && name == &target
-            && matches!(check, CheckOutcome::Skipped { reason } if reason.contains(reason_text))));
-    }
-
-    for (unresolved_use, invalid_axis, end_z, reason_text) in [
-        (true, false, 0.0, "断面用途が未設定"),
-        (false, true, 0.0, "実材軸が未確定"),
-        (false, false, 400.0, "勾配があり"),
-    ] {
-        let mut unresolved_story = model.clone();
-        unresolved_story.nodes.push(Node {
-            id: NodeId(8),
-            coord: [-6000.0, 0.0, end_z],
-            ..model.nodes[4].clone()
-        });
-        unresolved_story.elements.push(ElementData {
-            id: ElemId(7),
-            nodes: [NodeId(1), NodeId(8)].into_iter().collect(),
-            section: (!unresolved_use).then_some(SectionId(1)),
-            end_offsets_mm: [[if invalid_axis { f64::NAN } else { 0.0 }, 0.0, 0.0]; 2],
-            ..model.elements[4].clone()
-        });
-        let checks = collect_joint_checks(&unresolved_story, &member_forces, LoadTerm::Long);
-        assert!(checks.iter().any(|(id, name, check)| *id == NodeId(0)
-            && name == label
-            && matches!(check, CheckOutcome::Skipped { reason }
-                if reason.contains("隣階") && reason.contains(reason_text))));
-    }
-
-    let mut with_brace = model.clone();
-    with_brace.sections.push(Section {
-        id: SectionId(2),
-        frame_use: Some(sepika_core::model::FrameSectionUse::Brace),
-        ..with_brace.sections[1].clone()
-    });
-    with_brace.elements[6].section = Some(SectionId(2));
-    for kind in [
-        ElementKind::Beam,
-        ElementKind::Brace {
-            tension_only: false,
-        },
-    ] {
-        with_brace.elements[6].kind = kind;
-        let checks = collect_joint_checks(&with_brace, &member_forces, LoadTerm::Long);
-        assert!(checks.iter().any(|(id, name, check)| *id == NodeId(0)
-            && name == label
-            && matches!(check, CheckOutcome::Skipped { reason } if reason.contains("ブレース ID 6"))));
-    }
-
-    for rc_beam in [false, true] {
-        for no_upper_rebar in [false, true] {
-            let mut missing_rebar = model.clone();
-            let Some(SectionShape::SrcBeamRect { b, d, rebar, .. }) =
-                &mut missing_rebar.sections[1].shape
-            else {
-                panic!("配筋のあるSRC梁が必要")
-            };
-            if no_upper_rebar {
-                rebar.top.clear();
-            } else {
-                rebar.bottom.clear();
-            }
-            if rc_beam {
-                missing_rebar.sections[1].shape = Some(SectionShape::RcBeamRect {
-                    b: *b,
-                    d: *d,
-                    rebar: rebar.clone(),
-                });
-            }
-            let checks = collect_joint_checks(&missing_rebar, &member_forces, LoadTerm::Long);
-            assert!(checks.iter().any(|(id, l, check)| *id == NodeId(0)
-                && l == label
-                && matches!(check, CheckOutcome::Skipped { reason } if reason.contains("上下両側の主筋群"))));
-        }
-    }
-
-    model.elements[0].end_offsets_mm = [[100.0, 0.0, 0.0]; 2];
-    let eccentric = collect_joint_checks(&model, &member_forces, LoadTerm::Short);
-    let joint: Vec<_> = eccentric
-        .iter()
-        .filter(|(id, label, _)| *id == NodeId(0) && !label.ends_with("応力伝達"))
-        .collect();
-    assert_eq!(joint.len(), 2);
-    assert!(joint.iter().all(|(_,_,check)| matches!(check, CheckOutcome::Skipped { reason } if reason.contains("柱 ID 0") && reason.contains("非0XYZ偏心"))));
 }
 
 fn all_wall_outcomes(model: &Model) -> Vec<(NodeId, String, CheckOutcome)> {
@@ -1915,21 +1633,12 @@ fn status_wall_model() -> (Model, sepika_core::wall_expand::WallExpansionIndex) 
     use sepika_core::model::{WallPlate, WallPlateShape, WallRegion};
     let mut model = wall_with_columns_model();
     model.elements.retain(|e| e.kind != ElementKind::Wall);
-    let mut steel = model.materials[1].clone();
-    steel.id = MaterialId(2);
-    steel.category = MaterialCategory::Steel;
-    steel.name = "SN400B".into();
-    model.materials.push(steel);
-    let mut src = model.sections[0].clone();
-    src.id = SectionId(3);
-    src.steel_material = Some(MaterialId(2));
-    model.sections.push(src);
     let mut missing = model.sections[0].clone();
-    missing.id = SectionId(4);
+    missing.id = SectionId(3);
     missing.material = None;
     model.sections.push(missing);
     let frames = model.elements.clone();
-    for (slot, section) in [0, 3, 4].into_iter().enumerate() {
+    for (slot, section) in [0, 3].into_iter().enumerate() {
         let offset = slot as u32 * 4;
         if slot > 0 {
             for source in 0..4 {
@@ -1958,8 +1667,6 @@ fn status_wall_model() -> (Model, sepika_core::wall_expand::WallExpansionIndex) 
         model.add_enclosed_wall_plate_from_nodes(
             &boundary,
             WallPlate {
-                src_wall_detailing_confirmed: false,
-                src_steel_plate: None,
                 dl_support: None,
                 self_weight_shares: vec![],
                 id: WallPlateId(0),
@@ -1982,78 +1689,6 @@ fn status_wall_model() -> (Model, sepika_core::wall_expand::WallExpansionIndex) 
     }
     let (model, index, _) = sepika_core::wall_expand::expand_wall_elements(&model);
     (model, index)
-}
-
-#[test]
-fn reference_method_identifies_rc_success_and_missing_inputs_but_not_steel_or_src() {
-    use crate::wall_check::WallCheckKind;
-    use sepika_core::model::RcWallShearMethod::{ArakawaMean, ArakawaMin};
-    use sepika_element::frame::beam::MemberForces;
-    for method in [ArakawaMin, ArakawaMean] {
-        for kind in ["RC", "主材不足", "横筋不足", "純鋼板", "SRC"] {
-            let mut model = wall_with_columns_model();
-            model.stress_cfg.rc_wall_shear_method = method;
-            match kind {
-                "主材不足" => model.sections[0].material = None,
-                "横筋不足" => model.sections[0].shear_rebar_material = None,
-                "純鋼板" => {
-                    model.sections[0].shape = None;
-                    model.materials[0].category = MaterialCategory::Steel;
-                    model.materials[0].fy = Some(235.0);
-                }
-                "SRC" => model.sections[0].steel_material = Some(MaterialId(1)),
-                _ => (),
-            }
-            let forces = vec![
-                (
-                    ElemId(0),
-                    MemberForces {
-                        at: vec![(0.0, [-1_000_000.0, 800_000.0, 0.0, 0.0, 0.0, 1.0e9])],
-                    },
-                ),
-                (
-                    ElemId(3),
-                    MemberForces {
-                        at: vec![(0.1, [0.0; 6])],
-                    },
-                ),
-                (
-                    ElemId(4),
-                    MemberForces {
-                        at: vec![(0.1, [0.0; 6])],
-                    },
-                ),
-            ];
-            let report =
-                crate::run_member_design_checks(&model, &forces, &[], &Default::default()).unwrap();
-            let reference = report
-                .wall_checks
-                .iter()
-                .find(|w| w.kind == WallCheckKind::ReferenceSkeleton)
-                .unwrap();
-            if matches!(kind, "純鋼板" | "SRC") {
-                assert_eq!(reference.shear_method, None, "{kind}: {reference:?}");
-                assert!(!reference.label().contains("荒川"));
-                let CheckOutcome::Skipped { reason } = &reference.outcome else {
-                    panic!("{reference:?}")
-                };
-                assert!(!reason.contains("荒川"), "{reason}");
-            } else {
-                assert_eq!(
-                    reference.shear_method,
-                    Some(method),
-                    "{kind}: {reference:?}"
-                );
-                assert!(reference.label().contains(method.label()));
-                if kind == "RC" {
-                    assert!(
-                        matches!(&reference.outcome, CheckOutcome::Checked(check) if check.basis.contains(method.label())),
-                        "{reference:?}"
-                    );
-                }
-            }
-        }
-    }
 }
 
 #[test]
@@ -2089,31 +1724,13 @@ fn wall_status_candidates_keep_plate_case_kind_and_independent_counts() {
         .joint_checks
         .iter()
         .all(|(_, l, _)| !l.contains("耐震壁")));
-    assert_eq!(report.wall_checks.len(), 6);
+    assert_eq!(report.wall_checks.len(), 4);
     for check in &report.wall_checks {
         assert_eq!(check.case, "combo:7:DL+E");
         assert_eq!(index.plate_of(check.elem.unwrap()), check.plate);
     }
-    let first_two: Vec<_> = report
-        .wall_checks
-        .iter()
-        .filter(|w| w.plate.unwrap().0 < 2 && w.kind == WallCheckKind::AllowableShear)
-        .cloned()
-        .collect();
-    let s = WallCheckSummary::from_checks(&first_two);
-    assert_eq!(
-        (
-            s.n_walls,
-            s.n_ok,
-            s.n_skipped,
-            s.n_ok_walls,
-            s.n_skipped_walls
-        ),
-        (2, 1, 1, 1, 1)
-    );
-    assert_eq!(s.max_ratio, Some(0.0));
     let s = WallCheckSummary::for_kind(&report.wall_checks, WallCheckKind::AllowableShear);
-    assert_eq!((s.n_walls, s.n_ok, s.n_skipped), (3, 1, 2));
+    assert_eq!((s.n_walls, s.n_ok, s.n_skipped), (2, 1, 1));
     assert_eq!(
         report
             .wall_checks
@@ -2126,11 +1743,6 @@ fn wall_status_candidates_keep_plate_case_kind_and_independent_counts() {
         .wall_checks
         .iter()
         .filter(|w| w.plate.unwrap().0 == 1)
-        .all(|w| w.skip_kind == Some(WallSkipKind::NotImplemented)));
-    assert!(report
-        .wall_checks
-        .iter()
-        .filter(|w| w.plate.unwrap().0 == 2)
         .all(|w| w.skip_kind == Some(WallSkipKind::MissingInput)));
     let s = WallCheckSummary::from_checks(&report.wall_checks);
     assert!(report
@@ -2140,14 +1752,12 @@ fn wall_status_candidates_keep_plate_case_kind_and_independent_counts() {
         .all(|w| w.skip_kind.is_some()));
     assert_eq!(
         (s.n_walls, s.n_checks, s.n_ok_walls, s.n_skipped_walls),
-        (3, 6, 0, 3)
+        (2, 4, 0, 2)
     );
 }
 
 #[path = "../../../sepika-solver/tests/support/rc_wall_side_column_model.rs"]
 mod rc_wall_side_column_model;
-#[path = "../../../sepika-solver/tests/support/src_wall_model.rs"]
-mod src_wall_model;
 
 #[test]
 fn reference_skeleton_report_caps_horizontal_rebar_and_diagnoses_missing_vertical_input() {
@@ -2400,7 +2010,7 @@ fn wall_status_missing_empty_invalid_response_and_self_weight_are_distinct() {
         .filter(|w| w.elem == Some(rc))
         .all(|w| !w.seismic_target && w.skip_kind == Some(WallSkipKind::NotApplicable)));
     let s = WallCheckSummary::from_checks(&checks);
-    assert_eq!((s.n_walls, s.n_outside, s.n_skipped), (2, 2, 4));
+    assert_eq!((s.n_walls, s.n_outside, s.n_skipped), (1, 2, 2));
     assert_eq!(s.max_ratio, None);
 }
 
@@ -2531,7 +2141,7 @@ fn wall_status_ungenerated_missing_section_and_attached_weight_only_remain_visib
 }
 
 #[test]
-fn wall_status_missing_invalid_fc_src_and_shape_applicability_are_distinct() {
+fn wall_status_missing_invalid_fc_and_shape_applicability_are_distinct() {
     use crate::wall_check::WallSkipKind;
     let (base, index) = status_wall_model();
     let response = [(0.0, [0.0; 6])];
@@ -2580,20 +2190,6 @@ fn wall_status_missing_invalid_fc_src_and_shape_applicability_are_distinct() {
             .all(|w| w.skip_kind == Some(expected)));
     }
     let mut model = base.clone();
-    model.sections[0].steel_material = Some(MaterialId(2));
-    let checks = collect_wall_design_checks(
-        &model,
-        &[(rc, &response)],
-        LoadTerm::Long,
-        Some(&index),
-        "case:0",
-        None,
-    );
-    assert!(checks
-        .iter()
-        .filter(|w| w.elem == Some(rc))
-        .all(|w| matches!(&w.outcome, CheckOutcome::Skipped { reason } if reason.contains("SRC"))));
-    let mut model = base.clone();
     model.sections[0].shape = Some(SectionShape::RcSlab { thickness: 180.0 });
     let checks = collect_wall_design_checks(
         &model,
@@ -2608,6 +2204,12 @@ fn wall_status_missing_invalid_fc_src_and_shape_applicability_are_distinct() {
         .filter(|w| w.elem == Some(rc))
         .all(|w| w.skip_kind == Some(WallSkipKind::NotApplicable)));
     let mut model = base;
+    model.materials.push(Material {
+        id: MaterialId(2),
+        category: MaterialCategory::Steel,
+        name: "SN400B".into(),
+        ..model.materials[1].clone()
+    });
     model.sections[0].material = Some(MaterialId(2));
     let checks = collect_wall_design_checks(
         &model,
@@ -2667,58 +2269,6 @@ fn panel_504_check_uses_shape_depth_and_reports_unsupported_beams() {
     assert!(checks
         .iter()
         .any(|outcome| matches!(outcome, CheckOutcome::Skipped { reason } if *reason == expected)));
-}
-
-#[test]
-fn invalid_sm520_side_column_is_reported_in_all_src_wall_design_checks() {
-    use crate::wall_check::WallCheckKind::*;
-    for name in ["SM520", "SM520B", "SM520C"] {
-        for fy in [None, Some(177.0), Some(235.0), Some(335.0), Some(999.0)] {
-            let mut model = src_wall_model::input_model(false);
-            let mut steel = model.materials[3].clone();
-            steel.id = MaterialId(4);
-            steel.name = name.into();
-            steel.fy = fy;
-            model.materials.push(steel);
-            let Some(SectionShape::SrcColumnRect {
-                steel_web_thick,
-                steel_flange_thick,
-                ..
-            }) = &mut model.sections[0].shape
-            else {
-                unreachable!()
-            };
-            *steel_web_thick = 100.001;
-            *steel_flange_thick = 80.0;
-            model.sections[0].steel_material = Some(MaterialId(4));
-            let (expanded, index, _) = sepika_core::wall_expand::expand_wall_elements(&model);
-            let checks = collect_wall_design_checks(
-                &expanded,
-                &[],
-                LoadTerm::Short,
-                Some(&index),
-                "case:0",
-                None,
-            );
-            assert_eq!(
-                checks.iter().map(|check| check.kind).collect::<Vec<_>>(),
-                [
-                    AllowableShear,
-                    AllowableFlexure,
-                    UltimateShear,
-                    UltimateFlexure,
-                    UltimateFlexure
-                ],
-            );
-            let expected_reason = if name == "SM520" {
-                "種類記号が不完全"
-            } else {
-                "適用範囲"
-            };
-            assert!(checks.iter().all(|check| check.seismic_target
-                && matches!(&check.outcome, CheckOutcome::Skipped { reason } if reason.contains("側柱") && reason.contains(name) && reason.contains(expected_reason))), "{checks:?}");
-        }
-    }
 }
 
 #[path = "../../tests/fixtures/rc_wall_cracking_model.rs"]
@@ -3006,59 +2556,6 @@ fn panel_585_flange_axial_forces_survive_legal_element_reordering() {
 }
 
 #[test]
-fn panel_585_cft_follows_lower_steel_material_without_redefining_whole_member_axial_area() {
-    let cft = SectionShape::CftBox {
-        height: 400.0,
-        width: 400.0,
-        thick: 16.0,
-        horizontal_thick: 16.0,
-        corner_r: Some(0.0),
-    };
-    let h = SectionShape::SteelH {
-        height: 600.0,
-        width: 200.0,
-        web_thick: 11.0,
-        flange_thick: 20.0,
-        root_r: Some(0.0),
-    };
-    let mut model = cross_joint_model(cft, h);
-    model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Column);
-    model.sections[1].material = Some(MaterialId(2));
-    let mut upper = model.sections[0].clone();
-    upper.id = SectionId(2);
-    model.sections.push(upper);
-    model.elements[1].section = Some(SectionId(2));
-    let mut lower_steel = model.materials[2].clone();
-    lower_steel.id = MaterialId(3);
-    lower_steel.name = "SN490B".into();
-    lower_steel.fy = Some(325.0);
-    model.materials.push(lower_steel);
-    model.sections[0].steel_material = Some(MaterialId(3));
-    let zero = [(0.0, [0.0; 6]), (1.0, [0.0; 6])];
-    let forces: Vec<_> = (0..4).map(|i| (ElemId(i), zero.as_slice())).collect();
-    let check = |model: &Model| {
-        collect_joint_checks_with_panel_moments(
-            model,
-            &forces,
-            &[(NodeId(0), [0.0, 1.0e8])],
-            LoadTerm::Short,
-        )
-        .into_iter()
-        .find(|(node, label, _)| *node == NodeId(0) && label == "パネルゾーン(S) 強軸")
-        .unwrap()
-        .2
-    };
-    let expected = check(&model).unwrap_checked().ratio();
-    model.sections[2].steel_material = None;
-    assert_eq!(check(&model).unwrap_checked().ratio(), expected);
-    model.sections[0].steel_material = Some(MaterialId(2));
-    assert!(check(&model).unwrap_checked().ratio() > expected);
-    model.sections[0].steel_material = None;
-    assert!(matches!(check(&model),CheckOutcome::Skipped { reason }
-        if reason.contains("接合部 ID 0")&&reason.contains("採用柱 ID 0")&&reason.contains("鋼管専用材料")));
-}
-
-#[test]
 fn panel_585_orthogonal_nonsteel_beam_keeps_joint_wide_gate_and_invalid_lower_diagnostic() {
     use sepika_core::model::FrameSectionUse;
     use sepika_core::section_shape::{BeamStirrup, RcBeamRebar};
@@ -3080,23 +2577,11 @@ fn panel_585_orthogonal_nonsteel_beam_keeps_joint_wide_gate_and_invalid_lower_di
             legs: 2,
         },
     };
-    for shape in [
-        SectionShape::RcBeamRect {
-            b: 400.0,
-            d: 600.0,
-            rebar: rebar.clone(),
-        },
-        SectionShape::SrcBeamRect {
-            b: 400.0,
-            d: 600.0,
-            rebar,
-            steel_height: 400.0,
-            steel_width: 200.0,
-            steel_web_thick: 9.0,
-            steel_flange_thick: 16.0,
-            steel_manufacture: Default::default(),
-        },
-    ] {
+    for shape in [SectionShape::RcBeamRect {
+        b: 400.0,
+        d: 600.0,
+        rebar: rebar.clone(),
+    }] {
         let mut model = cross_joint_model(h.clone(), h.clone());
         model.sections[0].frame_use = Some(FrameSectionUse::Column);
         for section in &mut model.sections {
@@ -3111,7 +2596,6 @@ fn panel_585_orthogonal_nonsteel_beam_keeps_joint_wide_gate_and_invalid_lower_di
         section.material = Some(MaterialId(0));
         section.rebar_material = Some(MaterialId(1));
         section.shear_rebar_material = Some(MaterialId(1));
-        section.steel_material = Some(MaterialId(2));
         model.sections.push(section);
         let mut beam = model.elements[3].clone();
         beam.id = ElemId(4);
@@ -3222,19 +2706,6 @@ fn panel_758_collect(
     collect_joint_checks_with_panel_moments(model, &forces, &moments, LoadTerm::Short)
 }
 
-fn panel_758_cft_model(angle_deg: f64) -> Model {
-    let mut model = panel_758_model(angle_deg);
-    model.sections[0].shape = Some(SectionShape::CftBox {
-        height: 400.0,
-        width: 400.0,
-        thick: 16.0,
-        horizontal_thick: 16.0,
-        corner_r: Some(0.0),
-    });
-    model.sections[0].steel_material = Some(MaterialId(2));
-    model
-}
-
 fn add_panel_face_fixture_points(model: &Model, rows: &mut [Vec<(f64, [f64; 6])>]) {
     use sepika_core::panel_zone::{panel_joint_planes, steel_panel_column_sections};
     let node = NodeId(0);
@@ -3259,8 +2730,8 @@ fn add_panel_face_fixture_points(model: &Model, rows: &mut [Vec<(f64, [f64; 6])>
     }
 }
 
-fn panel_758_assert_demands(checks: &[CheckOutcome], expected: [f64; 2]) {
-    assert_eq!(checks.len(), 2, "{checks:?}");
+fn panel_758_assert_demands<const N: usize>(checks: &[CheckOutcome], expected: [f64; N]) {
+    assert_eq!(checks.len(), N, "{checks:?}");
     for (check, moment) in checks.iter().zip(expected) {
         let check = check.clone().unwrap_checked();
         let actual = check.components[0]
@@ -3350,7 +2821,11 @@ fn unsupported_steel_panel_with_shear_demand_adds_only_a_joint_scope_diagnostic(
 
 #[test]
 fn panel_758_signed_addition_cancellation_and_column_shear_are_counted_once() {
-    let mut model = panel_758_cft_model(45.0);
+    let mut model = panel_758_model(45.0);
+    model.sections[0].shape = Some(SectionShape::SteelPipe {
+        outer_dia: 400.0,
+        thick: 16.0,
+    });
     let mut node = model.nodes[4].clone();
     node.id = NodeId(5);
     node.coord = [0.0, 6000.0, 3000.0];
@@ -3365,7 +2840,8 @@ fn panel_758_signed_addition_cancellation_and_column_shear_are_counted_once() {
         [0.0, 0.0, 0.0, 0.0, 0.0, 100e6],
         [0.0, 0.0, 0.0, 0.0, 0.0, -100e6],
     ]);
-    let expected = [170421356.23730952, 265442712.47461903];
+    let [strong, weak] = [170421356.23730952_f64, 265442712.47461903];
+    let expected = [strong.hypot(weak)];
     let checks = panel_758_checks(&model, &forces, None);
     panel_758_assert_demands(&checks, expected);
     let c = std::f64::consts::FRAC_1_SQRT_2;
@@ -3373,10 +2849,7 @@ fn panel_758_signed_addition_cancellation_and_column_shear_are_counted_once() {
         &panel_758_checks(
             &model,
             &forces,
-            Some([
-                (-expected[0] + expected[1]) * c,
-                (expected[0] + expected[1]) * c,
-            ]),
+            Some([(-strong + weak) * c, (strong + weak) * c]),
         ),
         expected,
     );
@@ -3385,10 +2858,7 @@ fn panel_758_signed_addition_cancellation_and_column_shear_are_counted_once() {
             *value = -*value;
         }
     }
-    panel_758_assert_demands(
-        &panel_758_checks(&model, &forces, None),
-        expected.map(|m| -m),
-    );
+    panel_758_assert_demands(&panel_758_checks(&model, &forces, None), expected);
     forces[0] = [0.0; 6];
     forces[1] = [0.0; 6];
     forces[2][5] = -100e6;
@@ -3396,12 +2866,12 @@ fn panel_758_signed_addition_cancellation_and_column_shear_are_counted_once() {
     forces[4][5] = -200e6;
     panel_758_assert_demands(
         &panel_758_checks(&model, &forces, None),
-        [0.0, 282842712.47461903],
+        [282842712.47461903],
     );
     forces[2][5] = 100e6;
     forces[3][5] = 100e6;
     forces[4][5] = 0.0;
-    panel_758_assert_demands(&panel_758_checks(&model, &forces, None), [0.0, 0.0]);
+    panel_758_assert_demands(&panel_758_checks(&model, &forces, None), [0.0]);
 }
 
 #[test]
@@ -3527,7 +2997,7 @@ fn panel_758_missing_and_nonfinite_inputs_never_become_zero_demand() {
 
 #[test]
 fn panel_758_legal_end_reversal_and_duplicate_force_rows_preserve_checks() {
-    let mut model = panel_758_cft_model(45.0);
+    let mut model = panel_758_model(45.0);
     let forces = [
         [0.0, 50e3, 30e3, 0.0, 0.0, 0.0],
         [0.0, 50e3, 30e3, 0.0, 0.0, 0.0],
@@ -3564,74 +3034,6 @@ fn panel_758_legal_end_reversal_and_duplicate_force_rows_preserve_checks() {
         .map(|(_, _, o)| o)
         .collect::<Vec<_>>();
     assert_eq!(format!("{checks:?}"), format!("{duplicated:?}"));
-}
-
-#[test]
-fn panel_758_rectangular_tubes_keep_only_the_cft_check_and_steel_uses_actual_thickness() {
-    let mut model = panel_758_model(45.0);
-    let forces = [[0.0; 6]; 4];
-    for filled in [false, true] {
-        model.sections[0].shape = Some(if filled {
-            SectionShape::CftBox {
-                height: 400.0,
-                width: 300.0,
-                thick: 16.0,
-                horizontal_thick: 16.0,
-                corner_r: Some(0.0),
-            }
-        } else {
-            SectionShape::SteelBox {
-                height: 400.0,
-                width: 300.0,
-                thick: 16.0,
-                horizontal_thick: 16.0,
-                corner_r: Some(0.0),
-            }
-        });
-        model.sections[0].steel_material = filled.then_some(MaterialId(2));
-        let checks = panel_758_checks(&model, &forces, Some([100e6, 200e6]));
-        if !filled {
-            assert!(checks.is_empty());
-            continue;
-        }
-        assert_eq!(checks.len(), 2);
-        for (check, volume) in checks.iter().zip([7127040.0, 5271040.0]) {
-            assert!(check.clone().unwrap_checked().components[0]
-                .detail
-                .contains(&format!("Ve={volume:.1} mm3")));
-        }
-        model.sections[0].panel_thickness = Some(20.0);
-        let cft_with_override = panel_758_checks(&model, &forces, Some([100e6, 200e6]));
-        assert_eq!(cft_with_override.len(), 2);
-        for (original, with_override) in checks.into_iter().zip(cft_with_override) {
-            assert!(
-                (with_override.unwrap_checked().ratio() / original.unwrap_checked().ratio() - 0.8)
-                    .abs()
-                    < 1e-12
-            );
-        }
-    }
-    model = panel_758_model(0.0);
-    let unchanged = panel_758_checks(&model, &forces, Some([0.0, 300e6]));
-    model.sections[0].panel_thickness = Some(16.0);
-    let same_thickness = panel_758_checks(&model, &forces, Some([0.0, 300e6]));
-    assert_eq!(
-        unchanged[0].clone().unwrap_checked().ratio(),
-        same_thickness[0].clone().unwrap_checked().ratio()
-    );
-    model.sections[0].panel_thickness = Some(20.0);
-    let checks = panel_758_checks(&model, &forces, Some([0.0, 300e6]));
-    assert_eq!(checks.len(), 2);
-    assert!(checks
-        .iter()
-        .all(|o| matches!(o, CheckOutcome::Skipped { reason }
-        if reason.contains("有効パネル板厚 20 mm が実板厚 16 mm と異なり"))));
-    model.sections[0].panel_thickness = Some(16.0);
-    model.materials[2].name = "直接材料".into();
-    model.materials[2].fy = None;
-    assert!(panel_758_checks(&model, &forces, Some([0.0, 300e6]))
-        .iter()
-        .all(|o| matches!(o,CheckOutcome::Skipped{reason} if reason.contains("基準強度 fy"))));
 }
 
 #[test]
@@ -3784,66 +3186,6 @@ fn panel_758_tiny_vertical_component_rejects_standard_yield_even_with_ms() {
 }
 
 #[test]
-fn panel_601_cft_material_errors_stop_public_batch_using_selected_lower_column() {
-    let mut model = panel_758_model(45.0);
-    model.sections[0].shape = Some(SectionShape::CftBox {
-        height: 400.0,
-        width: 300.0,
-        thick: 50.0,
-        horizontal_thick: 50.0,
-        corner_r: Some(0.0),
-    });
-    model.sections[0].material = Some(MaterialId(0));
-    let mut tube_material = model.materials[2].clone();
-    tube_material.id = MaterialId(3);
-    model.materials.push(tube_material);
-    model.sections[0].steel_material = Some(MaterialId(3));
-    let mut upper = model.sections[0].clone();
-    upper.id = SectionId(2);
-    upper.steel_material = None;
-    model.sections.push(upper);
-    model.elements[1].section = Some(SectionId(2));
-    assert!(crate::validate_model_steel_inputs(&model).is_ok());
-    for case in 0..9 {
-        let mut invalid = model.clone();
-        match case {
-            0 => invalid.sections[0].steel_material = None,
-            1 => invalid.sections[0].steel_material = Some(MaterialId(99)),
-            2 => invalid.sections[0].steel_material = Some(MaterialId(0)),
-            3 => {
-                invalid.materials[3].fy = {
-                    invalid.materials[3].name = "直接鋼材".into();
-                    None
-                }
-            }
-            4..=6 => {
-                if let Some(SectionShape::CftBox { thick, .. }) = &mut invalid.sections[0].shape {
-                    *thick = [0.0, f64::NAN, 101.0][case - 4];
-                }
-            }
-            7 => {
-                if let Some(SectionShape::CftBox { height, .. }) = &mut invalid.sections[0].shape {
-                    *height = 0.0;
-                }
-            }
-            8 => invalid.sections[0].panel_thickness = Some(0.0),
-            _ => unreachable!(),
-        }
-        let error =
-            crate::run_member_design_checks(&invalid, &[], &[], &Default::default()).unwrap_err();
-        assert!(error.contains("接合部 0 採用柱 0"), "case={case}: {error}");
-    }
-    model.sections[0].steel_material = None;
-    model.elements.reverse();
-    for element in &mut model.elements {
-        element.nodes.reverse();
-    }
-    assert!(crate::validate_model_steel_inputs(&model)
-        .unwrap_err()
-        .contains("採用柱 0"));
-}
-
-#[test]
 fn panel_601_missing_selected_steel_column_shape_stops_public_batch() {
     let mut model = panel_758_model(0.0);
     let mut upper = model.sections[0].clone();
@@ -3899,7 +3241,7 @@ fn panel_601_standard_h_requires_single_yield_strength_and_uses_the_product_grad
 
 #[test]
 fn equal_thickness_square_steel_panel_checks_yield_on_both_column_axes() {
-    let mut model = panel_892_model(false, 24_576.0, 235.0);
+    let mut model = panel_892_model(24_576.0, 235.0);
     if let Some(SectionShape::SteelH { height, .. }) = &mut model.sections[1].shape {
         *height = 520.0;
     }
@@ -3926,17 +3268,9 @@ fn equal_thickness_square_steel_panel_checks_yield_on_both_column_axes() {
     );
 }
 
-fn panel_892_model(cft: bool, area_mm2: f64, fy_n_mm2: f64) -> Model {
+fn panel_892_model(area_mm2: f64, fy_n_mm2: f64) -> Model {
     let mut model = panel_758_model(0.0);
-    model.sections[0].shape = Some(if cft {
-        SectionShape::CftBox {
-            height: 400.0,
-            width: 400.0,
-            thick: 16.0,
-            horizontal_thick: 16.0,
-            corner_r: Some(0.0),
-        }
-    } else {
+    model.sections[0].shape = Some({
         SectionShape::SteelBox {
             height: 400.0,
             width: 400.0,
@@ -3960,31 +3294,19 @@ fn panel_892_checks(model: &Model, compression_n: f64, direct: bool) -> Vec<Chec
 }
 
 #[test]
-fn panel_892_actual_positive_area_matches_independent_capacity_for_steel_and_cft() {
-    for cft in [false, true] {
+fn panel_892_actual_positive_area_matches_independent_capacity_for_steel() {
+    {
         for direct in [false, true] {
-            let [compressed_ratio, unreduced_ratio] = if cft {
-                [0.157_318_062_086_381_05, 0.136_241_438_240_943_54]
-            } else {
-                [0.157_849_542_025_862_04, 0.136_701_713_370_135_9]
-            };
+            let [compressed_ratio, unreduced_ratio] =
+                { [0.157_849_542_025_862_04, 0.136_701_713_370_135_9] };
             for (area, compression, expected_n, expected_ratio) in [
                 (5e-10, 5e-8, "0.5000", compressed_ratio),
                 (1e-9, 1e-7, "0.5000", compressed_ratio),
                 (24576.0, 2457600.0, "0.5000", compressed_ratio),
                 (24576.0, 0.0, "0.0000", unreduced_ratio),
-                (
-                    24576.0,
-                    -2457600.0,
-                    if cft { "0.0000" } else { "0.5000" },
-                    if cft {
-                        unreduced_ratio
-                    } else {
-                        compressed_ratio
-                    },
-                ),
+                (24576.0, -2457600.0, { "0.5000" }, { compressed_ratio }),
             ] {
-                let model = panel_892_model(cft, area, 200.0);
+                let model = panel_892_model(area, 200.0);
                 let checks = panel_892_checks(&model, compression, direct);
                 assert_eq!(checks.len(), 2, "{checks:?}");
                 for (index, outcome) in checks.into_iter().enumerate() {
@@ -3992,7 +3314,7 @@ fn panel_892_actual_positive_area_matches_independent_capacity_for_steel_and_cft
                     let expected = if index == 0 { expected_ratio } else { 0.0 };
                     assert!(
                         (result.ratio() - expected).abs() < 1e-12,
-                        "cft={cft}, direct={direct}, A={area}, {result:?}"
+                        "direct={direct}, A={area}, {result:?}"
                     );
                     assert!(result.components[0]
                         .detail
@@ -4001,7 +3323,7 @@ fn panel_892_actual_positive_area_matches_independent_capacity_for_steel_and_cft
             }
             for compression in [4915200.0, 9830400.0] {
                 let checks =
-                    panel_892_checks(&panel_892_model(cft, 24576.0, 200.0), compression, direct);
+                    panel_892_checks(&panel_892_model(24576.0, 200.0), compression, direct);
                 assert_eq!(checks.len(), 2);
                 for result in checks {
                     let result = result.unwrap_checked();
@@ -4016,7 +3338,7 @@ fn panel_892_actual_positive_area_matches_independent_capacity_for_steel_and_cft
 #[test]
 fn panel_892_invalid_area_capacity_and_unrepresentable_ratio_are_skipped_with_reason() {
     let subnormal = f64::from_bits(1);
-    for cft in [false, true] {
+    {
         for direct in [false, true] {
             for (area, fy, compression, reason, expected_count) in [
                 (0.0, 200.0, 0.0, "断面積A", 1),
@@ -4031,13 +3353,13 @@ fn panel_892_invalid_area_capacity_and_unrepresentable_ratio_are_skipped_with_re
                 (24576.0, 200.0, f64::NAN, "軸力は有限値", 2),
                 (24576.0, 200.0, f64::INFINITY, "軸力は有限値", 2),
             ] {
-                let checks = panel_892_checks(&panel_892_model(cft, area, fy), compression, direct);
+                let checks = panel_892_checks(&panel_892_model(area, fy), compression, direct);
                 assert_eq!(checks.len(), expected_count, "{checks:?}");
                 for check in checks {
                     assert!(
                         matches!(check, CheckOutcome::Skipped { reason: ref actual }
                         if actual.contains("接合部 ID 0") && actual.contains(reason)),
-                        "cft={cft}, direct={direct}, A={area}, F={fy}, N={compression}: {check:?}"
+                        "direct={direct}, A={area}, F={fy}, N={compression}: {check:?}"
                     );
                 }
             }
@@ -4047,7 +3369,7 @@ fn panel_892_invalid_area_capacity_and_unrepresentable_ratio_are_skipped_with_re
 
 #[test]
 fn steel_panel_uses_both_signed_column_face_forces() {
-    let model = panel_892_model(false, 24_576.0, 200.0);
+    let model = panel_892_model(24_576.0, 200.0);
     let demand = Some([0.0, 1e8]);
     for ([lower, upper], expected) in [
         ([-3_000_000.0, 3_000_000.0], "0.0000"),

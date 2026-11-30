@@ -1,44 +1,4 @@
-//! 部材の構造種別（RC・S・SRC・CFT）の判定。
-//!
-//! 剛域長の算定式・仕口パネルのモデル化対象・断面検定で用いる式・略算周期の
-//! 構造種別・数量集計の分類は、いずれも「その部材が何造か」で分岐する。判定が
-//! 箇所ごとにずれると、剛域長 0 の接合部にパネルが設けられない、鋼部材が RC の
-//! 検定式で検定される、といった食い違いが生じるため、判定を本モジュールへ
-//! 一元化する。
-//!
-//! # 判定の順序
-//!
-//! 1. 断面形状が**複合断面**なら、その種別で決まる
-//!    - `SrcBeamRect` / `SrcColumnRect` → [`StructureKind::Src`]
-//!    - `CftBox` / `CftPipe` → [`StructureKind::Cft`]
-//! 2. それ以外は**材料の区分**（[`MaterialCategory`]）で決まる
-//!    - `Steel` → [`StructureKind::S`]
-//!    - `Concrete` / `Rebar` → [`StructureKind::Rc`]
-//! 3. 材料が解決できない場合だけ、断面形状の系統で補う（[`shape_default_kind`]）
-//! 4. 断面形状もなければ [`StructureKind::Rc`] とする
-//!
-//! # 断面形状ではなく材料で判定する理由
-//!
-//! 断面形状は見た目であって力学的な性質ではない。H 形のコンクリート部材も、
-//! 矩形断面の鋼部材もありうる。材料の区分で判定すれば、任意の材料と任意の断面の
-//! 組み合わせに対して、どの検定式を適用すべきかが定まる。
-//!
-//! SRC・CFT だけを断面形状で判定するのは、これらが 1 つの材料では表せない
-//! **複合断面**だからである。`SrcBeamRect` / `SrcColumnRect` は内蔵鉄骨のグレードを断面側に持ち、
-//! CFT は `Material::fc` を充填コンクリートの強度として使う。
-//!
-//! # 用途ごとの畳み込み
-//!
-//! 4 種別をそのまま使うのは断面検定と数量集計で、他の用途はより粗い区分へ
-//! 畳み込む。畳み込みは本モジュールのメソッドとして定義し、各所が `matches!` で
-//! 書き下すのを避ける。`SectionShape` にバリアントが増えたとき、追随が必要なのは
-//! [`shape_composite_kind`] の網羅 `match` 1 箇所だけになる。
-//!
-//! | 用途 | 畳み込み |
-//! |---|---|
-//! | 剛域長の算定式・仕口パネルの対象 | [`StructureKind::is_steel_like`]（S・CFT） |
-//! | 略算周期の構造種別 | `StoryStructure`（CFT は SRC へ寄せる） |
-//! | 断面検定の式の選択・数量集計 | 4 種別をそのまま使う |
+//! 材料の区分から部材の構造種別を判定する。
 
 use crate::model::{ElementData, MaterialCategory, Model, Section};
 use crate::section_shape::SectionShape;
@@ -50,10 +10,6 @@ pub enum StructureKind {
     Rc,
     /// 鉄骨造。
     S,
-    /// 鉄骨鉄筋コンクリート造。
-    Src,
-    /// コンクリート充填鋼管造。
-    Cft,
 }
 
 impl StructureKind {
@@ -62,47 +18,12 @@ impl StructureKind {
         match self {
             StructureKind::Rc => "RC",
             StructureKind::S => "S",
-            StructureKind::Src => "SRC",
-            StructureKind::Cft => "CFT",
         }
     }
 
-    /// 鋼系（S・CFT）か。
-    ///
-    /// 剛域長の算定式（S・CFT 造は `D_self/4` を控除しない）と、仕口パネルの
-    /// 対象判定に用いる区分。CFT を S と同じ側へ置くのは、いずれも接合部の
-    /// 剛域長が 0 になり、接合部の有限寸法を剛域で評価しないためである。
+    /// 鉄骨造か。
     pub fn is_steel_like(self) -> bool {
-        matches!(self, StructureKind::S | StructureKind::Cft)
-    }
-}
-
-/// 断面形状が複合断面（SRC・CFT）なら、その構造種別を返す。
-///
-/// 単一材料で表せる形状は `None` を返し、呼び出し側が材料の区分で判定する。
-/// `SectionShape` にバリアントが増えたときに追随が要るのはこの網羅 `match` と
-/// [`shape_default_kind`] だけで、追随を忘れるとコンパイルエラーになる。
-pub fn shape_composite_kind(shape: &SectionShape) -> Option<StructureKind> {
-    match shape {
-        SectionShape::SrcBeamRect { .. } | SectionShape::SrcColumnRect { .. } => {
-            Some(StructureKind::Src)
-        }
-        SectionShape::CftBox { .. } | SectionShape::CftPipe { .. } => Some(StructureKind::Cft),
-        SectionShape::RcBeamRect { .. }
-        | SectionShape::RcColumnRect { .. }
-        | SectionShape::RcColumnCircle { .. }
-        | SectionShape::RcWall { .. }
-        | SectionShape::RcSlab { .. }
-        | SectionShape::SteelH { .. }
-        | SectionShape::SteelBox { .. }
-        | SectionShape::SteelAngle { .. }
-        | SectionShape::SteelChannel { .. }
-        | SectionShape::SteelTee { .. }
-        | SectionShape::SteelPipe { .. }
-        | SectionShape::SteelFlatBar { .. }
-        | SectionShape::SteelRoundBar { .. }
-        | SectionShape::SteelLipChannel { .. }
-        | SectionShape::SteelBuiltH { .. } => None,
+        matches!(self, StructureKind::S)
     }
 }
 
@@ -113,8 +34,6 @@ pub fn shape_composite_kind(shape: &SectionShape) -> Option<StructureKind> {
 /// 意図をよく表すため、材料がないときに限ってこれを既定として採る。
 pub fn shape_default_kind(shape: &SectionShape) -> StructureKind {
     match shape {
-        SectionShape::SrcBeamRect { .. } | SectionShape::SrcColumnRect { .. } => StructureKind::Src,
-        SectionShape::CftBox { .. } | SectionShape::CftPipe { .. } => StructureKind::Cft,
         SectionShape::RcBeamRect { .. }
         | SectionShape::RcColumnRect { .. }
         | SectionShape::RcColumnCircle { .. }
@@ -151,9 +70,6 @@ pub fn structure_kind_of(
     category: Option<MaterialCategory>,
 ) -> StructureKind {
     let shape = sec.and_then(|s| s.shape.as_ref());
-    if let Some(kind) = shape.and_then(shape_composite_kind) {
-        return kind;
-    }
     match category {
         Some(category) => material_structure_kind(category),
         None => shape.map_or(StructureKind::Rc, shape_default_kind),
@@ -209,7 +125,6 @@ mod tests {
             material: None,
             rebar_material: None,
             shear_rebar_material: None,
-            steel_material: None,
             property_basis: Default::default(),
         }
     }
@@ -305,39 +220,6 @@ mod tests {
         assert_eq!(member_structure_kind(&m, &m.elements[0]), StructureKind::Rc);
     }
 
-    /// 複合断面は材料に依らず断面形状で決まる。
-    #[test]
-    fn test_composite_shape_wins_over_material() {
-        let src = SectionShape::SrcColumnRect {
-            b: 700.0,
-            d: 700.0,
-            rebar: rc_column_rebar(),
-            steel_height: 400.0,
-            steel_width: 200.0,
-            steel_web_thick: 8.0,
-            steel_flange_thick: 13.0,
-            steel_manufacture: Default::default(),
-        };
-        let m = model_with(Some(src), MaterialCategory::Steel);
-        assert_eq!(
-            member_structure_kind(&m, &m.elements[0]),
-            StructureKind::Src
-        );
-
-        let cft = SectionShape::CftBox {
-            corner_r: Some(0.0),
-            height: 400.0,
-            width: 400.0,
-            thick: 16.0,
-            horizontal_thick: 16.0,
-        };
-        let m = model_with(Some(cft), MaterialCategory::Concrete);
-        assert_eq!(
-            member_structure_kind(&m, &m.elements[0]),
-            StructureKind::Cft
-        );
-    }
-
     /// 鉄筋は材料としては鋼だが、割り当てた線材は S 造ではない。
     #[test]
     fn test_rebar_is_not_steel_structure() {
@@ -370,19 +252,5 @@ mod tests {
         m.sections[0].material = None;
         m.elements[0].section = None;
         assert_eq!(member_structure_kind(&m, &m.elements[0]), StructureKind::Rc);
-    }
-
-    /// 剛域式・仕口パネルの判定に使う畳み込みは S と CFT を同じ側へ置く。
-    #[test]
-    fn test_steel_like_folds_s_and_cft() {
-        let cases = [
-            (StructureKind::Rc, false),
-            (StructureKind::S, true),
-            (StructureKind::Src, false),
-            (StructureKind::Cft, true),
-        ];
-        for (kind, expected) in cases {
-            assert_eq!(kind.is_steel_like(), expected, "{kind:?}");
-        }
     }
 }

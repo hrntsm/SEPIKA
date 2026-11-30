@@ -356,26 +356,8 @@ impl App {
         let is_seismic_combo = state.as_ref().is_ok_and(|s| {
             s.combination && s.action == sepika_core::load_combo::LoadAction::Seismic
         });
-        let needs_src_wall_gravity = state.as_ref().is_ok_and(|s| {
-            s.combination && s.duration == sepika_core::load_combo::LoadDuration::Short
-        }) && design_model
-            .elements
-            .iter()
-            .any(|e| sepika_core::src_wall_capacity::is_src_wall_candidate(design_model, e));
         let damage_control = self.core.analysis_cfg.rc_damage_control;
-        let needs_other_seismic_gravity = design_model.elements.iter().any(|e| {
-            let sec = e
-                .section
-                .and_then(|id| design_model.sections.get(id.index()));
-            let material = design_model.element_material(e);
-            matches!(
-                sepika_core::structure_kind::structure_kind_of(sec, material.map(|m| m.category)),
-                sepika_core::structure_kind::StructureKind::Src
-                    | sepika_core::structure_kind::StructureKind::Cft
-            )
-        });
-        let needs_gravity = is_seismic_combo && (!damage_control || needs_other_seismic_gravity)
-            || needs_src_wall_gravity;
+        let needs_gravity = is_seismic_combo && !damage_control;
         let selected_combo_name = match self.core.scoped.last_static {
             Some(StaticKey::Combo(index)) => {
                 results.combos.get(index).map(|(name, _)| name.as_str())
@@ -575,17 +557,6 @@ impl App {
             Ok((_, errors)) => Ok(errors),
             Err(reason) => Err(reason.as_str()),
         });
-        let route21 = if load_error.is_none() && gravity_error.is_none() {
-            match self.selected_route21_inputs() {
-                Ok(inputs) => inputs,
-                Err(reason) => {
-                    self.report_error(reason);
-                    return;
-                }
-            }
-        } else {
-            None
-        };
         let frame_report = if frame_design_requested {
             sepika_design_jp::run_member_design_checks(
                 design_model,
@@ -593,8 +564,6 @@ impl App {
                 &results.panel_moments,
                 &sepika_design_jp::MemberDesignCheckOptions {
                     term: self.core.design_term,
-                    girder_column_face_forces: selected_response
-                        .map_or(&[], |response| &response.girder_column_face_forces),
                     rc_beam_qd1_face_forces: selected_response
                         .filter(|_| matches_saved_member_forces)
                         .map_or(&[], |response| &response.girder_column_face_forces),
@@ -612,8 +581,6 @@ impl App {
                         .map_or(&[], |response| &response.steel_panel_column_face_forces),
                     wall_index: wall_index.as_ref(),
                     wall_case: &wall_case,
-                    src_holding_reviewed: self.src_wall_holding_reviewed(is_seismic_combo),
-                    src_wall_gravity_forces: gravity_long_owned.as_deref(),
                     load_terms: load_terms.as_deref(),
                     steel_beam_span_load_terms: verified_member_load_terms,
                     saved_steel_beam_load_terms: saved_beam_input
@@ -629,7 +596,6 @@ impl App {
                     rc_damage_control: self.core.analysis_cfg.rc_damage_control,
                     bond_method: self.core.analysis_cfg.bond_method,
                     qd_method: self.core.analysis_cfg.qd_method,
-                    src_column_route21_shear: route21.as_ref(),
                     long_member_forces,
                     q_simple_by_elem: Some(&q0_by_elem),
                     rc_grouped_beam_q0: Some(&grouped_rc_q0),

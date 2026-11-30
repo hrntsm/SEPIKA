@@ -6,11 +6,11 @@ use super::{
 };
 use crate::geom::vec3::{cross, dot, unit};
 use crate::ids::{ElemId, NodeId};
-use crate::structure_kind::{shape_composite_kind, StructureKind};
+use crate::structure_kind::StructureKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WallSideColumnRole {
-    RcSrcReplacement,
+    RcReplacement,
     InactiveWall,
     Unresolved,
 }
@@ -26,8 +26,6 @@ pub enum WallSideColumnReason {
     InvalidWallGeometry,
     MissingMaterial,
     InvalidPrimaryMaterial,
-    MissingSteelMaterial,
-    InvalidSteelMaterial,
     ShapeUseMismatch,
     ShapeMaterialMismatch,
     ColumnUseRequired,
@@ -106,9 +104,6 @@ fn explicit_structure(
     model: &Model,
 ) -> Result<StructureKind, WallSideColumnReason> {
     let shape = model.element_section(data).and_then(|s| s.shape.as_ref());
-    if let Some(composite) = shape.and_then(shape_composite_kind) {
-        return Ok(composite);
-    }
     let material = model
         .element_material(data)
         .ok_or(WallSideColumnReason::MissingMaterial)?;
@@ -128,56 +123,17 @@ fn member_input_issues(
     model: &Model,
     wall: ElemId,
 ) -> Vec<WallSideColumnIssue> {
-    use crate::section_shape::SectionShape;
     let Some(section) = model.element_section(data) else {
         return Vec::new();
     };
-    let shape = section.shape.as_ref();
     let mut issues = Vec::new();
-    let expected_use = match shape {
-        Some(SectionShape::SrcBeamRect { .. }) => Some(FrameSectionUse::Girder),
-        Some(
-            SectionShape::SrcColumnRect { .. }
-            | SectionShape::CftBox { .. }
-            | SectionShape::CftPipe { .. },
-        ) => Some(FrameSectionUse::Column),
-        _ => section.rc_frame_use(),
-    };
+    let expected_use = section.rc_frame_use();
     if expected_use.is_some_and(|usage| section.frame_use != Some(usage)) {
         issues.push(issue(
             WallSideColumnReason::ShapeUseMismatch,
             vec![wall],
             vec![data.id],
         ));
-    }
-    if !shape.is_some_and(|s| shape_composite_kind(s).is_some()) {
-        return issues;
-    }
-    match model.element_material(data) {
-        None => issues.push(issue(
-            WallSideColumnReason::MissingMaterial,
-            vec![wall],
-            vec![data.id],
-        )),
-        Some(m) if m.category != MaterialCategory::Concrete => issues.push(issue(
-            WallSideColumnReason::ShapeMaterialMismatch,
-            vec![wall],
-            vec![data.id],
-        )),
-        _ => {}
-    }
-    match model.element_steel_material(data) {
-        None => issues.push(issue(
-            WallSideColumnReason::MissingSteelMaterial,
-            vec![wall],
-            vec![data.id],
-        )),
-        Some(m) if m.category != MaterialCategory::Steel => issues.push(issue(
-            WallSideColumnReason::InvalidSteelMaterial,
-            vec![wall],
-            vec![data.id],
-        )),
-        _ => {}
     }
     issues
 }
@@ -218,9 +174,7 @@ impl WallSideColumnIndex {
             let mut record = WallSideColumnWall {
                 wall: wall.id,
                 role: match structure {
-                    Ok(StructureKind::Rc | StructureKind::Src) => {
-                        WallSideColumnRole::RcSrcReplacement
-                    }
+                    Ok(StructureKind::Rc) => WallSideColumnRole::RcReplacement,
                     _ => WallSideColumnRole::Unresolved,
                 },
                 structure: structure.as_ref().ok().copied(),
@@ -289,7 +243,7 @@ impl WallSideColumnIndex {
                                 .issues
                                 .push(issue(reason, vec![wall.id], vec![member.id]))
                         }
-                        Ok(kind) if !frame_compatible(record.structure, kind, false) => {
+                        Ok(kind) if !frame_compatible(record.structure, kind) => {
                             record.issues.push(issue(
                                 WallSideColumnReason::FrameMaterialMismatch,
                                 vec![wall.id],
@@ -356,7 +310,7 @@ impl WallSideColumnIndex {
                                 .issues
                                 .push(issue(reason, vec![wall.id], vec![candidate.id]))
                         }
-                        Ok(kind) if !frame_compatible(record.structure, kind, true) => {
+                        Ok(kind) if !frame_compatible(record.structure, kind) => {
                             binding.issues.push(issue(
                                 WallSideColumnReason::FrameMaterialMismatch,
                                 vec![wall.id],
@@ -385,7 +339,7 @@ impl WallSideColumnIndex {
                 .iter()
                 .filter(|b| {
                     b.column == column
-                        && b.role == WallSideColumnRole::RcSrcReplacement
+                        && b.role == WallSideColumnRole::RcReplacement
                         && b.issues.is_empty()
                 })
                 .collect();
@@ -421,7 +375,7 @@ impl WallSideColumnIndex {
         self.bindings.iter().filter(move |b| b.wall == wall)
     }
 
-    /// 有効な RC/SRC 置換壁の接続を返す。不正候補や非平行共有は関連 ID 付きで拒否する。
+    /// 有効な RC 置換壁の接続を返す。不正候補や非平行共有は関連 ID 付きで拒否する。
     pub fn replacement_bindings(
         &self,
         column: ElemId,
@@ -440,8 +394,6 @@ impl WallSideColumnIndex {
                         WallSideColumnReason::MissingMaterial
                             | WallSideColumnReason::InvalidPrimaryMaterial
                             | WallSideColumnReason::ShapeMaterialMismatch
-                            | WallSideColumnReason::MissingSteelMaterial
-                            | WallSideColumnReason::InvalidSteelMaterial
                             | WallSideColumnReason::DuplicateColumns
                     );
                 if blocks && !issues.contains(entry) {
@@ -454,7 +406,7 @@ impl WallSideColumnIndex {
         }
         Ok(bindings
             .into_iter()
-            .filter(|b| b.role == WallSideColumnRole::RcSrcReplacement)
+            .filter(|b| b.role == WallSideColumnRole::RcReplacement)
             .collect())
     }
 
@@ -486,7 +438,7 @@ impl WallSideColumnIndex {
         if !issues.is_empty() {
             return Err(issues);
         }
-        if record.role == WallSideColumnRole::RcSrcReplacement {
+        if record.role == WallSideColumnRole::RcReplacement {
             Ok(bindings)
         } else {
             Ok(Vec::new())
@@ -537,14 +489,8 @@ impl WallSideColumnIndex {
     }
 }
 
-fn frame_compatible(wall: Option<StructureKind>, member: StructureKind, column: bool) -> bool {
-    match wall {
-        Some(StructureKind::Rc | StructureKind::Src) => {
-            matches!(member, StructureKind::Rc | StructureKind::Src)
-                || (column && member == StructureKind::Cft)
-        }
-        _ => true,
-    }
+fn frame_compatible(wall: Option<StructureKind>, member: StructureKind) -> bool {
+    wall != Some(StructureKind::Rc) || member == StructureKind::Rc
 }
 
 #[cfg(test)]

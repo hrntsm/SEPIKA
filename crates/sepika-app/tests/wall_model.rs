@@ -229,7 +229,6 @@ fn wall_bay_model() -> Model {
         material: Some(MaterialId(1)),
         rebar_material: Some(MaterialId(2)),
         shear_rebar_material: Some(MaterialId(2)),
-        steel_material: None,
         property_basis: Default::default(),
     });
     // 壁と四周の構造種別が一致しなければ耐震要素として扱えないため、周辺架構もRCとする。
@@ -343,7 +342,6 @@ fn wall_bay_model() -> Model {
         material: Some(MaterialId(1)),
         rebar_material: Some(MaterialId(2)),
         shear_rebar_material: Some(MaterialId(2)),
-        steel_material: None,
         property_basis: Default::default(),
     });
     for sec in model.sections.iter_mut().take(2) {
@@ -387,8 +385,6 @@ fn wall_bay_model() -> Model {
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(5), NodeId(4)],
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: Some(sepika_core::model::WallDlSupport::HeightMidpoint),
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
@@ -417,8 +413,6 @@ fn wall_bay_model() -> Model {
     });
     // 面荷重ゼロだけの入力では仕上げ・増打ちの自重算入漏れを検出できない。
     model.wall_plates.push(WallPlate {
-        src_wall_detailing_confirmed: false,
-        src_steel_plate: None,
         dl_support: None,
         self_weight_shares: Vec::new(),
         id: WallPlateId(1),
@@ -669,73 +663,6 @@ fn circular_side_column_shear_section_runs_analysis() {
         app.core.scoped.last_error
     );
     assert!(app.core.scoped.results.is_some());
-}
-
-#[test]
-fn rotated_src_and_cft_side_columns_run_linear_analysis() {
-    for cft in [false, true] {
-        let mut app = wall_bay_app();
-        let rebar = app.core.model.sections[3]
-            .shape
-            .as_ref()
-            .unwrap()
-            .rect_column_rebar()
-            .unwrap()
-            .clone();
-        let shape = if cft {
-            SectionShape::CftBox {
-                corner_r: Some(32.0),
-                height: 700.0,
-                width: 500.0,
-                thick: 20.0,
-                horizontal_thick: 20.0,
-            }
-        } else {
-            SectionShape::SrcColumnRect {
-                b: 500.0,
-                d: 700.0,
-                rebar,
-                steel_height: 400.0,
-                steel_width: 250.0,
-                steel_web_thick: 12.0,
-                steel_flange_thick: 20.0,
-                steel_manufacture: Default::default(),
-            }
-        };
-        let old = app.core.model.sections[3].clone();
-        let mut section = shape.to_section(old.id, old.name.clone());
-        section.frame_use = old.frame_use;
-        section.floor = old.floor;
-        section.material = old.material;
-        section.rebar_material = old.rebar_material;
-        section.shear_rebar_material = old.shear_rebar_material;
-        section.steel_material = Some(MaterialId(0));
-        app.core.model.sections[3] = section;
-        if cft {
-            let mut material = app.core.model.materials[0].clone();
-            material.id = MaterialId(app.core.model.materials.len() as u32);
-            material.fc = Some(30.0);
-            material.category = MaterialCategory::Concrete;
-            material.name = "Fc30".into();
-            material.young = sepika_core::section_shape::concrete_young_modulus(30.0);
-            material.density = 2.4e-9;
-            app.core.model.sections[3].material = Some(material.id);
-            app.core.model.materials.push(material);
-        }
-        for e in &mut app.core.model.elements {
-            if e.section == Some(SectionId(3)) {
-                e.local_axis.ref_vector = [0.8, 0.6, 0.0];
-            }
-        }
-        app.run_preparation();
-        app.run_static_all();
-        assert!(
-            app.core.scoped.last_error.is_none(),
-            "CFT={cft}: {:?}",
-            app.core.scoped.last_error
-        );
-        assert!(app.core.scoped.results.is_some());
-    }
 }
 
 #[test]

@@ -57,7 +57,6 @@ pub use crate::material_strength::{
 };
 
 pub(crate) use allowable::*;
-pub(crate) use column::interp_ma;
 use column::long_term_shear::LongTermColumnShearCheck;
 pub(crate) use column::long_term_shear::{recovered_long_shear_detail, shear_check_result};
 pub(crate) use design_shear::*;

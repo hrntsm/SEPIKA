@@ -23,8 +23,6 @@ use sepika_core::units::ConcreteClass;
 /// RC 規準 15 条の割増係数 κA の区分に対応する:
 /// 十字形（4方向に梁）/ T字形（3方向）/ ト字形（2方向・通り直交）/ L字形（2方向・隅角）。
 ///
-/// SRC 造柱梁接合部（[`crate::srrc::panel_zone`]）の接合部形状係数 jδ の区分
-/// にも流用する。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JointShape {
     /// 十字形（4方向に梁が取り付く）。κA = 10

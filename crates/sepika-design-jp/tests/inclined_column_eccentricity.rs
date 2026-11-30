@@ -835,8 +835,6 @@ fn rotated_column_with_an_isotropic_section_needs_evaluation_when_a_wing_wall_ch
     model.add_enclosed_wall_plate_from_nodes(
         &boundary,
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: sepika_core::ids::WallPlateId(0),
@@ -931,8 +929,6 @@ fn d_value_entry_points_hold_when_an_unexpanded_wall_plane_is_diagonal() {
     let plate_id = model.add_enclosed_wall_plate_from_nodes(
         &boundary,
         WallPlate {
-            src_wall_detailing_confirmed: false,
-            src_steel_plate: None,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: sepika_core::ids::WallPlateId(0),
@@ -1139,8 +1135,6 @@ fn coupled_rigidity_reports_the_layer_and_failed_identification_condition() {
     let mut invalid_wall = unrestrained_base.clone();
     invalid_wall.stress_cfg.misc_wall_n = Some(2.0);
     invalid_wall.wall_plates.push(WallPlate {
-        src_wall_detailing_confirmed: false,
-        src_steel_plate: None,
         dl_support: None,
         self_weight_shares: Vec::new(),
         id: sepika_core::ids::WallPlateId(0),
