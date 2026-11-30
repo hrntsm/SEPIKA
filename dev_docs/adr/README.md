@@ -254,6 +254,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0188](0188-planar-lumped-mass-single-diaphragm.md) | accepted | 二次元質点系の自動生成は各階一剛床とし、線形せん断型は層 Q/δ を用いる |
 | [0189](0189-member-torsion-outside-design-checks.md) | accepted | 材軸ねじりを部材検定の対象にしない |
 | [0190](0190-remove-linear-timehistory-restart.md) | accepted | 立体線形時刻歴の途中保存・再開を廃止し、全区間の完了結果を保存する |
+| [0191](0191-pushover-load-increments-only.md) | accepted | 増分解析はAi分布に基づく荷重増分に限る |
 
 ## 規約
 
