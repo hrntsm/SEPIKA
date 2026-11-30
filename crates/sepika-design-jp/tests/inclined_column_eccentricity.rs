@@ -3,8 +3,7 @@ use sepika_core::dof::{Dof, Dof6Mask};
 use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId, StoryId};
 use sepika_core::model::{
     Constraint, ElementKind, EndCondition, FrameSectionUse, LoadCaseKind, MaterialCategory,
-    MemberLoad, MemberLoadKind, NodalLoad, Story, WallAttr, WallOpening, WallPlate, WallPlateShape,
-    ZoneSource,
+    MemberLoad, MemberLoadKind, NodalLoad, Story, WallAttr, WallOpening, WallPlate, ZoneSource,
 };
 use sepika_core::section_shape::SectionShape;
 use sepika_design_jp::secondary::eccentricity::{
@@ -838,7 +837,6 @@ fn rotated_column_with_an_isotropic_section_needs_evaluation_when_a_wing_wall_ch
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: sepika_core::ids::WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: Some(SectionId(1)),
             opening_area: 0.0,
             opening_weight: 0.0,
@@ -932,7 +930,6 @@ fn d_value_entry_points_hold_when_an_unexpanded_wall_plane_is_diagonal() {
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: sepika_core::ids::WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: Some(SectionId(1)),
             opening_area: 0.0,
             opening_weight: 0.0,
@@ -1100,72 +1097,6 @@ fn stored_and_unrecorded_rigidity_reject_stories_without_a_layer() {
                 "{reason}"
             );
         }
-    }
-}
-
-#[test]
-fn coupled_rigidity_reports_the_layer_and_failed_identification_condition() {
-    let model = three_column_rigid_floor([2400.0, 3200.0]);
-    let mut no_floor = model.clone();
-    no_floor.constraints.clear();
-    let mut many_layers = model.clone();
-    many_layers
-        .stories
-        .push(Story::new(StoryId(2), "R".into(), Some(6000.0), Some(0.0)));
-    let mut with_spring = model.clone();
-    with_spring.nodes[1].support_spring = Some([1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
-    let mut multiple_floors = model.clone();
-    multiple_floors
-        .constraints
-        .push(Constraint::rigid_diaphragm(TOP, NodeId(3), Vec::new()));
-    let mut active_set = model.clone();
-    active_set.stress_cfg.tension_only_iteration = true;
-    let mut section = active_set.sections[0].clone();
-    section.id = SectionId(2);
-    section.name = "ブレース断面".into();
-    section.frame_use = Some(FrameSectionUse::Brace);
-    active_set.sections.push(section);
-    let mut brace = active_set.elements[1].clone();
-    brace.id = ElemId(3);
-    brace.kind = ElementKind::Brace { tension_only: true };
-    brace.section = Some(SectionId(2));
-    active_set.elements.push(brace);
-    let mut unrestrained_base = model;
-    unrestrained_base.nodes[0].restraint.set_free(Dof::Rz);
-    let mut invalid_wall = unrestrained_base.clone();
-    invalid_wall.stress_cfg.misc_wall_n = Some(2.0);
-    invalid_wall.wall_plates.push(WallPlate {
-        dl_support: None,
-        self_weight_shares: Vec::new(),
-        id: sepika_core::ids::WallPlateId(0),
-        shape: WallPlateShape::Attached {
-            anchor: sepika_core::model::RegionAnchor::FloorRegion {
-                nodes: [NodeId(0), NodeId(2)],
-            },
-            extent: None,
-        },
-        section: None,
-        opening_area: f64::NAN,
-        opening_weight: 0.0,
-        openings: Vec::new(),
-        loads: Vec::new(),
-        slit: Default::default(),
-    });
-    for (changed, expected) in [
-        (no_floor, "単一剛床"),
-        (many_layers, "全1層"),
-        (with_spring, "支持ばね"),
-        (multiple_floors, "剛床が複数"),
-        (active_set, "活動状態が加力によって変わります"),
-        (unrestrained_base, "面内移動・回転が固定されていません"),
-        (invalid_wall, "n倍法: 壁0: 開口面積が不正です"),
-    ] {
-        let reason =
-            story_rigidity_requiring_coupled_analysis(&changed, TOP, [None; 2]).unwrap_err();
-        assert!(
-            reason.contains("階1") && reason.contains(expected),
-            "{reason}"
-        );
     }
 }
 

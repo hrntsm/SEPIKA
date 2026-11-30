@@ -76,7 +76,7 @@ impl EditCommand for AddLoadCase {
     }
 }
 
-/// 荷重ケース削除。先端荷重の参照を取り除き、残るケース ID を詰める。
+/// 荷重ケース削除。残るケース ID を詰める。
 pub struct DeleteLoadCase {
     pub id: LoadCaseId,
 }
@@ -89,25 +89,13 @@ impl EditCommand for DeleteLoadCase {
         {
             return Box::new(Noop);
         }
-        let tip_loads: Vec<_> = model
-            .slabs
-            .iter()
-            .map(|slab| slab.tip_loads.clone())
-            .collect();
-        for slab in &mut model.slabs {
-            slab.tip_loads.retain(|load| load.case != self.id);
-        }
         let old = model.load_cases.remove(idx);
         shift_load_case_ids(model, |id| {
             if id.0 > self.id.0 {
                 id.0 -= 1;
             }
         });
-        Box::new(InsertLoadCase {
-            index: idx,
-            old,
-            tip_loads,
-        })
+        Box::new(InsertLoadCase { index: idx, old })
     }
 
     fn label(&self) -> &str {
@@ -115,16 +103,15 @@ impl EditCommand for DeleteLoadCase {
     }
 }
 
-/// 荷重ケース削除の Undo。先端荷重の設定も元に戻す。
+/// 荷重ケース削除の Undo。
 pub struct InsertLoadCase {
     pub index: usize,
     pub old: sepika_core::model::LoadCase,
-    pub tip_loads: Vec<Vec<sepika_core::model::SlabTipLoad>>,
 }
 
 impl EditCommand for InsertLoadCase {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        if self.index > model.load_cases.len() || self.tip_loads.len() != model.slabs.len() {
+        if self.index > model.load_cases.len() {
             return Box::new(Noop);
         }
         let id = LoadCaseId(self.index as u32);
@@ -133,9 +120,6 @@ impl EditCommand for InsertLoadCase {
                 case.0 += 1;
             }
         });
-        for (slab, loads) in model.slabs.iter_mut().zip(&self.tip_loads) {
-            slab.tip_loads = loads.clone();
-        }
         let mut old = self.old.clone();
         old.id = id;
         model.load_cases.insert(self.index, old);
@@ -172,11 +156,6 @@ fn shift_load_case_ids(model: &mut Model, mut f: impl FnMut(&mut LoadCaseId)) {
     for combo in &mut model.combinations {
         for (lcid, _) in &mut combo.terms {
             f(lcid);
-        }
-    }
-    for slab in &mut model.slabs {
-        for load in &mut slab.tip_loads {
-            f(&mut load.case);
         }
     }
 }
@@ -335,11 +314,9 @@ impl EditCommand for AssignSlabToFloorPlateRegion {
             assignment: sepika_core::model::PlateAssignment::Plate(new_id),
             slab: Some(sepika_core::model::Slab {
                 id: new_id,
-                shape: sepika_core::model::SlabShape::Enclosed,
                 plate: self.plate.clone(),
                 reference_story: None,
                 vertical_eccentricity_mm: None,
-                tip_loads: Vec::new(),
             }),
             region_refs: Vec::new(),
         }

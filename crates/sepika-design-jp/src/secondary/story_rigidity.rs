@@ -11,7 +11,6 @@ use sepika_solver::statics::linear::{StaticOnce, StoryRigidityEvaluation};
 
 pub use sepika_solver::statics::linear::RigidFloorStoryRigidity;
 
-use super::eccentricity::{diagonal_misc_wall, has_misc_wall};
 use super::eccentricity_analysis::validate_rigidity_column_axes;
 use super::story_columns::story_layer;
 
@@ -169,9 +168,6 @@ fn evaluation_master(model: &Model, story: StoryId) -> Result<NodeId, String> {
             }
             _ => return Err("層上端の単一剛床と固定された層下端以外に節点拘束があります".into()),
         }
-    }
-    if model.stress_cfg.misc_wall_n.is_some() && has_misc_wall(model, story)? {
-        return Err("n倍法の自立壁の付加剛性を剛床応答に組み込めません".into());
     }
     for element in &model.elements {
         match element.kind {
@@ -417,16 +413,6 @@ fn coupling_indicator_from_expanded(
     story: StoryId,
 ) -> Result<CouplingIndicator, String> {
     validate_rigidity_node_ids(model).map_err(|reason| evaluation_error(story, reason))?;
-    if model.stress_cfg.misc_wall_n.is_some() {
-        if let Some(wall) =
-            diagonal_misc_wall(model, story).map_err(|reason| evaluation_error(story, reason))?
-        {
-            return Ok(CouplingIndicator::Candidate(format!(
-                "付加剛性を持つ自立壁{}がX/Y両方向に傾いています",
-                wall.0
-            )));
-        }
-    }
     let connected = std::cell::OnceCell::new();
     let component = |nodes: &[NodeId]| match connected.get_or_init(|| {
         connected_components_in_layer(model, story, |node| node.restraint != Dof6Mask::FIXED, true)

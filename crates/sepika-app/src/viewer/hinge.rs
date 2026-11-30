@@ -2286,7 +2286,7 @@ mod tests {
         use sepika_core::dof::Dof6Mask;
         use sepika_core::ids::{NodeId, WallPlateId, WallRegionId};
         use sepika_core::model::{
-            ElementData, EndCondition, LocalAxis, Node, WallPlate, WallPlateShape, WallRegion,
+            ElementData, EndCondition, LocalAxis, Node, WallPlate, WallRegion,
         };
 
         let node = |id: NodeId, coord: [f64; 3]| Node {
@@ -2350,7 +2350,6 @@ mod tests {
                 dl_support: None,
                 self_weight_shares: Vec::new(),
                 id: WallPlateId(0),
-                shape: WallPlateShape::Enclosed,
                 section: Some(SectionId(2)),
                 opening_area: 0.0,
                 opening_weight: 0.0,

@@ -81,7 +81,6 @@ pub fn with_plate(wall: bool, kinds: [ElementKind; 4]) -> Model {
     if wall {
         model.wall_plates.push(WallPlate {
             id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: None,
             opening_area: 0.,
             opening_weight: 0.,
@@ -97,14 +96,12 @@ pub fn with_plate(wall: bool, kinds: [ElementKind; 4]) -> Model {
     } else {
         model.slabs.push(Slab {
             id: SlabId(0),
-            shape: SlabShape::Enclosed,
             plate: SlabPlate {
                 loads,
                 ..Default::default()
             },
             reference_story: None,
             vertical_eccentricity_mm: None,
-            tip_loads: vec![],
         });
         model.floor_assignment_regions.regions[0].assignment = PlateAssignment::Plate(SlabId(0));
         model.floor_regions[0].slab_ids = vec![SlabId(0)];

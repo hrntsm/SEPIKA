@@ -1866,9 +1866,7 @@ mod beam_placement_tests {
 mod wall_expanded_view_model_tests {
     use super::*;
     use sepika_core::ids::{NodeId, SectionId, WallPlateId, WallRegionId};
-    use sepika_core::model::{
-        ElementKind, Model, Node, Section, WallPlate, WallPlateShape, WallRegion,
-    };
+    use sepika_core::model::{ElementKind, Model, Node, Section, WallPlate, WallRegion};
 
     fn node(id: u32, x: f64, y: f64, z: f64) -> Node {
         Node {
@@ -1932,7 +1930,6 @@ mod wall_expanded_view_model_tests {
                 dl_support: None,
                 self_weight_shares: Vec::new(),
                 id: WallPlateId(0),
-                shape: WallPlateShape::Enclosed,
                 section: Some(SectionId(0)),
                 opening_area: 0.0,
                 opening_weight: 0.0,

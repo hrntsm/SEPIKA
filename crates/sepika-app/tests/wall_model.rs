@@ -5,7 +5,7 @@
 //! # 目的
 //!
 //! 実フィクスチャ（`tests/fixtures/full_model.ovika`、`full_model.rs`）には壁要素が 0 件で、
-//! 壁関連の機能（`WallAttr` の開口低減・自重、取り付く壁版の自重配分）は
+//! 壁関連の機能（`WallAttr` の開口低減・自重）は
 //! いずれも単体テストでしか検証されていない。`Model.floor_regions`（26 件）を
 //! 巻き込まない**独立した壁専用フィクスチャ**として、耐震壁 1 パネル＋フレーム外雑壁
 //! 1 本を含む最小の立体架構を用意し、`App` の全解析入口を通した代表スカラを
@@ -63,9 +63,8 @@ use sepika_app::app::{App, StaticCaseKey};
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId, WallPlateId};
 use sepika_core::model::{
-    AreaLoad, ElementData, ElementKind, EndCondition, ForceRegime, FrameSectionUse, LoadTransfer,
-    LocalAxis, Material, MaterialCategory, Model, NodalLoad, Node, RegionAnchor, RigidZone,
-    Section, WallOpening, WallPlate, WallPlateShape,
+    ElementData, ElementKind, EndCondition, ForceRegime, FrameSectionUse, LocalAxis, Material,
+    MaterialCategory, Model, NodalLoad, Node, RigidZone, Section, WallOpening, WallPlate,
 };
 use sepika_core::section_shape::{RcBeamRebar, RcRectColumnRebar, SectionShape};
 use sepika_core::wall_region_rebuild::rebuild_wall_regions;
@@ -135,7 +134,7 @@ fn static_res_for(app: &App, key: StaticCaseKey) -> &sepika_solver::statics::lin
 /// 壁 1 パネル＋雑壁 1 本を含む、柱 4 本・梁 8 本の 1 スパン立体架構。
 fn wall_bay_model() -> Model {
     let mut model = Model {
-        stories: [0.0, 3000.0, 6000.0]
+        stories: [0.0, 3000.0]
             .into_iter()
             .enumerate()
             .map(|(i, fl)| {
@@ -318,32 +317,6 @@ fn wall_bay_model() -> Model {
         fc: None,
         fy: Some(345.0),
     });
-    model.sections.push(Section {
-        frame_use: Some(FrameSectionUse::Wall),
-        id: SectionId(5),
-        name: "パラペット t120".into(),
-        area: 120.0 * 900.0,
-        iy: 1.0e8,
-        iz: 1.0e8,
-        j: 1.0e8,
-        depth: 900.0,
-        width: 120.0,
-        as_y: 1.0e4,
-        as_z: 1.0e4,
-        floor: None,
-        panel_thickness: None,
-        thickness: Some(120.0),
-        shape: Some(SectionShape::RcWall {
-            thickness: 120.0,
-            pwh_ratio: Some(0.0025),
-            pwv_ratio: Some(0.0025),
-            ps: 0.0025,
-        }),
-        material: Some(MaterialId(1)),
-        rebar_material: Some(MaterialId(2)),
-        shear_rebar_material: Some(MaterialId(2)),
-        property_basis: Default::default(),
-    });
     for sec in model.sections.iter_mut().take(2) {
         sec.material = Some(MaterialId(0));
     }
@@ -388,7 +361,6 @@ fn wall_bay_model() -> Model {
             dl_support: Some(sepika_core::model::WallDlSupport::HeightMidpoint),
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: Some(SectionId(2)),
             opening_area: 0.0,
             opening_weight: 0.0,
@@ -401,39 +373,6 @@ fn wall_bay_model() -> Model {
             slit: Default::default(),
         },
     );
-
-    // 屋上パラペットの階帯上端を覆う階レベルを明示する（未定義端帯は推測しない）。
-    model.nodes.push(Node {
-        id: NodeId(model.nodes.len() as u32),
-        coord: [0.0, 0.0, 6000.0],
-        restraint: Dof6Mask::FREE,
-        mass: None,
-        story: None,
-        support_spring: None,
-    });
-    // 面荷重ゼロだけの入力では仕上げ・増打ちの自重算入漏れを検出できない。
-    model.wall_plates.push(WallPlate {
-        dl_support: None,
-        self_weight_shares: Vec::new(),
-        id: WallPlateId(1),
-        shape: WallPlateShape::Attached {
-            anchor: RegionAnchor::Line {
-                nodes: [NodeId(6), NodeId(7)],
-                span: [0.0, 1.0],
-                transfer: LoadTransfer::Columns,
-            },
-            extent: Some([900.0, 900.0]),
-        },
-        section: Some(SectionId(5)),
-        opening_area: 0.0,
-        opening_weight: 0.0,
-        openings: vec![],
-        loads: vec![AreaLoad {
-            kind: "仕上げ".into(),
-            value: 3.0e-4,
-        }],
-        slit: Default::default(),
-    });
 
     let report = rebuild_wall_regions(&mut model);
     assert_eq!(report.regions, 4, "1 スパンの 4 鉛直構面すべてが検出される");
@@ -473,14 +412,6 @@ fn wall_bay_app() -> App {
     let mut app = App::default();
     app.core.analysis_cfg.threads = 1;
     app.core.model = wall_bay_model();
-    // 単層の構造解析例には未定義上端帯の屋上突出壁を含めない。
-    // Attachedの実帯・質量は独立多層fixtureで照合する。
-    app.core
-        .model
-        .wall_plates
-        .retain(|p| p.id != WallPlateId(1));
-    app.core.model.nodes.retain(|n| n.coord[2] != 6000.0);
-    app.core.model.stories.truncate(2);
     // 既定のSteelFrameではRC壁のDs表を通らないため、架構種別を明示する。
     app.core.design_frame = sepika_design_jp::secondary::holding_capacity::FrameType::RcWall;
     app
@@ -797,7 +728,7 @@ fn wall_fixture_closed_columns_keep_real_properties_and_four_panel_connections()
             ends
         );
     }
-    assert_eq!(model.wall_plates.len(), 2);
+    assert_eq!(model.wall_plates.len(), 1);
     assert_eq!(
         model
             .elements
@@ -1035,7 +966,6 @@ fn enclosed_wall_shortens_period_with_equal_x_mass() {
     });
     assert_eq!(model.wall_plates.len(), 1);
     assert_eq!(model.wall_plates[0].id, WallPlateId(0));
-    assert_eq!(model.wall_plates[0].shape, WallPlateShape::Enclosed);
 
     let mut without_wall = wall_bay_app();
     without_wall.core.analysis_cfg.mass_method = MassMethod::LumpedOnly;

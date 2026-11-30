@@ -8,24 +8,14 @@
 //!    明示した仮定の上に成り立つ（精算＝マスター節点 3×3 剛性は
 //!    [`crate::secondary::eccentricity_analysis`] を参照）。
 //!
-//! さらに雑壁（フレーム外の壁）の剛性を n 倍法で等価剛性要素へ換算し、剛心・
-//! ねじり剛性へ寄与させる層（`misc_wall_stiffness` / `append_misc_wall_stiffnesses`）
-//! を末尾に持つ。
-//!
 //! **方向の扱い（★最重要）:** 剛心座標は方向別 D 値で重み付けする。
 //! `Xs = Σ(Dy·x)/ΣDy`, `Ys = Σ(Dx·y)/ΣDx`。単一 D 値で済むのは対称架構のみ。
 
 mod core;
-mod misc_wall;
 mod model_extract;
 
 pub(super) use core::eccentricity_with_stiffness;
 pub use core::{center_of_rigidity, d_value, eccentricity, ColumnStiffness, Eccentricity};
-pub(super) use misc_wall::diagonal_misc_wall;
-pub use misc_wall::{
-    append_misc_wall_stiffnesses, has_misc_wall, misc_wall_stiffness, misc_wall_stiffnesses,
-    sum_column_area, MiscWallStiffness,
-};
 pub use model_extract::{
     center_of_mass, column_stiffnesses, story_centers, story_eccentricity, StoryCenters,
 };

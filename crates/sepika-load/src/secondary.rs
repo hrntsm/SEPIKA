@@ -149,16 +149,8 @@ pub fn coverage_covers_full(cover: &[SegmentCoverage], len: f64, tol: f64) -> bo
 
 /// 線分 `p0`→`p1` を覆う大梁の区間を、線分に沿った順で返す。
 ///
-/// 取り付き領域の取付き線のように、**主架構の上に載る線分**を実際の梁へ割り付けるために使う。
-/// 取付き線の両端は領域が参照する節点だが、その間の大梁が中間節点で分割されていると、
-/// 節点対の完全一致では梁が見つからない。ここでは幾何で覆いを求めるため、分割の有無に依らない。
-///
-/// 判定は次のとおり。梁の両端が線分の直線上（直交距離 `tol` 以内）にあり、線分方向への
-/// 射影が線分と重なる梁を集め、重なり区間を返す。線分に載っていない梁・重なりが
-/// `tol` 以下の梁は返さない。返り値は線分の始点側から並ぶ。
-///
-/// **覆いが線分の全長に満たない場合もそのまま返す**（呼び出し側が全長を覆えたかを判断し、
-/// 覆えないぶんの荷重の行き先を決める）。
+/// 梁端から線分の直線までの距離が `tol` [mm] 以下で、重なりが `tol` を超える区間が対象。
+/// 中間節点で分割された梁も対象とし、被覆が線分の全長に満たなくても返す。
 pub fn beams_along_segment(
     model: &Model,
     p0: [f64; 3],
@@ -237,21 +229,6 @@ pub fn node_connected_flags(model: &Model) -> Vec<bool> {
         }
     }
     connected
-}
-
-pub(crate) fn validate_plate_nodal_receiver(
-    model: &Model,
-    node: sepika_core::ids::NodeId,
-) -> Result<(), String> {
-    let point = model
-        .node(node)
-        .ok_or_else(|| format!("支持節点 {} がありません", node.0))?;
-    if model.elements.iter().any(|elem| elem.nodes.contains(&node)) {
-        return Ok(());
-    }
-    let (elem, _) = beam_span_position(model, point.coord, SPAN_TOL_MM)
-        .ok_or_else(|| format!("支持節点 {} の実際の荷重支持先が欠落しています", node.0))?;
-    validate_girder_receiver(model, elem)
 }
 
 pub(crate) fn validate_girder_receiver(model: &Model, elem: ElemId) -> Result<(), String> {

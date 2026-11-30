@@ -487,11 +487,7 @@ fn draw_wall_plates_modeling_with_view(
             present.push(class);
         }
         let poly: Vec<egui::Pos2> = coords.iter().copied().map(|c| proj.project(c)).collect();
-        if super::scene::plate_fill_is_valid(model, plate) {
-            draw_polygon_shape(painter, poly, class.color(), true);
-        } else {
-            draw_polygon_outline(painter, poly, class.color());
-        }
+        draw_polygon_shape(painter, poly, class.color(), true);
     }
 }
 
@@ -769,21 +765,6 @@ fn draw_wall_polygon(
         return;
     }
     draw_polygon_shape(painter, poly, color, dashed);
-}
-
-/// 面の多角形の輪郭だけを破線で描く（塗りが破綻する形状用）。
-fn draw_polygon_outline(painter: &egui::Painter, poly: Vec<egui::Pos2>, color: egui::Color32) {
-    if poly.len() < 3 {
-        return;
-    }
-    let mut ring = poly;
-    ring.push(ring[0]);
-    painter.extend(egui::Shape::dashed_line(
-        &ring,
-        egui::Stroke::new(1.5_f32, color),
-        6.0,
-        4.0,
-    ));
 }
 
 /// 面の多角形を、モデル化図の書式（塗り＋実線／破線の輪郭）で描く。
@@ -1875,107 +1856,6 @@ mod tests {
             classify(&wall, &model, ModelingAnalysis::Static),
             ModelClass::WallMisc
         );
-    }
-
-    #[test]
-    fn 壁版idごとのモデル化分類と色は剛性算入の有無を保持する() {
-        use sepika_core::ids::WallPlateId;
-        use sepika_core::model::{LoadTransfer, RegionAnchor, WallPlate, WallPlateShape};
-
-        let (mut model, _) = wall_model(100.0);
-        model.wall_plates = [
-            (0, Some(SectionId(0)), [0.0, 1.0]),
-            (1, None, [0.0, 1.0]),
-            (2, Some(SectionId(0)), [0.0, 0.5]),
-        ]
-        .into_iter()
-        .map(|(id, section, span)| WallPlate {
-            id: WallPlateId(id),
-            shape: WallPlateShape::Attached {
-                anchor: RegionAnchor::Line {
-                    nodes: [NodeId(0), NodeId(1)],
-                    span,
-                    transfer: LoadTransfer::Anchor,
-                },
-                extent: Some([1000.0, 1000.0]),
-            },
-            section,
-            self_weight_shares: vec![],
-            opening_area: 0.0,
-            opening_weight: 0.0,
-            openings: vec![],
-            loads: vec![],
-            slit: Default::default(),
-            dl_support: None,
-        })
-        .collect();
-        assert_eq!(
-            sepika_element::wall::misc_wall::misc_stiffness_wall_plates(&model),
-            vec![WallPlateId(0)]
-        );
-
-        let mut app = App::default();
-        app.ui.view.show_floor_secondary = true;
-        let camera = super::super::CameraState::default();
-        let projector = Projector::new([0.0; 3], &camera, 0.1, [300.0, 300.0]);
-        let coords: Vec<_> = model.nodes.iter().map(|node| node.coord).collect();
-        for (id, expected_class, expected_color, expected_label) in [
-            (
-                0,
-                ModelClass::WallMisc,
-                egui::Color32::from_rgb(0xD9, 0x77, 0x06),
-                "フレーム内雑壁(周辺部材へ剛性算入)",
-            ),
-            (
-                1,
-                ModelClass::WallPlateNoStiffness,
-                egui::Color32::from_rgb(0x78, 0x71, 0x6C),
-                "剛性算入なしの壁版",
-            ),
-            (
-                2,
-                ModelClass::WallPlateNoStiffness,
-                egui::Color32::from_rgb(0x78, 0x71, 0x6C),
-                "剛性算入なしの壁版",
-            ),
-        ] {
-            let mut input = model.clone();
-            input
-                .wall_plates
-                .retain(|plate| plate.id == WallPlateId(id));
-            let ctx = egui::Context::default();
-            let mut present = Vec::new();
-            let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                let painter = ui.ctx().layer_painter(egui::LayerId::background());
-                draw_wall_plates_modeling_with_view(
-                    &app.ui.view.viewport,
-                    &painter,
-                    &input,
-                    &coords,
-                    &projector,
-                    super::super::FrameFilter::default(),
-                    &mut present,
-                );
-            });
-            assert_eq!(present, vec![expected_class], "壁版{id}");
-            assert_eq!(present[0].label(), expected_label, "壁版{id}");
-            let outline_colors: Vec<_> = output
-                .shapes
-                .iter()
-                .filter_map(|shape| {
-                    if let egui::Shape::LineSegment { stroke, .. } = &shape.shape {
-                        Some(stroke.color)
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            assert!(!outline_colors.is_empty(), "壁版{id}の輪郭");
-            assert!(
-                outline_colors.iter().all(|color| *color == expected_color),
-                "壁版{id}の色"
-            );
-        }
     }
 
     /// 上下辺の大梁が一方でも欠けた壁は、板厚が足りていても雑壁として描く。

@@ -4,7 +4,7 @@ use sepika_core::{
     ids::{FloorRegionId, SecondaryMemberId, SectionId, SlabId, WallPlateId, WallRegionId},
     model::{
         FloorRegion, FrameSectionUse, SecondaryMember, SecondaryMemberKind, Section, Slab,
-        SlabPlate, SlabShape, WallPlate, WallPlateShape, WallRegion,
+        SlabPlate, WallPlate, WallRegion,
     },
 };
 use sepika_edit::DeleteSection;
@@ -102,7 +102,6 @@ fn section_usage_table_counts_each_reference_and_only_deletes_unused_sections() 
             match usage {
                 "wall_plate" => model.wall_plates.push(WallPlate {
                     id: WallPlateId(i),
-                    shape: WallPlateShape::Enclosed,
                     section: Some(SectionId(0)),
                     opening_area: 0.0,
                     opening_weight: 0.0,
@@ -119,14 +118,12 @@ fn section_usage_table_counts_each_reference_and_only_deletes_unused_sections() 
                 }
                 "slab" => model.slabs.push(Slab {
                     id: SlabId(i),
-                    shape: SlabShape::Enclosed,
                     plate: SlabPlate {
                         section: Some(SectionId(0)),
                         ..Default::default()
                     },
                     reference_story: None,
                     vertical_eccentricity_mm: None,
-                    tip_loads: Vec::new(),
                 }),
                 "region_beam" => floor_region.secondary_beams.push(member),
                 "region_post" => wall_region.posts.push(member),

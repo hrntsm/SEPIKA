@@ -74,7 +74,7 @@ fn consistent_mass_does_not_replace_resolver_errors_with_zero_mass() {
 fn rc_beam_for_slab_factor(plate: Option<sepika_core::model::SlabPlate>) -> (Model, ElementData) {
     use sepika_core::dof::Dof6Mask;
     use sepika_core::ids::{FloorRegionId, MaterialId, SectionId, SlabId};
-    use sepika_core::model::{EndCondition, FloorRegion, ForceRegime, LocalAxis, Slab, SlabShape};
+    use sepika_core::model::{EndCondition, FloorRegion, ForceRegime, LocalAxis, Slab};
     use sepika_core::section_shape::{RcBeamRebar, SectionShape};
     let make_node = |id: u32, coord: [f64; 3]| Node {
         id: NodeId(id),
@@ -109,11 +109,9 @@ fn rc_beam_for_slab_factor(plate: Option<sepika_core::model::SlabPlate>) -> (Mod
     let slabs = match plate {
         Some(plate) => vec![Slab {
             id: SlabId(0),
-            shape: SlabShape::Enclosed,
             plate,
             reference_story: None,
             vertical_eccentricity_mm: None,
-            tip_loads: Vec::new(),
         }],
         None => vec![],
     };
@@ -551,152 +549,6 @@ fn rc_slab_equal_single_absent_and_exchange_match_independent_inertia() {
         one.floor_regions.clear();
         assert!((BeamElement::try_new(&data, &one).unwrap().iz - expected).abs() < 1e-5);
     }
-}
-
-#[test]
-fn attached_slab_spanning_two_beams_is_diagnosed_only_for_its_resolved_supports() {
-    use sepika_core::ids::{SectionId, SlabId, StoryId};
-    use sepika_core::model::{LoadTransfer, RegionAnchor, Slab, SlabPlate, SlabShape, Story};
-    let (mut model, mut first) = rc_beam_for_slab_factor(None);
-    first.local_axis.ref_vector = [0.0, 0.0, 1.0];
-    model.nodes[2].coord = [12000.0, 0.0, 3000.0];
-    model.nodes[3].coord = [0.0, 3000.0, 3000.0];
-    let mut node = model.nodes[3].clone();
-    node.id = NodeId(4);
-    node.coord[0] = 6000.0;
-    model.nodes.push(node);
-    let mut second = first.clone();
-    second.id = ElemId(1);
-    second.nodes = smallvec::smallvec![NodeId(1), NodeId(2)];
-    let mut unrelated = first.clone();
-    unrelated.id = ElemId(2);
-    unrelated.nodes = smallvec::smallvec![NodeId(3), NodeId(4)];
-    model.elements = vec![first, second, unrelated];
-    model.floor_regions.clear();
-    model.stories = vec![Story::new(
-        StoryId(0),
-        "1F".into(),
-        Some(3300.0),
-        Some(-300.0),
-    )];
-    model.slabs = vec![Slab {
-        id: SlabId(0),
-        shape: SlabShape::Attached {
-            anchor: RegionAnchor::Line {
-                nodes: [NodeId(0), NodeId(2)],
-                span: [0.0, 1.0],
-                transfer: LoadTransfer::Anchor,
-            },
-            extent: [1000.0, 1000.0],
-        },
-        plate: SlabPlate {
-            section: Some(SectionId(1)),
-            ..Default::default()
-        },
-        reference_story: Some(StoryId(0)),
-        vertical_eccentricity_mm: Some(0.0),
-        tip_loads: vec![],
-    }];
-    let placement = model.resolved_slab_placement(SlabId(0)).unwrap();
-    assert_eq!(placement.top_z_mm, 3300.0);
-    let supports = model.attached_slab_supports(&model.slabs[0]).unwrap();
-    assert_eq!(
-        supports
-            .iter()
-            .map(|s| (s.elem, s.span))
-            .collect::<Vec<_>>(),
-        vec![(ElemId(0), [0.0, 1.0]), (ElemId(1), [0.0, 1.0])]
-    );
-    for data in &model.elements[..2] {
-        let error = stiffness_breakdown(&model, data).unwrap_err();
-        assert!(
-            error.contains(&format!("部材 ID {}", data.id.0))
-                && error.contains("床板 0")
-                && error.contains("適用範囲外"),
-            "{error}"
-        );
-        let error = BeamElement::try_new(data, &model).err().unwrap();
-        assert!(
-            error.contains(&format!("部材 ID {}", data.id.0))
-                && error.contains("床板 0")
-                && error.contains("適用範囲外"),
-            "{error}"
-        );
-    }
-    assert_eq!(
-        stiffness_breakdown(&model, &model.elements[2])
-            .unwrap()
-            .slab,
-        1.0
-    );
-    assert!(BeamElement::try_new(&model.elements[2], &model).is_ok());
-}
-
-#[test]
-fn rc_slab_invalid_and_unconfirmed_inputs_are_diagnosed() {
-    use sepika_core::ids::SlabId;
-    use sepika_core::model::{LoadTransfer, PlateAssignment, RegionAnchor, SlabShape};
-    let (model, data) = rc_slab_fixture();
-    let check = |m: &Model, text: &str| {
-        let err = stiffness_breakdown(m, &data).expect_err(text);
-        assert!(err.contains(text), "{err}");
-        assert!(err.contains("部材 ID 0"), "{err}");
-        assert!(BeamElement::try_new(&data, m).is_err());
-    };
-    let mut m = model.clone();
-    m.floor_assignment_regions.regions[0].assignment = PlateAssignment::Unset;
-    check(&m, "未設定");
-    let mut m = model.clone();
-    m.floor_assignment_regions.regions[0].assignment = PlateAssignment::Plate(SlabId(99));
-    check(&m, "参照先");
-    for t in [0.0, -1.0, 601.0, f64::NAN, f64::INFINITY] {
-        let mut m = model.clone();
-        m.sections[1].thickness = Some(t);
-        check(&m, "床板 0");
-    }
-    let mut m = model.clone();
-    m.slabs[0].vertical_eccentricity_mm = Some(10.0);
-    check(&m, "一致");
-    let mut m = model.clone();
-    m.slabs[0].reference_story = None;
-    check(&m, "基準階");
-    let mut m = model.clone();
-    m.elements[0].end_offsets_mm = [[0.0; 3]; 2];
-    assert!(stiffness_breakdown(&m, &data).is_ok());
-    assert!(BeamElement::try_new(&data, &m).is_ok());
-    let mut m = model.clone();
-    m.nodes[1].coord[2] += 10.0;
-    check(&m, "水平");
-    let mut m = model.clone();
-    m.nodes[2].coord[1] = f64::NAN;
-    check(&m, "床板 0");
-    let mut m = model.clone();
-    m.floor_assignment_regions.regions[0].boundary[0].span = [0.0, 0.5];
-    check(&m, "床板 0");
-    let mut m = model.clone();
-    let mut r = m.floor_assignment_regions.regions[0].clone();
-    r.id.0 = 2;
-    m.floor_assignment_regions.regions.push(r);
-    check(&m, "重複");
-    let mut m = model.clone();
-    let mut slab = m.slabs[0].clone();
-    slab.id = SlabId(2);
-    m.slabs.push(slab);
-    let mut r = m.floor_assignment_regions.regions[0].clone();
-    r.id.0 = 2;
-    r.assignment = PlateAssignment::Plate(SlabId(2));
-    m.floor_assignment_regions.regions.push(r);
-    check(&m, "重複");
-    let mut m = model.clone();
-    m.slabs[0].shape = SlabShape::Attached {
-        anchor: RegionAnchor::Line {
-            nodes: [NodeId(0), NodeId(1)],
-            span: [0.0, 1.0],
-            transfer: LoadTransfer::Anchor,
-        },
-        extent: [1300.0; 2],
-    };
-    check(&m, "適用範囲外");
 }
 
 fn steel_h_girder_with_slab() -> (Model, ElementData) {
@@ -1775,7 +1627,6 @@ fn test_beam_new_misc_wall_wing_augments_column_inplane_stiffness() {
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: sepika_core::ids::WallPlateId(0),
-            shape: sepika_core::model::WallPlateShape::Enclosed,
             section: Some(SectionId(1)),
             opening_area: 0.0,
             opening_weight: 0.0,
@@ -1823,216 +1674,6 @@ fn test_beam_new_misc_wall_wing_augments_column_inplane_stiffness() {
     let reason = BeamElement::try_new(&column_elem, &model).err().unwrap();
     assert!(reason.contains("壁版 0 の袖壁合成・部材 ID 0"), "{reason}");
     assert!(reason.contains("大梁") && reason.contains("柱"), "{reason}");
-}
-
-/// 同じ大開口壁の下辺梁（節点0-1）への腰壁算入。鉛直曲げ（要素座標系では
-/// iz・as_y）へ平行軸の定理で合成され、耐震壁不成立のため上下大梁100倍は掛からない。
-#[test]
-fn test_beam_new_misc_wall_strip_augments_girder_iy_without_100x() {
-    use sepika_core::ids::{ElemId, MaterialId, SectionId};
-    use sepika_core::model::{
-        ElementData, ElementKind, ForceRegime, LocalAxis, Model, WallAttr, WallOpening,
-    };
-    use sepika_core::section_shape::SectionShape;
-
-    let make_node = |id: u32, coord: [f64; 3]| Node {
-        id: NodeId(id),
-        coord,
-        restraint: Default::default(),
-        mass: None,
-        story: None,
-        support_spring: None,
-    };
-    let beam_sec = Section {
-        frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
-        id: SectionId(0),
-        name: "beam".into(),
-        area: 200_000.0,
-        iy: 5.0e9,
-        iz: 1.0e9,
-        j: 1.0e7,
-        depth: 600.0,
-        width: 300.0,
-        as_y: 70_000.0,
-        as_z: 70_000.0,
-        floor: None,
-        panel_thickness: None,
-        thickness: None,
-        shape: None,
-        material: Some(MaterialId(0)),
-        rebar_material: None,
-        shear_rebar_material: None,
-        property_basis: Default::default(),
-    };
-    let wall_shape = SectionShape::RcWall {
-        thickness: 150.0,
-        pwh_ratio: None,
-        pwv_ratio: None,
-        ps: 0.0025,
-    };
-    let mat = Material {
-        strength_factor: None,
-        concrete_class: Default::default(),
-        id: MaterialId(0),
-        name: "FC24".into(),
-        category: MaterialCategory::Concrete,
-        young: 23000.0,
-        poisson: 0.2,
-        density: 2.4e-9,
-        shear: None,
-        fc: Some(24.0),
-        fy: None,
-    };
-    let nodes = vec![
-        make_node(0, [0.0, 0.0, 0.0]),
-        make_node(1, [4000.0, 0.0, 0.0]),
-        make_node(2, [4000.0, 0.0, 3000.0]),
-        make_node(3, [0.0, 0.0, 3000.0]),
-    ];
-    let beam_elem = ElementData {
-        id: ElemId(0),
-        kind: ElementKind::Beam,
-        nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
-        section: Some(SectionId(0)),
-        local_axis: LocalAxis {
-            ref_vector: [0.0, 0.0, 1.0],
-        },
-        end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
-    };
-    let wall_elem = ElementData {
-        id: ElemId(1),
-        kind: ElementKind::Wall,
-        nodes: smallvec::smallvec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
-        section: Some(SectionId(1)),
-        local_axis: LocalAxis {
-            ref_vector: [0.0, 1.0, 0.0],
-        },
-        end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
-    };
-    let mut model = Model {
-        nodes,
-        elements: vec![beam_elem.clone(), wall_elem],
-        sections: vec![
-            beam_sec.clone(),
-            wall_shape.to_section(SectionId(1), "W150".into()),
-        ],
-        materials: vec![mat],
-        ..Default::default()
-    };
-    let openings = vec![WallOpening {
-        width: 2400.0,
-        height: 1500.0,
-        offset: Some([800.0, 750.0]),
-    }];
-    model.wall_attrs.push(WallAttr {
-        elem: ElemId(1),
-        opening_area: 0.0,
-        opening_weight: 0.0,
-        slit: Default::default(),
-        openings: openings.clone(),
-        finish_intensity: 0.0,
-    });
-    model.add_enclosed_wall_plate_from_nodes(
-        &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
-        sepika_core::model::WallPlate {
-            dl_support: None,
-            self_weight_shares: Vec::new(),
-            id: sepika_core::ids::WallPlateId(0),
-            shape: sepika_core::model::WallPlateShape::Enclosed,
-            section: Some(SectionId(1)),
-            opening_area: 0.0,
-            opening_weight: 0.0,
-            openings,
-            loads: vec![],
-            slit: Default::default(),
-        },
-    );
-
-    let beam = BeamElement::new(&beam_elem, &model);
-
-    let d_beam: f64 = 600.0;
-    let hw = 450.0_f64;
-    let aw = 150.0 * hw;
-    let ac = beam_sec.area;
-    let e_i = d_beam / 2.0 + hw / 2.0;
-    let g = (aw * e_i) / (ac + aw);
-    let self_i = 150.0 * hw.powi(3) / 12.0;
-    let expected_iz = beam_sec.iy + ac * g * g + self_i + aw * (e_i - g).powi(2);
-
-    assert!(
-        (beam.a - (ac + aw)).abs() < 1e-6,
-        "a={} expected={}",
-        beam.a,
-        ac + aw
-    );
-    assert!(
-        (beam.iz - expected_iz).abs() / expected_iz < 1e-9,
-        "iz={} expected={}",
-        beam.iz,
-        expected_iz
-    );
-    assert!(
-        (beam.as_y - (beam_sec.as_z + aw / 1.2)).abs() < 1e-6,
-        "as_y={}",
-        beam.as_y
-    );
-    assert!(
-        beam.iz < beam_sec.iy * 10.0,
-        "100倍が誤って適用されている可能性: iz={} base={}",
-        beam.iz,
-        beam_sec.iy
-    );
-    assert!((beam.iy - beam_sec.iz).abs() < 1e-6, "iy={}", beam.iy);
-    assert!(
-        (beam.as_z - beam_sec.as_y).abs() < 1e-6,
-        "as_z={}",
-        beam.as_z
-    );
-
-    use sepika_core::model::{FrameSectionUse, RegionAnchor, WallPlateShape};
-    model.wall_plates[0].shape = WallPlateShape::Attached {
-        anchor: RegionAnchor::Line {
-            nodes: [NodeId(0), NodeId(1)],
-            span: [0.0, 1.0],
-            transfer: Default::default(),
-        },
-        extent: Some([750.0; 2]),
-    };
-    model.wall_plates[0].openings.clear();
-    let attached = BeamElement::try_new(&beam_elem, &model).unwrap();
-    assert!((attached.iz - expected_iz).abs() / expected_iz < 1e-9);
-
-    model.sections[0].frame_use = Some(FrameSectionUse::Column);
-    let reason = BeamElement::try_new(&beam_elem, &model).err().unwrap();
-    assert!(
-        reason.contains("壁版 0 の腰壁・垂れ壁合成・部材 ID 0"),
-        "{reason}"
-    );
-    assert!(reason.contains("柱") && reason.contains("大梁"), "{reason}");
-    assert_eq!(
-        crate::factory::elastic_stiffness_input_issue(&beam_elem, &model),
-        Some(reason)
-    );
-    model.wall_plates[0].shape = WallPlateShape::Attached {
-        anchor: RegionAnchor::Line {
-            nodes: [NodeId(0), NodeId(1)],
-            span: [0.0, 0.9],
-            transfer: Default::default(),
-        },
-        extent: Some([750.0; 2]),
-    };
-    let unrelated = BeamElement::try_new(&beam_elem, &model).unwrap();
-    assert_eq!(unrelated.iz, beam_sec.iy);
 }
 
 /// 柱際スリットは、切れている側の柱への袖壁算入だけを落とし、梁への腰壁・垂れ壁
@@ -2196,7 +1837,6 @@ fn test_column_face_slit_drops_wing_wall_but_keeps_girder_strip() {
                 dl_support: None,
                 self_weight_shares: Vec::new(),
                 id: sepika_core::ids::WallPlateId(0),
-                shape: sepika_core::model::WallPlateShape::Enclosed,
                 section: Some(SectionId(1)),
                 opening_area: 0.0,
                 opening_weight: 0.0,
@@ -3305,7 +2945,6 @@ fn portal_with_wing_wall(col_depth: f64, beam_depth: f64, wall_thickness: f64) -
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: sepika_core::ids::WallPlateId(0),
-            shape: sepika_core::model::WallPlateShape::Enclosed,
             section: Some(SectionId(2)),
             opening_area: 0.0,
             opening_weight: 0.0,

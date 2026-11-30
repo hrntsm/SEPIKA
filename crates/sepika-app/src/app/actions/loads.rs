@@ -25,7 +25,7 @@ impl App {
     /// 重力系の標準荷重ケース（DL・LL(架構用)・LL(地震用)）へ自動計算値を同期する。
     ///
     /// - 「DL」（kind=Dead・[`DL_CASE_NAME`]）: スラブの `loads`（仕上げ等の
-    ///   固定荷重）の分配と、躯体自重（柱梁・壁・ダンパー・フレーム外雑壁。
+    ///   固定荷重）の分配と、躯体自重（柱梁・壁・ダンパー。
     ///   `sepika_load::self_weight::self_weight_case_content`）の合算。
     ///   **二次部材（小梁・間柱）が受け持つ床荷重とその自重は、逐次伝達
     ///   （`sepika_load::cascade`）が両端反力へ変えて主架構まで運ぶ**ため、
@@ -36,14 +36,14 @@ impl App {
     ///   分配。`gravity_cases_for_seismic_weight` が LiveSeismic を優先採用するため、
     ///   地震用重量にはこの（骨組用より小さい）地震用値が算入される（令85条1項）。
     ///
-    /// 標準ケースは重力・先端荷重が揃った場合だけ同期する。差分は一括で Undo できる。
+    /// 標準重力ケースは一括で同期する。差分は一括で Undo できる。
     /// 無変更時は履歴を追加せず、対応するケースがなく内容も空の場合は新設しない。
     ///
     /// DL に自重を含めるため、階の自動生成（地震用重量）では密度からの自重直接
     /// 算入を無効にして二重計上を防ぐ。
     ///
     pub fn sync_gravity_load_cases_action(&mut self) {
-        use sepika_job::auto_loads::{compute_gravity_for_load_sync, sync_gravity_and_tip_loads};
+        use sepika_job::auto_loads::{compute_gravity_auto_load_cases, sync_gravity_loads};
 
         if !self.study_is_main() {
             self.report_error("比較案では入力荷重を変更できません");
@@ -51,17 +51,20 @@ impl App {
         }
         let mut prepared = self.core.model.clone();
         let mut errors = Vec::new();
-        let (gravity, error) = compute_gravity_for_load_sync(&prepared);
-        if let Some(error) = error {
-            sepika_job::prepare::invalidate_design_weights(&mut prepared);
-            errors.push(error.to_string());
-        }
-        let failures = sync_gravity_and_tip_loads(&mut prepared, gravity);
+        let gravity = match compute_gravity_auto_load_cases(&prepared) {
+            Ok(gravity) => Some(gravity.cases),
+            Err(error) => {
+                sepika_job::prepare::invalidate_design_weights(&mut prepared);
+                errors.push(error.to_string());
+                None
+            }
+        };
+        let failures = sync_gravity_loads(&mut prepared, gravity);
         if !self.adopt_prepared_model(prepared) {
             self.invalidate_unadopted_loads(&failures);
             errors.push(self.preparation_adoption_error());
         }
-        errors.extend(self.reject_tip_load_cases(failures));
+        errors.extend(self.reject_auto_load_cases(failures));
         if !errors.is_empty() {
             self.report_error(errors.join("\n"));
         }
@@ -190,7 +193,7 @@ impl App {
             None
         };
         let mut prepared = self.core.model.clone();
-        let (result, tip_failures) = sepika_job::prepare::prepare_model_for_load_sync(
+        let (result, rejected_cases) = sepika_job::prepare::prepare_model_for_load_sync(
             &mut prepared,
             &self.core.analysis_cfg,
             period,
@@ -201,9 +204,9 @@ impl App {
             self.handle_prepared_node_renumbering(true);
         }
         if !self.adopt_prepared_model(prepared) {
-            self.invalidate_unadopted_loads(&tip_failures);
+            self.invalidate_unadopted_loads(&rejected_cases);
             let mut errors = vec![self.preparation_adoption_error()];
-            errors.extend(self.reject_tip_load_cases(tip_failures));
+            errors.extend(self.reject_auto_load_cases(rejected_cases));
             self.report_error(errors.join("\n"));
             return;
         }
@@ -222,11 +225,9 @@ impl App {
                 self.core.scoped.auto_load_sync_hash = Some(self.compute_auto_load_sync_hash());
             }
             Err(error) => {
-                self.report_notice(
-                    "解析前処理に失敗し、自動荷重一式を再生成できない状態です。一部のケースで先端荷重を同期できても解析は実行できません。",
-                );
+                self.report_notice("解析前処理に失敗し、自動荷重一式を再生成できない状態です。");
                 let mut errors = vec![error.to_string()];
-                errors.extend(self.reject_tip_load_cases(tip_failures));
+                errors.extend(self.reject_auto_load_cases(rejected_cases));
                 self.report_error(errors.join("\n"));
             }
         }
@@ -249,11 +250,11 @@ impl App {
         true
     }
 
-    fn invalidate_unadopted_loads(&mut self, tip_failures: &[(LoadCaseId, String)]) {
+    fn invalidate_unadopted_loads(&mut self, rejected_cases: &[(LoadCaseId, String)]) {
         sepika_job::prepare::invalidate_design_weights(&mut self.core.model);
         let gravity = sepika_job::auto_loads::clear_unsynced_gravity_loads(&mut self.core.model);
         self.invalidate_static_cases(&gravity);
-        sepika_job::auto_loads::clear_rejected_case_loads(&mut self.core.model, tip_failures);
+        sepika_job::auto_loads::clear_rejected_case_loads(&mut self.core.model, rejected_cases);
         self.invalidate_missing_standard_seismic_auto_results();
     }
 
@@ -302,7 +303,7 @@ impl App {
         self.invalidate_missing_standard_seismic_auto_results();
     }
 
-    fn reject_tip_load_cases(&mut self, failures: Vec<(LoadCaseId, String)>) -> Vec<String> {
+    fn reject_auto_load_cases(&mut self, failures: Vec<(LoadCaseId, String)>) -> Vec<String> {
         let affected: Vec<_> = failures
             .iter()
             .filter_map(|(id, _)| {
@@ -422,7 +423,7 @@ mod tests {
             notices: Vec::new(),
         };
         let mut result = result;
-        sepika_job::auto_loads::clear_failed_tip_seismic_cases(&app.core.model, &mut result);
+        sepika_job::auto_loads::clear_failed_seismic_cases(&app.core.model, &mut result);
         app.apply_failed_seismic_cases(&result);
         let bundle = app.core.scoped.results.as_ref().unwrap();
         assert!(bundle.seismic(SeismicDir::X).is_none());

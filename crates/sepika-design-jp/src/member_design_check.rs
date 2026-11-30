@@ -41,8 +41,8 @@ use crate::design_position::{
     normal_design_positions,
 };
 use crate::{
-    beam_has_attached_slab, girder_deflection, BondMethod, CheckOutcome, CheckResult, DesignCtx,
-    LoadTerm, MemberForcesAt, MemberKind, QdMethod, SeismicQd,
+    beam_has_slab, girder_deflection, BondMethod, CheckOutcome, CheckResult, DesignCtx, LoadTerm,
+    MemberForcesAt, MemberKind, QdMethod, SeismicQd,
 };
 
 fn with_qd1_column_faces(
@@ -991,7 +991,7 @@ fn run_member_design_checks_impl(
             steel_beam_moment_diagram: crate::steel::SteelBeamMomentDiagram::Unverified,
             seismic_qd,
             column_sum_my,
-            beam_has_slab: kind == MemberKind::Girder && beam_has_attached_slab(model, elem),
+            beam_has_slab: kind == MemberKind::Girder && beam_has_slab(model, elem),
             rc_beam_qd1_slab_end_moments_nmm: slab_moments_nmm,
             rc_beam_qd1_at_material_end: qd1_positions.is_some(),
             rc_beam_qd1_slab_unverified: slab_moments_nmm.is_none()

@@ -1499,70 +1499,6 @@ fn tip_rib_on_cantilever_free_ends_cascades_to_bases() {
     assert!(t.cyclic.is_empty());
 }
 
-/// 取り付く床板の荷重は、境界の片持ち小梁（二次部材）へ渡らず、取付き大梁へ残る。
-#[test]
-fn attached_slab_load_ignores_side_beam() {
-    use sepika_core::ids::SlabId;
-    use sepika_core::model::{AreaLoad, LoadTransfer, RegionAnchor, Slab, SlabPlate, SlabShape};
-    let w = 0.005_f64;
-    let mut m = base_model();
-    for (i, c) in [[0.0, 0.0, 0.0], [6000.0, 0.0, 0.0], [0.0, 1500.0, 0.0]]
-        .iter()
-        .enumerate()
-    {
-        m.nodes.push(node(i as u32, c[0], c[1], c[2]));
-    }
-    m.elements.push(element_beam(0, 0, 1));
-    m.unassigned_beams.push(secondary_beam(&m, 0, 2, "J"));
-    m.slabs.push(Slab {
-        id: SlabId(0),
-        shape: SlabShape::Attached {
-            anchor: RegionAnchor::Line {
-                nodes: [NodeId(0), NodeId(1)],
-                span: [0.0, 1.0],
-                transfer: LoadTransfer::Anchor,
-            },
-            extent: [1500.0, 1500.0],
-        },
-        plate: SlabPlate {
-            loads: vec![AreaLoad {
-                kind: "DL".into(),
-                value: w,
-            }],
-            ..Default::default()
-        },
-        reference_story: None,
-        vertical_eccentricity_mm: None,
-        tip_loads: Vec::new(),
-    });
-
-    m.anchorize_secondary_members();
-    let t = solve(&m, |_| w, true).unwrap();
-    let beam = t
-        .members
-        .get(&sepika_core::ids::SecondaryMemberId(0))
-        .expect("小梁");
-    let expected = w_self() * 1400.0;
-    assert!(
-        (beam.reactions[0] - expected).abs() / expected < 0.02,
-        "基端反力={} expected={expected}",
-        beam.reactions[0]
-    );
-    assert_eq!(beam.reactions[1], 0.0, "自由端の反力は 0");
-    assert!(t.unresolved.is_empty(), "{:?}", t.unresolved);
-
-    let leftover_total: f64 = t
-        .leftover_region_loads
-        .iter()
-        .map(|bl| bl.cmq.q_i + bl.cmq.q_j)
-        .sum();
-    let rest = w * (6000.0 * 1500.0);
-    assert!(
-        (leftover_total - rest).abs() / rest < 0.02,
-        "取付き辺 {leftover_total} expected={rest}"
-    );
-}
-
 /// 小梁端が大梁材軸中間（モデル節点なし）にある床板で、`distribute_slab_resolved`
 /// からカスケードを経て主架構へ渡る荷重の総和が `w × 全床面積` と一致する。
 ///
@@ -1575,7 +1511,7 @@ fn midspan_beam_floor_conserves_total_through_cascade() {
     use crate::floor::{distribute_slab_resolved, LoadTarget};
     use sepika_core::ids::SlabId;
     use sepika_core::model::{
-        AreaLoad, DistributionMethod, PlateAssignment, Slab, SlabPlate, SlabShape, SupportMemberId,
+        AreaLoad, DistributionMethod, PlateAssignment, Slab, SlabPlate, SupportMemberId,
     };
 
     let w = 0.005_f64;
@@ -1634,7 +1570,6 @@ fn midspan_beam_floor_conserves_total_through_cascade() {
         let slab_id = SlabId(i as u32);
         m.slabs.push(Slab {
             id: slab_id,
-            shape: SlabShape::Enclosed,
             plate: SlabPlate {
                 loads: vec![AreaLoad {
                     kind: "DL".into(),
@@ -1645,7 +1580,6 @@ fn midspan_beam_floor_conserves_total_through_cascade() {
             },
             reference_story: None,
             vertical_eccentricity_mm: None,
-            tip_loads: Vec::new(),
         });
         m.floor_assignment_regions
             .get_mut(*region_id)

@@ -21,17 +21,6 @@ pub(crate) fn fem_uniform(w: f64, l: f64) -> Cmq {
     }
 }
 
-/// 線形変化分布（始端強度 `w_i`、終端強度 `w_j`、全長 `l`）の両端固定梁 CMQ。
-/// `w_i = w_j = w` のとき [`fem_uniform`] に一致する。
-pub(crate) fn fem_linear(w_i: f64, w_j: f64, l: f64) -> Cmq {
-    Cmq {
-        c_i: l * l * (3.0 * w_i + 2.0 * w_j) / 60.0,
-        c_j: -l * l * (2.0 * w_i + 3.0 * w_j) / 60.0,
-        q_i: l * (7.0 * w_i + 3.0 * w_j) / 20.0,
-        q_j: l * (3.0 * w_i + 7.0 * w_j) / 20.0,
-    }
-}
-
 pub(crate) fn fem_triangle(w0: f64, l: f64) -> Cmq {
     Cmq {
         c_i: 5.0 * w0 * l * l / 96.0,

@@ -1,7 +1,6 @@
 use sepika_core::ids::{MaterialId, SlabId};
 use sepika_core::model::{
-    FrameSectionUse, MemberLoadKind, Model, PlateAssignment, SecondaryMemberKind, SlabShape,
-    SupportMemberId,
+    FrameSectionUse, MemberLoadKind, Model, PlateAssignment, SecondaryMemberKind, SupportMemberId,
 };
 use sepika_core::units::GRAVITY_MM_S2;
 
@@ -101,32 +100,9 @@ pub fn beam_upstand_segments(
             }
         }
     }
-    let mut attached = Vec::new();
-    if let SupportMemberId::Primary(id) = member {
-        for slab in model.slabs.iter().filter(|s| {
-            matches!(
-                s.shape,
-                SlabShape::Attached {
-                    anchor: sepika_core::model::RegionAnchor::Line { .. },
-                    ..
-                }
-            )
-        }) {
-            for support in model
-                .attached_slab_supports(slab)
-                .map_err(|e| fail(&e.to_string()))?
-            {
-                if support.elem == id {
-                    attached.push((slab.id, support.span));
-                }
-            }
-        }
-    }
-    if attached.is_empty()
-        && (relevant.is_empty()
-            || relevant
-                .iter()
-                .all(|(r, _)| r.assignment == PlateAssignment::NoPlate))
+    if relevant
+        .iter()
+        .all(|(r, _)| r.assignment == PlateAssignment::NoPlate)
     {
         return Ok(Vec::new());
     }
@@ -179,9 +155,6 @@ pub fn beam_upstand_segments(
         let slab = model
             .slab(id)
             .ok_or_else(|| fail(&format!("床板 {} の参照先がありません", id.0)))?;
-        if !matches!(slab.shape, SlabShape::Enclosed) {
-            return Err(fail(&format!("床板 {} の割当が矛盾しています", id.0)));
-        }
         let placement = model.resolved_slab_placement(id).map_err(|e| fail(&e))?;
         let mat = model
             .slab_plate_material(slab)
@@ -219,52 +192,6 @@ pub fn beam_upstand_segments(
         candidates.push(Candidate {
             slab: id,
             side,
-            span,
-            bottom: placement.bottom_z_mm,
-            material: mat.id,
-            gamma,
-            density: mat.density,
-        });
-    }
-    for (id, span) in attached {
-        let span = [span[0].min(span[1]) * len, span[0].max(span[1]) * len];
-        let span = [span[0].max(interval[0]), span[1].min(interval[1])];
-        if span[1] <= span[0] {
-            continue;
-        }
-        let slab = model
-            .slab(id)
-            .ok_or_else(|| fail(&format!("床板 {} の参照先がありません", id.0)))?;
-        let placement = model.resolved_slab_placement(id).map_err(|e| fail(&e))?;
-        let mat = model
-            .slab_plate_material(slab)
-            .ok_or_else(|| fail(&format!("床板 {} の材料を解決できません", id.0)))?;
-        let gamma = mat.design_unit_weight_n_per_mm3();
-        if ![mat.density, gamma]
-            .iter()
-            .all(|v| v.is_finite() && *v >= 0.0)
-        {
-            return Err(fail(&format!(
-                "床板 {}、材料 {} の物理密度または設計単位重量が非有限・負です",
-                id.0, mat.id.0
-            )));
-        }
-        mat.validate_design_self_weight(&format!("床板 {}、梁 {member:?}", id.0), "床板嵩上げ")?;
-        let distance: f64 = placement
-            .top_boundary
-            .iter()
-            .map(|p| {
-                beam.axes[0][0] * (p[1] - beam.actual_ends[0][1])
-                    - beam.axes[0][1] * (p[0] - beam.actual_ends[0][0])
-            })
-            .sum();
-        if !distance.is_finite() || distance == 0.0 {
-            return Err(fail(&format!("床板 {} の取付き側が不正です", id.0)));
-        }
-        cuts.extend_from_slice(&span);
-        candidates.push(Candidate {
-            slab: id,
-            side: usize::from(distance < 0.0),
             span,
             bottom: placement.bottom_z_mm,
             material: mat.id,

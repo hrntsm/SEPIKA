@@ -1,12 +1,11 @@
-//! 壁版（`Model.wall_plates` = [`WallPlate`]: 断面・開口・耐震スリット・取付き先）
-//! の編集 UI。
+//! 壁版（`Model.wall_plates` = [`WallPlate`]）と壁版割当領域の編集 UI。
 //!
 //! 壁の入力の正は壁版であり、解析用の壁要素（`ElementKind::Wall`）はモデルに
 //! 保存せず準備計算・解析の直前に生成する（D5）。したがってこのタブは
 //! `Model.elements` ではなく `Model.wall_plates` を対象にする。
 //!
 //! 編集は `sepika_edit::{SetWallPlateSection, SetWallPlateAttrs,
-//! SetAttachedWallPlateAnchor, SetAttachedWallPlateExtent, AddAttachedWallPlate,
+//!
 //! AssignWallPlateToRegion, SetWallPlateRegionNoPlate, UnsetWallPlateRegion,
 //! DeleteWallPlate}` 経由（undo 対応）。
 //! 併せて、建物一律の複数開口の取り扱い（`Model.multi_opening_mode`）を
@@ -21,15 +20,11 @@
 
 use crate::app::App;
 use sepika_core::ids::{NodeId, SectionId, WallPlateAssignmentRegionId, WallPlateId};
-use sepika_core::model::{
-    AreaLoad, LoadTransfer, MultiOpeningMode, PlateAssignment, RegionAnchor, WallOpening,
-    WallPlate, WallPlateShape,
-};
+use sepika_core::model::{AreaLoad, MultiOpeningMode, PlateAssignment, WallOpening, WallPlate};
 use sepika_core::units::{to_display, to_internal};
 use sepika_edit::{
-    AddAttachedWallPlate, AssignWallPlateToRegion, DeleteWallPlate, SetAttachedWallPlateAnchor,
-    SetAttachedWallPlateExtent, SetMultiOpeningMode, SetWallPlateAttrs, SetWallPlateRegionNoPlate,
-    SetWallPlateSection, UnsetWallPlateRegion,
+    AssignWallPlateToRegion, DeleteWallPlate, SetMultiOpeningMode, SetWallPlateAttrs,
+    SetWallPlateRegionNoPlate, SetWallPlateSection, UnsetWallPlateRegion,
 };
 
 /// 複数開口の取り扱い（`MultiOpeningMode`）の選択肢一覧（UI 表示順）。
@@ -52,7 +47,6 @@ fn multi_opening_mode_label(mode: MultiOpeningMode) -> &'static str {
 ///
 /// 上段は既存の壁版を編集するフォーム（`target` を選ぶと `synced_for` の壁版の
 /// 現在値でバッファを初期化し、「適用」で `SetWallPlateAttrs` を発行する）。
-/// 下段の `add_*` は「取り付く壁版を追加」フォームの入力欄。
 #[derive(Clone, Debug, Default)]
 pub struct WallPlateDraft {
     pub dl_support: Option<sepika_core::model::WallDlSupport>,
@@ -73,21 +67,6 @@ pub struct WallPlateDraft {
     pub openings: String,
     /// 仕上げ・増打ちの面荷重を入力順に保持する。
     pub loads: Vec<WallAreaLoadDraft>,
-
-    /// 追加フォーム: 取付き先を床領域（自立壁）にするか。false は線（大梁・柱頭）。
-    pub add_to_floor_region: bool,
-    /// 追加フォーム: 取付き線の両端、または自立壁の始点・終点。
-    pub add_nodes: [Option<NodeId>; 2],
-    /// 追加フォーム: 立ち上がり高さ `[mm]`（始端側・終端側。負なら垂れ壁）。
-    pub add_extent: [String; 2],
-    /// 追加フォーム: 高さを階高いっぱいにするか（自立壁のみ）。
-    pub add_story_height: bool,
-    /// 追加フォーム: 取付き線に載る壁版の荷重の出口。
-    pub add_transfer: LoadTransfer,
-    /// 追加フォーム: 取付き線上の無次元区間 `[t_i, t_j]`。床領域アンカーでは使わない。
-    pub add_span: [f64; 2],
-    /// 追加フォーム: 断面（板厚・材料）。
-    pub add_section: Option<SectionId>,
 
     /// 囲まれた壁版追加フォーム: 境界 4 節点（反時計回り）。
     pub add_enclosed_nodes: [Option<NodeId>; 4],
@@ -231,14 +210,6 @@ pub fn format_openings(openings: &[WallOpening]) -> String {
         .join("\n")
 }
 
-/// 壁版の種別ラベル。
-fn shape_label(plate: &WallPlate) -> &'static str {
-    match plate.shape {
-        WallPlateShape::Enclosed => "囲まれた",
-        WallPlateShape::Attached { .. } => "取り付く",
-    }
-}
-
 /// 耐震スリットの一覧表示（切れている辺の名前）。切れていなければ `None`。
 ///
 /// 柱際はどちら側かを節点番号で示す。壁版は左右を持つが、図を見ずに「1 側／2 側」
@@ -269,10 +240,6 @@ fn slit_label(plate: &WallPlate, model: &sepika_core::model::Model) -> Option<St
 /// **理由の言い換えだけ**を担い、可否の判定を組み立て直さない（同じ問いを 2 か所で
 /// 実装すると、列の表示と実際の生成が食い違う）。
 fn not_element_reason(plate: &WallPlate, model: &sepika_core::model::Model) -> &'static str {
-    if plate.is_attached() {
-        return "取り付く壁版（腰壁・垂壁・パラペット・自立壁）は解析要素にしません。\
-                自重の分配と周辺部材への剛性算入は行います";
-    }
     if !model
         .wall_regions
         .iter()
@@ -318,7 +285,7 @@ pub(crate) fn set_wall_plate_section(app: &mut App, id: WallPlateId, section: Op
     let becomes_element = |model: &sepika_core::model::Model| {
         model
             .wall_plate(id)
-            .is_some_and(|plate| !plate.is_attached() && model.wall_plate_becomes_element(plate))
+            .is_some_and(|plate| model.wall_plate_becomes_element(plate))
     };
     let before = becomes_element(&app.core.model);
     app.core.scoped.undo.run(
@@ -398,8 +365,7 @@ pub fn wall_plates_table(ui: &mut egui::Ui, app: &mut App) {
         }
     });
     ui.label(
-        "壁版は、柱・梁が囲む鉛直構面内の版（囲まれた壁版）、または主架構・床領域に\
-         取り付く版（取り付く壁版＝パラペット・腰壁・垂れ壁・自立壁）です。板厚と材料は\
+        "壁版は、柱・梁・間柱で囲まれた壁版割当領域に割り当てます。板厚と材料は\
          断面から決まり、断面が未割当の壁版は自重が 0 になります（解析前チェックが止めます）。\
          解析用の壁要素はモデルに保存せず、準備計算・解析の直前に壁版から生成します。",
     );
@@ -454,27 +420,20 @@ pub fn wall_plates_table(ui: &mut egui::Ui, app: &mut App) {
         ui,
         sepika_core::model::SecondaryMemberKind::Post,
     );
-    add_attached_form(ui, app);
 }
 
-/// 壁版一覧。断面と取付き先（取り付く壁版のみ）はセル内で即時反映する。
+/// 壁版一覧。断面はセル内で変更できる。
 fn wall_plates_list(ui: &mut egui::Ui, app: &mut App) {
     use crate::table_util::{self, Col};
 
     ui.strong("壁版");
     if app.core.model.wall_plates.is_empty() {
-        ui.label(
-            "壁版がありません（下の「囲まれた壁版を追加」\
-             「取り付く壁版を追加」で作ります）。",
-        );
+        ui.label("壁版がありません。割当領域を選び、壁版を割り当ててください。");
         return;
     }
 
     let mut pending_section: Vec<(WallPlateId, Option<SectionId>)> = Vec::new();
-    let mut pending_extent: Vec<(WallPlateId, Option<[f64; 2]>)> = Vec::new();
-    let mut pending_anchor: Vec<(WallPlateId, RegionAnchor)> = Vec::new();
     let mut pending_delete: Option<WallPlateId> = None;
-    let node_ids: Vec<NodeId> = app.core.model.nodes.iter().map(|n| n.id).collect();
     let wall_sections: Vec<(SectionId, String)> = app
         .core
         .model
@@ -489,12 +448,11 @@ fn wall_plates_list(ui: &mut egui::Ui, app: &mut App) {
         "wall_plates_tbl",
         &[
             Col::id(),
-            Col::label("種別"),
             Col::label("解析要素").hover(
-                "壁エレメント（耐震壁）が生成される壁版か。生成されない壁版は自重だけを持つ",
+                "壁エレメント（耐震壁）が生成されるかを示す",
             ),
             Col::text("所属壁領域"),
-            Col::text("境界 / 取付き先"),
+            Col::text("境界節点"),
             Col::text("断面"),
             Col::num("面積[m²]").hover("境界多角形の生の面積（開口・柱梁の内法による低減前）"),
             Col::text("開口"),
@@ -512,9 +470,6 @@ fn wall_plates_list(ui: &mut egui::Ui, app: &mut App) {
             let plate = &app.core.model.wall_plates[i];
             row.col(|ui| {
                 table_util::id_label(ui, plate.id.0);
-            });
-            row.col(|ui| {
-                table_util::text_cell(ui, shape_label(plate));
             });
             row.col(|ui| {
                 if app.core.model.wall_plate_becomes_element(plate) {
@@ -538,40 +493,16 @@ fn wall_plates_list(ui: &mut egui::Ui, app: &mut App) {
                     None => table_util::muted_cell(
                         ui,
                         "―",
-                        "どの壁領域からも参照されていません（取り付く壁版、または帰属なし）",
+                        "どの壁領域からも参照されていません",
                     ),
                 }
             });
-            let resolved_extent = app.core.model.wall_plate_extent(plate);
-            row.col(|ui| match &plate.shape {
-                WallPlateShape::Enclosed => {
-                    let s = app
-                        .core
-                        .model
-                        .wall_plate_assignment_region(plate.id)
-                        .and_then(|region| app.core.model.wall_assignment_region_nodes(region.id))
-                        .map(|nodes| {
-                            nodes
-                                .iter()
-                                .map(|n| n.0.to_string())
-                                .collect::<Vec<_>>()
-                                .join("-")
-                        })
-                        .unwrap_or_else(|| "―".to_string());
-                    table_util::text_cell(ui, &s);
-                }
-                WallPlateShape::Attached { anchor, extent } => {
-                    attached_anchor_cell(
-                        ui,
-                        plate.id,
-                        *anchor,
-                        *extent,
-                        resolved_extent,
-                        &node_ids,
-                        &mut pending_extent,
-                        &mut pending_anchor,
-                    );
-                }
+            row.col(|ui| {
+                let label = plate
+                    .boundary_nodes(&app.core.model)
+                    .map(|nodes| nodes.iter().map(|n| n.0.to_string()).collect::<Vec<_>>().join("-"))
+                    .unwrap_or_else(|| "―".to_string());
+                table_util::text_cell(ui, &label);
             });
             row.col(|ui| {
                 let label = app
@@ -618,20 +549,9 @@ fn wall_plates_list(ui: &mut egui::Ui, app: &mut App) {
                 }
             });
             row.col(|ui| {
-                if plate.is_attached() {
-                    table_util::muted_cell(
-                        ui,
-                        "―",
-                        "取り付く壁版（腰壁・垂れ壁・パラペット・自立壁）は、\
-                         柱・梁と接する 4 辺を持たないため耐震スリットの指定はありません",
-                    );
-                } else {
-                    match slit_label(plate, &app.core.model) {
-                        Some(label) => {
-                            ui.label(label);
-                        }
-                        None => table_util::text_cell(ui, "なし"),
-                    }
+                match slit_label(plate, &app.core.model) {
+                    Some(label) => { ui.label(label); }
+                    None => table_util::text_cell(ui, "なし"),
                 }
             });
             row.col(|ui| {
@@ -642,24 +562,9 @@ fn wall_plates_list(ui: &mut egui::Ui, app: &mut App) {
         },
     );
 
-    let had_pending = !pending_section.is_empty()
-        || !pending_extent.is_empty()
-        || !pending_anchor.is_empty()
-        || pending_delete.is_some();
+    let had_pending = !pending_section.is_empty() || pending_delete.is_some();
     for (id, section) in pending_section {
         set_wall_plate_section(app, id, section);
-    }
-    for (id, extent) in pending_extent {
-        app.core.scoped.undo.run(
-            &mut app.core.model,
-            Box::new(SetAttachedWallPlateExtent { id, extent }),
-        );
-    }
-    for (id, anchor) in pending_anchor {
-        app.core.scoped.undo.run(
-            &mut app.core.model,
-            Box::new(SetAttachedWallPlateAnchor { id, anchor }),
-        );
     }
     if let Some(id) = pending_delete {
         app.core
@@ -675,157 +580,6 @@ fn wall_plates_list(ui: &mut egui::Ui, app: &mut App) {
     }
 }
 
-/// 取り付く壁版の取付き先・立ち上がり高さのセル（一覧内で即時反映）。
-/// 床板の `slabs::attached_boundary_cell` と同じ流儀。
-#[allow(clippy::too_many_arguments)]
-fn attached_anchor_cell(
-    ui: &mut egui::Ui,
-    id: WallPlateId,
-    anchor: RegionAnchor,
-    extent: Option<[f64; 2]>,
-    resolved_extent: Option<[f64; 2]>,
-    node_ids: &[NodeId],
-    pending_extent: &mut Vec<(WallPlateId, Option<[f64; 2]>)>,
-    pending_anchor: &mut Vec<(WallPlateId, RegionAnchor)>,
-) {
-    ui.horizontal(|ui| {
-        match anchor {
-            RegionAnchor::Line {
-                nodes,
-                span,
-                transfer,
-            } => {
-                for k in 0..2 {
-                    let mut sel = nodes[k];
-                    egui::ComboBox::from_id_salt(("wp_anc", id.0, k))
-                        .selected_text(format!("N{}", sel.0))
-                        .show_ui(ui, |ui| {
-                            for &nid in node_ids {
-                                ui.selectable_value(&mut sel, nid, format!("N{}", nid.0));
-                            }
-                        });
-                    if sel != nodes[k] && sel != nodes[1 - k] {
-                        let mut n = nodes;
-                        n[k] = sel;
-                        pending_anchor.push((
-                            id,
-                            RegionAnchor::Line {
-                                nodes: n,
-                                span,
-                                transfer,
-                            },
-                        ));
-                    }
-                }
-                ui.label("区間:");
-                let mut s = span;
-                ui.add(egui::DragValue::new(&mut s[0]).range(0.0..=1.0).speed(0.01));
-                ui.label("〜");
-                ui.add(egui::DragValue::new(&mut s[1]).range(0.0..=1.0).speed(0.01));
-                if s != span && sepika_core::model::span_is_valid(s) {
-                    pending_anchor.push((
-                        id,
-                        RegionAnchor::Line {
-                            nodes,
-                            span: s,
-                            transfer,
-                        },
-                    ));
-                }
-                let mut t = transfer;
-                egui::ComboBox::from_id_salt(("wp_tr", id.0))
-                    .selected_text(transfer_label(transfer))
-                    .show_ui(ui, |ui| {
-                        for cand in [LoadTransfer::Anchor, LoadTransfer::Columns] {
-                            ui.selectable_value(&mut t, cand, transfer_label(cand));
-                        }
-                    });
-                if t != transfer {
-                    pending_anchor.push((
-                        id,
-                        RegionAnchor::Line {
-                            nodes,
-                            span,
-                            transfer: t,
-                        },
-                    ));
-                }
-            }
-            RegionAnchor::FloorRegion { nodes } => {
-                ui.label("自立(始点/終点):");
-                for k in 0..2 {
-                    let mut sel = nodes[k];
-                    egui::ComboBox::from_id_salt(("wp_fr_n", id.0, k))
-                        .selected_text(format!("N{}", sel.0))
-                        .show_ui(ui, |ui| {
-                            for &nid in node_ids {
-                                ui.selectable_value(&mut sel, nid, format!("N{}", nid.0));
-                            }
-                        });
-                    if sel != nodes[k] && sel != nodes[1 - k] {
-                        let mut n = nodes;
-                        n[k] = sel;
-                        pending_anchor.push((id, RegionAnchor::FloorRegion { nodes: n }));
-                    }
-                }
-            }
-            RegionAnchor::Point(_) => {
-                ui.label("(未対応の取付き先)");
-            }
-        }
-        height_cell(ui, id, anchor, extent, resolved_extent, pending_extent);
-    });
-}
-
-/// 立ち上がり高さの入力欄。
-///
-/// 自立壁だけは「階高」（`extent = None`）を選べる。階高は設計中に何度も変わるので、
-/// 全高の壁を絶対寸法で書くと変更に追随せず、上階との間に隙間が残るためである。
-/// 取付き線の壁版で階高を許すと、階高分の腰壁せいが取付き先の梁へ丸ごと算入されて
-/// 剛性を過大に見るので、チェックボックス自体を出さない
-/// （`WallPlateShape::Attached` のドキュメント）。
-fn height_cell(
-    ui: &mut egui::Ui,
-    id: WallPlateId,
-    anchor: RegionAnchor,
-    extent: Option<[f64; 2]>,
-    resolved_extent: Option<[f64; 2]>,
-    pending_extent: &mut Vec<(WallPlateId, Option<[f64; 2]>)>,
-) {
-    ui.label("高さ:");
-    if matches!(anchor, RegionAnchor::FloorRegion { .. }) {
-        let mut story_height = extent.is_none();
-        if ui
-            .checkbox(&mut story_height, "階高")
-            .on_hover_text("壁の下端から直上の階レベルまでを高さにする。階高を変えても追随する")
-            .changed()
-        {
-            let seed = resolved_extent.unwrap_or([0.0, 0.0]);
-            pending_extent.push((id, (!story_height).then_some(seed)));
-        }
-        if story_height {
-            match resolved_extent {
-                Some(e) => {
-                    ui.label(format!("{:.0} mm", e[0]));
-                }
-                None => {
-                    ui.colored_label(crate::theme::WARN_TEXT, "階高が引けません");
-                }
-            }
-            return;
-        }
-    }
-    let Some(mut e) = extent else {
-        return;
-    };
-    let before = e;
-    ui.add(egui::DragValue::new(&mut e[0]).suffix(" mm"));
-    ui.add(egui::DragValue::new(&mut e[1]).suffix(" mm"));
-    if e != before && e[0].is_finite() && e[1].is_finite() {
-        pending_extent.push((id, Some(e)));
-    }
-}
-
 /// 仕上げ・増打ちの面荷重 [kN/m²] の入力を読む。空欄は 0、数値でなければ `None`。
 fn parse_area_load_kn_per_m2(text: &str) -> Option<f64> {
     let t = text.trim();
@@ -833,13 +587,6 @@ fn parse_area_load_kn_per_m2(text: &str) -> Option<f64> {
         return Some(0.0);
     }
     t.parse::<f64>().ok().filter(|v| v.is_finite())
-}
-
-fn transfer_label(t: LoadTransfer) -> &'static str {
-    match t {
-        LoadTransfer::Anchor => "取付き線へ分布",
-        LoadTransfer::Columns => "両端の柱へ集中",
-    }
 }
 
 /// 開口・耐震スリットの編集フォーム（対象を選び、「適用」で 1 コマンド発行）。
@@ -876,16 +623,10 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
             .selected_text(text)
             .show_ui(ui, |ui| {
                 for &pid in &plate_ids {
-                    let kind = app
-                        .core
-                        .model
-                        .wall_plate(pid)
-                        .map(shape_label)
-                        .unwrap_or_default();
                     if ui
                         .selectable_label(
                             app.ui.scoped.wall_plate_draft.target == Some(pid),
-                            format!("壁版#{}（{kind}）", pid.0),
+                            format!("壁版#{}", pid.0),
                         )
                         .clicked()
                     {
@@ -924,34 +665,27 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
         ui.label("編集する壁版を選んでください。");
         return;
     };
-    let is_attached = app
-        .core
-        .model
-        .wall_plate(target)
-        .is_some_and(|p| p.is_attached());
-    if !is_attached {
-        use sepika_core::model::WallDlSupport;
-        egui::ComboBox::from_id_salt("wall_dl_support")
-            .selected_text(match app.ui.scoped.wall_plate_draft.dl_support {
-                None => "任意辺負担率",
-                Some(WallDlSupport::LowerBeam) => "下梁全量",
-                Some(WallDlSupport::UpperBeam) => "上梁全量",
-                Some(WallDlSupport::HeightMidpoint) => "高さ中央の実体積切断",
-            })
-            .show_ui(ui, |ui| {
-                let mode = &mut app.ui.scoped.wall_plate_draft.dl_support;
-                ui.selectable_value(mode, None, "任意辺負担率");
-                ui.selectable_value(mode, Some(WallDlSupport::LowerBeam), "下梁全量");
-                ui.selectable_value(mode, Some(WallDlSupport::UpperBeam), "上梁全量");
-                ui.selectable_value(
-                    mode,
-                    Some(WallDlSupport::HeightMidpoint),
-                    "高さ中央の実体積切断",
-                );
-            });
-        if app.ui.scoped.wall_plate_draft.dl_support.is_some() {
-            app.ui.scoped.wall_plate_draft.self_weight_shares.clear();
-        }
+    use sepika_core::model::WallDlSupport;
+    egui::ComboBox::from_id_salt("wall_dl_support")
+        .selected_text(match app.ui.scoped.wall_plate_draft.dl_support {
+            None => "任意辺負担率",
+            Some(WallDlSupport::LowerBeam) => "下梁全量",
+            Some(WallDlSupport::UpperBeam) => "上梁全量",
+            Some(WallDlSupport::HeightMidpoint) => "高さ中央の実体積切断",
+        })
+        .show_ui(ui, |ui| {
+            let mode = &mut app.ui.scoped.wall_plate_draft.dl_support;
+            ui.selectable_value(mode, None, "任意辺負担率");
+            ui.selectable_value(mode, Some(WallDlSupport::LowerBeam), "下梁全量");
+            ui.selectable_value(mode, Some(WallDlSupport::UpperBeam), "上梁全量");
+            ui.selectable_value(
+                mode,
+                Some(WallDlSupport::HeightMidpoint),
+                "高さ中央の実体積切断",
+            );
+        });
+    if app.ui.scoped.wall_plate_draft.dl_support.is_some() {
+        app.ui.scoped.wall_plate_draft.self_weight_shares.clear();
     }
     if let Some(plate) = app.core.model.wall_plate(target) {
         match app.core.model.wall_weight(plate) {
@@ -1053,61 +787,59 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
             }));
     }
 
-    if !is_attached {
-        let quad = app
-            .core
-            .model
-            .wall_plate(target)
-            .is_some_and(|p| p.has_quad_boundary(&app.core.model));
-        let faces = app
-            .core
-            .model
-            .wall_plate(target)
-            .and_then(|p| p.column_face_nodes(&app.core.model));
-        ui.horizontal(|ui| {
-            ui.label("耐震スリット:");
-            ui.add_enabled_ui(quad, |ui| {
-                for k in 0..2 {
-                    let label = match faces {
-                        Some(nodes) => format!("柱際 N{}", nodes[k].0),
-                        None => format!("柱際 {}", k + 1),
-                    };
-                    ui.checkbox(
-                        &mut app.ui.scoped.wall_plate_draft.slit.column_face[k],
-                        label,
-                    )
-                    .on_hover_text(
-                        "その柱との縁を切ります。切れている側へは袖壁として剛性算入しません",
-                    );
-                }
-                for (k, label) in ["下辺", "上辺"].into_iter().enumerate() {
-                    ui.checkbox(&mut app.ui.scoped.wall_plate_draft.slit.beam_face[k], label)
-                        .on_hover_text(
-                            "その梁との縁を切ります。切れている側へは腰壁・垂れ壁として\
-                             剛性算入せず、自重も伝えません",
-                        );
-                }
-            });
-        });
-        if !quad {
-            ui.label(
-                egui::RichText::new(
-                    "耐震スリットは境界が 4 節点の壁版でのみ指定できます\
-                     （辺が柱際か梁際かを決められないため）。",
+    let quad = app
+        .core
+        .model
+        .wall_plate(target)
+        .is_some_and(|p| p.has_quad_boundary(&app.core.model));
+    let faces = app
+        .core
+        .model
+        .wall_plate(target)
+        .and_then(|p| p.column_face_nodes(&app.core.model));
+    ui.horizontal(|ui| {
+        ui.label("耐震スリット:");
+        ui.add_enabled_ui(quad, |ui| {
+            for k in 0..2 {
+                let label = match faces {
+                    Some(nodes) => format!("柱際 N{}", nodes[k].0),
+                    None => format!("柱際 {}", k + 1),
+                };
+                ui.checkbox(
+                    &mut app.ui.scoped.wall_plate_draft.slit.column_face[k],
+                    label,
                 )
-                .color(crate::theme::UI_MUTED)
-                .small(),
-            );
-        }
+                .on_hover_text(
+                    "その柱との縁を切ります。切れている側へは袖壁として剛性算入しません",
+                );
+            }
+            for (k, label) in ["下辺", "上辺"].into_iter().enumerate() {
+                ui.checkbox(&mut app.ui.scoped.wall_plate_draft.slit.beam_face[k], label)
+                    .on_hover_text(
+                        "その梁との縁を切ります。切れている側へは腰壁・垂れ壁として\
+                         剛性算入せず、自重も伝えません",
+                    );
+            }
+        });
+    });
+    if !quad {
         ui.label(
             egui::RichText::new(
-                "三方スリットは柱際 2 辺と上下いずれか 1 辺、完全スリットは 4 辺を切った状態です。\
-                 4 辺すべてが一体でなければ耐震壁として成立しません。",
+                "耐震スリットは境界が 4 節点の壁版でのみ指定できます\
+                 （辺が柱際か梁際かを決められないため）。",
             )
             .color(crate::theme::UI_MUTED)
             .small(),
         );
     }
+    ui.label(
+        egui::RichText::new(
+            "三方スリットは柱際 2 辺と上下いずれか 1 辺、完全スリットは 4 辺を切った状態です。\
+             4 辺すべてが一体でなければ耐震壁として成立しません。",
+        )
+        .color(crate::theme::UI_MUTED)
+        .small(),
+    );
 
     ui.label("個別開口（任意・耐震壁判定/剛性計算の複数開口寸法）:");
     ui.add(
@@ -1195,15 +927,7 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
         if let (Some(opening_area), Some(opening_weight), Ok(openings), Some(loads)) =
             (parsed_area, parsed_weight, parsed_openings, parsed_loads)
         {
-            let slit = if is_attached {
-                app.core
-                    .model
-                    .wall_plate(target)
-                    .map(|p| p.slit)
-                    .unwrap_or_default()
-            } else {
-                app.ui.scoped.wall_plate_draft.slit
-            };
+            let slit = app.ui.scoped.wall_plate_draft.slit;
             app.core.scoped.undo.run(
                 &mut app.core.model,
                 Box::new(SetWallPlateAttrs {
@@ -1351,238 +1075,6 @@ fn add_enclosed_form(ui: &mut egui::Ui, app: &mut App) {
     }
 }
 
-/// 取り付く壁版（パラペット・腰壁・垂れ壁・自立壁）の追加フォーム。
-///
-/// 主架構に囲まれない壁版は、囲まれた壁版と違って境界を節点で描けない。
-/// 取付き先（大梁・柱頭の 2 節点、または床領域＋壁自身の始終点）と
-/// 立ち上がり高さで作る。高さの符号は鉛直上向きが正で、負なら垂れ壁になる。
-fn add_attached_form(ui: &mut egui::Ui, app: &mut App) {
-    ui.separator();
-    ui.strong("取り付く壁版を追加（パラペット・腰壁・垂れ壁・自立壁）");
-    ui.label(
-        "主架構に囲まれない壁版です。取付き先と立ち上がり高さで作ります。高さは鉛直上向きが正で、\
-         負の値にすると垂れ壁（下向きの張り出し）になります。",
-    );
-
-    if app.core.model.nodes.len() < 2 {
-        ui.label("取り付く壁版を追加するには節点が2つ以上必要です");
-        return;
-    }
-
-    ui.horizontal(|ui| {
-        ui.label("取付き先:");
-        ui.selectable_value(
-            &mut app.ui.scoped.wall_plate_draft.add_to_floor_region,
-            false,
-            "線（大梁・柱頭）",
-        );
-        ui.selectable_value(
-            &mut app.ui.scoped.wall_plate_draft.add_to_floor_region,
-            true,
-            "床領域（自立壁）",
-        )
-        .on_hover_text(
-            "床の上に立つ間仕切り等。自重は壁が載っている床領域（位置から都度解決）の床板へ等価な面荷重としてならします",
-        );
-    });
-
-    let node_ids: Vec<NodeId> = app.core.model.nodes.iter().map(|n| n.id).collect();
-    let to_region = app.ui.scoped.wall_plate_draft.add_to_floor_region;
-
-    if to_region {
-        if app.core.model.floor_regions.is_empty() {
-            ui.label("床領域がありません（準備計算を実行すると主架構から生成されます）");
-            return;
-        }
-        ui.label(
-            "荷重は壁が載っている床領域の床板へ等価な面荷重としてならします（床領域をまたぐ壁は\
-             境界で分割して配ります）。荷重を流せる床の上に無い壁は解析前チェックが止めます。",
-        );
-    }
-
-    ui.horizontal(|ui| {
-        let label = if to_region {
-            ["壁の始点:", "壁の終点:"]
-        } else {
-            ["節点1:", "節点2:"]
-        };
-        for (k, text_label) in label.iter().enumerate() {
-            ui.label(*text_label);
-            let text = app.ui.scoped.wall_plate_draft.add_nodes[k]
-                .map(|n| format!("N{}", n.0))
-                .unwrap_or_else(|| "―".to_string());
-            egui::ComboBox::from_id_salt(("wp_add_node", k))
-                .selected_text(text)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut app.ui.scoped.wall_plate_draft.add_nodes[k],
-                        None,
-                        "―",
-                    );
-                    for &nid in &node_ids {
-                        ui.selectable_value(
-                            &mut app.ui.scoped.wall_plate_draft.add_nodes[k],
-                            Some(nid),
-                            format!("N{}", nid.0),
-                        );
-                    }
-                });
-        }
-    });
-
-    let use_story_height = to_region && app.ui.scoped.wall_plate_draft.add_story_height;
-    ui.horizontal(|ui| {
-        if to_region {
-            ui.checkbox(
-                &mut app.ui.scoped.wall_plate_draft.add_story_height,
-                "高さは階高",
-            )
-            .on_hover_text("壁の下端から直上の階レベルまでを高さにする。階高を変えても追随する");
-        }
-        ui.add_enabled_ui(!use_story_height, |ui| {
-            ui.label("立ち上がり高さ 始端側 [mm]:");
-            ui.add(
-                egui::TextEdit::singleline(&mut app.ui.scoped.wall_plate_draft.add_extent[0])
-                    .desired_width(70.0),
-            );
-            ui.label("終端側 [mm]:");
-            ui.add(
-                egui::TextEdit::singleline(&mut app.ui.scoped.wall_plate_draft.add_extent[1])
-                    .desired_width(70.0),
-            );
-        });
-    });
-
-    if !to_region {
-        ui.horizontal(|ui| {
-            ui.label("荷重の出口:");
-            ui.selectable_value(
-                &mut app.ui.scoped.wall_plate_draft.add_transfer,
-                LoadTransfer::Anchor,
-                transfer_label(LoadTransfer::Anchor),
-            );
-            ui.selectable_value(
-                &mut app.ui.scoped.wall_plate_draft.add_transfer,
-                LoadTransfer::Columns,
-                transfer_label(LoadTransfer::Columns),
-            );
-        });
-        ui.horizontal(|ui| {
-            ui.label("取付き線の区間 [0, 1]（既定は全長）:");
-            ui.add(
-                egui::DragValue::new(&mut app.ui.scoped.wall_plate_draft.add_span[0])
-                    .range(0.0..=1.0)
-                    .speed(0.01),
-            );
-            ui.label("〜");
-            ui.add(
-                egui::DragValue::new(&mut app.ui.scoped.wall_plate_draft.add_span[1])
-                    .range(0.0..=1.0)
-                    .speed(0.01),
-            );
-        });
-    }
-
-    ui.horizontal(|ui| {
-        ui.label("断面:");
-        let resolved = app
-            .ui
-            .scoped
-            .wall_plate_draft
-            .add_section
-            .and_then(|sid| app.core.model.sections.get(sid.index()))
-            .filter(|sec| wall_section_selectable(&app.core.model, sec));
-        if resolved.is_none() {
-            app.ui.scoped.wall_plate_draft.add_section = None;
-        }
-        let label = resolved
-            .map(|sec| sec.display_name())
-            .unwrap_or_else(|| "―".to_string());
-        egui::ComboBox::from_id_salt("wp_add_section")
-            .selected_text(label)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut app.ui.scoped.wall_plate_draft.add_section, None, "―");
-                for sec in &app.core.model.sections {
-                    if wall_section_selectable(&app.core.model, sec) {
-                        ui.selectable_value(
-                            &mut app.ui.scoped.wall_plate_draft.add_section,
-                            Some(sec.id),
-                            sec.display_name(),
-                        );
-                    }
-                }
-            });
-    })
-    .response
-    .on_hover_text("壁の板厚と自重は断面から決まります。断面が未割当の壁版は自重が 0 になります");
-
-    let parsed_extent: Option<[f64; 2]> = {
-        let a = app.ui.scoped.wall_plate_draft.add_extent[0]
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite());
-        let b = app.ui.scoped.wall_plate_draft.add_extent[1]
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite());
-        a.zip(b).map(|(a, b)| [a, b])
-    };
-    let extent: Option<[f64; 2]> = if use_story_height {
-        None
-    } else {
-        parsed_extent
-    };
-    let extent_ok = use_story_height || parsed_extent.is_some();
-    let span = app.ui.scoped.wall_plate_draft.add_span;
-    let span_ok = sepika_core::model::span_is_valid(span);
-    let anchor: Option<RegionAnchor> = match (
-        app.ui.scoped.wall_plate_draft.add_nodes[0],
-        app.ui.scoped.wall_plate_draft.add_nodes[1],
-    ) {
-        (Some(a), Some(b)) if a != b => {
-            if to_region {
-                Some(RegionAnchor::FloorRegion { nodes: [a, b] })
-            } else if span_ok {
-                Some(RegionAnchor::Line {
-                    nodes: [a, b],
-                    span,
-                    transfer: app.ui.scoped.wall_plate_draft.add_transfer,
-                })
-            } else {
-                None
-            }
-        }
-        _ => None,
-    };
-
-    if !to_region && !span_ok {
-        ui.label("取付き線の区間は始端 < 終端にしてください");
-    }
-    let ready = anchor.is_some() && extent_ok;
-    if !ready {
-        ui.label("取付き先の節点（相異なる2点）と立ち上がり高さを指定してください");
-    }
-    if ui
-        .add_enabled(ready, egui::Button::new("+ 取り付く壁版を追加"))
-        .clicked()
-    {
-        if let Some(anchor) = anchor {
-            app.core.scoped.undo.run(
-                &mut app.core.model,
-                Box::new(AddAttachedWallPlate {
-                    anchor,
-                    extent,
-                    section: app.ui.scoped.wall_plate_draft.add_section,
-                    opening_area: 0.0,
-                    opening_weight: 0.0,
-                }),
-            );
-            app.core.scoped.staleness.mark_edited();
-        }
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1617,7 +1109,6 @@ mod tests {
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(id),
-            shape: WallPlateShape::Enclosed,
             section,
             opening_area: 0.0,
             opening_weight: 0.0,
@@ -2048,17 +1539,6 @@ mod tests {
         m.wall_regions[0].boundary = ids.clone();
         m.wall_plates[0].section = None;
         assert!(not_element_reason(&m.wall_plates[0], &m).contains("断面が割り当たっていません"));
-
-        let mut attached = enclosed(1, None);
-        attached.shape = WallPlateShape::Attached {
-            anchor: RegionAnchor::Line {
-                nodes: [ids[0], ids[1]],
-                span: [0.0, 1.0],
-                transfer: Default::default(),
-            },
-            extent: Some([900.0, 900.0]),
-        };
-        assert!(not_element_reason(&attached, &m).contains("取り付く壁版"));
     }
 
     /// 空文字列は「個別開口なし」を表し、空の Vec になること。

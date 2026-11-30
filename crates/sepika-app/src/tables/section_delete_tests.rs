@@ -2,9 +2,7 @@ use super::sections_table;
 use crate::app::App;
 use sepika_core::{
     ids::{SectionId, SlabId, WallPlateId},
-    model::{
-        SecondaryMember, SecondaryMemberKind, Slab, SlabPlate, SlabShape, WallPlate, WallPlateShape,
-    },
+    model::{SecondaryMember, SecondaryMemberKind, Slab, SlabPlate, WallPlate},
 };
 use sepika_edit::{DeleteSection, UndoStack};
 
@@ -19,14 +17,12 @@ fn app_with_reference(reference: &str) -> App {
     if matches!(reference, "slab" | "mixed") {
         model.slabs.push(Slab {
             id: SlabId(0),
-            shape: SlabShape::Enclosed,
             plate: SlabPlate {
                 section: Some(SectionId(0)),
                 ..Default::default()
             },
             reference_story: None,
             vertical_eccentricity_mm: None,
-            tip_loads: vec![],
         });
     }
     for (name, kind) in [
@@ -49,7 +45,6 @@ fn app_with_reference(reference: &str) -> App {
     if reference == "mixed" {
         model.wall_plates.push(WallPlate {
             id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: Some(SectionId(0)),
             opening_area: 0.0,
             opening_weight: 0.0,

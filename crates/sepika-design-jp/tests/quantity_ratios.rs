@@ -30,7 +30,7 @@ fn invalid_takeoff_ratio_returns_reason_for_its_input() {
                     slab_rebar_ratio: ratio,
                     ..QuantityCfg::default()
                 },
-                "床・片持ち床の鉄筋比",
+                "床の鉄筋比",
             ),
         ] {
             let reason = try_compute_quantity_takeoff(&model, &cfg).unwrap_err();

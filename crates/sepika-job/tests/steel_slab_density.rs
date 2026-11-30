@@ -9,52 +9,47 @@ fn total(loads: &[sepika_load::floor::BeamLoad]) -> f64 {
 
 #[test]
 fn steel_slab_one_cubic_metre_design_and_independent_physical_distribution() {
-    for attached in [false, true] {
-        let mut model = fixture::one_cubic_metre(attached);
-        let slab = &model.slabs[0];
-        assert_eq!(model.slab_plate_thickness(slab), Some(100.0));
-        assert!((model.slab_self_weight_intensity(slab).unwrap() - 0.00785).abs() < 1e-12);
-        assert!(
-            (total(&auto_loads::compute_dl_beam_loads(&model).unwrap()) - 78500.0).abs() < 1e-8
-        );
-        // 材料から質量を生成するAPIではなく、独立に与えた物理面荷重の分配を検証する。
-        let physical = sepika_load::floor::distribute_slab_w(&model, slab, 0.00769822025).unwrap();
-        assert!((total(&physical) - 76982.2025).abs() < 1e-8);
-        model.materials[1].density = 85e-6 / 9806.65;
-        let physical =
-            sepika_load::floor::distribute_slab_w(&model, &model.slabs[0], 0.0085).unwrap();
-        assert!((total(&physical) - 85000.0).abs() < 1e-8);
-        assert!((total(&physical) - 78500.0 - 6500.0).abs() < 1e-8);
-        for error in [
-            auto_loads::compute_dl_beam_loads(&model)
-                .unwrap_err()
-                .to_string(),
-            sepika_load::floor::distribute_slab(&model, &model.slabs[0])
-                .unwrap_err()
-                .to_string(),
+    let mut model = fixture::one_cubic_metre();
+    let slab = &model.slabs[0];
+    assert_eq!(model.slab_plate_thickness(slab), Some(100.0));
+    assert!((model.slab_self_weight_intensity(slab).unwrap() - 0.00785).abs() < 1e-12);
+    assert!((total(&auto_loads::compute_dl_beam_loads(&model).unwrap()) - 78500.0).abs() < 1e-8);
+    // 材料から質量を生成するAPIではなく、独立に与えた物理面荷重の分配を検証する。
+    let physical = sepika_load::floor::distribute_slab_w(&model, slab, 0.00769822025).unwrap();
+    assert!((total(&physical) - 76982.2025).abs() < 1e-8);
+    model.materials[1].density = 85e-6 / 9806.65;
+    let physical = sepika_load::floor::distribute_slab_w(&model, &model.slabs[0], 0.0085).unwrap();
+    assert!((total(&physical) - 85000.0).abs() < 1e-8);
+    assert!((total(&physical) - 78500.0 - 6500.0).abs() < 1e-8);
+    for error in [
+        auto_loads::compute_dl_beam_loads(&model)
+            .unwrap_err()
+            .to_string(),
+        sepika_load::floor::distribute_slab(&model, &model.slabs[0])
+            .unwrap_err()
+            .to_string(),
+    ] {
+        for token in [
+            "材料 1",
+            "床板 0",
+            "入力ρ=",
+            "ρg=",
+            "78.5",
+            "DL",
+            "過小評価",
         ] {
-            for token in [
-                "材料 1",
-                "床板 0",
-                "入力ρ=",
-                "ρg=",
-                "78.5",
-                "DL",
-                "過小評価",
-            ] {
-                assert!(error.contains(token), "{error}");
-            }
+            assert!(error.contains(token), "{error}");
         }
-        let ll = sepika_load::floor::distribute_slab_w(&model, &model.slabs[0], 0.003).unwrap();
-        assert!((total(&ll) - 30000.0).abs() < 1e-8);
     }
+    let ll = sepika_load::floor::distribute_slab_w(&model, &model.slabs[0], 0.003).unwrap();
+    assert!((total(&ll) - 30000.0).abs() < 1e-8);
 }
 
 #[test]
 fn steel_slab_density_boundary_invalid_inputs_unused_shared_and_finish() {
     let boundary = 78.5e-6 / 9806.65;
     for density in [0.0, 7.85e-9, boundary * (1.0 - 1e-8), boundary] {
-        let mut model = fixture::one_cubic_metre(true);
+        let mut model = fixture::one_cubic_metre();
         model.materials[1].density = density;
         auto_loads::compute_dl_beam_loads(&model).unwrap();
     }
@@ -65,7 +60,7 @@ fn steel_slab_density_boundary_invalid_inputs_unused_shared_and_finish() {
         (f64::INFINITY, "非有限"),
         (f64::NEG_INFINITY, "非有限"),
     ] {
-        let mut model = fixture::one_cubic_metre(true);
+        let mut model = fixture::one_cubic_metre();
         model.materials[1].density = density;
         let error = auto_loads::compute_dl_beam_loads(&model)
             .unwrap_err()
@@ -78,15 +73,29 @@ fn steel_slab_density_boundary_invalid_inputs_unused_shared_and_finish() {
             assert!(!error.contains("過小評価"), "{error}");
         }
     }
-    let mut model = fixture::one_cubic_metre(true);
+    let mut model = fixture::one_cubic_metre();
     let mut unused = model.materials[1].clone();
-    unused.id = MaterialId(3);
+    unused.id = MaterialId(model.materials.len() as u32);
     unused.density = 85e-6 / 9806.65;
     model.materials.push(unused);
     auto_loads::compute_dl_beam_loads(&model).unwrap();
-    let mut shared = model.slabs[0].clone();
-    shared.id = SlabId(1);
-    model.slabs.push(shared);
+    let mut nodes = Vec::new();
+    for mut coord in model.slabs[0].boundary_coords(&model).unwrap() {
+        coord[0] += 6000.0;
+        let id = NodeId(model.nodes.len() as u32);
+        model.nodes.push(Node {
+            id,
+            coord,
+            ..model.nodes[2].clone()
+        });
+        nodes.push(id);
+    }
+    model.add_enclosed_slab_from_nodes(&nodes, model.slabs[0].plate.clone());
+    for element in &mut model.elements {
+        if element.section.is_none() {
+            element.section = Some(SectionId(3));
+        }
+    }
     model.slabs[0].plate.loads.push(AreaLoad {
         kind: "仕上げ".into(),
         value: 0.01,
@@ -94,6 +103,7 @@ fn steel_slab_density_boundary_invalid_inputs_unused_shared_and_finish() {
     model.materials[1].density = 85e-6 / 9806.65;
     assert!(auto_loads::compute_gravity_auto_load_cases(&model).is_err());
     model.slabs.remove(0);
+    model.floor_assignment_regions.regions[0].assignment = PlateAssignment::NoPlate;
     let error = auto_loads::compute_dl_beam_loads(&model)
         .unwrap_err()
         .to_string();
@@ -104,45 +114,8 @@ fn steel_slab_density_boundary_invalid_inputs_unused_shared_and_finish() {
 }
 
 #[test]
-fn steel_slab_missing_references_and_geometry_keep_their_diagnostics() {
-    let mut model = fixture::one_cubic_metre(true);
-    model.materials[1].density = 85e-6 / 9806.65;
-    model.slabs[0].plate.section = None;
-    let error = auto_loads::compute_dl_beam_loads(&model)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("断面が未割当") && !error.contains("過小評価"),
-        "{error}"
-    );
-    model.slabs[0].plate.section = Some(SectionId(2));
-    model.sections[2].thickness = None;
-    let error = auto_loads::compute_dl_beam_loads(&model)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        error.contains("材料または板厚") && !error.contains("過小評価"),
-        "{error}"
-    );
-    model.sections[2].thickness = Some(100.0);
-    model.sections[2].material = None;
-    assert!(auto_loads::compute_dl_beam_loads(&model)
-        .unwrap_err()
-        .to_string()
-        .contains("材料または板厚"));
-    model.sections[2].material = Some(MaterialId(1));
-    if let SlabShape::Attached { extent, .. } = &mut model.slabs[0].shape {
-        *extent = [f64::NAN; 2];
-    }
-    let error = auto_loads::compute_dl_beam_loads(&model)
-        .unwrap_err()
-        .to_string();
-    assert!(!error.contains("過小評価"), "{error}");
-}
-
-#[test]
 fn steel_slab_preparation_invalidates_old_auto_preserves_manual_and_recovers() {
-    let mut model = fixture::one_cubic_metre(true);
+    let mut model = fixture::one_cubic_metre();
     let settings = Default::default();
     prepare_model(&mut model, &settings, None, true).unwrap();
     assert!(weights_are_current(&model, settings.mass_method));
@@ -169,7 +142,7 @@ fn steel_slab_preparation_invalidates_old_auto_preserves_manual_and_recovers() {
 
 #[test]
 fn steel_slab_synced_story_entry_rejects_high_density_but_cases_only_remains_independent() {
-    let mut model = fixture::one_cubic_metre(true);
+    let mut model = fixture::one_cubic_metre();
     prepare_model(&mut model, &Default::default(), None, true).unwrap();
     let cases = sepika_job::gravity_case_ids_for_seismic_weight(&model);
     let before = sepika_load::story_gen::generate_stories_with_synced_self_weight(
@@ -206,7 +179,7 @@ fn steel_slab_synced_story_entry_rejects_high_density_but_cases_only_remains_ind
 
 #[test]
 fn slab_design_guard_uses_assigned_material_and_rejects_missing_input() {
-    let mut model = fixture::one_cubic_metre(true);
+    let mut model = fixture::one_cubic_metre();
     model.materials[1].density = 85e-6 / 9806.65;
     let mut concrete = model.materials[0].clone();
     concrete.id = MaterialId(model.materials.len() as u32);

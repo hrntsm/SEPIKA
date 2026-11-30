@@ -1,53 +1,6 @@
-//! 床板（スラブ）。
-//!
-//! 床領域（[`FloorRegion`]、[`super::region`]）は大梁の 1 スパン区画そのもので、
-//! 版の仕様は持たない。版の仕様（厚さ・材料・仕上げ荷重・室用途）は本モジュールの
-//! [`Slab`] が持つ。1 つの床領域は、床領域内が小梁でさらに細かい打設単位に
-//! 分かれていれば複数の [`Slab`] を持ちうる（[`FloorRegion::slab_ids`]）。
-//! 片持ちスラブ・バルコニー・出隅はどの床領域からも参照されない、独立した [`Slab`]
-//! として存在する。
-//!
-//! - [`Slab`] — 床板本体（形状＋版仕様）。
-//! - [`SlabShape`] — 床板の形（大梁または小梁で囲まれた領域 / 主架構に取り付く領域）。
-//! - [`SlabPlate`] — 版の仕様（断面・仕上げ荷重・室用途・分配方法）。
-//! - [`DistributionMethod`] — 床荷重の分配方法。
-//! - [`AreaLoad`] — 面荷重。
-//! - [`OneWayDir`] — 一方向スラブの伝達方向。
-//! - [`LoadPurpose`] — 積載荷重の用途（床用／小梁用／大梁・柱・基礎用／地震力用。令85条1項）。
-//! - [`SlabUsage`] — 室用途（令別表第1 の積載荷重プリセット）。
+//! 床板（スラブ）の仕様と割当領域による境界。
 
 use super::*;
-
-/// 片持ちスラブ先端辺の実長あたりの線荷重。強度は N/mm、方向は全体座標。
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct SlabTipLoad {
-    pub case: crate::ids::LoadCaseId,
-    pub intensity: f64,
-    pub direction: TipLoadDirection,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum TipLoadDirection {
-    PosX,
-    NegX,
-    PosY,
-    NegY,
-    PosZ,
-    NegZ,
-}
-
-impl TipLoadDirection {
-    pub fn vector(self) -> [f64; 3] {
-        match self {
-            Self::PosX => [1.0, 0.0, 0.0],
-            Self::NegX => [-1.0, 0.0, 0.0],
-            Self::PosY => [0.0, 1.0, 0.0],
-            Self::NegY => [0.0, -1.0, 0.0],
-            Self::PosZ => [0.0, 0.0, 1.0],
-            Self::NegZ => [0.0, 0.0, -1.0],
-        }
-    }
-}
 
 /// 上端配筋の実配置。未対応の配筋・継手がある場合は配筋全体を未確認とする。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -116,180 +69,54 @@ impl SlabPlate {
     }
 }
 
-/// 床板の形。
-///
-/// 囲まれた床板の境界は床板自身に持たず、[`Model::slab_assignment_region`] が返す
-/// 床板割当領域から解決する（[`Slab::boundary_coords`] 等）。
+/// 床板割当領域に割り当てる床板。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub enum SlabShape {
-    /// 大梁または小梁で囲まれた領域（境界は床板割当領域が保持する）。
-    Enclosed,
-    /// 主架構に取り付く領域（片持ち・バルコニー・出隅）。
-    Attached {
-        /// 取付き先。荷重の出口は取付き先の種類ごとに決まる（[`RegionAnchor`] 参照）。
-        anchor: RegionAnchor,
-        /// 張り出し量 `[mm]`。意味は取付き先の種類で決まる（[`RegionAnchor`] 参照）。
-        extent: [f64; 2],
-    },
-}
-
-/// 床板。大梁または小梁で囲まれた版、または主架構に取り付く版
-/// （片持ち・バルコニー・出隅）ごとに 1 つ。
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Slab {
     /// 床板 ID（`Model::slabs` の配列インデックスと一致すること）。
     pub id: SlabId,
-    pub shape: SlabShape,
     pub plate: SlabPlate,
     /// 床上面の基準階。未入力は未解決。
     pub reference_story: Option<StoryId>,
     /// 階FLから床上面への鉛直差 `[mm]`。上向き正、未入力と0を区別する。
     pub vertical_eccentricity_mm: Option<f64>,
-    #[serde(default)]
-    pub tip_loads: Vec<SlabTipLoad>,
 }
 
 impl Slab {
-    pub fn supports_tip_loads(&self) -> bool {
-        matches!(
-            self.shape,
-            SlabShape::Attached {
-                anchor: RegionAnchor::Line {
-                    transfer: LoadTransfer::Anchor,
-                    ..
-                },
-                ..
-            }
-        )
-    }
-    /// 取り付く床板か。
-    pub fn is_attached(&self) -> bool {
-        matches!(self.shape, SlabShape::Attached { .. })
-    }
-
-    /// 境界の節点列。**大梁または小梁で囲まれた床板のみ**（取り付く床板は
-    /// 自由端に節点を持たないため `None`）。囲まれた床板は割当領域から解決する。
+    /// 割当領域の境界の節点列。節点で表せない境界では None。
     pub fn boundary_nodes(&self, model: &Model) -> Option<Vec<NodeId>> {
-        match self.shape {
-            SlabShape::Enclosed => {
-                let region = model.slab_assignment_region(self.id)?;
-                model.floor_assignment_region_nodes(region.id)
-            }
-            SlabShape::Attached { .. } => None,
-        }
+        let region = model.slab_assignment_region(self.id)?;
+        model.floor_assignment_region_nodes(region.id)
     }
 
-    /// 荷重伝達用の支持境界座標 `[mm]`。床上面とは区別し、支持参照を解決できなければ `None`。
+    /// 荷重伝達用の支持境界座標 [mm]。支持参照を解決できなければ None。
     pub fn boundary_coords(&self, model: &Model) -> Option<Vec<[f64; 3]>> {
-        match self.shape {
-            SlabShape::Enclosed => {
-                let region = model.slab_assignment_region(self.id)?;
-                model.assignment_region_boundary_coords(&region.boundary)
-            }
-            SlabShape::Attached { .. } => {
-                self.boundary_coords_with(model, |n| model.nodes.get(n.index()).map(|n| n.coord))
-            }
-        }
+        let region = model.slab_assignment_region(self.id)?;
+        model.assignment_region_boundary_coords(&region.boundary)
     }
 
-    /// 支持節点座標を差し替えた支持境界 `[mm]`。床上面の表示には `surface_coords_with` を使う。
-    /// 線取付きの重複端点は未変形時の頂点対応を保つ。支持参照を引けなければ `None`。
+    /// 支持節点座標を差し替えた支持境界 [mm]。節点を解決できなければ None。
     pub fn boundary_coords_with(
         &self,
         model: &Model,
         coord_of: impl Fn(NodeId) -> Option<[f64; 3]>,
     ) -> Option<Vec<[f64; 3]>> {
-        match &self.shape {
-            SlabShape::Enclosed => {
-                let nodes = self.boundary_nodes(model)?;
-                nodes.iter().map(|n| coord_of(*n)).collect()
-            }
-            SlabShape::Attached { anchor, extent } => match anchor {
-                RegionAnchor::Line { nodes, span, .. } => {
-                    let boundary = |a: [f64; 3], b: [f64; 3]| {
-                        let lerp = |t: f64| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
-                        let p0: [f64; 3] = lerp(span[0].clamp(0.0, 1.0));
-                        let p1: [f64; 3] = lerp(span[1].clamp(0.0, 1.0));
-                        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-                        let len = (dx * dx + dy * dy).sqrt();
-                        if len <= f64::EPSILON {
-                            return None;
-                        }
-                        let n = [-dy / len, dx / len];
-                        Some([
-                            p0,
-                            p1,
-                            [p1[0] + n[0] * extent[1], p1[1] + n[1] * extent[1], p1[2]],
-                            [p0[0] + n[0] * extent[0], p0[1] + n[1] * extent[0], p0[2]],
-                        ])
-                    };
-                    let model_boundary = boundary(
-                        model.nodes.get(nodes[0].index())?.coord,
-                        model.nodes.get(nodes[1].index())?.coord,
-                    )?;
-                    let display_boundary = boundary(coord_of(nodes[0])?, coord_of(nodes[1])?)?;
-                    let mut indices: Vec<_> = (0..4).collect();
-                    indices.dedup_by(|a, b| {
-                        crate::geom::vec3::dist(model_boundary[*a], model_boundary[*b])
-                            <= crate::geom::vec3::ZERO_TOL
-                    });
-                    if indices.len() > 2
-                        && crate::geom::vec3::dist(
-                            model_boundary[indices[0]],
-                            model_boundary[*indices.last()?],
-                        ) <= crate::geom::vec3::ZERO_TOL
-                    {
-                        indices.pop();
-                    }
-                    Some(indices.into_iter().map(|i| display_boundary[i]).collect())
-                }
-
-                RegionAnchor::Point(nid) => {
-                    let p = coord_of(*nid)?;
-                    Some(vec![
-                        p,
-                        [p[0] + extent[0], p[1], p[2]],
-                        [p[0] + extent[0], p[1] + extent[1], p[2]],
-                        [p[0], p[1] + extent[1], p[2]],
-                    ])
-                }
-                RegionAnchor::FloorRegion { .. } => None,
-            },
-        }
+        self.boundary_nodes(model)?
+            .into_iter()
+            .map(coord_of)
+            .collect()
     }
 
-    /// 境界の辺 `k` の両端節点。荷重分配の結果（`LoadTarget::Edge`）を主架構の梁へ
-    /// 結びつけるために使う。
-    ///
-    /// 大梁または小梁で囲まれた床板は割当領域境界の頂点 `k`→`k+1`、
-    /// 取り付く床板（線）は辺 0 が取付き線そのもの（それ以外の辺は自由端なので `None`）。
-    /// 取り付く床板（点）は辺を持たない。
+    /// 境界辺 k の両端節点。範囲外または節点で表せない境界では None。
     pub fn edge_nodes(&self, model: &Model, k: usize) -> Option<[NodeId; 2]> {
-        match &self.shape {
-            SlabShape::Enclosed => {
-                let nodes = self.boundary_nodes(model)?;
-                let n = nodes.len();
-                (n >= 3 && k < n).then(|| [nodes[k], nodes[(k + 1) % n]])
-            }
-            SlabShape::Attached { anchor, .. } => match anchor {
-                RegionAnchor::Line { nodes, .. } if k == 0 => Some(*nodes),
-                RegionAnchor::Line { .. } | RegionAnchor::Point(_) => None,
-                RegionAnchor::FloorRegion { .. } => None,
-            },
-        }
+        let nodes = self.boundary_nodes(model)?;
+        let n = nodes.len();
+        (n >= 3 && k < n).then(|| [nodes[k], nodes[(k + 1) % n]])
     }
 
-    /// 床板を代表する節点。大梁または小梁で囲まれた床板は境界の先頭、
-    /// 取り付く床板は取付き先の節点。
+    /// 割当領域の境界の先頭節点。節点を解決できなければ None。
     pub fn reference_node(&self, model: &Model) -> Option<NodeId> {
-        match &self.shape {
-            SlabShape::Enclosed => self.boundary_nodes(model)?.first().copied(),
-            SlabShape::Attached { anchor, .. } => match anchor {
-                RegionAnchor::Line { nodes, .. } => Some(nodes[0]),
-                RegionAnchor::Point(n) => Some(*n),
-                RegionAnchor::FloorRegion { .. } => None,
-            },
-        }
+        self.boundary_nodes(model)?.first().copied()
     }
 
     /// 支持境界の平均Z `[mm]`。床上面Zとは区別し、境界を引けなければ `None`。
@@ -326,18 +153,6 @@ impl Slab {
     pub fn usage(&self) -> Option<SlabUsage> {
         self.plate.usage
     }
-
-    /// 取り付く床板の設計スパン `[mm]`（張り出し量の絶対値の大きい方）。
-    /// 大梁または小梁で囲まれた床板、値が非有限、または 0 以下のときは `None`。
-    pub fn attached_design_span(&self) -> Option<f64> {
-        match &self.shape {
-            SlabShape::Enclosed => None,
-            SlabShape::Attached { extent, .. } => {
-                let span = extent[0].abs().max(extent[1].abs());
-                (span.is_finite() && span > 0.0).then_some(span)
-            }
-        }
-    }
 }
 
 /// 境界辺から二次部材の支持部材を選ぶときの期待種別。
@@ -351,7 +166,7 @@ pub(crate) enum BoundarySecondaryKind {
 
 impl Model {
     /// 厚さを持つ床板が部材の両端に対応するかを返す。
-    pub fn beam_has_attached_slab(&self, elem: &super::ElementData) -> bool {
+    pub fn beam_has_slab(&self, elem: &super::ElementData) -> bool {
         if elem.nodes.len() < 2 || (self.floor_regions.is_empty() && self.slabs.is_empty()) {
             return false;
         }
@@ -374,13 +189,8 @@ impl Model {
             if referenced.contains(&s.id) || self.slab_plate_thickness(s).is_none() {
                 return false;
             }
-            if let Some(b) = s.boundary_nodes(self) {
-                b.contains(&n0) && b.contains(&n1)
-            } else if let Some([a, b]) = s.edge_nodes(self, 0) {
-                (a == n0 && b == n1) || (a == n1 && b == n0)
-            } else {
-                false
-            }
+            s.boundary_nodes(self)
+                .is_some_and(|b| b.contains(&n0) && b.contains(&n1))
         })
     }
 
@@ -426,7 +236,7 @@ impl Model {
         Some(t * mat.design_unit_weight_n_per_mm3())
     }
 
-    /// 床板本体の物理質量相当面荷重 [N/mm²]。仕上げ・積載・先端荷重は含まない。
+    /// 床板本体の物理質量相当面荷重 [N/mm²]。仕上げ・積載は含まない。
     /// 版の断面・材料を解決できない、板厚が非有限・非正、密度が非有限・負ならエラー。
     pub fn slab_physical_self_weight_intensity(&self, slab: &Slab) -> Result<f64, String> {
         let thickness_mm = self
@@ -523,11 +333,9 @@ impl Model {
         let slab_id = SlabId(self.slabs.len() as u32);
         self.slabs.push(Slab {
             id: slab_id,
-            shape: SlabShape::Enclosed,
             plate,
             reference_story: None,
             vertical_eccentricity_mm: None,
-            tip_loads: Vec::new(),
         });
         let region_id = FloorPlateAssignmentRegionId(self.floor_assignment_regions.next_free_id());
         self.floor_assignment_regions
@@ -571,11 +379,9 @@ impl Model {
         let slab_id = SlabId(self.slabs.len() as u32);
         self.slabs.push(Slab {
             id: slab_id,
-            shape: SlabShape::Enclosed,
             plate,
             reference_story: None,
             vertical_eccentricity_mm: None,
-            tip_loads: Vec::new(),
         });
         self.floor_assignment_regions
             .get_mut(region_id)
@@ -912,7 +718,6 @@ mod tests {
         let model = Model::default();
         let slab = Slab {
             id: crate::ids::SlabId(0),
-            shape: SlabShape::Enclosed,
             plate: SlabPlate {
                 top_reinforcement: None,
                 section: None,
@@ -931,7 +736,6 @@ mod tests {
             },
             reference_story: None,
             vertical_eccentricity_mm: None,
-            tip_loads: Vec::new(),
         };
         assert!((model.slab_intensity(&slab, LoadPurpose::Floor) - 8.0e-3).abs() < 1e-12);
         assert!((model.slab_intensity(&slab, LoadPurpose::Beam) - 7.5e-3).abs() < 1e-12);

@@ -300,7 +300,6 @@ mod tests {
     fn slab(id: u32, section: Option<SectionId>) -> Slab {
         Slab {
             id: sepika_core::ids::SlabId(id),
-            shape: sepika_core::model::SlabShape::Enclosed,
             plate: sepika_core::model::SlabPlate {
                 section,
                 method: sepika_core::model::DistributionMethod::OneWay,
@@ -308,7 +307,6 @@ mod tests {
             },
             reference_story: None,
             vertical_eccentricity_mm: None,
-            tip_loads: Vec::new(),
         }
     }
 

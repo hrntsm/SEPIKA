@@ -53,7 +53,7 @@ pub fn quantity_panel(ui: &mut egui::Ui, app: &mut App) {
             for (label, ratio) in [
                 ("主架構小梁の主筋比", &mut cfg.beam_main_ratio),
                 ("主架構小梁のスターラップ比", &mut cfg.beam_stirrup_ratio),
-                ("床・片持ち床の鉄筋比", &mut cfg.slab_rebar_ratio),
+                ("床の鉄筋比", &mut cfg.slab_rebar_ratio),
             ] {
                 ui.horizontal(|ui| {
                     let label = ui.label(label);

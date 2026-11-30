@@ -17,8 +17,8 @@ use sepika_solver::statics::analysis::SeismicDir;
 use sepika_solver::statics::linear::StaticOnce;
 
 use super::eccentricity::{
-    append_misc_wall_stiffnesses, center_of_mass, center_of_rigidity, eccentricity,
-    eccentricity_with_stiffness, ColumnStiffness, Eccentricity,
+    center_of_mass, center_of_rigidity, eccentricity, eccentricity_with_stiffness, ColumnStiffness,
+    Eccentricity,
 };
 
 fn actual_axis_ends(model: &Model, elem: &ElementData) -> Result<[[f64; 3]; 2], String> {
@@ -453,14 +453,13 @@ pub fn story_eccentricity_from_analysis(
         )
         .map_err(|reason| format!("階{}: {reason}", story.0));
     }
-    let mut cols = column_stiffnesses_from_analysis(model, story, res_x, res_y)?;
+    let cols = column_stiffnesses_from_analysis(model, story, res_x, res_y)?;
     if cols.is_empty() {
         return Err(format!(
             "Re: 階{}の上下階SLを結ぶ対象柱がありません",
             story.0
         ));
     }
-    append_misc_wall_stiffnesses(model, story, &mut cols)?;
     let cor = center_of_rigidity(&cols).map_err(|reason| format!("階{}: {reason}", story.0))?;
     let com = mass_center()?;
     if cols.iter().any(|column| {
@@ -976,7 +975,6 @@ mod tests {
             .collect();
         StaticOnce {
             story_shears: None,
-            stiffness_ratio_disp: None,
             story_rigidity: Vec::new(),
             disp,
             member_forces,
@@ -1235,7 +1233,6 @@ mod tests {
         disp_x[0][0] = 0.0;
         let res_x = StaticOnce {
             story_shears: None,
-            stiffness_ratio_disp: None,
             story_rigidity: Vec::new(),
             disp: disp_x,
             member_forces: vec![(
@@ -1255,7 +1252,6 @@ mod tests {
         disp_y[2][1] = 10.0;
         let res_y = StaticOnce {
             story_shears: None,
-            stiffness_ratio_disp: None,
             story_rigidity: Vec::new(),
             disp: disp_y,
             member_forces: vec![(

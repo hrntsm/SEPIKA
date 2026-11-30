@@ -4,7 +4,7 @@ use sepika_core::ids::NodeId;
 use sepika_core::ids::*;
 use sepika_core::model::MaterialCategory;
 use sepika_core::model::{ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Node};
-use sepika_core::model::{FloorRegion, Slab, SlabPlate, SlabShape};
+use sepika_core::model::{FloorRegion, Slab, SlabPlate};
 use smallvec::smallvec;
 
 #[test]
@@ -1224,7 +1224,7 @@ fn test_delete_section_in_use_is_noop_and_renumbers() {
 #[test]
 fn test_delete_section_referenced_by_beam() {
     use sepika_core::ids::WallPlateId;
-    use sepika_core::model::{SecondaryMember, SecondaryMemberKind, WallPlate, WallPlateShape};
+    use sepika_core::model::{SecondaryMember, SecondaryMemberKind, WallPlate};
     let mut model = seeded_model(4, 0);
     for i in 0..2u32 {
         let mut section = bare_section(SectionId(i), None);
@@ -1262,7 +1262,6 @@ fn test_delete_section_referenced_by_beam() {
         dl_support: None,
         self_weight_shares: Vec::new(),
         id: WallPlateId(0),
-        shape: WallPlateShape::Enclosed,
         section: Some(SectionId(2)),
         opening_area: 0.0,
         opening_weight: 0.0,
@@ -2096,7 +2095,6 @@ fn test_delete_slab_middle_renumbers_and_roundtrips() {
     for (i, kind) in ["A", "B", "C"].iter().enumerate() {
         model.slabs.push(Slab {
             id: SlabId(i as u32),
-            shape: SlabShape::Enclosed,
             plate: SlabPlate {
                 loads: vec![AreaLoad {
                     kind: kind.to_string(),
@@ -2107,7 +2105,6 @@ fn test_delete_slab_middle_renumbers_and_roundtrips() {
             },
             reference_story: None,
             vertical_eccentricity_mm: None,
-            tip_loads: Vec::new(),
         });
     }
     assert_eq!(model.slabs.len(), 3);
@@ -2735,7 +2732,7 @@ fn test_set_load_cfg_roundtrip() {
 /// 壁版コマンドの下地。柱・梁が囲む構面の 4 節点と、板厚を持つ断面 1 つを備え、
 /// 断面未割当の `Enclosed` 壁版を 1 枚だけ持つモデル。
 fn model_with_enclosed_wall_plate() -> Model {
-    use sepika_core::model::{Section, WallPlate, WallPlateShape};
+    use sepika_core::model::{Section, WallPlate};
 
     let mut model = Model::default();
     for (i, coord) in [
@@ -2783,7 +2780,6 @@ fn model_with_enclosed_wall_plate() -> Model {
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: None,
             opening_area: 0.0,
             opening_weight: 0.0,
@@ -6064,243 +6060,20 @@ fn test_copy_story_slab_copy_does_not_touch_floor_regions() {
     assert!(model.validate().is_ok(), "{:?}", model.validate());
 }
 
-/// 取り付く床板を追加し、undo で消える。取付き先が実在しない節点なら Noop。
-#[test]
-fn test_add_attached_slab_roundtrip() {
-    use sepika_core::ids::NodeId;
-    use sepika_core::model::{LoadTransfer, RegionAnchor, SlabPlate};
-
-    let mut model = Model::default();
-    for i in 0..2u32 {
-        model.nodes.push(sepika_core::model::Node {
-            id: NodeId(i),
-            coord: [i as f64 * 4000.0, 0.0, 0.0],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-    }
-    model.elements.push(sepika_core::model::ElementData {
-        id: sepika_core::ids::ElemId(0),
-        kind: sepika_core::model::ElementKind::Beam,
-        nodes: vec![NodeId(0), NodeId(1)].into(),
-        section: None,
-        local_axis: sepika_core::model::LocalAxis {
-            ref_vector: [0.0, 0.0, 1.0],
-        },
-        end_cond: [sepika_core::model::EndCondition::Fixed; 2],
-        force_regime: sepika_core::model::ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
-    });
-    let mut undo = UndoStack::default();
-
-    for extent in [[1500.0, 1500.0], [1000.0, 1000.0]] {
-        let cmd = crate::AddAttachedSlab {
-            anchor: RegionAnchor::Line {
-                nodes: [NodeId(0), NodeId(1)],
-                span: [0.0, 1.0],
-                transfer: LoadTransfer::Anchor,
-            },
-            extent,
-            plate: SlabPlate::default(),
-        };
-        assert!(undo.run(&mut model, Box::new(cmd)));
-        assert_eq!(model.slabs.len(), 1);
-        assert!(model.slabs[0].is_attached());
-        assert!(model.slabs[0].plate.section.is_none());
-        match &model.slabs[0].shape {
-            sepika_core::model::SlabShape::Attached { extent: actual, .. } => {
-                assert_eq!(*actual, extent);
-            }
-            other => panic!("{other:?}"),
-        }
-        assert!(model.validate().is_ok(), "{:?}", model.validate());
-
-        undo.undo(&mut model);
-        assert!(model.slabs.is_empty(), "undo で消える");
-    }
-
-    let bad = crate::AddAttachedSlab {
-        anchor: RegionAnchor::Point(NodeId(9)),
-        extent: [1000.0, 1000.0],
-        plate: SlabPlate::default(),
-    };
-    assert!(!undo.run(&mut model, Box::new(bad)));
-    assert!(model.slabs.is_empty());
-
-    let partial = crate::AddAttachedSlab {
-        anchor: RegionAnchor::Line {
-            nodes: [NodeId(0), NodeId(1)],
-            span: [0.25, 0.75],
-            transfer: LoadTransfer::Anchor,
-        },
-        extent: [1000.0, 1000.0],
-        plate: SlabPlate::default(),
-    };
-    assert!(undo.run(&mut model, Box::new(partial)));
-    assert!(model.validate().is_ok(), "{:?}", model.validate());
-
-    let reversed = crate::AddAttachedSlab {
-        anchor: RegionAnchor::Line {
-            nodes: [NodeId(0), NodeId(1)],
-            span: [0.75, 0.25],
-            transfer: LoadTransfer::Anchor,
-        },
-        extent: [1000.0, 1000.0],
-        plate: SlabPlate::default(),
-    };
-    let before = model.slabs.len();
-    assert!(!undo.run(&mut model, Box::new(reversed)));
-    assert_eq!(model.slabs.len(), before, "逆順の区間は追加されない");
-}
-
-/// SetAttachedExtent / SetAttachedAnchor の Noop。
-#[test]
-fn test_set_attached_extent_and_anchor_noop() {
-    use sepika_core::ids::{NodeId, SlabId};
-    use sepika_core::model::{LoadTransfer, RegionAnchor, Slab, SlabPlate, SlabShape};
-
-    let mut model = seeded_model(4, 1);
-    model.slabs.push(Slab {
-        id: SlabId(0),
-        shape: SlabShape::Enclosed,
-        plate: SlabPlate::default(),
-        reference_story: None,
-        vertical_eccentricity_mm: None,
-        tip_loads: Vec::new(),
-    });
-    model
-        .floor_assignment_regions
-        .regions
-        .push(sepika_core::model::FloorPlateAssignmentRegion {
-            id: sepika_core::ids::FloorPlateAssignmentRegionId(0),
-            boundary: vec![
-                sepika_core::model::SupportBoundary {
-                    support: sepika_core::model::SupportMemberId::Primary(
-                        sepika_core::ids::ElemId(0),
-                    ),
-                    span: [0.0, 0.5],
-                };
-                3
-            ],
-            assignment: sepika_core::model::PlateAssignment::Plate(SlabId(0)),
-        });
-    let mut undo = UndoStack::default();
-    assert!(
-        !undo.run(
-            &mut model,
-            Box::new(crate::SetAttachedExtent {
-                id: SlabId(0),
-                extent: [1500.0, 1500.0],
-            })
-        ),
-        "囲まれ床板への張り出し変更は Noop"
-    );
-    assert!(
-        !undo.run(
-            &mut model,
-            Box::new(crate::SetAttachedExtent {
-                id: SlabId(9),
-                extent: [1500.0, 1500.0],
-            })
-        ),
-        "存在しない ID は Noop"
-    );
-
-    assert!(undo.run(
-        &mut model,
-        Box::new(crate::AddAttachedSlab {
-            anchor: RegionAnchor::Line {
-                nodes: [NodeId(0), NodeId(1)],
-                span: [0.0, 1.0],
-                transfer: LoadTransfer::Anchor,
-            },
-            extent: [1000.0, 1000.0],
-            plate: SlabPlate::default(),
-        })
-    ));
-    let aid = model.slabs.last().unwrap().id;
-    assert!(
-        !undo.run(
-            &mut model,
-            Box::new(crate::SetAttachedExtent {
-                id: aid,
-                extent: [f64::INFINITY, 1000.0],
-            })
-        ),
-        "非有限の張り出しは Noop"
-    );
-    assert!(
-        !undo.run(
-            &mut model,
-            Box::new(crate::SetAttachedAnchor {
-                id: SlabId(0),
-                anchor: RegionAnchor::Point(NodeId(0)),
-            })
-        ),
-        "囲まれ床板への取付き先変更は Noop"
-    );
-    assert!(
-        !undo.run(
-            &mut model,
-            Box::new(crate::SetAttachedAnchor {
-                id: aid,
-                anchor: RegionAnchor::Point(NodeId(99)),
-            })
-        ),
-        "欠ける節点は Noop"
-    );
-    assert!(
-        undo.run(
-            &mut model,
-            Box::new(crate::SetAttachedAnchor {
-                id: aid,
-                anchor: RegionAnchor::Line {
-                    nodes: [NodeId(0), NodeId(1)],
-                    span: [0.0, 0.5],
-                    transfer: LoadTransfer::Anchor,
-                },
-            })
-        ),
-        "部分区間は受け付ける"
-    );
-    assert!(model.validate().is_ok(), "{:?}", model.validate());
-    assert!(
-        !undo.run(
-            &mut model,
-            Box::new(crate::SetAttachedAnchor {
-                id: aid,
-                anchor: RegionAnchor::Line {
-                    nodes: [NodeId(0), NodeId(1)],
-                    span: [0.5, 0.5],
-                    transfer: LoadTransfer::Anchor,
-                },
-            })
-        ),
-        "始端 == 終端（幅0）は Noop"
-    );
-}
-
 /// SetSlabSection は断面未割当の床板に断面を付け、None で断面を外す。
 #[test]
 fn test_set_slab_section_sets_and_clears_section() {
     use sepika_core::ids::{SectionId, SlabId};
-    use sepika_core::model::{Slab, SlabPlate, SlabShape};
+    use sepika_core::model::{Slab, SlabPlate};
 
     let mut model = seeded_model(4, 0);
     model.sections.push(bare_section(SectionId(0), None));
     model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     model.slabs.push(Slab {
         id: SlabId(0),
-        shape: SlabShape::Enclosed,
         plate: SlabPlate::default(),
         reference_story: None,
         vertical_eccentricity_mm: None,
-        tip_loads: Vec::new(),
     });
     assert!(model.slabs[0].plate.section.is_none());
     let mut undo = UndoStack::default();
@@ -6365,70 +6138,6 @@ fn test_set_floor_region_name_roundtrip() {
             name: "x".into(),
         })
     ));
-}
-
-/// 階複製（床板）は取り付く床板を複製せず見送り件数へ数える。
-///
-/// 床領域（大梁の区画）は `CopyStory` の対象外（`rebuild_floor_regions` が
-/// 別途結び直す）。ここでは床板（`Slab`）の複製だけを見る。
-#[test]
-fn test_copy_story_skips_attached_slabs() {
-    use crate::{CopyStory, CopyTargets};
-    use sepika_core::frame_gen::{frame_model, FrameSpec};
-    use sepika_core::ids::StoryId;
-    use sepika_core::model::{LoadTransfer, RegionAnchor, SlabPlate};
-
-    let mut model = frame_model(&FrameSpec::default()).unwrap();
-    assign_node_stories(&mut model);
-
-    let src = model
-        .slabs
-        .iter()
-        .position(|sl| {
-            let z = model.nodes[sl.boundary_nodes(&model).unwrap()[0].index()].coord[2];
-            (3000.0..5000.0).contains(&z)
-        })
-        .expect("2F の床板");
-    let anchor_nodes = {
-        let b = model.slabs[src].boundary_nodes(&model).unwrap();
-        [b[0], b[1]]
-    };
-    let mut undo = UndoStack::default();
-    assert!(undo.run(
-        &mut model,
-        Box::new(crate::AddAttachedSlab {
-            anchor: RegionAnchor::Line {
-                nodes: anchor_nodes,
-                span: [0.0, 1.0],
-                transfer: LoadTransfer::Anchor,
-            },
-            extent: [1500.0, 1500.0],
-            plate: SlabPlate::default(),
-        })
-    ));
-    assert!(model.validate().is_ok(), "{:?}", model.validate());
-
-    let attached_before = model.slabs.iter().filter(|s| s.is_attached()).count();
-
-    let cmd = CopyStory {
-        from: StoryId(1),
-        to: vec![StoryId(2)],
-        targets: CopyTargets {
-            slabs: true,
-            ..Default::default()
-        },
-        overwrite: true,
-    };
-    let report = cmd.preview(&model);
-    assert!(report.skipped > 0, "取り付く床板を見送り件数へ数える");
-
-    undo.run(&mut model, Box::new(cmd));
-    assert_eq!(
-        model.slabs.iter().filter(|s| s.is_attached()).count(),
-        attached_before,
-        "取り付く床板は複製しない"
-    );
-    assert!(model.validate().is_ok(), "{:?}", model.validate());
 }
 
 /// 断面未割当の enclosed 床板は複製先でも断面未割当のまま。
@@ -6496,249 +6205,11 @@ fn test_copy_story_keeps_sectionless_enclosed_slab() {
     );
 }
 
-/// 取り付く壁版（`Line` アンカー）を追加し、undo で消える。
-/// 取付き先が実在しない節点、または壁の取付き先として使わない `Point` は Noop。
-#[test]
-fn test_add_attached_wall_plate_roundtrip() {
-    use sepika_core::ids::NodeId;
-    use sepika_core::model::{LoadTransfer, RegionAnchor};
-
-    let mut model = Model::default();
-    for i in 0..2u32 {
-        model.nodes.push(sepika_core::model::Node {
-            id: NodeId(i),
-            coord: [i as f64 * 4000.0, 0.0, 3000.0],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-    }
-    let mut undo = UndoStack::default();
-
-    let cmd = crate::AddAttachedWallPlate {
-        anchor: RegionAnchor::Line {
-            nodes: [NodeId(0), NodeId(1)],
-            span: [0.0, 1.0],
-            transfer: LoadTransfer::Anchor,
-        },
-        extent: Some([900.0, 900.0]),
-        section: None,
-        opening_area: 0.0,
-        opening_weight: 0.0,
-    };
-    assert!(undo.run(&mut model, Box::new(cmd)));
-    assert_eq!(model.wall_plates.len(), 1);
-    assert!(model.wall_plates[0].is_attached());
-    assert!(model.validate().is_ok(), "{:?}", model.validate());
-
-    undo.undo(&mut model);
-    assert!(model.wall_plates.is_empty(), "undo で消える");
-
-    let bad = crate::AddAttachedWallPlate {
-        anchor: RegionAnchor::Point(NodeId(0)),
-        extent: Some([900.0, 900.0]),
-        section: None,
-        opening_area: 0.0,
-        opening_weight: 0.0,
-    };
-    assert!(!undo.run(&mut model, Box::new(bad)));
-    assert!(model.wall_plates.is_empty());
-
-    let reversed = crate::AddAttachedWallPlate {
-        anchor: RegionAnchor::Line {
-            nodes: [NodeId(0), NodeId(1)],
-            span: [0.75, 0.25],
-            transfer: LoadTransfer::Anchor,
-        },
-        extent: Some([900.0, 900.0]),
-        section: None,
-        opening_area: 0.0,
-        opening_weight: 0.0,
-    };
-    assert!(!undo.run(&mut model, Box::new(reversed)));
-    assert!(model.wall_plates.is_empty());
-
-    let dangling = crate::AddAttachedWallPlate {
-        anchor: RegionAnchor::Line {
-            nodes: [NodeId(0), NodeId(9)],
-            span: [0.0, 1.0],
-            transfer: LoadTransfer::Anchor,
-        },
-        extent: Some([900.0, 900.0]),
-        section: None,
-        opening_area: 0.0,
-        opening_weight: 0.0,
-    };
-    assert!(!undo.run(&mut model, Box::new(dangling)));
-    assert!(model.wall_plates.is_empty());
-}
-
-/// 取り付く壁版（`FloorRegion` アンカー。自立壁）を追加し、undo で消える。
-/// 所属先の床領域が実在しなければ Noop。
-#[test]
-fn test_add_attached_wall_plate_floor_region_anchor_roundtrip() {
-    use sepika_core::ids::NodeId;
-    use sepika_core::model::RegionAnchor;
-
-    let mut model = Model::default();
-    for i in 0..2u32 {
-        model.nodes.push(sepika_core::model::Node {
-            id: NodeId(i),
-            coord: [i as f64 * 2000.0, 0.0, 3000.0],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-    }
-    let mut undo = UndoStack::default();
-
-    // 自立壁が荷重を渡す床領域は保存しないため、床領域が 1 つも無くても作れる
-    // （荷重を流せる床の上に載っているかは幾何の問題で、解析前チェックが見る。
-    // 判定を 2 か所に分けない）。
-    let cmd = crate::AddAttachedWallPlate {
-        anchor: RegionAnchor::FloorRegion {
-            nodes: [NodeId(0), NodeId(1)],
-        },
-        extent: Some([2500.0, 2500.0]),
-        section: None,
-        opening_area: 0.0,
-        opening_weight: 0.0,
-    };
-    assert!(undo.run(&mut model, Box::new(cmd)));
-    assert_eq!(model.wall_plates.len(), 1);
-    assert!(model.validate().is_ok(), "{:?}", model.validate());
-
-    undo.undo(&mut model);
-    assert!(model.wall_plates.is_empty(), "undo で消える");
-
-    let dangling = crate::AddAttachedWallPlate {
-        anchor: RegionAnchor::FloorRegion {
-            nodes: [NodeId(0), NodeId(9)],
-        },
-        extent: Some([2500.0, 2500.0]),
-        section: None,
-        opening_area: 0.0,
-        opening_weight: 0.0,
-    };
-    assert!(!undo.run(&mut model, Box::new(dangling)));
-    assert!(model.wall_plates.is_empty());
-}
-
-/// SetAttachedWallPlateExtent / SetAttachedWallPlateAnchor の Noop と往復。
-#[test]
-fn test_set_attached_wall_plate_extent_and_anchor_noop() {
-    use sepika_core::ids::{NodeId, WallPlateId};
-    use sepika_core::model::{LoadTransfer, RegionAnchor, WallPlate, WallPlateShape};
-
-    let mut model = seeded_model(4, 0);
-    for n in &mut model.nodes {
-        n.coord[2] = 3000.0;
-    }
-    model.add_enclosed_wall_plate_from_nodes(
-        &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
-        WallPlate {
-            dl_support: None,
-            self_weight_shares: Vec::new(),
-            id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
-            section: None,
-            opening_area: 0.0,
-            opening_weight: 0.0,
-            openings: vec![],
-            loads: vec![],
-            slit: Default::default(),
-        },
-    );
-    let mut undo = UndoStack::default();
-    assert!(
-        !undo.run(
-            &mut model,
-            Box::new(crate::SetAttachedWallPlateExtent {
-                id: WallPlateId(0),
-                extent: Some([900.0, 900.0]),
-            })
-        ),
-        "囲まれた壁版への張り出し変更は Noop"
-    );
-    assert!(
-        !undo.run(
-            &mut model,
-            Box::new(crate::SetAttachedWallPlateExtent {
-                id: WallPlateId(9),
-                extent: Some([900.0, 900.0]),
-            })
-        ),
-        "存在しない ID は Noop"
-    );
-
-    assert!(undo.run(
-        &mut model,
-        Box::new(crate::AddAttachedWallPlate {
-            anchor: RegionAnchor::Line {
-                nodes: [NodeId(0), NodeId(1)],
-                span: [0.0, 1.0],
-                transfer: LoadTransfer::Anchor,
-            },
-            extent: Some([900.0, 900.0]),
-            section: None,
-            opening_area: 0.0,
-            opening_weight: 0.0,
-        })
-    ));
-    let aid = model.wall_plates.last().unwrap().id;
-    assert!(undo.run(
-        &mut model,
-        Box::new(crate::SetAttachedWallPlateExtent {
-            id: aid,
-            extent: Some([1200.0, -300.0]),
-        })
-    ));
-    match &model.wall_plates[aid.index()].shape {
-        WallPlateShape::Attached { extent, .. } => assert_eq!(*extent, Some([1200.0, -300.0])),
-        other => panic!("{other:?}"),
-    }
-    assert!(
-        !undo.run(
-            &mut model,
-            Box::new(crate::SetAttachedWallPlateExtent {
-                id: aid,
-                extent: Some([f64::NAN, 0.0]),
-            })
-        ),
-        "非有限の張り出し量は Noop"
-    );
-
-    assert!(
-        !undo.run(
-            &mut model,
-            Box::new(crate::SetAttachedWallPlateAnchor {
-                id: aid,
-                anchor: RegionAnchor::Point(NodeId(0)),
-            })
-        ),
-        "壁の取付き先としては使わない Point は Noop"
-    );
-    assert!(undo.run(
-        &mut model,
-        Box::new(crate::SetAttachedWallPlateAnchor {
-            id: aid,
-            anchor: RegionAnchor::Line {
-                nodes: [NodeId(1), NodeId(2)],
-                span: [0.0, 1.0],
-                transfer: LoadTransfer::Anchor,
-            },
-        })
-    ));
-    assert!(model.validate().is_ok(), "{:?}", model.validate());
-}
-
 /// 壁版割当領域への割当・版なし・未設定を undo で往復する。
 #[test]
 fn test_wall_plate_region_assignment_roundtrip() {
     use sepika_core::ids::{NodeId, WallPlateAssignmentRegionId};
-    use sepika_core::model::{PlateAssignment, WallPlate, WallPlateShape};
+    use sepika_core::model::{PlateAssignment, WallPlate};
 
     let mut model = seeded_model(4, 0);
     for n in &mut model.nodes {
@@ -6751,7 +6222,6 @@ fn test_wall_plate_region_assignment_roundtrip() {
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: sepika_core::ids::WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: None,
             opening_area: 0.0,
             opening_weight: 0.0,
@@ -6783,10 +6253,6 @@ fn test_wall_plate_region_assignment_roundtrip() {
         })
     ));
     assert_eq!(model.wall_plates.len(), 1);
-    assert!(matches!(
-        model.wall_plates[0].shape,
-        WallPlateShape::Enclosed
-    ));
     assert_eq!(
         model.wall_plates[0].boundary_nodes(&model),
         Some(boundary.clone())
@@ -6834,7 +6300,7 @@ fn test_wall_plate_region_assignment_roundtrip() {
 #[test]
 fn test_unset_wall_plate_region_restores_wall_region_membership() {
     use sepika_core::ids::{NodeId, WallPlateId, WallRegionId};
-    use sepika_core::model::{WallPlate, WallPlateShape, WallRegion};
+    use sepika_core::model::{WallPlate, WallRegion};
 
     let mut model = seeded_model(4, 0);
     for n in &mut model.nodes {
@@ -6846,7 +6312,6 @@ fn test_unset_wall_plate_region_restores_wall_region_membership() {
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: None,
             opening_area: 0.0,
             opening_weight: 0.0,
@@ -6885,7 +6350,7 @@ fn test_unset_wall_plate_region_restores_wall_region_membership() {
 #[test]
 fn test_delete_wall_plate_cascades_region_ids_and_undoes() {
     use sepika_core::ids::{NodeId, WallPlateId, WallRegionId};
-    use sepika_core::model::{WallPlate, WallPlateShape, WallRegion};
+    use sepika_core::model::{WallPlate, WallRegion};
 
     let mut model = seeded_model(4, 0);
     for n in &mut model.nodes {
@@ -6897,7 +6362,6 @@ fn test_delete_wall_plate_cascades_region_ids_and_undoes() {
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: None,
             opening_area: 0.0,
             opening_weight: 0.0,
@@ -6960,225 +6424,10 @@ fn 間柱端部負担率を設定し取り消せる() {
     assert_eq!(model.unassigned_posts[0].gravity_end_shares, None);
 }
 
-#[test]
-fn 先端荷重の編集検証と取り消し() {
-    use sepika_core::ids::LoadCaseId;
-    use sepika_core::model::{LoadTransfer, RegionAnchor, SlabTipLoad, TipLoadDirection};
-
-    let mut model = seeded_model(2, 1);
-    model.load_cases = sepika_core::model::default_load_cases();
-    crate::AddAttachedSlab {
-        anchor: RegionAnchor::Line {
-            nodes: [NodeId(0), NodeId(1)],
-            span: [0.0, 1.0],
-            transfer: LoadTransfer::Anchor,
-        },
-        extent: [1000.0; 2],
-        plate: Default::default(),
-    }
-    .apply(&mut model);
-    let id = SlabId(0);
-    let load = SlabTipLoad {
-        case: LoadCaseId(3),
-        intensity: 2.0,
-        direction: TipLoadDirection::NegY,
-    };
-    let mut undo = UndoStack::default();
-    assert!(undo.run(
-        &mut model,
-        Box::new(crate::SetSlabTipLoads {
-            id,
-            loads: vec![load.clone()]
-        })
-    ));
-    undo.undo(&mut model);
-    assert!(model.slabs[0].tip_loads.is_empty());
-    undo.redo(&mut model);
-    for invalid in [f64::NAN, f64::INFINITY, -1.0] {
-        assert!(!undo.run(
-            &mut model,
-            Box::new(crate::SetSlabTipLoads {
-                id,
-                loads: vec![SlabTipLoad {
-                    intensity: invalid,
-                    ..load.clone()
-                }],
-            })
-        ));
-        assert_eq!(model.slabs[0].tip_loads, vec![load.clone()]);
-    }
-    assert!(!undo.run(
-        &mut model,
-        Box::new(crate::SetSlabTipLoads {
-            id,
-            loads: vec![SlabTipLoad {
-                case: LoadCaseId(999),
-                ..load.clone()
-            }],
-        })
-    ));
-    assert!(!undo.run(
-        &mut model,
-        Box::new(crate::SetAttachedAnchor {
-            id,
-            anchor: RegionAnchor::Point(NodeId(0)),
-        })
-    ));
-    assert!(model.validate().is_ok(), "{:?}", model.validate());
-    model.slabs[0].tip_loads[0].intensity = -1.0;
-    assert!(model.validate().is_err());
-    model.slabs[0].tip_loads[0] = load;
-    model.slabs[0].shape = sepika_core::model::SlabShape::Enclosed;
-    assert!(model.validate().is_err());
-}
-
-#[test]
-fn 荷重ケース削除は先端荷重参照を取り消し可能な形で更新する() {
-    use sepika_core::ids::LoadCaseId;
-    use sepika_core::model::{LoadTransfer, RegionAnchor, SlabTipLoad, TipLoadDirection};
-
-    let mut model = seeded_model(2, 1);
-    model.load_cases = sepika_core::model::default_load_cases();
-    model.combinations.clear();
-    crate::AddAttachedSlab {
-        anchor: RegionAnchor::Line {
-            nodes: [NodeId(0), NodeId(1)],
-            span: [0.0, 1.0],
-            transfer: LoadTransfer::Anchor,
-        },
-        extent: [1000.0; 2],
-        plate: Default::default(),
-    }
-    .apply(&mut model);
-    model.slabs[0].tip_loads = vec![
-        SlabTipLoad {
-            case: LoadCaseId(2),
-            intensity: 1.0,
-            direction: TipLoadDirection::NegX,
-        },
-        SlabTipLoad {
-            case: LoadCaseId(4),
-            intensity: 2.0,
-            direction: TipLoadDirection::NegZ,
-        },
-    ];
-    let mut undo = UndoStack::default();
-    assert!(undo.run(
-        &mut model,
-        Box::new(crate::DeleteLoadCase { id: LoadCaseId(2) })
-    ));
-    assert_eq!(model.slabs[0].tip_loads.len(), 1);
-    assert_eq!(model.slabs[0].tip_loads[0].case, LoadCaseId(3));
-    undo.undo(&mut model);
-    assert_eq!(model.slabs[0].tip_loads.len(), 2);
-    assert_eq!(model.slabs[0].tip_loads[1].case, LoadCaseId(4));
-    undo.redo(&mut model);
-    assert_eq!(model.slabs[0].tip_loads[0].case, LoadCaseId(3));
-}
-
-#[test]
-fn attached_slab_rejection_preserves_model_and_undo_redo_history() {
-    use sepika_core::model::{LoadTransfer, RegionAnchor};
-    let mut model = Model::default();
-    for (i, x) in [0.0, 4000.0].into_iter().enumerate() {
-        model.nodes.push(Node {
-            id: NodeId(i as u32),
-            coord: [x, 0.0, 0.0],
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-    }
-    model.elements.push(ElementData {
-        id: ElemId(0),
-        kind: ElementKind::Beam,
-        nodes: smallvec![NodeId(0), NodeId(1)],
-        section: None,
-        local_axis: LocalAxis {
-            ref_vector: [0.0, 0.0, 1.0],
-        },
-        end_cond: [EndCondition::Fixed; 2],
-        force_regime: ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
-    });
-    let mut undo = UndoStack::new();
-    assert!(undo.run(
-        &mut model,
-        Box::new(AddAttachedSlab {
-            anchor: RegionAnchor::Line {
-                nodes: [NodeId(0), NodeId(1)],
-                span: [0.25, 0.75],
-                transfer: LoadTransfer::Anchor
-            },
-            extent: [1000.0, 2000.0],
-            plate: SlabPlate::default()
-        })
-    ));
-    assert!(undo.run(
-        &mut model,
-        Box::new(SetAttachedExtent {
-            id: SlabId(0),
-            extent: [2000.0, 2000.0]
-        })
-    ));
-    undo.undo(&mut model);
-    let original = model.clone();
-    let revision = undo.revision();
-    let undo_label = undo.undo_label().unwrap().to_owned();
-    let redo_label = undo.redo_label().unwrap().to_owned();
-    let mut slab = model.slabs[0].clone();
-    let error = {
-        slab.shape = SlabShape::Attached {
-            anchor: RegionAnchor::Line {
-                nodes: [NodeId(0), NodeId(1)],
-                span: [0.25, 0.75],
-                transfer: LoadTransfer::Anchor,
-            },
-            extent: [1000.0, -1000.0],
-        };
-        model.validate_attached_slab(&slab).unwrap_err().to_string()
-    };
-    assert!(!undo.run(
-        &mut model,
-        Box::new(SetAttachedExtent {
-            id: SlabId(0),
-            extent: [1000.0, -1000.0]
-        })
-    ));
-    assert_eq!(undo.last_error(), Some(error.as_str()));
-    assert_eq!(format!("{model:?}"), format!("{original:?}"));
-    assert_eq!(undo.revision(), revision);
-    assert_eq!(undo.undo_label(), Some(undo_label.as_str()));
-    assert_eq!(undo.redo_label(), Some(redo_label.as_str()));
-    assert!(!undo.run(
-        &mut model,
-        Box::new(CompositeCommand {
-            label: "無効な複合".into(),
-            children: vec![
-                Box::new(SetAttachedExtent {
-                    id: SlabId(0),
-                    extent: [1500.0; 2]
-                }),
-                Box::new(SetNodeCoord {
-                    node: NodeId(1),
-                    coord: [0.0, 0.0, 0.0]
-                })
-            ]
-        })
-    ));
-    assert_eq!(format!("{model:?}"), format!("{original:?}"));
-    assert_eq!(undo.revision(), revision);
-    assert!(undo.can_redo());
-}
-
 mod member_load_coordinate_contract {
     use super::*;
     use sepika_core::model::{
-        LoadCase, LoadCaseKind, LoadSource, MemberLoad, MemberLoadExtent, MemberLoadKind,
+        LoadCase, LoadCaseKind, MemberLoad, MemberLoadExtent, MemberLoadKind,
     };
 
     fn model() -> Model {
@@ -7210,17 +6459,13 @@ mod member_load_coordinate_contract {
                 w2: 2.0,
             },
         );
-        let tip = MemberLoad {
-            source: LoadSource::SlabTip,
-            ..auto.clone()
-        };
         model.load_cases.push(LoadCase {
             origin: Default::default(),
             id: LoadCaseId(0),
             name: "追加".into(),
             kind: LoadCaseKind::Other,
             nodal: vec![],
-            member: vec![full, fixed, other, auto, tip],
+            member: vec![full, fixed, other, auto],
         });
         model
     }
@@ -8789,60 +8034,6 @@ fn undo既定上限は最後の百編集を保持する() {
     undo.redo(&mut model);
     assert_eq!(model.nodes[0].coord, [2.0, 0.0, 0.0]);
     assert_eq!(undo.revision(), 202);
-}
-
-#[test]
-fn misc740_他部材の削除再採番でも代表内柱の実体を維持する() {
-    use sepika_core::model::MiscWallRepresentativeColumn;
-    let mut model = seeded_model(3, 2);
-    model.stories.push(make_story(0, None));
-    model.stress_cfg.misc_wall_representatives = vec![MiscWallRepresentativeColumn {
-        story: StoryId(0),
-        column: ElemId(1),
-    }];
-    let mut undo = UndoStack::new();
-    assert!(undo.run(&mut model, Box::new(DeleteMember { id: ElemId(0) })));
-    assert_eq!(
-        model.stress_cfg.misc_wall_representatives[0].column,
-        ElemId(0)
-    );
-    assert_eq!(model.elements[0].nodes.as_slice(), &[NodeId(1), NodeId(2)]);
-    assert!(!undo.run(&mut model, Box::new(DeleteMember { id: ElemId(0) })));
-    undo.undo(&mut model);
-    assert_eq!(
-        model.stress_cfg.misc_wall_representatives[0].column,
-        ElemId(1)
-    );
-    assert_eq!(model.elements[1].nodes.as_slice(), &[NodeId(1), NodeId(2)]);
-}
-
-#[test]
-fn misc740_階挿入とundoで代表内柱の対象階を維持する() {
-    use sepika_core::model::MiscWallRepresentativeColumn;
-    let mut model = story_edit_model(&[0.0, 3000.0], &[("1F", 0.0), ("RF", 3000.0)]);
-    model.stress_cfg.misc_wall_representatives = vec![MiscWallRepresentativeColumn {
-        story: StoryId(1),
-        column: ElemId(0),
-    }];
-    let mut undo = UndoStack::new();
-    assert!(undo.run(
-        &mut model,
-        Box::new(AddStory {
-            name: "2F".into(),
-            elevation: Some(1500.0),
-            sl_offset_mm: Some(0.0)
-        })
-    ));
-    assert_eq!(
-        model.stress_cfg.misc_wall_representatives[0].story,
-        StoryId(2)
-    );
-    assert!(!undo.run(&mut model, Box::new(DeleteStory { story: StoryId(2) })));
-    undo.undo(&mut model);
-    assert_eq!(
-        model.stress_cfg.misc_wall_representatives[0].story,
-        StoryId(1)
-    );
 }
 
 #[test]

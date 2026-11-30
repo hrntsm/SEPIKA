@@ -3,7 +3,7 @@ use sepika_app::app::{App, StaticCaseKey};
 use sepika_app::sample;
 use sepika_core::ids::{ElemId, FloorPlateAssignmentRegionId, SlabId};
 use sepika_core::model::{
-    ElementKind, FloorPlateAssignmentRegion, PlateAssignment, Slab, SlabShape, SupportBoundary,
+    ElementKind, FloorPlateAssignmentRegion, PlateAssignment, Slab, SupportBoundary,
     SupportMemberId,
 };
 
@@ -88,11 +88,9 @@ fn preparation_reports_which_plate_assignment_references_a_panel_before_rebuildi
         .id;
     model.slabs.push(Slab {
         id: SlabId(0),
-        shape: SlabShape::Enclosed,
         plate: Default::default(),
         reference_story: None,
         vertical_eccentricity_mm: None,
-        tip_loads: vec![],
     });
     model
         .floor_assignment_regions

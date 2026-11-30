@@ -18,7 +18,7 @@ impl App {
             return;
         }
         let ready = self.begin_analysis();
-        self.invalidate_missing_tip_seismic(&[lc]);
+        self.invalidate_missing_lateral_results(&[lc]);
         if !ready {
             self.invalidate_static_cases(&[lc]);
             return;
@@ -96,7 +96,7 @@ impl App {
     pub fn start_linear_static_job(&mut self, lc: LoadCaseId) {
         let ready = self.begin_analysis_job();
         if self.core.scoped.job.is_none() && self.studies.running.is_none() {
-            self.invalidate_missing_tip_seismic(&[lc]);
+            self.invalidate_missing_lateral_results(&[lc]);
         }
         if !ready {
             if self.core.scoped.job.is_none() && self.studies.running.is_none() {
@@ -230,7 +230,7 @@ impl App {
                 self.run_design_check();
             }
             Err(e) => {
-                self.remove_excluded_tip_results(&(Vec::new(), vec![name]));
+                self.remove_excluded_static_results(&(Vec::new(), vec![name]));
                 self.report_error(e);
             }
         }
@@ -377,7 +377,7 @@ impl App {
         (case_keys, combos, errors, (excluded_keys, excluded_combos))
     }
 
-    pub(super) fn invalidate_missing_tip_seismic(&mut self, ids: &[LoadCaseId]) {
+    pub(super) fn invalidate_missing_lateral_results(&mut self, ids: &[LoadCaseId]) {
         let affected: Vec<_> = self
             .core
             .model
@@ -420,7 +420,7 @@ impl App {
             .filter(|combo| combo.terms.iter().any(|(id, _)| affected.contains(id)))
             .map(|combo| combo.name.clone())
             .collect();
-        self.remove_excluded_tip_results(&(keys, combos));
+        self.remove_excluded_static_results(&(keys, combos));
     }
 
     pub(in crate::app) fn invalidate_static_key(&mut self, key: StaticCaseKey) {
@@ -431,13 +431,13 @@ impl App {
         if let Some(id) = id {
             self.invalidate_static_cases(&[id]);
         } else {
-            self.remove_excluded_tip_results(&(vec![key], Vec::new()));
+            self.remove_excluded_static_results(&(vec![key], Vec::new()));
         }
     }
 
     pub(super) fn invalidate_static_combo(&mut self, index: usize) {
         if let Some(combo) = self.core.model.combinations.get(index) {
-            self.remove_excluded_tip_results(&(Vec::new(), vec![combo.name.clone()]));
+            self.remove_excluded_static_results(&(Vec::new(), vec![combo.name.clone()]));
         }
     }
 
@@ -457,7 +457,7 @@ impl App {
             .iter()
             .map(|combo| combo.name.clone())
             .collect();
-        self.remove_excluded_tip_results(&(Vec::new(), names));
+        self.remove_excluded_static_results(&(Vec::new(), names));
     }
 
     /// 一括解析の純粋計算部分。所有権を取り `&self` を使わないため、
@@ -476,7 +476,6 @@ impl App {
         let analysis = Analysis::prepare(&model).map_err(|e| format!("解析準備エラー: {:?}", e))?;
         let ids: Vec<LoadCaseId> = case_keys.iter().map(|(id, _)| *id).collect();
         let mut batch = analysis.linear_static_with_combinations(&ids, &combos);
-        sepika_job::stiffness_ratio::attach_evaluations(&model, &ids, &mut batch.cases);
         let mut story_rigidity = None;
         for ((_, key), result) in case_keys.iter().zip(&mut batch.cases) {
             if let (StaticCaseKey::Seismic(_), Ok(result)) = (key, result) {
@@ -534,7 +533,7 @@ impl App {
         excluded: (Vec<StaticCaseKey>, Vec<String>),
     ) {
         self.reject_result_contracts();
-        self.remove_excluded_tip_results(&excluded);
+        self.remove_excluded_static_results(&excluded);
         let items = match computed {
             Ok(items) => items,
             Err(e) => {
@@ -555,7 +554,7 @@ impl App {
             .filter(|(_, res)| res.is_err())
             .map(|(name, _)| name.clone())
             .collect();
-        self.remove_excluded_tip_results(&(Vec::new(), failed_combos));
+        self.remove_excluded_static_results(&(Vec::new(), failed_combos));
         let case_inputs: Vec<_> = items
             .cases
             .iter()
@@ -657,7 +656,7 @@ impl App {
         }
     }
 
-    pub(in crate::app) fn remove_excluded_tip_results(
+    pub(in crate::app) fn remove_excluded_static_results(
         &mut self,
         excluded: &(Vec<StaticCaseKey>, Vec<String>),
     ) {
@@ -817,7 +816,7 @@ impl App {
         }
         let ready = self.begin_analysis();
         if let Some(id) = self.seismic_case_id(dir) {
-            self.invalidate_missing_tip_seismic(&[id]);
+            self.invalidate_missing_lateral_results(&[id]);
         }
         if !ready {
             self.invalidate_static_key(StaticCaseKey::Seismic(dir));
@@ -845,7 +844,7 @@ impl App {
         let ready = self.begin_analysis_job();
         if self.core.scoped.job.is_none() && self.studies.running.is_none() {
             if let Some(id) = self.seismic_case_id(dir) {
-                self.invalidate_missing_tip_seismic(&[id]);
+                self.invalidate_missing_lateral_results(&[id]);
             }
         }
         if !ready {
@@ -1392,7 +1391,6 @@ mod workspace_result_tests {
         app.load_model(crate::sample::portal_frame());
         let make = |value| sepika_solver::statics::linear::StaticOnce {
             story_shears: None,
-            stiffness_ratio_disp: None,
             story_rigidity: Vec::new(),
             disp: vec![[value; 6]; 4],
             member_forces: Vec::new(),
@@ -1414,7 +1412,7 @@ mod workspace_result_tests {
         app.ui.view.viewport.static_key = Some(StaticKey::Combo(1));
         app.ui.view.workspace.secondary.static_key = Some(StaticKey::Combo(2));
         app.core.scoped.last_static = Some(StaticKey::Combo(2));
-        app.remove_excluded_tip_results(&(Vec::new(), vec!["A".into()]));
+        app.remove_excluded_static_results(&(Vec::new(), vec!["A".into()]));
         assert_eq!(
             app.ui.view.viewport.current_static(&app).unwrap().disp[0][0],
             2.0
@@ -1429,7 +1427,7 @@ mod workspace_result_tests {
                 .disp[0][0],
             3.0
         );
-        app.remove_excluded_tip_results(&(Vec::new(), vec!["B".into()]));
+        app.remove_excluded_static_results(&(Vec::new(), vec!["B".into()]));
         assert!(app.ui.view.viewport.current_static(&app).is_none());
         assert!(app.ui.view.viewport.static_unavailable);
         assert_eq!(

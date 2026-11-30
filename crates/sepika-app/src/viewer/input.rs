@@ -414,7 +414,6 @@ mod selection_tests {
                 &boundary,
                 WallPlate {
                     id: WallPlateId(wall),
-                    shape: WallPlateShape::Enclosed,
                     section: Some(SectionId(0)),
                     dl_support: None,
                     self_weight_shares: Vec::new(),

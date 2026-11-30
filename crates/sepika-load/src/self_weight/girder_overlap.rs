@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use sepika_core::ids::{ElemId, SlabId};
 use sepika_core::model::{
     BeamPlacement, ElementData, FrameSectionUse, MaterialCategory, Model, PlateAssignment,
-    RegionAnchor, SlabShape, SupportMemberId,
+    SupportMemberId,
 };
 use sepika_core::section_shape::SectionShape;
 
@@ -49,41 +49,6 @@ pub fn girder_self_weight_breakdown(
     let beam = model.calculation_beam_placement(SupportMemberId::Primary(elem.id))?;
     let len = sepika_core::geom::vec3::dist(beam.actual_ends[0], beam.actual_ends[1]);
     let interval = sepika_core::face_distance::girder_self_weight_interval(model, elem)?;
-    for slab in &model.slabs {
-        let SlabShape::Attached {
-            anchor: RegionAnchor::Line { nodes, .. },
-            ..
-        } = slab.shape
-        else {
-            continue;
-        };
-        let direct = elem.nodes.as_slice() == nodes || elem.nodes.iter().rev().copied().eq(nodes);
-        let supported = model
-            .attached_slab_supports(slab)
-            .is_ok_and(|supports| supports.iter().any(|s| s.elem == elem.id));
-        if direct || supported {
-            let placement = model.resolved_slab_placement(slab.id)?;
-            if beam.axes[2][2].abs() > 1e-12 {
-                if disjoint_vertical_bounds(&beam, [placement.bottom_z_mm, placement.top_z_mm])? {
-                    continue;
-                }
-            } else if overlap_integral(
-                &beam,
-                b,
-                d,
-                len,
-                interval,
-                [placement.bottom_z_mm, placement.top_z_mm],
-            )? == 0.0
-            {
-                continue;
-            }
-            return Err(fail(&format!(
-                "取り付く床板 {} の実重複控除は未対応です",
-                slab.id.0
-            )));
-        }
-    }
     let plan_ratio = beam.axes[0][0].hypot(beam.axes[0][1]);
     if !plan_ratio.is_finite() || plan_ratio <= 0.0 {
         return Err(fail("水平投影材軸を解決できません"));
@@ -108,9 +73,6 @@ pub fn girder_self_weight_breakdown(
         let slab = model
             .slab(id)
             .ok_or_else(|| fail(&format!("床板 {} の参照先がありません", id.0)))?;
-        if !matches!(slab.shape, SlabShape::Enclosed) {
-            return Err(fail(&format!("床板 {} が囲まれた床板ではありません", id.0)));
-        }
         let placement = model.resolved_slab_placement(id)?;
         if placement.support_boundary != region.boundary {
             return Err(fail(&format!("床板 {} の割当境界が矛盾しています", id.0)));

@@ -7,5 +7,4 @@ pub mod secondary;
 pub mod self_weight;
 pub mod slab_load;
 pub mod story_gen;
-pub mod wall_attached;
 pub mod wall_plate_load;

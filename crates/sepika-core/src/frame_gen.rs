@@ -29,7 +29,7 @@ use crate::material_grade::{material_presets, MaterialPreset};
 use crate::model::{
     default_story_name, Axis, AxisGroup, AxisGroupKind, AxisPlanDir, AxisSource, ElementData,
     ElementKind, EndCondition, FloorPlateAssignmentRegions, FloorRegion, ForceRegime, LocalAxis,
-    Material, Model, Node, PlateAssignment, Section, Slab, SlabPlate, SlabShape, SlabUsage, Story,
+    Material, Model, Node, PlateAssignment, Section, Slab, SlabPlate, SlabUsage, Story,
     SupportBoundary, SupportMemberId,
 };
 
@@ -688,10 +688,8 @@ pub fn generate_frame(spec: &FrameSpec) -> Result<FrameGenResult, String> {
                     let slab_id = SlabId(slabs.len() as u32);
                     slabs.push(Slab {
                         id: slab_id,
-                        shape: SlabShape::Enclosed,
                         reference_story: Some(StoryId(iz as u32)),
                         vertical_eccentricity_mm: Some(0.0),
-                        tip_loads: Vec::new(),
                         plate: SlabPlate {
                             section: Some(sec_id),
                             usage: spec.slab_usage,

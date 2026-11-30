@@ -340,7 +340,7 @@ impl App {
                             .and_then(|bundle| bundle.combos.get(index))
                             .map(|(name, _)| name.clone());
                         if let Some(name) = name {
-                            self.remove_excluded_tip_results(&(Vec::new(), vec![name]));
+                            self.remove_excluded_static_results(&(Vec::new(), vec![name]));
                         }
                     }
                 }
@@ -1206,19 +1206,6 @@ mod tests {
             },
             |a| a.core.model.stories[0].seismic_weight = Some(1.0),
             |a| a.core.analysis_cfg.z = 0.8,
-            |a| a.core.model.stress_cfg.misc_wall_n = Some(1.0),
-            |a| {
-                a.core.model.stress_cfg.misc_wall_method =
-                    sepika_core::model::MiscWallStiffnessMethod::RepresentativeColumn
-            },
-            |a| {
-                a.core.model.stress_cfg.misc_wall_representatives.push(
-                    sepika_core::model::MiscWallRepresentativeColumn {
-                        story: sepika_core::ids::StoryId(1),
-                        column: sepika_core::ids::ElemId(0),
-                    },
-                )
-            },
             |a| a.core.analysis_cfg.push_steps += 1,
             |a| {
                 a.core.model.stress_cfg.consider_rigid_zones =

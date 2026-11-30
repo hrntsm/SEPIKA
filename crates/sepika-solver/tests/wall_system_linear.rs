@@ -294,7 +294,6 @@ fn opening_audit_plate_expansion(direct: &Model) -> Model {
         &boundary,
         WallPlate {
             id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: wall.section,
             dl_support: Some(WallDlSupport::LowerBeam),
             self_weight_shares: Vec::new(),

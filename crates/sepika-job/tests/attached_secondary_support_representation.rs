@@ -121,7 +121,6 @@ fn parallel_beam_model() -> Model {
     model.rebuild_assignment_regions().unwrap();
     model.slabs.push(Slab {
         id: SlabId(0),
-        shape: SlabShape::Enclosed,
         plate: SlabPlate {
             section: Some(SectionId(1)),
             method: DistributionMethod::OneWay,
@@ -130,7 +129,6 @@ fn parallel_beam_model() -> Model {
         },
         reference_story: Some(StoryId(0)),
         vertical_eccentricity_mm: Some(0.),
-        tip_loads: vec![],
     });
     assert_eq!(model.floor_assignment_regions.regions.len(), 2);
     for region in &mut model.floor_assignment_regions.regions {

@@ -40,7 +40,6 @@ pub struct WallWeight {
     pub opening_n: f64,
     pub partition_issue: Option<String>,
     pub z_range_mm: [f64; 2],
-    x_range_mm: [f64; 2],
     region: Vec<Vec<Vec<[f64; 2]>>>,
     intensity: WallWeightTotals,
     origin_xy: [f64; 2],
@@ -185,7 +184,7 @@ impl Model {
         }
         let pts = plate
             .boundary_coords(self)
-            .ok_or("壁領域または取付き高さが未設定です")?;
+            .ok_or("壁版割当領域の境界を解決できません")?;
         if pts.iter().flatten().any(|x| !x.is_finite()) {
             return Err("壁座標が不正です".into());
         }
@@ -199,7 +198,7 @@ impl Model {
                 let l = dx.hypot(dy);
                 (l > 1e-8).then_some([dx / l, dy / l])
             })
-            .ok_or("鉛直取付き線の壁面方向を解決できません")?;
+            .ok_or("壁版割当領域の境界から壁面方向を解決できません")?;
         if pts
             .iter()
             .any(|p| ((p[0] - origin[0]) * axis[1] - (p[1] - origin[1]) * axis[0]).abs() > 1e-5)
@@ -219,23 +218,6 @@ impl Model {
             pts.iter().map(|p| p[2]).fold(f64::INFINITY, f64::min),
             pts.iter().map(|p| p[2]).fold(f64::NEG_INFINITY, f64::max),
         ];
-        let mut extra_polys = Vec::new();
-        if plate.is_attached() {
-            let ex = self
-                .wall_plate_extent(plate)
-                .ok_or("取付き高さが未設定です")?;
-            if ex.iter().any(|v| !v.is_finite()) || ex.iter().all(|v| *v == 0.0) {
-                return Err("取付き高さが不正です".into());
-            }
-            if ex[0] * ex[1] < 0.0 {
-                let t = ex[0] / (ex[0] - ex[1]);
-                let a = poly[0];
-                let b = poly[1];
-                let mid = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
-                extra_polys.push(vec![mid, poly[1], poly[2]]);
-                poly = vec![poly[0], mid, poly[3]];
-            }
-        }
         poly.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) <= 1e-8);
         if poly.len() > 1
             && (poly[0][0] - poly[poly.len() - 1][0]).hypot(poly[0][1] - poly[poly.len() - 1][1])
@@ -245,78 +227,68 @@ impl Model {
         }
         validate_polygon(&poly)?;
         let mut clear = poly.clone();
-        if let WallPlateShape::Enclosed = plate.shape {
-            let r = self
-                .wall_plate_assignment_region(plate.id)
-                .ok_or("壁版割当領域が未設定です")?;
-            if r.boundary.len() != poly.len() {
-                return Err("壁境界の支持対応が不正です".into());
+        let r = self
+            .wall_plate_assignment_region(plate.id)
+            .ok_or("壁版割当領域が未設定です")?;
+        if r.boundary.len() != poly.len() {
+            return Err("壁境界の支持対応が不正です".into());
+        }
+        let sign = signed_area(&poly).signum();
+        for (i, e) in r.boundary.iter().enumerate() {
+            let section = match e.support {
+                SupportMemberId::Primary(id) => {
+                    self.element(id).and_then(|e| self.element_section(e))
+                }
+                SupportMemberId::Secondary(id) => self
+                    .secondary_member(id)
+                    .and_then(|e| self.section(e.section?)),
+            };
+            let missing = |reference| WallWeightError::MissingSupportReference {
+                plate: plate.id,
+                support: e.support,
+                reference,
+            };
+            let s = section.ok_or_else(|| missing("断面"))?;
+            let material = s
+                .material
+                .and_then(|id| self.materials.get(id.index()).filter(|m| m.id == id))
+                .ok_or_else(|| missing("材料"))?;
+            let concrete = material.category == MaterialCategory::Concrete;
+            if !concrete {
+                continue;
             }
-            let sign = signed_area(&poly).signum();
-            for (i, e) in r.boundary.iter().enumerate() {
-                let section = match e.support {
-                    SupportMemberId::Primary(id) => {
-                        self.element(id).and_then(|e| self.element_section(e))
-                    }
-                    SupportMemberId::Secondary(id) => self
-                        .secondary_member(id)
-                        .and_then(|e| self.section(e.section?)),
-                };
-                let missing = |reference| WallWeightError::MissingSupportReference {
-                    plate: plate.id,
-                    support: e.support,
-                    reference,
-                };
-                let s = section.ok_or_else(|| missing("断面"))?;
-                let material = s
-                    .material
-                    .and_then(|id| self.materials.get(id.index()).filter(|m| m.id == id))
-                    .ok_or_else(|| missing("材料"))?;
-                let concrete = material.category == MaterialCategory::Concrete;
-                if !concrete {
-                    continue;
+            scalar(s.width, false, "支持材幅")?;
+            scalar(s.depth, false, "支持材せい")?;
+            let a = poly[i];
+            let b = poly[(i + 1) % poly.len()];
+            let dx = b[0] - a[0];
+            let dz = b[1] - a[1];
+            let length = dx.hypot(dz);
+            let inside = [-dz * sign / length, dx * sign / length];
+            let direction = [axis[0] * inside[0], axis[1] * inside[0], inside[1]];
+            let inset = crate::face_distance::wall_support_face(self, e.support, direction)?;
+            scalar(inset, false, "周辺支持材フェース距離")?;
+            if inset > 0.0 {
+                if (0..poly.len()).any(|j| {
+                    let a = poly[j];
+                    let b = poly[(j + 1) % poly.len()];
+                    let c = poly[(j + 2) % poly.len()];
+                    ((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])) * sign < -1e-6
+                }) {
+                    return Err("凹壁領域の周辺材内法が未解決です".into());
                 }
-                scalar(s.width, false, "支持材幅")?;
-                scalar(s.depth, false, "支持材せい")?;
-                let a = poly[i];
-                let b = poly[(i + 1) % poly.len()];
-                let dx = b[0] - a[0];
-                let dz = b[1] - a[1];
-                let length = dx.hypot(dz);
-                let inside = [-dz * sign / length, dx * sign / length];
-                let direction = [axis[0] * inside[0], axis[1] * inside[0], inside[1]];
-                let inset = crate::face_distance::wall_support_face(self, e.support, direction)?;
-                scalar(inset, false, "周辺支持材フェース距離")?;
-                if inset > 0.0 {
-                    if (0..poly.len()).any(|j| {
-                        let a = poly[j];
-                        let b = poly[(j + 1) % poly.len()];
-                        let c = poly[(j + 2) % poly.len()];
-                        ((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])) * sign
-                            < -1e-6
-                    }) {
-                        return Err("凹壁領域の周辺材内法が未解決です".into());
-                    }
-                    clear = if sign > 0.0 {
-                        clip_half_plane(&clear, a, b, inset)
-                    } else {
-                        clip_half_plane(&clear, b, a, inset)
-                    };
-                }
+                clear = if sign > 0.0 {
+                    clip_half_plane(&clear, a, b, inset)
+                } else {
+                    clip_half_plane(&clear, b, a, inset)
+                };
             }
         }
         validate_polygon(&clear)?;
         if signed_area(&clear) < 0.0 {
             clear.reverse();
         }
-        for p in &mut extra_polys {
-            validate_polygon(p)?;
-            if signed_area(p) < 0.0 {
-                p.reverse();
-            }
-        }
-        let mut region = vec![vec![clear.clone()]];
-        region.extend(extra_polys.into_iter().map(|p| vec![p]));
+        let mut region = vec![vec![clear]];
         // 開口控除後の領域で内包検査すると、重複する正当な開口まで領域外になる。
         let clear_region = region.clone();
         let gross = shapes_area(&region);
@@ -453,12 +425,6 @@ impl Model {
             opening_n: plate.opening_weight,
             partition_issue: (!reasons.is_empty()).then(|| reasons.join("、")),
             z_range_mm: clear_z_range,
-            x_range_mm: clear
-                .iter()
-                .map(|p| p[0])
-                .fold([f64::INFINITY, f64::NEG_INFINITY], |r, x| {
-                    [r[0].min(x), r[1].max(x)]
-                }),
             region,
             intensity,
             origin_xy: [origin[0], origin[1]],
@@ -707,92 +673,4 @@ fn wall_story_weights_close(a: &WallStoryWeight, b: &WallStoryWeight) -> bool {
         .into_iter()
         .zip(values(b))
         .all(|(x, y)| close(x, y))
-}
-
-impl WallWeight {
-    /// 実領域の取付き水平軸への射影。各区間の局所x両端`[mm]`と設計線荷重[N/mm]。
-    /// 多角形頂点・開口の境界で分けるため区間内の強度は正確に線形となる。
-    pub fn projected_design_line_loads(&self) -> Result<Vec<[f64; 4]>, String> {
-        if let Some(reason) = &self.partition_issue {
-            return Err(format!("壁版 {}: DL分布未算定（{reason}）", self.plate.0));
-        }
-        let mut cuts: Vec<_> = self
-            .region
-            .iter()
-            .flatten()
-            .flatten()
-            .map(|p| p[0])
-            .collect();
-        cuts.extend(self.x_range_mm);
-        cuts.sort_by(f64::total_cmp);
-        cuts.dedup();
-        let height = |x: f64| -> f64 {
-            self.region
-                .iter()
-                .map(|shape| {
-                    shape
-                        .iter()
-                        .enumerate()
-                        .map(|(ring, p)| {
-                            let mut zs = Vec::new();
-                            for i in 0..p.len() {
-                                let a = p[i];
-                                let b = p[(i + 1) % p.len()];
-                                if x > a[0].min(b[0]) && x < a[0].max(b[0]) {
-                                    zs.push(a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0]));
-                                }
-                            }
-                            zs.sort_by(f64::total_cmp);
-                            let length: f64 = zs
-                                .as_chunks::<2>()
-                                .0
-                                .iter()
-                                .map(|pair| pair[1] - pair[0])
-                                .sum();
-                            if ring == 0 {
-                                length
-                            } else {
-                                -length
-                            }
-                        })
-                        .sum::<f64>()
-                })
-                .sum()
-        };
-        let mut loads = Vec::new();
-        for pair in cuts.windows(2) {
-            let [a, b] = [pair[0], pair[1]];
-            if a >= b {
-                continue;
-            }
-            let h1 = height(a + (b - a) / 3.0);
-            let h2 = height(a + 2.0 * (b - a) / 3.0);
-            let w1 = (2.0 * h1 - h2) * self.intensity.design_n;
-            let w2 = (2.0 * h2 - h1) * self.intensity.design_n;
-            if !w1.is_finite() || !w2.is_finite() || w1 < -1e-8 || w2 < -1e-8 {
-                return Err(format!("壁版 {}: DL射影線荷重が不正です", self.plate.0));
-            }
-            if w1 + w2 > 0.0 {
-                loads.push([a, b, w1.max(0.0), w2.max(0.0)]);
-            }
-        }
-        Ok(loads)
-    }
-    /// 取付き水平区間との交差設計重量`[N]`。床領域へのDL伝達割合にも用いる。
-    pub fn design_weight_between_x(&self, lower: f64, upper: f64) -> Result<f64, String> {
-        let mut total = 0.0;
-        for [a, b, w1, w2] in self.projected_design_line_loads()? {
-            let lo = lower.max(a);
-            let hi = upper.min(b);
-            if lo >= hi {
-                continue;
-            }
-            let w = |x: f64| w1 + (w2 - w1) * (x - a) / (b - a);
-            total += (w(lo) + w(hi)) * (hi - lo) / 2.0;
-        }
-        if !total.is_finite() {
-            return Err(format!("壁版 {}: DL交差量が非有限です", self.plate.0));
-        }
-        Ok(total)
-    }
 }

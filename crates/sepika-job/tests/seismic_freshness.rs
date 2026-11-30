@@ -4,86 +4,6 @@ use sepika_core::model::*;
 use sepika_job::{prepare::prepare_model, weight_preparation::*, AnalysisSettings};
 
 #[test]
-fn failed_tip_preparation_clears_ai_from_saved_same_name_cases_without_changing_kind() {
-    use sepika_core::ids::{LoadCaseId, NodeId, SectionId};
-    use sepika_job::prepare::prepare_model_for_analysis;
-
-    let settings = AnalysisSettings::default();
-    for (name, axis) in [(EX_CASE_NAME, 0), (EY_CASE_NAME, 1)] {
-        let mut model = fixture::two_storeys_with_weightless_steel_girders();
-        model.materials[1].density = 0.0;
-        let id = LoadCaseId(1);
-        let independent = LoadCaseId(2);
-        let manual = NodalLoad::manual(NodeId(2), [100.0, 200.0, 0.0, 0.0, 0.0, 0.0]);
-        for (id, name, kind, nodal) in [
-            (id, name, LoadCaseKind::Seismic, vec![manual.clone()]),
-            (independent, "独立", LoadCaseKind::Other, Vec::new()),
-        ] {
-            model.load_cases.push(LoadCase {
-                origin: Default::default(),
-                id,
-                name: name.into(),
-                kind,
-                nodal,
-                member: Vec::new(),
-            });
-        }
-        for (slab, case) in model.slabs.iter_mut().zip([id, independent]) {
-            slab.tip_loads.push(SlabTipLoad {
-                case,
-                intensity: 2.0,
-                direction: TipLoadDirection::PosX,
-            });
-        }
-        prepare_model_for_analysis(&mut model, &settings, None).unwrap();
-        let case = &mut model.load_cases[id.index()];
-        assert!(case
-            .nodal
-            .iter()
-            .any(|load| { load.source == LoadSource::Auto && load.values[axis] != 0.0 }));
-        assert!(case
-            .member
-            .iter()
-            .any(|load| load.source == LoadSource::SlabTip));
-        case.kind = LoadCaseKind::Other;
-        model.elements[4].section = Some(SectionId(0));
-        model.slabs[1].tip_loads[0].intensity = 3.0;
-        let mut model: Model =
-            rmp_serde::from_slice(&rmp_serde::to_vec_named(&model).unwrap()).unwrap();
-        model.validate_story_structure_inputs().unwrap();
-        model.validate_attached_slabs_geometry().unwrap();
-        assert!(sepika_job::auto_loads::compute_gravity_auto_load_cases(&model).is_ok());
-        let before = model.clone();
-        let error = prepare_model_for_analysis(&mut model, &settings, None)
-            .err()
-            .unwrap();
-        assert!(error.to_string().contains("大梁用途"), "{error}");
-        let case = &model.load_cases[id.index()];
-        assert_eq!((case.name.as_str(), case.kind), (name, LoadCaseKind::Other));
-        assert_eq!(case.nodal, [manual]);
-        assert!(case.member.is_empty());
-        let [tip] = model.load_cases[independent.index()].member.as_slice() else {
-            panic!("独立ケースには最新の先端荷重だけが入る");
-        };
-        assert_eq!(tip.source, LoadSource::SlabTip);
-        assert!(matches!(
-            tip.kind,
-            MemberLoadKind::Distributed {
-                w1: 3.0,
-                w2: 3.0,
-                ..
-            }
-        ));
-        assert_eq!(model.slabs, before.slabs);
-        assert_eq!(model.elements, before.elements);
-        assert_eq!(
-            model.floor_assignment_regions,
-            before.floor_assignment_regions
-        );
-    }
-}
-
-#[test]
 fn old_calculation_contract_and_unversioned_weight_keys_force_regeneration() {
     let settings = AnalysisSettings::default();
     let mut base = fixture::two_storeys_with_weightless_steel_girders();
@@ -117,7 +37,7 @@ fn old_calculation_contract_and_unversioned_weight_keys_force_regeneration() {
 
 #[test]
 fn common_preparation_matches_independent_two_storeys_and_preserves_user_settings() {
-    let mut model = fixture::two_storeys_with_weightless_steel_girders();
+    let mut model = fixture::two_storeys_with_manual_floor_weight();
     let settings = AnalysisSettings::default();
     prepare_model(&mut model, &settings, None, true).unwrap();
     assert!(weights_are_current(&model, settings.mass_method));
@@ -325,7 +245,7 @@ fn multiple_diaphragms_with_ambiguous_ownership_reject_both_directions() {
 
 #[test]
 fn legacy_saved_automatic_floor_includes_added_geometry_and_keeps_stable_generation() {
-    let mut model = fixture::two_storeys_with_weightless_steel_girders();
+    let mut model = fixture::two_storeys_with_manual_floor_weight();
     let settings = AnalysisSettings::default();
     prepare_model(&mut model, &settings, None, true).unwrap();
     model.seismic_weight_generation = None;
@@ -351,7 +271,7 @@ fn legacy_saved_automatic_floor_includes_added_geometry_and_keeps_stable_generat
 #[test]
 fn generated_master_restraints_follow_released_structure_and_preserve_user_edits() {
     use sepika_core::dof::{Dof, Dof6Mask};
-    let mut model = fixture::two_storeys_with_weightless_steel_girders();
+    let mut model = fixture::two_storeys_with_manual_floor_weight();
     let settings = AnalysisSettings::default();
     for node in &mut model.nodes[2..6] {
         node.restraint.set_fixed(Dof::Uy);
@@ -406,7 +326,7 @@ fn edited_generated_diaphragm_weight_and_ci_survive_density_refresh() {
     use sepika_core::dof::{Dof, Dof6Mask};
 
     for ci in [Some(0.3), None] {
-        let mut model = fixture::two_storeys_with_weightless_steel_girders();
+        let mut model = fixture::two_storeys_with_manual_floor_weight();
         for node in &mut model.nodes[2..6] {
             node.restraint.set_fixed(Dof::Uy);
         }
@@ -507,7 +427,7 @@ fn added_and_inserted_storeys_reserve_existing_masters_and_keep_independent_resu
     use sepika_core::ids::{ElemId, NodeId, StoryId};
     use std::collections::HashSet;
     for inserted in [false, true] {
-        let mut model = fixture::two_storeys_with_weightless_steel_girders();
+        let mut model = fixture::two_storeys_with_manual_floor_weight();
         let settings = AnalysisSettings {
             soil: sepika_load::ai::SoilClass::III,
             ..Default::default()

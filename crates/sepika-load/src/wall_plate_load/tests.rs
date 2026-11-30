@@ -44,7 +44,6 @@ fn plate(id: u32) -> WallPlate {
         dl_support: None,
         self_weight_shares: Vec::new(),
         id: WallPlateId(id),
-        shape: WallPlateShape::Enclosed,
         section: Some(SectionId(0)),
         opening_area: 0.0,
         opening_weight: 0.0,

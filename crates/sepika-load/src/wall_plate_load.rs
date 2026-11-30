@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use sepika_core::geom::MEMBER_AXIS_TOL_MM;
 use sepika_core::ids::{NodeId, SecondaryMemberId, WallPlateId};
 use sepika_core::model::{
-    MemberLoadKind, Model, SupportMemberId, WallPlate, WallPlateShape, WallWeight, WallWeightError,
+    MemberLoadKind, Model, SupportMemberId, WallPlate, WallWeight, WallWeightError,
 };
 
 use crate::cascade::{SecondaryKey, SupportIssues};
@@ -184,10 +184,6 @@ fn edge_shares(
     basis: crate::cascade::SelfWeightBasis,
     issues: &mut SupportIssues,
 ) -> Result<Vec<WallEdgeShare>, FloorDistributionError> {
-    if !matches!(plate.shape, WallPlateShape::Enclosed) {
-        return Ok(Vec::new());
-    }
-
     let weight = match model.wall_weight_checked(plate) {
         Ok(weight) => weight,
         Err(error @ WallWeightError::MissingSupportReference { .. }) => {
@@ -324,9 +320,6 @@ fn wall_support_ratios(
 ) -> Result<Vec<f64>, FloorDistributionError> {
     use sepika_core::model::WallDlSupport;
     let err = |s: &str| FloorDistributionError::Support(format!("壁版 {}: {s}", plate.id.0));
-    if plate.is_attached() {
-        return Err(err("取付き壁のDLは取付き先と伝達規則で決めます"));
-    }
     let region = model
         .wall_plate_assignment_region(plate.id)
         .ok_or_else(|| err("壁版割当領域が未設定です"))?;
@@ -663,9 +656,6 @@ pub fn wall_plates_without_load_path(model: &Model) -> Vec<WallPlateId> {
         .wall_plates
         .iter()
         .filter(|plate| {
-            if !matches!(plate.shape, WallPlateShape::Enclosed) {
-                return false;
-            }
             model
                 .wall_plate_self_weight(plate, model)
                 .is_some_and(|w| w > 0.0)

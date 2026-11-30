@@ -225,34 +225,3 @@ fn 支持節点のない小梁アンカー頂点にも変位を内挿する() {
     assert_eq!(points[1], [2000., 0., 10.]);
     assert_eq!(points[2], [2000., 3000., 0.]);
 }
-
-#[test]
-fn 取付き床の不正区間はclampせず実配置と表示を拒否する() {
-    let mut model = enclosed();
-    model.floor_assignment_regions = Default::default();
-    for span in [
-        [-0.2, 0.5],
-        [f64::NEG_INFINITY, 1.],
-        [0., f64::INFINITY],
-        [0.8, 0.2],
-        [0., 0.],
-    ] {
-        model.slabs[0].shape = SlabShape::Attached {
-            anchor: RegionAnchor::Line {
-                nodes: [NodeId(0), NodeId(1)],
-                span,
-                transfer: LoadTransfer::Anchor,
-            },
-            extent: [1000.; 2],
-        };
-        let reason = model.resolved_slab_placement(SlabId(0)).unwrap_err();
-        assert!(
-            reason.contains("床板 0") && reason.contains("span"),
-            "{reason}"
-        );
-        assert!(model.slabs[0].surface_coords(&model).is_none());
-        assert!(model.slabs[0]
-            .surface_coords_with(&model, |id| Some(model.node(id)?.coord))
-            .is_none());
-    }
-}

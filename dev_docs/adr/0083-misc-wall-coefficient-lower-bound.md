@@ -1,6 +1,6 @@
 # 自立壁n倍法の下限を原典とそろえ、方式全体の適合判断と分ける
 
-Status: accepted
+Status: superseded by ADR-0185
 
 ## 背景と判断
 

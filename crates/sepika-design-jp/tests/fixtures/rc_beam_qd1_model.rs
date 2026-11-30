@@ -84,7 +84,7 @@ pub fn extend_j_column(model: &mut Model) {
 pub fn beam_with_recorded_continuous_slab_rebar() -> Model {
     use sepika_core::ids::{NodeId, SectionId, SlabId, StoryId};
     use sepika_core::model::{
-        PlateAssignment, Slab, SlabPlate, SlabShape, SlabStraightBar, SlabTopReinforcement, Story,
+        PlateAssignment, Slab, SlabPlate, SlabStraightBar, SlabTopReinforcement, Story,
     };
     use sepika_core::section_shape::StandardRebar;
 
@@ -145,7 +145,6 @@ pub fn beam_with_recorded_continuous_slab_rebar() -> Model {
         region.assignment = PlateAssignment::Plate(id);
         model.slabs.push(Slab {
             id,
-            shape: SlabShape::Enclosed,
             plate: SlabPlate {
                 section: Some(section_id),
                 top_reinforcement: Some(SlabTopReinforcement {
@@ -156,7 +155,6 @@ pub fn beam_with_recorded_continuous_slab_rebar() -> Model {
             },
             reference_story: Some(StoryId(0)),
             vertical_eccentricity_mm: Some(0.0),
-            tip_loads: Vec::new(),
         });
     }
     let owner = model

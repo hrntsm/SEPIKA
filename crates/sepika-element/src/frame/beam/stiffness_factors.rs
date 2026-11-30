@@ -114,7 +114,7 @@ fn rc_slab_sides(
     b_mm: f64,
     d_mm: f64,
 ) -> Result<[Option<SlabSide>; 2], String> {
-    use sepika_core::model::{PlateAssignment, SlabShape, SupportMemberId};
+    use sepika_core::model::{PlateAssignment, SupportMemberId};
     let support = SupportMemberId::Primary(data.id);
     let mut candidates = std::collections::HashSet::new();
     let mut no_plate_regions = Vec::new();
@@ -153,33 +153,12 @@ fn rc_slab_sides(
     for region in &model.floor_regions {
         if data.nodes.iter().all(|n| region.boundary.contains(n)) {
             for &id in &region.slab_ids {
-                let slab = model
+                model
                     .slab(id)
                     .ok_or_else(|| format!("床板 {}: 参照先がありません", id.0))?;
-                if model.slab_assignment_region(id).is_none()
-                    && matches!(slab.shape, SlabShape::Enclosed)
-                {
+                if model.slab_assignment_region(id).is_none() {
                     return Err(format!("床板 {}: 支持する割当領域がありません", id.0));
                 }
-            }
-        }
-    }
-    for slab in &model.slabs {
-        if matches!(
-            slab.shape,
-            SlabShape::Attached {
-                anchor: sepika_core::model::RegionAnchor::Line { .. },
-                ..
-            }
-        ) {
-            let supports = model.attached_slab_supports(slab).map_err(|reason| {
-                format!("床板 {}: 取付き支持を解決できません: {reason}", slab.id.0)
-            })?;
-            if supports.iter().any(|s| s.elem == data.id) {
-                return Err(format!(
-                    "床板 {}: 取り付く床板は剛性算定の適用範囲外です",
-                    slab.id.0
-                ));
             }
         }
     }
@@ -198,12 +177,6 @@ fn rc_slab_sides(
     }
     let signed_dist = |p: [f64; 3]| (-(p[0] - p0[0]) * dy + (p[1] - p0[1]) * dx) / length_mm;
     for id in candidates {
-        let slab = model
-            .slab(id)
-            .ok_or_else(|| format!("床板 {}: 参照先がありません", id.0))?;
-        if !matches!(slab.shape, SlabShape::Enclosed) {
-            return Err(format!("床板 {}: 囲まれた床板ではありません", id.0));
-        }
         let floor = model.resolved_slab_placement(id)?;
         let edges: Vec<_> = floor
             .support_boundary

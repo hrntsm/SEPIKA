@@ -148,7 +148,6 @@ impl<'m> Analysis<'m> {
             story_shears: Some(std::array::from_fn(|_| {
                 vec![0.0; self.model.layers().len()]
             })),
-            stiffness_ratio_disp: None,
             story_rigidity: Vec::new(),
             disp: vec![[0.0; 6]; self.model.nodes.len()],
             member_forces: Vec::new(),

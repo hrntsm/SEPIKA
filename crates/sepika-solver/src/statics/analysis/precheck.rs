@@ -137,10 +137,6 @@ pub fn model_issues(model: &Model) -> Vec<ModelIssue> {
     if let Err(error) = model.validate_member_load_directions() {
         issues.push(ModelIssue::model(error));
     }
-    if let Err(error) = model.validate_attached_slabs_geometry() {
-        issues.push(ModelIssue::model(error.to_string()));
-        return issues;
-    }
 
     if let Err(e) = model.validate() {
         if matches!(e, sepika_core::error::CoreError::InvalidInput(_)) {
@@ -650,58 +646,6 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
                     .warn(),
                 );
             }
-            let mut partial_edges = 0usize;
-            for slab in &model.slabs {
-                let sepika_core::model::SlabShape::Attached {
-                    anchor:
-                        sepika_core::model::RegionAnchor::Line {
-                            transfer: sepika_core::model::LoadTransfer::Anchor,
-                            ..
-                        },
-                    ..
-                } = &slab.shape
-                else {
-                    continue;
-                };
-                let Some(coords) = slab.boundary_coords(model) else {
-                    continue;
-                };
-                for k in 1..coords.len() {
-                    let p0 = coords[k];
-                    let p1 = coords[(k + 1) % coords.len()];
-                    let d = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
-                    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-                    if len <= 1e-9 {
-                        continue;
-                    }
-                    let cover = sepika_load::secondary::beams_along_segment(
-                        model,
-                        p0,
-                        p1,
-                        sepika_core::geom::MEMBER_AXIS_TOL_MM,
-                    );
-                    if cover.is_empty() {
-                        continue;
-                    }
-                    if !sepika_load::secondary::coverage_covers_full(
-                        &cover,
-                        len,
-                        sepika_core::geom::MEMBER_AXIS_TOL_MM,
-                    ) {
-                        partial_edges += 1;
-                    }
-                }
-            }
-            if partial_edges != 0 {
-                issues.push(
-                    ModelIssue::model(format!(
-                        "取り付く床板の辺を全長で覆わない実部材が {partial_edges} 辺あります。\
-                         覆われていない部分の荷重は他の支持辺へ回るため、その実部材には載りません。\
-                         辺の全長を覆うように実部材を配置してください。"
-                    ))
-                    .warn(),
-                );
-            }
             if !transfer.cyclic.is_empty() {
                 issues.push(ModelIssue::model(format!(
                     "二次部材どうしの支持関係が一巡しています（{} 本）。互いに載せ合う形は\
@@ -790,18 +734,7 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
 
         for plate in &model.wall_plates {
             if let Err(reason) = model.wall_weight(plate) {
-                let category = if matches!(
-                    &plate.shape,
-                    sepika_core::model::WallPlateShape::Attached {
-                        anchor: sepika_core::model::RegionAnchor::FloorRegion { .. },
-                        ..
-                    }
-                ) {
-                    "自立壁"
-                } else {
-                    "壁自重"
-                };
-                issues.push(ModelIssue::model(format!("{category}: {reason}")));
+                issues.push(ModelIssue::model(format!("壁自重: {reason}")));
             }
         }
         let stranded = sepika_load::wall_plate_load::wall_plates_without_load_path(model);
@@ -815,47 +748,6 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
                 "自重の行き先が決まらない壁版があります（壁版 {ids}）。\
                  境界辺への自重負担率が未指定・不正、正の負担率の辺がスリットで縁切り、または壁版割当領域の境界が無く支持部材を解決できないためです。\
                  壁版の自重負担率（合計100%）、境界、支持部材を確認してください。"
-            )));
-        }
-        let uncovered: Vec<u32> = model
-            .wall_plates
-            .iter()
-            .filter(|p| {
-                model
-                    .self_standing_wall_coverage(p)
-                    .is_some_and(|c| c.has_uncovered())
-            })
-            .map(|p| p.id.0)
-            .collect();
-        if !uncovered.is_empty() {
-            let ids = uncovered
-                .iter()
-                .map(|i| i.to_string())
-                .collect::<Vec<_>>()
-                .join(", ");
-            issues.push(ModelIssue::model(format!(
-                "自立壁（床領域に取り付く壁版）の壁版 {ids} が、荷重を流せる床の上に\
-                 載っていません。自重の行き先が無く、長期荷重に算入できません。\
-                 壁を床領域の内側へ移すか、床板を割り当てるか、取付き先を梁\
-                 （線アンカー）へ変えてください。"
-            )));
-        }
-        let unresolved: Vec<u32> = model
-            .wall_plates
-            .iter()
-            .filter(|p| p.is_attached() && model.wall_plate_extent(p).is_none())
-            .map(|p| p.id.0)
-            .collect();
-        if !unresolved.is_empty() {
-            let ids = unresolved
-                .iter()
-                .map(|i| i.to_string())
-                .collect::<Vec<_>>()
-                .join(", ");
-            issues.push(ModelIssue::model(format!(
-                "壁版 {ids} は高さを階高いっぱいとしていますが、壁の下端より上に\
-                 階レベルがないため高さが決まりません。自重が算定できません。\
-                 上の階を定義するか、立ち上がり高さを数値で指定してください。"
             )));
         }
     }
@@ -1027,47 +919,13 @@ fn node_reference_issues(model: &Model) -> Vec<ModelIssue> {
             }
         }
         for slab in &model.slabs {
-            match &slab.shape {
-                sepika_core::model::SlabShape::Enclosed => {
-                    if let Some(nodes) = slab.boundary_nodes(model) {
-                        for n in &nodes {
-                            mark(*n);
-                        }
-                    }
-                }
-                sepika_core::model::SlabShape::Attached { anchor, .. } => match anchor {
-                    sepika_core::model::RegionAnchor::Line { nodes, .. } => {
-                        for n in nodes {
-                            mark(*n);
-                        }
-                    }
-                    sepika_core::model::RegionAnchor::Point(n) => mark(*n),
-                    sepika_core::model::RegionAnchor::FloorRegion { .. } => {}
-                },
+            if let Some(nodes) = slab.boundary_nodes(model) {
+                nodes.into_iter().for_each(&mut mark);
             }
         }
         for plate in &model.wall_plates {
-            match &plate.shape {
-                sepika_core::model::WallPlateShape::Enclosed => {
-                    if let Some(boundary) = plate.boundary_nodes(model) {
-                        for n in &boundary {
-                            mark(*n);
-                        }
-                    }
-                }
-                sepika_core::model::WallPlateShape::Attached { anchor, .. } => match anchor {
-                    sepika_core::model::RegionAnchor::Line { nodes, .. } => {
-                        for n in nodes {
-                            mark(*n);
-                        }
-                    }
-                    sepika_core::model::RegionAnchor::Point(n) => mark(*n),
-                    sepika_core::model::RegionAnchor::FloorRegion { nodes, .. } => {
-                        for n in nodes {
-                            mark(*n);
-                        }
-                    }
-                },
+            if let Some(nodes) = plate.boundary_nodes(model) {
+                nodes.into_iter().for_each(&mut mark);
             }
         }
     }
@@ -1129,38 +987,4 @@ pub(crate) fn singular_diagnosis(model: &Model) -> String {
          (3) 断面性能(A・I)が 0 の断面がある、(4) 剛性比が大きく数値精度が不足している。",
         n_restrained
     )
-}
-
-#[cfg(test)]
-mod attached_slab_diagnostic_tests {
-    use super::*;
-    use sepika_core::ids::{NodeId, SlabId};
-    use sepika_core::model::{LoadTransfer, RegionAnchor, Slab, SlabPlate, SlabShape};
-
-    #[test]
-    fn invalid_attached_slab_returns_only_the_first_common_diagnostic() {
-        let model = Model {
-            slabs: vec![Slab {
-                id: SlabId(0),
-                shape: SlabShape::Attached {
-                    anchor: RegionAnchor::Line {
-                        nodes: [NodeId(0), NodeId(1)],
-                        span: [0.0, 1.0],
-                        transfer: LoadTransfer::Anchor,
-                    },
-                    extent: [1000.0; 2],
-                },
-                plate: SlabPlate::default(),
-                reference_story: None,
-                vertical_eccentricity_mm: None,
-                tip_loads: vec![],
-            }],
-            ..Default::default()
-        };
-        let expected = model.validate_attached_slabs().unwrap_err().to_string();
-        let issues = model_issues(&model);
-        assert_eq!(issues.len(), 1);
-        assert_eq!(issues[0].message, expected);
-        assert_eq!(issues[0].short, expected);
-    }
 }

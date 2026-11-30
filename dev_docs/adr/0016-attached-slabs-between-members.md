@@ -1,6 +1,6 @@
 # 取り付く床板は支持部材の間ごとに表す
 
-Status: accepted
+Status: superseded by ADR-0185
 
 取り付く床板（片持ち・バルコニー）は、下の小梁などの支持部材で区切られた1枚ごとに 1 つの `SlabShape::Attached` とし、取付き線は部分区間 `span` で表す。床板の分割・統合は床領域の付け直し（`rebuild_floor_regions`）で毎回行い、取り込み・準備計算・荷重同期のどの経路でも同じ表現になるようにする。
 

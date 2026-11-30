@@ -2173,81 +2173,13 @@ fn test_model_issues_warns_free_end_on_free_tip() {
     assert_eq!(issue.severity, IssueSeverity::Warning);
 }
 
-/// 取り付く床板の辺を全長で覆わない実部材は警告する。
-#[test]
-fn test_model_issues_warns_partial_beam_on_attached_edge() {
-    use super::precheck::{model_issues, IssueSeverity};
-    use sepika_core::ids::SlabId;
-    use sepika_core::model::{
-        ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, RegionAnchor, Slab,
-        SlabPlate, SlabShape,
-    };
-
-    let mut model = make_cantilever_model();
-    let n = model.nodes.len() as u32;
-    for (i, c) in [[0.0, 1501.0, 0.0], [500.0, 1501.0, 0.0]]
-        .into_iter()
-        .enumerate()
-    {
-        model.nodes.push(Node {
-            id: NodeId(n + i as u32),
-            coord: c,
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-    }
-    model.elements.push(ElementData {
-        id: ElemId(model.elements.len() as u32),
-        kind: ElementKind::Beam,
-        nodes: [NodeId(n), NodeId(n + 1)].into_iter().collect(),
-        section: None,
-        local_axis: LocalAxis {
-            ref_vector: [0.0, 0.0, 1.0],
-        },
-        end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
-    });
-    model.slabs.push(Slab {
-        id: SlabId(model.slabs.len() as u32),
-        shape: SlabShape::Attached {
-            anchor: RegionAnchor::Line {
-                nodes: [NodeId(0), NodeId(1)],
-                span: [0.0, 1.0],
-                transfer: sepika_core::model::LoadTransfer::Anchor,
-            },
-            extent: [1500.0, 1500.0],
-        },
-        plate: SlabPlate::default(),
-        reference_story: None,
-        vertical_eccentricity_mm: None,
-        tip_loads: Vec::new(),
-    });
-
-    let issues = model_issues(&model);
-    let issue = issues
-        .iter()
-        .find(|i| i.message.contains("全長で覆わない実部材"))
-        .unwrap_or_else(|| {
-            let msgs: Vec<_> = issues.iter().map(|i| i.message.as_str()).collect();
-            panic!("部分被覆の警告がない: {msgs:?}")
-        });
-    assert_eq!(issue.severity, IssueSeverity::Warning);
-}
-
 /// 大梁の床領域に載らない浮き床板は警告し、解析は止めない。
 #[test]
 fn test_model_issues_warns_floating_plate() {
     use super::precheck::{model_issues, precheck_model, IssueSeverity};
     use sepika_core::ids::{MaterialId, SlabId};
     use sepika_core::model::{
-        DistributionMethod, Material, MaterialCategory, Slab, SlabShape, SupportBoundary,
-        SupportMemberId,
+        DistributionMethod, Material, MaterialCategory, Slab, SupportBoundary, SupportMemberId,
     };
 
     let mut model = make_cantilever_model();
@@ -2292,7 +2224,6 @@ fn test_model_issues_warns_floating_plate() {
     let slab_id = SlabId(0);
     model.slabs.push(Slab {
         id: slab_id,
-        shape: SlabShape::Enclosed,
         plate: SlabPlate {
             top_reinforcement: None,
             section: Some(sid),
@@ -2303,7 +2234,6 @@ fn test_model_issues_warns_floating_plate() {
         },
         reference_story: None,
         vertical_eccentricity_mm: None,
-        tip_loads: Vec::new(),
     });
     model
         .floor_assignment_regions
@@ -2374,7 +2304,7 @@ fn test_model_issues_warns_floating_plate() {
 fn test_model_issues_errors_on_both_beam_face_slit() {
     use super::precheck::{model_issues, IssueSeverity};
     use sepika_core::ids::WallPlateId;
-    use sepika_core::model::{WallPlate, WallPlateShape, WallSlit};
+    use sepika_core::model::{WallPlate, WallSlit};
 
     let mut model = make_cantilever_model();
     let wall_section = add_concrete_wall_section(&mut model, Some(200.0));
@@ -2409,7 +2339,6 @@ fn test_model_issues_errors_on_both_beam_face_slit() {
             dl_support: None,
             self_weight_shares: vec![0.0, 0.5, 0.0, 0.5],
             id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: Some(wall_section),
             opening_area: 0.0,
             opening_weight: 0.0,
@@ -2452,7 +2381,7 @@ fn test_model_issues_errors_on_both_beam_face_slit() {
 fn test_model_issues_errors_on_both_beam_face_slit_on_element_plate() {
     use super::precheck::{model_issues, IssueSeverity};
     use sepika_core::ids::{WallPlateId, WallRegionId};
-    use sepika_core::model::{WallPlate, WallPlateShape, WallRegion, WallSlit};
+    use sepika_core::model::{WallPlate, WallRegion, WallSlit};
 
     let mut model = make_cantilever_model();
     let wall_section = add_concrete_wall_section(&mut model, Some(200.0));
@@ -2487,7 +2416,6 @@ fn test_model_issues_errors_on_both_beam_face_slit_on_element_plate() {
             dl_support: None,
             self_weight_shares: vec![0.0, 0.5, 0.0, 0.5],
             id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: Some(wall_section),
             opening_area: 0.0,
             opening_weight: 0.0,
@@ -2532,7 +2460,7 @@ fn test_model_issues_errors_on_both_beam_face_slit_on_element_plate() {
 fn test_model_issues_warns_ignored_slit_on_non_quad_plate() {
     use super::precheck::{model_issues, IssueSeverity};
     use sepika_core::ids::WallPlateId;
-    use sepika_core::model::{WallPlate, WallPlateShape, WallSlit};
+    use sepika_core::model::{WallPlate, WallSlit};
 
     let mut model = make_cantilever_model();
     let wall_section = add_concrete_wall_section(&mut model, None);
@@ -2566,7 +2494,6 @@ fn test_model_issues_warns_ignored_slit_on_non_quad_plate() {
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: Some(wall_section),
             opening_area: 0.0,
             opening_weight: 0.0,
@@ -2621,7 +2548,7 @@ fn test_model_issues_warns_ignored_slit_without_boundary_nodes() {
     use sepika_core::ids::{SecondaryMemberId, WallPlateId};
     use sepika_core::model::{
         PlateAssignment, SecondaryMember, SecondaryMemberAnchor, SecondaryMemberEnds,
-        SecondaryMemberKind, SupportMemberId, WallPlate, WallPlateShape, WallSlit,
+        SecondaryMemberKind, SupportMemberId, WallPlate, WallSlit,
     };
 
     let mut model = Model::default();
@@ -2696,7 +2623,6 @@ fn test_model_issues_warns_ignored_slit_without_boundary_nodes() {
         dl_support: None,
         self_weight_shares: vec![1.0, 0.0, 0.0, 0.0],
         id: plate_id,
-        shape: WallPlateShape::Enclosed,
         section: None,
         opening_area: 0.0,
         opening_weight: 0.0,
@@ -2726,207 +2652,6 @@ fn test_model_issues_warns_ignored_slit_without_boundary_nodes() {
         .find(|i| i.message.contains("耐震スリットの指定が効かない壁版"))
         .expect("警告が出る");
     assert_eq!(hit.severity, IssueSeverity::Warning, "{}", hit.message);
-}
-
-/// 非4節点壁版の存在自体は警告せず、断面未割当を警告し、壁厚未解決なら解析を拒否する。
-#[test]
-fn test_model_issues_reports_unexpanded_walls_and_unresolved_weight_inputs() {
-    use super::precheck::{model_issues, precheck_model, IssueSeverity};
-    use sepika_core::ids::WallPlateId;
-    use sepika_core::model::{WallPlate, WallPlateShape};
-
-    let mut model = make_cantilever_model();
-    let wall_section = add_concrete_wall_section(&mut model, None);
-    let n = model.nodes.len() as u32;
-    for (i, c) in [
-        [1000.0, 0.0, 3000.0],
-        [0.0, 0.0, 3000.0],
-        [500.0, 0.0, 1500.0],
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        model.nodes.push(Node {
-            id: NodeId(n + i as u32),
-            coord: c,
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-    }
-    model.add_enclosed_wall_plate_from_nodes(
-        &[
-            NodeId(0),
-            NodeId(1),
-            NodeId(n),
-            NodeId(n + 2),
-            NodeId(n + 1),
-        ],
-        WallPlate {
-            dl_support: None,
-            self_weight_shares: Vec::new(),
-            id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
-            section: Some(wall_section),
-            opening_area: 0.0,
-            opening_weight: 0.0,
-            openings: Vec::new(),
-            loads: vec![],
-            slit: Default::default(),
-        },
-    );
-    model.add_enclosed_wall_plate_from_nodes(
-        &[NodeId(0), NodeId(1), NodeId(n), NodeId(n + 1)],
-        WallPlate {
-            dl_support: None,
-            self_weight_shares: Vec::new(),
-            id: WallPlateId(1),
-            shape: WallPlateShape::Enclosed,
-            section: None,
-            opening_area: 0.0,
-            opening_weight: 0.0,
-            openings: Vec::new(),
-            loads: vec![],
-            slit: Default::default(),
-        },
-    );
-    model.wall_plates.push(WallPlate {
-        dl_support: None,
-        self_weight_shares: Vec::new(),
-        id: WallPlateId(2),
-        shape: WallPlateShape::Attached {
-            anchor: sepika_core::model::RegionAnchor::Line {
-                nodes: [NodeId(0), NodeId(1)],
-                span: [0.0, 1.0],
-                transfer: sepika_core::model::LoadTransfer::Anchor,
-            },
-            extent: Some([900.0, 900.0]),
-        },
-        section: Some(wall_section),
-        opening_area: 0.0,
-        opening_weight: 0.0,
-        openings: Vec::new(),
-        loads: vec![],
-        slit: Default::default(),
-    });
-    model.wall_plates.push(WallPlate {
-        dl_support: None,
-        self_weight_shares: Vec::new(),
-        id: WallPlateId(3),
-        shape: WallPlateShape::Attached {
-            anchor: sepika_core::model::RegionAnchor::Line {
-                nodes: [NodeId(0), NodeId(1)],
-                span: [0.0, 1.0],
-                transfer: sepika_core::model::LoadTransfer::Anchor,
-            },
-            extent: Some([900.0, 900.0]),
-        },
-        section: None,
-        opening_area: 0.0,
-        opening_weight: 0.0,
-        openings: Vec::new(),
-        loads: vec![],
-        slit: Default::default(),
-    });
-
-    let issues = model_issues(&model);
-    let msgs: Vec<&str> = issues.iter().map(|i| i.message.as_str()).collect();
-    assert!(
-        !issues
-            .iter()
-            .any(|i| i.message.contains("4 節点でない壁版")),
-        "解析要素にならないことを知らせないこと: {msgs:?}"
-    );
-    assert!(
-        !issues.iter().any(|i| i.message.contains("取り付く壁版が")),
-        "取り付く壁版の存在自体を知らせないこと: {msgs:?}"
-    );
-    let no_section = issues
-        .iter()
-        .find(|i| i.severity == IssueSeverity::Warning && i.message.contains("断面未割当の壁版"))
-        .unwrap_or_else(|| panic!("断面未割当の壁版の警告がない: {msgs:?}"));
-    assert!(
-        no_section.message.contains("2 枚"),
-        "Enclosed 1 枚と取り付く壁版 1 枚を数えること: {}",
-        no_section.message
-    );
-    assert!(
-        no_section.message.contains("自重を算定できず"),
-        "自重が算定できないことに触れること: {}",
-        no_section.message
-    );
-    // 割当領域の仮の支持部材（断面なし）が「断面未割当の部材」エラーに
-    // 引っかからないよう、既存断面を割り当ててから解析前チェックする。
-    let fallback_section = model.sections[0].id;
-    let mut column_section = model.sections[0].clone();
-    let column_id = SectionId(model.sections.len() as u32);
-    column_section.id = column_id;
-    column_section.frame_use = Some(FrameSectionUse::Column);
-    model.sections.push(column_section);
-    for e in &mut model.elements {
-        if e.section.is_none() {
-            e.section = Some(if (1..=4).contains(&e.id.index()) {
-                column_id
-            } else {
-                fallback_section
-            });
-        } else if e.id != ElemId(0) {
-            e.section = Some(column_id);
-        }
-    }
-    let error = precheck_model(&model).unwrap_err().to_string();
-    assert!(error.contains("壁版") && error.contains("板厚"), "{error}");
-}
-
-/// 自立壁（床領域アンカー）が荷重を流せる床の上に載っていない場合はエラーで止める。
-/// 自重の行き先が無く、黙って落とすと梁がその重量を負担しないまま設計される（危険側）。
-#[test]
-fn self_standing_wall_off_the_floor_is_an_error() {
-    use super::precheck::{model_issues, precheck_model, IssueSeverity};
-    use sepika_core::ids::WallPlateId;
-    use sepika_core::model::{RegionAnchor, WallPlate, WallPlateShape};
-
-    let mut model = make_cantilever_model();
-    let sec = add_concrete_wall_section(&mut model, Some(200.0));
-    let n = model.nodes.len() as u32;
-    for (i, x) in [50000.0f64, 54000.0].into_iter().enumerate() {
-        model.nodes.push(sepika_core::model::Node {
-            id: NodeId(n + i as u32),
-            coord: [x, 50000.0, 3000.0],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-    }
-    model.wall_plates.push(WallPlate {
-        dl_support: None,
-        self_weight_shares: Vec::new(),
-        id: WallPlateId(model.wall_plates.len() as u32),
-        shape: WallPlateShape::Attached {
-            anchor: RegionAnchor::FloorRegion {
-                nodes: [NodeId(n), NodeId(n + 1)],
-            },
-            extent: Some([2000.0, 2000.0]),
-        },
-        section: Some(sec),
-        opening_area: 0.0,
-        opening_weight: 0.0,
-        openings: Vec::new(),
-        loads: vec![],
-        slit: Default::default(),
-    });
-
-    let issues = model_issues(&model);
-    let msgs: Vec<&str> = issues.iter().map(|i| i.message.as_str()).collect();
-    assert!(
-        issues
-            .iter()
-            .any(|i| i.severity == IssueSeverity::Error && i.message.contains("自立壁")),
-        "床に載らない自立壁のエラーがない: {msgs:?}"
-    );
-    assert!(precheck_model(&model).is_err(), "解析を止めること");
 }
 
 #[test]

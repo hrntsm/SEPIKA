@@ -1622,7 +1622,7 @@ impl App {
             ui.strong("読み取り専用・計算時の計算用入力");
             if matches!(input.settings, RecordedSettings::Quantity) {
                 ui.label(format!("数量設定: 壁筋仮定径 {} mm / 定着係数 {} 径倍", model.quantity_cfg.assumed_wall_bar_dia, model.quantity_cfg.anchorage_dia_factor));
-                ui.label(format!("小梁主筋比 {} / 小梁スターラップ比 {} / 床・片持ち床の鉄筋比 {}（コンクリート体積比・無次元）", model.quantity_cfg.beam_main_ratio, model.quantity_cfg.beam_stirrup_ratio, model.quantity_cfg.slab_rebar_ratio));
+                ui.label(format!("小梁主筋比 {} / 小梁スターラップ比 {} / 床の鉄筋比 {}（コンクリート体積比・無次元）", model.quantity_cfg.beam_main_ratio, model.quantity_cfg.beam_stirrup_ratio, model.quantity_cfg.slab_rebar_ratio));
             } else {
                 ui.label("通り・数量・保存波形設定等を含む完全な編集モデルは取得不能です。");
             }
@@ -1665,7 +1665,7 @@ impl App {
         if matches!(input.settings, RecordedSettings::Quantity) {
             ui.collapsing("数量対象の配置・支持範囲（読み取り専用）", |ui| {
                 for slab in &model.slabs {
-                    ui.label(format!("床板 #{} / 断面 {:?} / 基準階 {:?} / 鉛直偏心 {:?} mm / 配置 {:?}", slab.id.0, slab.plate.section, slab.reference_story, slab.vertical_eccentricity_mm, slab.shape));
+                    ui.label(format!("床板 #{} / 断面 {:?} / 基準階 {:?} / 鉛直偏心 {:?} mm", slab.id.0, slab.plate.section, slab.reference_story, slab.vertical_eccentricity_mm));
                     ui.label(format!("床板 #{} の支持境界 [mm]: {}", slab.id.0, slab.boundary_coords(model).map_or_else(|| "取得不能".into(), |coords| format!("{coords:?}"))));
                     if let Some(region) = model.slab_assignment_region(slab.id) { ui.label(format!("床板 #{} の支持部材・材軸区間（無次元）: {:?}", slab.id.0, region.boundary)); }
                     match model.resolved_slab_placement(slab.id) {
@@ -1674,7 +1674,7 @@ impl App {
                     }
                 }
                 for plate in &model.wall_plates {
-                    ui.label(format!("壁版 #{} / 断面 {:?} / 配置 {:?} / 開口面積 {} mm² / 個別開口 {:?}", plate.id.0, plate.section, plate.shape, plate.opening_area, plate.openings));
+                    ui.label(format!("壁版 #{} / 断面 {:?} / 開口面積 {} mm² / 個別開口 {:?}", plate.id.0, plate.section, plate.opening_area, plate.openings));
                     ui.label(format!("壁版 #{} の境界 [mm]: {}", plate.id.0, plate.boundary_coords(model).map_or_else(|| "取得不能".into(), |coords| format!("{coords:?}"))));
                     if let Some(region) = model.wall_plate_assignment_region(plate.id) { ui.label(format!("壁版 #{} の支持部材・材軸区間（無次元）: {:?}", plate.id.0, region.boundary)); }
                 }

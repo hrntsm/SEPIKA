@@ -625,7 +625,7 @@ fn public_generation_diagnostic_for_kind(
 #[test]
 fn slab_cooperating_rc_concentrated_spring_stops_without_tension_slab_rebar() {
     use sepika_core::ids::{FloorRegionId, SlabId};
-    use sepika_core::model::{FloorRegion, Slab, SlabPlate, SlabShape};
+    use sepika_core::model::{FloorRegion, Slab, SlabPlate};
     let mut model = beam_model(rc_section(), concrete_material());
     model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
     model
@@ -650,14 +650,12 @@ fn slab_cooperating_rc_concentrated_spring_stops_without_tension_slab_rebar() {
     });
     model.slabs.push(Slab {
         id: SlabId(0),
-        shape: SlabShape::Enclosed,
         plate: SlabPlate {
             section: Some(SectionId(1)),
             ..Default::default()
         },
         reference_story: None,
         vertical_eccentricity_mm: None,
-        tip_loads: vec![],
     });
     model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
     model.elements[0].end_offsets_mm = [[0.0, 0.0, 0.0]; 2];

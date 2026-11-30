@@ -218,14 +218,13 @@ pub fn wall_connection_fixture(kind: ElementKind) -> Model {
         ..member
     });
     use sepika_core::ids::{WallPlateId, WallRegionId};
-    use sepika_core::model::{WallPlate, WallPlateShape, WallRegion, WallWeightGenerationMode};
+    use sepika_core::model::{WallPlate, WallRegion, WallWeightGenerationMode};
     model.rebuild_assignment_regions().unwrap();
     assert_eq!(model.wall_assignment_regions.regions.len(), 1);
     model.wall_assignment_regions.regions[0].assignment =
         sepika_core::model::PlateAssignment::Plate(WallPlateId(0));
     model.wall_plates.push(WallPlate {
         id: WallPlateId(0),
-        shape: WallPlateShape::Enclosed,
         section: Some(SectionId(2)),
         opening_area: 0.0,
         opening_weight: 0.0,

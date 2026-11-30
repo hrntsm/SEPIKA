@@ -33,7 +33,7 @@ const DIR_DOWN: [f64; 3] = [0.0, 0.0, -1.0];
 ///   床分配の辺荷重と一緒に受け持ち、主架構まで運ぶ。
 /// - **ダンパー**: 入力総重量を両端節点へ 1/2 ずつの節点荷重とする。
 /// - **囲まれた壁版**: 共通総量を明示DL方式・任意辺率で実支持梁へ伝える。
-///   Attached壁・二次支持は床分配／逐次反力伝達が扱う。
+///   二次支持は床分配／逐次反力伝達が扱う。
 ///
 /// 同一節点への荷重は 1 件の `NodalLoad` に合算して返す。
 /// 壁属性の参照先が不正なら、入力種別と部材番号を含むエラーを返す。
@@ -139,9 +139,7 @@ pub fn self_weight_case_content(
 
     for plate in &model.wall_plates {
         model.wall_weight(plate)?;
-        if !plate.is_attached() {
-            crate::wall_plate_load::dl_ratios(model, plate)?;
-        }
+        crate::wall_plate_load::dl_ratios(model, plate)?;
     }
     for load in crate::wall_plate_load::distribute_enclosed_wall_plates(model)?.primary {
         let Some(elem) = model.element(load.elem) else {

@@ -60,7 +60,7 @@
 //! # 生成対象・非対象
 //!
 //! **壁領域全体を覆う 1 枚の壁版だけが壁エレメントになる。** 具体的には、
-//! `WallPlateShape::Enclosed` の壁版の境界節点集合が、所属する壁領域の境界節点
+//! 壁版の境界節点集合が、所属する壁領域の境界節点
 //! 集合と一致し、その節点数がちょうど 4 のときだけ `ElementKind::Wall` を生成する
 //! （`section` の割当が必要で、鋼材を主材料とする壁版は生成の対象外）。
 //! 生成後、その要素が実際に耐震壁として成立するか
@@ -88,7 +88,7 @@
 
 use crate::ids::{ElemId, WallPlateId};
 use crate::model::{
-    ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Model, WallAttr, WallPlateShape,
+    ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Model, WallAttr,
 };
 use std::collections::HashMap;
 
@@ -197,7 +197,7 @@ pub fn expand_wall_elements_owned(
             if !expanded.wall_plate_becomes_element(plate) {
                 if expanded.wall_plate_uses_steel(plate) {
                     report.skipped_steel.push(plate_id);
-                } else if matches!(plate.shape, WallPlateShape::Enclosed) {
+                } else {
                     if expanded.wall_plate_covers_region(plate) {
                         report.skipped_no_section += 1;
                     } else {
@@ -296,7 +296,6 @@ mod tests {
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: crate::ids::WallPlateId(id),
-            shape: WallPlateShape::Enclosed,
             section,
             opening_area: 0.0,
             opening_weight: 0.0,
@@ -547,33 +546,6 @@ mod tests {
             .elements
             .iter()
             .all(|e| e.kind != ElementKind::Wall));
-    }
-
-    #[test]
-    fn test_attached_plate_is_not_generated() {
-        let mut m = base_model();
-        m.wall_plates.push(WallPlate {
-            dl_support: None,
-            self_weight_shares: Vec::new(),
-            id: crate::ids::WallPlateId(0),
-            shape: WallPlateShape::Attached {
-                anchor: crate::model::RegionAnchor::Line {
-                    nodes: [NodeId(0), NodeId(1)],
-                    span: [0.0, 1.0],
-                    transfer: crate::model::LoadTransfer::Anchor,
-                },
-                extent: Some([900.0, 900.0]),
-            },
-            section: Some(SectionId(0)),
-            opening_area: 0.0,
-            opening_weight: 0.0,
-            openings: Vec::new(),
-            loads: vec![],
-            slit: Default::default(),
-        });
-        let (expanded, _index, report) = expand_wall_elements(&m);
-        assert_eq!(report.generated, 0);
-        assert!(expanded.elements.is_empty());
     }
 
     /// 生成した `ElemId` は既存要素の最大 ID より後ろへ付与し、衝突しない。

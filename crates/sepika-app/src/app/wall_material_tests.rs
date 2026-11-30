@@ -1,8 +1,6 @@
 use super::*;
 use sepika_core::ids::{WallPlateId, WallRegionId};
-use sepika_core::model::{
-    MaterialCategory, Model, PropertyBasis, WallPlate, WallPlateShape, WallRegion,
-};
+use sepika_core::model::{MaterialCategory, Model, PropertyBasis, WallPlate, WallRegion};
 use sepika_core::section_shape::{
     BeamStirrup, RcBeamRebar, RcRectColumnRebar, RectColumnHoop, SectionShape,
 };
@@ -29,7 +27,6 @@ fn portal_with_wall_plate() -> sepika_core::model::Model {
         &boundary,
         WallPlate {
             id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: Some(SectionId(2)),
             dl_support: Some(sepika_core::model::WallDlSupport::LowerBeam),
             self_weight_shares: Vec::new(),

@@ -8,6 +8,8 @@ ST-Bridge 固有の入出力・保存・編集・診断は [ADR 0141](0141-remov
 
 SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-src-cft.md) で廃止しました。RC造・S造と共用していた設計判断は、対応を残した範囲に限り引き継ぎます。
 
+取付き床板・壁版に固有の入力・荷重の伝達・剛性算入は [ADR 0185](0185-remove-attached-plates.md) で廃止します。割当領域に割り当てる版、小梁・間柱、外周スラブに関する判断は引き継ぎます。
+
 ## 一覧
 
 | # | Status | タイトル |
@@ -27,7 +29,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0013](0013-adopt-wall-element-model.md) | accepted | 耐震壁は壁エレメント置換モデルを採用し、TVLEM は採用しない |
 | [0014](0014-schema-compatibility.md) | accepted | スキーマ互換は初回リリースまで維持しない |
 | [0015](0015-cantilever-secondary-members.md) | accepted | 片持ち小梁は支持条件で表し、基端モーメントは伝達しない |
-| [0016](0016-attached-slabs-between-members.md) | accepted | 取り付く床板は支持部材の間ごとに表す |
+| [0016](0016-attached-slabs-between-members.md) | superseded by ADR-0185 | 取り付く床板は支持部材の間ごとに表す |
 | [0017](0017-attached-slab-support-edges.md) | superseded by ADR-0037 | 取り付く床板の荷重は、全長を覆う支持部材の辺へ最近接負担面積で分配する |
 | [0018](0018-explicit-gravity-supports.md) | partially superseded by ADR-0050 | 壁自重の支持辺と鉛直二次部材の端部負担率を明示する |
 | [0019](0019-material-wall-section-and-directional-strength.md) | accepted | 壁の材料別実断面と正負別せん断耐力を採用する |
@@ -48,13 +50,13 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0034](0034-rc-section-purpose-types-and-real-rebar.md) | accepted | RC 断面を用途別に型分離し、実配筋モデルへ移行する |
 | [0035](0035-lumped-mass-physical-mass.md) | accepted | 質点系の層質量を物理質量相当へ統一する |
 | [0036](0036-stbridge-section-use-explicit-mapping.md) | partially superseded by ADR-0141 | ST-Bridge 断面と主架構用途の対応を明示する |
-| [0037](0037-cantilever-slab-load-to-attachment-girder.md) | accepted | 線アンカーの取り付く床板は取付き大梁だけへ等分布伝達する |
-| [0038](0038-cantilever-slab-tip-load-transfer.md) | accepted | 片持ちスラブの先端荷重は取付き梁へ力のみ等分布伝達する |
+| [0037](0037-cantilever-slab-load-to-attachment-girder.md) | superseded by ADR-0185 | 線アンカーの取り付く床板は取付き大梁だけへ等分布伝達する |
+| [0038](0038-cantilever-slab-tip-load-transfer.md) | superseded by ADR-0185 | 片持ちスラブの先端荷重は取付き梁へ力のみ等分布伝達する |
 | [0039](0039-section-property-basis.md) | accepted | 断面性能の算定元を項目別に区別し、フィレット半径・角Rの編集時の更新を分ける |
 | [0040](0040-damper-total-weight-and-mass-source.md) | partially superseded by ADR-0176（マルチスプリングへの適用のみ失効） | ダンパーはモデル化範囲の総重量を直接入力し、断面由来質量を置き換える |
 | [0041](0041-holding-result-input-validity.md) | accepted | 保有水平耐力に採用する結果ごとに生成入力を照合する（検定・時刻歴の入力所属にも適用） |
 
-| [0042](0042-attached-slab-validation-and-support-resolution.md) | accepted | 取り付く床板の幾何と支持先を入力境界で共通検査する |
+| [0042](0042-attached-slab-validation-and-support-resolution.md) | partially superseded by ADR-0185（取付き床板のみ廃止） | 取り付く床板の幾何と支持先を入力境界で共通検査する |
 
 | [0043](0043-member-load-explicit-extent.md) | accepted | 部材荷重の全長追従は強度を保持する明示属性とする |
 
@@ -124,11 +126,11 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 
 | [0082](0082-full-long-term-initial-load.md) | accepted | 長期初期状態を全量1回の静的求解で確定する |
 
-| [0083](0083-misc-wall-coefficient-lower-bound.md) | accepted | 自立壁n倍法の下限と方式全体の適合判断を分離する |
+| [0083](0083-misc-wall-coefficient-lower-bound.md) | superseded by ADR-0185 | 自立壁n倍法の下限と方式全体の適合判断を分離する |
 
 | [0084](0084-steel-compression-material-e.md) | accepted | 鋼材の許容圧縮式を登録材料のEで共通適用する |
 
-| [0085](0085-misc-wall-methods-and-rs-analysis.md) | accepted | 自立壁の基準剛性を二方式から選択し、Rsは付加剛性を反映して再解析する |
+| [0085](0085-misc-wall-methods-and-rs-analysis.md) | superseded by ADR-0185 | 自立壁の基準剛性を二方式から選択し、Rsは付加剛性を反映して再解析する |
 
 | [0086](0086-initial-stiffness-damping.md) | partially superseded by ADR-0104 | 非線形時刻歴の既定減衰を未載荷の初期剛性比例とする |
 | [0087](0087-gui-owned-study-and-local-ai.md) | partially superseded by ADR-0140 | GUIを検討の所有者とし、外部AIは名前付きパイプで比較案を操作する |
@@ -246,6 +248,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0182](0182-normal-design-check-sections.md) | partially superseded by ADR-0184（複数要素の一本部材指定を廃止） | 大梁・柱の通常断面検定は指定断面に限る |
 | [0183](0183-remove-src-cft.md) | accepted | SRC造・CFT造の製品対応を廃止する |
 | [0184](0184-single-element-frame-members.md) | accepted | 線材部材は一つの等断面要素で表す |
+| [0185](0185-remove-attached-plates.md) | accepted | 床板・壁版は割当領域へ割り当てる形式に限る |
 
 ## 規約
 

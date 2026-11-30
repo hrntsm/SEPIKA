@@ -218,7 +218,6 @@ fn reference_identity_wall_plate_without_parent_wall_region_keeps_stable_assignm
         &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         WallPlate {
             id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: None,
             self_weight_shares: vec![],
             opening_area: 0.,

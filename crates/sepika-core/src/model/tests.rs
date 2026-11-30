@@ -1022,7 +1022,7 @@ fn test_validate_duplicate_floor_region_boundary() {
 /// 同じ境界を持つ床板割当領域が 2 つあると弾く（1 閉領域 1 床板の不変条件）。
 #[test]
 fn test_validate_duplicate_floor_assignment_region_boundary() {
-    use crate::model::{Slab, SlabShape};
+    use crate::model::Slab;
     let mut model = Model::default();
     for (i, (x, y)) in [(0.0, 0.0), (1000.0, 0.0), (1000.0, 1000.0), (0.0, 1000.0)]
         .into_iter()
@@ -1051,11 +1051,9 @@ fn test_validate_duplicate_floor_assignment_region_boundary() {
         });
     model.slabs.push(Slab {
         id: SlabId(1),
-        shape: SlabShape::Enclosed,
         plate: SlabPlate::default(),
         reference_story: None,
         vertical_eccentricity_mm: None,
-        tip_loads: Vec::new(),
     });
     assert!(
         model.validate().is_err(),
@@ -1067,7 +1065,7 @@ fn test_validate_duplicate_floor_assignment_region_boundary() {
 /// 境界が重複する新しい領域を作らない。
 #[test]
 fn test_add_enclosed_slab_reuses_no_plate_region() {
-    use crate::model::{PlateAssignment, SlabPlate, SlabShape};
+    use crate::model::{PlateAssignment, SlabPlate};
     let mut model = Model::default();
     for (i, (x, y)) in [(0.0, 0.0), (1000.0, 0.0), (1000.0, 1000.0), (0.0, 1000.0)]
         .into_iter()
@@ -1108,75 +1106,12 @@ fn test_add_enclosed_slab_reuses_no_plate_region() {
             .assignment,
         PlateAssignment::Plate(slab)
     );
-    assert!(matches!(model.slabs[0].shape, SlabShape::Enclosed));
     assert!(model.validate().is_ok(), "{:?}", model.validate());
-}
-
-/// 取付き線の区間 `span` は 0.0〜1.0 の範囲で始端 < 終端の場合だけ通る。
-#[test]
-fn test_validate_checks_anchor_span_bounds() {
-    use crate::model::{LoadTransfer, RegionAnchor, Slab, SlabShape};
-    let mut model = Model::default();
-    for i in 0..2u32 {
-        model.nodes.push(Node {
-            id: NodeId(i),
-            coord: [i as f64 * 4000.0, 0.0, 0.0],
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-    }
-    model.elements.push(ElementData {
-        id: ElemId(0),
-        kind: ElementKind::Beam,
-        nodes: vec![NodeId(0), NodeId(1)].into(),
-        section: None,
-        local_axis: LocalAxis {
-            ref_vector: [0.0, 0.0, 1.0],
-        },
-        end_cond: [EndCondition::Fixed; 2],
-        force_regime: ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
-    });
-    let mk = |span: [f64; 2]| Slab {
-        id: SlabId(0),
-        shape: SlabShape::Attached {
-            anchor: RegionAnchor::Line {
-                nodes: [NodeId(0), NodeId(1)],
-                span,
-                transfer: LoadTransfer::Anchor,
-            },
-            extent: [1000.0, 1000.0],
-        },
-        plate: SlabPlate::default(),
-        reference_story: None,
-        vertical_eccentricity_mm: None,
-        tip_loads: Vec::new(),
-    };
-    model.slabs = vec![mk([0.0, 1.0])];
-    assert!(model.validate().is_ok(), "全長の取り付きは通る");
-    model.slabs = vec![mk([0.25, 0.75])];
-    assert!(
-        model.validate().is_ok(),
-        "部分区間は通る（取付き線上の一部だけに載る）"
-    );
-    model.slabs = vec![mk([0.75, 0.25])];
-    assert!(model.validate().is_err(), "始端 >= 終端は弾く");
-    model.slabs = vec![mk([-0.1, 0.5])];
-    assert!(model.validate().is_err(), "範囲外（0 未満）は弾く");
-    model.slabs = vec![mk([0.5, 1.1])];
-    assert!(model.validate().is_err(), "範囲外（1 超）は弾く");
-    model.slabs = vec![mk([f64::NAN, 0.5])];
-    assert!(model.validate().is_err(), "非有限は弾く");
 }
 
 #[test]
 fn test_validate_enclosed_wall_plate_requires_assignment_region() {
-    use crate::model::{WallPlate, WallPlateShape};
+    use crate::model::WallPlate;
     let model = Model {
         nodes: vec![Node {
             id: NodeId(0),
@@ -1190,7 +1125,6 @@ fn test_validate_enclosed_wall_plate_requires_assignment_region() {
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: None,
             opening_area: 0.0,
             opening_weight: 0.0,
@@ -1209,7 +1143,7 @@ fn test_validate_enclosed_wall_plate_requires_assignment_region() {
 /// 同じ境界を持つ柱・梁が囲む壁版が 2 つあると弾く（1 閉領域 1 壁版の不変条件）。
 #[test]
 fn test_validate_duplicate_enclosed_wall_plate_boundary() {
-    use crate::model::{WallPlate, WallPlateShape};
+    use crate::model::WallPlate;
     let mut model = Model::default();
     for i in 0..4u32 {
         model.nodes.push(Node {
@@ -1226,7 +1160,6 @@ fn test_validate_duplicate_enclosed_wall_plate_boundary() {
         dl_support: None,
         self_weight_shares: Vec::new(),
         id: WallPlateId(0),
-        shape: WallPlateShape::Enclosed,
         section: None,
         opening_area: 0.0,
         opening_weight: 0.0,
@@ -1240,90 +1173,6 @@ fn test_validate_duplicate_enclosed_wall_plate_boundary() {
     assert!(
         model.validate().is_err(),
         "同じ境界の壁版が 2 つある状態は検出されるはず"
-    );
-}
-
-/// 壁版の取付き線の区間 `span` も、床板と同じ規約（0.0〜1.0、始端 < 終端）で検証される。
-#[test]
-fn test_validate_checks_wall_plate_anchor_span_bounds() {
-    use crate::model::{LoadTransfer, RegionAnchor, WallPlate, WallPlateShape};
-    let mut model = Model::default();
-    for i in 0..2u32 {
-        model.nodes.push(Node {
-            id: NodeId(i),
-            coord: [i as f64 * 4000.0, 0.0, 3000.0],
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-    }
-    let mk = |span: [f64; 2]| WallPlate {
-        dl_support: None,
-        self_weight_shares: Vec::new(),
-        id: WallPlateId(0),
-        shape: WallPlateShape::Attached {
-            anchor: RegionAnchor::Line {
-                nodes: [NodeId(0), NodeId(1)],
-                span,
-                transfer: LoadTransfer::Anchor,
-            },
-            extent: Some([900.0, 900.0]),
-        },
-        section: None,
-        opening_area: 0.0,
-        opening_weight: 0.0,
-        openings: vec![],
-        loads: vec![],
-        slit: Default::default(),
-    };
-    model.wall_plates = vec![mk([0.0, 1.0])];
-    assert!(model.validate().is_ok(), "全長の取り付きは通る");
-    model.wall_plates = vec![mk([0.75, 0.25])];
-    assert!(model.validate().is_err(), "始端 >= 終端は弾く");
-}
-
-/// 壁版が `RegionAnchor::FloorRegion` を使う場合、`region`（所属先の床領域）と
-/// `nodes`（壁自体の始点・終点）の両方が実在すること。
-/// 自立壁（床領域アンカー）は荷重を渡す床領域を保存しないため、`validate` が
-/// 検査すべき床領域参照は存在しない。節点参照だけが検査対象になる。
-#[test]
-fn test_validate_self_standing_wall_checks_only_node_refs() {
-    use crate::model::{RegionAnchor, WallPlate, WallPlateShape};
-    let mut model = Model::default();
-    for i in 0..2u32 {
-        model.nodes.push(Node {
-            id: NodeId(i),
-            coord: [i as f64 * 2000.0, 0.0, 3000.0],
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-    }
-    let mk = |nodes: [NodeId; 2]| WallPlate {
-        dl_support: None,
-        self_weight_shares: Vec::new(),
-        id: WallPlateId(0),
-        shape: WallPlateShape::Attached {
-            anchor: RegionAnchor::FloorRegion { nodes },
-            extent: Some([2500.0, 2500.0]),
-        },
-        section: None,
-        opening_area: 0.0,
-        opening_weight: 0.0,
-        openings: vec![],
-        loads: vec![],
-        slit: Default::default(),
-    };
-    // 床領域が 1 つも無くても、節点が実在すれば `validate` は通る
-    // （荷重を流せる床領域に載っているかは幾何の問題で、解析前チェックが見る）。
-    model.wall_plates = vec![mk([NodeId(0), NodeId(1)])];
-    assert!(model.validate().is_ok(), "{:?}", model.validate());
-    model.wall_plates = vec![mk([NodeId(0), NodeId(9)])];
-    assert!(
-        model.validate().is_err(),
-        "存在しない節点を指す自立壁は検出されるはず"
     );
 }
 
@@ -1358,7 +1207,7 @@ fn test_validate_duplicate_wall_region_boundary() {
 /// 壁版は複数の壁領域から共有されてはならない（床板と同じ規約）。
 #[test]
 fn test_validate_wall_plate_shared_by_two_wall_regions() {
-    use crate::model::{WallPlate, WallPlateShape, WallRegion};
+    use crate::model::{WallPlate, WallRegion};
     let mut model = Model::default();
     for i in 0..4u32 {
         model.nodes.push(Node {
@@ -1376,7 +1225,6 @@ fn test_validate_wall_plate_shared_by_two_wall_regions() {
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: None,
             opening_area: 0.0,
             opening_weight: 0.0,

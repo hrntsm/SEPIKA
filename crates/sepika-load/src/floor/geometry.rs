@@ -9,17 +9,12 @@
 use sepika_core::model::{Model, Slab};
 
 pub(crate) fn boundary_coords(model: &Model, slab: &Slab) -> Option<Vec<[f64; 3]>> {
-    let mut coords = match slab.shape {
-        sepika_core::model::SlabShape::Enclosed => {
-            let region = model.slab_assignment_region(slab.id)?;
-            model
-                .support_boundary_segments(&region.boundary)?
-                .into_iter()
-                .map(|(a, _)| a)
-                .collect()
-        }
-        _ => slab.boundary_coords(model)?,
-    };
+    let region = model.slab_assignment_region(slab.id)?;
+    let mut coords: Vec<_> = model
+        .support_boundary_segments(&region.boundary)?
+        .into_iter()
+        .map(|(a, _)| a)
+        .collect();
     if !coords.iter().flatten().all(|v| v.is_finite()) {
         return None;
     }
