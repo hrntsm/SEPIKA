@@ -272,7 +272,7 @@ pub fn materials_table(ui: &mut egui::Ui, app: &mut App) {
             Col::name("名称"),
             Col::name("区分").hover(
                 "S 造 / RC 造の判定に用います。剛域長・仕口パネルの対象・\
-                 断面検定の式・数量集計がこの値で変わります",
+                 断面検定の式がこの値で変わります",
             ),
             Col::num("E [N/mm²]"),
             Col::num("ν"),

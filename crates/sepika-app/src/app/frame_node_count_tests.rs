@@ -61,8 +61,6 @@ fn frame_node_counts_public_solver_csv_and_app_open_preserve_state() {
                     .to_string()
                     .contains(&reason)
             );
-            let csv = crate::summary::build_quantity_csv(&model);
-            assert!(csv.contains("[数量積算 未算定]") && csv.contains(&reason));
             let path = test_tmp().join(format!(
                 "frame562-{kind_index}-{}.ovika",
                 model.elements[0].nodes.len()
@@ -149,43 +147,6 @@ fn frame_node_counts_app_member_creation_reports_rejection_without_staling_resul
     assert_eq!(rmp_serde::to_vec_named(&app.core.model).unwrap(), added);
 }
 
-#[cfg(feature = "gui")]
-#[test]
-fn frame_node_counts_gui_quantity_renders_same_reason_without_totals() {
-    for kind in kinds() {
-        let mut app = App::default();
-        app.core.model = crate::sample::portal_frame();
-        app.core.model.elements[0].kind = kind;
-        app.core.model.elements[0].nodes = vec![NodeId(0), NodeId(2), NodeId(1)].into();
-        let reason = app
-            .core
-            .model
-            .validate_frame_node_counts()
-            .unwrap_err()
-            .to_string();
-        let output = egui::Context::default().run_ui(Default::default(), |ui| {
-            crate::quantity_view::quantity_panel(ui, &mut app);
-        });
-        fn texts(shape: &egui::epaint::Shape, out: &mut Vec<String>) {
-            match shape {
-                egui::epaint::Shape::Text(text) => out.push(text.galley.text().to_owned()),
-                egui::epaint::Shape::Vec(parts) => parts.iter().for_each(|part| texts(part, out)),
-                _ => {}
-            }
-        }
-        let mut rendered = vec![];
-        for shape in output.shapes {
-            texts(&shape.shape, &mut rendered);
-        }
-        let rendered = rendered.join("\n");
-        assert!(
-            rendered.contains("数量積算は未算定です") && rendered.contains(&reason),
-            "{rendered}"
-        );
-        assert!(!rendered.contains("コンクリート[m³]"));
-    }
-}
-
 #[test]
 fn frame_node_counts_gui_member_button_creates_two_nodes_and_undo_redo_restores() {
     fn text_position(shape: &egui::epaint::Shape, needle: &str) -> Option<egui::Pos2> {
@@ -263,9 +224,8 @@ fn frame_node_counts_gui_member_button_creates_two_nodes_and_undo_redo_restores(
 }
 
 #[test]
-fn frame_two_nodes_ovika_roundtrip_keeps_independent_quantity_and_support_axis() {
+fn frame_two_nodes_ovika_roundtrip_keeps_support_axis() {
     use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, SectionShape};
-    use sepika_design_jp::quantity::{try_compute_quantity_takeoff, QuantityCfg};
 
     let mut model = crate::sample::portal_frame();
     model.nodes.truncate(2);
@@ -313,7 +273,7 @@ fn frame_two_nodes_ovika_roundtrip_keeps_independent_quantity_and_support_axis()
     model.validate().unwrap();
     let axis = model.support_member_axis(SupportMemberId::Primary(ElemId(0)));
     assert_eq!(axis, Some(([0.0; 3], [6000.0, 0.0, 0.0])));
-    let path = test_tmp().join("frame562-normal-quantity.ovika");
+    let path = test_tmp().join("frame562-normal.ovika");
     sepika_io::ovika::save_ovika(&path, &model, Default::default()).unwrap();
     let saved = sepika_io::ovika::load_ovika(&path).unwrap().model;
     assert!(saved.eq_ignoring_dofmap(&model));
@@ -321,12 +281,6 @@ fn frame_two_nodes_ovika_roundtrip_keeps_independent_quantity_and_support_axis()
         saved.support_member_axis(SupportMemberId::Primary(ElemId(0))),
         axis
     );
-    for source in [&model, &saved] {
-        let quantity = try_compute_quantity_takeoff(source, &QuantityCfg::default()).unwrap();
-        assert_eq!(quantity.items.len(), 1);
-        assert!((quantity.items[0].concrete_m3 - 1.08).abs() < 1e-9);
-        assert!((quantity.items[0].formwork_m2 - 9.0).abs() < 1e-9);
-    }
     std::fs::remove_file(path).unwrap();
 }
 

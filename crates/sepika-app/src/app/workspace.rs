@@ -27,7 +27,7 @@ impl Content {
             Self::Model => "モデル入力表",
             Self::Loads => "荷重入力表",
             Self::Results => "結果・グラフ",
-            Self::Design => "検定表・数量",
+            Self::Design => "検定表",
             Self::Report => "レポート",
         }
     }

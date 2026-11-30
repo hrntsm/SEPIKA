@@ -3,13 +3,10 @@ use references::{
     DisplayConditions, InputReference, RecordedCalculationInput, ReferenceTarget, ResultReference,
 };
 
-use references::QUANTITY_EVIDENCE_CONTRACT_VERSION;
-pub use references::{EvidenceReference, QuantityEvidenceReference};
-
 pub(crate) struct ResultEvidence {
     title: String,
     source: Option<InputReference>,
-    reference: Option<EvidenceReference>,
+    reference: Option<ResultReference>,
     input: Result<RecordedCalculationInput, String>,
     lines: Vec<String>,
     return_to: Option<workspace::EvidenceReturn>,
@@ -89,22 +86,13 @@ impl App {
     }
 
     /// 共通参照が指す保存入力を根拠として開く。閲覧で現行モデルを変更しない。
-    pub fn open_result_evidence(
-        &mut self,
-        reference: impl Into<EvidenceReference>,
-    ) -> Result<(), String> {
-        let reference = match reference.into() {
-            EvidenceReference::Calculation(reference) => reference,
-            EvidenceReference::Quantity(quantity) => {
-                return self.open_quantity_reference(*quantity)
-            }
-        };
-        if let Some(mut saved) = self.study_result_view(&reference) {
-            saved.open_result_evidence(reference.as_ref())?;
+    pub fn open_result_evidence(&mut self, reference: &ResultReference) -> Result<(), String> {
+        if let Some(mut saved) = self.study_result_view(reference) {
+            saved.open_result_evidence(reference)?;
             self.ui.scoped.result_evidence = saved.ui.scoped.result_evidence.take();
             return Ok(());
         }
-        let input = self.recorded_result_input(&reference)?;
+        let input = self.recorded_result_input(reference)?;
         if reference.kind == ResultInputKey::Design {
             if let (ReferenceTarget::Member(elem), Some(position)) =
                 (reference.target.target, reference.display.position)
@@ -114,14 +102,14 @@ impl App {
             }
         }
         let lines = if reference.kind == ResultInputKey::Design {
-            self.other_design_reference_lines(&reference)?
+            self.other_design_reference_lines(reference)?
         } else {
-            self.static_reference_lines(&reference, &input.model)?
+            self.static_reference_lines(reference, &input.model)?
         };
         self.ui.scoped.result_evidence = Some(ResultEvidence {
             title: "参照した結果の根拠".into(),
             source: Some(reference.source.clone()),
-            reference: Some(EvidenceReference::Calculation(reference)),
+            reference: Some(reference.clone()),
             input: Ok(input),
             lines,
             return_to: None,
@@ -404,7 +392,7 @@ impl App {
         mut lines: Vec<String>,
     ) {
         let reference = match self.recorded_target_result_reference(key.clone(), target, display) {
-            Ok(reference) => Some(EvidenceReference::Calculation(Box::new(reference))),
+            Ok(reference) => Some(reference),
             Err(reason) => {
                 lines.push(reason);
                 None
@@ -497,80 +485,15 @@ impl App {
         });
     }
 
-    fn open_quantity_reference(
-        &mut self,
-        quantity: QuantityEvidenceReference,
-    ) -> Result<(), String> {
-        if quantity.source.project != self.core.scoped.references.project {
-            return Err("別プロジェクトの数量根拠です。".into());
-        }
-        if quantity.identity != quantity.identity() {
-            return Err("数量の案・入力版と固定入力の識別が一致しません。".into());
-        }
-        if quantity.contract != QUANTITY_EVIDENCE_CONTRACT_VERSION {
-            return Err("数量集計の計算契約が異なるため取得不能です。".into());
-        }
-        let lines = if matches!(
-            quantity.scope,
-            references::QuantityEvidenceScope::Members(_)
-        ) {
-            let steel = quantity.steel_takeoff()?;
-            let mut lines = vec![format!(
-                "集計対象: {} / 鋼材のみ / 明細 {} 件 / 鋼材体積 {:.6} m³",
-                quantity.scope.label(),
-                steel.items.len(),
-                steel.volume_m3()
-            )];
-            for item in steel.items {
-                lines.push(format!("部材 {:?} / 断面 {:?} / 断面積 {:.6} mm² / 面積算定元 {:?} / 節点間材長 {:.6} mm / 鋼材体積 {:.9} m³ / 鉄骨 {:.9} t",item.elem,item.section,item.area_mm2,item.area_basis,item.length_mm,item.volume_m3,item.steel.weight_t));
-            }
-            if let Some(reason) = steel.whole_quantity_error {
-                lines.push(format!(
-                    "全体数量は未算定: {reason}。他の材料・型枠の数量を0や算定済みにしません"
-                ));
-            }
-            lines
-        } else {
-            let takeoff = quantity.takeoff()?;
-            let totals = takeoff.totals();
-            let unit_weight = sepika_core::units::STEEL_UNIT_WEIGHT_TAKEOFF_T_M3;
-            let mut lines = vec![format!("集計対象: {} / 明細 {} 件 / コンクリート {:.6} m³ / 鋼材体積 {:.6} m³ / 鉄骨 {:.6} t", quantity.scope.label(), takeoff.items.len(), totals.concrete_m3, totals.steel_t / unit_weight, totals.steel_t), "鋼材体積は鉄骨重量を数量用単位重量7.85 t/m³で換算した値です。鉄筋を含みません。".into(), format!("鉄筋の状態: {}", totals.rebar_status().label())];
-            for item in &takeoff.items {
-                lines.push(format!("要素 {:?} / 床板 {:?} / 二次部材 {:?} / 壁版 {:?} / {} / {} / 断面 {:?} / コンクリート {:.6} m³ / 鋼材体積 {:.6} m³ / 鉄筋 {}", item.elem, item.slab, item.secondary, item.wall_plate, item.story, item.label, item.section, item.concrete_m3, item.steel_weight_t() / unit_weight, item.rebar_status().label()));
-                for issue in &item.rebar_issues {
-                    lines.push(issue.description());
-                }
-            }
-            lines.extend(takeoff.notes);
-            lines
-        };
-        self.ui.scoped.result_evidence = Some(ResultEvidence {
-            title: "数量の集計元".into(),
-            source: Some(quantity.source.clone()),
-            reference: Some(EvidenceReference::Quantity(Box::new(quantity.clone()))),
-            input: Ok(RecordedCalculationInput {
-                model: quantity.model,
-                settings: references::RecordedSettings::Quantity,
-            }),
-            lines,
-            return_to: None,
-        });
-        Ok(())
-    }
-
     fn evidence_state(&self, evidence: &ResultEvidence) -> String {
         match &evidence.reference {
-            Some(EvidenceReference::Calculation(reference)) => {
+            Some(reference) => {
                 if let Err(reason) = self.result_input_snapshot(reference) { return format!("状態: 参照した実行は現在保持する結果と異なるか取得不能です。表示値は開いた時点の記録です / {reason}"); }
                 if !self.core.scoped.results.as_ref().is_some_and(|bundle| bundle.reference_runs.iter().any(|(kind, run)| *kind == reference.kind && *run == reference.run)) {
                     return "状態: 保持した計算履歴。現在表示の結果・入力とは独立した根拠です。".into();
                 }
                 let state = if reference.kind == ResultInputKey::Design { self.require_design_input() } else { self.require_result_input(reference.kind.clone()) };
                 state.err().map_or_else(|| "状態: 現行の生成入力と一致（合否・未検定は個々の結果を確認）".into(), |reason| format!("状態: 履歴・要再計算 / {reason}"))
-            }
-            Some(EvidenceReference::Quantity(quantity)) => {
-                if quantity.source == self.input_reference() { "状態: 現在表示の数量入力と一致（解析・検定の成功とは別）".into() }
-                else { "状態: 過去の固定数量入力。現在表示の入力から再集計した最新数量ではありません。".into() }
             }
             None => "状態: 生成元の参照は取得不能です。表示値は保持されていた記録であり、最新結果として利用できません。".into(),
         }
@@ -587,11 +510,7 @@ impl App {
             if let Some(source) = &evidence.source {
                 ui.label(format!("案 {} / 入力世代 {} / 入力識別 {}", source.proposal, source.generation, source.input));
             } else { ui.label("計算元の案・入力版は取得不能です。"); }
-            match &evidence.reference {
-                Some(EvidenceReference::Calculation(reference)) => { ui.small(format!("実行 {} / 計算契約 {}", reference.run, reference.contract)); }
-                Some(EvidenceReference::Quantity(quantity)) => { ui.small(format!("数量集計契約 {} / 対象: {} / 識別 {}", quantity.contract, quantity.scope.label(), quantity.identity)); }
-                None => {}
-            }
+            if let Some(reference) = &evidence.reference { ui.small(format!("実行 {} / 計算契約 {}", reference.run, reference.contract)); }
             ui.label(&state);
             egui::ScrollArea::vertical().id_salt("evidence_lines").max_height(330.0).show(ui, |ui| {
                 for line in &evidence.lines { ui.label(line); }
@@ -609,16 +528,6 @@ impl App {
             ui.separator();
             ui.label(format!("現在表示の入力: 案 {} / 入力世代 {}", current.proposal, current.generation));
             ui.label(if evidence.source.as_ref() == Some(&current) { "根拠と現在編集の入力版は一致します。" } else { "根拠と現在編集の案・入力版は異なるか取得不能です。対象の対応は推定しません。" });
-            if let Some(EvidenceReference::Quantity(quantity)) = &evidence.reference {
-                if self.study_is_main() {
-                    ui.label("数量根拠を保存するには、保存先の検討の基準案・比較案または計算履歴を表示してください。");
-                } else if ui.button("この固定数量根拠を検討に保存").clicked() {
-                    match self.save_study_quantity_reference(quantity.as_ref().clone()) {
-                        Ok(()) => self.report_notice("固定数量根拠を検討に保存しました"),
-                        Err(reason) => self.report_error(reason),
-                    }
-                }
-            }
             ui.label("断面・材料の編集先は本案です。基準案・比較案・計算時入力の定義は変更しません。");
             ui.horizontal(|ui| {
                 for (label, tab) in [("本案の断面入力を編集", ModelTab::Sections), ("本案の材料入力を編集", ModelTab::Materials)] {
@@ -719,94 +628,6 @@ mod tests {
     }
     fn input_value(input: &RecordedCalculationInput) -> (Vec<u8>, String) {
         (bytes(&input.model), format!("{:?}", input.settings))
-    }
-    #[test]
-    fn issue979_未計算基準と比較の数量根拠を明示保存し案編集と通常保存後も固定入力を開く() {
-        use study::Location;
-        let (mut app, s) = study_app();
-        app.switch_study(Location::Proposal(s, 0)).unwrap();
-        let baseline = bytes(&app.studies.items[s].baseline);
-        let EvidenceReference::Quantity(base) = app.quantity_evidence_reference() else {
-            panic!()
-        };
-        assert!(app.studies.items[s].quantity_evidence.is_empty());
-        app.save_study_quantity_reference(*base.clone()).unwrap();
-        let comparison = app.create_comparison(s, "比較".into()).unwrap();
-        app.switch_study(Location::Proposal(s, comparison)).unwrap();
-        let EvidenceReference::Quantity(proposal) = app.quantity_evidence_reference() else {
-            panic!()
-        };
-        assert_ne!(base.source.proposal, proposal.source.proposal);
-        app.save_study_quantity_reference(*proposal.clone())
-            .unwrap();
-        app.ui.scoped.node_edit = vec![["-".into(), "".into(), "".into()]];
-        app.open_result_evidence(EvidenceReference::Quantity(proposal.clone()))
-            .unwrap();
-        let return_to = app.enter_evidence_editor(ModelTab::Sections).unwrap();
-        assert_eq!(app.studies.active, Location::Main);
-        assert_eq!(app.ui.view.model_tab, ModelTab::Sections);
-        assert!(app.ui.scoped.result_evidence.is_some());
-        app.return_from_evidence_editor(return_to);
-        assert_eq!(app.studies.active, Location::Proposal(s, comparison));
-        assert_eq!(app.ui.scoped.node_edit[0][0], "-");
-        assert!(!app.core.scoped.undo.run(
-            &mut app.core.model,
-            Box::new(sepika_edit::SetNodeCoord {
-                node: NodeId(0),
-                coord: [10., 0., 0.]
-            })
-        ));
-        let saved = bytes(&app.studies.items[s].quantity_evidence);
-        let before = app.input_reference();
-        let undo = app.core.scoped.undo.revision();
-        assert!(app.project_unsaved());
-        assert!(app.studies.items[s].runs.is_empty());
-        assert!(app.delete_comparison(s, comparison).is_err());
-        let path = std::env::temp_dir().join(format!(
-            "sepika-study-quantity-{}.ovika",
-            uuid::Uuid::new_v4()
-        ));
-        app.save_project_to(path.clone());
-        assert!(
-            app.core.scoped.last_error.is_none(),
-            "{:?}",
-            app.core.scoped.last_error
-        );
-        assert_eq!(app.studies.active, Location::Proposal(s, comparison));
-        assert!(!app.project_unsaved());
-        assert_eq!(app.input_reference(), before);
-        assert_eq!(app.core.scoped.undo.revision(), undo);
-        app.save_study_quantity_reference(*proposal.clone())
-            .unwrap();
-        assert!(!app.project_unsaved());
-        app.switch_study(Location::Main).unwrap();
-        assert!(app.save_study_quantity_reference(*base.clone()).is_err());
-        app.core.model.sections[1].name = "変更後の本案".into();
-        app.core.model.quantity_cfg.anchorage_dia_factor += 9.0;
-        app.core.scoped.staleness.mark_edited();
-        app.save_project_to(path.clone());
-        assert!(app.core.scoped.last_error.is_none());
-        let mut loaded = App::default();
-        loaded.open_project_from(path.clone());
-        assert!(loaded.core.scoped.last_error.is_none());
-        assert_eq!(loaded.core.model.sections[1].name, "変更後の本案");
-        assert_eq!(bytes(&loaded.studies.items[s].baseline), baseline);
-        assert_eq!(bytes(&loaded.studies.items[s].quantity_evidence), saved);
-        assert!(loaded.studies.items[s].runs.is_empty());
-        for quantity in [&base, &proposal] {
-            loaded
-                .open_result_evidence(EvidenceReference::Quantity(quantity.clone()))
-                .unwrap();
-            let evidence = loaded.ui.scoped.result_evidence.as_ref().unwrap();
-            assert_eq!(evidence.source.as_ref(), Some(&quantity.source));
-            assert_eq!(
-                bytes(&evidence.input.as_ref().unwrap().model),
-                bytes(&quantity.model)
-            );
-            assert!(!loaded.project_unsaved());
-        }
-        assert!(loaded.studies.items[s].quantity_evidence.len() == 2);
-        std::fs::remove_file(path).unwrap();
     }
     #[test]
     fn issue979_保存済み元と追加検定と静的の根拠は表示中bundleを混ぜず本案編集から元ビューに戻る() {
@@ -963,7 +784,7 @@ mod tests {
                 let evidence = app.ui.scoped.result_evidence.as_ref().unwrap();
                 assert_eq!(&evidence.lines, lines);
                 assert_eq!(&input_value(evidence.input.as_ref().unwrap()), input);
-                let Some(EvidenceReference::Calculation(saved)) = &evidence.reference else {
+                let Some(saved) = &evidence.reference else {
                     panic!()
                 };
                 assert_eq!(saved.run, reference.run);
@@ -1048,32 +869,6 @@ mod tests {
             .lines
             .iter()
             .any(|line| line.starts_with("計算時断面")));
-    }
-
-    #[test]
-    fn issue978_数量の根拠を開いた後の編集でも集計元は変わらない() {
-        let mut app = calculated();
-        let before = app.input_reference();
-        let reference = app.quantity_evidence_reference();
-        let reference: EvidenceReference =
-            rmp_serde::from_slice(&rmp_serde::to_vec_named(&reference).unwrap()).unwrap();
-        app.open_result_evidence(&reference).unwrap();
-        app.core.model.quantity_cfg.anchorage_dia_factor += 1.0;
-        let evidence = app.ui.scoped.result_evidence.as_ref().unwrap();
-        assert_eq!(evidence.source.as_ref(), Some(&before));
-        assert_ne!(
-            evidence
-                .input
-                .as_ref()
-                .unwrap()
-                .model
-                .quantity_cfg
-                .anchorage_dia_factor,
-            app.core.model.quantity_cfg.anchorage_dia_factor
-        );
-        let lines = evidence.lines.clone();
-        app.open_result_evidence(&reference).unwrap();
-        assert_eq!(app.ui.scoped.result_evidence.as_ref().unwrap().lines, lines);
     }
 
     #[test]
@@ -1205,168 +1000,6 @@ mod tests {
     }
 
     #[test]
-    fn issue978_数量参照は入力と案版の不整合と他プロジェクトと契約不一致を拒否する() {
-        let mut app = calculated();
-        let EvidenceReference::Quantity(original) = app.quantity_evidence_reference() else {
-            unreachable!()
-        };
-        let mut changed = original.clone();
-        changed.model.nodes[0].coord[0] += 1.0;
-        assert!(app
-            .open_result_evidence(EvidenceReference::Quantity(changed))
-            .unwrap_err()
-            .contains("識別が一致"));
-        let mut changed = original.clone();
-        changed.source.generation += 1;
-        assert!(app
-            .open_result_evidence(EvidenceReference::Quantity(changed))
-            .is_err());
-        let mut changed = original.clone();
-        changed.source.project = "other".into();
-        assert!(app
-            .open_result_evidence(EvidenceReference::Quantity(changed))
-            .unwrap_err()
-            .contains("別プロジェクト"));
-        let mut changed = original;
-        changed.contract += 1;
-        changed.identity = changed.identity();
-        assert!(app
-            .open_result_evidence(EvidenceReference::Quantity(changed))
-            .unwrap_err()
-            .contains("計算契約"));
-    }
-
-    #[test]
-    fn issue978_数量の再入場後も床板と二次部材の支持配置と採用鉄筋比を読み取り専用で表示する() {
-        use sepika_core::ids::{SecondaryMemberId, StoryId};
-        use sepika_core::model::{
-            MaterialCategory, SecondaryMember, SecondaryMemberEnds, SlabPlate,
-        };
-        let mut app = App::default();
-        app.load_model(crate::sample::portal_frame());
-        let mut material = app.core.model.materials[0].clone();
-        material.id = MaterialId(1);
-        material.category = MaterialCategory::Concrete;
-        material.fc = Some(24.0);
-        material.fy = None;
-        material.name = "固定Fc24".into();
-        app.core.model.materials.push(material);
-        let mut section = sepika_core::section_shape::SectionShape::RcSlab { thickness: 150.0 }
-            .to_section(SectionId(2), "固定床板".into());
-        section.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
-        section.material = Some(MaterialId(1));
-        app.core.model.sections.push(section);
-        for (id, coord) in [(4, [6000.0, 3000.0, 3500.0]), (5, [0.0, 3000.0, 3500.0])] {
-            let mut node = app.core.model.nodes[3].clone();
-            node.id = NodeId(id);
-            node.coord = coord;
-            app.core.model.nodes.push(node);
-        }
-        let slab = app.core.model.add_enclosed_slab_from_nodes(
-            &[NodeId(2), NodeId(3), NodeId(4), NodeId(5)],
-            SlabPlate {
-                section: Some(SectionId(2)),
-                ..Default::default()
-            },
-        );
-        app.core.model.slabs[slab.0 as usize].reference_story = Some(StoryId(1));
-        app.core.model.slabs[slab.0 as usize].vertical_eccentricity_mm = Some(0.0);
-        for element in &mut app.core.model.elements {
-            if element.section.is_none() {
-                element.section = Some(SectionId(1));
-            }
-        }
-        let mut beam = app.core.model.sections[1].clone();
-        beam.id = SectionId(3);
-        beam.name = "固定小梁断面".into();
-        beam.frame_use = Some(sepika_core::model::FrameSectionUse::Beam);
-        app.core.model.sections.push(beam);
-        app.core.model.unassigned_beams.push(SecondaryMember {
-            id: SecondaryMemberId(557),
-            name: "固定小梁".into(),
-            section: Some(SectionId(3)),
-            ends: SecondaryMemberEnds::Detached([[0.0, 1500.0, 3500.0], [6000.0, 1500.0, 3500.0]]),
-            ..Default::default()
-        });
-        app.core.model.quantity_cfg.beam_main_ratio = 0.007;
-        app.core.model.quantity_cfg.beam_stirrup_ratio = 0.002;
-        app.core.model.quantity_cfg.slab_rebar_ratio = 0.012;
-        let reference = app.quantity_evidence_reference();
-        app.open_result_evidence(&reference).unwrap();
-        let original = app
-            .ui
-            .scoped
-            .result_evidence
-            .as_ref()
-            .unwrap()
-            .lines
-            .clone();
-        app.core.model.nodes[4].coord[1] = 9999.0;
-        app.core.model.quantity_cfg.slab_rebar_ratio = 0.099;
-        app.open_result_evidence(&reference).unwrap();
-        assert_eq!(
-            app.ui.scoped.result_evidence.as_ref().unwrap().lines,
-            original
-        );
-        app.ui.scoped.reference_snapshot = Some((
-            "数量の固定入力".into(),
-            app.ui
-                .scoped
-                .result_evidence
-                .as_ref()
-                .unwrap()
-                .input
-                .as_ref()
-                .unwrap()
-                .clone(),
-        ));
-        let before = app.input_reference();
-        let ctx = egui::Context::default();
-        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
-        let mut text = String::new();
-        for _ in 0..2 {
-            text = rendered_text(ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(1800.0, 1600.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| app.reference_snapshot_window(ui.ctx()),
-            ));
-        }
-        let input = &app.ui.scoped.reference_snapshot.as_ref().unwrap().1;
-        text.push_str(&rendered_text(ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1800.0, 1600.0),
-                )),
-                ..Default::default()
-            },
-            |ui| App::recorded_input_contents_ui(ui, input),
-        )));
-        for expected in [
-            "小梁主筋比 0.007",
-            "小梁スターラップ比 0.002",
-            "床の鉄筋比 0.012",
-            "床板 #0 / 断面",
-            "支持境界 [mm]",
-            "支持部材・材軸区間",
-            "二次部材 #557 固定小梁",
-            "実配置: 上面Z=3500 mm / 下面Z=3350 mm / 実厚=150 mm",
-            "二次部材 #557 / 主材料: #0 SN400B",
-            "3000.0",
-        ] {
-            assert!(text.contains(expected), "{expected}: {text}");
-        }
-        assert!(!text.contains("0.099"), "{text}");
-        assert!(!text.contains("9999.0"), "{text}");
-        assert_eq!(app.input_reference(), before);
-    }
-
-    #[test]
     fn issue978_未検定の応力生成元を支配ケースとして確定しない() {
         let mut app = calculated();
         let member = &mut app.core.scoped.results.as_mut().unwrap().member_checks[0];
@@ -1461,7 +1094,11 @@ mod tests {
             "固定RC材料".into(),
             RecordedCalculationInput {
                 model: model.clone(),
-                settings: references::RecordedSettings::Quantity,
+                settings: references::RecordedSettings::Analysis {
+                    kind: ResultInputKey::Static(StaticCaseKey::User(LoadCaseId(0))),
+                    cfg: Default::default(),
+                    period_s: None,
+                },
             },
         ));
         for material in &mut app.core.model.materials {
@@ -1519,85 +1156,6 @@ mod tests {
                 "{lines:?}"
             );
         }
-    }
-
-    #[test]
-    fn issue978_数量採用入力の内法長断面寸法階開口二次材を固定入力から描画する() {
-        use sepika_core::ids::{SecondaryMemberId, StoryId};
-        use sepika_core::model::{
-            ElementKind, FrameSectionUse, PropertyBasis, SecondaryMember, SecondaryMemberEnds,
-            WallAttr, WallOpening,
-        };
-        let mut model = role_material_model();
-        model.nodes[0].story = Some(StoryId(0));
-        model.stories[0].name = "固定1F".into();
-        model.stories[0].sl_offset_mm = Some(12.0);
-        model.elements[0].rigid_zone.face_i = None;
-        model.elements[0].rigid_zone.face_j = Some(23.0);
-        model.elements[0].end_offsets_mm = [[0.0, 0.0, 17.0]; 2];
-        model.elements[0].local_axis.ref_vector = [0.0, 1.0, 0.0];
-        model.sections[0].frame_use = Some(FrameSectionUse::Column);
-        model.sections[0].width = 444.0;
-        model.sections[0].depth = 666.0;
-        model.sections[0].thickness = Some(77.0);
-        model.sections[0].property_basis.area = PropertyBasis::Supplied;
-        model.elements[2].kind = ElementKind::Wall;
-        model.elements[2].nodes = [0, 1, 3, 2].into_iter().map(NodeId).collect();
-        model.wall_attrs.push(WallAttr {
-            elem: ElemId(2),
-            opening_area: 1200.0,
-            opening_weight: 0.0,
-            slit: Default::default(),
-            openings: vec![WallOpening {
-                width: 30.0,
-                height: 40.0,
-                offset: Some([50.0, 60.0]),
-            }],
-            finish_intensity: 0.0,
-        });
-        model.unassigned_beams.push(SecondaryMember {
-            id: SecondaryMemberId(557),
-            name: "固定RC小梁".into(),
-            section: Some(SectionId(0)),
-            ends: SecondaryMemberEnds::Detached([[0.0; 3], [2000.0, 0.0, 0.0]]),
-            ..Default::default()
-        });
-        let input = RecordedCalculationInput {
-            model,
-            settings: references::RecordedSettings::Quantity,
-        };
-        let before = bincode::serialize(&input.model).unwrap();
-        let ctx = egui::Context::default();
-        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
-        let text = rendered_text(ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(2400.0, 12000.0),
-                )),
-                ..Default::default()
-            },
-            |ui| App::recorded_input_contents_ui(ui, &input),
-        ));
-        for expected in [
-            "所属階 Some(StoryId(0))",
-            "階 #0 固定1F",
-            "ΔSL Some(12.0)",
-            "フェース距離 i=None mm・j=Some(23.0)",
-            "端別XYZ偏心 [[0.0, 0.0, 17.0], [0.0, 0.0, 17.0]]",
-            "局所軸参照方向 [0.0, 1.0, 0.0]",
-            "断面用途 Some(Column) / 幅 444 mm / せい 666 mm / 実板厚 Some(77.0)",
-            "断面積の採用元 Supplied",
-            "種別 Concrete",
-            "壁の開口面積 1200 mm²",
-            "width: 30.0",
-            "二次部材 #557 固定RC小梁 / 種別 Beam",
-            "二次部材 #557 / 主筋: #2 割当主筋",
-            "二次部材 #557 / せん断補強筋: #3 割当せん断補強筋",
-        ] {
-            assert!(text.contains(expected), "{expected}: {text}");
-        }
-        assert_eq!(bincode::serialize(&input.model).unwrap(), before);
     }
 
     #[test]
@@ -1696,63 +1254,6 @@ mod tests {
         )
         .unwrap();
         println!("GUI fixtures: {}", directory.display());
-    }
-    #[test]
-    fn fixed_member_quantity_scope_roundtrip_opens_only_its_original_members_and_rejects_tampering()
-    {
-        let mut app = App::default();
-        assert!(app.load_model(crate::sample::portal_frame()));
-        let quantity = app.member_quantity_evidence_reference(vec![ElemId(2)]);
-        let restored: QuantityEvidenceReference =
-            rmp_serde::from_slice(&rmp_serde::to_vec_named(&quantity).unwrap()).unwrap();
-        assert_eq!(restored.identity, quantity.identity);
-        app.open_result_evidence(EvidenceReference::Quantity(Box::new(restored)))
-            .unwrap();
-        let lines = &app.ui.scoped.result_evidence.as_ref().unwrap().lines;
-        assert!(lines[0].contains("固定対象 1 部材"));
-        assert!(lines[0].contains("明細 1 件"));
-        assert!(!lines[0].contains("モデル全体"));
-        let before = lines.clone();
-        app.core.model.elements[2].section = Some(SectionId(0));
-        app.open_result_evidence(EvidenceReference::Quantity(Box::new(quantity.clone())))
-            .unwrap();
-        assert_eq!(
-            before,
-            app.ui.scoped.result_evidence.as_ref().unwrap().lines
-        );
-        let mut tampered = quantity;
-        tampered.scope = references::QuantityEvidenceScope::WholeModel;
-        assert!(app
-            .open_result_evidence(EvidenceReference::Quantity(Box::new(tampered)))
-            .is_err());
-    }
-
-    #[test]
-    fn fixed_steel_quantity_evidence_retains_its_value_and_whole_error_for_an_invalid_other_member()
-    {
-        let mut app = App::default();
-        assert!(app.load_model(crate::sample::portal_frame()));
-        let mut element = app.core.model.elements[0].clone();
-        element.id = ElemId(app.core.model.elements.len() as u32);
-        for index in 0..2 {
-            let mut node = app.core.model.nodes[element.nodes[index].index()].clone();
-            node.id = NodeId(app.core.model.nodes.len() as u32);
-            if index == 0 {
-                node.coord[0] = f64::NAN;
-            }
-            element.nodes[index] = node.id;
-            app.core.model.nodes.push(node);
-        }
-        app.core.model.elements.push(element);
-        let quantity = app.member_quantity_evidence_reference(vec![ElemId(2)]);
-        let steel = quantity.steel_takeoff().unwrap();
-        assert!(steel.volume_m3() > 0.0);
-        assert!(steel.whole_quantity_error.unwrap().contains("有限"));
-        app.open_result_evidence(EvidenceReference::Quantity(Box::new(quantity)))
-            .unwrap();
-        let lines = &app.ui.scoped.result_evidence.as_ref().unwrap().lines;
-        assert!(lines[0].contains("鋼材のみ"));
-        assert!(lines.iter().any(|line| line.contains("全体数量は未算定")));
     }
     #[test]
     fn malformed_check_components_stay_unrated_in_common_member_and_joint_evidence() {

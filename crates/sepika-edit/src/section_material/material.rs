@@ -224,7 +224,7 @@ impl EditCommand for SetMaterialName {
 /// 材料の区分変更（鋼材・鉄筋・コンクリート）。
 ///
 /// 区分は部材の構造種別を決めるため、変更すると剛域長・仕口パネルの対象・
-/// 断面検定の式・数量集計がまとめて変わる。
+/// 断面検定の式がまとめて変わる。
 pub struct SetMaterialCategory {
     pub id: MaterialId,
     pub category: MaterialCategory,

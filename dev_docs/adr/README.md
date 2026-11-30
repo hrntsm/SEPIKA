@@ -46,7 +46,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0030](0030-cft-steel-allowable-stress-fixed-young.md) | superseded by ADR-0183 | CFT の鋼管を専用材料で参照し、許容圧縮には正の有限な材料Eを用いる |
 | [0031](0031-withdraw-high-strength-shear-reinforcement.md) | accepted | 高強度せん断補強筋の製品別対応を撤回する |
 | [0032](0032-concrete-allowable-stress-basis.md) | accepted | コンクリートの許容圧縮・せん断応力度の採用値 |
-| [0033](0033-steel-design-weight-vs-physical-mass.md) | accepted | 鋼材の設計重量（78.5 kN/m³）と物理質量（7.85 t/m³）を分離する |
+| [0033](0033-steel-design-weight-vs-physical-mass.md) | partially superseded by ADR-0187（数量積算を廃止） | 鋼材の設計重量（78.5 kN/m³）と物理質量（7.85 t/m³）を分離する |
 | [0034](0034-rc-section-purpose-types-and-real-rebar.md) | accepted | RC 断面を用途別に型分離し、実配筋モデルへ移行する |
 | [0035](0035-lumped-mass-physical-mass.md) | accepted | 質点系の層質量を物理質量相当へ統一する |
 | [0036](0036-stbridge-section-use-explicit-mapping.md) | partially superseded by ADR-0141 | ST-Bridge 断面と主架構用途の対応を明示する |
@@ -82,7 +82,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 
 | [0056](0056-rc-wall-shear-method.md) | accepted | RC壁の終局せん断耐力方式を建物共通の二択にする |
 
-| [0057](0057-quantity-settings-and-directional-wall-subtotals.md) | accepted | 数量設定を保存モデルに持ち、方向別壁筋の不足を小計へ伝播する |
+| [0057](0057-quantity-settings-and-directional-wall-subtotals.md) | superseded by ADR-0187 | 数量設定を保存モデルに持ち、方向別壁筋の不足を小計へ伝播する |
 
 | [0058](0058-rc-beam-signed-q0.md) | accepted | RC梁Q0を符号付きlocal Qy端反力の合成から求める |
 
@@ -136,16 +136,16 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0087](0087-gui-owned-study-and-local-ai.md) | partially superseded by ADR-0140 | GUIを検討の所有者とし、外部AIは名前付きパイプで比較案を操作する |
 
 | [0088](0088-version-scoped-references.md) | partially superseded by ADR-0141 | 対象参照を入力版内で照合し、計算開始時の案版を保存する |
-| [0089](0089-recorded-result-and-quantity-evidence.md) | accepted | 結果と数量の根拠を固定入力の参照から開く |
+| [0089](0089-recorded-result-and-quantity-evidence.md) | partially superseded by ADR-0187（固定数量根拠を廃止） | 結果と数量の根拠を固定入力の参照から開く |
 
-| [0090](0090-study-calculation-evidence.md) | accepted | 検討の計算根拠を現在の案入力と分離して保存する |
+| [0090](0090-study-calculation-evidence.md) | partially superseded by ADR-0187（数量の出力と固定数量根拠の保存を廃止） | 検討の計算根拠を現在の案入力と分離して保存する |
 
-| [0091](0091-study-comparison-evidence.md) | partially superseded by ADR-0141 | 比較用のケース別検定根拠を原本から分け、数量の固定対象を保持する |
+| [0091](0091-study-comparison-evidence.md) | partially superseded by ADR-0141 and ADR-0187（固定数量根拠を廃止） | 比較用のケース別検定根拠を原本から分け、数量の固定対象を保持する |
 
 | [0092](0092-confirmed-study-adoption.md) | partially superseded by ADR-0141 | 確認済み断面割当を既存Undoで採用し、判断根拠を固定する |
 | [0093](0093-gui-ai-connection-protocol.md) | superseded by ADR-0140 | GUIの検討操作を限定DACLのパイプと保存受理台帳で中継する |
 | [0094](0094-prepared-ai-study-requests.md) | superseded by ADR-0140 | AI依頼を未開始から保存し、確認元入力を編集対象と分離する |
-| [0095](0095-fixed-steel-quantity-evidence.md) | accepted | 固定したS造部材の鋼材数量と全体数量の算定状態を分離する |
+| [0095](0095-fixed-steel-quantity-evidence.md) | superseded by ADR-0187 | 固定したS造部材の鋼材数量と全体数量の算定状態を分離する |
 | [0096](0096-stbridge-built-box-provenance.md) | superseded by ADR-0141 | ST-Bridge組立BOXの再出力は原形状の来歴で区別する |
 | [0097](0097-secondary-steel-post-check.md) | partially superseded by ADR-0186（H形の未指定フィレット半径） | 鋼製間柱の独立検定条件を鉛直荷重伝達と分離する |
 | [0098](0098-fixed-elastic-story-yield.md) | accepted | 共通弾性静的応答を固定した層骨格と未同定診断を分離する |
@@ -250,6 +250,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0184](0184-single-element-frame-members.md) | accepted | 線材部材は一つの等断面要素で表す |
 | [0185](0185-remove-attached-plates.md) | accepted | 床板・壁版は割当領域へ割り当てる形式に限る |
 | [0186](0186-unify-symmetric-h-section-shapes.md) | accepted | 上下対称H形断面を製法で分類しない |
+| [0187](0187-remove-quantity-takeoff.md) | accepted | 概算数量積算を廃止し、構造計算用の重量を維持する |
 
 ## 規約
 

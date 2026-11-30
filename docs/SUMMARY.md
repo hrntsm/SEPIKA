@@ -160,8 +160,6 @@
     - [部材の分類（FA〜FD・WA〜WD・BA〜BC）](./calc_basis/07_二次設計/03_部材ランク.md)
     - [構造特性係数 Ds](./calc_basis/07_二次設計/02_構造特性係数_Ds.md)
     - [保有水平耐力の判定](./calc_basis/07_二次設計/01_保有水平耐力の判定.md)
-- [数量積算](./calc_basis/10_数量積算/README.md)
-    - [数量積算の算定式](./calc_basis/10_数量積算/01_数量積算の算定式.md)
 - [保存・入出力](./external/README.md)
     - [モデル入出力](./model_io/README.md)
         - [OVIKA プロジェクト形式（.ovika）](./model_io/01_プロジェクト形式_ovika.md)

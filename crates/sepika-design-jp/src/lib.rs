@@ -22,8 +22,6 @@ pub mod joint_wiring;
 pub mod material_strength;
 /// 部材断面検定の共通オーケストレーション。
 pub mod member_design_check;
-/// 数量積算（部位別の概算数量集計）。
-pub mod quantity;
 pub mod rc;
 pub mod steel;
 /// 部材の終局せん断・曲げ・軸力と大地震時の付着を照査する。

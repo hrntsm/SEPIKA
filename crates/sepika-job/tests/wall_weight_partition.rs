@@ -40,8 +40,6 @@ fn in_memory_inputs_reject_a_wall_attribute_for_a_number_reused_by_expansion() {
             .to_string(),
         sepika_load::self_weight::self_weight_case_content(&model, &LoadCfg::default())
             .unwrap_err(),
-        sepika_design_jp::quantity::try_compute_quantity_takeoff(&model, &model.quantity_cfg)
-            .unwrap_err(),
         sepika_design_jp::secondary::story_rigidity::rigid_floor_story_rigidity(&model, story)
             .unwrap_err(),
     ];

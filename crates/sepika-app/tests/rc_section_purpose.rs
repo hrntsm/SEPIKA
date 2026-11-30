@@ -85,14 +85,6 @@ impl RcKind {
             Self::CircleColumn => 90_000.0 * std::f64::consts::PI,
         }
     }
-
-    fn expected_formwork_m2(self) -> f64 {
-        match self {
-            Self::Beam => 3.9,
-            Self::RectColumn => 7.2,
-            Self::CircleColumn => 1.8 * std::f64::consts::PI,
-        }
-    }
 }
 
 fn material(id: u32, concrete: bool) -> Material {
@@ -326,19 +318,6 @@ fn assert_normal_path(kind: RcKind, label: &str) {
         .collect();
     assert!(errors.is_empty(), "{errors:?}");
     Analysis::prepare(&loaded).unwrap();
-    let quantity =
-        sepika_design_jp::quantity::try_compute_quantity_takeoff(&loaded, &Default::default())
-            .unwrap();
-    let secondary_quantity = quantity
-        .items
-        .iter()
-        .find(|item| item.secondary == Some(secondary.id))
-        .unwrap();
-    assert_eq!(secondary_quantity.section, Some(section_id));
-    assert!(
-        (secondary_quantity.concrete_m3 - kind.expected_area_mm2() * 3000.0 / 1e9).abs() < 1e-10
-    );
-    assert!((secondary_quantity.formwork_m2 - kind.expected_formwork_m2()).abs() < 1e-10);
 }
 
 #[test]
@@ -461,7 +440,7 @@ fn assert_plate_reason(error: &str, wall: bool, kind: RcKind, section_id: u32) {
 }
 
 #[test]
-fn normal_rc_and_numeric_plates_keep_edit_roundtrip_prepare_and_quantity() {
+fn normal_rc_and_numeric_plates_keep_edit_roundtrip_and_prepare() {
     for wall in [false, true] {
         for numeric in [false, true] {
             let mut model = plate_model(wall, numeric);
@@ -511,8 +490,6 @@ fn normal_rc_and_numeric_plates_keep_edit_roundtrip_prepare_and_quantity() {
                 "wall={wall} numeric={numeric} {errors:?}"
             );
             Analysis::prepare(&loaded).unwrap();
-            sepika_design_jp::quantity::try_compute_quantity_takeoff(&loaded, &Default::default())
-                .unwrap();
             let thickness = if wall {
                 loaded.sections[3].thickness.unwrap()
             } else {
@@ -588,16 +565,6 @@ fn rc_frame_sections_reject_plate_assignment_and_shape_edit_without_state_change
                         && issue.message.contains("専用")));
                 assert_plate_reason(
                     &Analysis::prepare(&malformed).err().unwrap().to_string(),
-                    wall,
-                    kind,
-                    4,
-                );
-                assert_plate_reason(
-                    &sepika_design_jp::quantity::try_compute_quantity_takeoff(
-                        &malformed,
-                        &Default::default(),
-                    )
-                    .unwrap_err(),
                     wall,
                     kind,
                     4,

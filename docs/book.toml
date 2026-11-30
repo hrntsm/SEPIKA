@@ -39,7 +39,6 @@ additional-js = ["theme/footer.js"]
 "/calc_basis/07_二次設計/README.html" = "index.html"
 "/calc_basis/08_部材終局耐力/README.html" = "index.html"
 "/calc_basis/09_免震制振/README.html" = "index.html"
-"/calc_basis/10_数量積算/README.html" = "index.html"
 
 "/elastic/README.html" = "index.html"
 "/workflow/README.html" = "index.html"

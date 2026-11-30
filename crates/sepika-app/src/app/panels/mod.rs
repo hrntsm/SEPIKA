@@ -164,7 +164,6 @@ impl App {
             let sel_table = self.ui.view.design_view == DesignView::Table;
             let sel_ult = self.ui.view.design_view == DesignView::Ultimate;
             let sel_mn = self.ui.view.design_view == DesignView::MnSurface;
-            let sel_qty = self.ui.view.design_view == DesignView::Quantities;
             if ui.selectable_label(sel_table, "検定表").clicked() {
                 self.ui.view.design_view = DesignView::Table;
             }
@@ -179,9 +178,6 @@ impl App {
                 .clicked()
             {
                 self.ui.view.design_view = DesignView::MnSurface;
-            }
-            if ui.selectable_label(sel_qty, "数量積算").clicked() {
-                self.ui.view.design_view = DesignView::Quantities;
             }
             if !result_options.is_empty() {
                 ui.separator();
@@ -229,7 +225,6 @@ impl App {
             DesignView::Table => crate::design_view::design_table(ui, self),
             DesignView::Ultimate => crate::ultimate_view::ultimate_table(ui, self),
             DesignView::MnSurface => crate::mn_view::mn_surface_panel(ui, self),
-            DesignView::Quantities => crate::quantity_view::quantity_panel(ui, self),
         }
     }
     /// レポートタブ：CSV レポートのプレビューとエクスポート。

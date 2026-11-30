@@ -61,20 +61,12 @@ pub fn concrete_unit_weight_kn_m3(fc: f64, class: ConcreteClass, comp: ConcreteC
 pub const STEEL_UNIT_WEIGHT_KN_M3: f64 = 78.5;
 
 /// 鋼材の物理質量密度 [t/m³]（質量行列・動的解析に用いる）。
-/// 設計用単位体積重量 [`STEEL_UNIT_WEIGHT_KN_M3`] とは用途が別であり、
-/// たまたま数量積算の慣用値と同値でも独立に扱う。
+/// 設計用単位体積重量 [`STEEL_UNIT_WEIGHT_KN_M3`] からは導出しない。
 pub const STEEL_MASS_DENSITY_T_M3: f64 = 7.85;
 
 /// 鋼材の物理質量密度 [t/mm³]（内部単位系 N-mm-s）。
 /// [`STEEL_MASS_DENSITY_T_M3`] × 1e-9。`Material::density` はこの値を持つ。
 pub const STEEL_MASS_DENSITY_TON_MM3: f64 = STEEL_MASS_DENSITY_T_M3 * 1.0e-9;
-
-/// 鋼材の単位重量 [t/m³]（数量積算の慣用値）。
-///
-/// 積算分野では鋼材比重 7.85 を用いるのが慣用である。物理質量密度
-/// [`STEEL_MASS_DENSITY_T_M3`] と値は同じだが、数量積算という独立の用途の
-/// 慣用値であり、[`STEEL_UNIT_WEIGHT_KN_M3`]（設計重量）とは別の定数として扱う。
-pub const STEEL_UNIT_WEIGHT_TAKEOFF_T_M3: f64 = 7.85;
 
 pub mod to_internal {
     pub fn length_m(m: f64) -> f64 {

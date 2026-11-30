@@ -62,6 +62,3 @@ pub use wall_weight::*;
 
 #[cfg(test)]
 mod tests;
-
-mod quantity;
-pub use quantity::QuantityCfg;

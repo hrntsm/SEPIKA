@@ -6,6 +6,10 @@ ST-Bridge に関する各レポートは [ADR 0141](../adr/0141-remove-st-bridge
 
 SRC造・CFT造に固有の検証は、[ADR 0183](../adr/0183-remove-src-cft.md) による製品対応終了前の記録です。RC造・S造に共通する検証範囲は引き継ぎます。各記録が引用した旧算定式は[対応終了前の製品文書](https://github.com/hrntsm/SEPIKA/tree/f91585c230c838048dcbd7b156d692e74f25ec30/docs)に残っています。
 
+## 概算数量積算の廃止（#2070）
+
+[概算数量積算の廃止の検証](概算数量積算廃止_Issue2070_検証.md)に、廃止した入口と、構造計算の回帰・旧形式の拒否を記録する。数量積算専用の既存レポートは、[ADR 0187](../adr/0187-remove-quantity-takeoff.md) による廃止前の記録として残す。
+
 ## 鋼断面の対応範囲の整理（#2066・#2075）
 
 [鋼断面の統合の検証](鋼断面の統合_Issue2066_2075_検証.md)に、H形のねじり・曲げねじりに用いる断面性能の比較、半径省略の条件、廃止した形状の読込と回帰検証を記録する。
@@ -1209,15 +1213,9 @@ Issue #879の重点項目→入口・ハーネス・独立値は[詳細記録](�
 | 950 | 鉄骨柱Kの端部・架構条件 | sepika-design-jp | steel/buckling.rs・member_design_check.rs | [国内原典と独立有限例](鉄骨柱K_独立釣合いと適用条件の確認記録.md)・tests/steel_column_k.rs、tests/steel_column_k_applicability.rs | 一次設計 | 🔶（限定照合。両軸直接指定。自動採用域全体と実験Validationは未確認） |
 | 948 | RC接合部の許容せん断 | sepika-design-jp | rc/joint.rs・joint_wiring/rc_joint.rs | [原画像とコードの対応](RC接合部許容せん断_Issue948_照合記録.md#コードとの対応と未確認項目)（今回新規の数値試験なし） | 一次設計 | 🔶（有効幅のみ限定照合、許容式全体・設計採用は保留） |
 | 25 | 終局検定（塑性 Qsu・付着 Qbu・軸 Nuc/Nut・2軸せん断・接合部 Vju/Qdu・CFT 軸終局+N-M） | sepika-design-jp / sepika-job | ultimate/{rc_shear,rc_axial,joint,cft,cft_nm,mod}.rs、ultimate_demand.rs | `test_rc_shear_qsu_plastic_*`/`test_rc_joint_ultimate_*`/`test_cft_*`/`test_cft_short_column_mu_*`/`test_biaxial_*`/`test_collect_*_ultimate_checks_*`、CFT Case2は[§6-c](終局検定_参照実装照合.md#6-c-cft-中柱長柱の-n-m-相互作用)、RC梁は[両端の釣合いと静的公開入口](RC梁両端曲げ降伏時せん断力_Issue1497_確認記録.md#公開入口の観測)・[方向別曲げ耐力と公開検定](RC梁の曲げ終局耐力略算_Issue1501_確認記録.md#公開入口と再現)、RC梁・柱の[異形鉄筋1段の付着公開検定と感度](RC梁柱の異形鉄筋1段の終局付着_Issue1805_照合記録.md#独立算術と公開検定) | P7 | 🔶 |
-| 1580 | 異形鉄筋の公称断面積・周長と許容・終局検定、剛性、単位質量 | sepika-core / sepika-design-jp / sepika-io | rc_rebar_geom.rs、rc_capacity.rs、rc/beam.rs、ultimate/rc_check.rs、quantity/rebar.rs | [独立算術と公開入口の記録](異形鉄筋の公称値_Issue1580_照合記録.md#独立算術と公開入口) | 横断 | 🔶（D19とD10の有限Verification。用途別の是正と任意径の積算は後続） |
-| 26 | 数量積算（部位別のコンクリート・型枠・鉄筋・鉄骨・継手個所） | sepika-design-jp | quantity/{mod,member,rebar}.rs | `quantity::member::tests::*`（手計算照合）/`quantity::tests::*`（走査・分類）/`summary::tests::test_quantity_csv_from_sample_model`（CSV 一気通貫）/`test_quantity_takeoff_json_column`（MCP） | 横断 | 🔶 |
-| 26c | 非節点二次部材の数量 | sepika-design-jp / sepika-app / sepika-mcp / sepika-edit / sepika-io | quantity・quantity_view・summary・query・secondary・ovika | [Issue557の元6受入と実入口](非節点二次部材数量_Issue557_2026-10.md#元の受入6項目と実入口) | 横断 | 🔶（自動実入口・広域Verification成功、nativeGUI/transport/Validation未） |
-| 26d | 小梁偏心別の数量集約 | sepika-design-jp | quantity/{mod,tests}.rs | [Issue792の独立期待値と直接試験](小梁偏心別の数量集約_Issue792_2026-10.md#独立期待値と直接試験) | 数量 | 🔶（集約条件Verification、施工Validation未） |
+| 1580 | 異形鉄筋の公称断面積・周長と許容・終局検定、剛性 | sepika-core / sepika-design-jp / sepika-io | rc_rebar_geom.rs、rc_capacity.rs、rc/beam.rs、ultimate/rc_check.rs | [独立算術と公開入口の記録](異形鉄筋の公称値_Issue1580_照合記録.md#独立算術と公開入口) | 横断 | 🔶（D19とD10の有限Verification。数量積算の検証は廃止前の記録） |
 | 26e | 二次部材の共通実材判定 | sepika-core / sepika-load / sepika-design-jp / sepika-app / sepika-solver | model/secondary.rs・cascade・floor・tables/secondary.rs・precheck.rs | [Issue794の独立期待値と製品経路](二次部材の共通実材判定_Issue794_2026-10.md#独立期待値と製品経路) | 横断 | 🔶（判定・利用経路Verification、手動GUI・Validation未） |
-| 26b | RC壁方向別数量・共有設定 | sepika-core / sepika-edit / sepika-design-jp / sepika-app / sepika-io / sepika-mcp | quantity・quantity_view・summary・query・model・ovika | [Issue536の独立期待値と実入口](RC壁方向別数量_Issue536_2026-10.md#実入口試験への対応) | 横断 | 🔶（Scope内Verification成功、Validation未実施） |
 | 26b | 主架構線材の2節点入力 | sepika-core / sepika-edit / sepika-io / sepika-job / sepika-solver / sepika-design-jp / sepika-app / sepika-mcp | model/element・aggregate、refs、ovika、prepare、precheck・linear/mod | [Issue562のkind×節点数×入口matrix](主架構線材の2節点入力_Issue562_2026-10.md#独立期待値と入口matrix) | 横断 | 🔶（Windows入口・自動App/egui・MCP Verification成功、手動GUI未実施、最終headゲート後続） |
-| 26a | 梁型枠の床接触控除 | sepika-design-jp / sepika-app / sepika-mcp | quantity/contact.rs・tests.rs、tests/beam_contact_quantity.rs | [Issue451検証](梁型枠接触和集合_Issue451_2026-10.md)の独立期待値・診断・実入口対応表 | 横断 | 🔶（限定Verification、一般形状・実施工未検証） |
-| 1276 | 基礎梁の型枠対象面・幅ハンチ | sepika-design-jp | quantity/{mod,member}.rs、tests/foundation_formwork.rs | [独立追算と公開入口](基礎梁型枠_Issue1276_確認記録.md#独立追算と公開入口) | 数量 | 🔶（現行値の有限Verification。施工面の入力・実施工Validation未） |
 | 27b | 鋼材名の自動強度割増認識 | sepika-core / sepika-element / sepika-solver / sepika-app | material_grade.rs・factory/hinge_view.rs・pushover/tests.rs・result_contract_tests.rs | [Issue599の独立閾値・実入口](鋼材名の厳密な強度割増認識_Issue599_2026-10.md#独立期待値と実入口) | 横断 | 🔶（直接Verification、freshレビュー・最終CIは後続） |
 | 1274 | SRC柱の地震時重力参照不足 | sepika-design-jp / sepika-app / sepika-mcp | srrc/mod.rs・member_design_check.rs、app/src_ql_acceptance_tests.rs、job/signed_q0_acceptance_tests.rs | [独立算術と公開入口](SRC柱重力参照不足_確認記録.md#恒久回帰と確認範囲)、tests/src_column_gravity.rs | 一次設計・入出力 | 🔶（入力不足拒否・代表算術Verification、採用式Validation未） |
 | 1416 | SRC柱短期地震時の曲げ方式 | sepika-design-jp / sepika-app / sepika-mcp | srrc/column.rs・member_design_check.rs、app/src_ql_acceptance_tests.rs、job/signed_q0_acceptance_tests.rs | [独立値と公開検定](SRC柱短期地震時の曲げ方式_Issue1416_確認記録.md)、tests/src_column_seismic_bending.rs、tests/src_column_gravity.rs | 一次設計 | 🔶（確定需要と不足を区別。共通部材検定・代替式は[#1612](SRC柱ルート2-1設計用せん断_Issue1612_確認記録.md)、実験Validation未） |
@@ -1366,7 +1364,7 @@ RC壁の二方式とGUI/採用run値/失効の横断入口は[Issue572検証](RC
 
 ## 設計検定の共通処理と試験整理
 
-[Issue1059の現役対応表](設計検定の共通処理と試験整理_Issue1059.md#現役の保証)に、剛域機構・RC/SRC・数量の同一fixture統合先と、RC接合部有効幅の独立幾何比を記録する。既存Verificationの保持と限定した観測修復であり、原典未照合・設計採用保留とValidationの状態は変更しない。
+[Issue1059の現役対応表](設計検定の共通処理と試験整理_Issue1059.md#現役の保証)に、剛域機構・RC/SRC・廃止前の数量の同一fixture統合先と、RC接合部有効幅の独立幾何比を記録する。既存Verificationの保持と限定した観測修復であり、原典未照合・設計採用保留とValidationの状態は変更しない。
 
 ## RC材料表と構造細則（#881）
 

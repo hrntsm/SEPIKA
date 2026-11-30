@@ -479,7 +479,6 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
                     ui.label("直交最小筋比 ps");
                     ui.add(egui::DragValue::new(&mut draft.wall_ps).speed(0.0001));
                 });
-                ui.label("入力した横筋比・縦筋比を、それぞれ横筋・縦筋の概算数量に使います。未入力の方向は未算定です。");
                 let mut known = draft.wall_pwh_ratio.is_some();
                 if ui.checkbox(&mut known, "横筋比を指定（実壁厚基準）").changed() {
                     draft.wall_pwh_ratio = known.then_some(0.0);
@@ -1318,7 +1317,7 @@ mod tests {
     }
 
     #[test]
-    fn rc_wall_section_editor_explains_directional_quantity_and_missing_ratio() {
+    fn rc_wall_section_editor_keeps_directional_ratio_inputs_without_quantity() {
         let mut app = App::default();
         let sid = SectionId(0);
         let shape = SectionShape::RcWall {
@@ -1340,13 +1339,13 @@ mod tests {
             section_editor_panel(ui, &mut app)
         });
         let text = rendered_text(&output);
-        assert!(text.iter().any(|(label, _)| {
-            label.contains("入力した横筋比・縦筋比を、それぞれ横筋・縦筋の概算数量に使います。")
-                && label.contains("未入力の方向は未算定です。")
-        }));
-        assert!(!text
-            .iter()
-            .any(|(label, _)| label.contains("数量は直交最小筋比 ps を使用")));
+        for label in [
+            "横筋比を指定（実壁厚基準）",
+            "縦筋比を指定（実壁厚・壁長基準）",
+        ] {
+            assert!(text.iter().any(|(actual, _)| actual == label), "{text:?}");
+        }
+        assert!(!text.iter().any(|(label, _)| label.contains("概算数量")));
     }
 
     fn click_at(pos: egui::Pos2) -> Vec<egui::Event> {
@@ -1400,23 +1399,6 @@ mod tests {
                 assert_eq!(after, shape);
             }
         }
-
-        let mut draft = SectionEditorDraft {
-            kind: ShapeKind::RcBeamRect,
-            main_dia: RebarSize::DiameterMm(28.6),
-            ..Default::default()
-        };
-        let mut model = crate::sample::portal_frame();
-        model.materials[0].category = sepika_core::model::MaterialCategory::Concrete;
-        let mut section = build_shape(&draft).to_section(SectionId(1), "RC梁".into());
-        section.frame_use = Some(FrameSectionUse::Girder);
-        section.material = model.sections[1].material;
-        model.sections[1] = section;
-        let quantity = crate::summary::build_quantity_csv(&model);
-        assert!(quantity.contains(",主筋,28.6,"), "{quantity}");
-        render_size_field(&egui::Context::default(), &mut draft.main_dia, Vec::new());
-        model.sections[1].shape = Some(build_shape(&draft));
-        assert_eq!(crate::summary::build_quantity_csv(&model), quantity);
     }
 
     #[test]

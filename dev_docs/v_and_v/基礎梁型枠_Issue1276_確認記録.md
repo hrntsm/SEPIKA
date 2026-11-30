@@ -4,7 +4,7 @@
 
 公共建築数量積算基準では基礎梁の側面を計上し、底面は必要時に計上する。施工面を決める情報がモデルにないため、
 側面1面＋底面を一律に施工数量として使える範囲は確立できなかった。幅ハンチ係数1も、底面投影の幾何や
-確認した積算規定からは導けない。[現行の算定条件](../../docs/calc_basis/10_数量積算/01_数量積算の算定式.md#基礎梁)
+確認した積算規定からは導けない。[現行の算定条件](https://github.com/hrntsm/SEPIKA/blob/46ea44bf8d5a45357837f1bca7eb3df3a4812332/docs/calc_basis/10_数量積算/01_数量積算の算定式.md#基礎梁)
 を明記し、実入力から連続して観測できる例で現行値を検証した。型枠数量としての妥当性確認と今後の採用判断が残る。
 
 ## 原典と施工事例
@@ -68,10 +68,10 @@ i端に幅・せいハンチがある例では、両側と底面が必要なら�
 非ハンチ区間の4.50 m²を加えると片側と底面の実面積は約5.558 m²になる。この例は実面積としての係数1も裏付けない。
 
 公開入口 `sepika_design_jp::quantity::try_compute_quantity_takeoff` に、各端で柱面を350 mm控除する
-節点間6700 mmのRC架構を与えた。[公開APIの統合テスト](../../crates/sepika-design-jp/tests/foundation_formwork.rs) の
+節点間6700 mmのRC架構を与えた。[公開APIの統合テスト](https://github.com/hrntsm/SEPIKA/blob/46ea44bf8d5a45357837f1bca7eb3df3a4812332/crates/sepika-design-jp/tests/foundation_formwork.rs) の
 `foundation_formwork_width_increment_counts_twice_the_bottom_projection` で大梁・基礎梁の分類と
 表の現行値を観測する。許容差は1e−9 m²。
-[既存の数量走査テスト](../../crates/sepika-design-jp/src/quantity/tests.rs) の
+[既存の数量走査テスト](https://github.com/hrntsm/SEPIKA/blob/46ea44bf8d5a45357837f1bca7eb3df3a4812332/crates/sepika-design-jp/src/quantity/tests.rs) の
 `beam_contact_direct_support_span_secondary_and_vertical_union` は床が接する基礎梁で公開入口が理由付きのエラーを返すことを確認する。
 
 分類に用いる標高・節点、梁内法、断面、端部ハンチと床接触の幾何は入力から確認できる。

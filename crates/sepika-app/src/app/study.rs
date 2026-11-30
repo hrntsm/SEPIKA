@@ -115,7 +115,6 @@ pub struct Study {
     pub notes: String,
     pub fixed: Vec<references::TargetReference>,
     pub baseline: StudyInput,
-    pub quantity_evidence: Vec<references::QuantityEvidenceReference>,
     pub proposals: Vec<Proposal>,
     pub runs: Vec<StudyRun>,
     pub decisions: Vec<adoption::Decision>,
@@ -192,6 +191,7 @@ impl ViewReferences {
     }
 }
 #[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StudyRun {
     pub proposal: String,
     pub proposal_name: String,
@@ -212,7 +212,6 @@ pub struct StudyRun {
     pub created: SystemTime,
     pub notice: Option<String>,
     pub error: Option<String>,
-    pub quantity_csv: String,
     pub log: Vec<LogEntry>,
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -283,12 +282,12 @@ pub struct SavedStudies {
     items: Vec<SavedStudy>,
 }
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SavedStudy {
     purpose: String,
     notes: String,
     fixed: Vec<references::TargetReference>,
     baseline: StudyInput,
-    quantity_evidence: Vec<references::QuantityEvidenceReference>,
     proposals: Vec<(String, StudyInput)>,
     runs: Vec<StudyRun>,
     decisions: Vec<adoption::Decision>,
@@ -356,7 +355,6 @@ fn finish_study_run(worker: &mut App, input: &StudyInput, name: String) -> Study
         last_static: worker.core.scoped.last_static,
         app_version: env!("CARGO_PKG_VERSION").into(),
         created: SystemTime::now(),
-        quantity_csv: crate::summary::build_quantity_csv(&worker.core.model),
         notice: worker.core.scoped.last_notice.take(),
         error: worker.core.scoped.last_error.take(),
     }
@@ -461,7 +459,6 @@ impl App {
             notes: String::new(),
             fixed,
             baseline,
-            quantity_evidence: Vec::new(),
             proposals: vec![Proposal {
                 name: "基準案".into(),
                 state: Some(state),
@@ -472,45 +469,6 @@ impl App {
         self.mark_study_dirty();
         self.studies.window_open = true;
         index
-    }
-    /// 表示中の検討へ固定数量根拠を明示保存する。本案表示中は保存先未指定として拒否する。
-    pub fn save_study_quantity_reference(
-        &mut self,
-        reference: references::QuantityEvidenceReference,
-    ) -> Result<(), String> {
-        let s = match self.studies.active {
-            Location::Proposal(s, _) | Location::History(s, _) | Location::StartedInput(s, _) => s,
-            Location::Main => {
-                return Err("保存先の検討で基準案・比較案または計算履歴を表示してください".into())
-            }
-        };
-        if reference.contract != references::QUANTITY_EVIDENCE_CONTRACT_VERSION
-            || reference.source.project != self.core.scoped.references.project
-            || reference.identity != reference.identity()
-        {
-            return Err("数量の案・入力版と固定入力の識別が一致しません".into());
-        }
-        if !self.studies.items[s]
-            .proposals
-            .iter()
-            .enumerate()
-            .any(|(p, proposal)| {
-                let core = if self.studies.active == Location::Proposal(s, p) {
-                    &self.core
-                } else {
-                    &proposal.state.as_ref().expect("非表示案").core
-                };
-                core.scoped.references.proposal == reference.source.proposal
-            })
-        {
-            return Err("数量根拠の元の案が属する検討を表示してください".into());
-        }
-        let saved = &mut self.studies.items[s].quantity_evidence;
-        if !saved.iter().any(|q| q.identity == reference.identity) {
-            saved.push(reference);
-            self.mark_study_dirty();
-        }
-        Ok(())
     }
     fn mark_study_dirty(&mut self) {
         self.studies.dirty = true;
@@ -676,13 +634,9 @@ impl App {
         }
         let input = self.proposal_input(s, p);
         if self.studies.items[s]
-            .quantity_evidence
+            .runs
             .iter()
-            .any(|q| q.source.proposal == input.references.proposal)
-            || self.studies.items[s]
-                .runs
-                .iter()
-                .any(|r| r.proposal == input.references.proposal)
+            .any(|r| r.proposal == input.references.proposal)
         {
             return Err("保持した計算結果の根拠となる案は削除できません".into());
         }
@@ -861,7 +815,6 @@ impl App {
                     notes: study.notes.clone(),
                     fixed: study.fixed.clone(),
                     baseline: study.baseline.clone(),
-                    quantity_evidence: study.quantity_evidence.clone(),
                     proposals: study
                         .proposals
                         .iter()
@@ -928,9 +881,6 @@ impl App {
                     state: Some(slot),
                 });
             }
-            for evidence in &study.quantity_evidence {
-                evidence.model.validate_wall_primary_materials()?;
-            }
             for run in &study.runs {
                 run.input.model.validate_wall_primary_materials()?;
                 run.prepared.model.validate_wall_primary_materials()?;
@@ -948,7 +898,6 @@ impl App {
                 notes: study.notes,
                 fixed: study.fixed,
                 baseline: study.baseline,
-                quantity_evidence: study.quantity_evidence,
                 proposals,
                 runs: study.runs,
                 decisions: study.decisions,
@@ -1184,7 +1133,6 @@ impl App {
                 let mut create = None;
                 let mut delete = None;
                 let mut calculate = None;
-                let mut quantity = None;
                 let mut compare = None;
                 let current_main = self.main_study_input();
                 for s in 0..self.studies.items.len() {
@@ -1222,11 +1170,6 @@ impl App {
                             }
                         });
                     }
-                    for (q, reference) in study.quantity_evidence.iter().enumerate() {
-                        if ui.button(format!("固定数量根拠 {} / 案 {} / 入力世代 {}", q + 1, reference.source.proposal, reference.source.generation)).clicked() {
-                            quantity = Some((s, q));
-                        }
-                    }
                     for (r, run) in study.runs.iter().enumerate() {
                         ui.horizontal(|ui| {
                             let outcome = if run.error.is_some() { "エラーを含む履歴" } else { "保持した結果" };
@@ -1263,10 +1206,6 @@ impl App {
                     else if let Some((s, p)) = calculate { self.start_study_calculation(s, p) }
                     else { Ok(()) };
                 if let Err(reason) = result { self.report_error(reason); }
-                if let Some((s, q)) = quantity {
-                    let reference = references::EvidenceReference::Quantity(Box::new(self.studies.items[s].quantity_evidence[q].clone()));
-                    if let Err(reason) = self.open_result_evidence(&reference) { self.report_error(reason); }
-                }
                 let mut resume=false;
                 if let Some(running) = &mut self.studies.running {
                     ui.separator();
@@ -1386,7 +1325,7 @@ mod tests {
                             app.open_search(ui);
                             app.search_ui(ui);
                         }
-                        _ => crate::quantity_view::quantity_panel(ui, app),
+                        _ => unreachable!(),
                     },
                 );
                 rendered = output
@@ -1448,14 +1387,6 @@ mod tests {
             assert!(
                 search.contains(&format!("検索元: {expected} / 領域1")),
                 "{search}"
-            );
-            let quantity = text(&mut app, 3);
-            assert!(
-                quantity.contains(&format!(
-                    "集計元: {expected} / 案 {} / 入力世代 {}",
-                    generation.proposal, generation.generation
-                )),
-                "{quantity}"
             );
             assert_eq!(bytes(&app.core.model), model);
             assert_eq!(bytes(&app.core.scoped.results), results);
@@ -1726,32 +1657,6 @@ mod tests {
             }
         }
         std::fs::remove_file(path).unwrap();
-    }
-    #[test]
-    fn quantity_only_study_roundtrip_keeps_fixed_source_without_analysis() {
-        let mut app = app();
-        let s = app.create_study("数量確認".into(), Vec::new()).unwrap();
-        app.switch_study(Location::Proposal(s, 0)).unwrap();
-        let references::EvidenceReference::Quantity(quantity) = app.quantity_evidence_reference()
-        else {
-            panic!()
-        };
-        app.save_study_quantity_reference(*quantity.clone())
-            .unwrap();
-        let saved = bytes(&app.saved_studies());
-        let mut loaded = App::default();
-        loaded
-            .restore_studies(rmp_serde::from_slice(&saved).unwrap())
-            .unwrap();
-        assert_eq!(loaded.studies.items[s].proposals.len(), 1);
-        assert!(loaded.studies.items[s].runs.is_empty());
-        assert_eq!(
-            bytes(&loaded.studies.items[s].quantity_evidence[0]),
-            bytes(&quantity)
-        );
-        loaded.switch_study(Location::Proposal(s, 0)).unwrap();
-        assert_eq!(loaded.input_reference(), quantity.source);
-        assert!(loaded.study_read_only());
     }
     #[test]
     fn proposals_isolate_input_undo_and_incomplete_drafts() {
@@ -2128,10 +2033,6 @@ mod tests {
                 .map(|c| c.id)
                 .collect::<Vec<_>>()
         );
-        assert_ne!(
-            loaded.studies.items[s].runs[0].quantity_csv,
-            loaded.studies.items[s].runs[1].quantity_csv
-        );
         let larger = &loaded.studies.items[s].runs[0];
         let baseline = &loaded.studies.items[s].runs[1];
         assert_eq!(
@@ -2257,53 +2158,18 @@ mod tests {
     }
     #[cfg(feature = "gui")]
     #[test]
-    fn historical_design_frames_are_silent_and_quantity_browsing_and_copy_remain_enabled() {
-        fn frame(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) -> egui::FullOutput {
+    fn historical_design_shows_checks_without_quantity_or_input_changes() {
+        fn frame(ctx: &egui::Context, app: &mut App) -> egui::FullOutput {
             ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(
                         egui::Pos2::ZERO,
                         egui::vec2(2200.0, 2000.0),
                     )),
-                    events,
                     ..Default::default()
                 },
                 |ui| app.design_tab_panel(ui),
             )
-        }
-        fn click(
-            ctx: &egui::Context,
-            app: &mut App,
-            output: &egui::FullOutput,
-            label: &str,
-        ) -> egui::FullOutput {
-            let pos = output
-                .shapes
-                .iter()
-                .find_map(|s| match &s.shape {
-                    egui::Shape::Text(t) if t.galley.text() == label => {
-                        Some(t.visual_bounding_rect().center())
-                    }
-                    _ => None,
-                })
-                .unwrap_or_else(|| panic!("操作が見つからない: {label}"));
-            let mut out = None;
-            for pressed in [true, false] {
-                out = Some(frame(
-                    ctx,
-                    app,
-                    vec![
-                        egui::Event::PointerMoved(pos),
-                        egui::Event::PointerButton {
-                            pos,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: Default::default(),
-                        },
-                    ],
-                ));
-            }
-            out.unwrap()
         }
         let mut app = app();
         let s = app.create_study("閲覧".into(), vec![ElemId(2)]).unwrap();
@@ -2316,21 +2182,22 @@ mod tests {
         let generation = app.input_reference();
         let ctx = egui::Context::default();
         for _ in 0..3 {
-            frame(&ctx, &mut app, vec![]);
+            let output = frame(&ctx, &mut app);
+            let labels: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text()),
+                    _ => None,
+                })
+                .collect();
+            assert!(labels.contains(&"検定表"));
+            assert!(labels.contains(&"終局検定"));
+            assert!(!labels.contains(&"数量積算"));
         }
         assert_eq!(app.core.log.entries.len(), log);
         assert!(app.core.scoped.last_error.is_none());
         assert_eq!(app.input_reference(), generation);
-        app.ui.view.design_view = DesignView::Quantities;
-        let output = frame(&ctx, &mut app, vec![]);
-        click(&ctx, &mut app, &output, "明細");
-        assert_eq!(
-            app.ui.view.quantity_view.grouping,
-            crate::quantity_view::QuantityGrouping::Detail
-        );
-        let output = frame(&ctx, &mut app, vec![]);
-        let copied = click(&ctx, &mut app, &output, "📋 クリップボードへコピー");
-        assert!(copied.platform_output.commands.iter().any(|c|matches!(c,egui::OutputCommand::CopyText(text) if text==&crate::summary::build_quantity_csv(&app.core.model))));
         assert_eq!(bytes(&app.core.model), before);
         assert_eq!(bytes(&app.core.analysis_cfg), cfg);
         assert_eq!(app.core.log.entries.len(), log);

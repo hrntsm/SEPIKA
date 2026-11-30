@@ -129,7 +129,6 @@ pub struct RecordedCalculationInput {
 
 #[derive(Clone, Debug)]
 pub enum RecordedSettings {
-    Quantity,
     Analysis {
         kind: ResultInputKey,
         cfg: Box<AnalysisSettings>,
@@ -385,7 +384,6 @@ impl App {
             &bincode::serialize(&(
                 sepika_job::weight_preparation::weight_input_key(model, model.mass_method),
                 &model.axes,
-                &model.quantity_cfg,
                 &model.combinations,
                 member_ids,
                 self.core.analysis_cfg,
@@ -1614,28 +1612,28 @@ impl App {
             return;
         };
         let current = self.input_reference();
-        let model = &input.model;
         let mut open = true;
         let mut edit_current = false;
         let mut move_to_current = false;
         let window = egui::Window::new(title).open(&mut open).show(ctx, |ui| {
             ui.strong("読み取り専用・計算時の計算用入力");
-            if matches!(input.settings, RecordedSettings::Quantity) {
-                ui.label(format!("数量設定: 壁筋仮定径 {} mm / 定着係数 {} 径倍", model.quantity_cfg.assumed_wall_bar_dia, model.quantity_cfg.anchorage_dia_factor));
-                ui.label(format!("小梁主筋比 {} / 小梁スターラップ比 {} / 床の鉄筋比 {}（コンクリート体積比・無次元）", model.quantity_cfg.beam_main_ratio, model.quantity_cfg.beam_stirrup_ratio, model.quantity_cfg.slab_rebar_ratio));
-            } else {
-                ui.label("通り・数量・保存波形設定等を含む完全な編集モデルは取得不能です。");
-            }
+            ui.label("通り・保存波形設定等を含む完全な編集モデルは取得不能です。");
             ui.label("現在の編集入力とは独立した、結果生成時の入力です。");
             Self::recorded_settings_ui(ui, &input.settings);
             egui::ScrollArea::vertical()
                 .max_height(450.0)
                 .show(ui, |ui| Self::recorded_input_contents_ui(ui, input));
-            ui.label(format!("現在表示の入力: 案 {} / 入力世代 {}（編集への移動先は本案です）", current.proposal, current.generation));
+            ui.label(format!(
+                "現在表示の入力: 案 {} / 入力世代 {}（編集への移動先は本案です）",
+                current.proposal, current.generation
+            ));
             if ui.button("元の結果へ戻る（閲覧を閉じる）").clicked() {
                 edit_current = true;
             }
-            if ui.button("現在の本案の入力表へ移動（計算時入力の閲覧は保持）").clicked() {
+            if ui
+                .button("現在の本案の入力表へ移動（計算時入力の閲覧は保持）")
+                .clicked()
+            {
                 move_to_current = true;
             }
         });
@@ -1662,33 +1660,6 @@ impl App {
 
     pub(crate) fn recorded_input_contents_ui(ui: &mut egui::Ui, input: &RecordedCalculationInput) {
         let model = &input.model;
-        if matches!(input.settings, RecordedSettings::Quantity) {
-            ui.collapsing("数量対象の配置・支持範囲（読み取り専用）", |ui| {
-                for slab in &model.slabs {
-                    ui.label(format!("床板 #{} / 断面 {:?} / 基準階 {:?} / 鉛直偏心 {:?} mm", slab.id.0, slab.plate.section, slab.reference_story, slab.vertical_eccentricity_mm));
-                    ui.label(format!("床板 #{} の支持境界 [mm]: {}", slab.id.0, slab.boundary_coords(model).map_or_else(|| "取得不能".into(), |coords| format!("{coords:?}"))));
-                    if let Some(region) = model.slab_assignment_region(slab.id) { ui.label(format!("床板 #{} の支持部材・材軸区間（無次元）: {:?}", slab.id.0, region.boundary)); }
-                    match model.resolved_slab_placement(slab.id) {
-                        Ok(placement) => { ui.label(format!("床板 #{} の実配置: 上面Z={} mm / 下面Z={} mm / 実厚={} mm / 上面境界 {:?} mm", slab.id.0, placement.top_z_mm, placement.bottom_z_mm, placement.thickness_mm, placement.top_boundary)); }
-                        Err(reason) => { ui.label(format!("床板 #{} の実配置は取得不能: {reason}", slab.id.0)); }
-                    }
-                }
-                for plate in &model.wall_plates {
-                    ui.label(format!("壁版 #{} / 断面 {:?} / 開口面積 {} mm² / 個別開口 {:?}", plate.id.0, plate.section, plate.opening_area, plate.openings));
-                    ui.label(format!("壁版 #{} の境界 [mm]: {}", plate.id.0, plate.boundary_coords(model).map_or_else(|| "取得不能".into(), |coords| format!("{coords:?}"))));
-                    if let Some(region) = model.wall_plate_assignment_region(plate.id) { ui.label(format!("壁版 #{} の支持部材・材軸区間（無次元）: {:?}", plate.id.0, region.boundary)); }
-                }
-                for region in &model.floor_regions { ui.label(format!("床領域 #{} {} / 境界節点 {:?} / 床板 {:?}", region.id.0, region.name, region.boundary, region.slab_ids)); }
-                for region in &model.wall_regions { ui.label(format!("壁領域 #{} {} / 境界節点 {:?} / 壁版 {:?}", region.id.0, region.name, region.boundary, region.wall_plate_ids)); }
-                for member in model.floor_regions.iter().flat_map(|region| &region.secondary_beams).chain(model.wall_regions.iter().flat_map(|region| &region.posts)).chain(&model.unassigned_beams).chain(&model.unassigned_posts) {
-                    ui.label(format!("二次部材 #{} {} / 種別 {:?} / 断面 {:?} / 支持位置 {:?} / 端別XYZ偏心 {:?} mm", member.id.0, member.name, member.kind, member.section, member.ends, member.end_offsets_mm));
-                    ui.label(format!("二次部材 #{} の両端 [mm]: {}", member.id.0, model.secondary_member_end_points(member).map_or_else(|| "取得不能".into(), |coords| format!("{coords:?}"))));
-                    for (role, material) in [("主材料", model.secondary_material(member)), ("主筋", model.secondary_rebar_material(member)), ("せん断補強筋", model.secondary_shear_rebar_material(member))] {
-                        ui.label(material.map_or_else(|| format!("二次部材 #{} / {role}: 未割当・解決不能（形状により対象外の役割を含む）", member.id.0), |material| format!("二次部材 #{} / {role}: #{} {} / Fc={:?} N/mm² / Fy={:?} N/mm²", member.id.0, material.id.0, material.name, material.fc, material.fy)));
-                    }
-                }
-            });
-        }
         ui.collapsing("節点 [mm]", |ui| {
             for node in &model.nodes {
                 ui.label(format!(
@@ -1762,9 +1733,6 @@ impl App {
     fn recorded_settings_ui(ui: &mut egui::Ui, settings: &RecordedSettings) {
         ui.strong("保存された計算条件（読み取り専用）");
         match settings {
-            RecordedSettings::Quantity => {
-                ui.label("数量は表示時の入力から集計しています。解析・検定の成功を意味しません。");
-            }
             RecordedSettings::Analysis {
                 kind,
                 cfg,
@@ -3289,160 +3257,5 @@ mod tests {
             rmp_serde::to_vec_named(&app.core.scoped.results).unwrap(),
             before
         );
-    }
-}
-
-pub(crate) const QUANTITY_EVIDENCE_CONTRACT_VERSION: u32 = 2;
-
-/// 保存結果または対象範囲を固定した数量入力を指す。
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub enum EvidenceReference {
-    Calculation(Box<ResultReference>),
-    Quantity(Box<QuantityEvidenceReference>),
-}
-
-/// 集計時に固定した入力と対象範囲。現在モデルで欠落を補完しない。
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct QuantityEvidenceReference {
-    pub(crate) source: InputReference,
-    pub(crate) model: sepika_core::model::Model,
-    pub(crate) contract: u32,
-    pub(crate) scope: QuantityEvidenceScope,
-    pub(crate) identity: String,
-}
-
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) enum QuantityEvidenceScope {
-    WholeModel,
-    Members(Vec<ElemId>),
-}
-
-impl From<&ResultReference> for EvidenceReference {
-    fn from(reference: &ResultReference) -> Self {
-        Self::Calculation(Box::new(reference.clone()))
-    }
-}
-
-impl From<&EvidenceReference> for EvidenceReference {
-    fn from(reference: &EvidenceReference) -> Self {
-        reference.clone()
-    }
-}
-
-#[cfg(feature = "gui")]
-impl QuantityEvidenceScope {
-    pub(crate) fn label(&self) -> String {
-        match self {
-            Self::WholeModel => "モデル全体".into(),
-            Self::Members(ids) => format!("検討の固定対象 {} 部材", ids.len()),
-        }
-    }
-}
-
-impl QuantityEvidenceReference {
-    #[cfg(feature = "gui")]
-    pub(crate) fn steel_takeoff(&self) -> Result<FixedSteelQuantity, String> {
-        let QuantityEvidenceScope::Members(ids) = &self.scope else {
-            return Err("固定した主架構S造部材の鋼材範囲が必要です".into());
-        };
-        let items =
-            sepika_design_jp::quantity::steel_members::try_compute_steel_members(&self.model, ids)?;
-        if !items
-            .iter()
-            .map(|item| item.volume_m3)
-            .sum::<f64>()
-            .is_finite()
-            || !items
-                .iter()
-                .map(|item| item.steel.weight_t)
-                .sum::<f64>()
-                .is_finite()
-        {
-            return Err("固定対象の鋼材数量合計が有限範囲を超えています".into());
-        }
-        let whole_quantity_error = sepika_design_jp::quantity::try_compute_quantity_takeoff(
-            &self.model,
-            &self.model.quantity_cfg,
-        )
-        .err();
-        Ok(FixedSteelQuantity {
-            items,
-            whole_quantity_error,
-        })
-    }
-    #[cfg(any(feature = "gui", test))]
-    pub(crate) fn takeoff(&self) -> Result<sepika_design_jp::quantity::QuantityTakeoff, String> {
-        let mut takeoff = sepika_design_jp::quantity::try_compute_quantity_takeoff(
-            &self.model,
-            &self.model.quantity_cfg,
-        )?;
-        if let QuantityEvidenceScope::Members(ids) = &self.scope {
-            if ids.is_empty() {
-                return Err("固定対象なし".into());
-            }
-            if ids.iter().any(|id| {
-                self.model.element(*id).is_none()
-                    || !takeoff.items.iter().any(|item| item.elem == Some(*id))
-            }) {
-                return Err("固定対象の数量明細が欠落しています".into());
-            }
-            takeoff
-                .items
-                .retain(|item| item.elem.is_some_and(|id| ids.contains(&id)));
-        }
-        Ok(takeoff)
-    }
-    pub(crate) fn identity(&self) -> String {
-        digest(
-            &bincode::serialize(&(&self.source, &self.model, self.contract, &self.scope))
-                .expect("数量根拠の直列化"),
-        )
-    }
-}
-
-#[cfg(feature = "gui")]
-pub(crate) struct FixedSteelQuantity {
-    pub items: Vec<sepika_design_jp::quantity::steel_members::SteelMemberQuantity>,
-    pub whole_quantity_error: Option<String>,
-}
-
-#[cfg(feature = "gui")]
-impl FixedSteelQuantity {
-    pub fn volume_m3(&self) -> f64 {
-        self.items.iter().map(|item| item.volume_m3).sum()
-    }
-}
-
-impl App {
-    #[cfg(any(feature = "gui", test))]
-    pub(crate) fn member_quantity_evidence_reference(
-        &self,
-        mut members: Vec<ElemId>,
-    ) -> QuantityEvidenceReference {
-        members.sort_by_key(|id| id.0);
-        members.dedup();
-        self.build_quantity_evidence_reference(QuantityEvidenceScope::Members(members))
-    }
-
-    /// 現在表示の入力とモデル全体の集計対象を同時に固定する。
-    pub fn quantity_evidence_reference(&self) -> EvidenceReference {
-        EvidenceReference::Quantity(Box::new(
-            self.build_quantity_evidence_reference(QuantityEvidenceScope::WholeModel),
-        ))
-    }
-
-    fn build_quantity_evidence_reference(
-        &self,
-        scope: QuantityEvidenceScope,
-    ) -> QuantityEvidenceReference {
-        let mut quantity = QuantityEvidenceReference {
-            source: self.input_reference(),
-            model: self.core.model.clone(),
-            contract: QUANTITY_EVIDENCE_CONTRACT_VERSION,
-            scope,
-            identity: String::new(),
-        };
-        quantity.identity = quantity.identity();
-        quantity
     }
 }

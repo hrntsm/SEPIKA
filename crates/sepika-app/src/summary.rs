@@ -374,8 +374,6 @@ pub fn build_report_csv(app: &App) -> String {
         }
     }
 
-    out.push_str(&build_quantity_csv(model));
-
     {
         let (floors, walls) = model.unset_plate_assignment_regions();
         if !floors.is_empty() || !walls.is_empty() {
@@ -1178,144 +1176,6 @@ pub fn build_preparation_csv(app: &App) -> String {
         }
     }
 
-    out
-}
-
-/// 数量積算の CSV 文字列を生成する（GUI 非依存）。
-///
-/// 部位別の概算数量
-/// （[`sepika_design_jp::quantity::try_compute_quantity_takeoff`]）を、
-/// 部位別・階別・鉄骨種類別・鉄筋径別・明細・注記のセクションに整形する。
-pub fn build_quantity_csv(model: &Model) -> String {
-    use sepika_design_jp::quantity::{try_compute_quantity_takeoff, QuantityTotals};
-    fn subtotal(out: &mut String, name: &str, t: &QuantityTotals) {
-        out.push_str(&format!(
-            "{},{:.3},{:.2},{:.6},{:.4},{:.1},{},{}\n",
-            csv_cell(name),
-            t.concrete_m3,
-            t.formwork_m2,
-            t.rebar_t,
-            t.steel_t,
-            t.rebar_joints,
-            t.rebar_status().label(),
-            csv_cell(
-                &t.rebar_issues
-                    .iter()
-                    .map(|i| i.description())
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            )
-        ));
-    }
-    let q = match try_compute_quantity_takeoff(model, &model.quantity_cfg) {
-        Ok(q) => q,
-        Err(reason) => return format!("[数量積算 未算定]\n理由\n{}\n", csv_cell(&reason)),
-    };
-    let mut out = String::new();
-    for (heading, rows) in [
-        (
-            "部位別",
-            q.totals_by_category()
-                .into_iter()
-                .map(|(k, t)| (k.label().to_string(), t))
-                .collect::<Vec<_>>(),
-        ),
-        ("階別", q.totals_by_story()),
-        (
-            "構造別",
-            q.totals_by_structure()
-                .into_iter()
-                .map(|(k, t)| (k.label().to_string(), t))
-                .collect(),
-        ),
-    ] {
-        out.push_str(&format!("\n[数量積算 {heading}]\n分類,コンクリート[m3],型枠[m2],鉄筋[t],鉄骨[t],鉄筋継手[個所],鉄筋状態,未算定理由\n"));
-        for (key, t) in rows {
-            subtotal(&mut out, &key, &t);
-        }
-    }
-    out.push_str("\n[数量積算 全体]\n分類,コンクリート[m3],型枠[m2],鉄筋[t],鉄骨[t],鉄筋継手[個所],鉄筋状態,未算定理由\n");
-    let totals = q.totals();
-    subtotal(&mut out, "合計", &totals);
-    out.push_str("\n[数量積算 鉄骨種類別]\n断面,長さ[m],重量[t]\n");
-    for s in q.steel_by_section() {
-        out.push_str(&format!(
-            "{},{:.2},{:.3}\n",
-            csv_cell(&s.section_name),
-            s.length_m,
-            s.weight_t
-        ));
-    }
-    out.push_str("\n[数量積算 鉄筋径別]\n呼び径,長さ[m],重量[t],鉄筋状態\n");
-    for (dia, len, w) in q.rebar_by_dia() {
-        out.push_str(&format!(
-            "{dia},{len:.6},{w:.6},{}\n",
-            totals.rebar_status().label()
-        ));
-    }
-    out.push_str("\n[数量積算 明細]\nID,壁版ID,断面ID,階,部位,構造,符号,コンクリート[m3],型枠[m2],鉄筋[t],鉄骨[t],鉄筋継手[個所],鉄筋状態,未算定理由\n");
-    for it in &q.items {
-        let id = it
-            .elem
-            .map(|e| e.0.to_string())
-            .or_else(|| it.slab.map(|s| format!("S{}", s.0)))
-            .or_else(|| it.secondary.map(|s| format!("SM{}", s.0)))
-            .unwrap_or_default();
-        out.push_str(&format!(
-            "{},{},{},{},{},{},{},{:.3},{:.2},{:.6},{:.4},{:.1},{},{}\n",
-            id,
-            it.wall_plate.map(|i| i.0.to_string()).unwrap_or_default(),
-            it.section.map(|i| i.0.to_string()).unwrap_or_default(),
-            csv_cell(&it.story),
-            it.category.label(),
-            it.structure.label(),
-            csv_cell(&it.label),
-            it.concrete_m3,
-            it.formwork_m2,
-            it.rebar_weight_t(),
-            it.steel_weight_t(),
-            it.rebar_joints,
-            it.rebar_status().label(),
-            csv_cell(
-                &it.rebar_issues
-                    .iter()
-                    .map(|i| i.description())
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            )
-        ));
-    }
-    out.push_str(
-        "\n[数量積算 鉄筋方向別]\n要素ID,壁版ID,断面ID,方向,呼び径[mm],長さ[m],重量[t],状態,理由\n",
-    );
-    for it in &q.items {
-        let ids = format!(
-            "{},{},{}",
-            it.elem.map(|i| i.0.to_string()).unwrap_or_default(),
-            it.wall_plate.map(|i| i.0.to_string()).unwrap_or_default(),
-            it.section.map(|i| i.0.to_string()).unwrap_or_default()
-        );
-        for r in &it.rebar {
-            out.push_str(&format!(
-                "{ids},{},{},{:.6},{:.6},算定済み概算,\n",
-                r.usage.label(),
-                r.dia.map(|d| d.to_string()).unwrap_or_default(),
-                r.total_length_m,
-                r.weight_t
-            ));
-        }
-        for i in &it.rebar_issues {
-            out.push_str(&format!(
-                "{ids},{},,,,未算定,{}\n",
-                i.usage.label(),
-                csv_cell(&i.description())
-            ));
-        }
-    }
-    out.push_str("\n[数量積算 注記]\n");
-    for n in &q.notes {
-        out.push_str(&format!("{}\n", csv_cell(n)));
-    }
     out
 }
 
@@ -2563,7 +2423,7 @@ mod tests {
                 && line.contains("上下に柱が1本ずつある標準形式の対象外")),
             "{csv}"
         );
-        assert!(csv.contains("[数量積算 部位別]"));
+        assert!(!csv.contains("[数量積算"));
     }
 
     /// 未設定の割当領域があるとき、CSV レポートに件数と対象 ID を記載する。
@@ -2614,18 +2474,6 @@ mod tests {
         assert!(csv.contains("[未設定の割当領域]"), "{csv}");
         assert!(csv.contains("床板 未設定件数,1"), "{csv}");
         assert!(csv.contains("床板 対象ID,R0"), "{csv}");
-    }
-
-    #[test]
-    fn test_quantity_csv_from_sample_model() {
-        let model = crate::sample::portal_frame();
-        let csv = build_quantity_csv(&model);
-        assert!(csv.contains("[数量積算 部位別]"), "{csv}");
-        assert!(csv.contains("柱"), "{csv}");
-        assert!(csv.contains("大梁"), "{csv}");
-        assert!(csv.contains("合計"), "{csv}");
-        assert!(csv.contains("[数量積算 明細]"));
-        assert!(csv.contains("[数量積算 注記]"));
     }
 
     #[test]

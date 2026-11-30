@@ -1,5 +1,5 @@
 use super::{projection::*, *};
-use references::{EvidenceReference, ReferenceTarget};
+use references::{ReferenceTarget, ResultReference};
 
 fn check_counts_label(
     scope: &str,
@@ -38,9 +38,6 @@ struct Entry {
     run_time: Option<SystemTime>,
     retained_run: Option<usize>,
     case_evidence: Vec<ReferencedResult>,
-    volume: Result<f64, String>,
-    whole_quantity_error: Option<String>,
-    quantity: references::QuantityEvidenceReference,
     cases: Vec<ResultInputKey>,
     failures: Vec<String>,
 }
@@ -111,20 +108,6 @@ impl Entry {
                 "未計算".into(),
             )
         };
-        let quantity = app.member_quantity_evidence_reference(fixed.to_vec());
-        let steel = quantity.steel_takeoff();
-        let whole_quantity_error = steel
-            .as_ref()
-            .ok()
-            .and_then(|q| q.whole_quantity_error.clone());
-        let volume = steel.and_then(|q| {
-            let value = q.volume_m3();
-            if value.is_finite() {
-                Ok(value)
-            } else {
-                Err("数量が不正です".into())
-            }
-        });
         let cases: Vec<_> = app
             .core
             .model
@@ -177,9 +160,6 @@ impl Entry {
             run_time: run.map(|run| run.created),
             retained_run,
             case_evidence: run.map(|r| r.comparison_checks.clone()).unwrap_or_default(),
-            volume,
-            whole_quantity_error,
-            quantity,
             cases,
             failures,
         }
@@ -233,7 +213,7 @@ pub(in crate::app) struct ComparisonView {
     deform_scale: f64,
     comparable: Vec<bool>,
     differences: Vec<Vec<String>>,
-    displacements: Vec<Result<(f64, EvidenceReference), String>>,
+    displacements: Vec<Result<(f64, ResultReference), String>>,
     impacts: Vec<Vec<MemberImpact>>,
     confirmation: Option<adoption::Confirmation>,
     reason: String,
@@ -558,23 +538,10 @@ impl ComparisonView {
 
             for (p, entry) in self.entries.iter().enumerate() {
                 ui.separator(); ui.strong(&entry.name); ui.label(&entry.state);
-                ui.label(if entry.current { "数量の集計元: 保持した計算の準備後入力" } else { "数量の集計元: 表示中の固定入力（未計算または古い履歴。解析・検定成功とは別）" });
                 for difference in &self.differences[p] { ui.colored_label(crate::theme::WARN_TEXT, difference); }
                 let compatible = self.comparable[p];
                 ui.label(if compatible { "支点・ユーザー入力荷重・解析／検定設定・対象・ケース定義集合: 基準案と一致" } else { "条件・対象・ケース集合の不一致、未計算、失敗または古い結果: 差・悪化・新規NGを判定しません" });
                 ui.label(format!("計算開始時入力世代 {} / 案 {}", entry.input.references.generation, entry.input.references.proposal));
-                ui.horizontal(|ui| {
-                    match &entry.volume {
-                        Ok(value) => {
-                            let delta = if compatible { self.entries[0].volume.as_ref().ok().map(|b| format!(" / 案−基準 {:+.6} m³", value-b)).unwrap_or_default() } else { String::new() };
-                            if ui.button(format!("固定対象 {} 部材の鋼材体積 {value:.6} m³{delta} / 根拠", self.fixed.len())).clicked() { evidence = Some(EvidenceReference::Quantity(Box::new(entry.quantity.clone()))); }
-                        }
-                        Err(reason) => { ui.label(format!("対象鋼材体積: {reason}")); }
-                    }
-                    if let Some(reason)=&entry.whole_quantity_error {
-                        ui.label(format!("全体数量は未算定: {reason}。上記は固定対象の鋼材のみです"));
-                    }
-                });
                 match &self.displacements[p] {
                     Ok((value, reference)) => {
                         let delta = if compatible { self.displacements[0].as_ref().ok().map(|(base, _)| format!(" / 案−基準 {:+.6} mm", value-base)).unwrap_or_default() } else { String::new() };
@@ -595,7 +562,7 @@ impl ComparisonView {
                             ui.label(format!("固定対象 最大検定比 案−基準 {:+.6} / {}", max.ratio.unwrap()-base.ratio.unwrap(), if max.case != base.case {"支配ケース変更（集合・定義は同じ）"} else {"支配ケースは同じ"}));
                         }
                     } else { ui.label("固定対象の条件・項目・評価範囲不一致または未評価のため差は比較しません"); }
-                    if ui.button(format!("固定対象の算定済み範囲最大 {:.6} / {} / {} / xi {} / 支配項目 {} / 根拠", max.ratio.unwrap(), max.case, target_label(max.target), value_label(max.position), governing_label(max))).clicked() { target=max.target; evidence=max.evidence.as_ref().map(Into::into); }
+                    if ui.button(format!("固定対象の算定済み範囲最大 {:.6} / {} / {} / xi {} / 支配項目 {} / 根拠", max.ratio.unwrap(), max.case, target_label(max.target), value_label(max.position), governing_label(max))).clicked() { target=max.target; evidence=max.evidence.clone(); }
                 } else { ui.label("固定対象の最大検定比: 対象なし・未計算・未検定・欠落"); }
                 ui.strong("今回実行した主架構検定全体");
                 let summary = summarize(selected.iter().copied());
@@ -609,7 +576,7 @@ impl ComparisonView {
                         }
                     }
                     if ui.button(format!("算定済み範囲の最大 {:.6} / {} / {} / 位置 {} / 支配項目 {} / 根拠", max.ratio.unwrap(), max.case, target_label(max.target), value_label(max.position), governing_label(&max))).clicked() {
-                        evidence = max.evidence.as_ref().map(Into::into); target = max.target;
+                        evidence = max.evidence.clone(); target = max.target;
                     }
                 } else { ui.label("最大検定比: 未計算・欠落・未検定（0や合格にはしません）"); }
                 for reason in &entry.failures { ui.colored_label(crate::theme::WARN_TEXT, reason); }
@@ -623,18 +590,18 @@ impl ComparisonView {
                         ui.label(format!("変更外 部材×ケース全位置最大 / {} / Δ比 {} / {} / 未検定 基準{}・案{}", row_label(&impact.after), value_label(impact.difference), state, impact.skipped_before, impact.skipped_after));
                         ui.horizontal_wrapped(|ui| {
                             if let Some(base) = &impact.before {
-                                if ui.button(format!("{before} / 基準の根拠")).clicked() { target=base.target; evidence=base.evidence.as_ref().map(Into::into); }
+                                if ui.button(format!("{before} / 基準の根拠")).clicked() { target=base.target; evidence=base.evidence.clone(); }
                             } else { ui.label(&before); }
-                            if ui.button(format!("案 {:.6} (xi {} / {}) / 案の根拠", impact.after.ratio.unwrap(), value_label(impact.after.position), governing_label(&impact.after))).clicked() { target=impact.after.target; evidence=impact.after.evidence.as_ref().map(Into::into); }
+                            if ui.button(format!("案 {:.6} (xi {} / {}) / 案の根拠", impact.after.ratio.unwrap(), value_label(impact.after.position), governing_label(&impact.after))).clicked() { target=impact.after.target; evidence=impact.after.evidence.clone(); }
                         });
                     }
                     for (row, delta, ng) in worsening(&self.entries[0].rows, selected.iter().copied(), &self.fixed) {
-                        if ui.button(format!("変更外 位置別（xi一致）{} / Δ比 {delta:+.6} / {} / 移動・根拠", row_label(row), if ng {"新規NG"} else {"悪化"})).clicked() { target = row.target; evidence = row.evidence.as_ref().map(Into::into); }
+                        if ui.button(format!("変更外 位置別（xi一致）{} / Δ比 {delta:+.6} / {} / 移動・根拠", row_label(row), if ng {"新規NG"} else {"悪化"})).clicked() { target = row.target; evidence = row.evidence.clone(); }
                     }
                 }
                 ui.collapsing(format!("{} の未検定・集計対象行", entry.name), |ui| {
                     for row in &selected {
-                        if ui.button(format!("{} / {} / {}", row_label(row), row.ratio.map_or_else(|| "未検定".into(), |r| format!("{r:.6}")), row.reason)).clicked() { target = row.target; evidence = row.evidence.as_ref().map(Into::into); }
+                        if ui.button(format!("{} / {} / {}", row_label(row), row.ratio.map_or_else(|| "未検定".into(), |r| format!("{r:.6}")), row.reason)).clicked() { target = row.target; evidence = row.evidence.clone(); }
                     }
                 });
                 ui.collapsing(format!("{} の断面変更（表示中の計算時入力）", entry.name), |ui| {
@@ -882,9 +849,8 @@ mod tests {
         for entry in &view.entries {
             let summary = summarize(&entry.rows);
             println!(
-                "{} volume={:?} max={:?} counts=({},{},{}) failures={:?}",
+                "{} max={:?} counts=({},{},{}) failures={:?}",
                 entry.name,
-                entry.volume,
                 summary
                     .maximum
                     .as_ref()
@@ -919,7 +885,6 @@ mod tests {
         loaded.open_project_from(path.clone());
         assert!(loaded.core.scoped.last_error.is_none());
         let restored = ComparisonView::new(&loaded, 0).unwrap();
-        assert_eq!(restored.entries[1].volume, view.entries[1].volume);
         assert_eq!(restored.entries[1].rows, view.entries[1].rows);
         println!("fixture={}", path.display());
     }
@@ -1000,8 +965,6 @@ mod tests {
         let old_run = view.entries[1].retained_run.unwrap();
         let original = rmp_serde::to_vec_named(&app.studies.items[0].runs[old_run]).unwrap();
         let input = rmp_serde::to_vec_named(&view.entries[1].input).unwrap();
-        let quantity = view.entries[1].quantity.identity.clone();
-        let volume = view.entries[1].volume.clone();
         let rows = view.entries[1].rows.clone();
         let old_displacement = app.studies.items[0].runs[old_run]
             .results
@@ -1045,8 +1008,6 @@ mod tests {
             rmp_serde::to_vec_named(&view.entries[1].input).unwrap(),
             input
         );
-        assert_eq!(view.entries[1].quantity.identity, quantity);
-        assert_eq!(view.entries[1].volume, volume);
         assert_eq!(view.entries[1].rows, rows);
         assert_eq!(view.displacements[1].as_ref().unwrap().0, old_displacement);
         assert!(!view.comparable[1]);
@@ -1072,8 +1033,6 @@ mod tests {
             refreshed.entries[1].app.core.model.elements[2].section,
             Some(SectionId(1))
         );
-        assert_ne!(refreshed.entries[1].quantity.identity, quantity);
-        assert_ne!(refreshed.entries[1].volume, volume);
         assert_ne!(refreshed.entries[1].rows, rows);
         assert_eq!(
             refreshed.displacements[1].as_ref().unwrap().0,

@@ -1,6 +1,6 @@
 # 固定したS造部材の鋼材数量と全体数量の算定状態を分離する
 
-Status: accepted
+Status: superseded by ADR-0187
 
 ## 判断
 
@@ -19,5 +19,5 @@ Status: accepted
 ## 関連
 
 - [検討比較の根拠](0091-study-comparison-evidence.md)
-- [数量積算の算定式](../../docs/calc_basis/10_数量積算/01_数量積算の算定式.md)
+- [数量積算の算定式](https://github.com/hrntsm/SEPIKA/blob/46ea44bf8d5a45357837f1bca7eb3df3a4812332/docs/calc_basis/10_数量積算/01_数量積算の算定式.md)
 - [一連操作の確認記録](../v_and_v/図表検討一連操作_Issue985_確認記録.md)
