@@ -100,7 +100,7 @@ pub enum ResultsView {
     LumpedMass,
 }
 
-/// 設計タブ内の切替（検定表・終局検定表・MN相関曲面ビュー・数量積算）。
+/// 設計タブ内の切替（検定表・終局検定表・MN相関曲面ビュー）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum DesignView {
     #[default]
@@ -108,8 +108,6 @@ pub enum DesignView {
     /// 終局検定（終局せん断・付着余裕度）。
     Ultimate,
     MnSurface,
-    /// 数量積算（部位別の概算数量）。
-    Quantities,
 }
 
 /// ナビゲータ（左ペイン）。階/部材群/ケース系の選択状態。
@@ -1438,9 +1436,6 @@ pub struct UiViewState {
     /// 架構作成ウィザード（`ファイル > 新規（架構ウィザード）…`）の入力状態。
     #[cfg(feature = "gui")]
     pub frame_wizard: crate::frame_wizard::FrameWizardState,
-    /// 設計タブ「数量積算」ビューの状態（集計単位の切替）
-    #[cfg(feature = "gui")]
-    pub quantity_view: crate::quantity_view::QuantityViewState,
     /// 下ドック「準備計算」タブの状態（表示切替）
     #[cfg(feature = "gui")]
     pub prep_view: crate::prep_view::PrepViewState,
@@ -1487,8 +1482,6 @@ impl Default for UiViewState {
             pending_wave_register: None,
             #[cfg(feature = "gui")]
             frame_wizard: crate::frame_wizard::FrameWizardState::default(),
-            #[cfg(feature = "gui")]
-            quantity_view: crate::quantity_view::QuantityViewState::default(),
             #[cfg(feature = "gui")]
             prep_view: crate::prep_view::PrepViewState::default(),
         }
@@ -2487,9 +2480,6 @@ pub(crate) mod rc_wall_side_column_tests;
 mod time_history_restart_tests;
 #[cfg(test)]
 mod vibration_ownership_tests;
-
-#[cfg(all(test, feature = "gui"))]
-mod nonnodal_quantity_acceptance_tests;
 
 #[cfg(all(test, feature = "gui"))]
 mod beam_placement_tests;

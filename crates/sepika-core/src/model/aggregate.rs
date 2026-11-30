@@ -52,9 +52,6 @@ pub struct Model {
     pub lumped_skeleton_intervals: Vec<LumpedSkeletonInterval>,
     #[serde(default)]
     pub post_design_inputs: Vec<PostDesignInput>,
-    /// 数量積算専用の設定。解析・検定の計算入力には含めない。
-    #[serde(default)]
-    pub quantity_cfg: QuantityCfg,
     pub nodes: Vec<Node>,
     pub elements: Vec<ElementData>,
     pub sections: Vec<Section>,
@@ -964,7 +961,7 @@ impl Model {
             })
     }
 
-    /// 通り芯・保存波形設定・数量設定・層間変形角の参考比較設定を除いた計算入力照合用モデルを返す。
+    /// 通り芯・保存波形設定・層間変形角の参考比較設定を除いた計算入力照合用モデルを返す。
     pub fn calculation_model(&self) -> Self {
         let mut model = self.clone();
         for sm in model
@@ -991,7 +988,6 @@ impl Model {
         for slab in &mut model.slabs {
             slab.plate.top_reinforcement = None;
         }
-        model.quantity_cfg = QuantityCfg::default();
         model.stress_cfg.drift_limit_denom = StressAnalysisCfg::default().drift_limit_denom;
         model.vibration_cases.clear();
         model.lumped_vibration_cases.clear();
@@ -1002,7 +998,6 @@ impl Model {
         self.lumped_skeleton_intervals == other.lumped_skeleton_intervals
             && self.post_design_inputs == other.post_design_inputs
             && self.secondary_beam_bolts == other.secondary_beam_bolts
-            && self.quantity_cfg == other.quantity_cfg
             && self.nodes == other.nodes
             && self.elements == other.elements
             && self.sections == other.sections

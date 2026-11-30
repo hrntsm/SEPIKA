@@ -1,6 +1,6 @@
 use super::super::tests::{app, assign, wait};
 use super::{projection::*, *};
-use references::{EvidenceReference, ReferenceTarget};
+use references::ReferenceTarget;
 
 pub(in crate::app::study) fn computed() -> App {
     compute(app())
@@ -28,7 +28,7 @@ fn compute(mut app: App) -> App {
 }
 
 #[test]
-fn fixed_volume_signed_displacement_and_every_case_design_match_normal_results_and_roundtrip() {
+fn signed_displacement_and_every_case_design_match_normal_results_and_roundtrip() {
     let mut app = computed();
     let fixed = fixed_members(&app.studies.items[0]);
     assert_eq!(fixed, [ElemId(2)]);
@@ -38,17 +38,6 @@ fn fixed_volume_signed_displacement_and_every_case_design_match_normal_results_a
             &run.prepared,
             run.results.as_ref().unwrap(),
             run.last_static,
-        );
-        let quantity = source.member_quantity_evidence_reference(fixed.clone());
-        let takeoff = quantity.takeoff().unwrap();
-        assert_eq!(takeoff.items.len(), 1);
-        let section = run.input.model.element(ElemId(2)).unwrap().section.unwrap();
-        let expected_m3 = run.input.model.section(section).unwrap().area * 6000.0 / 1e9;
-        assert!(
-            (takeoff.totals().steel_t / sepika_core::units::STEEL_UNIT_WEIGHT_TAKEOFF_T_M3
-                - expected_m3)
-                .abs()
-                < 1e-12
         );
         assert!(same_conditions(
             &app.studies.items[0].baseline,
@@ -103,9 +92,6 @@ fn fixed_volume_signed_displacement_and_every_case_design_match_normal_results_a
             let (value, reference) =
                 displacement(&source, StaticKey::Combo(i), NodeId(3), 0).unwrap();
             assert_eq!(value, result.disp[3][0]);
-            let EvidenceReference::Calculation(reference) = reference else {
-                panic!()
-            };
             assert_eq!(reference.kind, ResultInputKey::Combo(name.clone()));
         }
         let key = StaticKey::Case(StaticCaseKey::User(LoadCaseId(0)));
@@ -121,9 +107,6 @@ fn fixed_volume_signed_displacement_and_every_case_design_match_normal_results_a
                 .1
                 .disp[3][2]
         );
-        let EvidenceReference::Calculation(reference) = reference else {
-            panic!()
-        };
         assert_eq!(reference.display.direction.as_deref(), Some("Z"));
         assert_eq!(reference.display.unit.as_deref(), Some("mm"));
         let (zero, _) = displacement(&source, key, NodeId(0), 2).unwrap();
@@ -131,28 +114,12 @@ fn fixed_volume_signed_displacement_and_every_case_design_match_normal_results_a
         assert!(displacement(&source, key, NodeId(999), 0).is_err());
     }
     assert_eq!(before, bincode::serialize(&app.saved_studies()).unwrap());
-    let run = &app.studies.items[0].runs[0];
-    let quantity = result_app(
-        &run.prepared,
-        run.results.as_ref().unwrap(),
-        run.last_static,
-    )
-    .member_quantity_evidence_reference(fixed.clone());
-    app.save_study_quantity_reference(quantity.clone()).unwrap();
-    let before = bincode::serialize(&app.saved_studies()).unwrap();
     let saved: SavedStudies =
         rmp_serde::from_slice(&rmp_serde::to_vec_named(&app.saved_studies()).unwrap()).unwrap();
     let mut loaded = App::default();
     loaded.core.scoped.references.project = app.core.scoped.references.project.clone();
     loaded.restore_studies(saved).unwrap();
     assert_eq!(before, bincode::serialize(&loaded.saved_studies()).unwrap());
-    assert_eq!(
-        loaded.studies.items[0].quantity_evidence[0].identity,
-        quantity.identity
-    );
-    assert!(
-        matches!(&loaded.studies.items[0].quantity_evidence[0].scope, references::QuantityEvidenceScope::Members(ids) if ids == &fixed)
-    );
     for run in &loaded.studies.items[0].runs {
         for evidence in &run.comparison_checks {
             assert!(check_rows(evidence).is_ok());
@@ -348,23 +315,6 @@ fn invalid_design_components_and_stale_or_missing_saved_inputs_never_become_vali
     let mut missing = run.comparison_checks[0].clone();
     missing.bundle.input_records.clear();
     assert!(check_rows(&missing).is_err());
-    let source = result_app(
-        &run.prepared,
-        run.results.as_ref().unwrap(),
-        run.last_static,
-    );
-    assert!(source
-        .member_quantity_evidence_reference(vec![])
-        .takeoff()
-        .is_err());
-    assert!(source
-        .member_quantity_evidence_reference(vec![ElemId(999)])
-        .takeoff()
-        .is_err());
-    let quantity = source.member_quantity_evidence_reference(vec![ElemId(2)]);
-    let mut tampered = quantity.clone();
-    tampered.scope = references::QuantityEvidenceScope::WholeModel;
-    assert_ne!(quantity.identity(), tampered.identity());
 }
 
 #[test]

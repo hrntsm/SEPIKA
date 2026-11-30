@@ -511,6 +511,40 @@ mod tests {
     }
 
     #[test]
+    fn ovika_rejects_removed_quantity_settings_without_losing_structural_input() {
+        let model = make_rich_model();
+        let path = crate::test_util::test_tmp().join("removed-quantity-settings.ovika");
+        save_ovika(&path, &model, OvikaExtras::default()).unwrap();
+        assert!(load_ovika(&path).unwrap().model.eq_ignoring_dofmap(&model));
+
+        let mut legacy = serde_json::to_value(&model).unwrap();
+        assert!(legacy.get("quantity_cfg").is_none());
+        for anchorage_dia_factor in [35.0, 42.0] {
+            legacy["quantity_cfg"] = serde_json::json!({
+                "anchorage_dia_factor": anchorage_dia_factor,
+                "assumed_wall_bar_dia": 10.0,
+                "beam_main_ratio": 0.008,
+                "beam_stirrup_ratio": 0.001,
+                "slab_rebar_ratio": 0.01,
+            });
+            let bytes = rmp_serde::to_vec_named(&legacy).unwrap();
+            let manifest = Manifest {
+                schema_version: CURRENT_SCHEMA_VERSION,
+                units: "internal: N-mm-s".into(),
+                created_by: "legacy-quantity-settings-fixture".into(),
+                entries: vec![crate::manifest::EntryHash {
+                    name: "model.msgpack".into(),
+                    sha256: sha256_of(&bytes),
+                }],
+            };
+            write_zip_with_manifest(&path, &manifest, &bytes);
+            assert!(
+                matches!(load_ovika(&path), Err(IoError::Decode(reason)) if reason.contains("unknown field") && reason.contains("quantity_cfg"))
+            );
+        }
+    }
+
+    #[test]
     fn removed_bearing_element_is_rejected_on_project_load() {
         let path = crate::test_util::test_tmp().join("removed-bearing.ovika");
         let mut value = serde_json::to_value(make_rich_model()).unwrap();

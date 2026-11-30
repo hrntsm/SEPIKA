@@ -544,23 +544,6 @@ pub use wall_misc::*;
 #[cfg(test)]
 mod tests;
 
-/// 数量設定の全置換。解析入力を変更せず、逆操作は以前の数量設定へ戻す。
-pub struct SetQuantityCfg {
-    pub cfg: sepika_core::model::QuantityCfg,
-}
-impl EditCommand for SetQuantityCfg {
-    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let cfg = std::mem::replace(&mut model.quantity_cfg, self.cfg);
-        Box::new(Self { cfg })
-    }
-    fn label(&self) -> &str {
-        "数量設定の変更"
-    }
-    fn affects_calculation(&self) -> bool {
-        false
-    }
-}
-
 /// 層骨格の手動区間の全置換。逆操作は変更前の区間に戻す。
 pub struct SetLumpedSkeletonIntervals {
     pub intervals: Vec<sepika_core::model::LumpedSkeletonInterval>,

@@ -196,7 +196,7 @@ pub(in crate::app::study) fn capture_checks(worker: &App) -> Vec<ReferencedResul
 #[cfg(any(feature = "gui", test))]
 pub(in crate::app::study) mod projection {
     use super::*;
-    use references::{DisplayConditions, EvidenceReference, ReferenceTarget};
+    use references::{DisplayConditions, ReferenceTarget, ResultReference};
 
     pub(in crate::app::study) fn fixed_members(study: &Study) -> Vec<ElemId> {
         let mut members: Vec<_> = study
@@ -308,7 +308,7 @@ pub(in crate::app::study) mod projection {
             differences.push("検定条件・設定が不一致".into());
         }
         if !same_conditions(baseline, input, fixed) {
-            differences.push("断面割当以外の入力・対象・範囲に差があります（上記以外の形状・材料・数量・検定属性を含む）".into());
+            differences.push("断面割当以外の入力・対象・範囲に差があります（上記以外の形状・材料・検定属性を含む）".into());
         }
         differences
     }
@@ -526,7 +526,7 @@ pub(in crate::app::study) mod projection {
         key: StaticKey,
         node: NodeId,
         component: usize,
-    ) -> Result<(f64, EvidenceReference), String> {
+    ) -> Result<(f64, ResultReference), String> {
         if component > 2 {
             return Err("全体座標X/Y/Zの並進成分を指定してください".into());
         }
@@ -579,7 +579,7 @@ pub(in crate::app::study) mod projection {
             &self,
             node: NodeId,
             component: usize,
-        ) -> Result<(f64, EvidenceReference), String> {
+        ) -> Result<(f64, ResultReference), String> {
             let direction = ["X", "Y", "Z"]
                 .get(component)
                 .ok_or("全体座標X/Y/Zの並進成分を指定してください")?;
@@ -609,7 +609,7 @@ pub(in crate::app::study) mod projection {
                         ..Default::default()
                     },
                 )?;
-            Ok((value, (&reference).into()))
+            Ok((value, reference))
         }
     }
 

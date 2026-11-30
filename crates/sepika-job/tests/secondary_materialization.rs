@@ -3,7 +3,7 @@ mod fixture;
 use sepika_core::{ids::*, model::*};
 
 #[test]
-fn unassigned_complete_overlap_stops_transfer_quantity_and_design_without_changing_input() {
+fn unassigned_complete_overlap_stops_transfer_and_design_without_changing_input() {
     for (primary, secondary, expected_count) in [
         (-300.0, 0.0, 1),
         (-300.0, -300.0, 1),
@@ -19,11 +19,6 @@ fn unassigned_complete_overlap_stops_transfer_quantity_and_design_without_changi
                 sepika_load::cascade::solve(&model, |_| 0., true)
                     .unwrap_err()
                     .to_string(),
-                sepika_design_jp::quantity::try_compute_quantity_takeoff(
-                    &model,
-                    &QuantityCfg::default(),
-                )
-                .unwrap_err(),
                 sepika_design_jp::floor::secondary_beam_steel_e_and_ft(
                     &model,
                     &model.unassigned_beams[0],
@@ -110,7 +105,7 @@ fn precheck_reports_unresolved_independent_beam_endpoints() {
 }
 
 #[test]
-fn multistage_secondary_display_offsets_leave_transfer_weight_quantity_and_design_unchanged() {
+fn multistage_secondary_display_offsets_leave_transfer_weight_and_design_unchanged() {
     let mut model = fixture::model();
     model.unassigned_beams.push(SecondaryMember {
         id: SecondaryMemberId(1),
@@ -160,11 +155,6 @@ fn multistage_secondary_display_offsets_leave_transfer_weight_quantity_and_desig
     for offset in [-300.0, 300.0] {
         model.elements[0].end_offsets_mm = [[0.0, 0.0, offset]; 2];
         let baseline_transfer = sepika_load::cascade::solve(&model, |_| 0.003, true).unwrap();
-        let baseline_quantity = sepika_design_jp::quantity::try_compute_quantity_takeoff(
-            &model,
-            &QuantityCfg::default(),
-        )
-        .unwrap();
         let baseline_design = design(&model, &baseline_transfer);
         let baseline_input = model.calculation_model();
         let baseline_weight_input =
@@ -181,20 +171,6 @@ fn multistage_secondary_display_offsets_leave_transfer_weight_quantity_and_desig
             assert_eq!(actual.reactions, expected.reactions);
             assert_eq!(actual.supports, expected.supports);
             assert_eq!(actual.member_loads, expected.member_loads);
-        }
-        let quantity = sepika_design_jp::quantity::try_compute_quantity_takeoff(
-            &model,
-            &QuantityCfg::default(),
-        )
-        .unwrap();
-        assert_eq!(baseline_quantity.items.len(), quantity.items.len());
-        for (expected, actual) in baseline_quantity.items.iter().zip(&quantity.items) {
-            assert_eq!(actual.elem, expected.elem);
-            assert_eq!(actual.secondary, expected.secondary);
-            assert_eq!(actual.concrete_m3, expected.concrete_m3);
-            assert_eq!(actual.formwork_m2, expected.formwork_m2);
-            assert_eq!(actual.steel_weight_t(), expected.steel_weight_t());
-            assert_eq!(actual.rebar_weight_t(), expected.rebar_weight_t());
         }
         assert_eq!(baseline_design, design(&model, &transfer));
         assert!(model
@@ -214,7 +190,7 @@ fn multistage_secondary_display_offsets_leave_transfer_weight_quantity_and_desig
 mod post_fixture;
 
 #[test]
-fn post_xyz_display_offsets_preserve_gravity_local_lateral_design_quantity_and_mass_input() {
+fn post_xyz_display_offsets_preserve_gravity_local_lateral_design_and_mass_input() {
     let baseline = post_fixture::steel_post_model();
     let mut shifted = baseline.clone();
     shifted.wall_regions[0].posts[0].end_offsets_mm =
@@ -266,21 +242,6 @@ fn post_xyz_display_offsets_preserve_gravity_local_lateral_design_quantity_and_m
         sepika_job::weight_preparation::weight_input_key(&baseline, baseline.mass_method),
         sepika_job::weight_preparation::weight_input_key(&shifted, shifted.mass_method)
     );
-    let quantity = |m: &Model| {
-        sepika_design_jp::quantity::try_compute_quantity_takeoff(m, &QuantityCfg::default())
-            .unwrap()
-    };
-    let expected = quantity(&baseline);
-    let actual = quantity(&shifted);
-    assert_eq!(expected.items.len(), actual.items.len());
-    for (expected, actual) in expected.items.iter().zip(&actual.items) {
-        assert_eq!(actual.elem, expected.elem);
-        assert_eq!(actual.secondary, expected.secondary);
-        assert_eq!(actual.concrete_m3, expected.concrete_m3);
-        assert_eq!(actual.formwork_m2, expected.formwork_m2);
-        assert_eq!(actual.steel_weight_t(), expected.steel_weight_t());
-        assert_eq!(actual.rebar_weight_t(), expected.rebar_weight_t());
-    }
 }
 
 #[test]

@@ -3314,10 +3314,10 @@ mod capacity_issue_tests {
         if let Some(SectionShape::RcWall { ps, .. }) = model.sections[0].shape.as_mut() {
             *ps = 0.02;
         }
-        let changed_quantity_ratio = build(&model);
-        assert_eq!(first.column.a, changed_quantity_ratio.column.a);
-        assert_eq!(first.column.iz, changed_quantity_ratio.column.iz);
-        assert_eq!(first.shear_k0, changed_quantity_ratio.shear_k0);
+        let changed_minimum_ratio = build(&model);
+        assert_eq!(first.column.a, changed_minimum_ratio.column.a);
+        assert_eq!(first.column.iz, changed_minimum_ratio.column.iz);
+        assert_eq!(first.shear_k0, changed_minimum_ratio.shear_k0);
         if let Some(SectionShape::RcWall { pwv_ratio, .. }) = model.sections[0].shape.as_mut() {
             *pwv_ratio = Some(0.002);
         }

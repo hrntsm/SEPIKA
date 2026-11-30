@@ -197,40 +197,12 @@ fn representative_manual_study_retains_three_completed_runs() {
                 }
             }
         }
-        let whole_quantity_error = sepika_design_jp::quantity::try_compute_quantity_takeoff(
-            &run.prepared.model,
-            &run.prepared.model.quantity_cfg,
-        )
-        .unwrap_err();
-        assert!(whole_quantity_error.contains("基礎梁の型枠対象側面"));
-        let quantity = sepika_design_jp::quantity::steel_members::try_compute_steel_members(
-            &run.prepared.model,
-            &[target],
-        )
-        .unwrap();
-        let steel = &quantity[0].steel;
-        assert_eq!(steel.length_m, 4.0);
         let section = run
             .prepared
             .model
             .section(run.prepared.model.elements[target.index()].section.unwrap())
             .unwrap();
-        let Some(sepika_core::section_shape::SectionShape::SteelH {
-            height,
-            width,
-            web_thick,
-            flange_thick,
-            root_r: Some(root_r),
-        }) = section.shape
-        else {
-            panic!("固定した圧延H形断面")
-        };
-        let area_mm2 = 2.0 * width * flange_thick
-            + (height - 2.0 * flange_thick) * web_thick
-            + (4.0 - std::f64::consts::PI) * root_r.powi(2);
-        let volume_m3 = steel.weight_t / sepika_core::units::STEEL_UNIT_WEIGHT_TAKEOFF_T_M3;
-        assert!((volume_m3 - area_mm2 * 4000.0 / 1e9).abs() < 1e-10);
-        observations.push(serde_json::json!({"proposal":run.proposal_name,"input":run.input.references,"prepared":run.prepared.references,"target":target,"node14_z_mm":z,"steel_volume_m3":volume_m3,"whole_quantity_error":whole_quantity_error,"section":section,"target_checks":target_checks,"whole_member_checks":checks.bundle.member_checks.len(),"notice":run.notice,"error":run.error}));
+        observations.push(serde_json::json!({"proposal":run.proposal_name,"input":run.input.references,"prepared":run.prepared.references,"target":target,"node14_z_mm":z,"section":section,"target_checks":target_checks,"whole_member_checks":checks.bundle.member_checks.len(),"notice":run.notice,"error":run.error}));
         eprintln!(
             "Issue985 {} node14 Z={z:.12} mm, target={} section={:?}, checks={}",
             run.proposal_name,
