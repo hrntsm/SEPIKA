@@ -543,6 +543,7 @@ mod tests {
             ElementKind, ForceRegime, FrameSectionUse, MassMethod, Material, MaterialCategory,
         };
         use sepika_solver::dynamic::lumped_mass::{bending_shear_element, lumped_mass_eigen};
+        use sepika_solver::nonlinear::pushover::PushoverTermination;
         let (mut model, _) = fixture(SeismicDir::X, false, false);
         model.mass_method = MassMethod::LumpedOnly;
         model.materials.push(Material {
@@ -793,7 +794,14 @@ mod tests {
         inp.nonlinear = true;
         inp.po_x = Some(&po);
         let failure = build(inp).unwrap_err().to_string();
-        assert!(failure.contains("第1折点の割線交点が未同定"), "{failure}");
+        assert_eq!(
+            po.termination,
+            PushoverTermination::LambdaCap { lambda: 10.0 }
+        );
+        assert!(
+            failure.contains("元増分解析の終了目標へ未到達"),
+            "{failure}"
+        );
         let mut plastic_frame = model.clone();
         plastic_frame.elements.retain(|e| {
             e.nodes
@@ -805,6 +813,7 @@ mod tests {
         }
         plastic_frame.nodes.truncate(8);
         plastic_frame.stories.truncate(2);
+        plastic_frame.stories[1].seismic_weight = Some(1_000_000.0);
         plastic_frame.constraints.truncate(2);
         plastic_frame.load_cases = sepika_core::model::default_load_cases();
         let generated =
@@ -813,6 +822,7 @@ mod tests {
         let plastic_res =
             sepika_solver::statics::linear::linear_static_once(&plastic_frame, ex_id).unwrap();
         let plastic_po = crate::compute::compute_pushover(plastic_frame.clone(), cfg).unwrap();
+        assert_eq!(plastic_po.termination, PushoverTermination::TargetReached);
         let mut plastic_input = input(&plastic_frame, &plastic_res, SeismicDir::X);
         plastic_input.nonlinear = true;
         plastic_input.po_x = Some(&plastic_po);

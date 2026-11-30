@@ -10,8 +10,8 @@
 
 use sepika_core::ids::ElemId;
 
-/// 増分解析の終了目標。有効化した判定のうち**いずれか**に達した時点で
-/// 変位増分を打ち切る。両方 `None` の場合は荷重制御（λ=1）までで終了する。
+/// 増分解析の終了目標。いずれかの有効な目標へ達した確定ステップで終了する。
+/// 両方 `None` の場合、荷重係数の上限は λ=1。
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PushoverTarget {
     /// 目標最大変位 `[mm]`（頂部＝最上階マスター節点の加力方向変位）。`None` は判定しない。
@@ -57,35 +57,31 @@ impl PushoverTarget {
 }
 
 /// 増分解析の終了理由。崩壊機構の分類（[`MechanismType`]）とは独立。
-///
-/// 複数フェーズ（荷重制御→変位制御）を経る場合は、目標到達が最優先、
-/// それ以外は**最後に実行されたフェーズの終了理由**を記録する。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize, Default)]
 pub enum PushoverTermination {
     /// 終了目標（頂部変位・最大層間変形角）へ到達して終了した。
     TargetReached,
-    /// 荷重制御の λ 上限（段階制御=1、荷重増分のみ+目標有効=10）まで載荷して
-    /// 終了した（目標は未到達）。
+    /// 終了目標に達しないまま荷重係数上限まで載荷した。
     LambdaCap {
         /// 到達した荷重係数。
         lambda: f64,
     },
-    /// 押込みスケジュール（変位制御の上限変位）を
-    /// 完了して終了した（目標判定は未成立）。
-    ScheduleCompleted,
+    /// 目標にも荷重係数上限にも達せず、水平荷重を載荷するステップ数の上限に達した。
+    StepLimit {
+        /// 確定した水平荷重ステップ数。長期荷重の初期載荷を除く。
+        steps: usize,
+        /// 最後に確定した荷重係数。
+        load_factor: f64,
+    },
     /// 増分半減を尽くしても釣合い反復が収束せず打ち切った。
     /// 性能曲線は確定済みの範囲に限られ、耐力ピークへの到達を意味しない。
     NonConvergence {
-        /// 打ち切ったフェーズ（"荷重制御"・"変位制御"）。
-        phase: String,
         /// 打ち切り時点の確定済み荷重係数。
         load_factor: f64,
     },
     /// 接線剛性の数値的な特異性・精度限界により打ち切った。
     /// この終了理由だけでは物理的な機構形成・耐力喪失を判定しない。
     TangentSingular {
-        /// 打ち切ったフェーズ。
-        phase: String,
         /// 打ち切り時点の確定済み荷重係数。
         load_factor: f64,
     },
@@ -95,11 +91,12 @@ pub enum PushoverTermination {
 }
 
 impl PushoverTermination {
-    /// 目標未到達のまま途中で打ち切られたか。
+    /// ステップ数上限または数値的な理由で途中で打ち切られたか。
     pub fn is_premature(&self) -> bool {
         matches!(
             self,
-            PushoverTermination::NonConvergence { .. }
+            PushoverTermination::StepLimit { .. }
+                | PushoverTermination::NonConvergence { .. }
                 | PushoverTermination::TangentSingular { .. }
         )
     }
@@ -111,33 +108,18 @@ impl PushoverTermination {
             PushoverTermination::LambdaCap { lambda } => {
                 format!("荷重係数上限 λ={:.2} まで載荷", lambda)
             }
-            PushoverTermination::ScheduleCompleted => "押込みスケジュール完了".into(),
-            PushoverTermination::NonConvergence { phase, load_factor } => format!(
-                "{}が λ={:.3} で収束不能（目標未到達。Qu 過小評価の可能性）",
-                phase, load_factor
-            ),
-            PushoverTermination::TangentSingular { phase, load_factor } => format!(
-                "{}で λ={:.3} にて接線剛性の数値的な特異性・精度限界により打ち切り",
-                phase, load_factor
+            PushoverTermination::StepLimit { steps, load_factor } => {
+                format!("水平荷重のステップ上限 {steps} に到達（最終確定 λ={load_factor:.3}）")
+            }
+            PushoverTermination::NonConvergence { load_factor } => {
+                format!("荷重増分が収束せず打ち切り（最終確定 λ={load_factor:.3}）")
+            }
+            PushoverTermination::TangentSingular { load_factor } => format!(
+                "接線剛性の数値的な特異性・精度限界により打ち切り（最終確定 λ={load_factor:.3}）"
             ),
             PushoverTermination::Unknown => "終了理由未記録（旧形式の結果）".into(),
         }
     }
-}
-
-/// 増分解析の制御方式。
-///
-/// 既定の段階制御と、比較検証用の荷重増分のみの 2 方式。いずれも外力は
-/// Ai 分布の比例荷重パターン λ·q で共通し、λ の決め方だけが異なる。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum PushoverControl {
-    /// 荷重制御（λ=1 まで）→変位制御の段階切替（既定）。
-    /// 頂部変位が単調に進む釣合い経路を追跡する。耐力ピークへの到達は保証しない。
-    #[default]
-    Phased,
-    /// 荷重増分のみ。変位制御へは移行せず、
-    /// 終了目標が有効な場合は λ=1 を超えて同じ刻みで荷重増分を継続する。
-    LoadOnly,
 }
 
 /// 性能曲線の1点
@@ -350,9 +332,6 @@ pub struct PushoverResult {
     pub qu: f64,
     /// 最終確定ステップの部材別応答。同じ確定履歴がある場合はその記録と同一。
     pub member_response: Vec<PushoverMemberResponse>,
-    /// この結果を生成した制御方式（[`PushoverControl`]）。
-    #[serde(default)]
-    pub control: PushoverControl,
     /// ヒンジ詳細図用の部材応答履歴（ヒンジ・せん断降伏が記録された部材のみ）。
     #[serde(default)]
     pub member_history: Vec<MemberHistory>,

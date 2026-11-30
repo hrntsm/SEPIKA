@@ -16,7 +16,7 @@ pub struct AnalysisSettings {
     pub z: f64,
     pub soil: sepika_load::ai::SoilClass,
     pub c0: f64,
-    /// 増分解析（プッシュオーバー）: 方向・最大ステップ・目標変位 `[mm]`
+    /// 増分解析（プッシュオーバー）: 方向・荷重係数1までの基準分割数・目標変位 `[mm]`
     pub push_dir: SeismicDir,
     pub push_steps: usize,
     pub push_max_disp: f64,
@@ -28,8 +28,6 @@ pub struct AnalysisSettings {
     pub push_drift_denom: f64,
     /// 増分解析: 塑性率（ductility）の算定方式（構造力学）。
     pub ductility_method: sepika_solver::nonlinear::pushover::DuctilityMethod,
-    /// 増分解析: 制御方式（段階制御／荷重増分のみ）。
-    pub push_control: sepika_solver::nonlinear::pushover::PushoverControl,
     /// 増分解析: 長期系荷重ケースを水平力増分の前に初期載荷するか。
     pub push_apply_long_term: bool,
     /// 質点系モデル生成: モデル化タイプ（等価せん断型など）。
@@ -188,7 +186,6 @@ impl Default for AnalysisSettings {
             push_use_drift_angle: true,
             push_drift_denom: 150.0,
             ductility_method: sepika_solver::nonlinear::pushover::DuctilityMethod::default(),
-            push_control: sepika_solver::nonlinear::pushover::PushoverControl::default(),
             push_apply_long_term: true,
             lumped_mass_type: sepika_solver::dynamic::lumped_mass::LumpedMassType::default(),
             lumped_secant_ratio: 0.75,

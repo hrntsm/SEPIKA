@@ -123,7 +123,6 @@ fn pushover(qu: f64) -> sepika_solver::nonlinear::pushover::PushoverResult {
         mechanism: MechanismType::Partial,
         qu,
         member_response: vec![],
-        control: Default::default(),
         member_history: vec![],
         fiber_states: vec![],
         termination: Default::default(),

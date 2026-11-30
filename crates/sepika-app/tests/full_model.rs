@@ -2150,7 +2150,7 @@ fn steel_portal_ds_hold_preserves_response_and_imported_rc_ultimate_checks() {
 
 /// 鋼構造サンプルの増分解析で性能曲線・層せん断が力学的に整合する。
 #[test]
-fn pushover_reaches_ultimate_state() {
+fn pushover_reaches_target_and_matches_public_job() {
     let input = steel_portal_input(true);
     let direct_model = prepare_public(&input);
     let mut app = prepare_steel_portal(input);
@@ -2184,7 +2184,7 @@ fn pushover_reaches_ultimate_state() {
     assert!(!push.capacity_curve.is_empty(), "性能曲線が空");
     assert!(
         push.qu > 0.0 && push.qu.is_finite(),
-        "保有水平耐力 Qu が異常: {}",
+        "解析経過の最大ベースシアが異常: {}",
         push.qu
     );
 
@@ -2215,7 +2215,7 @@ fn pushover_reaches_ultimate_state() {
     let last = push.capacity_curve.last().expect("最終ステップ");
     assert!(
         (last.base_shear - push.qu).abs() <= push.qu.abs() * 1e-9,
-        "最終ステップのベースシア {} が Qu {} と一致しない",
+        "最終ステップのベースシア {} が解析経過の最大ベースシア {} と一致しない",
         last.base_shear,
         push.qu
     );
@@ -2237,7 +2237,7 @@ fn pushover_reaches_ultimate_state() {
     insta::assert_snapshot!(
         "four_story_steel_portal_pushover",
         format!(
-            "steps={}\nQu={}\nmechanism={:?}\nhinges={}",
+            "steps={}\nmax_base_shear={}\nmechanism={:?}\nhinges={}",
             push.steps.len(),
             sig4(push.qu),
             push.mechanism,

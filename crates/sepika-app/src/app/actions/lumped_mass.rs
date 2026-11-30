@@ -1018,6 +1018,7 @@ mod tests {
         app.core.analysis_cfg.threads = 1;
         app.core.analysis_cfg.ai_mode = AiMode::Approx;
         app.core.analysis_cfg.push_steps = 10;
+        app.core.analysis_cfg.push_use_drift_angle = false;
         app.generate_stories_action();
         for dir in [SeismicDir::X, SeismicDir::Y] {
             app.run_seismic(dir);

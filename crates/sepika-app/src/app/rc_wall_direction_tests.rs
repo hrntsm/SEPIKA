@@ -309,7 +309,7 @@ fn explicitly_nonseismic_rc_wall_keeps_elastic_mode_without_directional_inputs()
     app.load_model(model);
     app.core.analysis_cfg.push_apply_long_term = false;
     app.core.analysis_cfg.push_steps = 3;
-    app.core.analysis_cfg.push_max_disp = 1.0;
+    app.core.analysis_cfg.push_use_drift_angle = false;
     app.run_preparation();
     let (expanded, _, _) = sepika_core::wall_expand::expand_wall_elements(&app.core.model);
     let wall = expanded

@@ -731,7 +731,6 @@ mod tests {
             sepika_solver::statics::analysis::SeismicDir::X,
             0,
             Default::default(),
-            Default::default(),
             false,
             Default::default(),
         )

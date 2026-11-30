@@ -631,7 +631,6 @@ fn public_pushover_accepts_two_sided_panels_and_rejects_one_sided_panels() {
             sepika_solver::statics::analysis::SeismicDir::X,
             1,
             sepika_solver::nonlinear::pushover::PushoverTarget::from_max_disp(10.0),
-            Default::default(),
             gravity,
             Default::default(),
         );
@@ -1211,7 +1210,6 @@ fn panel_728_public_entry_matrix() {
             sepika_solver::statics::analysis::SeismicDir::X,
             1,
             sepika_solver::nonlinear::pushover::PushoverTarget::from_max_disp(10.0),
-            Default::default(),
             false,
             Default::default(),
         );
@@ -1504,7 +1502,6 @@ fn beam_736_preparation_and_nonlinear_entries_return_stiffness_diagnostics() {
             sepika_solver::statics::analysis::SeismicDir::X,
             1,
             sepika_solver::nonlinear::pushover::PushoverTarget::from_max_disp(10.0),
-            Default::default(),
             false,
             Default::default(),
         )

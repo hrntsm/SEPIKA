@@ -397,7 +397,6 @@ fn test_pushover_computes_member_ductility() {
         SeismicDir::X,
         20,
         PushoverTarget::from_max_disp(300.0),
-        PushoverControl::default(),
         true,
         DuctilityMethod::FirstYield,
     )
@@ -426,7 +425,6 @@ fn test_pushover_ductility_method_selection_changes_reference() {
             SeismicDir::X,
             20,
             PushoverTarget::from_max_disp(0.0),
-            PushoverControl::default(),
             true,
             method,
         )
@@ -1560,7 +1558,6 @@ fn steel_h_web_shear_limit_and_out_of_scope_weak_shear_are_both_recorded() {
         SeismicDir::X,
         20,
         PushoverTarget::from_max_disp(0.0),
-        PushoverControl::LoadOnly,
         false,
         DuctilityMethod::default(),
     )
@@ -1612,7 +1609,6 @@ fn rc_column_shear_limit_keeps_later_pushover_response_as_reference() {
         SeismicDir::X,
         40,
         PushoverTarget::from_max_disp(0.0),
-        PushoverControl::LoadOnly,
         false,
         DuctilityMethod::default(),
     )
@@ -2622,168 +2618,117 @@ fn pushover_and_hinge_view_reject_inconsistent_sd490_main_rebar_input() {
     .is_some());
 }
 
-/// 変位制御フェーズが実際に目標変位まで押し切り、荷重制御（λ=1＝C0=0.2 級）を
-/// 超える耐力まで到達することを検証する回帰テスト。
 #[test]
-fn test_pushover_displacement_control_reaches_target_and_exceeds_design_load() {
-    let seismic_weight = 80_000.0;
-    let model = single_column_model(235.0, seismic_weight);
+fn ai_increments_preserve_two_story_force_ratios_and_constant_gravity() {
+    use sepika_core::model::NodalLoad;
+
+    let mut model = single_column_model(1e8, 90_000.0);
+    model.stories[1].structure = sepika_core::model::StoryStructure::S;
+    let mut roof_node = model.nodes[1].clone();
+    roof_node.id = NodeId(2);
+    roof_node.coord[2] = 6000.0;
+    roof_node.story = Some(StoryId(2));
+    model.nodes.push(roof_node);
+    let mut roof = model.stories[1].clone();
+    roof.id = StoryId(2);
+    roof.elevation = Some(6000.0);
+    roof.node_ids = vec![NodeId(2)];
+    roof.seismic_weight = Some(30_000.0);
+    model.stories.push(roof);
+    let mut upper_column = model.elements[0].clone();
+    upper_column.id = ElemId(1);
+    upper_column.nodes = smallvec::smallvec![NodeId(1), NodeId(2)];
+    model.elements.push(upper_column);
+    model.load_cases[0].nodal = vec![
+        NodalLoad::manual(NodeId(1), [0.0, 0.0, -20_000.0, 0.0, 0.0, 0.0]),
+        NodalLoad::manual(NodeId(2), [0.0, 0.0, -10_000.0, 0.0, 0.0, 0.0]),
+    ];
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let max_disp = 200.0;
-    let n_steps = 50usize;
-
-    // 荷重制御のみ（max_disp=0）: Qu は参照荷重 C0=0.2・地震重量で頭打ち。
-    let load_only_model = single_column_model(235.0, seismic_weight);
-    let lo_dofmap = DofMap::build(&load_only_model);
-    let lo_reducer = Reducer::build(&load_only_model, &lo_dofmap);
-    let load_only = pushover_analysis(
-        &load_only_model,
-        &lo_dofmap,
-        &lo_reducer,
-        SeismicDir::X,
-        n_steps,
-        0.0,
-    )
-    .expect("load control run");
-
-    let result = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, n_steps, max_disp)
-        .expect("displacement control run");
-
-    // 変位制御フェーズが点を確定していること。ステップ番号は確定順の通し番号のため、
-    // フェーズは荷重係数で識別する（変位制御は設計地震力レベル λ=1 を超えて押し込む）。
-    let disp_phase_points = result
-        .steps
-        .iter()
-        .filter(|s| s.load_factor > 1.0 + 1e-9)
-        .count();
-    assert!(
-        disp_phase_points >= 5,
-        "displacement-control phase should record points, got {}",
-        disp_phase_points
+    let result = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 4, 0.0).unwrap();
+    assert_eq!(
+        result.termination,
+        PushoverTermination::LambdaCap { lambda: 1.0 }
     );
-
-    let last_roof = result
-        .capacity_curve
-        .last()
-        .map(|c| c.roof_disp)
-        .unwrap_or(0.0);
-    assert!(
-        (last_roof - max_disp).abs() < 1.0,
-        "roof should reach target {}mm, got {:.3}mm",
-        max_disp,
-        last_roof
-    );
-
-    assert!(
-        result.qu > load_only.qu * 1.05,
-        "displacement control Qu={:.1} should exceed load-only Qu={:.1}",
-        result.qu,
-        load_only.qu
-    );
-    // 塑性増分ヒンジモデルでは、押し切った耐力が柱脚の全塑性崩壊荷重
-    // Vp = Mp/L = 1.1·σy·Zp/L（Zp = b·d²/4、材料強度割増 1.1）で頭打ちになる。
-    // バイリニア硬化（b=0.01）の分だけ Vp をやや上回る。
-    let zp = 100.0 * 100.0 * 100.0 / 4.0;
-    let vp = 1.1 * 235.0 * zp / 3000.0;
-    assert!(
-        result.qu > vp * 0.95 && result.qu < vp * 1.3,
-        "Qu={:.1} should cap near plastic collapse Vp={:.1} (0.95..1.3)",
-        result.qu,
-        vp
-    );
-
-    let du = max_disp / n_steps as f64;
-    let disps: Vec<f64> = result.capacity_curve.iter().map(|c| c.roof_disp).collect();
-    // 全域を概ね du 刻みでカバーする（λ=1 到達の端数ステップ等での多少の増減は許容）。
-    assert!(
-        disps.len() >= 40,
-        "均等刻みなら 200/4=50 点程度が確定するはず: {} 点",
-        disps.len()
-    );
-    for w in disps.windows(2) {
-        let d = w[1] - w[0];
-        assert!(d > 0.0, "頂部変位は単調増加であること: {:.4}", d);
-        assert!(
-            d <= du * 2.0 + 1e-6,
-            "頂部変位刻みが目標刻み du={:.2} の 2 倍を超えないこと: {:.3}",
-            du,
-            d
+    let history = result.confirmed_history.as_ref().unwrap();
+    assert_eq!(history.len(), 5);
+    assert_eq!(result.steps.len(), 5);
+    let close = |actual: f64, expected: f64| {
+        assert!((actual - expected).abs() < 1e-5, "{actual} != {expected}");
+    };
+    // T=0.18 s・Rt=1、上層の重量比 1/4 で Ai=31/22。λ=1 の層せん断力は 24000 N と 93000/11 N。
+    for ((step, point), state) in result.steps.iter().zip(&result.capacity_curve).zip(history) {
+        let lambda = step.load_factor;
+        close(lambda, f64::from(point.step) / 4.0);
+        close(point.base_shear, lambda * 24_000.0);
+        close(point.story_shear[1], lambda * (93_000.0 / 11.0));
+        close(
+            point.story_shear[0] - point.story_shear[1],
+            lambda * (171_000.0 / 11.0),
         );
+        for (id, expected_n) in [(ElemId(0), 30_000.0), (ElemId(1), 10_000.0)] {
+            close(
+                state
+                    .members
+                    .iter()
+                    .find(|member| member.elem == id)
+                    .unwrap()
+                    .axial,
+                expected_n,
+            );
+        }
     }
-    let avg = (disps.last().unwrap() - disps.first().unwrap()) / (disps.len() - 1) as f64;
-    assert!(
-        avg >= du * 0.4,
-        "平均刻み {:.3} が目標刻み du={:.2} と同程度であること",
-        avg,
-        du
-    );
 }
 
-/// ヒンジが 1 つも発生しない弾性範囲では、荷重制御→変位制御のフェーズ切替を
-/// またいでも性能曲線のベースシアが単調非減少であることを検証する回帰テスト。
 #[test]
-fn test_pushover_elastic_curve_monotonic_across_phase_switch() {
-    let seismic_weight = 80_000.0;
-    let n_steps = 20usize;
-    let model = single_column_model(100_000.0, seismic_weight);
+fn pushover_retries_near_the_horizontal_force_limit_and_records_only_equilibrium() {
+    use sepika_core::model::{DamperAttr, DamperKind, DamperProps};
+
+    let mut model = spring_column_model(1000.0, None, 100_000.0);
+    model.nodes[1].coord = [3000.0, 0.0, 3000.0];
+    model.elements[0].kind = ElementKind::Damper;
+    model.elements[0].spring = None;
+    model.damper_attrs.push(DamperAttr {
+        elem: ElemId(0),
+        props: DamperProps {
+            kind: DamperKind::HystereticBilinear,
+            kd: 1000.0,
+            qy: 12_500.0 * std::f64::consts::SQRT_2,
+            k2_ratio: 0.0,
+            ..DamperProps::default()
+        },
+    });
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = pushover_analysis(
+    let result = pushover_analysis_recording(
         &model,
         &dofmap,
         &reducer,
         SeismicDir::X,
-        n_steps,
-        // 荷重制御 λ=1 の頂部変位（≈ 0.2W / (3EI/L³) ≈ 84mm）より十分大きい
-        // 目標変位とし、変位制御フェーズが必ず実行されるようにする。
-        300.0,
+        10,
+        PushoverTarget::from_max_disp(1000.0),
+        false,
+        DuctilityMethod::default(),
     )
-    .expect("pushover should run");
+    .unwrap();
 
-    // ステップ番号は確定順の通し番号のため、フェーズは荷重係数で識別する
-    // （変位制御は設計地震力レベル λ=1 を超えて押し込む）。
-    assert!(result.hinges.is_empty(), "弾性のままであること");
-    assert!(
-        result.steps.iter().any(|s| s.load_factor > 1.0 + 1e-9),
-        "変位制御フェーズの点が確定していること"
+    let last = result.steps.last().unwrap();
+    // 45°の完全弾塑性軸ばねの水平上限は12.5 kN、λ=1の水平力は20 kN。
+    assert!((last.load_factor - 0.625).abs() < 1e-9);
+    assert!((last.base_shear - 12_500.0).abs() < 1e-5);
+    assert!(last.top_disp < 1000.0);
+    assert_eq!(
+        result.termination,
+        PushoverTermination::NonConvergence {
+            load_factor: last.load_factor,
+        }
     );
-
-    for w in result.capacity_curve.windows(2) {
-        assert!(
-            w[1].base_shear >= w[0].base_shear * (1.0 - 1e-6),
-            "弾性域でベースシアが低下してはならない: {:.1} -> {:.1} (step {} -> {})",
-            w[0].base_shear,
-            w[1].base_shear,
-            w[0].step,
-            w[1].step
-        );
-    }
-
-    // 弾性の比例載荷では base_shear = λ·C0·W（C0=0.2）が全フェーズで成り立つこと
-    for s in &result.steps {
-        let expected = s.load_factor * 0.2 * seismic_weight;
-        assert!(
-            (s.base_shear - expected).abs() <= expected.abs().max(1.0) * 1e-3,
-            "base_shear={:.1} が λ·0.2W={:.1} と一致すること",
-            s.base_shear,
-            expected
-        );
-    }
-
-    let last_lambda = result.steps.last().map(|s| s.load_factor).unwrap_or(0.0);
-    assert!(
-        last_lambda > 1.0,
-        "変位制御で λ が 1 を超えること: {last_lambda:.3}"
-    );
+    assert_eq!(result.steps.len(), 7);
+    assert!(result.ds_evaluation.is_none() && result.capacity_evaluation.is_none());
 }
 
-/// 荷重増分のみ（`PushoverControl::LoadOnly`）の比較モードで、終了目標が有効なら
-/// λ=1（設計地震力レベル）を超えて荷重増分が継続し、目標変位へ到達することを
-/// 検証する。単柱（fy=235）はバイリニア硬化（b=0.01）のため、降伏後も荷重増分の
-/// まま硬化勾配に沿って目標まで載荷できる。
 #[test]
-fn test_pushover_load_only_extends_beyond_design_level() {
+fn pushover_extends_beyond_design_level_to_first_displacement_target() {
     let seismic_weight = 80_000.0;
     let model = single_column_model(235.0, seismic_weight);
     let dofmap = DofMap::build(&model);
@@ -2795,22 +2740,23 @@ fn test_pushover_load_only_extends_beyond_design_level() {
         SeismicDir::X,
         50,
         PushoverTarget::from_max_disp(200.0),
-        PushoverControl::LoadOnly,
         true,
         DuctilityMethod::default(),
     )
     .expect("pushover should run");
 
-    assert_eq!(result.control, PushoverControl::LoadOnly);
-
+    assert_eq!(result.termination, PushoverTermination::TargetReached);
     let last = result.steps.last().expect("収束ステップがあること");
+    assert!(result.steps[..result.steps.len() - 1]
+        .iter()
+        .all(|step| step.top_disp < 200.0));
     assert!(
         last.load_factor > 1.0,
         "荷重増分が λ=1 を超えて継続すること: {:.3}",
         last.load_factor
     );
     assert!(
-        last.top_disp >= 200.0 * 0.99,
+        last.top_disp >= 200.0,
         "目標変位 200mm へ到達すること: {:.1}mm",
         last.top_disp
     );
@@ -2854,7 +2800,6 @@ fn test_pushover_long_term_preload_sets_initial_axial_state() {
         SeismicDir::X,
         20,
         PushoverTarget::from_max_disp(50.0),
-        PushoverControl::default(),
         true,
         DuctilityMethod::default(),
     )
@@ -2901,7 +2846,6 @@ fn test_pushover_long_term_preload_sets_initial_axial_state() {
         SeismicDir::X,
         20,
         PushoverTarget::from_max_disp(50.0),
-        PushoverControl::default(),
         false,
         DuctilityMethod::default(),
     )
@@ -2912,9 +2856,8 @@ fn test_pushover_long_term_preload_sets_initial_axial_state() {
     );
 }
 
-/// 荷重増分のみで終了目標が両方無効の場合は λ=1 で終了することを検証する。
 #[test]
-fn test_pushover_load_only_without_target_stops_at_lambda_1() {
+fn pushover_without_target_stops_at_lambda_1() {
     let model = single_column_model(235.0, 80_000.0);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
@@ -2925,7 +2868,6 @@ fn test_pushover_load_only_without_target_stops_at_lambda_1() {
         SeismicDir::X,
         20,
         PushoverTarget::from_max_disp(0.0),
-        PushoverControl::LoadOnly,
         true,
         DuctilityMethod::default(),
     )
@@ -3112,12 +3054,6 @@ fn portal_frame_spring_model(fy: f64, seismic_weight: f64) -> Model {
     m
 }
 
-/// 崩壊機構（柱両端 4 ヒンジ）が層間変形角 1/150（=20mm）手前で形成されるよう
-/// 降伏応力を下げた門形ラーメン（Qu=4My/H）を用いる。fy=50（材料強度1.1倍で
-/// My≒9.2kN·m）では Qu≒12kN・機構形成変位 ≒13mm となり、目標到達までに
-/// 確実に全体機構へ入る。地震重量は λ=1 のベースシア（0.2W=6kN）が Qu を
-/// 下回る 30kN とし、機構形成は変位制御（ペナルティ法で機構後も可解）側で
-/// 起こす（荷重制御で機構を超えると剛性行列が正定値性を失い解析が止まるため）。
 #[test]
 fn test_pushover_drift_angle_target_forms_hinge_with_stiffness_reduction() {
     let model = portal_frame_spring_model(50.0, 30_000.0);
@@ -3137,7 +3073,6 @@ fn test_pushover_drift_angle_target_forms_hinge_with_stiffness_reduction() {
         SeismicDir::X,
         80,
         target,
-        PushoverControl::default(),
         true,
         DuctilityMethod::default(),
     )
@@ -3147,7 +3082,7 @@ fn test_pushover_drift_angle_target_forms_hinge_with_stiffness_reduction() {
     let angle_of = |s: &PushoverStep| s.story_drifts[0].abs() / height;
     let last = result.steps.last().expect("収束ステップがあること");
 
-    //     ペナルティ法の相対精度分の緩和（0.1%）を見込む。
+    assert_eq!(result.termination, PushoverTermination::TargetReached);
     let target_angle = 1.0 / 150.0;
     assert!(
         angle_of(last) >= target_angle * 0.999,
@@ -3202,7 +3137,6 @@ fn test_pushover_both_targets_stop_at_earlier_one() {
             max_disp: Some(100.0),
             max_drift_angle: Some(1.0 / 150.0),
         },
-        PushoverControl::default(),
         true,
         DuctilityMethod::default(),
     )
@@ -3430,12 +3364,8 @@ pub(super) fn prepared_wall_story_model_with(lw: f64, seismic_weight: f64) -> Mo
     model
 }
 
-/// 耐震壁（壁エレメント）モデルでも既定目標（層間変形角 1/150）の増分解析が
-/// 完走し、せん断終局強度 Qu で頭打ち（剛性低下）した後に目標到達で
-/// 打ち切られること。λ=1 のベースシア（0.2W=20kN）は壁の Qu を大きく下回る
-/// 重量とし、頭打ちは変位制御側で起こす。
 #[test]
-fn test_pushover_drift_angle_target_runs_with_wall_element() {
+fn wall_pushover_reports_lambda_cap_without_claiming_drift_target() {
     let model = prepared_wall_story_model_with(4000.0, 100_000.0);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
@@ -3446,41 +3376,21 @@ fn test_pushover_drift_angle_target_runs_with_wall_element() {
         SeismicDir::X,
         20,
         PushoverTarget::default(),
-        PushoverControl::default(),
         true,
         DuctilityMethod::default(),
     )
-    .expect("耐震壁モデルの増分解析が完走すること");
+    .unwrap();
     assert_wall_committed_history(&result);
-    let last = result.steps.last().expect("収束ステップがあること");
-    assert!(
-        last.story_drifts[0].abs() / 3000.0 >= (1.0 / 150.0) * 0.999,
-        "耐震壁モデルでも層間変形角 1/150 まで到達して打ち切られること: {:.6}",
-        last.story_drifts[0].abs() / 3000.0
+    assert_eq!(
+        result.termination,
+        PushoverTermination::LambdaCap { lambda: 10.0 }
     );
-    let curve = &result.capacity_curve;
-    let first = curve
-        .iter()
-        .find(|p| p.roof_disp > 1e-9)
-        .expect("変位が生じた点");
-    let k0 = first.base_shear / first.roof_disp;
-    let (p1, p2) = (&curve[curve.len() - 2], &curve[curve.len() - 1]);
-    let ddisp = p2.roof_disp - p1.roof_disp;
-    assert!(ddisp > 1e-9, "最終区間で変位が進んでいること");
-    let kt = (p2.base_shear - p1.base_shear) / ddisp;
-    assert!(
-        kt < 0.5 * k0,
-        "壁の Qu 頭打ちで接線剛性が低下すること: k0={k0:.2}, kt={kt:.2}"
-    );
+    let last = result.steps.last().unwrap();
+    assert_eq!(last.load_factor, 10.0);
+    assert!(last.story_drifts[0].abs() < 20.0);
+    assert!((last.base_shear - 200_000.0).abs() < 0.25);
 }
 
-/// 塑性増分ヒンジ化したファイバー柱の増分解析で、既定目標（層間変形角 1/150）
-/// までに (1) ヒンジが発生し、(2) 降伏後の接線剛性が実際に低下し、
-/// (3) 目標の初回到達で打ち切られることを確認する。
-///
-/// fy=30 では初降伏 V_y = My/L ≒ 1.8kN（変位 ≒9mm・1/330）、全塑性
-/// Vp = 1.1·σy·Zp/L ≒ 2.75kN。地震重量 10kN（λ=1 で 2.0kN）は初降伏と
-/// 全塑性の間にあり、荷重制御中に降伏が始まり変位制御で目標まで押し込む。
 #[test]
 fn test_pushover_fiber_hinge_softens_at_drift_target() {
     let model = single_column_model(30.0, 10_000.0);
@@ -3493,7 +3403,6 @@ fn test_pushover_fiber_hinge_softens_at_drift_target() {
         SeismicDir::X,
         40,
         PushoverTarget::default(),
-        PushoverControl::default(),
         true,
         DuctilityMethod::default(),
     )
@@ -3539,7 +3448,7 @@ fn test_pushover_fiber_hinge_softens_at_drift_target() {
 /// 曲げ降伏し、目標層間変形角 1/150 到達までに接線剛性が実際に低下すること。
 #[test]
 fn test_pushover_wall_flexural_yield_softens() {
-    let model = prepared_wall_story_model_with(1000.0, 30_000.0);
+    let model = prepared_wall_story_model_with(1000.0, 300_000.0);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
     let result = pushover_analysis_recording(
@@ -3549,7 +3458,6 @@ fn test_pushover_wall_flexural_yield_softens() {
         SeismicDir::X,
         40,
         PushoverTarget::default(),
-        PushoverControl::default(),
         true,
         DuctilityMethod::default(),
     )
@@ -3616,7 +3524,6 @@ fn low_yield_strength_with_positive_hardening_reaches_target_in_equilibrium() {
         SeismicDir::X,
         20,
         PushoverTarget::from_max_disp(200.0),
-        PushoverControl::Phased,
         false,
         DuctilityMethod::default(),
     )
@@ -3950,13 +3857,10 @@ fn invalid_shear_modulus_is_a_public_pushover_input_error_before_factory_constru
 
 #[test]
 fn 接線剛性による終了理由は数値的な打切りとして説明する() {
-    let termination = PushoverTermination::TangentSingular {
-        phase: "変位制御".into(),
-        load_factor: 1.25,
-    };
+    let termination = PushoverTermination::TangentSingular { load_factor: 1.25 };
     assert_eq!(
         termination.describe(),
-        "変位制御で λ=1.250 にて接線剛性の数値的な特異性・精度限界により打ち切り"
+        "接線剛性の数値的な特異性・精度限界により打ち切り（最終確定 λ=1.250）"
     );
     assert!(termination.is_premature());
 }
@@ -3988,7 +3892,6 @@ fn xyz_brace_public_pushover_rejects_invalid_geometry_without_panicking() {
             SeismicDir::X,
             1,
             PushoverTarget::from_max_disp(1.0),
-            PushoverControl::default(),
             false,
             DuctilityMethod::FirstYield,
         );

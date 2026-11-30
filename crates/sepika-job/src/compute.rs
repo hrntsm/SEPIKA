@@ -219,7 +219,6 @@ pub fn compute_pushover_signed(
         sign,
         cfg.push_steps,
         target,
-        cfg.push_control,
         cfg.push_apply_long_term,
         cfg.ductility_method,
     )

@@ -795,6 +795,13 @@ fn rc_ultimate_ovika_rejects_retired_settings_and_old_response_contract() {
         )
         .unwrap(),
     );
+    let before_save = app.compute_ultimate_checks().unwrap();
+    assert_eq!(before_save.len(), 1);
+    assert!(before_save[0].shear_margin.is_finite());
+    let expected = [
+        "301.9".to_owned(),
+        format!("{:.2}", before_save[0].shear_margin),
+    ];
     app.save_project_to(path.clone());
     assert!(
         app.core.scoped.last_error.is_none(),
@@ -811,8 +818,8 @@ fn rc_ultimate_ovika_rejects_retired_settings_and_old_response_contract() {
     );
     assert!(loaded.core.ultimate_use_pushover);
     let labels = ultimate_table_labels(&mut loaded);
-    for number in ["301.9", "7.60"] {
-        assert!(labels.iter().any(|label| label == number), "{labels:?}");
+    for number in &expected {
+        assert!(labels.contains(number), "{labels:?}");
     }
 
     let mut saved_results: SavedResults = rmp_serde::from_slice(&saved.results.unwrap()).unwrap();
@@ -888,8 +895,8 @@ fn rc_ultimate_ovika_rejects_retired_settings_and_old_response_contract() {
     ] {
         assert!(text.contains(expected), "{text}");
     }
-    for number in ["301.9", "7.60"] {
-        assert!(!labels.iter().any(|label| label == number), "{labels:?}");
+    for number in &expected {
+        assert!(!labels.contains(number), "{labels:?}");
     }
     for retired_label in ["靭性指針式(Vu)", "塑性理論式(Qsu)", "ヒンジ回転角 Rp:"] {
         assert!(!text.contains(retired_label), "{text}");

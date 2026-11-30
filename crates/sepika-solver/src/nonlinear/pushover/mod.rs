@@ -3,7 +3,7 @@
 //! - `types` — 解析結果・イベントの型定義
 //! - `diagnosis` — 接線剛性が特異・非正定値になったときの診断メッセージ
 //! - `response` — ベースシア・層せん断・層間変位・屋根変位の算定
-//! - `driver` — 荷重制御・変位制御を統括する司令塔
+//! - `driver` — 長期荷重の初期載荷と荷重増分解析
 //! - `hinge` — 曲げヒンジの閾値算定と発生追跡
 //! - `ductility` — 部材塑性率の追跡
 //! - `shear_yield` — せん断降伏耐力 Qy の算定と降伏イベント追跡
@@ -36,9 +36,9 @@ pub use driver::{
 pub use response::story_reference_node;
 pub use types::{
     CapacityPoint, DuctilityMethod, HingeEvent, HingeLevel, MechanismType, MemberHistory,
-    MemberShearDiagnostic, MemberShearYield, MemberStepState, PushoverControl,
-    PushoverMemberResponse, PushoverResult, PushoverSign, PushoverStep, PushoverTarget,
-    PushoverTermination, ShearYieldEvent,
+    MemberShearDiagnostic, MemberShearYield, MemberStepState, PushoverMemberResponse,
+    PushoverResult, PushoverSign, PushoverStep, PushoverTarget, PushoverTermination,
+    ShearYieldEvent,
 };
 
 #[cfg(test)]

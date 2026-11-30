@@ -804,14 +804,9 @@ fn push_pushover_report(
     po: &sepika_solver::nonlinear::pushover::PushoverResult,
     case_suffix: &str,
 ) {
-    use sepika_solver::nonlinear::pushover::PushoverControl;
-
-    let control = match po.control {
-        PushoverControl::Phased => "段階制御",
-        PushoverControl::LoadOnly => "荷重増分のみ",
-    };
     out.push_str(&format!(
-        "\n[増分解析{case_suffix}]\n増分方式,{control}\n解析経過の最大ベースシア[kN],{:.2}\nヒンジ数,{}\n",
+        "\n[増分解析{case_suffix}]\n終了理由,{}\n解析経過の最大ベースシア[kN],{:.2}\nヒンジ数,{}\n",
+        csv_cell(&po.termination.describe()),
         force_kn(po.qu),
         po.hinges.len()
     ));
@@ -1412,8 +1407,8 @@ fn holding_evaluation_rows(
 }
 
 pub(crate) fn pushover_conditions_text(cfg: &sepika_job::AnalysisSettings) -> String {
-    format!("Ai={:?}, Z={}, C0={}, 地盤={:?}, 方式={:?}, 刻み={}, 目標変位={:?} mm, 目標層間角={:?}, 長期載荷={}, 塑性率={:?}",
-        cfg.ai_mode, cfg.z, cfg.c0, cfg.soil, cfg.push_control, cfg.push_steps,
+    format!("Ai={:?}, Z={}, C0={}, 地盤={:?}, 基準分割数={}, 目標変位={:?} mm, 目標層間角={:?}, 長期載荷={}, 塑性率={:?}",
+        cfg.ai_mode, cfg.z, cfg.c0, cfg.soil, cfg.push_steps,
         cfg.push_use_max_disp.then_some(cfg.push_max_disp),
         cfg.push_use_drift_angle.then_some(1.0/cfg.push_drift_denom), cfg.push_apply_long_term, cfg.ductility_method)
 }
