@@ -1896,6 +1896,80 @@ fn test_add_delete_load_case_roundtrip() {
 }
 
 #[test]
+fn sparse_load_cases_keep_their_references_during_creation_edit_and_undo() {
+    use sepika_core::ids::LoadCaseId;
+    use sepika_core::model::{default_load_cases, LoadCaseKind, LoadCombination};
+
+    for existing in [LoadCaseId(2), LoadCaseId(u32::MAX)] {
+        let mut model = Model {
+            load_cases: default_load_cases().into_iter().take(2).collect(),
+            combinations: vec![LoadCombination {
+                name: "既存の組合せ".into(),
+                terms: vec![(existing, 1.0)],
+            }],
+            ..Default::default()
+        };
+        model.load_cases[1].id = existing;
+        model.load_cases.swap(0, 1);
+        let before = model.clone();
+        let mut stack = UndoStack::new();
+        assert!(stack.run(
+            &mut model,
+            Box::new(AddLoadCase {
+                name: "新規".into()
+            })
+        ));
+        let added = model.load_cases.last().unwrap().id;
+        assert!(![LoadCaseId(0), existing].contains(&added));
+        assert_eq!(model.load_cases[..2], before.load_cases);
+        assert!(stack.run(
+            &mut model,
+            Box::new(SetLoadCaseName {
+                id: added,
+                name: "変更後".into()
+            }),
+        ));
+        assert!(stack.run(
+            &mut model,
+            Box::new(SetLoadCaseKind {
+                id: added,
+                kind: LoadCaseKind::Snow
+            }),
+        ));
+        assert_eq!(model.load_case(added).unwrap().name, "変更後");
+        assert_eq!(model.load_case(added).unwrap().kind, LoadCaseKind::Snow);
+        let edited = model.clone();
+
+        for _ in 0..3 {
+            stack.undo(&mut model);
+        }
+        assert!(model.eq_ignoring_dofmap(&before));
+        for _ in 0..3 {
+            stack.redo(&mut model);
+        }
+        assert!(model.eq_ignoring_dofmap(&edited));
+        assert!(!stack.run(&mut model, Box::new(DeleteLoadCase { id: existing })));
+        assert!(stack.run(&mut model, Box::new(DeleteLoadCase { id: LoadCaseId(0) })));
+        assert_eq!(model.combinations, before.combinations);
+        assert_eq!(model.load_case(existing), before.load_case(existing));
+        stack.undo(&mut model);
+        assert!(model.eq_ignoring_dofmap(&edited));
+
+        let sync = SyncSlabLoadsToCase {
+            name: "自動荷重".into(),
+            kind: LoadCaseKind::Dead,
+            nodal: Vec::new(),
+            member: Vec::new(),
+        };
+        assert!(stack.run(&mut model, Box::new(sync)));
+        assert_eq!(model.load_cases[..3], edited.load_cases);
+        assert!(model.validate_load_case_ids().is_ok());
+        stack.undo(&mut model);
+        assert!(model.eq_ignoring_dofmap(&edited));
+    }
+}
+
+#[test]
 fn test_delete_load_case_referenced_by_combo_is_noop() {
     use sepika_core::ids::LoadCaseId;
     use sepika_core::model::LoadCombination;

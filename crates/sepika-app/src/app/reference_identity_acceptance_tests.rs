@@ -79,21 +79,29 @@ fn existing_app() -> App {
 fn reference_identity_rejected_load_and_correct_hash_open_preserve_app_state_and_history() {
     let mut app = existing_app();
     let before = retained(&app);
-    let mut invalid = crate::sample::portal_frame();
-    invalid.elements[0].section = Some(SectionId(678));
-    let file = path("invalid-open");
-    super::ovika_test_helpers::write_invalid_container(&file, &invalid);
-    let original_file = std::fs::read(&file).unwrap();
-    for open_file in [false, true] {
-        if open_file {
-            app.open_project_from(file.clone());
-        } else {
-            assert!(!app.load_model(invalid.clone()));
+    let mut missing_section = crate::sample::portal_frame();
+    missing_section.elements[0].section = Some(SectionId(678));
+    let mut duplicate_case = crate::sample::portal_frame();
+    duplicate_case.load_cases[1].id = LoadCaseId(0);
+    for (label, invalid, expected) in [
+        ("missing-section", missing_section, "Elem 0 -> Section 678"),
+        ("duplicate-case", duplicate_case, "荷重ケース番号 0 が重複"),
+    ] {
+        let file = path(label);
+        super::ovika_test_helpers::write_invalid_container(&file, &invalid);
+        let original_file = std::fs::read(&file).unwrap();
+        for open_file in [false, true] {
+            if open_file {
+                app.open_project_from(file.clone());
+            } else {
+                assert!(!app.load_model(invalid.clone()));
+            }
+            let reason = app.core.scoped.last_error.as_ref().unwrap();
+            assert!(reason.contains(expected), "{reason}");
+            assert_eq!(retained(&app), before);
+            assert_eq!(std::fs::read(&file).unwrap(), original_file);
         }
-        let reason = app.core.scoped.last_error.as_ref().unwrap();
-        assert!(reason.contains("Elem 0 -> Section 678"), "{reason}");
-        assert_eq!(retained(&app), before);
-        assert_eq!(std::fs::read(&file).unwrap(), original_file);
+        std::fs::remove_file(file).unwrap();
     }
     app.core.scoped.undo.undo(&mut app.core.model);
     assert_eq!(app.core.model.nodes[0].coord[0], 0.);
@@ -101,7 +109,6 @@ fn reference_identity_rejected_load_and_correct_hash_open_preserve_app_state_and
     assert_eq!(bytes(&app.core.model), before.model);
     app.core.scoped.undo.redo(&mut app.core.model);
     assert_eq!(app.core.model.nodes[0].coord[0], -200.);
-    std::fs::remove_file(file).unwrap();
 }
 
 fn pushover(qu: f64) -> sepika_solver::nonlinear::pushover::PushoverResult {

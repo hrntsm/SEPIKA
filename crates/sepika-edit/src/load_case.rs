@@ -37,9 +37,10 @@ struct RestoreLoadCaseOrigin {
 
 impl EditCommand for RestoreLoadCaseOrigin {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let Some(case) = model.load_cases.iter_mut().find(|case| case.id == self.id) else {
+        let Some(index) = model.load_case_index(self.id) else {
             return Box::new(Noop);
         };
+        let case = &mut model.load_cases[index];
         let origin = std::mem::replace(&mut case.origin, self.origin);
         Box::new(Self {
             id: self.id,
@@ -52,14 +53,16 @@ impl EditCommand for RestoreLoadCaseOrigin {
     }
 }
 
-/// 荷重ケース追加。末尾に `LoadCaseId(len)` で追加する。逆操作は荷重ケース削除。
+/// 未使用の番号で荷重ケースを一覧の末尾に追加する。
 pub struct AddLoadCase {
     pub name: String,
 }
 
 impl EditCommand for AddLoadCase {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let new_id = LoadCaseId(model.load_cases.len() as u32);
+        let Some(new_id) = model.next_load_case_id() else {
+            return Box::new(Noop);
+        };
         model.load_cases.push(sepika_core::model::LoadCase {
             origin: Default::default(),
             kind: Default::default(),
@@ -76,26 +79,37 @@ impl EditCommand for AddLoadCase {
     }
 }
 
-/// 荷重ケース削除。残るケース ID を詰める。
+/// 参照されていない荷重ケースを削除する。番号と一覧位置がすべて一致する場合だけ欠番を詰める。
 pub struct DeleteLoadCase {
     pub id: LoadCaseId,
 }
 
 impl EditCommand for DeleteLoadCase {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let idx = self.id.index();
-        if model.load_cases.get(idx).map(|case| case.id) != Some(self.id)
-            || load_case_in_use(model, self.id)
-        {
+        let Some(index) = model.load_case_index(self.id) else {
+            return Box::new(Noop);
+        };
+        if load_case_in_use(model, self.id) {
             return Box::new(Noop);
         }
-        let old = model.load_cases.remove(idx);
-        shift_load_case_ids(model, |id| {
-            if id.0 > self.id.0 {
-                id.0 -= 1;
-            }
-        });
-        Box::new(InsertLoadCase { index: idx, old })
+        let compact = model
+            .load_cases
+            .iter()
+            .enumerate()
+            .all(|(index, case)| case.id.index() == index);
+        let old = model.load_cases.remove(index);
+        if compact {
+            shift_load_case_ids(model, |id| {
+                if id.0 > self.id.0 {
+                    id.0 -= 1;
+                }
+            });
+        }
+        Box::new(InsertLoadCase {
+            index,
+            old,
+            compact,
+        })
     }
 
     fn label(&self) -> &str {
@@ -103,10 +117,10 @@ impl EditCommand for DeleteLoadCase {
     }
 }
 
-/// 荷重ケース削除の Undo。
-pub struct InsertLoadCase {
-    pub index: usize,
-    pub old: sepika_core::model::LoadCase,
+struct InsertLoadCase {
+    index: usize,
+    old: sepika_core::model::LoadCase,
+    compact: bool,
 }
 
 impl EditCommand for InsertLoadCase {
@@ -114,15 +128,17 @@ impl EditCommand for InsertLoadCase {
         if self.index > model.load_cases.len() {
             return Box::new(Noop);
         }
-        let id = LoadCaseId(self.index as u32);
-        shift_load_case_ids(model, |case| {
-            if case.0 >= id.0 {
-                case.0 += 1;
-            }
-        });
-        let mut old = self.old.clone();
-        old.id = id;
-        model.load_cases.insert(self.index, old);
+        let id = self.old.id;
+        if self.compact {
+            shift_load_case_ids(model, |case| {
+                if case.0 >= id.0 {
+                    case.0 += 1;
+                }
+            });
+        } else if model.load_cases.iter().any(|case| case.id == id) {
+            return Box::new(Noop);
+        }
+        model.load_cases.insert(self.index, self.old.clone());
         Box::new(DeleteLoadCase { id })
     }
 

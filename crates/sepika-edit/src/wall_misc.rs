@@ -99,10 +99,9 @@ pub struct SetLoadCaseKind {
 
 impl EditCommand for SetLoadCaseKind {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let idx = self.id.index();
-        if idx >= model.load_cases.len() || model.load_cases[idx].id != self.id {
+        let Some(idx) = model.load_case_index(self.id) else {
             return Box::new(Noop);
-        }
+        };
         let old = model.load_cases[idx].kind;
         if old == self.kind {
             return Box::new(Noop);
@@ -131,9 +130,7 @@ impl EditCommand for SetLoadCaseKind {
 /// **自動生成分（`LoadSource::Auto`）だけを** `nodal`/`member` で置き換える。
 /// 利用者が同じケースへ手入力した荷重（`LoadSource::Manual`）は順序を保って
 /// 残る（逆操作は置換前の `LoadCase` 全体の
-/// 復元、[`RestoreLoadCaseContent`]）。見つからなければ [`AddLoadCase`] と同じ
-/// 「末尾に `LoadCaseId(len)`」の規則で新規ケースを追加する（逆操作は
-/// 既存の [`DeleteLoadCase`] をそのまま再利用できる）。
+/// 復元、[`RestoreLoadCaseContent`]）。見つからなければ未使用の番号で末尾に追加する。
 ///
 /// `kind` は同期先ケースの種別を指定する（床固定荷重・自重は `Dead`、
 /// 床積載荷重は `Live` など。令85条1項の DL/LL 分離に用いる）。
@@ -169,7 +166,9 @@ impl EditCommand for SyncSlabLoadsToCase {
             model.load_cases[idx].replace_auto_loads(self.nodal.clone(), self.member.clone());
             Box::new(RestoreLoadCaseContent { old })
         } else {
-            let new_id = LoadCaseId(model.load_cases.len() as u32);
+            let Some(new_id) = model.next_load_case_id() else {
+                return Box::new(Noop);
+            };
             let mut case = LoadCase {
                 origin: sepika_core::model::LoadCaseOrigin::Generated,
                 id: new_id,
@@ -196,10 +195,9 @@ pub struct RestoreLoadCaseContent {
 
 impl EditCommand for RestoreLoadCaseContent {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let idx = self.old.id.index();
-        if idx >= model.load_cases.len() || model.load_cases[idx].id != self.old.id {
+        let Some(idx) = model.load_case_index(self.old.id) else {
             return Box::new(Noop);
-        }
+        };
         let replaced = std::mem::replace(&mut model.load_cases[idx], self.old.clone());
         Box::new(RestoreLoadCaseContent { old: replaced })
     }

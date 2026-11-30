@@ -301,6 +301,40 @@ mod tests {
     use sepika_core::section_shape::*;
 
     #[test]
+    fn ovika_rejects_duplicate_load_case_numbers_without_overwriting() {
+        let mut model = make_3node_model();
+        model.load_cases = default_load_cases().into_iter().take(2).collect();
+        model.load_cases[0].id = LoadCaseId(7);
+        model.load_cases[1].id = LoadCaseId(0);
+        let dir = crate::test_util::test_tmp();
+        let path = dir.join("unique-load-case-numbers.ovika");
+        save_ovika(&path, &model, OvikaExtras::default()).unwrap();
+        assert_eq!(
+            load_ovika(&path).unwrap().model.load_cases,
+            model.load_cases
+        );
+        let original = std::fs::read(&path).unwrap();
+
+        model.load_cases[1].id = LoadCaseId(7);
+        let duplicate = "荷重ケース番号 7 が重複";
+        assert!(matches!(
+            save_ovika(&path, &model, OvikaExtras::default()),
+            Err(IoError::Decode(reason)) if reason.contains(duplicate)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+
+        let invalid_path = dir.join("duplicate-load-case-numbers.ovika");
+        let bytes = rmp_serde::to_vec_named(&model).unwrap();
+        let mut manifest = read_manifest(&path);
+        manifest.entries[0].sha256 = sha256_of(&bytes);
+        write_zip_with_manifest(&invalid_path, &manifest, &bytes);
+        assert!(matches!(
+            load_ovika(&invalid_path),
+            Err(IoError::Decode(reason)) if reason.contains(duplicate)
+        ));
+    }
+
+    #[test]
     fn steel_wall_plate_is_rejected_by_project_save_and_load() {
         let mut model = make_rich_model();
         model.materials.push(Material {

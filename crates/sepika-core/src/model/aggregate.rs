@@ -215,13 +215,56 @@ impl Model {
         Ok(())
     }
 
+    /// 識別番号が一致する荷重ケースが一件の場合に、その一覧上の位置を返す。
+    pub fn load_case_index(&self, id: LoadCaseId) -> Option<usize> {
+        let mut matches = self
+            .load_cases
+            .iter()
+            .enumerate()
+            .filter(|(_, case)| case.id == id);
+        let (index, _) = matches.next()?;
+        matches.next().is_none().then_some(index)
+    }
+
+    /// 識別番号が一致する荷重ケースが一件の場合に、そのケースを返す。
+    pub fn load_case(&self, id: LoadCaseId) -> Option<&LoadCase> {
+        self.load_case_index(id)
+            .map(|index| &self.load_cases[index])
+    }
+
+    /// 未使用の荷重ケース番号を返す。全て使用済みなら `None`。
+    pub fn next_load_case_id(&self) -> Option<LoadCaseId> {
+        match self.load_cases.iter().map(|case| case.id.0).max() {
+            None => Some(LoadCaseId(0)),
+            Some(max) => max.checked_add(1).map(LoadCaseId).or_else(|| {
+                let used: std::collections::HashSet<_> =
+                    self.load_cases.iter().map(|case| case.id).collect();
+                (0..max).map(LoadCaseId).find(|id| !used.contains(id))
+            }),
+        }
+    }
+
+    /// 重複する荷重ケースの識別番号があれば、その番号を含む診断を返す。
+    /// 欠番と一覧の並び順は制限しない。
+    pub fn validate_load_case_ids(&self) -> Result<(), String> {
+        let mut seen = std::collections::HashSet::with_capacity(self.load_cases.len());
+        for case in &self.load_cases {
+            if !seen.insert(case.id) {
+                return Err(format!("荷重ケース番号 {} が重複しています", case.id.0));
+            }
+        }
+        Ok(())
+    }
+
     /// 節点・要素・断面・材料・階・床/壁領域・床板/壁版の添字 ID と、
     /// 主架構・二次部材・版・領域・通り芯・階・拘束・荷重・部材別重量・生成記録の参照を検査する。
-    /// 壁属性の参照先は壁要素に限る。二次部材 ID は一意性だけを要求する。
+    /// 壁属性の参照先は壁要素に限る。二次部材 ID と荷重ケース番号は一意性だけを要求する。
     /// 未割当 `None`・断面用途・幾何・入力完成度は検査しない。
     pub fn validate_reference_ids(&self) -> Result<(), crate::error::CoreError> {
         use crate::error::CoreError;
 
+        self.validate_load_case_ids()
+            .map_err(CoreError::DuplicateId)?;
         check_id_consistency(&self.nodes, "nodes", "NodeId", |n| n.id.index(), |n| n.id.0)?;
         check_id_consistency(
             &self.elements,

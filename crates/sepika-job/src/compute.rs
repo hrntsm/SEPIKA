@@ -81,6 +81,9 @@ pub fn compute_linear_static(
     model: sepika_core::model::Model,
     lc: LoadCaseId,
 ) -> JobResult<sepika_solver::statics::linear::StaticOnce> {
+    model
+        .validate_load_case_ids()
+        .map_err(JobError::InvalidInput)?;
     if let Some(case) = model.load_cases.iter().find(|case| case.id == lc) {
         if missing_seismic_horizontal_load(case) {
             sepika_solver::statics::analysis::validate_basement_ground(&model)
@@ -116,6 +119,9 @@ pub fn compute_eigen(
     n_modes: usize,
 ) -> JobResult<sepika_solver::dynamic::eigen::ModalResult> {
     model
+        .validate_load_case_ids()
+        .map_err(JobError::InvalidInput)?;
+    model
         .validate_wall_primary_materials()
         .map_err(JobError::InvalidInput)?;
     crate::weight_preparation::require_current_generated_mass(&model)?;
@@ -138,6 +144,9 @@ pub fn compute_seismic(
     cfg: sepika_solver::statics::analysis::SeismicCfg,
     t: f64,
 ) -> JobResult<sepika_solver::statics::linear::StaticOnce> {
+    model
+        .validate_load_case_ids()
+        .map_err(JobError::InvalidInput)?;
     let (model, _) = expand_walls(model)?;
     match Analysis::prepare(&model) {
         Ok(analysis) => {
@@ -199,6 +208,9 @@ pub fn compute_pushover_signed(
     sign: sepika_solver::nonlinear::pushover::PushoverSign,
 ) -> JobResult<sepika_solver::nonlinear::pushover::PushoverResult> {
     model
+        .validate_load_case_ids()
+        .map_err(JobError::InvalidInput)?;
+    model
         .validate_member_hysteresis_attr_refs()
         .map_err(|e| JobError::InvalidInput(e.to_string()))?;
     let (work, wall_index) = expand_walls(model)?;
@@ -247,6 +259,9 @@ pub fn compute_time_history(
     cfg: AnalysisSettings,
     wave: sepika_solver::dynamic::timehistory::GroundMotion,
 ) -> JobResult<sepika_solver::dynamic::timehistory::ResponseResult> {
+    model
+        .validate_load_case_ids()
+        .map_err(JobError::InvalidInput)?;
     if cfg.th_nonlinear {
         model
             .validate_member_hysteresis_attr_refs()
@@ -420,6 +435,9 @@ pub fn compute_lumped_mass(
     po_y: Option<sepika_solver::nonlinear::pushover::PushoverResult>,
     accel: Option<&[f64]>,
 ) -> JobResult<sepika_solver::dynamic::lumped_mass::LumpedMassResult> {
+    model
+        .validate_load_case_ids()
+        .map_err(JobError::InvalidInput)?;
     let (model, _) = expand_walls(model)?;
     let lm = crate::lumped_mass::build_lumped_mass(crate::lumped_mass::LumpedMassBuildInput {
         model_type: cfg.lumped_mass_type,

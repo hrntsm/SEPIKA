@@ -459,6 +459,9 @@ fn recover_girder_column_faces(
 /// 壁属性の参照先が不正なら、部材番号を含む `SolveError::InvalidInput` を返す。
 pub fn linear_static_once(model: &Model, lc: LoadCaseId) -> Result<StaticOnce, SolveError> {
     model
+        .validate_load_case_ids()
+        .map_err(SolveError::InvalidInput)?;
+    model
         .validate_wall_attr_refs()
         .map_err(|e| SolveError::InvalidInput(e.to_string()))?;
     sepika_core::panel_zone::validate_panel_connection_offsets(model)

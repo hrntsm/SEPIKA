@@ -312,6 +312,9 @@ pub fn prepare_model(
 
 fn validate_preparation_inputs(model: &Model) -> Result<(), JobError> {
     model
+        .validate_load_case_ids()
+        .map_err(JobError::InvalidInput)?;
+    model
         .validate_wall_primary_materials()
         .map_err(JobError::InvalidInput)?;
     validate_panel_generation_references(model).map_err(JobError::InvalidInput)?;

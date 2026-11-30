@@ -117,6 +117,7 @@ pub fn pushover_analysis_recording_signed(
     apply_long_term: bool,
     ductility_method: DuctilityMethod,
 ) -> Result<PushoverResult, String> {
+    model.validate_load_case_ids()?;
     sepika_core::panel_zone::validate_panel_connection_offsets(model)?;
     sepika_element::factory::ensure_wall_side_column_analysis(
         model,
