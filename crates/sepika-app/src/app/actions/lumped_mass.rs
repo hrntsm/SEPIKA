@@ -105,6 +105,16 @@ impl App {
         if !self.begin_analysis_job() {
             return;
         }
+        if self.core.analysis_cfg.lumped_dim
+            == sepika_solver::dynamic::lumped_mass::StickDim::Planar
+        {
+            if let Err(error) =
+                sepika_job::lumped_mass::validate_planar_lumped_floors(&self.core.model)
+            {
+                self.report_error(error.to_string());
+                return;
+            }
+        }
         if let Err(error) = self.require_lumped_prerequisites() {
             self.report_error(error);
             return;
@@ -194,7 +204,7 @@ impl App {
             self.core.model.calculation_model(),
             c.lumped_mass_type,
             c.lumped_dim,
-            c.lumped_stiffness,
+            c.lumped_stiffness_source(),
             c.lumped_dir,
             c.lumped_nonlinear,
             c.lumped_secant_ratio,
@@ -336,9 +346,11 @@ impl App {
                     bundle
                         .reference_vibration_settings
                         .retain(|(saved, _)| *saved != key);
+                    let mut recorded = source.cfg;
+                    recorded.spatial_lumped_stiffness = recorded.lumped_stiffness_source();
                     bundle
                         .reference_vibration_settings
-                        .push((key.clone(), source.cfg));
+                        .push((key.clone(), recorded));
                     bundle.record_scoped_input(key, input, self.result_source_reference());
                     bundle.upsert_lumped_result(case_id, result.clone());
                     self.core.scoped.results = Some(bundle);
@@ -877,7 +889,7 @@ mod tests {
         app.core.analysis_cfg.threads = 1;
         app.core.analysis_cfg.ai_mode = AiMode::Approx;
         app.core.analysis_cfg.lumped_dim = StickDim::Planar;
-        app.core.analysis_cfg.lumped_stiffness = LumpedStiffnessSource::StoryQd;
+        app.core.analysis_cfg.spatial_lumped_stiffness = LumpedStiffnessSource::StoryQd;
         app.core.analysis_cfg.lumped_dir = SeismicDir::X;
         app.core.analysis_cfg.lumped_nonlinear = false;
         app.generate_stories_action();
@@ -1021,6 +1033,98 @@ mod tests {
         app
     }
 
+    #[test]
+    fn planar_attempts_report_the_unsupported_floor_before_missing_static_results() {
+        let mut app = App::default();
+        app.load_model(crate::sample::portal_frame());
+        app.core.model.stories[0].sl_offset_mm = Some(500.0);
+        app.generate_stories_action();
+        let base = &app.core.model.stories[0];
+        assert!(app.core.model.diaphragms_of(base.id).next().is_none());
+        let expected = format!("階 {} に剛床がありません", base.name);
+        app.start_lumped_mass_eigen_job();
+        assert!(app
+            .core
+            .scoped
+            .last_error
+            .as_ref()
+            .is_some_and(|error| error.contains(&expected)));
+        app.start_lumped_mass_th_job(vec![0.0, 1.0]);
+        assert!(app
+            .core
+            .scoped
+            .last_error
+            .as_ref()
+            .is_some_and(|error| error.contains(&expected)));
+        assert!(app.core.scoped.job.is_none());
+        assert!(app.core.model.lumped_vibration_cases.is_empty());
+    }
+
+    #[test]
+    fn planar_column_ki_results_from_the_previous_contract_are_not_restored() {
+        use sepika_core::result_contract::{ANALYSIS_CONTRACT_VERSION, DESIGN_CONTRACT_VERSION};
+        let mut app = portal_app();
+        let mut old = crate::app::tests::dummy_lumped(0.5, true);
+        old.model.stiffness_source = LumpedStiffnessSource::ColumnKi;
+        let input = app.lumped_time_history_input(vec![0.0, 1.0], "旧方式".into());
+        app.apply_lumped_mass_result(Ok(old), Some(input.source));
+        let old_case = app.core.model.lumped_vibration_cases[0].id;
+        app.core.analysis_cfg.spatial_lumped_stiffness = LumpedStiffnessSource::ColumnKi;
+        let (loaded, path) = crate::app::result_contract_tests::restore(
+            &app,
+            Some(ANALYSIS_CONTRACT_VERSION - 1),
+            Some(DESIGN_CONTRACT_VERSION),
+            "planar-column-ki",
+        );
+        let results = loaded.core.scoped.results.as_ref().unwrap();
+        assert!(results.lumped.is_none());
+        assert!(results.lumped_result_for(old_case).is_none());
+        assert!(loaded
+            .require_result_input(ResultInputKey::LumpedTimeHistory(old_case))
+            .is_err());
+        assert_eq!(
+            loaded.core.analysis_cfg.lumped_stiffness_source(),
+            LumpedStiffnessSource::StoryQd
+        );
+        assert_eq!(
+            loaded.core.analysis_cfg.spatial_lumped_stiffness,
+            LumpedStiffnessSource::ColumnKi
+        );
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn planar_time_history_records_story_qd_even_with_spatial_column_ki_selected() {
+        let mut app = App::default();
+        let input = |app: &App| app.lumped_time_history_input(vec![0.0, 1.0], "波形".into());
+        let recorded = |app: &App| {
+            app.core
+                .scoped
+                .results
+                .as_ref()
+                .unwrap()
+                .reference_vibration_settings
+                .last()
+                .unwrap()
+                .1
+                .spatial_lumped_stiffness
+        };
+        let before = input(&app).source;
+        app.core.analysis_cfg.spatial_lumped_stiffness = LumpedStiffnessSource::ColumnKi;
+        let planar = input(&app).source;
+        assert_eq!(planar.identity, before.identity);
+        app.apply_lumped_mass_result(Ok(crate::app::tests::dummy_lumped(0.5, true)), Some(planar));
+        assert_eq!(recorded(&app), LumpedStiffnessSource::StoryQd);
+        app.core.analysis_cfg.lumped_dim = StickDim::Spatial;
+        let spatial = input(&app).source;
+        assert_ne!(spatial.identity, before.identity);
+        app.apply_lumped_mass_result(
+            Ok(crate::app::tests::dummy_lumped(0.5, true)),
+            Some(spatial),
+        );
+        assert_eq!(recorded(&app), LumpedStiffnessSource::ColumnKi);
+    }
+
     fn remove_slot(bundle: &mut ResultsBundle, key: &ResultInputKey) {
         match key {
             ResultInputKey::Static(key) => bundle.statics.retain(|(k, _)| k != key),
@@ -1041,7 +1145,7 @@ mod tests {
             for dim in [StickDim::Planar, StickDim::Spatial] {
                 for nonlinear in [false, true] {
                     for dir in [SeismicDir::X, SeismicDir::Y] {
-                        app.core.analysis_cfg.lumped_stiffness = source;
+                        app.core.analysis_cfg.spatial_lumped_stiffness = source;
                         app.core.analysis_cfg.lumped_dim = dim;
                         app.core.analysis_cfg.lumped_nonlinear = nonlinear;
                         app.core.analysis_cfg.lumped_dir = dir;

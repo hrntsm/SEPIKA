@@ -1,18 +1,18 @@
 use std::f64::consts::TAU;
 
 use sepika_core::dof::{Dof, Dof6Mask, DofMap, DOF_PER_NODE};
-use sepika_core::ids::NodeId;
-use sepika_core::model::{Constraint, LoadCaseKind, Model, Node, EX_CASE_NAME, EY_CASE_NAME};
+use sepika_core::ids::{FloorRegionId, NodeId, StoryId};
+use sepika_core::model::{
+    Constraint, FloorRegion, LoadCaseKind, Model, Node, EX_CASE_NAME, EY_CASE_NAME,
+};
 use sepika_core::units::GRAVITY_MM_S2;
 use sepika_element::behavior::MassOption;
-use sepika_job::compute::compute_linear_static;
+use sepika_job::compute::{compute_linear_static, compute_lumped_mass};
 use sepika_job::prepare::prepare_model_for_analysis;
 use sepika_job::weight_preparation::weights_are_current;
-use sepika_job::{build_lumped_mass, LumpedMassBuildInput};
+use sepika_job::{build_lumped_mass, AnalysisSettings, JobError, LumpedMassBuildInput};
 use sepika_solver::common::assemble::assemble_global_m;
-use sepika_solver::dynamic::lumped_mass::{
-    lumped_mass_eigen, LumpedMassType, LumpedStiffnessSource, StickDim,
-};
+use sepika_solver::dynamic::lumped_mass::{LumpedMassType, LumpedStiffnessSource, StickDim};
 use sepika_solver::statics::analysis::SeismicDir;
 
 #[allow(dead_code)]
@@ -35,15 +35,6 @@ fn close(actual: f64, expected: f64, tolerance: f64) {
     );
 }
 
-fn assert_column_hold(load: &str, reason: &str, drift_reason: &str) {
-    assert!(
-        (0..HEADS.len()).any(|i| reason.contains(&format!("階1・X方向の柱{i}:"))),
-        "{load}: {reason}"
-    );
-    assert!(reason.contains(drift_reason), "{load}: {reason}");
-    assert!(reason.contains("生成を保留"), "{load}: {reason}");
-}
-
 fn add_seismic_live_weight(model: &mut Model) {
     let weight = add_head_load_case(model, "比較用重量", [[0.0; 2]; 4]);
     let case = &mut model.load_cases[weight.index()];
@@ -61,104 +52,135 @@ fn prepare_comparison_mass(model: &mut Model) {
 }
 
 #[test]
-fn planar_column_ki_requires_compatible_column_drifts_under_proportional_loads() {
-    let [uniform_x, uniform_y] = uniform_displacement_reactions();
-    let uniform_k = uniform_x.iter().map(|load| load[0]).sum::<f64>() / UNIFORM_MM;
-    let uniform_period = TAU * (4.0 / uniform_k).sqrt();
-    let unit_couple = [[1.0, 0.0], [0.0; 2], [-1.0, 0.0], [0.0; 2]];
+fn planar_auto_generation_rejects_nonrigid_floors_without_changing_spatial_static_response() {
+    let [uniform_x, _] = uniform_displacement_reactions();
+    let shear_n = uniform_x.iter().map(|load| load[0]).sum::<f64>();
+    let stiffness_n_per_mm = shear_n / UNIFORM_MM;
 
-    let mut model = model_with_two_diaphragms();
-    prepare_comparison_mass(&mut model);
+    let base = StoryId(0);
+    let mut multiple = model_with_two_diaphragms();
+    multiple.constraints.push(Constraint::rigid_diaphragm(
+        base,
+        NodeId(0),
+        vec![NodeId(2), NodeId(4), NodeId(6)],
+    ));
+    prepare_comparison_mass(&mut multiple);
+    let case = add_head_load_case(&mut multiple, "一様並進", uniform_x);
+    let small_case = add_head_load_case(
+        &mut multiple,
+        "一様並進（比例小荷重）",
+        scale(uniform_x, SMALL_SCALE),
+    );
 
-    let unit = add_head_load_case(&mut model, "単位偶力", unit_couple);
-    let unit_response = compute_linear_static(model.clone(), unit).unwrap();
-    let c = HEADS[2].index();
-    let couple_n = (SMALL_SCALE - 1.0) * UNIFORM_MM / unit_response.disp[c][0];
-    let mut twisted_x = uniform_x;
-    twisted_x[0][0] += couple_n;
-    twisted_x[2][0] -= couple_n;
-
-    let mut observe = |name, forces, expected_shears: [f64; 2], expected_c_drift| {
-        let case = add_head_load_case(&mut model, name, forces);
-        let response = compute_linear_static(model.clone(), case).unwrap();
-        let shears = response.story_shears.as_ref().unwrap();
-        close(shears[0][0], expected_shears[0], 1e-8);
-        close(shears[1][0], expected_shears[1], 1e-8);
-        close(response.disp[c][0], expected_c_drift, 1e-11);
-        let result = build_lumped_mass(LumpedMassBuildInput {
-            model_type: LumpedMassType::EquivalentShear,
-            model: &model,
-            dim: StickDim::Planar,
-            source: LumpedStiffnessSource::ColumnKi,
-            dir: SeismicDir::X,
-            nonlinear: false,
-            secant_ratio: 0.75,
-            target_drift_angle: 1.0 / 200.0,
-            res_x: Some(&response),
-            res_y: None,
-            po_x: None,
-            po_y: None,
-        });
-        let shear_n = response.column_end_horizontal_forces[2].1.as_ref().unwrap()[1][0];
-        let head_displacements_mm = HEADS.map(|head| response.disp[head.index()]);
-        (result, shear_n, head_displacements_mm)
-    };
-
-    let full_shear = uniform_k * UNIFORM_MM;
-    let mut twisted_column_shear = None;
-    for (factor, control, twisted) in [
-        (1.0, "X対照", "Xねじれ"),
-        (SMALL_SCALE, "X対照縮小", "Xねじれ縮小"),
-    ] {
-        let expected_shears = [factor * full_shear, 0.0];
-        let (result, control_shear_n, _) = observe(
-            control,
-            scale(uniform_x, factor),
-            expected_shears,
-            factor * UNIFORM_MM,
-        );
-        let result = result.unwrap_or_else(|err| panic!("{control}: {err}"));
-        let [story] = result.stories.as_slice() else {
-            panic!("{control}: 層ばねは1個必要です");
-        };
-        close(story.mass, 4.0, 1e-10);
-        close(story.skeleton.k1, uniform_k, 1e-6);
-        let modal = lumped_mass_eigen(&result, 1).unwrap();
-        let [period_s] = modal.period.as_slice() else {
-            panic!("{control}: 固有周期は1個必要です");
-        };
-        close(*period_s, uniform_period, 1e-10);
-        close(control_shear_n, uniform_x[2][0] * factor, 1e-9);
-
-        let (result, shear_n, _) = observe(
-            twisted,
-            scale(twisted_x, factor),
-            expected_shears,
-            factor * SMALL_SCALE * UNIFORM_MM,
-        );
-        assert!(shear_n.abs() > 20.0 * SMALL_SCALE * control_shear_n.abs());
-        if let Some(full_column_shear) = twisted_column_shear {
-            close(shear_n, factor * full_column_shear, 1e-9);
-        } else {
-            twisted_column_shear = Some(shear_n);
-        }
-        assert_column_hold(twisted, &result.unwrap_err().to_string(), "層間変位");
-    }
-
-    let combined = std::array::from_fn(|i| {
-        std::array::from_fn(|axis| uniform_x[i][axis] + uniform_y[i][axis])
+    let mut single = multiple.clone();
+    single.constraints.remove(0);
+    single.constraints[0] = Constraint::rigid_diaphragm(TOP, HEADS[0], HEADS[1..].to_vec());
+    let mut no_base = single.clone();
+    no_base.constraints.pop().unwrap();
+    let mut no_top = single.clone();
+    no_top.constraints.remove(0);
+    let mut missing_node = single.clone();
+    missing_node.constraints[0] = Constraint::rigid_diaphragm(TOP, HEADS[0], HEADS[1..3].to_vec());
+    let mut split_floor = single.clone();
+    let boundary = [(100.0, 100.0), (500.0, 100.0), (500.0, 500.0)].map(|(x, y)| {
+        let mut node = split_floor.nodes[HEADS[0].index()].clone();
+        let id = NodeId(split_floor.nodes.len() as u32);
+        node.id = id;
+        node.coord = [x, y, 2500.0];
+        split_floor.nodes.push(node);
+        id
     });
-    let y_shear = uniform_y.iter().map(|load| load[1]).sum::<f64>();
-    let (result, _, head_displacements_mm) =
-        observe("X・Y一様並進", combined, [full_shear, y_shear], UNIFORM_MM);
-    for displacements_mm in head_displacements_mm {
-        close(displacements_mm[0], UNIFORM_MM, 1e-11);
-        close(displacements_mm[1], UNIFORM_MM, 1e-11);
+    split_floor
+        .floor_regions
+        .push(FloorRegion::new(FloorRegionId(0), boundary.to_vec()));
+
+    for model in [&single, &multiple, &no_base, &no_top] {
+        for (case, factor) in [(case, 1.0), (small_case, SMALL_SCALE)] {
+            let response = compute_linear_static(model.clone(), case).unwrap();
+            close(
+                response.story_shears.as_ref().unwrap()[0][0],
+                shear_n * factor,
+                1e-8,
+            );
+            for head in HEADS {
+                close(response.disp[head.index()][0], UNIFORM_MM * factor, 1e-11);
+            }
+        }
     }
-    assert_column_hold(
-        "X・Y一様並進",
-        &result.unwrap_err().to_string(),
-        "直交方向に層間変位",
+
+    let response = compute_linear_static(single.clone(), case).unwrap();
+    let generated = compute_lumped_mass(
+        single.clone(),
+        AnalysisSettings {
+            spatial_lumped_stiffness: LumpedStiffnessSource::ColumnKi,
+            ..Default::default()
+        },
+        Some(response.clone()),
+        None,
+        None,
+        None,
+        Some(&[0.0, 10.0, 0.0]),
+    )
+    .unwrap();
+    assert_eq!(
+        generated.model.stiffness_source,
+        LumpedStiffnessSource::StoryQd
+    );
+    let story = &generated.model.stories[0];
+    close(story.mass, 4.0, 1e-10);
+    close(story.skeleton.k1, stiffness_n_per_mm, 1e-6);
+    close(
+        generated.modal.period[0],
+        TAU * (4.0 / stiffness_n_per_mm).sqrt(),
+        1e-10,
+    );
+    let omega = (stiffness_n_per_mm / 4.0).sqrt();
+    let first_step = -10.0 / (40_000.0 + 8.0 * omega + omega * omega);
+    close(generated.response.unwrap().roof_disp[1], first_step, 1e-12);
+
+    let input = |model, model_type, nonlinear| LumpedMassBuildInput {
+        model_type,
+        model,
+        dim: StickDim::Planar,
+        source: LumpedStiffnessSource::StoryQd,
+        dir: SeismicDir::X,
+        nonlinear,
+        secant_ratio: 0.75,
+        target_drift_angle: 1.0 / 200.0,
+        res_x: Some(&response),
+        res_y: None,
+        po_x: None,
+        po_y: None,
+    };
+    for (model, expected) in [
+        (&multiple, "階 上階 に剛床が複数あります"),
+        (&no_base, "階 基礎 に剛床がありません"),
+        (&no_top, "階 上階 に剛床がありません"),
+        (&missing_node, "階 上階 の構造節点 7 が剛床に属していません"),
+        (&split_floor, "階 上階 の床領域 0 が剛床に属していません"),
+    ] {
+        for model_type in [
+            LumpedMassType::EquivalentShear,
+            LumpedMassType::EquivalentBendingShear,
+        ] {
+            for nonlinear in [false, true] {
+                let error = build_lumped_mass(input(model, model_type, nonlinear)).unwrap_err();
+                assert!(
+                    matches!(&error, JobError::InvalidInput(reason) if reason.contains(expected)),
+                    "{error:?}"
+                );
+            }
+        }
+    }
+
+    let error = build_lumped_mass(LumpedMassBuildInput {
+        source: LumpedStiffnessSource::ColumnKi,
+        ..input(&single, LumpedMassType::EquivalentShear, false)
+    })
+    .unwrap_err();
+    assert!(
+        matches!(&error, JobError::InvalidInput(reason) if reason.contains("層 Q/δ のみ")),
+        "{error:?}"
     );
 }
 

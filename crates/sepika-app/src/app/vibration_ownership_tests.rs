@@ -162,7 +162,7 @@ fn lumped_time_history_ownership_distinguishes_current_pushover_generation_condi
     let mut app = ownership_unset_portal();
     app.core.analysis_cfg.ai_mode = AiMode::Approx;
     app.core.analysis_cfg.lumped_dim = StickDim::Planar;
-    app.core.analysis_cfg.lumped_stiffness = LumpedStiffnessSource::StoryQd;
+    app.core.analysis_cfg.spatial_lumped_stiffness = LumpedStiffnessSource::StoryQd;
     app.core.analysis_cfg.lumped_dir = SeismicDir::X;
     app.core.analysis_cfg.lumped_nonlinear = true;
     app.core.analysis_cfg.push_dir = SeismicDir::X;
@@ -481,7 +481,7 @@ fn time_history_ownership_existing_file_handlers_keep_read_payload_name_and_orig
         let lumped = entry == 2;
         app.core.analysis_cfg.th_dir = ThDir::Y;
         app.core.analysis_cfg.lumped_dim = StickDim::Planar;
-        app.core.analysis_cfg.lumped_stiffness = LumpedStiffnessSource::StoryQd;
+        app.core.analysis_cfg.spatial_lumped_stiffness = LumpedStiffnessSource::StoryQd;
         app.core.analysis_cfg.lumped_dir = SeismicDir::X;
         app.core.analysis_cfg.lumped_nonlinear = false;
         if lumped {
@@ -1178,7 +1178,7 @@ fn time_history_ownership_asynchronous_sample_entries_preserve_selected_existing
         app.core.analysis_cfg.lumped_th_duration = 0.05;
         app.core.analysis_cfg.ai_mode = AiMode::Approx;
         app.core.analysis_cfg.lumped_dim = StickDim::Planar;
-        app.core.analysis_cfg.lumped_stiffness = LumpedStiffnessSource::StoryQd;
+        app.core.analysis_cfg.spatial_lumped_stiffness = LumpedStiffnessSource::StoryQd;
         app.core.analysis_cfg.lumped_dir = SeismicDir::X;
         app.core.analysis_cfg.lumped_nonlinear = false;
         app.run_seismic(SeismicDir::X);
