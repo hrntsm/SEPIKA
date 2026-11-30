@@ -1,6 +1,8 @@
 # 時刻歴応答を用いた断面検定を廃止する
 
-Status: accepted
+Status: partially superseded by ADR-0190
+
+線形時刻歴の途中状態の継続利用のみ [ADR 0190](0190-remove-linear-timehistory-restart.md) で廃止した。
 
 [#2049](https://github.com/hrntsm/SEPIKA/issues/2049) では柱の照査位置を指定断面に限定する案があったが、時刻歴応答に適用する断面検定の規則を採用していないため、通常の短期検定を流用して適否を示す機能を全部材で廃止する。従来の簡易検定には別時刻の成分を組み合わせる経路もあり、同時刻の応答を取得したり照査位置を限定したりしても、適否の判定規則は定まらない。
 

@@ -1,6 +1,8 @@
 # 線形時刻歴の再開状態に前半結果と生成条件を保持する
 
-Status: accepted
+Status: superseded by ADR-0190
+
+[ADR 0190](0190-remove-linear-timehistory-restart.md) で途中保存と再開を廃止した。
 
 ## 決定と理由
 

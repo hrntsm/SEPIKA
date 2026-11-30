@@ -595,9 +595,9 @@ mod tests {
             forces(-3_322_800.0, 11_000_000.0, -4.0),
             forces(0.0, 0.0, 0.0),
         ];
-        let record_part = |every, steps: std::ops::RangeInclusive<usize>| {
+        let record_all = |every| {
             let mut recorder = ThRecorder::new(&model, &dofmap, 4, Some(every));
-            for step in steps {
+            for (step, member_forces) in history.iter().enumerate() {
                 recorder.record_step(
                     step as u64,
                     step as f64,
@@ -611,13 +611,13 @@ mod tests {
                     &zeros,
                     0.0,
                     0.0,
-                    &history[step],
+                    member_forces,
                 );
             }
             recorder.finish()
         };
         for (every, expected_frames) in [(1, vec![0.0, 1.0, 2.0, 3.0, 4.0]), (4, vec![0.0, 4.0])] {
-            let recording = record_part(every, 0..=4);
+            let recording = record_all(every);
             assert_eq!(recording.frame_time, expected_frames);
             let envelope = recording.peak_member_forces[0].as_ref().unwrap();
             assert_eq!(
@@ -636,13 +636,6 @@ mod tests {
                 assert_eq!(snapshot.positions, positions);
             }
             assert!(recording.axial_force_peaks[1].snapshots.is_empty());
-
-            let mut first = record_part(every, 0..=2).axial_force_peaks;
-            let last = record_part(every, 2..=4).axial_force_peaks;
-            for (before, after) in first.iter_mut().zip(last) {
-                before.merge(after);
-            }
-            assert_eq!(first, recording.axial_force_peaks);
         }
     }
 

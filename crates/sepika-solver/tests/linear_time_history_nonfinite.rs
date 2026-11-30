@@ -5,8 +5,7 @@ use sepika_core::section_shape::SectionShape;
 use sepika_solver::common::constraint::Reducer;
 use sepika_solver::dynamic::damping::Damping;
 use sepika_solver::dynamic::timehistory::{
-    linear_time_history_analysis, linear_time_history_until_with_force_observer, GroundMotion,
-    NewmarkCfg,
+    linear_time_history_analysis, linear_time_history_with_force_observer, GroundMotion, NewmarkCfg,
 };
 
 const UNDAMPED: Damping = Damping::MassProportional { h: 0.0, omega: 1.0 };
@@ -190,7 +189,7 @@ fn linear_time_history_rejects_nonfinite_initial_section_forces_before_observati
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
 
-    let error = linear_time_history_until_with_force_observer(
+    let error = linear_time_history_with_force_observer(
         &model,
         &dofmap,
         &reducer,
@@ -200,7 +199,6 @@ fn linear_time_history_rejects_nonfinite_initial_section_forces_before_observati
         &[1e301],
         &[0.0],
         Some(3),
-        None,
         Some(&mut |_| panic!("不正な初期状態を観測した")),
     )
     .unwrap_err()
