@@ -1,7 +1,9 @@
 use super::shear_area_acceptance_tests::h_column_input as combined_column;
 use super::*;
 use sepika_core::ids::LoadCaseId;
-use sepika_core::model::{LoadCase, LoadCaseKind, LoadCombination, LL_FRAME_CASE_NAME};
+use sepika_core::model::{
+    GirderTorsionMode, LoadCase, LoadCaseKind, LoadCombination, NodalLoad, LL_FRAME_CASE_NAME,
+};
 use sepika_core::result_contract::{ANALYSIS_CONTRACT_VERSION, DESIGN_CONTRACT_VERSION};
 use sepika_design_jp::{CheckKind, CheckOutcome};
 
@@ -118,5 +120,80 @@ fn steel_column_span_short_combination_rechecks_old_saved_design_without_reanaly
             bundle.design_contract_version,
             Some(DESIGN_CONTRACT_VERSION)
         );
+    }
+}
+
+#[test]
+fn pure_torsion_remains_in_saved_analysis_but_not_in_member_check_results() {
+    let mut model = combined_column::cantilever(0.0, 0.0, 0.0);
+    model.girder_torsion = GirderTorsionMode::Keep;
+    model.load_cases[0].nodal = vec![NodalLoad::manual(
+        NodeId(1),
+        [0.0, 0.0, 0.0, 0.0, 0.0, 100e6],
+    )];
+    let mut app = App::default();
+    assert!(app.load_model(model));
+    app.run_linear_static(LoadCaseId(0));
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "{:?}",
+        app.core.scoped.last_error
+    );
+    let original = app.current_design_results().unwrap();
+    let forces = &original.member_forces;
+    assert_eq!(forces.len(), 1);
+    assert_eq!(forces[0].1.at.len(), 3);
+    for (_, section) in &forces[0].1.at {
+        assert!((section[3].abs() - 100e6).abs() < 1e-6, "{section:?}");
+    }
+
+    const SCOPE: &str = "材軸ねじりとそれを含む組合せは検定対象外";
+    let (mut reopened, path) = super::result_contract_tests::restore(
+        &app,
+        Some(ANALYSIS_CONTRACT_VERSION),
+        Some(DESIGN_CONTRACT_VERSION - 1),
+        "steel-column-torsion",
+    );
+    std::fs::remove_file(path).unwrap();
+    assert!(reopened.current_design_results().is_none());
+    reopened.run_design_check();
+    let results = reopened.current_design_results().unwrap();
+    assert_eq!(&results.member_forces, forces);
+    let [checks] = results.member_checks.as_slice() else {
+        panic!("{:?}", results.member_checks);
+    };
+    assert_eq!(checks.positions.len(), 3);
+    for position in &checks.positions {
+        assert!(
+            matches!(&position.outcome, CheckOutcome::Skipped { reason }
+            if reason.contains("Mx") && reason.contains(SCOPE)),
+            "{position:?}"
+        );
+    }
+
+    let csv = crate::summary::build_report_csv(&reopened);
+    let rows: Vec<_> = csv
+        .split_once("[部材検定]\n")
+        .unwrap()
+        .1
+        .lines()
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .collect();
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert!(
+        rows.iter()
+            .all(|row| row.contains(",-,検定不能,") && row.ends_with(SCOPE)),
+        "{rows:?}"
+    );
+
+    #[cfg(feature = "gui")]
+    {
+        let rendered = egui::Context::default().run_ui(Default::default(), |ui| {
+            crate::design_view::design_table(ui, &mut reopened)
+        });
+        assert!(rendered.shapes.iter().any(|shape| {
+            super::shear_area_acceptance_tests::design_table_contains(&shape.shape, SCOPE)
+        }));
     }
 }

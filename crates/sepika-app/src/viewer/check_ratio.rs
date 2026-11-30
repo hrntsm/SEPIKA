@@ -977,6 +977,16 @@ fn draw_legend(
     );
     y = title_rect.max.y + 4.0;
     if let Some(results) = &app.core.scoped.results {
+        if !results.member_checks.is_empty() {
+            let scope = painter.text(
+                egui::pos2(x0, y),
+                egui::Align2::LEFT_TOP,
+                sepika_design_jp::MEMBER_TORSION_CHECK_SCOPE,
+                egui::FontId::proportional(12.0),
+                theme::GRAY_600,
+            );
+            y = scope.max.y + 4.0;
+        }
         if !results.wall_checks.is_empty() {
             let s = crate::app::displayed_wall_summary(&results.wall_checks);
             let text = painter.text(

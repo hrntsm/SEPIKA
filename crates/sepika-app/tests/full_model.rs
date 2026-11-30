@@ -1627,7 +1627,7 @@ fn design_check_covers_every_member() {
                         .collect();
                     assert!(
                         matches!(&reasons[..], [reason] if reason.starts_with("ねじりモーメントMx")
-                        && reason.contains("同時に作用")),
+                        && reason.contains("材軸ねじりとそれを含む組合せは検定対象外")),
                         "部材 {:?} 位置 {xi}: {outcomes:?}",
                         mc.elem
                     );
@@ -1662,7 +1662,8 @@ fn design_check_covers_every_member() {
                     outcomes.iter().all(|outcome| match outcome {
                         CheckOutcome::Checked(result) => !result.ok(),
                         CheckOutcome::Skipped { reason } =>
-                            reason.contains("Mx") && reason.contains("同時に作用"),
+                            reason.contains("Mx")
+                                && reason.contains("材軸ねじりとそれを含む組合せは検定対象外"),
                     }),
                     "部材 {:?} 位置 {xi} Mx={mx_nmm} N·mm: {outcomes:?}",
                     mc.elem
@@ -1671,8 +1672,12 @@ fn design_check_covers_every_member() {
             }
             if is_steel && mx_nmm != 0.0 {
                 assert!(
-                    matches!(&outcomes[..], [CheckOutcome::Skipped { reason }]
-                        if reason.contains("ねじりモーメントMx") && reason.contains("組合せ条件が未確定")),
+                    outcomes.iter().any(|outcome| matches!(outcome, CheckOutcome::Skipped { reason }
+                        if reason.contains("ねじりモーメントMx") && reason.contains("材軸ねじりとそれを含む組合せは検定対象外")))
+                        && outcomes.iter().all(|outcome| match outcome {
+                            CheckOutcome::Checked(result) => !result.ok(),
+                            CheckOutcome::Skipped { .. } => true,
+                        }),
                     "部材 {:?} 位置 {xi}: {outcomes:?}",
                     mc.elem
                 );

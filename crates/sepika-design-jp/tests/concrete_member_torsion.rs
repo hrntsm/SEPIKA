@@ -10,6 +10,7 @@ use sepika_design_jp::{
 use sepika_element::frame::beam::MemberForces;
 
 const COLUMN: ElemId = ElemId(0);
+const EXCLUDED: &str = "材軸ねじりとそれを含む組合せは検定対象外";
 
 fn run(model: &Model, forces: Vec<(f64, [f64; 6])>) -> Vec<(ElemId, f64, CheckOutcome)> {
     run_member_design_checks(
@@ -41,12 +42,12 @@ fn torsion_is_reported_only_at_the_affected_design_positions() {
     );
     assert_eq!((rows[1].0, rows[1].1), (COLUMN, 0.5));
     assert!(
-        matches!(&rows[1].2, CheckOutcome::Skipped { reason } if reason.contains("純ねじり（Mx）")),
+        matches!(&rows[1].2, CheckOutcome::Skipped { reason } if reason.contains("Mx") && reason.contains(EXCLUDED)),
         "{rows:?}"
     );
     assert_eq!((rows[2].0, rows[2].1), (COLUMN, 1.0));
     assert!(
-        matches!(&rows[2].2, CheckOutcome::Skipped { reason } if reason.contains("Mx") && reason.contains("同時に作用")),
+        matches!(&rows[2].2, CheckOutcome::Skipped { reason } if reason.contains("Mx") && reason.contains(EXCLUDED)),
         "{rows:?}"
     );
 
@@ -55,7 +56,7 @@ fn torsion_is_reported_only_at_the_affected_design_positions() {
     let rows = run(&model, vec![combined]);
     assert!(
         matches!(&rows[..], [(_, 1.0, CheckOutcome::Skipped { reason })]
-            if reason.contains("Mx") && reason.contains("同時に作用")),
+            if reason.contains("Mx") && reason.contains(EXCLUDED)),
         "{rows:?}"
     );
 
@@ -77,7 +78,7 @@ fn torsion_diagnostics_and_independent_ng_coexist_at_the_same_position() {
     };
     assert!(!baseline.ok());
     for (mx, expected) in [
-        (1.0e6, "同時に作用"),
+        (1.0e6, "作用"),
         (f64::NAN, "非有限"),
         (f64::INFINITY, "非有限"),
         (f64::NEG_INFINITY, "非有限"),
@@ -96,7 +97,7 @@ fn torsion_diagnostics_and_independent_ng_coexist_at_the_same_position() {
             .iter()
             .all(|component| component.ratio > 1.0));
         assert!(
-            reason.contains("Mx") && reason.contains(expected),
+            reason.contains("Mx") && reason.contains(EXCLUDED) && reason.contains(expected),
             "{reason}"
         );
     }
@@ -117,7 +118,7 @@ fn rc_provision_ng_remains_even_under_pure_torsion() {
                 && result.components.len() == 1
                 && result.components[0].kind == CheckKind::Provision
                 && result.components[0].detail.contains("帯筋間隔")
-                && reason.contains("純ねじり（Mx）")),
+                && reason.contains("Mx") && reason.contains(EXCLUDED)),
         "{rows:?}"
     );
 }

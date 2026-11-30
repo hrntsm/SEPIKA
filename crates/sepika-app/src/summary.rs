@@ -619,7 +619,8 @@ pub fn build_report_csv(app: &App) -> String {
         out.push_str("\n[検定結果状態]\n利用不可,検定の生成入力が欠落または不一致です。検定を再実行してください\n");
     }
     if design_available && !results.member_checks.is_empty() {
-        out.push_str("\n[部材検定]\n部材,位置,検定比,判定,根拠,検定断面\n");
+        out.push_str("\n[部材検定]\n部材,位置,検定比,判定,根拠,検定断面,照査範囲\n");
+        let scope = sepika_design_jp::MEMBER_TORSION_CHECK_SCOPE;
         let labels = crate::app::CheckPositionLabels::new(&app.core.model);
         for m in &results.member_checks {
             for p in &m.positions {
@@ -628,7 +629,7 @@ pub fn build_report_csv(app: &App) -> String {
                     sepika_design_jp::CheckOutcome::Checked(cr) => {
                         let (ratio, status, basis) = check_csv_fields(cr);
                         out.push_str(&format!(
-                            "{},{:.3},{},{},{},{name}\n",
+                            "{},{:.3},{},{},{},{name},{scope}\n",
                             m.elem.0,
                             p.xi,
                             ratio,
@@ -638,7 +639,7 @@ pub fn build_report_csv(app: &App) -> String {
                     }
                     sepika_design_jp::CheckOutcome::Skipped { reason } => {
                         out.push_str(&format!(
-                            "{},{:.3},-,検定不能,{},{name}\n",
+                            "{},{:.3},-,検定不能,{},{name},{scope}\n",
                             m.elem.0,
                             p.xi,
                             reason.replace(',', ";")
@@ -2417,6 +2418,10 @@ mod tests {
         assert!(csv.contains("[モデル概要]"));
         assert!(csv.contains("[層指標(二次設計)]"));
         assert!(csv.contains("[部材検定]"));
+        assert!(csv.lines().any(|line| line.ends_with(",照査範囲")));
+        assert!(csv
+            .lines()
+            .any(|line| line.ends_with(",材軸ねじりとそれを含む組合せは検定対象外")));
         assert!(csv.contains("[接合部検定]"), "{csv}");
         assert!(
             csv.lines().any(|line| line.contains("仕口パネル（S）")

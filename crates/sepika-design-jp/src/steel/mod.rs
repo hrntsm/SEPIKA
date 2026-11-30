@@ -505,6 +505,16 @@ fn axial_material_limit_failure(
     axial_limit_failure(axial_n, area_mm2, steel_ft(f, term), "材料許容上限")
 }
 
+fn symmetric_h_material_cap_mpa(sec: &Section, mat: &Material) -> Option<f64> {
+    symmetric_h_web(sec)?;
+    let (_, flange_thick_mm, web_thick_mm) = shape_of(sec);
+    let plate_f =
+        |thick_mm| sepika_core::material_grade::resolve_steel_f(Some(mat), Some(thick_mm)).ok();
+    let flange = plate_f(flange_thick_mm)?;
+    let web = plate_f(web_thick_mm)?;
+    Some(flange.max(web))
+}
+
 fn axial_limit_failure(
     axial_n: f64,
     area_mm2: f64,
@@ -570,7 +580,6 @@ fn check_compression_slenderness(
     forces: &MemberForcesAt,
     sec: &Section,
     ctx: &DesignCtx,
-    torsion_reason: Option<&str>,
     secondary_post: bool,
 ) -> Result<Option<f64>, CheckOutcome> {
     if forces.n.is_finite() && forces.n >= 0.0 {
@@ -620,33 +629,19 @@ fn check_compression_slenderness(
     if lambda <= limit {
         return Ok(Some(lambda));
     }
-    Err(compression_slenderness_failure(
-        lambda,
-        limit,
-        false,
-        torsion_reason,
-    ))
+    Err(compression_slenderness_failure(lambda, limit, false))
 }
 
-fn compression_slenderness_failure(
-    lambda: f64,
-    limit: f64,
-    lower_bound: bool,
-    torsion_reason: Option<&str>,
-) -> CheckOutcome {
+fn compression_slenderness_failure(lambda: f64, limit: f64, lower_bound: bool) -> CheckOutcome {
     let label = if lower_bound {
         "有効細長比の下限"
     } else {
         "有効細長比"
     };
-    let mut detail = format!(
+    let detail = format!(
         "{label}λ={lambda} > 法定上限{limit}。λ/上限={ratio}（応力度比ではありません）",
         ratio = lambda / limit
     );
-    if let Some(reason) = torsion_reason {
-        detail.push('。');
-        detail.push_str(reason);
-    }
     CheckOutcome::Checked(CheckResult {
         basis: "建築基準法施行令第65条 有効細長比上限".into(),
         detail: String::new(),
@@ -664,7 +659,7 @@ fn compression_slenderness_failure(
 /// H形鋼柱で弱軸せん断と強軸曲げが同時に作用する位置は理由付きで未算定とする。
 /// 圧縮・軸力なしでは確認済みの不適合を保持し、組合せの未算定理由を併記する。
 ///
-/// 非零または非有限のねじりモーメントでは応力度検定を未算定とし、法定細長比の不適合時も理由を併記する。
+/// 材軸ねじりとそれを含む組合せは検定対象外とし、独立に確定した不適合を保持する。
 pub struct SteelDesign;
 
 #[derive(Clone, Copy)]
@@ -792,7 +787,11 @@ impl SteelDesign {
         let mut incomplete = None;
         let mut outcome = match section_issue {
             Some(reason) => CheckOutcome::Skipped {
-                reason: reason.into(),
+                reason: crate::member_design_check::combine_incomplete_reasons(
+                    Some(reason.into()),
+                    crate::member_design_check::member_torsion_exclusion_reason(forces),
+                )
+                .expect("断面の未算定理由がある"),
             },
             None => self.check_section(
                 forces,
@@ -816,16 +815,7 @@ impl SteelDesign {
                 Some("保存断面力と回復断面力で弱軸せん断の有無が一致しません"),
             );
         }
-        let material_cap = || {
-            symmetric_h_web(sec)?;
-            let (_, flange_thick_mm, web_thick_mm) = shape_of(sec);
-            let plate_f = |thick_mm| {
-                sepika_core::material_grade::resolve_steel_f(Some(mat), Some(thick_mm)).ok()
-            };
-            plate_f(flange_thick_mm)
-                .zip(plate_f(web_thick_mm))
-                .map(|(flange, web)| flange.max(web))
-        };
+        let material_cap = || symmetric_h_material_cap_mpa(sec, mat);
         let compression_slenderness = || {
             let compressive = |n: f64| n.is_finite() && n < 0.0;
             (compressive(forces.n)
@@ -884,12 +874,9 @@ impl SteelDesign {
             let mut components = Vec::new();
             if let Some(verified) = compression_slenderness() {
                 if let Some(lambda) = verified.lower_bound().filter(|lambda| *lambda > 200.0) {
-                    if let CheckOutcome::Checked(slenderness) = compression_slenderness_failure(
-                        lambda,
-                        200.0,
-                        verified.reason().is_some(),
-                        steel_torsion_reason(forces, sec),
-                    ) {
+                    if let CheckOutcome::Checked(slenderness) =
+                        compression_slenderness_failure(lambda, 200.0, verified.reason().is_some())
+                    {
                         components.extend(slenderness.components);
                     }
                 }
@@ -987,7 +974,7 @@ impl SteelDesign {
         if let column::ColumnLateralBuckling::Unconfirmed(reason) = lateral_buckling {
             *incomplete = Some(reason.to_owned());
         }
-        let torsion_reason = steel_torsion_reason(forces, sec);
+        let torsion_reason = crate::member_design_check::member_torsion_exclusion_reason(forces);
         let h_combined_reason = h_column_weak_shear_combination_reason(
             forces,
             sec,
@@ -1038,7 +1025,6 @@ impl SteelDesign {
                     lambda,
                     limit,
                     weak_h_slenderness_reason.is_some(),
-                    torsion_reason,
                 ))
             } else if let Some(reason) = weak_h_slenderness_reason {
                 Err(CheckOutcome::Skipped {
@@ -1048,7 +1034,7 @@ impl SteelDesign {
                 Ok(lower_bound)
             }
         } else {
-            check_compression_slenderness(forces, sec, ctx, torsion_reason, secondary_post)
+            check_compression_slenderness(forces, sec, ctx, secondary_post)
         };
         let lambda = match slenderness {
             Ok(Some(lambda)) if !secondary_post => lambda,
@@ -1061,11 +1047,19 @@ impl SteelDesign {
                 ctx.lk_z,
             ),
             Err(mut outcome) => {
-                if let (Some(torsion_reason), CheckOutcome::Skipped { reason }) =
-                    (torsion_reason, &mut outcome)
-                {
-                    reason.push('。');
-                    reason.push_str(torsion_reason);
+                if let Some(torsion_reason) = torsion_reason {
+                    match &mut outcome {
+                        CheckOutcome::Checked(_) => {
+                            *incomplete = crate::member_design_check::combine_incomplete_reasons(
+                                incomplete.take(),
+                                Some(torsion_reason),
+                            );
+                        }
+                        CheckOutcome::Skipped { reason } => {
+                            reason.push('。');
+                            reason.push_str(torsion_reason);
+                        }
+                    }
                 }
                 for shear_reason in h_combined_reason
                     .filter(|_| forces.n <= 0.0)
@@ -1132,6 +1126,33 @@ impl SteelDesign {
             }
         };
         if let Some(reason) = torsion_reason {
+            if static_column.is_none() {
+                let h_cap = symmetric_h_material_cap_mpa(sec, mat);
+                let f = h_cap
+                    .or_else(|| crate::material_strength::section_steel_f(sec, Some(mat)).ok());
+                let mut components = Vec::new();
+                components.extend(f.zip(sec.resolved_area().ok()).and_then(|(f, area)| {
+                    axial_material_limit_failure(forces.n, area, ctx.term, f)
+                }));
+                if matches!(ctx.kind, MemberKind::Girder | MemberKind::Column) {
+                    if let Some(CheckOutcome::Checked(bending)) = h_cap.and_then(|cap| {
+                        column::strong_bending_material_failure(forces, sec, mat, ctx, cap)
+                    }) {
+                        components.extend(bending.components);
+                    }
+                }
+                if !components.is_empty() {
+                    *incomplete = crate::member_design_check::combine_incomplete_reasons(
+                        incomplete.take(),
+                        Some(reason),
+                    );
+                    return CheckOutcome::Checked(CheckResult {
+                        basis: "鋼部材の軸力・曲げの材料許容上限の独立照査".into(),
+                        detail: String::new(),
+                        components,
+                    });
+                }
+            }
             return CheckOutcome::Skipped {
                 reason: reason.into(),
             };
@@ -1337,24 +1358,6 @@ impl SteelDesign {
                 })
             }
         }
-    }
-}
-
-fn steel_torsion_reason(forces: &MemberForcesAt, sec: &Section) -> Option<&'static str> {
-    if !forces.mx.is_finite() {
-        Some("ねじりモーメントMxが非有限です")
-    } else if forces.mx != 0.0 {
-        let pure_pipe_torsion = matches!(sec.shape, Some(SectionShape::SteelPipe { .. }))
-            && [forces.n, forces.qy, forces.qz, forces.my, forces.mz]
-                .iter()
-                .all(|&force| force == 0.0);
-        Some(if pure_pipe_torsion {
-            "円形鋼管に純ねじり（Mx）が作用しています。規準に基づくねじり耐力と適用条件を確定できないため、鋼部材の応力度検定は未算定です"
-        } else {
-            "ねじりモーメントMxが作用しています。この断面形状・断面力に対するねじりの採用式と、他の断面力がある場合の断面内同一点での組合せ条件が未確定のため、鋼部材の応力度検定は未算定です"
-        })
-    } else {
-        None
     }
 }
 

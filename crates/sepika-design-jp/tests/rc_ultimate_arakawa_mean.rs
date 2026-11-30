@@ -84,6 +84,12 @@ fn beam_and_compressed_column_use_the_confirmed_face_actions() {
             false,
         );
         assert!(result.ok, "{result:?}");
+        assert!(
+            result
+                .detail
+                .contains("材軸ねじりとそれを含む組合せは検定対象外"),
+            "{result:?}"
+        );
         assert_eq!(result.qmu, 100_000.0);
         assert!(
             (result.qsu - expected_capacity_n).abs() < 1e-5,

@@ -276,11 +276,11 @@ fn flat_bar_shear_reason_reaches_report_gui_and_saved_project() {
             };
             assert!(reason.contains("平鋼のせん断応力度"), "{reason}");
             assert!(reason.contains("許容値の組合せが未確定"), "{reason}");
-            assert!(
-                csv.lines()
-                    .any(|line| line == format!("0,{:.3},-,検定不能,{reason},{name}", position.xi)),
-                "{csv}"
+            let row = format!(
+                "0,{:.3},-,検定不能,{reason},{name},材軸ねじりとそれを含む組合せは検定対象外",
+                position.xi
             );
+            assert!(csv.lines().any(|line| line == row), "{csv}");
         }
         assert!(!csv.contains(",OK,"), "{csv}");
         rmp_serde::to_vec_named(&results.member_checks).unwrap()
@@ -349,14 +349,18 @@ fn h_column_combination_reason_reaches_design_table_report_and_saved_project() {
 
 fn member_check_csv_rows(csv: &str) -> Vec<[&str; 5]> {
     let mut lines = csv.lines().skip_while(|line| *line != "[部材検定]").skip(1);
-    assert_eq!(lines.next(), Some("部材,位置,検定比,判定,根拠,検定断面"));
+    assert_eq!(
+        lines.next(),
+        Some("部材,位置,検定比,判定,根拠,検定断面,照査範囲")
+    );
     lines
         .take_while(|line| !line.is_empty())
         .map(|line| {
             let fields = line.split(',').collect::<Vec<_>>();
-            let [elem, xi, ratio, status, basis, _name] = fields.as_slice() else {
+            let [elem, xi, ratio, status, basis, _name, scope] = fields.as_slice() else {
                 panic!("{line}");
             };
+            assert_eq!(*scope, "材軸ねじりとそれを含む組合せは検定対象外");
             [*elem, *xi, *ratio, *status, *basis]
         })
         .collect()

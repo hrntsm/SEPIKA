@@ -101,10 +101,22 @@ impl DesignCheck for RcDesign {
             None,
             ColumnGravityMode::SingleOutcome,
         );
-        match incomplete {
-            Some(reason) => CheckOutcome::Skipped { reason },
-            None => outcome,
+        let torsion = crate::member_design_check::member_torsion_exclusion_reason(forces);
+        if let Some(mut reason) = incomplete {
+            if let Some(torsion) = torsion {
+                reason.push('。');
+                reason.push_str(torsion);
+            }
+            return CheckOutcome::Skipped { reason };
         }
+        let mut first = crate::member_design_check::strength_outcomes(outcome, torsion)
+            .next()
+            .expect("強度検定結果は少なくとも1件");
+        if let (CheckOutcome::Checked(result), Some(reason)) = (&mut first, torsion) {
+            result.basis.push('。');
+            result.basis.push_str(reason);
+        }
+        first
     }
 }
 
@@ -216,10 +228,7 @@ impl RcDesign {
             if mechanism.girder_yield_holds.iter().all(Option::is_none) {
                 return (outcome, incomplete);
             }
-            let torsion = crate::member_design_check::concrete_member_torsion_reason(
-                sepika_core::structure_kind::StructureKind::Rc,
-                forces,
-            );
+            let torsion = crate::member_design_check::member_torsion_exclusion_reason(forces);
             let shear_detail = match &outcome {
                 CheckOutcome::Checked(result) if incomplete.is_none() && torsion.is_none() => {
                     result

@@ -10,8 +10,7 @@ use sepika_solver::statics::linear::linear_static_once;
 
 const COLUMN: ElemId = ElemId(0);
 const POSITIONS: [f64; 3] = [0.0, 0.5, 1.0];
-const PURE_PIPE_REASON: &str = "規準に基づくねじり耐力と適用条件を確定できない";
-const COMBINED_REASON: &str = "断面内同一点での組合せ条件が未確定";
+const EXCLUDED: &str = "材軸ねじりとそれを含む組合せは検定対象外";
 
 fn pipe_column(mx_nmm: f64) -> Model {
     let mut section = SectionShape::SteelPipe {
@@ -130,14 +129,14 @@ fn analysis_torque_reaches_all_three_public_design_positions() {
                 assert_eq!(result.ratio(), 0.0);
                 assert!(result.ok());
             } else {
-                assert_skipped(outcome, PURE_PIPE_REASON);
+                assert_skipped(outcome, EXCLUDED);
             }
         }
     }
 }
 
 #[test]
-fn steel_check_requires_shape_and_action_specific_torsion_rules() {
+fn steel_excludes_pure_and_combined_torsion_across_shapes() {
     let model = pipe_column(0.0);
     let pipe = &model.sections[0];
     let h = SectionShape::SteelH {
@@ -164,12 +163,12 @@ fn steel_check_requires_shape_and_action_specific_torsion_rules() {
     };
 
     let torque_only = [0.0, 0.0, 0.0, 100e6, 0.0, 0.0];
-    assert_skipped(&check(pipe, torque_only, &ctx), PURE_PIPE_REASON);
-    assert_skipped(&check(&h, torque_only, &ctx), COMBINED_REASON);
+    assert_skipped(&check(pipe, torque_only, &ctx), EXCLUDED);
+    assert_skipped(&check(&h, torque_only, &ctx), EXCLUDED);
     for component in [0, 1, 2, 4, 5] {
         let mut forces = torque_only;
         forces[component] = 1.0;
-        assert_skipped(&check(pipe, forces, &ctx), COMBINED_REASON);
+        assert_skipped(&check(pipe, forces, &ctx), EXCLUDED);
     }
     for mx_nmm in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert_skipped(
@@ -179,7 +178,7 @@ fn steel_check_requires_shape_and_action_specific_torsion_rules() {
     }
     assert_skipped(
         &check(pipe, [0.0, 0.0, 0.0, f64::MIN_POSITIVE, 0.0, 0.0], &ctx),
-        PURE_PIPE_REASON,
+        EXCLUDED,
     );
 
     let long_column = DesignCtx {
@@ -188,7 +187,7 @@ fn steel_check_requires_shape_and_action_specific_torsion_rules() {
         lk_z: Some(30_000.0),
         ..ctx
     };
-    for (mx_nmm, expected) in [(100e6, COMBINED_REASON), (f64::NAN, "非有限")] {
+    for (mx_nmm, expected) in [(100e6, "作用"), (f64::NAN, "非有限")] {
         let outcome = check(pipe, [-10_000.0, 0.0, 0.0, mx_nmm, 0.0, 0.0], &long_column);
         let CheckOutcome::Checked(result) = outcome else {
             panic!("{outcome:?}");
@@ -196,8 +195,9 @@ fn steel_check_requires_shape_and_action_specific_torsion_rules() {
         assert!(!result.ok());
         let provision = &result.components[0];
         assert_eq!(provision.kind, CheckKind::Provision);
-        assert!(provision.detail.contains("Mx"), "{provision:?}");
-        assert!(provision.detail.contains(expected), "{provision:?}");
+        assert!(result.basis.contains("Mx"), "{result:?}");
+        assert!(result.basis.contains(EXCLUDED), "{result:?}");
+        assert!(result.basis.contains(expected), "{result:?}");
     }
 
     let invalid_column = DesignCtx {
@@ -210,5 +210,35 @@ fn steel_check_requires_shape_and_action_specific_torsion_rules() {
         &invalid_column,
     );
     assert_skipped(&outcome, "圧縮材の強軸・弱軸の座屈長さ");
-    assert_skipped(&outcome, COMBINED_REASON);
+    assert_skipped(&outcome, EXCLUDED);
+}
+
+#[test]
+fn steel_torsion_does_not_hide_an_independent_axial_failure() {
+    let model = pipe_column(0.0);
+    let ctx = DesignCtx {
+        term: LoadTerm::Short,
+        kind: MemberKind::Column,
+        length: 3000.0,
+        ..Default::default()
+    };
+    // 円形鋼管の断面積は π(100²−90²) mm²。引張1,500 kNは短期許容235 N/mm²を超える。
+    let axial_n = 1.5e6;
+    let expected = axial_n / (1900.0 * std::f64::consts::PI * 235.0);
+    for mx in [100e6, f64::NAN] {
+        let forces = MemberForcesAt::from_local(0.5, [axial_n, 0.0, 0.0, mx, 0.0, 0.0]);
+        let rows: Vec<_> = SteelDesign
+            .check_outcomes(&forces, &model.sections[0], &model.materials[0], &ctx)
+            .collect();
+        let [CheckOutcome::Checked(independent), excluded] = rows.as_slice() else {
+            panic!("{rows:?}");
+        };
+        assert_skipped(excluded, EXCLUDED);
+        let [axial] = independent.components.as_slice() else {
+            panic!("{independent:?}");
+        };
+        assert_eq!(axial.kind, CheckKind::Axial);
+        assert!((axial.ratio - expected).abs() < 1e-12, "{axial:?}");
+        assert!(!independent.ok());
+    }
 }
