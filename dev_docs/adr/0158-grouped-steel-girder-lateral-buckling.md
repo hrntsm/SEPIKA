@@ -1,6 +1,6 @@
 # 一本部材の鋼梁横座屈は明示した単一補剛区間全体で照合する
 
-- Status: accepted
+- Status: superseded by ADR-0184
 - Date: 2026-11-25
 - Related: [#1898](https://github.com/hrntsm/SEPIKA/issues/1898)
 
