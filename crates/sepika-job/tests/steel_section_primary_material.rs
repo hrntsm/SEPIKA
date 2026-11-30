@@ -287,8 +287,7 @@ fn 鋼断面と主材料の区分不一致は自重方式とfyによらず診断
 fn 鋼主材料を割り当てると自重方式ごとに重力を伝え骨格と解析結果を得られる() {
     let settings = AnalysisSettings {
         push_steps: 24,
-        push_use_max_disp: true,
-        push_max_disp: 5.0,
+        push_use_max_disp: false,
         push_use_drift_angle: false,
         push_apply_long_term: true,
         ..Default::default()
@@ -310,10 +309,19 @@ fn 鋼主材料を割り当てると自重方式ごとに重力を伝え骨格�
         assert!(view.backbone.unwrap().iter().any(|point| point[1] > 0.0));
 
         let result = compute_pushover(model, settings).unwrap();
-        assert!(matches!(
+        assert_eq!(
             result.termination,
-            PushoverTermination::TargetReached
-        ));
+            PushoverTermination::LambdaCap { lambda: 1.0 }
+        );
+        assert_eq!(result.steps.first().unwrap().load_factor, 0.0);
+        let last = result.steps.last().unwrap();
+        assert_eq!(last.load_factor, 1.0);
+        // 1 層では Ai = Rt = Z = 1。荷重係数 1 の層せん断力は屋上重量の 0.2 倍。
+        let expected_base_shear_n = 0.2 * expected_compression_n;
+        assert!(
+            (last.base_shear - expected_base_shear_n).abs() < 1e-6,
+            "{last:?}"
+        );
     }
 }
 
