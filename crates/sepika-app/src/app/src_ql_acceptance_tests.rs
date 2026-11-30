@@ -35,7 +35,7 @@ fn assert_checked(app: &App) {
     let csv = crate::summary::build_report_csv(app);
     assert!(
         csv.lines()
-            .any(|line| line.starts_with("0,") && line.contains(",算定比≤1")),
+            .any(|line| line.starts_with("0,") && line.contains(",OK,")),
         "{csv}"
     );
 }
@@ -119,7 +119,7 @@ fn src_ovika_design_contracts_keep_current_analysis_and_require_explicit_recheck
         assert_eq!(loaded.current_design_results().is_some(), current);
         assert_eq!(bundle.has_design_results(), current);
         assert_eq!(
-            crate::summary::build_report_csv(&loaded).contains(",算定比≤1"),
+            crate::summary::build_report_csv(&loaded).contains(",OK,"),
             current
         );
         if !current {
@@ -142,7 +142,7 @@ fn src_ovika_design_contracts_keep_current_analysis_and_require_explicit_recheck
         assert_eq!(saved.member_forces, original_bundle.member_forces);
         assert_eq!(reopened.current_design_results().is_some(), current);
         assert_eq!(
-            crate::summary::build_report_csv(&reopened).contains(",算定比≤1"),
+            crate::summary::build_report_csv(&reopened).contains(",OK,"),
             current
         );
         if !current {
@@ -258,7 +258,7 @@ fn assert_src912_skipped(app: &App) {
     assert!(!bundle.member_checks[0].positions.is_empty());
     assert!(bundle.member_checks[0].positions.iter().all(|p|
         matches!(&p.outcome, CheckOutcome::Skipped { reason } if reason.contains("適用根拠が未確定"))));
-    assert!(!crate::summary::build_report_csv(app).contains(",算定比≤1"));
+    assert!(!crate::summary::build_report_csv(app).contains(",OK,"));
 }
 
 #[test]

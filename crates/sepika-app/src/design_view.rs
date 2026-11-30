@@ -436,12 +436,6 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
             "検定結果がありません。現行応力がある場合は「検定を再実行」、応力が利用不可の場合は解析タブから静的解析を実行してください（部材に断面と材料の割当が必要です）。",
         );
     } else {
-        if checks
-            .iter()
-            .any(|row| crate::app::designated_section_member(&app.core.model, row.elem))
-        {
-            ui.label(crate::app::DESIGNATED_SECTION_SCOPE);
-        }
         let ng_count = checks.iter().filter(|row| row.ok == Some(false)).count();
         let checked_count = checks.iter().filter(|row| row.complete).count();
         let skipped_count = checks.len() - checked_count;
@@ -453,6 +447,8 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
 
     rc_column_ductility_section(ui, app);
 
+    let labels =
+        crate::app::CheckPositionLabels::new(recorded_model.as_ref().unwrap_or(&app.core.model));
     let n = checks.len();
     let mut focus: Option<sepika_core::ids::ElemId> = None;
     let mut evidence = None;
@@ -461,7 +457,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         "design_member_checks",
         &[
             Col::id_named("部材"),
-            Col::num("位置"),
+            Col::name("検定位置"),
             Col::wide_num("検定比・表示状態"),
             Col::label("判定"),
             Col::text("根拠"),
@@ -472,7 +468,6 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         |row| {
             let i = row.index();
             let r = &checks[i];
-            let designated = crate::app::designated_section_member(&app.core.model, r.elem);
             let is_focus = app.ui.scoped.selection.active_member() == Some(r.elem);
             row.col(|ui| {
                 if crate::table_util::id_cell(
@@ -485,19 +480,14 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                 }
             });
             row.col(|ui| {
-                ui.label(format!("{:.3}", r.pos));
+                ui.label(labels.detail(r.elem, r.pos));
             });
             row.col(|ui| match r.ratio {
                 Some(ratio) => {
-                    let (color, state) = crate::theme::ratio_status(ratio);
                     if ui
                         .button(
-                            egui::RichText::new(if designated && ratio <= 1.0 {
-                                format!("{ratio:.4}")
-                            } else {
-                                format!("{ratio:.4} {state}")
-                            })
-                            .color(color),
+                            egui::RichText::new(format!("{ratio:.4}"))
+                                .color(crate::theme::status_color(ratio)),
                         )
                         .on_hover_text("検定位置・支配条件・既存詳細・計算時入力を開く")
                         .clicked()
@@ -511,7 +501,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
             });
             row.col(|ui| match r.ok {
                 Some(true) => {
-                    ui.label(if designated { "算定比 ≤ 1" } else { "OK" });
+                    ui.label("OK");
                 }
                 Some(false) => {
                     ui.colored_label(crate::theme::ERROR_TEXT, "NG");

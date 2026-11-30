@@ -670,30 +670,26 @@ pub fn build_report_csv(app: &App) -> String {
         out.push_str("\n[検定結果状態]\n利用不可,検定の生成入力が欠落または不一致です。検定を再実行してください\n");
     }
     if design_available && !results.member_checks.is_empty() {
-        out.push_str("\n[部材検定]\n部材,位置,検定比,判定,根拠\n");
+        out.push_str("\n[部材検定]\n部材,位置,検定比,判定,根拠,検定断面\n");
+        let labels = crate::app::CheckPositionLabels::new(&app.core.model);
         for m in &results.member_checks {
             for p in &m.positions {
+                let name = labels.name(m.elem, p.xi).unwrap_or("");
                 match &p.outcome {
                     sepika_design_jp::CheckOutcome::Checked(cr) => {
                         let (ratio, status, basis) = check_csv_fields(cr);
                         out.push_str(&format!(
-                            "{},{:.3},{},{},{}\n",
+                            "{},{:.3},{},{},{},{name}\n",
                             m.elem.0,
                             p.xi,
                             ratio,
-                            if status == "OK"
-                                && crate::app::designated_section_member(&app.core.model, m.elem)
-                            {
-                                "算定比≤1（指定断面の検定は全長適合を示さない）"
-                            } else {
-                                status
-                            },
+                            status,
                             basis.replace(',', ";")
                         ));
                     }
                     sepika_design_jp::CheckOutcome::Skipped { reason } => {
                         out.push_str(&format!(
-                            "{},{:.3},-,検定不能,{}\n",
+                            "{},{:.3},-,検定不能,{},{name}\n",
                             m.elem.0,
                             p.xi,
                             reason.replace(',', ";")
@@ -1710,10 +1706,7 @@ mod tests {
             vec![1.25, f64::NAN],
         ] {
             let csv = build_report_csv(&incomplete_check_app(&ratios));
-            assert!(
-                !csv.contains(",OK,") && !csv.contains(",算定比≤1"),
-                "{ratios:?}: {csv}"
-            );
+            assert!(!csv.contains(",OK,"), "{ratios:?}: {csv}");
             assert_eq!(
                 csv.matches(crate::app::INVALID_CHECK_COMPONENTS).count(),
                 3,
@@ -1733,12 +1726,8 @@ mod tests {
             let csv = build_report_csv(&incomplete_check_app(&[ratio]));
             assert_eq!(
                 csv.matches(&format!("{ratio:.4},{status},")).count(),
-                if ratio <= 1.0 { 2 } else { 3 },
+                3,
                 "{csv}"
-            );
-            assert_eq!(
-                csv.matches(&format!("{ratio:.4},算定比≤1")).count(),
-                usize::from(ratio <= 1.0)
             );
             assert!(!csv.contains(crate::app::INVALID_CHECK_COMPONENTS));
         }
@@ -1754,14 +1743,11 @@ mod tests {
             (vec![f64::NEG_INFINITY], "未評価:"),
             (vec![-0.5], "未評価:"),
             (vec![0.4, f64::NAN], "未評価:"),
-            (
-                vec![1.25, f64::NAN],
-                "NG（未評価あり） pos=0.50 検定比=1.250",
-            ),
-            (vec![0.0], "算定比 ≤ 1 pos=0.50 検定比=0.000"),
-            (vec![0.5], "算定比 ≤ 1 pos=0.50 検定比=0.500"),
-            (vec![1.0], "算定比 ≤ 1 pos=0.50 検定比=1.000"),
-            (vec![1.25], "超過 pos=0.50 検定比=1.250"),
+            (vec![1.25, f64::NAN], "中央 検定比=1.250 NG（未評価あり）"),
+            (vec![0.0], "中央 検定比=0.000"),
+            (vec![0.5], "中央 検定比=0.500"),
+            (vec![1.0], "中央 検定比=1.000"),
+            (vec![1.25], "中央 検定比=1.250 超過"),
         ] {
             let mut app = incomplete_check_app(&ratios);
             app.select_member(sepika_core::ids::ElemId(0));
@@ -1790,7 +1776,7 @@ mod tests {
                     text.contains(crate::app::INVALID_CHECK_COMPONENTS),
                     "{text}"
                 );
-                assert!(!text.contains("算定比 ≤ 1"), "{text}");
+                assert!(!text.contains("中央 検定比=0."), "{text}");
             } else {
                 assert!(
                     !text.contains(crate::app::INVALID_CHECK_COMPONENTS),

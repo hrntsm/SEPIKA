@@ -229,12 +229,9 @@ impl App {
                             .map(|m| m.positions.as_slice())
                             .unwrap_or(&[]);
                         ui.label(format!("検定結果（{} 件）", positions.len()));
-                        let designated =
-                            crate::app::designated_section_member(&self.core.model, elem_id);
-                        if designated && !positions.is_empty() {
-                            ui.label(crate::app::DESIGNATED_SECTION_SCOPE);
-                        }
+                        let labels = crate::app::CheckPositionLabels::new(&self.core.model);
                         for p in positions.iter().take(8) {
+                            let location = labels.display(elem_id, p.xi);
                             match &p.outcome {
                                 sepika_design_jp::CheckOutcome::Checked(cr) => {
                                     let evaluation = crate::app::evaluate_check(cr);
@@ -244,24 +241,20 @@ impl App {
                                         evaluation.known_ng
                                     } {
                                         let (color, state) = crate::theme::ratio_status(ratio);
-                                        let state = if !evaluation.complete {
-                                            "NG（未評価あり）"
-                                        } else if designated && ratio <= 1.0 {
-                                            "算定比 ≤ 1"
+                                        let line = if !evaluation.complete {
+                                            format!("{location} 検定比={ratio:.3} NG（未評価あり）")
+                                        } else if ratio > 1.0 {
+                                            format!("{location} 検定比={ratio:.3} {state}")
                                         } else {
-                                            state
+                                            format!("{location} 検定比={ratio:.3}")
                                         };
-                                        ui.colored_label(
-                                            color,
-                                            format!("{state} pos={:.2} 検定比={:.3}", p.xi, ratio),
-                                        );
+                                        ui.colored_label(color, line);
                                     }
                                     if !evaluation.complete {
                                         ui.colored_label(
                                             crate::theme::UI_MUTED,
                                             format!(
-                                                "pos={:.2} {}",
-                                                p.xi,
+                                                "{location} {}",
                                                 crate::app::INVALID_CHECK_COMPONENTS
                                             ),
                                         );
@@ -270,7 +263,7 @@ impl App {
                                 sepika_design_jp::CheckOutcome::Skipped { reason } => {
                                     ui.colored_label(
                                         crate::theme::UI_MUTED,
-                                        format!("  pos={:.2} 検定不能（{reason}）", p.xi),
+                                        format!("{location} 検定不能（{reason}）"),
                                     );
                                 }
                             }

@@ -68,7 +68,8 @@ pub(crate) fn girder_positions_at_confirmed_faces(
     positions
 }
 
-pub(crate) fn prepared_end_positions(elem: &ElementData, geom_len: f64) -> [f64; 2] {
+/// 準備計算の公称フェースを材軸全長比 ξ に換算して i/j 順で返す。材軸長は [mm]。
+pub fn prepared_end_positions(elem: &ElementData, geom_len: f64) -> [f64; 2] {
     if geom_len > 1e-12 {
         [
             (elem.rigid_zone.face_i_or_zero() / geom_len).clamp(0.0, 0.5 - 1e-9),

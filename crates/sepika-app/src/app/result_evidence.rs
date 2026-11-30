@@ -289,14 +289,12 @@ impl App {
         let key = ResultInputKey::Design;
         let mut n_checks = 0;
         let mut complete = true;
-        let mut lines = vec![format!(
-            "部材 #{} / 材軸位置 ξ={position:.3}（始端0・終端1） / 検定比 [無次元]",
-            elem.0
-        )];
-        let designated = crate::app::designated_section_member(&self.core.model, elem);
-        if designated {
-            lines.push(crate::app::DESIGNATED_SECTION_SCOPE.into());
-        }
+        let recorded = self.recorded_calculation_input(&key);
+        let model = recorded
+            .as_ref()
+            .map_or(&self.core.model, |(_, input)| &input.model);
+        let location = crate::app::CheckPositionLabels::new(model).detail(elem, position);
+        let mut lines = vec![format!("部材 #{} / {location} / 検定比 [無次元]", elem.0)];
         if let Some(bundle) = &self.core.scoped.results {
             for check in bundle
                 .member_checks
@@ -331,13 +329,7 @@ impl App {
                             lines.push(format!(
                                 "検定比 {:.4} / {} / 式名・根拠: {}",
                                 check.ratio(),
-                                if !check.ok() {
-                                    "NG"
-                                } else if designated {
-                                    "算定比 ≤ 1"
-                                } else {
-                                    "OK"
-                                },
+                                if check.ok() { "OK" } else { "NG" },
                                 check.basis
                             ));
                             lines.push(if check.detail.is_empty() {
@@ -367,7 +359,7 @@ impl App {
         } else if n_checks > 1 && !complete {
             lines.insert(1, "材軸位置全体: 未検定の項目あり".into());
         }
-        if let Ok((_, input)) = self.recorded_calculation_input(&key) {
+        if let Ok((_, input)) = recorded {
             if let references::RecordedSettings::Design { source, .. } = &input.settings {
                 match source {
                     Some((source_key, source_input)) => {
@@ -1941,17 +1933,18 @@ mod tests {
             .lines
             .join("\n");
         assert!(
-            lines.contains("0.6000 / 算定比 ≤ 1 / 式名・根拠: RC梁の長期曲げ"),
+            lines.contains("0.6000 / OK / 式名・根拠: RC梁の長期曲げ"),
             "{lines}"
         );
         assert!(
-            lines.contains("0.4000 / 算定比 ≤ 1 / 式名・根拠: RC梁の短期曲げ"),
+            lines.contains("0.4000 / OK / 式名・根拠: RC梁の短期曲げ"),
             "{lines}"
         );
         assert!(
             lines.contains("長期たわみ未算定（部材集中荷重は対象外です）"),
             "{lines}"
         );
+        assert!(lines.contains("中央 (ξ=0.500)"), "{lines}");
         assert!(lines.contains("材軸位置全体: 未検定の項目あり"), "{lines}");
         assert!(lines.contains("支配ケース: 未検定のため未確定"), "{lines}");
         assert_eq!(bytes(&app.core.scoped.results), before);

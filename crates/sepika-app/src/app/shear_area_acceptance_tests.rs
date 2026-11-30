@@ -270,7 +270,7 @@ fn flat_bar_shear_reason_reaches_report_gui_and_saved_project() {
         assert_eq!(member.elem, ElemId(0));
         assert_eq!(member.positions.len(), 3);
         let csv = crate::summary::build_report_csv(app);
-        for position in &member.positions {
+        for (position, name) in member.positions.iter().zip(["i端", "中央", "j端"]) {
             let CheckOutcome::Skipped { reason } = &position.outcome else {
                 panic!("{:?}", position.outcome);
             };
@@ -278,11 +278,11 @@ fn flat_bar_shear_reason_reaches_report_gui_and_saved_project() {
             assert!(reason.contains("許容値の組合せが未確定"), "{reason}");
             assert!(
                 csv.lines()
-                    .any(|line| line == format!("0,{:.3},-,検定不能,{reason}", position.xi)),
+                    .any(|line| line == format!("0,{:.3},-,検定不能,{reason},{name}", position.xi)),
                 "{csv}"
             );
         }
-        assert!(!csv.contains(",算定比≤1"), "{csv}");
+        assert!(!csv.contains(",OK,"), "{csv}");
         rmp_serde::to_vec_named(&results.member_checks).unwrap()
     };
     let expected = assert_unchecked(&app);
@@ -324,9 +324,7 @@ fn flat_bar_shear_reason_reaches_report_gui_and_saved_project() {
                 detail: String::new(),
             }],
         });
-    assert!(crate::summary::build_report_csv(&app).contains(&format!(
-        ",算定比≤1（指定断面の検定は全長適合を示さない）,{legacy_basis}"
-    )));
+    assert!(crate::summary::build_report_csv(&app).contains(&format!(",OK,{legacy_basis}")));
     for version in [57, 58] {
         let (mut old, path) = super::result_contract_tests::restore(
             &app,
@@ -351,14 +349,15 @@ fn h_column_combination_reason_reaches_design_table_report_and_saved_project() {
 
 fn member_check_csv_rows(csv: &str) -> Vec<[&str; 5]> {
     let mut lines = csv.lines().skip_while(|line| *line != "[部材検定]").skip(1);
-    assert_eq!(lines.next(), Some("部材,位置,検定比,判定,根拠"));
+    assert_eq!(lines.next(), Some("部材,位置,検定比,判定,根拠,検定断面"));
     lines
         .take_while(|line| !line.is_empty())
         .map(|line| {
-            line.split(',')
-                .collect::<Vec<_>>()
-                .try_into()
-                .unwrap_or_else(|_| panic!("{line}"))
+            let fields = line.split(',').collect::<Vec<_>>();
+            let [elem, xi, ratio, status, basis, _name] = fields.as_slice() else {
+                panic!("{line}");
+            };
+            [*elem, *xi, *ratio, *status, *basis]
         })
         .collect()
 }
@@ -467,9 +466,7 @@ fn check_h_column_combination_report(
                 detail: String::new(),
             }],
         });
-    assert!(crate::summary::build_report_csv(&app).contains(&format!(
-        ",算定比≤1（指定断面の検定は全長適合を示さない）,{legacy_basis}"
-    )));
+    assert!(crate::summary::build_report_csv(&app).contains(&format!(",OK,{legacy_basis}")));
     let (mut old, path) = super::result_contract_tests::restore(
         &app,
         Some(ANALYSIS_CONTRACT_VERSION),

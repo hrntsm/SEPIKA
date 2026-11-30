@@ -308,7 +308,12 @@ fn design602_actual_table_hides_old_ratios_after_th() {
         })
         .collect::<Vec<_>>()
     };
-    assert!(labels(&mut app).iter().any(|text| text == "0.8000"));
+    let text = labels(&mut app);
+    assert!(text.iter().any(|cell| cell == "0.8000"), "{text:?}");
+    for name in ["i端 (ξ=0.000)", "中央 (ξ=0.500)", "j端 (ξ=1.000)"] {
+        assert!(text.iter().any(|cell| cell == name), "{text:?}");
+    }
+    assert!(!text.iter().any(|cell| cell.contains("部材全長")));
     edit_fy(&mut app);
     app.run_time_history_sample();
     let text = labels(&mut app);
