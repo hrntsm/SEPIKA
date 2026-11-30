@@ -29,6 +29,7 @@ use sepika_solver::statics::linear::{
 mod rc_column_ductility;
 mod rc_column_faces;
 pub(crate) mod rc_column_long_term_shear;
+mod rc_column_qd1;
 mod steel_beam_span;
 mod steel_column_span;
 pub use rc_column_ductility::{
@@ -108,7 +109,7 @@ pub struct MemberDesignCheckOptions<'a> {
     /// RC柱実材端面の短期地震時せん断検定に対応する重力参照断面力。
     pub rc_column_gravity_face_forces: &'a [(ElemId, RcColumnFaceEnds)],
     /// 確認済み短期地震組合せで、検定用の重力応答全体が得られない理由。
-    /// 実材端面を照合するRC柱のせん断だけを保留する。
+    /// RC柱のQD1を含む方式と実材端面のQD2に適用する。
     pub rc_column_gravity_error: Option<&'a str>,
     /// 設計者が判断したRC柱ごとの短期圧縮靱性推奨の適用。未指定の柱は判別不能とする。
     pub rc_column_ductility_applicability:
@@ -123,7 +124,7 @@ pub struct MemberDesignCheckOptions<'a> {
     /// Some は当該組合せのルート2-1検定を指定し、該当部材の入力がなければ未算定とする。
     /// 地震時短期QD用の長期（DL+LL等）内力。NoneならQDを用いない。
     /// `Some(&[])` は汎用の参照がない短期地震QDを指定し、RC柱実材端のQD2単独では専用参照を用いる。
-    /// RC柱実材端のQD1・minは一意な柱行と節点芯i/jの軸力を要する。
+    /// RC柱のQD1は内法の両境界と一致する断面・切断側の軸力を要する。
     pub long_member_forces: Option<&'a [(ElemId, MemberForces)]>,
     /// RC 梁 QD1 用の単純梁せん断 Q0 `[N]`（部材 ID → 絶対値）。RC梁のQD1で不足すれば未検定。
     pub q_simple_by_elem: Option<&'a HashMap<ElemId, f64>>,
@@ -451,6 +452,11 @@ fn run_member_design_checks_impl(
         .collect();
     let rc_column_responses = rc_column_faces::response_index(options.rc_column_face_forces);
     let rc_column_gravity = rc_column_faces::response_index(options.rc_column_gravity_face_forces);
+    let column_qd1_requested = options.term == LoadTerm::Short
+        && !options.rc_damage_control
+        && (options.long_member_forces.is_some() || options.rc_column_gravity_error.is_some())
+        && options.qd_method != QdMethod::Qd2;
+    let column_wall_holds = column_qd1_requested.then(|| rc_column_qd1::wall_holds(model));
     let missing_column_rows: Vec<_> = model
         .elements
         .iter()
@@ -795,21 +801,45 @@ fn run_member_design_checks_impl(
         });
         let mf = response_with_faces.as_ref().unwrap_or(mf);
         let mf_long = gravity_with_faces.as_ref().or(mf_long);
-        let seismic_qd = mf_long.is_some().then(|| SeismicQd {
-            long_at: mf_long.map_or_else(Vec::new, |mf| match &qd1_positions {
-                Some(positions) => mf
-                    .at
-                    .iter()
-                    .filter(|(pos, _)| {
-                        positions.iter().any(|expected| {
-                            crate::design_position::same_qd1_station(*expected, *pos)
-                                && station_issue(*expected, &mf.at).is_none()
+        let column_qd1 = (structure == StructureKind::Rc
+            && matches!(
+                sec.shape,
+                Some(SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. })
+            )
+            && kind == MemberKind::Column
+            && column_qd1_requested)
+            .then(|| {
+                rc_column_qd1::input(
+                    model,
+                    elem,
+                    length,
+                    column_geometry,
+                    column_wall_holds
+                        .as_ref()
+                        .and_then(|holds| holds.get(elem_id).copied()),
+                    (force_rows.get(elem_id) == Some(&1)).then_some(mf),
+                    mf_long.filter(|_| !duplicate_long_ids.contains(elem_id)),
+                    &rc_column_responses,
+                    &rc_column_gravity,
+                )
+            });
+        let seismic_qd = (mf_long.is_some() || column_qd1.is_some()).then(|| SeismicQd {
+            long_at: mf_long
+                .filter(|_| column_qd1.is_none() || !duplicate_long_ids.contains(elem_id))
+                .map_or_else(Vec::new, |mf| match &qd1_positions {
+                    Some(positions) => mf
+                        .at
+                        .iter()
+                        .filter(|(pos, _)| {
+                            positions.iter().any(|expected| {
+                                crate::design_position::same_qd1_station(*expected, *pos)
+                                    && station_issue(*expected, &mf.at).is_none()
+                            })
                         })
-                    })
-                    .copied()
-                    .collect(),
-                None => mf.at.clone(),
-            }),
+                        .copied()
+                        .collect(),
+                    None => mf.at.clone(),
+                }),
             n_factor: 1.5,
             n_mechanism: 1.0,
             q_simple: options
@@ -818,7 +848,11 @@ fn run_member_design_checks_impl(
             clear_length: match &rc_beam_qd1 {
                 Some(Ok(span_mm)) => *span_mm,
                 Some(Err(_)) => f64::NAN,
-                None => clear_span,
+                None => match column_qd1 {
+                    Some(rc_column_qd1::Input::Ready { height_mm, .. }) => height_mm,
+                    Some(rc_column_qd1::Input::Held { .. }) => f64::NAN,
+                    None => clear_span,
+                },
             },
             method: options.qd_method,
         });
@@ -831,122 +865,27 @@ fn run_member_design_checks_impl(
         let wrong_shear_rebar = shear_rebar_material.is_some_and(|material| {
             material.category != sepika_core::model::MaterialCategory::Rebar
         });
-        let (column_sum_my, column_end_axial_issue, response_end_axial_issue) = if structure
-            == StructureKind::Rc
-            && kind == MemberKind::Column
-            && options.term == LoadTerm::Short
-            && !rc_damage_control
-            && options.long_member_forces.is_some()
-            && options.qd_method != QdMethod::Qd2
-            && !wrong_main_rebar
-        {
-            let axial_factor = 1.0;
-            let long_at = seismic_qd
-                .as_ref()
-                .map_or(&[][..], |qd| qd.long_at.as_slice());
-            let closest_axial = |at: &[(f64, [f64; 6])], end: f64| {
-                at.iter()
-                    .min_by(|a, b| (a.0 - end).abs().total_cmp(&(b.0 - end).abs()))
-                    .map(|(pos, values)| (*pos, values[0]))
-            };
-            let end_forces = [0.0, 1.0]
-                .map(|end| (end, closest_axial(long_at, end), closest_axial(&mf.at, end)));
-            let response_end_axial_issue = if duplicate_generic_forces {
-                Some(duplicate_column_reason)
-            } else {
-                (seismic_qd.is_some()
-                    && end_forces
-                        .iter()
-                        .any(|(_, _, response)| response.is_some_and(|(_, n)| !n.is_finite())))
-                .then_some("設計用せん断力に必要な柱端の応答軸力が非有限です")
-            };
-            let [(n_long_i, n_combo_i), (n_long_j, n_combo_j)] =
-                end_forces.map(|(_, long, response)| {
-                    (
-                        long.map_or(0.0, |(_, n)| n),
-                        response.map_or(0.0, |(_, n)| n),
-                    )
-                });
-            let mut column_sum_my = crate::rc::compute_column_mechanism_sum_my(
-                model,
-                column_mechanism_topology
-                    .get_or_insert_with(|| crate::rc::ColumnMechanismTopology::new(model)),
-                elem,
-                n_long_i,
-                n_long_j,
-                n_combo_i,
-                n_combo_j,
-                axial_factor,
-            )
-            .filter(|mechanism| {
-                if seismic_qd.is_none() {
-                    mechanism.excluded_girder_axes.contains(&true)
-                } else {
-                    response_end_axial_issue.is_none()
-                        || mechanism.girder_yield_holds.iter().any(Option::is_some)
-                }
-            });
-            let column_end_axial_issue =
-                end_forces.into_iter().find_map(|(end, long, response)| {
-                    let end_axial = |point: Option<(f64, f64)>| {
-                        point
-                            .filter(|(pos, n)| *pos == end && n.is_finite())
-                            .map(|(_, n)| n)
-                    };
-                    match (end_axial(long), end_axial(response)) {
-                        (None, _) => {
-                            Some("設計用せん断力に必要な柱端の重力参照軸力が不足または非有限です")
-                        }
-                        (_, None) => {
-                            Some("設計用せん断力に必要な柱端の応答軸力が不足または非有限です")
-                        }
-                        (Some(n_long), Some(n_response)) => {
-                            (!crate::rc::design_axial_for_mechanism(
-                                n_long,
-                                n_response,
-                                axial_factor,
-                            )
-                            .is_finite())
-                            .then_some("設計用せん断力に必要な柱端の設計軸力が非有限です")
+        let column_sum_my = match &column_qd1 {
+            Some(rc_column_qd1::Input::Ready { end_axials, .. }) if !wrong_main_rebar => {
+                crate::rc::compute_column_mechanism(
+                    model,
+                    column_mechanism_topology
+                        .get_or_insert_with(|| crate::rc::ColumnMechanismTopology::new(model)),
+                    elem,
+                    Some(*end_axials),
+                    1.0,
+                    true,
+                )
+                .map(|mut mechanism| {
+                    for demand in [&mut mechanism.qy, &mut mechanism.qz] {
+                        if matches!(demand, Ok(moment) if !moment.is_some_and(|my| my.is_finite() && my > 0.0)) {
+                            *demand = Err("両実材端の降伏曲げを確認できないため、QD1は未算定です".into());
                         }
                     }
-                });
-            if let (Some(mechanism), Some(reason)) = (&mut column_sum_my, column_end_axial_issue) {
-                for ((direction, hold), excluded_axis) in [&mut mechanism.qy, &mut mechanism.qz]
-                    .into_iter()
-                    .zip(&mut mechanism.girder_yield_holds)
-                    .zip(mechanism.excluded_girder_axes)
-                {
-                    if seismic_qd.is_none() && !excluded_axis {
-                        *direction = Ok(None);
-                        *hold = None;
-                    } else if hold.is_some() {
-                        *direction = Err(combine_incomplete_reasons(hold.take(), Some(reason))
-                            .expect("梁降伏候補を除外した需要を確定できない理由"));
-                    }
-                }
+                    mechanism
+                })
             }
-            (
-                column_sum_my,
-                column_end_axial_issue,
-                response_end_axial_issue,
-            )
-        } else {
-            (None, None, None)
-        };
-        let face_column_axial_issue = || {
-            let repeated_end = |mf: &MemberForces| {
-                [0.0, 1.0]
-                    .into_iter()
-                    .any(|end| mf.at.iter().filter(|(pos, _)| *pos == end).nth(1).is_some())
-            };
-            if duplicate_long_ids.contains(elem_id) || mf_long.is_some_and(repeated_end) {
-                Some("設計用せん断力に必要な柱端の重力参照軸力が重複し、一意ではありません")
-            } else if duplicate_generic_forces || repeated_end(mf) {
-                Some("設計用せん断力に必要な柱端の応答軸力が重複し、一意ではありません")
-            } else {
-                column_end_axial_issue
-            }
+            _ => None,
         };
 
         let slab_moments_nmm = matches!(rc_beam_qd1, Some(Ok(_)))
@@ -1112,9 +1051,28 @@ fn run_member_design_checks_impl(
         let mut confirmed_sections = Vec::new();
         let mut column_face_gravity = Vec::new();
         let mut column_face_issues = Vec::new();
+        let main_rebar_approved = crate::material_strength::main_rebar_grade_requiring_approval(
+            crate::rc::main_rebar_grade(ctx.rebar_material.as_ref()),
+        )
+        .is_none();
+        let qd2_alternative =
+            (options.qd_method == QdMethod::Min && !wrong_main_rebar && main_rebar_approved)
+                .then(|| column_qd1.as_ref()?.qd2_reason())
+                .flatten();
+        let alternative_mechanism = qd2_alternative.and_then(|_| {
+            crate::rc::compute_column_mechanism(
+                model,
+                column_mechanism_topology
+                    .get_or_insert_with(|| crate::rc::ColumnMechanismTopology::new(model)),
+                elem,
+                None,
+                1.0,
+                false,
+            )
+        });
         let face_qd2 = options.term == LoadTerm::Short
             && !rc_damage_control
-            && options.qd_method == QdMethod::Qd2
+            && (options.qd_method == QdMethod::Qd2 || qd2_alternative.is_some())
             && (options.long_member_forces.is_some() || options.rc_column_gravity_error.is_some());
         if let Some(geometry) = column_geometry {
             let legacy = crate::design_position::prepared_end_positions(elem, length);
@@ -1323,6 +1281,26 @@ fn run_member_design_checks_impl(
                     None
                 }
             });
+            let qd2_alternative = qd2_alternative.filter(|_| {
+                let is_confirmed_section = at_rc_column_face
+                    || positions.contains(&pos)
+                        && (pos == 0.5
+                            || pos == 0.0 && elem.rigid_zone.face_i == Some(0.0)
+                            || pos == 1.0 && elem.rigid_zone.face_j == Some(0.0))
+                        && force_rows.get(elem_id) == Some(&1)
+                        && mf.at.iter().filter(|(xi, _)| *xi == pos).count() == 1
+                        && !duplicate_long_ids.contains(elem_id);
+                is_confirmed_section
+                    && ctx.seismic_qd.as_ref().is_some_and(|qd| {
+                        qd.long_at.iter().filter(|(xi, _)| *xi == pos).count() == 1
+                    })
+                    && (options.rc_column_gravity_error.is_none()
+                        || at_rc_column_face
+                            && face_gravity.is_some_and(|(_, gravity)| gravity.is_some()))
+            });
+            if qd2_alternative.is_some() {
+                ctx.seismic_qd.as_mut().expect("確認済みの重力参照").method = QdMethod::Qd2;
+            }
             if let Some(interval) = interval {
                 ctx.lb = Some(interval.length_mm);
                 ctx.steel_beam_moment_diagram =
@@ -1363,23 +1341,21 @@ fn run_member_design_checks_impl(
                 } else {
                     None
                 };
-                let boundary_shear_issue =
-                    if options.term == LoadTerm::Short && column_without_gravity {
-                        Some("設計用せん断力に必要な重力参照内力が不足しています")
+                let boundary_shear_issue = (options.term == LoadTerm::Short
+                    && column_without_gravity)
+                    .then_some("設計用せん断力に必要な重力参照内力が不足しています");
+                let qd1_hold = column_qd1.as_ref().and_then(|input| {
+                    if qd2_alternative.is_some() {
+                        None
                     } else {
-                        column_end_axial_issue
-                    };
-                let face_mechanism_issue = if at_rc_column_face
-                    && options.term == LoadTerm::Short
-                    && !rc_damage_control
-                    && options.long_member_forces.is_some()
-                    && options.qd_method != QdMethod::Qd2
-                {
-                    face_column_axial_issue()
-                } else {
-                    None
-                };
-                let (outcome, incomplete) = crate::RcDesign.check_ordinary_with_incomplete(
+                        input.hold().or_else(|| {
+                            (ctx.column_sum_my.is_none() && !wrong_main_rebar).then_some(
+                                "両実材端の降伏曲げの算定条件を確認できないため、QD1は未算定です",
+                            )
+                        })
+                    }
+                });
+                let (mut outcome, mut incomplete) = crate::RcDesign.check_ordinary_with_incomplete(
                     &mfa,
                     sec,
                     mat,
@@ -1387,23 +1363,64 @@ fn run_member_design_checks_impl(
                     missing_shear_reference,
                     crate::rc::ColumnGravityMode::Ordinary {
                         boundary_shear_issue,
-                        response_end_axial_issue,
+                        qd1_hold,
+                        qd2_alternative_holds: if qd2_alternative.is_some() {
+                            alternative_mechanism.as_ref().map_or([None; 2], |m| {
+                                [&m.qy, &m.qz]
+                                    .map(|demand| demand.as_ref().err().map(String::as_str))
+                            })
+                        } else {
+                            [None; 2]
+                        },
                         saved_long_term: long_term_shear.is_some(),
                         at_real_face: at_rc_column_face,
-                        require_same_position_gravity: saved_gravity.is_some(),
-                        gravity_error: if column_geometry.is_some()
+                        require_same_position_gravity: saved_gravity.is_some()
+                            || column_qd1.is_some(),
+                        gravity_error: if (column_geometry.is_some() || column_qd1.is_some())
                             && options.term == LoadTerm::Short
                             && !rc_damage_control
                             && !(face_qd2
                                 && face_gravity.is_some_and(|(_, gravity)| gravity.is_some()))
                         {
-                            options.rc_column_gravity_error.or(face_mechanism_issue)
+                            options.rc_column_gravity_error
                         } else {
                             None
                         },
                         separate_provisions: column_geometry.is_some(),
                     },
                 );
+                if let Some(reason) = qd2_alternative {
+                    let label = format!("式(15.9)によるQD2へ切替。{reason}");
+                    let shear = match &mut outcome {
+                        CheckOutcome::Checked(result) => result
+                            .components
+                            .iter_mut()
+                            .find(|component| component.kind == crate::CheckKind::Shear),
+                        _ => None,
+                    };
+                    if let Some(shear) = shear {
+                        shear.detail.push_str(&format!("。{label}"));
+                        if incomplete.is_some() && column_geometry.is_none() && shear.ratio <= 1.0 {
+                            incomplete = combine_incomplete_reasons(incomplete, Some(&label));
+                        }
+                    } else {
+                        incomplete = combine_incomplete_reasons(incomplete, Some(reason));
+                    }
+                } else if let (
+                    Some(rc_column_qd1::Input::Ready { height_mm, .. }),
+                    CheckOutcome::Checked(result),
+                ) = (&column_qd1, &mut outcome)
+                {
+                    if let Some(shear) = result
+                        .components
+                        .iter_mut()
+                        .find(|c| c.kind == crate::CheckKind::Shear)
+                    {
+                        shear
+                            .detail
+                            .push_str(&format!("。QD1用の内法高さ {height_mm:.3} mm"));
+                    }
+                }
                 check_incomplete = incomplete;
                 outcome
             } else {
@@ -1525,6 +1542,9 @@ fn run_member_design_checks_impl(
                 outcome,
                 incomplete.as_deref(),
             );
+            if qd2_alternative.is_some() {
+                ctx.seismic_qd.as_mut().expect("確認済みの重力参照").method = options.qd_method;
+            }
             if let Some(original) = saved_gravity {
                 if let Some(original) = original {
                     if let Some(qd) = &mut ctx.seismic_qd {

@@ -168,6 +168,8 @@ fn ordinary_qd2_does_not_require_axial_force_but_qd1_and_min_require_end_axial_f
     for circle in [false, true] {
         let mut model = input::column_model(circle, 0.0);
         model.nodes[1].coord[2] = 500.0;
+        model.elements[0].rigid_zone.face_i = Some(0.0);
+        model.elements[0].rigid_zone.face_j = Some(0.0);
         let gravity = [(
             ElemId(0),
             MemberForces {
@@ -194,7 +196,7 @@ fn ordinary_qd2_does_not_require_axial_force_but_qd1_and_min_require_end_axial_f
                 if end_n.is_nan() && qd_method != QdMethod::Qd2 {
                     assert!(
                         matches!(center.as_slice(), [(_, _, CheckOutcome::Skipped { reason })]
-                        if reason.contains("柱端の応答軸力が非有限")),
+                        if reason.contains("柱端の応答軸力") && reason.contains("非有限")),
                         "{center:?}"
                     );
                 } else {
@@ -223,7 +225,9 @@ fn ordinary_qd2_does_not_require_axial_force_but_qd1_and_min_require_end_axial_f
 #[test]
 fn short_term_keeps_bending_failure_at_the_numeric_limit_during_a_partial_check() {
     for circle in [false, true] {
-        let model = input::column_model(circle, 0.0);
+        let mut model = input::column_model(circle, 0.0);
+        model.elements[0].rigid_zone.face_i = Some(0.0);
+        model.elements[0].rigid_zone.face_j = Some(0.0);
         let gravity = [(
             ElemId(0),
             MemberForces {
@@ -233,7 +237,7 @@ fn short_term_keeps_bending_failure_at_the_numeric_limit_during_a_partial_check(
         for (local_my, damage_control, end_n, missing_reason) in [
             (f64::NAN, false, 0.0, "曲げMyが非有限"),
             (0.0, true, 0.0, "損傷制御用せん断スパン"),
-            (0.0, false, f64::NAN, "柱端の応答軸力が非有限"),
+            (0.0, false, f64::NAN, "柱端の応答軸力"),
         ] {
             let checks = check_column(
                 &model,

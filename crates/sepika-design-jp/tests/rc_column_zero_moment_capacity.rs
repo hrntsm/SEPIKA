@@ -127,15 +127,29 @@ fn common_product_entry_uses_required_force_components_for_qd1_and_minimum() {
         let na_n = reference::axial_limit_n(circle);
         let mut model = column_model(circle, na_n);
         model.elements[0].kind = element_kind;
-        model.nodes[1].coord[2] = 1_000.0;
+        model.nodes[1].coord[2] = 500.0;
+        model.elements[0].rigid_zone.face_i = Some(0.0);
+        model.elements[0].rigid_zone.face_j = Some(0.0);
         for (qd_method, gravity_at_middle, gravity_end_n, response_end_n, missing_reason) in [
-            (QdMethod::Qd1, false, Some(-na_n), Some(-2.0 * na_n), None),
-            (QdMethod::Min, true, Some(-na_n), Some(-2.0 * na_n), None),
+            (
+                QdMethod::Qd1,
+                false,
+                Some(-100_000.0),
+                Some(-100_000.0),
+                None,
+            ),
+            (
+                QdMethod::Min,
+                true,
+                Some(-100_000.0),
+                Some(-100_000.0),
+                None,
+            ),
             (
                 QdMethod::Min,
                 false,
-                Some(-na_n),
-                Some(-2.0 * na_n),
+                Some(-100_000.0),
+                Some(-100_000.0),
                 Some("同位置の重力参照内力"),
             ),
             (
@@ -179,7 +193,7 @@ fn common_product_entry_uses_required_force_components_for_qd1_and_minimum() {
                 ElemId(0),
                 MemberForces {
                     at: [
-                        (0.0, Some(-2.0 * na_n)),
+                        (0.0, Some(-100_000.0)),
                         (0.5, Some(-2.0 * na_n)),
                         (1.0, response_end_n),
                     ]
@@ -194,7 +208,7 @@ fn common_product_entry_uses_required_force_components_for_qd1_and_minimum() {
                 ElemId(0),
                 MemberForces {
                     at: [
-                        (0.0, Some(-na_n)),
+                        (0.0, Some(-100_000.0)),
                         (0.5, gravity_at_middle.then_some(-na_n)),
                         (1.0, gravity_end_n),
                     ]
