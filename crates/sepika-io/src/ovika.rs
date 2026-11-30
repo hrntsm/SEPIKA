@@ -275,9 +275,6 @@ pub fn load_ovika(path: &Path) -> Result<OvikaContents, IoError> {
     model
         .validate_section_properties()
         .map_err(|e| IoError::Decode(e.to_string()))?;
-    model
-        .validate_attached_slabs_geometry()
-        .map_err(|e| IoError::Decode(e.to_string()))?;
 
     model
         .validate_section_uses()
@@ -348,6 +345,119 @@ mod tests {
             Err(IoError::Decode(reason))
                 if reason.contains("鋼板壁版 ID 0") && reason.contains("重量は荷重として入力")
         ));
+    }
+
+    #[test]
+    fn legacy_plate_inputs_and_generated_tip_loads_are_rejected_on_project_load() {
+        use serde_json::json;
+        let mut normal = serde_json::to_value(make_rich_model()).unwrap();
+        normal["slabs"] = json!([{
+            "id": 0, "plate": {"method": "TriTrapezoid"},
+            "reference_story": null, "vertical_eccentricity_mm": null
+        }]);
+        normal["load_cases"] = json!([{
+            "id": 0, "name": "設備", "kind": "Other", "nodal": [], "member": []
+        }]);
+        let line = json!({"Line": {"nodes": [0, 1], "span": [0.0, 1.0], "transfer": "Anchor"}});
+        for (label, path, field, value, reason) in [
+            (
+                "point-slab",
+                "/slabs/0",
+                "shape",
+                json!({"Attached": {
+                    "anchor": {"Point": 0}, "extent": [1000.0, 1000.0]
+                }}),
+                "shape",
+            ),
+            (
+                "line-slab",
+                "/slabs/0",
+                "shape",
+                json!({"Attached": {
+                    "anchor": line.clone(), "extent": [1000.0, 1000.0]
+                }}),
+                "shape",
+            ),
+            (
+                "line-wall",
+                "/wall_plates/0",
+                "shape",
+                json!({"Attached": {
+                    "anchor": line, "extent": [1000.0, 1000.0]
+                }}),
+                "shape",
+            ),
+            (
+                "floor-wall",
+                "/wall_plates/0",
+                "shape",
+                json!({"Attached": {
+                    "anchor": {"FloorRegion": {"nodes": [0, 1]}}, "extent": null
+                }}),
+                "shape",
+            ),
+            (
+                "enclosed-slab",
+                "/slabs/0",
+                "shape",
+                json!("Enclosed"),
+                "shape",
+            ),
+            (
+                "enclosed-wall",
+                "/wall_plates/0",
+                "shape",
+                json!("Enclosed"),
+                "shape",
+            ),
+            ("empty-tip", "/slabs/0", "tip_loads", json!([]), "tip_loads"),
+            (
+                "tip",
+                "/slabs/0",
+                "tip_loads",
+                json!([
+                    {"case": 0, "intensity": 2.0, "direction": "NegZ"}
+                ]),
+                "tip_loads",
+            ),
+            (
+                "misc-wall",
+                "/stress_cfg",
+                "misc_wall_n",
+                json!(1.0),
+                "misc_wall_n",
+            ),
+            (
+                "generated-tip",
+                "/load_cases/0",
+                "member",
+                json!([{
+                    "elem": 0, "name": "", "dir": [0.0, 0.0, -1.0], "source": "SlabTip",
+                    "kind": {"Point": {"a": 100.0, "p": 2.0}}
+                }]),
+                "SlabTip",
+            ),
+        ] {
+            let mut legacy = normal.clone();
+            legacy.pointer_mut(path).unwrap()[field] = value;
+            let model_bytes = rmp_serde::to_vec_named(&legacy).unwrap();
+            let file = crate::test_util::test_tmp().join(format!("old-plates-{label}.ovika"));
+            let manifest = Manifest {
+                schema_version: CURRENT_SCHEMA_VERSION,
+                units: "internal: N-mm-s".into(),
+                created_by: "legacy-plate-test".into(),
+                entries: vec![crate::manifest::EntryHash {
+                    name: "model.msgpack".into(),
+                    sha256: sha256_of(&model_bytes),
+                }],
+            };
+            write_zip_with_manifest(&file, &manifest, &model_bytes);
+            let error = load_ovika(&file).err().unwrap();
+            assert!(
+                matches!(&error, IoError::Decode(message) if message.contains(reason)),
+                "{label}: {error}"
+            );
+        }
     }
 
     #[test]
@@ -668,19 +778,16 @@ mod tests {
                     if mode <= 6 {
                         model.slabs.push(Slab {
                             id: SlabId(0),
-                            shape: SlabShape::Enclosed,
                             plate: SlabPlate {
                                 section: Some(SectionId(0)),
                                 ..Default::default()
                             },
                             reference_story: None,
                             vertical_eccentricity_mm: None,
-                            tip_loads: Vec::new(),
                         });
                     } else {
                         model.wall_plates.push(WallPlate {
                             id: WallPlateId(0),
-                            shape: WallPlateShape::Enclosed,
                             section: Some(SectionId(0)),
                             self_weight_shares: Vec::new(),
                             opening_area: 0.0,
@@ -974,40 +1081,6 @@ mod tests {
     }
 
     #[test]
-    fn load_rejects_attached_slab_with_common_geometry_diagnostic() {
-        let mut model = Model::default();
-        for (i, x) in [0.0, 4000.0].into_iter().enumerate() {
-            model.nodes.push(Node {
-                id: NodeId(i as u32),
-                coord: [x, 0.0, 0.0],
-                restraint: Dof6Mask::FREE,
-                mass: None,
-                story: None,
-                support_spring: None,
-            });
-        }
-        model.slabs.push(Slab {
-            id: SlabId(0),
-            shape: SlabShape::Attached {
-                anchor: RegionAnchor::Line {
-                    nodes: [NodeId(0), NodeId(1)],
-                    span: [0.0, 1.0],
-                    transfer: LoadTransfer::Anchor,
-                },
-                extent: [1000.0, -1000.0],
-            },
-            plate: SlabPlate::default(),
-            reference_story: None,
-            vertical_eccentricity_mm: None,
-            tip_loads: vec![],
-        });
-        let expected = model.validate_attached_slabs().unwrap_err().to_string();
-        let path = crate::test_util::test_tmp().join("attached-invalid.ovika");
-        save_ovika(&path, &model, OvikaExtras::default()).unwrap();
-        assert!(matches!(load_ovika(&path),Err(IoError::Decode(reason)) if reason==expected));
-    }
-
-    #[test]
     fn surface_radii_ovika_roundtrip() {
         let mut model = Model::default();
         for radius in [None, Some(0.0), Some(13.0)] {
@@ -1263,7 +1336,6 @@ mod tests {
             dl_support: None,
             self_weight_shares: vec![0.75, 0.25, 0.0],
             id: sepika_core::ids::WallPlateId(0),
-            shape: sepika_core::model::WallPlateShape::Enclosed,
             section: None,
             opening_area: 0.0,
             opening_weight: 0.0,
@@ -1328,44 +1400,6 @@ mod tests {
             .read_to_end(&mut mb)
             .unwrap();
         serde_json::from_slice(&mb).unwrap()
-    }
-
-    #[test]
-    fn wall_weight_generation_mode_and_dl_choice_roundtrip_and_old_default() {
-        use sepika_core::model::{
-            WallDlSupport, WallPlate, WallPlateShape, WallWeightGenerationMode,
-        };
-        let mut model = make_3node_model();
-        model.wall_weight_generation = Some(WallWeightGenerationMode::GravityCasesOnly);
-        model.wall_plates.push(WallPlate {
-            id: sepika_core::ids::WallPlateId(0),
-            shape: WallPlateShape::Attached {
-                anchor: sepika_core::model::RegionAnchor::Point(NodeId(0)),
-                extent: Some([1.0, 1.0]),
-            },
-            section: None,
-            opening_area: 0.0,
-            opening_weight: 0.0,
-            openings: vec![],
-            loads: vec![],
-            slit: Default::default(),
-            self_weight_shares: vec![],
-            dl_support: Some(WallDlSupport::UpperBeam),
-        });
-        let path = crate::test_util::test_tmp().join("wall_weight_mode.ovika");
-        save_ovika(&path, &model, OvikaExtras::default()).unwrap();
-        let loaded = load_ovika(&path).unwrap().model;
-        assert_eq!(loaded.wall_weight_generation, model.wall_weight_generation);
-        assert_eq!(
-            loaded.wall_plates[0].dl_support,
-            model.wall_plates[0].dl_support
-        );
-        let mut old = serde_json::to_value(&model).unwrap();
-        old.as_object_mut()
-            .unwrap()
-            .remove("wall_weight_generation");
-        let decoded: Model = serde_json::from_value(old).unwrap();
-        assert_eq!(decoded.wall_weight_generation, None);
     }
 
     #[test]
@@ -1733,51 +1767,6 @@ mod tests {
         assert_eq!(updated.area, supplied.area);
         assert_eq!(updated.iy, supplied.iy);
         assert_eq!(updated.iz, supplied.iz);
-    }
-
-    #[test]
-    fn tip_load_roundtrip() {
-        let mut model = make_3node_model();
-        model.load_cases = default_load_cases();
-        model.elements.push(ElementData {
-            id: ElemId(0),
-            kind: ElementKind::Beam,
-            nodes: vec![NodeId(0), NodeId(1)].into(),
-            section: None,
-            local_axis: LocalAxis {
-                ref_vector: [0.0, 0.0, 1.0],
-            },
-            end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        });
-        model.slabs.push(Slab {
-            id: SlabId(0),
-            shape: SlabShape::Attached {
-                anchor: RegionAnchor::Line {
-                    nodes: [NodeId(0), NodeId(1)],
-                    span: [0.2, 0.8],
-                    transfer: LoadTransfer::Anchor,
-                },
-                extent: [1000.0, 2000.0],
-            },
-            plate: SlabPlate::default(),
-            reference_story: None,
-            vertical_eccentricity_mm: None,
-            tip_loads: vec![SlabTipLoad {
-                case: LoadCaseId(3),
-                intensity: 2.0,
-                direction: TipLoadDirection::PosY,
-            }],
-        });
-        let path = crate::test_util::test_tmp().join("tip_load_roundtrip.ovika");
-        save_ovika(&path, &model, OvikaExtras::default()).unwrap();
-        let loaded = load_ovika(&path).unwrap().model;
-        assert_eq!(loaded.slabs[0].tip_loads, model.slabs[0].tip_loads);
-        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

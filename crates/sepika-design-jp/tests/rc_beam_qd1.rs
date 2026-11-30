@@ -331,7 +331,7 @@ fn oblique_girder_does_not_establish_qd1_support_or_a_physical_face() {
 #[test]
 fn a_slab_assigned_to_part_of_the_beam_warns_for_qd1_and_blocks_rectangular_ultimate_shear() {
     use sepika_core::ids::{NodeId, SectionId, SlabId};
-    use sepika_core::model::{PlateAssignment, Slab, SlabPlate, SlabShape, SupportMemberId};
+    use sepika_core::model::{PlateAssignment, Slab, SlabPlate, SupportMemberId};
     use sepika_design_jp::ultimate::{
         collect_rc_ultimate_checks, MemberDemand, UltimateShearOptions,
     };
@@ -406,14 +406,12 @@ fn a_slab_assigned_to_part_of_the_beam_warns_for_qd1_and_blocks_rectangular_ulti
     model.sections.push(section);
     model.slabs.push(Slab {
         id: slab_id,
-        shape: SlabShape::Enclosed,
         plate: SlabPlate {
             section: Some(slab_section),
             ..Default::default()
         },
         reference_story: None,
         vertical_eccentricity_mm: None,
-        tip_loads: Vec::new(),
     });
     model.floor_assignment_regions.regions[0].assignment = PlateAssignment::Plate(slab_id);
     for (method, q0, expected_n) in [
@@ -657,50 +655,6 @@ fn only_confirmed_empty_layout_avoids_a_slab_qd1_fallback_warning() {
             "case {case}: {shear:?}"
         );
     }
-}
-
-#[test]
-fn attached_slab_sharing_a_support_line_warns_even_without_a_full_member_edge() {
-    use sepika_core::model::{LoadTransfer, PlateAssignment, RegionAnchor, SlabShape};
-
-    let mut model = beam_with_recorded_continuous_slab_rebar();
-    let mut slab = model.slabs.remove(0);
-    model.slabs.clear();
-    for region in &mut model.floor_assignment_regions.regions {
-        region.assignment = PlateAssignment::NoPlate;
-    }
-    let left = model
-        .nodes
-        .iter()
-        .find(|node| node.coord == [-4_000.0, 0.0, 0.0])
-        .unwrap()
-        .id;
-    slab.shape = SlabShape::Attached {
-        anchor: RegionAnchor::Line {
-            nodes: [left, model.elements[0].nodes[1]],
-            span: [0.0, 0.75],
-            transfer: LoadTransfer::Anchor,
-        },
-        extent: [700.0; 2],
-    };
-    slab.plate.top_reinforcement = None;
-    assert!(model
-        .attached_slab_supports(&slab)
-        .unwrap()
-        .iter()
-        .any(|part| part.elem == ElemId(0)));
-    model.slabs.push(slab);
-    assert!(!model.beam_has_attached_slab(&model.elements[0]));
-    let forces = [(0.5, [0., 60_000., 0., 0., 0., 10e6])];
-    let checks = check(&model, QdMethod::Qd1, Some(0.0), &forces, -10_000.0);
-    assert_shear_n(&checks[0].2, 48_927.037_5);
-    let CheckOutcome::Checked(result) = &checks[0].2 else {
-        unreachable!()
-    };
-    assert!(result
-        .components
-        .iter()
-        .any(|part| part.rc_beam_qd1_slab_warning().is_some()));
 }
 
 #[test]

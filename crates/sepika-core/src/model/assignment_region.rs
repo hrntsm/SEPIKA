@@ -1,6 +1,6 @@
 //! 支持部材で囲まれた床板・壁版の割当領域。
 
-use super::{Model, SecondaryMemberKind, SlabShape, WallPlateShape};
+use super::{Model, SecondaryMemberKind};
 use crate::error::CoreError;
 use crate::ids::{
     ElemId, FloorPlateAssignmentRegionId, NodeId, SecondaryMemberId, SlabId,
@@ -170,13 +170,11 @@ impl PlateAssignmentLoss {
         )];
         for slab in &self.slabs {
             lines.push(format!(
-                "床板 {:?}: 面荷重 {} 件 {:?}、室用途 {:?}、先端荷重 {} 件 {:?}",
+                "床板 {:?}: 面荷重 {} 件 {:?}、室用途 {:?}",
                 slab.id,
                 slab.plate.loads.len(),
                 slab.plate.loads,
-                slab.plate.usage,
-                slab.tip_loads.len(),
-                slab.tip_loads
+                slab.plate.usage
             ));
         }
         for plate in &self.wall_plates {
@@ -350,11 +348,6 @@ impl FloorPlateAssignmentRegions {
     }
 
     pub fn validate(&self, model: &Model) -> Result<(), CoreError> {
-        let enclosed: Vec<bool> = model
-            .slabs
-            .iter()
-            .map(|slab| matches!(slab.shape, SlabShape::Enclosed))
-            .collect();
         validate_regions(
             &self.regions,
             |region| region.id.0,
@@ -363,7 +356,7 @@ impl FloorPlateAssignmentRegions {
                 PlateAssignment::Plate(id) => Some((id.index(), id.0)),
                 _ => None,
             },
-            &enclosed,
+            model.slabs.len(),
             RegionLabels {
                 region: "FloorPlateAssignmentRegion",
                 plate: "Slab",
@@ -489,11 +482,6 @@ impl WallPlateAssignmentRegions {
     }
 
     pub fn validate(&self, model: &Model) -> Result<(), CoreError> {
-        let enclosed: Vec<bool> = model
-            .wall_plates
-            .iter()
-            .map(|plate| matches!(plate.shape, WallPlateShape::Enclosed))
-            .collect();
         validate_regions(
             &self.regions,
             |region| region.id.0,
@@ -502,7 +490,7 @@ impl WallPlateAssignmentRegions {
                 PlateAssignment::Plate(id) => Some((id.index(), id.0)),
                 _ => None,
             },
-            &enclosed,
+            model.wall_plates.len(),
             RegionLabels {
                 region: "WallPlateAssignmentRegion",
                 plate: "WallPlate",
@@ -595,7 +583,7 @@ fn validate_regions<T>(
     id: impl Fn(&T) -> u32,
     boundary: impl Fn(&T) -> &[SupportBoundary],
     plate: impl Fn(&T) -> Option<(usize, u32)>,
-    enclosed: &[bool],
+    plate_count: usize,
     labels: RegionLabels,
     support_is_valid: impl Fn(SupportMemberId) -> Result<(), &'static str>,
 ) -> Result<(), CoreError> {
@@ -637,14 +625,9 @@ fn validate_regions<T>(
             )));
         }
         if let Some((index, plate_id)) = plate(region) {
-            if index >= enclosed.len() {
+            if index >= plate_count {
                 return Err(CoreError::DanglingRef(format!(
                     "{region_name} {raw} -> {plate_name} {plate_id}"
-                )));
-            }
-            if !enclosed[index] {
-                return Err(CoreError::DanglingRef(format!(
-                    "{region_name} {raw} が取り付く{plate_name} {plate_id} を参照している"
                 )));
             }
             if !plates.insert(plate_id) {
@@ -1405,19 +1388,13 @@ impl Model {
             slabs: self
                 .slabs
                 .iter()
-                .filter(|s| {
-                    matches!(s.shape, SlabShape::Enclosed)
-                        && self.slab_assignment_region(s.id).is_none()
-                })
+                .filter(|s| self.slab_assignment_region(s.id).is_none())
                 .cloned()
                 .collect(),
             wall_plates: self
                 .wall_plates
                 .iter()
-                .filter(|p| {
-                    matches!(p.shape, WallPlateShape::Enclosed)
-                        && self.wall_plate_assignment_region(p.id).is_none()
-                })
+                .filter(|p| self.wall_plate_assignment_region(p.id).is_none())
                 .cloned()
                 .collect(),
         }
@@ -1512,9 +1489,7 @@ impl Model {
             .filter_map(|region| region.assignment.plate())
             .collect();
         let before_slabs = self.slabs.len();
-        self.retain_slabs(|slab| {
-            !matches!(slab.shape, SlabShape::Enclosed) || floor_assigned.contains(&slab.id)
-        });
+        self.retain_slabs(|slab| floor_assigned.contains(&slab.id));
         let removed_slabs = before_slabs - self.slabs.len();
 
         let wall_assigned: HashSet<WallPlateId> = self
@@ -1524,9 +1499,7 @@ impl Model {
             .filter_map(|region| region.assignment.plate())
             .collect();
         let before_plates = self.wall_plates.len();
-        self.retain_wall_plates(|plate| {
-            !matches!(plate.shape, WallPlateShape::Enclosed) || wall_assigned.contains(&plate.id)
-        });
+        self.retain_wall_plates(|plate| wall_assigned.contains(&plate.id));
         let removed_wall_plates = before_plates - self.wall_plates.len();
 
         PlateOrphanRebuildReport {
@@ -1845,11 +1818,9 @@ mod tests {
 
         model.slabs.push(crate::model::Slab {
             id: SlabId(0),
-            shape: crate::model::SlabShape::Enclosed,
             plate: crate::model::SlabPlate::default(),
             reference_story: None,
             vertical_eccentricity_mm: None,
-            tip_loads: Vec::new(),
         });
         regions.regions[1].assignment = PlateAssignment::Plate(SlabId(0));
         assert!(
@@ -2310,30 +2281,6 @@ mod tests {
             region.assignment = PlateAssignment::NoPlate;
         }
         assert!(model.unset_plate_assignment_warning().is_none());
-    }
-
-    #[test]
-    fn 割当領域は取り付く版を参照できない() {
-        let attached = crate::model::Slab {
-            id: SlabId(0),
-            shape: crate::model::SlabShape::Attached {
-                anchor: crate::model::RegionAnchor::Point(NodeId(0)),
-                extent: [1000.0, 1000.0],
-            },
-            plate: crate::model::SlabPlate::default(),
-            reference_story: None,
-            vertical_eccentricity_mm: None,
-            tip_loads: Vec::new(),
-        };
-        let mut model = square_model_with_beam();
-        model.slabs.push(attached);
-        let mut regions = FloorPlateAssignmentRegions::default();
-        regions.rebuild(&square(), &[]);
-        regions.regions[0].assignment = PlateAssignment::Plate(SlabId(0));
-        assert!(matches!(
-            regions.validate(&model),
-            Err(CoreError::DanglingRef(_))
-        ));
     }
 
     #[test]

@@ -76,7 +76,6 @@ pub struct SetStoryLevel {
 /// `model.stories` を丸ごと差し替え、`StoryId` の参照も復元前の対応へ戻す。
 pub struct RestoreStoryDefs {
     pub lumped_skeleton_intervals: Vec<sepika_core::model::LumpedSkeletonInterval>,
-    pub misc_wall_representatives: Vec<sepika_core::model::MiscWallRepresentativeColumn>,
     pub seismic_weight_generation: Option<sepika_core::model::SeismicWeightGeneration>,
     pub stories: Vec<Story>,
     /// 復元後の各節点の所属階（`model.nodes` と同順）。
@@ -90,7 +89,6 @@ pub struct RestoreStoryDefs {
 pub(crate) fn snapshot(model: &Model) -> RestoreStoryDefs {
     RestoreStoryDefs {
         lumped_skeleton_intervals: model.lumped_skeleton_intervals.clone(),
-        misc_wall_representatives: model.stress_cfg.misc_wall_representatives.clone(),
         seismic_weight_generation: model.seismic_weight_generation.clone(),
         stories: model.stories.clone(),
         node_story: model.nodes.iter().map(|n| n.story).collect(),
@@ -243,16 +241,6 @@ pub struct DeleteStory {
 
 impl EditCommand for DeleteStory {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        if model
-            .stress_cfg
-            .misc_wall_representatives
-            .iter()
-            .any(|entry| entry.story == self.story)
-        {
-            return Box::new(crate::RejectedEdit(
-                "自立壁の代表内柱が指定された階です。指定を解除してから削除してください".into(),
-            ));
-        }
         let idx = self.story.index();
         if idx >= model.stories.len() || model.stories[idx].id != self.story {
             return Box::new(crate::Noop);
@@ -324,7 +312,6 @@ impl EditCommand for RestoreStoryDefs {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
         let redo = snapshot(model);
         model.lumped_skeleton_intervals = self.lumped_skeleton_intervals.clone();
-        model.stress_cfg.misc_wall_representatives = self.misc_wall_representatives.clone();
         model.seismic_weight_generation = self.seismic_weight_generation.clone();
         model.stories = self.stories.clone();
         for (node, story) in model.nodes.iter_mut().zip(self.node_story.iter()) {

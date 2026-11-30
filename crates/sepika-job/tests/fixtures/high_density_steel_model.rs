@@ -6,9 +6,12 @@ mod seismic {
 pub fn steel_frame() -> sepika_core::model::Model {
     use sepika_core::model::{MaterialCategory, PropertyBasis};
     let mut model = seismic::two_storeys_with_weightless_steel_girders();
+    let mut border = model.sections[1].clone();
+    border.id = model.sections[3].id;
+    border.name = model.sections[3].name.clone();
+    model.sections[3] = border;
     model.sections[1].material = Some(sepika_core::ids::MaterialId(0));
     model.sections[1].area = 120000.0;
-    model.materials.truncate(3);
     model.panel_zone = sepika_core::model::PanelZoneMode::None;
     model.materials[0].category = MaterialCategory::Steel;
     model.materials[0].name = "SN400B".into();

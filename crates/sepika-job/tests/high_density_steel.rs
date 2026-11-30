@@ -74,7 +74,7 @@ fn high_density_rejects_real_preparation_and_old_dl_seismic_then_recovers() {
 fn unused_high_density_and_rebar_do_not_block_common_preparation() {
     let mut model = fixture::steel_frame();
     let mut unused = model.materials[0].clone();
-    unused.id = sepika_core::ids::MaterialId(3);
+    unused.id = sepika_core::ids::MaterialId(model.materials.len() as u32);
     unused.density = 85e-6 / 9806.65;
     model.materials.push(unused);
     model.materials[2].density = 85e-6 / 9806.65;

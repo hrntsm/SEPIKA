@@ -1530,8 +1530,8 @@ fn reaching_yield_before_amplification_contradicts_non_yielding_without_hiding_l
 
 #[test]
 fn directional_bond_requires_a_standalone_section() {
-    use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId, SlabId};
-    use sepika_core::model::{LoadTransfer, RegionAnchor, Slab, SlabPlate, SlabShape};
+    use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
+    use sepika_core::model::SlabPlate;
     use RcUltimateBeamBondTensionSide::{Bottom, Top};
 
     let plain = model();
@@ -1579,24 +1579,22 @@ fn directional_bond_requires_a_standalone_section() {
     section.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     section.material = Some(MaterialId(0));
     slab.sections.push(section);
-    slab.slabs.push(Slab {
-        id: SlabId(0),
-        shape: SlabShape::Attached {
-            anchor: RegionAnchor::Line {
-                nodes: [NodeId(0), NodeId(1)],
-                span: [0.0, 1.0],
-                transfer: LoadTransfer::Anchor,
-            },
-            extent: [1500.0; 2],
-        },
-        plate: SlabPlate {
+    for (id, coord) in [[6000.0, 1500.0, 0.0], [0.0, 1500.0, 0.0]]
+        .into_iter()
+        .enumerate()
+    {
+        let mut node = slab.nodes[0].clone();
+        node.id = NodeId(2 + id as u32);
+        node.coord = coord;
+        slab.nodes.push(node);
+    }
+    slab.add_enclosed_slab_from_nodes(
+        &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
+        SlabPlate {
             section: Some(SectionId(1)),
             ..Default::default()
         },
-        reference_story: None,
-        vertical_eccentricity_mm: None,
-        tip_loads: Vec::new(),
-    });
+    );
 
     for (model, reason) in [(slab, "スラブ付きRC梁")] {
         model.validate().unwrap();

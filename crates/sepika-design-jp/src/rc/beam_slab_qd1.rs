@@ -7,8 +7,8 @@ use sepika_core::geom::vec3::{dist, dot, local_frame_axes, sub};
 use sepika_core::ids::SlabId;
 use sepika_core::material_grade::rebar_tension_limits;
 use sepika_core::model::{
-    ElementData, ElementKind, EndCondition, Model, PlateAssignment, SlabShape,
-    SlabTopReinforcement, SupportMemberId,
+    ElementData, ElementKind, EndCondition, Model, PlateAssignment, SlabTopReinforcement,
+    SupportMemberId,
 };
 use sepika_core::section_shape::SectionShape;
 
@@ -23,15 +23,6 @@ struct Panel<'a> {
     layout: &'a SlabTopReinforcement,
 }
 
-pub(super) fn beam_supports_line_attached_slab(model: &Model, elem: &ElementData) -> bool {
-    model.slabs.iter().any(|slab| {
-        slab.is_attached()
-            && model
-                .attached_slab_supports(slab)
-                .is_ok_and(|supports| supports.iter().any(|part| part.elem == elem.id))
-    })
-}
-
 /// 両端それぞれの上端引張時に算入する床板筋の曲げモーメント [N·mm]。
 /// 床板がない場合は両端0、寄与が未確認の場合は None。
 pub fn beam_qd1_slab_end_moments(
@@ -39,9 +30,6 @@ pub fn beam_qd1_slab_end_moments(
     adjacency: &NodeAdjacency,
     elem: &ElementData,
 ) -> Option<[f64; 2]> {
-    if beam_supports_line_attached_slab(model, elem) {
-        return None;
-    }
     if !beam_supports_slab(model, elem) {
         return Some([0.0; 2]);
     }
@@ -76,9 +64,6 @@ pub fn beam_qd1_slab_end_moments(
     let support = SupportMemberId::Primary(elem.id);
     let panel = |id| -> Option<Panel<'_>> {
         let slab = model.slab(id)?;
-        if !matches!(slab.shape, SlabShape::Enclosed) {
-            return None;
-        }
         let layout = slab.plate.top_reinforcement.as_ref()?;
         if layout.monolithic_pour.trim().is_empty() {
             return None;

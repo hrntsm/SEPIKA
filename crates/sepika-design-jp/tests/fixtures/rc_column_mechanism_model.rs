@@ -1,8 +1,12 @@
 use sepika_core::dof::{Dof, Dof6Mask};
-use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId, SlabId};
+use sepika_core::ids::{
+    ElemId, FloorPlateAssignmentRegionId, LoadCaseId, MaterialId, NodeId, SecondaryMemberId,
+    SectionId, SlabId,
+};
 use sepika_core::model::{
-    ElementKind, FrameSectionUse, LoadCase, LoadCaseKind, LoadCombination, LoadTransfer,
-    MaterialCategory, Model, NodalLoad, RegionAnchor, Slab, SlabPlate, SlabShape,
+    ElementKind, FloorPlateAssignmentRegion, FrameSectionUse, LoadCase, LoadCaseKind,
+    LoadCombination, MaterialCategory, Model, NodalLoad, PlateAssignment, SecondaryMember,
+    SecondaryMemberAnchor, SecondaryMemberEnds, Slab, SlabPlate, SupportBoundary, SupportMemberId,
 };
 use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, RebarSize, SectionShape};
 
@@ -252,7 +256,7 @@ pub fn column_with_legacy_foot_girders(model: Model) -> Model {
 
 pub fn add_wall_below_reversible_column(model: &mut Model) {
     use sepika_core::ids::{WallPlateId, WallRegionId};
-    use sepika_core::model::{WallPlate, WallPlateShape, WallRegion};
+    use sepika_core::model::{WallPlate, WallRegion};
 
     let boundary = [NodeId(5), NodeId(9), NodeId(7), NodeId(0)];
     let mut base_girder = model.elements[GIRDER.index()].clone();
@@ -277,7 +281,6 @@ pub fn add_wall_below_reversible_column(model: &mut Model) {
         WallPlate {
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: Some(section),
             opening_area: 0.0,
             opening_weight: 0.0,
@@ -298,24 +301,72 @@ pub fn attach_slab(model: &mut Model, nodes: [NodeId; 2]) {
     slab.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
     slab.material = model.sections[0].material;
     model.sections.push(slab);
+    let [a, b] = nodes;
+    let girder = model
+        .elements
+        .iter()
+        .find(|elem| elem.nodes.len() == 2 && elem.nodes.contains(&a) && elem.nodes.contains(&b))
+        .unwrap()
+        .clone();
+    let near = SupportMemberId::Primary(girder.id);
+    let mut far = girder.clone();
+    far.id = ElemId(model.elements.len() as u32);
+    for node_id in &mut far.nodes {
+        let mut node = model.nodes[node_id.index()].clone();
+        node.id = NodeId(model.nodes.len() as u32);
+        node.coord[1] += 1500.0;
+        node.restraint = Dof6Mask::FIXED;
+        *node_id = node.id;
+        model.nodes.push(node);
+    }
+    let far_support = SupportMemberId::Primary(far.id);
+    model.elements.push(far);
+    let mut cross_section = model.sections[girder.section.unwrap().index()].clone();
+    cross_section.id = SectionId(model.sections.len() as u32);
+    cross_section.name = "床境界小梁".into();
+    cross_section.frame_use = Some(FrameSectionUse::Beam);
+    let cross_id = cross_section.id;
+    model.sections.push(cross_section);
+    let mut cross = |position| {
+        let id = SecondaryMemberId(model.unassigned_beams.len() as u32);
+        model.unassigned_beams.push(SecondaryMember {
+            id,
+            ends: SecondaryMemberEnds::Supported(
+                [near, far_support].map(|support| SecondaryMemberAnchor { support, position }),
+            ),
+            section: Some(cross_id),
+            ..Default::default()
+        });
+        SupportMemberId::Secondary(id)
+    };
+    let start = cross(0.25);
+    let end = cross(0.75);
+    let id = SlabId(model.slabs.len() as u32);
     model.slabs.push(Slab {
-        id: SlabId(model.slabs.len() as u32),
-        shape: SlabShape::Attached {
-            anchor: RegionAnchor::Line {
-                nodes,
-                span: [0.0, 1.0],
-                transfer: LoadTransfer::Anchor,
-            },
-            extent: [1500.0; 2],
-        },
+        id,
         plate: SlabPlate {
             section: Some(section),
             ..Default::default()
         },
         reference_story: None,
         vertical_eccentricity_mm: None,
-        tip_loads: Vec::new(),
     });
+    model
+        .floor_assignment_regions
+        .regions
+        .push(FloorPlateAssignmentRegion {
+            id: FloorPlateAssignmentRegionId(0),
+            assignment: PlateAssignment::Plate(id),
+            boundary: [
+                (near, [0.25, 0.75]),
+                (end, [0.0, 1.0]),
+                (far_support, [0.75, 0.25]),
+                (start, [1.0, 0.0]),
+            ]
+            .into_iter()
+            .map(|(support, span)| SupportBoundary { support, span })
+            .collect(),
+        });
 }
 
 pub fn column_with_slab_sensitive_head(model: Model, continuous: bool) -> (Model, [NodeId; 2]) {

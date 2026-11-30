@@ -122,10 +122,6 @@ pub type StoryRigidityEvaluation = (StoryId, Result<Option<RigidFloorStoryRigidi
 pub struct StaticOnce {
     /// 性能曲線と同じ物理節点力・支持反力による全層せん断 `[N]`。要素種別によらず X/Y 順。
     pub story_shears: Option<[Vec<f64>; 2]>,
-    /// 自立壁の付加剛性を反映したRs評価専用の節点変位 [mm, rad]。Errは評価不能理由。
-    /// Noneは評価未実施であり、通常変位で補完しない。
-    #[serde(default)]
-    pub stiffness_ratio_disp: Option<Result<Vec<[f64; 6]>, String>>,
     /// 地震静的と同じ弾性系の層剛性。同定対象外の従来評価は Ok(None)、保留は Err。
     #[serde(default)]
     pub story_rigidity: Vec<StoryRigidityEvaluation>,
@@ -179,7 +175,6 @@ pub fn superpose_static(terms: &[(&StaticOnce, f64)]) -> Result<StaticOnce, Solv
     let Some((first, _)) = terms.first() else {
         return Ok(StaticOnce {
             story_shears: None,
-            stiffness_ratio_disp: None,
             story_rigidity: Vec::new(),
             disp: Vec::new(),
             member_forces: Vec::new(),
@@ -254,7 +249,6 @@ pub fn superpose_static(terms: &[(&StaticOnce, f64)]) -> Result<StaticOnce, Solv
                 Some(sum)
             },
         ),
-        stiffness_ratio_disp: None,
         story_rigidity: Vec::new(),
         disp,
         member_forces,
@@ -957,7 +951,6 @@ fn recover_static(
     Ok((
         StaticOnce {
             story_shears,
-            stiffness_ratio_disp: None,
             story_rigidity: Vec::new(),
             disp: dofmap.expand_to_nodes(u_free, model.nodes.len()),
             member_forces,

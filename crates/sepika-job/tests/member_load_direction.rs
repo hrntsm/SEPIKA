@@ -45,7 +45,6 @@ fn invalid_direction_rejects_all_cases_before_manual_auto_or_weight_mutation() {
             for source in [
                 LoadSource::Manual,
                 LoadSource::Auto,
-                LoadSource::SlabTip,
                 LoadSource::WallSelfWeight,
             ] {
                 let mut model = fixture::steel_frame();

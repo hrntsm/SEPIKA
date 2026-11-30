@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use sepika_core::geom::{LEVEL_TOL_MM, MEMBER_AXIS_TOL_MM};
 use sepika_core::model::{
-    ElementKind, FrameSectionUse, Model, PlateAssignment, Section, SlabShape, SupportMemberId,
+    ElementKind, FrameSectionUse, Model, PlateAssignment, Section, SupportMemberId,
 };
 use sepika_core::section_shape::SectionShape;
 
@@ -34,12 +34,6 @@ impl Contacts {
                     ));
                 }
                 PlateAssignment::Plate(id) => {
-                    let slab = model.slab(id).ok_or_else(|| {
-                        format!("床板割当領域 {:?}: 床板 {id:?} の参照が不明です", region.id)
-                    })?;
-                    if !matches!(slab.shape, SlabShape::Enclosed) {
-                        return Err(format!("床板 {id:?}: 割当領域と床板形状が一致しません"));
-                    }
                     let placement = model.resolved_slab_placement(id)?;
                     let pts = placement.top_boundary;
                     let winding =
@@ -81,19 +75,8 @@ impl Contacts {
             }
         }
         for slab in &model.slabs {
-            if matches!(slab.shape, SlabShape::Enclosed)
-                && model.slab_assignment_region(slab.id).is_none()
-            {
+            if model.slab_assignment_region(slab.id).is_none() {
                 return Err(format!("床板 {:?}: 割当領域の参照が不明です", slab.id));
-            }
-            if let SlabShape::Attached {
-                anchor: sepika_core::model::RegionAnchor::Line { span, .. },
-                ..
-            } = slab.shape
-            {
-                if !sepika_core::model::span_is_valid(span) {
-                    return Err(format!("床板 {:?}: 取付き材軸区間が不正です", slab.id));
-                }
             }
             let placement = model.resolved_slab_placement(slab.id)?;
             let pts = placement.top_boundary;

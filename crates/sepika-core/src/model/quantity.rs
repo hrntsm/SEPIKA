@@ -9,7 +9,7 @@ pub struct QuantityCfg {
     pub beam_main_ratio: f64,
     /// 小梁スターラップの鉄筋比（既定 0.1%）。
     pub beam_stirrup_ratio: f64,
-    /// 床・片持ち床の鉄筋比（既定 1.0%）。
+    /// 床の鉄筋比（既定 1.0%）。
     pub slab_rebar_ratio: f64,
 }
 

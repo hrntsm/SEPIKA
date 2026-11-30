@@ -329,7 +329,7 @@ fn ナビゲータで開いた材料断面は表削除後も同じ実体を表�
 
 fn app_with_abc_and_generated_wall() -> App {
     use sepika_core::ids::{WallPlateId, WallRegionId};
-    use sepika_core::model::{Node, WallPlate, WallPlateShape, WallRegion};
+    use sepika_core::model::{Node, WallPlate, WallRegion};
     use sepika_core::section_shape::SectionShape;
     let mut app = app_with_abc();
     for (index, coord) in [
@@ -367,7 +367,6 @@ fn app_with_abc_and_generated_wall() -> App {
         &boundary,
         WallPlate {
             id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: Some(SectionId(2)),
             dl_support: None,
             self_weight_shares: Vec::new(),

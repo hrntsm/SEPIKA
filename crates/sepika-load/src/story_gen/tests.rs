@@ -19,9 +19,8 @@ use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::{ElemId, FloorRegionId, MaterialId, SectionId, WallPlateId, WallRegionId};
 use sepika_core::model::{
     DamperSpec, ElementData, EndCondition, FloorRegion, ForceRegime, FrameSectionUse, LoadCase,
-    LoadCaseKind, LoadCfg, LoadTransfer, LocalAxis, Material, MaterialCategory, MemberLoad,
-    NodalLoad, Node, RigidZone, SecondaryMember, SecondaryMemberKind, Section, WallPlate,
-    WallPlateShape, WallRegion,
+    LoadCaseKind, LoadCfg, LocalAxis, Material, MaterialCategory, MemberLoad, NodalLoad, Node,
+    RigidZone, SecondaryMember, SecondaryMemberKind, Section, WallPlate, WallRegion,
 };
 use sepika_core::section_shape::SectionShape;
 
@@ -2440,7 +2439,6 @@ fn wall_model() -> Model {
             dl_support: Some(sepika_core::model::WallDlSupport::HeightMidpoint),
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: Some(SectionId(0)),
             opening_area: 0.0,
             opening_weight: 0.0,
@@ -2822,88 +2820,6 @@ fn test_synced_self_weight_rejects_case_without_self_weight() {
     assert!(generate_stories_with_synced_self_weight(&model, &[], MassMethod::LumpedOnly).is_err());
 }
 
-/// DL が無く密度から直接算入する経路でも、取り付く壁版の自重が階重量へ入る
-/// （囲まれた壁・フレーム外雑壁と同じ。抜け落ちは危険側）。
-#[test]
-fn test_density_seismic_weight_includes_attached_wall_plate() {
-    use sepika_core::model::{LoadTransfer, RegionAnchor};
-
-    let mut model = two_story_model();
-    let mut upper = model.nodes[5].clone();
-    upper.id = NodeId(model.nodes.len() as u32);
-    model
-        .stories
-        .push(Story::new(StoryId(3), "4F".into(), Some(9000.0), Some(0.0)));
-    upper.coord[2] = 9000.0;
-    model.nodes.push(upper);
-    let baseline = generate_stories(&model, None).unwrap();
-
-    let mut concrete = model.materials[0].clone();
-    concrete.id = MaterialId(1);
-    concrete.name = "Fc24".into();
-    concrete.category = MaterialCategory::Concrete;
-    concrete.young = 23_000.0;
-    concrete.poisson = 0.2;
-    concrete.density = 2.4e-9;
-    concrete.fc = Some(24.0);
-    concrete.fy = None;
-    model.materials.push(concrete);
-    model.sections.push(Section {
-        frame_use: Some(FrameSectionUse::Wall),
-        id: SectionId(2),
-        name: "壁 t150".into(),
-        area: 0.0,
-        iy: 1.0,
-        iz: 1.0,
-        j: 1.0,
-        depth: 0.0,
-        width: 0.0,
-        as_y: 1.0,
-        as_z: 1.0,
-        floor: None,
-        panel_thickness: None,
-        thickness: Some(150.0),
-        shape: None,
-        material: Some(MaterialId(1)),
-        rebar_material: None,
-        shear_rebar_material: None,
-        property_basis: Default::default(),
-    });
-    let plate = WallPlate {
-        dl_support: None,
-        self_weight_shares: Vec::new(),
-        id: WallPlateId(0),
-        shape: WallPlateShape::Attached {
-            anchor: RegionAnchor::Line {
-                nodes: [NodeId(4), NodeId(5)],
-                span: [0.0, 1.0],
-                transfer: LoadTransfer::Anchor,
-            },
-            extent: Some([1000.0, 1000.0]),
-        },
-        section: Some(SectionId(2)),
-        opening_area: 0.0,
-        opening_weight: 0.0,
-        openings: Vec::new(),
-        loads: vec![],
-        slit: Default::default(),
-    };
-    let expected = model
-        .wall_plate_self_weight(&plate, &model)
-        .expect("自重が求まる");
-    model.wall_plates.push(plate);
-
-    let with_wall = generate_stories(&model, None).unwrap();
-    let w0 = baseline.stories[2].seismic_weight.unwrap();
-    let w1 = with_wall.stories[2].seismic_weight.unwrap();
-    assert!(
-        ((w1 - w0) - expected).abs() / expected < 1e-6,
-        "屋根階の増分={} expected={}",
-        w1 - w0,
-        expected
-    );
-}
-
 #[test]
 fn test_wall_opening_deduction_and_opening_weight() {
     let mut model = wall_model();
@@ -2949,142 +2865,6 @@ fn test_wall_slits_preserve_geometric_story_weight() {
             );
         }
         assert!((generated.stories[1].seismic_weight.unwrap() - base).abs() < 1e-9);
-    }
-}
-
-/// 柱 1 本（節点 0＝基部、節点 1＝頂部）と、その頂部へ取り付く壁版 1 枚のモデル。
-/// 壁版の自重は「板厚 × 材料密度 × 重力加速度」で求まるので、期待値も同じ式で書ける。
-fn single_column_with_attached_wall(transfer: LoadTransfer) -> (Model, f64) {
-    use sepika_core::model::RegionAnchor;
-
-    let mut model = Model {
-        stories: explicit_stories(&[0.0, 3000.0, 4000.0]),
-        ..Default::default()
-    };
-    for (id, z, restraint) in [(0, 0.0, Dof6Mask::FIXED), (1, 3000.0, Dof6Mask::FREE)] {
-        model.nodes.push(Node {
-            id: NodeId(id),
-            coord: [0.0, 0.0, z],
-            restraint,
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-    }
-    // 取付き線の両端は相異なる節点でなければならないため、頂部にもう 1 点置く。
-    model.nodes.push(Node {
-        id: NodeId(2),
-        coord: [4000.0, 0.0, 3000.0],
-        restraint: Dof6Mask::FREE,
-        mass: None,
-        story: None,
-        support_spring: None,
-    });
-    model.sections.push(Section {
-        frame_use: Some(FrameSectionUse::Column),
-        id: SectionId(0),
-        name: "Col".into(),
-        area: 0.0,
-        iy: 1.0e8,
-        iz: 1.0e8,
-        j: 1.0e8,
-        depth: 300.0,
-        width: 300.0,
-        as_y: 8000.0,
-        as_z: 8000.0,
-        floor: None,
-        panel_thickness: None,
-        thickness: None,
-        shape: Some(rc_rect_shape_with_size(300.0)),
-        material: Some(MaterialId(0)),
-        rebar_material: None,
-        shear_rebar_material: None,
-        property_basis: Default::default(),
-    });
-    let mut wall_sec = model.sections[0].clone();
-    wall_sec.id = SectionId(1);
-    wall_sec.name = "Wall".into();
-    wall_sec.frame_use = Some(FrameSectionUse::Wall);
-    wall_sec.thickness = Some(120.0);
-    wall_sec.shape = None;
-    model.sections.push(wall_sec);
-    model.sections.push(Section {
-        id: SectionId(2),
-        name: "G".into(),
-        frame_use: Some(FrameSectionUse::Girder),
-        shape: None,
-        ..model.sections[0].clone()
-    });
-    model.materials.push(Material {
-        strength_factor: None,
-        concrete_class: Default::default(),
-        id: MaterialId(0),
-        name: "Fc24".into(),
-        category: MaterialCategory::Concrete,
-        young: 23000.0,
-        poisson: 0.2,
-        density: 2.4e-9,
-        shear: None,
-        fc: Some(24.0),
-        fy: None,
-    });
-    for (id, i, j) in [(0_u32, 0_u32, 1_u32), (1, 1, 2)] {
-        model.elements.push(ElementData {
-            id: ElemId(id),
-            kind: ElementKind::Beam,
-            nodes: [NodeId(i), NodeId(j)].into_iter().collect(),
-            section: Some(SectionId(if id == 0 { 0 } else { 2 })),
-            local_axis: LocalAxis {
-                ref_vector: if id == 0 {
-                    [1.0, 0.0, 0.0]
-                } else {
-                    [0.0, 0.0, 1.0]
-                },
-            },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: RigidZone::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        });
-    }
-    model.wall_plates.push(WallPlate {
-        dl_support: None,
-        self_weight_shares: Vec::new(),
-        id: WallPlateId(0),
-        shape: WallPlateShape::Attached {
-            anchor: RegionAnchor::Line {
-                nodes: [NodeId(1), NodeId(2)],
-                span: [0.0, 1.0],
-                transfer,
-            },
-            extent: Some([200.0, 200.0]),
-        },
-        section: Some(SectionId(1)),
-        opening_area: 0.0,
-        opening_weight: 0.0,
-        openings: vec![],
-        loads: vec![],
-        slit: Default::default(),
-    });
-    let total = 2.4e-9 * 120.0 * GRAVITY_MM_S2 * 4000.0 * 200.0;
-    let mut upper = model.nodes[2].clone();
-    upper.id = NodeId(3);
-    upper.coord[2] = 6000.0;
-    model.nodes.push(upper);
-    (model, total)
-}
-
-#[test]
-fn test_attached_wall_transfers_keep_total_weight_at_anchor_line() {
-    for transfer in [LoadTransfer::Anchor, LoadTransfer::Columns] {
-        let (model, total) = single_column_with_attached_wall(transfer);
-        let generated = generate_stories(&model, None).unwrap();
-        assert!(
-            (generated.stories[1].seismic_weight.unwrap() - total).abs() < 1e-6,
-            "transfer={transfer:?}"
-        );
     }
 }
 

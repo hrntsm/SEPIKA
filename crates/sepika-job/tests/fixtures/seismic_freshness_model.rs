@@ -1,6 +1,9 @@
 use sepika_core::dof::Dof6Mask;
-use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId, SlabId};
+use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId};
 use sepika_core::model::*;
+
+const SLAB_VOLUME_MM3: f64 = 1_200_000_000.0;
+const BOUNDARY_BEAM_VOLUME_MM3: f64 = 1_200_000_000.0;
 
 pub fn two_storeys_with_weightless_steel_girders() -> Model {
     let mut model = Model {
@@ -77,7 +80,9 @@ pub fn two_storeys_with_weightless_steel_girders() -> Model {
     steel.category = MaterialCategory::Steel;
     steel.density = 0.0;
     model.materials.push(steel);
-    use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop, SectionShape};
+    use sepika_core::section_shape::{
+        BeamStirrup, RcBeamRebar, RcRectColumnRebar, RebarSize, RectColumnHoop, SectionShape,
+    };
     let mut section = SectionShape::RcColumnRect {
         b: 300.0,
         d: 300.0,
@@ -157,8 +162,9 @@ pub fn two_storeys_with_weightless_steel_girders() -> Model {
             .into_iter()
             .map(|id| {
                 let frame_volume = if id < 4 { 2250000000.0 } else { 1125000000.0 };
-                let self_weight =
-                    (frame_volume + 1200000000.0) * 2.4e-9 * sepika_core::units::GRAVITY_MM_S2;
+                let self_weight = (frame_volume + SLAB_VOLUME_MM3 + BOUNDARY_BEAM_VOLUME_MM3)
+                    * 2.4e-9
+                    * sepika_core::units::GRAVITY_MM_S2;
                 NodalLoad::manual(
                     NodeId(id),
                     [0.0, 0.0, -(100000.0 - self_weight) / 2.0, 0.0, 0.0, 0.0],
@@ -167,21 +173,54 @@ pub fn two_storeys_with_weightless_steel_girders() -> Model {
             .collect(),
         member: Vec::new(),
     });
-    for (id, nodes) in [[NodeId(2), NodeId(3)], [NodeId(4), NodeId(5)]]
+    let mut border = SectionShape::RcBeamRect {
+        b: 300.0,
+        d: 400.0,
+        rebar: RcBeamRebar {
+            main_dia: RebarSize::DiameterMm(19.0),
+            top: vec![2],
+            bottom: vec![2],
+            cover: 40.0,
+            stirrup: BeamStirrup {
+                dia: RebarSize::DiameterMm(10.0),
+                pitch: 100.0,
+                legs: 2,
+            },
+        },
+    }
+    .to_section(SectionId(3), "床境界梁".into());
+    let mut border_material = model.materials[0].clone();
+    border_material.id = MaterialId(4);
+    border_material.name = "床境界梁用コンクリート".into();
+    border.material = Some(border_material.id);
+    border.frame_use = Some(FrameSectionUse::Girder);
+    border.rebar_material = Some(MaterialId(2));
+    border.shear_rebar_material = Some(MaterialId(2));
+    model.materials.push(border_material);
+    model.sections.push(border);
+    for (id, [a, b]) in [[NodeId(2), NodeId(3)], [NodeId(4), NodeId(5)]]
         .into_iter()
         .enumerate()
     {
-        model.slabs.push(Slab {
-            id: SlabId(id as u32),
-            shape: SlabShape::Attached {
-                anchor: RegionAnchor::Line {
-                    nodes,
-                    span: [0.0, 1.0],
-                    transfer: LoadTransfer::Anchor,
-                },
-                extent: [2000.0, 2000.0],
-            },
-            plate: SlabPlate {
+        let mut far = [a, b];
+        for node in &mut far {
+            let mut new_node = model.nodes[node.index()].clone();
+            new_node.id = NodeId(model.nodes.len() as u32);
+            new_node.coord[1] += 2000.0;
+            *node = new_node.id;
+            model.nodes.push(new_node);
+        }
+        for pair in [[b, far[1]], [far[1], far[0]], [far[0], a]] {
+            let mut beam = model.elements[4 + id].clone();
+            beam.id = ElemId(model.elements.len() as u32);
+            beam.nodes = pair.into_iter().collect();
+            beam.section = Some(SectionId(3));
+            beam.end_offsets_mm = [[0.0, 0.0, -200.0]; 2];
+            model.elements.push(beam);
+        }
+        let slab_id = model.add_enclosed_slab_from_nodes(
+            &[a, b, far[1], far[0]],
+            SlabPlate {
                 top_reinforcement: None,
                 section: Some(SectionId(2)),
                 loads: Vec::new(),
@@ -189,10 +228,24 @@ pub fn two_storeys_with_weightless_steel_girders() -> Model {
                 method: DistributionMethod::TriTrapezoid,
                 one_way: None,
             },
-            reference_story: Some(sepika_core::ids::StoryId(id as u32 + 1)),
-            vertical_eccentricity_mm: Some(0.0),
-            tip_loads: Vec::new(),
-        });
+        );
+        model.slabs[slab_id.index()].reference_story =
+            Some(sepika_core::ids::StoryId(id as u32 + 1));
+        model.slabs[slab_id.index()].vertical_eccentricity_mm = Some(0.0);
+    }
+    model
+}
+
+pub fn two_storeys_with_manual_floor_weight() -> Model {
+    let mut model = two_storeys_with_weightless_steel_girders();
+    model.slabs.clear();
+    model.floor_assignment_regions = Default::default();
+    model.elements.truncate(6);
+    model.nodes.truncate(6);
+    let floor_weight_n =
+        (SLAB_VOLUME_MM3 + BOUNDARY_BEAM_VOLUME_MM3) * 2.4e-9 * sepika_core::units::GRAVITY_MM_S2;
+    for load in &mut model.load_cases[0].nodal {
+        load.values[2] -= floor_weight_n / 2.0;
     }
     model
 }

@@ -4,7 +4,6 @@ use smallvec::SmallVec;
 
 mod aggregate;
 mod assignment_region;
-mod attached_slab;
 mod axis;
 mod beam_bolt;
 mod beam_placement;
@@ -23,7 +22,6 @@ mod secondary;
 mod section;
 mod slab;
 mod slab_placement;
-pub use attached_slab::AttachedSlabSupport;
 pub use slab_placement::*;
 mod story;
 mod stress_cfg;

@@ -32,7 +32,7 @@ pub enum ModelTab {
     Sections,
     Materials,
     Slabs,
-    /// 壁版（断面・開口・柱際スリット・取付き先）
+    /// 壁版（断面・開口・柱際スリット・割当領域）
     WallPlates,
     /// S造検定属性（横座屈長さ・座屈長さの直接入力）
     SteelAttrs,

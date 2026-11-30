@@ -945,9 +945,7 @@ fn import_builds_expected_model() {
 
     use sepika_core::region_gen::generate_region_boundaries;
     assert!(
-        m.slabs
-            .iter()
-            .all(|s| !s.is_attached() && s.section().is_some()),
+        m.slabs.iter().all(|s| s.section().is_some()),
         "すべて Enclosed かつ版あり"
     );
     let boundaries = generate_region_boundaries(m);
@@ -1906,7 +1904,7 @@ fn imported_orthogonal_girders_transfer_horizontal_motion_through_vertical_displ
 
 #[test]
 fn story_metrics_compute_eccentricity_with_vertical_restraint() {
-    use sepika_design_jp::secondary::eccentricity::{append_misc_wall_stiffnesses, center_of_mass};
+    use sepika_design_jp::secondary::eccentricity::center_of_mass;
     use sepika_design_jp::secondary::eccentricity_analysis::{
         center_of_gravity_from_axial, column_stiffnesses_from_analysis,
     };
@@ -1930,9 +1928,8 @@ fn story_metrics_compute_eccentricity_with_vertical_restraint() {
     let metrics = directions.map(|dir| story_metrics(&app, dir));
     assert!(metrics.iter().all(|items| items.len() == layers.len()));
     for (layer_index, layer) in layers.iter().enumerate() {
-        let mut stiffnesses =
+        let stiffnesses =
             column_stiffnesses_from_analysis(model, layer.top, responses[0], responses[1]).unwrap();
-        append_misc_wall_stiffnesses(model, layer.top, &mut stiffnesses).unwrap();
         let cg = ctx
             .long_term
             .and_then(|result| center_of_gravity_from_axial(model, layer.top, result).unwrap())
@@ -3651,7 +3648,7 @@ fn slab_floor_load_reaches_primary_frame() {
     let model = &app.core.model;
 
     // 期待値: 全床板の固定荷重 × XY 投影面積（`compute_dl_beam_loads` と同じ強度）。
-    let extra = sepika_load::wall_attached::floor_region_wall_extra_intensity(model).unwrap();
+    let extra = std::collections::HashMap::<sepika_core::ids::SlabId, f64>::new();
     let w_of = |slab: &sepika_core::model::Slab| {
         model.slab_dead_intensity(slab) + extra.get(&slab.id).copied().unwrap_or(0.0)
     };

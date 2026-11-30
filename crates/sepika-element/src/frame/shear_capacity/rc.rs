@@ -170,7 +170,7 @@ impl RcSection {
 
         let (inputs, b_mm, d_mm, is_column) = match shape {
             SectionShape::RcBeamRect { b, d, rebar } => {
-                if model.beam_has_attached_slab(elem) {
+                if model.beam_has_slab(elem) {
                     return Err("スラブ付きRC梁の非線形せん断の適用条件を確認できません".into());
                 }
                 rebar.validate(*b, *d).map_err(|e| e.to_string())?;

@@ -1,10 +1,10 @@
 //! 数量積算のモデル走査テスト。
 
-use sepika_core::model::{FloorRegion, Slab, SlabPlate, SlabShape};
+use sepika_core::model::SlabPlate;
 use smallvec::SmallVec;
 
 use sepika_core::dof::Dof6Mask;
-use sepika_core::ids::{ElemId, FloorRegionId, MaterialId, NodeId, SectionId, SlabId};
+use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId, SlabId};
 use sepika_core::model::{
     DistributionMethod, ElementData, ElementKind, EndCondition, ForceRegime, FrameSectionUse,
     LocalAxis, Material, MaterialCategory, Model, Node, RigidZone, Section,
@@ -656,7 +656,7 @@ fn test_wall_quantity_with_opening() {
 #[test]
 fn test_wall_quantity_via_wall_plate_is_included() {
     use sepika_core::ids::{WallPlateId, WallRegionId};
-    use sepika_core::model::{WallPlate, WallPlateShape, WallRegion};
+    use sepika_core::model::{WallPlate, WallRegion};
 
     let mut model = rc_portal_model();
     let shape = SectionShape::RcWall {
@@ -674,7 +674,6 @@ fn test_wall_quantity_via_wall_plate_is_included() {
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: Some(SectionId(2)),
             opening_area: 0.0,
             opening_weight: 0.0,
@@ -703,132 +702,6 @@ fn test_wall_quantity_via_wall_plate_is_included() {
     let w = w.unwrap();
     assert!(w.concrete_m3 > 0.0, "壁のコンクリート数量が正であるはず");
     assert!(w.formwork_m2 > 0.0, "壁の型枠数量が正であるはず");
-}
-
-/// 取り付く壁版を雑壁1件として計上し、断面符号・体積と未実装の鉄筋算定状態を保持する。
-#[test]
-fn test_attached_wall_plate_quantity_is_included_as_misc_wall() {
-    use sepika_core::ids::WallPlateId;
-    use sepika_core::model::{RegionAnchor, WallPlate, WallPlateShape};
-
-    let mut model = rc_portal_model();
-    let shape = SectionShape::RcWall {
-        thickness: 150.0,
-        pwh_ratio: None,
-        pwv_ratio: None,
-        ps: 0.0,
-    };
-    let mut sec = shape.to_section(SectionId(2), "W15".to_string());
-    sec.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
-    model.sections.push(sec);
-    model.wall_plates.push(WallPlate {
-        dl_support: None,
-        self_weight_shares: Vec::new(),
-        id: WallPlateId(0),
-        shape: WallPlateShape::Attached {
-            anchor: RegionAnchor::Line {
-                nodes: [NodeId(2), NodeId(3)],
-                span: [0.0, 1.0],
-                transfer: sepika_core::model::LoadTransfer::Anchor,
-            },
-            extent: Some([1000.0, 1000.0]),
-        },
-        section: Some(SectionId(2)),
-        opening_area: 0.0,
-        opening_weight: 0.0,
-        openings: Vec::new(),
-        loads: vec![],
-        slit: Default::default(),
-    });
-    assert!(model.elements.iter().all(|e| e.kind != ElementKind::Wall));
-
-    let q = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap();
-    let items: Vec<_> = q
-        .items
-        .iter()
-        .filter(|i| i.category == MemberCategory::MiscWall)
-        .collect();
-    assert_eq!(items.len(), 1, "取り付く壁版1件が雑壁として数量に入るはず");
-    assert_eq!(items[0].label, "W15");
-    let expected_m3 = 6_000.0 * 1_000.0 * 150.0 * 1e-9;
-    assert!(
-        (items[0].concrete_m3 - expected_m3).abs() / expected_m3 < 1e-9,
-        "concrete_m3={} expected={}",
-        items[0].concrete_m3,
-        expected_m3
-    );
-    assert_eq!(items[0].rebar_status(), QuantityStatus::Incomplete);
-    assert_eq!(items[0].rebar_issues.len(), 2);
-    assert!(items[0]
-        .rebar_issues
-        .iter()
-        .all(|i| i.kind == RebarIssueKind::Unsupported && i.wall_plate == Some(WallPlateId(0))));
-    assert_eq!(q.totals().rebar_status(), QuantityStatus::Incomplete);
-}
-
-fn girder_formwork(model: &Model) -> f64 {
-    try_compute_quantity_takeoff(model, &QuantityCfg::default())
-        .unwrap()
-        .items
-        .iter()
-        .find(|i| i.elem == Some(ElemId(2)) && i.category == MemberCategory::Girder)
-        .map(|i| i.formwork_m2)
-        .expect("大梁型枠")
-}
-
-/// 床板のない囲まれた床領域は型枠控除なし。取り付く床板ありは取付き線の大梁が n_adj≥1。
-#[test]
-fn test_formwork_plateless_no_deduction_attached_deducts() {
-    use sepika_core::model::{LoadTransfer, RegionAnchor};
-    use sepika_core::section_shape::SectionShape;
-
-    let empty = rc_portal_model();
-    let form_empty = girder_formwork(&empty);
-
-    let mut plateless = rc_portal_model();
-    plateless.slab_thickness = 150.0;
-    plateless.nodes.push(node(4, 0.0, 5_000.0, 3_500.0));
-    plateless.nodes.push(node(5, 6_000.0, 5_000.0, 3_500.0));
-    plateless.floor_regions.push(FloorRegion::new(
-        FloorRegionId(0),
-        vec![NodeId(2), NodeId(3), NodeId(5), NodeId(4)],
-    ));
-    let form_plateless = girder_formwork(&plateless);
-    assert!(
-        (form_plateless - form_empty).abs() < 1e-9,
-        "床板のない囲まれは控除なし empty={form_empty} plateless={form_plateless}"
-    );
-
-    let mut attached = rc_portal_model();
-    let mut slab_sec =
-        SectionShape::RcSlab { thickness: 150.0 }.to_section(SectionId(2), "S15".into());
-    slab_sec.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
-    slab_sec.material = Some(MaterialId(0));
-    attached.sections.push(slab_sec);
-    attached.slabs.push(Slab {
-        id: SlabId(0),
-        shape: SlabShape::Attached {
-            anchor: RegionAnchor::Line {
-                nodes: [NodeId(2), NodeId(3)],
-                span: [0.0, 1.0],
-                transfer: LoadTransfer::Anchor,
-            },
-            extent: [-1500.0, -1500.0],
-        },
-        plate: SlabPlate {
-            section: Some(SectionId(2)),
-            ..Default::default()
-        },
-        reference_story: None,
-        vertical_eccentricity_mm: None,
-        tip_loads: Vec::new(),
-    });
-    set_test_slab_placements(&mut attached);
-    let form_att = girder_formwork(&attached);
-    assert!(
-        form_att < form_empty - 1e-6,
-        "取り付く床板ありは型枠が減る empty={form_empty} att={form_att}"
-    );
 }
 
 /// 新型 `RcBeamRect`（上 4+2 / 下 3+2）で主筋本数・質量・あばら筋が
@@ -1674,60 +1547,6 @@ fn beam_contact_nonconvex_slab_side_occupancy_is_local_to_contact_interval() {
 }
 
 #[test]
-fn beam_contact_three_node_primary_is_unavailable_without_negative_quantity() {
-    use sepika_core::model::{LoadTransfer, RegionAnchor};
-    let mut model = contact_model();
-    model.nodes.push(node(2, 3000.0, 0.0, 3000.0));
-    model.elements[0].nodes = [NodeId(0), NodeId(2), NodeId(1)].into_iter().collect();
-    let mut boundary = line_elem(1, 0, 1, 0);
-    boundary.section = None;
-    model.elements.push(boundary);
-    model.sections.push(Section {
-        frame_use: Some(sepika_core::model::FrameSectionUse::Slab),
-        ..SectionShape::RcSlab { thickness: 600.0 }.to_section(SectionId(1), "床".into())
-    });
-    for side in [-1.0, 1.0] {
-        model.slabs.push(Slab {
-            id: SlabId(model.slabs.len() as u32),
-            shape: SlabShape::Attached {
-                anchor: RegionAnchor::Line {
-                    nodes: [NodeId(0), NodeId(1)],
-                    span: [0.0, 1.0],
-                    transfer: LoadTransfer::Anchor,
-                },
-                extent: [side * 2000.0; 2],
-            },
-            plate: SlabPlate {
-                section: Some(SectionId(1)),
-                ..Default::default()
-            },
-            reference_story: None,
-            vertical_eccentricity_mm: None,
-            tip_loads: vec![],
-        });
-    }
-    set_test_slab_placements(&mut model);
-    assert!(model.validate().is_err());
-    for _ in 0..2 {
-        let reason = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap_err();
-        assert!(
-            reason.contains("ElemId(0)") && reason.contains("実節点数=3"),
-            "{reason}"
-        );
-        model.elements[0].nodes.reverse();
-    }
-    model.elements[0].nodes = [NodeId(0), NodeId(1)].into_iter().collect();
-    assert!((contact_formwork(&model) - 1.8).abs() <= 1e-9);
-    model.slabs.clear();
-    model.elements[0].nodes = [NodeId(0), NodeId(2), NodeId(1)].into_iter().collect();
-    assert!(
-        try_compute_quantity_takeoff(&model, &QuantityCfg::default())
-            .unwrap_err()
-            .contains("実節点数=3")
-    );
-}
-
-#[test]
 fn beam_contact_unknown_beam_section_is_unavailable() {
     for support_secondary in [false, true] {
         let mut model = contact_model();
@@ -2166,7 +1985,6 @@ fn directional_wall_quantity_fixture() -> Model {
         &[NodeId(0), NodeId(1), NodeId(3), NodeId(2)],
         sepika_core::model::WallPlate {
             id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: Some(SectionId(2)),
             dl_support: None,
             self_weight_shares: vec![],
@@ -2827,82 +2645,6 @@ fn invalid_lip_channel_is_rejected_for_primary_and_unreferenced_sections() {
         assert!(error.contains(&format!("断面 {}", section_id.0)), "{error}");
         assert!(error.contains("H/B/C/t"), "{error}");
     }
-}
-
-#[test]
-fn automatic_wall_quantity_requires_the_immediate_floor_input() {
-    use sepika_core::ids::{StoryId, WallPlateId};
-    use sepika_core::model::{RegionAnchor, Story, WallPlate, WallPlateShape};
-    let mut model = rc_portal_model();
-    model.stories = [0.0, 3000.0, 6000.0]
-        .into_iter()
-        .enumerate()
-        .map(|(i, fl)| Story::new(StoryId(i as u32), format!("{i}F"), Some(fl), Some(0.0)))
-        .collect();
-    model.sections.push(Section {
-        frame_use: Some(sepika_core::model::FrameSectionUse::Wall),
-        ..SectionShape::RcWall {
-            thickness: 150.0,
-            pwh_ratio: None,
-            pwv_ratio: None,
-            ps: 0.0,
-        }
-        .to_section(SectionId(2), "W15".into())
-    });
-    model.wall_plates.push(WallPlate {
-        id: WallPlateId(0),
-        shape: WallPlateShape::Attached {
-            anchor: RegionAnchor::FloorRegion {
-                nodes: [NodeId(0), NodeId(1)],
-            },
-            extent: None,
-        },
-        section: Some(SectionId(2)),
-        opening_area: 0.0,
-        opening_weight: 0.0,
-        openings: vec![],
-        loads: vec![],
-        slit: Default::default(),
-        self_weight_shares: vec![],
-        dl_support: None,
-    });
-    for field in ["FL", "ΔSL"] {
-        let mut incomplete = model.clone();
-        if field == "FL" {
-            incomplete.stories[1].elevation = None;
-        } else {
-            incomplete.stories[1].sl_offset_mm = None;
-        }
-        let before = incomplete.clone();
-        let error = try_compute_quantity_takeoff(&incomplete, &QuantityCfg::default()).unwrap_err();
-        assert!(
-            error.contains("壁版 0") && error.contains("階 1") && error.contains(field),
-            "{error}"
-        );
-        assert!(incomplete.eq_ignoring_dofmap(&before));
-        if let WallPlateShape::Attached { extent, .. } = &mut incomplete.wall_plates[0].shape {
-            *extent = Some([1000.0; 2]);
-        }
-        let quantities =
-            try_compute_quantity_takeoff(&incomplete, &QuantityCfg::default()).unwrap();
-        let wall = quantities
-            .items
-            .iter()
-            .find(|item| item.wall_plate == Some(WallPlateId(0)))
-            .unwrap();
-        assert!((wall.concrete_m3 - 0.9).abs() < 1e-12);
-        assert!((wall.formwork_m2 - 12.0).abs() < 1e-12);
-        incomplete.wall_plates.clear();
-        assert!(try_compute_quantity_takeoff(&incomplete, &QuantityCfg::default()).is_ok());
-    }
-    let quantities = try_compute_quantity_takeoff(&model, &QuantityCfg::default()).unwrap();
-    let wall = quantities
-        .items
-        .iter()
-        .find(|item| item.wall_plate == Some(WallPlateId(0)))
-        .unwrap();
-    assert!((wall.concrete_m3 - 2.7).abs() < 1e-12);
-    assert!((wall.formwork_m2 - 36.0).abs() < 1e-12);
 }
 
 fn set_test_slab_placements(model: &mut Model) {

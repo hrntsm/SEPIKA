@@ -12,11 +12,6 @@ const DAMPER_ATTR_LABEL: &str = "制振ダンパー属性";
 
 macro_rules! for_each_elem_attr_collection {
     ($visit:ident) => {
-        $visit!(
-            stress_cfg.misc_wall_representatives,
-            column,
-            "雑壁代表柱の指定"
-        );
         $visit!(wall_attrs, elem, WALL_ATTR_LABEL);
         $visit!(steel_design_attrs, elem, STEEL_DESIGN_ATTR_LABEL);
         $visit!(member_hysteresis_attrs, elem, MEMBER_HYSTERESIS_ATTR_LABEL);
@@ -142,18 +137,10 @@ pub struct Model {
     /// 壁領域（壁版と付属間柱のグループ）。フィールド無しは空として補完。
     #[serde(default)]
     pub wall_regions: Vec<WallRegion>,
-    /// 床板（版）。大梁または小梁で囲まれた版、または主架構に取り付く版
-    /// （片持ち・バルコニー・出隅）ごとに 1 つ。`floor_regions` が「大梁の1スパン区画」
-    /// であるのに対し、こちらが版の仕様（厚さ・材料・仕上げ荷重・室用途）を持つ
-    /// （[`Slab`]）。取り付く床板はどの `FloorRegion` からも参照されないことがある。
-    /// フィールド無しは空として補完。
+    /// 床板割当領域へ割り当てる版。フィールド無しは空。
     #[serde(default)]
     pub slabs: Vec<Slab>,
-    /// 壁版（版仕様。断面・開口。[`WallPlate`]）。柱・梁が囲む鉛直構面内の版、
-    /// または主架構・床領域に取り付く版（パラペット・腰壁・垂れ壁・自立壁）ごとに 1 つ。
-    /// `wall_regions` が「柱・梁が囲む鉛直構面内の閉領域」であるのに対し、こちらが
-    /// 版の仕様を持つ（床の `floor_regions`/`slabs` と同じ関係）。取り付く壁版は
-    /// どの `WallRegion` からも参照されないことがある。フィールド無しは空として補完。
+    /// 壁版割当領域へ割り当てる版。フィールド無しは空。
     #[serde(default)]
     pub wall_plates: Vec<WallPlate>,
     /// 床板割当領域。床領域を大梁・小梁で分割した閉領域で、床板 ID を参照する。
@@ -203,36 +190,12 @@ fn check_id_consistency<T>(
     Ok(())
 }
 
-/// 床板が参照する節点（境界節点、または取付き先の節点）。
-///
-/// 取り付く床板は自由端に節点を持たないため、取付き先の節点だけを返す。
-/// 囲まれた床板の境界節点は割当領域の支持部材材軸から解決する。
 fn slab_node_refs(model: &Model, slab: &Slab) -> Vec<NodeId> {
-    match &slab.shape {
-        SlabShape::Enclosed => slab.boundary_nodes(model).unwrap_or_default(),
-        SlabShape::Attached { anchor, .. } => match anchor {
-            RegionAnchor::Line { nodes, .. } => nodes.to_vec(),
-            RegionAnchor::Point(n) => vec![*n],
-            RegionAnchor::FloorRegion { .. } => Vec::new(),
-        },
-    }
+    slab.boundary_nodes(model).unwrap_or_default()
 }
 
-/// 壁版が参照する節点（境界節点、または取付き先の節点）。
-///
-/// 取り付く壁版は自由端に節点を持たないため、取付き先の節点だけを返す
-/// （`slab_node_refs` と同じ考え方）。`RegionAnchor::Point` は壁の取付き先としては
-/// 使わない（`WallPlate::boundary_coords` のドキュメント参照）。
 fn wall_plate_node_refs(model: &Model, plate: &WallPlate) -> Vec<NodeId> {
-    match &plate.shape {
-        WallPlateShape::Enclosed => plate.boundary_nodes(model).unwrap_or_default(),
-        WallPlateShape::Attached { anchor, .. } => match anchor {
-            RegionAnchor::Line { nodes, .. } | RegionAnchor::FloorRegion { nodes, .. } => {
-                nodes.to_vec()
-            }
-            RegionAnchor::Point(_) => Vec::new(),
-        },
-    }
+    plate.boundary_nodes(model).unwrap_or_default()
 }
 
 impl Model {
@@ -348,26 +311,6 @@ impl Model {
             }
             Ok(())
         };
-        let mut representative_stories = std::collections::HashSet::new();
-        for entry in &self.stress_cfg.misc_wall_representatives {
-            check_story("自立壁の代表内柱", entry.story)?;
-            if self
-                .elements
-                .get(entry.column.index())
-                .is_none_or(|element| element.id != entry.column)
-            {
-                return Err(CoreError::DanglingRef(format!(
-                    "自立壁の代表内柱 -> Element {}",
-                    entry.column.0
-                )));
-            }
-            if !representative_stories.insert(entry.story) {
-                return Err(CoreError::InvalidInput(format!(
-                    "階{}の自立壁代表内柱が重複しています",
-                    entry.story.0
-                )));
-            }
-        }
         let check_constraint = |owner: &str, constraint: &Constraint| {
             match constraint {
                 Constraint::RigidDiaphragm {
@@ -626,10 +569,6 @@ impl Model {
         self.validate_frame_node_counts()?;
         self.validate_section_uses()?;
         self.validate_section_properties()?;
-        self.validate_attached_slabs_geometry()?;
-        self.stress_cfg
-            .validate_misc_wall_n()
-            .map_err(CoreError::InvalidInput)?;
         self.validate_member_load_extents()
             .map_err(CoreError::InvalidInput)?;
 
@@ -729,71 +668,6 @@ impl Model {
         self.floor_assignment_regions.validate(self)?;
         self.wall_assignment_regions.validate(self)?;
 
-        for slab in &self.slabs {
-            if let SlabShape::Attached {
-                anchor: RegionAnchor::Line { span, .. },
-                ..
-            } = &slab.shape
-            {
-                if !crate::model::span_is_valid(*span) {
-                    return Err(CoreError::DanglingRef(format!(
-                        "Slab {} の取付き線の区間 span が不正（0.0 <= t_i < t_j <= 1.0 であること）",
-                        slab.id.0
-                    )));
-                }
-            }
-            if !slab.tip_loads.is_empty() && !slab.supports_tip_loads() {
-                return Err(CoreError::DanglingRef(format!(
-                    "Slab {} の先端荷重は取付き線分布の片持ち床板にのみ指定できます",
-                    slab.id.0
-                )));
-            }
-            for load in &slab.tip_loads {
-                if !load.intensity.is_finite() || load.intensity < 0.0 {
-                    return Err(CoreError::DanglingRef(format!(
-                        "Slab {} の先端荷重強度が不正です",
-                        slab.id.0
-                    )));
-                }
-                if self.load_cases.get(load.case.index()).map(|c| c.id) != Some(load.case) {
-                    return Err(CoreError::DanglingRef(format!(
-                        "Slab {} の先端荷重ケース {} が存在しません",
-                        slab.id.0, load.case.0
-                    )));
-                }
-            }
-        }
-        for plate in &self.wall_plates {
-            if let WallPlateShape::Attached {
-                anchor: RegionAnchor::Line { span, .. },
-                ..
-            } = &plate.shape
-            {
-                if !crate::model::span_is_valid(*span) {
-                    return Err(CoreError::DanglingRef(format!(
-                        "WallPlate {} の取付き線の区間 span が不正（0.0 <= t_i < t_j <= 1.0 であること）",
-                        plate.id.0
-                    )));
-                }
-            }
-        }
-        for plate in &self.wall_plates {
-            if let WallPlateShape::Attached {
-                anchor,
-                extent: None,
-            } = &plate.shape
-            {
-                if !matches!(anchor, RegionAnchor::FloorRegion { .. }) {
-                    return Err(CoreError::DanglingRef(format!(
-                        "WallPlate {} は立ち上がり高さが未指定（階高いっぱい）だが、\
-                         取付き先が床領域ではない。未指定を許すのは自立壁だけで、\
-                         取付き線に取り付く全高の壁は囲まれた壁版として入力する",
-                        plate.id.0
-                    )));
-                }
-            }
-        }
-
         {
             let assigned: std::collections::HashSet<_> = self
                 .floor_assignment_regions
@@ -802,7 +676,7 @@ impl Model {
                 .filter_map(|region| region.assignment.plate())
                 .collect();
             for slab in &self.slabs {
-                if matches!(slab.shape, SlabShape::Enclosed) && !assigned.contains(&slab.id) {
+                if !assigned.contains(&slab.id) {
                     return Err(CoreError::DanglingRef(format!(
                         "Slab {} はどの床板割当領域にも割り当てられていない",
                         slab.id.0
@@ -813,9 +687,6 @@ impl Model {
         {
             let mut seen: std::collections::HashSet<Vec<u32>> = std::collections::HashSet::new();
             for plate in &self.wall_plates {
-                let WallPlateShape::Enclosed = plate.shape else {
-                    continue;
-                };
                 let Some(boundary) = plate.boundary_nodes(self) else {
                     continue;
                 };
@@ -841,8 +712,7 @@ impl Model {
                 .filter_map(|region| region.assignment.plate())
                 .collect();
             for plate in &self.wall_plates {
-                if matches!(plate.shape, WallPlateShape::Enclosed) && !assigned.contains(&plate.id)
-                {
+                if !assigned.contains(&plate.id) {
                     return Err(CoreError::DanglingRef(format!(
                         "WallPlate {} はどの壁版割当領域にも割り当てられていない",
                         plate.id.0
@@ -1240,32 +1110,6 @@ impl Model {
                 f(n);
             }
         }
-        for slab in &mut self.slabs {
-            if let SlabShape::Attached { anchor, .. } = &mut slab.shape {
-                match anchor {
-                    RegionAnchor::Line { nodes, .. } => {
-                        for n in nodes {
-                            f(n);
-                        }
-                    }
-                    RegionAnchor::Point(n) => f(n),
-                    RegionAnchor::FloorRegion { .. } => {}
-                }
-            }
-        }
-        for plate in &mut self.wall_plates {
-            match &mut plate.shape {
-                WallPlateShape::Enclosed => {}
-                WallPlateShape::Attached { anchor, .. } => match anchor {
-                    RegionAnchor::Line { nodes, .. } | RegionAnchor::FloorRegion { nodes, .. } => {
-                        for n in nodes {
-                            f(n);
-                        }
-                    }
-                    RegionAnchor::Point(_) => {}
-                },
-            }
-        }
         for region in &mut self.wall_regions {
             for n in &mut region.boundary {
                 f(n);
@@ -1315,9 +1159,6 @@ impl Model {
     pub fn visit_story_ids(&mut self, mut f: impl FnMut(&mut StoryId)) {
         for interval in &mut self.lumped_skeleton_intervals {
             f(&mut interval.story);
-        }
-        for entry in &mut self.stress_cfg.misc_wall_representatives {
-            f(&mut entry.story);
         }
         for slab in &mut self.slabs {
             if let Some(story) = &mut slab.reference_story {
@@ -2197,167 +2038,6 @@ impl Model {
                 };
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod node_reference_tests {
-    use super::*;
-
-    fn node(id: u32) -> Node {
-        Node {
-            id: NodeId(id),
-            coord: [f64::from(id) * 1000.0, 0.0, 0.0],
-            restraint: Dof6Mask::FREE,
-            mass: None,
-            story: None,
-            support_spring: None,
-        }
-    }
-
-    /// 床領域・床板・壁領域・壁版・二次部材・拘束・節点荷重による節点参照を検出する。
-    #[test]
-    fn test_node_referenced_by_regions_or_plates_covers_every_field_kind() {
-        let mut model = Model::default();
-        for i in 0..12u32 {
-            model.nodes.push(node(i));
-        }
-
-        model.load_cases.push(LoadCase {
-            origin: Default::default(),
-            id: LoadCaseId(0),
-            name: "L".into(),
-            nodal: vec![NodalLoad {
-                node: NodeId(0),
-                values: [0.0; 6],
-                name: String::new(),
-                source: LoadSource::Manual,
-            }],
-            member: Vec::new(),
-            kind: LoadCaseKind::default(),
-        });
-
-        let mut region = FloorRegion::new(FloorRegionId(0), vec![NodeId(1)]);
-        region.secondary_beams.push(SecondaryMember {
-            display_local_axis: None,
-            id: SecondaryMemberId(0),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            gravity_end_shares: None,
-            kind: SecondaryMemberKind::Beam,
-            ends: SecondaryMemberEnds::Detached([[0.0; 3]; 2]),
-            section: None,
-            name: String::new(),
-        });
-        model.floor_regions.push(region);
-
-        model.slabs.push(Slab {
-            id: SlabId(0),
-            shape: SlabShape::Enclosed,
-            plate: SlabPlate::default(),
-            reference_story: None,
-            vertical_eccentricity_mm: None,
-            tip_loads: Vec::new(),
-        });
-        model.slabs.push(Slab {
-            id: SlabId(1),
-            shape: SlabShape::Attached {
-                anchor: RegionAnchor::Line {
-                    nodes: [NodeId(4), NodeId(4)],
-                    span: [0.0, 1.0],
-                    transfer: LoadTransfer::Anchor,
-                },
-                extent: [0.0, 0.0],
-            },
-            plate: SlabPlate::default(),
-            reference_story: None,
-            vertical_eccentricity_mm: None,
-            tip_loads: Vec::new(),
-        });
-
-        model
-            .wall_regions
-            .push(WallRegion::new(WallRegionId(0), vec![NodeId(5)]));
-
-        model.wall_plates.push(WallPlate {
-            dl_support: None,
-            self_weight_shares: Vec::new(),
-            id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
-            section: None,
-            opening_area: 0.0,
-            opening_weight: 0.0,
-            openings: Vec::new(),
-            loads: vec![],
-            slit: Default::default(),
-        });
-        model.wall_plates.push(WallPlate {
-            dl_support: None,
-            self_weight_shares: Vec::new(),
-            id: WallPlateId(1),
-            shape: WallPlateShape::Attached {
-                anchor: RegionAnchor::Line {
-                    nodes: [NodeId(7), NodeId(7)],
-                    span: [0.0, 1.0],
-                    transfer: LoadTransfer::Anchor,
-                },
-                extent: Some([0.0, 0.0]),
-            },
-            section: None,
-            opening_area: 0.0,
-            opening_weight: 0.0,
-            openings: Vec::new(),
-            loads: vec![],
-            slit: Default::default(),
-        });
-
-        model.unassigned_beams.push(SecondaryMember {
-            display_local_axis: None,
-            id: SecondaryMemberId(1),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            gravity_end_shares: None,
-            kind: SecondaryMemberKind::Beam,
-            ends: SecondaryMemberEnds::Detached([[0.0; 3]; 2]),
-            section: None,
-            name: String::new(),
-        });
-
-        model.constraints.push(Constraint::RigidDiaphragm {
-            story: StoryId(0),
-            master: NodeId(9),
-            slaves: Vec::new(),
-            weight: None,
-            ci_override: None,
-        });
-
-        model.wall_plates.push(WallPlate {
-            dl_support: None,
-            self_weight_shares: Vec::new(),
-            id: WallPlateId(2),
-            shape: WallPlateShape::Attached {
-                anchor: RegionAnchor::FloorRegion {
-                    nodes: [NodeId(10), NodeId(10)],
-                },
-                extent: Some([0.0, 0.0]),
-            },
-            section: None,
-            opening_area: 0.0,
-            opening_weight: 0.0,
-            openings: Vec::new(),
-            loads: vec![],
-            slit: Default::default(),
-        });
-
-        for i in (0..=10u32).filter(|i| *i != 2 && *i != 3 && *i != 6 && *i != 8) {
-            assert!(
-                model.node_referenced_by_regions_or_plates(NodeId(i)),
-                "node {i} は参照されているはず"
-            );
-        }
-        assert!(!model.node_referenced_by_regions_or_plates(NodeId(2)));
-        assert!(!model.node_referenced_by_regions_or_plates(NodeId(8)));
-        assert!(!model.node_referenced_by_regions_or_plates(NodeId(3)));
-        assert!(!model.node_referenced_by_regions_or_plates(NodeId(6)));
-        assert!(!model.node_referenced_by_regions_or_plates(NodeId(11)));
     }
 }
 

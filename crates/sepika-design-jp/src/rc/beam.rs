@@ -338,7 +338,7 @@ fn beam_qd1_end_geometry<'a>(
 
 /// 部材の一部でも、実際に割り当てられた床板を支持する場合に true。
 pub(crate) fn beam_supports_slab(model: &Model, elem: &ElementData) -> bool {
-    model.beam_has_attached_slab(elem)
+    model.beam_has_slab(elem)
         || model.floor_assignment_regions.regions.iter().any(|region| {
             region.assignment.plate().is_some()
                 && region

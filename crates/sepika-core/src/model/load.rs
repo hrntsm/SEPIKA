@@ -25,8 +25,6 @@ pub enum LoadSource {
     Manual,
     /// 準備計算（床荷重の分配・自重の集計・Ai 分布の水平力）が生成した荷重。
     Auto,
-    /// 片持ちスラブの先端荷重から同期された部材荷重。
-    SlabTip,
     /// 同期DLのうち、物理壁版に由来する自重。階帯重量と独立に識別する。
     WallSelfWeight,
 }
@@ -34,10 +32,7 @@ pub enum LoadSource {
 impl LoadSource {
     /// 準備計算が生成した荷重か。
     pub fn is_auto(self) -> bool {
-        matches!(
-            self,
-            LoadSource::Auto | LoadSource::SlabTip | LoadSource::WallSelfWeight
-        )
+        matches!(self, LoadSource::Auto | LoadSource::WallSelfWeight)
     }
 }
 
@@ -319,21 +314,6 @@ impl LoadCase {
                 .iter()
                 .filter(|ml| matches!(ml.source, LoadSource::Auto | LoadSource::WallSelfWeight))
                 .eq(auto_member.iter())
-    }
-
-    pub fn replace_tip_loads(&mut self, mut loads: Vec<MemberLoad>) {
-        self.member.retain(|ml| ml.source != LoadSource::SlabTip);
-        for load in &mut loads {
-            load.source = LoadSource::SlabTip;
-        }
-        self.member.extend(loads);
-    }
-
-    pub fn tip_loads_match(&self, loads: &[MemberLoad]) -> bool {
-        self.member
-            .iter()
-            .filter(|ml| ml.source == LoadSource::SlabTip)
-            .eq(loads.iter())
     }
 }
 
@@ -634,7 +614,6 @@ mod direction_tests {
             for source in [
                 LoadSource::Manual,
                 LoadSource::Auto,
-                LoadSource::SlabTip,
                 LoadSource::WallSelfWeight,
             ] {
                 for (dir, valid) in [

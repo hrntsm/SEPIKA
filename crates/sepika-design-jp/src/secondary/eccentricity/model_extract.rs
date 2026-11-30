@@ -11,7 +11,6 @@ use sepika_core::model::{ElementKind, FrameSectionUse, Model};
 use sepika_element::transform::LocalFrame;
 
 use super::core::{center_of_rigidity, d_value, eccentricity, ColumnStiffness, Eccentricity};
-use super::misc_wall::append_misc_wall_stiffnesses;
 use crate::secondary::story_rigidity::coupling_indicator;
 
 /// 節点の並進質量で重み付けした平面重心 `[mm]` を返す。全質量 0 なら幾何重心。
@@ -223,14 +222,7 @@ pub fn story_centers(model: &Model, story: StoryId) -> Result<StoryCenters, Stri
 
 /// 当該層の偏心率を算定して返す。
 pub fn story_eccentricity(model: &Model, story: StoryId) -> Result<Eccentricity, String> {
-    if model.stress_cfg.misc_wall_n.is_some()
-        && model.stress_cfg.misc_wall_method
-            == sepika_core::model::MiscWallStiffnessMethod::RepresentativeColumn
-    {
-        return Err("代表内柱方式にはX/Y方向の一次解析結果が必要です".into());
-    }
-    let mut cols = column_stiffnesses(model, story)?;
-    append_misc_wall_stiffnesses(model, story, &mut cols)?;
+    let cols = column_stiffnesses(model, story)?;
     require_interpretable_d_values(model, story)?;
     let cor = center_of_rigidity(&cols).map_err(|reason| format!("階{}: {reason}", story.0))?;
     let com = center_of_mass(model, story)?;

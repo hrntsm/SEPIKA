@@ -110,37 +110,3 @@ fn 新入力の配置不備は古い有効配置から自動荷重を再生成�
     );
     assert!(model.slabs[0].surface_coords(&model).is_none());
 }
-
-#[test]
-fn 水平床の先端荷重は傾斜支持材長ではなく床先端の実長を使う() {
-    let mut model = frame_model(&FrameSpec {
-        x_spans: vec![4000.],
-        y_spans: vec![3000.],
-        ..Default::default()
-    })
-    .unwrap();
-    assign_slab_support_sections(&mut model);
-    let boundary = model.slabs[0].boundary_nodes(&model).unwrap();
-    model.nodes[boundary[0].index()].coord[2] = -3000.;
-    model.slabs[0].shape = SlabShape::Attached {
-        anchor: RegionAnchor::Line {
-            nodes: [boundary[0], boundary[1]],
-            span: [0., 1.],
-            transfer: LoadTransfer::Anchor,
-        },
-        extent: [2000.; 2],
-    };
-    model.slabs[0].tip_loads.push(SlabTipLoad {
-        case: LoadCaseId(0),
-        intensity: 2.,
-        direction: TipLoadDirection::NegZ,
-    });
-    let cases = sepika_job::auto_loads::compute_tip_loads(&model).unwrap();
-    let member = &cases.iter().find(|(id, _)| *id == LoadCaseId(0)).unwrap().1;
-    assert_eq!(member.len(), 1);
-    let MemberLoadKind::Distributed { a, b, w1, w2 } = member[0].kind else {
-        panic!("先端分布荷重")
-    };
-    assert_eq!((a, b, w1, w2), (0., 5000., 1.6, 1.6));
-    assert!(((b - a) * (w1 + w2) / 2. - 8000.).abs() < 1e-7);
-}

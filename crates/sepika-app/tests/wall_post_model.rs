@@ -33,7 +33,7 @@ use sepika_core::ids::{
 use sepika_core::model::{
     ElementData, ElementKind, EndCondition, ForceRegime, FrameSectionUse, LocalAxis, Material,
     MaterialCategory, Model, Node, RigidZone, SecondaryMember, SecondaryMemberAnchor,
-    SecondaryMemberEnds, SecondaryMemberKind, SupportMemberId, WallPlate, WallPlateShape,
+    SecondaryMemberEnds, SecondaryMemberKind, SupportMemberId, WallPlate,
 };
 use sepika_core::section_shape::SectionShape;
 use sepika_core::wall_region_rebuild::rebuild_wall_regions;
@@ -221,7 +221,6 @@ fn wall_post_model() -> Model {
                     dl_support: None,
                     self_weight_shares: Vec::new(),
                     id: WallPlateId(id),
-                    shape: WallPlateShape::Enclosed,
                     section: Some(SectionId(2)),
                     opening_area: 0.0,
                     opening_weight: 0.0,

@@ -612,34 +612,6 @@ fn 左右交換と重複候補は総量を変えず同側の異床板候補を�
 }
 
 #[test]
-fn 線取付き床板も既存支持区間の空きを加算し床板本体を重ねない() {
-    let mut m = model();
-    for r in &mut m.floor_assignment_regions.regions {
-        r.assignment = PlateAssignment::NoPlate;
-    }
-    m.slabs.truncate(1);
-    m.slabs[0].shape = SlabShape::Attached {
-        anchor: RegionAnchor::Line {
-            nodes: [NodeId(0), NodeId(1)],
-            span: [0., 1.],
-            transfer: LoadTransfer::Anchor,
-        },
-        extent: [2000., 2000.],
-    };
-    assert!((weight(&m) - 2880.).abs() < 1e-7);
-    let (_, loads) = self_weight_case_content(&m, &LoadCfg::default()).unwrap();
-    let target: f64 = loads
-        .iter()
-        .filter(|s| s.elem == ElemId(0))
-        .map(|s| match s.kind {
-            MemberLoadKind::Distributed { a, b, w1, w2 } => (b - a) * (w1 + w2) / 2.,
-            _ => 0.,
-        })
-        .sum();
-    assert!((target - 37440.).abs() < 1e-7);
-}
-
-#[test]
 fn 同じ実配置の対応梁材種と要素表現で嵩上げ増分を変えない() {
     let original = model();
     for shape in [

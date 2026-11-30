@@ -143,7 +143,6 @@ fn slab_fill_triangles(
     slab: &sepika_core::model::Slab,
 ) -> Option<Vec<[usize; 3]>> {
     use sepika_core::geom::polygon;
-    model.validate_attached_slab_geometry(slab).ok()?;
     let boundary = slab.surface_coords(model)?;
     if !boundary.iter().flatten().all(|v| v.is_finite()) {
         return None;
@@ -232,7 +231,7 @@ fn draw_triangulated_plate_polygon(
     }
 }
 
-/// 床板（版）の輪郭・塗り。大梁または小梁で囲まれた床板と、取り付く床板の両方を描く。
+/// 床板（版）の輪郭・塗り。
 /// 二次部材（小梁・間柱）は実部材と同じ経路（`draw_mode_rest_ghost` の二次部材
 /// ブロック）で別途描画する。
 ///
@@ -341,9 +340,6 @@ fn perimeter_boundary_with_coords(
 /// 実線で描かれるため、ここでは描かない（同じ多角形の二重描画を避ける）。
 ///
 /// 対象は要素にならない壁版すべてで、間柱で分割された壁版・5 節点以上の壁領域内の
-/// 壁版・断面未割当の壁版に加え、取り付く壁版（腰壁・垂壁・パラペット・自立壁）も含む。
-/// 取付き先が点（`RegionAnchor::Point`）の壁版は座標を組み立てられないため描けない
-/// （壁の取付き先としては使わない組み合わせ。[`sepika_core::model::WallPlate`] 参照）。
 ///
 /// `coords3` の意味は [`draw_slabs`] と同じ（変形図では変形後の座標が入る）。
 pub(super) fn draw_wall_plates(
@@ -365,13 +361,7 @@ pub(super) fn draw_wall_plates(
         else {
             continue;
         };
-        draw_load_plate_polygon(
-            painter,
-            &coords,
-            proj,
-            theme::DATA_BLUE,
-            plate_fill_is_valid(&app.core.model, plate),
-        );
+        draw_load_plate_polygon(painter, &coords, proj, theme::DATA_BLUE, true);
     }
 }
 
@@ -530,45 +520,16 @@ pub(super) fn draw_anchor_marker_with_view(
     }
 }
 
-/// 壁版の内部を塗ってよいか。
-///
-/// 取り付く壁版の立ち上がり高さが両端で符号反転すると、境界の 4 点が自己交差する
-/// 蝶ネクタイ形になる（[`sepika_core::model::WallPlate::area`] がこの形を避けて
-/// 面積を積分で求めているのと同じ理由）。塗りは凸多角形を前提に三角形へ分割する
-/// ため、この形では輪郭からはみ出す。輪郭の破線だけを描いて、入力が異常である
-/// ことをそのまま見せる。
-pub(super) fn plate_fill_is_valid(
-    model: &sepika_core::Model,
-    plate: &sepika_core::model::WallPlate,
-) -> bool {
-    use sepika_core::model::WallPlateShape;
-    match &plate.shape {
-        WallPlateShape::Attached { .. } => model
-            .wall_plate_extent(plate)
-            .is_some_and(|e| e[0] * e[1] >= 0.0),
-        WallPlateShape::Enclosed => true,
-    }
-}
-
 /// 壁版が現在の構面表示に含まれるか（[`slab_visible_on_frame`] の壁版版）。
 pub(super) fn wall_plate_visible_on_frame(
     model: &sepika_core::Model,
     plate: &sepika_core::model::WallPlate,
     filter: FrameFilter,
 ) -> bool {
-    use sepika_core::model::{RegionAnchor, WallPlateShape};
-    match &plate.shape {
-        WallPlateShape::Enclosed => plate
+    filter.node_on.is_none()
+        || plate
             .boundary_nodes(model)
-            .is_some_and(|boundary| boundary.iter().all(|n| filter.shows_node(n.index()))),
-        WallPlateShape::Attached { anchor, .. } => match anchor {
-            RegionAnchor::Line { nodes, .. } => nodes.iter().any(|n| filter.shows_node(n.index())),
-            RegionAnchor::FloorRegion { nodes, .. } => {
-                nodes.iter().any(|n| filter.shows_node(n.index()))
-            }
-            RegionAnchor::Point(_) => false,
-        },
-    }
+            .is_some_and(|nodes| nodes.iter().all(|n| filter.shows_node(n.index())))
 }
 
 fn slab_visible_on_frame(
@@ -576,17 +537,10 @@ fn slab_visible_on_frame(
     slab: &sepika_core::model::Slab,
     filter: FrameFilter,
 ) -> bool {
-    use sepika_core::model::{RegionAnchor, SlabShape};
-    match &slab.shape {
-        SlabShape::Enclosed => slab
+    filter.node_on.is_none()
+        || slab
             .boundary_nodes(model)
-            .is_some_and(|b| b.iter().all(|n| filter.shows_node(n.index()))),
-        SlabShape::Attached { anchor, .. } => match anchor {
-            RegionAnchor::Line { nodes, .. } => nodes.iter().any(|n| filter.shows_node(n.index())),
-            RegionAnchor::Point(n) => filter.shows_node(n.index()),
-            RegionAnchor::FloorRegion { .. } => false,
-        },
-    }
+            .is_some_and(|nodes| nodes.iter().all(|n| filter.shows_node(n.index())))
 }
 
 /// モード形の変形前架構（破線・高透過）。変形後の紫実線の下に描き、基準位置からの変化を読む。
@@ -702,13 +656,11 @@ pub(super) fn draw_mode_rest_ghost(
             let Some(mut poly) = poly.filter(|p| p.len() >= 3) else {
                 continue;
             };
-            if plate_fill_is_valid(&app.core.model, plate) {
-                painter.add(egui::Shape::convex_polygon(
-                    poly.clone(),
-                    theme::translucent(theme::DATA_BLUE, FILL_A),
-                    egui::Stroke::NONE,
-                ));
-            }
+            painter.add(egui::Shape::convex_polygon(
+                poly.clone(),
+                theme::translucent(theme::DATA_BLUE, FILL_A),
+                egui::Stroke::NONE,
+            ));
             poly.push(poly[0]);
             painter.extend(egui::Shape::dashed_line(&poly, stroke, DASH, GAP));
         }
@@ -881,7 +833,7 @@ mod tests {
     }
 
     use sepika_core::ids::{NodeId, SlabId};
-    use sepika_core::model::{LoadTransfer, Node, RegionAnchor, Slab, SlabPlate, SlabShape};
+    use sepika_core::model::{Node, SlabPlate};
 
     fn resolve_test_placements(app: &mut App) {
         use sepika_core::{
@@ -919,7 +871,7 @@ mod tests {
         }
     }
 
-    fn slab_app(points: &[[f64; 3]], attached_extent: Option<[f64; 2]>) -> App {
+    fn slab_app(points: &[[f64; 3]]) -> App {
         let mut app = App::default();
         app.core.model.nodes = points
             .iter()
@@ -933,28 +885,10 @@ mod tests {
                 support_spring: None,
             })
             .collect();
-        if let Some(extent) = attached_extent {
-            app.core.model.slabs.push(Slab {
-                id: SlabId(0),
-                shape: SlabShape::Attached {
-                    anchor: RegionAnchor::Line {
-                        nodes: [NodeId(0), NodeId(1)],
-                        span: [0.25, 0.75],
-                        transfer: LoadTransfer::Anchor,
-                    },
-                    extent,
-                },
-                plate: SlabPlate::default(),
-                reference_story: None,
-                vertical_eccentricity_mm: None,
-                tip_loads: Vec::new(),
-            });
-        } else {
-            let nodes: Vec<_> = app.core.model.nodes.iter().map(|n| n.id).collect();
-            app.core
-                .model
-                .add_enclosed_slab_from_nodes(&nodes, SlabPlate::default());
-        }
+        let nodes: Vec<_> = app.core.model.nodes.iter().map(|n| n.id).collect();
+        app.core
+            .model
+            .add_enclosed_slab_from_nodes(&nodes, SlabPlate::default());
         resolve_test_placements(&mut app);
         app
     }
@@ -1015,11 +949,12 @@ mod tests {
     fn mode_plate_fixture() -> App {
         use sepika_core::ids::{SectionId, WallRegionId};
         use sepika_core::model::{Section, WallRegion};
-        let mut app = slab_app(&[[0.0, 0.0, 3000.0]], Some([1000.0, 2000.0]));
-        app.core.model.slabs[0].shape = SlabShape::Attached {
-            anchor: RegionAnchor::Point(NodeId(0)),
-            extent: [1000.0, 2000.0],
-        };
+        let mut app = slab_app(&[
+            [0.0, 0.0, 3000.0],
+            [1000.0, 0.0, 3000.0],
+            [1000.0, 2000.0, 3000.0],
+            [0.0, 2000.0, 3000.0],
+        ]);
         let mut add_nodes = |points: &[[f64; 3]]| {
             points
                 .iter()
@@ -1043,8 +978,18 @@ mod tests {
             [6000.0, 2000.0, 3000.0],
             [4000.0, 2000.0, 3000.0],
         ]);
-        let line = add_nodes(&[[8000.0, 0.0, 3000.0], [10000.0, 0.0, 3000.0]]);
-        let wall = add_nodes(&[[12000.0, 0.0, 0.0], [14000.0, 0.0, 0.0]]);
+        let line = add_nodes(&[
+            [8000.0, 0.0, 3000.0],
+            [10000.0, 0.0, 3000.0],
+            [10000.0, 1000.0, 3000.0],
+            [8000.0, 1000.0, 3000.0],
+        ]);
+        let wall = add_nodes(&[
+            [12000.0, 0.0, 0.0],
+            [14000.0, 0.0, 0.0],
+            [14000.0, 0.0, 1000.0],
+            [12000.0, 0.0, 1000.0],
+        ]);
         let enclosed = add_nodes(&[
             [16000.0, 0.0, 0.0],
             [18000.0, 0.0, 0.0],
@@ -1060,31 +1005,12 @@ mod tests {
         app.core
             .model
             .add_enclosed_slab_from_nodes(&floor, SlabPlate::default());
-        app.core.model.slabs.push(Slab {
-            id: SlabId(2),
-            shape: SlabShape::Attached {
-                anchor: RegionAnchor::Line {
-                    nodes: [line[0], line[1]],
-                    span: [0.0, 1.0],
-                    transfer: LoadTransfer::Anchor,
-                },
-                extent: [1000.0; 2],
-            },
-            plate: SlabPlate::default(),
-            reference_story: None,
-            vertical_eccentricity_mm: None,
-            tip_loads: Vec::new(),
-        });
-        let mut attached = enclosed_plate();
-        attached.shape = sepika_core::model::WallPlateShape::Attached {
-            anchor: RegionAnchor::Line {
-                nodes: [wall[0], wall[1]],
-                span: [0.0, 1.0],
-                transfer: LoadTransfer::Anchor,
-            },
-            extent: Some([1000.0; 2]),
-        };
-        app.core.model.wall_plates.push(attached);
+        app.core
+            .model
+            .add_enclosed_slab_from_nodes(&line, SlabPlate::default());
+        app.core
+            .model
+            .add_enclosed_wall_plate_from_nodes(&wall, enclosed_plate());
         app.core
             .model
             .add_enclosed_wall_plate_from_nodes(&enclosed, enclosed_plate());
@@ -1306,9 +1232,19 @@ mod tests {
                 node_on: Some(&node_on),
             },
         );
+        assert!(filled_plate_points(&shapes, 55).is_empty());
+        node_on[..4].fill(true);
+        let shapes = paint_mode_ghost(
+            &app,
+            1.0,
+            true,
+            FrameFilter {
+                elem_on: Some(&no_elements),
+                node_on: Some(&node_on),
+            },
+        );
         assert_eq!(filled_plate_points(&shapes, 55).len(), 1);
-        node_on[5] = true;
-        node_on[7] = true;
+        node_on[..12].fill(true);
         let shapes = paint_mode_ghost(
             &app,
             1.0,
@@ -1319,37 +1255,6 @@ mod tests {
             },
         );
         assert_eq!(filled_plate_points(&shapes, 55).len(), 3);
-    }
-
-    #[test]
-    fn unresolved_slab_is_not_drawn_and_sign_reversing_wall_keeps_outline() {
-        let mut app = slab_app(
-            &[
-                [0.0, 0.0, 3000.0],
-                [4000.0, 4000.0, 3000.0],
-                [0.0, 4000.0, 3000.0],
-                [4000.0, 0.0, 3000.0],
-            ],
-            None,
-        );
-        let shapes = paint_mode_ghost(&app, 1.0, true, FrameFilter::default());
-        assert!(filled_plate_points(&shapes, 55).is_empty());
-        let mut attached = mode_plate_fixture();
-        if let sepika_core::model::WallPlateShape::Attached { extent, .. } =
-            &mut attached.core.model.wall_plates[0].shape
-        {
-            *extent = Some([1000.0, -1000.0]);
-        }
-        let shapes = paint_mode_ghost(&attached, 1.0, true, FrameFilter::default());
-        assert_eq!(filled_plate_points(&shapes, 55).len(), 5);
-        for bad in [f64::NAN, f64::INFINITY, f64::MAX] {
-            app.core.model.nodes[1].coord[0] = bad;
-            let shapes = paint_mode_ghost(&app, 1.0, true, FrameFilter::default());
-            assert!(filled_plate_points(&shapes, 55).is_empty());
-            assert!(shapes
-                .iter()
-                .all(|s| s.shape.visual_bounding_rect().is_finite()));
-        }
     }
 
     fn paint_viewer(app: &mut App) -> Vec<egui::epaint::ClippedShape> {
@@ -1376,13 +1281,18 @@ mod tests {
         use sepika_core::model::{Axis, AxisGroup, AxisGroupKind, AxisSource};
         use sepika_solver::dynamic::eigen::ModalResult;
         let mut app = mode_plate_fixture();
+        let isolated = NodeId(app.core.model.nodes.len() as u32);
+        let mut node = app.core.model.nodes[0].clone();
+        node.id = isolated;
+        node.coord[1] = -3000.0;
+        app.core.model.nodes.push(node);
         app.core.model.axes.push(AxisGroup {
             name: "入力点".into(),
             kind: AxisGroupKind::Other,
             axes: vec![Axis {
-                name: "支持点のみ".into(),
+                name: "入力床板と孤立節点".into(),
                 distance: None,
-                nodes: vec![NodeId(0)],
+                nodes: vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3), isolated],
                 source: AxisSource::Manual,
             }],
         });
@@ -1395,14 +1305,14 @@ mod tests {
                 .unwrap(),
             );
         }
-        assert!(!sepika_core::dof::structural_nodes(&app.core.model)[0]);
+        assert!(!sepika_core::dof::structural_nodes(&app.core.model)[isolated.index()]);
         let mut node_shapes = Vec::new();
         for axis in 0..2 {
             let mut disp = vec![[0.0; 6]; app.core.model.nodes.len()];
-            for d in &mut disp[13..] {
+            for d in &mut disp[20..24] {
                 d[axis] = 1.0;
             }
-            assert_eq!(disp[0], [0.0; 6]);
+            assert_eq!(disp[isolated.index()], [0.0; 6]);
             node_shapes.push(disp);
         }
         app.core.scoped.results = Some(ResultsBundle {
@@ -1512,50 +1422,6 @@ mod tests {
     }
 
     #[test]
-    fn slab_line_fill_observes_input_geometry_and_keeps_support_rejection() {
-        for (extent, area, vertices) in [
-            ([1000.0, -1000.0], 0.0, 0),
-            ([1000.0; 2], 2_000_000.0, 4),
-            ([0.0, 1000.0], 1_000_000.0, 3),
-            ([1000.0, 0.0], 1_000_000.0, 3),
-        ] {
-            let app = slab_app(&[[0.0; 3], [4000.0, 0.0, 0.0]], Some(extent));
-            let model = &app.core.model;
-            let slab = &model.slabs[0];
-            assert!(model.validate_attached_slab(slab).is_err());
-            assert!(model.attached_slab_supports(slab).is_err());
-            assert_eq!(
-                model.validate_attached_slab_geometry(slab).is_ok(),
-                area > 0.0
-            );
-            let shapes = paint_slabs(&app, &model_coords(&app), [1.0, 0.0, 0.0, 0.0]);
-            let meshes = slab_meshes(&shapes);
-            if area > 0. {
-                assert!(shapes.len() > meshes.len());
-            }
-            if area == 0.0 {
-                assert!(meshes.is_empty());
-                assert!(shapes.is_empty());
-                continue;
-            } else {
-                assert_eq!(meshes.len(), 1);
-                assert_eq!(meshes[0].vertices.len(), vertices);
-                assert!((mesh_area_mm2(meshes[0]) - area).abs() < 0.1);
-                assert!(meshes[0]
-                    .vertices
-                    .iter()
-                    .all(|v| v.color == theme::translucent(theme::BEST_YELLOW, 28)));
-            }
-            assert!(shapes.iter().any(|s| match &s.shape {
-                egui::Shape::LineSegment { stroke, .. } =>
-                    stroke.width == 1.5
-                        && stroke.color == theme::translucent(theme::BEST_YELLOW, 220),
-                _ => false,
-            }));
-        }
-    }
-
-    #[test]
     fn slab_convex_and_concave_fill_cover_the_input_and_leave_the_notch_empty() {
         for points in [
             vec![
@@ -1578,7 +1444,7 @@ mod tests {
                 if reverse {
                     points.reverse();
                 }
-                let app = slab_app(&points, None);
+                let app = slab_app(&points);
                 let shapes = paint_slabs(&app, &points, [1.0, 0.0, 0.0, 0.0]);
                 let meshes = slab_meshes(&shapes);
                 assert_eq!(meshes.len(), 1);
@@ -1630,7 +1496,7 @@ mod tests {
             ],
             vec![[0.0, 0.0, 0.0], [2000.0, 0.0, 0.0], [4000.0, 0.0, 0.0]],
         ] {
-            let app = slab_app(&points, None);
+            let app = slab_app(&points);
             let shapes = paint_slabs(&app, &points, [1.0, 0.0, 0.0, 0.0]);
             assert!(slab_meshes(&shapes).is_empty());
             assert!(shapes.is_empty());
@@ -1639,108 +1505,13 @@ mod tests {
     }
 
     #[test]
-    fn slab_fill_indices_are_stable_under_rotation_deformation_and_edge_collapse() {
-        for extent in [[1000.0, -1000.0], [1000.0; 2], [0.0, 1000.0], [1000.0, 0.0]] {
-            let mut app = slab_app(&[[0.0; 3], [4000.0, 0.0, 1000.0]], Some(extent));
-            let slabs = std::mem::take(&mut app.core.model.slabs);
-            for coord in [[5000.0, 0.0, 0.0], [6000.0, 0.0, 0.0]] {
-                assert!(app.core.scoped.undo.run(
-                    &mut app.core.model,
-                    Box::new(sepika_edit::AddNode {
-                        coord,
-                        restraint: Default::default(),
-                    })
-                ));
-            }
-            app.core.scoped.undo.undo(&mut app.core.model);
-            app.core.model.slabs = slabs;
-            assert!(app.core.scoped.undo.can_undo());
-            assert!(app.core.scoped.undo.can_redo());
-            let labels = (
-                app.core.scoped.undo.undo_label().map(str::to_owned),
-                app.core.scoped.undo.redo_label().map(str::to_owned),
-            );
-            app.core.scoped.results = Some(crate::app::ResultsBundle {
-                analysis_contract_version: Some(17),
-                panel_moments: vec![(NodeId(0), [123.0, 456.0])],
-                ..Default::default()
-            });
-            app.certify_design_fixture();
-            assert!(!app
-                .core
-                .scoped
-                .results
-                .as_ref()
-                .unwrap()
-                .input_records
-                .is_empty());
-            app.core.scoped.project_path = Some("test.ovika".into());
-            let results = bincode::serialize(&app.core.scoped.results).unwrap();
-            let revision = app.core.scoped.undo.revision();
-            let input = bincode::serialize(&app.core.model).unwrap();
-            let state = format!("{:?}", app.core.scoped.staleness);
-            let undo = (
-                app.core.scoped.undo.can_undo(),
-                app.core.scoped.undo.can_redo(),
-            );
-            let original = paint_slabs(&app, &model_coords(&app), [1.0, 0.0, 0.0, 0.0]);
-            let original_indices = slab_meshes(&original).first().map(|m| m.indices.clone());
-            for coords in [
-                vec![[9000.0, 4000.0, -500.0], [9000.0, 4000.000000001, 500.0]],
-                vec![[9000.0, 4000.0, -500.0], [500.0, -3000.0, 1500.0]],
-            ] {
-                for rot in [
-                    [1.0, 0.0, 0.0, 0.0],
-                    CameraState::default().rot,
-                    [0.70710677, 0.70710677, 0.0, 0.0],
-                ] {
-                    let shapes = paint_slabs(&app, &coords, rot);
-                    assert_eq!(
-                        slab_meshes(&shapes).first().map(|m| m.indices.clone()),
-                        original_indices
-                    );
-                }
-            }
-            assert_eq!(bincode::serialize(&app.core.model).unwrap(), input);
-            assert_eq!(app.core.model.slabs[0].id, SlabId(0));
-            assert_eq!(format!("{:?}", app.core.scoped.staleness), state);
-            assert_eq!(
-                (
-                    app.core.scoped.undo.can_undo(),
-                    app.core.scoped.undo.can_redo()
-                ),
-                undo
-            );
-            assert_eq!(
-                bincode::serialize(&app.core.scoped.results).unwrap(),
-                results
-            );
-            assert_eq!(app.core.scoped.undo.revision(), revision);
-            assert_eq!(
-                (
-                    app.core.scoped.undo.undo_label().map(str::to_owned),
-                    app.core.scoped.undo.redo_label().map(str::to_owned)
-                ),
-                labels
-            );
-            assert_eq!(
-                app.core.scoped.project_path.as_deref(),
-                Some(std::path::Path::new("test.ovika"))
-            );
-        }
-    }
-
-    #[test]
     fn slab_nonfinite_model_display_and_projection_never_reach_painter() {
-        let mut app = slab_app(
-            &[
-                [0.0, 0.0, 0.0],
-                [4000.0, 0.0, 0.0],
-                [4000.0, 4000.0, 0.0],
-                [0.0, 4000.0, 0.0],
-            ],
-            None,
-        );
+        let mut app = slab_app(&[
+            [0.0, 0.0, 0.0],
+            [4000.0, 0.0, 0.0],
+            [4000.0, 4000.0, 0.0],
+            [0.0, 4000.0, 0.0],
+        ]);
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX] {
             let mut coords = model_coords(&app);
             coords[1][0] = bad;
@@ -1771,7 +1542,6 @@ mod tests {
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: sepika_core::ids::WallPlateId(0),
-            shape: sepika_core::model::WallPlateShape::Enclosed,
             section: None,
             opening_area: 0.0,
             opening_weight: 0.0,
@@ -1799,36 +1569,6 @@ mod tests {
         }
         let id = model.add_enclosed_wall_plate_from_nodes(boundary, enclosed_plate());
         (model, id)
-    }
-
-    /// 立ち上がり高さが両端で符号反転する取り付く壁版は、塗らずに輪郭だけ描く。
-    ///
-    /// 境界の 4 点が自己交差する蝶ネクタイ形になり、凸多角形前提の塗りが輪郭から
-    /// はみ出すためである。面積の算定が同じ形を避けているのと同じ理由による
-    /// （`WallPlate::area`）。
-    #[test]
-    fn 符号反転する取り付く壁版は塗らない() {
-        use sepika_core::ids::NodeId;
-        use sepika_core::model::{RegionAnchor, WallPlateShape};
-        let model = sepika_core::Model::default();
-        let mut plate = enclosed_plate();
-        let mut with_extent = |extent: [f64; 2]| {
-            plate.shape = WallPlateShape::Attached {
-                anchor: RegionAnchor::Line {
-                    nodes: [NodeId(0), NodeId(1)],
-                    span: [0.0, 1.0],
-                    transfer: Default::default(),
-                },
-                extent: Some(extent),
-            };
-            plate_fill_is_valid(&model, &plate)
-        };
-        assert!(with_extent([900.0, 900.0]), "同じ向きの立ち上がりは塗る");
-        assert!(with_extent([900.0, 0.0]), "片端 0 は自己交差しない");
-        assert!(with_extent([-900.0, -300.0]), "下向き同士も塗る");
-        assert!(!with_extent([900.0, -900.0]), "符号が反転する壁は塗らない");
-
-        assert!(plate_fill_is_valid(&model, &enclosed_plate()));
     }
 
     /// 構面表示中は、境界節点がすべてその構面にある壁版だけを描く。
@@ -1864,46 +1604,6 @@ mod tests {
             model.wall_plate(id).unwrap(),
             all
         ));
-    }
-
-    /// 取り付く壁版は取付き先の節点が構面上にあれば描く（床板と同じ規約）。
-    /// 取付き先が点の壁版は座標を組み立てられないため描かない。
-    #[test]
-    fn 取り付く壁版は取付き先の節点で構面を判定する() {
-        use sepika_core::ids::NodeId;
-        use sepika_core::model::{RegionAnchor, WallPlateShape};
-        let on = [true, false, false];
-        let filter = FrameFilter {
-            elem_on: None,
-            node_on: Some(&on),
-        };
-        let mut plate = enclosed_plate();
-        let empty = sepika_core::Model::default();
-        plate.shape = WallPlateShape::Attached {
-            anchor: RegionAnchor::Line {
-                nodes: [NodeId(0), NodeId(1)],
-                span: [0.0, 1.0],
-                transfer: Default::default(),
-            },
-            extent: Some([900.0, 900.0]),
-        };
-        assert!(wall_plate_visible_on_frame(&empty, &plate, filter));
-
-        plate.shape = WallPlateShape::Attached {
-            anchor: RegionAnchor::Line {
-                nodes: [NodeId(1), NodeId(2)],
-                span: [0.0, 1.0],
-                transfer: Default::default(),
-            },
-            extent: Some([900.0, 900.0]),
-        };
-        assert!(!wall_plate_visible_on_frame(&empty, &plate, filter));
-
-        plate.shape = WallPlateShape::Attached {
-            anchor: RegionAnchor::Point(NodeId(0)),
-            extent: Some([900.0, 900.0]),
-        };
-        assert!(!wall_plate_visible_on_frame(&empty, &plate, filter));
     }
 
     #[test]

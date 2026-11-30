@@ -163,14 +163,12 @@ fn slab_strip(model: &mut Model, span: [f64; 2], thickness: f64) {
     let id = sepika_core::ids::SlabId(model.slabs.len() as u32);
     model.slabs.push(Slab {
         id,
-        shape: SlabShape::Enclosed,
         plate: SlabPlate {
             section: Some(section),
             ..Default::default()
         },
         reference_story: Some(StoryId(1)),
         vertical_eccentricity_mm: Some(0.),
-        tip_loads: Vec::new(),
     });
     let region = sepika_core::ids::FloorPlateAssignmentRegionId(
         model
@@ -509,58 +507,6 @@ fn girder_overlap_sloped_beam_integrates_plan_length_and_finite_end_faces() {
         .unwrap()
         .unwrap();
     assert!((reversed.slab_overlap_weight_n - w.slab_overlap_weight_n).abs() < 1e-6);
-}
-
-#[test]
-fn girder_overlap_retains_column_face_interval_and_rejects_attached_supports() {
-    let mut model = model();
-    slab(&mut model, 0, 150., 0.);
-    let mut column_section = model.sections[0].clone();
-    column_section.id = SectionId(model.sections.len() as u32);
-    column_section.frame_use = Some(FrameSectionUse::Column);
-    let section = column_section.id;
-    model.sections.push(column_section);
-    for end in [0, 1] {
-        let mut bottom = model.nodes[end].clone();
-        bottom.coord[2] = 0.;
-        bottom.id = NodeId(model.nodes.len() as u32);
-        let id = bottom.id;
-        model.nodes.push(bottom);
-        let mut column = model.elements[0].clone();
-        column.id = ElemId(model.elements.len() as u32);
-        column.nodes = [id, NodeId(end as u32)].into_iter().collect();
-        column.section = Some(section);
-        column.local_axis.ref_vector = [1., 0., 0.];
-        model.elements.push(column);
-    }
-    let w = girder_self_weight_breakdown(&model, &model.elements[0])
-        .unwrap()
-        .unwrap();
-    assert!((w.body_weight_n - 38304.).abs() < 1e-6);
-    assert!((w.body_weight_n - w.slab_overlap_weight_n - 30096.).abs() < 1e-6);
-    let mut attached = model.slabs[0].clone();
-    attached.id = sepika_core::ids::SlabId(1);
-    attached.shape = SlabShape::Attached {
-        anchor: RegionAnchor::Line {
-            nodes: [NodeId(0), NodeId(1)],
-            span: [0.2, 0.8],
-            transfer: LoadTransfer::Anchor,
-        },
-        extent: [1000., 1000.],
-    };
-    model.slabs.push(attached);
-    assert!(girder_self_weight_breakdown(&model, &model.elements[0])
-        .unwrap_err()
-        .contains("取り付く床板 1"));
-    model.slabs.last_mut().unwrap().shape = SlabShape::Attached {
-        anchor: RegionAnchor::Line {
-            nodes: [NodeId(2), NodeId(3)],
-            span: [0., 1.],
-            transfer: LoadTransfer::Anchor,
-        },
-        extent: [1000., 1000.],
-    };
-    assert!((weight(&model) - 30096.).abs() < 1e-6);
 }
 
 #[test]

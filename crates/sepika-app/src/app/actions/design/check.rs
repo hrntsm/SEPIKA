@@ -281,10 +281,7 @@ impl App {
             });
             match distribution {
                 Ok(_) => {}
-                Err(
-                    sepika_load::floor::FloorDistributionError::Support(reason)
-                    | sepika_load::floor::FloorDistributionError::AttachedSlabSupportUse(reason),
-                ) => {
+                Err(sepika_load::floor::FloorDistributionError::Support(reason)) => {
                     blocked_slabs.insert(slab.id);
                     support_errors.push(reason);
                 }
@@ -706,22 +703,7 @@ impl App {
                 continue;
             };
             let w = self.core.model.slab_intensity(slab, LoadPurpose::Floor);
-            if slab.is_attached() {
-                if let Some(span) = slab.attached_design_span() {
-                    let r = fd::design_slab_oneway(
-                        span,
-                        w,
-                        2.0,
-                        thickness,
-                        fd::SLAB_DEFAULT_COVER,
-                        fd::REBAR_FT_LONG_SD295,
-                        fd::SLAB_J_RATIO,
-                    );
-                    slab_checks.push((slab.id, r));
-                }
-            } else if let Some((lx, ly)) =
-                sepika_load::floor::slab_dimensions(&self.core.model, slab)
-            {
+            if let Some((lx, ly)) = sepika_load::floor::slab_dimensions(&self.core.model, slab) {
                 use sepika_core::model::OneWayDir;
                 let span = match slab.one_way() {
                     Some(OneWayDir::X) => lx,

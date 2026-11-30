@@ -48,44 +48,6 @@ impl std::fmt::Display for PerimeterSlabError {
 
 impl std::error::Error for PerimeterSlabError {}
 
-fn same_edge(a: [NodeId; 2], b: [NodeId; 2]) -> bool {
-    (a[0] == b[0] && a[1] == b[1]) || (a[0] == b[1] && a[1] == b[0])
-}
-
-fn has_outer_attached(model: &Model, beam_nodes: [NodeId; 2], floor_edge: [NodeId; 2]) -> bool {
-    let Some(f0) = model.nodes.get(floor_edge[0].index()).map(|n| n.coord) else {
-        return false;
-    };
-    let Some(f1) = model.nodes.get(floor_edge[1].index()).map(|n| n.coord) else {
-        return false;
-    };
-    let fd = [f1[0] - f0[0], f1[1] - f0[1]];
-    for slab in &model.slabs {
-        let SlabShape::Attached {
-            anchor: RegionAnchor::Line { nodes, .. },
-            extent,
-        } = &slab.shape
-        else {
-            continue;
-        };
-        if !same_edge(*nodes, beam_nodes) {
-            continue;
-        }
-        let Some(a) = model.nodes.get(nodes[0].index()).map(|n| n.coord) else {
-            continue;
-        };
-        let Some(b) = model.nodes.get(nodes[1].index()).map(|n| n.coord) else {
-            continue;
-        };
-        let along = (b[0] - a[0]) * fd[0] + (b[1] - a[1]) * fd[1];
-        let outward_sign = if along >= 0.0 { -1.0 } else { 1.0 };
-        if extent.iter().any(|value| value * outward_sign > 0.0) {
-            return true;
-        }
-    }
-    false
-}
-
 fn column_dimension(
     model: &Model,
     beam: &ElementData,
@@ -300,8 +262,7 @@ fn perimeter_slabs_matching(
                 None
             })
             .collect();
-        if edges.len() != 1 || has_outer_attached(model, [beam.nodes[0], beam.nodes[1]], edges[0].1)
-        {
+        if edges.len() != 1 {
             continue;
         }
         if model.element_section(beam).is_none() {
@@ -460,23 +421,6 @@ mod tests {
             standard.intensity(Some(LoadPurpose::Seismic)) * slabs[0].extent_mm,
             0.6
         );
-
-        model.slabs.push(Slab {
-            id: SlabId(0),
-            shape: SlabShape::Attached {
-                anchor: RegionAnchor::Line {
-                    nodes: [NodeId(0), NodeId(1)],
-                    span: [0.0, 1.0],
-                    transfer: LoadTransfer::default(),
-                },
-                extent: [1000.0, -1000.0],
-            },
-            plate: SlabPlate::default(),
-            reference_story: None,
-            vertical_eccentricity_mm: None,
-            tip_loads: Vec::new(),
-        });
-        assert!(perimeter_slabs(&model).unwrap().is_empty());
     }
 
     #[test]

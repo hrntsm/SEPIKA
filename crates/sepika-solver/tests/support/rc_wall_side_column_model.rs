@@ -202,7 +202,6 @@ pub fn input_model() -> Model {
         &boundary,
         WallPlate {
             id: sepika_core::ids::WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: Some(SectionId(2)),
             dl_support: Some(WallDlSupport::LowerBeam),
             self_weight_shares: Vec::new(),

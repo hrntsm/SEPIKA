@@ -345,7 +345,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
         {
             ui.label(
                 egui::RichText::new(
-                    "解析要素にならない壁版（腰壁・垂壁・パラペット・自立壁・間柱で分割\
+                    "解析要素にならない壁版（間柱で分割\
                      された壁など）は、本表には現れません。「壁版」タブで一覧・編集できます。",
                 )
                 .color(crate::theme::UI_MUTED)
@@ -1152,9 +1152,7 @@ mod tests {
     fn members_table_view_includes_generated_walls() {
         use sepika_core::dof::Dof6Mask;
         use sepika_core::ids::{NodeId, SectionId, WallPlateId, WallRegionId};
-        use sepika_core::model::{
-            ElementKind, Model, Node, Section, WallPlate, WallPlateShape, WallRegion,
-        };
+        use sepika_core::model::{ElementKind, Model, Node, Section, WallPlate, WallRegion};
 
         fn node(id: u32, x: f64, y: f64, z: f64) -> Node {
             Node {
@@ -1203,7 +1201,6 @@ mod tests {
                 dl_support: None,
                 self_weight_shares: Vec::new(),
                 id: WallPlateId(0),
-                shape: WallPlateShape::Enclosed,
                 section: Some(SectionId(0)),
                 opening_area: 0.0,
                 opening_weight: 0.0,

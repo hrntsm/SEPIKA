@@ -5,10 +5,8 @@
 //! から壁領域（[`WallRegion`]）を再生成し、既存の壁領域と構面・重心・面積で
 //! 対応付けて名前を引き継ぐ。構面判定は候補の全頂点で行い、内包判定には
 //! 局所座標の多角形重心を用いる。**壁版（[`crate::model::WallPlate`]）は畳まない**。柱・梁で
-//! 囲まれた壁版（`WallPlateShape::Enclosed`）の帰属（どの壁領域に属すか）を、
+//! 囲まれた壁版の帰属（どの壁領域に属すか）を、
 //! 壁版の重心が入る壁領域へ付け替えるだけである（`rebuild_floor_regions` と同じ方針）。
-//! 取り付く壁版（パラペット・腰壁・垂れ壁・自立壁）はどの壁領域からも参照されない
-//! 独立した壁版のまま、素通しする。
 //!
 //! **床側との違い**: 床は「同じレベル Z」で新旧の床領域を対応付けるが、壁は構面
 //! （直線）ごとに閉領域が現れるため、候補の全頂点が「同じ構面上にあるか」
@@ -17,7 +15,7 @@
 
 use crate::geom::polygon;
 use crate::ids::{NodeId, WallRegionId};
-use crate::model::{Model, WallPlateShape, WallRegion};
+use crate::model::{Model, WallRegion};
 use crate::region_gen::wall::{scan_wall_region_boundaries, WallRegionBoundary};
 
 /// 重心照合で面積が近いとみなす相対許容（新旧の床領域の面積比）。
@@ -93,10 +91,7 @@ pub fn rebuild_wall_regions(model: &mut Model) -> WallRegionRebuildReport {
         .map(|plate| plate.boundary_nodes(model))
         .collect();
     let mut owner: Vec<Option<usize>> = vec![None; model.wall_plates.len()];
-    for (pi, plate) in model.wall_plates.iter().enumerate() {
-        if !matches!(plate.shape, WallPlateShape::Enclosed) {
-            continue;
-        }
+    for (pi, _) in model.wall_plates.iter().enumerate() {
         let Some(boundary) = &plate_boundaries[pi] else {
             continue;
         };
@@ -115,9 +110,7 @@ pub fn rebuild_wall_regions(model: &mut Model) -> WallRegionRebuildReport {
         .wall_plates
         .iter()
         .enumerate()
-        .filter(|(pi, plate)| {
-            owner[*pi].is_none() && matches!(plate.shape, WallPlateShape::Enclosed)
-        })
+        .filter(|(pi, _)| owner[*pi].is_none())
         .count();
     for (pi, ri) in owner.into_iter().enumerate() {
         if let Some(ri) = ri {
@@ -237,7 +230,6 @@ mod tests {
                 dl_support: None,
                 self_weight_shares: Vec::new(),
                 id: WallPlateId(0),
-                shape: WallPlateShape::Enclosed,
                 section: None,
                 opening_area: 0.0,
                 opening_weight: 0.0,

@@ -4,9 +4,7 @@
 //! 判定と幾何（袖壁長さ・腰壁/垂壁高さ）のみを提供する。
 
 use sepika_core::ids::NodeId;
-use sepika_core::model::{
-    ElementKind, MaterialCategory, Model, RegionAnchor, WallPlate, WallPlateShape, WallSlit,
-};
+use sepika_core::model::{ElementKind, MaterialCategory, Model, WallPlate, WallSlit};
 use sepika_core::section_shape::SectionShape;
 
 pub use sepika_core::model::{
@@ -23,10 +21,8 @@ pub(crate) struct InFrameMiscWallGeometry {
     /// 壁高さ [mm]
     pub h: f64,
     /// 下辺の節点対 [a, b]（a が壁ローカル x=0 側）。下辺に主架構が無い壁
-    /// （梁から垂れる取り付く壁版）は `None`。
     pub bottom_pair: Option<[NodeId; 2]>,
     /// 上辺の節点対 [a, b]（下辺と対応付け済み）。上辺に主架構が無い壁
-    /// （梁に載る取り付く壁版）は `None`。
     pub top_pair: Option<[NodeId; 2]>,
     /// 下辺方向の水平単位ベクトル（ローカル x の向き）。節点対を持たない辺が
     /// ありうるため、向きは節点から都度求めず幾何として持つ。
@@ -204,17 +200,9 @@ fn opening_envelope(plate: &WallPlate) -> Option<[f64; 4]> {
     rect
 }
 
-/// 壁版 1 枚を壁ローカル座標系の幾何へ変換する（開口の包絡は呼び出し側が入れる）。
 fn plate_geometry(plate: &WallPlate, model: &Model, t: f64) -> Option<InFrameMiscWallGeometry> {
-    match &plate.shape {
-        WallPlateShape::Enclosed => {
-            let boundary = plate.boundary_nodes(model)?;
-            enclosed_geometry(model, t, &boundary, plate)
-        }
-        WallPlateShape::Attached { anchor, extent } => {
-            attached_geometry(model, t, anchor, (*extent)?, plate.id)
-        }
-    }
+    let boundary = plate.boundary_nodes(model)?;
+    enclosed_geometry(model, t, &boundary, plate)
 }
 
 /// 柱・梁が囲む壁版の幾何。境界がちょうど 4 節点のものだけを扱う
@@ -277,58 +265,6 @@ fn enclosed_geometry(
             column_face: [slit_of(boundary[b0]), slit_of(boundary[b1])],
             beam_face: plate.slit.beam_face,
         },
-    })
-}
-
-/// 取り付く壁版（パラペット・腰壁・垂れ壁）の幾何。
-///
-/// 取付き線がその梁の全長 `[0, 1]` を覆う場合だけを対象にする。梁の一部だけに
-/// 載る壁は対象外とする。
-/// 自立壁（[`RegionAnchor::FloorRegion`]）は主架構に取り付かないので対象外とする。
-fn attached_geometry(
-    model: &Model,
-    t: f64,
-    anchor: &RegionAnchor,
-    extent: [f64; 2],
-    plate: sepika_core::ids::WallPlateId,
-) -> Option<InFrameMiscWallGeometry> {
-    let RegionAnchor::Line { nodes, span, .. } = anchor else {
-        return None;
-    };
-    if (span[0] - 0.0).abs() > 1e-9 || (span[1] - 1.0).abs() > 1e-9 {
-        return None;
-    }
-    if extent[0] * extent[1] < 0.0 {
-        return None;
-    }
-    let up = extent[0] + extent[1] >= 0.0;
-    let h = (extent[0].abs() + extent[1].abs()) / 2.0;
-    if h <= 0.0 {
-        return None;
-    }
-    let pa = model.nodes.get(nodes[0].index())?.coord;
-    let pb = model.nodes.get(nodes[1].index())?.coord;
-    let dxy = [pb[0] - pa[0], pb[1] - pa[1]];
-    let lw = (dxy[0] * dxy[0] + dxy[1] * dxy[1]).sqrt();
-    if lw <= 0.0 {
-        return None;
-    }
-    let ex = [dxy[0] / lw, dxy[1] / lw, 0.0];
-    let (bottom_pair, top_pair) = if up {
-        (Some(*nodes), None)
-    } else {
-        (None, Some(*nodes))
-    };
-    Some(InFrameMiscWallGeometry {
-        t,
-        lw,
-        h,
-        bottom_pair,
-        top_pair,
-        bottom_dir: ex,
-        envelope: None,
-        plate,
-        slit: WallSlit::default(),
     })
 }
 
@@ -411,7 +347,6 @@ mod tests {
                 dl_support: None,
                 self_weight_shares: Vec::new(),
                 id: sepika_core::ids::WallPlateId(0),
-                shape: sepika_core::model::WallPlateShape::Enclosed,
                 section: Some(SectionId(0)),
                 opening_area: 0.0,
                 opening_weight: 0.0,

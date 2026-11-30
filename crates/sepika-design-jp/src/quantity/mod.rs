@@ -29,8 +29,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use sepika_core::ids::{ElemId, SecondaryMemberId, SectionId, SlabId, StoryId, WallPlateId};
 use sepika_core::model::{
-    ElementData, ElementKind, Model, RegionAnchor, SecondaryMember, SecondaryMemberEnds,
-    SecondaryMemberKind, Section, Slab, SupportMemberId, WallPlate, WallPlateShape,
+    ElementData, ElementKind, Model, SecondaryMember, SecondaryMemberEnds, SecondaryMemberKind,
+    Section, Slab, SupportMemberId, WallPlate,
 };
 use sepika_core::section_shape::{
     RcBeamRebar, RcCircleColumnRebar, RcRectColumnRebar, SectionShape,
@@ -63,7 +63,6 @@ pub enum MemberCategory {
     /// 床（一般スラブ）。
     Slab,
     /// 片持ち床・出隅。
-    CantileverSlab,
     /// 壁（耐震壁・フレーム内雑壁）。
     Wall,
     /// フレーム外雑壁。
@@ -81,7 +80,6 @@ impl MemberCategory {
             MemberCategory::Girder => "大梁",
             MemberCategory::Beam => "小梁",
             MemberCategory::Slab => "床",
-            MemberCategory::CantileverSlab => "片持ち床",
             MemberCategory::Wall => "壁",
             MemberCategory::MiscWall => "雑壁",
             MemberCategory::Brace => "ブレース",
@@ -637,7 +635,7 @@ pub fn try_compute_quantity_takeoff(
     let ratio_errors: Vec<_> = [
         ("主架構小梁の主筋比", cfg.beam_main_ratio),
         ("主架構小梁のスターラップ比", cfg.beam_stirrup_ratio),
-        ("床・片持ち床の鉄筋比", cfg.slab_rebar_ratio),
+        ("床の鉄筋比", cfg.slab_rebar_ratio),
     ]
     .into_iter()
     .filter_map(|(name, ratio)| {
@@ -663,13 +661,6 @@ pub fn try_compute_quantity_takeoff(
     model
         .validate_rc_section_usage()
         .map_err(|e| e.to_string())?;
-    for plate in &model.wall_plates {
-        if matches!(plate.shape, WallPlateShape::Attached { extent: None, .. }) {
-            model
-                .try_wall_plate_extent(plate)
-                .map_err(|reason| format!("壁版 {}: {reason}", plate.id.0))?;
-        }
-    }
     for member in model.beams().chain(model.posts()) {
         if !member
             .end_offsets_mm
@@ -927,11 +918,10 @@ fn compute_quantity_takeoff_validated(
     }
 
     for plate in &model.wall_plates {
-        if !plate.is_attached()
-            && model
-                .generated_wall_origins
-                .values()
-                .any(|id| *id == plate.id)
+        if model
+            .generated_wall_origins
+            .values()
+            .any(|id| *id == plate.id)
         {
             continue;
         }
@@ -1659,15 +1649,7 @@ fn wall_quantity(ctx: &Ctx, elem: &ElementData) -> Option<MemberQuantity> {
 /// ラベルは割り当てた断面の符号。鉄筋数量は理由付き未算定とする。
 fn wall_plate_quantity(ctx: &Ctx, plate: &WallPlate) -> Option<MemberQuantity> {
     let model = ctx.model;
-    let anchor_nodes: Vec<sepika_core::ids::NodeId> = match &plate.shape {
-        WallPlateShape::Attached { anchor, .. } => match anchor {
-            RegionAnchor::Line { nodes, .. } | RegionAnchor::FloorRegion { nodes, .. } => {
-                nodes.to_vec()
-            }
-            RegionAnchor::Point(node) => vec![*node],
-        },
-        WallPlateShape::Enclosed => plate.boundary_nodes(model).unwrap_or_default(),
-    };
+    let anchor_nodes = plate.boundary_nodes(model).unwrap_or_default();
     let sec = model.wall_plate_section(plate);
     let t_mm = sec.and_then(|s| match &s.shape {
         Some(SectionShape::RcWall { thickness, .. }) => Some(*thickness),
@@ -1750,11 +1732,6 @@ fn slab_quantity(ctx: &Ctx, slab: &Slab) -> Option<MemberQuantity> {
     }
     let area = polygon_area_3d(&pts);
     let t = placement.thickness_mm;
-    let category = if slab.is_attached() {
-        MemberCategory::CantileverSlab
-    } else {
-        MemberCategory::Slab
-    };
     let vol = area * t;
     let vol_m3 = vol * 1e-9;
 
@@ -1769,7 +1746,7 @@ fn slab_quantity(ctx: &Ctx, slab: &Slab) -> Option<MemberQuantity> {
             .reference_node(model)
             .map(|n| ctx.story_name(n.index()))
             .unwrap_or_else(|| "-".to_string()),
-        category,
+        category: MemberCategory::Slab,
         structure: StructureKind::Rc,
         concrete_m3: vol_m3,
         formwork_m2: area * 1e-6,

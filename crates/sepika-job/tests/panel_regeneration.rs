@@ -4,8 +4,7 @@ use sepika_core::ids::{
 use sepika_core::model::{
     AreaLoad, DistributionMethod, ElementKind, FrameSectionUse, MaterialCategory, OneWayDir,
     PlateAssignment, SecondaryMember, SecondaryMemberAnchor, SecondaryMemberEnds,
-    SecondaryMemberKind, Slab, SlabPlate, SlabShape, SupportMemberId, WallDlSupport, WallPlate,
-    WallPlateShape,
+    SecondaryMemberKind, Slab, SlabPlate, SupportMemberId, WallDlSupport, WallPlate,
 };
 use sepika_core::model::{
     DamperSpec, LoadCase, LoadCaseKind, LoadCfg, MemberLoad, MemberLoadKind, Model, PanelZoneMode,
@@ -277,7 +276,6 @@ fn frame_with_panel_before_supports(wall: bool) -> Model {
     if wall {
         model.wall_plates.push(WallPlate {
             id: WallPlateId(0),
-            shape: WallPlateShape::Enclosed,
             section: Some(plate_section),
             opening_area: 0.,
             opening_weight: 0.,
@@ -302,7 +300,6 @@ fn frame_with_panel_before_supports(wall: bool) -> Model {
     } else {
         model.slabs.push(Slab {
             id: SlabId(0),
-            shape: SlabShape::Enclosed,
             plate: SlabPlate {
                 section: Some(plate_section),
                 loads: vec![AreaLoad {
@@ -315,7 +312,6 @@ fn frame_with_panel_before_supports(wall: bool) -> Model {
             },
             reference_story: Some(StoryId(1)),
             vertical_eccentricity_mm: Some(0.),
-            tip_loads: vec![],
         });
         assert_eq!(model.floor_assignment_regions.regions.len(), 2);
         for region in &mut model.floor_assignment_regions.regions {

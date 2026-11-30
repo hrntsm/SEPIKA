@@ -1,6 +1,6 @@
 use sepika_app::app::{App, StaticKey};
 use sepika_core::ids::{LoadCaseId, MaterialId, NodeId, SectionId, WallPlateId, WallRegionId};
-use sepika_core::model::{MaterialCategory, WallPlate, WallPlateShape, WallRegion};
+use sepika_core::model::{MaterialCategory, WallPlate, WallRegion};
 use sepika_core::section_shape::SectionShape;
 use sepika_design_jp::wall_check::{WallCheckKind, WallCheckSummary, WallSkipKind};
 
@@ -131,7 +131,6 @@ fn fixture() -> App {
                 id: WallPlateId(0),
                 dl_support: Some(sepika_core::model::WallDlSupport::LowerBeam),
                 self_weight_shares: vec![],
-                shape: WallPlateShape::Enclosed,
                 section: Some(SectionId(section)),
                 opening_area: 0.0,
                 opening_weight: 0.0,

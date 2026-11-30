@@ -152,7 +152,6 @@ fn fixture() -> Model {
     }
     model.wall_plates.push(WallPlate {
         id: WallPlateId(0),
-        shape: WallPlateShape::Enclosed,
         section: Some(SectionId(2)),
         opening_area: 0.,
         opening_weight: 0.,
@@ -384,7 +383,6 @@ fn invalid_wall_assignments_and_slit_selections_are_rejected_without_shape_conve
     let mut model = fixture();
     model.wall_plates[0].slit.beam_face = [true, true];
     assert!(prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None).is_err());
-    assert_eq!(model.wall_plates[0].shape, WallPlateShape::Enclosed);
 
     let mut model = fixture();
     let id = model
@@ -397,63 +395,6 @@ fn invalid_wall_assignments_and_slit_selections_are_rejected_without_shape_conve
         .unwrap()
         .assignment = PlateAssignment::Unset;
     assert!(prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None).is_err());
-    assert_eq!(model.wall_plates[0].shape, WallPlateShape::Enclosed);
-}
-
-#[test]
-fn existing_attached_wall_keeps_its_shape_and_public_solver_still_rejects_isolated_nodes() {
-    let mut model = fixture();
-    let id = model
-        .wall_plate_assignment_region(WallPlateId(0))
-        .unwrap()
-        .id;
-    model
-        .wall_assignment_regions
-        .get_mut(id)
-        .unwrap()
-        .assignment = PlateAssignment::Unset;
-    model.wall_plates[0].shape = WallPlateShape::Attached {
-        anchor: RegionAnchor::Line {
-            nodes: [NodeId(3), NodeId(2)],
-            span: [0., 1.],
-            transfer: LoadTransfer::Anchor,
-        },
-        extent: Some([1500., 1500.]),
-    };
-    let plate = model.wall_plates[0].clone();
-    let report =
-        prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None).unwrap();
-    assert_eq!(model.wall_plates[0], plate);
-    assert!(report
-        .notices
-        .iter()
-        .any(|notice| notice.contains("未設定")));
-    close(
-        resultant(&model, dl(&model), Some(LoadSource::WallSelfWeight))[0],
-        36_182.364,
-    );
-    assert!(
-        sepika_solver::statics::analysis::precheck::model_issues(&model)
-            .iter()
-            .any(
-                |issue| issue.message.contains("耐震スリットの指定が効かない")
-                    && issue.severity
-                        == sepika_solver::statics::analysis::precheck::IssueSeverity::Warning
-            )
-    );
-    model.nodes.push(Node {
-        id: NodeId(10),
-        coord: [2000., 0., 6000.],
-        restraint: Dof6Mask::FREE,
-        mass: None,
-        story: None,
-        support_spring: None,
-    });
-    prepare_model_for_analysis(&mut model, &AnalysisSettings::default(), None).unwrap();
-    assert_eq!(model.nodes.len(), 11);
-    let error =
-        sepika_job::compute::compute_linear_static(model.clone(), dl(&model).id).unwrap_err();
-    assert!(error.to_string().contains("接続されていない"), "{error}");
 }
 
 #[test]

@@ -631,8 +631,8 @@ fn quantity_setting_edit_undo_redo_save_preserves_rc_mass_response_and_current_r
 
 fn quantity_ratio_fixture() -> Model {
     use sepika_core::{
-        ids::{NodeId, SlabId, StoryId},
-        model::{LoadTransfer, RegionAnchor, Slab, SlabPlate, SlabShape},
+        ids::{NodeId, StoryId},
+        model::SlabPlate,
     };
 
     let mut model = quantity_fixture();
@@ -675,27 +675,10 @@ fn quantity_ratio_fixture() -> Model {
         section: Some(slab_section),
         ..Default::default()
     };
-    let enclosed = model
-        .add_enclosed_slab_from_nodes(&[NodeId(2), NodeId(3), NodeId(4), NodeId(5)], plate.clone());
+    let enclosed =
+        model.add_enclosed_slab_from_nodes(&[NodeId(2), NodeId(3), NodeId(4), NodeId(5)], plate);
     model.slabs[enclosed.index()].reference_story = Some(StoryId(1));
     model.slabs[enclosed.index()].vertical_eccentricity_mm = Some(300.0);
-    model.slabs.push(Slab {
-        id: SlabId(1),
-        shape: SlabShape::Attached {
-            anchor: RegionAnchor::Line {
-                // RC梁の床板協力幅はこの床板形式を扱わないため、S梁に取り付ける。
-                nodes: [NodeId(4), NodeId(5)],
-                span: [0.0, 1.0],
-                transfer: LoadTransfer::Anchor,
-            },
-            extent: [-1000.0; 2],
-        },
-        plate,
-        reference_story: Some(StoryId(1)),
-        // 取り付く床板の実重複控除は未対応なので、床下面を梁上端に揃える。
-        vertical_eccentricity_mm: Some(450.0),
-        tip_loads: Vec::new(),
-    });
     model
 }
 
@@ -751,7 +734,6 @@ fn quantity_ratio_inputs_change_only_their_estimates_and_roundtrip_without_stali
     for (category, structure) in [
         (MemberCategory::Beam, StructureKind::Rc),
         (MemberCategory::Slab, StructureKind::Rc),
-        (MemberCategory::CantileverSlab, StructureKind::Rc),
         (MemberCategory::Girder, StructureKind::Rc),
         (MemberCategory::Wall, StructureKind::Rc),
     ] {
@@ -841,13 +823,7 @@ fn quantity_ratio_inputs_change_only_their_estimates_and_roundtrip_without_stali
             "0.003",
             3.0,
         ),
-        (
-            RebarUsage::SlabBar,
-            "床・片持ち床の鉄筋比",
-            0.01,
-            "0.04",
-            4.0,
-        ),
+        (RebarUsage::SlabBar, "床の鉄筋比", 0.01, "0.04", 4.0),
     ] {
         let before = takeoff(&app);
         let previous_cfg = cfg;
@@ -1034,7 +1010,7 @@ fn saved_quantity_ratios_show_all_invalid_inputs_in_panel_and_csv() {
         for name in [
             "主架構小梁の主筋比",
             "主架構小梁のスターラップ比",
-            "床・片持ち床の鉄筋比",
+            "床の鉄筋比",
         ] {
             let diagnostic = format!("{name}が{cause}です ({value})");
             assert!(lines[2].contains(&diagnostic), "{csv}");
@@ -1118,7 +1094,6 @@ fn saved_zero_quantity_ratios_are_calculated_as_zero() {
         (MemberCategory::Beam, RebarUsage::BeamMain, 1),
         (MemberCategory::Beam, RebarUsage::BeamStirrup, 1),
         (MemberCategory::Slab, RebarUsage::SlabBar, 1),
-        (MemberCategory::CantileverSlab, RebarUsage::SlabBar, 1),
     ] {
         let items: Vec<_> = takeoff
             .items
@@ -1137,7 +1112,7 @@ fn saved_zero_quantity_ratios_are_calculated_as_zero() {
             assert_eq!(rebar.weight_t, 0.0);
         }
     }
-    for (label, expected_count) in [("小梁主筋", 1), ("小梁スターラップ", 1), ("床筋", 2)]
+    for (label, expected_count) in [("小梁主筋", 1), ("小梁スターラップ", 1), ("床筋", 1)]
     {
         let row_suffix = format!(",{label},,0.000000,0.000000,算定済み概算,");
         assert_eq!(

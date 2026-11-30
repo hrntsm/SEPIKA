@@ -1,9 +1,9 @@
 use sepika_core::{ids::*, model::*};
 use sepika_edit::{
-    AddCatalogSection, AddMember, AddNode, AddSectionShape, AssignSlabToFloorPlateRegion,
-    AssignWallPlateToRegion, DetectPlacementRegions, EditCommand, PlaceSecondaryMember,
-    RestoreSection, SecondaryParent, SetElementSection, SetFloorRegionBeamSection,
-    SetSecondaryMemberSection, SetWallRegionPostSection, UndoStack,
+    AddCatalogSection, AddSectionShape, AssignSlabToFloorPlateRegion, AssignWallPlateToRegion,
+    DetectPlacementRegions, EditCommand, PlaceSecondaryMember, RestoreSection, SecondaryParent,
+    SetElementSection, SetFloorRegionBeamSection, SetSecondaryMemberSection,
+    SetWallRegionPostSection, UndoStack,
 };
 
 #[test]
@@ -74,60 +74,6 @@ fn frame_edge(id: u32, a: u32, b: u32) -> ElementData {
         plastic_zone: None,
         spring: None,
     }
-}
-
-#[test]
-fn existing_attached_slab_without_support_allows_unrelated_edits_and_repair() {
-    let mut model = Model::default();
-    let mut history = UndoStack::default();
-    for x in [0., 4000.] {
-        assert!(history.run(
-            &mut model,
-            Box::new(AddNode {
-                coord: [x, 0., 0.],
-                restraint: Default::default(),
-            }),
-        ));
-    }
-    let slab = Slab {
-        shape: SlabShape::Attached {
-            anchor: RegionAnchor::Line {
-                nodes: [NodeId(0), NodeId(1)],
-                span: [0., 1.],
-                transfer: LoadTransfer::Anchor,
-            },
-            extent: [2000.; 2],
-        },
-        plate: SlabPlate {
-            loads: vec![AreaLoad {
-                kind: "手入力".into(),
-                value: 0.001,
-            }],
-            ..Default::default()
-        },
-        id: SlabId(0),
-        reference_story: None,
-        vertical_eccentricity_mm: None,
-        tip_loads: Vec::new(),
-    };
-    model.slabs.push(slab.clone());
-    assert!(model.validate_attached_slab_placement(&slab).is_err());
-    let mut history = UndoStack::default();
-    assert!(history.run(
-        &mut model,
-        Box::new(AddNode {
-            coord: [8000., 0., 0.],
-            restraint: Default::default(),
-        }),
-    ));
-    assert!(history.run(
-        &mut model,
-        Box::new(AddMember {
-            elem: frame_edge(0, 0, 1)
-        })
-    ));
-    assert!(model.validate_attached_slab_placement(&slab).is_ok());
-    assert_eq!(model.slabs, [slab]);
 }
 
 #[test]

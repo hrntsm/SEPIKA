@@ -4,50 +4,6 @@
 
 use super::*;
 
-/// 取り付く床板の取付き先。
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub enum RegionAnchor {
-    /// 線に取り付く。
-    ///
-    /// `nodes` は取付き線の両端、`span` はその線上の無次元区間 `[t_i, t_j]`（0.0〜1.0、
-    /// 全長は `[0.0, 1.0]`）。張り出し量 `extent` は `[d_i, d_j]`（区間の始端側・終端側）で、
-    /// 符号は取付き線 `nodes[0]`→`nodes[1]` の左側を正とする。
-    Line {
-        nodes: [NodeId; 2],
-        span: [f64; 2],
-        transfer: LoadTransfer,
-    },
-    /// 点（柱）に取り付く。荷重はその節点へ集中する。
-    ///
-    /// 張り出し量 `extent` は全体座標の `[X 方向, Y 方向]` で、符号が向きを表す。
-    Point(NodeId),
-    /// 床領域に取り付く（自立壁）。荷重は壁が載っている床領域へ渡し、等価な面荷重へならして分配する。
-    ///
-    /// `nodes` は壁の始点・終点。荷重を渡す床領域は保存せず、壁の位置から都度求める
-    /// （[`Model::self_standing_wall_coverage`]）。床板（[`super::Slab`]）の取付き先としては使わない。
-    FloorRegion { nodes: [NodeId; 2] },
-}
-
-/// 取付き線の無次元区間 `span = [t_i, t_j]` が規約 `0.0 <= t_i < t_j <= 1.0`
-/// を満たすか。
-pub fn span_is_valid(span: [f64; 2]) -> bool {
-    span[0].is_finite()
-        && span[1].is_finite()
-        && span[0] >= -1e-9
-        && span[1] <= 1.0 + 1e-9
-        && span[1] - span[0] > 1e-9
-}
-
-/// 取り付く床板の荷重の出口。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum LoadTransfer {
-    /// 取付き線へ分布させる（既定）。
-    #[default]
-    Anchor,
-    /// 取付き線の両端（柱）へ集中させる。
-    Columns,
-}
-
 /// 床領域。大梁が囲む 1 スパン区画。版の仕様は持たない（[`Slab`] が持つ）。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FloorRegion {
@@ -210,23 +166,5 @@ mod tests {
         assert_eq!(r.level(&m), Some(0.0));
         assert_eq!(r.reference_node(), Some(NodeId(0)));
         assert_eq!(r.edge_nodes(0), Some([NodeId(0), NodeId(1)]));
-    }
-
-    #[test]
-    fn span_is_valid_は規約0_0以上t_i未満t_j以下1_0を判定する() {
-        assert!(span_is_valid([0.0, 1.0]));
-        assert!(span_is_valid([0.25, 0.75]));
-
-        // 上下端は 1e-9 の許容つき。span は無次元比のため、1.0 を意図した値が
-        // 計算経路で 1.0 + ε になりうる。
-        assert!(span_is_valid([-1e-10, 1.0 + 1e-10]));
-        assert!(!span_is_valid([-1e-3, 1.0]));
-        assert!(!span_is_valid([0.0, 1.0 + 1e-3]));
-
-        assert!(!span_is_valid([0.5, 0.5]));
-        assert!(!span_is_valid([0.75, 0.25]));
-
-        assert!(!span_is_valid([f64::NAN, 1.0]));
-        assert!(!span_is_valid([0.0, f64::INFINITY]));
     }
 }

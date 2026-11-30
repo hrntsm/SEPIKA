@@ -9,15 +9,15 @@ use std::collections::{HashMap, HashSet};
 
 use sepika_core::geom::MEMBER_AXIS_TOL_MM;
 use sepika_core::ids::{NodeId, SecondaryMemberId, SlabId};
-use sepika_core::model::{ElementKind, MemberLoadKind, Model, Slab, SlabShape, SupportMemberId};
+use sepika_core::model::{ElementKind, MemberLoadKind, Model, Slab, SupportMemberId};
 use sepika_core::units::GRAVITY_MM_S2;
 
 use super::fem::{simple_beam_moment_at, simple_reactions};
 use super::geometry::dist3;
 use super::types::{BeamLoad, LoadShape, LoadTarget};
 use super::{
-    distribute_slab_geometry, resolve_distribution_supports, resolve_edges_to_span,
-    FloorDistributionError, PolygonIntegrationOptions,
+    distribute_slab_geometry, resolve_edges_to_span, FloorDistributionError,
+    PolygonIntegrationOptions,
 };
 use crate::cascade::SupportIssues;
 use crate::secondary::project_on_segment;
@@ -709,22 +709,7 @@ pub(crate) fn secondary_beam_distribution(
             w_of(slab),
             PolygonIntegrationOptions::default(),
         )?;
-        let supports = match resolve_distribution_supports(model, slab, &d.loads) {
-            Ok(supports) => supports,
-            Err(error @ FloorDistributionError::AttachedSlabSupportUse(_)) if !issues.local => {
-                return Err(error);
-            }
-            Err(
-                FloorDistributionError::Support(reason)
-                | FloorDistributionError::AttachedSlabSupportUse(reason),
-            ) => {
-                issues.report(&reason)?;
-                failed_slabs.insert(slab.id, reason);
-                None
-            }
-            Err(error) => return Err(error),
-        };
-        for bl in resolve_edges_to_span(model, slab, d.loads, supports) {
+        for bl in resolve_edges_to_span(model, slab, d.loads) {
             tagged.push((slab, bl));
         }
     }
@@ -782,8 +767,7 @@ pub(crate) fn secondary_beam_distribution(
         if let std::collections::hash_map::Entry::Vacant(failed) = failed_slabs.entry(slab.id) {
             let receiver = match placement {
                 Some((key, ..)) => Some(SupportMemberId::Secondary(key)),
-                None if matches!(slab.shape, SlabShape::Enclosed) => boundary_receiver(&bl),
-                None => None,
+                None => boundary_receiver(&bl),
             };
             if let Some(reason) =
                 receiver.and_then(|receiver| validate_floor_receiver(model, receiver).err())
@@ -944,8 +928,7 @@ fn span_belongs_to_axis(
 fn slab_in_beam_scope(model: &Model, beam_id: SecondaryMemberId, slab_id: SlabId) -> bool {
     for region in &model.floor_regions {
         if region.secondary_beams.iter().any(|j| j.id == beam_id) {
-            return region.slab_ids.contains(&slab_id)
-                || model.slab(slab_id).is_some_and(|s| s.is_attached());
+            return region.slab_ids.contains(&slab_id);
         }
     }
     true

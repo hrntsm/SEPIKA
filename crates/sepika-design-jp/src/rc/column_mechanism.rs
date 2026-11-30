@@ -10,7 +10,6 @@ use sepika_core::geom::vec3::{cross, local_frame_axes_and_fallback_reference, no
 use sepika_core::ids::{ElemId, NodeId};
 use sepika_core::model::{
     Constraint, ElementData, ElementKind, EndCondition, Material, MaterialCategory, Model,
-    RegionAnchor, SlabShape,
 };
 use sepika_core::rc_capacity::{rc_column_mu_simple, rc_mu_simple, RcCapacityInput};
 use sepika_core::section_shape::SectionShape;
@@ -420,7 +419,7 @@ fn sum_beam_my_at_node<'a>(
             });
             continue;
         }
-        if topology.has_attached_floor(model, other) {
+        if topology.supports_floor(model, other) {
             if let Some(sum) = &mut sum {
                 sum.floor_girders.push(other.id);
                 sum.girders.push(other);
@@ -450,7 +449,6 @@ pub struct ColumnMechanismTopology {
     frame: NodeAdjacency,
     linked_nodes: HashSet<NodeId>,
     unconfirmed_reverse_joints: HashSet<NodeId>,
-    line_slab_supports: HashSet<ElemId>,
 }
 
 impl ColumnMechanismTopology {
@@ -498,27 +496,10 @@ impl ColumnMechanismTopology {
                 Constraint::RigidDiaphragm { .. } => {}
             }
         }
-        let line_slab_supports = model
-            .slabs
-            .iter()
-            .filter(|slab| {
-                matches!(
-                    slab.shape,
-                    SlabShape::Attached {
-                        anchor: RegionAnchor::Line { .. },
-                        ..
-                    }
-                ) && model.slab_plate_thickness(slab).is_some()
-            })
-            .filter_map(|slab| model.attached_slab_supports(slab).ok())
-            .flatten()
-            .map(|support| support.elem)
-            .collect();
         Self {
             frame: NodeAdjacency::primary_frame(model),
             linked_nodes: Reducer::explicit_constraint_linked_nodes(model),
             unconfirmed_reverse_joints,
-            line_slab_supports,
         }
     }
 
@@ -542,8 +523,8 @@ impl ColumnMechanismTopology {
         }
     }
 
-    fn has_attached_floor(&self, model: &Model, girder: &ElementData) -> bool {
-        self.line_slab_supports.contains(&girder.id) || beam_supports_slab(model, girder)
+    fn supports_floor(&self, model: &Model, girder: &ElementData) -> bool {
+        beam_supports_slab(model, girder)
     }
 
     fn allows_new_head_yield(

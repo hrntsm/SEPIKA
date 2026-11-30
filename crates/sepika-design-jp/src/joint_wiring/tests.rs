@@ -1630,7 +1630,7 @@ fn changing_vertical_ratio_and_strength_keeps_horizontal_skeleton_unchanged() {
 
 fn status_wall_model() -> (Model, sepika_core::wall_expand::WallExpansionIndex) {
     use sepika_core::ids::{WallPlateId, WallRegionId};
-    use sepika_core::model::{WallPlate, WallPlateShape, WallRegion};
+    use sepika_core::model::{WallPlate, WallRegion};
     let mut model = wall_with_columns_model();
     model.elements.retain(|e| e.kind != ElementKind::Wall);
     let mut missing = model.sections[0].clone();
@@ -1670,7 +1670,6 @@ fn status_wall_model() -> (Model, sepika_core::wall_expand::WallExpansionIndex) 
                 dl_support: None,
                 self_weight_shares: vec![],
                 id: WallPlateId(0),
-                shape: WallPlateShape::Enclosed,
                 section: Some(SectionId(section)),
                 opening_area: 0.0,
                 opening_weight: 0.0,
@@ -2106,38 +2105,6 @@ fn wall_status_slit_stays_outside_with_invalid_thickness_and_plate_or_attr() {
             }
         }
     }
-}
-
-#[test]
-fn wall_status_ungenerated_missing_section_and_attached_weight_only_remain_visible() {
-    use crate::wall_check::{WallCheckSummary, WallSkipKind};
-    use sepika_core::model::{LoadTransfer, RegionAnchor, WallPlateShape};
-    let (mut expanded, _) = status_wall_model();
-    expanded.elements.retain(|e| e.kind != ElementKind::Wall);
-    expanded.wall_attrs.clear();
-    expanded.wall_plates[0].section = None;
-    expanded.wall_plates[1].shape = WallPlateShape::Attached {
-        anchor: RegionAnchor::Line {
-            nodes: [NodeId(0), NodeId(1)],
-            span: [0.0, 1.0],
-            transfer: LoadTransfer::Anchor,
-        },
-        extent: Some([500.0, 500.0]),
-    };
-    let (model, index, _) = sepika_core::wall_expand::expand_wall_elements(&expanded);
-    let checks =
-        collect_wall_design_checks(&model, &[], LoadTerm::Long, Some(&index), "case:0", None);
-    assert!(checks
-        .iter()
-        .filter(|w| w.plate.unwrap().0 == 0)
-        .all(|w| w.seismic_target
-            && w.elem.is_none()
-            && w.skip_kind == Some(WallSkipKind::MissingInput)));
-    assert!(checks
-        .iter()
-        .filter(|w| w.plate.unwrap().0 == 1)
-        .all(|w| !w.seismic_target && w.elem.is_none()));
-    assert_eq!(WallCheckSummary::from_checks(&checks).max_ratio, None);
 }
 
 #[test]

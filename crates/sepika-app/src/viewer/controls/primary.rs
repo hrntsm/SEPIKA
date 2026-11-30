@@ -116,10 +116,7 @@ fn section_toggles_with_view(
     ui.toggle_value(&mut view.show_offset_connections, "偏心接続部分")
         .on_hover_text("大梁の剛体接続を破線、小梁の表示専用の接続関係を点線で表示します");
     ui.toggle_value(&mut view.show_floor_secondary, "床壁・二次部材")
-        .on_hover_text(
-            "床板・小梁・間柱と、解析要素にならない壁版（腰壁・垂壁・パラペット・\
-             自立壁・間柱で分割された壁）の表示",
-        );
+        .on_hover_text("床板・小梁・間柱と、解析要素にならない壁版（間柱で分割された壁）の表示");
 }
 
 fn fit_to_view_with_view(

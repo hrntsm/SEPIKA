@@ -10,7 +10,6 @@ pub struct ResolvedSlabPlacement {
     pub thickness_mm: f64,
     pub top_boundary: Vec<[f64; 3]>,
     pub support_boundary: Vec<SupportBoundary>,
-    pub attached_anchor: Option<RegionAnchor>,
 }
 
 impl Model {
@@ -50,52 +49,38 @@ impl Model {
         if !top_z_mm.is_finite() || !bottom_z_mm.is_finite() {
             return Err(fail("上面・下面Z", "導出座標が非有限です"));
         }
-        let (mut top_boundary, support_boundary, attached_anchor) = match slab.shape {
-            SlabShape::Enclosed => {
-                let region = self
-                    .slab_assignment_region(id)
-                    .ok_or_else(|| fail("平面位置", "割当領域がありません"))?;
-                let segments = self
-                    .support_boundary_segments(&region.boundary)
-                    .ok_or_else(|| fail("平面位置", "支持部材を解決できません"))?;
-                if segments.is_empty()
-                    || !segments.iter().enumerate().all(|(i, (_, b))| {
-                        let a = segments[(i + 1) % segments.len()].0;
-                        (a[0] - b[0]).abs() <= crate::geom::MEMBER_AXIS_TOL_MM
-                            && (a[1] - b[1]).abs() <= crate::geom::MEMBER_AXIS_TOL_MM
-                    })
-                {
-                    return Err(fail("平面位置", "支持区間のXY境界が閉じていません"));
-                }
-                let points = region
-                    .boundary
+        let region = self
+            .slab_assignment_region(id)
+            .ok_or_else(|| fail("平面位置", "割当領域がありません"))?;
+        let segments = self
+            .support_boundary_segments(&region.boundary)
+            .ok_or_else(|| fail("平面位置", "支持部材を解決できません"))?;
+        if segments.is_empty()
+            || !segments.iter().enumerate().all(|(i, (_, b))| {
+                let a = segments[(i + 1) % segments.len()].0;
+                (a[0] - b[0]).abs() <= crate::geom::MEMBER_AXIS_TOL_MM
+                    && (a[1] - b[1]).abs() <= crate::geom::MEMBER_AXIS_TOL_MM
+            })
+        {
+            return Err(fail("平面位置", "支持区間のXY境界が閉じていません"));
+        }
+        let mut top_boundary = region
+            .boundary
+            .iter()
+            .map(|edge| {
+                if !edge
+                    .span
                     .iter()
-                    .map(|edge| {
-                        if !edge
-                            .span
-                            .iter()
-                            .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
-                        {
-                            return None;
-                        }
-                        let (a, b) = self.support_member_axis(edge.support)?;
-                        Some(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * edge.span[0]))
-                    })
-                    .collect::<Option<Vec<[f64; 3]>>>()
-                    .ok_or_else(|| fail("平面位置", "支持部材・区間を解決できません"))?;
-                (points, region.boundary.clone(), None)
-            }
-            SlabShape::Attached { anchor, .. } => {
-                self.validate_attached_slab_geometry(slab)
-                    .map_err(|reason| fail("平面位置", &reason.to_string()))?;
-                (
-                    slab.boundary_coords(self)
-                        .ok_or_else(|| fail("平面位置", "取付き先・張り出し量を解決できません"))?,
-                    Vec::new(),
-                    Some(anchor),
-                )
-            }
-        };
+                    .all(|v| v.is_finite() && (0.0..=1.0).contains(v))
+                {
+                    return None;
+                }
+                let (a, b) = self.support_member_axis(edge.support)?;
+                Some(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * edge.span[0]))
+            })
+            .collect::<Option<Vec<[f64; 3]>>>()
+            .ok_or_else(|| fail("平面位置", "支持部材・区間を解決できません"))?;
+        let support_boundary = region.boundary.clone();
         if top_boundary.len() < 3 || !top_boundary.iter().flatten().all(|v| v.is_finite()) {
             return Err(fail("平面位置", "境界が不足または非有限です"));
         }
@@ -112,7 +97,6 @@ impl Model {
             thickness_mm,
             top_boundary,
             support_boundary,
-            attached_anchor,
         })
     }
 
@@ -185,31 +169,15 @@ impl Slab {
     ) -> Option<Vec<[f64; 3]>> {
         let placement = model.resolved_slab_placement(self.id).ok()?;
         let mut points = placement.top_boundary;
-        match self.shape {
-            SlabShape::Enclosed => {
-                for (p, edge) in points.iter_mut().zip(placement.support_boundary) {
-                    let d = model.support_displacement(
-                        edge.support,
-                        edge.span[0],
-                        &coord_of,
-                        &mut Default::default(),
-                    )?;
-                    for i in 0..3 {
-                        p[i] += d[i];
-                    }
-                }
-            }
-            SlabShape::Attached { .. } => {
-                let original = self.boundary_coords(model)?;
-                let display = self.boundary_coords_with(model, coord_of)?;
-                if original.len() != points.len() || display.len() != points.len() {
-                    return None;
-                }
-                for ((p, a), b) in points.iter_mut().zip(original).zip(display) {
-                    for i in 0..3 {
-                        p[i] += b[i] - a[i];
-                    }
-                }
+        for (p, edge) in points.iter_mut().zip(placement.support_boundary) {
+            let d = model.support_displacement(
+                edge.support,
+                edge.span[0],
+                &coord_of,
+                &mut Default::default(),
+            )?;
+            for i in 0..3 {
+                p[i] += d[i];
             }
         }
         points
