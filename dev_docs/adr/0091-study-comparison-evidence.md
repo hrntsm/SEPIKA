@@ -1,6 +1,6 @@
 # 比較用のケース別検定根拠を原本から分け、数量の固定対象を保持する
 
-Status: partially superseded by ADR-0141
+Status: partially superseded by ADR-0141 and ADR-0187（固定数量根拠を廃止）
 
 ## 判断
 

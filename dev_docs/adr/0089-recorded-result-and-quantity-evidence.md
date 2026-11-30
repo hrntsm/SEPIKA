@@ -1,6 +1,6 @@
 # 結果と数量の根拠を固定入力の参照から開く
 
-Status: accepted
+Status: partially superseded by ADR-0187（固定数量根拠を廃止）
 
 ## 判断
 

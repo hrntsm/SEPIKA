@@ -70,7 +70,7 @@ Linux のテスト用キャッシュ生成・各テスト構成・Clippy は、�
 - `tests/*.rs` はクレートの公開入口・複数機能を接続する統合テストを置く。テスト本体を別ファイルから読み込む場合も、親の統合テストを実行入口とする。
 - `tests/support/` はモデル構築・操作・通信などのRust/Python補助コードを置く。固定入力ファイルは `tests/fixtures/` に置き、読み込み側で期待結果を検証する。
 - 新しいフォルダを増やさず既存の検証責務を維持するため、`sepika-job/tests/fixtures/` と `sepika-design-jp/tests/fixtures/` のRust補助コードは既存位置で管理する。モデル生成は `*_model.rs`、独立期待値とassertは `*_reference.rs` とし、読み込むOVIKA・JSON・TSV等と区別する。
-- 管理先は検証対象を所有するクレートで決める。core型だけを使う入力でも、解析・耐力・数量などの仕様を検証するものはその責務側に置く。共有のための製品API・依存・共有クレートは追加しない。
+- 管理先は検証対象を所有するクレートで決める。core型だけを使う入力でも、解析・耐力などの仕様を検証するものはその責務側に置く。共有のための製品API・依存・共有クレートは追加しない。
 - 共有入力は一か所で構築し、各利用側のテスト・独立期待値・許容誤差を保持する。共通の期待契約を使う場合も、入力構築とは別ファイルにする。
 
 ### クレートをまたぐ共有の管理先
@@ -100,7 +100,6 @@ Linux のテスト用キャッシュ生成・各テスト構成・Clippy は、�
 | `sepika-solver/tests/support/wall_side_column.rs` | 共通断面の質量・慣性。solverの解析質量を準備・GUI入口でも検証 | solver `tests/common_section_mass.rs`、job `tests/wall_side_column_entry.rs`、app `src/app/tests.rs` |
 | `sepika-design-jp/tests/fixtures/rc_wall_cracking_model.rs`・`rc_wall_cracking_reference.rs` | RC壁のひび割れ耐力の入力と独立期待契約。design-jpの耐力計算をGUIでも照合 | design-jp `src/joint_wiring/tests.rs`、app `src/app/rc_wall_cracking_tests.rs` |
 | `sepika-design-jp/tests/fixtures/signed_beam_gravity_model.rs` | RC梁の符号付き重力端反力と検定組合せ。たわみ検定ではモデル構築の基礎に用いる | design-jp `tests/girder_deflection.rs`、app `src/app/signed_q0_acceptance_tests.rs` |
-| `sepika-design-jp/tests/fixtures/nonnodal_quantity_model.rs`・`nonnodal_quantity_reference.rs` | 非節点小梁の材料別数量。design-jpの数量計算とassertをGUIから検証 | app `src/app/nonnodal_quantity_acceptance_tests.rs` |
 | `sepika-design-jp/tests/fixtures/steel_h_column_combined_model.rs` | H形鋼片持ち柱の軸力・強軸曲げ・弱軸せん断。組合せの未算定と独立した不適合の保持、同じ柱モデルの時刻歴応答、柱区間と横座屈、梁区間の検定を確認 | design-jp `tests/steel_h_column_combined.rs`・`tests/steel_column_span.rs`・`tests/steel_column_lateral_buckling.rs`・`tests/steel_beam_span.rs`、job `tests/symmetric_column_time_history.rs`、app `src/app/shear_area_acceptance_tests.rs`、design-jpの `steel_beam_span_model.rs` 経由で app `src/app/steel_beam_span_tests.rs` |
 | `sepika-design-jp/tests/fixtures/steel_beam_span_model.rs` | H形鋼梁の単一・等間隔複数補剛区間で、材間荷重による指定断面外の最大曲げと、通常検定・保存検定の位置・許容値の区別を確認 | design-jp `tests/steel_beam_span.rs`、app `src/app/steel_beam_span_tests.rs` |
 | `sepika-design-jp/tests/fixtures/steel_column_k_model.rs` | 理想ピンポータルの独立座屈長と固定倍率の差。公開共通検定とGUIの通常検定で同じ断面と架構を使用 | design-jp `tests/steel_column_k.rs`・`tests/steel_column_k_applicability.rs`、app `src/app/steel_column_k_tests.rs`（`src/app/time_history_restart_tests.rs`でもモデルを利用） |
@@ -189,7 +188,6 @@ UIの修正も操作・入力・表示の対象で分類し、ファイル形式
 | `許容応力度・部材検定` | 許容応力度や各部材の検定。 |
 | `部材終局耐力` | 部材・接合部の終局耐力の算定。 |
 | `建物全体の耐震評価` | 層・建物全体の変形や耐力、耐震性能の評価。 |
-| `数量積算` | 材料・部材の数量算定。 |
 | `保存・入出力` | 保存・読込・書出と形式間のデータ交換。 |
 | `開発基盤` | ビルド・CI・依存関係・配布・リポジトリ運用。 |
 

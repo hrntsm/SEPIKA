@@ -1,6 +1,6 @@
 # 検討の計算根拠を現在の案入力と分離して保存する
 
-Status: accepted
+Status: partially superseded by ADR-0187（数量の出力と固定数量根拠の保存を廃止）
 
 ## 判断
 

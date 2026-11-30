@@ -1,6 +1,6 @@
 # 数量設定を保存モデルに持ち、方向別壁筋の不足を小計へ伝播する
 
-Status: accepted
+Status: superseded by ADR-0187
 
 ## Context
 
@@ -25,7 +25,7 @@ RC壁の方向入力は既存の共有断面入力を正本とし、数量専用
 
 不完全小計は数値だけでは読めないため、GUI・CSV・MCPは状態と理由を併記する。
 保存形式の扱いは[ADR 0014](0014-schema-compatibility.md)に従い、初回リリース前の互換移行は追加しない。
-現行仕様・概算仮定・未考慮項目は[数量積算](../../docs/calc_basis/10_数量積算/01_数量積算の算定式.md)を正とする。
+現行仕様・概算仮定・未考慮項目は[数量積算](https://github.com/hrntsm/SEPIKA/blob/46ea44bf8d5a45357837f1bca7eb3df3a4812332/docs/calc_basis/10_数量積算/01_数量積算の算定式.md)を正とする。
 
 Legacy source:
 - [Issue #536](https://github.com/hrntsm/SEPIKA/issues/536)

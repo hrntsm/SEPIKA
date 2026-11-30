@@ -1,6 +1,6 @@
 # 鋼材の設計重量と物理質量を分離する
 
-Status: accepted
+Status: partially superseded by ADR-0187（数量積算を廃止）
 
 ## 決定
 
