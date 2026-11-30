@@ -1,8 +1,10 @@
 # RC柱の通常検定では接続大梁が定める実材端面の静的応答を採る
 
-Status: accepted
+Status: partially superseded by ADR-0192（短期地震時QD1の柱端軸力と内法高さのみ）
 
 Related: [#1846](https://github.com/hrntsm/SEPIKA/issues/1846)、[ADR 0145](0145-rc-column-long-term-shear-span.md)、[ADR 0146](0146-rc-column-long-term-shear-alpha.md)
+
+短期地震時QD1で使う柱端軸力の位置と内法高さは [ADR 0192](0192-rc-column-qd1-clear-height.md) に置き換えた。通常検定面の決定とそれに対応する応答の確認は維持する。
 
 ## Context
 

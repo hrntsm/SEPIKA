@@ -30,6 +30,64 @@ fn rc_column_long_term_shear_app(model: sepika_core::model::Model) -> App {
 }
 
 #[test]
+fn 重力参照が不足しても大梁のない柱の曲げ不適合を残す() {
+    use sepika_core::ids::LoadCaseId;
+    use sepika_core::model::{LoadCase, LoadCaseKind, LoadCombination, NodalLoad};
+
+    let mut model = input::column_model(false, 0.0);
+    model.load_cases.push(LoadCase {
+        id: LoadCaseId(1),
+        name: "X方向地震".into(),
+        kind: LoadCaseKind::Seismic,
+        origin: Default::default(),
+        nodal: vec![NodalLoad::manual(
+            NodeId(1),
+            [120_000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        )],
+        member: Vec::new(),
+    });
+    model.load_cases.push(LoadCase {
+        id: LoadCaseId(2),
+        name: "架構用積載なし".into(),
+        kind: LoadCaseKind::Live,
+        origin: Default::default(),
+        nodal: Vec::new(),
+        member: Vec::new(),
+    });
+    model.combinations.push(LoadCombination {
+        name: "短期地震".into(),
+        terms: vec![
+            (LoadCaseId(0), 1.0),
+            (LoadCaseId(2), 1.0),
+            (LoadCaseId(1), 1.0),
+        ],
+    });
+    let mut app = App::default();
+    assert!(app.load_model(model));
+    app.core.analysis_cfg.rc_damage_control = false;
+    app.core.analysis_cfg.qd_method = sepika_design_jp::QdMethod::Min;
+    app.run_combination(0);
+    assert!(app.require_selected_static_input().is_ok());
+    app.run_design_check_with_gravity(|_, _| None);
+    let rows = &app.current_design_results().unwrap().member_checks[0].positions;
+    assert!(rows.iter().any(|row| matches!(&row.outcome, CheckOutcome::Checked(result)
+        if result.components.iter().any(|part| part.kind == CheckKind::AxialBending && part.ratio > 1.0))), "{rows:?}");
+    assert!(
+        rows.iter().any(
+            |row| matches!(&row.outcome, CheckOutcome::Skipped { reason }
+        if reason.contains("重力参照"))
+        ),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .all(|row| !matches!(&row.outcome, CheckOutcome::Checked(result)
+        if result.components.iter().any(|part| part.kind == CheckKind::Shear))),
+        "{rows:?}"
+    );
+}
+
+#[test]
 fn 回転大梁の柱実面と判定を保存し旧版の成果を区別する() {
     use sepika_core::result_contract::ANALYSIS_CONTRACT_VERSION;
 

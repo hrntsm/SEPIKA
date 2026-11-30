@@ -593,7 +593,10 @@ impl App {
                             elem,
                             &adjacency,
                         )
-                        .is_some_and(|geometry| geometry.ends.iter().any(Option::is_some))
+                        .is_some_and(|geometry| {
+                            self.core.analysis_cfg.qd_method != sepika_design_jp::QdMethod::Qd2
+                                || geometry.ends.iter().any(Option::is_some)
+                        })
                     })
                     .map(|elem| elem.id)
                     .collect();

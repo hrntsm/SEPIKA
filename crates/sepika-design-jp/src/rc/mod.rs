@@ -34,6 +34,7 @@ pub use beam_slab_qd1::beam_qd1_slab_end_moments;
 use bond::rc_beam_bond_check_1999;
 pub use bond::{rc_beam_bond_check_1991, Bond1991Result, BondCheckResult};
 pub use clear_span::{rc_member_clear_span, RcClearSpanError};
+pub(crate) use column_mechanism::compute_column_mechanism;
 pub use column_mechanism::{
     compute_column_mechanism_sum_my, design_axial_for_mechanism, ColumnMechanism,
     ColumnMechanismTopology,
@@ -64,7 +65,8 @@ pub(crate) enum ColumnGravityMode<'a> {
     SingleOutcome,
     Ordinary {
         boundary_shear_issue: Option<&'static str>,
-        response_end_axial_issue: Option<&'static str>,
+        qd1_hold: Option<&'a str>,
+        qd2_alternative_holds: [Option<&'a str>; 2],
         saved_long_term: bool,
         at_real_face: bool,
         require_same_position_gravity: bool,
@@ -197,8 +199,9 @@ impl RcDesign {
         };
         let incomplete = combine_incomplete_reasons(incomplete, section_issue.as_deref());
         let strict_column_gravity = column_gravity.requires_exact_gravity();
-        let incomplete = if let Some(qd) = ctx.seismic_qd.as_ref().filter(|_| strict_column_gravity)
-        {
+        let incomplete = if let Some(qd) = ctx.seismic_qd.as_ref().filter(|qd| {
+            strict_column_gravity && (shear_rebar_valid || qd.method != crate::QdMethod::Qd1)
+        }) {
             [1, 2].into_iter().fold(incomplete, |reason, index| {
                 combine_incomplete_reasons(
                     reason,

@@ -113,14 +113,26 @@ fn seismic_column_design_shear(
     shear_rebar_valid: bool,
     strict_gravity: bool,
     boundary_shear_only: bool,
+    qd2_alternative_holds: [Option<&str>; 2],
     incomplete: &mut Option<String>,
 ) -> (Option<f64>, Option<f64>) {
     let qd = ctx.seismic_qd.as_ref().expect("設計用せん断力を使う条件");
+    if qd.method != QdMethod::Qd2 && !(qd.clear_length.is_finite() && qd.clear_length > 0.0) {
+        *incomplete = combine_incomplete_reasons(
+            incomplete.take(),
+            Some("QD1用の内法高さは有限な正値でなければなりません"),
+        );
+        return (None, None);
+    }
     let mechanism = qd1_mechanism(ctx);
     let mut demand = |q_signed,
                       q_index: usize,
                       sum_my: Option<&Result<Option<f64>, String>>,
                       fallback| {
+        if let Some(reason) = qd2_alternative_holds[q_index - 1] {
+            *incomplete = combine_incomplete_reasons(incomplete.take(), Some(reason));
+            return None;
+        }
         if let Some(hold) = mechanism.and_then(|m| m.girder_yield_holds[q_index - 1].as_deref()) {
             let Some(Ok(Some(sum_my))) = sum_my else {
                 return None;
@@ -171,9 +183,7 @@ fn seismic_column_design_shear(
             match super::column_design_shear(qd, forces.pos, q_signed, q_index, sum_my) {
                 Ok(value) => Some(value),
                 Err(reason) => {
-                    if qd.method == QdMethod::Qd1 || boundary_shear_only && shear_rebar_valid {
-                        *incomplete = combine_incomplete_reasons(incomplete.take(), Some(reason));
-                    }
+                    *incomplete = combine_incomplete_reasons(incomplete.take(), Some(reason));
                     None
                 }
             }
@@ -299,6 +309,13 @@ pub(super) fn column_check(
 ) -> CheckOutcome {
     let long_term = ctx.term == LoadTerm::Long;
     let strict_gravity = column_gravity.requires_exact_gravity();
+    let qd2_alternative_holds = match column_gravity {
+        ColumnGravityMode::Ordinary {
+            qd2_alternative_holds,
+            ..
+        } => qd2_alternative_holds,
+        ColumnGravityMode::SingleOutcome => [None; 2],
+    };
     let ordinary = matches!(column_gravity, ColumnGravityMode::Ordinary { .. });
     let checks_provisions_here = !matches!(
         column_gravity,
@@ -419,7 +436,7 @@ pub(super) fn column_check(
         || matches!(
             column_gravity,
             ColumnGravityMode::Ordinary {
-                response_end_axial_issue: Some(_),
+                qd1_hold: Some(_),
                 ..
             }
         );
@@ -471,19 +488,17 @@ pub(super) fn column_check(
         }
         if let ColumnGravityMode::Ordinary {
             boundary_shear_issue,
-            response_end_axial_issue,
+            qd1_hold,
             gravity_error,
             ..
         } = column_gravity
         {
-            if let Some(reason) = gravity_error {
-                *incomplete = combine_incomplete_reasons(incomplete.take(), Some(reason));
-                return false;
-            }
-            if let Some(reason) =
-                response_end_axial_issue.or(boundary_shear_issue.filter(|_| boundary_shear_only))
-            {
-                *incomplete = combine_incomplete_reasons(incomplete.take(), Some(reason));
+            let reason = combine_incomplete_reasons(
+                qd1_hold.map(str::to_owned),
+                gravity_error.or(boundary_shear_issue.filter(|_| boundary_shear_only)),
+            );
+            if let Some(reason) = reason {
+                *incomplete = combine_incomplete_reasons(incomplete.take(), Some(&reason));
                 return false;
             }
         }
@@ -648,6 +663,7 @@ pub(super) fn column_check(
                     shear_rebar_valid,
                     strict_gravity,
                     confirmed_shear_only,
+                    qd2_alternative_holds,
                     incomplete,
                 )
             } else {
@@ -804,6 +820,7 @@ pub(super) fn column_check(
                     shear_rebar_valid,
                     strict_gravity,
                     confirmed_shear_only,
+                    qd2_alternative_holds,
                     incomplete,
                 )
             } else {

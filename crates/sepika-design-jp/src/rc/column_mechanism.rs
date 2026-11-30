@@ -676,6 +676,24 @@ pub fn compute_column_mechanism_sum_my(
     n_combo_j: f64,
     n_axial_factor: f64,
 ) -> Option<ColumnMechanism> {
+    compute_column_mechanism(
+        model,
+        topology,
+        column,
+        Some([[n_long_i, n_combo_i], [n_long_j, n_combo_j]]),
+        n_axial_factor,
+        false,
+    )
+}
+
+pub(crate) fn compute_column_mechanism(
+    model: &Model,
+    topology: &ColumnMechanismTopology,
+    column: &ElementData,
+    end_axials: Option<[[f64; 2]; 2]>,
+    n_axial_factor: f64,
+    verified_clear_height: bool,
+) -> Option<ColumnMechanism> {
     if column.kind != ElementKind::Beam || column.nodes.len() < 2 {
         return None;
     }
@@ -714,22 +732,23 @@ pub fn compute_column_mechanism_sum_my(
     let bending_z = bending_y.map(|[x, y]| [-y, x]);
 
     let i_is_bottom = p_i[2] <= p_j[2];
-    let design_n = [
-        design_axial_for_mechanism(n_long_i, n_combo_i, n_axial_factor),
-        design_axial_for_mechanism(n_long_j, n_combo_j, n_axial_factor),
-    ];
+    let design_n = end_axials.map(|end_axials| {
+        end_axials
+            .map(|[long, response]| design_axial_for_mechanism(long, response, n_axial_factor))
+    });
     let (foot, head, head_z_mm) = if i_is_bottom {
         (ni, nj, p_j[2])
     } else {
         (nj, ni, p_i[2])
     };
-    let confirmed_clear_height = match [column.rigid_zone.face_i, column.rigid_zone.face_j] {
-        [Some(i), Some(j)] if i >= 0.0 && j >= 0.0 => {
-            let height_mm = norm(sub(p_j, p_i)) - (i + j);
-            height_mm.is_finite() && height_mm > 0.0
-        }
-        _ => false,
-    };
+    let confirmed_clear_height = verified_clear_height
+        || match [column.rigid_zone.face_i, column.rigid_zone.face_j] {
+            [Some(i), Some(j)] if i >= 0.0 && j >= 0.0 => {
+                let height_mm = norm(sub(p_j, p_i)) - (i + j);
+                height_mm.is_finite() && height_mm > 0.0
+            }
+            _ => false,
+        };
     let column_head = topology.column_head(model, head, head_z_mm);
     let continuous_rc_joint_pair = column_head == ColumnHead::Continuous
         && p_i[..2] == p_j[..2]
@@ -828,6 +847,9 @@ pub fn compute_column_mechanism_sum_my(
             }
         }
         let direction = (|| -> Result<Option<f64>, String> {
+            let Some(design_n) = design_n else {
+                return Ok(None);
+            };
             if excluded_girder_axis && !confirmed_clear_height {
                 return Err("柱の内法高さを正の有限な値として確認できないため、設計用せん断力を算定できません".into());
             }

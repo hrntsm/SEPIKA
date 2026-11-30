@@ -236,7 +236,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0166](0166-symmetric-column-time-history-lateral-buckling.md) | superseded by ADR-0180 | 上下対称H形鋼柱の時刻歴横座屈を同時刻・補剛区間で照査する |
 | [0167](0167-rc-physical-beam-ultimate-shear.md) | partially superseded by ADR-0184（複数要素の合成を廃止） | RC梁の終局せん断は採用ステップの一本部材全体の内力から求める |
 | [0170](0170-src-concentrated-spring-flexural-backbone-hold.md) | superseded by ADR-0183 | 矩形SRC梁・柱の材端集中ばねは曲げ復元力の適用条件を確認できるまで使わない |
-| [0171](0171-rc-column-real-girder-face.md) | accepted | RC柱の通常検定では接続大梁が定める実材端面の静的応答を採る |
+| [0171](0171-rc-column-real-girder-face.md) | partially superseded by ADR-0192（短期地震時QD1の柱端軸力と内法高さのみ） | RC柱の通常検定では接続大梁が定める実材端面の静的応答を採る |
 | [0173](0173-rc-beam-qd1-confirmed-haunch-face.md) | superseded by ADR-0184 | RC梁のハンチ付き材端のQD1は確認済みの実フェース・有効主筋を使う |
 | [0174](0174-steel-column-static-braced-span.md) | partially superseded by ADR-0182（通常断面検定の需要位置のみ） | 上下対称H形鋼柱の通常検定は同じ補剛区間全体で照査する |
 | [0176](0176-remove-explicit-multi-spring.md) | accepted | 非線形線材のマルチスプリング指定を廃止する |
@@ -255,6 +255,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0189](0189-member-torsion-outside-design-checks.md) | accepted | 材軸ねじりを部材検定の対象にしない |
 | [0190](0190-remove-linear-timehistory-restart.md) | accepted | 立体線形時刻歴の途中保存・再開を廃止し、全区間の完了結果を保存する |
 | [0191](0191-pushover-load-increments-only.md) | accepted | 増分解析はAi分布に基づく荷重増分に限る |
+| [0192](0192-rc-column-qd1-clear-height.md) | accepted | RC柱の短期地震時QD1は確認できた内法高さを使う |
 
 ## 規約
 

@@ -107,7 +107,7 @@ pub struct SeismicQd {
     /// 両端支持とした長期せん断力 Q0 `[N]`（絶対値）。梁の QD1 に用いる。
     /// RC矩形梁のQD1とminでは有限な非負値が必須。
     pub q_simple: Option<f64>,
-    /// 内法長さ l′／h′ `[mm]`。RC矩形梁のQD1とminでは有限な正値が必須。
+    /// 内法長さ l′／h′ `[mm]`。RC矩形梁および矩形・円形RC柱のQD1では有限な正値が必須。
     pub clear_length: f64,
     /// QD の決定方法。
     pub method: QdMethod,

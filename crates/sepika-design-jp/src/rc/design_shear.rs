@@ -23,11 +23,9 @@ pub(crate) fn gravity_component(qd: &SeismicQd, pos: f64, index: usize) -> Optio
     if !pos.is_finite() {
         return None;
     }
-    qd.long_at
-        .iter()
-        .find(|(p, _)| *p == pos)
-        .map(|(_, forces)| forces[index])
-        .filter(|value| value.is_finite())
+    let mut records = qd.long_at.iter().filter(|(p, _)| *p == pos);
+    let value = records.next()?.1[index];
+    (records.next().is_none() && value.is_finite()).then_some(value)
 }
 
 pub(crate) fn gravity_shear_reason(index: usize) -> &'static str {
@@ -54,12 +52,11 @@ pub(crate) fn column_design_shear(
     index: usize,
     sum_mu: f64,
 ) -> Result<f64, &'static str> {
-    let qd1 = mechanism_shear(qd, sum_mu).unwrap_or(f64::INFINITY);
-    if qd.method == QdMethod::Qd1 && qd1.is_finite() {
-        return Ok(qd1);
+    if qd.method != QdMethod::Qd2 {
+        return column_design_shear_with_confirmed_mechanism(qd, pos, q_signed, index, sum_mu);
     }
     let ql = gravity_component(qd, pos, index).ok_or_else(|| gravity_shear_reason(index))?;
-    Ok(qd.method.resolve(qd1, qd2(ql, q_signed, qd.n_factor)))
+    column_qd2(ql, q_signed, qd.n_factor)
 }
 
 pub(super) fn column_design_shear_with_confirmed_mechanism(
@@ -76,15 +73,23 @@ pub(super) fn column_design_shear_with_confirmed_mechanism(
         return Ok(qd1);
     }
     let ql = gravity_component(qd, pos, index).ok_or_else(|| gravity_shear_reason(index))?;
-    let qd2 = qd2(ql, q_signed, qd.n_factor);
-    if !qd2.is_finite() {
-        return Err("地震時応力に基づくQD2を有限な値で算定できません");
-    }
+    let qd2 = column_qd2(ql, q_signed, qd.n_factor)?;
     Ok(qd1.min(qd2))
 }
 
+fn column_qd2(ql: f64, q_signed: f64, factor: f64) -> Result<f64, &'static str> {
+    if !factor.is_finite() || factor < 1.5 {
+        return Err("QD2用の水平荷重時せん断力の割増係数は有限で1.5以上が必要です");
+    }
+    let demand = qd2(ql, q_signed, factor);
+    demand
+        .is_finite()
+        .then_some(demand)
+        .ok_or("地震時応力に基づくQD2を有限な値で算定できません")
+}
+
 fn mechanism_shear(qd: &SeismicQd, sum_mu: f64) -> Option<f64> {
-    if qd.clear_length > 0.0 && sum_mu > 0.0 {
+    if qd.clear_length.is_finite() && qd.clear_length > 0.0 && sum_mu > 0.0 {
         let n_mech = if qd.n_mechanism > 0.0 {
             qd.n_mechanism
         } else {

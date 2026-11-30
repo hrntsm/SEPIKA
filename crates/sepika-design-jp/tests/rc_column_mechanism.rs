@@ -5,7 +5,7 @@ mod fixture;
 #[path = "fixtures/rc_column_mechanism_reference.rs"]
 mod reference;
 
-use fixture::{COLUMN, GIRDER_SECTION, REBAR};
+use fixture::{COLUMN, GIRDER, GIRDER_SECTION, REBAR};
 use reference::{CONTINUOUS_SHEAR_RATIO, TERMINAL_SHEAR_RATIO};
 use sepika_core::dof::{Dof, Dof6Mask};
 use sepika_core::ids::{ElemId, LoadCaseId, NodeId, SectionId, StoryId};
@@ -16,11 +16,35 @@ use sepika_core::model::{
 use sepika_core::section_shape::SectionShape;
 use sepika_design_jp::rc::{compute_column_mechanism_sum_my, ColumnMechanismTopology};
 use sepika_design_jp::{
-    run_member_design_checks, CheckKind, CheckOutcome, LoadTerm, MemberDesignCheckOptions, QdMethod,
+    run_member_design_checks, CheckKind, CheckOutcome, DesignCheck, DesignCtx, LoadTerm,
+    MemberDesignCheckOptions, MemberForcesAt, MemberKind, QdMethod, RcDesign, SeismicQd,
 };
 use sepika_element::factory::build_behavior;
 use sepika_element::frame::beam::{apply_auto_rigid_zones, MemberForces, RigidZoneRule};
-use sepika_solver::statics::linear::{linear_static_once, superpose_static};
+use sepika_solver::statics::linear::{
+    linear_static_once, superpose_static, RcColumnFaceEnds, RcColumnFaceForce,
+};
+
+fn uniform_column_faces(model: &Model, forces: [f64; 6]) -> [(ElemId, RcColumnFaceEnds); 1] {
+    let adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(model);
+    let faces = sepika_core::face_distance::rc_column_girder_faces(
+        model,
+        &model.elements[COLUMN.index()],
+        &adjacency,
+    )
+    .unwrap();
+    [(
+        COLUMN,
+        faces.ends.map(|face| {
+            face.map(|face| {
+                face.map(|face| RcColumnFaceForce {
+                    face,
+                    forces: Ok(forces.map(Ok)),
+                })
+            })
+        }),
+    )]
+}
 
 fn check(
     model: &Model,
@@ -28,7 +52,7 @@ fn check(
     gravity_n: Option<f64>,
     forces: [f64; 6],
 ) -> Vec<CheckOutcome> {
-    check_stations(model, method, gravity_n, forces, &[0.5])
+    check_stations(model, method, gravity_n, forces, &[0.0, 0.5, 1.0])
 }
 
 fn check_stations(
@@ -47,6 +71,9 @@ fn check_stations(
         )]
     };
     let gravity = gravity_n.map(|n| dist([n, 0.0, 0.0, 0.0, 0.0, 0.0]));
+    let response_faces = uniform_column_faces(model, forces);
+    let gravity_faces =
+        gravity_n.map(|n| uniform_column_faces(model, [n, 0.0, 0.0, 0.0, 0.0, 0.0]));
     run_member_design_checks(
         model,
         &dist(forces),
@@ -55,6 +82,8 @@ fn check_stations(
             term: LoadTerm::Short,
             qd_method: method,
             long_member_forces: gravity.as_ref().map(|forces| &forces[..]),
+            rc_column_face_forces: &response_faces,
+            rc_column_gravity_face_forces: gravity_faces.as_ref().map_or(&[], |faces| &faces[..]),
             ..Default::default()
         },
     )
@@ -79,15 +108,47 @@ fn set_head_story_name(model: &mut Model, name: &str) {
 
 fn assert_qd1_shear_ratio(model: &Model, expected: f64) {
     model.validate().unwrap();
-    let rows = check_stations(
-        model,
-        QdMethod::Qd1,
-        Some(-100_000.0),
-        [-100_000.0, 1000.0, 1000.0, 0.0, 0.0, 0.0],
-        &[0.0, 0.5, 1.0],
+    let elem = &model.elements[COLUMN.index()];
+    let length = model.member_length(elem);
+    let height_mm = elem
+        .rigid_zone
+        .clear_span_from(length)
+        .filter(|mm| *mm > 0.0)
+        .unwrap_or(length);
+    let outcome = RcDesign.check(
+        &MemberForcesAt::from_local(0.5, [-100_000.0, 1000.0, 1000.0, 0.0, 0.0, 0.0]),
+        model.element_section(elem).unwrap(),
+        model.element_material(elem).unwrap(),
+        &DesignCtx {
+            term: LoadTerm::Short,
+            kind: MemberKind::Column,
+            length,
+            rc_damage_control: false,
+            rebar_material: model.element_rebar_material(elem).cloned(),
+            shear_rebar_material: model.element_shear_rebar_material(elem).cloned(),
+            seismic_qd: Some(SeismicQd {
+                long_at: vec![(0.5, [-100_000.0, 0.0, 0.0, 0.0, 0.0, 0.0])],
+                n_factor: 1.5,
+                n_mechanism: 1.0,
+                q_simple: None,
+                clear_length: height_mm,
+                method: QdMethod::Qd1,
+            }),
+            column_sum_my: compute_column_mechanism_sum_my(
+                model,
+                &ColumnMechanismTopology::new(model),
+                elem,
+                -100_000.0,
+                -100_000.0,
+                -100_000.0,
+                -100_000.0,
+                1.0,
+            ),
+            ..Default::default()
+        },
     );
-    let [CheckOutcome::Checked(result)] = &rows[..] else {
-        panic!("{rows:?}");
+    let CheckOutcome::Checked(result) = outcome else {
+        panic!("{outcome:?}");
     };
     let shear = result
         .components
@@ -99,6 +160,331 @@ fn assert_qd1_shear_ratio(model: &Model, expected: f64) {
         "せん断検定比: 結果={}, 期待値={expected}",
         shear.ratio,
     );
+}
+
+fn shear_component(rows: &[CheckOutcome]) -> Option<&sepika_design_jp::CheckComponent> {
+    rows.iter().find_map(|row| match row {
+        CheckOutcome::Checked(result) => result
+            .components
+            .iter()
+            .find(|c| c.kind == CheckKind::Shear),
+        CheckOutcome::Skipped { .. } => None,
+    })
+}
+
+#[test]
+fn qd1_distinguishes_an_unconfirmed_face_from_a_confirmed_zero() {
+    for circle in [false, true] {
+        let mut model = column::column_model(circle, 0.0);
+        let check = |model: &Model| {
+            check_stations(
+                model,
+                QdMethod::Qd1,
+                Some(-100_000.0),
+                [-100_000.0, 100_000.0, 0.0, 0.0, 0.0, 0.0],
+                &[0.0, 0.5, 1.0],
+            )
+        };
+        model.elements[COLUMN.index()].rigid_zone.face_i = Some(0.0);
+        let unconfirmed = check(&model);
+        assert!(shear_component(&unconfirmed).is_none(), "{unconfirmed:?}");
+        assert!(
+            unconfirmed.iter().any(|row| matches!(
+                row, CheckOutcome::Skipped { reason } if reason.contains("内法高さ")
+            )),
+            "{unconfirmed:?}"
+        );
+
+        model.elements[COLUMN.index()].rigid_zone.face_j = Some(0.0);
+        let confirmed = check(&model);
+        assert!(shear_component(&confirmed).is_some(), "{confirmed:?}");
+    }
+}
+
+#[test]
+fn minimum_identifies_the_independent_qd2_when_only_clear_height_is_unconfirmed() {
+    let mut model = column::column_model(false, 0.0);
+    model.elements[COLUMN.index()].rigid_zone.face_i = Some(0.0);
+    let check = |method| {
+        check_stations(
+            &model,
+            method,
+            Some(-100_000.0),
+            [-100_000.0, 100_000.0, 0.0, 0.0, 0.0, 0.0],
+            &[0.0, 0.5, 1.0],
+        )
+    };
+    let minimum = check(QdMethod::Min);
+    let qd2 = check(QdMethod::Qd2);
+    let shear = shear_component(&minimum).unwrap_or_else(|| panic!("{minimum:?}"));
+    assert_near(
+        shear.ratio,
+        150_000.0 / reference::COLUMN_ALLOWABLE_SHEAR_N,
+        1e-12,
+    );
+    assert_near(shear.ratio, shear_component(&qd2).unwrap().ratio, 1e-12);
+    assert!(
+        shear.detail.contains("式(15.9)") && shear.detail.contains("内法高さ"),
+        "{shear:?}"
+    );
+
+    let ambiguous_gravity = [(
+        COLUMN,
+        MemberForces {
+            at: [0.0, 0.5, 0.5, 1.0]
+                .map(|pos| (pos, [-100_000.0, 0.0, 0.0, 0.0, 0.0, 0.0]))
+                .to_vec(),
+        },
+    )];
+    let response = [(
+        COLUMN,
+        MemberForces {
+            at: [0.0, 0.5, 1.0]
+                .map(|pos| (pos, [-100_000.0, 100_000.0, 0.0, 0.0, 0.0, 0.0]))
+                .to_vec(),
+        },
+    )];
+    let rows = run_member_design_checks(
+        &model,
+        &response,
+        &[],
+        &MemberDesignCheckOptions {
+            term: LoadTerm::Short,
+            qd_method: QdMethod::Min,
+            long_member_forces: Some(&ambiguous_gravity),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .member_checks
+    .into_iter()
+    .filter_map(|(id, pos, row)| (id == COLUMN && pos == 0.5).then_some(row))
+    .collect::<Vec<_>>();
+    assert!(shear_component(&rows).is_none(), "{rows:?}");
+}
+
+#[test]
+fn qd1_does_not_use_the_external_cut_of_a_point_load_at_the_material_end() {
+    use sepika_core::model::{MemberLoad, MemberLoadKind};
+
+    let mut model = column::column_model(false, 0.0);
+    model.elements[COLUMN.index()].rigid_zone.face_i = Some(0.0);
+    model.elements[COLUMN.index()].rigid_zone.face_j = Some(0.0);
+    model.load_cases[0].member.push(MemberLoad::manual(
+        COLUMN,
+        [0.0, 0.0, -1.0],
+        MemberLoadKind::Point {
+            a: 0.0,
+            p: 50_000.0,
+        },
+    ));
+    let forces = [-100_000.0, 100_000.0, 0.0, 0.0, 0.0, 0.0];
+    for method in [QdMethod::Qd1, QdMethod::Min] {
+        let rows = check(&model, method, Some(forces[0]), forces);
+        assert!(shear_component(&rows).is_none(), "{rows:?}");
+        assert!(
+            rows.iter()
+                .any(|row| matches!(row, CheckOutcome::Skipped { reason }
+            if reason.contains("集中荷重の柱区間側の軸力"))),
+            "{rows:?}"
+        );
+    }
+}
+
+#[test]
+fn qd1_uses_the_same_face_for_the_clear_height_and_both_axial_responses() {
+    use sepika_core::face_distance::RcColumnGirderFace;
+
+    let mut model = short_column_with_single_girder();
+    model.elements[GIRDER.index()].end_cond[0] = EndCondition::Pinned;
+    let n_at_node = -100_000.0;
+    let n_at_face = -300_000.0;
+    let forces = |q| [n_at_node, q, 0.0, 0.0, 0.0, 0.0];
+    let member = |q| {
+        [(
+            COLUMN,
+            MemberForces {
+                at: [0.0, 0.5, 1.0].map(|x| (x, forces(q))).to_vec(),
+            },
+        )]
+    };
+    let response = member(1_000_000.0);
+    let gravity = member(0.0);
+    let faces = |n, q| {
+        [(
+            COLUMN,
+            [
+                None,
+                Some(Ok(RcColumnFaceForce {
+                    face: RcColumnGirderFace {
+                        position_mm: 900.0,
+                        length_mm: 1200.0,
+                        position_exact: true,
+                    },
+                    forces: Ok([n, Ok(q), Ok(0.0), Ok(0.0), Ok(0.0), Ok(0.0)]),
+                })),
+            ],
+        )]
+    };
+    let response_faces = faces(Ok(n_at_face), 1_000_000.0);
+    let gravity_faces = faces(Ok(n_at_face), 0.0);
+    let check = |method, gravity_faces: &[_], response_faces: &[_]| {
+        run_member_design_checks(
+            &model,
+            &response,
+            &[],
+            &MemberDesignCheckOptions {
+                term: LoadTerm::Short,
+                qd_method: method,
+                long_member_forces: Some(&gravity),
+                rc_column_face_forces: response_faces,
+                rc_column_gravity_face_forces: gravity_faces,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .member_checks
+        .into_iter()
+        .filter_map(|(id, x, row)| (id == COLUMN && x == 0.5).then_some(row))
+        .collect::<Vec<_>>()
+    };
+    for method in [QdMethod::Qd1, QdMethod::Min] {
+        let rows = check(method, &gravity_faces, &response_faces);
+        let shear = shear_component(&rows).unwrap_or_else(|| panic!("{rows:?}"));
+        // 実面900 mm。式(解15.15)の柱脚N=100 kNと柱頭N=300 kNの強軸Myは170.336243、226.169576 kN·m。
+        assert_near(
+            shear.ratio,
+            440_562.021_929_369 / reference::COLUMN_ALLOWABLE_SHEAR_N,
+            1e-12,
+        );
+        assert!(shear.detail.contains("内法高さ 900.000 mm"), "{shear:?}");
+        let absent_n = faces(Err("欠落".into()), 0.0);
+        for rows in [
+            check(method, &absent_n, &response_faces),
+            check(method, &gravity_faces, &[]),
+        ] {
+            assert!(shear_component(&rows).is_none(), "{rows:?}");
+            assert!(rows.iter().any(|row| matches!(row, CheckOutcome::Skipped { reason }
+                if reason.contains("柱端の") && reason.contains("軸力") && !reason.contains("QD2へ切替"))), "{rows:?}");
+        }
+    }
+    assert!(shear_component(&check(QdMethod::Qd2, &[], &[])).is_some());
+}
+
+#[test]
+fn no_qd2_switch_when_the_confirmed_girder_faces_touch_or_overlap() {
+    let mut model = fixture::column_with_reversible_girders(column::column_model(false, 0.0), 2, 3);
+    for height_mm in [600.0, 500.0] {
+        for node in &mut model.nodes[1..] {
+            if (0.0..=1500.0).contains(&node.coord[2]) && node.coord[2] > 0.0 {
+                node.coord[2] = height_mm;
+            }
+        }
+        let force = [-100_000.0, 100_000.0, 0.0, 0.0, 0.0, 0.0];
+        let response = [(
+            COLUMN,
+            MemberForces {
+                at: [0.0, 0.5, 1.0].map(|x| (x, force)).to_vec(),
+            },
+        )];
+        for method in [QdMethod::Qd1, QdMethod::Min] {
+            let rows = run_member_design_checks(
+                &model,
+                &response,
+                &[],
+                &MemberDesignCheckOptions {
+                    term: LoadTerm::Short,
+                    qd_method: method,
+                    long_member_forces: Some(&response),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .member_checks
+            .into_iter()
+            .filter_map(|(id, _, row)| (id == COLUMN).then_some(row))
+            .collect::<Vec<_>>();
+            assert!(shear_component(&rows).is_none(), "{height_mm}: {rows:?}");
+            assert!(
+                rows.iter()
+                    .any(|row| matches!(row, CheckOutcome::Skipped { reason }
+                if reason.contains("正の長さの柱区間がありません"))),
+                "{height_mm}: {rows:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn only_the_slit_at_the_examined_column_removes_the_wall_hold() {
+    use sepika_core::ids::WallPlateId;
+    use sepika_core::model::{WallOpening, WallPlate, WallSlit};
+
+    let mut model = fixture::column_with_reversible_girders(column::column_model(false, 0.0), 2, 3);
+    let mut side_column = model.elements[COLUMN.index()].clone();
+    side_column.id = ElemId(model.elements.len() as u32);
+    side_column.nodes = [NodeId(7), NodeId(2)].into_iter().collect();
+    model.elements.push(side_column);
+    let wall_section_id = SectionId(model.sections.len() as u32);
+    let mut section = SectionShape::RcWall {
+        thickness: 150.0,
+        pwh_ratio: None,
+        pwv_ratio: None,
+        ps: 0.0025,
+    }
+    .to_section(wall_section_id, "開口付きRC壁版".into());
+    section.frame_use = Some(FrameSectionUse::Wall);
+    section.material = model.sections[0].material;
+    section.rebar_material = Some(REBAR);
+    model.sections.push(section);
+    let plate = model.add_enclosed_wall_plate_from_nodes(
+        &[NodeId(0), NodeId(7), NodeId(2), NodeId(1)],
+        WallPlate {
+            id: WallPlateId(0),
+            section: Some(wall_section_id),
+            dl_support: None,
+            self_weight_shares: Vec::new(),
+            opening_area: 0.0,
+            opening_weight: 0.0,
+            openings: vec![WallOpening {
+                width: 2000.0,
+                height: 500.0,
+                offset: Some([1000.0, 500.0]),
+            }],
+            loads: Vec::new(),
+            slit: WallSlit::default(),
+        },
+    );
+    let sides = model
+        .wall_plate(plate)
+        .unwrap()
+        .column_face_nodes(&model)
+        .unwrap();
+    let target = sides.iter().position(|&n| n == NodeId(0)).unwrap();
+    let force = [-100_000.0, 100_000.0, 0.0, 0.0, 0.0, 0.0];
+    for cut in [None, Some(1 - target), Some(target)] {
+        model.wall_plates[plate.index()].slit.column_face = [0, 1].map(|side| Some(side) == cut);
+        let qd1 = check(&model, QdMethod::Qd1, Some(force[0]), force);
+        if cut == Some(target) {
+            assert!(shear_component(&qd1).is_some(), "{qd1:?}");
+        } else {
+            assert!(shear_component(&qd1).is_none(), "{qd1:?}");
+            assert!(
+                qd1.iter()
+                    .any(|row| matches!(row, CheckOutcome::Skipped { reason }
+                if reason.contains("壁版 ID 0") && reason.contains("内法高さ"))),
+                "{qd1:?}"
+            );
+            let min = check(&model, QdMethod::Min, Some(force[0]), force);
+            let qd2 = shear_component(&min).unwrap();
+            assert!(qd2.detail.contains("式(15.9)") && qd2.detail.contains("壁版 ID 0"));
+            assert_near(
+                qd2.ratio,
+                150_000.0 / reference::COLUMN_ALLOWABLE_SHEAR_N,
+                1e-12,
+            );
+        }
+    }
 }
 
 #[test]
@@ -260,7 +646,7 @@ fn qd1_excludes_slab_supported_girder_yield_without_changing_qd2() {
                 .unwrap()
                 .detail;
             let adopted_n = if method == QdMethod::Qd1 {
-                slab_n
+                slab_n * height_mm / if continuous { 900.0 } else { 1400.0 }
             } else {
                 1500.0
             };
@@ -275,14 +661,18 @@ fn qd1_excludes_slab_supported_girder_yield_without_changing_qd2() {
             assert!(!detail.contains("Qz方向"), "{detail}");
         }
         assert_eq!(bare_qd2, qd2(&model));
-        let absent_end = check(&model, QdMethod::Qd1, Some(-100_000.0), forces);
-        assert!(
-            absent_end.iter().any(|outcome| matches!(
-                outcome, CheckOutcome::Skipped { reason }
-                    if reason.contains("Qy方向") && reason.contains("柱端の重力参照軸力が不足")
-            )),
-            "{absent_end:?}"
-        );
+        let absent_end = check_stations(&model, QdMethod::Qd1, Some(-100_000.0), forces, &[0.5]);
+        if continuous {
+            assert!(shear_component(&absent_end).is_some(), "{absent_end:?}");
+        } else {
+            assert!(
+                absent_end.iter().any(|outcome| matches!(
+                    outcome, CheckOutcome::Skipped { reason }
+                        if reason.contains("柱端の重力参照軸力が不足")
+                )),
+                "{absent_end:?}"
+            );
+        }
         let mut bending_ng = forces;
         bending_ng[5] = 300e6;
         let rows = check(&model, QdMethod::Qd1, Some(-100_000.0), bending_ng);
@@ -646,8 +1036,8 @@ fn qd1_issue1970_applies_end_conditions_to_a_skew_girder_outside_the_plan_assign
 }
 
 #[test]
-fn qd1_issue1970_does_not_use_seismic_response_if_gravity_is_requested_but_column_is_missing() {
-    let mut model = fixture::column_with_reversible_girders(column::column_model(false, 0.0), 2, 4);
+fn missing_gravity_holds_qd_and_preserves_independent_bending_failure() {
+    let model = fixture::column_with_reversible_girders(column::column_model(false, 0.0), 2, 4);
     let force = [-100_000.0, 1_000_000.0, 400_000.0, 0.0, 0.0, 300e6];
     let response = [(
         COLUMN,
@@ -656,130 +1046,98 @@ fn qd1_issue1970_does_not_use_seismic_response_if_gravity_is_requested_but_colum
         },
     )];
     let other_gravity = [(fixture::GIRDER, response[0].1.clone())];
-    let check_missing = |model: &Model, qd_method, long_member_forces| {
-        run_member_design_checks(
-            model,
-            &response,
-            &[],
-            &MemberDesignCheckOptions {
-                term: LoadTerm::Short,
-                qd_method,
-                long_member_forces,
-                ..Default::default()
-            },
-        )
-        .unwrap()
-        .member_checks
-        .into_iter()
-        .filter_map(|(elem, pos, row)| (elem == COLUMN && pos == 0.5).then_some(row))
-        .collect::<Vec<_>>()
-    };
-
-    let no_reference_requested = check_missing(&model, QdMethod::Qd1, None);
-    let qd2 = check_missing(&model, QdMethod::Qd2, Some(&[]));
-    let standard_missing = check_missing(&model, QdMethod::Qd1, Some(&[]));
-    model.elements[fixture::GIRDER.index()]
-        .local_axis
-        .ref_vector = [0.0, 1.0, 0.0];
-    assert_eq!(
-        no_reference_requested,
-        check_missing(&model, QdMethod::Qd1, None)
-    );
-    assert_eq!(qd2, check_missing(&model, QdMethod::Qd2, Some(&[])));
-    assert_eq!(no_reference_requested, standard_missing);
-
-    let mut wrong_connected_rebar = model.clone();
-    wrong_connected_rebar.sections[GIRDER_SECTION.index()].rebar_material =
-        Some(fixture::WRONG_REBAR);
-    for model in [&model, &wrong_connected_rebar] {
-        for method in [QdMethod::Qd1, QdMethod::Min] {
-            for gravity in [&[][..], &other_gravity[..]] {
-                let rows = check_missing(model, method, Some(gravity));
-                assert!(
-                    rows.iter().any(|row| matches!(
-                        row,
-                        CheckOutcome::Skipped { reason }
-                            if reason.contains("Qy方向の柱頭")
-                                && reason.contains("検討曲げ軸の対応")
-                                && reason.contains("柱端の重力参照軸力が不足")
-                                && !reason.contains("Qz方向")
-                    )),
-                    "{rows:?}"
-                );
-                let checked = rows
-                    .iter()
-                    .find_map(|row| match row {
-                        CheckOutcome::Checked(result) => Some(result),
-                        _ => None,
-                    })
-                    .expect("独立した軸力・曲げの不適合");
-                assert!(checked
-                    .components
-                    .iter()
-                    .any(|c| c.kind == CheckKind::AxialBending && c.ratio > 1.0));
-                let shear = checked
-                    .components
-                    .iter()
-                    .find(|c| c.kind == CheckKind::Shear)
-                    .unwrap();
-                assert_near(shear.ratio, 400_000.0 / 214_801.725_030_993, 1e-14);
-            }
-        }
-    }
-}
-
-#[test]
-fn qd1_issue1970_unconfirmed_axis_without_end_axial_is_incomplete_only_for_that_direction() {
-    let mut standard = yielding_head_model();
-    let forces = [-100_000.0, 1000.0, 1000.0, 0.0, 0.0, 0.0];
-    let stations = &[0.0, 0.5, 1.0];
-    let qd2 = check_stations(&standard, QdMethod::Qd2, Some(-100_000.0), forces, stations);
-    standard.elements[fixture::GIRDER.index()]
-        .local_axis
-        .ref_vector = [0.0, 1.0, 0.0];
-    assert_eq!(
-        qd2,
-        check_stations(&standard, QdMethod::Qd2, Some(-100_000.0), forces, stations)
-    );
-    for face_i in [None, Some(750.0), Some(f64::INFINITY)] {
-        let mut no_clear_span = standard.clone();
-        no_clear_span.elements[COLUMN.index()].rigid_zone.face_i = face_i;
-        no_clear_span.elements[COLUMN.index()].rigid_zone.face_j = Some(750.0);
-        for method in [QdMethod::Qd1, QdMethod::Min] {
-            let rows = check_stations(&no_clear_span, method, Some(-100_000.0), forces, stations);
+    let response_faces = uniform_column_faces(&model, force);
+    for method in [QdMethod::Qd1, QdMethod::Min] {
+        for (gravity, gravity_error) in [
+            (Some(&[][..]), None),
+            (Some(&other_gravity[..]), None),
+            (None, Some("採用荷重ケースの重力参照がありません")),
+        ] {
+            let rows = run_member_design_checks(
+                &model,
+                &response,
+                &[],
+                &MemberDesignCheckOptions {
+                    term: LoadTerm::Short,
+                    qd_method: method,
+                    long_member_forces: gravity,
+                    rc_column_gravity_error: gravity_error,
+                    rc_column_face_forces: &response_faces,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .member_checks
+            .into_iter()
+            .filter_map(|(id, pos, row)| (id == COLUMN && pos == 0.5).then_some(row))
+            .collect::<Vec<_>>();
+            assert!(shear_component(&rows).is_none(), "{rows:?}");
             assert!(
-                rows.iter().any(|row| matches!(
-                    row, CheckOutcome::Skipped { reason }
-                        if reason.contains("Qy方向") && reason.contains("柱の内法高さ")
-                            && !reason.contains("Qz方向")
+                rows.iter().any(|row| matches!(row,
+                    CheckOutcome::Skipped { reason } if reason.contains("柱端の重力参照軸力が不足")
+                )),
+                "{rows:?}"
+            );
+            assert!(
+                rows.iter().any(|row| matches!(row,
+                    CheckOutcome::Checked(result) if result.components.iter().any(
+                        |c| c.kind == CheckKind::AxialBending && c.ratio > 1.0
+                    )
                 )),
                 "{rows:?}"
             );
         }
     }
-    assert_strong_qd1_demand(&standard, reference::THREE_BAR_COLUMN_ENDS_QD1_N);
+}
 
-    for method in [QdMethod::Qd1, QdMethod::Min] {
-        let mut axial_bending_ng = forces;
-        axial_bending_ng[5] = 300e6;
-        let rows = check(&standard, method, Some(-100_000.0), axial_bending_ng);
+#[test]
+fn inconsistent_girder_faces_hold_qd1_but_do_not_prevent_the_independent_qd2() {
+    let mut model = yielding_head_model();
+    model.elements[fixture::GIRDER.index()]
+        .local_axis
+        .ref_vector = [0.0, 1.0, 0.0];
+    let force = [-100_000.0, 100_000.0, 0.0, 0.0, 0.0, 300e6];
+    let qd1 = check(&model, QdMethod::Qd1, Some(-100_000.0), force);
+    assert!(shear_component(&qd1).is_none(), "{qd1:?}");
+    assert!(qd1.iter().any(|row| matches!(row,
+        CheckOutcome::Skipped { reason } if reason.contains("内法高さ") && reason.contains("位置が異なります")
+    )), "{qd1:?}");
+    for rows in [&qd1, &check(&model, QdMethod::Min, Some(-100_000.0), force)] {
         assert!(
-            rows.iter().any(|row| matches!(
-                row, CheckOutcome::Skipped { reason }
-                    if reason.contains("Qy方向の柱頭")
-                        && reason.contains("検討曲げ軸の対応")
-                        && reason.contains("柱端の重力参照軸力が不足")
-                        && !reason.contains("Qz方向")
+            rows.iter().any(|row| matches!(row,
+                CheckOutcome::Checked(result) if result.components.iter().any(
+                    |c| c.kind == CheckKind::AxialBending && c.ratio > 1.0
+                )
             )),
             "{rows:?}"
         );
-        assert!(rows.iter().any(|row| matches!(
-            row, CheckOutcome::Checked(result)
-                if result.components.iter().any(|c| c.kind == CheckKind::AxialBending && c.ratio > 1.0)
-        )), "{rows:?}");
     }
+    let min = check(&model, QdMethod::Min, Some(-100_000.0), force);
+    let shear = shear_component(&min).unwrap();
+    assert!(shear.detail.contains("式(15.9)"), "{shear:?}");
+    assert_near(
+        shear.ratio,
+        150_000.0 / reference::COLUMN_ALLOWABLE_SHEAR_N,
+        1e-12,
+    );
 }
 
+#[test]
+fn minimum_does_not_switch_the_direction_with_an_independent_girder_input_error() {
+    let mut model = fixture::column_with_girder(column::column_model(false, 0.0));
+    model.elements[COLUMN.index()].rigid_zone.face_i = None;
+    let forces = [-100_000.0, 1_000_000.0, 300_000.0, 0.0, 0.0, 0.0];
+    let rows = check(&model, QdMethod::Min, Some(forces[0]), forces);
+    let shear = shear_component(&rows).unwrap_or_else(|| panic!("{rows:?}"));
+    assert_near(shear.ratio, 450_000.0 / 214_801.725_030_993, 1e-12);
+    assert!(shear.detail.contains("式(15.9)"), "{shear:?}");
+    assert!(
+        rows.iter()
+            .any(|row| matches!(row, CheckOutcome::Skipped { reason }
+        if reason.contains("Qy 方向") && reason.contains("主筋材料"))),
+        "{rows:?}"
+    );
+}
 #[test]
 fn qd1_issue1970_does_not_use_rebar_of_a_girder_excluded_by_its_axis() {
     let mut model = fixture::column_with_girder(column::column_model(false, 0.0));
@@ -1211,7 +1569,7 @@ fn column_qd1_by_direction(model: &Model, n: [f64; 2], clear_height_mm: f64) -> 
 }
 
 #[test]
-fn qd1_short_column_with_pinned_girder_fails_while_rigid_connection_passes() {
+fn qd1_short_column_uses_the_girder_face_for_both_connection_types() {
     // 節点平衡と曲げ・せん断たわみから求めた軸力・梁端曲げを使う独立計算。
     for (condition, n, m, qd1, ratio, pass) in [
         (
@@ -1219,7 +1577,7 @@ fn qd1_short_column_with_pinned_girder_fails_while_rigid_connection_passes() {
             -99_875.610_048,
             0.0,
             [283_833.701_898, 189_222.467_932],
-            1.051_121_033_179,
+            1.401_494_710_905,
             false,
         ),
         (
@@ -1227,8 +1585,8 @@ fn qd1_short_column_with_pinned_girder_fails_while_rigid_connection_passes() {
             -99_603.727_165,
             737_683.966,
             [221_156.702_790, 189_134.978_905],
-            0.880_509_590_310,
-            true,
+            1.174_012_787_080,
+            false,
         ),
     ] {
         for connected_end in [0, 1] {
@@ -1808,9 +2166,19 @@ fn invalid_girder_rebar_category_blocks_only_its_assigned_column_shear_direction
         let demand = [-100_000.0, 1000.0, 1000.0, 0.0, 0.0, 0.0];
         for method in [QdMethod::Qd1, QdMethod::Min] {
             let rows = check(&model, method, Some(demand[0]), demand);
-            let [CheckOutcome::Skipped { reason }] = &rows[..] else {
-                panic!("{rows:?}");
-            };
+            let reason = rows
+                .iter()
+                .find_map(|row| match row {
+                    CheckOutcome::Skipped { reason } => Some(reason),
+                    CheckOutcome::Checked(result) => {
+                        assert!(
+                            result.components.iter().all(|c| c.ratio > 1.0),
+                            "{result:?}"
+                        );
+                        None
+                    }
+                })
+                .unwrap_or_else(|| panic!("{rows:?}"));
             for expected in [
                 &format!("RC柱 ID {} の {axis} 方向", COLUMN.0),
                 &format!("大梁 ID {}", fixture::GIRDER.0),
@@ -1835,8 +2203,8 @@ fn invalid_girder_rebar_category_blocks_only_its_assigned_column_shear_direction
         ] {
             let rows = check(&model, method, gravity, demand);
             assert!(
-                matches!(&rows[..], [CheckOutcome::Checked(result)] if result.ok()
-                    && result.components.iter().any(|c| c.kind == CheckKind::Shear && c.ratio > 0.0)),
+                matches!(&rows[..], [CheckOutcome::Checked(result)]
+                    if result.components.iter().any(|c| c.kind == CheckKind::Shear && c.ratio > 0.0)),
                 "{rows:?}"
             );
             match (method, gravity) {
