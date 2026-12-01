@@ -258,6 +258,8 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0192](0192-rc-column-qd1-clear-height.md) | accepted | RC柱の短期地震時QD1は確認できた内法高さを使う |
 | [0193](0193-rc-column-long-term-shear-at-design-sections.md) | accepted | RC柱の長期せん断も指定断面で検定する |
 | [0194](0194-secondary-member-design-check-sections.md) | accepted | 二次部材の断面検定は両端と中央に限る |
+| [0195](0195-steel-column-lateral-buckling-reference-value.md) | superseded by ADR-0196 | H形鋼柱の横座屈で曲げ分布が未確認の場合は参考計算とする |
+| [0196](0196-steel-column-lateral-buckling-default-c.md) | accepted | H形鋼柱の横座屈修正係数が求まらない場合は C=1.0 で算定する |
 
 ## 規約
 

@@ -665,6 +665,7 @@ pub struct SteelDesign;
 #[derive(Clone, Copy)]
 pub(crate) struct StaticColumnSectionCheck {
     pub(crate) parameters: Option<(f64, f64)>,
+    pub(crate) assumed_c: bool,
     pub(crate) zero_shear_limit: bool,
     pub(crate) weak_shear_disagreement: bool,
     pub(crate) independent_stress_available: bool,
@@ -1275,7 +1276,30 @@ impl SteelDesign {
                 }),
             )
             .map(|allowables| {
-                column::check_column(forces, sec, ctx, allowables, lambda, &lateral_buckling)
+                let mut outcome =
+                    column::check_column(forces, sec, ctx, allowables, lambda, &lateral_buckling);
+                if forces.mz != 0.0
+                    && matches!(
+                        lateral_buckling,
+                        column::ColumnLateralBuckling::Confirmed(_)
+                    )
+                    && static_column
+                        .is_some_and(|scope| scope.assumed_c && scope.parameters.is_some())
+                {
+                    if let CheckOutcome::Checked(result) = &mut outcome {
+                        if let Some(component) = result
+                            .components
+                            .iter_mut()
+                            .find(|c| c.kind == CheckKind::AxialBending)
+                        {
+                            result.basis.push('。');
+                            result.basis.push_str(crate::STEEL_COLUMN_ASSUMED_C);
+                            component.detail.push('。');
+                            component.detail.push_str(crate::STEEL_COLUMN_ASSUMED_C);
+                        }
+                    }
+                }
+                outcome
             }),
             MemberKind::Brace => Ok(CheckOutcome::Checked(brace::check_brace(
                 forces, sec, mat, ctx, f, term, lambda,

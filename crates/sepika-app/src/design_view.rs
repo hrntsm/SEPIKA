@@ -510,7 +510,10 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                 }
             });
             row.col(|ui| {
-                if r.detail.is_empty() {
+                if let Some(note) = r.components.iter().find_map(|c| c.steel_column_assumed_c()) {
+                    ui.label(note)
+                        .on_hover_text(format!("{}\n{}", r.basis, r.detail));
+                } else if r.detail.is_empty() {
                     crate::table_util::text_cell(ui, &r.basis);
                 } else {
                     ui.label(&r.basis).on_hover_text(&r.detail);

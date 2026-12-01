@@ -107,6 +107,7 @@ struct ExactBending {
     length_mm: BigRational,
     end_moments_nmm: [BigRational; 2],
     candidates: Vec<ExactBendingCandidate>,
+    stationary: Vec<StationaryMoment>,
     flat_ranges: Vec<([f64; 2], BigRational)>,
     shear_extrema_n: [BigRational; 2],
 }
@@ -114,6 +115,56 @@ struct ExactBending {
 struct ExactBendingCandidate {
     x: BigRational,
     mz: BigRational,
+}
+
+struct StationaryMoment {
+    interval_mm: [f64; 2],
+    root_center_mm: BigRational,
+    root_scale: BigRational,
+    discriminant: BigRational,
+    moment_offset_nmm: BigRational,
+    moment_slope_n: BigRational,
+}
+
+impl StationaryMoment {
+    fn linear_sign(&self, offset: &BigRational, slope: &BigRational) -> Ordering {
+        let a = offset + slope * &self.root_center_mm;
+        let b = slope * &self.root_scale;
+        let zero = BigRational::zero();
+        let sign_a = a.cmp(&zero);
+        let sign_b = b.cmp(&zero);
+        if b.is_zero() || self.discriminant.is_zero() || sign_a == sign_b {
+            return sign_a;
+        }
+        if a.is_zero() {
+            return sign_b;
+        }
+        match (&a * &a).cmp(&(&b * &b * &self.discriminant)) {
+            Ordering::Greater => sign_a,
+            Ordering::Less => sign_b,
+            Ordering::Equal => Ordering::Equal,
+        }
+    }
+
+    fn moment_cmp(&self, value_nmm: &BigRational) -> Ordering {
+        self.linear_sign(&(&self.moment_offset_nmm - value_nmm), &self.moment_slope_n)
+    }
+
+    fn position_mm(&self) -> Result<f64, ExactSpanError> {
+        let origin_mm = rational(self.interval_mm[0])?;
+        let mut lo = BigRational::zero();
+        let mut hi = rational(self.interval_mm[1])? - &origin_mm;
+        let one = integer(1);
+        for _ in 0..64 {
+            let mid = (&lo + &hi) / integer(2);
+            match self.linear_sign(&-&mid, &one) {
+                Ordering::Less => hi = mid,
+                Ordering::Greater => lo = mid,
+                Ordering::Equal => return finite(&(origin_mm + mid)),
+            }
+        }
+        finite(&(origin_mm + (&lo + &hi) / integer(2)))
+    }
 }
 
 impl ExactBending {
@@ -131,12 +182,34 @@ impl ExactBending {
     }
 
     fn interior_maximum(&self) -> bool {
-        let maximum = self.absolute_maximum();
-        !maximum.is_zero()
-            && self
-                .candidates
-                .iter()
-                .any(|cut| !cut.x.is_zero() && cut.x != self.length_mm && cut.mz.abs() == maximum)
+        self.interior_section().is_some() || self.interior_stationary().is_some()
+    }
+
+    fn interior_section(&self) -> Option<&ExactBendingCandidate> {
+        let end_max = self.end_moments_nmm[0]
+            .abs()
+            .max(self.end_moments_nmm[1].abs());
+        self.candidates.iter().find(|cut| {
+            !cut.x.is_zero()
+                && cut.x != self.length_mm
+                && !cut.mz.is_zero()
+                && cut.mz.abs() >= end_max
+        })
+    }
+
+    fn interior_stationary(&self) -> Option<&StationaryMoment> {
+        let end_max = self.end_moments_nmm[0]
+            .abs()
+            .max(self.end_moments_nmm[1].abs());
+        let end_min = -&end_max;
+        self.stationary.iter().find(|point| {
+            if end_max.is_zero() {
+                point.moment_cmp(&end_max) != Ordering::Equal
+            } else {
+                point.moment_cmp(&end_max) != Ordering::Less
+                    || point.moment_cmp(&end_min) != Ordering::Greater
+            }
+        })
     }
 
     fn end_moments(&self) -> Result<[f64; 2], ExactSpanError> {
@@ -237,9 +310,14 @@ impl StrongBendingResponse<'_> {
     }
 
     fn exact_bending(&self) -> Result<ExactBending, ExactSpanError> {
+        self.exact_bending_for(false)
+    }
+
+    fn exact_bending_for(&self, varying: bool) -> Result<ExactBending, ExactSpanError> {
         self.exact_bending_from(
             rational(self.response.node_force_local[1])?,
             rational(-self.response.node_force_local[5])?,
+            varying,
         )
     }
 
@@ -247,6 +325,7 @@ impl StrongBendingResponse<'_> {
         &self,
         mut shear_n: BigRational,
         mut moment_nmm: BigRational,
+        varying: bool,
     ) -> Result<ExactBending, ExactSpanError> {
         let length_mm = rational(self.length_mm)?;
         let i_moment_nmm = moment_nmm.clone();
@@ -255,6 +334,7 @@ impl StrongBendingResponse<'_> {
             mz: moment_nmm.clone(),
         }];
         let mut flat_ranges = Vec::new();
+        let mut stationary = Vec::new();
         let mut shear_extrema_n = None;
         let two = integer(2);
         for (lo, hi) in self.load_intervals() {
@@ -264,10 +344,50 @@ impl StrongBendingResponse<'_> {
             let ExactLoadProfile {
                 point_n,
                 intensity_n_per_mm,
-                ..
-            } = self.strong_load_profile(lo, hi)?;
+                intensity_gradient,
+            } = if varying {
+                ExactLoadProfile::new(&self.strong_loads, lo, hi)?
+            } else {
+                self.strong_load_profile(lo, hi)?
+            };
             shear_n += point_n;
-            if intensity_n_per_mm.is_zero() {
+            let quadratic = intensity_gradient / &two;
+            let mut vertex_shear_n = None;
+            if !quadratic.is_zero() {
+                let root_center_mm = -&intensity_n_per_mm / (&two * &quadratic);
+                if root_center_mm.is_positive() && root_center_mm < width_mm {
+                    vertex_shear_n = Some(&shear_n + &intensity_n_per_mm * &root_center_mm / &two);
+                }
+                let discriminant =
+                    &intensity_n_per_mm * &intensity_n_per_mm - integer(4) * &quadratic * &shear_n;
+                if !discriminant.is_negative() {
+                    let six_a = integer(6) * &quadratic;
+                    let moment_offset_nmm = &moment_nmm - &intensity_n_per_mm * &shear_n / &six_a;
+                    let moment_slope_n = &shear_n * &two / integer(3)
+                        - &intensity_n_per_mm * &intensity_n_per_mm / &six_a;
+                    let root_scale = integer(1) / (&two * quadratic.abs());
+                    for scale in [-&root_scale, root_scale] {
+                        let point = StationaryMoment {
+                            interval_mm: [lo, hi],
+                            root_center_mm: root_center_mm.clone(),
+                            root_scale: scale,
+                            discriminant: discriminant.clone(),
+                            moment_offset_nmm: moment_offset_nmm.clone(),
+                            moment_slope_n: moment_slope_n.clone(),
+                        };
+                        let one = integer(1);
+                        // 丸めた座標から所属区間を判定すると、集中荷重を挟む別の切断側に置き換わり得る。
+                        if point.linear_sign(&BigRational::zero(), &one) == Ordering::Greater
+                            && point.linear_sign(&-&width_mm, &one) == Ordering::Less
+                        {
+                            stationary.push(point);
+                        }
+                        if discriminant.is_zero() {
+                            break;
+                        }
+                    }
+                }
+            } else if intensity_n_per_mm.is_zero() {
                 if shear_n.is_zero() {
                     flat_ranges.push(([lo, hi], moment_nmm.abs()));
                     candidates.push(ExactBendingCandidate {
@@ -285,11 +405,12 @@ impl StrongBendingResponse<'_> {
                     });
                 }
             }
+            let quadratic_increment_n = quadratic * &width_mm * &width_mm;
             let shear_increment_n = intensity_n_per_mm * &width_mm;
-            let end_shear_n = &shear_n + &shear_increment_n;
+            let end_shear_n = &shear_n + &shear_increment_n + &quadratic_increment_n;
             let [min_shear_n, max_shear_n] =
                 shear_extrema_n.get_or_insert_with(|| [shear_n.clone(), shear_n.clone()]);
-            for qy in [&shear_n, &end_shear_n] {
+            for qy in [&shear_n, &end_shear_n].into_iter().chain(&vertex_shear_n) {
                 if qy < min_shear_n {
                     *min_shear_n = qy.clone();
                 }
@@ -297,7 +418,9 @@ impl StrongBendingResponse<'_> {
                     *max_shear_n = qy.clone();
                 }
             }
-            moment_nmm += (&shear_n + &shear_increment_n / &two) * width_mm;
+            moment_nmm +=
+                (&shear_n + &shear_increment_n / &two + quadratic_increment_n / integer(3))
+                    * width_mm;
             candidates.push(ExactBendingCandidate {
                 x: hi_mm,
                 mz: moment_nmm.clone(),
@@ -309,6 +432,7 @@ impl StrongBendingResponse<'_> {
             length_mm,
             end_moments_nmm: [i_moment_nmm, moment_nmm],
             candidates,
+            stationary,
             flat_ranges,
             shear_extrema_n: shear_extrema_n.ok_or(ExactSpanError::Unconfirmed)?,
         })
@@ -445,7 +569,7 @@ impl StrongBendingResponse<'_> {
                 continue;
             }
             let dm = dm - &x * &dq;
-            let alternative = self.exact_bending_from(&origin_qy + dq, i + dm)?;
+            let alternative = self.exact_bending_from(&origin_qy + dq, i + dm, true)?;
             if alternative.interior_maximum() != interior
                 || !interior
                     && (!alternative.monotonic()
@@ -474,17 +598,18 @@ impl StrongBendingResponse<'_> {
             monotonic,
             interior_maximum,
             has_strong_bending,
+            interior_witness,
             mut candidates,
             compression_at_zero_crossing_n,
         ) = if partial && !moment_recoverable {
             let mut boundaries = vec![(BigRational::zero(), None)];
             for (lo, hi) in self.load_intervals() {
-                self.strong_load_profile(lo, hi)?;
+                ExactLoadProfile::new(&self.strong_loads, lo, hi)?;
                 boundaries.push((rational(hi)?, None));
             }
-            ([f64::NAN; 2], false, false, false, boundaries, None)
+            ([f64::NAN; 2], false, false, false, None, boundaries, None)
         } else {
-            let bending = self.exact_bending()?;
+            let bending = self.exact_bending_for(true)?;
             let end_moments_nmm = bending.end_moments()?;
             let interior = bending.interior_maximum();
             let strong_cuts_confirmed = self
@@ -503,11 +628,24 @@ impl StrongBendingResponse<'_> {
                 .into_iter()
                 .chain(saved_compression)
                 .reduce(f64::min);
+            let interior_witness = if agrees && interior {
+                if let Some(point) = bending.interior_stationary() {
+                    Some((point.position_mm()?, Some(point.interval_mm)))
+                } else {
+                    bending
+                        .interior_section()
+                        .map(|cut| finite(&cut.x).map(|x| (x, None)))
+                        .transpose()?
+                }
+            } else {
+                None
+            };
             (
                 end_moments_nmm,
                 monotonic && agrees,
                 interior && agrees,
-                !bending.absolute_maximum().is_zero(),
+                interior || !bending.absolute_maximum().is_zero(),
+                interior_witness,
                 bending
                     .candidates
                     .into_iter()
@@ -603,6 +741,7 @@ impl StrongBendingResponse<'_> {
             monotonic,
             interior_maximum,
             has_strong_bending,
+            interior_witness,
             compression_at_zero_crossing_n,
             sections,
             combination_issue: issue,

@@ -75,6 +75,8 @@ pub(super) fn check(
     let mut span_reason = None;
     let mut span_description = None;
     let mut saved_parameters = None;
+    let mut assumed_c = false;
+    let unclassified = "補剛区間の強軸曲げの単調変化または区間内部の絶対値最大を確認できません";
     let parameters = match &recovered {
         Ok((span, _)) if no_strong_bending || duplicate => {
             span_reason = span.combination_issue.map(str::to_owned);
@@ -84,20 +86,35 @@ pub(super) fn check(
             let length_mm = dist(axes[0], axes[1]);
             let interval = format!("実材軸の補剛区間 [0, {length_mm:.3}] mm");
             let verified = support_interval(model, elem, ctx, *axes, length_mm).and_then(|()| {
-                column_span_parameters(span.interior_maximum, span.monotonic, span.end_moments_nmm)
-                    .ok_or("保存断面力と回復断面力の両方で、符号付き強軸曲げの単調変化または区間内部の絶対値最大を確認できません")
+                if let Some(parameters) = column_span_parameters(
+                    span.interior_maximum,
+                    span.monotonic,
+                    span.end_moments_nmm,
+                ) {
+                    Ok(parameters)
+                } else if !partial_recovery {
+                    assumed_c = true;
+                    Ok((1.0, 0.3))
+                } else {
+                    Err(unclassified)
+                }
             });
             span_description = Some(match verified {
+                Ok(_) if assumed_c => interval,
                 Ok((c, p_lambda_b)) => {
                     saved_parameters = saved_monotonic_parameters(span)
                         .filter(|alternative| *alternative != (c, p_lambda_b));
                     let [i, j] = span.end_moments_nmm.map(|moment| moment / 1e6);
                     let distribution = if span.interior_maximum {
-                        "区間内部に絶対値最大"
+                        match span.interior_witness {
+                            Some((x, Some([lo, hi]))) => format!("区間内部に絶対値最大（根拠 x≈{x:.6} mm、荷重区間 ({lo}, {hi}) mm の内部）"),
+                            Some((x, None)) => format!("区間内部に絶対値最大（根拠 x≈{x:.6} mm）"),
+                            None => "区間内部に絶対値最大".into(),
+                        }
                     } else if saved_parameters.is_some() {
-                        "符号付き曲げが単調、回復端部比の係数"
+                        "符号付き曲げが単調、回復端部比の係数".into()
                     } else {
-                        "符号付き曲げが単調"
+                        "符号付き曲げが単調".into()
                     };
                     let ignored_direct = if ctx
                         .steel_attr
@@ -131,6 +148,7 @@ pub(super) fn check(
 
     let section_scope = StaticColumnSectionCheck {
         parameters,
+        assumed_c,
         zero_shear_limit: false,
         weak_shear_disagreement: false,
         independent_stress_available: recovered.is_ok(),
@@ -193,12 +211,21 @@ pub(super) fn check(
             f.n / 1e3,
             f.mz / 1e6,
         );
-        let detail = match &span_description {
+        let mut detail = match &span_description {
             Some(description) => format!("{location}。{description}"),
             None => location,
         };
         match &mut outcome {
             CheckOutcome::Checked(result) => {
+                if result
+                    .components
+                    .iter()
+                    .any(|c| c.steel_column_assumed_c().is_some())
+                {
+                    detail.push_str(&format!(
+                        "。{unclassified}。Cを算定できないためC=1.0、pλb=0.3を仮定"
+                    ));
+                }
                 if !result.detail.is_empty() {
                     result.detail.push('。');
                 }

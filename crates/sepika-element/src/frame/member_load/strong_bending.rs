@@ -49,12 +49,15 @@ pub struct FrameStaticStrongBending {
     pub monotonic: bool,
     /// 絶対値最大が内部にも存在するならtrue。
     pub interior_maximum: bool,
+    /// 内部最大の根拠となる位置と、せん断零点の場合はその所属荷重区間 [mm]。
+    /// 座標の丸めにかかわらず零点は区間の厳密な内側にある。
+    pub interior_witness: Option<(f64, Option<[f64; 2]>)>,
     /// 区間で非零の強軸曲げを確認した場合にtrue。
     pub has_strong_bending: bool,
     /// 回復または照合済み保存値を起点とする分布で、区間内の曲げゼロ位置に対応する圧縮軸力 [N]。
     /// 軸力・弱軸曲げの区間一定性を確認できない場合には使用しない。
     pub compression_at_zero_crossing_n: Option<f64>,
-    /// 材端、荷重境界、曲げの内部極値を実材軸i端から昇順に返す。集中荷重位置では切断側を区別する。
+    /// 照合した断面を実材軸i端から昇順に返す。集中荷重位置では切断側を区別する。
     pub sections: Vec<FrameStaticBendingSection>,
     /// 軸力の変動、弱軸せん断、引張と二軸曲げの併存で、全区間の組合せを確定できない場合の理由。
     pub combination_issue: Option<&'static str>,
@@ -747,6 +750,90 @@ pub(super) fn quadratic_roots(a: f64, b: f64, c: f64) -> [Option<f64>; 2] {
 mod tests {
     use super::*;
     use sepika_core::ids::ElemId;
+
+    #[test]
+    fn static_shear_can_reverse_twice_with_the_same_sign_at_both_ends() {
+        let load = MemberLoad::manual(
+            ElemId(0),
+            [0.0, 1.0, 0.0],
+            MemberLoadKind::Distributed {
+                a: 0.0,
+                b: 3.0,
+                w1: -3.0,
+                w2: 3.0,
+            },
+        );
+        let forces = MemberForces {
+            at: vec![
+                (0.0, [0.0, 2.0, 0.0, 0.0, 0.0, 0.0]),
+                (1.0, [0.0, 2.0, 0.0, 0.0, 0.0, 1.5]),
+            ],
+        };
+        let span = frame_static_strong_bending(
+            [[0.0; 3], [3.0, 0.0, 0.0]],
+            [0.0, 1.0, 0.0],
+            &[(1.0, &load)],
+            &forces,
+        )
+        .unwrap_or_else(|error| match error {
+            FrameStaticBendingError::Stations(reason)
+            | FrameStaticBendingError::Distribution(reason) => panic!("{reason}"),
+        });
+        // せん断の根は1、2 mm。曲げの絶対値最大は両極値ではなくj端。
+        assert!(!span.monotonic);
+        assert!(!span.interior_maximum);
+        assert_eq!(span.end_moments_nmm, [0.0, 1.5]);
+    }
+
+    #[test]
+    fn static_stationary_point_rounded_to_a_load_boundary_is_not_a_cut() {
+        let loads = [
+            MemberLoadKind::Distributed {
+                a: 2047.0,
+                b: 2048.0,
+                w1: 0.0,
+                w2: -2.0,
+            },
+            MemberLoadKind::Point { a: 2048.0, p: -1.0 },
+        ]
+        .map(|kind| MemberLoad::manual(ElemId(0), [0.0, 1.0, 0.0], kind));
+        let loads = loads.each_ref().map(|load| (1.0, load));
+        let q0 = 1.0_f64.next_down();
+        let delta = q0 - 1.0;
+        let forces = MemberForces {
+            at: [
+                (0.0, q0, 0.0),
+                (0.5, delta, 2048.0 * q0 - 1.0 / 3.0),
+                (1.0, delta - 1.0, 4096.0 * delta - 1.0 / 3.0),
+            ]
+            .map(|(xi, q, m)| (xi, [0.0, q, 0.0, 0.0, 0.0, m]))
+            .to_vec(),
+        };
+        let span = frame_static_strong_bending(
+            [[0.0; 3], [4096.0, 0.0, 0.0]],
+            [0.0, 1.0, 0.0],
+            &loads,
+            &forces,
+        )
+        .unwrap_or_else(|error| match error {
+            FrameStaticBendingError::Stations(reason)
+            | FrameStaticBendingError::Distribution(reason) => panic!("{reason}"),
+        });
+        assert!(span.interior_maximum);
+        // Q=q0−t² の零点は 1 mm 未満だが、全体座標を丸めると荷重点に一致する。
+        assert_eq!(
+            span.interior_witness,
+            Some((2048.0, Some([2047.0, 2048.0])))
+        );
+        let mut cuts = span
+            .sections
+            .iter()
+            .filter(|cut| cut.recovered.x_mm == 2048.0);
+        let cut = &cuts.next().unwrap().recovered;
+        assert_eq!(cut.left[1], delta);
+        assert_eq!(cut.right.as_ref().unwrap().unwrap()[1], delta - 1.0);
+        assert!(cuts.next().is_none());
+    }
 
     #[test]
     fn time_history_confirms_an_exact_off_center_maximum_tied_with_an_end() {

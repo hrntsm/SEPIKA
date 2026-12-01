@@ -196,10 +196,18 @@ pub struct CheckComponent {
 pub(crate) const RC_BEAM_QD1_SLAB_WARNING: &str =
     "スラブ筋の寄与を確認できずQD1に算入していません。設計用せん断力を過小評価する可能性があります";
 
+pub(crate) const STEEL_COLUMN_ASSUMED_C: &str = "C=1.0（仮定）";
+
 /// 通常・終局部材検定の共通の照査範囲。
 pub const MEMBER_TORSION_CHECK_SCOPE: &str = "材軸ねじりとそれを含む組合せは検定対象外";
 
 impl CheckComponent {
+    /// 柱の強軸曲げで横座屈修正係数を仮定した場合に、その注記を返す。
+    pub fn steel_column_assumed_c(&self) -> Option<&'static str> {
+        (self.kind == CheckKind::AxialBending && self.detail.ends_with(STEEL_COLUMN_ASSUMED_C))
+            .then_some(STEEL_COLUMN_ASSUMED_C)
+    }
+
     /// スラブ筋の寄与を未確認としてQD1を算定した場合に警告を返す。
     pub fn rc_beam_qd1_slab_warning(&self) -> Option<&'static str> {
         (self.kind == CheckKind::Shear && self.detail.ends_with(RC_BEAM_QD1_SLAB_WARNING))
