@@ -1,6 +1,6 @@
 # フェース間の外にある材中央は断面検定に用いない
 
-Status: accepted
+Status: partially superseded by ADR-0198（集中荷重点と検定位置が一致する場合の共通規則のみ）
 
 Related: [#1845](https://github.com/hrntsm/SEPIKA/issues/1845)、[ADR 0182](0182-normal-design-check-sections.md)、[ADR 0171](0171-rc-column-real-girder-face.md)
 

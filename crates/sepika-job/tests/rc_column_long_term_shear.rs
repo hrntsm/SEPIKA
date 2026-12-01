@@ -305,9 +305,8 @@ fn 実柱端面の集中荷重では柱区間側を採用する() {
         .forces
         .as_ref()
         .unwrap();
-    assert!(matches!(&i[1], Err(reason) if reason.contains("丸め誤差")));
-    assert!(matches!(&i[5], Err(reason) if reason.contains("丸め誤差")));
-    assert!(i[0].is_ok() && i[2..5].iter().all(Result::is_ok));
+    assert_close(*i[1].as_ref().unwrap(), -92_000.0, 1e-5);
+    assert!(i.iter().all(Result::is_ok));
     assert!(ends[1].as_ref().unwrap().as_ref().unwrap().forces.is_ok());
 }
 
@@ -513,6 +512,7 @@ fn 丸め帯の集中荷重で不明な成分だけ保留して独立な短期qd
     for (axis, ambiguous) in [([0.0, 0.0, 1.0], &[0][..]), (X, &[1, 5][..])] {
         let mut model = model(false, false);
         model.elements[1].local_axis.ref_vector = Y;
+        model.elements[1].end_offsets_mm = [[0.0, 0.0, -1e-14]; 2];
         model.load_cases[0].nodal = vec![NodalLoad::manual(
             NodeId(1),
             [20_000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
@@ -521,7 +521,7 @@ fn 丸め帯の集中荷重で不明な成分だけ保留して独立な短期qd
             COLUMN,
             axis,
             MemberLoadKind::Point {
-                a: 150.0 + 1e-11,
+                a: 150.0,
                 p: 50_000.0,
             },
         )];
@@ -609,7 +609,8 @@ fn 丸め帯の集中荷重で不明な成分だけ保留して独立な短期qd
 fn 長期単独の実面で片方の曲げが未算定でも直交曲げの不適合を残す() {
     let mut model = model(false, false);
     model.elements[1].local_axis.ref_vector = Y;
-    model.load_cases[0].member = vec![point(150.0 + 1e-11, 50_000.0)];
+    model.elements[1].end_offsets_mm = [[0.0, 0.0, -1e-14]; 2];
+    model.load_cases[0].member = vec![point(150.0, 50_000.0)];
     model.load_cases[0].nodal = vec![NodalLoad::manual(
         NodeId(1),
         [0.0, 0.0, 0.0, 150_000_000.0, 0.0, 0.0],
@@ -1604,20 +1605,14 @@ fn 傾斜柱でも正確な柱頭面と一致する集中荷重は柱区間側�
         assert_eq!(face.face.position_mm, 4700.0);
         let forces = face.forces.as_ref().unwrap();
         let rows = check(&model, &response);
-        if a > 4700.0 {
-            assert!(matches!(&forces[0], Err(reason) if reason.contains("丸め誤差")));
-            assert!(rows.iter().any(|(xi, outcome)| *xi == 0.94 && matches!(
-                outcome, CheckOutcome::Skipped { reason } if reason.contains("軸力N") && reason.contains("丸め誤差")
-            )), "{rows:?}");
-        } else {
-            known_axial.push(*forces[0].as_ref().unwrap());
-            assert!(rows.iter().any(|(xi, _)| *xi == 0.94), "{rows:?}");
-            assert!(rows.iter().all(|(xi, outcome)| *xi != 0.94 || !matches!(
-                outcome, CheckOutcome::Skipped { reason } if reason.contains("軸力N") && reason.contains("丸め誤差")
-            )), "{rows:?}");
-        }
+        known_axial.push(*forces[0].as_ref().unwrap());
+        assert!(rows.iter().any(|(xi, _)| *xi == 0.94), "{rows:?}");
+        assert!(rows.iter().all(|(xi, outcome)| *xi != 0.94 || !matches!(
+            outcome, CheckOutcome::Skipped { reason } if reason.contains("軸力N") && reason.contains("丸め誤差")
+        )), "{rows:?}");
     }
     assert_close(known_axial[0] - known_axial[1], 30_000.0, 0.2);
+    assert_close(known_axial[1], known_axial[2], 0.2);
 }
 
 #[test]

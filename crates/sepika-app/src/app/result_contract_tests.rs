@@ -1288,6 +1288,7 @@ fn ovika_preserves_girder_column_face_and_column_end_forces_for_case_and_combina
         })
     };
     let before = saved_forces(&app);
+    let mut j_forces = Vec::new();
     for (row, axial) in &before {
         let (_, [i, j]) = row.iter().find(|(id, _)| *id == girder).unwrap();
         let i = i.as_ref().unwrap();
@@ -1302,7 +1303,9 @@ fn ovika_preserves_girder_column_face_and_column_end_forces_for_case_and_combina
         let j = j.as_ref().unwrap();
         assert_eq!(j.face.position_mm, 5850.0);
         assert_eq!(j.face.columns, [ElemId(1)]);
-        assert!(j.forces.as_ref().unwrap_err().contains("切断側"));
+        let forces = j.forces.as_ref().unwrap();
+        assert!(forces.iter().all(|force| force.is_finite()));
+        j_forces.push(*forces);
         assert_eq!(axial.len(), 2);
         assert!(axial.iter().all(|(_, forces)| {
             forces
@@ -1310,6 +1313,7 @@ fn ovika_preserves_girder_column_face_and_column_end_forces_for_case_and_combina
                 .is_ok_and(|ends| ends.iter().all(|force| *force > 1.0))
         }));
     }
+    assert_eq!(j_forces[1], j_forces[0].map(|value| 2.0 * value));
     let path = std::env::temp_dir().join(format!("sepika-1511-{}.ovika", std::process::id()));
     app.save_project_to(path.clone());
     assert!(

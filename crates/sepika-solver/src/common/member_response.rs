@@ -3,12 +3,13 @@
 use std::collections::HashMap;
 
 use sepika_core::ids::{ElemId, LoadCaseId};
-use sepika_core::model::{ElementData, MemberLoad, Model, RigidZone};
+use sepika_core::model::{ElementData, MemberLoad, MemberLoadKind, Model, RigidZone};
 use sepika_element::behavior::LoadedFrameResponse;
 use sepika_element::frame::beam::MemberForces;
 use sepika_element::frame::member_load::{
-    confirm_frame_recorded_section_cut, frame_strong_bending_intervals, frame_strong_bending_span,
-    FrameStrongBendingSpan, LoadedFrameSection,
+    confirm_frame_recorded_section_cut, frame_point_load_right_forces,
+    frame_strong_bending_intervals, frame_strong_bending_span, FrameStrongBendingSpan,
+    LoadedFrameSection,
 };
 use sepika_element::transform::LocalFrame;
 
@@ -169,6 +170,29 @@ impl<'a> StaticMemberLoads<'a> {
 
     pub fn for_member(&self, id: ElemId) -> &[(f64, &'a MemberLoad)] {
         self.by_member.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// i端側として記録した断面力 [N, N·mm] に、同一検定位置の集中荷重を反映する。
+    /// 検定位置 `xi` は全長比。正味の跳びがなければNone。
+    pub fn point_load_right_forces(
+        &self,
+        elem: &ElementData,
+        xi: f64,
+        left: [f64; 6],
+    ) -> Result<Option<[f64; 6]>, &'static str> {
+        let length_mm = self.model.member_length(elem);
+        let loads = self.for_member(elem.id);
+        let position_mm = xi * length_mm;
+        if !loads.iter().any(|(_, load)| {
+            matches!(load.kind, MemberLoadKind::Point { a, p } if a == position_mm && p != 0.0)
+        }) {
+            return Ok(None);
+        }
+        self.confirm_recorded_section_cut(elem, xi)?;
+        let frame = self
+            .frame(elem, length_mm)
+            .map_err(|_| "部材の実材軸を確認できません")?;
+        frame_point_load_right_forces(&frame, position_mm, loads.iter().copied(), left)
     }
 
     /// 同じ部材・荷重状態と照合済みの断面力から評価位置 ξ の局所断面力 [N, N·mm] を取得する。

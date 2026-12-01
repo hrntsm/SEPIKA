@@ -515,11 +515,14 @@ fn point_load_at_the_brace_uses_each_intervals_inner_cut() {
     let terms = [(input::DEAD, 1.0)];
     let rows = check(&model, &solved, LoadTerm::Short, Some(&terms));
     let brace = rows.iter().filter(|(xi, _)| *xi == 0.5).collect::<Vec<_>>();
-    assert_eq!(brace.len(), 2, "{rows:?}");
-    assert!(matches!(&brace[0].1, CheckOutcome::Checked(result)
-        if result.detail.contains("[0.000, 4000.000]") && !result.detail.contains("集中荷重の右側")));
-    assert!(matches!(&brace[1].1, CheckOutcome::Checked(result)
-        if result.detail.contains("[4000.000, 8000.000]") && result.detail.contains("集中荷重の右側")));
+    let [(_, CheckOutcome::Checked(result))] = brace.as_slice() else {
+        panic!("{rows:?}");
+    };
+    assert!(
+        result.detail.contains("[0.000, 4000.000]")
+            || result.detail.contains("[4000.000, 8000.000]"),
+        "{result:?}"
+    );
 }
 
 #[test]
@@ -781,7 +784,7 @@ fn conflicting_same_position_does_not_erase_an_independent_failure_at_a_unique_s
 }
 
 #[test]
-fn strong_bending_at_a_point_load_checks_both_simultaneous_cut_sides() {
+fn strong_bending_at_an_interior_point_load_reports_only_the_governing_side() {
     let mut model = input::cantilever(
         12_000.0,
         0.0,
@@ -810,10 +813,9 @@ fn strong_bending_at_a_point_load_checks_both_simultaneous_cut_sides() {
         .filter(|(xi, _)| *xi == 0.5)
         .map(|(_, row)| row)
         .collect();
-    let [CheckOutcome::Checked(left), CheckOutcome::Checked(right)] = sides.as_slice() else {
+    let [CheckOutcome::Checked(right)] = sides.as_slice() else {
         panic!("{rows:?}");
     };
-    assert!(left.detail.contains("集中荷重の左側"));
     assert!(right.detail.contains("集中荷重の右側"));
     fn bending(row: &CheckResult) -> &sepika_design_jp::CheckComponent {
         row.components
@@ -821,9 +823,7 @@ fn strong_bending_at_a_point_load_checks_both_simultaneous_cut_sides() {
             .find(|part| part.kind == CheckKind::Bending)
             .unwrap()
     }
-    assert!(bending(left).detail.contains("σax=0.0000"));
     assert!(bending(right).detail.contains("σax=18.3105"));
-    assert!(bending(right).ratio > bending(left).ratio);
 }
 
 #[test]

@@ -67,6 +67,17 @@ pub fn confirm_frame_recorded_section_cut<'a>(
     Ok(())
 }
 
+/// i端側の断面力 [N, N·mm] から、同じ実距離 [mm] における集中荷重のj端側の値を求める。
+/// 正味の跳びがなければNone。不明な成分は数値で補わない。
+pub fn frame_point_load_right_forces<'a>(
+    frame: &LocalFrame,
+    position_mm: f64,
+    loads: impl Iterator<Item = (f64, &'a MemberLoad)>,
+    left: [f64; 6],
+) -> Result<Option<[f64; 6]>, &'static str> {
+    strong_bending::point_load_right_forces(frame, position_mm, loads, left)
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Comp {
     Point { a: f64, p: f64 },
@@ -487,8 +498,38 @@ impl LoadedFrameSection {
         self.at_mm(position_mm)
     }
 
+    /// 大梁の検定区間端における内側の `[N,Qy,Qz,Mx,My,Mz]` [N, N·mm]。
+    /// 検定位置と材軸長は [mm]。一致しない近接荷重の切断側を確定できない場合はエラー。
+    pub fn at_girder_check_end_mm(
+        &self,
+        position_mm: f64,
+        length_mm: f64,
+        i_end: bool,
+    ) -> Result<[f64; 6], String> {
+        let tol_mm = 32.0 * f64::EPSILON * self.map.length_mm.max(1.0);
+        if !length_mm.is_finite() || (length_mm - self.map.length_mm).abs() > tol_mm {
+            return Err("実材軸長が部材荷重応答の全長と一致しません".into());
+        }
+        if self.map.loads.iter().any(|load| {
+            matches!(load.kind, MemberLoadKind::Point { a, p }
+                if p != 0.0 && a != position_mm && (a - position_mm).abs() <= tol_mm)
+        }) {
+            return Err("集中部材荷重と検定位置の前後関係を確認できません".into());
+        }
+        let mut result = [0.0; 6];
+        for (output, value) in result.iter_mut().zip(self.at_inward_face_mm(
+            position_mm,
+            self.map.length_mm,
+            true,
+            i_end,
+        )?) {
+            *output = value?;
+        }
+        Ok(result)
+    }
+
     /// 実材軸i端からの距離・全長 [mm] を指定して `[N,Qy,Qz,Mx,My,Mz]` を返す。
-    /// i側はj側極限、j側はi側極限。座標の一致を確認できない面では `position_exact` をfalseとし、切断側が不明な荷重の影響成分を保留する。
+    /// i側はj側極限、j側はi側極限。位置が正確でない面では、近接荷重の切断側を確認できない成分を保留する。
     /// 材軸長が不一致または位置が範囲外なら全体が失敗。
     pub fn at_inward_face_mm(
         &self,
@@ -505,15 +546,16 @@ impl LoadedFrameSection {
         }
         let tol_mm = 32.0 * f64::EPSILON * length_mm.max(1.0);
         let mut uncertain = [false; 3];
-        for load in &self.map.loads {
-            if matches!(load.kind, MemberLoadKind::Point { a, p }
-                if p != 0.0 && (!position_exact || a != position_mm)
-                    && (a - position_mm).abs() <= tol_mm)
-            {
-                for (affected, component) in
-                    uncertain.iter_mut().zip(resolve(load, &self.map.frame))
+        if !position_exact {
+            for load in &self.map.loads {
+                if matches!(load.kind, MemberLoadKind::Point { a, p }
+                    if p != 0.0 && (a - position_mm).abs() <= tol_mm)
                 {
-                    *affected |= matches!(component, Some(Comp::Point { p, .. }) if p != 0.0);
+                    for (affected, component) in
+                        uncertain.iter_mut().zip(resolve(load, &self.map.frame))
+                    {
+                        *affected |= matches!(component, Some(Comp::Point { p, .. }) if p != 0.0);
+                    }
                 }
             }
         }

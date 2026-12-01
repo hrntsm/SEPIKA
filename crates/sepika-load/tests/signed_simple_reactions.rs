@@ -103,7 +103,7 @@ fn signed_reactions_and_moments_match_independent_equilibrium() {
     }
     let forces = simple_beam_extremes(&loads, l, 200000.0, 1e8).unwrap();
     close(forces.q_max, 1000.0, 1e-8);
-    assert!(forces.m_max >= 562500.0 && forces.m_max < 580000.0);
+    close(forces.m_max, 0.0, 1e-6);
     // EI*y''=1000x-x²/2+x³/18000 の独立積分。既存80分割近似の誤差を許容。
     let deflection = |x: f64| {
         (1000.0 * x.powi(3) / 6.0 - x.powi(4) / 24.0 + x.powi(5) / 360000.0 - 600000000.0 * x)

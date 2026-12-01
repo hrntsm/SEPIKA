@@ -123,6 +123,8 @@ pub struct MemberDesignCheckOptions<'a> {
     /// `Some(&[])` は汎用の参照がない短期地震QDを指定し、RC柱実材端のQD2単独では専用参照を用いる。
     /// RC柱のQD1は内法の両境界と一致する断面・切断側の軸力を要する。
     pub long_member_forces: Option<&'a [(ElemId, MemberForces)]>,
+    /// 重力参照断面力と同じ荷重ケースID・係数。集中荷重点のj端側を求める場合に用いる。
+    pub gravity_load_terms: Option<&'a [(sepika_core::ids::LoadCaseId, f64)]>,
     /// RC 梁 QD1 用の単純梁せん断 Q0 `[N]`（部材 ID → 絶対値）。RC梁のQD1で不足すれば未検定。
     pub q_simple_by_elem: Option<&'a HashMap<ElemId, f64>>,
 }
@@ -248,6 +250,75 @@ fn push_strength_outcome(
 ) {
     checks
         .extend(strength_outcomes(outcome, incomplete_reason).map(|outcome| (elem, pos, outcome)));
+}
+
+fn retain_governing_section_checks(
+    rows: &mut Vec<(ElemId, f64, CheckOutcome)>,
+    start: usize,
+    paired_positions: &[f64],
+) {
+    if paired_positions.is_empty() {
+        return;
+    }
+    let mut tail = rows.split_off(start);
+    let mut keep = vec![true; tail.len()];
+    for pos in paired_positions {
+        let mut best: Option<(usize, f64)> = None;
+        let mut diagnostics: Vec<(usize, String)> = Vec::new();
+        for (index, (_, _, outcome)) in tail.iter().enumerate().filter(|(_, row)| row.1 == *pos) {
+            match outcome {
+                CheckOutcome::Skipped { reason } => diagnostics.push((index, reason.clone())),
+                CheckOutcome::Checked(result) => {
+                    keep[index] = false;
+                    let ratio = result.ratio();
+                    if ratio.is_finite() && best.is_none_or(|(_, highest)| ratio > highest) {
+                        best = Some((index, ratio));
+                    }
+                }
+            }
+        }
+        let incomplete = !diagnostics.is_empty();
+        if let Some((first, _)) = diagnostics.first() {
+            let mut reasons = Vec::new();
+            for (index, reason) in &diagnostics {
+                keep[*index] = index == first;
+                if !reasons.contains(&reason.as_str()) {
+                    reasons.push(reason.as_str());
+                }
+            }
+            fn without_cut_side(reason: &str) -> Option<&str> {
+                reason
+                    .strip_prefix("集中荷重の左側。")
+                    .or_else(|| reason.strip_prefix("集中荷重の右側。"))
+            }
+            let common = (reasons.len() > 1)
+                .then(|| without_cut_side(reasons[0]))
+                .flatten()
+                .filter(|reason| {
+                    reasons
+                        .iter()
+                        .all(|entry| without_cut_side(entry) == Some(*reason))
+                });
+            tail[*first].2 = CheckOutcome::Skipped {
+                reason: common.map_or_else(|| reasons.join("。"), str::to_owned),
+            };
+        }
+        if let Some((index, ratio)) = best {
+            keep[index] = !incomplete || ratio > 1.0;
+            if incomplete && keep[index] {
+                if let CheckOutcome::Checked(result) = &mut tail[index].2 {
+                    result
+                        .detail
+                        .push_str("。最大検定比は未算定（表示値は確認できた検定比の下限）");
+                }
+            }
+        }
+    }
+    rows.extend(
+        tail.into_iter()
+            .zip(keep)
+            .filter_map(|(row, keep)| keep.then_some(row)),
+    );
 }
 
 /// 未算定理由がある位置では独立に確定した不適合と理由を返す。理由がなければ元の結果を返す。
@@ -382,6 +453,7 @@ fn run_member_design_checks_impl(
 
     let steel_column_loads =
         StaticMemberLoads::from_terms(model, options.steel_beam_span_load_terms);
+    let gravity_loads = StaticMemberLoads::from_terms(model, options.gravity_load_terms);
     let saved_beam_loads = options
         .saved_steel_beam_load_terms
         .map(|terms| StaticMemberLoads::from_terms(model, Some(terms)));
@@ -734,6 +806,7 @@ fn run_member_design_checks_impl(
         let gravity_with_faces = verified_geometry.zip(mf_long).map(|(geometry, long)| {
             with_qd1_column_faces(*elem_id, long, geometry, options.rc_beam_qd1_gravity_faces)
         });
+        let recorded_mf = mf;
         let mf = response_with_faces.as_ref().unwrap_or(mf);
         let mf_long = gravity_with_faces.as_ref().or(mf_long);
         let column_qd1 = (structure == StructureKind::Rc
@@ -1062,8 +1135,40 @@ fn run_member_design_checks_impl(
             }
         }
         let long_shear_ends = long_rc_column.then(|| {
-            rc_column_faces::long_shear_ends(column_geometry, elem, length_mm, mf, end_forces)
+            let mut ends =
+                rc_column_faces::long_shear_ends(column_geometry, elem, length_mm, mf, end_forces);
+            if column_geometry.is_none_or(|geometry| geometry.ends[0].is_none()) {
+                if let (Some(left), Some((xi, _)), Ok(loads)) = (
+                    ends[0],
+                    elem.rigid_zone.face_stations(length_mm)[0],
+                    &steel_column_loads,
+                ) {
+                    ends[0] = loads
+                        .point_load_right_forces(elem, xi, left)
+                        .ok()
+                        .map(|right| right.unwrap_or(left));
+                }
+            }
+            ends
         });
+        let bounds = if let Some(geometry) = verified_geometry {
+            geometry.end_positions.map(Some)
+        } else if steel_girder {
+            [Some(0.0), Some(1.0)]
+        } else {
+            std::array::from_fn(|side| {
+                if let Some(face) = column_geometry.and_then(|g| g.ends[side].as_ref()) {
+                    return face
+                        .as_ref()
+                        .ok()
+                        .map(|face| face.position_mm / face.length_mm);
+                }
+                elem.rigid_zone.face_stations(length_mm)[side]
+                    .map(|(xi, _)| xi)
+                    .or_else(|| (!require_prepared_faces).then_some(side as f64))
+            })
+        };
+        let mut paired_positions = Vec::new();
         let mut recovered_cut_positions = Vec::new();
         let cuts = single_cuts
             .iter()
@@ -1085,10 +1190,23 @@ fn run_member_design_checks_impl(
             }) else {
                 continue;
             };
+            let i_boundary = bounds[0] == Some(pos);
+            let j_boundary = bounds[1] == Some(pos);
+            if !i_boundary
+                && !j_boundary
+                && !matches!(cut.right, Ok(None))
+                && !paired_positions.contains(&pos)
+            {
+                paired_positions.push(pos);
+            }
             recovered_cut_positions.push(pos);
-            if !cut.is_i_face || matches!(cut.right, Ok(None)) {
+            if !(i_boundary || interval.is_some() && cut.is_i_face) || matches!(cut.right, Ok(None))
+            {
                 let side = (!matches!(cut.right, Ok(None))).then_some("集中荷重の左側");
                 confirmed_sections.push((pos, cut.left, side, interval));
+            }
+            if j_boundary || interval.is_some() && cut.is_j_face {
+                continue;
             }
             match &cut.right {
                 Ok(Some(right)) => {
@@ -1200,7 +1318,104 @@ fn run_member_design_checks_impl(
             .map(|&(pos, forces)| (pos, forces, None, interval_at(pos)))
             .chain(verified_sections)
             .chain(confirmed_sections);
-        for (pos, forces, cut_side, interval) in section_forces {
+        let mut selected_sections = Vec::new();
+        let point_loads = if steel_girder {
+            beam_span_loads
+        } else {
+            &steel_column_loads
+        };
+        for (pos, left, cut_side, interval) in section_forces {
+            let saved_column_face = column_geometry.is_some_and(|geometry| {
+                geometry
+                    .ends
+                    .iter()
+                    .flatten()
+                    .filter_map(|face| face.as_ref().ok())
+                    .any(|face| face.position_mm / face.length_mm == pos)
+            });
+            let saved_girder_face = verified_geometry.is_some_and(|geometry| {
+                geometry
+                    .end_positions
+                    .into_iter()
+                    .enumerate()
+                    .any(|(side, xi)| {
+                        !geometry.uses_material_end[side]
+                            && crate::design_position::same_qd1_station(xi, pos)
+                            && !recorded_mf
+                                .at
+                                .iter()
+                                .any(|(x, _)| crate::design_position::same_qd1_station(xi, *x))
+                    })
+            });
+            let i_boundary = bounds[0] == Some(pos);
+            let j_boundary = bounds[1] == Some(pos);
+            let can_select = normal_frame
+                && !j_boundary
+                && cut_side.is_none()
+                && !saved_column_face
+                && !saved_girder_face;
+            let gravity_left = ctx.seismic_qd.as_ref().and_then(|qd| {
+                let mut rows = qd.long_at.iter().filter(|(xi, _)| *xi == pos);
+                let (_, value) = rows.next()?;
+                rows.next().is_none().then_some(*value)
+            });
+            let gravity_right = if can_select {
+                gravity_left.and_then(|forces| {
+                    gravity_loads
+                        .as_ref()
+                        .ok()?
+                        .point_load_right_forces(elem, pos, forces)
+                        .transpose()
+                })
+            } else {
+                None
+            };
+            let right = if can_select {
+                point_loads
+                    .as_ref()
+                    .ok()
+                    .map(|loads| loads.point_load_right_forces(elem, pos, left))
+                    .unwrap_or(Ok(None))
+            } else {
+                Ok(None)
+            };
+            match right {
+                Ok(None) if gravity_right.is_none() => {
+                    selected_sections.push((pos, left, cut_side, interval, false));
+                }
+                result => {
+                    if !i_boundary {
+                        if !paired_positions.contains(&pos) {
+                            paired_positions.push(pos);
+                        }
+                        selected_sections.push((
+                            pos,
+                            left,
+                            Some("集中荷重の左側"),
+                            interval,
+                            false,
+                        ));
+                    }
+                    match result {
+                        Ok(right) => selected_sections.push((
+                            pos,
+                            right.unwrap_or(left),
+                            Some("集中荷重の右側"),
+                            interval,
+                            true,
+                        )),
+                        Err(reason) => member_checks.push((
+                            *elem_id,
+                            pos,
+                            CheckOutcome::Skipped {
+                                reason: reason.into(),
+                            },
+                        )),
+                    }
+                }
+            }
+        }
+        for (pos, forces, cut_side, interval, uses_right) in selected_sections {
             let at_rc_column_face = column_geometry.is_some_and(|geometry| {
                 geometry
                     .ends
@@ -1210,24 +1425,46 @@ fn run_member_design_checks_impl(
                     .any(|face| face.position_mm / face.length_mm == pos)
             });
             let face_gravity = column_face_gravity.iter().find(|(xi, _)| *xi == pos);
-            let saved_gravity = face_gravity.map(|(_, gravity)| {
-                let at_face = gravity.map(|forces| (pos, forces));
-                if let Some(qd) = &mut ctx.seismic_qd {
+            let saved_gravity = face_gravity
+                .map(|(_, gravity)| {
+                    let at_face = gravity.map(|forces| (pos, forces));
+                    if let Some(qd) = &mut ctx.seismic_qd {
+                        let original = std::mem::take(&mut qd.long_at);
+                        qd.long_at.extend(at_face);
+                        Some(original)
+                    } else {
+                        ctx.seismic_qd = Some(SeismicQd {
+                            long_at: at_face.into_iter().collect(),
+                            n_factor: 1.5,
+                            n_mechanism: 1.0,
+                            q_simple: None,
+                            clear_length: ctx.length,
+                            method: QdMethod::Qd2,
+                        });
+                        None
+                    }
+                })
+                .or_else(|| {
+                    if !uses_right {
+                        return None;
+                    }
+                    let qd = ctx.seismic_qd.as_mut()?;
                     let original = std::mem::take(&mut qd.long_at);
-                    qd.long_at.extend(at_face);
-                    Some(original)
-                } else {
-                    ctx.seismic_qd = Some(SeismicQd {
-                        long_at: at_face.into_iter().collect(),
-                        n_factor: 1.5,
-                        n_mechanism: 1.0,
-                        q_simple: None,
-                        clear_length: ctx.length,
-                        method: QdMethod::Qd2,
-                    });
-                    None
-                }
-            });
+                    let mut matching = original.iter().filter(|(xi, _)| *xi == pos);
+                    let local = matching
+                        .next()
+                        .filter(|_| matching.next().is_none())
+                        .and_then(|(_, left)| {
+                            gravity_loads
+                                .as_ref()
+                                .ok()?
+                                .point_load_right_forces(elem, pos, *left)
+                                .ok()
+                                .map(|right| right.unwrap_or(*left))
+                        });
+                    qd.long_at.extend(local.map(|value| (pos, value)));
+                    Some(Some(original))
+                });
             let qd2_alternative = qd2_alternative.filter(|_| {
                 let is_confirmed_section = at_rc_column_face
                     || positions.contains(&pos)
@@ -1470,6 +1707,8 @@ fn run_member_design_checks_impl(
                 }
             }
         }
+
+        retain_governing_section_checks(&mut member_checks, first_row, &paired_positions);
 
         if let Some(span) = beam_span {
             let issue = match span {

@@ -60,6 +60,26 @@ pub(in crate::frame::member_load) fn has_nonzero_point_jump<'a>(
         .map_err(|_| "集中部材荷重による断面力の跳びを確認できません")
 }
 
+pub(in crate::frame::member_load) fn point_load_right_forces<'a>(
+    frame: &LocalFrame,
+    x_mm: f64,
+    loads: impl Iterator<Item = (f64, &'a MemberLoad)>,
+    mut left: [f64; 6],
+) -> Result<Option<[f64; 6]>, &'static str> {
+    let jump = exact_point_jump(frame, x_mm, loads)
+        .map_err(|_| "集中部材荷重による断面力の跳びを確認できません")?;
+    if jump.iter().all(Zero::is_zero) {
+        return Ok(None);
+    }
+    for (value, delta) in left.iter_mut().zip(jump) {
+        if let Some(before) = BigRational::from_float(*value) {
+            *value = finite(&(before + delta))
+                .map_err(|_| "集中荷重のj端側の断面力を有限値で算定できません")?;
+        }
+    }
+    Ok(Some(left))
+}
+
 fn exact_vector([x, y, z]: [f64; 3]) -> Result<ExactVector, ExactSpanError> {
     Ok([rational(x)?, rational(y)?, rational(z)?])
 }

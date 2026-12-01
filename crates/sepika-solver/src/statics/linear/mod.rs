@@ -444,7 +444,11 @@ fn recover_girder_column_faces(
                     let forces = section
                         .ok_or_else(|| "要素に荷重込みの断面力回収がありません".to_owned())
                         .and_then(|section| {
-                            section.at_continuous_section_mm(face.position_mm, face.length_mm)
+                            section.at_girder_check_end_mm(
+                                face.position_mm,
+                                face.length_mm,
+                                side == 0,
+                            )
                         })
                         .map_err(|reason| column_face_reason(elem.id, side, &reason));
                     GirderColumnFaceForces { face, forces }
