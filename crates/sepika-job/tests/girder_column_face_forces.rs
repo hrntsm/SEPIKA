@@ -749,7 +749,7 @@ fn 剛域内の実柱面で荷重のつり合いを満たし集中力の作用�
     assert_eq!(face.face.position_mm, 300.0);
     let error = face.forces.as_ref().unwrap_err();
     assert!(
-        error.contains("大梁 ID 2 i端") && error.contains("切断側"),
+        error.contains("大梁 ID 2 i端") && error.contains("前後関係"),
         "{error}"
     );
     let combined = superpose_static(&[(&discontinuous, 0.0), (&continuous, 2.0)]).unwrap();

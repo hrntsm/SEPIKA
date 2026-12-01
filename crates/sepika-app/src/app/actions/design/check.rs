@@ -552,6 +552,7 @@ impl App {
                     bond_method: self.core.analysis_cfg.bond_method,
                     qd_method: self.core.analysis_cfg.qd_method,
                     long_member_forces,
+                    gravity_load_terms: long_member_forces.map(|_| gravity_terms.as_slice()),
                     q_simple_by_elem: Some(&q0_by_elem),
                     rc_column_ductility_applicability: None,
                 },

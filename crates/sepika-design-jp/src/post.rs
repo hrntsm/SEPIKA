@@ -630,11 +630,45 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
                         };
                     }
                 }
-                c.positions.push(PostPositionResult {
+                let row = PostPositionResult {
                     position: t * l,
                     forces,
                     check,
-                });
+                };
+                if let Some(previous) = c
+                    .positions
+                    .last_mut()
+                    .filter(|previous| previous.position == row.position)
+                {
+                    let replace = match (&previous.check, &row.check) {
+                        (CheckOutcome::Checked(a), CheckOutcome::Checked(b)) => {
+                            b.ratio() > a.ratio()
+                        }
+                        (CheckOutcome::Checked(result), CheckOutcome::Skipped { reason }) => {
+                            if !c.reasons.contains(reason) {
+                                c.reasons.push(reason.clone());
+                            }
+                            result.ratio() <= 1.0
+                        }
+                        (CheckOutcome::Skipped { reason }, CheckOutcome::Checked(result)) => {
+                            if !c.reasons.contains(reason) {
+                                c.reasons.push(reason.clone());
+                            }
+                            result.ratio() > 1.0
+                        }
+                        (CheckOutcome::Skipped { .. }, CheckOutcome::Skipped { reason }) => {
+                            if !c.reasons.contains(reason) {
+                                c.reasons.push(reason.clone());
+                            }
+                            false
+                        }
+                    };
+                    if replace {
+                        *previous = row;
+                    }
+                } else {
+                    c.positions.push(row);
+                }
             }
             Ok(())
         })();
@@ -1350,18 +1384,15 @@ mod tests {
             .gravity_reactions
             .unwrap_or_else(|| panic!("{:?}", c.reasons));
         assert!((reactions.iter().sum::<f64>() - 1212.7936).abs() < 1e-6);
-        let [start, left, right, end] = c.positions.as_slice() else {
+        let [start, center, end] = c.positions.as_slice() else {
             panic!("{:?}", c.positions);
         };
         assert_eq!(
-            [start.position, left.position, right.position, end.position],
-            [0.0, 1500.0, 1500.0, 3000.0]
+            [start.position, center.position, end.position],
+            [0.0, 1500.0, 3000.0]
         );
-        assert!((right.forces.n - left.forces.n - 142.6816).abs() < 1e-6);
-        assert!((left.forces.qy - 3000.0).abs() < 1e-9);
-        assert!((right.forces.qy + 3000.0).abs() < 1e-9);
-        assert!((left.forces.mz - 4.5e6).abs() < 1e-7);
-        assert_eq!(left.forces.mz, right.forces.mz);
+        assert!((center.forces.qy.abs() - 3000.0).abs() < 1e-9);
+        assert!((center.forces.mz - 4.5e6).abs() < 1e-7);
         let support = SupportMemberId::Secondary(SecondaryMemberId(0));
         assert_eq!(
             sepika_core::face_distance::wall_support_face(&m, support, [1.0, 0.0, 0.0]),

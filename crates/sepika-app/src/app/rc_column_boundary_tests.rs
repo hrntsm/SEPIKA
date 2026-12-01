@@ -319,6 +319,7 @@ fn 丸め帯で軸力未算定の実面でもqd2の不適合を保存して表�
 
     let mut model = rc_column_long_term_shear_model(false);
     model.elements[1].local_axis.ref_vector = [0.0, 1.0, 0.0];
+    model.elements[1].end_offsets_mm = [[0.0, 0.0, -1e-14]; 2];
     model.load_cases[0].nodal = vec![NodalLoad::manual(
         NodeId(1),
         [20_000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
@@ -327,7 +328,7 @@ fn 丸め帯で軸力未算定の実面でもqd2の不適合を保存して表�
         long_term_shear_input::COLUMN,
         [0.0, 0.0, 1.0],
         MemberLoadKind::Point {
-            a: 150.0 + 1e-11,
+            a: 150.0,
             p: 50_000.0,
         },
     )];

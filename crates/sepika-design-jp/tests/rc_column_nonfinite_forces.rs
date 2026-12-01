@@ -21,6 +21,120 @@ fn check_column(
 }
 
 #[test]
+fn long_term_center_with_axial_point_load_reports_only_the_larger_ratio() {
+    use sepika_core::ids::LoadCaseId;
+    use sepika_core::model::{MemberLoad, MemberLoadKind, NodalLoad};
+    use sepika_solver::statics::analysis::Analysis;
+
+    for circle in [false, true] {
+        for (tip_n, point_n, governing_side) in [
+            (500_000.0, -400_000.0, "集中荷重の右側"),
+            (100_000.0, 400_000.0, "集中荷重の左側"),
+        ] {
+            let mut model = input::column_model(circle, 0.0);
+            model.load_cases[0].nodal = vec![NodalLoad::manual(
+                model.nodes[1].id,
+                [0.0, 0.0, tip_n, 0.0, 0.0, 0.0],
+            )];
+            model.load_cases[0].member = vec![MemberLoad::manual(
+                ElemId(0),
+                [0.0, 0.0, 1.0],
+                MemberLoadKind::Point {
+                    a: 1500.0,
+                    p: point_n,
+                },
+            )];
+            let solved = Analysis::prepare(&model)
+                .unwrap()
+                .confirmed_linear_static(LoadCaseId(0))
+                .unwrap();
+            let report = sepika_design_jp::run_confirmed_static_member_design_checks(
+                &solved,
+                &MemberDesignCheckOptions::default(),
+            )
+            .unwrap();
+            let center: Vec<_> = report
+                .member_checks
+                .iter()
+                .filter(|(_, xi, _)| *xi == 0.5)
+                .collect();
+            let [(_, _, CheckOutcome::Checked(result))] = center.as_slice() else {
+                panic!("{report:?}");
+            };
+            assert!(result.detail.contains(governing_side), "{result:?}");
+            // 8-D19の一様引張。左右の引張力は100 kNと500 kN、長期の主筋許容応力度は215 N/mm²。
+            assert!(
+                (result.ratio() - 500_000.0 / 487_669.428).abs() < 1e-7,
+                "{result:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn qd2_checks_both_gravity_sides_even_when_the_combined_jump_cancels() {
+    use sepika_core::ids::LoadCaseId;
+    use sepika_core::model::{MemberLoad, MemberLoadKind};
+
+    let mut model = input::column_model(false, 0.0);
+    model.load_cases[0].member.push(MemberLoad::manual(
+        ElemId(0),
+        [1.0, 0.0, 0.0],
+        MemberLoadKind::Point {
+            a: 1500.0,
+            p: -50_000.0,
+        },
+    ));
+    let mut opposite = model.load_cases[0].clone();
+    opposite.id = LoadCaseId(1);
+    opposite.member[0].kind = MemberLoadKind::Point {
+        a: 1500.0,
+        p: 50_000.0,
+    };
+    model.load_cases.push(opposite);
+    let gravity = [(
+        ElemId(0),
+        MemberForces {
+            at: vec![(0.5, [0.0, 50_000.0, 0.0, 0.0, 0.0, 0.0])],
+        },
+    )];
+    let checks = check_column(
+        &model,
+        vec![(0.5, [0.0, 50_000.0, 0.0, 0.0, 0.0, 0.0])],
+        MemberDesignCheckOptions {
+            term: LoadTerm::Short,
+            qd_method: QdMethod::Qd2,
+            long_member_forces: Some(&gravity),
+            gravity_load_terms: Some(&[(LoadCaseId(0), 1.0)]),
+            steel_beam_span_load_terms: Some(&[(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)]),
+            ..Default::default()
+        },
+    );
+    let center: Vec<_> = checks.iter().filter(|(_, xi, _)| *xi == 0.5).collect();
+    let [(_, _, CheckOutcome::Checked(result))] = center.as_slice() else {
+        panic!("{checks:?}");
+    };
+    assert!(result.detail.contains("集中荷重の右側"), "{result:?}");
+    let shear = result
+        .components
+        .iter()
+        .find(|part| part.kind == CheckKind::Shear)
+        .unwrap();
+    let qa_n = shear
+        .detail
+        .split("QAy=")
+        .nth(1)
+        .unwrap()
+        .split(" N")
+        .next()
+        .unwrap()
+        .parse::<f64>()
+        .unwrap();
+    // 左側のQD2は重力50 kNだけ、右側は水平50 kNを1.5倍した75 kN。
+    assert!((shear.ratio * qa_n - 75_000.0).abs() < 1.0, "{shear:?}");
+}
+
+#[test]
 fn ordinary_short_term_distinguishes_finite_zero_from_nonfinite_demands() {
     for circle in [false, true] {
         let model = input::column_model(circle, 0.0);

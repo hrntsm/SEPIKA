@@ -162,7 +162,7 @@ fn touching_or_crossed_nominal_faces_do_not_stop_analysis_or_supply_design_secti
 }
 
 #[test]
-fn the_column_keeps_both_sides_when_the_corrected_face_is_on_a_point_load() {
+fn the_column_uses_the_inside_when_the_check_interval_ends_at_a_point_load() {
     use sepika_solver::statics::analysis::Analysis;
 
     let mut model = input::column(115_000.0, -135_000.0);
@@ -186,16 +186,27 @@ fn the_column_keeps_both_sides_when_the_corrected_face_is_on_a_point_load() {
         },
     )
     .unwrap();
-    for side in ["集中荷重の左側", "集中荷重の右側"] {
-        assert!(
-            report
-                .member_checks
-                .iter()
-                .any(|(_, pos, outcome)| *pos == xi
-                    && matches!(outcome, CheckOutcome::Checked(row) if row.detail.contains(side))),
-            "{report:?}"
-        );
-    }
+    let rows: Vec<_> = report
+        .member_checks
+        .iter()
+        .filter_map(|(_, pos, outcome)| {
+            if *pos == xi {
+                if let CheckOutcome::Checked(row) = outcome {
+                    Some(row)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(!rows.is_empty(), "{report:?}");
+    assert!(
+        rows.iter()
+            .all(|row| !row.detail.contains("集中荷重の右側")),
+        "{rows:?}"
+    );
 }
 
 #[test]
@@ -277,13 +288,13 @@ fn missing_shear_at_another_cut_does_not_hide_the_reported_strong_bending_ng() {
             .collect();
         assert_eq!(
             governed.len(),
-            if expect_bending { 2 } else { 0 },
+            if expect_bending { 1 } else { 0 },
             "{results:?}"
         );
-        for (&row, side) in governed.iter().zip(["左側", "右側"]) {
+        for &row in &governed {
             close(ratio(row), 1.131_706_715_914_949_4);
             assert!(
-                row.detail.contains("C=1.0000") && row.detail.contains(side),
+                row.detail.contains("C=1.0000") && row.detail.contains("右側"),
                 "{row:?}"
             );
         }
@@ -1017,7 +1028,7 @@ fn a_saved_left_cut_cannot_hide_reversal_after_an_interior_point_load() {
                 "{result:?}"
             );
             let at_load: Vec<_> = checked(&result, 0.5).collect();
-            assert_eq!(at_load.len(), 2, "{result:?}");
+            assert_eq!(at_load.len(), 1, "{result:?}");
             for row in at_load {
                 close(ratio(row), 0.933_797_967_433_463_4);
             }
@@ -1757,36 +1768,15 @@ fn an_interior_maximum_tied_with_an_end_needs_agreement_with_saved_cuts() {
 }
 
 #[test]
-fn a_partial_response_evaluates_only_local_formulas_with_confirmed_inputs() {
+fn a_partial_response_does_not_use_the_outside_of_the_check_interval() {
     let mut model = input::column(0.0, 0.0);
     set_face(&mut model, 1100.0);
-    for (peak_qy_n, initial_mz_nmm, missing_at, missing_component, expected_kind, expected_ratio) in [
-        (
-            500_000.0,
-            0.0,
-            0,
-            5,
-            Some("ウェブ面内せん断"),
-            1.231_689_332_950_902_7,
-        ),
-        (320_000.0, 185e6, 0, 5, None, 0.0),
-        (
-            500_000.0,
-            0.0,
-            0,
-            4,
-            Some("ウェブ面内せん断"),
-            1.231_689_332_950_902_7,
-        ),
-        (
-            320_000.0,
-            185e6,
-            1,
-            4,
-            Some("式(5.24)"),
-            1.089_387_618_008_001,
-        ),
-        (320_000.0, 185e6, 0, 4, None, 0.0),
+    for (peak_qy_n, initial_mz_nmm, missing_at, missing_component) in [
+        (500_000.0, 0.0, 0, 5),
+        (320_000.0, 185e6, 0, 5),
+        (500_000.0, 0.0, 0, 4),
+        (320_000.0, 185e6, 1, 4),
+        (320_000.0, 185e6, 0, 4),
     ] {
         model.load_cases[0].member = [(1000.0, peak_qy_n), (1100.0, -peak_qy_n)]
             .map(|(a, p)| {
@@ -1825,21 +1815,10 @@ fn a_partial_response_evaluates_only_local_formulas_with_confirmed_inputs() {
             ),
         );
         let result = rows(&model, forces, Some(&[(input::CASE, 1.0)]));
-        let left = checked(&result, 1100.0 / 3000.0).find(|r| r.detail.contains("集中荷重の左側"));
-        assert_eq!(left.is_some(), expected_kind.is_some(), "{result:?}");
-        if let (Some(row), Some(basis)) = (left, expected_kind) {
-            let [component] = row.components.as_slice() else {
-                panic!("{row:?}")
-            };
-            assert!(component.detail.contains(basis));
-            close(component.ratio, expected_ratio);
-            if missing_at == 0 {
-                assert!(!component.detail.contains("式(5.24)"));
-            }
-            if missing_component == 5 {
-                assert!(!row.detail.contains("C="), "{row:?}");
-            }
-        }
+        assert!(
+            checked(&result, 1100.0 / 3000.0).all(|row| row.detail.contains("集中荷重の右側")),
+            "{result:?}"
+        );
         assert!(
             result
                 .iter()
@@ -2736,16 +2715,11 @@ fn the_off_center_combination_uses_axial_force_on_its_own_side_of_the_point_load
         .1;
     let results = rows(&model, force, Some(&[(input::CASE, 1.0)]));
     let at_point = checked(&results, 1.0 / 3.0).collect::<Vec<_>>();
-    assert_eq!(at_point.len(), 2, "{results:?}");
+    assert_eq!(at_point.len(), 1, "{results:?}");
     assert!(
-        at_point[0].detail.contains("左側") && at_point[0].detail.contains("N=100.000000 kN"),
+        at_point[0].detail.contains("右側") && at_point[0].detail.contains("N=0.000000 kN"),
         "{at_point:?}"
     );
-    assert!(
-        at_point[1].detail.contains("右側") && at_point[1].detail.contains("N=0.000000 kN"),
-        "{at_point:?}"
-    );
-    assert!(ratio(at_point[0]) < ratio(at_point[1]), "{at_point:?}");
 }
 
 #[test]
@@ -2816,7 +2790,8 @@ fn unavailable_weak_inertia_does_not_hide_a_verified_strong_material_failure() {
     close(bending.ratio, 1.111_781_465_373_194);
     assert_eq!(combined.kind, CheckKind::Shear);
     assert!(combined.detail.contains("式(5.24)"));
-    close(combined.ratio, 1.039_935_889_463_504);
+    close(combined.ratio, 1.103_235_289_317_138_4);
+    assert!(failure.detail.contains("集中荷重の右側"));
     assert!(failure.detail.contains("Mz=300.000000 kN·m"), "{failure:?}");
     assert!(
         results.iter().any(

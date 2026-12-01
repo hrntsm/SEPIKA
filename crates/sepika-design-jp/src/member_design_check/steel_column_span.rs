@@ -6,7 +6,7 @@ use sepika_element::frame::member_load::{
     frame_static_strong_bending, FrameStaticBendingError, FrameStaticStrongBending,
 };
 
-use super::{combine_incomplete_reasons, strength_outcomes};
+use super::{combine_incomplete_reasons, retain_governing_section_checks, strength_outcomes};
 use crate::steel::{
     check_symmetric_h_plate_slenderness, column_span_parameters, StaticColumnSectionCheck,
     SAME_POINT_SHEAR_FORMULA,
@@ -334,6 +334,8 @@ pub(super) fn check(
         .as_ref()
         .ok()
         .map_or(&[][..], |(span, _)| span.sections.as_slice());
+    let [i_bound, j_bound] = crate::design_position::prepared_end_positions(elem, ctx.length);
+    let mut paired_positions = Vec::new();
     let at_i_end =
         |kind: &MemberLoadKind| matches!(kind, MemberLoadKind::Point { a: 0.0, p } if *p != 0.0);
     let load_at_i_end = loads.map_or_else(
@@ -405,7 +407,12 @@ pub(super) fn check(
         };
         let [left_zero_limit, right_zero_limit] = section.zero_shear_limits;
         let right = cut.right.as_ref().ok().and_then(Option::as_ref);
-        if !cut.is_i_face || right.is_none() {
+        let i_boundary = xi == i_bound;
+        let j_boundary = xi == j_bound;
+        if !i_boundary && !j_boundary && right.is_some() && !paired_positions.contains(&xi) {
+            paired_positions.push(xi);
+        }
+        if !i_boundary || matches!(cut.right, Ok(None)) {
             let side = if right.is_some() {
                 "（集中荷重の左側）"
             } else {
@@ -423,6 +430,9 @@ pub(super) fn check(
                 .into_iter()
                 .map(|outcome| (elem.id, xi, outcome)),
             );
+        }
+        if j_boundary {
+            continue;
         }
         if let Some(&force) = right {
             let side = "（集中荷重の右側）";
@@ -450,8 +460,20 @@ pub(super) fn check(
                 }
             }
             outcomes.extend(checked.into_iter().map(|outcome| (elem.id, xi, outcome)));
+        } else if let Err(reason) = &cut.right {
+            if !i_boundary && !paired_positions.contains(&xi) {
+                paired_positions.push(xi);
+            }
+            outcomes.push((
+                elem.id,
+                xi,
+                CheckOutcome::Skipped {
+                    reason: reason.clone(),
+                },
+            ));
         }
     }
+    retain_governing_section_checks(outcomes, first, &paired_positions);
     if outcomes.len() == first {
         let reason = combine_incomplete_reasons(span_reason, section_issue);
         outcomes.push((
