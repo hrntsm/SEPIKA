@@ -229,7 +229,7 @@ fn simple_beam_max_deflection(
 /// 梁の設計部材力（重ね合わせ）。支持条件（両端支持／片持ち）は算定側が選ぶ。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BeamExtremes {
-    /// 最大曲げモーメント [N·mm]（絶対値）。
+    /// 両端・中央の曲げモーメント [N·mm] の最大絶対値。
     pub m_max: f64,
     /// 最大せん断力 `[N]`（絶対値）。
     pub q_max: f64,
@@ -239,7 +239,20 @@ pub struct BeamExtremes {
     pub w_equiv: f64,
 }
 
-/// `loads` を単純梁として重ね合わせ、設計に用いる最大値を返す。
+fn max_design_moment(span_mm: f64, moment_at: impl Fn(f64) -> f64) -> Result<f64, &'static str> {
+    [0.0, span_mm * 0.5, span_mm]
+        .into_iter()
+        .map(moment_at)
+        .try_fold(0.0_f64, |max, m| {
+            if m.is_finite() {
+                Ok(max.max(m.abs()))
+            } else {
+                Err("指定断面の曲げモーメントは有限値が必要です")
+            }
+        })
+}
+
+/// `loads` を単純梁として重ね合わせ、両端・中央の曲げの最大絶対値と、全スパンのせん断・たわみの評価値を返す。
 /// E [N/mm²]・Iy `[mm⁴]`・EIが正の有限値でない場合、たわみ算定が非有限になる場合はエラー。
 pub fn simple_beam_extremes(
     loads: &[MemberLoadKind],
@@ -261,11 +274,10 @@ pub fn simple_beam_extremes(
     }
     const N: usize = JOIST_FORCE_SAMPLE_DIVISIONS;
     let r_i: f64 = loads.iter().map(|l| simple_reactions(l, span).0).sum();
-    let mut m_max = 0.0_f64;
+    let m_max = max_design_moment(span, |x| simple_beam_moment_at(loads, span, x))?;
     let mut q_max = 0.0_f64;
     for i in 0..=N {
         let x = span * i as f64 / N as f64;
-        m_max = m_max.max(simple_beam_moment_at(loads, span, x).abs());
         q_max = q_max.max(simple_beam_shear_at(loads, x, r_i).abs());
     }
     let total: f64 = loads.iter().map(member_load_total).sum();
@@ -375,7 +387,7 @@ fn cantilever_max_deflection(
     Ok(max_d)
 }
 
-/// `loads` を片持ち梁（基端固定・先端自由）として重ね合わせ、設計に用いる最大値を返す。
+/// `loads` を片持ち梁（基端固定・先端自由）として重ね合わせ、両端・中央の曲げの最大絶対値と、全スパンのせん断・たわみの評価値を返す。
 /// E [N/mm²]・Iy `[mm⁴]`・EIが正の有限値でない場合、たわみ算定が非有限になる場合はエラー。
 pub fn cantilever_extremes(
     loads: &[MemberLoadKind],
@@ -396,11 +408,10 @@ pub fn cantilever_extremes(
         });
     }
     const N: usize = JOIST_FORCE_SAMPLE_DIVISIONS;
-    let mut m_max = 0.0_f64;
+    let m_max = max_design_moment(span, |x| cantilever_moment_at(loads, span, x))?;
     let mut q_max = 0.0_f64;
     for i in 0..=N {
         let x = span * i as f64 / N as f64;
-        m_max = m_max.max(cantilever_moment_at(loads, span, x).abs());
         q_max = q_max.max(cantilever_shear_at(loads, x).abs());
     }
     let total: f64 = loads.iter().map(member_load_total).sum();
@@ -1191,6 +1202,36 @@ mod tests {
             ex.deflection
         );
         assert!((ex.w_equiv - w).abs() < 1e-9);
+    }
+
+    #[test]
+    fn simple_beam_uses_midspan_moment_even_when_quarter_point_moment_is_larger() {
+        let loads = [MemberLoadKind::Point {
+            a: 1000.0,
+            p: 100_000.0,
+        }];
+        let ex = simple_beam_extremes(&loads, 4000.0, 205_000.0, 1.0e8).unwrap();
+        assert_eq!(ex.m_max, 50.0e6);
+        assert_eq!(ex.q_max, 75_000.0);
+        // 集中荷重のたわみ閉形式による最大値。80分割積分なので近似する。
+        assert!((ex.deflection - 4.544_853_612_804_454).abs() < 0.005);
+    }
+
+    #[test]
+    fn cantilever_uses_midspan_moment_if_end_moments_cancel() {
+        let loads = [
+            MemberLoadKind::Point {
+                a: 1000.0,
+                p: 90_000.0,
+            },
+            MemberLoadKind::Point {
+                a: 3000.0,
+                p: -30_000.0,
+            },
+        ];
+        let ex = cantilever_extremes(&loads, 4000.0, 205_000.0, 1.0e8).unwrap();
+        assert_eq!(ex.m_max, 30.0e6);
+        assert_eq!(ex.q_max, 60_000.0);
     }
 
     #[test]

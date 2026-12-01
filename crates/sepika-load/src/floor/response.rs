@@ -112,7 +112,15 @@ pub struct ResponseInterval {
     pub moment: Polynomial,
     pub shear: Polynomial,
     pub displacement: Polynomial,
-    pub cumulative_load: Polynomial,
+}
+
+/// 指定断面の曲げ [N·mm]・せん断力と切断側までの累積荷重 [N]。
+#[derive(Clone, Copy, Debug)]
+pub struct SectionForces {
+    pub t: f64,
+    pub moment: f64,
+    pub shear: f64,
+    pub cumulative_load: f64,
 }
 
 /// 単純支持・片持ちの閉形式積分応答。反力は端番号順 `[N]`、固定端モーメント [N mm]。
@@ -121,6 +129,8 @@ pub struct BeamResponse {
     pub intervals: Vec<ResponseInterval>,
     pub reactions: [f64; 2],
     pub support_moments: [f64; 2],
+    /// 始端内側、中央始端側、中央終端側、終端内側の順。t は始端0・終端1。
+    pub design_sections: [SectionForces; 4],
 }
 
 /// 荷重位置は `[0,L]`、分布荷重は a < b、EI は正であること。
@@ -172,10 +182,10 @@ pub fn beam_response(
     };
     knots.sort_by(f64::total_cmp);
     knots.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
-    let moment_at = |t: f64| {
+    let moment_at = |t: f64, include_boundary: bool| {
         let mut p = Polynomial(vec![m0, reactions[0] * l]);
         for &(a, n, s) in &terms {
-            if t >= a {
+            if t > a || (include_boundary && t == a) {
                 p = p.add(&power_shift(a, n, s));
             }
         }
@@ -184,7 +194,7 @@ pub fn beam_response(
     let mut integrated = Vec::new();
     let (mut slope, mut displacement) = (0.0, 0.0);
     for w in knots.windows(2) {
-        let m = moment_at((w[0] + w[1]) / 2.0);
+        let m = moment_at((w[0] + w[1]) / 2.0, true);
         let mut v = m.scale(l * l / ei).integral().integral();
         let c1 = slope - v.derivative().value(w[0]);
         let c0 = displacement - v.value(w[0]) - c1 * w[0];
@@ -202,26 +212,84 @@ pub fn beam_response(
         .into_iter()
         .map(|(w, m, v)| {
             let shear = m.derivative().scale(1.0 / l);
-            let cumulative_load = Polynomial::constant(reactions[0]).add(&shear.scale(-1.0));
             ResponseInterval {
                 range: [w[0], w[1]],
                 moment: m,
                 shear,
                 displacement: v.add(&correction),
-                cumulative_load,
             }
         })
         .collect();
+    let design_sections =
+        [(0.0, true), (0.5, false), (0.5, true), (1.0, false)].map(|(t, right)| {
+            // たわみ用の区間境界は近接点を統合するため、集中荷重の切断側を決めるのに使えない。
+            let moment = moment_at(t, false);
+            let point_load_n = if right {
+                loads
+                    .iter()
+                    .filter_map(|load| match *load {
+                        MemberLoadKind::Point { a, p } if a / l == t => Some(p),
+                        _ => None,
+                    })
+                    .sum()
+            } else {
+                0.0
+            };
+            let shear = moment
+                .derivative()
+                .scale(1.0 / l)
+                .add(&Polynomial::constant(-point_load_n));
+            let cumulative_load = Polynomial::constant(reactions[0]).add(&shear.scale(-1.0));
+            SectionForces {
+                t,
+                moment: moment.value(t),
+                shear: shear.value(t),
+                cumulative_load: cumulative_load.value(t),
+            }
+        });
     Ok(BeamResponse {
         intervals,
         reactions,
-        support_moments: [m0, moment_at(1.0).value(1.0)],
+        support_moments: [m0, moment_at(1.0, true).value(1.0)],
+        design_sections,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn center_sides_only_differ_by_the_load_exactly_at_center() {
+        let r = beam_response(
+            &[
+                MemberLoadKind::Point {
+                    a: 1_499.999_999_999,
+                    p: 2000.0,
+                },
+                MemberLoadKind::Point {
+                    a: 1500.0,
+                    p: 6000.0,
+                },
+                MemberLoadKind::Point {
+                    a: 1_500.000_000_001,
+                    p: 1000.0,
+                },
+            ],
+            3000.0,
+            205000.0 * 8e6,
+            PostLateralSupport::Pinned,
+        )
+        .unwrap();
+        let [start, left, right, end] = r.design_sections;
+        assert_eq!([start.t, left.t, right.t, end.t], [0.0, 0.5, 0.5, 1.0]);
+        assert!((left.moment - 6.75e6).abs() < 1e-4);
+        assert_eq!(left.moment, right.moment);
+        assert!((left.shear - 2500.0).abs() < 1e-8);
+        assert!((right.shear + 3500.0).abs() < 1e-8);
+        assert!((left.cumulative_load - 2000.0).abs() < 1e-8);
+        assert!((right.cumulative_load - 8000.0).abs() < 1e-8);
+    }
     #[test]
     fn pinned_three_metre_two_kn_per_m() {
         let r = beam_response(
