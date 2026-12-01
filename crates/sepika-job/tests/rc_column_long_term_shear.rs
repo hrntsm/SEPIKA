@@ -17,7 +17,7 @@ use sepika_design_jp::{
 };
 use sepika_element::frame::beam::MemberForces;
 use sepika_solver::statics::analysis::Analysis;
-use sepika_solver::statics::linear::{RcColumnFaceForce, StaticOnce};
+use sepika_solver::statics::linear::{RcColumnFaceEnds, RcColumnFaceForce, StaticOnce};
 
 const X: [f64; 3] = [1.0, 0.0, 0.0];
 const Y: [f64; 3] = [0.0, 1.0, 0.0];
@@ -626,7 +626,7 @@ fn 長期単独の実面で片方の曲げが未算定でも直交曲げの不�
 }
 
 #[test]
-fn 実面でqd1またはminを選んだ場合は検証済みの汎用柱端軸力を要する() {
+fn 実面のqd1とminは指定した両端の軸力を使う() {
     let mut model = model(false, false);
     model.elements[1].local_axis.ref_vector = Y;
     model.load_cases[0].member.clear();
@@ -641,35 +641,26 @@ fn 実面でqd1またはminを選んだ場合は検証済みの汎用柱端軸�
         .find(|(id, _)| *id == COLUMN)
         .unwrap();
     column.at.retain(|(pos, _)| *pos != 1.0);
-    let mut incomplete_response = solved.member_forces.clone();
-    let (_, column) = incomplete_response
+    let mut unneeded_node_response = solved.member_forces.clone();
+    let (_, column) = unneeded_node_response
         .iter_mut()
         .find(|(id, _)| *id == COLUMN)
         .unwrap();
     column.at.iter_mut().find(|(pos, _)| *pos == 0.0).unwrap().1[0] = f64::NAN;
     for method in [QdMethod::Qd1, QdMethod::Min] {
-        for (regular, gravity, reason) in [
-            (
-                solved.member_forces.as_slice(),
-                &[][..],
-                "柱端の重力参照軸力",
-            ),
-            (
-                solved.member_forces.as_slice(),
-                incomplete_gravity.as_slice(),
-                "柱端の重力参照軸力",
-            ),
-            (
-                incomplete_response.as_slice(),
-                solved.member_forces.as_slice(),
-                "柱端の応答軸力",
-            ),
-        ] {
-            let rows = check_short_face(&model, &solved, method, regular, Some(gravity));
+        for gravity in [&[][..], incomplete_gravity.as_slice()] {
+            let rows = check_short_face(
+                &model,
+                &solved,
+                method,
+                &solved.member_forces,
+                Some(gravity),
+                &solved.rc_column_face_forces,
+            );
             assert!(
                 rows.iter().any(
                     |outcome| matches!(outcome, CheckOutcome::Skipped { reason: detail }
-                if detail.contains(reason))
+                if detail.contains("柱端の重力参照軸力"))
                 ),
                 "{rows:?}"
             );
@@ -677,7 +668,67 @@ fn 実面でqd1またはminを選んだ場合は検証済みの汎用柱端軸�
                 if result.components.iter().any(|part| part.kind == CheckKind::AxialBending && part.ratio > 1.0)
                 && result.components.iter().all(|part| part.kind != CheckKind::Shear))), "{rows:?}");
         }
-        let rows = check_short_face(&model, &solved, method, &solved.member_forces, None);
+        let rows = check_short_face(
+            &model,
+            &solved,
+            method,
+            &unneeded_node_response,
+            Some(&solved.member_forces),
+            &solved.rc_column_face_forces,
+        );
+        assert!(
+            rows.iter()
+                .any(|outcome| matches!(outcome, CheckOutcome::Checked(result)
+            if result.components.iter().any(|part| part.kind == CheckKind::Shear
+                && part.detail.contains("QD1用の内法高さ 2850.000 mm")))),
+            "{rows:?}"
+        );
+
+        let mut incomplete_face = solved.clone();
+        let (_, faces) = incomplete_face
+            .rc_column_face_forces
+            .iter_mut()
+            .find(|(id, _)| *id == COLUMN)
+            .unwrap();
+        let forces = faces[0]
+            .as_mut()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .forces
+            .as_mut()
+            .unwrap();
+        forces[0] = Err("実材端面の軸力が未確認です".into());
+        let rows = check_short_face(
+            &model,
+            &incomplete_face,
+            method,
+            &solved.member_forces,
+            Some(&solved.member_forces),
+            &solved.rc_column_face_forces,
+        );
+        assert!(
+            rows.iter().any(|outcome| matches!(
+                outcome, CheckOutcome::Skipped { reason } if reason.contains("柱端の応答軸力")
+            )),
+            "{rows:?}"
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|outcome| matches!(outcome, CheckOutcome::Checked(result)
+            if result.components.iter().any(|part| part.kind == CheckKind::Shear))),
+            "{rows:?}"
+        );
+
+        let rows = check_short_face(
+            &model,
+            &solved,
+            method,
+            &solved.member_forces,
+            None,
+            &solved.rc_column_face_forces,
+        );
         assert!(rows
             .iter()
             .any(|outcome| matches!(outcome, CheckOutcome::Checked(result)
@@ -691,6 +742,7 @@ fn check_short_face(
     method: QdMethod,
     regular: &[(ElemId, MemberForces)],
     gravity: Option<&[(ElemId, MemberForces)]>,
+    gravity_faces: &[(ElemId, RcColumnFaceEnds)],
 ) -> Vec<CheckOutcome> {
     run_member_design_checks(
         model,
@@ -701,7 +753,7 @@ fn check_short_face(
             qd_method: method,
             long_member_forces: gravity,
             rc_column_face_forces: &solved.rc_column_face_forces,
-            rc_column_gravity_face_forces: &solved.rc_column_face_forces,
+            rc_column_gravity_face_forces: gravity_faces,
             ..Default::default()
         },
     )
@@ -714,7 +766,7 @@ fn check_short_face(
 }
 
 #[test]
-fn 実面のqd1とminでは柱端軸力の重複順序によらず保留しqd2と曲げは判定する() {
+fn 実面のqd1とminでは採用する柱端軸力の重複だけで判定を保留する() {
     let mut model = model(false, false);
     model.elements[1].local_axis.ref_vector = Y;
     model.load_cases[0].member.clear();
@@ -748,13 +800,20 @@ fn 実面のqd1とminでは柱端軸力の重複順序によらず保留しqd2�
             if reverse {
                 repeated_column.reverse();
             }
-            for (regular, gravity, source) in [
-                (&repeated_end, original, "柱端の応答軸力"),
-                (original, &repeated_end, "柱端の重力参照軸力"),
-                (original, &repeated_column, "柱端の重力参照軸力"),
+            for (regular, gravity, source, used_end_is_repeated) in [
+                (&repeated_end, original, "柱端の応答軸力", end == 1.0),
+                (original, &repeated_end, "柱端の重力参照軸力", end == 1.0),
+                (original, &repeated_column, "柱端の重力参照軸力", true),
             ] {
                 for method in [QdMethod::Qd1, QdMethod::Min, QdMethod::Qd2] {
-                    let rows = check_short_face(&model, &solved, method, regular, Some(gravity));
+                    let rows = check_short_face(
+                        &model,
+                        &solved,
+                        method,
+                        regular,
+                        Some(gravity),
+                        &solved.rc_column_face_forces,
+                    );
                     assert!(rows.iter().any(|outcome| matches!(outcome, CheckOutcome::Checked(result)
                         if result.components.iter().any(|part| part.kind == CheckKind::AxialBending && part.ratio > 1.0)
                     )), "{rows:?}");
@@ -773,8 +832,16 @@ fn 実面のqd1とminでは柱端軸力の重複順序によらず保留しqd2�
                         assert!(!repeated, "{rows:?}");
                         let component = shear.expect("同じ実材端面だけでQD2を算定できる");
                         assert_close(component.ratio * displayed_qay(component), 100_000.0, 0.2);
-                    } else {
+                    } else if used_end_is_repeated {
                         assert!(repeated && shear.is_none(), "{rows:?}");
+                    } else {
+                        assert!(!repeated, "{rows:?}");
+                        assert!(
+                            shear.is_some_and(|component| component
+                                .detail
+                                .contains("QD1用の内法高さ 2850.000 mm")),
+                            "{rows:?}"
+                        );
                     }
                 }
             }
