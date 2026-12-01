@@ -260,6 +260,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0194](0194-secondary-member-design-check-sections.md) | accepted | 二次部材の断面検定は両端と中央に限る |
 | [0195](0195-steel-column-lateral-buckling-reference-value.md) | superseded by ADR-0196 | H形鋼柱の横座屈で曲げ分布が未確認の場合は参考計算とする |
 | [0196](0196-steel-column-lateral-buckling-default-c.md) | accepted | H形鋼柱の横座屈修正係数が求まらない場合は C=1.0 で算定する |
+| [0197](0197-normal-check-center-within-faces.md) | accepted | フェース間の外にある材中央は断面検定に用いない |
 
 ## 規約
 

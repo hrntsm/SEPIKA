@@ -36,7 +36,7 @@ pub use rc_column_ductility::{
 };
 
 use crate::design_position::{
-    girder_positions_at_confirmed_faces, is_near_design_position, normal_design_positions,
+    is_near_design_position, nominal_design_positions, normal_design_positions,
 };
 use crate::{
     beam_has_slab, girder_deflection, BondMethod, CheckOutcome, CheckResult, DesignCtx, LoadTerm,
@@ -922,23 +922,40 @@ fn run_member_design_checks_impl(
         }
 
         let length_mm = model.member_length(elem);
-        let mut positions = match (column_geometry, &qd1_positions) {
-            (Some(geometry), _) => rc_column_faces::regular_positions(geometry, elem, length_mm),
-            (None, Some(positions)) => positions.clone(),
-            _ => default_positions(),
-        };
-        if prepared_sections
+        let require_prepared_faces = prepared_sections
             && kind == MemberKind::Girder
             && !steel_girder
-            && qd1_positions.is_none()
-        {
-            let face_known = [elem.rigid_zone.face_i, elem.rigid_zone.face_j]
-                .map(|face| face.is_some_and(|mm| mm.is_finite() && mm >= 0.0));
-            if face_known.contains(&false) {
-                positions = girder_positions_at_confirmed_faces(elem, length_mm, face_known);
+            && qd1_positions.is_none();
+        let special_column_faces = column_geometry.filter(|geometry| {
+            !geometry.has_positive_span || geometry.ends.iter().any(Option::is_some)
+        });
+        let positions = match (special_column_faces, &qd1_positions) {
+            (Some(geometry), _) => rc_column_faces::regular_positions(geometry, elem, length_mm),
+            (None, Some(positions)) => positions.clone(),
+            _ if normal_frame && !steel_girder => {
+                let (positions, issue) =
+                    nominal_design_positions(elem, length_mm, require_prepared_faces);
+                if let Some(reason) = issue {
+                    member_checks.push((
+                        *elem_id,
+                        0.5,
+                        CheckOutcome::Skipped {
+                            reason: reason.into(),
+                        },
+                    ));
+                }
+                positions
             }
-            for (side, known) in face_known.into_iter().enumerate() {
-                if known {
+            _ => default_positions(),
+        };
+        if require_prepared_faces {
+            for (side, face) in elem
+                .rigid_zone
+                .face_stations(length_mm)
+                .into_iter()
+                .enumerate()
+            {
+                if face.is_some() {
                     continue;
                 }
                 let (xi, name) = if side == 0 {

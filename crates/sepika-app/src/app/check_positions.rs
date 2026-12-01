@@ -34,9 +34,6 @@ impl<'a> CheckPositionLabels<'a> {
         if !matches!(kind, MemberKind::Column | MemberKind::Girder) {
             return None;
         }
-        if xi == 0.5 {
-            return Some("中央");
-        }
         let length_mm = self.model.member_length(elem);
         let nominal = prepared_end_positions(elem, length_mm);
         let structure = member_structure_kind(self.model, elem);
@@ -44,7 +41,14 @@ impl<'a> CheckPositionLabels<'a> {
         let at_end = |ends: [f64; 2]| {
             ends.into_iter()
                 .zip(["i端", "j端"])
-                .find_map(|(end, label)| same_qd1_station(end, xi).then_some(label))
+                .find_map(|(end, label)| {
+                    let matches = if xi == 0.5 || end == 0.5 {
+                        xi == end
+                    } else {
+                        same_qd1_station(end, xi)
+                    };
+                    matches.then_some(label)
+                })
         };
         let ends = match (kind, structure, shape) {
             (MemberKind::Girder, StructureKind::S, _) => [0.0, 1.0],
@@ -67,8 +71,11 @@ impl<'a> CheckPositionLabels<'a> {
             }),
             _ => nominal,
         };
-        if let Some(name) = at_end(ends) {
+        if let Some(name) = at_end(ends).filter(|_| ends[0] < ends[1] || xi != 0.5) {
             return Some(name);
+        }
+        if xi == 0.5 {
+            return Some("中央");
         }
         if kind == MemberKind::Girder && matches!(shape, Some(SectionShape::RcBeamRect { .. })) {
             let geometry =
@@ -118,5 +125,23 @@ mod tests {
         ] {
             assert_eq!(labels.name(id, xi), name, "{xi}");
         }
+    }
+
+    #[test]
+    fn girder_uses_end_labels_for_faces_at_or_beyond_midspan() {
+        let mut model: Model = serde_json::from_str(include_str!(
+            "../../tests/fixtures/member_load_direction_rc.json"
+        ))
+        .unwrap();
+        let id = model.elements[0].id;
+        model.elements[0].rigid_zone.face_i = Some(0.0);
+        model.elements[0].rigid_zone.face_j = Some(4000.0);
+        let labels = CheckPositionLabels::new(&model);
+        assert_eq!(labels.name(id, 1.0 / 3.0), Some("j端"));
+        assert_eq!(labels.name(id, 0.5), Some("中央"));
+
+        model.elements[0].rigid_zone.face_j = Some(3000.0);
+        let labels = CheckPositionLabels::new(&model);
+        assert_eq!(labels.name(id, 0.5), Some("j端"));
     }
 }

@@ -18,14 +18,17 @@ impl From<String> for BeamPropertyError {
 }
 
 /// 材軸長 [mm] から実材端・材端フェース・材中央の断面位置 ξ を昇順で返す。
-/// ξ は材軸の正規化座標で、長さが 1e-12 mm 以下では節点芯と材中央を返す。
+/// 材軸上で位置を確認できないフェースは含まず、同じ位置は一つにまとめる。
 pub fn eval_sections_of(data: &sepika_core::model::ElementData, length: f64) -> Vec<f64> {
-    if length <= 1e-12 {
-        return vec![0.0, 0.5, 1.0];
-    }
-    let xi_i = (data.rigid_zone.face_i_or_zero() / length).clamp(0.0, 0.5 - 1e-9);
-    let xi_j = (1.0 - data.rigid_zone.face_j_or_zero() / length).clamp(0.5 + 1e-9, 1.0);
-    let mut xs = vec![0.0, xi_i, 0.5, xi_j, 1.0];
+    let mut xs = vec![0.0, 0.5, 1.0];
+    xs.extend(
+        data.rigid_zone
+            .face_stations(length)
+            .into_iter()
+            .flatten()
+            .map(|(xi, _)| xi),
+    );
+    xs.sort_by(f64::total_cmp);
     xs.dedup();
     xs
 }

@@ -322,6 +322,34 @@ impl RigidZone {
         self.face_j.unwrap_or(0.0)
     }
 
+    /// 材軸長 [mm] から、材端フェースの (全長比 ξ, i端からの距離 [mm]) を i/j 順で返す。
+    /// 未算定、材軸外、または全長比で実材端と区別できない内部フェースは `None`。
+    pub fn face_stations(&self, length_mm: f64) -> [Option<(f64, f64)>; 2] {
+        if !length_mm.is_finite() || length_mm <= 0.0 {
+            return [None; 2];
+        }
+        let distances = [self.face_i, self.face_j];
+        std::array::from_fn(|side| {
+            let distance = distances[side];
+            let distance_mm = distance.filter(|d| (0.0..=length_mm).contains(d))?;
+            let x_mm = if side == 0 {
+                distance_mm
+            } else {
+                length_mm - distance_mm
+            };
+            // j端フェースがi側にある場合は、1−距離/材長ではi端付近で桁落ちする。
+            let xi = if side == 1 && distance_mm <= length_mm * 0.5 {
+                1.0 - distance_mm / length_mm
+            } else {
+                x_mm / length_mm
+            };
+            if distance_mm > 0.0 && distance_mm < length_mm && !(xi > 0.0 && xi < 1.0) {
+                return None;
+            }
+            Some((xi, x_mm))
+        })
+    }
+
     /// 節点間長 `geom_len` から両端の柱フェース距離を差し引いた**内法長** `[mm]`。
     ///
     /// 両端とも算定済みのときだけ `Some` を返す。未算定（`None`）のまま

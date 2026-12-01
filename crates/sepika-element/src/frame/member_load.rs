@@ -30,33 +30,9 @@ pub fn confirm_frame_recorded_section_cut<'a>(
         return Err("部材断面位置は有限の全長比0以上1以下が必要です");
     }
     let x_mm = xi * length_mm;
-    let face_i_mm = rigid_zone.face_i_or_zero();
-    let face_j_mm = rigid_zone.face_j_or_zero();
-    let raw_i = face_i_mm / length_mm;
-    let raw_j = 1.0 - face_j_mm / length_mm;
-    let xi_i = raw_i.clamp(0.0, 0.5 - 1e-9);
-    let xi_j = raw_j.clamp(0.5 + 1e-9, 1.0);
-    let fixed_positions = [
-        (0.0, 0.0),
-        (0.5, 0.5 * length_mm),
-        (1.0, length_mm),
-        (
-            xi_i,
-            if raw_i == xi_i {
-                face_i_mm
-            } else {
-                xi_i * length_mm
-            },
-        ),
-        (
-            xi_j,
-            if raw_j == xi_j {
-                length_mm - face_j_mm
-            } else {
-                xi_j * length_mm
-            },
-        ),
-    ];
+    let fixed_positions = [(0.0, 0.0), (0.5, 0.5 * length_mm), (1.0, length_mm)]
+        .into_iter()
+        .chain(rigid_zone.face_stations(length_mm).into_iter().flatten());
     let mut bounds_mm = None;
     let mut visit = |position, distance_mm| {
         if position == xi {
