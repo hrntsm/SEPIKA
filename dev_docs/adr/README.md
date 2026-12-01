@@ -147,7 +147,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0094](0094-prepared-ai-study-requests.md) | superseded by ADR-0140 | AI依頼を未開始から保存し、確認元入力を編集対象と分離する |
 | [0095](0095-fixed-steel-quantity-evidence.md) | superseded by ADR-0187 | 固定したS造部材の鋼材数量と全体数量の算定状態を分離する |
 | [0096](0096-stbridge-built-box-provenance.md) | superseded by ADR-0141 | ST-Bridge組立BOXの再出力は原形状の来歴で区別する |
-| [0097](0097-secondary-steel-post-check.md) | partially superseded by ADR-0186（H形の未指定フィレット半径） | 鋼製間柱の独立検定条件を鉛直荷重伝達と分離する |
+| [0097](0097-secondary-steel-post-check.md) | partially superseded by ADR-0186（H形の未指定フィレット半径） and ADR-0194（断面検定位置） | 鋼製間柱の独立検定条件を鉛直荷重伝達と分離する |
 | [0098](0098-fixed-elastic-story-yield.md) | accepted | 共通弾性静的応答を固定した層骨格と未同定診断を分離する |
 | [0100](0100-rounded-cft-flexure.md) | superseded by ADR-0183 | 角形CFTの許容・終局曲げで同じ角部材料領域を積分する |
 | [0101](0101-secondary-beam-bolt-symbol.md) | accepted | 小梁のボルト条件を断面符号名で共有し、部分検定と総合判定を分ける |
@@ -257,6 +257,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0191](0191-pushover-load-increments-only.md) | accepted | 増分解析はAi分布に基づく荷重増分に限る |
 | [0192](0192-rc-column-qd1-clear-height.md) | accepted | RC柱の短期地震時QD1は確認できた内法高さを使う |
 | [0193](0193-rc-column-long-term-shear-at-design-sections.md) | accepted | RC柱の長期せん断も指定断面で検定する |
+| [0194](0194-secondary-member-design-check-sections.md) | accepted | 二次部材の断面検定は両端と中央に限る |
 
 ## 規約
 
