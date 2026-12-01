@@ -7,12 +7,8 @@ use sepika_core::geom::vec3;
 use sepika_core::model::{MemberLoad, MemberLoadKind, RigidZone};
 
 mod section_extrema;
-mod shear_envelope;
 mod shear_span;
 mod strong_bending;
-pub use shear_envelope::{
-    frame_shear_envelope, FrameShearEnvelope, FrameShearFace, FrameShearPeak, SectionSide,
-};
 pub(super) use shear_span::ShearSpan;
 pub use strong_bending::{
     frame_static_strong_bending, frame_strong_bending_intervals, frame_strong_bending_span,

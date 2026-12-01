@@ -28,18 +28,15 @@ use sepika_solver::statics::linear::{
 
 mod rc_column_ductility;
 mod rc_column_faces;
-pub(crate) mod rc_column_long_term_shear;
 mod rc_column_qd1;
 mod steel_beam_span;
 mod steel_column_span;
 pub use rc_column_ductility::{
     RcColumnDuctilityAdvisory, RcColumnDuctilityApplicability, RcColumnDuctilityComparison,
 };
-use rc_column_long_term_shear::{missing_design_positions, ColumnShearLoads};
 
 use crate::design_position::{
-    design_positions, girder_positions_at_confirmed_faces, is_near_design_position,
-    normal_design_positions,
+    girder_positions_at_confirmed_faces, is_near_design_position, normal_design_positions,
 };
 use crate::{
     beam_has_slab, girder_deflection, BondMethod, CheckOutcome, CheckResult, DesignCtx, LoadTerm,
@@ -102,8 +99,8 @@ pub struct MemberDesignCheckOptions<'a> {
     pub saved_steel_beam_load_terms: Option<&'a [(sepika_core::ids::LoadCaseId, f64)]>,
     /// 鋼梁の断面力の照合に失敗した部材と理由。ケース全体の失敗は `Err`。
     pub steel_beam_span_source_error: Option<Result<&'a HashMap<ElemId, &'static str>, &'a str>>,
-    /// 通常の長期RC柱検定に渡す線形静的解析結果の由来。
-    pub rc_column_long_term_shear: RcColumnLongTermShearInput<'a>,
+    /// 選択した解析結果と検定断面力が一致しない場合の理由。RC柱の通常の長期せん断を未算定とする。
+    pub rc_column_long_term_source_error: Option<&'a str>,
     /// 通常RC柱検定と同じ荷重ケース・組合せの実材端面断面力。欠損端を節点・剛域の断面力で補わない。
     pub rc_column_face_forces: &'a [(ElemId, RcColumnFaceEnds)],
     /// RC柱実材端面の短期地震時せん断検定に対応する重力参照断面力。
@@ -128,18 +125,6 @@ pub struct MemberDesignCheckOptions<'a> {
     pub long_member_forces: Option<&'a [(ElemId, MemberForces)]>,
     /// RC 梁 QD1 用の単純梁せん断 Q0 `[N]`（部材 ID → 絶対値）。RC梁のQD1で不足すれば未検定。
     pub q_simple_by_elem: Option<&'a HashMap<ElemId, f64>>,
-}
-
-/// 通常の長期RC柱検定に用いる部材内力の由来。
-#[derive(Clone, Copy, Debug, Default)]
-pub enum RcColumnLongTermShearInput<'a> {
-    /// 由来が未確認のため長期せん断を未算定とする。
-    #[default]
-    Unverified,
-    /// 単独長期ケースの断面位置での検定。
-    SingleCase,
-    /// 保存組合せ名。同じ組合せの線形静的解析結果と生成・展開済み解析モデルを渡す。
-    SavedCombination(&'a str),
 }
 
 /// 部材断面検定オーケストレーションの結果。
@@ -409,29 +394,12 @@ fn run_member_design_checks_impl(
     let mut lateral_bracing_references = Vec::new();
     let mut steel_deflection_references = Vec::new();
     let mut standalone_deflection_checks = Vec::new();
-    let column_shear_loads = (options.term == LoadTerm::Long
-        && model
-            .elements
-            .iter()
-            .any(|elem| is_rc_column_target(model, elem)))
-    .then(|| ColumnShearLoads::from_input(model, options.rc_column_long_term_shear));
-    let requires_column_envelope = column_shear_loads
-        .as_ref()
-        .is_some_and(ColumnShearLoads::requires_envelope);
-    let mut checked_column_ids = HashSet::new();
-    let mut seen_column_ids = HashSet::new();
-    let duplicate_column_ids: HashSet<_> = member_forces
-        .iter()
-        .map(|(id, _)| *id)
-        .filter(|id| {
-            requires_column_envelope
-                && elem_by_id
-                    .get(id)
-                    .is_some_and(|elem| is_rc_column_target(model, elem))
-                && !seen_column_ids.insert(*id)
-        })
-        .collect();
-
+    let is_long_rc_column = |elem: &ElementData| {
+        options.term == LoadTerm::Long
+            && frame_check_target(elem)
+            && is_rc_column_target(model, elem)
+    };
+    let mut seen_duplicate_columns = HashSet::new();
     let mut force_rows = HashMap::<ElemId, usize>::with_capacity(member_forces.len());
     for (id, _) in member_forces {
         *force_rows.entry(*id).or_default() += 1;
@@ -461,7 +429,8 @@ fn run_member_design_checks_impl(
         .elements
         .iter()
         .filter(|elem| {
-            rc_column_geometry.contains_key(&elem.id) && !force_rows.contains_key(&elem.id)
+            (rc_column_geometry.contains_key(&elem.id) || is_long_rc_column(elem))
+                && !force_rows.contains_key(&elem.id)
         })
         .map(|elem| (elem.id, MemberForces { at: Vec::new() }))
         .collect();
@@ -494,7 +463,7 @@ fn run_member_design_checks_impl(
             if row_count != 1
                 && matches!(kind, Ok(MemberKind::Girder | MemberKind::Column))
                 && !rc_column_geometry.contains_key(&elem.id)
-                && !(requires_column_envelope && is_rc_column_target(model, elem))
+                && !is_long_rc_column(elem)
                 && prepared_sections
                 && unavailable_frame_ids.insert(elem.id)
             {
@@ -588,22 +557,11 @@ fn run_member_design_checks_impl(
             continue;
         }
         let column_geometry = rc_column_geometry.get(elem_id);
-        let duplicate_generic_forces = duplicate_column_ids.contains(elem_id)
-            || (column_geometry.is_some() && force_rows.get(elem_id).is_some_and(|&n| n > 1));
-        if duplicate_generic_forces {
-            if !checked_column_ids.insert(*elem_id) {
-                continue;
-            }
-            if column_geometry.is_none() {
-                member_checks.push((
-                    *elem_id,
-                    0.5,
-                    CheckOutcome::Skipped {
-                        reason: duplicate_column_reason.into(),
-                    },
-                ));
-                continue;
-            }
+        let long_rc_column = is_long_rc_column(elem);
+        let duplicate_generic_forces = (column_geometry.is_some() || long_rc_column)
+            && force_rows.get(elem_id).is_some_and(|&n| n > 1);
+        if duplicate_generic_forces && !seen_duplicate_columns.insert(*elem_id) {
+            continue;
         }
         let mf = if duplicate_generic_forces {
             &empty_member_forces
@@ -619,22 +577,6 @@ fn run_member_design_checks_impl(
             continue;
         };
         let structure = structure_kind_of(Some(sec), Some(mat.category));
-        let long_term_shear = column_shear_loads
-            .as_ref()
-            .filter(|_| is_rc_column_target(model, elem))
-            .and_then(|loads| {
-                checked_column_ids.insert(*elem_id);
-                if duplicate_generic_forces && loads.requires_envelope() {
-                    Some(Err(duplicate_column_reason.into()))
-                } else {
-                    loads.envelope(model, elem, mf)
-                }
-            });
-        let recovered_shear_detail = long_term_shear
-            .as_ref()
-            .and_then(|shear| shear.as_ref().ok())
-            .map(crate::rc::recovered_long_shear_detail)
-            .unwrap_or_default();
         let rc_torsion_reason = |forces: &MemberForcesAt| {
             (structure == StructureKind::Rc)
                 .then(|| member_torsion_exclusion_reason(forces))
@@ -692,17 +634,10 @@ fn run_member_design_checks_impl(
                     *elem_id,
                     *pos,
                     crate::CheckOutcome::Skipped {
-                        reason: format!("{reason}{recovered_shear_detail}"),
+                        reason: reason.clone(),
                     },
                     member_torsion_exclusion_reason(&MemberForcesAt::from_local(*pos, *forces)),
                 );
-            }
-            if long_term_shear.is_some() {
-                for pos in missing_design_positions(&design_positions(elem, length), mf) {
-                    member_checks.push((*elem_id, pos, CheckOutcome::Skipped {
-                            reason: format!("RC柱の軸力・曲げを検定する断面位置の解析内力がありません。{reason}{recovered_shear_detail}"),
-                    }));
-                }
             }
             continue;
         }
@@ -1028,29 +963,17 @@ fn run_member_design_checks_impl(
                 }
             }
         }
-        let regular_column_matches = column_geometry.map(|_| {
+        let regular_column_matches = (column_geometry.is_some() || long_rc_column).then(|| {
             positions
                 .iter()
                 .map(|&expected| mf.at.iter().filter(|(pos, _)| *pos == expected).count())
                 .collect::<Vec<_>>()
         });
-        let missing_positions = if long_term_shear.is_some() && column_geometry.is_none() {
-            missing_design_positions(&positions, mf)
-        } else {
-            Vec::new()
-        };
-        let long_shear_check = long_term_shear
-            .as_ref()
-            .map(|envelope| crate::RcDesign::long_column_shear_check(sec, mat, &ctx, envelope));
-        let confirmed_long_shear = long_shear_check
-            .as_ref()
-            .and_then(|check| check.as_ref().ok());
-        let mut has_long_shear_row = false;
-
         let first_row = member_checks.len();
         let mut confirmed_sections = Vec::new();
         let mut column_face_gravity = Vec::new();
         let mut column_face_issues = Vec::new();
+        let mut end_forces = [None; 2];
         let main_rebar_approved = crate::material_strength::main_rebar_grade_requiring_approval(
             crate::rc::main_rebar_grade(ctx.rebar_material.as_ref()),
         )
@@ -1107,14 +1030,23 @@ fn run_member_design_checks_impl(
                         if let Some(reason) = rc_column_faces::component_issues(forces) {
                             column_face_issues.push((pos, reason));
                         }
-                        confirmed_sections.push((pos, rc_column_faces::numerical_forces(forces), None, None));
+                        let forces = rc_column_faces::numerical_forces(forces);
+                        end_forces[side] = Some(forces);
+                        confirmed_sections.push((pos, forces, None, None));
                     }
-                    Err(reason) => member_checks.push((*elem_id, pos, CheckOutcome::Skipped {
-                        reason: format!("RC柱の{name}の実材端面検定は未算定です（{reason}）。{recovered_shear_detail}"),
-                    })),
+                    Err(reason) => member_checks.push((
+                        *elem_id,
+                        pos,
+                        CheckOutcome::Skipped {
+                            reason: format!("RC柱の{name}の実材端面検定は未算定です（{reason}）"),
+                        },
+                    )),
                 }
             }
         }
+        let long_shear_ends = long_rc_column.then(|| {
+            rc_column_faces::long_shear_ends(column_geometry, elem, length_mm, mf, end_forces)
+        });
         let mut recovered_cut_positions = Vec::new();
         let cuts = single_cuts
             .iter()
@@ -1159,10 +1091,8 @@ fn run_member_design_checks_impl(
             let index = intervals.partition_point(|interval| interval.bounds_xi[1] < pos);
             intervals.get(index.min(intervals.len().saturating_sub(1)))
         };
-        let ordinary_sections = normal_frame
-            && qd1_positions.is_none()
-            && regular_column_matches.is_none()
-            && long_term_shear.is_none();
+        let ordinary_sections =
+            normal_frame && qd1_positions.is_none() && regular_column_matches.is_none();
         let verify_sections = ordinary_sections
             && (confirmed_responses.is_some()
                 || steel_beam && saved_beam_loads.is_some()
@@ -1372,11 +1302,13 @@ fn run_member_design_checks_impl(
                         } else {
                             [None; 2]
                         },
-                        saved_long_term: long_term_shear.is_some(),
+                        long_shear_ends: long_shear_ends.as_ref(),
                         at_real_face: at_rc_column_face,
                         require_same_position_gravity: saved_gravity.is_some()
                             || column_qd1.is_some(),
-                        gravity_error: if (column_geometry.is_some() || column_qd1.is_some())
+                        shear_response_error: if long_rc_column {
+                            options.rc_column_long_term_source_error
+                        } else if (column_geometry.is_some() || column_qd1.is_some())
                             && options.term == LoadTerm::Short
                             && !rc_damage_control
                             && !(face_qd2
@@ -1457,24 +1389,9 @@ fn run_member_design_checks_impl(
                 check_incomplete =
                     check_incomplete.map(|reason| format!("部材 ID {}: {reason}", elem.id.0));
             }
-            if let Some(check) = confirmed_long_shear {
-                check_incomplete =
-                    combine_incomplete_reasons(check_incomplete, check.incomplete.as_deref());
-                if let (Some((_, shear)), CheckOutcome::Checked(result)) =
-                    (&check.exact, &mut outcome)
-                {
-                    result.components.push(shear.clone());
-                    has_long_shear_row = true;
-                }
-            } else if let (Some(Err(issue)), CheckOutcome::Checked(_)) =
-                (&long_shear_check, &outcome)
-            {
-                let reason = format!("RC柱の長期せん断は未算定です（{issue}）");
-                check_incomplete = combine_incomplete_reasons(check_incomplete, Some(&reason));
-            }
             let mut incomplete =
                 combine_incomplete_reasons(check_incomplete, rc_torsion_reason(&mfa));
-            if long_term_shear.is_some() || column_geometry.is_some() {
+            if long_rc_column || column_geometry.is_some() {
                 if let Some((_, reason)) = column_face_issues.iter().find(|(xi, _)| *xi == pos) {
                     incomplete = combine_incomplete_reasons(incomplete, Some(reason));
                 }
@@ -1492,25 +1409,6 @@ fn run_member_design_checks_impl(
                     if !value.is_finite() {
                         incomplete = combine_incomplete_reasons(incomplete, Some(reason));
                     }
-                }
-                match (&mut incomplete, &mut outcome) {
-                    (_, CheckOutcome::Skipped { reason }) => {
-                        reason.push_str(&recovered_shear_detail)
-                    }
-                    (Some(reason), CheckOutcome::Checked(result)) => {
-                        match result
-                            .components
-                            .iter()
-                            .find(|component| component.kind == crate::CheckKind::Shear)
-                        {
-                            Some(shear) if shear.ratio <= 1.0 => {
-                                reason.push_str(&format!("。せん断の確認結果（{}）", shear.detail))
-                            }
-                            None => reason.push_str(&recovered_shear_detail),
-                            _ => {}
-                        }
-                    }
-                    _ => {}
                 }
             }
             if let Some(interval) = interval {
@@ -1586,19 +1484,6 @@ fn run_member_design_checks_impl(
                 ));
             }
         }
-        if let Some(check) = confirmed_long_shear {
-            if let Some((xi, result)) = &check.bound_failure {
-                member_checks.push((*elem_id, *xi, CheckOutcome::Checked(result.clone())));
-            }
-            if !has_long_shear_row {
-                if let Some((xi, shear)) =
-                    check.exact.as_ref().filter(|(_, shear)| shear.ratio > 1.0)
-                {
-                    let result = crate::rc::shear_check_result("RC柱の長期せん断", shear.clone());
-                    member_checks.push((*elem_id, *xi, CheckOutcome::Checked(result)));
-                }
-            }
-        }
         if let Some(counts) = regular_column_matches {
             for (pos, count) in positions.iter().copied().zip(counts) {
                 let reason = match count {
@@ -1606,7 +1491,7 @@ fn run_member_design_checks_impl(
                     0 if !force_rows.contains_key(elem_id) => {
                         "RC柱の対象部材の解析内力がありません"
                     }
-                    0 => "RC柱の軸力・曲げを検定する断面位置の解析内力がありません",
+                    0 => "RC柱の検定位置の解析断面力がありません",
                     1 => continue,
                     _ => "RC柱の検定位置の解析断面力が重複し、一意の応答を確認できません",
                 };
@@ -1614,13 +1499,14 @@ fn run_member_design_checks_impl(
                     *elem_id,
                     pos,
                     CheckOutcome::Skipped {
-                        reason: format!("{reason}。{recovered_shear_detail}"),
+                        reason: reason.into(),
                     },
                 ));
             }
             if let Some(provisions) = sec
                 .shape
                 .as_ref()
+                .filter(|_| column_geometry.is_some())
                 .and_then(|shape| crate::rc::column_member_provisions(shape, mat, &ctx))
             {
                 rc_column_faces::add_provisions(
@@ -1632,30 +1518,6 @@ fn run_member_design_checks_impl(
             }
             member_checks[member_first_row..].sort_by(|(_, a, _), (_, b, _)| a.total_cmp(b));
         }
-        if !missing_positions.is_empty() {
-            let mut reason = "RC柱の軸力・曲げを検定する断面位置の解析内力がありません".to_owned();
-            if let Some(issue) = long_shear_check.as_ref().and_then(|check| match check {
-                Ok(check) => check.incomplete.as_deref(),
-                Err(issue) => Some(issue.as_str()),
-            }) {
-                reason.push_str(&format!("。{issue}"));
-            }
-            if let Some((_, shear)) = confirmed_long_shear.and_then(|check| check.exact.as_ref()) {
-                reason.push_str(&format!("。せん断の確認結果（{}）", shear.detail));
-            } else {
-                reason.push_str(&recovered_shear_detail);
-            }
-            for pos in missing_positions {
-                member_checks.push((
-                    *elem_id,
-                    pos,
-                    CheckOutcome::Skipped {
-                        reason: reason.clone(),
-                    },
-                ));
-            }
-        }
-
         let rc_girder = structure == StructureKind::Rc
             && matches!(sec.shape, Some(SectionShape::RcBeamRect { .. }));
         if options.term != LoadTerm::Long
@@ -1732,27 +1594,11 @@ fn run_member_design_checks_impl(
         }
     }
 
-    if requires_column_envelope {
-        for elem in &model.elements {
-            if !checked_column_ids.contains(&elem.id) && is_rc_column_target(model, elem) {
-                for pos in design_positions(elem, model.member_length(elem)) {
-                    member_checks.push((
-                        elem.id,
-                        pos,
-                        CheckOutcome::Skipped {
-                            reason:
-                                "RC柱の長期せん断は未算定です（対象部材の解析内力がありません）"
-                                    .into(),
-                        },
-                    ));
-                }
-            }
-        }
-    }
-
     let mf_slices: Vec<(ElemId, crate::joint_wiring::ForcesAt)> = member_forces
         .iter()
-        .filter(|(id, _)| !duplicate_column_ids.contains(id) && !unavailable_beam_ids.contains(id))
+        .filter(|(id, _)| {
+            !seen_duplicate_columns.contains(id) && !unavailable_beam_ids.contains(id)
+        })
         .map(|(id, mf)| (*id, mf.at.as_slice()))
         .collect();
     // 同じ位置の既存行を先に置き、たわみ算定可否で比較時の順序を変えない。

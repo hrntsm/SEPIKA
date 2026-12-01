@@ -2,7 +2,7 @@
 
 use super::{
     axis_props_from_shape, legacy_column_design_shear, main_rebar_grade, rc_allow,
-    rebar_allowable_tension, rebar_info_from_shape, rebar_sigma_y_of, shear_alpha, shear_capacity,
+    rebar_allowable_tension, rebar_info_from_shape, rebar_sigma_y_of, shear_alpha,
     shear_rebar_grade, AxisProps, ColumnGravityMode, ColumnMechanism,
 };
 use crate::member_design_check::combine_incomplete_reasons;
@@ -14,7 +14,6 @@ use crate::{
 use sepika_core::model::Material;
 use sepika_core::section_shape::SectionShape;
 
-pub(crate) mod long_term_shear;
 mod nm_interaction;
 
 pub(crate) use nm_interaction::interp_ma;
@@ -324,20 +323,19 @@ pub(super) fn column_check(
             ..
         }
     ) && crate::rc::provisions::is_member_level_station(forces.pos);
-    let saved_long_term = matches!(
-        column_gravity,
+    let long_shear_ends = match column_gravity {
         ColumnGravityMode::Ordinary {
-            saved_long_term: true,
-            ..
-        }
-    );
+            long_shear_ends, ..
+        } => long_shear_ends,
+        ColumnGravityMode::SingleOutcome => None,
+    };
     let allow = rc_allow(
         fc_raw,
         mat.concrete_class,
         shear_rebar_valid.then(|| shear_rebar_grade(ctx.shear_rebar_material.as_ref())),
         long_term,
     );
-    let check_finite = saved_long_term
+    let check_finite = long_shear_ends.is_some()
         || !long_term
         || matches!(
             column_gravity,
@@ -394,30 +392,73 @@ pub(super) fn column_check(
             }
         }
     }
-    let shear_capacity = |props: &AxisProps, axis: usize| {
-        let (m, q) = spans[axis];
-        let alpha = if !long_term && !alpha_available[axis] {
-            None
-        } else {
-            Some(shear_alpha(m, q, props.d, MAX_SHEAR_ALPHA))
-        };
-        let capacity = if short_damage_control && alpha.is_none() {
-            None
-        } else {
-            super::shear_capacity(
-                props,
-                &allow,
-                alpha.unwrap_or(1.0),
-                ctx.term,
-                ctx.rc_damage_control,
-                true,
+    let shear_capacity =
+        |props: &AxisProps, axis: usize, demand: Option<f64>, incomplete: &mut Option<String>| {
+            if let Some(ends) = long_shear_ends {
+                let allowable = |alpha| {
+                    super::shear_capacity(props, &allow, alpha, LoadTerm::Long, false, true)
+                        .filter(|qa| qa.is_finite() && *qa > 0.0)
+                };
+                let unavailable = (None, "未算定".into(), false);
+                let Some(q) = demand else { return unavailable };
+                let Some(base) = allowable(1.0).filter(|_| q.is_finite()) else {
+                    *incomplete = combine_incomplete_reasons(
+                        incomplete.take(),
+                        Some(shear_input_issue(axis + 1)),
+                    );
+                    return unavailable;
+                };
+                if q <= base {
+                    return (Some(base), "1.000".into(), false);
+                }
+                let [a, b] = ends.map(|end| {
+                    let f = end?;
+                    let m = f[5 - axis];
+                    let q = f[1 + axis];
+                    (m.is_finite() && q.is_finite() && (q.abs() * props.d).is_finite())
+                        .then(|| shear_alpha(m, q, props.d, MAX_SHEAR_ALPHA))
+                });
+                if let Some(alpha) = a.zip(b).map(|(a, b)| a.min(b)) {
+                    if let Some(qa) = allowable(alpha) {
+                        return (Some(qa), format!("{alpha:.3}"), false);
+                    }
+                }
+                let reason = ["局所Qy", "局所Qz"][axis];
+                *incomplete = combine_incomplete_reasons(
+                    incomplete.take(),
+                    Some(&format!(
+                    "RC柱の長期せん断（{reason}）は未算定です（両材端の割増係数を確認できません）"
+                )),
+                );
+                return match allowable(MAX_SHEAR_ALPHA).filter(|qa| q > *qa) {
+                    Some(qa) => (Some(qa), "未算定（上限1.500で比較）".into(), true),
+                    None => unavailable,
+                };
+            }
+            let (m, q) = spans[axis];
+            let alpha = if !long_term && !alpha_available[axis] {
+                None
+            } else {
+                Some(shear_alpha(m, q, props.d, MAX_SHEAR_ALPHA))
+            };
+            let capacity = if short_damage_control && alpha.is_none() {
+                None
+            } else {
+                super::shear_capacity(
+                    props,
+                    &allow,
+                    alpha.unwrap_or(1.0),
+                    ctx.term,
+                    ctx.rc_damage_control,
+                    true,
+                )
+            };
+            (
+                capacity,
+                alpha.map_or_else(|| "未算定".into(), |value| format!("{value:.3}")),
+                false,
             )
         };
-        (
-            capacity,
-            alpha.map_or_else(|| "未算定".into(), |value| format!("{value:.3}")),
-        )
-    };
     let n_design = -forces.n;
     let mut bending_issue = None;
     let girder_yield_held =
@@ -489,13 +530,13 @@ pub(super) fn column_check(
         if let ColumnGravityMode::Ordinary {
             boundary_shear_issue,
             qd1_hold,
-            gravity_error,
+            shear_response_error,
             ..
         } = column_gravity
         {
             let reason = combine_incomplete_reasons(
                 qd1_hold.map(str::to_owned),
-                gravity_error.or(boundary_shear_issue.filter(|_| boundary_shear_only)),
+                shear_response_error.or(boundary_shear_issue.filter(|_| boundary_shear_only)),
             );
             if let Some(reason) = reason {
                 *incomplete = combine_incomplete_reasons(incomplete.take(), Some(&reason));
@@ -517,25 +558,28 @@ pub(super) fn column_check(
         super::shear_demand_without_main_rebar(ctx, forces.pos, q, index)
     };
     let shear_ratio = |demands: [Option<f64>; 2],
-                       capacities: [Option<f64>; 2],
+                       capacities: [(Option<f64>, bool); 2],
                        boundary_shear_only,
                        incomplete: &mut Option<String>| {
         demands
             .into_iter()
             .zip(capacities)
             .enumerate()
-            .filter_map(|(axis, (demand, capacity))| {
+            .filter_map(|(axis, (demand, (capacity, capacity_bound)))| {
                 let q = demand?;
                 let qa = capacity?;
                 let (m, span_q) = spans[axis];
                 let ratio = if qa > 0.0 { q / qa } else { 0.0 };
-                let lower_bound = short_partial && ratio == f64::INFINITY && q > qa;
+                let overflow_bound = (short_partial || long_shear_ends.is_some())
+                    && ratio == f64::INFINITY
+                    && q > qa;
                 if (boundary_shear_only || short_partial)
                     && (!q.is_finite()
                         || !qa.is_finite()
                         || qa <= 0.0
-                        || !ratio.is_finite() && !lower_bound
-                        || (long_term || ctx.rc_damage_control)
+                        || !ratio.is_finite() && !overflow_bound
+                        || (long_term && long_shear_ends.is_none()
+                            || ctx.rc_damage_control && !long_term)
                             && !(m.is_finite() && span_q.is_finite()))
                 {
                     *incomplete = combine_incomplete_reasons(
@@ -544,7 +588,10 @@ pub(super) fn column_check(
                     );
                     return None;
                 }
-                Some((if lower_bound { f64::MAX } else { ratio }, lower_bound))
+                Some((
+                    if overflow_bound { f64::MAX } else { ratio },
+                    capacity_bound || overflow_bound,
+                ))
             })
             .reduce(|(a, a_bound), (b, b_bound)| (a.max(b), a_bound || b_bound))
     };
@@ -629,49 +676,48 @@ pub(super) fn column_check(
         let boundary_shear_only = ordinary && bending_issue.is_some();
         let confirmed_shear_only =
             boundary_shear_only || ordinary && (short_force_issue || span_issue);
-        let (q_design_y, q_design_z) =
-            if saved_long_term || !shear_reference_valid(confirmed_shear_only, incomplete) {
-                (None, None)
-            } else if short_damage_control {
-                (Some(forces.qy.abs()), Some(forces.qz.abs()))
-            } else if !main_rebar_valid {
-                (
-                    demand_without_main_rebar(forces.qy, 1),
-                    demand_without_main_rebar(forces.qz, 2),
-                )
-            } else if ctx.seismic_qd.is_some() {
-                let mu_inp = sepika_core::rc_capacity::RcCapacityInput {
-                    b: gross_area / d_full,
-                    d: d_full,
-                    at: props.at,
-                    d_eff: props.d,
-                    sigma_y: rebar_sigma_y_of(ctx.rebar_material.as_ref()),
-                    fc: fc_raw,
-                    pw: props.pw,
-                    sigma_wy: 0.0,
-                    clear_span: 0.0,
-                    sigma_0: 0.0,
-                };
-                let sum_mu_fallback = axial_available.then(|| {
-                    2.0 * sepika_core::rc_capacity::rc_column_mu_simple(&mu_inp, as_total, n_design)
-                });
-                seismic_column_design_shear(
-                    ctx,
-                    forces,
-                    sum_mu_fallback,
-                    sum_mu_fallback,
-                    shear_rebar_valid,
-                    strict_gravity,
-                    confirmed_shear_only,
-                    qd2_alternative_holds,
-                    incomplete,
-                )
-            } else {
-                response_shear_without_qd(ctx, forces)
+        let (q_design_y, q_design_z) = if !shear_reference_valid(confirmed_shear_only, incomplete) {
+            (None, None)
+        } else if short_damage_control {
+            (Some(forces.qy.abs()), Some(forces.qz.abs()))
+        } else if !main_rebar_valid {
+            (
+                demand_without_main_rebar(forces.qy, 1),
+                demand_without_main_rebar(forces.qz, 2),
+            )
+        } else if ctx.seismic_qd.is_some() {
+            let mu_inp = sepika_core::rc_capacity::RcCapacityInput {
+                b: gross_area / d_full,
+                d: d_full,
+                at: props.at,
+                d_eff: props.d,
+                sigma_y: rebar_sigma_y_of(ctx.rebar_material.as_ref()),
+                fc: fc_raw,
+                pw: props.pw,
+                sigma_wy: 0.0,
+                clear_span: 0.0,
+                sigma_0: 0.0,
             };
+            let sum_mu_fallback = axial_available.then(|| {
+                2.0 * sepika_core::rc_capacity::rc_column_mu_simple(&mu_inp, as_total, n_design)
+            });
+            seismic_column_design_shear(
+                ctx,
+                forces,
+                sum_mu_fallback,
+                sum_mu_fallback,
+                shear_rebar_valid,
+                strict_gravity,
+                confirmed_shear_only,
+                qd2_alternative_holds,
+                incomplete,
+            )
+        } else {
+            response_shear_without_qd(ctx, forces)
+        };
 
-        let (qay, alpha_y) = shear_capacity(&props, 0);
-        let (qaz, alpha_z) = shear_capacity(&props, 1);
+        let (qay, alpha_y, bound_y) = shear_capacity(&props, 0, q_design_y, incomplete);
+        let (qaz, alpha_z, bound_z) = shear_capacity(&props, 1, q_design_z, incomplete);
 
         if let Err(outcome) = finish_bending(bending_issue, incomplete) {
             return outcome;
@@ -681,7 +727,7 @@ pub(super) fn column_check(
 
         if let Some((ratio, lower_bound)) = shear_ratio(
             [q_design_y, q_design_z],
-            [qay, qaz],
+            [(qay, bound_y), (qaz, bound_z)],
             confirmed_shear_only,
             incomplete,
         ) {
@@ -783,52 +829,51 @@ pub(super) fn column_check(
         let boundary_shear_only = ordinary && bending_issue.is_some();
         let confirmed_shear_only =
             boundary_shear_only || ordinary && (short_force_issue || span_issue);
-        let (q_design_y, q_design_z) =
-            if saved_long_term || !shear_reference_valid(confirmed_shear_only, incomplete) {
-                (None, None)
-            } else if short_damage_control {
-                (Some(forces.qy.abs()), Some(forces.qz.abs()))
-            } else if !main_rebar_valid {
-                (
-                    demand_without_main_rebar(forces.qy, 1),
-                    demand_without_main_rebar(forces.qz, 2),
-                )
-            } else if ctx.seismic_qd.is_some() {
-                let sigma_y = rebar_sigma_y_of(ctx.rebar_material.as_ref());
-                let mu_of = |b_dir: f64, d_dir: f64, props: &AxisProps| {
-                    let mu_inp = sepika_core::rc_capacity::RcCapacityInput {
-                        b: b_dir,
-                        d: d_dir,
-                        at: props.at,
-                        d_eff: props.d,
-                        sigma_y,
-                        fc: fc_raw,
-                        pw: props.pw,
-                        sigma_wy: 0.0,
-                        clear_span: 0.0,
-                        sigma_0: 0.0,
-                    };
-                    sepika_core::rc_capacity::rc_column_mu_simple(&mu_inp, as_total, n_design)
+        let (q_design_y, q_design_z) = if !shear_reference_valid(confirmed_shear_only, incomplete) {
+            (None, None)
+        } else if short_damage_control {
+            (Some(forces.qy.abs()), Some(forces.qz.abs()))
+        } else if !main_rebar_valid {
+            (
+                demand_without_main_rebar(forces.qy, 1),
+                demand_without_main_rebar(forces.qz, 2),
+            )
+        } else if ctx.seismic_qd.is_some() {
+            let sigma_y = rebar_sigma_y_of(ctx.rebar_material.as_ref());
+            let mu_of = |b_dir: f64, d_dir: f64, props: &AxisProps| {
+                let mu_inp = sepika_core::rc_capacity::RcCapacityInput {
+                    b: b_dir,
+                    d: d_dir,
+                    at: props.at,
+                    d_eff: props.d,
+                    sigma_y,
+                    fc: fc_raw,
+                    pw: props.pw,
+                    sigma_wy: 0.0,
+                    clear_span: 0.0,
+                    sigma_0: 0.0,
                 };
-                let fallback_z = axial_available.then(|| 2.0 * mu_of(*b, *d, &props_z));
-                let fallback_y = axial_available.then(|| 2.0 * mu_of(*d, *b, &props_y));
-                seismic_column_design_shear(
-                    ctx,
-                    forces,
-                    fallback_z,
-                    fallback_y,
-                    shear_rebar_valid,
-                    strict_gravity,
-                    confirmed_shear_only,
-                    qd2_alternative_holds,
-                    incomplete,
-                )
-            } else {
-                response_shear_without_qd(ctx, forces)
+                sepika_core::rc_capacity::rc_column_mu_simple(&mu_inp, as_total, n_design)
             };
+            let fallback_z = axial_available.then(|| 2.0 * mu_of(*b, *d, &props_z));
+            let fallback_y = axial_available.then(|| 2.0 * mu_of(*d, *b, &props_y));
+            seismic_column_design_shear(
+                ctx,
+                forces,
+                fallback_z,
+                fallback_y,
+                shear_rebar_valid,
+                strict_gravity,
+                confirmed_shear_only,
+                qd2_alternative_holds,
+                incomplete,
+            )
+        } else {
+            response_shear_without_qd(ctx, forces)
+        };
 
-        let (qay, alpha_y) = shear_capacity(&props_z, 0);
-        let (qaz, alpha_z) = shear_capacity(&props_y, 1);
+        let (qay, alpha_y, bound_y) = shear_capacity(&props_z, 0, q_design_y, incomplete);
+        let (qaz, alpha_z, bound_z) = shear_capacity(&props_y, 1, q_design_z, incomplete);
 
         if let Err(outcome) = finish_bending(bending_issue, incomplete) {
             return outcome;
@@ -838,7 +883,7 @@ pub(super) fn column_check(
 
         if let Some((ratio, lower_bound)) = shear_ratio(
             [q_design_y, q_design_z],
-            [qay, qaz],
+            [(qay, bound_y), (qaz, bound_z)],
             confirmed_shear_only,
             incomplete,
         ) {

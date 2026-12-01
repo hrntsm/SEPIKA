@@ -220,8 +220,7 @@ fn rc_allowable_usd_grades_withhold_main_bar_checks_and_keep_independent_failure
             for term in [LoadTerm::Long, LoadTerm::Short] {
                 let options = MemberDesignCheckOptions {
                     term,
-                    rc_column_long_term_shear:
-                        sepika_design_jp::RcColumnLongTermShearInput::SingleCase,
+
                     ..Default::default()
                 };
                 let outcomes = allowable_checks_with_demand(&model, demand, &options);

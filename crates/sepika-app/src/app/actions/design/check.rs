@@ -496,22 +496,9 @@ impl App {
         {
             load_error = Some("検定断面力と選択した地震組合せの保存応答が一致しません。組合せを選択し直してください".into());
         }
-        use sepika_design_jp::RcColumnLongTermShearInput;
-        let rc_column_long_term_shear = if state
-            .as_ref()
-            .is_ok_and(|state| state.duration == sepika_core::load_combo::LoadDuration::Long)
-            && selected_response.is_some_and(|response| {
-                response.member_forces == results.member_forces
-                    || selected_combo_name.is_some()
-                        && same_saved_member_forces(&response.member_forces, &results.member_forces)
-            }) {
-            selected_combo_name.map_or(
-                RcColumnLongTermShearInput::SingleCase,
-                RcColumnLongTermShearInput::SavedCombination,
-            )
-        } else {
-            RcColumnLongTermShearInput::Unverified
-        };
+        let rc_column_long_term_source_error = (self.core.design_term == LoadTerm::Long
+            && !matches_saved_member_forces)
+            .then_some("長期せん断の検定断面力と選択したケース・組合せの保存応答が一致しません");
         let verified_member_load_terms = if load_error.is_none() && matches_saved_member_forces {
             load_terms.as_deref()
         } else {
@@ -555,7 +542,7 @@ impl App {
                     saved_steel_beam_load_terms: saved_beam_input
                         .map(|(terms, _)| terms.as_slice()),
                     steel_beam_span_source_error: beam_source_error,
-                    rc_column_long_term_shear,
+                    rc_column_long_term_source_error,
                     rc_column_face_forces: selected_response
                         .filter(|_| matches_saved_member_forces)
                         .map_or(&[], |response| &response.rc_column_face_forces),
