@@ -343,6 +343,47 @@ fn rc_girder_uses_both_prepared_faces_and_the_node_span_center() {
 }
 
 #[test]
+fn rc_girder_checks_the_new_face_but_not_the_center_outside_the_span() {
+    use sepika_solver::statics::analysis::Analysis;
+
+    let mut model = girder(false, true, 0.0, 0.0);
+    model.elements[0].rigid_zone.face_j = Some(4000.0);
+    let solved = Analysis::prepare(&model)
+        .unwrap()
+        .confirmed_linear_static(LoadCaseId(0))
+        .unwrap();
+    let responses = solved.member_responses().unwrap();
+    let girder = responses.member(ElemId(0)).unwrap();
+    let xi = 1.0 / 3.0;
+    // 両端固定の一様荷重では両端曲げ45 kN·m、両端反力45 kN。そこから切断面の曲げを求めた。
+    assert_abs_diff_eq!(
+        girder.recorded_section_forces(xi).unwrap()[5].abs() / 1e6,
+        15.0
+    );
+    assert_abs_diff_eq!(
+        girder.recorded_section_forces(0.5).unwrap()[5].abs() / 1e6,
+        22.5
+    );
+    let report = sepika_design_jp::run_confirmed_static_member_design_checks(
+        &solved,
+        &MemberDesignCheckOptions {
+            term: LoadTerm::Short,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut checked: Vec<_> = report
+        .member_checks
+        .iter()
+        .filter_map(|(_, pos, outcome)| matches!(outcome, CheckOutcome::Checked(_)).then_some(*pos))
+        .collect();
+    checked.sort_by(f64::total_cmp);
+    assert_eq!(checked, [0.0, xi], "{report:?}");
+    assert!(report.member_checks.iter().any(|(_, pos, outcome)| *pos == 0.5
+        && matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("フェース間の外"))), "{report:?}");
+}
+
+#[test]
 fn verified_rc_girder_does_not_substitute_a_node_end_for_an_unprepared_face() {
     use sepika_solver::statics::analysis::Analysis;
     let mut model = girder(false, true, 0.0, 0.0);

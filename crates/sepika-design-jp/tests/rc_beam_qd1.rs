@@ -108,7 +108,7 @@ fn opposite_end_moment_strengths_govern_qd1_independent_of_response_sign_and_sta
 #[test]
 fn unavailable_qd1_preserves_independent_bending_failure_and_never_switches_to_qd2() {
     type InvalidQd1 = (&'static str, fn(&mut Model));
-    let variants: [InvalidQd1; 8] = [
+    let variants: [InvalidQd1; 7] = [
         ("強軸曲げが解放", |m| {
             m.elements[0].end_cond[0] = EndCondition::Pinned
         }),
@@ -119,9 +119,6 @@ fn unavailable_qd1_preserves_independent_bending_failure_and_never_switches_to_q
         ("回転自由", |m| m.nodes[1].restraint = Dof6Mask::PINNED),
         ("フェース距離が未算定", |m| {
             m.elements[0].rigid_zone.face_j = None
-        }),
-        ("正の内法長さ", |m| {
-            m.elements[0].rigid_zone.face_j = Some(4250.0)
         }),
         ("有限な非負値", |m| {
             m.elements[0].rigid_zone.face_j = Some(f64::NAN)
@@ -157,6 +154,21 @@ fn unavailable_qd1_preserves_independent_bending_failure_and_never_switches_to_q
         let outcomes = check(&model, QdMethod::Qd2, None, &rows, -10_000.0);
         assert_eq!(outcomes.len(), 1, "{outcomes:?}");
         assert_shear_n(&outcomes[0].2, 70_000.0);
+    }
+}
+
+#[test]
+fn an_overlapping_span_does_not_supply_a_center_section_for_any_shear_method() {
+    let mut model = model();
+    model.elements[0].rigid_zone.face_j = Some(4250.0);
+    let rows = [(0.5, [0.0, 30_000.0, 0.0, 0.0, 0.0, 1e9])];
+    for method in [QdMethod::Qd1, QdMethod::Min, QdMethod::Qd2] {
+        let outcomes = check(&model, method, Some(0.0), &rows, -10_000.0);
+        assert!(
+            matches!(outcomes.as_slice(), [(_, 0.5, CheckOutcome::Skipped { reason })]
+            if reason.contains("両材端フェース間に正の長さがありません")),
+            "{method:?} {outcomes:?}"
+        );
     }
 }
 

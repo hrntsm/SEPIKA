@@ -3,22 +3,15 @@
 //! - [`crate::design_position::design_positions`] — 公称フェースに基づく危険断面位置（正規化座標 \[0,1\]）
 //! - [`crate::design_position::is_near_design_position`] — 内力の評価位置が危険断面位置と一致するか
 //!
-//! 要素側の**内力の評価断面**（`sepika_element` の `eval_sections`）は、
-//! ここに解析部材の両端（0.0 / 1.0）を加えたものになる。検定は危険断面位置の内力を使う。
 
 use sepika_core::model::ElementData;
 
 /// 公称フェースに基づく危険断面位置を正規化座標 \[0,1\] で返す。
 /// 通常RC柱検定の実材端面や、RC梁QD1の専用検定位置は含まない。
 ///
-/// 既定は**危険断面の端部フェース（i 端・j 端）と部材中央**の 3 点。フェース距離
-/// （`RigidZone::face_i/face_j`）が未算定の端は解析部材の端（0.0 / 1.0）に一致する。
-///
-/// `geom_len` は部材の幾何長 \[mm\]（`Model::member_length`）。0 に縮退した
-/// 部材は `[0.0, 0.5, 1.0]` を返す。返り値は昇順。
+/// 材軸長 `geom_len` は [mm]。材中央がフェース間の外なら含めず、区間が不成立なら空。返り値は昇順。
 pub fn design_positions(elem: &ElementData, geom_len: f64) -> Vec<f64> {
-    let [i, j] = prepared_end_positions(elem, geom_len);
-    vec![i, 0.5, j]
+    nominal_design_positions(elem, geom_len, false).0
 }
 
 pub(crate) fn normal_design_positions(
@@ -32,34 +25,53 @@ pub(crate) fn normal_design_positions(
     vec![0.0, 0.5, 1.0]
 }
 
-pub(crate) fn girder_positions_at_confirmed_faces(
+pub(crate) fn nominal_design_positions(
     elem: &ElementData,
     length_mm: f64,
-    face_known: [bool; 2],
-) -> Vec<f64> {
-    let mut positions = vec![0.5];
-    for (xi, known) in prepared_end_positions(elem, length_mm)
+    require_prepared: bool,
+) -> (Vec<f64>, Option<&'static str>) {
+    let zone = &elem.rigid_zone;
+    let faces = zone.face_stations(length_mm);
+    let distances = [zone.face_i, zone.face_j];
+    if distances
         .into_iter()
-        .zip(face_known)
+        .flatten()
+        .any(|d| d.is_finite() && d > length_mm)
     {
-        if known {
-            positions.push(xi);
+        return (vec![], Some("材軸上の材端フェース位置を確認できません"));
+    }
+    if let [Some((i, x_i_mm)), Some((j, x_j_mm))] = faces {
+        if x_i_mm >= x_j_mm {
+            return (vec![], Some("両材端フェース間に正の長さがありません"));
+        }
+        if i >= j {
+            return (vec![], Some("両材端フェース位置を全長比で区別できません"));
         }
     }
+    let [i, j] = faces.map(|face| face.map(|(xi, _)| xi));
+    let center_outside = i.is_some_and(|xi| xi > 0.5) || j.is_some_and(|xi| xi < 0.5);
+    let mut positions = Vec::with_capacity(3);
+    for (side, xi) in [i, j].into_iter().enumerate() {
+        positions.extend(
+            xi.or_else(|| (!require_prepared && distances[side].is_none()).then_some(side as f64)),
+        );
+    }
+    if !center_outside {
+        positions.push(0.5);
+    }
     positions.sort_by(f64::total_cmp);
-    positions
+    positions.dedup();
+    (
+        positions,
+        center_outside.then_some("材中央が両材端フェース間の外にあるため未算定です"),
+    )
 }
 
 /// 準備計算の公称フェースを材軸全長比 ξ に換算して i/j 順で返す。材軸長は [mm]。
+/// 位置を確認できない端は実材端の座標で表示する。
 pub fn prepared_end_positions(elem: &ElementData, geom_len: f64) -> [f64; 2] {
-    if geom_len > 1e-12 {
-        [
-            (elem.rigid_zone.face_i_or_zero() / geom_len).clamp(0.0, 0.5 - 1e-9),
-            (1.0 - elem.rigid_zone.face_j_or_zero() / geom_len).clamp(0.5 + 1e-9, 1.0),
-        ]
-    } else {
-        [0.0, 1.0]
-    }
+    let faces = elem.rigid_zone.face_stations(geom_len);
+    std::array::from_fn(|side| faces[side].map_or(side as f64, |(xi, _)| xi))
 }
 
 /// 実材端を使用するRC梁QD1の検定位置。断面選択には `same_qd1_station` を使う。

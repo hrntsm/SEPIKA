@@ -6,7 +6,7 @@ use sepika_core::model::ElementData;
 use sepika_element::frame::beam::MemberForces;
 use sepika_solver::statics::linear::{RcColumnFaceEnds, RcColumnSectionForces};
 
-use crate::design_position::prepared_end_positions;
+use crate::design_position::{design_positions, prepared_end_positions};
 use crate::{CheckOutcome, CheckResult};
 
 pub(super) fn response_index(
@@ -77,6 +77,9 @@ pub(super) fn regular_positions(
     if !geometry.has_positive_span {
         return Vec::new();
     }
+    if geometry.ends.iter().all(Option::is_none) {
+        return design_positions(elem, length_mm);
+    }
     let mut result = vec![0.5];
     for (side, xi) in prepared_end_positions(elem, length_mm)
         .into_iter()
@@ -109,21 +112,12 @@ pub(super) fn long_shear_ends(
     if !length_mm.is_finite() || length_mm <= 0.0 {
         return [None; 2];
     }
-    let distances = [elem.rigid_zone.face_i, elem.rigid_zone.face_j];
-    let positions = prepared_end_positions(elem, length_mm);
+    let faces = elem.rigid_zone.face_stations(length_mm);
     std::array::from_fn(|side| {
         if geometry.is_some_and(|geometry| geometry.ends[side].is_some()) {
             return verified_faces[side];
         }
-        let distance_mm = distances[side]?;
-        let xi = if side == 0 {
-            distance_mm / length_mm
-        } else {
-            1.0 - distance_mm / length_mm
-        };
-        if xi != positions[side] {
-            return None;
-        }
+        let (xi, _) = faces[side]?;
         let mut hits = recorded.at.iter().filter(|(pos, _)| *pos == xi);
         let (_, forces) = hits.next()?;
         hits.next().is_none().then_some(*forces)

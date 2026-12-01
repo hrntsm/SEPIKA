@@ -75,6 +75,130 @@ fn set_face(model: &mut Model, distance: f64) {
 }
 
 #[test]
+fn nominal_column_faces_keep_their_positions_on_either_side_of_the_center() {
+    use sepika_solver::statics::analysis::Analysis;
+
+    for (face_i, face_j, xi, moment_knm, center_checked) in [
+        (0.0, 2000.0, 1.0 / 3.0, 60.0, false),
+        (2000.0, 0.0, 2.0 / 3.0, 30.0, false),
+        (0.0, 750.0, 0.75, 22.5, true),
+        (0.0, 1500.0, 0.5, 45.0, true),
+    ] {
+        let mut model = input::column(30_000.0, 0.0);
+        model.elements[0].rigid_zone.face_i = Some(face_i);
+        model.elements[0].rigid_zone.face_j = Some(face_j);
+        let solved = Analysis::prepare(&model)
+            .unwrap()
+            .confirmed_linear_static(input::CASE)
+            .unwrap();
+        let responses = solved.member_responses().unwrap();
+        let column = responses.member(model.elements[0].id).unwrap();
+        // 片持ち柱の切断面では、柱頭水平力30 kNと切断面から柱頭までの距離が釣り合う。
+        close(
+            column.recorded_section_forces(xi).unwrap()[5] / 1e6,
+            moment_knm,
+        );
+        close(column.recorded_section_forces(0.5).unwrap()[5] / 1e6, 45.0);
+        let report = sepika_design_jp::run_confirmed_static_member_design_checks(
+            &solved,
+            &MemberDesignCheckOptions {
+                term: LoadTerm::Short,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let checked_at = |xi| {
+            report
+                .member_checks
+                .iter()
+                .filter_map(move |(_, pos, outcome)| match outcome {
+                    CheckOutcome::Checked(row) if *pos == xi => Some(row),
+                    _ => None,
+                })
+        };
+        let mut face = checked_at(xi);
+        let check = face.next().unwrap_or_else(|| panic!("{report:?}"));
+        assert!(
+            check.detail.contains(&format!("Mz={moment_knm:.6} kN·m")),
+            "{check:?}"
+        );
+        assert!(face.next().is_none(), "{report:?}");
+        assert_eq!(
+            checked_at(0.5).next().is_some(),
+            center_checked,
+            "{report:?}"
+        );
+        if !center_checked {
+            assert!(report.member_checks.iter().any(|(_, pos, outcome)| *pos == 0.5
+                && matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("フェース間の外"))), "{report:?}");
+        }
+    }
+}
+
+#[test]
+fn touching_or_crossed_nominal_faces_do_not_stop_analysis_or_supply_design_sections() {
+    use sepika_solver::statics::analysis::Analysis;
+
+    for face_j in [1500.0, 1600.0] {
+        let mut model = input::column(30_000.0, 0.0);
+        model.elements[0].rigid_zone.face_i = Some(1500.0);
+        model.elements[0].rigid_zone.face_j = Some(face_j);
+        let solved = Analysis::prepare(&model)
+            .unwrap()
+            .confirmed_linear_static(input::CASE)
+            .unwrap();
+        let responses = solved.member_responses().unwrap();
+        let column = responses.member(model.elements[0].id).unwrap();
+        close(column.recorded_section_forces(0.5).unwrap()[5] / 1e6, 45.0);
+        let report = sepika_design_jp::run_confirmed_static_member_design_checks(
+            &solved,
+            &MemberDesignCheckOptions::default(),
+        )
+        .unwrap();
+        assert!(report.member_checks.iter().all(|(_, _, outcome)| matches!(outcome,
+            CheckOutcome::Skipped { reason } if reason.contains("フェース間に正の長さがありません"))), "{report:?}");
+        assert!(!report.member_checks.is_empty());
+    }
+}
+
+#[test]
+fn the_column_keeps_both_sides_when_the_corrected_face_is_on_a_point_load() {
+    use sepika_solver::statics::analysis::Analysis;
+
+    let mut model = input::column(115_000.0, -135_000.0);
+    model.elements[0].rigid_zone.face_i = Some(0.0);
+    model.elements[0].rigid_zone.face_j = Some(2000.0);
+    let solved = Analysis::prepare(&model)
+        .unwrap()
+        .confirmed_linear_static(input::CASE)
+        .unwrap();
+    let response = solved.member_responses().unwrap();
+    let column = response.member(model.elements[0].id).unwrap();
+    let xi = 1.0 / 3.0;
+    let saved = column.recorded_section_forces(xi).unwrap();
+    close(saved[1].abs() / 1e3, 20.0);
+    close(saved[5] / 1e6, 230.0);
+    let report = sepika_design_jp::run_confirmed_static_member_design_checks(
+        &solved,
+        &MemberDesignCheckOptions {
+            term: LoadTerm::Short,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for side in ["集中荷重の左側", "集中荷重の右側"] {
+        assert!(
+            report
+                .member_checks
+                .iter()
+                .any(|(_, pos, outcome)| *pos == xi
+                    && matches!(outcome, CheckOutcome::Checked(row) if row.detail.contains(side))),
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
 fn an_unspecified_peak_governs_the_allowable_but_not_the_demand() {
     use sepika_solver::statics::analysis::Analysis;
     for direct_c in [None, Some(2.3)] {

@@ -26,7 +26,18 @@ pub(super) fn check(
     section_issue: Option<&str>,
     outcomes: &mut Vec<(ElemId, f64, CheckOutcome)>,
 ) -> bool {
-    let positions = crate::design_position::design_positions(elem, ctx.length);
+    let (positions, position_issue) =
+        crate::design_position::nominal_design_positions(elem, ctx.length, false);
+    if positions.is_empty() {
+        outcomes.push((
+            elem.id,
+            0.5,
+            CheckOutcome::Skipped {
+                reason: position_issue.expect("検定断面がない場合の理由").into(),
+            },
+        ));
+        return true;
+    }
     let duplicate = forces.at.windows(2).any(|pair| pair[0].0 == pair[1].0);
     if !duplicate
         && !forces.at.is_empty()
@@ -455,9 +466,17 @@ pub(super) fn check(
                 ),
             },
         ));
-    } else {
-        outcomes[first..].sort_by(|(_, a, _), (_, b, _)| a.total_cmp(b));
     }
+    if let Some(reason) = position_issue {
+        outcomes.push((
+            elem.id,
+            0.5,
+            CheckOutcome::Skipped {
+                reason: reason.into(),
+            },
+        ));
+    }
+    outcomes[first..].sort_by(|(_, a, _), (_, b, _)| a.total_cmp(b));
     true
 }
 
