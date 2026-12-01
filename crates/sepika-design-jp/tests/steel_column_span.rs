@@ -56,6 +56,20 @@ fn close(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < 1e-9, "{actual} != {expected}");
 }
 
+fn assumed_at(results: &[(f64, CheckOutcome)], xi: f64) -> &CheckResult {
+    let result = checked(results, xi)
+        .find(|result| {
+            result
+                .components
+                .iter()
+                .any(|c| c.steel_column_assumed_c().is_some())
+        })
+        .unwrap_or_else(|| panic!("{results:?}"));
+    assert!(result.basis.contains("C=1.0（仮定）"), "{result:?}");
+    assert!(result.detail.contains("Cを算定できないため"), "{result:?}");
+    result
+}
+
 fn set_face(model: &mut Model, distance: f64) {
     model.elements[0].rigid_zone.face_i = Some(distance);
 }
@@ -869,13 +883,7 @@ fn a_saved_left_cut_cannot_hide_reversal_after_an_interior_point_load() {
         let result = rows(&model, forces, Some(&terms));
         assert!(!result.is_empty());
         if delta_n < 0.0 {
-            assert!(
-                result
-                    .iter()
-                    .all(|(_, row)| matches!(row, CheckOutcome::Skipped { reason }
-                if reason.contains("符号付き強軸曲げの単調変化"))),
-                "{result:?}"
-            );
+            close(ratio(assumed_at(&result, 0.5)), 1.086_438_447_278_351);
         } else {
             assert!(
                 result
@@ -939,13 +947,7 @@ fn a_saved_moment_order_conflicting_with_recovery_prevents_monotonic_pass() {
                     "{result:?}"
                 );
             } else {
-                assert!(
-                    result
-                        .iter()
-                        .all(|(_, row)| matches!(row, CheckOutcome::Skipped { reason }
-                    if reason.contains("符号付き強軸曲げの単調変化"))),
-                    "{result:?}"
-                );
+                assumed_at(&result, 0.5);
             }
         }
     }
@@ -1068,13 +1070,7 @@ fn saved_shear_offsets_are_checked_at_unsampled_load_boundaries() {
             let result = rows(&model, forces, Some(&terms));
             assert!(!result.is_empty());
             if offset_n < 0.0 {
-                assert!(
-                    result
-                        .iter()
-                        .all(|(_, row)| matches!(row, CheckOutcome::Skipped { reason }
-                    if reason.contains("符号付き強軸曲げの単調変化"))),
-                    "{result:?}"
-                );
+                assumed_at(&result, 0.5);
             } else {
                 assert!(
                     result
@@ -1622,13 +1618,7 @@ fn an_interior_maximum_tied_with_an_end_needs_agreement_with_saved_cuts() {
             let result = rows(&model, forces, Some(&[(input::CASE, 1.0)]));
             assert!(!result.is_empty());
             if delta_n < 0.0 {
-                assert!(
-                    result
-                        .iter()
-                        .all(|(_, row)| matches!(row, CheckOutcome::Skipped { reason }
-                    if reason.contains("区間内部の絶対値最大"))),
-                    "{result:?}"
-                );
+                assumed_at(&result, 0.0);
             } else {
                 assert!(
                     result
@@ -2354,8 +2344,9 @@ fn an_inconsistent_saved_terminal_shear_does_not_prove_the_favorable_monotonic_f
         };
         let results = rows(&model, forces, Some(&terms));
         if qy_j_n > 0.0 {
-            assert!(results.iter().all(|(_, outcome)| matches!(outcome, CheckOutcome::Skipped { reason }
-                if reason.contains("符号付き強軸曲げの単調変化または区間内部の絶対値最大を確認できません"))), "{results:?}");
+            let j = assumed_at(&results, 1.0);
+            close(ratio(j), 1.018_536_044_323_454);
+            assert!(!j.ok());
         } else {
             assert!(
                 results.iter().all(
@@ -2597,13 +2588,9 @@ fn a_nonmonotonic_distribution_with_only_an_end_maximum_has_no_favorable_end_fac
         ],
     };
     let results = rows(&model, forces, Some(&[(input::CASE, 1.0)]));
-    assert!(
-        results.iter().all(
-            |(_, outcome)| matches!(outcome, CheckOutcome::Skipped { reason }
-        if reason.contains("符号付き強軸曲げの単調変化または区間内部の絶対値最大を確認できません"))
-        ),
-        "{results:?}"
-    );
+    let j = assumed_at(&results, 1.0);
+    close(ratio(j), 1.131_706_715_914_949);
+    assert!(!j.ok());
 }
 
 #[test]
@@ -2772,41 +2759,77 @@ fn an_independent_axial_failure_does_not_use_the_weaker_plate_as_the_material_up
 }
 
 #[test]
-fn varying_strong_load_keeps_independent_material_limit_ng_at_a_verified_station() {
-    let mut model = input::column(70_000.0, 0.0);
-    model.load_cases[0].member = vec![MemberLoad::manual(
-        model.elements[0].id,
-        [1.0, 0.0, 0.0],
-        MemberLoadKind::Distributed {
-            a: 0.0,
-            b: 3000.0,
-            w1: 0.0,
-            w2: 40.0,
-        },
-    )];
-    let force = linear_static_once(&model, input::CASE)
-        .unwrap()
-        .member_forces
-        .remove(0)
-        .1;
-    let results = rows(&model, force, Some(&[(input::CASE, 1.0)]));
-    let failure = checked(&results, 0.0)
-        .next()
-        .unwrap_or_else(|| panic!("{results:?}"));
-    assert!(ratio(failure) > 1.22, "{failure:?}");
-    assert!(
-        results.iter().any(
-            |(_, outcome)| matches!(outcome, CheckOutcome::Skipped { reason }
-        if reason.contains("合算分布荷重の強度が区間内で変化"))
+fn sloped_load_uses_the_derived_or_assumed_factor_at_design_sections_only() {
+    use sepika_solver::statics::analysis::Analysis;
+    for (head_n, detail, allowable, i_ratio, mid_ratio, assumed) in [
+        (
+            215_000.0,
+            "根拠 x≈389.974874 mm",
+            "fbX=192.3854",
+            1.086_438_447_278,
+            0.937_901_940_815,
+            false,
         ),
-        "{results:?}"
-    );
-    assert!(
-        !results
-            .iter()
-            .any(|(_, outcome)| matches!(outcome, CheckOutcome::Checked(result) if result.ok())),
-        "{results:?}"
-    );
+        (
+            260_000.0,
+            "C=1.7500, pλb=0.6000",
+            "fbX=223.8331",
+            1.459_059_324_115,
+            1.068_760_954_914,
+            false,
+        ),
+        (
+            100_000.0,
+            "Cを算定できないため",
+            "fbX=192.3854",
+            0.475_316_820_684,
+            0.157_024_306_833,
+            true,
+        ),
+    ] {
+        let mut model = input::column(head_n, 0.0);
+        model.load_cases[0].member = vec![MemberLoad::manual(
+            model.elements[0].id,
+            [1.0, 0.0, 0.0],
+            MemberLoadKind::Distributed {
+                a: 0.0,
+                b: 3000.0,
+                w1: -40.0,
+                w2: -115.0,
+            },
+        )];
+        let solved = Analysis::prepare(&model)
+            .unwrap()
+            .confirmed_linear_static(input::CASE)
+            .unwrap();
+        let results = sepika_design_jp::run_confirmed_static_member_design_checks(
+            &solved,
+            &MemberDesignCheckOptions {
+                term: LoadTerm::Short,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .member_checks
+        .into_iter()
+        .map(|(_, xi, row)| (xi, row))
+        .collect::<Vec<_>>();
+        let mut positions = results.iter().map(|(xi, _)| *xi).collect::<Vec<_>>();
+        positions.dedup();
+        assert_eq!(positions, [0.0, 0.5, 1.0], "{results:?}");
+        for (xi, expected) in [(0.0, i_ratio), (0.5, mid_ratio)] {
+            let row = checked(&results, xi)
+                .next()
+                .unwrap_or_else(|| panic!("{results:?}"));
+            close(ratio(row), expected);
+            assert!(row.detail.contains(detail), "{row:?}");
+            assert!(row.components[0].detail.contains(allowable), "{row:?}");
+            assert_eq!(
+                row.components[0].steel_column_assumed_c().is_some(),
+                assumed
+            );
+        }
+    }
 }
 
 #[test]

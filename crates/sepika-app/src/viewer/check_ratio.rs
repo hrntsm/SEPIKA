@@ -181,6 +181,27 @@ fn has_unrated_positions(positions: &[PositionCheck]) -> bool {
         .any(|p| crate::app::check_is_unrated(&p.outcome))
 }
 
+fn governing_column_assumption(positions: &[PositionCheck]) -> Option<&'static str> {
+    let ratio = positions
+        .iter()
+        .filter_map(|position| ratio_for_filter(&position.outcome, CheckRatioFilter::Max))
+        .map(|(ratio, _)| ratio)
+        .reduce(f64::max)?;
+    if ratio <= 1.0 && has_unrated_positions(positions) {
+        return None;
+    }
+    positions
+        .iter()
+        .find_map(|position| match &position.outcome {
+            CheckOutcome::Checked(result) => result
+                .components
+                .iter()
+                .filter(|component| component.ratio == ratio)
+                .find_map(CheckComponent::steel_column_assumed_c),
+            CheckOutcome::Skipped { .. } => None,
+        })
+}
+
 /// 未検定位置を含む部材は適合値へ集約せず、確認済みのNGだけを残す。
 fn member_ratios_for_filter(
     checks: &[MemberChecks],
@@ -779,6 +800,9 @@ pub(super) fn show_check_tooltip(ui: &egui::Ui, app: &App, elem_id: ElemId) {
                 ui.label(format!("部材 #{} ({basis})", elem_id.0));
             } else {
                 ui.label(format!("部材 #{}", elem_id.0));
+            }
+            if let Some(note) = governing_column_assumption(positions) {
+                ui.label(format!("最大検定比の算定条件　{note}"));
             }
             if let Some(advisory) = advisory {
                 ui.label("RC柱の短期圧縮靱性推奨（許容応力度検定とは別）");
@@ -1789,6 +1813,35 @@ mod tests {
     fn skipped(reason: &str) -> CheckOutcome {
         CheckOutcome::Skipped {
             reason: reason.to_string(),
+        }
+    }
+
+    #[test]
+    fn assumed_column_factor_only_labels_the_maximum_when_it_governs() {
+        let assumed = PositionCheck {
+            xi: 0.0,
+            outcome: checked(
+                0.0,
+                vec![CheckComponent {
+                    kind: CheckKind::AxialBending,
+                    ratio: 1.02,
+                    detail: "fbX=192.3854 N/mm²。C=1.0（仮定）".into(),
+                }],
+            ),
+        };
+        for (ratio, note) in [
+            (0.9, Some("C=1.0（仮定）")),
+            (1.02, Some("C=1.0（仮定）")),
+            (1.1, None),
+        ] {
+            let positions = [
+                assumed.clone(),
+                PositionCheck {
+                    xi: 0.5,
+                    outcome: checked(ratio, vec![]),
+                },
+            ];
+            assert_eq!(governing_column_assumption(&positions), note);
         }
     }
 

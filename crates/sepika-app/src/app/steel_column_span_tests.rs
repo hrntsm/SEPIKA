@@ -2,7 +2,8 @@ use super::shear_area_acceptance_tests::h_column_input as combined_column;
 use super::*;
 use sepika_core::ids::LoadCaseId;
 use sepika_core::model::{
-    GirderTorsionMode, LoadCase, LoadCaseKind, LoadCombination, NodalLoad, LL_FRAME_CASE_NAME,
+    GirderTorsionMode, LoadCase, LoadCaseKind, LoadCombination, MemberLoad, MemberLoadKind,
+    NodalLoad, LL_FRAME_CASE_NAME,
 };
 use sepika_core::result_contract::{ANALYSIS_CONTRACT_VERSION, DESIGN_CONTRACT_VERSION};
 use sepika_design_jp::{CheckKind, CheckOutcome};
@@ -12,6 +13,66 @@ mod input;
 #[path = "../../../sepika-design-jp/tests/fixtures/steel_column_lateral_buckling_model.rs"]
 #[allow(dead_code)]
 pub(crate) mod support_column;
+
+#[test]
+fn steel_column_span_assumed_factor_is_reported_on_the_numeric_result() {
+    let mut model = input::column(100_000.0, 0.0);
+    model.load_cases[0].member.push(MemberLoad::manual(
+        model.elements[0].id,
+        [1.0, 0.0, 0.0],
+        MemberLoadKind::Distributed {
+            a: 0.0,
+            b: 3000.0,
+            w1: -40.0,
+            w2: -115.0,
+        },
+    ));
+    let mut app = App::default();
+    assert!(app.load_model(model));
+    app.run_linear_static(input::CASE);
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "{:?}",
+        app.core.scoped.last_error
+    );
+
+    const NOTE: &str = "C=1.0（仮定）";
+    let (restored, path) = super::result_contract_tests::restore(
+        &app,
+        Some(ANALYSIS_CONTRACT_VERSION),
+        Some(DESIGN_CONTRACT_VERSION),
+        "steel-column-span-assumed-c",
+    );
+    std::fs::remove_file(path).unwrap();
+    let results = restored.current_design_results().unwrap();
+    let first = &results.member_checks[0].positions[0].outcome;
+    let CheckOutcome::Checked(first) = first else {
+        panic!("{first:?}")
+    };
+    assert!(first.basis.contains(NOTE));
+    assert!(first.detail.contains("Cを算定できないため"));
+
+    let csv = crate::summary::build_report_csv(&restored);
+    let rows = csv.split_once("[部材検定]\n").unwrap().1;
+    assert!(
+        rows.lines()
+            .skip(1)
+            .take_while(|line| !line.is_empty())
+            .any(|line| { line.contains(NOTE) && !line.contains("検定不能") }),
+        "{csv}"
+    );
+
+    #[cfg(feature = "gui")]
+    {
+        let mut restored = restored;
+        let rendered = egui::Context::default().run_ui(Default::default(), |ui| {
+            crate::design_view::design_table(ui, &mut restored)
+        });
+        assert!(rendered.shapes.iter().any(|shape| {
+            super::shear_area_acceptance_tests::design_table_contains(&shape.shape, NOTE)
+        }));
+    }
+}
 
 fn assert_designated_results(app: &App) {
     let result = app
