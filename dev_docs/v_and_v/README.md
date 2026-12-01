@@ -184,7 +184,11 @@ SRC造・CFT造に固有の検証は、[ADR 0183](../adr/0183-remove-src-cft.md)
 
 ## RC柱の方向別長期最大せん断力（#1843）
 
-[検証記録](RC柱の長期せん断需要_Issue1843_検証.md)に、回転断面が接続する材端フェース、方向別の最大需要と位置、集中荷重の切断側、分布荷重の区間内極値と通常検定への反映を記録する。状態🔶。
+[検証記録](RC柱の長期せん断需要_Issue1843_検証.md)に、回転断面が接続する材端フェース、方向別の最大長期せん断力と位置、集中荷重の切断側、分布荷重の区間内極値と通常検定への反映を記録する。区間最大の検証は [ADR 0193](../adr/0193-rc-column-long-term-shear-at-design-sections.md) による廃止前の記録。
+
+## RC柱の長期せん断確認と指定断面（#2051）
+
+[照合記録](RC柱の長期せん断と指定断面_Issue2051_照合記録.md)に、部材区間の最大値を使っていた調査時点と、指定断面だけを長期せん断検定する変更後の検証を記録する。表示分離案は取り下げた。状態🔶。 [ADR 0193](../adr/0193-rc-column-long-term-shear-at-design-sections.md)
 
 ## RC柱の長期許容せん断力の割増係数（#1841）
 
@@ -773,6 +777,7 @@ docs deployはPRでは適用外のskipであり、公開サイトへのdeploy成
 | [RC柱QD1の接続大梁](RC柱QD1の接続大梁_Issue1820_照合記録.md) | 梁・ファイバー・マルチスプリングの降伏モーメント和、算定不能時の両端柱降伏、保存検定版102 | 🔶（独立計算と有限の解析・検定例を照合。実験Validationは未確認） |
 | [RC柱の短期地震時QD1の柱頭係数](RC柱頭の梁降伏による設計用せん断力_Issue1800_照合記録.md) | 柱頭の上階柱の有無、通常・時刻歴簡易検定、保存検定版100 | 🔶（原典と有限例を照合。実験Validationは未確認） |
 | [RC柱の方向別長期最大せん断力](RC柱の長期せん断需要_Issue1843_検証.md) | 矩形・円形の方向別最大需要、集中荷重、分布荷重、未算定、保存検定版104 | 🔶（有限の独立釣合いと通常検定を照合。長期許容値のαおよび実験Validationは未確認） |
+| [RC柱の長期せん断確認と指定断面](RC柱の長期せん断と指定断面_Issue2051_照合記録.md) | 指定断面とその間の超過、未算定、単独ケース、通常検定契約版144 | 🔶（実機GUIは未確認） |
 | [RC柱の長期許容せん断力の割増係数](RC柱の長期許容せん断力_Issue1854_検証.md) | 矩形・円形の柱脚・柱頭支配、方向別α、未算定、保存検定版106 | 🔶（原典、独立計算と通常検定を照合。せん断の二方向相関、実験Validationは未確認） |
 | [RC梁の非有限なあばら筋間隔による終局検定](RC梁の非有限なあばら筋間隔による終局検定_Issue1857_検証.md) | 塑性理論式・靭性指針式、静的・確定総応答、独立したNG | 🔶（独立算術と公開検定を照合。採用指針刊行版の全式と実験Validationは未確認） |
 | [時刻歴簡易検定のRC梁Q0](時刻歴簡易検定のRC梁Q0_Issue1646_確認記録.md) | Q0算定エラーが及ぶ部材・需要方式 | 🔶（自動描画で検証。通常操作・保存済み結果からの再現は未確認） |
@@ -1251,9 +1256,10 @@ Issue #879の重点項目→入口・ハーネス・独立値は[詳細記録](�
 | 1836 | RC柱の長期せん断需要 | sepika-job / sepika-solver / sepika-element / sepika-design-jp | prepare.rs、statics/analysis/combination.rs、frame/beam/construct.rs、member_design_check.rs・rc/column/mod.rs | [公開解析・検定の再現手順](RC柱の長期せん断需要_Issue1836_照合記録.md#再現手順) | 一次設計 | 🔶（矩形・円形の単軸の有限例。二軸相関・実験Validation未） |
 | 947 | RC鉄筋径と未指定強度 | sepika-core / sepika-io / sepika-element / sepika-design-jp | material_grade・factory/input_check・rc | [原典・入口・観測の記録](RC鉄筋径と未指定強度_Issue947_照合記録.md#独立期待値と公開入口の実行) | 一次設計・入力 | 🔶（公開入口Verification、API径の過大選択は[#961](https://github.com/hrntsm/SEPIKA/issues/961)修正待ち、STB径意味・別原典・全入口未） |
 | 944 | RC断面設計用n | sepika-design-jp / sepika-core / sepika-element | material_strength/concrete・rc/allowable・rc/beam・rc/column・srrc/column・srrc/panel_zone | [要素から用途への対応](RC断面設計n_Issue944_適用照合.md#要素から用途への対応と検証限界) | 一次設計・解析との区別 | 🔶（公開案の区分・境界照合とコード読取。既存実測と再実行を区別、刊行版・適用域・Validation未） |
-| 1843 | RC柱の方向別長期最大せん断力 | sepika-element / sepika-design-jp / sepika-app | frame/member_load/shear_envelope.rs、member_design_check/rc_column_long_term_shear.rs、rc/column/mod.rs、app/actions/design/check.rs | [公開解析・検定と独立釣合い](RC柱の長期せん断需要_Issue1843_検証.md) | 一次設計・保存 | 🔶（方向別の需要・位置・不適合と未算定。実験Validationは未確認） |
+| 1843 | RC柱の方向別長期最大せん断力 | sepika-element / sepika-design-jp / sepika-app | 区間最大の旧実装 | [公開解析・検定と独立釣合い](RC柱の長期せん断需要_Issue1843_検証.md) | 一次設計・保存 | 🔶（区間最大を使っていた時点の記録） |
+| 2051 | RC柱の指定断面の長期せん断 | sepika-job / sepika-design-jp / sepika-app | rc_column_long_term_shear.rs、member_design_check.rs、rc_column_boundary_tests.rs | [指定断面に限定した後の検証](RC柱の長期せん断と指定断面_Issue2051_照合記録.md#指定断面に限定した後の検証) | 一次設計・保存 | 🔶（実機GUIは未確認） |
 | 1841 | RC柱の長期許容せん断力の割増係数 | sepika-job / sepika-design-jp | member_design_check.rs、rc/column/mod.rs、rc/shear_capacity.rs | [是正前の照合](RC柱の長期許容せん断力_Issue1841_照合記録.md) | 一次設計 | 🔶（矩形・円形の単軸の有限例） |
-| 1854 | RC柱の長期許容せん断力の二段階判定 | sepika-element / sepika-design-jp / sepika-job / sepika-app | frame/member_load/shear_envelope.rs、rc/column/long_term_shear.rs、member_design_check.rs | [是正後の公開解析・検定と独立計算](RC柱の長期許容せん断力_Issue1854_検証.md) | 一次設計・保存 | 🔶（両材端支配、有限二方向と未算定。せん断の二方向相関と実験Validationは未確認） |
+| 1854 | RC柱の長期許容せん断力の二段階判定 | sepika-element / sepika-design-jp / sepika-job / sepika-app | 区間最大の旧実装と、現在も採用する両材端の割増係数 | [是正後の公開解析・検定と独立計算](RC柱の長期許容せん断力_Issue1854_検証.md) | 一次設計・保存 | 🔶（両材端の割増係数と未算定。せん断の二方向相関と実験Validationは未確認） |
 | 1905 | RC柱の曲げ降伏時の常時せん断 | sepika-design-jp / sepika-app | rc/design_shear.rs、rc/column/mod.rs、actions/design/check.rs、viewer/th_detail.rs | [独立釣合いと公開部材検定](RC柱の曲げ降伏時の常時せん断力_Issue1905_照合記録.md) | 一次設計 | 🔶（限定Verification、算入仕様は[#1962](https://github.com/hrntsm/SEPIKA/issues/1962)） |
 | 1980 | RC柱QD1の左右大梁の非対称配筋と引張面の組合せ | sepika-design-jp / sepika-app | rc/column_mechanism.rs、viewer/th_detail.rs | [原典・独立算術と通常／時刻歴簡易検定の観測](RC柱QD1の左右大梁の引張側_Issue1980_照合記録.md) | 一次設計 | 🔶（現行方式維持。採否と実応答は未検証） |
 | 1970 | RC柱QD1の梁降伏候補の実曲げ軸と方向別の需要 | sepika-design-jp / sepika-app | rc/column_mechanism.rs、viewer/th_detail.rs | [独立需要・公開通常検定・時刻歴簡易検定](RC柱QD1の実曲げ軸_Issue1970_検証.md) | 一次設計 | 🔶（立体の降伏・実応答は未検証） |

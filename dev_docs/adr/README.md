@@ -212,8 +212,8 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0142](0142-remove-pca-members.md) | accepted | PCa 部材への対応を廃止する |
 | [0143](0143-rc-column-head-shear-factor.md) | accepted | RC柱の短期地震時せん断の柱頭係数を接続節点から決める |
 | [0144](0144-rc-column-qd1-girder-end-conditions.md) | partially superseded by ADR-0180（時刻歴の断面検定のみ廃止） | RC柱の短期地震時QD1では柱側梁端の曲げ伝達条件を確認する |
-| [0145](0145-rc-column-long-term-shear-span.md) | accepted | RC柱の長期設計用せん断力を両材端フェース間で求める |
-| [0146](0146-rc-column-long-term-shear-alpha.md) | accepted | RC柱の長期せん断で必要な方向に両材端フェースの小さい割増係数を使う |
+| [0145](0145-rc-column-long-term-shear-span.md) | superseded by ADR-0193 | RC柱の長期設計用せん断力を両材端フェース間で求める |
+| [0146](0146-rc-column-long-term-shear-alpha.md) | partially superseded by ADR-0193（長期せん断力の検定位置と材端断面力の取得方法） | RC柱の長期せん断で必要な方向に両材端フェースの小さい割増係数を使う |
 | [0147](0147-rc-calculation-sources.md) | accepted | RCの算定根拠を技術基準解説書とRC規準にそろえる |
 | [0148](0148-steel-calculation-sources.md) | accepted | S造・SRC造の算定根拠を指定の5資料にそろえる |
 | [0149](0149-src-shear-wall-scope.md) | superseded by ADR-0183 | SRC耐震壁は両側SRC柱付きの壁を対象にする |
@@ -245,7 +245,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0179](0179-single-member-nonlinear-analysis-setting.md) | accepted | 柱・大梁の非線形解析方式は部材の一つの設定で指定する |
 | [0180](0180-remove-time-history-section-checks.md) | partially superseded by ADR-0190（途中状態の継続利用のみ廃止） | 時刻歴応答を用いた断面検定を廃止する |
 | [0181](0181-registered-section-use.md) | accepted | 柱・大梁の用途は割当断面で決め、配置候補と計算上の支持を分ける |
-| [0182](0182-normal-design-check-sections.md) | partially superseded by ADR-0184（複数要素の一本部材指定を廃止） | 大梁・柱の通常断面検定は指定断面に限る |
+| [0182](0182-normal-design-check-sections.md) | partially superseded by ADR-0184（複数要素の一本部材指定を廃止） and ADR-0193（RC柱の長期せん断も指定断面に限定） | 大梁・柱の通常断面検定は指定断面に限る |
 | [0183](0183-remove-src-cft.md) | accepted | SRC造・CFT造の製品対応を廃止する |
 | [0184](0184-single-element-frame-members.md) | accepted | 線材部材は一つの等断面要素で表す |
 | [0185](0185-remove-attached-plates.md) | accepted | 床板・壁版は割当領域へ割り当てる形式に限る |
@@ -256,6 +256,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0190](0190-remove-linear-timehistory-restart.md) | accepted | 立体線形時刻歴の途中保存・再開を廃止し、全区間の完了結果を保存する |
 | [0191](0191-pushover-load-increments-only.md) | accepted | 増分解析はAi分布に基づく荷重増分に限る |
 | [0192](0192-rc-column-qd1-clear-height.md) | accepted | RC柱の短期地震時QD1は確認できた内法高さを使う |
+| [0193](0193-rc-column-long-term-shear-at-design-sections.md) | accepted | RC柱の長期せん断も指定断面で検定する |
 
 ## 規約
 
