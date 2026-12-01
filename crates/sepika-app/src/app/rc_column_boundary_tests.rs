@@ -413,15 +413,13 @@ fn rc_column_long_term_shear_preserves_current_analysis_and_rechecks_old_ovika()
         assert_eq!(column.positions.len(), 3);
         for position in &column.positions {
             assert!(
-                matches!(&position.outcome, CheckOutcome::Checked(result) if !result.ok()
-                && result.components.iter().any(|component| component.kind == CheckKind::Shear
-                    && component.ratio > 1.0
-                    && component.detail.contains("局所Qy最大 |Qy|=313900.000 N（i端から x=1100.000000 mm")))
+                matches!(&position.outcome, CheckOutcome::Checked(result) if result.components.iter().any(|component| component.kind == CheckKind::Shear
+                    && component.ratio < 1.0))
             );
         }
         let expected = serde_json::to_value(&result.member_checks).unwrap();
         let expected_forces = result.member_forces.clone();
-        for version in [102, 103, 104, 105, DESIGN_CONTRACT_VERSION] {
+        for version in [143, DESIGN_CONTRACT_VERSION] {
             let (mut reopened, path) = super::result_contract_tests::restore(
                 &app,
                 Some(ANALYSIS_CONTRACT_VERSION),
@@ -474,6 +472,7 @@ fn rc_column_long_term_shear_keeps_independent_failure_with_invalid_saved_axial_
             .unwrap();
         let (_, station) = response.at.iter_mut().find(|(xi, _)| *xi == 0.5).unwrap();
         station[0] = f64::NAN;
+        station[1] = -313_900.0;
     }
     assert!(app.require_selected_static_input().is_ok());
     app.run_design_check();
@@ -496,7 +495,7 @@ fn rc_column_long_term_shear_keeps_independent_failure_with_invalid_saved_axial_
     assert!(middle().any(|position| matches!(&position.outcome,
         CheckOutcome::Checked(result) if !result.ok() && result.components.len() == 1
             && result.components[0].kind == CheckKind::Shear
-            && result.components[0].detail.contains("局所Qy最大 |Qy|=313900.000 N")
+            && result.components[0].ratio > 1.0
     )));
 }
 
@@ -532,9 +531,7 @@ fn rc_column_long_term_shear_localizes_invalid_saved_section_position() {
             .iter()
             .all(|position| matches!(&position.outcome,
                 CheckOutcome::Checked(result) if result.components.iter().any(|component| {
-                    component.kind == CheckKind::Shear && component.ratio > 1.0
-                        && component.detail.contains("局所Qy最大 |Qy|=313900.000 N")
-                        && component.detail.contains("i端から x=1100.000000 mm")
+                    component.kind == CheckKind::Shear && component.ratio < 1.0
                 })
             )),
         "{expected:?}"
@@ -563,7 +560,7 @@ fn rc_column_long_term_shear_localizes_invalid_saved_section_position() {
         .positions
         .iter()
         .any(|position| matches!(&position.outcome,
-            CheckOutcome::Skipped { reason } if reason.contains("断面力の評価位置が不足・不正")
+            CheckOutcome::Skipped { reason } if reason.contains("検定位置の解析断面力がありません")
         )));
     let unaffected = result
         .member_checks
@@ -600,7 +597,7 @@ fn rc_column_long_term_shear_localizes_invalid_saved_section_position() {
         .positions
         .iter()
         .any(|position| matches!(&position.outcome,
-            CheckOutcome::Skipped { reason } if reason.contains("生成入力が未確認")
+            CheckOutcome::Skipped { reason } if reason.contains("保存応答が一致しません")
         )));
     assert!(!unverified.positions.iter().any(|position| matches!(&position.outcome,
         CheckOutcome::Checked(result) if result.components.iter().any(|component| component.kind == CheckKind::Shear)

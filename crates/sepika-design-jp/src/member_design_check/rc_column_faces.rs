@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use sepika_core::face_distance::{RcColumnGirderFace, RcColumnGirderFaces};
 use sepika_core::ids::ElemId;
 use sepika_core::model::ElementData;
+use sepika_element::frame::beam::MemberForces;
 use sepika_solver::statics::linear::{RcColumnFaceEnds, RcColumnSectionForces};
 
 use crate::design_position::prepared_end_positions;
@@ -96,6 +97,37 @@ pub(super) fn regular_positions(
         limits[0].is_none_or(|bound| xi > bound) && limits[1].is_none_or(|bound| xi < bound)
     });
     result
+}
+
+pub(super) fn long_shear_ends(
+    geometry: Option<&RcColumnGirderFaces>,
+    elem: &ElementData,
+    length_mm: f64,
+    recorded: &MemberForces,
+    verified_faces: [Option<[f64; 6]>; 2],
+) -> [Option<[f64; 6]>; 2] {
+    if !length_mm.is_finite() || length_mm <= 0.0 {
+        return [None; 2];
+    }
+    let distances = [elem.rigid_zone.face_i, elem.rigid_zone.face_j];
+    let positions = prepared_end_positions(elem, length_mm);
+    std::array::from_fn(|side| {
+        if geometry.is_some_and(|geometry| geometry.ends[side].is_some()) {
+            return verified_faces[side];
+        }
+        let distance_mm = distances[side]?;
+        let xi = if side == 0 {
+            distance_mm / length_mm
+        } else {
+            1.0 - distance_mm / length_mm
+        };
+        if xi != positions[side] {
+            return None;
+        }
+        let mut hits = recorded.at.iter().filter(|(pos, _)| *pos == xi);
+        let (_, forces) = hits.next()?;
+        hits.next().is_none().then_some(*forces)
+    })
 }
 
 pub(super) fn add_provisions(

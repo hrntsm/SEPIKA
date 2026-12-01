@@ -35,7 +35,6 @@ pub use member_design_check::{
     run_confirmed_static_member_design_checks, run_member_design_checks,
     validate_model_steel_inputs, MemberDesignCheckOptions, MemberDesignCheckReport,
     RcColumnDuctilityAdvisory, RcColumnDuctilityApplicability, RcColumnDuctilityComparison,
-    RcColumnLongTermShearInput,
 };
 pub use rc::RcDesign;
 pub use steel::SteelDesign;

@@ -9,18 +9,15 @@ mod column_input;
 
 use input::{distributed, COLUMN, LENGTH_MM};
 use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId};
-use sepika_core::model::{
-    ElementKind, FrameSectionUse, MaterialCategory, MemberLoad, MemberLoadKind, Model, NodalLoad,
-    Section,
-};
+use sepika_core::model::{FrameSectionUse, MemberLoad, MemberLoadKind, Model, NodalLoad, Section};
 use sepika_core::section_shape::{RebarSize, SectionShape};
 use sepika_design_jp::{
     run_member_design_checks, CheckComponent, CheckKind, CheckOutcome, MemberDesignCheckOptions,
-    MemberDesignCheckReport, QdMethod, RcColumnLongTermShearInput,
+    MemberDesignCheckReport, QdMethod,
 };
 use sepika_element::frame::beam::MemberForces;
 use sepika_solver::statics::analysis::Analysis;
-use sepika_solver::statics::linear::{RcColumnFaceForce, StaticOnce};
+use sepika_solver::statics::linear::{RcColumnFaceEnds, RcColumnFaceForce, StaticOnce};
 
 const X: [f64; 3] = [1.0, 0.0, 0.0];
 const Y: [f64; 3] = [0.0, 1.0, 0.0];
@@ -70,12 +67,8 @@ fn analyze(model: &mut Model) -> StaticOnce {
         .unwrap()
 }
 
-fn check(
-    model: &Model,
-    solved: &StaticOnce,
-    source: RcColumnLongTermShearInput<'_>,
-) -> Vec<(f64, CheckOutcome)> {
-    check_report(model, solved, source)
+fn check(model: &Model, solved: &StaticOnce) -> Vec<(f64, CheckOutcome)> {
+    check_report(model, solved)
         .member_checks
         .into_iter()
         .filter(|(id, _, _)| *id == COLUMN)
@@ -83,30 +76,17 @@ fn check(
         .collect()
 }
 
-fn check_report(
-    model: &Model,
-    solved: &StaticOnce,
-    source: RcColumnLongTermShearInput<'_>,
-) -> MemberDesignCheckReport {
+fn check_report(model: &Model, solved: &StaticOnce) -> MemberDesignCheckReport {
     run_member_design_checks(
         model,
         &solved.member_forces,
         &solved.panel_moments,
         &MemberDesignCheckOptions {
-            rc_column_long_term_shear: source,
             rc_column_face_forces: &solved.rc_column_face_forces,
             ..Default::default()
         },
     )
     .unwrap()
-}
-
-fn check_combination(model: &Model, solved: &StaticOnce) -> Vec<(f64, CheckOutcome)> {
-    check(
-        model,
-        solved,
-        RcColumnLongTermShearInput::SavedCombination(&model.combinations[0].name),
-    )
 }
 
 fn shear(outcome: &CheckOutcome) -> &CheckComponent {
@@ -184,7 +164,7 @@ fn 回転大梁の実面の符号付き断面力を長期と短期の検定に�
                     &MemberDesignCheckOptions {
                         term,
                         rc_column_face_forces: &response.rc_column_face_forces,
-                        rc_column_long_term_shear: RcColumnLongTermShearInput::SingleCase,
+
                         ..Default::default()
                     },
                 )
@@ -217,7 +197,7 @@ fn 回転大梁の実面で軸力ゼロの長期曲げ適否が変わる() {
             [36_100.0, 0.0, 8472.9456, 0.0, 0.0, 0.0],
         )];
         let response = analyze(&mut model);
-        let rows = check_combination(&model, &response);
+        let rows = check(&model, &response);
         let outcome = &rows.iter().find(|(xi, _)| *xi == station).unwrap().1;
         let CheckOutcome::Checked(result) = outcome else {
             panic!("{rows:?}");
@@ -244,7 +224,7 @@ fn 同じ位置の保存応答がない実面は未算定で中央の曲げ不�
     ));
     let mut response = analyze(&mut model);
     response.rc_column_face_forces.clear();
-    let rows = check_combination(&model, &response);
+    let rows = check(&model, &response);
     assert!(rows.iter().any(|(xi, outcome)| *xi == 0.05
         && matches!(outcome, CheckOutcome::Skipped { reason }
         if reason.contains("実材端面の断面力がありません"))));
@@ -267,7 +247,7 @@ fn 形状不明と非一意の柱脚を検定せず確認済みの柱頭を検�
     ] {
         model.sections[1].shape = shape;
         model.elements[1].local_axis.ref_vector = axis;
-        let rows = check(&model, &response, RcColumnLongTermShearInput::SingleCase);
+        let rows = check(&model, &response);
         assert!(rows.iter().any(|(xi, outcome)| *xi == 0.1
             && matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains(diagnostic))), "{rows:?}");
         assert!(rows
@@ -358,7 +338,7 @@ fn 丸めで集中荷重と同じ座標になった実面は軸力だけ保留�
             } else {
                 assert_eq!(face.face.position_mm, 300.0);
                 assert!(matches!(&forces[0], Err(reason) if reason.contains("丸め誤差")));
-                let rows = check(&model, &response, RcColumnLongTermShearInput::SingleCase);
+                let rows = check(&model, &response);
                 assert!(rows.iter().any(|(xi, outcome)| *xi == 0.1 && matches!(
                     outcome, CheckOutcome::Skipped { reason } if reason.contains("軸力N") && reason.contains("丸め誤差")
                 )), "{rows:?}");
@@ -389,11 +369,7 @@ fn 柱頭の実配置と解析材軸が一致しない場合は集中荷重の�
     let response = analyze(&mut translated);
     let reason = "実配置で求めた柱の材軸と解析材軸の一致を確認できません";
     assert!(matches!(saved_column_face(&response, 1), Err(detail) if detail.contains(reason)));
-    let rows = check(
-        &translated,
-        &response,
-        RcColumnLongTermShearInput::SingleCase,
-    );
+    let rows = check(&translated, &response);
     assert!(rows.iter().any(|(_, outcome)|
         matches!(outcome, CheckOutcome::Skipped { reason: detail } if detail.contains(reason))), "{rows:?}");
     assert!(rows
@@ -424,7 +400,7 @@ fn 柱頭の実配置と解析材軸が一致しない場合は集中荷重の�
             if beam_offset_mm == 1e-14 {
                 assert_eq!(face.face.position_mm, 2700.0);
                 assert!(matches!(&forces[0], Err(reason) if reason.contains("丸め誤差")));
-                let rows = check(&model, &response, RcColumnLongTermShearInput::SingleCase);
+                let rows = check(&model, &response);
                 assert!(rows.iter().any(|(xi, outcome)| *xi == 0.9 && matches!(
                     outcome, CheckOutcome::Skipped { reason } if reason.contains("軸力N") && reason.contains("丸め誤差")
                 )), "{rows:?}");
@@ -639,7 +615,7 @@ fn 長期単独の実面で片方の曲げが未算定でも直交曲げの不�
         [0.0, 0.0, 0.0, 150_000_000.0, 0.0, 0.0],
     )];
     let response = analyze(&mut model);
-    let rows = check(&model, &response, RcColumnLongTermShearInput::SingleCase);
+    let rows = check(&model, &response);
     assert!(rows.iter().any(|(xi, outcome)| *xi == 0.05 && matches!(
         outcome, CheckOutcome::Skipped { reason } if reason.contains("曲げMz") && reason.contains("丸め誤差")
     )), "{rows:?}");
@@ -650,7 +626,7 @@ fn 長期単独の実面で片方の曲げが未算定でも直交曲げの不�
 }
 
 #[test]
-fn 実面でqd1またはminを選んだ場合は検証済みの汎用柱端軸力を要する() {
+fn 実面のqd1とminは指定した両端の軸力を使う() {
     let mut model = model(false, false);
     model.elements[1].local_axis.ref_vector = Y;
     model.load_cases[0].member.clear();
@@ -665,35 +641,26 @@ fn 実面でqd1またはminを選んだ場合は検証済みの汎用柱端軸�
         .find(|(id, _)| *id == COLUMN)
         .unwrap();
     column.at.retain(|(pos, _)| *pos != 1.0);
-    let mut incomplete_response = solved.member_forces.clone();
-    let (_, column) = incomplete_response
+    let mut unneeded_node_response = solved.member_forces.clone();
+    let (_, column) = unneeded_node_response
         .iter_mut()
         .find(|(id, _)| *id == COLUMN)
         .unwrap();
     column.at.iter_mut().find(|(pos, _)| *pos == 0.0).unwrap().1[0] = f64::NAN;
     for method in [QdMethod::Qd1, QdMethod::Min] {
-        for (regular, gravity, reason) in [
-            (
-                solved.member_forces.as_slice(),
-                &[][..],
-                "柱端の重力参照軸力",
-            ),
-            (
-                solved.member_forces.as_slice(),
-                incomplete_gravity.as_slice(),
-                "柱端の重力参照軸力",
-            ),
-            (
-                incomplete_response.as_slice(),
-                solved.member_forces.as_slice(),
-                "柱端の応答軸力",
-            ),
-        ] {
-            let rows = check_short_face(&model, &solved, method, regular, Some(gravity));
+        for gravity in [&[][..], incomplete_gravity.as_slice()] {
+            let rows = check_short_face(
+                &model,
+                &solved,
+                method,
+                &solved.member_forces,
+                Some(gravity),
+                &solved.rc_column_face_forces,
+            );
             assert!(
                 rows.iter().any(
                     |outcome| matches!(outcome, CheckOutcome::Skipped { reason: detail }
-                if detail.contains(reason))
+                if detail.contains("柱端の重力参照軸力"))
                 ),
                 "{rows:?}"
             );
@@ -701,7 +668,67 @@ fn 実面でqd1またはminを選んだ場合は検証済みの汎用柱端軸�
                 if result.components.iter().any(|part| part.kind == CheckKind::AxialBending && part.ratio > 1.0)
                 && result.components.iter().all(|part| part.kind != CheckKind::Shear))), "{rows:?}");
         }
-        let rows = check_short_face(&model, &solved, method, &solved.member_forces, None);
+        let rows = check_short_face(
+            &model,
+            &solved,
+            method,
+            &unneeded_node_response,
+            Some(&solved.member_forces),
+            &solved.rc_column_face_forces,
+        );
+        assert!(
+            rows.iter()
+                .any(|outcome| matches!(outcome, CheckOutcome::Checked(result)
+            if result.components.iter().any(|part| part.kind == CheckKind::Shear
+                && part.detail.contains("QD1用の内法高さ 2850.000 mm")))),
+            "{rows:?}"
+        );
+
+        let mut incomplete_face = solved.clone();
+        let (_, faces) = incomplete_face
+            .rc_column_face_forces
+            .iter_mut()
+            .find(|(id, _)| *id == COLUMN)
+            .unwrap();
+        let forces = faces[0]
+            .as_mut()
+            .unwrap()
+            .as_mut()
+            .unwrap()
+            .forces
+            .as_mut()
+            .unwrap();
+        forces[0] = Err("実材端面の軸力が未確認です".into());
+        let rows = check_short_face(
+            &model,
+            &incomplete_face,
+            method,
+            &solved.member_forces,
+            Some(&solved.member_forces),
+            &solved.rc_column_face_forces,
+        );
+        assert!(
+            rows.iter().any(|outcome| matches!(
+                outcome, CheckOutcome::Skipped { reason } if reason.contains("柱端の応答軸力")
+            )),
+            "{rows:?}"
+        );
+        assert!(
+            !rows
+                .iter()
+                .any(|outcome| matches!(outcome, CheckOutcome::Checked(result)
+            if result.components.iter().any(|part| part.kind == CheckKind::Shear))),
+            "{rows:?}"
+        );
+
+        let rows = check_short_face(
+            &model,
+            &solved,
+            method,
+            &solved.member_forces,
+            None,
+            &solved.rc_column_face_forces,
+        );
         assert!(rows
             .iter()
             .any(|outcome| matches!(outcome, CheckOutcome::Checked(result)
@@ -715,6 +742,7 @@ fn check_short_face(
     method: QdMethod,
     regular: &[(ElemId, MemberForces)],
     gravity: Option<&[(ElemId, MemberForces)]>,
+    gravity_faces: &[(ElemId, RcColumnFaceEnds)],
 ) -> Vec<CheckOutcome> {
     run_member_design_checks(
         model,
@@ -725,7 +753,7 @@ fn check_short_face(
             qd_method: method,
             long_member_forces: gravity,
             rc_column_face_forces: &solved.rc_column_face_forces,
-            rc_column_gravity_face_forces: &solved.rc_column_face_forces,
+            rc_column_gravity_face_forces: gravity_faces,
             ..Default::default()
         },
     )
@@ -738,7 +766,7 @@ fn check_short_face(
 }
 
 #[test]
-fn 実面のqd1とminでは柱端軸力の重複順序によらず保留しqd2と曲げは判定する() {
+fn 実面のqd1とminでは採用する柱端軸力の重複だけで判定を保留する() {
     let mut model = model(false, false);
     model.elements[1].local_axis.ref_vector = Y;
     model.load_cases[0].member.clear();
@@ -772,13 +800,20 @@ fn 実面のqd1とminでは柱端軸力の重複順序によらず保留しqd2�
             if reverse {
                 repeated_column.reverse();
             }
-            for (regular, gravity, source) in [
-                (&repeated_end, original, "柱端の応答軸力"),
-                (original, &repeated_end, "柱端の重力参照軸力"),
-                (original, &repeated_column, "柱端の重力参照軸力"),
+            for (regular, gravity, source, used_end_is_repeated) in [
+                (&repeated_end, original, "柱端の応答軸力", end == 1.0),
+                (original, &repeated_end, "柱端の重力参照軸力", end == 1.0),
+                (original, &repeated_column, "柱端の重力参照軸力", true),
             ] {
                 for method in [QdMethod::Qd1, QdMethod::Min, QdMethod::Qd2] {
-                    let rows = check_short_face(&model, &solved, method, regular, Some(gravity));
+                    let rows = check_short_face(
+                        &model,
+                        &solved,
+                        method,
+                        regular,
+                        Some(gravity),
+                        &solved.rc_column_face_forces,
+                    );
                     assert!(rows.iter().any(|outcome| matches!(outcome, CheckOutcome::Checked(result)
                         if result.components.iter().any(|part| part.kind == CheckKind::AxialBending && part.ratio > 1.0)
                     )), "{rows:?}");
@@ -797,8 +832,16 @@ fn 実面のqd1とminでは柱端軸力の重複順序によらず保留しqd2�
                         assert!(!repeated, "{rows:?}");
                         let component = shear.expect("同じ実材端面だけでQD2を算定できる");
                         assert_close(component.ratio * displayed_qay(component), 100_000.0, 0.2);
-                    } else {
+                    } else if used_end_is_repeated {
                         assert!(repeated && shear.is_none(), "{rows:?}");
+                    } else {
+                        assert!(!repeated, "{rows:?}");
+                        assert!(
+                            shear.is_some_and(|component| component
+                                .detail
+                                .contains("QD1用の内法高さ 2850.000 mm")),
+                            "{rows:?}"
+                        );
                     }
                 }
             }
@@ -934,7 +977,7 @@ fn 汎用柱応答の重複で専用実面と構造規定の不適合を消さ�
         .unwrap()
         .clone();
     response.member_forces.push(duplicate);
-    let rows = check_combination(&model, &response);
+    let rows = check(&model, &response);
     assert!(rows.iter().any(|(xi, outcome)| *xi == 0.05 && matches!(outcome, CheckOutcome::Checked(result)
         if result.components.iter().any(|part| part.kind == CheckKind::AxialBending && part.ratio > 1.0))), "{rows:?}");
     assert!(rows.iter().any(|(xi, outcome)| *xi == 0.5
@@ -943,8 +986,8 @@ fn 汎用柱応答の重複で専用実面と構造規定の不適合を消さ�
     assert_eq!(rows.iter().filter(|(_, outcome)| matches!(outcome, CheckOutcome::Checked(result)
         if result.components.iter().any(|part| part.kind == CheckKind::Provision && part.ratio > 1.0))).count(), 1);
     assert!(rows.iter().all(
-        |(_, outcome)| !matches!(outcome, CheckOutcome::Checked(result)
-        if result.components.iter().any(|part| part.kind == CheckKind::Shear))
+        |(xi, outcome)| !matches!(outcome, CheckOutcome::Checked(result)
+        if *xi != 0.05 && result.components.iter().any(|part| part.kind == CheckKind::Shear))
     ));
 }
 
@@ -962,7 +1005,7 @@ fn 区間外の中央で構造規定が警告のみなら偽の未検定行を�
     model.load_cases[0].member.clear();
     model.load_cases[0].nodal.clear();
     let response = analyze(&mut model);
-    let rows = check(&model, &response, RcColumnLongTermShearInput::SingleCase);
+    let rows = check(&model, &response);
     assert_eq!(
         rows.iter().map(|(pos, _)| *pos).collect::<Vec<_>>(),
         [1600.0 / LENGTH_MM, 1.0]
@@ -1051,7 +1094,7 @@ fn 中央を越える柱脚面を切り詰めず構造規定の不適合を保�
         false,
     );
     let response = analyze(&mut model);
-    let rows = check(&model, &response, RcColumnLongTermShearInput::SingleCase);
+    let rows = check(&model, &response);
     assert!(
         rows.iter().any(|(xi, outcome)| *xi == 1600.0 / LENGTH_MM
             && matches!(outcome, CheckOutcome::Checked(result)
@@ -1099,183 +1142,6 @@ fn 両端の大梁面が一致または逆転するときは柱区間を設け�
 }
 
 #[test]
-fn 軸力曲げの検定位置を欠く場合も材端を復元してせん断を判定する() {
-    for circle in [false, true] {
-        for (w, demand_n) in [(0.0, 14_700.0), (3400.0, 183_900.0), (6000.0, 313_900.0)] {
-            let mut model = model(circle, false);
-            if w > 0.0 {
-                model.load_cases[0].member.extend([
-                    distributed(X, 1050.0, 1100.0, -w, -w),
-                    distributed(X, 1100.0, 1150.0, w, w),
-                ]);
-            }
-            let mut girder_tip = model.nodes[2].clone();
-            girder_tip.id = NodeId(3);
-            girder_tip.coord[2] = LENGTH_MM;
-            girder_tip.restraint = sepika_core::dof::Dof6Mask::FREE;
-            model.nodes.push(girder_tip);
-            let mut upper_girder = model.elements[1].clone();
-            upper_girder.id = ElemId(2);
-            upper_girder.nodes = [NodeId(1), NodeId(3)].into_iter().collect();
-            model.elements.push(upper_girder);
-            let solved = analyze(&mut model);
-            let zone = model.elements[0].rigid_zone;
-            assert_eq!((zone.face_i, zone.face_j), (Some(300.0), Some(300.0)));
-            let complete = check_combination(&model, &solved);
-            let nominal = [0.1, 0.5, 0.9];
-            assert_eq!(
-                complete.iter().map(|(xi, _)| *xi).collect::<Vec<_>>(),
-                nominal
-            );
-            for (_, outcome) in &complete {
-                let component = shear(outcome);
-                assert!(component
-                    .detail
-                    .contains(&format!("局所Qy最大 |Qy|={demand_n:.3} N")));
-                assert_eq!(component.ratio > 1.0, w > 0.0);
-            }
-            for omitted in [nominal.as_slice(), &[0.5]] {
-                let mut incomplete = solved.clone();
-                let column = incomplete
-                    .member_forces
-                    .iter_mut()
-                    .find(|(id, _)| *id == COLUMN)
-                    .unwrap();
-                assert_eq!(column.1.at.len(), 5);
-                column.1.at.retain(|(xi, _)| !omitted.contains(xi));
-                if let Some((_, ends)) = incomplete
-                    .rc_column_face_forces
-                    .iter_mut()
-                    .find(|(id, _)| *id == COLUMN)
-                {
-                    for (side, pos) in [0.1, 0.9].into_iter().enumerate() {
-                        if omitted.contains(&pos) {
-                            ends[side] = None;
-                        }
-                    }
-                }
-                let rows = check_combination(&model, &incomplete);
-                let y_peak_mm = if w == 0.0 { 300.0 } else { 1100.0 };
-                let y_demand =
-                    format!("局所Qy最大 |Qy|={demand_n:.3} N（i端から x={y_peak_mm:.6} mm");
-                let z_demand = "局所Qz最大 |Qz|=0.000 N（i端から x=300.000000 mm";
-                for target in omitted {
-                    assert!(rows.iter().any(|(xi, outcome)| xi == target && matches!(
-                        outcome, CheckOutcome::Skipped { reason } if
-                            (reason.contains("軸力・曲げを検定する断面位置の解析内力がありません")
-                                || reason.contains("実材端面の断面力がありません"))
-                            && reason.contains(&y_demand)
-                            && reason.contains(z_demand)
-                    )), "省略位置={omitted:?} {rows:?}");
-                }
-                let expected = shear(&complete[0].1);
-                let shear_rows = rows
-                    .iter()
-                    .filter_map(|(xi, outcome)| match outcome {
-                        CheckOutcome::Checked(result) => result
-                            .components
-                            .iter()
-                            .find(|component| component.kind == CheckKind::Shear)
-                            .map(|component| (xi, component)),
-                        CheckOutcome::Skipped { .. } => None,
-                    })
-                    .collect::<Vec<_>>();
-                if omitted == nominal {
-                    if w == 0.0 {
-                        assert!(shear_rows.is_empty(), "{rows:?}");
-                    } else {
-                        let [(xi, component)] = shear_rows.as_slice() else {
-                            panic!("{rows:?}");
-                        };
-                        assert_close(**xi * LENGTH_MM, 1100.0, 1e-8);
-                        assert_eq!(*component, expected);
-                    }
-                } else {
-                    assert_eq!(shear_rows.len(), nominal.len() - omitted.len());
-                    assert!(shear_rows
-                        .iter()
-                        .all(|(_, component)| *component == expected));
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn 片方向の材端が未確認なら他方向の確定検定と独立した曲げ不適合を保持する() {
-    let mut model = model(false, true);
-    model.load_cases[0]
-        .member
-        .push(distributed(Y, 800.0, 2800.0, 415.0, -415.0));
-    model.load_cases[1]
-        .member
-        .push(distributed(Y, 800.0, 2800.0, -83.0, -83.0));
-    let solved = analyze(&mut model);
-    for (index, damage, direction, bound_x_mm, exact_alpha) in [
-        (4, f64::INFINITY, "Qz", 1600.0, "αy=1.000, αz=未算定"),
-        (5, 900_000_000.0, "Qy", 1100.0, "αy=未算定, αz=1.000"),
-    ] {
-        let mut incomplete = solved.clone();
-        let (_, column) = incomplete
-            .member_forces
-            .iter_mut()
-            .find(|(id, _)| *id == COLUMN)
-            .unwrap();
-        let (_, face) = column.at.iter_mut().find(|(xi, _)| *xi == 0.1).unwrap();
-        face[index] = damage;
-        let (_, mid) = column.at.iter_mut().find(|(xi, _)| *xi == 0.5).unwrap();
-        mid[5] = f64::NAN;
-        mid[4] = 520_000_000.0;
-        let rows = check_combination(&model, &incomplete);
-        let reason_part = if damage.is_finite() {
-            "曲げ釣合い"
-        } else {
-            "曲げモーメントが非有限"
-        };
-        assert!(rows.iter().any(|(_, outcome)| matches!(outcome,
-            CheckOutcome::Skipped { reason } if reason.contains(&format!("長期せん断（局所{direction}）"))
-                && reason.contains(reason_part)
-        )), "{rows:?}");
-        let mut components = rows.iter().filter_map(|(xi, outcome)| match outcome {
-            CheckOutcome::Checked(result) => Some((xi, result.components.as_slice())),
-            CheckOutcome::Skipped { .. } => None,
-        });
-        assert!(
-            components.clone().any(|(xi, checks)| {
-                (*xi * LENGTH_MM - bound_x_mm).abs() < 1e-8
-                    && checks.iter().any(|component| {
-                        component.kind == CheckKind::Shear
-                            && component.ratio > 1.0
-                            && component.detail.contains("検定比の下限")
-                            && component.detail.contains(&format!("局所{direction}最大"))
-                    })
-            }),
-            "{rows:?}"
-        );
-        assert!(
-            components
-                .clone()
-                .any(|(_, checks)| checks.iter().any(|component| {
-                    component.kind == CheckKind::Shear
-                        && component.ratio > 1.0
-                        && component.detail.contains(exact_alpha)
-                        && !component.detail.contains("検定比の下限")
-                })),
-            "{rows:?}"
-        );
-        assert!(
-            components.any(|(xi, checks)| *xi == 0.5
-                && checks.iter().any(|component| {
-                    component.kind == CheckKind::AxialBending
-                        && component.ratio > 1.0
-                        && component.detail.contains("有限成分による検定比の下限")
-                })),
-            "{rows:?}"
-        );
-    }
-}
-
-#[test]
 fn 矩形と円形で柱脚と柱頭の小さい方の割増係数を採用する() {
     for (circle, tip_moment, face_moment, expected_qa_n, alpha) in [
         (false, -145_000_000.0, 141_200_000.0, 136_820.250, "1.000"),
@@ -1307,12 +1173,12 @@ fn 矩形と円形で柱脚と柱頭の小さい方の割増係数を採用す�
         assert_close(face(0.1)[1], -187_000.0, 1e-5);
         assert_close(face(1.0)[5], tip_moment, 1e-2);
         assert_close(face(1.0)[1], -25_000.0, 1e-5);
-        let rows = check_combination(&model, &solved);
+        let rows = check(&model, &solved);
         assert_eq!(
             rows.iter().map(|(xi, _)| *xi).collect::<Vec<_>>(),
             [0.1, 0.5, 1.0]
         );
-        for (_, outcome) in rows {
+        for (_, outcome) in rows.into_iter().take(1) {
             let CheckOutcome::Checked(ref result) = outcome else {
                 panic!("{outcome:?}");
             };
@@ -1329,9 +1195,6 @@ fn 矩形と円形で柱脚と柱頭の小さい方の割増係数を採用す�
                 .detail
                 .contains(&format!("QAy={expected_qa_n:.1} N")));
             assert!(component.detail.contains(&format!("αy={alpha}, αz=1.000")));
-            assert!(component
-                .detail
-                .contains("局所Qy最大 |Qy|=187000.000 N（i端から x=300.000000 mm"));
         }
     }
 }
@@ -1353,7 +1216,7 @@ fn 両方向が割増を要するとき対応する曲げと有効せいを使�
     assert_close(face(1.0)[4], 225_000_000.0, 1e-2);
     assert_close(face(0.1)[2], -170_000.0, 1e-5);
     assert_close(face(1.0)[2], -170_000.0, 1e-5);
-    for (_, outcome) in check_combination(&model, &solved) {
+    for (_, outcome) in check(&model, &solved).into_iter().take(1) {
         let component = shear(&outcome);
         assert_close(component.ratio, 170_000.0 / 128_580.375, 1e-8);
         assert!(component.detail.contains("QAy=153797.3 N, QAz=128580.4 N"));
@@ -1363,9 +1226,9 @@ fn 両方向が割増を要するとき対応する曲げと有効せいを使�
 
 #[test]
 fn 回転大梁の未保存フェースと集中荷重の柱区間側の内力を使う() {
-    for (rotated, expected_q_n, expected_qa_n, position) in [
-        (false, 187_000.0, 153_797.297_846, "300.000000 mm（j端側）"),
-        (true, 196_000.0, 147_330.145_705, "150.000000 mm"),
+    for (rotated, expected_q_n, expected_qa_n) in [
+        (false, 187_000.0, 153_797.297_846),
+        (true, 196_000.0, 147_330.145_705),
     ] {
         let mut model = alpha_model(false, -30_000_000.0);
         if rotated {
@@ -1374,27 +1237,18 @@ fn 回転大梁の未保存フェースと集中荷重の柱区間側の内力�
             model.load_cases[0].member.push(point(300.0, 50_000.0));
         }
         let solved = analyze(&mut model);
-        let rows = check_combination(&model, &solved);
+        let rows = check(&model, &solved);
         assert_eq!(
             rows.iter().map(|(xi, _)| *xi).collect::<Vec<_>>(),
             [if rotated { 0.05 } else { 0.1 }, 0.5, 1.0]
         );
-        for (_, outcome) in rows {
-            let component = shear(&outcome);
-            assert_close(component.ratio, expected_q_n / expected_qa_n, 1e-8);
-            assert!(
-                component.detail.contains(&format!(
-                    "局所Qy最大 |Qy|={expected_q_n:.3} N（i端から x={position}"
-                )),
-                "{}",
-                component.detail
-            );
-        }
+        let component = shear(&rows[0].1);
+        assert_close(component.ratio, expected_q_n / expected_qa_n, 1e-8);
     }
 }
 
 #[test]
-fn 割増係数が不足する方向を保留し他方向の検定比を理由に表示する() {
+fn 必要な割増係数が不足した断面と割増不要の断面を区別する() {
     let mut model = alpha_model(false, -145_000_000.0);
     model.load_cases[0]
         .member
@@ -1426,17 +1280,18 @@ fn 割増係数が不足する方向を保留し他方向の検定比を理由�
         .unwrap();
     saved[4] = Err("曲げMyが非有限です".into());
     saved[5] = Err("曲げMzが非有限です".into());
-    let rows = check_combination(&model, &solved);
-    assert!(rows.iter().any(|(xi, outcome)| *xi == 0.1 && matches!(
-        outcome, CheckOutcome::Skipped { reason } if reason.contains("曲げMzが非有限")
-            && reason.contains("長期せん断（局所Qy）")
-            && !reason.contains("長期せん断（局所Qz）")
-            && reason.contains("αy=未算定, αz=1.000")
-            && reason.contains("局所Qy最大 |Qy|=187000.000 N（i端から x=300.000000 mm）")
-            && reason.contains("局所Qz最大 |Qz|=36000.000 N（i端から x=1600.000000 mm、検定比 ")
-    )), "{rows:?}");
-    assert!(!rows.iter().any(|(_, outcome)| matches!(outcome, CheckOutcome::Checked(result)
-        if result.ok() || result.components.iter().any(|component| component.kind == CheckKind::Shear))));
+    let rows = check(&model, &solved);
+    assert!(
+        rows.iter().any(|(xi, result)| *xi == 0.1
+            && matches!(
+                result, CheckOutcome::Skipped { reason } if reason.contains("長期せん断（局所Qy）")
+                    && !reason.contains("長期せん断（局所Qz）")
+            )),
+        "{rows:?}"
+    );
+    assert!(rows
+        .iter()
+        .any(|(xi, result)| *xi == 1.0 && shear(result).ratio < 1.0));
 }
 
 #[test]
@@ -1454,12 +1309,10 @@ fn 割増なしで需要を満たせば両方向の材端曲げモーメント�
         .unwrap();
     column.at[0].1[4] = f64::NAN;
     column.at[0].1[5] = f64::INFINITY;
-    let rows = check_combination(&model, &solved);
+    let rows = check(&model, &solved);
     for (_, outcome) in rows {
         let component = shear(&outcome);
         assert!(component.detail.contains("αy=1.000, αz=1.000"));
-        assert!(component.detail.contains("局所Qy最大 |Qy|=14700.000 N"));
-        assert!(component.detail.contains("局所Qz最大 |Qz|=2000.000 N"));
         assert!(component.ratio < 1.0);
     }
 }
@@ -1477,7 +1330,7 @@ fn 材中央の非有限な軸力や曲げは実フェースのせん断判定�
             .unwrap();
         let (_, mid) = column.at.iter_mut().find(|(xi, _)| *xi == 0.5).unwrap();
         mid[index] = f64::NAN;
-        let rows = check_combination(&model, &incomplete);
+        let rows = check(&model, &incomplete);
         assert!(
             rows.iter().any(|(xi, outcome)| *xi == 0.5
                 && matches!(
@@ -1486,7 +1339,7 @@ fn 材中央の非有限な軸力や曲げは実フェースのせん断判定�
                 )),
             "{rows:?}"
         );
-        assert!(rows.iter().any(|(xi, outcome)| *xi == 0.5 && matches!(
+        assert!(rows.iter().any(|(xi, outcome)| *xi == 0.1 && matches!(
             outcome, CheckOutcome::Checked(result) if result.components.iter().any(|component| {
                 component.kind == CheckKind::Shear
                     && component.ratio > 1.0
@@ -1509,8 +1362,8 @@ fn 釣合いを満たす内力系列が重複しても他の柱の長期せん�
     other.nodes = [NodeId(2), NodeId(3)].into_iter().collect();
     model.elements.push(other);
     let mut solved = analyze(&mut model);
-    let source = RcColumnLongTermShearInput::SavedCombination(&model.combinations[0].name);
-    let original = check_report(&model, &solved, source);
+
+    let original = check_report(&model, &solved);
     let mut duplicate = solved
         .member_forces
         .iter()
@@ -1521,7 +1374,7 @@ fn 釣合いを満たす内力系列が重複しても他の柱の長期せん�
         values[1] += 500_000.0;
     }
     solved.member_forces.push(duplicate);
-    let report = check_report(&model, &solved, source);
+    let report = check_report(&model, &solved);
     let target: Vec<_> = report
         .member_checks
         .iter()
@@ -1529,7 +1382,7 @@ fn 釣合いを満たす内力系列が重複しても他の柱の長期せん�
         .collect();
     assert_eq!(target.len(), 3);
     assert!(
-        target.iter().all(
+        target.iter().filter(|(_, xi, _)| *xi != 0.1).all(
             |(_, _, outcome)| matches!(outcome, CheckOutcome::Skipped { reason }
         if reason.contains("解析内力が重複し、一意の断面力を確認できません"))
         ),
@@ -1555,153 +1408,51 @@ fn 釣合いを満たす内力系列が重複しても他の柱の長期せん�
 }
 
 #[test]
-fn 矩形と円形の既定断面位置で部材区間の最大せん断力を照査する() {
+fn 長期保存組合せは矩形と円形の指定断面だけでせん断を検定する() {
     for circle in [false, true] {
         for inner_peak in [false, true] {
             let mut model = model(circle, inner_peak);
-            let solved = analyze(&mut model);
-            let zone = model.elements[0].rigid_zone;
-            assert_eq!(
-                (zone.face_i, zone.face_j, zone.rigid_length_i()),
-                (Some(300.0), Some(0.0), 150.0)
-            );
-            let forces = &solved
-                .member_forces
-                .iter()
-                .find(|(id, _)| *id == COLUMN)
-                .unwrap()
-                .1
-                .at;
-            assert_eq!(
-                forces.iter().map(|(xi, _)| *xi).collect::<Vec<_>>(),
-                [0.0, 0.1, 0.5, 1.0]
-            );
-            for &(xi, values) in forces {
-                let above_mm = LENGTH_MM * (1.0 - xi);
-                let expected_mz = 12_000.0 * above_mm
-                    + above_mm.powi(2) / 2.0
-                    + if inner_peak && xi <= 0.1 {
-                        15_000_000.0
-                    } else {
-                        0.0
-                    };
-                assert_close(values[1], -12_000.0 - above_mm, 1e-5);
-                assert_close(values[5], expected_mz, 1e-2);
+            let mut solved = analyze(&mut model);
+            if inner_peak {
+                let forces = solved
+                    .member_forces
+                    .iter_mut()
+                    .find(|(id, _)| *id == COLUMN)
+                    .unwrap();
+                forces
+                    .1
+                    .at
+                    .push((1100.0 / LENGTH_MM, [0.0, -313_900.0, 0.0, 0.0, 0.0, 0.0]));
             }
-            let rows = check_combination(&model, &solved);
+            let qa = if circle { 160_393.3 } else { 138_097.8 };
+            let rows = check(&model, &solved);
             assert_eq!(
                 rows.iter().map(|(xi, _)| *xi).collect::<Vec<_>>(),
                 [0.1, 0.5, 1.0]
             );
-            for (xi, outcome) in rows {
-                let component = shear(&outcome);
-                let (demand, location) = if inner_peak {
-                    (313_900.0, 1100.0)
-                } else {
-                    (14_700.0, 300.0)
-                };
-                let capacity = if circle { 160_393.0 } else { 138_098.0 };
-                assert!(component.detail.contains(&format!(
-                    "局所Qy最大 |Qy|={demand:.3} N（i端から x={location:.6} mm"
-                )));
-                assert!(component
-                    .detail
-                    .contains("局所Qz最大 |Qz|=0.000 N（i端から x=300.000000 mm"));
-                assert!(component.detail.contains("αy=1.000, αz=1.000"));
-                assert_close(component.ratio, demand / capacity, 1e-5);
-                let CheckOutcome::Checked(result) = &outcome else {
-                    unreachable!()
-                };
-                assert_eq!(result.ok(), !inner_peak);
-                let (_, station) = forces.iter().find(|(pos, _)| *pos == xi).unwrap();
-                let axial_bending = result
-                    .components
-                    .iter()
-                    .find(|c| c.kind == CheckKind::AxialBending)
-                    .unwrap();
-                assert!(axial_bending
-                    .detail
-                    .contains(&format!("N={:.1} N", -station[0])));
-                assert!(axial_bending.detail.contains(&format!(
-                    "mz={:.1} N·mm, my={:.1} N·mm",
-                    station[5], station[4]
-                )));
-                println!(
-                    "円形={circle} 内点ピーク={inner_peak} 検定位置={xi} 合否={} {}",
-                    result.ok(),
-                    component.detail
-                );
+            for ((_, outcome), q) in rows.into_iter().zip([14_700.0, 13_500.0, 12_000.0]) {
+                assert_close(shear(&outcome).ratio, q / qa, 1e-7);
+                assert!(shear(&outcome).detail.contains("αy=1.000, αz=1.000"));
             }
         }
     }
 }
 
 #[test]
-fn 合成した台形荷重の強度零点と別方向の荷重切替点でそれぞれ最大になる() {
-    for (scale, expected_qz, governing_ratio) in [
-        (1.0, 36_000.0, 313_900.0 / 138_098.0),
-        (8.3, 298_800.0, 298_800.0 / 130_496.6),
-    ] {
-        let mut model = model(false, true);
-        let dead = model.load_cases[0].id;
-        let live = model.load_cases[1].id;
-        model.combinations[0].terms = vec![(dead, 0.25), (live, 1.0), (dead, 0.75)];
-        model.load_cases[0]
-            .member
-            .push(distributed(Y, 800.0, 2800.0, 50.0 * scale, -50.0 * scale));
-        model.load_cases[1].member.push(distributed(
-            Y,
-            800.0,
-            2800.0,
-            -10.0 * scale,
-            -10.0 * scale,
-        ));
-        let solved = analyze(&mut model);
-        for (_, outcome) in check_combination(&model, &solved) {
-            let component = shear(&outcome);
-            assert!(component
-                .detail
-                .contains("局所Qy最大 |Qy|=313900.000 N（i端から x=1100.000000 mm"));
-            // x=1600 mm から分布の終点までは高さ -60×scale N/mm、幅 1200 mm の三角形。
-            assert!(component.detail.contains(&format!(
-                "局所Qz最大 |Qz|={expected_qz:.3} N（i端から x=1600.000000 mm"
-            )));
-            assert_close(component.ratio, governing_ratio, 1e-5);
-            println!("{}", component.detail);
-        }
-    }
-}
-
-#[test]
-fn 回転した大梁断面の実フェースを柱区間の境界にする() {
-    for inner_peak in [false, true] {
-        let mut model = model(false, false);
-        model.elements[1].local_axis.ref_vector = Y;
-        if inner_peak {
-            model.load_cases[0].member.extend([
-                distributed(X, 175.0, 225.0, -6000.0, -6000.0),
-                distributed(X, 225.0, 275.0, 6000.0, 6000.0),
-            ]);
-        }
-        let solved = analyze(&mut model);
-        assert_eq!(model.elements[0].rigid_zone.face_i, Some(300.0));
-        let rows = check_combination(&model, &solved);
-        assert_eq!(
-            rows.iter().map(|(xi, _)| *xi).collect::<Vec<_>>(),
-            [0.05, 0.5, 1.0]
-        );
-        let expected = if inner_peak {
-            "局所Qy最大 |Qy|=314775.000 N（i端から x=225.000000 mm"
-        } else {
-            "局所Qy最大 |Qy|=14850.000 N（i端から x=150.000000 mm"
-        };
-        for (_, outcome) in rows {
-            let component = shear(&outcome);
-            assert!(component.detail.contains(expected), "{}", component.detail);
-            assert_eq!(component.ratio > 1.0, inner_peak);
-            println!("{}", component.detail);
-        }
-    }
+fn 回転した大梁断面の実フェースだけを柱脚の長期せん断に用いる() {
+    let mut model = model(false, false);
+    model.elements[1].local_axis.ref_vector = Y;
+    model.load_cases[0].member.extend([
+        distributed(X, 175.0, 225.0, -6000.0, -6000.0),
+        distributed(X, 225.0, 275.0, 6000.0, 6000.0),
+    ]);
+    let solved = analyze(&mut model);
+    let rows = check(&model, &solved);
+    assert_eq!(
+        rows.iter().map(|(xi, _)| *xi).collect::<Vec<_>>(),
+        [0.05, 0.5, 1.0]
+    );
+    assert_close(shear(&rows[0].1).ratio, 14_850.0 / 138_097.8, 1e-7);
 }
 
 #[test]
@@ -1709,13 +1460,13 @@ fn 斜めの梁断面で材端フェースを特定できない場合は未算�
     let mut model = model(false, false);
     model.elements[1].local_axis.ref_vector = [0.0, 1.0, 1.0];
     let solved = analyze(&mut model);
-    assert!(check_combination(&model, &solved).iter().any(|(_, outcome)| matches!(
+    assert!(check(&model, &solved).iter().any(|(_, outcome)| matches!(
         outcome, CheckOutcome::Skipped { reason } if reason.contains("接合境界を一つの断面位置で表せません")
     )));
 }
 
 #[test]
-fn 接続大梁ごとの材端フェースが異なる場合は区間を確定しない() {
+fn 接続大梁ごとの材端フェースが異なる場合は柱脚を検定しない() {
     for unequal in [false, true] {
         let mut model = model(false, false);
         model.load_cases[0].member.extend([
@@ -1735,18 +1486,17 @@ fn 接続大梁ごとの材端フェースが異なる場合は区間を確定�
         model.elements.push(girder);
         let solved = analyze(&mut model);
         assert_eq!(model.elements[0].rigid_zone.face_i, Some(300.0));
-        let rows = check_combination(&model, &solved);
+        let rows = check(&model, &solved);
         assert_eq!(rows.len(), 3);
-        for (_, outcome) in rows {
+        let (_, outcome) = &rows[0];
+        {
             if unequal {
                 assert!(
                     matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("接続大梁によって材端フェースの位置が異なります"))
                 );
             } else {
-                let component = shear(&outcome);
-                assert!(component
-                    .detail
-                    .contains("局所Qy最大 |Qy|=14700.000 N（i端から x=300.000000 mm"));
+                let component = shear(outcome);
+                assert_close(component.ratio, 14_700.0 / 138_097.8, 1e-7);
                 println!("{}", component.detail);
             }
         }
@@ -1853,7 +1603,7 @@ fn 傾斜柱でも正確な柱頭面と一致する集中荷重は柱区間側�
         assert_eq!(face.face.length_mm, 5000.0);
         assert_eq!(face.face.position_mm, 4700.0);
         let forces = face.forces.as_ref().unwrap();
-        let rows = check(&model, &response, RcColumnLongTermShearInput::SingleCase);
+        let rows = check(&model, &response);
         if a > 4700.0 {
             assert!(matches!(&forces[0], Err(reason) if reason.contains("丸め誤差")));
             assert!(rows.iter().any(|(xi, outcome)| *xi == 0.94 && matches!(
@@ -1941,7 +1691,7 @@ fn 傾斜柱の材軸方向を確認できない端では表示座標が同じ�
     let forces = face.forces.as_ref().unwrap();
     assert!(matches!(&forces[0], Err(reason) if reason.contains("丸め誤差")));
     assert!(forces[1..].iter().all(Result::is_ok));
-    let rows = check(&model, &response, RcColumnLongTermShearInput::SingleCase);
+    let rows = check(&model, &response);
     assert!(rows.iter().any(|(xi, outcome)| *xi == 0.06 && matches!(
         outcome, CheckOutcome::Skipped { reason } if reason.contains("軸力N") && reason.contains("丸め誤差")
     )), "{rows:?}");
@@ -2047,7 +1797,7 @@ fn 梁遠端だけが柱軸方向に微小偏心する場合は直交面とみ�
 }
 
 #[test]
-fn 同軸でも柱区間と重なる接続柱がある場合は区間を確定しない() {
+fn 同軸でも柱区間と重なる接続柱がある場合は柱脚を検定しない() {
     for overlaps in [false, true] {
         let mut model = model(false, false);
         let mut end = model.nodes[0].clone();
@@ -2059,18 +1809,17 @@ fn 同軸でも柱区間と重なる接続柱がある場合は区間を確定�
         column.nodes = [NodeId(0), NodeId(3)].into_iter().collect();
         model.elements.push(column);
         let solved = analyze(&mut model);
-        let rows = check_combination(&model, &solved);
+        let rows = check(&model, &solved);
         assert_eq!(rows.len(), 3);
-        for (_, outcome) in rows {
+        let (_, outcome) = &rows[0];
+        {
             if overlaps {
                 assert!(
                     matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("柱の材軸が連続しない接合"))
                 );
             } else {
-                let component = shear(&outcome);
-                assert!(component
-                    .detail
-                    .contains("局所Qy最大 |Qy|=14700.000 N（i端から x=300.000000 mm"));
+                let component = shear(outcome);
+                assert_close(component.ratio, 14_700.0 / 138_097.8, 1e-7);
             }
         }
     }
@@ -2144,7 +1893,7 @@ fn saved_column_face(solved: &StaticOnce, side: usize) -> &Result<RcColumnFaceFo
 
 fn assert_ordinary_foot(model: &Model, solved: &StaticOnce, expected: Result<f64, &str>) {
     let face = saved_column_face(solved, 0);
-    let rows = check(model, solved, RcColumnLongTermShearInput::SingleCase);
+    let rows = check(model, solved);
     match expected {
         Ok(distance_mm) => {
             let face = face.as_ref().unwrap().face;
@@ -2170,14 +1919,13 @@ fn 節点芯と実面が一致する場合は採用し隙間がある場合は�
         let mut model = model(false, false);
         model.elements[1].end_offsets_mm = [[0.0, 0.0, beam_offset_z_mm]; 2];
         let solved = analyze(&mut model);
-        let rows = check_combination(&model, &solved);
+        let rows = check(&model, &solved);
         assert_eq!(rows.len(), 3);
-        for (_, outcome) in rows {
+        let (_, outcome) = &rows[0];
+        {
             if beam_offset_z_mm == -300.0 {
-                let component = shear(&outcome);
-                assert!(component
-                    .detail
-                    .contains("局所Qy最大 |Qy|=15000.000 N（i端から x=0.000000 mm"));
+                let component = shear(outcome);
+                assert_close(component.ratio, 15_000.0 / 138_097.8, 1e-7);
                 println!("{}", component.detail);
             } else {
                 assert!(
@@ -2190,215 +1938,99 @@ fn 節点芯と実面が一致する場合は採用し隙間がある場合は�
 }
 
 #[test]
-fn 引張専用ブレースの反復を使う保存組合せは柱区間のせん断を確定しない() {
+fn 不明な指定断面の長期せん断を別の断面で代用しない() {
     let mut model = model(false, true);
-    let mut steel = model.materials[1].clone();
-    steel.id = MaterialId(2);
-    steel.category = MaterialCategory::Steel;
-    model.materials.push(steel);
-    let mut section = Section::zero(SectionId(2), "引張専用ブレース断面".into());
-    section.material = Some(MaterialId(2));
-    section.frame_use = Some(FrameSectionUse::Brace);
-    section.area = 1000.0;
-    model.sections.push(section);
-    let mut brace = model.elements[1].clone();
-    brace.id = ElemId(2);
-    brace.kind = ElementKind::Brace { tension_only: true };
-    brace.nodes = [NodeId(1), NodeId(2)].into_iter().collect();
-    brace.section = Some(SectionId(2));
-    model.elements.push(brace);
-    model.stress_cfg.tension_only_iteration = true;
-    let solved = analyze(&mut model);
-    let rows = check_combination(&model, &solved);
-    assert!(rows.iter().any(
-        |(_, outcome)| matches!(outcome, CheckOutcome::Skipped { reason }
-        if reason.contains("引張専用ブレースの別ケース合成は同一解を保証できません"))
-    ));
-    assert!(!rows.iter().any(
-        |(_, outcome)| matches!(outcome, CheckOutcome::Checked(result)
-        if result.components.iter().any(|component| component.kind == CheckKind::Shear))
-    ));
-}
-
-#[test]
-fn フェースとの一致が丸めで変わり得る集中荷重は該当方向を未算定にする() {
-    let mut model = model(false, false);
-    model.load_cases[0]
-        .member
-        .push(point(300.0 + 1e-11, 400_000.0));
-    let solved = analyze(&mut model);
-    assert!(check_combination(&model, &solved)
-        .iter()
-        .any(|(_, outcome)| matches!(
-            outcome, CheckOutcome::Skipped { reason } if reason.contains("局所Qy")
-                && reason.contains("材端フェースと直近の集中荷重の位置関係を確認できません")
-        )));
-}
-
-#[test]
-fn 集中荷重の材端フェースでは区間内側を採り区間内では両側を比較する() {
-    let tip = |p| NodalLoad::manual(NodeId(1), [p, 0.0, 0.0, 0.0, 0.0, 0.0]);
-    for (loads, tip_force, demand, x, side) in [
-        (
-            vec![
-                point(300.0, 400_000.0),
-                point(3000.0, 12_000.0),
-                distributed(X, 300.0, 3000.0, 2.0, 2.0),
-            ],
-            10_000.0,
-            27_400.0,
-            300.0,
-            "j端側",
-        ),
-        (
-            vec![
-                point(3000.0, 400_000.0),
-                distributed(X, 300.0, 3000.0, -2.0, -2.0),
-            ],
-            -390_000.0,
-            10_000.0,
-            3000.0,
-            "i端側",
-        ),
-        (
-            vec![
-                point(1000.0, -300_000.0),
-                point(1100.0, 300_000.0),
-                distributed(X, 0.0, 3000.0, 1.0, 1.0),
-            ],
-            12_000.0,
-            314_000.0,
-            1000.0,
-            "j端側",
-        ),
-        (
-            vec![
-                point(1000.0, -300_000.0),
-                point(1100.0, 300_000.0),
-                distributed(X, 0.0, 3000.0, -1.0, -1.0),
-            ],
-            12_000.0,
-            310_100.0,
-            1100.0,
-            "i端側",
-        ),
-    ] {
-        let mut model = model(false, false);
-        model.load_cases[0].member = loads;
-        model.load_cases[0].nodal = vec![tip(tip_force)];
-        let solved = analyze(&mut model);
-        for (_, outcome) in check_combination(&model, &solved) {
-            let component = shear(&outcome);
-            assert!(
-                component.detail.contains(&format!(
-                    "局所Qy最大 |Qy|={demand:.3} N（i端から x={x:.6} mm（{side}）"
-                )),
-                "{}",
-                component.detail
-            );
-            println!("{}", component.detail);
-        }
-    }
-}
-
-#[test]
-fn 断面力や生成入力を照合できないせん断だけ未算定になる() {
-    let mut model = model(false, true);
-    let mut opposite_bending = [0.0; 6];
-    opposite_bending[4] = 250_000_000.0;
-    model.load_cases[0]
-        .nodal
-        .push(NodalLoad::manual(NodeId(1), opposite_bending));
-    let solved = analyze(&mut model);
-    let reasons = |rows: &[(f64, CheckOutcome)], wanted: &str| {
-        assert!(rows.iter().any(|(_, outcome)| matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains(wanted))), "{rows:?}");
-    };
-    let unverified = check(&model, &solved, RcColumnLongTermShearInput::Unverified);
-    reasons(&unverified, "保存荷重組合せと生成入力が未確認");
-    assert!(unverified.iter().any(|(_, outcome)| matches!(
-        outcome, CheckOutcome::Checked(result) if result.components.iter().any(|c| c.kind == CheckKind::AxialBending && c.ratio > 1.0)
-    )));
-    assert!(unverified.iter().all(|(_, outcome)| !matches!(
-        outcome, CheckOutcome::Checked(result) if result.components.iter().any(|c| c.kind == CheckKind::Shear)
-    )));
-    let mut damaged = solved.clone();
-    let column = damaged
+    let mut solved = analyze(&mut model);
+    let (_, column) = solved
         .member_forces
         .iter_mut()
         .find(|(id, _)| *id == COLUMN)
         .unwrap();
-    column.1.at[2].1[2] += 1000.0;
-    let mismatch = check_combination(&model, &damaged);
-    reasons(&mismatch, "局所Qz");
-    assert!(mismatch.iter().any(|(_, outcome)| matches!(
-        outcome, CheckOutcome::Checked(result) if result.components.iter().any(|c| c.kind == CheckKind::Shear && c.ratio > 1.0 && c.detail.contains("313900.000"))
+    column.at.retain(|(xi, _)| *xi != 0.5);
+    let rows = check(&model, &solved);
+    assert!(rows.iter().any(|(xi, result)| *xi == 0.5 && matches!(
+        result, CheckOutcome::Skipped { reason } if reason.contains("検定位置の解析断面力がありません")
     )));
-    damaged.member_forces.retain(|(id, _)| *id != COLUMN);
-    reasons(
-        &check_combination(&model, &damaged),
-        "対象部材の解析内力がありません",
-    );
-    model.elements[0].rigid_zone.face_i = None;
-    reasons(
-        &check_combination(&model, &solved),
-        "両材端フェース位置が未算定",
-    );
-    model.elements[0].rigid_zone.face_i = Some(300.0);
-    model.elements[0].end_offsets_mm[0][0] = 1.0;
-    reasons(&check_combination(&model, &solved), "XYZ偏心");
-    model.elements[0].end_offsets_mm[0][0] = 0.0;
-    model.elements[0].rigid_zone.panel_offset_i = 150.0;
-    reasons(&check_combination(&model, &solved), "仕口パネル");
+    assert!(rows
+        .iter()
+        .filter(|(xi, _)| *xi != 0.5)
+        .all(|(_, result)| shear(result).ratio < 1.0));
 }
 
 #[test]
-fn 単独ケースは部材区間の最大せん断力で置き換えない() {
+fn 指定した中央断面の長期せん断超過を他の断面に写さない() {
+    let mut model = model(false, false);
+    model.load_cases[0].member.extend([
+        distributed(X, 1450.0, 1500.0, -6000.0, -6000.0),
+        distributed(X, 1500.0, 1550.0, 6000.0, 6000.0),
+    ]);
+    let solved = analyze(&mut model);
+    let rows = check(&model, &solved);
+    assert_eq!(rows.len(), 3);
+    assert!(shear(&rows[0].1).ratio < 1.0);
+    assert_eq!(rows[1].0, 0.5);
+    assert_close(shear(&rows[1].1).ratio, 313_500.0 / 138_097.8, 1e-6);
+    assert!(shear(&rows[2].1).ratio < 1.0);
+}
+
+#[test]
+fn 指定断面で曲げ参照を欠いても許容上限でせん断の不適合を確定する() {
+    let mut model = model(false, false);
+    model.load_cases[0].member.extend([
+        distributed(X, 1450.0, 1500.0, -6000.0, -6000.0),
+        distributed(X, 1500.0, 1550.0, 6000.0, 6000.0),
+    ]);
+    let mut solved = analyze(&mut model);
+    let (_, faces) = solved
+        .rc_column_face_forces
+        .iter_mut()
+        .find(|(id, _)| *id == COLUMN)
+        .unwrap();
+    let forces = faces[0]
+        .as_mut()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .forces
+        .as_mut()
+        .unwrap();
+    forces[5] = Err("曲げMzが未確認です".into());
+    let rows = check(&model, &solved);
+    let middle = || {
+        rows.iter()
+            .filter(|(xi, _)| *xi == 0.5)
+            .map(|(_, result)| result)
+    };
+    assert!(middle().any(|outcome| matches!(
+        outcome, CheckOutcome::Skipped { reason } if reason.contains("両材端の割増係数を確認できません")
+    )));
+    let checked = middle()
+        .find(|outcome| matches!(outcome, CheckOutcome::Checked(_)))
+        .unwrap();
+    assert!(shear(checked).detail.contains("検定比の下限"));
+    assert_close(shear(checked).ratio, 313_500.0 / 207_146.7, 1e-6);
+}
+
+#[test]
+fn 単独ケースと保存組合せで同じ指定断面のせん断を使う() {
     let mut model = model(false, true);
-    sepika_job::prepare_model_for_analysis(&mut model, &Default::default(), None).unwrap();
-    let solved = Analysis::prepare(&model)
+    let combo = analyze(&mut model);
+    let single = Analysis::prepare(&model)
         .unwrap()
         .linear_static(LoadCaseId(0))
         .unwrap();
-    let rows = check(&model, &solved, RcColumnLongTermShearInput::SingleCase);
-    assert_eq!(rows.len(), 3);
-    for (_, outcome) in rows {
-        let component = shear(&outcome);
-        assert!(component.ratio < 1.0);
-        assert!(!component.detail.contains("局所Qy最大"));
-    }
-}
-
-#[test]
-fn 両材端のフェース情報が欠けた柱の長期せん断は未算定になる() {
-    let mut model = model(false, false);
-    let solved = analyze(&mut model);
-    model.elements[0].rigid_zone.face_i = None;
-    model.elements[0].rigid_zone.face_j = None;
-    assert!(check_combination(&model, &solved).iter().any(|(_, outcome)| matches!(
-        outcome, CheckOutcome::Skipped { reason } if reason.contains("両材端フェース位置が未算定")
-    )));
-}
-
-#[test]
-fn 正しいフェース区間を確定できない壁側柱の長期せん断は未算定になる() {
-    let mut model = model(false, false);
-    let solved = analyze(&mut model);
-    let extra_node = |id, coord| sepika_core::model::Node {
-        id: NodeId(id),
-        coord,
-        ..model.nodes[0].clone()
+    let ratios = |solved| {
+        check(&model, solved)
+            .iter()
+            .map(|(xi, outcome)| (*xi, shear(outcome).ratio))
+            .collect::<Vec<_>>()
     };
-    model.nodes.push(extra_node(3, [3000.0, 0.0, 3000.0]));
-    let mut wall = model.elements[1].clone();
-    wall.id = ElemId(2);
-    wall.kind = ElementKind::Wall;
-    wall.nodes = [NodeId(0), NodeId(2), NodeId(3), NodeId(1)]
-        .into_iter()
-        .collect();
-    model.elements.push(wall);
-    assert!(check_combination(&model, &solved)
-        .iter()
-        .any(|(_, outcome)| matches!(
-            outcome, CheckOutcome::Skipped { reason } if reason.contains("壁側柱")
-        )));
+    let a = ratios(&single);
+    let b = ratios(&combo);
+    assert_eq!(a.len(), 3);
+    assert_eq!(b.len(), 3);
+    for ((p, r), (q, s)) in a.into_iter().zip(b) {
+        assert_eq!(p, q);
+        assert_close(r, s, 1e-9);
+    }
 }

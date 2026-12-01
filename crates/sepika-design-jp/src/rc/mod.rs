@@ -1,7 +1,6 @@
 //! RC 造の許容応力度と断面検定（RC 規準13〜18条・令82条による許容応力度計算）。
 
 use crate::member_design_check::combine_incomplete_reasons;
-use crate::member_design_check::rc_column_long_term_shear::LongTermColumnShear;
 use crate::{CheckOutcome, DesignCheck, DesignCtx, MemberForcesAt, MemberKind};
 use sepika_core::model::{Material, Section};
 use sepika_core::section_shape::SectionShape;
@@ -52,8 +51,6 @@ pub use crate::material_strength::{
 };
 
 pub(crate) use allowable::*;
-use column::long_term_shear::LongTermColumnShearCheck;
-pub(crate) use column::long_term_shear::{recovered_long_shear_detail, shear_check_result};
 pub(crate) use design_shear::*;
 pub(crate) use section_props::*;
 pub(crate) use shear_capacity::*;
@@ -67,10 +64,10 @@ pub(crate) enum ColumnGravityMode<'a> {
         boundary_shear_issue: Option<&'static str>,
         qd1_hold: Option<&'a str>,
         qd2_alternative_holds: [Option<&'a str>; 2],
-        saved_long_term: bool,
+        long_shear_ends: Option<&'a [Option<[f64; 6]>; 2]>,
         at_real_face: bool,
         require_same_position_gravity: bool,
-        gravity_error: Option<&'a str>,
+        shear_response_error: Option<&'a str>,
         separate_provisions: bool,
     },
 }
@@ -306,31 +303,6 @@ impl RcDesign {
                 section_issue,
             ),
         }
-    }
-
-    pub(crate) fn long_column_shear_check(
-        sec: &Section,
-        mat: &Material,
-        ctx: &DesignCtx,
-        envelope: &LongTermColumnShear,
-    ) -> Result<LongTermColumnShearCheck, String> {
-        let main_rebar_valid =
-            crate::material_strength::main_rebar_category_issue(ctx.rebar_material.as_ref())
-                .is_none();
-        let shear_rebar_valid = crate::material_strength::shear_rebar_category_issue(
-            sec,
-            ctx.shear_rebar_material.as_ref(),
-        )
-        .is_none();
-        let (shape, fc_raw) =
-            Self::validate_section(sec, mat, ctx, main_rebar_valid, shear_rebar_valid)?;
-        if !fc_raw.is_finite() {
-            return Err("RC 検定: Fc が非有限です".into());
-        }
-        let allow = rc_allow(fc_raw, mat.concrete_class, None, true);
-        Ok(column::long_term_shear::check(
-            shape, &allow, ctx.length, envelope,
-        ))
     }
 
     fn validate_section<'a>(

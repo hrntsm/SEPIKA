@@ -1,8 +1,7 @@
 use sepika_core::ids::{ElemId, LoadCaseId};
 use sepika_core::model::ElementKind;
 use sepika_design_jp::{
-    run_member_design_checks, CheckKind, CheckOutcome, LoadTerm, MemberDesignCheckOptions,
-    QdMethod, RcColumnLongTermShearInput,
+    run_member_design_checks, CheckKind, CheckOutcome, LoadTerm, MemberDesignCheckOptions, QdMethod,
 };
 use sepika_element::frame::beam::MemberForces;
 
@@ -84,7 +83,7 @@ fn common_product_entry_retains_only_known_shear_ng_at_the_unchecked_position() 
                     term,
                     qd_method: QdMethod::Qd2,
                     long_member_forces: long.as_deref(),
-                    rc_column_long_term_shear: RcColumnLongTermShearInput::SingleCase,
+
                     ..Default::default()
                 },
             )
@@ -335,7 +334,7 @@ fn common_product_entry_rejects_nonzero_bending_at_zero_capacity() {
                     &[],
                     &MemberDesignCheckOptions {
                         term,
-                        rc_column_long_term_shear: RcColumnLongTermShearInput::SingleCase,
+
                         ..Default::default()
                     },
                 )
@@ -396,7 +395,7 @@ fn common_product_entry_rejects_nonzero_bending_at_zero_capacity() {
             &solved.panel_moments,
             &MemberDesignCheckOptions {
                 term: LoadTerm::Long,
-                rc_column_long_term_shear: RcColumnLongTermShearInput::SingleCase,
+
                 ..Default::default()
             },
         )
@@ -449,7 +448,7 @@ fn common_product_entry_checks_tension_against_all_main_bars_for_both_load_terms
                         &[],
                         &MemberDesignCheckOptions {
                             term,
-                            rc_column_long_term_shear: RcColumnLongTermShearInput::SingleCase,
+
                             ..Default::default()
                         },
                     )
@@ -512,7 +511,7 @@ fn common_product_entry_checks_tension_against_all_main_bars_for_both_load_terms
                 &[],
                 &MemberDesignCheckOptions {
                     term,
-                    rc_column_long_term_shear: RcColumnLongTermShearInput::SingleCase,
+
                     ..Default::default()
                 },
             )
@@ -549,18 +548,16 @@ fn common_product_entry_retains_axial_ng_if_the_ratio_exceeds_f64_range() {
             at: vec![(0.5, [f64::MAX, 0.0, 0.0, 0.0, 1_000_000.0, 0.0])],
         },
     )];
-    let report = run_member_design_checks(
-        &model,
-        &forces,
-        &[],
-        &MemberDesignCheckOptions {
-            rc_column_long_term_shear: RcColumnLongTermShearInput::SingleCase,
-            ..Default::default()
-        },
-    )
-    .unwrap();
+    let report =
+        run_member_design_checks(&model, &forces, &[], &MemberDesignCheckOptions::default())
+            .unwrap();
+    let center: Vec<_> = report
+        .member_checks
+        .iter()
+        .filter(|(_, xi, _)| *xi == 0.5)
+        .collect();
     let [(_, 0.5, CheckOutcome::Checked(result)), (_, 0.5, CheckOutcome::Skipped { reason })] =
-        report.member_checks.as_slice()
+        center.as_slice()
     else {
         panic!("{:?}", report.member_checks)
     };
