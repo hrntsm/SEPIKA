@@ -94,9 +94,6 @@ fn interval(response: &BeamResponse, t: f64) -> &sepika_load::floor::response::R
         .find(|i| t >= i.range[0] - 1e-12 && t <= i.range[1] + 1e-12)
         .expect("応答区間")
 }
-fn signed(p: &Polynomial, t: f64) -> Polynomial {
-    p.scale(if p.value(t) < 0.0 { -1.0 } else { 1.0 })
-}
 fn squared_norm(first: &Polynomial, second: &Polynomial, second_weight: f64) -> Polynomial {
     let scale = first
         .0
@@ -558,152 +555,86 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
                             None,
                             Some((ctx.length, None)),
                         )
+                        .map(|_| ())
                     }),
                 }
             } else {
                 Err("断面形式・座屈条件が未確定です".into())
             };
-            let mut knots = vec![0.0, 1.0];
-            for r in [&g, &y, &z] {
-                for i in &r.intervals {
-                    knots.extend(i.range);
+            for ((gi, yi), zi) in g
+                .design_sections
+                .into_iter()
+                .zip(y.design_sections)
+                .zip(z.design_sections)
+            {
+                let t = gi.t;
+                let forces = MemberForcesAt {
+                    pos: t,
+                    n: (gi.cumulative_load - gravity_reactions[0]) * (b[2] - a[2]).signum(),
+                    mz: yi.moment,
+                    mx: 0.0,
+                    my: zi.moment,
+                    qy: yi.shear,
+                    qz: zi.shear,
+                };
+                if c.positions.last().is_some_and(|p| p.forces == forces) {
+                    continue;
                 }
-            }
-            knots.sort_by(f64::total_cmp);
-            knots.dedup_by(|a, b| (*a - *b).abs() < 1e-10);
-            for w in knots.windows(2) {
-                let mid = (w[0] + w[1]) / 2.0;
-                let (gi, yi, zi) = (interval(&g, mid), interval(&y, mid), interval(&z, mid));
-                let n = gi
-                    .cumulative_load
-                    .add(&Polynomial::constant(-gravity_reactions[0]))
-                    .scale((b[2] - a[2]).signum());
-                let force_polys = [
-                    n.clone(),
-                    yi.moment.clone(),
-                    zi.moment.clone(),
-                    yi.shear.clone(),
-                    zi.shear.clone(),
-                ];
-                let sign_knots = candidates(&force_polys, w[0], w[1])?;
-                for sw in sign_knots.windows(2) {
-                    let m = (sw[0] + sw[1]) / 2.0;
-                    let mut positions = vec![sw[0], sw[1]];
-                    for p in &force_polys {
-                        positions.extend(finite_roots(&p.derivative(), sw[0], sw[1])?);
+                if ![forces.n, forces.mz, forces.my, forces.qy, forces.qz]
+                    .iter()
+                    .all(|v| v.is_finite())
+                {
+                    return Err("間柱の断面力を有限値で算定できません".into());
+                }
+                let mut check = if let Err(reason) = &allow {
+                    CheckOutcome::Skipped {
+                        reason: reason.clone(),
                     }
-                    if let Ok(a) = &allow {
-                        let abs: Vec<_> = force_polys.iter().map(|p| signed(p, m)).collect();
-                        let mut checks = if crate::steel::is_symmetric_h_section(sec)
-                            && n.value(m) > 0.0
-                            && abs[2].0.iter().all(|&c| c == 0.0)
-                        {
-                            [
-                                n.scale(1.0 / (a.area * a.ft))
-                                    .add(&abs[1].scale(1.0 / (a.z_strong * a.ft))),
-                                abs[1]
-                                    .scale(1.0 / (a.z_strong * a.fb_strong))
-                                    .add(&n.scale(-1.0 / (a.area * a.fb_strong))),
-                            ]
-                            .into_iter()
-                            .collect::<Vec<_>>()
-                        } else {
-                            vec![abs[0]
-                                .scale(1.0 / (a.area * if n.value(m) < 0.0 { a.fc } else { a.ft }))
-                                .add(&abs[1].scale(1.0 / (a.z_strong * a.fb_strong)))
-                                .add(&abs[2].scale(1.0 / (a.z_weak * a.fb_weak)))]
-                        };
-                        if let Some((_, web_depth_mm, tw)) = crate::steel::symmetric_h_web(sec) {
-                            if force_polys[4].0.iter().all(|&c| c == 0.0) {
-                                let normal = abs[0]
-                                    .scale(1.0 / (a.area * a.ft))
-                                    .add(&abs[1].scale(web_depth_mm / (2.0 * sec.iy * a.ft)))
-                                    .add(&abs[2].scale(tw / (2.0 * sec.iz * a.ft)));
-                                let shear = abs[3].scale(1.0 / (web_depth_mm * tw * a.fs));
-                                checks.push(squared_norm(&normal, &shear, 1.0));
-                            }
-                        }
-                        for p in checks {
-                            match finite_roots(&p.derivative(), sw[0], sw[1]) {
-                                Ok(points) => positions.extend(points),
-                                Err(_) => {
-                                    let detail = "断面検定の評価位置の計算で非有限値が発生しました";
-                                    if !c.reasons.iter().any(|r| r == detail) {
-                                        c.reasons.push(detail.into());
-                                    }
-                                }
-                            }
+                } else {
+                    let (mut check, incomplete) =
+                        crate::steel::SteelDesign.check_secondary_post(&forces, sec, mat, &ctx);
+                    if let Some(reason) = incomplete {
+                        if !c.reasons.contains(&reason) {
+                            c.reasons.push(reason);
                         }
                     }
-                    positions.sort_by(f64::total_cmp);
-                    positions.dedup_by(|a, b| (*a - *b).abs() < 1e-10);
-                    for t in positions {
-                        let forces = MemberForcesAt {
-                            pos: t,
-                            n: n.value(t),
-                            mz: yi.moment.value(t),
-                            mx: 0.0,
-                            my: zi.moment.value(t),
-                            qy: yi.shear.value(t),
-                            qz: zi.shear.value(t),
-                        };
-                        if ![forces.n, forces.mz, forces.my, forces.qy, forces.qz]
-                            .iter()
-                            .all(|v| v.is_finite())
-                        {
-                            return Err("間柱の断面力を有限値で算定できません".into());
-                        }
-                        let mut check = if let Err(reason) = &allow {
-                            CheckOutcome::Skipped {
-                                reason: reason.clone(),
-                            }
-                        } else {
-                            let (mut check, incomplete) = crate::steel::SteelDesign
-                                .check_secondary_post(&forces, sec, mat, &ctx);
-                            if let Some(reason) = incomplete {
-                                if !c.reasons.contains(&reason) {
-                                    c.reasons.push(reason);
-                                }
-                            }
-                            if lk.is_none() || lb.is_none() {
-                                if let CheckOutcome::Checked(r) = &mut check {
-                                    r.components.retain(|c| c.kind == CheckKind::Shear);
-                                    if r.components.is_empty() {
-                                        check = CheckOutcome::Skipped {
-                                            reason: "座屈条件が不足しています".into(),
-                                        };
-                                    }
-                                }
-                            }
-                            check
-                        };
+                    if lk.is_none() || lb.is_none() {
                         if let CheckOutcome::Checked(r) = &mut check {
-                            r.components.retain(|component| {
-                                if component.ratio.is_finite() {
-                                    return true;
-                                }
-                                let reason = format!(
-                                    "{}の検定比の計算で非有限値が発生しました",
-                                    component.kind.label()
-                                );
-                                if !c.reasons.contains(&reason) {
-                                    c.reasons.push(reason);
-                                }
-                                false
-                            });
+                            r.components.retain(|c| c.kind == CheckKind::Shear);
                             if r.components.is_empty() {
                                 check = CheckOutcome::Skipped {
-                                    reason: "断面検定比の計算で非有限値が発生しました".into(),
+                                    reason: "座屈条件が不足しています".into(),
                                 };
                             }
                         }
-                        c.positions.push(PostPositionResult {
-                            position: t * l,
-                            forces,
-                            check,
-                        });
+                    }
+                    check
+                };
+                if let CheckOutcome::Checked(r) = &mut check {
+                    r.components.retain(|component| {
+                        if component.ratio.is_finite() {
+                            return true;
+                        }
+                        let reason = format!(
+                            "{}の検定比の計算で非有限値が発生しました",
+                            component.kind.label()
+                        );
+                        if !c.reasons.contains(&reason) {
+                            c.reasons.push(reason);
+                        }
+                        false
+                    });
+                    if r.components.is_empty() {
+                        check = CheckOutcome::Skipped {
+                            reason: "断面検定比の計算で非有限値が発生しました".into(),
+                        };
                     }
                 }
+                c.positions.push(PostPositionResult {
+                    position: t * l,
+                    forces,
+                    check,
+                });
             }
             Ok(())
         })();
@@ -804,17 +735,48 @@ mod tests {
     }
 
     #[test]
-    fn nonfinite_check_extremum_keeps_known_slenderness_failure() {
+    fn off_center_point_load_does_not_govern_the_post_bending_check() {
+        let mut m = fixture::steel_post_model();
+        let load = &mut m.post_design_inputs[0].lateral_loads[0];
+        m.load_cases[load.case.index()].kind = LoadCaseKind::Other;
+        m.combinations[0].terms = vec![(load.case, 1.0)];
+        load.load = MemberLoadKind::Point {
+            a: 750.0,
+            p: 80_000.0,
+        };
+        let r = run(&m);
+        let c = &r.combinations[0];
+        assert_eq!(
+            c.positions.iter().map(|p| p.position).collect::<Vec<_>>(),
+            [0.0, 1500.0, 3000.0]
+        );
+        assert_eq!(
+            c.lateral_reactions,
+            Some([[60_000.0, 0.0], [20_000.0, 0.0]])
+        );
+        let center = &c.positions[1];
+        assert_eq!(center.forces.n, 0.0);
+        assert!((center.forces.mz - 30.0e6).abs() < 1e-7);
+        assert!((center.forces.qy + 20_000.0).abs() < 1e-8);
+        let CheckOutcome::Checked(check) = &center.check else {
+            panic!("{:?}", center.check);
+        };
+        // 荷重点では45 kN·m。許容曲げは Z=230601.3867 mm³、Fb=235/1.5 N/mm²。
+        let allowable_moment = 230_601.386_666_666_66 * (235.0 / 1.5);
+        assert!(45.0e6 > allowable_moment);
+        assert!((check.ratio() - 30.0e6 / allowable_moment).abs() < 1e-12);
+        assert!(check.ratio() <= 1.0);
+        assert!(r.ratio() < 1.0);
+    }
+
+    #[test]
+    fn excessive_slenderness_is_retained_at_design_sections() {
         let mut m = fixture::steel_post_model();
         let dead = m.post_design_inputs[0].lateral_loads[0].case;
         m.combinations[0].terms = vec![(dead, 1.0)];
         m.post_design_inputs[0].buckling_lengths_mm = Some([1e160; 2]);
         let r = run(&m);
         let c = &r.combinations[0];
-        assert!(c
-            .reasons
-            .iter()
-            .any(|reason| reason.contains("断面検定の評価位置の計算で非有限値")));
         assert!(!r.complete());
 
         let start = c.positions.iter().find(|p| p.position == 0.0).unwrap();
@@ -1376,6 +1338,10 @@ mod tests {
             ..Default::default()
         });
         m.next_secondary_member_id = 2;
+        m.post_design_inputs[0].lateral_loads[0].load = MemberLoadKind::Point {
+            a: 1500.0,
+            p: 6000.0,
+        };
         let r = run(&m);
         assert!(!r.complete());
         let c = &r.combinations[0];
@@ -1384,15 +1350,18 @@ mod tests {
             .gravity_reactions
             .unwrap_or_else(|| panic!("{:?}", c.reasons));
         assert!((reactions.iter().sum::<f64>() - 1212.7936).abs() < 1e-6);
-        let forces: Vec<_> = c
-            .positions
-            .iter()
-            .filter(|p| (p.position - 1500.0).abs() < 1e-7)
-            .map(|p| p.forces.n)
-            .collect();
-        let low = forces.iter().copied().fold(f64::INFINITY, f64::min);
-        let high = forces.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        assert!((high - low - 142.6816).abs() < 1e-6);
+        let [start, left, right, end] = c.positions.as_slice() else {
+            panic!("{:?}", c.positions);
+        };
+        assert_eq!(
+            [start.position, left.position, right.position, end.position],
+            [0.0, 1500.0, 1500.0, 3000.0]
+        );
+        assert!((right.forces.n - left.forces.n - 142.6816).abs() < 1e-6);
+        assert!((left.forces.qy - 3000.0).abs() < 1e-9);
+        assert!((right.forces.qy + 3000.0).abs() < 1e-9);
+        assert!((left.forces.mz - 4.5e6).abs() < 1e-7);
+        assert_eq!(left.forces.mz, right.forces.mz);
         let support = SupportMemberId::Secondary(SecondaryMemberId(0));
         assert_eq!(
             sepika_core::face_distance::wall_support_face(&m, support, [1.0, 0.0, 0.0]),

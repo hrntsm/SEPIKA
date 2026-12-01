@@ -819,7 +819,12 @@ impl App {
                 simple_beam_extremes(&entry.member_loads, span, e, sec.iy)
             }
             .map_err(|reason| format!("小梁 {}: {reason}", sm.id.0))?;
-            if ex.w_equiv <= 1e-9 && ex.m_max <= 1e-9 {
+            if ex.w_equiv.abs() <= 1e-9
+                && ex.m_max <= 1e-9
+                && ex.deflection <= 1e-9
+                && ex.q_max <= 1e-9
+                && entry.reactions.iter().all(|r| r.abs() <= 1e-9)
+            {
                 beam_checks.push((slab_id, target, fd::beam_unchecked(span)));
                 continue;
             }

@@ -19,7 +19,7 @@ pub struct BeamDesignResult {
     pub span: f64,
     /// 代表等分布荷重 w [N/mm]（合計荷重 / スパン。表示用であり検定には使わない）。
     pub w: f64,
-    /// 最大曲げモーメント [N·mm]。
+    /// 指定断面の曲げモーメント [N·mm] の最大絶対値。
     pub m_max: f64,
     /// 最大せん断力 `[N]`。
     pub q_max: f64,
@@ -35,9 +35,9 @@ pub struct BeamDesignResult {
     pub deflection_span_ratio: f64,
     /// たわみ検定比 (δ/L)/(1/limit_denom)。
     pub deflection_ratio: f64,
-    /// 評価済み項目の最大検定比。接合条件不足時もこの値だけで適合としない。
+    /// 評価済み項目の最大検定比。接合条件不足時は総合未検定。
     pub ratio: f64,
-    /// 必要な検定が成立し、最大検定比が1以下のとき適合。
+    /// 必要な検定が成立し、最大検定比が1以下の場合に真。
     pub ok: bool,
     /// 部材力や必要な接合検定が不足している場合は総合未検定。
     #[serde(default)]
@@ -73,7 +73,7 @@ pub fn design_beam_from_forces(
     }
     for (name, value) in [
         ("代表等分布荷重 [N/mm]", w),
-        ("最大曲げモーメント [N·mm]", m_max),
+        ("検定用曲げモーメント [N·mm]", m_max),
         ("最大せん断力 [N]", q_max),
         ("たわみ [mm]", deflection),
     ] {
@@ -252,6 +252,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn joist_bending_ratio_uses_specified_sections_with_unchanged_deflection() {
+        use sepika_core::model::MemberLoadKind;
+
+        let ex = sepika_load::floor::simple_beam_extremes(
+            &[MemberLoadKind::Point {
+                a: 1000.0,
+                p: 100_000.0,
+            }],
+            4000.0,
+            205_000.0,
+            1.0e8,
+        )
+        .unwrap();
+        let check = design_beam_from_forces(
+            4000.0,
+            ex.w_equiv,
+            ex.m_max,
+            ex.q_max,
+            ex.deflection,
+            500_000.0,
+            120.0,
+            250.0,
+        )
+        .unwrap();
+        // 許容曲げ60 kN·mに対し、荷重点は75 kN·m、中央は50 kN·m。
+        assert_eq!(check.m_max, 50.0e6);
+        assert_eq!(check.q_max, 75_000.0);
+        assert!((check.bending_ratio - 5.0 / 6.0).abs() < 1e-12);
+        assert!((check.deflection_ratio - 0.284_053_350_800_278).abs() < 0.0004);
+        assert!(check.ok);
+    }
+
+    #[test]
     fn beam_normal_values_and_signed_forces() {
         let positive =
             design_beam_from_forces(4000.0, 10.0, 2.0e7, 2.0e4, 8.0, 1.0e6, 160.0, 250.0).unwrap();
@@ -290,7 +323,7 @@ mod tests {
         let names = [
             "スパン",
             "代表等分布荷重",
-            "最大曲げモーメント",
+            "検定用曲げモーメント",
             "最大せん断力",
             "たわみ",
             "断面係数",

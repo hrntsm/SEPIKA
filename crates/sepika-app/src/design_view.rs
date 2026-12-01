@@ -1005,7 +1005,7 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App) {
     ui.strong("小梁・床の長期略算／鋼製間柱の独立検定");
     ui.colored_label(
         crate::theme::UI_MUTED,
-        "小梁は大梁を分割せず、曲げ・たわみ・高力ボルト端部せん断伝達の3項目を検定します\
+        "小梁の曲げと間柱の断面力は、両端と中央で検定します。小梁はたわみと高力ボルト端部せん断伝達も検定します\
          （反力は大梁へ CMQ として伝達）。スラブは一方向版として設計曲げと必要鉄筋量を算定します。\
          鋼小梁の E・長期 ft は断面材料に基づき、材料・板厚・強度不足時は停止します。鉄筋は SD295（長期 ft=195）です。",
     );
@@ -1268,9 +1268,17 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App) {
                 if c.positions.is_empty() {
                     continue;
                 }
-                crate::table_util::standard_table(ui,&format!("post_positions_{}_{}",member.0,ci),&[Col::num("位置[mm]"),Col::num("N[kN] 引張+"),Col::num("Mz[kN·m]"),Col::num("My[kN·m]"),Col::num("Qy[kN]"),Col::num("Qz[kN]"),Col::wide_num("項目別比・判定・許容値")],c.positions.len(),|row|{
+                crate::table_util::standard_table(ui,&format!("post_positions_{}_{}",member.0,ci),&[Col::wide_num("位置[mm]"),Col::num("N[kN] 引張+"),Col::num("Mz[kN·m]"),Col::num("My[kN·m]"),Col::num("Qy[kN]"),Col::num("Qz[kN]"),Col::wide_num("項目別比・判定・許容値")],c.positions.len(),|row|{
                     let p=&c.positions[row.index()];
-                    for v in [p.position,p.forces.n/1000.0,p.forces.mz/1e6,p.forces.my/1e6,p.forces.qy/1000.0,p.forces.qz/1000.0]{row.col(|ui|{ui.label(format!("{v:.4}"));});}
+                    let side = if c.positions.get(row.index() + 1).is_some_and(|next| next.forces.pos == p.forces.pos) {
+                        " 始端側"
+                    } else if row.index().checked_sub(1).is_some_and(|prev| c.positions[prev].forces.pos == p.forces.pos) {
+                        " 終端側"
+                    } else {
+                        ""
+                    };
+                    row.col(|ui| { ui.label(format!("{:.4}{side}", p.position)); });
+                    for v in [p.forces.n/1000.0,p.forces.mz/1e6,p.forces.my/1e6,p.forces.qy/1000.0,p.forces.qz/1000.0]{row.col(|ui|{ui.label(format!("{v:.4}"));});}
                     row.col(|ui|{match &p.check{
                         sepika_design_jp::CheckOutcome::Skipped{reason}=>{ui.label(format!("未検定: {reason}"));}
                         sepika_design_jp::CheckOutcome::Checked(r)=>{let summary=r.components.iter().map(|component|format!("{} {:.4} {}",component.kind.label(),component.ratio,if component.ratio<=1.0{"OK"}else{"NG"})).collect::<Vec<_>>().join(" / ");
