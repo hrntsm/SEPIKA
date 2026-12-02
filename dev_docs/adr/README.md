@@ -265,6 +265,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0199](0199-explicit-section-force-availability.md) | accepted | 通常の断面検定は有限な断面力と理由付きの欠落を区別する |
 | [0200](0200-use-consistent-load-projection-cutoff.md) | accepted | 等価節点力と検定用の断面力回復で方向成分の打ち切りを共有する |
 | [0201](0201-rc-beam-zero-axial-force-for-shear.md) | accepted | 荷重と支持条件で確認したRC梁の軸力ゼロをせん断耐力評価に使う |
+| [0202](0202-newrc-source-applicability.md) | accepted | NewRC は原典で適用条件を確認できる範囲に限る |
 
 ## 規約
 
