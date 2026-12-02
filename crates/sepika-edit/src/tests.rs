@@ -4131,16 +4131,25 @@ fn test_add_story_inserts_in_elevation_order_and_renumbers() {
             NodeId(2),
             vec![],
         ));
+    let original = model.clone();
+    let rejected = AddStory {
+        name: "2F".into(),
+        elevation: Some(7500.0),
+        sl_offset_mm: Some(5000.0),
+    }
+    .apply(&mut model);
+    assert!(rejected.rejection().unwrap().contains("SL 間高さ"));
+    assert!(model.eq_ignoring_dofmap(&original));
     let mut undo = UndoStack::new();
 
-    undo.run(
+    assert!(undo.run(
         &mut model,
         Box::new(AddStory {
             name: "2F".into(),
             elevation: Some(7500.0),
             sl_offset_mm: Some(0.0),
         }),
-    );
+    ));
 
     let names: Vec<&str> = model.stories.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, vec!["1F", "2F", "3F"], "標高昇順に挿入される");
@@ -4223,17 +4232,19 @@ fn reversed_fl_edit_is_rejected_without_changing_floor_ids_or_references() {
     model.nodes[1].story = Some(StoryId(1));
     model.nodes[2].story = Some(StoryId(2));
     let original = model.clone();
+    let command = SetStoryLevel {
+        story: StoryId(1),
+        name: "RF".into(),
+        elevation: Some(9000.0),
+        sl_offset_mm: Some(0.0),
+    };
+    let rejected = command.apply(&mut model);
+    assert!(rejected.rejection().unwrap().contains("FL 間高さ"));
+    assert!(model.eq_ignoring_dofmap(&original));
+
     let mut undo = UndoStack::new();
-    assert!(!undo.run(
-        &mut model,
-        Box::new(SetStoryLevel {
-            story: StoryId(1),
-            name: "RF".into(),
-            elevation: Some(9000.0),
-            sl_offset_mm: Some(0.0)
-        })
-    ));
-    assert!(undo.last_error().unwrap().contains("FL"));
+    assert!(!undo.run(&mut model, Box::new(command)));
+    assert_eq!(undo.last_error(), rejected.rejection());
     assert!(model.eq_ignoring_dofmap(&original));
     assert!(!undo.can_undo());
 }

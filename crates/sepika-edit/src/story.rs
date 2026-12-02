@@ -120,8 +120,8 @@ fn resort_and_renumber(model: &mut Model) {
     model.stories.sort_by_key(|s| s.id.0);
 }
 
-fn invalid_level_edit(model: &Model, index: usize) -> Option<String> {
-    let story = &model.stories[index];
+fn invalid_level_edit(stories: &[Story], index: usize) -> Option<String> {
+    let story = &stories[index];
     let owner = format!("階 {} ({})", story.id.0, story.name);
     if story.elevation.is_some_and(|v| !v.is_finite())
         || story.sl_offset_mm.is_some_and(|v| !v.is_finite())
@@ -131,8 +131,7 @@ fn invalid_level_edit(model: &Model, index: usize) -> Option<String> {
     if story.elevation.is_some() && story.sl_offset_mm.is_some() && story.sl_mm().is_none() {
         return Some(format!("{owner}: SL の導出結果が有限値ではありません"));
     }
-    for pair in model
-        .stories
+    for pair in stories
         .windows(2)
         .filter(|pair| pair[0].id == story.id || pair[1].id == story.id)
     {
@@ -161,15 +160,14 @@ impl EditCommand for SetStoryLevel {
             return Box::new(crate::Noop);
         }
         let before = snapshot(model);
-        let mut candidate = model.clone();
-        let story = &mut candidate.stories[idx];
+        let story = &mut model.stories[idx];
         story.name = self.name.clone();
         story.elevation = self.elevation;
         story.sl_offset_mm = self.sl_offset_mm;
-        if let Some(reason) = invalid_level_edit(&candidate, idx) {
+        if let Some(reason) = invalid_level_edit(&model.stories, idx) {
+            model.stories = before.stories;
             return Box::new(crate::RejectedEdit(reason));
         }
-        *model = candidate;
         Box::new(before)
     }
 
@@ -190,15 +188,12 @@ pub struct AddStory {
 
 impl EditCommand for AddStory {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let before = snapshot(model);
-        if self.elevation.is_none() || self.sl_offset_mm.is_none() {
+        let (Some(elevation_mm), Some(sl_offset_mm)) = (self.elevation, self.sl_offset_mm) else {
             return Box::new(crate::RejectedEdit(
                 "階追加には FL・ΔSL の入力が必要です".into(),
             ));
-        }
-        if self.elevation.is_some_and(|v| !v.is_finite())
-            || self.sl_offset_mm.is_some_and(|v| !v.is_finite())
-        {
+        };
+        if !elevation_mm.is_finite() || !sl_offset_mm.is_finite() {
             return Box::new(crate::RejectedEdit("FL・ΔSL は有限値が必要です".into()));
         }
         if let Some(story) = model.stories.iter().find(|story| story.fl_mm().is_none()) {
@@ -211,19 +206,19 @@ impl EditCommand for AddStory {
         if !diagnostics.is_empty() {
             return Box::new(crate::RejectedEdit(diagnostics.join("; ")));
         }
-        let elevation = self.elevation.unwrap();
         let index = model
             .stories
-            .partition_point(|story| story.fl_mm().unwrap() < elevation);
+            .partition_point(|story| story.fl_mm().unwrap() < elevation_mm);
+        let before = snapshot(model);
         model.stories.push(Story::new(
             StoryId(model.stories.len() as u32),
             self.name.clone(),
-            self.elevation,
-            self.sl_offset_mm,
+            Some(elevation_mm),
+            Some(sl_offset_mm),
         ));
         resort_and_renumber(model);
-        if let Some(reason) = invalid_level_edit(model, index) {
-            before.apply(model);
+        if let Some(reason) = invalid_level_edit(&model.stories, index) {
+            before.restore(model);
             return Box::new(crate::RejectedEdit(reason));
         }
         Box::new(before)
@@ -308,9 +303,8 @@ impl EditCommand for DeleteStory {
     }
 }
 
-impl EditCommand for RestoreStoryDefs {
-    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let redo = snapshot(model);
+impl RestoreStoryDefs {
+    fn restore(&self, model: &mut Model) {
         model.lumped_skeleton_intervals = self.lumped_skeleton_intervals.clone();
         model.seismic_weight_generation = self.seismic_weight_generation.clone();
         model.stories = self.stories.clone();
@@ -321,6 +315,13 @@ impl EditCommand for RestoreStoryDefs {
             slab.reference_story = *story;
         }
         model.constraints = self.constraints.clone();
+    }
+}
+
+impl EditCommand for RestoreStoryDefs {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let redo = snapshot(model);
+        self.restore(model);
         Box::new(redo)
     }
 
