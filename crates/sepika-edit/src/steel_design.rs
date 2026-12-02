@@ -14,7 +14,7 @@ pub struct SetSteelDesignAttr {
 
 impl EditCommand for SetSteelDesignAttr {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        if !crate::refs::elem_exists(model, self.attr.elem) {
+        if crate::refs::element_at_id(model, self.attr.elem).is_none() {
             return Box::new(Noop);
         }
         if let Some(pos) = model

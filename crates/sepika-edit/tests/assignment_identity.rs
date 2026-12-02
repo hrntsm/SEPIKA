@@ -496,7 +496,7 @@ fn noop_redoは候補変更を確定せず履歴とrevisionを保持する() {
 }
 
 #[test]
-fn コマンド拒否redoは理由を伝え候補と履歴を確定しない() {
+fn 新規編集とredoの拒否は理由を伝え候補と履歴を確定しない() {
     struct Reject;
     impl EditCommand for Reject {
         fn apply(&self, _: &mut sepika_core::model::Model) -> Box<dyn EditCommand> {
@@ -517,6 +517,9 @@ fn コマンド拒否redoは理由を伝え候補と履歴を確定しない() {
         fn apply(&self, model: &mut sepika_core::model::Model) -> Box<dyn EditCommand> {
             model.next_secondary_member_id = 999;
             Box::new(Reject)
+        }
+        fn committed(&self) {
+            panic!("拒否された編集が確定された");
         }
         fn label(&self) -> &str {
             "再実行"
@@ -545,12 +548,22 @@ fn コマンド拒否redoは理由を伝え候補と履歴を確定しない() {
     assert!(undo.run(&mut model, Box::new(Initial)));
     undo.undo(&mut model);
     let before = model.clone();
+    assert!(!undo.run(&mut model, Box::new(Candidate)));
+    assert_eq!(undo.last_error(), Some("候補編集を拒否"));
+    fixture::assert_inputs_eq(&model, &before);
+    assert_eq!(undo.revision(), 2);
+    assert!(!undo.can_undo() && undo.can_redo());
+    assert_eq!(undo.redo_label(), Some("再実行"));
+
     undo.redo(&mut model);
     fixture::assert_inputs_eq(&model, &before);
     assert_eq!(undo.revision(), 2);
     assert!(!undo.can_undo() && undo.can_redo());
     assert_eq!(undo.redo_label(), Some("再実行"));
-    assert!(undo.last_error().unwrap().contains("候補編集を拒否"));
+    assert_eq!(
+        undo.last_error(),
+        Some("モデル・履歴は未更新: 候補編集を拒否")
+    );
     assert!(undo.id_changes().is_empty());
 }
 

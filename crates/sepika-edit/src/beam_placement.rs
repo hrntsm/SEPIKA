@@ -1,5 +1,9 @@
 use crate::{EditCommand, Noop, RejectedEdit};
-use sepika_core::model::{ElementKind, FrameSectionUse, Model, SupportMemberId};
+use sepika_core::geom::vec3::{add, dist};
+use sepika_core::model::{
+    ElementKind, FrameSectionUse, LoadSource, MemberLoad, MemberLoadExtent, MemberLoadKind, Model,
+    SupportMemberId,
+};
 
 /// 大梁・柱・ブレースの解析偏心、小梁・間柱の表示偏心を全体XYZ `[mm]`、i端・j端の順で設定する。
 pub struct SetMemberEndOffsets {
@@ -21,7 +25,7 @@ impl EditCommand for SetMemberEndOffsets {
         if !self.value.iter().flatten().all(|v| v.is_finite()) {
             return reject("各成分に有限値が必要です".into());
         }
-        let (ends, old) = match self.member {
+        let (actual_ends, old) = match self.member {
             SupportMemberId::Primary(id) => {
                 let Some(e) = model.element(id) else {
                     return reject("部材がありません".into());
@@ -43,18 +47,20 @@ impl EditCommand for SetMemberEndOffsets {
                 }
                 let mut candidate = e.clone();
                 candidate.end_offsets_mm = self.value;
-                if let Err(reason) = model.primary_frame_axis_ends(&candidate) {
-                    return reject(reason);
-                }
-                let ends = e
-                    .nodes
-                    .iter()
-                    .map(|id| model.node(*id).map(|n| n.coord))
-                    .collect::<Option<Vec<_>>>();
-                let Some(ends) = ends.filter(|ends| ends.len() == 2) else {
-                    return reject("基準節点が不正です".into());
+                let actual_ends = match model.primary_frame_axis_ends(&candidate) {
+                    Ok(Some(ends)) => ends,
+                    Ok(None) => {
+                        let [i, j] = e.nodes.as_slice() else {
+                            return reject("基準節点が不正です".into());
+                        };
+                        let Some((i, j)) = model.node(*i).zip(model.node(*j)) else {
+                            return reject("基準節点が不正です".into());
+                        };
+                        [i.coord, j.coord]
+                    }
+                    Err(reason) => return reject(reason),
                 };
-                ([ends[0], ends[1]], e.end_offsets_mm)
+                (actual_ends, e.end_offsets_mm)
             }
             SupportMemberId::Secondary(id) => {
                 let Some(sm) = model.secondary_member(id) else {
@@ -63,42 +69,40 @@ impl EditCommand for SetMemberEndOffsets {
                 let Some((a, b)) = model.secondary_member_end_points(sm) else {
                     return reject("支持アンカーを解決できません".into());
                 };
-                ([a, b], sm.end_offsets_mm)
+                (
+                    [add(a, self.value[0]), add(b, self.value[1])],
+                    sm.end_offsets_mm,
+                )
             }
         };
         if old == self.value {
             return Box::new(Noop);
         }
-        let actual = std::array::from_fn::<_, 2, _>(|side| {
-            sepika_core::geom::vec3::add(ends[side], self.value[side])
-        });
-        let length = sepika_core::geom::vec3::dist(actual[0], actual[1]);
-        if !actual.iter().flatten().all(|v| v.is_finite()) || !length.is_finite() || length <= 0.0 {
+        let length_mm = dist(actual_ends[0], actual_ends[1]);
+        if !length_mm.is_finite() || length_mm <= 0.0 {
             return reject("実材軸長は有限な正値でなければなりません".into());
         }
         let mut loads = Vec::new();
         if let SupportMemberId::Primary(id) = self.member {
             for (case_index, case) in model.load_cases.iter().enumerate() {
                 for (load_index, load) in case.member.iter().enumerate() {
-                    if load.elem != id || load.source != sepika_core::model::LoadSource::Manual {
+                    if load.elem != id || load.source != LoadSource::Manual {
                         continue;
                     }
                     let mut next = load.clone();
-                    if next.extent == sepika_core::model::MemberLoadExtent::FullLengthUniform {
-                        if let sepika_core::model::MemberLoadKind::Distributed { a, b, .. } =
-                            &mut next.kind
-                        {
+                    if next.extent == MemberLoadExtent::FullLengthUniform {
+                        if let MemberLoadKind::Distributed { a, b, .. } = &mut next.kind {
                             *a = 0.0;
-                            *b = length;
+                            *b = length_mm;
                         }
                     }
-                    if let Err(reason) = next.validate_extent(length) {
+                    if let Err(reason) = next.validate_extent(length_mm) {
                         return reject(format!(
                             "荷重ケース {} member[{}] 荷重「{}」: {reason}",
                             case.id.0, load_index, load.name
                         ));
                     }
-                    loads.push((case_index, load_index, load.clone(), next));
+                    loads.push((case_index, load_index, next));
                 }
             }
         }
@@ -111,12 +115,12 @@ impl EditCommand for SetMemberEndOffsets {
             }
         }
         let saved = loads
-            .iter()
-            .map(|(c, i, old, _)| (*c, *i, old.clone()))
+            .into_iter()
+            .map(|(case, index, load)| {
+                let old = std::mem::replace(&mut model.load_cases[case].member[index], load);
+                (case, index, old)
+            })
             .collect();
-        for (case, index, _, load) in loads {
-            model.load_cases[case].member[index] = load;
-        }
         Box::new(RestoreMemberEndOffsets {
             command: Self {
                 member: self.member,
@@ -132,7 +136,7 @@ impl EditCommand for SetMemberEndOffsets {
 
 struct RestoreMemberEndOffsets {
     command: SetMemberEndOffsets,
-    loads: Vec<(usize, usize, sepika_core::model::MemberLoad)>,
+    loads: Vec<(usize, usize, MemberLoad)>,
 }
 
 impl EditCommand for RestoreMemberEndOffsets {

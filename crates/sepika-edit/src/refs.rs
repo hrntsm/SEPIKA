@@ -3,7 +3,7 @@
 //! # 規約
 //!
 //! **モデルへ ID 参照を書き込むコマンドは、書き込む前に参照先の存在を確認する。**
-//! 確認に落ちたコマンドは [`Noop`](crate::Noop) を返し、モデルを一切変更しない。
+//! 確認に落ちたコマンドは `Noop` または拒否理由を返し、モデルを変更しない。
 //!
 //! ここで確認するのは [`Model::validate`](sepika_core::model::Model::validate) が
 //! 弾く 2 種類の壊れ方である。
@@ -28,36 +28,14 @@ pub(crate) fn node_exists(model: &Model, id: NodeId) -> bool {
     model.nodes.get(id.index()).is_some_and(|n| n.id == id)
 }
 
-/// 部材が実在するか（ID ＝配列添字の規約込み）。
-pub(crate) fn elem_exists(model: &Model, id: ElemId) -> bool {
-    model.elements.get(id.index()).is_some_and(|e| e.id == id)
-}
-
-/// 断面が実在するか（ID ＝配列添字の規約込み）。
-pub(crate) fn section_exists(model: &Model, id: SectionId) -> bool {
-    model.sections.get(id.index()).is_some_and(|s| s.id == id)
+/// ID と配列添字が一致する部材を返す。
+pub(crate) fn element_at_id(model: &Model, id: ElemId) -> Option<&ElementData> {
+    model.elements.get(id.index()).filter(|e| e.id == id)
 }
 
 /// 材料が実在するか（ID ＝配列添字の規約込み）。
 pub(crate) fn material_exists(model: &Model, id: MaterialId) -> bool {
     model.materials.get(id.index()).is_some_and(|m| m.id == id)
-}
-
-/// 未割当（`None`）も可の断面参照が妥当か。
-pub(crate) fn section_ref_ok(model: &Model, id: Option<SectionId>) -> bool {
-    id.is_none_or(|s| section_exists(model, s))
-}
-
-pub(crate) fn frame_element_section_ref_ok(
-    model: &Model,
-    element: &ElementData,
-    id: Option<SectionId>,
-) -> bool {
-    rc_element_section_error(model, element, id).is_none()
-}
-
-pub(crate) fn plate_section_ref_ok(model: &Model, id: Option<SectionId>) -> bool {
-    section_ref_ok(model, id)
 }
 
 pub(crate) fn rc_plate_section_error(
@@ -76,22 +54,14 @@ pub(crate) fn rc_plate_section_error(
         .map(|reason| format!("{plate:?}: {reason}"))
 }
 
-pub(crate) fn secondary_section_ref_ok(model: &Model, id: Option<SectionId>) -> bool {
-    section_ref_ok(model, id)
-}
-
 /// 未割当（`None`）も可の材料参照が妥当か。
 pub(crate) fn material_ref_ok(model: &Model, id: Option<MaterialId>) -> bool {
     id.is_none_or(|m| material_exists(model, m))
 }
 
-/// 追加する部材が [`Model::validate`](sepika_core::model::Model::validate) を
-/// 通る形か（ID が末尾の添字と一致し、参照する節点・断面が実在するか）。
-pub(crate) fn new_elem_ok(model: &Model, elem: &sepika_core::model::ElementData) -> bool {
-    elem.validate_frame_node_count().is_ok()
-        && elem.id.index() == model.elements.len()
-        && elem.nodes.iter().all(|&n| node_exists(model, n))
-        && section_ref_ok(model, elem.section)
+/// 追加する部材の ID が末尾の添字に一致し、参照する節点が実在するか。
+pub(crate) fn new_element_ids_ok(model: &Model, elem: &ElementData) -> bool {
+    elem.id.index() == model.elements.len() && elem.nodes.iter().all(|&n| node_exists(model, n))
 }
 
 pub(crate) fn rc_element_section_error(

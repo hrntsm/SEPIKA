@@ -2,6 +2,7 @@
 
 use super::*;
 use sepika_core::ids::*;
+use sepika_core::model::MemberLoad;
 
 /// 荷重ケース名変更。
 pub struct SetLoadCaseName {
@@ -178,11 +179,29 @@ impl EditCommand for InsertNodalLoad {
     }
 }
 
+fn validate_member_load(
+    model: &Model,
+    case: LoadCaseId,
+    index: usize,
+    load: &MemberLoad,
+) -> Result<(), Box<dyn EditCommand>> {
+    let Some(element) = crate::refs::element_at_id(model, load.elem) else {
+        return Err(Box::new(Noop));
+    };
+    if let Err(reason) = load.validate_extent(model.member_length(element)) {
+        return Err(Box::new(RejectedEdit(format!(
+            "荷重ケース {} member[{index}] 部材 {}: {reason}",
+            case.0, load.elem.0
+        ))));
+    }
+    Ok(())
+}
+
 /// 部材（梁）荷重を荷重ケースへ追加。逆操作は末尾要素の削除。
 /// 自動生成分は追加できない（[`AddNodalLoad`] と同じ理由）。
 pub struct AddMemberLoad {
     pub lc: LoadCaseId,
-    pub load: sepika_core::model::MemberLoad,
+    pub load: MemberLoad,
 }
 
 impl EditCommand for AddMemberLoad {
@@ -190,31 +209,19 @@ impl EditCommand for AddMemberLoad {
         let Some(idx) = model.load_case_index(self.lc) else {
             return Box::new(Noop);
         };
-        if self.load.source.is_auto() || !crate::refs::elem_exists(model, self.load.elem) {
+        if self.load.source.is_auto() {
             return Box::new(Noop);
         }
-        if let Err(reason) = self
-            .load
-            .validate_extent(model.member_length(model.element(self.load.elem).unwrap()))
-        {
-            return Box::new(RejectedEdit(format!(
-                "荷重ケース {} member[{}] 部材 {}: {}",
-                self.lc.0,
-                model.load_cases[idx].member.len(),
-                self.load.elem.0,
-                reason
-            )));
+        let index = model.load_cases[idx].member.len();
+        if let Err(rejected) = validate_member_load(model, self.lc, index, &self.load) {
+            return rejected;
         }
         model.load_cases[idx].member.push(self.load.clone());
-        let pos = model.load_cases[idx].member.len() - 1;
         crate::load_case::retain_load_case_input_origin(
             model,
             idx,
             false,
-            Box::new(DeleteMemberLoad {
-                lc: self.lc,
-                index: pos,
-            }),
+            Box::new(DeleteMemberLoad { lc: self.lc, index }),
         )
     }
 
@@ -228,7 +235,7 @@ impl EditCommand for AddMemberLoad {
 pub struct SetMemberLoad {
     pub lc: LoadCaseId,
     pub index: usize,
-    pub load: sepika_core::model::MemberLoad,
+    pub load: MemberLoad,
 }
 
 impl EditCommand for SetMemberLoad {
@@ -236,17 +243,8 @@ impl EditCommand for SetMemberLoad {
         let Some(idx) = model.load_case_index(self.lc) else {
             return Box::new(Noop);
         };
-        if !crate::refs::elem_exists(model, self.load.elem) {
-            return Box::new(Noop);
-        }
-        if let Err(reason) = self
-            .load
-            .validate_extent(model.member_length(model.element(self.load.elem).unwrap()))
-        {
-            return Box::new(RejectedEdit(format!(
-                "荷重ケース {} member[{}] 部材 {}: {}",
-                self.lc.0, self.index, self.load.elem.0, reason
-            )));
+        if let Err(rejected) = validate_member_load(model, self.lc, self.index, &self.load) {
+            return rejected;
         }
         let member = &mut model.load_cases[idx].member;
         if self.index >= member.len() || member[self.index].source.is_auto() {
@@ -307,7 +305,7 @@ impl EditCommand for DeleteMemberLoad {
 pub struct InsertMemberLoad {
     pub lc: LoadCaseId,
     pub index: usize,
-    pub load: sepika_core::model::MemberLoad,
+    pub load: MemberLoad,
 }
 
 impl EditCommand for InsertMemberLoad {

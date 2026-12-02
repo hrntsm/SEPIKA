@@ -2937,8 +2937,6 @@ fn test_set_wall_plate_attrs_missing_id_is_noop() {
     assert!(!stack.can_undo());
 }
 
-/// 壁版の断面割当が往復し、実在しない断面は Noop になること
-/// （`SetSlabSection` と同じ参照検証の規約）。
 #[test]
 fn test_set_wall_plate_section_roundtrip_and_rejects_dangling() {
     let mut model = model_with_enclosed_wall_plate();
@@ -2957,15 +2955,20 @@ fn test_set_wall_plate_section_roundtrip_and_rejects_dangling() {
     stack.undo(&mut model);
     assert_eq!(model.wall_plates[0].section, None);
 
-    stack.run(
+    assert!(!stack.run(
         &mut model,
         Box::new(SetWallPlateSection {
             id,
             section: Some(SectionId(999)),
         }),
+    ));
+    assert_eq!(
+        stack.last_error(),
+        Some("WallPlateId(0): 断面 999 がありません")
     );
     assert_eq!(model.wall_plates[0].section, None);
     assert!(!stack.can_undo());
+    assert!(stack.can_redo());
 }
 
 #[test]
@@ -4128,16 +4131,25 @@ fn test_add_story_inserts_in_elevation_order_and_renumbers() {
             NodeId(2),
             vec![],
         ));
+    let original = model.clone();
+    let rejected = AddStory {
+        name: "2F".into(),
+        elevation: Some(7500.0),
+        sl_offset_mm: Some(5000.0),
+    }
+    .apply(&mut model);
+    assert!(rejected.rejection().unwrap().contains("SL 間高さ"));
+    assert!(model.eq_ignoring_dofmap(&original));
     let mut undo = UndoStack::new();
 
-    undo.run(
+    assert!(undo.run(
         &mut model,
         Box::new(AddStory {
             name: "2F".into(),
             elevation: Some(7500.0),
             sl_offset_mm: Some(0.0),
         }),
-    );
+    ));
 
     let names: Vec<&str> = model.stories.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, vec!["1F", "2F", "3F"], "標高昇順に挿入される");
@@ -4220,17 +4232,19 @@ fn reversed_fl_edit_is_rejected_without_changing_floor_ids_or_references() {
     model.nodes[1].story = Some(StoryId(1));
     model.nodes[2].story = Some(StoryId(2));
     let original = model.clone();
+    let command = SetStoryLevel {
+        story: StoryId(1),
+        name: "RF".into(),
+        elevation: Some(9000.0),
+        sl_offset_mm: Some(0.0),
+    };
+    let rejected = command.apply(&mut model);
+    assert!(rejected.rejection().unwrap().contains("FL 間高さ"));
+    assert!(model.eq_ignoring_dofmap(&original));
+
     let mut undo = UndoStack::new();
-    assert!(!undo.run(
-        &mut model,
-        Box::new(SetStoryLevel {
-            story: StoryId(1),
-            name: "RF".into(),
-            elevation: Some(9000.0),
-            sl_offset_mm: Some(0.0)
-        })
-    ));
-    assert!(undo.last_error().unwrap().contains("FL"));
+    assert!(!undo.run(&mut model, Box::new(command)));
+    assert_eq!(undo.last_error(), rejected.rejection());
     assert!(model.eq_ignoring_dofmap(&original));
     assert!(!undo.can_undo());
 }
@@ -5743,9 +5757,8 @@ fn copy_story_reports_resolved_use_mismatch_and_preserves_target_assignment() {
     assert_eq!(model.elements[target.index()].section, Some(target_section));
 }
 
-/// 鋼材断面は間柱へ設定できる。
 #[test]
-fn set_wall_region_post_section_accepts_steel() {
+fn set_wall_region_post_section_accepts_steel_and_reports_missing_section() {
     use sepika_core::model::{SecondaryMemberKind, WallRegion};
     let mut model = seeded_model(4, 1);
     model.sections.push(bare_section(SectionId(0), None));
@@ -5757,6 +5770,21 @@ fn set_wall_region_post_section_accepts_steel() {
         .posts
         .push(make_sm(0, SecondaryMemberKind::Post));
     let mut stack = UndoStack::new();
+    assert!(!stack.run(
+        &mut model,
+        Box::new(SetWallRegionPostSection {
+            region: WallRegionId(0),
+            index: 0,
+            section: Some(SectionId(9)),
+        }),
+    ));
+    assert_eq!(
+        stack.last_error(),
+        Some("SecondaryMemberId(0): 断面 9 がありません")
+    );
+    assert_eq!(model.wall_regions[0].posts[0].section, None);
+    assert!(!stack.can_undo());
+
     let applied = stack.run(
         &mut model,
         Box::new(SetWallRegionPostSection {
@@ -7002,6 +7030,38 @@ mod fixed_distance_input_contract {
     }
 
     #[test]
+    fn member_load_edits_require_element_id_to_match_its_index() {
+        let mut model = model();
+        let existing = MemberLoad::manual(
+            ElemId(0),
+            [0.0, 0.0, -1.0],
+            MemberLoadKind::Point { a: 3000.0, p: 1.0 },
+        );
+        model.load_cases[0].member.push(existing.clone());
+        model.elements[0].id = ElemId(1);
+        let load = MemberLoad {
+            elem: ElemId(1),
+            ..existing
+        };
+        let original = model.clone();
+        let add = AddMemberLoad {
+            lc: LoadCaseId(0),
+            load: load.clone(),
+        };
+        let set = SetMemberLoad {
+            lc: LoadCaseId(0),
+            index: 0,
+            load,
+        };
+        for command in [&add as &dyn EditCommand, &set] {
+            let result = command.apply(&mut model);
+            assert!(result.is_noop());
+            assert!(result.rejection().is_none());
+            assert!(model.eq_ignoring_dofmap(&original));
+        }
+    }
+
+    #[test]
     fn issue635_add_set_and_model_validation_share_strict_position_bounds() {
         let points = [
             -1.0,
@@ -7127,6 +7187,11 @@ mod fixed_distance_input_contract {
             if !expected {
                 assert_eq!(format!("{model:?}"), before);
                 assert_eq!(undo.revision(), revision);
+                let reason = undo.last_error().unwrap();
+                assert!(
+                    reason.starts_with("荷重ケース 0 member[0] 部材 0: "),
+                    "{reason}"
+                );
             }
         }
     }
@@ -8178,13 +8243,13 @@ fn xyz_offset_length_edit_preserves_manual_load_extent_intent_and_undo() {
         original.load_cases[0].member[1]
     );
     let edited = model.clone();
-    assert!(!stack.run(
-        &mut model,
-        Box::new(crate::SetMemberEndOffsets {
-            member: SupportMemberId::Primary(ElemId(0)),
-            value: [[0.0; 3], [-200.0, 0.0, 0.0]]
-        })
-    ));
+    let shortening = crate::SetMemberEndOffsets {
+        member: SupportMemberId::Primary(ElemId(0)),
+        value: [[0.0; 3], [-200.0, 0.0, 0.0]],
+    };
+    assert!(shortening.apply(&mut model).rejection().is_some());
+    assert!(model.eq_ignoring_dofmap(&edited));
+    assert!(!stack.run(&mut model, Box::new(shortening)));
     assert!(model.eq_ignoring_dofmap(&edited));
     stack.undo(&mut model);
     assert!(model.eq_ignoring_dofmap(&original));

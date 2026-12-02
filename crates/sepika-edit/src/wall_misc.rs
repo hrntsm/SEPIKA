@@ -156,7 +156,7 @@ impl EditCommand for SyncSlabLoadsToCase {
             || !self
                 .member
                 .iter()
-                .all(|l| crate::refs::elem_exists(model, l.elem))
+                .all(|l| crate::refs::element_at_id(model, l.elem).is_some())
         {
             return Box::new(Noop);
         }
@@ -498,9 +498,6 @@ impl EditCommand for AssignWallPlateToRegion {
         ) {
             return Box::new(RejectedEdit(reason));
         }
-        if !crate::refs::plate_section_ref_ok(model, self.section) {
-            return Box::new(Noop);
-        }
         if model
             .wall_assignment_region_coords(self.region)
             .is_none_or(|coords| coords.len() < 3)
@@ -692,9 +689,6 @@ impl EditCommand for SetWallPlateSection {
         ) {
             return Box::new(RejectedEdit(reason));
         }
-        if !crate::refs::plate_section_ref_ok(model, self.section) {
-            return Box::new(Noop);
-        }
         let old = model.wall_plates[idx].section;
         model.wall_plates[idx].section = self.section;
         Box::new(SetWallPlateSection {
@@ -853,9 +847,7 @@ impl EditCommand for SetSlabUsage {
     }
 }
 
-/// 床板の断面（`section`。板厚・コンクリート材料を持つ断面）変更。
-/// 逆操作は変更前の値への復元。存在しない `SlabId`、および実在しない断面を
-/// 指す割当は Noop（crate::refs の規約）。
+/// 床板の断面を変更する。存在しない床板には `Noop`、不正な断面参照には拒否理由を返す。
 pub struct SetSlabSection {
     pub id: SlabId,
     pub section: Option<SectionId>,
@@ -874,9 +866,6 @@ impl EditCommand for SetSlabSection {
             self.id,
         ) {
             return Box::new(RejectedEdit(reason));
-        }
-        if !crate::refs::plate_section_ref_ok(model, self.section) {
-            return Box::new(Noop);
         }
         let old = model.slabs[idx].plate.section;
         model.slabs[idx].plate.section = self.section;

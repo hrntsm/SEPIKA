@@ -176,6 +176,16 @@ pub struct UndoStack {
     restriction: Option<Vec<sepika_core::ids::ElemId>>,
 }
 
+enum EditRequest {
+    New,
+    Redo,
+}
+
+struct AppliedEdit {
+    inverse: Box<dyn EditCommand>,
+    affects_calculation: bool,
+}
+
 impl UndoStack {
     pub fn new() -> Self {
         Self {
@@ -214,41 +224,18 @@ impl UndoStack {
     pub fn run(&mut self, model: &mut Model, cmd: Box<dyn EditCommand>) -> bool {
         self.last_error = None;
         self.id_changes.clear();
-        if let Err(reason) = self.check_restriction(model, cmd.as_ref()) {
-            self.last_error = Some(reason);
-            return false;
-        }
-        if let Err(reason) = model.validate_assignment_region_identity() {
-            self.last_error = Some(format!("モデルは未更新: {reason}"));
-            return false;
-        }
-        let mut candidate = model.clone();
-        let affects_calculation = cmd.affects_calculation();
-        let inv = cmd.apply_in_transaction(model, &mut candidate);
-        if let Some(reason) = inv.rejection() {
-            self.last_error = Some(reason.to_owned());
-            return false;
-        }
-        if inv.is_noop() {
-            return false;
-        }
-        if let Err(reason) = candidate.validate_assignment_region_identity() {
-            self.last_error = Some(format!("モデルは未更新: {reason}"));
-            return false;
-        }
-        if let Err(error) = candidate.validate_wall_primary_materials() {
-            self.last_error = Some(error);
-            return false;
-        }
-        if let Err(error) = candidate.validate_section_uses() {
-            self.last_error = Some(error.to_string());
-            return false;
-        }
+        let edit = match self.apply_if_valid(model, cmd.as_ref(), EditRequest::New) {
+            Ok(Some(edit)) => edit,
+            Ok(None) => return false,
+            Err(reason) => {
+                self.last_error = Some(reason);
+                return false;
+            }
+        };
 
-        *model = candidate;
-        self.affects_calculation = affects_calculation;
-        self.id_changes = inv.inverse_id_changes();
-        self.done.push(inv);
+        self.affects_calculation = edit.affects_calculation;
+        self.id_changes = edit.inverse.inverse_id_changes();
+        self.done.push(edit.inverse);
         if self.done.len() > self.max_undo {
             self.done.remove(0);
         }
@@ -256,6 +243,47 @@ impl UndoStack {
         self.revision += 1;
         cmd.committed();
         true
+    }
+
+    fn apply_if_valid(
+        &self,
+        model: &mut Model,
+        command: &dyn EditCommand,
+        request: EditRequest,
+    ) -> Result<Option<AppliedEdit>, String> {
+        self.check_restriction(model, command)?;
+        let (identity_prefix, rejection_prefix) = match request {
+            EditRequest::New => ("モデルは未更新: ", ""),
+            EditRequest::Redo => ("モデル・履歴は未更新: ", "モデル・履歴は未更新: "),
+        };
+        model
+            .validate_assignment_region_identity()
+            .map_err(|reason| format!("{identity_prefix}{reason}"))?;
+
+        let mut candidate = model.clone();
+        let affects_calculation = command.affects_calculation();
+        let inverse = command.apply_in_transaction(model, &mut candidate);
+        if let Some(reason) = inverse.rejection() {
+            return Err(format!("{rejection_prefix}{reason}"));
+        }
+        if inverse.is_noop() {
+            return Ok(None);
+        }
+        candidate
+            .validate_assignment_region_identity()
+            .map_err(|reason| format!("{identity_prefix}{reason}"))?;
+        candidate
+            .validate_wall_primary_materials()
+            .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
+        candidate
+            .validate_section_uses()
+            .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
+
+        *model = candidate;
+        Ok(Some(AppliedEdit {
+            inverse,
+            affects_calculation,
+        }))
     }
 
     fn check_restriction(&self, model: &Model, cmd: &dyn EditCommand) -> Result<(), String> {
@@ -346,41 +374,19 @@ impl UndoStack {
         let Some(cmd) = self.undone.last() else {
             return;
         };
-        if let Err(reason) = self.check_restriction(model, cmd.as_ref()) {
-            self.last_error = Some(reason);
-            return;
-        }
-        if let Err(reason) = model.validate_assignment_region_identity() {
-            self.last_error = Some(format!("モデル・履歴は未更新: {reason}"));
-            return;
-        }
-        let mut candidate = model.clone();
-        let affects_calculation = cmd.affects_calculation();
-        let undo_cmd = cmd.apply_in_transaction(model, &mut candidate);
-        if let Some(reason) = undo_cmd.rejection() {
-            self.last_error = Some(format!("モデル・履歴は未更新: {reason}"));
-            return;
-        }
-        if undo_cmd.is_noop() {
-            return;
-        }
-        if let Err(reason) = candidate.validate_assignment_region_identity() {
-            self.last_error = Some(format!("モデル・履歴は未更新: {reason}"));
-            return;
-        }
-        if let Err(error) = candidate.validate_wall_primary_materials() {
-            self.last_error = Some(format!("モデル・履歴は未更新: {error}"));
-            return;
-        }
-        if let Err(error) = candidate.validate_section_uses() {
-            self.last_error = Some(format!("モデル・履歴は未更新: {error}"));
-            return;
-        }
-        *model = candidate;
-        self.affects_calculation = affects_calculation;
+        let edit = match self.apply_if_valid(model, cmd.as_ref(), EditRequest::Redo) {
+            Ok(Some(edit)) => edit,
+            Ok(None) => return,
+            Err(reason) => {
+                self.last_error = Some(reason);
+                return;
+            }
+        };
+
+        self.affects_calculation = edit.affects_calculation;
         let command = self.undone.pop().expect("Redo対象");
-        self.id_changes = undo_cmd.inverse_id_changes();
-        self.done.push(undo_cmd);
+        self.id_changes = edit.inverse.inverse_id_changes();
+        self.done.push(edit.inverse);
         self.revision += 1;
         command.committed();
     }
