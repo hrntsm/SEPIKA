@@ -465,9 +465,9 @@ fn reference_model() -> Model {
         vertical_eccentricity_mm: None,
     });
     model.wall_plates.push(WallPlate {
+        opening_height_uses_beam_tops: false,
         id: WallPlateId(0),
         section: None,
-        opening_area: 0.,
         opening_weight: 0.,
         openings: vec![],
         loads: vec![],

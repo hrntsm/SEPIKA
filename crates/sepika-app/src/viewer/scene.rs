@@ -1539,11 +1539,11 @@ mod tests {
 
     fn enclosed_plate() -> sepika_core::model::WallPlate {
         sepika_core::model::WallPlate {
+            opening_height_uses_beam_tops: false,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: sepika_core::ids::WallPlateId(0),
             section: None,
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: Vec::new(),
             loads: vec![],

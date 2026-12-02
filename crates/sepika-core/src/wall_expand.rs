@@ -230,7 +230,7 @@ pub fn expand_wall_elements_owned(
                 },
                 WallAttr {
                     elem: id,
-                    opening_area: plate.opening_area,
+                    opening_area: 0.0,
                     opening_weight: plate.opening_weight,
                     slit: plate.slit,
                     openings: plate.openings.clone(),
@@ -293,11 +293,11 @@ mod tests {
 
     fn quad_plate(id: u32, section: Option<SectionId>) -> WallPlate {
         WallPlate {
+            opening_height_uses_beam_tops: false,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: crate::ids::WallPlateId(id),
             section,
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: Vec::new(),
             loads: vec![],
@@ -338,7 +338,11 @@ mod tests {
                 value: 3.0e-4,
             },
         ];
-        plate.opening_area = 1_000_000.0;
+        plate.openings = vec![crate::model::WallOpening {
+            width: 1000.0,
+            height: 1000.0,
+            offset: Some([500.0, 400.0]),
+        }];
         plate.opening_weight = 5000.0;
         plate.slit = crate::model::WallSlit {
             column_face: [true, false],
@@ -381,7 +385,7 @@ mod tests {
             "{}",
             attr.finish_intensity
         );
-        assert_eq!(attr.opening_area, 1_000_000.0);
+        assert_eq!(attr.openings, m.wall_plates[0].openings);
         assert_eq!(attr.opening_weight, 5000.0);
         assert_eq!(attr.slit.column_face, [true, false]);
         assert_eq!(attr.slit.beam_face, [false, true]);

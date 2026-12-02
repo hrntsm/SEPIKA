@@ -4,9 +4,9 @@ use super::common::{ForcesAt, MemberInfo};
 use crate::rc::wall::{rc_wall_shear_check, RcWallInput, WallSideColumn};
 use crate::rc::wall_nonlinear::{wall_shear_trilinear, WallShearTrilinearInput};
 use crate::wall_check::WallShearReference;
-use crate::wall_opening::equivalent_opening;
 use crate::{CheckComponent, CheckKind, CheckOutcome, CheckResult, LoadTerm};
 use sepika_core::ids::{ElemId, NodeId};
+use sepika_core::model::rc_wall_opening_geometry;
 use sepika_core::model::{ElementKind, Model};
 use sepika_core::section_shape::SectionShape;
 use std::collections::HashMap;
@@ -161,35 +161,15 @@ fn check_walls_selected(
         let h = coords.iter().map(|c| c[2]).fold(f64::MIN, f64::max)
             - coords.iter().map(|c| c[2]).fold(f64::MAX, f64::min);
 
-        let attr = model.wall_attrs.iter().find(|w| w.elem == elem.id);
-
-        let (mut l0p, mut h0p) = if h > 1e-9 && l > 1e-9 {
-            match attr.and_then(|a| a.opening_dims_for(model.multi_opening_mode)) {
-                Some(dims) if dims.len() == 1 => dims[0],
-                Some(dims) => equivalent_opening(&dims, l, h),
-                None => {
-                    let area = attr
-                        .map(|a| a.total_opening_area_for(model.multi_opening_mode))
-                        .unwrap_or(0.0);
-                    if area > 0.0 {
-                        equivalent_opening(&[(area / h, h)], l, h)
-                    } else {
-                        (0.0, 0.0)
-                    }
-                }
-            }
-        } else {
-            (0.0, 0.0)
-        };
-        l0p = l0p.clamp(0.0, l);
-        h0p = h0p.clamp(0.0, h);
-
         if !sepika_element::wall::misc_wall::wall_is_seismic(elem, model) {
             continue;
         }
         if !sepika_element::wall::misc_wall::is_rc_wall(elem, model) {
             continue;
         }
+        let opening =
+            rc_wall_opening_geometry(elem, model).map(|geometry| geometry.strength_dimensions());
+        let l = opening.map_or(l, |(_, _, _, length)| length);
         let bindings = match side_column_index.wall_replacement_bindings(elem.id) {
             Ok(bindings) => bindings,
             Err(issues) => {
@@ -377,11 +357,7 @@ fn check_walls_selected(
                 term == LoadTerm::Long,
             )),
             side_columns,
-            opening: if l0p > 1e-9 && h0p > 1e-9 {
-                Some((l0p, h0p, h, l))
-            } else {
-                None
-            },
+            opening,
             q_design,
             long_term: term == LoadTerm::Long,
         };
@@ -393,7 +369,7 @@ fn check_walls_selected(
         };
         out.push((elem.nodes[0], "耐震壁(RC)".into(), outcome));
 
-        if l0p > 1e-9 && h0p > 1e-9 {
+        if opening.is_some() {
             out.push((
                 elem.nodes[0],
                 "耐震壁(RC)せん断非線形".into(),
@@ -549,11 +525,7 @@ fn check_walls_selected(
                 pwv_ratio,
                 sigma_0,
                 shear_span_ratio,
-                opening: if l0p > 1e-9 && h0p > 1e-9 {
-                    Some((l0p, h0p, h, l))
-                } else {
-                    None
-                },
+                opening,
             };
             let tri = match wall_shear_trilinear(&tri_inp) {
                 Ok(tri) => tri,

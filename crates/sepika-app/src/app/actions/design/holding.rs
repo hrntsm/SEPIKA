@@ -17,7 +17,7 @@ fn rc_wall_ds_geometry(
     use sepika_core::section_shape::SectionShape;
     let plate_id = plate_id.ok_or("壁版の対応が不明です")?;
     let plate = model.wall_plate(plate_id).ok_or("壁版が未解決です")?;
-    if !plate.openings.is_empty() || plate.opening_area != 0.0 {
+    if !plate.openings.is_empty() {
         return Err(format!(
             "壁版 ID {}: 開口付きのDs判定は未対応です",
             plate_id.0
@@ -1428,11 +1428,17 @@ mod tests {
                 .unwrap_err()
                 .contains("壁版の対応が不明")
         );
-        model.wall_plates[0].opening_area = 1.0;
+        model.wall_plates[0]
+            .openings
+            .push(sepika_core::model::WallOpening {
+                width: 100.0,
+                height: 100.0,
+                offset: Some([500.0, 400.0]),
+            });
         assert!(wall_619_geometry(&model)
             .unwrap_err()
             .contains("壁版 ID 0: 開口付き"));
-        model.wall_plates[0].opening_area = 0.0;
+        model.wall_plates[0].openings.clear();
         model.sections[0].width = f64::NAN;
         assert!(wall_619_geometry(&model).unwrap_err().contains("不正"));
         let mut model = single_wall_619_model(1500.0);

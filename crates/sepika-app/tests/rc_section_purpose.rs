@@ -377,7 +377,6 @@ fn plate_model(wall: bool, numeric: bool) -> Model {
         Box::new(sepika_edit::AssignWallPlateToRegion {
             region: model.wall_assignment_regions.regions[0].id,
             section: Some(SectionId(3)),
-            opening_area: 0.0,
             opening_weight: 0.0,
         })
     } else {

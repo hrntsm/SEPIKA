@@ -44,9 +44,9 @@ fn app_with_reference(reference: &str) -> App {
     }
     if reference == "mixed" {
         model.wall_plates.push(WallPlate {
+            opening_height_uses_beam_tops: false,
             id: WallPlateId(0),
             section: Some(SectionId(0)),
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: vec![],
             loads: vec![],

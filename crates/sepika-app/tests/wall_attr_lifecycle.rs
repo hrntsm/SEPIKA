@@ -160,7 +160,7 @@ fn deleting_a_wall_preserves_the_adjacent_wall_and_undo_restores_all_ordered_inp
     });
     let initial = model.clone();
     let mut model = ovika_roundtrip(&model, "walls");
-    assert!(wall_is_seismic(&model.elements[1], &model));
+    assert!(!wall_is_seismic(&model.elements[1], &model));
     let remaining_attrs = [1, 3].map(|i| WallAttr {
         elem: ElemId(0),
         ..initial.wall_attrs[i].clone()
@@ -173,7 +173,7 @@ fn deleting_a_wall_preserves_the_adjacent_wall_and_undo_restores_all_ordered_inp
         assert_eq!(wall.nodes, initial.elements[1].nodes);
         assert_eq!(model.wall_attrs, remaining_attrs);
         assert_eq!(model.wall_attrs[0].total_opening_area(), 300_000.0);
-        assert!(wall_is_seismic(wall, model));
+        assert!(!wall_is_seismic(wall, model));
         assert_eq!(
             model.load_cfg.as_ref().unwrap().finish_area_weight,
             [(ElemId(0), 0.002), (ElemId(1), 0.004)]
@@ -185,7 +185,7 @@ fn deleting_a_wall_preserves_the_adjacent_wall_and_undo_restores_all_ordered_inp
     assert_eq!(undo.last_error(), None);
     let restored = ovika_roundtrip(&model, "walls");
     assert!(restored.eq_ignoring_dofmap(&initial));
-    assert!(wall_is_seismic(&restored.elements[1], &restored));
+    assert!(!wall_is_seismic(&restored.elements[1], &restored));
 
     undo.redo(&mut model);
     assert_eq!(undo.last_error(), None);

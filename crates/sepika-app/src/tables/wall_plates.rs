@@ -14,8 +14,7 @@
 //! # 断面は即時反映、開口はフォーム＋適用
 //!
 //! 断面の割当は選択肢からの単純な差し替えなので、床板（[`crate::tables::slabs`]）
-//! と同じく一覧のセルで即時反映する。開口（`opening_area` と `openings` は
-//! 相互依存があり、入力途中に不正な文字列を経由する）だけはフォームへ集め、
+//! と同じく一覧のセルで即時反映する。開口と耐震スリットの設定は
 //! 「適用」で 1 つの `SetWallPlateAttrs` として発行する。
 
 use crate::app::App;
@@ -28,7 +27,8 @@ use sepika_edit::{
 };
 
 /// 複数開口の取り扱い（`MultiOpeningMode`）の選択肢一覧（UI 表示順）。
-const MULTI_OPENING_MODES: [MultiOpeningMode; 3] = [
+const MULTI_OPENING_MODES: [MultiOpeningMode; 4] = [
+    MultiOpeningMode::DefaultEnvelope,
     MultiOpeningMode::Equivalent,
     MultiOpeningMode::Envelope,
     MultiOpeningMode::Auto,
@@ -37,6 +37,7 @@ const MULTI_OPENING_MODES: [MultiOpeningMode; 3] = [
 /// `MultiOpeningMode` の表示ラベル（RC規準「耐震壁の開口」の用語）。
 fn multi_opening_mode_label(mode: MultiOpeningMode) -> &'static str {
     match mode {
+        MultiOpeningMode::DefaultEnvelope => "包絡（既定）",
         MultiOpeningMode::Equivalent => "等価開口とする",
         MultiOpeningMode::Envelope => "包絡する",
         MultiOpeningMode::Auto => "包絡開口・等価開口自動判定",
@@ -55,15 +56,12 @@ pub struct WallPlateDraft {
     pub target: Option<WallPlateId>,
     /// バッファを初期化した対象（`target` と異なれば model 値で再同期する）。
     pub synced_for: Option<WallPlateId>,
-    /// 開口面積 `[mm²]` の入力バッファ（`openings` が空の場合のみ有効）。
-    pub opening_area: String,
+    pub opening_height_uses_beam_tops: bool,
     /// 開口部重量 `[N]` の入力バッファ。
     pub opening_weight: String,
     /// 耐震スリット（4 辺）。柱際の添字は `WallPlate::column_face_nodes` の並び。
     pub slit: sepika_core::model::WallSlit,
-    /// 個別開口寸法の入力バッファ。1行1開口または「,」区切りで
-    /// `幅x高さ` または `幅x高さ@x,z`（位置指定付き）を入力する。
-    /// 空文字列は「個別開口なし（`opening_area` を使用）」を表す。
+    /// 個別開口の幅・高さ・左下位置 [mm]。空欄は無開口。
     pub openings: String,
     /// 仕上げ・増打ちの面荷重を入力順に保持する。
     pub loads: Vec<WallAreaLoadDraft>,
@@ -110,10 +108,9 @@ impl WallAreaLoadDraft {
 /// 個別開口の入力バッファ1件分の書式エラー。
 /// `parse_openings` が返すメッセージには不正箇所の文字列を含める。
 fn parse_single_opening(entry: &str) -> Result<WallOpening, String> {
-    let (dims, offset) = match entry.split_once('@') {
-        Some((d, o)) => (d, Some(o)),
-        None => (entry, None),
-    };
+    let (dims, position) = entry.split_once('@').ok_or_else(|| {
+        format!("開口「{entry}」の左下位置が未入力です。幅x高さ@x,z の形式で入力してください")
+    })?;
     let (w_str, h_str) = dims
         .split_once(['x', 'X'])
         .ok_or_else(|| format!("不正な開口指定「{entry}」: '幅x高さ' 形式で入力してください"))?;
@@ -135,36 +132,32 @@ fn parse_single_opening(entry: &str) -> Result<WallOpening, String> {
             "開口寸法「{entry}」: 幅・高さは正の値で入力してください"
         ));
     }
-    let offset = match offset {
-        Some(o) => {
-            let (x_str, z_str) = o
-                .split_once(',')
-                .ok_or_else(|| format!("不正な位置指定「{o}」: 'x,z' 形式で入力してください"))?;
-            let x: f64 = x_str
-                .trim()
-                .parse()
-                .map_err(|_| format!("不正な位置x「{}」: 数値ではありません", x_str.trim()))?;
-            let z: f64 = z_str
-                .trim()
-                .parse()
-                .map_err(|_| format!("不正な位置z「{}」: 数値ではありません", z_str.trim()))?;
-            if !x.is_finite() || !z.is_finite() {
-                return Err(format!(
-                    "開口位置「{o}」: x・zは有限の数値で入力してください"
-                ));
-            }
-            Some([x, z])
-        }
-        None => None,
-    };
-    Ok(WallOpening {
+    let (x_str, z_str) = position
+        .split_once(',')
+        .ok_or_else(|| format!("不正な位置指定「{position}」: x,z の形式で入力してください"))?;
+    let x: f64 = x_str
+        .trim()
+        .parse()
+        .map_err(|_| format!("不正な位置x「{}」: 数値ではありません", x_str.trim()))?;
+    let z: f64 = z_str
+        .trim()
+        .parse()
+        .map_err(|_| format!("不正な位置z「{}」: 数値ではありません", z_str.trim()))?;
+    if !x.is_finite() || !z.is_finite() {
+        return Err(format!(
+            "開口位置「{position}」: x・zは有限の数値で入力してください"
+        ));
+    }
+    let opening = WallOpening {
         width,
         height,
-        offset,
-    })
+        offset: Some([x, z]),
+    };
+    opening.validate().map_err(str::to_owned)?;
+    Ok(opening)
 }
 
-/// 個別開口入力バッファ（1行1開口または「,」区切り、`幅x高さ` / `幅x高さ@x,z`）を
+/// 個別開口入力バッファ（1行1開口または「,」区切り、`幅x高さ@x,z`）を
 /// パースする（egui 非依存の純関数）。
 ///
 /// 開口の位置指定 `@x,z` 自体がカンマを含むため、単純な「,」split だけでは
@@ -197,7 +190,7 @@ pub fn parse_openings(s: &str) -> Result<Vec<WallOpening>, String> {
     entries.iter().map(|e| parse_single_opening(e)).collect()
 }
 
-/// 個別開口リストを入力バッファ書式（1行1開口、`幅x高さ` または `幅x高さ@x,z`）へ
+/// 個別開口リストを入力バッファ書式（1行1開口、`幅x高さ@x,z`）へ
 /// 整形する（`parse_openings` の逆変換）。既存値をフォームへ読み込む際に使用する。
 pub fn format_openings(openings: &[WallOpening]) -> String {
     openings
@@ -258,11 +251,7 @@ fn not_element_reason(plate: &WallPlate, model: &sepika_core::model::Model) -> &
 /// 開口の要約文字列（一覧表示用）。
 fn opening_summary(plate: &WallPlate) -> String {
     if plate.openings.is_empty() {
-        if plate.opening_area > 0.0 {
-            format!("{:.3e} mm²", plate.opening_area)
-        } else {
-            "―".to_string()
-        }
+        "―".to_string()
     } else {
         format!(
             "{}個 Σ{:.3e} mm²",
@@ -391,7 +380,9 @@ pub fn wall_plates_table(ui: &mut egui::Ui, app: &mut App) {
             });
         combo
             .response
-            .on_hover_text("自動判定は開口間距離 l が l<1.5h または l<1m のとき包絡開口とみなします(h: 包絡開口とした場合の高さ。RC規準「耐震壁の開口」)。");
+            .on_hover_text(
+                "自動判定は、水平に離れた二開口を水平間隔で判定します。+                 水平投影が重なるか接する場合は、開口間の応力伝達を確認し、+                 「包絡する」または「等価開口とする」を明示指定してください。",
+            );
     });
     ui.label(
         "このモードは剛性の開口低減・耐震壁判定・検定の開口評価に適用されます\
@@ -644,8 +635,9 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
             .target
             .and_then(|pid| app.core.model.wall_plate(pid))
         {
-            let (area, weight, slit) = (plate.opening_area, plate.opening_weight, plate.slit);
-            app.ui.scoped.wall_plate_draft.opening_area = area.to_string();
+            let (weight, slit) = (plate.opening_weight, plate.slit);
+            app.ui.scoped.wall_plate_draft.opening_height_uses_beam_tops =
+                plate.opening_height_uses_beam_tops;
             app.ui.scoped.wall_plate_draft.opening_weight = weight.to_string();
             app.ui.scoped.wall_plate_draft.slit = slit;
             app.ui.scoped.wall_plate_draft.self_weight_shares = plate.self_weight_shares.clone();
@@ -743,11 +735,6 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
     }
 
     ui.horizontal(|ui| {
-        ui.label("開口面積[mm²]:");
-        ui.add(
-            egui::TextEdit::singleline(&mut app.ui.scoped.wall_plate_draft.opening_area)
-                .desired_width(90.0),
-        );
         ui.label("開口部重量[N]:");
         ui.add(
             egui::TextEdit::singleline(&mut app.ui.scoped.wall_plate_draft.opening_weight)
@@ -841,29 +828,26 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
         .small(),
     );
 
-    ui.label("個別開口（任意・耐震壁判定/剛性計算の複数開口寸法）:");
+    ui.label("個別開口 [mm]");
     ui.add(
         egui::TextEdit::multiline(&mut app.ui.scoped.wall_plate_draft.openings)
             .desired_rows(3)
             .desired_width(320.0)
-            .hint_text(
-                "幅x高さ または 幅x高さ@x,z（位置指定）\n\
-                 複数開口は改行または「,」区切りで入力\n\
-                 例: 1000x2000, 800x900@3000,500",
-            ),
+            .hint_text("幅x高さ@x,z\n例  1000x2000@800,350"),
     )
-    .on_hover_text(
-        "1行1開口または「,」区切りで '幅x高さ' もしくは位置付き '幅x高さ@x,z' を入力します。\
-         空欄の場合は開口面積[mm²]の入力値がそのまま使われます。",
-    );
+    .on_hover_text("左下位置 x,z は壁版の始端からの水平距離、下端からの高さです。");
+    ui.checkbox(
+        &mut app.ui.scoped.wall_plate_draft.opening_height_uses_beam_tops,
+        "開口評価の壁高さに上下梁の上端間距離を用いる",
+    )
+    .on_hover_text("上下梁のせいが著しく異なると設計者が判断した壁版で指定します。");
 
     let parsed_openings = parse_openings(&app.ui.scoped.wall_plate_draft.openings);
     match &parsed_openings {
         Ok(openings) if !openings.is_empty() => {
             let sum_area: f64 = openings.iter().map(WallOpening::area).sum();
             ui.label(format!(
-                "個別開口 {}個 Σ{:.2e} mm²（開口面積[mm²]の入力値は無視され、\
-                 個別開口の面積和が優先されます）",
+                "個別開口 {}個 Σ{:.2e} mm²",
                 openings.len(),
                 sum_area
             ));
@@ -877,15 +861,6 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
         }
     }
 
-    let parsed_area = app
-        .ui
-        .scoped
-        .wall_plate_draft
-        .opening_area
-        .trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|v| v.is_finite());
     let parsed_weight = app
         .ui
         .scoped
@@ -909,23 +884,20 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
             "仕上げ・増打ちの面荷重は数値で入力してください（空欄は 0）",
         );
     }
-    if parsed_area.is_none() || parsed_weight.is_none() {
+    if parsed_weight.is_none() {
         ui.colored_label(
             crate::theme::ERROR_RED,
-            "開口面積・開口部重量は有限の数値で入力してください",
+            "開口部重量は有限の数値で入力してください",
         );
     }
-    let can_apply = parsed_area.is_some()
-        && parsed_weight.is_some()
-        && parsed_openings.is_ok()
-        && parsed_loads.is_some();
+    let can_apply = parsed_weight.is_some() && parsed_openings.is_ok() && parsed_loads.is_some();
     if ui
         .add_enabled(can_apply, egui::Button::new("✔ 適用"))
         .on_hover_text("選択した壁版に開口・スリットを設定します（undo可）")
         .clicked()
     {
-        if let (Some(opening_area), Some(opening_weight), Ok(openings), Some(loads)) =
-            (parsed_area, parsed_weight, parsed_openings, parsed_loads)
+        if let (Some(opening_weight), Ok(openings), Some(loads)) =
+            (parsed_weight, parsed_openings, parsed_loads)
         {
             let slit = app.ui.scoped.wall_plate_draft.slit;
             app.core.scoped.undo.run(
@@ -934,7 +906,11 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
                     dl_support: app.ui.scoped.wall_plate_draft.dl_support,
                     self_weight_shares: app.ui.scoped.wall_plate_draft.self_weight_shares.clone(),
                     id: target,
-                    opening_area,
+                    opening_height_uses_beam_tops: app
+                        .ui
+                        .scoped
+                        .wall_plate_draft
+                        .opening_height_uses_beam_tops,
                     opening_weight,
                     openings,
                     loads,
@@ -1061,7 +1037,6 @@ fn add_enclosed_form(ui: &mut egui::Ui, app: &mut App) {
                             action = Some(Box::new(AssignWallPlateToRegion {
                                 region: row.id,
                                 section: app.ui.scoped.wall_plate_draft.add_enclosed_section,
-                                opening_area: 0.0,
                                 opening_weight: 0.0,
                             }));
                         }
@@ -1106,11 +1081,11 @@ mod tests {
 
     fn enclosed(id: u32, section: Option<SectionId>) -> WallPlate {
         WallPlate {
+            opening_height_uses_beam_tops: false,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(id),
             section,
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: Vec::new(),
             loads: vec![],
@@ -1213,7 +1188,6 @@ mod tests {
         let (mut model, boundary) = plate_model();
         let mut plate = enclosed(0, None);
         plate.dl_support = Some(sepika_core::model::WallDlSupport::LowerBeam);
-        plate.opening_area = 123456.78912345678;
         plate.opening_weight = 123.45678912345678;
         plate.loads = vec![
             AreaLoad {
@@ -1250,11 +1224,16 @@ mod tests {
             let mut app = attrs_app(individual);
             let before = app.core.model.wall_plates[0].clone();
             attrs_click(&ctx, &mut app, "下辺");
+            attrs_click(
+                &ctx,
+                &mut app,
+                "開口評価の壁高さに上下梁の上端間距離を用いる",
+            );
             attrs_click(&ctx, &mut app, "✔ 適用");
             let after = app.core.model.wall_plates[0].clone();
             assert!(after.slit.beam_face[0]);
+            assert!(after.opening_height_uses_beam_tops);
             assert_eq!(after.loads, before.loads);
-            assert_eq!(after.opening_area, before.opening_area);
             assert_eq!(after.opening_weight, before.opening_weight);
             assert_eq!(after.openings, before.openings);
             app.core.scoped.undo.undo(&mut app.core.model);
@@ -1322,10 +1301,15 @@ mod tests {
     #[test]
     fn attrs_gui_rejects_nonfinite_openings_without_model_or_history_changes() {
         for invalid in ["NaN", "inf", "-inf", "1e309"] {
-            for field in 0..6 {
+            for field in 1..6 {
                 let ctx = egui::Context::default();
                 let mut app = attrs_app(false);
                 attrs_click(&ctx, &mut app, "下辺");
+                attrs_click(
+                    &ctx,
+                    &mut app,
+                    "開口評価の壁高さに上下梁の上端間距離を用いる",
+                );
                 attrs_click(&ctx, &mut app, "✔ 適用");
                 app.core.scoped.undo.undo(&mut app.core.model);
                 let before = rmp_serde::to_vec_named(&app.core.model).unwrap();
@@ -1334,10 +1318,9 @@ mod tests {
                 let redo = app.core.scoped.undo.redo_label().map(str::to_owned);
                 let draft = &mut app.ui.scoped.wall_plate_draft;
                 match field {
-                    0 => draft.opening_area = invalid.into(),
                     1 => draft.opening_weight = invalid.into(),
-                    2 => draft.openings = format!("{invalid}x900"),
-                    3 => draft.openings = format!("800x{invalid}"),
+                    2 => draft.openings = format!("{invalid}x900@300,500"),
+                    3 => draft.openings = format!("800x{invalid}@300,500"),
                     4 => draft.openings = format!("800x900@{invalid},500"),
                     _ => draft.openings = format!("800x900@300,{invalid}"),
                 }
@@ -1552,14 +1535,14 @@ mod tests {
     /// （offset のカンマと開口区切りのカンマの曖昧性を解消できているか）。
     #[test]
     fn test_parse_openings_comma_separated_with_offset() {
-        let openings = parse_openings("1000x2000, 800x900@3000,500").unwrap();
+        let openings = parse_openings("1000x2000@600,300, 800x900@3000,500").unwrap();
         assert_eq!(
             openings,
             vec![
                 WallOpening {
                     width: 1000.0,
                     height: 2000.0,
-                    offset: None,
+                    offset: Some([600.0, 300.0]),
                 },
                 WallOpening {
                     width: 800.0,
@@ -1573,14 +1556,14 @@ mod tests {
     /// 改行区切り（1行1開口）でも同じ結果になること。
     #[test]
     fn test_parse_openings_newline_separated() {
-        let openings = parse_openings("1000x2000\n800x900@3000,500").unwrap();
+        let openings = parse_openings("1000x2000@600,300\n800x900@3000,500").unwrap();
         assert_eq!(
             openings,
             vec![
                 WallOpening {
                     width: 1000.0,
                     height: 2000.0,
-                    offset: None,
+                    offset: Some([600.0, 300.0]),
                 },
                 WallOpening {
                     width: 800.0,
@@ -1594,13 +1577,13 @@ mod tests {
     /// 大文字 'X' や前後の空白を許容すること。
     #[test]
     fn test_parse_openings_tolerates_whitespace_and_uppercase_x() {
-        let openings = parse_openings("  1000 X 2000  ").unwrap();
+        let openings = parse_openings("  1000 X 2000 @ 600, 300 ").unwrap();
         assert_eq!(
             openings,
             vec![WallOpening {
                 width: 1000.0,
                 height: 2000.0,
-                offset: None
+                offset: Some([600.0, 300.0])
             }]
         );
     }
@@ -1615,19 +1598,22 @@ mod tests {
     /// 数値でない幅・高さはエラーになること。
     #[test]
     fn test_parse_openings_rejects_non_numeric() {
-        assert!(parse_openings("abcxdef").is_err());
+        assert!(parse_openings("abcxdef@600,300").is_err());
     }
 
     /// 幅・高さが 0 以下はエラーになること。
     #[test]
     fn test_parse_openings_rejects_non_positive_dims() {
-        assert!(parse_openings("0x2000").is_err());
-        assert!(parse_openings("1000x-5").is_err());
+        assert!(parse_openings("0x2000@600,300").is_err());
+        assert!(parse_openings("1000x-5@600,300").is_err());
     }
 
     /// 位置指定の書式が 'x,z' でない場合はエラーになること。
     #[test]
     fn test_parse_openings_rejects_malformed_offset() {
+        assert!(parse_openings("1000x2000")
+            .unwrap_err()
+            .contains("位置が未入力"));
         assert!(parse_openings("1000x2000@3000").is_err());
     }
 
@@ -1638,7 +1624,7 @@ mod tests {
             WallOpening {
                 width: 1000.0,
                 height: 2000.0,
-                offset: None,
+                offset: Some([600.0, 300.0]),
             },
             WallOpening {
                 width: 800.0,

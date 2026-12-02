@@ -128,11 +128,11 @@ fn fixture() -> App {
         model.add_enclosed_wall_plate_from_nodes(
             &boundary,
             WallPlate {
+                opening_height_uses_beam_tops: false,
                 id: WallPlateId(0),
                 dl_support: Some(sepika_core::model::WallDlSupport::LowerBeam),
                 self_weight_shares: vec![],
                 section: Some(SectionId(section)),
-                opening_area: 0.0,
                 opening_weight: 0.0,
                 openings: vec![],
                 loads: vec![],

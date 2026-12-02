@@ -721,72 +721,8 @@ fn test_build_behavior_brace_uses_full_truss_stiffness() {
 fn test_build_behavior_wall_opening_reduces_shear_stiffness() {
     use sepika_core::model::WallAttr;
 
-    let make_node = |id: u32, coord: [f64; 3]| Node {
-        id: NodeId(id),
-        coord,
-        restraint: Dof6Mask::FREE,
-        mass: None,
-        story: None,
-        support_spring: None,
-    };
-    let mut model = Model {
-        nodes: vec![
-            make_node(0, [0.0, 0.0, 0.0]),
-            make_node(1, [4000.0, 0.0, 0.0]),
-            make_node(2, [4000.0, 0.0, 3000.0]),
-            make_node(3, [0.0, 0.0, 3000.0]),
-        ],
-        sections: vec![Section {
-            frame_use: None,
-            id: SectionId(0),
-            name: "wall".into(),
-            area: 150.0 * 1000.0,
-            iy: 1.0e9,
-            iz: 1.0e9,
-            j: 1.0e9,
-            depth: 1000.0,
-            width: 150.0,
-            as_y: 125_000.0,
-            as_z: 125_000.0,
-            floor: None,
-            panel_thickness: None,
-            thickness: Some(150.0),
-            shape: None,
-            material: Some(MaterialId(0)),
-            rebar_material: None,
-            shear_rebar_material: None,
-            property_basis: Default::default(),
-        }],
-        materials: vec![Material {
-            strength_factor: None,
-            concrete_class: Default::default(),
-            id: MaterialId(0),
-            name: "FC24".into(),
-            category: MaterialCategory::Concrete,
-            young: 23000.0,
-            poisson: 0.2,
-            density: 0.0,
-            shear: None,
-            fc: Some(24.0),
-            fy: None,
-        }],
-        ..Default::default()
-    };
-    let wall = ElementData {
-        id: ElemId(0),
-        kind: ElementKind::Wall,
-        nodes: smallvec::smallvec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
-        section: Some(SectionId(0)),
-        local_axis: LocalAxis {
-            ref_vector: [0.0, 1.0, 0.0],
-        },
-        end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-        force_regime: ForceRegime::default(),
-        rigid_zone: Default::default(),
-        end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-        plastic_zone: None,
-        spring: None,
-    };
+    let mut model = wall_side_column_factory_model();
+    let wall = model.elements[2].clone();
 
     let shear_pattern = |k: &crate::behavior::LocalMat| -> f64 {
         let mut u = [0.0; 24];
@@ -813,17 +749,20 @@ fn test_build_behavior_wall_opening_reduces_shear_stiffness() {
         s
     };
 
-    model.elements.push(wall.clone());
     let b_no = build_behavior(&wall, &model);
     let ctx = crate::behavior::Ctx { model: &model };
     let k_no = b_no.tangent_stiffness(&ctx);
 
     model.wall_attrs.push(WallAttr {
-        elem: ElemId(0),
-        opening_area: 1.2e6,
+        elem: wall.id,
+        opening_area: 0.0,
         opening_weight: 0.0,
         slit: Default::default(),
-        openings: vec![],
+        openings: vec![sepika_core::model::WallOpening {
+            width: 1500.0,
+            height: 800.0,
+            offset: Some([400.0, 500.0]),
+        }],
         finish_intensity: 0.0,
     });
     let b_open = build_behavior(&wall, &model);
@@ -831,8 +770,8 @@ fn test_build_behavior_wall_opening_reduces_shear_stiffness() {
     let k_open = b_open.tangent_stiffness(&ctx2);
 
     model.wall_attrs[0] = WallAttr {
-        elem: ElemId(0),
-        opening_area: 1.0,
+        elem: wall.id,
+        opening_area: 0.0,
         opening_weight: 0.0,
         slit: Default::default(),
         finish_intensity: 0.0,
@@ -840,7 +779,7 @@ fn test_build_behavior_wall_opening_reduces_shear_stiffness() {
             sepika_core::model::WallOpening {
                 width: 1000.0,
                 height: 800.0,
-                offset: Some([0.0, 500.0]),
+                offset: Some([400.0, 500.0]),
             },
             sepika_core::model::WallOpening {
                 width: 500.0,
@@ -849,12 +788,13 @@ fn test_build_behavior_wall_opening_reduces_shear_stiffness() {
             },
         ],
     };
+    model.multi_opening_mode = sepika_core::model::MultiOpeningMode::Equivalent;
     let b_dims = build_behavior(&wall, &model);
     let ctx3 = crate::behavior::Ctx { model: &model };
     let k_dims = b_dims.tangent_stiffness(&ctx3);
     assert!(
         (shear_pattern(&k_dims) - shear_pattern(&k_open)).abs() < 1e-6,
-        "個別開口(Σ1.2e6)と面積のみ(1.2e6)の低減が一致しない: {} vs {}",
+        "個別開口2つの等価開口と同寸の単一開口の低減が一致しない: {} vs {}",
         shear_pattern(&k_dims),
         shear_pattern(&k_open)
     );
@@ -1542,7 +1482,7 @@ fn zero_increment_concentrated_factory_keeps_equilibrium_tangent_force_and_histo
     assert_eq!(f.data, behavior.internal_force(&ctx).data);
 }
 
-pub(super) fn wall_side_column_factory_model() -> Model {
+pub(crate) fn wall_side_column_factory_model() -> Model {
     use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop, SectionShape};
     let mut model = elastic_wall_girder_model();
     let mut rebar = model.materials[0].clone();

@@ -612,11 +612,11 @@ fn preparation_rebuild_clears_generated_wall_selection_only() {
     app.core.model.add_enclosed_wall_plate_from_nodes(
         &boundary,
         WallPlate {
+            opening_height_uses_beam_tops: false,
             id: WallPlateId(0),
             section: Some(SectionId(0)),
             dl_support: None,
             self_weight_shares: Vec::new(),
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: Vec::new(),
             loads: Vec::new(),
@@ -9886,10 +9886,10 @@ fn wall_opening_edit_undo_and_preparation_refresh_independent_band_weight() {
     app.core.scoped.undo.run(
         &mut app.core.model,
         Box::new(sepika_edit::SetWallPlateAttrs {
+            opening_height_uses_beam_tops: p.opening_height_uses_beam_tops,
             id: p.id,
             dl_support: p.dl_support,
             self_weight_shares: p.self_weight_shares,
-            opening_area: p.opening_area,
             opening_weight: p.opening_weight,
             openings: vec![WallOpening {
                 width: 1000.0,
@@ -12181,6 +12181,7 @@ fn rc_cantilever_keep_torsion_matches_independent_displacements_and_support_bala
 fn multi_opening_mode_is_preserved_by_model_loading_and_preparation() {
     use sepika_core::model::MultiOpeningMode;
     for mode in [
+        MultiOpeningMode::DefaultEnvelope,
         MultiOpeningMode::Equivalent,
         MultiOpeningMode::Envelope,
         MultiOpeningMode::Auto,

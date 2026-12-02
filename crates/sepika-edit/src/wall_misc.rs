@@ -479,7 +479,6 @@ impl EditCommand for InsertWallPlate {
 pub struct AssignWallPlateToRegion {
     pub region: WallPlateAssignmentRegionId,
     pub section: Option<SectionId>,
-    pub opening_area: f64,
     pub opening_weight: f64,
 }
 
@@ -513,11 +512,11 @@ impl EditCommand for AssignWallPlateToRegion {
             region: self.region,
             assignment: sepika_core::model::PlateAssignment::Plate(new_id),
             plate: Some(sepika_core::model::WallPlate {
+                opening_height_uses_beam_tops: false,
                 dl_support: None,
                 self_weight_shares: Vec::new(),
                 id: new_id,
                 section: self.section,
-                opening_area: self.opening_area,
                 opening_weight: self.opening_weight,
                 openings: Vec::new(),
                 loads: vec![],
@@ -709,20 +708,13 @@ impl EditCommand for SetWallPlateSection {
     }
 }
 
-/// 壁版の属性（開口面積・個別開口・開口部重量・耐震スリット）を
+/// 壁版の属性（個別開口・開口部重量・耐震スリット等）を
 /// 一括変更する。逆操作は変更前の値への復元。存在しない `WallPlateId` は Noop。
-///
-/// 開口の 4 つの値をひとまとめにするのは、`openings`（個別開口）が非空のとき
-/// `opening_area` が無視されるという相互依存があるためである
-/// （[`sepika_core::model::WallPlate::total_opening_area`]）。別々のコマンドに
-/// 分けると、undo の途中に「個別開口だけ戻って面積が残る」という、利用者が
-/// 一度も入力していない組み合わせが現れうる。
-///
 pub struct SetWallPlateAttrs {
+    pub opening_height_uses_beam_tops: bool,
     pub dl_support: Option<sepika_core::model::WallDlSupport>,
     pub self_weight_shares: Vec<f64>,
     pub id: WallPlateId,
-    pub opening_area: f64,
     pub opening_weight: f64,
     pub openings: Vec<sepika_core::model::WallOpening>,
     /// 仕上げ・増打ち等の面荷重（`WallPlate::loads`）。
@@ -736,20 +728,25 @@ impl EditCommand for SetWallPlateAttrs {
         if idx >= model.wall_plates.len() || model.wall_plates[idx].id != self.id {
             return Box::new(Noop);
         }
+        for opening in &self.openings {
+            if let Err(reason) = opening.validate() {
+                return Box::new(RejectedEdit(reason.into()));
+            }
+        }
         let plate = &mut model.wall_plates[idx];
         let old = SetWallPlateAttrs {
+            opening_height_uses_beam_tops: plate.opening_height_uses_beam_tops,
             dl_support: plate.dl_support,
             self_weight_shares: plate.self_weight_shares.clone(),
             id: self.id,
-            opening_area: plate.opening_area,
             opening_weight: plate.opening_weight,
             openings: plate.openings.clone(),
             loads: plate.loads.clone(),
             slit: plate.slit,
         };
-        plate.opening_area = self.opening_area;
         plate.opening_weight = self.opening_weight;
         plate.openings = self.openings.clone();
+        plate.opening_height_uses_beam_tops = self.opening_height_uses_beam_tops;
         plate.loads = self.loads.clone();
         plate.slit = self.slit;
         plate.self_weight_shares = self.self_weight_shares.clone();

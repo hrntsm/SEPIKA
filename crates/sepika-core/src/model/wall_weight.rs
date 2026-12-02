@@ -177,7 +177,6 @@ impl Model {
     }
 
     fn wall_weight_inner(&self, plate: &WallPlate) -> Result<WallWeight, WallWeightError> {
-        scalar(plate.opening_area, false, "開口面積")?;
         scalar(plate.opening_weight, false, "開口部重量")?;
         for l in &plate.loads {
             scalar(l.value, false, "仕上げ・増打ち面荷重")?;
@@ -301,20 +300,9 @@ impl Model {
                 [r[0].min(z), r[1].max(z)]
             });
         scalar(gross, true, "躯体実面積")?;
-        let mut unknown = false;
-        let mut unknown_area = 0.0;
         for o in &plate.openings {
-            scalar(o.width, true, "開口幅")?;
-            scalar(o.height, true, "開口高さ")?;
-            scalar(o.width * o.height, true, "開口面積")?;
-            let Some([x, z]) = o.offset else {
-                unknown = true;
-                unknown_area += o.width * o.height;
-                continue;
-            };
-            if !x.is_finite() || !z.is_finite() {
-                return Err("開口位置が不正です".into());
-            }
+            o.validate()?;
+            let [x, z] = o.offset.ok_or("開口の左下位置を入力してください")?;
             let z = z + z_range[0];
             let r = vec![
                 [x, z],
@@ -330,18 +318,7 @@ impl Model {
             }
             region = region.overlay(&r, OverlayRule::Difference, FillRule::NonZero);
         }
-        if plate.openings.is_empty() && plate.opening_area > 0.0 {
-            unknown = true;
-            unknown_area = plate.opening_area;
-        }
-        if unknown && plate.openings.len() > 1 {
-            return Err("複数開口の位置不足により和集合総量が未算定です".into());
-        }
-        let known_area = shapes_area(&region);
-        let net = known_area - unknown_area;
-        if net < 0.0 || !net.is_finite() {
-            return Err("開口面積が躯体実面積を超えています".into());
-        }
+        let net = shapes_area(&region);
         let (design, physical) = match (
             self.wall_plate_section(plate),
             self.wall_plate_material(plate),
@@ -408,13 +385,6 @@ impl Model {
         ] {
             scalar(v, false, "壁重量総量")?;
         }
-        let mut reasons = Vec::new();
-        if unknown {
-            reasons.push("開口位置が未設定");
-        }
-        if plate.opening_weight > 0.0 {
-            reasons.push("開口部重量の位置・分布が未設定");
-        }
         Ok(WallWeight {
             plate: plate.id,
             totals,
@@ -423,7 +393,8 @@ impl Model {
             physical_body_n: physical * net,
             finish_n: finish * net,
             opening_n: plate.opening_weight,
-            partition_issue: (!reasons.is_empty()).then(|| reasons.join("、")),
+            partition_issue: (plate.opening_weight > 0.0)
+                .then(|| "開口部重量の位置・分布が未設定".to_string()),
             z_range_mm: clear_z_range,
             region,
             intensity,

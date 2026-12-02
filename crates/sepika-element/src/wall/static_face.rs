@@ -50,7 +50,7 @@ impl StaticWallFace {
         if model
             .wall_attrs
             .iter()
-            .any(|a| a.elem == wall.id && a.total_opening_area_for(model.multi_opening_mode) != 0.0)
+            .any(|a| a.elem == wall.id && a.total_opening_area() != 0.0)
         {
             return Err(fail("開口壁は未対応です"));
         }

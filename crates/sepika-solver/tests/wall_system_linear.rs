@@ -107,6 +107,171 @@ fn direct_wall_solves_reject_invalid_wall_attributes() {
 }
 
 #[test]
+fn diagonal_opening_pair_changes_static_displacement_at_horizontal_gap_boundary() {
+    let solve = |mode, openings| {
+        let mut model = fixture(ElementKind::Beam, Dof::Ux, 100_000.0);
+        model.multi_opening_mode = mode;
+        model.wall_attrs = vec![WallAttr {
+            elem: ElemId(4),
+            opening_area: 0.0,
+            opening_weight: 0.0,
+            slit: Default::default(),
+            openings,
+            finish_intensity: 0.0,
+        }];
+        let expanded = opening_audit_plate_expansion(&model);
+        assert!(wall_is_seismic(&expanded.elements[4], &expanded));
+        linear_static_once(&expanded, LoadCaseId(0)).unwrap().disp[2][0]
+    };
+    let opening = |width, height, x, z| WallOpening {
+        width,
+        height,
+        offset: Some([x, z]),
+    };
+    let pair = |right_x_mm| {
+        vec![
+            opening(300.0, 350.0, 500.0, 700.0),
+            opening(300.0, 350.0, right_x_mm, 1150.0),
+        ]
+    };
+    let enveloped = solve(
+        MultiOpeningMode::Equivalent,
+        vec![opening(1799.0, 800.0, 500.0, 700.0)],
+    );
+    let auto_enveloped = solve(MultiOpeningMode::Auto, pair(1999.0));
+    let equivalent = solve(MultiOpeningMode::Equivalent, pair(2000.0));
+    let auto_equivalent = solve(MultiOpeningMode::Auto, pair(2000.0));
+    close(auto_enveloped, enveloped, 1e-10);
+    close(auto_equivalent, equivalent, 1e-10);
+    assert!(auto_enveloped > auto_equivalent);
+}
+
+#[test]
+fn opening_wall_classification_uses_individual_openings_and_side_columns() {
+    let make_opening = |width, height, x, z| WallOpening {
+        width,
+        height,
+        offset: Some([x, z]),
+    };
+    let mut input = fixture(ElementKind::Beam, Dof::Ux, 100_000.0);
+    input.wall_attrs = vec![WallAttr {
+        elem: ElemId(4),
+        opening_area: 0.0,
+        opening_weight: 0.0,
+        slit: Default::default(),
+        openings: vec![make_opening(1600.0, 1200.0, 500.0, 500.0)],
+        finish_intensity: 0.0,
+    }];
+    let mut expanded = opening_audit_plate_expansion(&input);
+    let seismic = |model: &Model| wall_is_seismic(model.element(ElemId(4)).unwrap(), model);
+    assert!(seismic(&expanded));
+    expanded.wall_attrs[0].openings[0].width += 1.0;
+    assert!(!seismic(&expanded));
+
+    expanded.wall_attrs[0].openings = vec![make_opening(500.0, 2600.0, 900.0, 200.0)];
+    assert!(!seismic(&expanded));
+    expanded.wall_attrs[0].openings[0].height -= 1.0;
+    assert!(seismic(&expanded));
+
+    let openings = vec![
+        make_opening(300.0, 300.0, 900.0, 600.0),
+        make_opening(300.0, 300.0, 1400.0, 600.0),
+        make_opening(300.0, 300.0, 1900.0, 600.0),
+    ];
+    input.wall_attrs[0].openings = openings.clone();
+    let mut expanded = opening_audit_plate_expansion(&input);
+    assert!(!seismic(&expanded));
+    assert_eq!(expanded.wall_plates[0].openings, openings);
+    expanded.wall_attrs[0].openings.pop();
+    assert!(seismic(&expanded));
+    expanded.elements.retain(|element| element.id != ElemId(0));
+    assert!(!seismic(&expanded));
+}
+
+#[test]
+fn opening_reaching_the_offset_slab_and_upper_girder_is_misc_wall() {
+    let mut input = fixture(ElementKind::Beam, Dof::Ux, 100_000.0);
+    input.wall_attrs = vec![WallAttr {
+        elem: ElemId(4),
+        opening_area: 0.0,
+        opening_weight: 0.0,
+        slit: Default::default(),
+        openings: vec![WallOpening {
+            width: 500.0,
+            height: 2450.0,
+            offset: Some([900.0, 350.0]),
+        }],
+        finish_intensity: 0.0,
+    }];
+    let mut expanded = opening_audit_plate_expansion(&input);
+    assert!(wall_is_seismic(&expanded.elements[4], &expanded));
+    for (id, x) in [(4, 4000.0), (5, 0.0)] {
+        expanded.nodes.push(Node {
+            id: NodeId(id),
+            coord: [x, 3000.0, 0.0],
+            ..expanded.nodes[0].clone()
+        });
+    }
+    let section_id = sepika_core::ids::SectionId(3);
+    expanded
+        .sections
+        .push(SectionShape::RcSlab { thickness: 150.0 }.to_section(section_id, "床版".into()));
+    let slab = expanded.add_enclosed_slab_from_nodes(
+        &[NodeId(0), NodeId(1), NodeId(4), NodeId(5)],
+        SlabPlate {
+            section: Some(section_id),
+            ..Default::default()
+        },
+    );
+    expanded.slabs[slab.index()].reference_story = Some(expanded.stories[0].id);
+    expanded.slabs[slab.index()].vertical_eccentricity_mm = Some(350.0);
+    assert_eq!(
+        expanded.resolved_slab_placement(slab).unwrap().top_z_mm,
+        350.0
+    );
+
+    assert!(!wall_is_seismic(&expanded.elements[4], &expanded));
+    assert_eq!(
+        sepika_element::wall::misc_wall::misc_stiffness_wall_plates(&expanded),
+        vec![expanded.wall_plates[0].id]
+    );
+}
+
+#[test]
+fn beam_top_height_uses_the_wall_plates_setting() {
+    let mut input = fixture(ElementKind::Beam, Dof::Ux, 100_000.0);
+    input.wall_attrs = vec![WallAttr {
+        elem: ElemId(4),
+        opening_area: 0.0,
+        opening_weight: 0.0,
+        slit: Default::default(),
+        openings: vec![WallOpening {
+            width: 1600.0,
+            height: 1250.0,
+            offset: Some([500.0, 500.0]),
+        }],
+        finish_intensity: 0.0,
+    }];
+    let mut upper_girder = input.sections[1].clone();
+    upper_girder.id = sepika_core::ids::SectionId(3);
+    let Some(SectionShape::RcBeamRect { d, .. }) = &mut upper_girder.shape else {
+        panic!("上梁の断面はRC矩形梁");
+    };
+    *d = 800.0;
+    upper_girder.depth = 800.0;
+    input.sections.push(upper_girder);
+    input.elements[2].section = Some(sepika_core::ids::SectionId(3));
+    let mut expanded = opening_audit_plate_expansion(&input);
+    let geometry =
+        |model: &Model| rc_wall_opening_geometry(model.element(ElemId(4)).unwrap(), model).unwrap();
+    close(geometry(&expanded).wall_height_mm, 3000.0, 1e-9);
+    assert!(!wall_is_seismic(&expanded.elements[4], &expanded));
+    expanded.wall_plates[0].opening_height_uses_beam_tops = true;
+    close(geometry(&expanded).wall_height_mm, 3200.0, 1e-9);
+    assert!(wall_is_seismic(&expanded.elements[4], &expanded));
+}
+
+#[test]
 #[ignore = "Issue821の現行モデル監査。開口モデルの妥当性を保証する回帰試験ではない"]
 fn audit_rc_wall_opening_linear_response() {
     let opening = |width, height, x, z| WallOpening {
@@ -293,11 +458,11 @@ fn opening_audit_plate_expansion(direct: &Model) -> Model {
     let plate = input.add_enclosed_wall_plate_from_nodes(
         &boundary,
         WallPlate {
+            opening_height_uses_beam_tops: false,
             id: WallPlateId(0),
             section: wall.section,
             dl_support: Some(WallDlSupport::LowerBeam),
             self_weight_shares: Vec::new(),
-            opening_area: attr.opening_area,
             opening_weight: attr.opening_weight,
             openings: attr.openings,
             loads: Vec::new(),

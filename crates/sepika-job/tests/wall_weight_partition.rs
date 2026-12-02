@@ -550,11 +550,11 @@ fn fixture(top: f64) -> Model {
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         WallPlate {
+            opening_height_uses_beam_tops: false,
             id: WallPlateId(0),
             section: Some(SectionId(0)),
             self_weight_shares: vec![],
             dl_support: Some(WallDlSupport::HeightMidpoint),
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: vec![],
             loads: vec![],
@@ -697,38 +697,41 @@ fn complete_three_side_slit_overrides_dl_but_never_story_bands() {
     );
 }
 #[test]
-fn unknown_positions_keep_totals_and_block_required_partition() {
-    for kind in 0..3 {
-        let mut model = fixture(6000.0);
-        model.wall_plates[0].dl_support = Some(WallDlSupport::LowerBeam);
-        match kind {
-            0 => model.wall_plates[0].opening_area = 2e6,
-            1 => {
-                model.wall_plates[0].openings = vec![WallOpening {
-                    width: 2000.0,
-                    height: 1000.0,
-                    offset: None,
-                }]
-            }
-            _ => model.wall_plates[0].opening_weight = 5000.0,
-        }
-        let weight = model.wall_weight(&model.wall_plates[0]).unwrap();
-        close(
-            weight.totals.design_n,
-            if kind < 2 { 48000.0 } else { 62600.0 },
-        );
-        assert!(weight.partition_issue.is_some());
-        let e = generate_stories(&model, None).unwrap_err();
-        assert!(e.contains("壁版 0") && e.contains("未算定"), "{e}");
-        let auto = compute_gravity_auto_load_cases(&model).unwrap();
-        apply_auto_load_cases(&mut model, &auto.cases);
-        let dl = model.load_cases[0].id;
-        assert!(
-            generate_stories_with_synced_self_weight(&model, &[dl], MassMethod::LumpedOnly)
-                .is_err()
-        );
-        assert!(generate_stories_with_opts(&model, &[dl], false, MassMethod::LumpedOnly).is_ok());
-    }
+fn opening_weight_without_position_keeps_totals_and_blocks_required_partition() {
+    let mut model = fixture(6000.0);
+    model.wall_plates[0].dl_support = Some(WallDlSupport::LowerBeam);
+    model.wall_plates[0].opening_weight = 5000.0;
+
+    let weight = model.wall_weight(&model.wall_plates[0]).unwrap();
+    close(weight.totals.design_n, 62600.0);
+    assert!(weight.partition_issue.is_some());
+    let e = generate_stories(&model, None).unwrap_err();
+    assert!(e.contains("壁版 0") && e.contains("未算定"), "{e}");
+    let auto = compute_gravity_auto_load_cases(&model).unwrap();
+    apply_auto_load_cases(&mut model, &auto.cases);
+    let dl = model.load_cases[0].id;
+    assert!(
+        generate_stories_with_synced_self_weight(&model, &[dl], MassMethod::LumpedOnly).is_err()
+    );
+    assert!(generate_stories_with_opts(&model, &[dl], false, MassMethod::LumpedOnly).is_ok());
+}
+
+#[test]
+fn missing_opening_position_fails_weight_and_preparation() {
+    let mut model = fixture(6000.0);
+    model.wall_plates[0].openings = vec![WallOpening {
+        width: 2000.0,
+        height: 1000.0,
+        offset: None,
+    }];
+    assert!(model
+        .wall_weight(&model.wall_plates[0])
+        .unwrap_err()
+        .contains("左下位置"));
+    assert!(model
+        .validate_wall_plate_openings()
+        .unwrap_err()
+        .contains("壁版 ID 0 の開口 1"));
 }
 #[test]
 fn invalid_geometry_and_nonfinite_input_are_diagnostics() {
@@ -1242,7 +1245,6 @@ fn generated_wall_origin_preserves_plate_identity_and_deduplicates_assignments()
         );
         let mut native = expanded.clone();
         native.generated_wall_origins.clear();
-        native.wall_plates[0].opening_area = 1.0;
         native.wall_plates[0].openings.clear();
         let native_behavior = sepika_element::factory::build_behavior(elem, &native);
         let native_matrix =

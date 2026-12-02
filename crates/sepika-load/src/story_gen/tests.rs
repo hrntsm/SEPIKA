@@ -2436,11 +2436,11 @@ fn wall_model() -> Model {
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         WallPlate {
+            opening_height_uses_beam_tops: false,
             dl_support: Some(sepika_core::model::WallDlSupport::HeightMidpoint),
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
             section: Some(SectionId(0)),
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: Vec::new(),
             loads: vec![],
@@ -2823,22 +2823,30 @@ fn test_synced_self_weight_rejects_case_without_self_weight() {
 #[test]
 fn test_wall_opening_deduction_and_opening_weight() {
     let mut model = wall_model();
-    model.wall_plates[0].opening_area = 1_000_000.0;
+    model.wall_plates[0].openings = vec![sepika_core::model::WallOpening {
+        width: 1000.0,
+        height: 1000.0,
+        offset: Some([1000.0, 500.0]),
+    }];
     model.wall_plates[0].opening_weight = 5000.0;
     let weight = model.wall_weight(&model.wall_plates[0]).unwrap();
     let expected = 2.4e-9 * 150.0 * 11_000_000.0 * GRAVITY_MM_S2 + 5000.0;
     assert!((weight.totals.design_n - expected).abs() < 1e-6);
     let error = generate_stories(&model, None).unwrap_err();
-    assert!(error.contains("壁版 0") && error.contains("開口部重量") && error.contains("開口位置"));
+    assert!(error.contains("壁版 0") && error.contains("開口部重量"));
 }
 
 #[test]
 fn test_wall_opening_larger_than_body_is_rejected() {
     let mut model = wall_model();
-    model.wall_plates[0].opening_area = 24_000_000.0;
+    model.wall_plates[0].openings = vec![sepika_core::model::WallOpening {
+        width: 6000.0,
+        height: 4000.0,
+        offset: Some([0.0, 0.0]),
+    }];
     assert!(generate_stories(&model, None)
         .unwrap_err()
-        .contains("超えています"));
+        .contains("躯体実領域の外側"));
 }
 
 #[test]

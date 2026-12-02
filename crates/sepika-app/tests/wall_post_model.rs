@@ -218,11 +218,11 @@ fn wall_post_model() -> Model {
             .assign_enclosed_wall_plate_to_matching_region(
                 &nodes,
                 WallPlate {
+                    opening_height_uses_beam_tops: false,
                     dl_support: None,
                     self_weight_shares: Vec::new(),
                     id: WallPlateId(id),
                     section: Some(SectionId(2)),
-                    opening_area: 0.0,
                     opening_weight: 0.0,
                     openings: Vec::new(),
                     loads: vec![],

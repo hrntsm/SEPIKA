@@ -1624,11 +1624,11 @@ fn test_beam_new_misc_wall_wing_augments_column_inplane_stiffness() {
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         sepika_core::model::WallPlate {
+            opening_height_uses_beam_tops: false,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: sepika_core::ids::WallPlateId(0),
             section: Some(SectionId(1)),
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings,
             loads: vec![],
@@ -1834,11 +1834,11 @@ fn test_column_face_slit_drops_wing_wall_but_keeps_girder_strip() {
         model.add_enclosed_wall_plate_from_nodes(
             &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
             sepika_core::model::WallPlate {
+                opening_height_uses_beam_tops: false,
                 dl_support: None,
                 self_weight_shares: Vec::new(),
                 id: sepika_core::ids::WallPlateId(0),
                 section: Some(SectionId(1)),
-                opening_area: 0.0,
                 opening_weight: 0.0,
                 openings,
                 loads: vec![],
@@ -2942,11 +2942,11 @@ fn portal_with_wing_wall(col_depth: f64, beam_depth: f64, wall_thickness: f64) -
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(4), NodeId(5), NodeId(1)],
         sepika_core::model::WallPlate {
+            opening_height_uses_beam_tops: false,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: sepika_core::ids::WallPlateId(0),
             section: Some(SectionId(2)),
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: vec![],
             loads: vec![],
