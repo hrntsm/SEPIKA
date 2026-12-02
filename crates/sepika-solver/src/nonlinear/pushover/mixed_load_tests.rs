@@ -341,6 +341,9 @@ fn fixed_member_full_initial_load_matches_one_committed_trial_and_restores_on_fa
         &mut solver,
     )
     .unwrap_err();
+    let PushoverError::Analysis(error) = error else {
+        panic!("{error}");
+    };
     assert!(
         error.contains("長期荷重の初期載荷") && error.contains("1"),
         "{error}"
@@ -406,6 +409,9 @@ fn initial_newton_factor_failure_preserves_displacement_and_loaded_element_snaps
         &mut solver,
     )
     .unwrap_err();
+    let PushoverError::NonConvergence(error) = error else {
+        panic!("{error}");
+    };
     assert!(error.contains("長期荷重の初期載荷"), "{error}");
     assert_eq!(behaviors[0].serialize_checkpoint(), before);
     assert_eq!(displacement, [0.25]);

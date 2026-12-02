@@ -120,7 +120,7 @@ pub(super) fn tangent_singular_diagnosis(
     )
 }
 
-/// Newton 反復が収束しなかったときの原因切り分けメッセージ。
+/// 載荷の試行に失敗し、試行前の状態へ復元した後の接線剛性を示す。
 pub(super) fn nonconvergence_detail(
     model: &Model,
     dofmap: &DofMap,
@@ -133,9 +133,8 @@ pub(super) fn nonconvergence_detail(
         return tangent_singular_diagnosis(model, dofmap, reducer, k_red, phase);
     }
     format!(
-        "{phase}自体は分解できるため、剛性の特異性ではなく Newton 反復の非収束です。\
-         ステップ数を増やして増分を細かくする、終了目標（目標変位・目標層間変形角）を\
-         小さくする、部材の耐力・履歴則の設定を見直してください。"
+        "復元後の{phase}は分解できました。載荷試行中の釣合いを確認できませんでした。\
+         拘束条件・部材の耐力・履歴則・数値条件を確認してください。"
     )
 }
 

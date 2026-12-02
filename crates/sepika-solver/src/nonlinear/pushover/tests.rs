@@ -3550,10 +3550,23 @@ fn test_pushover_singular_tangent_reports_dof_diagnosis() {
     model.nodes[1].restraint = Dof6Mask::FREE;
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let err = pushover_analysis(&model, &dofmap, &reducer, SeismicDir::X, 10, 50.0)
-        .expect_err("特異なモデルは診断付きで停止する");
+    let err = pushover_analysis_recording_signed(
+        &model,
+        &dofmap,
+        &reducer,
+        SeismicDir::X,
+        PushoverSign::Positive,
+        10,
+        PushoverTarget::from_max_disp(50.0),
+        false,
+        DuctilityMethod::default(),
+    )
+    .expect_err("特異なモデルは診断付きで停止する");
+    let PushoverError::Analysis(err) = err else {
+        panic!("{err}");
+    };
     assert!(
-        err.contains("剛性がありません") && err.contains("節点 1"),
+        err.contains("初期接線剛性") && err.contains("剛性がありません") && err.contains("節点 1"),
         "自由度を名指しした診断になっていない: {err}"
     );
     assert!(
