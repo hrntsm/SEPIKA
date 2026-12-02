@@ -589,6 +589,56 @@ pub(super) fn two_story_model() -> Model {
     }
 }
 
+#[test]
+fn axial_zero_for_shear_requires_both_load_patterns_and_no_diaphragm_at_either_end() {
+    use super::rc_beam_shear::zero_axial_shear_beams;
+    use sepika_core::model::{FrameSectionUse, NodalLoad};
+    use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, RebarSize, StandardRebar};
+
+    let mut model = two_story_model();
+    model.elements.truncate(1);
+    model.elements[0].local_axis.ref_vector = [0.0, 0.0, 1.0];
+    model.nodes[0].coord = [0.0, 0.0, 3_000.0];
+    model.nodes[1].coord = [4_000.0, 0.0, 3_000.0];
+    model.nodes[2].coord = [0.0, 4_000.0, 3_000.0];
+    model.sections[0].frame_use = Some(FrameSectionUse::Girder);
+    model.sections[0].shape = Some(SectionShape::RcBeamRect {
+        b: 400.0,
+        d: 600.0,
+        rebar: RcBeamRebar {
+            main_dia: RebarSize::Standard(StandardRebar::D22),
+            top: vec![4],
+            bottom: vec![4],
+            cover: 40.0,
+            stirrup: BeamStirrup {
+                dia: RebarSize::Standard(StandardRebar::D10),
+                pitch: 100.0,
+                legs: 2,
+            },
+        },
+    });
+    let gravity = model.load_cases[0].clone();
+    let mut reference = gravity.clone();
+    reference.nodal.push(NodalLoad::manual(
+        NodeId(1),
+        [0.0, 1_000.0, 0.0, 0.0, 0.0, 0.0],
+    ));
+    assert!(zero_axial_shear_beams(&model, &gravity, &reference).contains(&ElemId(0)));
+
+    let mut axial_reference = reference.clone();
+    axial_reference.nodal[0].values[0] = 1_000.0;
+    assert!(zero_axial_shear_beams(&model, &gravity, &axial_reference).is_empty());
+
+    for end in [NodeId(0), NodeId(1)] {
+        model.constraints = vec![Constraint::rigid_diaphragm(
+            StoryId(1),
+            NodeId(2),
+            vec![end],
+        )];
+        assert!(zero_axial_shear_beams(&model, &gravity, &reference).is_empty());
+    }
+}
+
 fn hinge(elem: u32, pos: f64, level: HingeLevel) -> HingeEvent {
     HingeEvent {
         step: 0,

@@ -158,12 +158,6 @@ pub fn pushover_analysis_recording_signed(
         &gravity_terms,
         StrengthBasis::MaterialStrength,
     )?;
-    let mut behaviors = elements.build(&wall_capacities);
-    let backend = crate::common::tangent::tangent_solver_backend(&behaviors);
-    if matches!(backend, SolverBackend::DirectSparseLu) {
-        st.solver = make_solver(backend);
-    }
-
     let layers = model.layers();
     if layers.is_empty() {
         return Err("no stories defined".into());
@@ -185,6 +179,17 @@ pub fn pushover_analysis_recording_signed(
     }
     let physical_loads = PhysicalPushoverLoads::new(model, &gravity_terms, load_case)?;
     let gravity_case = physical_loads.gravity_case();
+    let zero_axial_shear_beams = super::rc_beam_shear::zero_axial_shear_beams(
+        model,
+        &gravity_case,
+        &physical_loads.reference,
+    );
+    let mut behaviors =
+        elements.build_with_zero_axial_rc_shear(&wall_capacities, &zero_axial_shear_beams);
+    let backend = crate::common::tangent::tangent_solver_backend(&behaviors);
+    if matches!(backend, SolverBackend::DirectSparseLu) {
+        st.solver = make_solver(backend);
+    }
     let has_gravity = !gravity_case.nodal.is_empty() || !gravity_case.member.is_empty();
     let (f0, gravity_member_loads) =
         prepare_nonlinear_loads(model, dofmap, &behaviors, &gravity_case)?;
@@ -232,6 +237,7 @@ pub fn pushover_analysis_recording_signed(
         physical_loads,
     );
     recorder.run.sign = sign;
+    recorder.zero_axial_shear_beams = zero_axial_shear_beams;
     let mut total_disp = vec![0.0; n_active];
     let n_steps = max_steps.clamp(1, 100);
     let dlambda = 1.0 / n_steps as f64;

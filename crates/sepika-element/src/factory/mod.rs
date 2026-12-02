@@ -12,7 +12,9 @@
 //! [`build_nonlinear_behavior`]）と再エクスポートを担う。
 
 use crate::behavior::ElementBehavior;
+use sepika_core::ids::ElemId;
 use sepika_core::model::{ElementData, ElementKind, Model};
+use std::collections::HashSet;
 
 mod hinge_view;
 mod input_check;
@@ -163,6 +165,7 @@ fn build_connected_fiber(
     basis: StrengthBasis,
     kind: AnalysisKind,
     wall_normal: Option<[f64; 3]>,
+    zero_axial_for_shear: bool,
 ) -> Box<dyn ElementBehavior> {
     let mut member = build_fiber(data, model, basis, kind);
     if let Some(normal) = wall_normal {
@@ -171,7 +174,7 @@ fn build_connected_fiber(
             .unwrap_or_else(|reason| panic!("部材 ID {} の壁側柱接続: {reason}", data.id.0));
         return Box::new(member);
     }
-    with_member_shear(Box::new(member), data, model, kind)
+    with_member_shear(Box::new(member), data, model, kind, zero_axial_for_shear)
 }
 
 fn with_member_shear(
@@ -179,9 +182,10 @@ fn with_member_shear(
     data: &ElementData,
     model: &Model,
     kind: AnalysisKind,
+    zero_axial_for_shear: bool,
 ) -> Box<dyn ElementBehavior> {
     if kind == AnalysisKind::Incremental {
-        crate::frame::shear::connect(member, data, model)
+        crate::frame::shear::connect(member, data, model, zero_axial_for_shear)
     } else {
         member
     }
@@ -254,7 +258,7 @@ pub fn build_nonlinear_behavior(
             panic!("{issue}");
         }
     }
-    build_nonlinear_element(data, model, basis, kind, wall_capacity, decision)
+    build_nonlinear_element(data, model, basis, kind, wall_capacity, decision, false)
 }
 
 /// 同一モデルで非線形の事前診断を通過した要素生成入力。
@@ -279,9 +283,15 @@ impl<'a> PreparedNonlinearElements<'a> {
     }
 
     /// モデルと同じ部材順で生成する。RC耐震壁の Qu は ID ごとに局所正負順 [N] で渡す。
-    pub fn build(
+    pub fn build(&self, wall_capacities: &[(ElemId, [f64; 2])]) -> Vec<Box<dyn ElementBehavior>> {
+        self.build_with_zero_axial_rc_shear(wall_capacities, &HashSet::new())
+    }
+
+    /// モデルの部材順に生成する。軸力ゼロを確認したRC梁のIDは、増分解析のせん断耐力評価に使う。
+    pub fn build_with_zero_axial_rc_shear(
         &self,
-        wall_capacities: &[(sepika_core::ids::ElemId, [f64; 2])],
+        wall_capacities: &[(ElemId, [f64; 2])],
+        zero_axial_beams: &HashSet<ElemId>,
     ) -> Vec<Box<dyn ElementBehavior>> {
         self.model
             .elements
@@ -292,7 +302,15 @@ impl<'a> PreparedNonlinearElements<'a> {
                     .iter()
                     .find(|(id, _)| *id == data.id)
                     .map(|(_, q)| *q);
-                build_nonlinear_element(data, self.model, self.basis, self.kind, qu, *decision)
+                build_nonlinear_element(
+                    data,
+                    self.model,
+                    self.basis,
+                    self.kind,
+                    qu,
+                    *decision,
+                    zero_axial_beams.contains(&data.id),
+                )
             })
             .collect()
     }
@@ -305,6 +323,7 @@ fn build_nonlinear_element(
     kind: AnalysisKind,
     wall_capacity: Option<[f64; 2]>,
     decision: Option<input_check::FrameDecision>,
+    zero_axial_for_shear: bool,
 ) -> Box<dyn ElementBehavior> {
     if decision.is_some_and(|d| d.method == FrameAnalysisMethod::Elastic) {
         return build_behavior(data, model);
@@ -338,11 +357,16 @@ fn build_nonlinear_element(
                     } else {
                         beam
                     };
-                    with_member_shear(Box::new(beam), data, model, kind)
+                    with_member_shear(Box::new(beam), data, model, kind, zero_axial_for_shear)
                 }
-                FrameAnalysisMethod::Fiber => {
-                    build_connected_fiber(data, model, basis, kind, decision.wall_normal)
-                }
+                FrameAnalysisMethod::Fiber => build_connected_fiber(
+                    data,
+                    model,
+                    basis,
+                    kind,
+                    decision.wall_normal,
+                    zero_axial_for_shear,
+                ),
                 _ => unreachable!(),
             };
             with_panel_offset(inner, data, model)

@@ -396,7 +396,7 @@ pub(super) fn record_member_shear(
     }
 }
 
-fn record_shear_diagnostic(
+pub(super) fn record_shear_diagnostic(
     diagnostics: &mut Vec<MemberShearDiagnostic>,
     elem: ElemId,
     step: u32,

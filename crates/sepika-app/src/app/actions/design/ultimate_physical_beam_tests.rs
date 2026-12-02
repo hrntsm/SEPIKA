@@ -157,6 +157,74 @@ fn whole_beam_recovery_finds_the_curve_peak_under_uniform_load() {
     assert_beam(&mut loaded, 1, expected);
 }
 
+#[test]
+fn isolated_rc_beam_without_axial_load_can_be_adopted_after_initial_gravity() {
+    let mut app = adopted(model(false));
+    let run = stored_run(&mut app);
+    for step in [0, 1] {
+        assert_eq!(run.shear_design_unavailable_at(step), None);
+        let member = run.confirmed_history.as_ref().unwrap()[step as usize]
+            .members
+            .iter()
+            .find(|member| member.elem == ElemId(1))
+            .unwrap();
+        let actions = member.rc_beam_ultimate_shear.unwrap().unwrap();
+        assert_eq!(actions.axial_range_n, [0.0; 2]);
+        close(actions.max_mq[0].0, 80e6);
+        close(actions.max_mq[0].1, 60e3);
+    }
+    let checks = app.compute_ultimate_checks().unwrap();
+    let beam = checks.iter().find(|row| row.elem == ElemId(1)).unwrap();
+    assert!(beam.ok, "{beam:?}");
+    close(beam.qmu, 60e3);
+}
+
+#[test]
+fn actual_axial_load_on_rc_beam_keeps_the_shear_adoption_restriction() {
+    let mut input = model(false);
+    input.load_cases[0].nodal.push(NodalLoad::manual(
+        NodeId(3),
+        [-1_000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    ));
+    let mut app = pushed(input);
+    let run = stored_run(&mut app);
+    let first = &run.confirmed_history.as_ref().unwrap()[0];
+    let beam = first
+        .members
+        .iter()
+        .find(|member| member.elem == ElemId(1))
+        .unwrap();
+    close(beam.axial, 1_000.0);
+    let reason = run.shear_design_unavailable_at(1).unwrap();
+    assert!(reason.contains("RC梁に軸力が作用"), "{reason}");
+}
+
+#[test]
+fn shear_capacity_reached_by_an_axially_free_rc_beam_prevents_adoption() {
+    let mut input = model(false);
+    input.load_cases[0].member = [100.0, 3_900.0]
+        .map(|a| {
+            MemberLoad::manual(
+                ElemId(1),
+                [0.0, 0.0, -1.0],
+                MemberLoadKind::Point { a, p: 800_000.0 },
+            )
+        })
+        .to_vec();
+    let mut app = pushed(input);
+    let run = stored_run(&mut app);
+    let event = run
+        .shear_yields
+        .iter()
+        .find(|event| event.elem == ElemId(1))
+        .unwrap();
+    let detail = event.detail.unwrap();
+    assert!(detail.is_rc);
+    close(detail.shear_n[0].abs(), 800e3);
+    let reason = run.shear_design_unavailable_at(event.step + 1).unwrap();
+    assert!(reason.contains("終局せん断耐力Quに到達"), "{reason}");
+}
+
 fn reference_checks(app: &mut App) -> Vec<UltimateCheck> {
     use sepika_design_jp::ultimate::{collect_rc_ultimate_checks, UltimateShearOptions};
     let members = &stored_run(app).confirmed_history.as_ref().unwrap()[1].members;

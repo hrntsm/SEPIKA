@@ -308,6 +308,7 @@ fn concentrated_member_loads_between_flexible_ends_can_govern_with_zero_end_shea
         length_mm: 400.0,
         rigid_mm: [0.0, 0.0],
         hardening: [100.0, 100.0],
+        zero_axial_for_shear: false,
     };
     let q = (300.0 - 2.0 * 16.0) * 8.0 * 235.0 / 3.0_f64.sqrt();
     let loads = [[100.0, q], [200.0, -2.0 * q], [300.0, q]].map(|[a, p]| MemberLoad {

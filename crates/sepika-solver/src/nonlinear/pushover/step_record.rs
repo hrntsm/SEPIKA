@@ -4,16 +4,21 @@
 use super::ductility::{compute_ductility_refs, update_ductility, DuctilityRef, DuctilityTracker};
 use super::hinge::{compute_hinge_thresholds, track_hinges, HingeThreshold};
 use super::member_response::record_member_step;
+use super::rc_beam_shear::{axial_residual_tolerance_n, zero_axial_residual_issue};
 use super::response::{compute_story_drift, get_roof_disp, max_story_drift_angle};
-use super::shear_yield::{record_member_shear, track_shear_yield, ShearThreshold};
+use super::shear_yield::{
+    record_member_shear, record_shear_diagnostic, track_shear_yield, ShearThreshold,
+};
 use super::types::{
     CapacityPoint, DuctilityMethod, HingeEvent, MemberShearDiagnostic, MemberStepState,
     PushoverStep, ShearYieldEvent,
 };
 use crate::statics::analysis::SeismicDir;
 use sepika_core::dof::DofMap;
+use sepika_core::ids::ElemId;
 use sepika_core::model::Model;
 use sepika_element::behavior::ElementBehavior;
+use std::collections::HashSet;
 
 /// 1 ステップを記録した結果のうち、呼び出し側が制御判断に使う値。
 ///
@@ -54,6 +59,7 @@ pub(super) struct StepRecorder<'a> {
     hinges: Vec<HingeEvent>,
     shear_yields: Vec<ShearYieldEvent>,
     shear_diagnostics: Vec<MemberShearDiagnostic>,
+    pub(super) zero_axial_shear_beams: HashSet<ElemId>,
     member_history_steps: Vec<Vec<MemberStepState>>,
     wall_history: Vec<super::wall_response::WallStepResponse>,
     pub(super) run: super::wall_response::WallRunIdentity,
@@ -101,6 +107,7 @@ impl<'a> StepRecorder<'a> {
             hinges: Vec::new(),
             shear_yields: Vec::new(),
             shear_diagnostics: Vec::new(),
+            zero_axial_shear_beams: HashSet::new(),
             member_history_steps: Vec::new(),
             wall_history: Vec::new(),
             run,
@@ -222,6 +229,26 @@ impl<'a> StepRecorder<'a> {
             self.step_no,
             &mut self.shear_yields,
         );
+        let axial_tolerance_n = axial_residual_tolerance_n(force_scale);
+        for (elem, behavior) in model.elements.iter().zip(behaviors) {
+            if self.zero_axial_shear_beams.contains(&elem.id)
+                && behavior
+                    .member_shear_status()
+                    .is_some_and(|status| status.is_rc)
+            {
+                let response = responses.get(elem.id.index()).and_then(Option::as_ref);
+                if let Some(reason) = zero_axial_residual_issue(response, axial_tolerance_n) {
+                    record_shear_diagnostic(
+                        &mut self.shear_diagnostics,
+                        elem.id,
+                        self.step_no,
+                        None,
+                        true,
+                        &reason,
+                    );
+                }
+            }
+        }
         record_member_shear(
             model,
             behaviors,

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::member_response::RcShearFaceGeometry;
 use sepika_core::dof::Dof;
@@ -32,6 +32,27 @@ impl BeamPart<'_> {
             .node(self.elem.nodes[side])
             .filter(|node| node.coord == self.ends[side] && !has_end_eccentricity(self.elem, side))
     }
+}
+
+fn isolated_end_nodes<'a>(
+    model: &'a Model,
+    geometry: &RcShearFaceGeometry,
+    elem: &ElementData,
+) -> Option<[&'a Node; 2]> {
+    let [i, j] = elem.nodes.as_slice() else {
+        return None;
+    };
+    let nodes = [model.node(*i)?, model.node(*j)?];
+    (nodes.iter().all(|node| {
+        !geometry.other_connections.contains(&node.id)
+            && !geometry.diaphragm_nodes.contains(&node.id)
+            && geometry
+                .frame
+                .elements_at(model, node.id)
+                .all(|other| other.id == elem.id)
+    }) && !has_end_eccentricity(elem, 0)
+        && !has_end_eccentricity(elem, 1))
+    .then_some(nodes)
 }
 
 pub(super) struct BeamShearStep {
@@ -69,12 +90,27 @@ impl BeamShearStep {
         Self {
             nodal,
             member,
-            tolerance_n: crate::common::newton::STATIC_NEWTON.tol * force_scale,
+            tolerance_n: axial_residual_tolerance_n(force_scale),
         }
     }
 
     fn member_loads(&self, elem: ElemId) -> &[MemberForceLocation] {
         self.member.get(&elem).map_or(&[], Vec::as_slice)
+    }
+
+    fn has_member_component(&self, elem: ElemId, frame: &LocalFrame, axis: usize) -> bool {
+        self.member_loads(elem)
+            .iter()
+            .any(|load| member_load_direction_in_frame(load.direction, frame)[axis] != 0.0)
+    }
+
+    fn has_zero_axial_force(&self, elem: ElemId, frame: &LocalFrame, nodes: [&Node; 2]) -> bool {
+        let axial = frame.rot[0];
+        !self.has_member_component(elem, frame, 0)
+            && nodes.into_iter().any(|node| {
+                axial_direction_free(node, axial)
+                    && !has_axis_component(self.nodal.get(&node.id), axial)
+            })
     }
 
     fn verify_zero_axial_loads(&self, model: &Model, part: &BeamPart<'_>) -> Result<(), Issue> {
@@ -127,34 +163,11 @@ impl BeamShearStep {
         if !(axial_needed || weak_needed) || !self.tolerance_n.is_finite() {
             return Ok(());
         }
-        let nodes = [
-            model.node(part.elem.nodes[0]).ok_or(Issue::Geometry)?,
-            model.node(part.elem.nodes[1]).ok_or(Issue::Geometry)?,
-        ];
-        if nodes.iter().any(|node| {
-            geometry.other_connections.contains(&node.id)
-                || geometry.diaphragm_nodes.contains(&node.id)
-                || geometry
-                    .frame
-                    .elements_at(model, node.id)
-                    .any(|elem| elem.id != part.elem.id)
-        }) || has_end_eccentricity(part.elem, 0)
-            || has_end_eccentricity(part.elem, 1)
-        {
+        let Some(nodes) = isolated_end_nodes(model, geometry, part.elem) else {
             return Ok(());
-        }
-        let [ex, ey, ez] = axes;
-        let no_member_component = |axis: usize| {
-            !self
-                .member_loads(part.elem.id)
-                .iter()
-                .any(|load| member_load_direction_in_frame(load.direction, part.frame)[axis] != 0.0)
         };
-        let no_axial_load_on_free_side = no_member_component(0)
-            && nodes.into_iter().any(|node| {
-                axial_direction_free(node, ex) && !has_axis_component(self.nodal.get(&node.id), ex)
-            });
-        if axial_needed && no_axial_load_on_free_side {
+        let [ex, ey, ez] = axes;
+        if axial_needed && self.has_zero_axial_force(part.elem.id, part.frame, nodes) {
             if !actions
                 .axial_range_n
                 .iter()
@@ -171,7 +184,7 @@ impl BeamShearStep {
         };
         // 弱軸とねじりを完全拘束した節点では、拘束方向の節点荷重は直接反力となる。
         if weak_needed
-            && no_member_component(2)
+            && !self.has_member_component(part.elem.id, part.frame, 2)
             && nodes.iter().all(|node| {
                 fixed(node, TRANSLATION, ez)
                     && fixed(node, ROTATION, ey)
@@ -187,6 +200,56 @@ impl BeamShearStep {
         }
         Ok(())
     }
+}
+
+pub(super) fn zero_axial_shear_beams(
+    model: &Model,
+    gravity: &LoadCase,
+    reference: &LoadCase,
+) -> HashSet<ElemId> {
+    let geometry = RcShearFaceGeometry::new(model);
+    let loads = [gravity, reference].map(|case| BeamShearStep::new(case, 1.0));
+    model
+        .elements
+        .iter()
+        .filter_map(|elem| {
+            beam_section(model, elem)?;
+            let nodes = isolated_end_nodes(model, &geometry, elem)?;
+            let [i, j] = model.primary_frame_axis_end_positions(elem).ok()??;
+            let frame = LocalFrame::from_nodes(i, j, elem.local_axis.ref_vector).ok()?;
+            loads
+                .iter()
+                .all(|case| case.has_zero_axial_force(elem.id, &frame, nodes))
+                .then_some(elem.id)
+        })
+        .collect()
+}
+
+pub(super) fn axial_residual_tolerance_n(force_scale: f64) -> f64 {
+    crate::common::newton::STATIC_NEWTON.tol * force_scale
+}
+
+pub(super) fn zero_axial_residual_issue(
+    response: Option<&LoadedFrameResponse>,
+    tolerance_n: f64,
+) -> Option<String> {
+    let Some(response) = response else {
+        return Some("軸力ゼロを確認したRC梁の断面力がありません".into());
+    };
+    let axial_at_ends = match response.section.inward_end_forces().axial {
+        Ok(axial) => axial,
+        Err(reason) => return Some(reason),
+    };
+    let axial_at_faces = [
+        response.flex_face_force_local[0],
+        response.flex_face_force_local[6],
+    ];
+    (!tolerance_n.is_finite()
+        || !axial_at_ends
+            .into_iter()
+            .chain(axial_at_faces)
+            .all(|n| n.abs() <= tolerance_n))
+    .then(|| "軸力ゼロを確認したRC梁の軸力残差が釣合いの許容差を超えています".into())
 }
 
 const TRANSLATION: [Dof; 3] = [Dof::Ux, Dof::Uy, Dof::Uz];

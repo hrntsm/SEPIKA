@@ -22,6 +22,7 @@ pub(crate) fn connect(
     inner: Box<dyn ElementBehavior>,
     data: &ElementData,
     model: &Model,
+    zero_axial_for_shear: bool,
 ) -> Box<dyn ElementBehavior> {
     let capacity = match ShearCapacity::from_model(model, data) {
         Ok(Some(capacity)) => capacity,
@@ -52,6 +53,7 @@ pub(crate) fn connect(
         });
     }
     let state = State::new(is_rc);
+    let zero_axial_for_shear = zero_axial_for_shear && is_rc && !capacity.uses_axial_force();
     Box::new(ShearMember {
         inner,
         mechanics: Ok(Mechanics {
@@ -60,6 +62,7 @@ pub(crate) fn connect(
             length_mm: beam.length,
             rigid_mm: [li, lj],
             hardening,
+            zero_axial_for_shear,
         }),
         committed: state.clone(),
         trial: state,
@@ -72,6 +75,7 @@ struct Mechanics {
     length_mm: f64,
     rigid_mm: [f64; 2],
     hardening: [f64; 2],
+    zero_axial_for_shear: bool,
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -355,12 +359,17 @@ impl Mechanics {
                 );
                 let cut = &cuts[end];
                 let face = face.with_point_loads(cut.as_ref().copied().unwrap_or([0.0; 3]));
-                let (assessed, issue) = self.assessed_face(face);
+                let (mut assessed, issue) = self.assessed_face(face);
                 trial.status.end_issues[end] = issue;
-                let status = cut
-                    .as_ref()
-                    .map_err(Clone::clone)
-                    .and_then(|_| self.end_status(assessed));
+                let status = cut.as_ref().map_err(Clone::clone).and_then(|_| {
+                    if self.zero_axial_for_shear {
+                        if !assessed.0[0].is_finite() {
+                            return Err("可撓端の軸力が非有限です".into());
+                        }
+                        assessed.0[0] = 0.0;
+                    }
+                    self.end_status(assessed)
+                });
                 let old_slip = [committed.slip_mm[2 * end], committed.slip_mm[2 * end + 1]];
                 let (target, derivative) = if status.is_ok() {
                     self.slip_increment(assessed, old_slip)?
@@ -473,7 +482,12 @@ impl Mechanics {
         end_weak_issue: bool,
         depth: u8,
     ) -> Result<(), String> {
-        let (shear, [min_axial, max_axial], moments) = span.bounds();
+        let (shear, axial, moments) = span.bounds();
+        let [min_axial, max_axial] = if self.zero_axial_for_shear {
+            [0.0; 2]
+        } else {
+            axial
+        };
         if !has_shear(shear, min_axial.abs().max(max_axial.abs())) {
             return Ok(());
         }
