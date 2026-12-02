@@ -2403,7 +2403,7 @@ fn time_history_linear_runs() {
     );
 }
 
-/// 鋼構造サンプルの120秒波形で、減衰末尾を含め非収束を生じない。
+/// 鋼構造サンプルの非線形時刻歴応答解析が120秒まで収束する。
 ///
 /// 実建物モデルで同定された収束不具合の条件はT形骨格未対応のため現在は完走検証できない。
 /// 有効な別モデルでも長期荷重初期化なし・dt=.05の長時間検証を維持する。
@@ -2432,19 +2432,16 @@ fn time_history_nonlinear_long_duration_has_no_false_non_convergence() {
     assert!(!th.applied_long_term);
     assert!((th.time.last().unwrap() - 120.0).abs() < 1e-9);
     assert!(th.peak_disp.iter().flatten().any(|v| v.abs() > 0.0));
-    assert_eq!(
-        th.non_converged_steps, 0,
-        "減衰しきった末尾で偽の非収束が出ている"
-    );
+    assert_eq!(th.non_converged_steps, 0);
     assert!(
         th.peak_disp.iter().flatten().all(|v| v.is_finite()),
         "ピーク変位に非有限値がある"
     );
 }
 
-/// 明示RC矩形フレームの減衰末尾で、ピーク力下限を欠く旧判定による偽非収束を検出する。
+/// RC矩形架構の非線形時刻歴応答解析が、入力加速度の振幅が小さくなった時間帯も収束する。
 #[test]
-fn rectangular_rc_decay_tail_has_no_false_non_convergence() {
+fn rectangular_rc_time_history_converges_as_ground_motion_decays() {
     // 標準D25では、かぶり50 mmで元の検証断面に近い梁の降伏モーメントとなる。
     let mut app = prepared_rectangular_rc_portal_with_beam_cover(50.0);
     app.core.analysis_cfg.th_dir = ThDir::X;
@@ -2452,11 +2449,11 @@ fn rectangular_rc_decay_tail_has_no_false_non_convergence() {
     app.core.analysis_cfg.th_apply_long_term = false;
     app.core.analysis_cfg.th_duration = 120.0;
     app.core.analysis_cfg.th_dt = 0.05;
-    // NewRCの圧縮強度時ひずみを超える加振では、減衰末尾の収束判定に到達しない。
+    // NewRCの圧縮強度時ひずみを超えると加振初期に解析が止まり、入力加速度が小さい時間帯を検証できない。
     app.core.analysis_cfg.th_amp = 7500.0;
     app.core.analysis_cfg.th_period = 1.0;
     app.run_time_history_sample();
-    assert_no_error(&app, "RC矩形の減衰末尾回帰");
+    assert_no_error(&app, "RC矩形架構の非線形時刻歴応答解析");
     let th = app
         .core
         .scoped
@@ -2470,7 +2467,7 @@ fn rectangular_rc_decay_tail_has_no_false_non_convergence() {
     assert!(!th.applied_long_term);
     assert_eq!(th.time.len(), 2401);
     assert!((th.time.last().unwrap() - 120.0).abs() < 1e-9);
-    assert_eq!(th.non_converged_steps, 0, "減衰末尾で偽の非収束が出ている");
+    assert_eq!(th.non_converged_steps, 0);
     assert!(th.peak_disp.iter().flatten().all(|v| v.is_finite()));
     assert!(th.peak_disp.iter().flatten().any(|v| v.abs() > 0.0));
 }
