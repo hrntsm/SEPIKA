@@ -8178,13 +8178,13 @@ fn xyz_offset_length_edit_preserves_manual_load_extent_intent_and_undo() {
         original.load_cases[0].member[1]
     );
     let edited = model.clone();
-    assert!(!stack.run(
-        &mut model,
-        Box::new(crate::SetMemberEndOffsets {
-            member: SupportMemberId::Primary(ElemId(0)),
-            value: [[0.0; 3], [-200.0, 0.0, 0.0]]
-        })
-    ));
+    let shortening = crate::SetMemberEndOffsets {
+        member: SupportMemberId::Primary(ElemId(0)),
+        value: [[0.0; 3], [-200.0, 0.0, 0.0]],
+    };
+    assert!(shortening.apply(&mut model).rejection().is_some());
+    assert!(model.eq_ignoring_dofmap(&edited));
+    assert!(!stack.run(&mut model, Box::new(shortening)));
     assert!(model.eq_ignoring_dofmap(&edited));
     stack.undo(&mut model);
     assert!(model.eq_ignoring_dofmap(&original));
