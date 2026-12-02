@@ -51,7 +51,7 @@ impl LoadedFrameSection {
     }
 
     /// 実材軸i端からの距離と実材軸長［mm］を指定し、区間内の各断面力の最小・最大を返す。
-    /// 成分順は N, Qy, Qz, Mx, My, Mz［N, N·mm］。内点の集中荷重は左右、外端は区間内側を用いる。
+    /// 成分順は N, Qy, Qz, Mx, My, Mz［N, N·mm］。集中荷重点では部材が存在する各側を含む。
     /// 回復座標・荷重境界・断面力を確認できないときはエラー。
     pub fn section_force_ranges_mm(
         &self,
@@ -76,15 +76,7 @@ impl LoadedFrameSection {
         let mut distributed = [vec![], vec![], vec![]];
         for load in &self.map.loads {
             let edges = match load.kind {
-                MemberLoadKind::Point { a, p } if p != 0.0 => {
-                    if [lo, hi]
-                        .into_iter()
-                        .any(|x| a != x && (a - x).abs() <= tol_mm)
-                    {
-                        return Err("評価区間端と近接した集中荷重の位置関係を区別できません".into());
-                    }
-                    [a, a]
-                }
+                MemberLoadKind::Point { a, p } if p != 0.0 => [a, a],
                 MemberLoadKind::Distributed { a, b, w1, w2 } if w1 != 0.0 || w2 != 0.0 => {
                     for (spans, comp) in distributed.iter_mut().zip(resolve(load, self.frame())) {
                         if let Some(Comp::Dist { a, b, w1, w2 }) = comp {
@@ -110,6 +102,12 @@ impl LoadedFrameSection {
             }
             Ok(())
         };
+        if lo > 0.0 && self.has_point_load_at(lo) {
+            include(self.at_mm(lo)?)?;
+        }
+        if hi < stored_mm && self.has_point_load_at(hi) {
+            include(self.forces_at_mm(hi, true))?;
+        }
         for limits in breaks.windows(2) {
             let a = limits[0];
             let b = limits[1];
@@ -120,9 +118,6 @@ impl LoadedFrameSection {
             }
             include(start)?;
             include(self.at_mm(b)?)?;
-            if a.midpoint(b) == a || a.midpoint(b) == b {
-                return Err("近接した荷重境界を丸め誤差から区別できません".into());
-            }
             for (axis, spans) in distributed.iter().enumerate() {
                 let [w_a, w_b] = spans
                     .iter()
@@ -135,6 +130,10 @@ impl LoadedFrameSection {
                     });
                 let linear = width_mm * w_a;
                 let quadratic = width_mm * (0.5 * w_b - 0.5 * w_a);
+                if (linear != 0.0 || quadratic != 0.0) && (a.midpoint(b) == a || a.midpoint(b) == b)
+                {
+                    return Err("分布荷重区間の内部の極値を確認できません".into());
+                }
                 if ![linear, quadratic].into_iter().all(f64::is_finite) {
                     return Err("荷重区間の断面力の係数が非有限です".into());
                 }
@@ -199,7 +198,7 @@ mod tests {
     }
 
     #[test]
-    fn point_load_at_inner_boundary_retains_two_sides_but_outer_faces_keep_only_the_inside() {
+    fn point_load_inside_member_retains_two_sides_at_end_of_evaluation_range() {
         let response = section(
             1_000.0,
             30.0,
@@ -221,17 +220,26 @@ mod tests {
             response
                 .section_force_ranges_mm([0.0, 500.0], 1_000.0)
                 .unwrap()[1],
-            [-10.0; 2]
+            [-10.0, 40.0]
         );
         assert_eq!(
             response
                 .section_force_ranges_mm([500.0, 1_000.0], 1_000.0)
                 .unwrap()[1],
+            [-10.0, 40.0]
+        );
+        assert_eq!(
+            response
+                .section_force_ranges_mm([500.0_f64.next_up(), 1_000.0], 1_000.0)
+                .unwrap()[1],
             [40.0; 2]
         );
-        assert!(response
-            .section_force_ranges_mm([500.0 + 1e-12, 1_000.0], 1_000.0)
-            .is_err());
+        assert_eq!(
+            response
+                .section_force_ranges_mm([500.0_f64.next_down(), 1_000.0], 1_000.0)
+                .unwrap()[1],
+            [-10.0, 40.0]
+        );
     }
 
     #[test]

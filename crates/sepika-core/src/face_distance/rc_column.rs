@@ -14,8 +14,6 @@ pub struct RcColumnGirderFace {
     pub position_mm: f64,
     /// 柱の実材軸長 [mm]。
     pub length_mm: f64,
-    /// 断面座標と同じ [mm] の集中荷重を、面上とみなせる場合はtrue。
-    pub position_exact: bool,
 }
 
 pub struct RcColumnGirderFaces {
@@ -108,19 +106,10 @@ pub fn rc_column_girder_faces(
         let declared_direction = span_exact.then_some(span_mm).or_else(|| {
             exact_axis.map(|axis| std::array::from_fn(|k| if k == axis { 1.0 } else { 0.0 }))
         });
-        let length_exact = exact_axis.is_some_and(|axis| {
-            let [origin, far] = reference_ends.map(|p| p[axis]);
-            let [offset_i, offset_j] = elem.end_offsets_mm.map(|p| p[axis]);
-            let (origin, origin_error) = sum_with_residual(origin, offset_i);
-            let (far, far_error) = sum_with_residual(far, offset_j);
-            let (_, difference_error) = sum_with_residual(far, -origin);
-            far_error == origin_error && difference_error == 0.0
-        }) || span_exact && exact_span_length(span_mm, length_mm);
         Ok::<_, String>((
             axes,
             length_mm,
             exact_axis,
-            length_exact,
             zero_normal_components,
             declared_direction,
         ))
@@ -136,7 +125,7 @@ pub fn rc_column_girder_faces(
         let mut face_at_joint: Option<FaceAtJoint> = None;
         for other in joint {
             let resolve = || {
-                let (axes, _, column_axis, _, zero_normal_components, declared_direction) =
+                let (axes, _, column_axis, zero_normal_components, declared_direction) =
                     axes_at_ends.as_ref().map_err(Clone::clone)?;
                 if model
                     .element_section(other)
@@ -229,7 +218,6 @@ pub fn rc_column_girder_faces(
                         normal,
                         offset_mm: beam.end_offsets_mm[beam_side],
                         exact_axis,
-                        normal_verified: normal_is_parallel == Some(true),
                         zero_normal_components: *zero_normal_components,
                         normal_input: beam_axis.map(|axis| NormalInput {
                             beam_axis: axis,
@@ -249,19 +237,15 @@ pub fn rc_column_girder_faces(
             }
         }
         face_at_joint.map(|face| {
-            let (_, length_mm, _, length_exact, _, _) =
-                *axes_at_ends.as_ref().expect("確認済みの柱材軸");
-            let (position_mm, position_error) = if side == 0 {
-                (face.distance_mm, 0.0)
+            let (_, length_mm, _, _, _) = *axes_at_ends.as_ref().expect("確認済みの柱材軸");
+            let position_mm = if side == 0 {
+                face.distance_mm
             } else {
-                sum_with_residual(length_mm, -face.distance_mm)
+                length_mm - face.distance_mm
             };
             Ok(RcColumnGirderFace {
                 position_mm,
                 length_mm,
-                position_exact: face.distance_exact
-                    && position_error == 0.0
-                    && (side == 0 || length_exact),
             })
         })
     });
@@ -323,7 +307,6 @@ struct JointGirder<'a> {
     normal: usize,
     offset_mm: [f64; 3],
     exact_axis: Option<usize>,
-    normal_verified: bool,
     zero_normal_components: [bool; 3],
     normal_input: Option<NormalInput>,
 }
@@ -345,7 +328,6 @@ struct ProjectedPlaneInput {
 #[derive(Clone, Copy)]
 struct FaceAtJoint {
     distance_mm: f64,
-    distance_exact: bool,
     exact_plane_mm: Option<(f64, f64)>,
     projected_input: Option<ProjectedPlaneInput>,
     roundoff_mm: f64,
@@ -449,28 +431,20 @@ fn contact_distance(
             }
         })
     };
-    let (entry_mm, distance_mm, distance_exact, exact_plane_mm) =
-        if let Some(axis) = girder.exact_axis {
-            let center_mm = girder.offset_mm[axis] * inward[axis].signum();
-            let end_mm = column_offset_mm[axis] * inward[axis].signum();
-            let entry = sum_with_residual(center_mm, -axial_half_mm);
-            let exit = sum_with_residual(center_mm, axial_half_mm);
-            let (distance_mm, distance_exact) = plane_offset_mm(exit, end_mm);
-            (
-                plane_offset_mm(entry, end_mm).0,
-                distance_mm,
-                distance_exact,
-                Some(exit),
-            )
-        } else {
-            let center_mm = dot(normal_coordinates(delta), inward);
-            (
-                center_mm - axial_half_mm,
-                center_mm + axial_half_mm,
-                normal_coordinates(girder.offset_mm) == normal_coordinates(column_offset_mm),
-                None,
-            )
-        };
+    let (entry_mm, distance_mm, exact_plane_mm) = if let Some(axis) = girder.exact_axis {
+        let center_mm = girder.offset_mm[axis] * inward[axis].signum();
+        let end_mm = column_offset_mm[axis] * inward[axis].signum();
+        let entry = sum_with_residual(center_mm, -axial_half_mm);
+        let exit = sum_with_residual(center_mm, axial_half_mm);
+        (
+            plane_offset_mm(entry, end_mm),
+            plane_offset_mm(exit, end_mm),
+            Some(exit),
+        )
+    } else {
+        let center_mm = dot(normal_coordinates(delta), inward);
+        (center_mm - axial_half_mm, center_mm + axial_half_mm, None)
+    };
     if exact_plane_mm.is_none() && entry_mm.abs().min(distance_mm.abs()) <= roundoff_mm {
         return Err(format!(
             "大梁 ID {} と柱の実材端が柱軸方向で接触することを丸め誤差の範囲で確認できません",
@@ -498,7 +472,6 @@ fn contact_distance(
     }
     Ok(FaceAtJoint {
         distance_mm,
-        distance_exact: girder.normal_verified && distance_exact,
         exact_plane_mm,
         projected_input: girder.normal_input.map(|normal| ProjectedPlaneInput {
             normal,
@@ -515,12 +488,10 @@ fn cardinal_axis(vector: [f64; 3]) -> Option<usize> {
     })
 }
 
-fn plane_offset_mm((plane_mm, residual_mm): (f64, f64), end_mm: f64) -> (f64, bool) {
+fn plane_offset_mm((plane_mm, residual_mm): (f64, f64), end_mm: f64) -> f64 {
     // 柱端を先に引くと、梁の面が柱端に近いときに離隔が丸めで消える。
     let (distance, subtraction_error) = sum_with_residual(plane_mm, -end_mm);
-    let (correction, correction_error) = sum_with_residual(residual_mm, subtraction_error);
-    let (rounded, remaining_error) = sum_with_residual(distance, correction);
-    (rounded, correction_error == 0.0 && remaining_error == 0.0)
+    distance + (residual_mm + subtraction_error)
 }
 
 fn axis_span_mm(reference_mm: [[f64; 3]; 2], offset_mm: [[f64; 3]; 2]) -> ([f64; 3], bool) {
@@ -559,19 +530,6 @@ fn equal_products(a: f64, b: f64, c: f64, d: f64) -> Option<bool> {
     let p = a * b;
     let q = c * d;
     (p.is_finite() && q.is_finite()).then(|| p == q && a.mul_add(b, -p) == c.mul_add(d, -q))
-}
-
-fn exact_span_length(span: [f64; 3], length_mm: f64) -> bool {
-    let mut squares = 0.0;
-    for span_mm in span {
-        let square = span_mm * span_mm;
-        let (sum, sum_error) = sum_with_residual(squares, square);
-        if span_mm.mul_add(span_mm, -square) != 0.0 || sum_error != 0.0 {
-            return false;
-        }
-        squares = sum;
-    }
-    length_mm * length_mm == squares && length_mm.mul_add(length_mm, -squares) == 0.0
 }
 
 fn same_axis_coordinate(

@@ -584,6 +584,37 @@ mod tests {
         model.elements[1].end_offsets_mm[1][2] = 0.0;
         let girder = moment_shear_ratio(&model, 1, 8).unwrap();
         assert!((girder - 1_850.0).abs() < 1e-9, "{girder}");
+        for (position_mm, expected_shear_n) in [
+            (200.0_f64.next_down(), 0.0),
+            (200.0, 2_000.0),
+            (200.0_f64.next_up(), 2_000.0),
+        ] {
+            let elem = &model.elements[1];
+            let load = sepika_core::model::MemberLoad::manual(
+                elem.id,
+                [0.0, 0.0, -1.0],
+                sepika_core::model::MemberLoadKind::Point {
+                    a: position_mm,
+                    p: 2_000.0,
+                },
+            );
+            let response = BeamElement::new(elem, &model)
+                .frame_load_response(&[0.0; 12], &[load])
+                .unwrap()
+                .unwrap();
+            let actions = super::super::rc_beam_shear::beam_actions(
+                &model,
+                elem.id,
+                &[None, Some(response)],
+                &mut None,
+                None,
+            )
+            .unwrap();
+            assert!(
+                (actions.max_mq[0].1 - expected_shear_n).abs() < 1e-8,
+                "{actions:?}"
+            );
+        }
         model.elements[1].rigid_zone.face_j = Some(25.0);
         assert!(moment_shear_ratio(&model, 1, 8).is_none());
     }

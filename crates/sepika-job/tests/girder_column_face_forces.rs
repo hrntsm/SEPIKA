@@ -729,7 +729,7 @@ fn 隅角半径や採用面が不明な場合と実形状不足を解析結果�
 }
 
 #[test]
-fn 剛域内の実柱面で荷重のつり合いを満たし集中力の作用点は未算定を保持する() {
+fn 剛域内の実柱面と近接する集中荷重の位置を区別する() {
     let mut model = model();
     model.elements[GIRDER.index()].rigid_zone.source_i = ZoneSource::Manual;
     model.elements[GIRDER.index()].rigid_zone.length_i = 600.0;
@@ -747,11 +747,9 @@ fn 剛域内の実柱面で荷重のつり合いを満たし集中力の作用�
     let discontinuous = solve(model);
     let face = faces(&discontinuous)[0].as_ref().unwrap();
     assert_eq!(face.face.position_mm, 300.0);
-    let error = face.forces.as_ref().unwrap_err();
-    assert!(
-        error.contains("大梁 ID 2 i端") && error.contains("前後関係"),
-        "{error}"
-    );
+    let force = face.forces.as_ref().unwrap();
+    close(force[1], 13_000.0, 1e-6);
+    assert!(face.opposite.is_none());
     let combined = superpose_static(&[(&discontinuous, 0.0), (&continuous, 2.0)]).unwrap();
     let force = faces(&combined)[0]
         .as_ref()
@@ -762,14 +760,15 @@ fn 剛域内の実柱面で荷重のつり合いを満たし集中力の作用�
     close(force[1], 24_000.0, 1e-6);
     close(force[5], -114_600_000.0, 1e-2);
     let combined = superpose_static(&[(&continuous, 1.0), (&discontinuous, 2.0)]).unwrap();
-    assert_eq!(
+    close(
         faces(&combined)[0]
             .as_ref()
             .unwrap()
             .forces
             .as_ref()
-            .unwrap_err(),
-        error
+            .unwrap()[1],
+        38_000.0,
+        1e-6,
     );
     let zero = superpose_static(&[(&discontinuous, 0.0)]).unwrap();
     assert_eq!(faces(&zero)[0].as_ref().unwrap().forces, Ok([0.0; 6]));
@@ -778,5 +777,26 @@ fn 剛域内の実柱面で荷重のつり合いを満たし集中力の作用�
     assert_eq!(
         restored.girder_column_face_forces,
         discontinuous.girder_column_face_forces
+    );
+}
+
+#[test]
+fn 実柱面に集中荷重が一致する大梁は両側の断面力を回収する() {
+    let mut model = model();
+    model.load_cases[0].member.push(MemberLoad::manual(
+        GIRDER,
+        [0.0, 0.0, -1.0],
+        MemberLoadKind::Point {
+            a: 300.0,
+            p: 2_000.0,
+        },
+    ));
+    let result = solve(model);
+    let face = faces(&result)[0].as_ref().unwrap();
+    close(face.forces.as_ref().unwrap()[1], 10_000.0, 1e-6);
+    close(
+        face.opposite.as_ref().unwrap().as_ref().unwrap()[1],
+        12_000.0,
+        1e-6,
     );
 }
