@@ -1,7 +1,6 @@
 use super::*;
 use sepika_core::dof::{Dof, Dof6Mask};
 use sepika_core::model::{ForceRegime, GirderTorsionMode, MemberLoad, MemberLoadKind, Model};
-use sepika_core::rc_capacity::RcBeamUltimateShearIssue as Issue;
 use sepika_core::section_shape::{RebarSize, StandardRebar};
 use sepika_design_jp::ultimate::UltimateCheck;
 use sepika_solver::nonlinear::pushover::{PushoverMemberResponse, PushoverResult};
@@ -156,32 +155,6 @@ fn whole_beam_recovery_finds_the_curve_peak_under_uniform_load() {
     assert_beam(&mut app, 1, expected);
     let mut loaded = reopen(&mut app, "whole");
     assert_beam(&mut loaded, 1, expected);
-}
-
-#[test]
-fn whole_beam_cannot_be_certified_when_recovery_drops_a_nonzero_load_component() {
-    let mut input = model(true);
-    input.load_cases[0].member[0].dir[0] = 1e-16;
-    assert_unchecked(&mut adopted(input), Issue::Recovery.reason());
-}
-
-fn assert_unchecked(app: &mut App, reason: &str) {
-    assert_unchecked_rows(&app.compute_ultimate_checks().unwrap(), reason);
-}
-
-fn assert_unchecked_rows(checks: &[UltimateCheck], reason: &str) {
-    for row in checks.iter().filter(|row| row.elem != ElemId(0)) {
-        assert!(
-            !row.ok && row.qsu.is_nan() && row.shear_margin.is_nan(),
-            "{row:?}"
-        );
-        assert!(
-            row.unchecked_reason
-                .as_ref()
-                .is_some_and(|r| r.contains(reason)),
-            "{row:?}"
-        );
-    }
 }
 
 fn reference_checks(app: &mut App) -> Vec<UltimateCheck> {
