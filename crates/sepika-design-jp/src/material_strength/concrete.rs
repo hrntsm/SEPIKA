@@ -48,19 +48,23 @@ pub fn concrete_allowable_shear_class(fc: f64, class: ConcreteClass, long_term: 
     concrete_allowable_shear(fc, long_term) * concrete_class_factor(class)
 }
 
-/// 断面算定用のヤング係数比 n `[無次元]`（Fc に応じた区分値）。
-pub fn young_ratio_n(fc: f64) -> f64 {
-    if fc <= 27.0 {
+/// RC規準12条(3)による断面設計用ヤング係数比 n（無次元）。
+/// コンクリートの設計基準強度 `fc`（N/mm²）が有限で `0 < fc <= 60` のときに値を返し、範囲外では `None`。
+pub fn young_ratio_n(fc: f64) -> Option<f64> {
+    if !(0.0 < fc && fc <= 60.0) {
+        return None;
+    }
+
+    let ratio = if fc <= 27.0 {
         15.0
     } else if fc <= 36.0 {
         13.0
     } else if fc <= 48.0 {
         11.0
-    } else if fc <= 60.0 {
-        9.0
     } else {
-        7.0
-    }
+        9.0
+    };
+    Some(ratio)
 }
 
 /// コンクリートのヤング係数 Ec [N/mm²]。

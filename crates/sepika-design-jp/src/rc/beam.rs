@@ -864,7 +864,7 @@ mod tests {
         .unwrap();
         let ft = rebar_allowable_tension("SD345", 19.0, true).unwrap();
         let fc = super::super::concrete_allowable_compression(24.0, true);
-        let n_ratio = super::super::young_ratio_n(24.0);
+        let n_ratio = super::super::young_ratio_n(24.0).unwrap();
         let bm = beam_moment_capacity(&props, ft, fc, n_ratio).unwrap();
 
         let expected_ma_t = props.at * ft * props.j;
@@ -884,7 +884,7 @@ mod tests {
         .unwrap();
         let ft = rebar_allowable_tension("SD345", 32.0, true).unwrap();
         let fc = super::super::concrete_allowable_compression(24.0, true);
-        let n_ratio = super::super::young_ratio_n(24.0);
+        let n_ratio = super::super::young_ratio_n(24.0).unwrap();
         let bm = beam_moment_capacity(&props, ft, fc, n_ratio).unwrap();
 
         assert!(bm.ma_c < bm.ma_t, "過大配筋では MA_c が支配するはず");

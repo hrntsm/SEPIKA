@@ -854,7 +854,7 @@ docs deployはPRでは適用外のskipであり、公開サイトへのdeploy成
 | [コンクリート長期せん断_Issue922_是正記録.md](コンクリート長期せん断_Issue922_是正記録.md) | 長期告示値の是正、RC/SRC長短期の独立境界と保存旧検定失効 | 🔶（限定Verification、軽量係数・全規準・Validation未） |
 | [RC柱の長期せん断需要](RC柱の長期せん断需要_Issue1836_照合記録.md) | 最大せん断力が既定の検定位置にある例とその間にある例、矩形・円形の適否 | 🔶（原典、独立釣合い、是正前の通常検定を有限例で照合。[#1843の是正後の検証](RC柱の長期せん断需要_Issue1843_検証.md)） |
 | [RC材料構造細則_Issue881_原典照合.md](RC材料構造細則_Issue881_原典照合.md) | 2025年第2版のRC材料表・柱細則、独立数値と径/材種境界 | 🔶（指定頁原画像・材料関数Verification。相違の是正、別原典・柱条件・専門家サインオフ・Validation未） |
-| [RC断面設計n_Issue944_適用照合.md](RC断面設計n_Issue944_適用照合.md) | 公開改定案12条の区分・境界・用途と刊行原典の未確認範囲 | 🔶（Fc≤60の公開案部分照合。刊行版・高Fc・全材料/SRC適用・Validation未） |
+| [RC断面設計n_Issue944_適用照合.md](RC断面設計n_Issue944_適用照合.md) | RC規準2024年版12条の区分・境界、通常の断面検定と公開API | 🔶（表12.1を刊行版と照合。材料ごとの適用資格・Validationは未確認） |
 | [USD685主筋_Issue945_認定条件照合.md](USD685主筋_Issue945_認定条件照合.md) | MSRB-0117指定値と現行値、A/B品質差、材料入力→RC断面検定の経路 | 🔶（同認定の長期差を#991へ分離。他認定・現有効性・設計条件・Validation未） |
 | [USD590主筋_Issue1925_許容応力度照合.md](USD590主筋_Issue1925_許容応力度照合.md) | 告示・個別認定と公開RC梁・柱検定で、名称のみを理由付き未算定にすべきと確認 | 🔶（是正は#1932。個別製品の適用・Validation未） |
 | [RC鉄筋径と未指定強度_Issue947_照合記録.md](RC鉄筋径と未指定強度_Issue947_照合記録.md) | p567/p572再照合、公開STB6・native径API3・材料不足5条件、API許容値過大を#961へ分離 | 🔶（限定Verification。API径修正待ち、STB径意味・別原典・全入口保護・Validation未） |
@@ -1272,6 +1272,7 @@ Issue #879の重点項目→入口・ハーネス・独立値は[詳細記録](�
 | 1836 | RC柱の長期せん断需要 | sepika-job / sepika-solver / sepika-element / sepika-design-jp | prepare.rs、statics/analysis/combination.rs、frame/beam/construct.rs、member_design_check.rs・rc/column/mod.rs | [公開解析・検定の再現手順](RC柱の長期せん断需要_Issue1836_照合記録.md#再現手順) | 一次設計 | 🔶（矩形・円形の単軸の有限例。二軸相関・実験Validation未） |
 | 947 | RC鉄筋径と未指定強度 | sepika-core / sepika-io / sepika-element / sepika-design-jp | material_grade・factory/input_check・rc | [原典・入口・観測の記録](RC鉄筋径と未指定強度_Issue947_照合記録.md#独立期待値と公開入口の実行) | 一次設計・入力 | 🔶（公開入口Verification、API径の過大選択は[#961](https://github.com/hrntsm/SEPIKA/issues/961)修正待ち、STB径意味・別原典・全入口未） |
 | 944 | RC断面設計用n | sepika-design-jp / sepika-core / sepika-element | material_strength/concrete・rc/allowable・rc/beam・rc/column・srrc/column・srrc/panel_zone | [要素から用途への対応](RC断面設計n_Issue944_適用照合.md#要素から用途への対応と検証限界) | 一次設計・解析との区別 | 🔶（公開案の区分・境界照合とコード読取。既存実測と再実行を区別、刊行版・適用域・Validation未） |
+| 1923 | RC断面設計用ヤング係数比の公開API | sepika-design-jp | material_strength/concrete・rc/allowable | [公開APIと通常の断面検定](RC断面設計n_Issue944_適用照合.md#断面設計用ヤング係数比の公開apiの検証issue-1923) | 一次設計 | ✅（公開APIの区分・境界・範囲外入力と通常の断面検定の回帰） |
 | 1843 | RC柱の方向別長期最大せん断力 | sepika-element / sepika-design-jp / sepika-app | 区間最大の旧実装 | [公開解析・検定と独立釣合い](RC柱の長期せん断需要_Issue1843_検証.md) | 一次設計・保存 | 🔶（区間最大を使っていた時点の記録） |
 | 2051 | RC柱の指定断面の長期せん断 | sepika-job / sepika-design-jp / sepika-app | rc_column_long_term_shear.rs、member_design_check.rs、rc_column_boundary_tests.rs | [指定断面に限定した後の検証](RC柱の長期せん断と指定断面_Issue2051_照合記録.md#指定断面に限定した後の検証) | 一次設計・保存 | 🔶（実機GUIは未確認） |
 | 1841 | RC柱の長期許容せん断力の割増係数 | sepika-job / sepika-design-jp | member_design_check.rs、rc/column/mod.rs、rc/shear_capacity.rs | [是正前の照合](RC柱の長期許容せん断力_Issue1841_照合記録.md) | 一次設計 | 🔶（矩形・円形の単軸の有限例） |

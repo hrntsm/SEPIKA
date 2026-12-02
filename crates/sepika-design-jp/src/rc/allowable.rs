@@ -31,7 +31,7 @@ pub(crate) fn rc_allow(
         fc: concrete_allowable_compression(fc_raw, long_term),
         fs: concrete_allowable_shear_class(fc_raw, class, long_term),
         w_ft: grade.map(|grade| rebar_allowable_shear(grade, long_term)),
-        n_ratio: (fc_raw > 0.0 && fc_raw <= 60.0).then(|| young_ratio_n(fc_raw)),
+        n_ratio: young_ratio_n(fc_raw),
     }
 }
 
