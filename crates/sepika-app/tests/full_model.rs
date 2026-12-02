@@ -2452,7 +2452,8 @@ fn rectangular_rc_decay_tail_has_no_false_non_convergence() {
     app.core.analysis_cfg.th_apply_long_term = false;
     app.core.analysis_cfg.th_duration = 120.0;
     app.core.analysis_cfg.th_dt = 0.05;
-    app.core.analysis_cfg.th_amp = 10000.0;
+    // NewRCの圧縮強度時ひずみを超える加振では、減衰末尾の収束判定に到達しない。
+    app.core.analysis_cfg.th_amp = 7500.0;
     app.core.analysis_cfg.th_period = 1.0;
     app.run_time_history_sample();
     assert_no_error(&app, "RC矩形の減衰末尾回帰");
