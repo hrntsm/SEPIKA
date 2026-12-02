@@ -261,7 +261,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0195](0195-steel-column-lateral-buckling-reference-value.md) | superseded by ADR-0196 | H形鋼柱の横座屈で曲げ分布が未確認の場合は参考計算とする |
 | [0196](0196-steel-column-lateral-buckling-default-c.md) | accepted | H形鋼柱の横座屈修正係数が求まらない場合は C=1.0 で算定する |
 | [0197](0197-normal-check-center-within-faces.md) | partially superseded by ADR-0198（集中荷重点と検定位置が一致する場合の共通規則のみ） | フェース間の外にある材中央は断面検定に用いない |
-| [0198](0198-section-check-point-load-sides.md) | accepted | 集中荷重と一致する検定位置では区間内の断面力を検定し、最大検定比を一件で返す |
+| [0198](0198-section-check-point-load-sides.md) | accepted | 集中荷重点と一致する検定断面では断面力が存在する各側を検定する |
 
 ## 規約
 
