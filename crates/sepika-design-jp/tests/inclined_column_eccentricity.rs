@@ -834,11 +834,11 @@ fn rotated_column_with_an_isotropic_section_needs_evaluation_when_a_wing_wall_ch
     model.add_enclosed_wall_plate_from_nodes(
         &boundary,
         WallPlate {
+            opening_height_uses_beam_tops: false,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: sepika_core::ids::WallPlateId(0),
             section: Some(SectionId(1)),
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings,
             loads: Vec::new(),
@@ -927,11 +927,11 @@ fn d_value_entry_points_hold_when_an_unexpanded_wall_plane_is_diagonal() {
     let plate_id = model.add_enclosed_wall_plate_from_nodes(
         &boundary,
         WallPlate {
+            opening_height_uses_beam_tops: false,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: sepika_core::ids::WallPlateId(0),
             section: Some(SectionId(1)),
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: Vec::new(),
             loads: Vec::new(),

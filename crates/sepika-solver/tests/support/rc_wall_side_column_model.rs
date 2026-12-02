@@ -201,11 +201,11 @@ pub fn input_model() -> Model {
     model.add_enclosed_wall_plate_from_nodes(
         &boundary,
         WallPlate {
+            opening_height_uses_beam_tops: false,
             id: sepika_core::ids::WallPlateId(0),
             section: Some(SectionId(2)),
             dl_support: Some(WallDlSupport::LowerBeam),
             self_weight_shares: Vec::new(),
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: Vec::new(),
             loads: Vec::new(),

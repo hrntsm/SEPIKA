@@ -7,14 +7,14 @@ use crate::geom::vec3::{dot, norm, sub, unit};
 /// 建物全体で一律に選択する（`Model::multi_opening_mode`）。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MultiOpeningMode {
-    /// 等価開口とする（既定）: l0′·h0′=Σli·hi、l0′:h0′=lw:hw で1開口に置換。
+    /// 既定の包絡。水平投影が離れている場合に適用する。
     #[default]
+    DefaultEnvelope,
+    /// 等価開口を明示指定する。
     Equivalent,
-    /// 包絡する: 全開口の包絡矩形1つに置換（位置 `offset` が必要。
-    /// 位置不明の開口は包絡対象にできず個別のまま残る）。
+    /// 包絡を明示指定する。
     Envelope,
-    /// 包絡開口・等価開口自動判定: 包絡可能な開口対がなくなるまで繰り返し
-    /// 包絡開口を作成し、残った開口で「等価開口とする」と同様の評価を行う。
+    /// 水平に離れた二開口を、自動で包絡開口または等価開口にまとめる。
     Auto,
 }
 
@@ -29,22 +29,34 @@ pub struct WallOpening {
     /// 開口高さ h0 `[mm]`（壁高さ方向）。
     pub height: f64,
     /// 開口左下の位置 `[mm]`（壁面内: [壁始端からの水平距離, 壁下端からの高さ]）。
-    /// 壁自重の実領域控除・階帯積分と包絡開口に用いる。Noneは位置不定で、
-    /// 成分総量が算定可能でも階配分は未算定となる。
+    /// 壁版では必須。未入力（None）は入力検査で拒否する。
     #[serde(default)]
     pub offset: Option<[f64; 2]>,
 }
 
 impl WallOpening {
+    /// 正の有限寸法と有限な左下位置・右上位置があれば Ok。
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.offset.is_none() {
+            return Err("開口の左下位置を入力してください");
+        }
+        if self.rect().is_none() || !self.area().is_finite() {
+            return Err("開口の寸法は有限の正値、位置は有限値が必要です");
+        }
+        Ok(())
+    }
+
     /// 開口面積 `[mm²]`。
     pub fn area(&self) -> f64 {
         (self.width * self.height).max(0.0)
     }
 
     /// 壁面内の矩形 (x0, z0, x1, z1)。位置不明（offset=None）は None。
-    fn rect(&self) -> Option<[f64; 4]> {
+    pub(super) fn rect(&self) -> Option<[f64; 4]> {
         let [x, z] = self.offset?;
-        Some([x, z, x + self.width.max(0.0), z + self.height.max(0.0)])
+        let rect = [x, z, x + self.width, z + self.height];
+        (self.width > 0.0 && self.height > 0.0 && rect.iter().all(|v| v.is_finite()))
+            .then_some(rect)
     }
 
     /// 2開口の包絡開口（外接矩形）。どちらかの位置が不明なら None。
@@ -60,25 +72,6 @@ impl WallOpening {
             height: z1 - z0,
             offset: Some([x0, z0]),
         })
-    }
-
-    /// 自動判定モードで 2 開口を包絡してよいかの判定
-    /// （複数開口の取り扱いの判定図。RC 規準）。
-    ///
-    /// **l < 1.5·h または l < 1m（1000mm）のとき包絡開口とみなす。**
-    /// - l: 開口間距離（矩形間の純距離。重なっていれば 0）
-    /// - h: 包絡開口とした場合の高さ
-    ///
-    /// 位置（offset）不明の開口は距離を定義できないため包絡不可。
-    pub fn can_envelope(&self, other: &WallOpening) -> bool {
-        let (Some(a), Some(b)) = (self.rect(), other.rect()) else {
-            return false;
-        };
-        let gap_x = (a[0].max(b[0]) - a[2].min(b[2])).max(0.0);
-        let gap_z = (a[1].max(b[1]) - a[3].min(b[3])).max(0.0);
-        let l = (gap_x * gap_x + gap_z * gap_z).sqrt();
-        let h = a[3].max(b[3]) - a[1].min(b[1]);
-        l < 1.5 * h || l < 1000.0
     }
 }
 
@@ -122,79 +115,6 @@ impl WallAttr {
     /// 面積ゼロの開口は除外する。
     pub fn opening_dims(&self) -> Option<Vec<(f64, f64)>> {
         Self::dims_of(&self.openings)
-    }
-
-    /// 複数開口の取り扱い（`mode`）適用後の (l0, h0) ペア列。
-    /// 個別開口が未入力（面積のみ）なら None（消費側は `opening_area` で評価）。
-    pub fn opening_dims_for(&self, mode: MultiOpeningMode) -> Option<Vec<(f64, f64)>> {
-        Self::dims_of(&self.openings_for_mode(mode))
-    }
-
-    /// 複数開口の取り扱い（`mode`）適用後の開口合計面積 `[mm²]`。
-    /// 包絡モードでは包絡矩形の面積となるため、生の面積和
-    /// （`total_opening_area`、自重控除用）とは異なり得る。
-    pub fn total_opening_area_for(&self, mode: MultiOpeningMode) -> f64 {
-        if self.openings.is_empty() {
-            self.opening_area.max(0.0)
-        } else {
-            self.openings_for_mode(mode)
-                .iter()
-                .map(WallOpening::area)
-                .sum()
-        }
-    }
-
-    /// 複数開口の取り扱い（RC 規準）を適用した開口リスト。
-    /// - `Equivalent`: 個別開口をそのまま返す（等価開口への統合は消費側の式）。
-    /// - `Envelope`: 位置（offset）を持つ開口全体の包絡矩形 1 つに置換。
-    ///   位置不明の開口は包絡できないため個別のまま残る。
-    /// - `Auto`: 包絡可能（`WallOpening::can_envelope`、l<1.5h または l<1m）な開口対が
-    ///   なくなるまで繰り返し包絡開口を作成し、残った開口を返す
-    ///   （包絡できなくなった時点の開口状況で『等価開口とする』と
-    ///   同様の判定を行う扱いに対応。等価開口への統合は消費側）。
-    pub fn openings_for_mode(&self, mode: MultiOpeningMode) -> Vec<WallOpening> {
-        match mode {
-            MultiOpeningMode::Equivalent => self.openings.clone(),
-            MultiOpeningMode::Envelope => {
-                let mut out: Vec<WallOpening> = Vec::new();
-                let mut merged: Option<WallOpening> = None;
-                for o in &self.openings {
-                    if o.rect().is_some() {
-                        merged = Some(match merged {
-                            Some(m) => m.envelope(o).expect("両者とも位置あり"),
-                            None => o.clone(),
-                        });
-                    } else {
-                        out.push(o.clone());
-                    }
-                }
-                if let Some(m) = merged {
-                    out.insert(0, m);
-                }
-                out
-            }
-            MultiOpeningMode::Auto => {
-                let mut list: Vec<WallOpening> = self.openings.clone();
-                loop {
-                    let mut merged_pair: Option<(usize, usize)> = None;
-                    'outer: for i in 0..list.len() {
-                        for j in (i + 1)..list.len() {
-                            if list[i].can_envelope(&list[j]) {
-                                merged_pair = Some((i, j));
-                                break 'outer;
-                            }
-                        }
-                    }
-                    let Some((i, j)) = merged_pair else {
-                        break;
-                    };
-                    let env = list[i].envelope(&list[j]).expect("can_envelope=位置あり");
-                    list.remove(j);
-                    list[i] = env;
-                }
-                list
-            }
-        }
     }
 
     fn dims_of(openings: &[WallOpening]) -> Option<Vec<(f64, f64)>> {

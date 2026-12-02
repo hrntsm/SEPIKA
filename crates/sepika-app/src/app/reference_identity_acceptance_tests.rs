@@ -223,10 +223,10 @@ fn reference_identity_wall_plate_without_parent_wall_region_keeps_stable_assignm
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         WallPlate {
+            opening_height_uses_beam_tops: false,
             id: WallPlateId(0),
             section: None,
             self_weight_shares: vec![],
-            opening_area: 0.,
             opening_weight: 0.,
             openings: vec![],
             loads: vec![],

@@ -80,9 +80,9 @@ pub fn with_plate(wall: bool, kinds: [ElementKind; 4]) -> Model {
     }];
     if wall {
         model.wall_plates.push(WallPlate {
+            opening_height_uses_beam_tops: false,
             id: WallPlateId(0),
             section: None,
-            opening_area: 0.,
             opening_weight: 0.,
             openings: vec![],
             loads,

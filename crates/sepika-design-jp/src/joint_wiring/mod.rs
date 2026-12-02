@@ -11,11 +11,6 @@ mod wall;
 pub use self::common::ForcesAt;
 use self::common::MemberInfo;
 
-#[cfg(test)]
-pub(crate) use crate::rc::wall::{rc_wall_shear_check, RcWallInput};
-#[cfg(test)]
-pub(crate) use crate::wall_opening::equivalent_opening;
-
 use crate::{CheckOutcome, LoadTerm, MemberKind};
 use sepika_core::ids::{ElemId, NodeId};
 use sepika_core::model::Model;

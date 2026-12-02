@@ -279,10 +279,10 @@ pub fn add_wall_below_reversible_column(model: &mut Model) {
     let plate = model.add_enclosed_wall_plate_from_nodes(
         &boundary,
         WallPlate {
+            opening_height_uses_beam_tops: false,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
             section: Some(section),
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: Vec::new(),
             loads: Vec::new(),

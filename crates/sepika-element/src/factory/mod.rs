@@ -413,3 +413,5 @@ fn build_nonlinear_element(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::wall_side_column_factory_model;

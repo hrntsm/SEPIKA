@@ -633,7 +633,6 @@ impl App {
                     Box::new(sepika_edit::AssignWallPlateToRegion {
                         region: region_id,
                         section,
-                        opening_area: 0.0,
                         opening_weight: 0.0,
                     }),
                 );

@@ -451,11 +451,11 @@ fn only_the_slit_at_the_examined_column_removes_the_wall_hold() {
     let plate = model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(7), NodeId(2), NodeId(1)],
         WallPlate {
+            opening_height_uses_beam_tops: false,
             id: WallPlateId(0),
             section: Some(wall_section_id),
             dl_support: None,
             self_weight_shares: Vec::new(),
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: vec![WallOpening {
                 width: 2000.0,

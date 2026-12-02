@@ -2336,11 +2336,11 @@ fn test_model_issues_errors_on_both_beam_face_slit() {
     model.add_enclosed_wall_plate_from_nodes(
         &boundary,
         WallPlate {
+            opening_height_uses_beam_tops: false,
             dl_support: None,
             self_weight_shares: vec![0.0, 0.5, 0.0, 0.5],
             id: WallPlateId(0),
             section: Some(wall_section),
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: Vec::new(),
             loads: vec![],
@@ -2413,11 +2413,11 @@ fn test_model_issues_errors_on_both_beam_face_slit_on_element_plate() {
     let plate_id = model.add_enclosed_wall_plate_from_nodes(
         &boundary,
         WallPlate {
+            opening_height_uses_beam_tops: false,
             dl_support: None,
             self_weight_shares: vec![0.0, 0.5, 0.0, 0.5],
             id: WallPlateId(0),
             section: Some(wall_section),
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: Vec::new(),
             loads: vec![],
@@ -2491,11 +2491,11 @@ fn test_model_issues_warns_ignored_slit_on_non_quad_plate() {
             NodeId(n + 1),
         ],
         WallPlate {
+            opening_height_uses_beam_tops: false,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
             section: Some(wall_section),
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: Vec::new(),
             loads: vec![],
@@ -2620,11 +2620,11 @@ fn test_model_issues_warns_ignored_slit_without_boundary_nodes() {
         .expect("間柱を辺に持つ 4 辺の壁版割当領域");
     let plate_id = WallPlateId(0);
     model.wall_plates.push(WallPlate {
+        opening_height_uses_beam_tops: false,
         dl_support: None,
         self_weight_shares: vec![1.0, 0.0, 0.0, 0.0],
         id: plate_id,
         section: None,
-        opening_area: 0.0,
         opening_weight: 0.0,
         openings: Vec::new(),
         loads: vec![],

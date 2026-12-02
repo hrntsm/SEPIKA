@@ -266,15 +266,15 @@ fn opening_edit_crack_invalidates_saved_reference_and_recalculation_keeps_reason
     let mut app = crack_ready();
     let plate = &app.core.model.wall_plates[0];
     let edit = sepika_edit::SetWallPlateAttrs {
+        opening_height_uses_beam_tops: false,
         id: plate.id,
         dl_support: plate.dl_support,
         self_weight_shares: plate.self_weight_shares.clone(),
-        opening_area: 0.0,
         opening_weight: 0.0,
         openings: vec![sepika_core::model::WallOpening {
             width: 200.0,
             height: 200.0,
-            offset: None,
+            offset: Some([800.0, 500.0]),
         }],
         loads: plate.loads.clone(),
         slit: plate.slit,

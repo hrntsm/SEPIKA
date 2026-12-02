@@ -2347,11 +2347,11 @@ mod tests {
         model.add_enclosed_wall_plate_from_nodes(
             &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
             WallPlate {
+                opening_height_uses_beam_tops: false,
                 dl_support: None,
                 self_weight_shares: Vec::new(),
                 id: WallPlateId(0),
                 section: Some(SectionId(2)),
-                opening_area: 0.0,
                 opening_weight: 0.0,
                 openings: Vec::new(),
                 loads: vec![],

@@ -1027,9 +1027,12 @@ mod tests {
     }
     #[test]
     fn 開口を持つ隣接壁の共有側柱を壁系へ一度だけ計上する() {
-        use sepika_core::ids::NodeId;
+        use sepika_core::ids::{NodeId, SectionId};
+        use sepika_core::model::{FrameSectionUse, Section};
+        use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, RebarSize, SectionShape};
+
         let mut m = super::super::tests::wall_story_model_with(4000.0, 100_000.0);
-        m.sections[1].frame_use = Some(sepika_core::model::FrameSectionUse::Column);
+        m.sections[1].frame_use = Some(FrameSectionUse::Column);
         m.elements.retain(|e| [0, 3, 4].contains(&e.id.0));
         for n in &mut m.nodes {
             n.restraint = sepika_core::dof::Dof6Mask::FREE;
@@ -1052,16 +1055,34 @@ mod tests {
         column.id = ElemId(7);
         column.nodes = smallvec::smallvec![NodeId(6), NodeId(7)];
         m.elements.push(column);
-        let mut girder_section = m.sections[1].clone();
-        girder_section.id = sepika_core::ids::SectionId(2);
-        girder_section.shape = None;
-        girder_section.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
-        m.sections.push(girder_section);
+        let girder_shape = SectionShape::RcBeamRect {
+            b: 600.0,
+            d: 600.0,
+            rebar: RcBeamRebar {
+                main_dia: RebarSize::DiameterMm(22.0),
+                top: vec![4],
+                bottom: vec![4],
+                cover: 50.0,
+                stirrup: BeamStirrup {
+                    dia: RebarSize::DiameterMm(10.0),
+                    pitch: 100.0,
+                    legs: 2,
+                },
+            },
+        };
+        m.sections.push(Section {
+            frame_use: Some(FrameSectionUse::Girder),
+            material: m.sections[1].material,
+            rebar_material: m.sections[1].rebar_material,
+            shear_rebar_material: m.sections[1].shear_rebar_material,
+            ..girder_shape.to_section(SectionId(2), "G600".into())
+        });
         for (id, pair) in [(8, [0, 1]), (9, [3, 2]), (10, [1, 4]), (11, [2, 5])] {
             let mut girder = m.elements[1].clone();
             girder.id = ElemId(id);
-            girder.section = Some(sepika_core::ids::SectionId(2));
+            girder.section = Some(SectionId(2));
             girder.nodes = pair.map(NodeId).into_iter().collect();
+            girder.local_axis.ref_vector = [0.0, 0.0, 1.0];
             m.elements.push(girder);
         }
         // 開口低減後の実内力を指定する。低減係数を切断力へ再適用しない。
@@ -1093,6 +1114,12 @@ mod tests {
                 for n in &mut m.nodes {
                     n.coord.swap(0, 1);
                 }
+            }
+            for id in [ElemId(0), ElemId(5)] {
+                assert!(sepika_core::model::wall_is_seismic(
+                    m.element(id).unwrap(),
+                    &m
+                ));
             }
             for sign in [1.0, -1.0] {
                 let d = usize::from(dir == SeismicDir::Y);

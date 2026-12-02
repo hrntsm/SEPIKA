@@ -75,22 +75,6 @@ pub fn wall_column_fiber_lp(data: &ElementData, model: &Model) -> Option<f64> {
     ))
 }
 
-/// 壁要素の面積等価開口寸法 `(l0, h0)` [mm]。
-/// 複数開口は面積等価の 1 開口へまとめる（lo = Σli、ho = Σ(li·hi)/lo）。
-/// 個別寸法が取れない・開口なしのときは `None`。
-fn wall_opening_equiv_dims(data: &ElementData, model: &Model) -> Option<(f64, f64)> {
-    model
-        .wall_attrs
-        .iter()
-        .find(|w| w.elem == data.id)
-        .and_then(|a| a.opening_dims_for(model.multi_opening_mode))
-        .and_then(|dims| {
-            let lo: f64 = dims.iter().map(|(l, _)| *l).sum();
-            let area: f64 = dims.iter().map(|(l, h)| l * h).sum();
-            (lo > 0.0 && area > 0.0).then_some((lo, area / lo))
-        })
-}
-
 /// 側柱断面の主筋総断面積 at [mm²]。RC 耐力式を適用できない形状は `None`。
 ///
 /// 検証済みの総主筋量を返す。未入力は 0、検証失敗は `None`。
@@ -138,7 +122,7 @@ struct WallShearGeometry {
     /// 壁横筋の降伏点 σwh [N/mm²]
     sigma_wh: f64,
     /// 開口寸法 `(l0, h0)` [mm]（無開口は `None`）
-    opening: Option<(f64, f64)>,
+    opening: Option<sepika_core::model::RcWallOpeningGeometry>,
 }
 
 fn wall_input_error(data: &ElementData, role: &str, reason: impl std::fmt::Display) -> String {
@@ -672,18 +656,15 @@ impl WallElement {
                 pwv_ratio,
                 sigma_0,
                 shear_span_ratio,
-                opening: opening.map(|(l0, h0)| (l0, h0, h, lw)),
+                opening: opening.map(|geometry| geometry.strength_dimensions()),
             },
         )
     }
 
     /// 耐力用開口低減率 r2（無開口は 1.0）。
     pub fn opening_strength_reduction(data: &ElementData, model: &Model) -> f64 {
-        let Some(geom) = wall_element_geometry(data, model) else {
-            return 1.0;
-        };
-        let opening =
-            wall_opening_equiv_dims(data, model).map(|(l0, h0)| (l0, h0, geom.h, geom.lw));
+        let opening = sepika_core::model::rc_wall_opening_geometry(data, model)
+            .map(|geometry| geometry.strength_dimensions());
         sepika_core::rc_wall_capacity::wall_opening_reduction_strength(opening)
     }
 
@@ -847,7 +828,7 @@ impl WallElement {
             dc_compression: depth[1 - tension],
             col_main_at: at[tension],
             sigma_wh,
-            opening: wall_opening_equiv_dims(data, model),
+            opening: sepika_core::model::rc_wall_opening_geometry(data, model),
         });
         if inputs.iter().enumerate().any(|(side, input)| {
             let at = if section.columns[side].is_some() {
@@ -2109,42 +2090,43 @@ mod tests {
     fn test_opening_strength_reduction_with_opening() {
         use sepika_core::model::{WallAttr, WallOpening};
 
-        let (mut model, data) = make_wall_model();
+        let mut model = crate::factory::wall_side_column_factory_model();
+        let data = model.elements[2].clone();
         model.wall_attrs.push(WallAttr {
-            elem: ElemId(0),
+            elem: data.id,
             opening_area: 0.0,
             opening_weight: 0.0,
             slit: Default::default(),
             finish_intensity: 0.0,
             openings: vec![WallOpening {
-                width: 2000.0,
-                height: 1500.0,
-                offset: None,
+                width: 1000.0,
+                height: 900.0,
+                offset: Some([700.0, 600.0]),
             }],
         });
         let r2 = WallElement::opening_strength_reduction(&data, &model);
-        let expected = sepika_core::rc_wall_capacity::wall_opening_reduction_strength(Some((
-            2000.0, 1500.0, 3000.0, 4000.0,
-        )));
-        assert!((r2 - expected).abs() < 1e-12);
-        assert!(r2 < 1.0);
-        assert!((r2 - 0.5).abs() < 1e-12);
+        assert!((r2 - 0.7).abs() < 1e-12);
     }
 
     #[test]
     fn test_wall_element_opening_reduces_inplane_shear() {
-        let (mut model, data) = make_wall_model();
+        let mut model = crate::factory::wall_side_column_factory_model();
+        let data = model.elements[2].clone();
         let wall = WallElement::try_new(&data, &model).unwrap();
         let k_no = {
             let ctx = Ctx { model: &model };
             wall.stiffness_24(&ctx)
         };
         model.wall_attrs.push(sepika_core::model::WallAttr {
-            elem: ElemId(0),
-            opening_area: 3.0e6,
+            elem: data.id,
+            opening_area: 0.0,
             opening_weight: 0.0,
             slit: Default::default(),
-            openings: vec![],
+            openings: vec![sepika_core::model::WallOpening {
+                width: 1000.0,
+                height: 900.0,
+                offset: Some([700.0, 600.0]),
+            }],
             finish_intensity: 0.0,
         });
         let wall_o = WallElement::try_new(&data, &model).unwrap();
@@ -2157,6 +2139,8 @@ mod tests {
             energy(&k_o, &u) < energy(&k_no, &u) * 0.999,
             "開口低減が面内せん断剛性に効いていない"
         );
+        assert_eq!(wall_o.column.a, wall.column.a);
+        assert_eq!(wall_o.column.iz, wall.column.iz);
     }
 
     /// 鉄筋剛性の考慮: a = t·lw·(1+(n−1)·ps)、n=Es/Ec。

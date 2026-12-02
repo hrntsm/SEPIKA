@@ -275,9 +275,9 @@ fn frame_with_panel_before_supports(wall: bool) -> Model {
     model.sections.push(section);
     if wall {
         model.wall_plates.push(WallPlate {
+            opening_height_uses_beam_tops: false,
             id: WallPlateId(0),
             section: Some(plate_section),
-            opening_area: 0.,
             opening_weight: 0.,
             openings: vec![],
             loads: vec![],

@@ -1187,7 +1187,6 @@ mod tests {
                 SecondaryMemberKind::Post => Box::new(sepika_edit::AssignWallPlateToRegion {
                     region: detected.wall_assignment_regions.regions[0].id,
                     section: None,
-                    opening_area: 0.0,
                     opening_weight: 0.0,
                 }),
             };

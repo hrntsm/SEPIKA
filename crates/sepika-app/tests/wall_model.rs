@@ -358,11 +358,11 @@ fn wall_bay_model() -> Model {
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(5), NodeId(4)],
         WallPlate {
+            opening_height_uses_beam_tops: false,
             dl_support: Some(sepika_core::model::WallDlSupport::HeightMidpoint),
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
             section: Some(SectionId(2)),
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: vec![WallOpening {
                 width: 900.0,
@@ -422,7 +422,6 @@ fn unperforated_wall_bay_app() -> App {
     app.core.model.panel_zone = sepika_core::model::PanelZoneMode::None;
     let plate = &mut app.core.model.wall_plates[0];
     plate.openings.clear();
-    assert_eq!(plate.opening_area, 0.0);
     assert_eq!(plate.opening_weight, 0.0);
     app
 }

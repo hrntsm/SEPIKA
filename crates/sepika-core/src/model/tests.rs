@@ -382,87 +382,6 @@ fn test_wall_attr_total_opening_area_prefers_openings() {
     assert_eq!(attr.total_opening_area(), 0.0);
 }
 
-fn op(w: f64, h: f64, offset: Option<[f64; 2]>) -> WallOpening {
-    WallOpening {
-        width: w,
-        height: h,
-        offset,
-    }
-}
-
-fn attr_with(openings: Vec<WallOpening>) -> WallAttr {
-    WallAttr {
-        elem: ElemId(0),
-        opening_area: 0.0,
-        opening_weight: 0.0,
-        slit: Default::default(),
-        openings,
-        finish_intensity: 0.0,
-    }
-}
-
-/// 包絡モード: 位置を持つ開口は外接矩形1つに統合、位置不明は個別のまま。
-#[test]
-fn test_openings_for_mode_envelope() {
-    let attr = attr_with(vec![
-        op(1000.0, 1000.0, Some([0.0, 0.0])),
-        op(500.0, 800.0, Some([2000.0, 1200.0])),
-        op(300.0, 300.0, None),
-    ]);
-    let out = attr.openings_for_mode(MultiOpeningMode::Envelope);
-    assert_eq!(out.len(), 2);
-    // 包絡矩形: x0=0,z0=0,x1=2500,z1=2000
-    assert!((out[0].width - 2500.0).abs() < 1e-9);
-    assert!((out[0].height - 2000.0).abs() < 1e-9);
-    assert_eq!(out[0].offset, Some([0.0, 0.0]));
-    assert!((out[1].width - 300.0).abs() < 1e-9);
-    let a_env = attr.total_opening_area_for(MultiOpeningMode::Envelope);
-    assert!(a_env > attr.total_opening_area());
-}
-
-/// 自動判定: 近接対のみ包絡を繰り返し、離れた開口は残る。
-#[test]
-fn test_openings_for_mode_auto_merges_close_pairs_only() {
-    // 開口1と2は水平間隔200(≤min幅)で包絡可能。開口3は間隔5000で不可。
-    let attr = attr_with(vec![
-        op(1000.0, 2000.0, Some([0.0, 0.0])),
-        op(800.0, 2000.0, Some([1200.0, 0.0])),
-        op(900.0, 2000.0, Some([7000.0, 0.0])),
-    ]);
-    let out = attr.openings_for_mode(MultiOpeningMode::Auto);
-    assert_eq!(out.len(), 2);
-    assert!((out[0].width - 2000.0).abs() < 1e-9);
-    assert!((out[1].width - 900.0).abs() < 1e-9);
-    assert_eq!(
-        attr.openings_for_mode(MultiOpeningMode::Equivalent).len(),
-        3
-    );
-}
-
-/// 自動判定の包絡可能条件(耐震壁の複数開口の取り扱いの判定図。RC 規準):
-/// l < 1.5h または l < 1m(l: 開口間距離、h: 包絡開口とした場合の高さ)。
-#[test]
-fn test_can_envelope_boundary() {
-    // h(包絡高さ)=2000 → 1.5h=3000
-    let a = op(1000.0, 2000.0, Some([0.0, 0.0]));
-    // 開口間距離 2999 < 1.5h → 包絡可
-    let b = op(1000.0, 2000.0, Some([3999.0, 0.0]));
-    assert!(a.can_envelope(&b));
-    // 開口間距離 3000 = 1.5h(かつ ≥1m) → 不可
-    let c = op(1000.0, 2000.0, Some([4000.0, 0.0]));
-    assert!(!a.can_envelope(&c));
-
-    // 低い開口(h=500 → 1.5h=750 < 1m)でも l < 1m なら包絡可
-    let e = op(1000.0, 500.0, Some([0.0, 0.0]));
-    let f = op(1000.0, 500.0, Some([1999.0, 0.0])); // l=999 < 1000
-    assert!(e.can_envelope(&f));
-    let g = op(1000.0, 500.0, Some([2000.0, 0.0])); // l=1000(≥1m かつ ≥1.5h)
-    assert!(!e.can_envelope(&g));
-
-    let d = op(1000.0, 2000.0, None);
-    assert!(!a.can_envelope(&d));
-}
-
 /// 省略可能なフィールド(openings・slit)を欠く WallAttr が読み込めること。
 #[test]
 fn test_wall_attr_serde_optional_fields_default() {
@@ -1122,11 +1041,11 @@ fn test_validate_enclosed_wall_plate_requires_assignment_region() {
             support_spring: None,
         }],
         wall_plates: vec![WallPlate {
+            opening_height_uses_beam_tops: false,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
             section: None,
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: vec![],
             loads: vec![],
@@ -1157,11 +1076,11 @@ fn test_validate_duplicate_enclosed_wall_plate_boundary() {
     }
     let boundary = vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)];
     let empty = WallPlate {
+        opening_height_uses_beam_tops: false,
         dl_support: None,
         self_weight_shares: Vec::new(),
         id: WallPlateId(0),
         section: None,
-        opening_area: 0.0,
         opening_weight: 0.0,
         openings: vec![],
         loads: vec![],
@@ -1222,11 +1141,11 @@ fn test_validate_wall_plate_shared_by_two_wall_regions() {
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         WallPlate {
+            opening_height_uses_beam_tops: false,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
             section: None,
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: vec![],
             loads: vec![],

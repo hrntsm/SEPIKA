@@ -312,6 +312,9 @@ pub fn prepare_model(
 
 fn validate_preparation_inputs(model: &Model) -> Result<(), JobError> {
     model
+        .validate_wall_plate_openings()
+        .map_err(JobError::InvalidInput)?;
+    model
         .validate_load_case_ids()
         .map_err(JobError::InvalidInput)?;
     model
@@ -1363,11 +1366,11 @@ mod tests {
         with_wall.add_enclosed_wall_plate_from_nodes(
             &[NodeId(0), NodeId(1), NodeId(5), NodeId(4)],
             WallPlate {
+                opening_height_uses_beam_tops: false,
                 dl_support: None,
                 self_weight_shares: Vec::new(),
                 id: WallPlateId(0),
                 section: Some(wall_section_id()),
-                opening_area: 0.0,
                 opening_weight: 0.0,
                 openings: Vec::new(),
                 loads: vec![],

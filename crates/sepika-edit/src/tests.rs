@@ -1258,11 +1258,11 @@ fn test_delete_section_referenced_by_beam() {
     wall.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
     model.sections.push(wall);
     model.wall_plates.push(WallPlate {
+        opening_height_uses_beam_tops: false,
         dl_support: None,
         self_weight_shares: Vec::new(),
         id: WallPlateId(0),
         section: Some(SectionId(2)),
-        opening_area: 0.0,
         opening_weight: 0.0,
         openings: Vec::new(),
         loads: Vec::new(),
@@ -2850,11 +2850,11 @@ fn model_with_enclosed_wall_plate() -> Model {
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         WallPlate {
+            opening_height_uses_beam_tops: false,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
             section: None,
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: vec![],
             loads: vec![],
@@ -2875,15 +2875,15 @@ fn test_set_wall_plate_attrs_roundtrip() {
     stack.run(
         &mut model,
         Box::new(SetWallPlateAttrs {
+            opening_height_uses_beam_tops: false,
             dl_support: Some(sepika_core::model::WallDlSupport::LowerBeam),
             self_weight_shares: Vec::new(),
             id,
-            opening_area: 200.0,
             opening_weight: 80.0,
             openings: vec![WallOpening {
                 width: 900.0,
                 height: 1800.0,
-                offset: None,
+                offset: Some([500.0, 350.0]),
             }],
             loads: vec![sepika_core::model::AreaLoad {
                 kind: "増打ち".into(),
@@ -2895,7 +2895,6 @@ fn test_set_wall_plate_attrs_roundtrip() {
             },
         }),
     );
-    assert_eq!(model.wall_plates[0].opening_area, 200.0);
     assert_eq!(model.wall_plates[0].opening_weight, 80.0);
     assert_eq!(model.wall_plates[0].openings.len(), 1);
     assert_eq!(model.wall_plates[0].finish_intensity(), 1.0e-3);
@@ -2908,7 +2907,6 @@ fn test_set_wall_plate_attrs_roundtrip() {
     );
     stack.undo(&mut model);
     assert_eq!(model.wall_plates[0].dl_support, None);
-    assert_eq!(model.wall_plates[0].opening_area, 0.0);
     assert_eq!(model.wall_plates[0].opening_weight, 0.0);
     assert!(model.wall_plates[0].openings.is_empty());
     assert!(model.wall_plates[0].loads.is_empty());
@@ -2923,10 +2921,10 @@ fn test_set_wall_plate_attrs_missing_id_is_noop() {
     stack.run(
         &mut model,
         Box::new(SetWallPlateAttrs {
+            opening_height_uses_beam_tops: false,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
-            opening_area: 1.0,
             opening_weight: 2.0,
             openings: vec![],
             loads: vec![],
@@ -2997,7 +2995,7 @@ fn test_set_story_level_kind_roundtrip() {
 fn test_set_multi_opening_mode_roundtrip() {
     use sepika_core::model::MultiOpeningMode;
     let mut model = Model::default();
-    assert_eq!(model.multi_opening_mode, MultiOpeningMode::Equivalent);
+    assert_eq!(model.multi_opening_mode, MultiOpeningMode::DefaultEnvelope);
     let mut stack = UndoStack::new();
 
     stack.run(
@@ -3019,7 +3017,7 @@ fn test_set_multi_opening_mode_roundtrip() {
     stack.undo(&mut model);
     assert_eq!(model.multi_opening_mode, MultiOpeningMode::Envelope);
     stack.undo(&mut model);
-    assert_eq!(model.multi_opening_mode, MultiOpeningMode::Equivalent);
+    assert_eq!(model.multi_opening_mode, MultiOpeningMode::DefaultEnvelope);
 
     stack.redo(&mut model);
     assert_eq!(model.multi_opening_mode, MultiOpeningMode::Envelope);
@@ -6292,11 +6290,11 @@ fn test_wall_plate_region_assignment_roundtrip() {
     let first = model.add_enclosed_wall_plate_from_nodes(
         &boundary,
         WallPlate {
+            opening_height_uses_beam_tops: false,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: sepika_core::ids::WallPlateId(0),
             section: None,
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: vec![],
             loads: vec![],
@@ -6321,7 +6319,6 @@ fn test_wall_plate_region_assignment_roundtrip() {
         Box::new(crate::AssignWallPlateToRegion {
             region,
             section: None,
-            opening_area: 0.0,
             opening_weight: 0.0,
         })
     ));
@@ -6340,7 +6337,6 @@ fn test_wall_plate_region_assignment_roundtrip() {
         Box::new(crate::AssignWallPlateToRegion {
             region: WallPlateAssignmentRegionId(99),
             section: None,
-            opening_area: 0.0,
             opening_weight: 0.0,
         })
     ));
@@ -6349,7 +6345,6 @@ fn test_wall_plate_region_assignment_roundtrip() {
         Box::new(crate::AssignWallPlateToRegion {
             region,
             section: None,
-            opening_area: 0.0,
             opening_weight: 0.0,
         })
     ));
@@ -6382,11 +6377,11 @@ fn test_unset_wall_plate_region_restores_wall_region_membership() {
     let plate_id = model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         WallPlate {
+            opening_height_uses_beam_tops: false,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
             section: None,
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: vec![],
             loads: vec![],
@@ -6432,11 +6427,11 @@ fn test_delete_wall_plate_cascades_region_ids_and_undoes() {
     model.add_enclosed_wall_plate_from_nodes(
         &[NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         WallPlate {
+            opening_height_uses_beam_tops: false,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
             section: None,
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: vec![],
             loads: vec![],

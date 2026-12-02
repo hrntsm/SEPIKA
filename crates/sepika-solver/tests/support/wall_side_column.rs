@@ -224,9 +224,9 @@ pub fn wall_connection_fixture(kind: ElementKind) -> Model {
     model.wall_assignment_regions.regions[0].assignment =
         sepika_core::model::PlateAssignment::Plate(WallPlateId(0));
     model.wall_plates.push(WallPlate {
+        opening_height_uses_beam_tops: false,
         id: WallPlateId(0),
         section: Some(SectionId(2)),
-        opening_area: 0.0,
         opening_weight: 0.0,
         openings: vec![],
         loads: vec![],

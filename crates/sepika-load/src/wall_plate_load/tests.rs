@@ -41,11 +41,11 @@ fn beam(id: u32, a: u32, b: u32) -> ElementData {
 
 fn plate(id: u32) -> WallPlate {
     WallPlate {
+        opening_height_uses_beam_tops: false,
         dl_support: None,
         self_weight_shares: Vec::new(),
         id: WallPlateId(id),
         section: Some(SectionId(0)),
-        opening_area: 0.0,
         opening_weight: 0.0,
         openings: Vec::new(),
         loads: vec![],

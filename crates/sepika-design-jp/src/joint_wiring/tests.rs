@@ -168,34 +168,42 @@ fn wall_check_outcome(model: &Model, forces: ForcesAt<'_>) -> Option<CheckOutcom
         .map(|(_, _, outcome)| outcome)
 }
 
-/// 開口あり（`wall_attrs` に `opening_area>0` を登録）の壁は、無開口より
-/// 検定比が大きくなる（開口低減係数 r<1 で Qa が下がるため）。
 #[test]
-fn wall_with_opening_has_larger_ratio_than_without() {
-    let forces: [(f64, [f64; 6]); 1] = [(0.0, [0.0, 500_000.0, 0.0, 0.0, 0.0, 0.0])];
+fn allowable_shear_uses_width_sum_and_area_for_equivalent_opening() {
+    let forces = [(0.0, [0.0, 500_000.0, 0.0, 0.0, 0.0, 0.0])];
+    let mut model = wall_with_columns_model();
+    let solid = wall_check_result(&model, &forces).expect("無開口の許容せん断検定");
+    model.multi_opening_mode = MultiOpeningMode::Equivalent;
+    set_wall_openings(
+        &mut model,
+        vec![
+            opening_at(600.0, 800.0, 700.0, 500.0),
+            opening_at(400.0, 500.0, 2700.0, 500.0),
+        ],
+    );
+    let opened = wall_check_result(&model, &forces).expect("等価開口の許容せん断検定");
 
-    let model_no_attr = wall_model(None);
-    let res_no_opening =
-        wall_check_result(&model_no_attr, &forces).expect("無開口の壁は検定されるはず");
+    // 幅比 1000 / 4000 が支配し、許容せん断力は無開口の 0.75 倍になる。
+    assert!((opened.ratio() * 0.75 - solid.ratio()).abs() < 1e-9);
+}
 
-    // opening_area = 0.1・l・h → r0 ≈ 0.316（<0.4 で耐震壁として扱われる）。
-    let model_with_opening = wall_model(Some(WallAttr {
+fn opening_at(width: f64, height: f64, x: f64, z: f64) -> WallOpening {
+    WallOpening {
+        width,
+        height,
+        offset: Some([x, z]),
+    }
+}
+
+fn set_wall_openings(model: &mut Model, openings: Vec<WallOpening>) {
+    model.wall_attrs = vec![WallAttr {
         elem: ElemId(0),
-        opening_area: 0.1 * 4000.0 * 3000.0,
+        opening_area: 0.0,
         opening_weight: 0.0,
         slit: Default::default(),
-        openings: vec![],
+        openings,
         finish_intensity: 0.0,
-    }));
-    let res_opening =
-        wall_check_result(&model_with_opening, &forces).expect("小開口は耐震壁のまま検定される");
-
-    assert!(
-        res_opening.ratio() > res_no_opening.ratio(),
-        "開口あり ratio={} <= 開口なし ratio={}",
-        res_opening.ratio(),
-        res_no_opening.ratio()
-    );
+    }];
 }
 
 /// 対応グレード（SR235）でも壁横筋の fy が未設定なら検定不能（Skipped）とし、
@@ -267,281 +275,42 @@ fn wall_with_unsupported_shear_rebar_grade_is_skipped_with_reason() {
     }
 }
 
-/// 開口寸法の与え方（実寸法・面積のみ・複数開口）が検定比へ反映されること。
-///
-/// - 単一の個別開口（縦長: l0=750, h0=2000）と、同面積を合計面積のみで
-///   与えた場合（壁と同じ辺長比の擬似等価開口に復元される）とで、
-///   γ支配項が変わるため検定比が一致しない。
-///   面積は共通（750×2000=1,500,000）のため開口周比 r0（耐震壁判定用）は
-///   両者で等しいが、実寸法は壁（l=4000,h=3000）と辺長比が異なる縦長形状
-///   のため γ3=1−h0/h が支配的になり、擬似等価開口（壁と同じ辺長比）を
-///   使った場合の γ1=γ2=γ3 とは異なる低減係数 r になる。
-/// - 複数開口（2個）は [`equivalent_opening`] による等価開口に統合され、
-///   その等価開口を直接 `RcWallInput` へ供給した場合と同じ検定比になる。
 #[test]
-fn wall_opening_dimension_paths_are_reflected() {
-    let forces: [(f64, [f64; 6]); 1] = [(0.0, [0.0, 500_000.0, 0.0, 0.0, 0.0, 0.0])];
-
-    let model_single_dims = wall_model(Some(WallAttr {
-        elem: ElemId(0),
-        opening_area: 0.0,
-        opening_weight: 0.0,
-        slit: Default::default(),
-        finish_intensity: 0.0,
-        openings: vec![WallOpening {
-            width: 750.0,
-            height: 2000.0,
-            offset: None,
-        }],
-    }));
-    let res_single_dims = wall_check_result(&model_single_dims, &forces)
-        .expect("r0<0.4 の単一開口は耐震壁として検定されるはず");
-
-    let model_area_only = wall_model(Some(WallAttr {
-        elem: ElemId(0),
-        opening_area: 750.0 * 2000.0,
-        opening_weight: 0.0,
-        slit: Default::default(),
-        openings: vec![],
-        finish_intensity: 0.0,
-    }));
-    let res_area_only = wall_check_result(&model_area_only, &forces)
-        .expect("同面積を面積のみで与えた壁も耐震壁として検定されるはず");
-
-    assert!(
-        (res_single_dims.ratio() - res_area_only.ratio()).abs() > 1e-6,
-        "個別寸法 ratio={} と面積のみ ratio={} が一致してしまっている",
-        res_single_dims.ratio(),
-        res_area_only.ratio()
-    );
-
-    let dims = [(600.0, 800.0), (500.0, 700.0)];
-    let model_multiple = wall_model(Some(WallAttr {
-        elem: ElemId(0),
-        opening_area: 0.0,
-        opening_weight: 0.0,
-        slit: Default::default(),
-        finish_intensity: 0.0,
-        openings: dims
-            .iter()
-            .map(|&(w, h)| WallOpening {
-                width: w,
-                height: h,
-                offset: None,
-            })
-            .collect(),
-    }));
-    let res_multiple =
-        wall_check_result(&model_multiple, &forces).expect("2個の開口は耐震壁として検定されるはず");
-
-    let (l, h) = (4000.0_f64, 3000.0_f64);
-    let (l0p, h0p) = equivalent_opening(&dims, l, h);
-    let inp = RcWallInput {
-        t: 180.0,
-        l,
-        l_clear: l,
-        fc: 24.0,
-        concrete_class: Default::default(),
-        ps: 0.006,
-        w_ft: crate::rc::rebar_allowable_shear("SD345", false),
-        side_columns: vec![],
-        opening: Some((l0p, h0p, h, l)),
-        q_design: 500_000.0,
-        long_term: false,
-    };
-    let expected = rc_wall_shear_check(&inp);
-
-    assert!(
-        (res_multiple.ratio() - expected.ratio()).abs() < 1e-9,
-        "複数開口 ratio={} と等価開口直接計算 ratio={} が不一致",
-        res_multiple.ratio(),
-        expected.ratio()
-    );
-}
-
-/// 開口周比 r0>0.4 となる大開口の壁は耐震壁として扱われず、検定自体が
-/// 出力されない（面積のみ指定・個別開口の面積和の双方）。
-#[test]
-fn wall_large_opening_ratio_is_not_checked() {
-    let forces: [(f64, [f64; 6]); 1] = [(0.0, [0.0, 500_000.0, 0.0, 0.0, 0.0, 0.0])];
-
-    // opening_area = 0.5・l・h → r0 = sqrt(0.5) ≈ 0.707 > 0.4。
-    let model_area_only = wall_model(Some(WallAttr {
-        elem: ElemId(0),
-        opening_area: 0.5 * 4000.0 * 3000.0,
-        opening_weight: 0.0,
-        slit: Default::default(),
-        openings: vec![],
-        finish_intensity: 0.0,
-    }));
-    assert!(wall_check_result(&model_area_only, &forces).is_none());
-
-    // 開口2個の面積和 = 2,000,000 + 3,000,000 = 5,000,000
-    // → r0 = sqrt(5,000,000 / (4000*3000)) = sqrt(0.41667) ≈ 0.645 > 0.4。
-    let model_openings = wall_model(Some(WallAttr {
-        elem: ElemId(0),
-        opening_area: 0.0,
-        opening_weight: 0.0,
-        slit: Default::default(),
-        finish_intensity: 0.0,
-        openings: vec![
-            WallOpening {
-                width: 2000.0,
-                height: 1000.0,
-                offset: None,
-            },
-            WallOpening {
-                width: 2000.0,
-                height: 1500.0,
-                offset: None,
-            },
+fn wall_auto_mode_uses_diagonal_opening_envelope_in_allowable_shear_check() {
+    let forces = [(0.0, [0.0, 500_000.0, 0.0, 0.0, 0.0, 0.0])];
+    let mut model = wall_with_columns_model();
+    set_wall_openings(
+        &mut model,
+        vec![
+            opening_at(300.0, 350.0, 500.0, 700.0),
+            opening_at(300.0, 350.0, 1999.0, 1150.0),
         ],
-    }));
-    assert!(wall_check_result(&model_openings, &forces).is_none());
+    );
+    model.multi_opening_mode = MultiOpeningMode::Equivalent;
+    let equivalent = wall_check_result(&model, &forces).expect("等価開口の許容せん断検定");
+    model.multi_opening_mode = MultiOpeningMode::Auto;
+    let automatic = wall_check_result(&model, &forces).expect("自動で包絡した開口の許容せん断検定");
+    set_wall_openings(&mut model, vec![opening_at(1799.0, 800.0, 500.0, 700.0)]);
+    let enveloped =
+        wall_check_result(&model, &forces).expect("包絡と同寸の単一開口の許容せん断検定");
+    assert!((automatic.ratio() - enveloped.ratio()).abs() < 1e-9);
+    assert!(automatic.ratio() > equivalent.ratio());
 }
 
-/// 近接する2開口（水平純間隔200mm、高さ位置が一致）は、`Auto` モードでは
-/// 包絡可能条件（純間隔が両開口の当該方向寸法の小さい方以下）を満たすため
-/// 幅2000×高2000の単一の包絡開口に統合され、実寸法経路（単一開口）として
-/// 検定される。既定の `Equivalent` モードでは個別開口のまま
-/// `equivalent_opening` で等価開口に統合されるため、両モードで検定比が
-/// 異なる（r0 の判定を通すため、壁は 8000×4000 とやや大きめに取る）。
 #[test]
-fn wall_auto_mode_envelopes_close_openings_and_differs_from_equivalent() {
-    let forces: [(f64, [f64; 6]); 1] = [(0.0, [0.0, 500_000.0, 0.0, 0.0, 0.0, 0.0])];
-    let openings = vec![
-        WallOpening {
-            width: 1000.0,
-            height: 2000.0,
-            offset: Some([0.0, 0.0]),
-        },
-        WallOpening {
-            width: 800.0,
-            height: 2000.0,
-            offset: Some([1200.0, 0.0]),
-        },
-    ];
-
-    let model_equiv = wall_model_sized(
-        8000.0,
-        4000.0,
-        180.0,
-        Some(WallAttr {
-            elem: ElemId(0),
-            opening_area: 0.0,
-            opening_weight: 0.0,
-            slit: Default::default(),
-            openings: openings.clone(),
-            finish_intensity: 0.0,
-        }),
+fn wall_default_envelope_excludes_wall_when_envelope_ratio_is_too_large() {
+    let forces = [(0.0, [0.0, 500_000.0, 0.0, 0.0, 0.0, 0.0])];
+    let mut model = wall_with_columns_model();
+    set_wall_openings(
+        &mut model,
+        vec![
+            opening_at(200.0, 200.0, 400.0, 400.0),
+            opening_at(200.0, 200.0, 3500.0, 2350.0),
+        ],
     );
-    let res_equiv = wall_check_result(&model_equiv, &forces)
-        .expect("Equivalent モードは耐震壁として検定されるはず");
-
-    // Auto モード: 純間隔(200)が両開口の幅(800,1000)以下・高さ方向の
-    // 純間隔が 0（重なり）のため包絡可能 → 幅2000×高2000の単一開口
-    // （実寸法経路）に統合される。
-    let mut model_auto = wall_model_sized(
-        8000.0,
-        4000.0,
-        180.0,
-        Some(WallAttr {
-            elem: ElemId(0),
-            opening_area: 0.0,
-            opening_weight: 0.0,
-            slit: Default::default(),
-            openings,
-            finish_intensity: 0.0,
-        }),
-    );
-    model_auto.multi_opening_mode = MultiOpeningMode::Auto;
-    let res_auto = wall_check_result(&model_auto, &forces)
-        .expect("Auto モードで包絡後も耐震壁として検定されるはず");
-
-    let model_single = wall_model_sized(
-        8000.0,
-        4000.0,
-        180.0,
-        Some(WallAttr {
-            elem: ElemId(0),
-            opening_area: 0.0,
-            opening_weight: 0.0,
-            slit: Default::default(),
-            finish_intensity: 0.0,
-            openings: vec![WallOpening {
-                width: 2000.0,
-                height: 2000.0,
-                offset: None,
-            }],
-        }),
-    );
-    let res_single = wall_check_result(&model_single, &forces)
-        .expect("包絡開口相当の単一開口も耐震壁として検定されるはず");
-
-    assert!(
-        (res_auto.ratio() - res_single.ratio()).abs() < 1e-9,
-        "Auto ratio={} と包絡開口(実寸法)直接計算 ratio={} が不一致",
-        res_auto.ratio(),
-        res_single.ratio()
-    );
-    assert!(
-        (res_auto.ratio() - res_equiv.ratio()).abs() > 1e-6,
-        "Auto ratio={} と Equivalent ratio={} が一致してしまっている",
-        res_auto.ratio(),
-        res_equiv.ratio()
-    );
-}
-
-/// 遠く離れた小開口2つは、既定（Equivalent）モードでは面積和が小さく
-/// 耐震壁として検定されるが、`Envelope` モードでは全開口を包絡した巨大な
-/// 矩形の面積で開口周比 r0 を評価するため r0>0.4 となり、耐震壁として
-/// 扱われず検定自体が出力されない。
-#[test]
-fn wall_envelope_mode_excludes_wall_when_envelope_ratio_too_large() {
-    let forces: [(f64, [f64; 6]); 1] = [(0.0, [0.0, 500_000.0, 0.0, 0.0, 0.0, 0.0])];
-    let openings = vec![
-        WallOpening {
-            width: 200.0,
-            height: 200.0,
-            offset: Some([0.0, 0.0]),
-        },
-        WallOpening {
-            width: 200.0,
-            height: 200.0,
-            offset: Some([3500.0, 2500.0]),
-        },
-    ];
-
-    // 既定（Equivalent）モード: 面積和 = 200*200*2 = 80,000
-    // → r0 = sqrt(80,000 / (4000*3000)) ≈ 0.0816 ≤ 0.4 で耐震壁として検定。
-    let model_equiv = wall_model(Some(WallAttr {
-        elem: ElemId(0),
-        opening_area: 0.0,
-        opening_weight: 0.0,
-        slit: Default::default(),
-        openings: openings.clone(),
-        finish_intensity: 0.0,
-    }));
-    assert!(
-        wall_check_result(&model_equiv, &forces).is_some(),
-        "Equivalent モードでは小開口のため耐震壁として検定されるはず"
-    );
-
-    // Envelope モード: 包絡矩形は幅3700×高2700 = 9,990,000
-    // → r0 = sqrt(9,990,000 / (4000*3000)) ≈ 0.912 > 0.4 で耐震壁から除外。
-    let mut model_envelope = wall_model(Some(WallAttr {
-        elem: ElemId(0),
-        opening_area: 0.0,
-        opening_weight: 0.0,
-        slit: Default::default(),
-        openings,
-        finish_intensity: 0.0,
-    }));
-    model_envelope.multi_opening_mode = MultiOpeningMode::Envelope;
-    assert!(
-        wall_check_result(&model_envelope, &forces).is_none(),
-        "Envelope モードでは包絡矩形が大きく耐震壁から除外されるはず"
-    );
+    assert!(wall_check_result(&model, &forces).is_none());
+    model.multi_opening_mode = MultiOpeningMode::Equivalent;
+    assert!(wall_check_result(&model, &forces).is_some());
 }
 
 fn wall_with_columns_model() -> Model {
@@ -1667,11 +1436,11 @@ fn status_wall_model() -> (Model, sepika_core::wall_expand::WallExpansionIndex) 
         model.add_enclosed_wall_plate_from_nodes(
             &boundary,
             WallPlate {
+                opening_height_uses_beam_tops: false,
                 dl_support: None,
                 self_weight_shares: vec![],
                 id: WallPlateId(0),
                 section: Some(SectionId(section)),
-                opening_area: 0.0,
                 opening_weight: 0.0,
                 openings: vec![],
                 loads: vec![],
@@ -2322,7 +2091,7 @@ fn bulk_design_wall_crack_reference_matches_independent_geometry_and_points() {
     model.wall_attrs[0].openings.push(WallOpening {
         width: 200.0,
         height: 200.0,
-        offset: None,
+        offset: Some([800.0, 800.0]),
     });
     let mut report =
         crate::run_member_design_checks(&model, &forces, &[], &Default::default()).unwrap();

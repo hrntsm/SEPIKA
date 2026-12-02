@@ -15,21 +15,16 @@ pub struct WallPlate {
     /// チェックが止める。モジュール doc 参照）。
     #[serde(default)]
     pub section: Option<SectionId>,
-    /// 開口面積の合計 `[mm²]`（[`super::WallAttr::opening_area`] の後継）。
-    /// `openings`（個別開口）が非空の場合はそちらの面積和を優先し、本フィールドは
-    /// 無視される（[`WallPlate::total_opening_area`] 参照）。
-    #[serde(default)]
-    pub opening_area: f64,
     /// 開口部（サッシ等）の重量 `[N]`（[`super::WallAttr::opening_weight`] の後継）。
     /// 開口面積控除後の自重に加算する。
     #[serde(default)]
     pub opening_weight: f64,
-    /// 個別開口の寸法リスト（[`super::WallOpening`]）。自重控除・開口周比・
-    /// 耐震壁検定の開口供給に使う。壁エレメントを生成しない壁版でも、
-    /// 自重控除には意味を持つため共通で持たせる。非空の場合は面積評価を
-    /// 優先する（`opening_area` へのフォールバック規約は `WallAttr` と同じ）。
+    /// 幅・高さ・左下位置 [mm] を持つ個別開口。空は無開口。
     #[serde(default)]
     pub openings: Vec<WallOpening>,
+    /// 開口評価の壁高さを下梁上端から上梁上端までの距離とする。既定は梁中心間。
+    #[serde(default)]
+    pub opening_height_uses_beam_tops: bool,
     /// 仕上げ・増打ち等の面荷重（[`super::AreaLoad`]）。**版自身の躯体自重は
     /// 含まない**（躯体は `section` から求める）。モジュール doc 参照。
     #[serde(default)]
@@ -159,15 +154,9 @@ impl WallPlate {
             .unwrap_or(0.0)
     }
 
-    /// 開口の合計面積 `[mm²]`。個別開口 `openings` が非空ならその面積和、
-    /// 空なら `opening_area` を返す（`WallAttr::total_opening_area` と同じ規約。
-    /// 全消費側はこのメソッドを経由すること）。
+    /// 個別開口の面積和 [mm²]。重複領域を含む。
     pub fn total_opening_area(&self) -> f64 {
-        if self.openings.is_empty() {
-            self.opening_area.max(0.0)
-        } else {
-            self.openings.iter().map(WallOpening::area).sum()
-        }
+        self.openings.iter().map(WallOpening::area).sum()
     }
 
     /// 仕上げ・増打ち等の面荷重強度 [N/mm²]（`loads` の合算）。
@@ -178,6 +167,18 @@ impl WallPlate {
 }
 
 impl Model {
+    /// 不正な開口寸法・位置があれば壁版 ID と開口番号を含むエラーを返す。
+    pub fn validate_wall_plate_openings(&self) -> Result<(), String> {
+        for plate in &self.wall_plates {
+            for (i, opening) in plate.openings.iter().enumerate() {
+                opening.validate().map_err(|reason| {
+                    format!("壁版 ID {} の開口 {}: {reason}", plate.id.0, i + 1)
+                })?;
+            }
+        }
+        Ok(())
+    }
+
     /// 壁版 ID から壁版を引く。存在しなければ `None`。
     pub fn wall_plate(&self, id: WallPlateId) -> Option<&WallPlate> {
         match self.wall_plates.get(id.index()) {
@@ -211,6 +212,7 @@ impl Model {
         }
         let plate_id = WallPlateId(self.wall_plates.len() as u32);
         self.wall_plates.push(WallPlate {
+            opening_height_uses_beam_tops: false,
             id: plate_id,
             ..plate
         });
@@ -251,6 +253,7 @@ impl Model {
             .map(|region| region.id)?;
         let plate_id = WallPlateId(self.wall_plates.len() as u32);
         self.wall_plates.push(WallPlate {
+            opening_height_uses_beam_tops: false,
             id: plate_id,
             ..plate
         });
@@ -405,11 +408,11 @@ mod tests {
     /// 囲まれた壁版の仕様のみを持つ雛形（境界は割当領域が持つ）。
     fn enclosed_plate() -> WallPlate {
         WallPlate {
+            opening_height_uses_beam_tops: false,
             dl_support: None,
             self_weight_shares: Vec::new(),
             id: WallPlateId(0),
             section: None,
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: Vec::new(),
             loads: vec![],
@@ -523,7 +526,11 @@ mod tests {
             enclosed_plate(),
         );
         assign_zero_boundary_dimensions(&mut m);
-        m.wall_plates[0].opening_area = 2.0e6;
+        m.wall_plates[0].openings = vec![WallOpening {
+            width: 2000.0,
+            height: 1000.0,
+            offset: Some([500.0, 300.0]),
+        }];
         m.wall_plates[0].loads.push(AreaLoad {
             kind: "仕上げ".into(),
             value: 1.0e-3,
@@ -600,24 +607,6 @@ mod tests {
             property_basis: Default::default(),
         });
         m
-    }
-
-    /// `openings`（個別開口）が空の場合は `opening_area`（合計面積のみ入力）に
-    /// フォールバックする（`WallAttr::total_opening_area` と同じ規約）。
-    #[test]
-    fn test_total_opening_area_falls_back_to_opening_area_field() {
-        let p = WallPlate {
-            dl_support: None,
-            self_weight_shares: Vec::new(),
-            id: WallPlateId(0),
-            section: None,
-            opening_area: 999.0,
-            opening_weight: 0.0,
-            openings: Vec::new(),
-            loads: vec![],
-            slit: WallSlit::default(),
-        };
-        assert!((p.total_opening_area() - 999.0).abs() < 1e-9);
     }
 
     /// 開口部（サッシ等）の重量は、開口面積控除後の自重に加算する。

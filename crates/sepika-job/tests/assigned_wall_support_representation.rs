@@ -151,9 +151,9 @@ fn fixture() -> Model {
         region.assignment = PlateAssignment::NoPlate;
     }
     model.wall_plates.push(WallPlate {
+        opening_height_uses_beam_tops: false,
         id: WallPlateId(0),
         section: Some(SectionId(2)),
-        opening_area: 0.,
         opening_weight: 0.,
         openings: vec![],
         loads: vec![AreaLoad {

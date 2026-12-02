@@ -101,9 +101,9 @@ fn section_usage_table_counts_each_reference_and_only_deletes_unused_sections() 
             };
             match usage {
                 "wall_plate" => model.wall_plates.push(WallPlate {
+                    opening_height_uses_beam_tops: false,
                     id: WallPlateId(i),
                     section: Some(SectionId(0)),
-                    opening_area: 0.0,
                     opening_weight: 0.0,
                     openings: Vec::new(),
                     loads: Vec::new(),

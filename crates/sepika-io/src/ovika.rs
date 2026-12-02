@@ -118,6 +118,9 @@ pub struct OvikaContents {
 /// 不正な参照 ID・壁の主材料・断面性能は書込前に拒否する。
 pub fn save_ovika(path: &Path, model: &Model, extras: OvikaExtras<'_>) -> Result<(), IoError> {
     model
+        .validate_wall_plate_openings()
+        .map_err(IoError::Decode)?;
+    model
         .validate_reference_ids()
         .map_err(|e| IoError::Decode(e.to_string()))?;
     model
@@ -263,6 +266,9 @@ pub fn load_ovika(path: &Path) -> Result<OvikaContents, IoError> {
 
     let model: Model =
         rmp_serde::from_slice(&model_data).map_err(|e| IoError::Decode(e.to_string()))?;
+    model
+        .validate_wall_plate_openings()
+        .map_err(IoError::Decode)?;
     model
         .validate_reference_ids()
         .map_err(|e| IoError::Decode(e.to_string()))?;
@@ -855,10 +861,10 @@ mod tests {
                         });
                     } else {
                         model.wall_plates.push(WallPlate {
+                            opening_height_uses_beam_tops: false,
                             id: WallPlateId(0),
                             section: Some(SectionId(0)),
                             self_weight_shares: Vec::new(),
-                            opening_area: 0.0,
                             opening_weight: 0.0,
                             openings: Vec::new(),
                             loads: Vec::new(),
@@ -1351,11 +1357,11 @@ mod tests {
         model.slab_thickness = 150.0;
         model.next_secondary_member_id = 7;
         model.wall_plates.push(sepika_core::model::WallPlate {
+            opening_height_uses_beam_tops: false,
             dl_support: None,
             self_weight_shares: vec![0.75, 0.25, 0.0],
             id: sepika_core::ids::WallPlateId(0),
             section: None,
-            opening_area: 0.0,
             opening_weight: 0.0,
             openings: vec![],
             loads: vec![],

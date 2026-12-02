@@ -266,7 +266,6 @@ fn unclassified_floor_and_wall_boundaries_allow_placement_but_not_complete_dupli
                 Box::new(AssignWallPlateToRegion {
                     region,
                     section: None,
-                    opening_area: 0.0,
                     opening_weight: 0.0,
                 })
             ));
