@@ -35,11 +35,11 @@ impl BeamElement {
         connection: Option<ReleaseConnection>,
     ) -> Result<(), ElementUpdateError> {
         crate::behavior::validate_trial_increment(du, 12)
-            .map_err(|error| ElementUpdateError(format!("部材 {:?}: {error}", self.id)))?;
+            .map_err(|error| ElementUpdateError::Other(format!("部材 {:?}: {error}", self.id)))?;
         let trial = std::array::from_fn(|i| self.trial_disp[i] + du.data[i]);
         self.loaded_response(&trial, loads, connection)
             .and_then(|response| response.section.recover(&self.eval_sections))
-            .map_err(ElementUpdateError)?;
+            .map_err(ElementUpdateError::Other)?;
         self.trial_disp = trial;
         self.trial_member_loads = loads.to_vec();
         if commit {

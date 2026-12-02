@@ -420,6 +420,38 @@ fn small_member(material: Box<dyn UniaxialMaterial>, e: f64, torsion: bool) -> F
 }
 
 #[test]
+fn concrete_compression_matches_independent_section_force_and_restores_rejected_trial() {
+    let model = Model::default();
+    let ctx = Ctx { model: &model };
+    let material = concrete_fiber_material(Some(60.0), 33_500.0, HysteresisModel::OriginOriented);
+    let mut member = small_member(material, 33_500.0, false);
+    let mut previous = [0.0; 12];
+    // 4 mm²の一様圧縮断面を圧縮強度時ひずみの半分まで載荷したときの端部変位。
+    axial(
+        &mut member,
+        -0.010179921701276533,
+        &mut previous,
+        true,
+        &ctx,
+    );
+    assert_relative_eq!(
+        member.internal_force(&ctx).data[6],
+        -169.1156500948568,
+        epsilon = 1e-7
+    );
+    let checkpoint = member.serialize_checkpoint();
+    let mut du = LocalVec {
+        data: smallvec::smallvec![0.0; 12],
+    };
+    du.data[6] = -0.05;
+    assert!(matches!(
+        member.update_state(&du, false, &ctx),
+        Err(crate::behavior::ElementUpdateError::ConcreteCompressionLimit(_))
+    ));
+    assert_eq!(member.serialize_checkpoint(), checkpoint);
+}
+
+#[test]
 fn committed_bilinear_and_concrete_extrema_preserve_exact_trial_caches_on_all_restore_paths() {
     let model = Model::default();
     let ctx = Ctx { model: &model };

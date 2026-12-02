@@ -1,9 +1,13 @@
-use crate::behavior::{Ctx, DuctilityProbe, ElementBehavior, LocalMat, LocalVec, MassOption};
+use crate::behavior::{
+    Ctx, DuctilityProbe, ElementBehavior, ElementUpdateError, LocalMat, LocalVec, MassOption,
+};
 use crate::frame::member_load::FrameDeadLoadMap;
 use sepika_core::dof::DofMap;
 use sepika_core::error::RebarGeometryError;
 use sepika_core::ids::NodeId;
-use sepika_core::model::{AnalysisKind, HysteresisModel, MemberLoad, SectionMassProperties};
+use sepika_core::model::{
+    AnalysisKind, HysteresisModel, Material, MemberLoad, SectionMassProperties,
+};
 use sepika_core::section_shape::SectionShape;
 use sepika_material::uniaxial::{MenegottoPinto, UniaxialMaterial};
 use sepika_section::fiber::{Fiber, FiberSection};
@@ -57,9 +61,7 @@ pub(crate) fn concrete_fiber_material(
     match rule {
         HysteresisModel::Retrograde | HysteresisModel::OriginOriented => {
             let mut m = sepika_material::ConcreteNewRc::new(fc, 2.0);
-            if fc <= 60.0 {
-                m.set_initial_tangent(young);
-            }
+            m.set_initial_tangent(young);
             m.set_concrete_hysteresis(rule == HysteresisModel::OriginOriented);
             Box::new(m)
         }
@@ -69,6 +71,33 @@ pub(crate) fn concrete_fiber_material(
              factory::resolve_fiber_concrete_hysteresis で解決した値を渡してください）"
         ),
     }
+}
+
+pub(crate) fn validate_newrc_material(material: &Material) -> Result<f64, String> {
+    if !material.is_standard_concrete() {
+        return Err(format!(
+            "材料「{}」: NewRCの適用範囲は普通コンクリートです",
+            material.name
+        ));
+    }
+    let fc = material
+        .fc
+        .filter(|fc| (18.0..=60.0).contains(fc))
+        .ok_or_else(|| {
+            format!(
+                "材料「{}」: NewRCの適用範囲は設計基準強度 Fc=18～60 N/mm²です（入力 {:?}）",
+                material.name, material.fc
+            )
+        })?;
+    let mut envelope = sepika_material::newrc::NewRcEnvelope::new(fc);
+    envelope.set_initial_tangent(material.young);
+    if !envelope.has_valid_compression_branch() {
+        return Err(format!(
+            "材料「{}」: ヤング係数 E={} N/mm² では NewRC の圧縮強度までの上昇枝が成立しません（Fc={fc} N/mm²）",
+            material.name, material.young
+        ));
+    }
+    Ok(fc)
 }
 
 /// ファイバ断面の各領域の降伏点 [N/mm²]。
@@ -778,6 +807,13 @@ impl FiberBeam {
         let flex_length = length - rigid_i - rigid_j;
 
         let sec = data.section.and_then(|sid| model.sections.get(sid.index()));
+        if let Some(material) = model.element_material(data) {
+            let shape = sec.and_then(|section| gauss_section_shape(section.shape.as_ref()));
+            let uses_newrc = shape.map_or(material.fc.is_some(), SectionShape::is_concrete_like);
+            if uses_newrc {
+                validate_newrc_material(material)?;
+            }
+        }
         let width = sec.map(|s| s.width).unwrap_or(0.0);
         let depth = sec.map(|s| s.depth).unwrap_or(0.0);
         let beam_props = crate::frame::beam::BeamElement::try_new(data, model)?;
@@ -906,7 +942,7 @@ impl FiberBeam {
         Self::hinge_internal_force(&self.hinge, u_elem)
     }
 
-    fn solve_internal_dofs(&mut self) -> Result<(), String> {
+    fn solve_internal_dofs(&mut self) -> Result<(), ElementUpdateError> {
         if self.wall_connection.is_some() {
             return self.solve_wall_connection();
         }
@@ -1070,7 +1106,7 @@ impl FiberBeam {
         Err("端部接続の外側釣合いが20反復で収束しません".into())
     }
 
-    fn update_trial_state(&mut self, u_elem: &[f64; 12]) -> Result<(), String> {
+    fn update_trial_state(&mut self, u_elem: &[f64; 12]) -> Result<(), ElementUpdateError> {
         self.solve_hinges(u_elem)
     }
 
@@ -1121,7 +1157,7 @@ impl FiberBeam {
         commit: bool,
     ) -> Result<(), crate::behavior::ElementUpdateError> {
         crate::behavior::validate_trial_increment(du, self.n_dof()).map_err(|error| {
-            crate::behavior::ElementUpdateError(format!(
+            crate::behavior::ElementUpdateError::Other(format!(
                 "Fiber 要素 {:?}（節点 {:?}）: {error}",
                 self.element_id, self.nodes
             ))
@@ -1130,7 +1166,7 @@ impl FiberBeam {
             .map(|loads| self.member_load_map(loads))
             .transpose()
             .map_err(|error| {
-                crate::behavior::ElementUpdateError(format!(
+                crate::behavior::ElementUpdateError::Other(format!(
                     "Fiber 要素 {:?}（節点 {:?}）の部材荷重: {error}",
                     self.element_id, self.nodes
                 ))
@@ -1150,8 +1186,12 @@ impl FiberBeam {
         }
         if let Err(error) = self
             .solve_internal_dofs()
-            .and_then(|()| self.trial_global_force().map(|_| ()))
-            .and_then(|()| self.current_loaded_response().map(|_| ()))
+            .and_then(|()| self.trial_global_force().map(|_| ()).map_err(Into::into))
+            .and_then(|()| {
+                self.current_loaded_response()
+                    .map(|_| ())
+                    .map_err(Into::into)
+            })
             .and_then(|()| {
                 let k = self.hinge_tangent(&self.hinge)?;
                 let condensed = self.condensed_release_tangent(&k)?;
@@ -1162,8 +1202,8 @@ impl FiberBeam {
             })
         {
             self.restore_state(previous.as_ref());
-            return Err(crate::behavior::ElementUpdateError(format!(
-                "Fiber 要素 {:?}（節点 {:?}）の構成則を解けません: {error}",
+            return Err(error.with_context(format!(
+                "Fiber 要素 {:?}（節点 {:?}）の構成則を解けません",
                 self.element_id, self.nodes
             )));
         }
@@ -1279,7 +1319,7 @@ impl ElementBehavior for FiberBeam {
         _ctx: &Ctx,
     ) -> Result<(), crate::behavior::ElementUpdateError> {
         if !self.flex_length.is_finite() || self.flex_length <= 0.0 {
-            return Err(crate::behavior::ElementUpdateError(format!(
+            return Err(crate::behavior::ElementUpdateError::Other(format!(
                 "Fiber 要素 {:?}: 可撓長が不正です",
                 self.element_id
             )));
@@ -1290,7 +1330,7 @@ impl ElementBehavior for FiberBeam {
             .and_then(|()| {
                 self.state_frame_load_response()
                     .map(|_| ())
-                    .map_err(crate::behavior::ElementUpdateError)
+                    .map_err(crate::behavior::ElementUpdateError::Other)
             });
         if let Err(error) = result {
             self.restore_state(previous.as_ref());

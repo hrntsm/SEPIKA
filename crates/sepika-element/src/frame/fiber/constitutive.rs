@@ -1,5 +1,5 @@
 use super::{FiberBeam, GaussPoint, HingeState, HINGE_SIGN, HINGE_SLOTS};
-use crate::behavior::LocalMat;
+use crate::behavior::{ElementUpdateError, LocalMat};
 use sepika_math::dense_lu::CheckedDenseLu;
 
 impl HingeState {
@@ -54,16 +54,32 @@ impl FiberBeam {
         Ok(())
     }
 
-    fn update_hinge_section_trial(&mut self, end: usize, eta: &[f64]) {
-        let gp = &mut self.gauss_points[end];
-        for (i, fiber) in gp.section.fibers.iter().enumerate() {
-            let strain = eta[0] + eta[1] * fiber.z - eta[2] * fiber.y;
-            gp.mats[i].revert();
-            let (stress, tangent) = gp.mats[i].trial(strain);
-            gp.trial_stress[i] = stress;
-            gp.trial_et[i] = tangent;
+    fn update_hinge_trial_sections(&mut self, eta: &[f64; 6]) -> Result<(), ElementUpdateError> {
+        for (end, gp) in self.gauss_points.iter_mut().enumerate() {
+            let eta = &eta[end * 3..end * 3 + 3];
+            for (i, fiber) in gp.section.fibers.iter().enumerate() {
+                let strain = eta[0] + eta[1] * fiber.z - eta[2] * fiber.y;
+                if !strain.is_finite() {
+                    return Err("ファイバーのひずみが非有限です".into());
+                }
+                let material = &mut gp.mats[i];
+                if let Some(limit) = material.compression_strain_limit() {
+                    if -strain > limit {
+                        let end_name = if end == 0 { "i" } else { "j" };
+                        return Err(ElementUpdateError::ConcreteCompressionLimit(format!(
+                            "{end_name}端のコンクリートファイバーが圧縮強度時ひずみを超えました（圧縮ひずみの大きさ {:e}、上限 {limit:e}）",
+                            -strain
+                        )));
+                    }
+                }
+                material.revert();
+                let (stress, tangent) = material.trial(strain);
+                gp.trial_stress[i] = stress;
+                gp.trial_et[i] = tangent;
+            }
+            gp.refresh_response();
         }
-        gp.refresh_response();
+        Ok(())
     }
 
     pub(super) fn hinge_uhat(h: &HingeState, u: &[f64; 12]) -> [f64; 12] {
@@ -218,12 +234,11 @@ impl FiberBeam {
         std::array::from_fn(|a| h.d0[a / 3][a % 3][a % 3].abs().sqrt())
     }
 
-    pub(super) fn solve_hinges(&mut self, u: &[f64; 12]) -> Result<(), String> {
+    pub(super) fn solve_hinges(&mut self, u: &[f64; 12]) -> Result<(), ElementUpdateError> {
         let mut eta = self.hinge.trial_eta;
+        let mut compression_limit = None;
         for iteration in 0..80 {
-            for end in 0..2 {
-                self.update_hinge_section_trial(end, &eta[end * 3..end * 3 + 3]);
-            }
+            self.update_hinge_trial_sections(&eta)?;
             let response = self.hinge_section_system(&eta, u)?;
             let scales = self.hinge_scales();
             let normalized_jacobian: Vec<f64> = (0..36)
@@ -253,11 +268,19 @@ impl FiberBeam {
                 .map(|a| (response.residual[a] / response.scales[a]).powi(2))
                 .sum();
             let mut accepted = false;
+            let mut full_step_limit = false;
             let mut step = 1.0;
             for _ in 0..30 {
                 let candidate = std::array::from_fn(|a| eta[a] - step * correction[a] / scales[a]);
-                for end in 0..2 {
-                    self.update_hinge_section_trial(end, &candidate[end * 3..end * 3 + 3]);
+                match self.update_hinge_trial_sections(&candidate) {
+                    Ok(()) => {}
+                    Err(error @ ElementUpdateError::ConcreteCompressionLimit(_)) => {
+                        full_step_limit |= step == 1.0;
+                        compression_limit.get_or_insert(error);
+                        step *= 0.5;
+                        continue;
+                    }
+                    Err(error) => return Err(error),
                 }
                 if let Ok(trial) = self.hinge_section_system(&candidate, u) {
                     let trial_merit: f64 = (0..6)
@@ -272,14 +295,21 @@ impl FiberBeam {
                 step *= 0.5;
             }
             if !accepted {
+                if full_step_limit {
+                    return Err(compression_limit.expect("圧縮ひずみの適用範囲超過"));
+                }
                 // 応力が不連続に変わるひび割れ境界では、残差単調減少だけを要求すると別の材料分岐へ進めない。
                 eta = std::array::from_fn(|a| eta[a] - correction[a] / scales[a]);
             }
             if iteration == 79 {
+                if let Some(error) = compression_limit {
+                    return Err(error);
+                }
                 return Err(format!(
                     "内側断面釣合いが80反復で収束しません: residual={:?}, normalized={}",
                     response.residual, response.normalized_residual
-                ));
+                )
+                .into());
             }
         }
         unreachable!()

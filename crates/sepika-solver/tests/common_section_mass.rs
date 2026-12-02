@@ -368,7 +368,7 @@ fn fiber_gauss_points_tangents_history_and_missing_mesh_do_not_supply_mass() {
         .update_state(
             &LocalVec {
                 data: smallvec::smallvec![
-                    0.0, 0.0, 0.0, 0.0, 0.0, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, -0.01
+                    0.0, 0.0, 0.0, 0.0, 0.0, 0.001, 0.0, 0.0, 0.0, 0.0, 0.0, -0.001
                 ],
             },
             true,

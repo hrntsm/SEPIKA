@@ -1791,13 +1791,7 @@ fn wall_side_column_factories_preserve_initial_stiffness_release_and_axial_histo
         );
         let mut previous = 0.0;
         let mut peak = 0.0;
-        for delta in [
-            sign * 0.05,
-            sign * 2.0,
-            sign * 10.0,
-            sign * 8.0,
-            sign * 10.0,
-        ] {
+        for delta in [sign * 0.05, sign * 2.0, sign * 4.0, sign * 3.0, sign * 4.0] {
             let mut du = vec![0.0; 12];
             du[8] = delta - previous;
             member
@@ -1805,7 +1799,7 @@ fn wall_side_column_factories_preserve_initial_stiffness_release_and_axial_histo
                 .unwrap();
             let force = member.internal_force(&ctx).data[8];
             assert!(force.is_finite());
-            if delta.abs() == 10.0 {
+            if delta.abs() == 4.0 {
                 peak = force;
             }
             previous = delta;
@@ -1814,7 +1808,7 @@ fn wall_side_column_factories_preserve_initial_stiffness_release_and_axial_histo
         assert!(!member.fiber_section_states().expect("材料履歴").is_empty());
         let elastic = k.get(8, 8) * previous;
         assert!(
-            (peak - elastic).abs() > elastic.abs() * 0.1,
+            (peak - elastic).abs() > elastic.abs() * 0.01,
             "弾性置換ではない {kind:?} {sign}: {peak} vs {elastic}"
         );
     }

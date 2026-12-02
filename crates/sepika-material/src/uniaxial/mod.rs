@@ -57,6 +57,11 @@ pub trait UniaxialMaterial: Send + Sync + Debug {
         0.0
     }
 
+    /// 材料応答を評価できる圧縮ひずみの最大絶対値（無次元）。制限がなければ None。
+    fn compression_strain_limit(&self) -> Option<f64> {
+        None
+    }
+
     /// コンクリート履歴の除荷則を解析種別で切替える（既定は何もしない）。
     fn set_concrete_hysteresis(&mut self, _dynamic: bool) {}
 }

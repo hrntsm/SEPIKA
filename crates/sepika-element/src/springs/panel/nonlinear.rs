@@ -139,7 +139,7 @@ impl NonlinearPanel {
         axial_gradient: Vec<(usize, f64)>,
     ) -> Result<(), ElementUpdateError> {
         let invalid = |reason: &str| {
-            ElementUpdateError(format!("接合部 ID {} の非線形仕口パネル: {reason}", node.0))
+            ElementUpdateError::Other(format!("接合部 ID {} の非線形仕口パネル: {reason}", node.0))
         };
         let perpendicular = [self.axes[1][0] * gamma[0], self.axes[1][1] * gamma[1]];
         let perpendicular_strain = perpendicular[0] + perpendicular[1];

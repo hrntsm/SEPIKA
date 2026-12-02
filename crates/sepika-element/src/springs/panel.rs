@@ -243,10 +243,10 @@ impl ElementBehavior for PanelZone {
         _ctx: &Ctx,
     ) -> Result<(), crate::behavior::ElementUpdateError> {
         if let Some(reason) = &self.resolution_error {
-            return Err(crate::behavior::ElementUpdateError(reason.clone()));
+            return Err(crate::behavior::ElementUpdateError::Other(reason.clone()));
         }
         if self.nonlinear.is_some() {
-            return Err(crate::behavior::ElementUpdateError(format!(
+            return Err(crate::behavior::ElementUpdateError::Other(format!(
                 "接合部 ID {} の仕口パネルには同一試行の上下柱軸力が必要です",
                 self.node.0
             )));
@@ -257,14 +257,14 @@ impl ElementBehavior for PanelZone {
             *displacement += du.data[i];
         }
         if !trial_disp.iter().all(|value| value.is_finite()) {
-            return Err(crate::behavior::ElementUpdateError(format!(
+            return Err(crate::behavior::ElementUpdateError::Other(format!(
                 "接合部 ID {} のパネル変形角が非有限です",
                 self.node.0
             )));
         }
         let gp = self.to_panel_frame(trial_disp);
         if !gp.iter().all(|value| value.is_finite()) {
-            return Err(crate::behavior::ElementUpdateError(format!(
+            return Err(crate::behavior::ElementUpdateError::Other(format!(
                 "接合部 ID {} の柱主軸パネル変形角が非有限です",
                 self.node.0
             )));
@@ -289,7 +289,7 @@ impl ElementBehavior for PanelZone {
         crate::behavior::validate_trial_increment(du, self.n_dof())?;
         let trial_disp = std::array::from_fn(|index| self.trial_disp[index] + du.data[index]);
         let panel = self.nonlinear.as_mut().ok_or_else(|| {
-            ElementUpdateError(format!(
+            ElementUpdateError::Other(format!(
                 "接合部 ID {} の非線形仕口パネルが未設定です",
                 self.node.0
             ))
@@ -813,7 +813,7 @@ mod tests {
             assert!(panel
                 .update_panel_state(&increment(orthogonal, 0.001), -100_000.0, vec![])
                 .unwrap_err()
-                .0
+                .to_string()
                 .contains("直交"));
             assert_eq!(panel.serialize_checkpoint(), state);
         }

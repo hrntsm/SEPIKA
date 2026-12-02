@@ -1290,7 +1290,7 @@ fn panel_728_public_entry_matrix() {
                 panel
                     .update_state(&increment, false, &Ctx { model: &model })
                     .unwrap_err()
-                    .0,
+                    .to_string(),
                 reason
             );
         }

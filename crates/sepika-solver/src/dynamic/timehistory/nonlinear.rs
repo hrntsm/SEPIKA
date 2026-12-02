@@ -801,7 +801,7 @@ fn newton_static_converge(
         &vec![0.0; dofmap.n_active()],
         absolute_loads,
     )
-    .map_err(SolveError::InvalidInput)?;
+    .map_err(|error| SolveError::InvalidInput(error.to_string()))?;
     let mut du_total = vec![0.0; n_indep];
     for _iter in STATIC_NEWTON.iters() {
         let k_free = assemble_k_cached_ref(

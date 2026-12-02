@@ -133,7 +133,11 @@ impl FiberBeam {
         Ok(result)
     }
 
-    pub(super) fn solve_wall_connection(&mut self) -> Result<(), String> {
+    pub(super) fn solve_wall_connection(
+        &mut self,
+    ) -> Result<(), crate::behavior::ElementUpdateError> {
+        use crate::behavior::ElementUpdateError;
+
         let connection = self.wall_connection.clone().unwrap();
         let u = self.flex_disp();
         let n = connection.b_columns().len();
@@ -178,8 +182,7 @@ impl FiberBeam {
             let e = connection
                 .flexible_displacement(&u, b)
                 .map_err(|error| LocalEquilibriumError::Evaluation(error.to_string()))?;
-            self.update_trial_state(&e)
-                .map_err(LocalEquilibriumError::Evaluation)?;
+            self.update_trial_state(&e)?;
             let tangent = self
                 .hinge_tangent(&self.hinge)
                 .map_err(LocalEquilibriumError::Evaluation)?;
@@ -187,11 +190,18 @@ impl FiberBeam {
                 .map_err(LocalEquilibriumError::Evaluation)
         };
         let solution = match solve_local_equilibrium(&b, options, &mut evaluate) {
-            Err(LocalEquilibriumError::NotConverged { .. }) => {
-                solve_local_equilibrium_damped(&restart_rotations, options, &mut evaluate).map_err(|error| format!("外側壁接続（通常Newton最大{}回後、確定回転から減衰Newton最大{}回を1回再試行）: {error}", options.max_iterations, options.max_iterations))?
-            }
-            result => result.map_err(|error| format!("外側壁接続: {error}"))?,
-        };
+            Err(
+                LocalEquilibriumError::NotConverged { .. }
+                | LocalEquilibriumError::ElementUpdate(ElementUpdateError::ConcreteCompressionLimit(
+                    _,
+                )),
+            ) => solve_local_equilibrium_damped(&restart_rotations, options, &mut evaluate),
+            result => result,
+        }
+        .map_err(|error| match error {
+            LocalEquilibriumError::ElementUpdate(error) => error.with_context("外側壁接続"),
+            error => ElementUpdateError::Other(format!("外側壁接続: {error}")),
+        })?;
         self.trial_int = SmallVec::from_slice(&solution.rotations_rad);
         Ok(())
     }

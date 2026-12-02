@@ -7,7 +7,7 @@
 use sepika_core::dof::DofMap;
 use sepika_core::model::MemberLoad;
 use sepika_core::model::Model;
-use sepika_element::behavior::{Ctx, ElementBehavior, LocalVec};
+use sepika_element::behavior::{Ctx, ElementBehavior, ElementUpdateError, LocalVec};
 use smallvec::SmallVec;
 
 /// 要素ごとの読み取り計算 `compute(要素番号, behavior)` の結果を、**要素番号順**に
@@ -111,7 +111,7 @@ pub(crate) fn apply_du_trial_with_member_loads(
     behaviors: &mut [Box<dyn ElementBehavior>],
     du_free: &[f64],
     absolute_loads: &[Vec<MemberLoad>],
-) -> Result<(), String> {
+) -> Result<(), ElementUpdateError> {
     apply_loaded_trial_mode(
         model,
         dofmap,
@@ -129,7 +129,7 @@ fn apply_loaded_trial_mode(
     du_free: &[f64],
     absolute_loads: &[Vec<MemberLoad>],
     parallel: bool,
-) -> Result<(), String> {
+) -> Result<(), ElementUpdateError> {
     if model.elements.len() != behaviors.len() || absolute_loads.len() != behaviors.len() {
         return Err("部材荷重付き trial: 要素・応答要素・荷重表の数が一致しません".into());
     }
@@ -143,7 +143,12 @@ fn apply_loaded_trial_mode(
     let mut mappings = Vec::with_capacity(behaviors.len());
     for (index, behavior) in behaviors.iter().enumerate() {
         let elem = &model.elements[index];
-        let invalid = |reason| format!("要素 ID {}・部材荷重付き trial: {reason}", elem.id.0);
+        let invalid = |reason| {
+            ElementUpdateError::Other(format!(
+                "要素 ID {}・部材荷重付き trial: {reason}",
+                elem.id.0
+            ))
+        };
         if absolute_loads[index]
             .iter()
             .any(|load| load.elem != elem.id)
@@ -198,10 +203,10 @@ fn apply_loaded_trial_mode(
             behavior.update_state(&du, false, &ctx)
         };
         result.map_err(|reason| {
-            format!(
-                "要素 ID {}（要素番号 {index}）・部材荷重付き trial 更新失敗: {reason}",
+            reason.with_context(format!(
+                "要素 ID {}（要素番号 {index}）・部材荷重付き trial 更新失敗",
                 model.elements[index].id.0
-            )
+            ))
         })
     };
     let results: Vec<_> = if parallel {
@@ -213,7 +218,7 @@ fn apply_loaded_trial_mode(
     if let Err(error) = results
         .into_iter()
         .collect::<Result<(), _>>()
-        .and_then(|()| update_coupled_panels(model, dofmap, behaviors, du_free))
+        .and_then(|()| update_coupled_panels(model, dofmap, behaviors, du_free).map_err(Into::into))
     {
         snapshot.restore(behaviors);
         return Err(error);
@@ -338,8 +343,9 @@ mod tests {
         ) -> Result<(), ElementUpdateError> {
             self.trial += du.data[0];
             self.committed = -999.0;
-            self.failure
-                .map_or(Ok(()), |reason| Err(ElementUpdateError(reason.into())))
+            self.failure.map_or(Ok(()), |reason| {
+                Err(ElementUpdateError::Other(reason.into()))
+            })
         }
         fn snapshot_state(&self) -> Box<dyn std::any::Any> {
             Box::new((self.committed, self.trial))
