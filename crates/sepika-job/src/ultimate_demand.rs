@@ -2,8 +2,9 @@
 
 use std::collections::HashMap;
 
-use sepika_core::ids::ElemId;
-use sepika_core::model::ElementKind;
+use sepika_core::dof::Dof;
+use sepika_core::ids::{ElemId, LoadCaseId};
+use sepika_core::model::{Constraint, ElementKind, Model};
 use sepika_core::section_shape::SectionShape;
 use sepika_design_jp::ultimate::{MemberDemand, StaticBeamBending};
 use sepika_element::frame::beam::MemberForces;
@@ -162,7 +163,7 @@ where
         )
         .collect();
     let mut combined: Option<Vec<(ElemId, MemberForces)>> = None;
-    for (case, factor) in terms {
+    for &(case, factor) in &terms {
         let mut forces = force_of(case).map_err(|reason| {
             format!(
                 "gravity_case_missing: case={} factor={} purpose=frame_long: {reason}",
@@ -254,9 +255,19 @@ where
             demand.q_long = Some(max_abs_force(mf, 1));
             demand.q_long_weak = Some(max_abs_force(mf, 2));
             if required.contains(&(*id, true)) {
-                let (min, max) = mf.at.iter().fold((0.0_f64, 0.0_f64), |(min, max), (_, f)| {
-                    (min.min(f[5]), max.max(f[5]))
-                });
+                let roundoff_nmm = 1e-15 * max_abs_force(mf, 5);
+                let (min, max) = mf
+                    .at
+                    .iter()
+                    .fold((0.0_f64, 0.0_f64), |(min, max), (xi, f)| {
+                        let moment_nmm = f[5];
+                        let zero_end = moment_nmm != 0.0
+                            && moment_nmm.abs() <= roundoff_nmm
+                            && (*xi == 0.0 || *xi == 1.0)
+                            && has_moment_free_end(model, *id, usize::from(*xi == 1.0), &terms);
+                        let moment_nmm = if zero_end { 0.0 } else { moment_nmm };
+                        (min.min(moment_nmm), max.max(moment_nmm))
+                    });
                 demand.mz = if -min > max { min } else { max };
                 if min < 0.0 && max > 0.0 {
                     demand.static_beam_bending = StaticBeamBending::Mixed;
@@ -265,6 +276,63 @@ where
             Some((*id, demand))
         })
         .collect())
+}
+
+fn has_moment_free_end(
+    model: &Model,
+    id: ElemId,
+    side: usize,
+    terms: &[(LoadCaseId, f64)],
+) -> bool {
+    let Some(elem) = model.element(id) else {
+        return false;
+    };
+    let [i, j] = elem.nodes.as_slice() else {
+        return false;
+    };
+    let node_id = [*i, *j][side];
+    let Some(node) = model.node(node_id) else {
+        return false;
+    };
+    elem.kind == ElementKind::Beam
+        && elem.end_offsets_mm[side] == [0.0; 3]
+        && [
+            elem.rigid_zone.panel_offset_i,
+            elem.rigid_zone.panel_offset_j,
+        ][side]
+            == 0.0
+        && [Dof::Rx, Dof::Ry, Dof::Rz]
+            .into_iter()
+            .all(|dof| !node.restraint.is_fixed(dof))
+        && node
+            .support_spring
+            .is_none_or(|stiffness| stiffness[3..] == [0.0; 3])
+        && !model
+            .elements
+            .iter()
+            .any(|other| other.id != id && other.nodes.contains(&node_id))
+        && model.wall_plates.iter().all(|plate| {
+            plate
+                .boundary_nodes(model)
+                .is_some_and(|nodes| !nodes.contains(&node_id))
+        })
+        && !model.constraints.iter().any(|constraint| match constraint {
+            Constraint::RigidDiaphragm { master, slaves, .. }
+            | Constraint::RigidLink { master, slaves, .. } => {
+                *master == node_id || slaves.contains(&node_id)
+            }
+            Constraint::Mpc { master, terms } => {
+                *master == node_id || terms.iter().any(|(node, _, _)| *node == node_id)
+            }
+        })
+        && terms.iter().all(|(case, factor)| {
+            *factor == 0.0
+                || model.load_case(*case).is_some_and(|case| {
+                    case.nodal
+                        .iter()
+                        .all(|load| load.node != node_id || load.values[3..] == [0.0; 3])
+                })
+        })
 }
 
 #[cfg(test)]

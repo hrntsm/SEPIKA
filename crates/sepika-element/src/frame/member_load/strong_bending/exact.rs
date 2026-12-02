@@ -6,7 +6,6 @@ use crate::transform::LocalFrame;
 use num_rational::BigRational;
 use num_traits::{Signed, ToPrimitive, Zero};
 use sepika_core::model::{MemberLoad, MemberLoadKind};
-use std::cell::OnceCell;
 use std::cmp::Ordering;
 
 pub(super) enum ExactSpanError {
@@ -84,49 +83,6 @@ pub(in crate::frame::member_load) fn point_load_right_forces<'a>(
     Ok(Some(left))
 }
 
-fn exact_vector([x, y, z]: [f64; 3]) -> Result<ExactVector, ExactSpanError> {
-    Ok([rational(x)?, rational(y)?, rational(z)?])
-}
-
-fn exact_dot(a: &ExactVector, b: &ExactVector) -> BigRational {
-    a.iter().zip(b).map(|(a, b)| a * b).sum()
-}
-
-fn input_axis_directions(
-    [i, j]: [[f64; 3]; 2],
-    reference: [f64; 3],
-) -> Result<[ExactVector; 3], ExactSpanError> {
-    let a = exact_vector(i)?;
-    let b = exact_vector(j)?;
-    let x: ExactVector = std::array::from_fn(|k| &b[k] - &a[k]);
-    let r = exact_vector(reference)?;
-    let xx = exact_dot(&x, &x);
-    let xr = exact_dot(&x, &r);
-    let y = std::array::from_fn(|k| &r[k] * &xx - &x[k] * &xr);
-    let z = std::array::from_fn(|k| {
-        let l = (k + 1) % 3;
-        let m = (k + 2) % 3;
-        &x[l] * &r[m] - &x[m] * &r[l]
-    });
-    Ok([x, y, z])
-}
-
-impl LoadedFrameSection {
-    pub(super) fn verify_static_load_projections(
-        &self,
-        ends: [[f64; 3]; 2],
-        reference: [f64; 3],
-    ) -> Result<(), String> {
-        let axis_directions = OnceCell::new();
-        self.verify_load_projections_with(|dir, index| {
-            let axes = axis_directions.get_or_init(|| input_axis_directions(ends, reference));
-            axes.as_ref().is_ok_and(|axes| {
-                !axes[index].iter().all(Zero::is_zero)
-                    && exact_vector(dir).is_ok_and(|dir| exact_dot(&dir, &axes[index]).is_zero())
-            })
-        })
-    }
-}
 struct ExactBending {
     length_mm: BigRational,
     end_moments_nmm: [BigRational; 2],

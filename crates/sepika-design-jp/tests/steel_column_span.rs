@@ -2577,7 +2577,7 @@ fn a_discarded_component_at_the_saved_cut_does_not_clear_its_applicability_issue
 }
 
 #[test]
-fn an_inclined_columns_exactly_transverse_load_is_distinguished_from_a_rounded_zero() {
+fn an_inclined_columns_lateral_buckling_uses_the_analyses_direction_cutoff() {
     let mut model = input::column(0.0, 0.0);
     model.nodes[1].coord = [3000.0, 0.0, 3000.0];
     model.elements[0].local_axis.ref_vector = [1.0, 0.0, -1.0];
@@ -2611,10 +2611,7 @@ fn an_inclined_columns_exactly_transverse_load_is_distinguished_from_a_rounded_z
         ],
     };
 
-    for (dir, exactly_transverse) in [
-        ([1.0, 0.0, -1.0], true),
-        ([1.0, 0.0, -1.0 + f64::EPSILON], false),
-    ] {
+    for dir in [[1.0, 0.0, -1.0], [1.0, 0.0, -1.0 + f64::EPSILON]] {
         model.load_cases[0].member = vec![MemberLoad::manual(
             model.elements[0].id,
             dir,
@@ -2625,23 +2622,13 @@ fn an_inclined_columns_exactly_transverse_load_is_distinguished_from_a_rounded_z
         )];
         let results = rows(&model, forces.clone(), Some(&[(input::CASE, 1.0)]));
         assert!(!results.is_empty());
-        if exactly_transverse {
-            assert!(
-                results.iter().all(
-                    |(_, outcome)| matches!(outcome, CheckOutcome::Checked(result)
-                if result.ok() && result.detail.contains("符号付き曲げが単調"))
-                ),
-                "{results:?}"
-            );
-        } else {
-            assert!(
-                results.iter().all(
-                    |(_, outcome)| matches!(outcome, CheckOutcome::Skipped { reason }
-                if reason.contains("部材荷重の局所軸成分が回復時に保持されることを確認できません"))
-                ),
-                "{results:?}"
-            );
-        }
+        assert!(
+            results.iter().all(
+                |(_, outcome)| matches!(outcome, CheckOutcome::Checked(result)
+            if result.ok() && result.detail.contains("符号付き曲げが単調"))
+            ),
+            "{results:?}"
+        );
     }
 }
 

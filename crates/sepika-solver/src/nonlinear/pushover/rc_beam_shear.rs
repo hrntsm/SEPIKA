@@ -13,11 +13,14 @@ use sepika_core::rc_capacity::{
 };
 use sepika_core::section_shape::SectionShape;
 use sepika_element::behavior::LoadedFrameResponse;
+use sepika_element::frame::member_load::member_load_direction_in_frame;
+use sepika_element::transform::LocalFrame;
 
 const AXIS_TOLERANCE: f64 = 32.0 * f64::EPSILON;
 
 struct BeamPart<'a> {
     elem: &'a ElementData,
+    frame: &'a LocalFrame,
     ends: [[f64; 3]; 2],
     length_mm: f64,
     axial_components: [bool; 3],
@@ -39,7 +42,7 @@ pub(super) struct BeamShearStep {
 
 struct MemberForceLocation {
     point_mm: Option<f64>,
-    components: [bool; 3],
+    direction: [f64; 3],
 }
 
 impl BeamShearStep {
@@ -60,7 +63,7 @@ impl BeamShearStep {
                 .or_default()
                 .push(MemberForceLocation {
                     point_mm,
-                    components: load.dir.map(|c| c != 0.0),
+                    direction: load.dir,
                 });
         }
         Self {
@@ -76,16 +79,19 @@ impl BeamShearStep {
 
     fn verify_zero_axial_loads(&self, model: &Model, part: &BeamPart<'_>) -> Result<(), Issue> {
         let mut at_node = [[false; 3]; 2];
+        let axis_aligned = part.axial_components.iter().filter(|&&v| v).count() == 1;
         for load in self.member_loads(part.elem.id) {
+            let axial = member_load_direction_in_frame(load.direction, part.frame)[0];
             let side = [0.0, part.length_mm]
                 .into_iter()
                 .position(|end| load.point_mm == Some(end))
                 .filter(|&side| part.coincident_node(model, side).is_some());
             if let Some(side) = side {
-                for (marked, component) in at_node[side].iter_mut().zip(load.components) {
-                    *marked |= component;
+                // 斜め材の節点に一部並進拘束があると、直交荷重の一部だけが反力に流れ得る。
+                if !axis_aligned || axial != 0.0 {
+                    mark_components(&mut at_node[side], &load.direction);
                 }
-            } else if has_unrestrained_axial_load(load.components, part.axial_components, None) {
+            } else if axial != 0.0 {
                 return Err(Issue::Equilibrium);
             }
         }
@@ -138,13 +144,13 @@ impl BeamShearStep {
             return Ok(());
         }
         let [ex, ey, ez] = axes;
-        let no_member_component = |axis| {
+        let no_member_component = |axis: usize| {
             !self
                 .member_loads(part.elem.id)
                 .iter()
-                .any(|load| has_axis_component(Some(&load.components), axis))
+                .any(|load| member_load_direction_in_frame(load.direction, part.frame)[axis] != 0.0)
         };
-        let no_axial_load_on_free_side = no_member_component(ex)
+        let no_axial_load_on_free_side = no_member_component(0)
             && nodes.into_iter().any(|node| {
                 axial_direction_free(node, ex) && !has_axis_component(self.nodal.get(&node.id), ex)
             });
@@ -165,7 +171,7 @@ impl BeamShearStep {
         };
         // 弱軸とねじりを完全拘束した節点では、拘束方向の節点荷重は直接反力となる。
         if weak_needed
-            && no_member_component(ez)
+            && no_member_component(2)
             && nodes.iter().all(|node| {
                 fixed(node, TRANSLATION, ez)
                     && fixed(node, ROTATION, ey)
@@ -286,6 +292,7 @@ pub(super) fn beam_actions(
     if let Some(applied) = applied {
         let part = BeamPart {
             elem,
+            frame: response.section.frame(),
             ends: [i, j],
             length_mm,
             axial_components: std::array::from_fn(|i| {
