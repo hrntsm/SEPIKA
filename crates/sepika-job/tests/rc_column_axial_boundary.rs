@@ -1,5 +1,7 @@
 use sepika_core::ids::LoadCaseId;
-use sepika_design_jp::{run_member_design_checks, CheckOutcome, MemberDesignCheckOptions};
+use sepika_design_jp::{
+    run_member_design_checks_from_saved_response, CheckOutcome, MemberDesignCheckOptions,
+};
 
 #[path = "../../sepika-design-jp/tests/fixtures/rc_column_axial_boundary_model.rs"]
 mod input;
@@ -32,7 +34,7 @@ fn prepared_column_with_self_weight_reaches_axial_limit_at_loaded_end() {
         assert!((-end[0] - na_n).abs() < 1e-8);
         assert!((end[4].abs() - 1_000_000.0).abs() < 1e-8);
         assert!((end[5].abs() - 2_000_000.0).abs() < 1e-8);
-        let report = run_member_design_checks(
+        let report = run_member_design_checks_from_saved_response(
             &model,
             &solved.member_forces,
             &solved.panel_moments,

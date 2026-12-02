@@ -12,12 +12,12 @@ fn compression_precheck_keeps_independent_h_web_failure() {
     let section = h_section(400.0, 200.0, 8.0, 13.0);
     let forces = MemberForcesAt {
         pos: 0.5,
-        n: -1.0,
-        qy: 400_000.0,
-        qz: 0.0,
-        mx: 0.0,
-        my: 0.0,
-        mz: 0.0,
+        n: Some(-1.0),
+        qy: Some(400_000.0),
+        qz: Some(0.0),
+        mx: Some(0.0),
+        my: Some(0.0),
+        mz: Some(0.0),
     };
     for (kind, expected) in [
         (MemberKind::Girder, 1.381_955_431_570_912_6),
@@ -71,12 +71,12 @@ fn invalid_lateral_buckling_length_keeps_independent_h_web_failure() {
         .check_outcomes(
             &MemberForcesAt {
                 pos: 0.5,
-                n: 0.0,
-                qy: 400_000.0,
-                qz: 0.0,
-                mx: 0.0,
-                my: 0.0,
-                mz: 100_000.0,
+                n: Some(0.0),
+                qy: Some(400_000.0),
+                qz: Some(0.0),
+                mx: Some(0.0),
+                my: Some(0.0),
+                mz: Some(100_000.0),
             },
             &h_section(400.0, 200.0, 8.0, 13.0),
             &mat("SN400B"),
@@ -107,12 +107,12 @@ fn shear_ratio(section: &Section, qy_n: f64, qz_n: f64, kind: MemberKind) -> Opt
         .check(
             &MemberForcesAt {
                 pos: 0.0,
-                n: 0.0,
-                qy: qy_n,
-                qz: qz_n,
-                mx: 0.0,
-                my: 0.0,
-                mz: 0.0,
+                n: Some(0.0),
+                qy: Some(qy_n),
+                qz: Some(qz_n),
+                mx: Some(0.0),
+                my: Some(0.0),
+                mz: Some(0.0),
             },
             section,
             &mat("SN400B"),
@@ -161,12 +161,12 @@ fn unverified_pure_shear_has_no_overall_pass_for_h_box_or_round_bar() {
             let outcome = SteelDesign.check(
                 &MemberForcesAt {
                     pos: 0.5,
-                    n: 0.0,
-                    qy,
-                    qz,
-                    mx: 0.0,
-                    my: 0.0,
-                    mz: 0.0,
+                    n: Some(0.0),
+                    qy: Some(qy),
+                    qz: Some(qz),
+                    mx: Some(0.0),
+                    my: Some(0.0),
+                    mz: Some(0.0),
                 },
                 section,
                 &mat("SN400B"),
@@ -187,12 +187,12 @@ fn h_beam_and_column_keep_confirmed_web_failure_and_incomplete_direction() {
     let section = h_section(400.0, 200.0, 8.0, 13.0);
     let forces = MemberForcesAt {
         pos: 0.5,
-        n: 0.0,
-        qy: 450_000.0,
-        qz: 10_000.0,
-        mx: 0.0,
-        my: 0.0,
-        mz: 1.0e6,
+        n: Some(0.0),
+        qy: Some(450_000.0),
+        qz: Some(10_000.0),
+        mx: Some(0.0),
+        my: Some(0.0),
+        mz: Some(1.0e6),
     };
     for kind in [MemberKind::Girder, MemberKind::Column] {
         let rows = SteelDesign
@@ -250,12 +250,12 @@ fn pipe_and_h_web_combine_concurrent_axial_and_shear_stresses() {
             let [qy, qz] = directional_ratios.map(|v| v * 188.0 * shear_area / 3.0_f64.sqrt());
             let forces = MemberForcesAt {
                 pos: 0.5,
-                n: 188.0 * section.area,
-                qy,
-                qz,
-                mx: 0.0,
-                my: 0.0,
-                mz: 0.0,
+                n: Some(188.0 * section.area),
+                qy: Some(qy),
+                qz: Some(qz),
+                mx: Some(0.0),
+                my: Some(0.0),
+                mz: Some(0.0),
             };
             let result = SteelDesign
                 .check(
@@ -297,16 +297,16 @@ fn pipe_bending_and_shear_has_no_pass_without_verified_same_point_stresses() {
         };
         let mut forces = MemberForcesAt {
             pos: 0.0,
-            n: 0.0,
-            qy: 15_000.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 1.0e6,
+            n: Some(0.0),
+            qy: Some(15_000.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(1.0e6),
         };
         let outcome = SteelDesign.check(&forces, &pipe, &mat("SN400B"), &ctx);
         assert!(matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("式(5.24)")));
-        forces.mz = 100e6;
+        forces.mz = Some(100e6);
         let failure = SteelDesign
             .check(&forces, &pipe, &mat("SN400B"), &ctx)
             .unwrap_checked();
@@ -320,12 +320,12 @@ fn h_web_bending_and_shear_uses_the_interior_web_edge() {
     let section = h_section(400.0, 200.0, 8.0, 13.0);
     let forces = MemberForcesAt {
         pos: 0.5,
-        n: 0.0,
-        qy: 0.8 * 235.0 / 3.0_f64.sqrt() * 2992.0,
-        qz: 0.0,
-        mx: 0.0,
-        my: 0.0,
-        mz: 200_000_000.0,
+        n: Some(0.0),
+        qy: Some(0.8 * 235.0 / 3.0_f64.sqrt() * 2992.0),
+        qz: Some(0.0),
+        mx: Some(0.0),
+        my: Some(0.0),
+        mz: Some(200_000_000.0),
     };
     for kind in [MemberKind::Girder, MemberKind::Column] {
         let result = SteelDesign
@@ -355,12 +355,12 @@ fn h_column_keeps_confirmed_tension_bending_failure_with_unknown_weak_shear_inte
         .check(
             &MemberForcesAt {
                 pos: 0.5,
-                n: 1_000_000.0,
-                qy: 0.0,
-                qz: 15_000.0,
-                mx: 0.0,
-                my: 0.0,
-                mz: 200e6,
+                n: Some(1_000_000.0),
+                qy: Some(0.0),
+                qz: Some(15_000.0),
+                mx: Some(0.0),
+                my: Some(0.0),
+                mz: Some(200e6),
             },
             &h_section(400.0, 200.0, 8.0, 13.0),
             &mat("SN400B"),
@@ -375,4 +375,62 @@ fn h_column_keeps_confirmed_tension_bending_failure_with_unknown_weak_shear_inte
     assert!(!result.ok());
     assert_eq!(result.components[0].kind, CheckKind::AxialBending);
     assert!(result.basis.contains("同一点の組合せ応力度は未算定"));
+}
+
+#[test]
+fn missing_axial_and_weak_shear_do_not_hide_confirmed_web_shear_exceedance() {
+    let sec = h_section(400.0, 200.0, 8.0, 13.0);
+    let ctx = DesignCtx {
+        kind: MemberKind::Column,
+        term: LoadTerm::Short,
+        length: 3000.0,
+        ..Default::default()
+    };
+    let forces = MemberForcesAt::from_components(
+        0.5,
+        [None, Some(1e6), None, Some(0.0), Some(0.0), Some(0.0)],
+    )
+    .unwrap();
+    let checks: Vec<_> = SteelDesign
+        .check_outcomes(&forces, &sec, &mat("SN400B"), &ctx)
+        .collect();
+    let [CheckOutcome::Checked(result), CheckOutcome::Skipped { reason }] = checks.as_slice()
+    else {
+        panic!("{checks:?}");
+    };
+    let [shear] = result.components.as_slice() else {
+        panic!("{result:?}")
+    };
+    assert_eq!(shear.kind, CheckKind::Shear);
+    assert!(shear.ratio.is_finite() && shear.ratio > 1.0, "{shear:?}");
+    assert!(
+        reason.contains("軸力") && reason.contains("せん断力が欠落"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn axial_brace_does_not_require_unrelated_shear_and_bending_components() {
+    let sec = SectionShape::SteelPipe {
+        outer_dia: 200.0,
+        thick: 10.0,
+    }
+    .to_section(SectionId(0), "鋼管".into());
+    let ctx = DesignCtx {
+        kind: MemberKind::Brace,
+        term: LoadTerm::Short,
+        ..Default::default()
+    };
+    let forces =
+        MemberForcesAt::from_components(0.5, [Some(100_000.0), None, None, Some(0.0), None, None])
+            .unwrap();
+    let result = SteelDesign
+        .check(&forces, &sec, &mat("STK400"), &ctx)
+        .unwrap_checked();
+    let [axial] = result.components.as_slice() else {
+        panic!("{result:?}")
+    };
+    assert_eq!(axial.kind, CheckKind::Axial);
+    let expected = 100_000.0 / (1900.0 * std::f64::consts::PI * 235.0);
+    assert!((axial.ratio - expected).abs() < 1e-12, "{axial:?}");
 }

@@ -2,8 +2,8 @@ use sepika_core::ids::ElemId;
 use sepika_core::model::Model;
 use sepika_core::section_shape::{RebarSize, SectionShape};
 use sepika_design_jp::{
-    run_member_design_checks, CheckKind, CheckOutcome, DesignCheck, DesignCtx, LoadTerm,
-    MemberDesignCheckOptions, MemberForcesAt, MemberKind, QdMethod, RcDesign, SeismicQd,
+    run_member_design_checks_from_saved_response, CheckKind, CheckOutcome, DesignCheck, DesignCtx,
+    LoadTerm, MemberDesignCheckOptions, MemberForcesAt, MemberKind, QdMethod, RcDesign, SeismicQd,
 };
 use sepika_element::frame::beam::MemberForces;
 
@@ -15,9 +15,96 @@ fn check_column(
     at: Vec<(f64, [f64; 6])>,
     options: MemberDesignCheckOptions<'_>,
 ) -> Vec<(ElemId, f64, CheckOutcome)> {
-    run_member_design_checks(model, &[(ElemId(0), MemberForces { at })], &[], &options)
-        .unwrap()
-        .member_checks
+    run_member_design_checks_from_saved_response(
+        model,
+        &[(ElemId(0), MemberForces { at })],
+        &[],
+        &options,
+    )
+    .unwrap()
+    .member_checks
+}
+
+#[test]
+fn rejects_nonfinite_numbers_at_both_direct_input_boundaries() {
+    let model = input::column_model(false, 0.0);
+    for (i, name) in ["N", "Qy", "Qz", "Mx", "My", "Mz"].into_iter().enumerate() {
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut values = [0.0; 6];
+            values[i] = invalid;
+            for reason in [
+                MemberForcesAt::from_local(0.5, values).unwrap_err(),
+                MemberForcesAt::from_components(0.5, values.map(Some)).unwrap_err(),
+                sepika_design_jp::run_member_design_checks(
+                    &model,
+                    &[(
+                        ElemId(0),
+                        MemberForces {
+                            at: vec![(0.5, values)],
+                        },
+                    )],
+                    &[],
+                    &MemberDesignCheckOptions::default(),
+                )
+                .unwrap_err(),
+            ] {
+                assert!(
+                    reason.contains(&format!("断面力{name}に非有限値は指定できません")),
+                    "{reason}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn missing_axial_force_keeps_only_an_independent_shear_exceedance() {
+    for circle in [false, true] {
+        let model = input::column_model(circle, 0.0);
+        for term in [LoadTerm::Long, LoadTerm::Short] {
+            let ctx = DesignCtx {
+                kind: MemberKind::Column,
+                term,
+                length: 3000.0,
+                rebar_material: Some(model.materials[1].clone()),
+                shear_rebar_material: Some(model.materials[1].clone()),
+                rc_damage_control: false,
+                ..Default::default()
+            };
+            for (missing, label) in [(0, "軸力N"), (4, "曲げMy"), (5, "曲げMz")] {
+                let mut components = [Some(0.0); 6];
+                components[missing] = None;
+                let forces = MemberForcesAt::from_components(0.5, components).unwrap();
+                let checks: Vec<_> = RcDesign
+                    .check_outcomes(&forces, &model.sections[0], &model.materials[0], &ctx)
+                    .collect();
+                assert!(
+                    matches!(checks.as_slice(), [CheckOutcome::Skipped { reason }]
+                    if reason.contains(label)),
+                    "{circle} {term:?} {checks:?}"
+                );
+            }
+            let forces = MemberForcesAt::from_components(
+                0.5,
+                [None, Some(1e6), Some(0.0), Some(0.0), Some(0.0), Some(0.0)],
+            )
+            .unwrap();
+            let checks: Vec<_> = RcDesign
+                .check_outcomes(&forces, &model.sections[0], &model.materials[0], &ctx)
+                .collect();
+            let [CheckOutcome::Checked(result), CheckOutcome::Skipped { reason }] =
+                checks.as_slice()
+            else {
+                panic!("{circle} {term:?} {checks:?}");
+            };
+            assert!(reason.contains("軸力N"));
+            let [shear] = result.components.as_slice() else {
+                panic!("{result:?}")
+            };
+            assert_eq!(shear.kind, CheckKind::Shear);
+            assert!(shear.ratio.is_finite() && shear.ratio > 1.0, "{shear:?}");
+        }
+    }
 }
 
 #[test]
@@ -165,7 +252,7 @@ fn ordinary_short_term_distinguishes_finite_zero_from_nonfinite_demands() {
                     } else {
                         assert!(
                             matches!(outcome, CheckOutcome::Skipped { reason }
-                            if reason.contains(label) && reason.contains("非有限")),
+                            if reason.contains(label) && reason.contains("欠落")),
                             "{outcome:?}"
                         );
                     }
@@ -216,7 +303,7 @@ fn ordinary_short_term_keeps_independent_bending_axial_and_safety_shear_failures
                 panic!("{checks:?}");
             };
             assert!(
-                reason.contains(label) && reason.contains("非有限"),
+                reason.contains(label) && reason.contains("欠落"),
                 "{reason}"
             );
             assert_eq!(
@@ -326,7 +413,7 @@ fn ordinary_qd2_does_not_require_axial_force_but_qd1_and_min_require_end_axial_f
                     );
                     if center_n.is_nan() {
                         assert!(
-                            matches!(&center[1].2, CheckOutcome::Skipped { reason } if reason.contains("軸力Nが非有限")),
+                            matches!(&center[1].2, CheckOutcome::Skipped { reason } if reason.contains("軸力Nが欠落")),
                             "{center:?}"
                         );
                     }
@@ -349,7 +436,7 @@ fn short_term_keeps_bending_failure_at_the_numeric_limit_during_a_partial_check(
             },
         )];
         for (local_my, damage_control, end_n, missing_reason) in [
-            (f64::NAN, false, 0.0, "曲げMyが非有限"),
+            (f64::NAN, false, 0.0, "曲げMyが欠落"),
             (0.0, true, 0.0, "損傷制御用せん断スパン"),
             (0.0, false, f64::NAN, "柱端の応答軸力"),
         ] {
@@ -466,7 +553,7 @@ fn short_term_keeps_proven_shear_failure_when_the_ratio_overflows() {
             else {
                 panic!("{checks:?}");
             };
-            assert!(reason.contains("軸力Nが非有限"), "{reason}");
+            assert!(reason.contains("軸力Nが欠落"), "{reason}");
             let [component] = result.components.as_slice() else {
                 panic!("{result:?}");
             };
@@ -484,7 +571,7 @@ fn short_term_keeps_proven_shear_failure_when_the_ratio_overflows() {
 }
 
 #[test]
-fn direct_rc_entry_reports_nonfinite_axial_force_for_each_qd_method() {
+fn direct_rc_entry_reports_missing_axial_force_for_each_qd_method() {
     for circle in [false, true] {
         let model = input::column_model(circle, 0.0);
         for method in [QdMethod::Qd2, QdMethod::Qd1, QdMethod::Min] {
@@ -497,7 +584,7 @@ fn direct_rc_entry_reports_nonfinite_axial_force_for_each_qd_method() {
                 rc_damage_control: false,
                 seismic_qd: Some(SeismicQd {
                     method,
-                    long_at: vec![(0.5, [0.0; 6])],
+                    long_at: vec![(0.5, [Some(0.0); 6])],
                     n_factor: 1.5,
                     n_mechanism: 1.0,
                     q_simple: None,
@@ -505,11 +592,22 @@ fn direct_rc_entry_reports_nonfinite_axial_force_for_each_qd_method() {
                 }),
                 ..Default::default()
             };
-            let forces = MemberForcesAt::from_local(0.5, [f64::NAN, 1.0e6, 0.0, 0.0, 0.0, 0.0]);
+            let forces = MemberForcesAt::from_components(
+                0.5,
+                [
+                    None,
+                    Some(1.0e6),
+                    Some(0.0),
+                    Some(0.0),
+                    Some(0.0),
+                    Some(0.0),
+                ],
+            )
+            .unwrap();
             let section = &model.sections[0];
             let material = &model.materials[0];
             assert!(matches!(RcDesign.check(&forces, section, material, &ctx),
-                CheckOutcome::Skipped { reason } if reason.contains("軸力Nが非有限")));
+                CheckOutcome::Skipped { reason } if reason.contains("軸力Nが欠落")));
         }
     }
 }

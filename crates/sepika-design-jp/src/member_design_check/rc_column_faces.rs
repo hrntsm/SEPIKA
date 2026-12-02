@@ -56,8 +56,14 @@ pub(super) fn face_response<'a>(
     Ok(saved)
 }
 
-pub(super) fn numerical_forces(forces: &RcColumnSectionForces) -> [f64; 6] {
-    std::array::from_fn(|i| forces[i].as_ref().copied().unwrap_or(f64::NAN))
+pub(super) fn available_face_components(forces: &RcColumnSectionForces) -> [Option<f64>; 6] {
+    std::array::from_fn(|i| {
+        forces[i]
+            .as_ref()
+            .ok()
+            .copied()
+            .filter(|value| value.is_finite())
+    })
 }
 
 pub(super) fn component_issues(forces: &RcColumnSectionForces) -> Option<String> {
@@ -119,8 +125,8 @@ pub(super) fn long_shear_ends(
     elem: &ElementData,
     length_mm: f64,
     recorded: &MemberForces,
-    verified_faces: [Option<[f64; 6]>; 2],
-) -> [Option<[f64; 6]>; 2] {
+    verified_faces: [Option<[Option<f64>; 6]>; 2],
+) -> [Option<[Option<f64>; 6]>; 2] {
     if !length_mm.is_finite() || length_mm <= 0.0 {
         return [None; 2];
     }
@@ -132,7 +138,9 @@ pub(super) fn long_shear_ends(
         let (xi, _) = faces[side]?;
         let mut hits = recorded.at.iter().filter(|(pos, _)| *pos == xi);
         let (_, forces) = hits.next()?;
-        hits.next().is_none().then_some(*forces)
+        hits.next()
+            .is_none()
+            .then(|| crate::available_components(*forces))
     })
 }
 

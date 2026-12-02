@@ -116,7 +116,7 @@ pub(crate) fn symmetric_h_web(sec: &Section) -> Option<(f64, f64, f64)> {
 }
 
 fn strong_axis_h_tension(forces: &MemberForcesAt, sec: &Section) -> bool {
-    symmetric_h_web(sec).is_some() && forces.n > 0.0 && forces.my == 0.0
+    symmetric_h_web(sec).is_some() && forces.n.is_some_and(|n| n > 0.0) && forces.my == Some(0.0)
 }
 
 struct StrongAxisTensionBendingRatios {
@@ -185,7 +185,9 @@ fn shear_component(
     fs_mpa: f64,
 ) -> Option<CheckComponent> {
     let (tau_mpa, basis) = match symmetric_h_web(sec) {
-        Some((height, web_depth, web_thick)) if (forces.qy != 0.0 || forces.qz == 0.0) => {
+        Some((height, web_depth, web_thick))
+            if (forces.qy.is_some_and(|qy| qy != 0.0) || forces.qz == Some(0.0)) =>
+        {
             let web_depth_mm = if ctx.kind == MemberKind::Girder {
                 height
             } else {
@@ -195,14 +197,14 @@ fn shear_component(
             if !web_area_mm2.is_finite() || web_area_mm2 <= 0.0 || web_depth_mm <= 0.0 {
                 return None;
             }
-            (forces.qy.abs() / web_area_mm2, "H形鋼のウェブ面内せん断")
+            (forces.qy?.abs() / web_area_mm2, "H形鋼のウェブ面内せん断")
         }
         _ if matches!(sec.shape, Some(SectionShape::SteelPipe { .. }))
             && sec.area.is_finite()
             && sec.area > 0.0 =>
         {
             (
-                forces.qy.hypot(forces.qz) / (sec.area / 2.0),
+                forces.qy?.hypot(forces.qz?) / (sec.area / 2.0),
                 "円形鋼管の最大せん断",
             )
         }
@@ -224,17 +226,6 @@ fn independent_h_web_shear_failure(
     mat: &Material,
     ctx: &DesignCtx,
 ) -> Option<CheckComponent> {
-    (forces.n.is_finite() && forces.qz.is_finite())
-        .then(|| h_web_shear_failure(forces, sec, mat, ctx))
-        .flatten()
-}
-
-fn h_web_shear_failure(
-    forces: &MemberForcesAt,
-    sec: &Section,
-    mat: &Material,
-    ctx: &DesignCtx,
-) -> Option<CheckComponent> {
     h_web_shear_check(forces, sec, mat, ctx).filter(|component| component.ratio > 1.0)
 }
 
@@ -246,8 +237,8 @@ fn h_web_shear_check(
 ) -> Option<CheckComponent> {
     if !matches!(ctx.kind, MemberKind::Girder | MemberKind::Column)
         || symmetric_h_web(sec).is_none()
-        || forces.mx != 0.0
-        || !forces.qy.is_finite()
+        || forces.mx != Some(0.0)
+        || forces.qy.is_none()
     {
         return None;
     }
@@ -299,7 +290,7 @@ pub fn frame_node_span_mm(
 }
 
 const WEAK_H_SHEAR_UNAVAILABLE: &str = "H形鋼に作用する弱軸せん断力Qzの照査条件を確定できません";
-const NONFINITE_SHEAR_FORCE: &str = "せん断力が非有限です";
+const MISSING_SHEAR_FORCE: &str = "せん断力が欠落しています";
 pub(crate) const SAME_POINT_SHEAR_FORMULA: &str = "式(5.24): 同一点";
 const NONFINITE_STATIC_COLUMN_FORCE: &str =
     "この断面の保存断面力に非有限な成分があるため、組合せを確定できません";
@@ -313,11 +304,12 @@ fn check_same_point_shear(
     zero_shear_limit: bool,
     static_column: bool,
 ) -> Option<&'static str> {
-    if ctx.kind == MemberKind::Brace || (!zero_shear_limit && forces.qy == 0.0 && forces.qz == 0.0)
+    if ctx.kind == MemberKind::Brace
+        || (!zero_shear_limit && forces.qy == Some(0.0) && forces.qz == Some(0.0))
     {
         return None;
     }
-    if forces.qz != 0.0 && symmetric_h_web(sec).is_some() {
+    if forces.qz.is_some_and(|qz| qz != 0.0) && symmetric_h_web(sec).is_some() {
         return Some(WEAK_H_SHEAR_UNAVAILABLE);
     }
     let Some(shear) = shear else {
@@ -326,30 +318,28 @@ fn check_same_point_shear(
     if !shear.ratio.is_finite() {
         return Some("せん断力の照査比を有限値で算定できません");
     }
-    if forces.n == 0.0 && forces.my == 0.0 && forces.mz == 0.0 {
+    let [Some(n), Some(qy), Some(qz), _, Some(my), Some(mz)] = forces.components() else {
+        return Some("同一点の組合せ応力度に必要な断面力が欠落しています");
+    };
+    if n == 0.0 && my == 0.0 && mz == 0.0 {
         return None;
     }
     let stresses = if let Some(SectionShape::SteelPipe { .. }) = sec.shape {
-        (forces.my == 0.0 && forces.mz == 0.0).then(|| {
-            (
-                forces.n.abs() / sec.area,
-                forces.qy.hypot(forces.qz) / (sec.area / 2.0),
-            )
-        })
+        (my == 0.0 && mz == 0.0).then(|| (n.abs() / sec.area, qy.hypot(qz) / (sec.area / 2.0)))
     } else if static_column {
         static_column_web_stresses(forces, sec)
     } else if let Some((_, web_depth_mm, tw)) = symmetric_h_web(sec) {
-        ([web_depth_mm, tw, sec.area, sec.iy, sec.iz]
+        [web_depth_mm, tw, sec.area, sec.iy, sec.iz]
             .iter()
-            .all(|v| v.is_finite() && *v > 0.0))
-        .then(|| {
-            (
-                forces.n.abs() / sec.area
-                    + forces.mz.abs() / sec.iy * (web_depth_mm / 2.0)
-                    + forces.my.abs() / sec.iz * (tw / 2.0),
-                forces.qy.abs() / (web_depth_mm * tw),
-            )
-        })
+            .all(|v| v.is_finite() && *v > 0.0)
+            .then(|| {
+                (
+                    n.abs() / sec.area
+                        + mz.abs() / sec.iy * (web_depth_mm / 2.0)
+                        + my.abs() / sec.iz * (tw / 2.0),
+                    qy.abs() / (web_depth_mm * tw),
+                )
+            })
     } else {
         None
     };
@@ -373,15 +363,15 @@ fn check_same_point_shear(
 }
 
 fn static_column_web_stresses(forces: &MemberForcesAt, sec: &Section) -> Option<(f64, f64)> {
-    if forces.mx != 0.0 || forces.qz != 0.0 {
+    if forces.mx != Some(0.0) || forces.qz != Some(0.0) {
         return None;
     }
     let (_, web_depth_mm, tw) = symmetric_h_web(sec)?;
     sec.shape.as_ref()?.validate_surface_radius().ok()?;
-    let sigma_axial = if forces.n == 0.0 {
+    let sigma_axial = if forces.n == Some(0.0) {
         0.0
     } else {
-        forces.n.abs() / sec.resolved_area().ok().filter(|a| *a > 0.0)?
+        forces.n?.abs() / sec.resolved_area().ok().filter(|a| *a > 0.0)?
     };
     let normal = |force: f64, property: f64, source| {
         if force == 0.0 {
@@ -398,9 +388,9 @@ fn static_column_web_stresses(forces: &MemberForcesAt, sec: &Section) -> Option<
     };
     let basis = sec.property_basis;
     let sigma = sigma_axial
-        + normal(forces.mz, sec.iy, basis.iy)? * (web_depth_mm / 2.0)
-        + normal(forces.my, sec.iz, basis.iz)? * (tw / 2.0);
-    Some((sigma, forces.qy.abs() / (web_depth_mm * tw)))
+        + normal(forces.mz?, sec.iy, basis.iy)? * (web_depth_mm / 2.0)
+        + normal(forces.my?, sec.iz, basis.iz)? * (tw / 2.0);
+    Some((sigma, forces.qy?.abs() / (web_depth_mm * tw)))
 }
 
 fn static_column_same_point_failure(
@@ -411,15 +401,18 @@ fn static_column_same_point_failure(
     scope: StaticColumnSectionCheck,
 ) -> Option<CheckComponent> {
     if scope.weak_shear_disagreement
-        || forces.mx != 0.0
-        || forces.qz != 0.0
+        || forces.mx != Some(0.0)
+        || forces.qz != Some(0.0)
         || symmetric_h_web(sec).is_none()
-        || (forces.qy == 0.0 && !scope.zero_shear_limit)
-        || (forces.n == 0.0 && forces.my == 0.0 && forces.mz == 0.0)
+        || (forces.qy == Some(0.0) && !scope.zero_shear_limit)
+        || (forces.n == Some(0.0) && forces.my == Some(0.0) && forces.mz == Some(0.0))
     {
         return None;
     }
-    if forces.n < 0.0 || forces.my != 0.0 || forces.mz != 0.0 {
+    if forces.n.is_some_and(|n| n < 0.0)
+        || forces.my.is_some_and(|my| my != 0.0)
+        || forces.mz.is_some_and(|mz| mz != 0.0)
+    {
         check_symmetric_h_plate_slenderness(forces, sec, mat).ok()?;
     }
     let f = crate::material_strength::section_steel_f(sec, Some(mat)).ok()?;
@@ -445,9 +438,9 @@ fn static_column_tension_edge_failure(
     ctx: &DesignCtx,
 ) -> Option<CheckComponent> {
     if !strong_axis_h_tension(forces, sec)
-        || forces.mx != 0.0
-        || !forces.mz.is_finite()
-        || forces.mz == 0.0
+        || forces.mx != Some(0.0)
+        || forces.mz.is_none()
+        || forces.mz == Some(0.0)
         || [sec.property_basis.iy, sec.property_basis.depth].contains(&PropertyBasis::PendingShape)
     {
         return None;
@@ -458,8 +451,8 @@ fn static_column_tension_edge_failure(
     if !z_mm3.is_finite() || z_mm3 <= 0.0 {
         return None;
     }
-    let sigma_t_mpa = forces.n / area_mm2;
-    let sigma_b_mpa = forces.mz.abs() / z_mm3;
+    let sigma_t_mpa = forces.n? / area_mm2;
+    let sigma_b_mpa = forces.mz?.abs() / z_mm3;
     let f = crate::material_strength::section_steel_f(sec, Some(mat)).ok()?;
     let ft_mpa = crate::material_strength::steel_ft(f, ctx.term);
     let ratio = strong_axis_tension_edge_ratio(sigma_t_mpa, sigma_b_mpa, ft_mpa);
@@ -582,10 +575,12 @@ fn check_compression_slenderness(
     ctx: &DesignCtx,
     secondary_post: bool,
 ) -> Result<Option<f64>, CheckOutcome> {
-    if forces.n.is_finite() && forces.n >= 0.0 {
+    if forces.n.is_some_and(|n| n >= 0.0) {
         return Ok(None);
     }
-    if forces.n < 0.0 && matches!(sec.shape, Some(SectionShape::SteelAngle { .. })) {
+    if forces.n.is_some_and(|n| n < 0.0)
+        && matches!(sec.shape, Some(SectionShape::SteelAngle { .. }))
+    {
         return Err(CheckOutcome::Skipped {
             reason: "圧縮山形鋼は幾何軸と主軸が異なり、主軸に対応する有効座屈長さが未確認のため、有効細長比の法定上限を含む鋼部材検定は未算定です".into(),
         });
@@ -601,7 +596,7 @@ fn check_compression_slenderness(
             reason: "圧縮材の強軸・弱軸の座屈長さには有限な正値が必要です".into(),
         });
     }
-    if !forces.n.is_finite()
+    if forces.n.is_none()
         || [sec.area, sec.iy, sec.iz]
             .iter()
             .any(|v| !v.is_finite() || *v <= 0.0)
@@ -669,7 +664,7 @@ pub(crate) struct StaticColumnSectionCheck {
     pub(crate) zero_shear_limit: bool,
     pub(crate) weak_shear_disagreement: bool,
     pub(crate) independent_stress_available: bool,
-    pub(crate) other_cut_on_disagreement: Option<[f64; 6]>,
+    pub(crate) other_cut_on_disagreement: Option<[Option<f64>; 6]>,
 }
 
 impl StaticColumnSectionCheck {
@@ -680,7 +675,7 @@ impl StaticColumnSectionCheck {
     ) -> Option<CheckComponent> {
         let component = check(forces)?;
         if let Some(other) = self.other_cut_on_disagreement {
-            check(&MemberForcesAt::from_local(forces.pos, other))?;
+            check(&MemberForcesAt::from_available(forces.pos, other))?;
         }
         Some(component)
     }
@@ -773,7 +768,7 @@ impl SteelDesign {
         let section_issue = section_issue.or_else(|| {
             if [forces.n, forces.mx, forces.my, forces.mz]
                 .into_iter()
-                .any(|value| !value.is_finite())
+                .any(|value| value.is_none())
             {
                 Some(NONFINITE_STATIC_COLUMN_FORCE)
             } else if [sec.area, sec.iy, sec.iz, sec.depth, sec.width]
@@ -803,7 +798,7 @@ impl SteelDesign {
                 &mut incomplete,
             ),
         };
-        let missing_shear = !forces.qy.is_finite() || !forces.qz.is_finite();
+        let missing_shear = forces.qy.is_none() || forces.qz.is_none();
         if missing_shear {
             incomplete = crate::member_design_check::combine_incomplete_reasons(
                 incomplete,
@@ -818,7 +813,7 @@ impl SteelDesign {
         }
         let material_cap = || symmetric_h_material_cap_mpa(sec, mat);
         let compression_slenderness = || {
-            let compressive = |n: f64| n.is_finite() && n < 0.0;
+            let compressive = |n: Option<f64>| n.is_some_and(|n| n < 0.0);
             (compressive(forces.n)
                 && scope
                     .other_cut_on_disagreement
@@ -830,7 +825,9 @@ impl SteelDesign {
             let area_mm2 = sec.resolved_area().ok()?;
             let f = crate::material_strength::section_steel_f(sec, Some(mat)).ok()?;
             verified.allowable_compression_limit(f, mat.young, ctx.term)?;
-            independent_h_column_compression_failure(forces.n, area_mm2, mat, ctx.term, f, verified)
+            independent_h_column_compression_failure(
+                forces.n?, area_mm2, mat, ctx.term, f, verified,
+            )
         };
         let web_shear_failure = || {
             scope
@@ -855,7 +852,7 @@ impl SteelDesign {
                 }
             }
             if incomplete.is_some()
-                && forces.mx == 0.0
+                && forces.mx == Some(0.0)
                 && !result.components.iter().any(|component| {
                     matches!(component.kind, CheckKind::AxialBending | CheckKind::Bending)
                         && component.ratio.is_finite()
@@ -890,7 +887,7 @@ impl SteelDesign {
                         .any(|component| component.kind == CheckKind::Axial)
                 {
                     components.extend(sec.resolved_area().ok().and_then(|area| {
-                        axial_material_limit_failure(forces.n, area, ctx.term, f_cap_mpa)
+                        axial_material_limit_failure(forces.n?, area, ctx.term, f_cap_mpa)
                     }));
                 }
                 if let Some(CheckOutcome::Checked(bending)) =
@@ -966,7 +963,7 @@ impl SteelDesign {
                 parameters: None,
                 ..
             })
-        ) && forces.mz != 0.0
+        ) && forces.mz.is_some_and(|mz| mz != 0.0)
         {
             column::ColumnLateralBuckling::Unconfirmed("単一補剛区間の強軸曲げ・横座屈は未算定です")
         } else {
@@ -982,11 +979,12 @@ impl SteelDesign {
             !secondary_post && ctx.kind == MemberKind::Column,
             torsion_reason,
         )
-        .filter(|_| static_column.is_none() || forces.qz.is_finite());
+        .filter(|_| static_column.is_none() || forces.qz.is_some());
         let symmetric_h_column = ctx.kind == MemberKind::Column && symmetric_h_web(sec).is_some();
-        let ordinary_weak_h_column = symmetric_h_column && !secondary_post && forces.my != 0.0;
-        let check_plate_slenderness = if forces.my == 0.0 {
-            forces.n < 0.0 || forces.mz != 0.0
+        let ordinary_weak_h_column =
+            symmetric_h_column && !secondary_post && forces.my.is_some_and(|my| my != 0.0);
+        let check_plate_slenderness = if forces.my == Some(0.0) {
+            forces.n.is_some_and(|n| n < 0.0) || forces.mz.is_some_and(|mz| mz != 0.0)
         } else {
             ordinary_weak_h_column
         };
@@ -996,7 +994,7 @@ impl SteelDesign {
             && check_plate_slenderness)
             .then(|| column::check_symmetric_h_plate_slenderness(forces, sec, mat).err())
             .flatten();
-        let weak_h_slenderness = (ordinary_weak_h_column && forces.n.is_finite() && forces.n < 0.0)
+        let weak_h_slenderness = (ordinary_weak_h_column && forces.n.is_some_and(|n| n < 0.0))
             .then(|| column::HColumnCompressionSlenderness::resolve(sec, ctx));
         let weak_h_slenderness_reason = weak_h_slenderness
             .as_ref()
@@ -1004,16 +1002,15 @@ impl SteelDesign {
         let incomplete_weak_h_column = ordinary_weak_h_column
             && (plate_slenderness_reason.is_some() || weak_h_slenderness_reason.is_some());
         let h_combined_reason =
-            h_combined_reason.filter(|_| !incomplete_weak_h_column || forces.qz.is_finite());
+            h_combined_reason.filter(|_| !incomplete_weak_h_column || forces.qz.is_some());
         let weak_shear_reason = (incomplete_weak_h_column
             && torsion_reason.is_none()
-            && forces.qz.is_finite()
-            && forces.qz != 0.0
+            && forces.qz.is_some_and(|qz| qz != 0.0)
             && h_combined_reason.is_none())
         .then_some(WEAK_H_SHEAR_UNAVAILABLE);
-        let invalid_shear = !forces.qy.is_finite() || !forces.qz.is_finite();
-        let invalid_shear_reason =
-            (incomplete_weak_h_column && invalid_shear).then_some(NONFINITE_SHEAR_FORCE);
+        let invalid_shear =
+            ctx.kind != MemberKind::Brace && (forces.qy.is_none() || forces.qz.is_none());
+        let invalid_shear_reason = invalid_shear.then_some(MISSING_SHEAR_FORCE);
         let slenderness = if let Some(verified) = &weak_h_slenderness {
             let lower_bound = verified.lower_bound();
             let limit = 200.0;
@@ -1063,7 +1060,7 @@ impl SteelDesign {
                     }
                 }
                 for shear_reason in h_combined_reason
-                    .filter(|_| forces.n <= 0.0)
+                    .filter(|_| forces.n.is_some_and(|n| n <= 0.0))
                     .into_iter()
                     .chain(weak_shear_reason)
                     .chain(invalid_shear_reason)
@@ -1092,10 +1089,10 @@ impl SteelDesign {
                         .and_then(|(area_mm2, f)| {
                             if let Some(verified) = &weak_h_slenderness {
                                 independent_h_column_compression_failure(
-                                    forces.n, area_mm2, mat, ctx.term, f, verified,
+                                    forces.n?, area_mm2, mat, ctx.term, f, verified,
                                 )
                             } else {
-                                axial_material_limit_failure(forces.n, area_mm2, ctx.term, f)
+                                axial_material_limit_failure(forces.n?, area_mm2, ctx.term, f)
                             }
                         })
                 } else {
@@ -1133,7 +1130,7 @@ impl SteelDesign {
                     .or_else(|| crate::material_strength::section_steel_f(sec, Some(mat)).ok());
                 let mut components = Vec::new();
                 components.extend(f.zip(sec.resolved_area().ok()).and_then(|(f, area)| {
-                    axial_material_limit_failure(forces.n, area, ctx.term, f)
+                    axial_material_limit_failure(forces.n?, area, ctx.term, f)
                 }));
                 if matches!(ctx.kind, MemberKind::Girder | MemberKind::Column) {
                     if let Some(CheckOutcome::Checked(bending)) = h_cap.and_then(|cap| {
@@ -1160,14 +1157,14 @@ impl SteelDesign {
         }
         if matches!(ctx.kind, MemberKind::Girder | MemberKind::Column)
             && matches!(sec.shape, Some(SectionShape::SteelFlatBar { .. }))
-            && (forces.qy != 0.0 || forces.qz != 0.0)
+            && (forces.qy != Some(0.0) || forces.qz != Some(0.0))
         {
             return CheckOutcome::Skipped {
                 reason: "平鋼のせん断応力度の評価方法と適用する許容値の組合せが未確定のため、鋼部材検定は未算定です".into(),
             };
         }
-        if let Some(reason) =
-            h_combined_reason.filter(|_| forces.n > 0.0 && symmetric_h_web(sec).is_none())
+        if let Some(reason) = h_combined_reason
+            .filter(|_| forces.n.is_some_and(|n| n > 0.0) && symmetric_h_web(sec).is_none())
         {
             return CheckOutcome::Skipped {
                 reason: reason.into(),
@@ -1209,9 +1206,10 @@ impl SteelDesign {
         };
         let term = ctx.term;
         if invalid_shear && !incomplete_weak_h_column && static_column.is_none() {
-            return CheckOutcome::Skipped {
-                reason: NONFINITE_SHEAR_FORCE.into(),
-            };
+            *incomplete = crate::member_design_check::combine_incomplete_reasons(
+                incomplete.take(),
+                Some(MISSING_SHEAR_FORCE),
+            );
         }
         if let Some(reason) = plate_slenderness_reason {
             for other_reason in [
@@ -1232,14 +1230,14 @@ impl SteelDesign {
                 .and_then(|area_mm2| {
                     if let Some(verified) = &weak_h_slenderness {
                         independent_h_column_compression_failure(
-                            forces.n, area_mm2, mat, term, f, verified,
+                            forces.n?, area_mm2, mat, term, f, verified,
                         )
-                    } else if forces.n < 0.0 {
+                    } else if forces.n.is_some_and(|n| n < 0.0) {
                         // 局部座屈で有効面積が減っても、全断面で算定する許容圧縮応力度は変わらない。
                         let fc_mpa = steel_fc(f, mat.young, lambda, term);
-                        axial_limit_failure(forces.n, area_mm2, fc_mpa, "fc")
+                        axial_limit_failure(forces.n?, area_mm2, fc_mpa, "fc")
                     } else {
-                        axial_material_limit_failure(forces.n, area_mm2, term, f)
+                        axial_material_limit_failure(forces.n?, area_mm2, term, f)
                     }
                 })
                 .into_iter()
@@ -1278,7 +1276,7 @@ impl SteelDesign {
             .map(|allowables| {
                 let mut outcome =
                     column::check_column(forces, sec, ctx, allowables, lambda, &lateral_buckling);
-                if forces.mz != 0.0
+                if forces.mz.is_some_and(|mz| mz != 0.0)
                     && matches!(
                         lateral_buckling,
                         column::ColumnLateralBuckling::Confirmed(_)
@@ -1301,20 +1299,31 @@ impl SteelDesign {
                 }
                 outcome
             }),
-            MemberKind::Brace => Ok(CheckOutcome::Checked(brace::check_brace(
-                forces, sec, mat, ctx, f, term, lambda,
-            ))),
+            MemberKind::Brace => forces
+                .n
+                .map(|n| {
+                    CheckOutcome::Checked(brace::check_brace(n, sec, mat, ctx, f, term, lambda))
+                })
+                .ok_or_else(|| "軸力Nが欠落しています".into()),
         };
+        let cr = cr.map_err(|reason| format!("鋼横座屈検定: {reason}"));
         let zero_shear_limit = static_column.is_some_and(|scope| scope.zero_shear_limit);
         let weak_shear_disagreement =
             static_column.is_some_and(|scope| scope.weak_shear_disagreement);
         match cr {
             Ok(CheckOutcome::Checked(mut result)) => {
-                let shear_unconfirmed = static_column.is_some() && invalid_shear;
+                let shear_unconfirmed = invalid_shear;
                 if shear_unconfirmed {
                     result
                         .components
                         .retain(|c| c.kind != CheckKind::Shear || c.ratio.is_finite());
+                }
+                if shear_unconfirmed
+                    && !result.components.iter().any(|c| c.kind == CheckKind::Shear)
+                {
+                    result
+                        .components
+                        .extend(independent_h_web_shear_failure(forces, sec, mat, ctx));
                 }
                 let shear = result
                     .components
@@ -1344,11 +1353,10 @@ impl SteelDesign {
                 }
                 CheckOutcome::Checked(result)
             }
-            Ok(outcome) => outcome,
-            Err(reason) => {
+            Ok(CheckOutcome::Skipped { reason }) | Err(reason) => {
                 let reason = match h_combined_reason {
-                    Some(combined) => format!("鋼横座屈検定: {reason}。{combined}"),
-                    None => format!("鋼横座屈検定: {reason}"),
+                    Some(combined) if !reason.contains(combined) => format!("{reason}。{combined}"),
+                    _ => reason,
                 };
                 let mut components: Vec<_> = independent_h_web_shear_failure(forces, sec, mat, ctx)
                     .into_iter()
@@ -1393,11 +1401,11 @@ fn h_column_weak_shear_combination_reason(
 ) -> Option<&'static str> {
     (primary_column
         && torsion_reason.is_none()
-        && !forces.n.is_nan()
-        && forces.qz != 0.0
-        && forces.mz != 0.0
+        && forces.n.is_some()
+        && forces.qz.is_some_and(|qz| qz != 0.0)
+        && forces.mz.is_some_and(|mz| mz != 0.0)
         && shape_of(sec).0 == ShapeCategory::H)
-    .then_some(if forces.n > 0.0 {
+    .then_some(if forces.n.is_some_and(|n| n > 0.0) {
         "H形鋼柱に弱軸せん断・強軸曲げ・引張軸力が同時に作用しています。弱軸せん断に対するフランジ内の設計用公称応力度の分布を規準から確定できず、同一点の組合せ応力度は未算定です"
     } else {
         "圧縮軸力または軸力なしのH形鋼柱に弱軸せん断と強軸曲げが同時に作用しています。弱軸せん断に対するフランジ内の設計用公称応力度の分布を規準から確定できず、同一点の組合せ応力度は未算定です"
@@ -1471,12 +1479,12 @@ mod sm520_tests {
     fn forces() -> MemberForcesAt {
         MemberForcesAt {
             pos: 0.5,
-            n: 2_200_000.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 0.0,
+            n: Some(2_200_000.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(0.0),
         }
     }
     #[test]

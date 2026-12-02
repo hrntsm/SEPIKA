@@ -79,7 +79,7 @@ pub(crate) fn beam_provisions(
     props: &AxisProps,
     info: &RcRebarInfo,
     long_term: bool,
-    mz_abs: f64,
+    mz_abs: Option<f64>,
     ft: Option<f64>,
     check_stirrup_spacing: bool,
 ) -> ProvisionCheck {
@@ -115,8 +115,9 @@ pub(crate) fn beam_provisions(
     if check_stirrup_spacing && props.pw + 1e-12 < 0.002 {
         warnings.push(format!("pw={:.4} < 0.2%", props.pw));
     }
-    if let Some(ft) =
-        ft.filter(|&ft| long_term && ft > 0.0 && props.j > 0.0 && props.d > 0.0 && props.b > 0.0)
+    if let Some((ft, mz_abs)) = ft
+        .filter(|&ft| long_term && ft > 0.0 && props.j > 0.0 && props.d > 0.0 && props.b > 0.0)
+        .zip(mz_abs)
     {
         let at_min_geom = 0.004 * props.b * props.d;
         let at_req = if mz_abs > 0.0 {
@@ -241,7 +242,7 @@ mod tests {
             j: 7.0 * 550.0 / 8.0,
             pw: 0.003,
         };
-        let p = beam_provisions(600.0, &props, &info, true, 0.0, Some(195.0), true);
+        let p = beam_provisions(600.0, &props, &info, true, Some(0.0), Some(195.0), true);
         assert!(p.errors.iter().any(|e| e.contains("かぶり")));
         assert!(p.errors.iter().any(|e| e.contains("あばら間隔")));
     }

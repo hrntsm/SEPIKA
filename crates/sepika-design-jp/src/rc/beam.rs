@@ -89,15 +89,13 @@ fn bending_component(
     ft: f64,
     allow: &super::RcAllow,
 ) -> Result<CheckComponent, &'static str> {
-    let demand_nmm = forces.mz.abs();
-    if !demand_nmm.is_finite() {
-        return Err("解析曲げモーメントMzが非有限です");
-    }
+    let mz = forces.mz.ok_or("曲げモーメントMzが欠落しています")?;
+    let demand_nmm = mz.abs();
     let (ratio, detail) = if demand_nmm == 0.0 {
         (0.0, "強軸曲げ需要=0 N·mm".into())
     } else if props.at <= 0.0 {
         return Err("引張側の主筋がありません");
-    } else if (forces.pos - 0.5).abs() < 1e-6 && ctx.beam_has_slab && forces.mz > 0.0 {
+    } else if (forces.pos - 0.5).abs() < 1e-6 && ctx.beam_has_slab && mz > 0.0 {
         let ma_t = props.at * ft * props.j;
         (
             demand_nmm / ma_t,
@@ -495,9 +493,9 @@ pub(crate) fn beam_check(
         long_term,
     );
 
-    let tension_is_top = if forces.mz < 0.0 {
+    let tension_is_top = if forces.mz.is_some_and(|mz| mz < 0.0) {
         true
-    } else if forces.mz > 0.0 {
+    } else if forces.mz.is_some_and(|mz| mz > 0.0) {
         false
     } else {
         let at_top = axis_props_from_shape(shape, RcDirection::Strong, true).map(|p| p.at);
@@ -520,7 +518,7 @@ pub(crate) fn beam_check(
         match bending_component(forces, ctx, rebar, &props, tension_is_top, ft, &allow) {
             Ok(bending) => components.push(bending),
             Err(reason) => {
-                let direction = if !forces.mz.is_finite() {
+                let direction = if forces.mz.is_none() {
                     ""
                 } else if tension_is_top {
                     "（負曲げ）"
@@ -532,7 +530,9 @@ pub(crate) fn beam_check(
         }
     }
 
-    let (m_for_alpha, q_for_alpha) = ctx.shear_span.unwrap_or((forces.mz.abs(), forces.qy.abs()));
+    let span = ctx
+        .shear_span
+        .or_else(|| Some((forces.mz?.abs(), forces.qy?.abs())));
     let valid_tension_props = [props.b, props.d, props.j, props.at, fc_raw]
         .into_iter()
         .all(|value| value.is_finite() && value > 0.0);
@@ -555,20 +555,20 @@ pub(crate) fn beam_check(
             }
         }
     } else {
-        Some(forces.qy.abs())
+        forces.qy.map(f64::abs)
     }
-    .filter(|_| forces.mz.is_finite());
-    let q_design = adopted_qd.filter(|_| forces.qy.is_finite());
-    let bond_demand = q_design.filter(|_| valid_tension_props);
-    let alpha = [m_for_alpha, q_for_alpha]
-        .into_iter()
-        .all(f64::is_finite)
-        .then(|| shear_alpha(m_for_alpha, q_for_alpha, props.d, 2.0));
-    let shear_input_issue = if !forces.qy.is_finite() {
-        Some("RC 梁せん断検定不能: 解析せん断力Qyが非有限です")
-    } else if forces.mz == 0.0
+    .filter(|_| forces.mz.is_some());
+    let bond_demand = adopted_qd.filter(|_| valid_tension_props);
+    let alpha = span
+        .filter(|(m, q)| m.is_finite() && q.is_finite())
+        .map(|(m, q)| shear_alpha(m, q, props.d, 2.0));
+    let shear_input_issue = if forces.qy.is_none() && (adopted_qd.is_none() || span.is_none()) {
+        Some("RC 梁せん断検定不能: 解析せん断力Qyが欠落しています")
+    } else if forces.mz == Some(0.0)
         && props.at <= 0.0
-        && q_design.map_or(forces.qy != 0.0 || uses_qd1, |q| q > 0.0)
+        && adopted_qd.map_or(forces.qy.is_some_and(|qy| qy != 0.0) || uses_qd1, |q| {
+            q > 0.0
+        })
     {
         Some("RC 梁せん断検定不能: 引張側に主筋がなく有効せいを確定できません")
     } else {
@@ -596,13 +596,13 @@ pub(crate) fn beam_check(
             shear_capacity(
                 &props,
                 &allow,
-                alpha,
+                Some(alpha),
                 ctx.term,
                 ctx.rc_damage_control,
                 false,
             )
         });
-    let q_design = q_design.filter(|_| valid_tension_props);
+    let q_design = adopted_qd.filter(|_| valid_tension_props);
     if let Some(((q_design, qa), alpha)) = q_design
         .zip(qa)
         .filter(|&(_, qa)| qa.is_finite() && qa > 0.0)
@@ -629,13 +629,16 @@ pub(crate) fn beam_check(
             Some("RC 梁付着検定未算定: 丸鋼主筋に適用できる方式がなく、端部フックと実際の付着長さを確認できません"),
         );
     }
-    let (ratio_bond, bond_detail) = match (ctx.bond_method, bond_rebar_supported, bond_demand) {
-        (BondMethod::Rc1999, true, _)
+    let (ratio_bond, bond_detail) = match (
+        ctx.bond_method,
+        bond_rebar_supported,
+        bond_demand,
+        forces.mz,
+    ) {
+        (BondMethod::Rc1999, true, _, Some(mz))
             if valid_tension_props
                 && (long_term || stirrup_effect_available)
-                && [forces.mz, forces.pos, ctx.length]
-                    .into_iter()
-                    .all(f64::is_finite)
+                && [forces.pos, ctx.length].into_iter().all(f64::is_finite)
                 && (shear_rebar_valid
                     || long_term
                     || info.shear_pitch <= 0.0
@@ -649,7 +652,7 @@ pub(crate) fn beam_check(
                 props.d,
                 props.j,
                 props.at,
-                forces.mz.abs(),
+                mz.abs(),
                 &info,
                 fc_raw,
                 long_term,
@@ -678,7 +681,7 @@ pub(crate) fn beam_check(
             });
             (ratio, detail)
         }
-        (BondMethod::Rc1991, true, Some(q_design)) => {
+        (BondMethod::Rc1991, true, Some(q_design), _) => {
             let n_t = info.tension_count_1991;
             let phi = n_t * info.main_dia.perimeter_mm();
             let is_end = !(0.25 < forces.pos && forces.pos < 0.75);
@@ -731,16 +734,13 @@ pub(crate) fn beam_check(
 
     let mut detail = detail;
     if super::provisions::is_member_level_station(forces.pos) {
-        let mz_for_at = {
-            let mut m = forces.mz.abs();
-            if let Some((mi, mj)) = ctx.end_moments_z {
-                m = m.max(mi.abs()).max(mj.abs());
-            }
-            if let Some(mc) = ctx.mid_moment_z {
-                m = m.max(mc.abs());
-            }
-            m
-        };
+        let mz_for_at = forces
+            .mz
+            .into_iter()
+            .chain(ctx.end_moments_z.into_iter().flat_map(|(mi, mj)| [mi, mj]))
+            .chain(ctx.mid_moment_z)
+            .map(f64::abs)
+            .reduce(f64::max);
         let prov = super::provisions::beam_provisions(
             props.d_full,
             &props,
@@ -802,12 +802,12 @@ mod tests {
         let shape = rc_beam_shape(400.0, 700.0, 6, 22.0, 1, 40.0, 10.0, 100.0, 2);
         let forces = MemberForcesAt {
             pos: 0.0,
-            n: 0.0,
-            qy: 60_000.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 10.0e6,
+            n: Some(0.0),
+            qy: Some(60_000.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(10.0e6),
         };
         let ctx_plain = DesignCtx {
             term: LoadTerm::Short,
@@ -823,7 +823,17 @@ mod tests {
             length: 6000.0,
             rc_damage_control: false,
             seismic_qd: Some(SeismicQd {
-                long_at: vec![(0.0, [0.0, 20_000.0, 0.0, 0.0, 0.0, 0.0])],
+                long_at: vec![(
+                    0.0,
+                    [
+                        Some(0.0),
+                        Some(20_000.0),
+                        Some(0.0),
+                        Some(0.0),
+                        Some(0.0),
+                        Some(0.0),
+                    ],
+                )],
                 n_factor: 1.5,
                 n_mechanism: 1.0,
                 q_simple: None,
@@ -887,12 +897,12 @@ mod tests {
         let mat = make_material(24.0, "SD345");
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: 0.0,
-            qy: 1_000.0, // 曲げ支配にするためせん断を小さく
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 50_000_000.0,
+            n: Some(0.0),
+            qy: Some(1_000.0), // 曲げ支配にするためせん断を小さく
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(50_000_000.0),
         };
         let ctx_plain = DesignCtx {
             term: LoadTerm::Long,
@@ -937,12 +947,12 @@ mod tests {
         let ctx = ctx_beam(LoadTerm::Long);
         let forces = MemberForcesAt {
             pos: 0.0,
-            n: 0.0,
-            qy: 20_000.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 30_000_000.0,
+            n: Some(0.0),
+            qy: Some(20_000.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(30_000_000.0),
         };
         let design = crate::rc::RcDesign;
         let result = design.check(&forces, &sec, &mat, &ctx).unwrap_checked();
@@ -987,12 +997,12 @@ mod tests {
         let ctx = ctx_beam(LoadTerm::Short);
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: 0.0,
-            qy: 100_000.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 5_000_000.0,
+            n: Some(0.0),
+            qy: Some(100_000.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(5_000_000.0),
         };
         let design = crate::rc::RcDesign;
         let r_n = design.check(&forces, &sec, &mat_n, &ctx).unwrap_checked();
@@ -1013,12 +1023,12 @@ mod tests {
         let ctx = ctx_beam(LoadTerm::Long);
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: 0.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 1_000_000.0,
+            n: Some(0.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(1_000_000.0),
         };
         let result = crate::rc::RcDesign
             .check(&forces, &sec, &mat, &ctx)
@@ -1036,12 +1046,12 @@ mod tests {
         let mat = make_material(24.0, "SD345");
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: 0.0,
-            qy: 1_000.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: -50_000_000.0,
+            n: Some(0.0),
+            qy: Some(1_000.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(-50_000_000.0),
         };
         let ctx_plain = DesignCtx {
             term: LoadTerm::Long,
@@ -1086,12 +1096,12 @@ mod tests {
         ctx.length = 3000.0;
         let forces = MemberForcesAt {
             pos: 0.0,
-            n: 0.0,
-            qy: 20_000.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 30_000_000.0,
+            n: Some(0.0),
+            qy: Some(20_000.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(30_000_000.0),
         };
         let design = crate::rc::RcDesign;
         let result = design.check(&forces, &sec, &mat, &ctx).unwrap_checked();
@@ -1129,12 +1139,12 @@ mod tests {
         let bond_detail = |mz: f64| {
             let forces = MemberForcesAt {
                 pos: 0.0,
-                n: 0.0,
-                qy: 20_000.0,
-                qz: 0.0,
-                mx: 0.0,
-                my: 0.0,
-                mz,
+                n: Some(0.0),
+                qy: Some(20_000.0),
+                qz: Some(0.0),
+                mx: Some(0.0),
+                my: Some(0.0),
+                mz: Some(mz),
             };
             let r = crate::rc::RcDesign
                 .check(&forces, &sec, &mat, &ctx)
@@ -1170,12 +1180,12 @@ mod tests {
         let ctx = ctx_beam(LoadTerm::Long);
         let forces = MemberForcesAt {
             pos: 0.0,
-            n: 0.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 1_000_000.0,
+            n: Some(0.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(1_000_000.0),
         };
         let design = crate::rc::RcDesign;
         let result = design.check(&forces, &sec, &mat, &ctx).unwrap_checked();
@@ -1198,12 +1208,12 @@ mod tests {
         ] {
             let forces = MemberForcesAt {
                 pos,
-                n: 0.0,
-                qy: 20_000.0,
-                qz: 0.0,
-                mx: 0.0,
-                my: 0.0,
-                mz,
+                n: Some(0.0),
+                qy: Some(20_000.0),
+                qz: Some(0.0),
+                mx: Some(0.0),
+                my: Some(0.0),
+                mz: Some(mz),
             };
             let result = crate::RcDesign
                 .check(&forces, &sec, &mat, &ctx)
@@ -1230,12 +1240,12 @@ mod tests {
         // 4本D19、j=7/8×540.5 mmに対してτa=2.3125 N/mm²。
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: 0.0,
-            qy: 261125.3034629518,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 30.0e6,
+            n: Some(0.0),
+            qy: Some(261125.3034629518),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(30.0e6),
         };
         let result = crate::RcDesign
             .check(&forces, &sec, &mat, &ctx)
@@ -1263,12 +1273,12 @@ mod tests {
         ctx.bond_method = BondMethod::Rc1991;
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: 0.0,
-            qy: 20_000.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 30.0e6,
+            n: Some(0.0),
+            qy: Some(20_000.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(30.0e6),
         };
         let mut detail = |grade: &str| {
             ctx.rebar_material = Some(crate::rc::tests::make_rebar_material(grade, 235.0));

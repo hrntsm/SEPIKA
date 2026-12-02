@@ -5,7 +5,8 @@ use sepika_core::ids::ElemId;
 use sepika_core::model::Model;
 use sepika_core::section_shape::SectionShape;
 use sepika_design_jp::{
-    run_member_design_checks, CheckKind, CheckOutcome, LoadTerm, MemberDesignCheckOptions,
+    run_member_design_checks_from_saved_response, CheckKind, CheckOutcome, LoadTerm,
+    MemberDesignCheckOptions,
 };
 use sepika_element::frame::beam::MemberForces;
 
@@ -13,7 +14,7 @@ const COLUMN: ElemId = ElemId(0);
 const EXCLUDED: &str = "材軸ねじりとそれを含む組合せは検定対象外";
 
 fn run(model: &Model, forces: Vec<(f64, [f64; 6])>) -> Vec<(ElemId, f64, CheckOutcome)> {
-    run_member_design_checks(
+    run_member_design_checks_from_saved_response(
         model,
         &[(COLUMN, MemberForces { at: forces })],
         &[],
@@ -79,9 +80,9 @@ fn torsion_diagnostics_and_independent_ng_coexist_at_the_same_position() {
     assert!(!baseline.ok());
     for (mx, expected) in [
         (1.0e6, "作用"),
-        (f64::NAN, "非有限"),
-        (f64::INFINITY, "非有限"),
-        (f64::NEG_INFINITY, "非有限"),
+        (f64::NAN, "欠落"),
+        (f64::INFINITY, "欠落"),
+        (f64::NEG_INFINITY, "欠落"),
     ] {
         let mut forces = without_torsion;
         forces[3] = mx;

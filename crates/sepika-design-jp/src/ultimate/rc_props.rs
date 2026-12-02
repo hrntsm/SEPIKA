@@ -377,8 +377,8 @@ mod tests {
         let allow = rc_allow(24.0, ConcreteClass::Normal, Some("SD345"), false);
         let props = axis_props_from_shape(&with_hoop, RcDirection::Strong, true).unwrap();
         let props0 = axis_props_from_shape(&without_hoop, RcDirection::Strong, true).unwrap();
-        let qa = shear_capacity(&props, &allow, 1.5, LoadTerm::Short, true, true).unwrap();
-        let qa0 = shear_capacity(&props0, &allow, 1.5, LoadTerm::Short, true, true).unwrap();
+        let qa = shear_capacity(&props, &allow, Some(1.5), LoadTerm::Short, true, true).unwrap();
+        let qa0 = shear_capacity(&props0, &allow, Some(1.5), LoadTerm::Short, true, true).unwrap();
         assert!(qa > qa0, "許容せん断: with={qa}, without={qa0}");
     }
 

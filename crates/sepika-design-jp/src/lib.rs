@@ -33,8 +33,9 @@ pub mod secondary;
 pub use material_strength::{steel_f_value, steel_f_value_prefix};
 pub use member_design_check::{
     run_confirmed_static_member_design_checks, run_member_design_checks,
-    validate_model_steel_inputs, MemberDesignCheckOptions, MemberDesignCheckReport,
-    RcColumnDuctilityAdvisory, RcColumnDuctilityApplicability, RcColumnDuctilityComparison,
+    run_member_design_checks_from_saved_response, validate_model_steel_inputs,
+    MemberDesignCheckOptions, MemberDesignCheckReport, RcColumnDuctilityAdvisory,
+    RcColumnDuctilityApplicability, RcColumnDuctilityComparison,
 };
 pub use rc::RcDesign;
 pub use steel::SteelDesign;
@@ -96,9 +97,8 @@ impl QdMethod {
 /// `QD = QL + Qsn／QL + Qw` は組合せ解析の弾性せん断力そのものに一致する
 /// ため、本文脈は地震時組合せでのみ与えることを想定する。
 pub struct SeismicQd {
-    /// 長期（G+P）の部材内力（評価位置, `[N,Qy,Qz,Mx,My,Mz]`）。
-    /// 当該部材の長期組合せ解析結果をそのまま渡す。
-    pub long_at: Vec<(f64, [f64; 6])>,
+    /// 同じ部材の重力参照断面力（全長比、`[N,Qy,Qz,Mx,My,Mz]`）。欠落は `None`、非有限値は指定不可。
+    pub long_at: Vec<(f64, [Option<f64>; 6])>,
     /// 水平荷重時せん断力の割増係数 n（柱は 1.5 以上。既定 1.5）。QD2 用。
     pub n_factor: f64,
     /// メカニズム側（QD1）の割増係数 n_mech（既定 1.0）。RC矩形梁では有限で1.0以上が必要。
@@ -124,20 +124,37 @@ pub struct SeismicQd {
 ///
 /// 許容応力度は [N/mm²] で与えられるため、応力算定は
 /// `σ = M[N·mm] / Z[mm³]` のように単位を N·mm 系で揃えること。
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MemberForcesAt {
-    pub pos: f64,
-    pub n: f64,
-    pub qy: f64,
-    pub qz: f64,
-    pub mx: f64,
-    pub my: f64,
-    pub mz: f64,
+    pub(crate) pos: f64,
+    pub(crate) n: Option<f64>,
+    pub(crate) qy: Option<f64>,
+    pub(crate) qz: Option<f64>,
+    pub(crate) mx: Option<f64>,
+    pub(crate) my: Option<f64>,
+    pub(crate) mz: Option<f64>,
 }
 
 impl MemberForcesAt {
-    /// 局所断面力 `[N, Qy, Qz, Mx, My, Mz]` と無次元位置から作る。
-    pub fn from_local(pos: f64, [n, qy, qz, mx, my, mz]: [f64; 6]) -> Self {
+    /// 有限な局所断面力 `[N, Qy, Qz, Mx, My, Mz]` と無次元位置から作る。非有限値は入力エラー。
+    pub fn from_local(pos: f64, forces: [f64; 6]) -> Result<Self, String> {
+        Self::from_components(pos, forces.map(Some))
+    }
+
+    /// 局所断面力 `[N, Qy, Qz, Mx, My, Mz]` の欠落は `None`。非有限値は入力エラー。
+    pub fn from_components(pos: f64, forces: [Option<f64>; 6]) -> Result<Self, String> {
+        if !pos.is_finite() || !(0.0..=1.0).contains(&pos) {
+            return Err("検定位置は有限な全長比0以上1以下が必要です".into());
+        }
+        for (name, value) in ["N", "Qy", "Qz", "Mx", "My", "Mz"].into_iter().zip(forces) {
+            if value.is_some_and(|value| !value.is_finite()) {
+                return Err(format!("断面力{name}に非有限値は指定できません"));
+            }
+        }
+        Ok(Self::from_available(pos, forces))
+    }
+
+    pub(crate) fn from_available(pos: f64, [n, qy, qz, mx, my, mz]: [Option<f64>; 6]) -> Self {
         Self {
             pos,
             n,
@@ -148,6 +165,24 @@ impl MemberForcesAt {
             mz,
         }
     }
+
+    /// 実材軸のi端からの全長比。
+    pub fn position(&self) -> f64 {
+        self.pos
+    }
+
+    /// 局所断面力 `[N, Qy, Qz, Mx, My, Mz]` [N, N·mm]。取得できない成分は `None`。
+    pub fn components(&self) -> [Option<f64>; 6] {
+        [self.n, self.qy, self.qz, self.mx, self.my, self.mz]
+    }
+
+    pub(crate) fn from_recovered(pos: f64, forces: [f64; 6]) -> Self {
+        Self::from_available(pos, available_components(forces))
+    }
+}
+
+pub(crate) fn available_components(forces: [f64; 6]) -> [Option<f64>; 6] {
+    forces.map(|value| value.is_finite().then_some(value))
 }
 
 /// 検定式の種別（検定比の内訳表示用）。

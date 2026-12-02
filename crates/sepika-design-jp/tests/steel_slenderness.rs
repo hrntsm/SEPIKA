@@ -33,15 +33,7 @@ fn material() -> Material {
     }
 }
 fn forces(n: f64) -> MemberForcesAt {
-    MemberForcesAt {
-        pos: 0.5,
-        n,
-        qy: 0.0,
-        qz: 0.0,
-        mx: 0.0,
-        my: 0.0,
-        mz: 0.0,
-    }
+    MemberForcesAt::from_local(0.5, [n, 0.0, 0.0, 0.0, 0.0, 0.0]).unwrap()
 }
 fn result(outcome: CheckOutcome) -> sepika_design_jp::CheckResult {
     match outcome {
@@ -70,11 +62,12 @@ fn issue901_statutory_boundaries_both_axes_and_terms_ignore_tension_and_zero_axi
                         ..Default::default()
                     };
                     for n in [-100000.0, 100000.0, 0.0] {
-                        let mut f = forces(n);
-                        if n == 0.0 {
-                            f.my = 1000.0;
-                            f.mz = 1000.0;
-                        }
+                        let f = if n == 0.0 {
+                            MemberForcesAt::from_local(0.5, [n, 0.0, 0.0, 0.0, 1000.0, 1000.0])
+                                .unwrap()
+                        } else {
+                            forces(n)
+                        };
                         let r = result(SteelDesign.check(&f, &section(), &material(), &ctx));
                         let expected_failure = delta > 0.0 && n < 0.0;
                         assert_eq!(

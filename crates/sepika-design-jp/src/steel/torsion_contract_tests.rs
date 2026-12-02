@@ -6,12 +6,12 @@ use sepika_core::model::PropertyBasis;
 fn forces() -> MemberForcesAt {
     MemberForcesAt {
         pos: 0.5,
-        n: -50_000.0,
-        qy: 0.0,
-        qz: 0.0,
-        mx: 0.0,
-        my: 0.0,
-        mz: 50_000_000.0,
+        n: Some(-50_000.0),
+        qy: Some(0.0),
+        qz: Some(0.0),
+        mx: Some(0.0),
+        my: Some(0.0),
+        mz: Some(50_000_000.0),
     }
 }
 

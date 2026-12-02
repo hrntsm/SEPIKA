@@ -2,7 +2,7 @@
 //! 鉄骨ブレースの許容応力度検定）。
 
 use crate::material_strength::{steel_fc, steel_ft};
-use crate::{CheckComponent, CheckKind, CheckResult, DesignCtx, LoadTerm, MemberForcesAt};
+use crate::{CheckComponent, CheckKind, CheckResult, DesignCtx, LoadTerm};
 use sepika_core::model::{Material, Section};
 
 use super::{nonzero, safe_denom};
@@ -11,7 +11,7 @@ use super::{nonzero, safe_denom};
 ///
 /// 軸力のみ（曲げ・せん断は考慮しない）: 引張 `σt/ft`、圧縮 `σc/fc`（座屈考慮）。
 pub(crate) fn check_brace(
-    forces: &MemberForcesAt,
+    n: f64,
     sec: &Section,
     mat: &Material,
     ctx: &DesignCtx,
@@ -33,8 +33,8 @@ pub(crate) fn check_brace(
         LoadTerm::Short => "短期",
     };
 
-    if forces.n < 0.0 {
-        let sigma_c = forces.n.abs() / area;
+    if n < 0.0 {
+        let sigma_c = n.abs() / area;
         let fc_val = steel_fc(f, mat.young, lambda, term);
         let ratio = sigma_c / safe_denom(fc_val);
         CheckResult {
@@ -53,7 +53,7 @@ pub(crate) fn check_brace(
             }],
         }
     } else {
-        let sigma_t = forces.n / area;
+        let sigma_t = n / area;
         let ft_val = steel_ft(f, term);
         let ratio = sigma_t / safe_denom(ft_val);
         CheckResult {
@@ -76,6 +76,7 @@ mod tests {
     use super::*;
     use crate::steel::test_support::{mat, rect_section};
     use crate::steel::SteelDesign;
+    use crate::MemberForcesAt;
     use crate::{DesignCheck, MemberKind};
 
     #[test]
@@ -85,12 +86,12 @@ mod tests {
         let mat_v = mat("SN400");
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: 200_000.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 0.0,
+            n: Some(200_000.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(0.0),
         };
         let ctx = DesignCtx {
             term: LoadTerm::Long,
@@ -113,12 +114,12 @@ mod tests {
         let mat_v = mat("SN400");
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: -50_000.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 0.0,
+            n: Some(-50_000.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(0.0),
         };
         let ctx = DesignCtx {
             term: LoadTerm::Long,
@@ -146,12 +147,12 @@ mod tests {
         let mat_v = mat("SN400");
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: -100_000.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 0.0,
+            n: Some(-100_000.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(0.0),
         };
         let ctx = DesignCtx {
             term: LoadTerm::Long,

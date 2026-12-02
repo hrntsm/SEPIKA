@@ -117,7 +117,7 @@ fn assert_qd1_shear_ratio(model: &Model, expected: f64) {
         .filter(|mm| *mm > 0.0)
         .unwrap_or(length);
     let outcome = RcDesign.check(
-        &MemberForcesAt::from_local(0.5, [-100_000.0, 1000.0, 1000.0, 0.0, 0.0, 0.0]),
+        &MemberForcesAt::from_local(0.5, [-100_000.0, 1000.0, 1000.0, 0.0, 0.0, 0.0]).unwrap(),
         model.element_section(elem).unwrap(),
         model.element_material(elem).unwrap(),
         &DesignCtx {
@@ -128,7 +128,17 @@ fn assert_qd1_shear_ratio(model: &Model, expected: f64) {
             rebar_material: model.element_rebar_material(elem).cloned(),
             shear_rebar_material: model.element_shear_rebar_material(elem).cloned(),
             seismic_qd: Some(SeismicQd {
-                long_at: vec![(0.5, [-100_000.0, 0.0, 0.0, 0.0, 0.0, 0.0])],
+                long_at: vec![(
+                    0.5,
+                    [
+                        Some(-100_000.0),
+                        Some(0.0),
+                        Some(0.0),
+                        Some(0.0),
+                        Some(0.0),
+                        Some(0.0),
+                    ],
+                )],
                 n_factor: 1.5,
                 n_mechanism: 1.0,
                 q_simple: None,

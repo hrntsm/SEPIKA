@@ -153,9 +153,10 @@ fn steel_excludes_pure_and_combined_torsion_across_shapes() {
         length: 3000.0,
         ..Default::default()
     };
-    let check = |section: &Section, forces, ctx: &DesignCtx| {
+    let check = |section: &Section, forces: [f64; 6], ctx: &DesignCtx| {
         SteelDesign.check(
-            &MemberForcesAt::from_local(0.5, forces),
+            &MemberForcesAt::from_components(0.5, forces.map(|v| v.is_finite().then_some(v)))
+                .unwrap(),
             section,
             &model.materials[0],
             ctx,
@@ -173,7 +174,7 @@ fn steel_excludes_pure_and_combined_torsion_across_shapes() {
     for mx_nmm in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert_skipped(
             &check(pipe, [0.0, 0.0, 0.0, mx_nmm, 0.0, 0.0], &ctx),
-            "非有限",
+            "欠落",
         );
     }
     assert_skipped(
@@ -187,7 +188,7 @@ fn steel_excludes_pure_and_combined_torsion_across_shapes() {
         lk_z: Some(30_000.0),
         ..ctx
     };
-    for (mx_nmm, expected) in [(100e6, "作用"), (f64::NAN, "非有限")] {
+    for (mx_nmm, expected) in [(100e6, "作用"), (f64::NAN, "欠落")] {
         let outcome = check(pipe, [-10_000.0, 0.0, 0.0, mx_nmm, 0.0, 0.0], &long_column);
         let CheckOutcome::Checked(result) = outcome else {
             panic!("{outcome:?}");
@@ -226,7 +227,11 @@ fn steel_torsion_does_not_hide_an_independent_axial_failure() {
     let axial_n = 1.5e6;
     let expected = axial_n / (1900.0 * std::f64::consts::PI * 235.0);
     for mx in [100e6, f64::NAN] {
-        let forces = MemberForcesAt::from_local(0.5, [axial_n, 0.0, 0.0, mx, 0.0, 0.0]);
+        let forces = MemberForcesAt::from_components(
+            0.5,
+            [axial_n, 0.0, 0.0, mx, 0.0, 0.0].map(|v| v.is_finite().then_some(v)),
+        )
+        .unwrap();
         let rows: Vec<_> = SteelDesign
             .check_outcomes(&forces, &model.sections[0], &model.materials[0], &ctx)
             .collect();

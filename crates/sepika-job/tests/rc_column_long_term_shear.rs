@@ -12,8 +12,8 @@ use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId};
 use sepika_core::model::{FrameSectionUse, MemberLoad, MemberLoadKind, Model, NodalLoad, Section};
 use sepika_core::section_shape::{RebarSize, SectionShape};
 use sepika_design_jp::{
-    run_member_design_checks, CheckComponent, CheckKind, CheckOutcome, MemberDesignCheckOptions,
-    MemberDesignCheckReport, QdMethod,
+    run_member_design_checks_from_saved_response, CheckComponent, CheckKind, CheckOutcome,
+    MemberDesignCheckOptions, MemberDesignCheckReport, QdMethod,
 };
 use sepika_element::frame::beam::MemberForces;
 use sepika_solver::statics::analysis::Analysis;
@@ -77,7 +77,7 @@ fn check(model: &Model, solved: &StaticOnce) -> Vec<(f64, CheckOutcome)> {
 }
 
 fn check_report(model: &Model, solved: &StaticOnce) -> MemberDesignCheckReport {
-    run_member_design_checks(
+    run_member_design_checks_from_saved_response(
         model,
         &solved.member_forces,
         &solved.panel_moments,
@@ -157,7 +157,7 @@ fn 回転大梁の実面の符号付き断面力を長期と短期の検定に�
                 sepika_design_jp::LoadTerm::Long,
                 sepika_design_jp::LoadTerm::Short,
             ] {
-                let check = run_member_design_checks(
+                let check = run_member_design_checks_from_saved_response(
                     &model,
                     &response.member_forces,
                     &response.panel_moments,
@@ -449,7 +449,7 @@ fn 短期地震時の実面で同位置の重力せん断を使い別経路の�
         .at
         .push((0.05, [0.0, -20_000.0, 0.0, 0.0, 0.0, 0.0]));
     let run = |gravity_faces: &[_], gravity_error: Option<&str>, ordinary: bool| {
-        run_member_design_checks(
+        run_member_design_checks_from_saved_response(
             &model,
             &response.member_forces,
             &response.panel_moments,
@@ -564,7 +564,7 @@ fn 同じ位置の短期qd2は重力参照の側をそろえて大きい検定�
                 "{forces:?}"
             );
         }
-        let report = run_member_design_checks(
+        let report = run_member_design_checks_from_saved_response(
             &model,
             &response.member_forces,
             &response.panel_moments,
@@ -743,7 +743,7 @@ fn check_short_face(
     gravity: Option<&[(ElemId, MemberForces)]>,
     gravity_faces: &[(ElemId, RcColumnFaceEnds)],
 ) -> Vec<CheckOutcome> {
-    run_member_design_checks(
+    run_member_design_checks_from_saved_response(
         model,
         regular,
         &solved.panel_moments,
@@ -1045,7 +1045,7 @@ fn 短期圧縮靱性は実面の軸力で比較する() {
         },
     )];
     let run = |model: &Model, response: &StaticOnce, use_faces: bool| {
-        let report = run_member_design_checks(
+        let report = run_member_design_checks_from_saved_response(
             model,
             &response.member_forces,
             &response.panel_moments,
@@ -1333,7 +1333,7 @@ fn 材中央の非有限な軸力や曲げは実フェースのせん断判定�
         assert!(
             rows.iter().any(|(xi, outcome)| *xi == 0.5
                 && matches!(
-                    outcome, CheckOutcome::Skipped { reason } if reason.contains("非有限")
+                    outcome, CheckOutcome::Skipped { reason } if reason.contains("欠落")
                         && !reason.contains("長期せん断（局所")
                 )),
             "{rows:?}"

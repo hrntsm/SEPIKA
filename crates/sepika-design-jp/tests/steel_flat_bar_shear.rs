@@ -18,15 +18,11 @@ fn section(shape: SectionShape) -> Section {
 }
 
 fn forces(qy: f64, qz: f64) -> MemberForcesAt {
-    MemberForcesAt {
-        pos: 0.5,
-        n: 0.0,
-        qy,
-        qz,
-        mx: 0.0,
-        my: 0.0,
-        mz: 0.0,
-    }
+    MemberForcesAt::from_components(
+        0.5,
+        [0.0, qy, qz, 0.0, 0.0, 0.0].map(|v| v.is_finite().then_some(v)),
+    )
+    .unwrap()
 }
 
 fn check(
@@ -128,16 +124,15 @@ fn supplied_and_nonpositive_areas_do_not_enable_flat_bar_shear_checks() {
 #[test]
 fn flat_bar_without_shear_and_axial_brace_keep_existing_ratios() {
     let section = section(FLAT_BAR);
-    let mut f = forces(0.0, -0.0);
     // N/A=10 N/mm²、My/Zweak=3 N/mm²、Mz/Zstrong=6 N/mm²。
-    f.n = 10_000.0;
-    f.my = 50_000.0;
-    f.mz = 10_000.0;
+    let f =
+        MemberForcesAt::from_local(0.5, [10_000.0, 0.0, -0.0, 0.0, 50_000.0, 10_000.0]).unwrap();
     for kind in [MemberKind::Girder, MemberKind::Column] {
         let result = checked(check(&section, &f, kind, 0.0));
         assert!((result.ratio() - 19.0 / 235.0).abs() < 1e-12, "{result:?}");
     }
-    f.qy = SHEAR_N;
+    let f = MemberForcesAt::from_local(0.5, [10_000.0, SHEAR_N, -0.0, 0.0, 50_000.0, 10_000.0])
+        .unwrap();
     let result = checked(check(&section, &f, MemberKind::Brace, 0.0));
     assert_eq!(result.components.len(), 1);
     assert_eq!(result.components[0].kind, CheckKind::Axial);
@@ -146,8 +141,7 @@ fn flat_bar_without_shear_and_axial_brace_keep_existing_ratios() {
 
 #[test]
 fn statutory_slenderness_failure_takes_precedence_for_flat_bar_in_compression() {
-    let mut f = forces(SHEAR_N, 0.0);
-    f.n = -10_000.0;
+    let f = MemberForcesAt::from_local(0.5, [-10_000.0, SHEAR_N, 0.0, 0.0, 0.0, 0.0]).unwrap();
     for kind in [MemberKind::Girder, MemberKind::Column] {
         let result = checked(check(&section(FLAT_BAR), &f, kind, 1000.0));
         assert_eq!(result.components.len(), 1);

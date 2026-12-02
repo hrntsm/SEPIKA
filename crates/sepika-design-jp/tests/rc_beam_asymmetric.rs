@@ -187,19 +187,22 @@ fn beam_check(case: &Case, pos: f64, slab: bool, demand_nmm: f64, shear_n: f64) 
         ..Default::default()
     };
     RcDesign.check(
-        &MemberForcesAt {
+        &MemberForcesAt::from_local(
             pos,
-            n: 0.0,
-            qy: shear_n,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: if case.negative {
-                -demand_nmm
-            } else {
-                demand_nmm
-            },
-        },
+            [
+                0.0,
+                shear_n,
+                0.0,
+                0.0,
+                0.0,
+                if case.negative {
+                    -demand_nmm
+                } else {
+                    demand_nmm
+                },
+            ],
+        )
+        .unwrap(),
         &section(
             case.width_mm,
             case.depth_mm,
@@ -759,7 +762,7 @@ fn direct_beam_check_reports_bending_and_reference_issues() {
     let section = &model.sections[0];
     let concrete = &model.materials[0];
     let rebar = &model.materials[1];
-    let mut forces = MemberForcesAt::from_local(0.5, [0.0, 150_000.0, 0.0, 10.0, 0.0, 300e6]);
+    let forces = MemberForcesAt::from_local(0.5, [0.0, 150_000.0, 0.0, 10.0, 0.0, 300e6]).unwrap();
     let mut ctx = DesignCtx {
         length: 3000.0,
         term: LoadTerm::Short,
@@ -769,7 +772,7 @@ fn direct_beam_check_reports_bending_and_reference_issues() {
         rc_damage_control: false,
         seismic_qd: Some(SeismicQd {
             method: QdMethod::Min,
-            long_at: vec![(0.5, [0.0; 6])],
+            long_at: vec![(0.5, [Some(0.0); 6])],
             n_factor: 1.5,
             n_mechanism: 1.0,
             clear_length: 3000.0,
@@ -786,7 +789,9 @@ fn direct_beam_check_reports_bending_and_reference_issues() {
         (f64::INFINITY, 3000.0),
         (300e6, f64::INFINITY),
     ] {
-        forces.mz = mz;
+        let mut values = forces.components();
+        values[5] = mz.is_finite().then_some(mz);
+        let forces = MemberForcesAt::from_components(0.5, values).unwrap();
         ctx.length = length;
         let outcome = RcDesign.check(&forces, section, concrete, &ctx);
         assert!(
@@ -802,7 +807,7 @@ fn direct_beam_check_does_not_infer_shear_failure_without_tension_bars() {
     let section = section(250.0, 350.0, 19.0, &[3], &[]);
     let concrete = &model.materials[0];
     let rebar = &model.materials[1];
-    let forces = MemberForcesAt::from_local(0.0, [0.0, 1e6, 0.0, 0.0, 0.0, 45e6]);
+    let forces = MemberForcesAt::from_local(0.0, [0.0, 1e6, 0.0, 0.0, 0.0, 45e6]).unwrap();
     let ctx = DesignCtx {
         length: 3000.0,
         rebar_material: Some(rebar.clone()),
@@ -919,6 +924,55 @@ fn assert_components(components: &[CheckComponent], expected: &[(CheckKind, f64)
         assert_eq!(component.kind, kind);
         assert!((component.ratio - ratio).abs() < 1e-8, "{component:?}");
     }
+}
+
+#[test]
+fn verified_saved_beam_section_only_requires_components_used_by_each_check() {
+    let mut model = input::model(false);
+    model.elements[0].rigid_zone.face_i = Some(0.0);
+    model.elements[0].rigid_zone.face_j = Some(0.0);
+    let terms = [(sepika_core::ids::LoadCaseId(0), 1.0)];
+    let options = MemberDesignCheckOptions {
+        term: LoadTerm::Short,
+        steel_beam_span_load_terms: Some(&terms),
+        ..Default::default()
+    };
+    let run = |forces| {
+        sepika_design_jp::run_member_design_checks_from_saved_response(
+            &model,
+            &[(
+                ElemId(0),
+                MemberForces {
+                    at: vec![(0.5, forces)],
+                },
+            )],
+            &[],
+            &options,
+        )
+        .unwrap()
+        .member_checks
+        .into_iter()
+        .filter_map(|(_, pos, outcome)| (pos == 0.5).then_some(outcome))
+        .collect::<Vec<_>>()
+    };
+    let reference = run([0.0, 20_000.0, 0.0, 0.0, 0.0, 120e6]);
+    assert!(
+        matches!(reference.as_slice(), [CheckOutcome::Checked(_)]),
+        "{reference:?}"
+    );
+    assert_eq!(run([f64::NAN, 20_000.0, 0.0, 0.0, 0.0, 120e6]), reference);
+
+    let partial = run([0.0, f64::NAN, 0.0, 0.0, 0.0, 120e6]);
+    let [CheckOutcome::Checked(result), CheckOutcome::Skipped { reason }] = partial.as_slice()
+    else {
+        panic!("{partial:?}");
+    };
+    assert!(reason.contains("Qy") && reason.contains("欠落"), "{reason}");
+    assert!(result
+        .components
+        .iter()
+        .any(|c| c.kind == CheckKind::Bending && c.ratio > 1.0));
+    assert!(!result.components.iter().any(|c| c.kind == CheckKind::Shear));
 }
 
 #[test]
@@ -1072,11 +1126,14 @@ fn direct_zero_bending_beam_reports_unavailable_shear_instead_of_a_pass() {
         ..Default::default()
     };
     for (qy, reason) in [
-        (f64::NAN, "解析せん断力Qyが非有限"),
-        (f64::INFINITY, "解析せん断力Qyが非有限"),
-        (1e6, "引張側に主筋がなく"),
+        (None, "解析せん断力Qyが欠落"),
+        (Some(1e6), "引張側に主筋がなく"),
     ] {
-        let forces = MemberForcesAt::from_local(0.0, [0.0, qy, 0.0, 0.0, 0.0, 0.0]);
+        let forces = MemberForcesAt::from_components(
+            0.0,
+            [Some(0.0), qy, Some(0.0), Some(0.0), Some(0.0), Some(0.0)],
+        )
+        .unwrap();
         let outcome = RcDesign.check(&forces, &section, concrete, &ctx);
         assert!(
             matches!(&outcome, CheckOutcome::Skipped { reason: actual } if actual.contains(reason)),
@@ -1084,14 +1141,24 @@ fn direct_zero_bending_beam_reports_unavailable_shear_instead_of_a_pass() {
         );
     }
 
-    let zero = MemberForcesAt::from_local(0.0, [0.0; 6]);
+    let zero = MemberForcesAt::from_local(0.0, [0.0; 6]).unwrap();
     assert!(matches!(RcDesign.check(&zero, &section, concrete, &ctx),
         CheckOutcome::Checked(result) if result.ok()));
     ctx.term = LoadTerm::Short;
     ctx.rc_damage_control = false;
     ctx.seismic_qd = Some(SeismicQd {
         method: QdMethod::Qd2,
-        long_at: vec![(0.0, [0.0, -20_000.0, 0.0, 0.0, 0.0, 0.0])],
+        long_at: vec![(
+            0.0,
+            [
+                Some(0.0),
+                Some(-20_000.0),
+                Some(0.0),
+                Some(0.0),
+                Some(0.0),
+                Some(0.0),
+            ],
+        )],
         n_factor: 1.5,
         n_mechanism: 1.0,
         clear_length: 3000.0,
