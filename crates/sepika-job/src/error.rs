@@ -12,7 +12,7 @@ pub enum JobError {
     #[error("解析準備エラー: {0}")]
     Prepare(String),
 
-    /// 連立方程式の求解で失敗した（特異・非正定値など）。
+    /// 求解、応答計算、または結果の記録に失敗した。
     #[error("解析エラー: {0}")]
     Solve(String),
 

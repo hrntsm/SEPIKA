@@ -767,13 +767,24 @@ fn imported_t_beams_stop_pushover_and_nonlinear_time_history() {
     input.core.analysis_cfg.th_nonlinear = true;
     let direct = prepare_public(&input);
     let mut app = prepare_imported(input);
-    app.run_pushover();
+    app.start_pushover_job();
+    assert!(app.core.scoped.job.is_some());
+    let started = std::time::Instant::now();
+    while !app.poll_job() {
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     assert_t_beam_diagnostic(&app);
-    let reason = sepika_job::compute::compute_pushover(direct.clone(), app.core.analysis_cfg)
+    let error = sepika_job::compute::compute_pushover(direct.clone(), app.core.analysis_cfg)
         .err()
-        .unwrap()
-        .to_string();
-    assert_eq!(app.core.scoped.last_error.as_deref(), Some(reason.as_str()));
+        .unwrap();
+    assert!(matches!(&error, sepika_job::JobError::InvalidInput(_)));
+    let message = error.to_string();
+    assert!(message.starts_with("入力不備: "), "{message}");
+    assert_eq!(
+        app.core.scoped.last_error.as_deref(),
+        Some(message.as_str())
+    );
     assert!(app
         .core
         .scoped

@@ -32,6 +32,7 @@ pub mod wall_response;
 
 pub use driver::{
     pushover_analysis, pushover_analysis_recording, pushover_analysis_recording_signed,
+    PushoverError,
 };
 pub use response::story_reference_node;
 pub use types::{

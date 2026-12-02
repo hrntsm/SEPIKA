@@ -33,6 +33,20 @@ use sepika_element::behavior::ElementBehavior;
 use sepika_element::factory::{prepare_nonlinear_elements, StrengthBasis};
 use sepika_math::solver::{make_solver, LinearSolver, SolverBackend};
 
+/// 増分解析を結果なしで停止した理由。
+#[derive(Debug, thiserror::Error)]
+pub enum PushoverError {
+    /// モデルまたは解析条件が増分解析の前提を満たさない。
+    #[error("{0}")]
+    InvalidInput(String),
+    /// 剛性の分解、応答計算、または結果の記録に失敗した。
+    #[error("{0}")]
+    Analysis(String),
+    /// 長期荷重の初期載荷または水平荷重の増分で釣合いを確認できなかった。
+    #[error("{0}")]
+    NonConvergence(String),
+}
+
 struct SolverState {
     solver: Box<dyn LinearSolver>,
     k_free_cache: CscCache,
@@ -102,6 +116,7 @@ pub fn pushover_analysis_recording(
         apply_long_term,
         ductility_method,
     )
+    .map_err(|error| error.to_string())
 }
 
 /// 符号付き水平加力で増分解析を実行する。変位目標は指定した加力側への値 [mm]。
@@ -116,26 +131,36 @@ pub fn pushover_analysis_recording_signed(
     target: PushoverTarget,
     apply_long_term: bool,
     ductility_method: DuctilityMethod,
-) -> Result<PushoverResult, String> {
-    model.validate_load_case_ids()?;
-    sepika_core::panel_zone::validate_panel_connection_offsets(model)?;
+) -> Result<PushoverResult, PushoverError> {
+    model
+        .validate_load_case_ids()
+        .map_err(PushoverError::InvalidInput)?;
+    sepika_core::panel_zone::validate_panel_connection_offsets(model)
+        .map_err(PushoverError::InvalidInput)?;
     sepika_element::factory::ensure_wall_side_column_analysis(
         model,
         Some(sepika_core::model::AnalysisKind::Incremental),
         "増分解析",
         None,
-    )?;
-    model.validate_member_load_directions()?;
-    model.validate_local_frames()?;
+    )
+    .map_err(PushoverError::InvalidInput)?;
+    model
+        .validate_member_load_directions()
+        .map_err(PushoverError::InvalidInput)?;
+    model
+        .validate_local_frames()
+        .map_err(PushoverError::InvalidInput)?;
     model
         .validate_rc_section_usage()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| PushoverError::InvalidInput(e.to_string()))?;
     model
         .validate_secondary_section_usage()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| PushoverError::InvalidInput(e.to_string()))?;
     let n_active = dofmap.n_active();
     if n_active == 0 {
-        return Err("no active DOF".into());
+        return Err(PushoverError::InvalidInput(
+            "有効な自由度がありません。節点の拘束条件を確認してください。".into(),
+        ));
     }
 
     let mut st = SolverState::new(n_active, reducer.n_indep);
@@ -144,23 +169,29 @@ pub fn pushover_analysis_recording_signed(
         model,
         sepika_core::model::AnalysisKind::Incremental,
         sepika_element::factory::StrengthBasis::MaterialStrength,
-    )?;
+    )
+    .map_err(PushoverError::InvalidInput)?;
     let gravity_terms = if apply_long_term {
-        sepika_core::load_combo::ultimate_gravity_terms(model)?
+        sepika_core::load_combo::ultimate_gravity_terms(model)
+            .map_err(PushoverError::InvalidInput)?
     } else {
         Vec::new()
     };
     let active_cases: Vec<_> = gravity_terms.iter().map(|(id, _)| *id).collect();
-    sepika_element::factory::ensure_rc_beam_reference_loads(model, &active_cases)?;
+    sepika_element::factory::ensure_rc_beam_reference_loads(model, &active_cases)
+        .map_err(PushoverError::InvalidInput)?;
 
     let wall_capacities = crate::nonlinear::wall_reference::resolve_with_gravity_terms(
         model,
         &gravity_terms,
         StrengthBasis::MaterialStrength,
-    )?;
+    )
+    .map_err(PushoverError::Analysis)?;
     let layers = model.layers();
     if layers.is_empty() {
-        return Err("no stories defined".into());
+        return Err(PushoverError::InvalidInput(
+            "階が定義されていません。増分解析の対象となる階を設定してください。".into(),
+        ));
     }
     let height_m = building_height_mm(model) / 1000.0;
     let steel_ratio = steel_height_ratio(model);
@@ -173,11 +204,12 @@ pub fn pushover_analysis_recording_signed(
         },
         t,
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| PushoverError::InvalidInput(e.to_string()))?;
     for load in &mut load_case.nodal {
         load.values = load.values.map(|v| v * sign.factor());
     }
-    let physical_loads = PhysicalPushoverLoads::new(model, &gravity_terms, load_case)?;
+    let physical_loads = PhysicalPushoverLoads::new(model, &gravity_terms, load_case)
+        .map_err(PushoverError::InvalidInput)?;
     let gravity_case = physical_loads.gravity_case();
     let zero_axial_shear_beams = super::rc_beam_shear::zero_axial_shear_beams(
         model,
@@ -192,7 +224,8 @@ pub fn pushover_analysis_recording_signed(
     }
     let has_gravity = !gravity_case.nodal.is_empty() || !gravity_case.member.is_empty();
     let (f0, gravity_member_loads) =
-        prepare_nonlinear_loads(model, dofmap, &behaviors, &gravity_case)?;
+        prepare_nonlinear_loads(model, dofmap, &behaviors, &gravity_case)
+            .map_err(PushoverError::Analysis)?;
     let empty_loads = vec![Vec::new(); behaviors.len()];
     apply_du_trial_with_member_loads(
         model,
@@ -201,7 +234,7 @@ pub fn pushover_analysis_recording_signed(
         &vec![0.0; n_active],
         &empty_loads,
     )
-    .map_err(|e| format!("増分解析・初期無荷重状態: {e}"))?;
+    .map_err(|e| PushoverError::Analysis(format!("増分解析・初期無荷重状態: {e}")))?;
     let mut q = vec![0.0; n_active];
     for load in &physical_loads.reference.nodal {
         for (d, value) in load.values.iter().enumerate() {
@@ -216,13 +249,13 @@ pub fn pushover_analysis_recording_signed(
         let k_free = assemble_k_cached(model, dofmap, &behaviors, &mut st.k_free_cache);
         let k_red = reducer.reduce_k_cached(&k_free, &mut st.k_red_cache);
         if st.solver.factorize(&k_red).is_err() {
-            return Err(tangent_singular_diagnosis(
+            return Err(PushoverError::Analysis(tangent_singular_diagnosis(
                 model,
                 dofmap,
                 reducer,
                 &k_red,
                 "増分解析の初期接線剛性",
-            ));
+            )));
         }
     }
 
@@ -259,7 +292,9 @@ pub fn pushover_analysis_recording_signed(
             &mut total_disp,
             &mut st,
         )?;
-        recorder.record(0.0, model, dofmap, &behaviors, &total_disp)?;
+        recorder
+            .record(0.0, model, dofmap, &behaviors, &total_disp)
+            .map_err(PushoverError::Analysis)?;
     }
 
     for _step in 0..max_load_steps {
@@ -296,13 +331,11 @@ pub fn pushover_analysis_recording_signed(
                 for (&du, td) in step_du_free.iter().zip(total_disp.iter_mut()) {
                     *td += du;
                 }
-                confirmed_response = Some(recorder.record(
-                    current_lambda,
-                    model,
-                    dofmap,
-                    &behaviors,
-                    &total_disp,
-                )?);
+                confirmed_response = Some(
+                    recorder
+                        .record(current_lambda, model, dofmap, &behaviors, &total_disp)
+                        .map_err(PushoverError::Analysis)?,
+                );
                 lambda = current_lambda;
                 break;
             } else {
@@ -315,7 +348,7 @@ pub fn pushover_analysis_recording_signed(
         }
         let Some(response) = confirmed_response else {
             if let Some(error) = element_failure.take() {
-                return Err(format!("増分解析・荷重制御: {error}"));
+                return Err(PushoverError::Analysis(error));
             }
             termination = Some(PushoverTermination::NonConvergence {
                 load_factor: lambda,
@@ -335,9 +368,9 @@ pub fn pushover_analysis_recording_signed(
     if recorder.is_empty() {
         let detail =
             current_failure_detail(model, dofmap, reducer, &behaviors, &mut st, "接線剛性");
-        return Err(format!(
-            "水平力の増分が 1 ステップも収束しませんでした（性能曲線が得られません）。{detail}"
-        ));
+        return Err(PushoverError::NonConvergence(format!(
+            "水平荷重の増分で確定ステップが得られません。{detail}"
+        )));
     }
 
     let mechanism = determine_mechanism(recorder.hinges(), model, dir);
@@ -352,7 +385,7 @@ pub fn pushover_analysis_recording_signed(
     let member_response = recorded
         .confirmed_history
         .last()
-        .ok_or("最終確定ステップの部材別応答がありません")?
+        .ok_or_else(|| PushoverError::Analysis("最終確定ステップの部材別応答がありません".into()))?
         .members
         .clone();
     let member_history: Vec<MemberHistory> = model
@@ -437,7 +470,7 @@ fn apply_initial_load(
     gravity_member_loads: &[Vec<MemberLoad>],
     total_disp: &mut [f64],
     st: &mut SolverState,
-) -> Result<(), String> {
+) -> Result<(), PushoverError> {
     let snap = StateSnapshot::capture(behaviors);
     match newton_converge(
         model,
@@ -446,7 +479,7 @@ fn apply_initial_load(
         behaviors,
         f0,
         gravity_member_loads,
-        "増分解析・重力初期載荷 μ=1",
+        "増分解析・長期荷重の初期載荷 μ=1",
         total_disp,
         st,
     ) {
@@ -459,20 +492,20 @@ fn apply_initial_load(
             }
             Ok(())
         }
-        result => {
+        failed => {
             snap.restore(behaviors);
-            let detail = match result {
-                Err(error) => error,
-                _ => current_failure_detail(
-                    model,
-                    dofmap,
-                    reducer,
-                    behaviors,
-                    st,
-                    "長期荷重の初期載荷における接線剛性",
-                ),
-            };
-            Err(format!("長期荷重の初期載荷が収束しません: {detail}"))
+            if let Err(error) = failed {
+                return Err(PushoverError::Analysis(error));
+            }
+            let detail = current_failure_detail(
+                model,
+                dofmap,
+                reducer,
+                behaviors,
+                st,
+                "長期荷重の初期載荷における接線剛性",
+            );
+            Err(PushoverError::NonConvergence(detail))
         }
     }
 }
