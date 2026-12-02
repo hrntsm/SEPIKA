@@ -235,6 +235,33 @@ fn actual_rc_beam_reports_reference_strengths_from_signed_gravity_without_passin
     }
 }
 
+#[test]
+fn cantilever_tip_moment_is_zero_only_without_an_applied_couple() {
+    use sepika_design_jp::ultimate::StaticBeamBending;
+
+    for (tip_moment_nmm, expected) in [
+        (0.0, StaticBeamBending::Signed),
+        (-5_000.0, StaticBeamBending::Mixed),
+    ] {
+        let mut model = beam_model(&[4], &[2]);
+        for (case, shear_n, moment_nmm) in [(0, 20_000.0, 0.0), (2, -30_000.0, tip_moment_nmm)] {
+            model.load_cases[case].nodal.push(NodalLoad::manual(
+                NodeId(3),
+                [0.0, 0.0, shear_n, 0.0, moment_nmm, 0.0],
+            ));
+        }
+        let app = solve_beam_model(model);
+        let (_, demand) = app
+            .ultimate_demand_by_elem()
+            .unwrap()
+            .into_iter()
+            .find(|(elem, _)| *elem == ElemId(1))
+            .unwrap();
+        close(demand.mz, -60e6 - tip_moment_nmm);
+        assert_eq!(demand.static_beam_bending, expected, "{tip_moment_nmm}");
+    }
+}
+
 #[cfg(feature = "gui")]
 fn ultimate_table_frame(
     ctx: &egui::Context,

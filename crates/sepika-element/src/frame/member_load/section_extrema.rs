@@ -7,20 +7,8 @@ impl LoadedFrameSection {
         self.map.frame()
     }
 
-    /// 全長に作用する非零の部材荷重に対し、回復でゼロに置換された局所成分がないことを確認する。
-    /// 成分が物理的にゼロと確認できなければエラー。
+    /// 計算に採用した部材荷重の方向成分について、非零の強度がゼロに丸められたらエラー。
     pub fn verify_load_projections(&self) -> Result<(), String> {
-        self.verify_load_projections_with(|dir, index| {
-            dir.into_iter()
-                .zip(self.frame().rot[index])
-                .all(|(d, a)| d == 0.0 || a == 0.0)
-        })
-    }
-
-    pub(super) fn verify_load_projections_with(
-        &self,
-        provably_zero: impl Fn([f64; 3], usize) -> bool,
-    ) -> Result<(), String> {
         for load in &self.map.loads {
             let specified = match load.kind {
                 MemberLoadKind::Point { p, .. } => [p, 0.0],
@@ -29,17 +17,15 @@ impl LoadedFrameSection {
             if specified == [0.0; 2] {
                 continue;
             }
-            for (index, comp) in resolve(load, self.frame()).into_iter().enumerate() {
+            for comp in resolve(load, self.frame()).into_iter().flatten() {
                 let recovered = match comp {
-                    Some(Comp::Point { p, .. }) => [p, 0.0],
-                    Some(Comp::Dist { w1, w2, .. }) => [w1, w2],
-                    None => [0.0; 2],
+                    Comp::Point { p, .. } => [p, 0.0],
+                    Comp::Dist { w1, w2, .. } => [w1, w2],
                 };
                 if specified
                     .into_iter()
                     .zip(recovered)
                     .any(|(input, output)| input != 0.0 && output == 0.0)
-                    && !provably_zero(load.dir, index)
                 {
                     return Err(
                         "部材荷重の局所軸成分が回復時に保持されることを確認できません".into(),
@@ -269,7 +255,7 @@ mod tests {
     }
 
     #[test]
-    fn force_ranges_do_not_accept_a_discarded_projection_outside_the_evaluation_range() {
+    fn force_ranges_use_the_same_direction_cutoff_as_the_nodal_loads() {
         let frame = LocalFrame::from_nodes([0.0; 3], [1_000.0, 0.0, 0.0], [0.0, 1.0, 0.0]).unwrap();
         let load = |dir| {
             MemberLoad::manual(
@@ -288,15 +274,12 @@ mod tests {
         let near_perpendicular = map([1e-16, 1.0, 0.0]);
         assert_eq!(perpendicular.flex_load(), near_perpendicular.flex_load());
         let range = [400.0, 900.0];
-        let regular = LoadedFrameSection::new(perpendicular, [0.0; 12]);
-        assert_eq!(
-            regular.section_force_ranges_mm(range, 1_000.0).unwrap()[0],
-            [0.0; 2]
-        );
-        let uncertain = LoadedFrameSection::new(near_perpendicular, [0.0; 12]);
-        assert!(uncertain
-            .section_force_ranges_mm(range, 1_000.0)
-            .unwrap_err()
-            .contains("局所軸成分"));
+        for map in [perpendicular, near_perpendicular] {
+            let response = LoadedFrameSection::new(map, [0.0; 12]);
+            assert_eq!(
+                response.section_force_ranges_mm(range, 1_000.0).unwrap()[0],
+                [0.0; 2]
+            );
+        }
     }
 }

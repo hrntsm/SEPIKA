@@ -84,36 +84,41 @@ enum Comp {
     Dist { a: f64, b: f64, w1: f64, w2: f64 },
 }
 
-/// 返り値 [Option<Comp>;3]: index 0=軸(x), 1=曲げ面y, 2=曲げ面z。
-fn resolve(load: &MemberLoad, frame: &LocalFrame) -> [Option<Comp>; 3] {
-    let d = load.dir;
-    let dl = vec3::norm(d);
-    if dl < 1e-12 {
-        return [None, None, None];
+/// 検証済みの作用方向を局所 x・y・z 成分へ変換し、計算精度を下回る成分をゼロにする。
+pub fn member_load_direction_in_frame(direction: [f64; 3], frame: &LocalFrame) -> [f64; 3] {
+    let norm = vec3::norm(direction);
+    if norm < 1e-12 {
+        return [0.0; 3];
     }
-    let d = [d[0] / dl, d[1] / dl, d[2] / dl];
-    let c = [
-        vec3::dot(d, frame.rot[0]),
-        vec3::dot(d, frame.rot[1]),
-        vec3::dot(d, frame.rot[2]),
-    ];
-    let mut out = [None, None, None];
-    for (axis, out_slot) in out.iter_mut().enumerate() {
-        let ck = c[axis];
-        if ck.abs() < 1e-15 {
-            continue;
+    let unit = direction.map(|value| value / norm);
+    frame.rot.map(|axis| {
+        let component = vec3::dot(unit, axis);
+        if component.abs() < 1e-15 {
+            0.0
+        } else {
+            component
         }
-        *out_slot = Some(match load.kind {
-            MemberLoadKind::Point { a, p } => Comp::Point { a, p: p * ck },
+    })
+}
+
+fn resolve(load: &MemberLoad, frame: &LocalFrame) -> [Option<Comp>; 3] {
+    member_load_direction_in_frame(load.dir, frame).map(|component| {
+        if component == 0.0 {
+            return None;
+        }
+        Some(match load.kind {
+            MemberLoadKind::Point { a, p } => Comp::Point {
+                a,
+                p: p * component,
+            },
             MemberLoadKind::Distributed { a, b, w1, w2 } => Comp::Dist {
                 a,
                 b,
-                w1: w1 * ck,
-                w2: w2 * ck,
+                w1: w1 * component,
+                w2: w2 * component,
             },
-        });
-    }
-    out
+        })
+    })
 }
 
 fn gauss_dist<F: Fn(f64) -> f64>(a: f64, b: f64, w1: f64, w2: f64, f: F) -> f64 {

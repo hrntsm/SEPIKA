@@ -1,7 +1,7 @@
 use super::{distributed_intensity, resolve, Comp, FrameDeadLoadMap, LoadedFrameSection};
 use crate::frame::beam::MemberForces;
 use crate::transform::LocalFrame;
-use sepika_core::geom::vec3::{dist, local_frame_axes_and_fallback_reference};
+use sepika_core::geom::vec3::dist;
 use sepika_core::model::{MemberLoad, MemberLoadKind};
 
 mod exact;
@@ -94,9 +94,8 @@ pub fn frame_static_strong_bending(
     forces: &MemberForces,
 ) -> Result<FrameStaticStrongBending, FrameStaticBendingError> {
     use FrameStaticBendingError::{Distribution, Stations};
-    let (rot, fallback) = local_frame_axes_and_fallback_reference(i, j, reference)
-        .map_err(|reason| Stations(reason.into()))?;
-    let frame = LocalFrame { rot };
+    let frame =
+        LocalFrame::from_nodes(i, j, reference).map_err(|reason| Stations(reason.into()))?;
     let length_mm = dist(i, j);
     if forces.at.iter().any(|(xi, _)| !xi.is_finite()) {
         return Err(Stations("保存断面力の評価位置が非有限です".into()));
@@ -153,11 +152,7 @@ pub fn frame_static_strong_bending(
         frame_bending_response_mm(&frame, length_mm, loads, response_stations).map_err(Stations)?;
     let duplicate_reason =
         "保存断面力の評価位置が重複しているため、補剛区間全体の組合せを確定できません";
-    let verify_projections = || {
-        response
-            .verify_static_load_projections([i, j], fallback.unwrap_or(reference))
-            .map_err(recover_error)
-    };
+    let verify_projections = || response.verify_load_projections().map_err(recover_error);
     let recover_sections = |response, partial| {
         let mut span = StrongBendingResponse::new(&frame, length_mm, response, response_stations)
             .exact_static_sections(partial)?;
