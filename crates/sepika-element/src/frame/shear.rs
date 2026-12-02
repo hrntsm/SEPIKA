@@ -322,7 +322,7 @@ impl Mechanics {
         committed: &State,
         trial: &mut State,
         ctx: &Ctx,
-    ) -> Result<(), String> {
+    ) -> Result<(), ElementUpdateError> {
         let external: [f64; 12] =
             std::array::from_fn(|i| trial.displacement[i] - committed.displacement[i]);
         let mut slip = trial.slip_mm;
@@ -336,16 +336,14 @@ impl Mechanics {
             let slip_global = self.axis.rotate_to_global(&local_slip);
             let increment: [f64; 12] = std::array::from_fn(|i| external[i] - slip_global[i]);
             inner.revert_state();
-            inner
-                .update_state_with_member_loads(
-                    &LocalVec {
-                        data: SmallVec::from_slice(&increment),
-                    },
-                    &trial.loads,
-                    false,
-                    ctx,
-                )
-                .map_err(|error| error.to_string())?;
+            inner.update_state_with_member_loads(
+                &LocalVec {
+                    data: SmallVec::from_slice(&increment),
+                },
+                &trial.loads,
+                false,
+                ctx,
+            )?;
             let response = inner
                 .state_frame_load_response()?
                 .ok_or("線材せん断ばねの部材荷重応答がありません")?;
@@ -608,7 +606,6 @@ crate::behavior::forward_element_behavior!(ShearMember, inner, {
         let update = match &self.mechanics {
             Ok(mechanics) => mechanics.evaluate(self.inner.as_mut(), &self.committed, &mut trial, ctx),
             Err(reason) => self.inner.update_state_with_member_loads(du, loads, false, ctx)
-                .map_err(|err| err.to_string())
                 .and_then(|()| {
                     let response = self.inner.state_frame_load_response()?.ok_or("線材の部材荷重応答がありません")?;
                     let cuts = response.section.flex_face_point_loads();
@@ -634,9 +631,9 @@ crate::behavior::forward_element_behavior!(ShearMember, inner, {
                     Ok(())
                 }),
         };
-        if let Err(reason) = update {
+        if let Err(error) = update {
             self.inner.restore_state(original.as_ref());
-            return Err(ElementUpdateError(reason));
+            return Err(error);
         }
         self.trial = trial;
         if commit { self.commit_state(); }

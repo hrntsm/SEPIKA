@@ -43,7 +43,13 @@ fn checkpoints_preserve_committed_and_outstanding_trial_history() {
     }
     for mut direct in materials {
         let mut restored = direct.clone_box();
-        for strain in [-0.004, 0.001, -0.002, 0.03, 0.01, -0.005] {
+        let bounded = |strain: f64| {
+            strain.max(-direct.compression_strain_limit().unwrap_or(f64::INFINITY) * 0.95)
+        };
+        let preloads = [-0.004, 0.001, -0.002, 0.03, 0.01, -0.005].map(bounded);
+        let probes = [-0.01, 0.02].map(bounded);
+        let continuation = [0.009, -0.001, -0.03, -0.015, 0.005, 0.04].map(bounded);
+        for strain in preloads {
             direct.trial(strain);
             direct.commit();
         }
@@ -53,7 +59,7 @@ fn checkpoints_preserve_committed_and_outstanding_trial_history() {
         assert_eq!(direct.serialize_state(), committed);
         let outstanding = direct.trial(0.008);
         let checkpoint = direct.serialize_state();
-        for strain in [-0.01, 0.02] {
+        for strain in probes {
             let expected = direct.clone_box().trial(strain);
             assert_eq!(direct.probe(strain), expected);
             assert_eq!(direct.serialize_state(), checkpoint);
@@ -68,7 +74,7 @@ fn checkpoints_preserve_committed_and_outstanding_trial_history() {
         restored.commit();
         assert_eq!(restored.probe(0.008), direct.probe(0.008));
         assert!(outstanding.0.is_finite() && outstanding.1.is_finite());
-        for strain in [0.009, -0.001, -0.03, -0.015, 0.005, 0.04] {
+        for strain in continuation {
             assert_eq!(restored.trial(strain), direct.trial(strain));
             direct.commit();
             restored.commit();

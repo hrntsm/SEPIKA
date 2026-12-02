@@ -85,6 +85,13 @@ pub enum PushoverTermination {
         /// 打ち切り時点の確定済み荷重係数。
         load_factor: f64,
     },
+    /// 圧縮強度時ひずみを超える試行があり、範囲内で釣合いを確認できずに打ち切った。
+    ConcreteCompressionLimit {
+        /// 打ち切り時点の確定済み荷重係数。
+        load_factor: f64,
+        /// 範囲を超えた要素と試行状態の診断。
+        reason: String,
+    },
     /// 終了理由が未記録の場合。
     #[default]
     Unknown,
@@ -98,6 +105,7 @@ impl PushoverTermination {
             PushoverTermination::StepLimit { .. }
                 | PushoverTermination::NonConvergence { .. }
                 | PushoverTermination::TangentSingular { .. }
+                | PushoverTermination::ConcreteCompressionLimit { .. }
         )
     }
 
@@ -117,6 +125,12 @@ impl PushoverTermination {
             PushoverTermination::TangentSingular { load_factor } => format!(
                 "接線剛性の数値的な特異性・精度限界により打ち切り（最終確定 λ={load_factor:.3}）"
             ),
+            PushoverTermination::ConcreteCompressionLimit {
+                load_factor,
+                reason,
+            } => {
+                format!("コンクリートの圧縮ひずみの適用範囲で打切り（最終確定 λ={load_factor:.3}）: {reason}")
+            }
             PushoverTermination::Unknown => "終了理由未記録（旧形式の結果）".into(),
         }
     }

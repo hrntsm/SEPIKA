@@ -490,7 +490,7 @@ impl ElementBehavior for ConcentratedSpringBeam {
         })();
         if let Err(error) = result {
             self.restore_state(previous.as_ref());
-            return Err(crate::behavior::ElementUpdateError(format!(
+            return Err(crate::behavior::ElementUpdateError::Other(format!(
                 "部材 {:?}: {error}",
                 self.elastic.id
             )));

@@ -213,6 +213,10 @@ mod tests {
             PushoverTermination::LambdaCap { lambda: 1.0 },
             PushoverTermination::NonConvergence { load_factor: 1.0 },
             PushoverTermination::TangentSingular { load_factor: 1.0 },
+            PushoverTermination::ConcreteCompressionLimit {
+                load_factor: 1.0,
+                reason: "圧縮強度時ひずみを超過".into(),
+            },
         ] {
             for mechanism in [MechanismType::Overall, MechanismType::Partial] {
                 let po = app

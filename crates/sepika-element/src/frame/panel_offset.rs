@@ -237,7 +237,7 @@ crate::behavior::forward_element_behavior!(PanelOffsetMember, inner, {
         let du_inner = LocalVec { data: SmallVec::from_slice(&self.to_inner(&du.data)) };
         let previous = self.snapshot_state();
         let result = self.inner.update_state_with_member_loads(&du_inner, loads, false, ctx)
-            .and_then(|()| self.state_frame_load_response().map(|_| ()).map_err(crate::behavior::ElementUpdateError));
+            .and_then(|()| self.state_frame_load_response().map(|_| ()).map_err(crate::behavior::ElementUpdateError::Other));
         if let Err(error) = result {
             self.restore_state(previous.as_ref());
             return Err(error);
@@ -296,7 +296,7 @@ crate::behavior::forward_element_behavior!(PanelOffsetMember, inner, {
         };
         let previous = self.snapshot_state();
         let result = self.inner.update_state(&du_inner, false, ctx)
-            .and_then(|()| self.state_frame_load_response().map(|_| ()).map_err(crate::behavior::ElementUpdateError));
+            .and_then(|()| self.state_frame_load_response().map(|_| ()).map_err(crate::behavior::ElementUpdateError::Other));
         if let Err(error) = result {
             self.restore_state(previous.as_ref());
             return Err(error);

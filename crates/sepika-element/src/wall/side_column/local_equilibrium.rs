@@ -1,3 +1,4 @@
+use crate::behavior::ElementUpdateError;
 use sepika_math::dense_lu::{CheckedDenseLu, DenseSolveError};
 
 /// 保持12自由度と内部回転（最大6）の同一trial応答。接線ブロックは行優先。
@@ -42,6 +43,8 @@ pub enum LocalEquilibriumError {
     },
     #[error("局所trial評価失敗: {0}")]
     Evaluation(String),
+    #[error(transparent)]
+    ElementUpdate(#[from] ElementUpdateError),
 }
 
 /// 収束状態の内力・Schur接線・内部回転。commitは行わない。
@@ -167,6 +170,7 @@ fn solve_with_step_control(
             continue;
         }
         let mut accepted = None;
+        let mut compression_limit = None;
         for cut in 0..=12 {
             let scale = 0.5_f64.powi(cut);
             let candidate: Vec<_> = b
@@ -177,7 +181,17 @@ fn solve_with_step_control(
             if candidate.iter().any(|value| !value.is_finite()) {
                 return Err(LocalEquilibriumError::NonFinite);
             }
-            let trial = evaluate(&candidate)?;
+            let trial = match evaluate(&candidate) {
+                Err(
+                    error @ LocalEquilibriumError::ElementUpdate(
+                        ElementUpdateError::ConcreteCompressionLimit(_),
+                    ),
+                ) => {
+                    compression_limit.get_or_insert(error);
+                    continue;
+                }
+                result => result?,
+            };
             if trial.residual.len() != n {
                 return Err(LocalEquilibriumError::Dimension);
             }
@@ -194,11 +208,13 @@ fn solve_with_step_control(
                 break;
             }
         }
-        b = accepted.ok_or(LocalEquilibriumError::NotConverged {
-            iterations,
-            residual_nmm,
-            tolerance_nmm,
-            reference_moment_nmm: options.reference_moment_nmm,
+        b = accepted.ok_or_else(|| {
+            compression_limit.unwrap_or(LocalEquilibriumError::NotConverged {
+                iterations,
+                residual_nmm,
+                tolerance_nmm,
+                reference_moment_nmm: options.reference_moment_nmm,
+            })
         })?;
     }
     unreachable!()

@@ -23,6 +23,39 @@ fn damping() -> Damping {
 }
 
 #[test]
+fn concrete_compression_limit_rejects_incomplete_nonlinear_time_history() {
+    let mut model = model();
+    model.materials[0].category = sepika_core::model::MaterialCategory::Concrete;
+    model.materials[0].name = "Fc24".into();
+    model.materials[0].fc = Some(24.0);
+    model.materials[0].fy = None;
+    model.materials[0].young = 23_000.0;
+    let dofmap = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &dofmap);
+    let error = nonlinear_time_history_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        &wave(&[0.0, 0.0, 10_000.0]),
+        &NewmarkCfg::average_accel(),
+        &damping(),
+        DampingAccumulation::Cumulative,
+        &[0.0],
+        &[0.0],
+        NonlinearThCfg {
+            apply_long_term: false,
+            ..Default::default()
+        },
+    )
+    .expect_err("適用範囲を超えた実行は完了しない")
+    .to_string();
+    assert!(
+        error.contains("step 2") && error.contains("圧縮強度時ひずみ"),
+        "{error}"
+    );
+}
+
+#[test]
 fn instantaneous_samples_match_independent_newmark_displacements_and_initial_equilibrium() {
     let model = model();
     let dofmap = DofMap::build(&model);

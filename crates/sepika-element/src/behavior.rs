@@ -17,19 +17,49 @@ pub enum CheckpointError {
 
 /// 要素の試行状態を更新できない理由。
 #[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct ElementUpdateError(pub String);
+pub enum ElementUpdateError {
+    #[error("{0}")]
+    Other(String),
+    #[error("{0}")]
+    ConcreteCompressionLimit(String),
+}
+
+impl From<String> for ElementUpdateError {
+    fn from(reason: String) -> Self {
+        Self::Other(reason)
+    }
+}
+
+impl From<&str> for ElementUpdateError {
+    fn from(reason: &str) -> Self {
+        Self::Other(reason.into())
+    }
+}
+
+impl ElementUpdateError {
+    /// 失敗の種類を保ったまま、対象要素や解析段階を示す。
+    pub fn with_context(self, context: impl std::fmt::Display) -> Self {
+        match self {
+            Self::Other(reason) => Self::Other(format!("{context}: {reason}")),
+            Self::ConcreteCompressionLimit(reason) => {
+                Self::ConcreteCompressionLimit(format!("{context}: {reason}"))
+            }
+        }
+    }
+}
 
 /// 変位増分の次元と有限性を、状態変更前に検証する。
 pub fn validate_trial_increment(du: &LocalVec, n_dof: usize) -> Result<(), ElementUpdateError> {
     if du.data.len() != n_dof {
-        return Err(ElementUpdateError(format!(
+        return Err(ElementUpdateError::Other(format!(
             "変位増分の長さが自由度数と一致しません: expected={n_dof}, actual={}",
             du.data.len()
         )));
     }
     if !du.data.iter().all(|v| v.is_finite()) {
-        return Err(ElementUpdateError("変位増分に非有限値があります".into()));
+        return Err(ElementUpdateError::Other(
+            "変位増分に非有限値があります".into(),
+        ));
     }
     Ok(())
 }
@@ -344,7 +374,7 @@ pub trait ElementBehavior: Send + Sync {
         ctx: &Ctx,
     ) -> Result<(), ElementUpdateError> {
         if !absolute_loads.is_empty() {
-            return Err(ElementUpdateError(
+            return Err(ElementUpdateError::Other(
                 "部材荷重を含む状態更新は未対応です".into(),
             ));
         }
@@ -408,7 +438,7 @@ pub trait ElementBehavior: Send + Sync {
         _axial_n: f64,
         _axial_gradient: Vec<(usize, f64)>,
     ) -> Result<(), ElementUpdateError> {
-        Err(ElementUpdateError(
+        Err(ElementUpdateError::Other(
             "仕口パネルの試行応答は未対応です".into(),
         ))
     }

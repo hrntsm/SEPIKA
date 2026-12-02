@@ -33,7 +33,7 @@ impl NewRcEnvelope {
         let ec_kgf = 4.0 * 1.0 * (sigma_b / 1000.0).powf(1.0 / 3.0) * 1e5 * (gamma / 2.4).powi(2);
         let sigma_cb = sigma_b;
         let a = ec_kgf * eps_c0 / sigma_cb;
-        let d_coef = 1.50 + 1.68e-3 * sigma_b;
+        let d_coef = 1.50 - 1.71e-2 * fc;
         let ec = ec_kgf * 0.0980665;
         Self {
             fc,
@@ -49,35 +49,39 @@ impl NewRcEnvelope {
         self.a = ec * self.eps_c0 / self.fc;
     }
 
-    /// NewRC 圧縮包絡線の応力比とその微分（正規化ひずみ X に対して）。
-    fn ratio(&self, capital_x: f64) -> (f64, f64) {
-        let a = self.a;
-        let d = self.d_coef;
-        let num = a * capital_x + (d - 1.0) * capital_x * capital_x;
-        let den = 1.0 + (a - 2.0) * capital_x + d * capital_x * capital_x;
-        let ratio = num / den;
-        let num_p = a + 2.0 * (d - 1.0) * capital_x;
-        let den_p = (a - 2.0) + 2.0 * d * capital_x;
-        let dratio = (num_p * den - num * den_p) / (den * den);
-        (ratio, dratio)
+    /// 圧縮強度まで連続で単調な包絡線を評価できる材料定数か。
+    pub fn has_valid_compression_branch(&self) -> bool {
+        self.fc.is_finite()
+            && self.fc > 0.0
+            && self.ec.is_finite()
+            && self.ec > 0.0
+            && self.a.is_finite()
+            && self.a > 0.0
+            && self.a + (self.d_coef - 1.0) > 0.0
     }
 
     /// `x` は圧縮ひずみの大きさ。戻り値は (応力の大きさ, 計算用接線) [N/mm²]。
-    /// 正の応力域では負の微分を接線0へ置換する。下降枝では応力の微分と異なる。
-    /// 原点以下では (0, Ec)、正のひずみで評価応力が0以下なら (0, 0) を返す。
+    /// 圧縮強度時ひずみを超える場合、または不正入力では (NaN, NaN) を返す。
     pub fn compression(&self, x: f64) -> (f64, f64) {
+        if !self.has_valid_compression_branch() || !x.is_finite() || x > self.eps_c0 {
+            return (f64::NAN, f64::NAN);
+        }
         if x <= 0.0 {
             return (0.0, self.ec);
         }
-        let capital_x = x / self.eps_c0;
-        let (ratio, dratio) = self.ratio(capital_x);
-        let stress = ratio * self.fc;
-        if stress <= 0.0 {
-            (0.0, 0.0)
-        } else {
-            let tangent = (self.fc / self.eps_c0) * dratio;
-            (stress, tangent.max(0.0))
+        if x == self.eps_c0 {
+            return (self.fc, 0.0);
         }
+        let ratio = x / self.eps_c0;
+        let remaining = 1.0 - ratio;
+        let strength_term = (self.d_coef - 1.0) * ratio;
+        let numerator = ratio * (self.a + strength_term);
+        let denominator = numerator + remaining * remaining;
+        let stress = self.fc * (numerator / denominator);
+        let slope = ((self.a + strength_term) + ratio * (self.a + (self.d_coef - 1.0)))
+            * (remaining / denominator)
+            / denominator;
+        (stress, self.fc / self.eps_c0 * slope)
     }
 }
 
@@ -172,6 +176,13 @@ impl ConcreteNewRc {
 
     fn eval_state(&self, strain: f64) -> NewRcState {
         let c = &self.committed;
+        if !strain.is_finite() {
+            return NewRcState {
+                stress: f64::NAN,
+                tangent: f64::NAN,
+                ..c.clone()
+            };
+        }
         let (stress, tangent, max_comp, max_tens, cracked) = if strain <= 0.0 {
             let mut max_comp = c.max_comp_strain;
             let (s, t) = if self.hysteresis == ConcreteHysteresis::Retrace {
@@ -215,8 +226,12 @@ impl ConcreteNewRc {
 
 impl UniaxialMaterial for ConcreteNewRc {
     fn trial(&mut self, strain: f64) -> (f64, f64) {
-        self.trial = self.eval_state(strain);
-        (self.trial.stress, self.trial.tangent)
+        let state = self.eval_state(strain);
+        let response = (state.stress, state.tangent);
+        if response.0.is_finite() && response.1.is_finite() {
+            self.trial = state;
+        }
+        response
     }
 
     fn probe(&self, strain: f64) -> (f64, f64) {
@@ -240,6 +255,10 @@ impl UniaxialMaterial for ConcreteNewRc {
 
     fn reference_strain(&self) -> f64 {
         self.eps_c0
+    }
+
+    fn compression_strain_limit(&self) -> Option<f64> {
+        Some(self.eps_c0)
     }
 
     fn set_concrete_hysteresis(&mut self, dynamic: bool) {
@@ -302,7 +321,7 @@ mod tests {
     #[test]
     fn test_probe_matches_trial_without_mutating_state() {
         let mut c = ConcreteNewRc::new(30.0, 2.0);
-        c.trial(-c.eps_c0 * 1.2);
+        c.trial(-c.eps_c0 * 0.9);
         c.commit();
 
         let probe_strain = -0.0008;
@@ -360,18 +379,22 @@ mod tests {
     }
 
     #[test]
-    fn test_newrc_refactor_matches_known_values() {
-        // 工学単位系（kgf/cm²）のNewRC式を独立に解いた既知値。
-        // fc=30.0, gamma=2.4（既定）のとき εc0 ≈ 0.0021927039678952937。
-        let cases: [(f64, f64); 3] = [
-            (-0.0005, -13.585629463966358),
-            (-0.0021927039678952937, -30.0),
-            (-0.004385407935790587, -26.63656156909651),
-        ];
-        for (strain, expected_stress) in cases {
-            let mut c = ConcreteNewRc::new(30.0, 2.0);
-            let (stress, _) = c.trial(strain);
-            assert_relative_eq!(stress, expected_stress, max_relative = 1e-9);
-        }
+    fn newrc_compression_uses_negative_strength_term_and_rejects_strain_after_peak() {
+        let mut concrete = ConcreteNewRc::new(60.0, 2.0);
+        concrete.set_initial_tangent(33_500.0);
+        assert_relative_eq!(concrete.envelope.d_coef, 0.474, epsilon = 1e-15);
+        let peak = concrete.compression_strain_limit().unwrap();
+        assert_relative_eq!(peak, 0.002607579159715781, epsilon = 1e-15);
+        let (stress, tangent) = concrete.trial(-peak / 2.0);
+        assert_relative_eq!(stress, -42.2789125237142, epsilon = 1e-10);
+        let h = 1e-8;
+        let slope =
+            (concrete.probe(-peak / 2.0 + h).0 - concrete.probe(-peak / 2.0 - h).0) / (2.0 * h);
+        assert_relative_eq!(tangent, slope, max_relative = 1e-8);
+        assert_eq!(concrete.trial(-peak), (-60.0, 0.0));
+        let before = concrete.serialize_state();
+        let (stress, tangent) = concrete.trial(-peak * 1.001);
+        assert!(stress.is_nan() && tangent.is_nan());
+        assert_eq!(concrete.serialize_state(), before);
     }
 }

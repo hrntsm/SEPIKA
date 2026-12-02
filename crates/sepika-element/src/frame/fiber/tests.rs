@@ -986,6 +986,7 @@ fn test_torsional_stiffness_and_internal_force() {
 #[test]
 fn 不正な質量特性でもfiberは静的用に生成でき両質量形式で失敗する() {
     let mut model = build_test_model(Some(78846.15));
+    model.materials[0].category = MaterialCategory::Concrete;
     model.materials[0].density = 2.4e-9;
     model.sections[0].shape = Some(sepika_core::section_shape::SectionShape::RcColumnRect {
         b: 400.0,
@@ -1724,7 +1725,7 @@ fn fc_at_or_below_60_uses_material_young_in_concrete_materials() {
             assert_eq!(stress, 0.0, "rule={rule:?} fc={fc}: ひずみ0の応力");
             assert_relative_eq!(tangent, young, max_relative = 1e-12);
 
-            let (_, eps_c0, _, _) = newrc_reference_parameters(fc);
+            let eps_c0 = material.reference_strain();
             let (compression_stress, _) = material.trial(-0.5 * eps_c0);
             let mut reference = sepika_material::ConcreteNewRc::new(fc, 2.0);
             reference.set_initial_tangent(young);
@@ -1747,83 +1748,45 @@ fn fc_at_or_below_60_uses_material_young_in_concrete_materials() {
 }
 
 #[test]
-fn fc_over_60_fiber_materials_use_newrc_envelope_and_history() {
-    let (ec, eps_c0, a, d) = newrc_reference_parameters(80.0);
-    for rule in [HysteresisModel::Retrograde, HysteresisModel::OriginOriented] {
-        let mut actual = concrete_fiber_material(Some(80.0), 30000.0, rule);
-        let (stress, tangent) = actual.trial(0.0);
-        assert_eq!(stress, 0.0);
-        assert_relative_eq!(tangent, ec, max_relative = 1e-12);
+fn concrete_fiber_input_limits_strength_class_and_young_modulus() {
+    use sepika_core::units::ConcreteClass;
 
-        let max_strain = -1.2 * eps_c0;
-        actual.trial(max_strain);
-        actual.commit();
-        let unload_strain = -0.5 * eps_c0;
-        let (unload_stress, unload_tangent) = actual.trial(unload_strain);
-        let (max_envelope_stress, _) = newrc_reference_response(1.2, 80.0, eps_c0, a, d);
-        let (envelope_stress, envelope_tangent) = newrc_reference_response(0.5, 80.0, eps_c0, a, d);
-        let origin_tangent = -max_envelope_stress / max_strain;
-        let (expected_stress, expected_tangent) = match rule {
-            HysteresisModel::Retrograde => (-envelope_stress, envelope_tangent),
-            HysteresisModel::OriginOriented => (origin_tangent * unload_strain, origin_tangent),
-            _ => unreachable!(),
-        };
-        assert_relative_eq!(unload_stress, expected_stress, max_relative = 1e-9);
-        assert_relative_eq!(unload_tangent, expected_tangent, max_relative = 1e-9);
-        actual.commit();
-
-        let (zero_stress, zero_tangent) = actual.trial(0.0);
-        assert_relative_eq!(zero_stress, 0.0, epsilon = 1e-12);
-        let expected_zero_tangent = match rule {
-            HysteresisModel::Retrograde => ec,
-            HysteresisModel::OriginOriented => origin_tangent,
-            _ => unreachable!(),
-        };
-        assert_relative_eq!(zero_tangent, expected_zero_tangent, max_relative = 1e-9);
-
-        let reload_strain = -0.8 * eps_c0;
-        let (reload_stress, _) = actual.trial(reload_strain);
-        let (reload_envelope, _) = newrc_reference_response(0.8, 80.0, eps_c0, a, d);
-        let expected_reload = match rule {
-            HysteresisModel::Retrograde => -reload_envelope,
-            HysteresisModel::OriginOriented => origin_tangent * reload_strain,
-            _ => unreachable!(),
-        };
-        assert_relative_eq!(reload_stress, expected_reload, max_relative = 1e-9);
-    }
-}
-
-#[test]
-fn fc_60_and_fc_80_are_both_newrc_materials() {
-    for rule in [HysteresisModel::Retrograde, HysteresisModel::OriginOriented] {
-        for fc in [60.0, 80.0] {
-            let (_, eps_c0, _, _) = newrc_reference_parameters(fc);
-            let mut material = concrete_fiber_material(Some(fc), 30000.0, rule);
-            assert_relative_eq!(material.reference_stress(), fc, max_relative = 1e-12);
-            let (stress, _) = material.trial(-eps_c0);
-            assert_relative_eq!(stress, -fc, max_relative = 1e-9);
+    for (fc, young, class, expected) in [
+        (18.0, 24_000.0, ConcreteClass::Normal, None),
+        (60.0, 33_500.0, ConcreteClass::Normal, None),
+        (17.0, 24_000.0, ConcreteClass::Normal, Some("Fc=18～60")),
+        (80.0, 33_500.0, ConcreteClass::Normal, Some("Fc=18～60")),
+        (
+            24.0,
+            27_000.0,
+            ConcreteClass::Lightweight1,
+            Some("普通コンクリート"),
+        ),
+        (
+            60.0,
+            10_000.0,
+            ConcreteClass::Normal,
+            Some("上昇枝が成立しません"),
+        ),
+    ] {
+        let mut model = rc_fiber_model();
+        model.materials[0].fc = Some(fc);
+        model.materials[0].young = young;
+        model.materials[0].concrete_class = class;
+        let result = FiberBeam::try_with_plastic_zone(
+            &model.elements[0],
+            &model,
+            300.0,
+            StrengthBasis::Nominal,
+            AnalysisKind::Incremental,
+        );
+        if let Some(expected) = expected {
+            let reason = result.err().expect("対象外の材料を受け付けた");
+            assert!(reason.contains(expected), "{reason}");
+        } else {
+            assert!(result.is_ok(), "Fc={fc}, E={young}");
         }
     }
-}
-
-fn newrc_reference_parameters(fc: f64) -> (f64, f64, f64, f64) {
-    let sigma_b = fc / 0.0980665;
-    let eps_c0 = 0.5243 * sigma_b.powf(0.25) * 1e-3;
-    let ec = 4.0 * (sigma_b / 1000.0).powf(1.0 / 3.0) * 1e5 * 0.0980665;
-    let a = ec * eps_c0 / fc;
-    let d = 1.50 + 1.68e-3 * sigma_b;
-    (ec, eps_c0, a, d)
-}
-
-fn newrc_reference_response(x: f64, fc: f64, eps_c0: f64, a: f64, d: f64) -> (f64, f64) {
-    let numerator = a * x + (d - 1.0) * x * x;
-    let denominator = 1.0 + (a - 2.0) * x + d * x * x;
-    let ratio = numerator / denominator;
-    let numerator_derivative = a + 2.0 * (d - 1.0) * x;
-    let denominator_derivative = (a - 2.0) + 2.0 * d * x;
-    let derivative = (numerator_derivative * denominator - numerator * denominator_derivative)
-        / denominator.powi(2);
-    (ratio * fc, fc / eps_c0 * derivative)
 }
 
 #[test]

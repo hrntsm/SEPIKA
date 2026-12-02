@@ -261,16 +261,26 @@ impl WallElement {
         basis: crate::factory::StrengthBasis,
         _kind: sepika_core::model::AnalysisKind,
     ) -> Option<String> {
-        Self::wall_shear_capacity_issue(data, model, basis).map(|reason| {
-            if super::misc_wall::is_rc_wall(data, model) {
-                format!(
-                    "RC壁 {}: {reason}",
-                    model.stress_cfg.rc_wall_shear_method.label()
-                )
-            } else {
-                reason
-            }
-        })
+        Self::wall_shear_capacity_issue(data, model, basis)
+            .map(|reason| {
+                if super::misc_wall::is_rc_wall(data, model) {
+                    format!(
+                        "RC壁 {}: {reason}",
+                        model.stress_cfg.rc_wall_shear_method.label()
+                    )
+                } else {
+                    reason
+                }
+            })
+            .or_else(|| {
+                if !super::misc_wall::wall_is_seismic(data, model) {
+                    return None;
+                }
+                let material = model.element_material(data)?;
+                crate::frame::fiber::validate_newrc_material(material)
+                    .err()
+                    .map(|reason| wall_input_error(data, "コンクリート材料", reason))
+            })
     }
 
     /// 鋼材を主材料とする壁、4 節点未満、寸法・断面が不定の場合は `None`。
@@ -522,10 +532,8 @@ impl WallElement {
                 "コンクリート材種が必要です",
             ));
         }
-        let fc = mat
-            .fc
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .ok_or_else(|| wall_input_error(data, "コンクリート材料", "有限正Fcが必要です"))?;
+        let fc = crate::frame::fiber::validate_newrc_material(mat)
+            .map_err(|reason| wall_input_error(data, "コンクリート材料", reason))?;
         let t = match model.element_section(data).and_then(|s| s.shape.as_ref()) {
             Some(SectionShape::RcWall { thickness, .. }) => *thickness,
             _ => return Err(wall_input_error(data, "断面", "明示RC壁形状が必要です")),
@@ -1251,9 +1259,7 @@ impl ElementBehavior for WallElement {
                 };
                 if let Err(error) = fiber.update_state(&dv, false, ctx) {
                     self.restore_state(previous.as_ref());
-                    return Err(crate::behavior::ElementUpdateError(format!(
-                        "WallElement 内部柱: {error}"
-                    )));
+                    return Err(error.with_context("WallElement 内部柱"));
                 }
                 self.fiber_u12_trial = u12;
                 if self.qu_shear.iter().any(|q| *q <= 0.0) {

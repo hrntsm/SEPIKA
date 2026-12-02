@@ -29,7 +29,7 @@ use crate::statics::analysis::{
 };
 use sepika_core::dof::DofMap;
 use sepika_core::model::{MemberLoad, Model};
-use sepika_element::behavior::ElementBehavior;
+use sepika_element::behavior::{ElementBehavior, ElementUpdateError};
 use sepika_element::factory::{prepare_nonlinear_elements, StrengthBasis};
 use sepika_math::solver::{make_solver, LinearSolver, SolverBackend};
 
@@ -304,6 +304,7 @@ pub fn pushover_analysis_recording_signed(
         }
         let mut confirmed_response = None;
         let mut element_failure = None;
+        let mut compression_limit = None;
 
         for _attempt in 0..5 {
             let snap = StateSnapshot::capture(&behaviors);
@@ -339,8 +340,12 @@ pub fn pushover_analysis_recording_signed(
                 lambda = current_lambda;
                 break;
             } else {
-                if let Err(error) = converged {
-                    element_failure = Some(error);
+                match converged {
+                    Err(ElementUpdateError::ConcreteCompressionLimit(reason)) => {
+                        compression_limit = Some(reason);
+                    }
+                    Err(ElementUpdateError::Other(reason)) => element_failure = Some(reason),
+                    _ => {}
                 }
                 snap.restore(&mut behaviors);
                 current_lambda = lambda + (current_lambda - lambda) * 0.5;
@@ -349,6 +354,16 @@ pub fn pushover_analysis_recording_signed(
         let Some(response) = confirmed_response else {
             if let Some(error) = element_failure.take() {
                 return Err(PushoverError::Analysis(error));
+            }
+            if let Some(reason) = compression_limit {
+                if recorder.is_empty() {
+                    return Err(PushoverError::Analysis(reason));
+                }
+                termination = Some(PushoverTermination::ConcreteCompressionLimit {
+                    load_factor: lambda,
+                    reason,
+                });
+                break;
             }
             termination = Some(PushoverTermination::NonConvergence {
                 load_factor: lambda,
@@ -495,7 +510,7 @@ fn apply_initial_load(
         failed => {
             snap.restore(behaviors);
             if let Err(error) = failed {
-                return Err(PushoverError::Analysis(error));
+                return Err(PushoverError::Analysis(error.to_string()));
             }
             let detail = current_failure_detail(
                 model,
@@ -526,10 +541,10 @@ fn newton_converge(
     phase: &str,
     total_disp_base: &[f64],
     st: &mut SolverState,
-) -> Result<Option<Vec<f64>>, String> {
+) -> Result<Option<Vec<f64>>, ElementUpdateError> {
     let mut step_du_free = vec![0.0; total_disp_base.len()];
     apply_du_trial_with_member_loads(model, dofmap, behaviors, &step_du_free, absolute_loads)
-        .map_err(|e| format!("{phase}・初期荷重更新: {e}"))?;
+        .map_err(|e| e.with_context(format!("{phase}・初期荷重更新")))?;
     for iter in STATIC_NEWTON.iters() {
         let k_free = assemble_k_cached(model, dofmap, behaviors, &mut st.k_free_cache);
         let k_red = reducer.reduce_k_cached(&k_free, &mut st.k_red_cache);
@@ -559,7 +574,7 @@ fn newton_converge(
             *acc += d;
         }
         apply_du_trial_with_member_loads(model, dofmap, behaviors, &st.du_free, absolute_loads)
-            .map_err(|e| format!("{phase}・Newton={iter}: {e}"))?;
+            .map_err(|e| e.with_context(format!("{phase}・Newton={iter}")))?;
     }
     Ok(None)
 }

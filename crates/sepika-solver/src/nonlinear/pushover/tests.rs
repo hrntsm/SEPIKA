@@ -1644,6 +1644,53 @@ fn steel_h_web_shear_limit_and_out_of_scope_weak_shear_are_both_recorded() {
 }
 
 #[test]
+fn concrete_compression_limit_retains_confirmed_pushover_steps() {
+    let mut model = single_column_model(235.0, 1_650_000.0);
+    model.nodes[0].coord = [3000.0, 0.0, 3000.0];
+    let mut base = model.nodes[0].clone();
+    base.id = NodeId(2);
+    base.coord[2] = 0.0;
+    model.nodes.push(base);
+    model.nodes[1].restraint = Dof6Mask(0b111110);
+    model.elements[0].local_axis.ref_vector = [0.0, 1.0, 0.0];
+    let concrete = &mut model.materials[0];
+    concrete.name = "Fc24".into();
+    concrete.category = MaterialCategory::Concrete;
+    concrete.young = 23_000.0;
+    concrete.poisson = 0.2;
+    concrete.fy = None;
+    concrete.fc = Some(24.0);
+
+    let map = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &map);
+    let result = pushover_analysis(&model, &map, &reducer, SeismicDir::X, 20, 0.0).unwrap();
+    let PushoverTermination::ConcreteCompressionLimit {
+        load_factor,
+        reason,
+    } = &result.termination
+    else {
+        panic!(
+            "圧縮ひずみの適用範囲超過を診断する: {:?}",
+            result.termination
+        );
+    };
+    assert!(
+        reason.contains("要素 ID 0") && reason.contains("圧縮強度時ひずみ"),
+        "{reason}"
+    );
+    assert!(result.termination.is_premature());
+    assert_eq!(*load_factor, result.steps.last().unwrap().load_factor);
+    assert!(
+        (0.70..=240_000.0 / 330_000.0).contains(load_factor),
+        "λ={load_factor}"
+    );
+    assert_eq!(result.steps.len(), result.capacity_curve.len());
+    for (step, point) in result.steps.iter().zip(&result.capacity_curve) {
+        assert!((330_000.0 * step.load_factor - point.base_shear).abs() < 0.5);
+    }
+}
+
+#[test]
 fn rc_column_shear_limit_keeps_later_pushover_response_as_reference() {
     let (mut model, _, _, _) = rc_hinge_model();
     model.nodes[1].coord[2] = 1200.0;
@@ -2524,7 +2571,7 @@ fn pushover_withholds_reference_backbone_for_concentrated_rc_beam_with_usd685() 
 
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let run = |model: &Model| pushover_analysis(model, &dofmap, &reducer, SeismicDir::X, 40, 20.0);
+    let run = |model: &Model| pushover_analysis(model, &dofmap, &reducer, SeismicDir::X, 40, 5.0);
     let diagnostic = run(&model).expect_err("認定主筋の割増の空欄を診断する");
     assert!(
         diagnostic.contains("部材 ID 1 の主筋の材料 ID 3"),
@@ -3495,7 +3542,7 @@ fn test_pushover_fiber_hinge_softens_at_drift_target() {
 
 /// 耐震壁の**曲げ降伏**の検証: 細長壁（lw=1000・h=3000、曲げ支配。せん断終局
 /// Qu は曲げ耐力より十分大きい）では、既定でファイバー化された壁柱の端部断面が
-/// 曲げ降伏し、目標層間変形角 1/150 到達までに接線剛性が実際に低下すること。
+/// 曲げ降伏し、目標層間変形角 1/360 到達までに接線剛性が実際に低下すること。
 #[test]
 fn test_pushover_wall_flexural_yield_softens() {
     let model = prepared_wall_story_model_with(1000.0, 300_000.0);
@@ -3507,7 +3554,10 @@ fn test_pushover_wall_flexural_yield_softens() {
         &reducer,
         SeismicDir::X,
         40,
-        PushoverTarget::default(),
+        PushoverTarget {
+            max_disp: None,
+            max_drift_angle: Some(1.0 / 360.0),
+        },
         true,
         DuctilityMethod::default(),
     )
@@ -3515,8 +3565,8 @@ fn test_pushover_wall_flexural_yield_softens() {
     assert_wall_committed_history(&result);
     let last = result.steps.last().expect("収束ステップがあること");
     assert!(
-        last.story_drifts[0].abs() / 3000.0 >= (1.0 / 150.0) * 0.999,
-        "層間変形角 1/150 まで到達して打ち切られること: {:.6}",
+        last.story_drifts[0].abs() / 3000.0 >= (1.0 / 360.0) * 0.999,
+        "層間変形角 1/360 に到達すること: {:.6}",
         last.story_drifts[0].abs() / 3000.0
     );
     let curve = &result.capacity_curve;

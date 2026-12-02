@@ -160,7 +160,7 @@ crate::behavior::forward_element_behavior!(InPlaneReleasedColumn, inner, {
     }
 
     fn update_state_with_member_loads(&mut self, du: &LocalVec, loads: &[sepika_core::model::MemberLoad], commit: bool, _ctx: &Ctx) -> Result<(), crate::behavior::ElementUpdateError> {
-        let connection = self.try_release_connection().map_err(|error| crate::behavior::ElementUpdateError(format!("部材 {:?}: {error}", self.inner.id)))?;
+        let connection = self.try_release_connection().map_err(|error| crate::behavior::ElementUpdateError::Other(format!("部材 {:?}: {error}", self.inner.id)))?;
         self.inner.update_loaded_state(du, loads, commit, Some(connection))
     }
 
