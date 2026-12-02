@@ -263,6 +263,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0197](0197-normal-check-center-within-faces.md) | partially superseded by ADR-0198（集中荷重点と検定位置が一致する場合の共通規則のみ） | フェース間の外にある材中央は断面検定に用いない |
 | [0198](0198-section-check-point-load-sides.md) | accepted | 集中荷重点と一致する検定断面では断面力が存在する各側を検定する |
 | [0199](0199-explicit-section-force-availability.md) | accepted | 通常の断面検定は有限な断面力と理由付きの欠落を区別する |
+| [0200](0200-use-consistent-load-projection-cutoff.md) | accepted | 等価節点力と検定用の断面力回復で方向成分の打ち切りを共有する |
 
 ## 規約
 
