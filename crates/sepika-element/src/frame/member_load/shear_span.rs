@@ -39,23 +39,17 @@ impl ShearSpan {
 }
 
 impl LoadedFrameSection {
-    /// 可撓面と同じ位置の集中荷重 [N]。局所軸、i/j端の順。位置が区別不能なら理由を返す。
+    /// 可撓面と同じ計算用座標の集中荷重 [N]。局所軸、i/j端の順。合計を有限値で表せなければ理由を返す。
     pub(in crate::frame) fn flex_face_point_loads(&self) -> [Result<[f64; 3], String>; 2] {
         let [left, right] = [self.map.li_mm, self.map.length_mm - self.map.lj_mm];
-        let tol_mm = 32.0 * f64::EPSILON * self.map.length_mm.max(1.0);
         [left, right].map(|face| {
             let mut force = [0.0; 3];
             for load in &self.map.loads {
                 let MemberLoadKind::Point { a, p } = load.kind else {
                     continue;
                 };
-                if p == 0.0 || (a - face).abs() > tol_mm {
+                if p == 0.0 || a != face {
                     continue;
-                }
-                if a != face {
-                    return Err(
-                        "可撓面と近接した集中荷重の位置関係を丸め誤差から区別できません".into(),
-                    );
                 }
                 for (i, comp) in resolve(load, &self.map.frame).into_iter().enumerate() {
                     if let Some(Comp::Point { p, .. }) = comp {
@@ -63,7 +57,11 @@ impl LoadedFrameSection {
                     }
                 }
             }
-            Ok(force)
+            if force.into_iter().all(f64::is_finite) {
+                Ok(force)
+            } else {
+                Err("可撓面の集中荷重の合計が非有限です".into())
+            }
         })
     }
 

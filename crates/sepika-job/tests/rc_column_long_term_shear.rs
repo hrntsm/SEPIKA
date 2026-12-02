@@ -311,12 +311,12 @@ fn 実柱端面の集中荷重では柱区間側を採用する() {
 }
 
 #[test]
-fn 丸めで集中荷重と同じ座標になった実面は軸力だけ保留する() {
+fn 集中荷重点と同じ座標に丸まる実材端面でも両側の軸力を検定する() {
     for shift_mm in [0.0, 1000.0] {
         for (beam_offset_mm, expected_axial_n) in [
-            (-0.01, Some(-38_472.946)),
-            (-1e-14, None),
-            (0.0, Some(-8_472.946)),
+            (-0.01, -38_472.946),
+            (-1e-14, -8_472.946),
+            (0.0, -8_472.946),
         ] {
             let mut model = model(false, false);
             translate_z(&mut model, shift_mm);
@@ -332,15 +332,20 @@ fn 丸めで集中荷重と同じ座標になった実面は軸力だけ保留�
             let response = analyze(&mut model);
             let face = saved_column_face(&response, 0).as_ref().unwrap();
             let forces = face.forces.as_ref().unwrap();
-            if let Some(expected) = expected_axial_n {
-                assert_close(*forces[0].as_ref().unwrap(), expected, 0.2);
-            } else {
+            assert_close(*forces[0].as_ref().unwrap(), expected_axial_n, 0.2);
+            if beam_offset_mm.abs() <= 1e-14 {
                 assert_eq!(face.face.position_mm, 300.0);
-                assert!(matches!(&forces[0], Err(reason) if reason.contains("丸め誤差")));
-                let rows = check(&model, &response);
-                assert!(rows.iter().any(|(xi, outcome)| *xi == 0.1 && matches!(
-                    outcome, CheckOutcome::Skipped { reason } if reason.contains("軸力N") && reason.contains("丸め誤差")
-                )), "{rows:?}");
+                let left = face.opposite.as_ref().unwrap().as_ref().unwrap();
+                assert_close(*left[0].as_ref().unwrap(), -38_472.946, 0.2);
+                let rows: Vec<_> = check(&model, &response)
+                    .into_iter()
+                    .filter(|(xi, _)| *xi == 0.1)
+                    .collect();
+                assert!(
+                    matches!(&rows[..], [(_, CheckOutcome::Checked(result))]
+                    if result.detail.contains("集中荷重の右側")),
+                    "{rows:?}"
+                );
             }
             assert!(forces[1..].iter().all(Result::is_ok), "{forces:?}");
         }
@@ -398,17 +403,18 @@ fn 柱頭の実配置と解析材軸が一致しない場合は集中荷重の�
             let forces = face.forces.as_ref().unwrap();
             if beam_offset_mm == 1e-14 {
                 assert_eq!(face.face.position_mm, 2700.0);
-                assert!(matches!(&forces[0], Err(reason) if reason.contains("丸め誤差")));
-                let rows = check(&model, &response);
-                assert!(rows.iter().any(|(xi, outcome)| *xi == 0.9 && matches!(
-                    outcome, CheckOutcome::Skipped { reason } if reason.contains("軸力N") && reason.contains("丸め誤差")
-                )), "{rows:?}");
-            } else {
-                known_axial.push(*forces[0].as_ref().unwrap());
+                let right = face.opposite.as_ref().unwrap().as_ref().unwrap();
+                assert_close(
+                    *right[0].as_ref().unwrap() - *forces[0].as_ref().unwrap(),
+                    30_000.0,
+                    0.2,
+                );
             }
+            known_axial.push(*forces[0].as_ref().unwrap());
             assert!(forces[1..].iter().all(Result::is_ok), "{forces:?}");
         }
-        assert_close(known_axial[1] - known_axial[0], 30_000.0, 0.2);
+        assert_close(known_axial[1], known_axial[0], 0.2);
+        assert_close(known_axial[2] - known_axial[0], 30_000.0, 0.2);
     }
 }
 
@@ -508,11 +514,10 @@ fn displayed_qay(component: &CheckComponent) -> f64 {
 }
 
 #[test]
-fn 丸め帯の集中荷重で不明な成分だけ保留して独立な短期qd2不適合を残す() {
-    for (axis, ambiguous) in [([0.0, 0.0, 1.0], &[0][..]), (X, &[1, 5][..])] {
+fn 同じ位置の短期qd2は重力参照の側をそろえて大きい検定比を返す() {
+    for (axis, expected_q_n) in [([0.0, 0.0, 1.0], 320_000.0), (X, 370_000.0)] {
         let mut model = model(false, false);
         model.elements[1].local_axis.ref_vector = Y;
-        model.elements[1].end_offsets_mm = [[0.0, 0.0, -1e-14]; 2];
         model.load_cases[0].nodal = vec![NodalLoad::manual(
             NodeId(1),
             [20_000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
@@ -528,7 +533,7 @@ fn 丸め帯の集中荷重で不明な成分だけ保留して独立な短期qd
         model.load_cases[3].name = "試験用水平力".into();
         model.load_cases[3].nodal = vec![NodalLoad::manual(
             NodeId(1),
-            [200_000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [200_000.0, 0.0, 0.0, 0.0, -627_000_000.0, 0.0],
         )];
         let combo = sepika_core::model::LoadCombination {
             name: "DL+EX".into(),
@@ -552,16 +557,12 @@ fn 丸め帯の集中荷重で不明な成分だけ保留して独立な短期qd
                 .forces
                 .as_ref()
                 .unwrap();
-            for (index, value) in forces.iter().enumerate() {
-                if ambiguous.contains(&index) {
-                    assert!(
-                        matches!(value, Err(reason) if reason.contains("丸め誤差")),
-                        "{value:?}"
-                    );
-                } else {
-                    assert!(matches!(value, Ok(value) if value.is_finite()), "{value:?}");
-                }
-            }
+            assert!(
+                forces
+                    .iter()
+                    .all(|value| matches!(value, Ok(value) if value.is_finite())),
+                "{forces:?}"
+            );
         }
         let report = run_member_design_checks(
             &model,
@@ -583,12 +584,7 @@ fn 丸め帯の集中荷重で不明な成分だけ保留して独立な短期qd
             .filter(|(id, xi, _)| *id == COLUMN && *xi == 0.05)
             .map(|(_, _, row)| row)
             .collect::<Vec<_>>();
-        let component_label = if ambiguous.contains(&0) {
-            "軸力N"
-        } else {
-            "せん断Qy"
-        };
-        assert!(rows.iter().any(|row| matches!(row, CheckOutcome::Skipped { reason } if reason.contains(component_label) && reason.contains("丸め誤差"))), "{rows:?}");
+        assert!(matches!(&rows[..], [CheckOutcome::Checked(_)]), "{rows:?}");
         let failure = rows.iter().find_map(|row| match row {
             CheckOutcome::Checked(result) => result
                 .components
@@ -596,17 +592,17 @@ fn 丸め帯の集中荷重で不明な成分だけ保留して独立な短期qd
                 .find(|c| c.kind == CheckKind::Shear && c.ratio > 1.0),
             _ => None,
         });
-        if ambiguous.contains(&0) {
-            let component = failure.unwrap_or_else(|| panic!("{rows:?}"));
-            assert_close(component.ratio * displayed_qay(component), 320_000.0, 0.2);
-        } else {
-            assert!(failure.is_none(), "{rows:?}");
-        }
+        let component = failure.unwrap_or_else(|| panic!("{rows:?}"));
+        let actual_q_n = component.ratio * displayed_qay(component);
+        assert!(
+            (actual_q_n - expected_q_n).abs() < 0.2,
+            "{actual_q_n} != {expected_q_n}: {rows:?}"
+        );
     }
 }
 
 #[test]
-fn 長期単独の実面で片方の曲げが未算定でも直交曲げの不適合を残す() {
+fn 長期単独の実材端面で集中荷重を照査し直交曲げの許容値超過を残す() {
     let mut model = model(false, false);
     model.elements[1].local_axis.ref_vector = Y;
     model.elements[1].end_offsets_mm = [[0.0, 0.0, -1e-14]; 2];
@@ -617,9 +613,11 @@ fn 長期単独の実面で片方の曲げが未算定でも直交曲げの不�
     )];
     let response = analyze(&mut model);
     let rows = check(&model, &response);
-    assert!(rows.iter().any(|(xi, outcome)| *xi == 0.05 && matches!(
-        outcome, CheckOutcome::Skipped { reason } if reason.contains("曲げMz") && reason.contains("丸め誤差")
-    )), "{rows:?}");
+    assert!(
+        rows.iter()
+            .all(|(xi, outcome)| *xi != 0.05 || matches!(outcome, CheckOutcome::Checked(_))),
+        "{rows:?}"
+    );
     assert!(rows.iter().any(|(xi, outcome)| *xi == 0.05 && matches!(
         outcome, CheckOutcome::Checked(result) if result.components.iter().any(|part|
             part.kind == CheckKind::AxialBending && part.ratio.is_finite() && part.ratio > 1.0)
@@ -1226,9 +1224,9 @@ fn 両方向が割増を要するとき対応する曲げと有効せいを使�
 }
 
 #[test]
-fn 回転大梁の未保存フェースと集中荷重の柱区間側の内力を使う() {
+fn 回転大梁の実材端面で集中荷重と一致する断面は最大検定比を使う() {
     for (rotated, expected_q_n, expected_qa_n) in [
-        (false, 187_000.0, 153_797.297_846),
+        (false, 237_000.0, 153_797.297_846),
         (true, 196_000.0, 147_330.145_705),
     ] {
         let mut model = alpha_model(false, -30_000_000.0);
@@ -1658,7 +1656,6 @@ fn 傾斜柱の直交と微小斜交は柱と梁に共通する偏心で変わ�
             assert_ordinary_foot(&model, &response, expected);
             if expected.is_ok() {
                 let face = saved_column_face(&response, 0).as_ref().unwrap();
-                assert!(face.face.position_exact);
                 assert!(face.forces.as_ref().unwrap()[0].is_ok());
             }
         }
@@ -1666,7 +1663,7 @@ fn 傾斜柱の直交と微小斜交は柱と梁に共通する偏心で変わ�
 }
 
 #[test]
-fn 傾斜柱の材軸方向を確認できない端では表示座標が同じでも軸力を保留する() {
+fn 傾斜柱でも計算用座標が一致する集中荷重点では両側の軸力を回収する() {
     let mut model = model(false, false);
     model.nodes[1].coord = [0.0, 3000.0, 4000.0];
     model.stories[1].elevation = Some(4000.0);
@@ -1684,12 +1681,20 @@ fn 傾斜柱の材軸方向を確認できない端では表示座標が同じ�
     let face = saved_column_face(&response, 0).as_ref().unwrap();
     assert_eq!(face.face.position_mm, 300.0);
     let forces = face.forces.as_ref().unwrap();
-    assert!(matches!(&forces[0], Err(reason) if reason.contains("丸め誤差")));
-    assert!(forces[1..].iter().all(Result::is_ok));
+    let left = face.opposite.as_ref().unwrap().as_ref().unwrap();
+    assert_close(
+        *forces[0].as_ref().unwrap() - *left[0].as_ref().unwrap(),
+        30_000.0,
+        0.2,
+    );
     let rows = check(&model, &response);
-    assert!(rows.iter().any(|(xi, outcome)| *xi == 0.06 && matches!(
-        outcome, CheckOutcome::Skipped { reason } if reason.contains("軸力N") && reason.contains("丸め誤差")
-    )), "{rows:?}");
+    assert!(
+        rows.iter().all(|(xi, outcome)| *xi != 0.06
+            || !matches!(
+                outcome, CheckOutcome::Skipped { reason } if reason.contains("丸め誤差")
+            )),
+        "{rows:?}"
+    );
 }
 
 #[test]

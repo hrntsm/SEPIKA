@@ -312,14 +312,13 @@ fn 短期地震の重力再計算だけ失敗なら実面曲げと構造規定�
 }
 
 #[test]
-fn 丸め帯で軸力未算定の実面でもqd2の不適合を保存して表示できる() {
+fn 実材端面の両側を保存し再検定でも最大検定比を表示する() {
     use sepika_core::ids::LoadCaseId;
     use sepika_core::model::{LoadCombination, MemberLoad, MemberLoadKind, NodalLoad};
     use sepika_core::result_contract::ANALYSIS_CONTRACT_VERSION;
 
     let mut model = rc_column_long_term_shear_model(false);
     model.elements[1].local_axis.ref_vector = [0.0, 1.0, 0.0];
-    model.elements[1].end_offsets_mm = [[0.0, 0.0, -1e-14]; 2];
     model.load_cases[0].nodal = vec![NodalLoad::manual(
         NodeId(1),
         [20_000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
@@ -363,10 +362,7 @@ fn 丸め帯で軸力未算定の実面でもqd2の不適合を保存して表�
             .find(|record| record.elem == long_term_shear_input::COLUMN)
             .unwrap();
         let assert_face = || column.positions.iter().filter(|row| row.xi == 0.05);
-        assert!(assert_face().any(
-            |row| matches!(&row.outcome, CheckOutcome::Skipped { reason }
-            if reason.contains("軸力Nが未算定") && reason.contains("丸め誤差"))
-        ));
+        assert_eq!(assert_face().count(), 1);
         assert!(assert_face().any(|row| matches!(&row.outcome, CheckOutcome::Checked(result)
             if result.components.iter().any(|part| part.kind == CheckKind::Shear && part.ratio > 1.0))));
         let face = bundle.combos[0]
@@ -381,9 +377,14 @@ fn 丸め帯で軸力未算定の実面でもqd2の不適合を保存して表�
             .as_ref()
             .unwrap();
         let components = face.forces.as_ref().unwrap();
-        assert!(components[0].is_err());
-        assert!(components[1..]
+        let opposite = face.opposite.as_ref().unwrap().as_ref().unwrap();
+        assert!(
+            (components[0].as_ref().unwrap() - opposite[0].as_ref().unwrap() + 50_000.0).abs()
+                < 0.2
+        );
+        assert!(components
             .iter()
+            .chain(opposite)
             .all(|value| matches!(value, Ok(value) if value.is_finite())));
     };
     compare(&app);
@@ -391,7 +392,7 @@ fn 丸め帯で軸力未算定の実面でもqd2の不適合を保存して表�
         &app,
         Some(ANALYSIS_CONTRACT_VERSION),
         Some(DESIGN_CONTRACT_VERSION),
-        "rc-column-face-incomplete-components",
+        "rc-column-face-both-sides",
     );
     std::fs::remove_file(path).unwrap();
     compare(&reopened);

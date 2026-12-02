@@ -40,6 +40,7 @@ fn uniform_column_faces(model: &Model, forces: [f64; 6]) -> [(ElemId, RcColumnFa
                 face.map(|face| RcColumnFaceForce {
                     face,
                     forces: Ok(forces.map(Ok)),
+                    opposite: None,
                 })
             })
         }),
@@ -319,9 +320,9 @@ fn qd1_uses_the_same_face_for_the_clear_height_and_both_axial_responses() {
                     face: RcColumnGirderFace {
                         position_mm: 900.0,
                         length_mm: 1200.0,
-                        position_exact: true,
                     },
                     forces: Ok([n, Ok(q), Ok(0.0), Ok(0.0), Ok(0.0), Ok(0.0)]),
+                    opposite: None,
                 })),
             ],
         )]

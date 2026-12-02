@@ -468,16 +468,16 @@ impl LoadedFrameSection {
         )
     }
 
-    fn has_point_load_near(&self, position_mm: f64) -> bool {
-        let tol_mm = 32.0 * f64::EPSILON * self.map.length_mm.max(1.0);
+    /// 実材軸i端からの距離 [mm] に非零の集中部材荷重があるか。近傍は含まない。
+    pub fn has_point_load_at(&self, position_mm: f64) -> bool {
         self.map.loads.iter().any(|load| {
             matches!(load.kind, MemberLoadKind::Point { a, p }
-                if p != 0.0 && (a - position_mm).abs() <= tol_mm)
+                if p != 0.0 && a == position_mm)
         })
     }
 
     /// 実材軸i端からの距離 `[mm]` を指定して `[N,Qy,Qz,Mx,My,Mz]` を返す。
-    /// 範囲外・回収座標の長さの不一致・非零集中荷重位置（丸め誤差の範囲を含む）はエラー。
+    /// 範囲外、回収座標の長さの不一致、非零集中荷重と同じ位置はエラー。
     pub fn at_continuous_section_mm(
         &self,
         position_mm: f64,
@@ -490,7 +490,7 @@ impl LoadedFrameSection {
         if !position_mm.is_finite() || !(0.0..=self.map.length_mm).contains(&position_mm) {
             return Err("実柱面が部材荷重応答の全長区間外です".into());
         }
-        if self.has_point_load_near(position_mm) {
+        if self.has_point_load_at(position_mm) {
             return Err(
                 "実柱面に非零の集中部材荷重が作用し、断面力の切断側を一意に決められません".into(),
             );
@@ -498,30 +498,23 @@ impl LoadedFrameSection {
         self.at_mm(position_mm)
     }
 
-    /// 大梁の検定区間端における内側の `[N,Qy,Qz,Mx,My,Mz]` [N, N·mm]。
-    /// 検定位置と材軸長は [mm]。一致しない近接荷重の切断側を確定できない場合はエラー。
+    /// 大梁の実柱面の指定した側の断面力 `[N,Qy,Qz,Mx,My,Mz]` [N, N·mm]。
+    /// 検定位置と材軸長は [mm]。`right` が真ならj端側。
     pub fn at_girder_check_end_mm(
         &self,
         position_mm: f64,
         length_mm: f64,
-        i_end: bool,
+        right: bool,
     ) -> Result<[f64; 6], String> {
         let tol_mm = 32.0 * f64::EPSILON * self.map.length_mm.max(1.0);
         if !length_mm.is_finite() || (length_mm - self.map.length_mm).abs() > tol_mm {
             return Err("実材軸長が部材荷重応答の全長と一致しません".into());
         }
-        if self.map.loads.iter().any(|load| {
-            matches!(load.kind, MemberLoadKind::Point { a, p }
-                if p != 0.0 && a != position_mm && (a - position_mm).abs() <= tol_mm)
-        }) {
-            return Err("集中部材荷重と検定位置の前後関係を確認できません".into());
-        }
         let mut result = [0.0; 6];
-        for (output, value) in result.iter_mut().zip(self.at_inward_face_mm(
+        for (output, value) in result.iter_mut().zip(self.at_section_face_mm(
             position_mm,
             self.map.length_mm,
-            true,
-            i_end,
+            right,
         )?) {
             *output = value?;
         }
@@ -529,14 +522,12 @@ impl LoadedFrameSection {
     }
 
     /// 実材軸i端からの距離・全長 [mm] を指定して `[N,Qy,Qz,Mx,My,Mz]` を返す。
-    /// i側はj側極限、j側はi側極限。位置が正確でない面では、近接荷重の切断側を確認できない成分を保留する。
-    /// 材軸長が不一致または位置が範囲外なら全体が失敗。
-    pub fn at_inward_face_mm(
+    /// `right` が真ならj端側。材軸長が不一致または位置が範囲外なら全体が失敗。
+    pub fn at_section_face_mm(
         &self,
         position_mm: f64,
         length_mm: f64,
-        position_exact: bool,
-        i_face: bool,
+        right: bool,
     ) -> Result<[Result<f64, String>; 6], String> {
         if length_mm != self.map.length_mm {
             return Err("実材軸長が部材荷重応答の全長と一致しません".into());
@@ -544,31 +535,11 @@ impl LoadedFrameSection {
         if !position_mm.is_finite() || !(0.0..=length_mm).contains(&position_mm) {
             return Err("実材端面が部材荷重応答の範囲外です".into());
         }
-        let tol_mm = 32.0 * f64::EPSILON * length_mm.max(1.0);
-        let mut uncertain = [false; 3];
-        if !position_exact {
-            for load in &self.map.loads {
-                if matches!(load.kind, MemberLoadKind::Point { a, p }
-                    if p != 0.0 && (a - position_mm).abs() <= tol_mm)
-                {
-                    for (affected, component) in
-                        uncertain.iter_mut().zip(resolve(load, &self.map.frame))
-                    {
-                        *affected |= matches!(component, Some(Comp::Point { p, .. }) if p != 0.0);
-                    }
-                }
-            }
-        }
-        let [x, y, z] = uncertain;
-        let affected = [x, y, z, false, z, y];
-        let forces = self.forces_at_mm(position_mm, i_face);
-        Ok(std::array::from_fn(|i| {
-            if affected[i] {
-                Err("集中部材荷重と実材端面の位置関係を丸め誤差の範囲で確定できません".into())
-            } else if !forces[i].is_finite() {
+        Ok(self.forces_at_mm(position_mm, right).map(|value| {
+            if !value.is_finite() {
                 Err("荷重込み断面力が非有限です".into())
             } else {
-                Ok(forces[i])
+                Ok(value)
             }
         }))
     }
@@ -946,6 +917,22 @@ mod tests {
             100.0,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn flex_face_counts_only_the_point_load_at_its_coordinate() {
+        for (a, expected_n) in [
+            (200.0_f64.next_down(), 0.0),
+            (200.0, 50_000.0),
+            (200.0_f64.next_up(), 0.0),
+        ] {
+            let map = map_load(MemberLoadKind::Point { a, p: 50_000.0 }, [0.0, 1.0, 0.0]);
+            let section = LoadedFrameSection::new(map, [0.0; 12]);
+            assert_eq!(
+                section.flex_face_point_loads(),
+                [Ok([0.0, expected_n, 0.0]), Ok([0.0; 3])]
+            );
+        }
     }
 
     fn assert_components(actual: &[f64; 12], entries: &[(usize, f64)]) {

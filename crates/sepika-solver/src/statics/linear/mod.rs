@@ -161,6 +161,8 @@ pub struct GirderColumnFaceForces {
     pub face: GirderColumnFace,
     /// 梁局所系の `[N, Qy, Qz, Mx, My, Mz]` `[N, N·mm]`。算定不能時は理由付きエラー。
     pub forces: Result<[f64; 6], String>,
+    /// 部材途中の実柱面における反対側の断面力。実材軸端には存在しない。
+    pub opposite: Option<Result<[f64; 6], String>>,
 }
 
 pub type ColumnEndHorizontalForces = Result<[[f64; 2]; 2], String>;
@@ -372,6 +374,7 @@ pub fn superpose_girder_column_faces(
         .flat_map(|(_, ends)| ends.iter_mut().flatten())
     {
         face.forces = Ok([0.0; 6]);
+        face.opposite = None;
     }
     for (res, factor) in nonzero() {
         if sum.len() != res.girder_column_face_forces.len() {
@@ -404,13 +407,10 @@ pub fn superpose_girder_column_faces(
                         continue;
                     }
                 };
-                if let Ok(values) = &mut dest_face.forces {
-                    dest_face.forces =
-                        source_face
-                            .forces
-                            .as_ref()
-                            .map_err(Clone::clone)
-                            .and_then(|current| {
+                let accumulate =
+                    |dest: &mut Result<[f64; 6], String>, source: &Result<[f64; 6], String>| {
+                        if let Ok(values) = dest {
+                            *dest = source.as_ref().map_err(Clone::clone).and_then(|current| {
                                 let next = std::array::from_fn(|d| values[d] + factor * current[d]);
                                 if next.iter().all(|value| value.is_finite()) {
                                     Ok(next)
@@ -418,7 +418,18 @@ pub fn superpose_girder_column_faces(
                                     Err(column_face_reason(*id, side, "合成した断面力が非有限です"))
                                 }
                             });
+                        }
+                    };
+                if dest_face.opposite.is_some() || source_face.opposite.is_some() {
+                    let opposite = dest_face
+                        .opposite
+                        .get_or_insert_with(|| dest_face.forces.clone());
+                    accumulate(
+                        opposite,
+                        source_face.opposite.as_ref().unwrap_or(&source_face.forces),
+                    );
                 }
+                accumulate(&mut dest_face.forces, &source_face.forces);
             }
         }
     }
@@ -441,17 +452,28 @@ fn recover_girder_column_faces(
             elem.id,
             [(0, i), (1, j)].map(|(side, face)| {
                 face.map(|face| {
-                    let forces = section
-                        .ok_or_else(|| "要素に荷重込みの断面力回収がありません".to_owned())
-                        .and_then(|section| {
-                            section.at_girder_check_end_mm(
-                                face.position_mm,
-                                face.length_mm,
-                                side == 0,
-                            )
-                        })
-                        .map_err(|reason| column_face_reason(elem.id, side, &reason));
-                    GirderColumnFaceForces { face, forces }
+                    let cut_at = |right| {
+                        section
+                            .ok_or_else(|| "要素に荷重込みの断面力回収がありません".to_owned())
+                            .and_then(|section| {
+                                section.at_girder_check_end_mm(
+                                    face.position_mm,
+                                    face.length_mm,
+                                    right,
+                                )
+                            })
+                            .map_err(|reason| column_face_reason(elem.id, side, &reason))
+                    };
+                    let forces = cut_at(side == 0);
+                    let opposite = (0.0 < face.position_mm
+                        && face.position_mm < face.length_mm
+                        && section.is_some_and(|s| s.has_point_load_at(face.position_mm)))
+                    .then(|| cut_at(side != 0));
+                    GirderColumnFaceForces {
+                        face,
+                        forces,
+                        opposite,
+                    }
                 })
             }),
         ));

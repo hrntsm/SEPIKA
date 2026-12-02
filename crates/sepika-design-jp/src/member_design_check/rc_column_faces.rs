@@ -4,7 +4,7 @@ use sepika_core::face_distance::{RcColumnGirderFace, RcColumnGirderFaces};
 use sepika_core::ids::ElemId;
 use sepika_core::model::ElementData;
 use sepika_element::frame::beam::MemberForces;
-use sepika_solver::statics::linear::{RcColumnFaceEnds, RcColumnSectionForces};
+use sepika_solver::statics::linear::{RcColumnFaceEnds, RcColumnFaceForce, RcColumnSectionForces};
 
 use crate::design_position::{design_positions, prepared_end_positions};
 use crate::{CheckOutcome, CheckResult};
@@ -28,6 +28,18 @@ pub(super) fn response<'a>(
     side: usize,
     face: RcColumnGirderFace,
 ) -> Result<&'a RcColumnSectionForces, String> {
+    face_response(table, id, side, face)?
+        .forces
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+pub(super) fn face_response<'a>(
+    table: &HashMap<ElemId, Option<&'a RcColumnFaceEnds>>,
+    id: ElemId,
+    side: usize,
+    face: RcColumnGirderFace,
+) -> Result<&'a RcColumnFaceForce, String> {
     let ends = table
         .get(&id)
         .copied()
@@ -41,7 +53,7 @@ pub(super) fn response<'a>(
     if saved.face != face {
         return Err("解析結果と検定対象の実材端面位置または材軸長が一致しません".into());
     }
-    saved.forces.as_ref().map_err(Clone::clone)
+    Ok(saved)
 }
 
 pub(super) fn numerical_forces(forces: &RcColumnSectionForces) -> [f64; 6] {
