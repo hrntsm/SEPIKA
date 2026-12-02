@@ -64,8 +64,7 @@ pub(crate) enum ColumnGravityMode<'a> {
         boundary_shear_issue: Option<&'static str>,
         qd1_hold: Option<&'a str>,
         qd2_alternative_holds: [Option<&'a str>; 2],
-        long_shear_ends: Option<&'a [Option<[f64; 6]>; 2]>,
-        at_real_face: bool,
+        long_shear_ends: Option<&'a [Option<[Option<f64>; 6]>; 2]>,
         require_same_position_gravity: bool,
         shear_response_error: Option<&'a str>,
         separate_provisions: bool,
@@ -92,21 +91,13 @@ impl DesignCheck for RcDesign {
         mat: &Material,
         ctx: &DesignCtx,
     ) -> CheckOutcome {
-        let (outcome, incomplete) = self.check_with_gravity_mode(
-            forces,
-            sec,
-            mat,
-            ctx,
-            None,
-            ColumnGravityMode::SingleOutcome,
-        );
+        let (outcome, incomplete) = self.check_direct(forces, sec, mat, ctx);
         let torsion = crate::member_design_check::member_torsion_exclusion_reason(forces);
-        if let Some(mut reason) = incomplete {
-            if let Some(torsion) = torsion {
-                reason.push('。');
-                reason.push_str(torsion);
-            }
-            return CheckOutcome::Skipped { reason };
+        if let Some(reason) = incomplete {
+            return CheckOutcome::Skipped {
+                reason: combine_incomplete_reasons(Some(reason), torsion)
+                    .expect("未算定理由がある"),
+            };
         }
         let mut first = crate::member_design_check::strength_outcomes(outcome, torsion)
             .next()
@@ -120,6 +111,51 @@ impl DesignCheck for RcDesign {
 }
 
 impl RcDesign {
+    /// 必要な断面力が欠落した場合、未算定理由と独立に確定した許容値超過を別の結果として返す。
+    pub fn check_outcomes(
+        &self,
+        forces: &MemberForcesAt,
+        sec: &Section,
+        mat: &Material,
+        ctx: &DesignCtx,
+    ) -> impl Iterator<Item = CheckOutcome> {
+        let (outcome, incomplete) = self.check_direct(forces, sec, mat, ctx);
+        let incomplete = combine_incomplete_reasons(
+            incomplete,
+            crate::member_design_check::member_torsion_exclusion_reason(forces),
+        );
+        crate::member_design_check::strength_outcomes(outcome, incomplete.as_deref())
+    }
+
+    fn check_direct(
+        &self,
+        forces: &MemberForcesAt,
+        sec: &Section,
+        mat: &Material,
+        ctx: &DesignCtx,
+    ) -> (CheckOutcome, Option<String>) {
+        if let Some(reason) = ctx.seismic_qd.as_ref().and_then(|qd| {
+            qd.long_at.iter().find_map(|&(pos, components)| {
+                MemberForcesAt::from_components(pos, components).err()
+            })
+        }) {
+            return (
+                CheckOutcome::Skipped {
+                    reason: format!("重力参照の入力エラー。{reason}"),
+                },
+                None,
+            );
+        }
+        self.check_with_gravity_mode(
+            forces,
+            sec,
+            mat,
+            ctx,
+            None,
+            ColumnGravityMode::SingleOutcome,
+        )
+    }
+
     pub(crate) fn check_ordinary_with_incomplete(
         &self,
         forces: &MemberForcesAt,

@@ -184,7 +184,7 @@ fn symmetric_h_and_unlipped_channel_keep_mass_analysis_and_design() {
             ..DesignCtx::default()
         };
         let outcome = SteelDesign.check(
-            &MemberForcesAt::from_local(pos, forces),
+            &MemberForcesAt::from_local(pos, forces).unwrap(),
             &model.sections[0],
             &model.materials[0],
             &ctx,

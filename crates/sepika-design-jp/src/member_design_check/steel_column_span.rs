@@ -168,15 +168,15 @@ pub(super) fn check(
     let first = outcomes.len();
     let check_section = |xi,
                          x_mm: f64,
-                         force: [f64; 6],
+                         force: [Option<f64>; 6],
                          cut_side: &str,
                          scope: StaticColumnSectionCheck,
                          local_issue: Option<&str>|
      -> Vec<CheckOutcome> {
         let section_issue =
             combine_incomplete_reasons(section_issue.map(str::to_owned), local_issue);
-        let f = MemberForcesAt::from_local(xi, force);
-        let parameters = if f.n > 0.0 && f.my != 0.0 {
+        let f = MemberForcesAt::from_available(xi, force);
+        let parameters = if f.n.is_some_and(|n| n > 0.0) && f.my.is_some_and(|my| my != 0.0) {
             None
         } else {
             scope.parameters
@@ -197,7 +197,7 @@ pub(super) fn check(
         let (mut outcome, mut section_reason) = evaluate(parameters);
         if let Some((recovered, saved)) = parameters
             .zip(saved_parameters)
-            .filter(|_| f.mz != 0.0 && section_issue.is_none())
+            .filter(|_| f.mz.is_some_and(|mz| mz != 0.0) && section_issue.is_none())
         {
             let (saved_outcome, _) = evaluate(Some(saved));
             let recovered_ratio = axial_bending_ratio(&outcome);
@@ -218,9 +218,9 @@ pub(super) fn check(
             }
         }
         let location = format!(
-            "実材軸i端から x={x_mm:.6} mm{cut_side}。N={:.6} kN, Mz={:.6} kN·m",
-            f.n / 1e3,
-            f.mz / 1e6,
+            "実材軸i端から x={x_mm:.6} mm{cut_side}。N={}, Mz={}",
+            f.n.map_or_else(|| "未算定".into(), |n| format!("{:.6} kN", n / 1e3)),
+            f.mz.map_or_else(|| "未算定".into(), |mz| format!("{:.6} kN·m", mz / 1e6)),
         );
         let mut detail = match &span_description {
             Some(description) => format!("{location}。{description}"),
@@ -269,27 +269,27 @@ pub(super) fn check(
         strength_outcomes(outcome, incomplete.as_deref()).collect()
     };
     let check_same_cut =
-        |xi, x_mm, mut recovered: [f64; 6], saved: Option<[f64; 6]>, side, zero_shear_limit| {
-            if partial_recovery {
-                if let Some(saved) = saved {
-                    // 同じ断面で保存値が欠けていれば、回復値だけでその成分の適用を確定しない。
-                    for (value, observed) in recovered.iter_mut().zip(saved) {
-                        if !observed.is_finite() {
-                            *value = f64::NAN;
-                        }
+        |xi, x_mm, recovered: [f64; 6], saved: Option<[f64; 6]>, side, zero_shear_limit| {
+            let mut recovered = crate::available_components(recovered);
+            let saved = saved.map(crate::available_components);
+            if let Some(saved) = saved.filter(|_| partial_recovery) {
+                // 同じ断面で保存値が欠けていれば、回復値だけでその成分の適用を確定しない。
+                for (value, observed) in recovered.iter_mut().zip(saved) {
+                    if observed.is_none() {
+                        *value = None;
                     }
                 }
             }
             let disagreement = saved
                 .and_then(|saved| section_applicability_difference(sec, mat, saved, recovered));
             let issue = disagreement.as_deref().or_else(|| {
-                (saved.is_none() && !recovered[3].is_finite())
+                (saved.is_none() && recovered[3].is_none())
                     .then_some("未保存の切断側で材軸ねじりがないことを確認できません")
             });
             let weak_shear_disagreement = saved.is_some_and(|saved| {
-                saved[2].is_finite()
-                    && recovered[2].is_finite()
-                    && (saved[2] == 0.0) != (recovered[2] == 0.0)
+                saved[2]
+                    .zip(recovered[2])
+                    .is_some_and(|(saved, recovered)| (saved == 0.0) != (recovered == 0.0))
             });
             let scope = StaticColumnSectionCheck {
                 zero_shear_limit,
@@ -307,12 +307,7 @@ pub(super) fn check(
                 },
                 issue,
             );
-            if let Some(saved) = saved.filter(|saved| {
-                saved
-                    .iter()
-                    .zip(recovered)
-                    .any(|(s, r)| *s != r && (s.is_finite() || r.is_finite()))
-            }) {
+            if let Some(saved) = saved.filter(|saved| *saved != recovered) {
                 for outcome in check_section(
                     xi,
                     x_mm,
@@ -392,9 +387,16 @@ pub(super) fn check(
             continue;
         }
         outcomes.extend(
-            check_section(xi, xi * ctx.length, force, "", section_scope, None)
-                .into_iter()
-                .map(|outcome| (elem.id, xi, outcome)),
+            check_section(
+                xi,
+                xi * ctx.length,
+                crate::available_components(force),
+                "",
+                section_scope,
+                None,
+            )
+            .into_iter()
+            .map(|outcome| (elem.id, xi, outcome)),
         );
     }
     for section in sections {
@@ -534,7 +536,12 @@ fn includes_formula(other: &CheckComponent, component: &CheckComponent) -> bool 
             || other.detail.contains(SAME_POINT_SHEAR_FORMULA))
 }
 
-fn covers_check(other: &CheckResult, other_qy_n: f64, check: &CheckResult, qy_n: f64) -> bool {
+fn covers_check(
+    other: &CheckResult,
+    other_qy_n: Option<f64>,
+    check: &CheckResult,
+    qy_n: Option<f64>,
+) -> bool {
     !check.components.is_empty()
         && check.components.iter().all(|component| {
             other.components.iter().any(|other| {
@@ -542,7 +549,10 @@ fn covers_check(other: &CheckResult, other_qy_n: f64, check: &CheckResult, qy_n:
                     && other.ratio.is_finite()
                     && component.ratio >= 0.0
                     && other.ratio >= component.ratio
-                    && (component.kind != CheckKind::Shear || other_qy_n.abs() >= qy_n.abs())
+                    && (component.kind != CheckKind::Shear
+                        || other_qy_n
+                            .zip(qy_n)
+                            .is_some_and(|(other, qy)| other.abs() >= qy.abs()))
             })
         })
 }
@@ -550,8 +560,8 @@ fn covers_check(other: &CheckResult, other_qy_n: f64, check: &CheckResult, qy_n:
 fn add_saved_check(
     recovered: &mut Vec<CheckOutcome>,
     mut outcome: CheckOutcome,
-    recovered_qy_n: f64,
-    saved_qy_n: f64,
+    recovered_qy_n: Option<f64>,
+    saved_qy_n: Option<f64>,
 ) {
     const SAVED_CUT: &str = "。同じ切断面の保存断面力による照査";
     let mut replacement = None;
@@ -608,22 +618,28 @@ fn add_saved_check(
 fn section_applicability_difference(
     sec: &Section,
     mat: &Material,
-    saved: [f64; 6],
-    recovered: [f64; 6],
+    saved: [Option<f64>; 6],
+    recovered: [Option<f64>; 6],
 ) -> Option<String> {
-    let biaxial_tension = |f: [f64; 6]| f[0] > 0.0 && f[4] != 0.0 && f[5] != 0.0;
+    let biaxial_tension = |f: [Option<f64>; 6]| {
+        f[0].is_some_and(|n| n > 0.0)
+            && f[4].is_some_and(|my| my != 0.0)
+            && f[5].is_some_and(|mz| mz != 0.0)
+    };
     let known = |indices: &[usize]| {
         indices
             .iter()
-            .all(|&i| saved[i].is_finite() && recovered[i].is_finite())
+            .all(|&i| saved[i].is_some() && recovered[i].is_some())
     };
     for (differs, condition) in [
         (
-            known(&[3]) && (saved[3] == 0.0) != (recovered[3] == 0.0),
+            known(&[3]) && (saved[3] == Some(0.0)) != (recovered[3] == Some(0.0)),
             "材軸ねじりの有無",
         ),
         (
-            known(&[0]) && (saved[0] < 0.0) != (recovered[0] < 0.0),
+            saved[0]
+                .zip(recovered[0])
+                .is_some_and(|(saved, recovered)| (saved < 0.0) != (recovered < 0.0)),
             "圧縮軸力の有無",
         ),
         (
@@ -639,10 +655,13 @@ fn section_applicability_difference(
         return None;
     }
     let limitation = |force| {
-        let f = MemberForcesAt::from_local(0.0, force);
-        (f.mx == 0.0 && (f.n < 0.0 || f.my != 0.0 || f.mz != 0.0))
-            .then(|| check_symmetric_h_plate_slenderness(&f, sec, mat).err())
-            .flatten()
+        let f = MemberForcesAt::from_available(0.0, force);
+        (f.mx == Some(0.0)
+            && (f.n.is_some_and(|n| n < 0.0)
+                || f.my.is_some_and(|my| my != 0.0)
+                || f.mz.is_some_and(|mz| mz != 0.0)))
+        .then(|| check_symmetric_h_plate_slenderness(&f, sec, mat).err())
+        .flatten()
     };
     let reason = match (limitation(saved), limitation(recovered)) {
         (Some(reason), None) => format!("保存値: {reason}"),

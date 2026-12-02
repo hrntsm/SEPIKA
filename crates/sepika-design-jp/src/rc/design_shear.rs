@@ -5,17 +5,17 @@ use crate::{DesignCtx, QdMethod, SeismicQd};
 pub(crate) fn shear_demand_without_main_rebar(
     ctx: &DesignCtx,
     pos: f64,
-    q_signed: f64,
+    q_signed: Option<f64>,
     q_index: usize,
 ) -> Option<f64> {
     let Some(qd) = &ctx.seismic_qd else {
-        return q_signed.is_finite().then_some(q_signed.abs());
+        return q_signed.map(f64::abs);
     };
     if qd.method != QdMethod::Qd2 {
         return None;
     }
     let (_, forces) = qd.long_at.iter().find(|(p, _)| (p - pos).abs() < 1e-6)?;
-    let demand = qd2(forces[q_index], q_signed, qd.n_factor);
+    let demand = qd2(forces[q_index]?, q_signed?, qd.n_factor);
     demand.is_finite().then_some(demand)
 }
 
@@ -25,7 +25,7 @@ pub(crate) fn gravity_component(qd: &SeismicQd, pos: f64, index: usize) -> Optio
     }
     let mut records = qd.long_at.iter().filter(|(p, _)| *p == pos);
     let value = records.next()?.1[index];
-    (records.next().is_none() && value.is_finite()).then_some(value)
+    records.next().is_none().then_some(value).flatten()
 }
 
 pub(crate) fn gravity_shear_reason(index: usize) -> &'static str {
@@ -48,7 +48,7 @@ pub(crate) fn column_qd2_reference_issue(
 pub(crate) fn column_design_shear(
     qd: &SeismicQd,
     pos: f64,
-    q_signed: f64,
+    q_signed: Option<f64>,
     index: usize,
     sum_mu: f64,
 ) -> Result<f64, &'static str> {
@@ -62,7 +62,7 @@ pub(crate) fn column_design_shear(
 pub(super) fn column_design_shear_with_confirmed_mechanism(
     qd: &SeismicQd,
     pos: f64,
-    q_signed: f64,
+    q_signed: Option<f64>,
     index: usize,
     sum_mu: f64,
 ) -> Result<f64, &'static str> {
@@ -77,7 +77,8 @@ pub(super) fn column_design_shear_with_confirmed_mechanism(
     Ok(qd1.min(qd2))
 }
 
-fn column_qd2(ql: f64, q_signed: f64, factor: f64) -> Result<f64, &'static str> {
+fn column_qd2(ql: f64, q_signed: Option<f64>, factor: f64) -> Result<f64, &'static str> {
+    let q_signed = q_signed.ok_or("QD2に必要な検定位置のせん断力が欠落しています")?;
     if !factor.is_finite() || factor < 1.5 {
         return Err("QD2用の水平荷重時せん断力の割増係数は有限で1.5以上が必要です");
     }
@@ -104,7 +105,7 @@ fn mechanism_shear(qd: &SeismicQd, sum_mu: f64) -> Option<f64> {
 pub(super) fn beam_design_shear(
     qd: &SeismicQd,
     pos: f64,
-    q_signed: f64,
+    q_signed: Option<f64>,
     mechanism_issue: Option<&str>,
     exact_station: bool,
     sum_my_nmm: impl FnOnce() -> Result<f64, String>,
@@ -119,12 +120,12 @@ pub(super) fn beam_design_shear(
                 (p - pos).abs() < 1e-6
             }
         })
-        .map(|(_, forces)| forces[1])
-        .filter(|q| q.is_finite());
+        .and_then(|(_, forces)| forces[1]);
     let qd2 = |ql_signed| {
         if !qd.n_factor.is_finite() || qd.n_factor < 1.5 {
             return Err("QD2用の水平荷重時せん断力の割増係数は有限で1.5以上が必要です");
         }
+        let q_signed = q_signed.ok_or("QD2に必要な検定位置のQyが欠落しています")?;
         let demand_n = qd2(ql_signed, q_signed, qd.n_factor);
         demand_n
             .is_finite()
@@ -187,22 +188,20 @@ fn qd2(ql_signed: f64, q_signed: f64, n_factor: f64) -> f64 {
 pub(crate) fn legacy_column_design_shear(
     ctx: &DesignCtx,
     pos: f64,
-    q_signed: f64,
+    q_signed: Option<f64>,
     q_index: usize,
     sum_mu: f64,
-) -> f64 {
+) -> Option<f64> {
     let Some(qd) = &ctx.seismic_qd else {
-        return q_signed.abs();
+        return q_signed.map(f64::abs);
     };
-    let Some(ql_signed) = qd
-        .long_at
-        .iter()
-        .find(|(p, _)| (p - pos).abs() < 1e-6)
-        .map(|(_, f)| f[q_index])
-    else {
-        return q_signed.abs();
+    let Some((_, components)) = qd.long_at.iter().find(|(p, _)| (p - pos).abs() < 1e-6) else {
+        return q_signed.map(f64::abs);
     };
-    let qd2 = qd2(ql_signed, q_signed, qd.n_factor);
-    let qd1 = mechanism_shear(qd, sum_mu).unwrap_or(f64::INFINITY);
-    qd.method.resolve(qd1, qd2)
+    let qd1 = mechanism_shear(qd, sum_mu);
+    if qd.method == QdMethod::Qd1 {
+        return qd1;
+    }
+    let qd2 = qd2(components[q_index]?, q_signed?, qd.n_factor);
+    Some(qd1.map_or(qd2, |qd1| qd.method.resolve(qd1, qd2)))
 }

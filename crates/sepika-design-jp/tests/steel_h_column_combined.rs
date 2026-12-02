@@ -9,15 +9,25 @@ use sepika_design_jp::{
 #[path = "fixtures/steel_h_column_combined_model.rs"]
 mod input;
 
-const ISSUE_FORCES: MemberForcesAt = MemberForcesAt {
-    pos: 0.5,
-    n: 77_000.0,
-    qy: 0.0,
-    qz: 365_000.0,
-    mx: 0.0,
-    my: 0.0,
-    mz: 167e6,
-};
+fn with_forces<const N: usize>(
+    original: &MemberForcesAt,
+    pos: f64,
+    changes: [(usize, f64); N],
+) -> MemberForcesAt {
+    let mut values = original.components();
+    for (index, force) in changes {
+        values[index] = force.is_finite().then_some(force);
+    }
+    MemberForcesAt::from_components(pos, values).unwrap()
+}
+
+fn section_forces(pos: f64, values: [f64; 6]) -> MemberForcesAt {
+    MemberForcesAt::from_components(pos, values.map(|v| v.is_finite().then_some(v))).unwrap()
+}
+
+fn issue_forces() -> MemberForcesAt {
+    section_forces(0.5, [77_000.0, 0.0, 365_000.0, 0.0, 0.0, 167e6])
+}
 
 const UNAVAILABLE: &str = "フランジ内の設計用公称応力度の分布を規準から確定できず";
 
@@ -63,12 +73,11 @@ fn issue_1484_uses_the_larger_of_tension_and_lateral_buckling_checks() {
             ],
         ),
     ] {
-        let forces = MemberForcesAt {
-            n,
-            mz,
-            qz: 0.0,
-            ..ISSUE_FORCES
-        };
+        let forces = with_forces(
+            &issue_forces(),
+            issue_forces().position(),
+            [(0, n), (5, mz), (2, 0.0)],
+        );
         let outcome = check(
             &model,
             &model.sections[0],
@@ -108,11 +117,11 @@ fn issue_1912_gates_both_full_section_ratios_on_the_compressed_web() {
     let model = issue_model();
     let section = rolled_h(200.0, 2.0, 0.0);
     for sign in [1.0, -1.0] {
-        let forces = MemberForcesAt {
-            mz: sign * 100e6,
-            qz: 0.0,
-            ..ISSUE_FORCES
-        };
+        let forces = with_forces(
+            &issue_forces(),
+            issue_forces().position(),
+            [(5, sign * 100e6), (2, 0.0)],
+        );
         let outcome = check(
             &model,
             &section,
@@ -158,12 +167,15 @@ fn a_slender_plate_is_checked_only_if_it_has_compression() {
         (&flange_slender, 25.0, "下フランジ b/t=19.2308"),
     ] {
         for (offset_mpa, has_compression) in [(-0.125, true), (0.0, false), (0.125, false)] {
-            let forces = MemberForcesAt {
-                n: section.area * (boundary_stress_mpa + offset_mpa),
-                mz: -section.iy / 8.0,
-                qz: 0.0,
-                ..ISSUE_FORCES
-            };
+            let forces = with_forces(
+                &issue_forces(),
+                issue_forces().position(),
+                [
+                    (0, section.area * (boundary_stress_mpa + offset_mpa)),
+                    (5, -section.iy / 8.0),
+                    (2, 0.0),
+                ],
+            );
             let outcome = check(
                 &model,
                 section,
@@ -193,11 +205,11 @@ fn fillet_radius_changes_the_web_width_used_in_design() {
         root_r: Some(0.0),
     }
     .to_section(SectionId(0), "溶接組立H形鋼".into());
-    let forces = MemberForcesAt {
-        mz: 100e6,
-        qz: 0.0,
-        ..ISSUE_FORCES
-    };
+    let forces = with_forces(
+        &issue_forces(),
+        issue_forces().position(),
+        [(5, 100e6), (2, 0.0)],
+    );
     // 圧延材はフィレット先端間342 mm、溶接組立材は内法374 mm。
     let rolled_result = check(
         &model,
@@ -224,11 +236,11 @@ fn a_rolled_section_with_supplied_properties_can_use_the_web_clear_depth() {
         unreachable!()
     };
     *root_r = None;
-    let forces = MemberForcesAt {
-        mz: 100e6,
-        qz: 0.0,
-        ..ISSUE_FORCES
-    };
+    let forces = with_forces(
+        &issue_forces(),
+        issue_forces().position(),
+        [(5, 100e6), (2, 0.0)],
+    );
     let outcome = check(
         &model,
         &section,
@@ -282,11 +294,11 @@ fn a_rolled_section_with_supplied_properties_can_use_the_web_clear_depth() {
 fn inconsistent_shape_derived_properties_cannot_establish_plate_compression() {
     let model = issue_model();
     let section = rolled_h(200.0, 8.0, 16.0);
-    let forces = MemberForcesAt {
-        mz: 100e6,
-        qz: 0.0,
-        ..ISSUE_FORCES
-    };
+    let forces = with_forces(
+        &issue_forces(),
+        issue_forces().position(),
+        [(5, 100e6), (2, 0.0)],
+    );
     for (area_factor, iy_factor) in [(1.01, 1.0), (1.0, 1.01)] {
         let mut section = section.clone();
         section.area *= area_factor;
@@ -315,11 +327,11 @@ fn slenderness_uses_each_plates_actual_thickness_to_select_f() {
         root_r: Some(0.0),
     }
     .to_section(SectionId(0), "溶接組立H形鋼".into());
-    let forces = MemberForcesAt {
-        mz: 100e6,
-        qz: 0.0,
-        ..ISSUE_FORCES
-    };
+    let forces = with_forces(
+        &issue_forces(),
+        issue_forces().position(),
+        [(5, 100e6), (2, 0.0)],
+    );
     let outcome = check(
         &model,
         &section,
@@ -336,13 +348,11 @@ fn slenderness_uses_each_plates_actual_thickness_to_select_f() {
 fn slender_plates_leave_independent_failures_and_unavailability_visible() {
     let model = issue_model();
     let section = rolled_h(200.0, 2.0, 0.0);
-    let forces = MemberForcesAt {
-        n: 1_500_000.0,
-        mz: 400e6,
-        qy: 200_000.0,
-        qz: 0.0,
-        ..ISSUE_FORCES
-    };
+    let forces = with_forces(
+        &issue_forces(),
+        issue_forces().position(),
+        [(0, 1_500_000.0), (5, 400e6), (1, 200_000.0), (2, 0.0)],
+    );
     let mut ctx = column_context(&model, LoadTerm::Short);
     ctx.column_lateral_buckling_length = Some(Err("実材端の横座屈支点が未確認です"));
     let outcomes: Vec<_> = SteelDesign
@@ -363,12 +373,11 @@ fn a_supplied_full_section_area_retains_the_independent_axial_failure() {
     let mut section = rolled_h(200.0, 2.0, 0.0);
     section.property_basis.area = PropertyBasis::Supplied;
     section.area = 5950.0;
-    let forces = MemberForcesAt {
-        n: 1_500_000.0,
-        mz: 400e6,
-        qz: 0.0,
-        ..ISSUE_FORCES
-    };
+    let forces = with_forces(
+        &issue_forces(),
+        issue_forces().position(),
+        [(0, 1_500_000.0), (5, 400e6), (2, 0.0)],
+    );
     let ctx = column_context(&model, LoadTerm::Short);
     let outcomes: Vec<_> = SteelDesign
         .check_outcomes(&forces, &section, &model.materials[0], &ctx)
@@ -401,12 +410,11 @@ fn issue_1931_applies_the_web_limit_for_each_loading() {
         (&intermediate, -600_000.0, 100e6, Some("上限 47.2567")),
         (compact, -800_000.0, 20e6, None),
     ] {
-        let forces = MemberForcesAt {
-            n,
-            mz,
-            qz: 0.0,
-            ..ISSUE_FORCES
-        };
+        let forces = with_forces(
+            &issue_forces(),
+            issue_forces().position(),
+            [(0, n), (5, mz), (2, 0.0)],
+        );
         let outcome = check(
             &model,
             section,
@@ -440,12 +448,11 @@ fn issue_1931_checks_the_flange_that_can_be_in_compression() {
         (-77_000.0, 0.0, "上下フランジ"),
         (-77_000.0, -100e6, "上下フランジ"),
     ] {
-        let forces = MemberForcesAt {
-            n,
-            mz,
-            qz: 0.0,
-            ..ISSUE_FORCES
-        };
+        let forces = with_forces(
+            &issue_forces(),
+            issue_forces().position(),
+            [(0, n), (5, mz), (2, 0.0)],
+        );
         let outcome = check(
             &model,
             &section,
@@ -475,12 +482,11 @@ fn omitted_radius_uses_the_same_compression_limit_as_explicit_zero() {
         unreachable!()
     };
     *root_r = None;
-    let forces = MemberForcesAt {
-        n: -77_000.0,
-        mz: 100e6,
-        qz: 0.0,
-        ..ISSUE_FORCES
-    };
+    let forces = with_forces(
+        &issue_forces(),
+        issue_forces().position(),
+        [(0, -77_000.0), (5, 100e6), (2, 0.0)],
+    );
     let known = check(
         &model,
         &with_fillet,
@@ -511,7 +517,7 @@ fn omitted_radius_uses_the_same_compression_limit_as_explicit_zero() {
     let pure_bending = check(
         &model,
         &unknown,
-        &MemberForcesAt { n: 0.0, ..forces },
+        &with_forces(&forces, forces.position(), [(0, 0.0)]),
         LoadTerm::Short,
         MemberKind::Column,
     );
@@ -526,13 +532,11 @@ fn issue_1931_preserves_independent_compression_and_web_shear_failures() {
     ctx.lk_z = Some(7_000.0);
     for mz in [0.0, 100e6] {
         // N/A=134.5 N/mm² は短期材料許容上限235以下だが、弱軸座屈を考慮したfcを超える。
-        let forces = MemberForcesAt {
-            n: -800_000.0,
-            mz,
-            qy: 200_000.0,
-            qz: 0.0,
-            ..ISSUE_FORCES
-        };
+        let forces = with_forces(
+            &issue_forces(),
+            issue_forces().position(),
+            [(0, -800_000.0), (5, mz), (1, 200_000.0), (2, 0.0)],
+        );
         let outcomes: Vec<_> = SteelDesign
             .check_outcomes(&forces, &section, &model.materials[0], &ctx)
             .collect();
@@ -554,12 +558,11 @@ fn issue_1931_keeps_the_statutory_slenderness_failure() {
     let section = rolled_h(200.0, 2.0, 0.0);
     let mut ctx = column_context(&model, LoadTerm::Short);
     ctx.lk_z = Some(20_000.0);
-    let forces = MemberForcesAt {
-        n: -77_000.0,
-        mz: 100e6,
-        qz: 0.0,
-        ..ISSUE_FORCES
-    };
+    let forces = with_forces(
+        &issue_forces(),
+        issue_forces().position(),
+        [(0, -77_000.0), (5, 100e6), (2, 0.0)],
+    );
     let outcomes: Vec<_> = SteelDesign
         .check_outcomes(&forces, &section, &model.materials[0], &ctx)
         .collect();
@@ -577,12 +580,11 @@ fn issue_1931_keeps_an_independent_material_failure_if_buckling_length_is_unknow
     let section = rolled_h(200.0, 2.0, 0.0);
     let mut ctx = column_context(&model, LoadTerm::Short);
     ctx.lk_z = Some(f64::NAN);
-    let forces = MemberForcesAt {
-        n: -1_500_000.0,
-        mz: 100e6,
-        qz: 0.0,
-        ..ISSUE_FORCES
-    };
+    let forces = with_forces(
+        &issue_forces(),
+        issue_forces().position(),
+        [(0, -1_500_000.0), (5, 100e6), (2, 0.0)],
+    );
     let outcomes: Vec<_> = SteelDesign
         .check_outcomes(&forces, &section, &model.materials[0], &ctx)
         .collect();
@@ -594,13 +596,13 @@ fn issue_1931_keeps_an_independent_material_failure_if_buckling_length_is_unknow
     );
 }
 
-const WEAK_BENDING_ONLY: MemberForcesAt = MemberForcesAt {
-    n: 0.0,
-    qz: 0.0,
-    my: 2e6,
-    mz: 0.0,
-    ..ISSUE_FORCES
-};
+fn weak_bending_only() -> MemberForcesAt {
+    with_forces(
+        &issue_forces(),
+        issue_forces().position(),
+        [(0, 0.0), (2, 0.0), (4, 2e6), (5, 0.0)],
+    )
+}
 
 fn symmetric_h(width: f64, tw: f64, tf: f64, omit_radius: bool) -> Section {
     SectionShape::SteelH {
@@ -622,10 +624,11 @@ fn issue_1943_pure_weak_bending_checks_only_the_compressed_flange_outstands() {
     let model = issue_model();
     for built in [false, true] {
         for (my, compressed, tension) in [(2e6, "−", "＋"), (-2e6, "＋", "−")] {
-            let forces = MemberForcesAt {
-                my,
-                ..WEAK_BENDING_ONLY
-            };
+            let forces = with_forces(
+                &weak_bending_only(),
+                weak_bending_only().position(),
+                [(4, my)],
+            );
             let thin = symmetric_h(200.0, 8.0, 4.0, built);
             let outcome = weak_bending_check(&model, &thin, &forces);
             assert!(
@@ -701,7 +704,7 @@ fn issue_1943_includes_the_flange_width_to_thickness_limit() {
     // tf=8 mm に対して幅250.4602741677215 mmで b/t=15.653767135482594。
     for (width, within_limit) in [(250.460_274_167_721_5, true), (250.461, false)] {
         let section = symmetric_h(width, 8.0, 8.0, false);
-        let outcome = weak_bending_check(&model, &section, &WEAK_BENDING_ONLY);
+        let outcome = weak_bending_check(&model, &section, &weak_bending_only());
         if within_limit {
             assert!(matches!(outcome, CheckOutcome::Checked(result) if result.ok()));
         } else {
@@ -721,32 +724,32 @@ fn issue_1943_keeps_weak_and_nonfinite_shear_reasons_at_an_early_exit() {
         (f64::NAN, 1_000.0, true, true),
         (0.0, f64::INFINITY, false, true),
     ] {
-        let forces = MemberForcesAt {
-            qy,
-            qz,
-            ..WEAK_BENDING_ONLY
-        };
+        let forces = with_forces(
+            &weak_bending_only(),
+            weak_bending_only().position(),
+            [(1, qy), (2, qz)],
+        );
         let outcome = weak_bending_check(&model, &section, &forces);
         assert!(
             matches!(&outcome, CheckOutcome::Skipped { reason }
                 if reason.contains("局部座屈")
                 && reason.contains("弱軸せん断力Qzの照査条件を確定できません") == weak_unconfirmed
-                && reason.contains("せん断力が非有限です") == nonfinite),
+                && reason.contains("せん断力が欠落しています") == nonfinite),
             "{outcome:?}"
         );
     }
     let biaxial = weak_bending_check(
         &model,
         &section,
-        &MemberForcesAt {
-            mz: 1e6,
-            qz: f64::NAN,
-            ..WEAK_BENDING_ONLY
-        },
+        &with_forces(
+            &weak_bending_only(),
+            weak_bending_only().position(),
+            [(5, 1e6), (2, f64::NAN)],
+        ),
     );
     assert!(
         matches!(&biaxial, CheckOutcome::Skipped { reason }
-        if reason.contains("局部座屈") && reason.contains("せん断力が非有限です")
+        if reason.contains("局部座屈") && reason.contains("せん断力が欠落しています")
         && !reason.contains("同時に作用")),
         "{biaxial:?}"
     );
@@ -755,11 +758,11 @@ fn issue_1943_keeps_weak_and_nonfinite_shear_reasons_at_an_early_exit() {
     let outcome = weak_bending_check(
         &model,
         &compact,
-        &MemberForcesAt {
-            n: -1_000.0,
-            qz: 1_000.0,
-            ..WEAK_BENDING_ONLY
-        },
+        &with_forces(
+            &weak_bending_only(),
+            weak_bending_only().position(),
+            [(0, -1_000.0), (2, 1_000.0)],
+        ),
     );
     assert!(
         matches!(&outcome, CheckOutcome::Skipped { reason }
@@ -782,12 +785,11 @@ fn issue_1943_biaxial_flange_compression_uses_both_signs_and_the_plate_midplane(
     ] {
         for (my, side) in [(673_722.666_666_666_6, "−"), (-673_722.666_666_666_6, "＋")] {
             for (n, compressed) in [(156_024.0, true), (156_812.0, false), (157_600.0, false)] {
-                let forces = MemberForcesAt {
-                    n,
-                    my,
-                    mz,
-                    ..WEAK_BENDING_ONLY
-                };
+                let forces = with_forces(
+                    &weak_bending_only(),
+                    weak_bending_only().position(),
+                    [(0, n), (4, my), (5, mz)],
+                );
                 let outcome = weak_bending_check(&model, &section, &forces);
                 if compressed {
                     let CheckOutcome::Skipped { reason } = outcome else {
@@ -811,11 +813,11 @@ fn issue_1943_biaxial_flange_compression_uses_both_signs_and_the_plate_midplane(
         }
     }
     // 強軸曲げで圧縮となる上フランジは支持側が圧縮なので、片方の自由縁が引張でも両突出部が対象。
-    let forces = MemberForcesAt {
-        my: 673_722.666_666_666_6,
-        mz: 7_685_301.333_333_333,
-        ..WEAK_BENDING_ONLY
-    };
+    let forces = with_forces(
+        &weak_bending_only(),
+        weak_bending_only().position(),
+        [(4, 673_722.666_666_666_6), (5, 7_685_301.333_333_333)],
+    );
     let outcome = weak_bending_check(&model, &section, &forces);
     assert!(
         matches!(&outcome, CheckOutcome::Skipped { reason }
@@ -840,11 +842,11 @@ fn issue_1943_web_limit_depends_on_in_plane_axial_force_and_strong_bending() {
             (70_656.0, 9_154_210.666_666_666, true),
             (71_024.0, -9_154_210.666_666_666, false),
         ] {
-            let forces = MemberForcesAt {
-                n,
-                mz,
-                ..WEAK_BENDING_ONLY
-            };
+            let forces = with_forces(
+                &weak_bending_only(),
+                weak_bending_only().position(),
+                [(0, n), (5, mz)],
+            );
             let outcome = weak_bending_check(&model, &section, &forces);
             if compressed {
                 assert!(
@@ -861,10 +863,11 @@ fn issue_1943_web_limit_depends_on_in_plane_axial_force_and_strong_bending() {
             }
         }
         let thicker_web = symmetric_h(200.0, 9.0, 7.0, built);
-        let forces = MemberForcesAt {
-            mz: 9_154_210.666_666_666,
-            ..WEAK_BENDING_ONLY
-        };
+        let forces = with_forces(
+            &weak_bending_only(),
+            weak_bending_only().position(),
+            [(5, 9_154_210.666_666_666)],
+        );
         let outcome = weak_bending_check(&model, &thicker_web, &forces);
         assert!(
             matches!(&outcome, CheckOutcome::Checked(result) if result.ok()),
@@ -894,16 +897,13 @@ fn issue_1943_unconfirmed_compression_cannot_use_full_section_bending() {
             2e6,
             "全断面性能を確定できません",
         ),
-        (
-            section,
-            f64::NAN,
-            "フランジの合成面内応力度を有限値で算定できません",
-        ),
+        (section, f64::NAN, "曲げMy・Mzが欠落しています"),
     ] {
-        let forces = MemberForcesAt {
-            my,
-            ..WEAK_BENDING_ONLY
-        };
+        let forces = with_forces(
+            &weak_bending_only(),
+            weak_bending_only().position(),
+            [(4, my)],
+        );
         let outcome = weak_bending_check(&model, &section, &forces);
         assert!(
             matches!(&outcome, CheckOutcome::Skipped { reason } if reason.contains(reason_text)),
@@ -924,13 +924,11 @@ fn issue_1943_unchecked_axial_bending_retains_independent_failures() {
         (-1000.0, 20_000.0, CheckKind::Provision),
     ] {
         ctx.lk_z = Some(lk_z);
-        let forces = MemberForcesAt {
-            n,
-            my: 45e6,
-            mz: 1e6,
-            qy: 500_000.0,
-            ..WEAK_BENDING_ONLY
-        };
+        let forces = with_forces(
+            &weak_bending_only(),
+            weak_bending_only().position(),
+            [(0, n), (4, 45e6), (5, 1e6), (1, 500_000.0)],
+        );
         let outcomes: Vec<_> = SteelDesign
             .check_outcomes(&forces, &section, &model.materials[0], &ctx)
             .collect();
@@ -960,10 +958,11 @@ fn issue_1943_unconfirmed_section_properties_cannot_establish_compression_or_sle
     let model = issue_model();
     let section = symmetric_h(200.0, 8.0, 7.0, false);
     let ctx = column_context(&model, LoadTerm::Short);
-    let forces = MemberForcesAt {
-        n: -500_000.0,
-        ..WEAK_BENDING_ONLY
-    };
+    let forces = with_forces(
+        &weak_bending_only(),
+        weak_bending_only().position(),
+        [(0, -500_000.0)],
+    );
     let check = |section: &Section| {
         SteelDesign
             .check_outcomes(&forces, section, &model.materials[0], &ctx)
@@ -1022,11 +1021,11 @@ fn issue_1943_unconfirmed_inertia_preserves_only_independent_material_and_web_sh
     let mut section = symmetric_h(200.0, 8.0, 7.0, false);
     section.iy /= 16.0;
     section.iz /= 16.0;
-    let forces = MemberForcesAt {
-        n: -1_600_000.0,
-        qy: 500_000.0,
-        ..WEAK_BENDING_ONLY
-    };
+    let forces = with_forces(
+        &weak_bending_only(),
+        weak_bending_only().position(),
+        [(0, -1_600_000.0), (1, 500_000.0)],
+    );
     let outcomes = SteelDesign
         .check_outcomes(
             &forces,
@@ -1121,10 +1120,11 @@ fn issue_1943_partial_slenderness_can_prove_a_statutory_limit_or_axial_failure()
             lk_z: Some(lz),
             ..column_context(&model, LoadTerm::Short)
         };
-        let forces = MemberForcesAt {
-            n: axial_n,
-            ..WEAK_BENDING_ONLY
-        };
+        let forces = with_forces(
+            &weak_bending_only(),
+            weak_bending_only().position(),
+            [(0, axial_n)],
+        );
         let outcomes = SteelDesign
             .check_outcomes(&forces, section, &model.materials[0], &ctx)
             .collect::<Vec<_>>();
@@ -1156,10 +1156,11 @@ fn issue_1943_partial_compression_limit_includes_the_right_hand_transition_value
     };
     // λはΛの直前。短期fcは左側97.6154 N/mm²付近、右側の上限は97.6425 N/mm²。
     for (n, failure_is_proven) in [(-574_845.44, false), (-575_257.6, true)] {
-        let forces = MemberForcesAt {
-            n,
-            ..WEAK_BENDING_ONLY
-        };
+        let forces = with_forces(
+            &weak_bending_only(),
+            weak_bending_only().position(),
+            [(0, n)],
+        );
         let outcomes = SteelDesign
             .check_outcomes(&forces, &section, &model.materials[0], &ctx)
             .collect::<Vec<_>>();
@@ -1187,11 +1188,11 @@ fn issue_1943_invalid_young_modulus_cannot_remove_an_independent_axial_failure()
         iz: section.iz / 16.0,
         ..section.clone()
     };
-    let forces = MemberForcesAt {
-        n: -1_600_000.0,
-        qy: 500_000.0,
-        ..WEAK_BENDING_ONLY
-    };
+    let forces = with_forces(
+        &weak_bending_only(),
+        weak_bending_only().position(),
+        [(0, -1_600_000.0), (1, 500_000.0)],
+    );
     for (sec, young, unresolved_reason) in [
         (&unresolved_weak, 0.0, "有効細長比"),
         (&section, f64::NAN, "幅厚比または限界値"),
@@ -1218,7 +1219,11 @@ fn issue_1943_invalid_young_modulus_cannot_remove_an_independent_axial_failure()
 }
 
 fn issue_model() -> Model {
-    input::cantilever(ISSUE_FORCES.n, ISSUE_FORCES.mz, ISSUE_FORCES.qz)
+    input::cantilever(
+        issue_forces().components()[0].unwrap(),
+        issue_forces().components()[5].unwrap(),
+        issue_forces().components()[2].unwrap(),
+    )
 }
 
 fn column_context(model: &Model, term: LoadTerm) -> DesignCtx {
@@ -1269,12 +1274,11 @@ fn other_tension_cases_keep_their_ratios_without_reporting_the_strong_axis_formu
         (3e6, 0.0, 0.113_579_520_415_849_69),
         (f64::MIN_POSITIVE, 215e6, 1.013_265_282_335_793),
     ] {
-        let forces = MemberForcesAt {
-            my,
-            mz,
-            qz: 0.0,
-            ..ISSUE_FORCES
-        };
+        let forces = with_forces(
+            &issue_forces(),
+            issue_forces().position(),
+            [(4, my), (5, mz), (2, 0.0)],
+        );
         let outcome = check(
             &model,
             &model.sections[0],
@@ -1297,11 +1301,11 @@ fn other_tension_cases_keep_their_ratios_without_reporting_the_strong_axis_formu
 #[test]
 fn tension_and_strong_bending_keep_lateral_support_limits() {
     let model = issue_model();
-    let forces = MemberForcesAt {
-        mz: 215e6,
-        qz: 0.0,
-        ..ISSUE_FORCES
-    };
+    let forces = with_forces(
+        &issue_forces(),
+        issue_forces().position(),
+        [(5, 215e6), (2, 0.0)],
+    );
     let mut ctx = column_context(&model, LoadTerm::Short);
     let support_reason = "横座屈長さは未算定です";
     ctx.column_lateral_buckling_length = Some(Err(support_reason));
@@ -1309,10 +1313,7 @@ fn tension_and_strong_bending_keep_lateral_support_limits() {
     assert!(matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains(support_reason)));
 
     let outcome = SteelDesign.check(
-        &MemberForcesAt {
-            mz: 300e6,
-            ..forces
-        },
+        &with_forces(&forces, forces.position(), [(5, 300e6)]),
         &model.sections[0],
         &model.materials[0],
         &ctx,
@@ -1354,14 +1355,11 @@ fn simultaneous_strong_bending_and_weak_shear_leave_combination_unchecked_for_h_
                     (200_000.0, -365_000.0, 3e6, -50e6),
                     (0.0, f64::MIN_POSITIVE, 0.0, 50e6),
                 ] {
-                    let forces = MemberForcesAt {
-                        n,
-                        qy,
-                        qz,
-                        my,
-                        mz,
-                        ..ISSUE_FORCES
-                    };
+                    let forces = with_forces(
+                        &issue_forces(),
+                        issue_forces().position(),
+                        [(0, n), (1, qy), (2, qz), (4, my), (5, mz)],
+                    );
                     let outcome = check(&model, section, &forces, term, MemberKind::Column);
                     assert!(
                         matches!(&outcome, CheckOutcome::Skipped { reason }
@@ -1389,11 +1387,11 @@ fn compression_and_zero_axial_counterexamples_stay_unchecked() {
         ),
         (0.0, 177e6, 177e6 / 1148243.413333333 / 192.38541862520228),
     ] {
-        let forces = MemberForcesAt {
-            n,
-            mz,
-            ..ISSUE_FORCES
-        };
+        let forces = with_forces(
+            &issue_forces(),
+            issue_forces().position(),
+            [(0, n), (5, mz)],
+        );
         let outcome = check(
             &model,
             section,
@@ -1408,7 +1406,7 @@ fn compression_and_zero_axial_counterexamples_stay_unchecked() {
         let axial_only = check(
             &model,
             section,
-            &MemberForcesAt { qz: 0.0, ..forces },
+            &with_forces(&forces, forces.position(), [(2, 0.0)]),
             LoadTerm::Short,
             MemberKind::Column,
         );
@@ -1427,11 +1425,11 @@ fn confirmed_axial_bending_and_slenderness_failures_keep_the_unavailable_reason(
     let model = issue_model();
     let section = &model.sections[0];
     for n in [-77_000.0, 0.0] {
-        let forces = MemberForcesAt {
-            n,
-            mz: 250e6,
-            ..ISSUE_FORCES
-        };
+        let forces = with_forces(
+            &issue_forces(),
+            issue_forces().position(),
+            [(0, n), (5, 250e6)],
+        );
         let outcome = check(
             &model,
             section,
@@ -1452,10 +1450,7 @@ fn confirmed_axial_bending_and_slenderness_failures_keep_the_unavailable_reason(
     }
 
     let outcome = SteelDesign.check(
-        &MemberForcesAt {
-            n: -77_000.0,
-            ..ISSUE_FORCES
-        },
+        &with_forces(&issue_forces(), issue_forces().position(), [(0, -77_000.0)]),
         section,
         &model.materials[0],
         &DesignCtx {
@@ -1482,10 +1477,7 @@ fn confirmed_axial_bending_and_slenderness_failures_keep_the_unavailable_reason(
 #[test]
 fn zero_weak_shear_preserves_axial_bending_ratio_in_the_issue_example() {
     let model = issue_model();
-    let forces = MemberForcesAt {
-        qz: -0.0,
-        ..ISSUE_FORCES
-    };
+    let forces = with_forces(&issue_forces(), issue_forces().position(), [(2, -0.0)]);
     let outcome = check(
         &model,
         &model.sections[0],
@@ -1519,34 +1511,30 @@ fn approved_h_checks_and_independent_box_and_brace_checks_remain_available() {
     }
     .to_section(SectionId(0), rolled.name.clone());
     for n in [77_000.0, -77_000.0, 0.0] {
-        let issue_forces = MemberForcesAt { n, ..ISSUE_FORCES };
+        let issue_forces = with_forces(&issue_forces(), issue_forces().position(), [(0, n)]);
         for (section, forces, kind) in [
             (
                 rolled,
-                &MemberForcesAt {
-                    mz: 0.0,
-                    my: 3e6,
-                    qz: 0.0,
-                    ..issue_forces
-                },
+                &with_forces(
+                    &issue_forces,
+                    issue_forces.position(),
+                    [(5, 0.0), (4, 3e6), (2, 0.0)],
+                ),
                 MemberKind::Column,
             ),
             (
                 rolled,
-                &MemberForcesAt {
-                    qz: 0.0,
-                    qy: 50_000.0,
-                    ..issue_forces
-                },
+                &with_forces(
+                    &issue_forces,
+                    issue_forces.position(),
+                    [(2, 0.0), (1, 50_000.0)],
+                ),
                 MemberKind::Column,
             ),
             (rolled, &issue_forces, MemberKind::Brace),
             (
                 &box_section,
-                &MemberForcesAt {
-                    qz: 0.0,
-                    ..issue_forces
-                },
+                &with_forces(&issue_forces, issue_forces.position(), [(2, 0.0)]),
                 MemberKind::Column,
             ),
         ] {
@@ -1556,10 +1544,7 @@ fn approved_h_checks_and_independent_box_and_brace_checks_remain_available() {
         let torsion = check(
             &model,
             rolled,
-            &MemberForcesAt {
-                mx: 1.0,
-                ..issue_forces
-            },
+            &with_forces(&issue_forces, issue_forces.position(), [(3, 1.0)]),
             LoadTerm::Short,
             MemberKind::Column,
         );

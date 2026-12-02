@@ -73,8 +73,8 @@ pub fn frame_point_load_right_forces<'a>(
     frame: &LocalFrame,
     position_mm: f64,
     loads: impl Iterator<Item = (f64, &'a MemberLoad)>,
-    left: [f64; 6],
-) -> Result<Option<[f64; 6]>, &'static str> {
+    left: [Option<f64>; 6],
+) -> Result<Option<[Option<f64>; 6]>, &'static str> {
     strong_bending::point_load_right_forces(frame, position_mm, loads, left)
 }
 

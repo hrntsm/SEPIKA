@@ -40,7 +40,7 @@ pub(super) fn strong_bending_material_failure(
     f_cap_mpa: f64,
 ) -> Option<CheckOutcome> {
     let (sigma_b_mpa, ft_mpa, ratio) =
-        strong_bending_material_excess_at_f(forces.mz, sec, mat, ctx, f_cap_mpa)?;
+        strong_bending_material_excess_at_f(forces.mz?, sec, mat, ctx, f_cap_mpa)?;
     Some(CheckOutcome::Checked(CheckResult {
         basis: "強軸曲げ応力度だけで材料の許容上限を超えるため不適合".into(),
         detail: String::new(),
@@ -60,7 +60,7 @@ fn strong_bending_material_excess_at_f(
     f_mpa: f64,
 ) -> Option<(f64, f64, f64)> {
     let z_mm3 = confirmed_strong_modulus(sec)?;
-    let m_only = MemberForcesAt::from_local(0.0, [0.0, 0.0, 0.0, 0.0, 0.0, mz_nmm]);
+    let m_only = MemberForcesAt::from_local(0.0, [0.0, 0.0, 0.0, 0.0, 0.0, mz_nmm]).ok()?;
     check_symmetric_h_plate_slenderness(&m_only, sec, mat).ok()?;
     let sigma_b_mpa = mz_nmm.abs() / z_mm3;
     let ft_mpa = steel_ft(f_mpa, ctx.term);
@@ -80,7 +80,7 @@ impl ColumnLateralBuckling {
         if ctx.kind != crate::MemberKind::Column || !super::requires_h_section_verification(sec) {
             return Self::OutsideScope;
         }
-        if forces.mz == 0.0 {
+        if forces.mz == Some(0.0) {
             return Self::NoStrongAxisBending;
         }
         match ctx.column_lateral_buckling_length {
@@ -116,6 +116,9 @@ pub(crate) fn check_symmetric_h_plate_slenderness(
     sec: &Section,
     mat: &Material,
 ) -> Result<(), String> {
+    let n = forces.n.ok_or("断面力Nが欠落しています")?;
+    let my = forces.my.ok_or("断面力MYが欠落しています")?;
+    let mz = forces.mz.ok_or("断面力MZが欠落しています")?;
     let shape = sec
         .shape
         .as_ref()
@@ -142,7 +145,7 @@ pub(crate) fn check_symmetric_h_plate_slenderness(
         return Err("局部座屈の幅厚比照査に必要なH形断面の寸法・全断面性能を確定できません".into());
     }
 
-    let (compressed_flanges, compressed_web) = if forces.my != 0.0 {
+    let (compressed_flanges, compressed_web) = if my != 0.0 {
         weak_axis_compressed_plates(
             forces,
             sec,
@@ -152,14 +155,14 @@ pub(crate) fn check_symmetric_h_plate_slenderness(
             web_flat_mm,
         )?
     } else {
-        let (compressed_flange, compressed_web) = if forces.n > 0.0 {
+        let (compressed_flange, compressed_web) = if n > 0.0 {
             tension_compressed_plates(forces, sec, shape, height_mm, web_flat_mm)?
         } else {
             (true, true)
         };
-        let flange_label = if forces.n < 0.0 {
+        let flange_label = if n < 0.0 {
             "上下フランジ b/t"
-        } else if forces.mz > 0.0 {
+        } else if mz > 0.0 {
             "上フランジ b/t"
         } else {
             "下フランジ b/t"
@@ -173,16 +176,16 @@ pub(crate) fn check_symmetric_h_plate_slenderness(
         )
     };
     let web_limit_coefficient = |f_mpa: f64| {
-        Ok(if forces.my != 0.0 {
+        Ok(if my != 0.0 {
             1.6
-        } else if forces.n == 0.0 {
+        } else if n == 0.0 {
             2.4
-        } else if forces.n < 0.0 && forces.mz != 0.0 {
+        } else if n < 0.0 && mz != 0.0 {
             let web_area_mm2 = web_flat_mm * web_thick_mm;
             if !web_area_mm2.is_finite() || web_area_mm2 <= 0.0 {
                 return Err("局部座屈の幅厚比照査に必要なウェブ平板部の面積を確定できません");
             }
-            let compression_ratio = -forces.n / web_area_mm2 / f_mpa;
+            let compression_ratio = -n / web_area_mm2 / f_mpa;
             (2.4 - 0.8 * compression_ratio).max(1.6)
         } else {
             1.6
@@ -230,6 +233,9 @@ fn weak_axis_compressed_plates(
     flange_thick_mm: f64,
     web_flat_mm: f64,
 ) -> Result<(Vec<&'static str>, bool), String> {
+    let n = forces.n.ok_or("断面力Nが欠落しています")?;
+    let my = forces.my.ok_or("断面力MYが欠落しています")?;
+    let mz = forces.mz.ok_or("断面力MZが欠落しています")?;
     let unresolved = "局部座屈の幅厚比照査に必要なH形断面の全断面性能を確定できません";
     if sec.width != flange_width_mm
         || [sec.property_basis.depth, sec.property_basis.width]
@@ -250,7 +256,7 @@ fn weak_axis_compressed_plates(
         || shape.try_calc_iz(),
         unresolved,
     )?;
-    let strong_gradient_mpa_per_mm = if forces.mz == 0.0 {
+    let strong_gradient_mpa_per_mm = if mz == 0.0 {
         0.0
     } else {
         let iy_mm4 = plate_inertia(
@@ -260,10 +266,10 @@ fn weak_axis_compressed_plates(
             || shape.try_calc_iy(),
             unresolved,
         )?;
-        forces.mz / iy_mm4
+        mz / iy_mm4
     };
-    let weak_gradient_mpa_per_mm = forces.my / iz_mm4;
-    let axial_mpa = forces.n / area_mm2;
+    let weak_gradient_mpa_per_mm = my / iz_mm4;
+    let axial_mpa = n / area_mm2;
     let flange_y_mm = (sec.depth - flange_thick_mm) / 2.0;
     let flange_z_mm = flange_width_mm / 2.0;
     let mut flanges = Vec::new();
@@ -459,6 +465,8 @@ fn tension_compressed_plates(
     height_mm: f64,
     web_flat_mm: f64,
 ) -> Result<(bool, bool), String> {
+    let n = forces.n.ok_or("断面力Nが欠落しています")?;
+    let mz = forces.mz.ok_or("断面力MZが欠落しています")?;
     let unresolved = "局部座屈の幅厚比照査に必要なH形断面の全断面性能を確定できません";
     let area_mm2 = sec
         .resolved_area()
@@ -474,8 +482,8 @@ fn tension_compressed_plates(
         unresolved,
     )?;
 
-    let tension_mpa = forces.n / area_mm2;
-    let gradient_mpa_per_mm = forces.mz.abs() / iy_mm4;
+    let tension_mpa = n / area_mm2;
+    let gradient_mpa_per_mm = mz.abs() / iy_mm4;
     let flange_bending_mpa = gradient_mpa_per_mm * (height_mm / 2.0);
     let web_bending_mpa = gradient_mpa_per_mm * (web_flat_mm / 2.0);
     if [tension_mpa, flange_bending_mpa, web_bending_mpa]
@@ -498,6 +506,11 @@ pub(super) fn check_column(
     lambda: f64,
     lateral_buckling: &ColumnLateralBuckling,
 ) -> CheckOutcome {
+    let (Some(n), Some(my), Some(mz)) = (forces.n, forces.my, forces.mz) else {
+        return CheckOutcome::Skipped {
+            reason: "軸力Nまたは曲げMy・Mzが欠落しています".into(),
+        };
+    };
     let (shape, _, _) = shape_of(sec);
     let ColumnAllowables {
         area,
@@ -509,8 +522,8 @@ pub(super) fn check_column(
         fb_weak,
         fs: fs_val,
     } = a;
-    let sigma_bx = forces.mz.abs() / z_strong;
-    let sigma_by = forces.my.abs() / z_weak;
+    let sigma_bx = mz.abs() / z_strong;
+    let sigma_by = my.abs() / z_weak;
     let buckling_note =
         if ctx.lk_y.unwrap_or(ctx.length) == 0.0 && ctx.lk_z.unwrap_or(ctx.length) == 0.0 {
             "（座屈長さ0のため座屈無視 λ=0）"
@@ -518,13 +531,13 @@ pub(super) fn check_column(
             ""
         };
 
-    let sigma_b_pipe = (forces.mz.powi(2) + forces.my.powi(2)).sqrt() / z_strong;
-    let sigma_t = forces.n / area;
+    let sigma_b_pipe = (mz.powi(2) + my.powi(2)).sqrt() / z_strong;
+    let sigma_t = n / area;
     let tension_bending = strong_axis_h_tension(forces, sec)
         .then(|| strong_axis_tension_bending_ratios(sigma_t, sigma_bx, ft_val, fb_strong));
 
-    let (axial_stress, ratio_axial_bend, axial_basis) = if forces.n < 0.0 {
-        let sigma_c = forces.n.abs() / area;
+    let (axial_stress, ratio_axial_bend, axial_basis) = if n < 0.0 {
+        let sigma_c = n.abs() / area;
         let ratio = match shape {
             ShapeCategory::Pipe => {
                 sigma_c / safe_denom(fc_val) + sigma_b_pipe / safe_denom(fb_strong)
@@ -540,7 +553,7 @@ pub(super) fn check_column(
         (
             sigma_t,
             ratios.governing(),
-            if forces.mz == 0.0 {
+            if mz == 0.0 {
                 "引張: σt/ft"
             } else {
                 "引張+強軸曲げ: 式(6.3)・(6.4)"
@@ -601,7 +614,7 @@ pub(super) fn check_column(
         kind: CheckKind::AxialBending,
         ratio: ratio_axial_bend,
         detail: if let Some(ratios) = tension_bending {
-            if forces.mz == 0.0 {
+            if mz == 0.0 {
                 format!(
                     "A_N={area:.4} mm², σt={sigma_t:.4} N/mm², ft={ft_val:.4} N/mm², \
                      {ratio_label}={ratio_axial_bend:.4}"
@@ -723,12 +736,12 @@ mod tests {
         let mat_v = mat("SN400");
         let forces = MemberForcesAt {
             pos: 0.0,
-            n: -500_000.0,
-            qy: 20_000.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 20e6,
-            mz: 50e6,
+            n: Some(-500_000.0),
+            qy: Some(20_000.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(20e6),
+            mz: Some(50e6),
         };
         let ctx = DesignCtx {
             term: LoadTerm::Long,
@@ -766,21 +779,21 @@ mod tests {
         let mat_v = mat("SN400");
         let forces_x_only = MemberForcesAt {
             pos: 0.0,
-            n: -100_000.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 30e6,
+            n: Some(-100_000.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(30e6),
         };
         let forces_biaxial = MemberForcesAt {
             pos: 0.0,
-            n: -100_000.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 30e6 / std::f64::consts::SQRT_2,
-            mz: 30e6 / std::f64::consts::SQRT_2,
+            n: Some(-100_000.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(30e6 / std::f64::consts::SQRT_2),
+            mz: Some(30e6 / std::f64::consts::SQRT_2),
         };
         let ctx = DesignCtx {
             term: LoadTerm::Long,
@@ -811,12 +824,12 @@ mod tests {
         let mat_v = mat("SN400");
         let forces = MemberForcesAt {
             pos: 0.0,
-            n: -100_000.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 0.0,
+            n: Some(-100_000.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(0.0),
         };
         let ctx = DesignCtx {
             term: LoadTerm::Long,
@@ -846,12 +859,12 @@ mod tests {
         let mat_v = mat("SN400");
         let forces = MemberForcesAt {
             pos: 0.0,
-            n: -100_000.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 0.0,
+            n: Some(-100_000.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(0.0),
         };
         let ctx = DesignCtx {
             term: LoadTerm::Long,
@@ -888,12 +901,12 @@ mod tests {
         let mat_v = mat("SN400");
         let forces = MemberForcesAt {
             pos: 0.0,
-            n: -50_000.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 0.0,
+            n: Some(-50_000.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(0.0),
         };
         let ctx_base = DesignCtx {
             term: LoadTerm::Long,
@@ -935,12 +948,12 @@ mod tests {
         let mat_v = mat("SN400B");
         let forces = MemberForcesAt {
             pos: 0.0,
-            n: -50_000.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 5e7,
+            n: Some(-50_000.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(5e7),
         };
         let ctx = DesignCtx {
             term: LoadTerm::Long,

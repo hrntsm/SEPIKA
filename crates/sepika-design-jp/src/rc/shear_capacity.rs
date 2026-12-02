@@ -44,13 +44,13 @@ pub(crate) fn shear_alpha(m: f64, q: f64, d: f64, max_alpha: f64) -> f64 {
 pub(crate) fn shear_capacity(
     props: &AxisProps,
     allow: &RcAllow,
-    alpha: f64,
+    alpha: Option<f64>,
     term: LoadTerm,
     damage_control: bool,
     is_column: bool,
 ) -> Option<f64> {
     if is_column && term == LoadTerm::Long {
-        return Some(props.b * props.j * alpha * allow.fs);
+        return Some(props.b * props.j * alpha? * allow.fs);
     }
     let pw_cap = if term == LoadTerm::Long { 0.006 } else { 0.012 };
     let pw = props.pw.min(pw_cap);
@@ -67,14 +67,14 @@ pub(crate) fn shear_capacity(
     };
 
     Some(match term {
-        LoadTerm::Long => props.b * props.j * (alpha * allow.fs + pw_term),
+        LoadTerm::Long => props.b * props.j * (alpha? * allow.fs + pw_term),
         LoadTerm::Short => {
             if damage_control {
-                props.b * props.j * ((2.0 / 3.0) * alpha * allow.fs + pw_term)
+                props.b * props.j * ((2.0 / 3.0) * alpha? * allow.fs + pw_term)
             } else if is_column {
                 props.b * props.j * (allow.fs + pw_term)
             } else {
-                props.b * props.j * (alpha * allow.fs + pw_term)
+                props.b * props.j * (alpha? * allow.fs + pw_term)
             }
         }
     })

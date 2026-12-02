@@ -133,7 +133,17 @@ fn legacy_column_design_shear_uses_min_and_fallbacks() {
     use crate::{QdMethod, SeismicQd};
     let mut ctx = DesignCtx {
         seismic_qd: Some(SeismicQd {
-            long_at: vec![(0.0, [0.0, 50_000.0, 0.0, 0.0, 0.0, 0.0])],
+            long_at: vec![(
+                0.0,
+                [
+                    Some(0.0),
+                    Some(50_000.0),
+                    Some(0.0),
+                    Some(0.0),
+                    Some(0.0),
+                    Some(0.0),
+                ],
+            )],
             n_factor: 1.5,
             n_mechanism: 1.0,
             q_simple: None,
@@ -144,18 +154,18 @@ fn legacy_column_design_shear_uses_min_and_fallbacks() {
     };
     // 当該組合せ Q=150kN、QL=50kN → QE=100kN、QD2 = 50+1.5×100 = 200kN。
     // 柱 QD1 = ΣcMy/h′ = 100kN（Q0/QL を加算しない）→ min(100, 200) = 100kN。
-    let q_col = legacy_column_design_shear(&ctx, 0.0, 150_000.0, 1, 400.0e6);
+    let q_col = legacy_column_design_shear(&ctx, 0.0, Some(150_000.0), 1, 400.0e6).unwrap();
     assert!((q_col - 100_000.0).abs() < 1e-6, "q_col={q_col}");
     ctx.seismic_qd.as_mut().unwrap().method = QdMethod::Qd2;
-    let q2 = legacy_column_design_shear(&ctx, 0.0, 150_000.0, 1, 400.0e6);
+    let q2 = legacy_column_design_shear(&ctx, 0.0, Some(150_000.0), 1, 400.0e6).unwrap();
     assert!((q2 - 200_000.0).abs() < 1e-6, "q2={q2}");
     ctx.seismic_qd.as_mut().unwrap().method = QdMethod::Min;
-    let q_no_mu = legacy_column_design_shear(&ctx, 0.0, 150_000.0, 1, 0.0);
+    let q_no_mu = legacy_column_design_shear(&ctx, 0.0, Some(150_000.0), 1, 0.0).unwrap();
     assert!((q_no_mu - 200_000.0).abs() < 1e-6);
-    let q_missing = legacy_column_design_shear(&ctx, 0.5, 150_000.0, 1, 400.0e6);
+    let q_missing = legacy_column_design_shear(&ctx, 0.5, Some(150_000.0), 1, 400.0e6).unwrap();
     assert!((q_missing - 150_000.0).abs() < 1e-6);
     ctx.seismic_qd = None;
-    let q_none = legacy_column_design_shear(&ctx, 0.0, 150_000.0, 1, 400.0e6);
+    let q_none = legacy_column_design_shear(&ctx, 0.0, Some(150_000.0), 1, 400.0e6).unwrap();
     assert!((q_none - 150_000.0).abs() < 1e-6);
 }
 
@@ -220,7 +230,8 @@ fn test_pw_ratio_capped_long_term() {
 
     let allow = rc_allow(24.0, ConcreteClass::Normal, Some("SD345"), true);
     let alpha = 1.5;
-    let qa_capped = shear_capacity(&props, &allow, alpha, LoadTerm::Long, true, false).unwrap();
+    let qa_capped =
+        shear_capacity(&props, &allow, Some(alpha), LoadTerm::Long, true, false).unwrap();
 
     // 手計算: pw を 0.6% に制限した式と一致すること。
     let pw_term = 0.5 * allow.w_ft.unwrap() * (0.006 - 0.002);
@@ -236,8 +247,10 @@ fn test_beam_shear_damage_control_vs_safety() {
     let allow = rc_allow(24.0, ConcreteClass::Normal, Some("SD345"), false);
     let alpha = 1.4;
 
-    let qa_damage = shear_capacity(&props, &allow, alpha, LoadTerm::Short, true, false).unwrap();
-    let qa_safety = shear_capacity(&props, &allow, alpha, LoadTerm::Short, false, false).unwrap();
+    let qa_damage =
+        shear_capacity(&props, &allow, Some(alpha), LoadTerm::Short, true, false).unwrap();
+    let qa_safety =
+        shear_capacity(&props, &allow, Some(alpha), LoadTerm::Short, false, false).unwrap();
 
     let pw_term = if props.pw < 0.002 {
         0.0
@@ -266,8 +279,10 @@ fn test_beam_shear_damage_control_wft_cap_sd490() {
     assert!((allow.w_ft.unwrap() - 490.0).abs() < 1e-9);
 
     let alpha = 1.4;
-    let qa_damage = shear_capacity(&props, &allow, alpha, LoadTerm::Short, true, false).unwrap();
-    let qa_safety = shear_capacity(&props, &allow, alpha, LoadTerm::Short, false, false).unwrap();
+    let qa_damage =
+        shear_capacity(&props, &allow, Some(alpha), LoadTerm::Short, true, false).unwrap();
+    let qa_safety =
+        shear_capacity(&props, &allow, Some(alpha), LoadTerm::Short, false, false).unwrap();
 
     // 損傷制御の短期のみ w_ft を 390 にクランプして手計算と照合する。
     let pw_term_damage = 0.5 * 390.0 * (props.pw.min(0.012) - 0.002);
@@ -301,8 +316,10 @@ fn test_column_safety_check_excludes_alpha() {
     let w_ft = allow.w_ft.unwrap();
     let pw_term = 0.5 * w_ft * (pw.min(0.012) - 0.002);
     let expected = b_j * (fs + pw_term);
-    let qa_alpha_1 = shear_capacity(&props, &allow, 1.0, LoadTerm::Short, false, true).unwrap();
-    let qa_alpha_1_5 = shear_capacity(&props, &allow, 1.5, LoadTerm::Short, false, true).unwrap();
+    let qa_alpha_1 =
+        shear_capacity(&props, &allow, Some(1.0), LoadTerm::Short, false, true).unwrap();
+    let qa_alpha_1_5 =
+        shear_capacity(&props, &allow, Some(1.5), LoadTerm::Short, false, true).unwrap();
     assert!(
         (qa_alpha_1 - expected).abs() / expected < 1e-9,
         "QA={qa_alpha_1}, expected={expected}"
@@ -313,8 +330,10 @@ fn test_column_safety_check_excludes_alpha() {
     );
 
     allow.w_ft = Some(w_ft);
-    let qa_damage_1 = shear_capacity(&props, &allow, 1.0, LoadTerm::Short, true, true).unwrap();
-    let qa_damage_1_5 = shear_capacity(&props, &allow, 1.5, LoadTerm::Short, true, true).unwrap();
+    let qa_damage_1 =
+        shear_capacity(&props, &allow, Some(1.0), LoadTerm::Short, true, true).unwrap();
+    let qa_damage_1_5 =
+        shear_capacity(&props, &allow, Some(1.5), LoadTerm::Short, true, true).unwrap();
     assert!((qa_damage_1 - qa_damage_1_5).abs() > 1e-6);
 }
 
@@ -325,7 +344,7 @@ fn test_column_long_term_shear_has_no_rebar_term() {
         .unwrap();
     let allow = rc_allow(24.0, ConcreteClass::Normal, Some("SD345"), true);
     let alpha = 1.3;
-    let qal = shear_capacity(&props, &allow, alpha, LoadTerm::Long, true, true).unwrap();
+    let qal = shear_capacity(&props, &allow, Some(alpha), LoadTerm::Long, true, true).unwrap();
     let expected = props.b * props.j * alpha * allow.fs;
     assert!((qal - expected).abs() / expected < 1e-9);
 }
@@ -350,12 +369,12 @@ fn test_fc_missing_fallback() {
     let ctx = ctx_beam(LoadTerm::Long);
     let forces = MemberForcesAt {
         pos: 0.0,
-        n: 0.0,
-        qy: 0.0,
-        qz: 0.0,
-        mx: 0.0,
-        my: 0.0,
-        mz: 0.0,
+        n: Some(0.0),
+        qy: Some(0.0),
+        qz: Some(0.0),
+        mx: Some(0.0),
+        my: Some(0.0),
+        mz: Some(0.0),
     };
     let design = RcDesign;
     let outcome = design.check(&forces, &sec, &mat, &ctx);
@@ -392,12 +411,12 @@ fn test_shape_missing_fallback() {
     let ctx = ctx_beam(LoadTerm::Long);
     let forces = MemberForcesAt {
         pos: 0.0,
-        n: 0.0,
-        qy: 0.0,
-        qz: 0.0,
-        mx: 0.0,
-        my: 0.0,
-        mz: 0.0,
+        n: Some(0.0),
+        qy: Some(0.0),
+        qz: Some(0.0),
+        mx: Some(0.0),
+        my: Some(0.0),
+        mz: Some(0.0),
     };
     let design = RcDesign;
     let outcome = design.check(&forces, &sec, &mat, &ctx);
@@ -417,12 +436,12 @@ fn test_rc_unsupported_shear_rebar_grade_skip() {
     let mat = make_material(24.0, "SD345");
     let forces = MemberForcesAt {
         pos: 0.0,
-        n: 0.0,
-        qy: 0.0,
-        qz: 0.0,
-        mx: 0.0,
-        my: 0.0,
-        mz: 0.0,
+        n: Some(0.0),
+        qy: Some(0.0),
+        qz: Some(0.0),
+        mx: Some(0.0),
+        my: Some(0.0),
+        mz: Some(0.0),
     };
     let ctx = DesignCtx {
         shear_rebar_material: Some(make_rebar_material("KH785", 785.0)),
@@ -452,12 +471,12 @@ fn test_rc_supported_shear_rebar_fy_missing_skip() {
     let mat = make_material(24.0, "SD345");
     let forces = MemberForcesAt {
         pos: 0.0,
-        n: 0.0,
-        qy: 0.0,
-        qz: 0.0,
-        mx: 0.0,
-        my: 0.0,
-        mz: 0.0,
+        n: Some(0.0),
+        qy: Some(0.0),
+        qz: Some(0.0),
+        mx: Some(0.0),
+        my: Some(0.0),
+        mz: Some(0.0),
     };
     let mut shear_mat = make_rebar_material("SR235", 235.0);
     shear_mat.fy = None;
@@ -506,12 +525,12 @@ fn test_rc_circle_beam_and_column_smoke() {
 
     let forces = MemberForcesAt {
         pos: 0.0,
-        n: -200_000.0,
-        qy: 30_000.0,
-        qz: 20_000.0,
-        mx: 0.0,
-        my: 10_000_000.0,
-        mz: 20_000_000.0,
+        n: Some(-200_000.0),
+        qy: Some(30_000.0),
+        qz: Some(20_000.0),
+        mx: Some(0.0),
+        my: Some(10_000_000.0),
+        mz: Some(20_000_000.0),
     };
 
     let ctx_col = ctx_column(LoadTerm::Short);
@@ -587,12 +606,12 @@ fn test_rc_column_rect_check_components_axial_bending_and_shear() {
     let ctx = ctx_column(LoadTerm::Long);
     let forces = MemberForcesAt {
         pos: 0.0,
-        n: -200_000.0,
-        qy: 50_000.0,
-        qz: 30_000.0,
-        mx: 0.0,
-        my: 10.0e6,
-        mz: 20.0e6,
+        n: Some(-200_000.0),
+        qy: Some(50_000.0),
+        qz: Some(30_000.0),
+        mx: Some(0.0),
+        my: Some(10.0e6),
+        mz: Some(20.0e6),
     };
     let result = RcDesign.check(&forces, &sec, &mat, &ctx).unwrap_checked();
     assert!(result
@@ -614,12 +633,12 @@ fn test_rc_column_circle_check_checked() {
     let ctx = ctx_column(LoadTerm::Long);
     let forces = MemberForcesAt {
         pos: 0.0,
-        n: -200_000.0,
-        qy: 30_000.0,
-        qz: 20_000.0,
-        mx: 0.0,
-        my: 10.0e6,
-        mz: 20.0e6,
+        n: Some(-200_000.0),
+        qy: Some(30_000.0),
+        qz: Some(20_000.0),
+        mx: Some(0.0),
+        my: Some(10.0e6),
+        mz: Some(20.0e6),
     };
     let result = RcDesign.check(&forces, &sec, &mat, &ctx).unwrap_checked();
     assert!(result
@@ -664,21 +683,21 @@ fn test_rc_beam_rect_bending_depends_on_tension_side() {
     let ctx = ctx_beam(LoadTerm::Short);
     let forces_pos = MemberForcesAt {
         pos: 0.0,
-        n: 0.0,
-        qy: 0.0,
-        qz: 0.0,
-        mx: 0.0,
-        my: 0.0,
-        mz: 40_000_000.0,
+        n: Some(0.0),
+        qy: Some(0.0),
+        qz: Some(0.0),
+        mx: Some(0.0),
+        my: Some(0.0),
+        mz: Some(40_000_000.0),
     };
     let forces_neg = MemberForcesAt {
         pos: forces_pos.pos,
         n: forces_pos.n,
         qy: forces_pos.qy,
         qz: forces_pos.qz,
-        mx: 0.0,
+        mx: Some(0.0),
         my: forces_pos.my,
-        mz: -40_000_000.0,
+        mz: Some(-40_000_000.0),
     };
     let r_pos = RcDesign
         .check(&forces_pos, &sec, &mat, &ctx)
@@ -721,12 +740,12 @@ fn test_rc_circle_beam_bending_matches_circle_axis_props() {
     let ctx = ctx_column(LoadTerm::Short);
     let forces_at = |mz: f64| MemberForcesAt {
         pos: 0.0,
-        n: 0.0,
-        qy: 0.0,
-        qz: 0.0,
-        mx: 0.0,
-        my: 0.0,
-        mz,
+        n: Some(0.0),
+        qy: Some(0.0),
+        qz: Some(0.0),
+        mx: Some(0.0),
+        my: Some(0.0),
+        mz: Some(mz),
     };
     let axial_bending = |mz: f64| {
         RcDesign
@@ -772,12 +791,12 @@ fn test_rc_beam_rect_unset_rebar_skipped() {
     let ctx = ctx_beam(LoadTerm::Short);
     let forces = MemberForcesAt {
         pos: 0.0,
-        n: 0.0,
-        qy: 0.0,
-        qz: 0.0,
-        mx: 0.0,
-        my: 0.0,
-        mz: 10_000_000.0,
+        n: Some(0.0),
+        qy: Some(0.0),
+        qz: Some(0.0),
+        mx: Some(0.0),
+        my: Some(0.0),
+        mz: Some(10_000_000.0),
     };
     match RcDesign.check(&forces, &sec, &mat, &ctx) {
         CheckOutcome::Skipped { reason } => assert!(reason.contains("配筋が未入力"), "{reason}"),
@@ -809,12 +828,12 @@ fn test_rc_inconsistent_column_rebar_skipped() {
     let mat = make_material(24.0, "SD345");
     let forces = MemberForcesAt {
         pos: 0.0,
-        n: -100_000.0,
-        qy: 0.0,
-        qz: 0.0,
-        mx: 0.0,
-        my: 0.0,
-        mz: 10_000_000.0,
+        n: Some(-100_000.0),
+        qy: Some(0.0),
+        qz: Some(0.0),
+        mx: Some(0.0),
+        my: Some(0.0),
+        mz: Some(10_000_000.0),
     };
     match RcDesign.check(&forces, &sec, &mat, &ctx_column(LoadTerm::Short)) {
         CheckOutcome::Skipped { reason } => assert!(reason.contains("配筋が不整合"), "{reason}"),
@@ -829,12 +848,12 @@ fn test_rc_beam_shape_on_column_skipped() {
     let mat = make_material(24.0, "SD345");
     let forces = MemberForcesAt {
         pos: 0.0,
-        n: -100_000.0,
-        qy: 0.0,
-        qz: 0.0,
-        mx: 0.0,
-        my: 0.0,
-        mz: 10_000_000.0,
+        n: Some(-100_000.0),
+        qy: Some(0.0),
+        qz: Some(0.0),
+        mx: Some(0.0),
+        my: Some(0.0),
+        mz: Some(10_000_000.0),
     };
     match RcDesign.check(&forces, &sec, &mat, &ctx_column(LoadTerm::Short)) {
         CheckOutcome::Skipped { reason } => {
@@ -852,12 +871,12 @@ fn test_rc_column_shape_on_beam_skipped() {
     let mat = make_material(24.0, "SD345");
     let forces = MemberForcesAt {
         pos: 0.0,
-        n: 0.0,
-        qy: 0.0,
-        qz: 0.0,
-        mx: 0.0,
-        my: 0.0,
-        mz: 10_000_000.0,
+        n: Some(0.0),
+        qy: Some(0.0),
+        qz: Some(0.0),
+        mx: Some(0.0),
+        my: Some(0.0),
+        mz: Some(10_000_000.0),
     };
     match RcDesign.check(&forces, &sec, &mat, &ctx_beam(LoadTerm::Short)) {
         CheckOutcome::Skipped { reason } => {
@@ -877,19 +896,19 @@ fn direct_rc_beam_qd1_rejects_missing_q0_without_reviving_ql_and_accepts_valid_z
     let material = make_material(24.0, "Fc24");
     let forces = MemberForcesAt {
         pos: 0.0,
-        n: 0.0,
-        qy: 20_000.0,
-        qz: 0.0,
-        mx: 0.0,
-        my: 0.0,
-        mz: 30_000_000.0,
+        n: Some(0.0),
+        qy: Some(20_000.0),
+        qz: Some(0.0),
+        mx: Some(0.0),
+        my: Some(0.0),
+        mz: Some(30_000_000.0),
     };
     let mut ctx = ctx_beam(crate::LoadTerm::Short);
     ctx.rc_damage_control = false;
     ctx.length = 6000.0;
     for method in [QdMethod::Qd1, QdMethod::Min] {
         ctx.seismic_qd = Some(SeismicQd {
-            long_at: vec![(0.0, [0.0; 6])],
+            long_at: vec![(0.0, [Some(0.0); 6])],
             n_factor: 1.5,
             n_mechanism: 1.0,
             q_simple: None,
@@ -919,15 +938,15 @@ fn direct_rc_beam_qd1_rejects_missing_q0_without_reviving_ql_and_accepts_valid_z
     ctx.seismic_qd.as_mut().unwrap().q_simple = Some(1000.0);
     for method in [QdMethod::Qd1, QdMethod::Min, QdMethod::Qd2] {
         ctx.seismic_qd.as_mut().unwrap().method = method;
-        ctx.seismic_qd.as_mut().unwrap().long_at = vec![(0.0, [f64::NAN; 6]), (0.0, [0.0; 6])];
+        ctx.seismic_qd.as_mut().unwrap().long_at = vec![(0.0, [None; 6]), (0.0, [Some(0.0); 6])];
         assert!(matches!(RcDesign.check(&forces, &section, &material, &ctx),
             CheckOutcome::Skipped { reason } if reason.contains("重力参照")));
     }
-    for missing_long in [vec![], vec![(0.5, [0.0; 6])], vec![(0.0, [f64::NAN; 6])]] {
+    for missing_long in [vec![], vec![(0.5, [Some(0.0); 6])], vec![(0.0, [None; 6])]] {
         ctx.seismic_qd.as_mut().unwrap().long_at = missing_long;
         assert!(matches!(RcDesign.check(&forces, &section, &material, &ctx),
             CheckOutcome::Skipped { reason } if reason.contains("重力参照")));
-        ctx.seismic_qd.as_mut().unwrap().long_at = vec![(0.0, [0.0; 6])];
+        ctx.seismic_qd.as_mut().unwrap().long_at = vec![(0.0, [Some(0.0); 6])];
         assert!(matches!(
             RcDesign.check(&forces, &section, &material, &ctx),
             CheckOutcome::Checked(_)
@@ -1093,12 +1112,12 @@ fn concrete_shear_922_rc_beam_and_column_reject_old_passing_shear() {
         let mat = make_material(24.0, "Fc24");
         let forces = MemberForcesAt {
             pos: 0.0,
-            n: 0.0,
-            qy: q_n,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 0.0,
+            n: Some(0.0),
+            qy: Some(q_n),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(0.0),
         };
         for term in [LoadTerm::Long, LoadTerm::Short] {
             ctx.term = term;

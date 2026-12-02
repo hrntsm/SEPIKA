@@ -514,7 +514,7 @@ impl App {
             Err(reason) => Err(reason.as_str()),
         });
         let frame_report = if frame_design_requested {
-            sepika_design_jp::run_member_design_checks(
+            sepika_design_jp::run_member_design_checks_from_saved_response(
                 design_model,
                 &results.member_forces,
                 &results.panel_moments,

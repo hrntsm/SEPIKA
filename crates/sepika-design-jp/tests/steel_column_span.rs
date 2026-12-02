@@ -8,7 +8,7 @@ mod support_column;
 use sepika_core::ids::LoadCaseId;
 use sepika_core::model::{MemberLoad, MemberLoadKind, Model};
 use sepika_design_jp::{
-    run_member_design_checks, CheckKind, CheckOutcome, CheckResult, LoadTerm,
+    run_member_design_checks_from_saved_response, CheckKind, CheckOutcome, CheckResult, LoadTerm,
     MemberDesignCheckOptions,
 };
 use sepika_element::frame::beam::MemberForces;
@@ -19,7 +19,7 @@ fn rows(
     forces: MemberForces,
     terms: Option<&[(LoadCaseId, f64)]>,
 ) -> Vec<(f64, CheckOutcome)> {
-    run_member_design_checks(
+    run_member_design_checks_from_saved_response(
         model,
         &[(model.elements[0].id, forces)],
         &[],
@@ -499,7 +499,7 @@ fn an_i_end_point_load_checks_the_inside_without_changing_the_adjacent_column() 
                 .map(|(xi, qy)| (xi, [0.0, qy, 0.0, 0.0, 0.0, xi * 3000.0 * inside_qy_n]))
                 .to_vec(),
         };
-        let report = run_member_design_checks(
+        let report = run_member_design_checks_from_saved_response(
             &model,
             &[(ElemId(0), first), (ElemId(1), adjacent_forces.clone())],
             &[],

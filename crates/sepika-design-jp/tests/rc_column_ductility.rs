@@ -4,7 +4,7 @@ use sepika_core::ids::ElemId;
 use sepika_core::model::Model;
 use sepika_core::section_shape::SectionShape;
 use sepika_design_jp::{
-    run_member_design_checks, CheckOutcome, LoadTerm, MemberDesignCheckOptions,
+    run_member_design_checks_from_saved_response, CheckOutcome, LoadTerm, MemberDesignCheckOptions,
     MemberDesignCheckReport, RcColumnDuctilityApplicability as Applicability,
     RcColumnDuctilityComparison as Comparison,
 };
@@ -49,7 +49,7 @@ fn run(
             .map(|&(xi, compression_n)| (xi, [-compression_n, 0.0, 0.0, 0.0, 0.0, 0.0]))
             .collect(),
     };
-    run_member_design_checks(
+    run_member_design_checks_from_saved_response(
         model,
         &[(COLUMN, member_forces)],
         &[],

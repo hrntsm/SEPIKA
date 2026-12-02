@@ -38,6 +38,9 @@ pub(crate) fn check_beam(
     lambda: f64,
     incomplete: &mut Option<String>,
 ) -> Result<CheckResult, String> {
+    let n = forces.n.ok_or("断面力Nが欠落しています")?;
+    let my = forces.my.ok_or("断面力MYが欠落しています")?;
+    let mz = forces.mz.ok_or("断面力MZが欠落しています")?;
     let term = ctx.term;
     let h = sec.depth;
     let b = sec.width;
@@ -47,10 +50,10 @@ pub(crate) fn check_beam(
     let z_strong = nonzero(section_modulus(sec.iy, h / 2.0));
     let z_weak = nonzero(section_modulus(sec.iz, b / 2.0));
 
-    let sigma_ax = forces.n.abs() / area;
-    let sigma_by = forces.mz.abs() / z_strong;
-    let sigma_bz = forces.my.abs() / z_weak;
-    let sigma_b_pipe = (forces.mz.powi(2) + forces.my.powi(2)).sqrt() / z_strong;
+    let sigma_ax = n.abs() / area;
+    let sigma_by = mz.abs() / z_strong;
+    let sigma_bz = my.abs() / z_weak;
+    let sigma_b_pipe = (mz.powi(2) + my.powi(2)).sqrt() / z_strong;
 
     let ft_val = steel_ft(f, term);
     let fs_val = steel_fs(f, term);
@@ -92,7 +95,7 @@ pub(crate) fn check_beam(
                 let g = mat.shear.unwrap_or(e / (2.0 * (1.0 + mat.poisson)));
                 steel_fb_h_asd2019(f, term, lb, iz, iw, j, e, g, z_strong, c, p_lambda_b)
             } else {
-                if forces.mz != 0.0 {
+                if mz != 0.0 {
                     let reason = if unverified_bracing {
                         "各補剛区間の強軸曲げ分布を確認できず、横座屈を考慮した強軸曲げは未算定です"
                     } else {
@@ -115,7 +118,7 @@ pub(crate) fn check_beam(
     };
 
     let tension_with_strong_bending = strong_axis_h_tension(forces, sec);
-    let (ratio_comb, axial_basis) = if forces.n < 0.0 {
+    let (ratio_comb, axial_basis) = if n < 0.0 {
         let ratio = match shape {
             ShapeCategory::Pipe => {
                 sigma_ax / safe_denom(fc_val) + sigma_b_pipe / safe_denom(fb_strong)
@@ -201,7 +204,7 @@ mod tests {
         use sepika_core::model::SteelDesignAttr;
 
         let sec = h_section(400.0, 200.0, 8.0, 13.0);
-        let forces = MemberForcesAt::from_local(0.5, [0.0, 0.0, 0.0, 0.0, 0.0, 100e6]);
+        let forces = MemberForcesAt::from_local(0.5, [0.0, 0.0, 0.0, 0.0, 0.0, 100e6]).unwrap();
         let mut ctx = DesignCtx {
             kind: MemberKind::Girder,
             steel_beam_moment_diagram: SteelBeamMomentDiagram::InteriorMaximum,
@@ -249,12 +252,12 @@ mod tests {
         let sec = h_section(400.0, 200.0, 8.0, 13.0);
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: 163_840.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 223_907_465.6,
+            n: Some(163_840.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(223_907_465.6),
         };
         let ctx = DesignCtx {
             kind: MemberKind::Girder,
@@ -273,7 +276,10 @@ mod tests {
         );
         let pure_bending = SteelDesign
             .check(
-                &MemberForcesAt { n: 0.0, ..forces },
+                &MemberForcesAt {
+                    n: Some(0.0),
+                    ..forces
+                },
                 &sec,
                 &mat("SN400B"),
                 &ctx,
@@ -290,12 +296,12 @@ mod tests {
         let m = mat("SN400B");
         let forces = MemberForcesAt {
             pos: 0.0,
-            n: 0.0,
-            qy: 10_000.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 1.0e8,
+            n: Some(0.0),
+            qy: Some(10_000.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(1.0e8),
         };
         let ctx = DesignCtx {
             kind: MemberKind::Girder,
@@ -328,12 +334,12 @@ mod tests {
         let m = mat("SN400B");
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: 0.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 1.0e8,
+            n: Some(0.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(1.0e8),
         };
         let ctx_no_brace = DesignCtx {
             kind: MemberKind::Girder,
@@ -383,12 +389,12 @@ mod tests {
         let m = mat("SN400B");
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: 0.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 5e7,
+            n: Some(0.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(5e7),
         };
         let ctx_auto = DesignCtx {
             term: LoadTerm::Long,
@@ -448,12 +454,12 @@ mod tests {
         let m = mat("SN400B");
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: 0.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 5e7,
+            n: Some(0.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(5e7),
         };
         let ctx_no_direct = DesignCtx {
             term: LoadTerm::Long,
@@ -515,12 +521,12 @@ mod tests {
         let m = mat("SN400B");
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: 0.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 5e7,
+            n: Some(0.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(5e7),
         };
         let ctx = DesignCtx {
             term: LoadTerm::Long,
@@ -558,12 +564,12 @@ mod tests {
         let mat_v = mat("SN400");
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: 0.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 1e8,
+            n: Some(0.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(1e8),
         };
         let ctx = DesignCtx {
             term: LoadTerm::Long,
@@ -601,12 +607,12 @@ mod tests {
         let mat_v = mat("SN400");
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: 0.0,
-            qy: 100_000.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 0.0,
+            n: Some(0.0),
+            qy: Some(100_000.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(0.0),
         };
         let ctx = DesignCtx {
             term: LoadTerm::Long,
@@ -636,12 +642,12 @@ mod tests {
         let mat_v = mat("SN400");
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: 0.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 1e6,
+            n: Some(0.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(1e6),
         };
         let ctx = DesignCtx {
             term: LoadTerm::Long,
@@ -669,12 +675,12 @@ mod tests {
         let mat_v = mat("SN400B");
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: -200_000.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 5e6,
-            mz: 8e7,
+            n: Some(-200_000.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(5e6),
+            mz: Some(8e7),
         };
         let ctx = DesignCtx {
             term: LoadTerm::Long,
@@ -719,12 +725,12 @@ mod tests {
         let mat_v = mat("SN400B");
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: 200_000.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 5e6,
-            mz: 8e7,
+            n: Some(200_000.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(5e6),
+            mz: Some(8e7),
         };
         let ctx = DesignCtx {
             term: LoadTerm::Long,
@@ -765,21 +771,21 @@ mod tests {
         let mat_v = mat("SN400");
         let forces_mz_only = MemberForcesAt {
             pos: 0.5,
-            n: -50_000.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 30e6,
+            n: Some(-50_000.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(30e6),
         };
         let forces_split = MemberForcesAt {
             pos: 0.5,
-            n: -50_000.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 30e6 / std::f64::consts::SQRT_2,
-            mz: 30e6 / std::f64::consts::SQRT_2,
+            n: Some(-50_000.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(30e6 / std::f64::consts::SQRT_2),
+            mz: Some(30e6 / std::f64::consts::SQRT_2),
         };
         let ctx = DesignCtx {
             term: LoadTerm::Long,
@@ -809,12 +815,12 @@ mod tests {
         let mat_v = mat("SN400B");
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: 0.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 5e7,
+            n: Some(0.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(5e7),
         };
         let ctx = DesignCtx {
             term: LoadTerm::Long,
@@ -858,12 +864,12 @@ mod tests {
         let mat_v = mat("SN400B");
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: 0.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 5e7,
+            n: Some(0.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(5e7),
         };
         let ctx = DesignCtx {
             term: LoadTerm::Long,
@@ -937,12 +943,12 @@ mod tests {
         let mat_v = mat("SN400B");
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: 0.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 5e7,
+            n: Some(0.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(5e7),
         };
         let ctx = DesignCtx {
             term: LoadTerm::Long,
@@ -1098,12 +1104,12 @@ mod tests {
         let mat_v = mat("SN400");
         let forces = MemberForcesAt {
             pos: 0.5,
-            n: 0.0,
-            qy: 0.0,
-            qz: 0.0,
-            mx: 0.0,
-            my: 0.0,
-            mz: 1e7,
+            n: Some(0.0),
+            qy: Some(0.0),
+            qz: Some(0.0),
+            mx: Some(0.0),
+            my: Some(0.0),
+            mz: Some(1e7),
         };
         let ctx = DesignCtx {
             term: LoadTerm::Long,

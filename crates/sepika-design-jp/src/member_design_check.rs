@@ -242,9 +242,9 @@ fn frame_check_target(elem: &ElementData) -> bool {
 }
 
 pub(crate) fn member_torsion_exclusion_reason(forces: &MemberForcesAt) -> Option<&'static str> {
-    if !forces.mx.is_finite() {
-        Some("ねじりモーメントMxが非有限です。材軸ねじりとそれを含む組合せは検定対象外です")
-    } else if forces.mx != 0.0 {
+    if forces.mx.is_none() {
+        Some("ねじりモーメントMxが欠落しています。材軸ねじりとそれを含む組合せは検定対象外です")
+    } else if forces.mx.is_some_and(|mx| mx != 0.0) {
         Some("ねじりモーメントMxが作用しています。材軸ねじりとそれを含む組合せは検定対象外です")
     } else {
         None
@@ -398,8 +398,56 @@ pub fn validate_model_steel_inputs(model: &Model) -> Result<(), String> {
 /// 部材ループ（DesignCtx 組み立て → 危険断面位置での検定）のほか、
 /// 大梁の長期たわみと節点単位検定も含む。大梁・柱の通常断面検定は部材全長の適否を示さない。
 /// 床の小梁・スラブ設計は
-/// 呼び出し側（`sepika-app`）の責務とする。鋼材入力不備は対象ID付きエラー。
+/// 呼び出し側（`sepika-app`）の責務とする。断面力の非有限値と鋼材入力不備は対象ID付きの入力エラー。
 pub fn run_member_design_checks(
+    model: &Model,
+    member_forces: &[(ElemId, MemberForces)],
+    panel_moments: &[(NodeId, [f64; 2])],
+    options: &MemberDesignCheckOptions<'_>,
+) -> Result<MemberDesignCheckReport, String> {
+    for (id, forces) in member_forces
+        .iter()
+        .chain(options.long_member_forces.into_iter().flatten())
+    {
+        for &(pos, local) in &forces.at {
+            MemberForcesAt::from_local(pos, local)
+                .map_err(|reason| format!("部材 ID {}: {reason}", id.0))?;
+        }
+    }
+    let validate_faces = |id: ElemId, local| {
+        MemberForcesAt::from_components(0.0, local)
+            .map_err(|reason| format!("部材 ID {}: {reason}", id.0))
+    };
+    for (id, ends) in options
+        .rc_column_face_forces
+        .iter()
+        .chain(options.rc_column_gravity_face_forces)
+    {
+        for face in ends.iter().flatten().filter_map(|face| face.as_ref().ok()) {
+            for values in std::iter::once(&face.forces)
+                .chain(face.opposite.as_ref())
+                .filter_map(|side| side.as_ref().ok())
+            {
+                let local = values.each_ref().map(|value| value.as_ref().ok().copied());
+                validate_faces(*id, local)?;
+            }
+        }
+    }
+    for (id, ends) in options.rc_beam_qd1_face_forces {
+        for face in ends.iter().filter_map(|face| face.as_ref().ok()) {
+            for values in std::iter::once(&face.forces)
+                .chain(face.opposite.as_ref())
+                .filter_map(|side| side.as_ref().ok())
+            {
+                validate_faces(*id, values.map(Some))?;
+            }
+        }
+    }
+    run_member_design_checks_from_saved_response(model, member_forces, panel_moments, options)
+}
+
+/// 保存した解析応答から許容応力度検定を実行する。取得できない断面力成分は欠落として扱う。
+pub fn run_member_design_checks_from_saved_response(
     model: &Model,
     member_forces: &[(ElemId, MemberForces)],
     panel_moments: &[(NodeId, [f64; 2])],
@@ -718,7 +766,7 @@ fn run_member_design_checks_impl(
                     crate::CheckOutcome::Skipped {
                         reason: reason.clone(),
                     },
-                    member_torsion_exclusion_reason(&MemberForcesAt::from_local(*pos, *forces)),
+                    member_torsion_exclusion_reason(&MemberForcesAt::from_recovered(*pos, *forces)),
                 );
             }
             continue;
@@ -854,9 +902,13 @@ fn run_member_design_checks_impl(
                                     && station_issue(*expected, &mf.at).is_none()
                             })
                         })
-                        .copied()
+                        .map(|&(p, f)| (p, crate::available_components(f)))
                         .collect(),
-                    None => mf.at.clone(),
+                    None => mf
+                        .at
+                        .iter()
+                        .map(|&(p, f)| (p, crate::available_components(f)))
+                        .collect(),
                 }),
             n_factor: 1.5,
             n_mechanism: 1.0,
@@ -1131,7 +1183,7 @@ fn run_member_design_checks_impl(
                     let numeric = |forces: Option<&Result<_, _>>| {
                         forces
                             .and_then(|f| f.as_ref().ok())
-                            .map(rc_column_faces::numerical_forces)
+                            .map(rc_column_faces::available_face_components)
                     };
                     let mut sides = [numeric(inward), numeric(opposite)];
                     if side == 0 {
@@ -1151,7 +1203,7 @@ fn run_member_design_checks_impl(
                             }
                             confirmed_sections.push((
                                 pos,
-                                rc_column_faces::numerical_forces(forces),
+                                rc_column_faces::available_face_components(forces),
                                 label,
                                 None,
                             ));
@@ -1173,7 +1225,7 @@ fn run_member_design_checks_impl(
                             .forces
                             .as_ref()
                             .ok()
-                            .map(rc_column_faces::numerical_forces);
+                            .map(rc_column_faces::available_face_components);
                         let gravity_jump = gravity.is_some_and(|g| {
                             g.opposite.as_ref().is_some_and(|other| other != &g.forces)
                         });
@@ -1261,15 +1313,23 @@ fn run_member_design_checks_impl(
             recovered_cut_positions.push(pos);
             if !i_boundary || matches!(cut.right, Ok(None)) {
                 let side = (!matches!(cut.right, Ok(None))).then_some("集中荷重の左側");
-                confirmed_sections.push((pos, cut.left, side, interval));
+                confirmed_sections.push((
+                    pos,
+                    crate::available_components(cut.left),
+                    side,
+                    interval,
+                ));
             }
             if j_boundary {
                 continue;
             }
             match &cut.right {
-                Ok(Some(right)) => {
-                    confirmed_sections.push((pos, *right, Some("集中荷重の右側"), interval))
-                }
+                Ok(Some(right)) => confirmed_sections.push((
+                    pos,
+                    crate::available_components(*right),
+                    Some("集中荷重の右側"),
+                    interval,
+                )),
                 Ok(None) => {}
                 Err(reason) => member_checks.push((
                     *elem_id,
@@ -1306,7 +1366,7 @@ fn run_member_design_checks_impl(
                     Some(response) => response
                         .as_ref()
                         .map_err(|&reason| reason)
-                        .and_then(|response| response.recorded_section_forces(pos)),
+                        .and_then(|response| response.recorded_section_components(pos)),
                     None => (if steel_beam {
                         beam_span_loads
                     } else {
@@ -1314,7 +1374,7 @@ fn run_member_design_checks_impl(
                     })
                     .as_ref()
                     .map_err(|&reason| reason)
-                    .and_then(|loads| loads.recorded_section_forces(elem, mf, pos)),
+                    .and_then(|loads| loads.recorded_section_components(elem, mf, pos)),
                 };
                 match local {
                     Ok(forces) => verified_sections.push((pos, forces, None, interval_at(pos))),
@@ -1373,7 +1433,14 @@ fn run_member_design_checks_impl(
                     && !repeated_stations.contains(&station_key(*pos))
                     && !recovered_cut_positions.contains(pos)
             })
-            .map(|&(pos, forces)| (pos, forces, None, interval_at(pos)))
+            .map(|&(pos, forces)| {
+                (
+                    pos,
+                    crate::available_components(forces),
+                    None,
+                    interval_at(pos),
+                )
+            })
             .chain(verified_sections)
             .chain(confirmed_sections);
         let mut selected_sections = Vec::new();
@@ -1433,13 +1500,18 @@ fn run_member_design_checks_impl(
                     if ctx.seismic_qd.is_some() {
                         let mut sides = gravity.map_or([None; 2], |g| {
                             [
-                                g.forces.as_ref().ok().copied(),
+                                g.forces
+                                    .as_ref()
+                                    .ok()
+                                    .copied()
+                                    .map(crate::available_components),
                                 g.opposite
                                     .as_ref()
                                     .unwrap_or(&g.forces)
                                     .as_ref()
                                     .ok()
-                                    .copied(),
+                                    .copied()
+                                    .map(crate::available_components),
                             ]
                         });
                         if inward_right {
@@ -1459,7 +1531,7 @@ fn run_member_design_checks_impl(
                     match other {
                         Ok(forces) => selected_sections.push((
                             pos,
-                            *forces,
+                            crate::available_components(*forces),
                             Some(labels[side]),
                             interval,
                             !inward_right,
@@ -1638,7 +1710,7 @@ fn run_member_design_checks_impl(
                         interval.diagram
                     };
             }
-            let mfa = MemberForcesAt::from_local(pos, forces);
+            let mfa = MemberForcesAt::from_available(pos, forces);
             let missing_gravity = !rc_damage_control
                 && options.long_member_forces.is_some()
                 && ctx.seismic_qd.is_none()
@@ -1647,7 +1719,7 @@ fn run_member_design_checks_impl(
                 && structure == StructureKind::Rc;
             let eccentric_brace_compression = structure != StructureKind::S
                 && kind == MemberKind::Brace
-                && mfa.n < 0.0
+                && mfa.n.is_some_and(|n| n < 0.0)
                 && elem.end_offsets_mm != [[0.0; 3]; 2]
                 && !ctx
                     .steel_attr
@@ -1701,7 +1773,6 @@ fn run_member_design_checks_impl(
                             [None; 2]
                         },
                         long_shear_ends: long_shear_ends.as_ref(),
-                        at_real_face: at_rc_column_face,
                         require_same_position_gravity: saved_gravity.is_some()
                             || column_qd1.is_some(),
                         shear_response_error: if long_rc_column {
@@ -1789,27 +1860,12 @@ fn run_member_design_checks_impl(
             }
             let mut incomplete =
                 combine_incomplete_reasons(check_incomplete, rc_torsion_reason(&mfa));
-            if long_rc_column || column_geometry.is_some() {
+            if incomplete.is_some() || matches!(outcome, CheckOutcome::Skipped { .. }) {
                 if let Some((_, _, reason)) = column_face_issues
                     .iter()
                     .find(|(xi, label, _)| *xi == pos && *label == cut_side)
                 {
                     incomplete = combine_incomplete_reasons(incomplete, Some(reason));
-                }
-                for (value, reason) in [
-                    (mfa.n, "軸力Nが非有限のため、軸力・曲げを検定できません"),
-                    (
-                        mfa.my,
-                        "曲げMyが非有限のため、当該方向の曲げを検定できません",
-                    ),
-                    (
-                        mfa.mz,
-                        "曲げMzが非有限のため、当該方向の曲げを検定できません",
-                    ),
-                ] {
-                    if !value.is_finite() {
-                        incomplete = combine_incomplete_reasons(incomplete, Some(reason));
-                    }
                 }
             }
             if let Some(interval) = interval {

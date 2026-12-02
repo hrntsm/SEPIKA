@@ -1,7 +1,8 @@
 use sepika_core::ids::{ElemId, LoadCaseId};
 use sepika_core::model::ElementKind;
 use sepika_design_jp::{
-    run_member_design_checks, CheckKind, CheckOutcome, LoadTerm, MemberDesignCheckOptions, QdMethod,
+    run_member_design_checks_from_saved_response, CheckKind, CheckOutcome, LoadTerm,
+    MemberDesignCheckOptions, QdMethod,
 };
 use sepika_element::frame::beam::MemberForces;
 
@@ -75,7 +76,7 @@ fn common_product_entry_retains_only_known_shear_ng_at_the_unchecked_position() 
                     },
                 )]
             });
-            let report = run_member_design_checks(
+            let report = run_member_design_checks_from_saved_response(
                 &model,
                 &forces,
                 &[],
@@ -216,7 +217,7 @@ fn common_product_entry_uses_required_force_components_for_qd1_and_minimum() {
                     .collect(),
                 },
             )];
-            let report = run_member_design_checks(
+            let report = run_member_design_checks_from_saved_response(
                 &model,
                 &response,
                 &[],
@@ -328,7 +329,7 @@ fn common_product_entry_rejects_nonzero_bending_at_zero_capacity() {
                             .collect(),
                     },
                 )];
-                let report = run_member_design_checks(
+                let report = run_member_design_checks_from_saved_response(
                     &model,
                     &forces,
                     &[],
@@ -389,7 +390,7 @@ fn common_product_entry_rejects_nonzero_bending_at_zero_capacity() {
                 assert!((f[5].abs() - 2_000_000.0).abs() < 1e-8);
             }
         }
-        let report = run_member_design_checks(
+        let report = run_member_design_checks_from_saved_response(
             &model,
             &solved.member_forces,
             &solved.panel_moments,
@@ -442,7 +443,7 @@ fn common_product_entry_checks_tension_against_all_main_bars_for_both_load_terms
                                 .collect(),
                         },
                     )];
-                    let report = run_member_design_checks(
+                    let report = run_member_design_checks_from_saved_response(
                         &model,
                         &forces,
                         &[],
@@ -505,7 +506,7 @@ fn common_product_entry_checks_tension_against_all_main_bars_for_both_load_terms
                         .collect(),
                 },
             )];
-            let report = run_member_design_checks(
+            let report = run_member_design_checks_from_saved_response(
                 &model,
                 &forces,
                 &[],
@@ -548,9 +549,13 @@ fn common_product_entry_retains_axial_ng_if_the_ratio_exceeds_f64_range() {
             at: vec![(0.5, [f64::MAX, 0.0, 0.0, 0.0, 1_000_000.0, 0.0])],
         },
     )];
-    let report =
-        run_member_design_checks(&model, &forces, &[], &MemberDesignCheckOptions::default())
-            .unwrap();
+    let report = run_member_design_checks_from_saved_response(
+        &model,
+        &forces,
+        &[],
+        &MemberDesignCheckOptions::default(),
+    )
+    .unwrap();
     let center: Vec<_> = report
         .member_checks
         .iter()

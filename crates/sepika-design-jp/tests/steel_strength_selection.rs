@@ -194,15 +194,18 @@ fn issue601_thick_secondary_and_primary_use_the_same_table_strength() {
         sepika_design_jp::steel_f_value_prefix("SS400", 50.0),
         Some(215.0)
     );
-    let forces = MemberForcesAt {
-        pos: 0.5,
-        n: 1.5e6,
-        qy: 0.0,
-        qz: 0.0,
-        mx: 0.0,
-        my: 0.0,
-        mz: 0.0,
-    };
+    let forces = MemberForcesAt::from_components(
+        0.5,
+        [
+            Some(1.5e6),
+            Some(0.0),
+            Some(0.0),
+            Some(0.0),
+            Some(0.0),
+            Some(0.0),
+        ],
+    )
+    .unwrap();
     let context = DesignCtx {
         kind: MemberKind::Brace,
         ..Default::default()

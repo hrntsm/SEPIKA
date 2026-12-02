@@ -10,8 +10,19 @@ use sepika_load::floor::response::{beam_response, BeamResponse, Polynomial};
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PostPositionResult {
     pub position: f64,
-    pub forces: MemberForcesAt,
+    pub forces: PostSectionForces,
     pub check: CheckOutcome,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PostSectionForces {
+    pub pos: f64,
+    pub n: f64,
+    pub qy: f64,
+    pub qz: f64,
+    pub mx: f64,
+    pub my: f64,
+    pub mz: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -532,15 +543,7 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
             };
             let f = crate::material_strength::section_steel_f(sec, Some(mat));
             let allow = if valid_shape {
-                let zero = MemberForcesAt {
-                    pos: 0.0,
-                    n: 0.0,
-                    mz: 0.0,
-                    mx: 0.0,
-                    my: 0.0,
-                    qy: 0.0,
-                    qz: 0.0,
-                };
+                let zero = MemberForcesAt::from_available(0.0, [Some(0.0); 6]);
                 match crate::steel::SteelDesign
                     .check_secondary_post(&zero, sec, mat, &ctx)
                     .0
@@ -568,7 +571,7 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
                 .zip(z.design_sections)
             {
                 let t = gi.t;
-                let forces = MemberForcesAt {
+                let forces = PostSectionForces {
                     pos: t,
                     n: (gi.cumulative_load - gravity_reactions[0]) * (b[2] - a[2]).signum(),
                     mz: yi.moment,
@@ -580,36 +583,38 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
                 if c.positions.last().is_some_and(|p| p.forces == forces) {
                     continue;
                 }
-                if ![forces.n, forces.mz, forces.my, forces.qy, forces.qz]
-                    .iter()
-                    .all(|v| v.is_finite())
-                {
-                    return Err("間柱の断面力を有限値で算定できません".into());
-                }
-                let mut check = if let Err(reason) = &allow {
-                    CheckOutcome::Skipped {
-                        reason: reason.clone(),
-                    }
-                } else {
-                    let (mut check, incomplete) =
-                        crate::steel::SteelDesign.check_secondary_post(&forces, sec, mat, &ctx);
-                    if let Some(reason) = incomplete {
-                        if !c.reasons.contains(&reason) {
-                            c.reasons.push(reason);
+                let section_forces = MemberForcesAt::from_local(
+                    t,
+                    [
+                        forces.n, forces.qy, forces.qz, forces.mx, forces.my, forces.mz,
+                    ],
+                )
+                .map_err(|_| "間柱の断面力を有限値で算定できません")?;
+                let mut check =
+                    if let Err(reason) = &allow {
+                        CheckOutcome::Skipped {
+                            reason: reason.clone(),
                         }
-                    }
-                    if lk.is_none() || lb.is_none() {
-                        if let CheckOutcome::Checked(r) = &mut check {
-                            r.components.retain(|c| c.kind == CheckKind::Shear);
-                            if r.components.is_empty() {
-                                check = CheckOutcome::Skipped {
-                                    reason: "座屈条件が不足しています".into(),
-                                };
+                    } else {
+                        let (mut check, incomplete) = crate::steel::SteelDesign
+                            .check_secondary_post(&section_forces, sec, mat, &ctx);
+                        if let Some(reason) = incomplete {
+                            if !c.reasons.contains(&reason) {
+                                c.reasons.push(reason);
                             }
                         }
-                    }
-                    check
-                };
+                        if lk.is_none() || lb.is_none() {
+                            if let CheckOutcome::Checked(r) = &mut check {
+                                r.components.retain(|c| c.kind == CheckKind::Shear);
+                                if r.components.is_empty() {
+                                    check = CheckOutcome::Skipped {
+                                        reason: "座屈条件が不足しています".into(),
+                                    };
+                                }
+                            }
+                        }
+                        check
+                    };
                 if let CheckOutcome::Checked(r) = &mut check {
                     r.components.retain(|component| {
                         if component.ratio.is_finite() {

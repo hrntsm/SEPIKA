@@ -64,17 +64,21 @@ pub(in crate::frame::member_load) fn point_load_right_forces<'a>(
     frame: &LocalFrame,
     x_mm: f64,
     loads: impl Iterator<Item = (f64, &'a MemberLoad)>,
-    mut left: [f64; 6],
-) -> Result<Option<[f64; 6]>, &'static str> {
+    mut left: [Option<f64>; 6],
+) -> Result<Option<[Option<f64>; 6]>, &'static str> {
     let jump = exact_point_jump(frame, x_mm, loads)
         .map_err(|_| "集中部材荷重による断面力の跳びを確認できません")?;
     if jump.iter().all(Zero::is_zero) {
         return Ok(None);
     }
     for (value, delta) in left.iter_mut().zip(jump) {
-        if let Some(before) = BigRational::from_float(*value) {
-            *value = finite(&(before + delta))
-                .map_err(|_| "集中荷重のj端側の断面力を有限値で算定できません")?;
+        if let Some(before) = *value {
+            let before = rational(before)
+                .map_err(|_| "集中荷重のi端側の断面力に非有限値は指定できません")?;
+            *value = Some(
+                finite(&(before + delta))
+                    .map_err(|_| "集中荷重のj端側の断面力を有限値で算定できません")?,
+            );
         }
     }
     Ok(Some(left))

@@ -491,7 +491,7 @@ fn rc_column_long_term_shear_keeps_independent_failure_with_invalid_saved_axial_
             .filter(|position| position.xi == 0.5)
     };
     assert!(middle().any(|position| matches!(&position.outcome,
-        CheckOutcome::Skipped { reason } if reason.contains("軸力Nが非有限")
+        CheckOutcome::Skipped { reason } if reason.contains("軸力Nが欠落")
             && !reason.contains("αの断面力参照") && !reason.contains("生成入力が未確認")
     )));
     assert!(middle().any(|position| matches!(&position.outcome,

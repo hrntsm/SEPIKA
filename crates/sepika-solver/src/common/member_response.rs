@@ -53,9 +53,20 @@ impl ConfirmedMemberResponse<'_> {
     /// 集中部材荷重の切断側を確定できなければエラー。非線形時刻歴では同じ確定時刻の荷重込み応答で確認する。
     /// 欠落・重複・非有限値は補わない。
     pub fn recorded_section_forces(&self, xi: f64) -> Result<[f64; 6], &'static str> {
+        require_finite_section(self.recorded_section_sample(xi)?)
+    }
+
+    /// 指定した評価位置と切断側を照合し、取得できない局所断面力成分を欠落として返す。
+    pub fn recorded_section_components(&self, xi: f64) -> Result<[Option<f64>; 6], &'static str> {
+        Ok(available_section_components(
+            self.recorded_section_sample(xi)?,
+        ))
+    }
+
+    fn recorded_section_sample(&self, xi: f64) -> Result<[f64; 6], &'static str> {
         let forces = self.forces.ok_or("部材の解析断面力がありません")?;
         if let BendingSource::Static(loads, elem) = self.bending {
-            return loads.recorded_section_forces(elem, forces, xi);
+            return loads.recorded_section_sample(elem, forces, xi);
         }
         let local = recorded_forces_at(forces, xi)?;
         if let Some((section, rigid_zone)) = self.loaded_section {
@@ -126,10 +137,18 @@ fn recorded_forces_at(forces: &MemberForces, xi: f64) -> Result<[f64; 6], &'stat
     if matches.next().is_some() {
         return Err("同一評価位置の断面力が重複しています");
     }
+    Ok(local)
+}
+
+fn require_finite_section(local: [f64; 6]) -> Result<[f64; 6], &'static str> {
     if local.iter().any(|v| !v.is_finite()) {
         return Err("断面力が非有限です");
     }
     Ok(local)
+}
+
+fn available_section_components(local: [f64; 6]) -> [Option<f64>; 6] {
+    local.map(|value| value.is_finite().then_some(value))
 }
 
 impl<'a> StaticMemberLoads<'a> {
@@ -178,8 +197,8 @@ impl<'a> StaticMemberLoads<'a> {
         &self,
         elem: &ElementData,
         xi: f64,
-        left: [f64; 6],
-    ) -> Result<Option<[f64; 6]>, &'static str> {
+        left: [Option<f64>; 6],
+    ) -> Result<Option<[Option<f64>; 6]>, &'static str> {
         let length_mm = self.model.member_length(elem);
         let loads = self.for_member(elem.id);
         let position_mm = xi * length_mm;
@@ -199,6 +218,27 @@ impl<'a> StaticMemberLoads<'a> {
     /// 荷重点と評価断面の実距離が一致する記録は左極限。欠落・重複・非有限値・切断側不明はエラー。
     /// 解析の由来は認定しない。
     pub fn recorded_section_forces(
+        &self,
+        elem: &ElementData,
+        forces: &MemberForces,
+        xi: f64,
+    ) -> Result<[f64; 6], &'static str> {
+        require_finite_section(self.recorded_section_sample(elem, forces, xi)?)
+    }
+
+    /// 同じ評価位置・切断側で取得できない局所断面力成分は欠落として返す。応答の由来は認定しない。
+    pub fn recorded_section_components(
+        &self,
+        elem: &ElementData,
+        forces: &MemberForces,
+        xi: f64,
+    ) -> Result<[Option<f64>; 6], &'static str> {
+        Ok(available_section_components(
+            self.recorded_section_sample(elem, forces, xi)?,
+        ))
+    }
+
+    fn recorded_section_sample(
         &self,
         elem: &ElementData,
         forces: &MemberForces,

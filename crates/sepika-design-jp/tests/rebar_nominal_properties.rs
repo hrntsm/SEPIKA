@@ -103,15 +103,18 @@ fn beam_ultimate_reference_mu_uses_nominal_main_bar_area() {
 }
 
 fn beam_forces() -> MemberForcesAt {
-    MemberForcesAt {
-        pos: 0.0,
-        n: 0.0,
-        qy: 20_000.0,
-        qz: 0.0,
-        mx: 0.0,
-        my: 0.0,
-        mz: -30e6,
-    }
+    MemberForcesAt::from_components(
+        0.0,
+        [
+            Some(0.0),
+            Some(20_000.0),
+            Some(0.0),
+            Some(0.0),
+            Some(0.0),
+            Some(-30e6),
+        ],
+    )
+    .unwrap()
 }
 
 fn beam_ctx(model: &Model) -> DesignCtx {
@@ -218,12 +221,11 @@ fn rc_column_axial_checks_use_nominal_area_for_all_main_bars() {
     model.sections[0] = column;
     let mut ctx = beam_ctx(&model);
     ctx.kind = MemberKind::Column;
-    let forces = MemberForcesAt {
-        n: 200_000.0,
-        qy: 0.0,
-        mz: 0.0,
-        ..beam_forces()
-    };
+    let forces = MemberForcesAt::from_local(
+        beam_forces().position(),
+        [200_000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    )
+    .unwrap();
     let result = checked(RcDesign.check(&forces, &model.sections[0], &model.materials[0], &ctx));
     assert_near(
         ratio(&result, CheckKind::AxialBending),
