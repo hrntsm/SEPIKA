@@ -105,13 +105,6 @@ impl EditCommand for RemoveDetectedPlacementRegions {
     }
 }
 
-fn secondary_member_ok(model: &Model, sm: &SecondaryMember) -> bool {
-    crate::refs::secondary_section_ref_ok(model, sm.section)
-        && model
-            .secondary_member_axis(sm)
-            .is_some_and(|(_, _, len)| len > 1e-9)
-}
-
 fn duplicate_boundary_error(
     model: &Model,
     member: &SecondaryMember,
@@ -193,7 +186,9 @@ impl EditCommand for AddUnassignedBeam {
         if let Some(reason) = secondary_offset_error(model, &self.sm) {
             return Box::new(crate::RejectedEdit(reason));
         }
-        if self.sm.kind != SecondaryMemberKind::Beam || !secondary_member_ok(model, &self.sm) {
+        if self.sm.kind != SecondaryMemberKind::Beam
+            || model.secondary_member_axis(&self.sm).is_none()
+        {
             return Box::new(Noop);
         }
         if model.beams().any(|sm| sm.id == self.sm.id) {
@@ -269,7 +264,9 @@ impl EditCommand for AddUnassignedPost {
         if let Some(reason) = secondary_offset_error(model, &self.sm) {
             return Box::new(crate::RejectedEdit(reason));
         }
-        if self.sm.kind != SecondaryMemberKind::Post || !secondary_member_ok(model, &self.sm) {
+        if self.sm.kind != SecondaryMemberKind::Post
+            || model.secondary_member_axis(&self.sm).is_none()
+        {
             return Box::new(Noop);
         }
         if model.posts().any(|sm| sm.id == self.sm.id) {
@@ -373,12 +370,9 @@ impl EditCommand for SetFloorRegionSecondaryBeams {
         if idx >= model.floor_regions.len() || model.floor_regions[idx].id != self.region {
             return Box::new(Noop);
         }
-        if !self
-            .beams
-            .iter()
-            .all(|sm| sm.kind == SecondaryMemberKind::Beam)
-            || !self.beams.iter().all(|sm| secondary_member_ok(model, sm))
-        {
+        if !self.beams.iter().all(|sm| {
+            sm.kind == SecondaryMemberKind::Beam && model.secondary_member_axis(sm).is_some()
+        }) {
             return Box::new(Noop);
         }
         let new_keys: HashSet<_> = self.beams.iter().map(|sm| sm.id).collect();
@@ -437,9 +431,7 @@ impl EditCommand for SetSecondaryMemberSection {
                 self.member.0
             )));
         }
-        if member.section == self.section
-            || !crate::refs::secondary_section_ref_ok(model, self.section)
-        {
+        if member.section == self.section {
             return Box::new(Noop);
         }
         let old = member.section;
@@ -469,9 +461,6 @@ impl EditCommand for SetFloorRegionBeamSection {
         {
             let id = model.floor_regions[ri].secondary_beams[self.index].id;
             return Box::new(crate::RejectedEdit(format!("{id:?}: {reason}")));
-        }
-        if !crate::refs::secondary_section_ref_ok(model, self.section) {
-            return Box::new(Noop);
         }
         let old = model.floor_regions[ri].secondary_beams[self.index].section;
         model.floor_regions[ri].secondary_beams[self.index].section = self.section;
@@ -573,12 +562,9 @@ impl EditCommand for SetWallRegionPosts {
         if idx >= model.wall_regions.len() || model.wall_regions[idx].id != self.region {
             return Box::new(Noop);
         }
-        if !self
-            .posts
-            .iter()
-            .all(|sm| sm.kind == SecondaryMemberKind::Post)
-            || !self.posts.iter().all(|sm| secondary_member_ok(model, sm))
-        {
+        if !self.posts.iter().all(|sm| {
+            sm.kind == SecondaryMemberKind::Post && model.secondary_member_axis(sm).is_some()
+        }) {
             return Box::new(Noop);
         }
         let new_keys: HashSet<_> = self.posts.iter().map(|sm| sm.id).collect();
@@ -629,9 +615,6 @@ impl EditCommand for SetWallRegionPostSection {
         {
             let id = model.wall_regions[ri].posts[self.index].id;
             return Box::new(crate::RejectedEdit(format!("{id:?}: {reason}")));
-        }
-        if !crate::refs::secondary_section_ref_ok(model, self.section) {
-            return Box::new(Noop);
         }
         let old = model.wall_regions[ri].posts[self.index].section;
         model.wall_regions[ri].posts[self.index].section = self.section;
@@ -887,9 +870,7 @@ impl EditCommand for PlaceSecondaryMember {
         {
             return Box::new(crate::RejectedEdit(reason));
         }
-        if !self.parent.accepts(self.kind)
-            || !crate::refs::secondary_section_ref_ok(model, self.section)
-        {
+        if !self.parent.accepts(self.kind) {
             return Box::new(Noop);
         }
         let candidate = SecondaryMember {

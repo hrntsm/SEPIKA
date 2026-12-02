@@ -397,19 +397,16 @@ pub struct DuplicateSectionForMember {
 impl EditCommand for DuplicateSectionForMember {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
         let elem_idx = self.member.index();
-        if elem_idx >= model.elements.len() || model.elements[elem_idx].id != self.member {
+        let Some(elem) = model.elements.get(elem_idx).filter(|e| e.id == self.member) else {
             return Box::new(Noop);
-        }
-        let sid = match model.elements[elem_idx].section {
-            Some(s) => s,
-            None => return Box::new(Noop),
         };
-        let sec_idx = sid.index();
-        if sec_idx >= model.sections.len() || model.sections[sec_idx].id != sid {
+        let Some(sid) = elem.section else {
             return Box::new(Noop);
-        }
-        let orig = &model.sections[sec_idx];
-        if !crate::refs::frame_element_section_ref_ok(model, &model.elements[elem_idx], Some(sid)) {
+        };
+        let Some(orig) = model.sections.get(sid.index()).filter(|s| s.id == sid) else {
+            return Box::new(Noop);
+        };
+        if orig.validate_element_use(elem.kind).is_err() {
             return Box::new(Noop);
         }
         let new_id = SectionId(model.sections.len() as u32);

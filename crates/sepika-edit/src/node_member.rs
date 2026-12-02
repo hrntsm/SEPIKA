@@ -442,7 +442,7 @@ fn shift_node_ids(model: &mut Model, f: impl FnMut(&mut NodeId)) {
 /// 部材追加。逆操作は部材削除。
 ///
 /// `elem.id` は `ElemId(model.elements.len())`（末尾の次の添字）と一致し、参照する
-/// 節点・断面が実在していること（crate::refs の規約）。満たさない場合は `Noop`。
+/// 節点と指定した断面が実在していること。部材・節点 ID の不整合は `Noop` とする。
 pub struct AddMember {
     pub elem: sepika_core::model::ElementData,
 }
@@ -484,9 +484,7 @@ impl EditCommand for AddMember {
         {
             return Box::new(RejectedEdit(reason));
         }
-        if !crate::refs::new_elem_ok(model, &self.elem)
-            || !crate::refs::frame_element_section_ref_ok(model, &self.elem, self.elem.section)
-        {
+        if !crate::refs::new_element_ids_ok(model, &self.elem) {
             return Box::new(Noop);
         }
         if let Err(error) = model.validate_steel_design_attr_refs() {
@@ -534,8 +532,8 @@ impl EditCommand for AddDamper {
         {
             return Box::new(RejectedEdit(reason));
         }
-        if !crate::refs::new_elem_ok(model, &self.elem)
-            || !crate::refs::frame_element_section_ref_ok(model, &self.elem, self.elem.section)
+        if self.elem.validate_frame_node_count().is_err()
+            || !crate::refs::new_element_ids_ok(model, &self.elem)
         {
             return Box::new(Noop);
         }

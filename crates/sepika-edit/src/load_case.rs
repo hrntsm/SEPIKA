@@ -315,9 +315,6 @@ impl EditCommand for AssignSlabToFloorPlateRegion {
         ) {
             return Box::new(crate::RejectedEdit(reason));
         }
-        if !crate::refs::plate_section_ref_ok(model, self.plate.section) {
-            return Box::new(Noop);
-        }
         if model
             .floor_assignment_region_coords(self.region)
             .is_none_or(|coords| coords.len() < 3)
