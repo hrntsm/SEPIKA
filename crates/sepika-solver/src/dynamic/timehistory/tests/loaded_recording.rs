@@ -119,7 +119,14 @@ fn loaded_recording_keeps_signed_udl_sections_and_unstored_step_peaks() {
         let model = model(rotated, kind);
         let map = DofMap::build(&model);
         let mut behaviors = vec![member(&model)];
-        let mut recorder = ThRecorder::new(&model, &map, 4, Some(2));
+        let wave = GroundMotion {
+            dt: 1.0,
+            accel_x: vec![0.0; 5],
+            accel_y: None,
+            accel_theta: None,
+        };
+        let zeros = vec![0.0; map.n_active()];
+        let mut recorder = ThRecorder::new(&model, &map, &wave, [&zeros, &zeros], Some(2), None);
         for (step, factor) in [1., -3., 0., 2., -1.].into_iter().enumerate() {
             behaviors[0]
                 .update_state_with_member_loads(
@@ -144,20 +151,14 @@ fn loaded_recording_keeps_signed_udl_sections_and_unstored_step_peaks() {
             recorder.record_step(
                 step as u64,
                 step as f64,
-                &model,
-                &map,
-                &[],
-                &[],
-                &[],
-                &[],
-                &[],
-                &[],
-                0.,
-                0.,
+                &zeros,
+                &zeros,
+                &zeros,
+                &zeros,
                 &forces,
             );
         }
-        let recording = recorder.finish();
+        let recording = recorder.finish(true, false, Vec::new()).recording.unwrap();
         assert_eq!(recording.frame_time, [0., 2., 4.]);
         for (frame, factor) in recording.member_forces.iter().zip([1., 0., -1.]) {
             let f = frame[0].as_ref().unwrap();

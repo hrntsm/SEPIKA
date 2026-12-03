@@ -1,13 +1,17 @@
-//! 時刻歴応答の詳細記録（[`ThRecording`]）を組み立てる補助。
+//! 立体時刻歴応答の代表応答・最大値・詳細フレームの記録。
 //!
 //! - [`auto_record_every`] — 記録フレーム数が概ね 1000 になるよう `record_every` を自動決定
 //! - [`ThRecorder`] — 記録の状態機械（層別集計・部材内力包絡・フレーム間引き）
 //! - [`member_forces_linear`] / [`member_forces_nonlinear`] — 部材端力分布の算定
 //!   （線形は `recover_forces`、非線形は `state_member_forces`）
 
-use super::result::{AxialForcePeaks, StoryResponse, ThRecording};
+use super::common::accel_xy_at;
+use super::config::GroundMotion;
+use super::history::{prepare_history, record_history_step, update_story_drift};
+use super::result::{AxialForcePeaks, ResponseHistory, ResponseResult, StoryResponse, ThRecording};
 use crate::common::member_response::{ConfirmedTimeHistoryStep, MemberIndices, TimeHistoryBending};
 use sepika_core::dof::{DofMap, DOF_PER_NODE};
+use sepika_core::ids::ElemId;
 use sepika_core::model::{ElementKind, Model};
 use sepika_element::behavior::{Ctx, ElementBehavior, LoadedFrameResponse};
 use sepika_element::frame::beam::MemberForces;
@@ -205,12 +209,57 @@ struct StoryDofGroup {
     force: Vec<usize>,
 }
 
-/// 時刻歴応答の詳細記録（[`ThRecording`]）を組み立てる状態機械。
-///
-/// 呼び出し側（`linear`・`nonlinear` の各時刻歴ループ）は、各ステップ確定後に
-/// [`Self::record_step`] を呼ぶ。フレーム間引き・部材内力包絡・層別集計をここに集約し、
-/// 3 つの積分スキームで同一のロジックを共有する。
+struct StoryFrame {
+    shear: Vec<f64>,
+    accel: Vec<f64>,
+    vel: Vec<f64>,
+    disp: Vec<f64>,
+}
+
+impl StoryFrame {
+    fn record_into(self, story: &mut StoryResponse, weight_above: &[f64], keep_frame: bool) {
+        for ((peak, shear), &weight) in story
+            .peak_shear_coeff
+            .iter_mut()
+            .zip(&self.shear)
+            .zip(weight_above)
+        {
+            if weight > 0.0 {
+                let coefficient = shear.abs() / weight;
+                if coefficient > *peak {
+                    *peak = coefficient;
+                }
+            }
+        }
+        for (peaks, values) in [
+            (&mut story.peak_story_shear, &self.shear),
+            (&mut story.peak_floor_accel, &self.accel),
+            (&mut story.peak_floor_vel, &self.vel),
+            (&mut story.peak_floor_disp, &self.disp),
+        ] {
+            for (peak, value) in peaks.iter_mut().zip(values) {
+                let magnitude = value.abs();
+                if magnitude > *peak {
+                    *peak = magnitude;
+                }
+            }
+        }
+        if keep_frame {
+            story.story_shear.push(self.shear);
+            story.floor_accel.push(self.accel);
+            story.floor_vel.push(self.vel);
+            story.floor_disp.push(self.disp);
+        }
+    }
+}
+
+/// 初期点から最終確定点までの代表応答、最大値、詳細フレームを記録する。
+/// [`Self::record_step`] は間引きの有無によらず確定点ごとに呼ぶ。
 pub(crate) struct ThRecorder<'a, 'env> {
+    model: &'a Model,
+    dofmap: &'a DofMap,
+    wave: &'a GroundMotion,
+    m_r: [&'a [f64]; 2],
     observer: Option<(
         &'a mut super::CommittedMemberForcesObserver<'env>,
         MemberIndices<'a>,
@@ -221,6 +270,12 @@ pub(crate) struct ThRecorder<'a, 'env> {
     weight_above: Vec<f64>,
     groups_x: Vec<StoryDofGroup>,
     groups_y: Vec<StoryDofGroup>,
+
+    time: Vec<f64>,
+    peak_disp_free: Vec<f64>,
+    story_drift_angle: Vec<f64>,
+    history: ResponseHistory,
+    history_mass: f64,
 
     frame_time: Vec<f64>,
     node_disp: Vec<Vec<[f64; 6]>>,
@@ -233,14 +288,17 @@ pub(crate) struct ThRecorder<'a, 'env> {
 }
 
 impl<'a, 'env> ThRecorder<'a, 'env> {
-    /// `n_steps` は解析の全積分区間数（地震波のサンプル数 − 1）。`record_every` が
-    /// `None` の場合は [`auto_record_every`] で自動決定する。
+    /// `wave` は検証済みの地動入力。`m_r` は自由 DOF 空間の `M·r` を X・Y 順に渡す。
+    /// `record_every` が `None` の場合は [`auto_record_every`] で自動決定する。
     pub(crate) fn new(
-        model: &Model,
-        dofmap: &DofMap,
-        n_steps: usize,
+        model: &'a Model,
+        dofmap: &'a DofMap,
+        wave: &'a GroundMotion,
+        m_r: [&'a [f64]; 2],
         record_every: Option<usize>,
+        observer: Option<&'a mut super::CommittedMemberForcesObserver<'env>>,
     ) -> Self {
+        let n_steps = wave.accel_x.len() - 1;
         let record_every = record_every
             .unwrap_or_else(|| auto_record_every(n_steps))
             .max(1);
@@ -342,13 +400,23 @@ impl<'a, 'env> ThRecorder<'a, 'env> {
             ..Default::default()
         };
 
+        let (history, history_mass) = prepare_history(model, dofmap, wave, m_r);
         Self {
-            observer: None,
+            model,
+            dofmap,
+            wave,
+            m_r,
+            observer: observer.map(|observer| (observer, MemberIndices::new(model))),
             record_every,
             n_steps: n_steps as u64,
             weight_above,
             groups_x: build_groups(0),
             groups_y: build_groups(1),
+            time: Vec::with_capacity(n_steps + 1),
+            peak_disp_free: vec![0.0; dofmap.n_active()],
+            story_drift_angle: vec![0.0; model.layer_count()],
+            history,
+            history_mass,
             frame_time: Vec::new(),
             node_disp: Vec::new(),
             member_forces: Vec::new(),
@@ -357,15 +425,6 @@ impl<'a, 'env> ThRecorder<'a, 'env> {
             story_x: story.clone(),
             story_y: story,
         }
-    }
-
-    pub(crate) fn with_force_observer(
-        mut self,
-        model: &'a Model,
-        observer: Option<&'a mut super::CommittedMemberForcesObserver<'env>>,
-    ) -> Self {
-        self.observer = observer.map(|observer| (observer, MemberIndices::new(model)));
-        self
     }
 
     /// 階ごとの層せん断力・階絶対加速度・階速度・階変位を求める（1 方向分）。
@@ -385,7 +444,7 @@ impl<'a, 'env> ThRecorder<'a, 'env> {
         a_free: &[f64],
         ma_free: &[f64],
         xg: f64,
-    ) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+    ) -> StoryFrame {
         let n = groups.len();
         let mut level_force = vec![0.0; n];
         let mut accel = vec![0.0; n];
@@ -433,7 +492,12 @@ impl<'a, 'env> ThRecorder<'a, 'env> {
             acc += level_force[i];
             shear[i] = -acc;
         }
-        (shear, accel, vel, disp)
+        StoryFrame {
+            shear,
+            accel,
+            vel,
+            disp,
+        }
     }
 
     pub(crate) fn observe(
@@ -460,27 +524,34 @@ impl<'a, 'env> ThRecorder<'a, 'env> {
 
     /// 1 ステップ分の記録を追加する。`step` は確定した時刻ステップ番号
     /// （0 が初期状態、`n_steps` が最終ステップ）。`u_free`/`v_free`/`a_free` は
-    /// 呼び出し側で展開済みの自由 DOF 空間の変位・速度・加速度（`dofmap` の
-    /// アクティブ添字順）で、`m_r_x`/`m_r_y`・`ma_free` も呼び出し側で算定したものを共有する。
-    /// `member_forces_now` は当該ステップの全要素の部材内力分布
-    /// （[`member_forces_linear`] / [`member_forces_nonlinear`]）。
+    /// 自由 DOF 空間の変位・速度・加速度。`ma_free` は同じ空間での相対慣性力。
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn record_step(
         &mut self,
         step: u64,
         time: f64,
-        model: &Model,
-        dofmap: &DofMap,
-        m_r_x: &[f64],
-        m_r_y: &[f64],
         ma_free: &[f64],
         u_free: &[f64],
         v_free: &[f64],
         a_free: &[f64],
-        xg_x: f64,
-        xg_y: f64,
         member_forces_now: &[Option<MemberForces>],
     ) {
+        let ground_accel = accel_xy_at(self.wave, step as usize);
+        self.time.push(time);
+        for (peak, disp) in self.peak_disp_free.iter_mut().zip(u_free) {
+            *peak = peak.max(disp.abs());
+        }
+        update_story_drift(self.model, self.dofmap, u_free, &mut self.story_drift_angle);
+        record_history_step(
+            &mut self.history,
+            self.model,
+            self.dofmap,
+            self.history_mass,
+            u_free,
+            ma_free,
+            ground_accel,
+        );
+
         merge_peak_member_forces(&mut self.peak_member_forces, member_forces_now);
         for (peaks, forces) in self.axial_force_peaks.iter_mut().zip(member_forces_now) {
             if let Some(forces) = forces {
@@ -488,67 +559,38 @@ impl<'a, 'env> ThRecorder<'a, 'env> {
             }
         }
 
-        let (shear_x, accel_x, vel_x, disp_x) =
-            Self::compute_story_dir(&self.groups_x, m_r_x, u_free, v_free, a_free, ma_free, xg_x);
-        let (shear_y, accel_y, vel_y, disp_y) =
-            Self::compute_story_dir(&self.groups_y, m_r_y, u_free, v_free, a_free, ma_free, xg_y);
-
-        for i in 0..self.story_x.story_weight.len() {
-            let above = self.weight_above[i];
-            if above > 0.0 {
-                let ci_x = shear_x[i].abs() / above;
-                if ci_x > self.story_x.peak_shear_coeff[i] {
-                    self.story_x.peak_shear_coeff[i] = ci_x;
-                }
-                let ci_y = shear_y[i].abs() / above;
-                if ci_y > self.story_y.peak_shear_coeff[i] {
-                    self.story_y.peak_shear_coeff[i] = ci_y;
-                }
-            }
+        let keep_frame = self.frame_time.is_empty()
+            || step.is_multiple_of(self.record_every as u64)
+            || step == self.n_steps;
+        let (xg_x, xg_y) = ground_accel;
+        for (groups, m_r, xg, story) in [
+            (&self.groups_x, self.m_r[0], xg_x, &mut self.story_x),
+            (&self.groups_y, self.m_r[1], xg_y, &mut self.story_y),
+        ] {
+            Self::compute_story_dir(groups, m_r, u_free, v_free, a_free, ma_free, xg).record_into(
+                story,
+                &self.weight_above,
+                keep_frame,
+            );
         }
 
-        Self::update_peak_abs(&mut self.story_x.peak_story_shear, &shear_x);
-        Self::update_peak_abs(&mut self.story_y.peak_story_shear, &shear_y);
-        Self::update_peak_abs(&mut self.story_x.peak_floor_accel, &accel_x);
-        Self::update_peak_abs(&mut self.story_y.peak_floor_accel, &accel_y);
-        Self::update_peak_abs(&mut self.story_x.peak_floor_vel, &vel_x);
-        Self::update_peak_abs(&mut self.story_y.peak_floor_vel, &vel_y);
-        Self::update_peak_abs(&mut self.story_x.peak_floor_disp, &disp_x);
-        Self::update_peak_abs(&mut self.story_y.peak_floor_disp, &disp_y);
-
-        if self.frame_time.is_empty()
-            || step.is_multiple_of(self.record_every as u64)
-            || step == self.n_steps
-        {
+        if keep_frame {
             self.frame_time.push(time);
             self.node_disp
-                .push(dofmap.expand_to_nodes(u_free, model.nodes.len()));
+                .push(self.dofmap.expand_to_nodes(u_free, self.model.nodes.len()));
             self.member_forces
                 .push(trim_member_forces_to_endpoints(member_forces_now));
-            self.story_x.story_shear.push(shear_x);
-            self.story_y.story_shear.push(shear_y);
-            self.story_x.floor_accel.push(accel_x);
-            self.story_y.floor_accel.push(accel_y);
-            self.story_x.floor_vel.push(vel_x);
-            self.story_y.floor_vel.push(vel_y);
-            self.story_x.floor_disp.push(disp_x);
-            self.story_y.floor_disp.push(disp_y);
         }
     }
 
-    /// 絶対値最大の更新（`peak[i] = max(peak[i], |current[i]|)`）。長さが異なる場合は短い方まで。
-    fn update_peak_abs(peak: &mut [f64], current: &[f64]) {
-        for (p, &c) in peak.iter_mut().zip(current.iter()) {
-            let c_abs = c.abs();
-            if c_abs > *p {
-                *p = c_abs;
-            }
-        }
-    }
-
-    /// 記録を確定し [`ThRecording`] を返す。
-    pub(crate) fn finish(self) -> ThRecording {
-        ThRecording {
+    /// 全ステップの代表応答・最大値と、間引き後の詳細フレームを返す。
+    pub(crate) fn finish(
+        self,
+        nonlinear: bool,
+        applied_long_term: bool,
+        wall_capacities: Vec<(ElemId, [f64; 2])>,
+    ) -> ResponseResult {
+        let recording = ThRecording {
             record_every: self.record_every,
             frame_time: self.frame_time,
             node_disp: self.node_disp,
@@ -557,6 +599,20 @@ impl<'a, 'env> ThRecorder<'a, 'env> {
             member_forces: self.member_forces,
             peak_member_forces: self.peak_member_forces,
             axial_force_peaks: self.axial_force_peaks,
+        };
+        ResponseResult {
+            wall_capacities,
+            rc_wall_shear_method: self.model.stress_cfg.rc_wall_shear_method,
+            non_converged_steps: 0,
+            time: self.time,
+            peak_disp: self
+                .dofmap
+                .expand_to_nodes(&self.peak_disp_free, self.model.nodes.len()),
+            story_drift_angle: self.story_drift_angle,
+            history: self.history,
+            recording: Some(recording),
+            nonlinear,
+            applied_long_term,
         }
     }
 }
@@ -576,6 +632,12 @@ mod tests {
         let model = two_story_density_mass_model(7.85e-9);
         let dofmap = DofMap::build(&model);
         let zeros = vec![0.0; dofmap.n_active()];
+        let wave = GroundMotion {
+            dt: 1.0,
+            accel_x: vec![0.0; 5],
+            accel_y: None,
+            accel_theta: None,
+        };
         let forces = |n, mz, middle_n| {
             vec![
                 Some(MemberForces {
@@ -596,25 +658,20 @@ mod tests {
             forces(0.0, 0.0, 0.0),
         ];
         let record_all = |every| {
-            let mut recorder = ThRecorder::new(&model, &dofmap, 4, Some(every));
+            let mut recorder =
+                ThRecorder::new(&model, &dofmap, &wave, [&zeros, &zeros], Some(every), None);
             for (step, member_forces) in history.iter().enumerate() {
                 recorder.record_step(
                     step as u64,
                     step as f64,
-                    &model,
-                    &dofmap,
                     &zeros,
                     &zeros,
                     &zeros,
                     &zeros,
-                    &zeros,
-                    &zeros,
-                    0.0,
-                    0.0,
                     member_forces,
                 );
             }
-            recorder.finish()
+            recorder.finish(false, false, Vec::new()).recording.unwrap()
         };
         for (every, expected_frames) in [(1, vec![0.0, 1.0, 2.0, 3.0, 4.0]), (4, vec![0.0, 4.0])] {
             let recording = record_all(every);

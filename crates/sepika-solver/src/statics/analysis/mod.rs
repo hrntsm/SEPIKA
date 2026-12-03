@@ -3,7 +3,6 @@
 //! 基準剛性の分解を固有値・周期と共有し、静的解析はケース種別・応力設定を採用する。
 //! 地震荷重の生成は `seismic`、設定型は `config`、入力検証は [`precheck`] が受け持つ。
 
-use crate::common::assemble::assemble_global_k;
 use crate::common::constraint::Reducer;
 use crate::common::member_response::StaticMemberResponses;
 use crate::dynamic::damping::Damping;
@@ -18,8 +17,7 @@ pub type StaticResult = StaticOnce;
 use sepika_core::dof::{Dof, DofMap, DOF_PER_NODE};
 use sepika_core::ids::{LoadCaseId, NodeId};
 use sepika_core::model::{LoadCase, Model};
-use sepika_element::factory::build_behavior;
-use sepika_math::solver::{make_solver, LinearSolver, SolveError, SolverBackend};
+use sepika_math::solver::SolveError;
 
 mod combination;
 mod config;
@@ -78,31 +76,15 @@ impl ConfirmedStaticResult<'_> {
     }
 }
 
-/// `model.elements` と同順の構築時 ID・弾性応答要素・自由度対応を返す。
-fn build_behavior_cache(model: &Model, dofmap: &DofMap) -> Vec<crate::statics::BehaviorEntry> {
-    model
-        .elements
-        .iter()
-        .map(|elem| {
-            let behavior = build_behavior(elem, model);
-            let gdofs = behavior.global_dofs(dofmap);
-            (elem.id, behavior, gdofs)
-        })
-        .collect()
-}
-
 pub struct Analysis<'m> {
     model: &'m Model,
     dofmap: DofMap,
     reducer: Reducer,
-    solver: Box<dyn LinearSolver>,
-    n_indep: usize,
+    reference_stiffness: StaticStiffness,
     /// SemiPrecise の 1 次固有周期キャッシュ [s]。固有周期は載荷方向に依存しない
     /// ため、同一 `Analysis` 上で X・Y 両方向の地震荷重を構築しても固有値解析は
     /// 1 回で済む（`build_seismic_load_case`）。
     semi_precise_t: std::sync::OnceLock<f64>,
-    /// `model.elements` と同順の構築時 ID・弾性応答要素・自由度対応。
-    behavior_cache: Vec<crate::statics::BehaviorEntry>,
     long_stiffness: std::sync::OnceLock<Result<StaticStiffness, SolveError>>,
 }
 
@@ -114,49 +96,25 @@ impl<'m> Analysis<'m> {
         sepika_math::parallelism::apply_to_faer();
         precheck::precheck_model(model)?;
         let dofmap = DofMap::build(model);
-        let k_free = assemble_global_k(model, &dofmap);
         let reducer = Reducer::build(model, &dofmap);
-        let n_indep = reducer.n_indep;
-        let k_red = reducer.reduce_k(&k_free);
-
-        let mut solver = make_solver(SolverBackend::DirectSparseCholesky);
-        if n_indep > 0 {
-            solver.factorize(&k_red).map_err(|e| match e {
-                SolveError::NotPositiveDefinite => {
-                    SolveError::InvalidInput(precheck::singular_diagnosis(model))
-                }
-                other => other,
-            })?;
-        }
-
-        let behavior_cache = build_behavior_cache(model, &dofmap);
+        let reference_stiffness = StaticStiffness::build(model, &dofmap, &reducer, false)?;
 
         Ok(Self {
             model,
             dofmap,
             reducer,
-            solver,
-            n_indep,
+            reference_stiffness,
             semi_precise_t: std::sync::OnceLock::new(),
-            behavior_cache,
             long_stiffness: std::sync::OnceLock::new(),
         })
     }
 
     fn zero_result(&self) -> StaticOnce {
+        let layer_count = self.model.layers().len();
         StaticOnce {
-            story_shears: Some(std::array::from_fn(|_| {
-                vec![0.0; self.model.layers().len()]
-            })),
-            story_rigidity: Vec::new(),
+            story_shears: Some(std::array::from_fn(|_| vec![0.0; layer_count])),
             disp: vec![[0.0; 6]; self.model.nodes.len()],
-            member_forces: Vec::new(),
-            panel_moments: Vec::new(),
-            girder_column_face_forces: Vec::new(),
-            rc_column_face_forces: Vec::new(),
-            steel_panel_column_face_forces: Vec::new(),
-            column_end_axial_forces: Vec::new(),
-            column_end_horizontal_forces: Vec::new(),
+            ..StaticOnce::empty()
         }
     }
 
@@ -167,12 +125,11 @@ impl<'m> Analysis<'m> {
             None
         } else if uses_long_axial_stiffness(self.model, load_case.kind) {
             let stiffness = self.long_stiffness.get_or_init(|| {
-                StaticStiffness::build(self.model, &self.dofmap, &self.reducer, load_case.kind)
+                StaticStiffness::build(self.model, &self.dofmap, &self.reducer, true)
             });
-            let stiffness = stiffness.as_ref().map_err(Clone::clone)?;
-            Some((stiffness.solver.as_ref(), stiffness.behaviors.as_slice()))
+            Some(stiffness.as_ref().map_err(Clone::clone)?)
         } else {
-            Some((self.solver.as_ref(), self.behavior_cache.as_slice()))
+            Some(&self.reference_stiffness)
         };
         solve_static_case(
             self.model,
@@ -242,9 +199,9 @@ impl<'m> Analysis<'m> {
         let indices = [i, j, k];
         let mut result = [[0.0; 3]; 3];
         for (column, load_index) in indices.into_iter().enumerate() {
-            let mut load = vec![0.0; self.n_indep];
+            let mut load = vec![0.0; self.reducer.n_indep];
             load[load_index] = 1.0;
-            let displacement = self.solver.solve(&load)?;
+            let displacement = self.reference_stiffness.solver.solve(&load)?;
             for (row, index) in indices.into_iter().enumerate() {
                 result[row][column] = displacement[index];
             }
@@ -259,7 +216,7 @@ impl<'m> Analysis<'m> {
             &self.dofmap,
             &self.reducer,
             n_modes,
-            &*self.solver,
+            self.reference_stiffness.solver.as_ref(),
         )
     }
 
@@ -319,7 +276,7 @@ impl<'m> Analysis<'m> {
         record_every: Option<usize>,
         observer: Option<&mut crate::dynamic::timehistory::CommittedMemberForcesObserver<'_>>,
     ) -> Result<ResponseResult, sepika_math::solver::SolveError> {
-        let init = vec![0.0; self.n_indep];
+        let init = vec![0.0; self.reducer.n_indep];
         crate::dynamic::timehistory::linear_time_history_with_force_observer(
             self.model,
             &self.dofmap,

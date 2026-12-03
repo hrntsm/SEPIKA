@@ -109,7 +109,6 @@ impl Reducer {
         let n_free = dofmap.n_active();
         let n_nodes = model.nodes.len();
         let mut t_rows: Vec<Vec<(usize, f64)>> = (0..n_free).map(|i| vec![(i, 1.0)]).collect();
-        let node_coords: Vec<[f64; 3]> = model.nodes.iter().map(|n| n.coord).collect();
 
         for constraint in &model.constraints {
             if let Constraint::Mpc { master, terms } = constraint {
@@ -160,16 +159,9 @@ impl Reducer {
                     if si >= n_nodes {
                         continue;
                     }
-                    for d in 0..DOF_PER_NODE {
-                        let dof = match d {
-                            0 => Dof::Ux,
-                            1 => Dof::Uy,
-                            2 => Dof::Uz,
-                            3 => Dof::Rx,
-                            4 => Dof::Ry,
-                            _ => Dof::Rz,
-                        };
+                    for dof in [Dof::Ux, Dof::Uy, Dof::Uz, Dof::Rx, Dof::Ry, Dof::Rz] {
                         if dofs.is_fixed(dof) {
+                            let d = dof as usize;
                             let sg = si * DOF_PER_NODE + d;
                             let mg = mi * DOF_PER_NODE + d;
                             if let Some(sa) = dofmap.active(sg) {
@@ -190,52 +182,38 @@ impl Reducer {
         for constraint in &model.constraints {
             if let Constraint::RigidDiaphragm { master, slaves, .. } = constraint {
                 let mi = master.index();
-                let Some(&[mx, my, _]) = node_coords.get(mi) else {
+                let Some(master) = model.nodes.get(mi) else {
                     continue;
                 };
+                let [mx, my, _] = master.coord;
+                let master_rz = dofmap.active(mi * DOF_PER_NODE + Dof::Rz as usize);
                 for &slave in slaves {
                     let si = slave.index();
-                    let Some(&[sx, sy, _]) = node_coords.get(si) else {
+                    let Some(slave) = model.nodes.get(si) else {
                         continue;
                     };
-                    let dx = sx - mx;
-                    let dy = sy - my;
-                    let sg_ux = si * DOF_PER_NODE;
-                    let mg_ux = mi * DOF_PER_NODE;
-                    let mg_rz = mi * DOF_PER_NODE + 5;
-                    if let Some(sa) = dofmap.active(sg_ux) {
-                        let s_idx = sa as usize;
+                    let [sx, sy, _] = slave.coord;
+                    for (dof, lever_arm_mm) in [(Dof::Ux, -(sy - my)), (Dof::Uy, sx - mx)] {
+                        let d = dof as usize;
+                        let Some(slave_translation) = dofmap.active(si * DOF_PER_NODE + d) else {
+                            continue;
+                        };
                         let mut row = Vec::new();
-                        if let Some(ma) = dofmap.active(mg_ux) {
-                            row.push((ma as usize, 1.0));
+                        if let Some(master_translation) = dofmap.active(mi * DOF_PER_NODE + d) {
+                            row.push((master_translation as usize, 1.0));
                         }
-                        if let Some(ma) = dofmap.active(mg_rz) {
-                            row.push((ma as usize, -dy));
+                        if let Some(master_rz) = master_rz {
+                            row.push((master_rz as usize, lever_arm_mm));
                         }
+                        let s_idx = slave_translation as usize;
                         t_rows[s_idx] = row;
                         row_assigned(s_idx, None);
                     }
-                    let sg_uy = si * DOF_PER_NODE + 1;
-                    let mg_uy = mi * DOF_PER_NODE + 1;
-                    if let Some(sa) = dofmap.active(sg_uy) {
-                        let s_idx = sa as usize;
-                        let mut row = Vec::new();
-                        if let Some(ma) = dofmap.active(mg_uy) {
-                            row.push((ma as usize, 1.0));
-                        }
-                        if let Some(ma) = dofmap.active(mg_rz) {
-                            row.push((ma as usize, dx));
-                        }
-                        t_rows[s_idx] = row;
+                    let slave_rz = dofmap.active(si * DOF_PER_NODE + Dof::Rz as usize);
+                    if let (Some(slave_rz), Some(master_rz)) = (slave_rz, master_rz) {
+                        let s_idx = slave_rz as usize;
+                        t_rows[s_idx] = vec![(master_rz as usize, 1.0)];
                         row_assigned(s_idx, None);
-                    }
-                    let sg_rz = si * DOF_PER_NODE + 5;
-                    if let Some(sa) = dofmap.active(sg_rz) {
-                        let s_idx = sa as usize;
-                        if let Some(ma) = dofmap.active(mg_rz) {
-                            t_rows[s_idx] = vec![(ma as usize, 1.0)];
-                            row_assigned(s_idx, None);
-                        }
                     }
                 }
             }

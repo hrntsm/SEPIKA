@@ -1,6 +1,7 @@
 //! 壁要素単体の基準点付き合力と確定ステップ応答。
 use crate::statics::analysis::SeismicDir;
 use sepika_core::dof::DofMap;
+use sepika_core::geom::vec3::cross;
 use sepika_core::ids::{ElemId, NodeId, WallPlateId};
 use sepika_core::model::{wall_element_geometry, ElementKind, Model};
 use sepika_element::behavior::{Ctx, ElementBehavior};
@@ -220,13 +221,6 @@ impl super::types::PushoverResult {
     }
 }
 
-fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
-}
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     (0..3).map(|d| a[d] * b[d]).sum()
 }
@@ -335,10 +329,7 @@ pub(crate) fn record_wall_step(
                         (g.top_center[d] - g.bottom_center[d]) / g.h
                     }),
                     qw_n: dot(top.force_n, g.ex_bottom),
-                    qdir_n: top.force_n[match dir {
-                        SeismicDir::X => 0,
-                        SeismicDir::Y => 1,
-                    }],
+                    qdir_n: top.force_n[dir.horizontal_index()],
                     bottom,
                     top,
                     equilibrium_residual,

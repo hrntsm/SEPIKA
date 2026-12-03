@@ -13,17 +13,14 @@ use sepika_math::sparse::{CscAssembler, Triplet, WeightedSumCache};
 
 /// [`CscAssembler`] のキャッシュラッパー。triplet 列から CSC 行列を組み立てる
 /// （`assemble_k`・`Reducer::reduce_k` の高速化に使う）。
+#[derive(Default)]
 pub struct CscCache {
     assembler: Option<CscAssembler>,
-    n: usize,
 }
 
 impl CscCache {
     pub fn new() -> Self {
-        Self {
-            assembler: None,
-            n: 0,
-        }
+        Self::default()
     }
 
     /// `triplets` から CSC 行列を組み立てる。結果は常に
@@ -39,12 +36,11 @@ impl CscCache {
     /// `assemble_ref` を呼ぶ等）までしか保持できない。
     pub fn assemble_ref(&mut self, n: usize, triplets: &[Triplet]) -> &SparseColMat<usize, f64> {
         match self.assembler.as_mut() {
-            Some(asm) if self.n == n => {
+            Some(asm) if asm.matrix().nrows() == n => {
                 asm.assemble_into(triplets);
             }
             _ => {
                 self.assembler = Some(CscAssembler::new(n, triplets));
-                self.n = n;
             }
         }
         self.assembler
@@ -54,22 +50,16 @@ impl CscCache {
     }
 }
 
-impl Default for CscCache {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 /// [`WeightedSumCache`] のキャッシュラッパー。複数行列の重み付き和（`K_eff = K_t +
 /// c2·C + c1·M` 等）を組み立てる。
+#[derive(Default)]
 pub struct WeightedSumGuard {
     cache: Option<WeightedSumCache>,
-    n: usize,
 }
 
 impl WeightedSumGuard {
     pub fn new() -> Self {
-        Self { cache: None, n: 0 }
+        Self::default()
     }
 
     /// 重み付き和を内部保持する行列への参照として返す。結果は
@@ -81,12 +71,11 @@ impl WeightedSumGuard {
         mats: &[(f64, &SparseColMat<usize, f64>)],
     ) -> &SparseColMat<usize, f64> {
         match self.cache.as_mut() {
-            Some(c) if self.n == n => {
+            Some(c) if c.matrix().nrows() == n => {
                 c.combine_into(mats);
             }
             _ => {
                 self.cache = Some(WeightedSumCache::new(n, mats));
-                self.n = n;
             }
         }
         self.cache
@@ -96,18 +85,13 @@ impl WeightedSumGuard {
     }
 }
 
-impl Default for WeightedSumGuard {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use sepika_math::sparse::assemble_csc;
 
     fn dense_eq(a: &SparseColMat<usize, f64>, b: &SparseColMat<usize, f64>, n: usize) {
+        assert_eq!((a.nrows(), a.ncols()), (n, n));
         for i in 0..n {
             for j in 0..n {
                 let av = *a.get(i, j).unwrap_or(&0.0);
@@ -277,5 +261,9 @@ mod tests {
             &sepika_math::sparse::weighted_sum_csc(n, &[(3.0, &m), (0.02, &k_yielded)]),
             n,
         );
+
+        let mats = [(3.0, &m), (0.02, &k_yielded)];
+        let got4 = guard.combine_ref(3, &mats);
+        dense_eq(got4, &sepika_math::sparse::weighted_sum_csc(3, &mats), 3);
     }
 }

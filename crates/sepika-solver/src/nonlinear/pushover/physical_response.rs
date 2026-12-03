@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
-use super::loads::{scale_member, PhysicalPushoverLoads};
+use crate::common::assemble::equivalent_nodal_load_or_zero;
 use crate::common::constraint::Reducer;
-use crate::common::linear_load::{legacy_member_force, PhysicalLoadLedger};
+use crate::common::linear_load::PhysicalLoadLedger;
 use sepika_core::dof::DofMap;
 use sepika_core::model::{LoadCase, MemberLoadKind, Model};
 use sepika_element::behavior::{Ctx, ElementBehavior, LoadedFrameResponse};
@@ -111,12 +111,8 @@ impl PhysicalStep {
                         nodal.entry(global / 6).or_default()[global % 6] += value;
                     }
                 }
-                let equivalent = legacy_member_force(model, elem, ledger.member_loads(elem.id));
-                let equivalent = sepika_element::frame::eccentric::transform_nodal_load(
-                    elem,
-                    model,
-                    &equivalent,
-                );
+                let equivalent =
+                    equivalent_nodal_load_or_zero(model, elem, ledger.member_loads(elem.id));
                 for (end, node) in elem.nodes.iter().take(2).enumerate() {
                     for d in 0..6 {
                         nodal.entry(node.index()).or_default()[d] -= equivalent.data[end * 6 + d];
@@ -201,33 +197,6 @@ impl PhysicalStep {
             .map(|n| self.support[n.id.index()][d])
             .sum()
     }
-}
-
-pub(super) fn current_case(loads: &PhysicalPushoverLoads, mu: f64, lambda: f64) -> LoadCase {
-    let mut source = loads.gravity_case();
-    for load in &mut source.nodal {
-        for value in &mut load.values {
-            *value *= mu;
-        }
-    }
-    for load in &mut source.member {
-        scale_member(load, mu);
-    }
-    source
-        .nodal
-        .extend(loads.reference.nodal.iter().cloned().map(|mut load| {
-            for value in &mut load.values {
-                *value *= lambda;
-            }
-            load
-        }));
-    source
-        .member
-        .extend(loads.reference.member.iter().cloned().map(|mut load| {
-            scale_member(&mut load, lambda);
-            load
-        }));
-    source
 }
 
 pub(super) fn load_above(

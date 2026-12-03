@@ -1,4 +1,5 @@
-use super::assemble::{member_load_frame, span_load_transfer};
+use super::assemble::equivalent_nodal_load_or_zero;
+use super::elem_loop::physical_nodes_match;
 use sepika_core::dof::{DofMap, DOF_PER_NODE};
 use sepika_core::ids::ElemId;
 use sepika_core::model::{ElementData, LoadCase, MemberLoad, Model};
@@ -43,6 +44,18 @@ impl<'a> PhysicalLoadLedger<'a> {
         })
     }
 
+    fn nodal_rhs(&self, dofmap: &DofMap) -> Vec<f64> {
+        let mut rhs = vec![0.0; dofmap.n_active()];
+        for (ni, nodal) in self.nodal.iter().enumerate() {
+            for (d, value) in nodal.iter().enumerate() {
+                if let Some(a) = dofmap.active(ni * DOF_PER_NODE + d) {
+                    rhs[a as usize] += value;
+                }
+            }
+        }
+        rhs
+    }
+
     pub(crate) fn member_loads(&self, id: ElemId) -> &[MemberLoad] {
         self.member_by_elem
             .get(&id)
@@ -74,24 +87,7 @@ pub(crate) fn loaded_response(
     Ok(response)
 }
 
-pub(crate) fn legacy_member_force(
-    model: &Model,
-    elem: &ElementData,
-    loads: &[MemberLoad],
-) -> [f64; 12] {
-    let Some((frame, length)) = member_load_frame(model, elem) else {
-        return [0.0; 12];
-    };
-    let local = sepika_element::frame::member_load::consistent_load_local(
-        loads,
-        &frame,
-        length,
-        span_load_transfer(elem),
-    );
-    frame.rotate_to_global(&local)
-}
-
-pub(crate) fn validate_entries(
+fn validate_entries(
     model: &Model,
     dofmap: &DofMap,
     entries: &[(ElemId, &dyn ElementBehavior, &[usize])],
@@ -112,23 +108,10 @@ pub(crate) fn validate_entries(
                 "応答要素の順序または自由度対応が一致しません",
             ));
         }
-        if behavior.owns_frame_member_loads() {
-            let mut actual_nodes: Vec<_> = behavior
-                .global_dofs(&full)
-                .iter()
-                .filter(|&&a| a != usize::MAX)
-                .map(|&a| full.global(a as u32))
-                .filter(|&g| full.is_node_dof(g))
-                .map(|g| g / DOF_PER_NODE)
-                .collect();
-            actual_nodes.sort_unstable();
-            actual_nodes.dedup();
-            let mut expected_nodes: Vec<_> = elem.nodes.iter().map(|node| node.index()).collect();
-            expected_nodes.sort_unstable();
-            expected_nodes.dedup();
-            if actual_nodes != expected_nodes {
-                return Err(element_error(elem.id, "応答要素の物理節点が一致しません"));
-            }
+        if behavior.owns_frame_member_loads()
+            && !physical_nodes_match(&full, elem, &behavior.global_dofs(&full))
+        {
+            return Err(element_error(elem.id, "応答要素の物理節点が一致しません"));
         }
     }
     Ok(())
@@ -141,14 +124,7 @@ pub(crate) fn assemble_linear_rhs(
     entries: &[(ElemId, &dyn ElementBehavior, &[usize])],
 ) -> Result<Vec<f64>, SolveError> {
     validate_entries(model, dofmap, entries)?;
-    let mut rhs = vec![0.0; dofmap.n_active()];
-    for (ni, nodal) in physical.nodal.iter().enumerate() {
-        for (d, value) in nodal.iter().enumerate() {
-            if let Some(a) = dofmap.active(ni * DOF_PER_NODE + d) {
-                rhs[a as usize] += value;
-            }
-        }
-    }
+    let mut rhs = physical.nodal_rhs(dofmap);
     for (elem, &(_, behavior, gdofs)) in model.elements.iter().zip(entries) {
         let loads = physical.member_loads(elem.id);
         if behavior.owns_frame_member_loads() {
@@ -159,8 +135,7 @@ pub(crate) fn assemble_linear_rhs(
                 }
             }
         } else if !loads.is_empty() {
-            let force = legacy_member_force(model, elem, loads);
-            let force = sepika_element::frame::eccentric::transform_nodal_load(elem, model, &force);
+            let force = equivalent_nodal_load_or_zero(model, elem, loads);
             if force.data.len() != gdofs.len() {
                 return Err(element_error(
                     elem.id,
@@ -188,20 +163,12 @@ pub(crate) fn prepare_nonlinear_loads(
     if behaviors.len() != model.elements.len() {
         return Err("非線形解析・定常荷重: 要素と応答要素の数が一致しません".into());
     }
-    let mut rhs = vec![0.0; dofmap.n_active()];
-    for (ni, nodal) in ledger.nodal.iter().enumerate() {
-        for (d, value) in nodal.iter().enumerate() {
-            if let Some(a) = dofmap.active(ni * DOF_PER_NODE + d) {
-                rhs[a as usize] += value;
-            }
-        }
-    }
+    let mut rhs = ledger.nodal_rhs(dofmap);
     let mut absolute = Vec::with_capacity(behaviors.len());
     for (elem, behavior) in model.elements.iter().zip(behaviors) {
         let loads = ledger.member_loads(elem.id);
         if !behavior.owns_frame_member_loads() && !loads.is_empty() {
-            let force = legacy_member_force(model, elem, loads);
-            let force = sepika_element::frame::eccentric::transform_nodal_load(elem, model, &force);
+            let force = equivalent_nodal_load_or_zero(model, elem, loads);
             let gdofs = behavior.global_dofs(dofmap);
             if force.data.len() != gdofs.len() {
                 return Err(format!(

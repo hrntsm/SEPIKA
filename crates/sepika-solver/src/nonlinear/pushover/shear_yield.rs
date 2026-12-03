@@ -198,7 +198,7 @@ fn build_dir_threshold(
         return DirThreshold::Static(f64::INFINITY);
     };
     let shape = section.and_then(|s| s.shape.as_ref());
-    if mat.category == MaterialCategory::Steel && !false {
+    if mat.category == MaterialCategory::Steel {
         return DirThreshold::Static(f64::INFINITY);
     }
     if let Some(shape) = shape {

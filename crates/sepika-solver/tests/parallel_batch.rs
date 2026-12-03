@@ -183,6 +183,7 @@ fn combination_entries_apply_one_effective_coefficient_per_response() {
     let case = LoadCaseId(1);
     let irrelevant = LoadCaseId(2);
     let baseline = analysis.linear_static(case).unwrap();
+    let other = analysis.linear_static(irrelevant).unwrap();
     let combo = LoadCombination {
         name: "係数が相殺する組合せ".into(),
         terms: vec![
@@ -195,8 +196,20 @@ fn combination_entries_apply_one_effective_coefficient_per_response() {
             (case, -f64::MAX),
         ],
     };
+    let confirmed = analysis.confirmed_linear_combination(&combo).unwrap();
+    assert_eq!(
+        confirmed.effective_terms(),
+        &[(case, 1.0), (irrelevant, 0.0)]
+    );
+    assert_eq!(confirmed.result().disp, baseline.disp);
+
     let combos = std::slice::from_ref(&combo);
-    let combined = analysis.linear_static_with_combinations(&[case, irrelevant], combos);
+    let combined =
+        analysis.linear_static_with_combinations(&[irrelevant, case, irrelevant], combos);
+    assert_eq!(combined.cases.len(), 3);
+    assert_eq!(combined.cases[0].as_ref().unwrap().disp, other.disp);
+    assert_eq!(combined.cases[1].as_ref().unwrap().disp, baseline.disp);
+    assert_eq!(combined.cases[2].as_ref().unwrap().disp, other.disp);
     for result in [
         analysis.linear_combination(&combo),
         analysis.linear_combination_batch(combos).pop().unwrap(),

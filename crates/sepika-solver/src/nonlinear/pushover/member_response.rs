@@ -191,10 +191,7 @@ pub(crate) fn compute_member_response(
     responses: &[Option<LoadedFrameResponse>],
     (case, force_scale): (&LoadCase, f64),
 ) -> Vec<PushoverMemberResponse> {
-    let dir_idx = match dir {
-        crate::statics::analysis::SeismicDir::X => 0usize,
-        crate::statics::analysis::SeismicDir::Y => 1usize,
-    };
+    let dir_idx = dir.horizontal_index();
     let ctx = Ctx { model };
     let mut out = Vec::with_capacity(model.elements.len());
     let mut shear_face_geometry = None;

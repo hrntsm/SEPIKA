@@ -1,4 +1,5 @@
 use super::*;
+use crate::common::assemble::assemble_global_m;
 use crate::common::constraint::Reducer;
 use sepika_core::dof::{Dof, Dof6Mask, DofMap};
 use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId, StoryId};
@@ -337,26 +338,29 @@ fn test_eigen_mass_rank_deficient_returns_explicit_error() {
     );
 }
 
-/// 負の節点質量（符号誤りなどの入力不備）は、M の半正定値性が崩れて一般化
-/// Jacobi の前提が破れ誤った固有値が「正常終了」で返るため、明示エラーになること。
 #[test]
-fn test_eigen_negative_mass_returns_explicit_error() {
+fn eigen_entries_report_nonpositive_mass_trace_before_negative_diagonal() {
     let mut model = make_portal_frame_like_model(1.0e-3);
-    // 合計質量（トレース）は正のまま、対角に負が混じる状態を作る
-    // （トレースまで非正だと既存の「質量ゼロ」検出が先に発火する）。
-    model.nodes[2].mass = Some([-0.5e-3, 0.0, 0.0, 0.0, 0.0, 0.0]);
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = solve_eigen(&model, &dofmap, &reducer, 1);
-    let err = match result {
-        Err(e) => e,
-        Ok(r) => panic!(
-            "負質量はエラーになるべきだが omega2={:?} が返った",
-            r.omega2
-        ),
-    };
-    let msg = err.to_string();
-    assert!(msg.contains("負"), "エラーは負質量を説明すべき: {}", msg);
+    let mut solver = make_solver(SolverBackend::DirectSparseCholesky);
+    solver
+        .factorize(&reducer.reduce_k(&assemble_global_k(&model, &dofmap)))
+        .unwrap();
+    for (mass, expected) in [(-0.5e-3, "質量行列の対角に負値"), (-2.0e-3, "質量がゼロ")]
+    {
+        model.nodes[2].mass = Some([mass, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        for result in [
+            solve_eigen(&model, &dofmap, &reducer, 1),
+            solve_eigen_with_solver(&model, &dofmap, &reducer, 1, solver.as_ref()),
+        ] {
+            let error = result.unwrap_err();
+            assert!(
+                matches!(&error, SolveError::InvalidInput(reason) if reason.contains(expected)),
+                "{error}"
+            );
+        }
+    }
 }
 
 /// `gevd_jacobi` は M=I（単位行列）を渡すと標準固有値問題 K z = θ z に一致する。
@@ -464,51 +468,61 @@ fn test_2dof_shear_period_and_mass() {
     let model = make_shear_2dof_model();
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    let result = solve_eigen(&model, &dofmap, &reducer, 2).unwrap();
-
-    assert_eq!(result.omega2.len(), 2);
+    let mut solver = make_solver(SolverBackend::DirectSparseCholesky);
+    solver
+        .factorize(&reducer.reduce_k(&assemble_global_k(&model, &dofmap)))
+        .unwrap();
     let k = 1000.0_f64;
     let m = 1.0_f64;
     let lam1 = (k / m) * (3.0 - 5.0_f64.sqrt()) / 2.0;
     let lam2 = (k / m) * (3.0 + 5.0_f64.sqrt()) / 2.0;
-
-    assert!(
-        (result.omega2[0] - lam1).abs() / lam1 < 1e-6,
-        "λ1={} expected={}",
-        result.omega2[0],
-        lam1
-    );
-    assert!(
-        (result.omega2[1] - lam2).abs() / lam2 < 1e-6,
-        "λ2={} expected={}",
-        result.omega2[1],
-        lam2
-    );
-
-    let t1 = result.period[0];
-    let t2 = result.period[1];
-    assert!((t1 - 0.32150).abs() < 1e-4, "T1={}", t1);
-    assert!((t2 - 0.12280).abs() < 1e-4, "T2={}", t2);
-
     let total_mass = 2.0 * m;
-    let eff_sum: f64 = result.effective_mass.iter().map(|e| e[0]).sum();
-    assert!(
-        (eff_sum - total_mass).abs() / total_mass < 1e-6,
-        "有効質量合計={} 全質量={}",
-        eff_sum,
-        total_mass
-    );
-    // モード1 が支配的。理論値は閉形式から求める（このKでは ≈94.7%）。
     // 1次モード形 φ=[1, k/(k−λ1)] より Meff1 = (Σφ)²/(Σφ²)。
     let s = k / (k - lam1);
     let meff1_theory = (1.0 + s).powi(2) / (1.0 + s * s);
-    let ratio1 = result.effective_mass[0][0] / total_mass;
-    assert!(
-        (ratio1 - meff1_theory / total_mass).abs() < 1e-6,
-        "mode1 有効質量比={} 理論={}",
-        ratio1,
-        meff1_theory / total_mass
-    );
+
+    for result in [
+        solve_eigen(&model, &dofmap, &reducer, 2).unwrap(),
+        solve_eigen_with_solver(&model, &dofmap, &reducer, 2, solver.as_ref()).unwrap(),
+    ] {
+        assert_eq!(result.omega2.len(), 2);
+        assert!(
+            (result.omega2[0] - lam1).abs() / lam1 < 1e-6,
+            "λ1={} expected={}",
+            result.omega2[0],
+            lam1
+        );
+        assert!(
+            (result.omega2[1] - lam2).abs() / lam2 < 1e-6,
+            "λ2={} expected={}",
+            result.omega2[1],
+            lam2
+        );
+
+        let t1 = result.period[0];
+        let t2 = result.period[1];
+        assert!((t1 - 0.32150).abs() < 1e-4, "T1={}", t1);
+        assert!((t2 - 0.12280).abs() < 1e-4, "T2={}", t2);
+
+        let eff_sum: f64 = result.effective_mass.iter().map(|e| e[0]).sum();
+        assert!(
+            (eff_sum - total_mass).abs() / total_mass < 1e-6,
+            "有効質量合計={} 全質量={}",
+            eff_sum,
+            total_mass
+        );
+        let ratio1 = result.effective_mass[0][0] / total_mass;
+        assert!(
+            (ratio1 - meff1_theory / total_mass).abs() < 1e-6,
+            "mode1 有効質量比={} 理論={}",
+            ratio1,
+            meff1_theory / total_mass
+        );
+        for shape in result.shapes {
+            let norm2 = m * (shape[0] * shape[0] + shape[1] * shape[1]);
+            assert!((norm2 - 1.0).abs() < 1e-12, "{norm2}");
+        }
+    }
 }
 
 /// 質量方式 LumpedOnly では部材密度による要素質量を質量行列に算入しないこと。

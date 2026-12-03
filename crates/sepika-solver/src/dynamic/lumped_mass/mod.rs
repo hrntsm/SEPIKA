@@ -51,7 +51,7 @@ impl std::fmt::Display for LumpedMassIdentificationFailure {
 }
 
 #[cfg(test)]
-use eigen::stick_omega1;
+use eigen::planar_omega1;
 #[cfg(test)]
 use sepika_core::ids::StoryId;
 #[cfg(test)]
@@ -322,7 +322,7 @@ mod tests {
         ));
     }
 
-    /// `stick_omega1` は、質量 0 以下の層があっても ω1 を桁違いに大きくしないこと。
+    /// 質量 0 以下の層があっても ω1 を桁違いに大きくしないこと。
     #[test]
     fn test_stick_omega1_survives_zero_mass_story_without_blowing_up() {
         let healthy = LumpedMassModel {
@@ -339,12 +339,12 @@ mod tests {
                 stick(1.5, 1500.0, 0.1, 0.3, 200.0, 1.0, 260.0),
             ],
         };
-        let w_healthy = stick_omega1(&healthy);
+        let w_healthy = planar_omega1(&healthy);
 
         let mut with_zero_mass_story = healthy.clone();
         with_zero_mass_story.stories[1].mass = 0.0;
 
-        let w_zero_mass = stick_omega1(&with_zero_mass_story);
+        let w_zero_mass = planar_omega1(&with_zero_mass_story);
 
         assert!(w_zero_mass.is_finite() && w_zero_mass > 0.0);
         assert!(
@@ -353,7 +353,7 @@ mod tests {
         );
     }
 
-    /// `stick_omega1` は、層剛性 K1 が 0 の層があっても ω1 を 0 に潰さないこと。
+    /// 層剛性 K1 が 0 の層があっても ω1 を 0 に潰さないこと。
     #[test]
     fn test_stick_omega1_survives_zero_stiffness_story_without_blowing_up() {
         let healthy = LumpedMassModel {
@@ -370,12 +370,12 @@ mod tests {
                 stick(1.5, 1500.0, 0.1, 0.3, 200.0, 1.0, 260.0),
             ],
         };
-        let w_healthy = stick_omega1(&healthy);
+        let w_healthy = planar_omega1(&healthy);
 
         let mut with_zero_stiffness_story = healthy.clone();
         with_zero_stiffness_story.stories[0].skeleton.k1 = 0.0;
 
-        let w_zero_k1 = stick_omega1(&with_zero_stiffness_story);
+        let w_zero_k1 = planar_omega1(&with_zero_stiffness_story);
 
         assert!(
             w_zero_k1.is_finite() && w_zero_k1 > 0.0,

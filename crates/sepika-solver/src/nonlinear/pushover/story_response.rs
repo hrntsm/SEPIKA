@@ -404,7 +404,7 @@ pub(super) fn record_cuts_with_responses(
     responses: &[Option<sepika_element::behavior::LoadedFrameResponse>],
     physical: &super::physical_response::PhysicalStep,
 ) -> Vec<StoryCut> {
-    let d = usize::from(dir == SeismicDir::Y);
+    let d = dir.horizontal_index();
     let ctx = Ctx { model };
     let index = sepika_core::model::WallSideColumnIndex::build(model);
     model

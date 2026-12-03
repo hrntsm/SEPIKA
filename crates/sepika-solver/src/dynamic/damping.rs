@@ -68,7 +68,7 @@ impl Damping {
                 weighted_sum_csc(n, &[(a0, m)])
             }
             Damping::StiffnessProportional { h, omega, .. } => {
-                let a1 = if *omega > 0.0 { 2.0 * h / omega } else { 0.0 };
+                let a1 = stiffness_proportional_coefficient(*h, *omega);
                 weighted_sum_csc(n, &[(a1, k)])
             }
             Damping::Rayleigh { h1, w1, h2, w2 } => {
@@ -77,11 +77,7 @@ impl Damping {
             }
             Damping::Modal { modes } => modal_c(m, modes),
             Damping::TangentStiffnessConstantH { h1, omega1e } => {
-                let a1 = if *omega1e > 0.0 {
-                    2.0 * h1 / omega1e
-                } else {
-                    0.0
-                };
+                let a1 = stiffness_proportional_coefficient(*h1, *omega1e);
                 weighted_sum_csc(n, &[(a1, k)])
             }
         }
@@ -113,7 +109,7 @@ impl Damping {
                 omega,
                 basis: StiffnessKind::Tangent,
             } => {
-                let a1 = if *omega > 0.0 { 2.0 * h / omega } else { 0.0 };
+                let a1 = stiffness_proportional_coefficient(*h, *omega);
                 scale_csc(k_t, a1)
             }
             Damping::TangentStiffnessConstantH { h1, omega1e } => {
@@ -124,7 +120,7 @@ impl Damping {
                 } else {
                     *omega1e
                 };
-                let a1 = if omega1 > 0.0 { 2.0 * h1 / omega1 } else { 0.0 };
+                let a1 = stiffness_proportional_coefficient(*h1, omega1);
                 scale_csc(k_t, a1)
             }
             _ => self.assemble_c(m, k_e),
@@ -163,6 +159,14 @@ impl Damping {
         let beta_k = 2.0 * (h2 * omega2 - h1 * omega1) / d;
         let alpha_m = 2.0 * omega1 * omega2 * (h1 * omega2 - h2 * omega1) / d;
         (alpha_m, beta_k)
+    }
+}
+
+pub(crate) fn stiffness_proportional_coefficient(h: f64, omega: f64) -> f64 {
+    if omega > 0.0 {
+        2.0 * h / omega
+    } else {
+        0.0
     }
 }
 

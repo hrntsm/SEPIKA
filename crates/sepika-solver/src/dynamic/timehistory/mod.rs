@@ -20,6 +20,7 @@ mod nonlinear;
 mod recording;
 mod result;
 
+pub(crate) use common::NewmarkCoeffs;
 pub use config::{GroundMotion, NewmarkCfg};
 pub use linear::{linear_time_history_analysis, linear_time_history_with_force_observer};
 pub use nonlinear::{

@@ -4,7 +4,7 @@
 //! Ai 分布による層せん断力から節点水平力の荷重ケースを構築する。
 
 use sepika_core::ids::{LoadCaseId, NodeId};
-use sepika_core::model::{DiaphragmRef, Model, Node, Story, StoryLevelKind, StoryStructure};
+use sepika_core::model::{DiaphragmRef, Layer, Model, Node, Story, StoryLevelKind, StoryStructure};
 use sepika_math::solver::SolveError;
 
 use super::config::{AiMode, SeismicCfg, SeismicDir};
@@ -22,8 +22,11 @@ pub fn base_elevation(model: &Model) -> f64 {
 /// （標準地震力入口は各階の共通 GL を検証する。純数値取得は最大値）。
 /// 地下階がなければ [`base_elevation`]（最下構造節点レベル）を GL とみなす。
 pub fn ground_elevation(model: &Model) -> f64 {
-    let gl = model
-        .layers()
+    ground_elevation_for_layers(model, &model.layers())
+}
+
+fn ground_elevation_for_layers(model: &Model, layers: &[Layer]) -> f64 {
+    let gl = layers
         .iter()
         .filter_map(|l| match l.level_kind {
             StoryLevelKind::Basement { depth_mm } => Some(l.top_elevation + depth_mm),
@@ -39,9 +42,13 @@ pub fn ground_elevation(model: &Model) -> f64 {
 
 /// 各地下床の標高と地盤面からの深さ `[mm]` が、共通 GL を示すことを検証する。
 pub fn validate_basement_ground(model: &Model) -> Result<(), SolveError> {
+    validate_basement_layers(&model.layers())
+}
+
+fn validate_basement_layers(layers: &[Layer]) -> Result<(), SolveError> {
     let mut basement_gl_min = f64::INFINITY;
     let mut basement_gl_max = f64::NEG_INFINITY;
-    for l in model.layers() {
+    for l in layers {
         if let StoryLevelKind::Basement { depth_mm } = l.level_kind {
             if !depth_mm.is_finite() || depth_mm < 0.0 {
                 return Err(SolveError::InvalidInput(format!(
@@ -69,9 +76,12 @@ pub fn validate_basement_ground(model: &Model) -> Result<(), SolveError> {
 /// 床レベルまでの高さとする。地下階の深さ・塔屋の高さは h に算入しない。
 /// 一般階がない場合は最上階レベルで代用し、負値は 0 にクランプする。
 pub fn building_height_mm(model: &Model) -> f64 {
-    let gl = ground_elevation(model);
-    let top_normal = model
-        .layers()
+    let layers = model.layers();
+    building_height_from_ground(model, &layers, ground_elevation_for_layers(model, &layers))
+}
+
+fn building_height_from_ground(model: &Model, layers: &[Layer], gl: f64) -> f64 {
+    let top_normal = layers
         .iter()
         .filter(|l| matches!(l.level_kind, StoryLevelKind::Normal))
         .filter_map(|l| model.stories[l.top.index()].fl_mm())
@@ -95,14 +105,14 @@ pub fn building_height_mm(model: &Model) -> f64 {
 /// 各一般S層のうち、GL から最上一般床までの範囲に含まれる高さを用いる。
 /// 階が定義されていない、または建築物の高さが 0 以下の場合は 0.0 を返す。
 pub fn steel_height_ratio(model: &Model) -> f64 {
-    let total_h = building_height_mm(model);
+    let layers = model.layers();
+    let gl = ground_elevation_for_layers(model, &layers);
+    let total_h = building_height_from_ground(model, &layers, gl);
     if total_h <= 0.0 {
         return 0.0;
     }
-    let gl = ground_elevation(model);
     let top = gl + total_h;
-    let steel_h: f64 = model
-        .layers()
+    let steel_h: f64 = layers
         .iter()
         .filter(|l| matches!(l.level_kind, StoryLevelKind::Normal))
         .filter(|l| matches!(l.structure, StoryStructure::S))
@@ -308,6 +318,15 @@ pub fn seismic_distribution_for_model(
     cfg: SeismicCfg,
     t: f64,
 ) -> Result<sepika_load::ai::AiDistribution, SolveError> {
+    let (distribution, _) = seismic_distribution_and_layers(model, cfg, t)?;
+    Ok(distribution)
+}
+
+fn seismic_distribution_and_layers(
+    model: &Model,
+    cfg: SeismicCfg,
+    t: f64,
+) -> Result<(sepika_load::ai::AiDistribution, Vec<Layer>), SolveError> {
     model
         .validate_rc_section_usage()
         .map_err(|e| sepika_math::solver::SolveError::InvalidInput(e.to_string()))?;
@@ -357,7 +376,7 @@ pub fn seismic_distribution_for_model(
     }
 
     let mut previous_rank = 0;
-    validate_basement_ground(model)?;
+    validate_basement_layers(&layers)?;
     for l in &layers {
         let weight = l.weight.ok_or_else(|| {
             SolveError::InvalidInput(format!("{} の地震用重量が未設定です。", l.name))
@@ -411,7 +430,7 @@ pub fn seismic_distribution_for_model(
             }
         }
         let mut override_weight = 0.0;
-        for d in model.diaphragms_of(story.id) {
+        for d in diaphragms {
             if d.weight.is_some_and(|w| !w.is_finite() || w < 0.0)
                 || d.ci_override.is_some_and(|c| !c.is_finite() || c < 0.0)
             {
@@ -449,11 +468,7 @@ pub fn seismic_distribution_for_model(
     let specs: Vec<sepika_load::ai::StorySeismicSpec> = layers
         .iter()
         .map(|l| sepika_load::ai::StorySeismicSpec {
-            weight: model
-                .stories
-                .get(l.top.index())
-                .map(|s| main_system_weight(model, s))
-                .unwrap_or(0.0),
+            weight: main_system_weight(model, &model.stories[l.top.index()]),
             ci_weight: l.weight.unwrap_or(0.0),
             level_kind: l.level_kind,
         })
@@ -484,7 +499,7 @@ pub fn seismic_distribution_for_model(
             "地震力が非有限値、または ΣPi と基部層せん断力が不一致です。".into(),
         ));
     }
-    Ok(distribution)
+    Ok((distribution, layers))
 }
 
 /// 地震静的解析の水平力（Ai 分布）荷重ケースを、モデルと設計用固有周期 T から
@@ -498,7 +513,7 @@ pub fn build_seismic_load_case_from_model(
     t: f64,
 ) -> Result<sepika_core::model::LoadCase, SolveError> {
     let SeismicCfg { dir, mode, .. } = cfg;
-    let ai = seismic_distribution_for_model(model, cfg, t)?;
+    let (ai, layers) = seismic_distribution_and_layers(model, cfg, t)?;
 
     let lc_id = LoadCaseId(1001);
     let dir_vec = match dir {
@@ -515,11 +530,9 @@ pub fn build_seismic_load_case_from_model(
         member: Vec::new(),
     };
 
-    for layer in model.layers() {
-        let pi = ai.pi.get(layer.index).copied().unwrap_or(0.0);
-        let Some(story) = model.stories.get(layer.top.index()) else {
-            continue;
-        };
+    for layer in layers {
+        let pi = ai.pi[layer.index];
+        let story = &model.stories[layer.top.index()];
         if story
             .node_ids
             .iter()

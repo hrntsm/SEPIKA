@@ -1169,7 +1169,7 @@ fn test_linear_static_zero_independent_dofs_load_case_validation() {
             });
         }
         let analysis = Analysis::prepare(&model).unwrap();
-        assert_eq!(analysis.n_indep, 0);
+        assert_eq!(analysis.reducer.n_indep, 0);
         assert_eq!(analysis.dofmap.n_active() == 0, all_fixed);
         let result = analysis.linear_static(LoadCaseId(1)).unwrap();
         assert_eq!(result.disp, vec![[0.0; 6]; model.nodes.len()]);
@@ -3069,6 +3069,9 @@ fn generated_ai_uses_seismic_adoption_and_preserves_period_baseline() {
 
 #[test]
 fn public_static_entries_reject_unexcited_mechanism_and_zero_load() {
+    use crate::common::assemble::assemble_global_k;
+    use sepika_math::solver::{make_solver, SolverBackend};
+
     for force in [1000.0, 0.0] {
         let mut model = make_cantilever_model();
         model.elements[0].kind = ElementKind::Brace {

@@ -1,9 +1,7 @@
 //! UI 描画用の代表応答記録と層間変形角の集計。
 //!
-//! - [`choose_record_dir_y`] — 記録方向（X/Y）の自動選択
-//! - [`pick_record_node`] — 記録節点（最上部）の選択
+//! - [`prepare_history`] — 記録方向と節点の選択
 //! - [`record_history_step`] — 1 ステップ分の代表応答記録
-//! - [`total_mass`] — 記録方向の合計質量 rᵀ·M·r
 //! - [`update_story_drift`] — 層間変形角（各層最大値）の更新
 
 use super::config::GroundMotion;
@@ -11,20 +9,37 @@ use super::result::ResponseHistory;
 use sepika_core::dof::{DofMap, DOF_PER_NODE};
 use sepika_core::model::Model;
 
-/// 記録方向を自動選択する: `accel_y` が Some かつ Σ|accel_y| > Σ|accel_x| なら Y、そうでなければ X。
-pub(crate) fn choose_record_dir_y(wave: &GroundMotion) -> bool {
+/// 記録方向と節点を選び、空の代表応答履歴と方向別の合計質量を返す。
+/// `m_r` は X・Y 順の質量行列と影響ベクトルの積。
+pub(super) fn prepare_history(
+    model: &Model,
+    dofmap: &DofMap,
+    wave: &GroundMotion,
+    m_r: [&[f64]; 2],
+) -> (ResponseHistory, f64) {
     let sum_x: f64 = wave.accel_x.iter().map(|v| v.abs()).sum();
-    let sum_y: f64 = wave
+    let record_dir_y = wave
         .accel_y
         .as_ref()
-        .map(|a| a.iter().map(|v| v.abs()).sum())
-        .unwrap_or(0.0);
-    wave.accel_y.is_some() && sum_y > sum_x
+        .is_some_and(|accel_y| accel_y.iter().map(|v| v.abs()).sum::<f64>() > sum_x);
+    let dir_idx = usize::from(record_dir_y);
+    let history = ResponseHistory {
+        node: pick_record_node(model, dofmap, dir_idx),
+        record_dir_y,
+        ..Default::default()
+    };
+    let mut mass = 0.0;
+    for ni in 0..model.nodes.len() {
+        if let Some(a) = dofmap.active(ni * DOF_PER_NODE + dir_idx) {
+            mass += m_r[dir_idx][a as usize];
+        }
+    }
+    (history, mass)
 }
 
 /// 記録節点を選ぶ: 記録方向（`dir_idx`: 0=X, 1=Y）が自由な節点のうち
 /// 最も標高(Z)が高いもの。
-pub(crate) fn pick_record_node(
+fn pick_record_node(
     model: &Model,
     dofmap: &DofMap,
     dir_idx: usize,
@@ -83,25 +98,20 @@ fn current_top_drift(model: &Model, dofmap: &DofMap, u_free: &[f64], dir_idx: us
 }
 
 /// 1 ステップ分の代表応答を記録する。
-/// `dir_idx` は記録方向（0=X, 1=Y）、`rmr` は当該方向の rᵀ·M·r（合計質量、
-/// [`total_mass`] 参照）、`ma_free` は自由 DOF 空間の `M·a_free`
-/// （[`super::common::sparse_matvec_into`] で 1 ステップに 1 回だけ算定したものを
-/// 呼び出し側から共有する）、`xg` は当該時刻の記録方向の地動加速度。
-///
-/// ベースシアは「当該方向の並進 DOF の節点慣性力 `f_abs = M·a_free + ẍg・M·r` の総和」
-/// の符号反転として定義する（[`super::recording::ThRecorder`] の層せん断力と同じ
-/// 定義。1 層目の層せん断力＝ベースシアという恒等関係を保つ）。
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn record_history_step(
+/// `rmr` は記録方向の合計質量、`ma_free` は自由 DOF 空間の相対慣性力。
+/// `ground_accel` は X・Y 順の地動加速度 [mm/s²]。
+pub(super) fn record_history_step(
     history: &mut ResponseHistory,
     model: &Model,
     dofmap: &DofMap,
-    dir_idx: usize,
     rmr: f64,
     u_free: &[f64],
     ma_free: &[f64],
-    xg: f64,
+    ground_accel: (f64, f64),
 ) {
+    let dir_idx = usize::from(history.record_dir_y);
+    let (x, y) = ground_accel;
+    let xg = if history.record_dir_y { y } else { x };
     let disp = history
         .node
         .map(|n| node_disp(u_free, dofmap, n, dir_idx))
@@ -119,19 +129,8 @@ pub(crate) fn record_history_step(
         .push(current_top_drift(model, dofmap, u_free, dir_idx));
 }
 
-/// rᵀ·M·r （記録方向 `dir_idx` の合計質量）。ベースシア計算に使う。
-pub(crate) fn total_mass(m_r: &[f64], dofmap: &DofMap, n_nodes: usize, dir_idx: usize) -> f64 {
-    let mut s = 0.0;
-    for ni in 0..n_nodes {
-        if let Some(a) = dofmap.active(ni * DOF_PER_NODE + dir_idx) {
-            s += m_r[a as usize];
-        }
-    }
-    s
-}
-
 /// 層間変形角を更新する（各層の最大値を追跡）。X 方向の水平変位差／階高。
-pub(crate) fn update_story_drift(
+pub(super) fn update_story_drift(
     model: &Model,
     dofmap: &DofMap,
     u_free: &[f64],

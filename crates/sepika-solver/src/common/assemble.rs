@@ -1,10 +1,13 @@
 use faer::sparse::SparseColMat;
 use sepika_core::dof::{Dof, DofMap, DOF_PER_NODE};
 use sepika_core::ids::LoadCaseId;
-use sepika_core::model::{ElementData, ElementKind, Model};
+use sepika_core::model::{ElementData, ElementKind, MemberLoad, Model};
+use sepika_element::behavior::{LocalVec, MassOption};
 use sepika_element::factory::build_behavior;
-use sepika_element::frame::member_load::SpanLoadTransfer;
+use sepika_element::frame::eccentric::transform_nodal_load;
+use sepika_element::frame::member_load::{consistent_load_local, SpanLoadTransfer};
 use sepika_element::transform::LocalFrame;
+use sepika_math::solver::SolveError;
 use sepika_math::sparse::{assemble_csc, Triplet};
 
 /// `model` は `Model::validate_local_frames` 済みを前提とする。
@@ -69,9 +72,7 @@ pub fn add_support_spring_diag(model: &Model, dofmap: &DofMap, triplets: &mut Ve
 }
 
 /// 部材荷重方向・壁属性の参照・断面適用条件・質量入力・明示パネル剛性・弾性梁の E/G を生成前に検証する。
-pub(crate) fn validate_global_mass_inputs(
-    model: &Model,
-) -> Result<(), sepika_math::solver::SolveError> {
+fn validate_global_mass_inputs(model: &Model) -> Result<(), sepika_math::solver::SolveError> {
     sepika_core::panel_zone::validate_panel_connection_offsets(model)
         .map_err(sepika_math::solver::SolveError::InvalidInput)?;
     validate_mass_inputs(model, true)?;
@@ -170,19 +171,74 @@ fn validate_mass_inputs(
 pub fn assemble_global_m(
     model: &Model,
     dofmap: &DofMap,
-    opt: sepika_element::behavior::MassOption,
-) -> Result<SparseColMat<usize, f64>, sepika_math::solver::SolveError> {
-    sepika_element::factory::ensure_wall_side_column_analysis(
-        model,
-        None,
-        "質量行列組立",
-        Some(opt),
-    )
-    .map_err(sepika_math::solver::SolveError::InvalidInput)?;
+    opt: MassOption,
+) -> Result<SparseColMat<usize, f64>, SolveError> {
+    validate_wall_mass(model, "質量行列組立", opt)?;
     validate_mass_inputs(
         model,
         model.mass_method != sepika_core::model::MassMethod::LumpedOnly,
     )?;
+    assemble_validated_mass(&ValidatedMassAssembly { model, opt }, dofmap)
+}
+
+fn validate_wall_mass(model: &Model, analysis: &str, opt: MassOption) -> Result<(), SolveError> {
+    sepika_element::factory::ensure_wall_side_column_analysis(model, None, analysis, Some(opt))
+        .map_err(SolveError::InvalidInput)
+}
+
+pub(crate) struct ValidatedMassAssembly<'a> {
+    model: &'a Model,
+    opt: MassOption,
+}
+
+impl<'a> ValidatedMassAssembly<'a> {
+    /// 固有値解析・線形時刻歴解析の入力を検証し、一貫質量の組み立て条件を返す。
+    pub(crate) fn for_linear_dynamics(
+        model: &'a Model,
+        analysis: &str,
+    ) -> Result<Self, SolveError> {
+        model
+            .validate_load_case_ids()
+            .map_err(SolveError::InvalidInput)?;
+        let opt = MassOption::Consistent;
+        validate_wall_mass(model, analysis, opt)?;
+        validate_global_mass_inputs(model)?;
+        Ok(Self { model, opt })
+    }
+
+    pub(crate) fn model(&self) -> &'a Model {
+        self.model
+    }
+}
+
+pub(crate) struct NonlinearTimeHistoryMassInputs<'a>(&'a Model);
+
+impl<'a> NonlinearTimeHistoryMassInputs<'a> {
+    /// 非線形要素の準備前に荷重ケースと質量・剛性の共通入力を検証する。
+    pub(crate) fn check(model: &'a Model) -> Result<Self, SolveError> {
+        model
+            .validate_load_case_ids()
+            .map_err(SolveError::InvalidInput)?;
+        validate_global_mass_inputs(model)?;
+        Ok(Self(model))
+    }
+
+    /// 要素の準備後に壁側柱の質量適用条件を検証する。
+    pub(crate) fn for_assembly(self) -> Result<ValidatedMassAssembly<'a>, SolveError> {
+        let model = self.0;
+        let opt = MassOption::Consistent;
+        validate_wall_mass(model, "質量行列組立", opt)?;
+        Ok(ValidatedMassAssembly { model, opt })
+    }
+}
+
+/// 入力検証済みの条件で質量行列を組み立て、要素質量の算定失敗は `InvalidInput` で返す。
+pub(crate) fn assemble_validated_mass(
+    mass: &ValidatedMassAssembly<'_>,
+    dofmap: &DofMap,
+) -> Result<SparseColMat<usize, f64>, SolveError> {
+    let model = mass.model;
+    let opt = mass.opt;
     let mut all_triplets = Vec::new();
     if model.mass_method != sepika_core::model::MassMethod::LumpedOnly {
         for elem in &model.elements {
@@ -192,10 +248,7 @@ pub fn assemble_global_m(
             let behavior = build_behavior(elem, model);
             let gdofs = behavior.global_dofs(dofmap);
             let m_local = behavior.try_mass_matrix(opt).map_err(|reason| {
-                sepika_math::solver::SolveError::InvalidInput(format!(
-                    "質量行列組立: 要素 ID {}: {reason}",
-                    elem.id.0
-                ))
+                SolveError::InvalidInput(format!("質量行列組立: 要素 ID {}: {reason}", elem.id.0))
             })?;
             let triplets = m_local.to_triplets(&gdofs);
             all_triplets.extend(triplets);
@@ -285,17 +338,32 @@ pub(crate) fn member_load_frame(model: &Model, elem: &ElementData) -> Option<(Lo
     ))
 }
 
-/// 部材荷重の等価節点力を local で計算し、全体系へ回して荷重ベクトルへ散布する。
-fn add_member_loads(
+fn equivalent_nodal_load(
     model: &Model,
-    dofmap: &DofMap,
-    member_loads: &[sepika_core::model::MemberLoad],
-    f: &mut [f64],
-) {
+    elem: &ElementData,
+    loads: &[MemberLoad],
+) -> Option<LocalVec> {
+    let (frame, length) = member_load_frame(model, elem)?;
+    let local = consistent_load_local(loads, &frame, length, span_load_transfer(elem));
+    let global = frame.rotate_to_global(&local);
+    Some(transform_nodal_load(elem, model, &global))
+}
+
+/// 接続節点・仕口パネルの自由度順に等価節点荷重 [N, Nmm] を返す。
+/// 部材荷重を算定できない要素にも、その自由度に対応する零荷重を返す。
+pub(crate) fn equivalent_nodal_load_or_zero(
+    model: &Model,
+    elem: &ElementData,
+    loads: &[MemberLoad],
+) -> LocalVec {
+    equivalent_nodal_load(model, elem, loads)
+        .unwrap_or_else(|| transform_nodal_load(elem, model, &[0.0; 12]))
+}
+
+fn add_member_loads(model: &Model, dofmap: &DofMap, member_loads: &[MemberLoad], f: &mut [f64]) {
     use std::collections::HashMap;
 
-    let mut by_elem: HashMap<sepika_core::ids::ElemId, Vec<sepika_core::model::MemberLoad>> =
-        HashMap::new();
+    let mut by_elem: HashMap<sepika_core::ids::ElemId, Vec<MemberLoad>> = HashMap::new();
     for ml in member_loads {
         by_elem.entry(ml.elem).or_default().push(ml.clone());
     }
@@ -316,7 +384,7 @@ fn add_member_loads(
                 .frame_load_response(&vec![0.0; behavior.n_dof()], loads)
                 .unwrap_or_else(|reason| panic!("部材 ID {} の等価節点荷重: {reason}", elem.id.0))
                 .expect("部材荷重所有要素の線形荷重応答");
-            sepika_element::behavior::LocalVec {
+            LocalVec {
                 data: response
                     .nodal_residual
                     .data
@@ -325,17 +393,10 @@ fn add_member_loads(
                     .collect(),
             }
         } else {
-            let Some((frame, length)) = member_load_frame(model, elem) else {
+            let Some(force) = equivalent_nodal_load(model, elem, loads) else {
                 continue;
             };
-            let q_local = sepika_element::frame::member_load::consistent_load_local(
-                loads,
-                &frame,
-                length,
-                span_load_transfer(elem),
-            );
-            let q_global = frame.rotate_to_global(&q_local);
-            sepika_element::frame::eccentric::transform_nodal_load(elem, model, &q_global)
+            force
         };
         let gdofs = behavior.global_dofs(dofmap);
         assert_eq!(force.data.len(), gdofs.len(), "等価節点荷重の自由度数");

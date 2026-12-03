@@ -60,14 +60,22 @@ fn instantaneous_samples_match_independent_newmark_displacements_and_initial_equ
     let model = model();
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
-    for (input, expected) in [
+    for (input, expected, record_every, frame_steps) in [
         (
             vec![0.0, 100.0, 0.0],
             vec![0.0, -100.0 / 440.0, -0.8264462809917356],
+            1,
+            &[0, 1, 2][..],
         ),
-        (vec![100.0, 0.0], vec![0.0, -100.0 / 440.0]),
-        (vec![100.0], vec![0.0]),
-        (vec![0.0, 0.0], vec![0.0, 0.0]),
+        (
+            vec![0.0, 100.0, -400.0],
+            vec![0.0, -100.0 / 440.0, 10.0 / 121.0],
+            2,
+            &[0, 2][..],
+        ),
+        (vec![100.0, 0.0], vec![0.0, -100.0 / 440.0], 1, &[0, 1][..]),
+        (vec![100.0], vec![0.0], 1, &[0][..]),
+        (vec![0.0, 0.0], vec![0.0, 0.0], 1, &[0, 1][..]),
     ] {
         let wave = wave(&input);
         let linear = linear_time_history_analysis(
@@ -79,7 +87,7 @@ fn instantaneous_samples_match_independent_newmark_displacements_and_initial_equ
             &damping(),
             &[0.0],
             &[0.0],
-            Some(1),
+            Some(record_every),
         )
         .unwrap();
         let nonlinear = nonlinear_time_history_analysis(
@@ -94,23 +102,34 @@ fn instantaneous_samples_match_independent_newmark_displacements_and_initial_equ
             &[0.0],
             NonlinearThCfg {
                 apply_long_term: false,
-                record_every: Some(1),
+                record_every: Some(record_every),
                 ..Default::default()
             },
         )
         .unwrap();
         for result in [linear, nonlinear] {
             assert_eq!(result.time.len(), input.len());
+            assert_eq!(result.history.node_disp.len(), input.len());
+            assert_eq!(result.history.base_shear.len(), input.len());
             assert_eq!(result.non_converged_steps, 0);
             let rec = result.recording.unwrap();
-            assert_eq!(rec.frame_time, result.time);
+            let expected_times: Vec<_> =
+                frame_steps.iter().map(|&step| result.time[step]).collect();
+            assert_eq!(rec.frame_time, expected_times);
             for (i, &u) in expected.iter().enumerate() {
                 assert_eq!(result.time[i], i as f64 * 0.1);
                 assert!((result.history.node_disp[i] - u).abs() <= 1e-9);
-                assert!((rec.node_disp[i][1][0] - u).abs() <= 1e-9);
-                assert!((rec.story_x.floor_accel[i][0] + 40.0 * u).abs() < 1e-8);
                 assert!((result.history.base_shear[i] - 40.0 * u).abs() < 1e-8);
-                assert!((rec.story_x.story_shear[i][0] - 40.0 * u).abs() < 1e-8);
+            }
+            let expected_peak = expected.iter().map(|u| u.abs()).fold(0.0, f64::max);
+            assert!((result.peak_disp[1][0] - expected_peak).abs() <= 1e-9);
+            assert!((rec.story_x.peak_floor_disp[0] - expected_peak).abs() <= 1e-9);
+            assert!((rec.story_x.peak_story_shear[0] - 40.0 * expected_peak).abs() < 1e-8);
+            for (frame, &step) in frame_steps.iter().enumerate() {
+                let u = expected[step];
+                assert!((rec.node_disp[frame][1][0] - u).abs() <= 1e-9);
+                assert!((rec.story_x.floor_accel[frame][0] + 40.0 * u).abs() < 1e-8);
+                assert!((rec.story_x.story_shear[frame][0] - 40.0 * u).abs() < 1e-8);
             }
             assert_eq!(rec.story_x.floor_vel[0], vec![0.0]);
             assert_eq!(rec.story_x.floor_accel[0], vec![0.0]);
