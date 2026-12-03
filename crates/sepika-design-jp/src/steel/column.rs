@@ -535,19 +535,14 @@ pub(super) fn check_column(
     let sigma_t = n / area;
     let tension_bending = strong_axis_h_tension(forces, sec)
         .then(|| strong_axis_tension_bending_ratios(sigma_t, sigma_bx, ft_val, fb_strong));
+    let combined_ratio = |axial_ratio: f64| match shape {
+        ShapeCategory::Pipe => axial_ratio + sigma_b_pipe / safe_denom(fb_strong),
+        _ => axial_ratio + sigma_bx / safe_denom(fb_strong) + sigma_by / safe_denom(fb_weak),
+    };
 
     let (axial_stress, ratio_axial_bend, axial_basis) = if n < 0.0 {
         let sigma_c = n.abs() / area;
-        let ratio = match shape {
-            ShapeCategory::Pipe => {
-                sigma_c / safe_denom(fc_val) + sigma_b_pipe / safe_denom(fb_strong)
-            }
-            _ => {
-                sigma_c / safe_denom(fc_val)
-                    + sigma_bx / safe_denom(fb_strong)
-                    + sigma_by / safe_denom(fb_weak)
-            }
-        };
+        let ratio = combined_ratio(sigma_c / safe_denom(fc_val));
         (sigma_c, ratio, "圧縮+曲げ: σc/fc(座屈考慮)+ΣσB/fb")
     } else if let Some(ratios) = &tension_bending {
         (
@@ -560,16 +555,7 @@ pub(super) fn check_column(
             },
         )
     } else {
-        let ratio = match shape {
-            ShapeCategory::Pipe => {
-                sigma_t / safe_denom(ft_val) + sigma_b_pipe / safe_denom(fb_strong)
-            }
-            _ => {
-                sigma_t / safe_denom(ft_val)
-                    + sigma_bx / safe_denom(fb_strong)
-                    + sigma_by / safe_denom(fb_weak)
-            }
-        };
+        let ratio = combined_ratio(sigma_t / safe_denom(ft_val));
         (sigma_t, ratio, "引張+曲げ: σt/ft+ΣσB/fb")
     };
 

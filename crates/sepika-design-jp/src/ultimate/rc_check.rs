@@ -1353,6 +1353,14 @@ pub fn collect_rc_ultimate_checks(
 ) -> Result<Vec<UltimateCheck>, String> {
     let connection_counts = node_connection_counts(model);
     let hinge_adjacency = OnceCell::new();
+    let gravity_resolution = OnceCell::new();
+    let mut demands = HashMap::with_capacity(demand_by_elem.len());
+    for &(id, demand) in demand_by_elem {
+        demands
+            .entry(id)
+            .and_modify(|entry| *entry = None)
+            .or_insert(Some(demand));
+    }
     let mut out = Vec::new();
     for elem in &model.elements {
         let Some(sec) = elem.section.and_then(|sid| model.sections.get(sid.index())) else {
@@ -1375,22 +1383,29 @@ pub fn collect_rc_ultimate_checks(
         if !is_rc {
             continue;
         }
-        let diagnose = |reason| super::demand_diagnostic::demand_diagnostic(model, elem.id, reason);
-        sepika_core::load_combo::ultimate_gravity_terms(model)
-            .map_err(|reason| diagnose(format!("RC部材 ID {}: {reason}", elem.id.0)))?;
-        let mut demands = demand_by_elem.iter().filter(|(id, _)| *id == elem.id);
-        let demand = demands.next().map(|(_, d)| *d).ok_or_else(|| {
-            diagnose(format!(
-                "ultimate_demand_missing: RC部材 ID {} の長期架構用需要が不足しています",
-                elem.id.0
-            ))
-        })?;
-        if demands.next().is_some() {
-            return Err(diagnose(format!(
-                "ultimate_demand_duplicate: RC部材 ID {} の需要が重複しています",
-                elem.id.0
-            )));
-        }
+        let gravity = gravity_resolution
+            .get_or_init(|| sepika_core::load_combo::ultimate_gravity_terms(model))
+            .as_deref()
+            .map_err(String::as_str);
+        let diagnose =
+            |reason| super::demand_diagnostic::demand_diagnostic(model, elem.id, reason, gravity);
+        let gravity_terms =
+            gravity.map_err(|reason| diagnose(format!("RC部材 ID {}: {reason}", elem.id.0)))?;
+        let demand = match demands.get(&elem.id).copied() {
+            Some(Some(demand)) => demand,
+            Some(None) => {
+                return Err(diagnose(format!(
+                    "ultimate_demand_duplicate: RC部材 ID {} の需要が重複しています",
+                    elem.id.0
+                )));
+            }
+            None => {
+                return Err(diagnose(format!(
+                    "ultimate_demand_missing: RC部材 ID {} の長期架構用需要が不足しています",
+                    elem.id.0
+                )));
+            }
+        };
         if [demand.n_axial, demand.mz, demand.my]
             .iter()
             .any(|v| !v.is_finite())
@@ -1447,9 +1462,7 @@ pub fn collect_rc_ultimate_checks(
             check.unchecked_reason = check.unchecked_reason.map(diagnose);
             check.detail = format!(
                 "mode={:?}, gravity_terms={:?}; {}",
-                demand.mode,
-                sepika_core::load_combo::ultimate_gravity_terms(model)?,
-                check.detail
+                demand.mode, gravity_terms, check.detail
             );
             check.beam_hinge_shear =
                 rc_beam_hinge_shear::check(model, elem, check.kind, demand, &hinge_adjacency);

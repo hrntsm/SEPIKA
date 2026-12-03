@@ -5,32 +5,80 @@ use crate::rc::wall::{rc_wall_shear_check, RcWallInput, WallSideColumn};
 use crate::rc::wall_nonlinear::{wall_shear_trilinear, WallShearTrilinearInput};
 use crate::wall_check::WallShearReference;
 use crate::{CheckComponent, CheckKind, CheckOutcome, CheckResult, LoadTerm};
-use sepika_core::ids::{ElemId, NodeId};
+use sepika_core::ids::{ElemId, LoadCaseId, NodeId};
 use sepika_core::model::rc_wall_opening_geometry;
-use sepika_core::model::{ElementKind, Model};
+use sepika_core::model::{ElementKind, LoadCase, Model, WallSideColumnIndex};
 use sepika_core::section_shape::SectionShape;
+use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::HashMap;
+
+pub(super) struct WallCheckContext<'a> {
+    model: &'a Model,
+    term: LoadTerm,
+    selected_terms: Option<&'a [(LoadCaseId, f64)]>,
+    side_columns: OnceCell<WallSideColumnIndex>,
+    reference_cases: OnceCell<Result<Cow<'a, [LoadCase]>, &'static str>>,
+}
+
+impl<'a> WallCheckContext<'a> {
+    pub(super) fn new(
+        model: &'a Model,
+        term: LoadTerm,
+        selected_terms: Option<&'a [(LoadCaseId, f64)]>,
+    ) -> Self {
+        Self {
+            model,
+            term,
+            selected_terms,
+            side_columns: OnceCell::new(),
+            reference_cases: OnceCell::new(),
+        }
+    }
+
+    fn reference_cases(&self) -> Result<&[LoadCase], &'static str> {
+        self.reference_cases
+            .get_or_init(|| match self.selected_terms {
+                Some(terms) => terms
+                    .iter()
+                    .filter(|(_, factor)| *factor != 0.0)
+                    .map(|(id, factor)| {
+                        if !factor.is_finite() {
+                            return Err("参照荷重係数が非有限です");
+                        }
+                        self.model
+                            .load_cases
+                            .iter()
+                            .find(|case| case.id == *id)
+                            .cloned()
+                            .ok_or("参照荷重ケースが不足しています")
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(Cow::Owned),
+                None => Ok(Cow::Borrowed(&self.model.load_cases)),
+            })
+            .as_deref()
+            .map_err(|&reason| reason)
+    }
+}
 
 /// 耐震壁（Wall 要素 × RcWall 形状）のせん断検定を一括で `out` へ追加する。
 pub(super) fn check_walls(
-    model: &Model,
+    context: &WallCheckContext<'_>,
     member_forces: &[(ElemId, ForcesAt<'_>)],
     reference_batch: &[(ElemId, ForcesAt<'_>)],
-    selected_terms: Option<&[(sepika_core::ids::LoadCaseId, f64)]>,
     members: &[MemberInfo<'_>],
-    term: LoadTerm,
     out: &mut Vec<(NodeId, String, CheckOutcome)>,
 ) -> HashMap<ElemId, WallShearReference> {
+    let model = context.model;
     let mut skeletons = HashMap::new();
     for &(id, forces) in member_forces {
         let first = out.len();
         skeletons.extend(check_walls_selected(
-            model,
+            context,
             &[(id, forces)],
             reference_batch,
-            selected_terms,
             members,
-            term,
             out,
         ));
         let Some(method) = model
@@ -55,16 +103,14 @@ pub(super) fn check_walls(
 }
 
 fn check_walls_selected(
-    model: &Model,
+    context: &WallCheckContext<'_>,
     member_forces: &[(ElemId, ForcesAt<'_>)],
     reference_batch: &[(ElemId, ForcesAt<'_>)],
-    selected_terms: Option<&[(sepika_core::ids::LoadCaseId, f64)]>,
     members: &[MemberInfo<'_>],
-    term: LoadTerm,
     out: &mut Vec<(NodeId, String, CheckOutcome)>,
 ) -> HashMap<ElemId, WallShearReference> {
+    let (model, term) = (context.model, context.term);
     let mut skeletons = HashMap::new();
-    let side_column_index = sepika_core::model::WallSideColumnIndex::build(model);
     for (eid, forces) in member_forces {
         let Some(elem) = model.element(*eid) else {
             continue;
@@ -170,6 +216,9 @@ fn check_walls_selected(
         let opening =
             rc_wall_opening_geometry(elem, model).map(|geometry| geometry.strength_dimensions());
         let l = opening.map_or(l, |(_, _, _, length)| length);
+        let side_column_index = context
+            .side_columns
+            .get_or_init(|| WallSideColumnIndex::build(model));
         let bindings = match side_column_index.wall_replacement_bindings(elem.id) {
             Ok(bindings) => bindings,
             Err(issues) => {
@@ -455,25 +504,7 @@ fn check_walls_selected(
             let te = (qu_physical_area_mm2 / d_wall).clamp(thickness, 1.5 * thickness);
             let resolved = (|| {
                 let face = sepika_element::wall::static_face::StaticWallFace::new(elem, model)?;
-                let cases: Vec<_> = match selected_terms {
-                    Some(terms) => terms
-                        .iter()
-                        .filter(|(_, factor)| *factor != 0.0)
-                        .map(|(id, factor)| {
-                            if !factor.is_finite() {
-                                return Err("参照荷重係数が非有限です".to_string());
-                            }
-                            model
-                                .load_cases
-                                .iter()
-                                .find(|c| c.id == *id)
-                                .cloned()
-                                .ok_or_else(|| "参照荷重ケースが不足しています".to_string())
-                        })
-                        .collect::<Result<_, _>>()?,
-                    None => model.load_cases.clone(),
-                };
-                face.ensure_loads(&cases, false)?;
+                face.ensure_loads(context.reference_cases()?, false)?;
                 let state = face.recover(reference_batch)?;
                 if state.shear_n == 0.0 {
                     return Err(format!(
@@ -747,6 +778,7 @@ pub(super) fn collect_wall_design_checks(
             candidates.push((Some(plate.id), None));
         }
     }
+    let context = WallCheckContext::new(model, term, load_terms);
     for (plate_id, elem) in candidates {
         let plate = plate_id.and_then(|id| model.wall_plate(id));
         let input_invalid = elem
@@ -863,12 +895,10 @@ pub(super) fn collect_wall_design_checks(
         let mut skeletons = if issue.is_none() {
             let e = elem.unwrap();
             check_walls(
-                model,
+                &context,
                 &[(e.id, response.unwrap())],
                 forces,
-                load_terms,
                 members,
-                term,
                 &mut computed,
             )
         } else {

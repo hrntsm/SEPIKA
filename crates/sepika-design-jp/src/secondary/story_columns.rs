@@ -6,6 +6,8 @@ use sepika_core::ids::{ElemId, NodeId, StoryId};
 use sepika_core::model::{FrameSectionUse, Layer, Model};
 use std::collections::{HashMap, HashSet};
 
+type ColumnAdjacency = HashMap<NodeId, Vec<(NodeId, ElemId)>>;
+
 /// 層に帰属する 1 本の柱（中間節点で分割された柱の連なりを束ねたもの）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StoryColumn {
@@ -29,6 +31,14 @@ pub(super) fn analysis_story_columns(
     model: &Model,
     story: StoryId,
 ) -> Result<Vec<StoryColumn>, String> {
+    let (columns, _) = analysis_story_columns_with_adjacency(model, story)?;
+    Ok(columns)
+}
+
+fn analysis_story_columns_with_adjacency(
+    model: &Model,
+    story: StoryId,
+) -> Result<(Vec<StoryColumn>, ColumnAdjacency), String> {
     let layer = story_layer(model, story)
         .ok_or_else(|| format!("上端階{}の上下階SL又はFL間高さが不正です", story.0))?;
     validate_column_elements(model)?;
@@ -89,13 +99,13 @@ pub(super) fn analysis_story_columns(
             }
         }
     }
-    Ok(columns)
+    Ok((columns, adj))
 }
 
 fn reaches_lower_sl(
     model: &Model,
     layer: &Layer,
-    adj: &HashMap<NodeId, Vec<(NodeId, ElemId)>>,
+    adj: &ColumnAdjacency,
     start: NodeId,
     unreachable: &mut HashSet<NodeId>,
 ) -> bool {
@@ -117,8 +127,7 @@ pub(super) fn d_value_story_columns(
     model: &Model,
     story: StoryId,
 ) -> Result<Vec<StoryColumn>, String> {
-    let columns = analysis_story_columns(model, story)?;
-    let adj = column_adjacency(model);
+    let (columns, adj) = analysis_story_columns_with_adjacency(model, story)?;
     for column in &columns {
         let z_mm = model.nodes[column.top.index()].coord[2];
         if let Some(&(_, other)) = adj[&column.top].iter().find(|&&(node, id)| {
@@ -185,7 +194,7 @@ fn collect_story_columns(
 
 fn boundary_link_at(
     model: &Model,
-    adj: &HashMap<NodeId, Vec<(NodeId, ElemId)>>,
+    adj: &ColumnAdjacency,
     level: StoryId,
     node: NodeId,
 ) -> Option<ElemId> {
@@ -197,7 +206,7 @@ fn boundary_link_at(
 
 fn drift_boundary_links(
     model: &Model,
-    adj: &HashMap<NodeId, Vec<(NodeId, ElemId)>>,
+    adj: &ColumnAdjacency,
     layer: &Layer,
     column: &StoryColumn,
 ) -> [Option<ElemId>; 2] {
@@ -273,7 +282,7 @@ fn is_layer_interior(model: &Model, layer: &Layer, z: f64) -> bool {
 fn validate_layer_column_connections(
     model: &Model,
     layer: &Layer,
-    adj: &HashMap<NodeId, Vec<(NodeId, ElemId)>>,
+    adj: &ColumnAdjacency,
 ) -> Result<(), String> {
     let story = layer.top;
     let at_top = |z| model.on_diaphragm_level(story, z);
@@ -353,8 +362,8 @@ fn on_bottom_level(model: &Model, bottom: StoryId, z: f64) -> bool {
     model.on_diaphragm_level(bottom, z)
 }
 
-fn column_adjacency(model: &Model) -> HashMap<NodeId, Vec<(NodeId, ElemId)>> {
-    let mut adj: HashMap<NodeId, Vec<(NodeId, ElemId)>> = HashMap::new();
+fn column_adjacency(model: &Model) -> ColumnAdjacency {
+    let mut adj = ColumnAdjacency::new();
     for elem in &model.elements {
         if !elem.kind.is_primary_frame_support() || elem.nodes.len() != 2 {
             continue;
@@ -375,7 +384,7 @@ fn column_adjacency(model: &Model) -> HashMap<NodeId, Vec<(NodeId, ElemId)>> {
 
 fn trace_column_down(
     model: &Model,
-    adj: &HashMap<NodeId, Vec<(NodeId, ElemId)>>,
+    adj: &ColumnAdjacency,
     top: NodeId,
     layer: &Layer,
     selection: ColumnSelection,

@@ -1,7 +1,7 @@
 //! 上下階SL節点の柱層間変位と、Rs用の重心位置変位を算定する。
 
 use sepika_core::ids::{ElemId, StoryId};
-use sepika_core::model::{Model, Node};
+use sepika_core::model::Model;
 
 use super::story_columns::drift_story_columns;
 
@@ -82,18 +82,16 @@ pub fn cog_horizontal_disp(
     if dir > 1 || !model.stories.iter().any(|s| s.id == story) {
         return Err(format!("Rs: 階{}又は加力方向{}が不正です", story.0, dir));
     }
-    let nodes: Vec<&Node> = model
+    let nodes = model
         .nodes
         .iter()
-        .filter(|n| n.story == Some(story) && model.on_diaphragm_level(story, n.coord[2]))
-        .collect();
-    if nodes.is_empty() {
-        return Err(format!("Rs: 階{}の床レベルに節点がありません", story.0));
-    }
+        .filter(|n| n.story == Some(story) && model.on_diaphragm_level(story, n.coord[2]));
+    let mut node_count = 0;
     let mut total_mass = 0.0;
     let mut weighted_disp = 0.0;
     let mut sum_disp = 0.0;
-    for node in &nodes {
+    for node in nodes {
+        node_count += 1;
         let mass = node.mass.map(|m| m[0]).unwrap_or(0.0);
         let u = disp
             .get(node.id.index())
@@ -108,10 +106,13 @@ pub fn cog_horizontal_disp(
         weighted_disp += mass * u;
         sum_disp += u;
     }
+    if node_count == 0 {
+        return Err(format!("Rs: 階{}の床レベルに節点がありません", story.0));
+    }
     let result = if total_mass > 0.0 {
         weighted_disp / total_mass
     } else {
-        sum_disp / nodes.len() as f64
+        sum_disp / node_count as f64
     };
     if !total_mass.is_finite() || !weighted_disp.is_finite() || !result.is_finite() {
         return Err(format!("Rs: 階{}の重心位置変位を算定できません", story.0));
@@ -122,15 +123,20 @@ pub fn cog_horizontal_disp(
 /// 全層の重心位置の層間変位 `[mm]` を下層から上層の順で返す。
 /// dir は 0=X・1=Y。階対応・必要節点変位の欠損、不正値・演算不能は Err。
 pub fn cog_story_drifts(model: &Model, disp: &[[f64; 6]], dir: usize) -> Result<Vec<f64>, String> {
-    if dir > 1 || model.layers().is_empty() {
+    let layers = model.layers();
+    if dir > 1 || layers.is_empty() {
         return Err("Rs: 層又は水平加力方向がありません".into());
     }
-    model
-        .layers()
-        .iter()
+    let mut previous_top = None;
+    layers
+        .into_iter()
         .map(|layer| {
             let top = cog_horizontal_disp(model, disp, dir, layer.top)?;
-            let bottom = cog_horizontal_disp(model, disp, dir, layer.bottom)?;
+            let bottom = match previous_top {
+                Some((story, value)) if story == layer.bottom => value,
+                _ => cog_horizontal_disp(model, disp, dir, layer.bottom)?,
+            };
+            previous_top = Some((layer.top, top));
             let drift = (top - bottom).abs();
             if !drift.is_finite() {
                 Err(format!(

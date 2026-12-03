@@ -666,7 +666,6 @@ fn test_rc_column_circle_hoop_pw_provision_ok() {
         3000.0,
         ConcreteClass::Normal,
         gross,
-        info.main_area,
         props.pw,
     );
     assert!(

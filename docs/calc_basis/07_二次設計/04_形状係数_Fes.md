@@ -188,6 +188,6 @@ Rs 又は Re を算定できなければ Fes と、それに依存する必要�
 
 <div class="impl-ref">
 
-**実装参照**：GUI・CSV集計は `sepika_app::summary::seismic_story_metrics`（`crates/sepika-app/src/summary.rs`）、解析剛性・重心は `sepika_design_jp::secondary::eccentricity_analysis`（`crates/sepika-design-jp/src/secondary/eccentricity_analysis.rs`）、剛床の方向間連成と剛性は `sepika_design_jp::secondary::story_rigidity`（`crates/sepika-design-jp/src/secondary/story_rigidity.rs`）、柱端の力は `LoadedFrameSection::inward_end_forces`（`crates/sepika-element/src/frame/member_load.rs`）。
+**実装参照**：GUI・CSV集計は `sepika_app::summary::seismic_story_metrics`（`crates/sepika-app/src/summary.rs`）、解析剛性・重心は `sepika_design_jp::secondary::eccentricity_analysis`（`crates/sepika-design-jp/src/secondary/eccentricity_analysis.rs`）、剛床の方向間連成と剛性の一括評価は `evaluate_story_rigidities`（`crates/sepika-design-jp/src/secondary/story_rigidity.rs`）、柱端の力は `LoadedFrameSection::inward_end_forces`（`crates/sepika-element/src/frame/member_load.rs`）。
 
 </div>

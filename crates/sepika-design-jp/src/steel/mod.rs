@@ -1045,23 +1045,9 @@ impl SteelDesign {
                 ctx.lk_z,
             ),
             Err(mut outcome) => {
-                if let Some(torsion_reason) = torsion_reason {
-                    match &mut outcome {
-                        CheckOutcome::Checked(_) => {
-                            *incomplete = crate::member_design_check::combine_incomplete_reasons(
-                                incomplete.take(),
-                                Some(torsion_reason),
-                            );
-                        }
-                        CheckOutcome::Skipped { reason } => {
-                            reason.push('。');
-                            reason.push_str(torsion_reason);
-                        }
-                    }
-                }
-                for shear_reason in h_combined_reason
-                    .filter(|_| forces.n.is_some_and(|n| n <= 0.0))
+                for issue in torsion_reason
                     .into_iter()
+                    .chain(h_combined_reason.filter(|_| forces.n.is_some_and(|n| n <= 0.0)))
                     .chain(weak_shear_reason)
                     .chain(invalid_shear_reason)
                     .chain(plate_slenderness_reason.as_deref())
@@ -1070,12 +1056,12 @@ impl SteelDesign {
                         CheckOutcome::Checked(_) => {
                             *incomplete = crate::member_design_check::combine_incomplete_reasons(
                                 incomplete.take(),
-                                Some(shear_reason),
+                                Some(issue),
                             );
                         }
                         CheckOutcome::Skipped { reason } => {
                             reason.push('。');
-                            reason.push_str(shear_reason);
+                            reason.push_str(issue);
                         }
                     }
                 }
@@ -1170,22 +1156,16 @@ impl SteelDesign {
                 reason: reason.into(),
             };
         }
-        if let Some(shape) = sec
-            .shape
-            .as_ref()
-            .filter(|shape| shape.has_unequal_box_thickness())
-        {
-            if let Err(reason) = shape.validate_surface_radius() {
-                return CheckOutcome::Skipped { reason };
-            }
-            return CheckOutcome::Skipped {
-                reason: "異厚BOXのせん断性能の採用式・適用条件が未確認のため鋼部材検定は未算定です"
-                    .into(),
-            };
-        }
         if let Some(shape @ SectionShape::SteelBox { .. }) = &sec.shape {
             if let Err(reason) = shape.validate_surface_radius() {
                 return CheckOutcome::Skipped { reason };
+            }
+            if shape.has_unequal_box_thickness() {
+                return CheckOutcome::Skipped {
+                    reason:
+                        "異厚BOXのせん断性能の採用式・適用条件が未確認のため鋼部材検定は未算定です"
+                            .into(),
+                };
             }
         }
         let f = match crate::material_strength::section_steel_f(sec, Some(mat)) {

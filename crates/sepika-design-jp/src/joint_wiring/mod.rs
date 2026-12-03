@@ -54,12 +54,10 @@ pub(crate) fn collect_joint_checks_impl(
     let members = member_infos(model, member_forces);
     if include_walls {
         wall::check_walls(
-            model,
+            &wall::WallCheckContext::new(model, term, None),
             member_forces,
             member_forces,
-            None,
             &members,
-            term,
             &mut out,
         );
     }

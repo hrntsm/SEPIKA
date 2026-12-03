@@ -483,8 +483,8 @@ pub fn run_confirmed_static_member_design_checks(
     };
     run_member_design_checks_impl(
         solved.model(),
-        &solved.result().member_forces,
-        &solved.result().panel_moments,
+        &result.member_forces,
+        &result.panel_moments,
         &options,
         Some(solved),
         true,
@@ -539,7 +539,6 @@ fn run_member_design_checks_impl(
     let confirmed_responses = solved.map(ConfirmedStaticResult::member_responses);
     let prepared_sections = solved.is_some() || options.steel_beam_span_source_error.is_some();
     let mut column_mechanism_topology = None;
-    let mut rc_beam_adjacency = None;
     let mut member_checks: Vec<(ElemId, f64, CheckOutcome)> = Vec::new();
     let mut lateral_bracing_references = Vec::new();
     let mut steel_deflection_references = Vec::new();
@@ -554,13 +553,13 @@ fn run_member_design_checks_impl(
     for (id, _) in member_forces {
         *force_rows.entry(*id).or_default() += 1;
     }
-    let column_adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(model);
+    let frame_adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(model);
     let rc_column_geometry: HashMap<_, _> = model
         .elements
         .iter()
         .filter_map(|elem| {
             let geometry =
-                sepika_core::face_distance::rc_column_girder_faces(model, elem, &column_adjacency)?;
+                sepika_core::face_distance::rc_column_girder_faces(model, elem, &frame_adjacency)?;
             geometry
                 .ends
                 .iter()
@@ -639,7 +638,7 @@ fn run_member_design_checks_impl(
             continue;
         }
         if row_count != 1
-            && MemberKind::try_of_element(elem, model) == Ok(MemberKind::Column)
+            && kind == Ok(MemberKind::Column)
             && unavailable_steel_column_ids.insert(elem.id)
         {
             let reason = if row_count == 0 {
@@ -656,7 +655,7 @@ fn run_member_design_checks_impl(
             ));
             continue;
         }
-        let Ok(MemberKind::Girder) = MemberKind::try_of_element(elem, model) else {
+        let Ok(MemberKind::Girder) = kind else {
             continue;
         };
         let ctx = DesignCtx {
@@ -739,7 +738,7 @@ fn run_member_design_checks_impl(
         let default_positions = || normal_design_positions(elem, length, steel_girder);
         if let Err(reason) = sec.ensure_properties_resolved() {
             if structure == StructureKind::S
-                && MemberKind::try_of_element(elem, model) == Ok(MemberKind::Column)
+                && kind == Ok(MemberKind::Column)
                 && crate::steel::requires_h_section_verification(sec)
             {
                 let kind = MemberKind::Column;
@@ -862,10 +861,7 @@ fn run_member_design_checks_impl(
             && options.long_member_forces.is_some()
             && options.qd_method != QdMethod::Qd2)
             .then(|| {
-                let adjacency = rc_beam_adjacency.get_or_insert_with(|| {
-                    sepika_core::adjacency::NodeAdjacency::primary_frame(model)
-                });
-                crate::rc::beam_qd1_geometry(model, adjacency, elem).and_then(|geometry| {
+                crate::rc::beam_qd1_geometry(model, &frame_adjacency, elem).and_then(|geometry| {
                     single_qd1_geometry = Some(geometry);
                     geometry.demand_clear_span_mm()
                 })
@@ -979,9 +975,7 @@ fn run_member_design_checks_impl(
         };
 
         let slab_contribution = matches!(rc_beam_qd1, Some(Ok(_)))
-            .then(|| {
-                crate::rc::beam_qd1_slab_contribution(model, rc_beam_adjacency.as_ref()?, elem)
-            })
+            .then(|| crate::rc::beam_qd1_slab_contribution(model, &frame_adjacency, elem))
             .flatten();
         let slab_moments_nmm = slab_contribution.map(|slab| slab.end_moments_nmm);
         let rc_beam_short_shear = (recover_short_rc_beam
@@ -1003,7 +997,7 @@ fn run_member_design_checks_impl(
             beam_short_shear::recover(
                 model,
                 elem,
-                &column_adjacency,
+                &frame_adjacency,
                 (
                     steel_column_loads.as_ref().map_err(|&reason| reason),
                     recorded_mf,
@@ -1809,7 +1803,7 @@ fn run_member_design_checks_impl(
                         })
                     }
                 });
-                let (mut outcome, mut incomplete) = crate::RcDesign.check_ordinary_with_incomplete(
+                let (mut outcome, mut incomplete) = crate::RcDesign.check_with_gravity_mode(
                     &mfa,
                     sec,
                     mat,
