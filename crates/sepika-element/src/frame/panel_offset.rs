@@ -164,21 +164,7 @@ impl PanelOffsetMember {
                 out.set(i, j, k.get(i, j));
             }
         }
-        let cpl = coupling(&self.ends);
-        for &(r, c, z) in &cpl {
-            for i in 0..12 {
-                let v = out.get(i, c) + k.get(i, r) * z;
-                out.set(i, c, v);
-                let v = out.get(c, i) + z * k.get(r, i);
-                out.set(c, i, v);
-            }
-        }
-        for &(r1, c1, z1) in &cpl {
-            for &(r2, c2, z2) in &cpl {
-                let v = out.get(c1, c2) + z1 * k.get(r1, r2) * z2;
-                out.set(c1, c2, v);
-            }
-        }
+        crate::transform::add_offset_matrix_terms(k, &mut out, &coupling(&self.ends));
         out
     }
 }

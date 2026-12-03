@@ -185,6 +185,27 @@ impl LocalFrame {
     }
 }
 
+/// 先頭12自由度に元行列を配置した `out` に、偏心または仕口パネルによる剛性・質量の連成項を加える。
+/// `coupling` は変位変換の追加成分 `(内側の行, 要素側の列, 係数)`。
+pub(crate) fn add_offset_matrix_terms(
+    original: &LocalMat,
+    out: &mut LocalMat,
+    coupling: &[(usize, usize, f64)],
+) {
+    for &(row, col, coefficient) in coupling {
+        for i in 0..12 {
+            out.set(i, col, out.get(i, col) + original.get(i, row) * coefficient);
+            out.set(col, i, out.get(col, i) + coefficient * original.get(row, i));
+        }
+    }
+    for &(row_i, col_i, coefficient_i) in coupling {
+        for &(row_j, col_j, coefficient_j) in coupling {
+            let term = coefficient_i * original.get(row_i, row_j) * coefficient_j;
+            out.set(col_i, col_j, out.get(col_i, col_j) + term);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::LocalFrame;
