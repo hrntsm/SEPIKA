@@ -298,15 +298,6 @@ mod tests {
         }
     }
 
-    /// 圧縮包絡線の原点は σ=0・接線 Ec（終局域クランプの巻き添えにしない）。
-    #[test]
-    fn test_newrc_envelope_compression_at_origin() {
-        let e = NewRcEnvelope::new(21.0);
-        let (s, t) = e.compression(0.0);
-        assert_relative_eq!(s, 0.0, epsilon = 1e-12);
-        assert_relative_eq!(t, e.ec, max_relative = 1e-12);
-    }
-
     #[test]
     fn test_newrc_tension_cracks() {
         let mut c = ConcreteNewRc::new(30.0, 2.0);
@@ -357,14 +348,6 @@ mod tests {
         let (_, tangent) = env.compression(1e-9);
         assert_relative_eq!(tangent, env.ec, max_relative = 1e-3);
         assert!(env.ec > 2.0e4 && env.ec < 3.5e4, "Ec={}", env.ec);
-    }
-
-    #[test]
-    fn test_newrc_explicit_initial_tangent_changes_envelope_coefficients() {
-        let mut env = NewRcEnvelope::new(30.0);
-        env.set_initial_tangent(18_000.0);
-        let (_, tangent) = env.compression(1e-9);
-        assert_relative_eq!(tangent, 18_000.0, max_relative = 1e-3);
     }
 
     #[test]

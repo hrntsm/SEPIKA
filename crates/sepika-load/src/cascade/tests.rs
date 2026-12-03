@@ -1378,65 +1378,45 @@ fn complete_overlap_stops_self_weight_transfer() {
     assert_eq!(m.unassigned_beams.len(), 1);
 }
 
-/// 大梁 0-1 に載る片持ち小梁の自重は、基端の反力だけになって主架構へ渡る。
 #[test]
-fn cantilever_beam_transfers_to_base_only() {
-    let mut m = base_model();
-    for (i, c) in [
-        [0.0, 0.0, 0.0],
-        [6000.0, 0.0, 0.0],
-        [3000.0, 0.0, 0.0],
-        [3000.0, 4000.0, 0.0],
-    ]
-    .iter()
-    .enumerate()
-    {
-        m.nodes.push(node(i as u32, c[0], c[1], c[2]));
+fn cantilever_beam_transfers_self_weight_to_base_at_either_input_end() {
+    for (girder_y_mm, end_y_mm, clear_length_mm) in [
+        (0.0, [0.0, 4000.0], 3900.0),
+        (4000.0, [1000.0, 4000.0], 2900.0),
+    ] {
+        let mut m = base_model();
+        for (i, [x, y, z]) in [
+            [0.0, girder_y_mm, 0.0],
+            [6000.0, girder_y_mm, 0.0],
+            [3000.0, end_y_mm[0], 0.0],
+            [3000.0, end_y_mm[1], 0.0],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            m.nodes.push(node(i as u32, x, y, z));
+        }
+        m.elements.push(element_beam(0, 0, 1));
+        m.unassigned_beams.push(secondary_beam(&m, 2, 3, "SB"));
+
+        let t = solved(&mut m);
+        let key = sepika_core::ids::SecondaryMemberId(2);
+        let sm = t.members.get(&key).expect("片持ち小梁");
+        assert_eq!(
+            sm.supports,
+            [SupportAt::Primary, SupportAt::Free],
+            "基端のみ支持: 大梁y={girder_y_mm}"
+        );
+        let expected = w_self() * clear_length_mm;
+        assert!(
+            (sm.reactions[0] - expected).abs() / expected < 1e-9,
+            "大梁y={girder_y_mm}: 基端反力 {}, 期待値 {expected}",
+            sm.reactions[0]
+        );
+        assert_eq!(sm.reactions[1], 0.0, "大梁y={girder_y_mm}");
+        assert!(t.unresolved.is_empty(), "{:?}", t.unresolved);
+        assert!(t.cyclic.is_empty());
     }
-    m.elements.push(element_beam(0, 0, 1));
-    m.unassigned_beams.push(secondary_beam(&m, 2, 3, "SB"));
-
-    let t = solved(&mut m);
-    let key = sepika_core::ids::SecondaryMemberId(2);
-    let sm = t.members.get(&key).expect("片持ち小梁");
-    assert_eq!(
-        sm.supports,
-        [SupportAt::Primary, SupportAt::Free],
-        "基端のみ支持"
-    );
-    let expected = w_self() * 3900.0;
-    assert!((sm.reactions[0] - expected).abs() / expected < 1e-9);
-    assert_eq!(sm.reactions[1], 0.0);
-    assert!(t.unresolved.is_empty(), "{:?}", t.unresolved);
-    assert!(t.cyclic.is_empty());
-}
-
-/// 基端が nodes[1] の片持ち小梁も、全反力が基端へ渡る。
-#[test]
-fn cantilever_beam_base_at_second_node() {
-    let mut m = base_model();
-    for (i, c) in [
-        [0.0, 4000.0, 0.0],
-        [6000.0, 4000.0, 0.0],
-        [3000.0, 1000.0, 0.0],
-        [3000.0, 4000.0, 0.0],
-    ]
-    .iter()
-    .enumerate()
-    {
-        m.nodes.push(node(i as u32, c[0], c[1], c[2]));
-    }
-    m.elements.push(element_beam(0, 0, 1));
-    m.unassigned_beams.push(secondary_beam(&m, 2, 3, "SB"));
-
-    let t = solved(&mut m);
-    let key = sepika_core::ids::SecondaryMemberId(2);
-    let sm = t.members.get(&key).expect("片持ち小梁");
-    assert_eq!(sm.supports, [SupportAt::Primary, SupportAt::Free]);
-    let expected = w_self() * 2900.0;
-    assert!((sm.reactions[0] - expected).abs() / expected < 1e-9);
-    assert_eq!(sm.reactions[1], 0.0);
-    assert!(t.unresolved.is_empty(), "{:?}", t.unresolved);
 }
 
 /// 先端リブは片持ち小梁の自由端に載れる。リブの反力は自由端を通り、

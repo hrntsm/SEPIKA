@@ -666,11 +666,6 @@ mod tests {
         assert_eq!(adopted_length(&app), Ok(original - 500.0));
     }
 
-    #[test]
-    fn steel_table_shows_direct_buckling_length_requirements() {
-        let _app = App::default();
-    }
-
     /// 3欄すべて空欄なら None（自動）になること。
     #[test]
     fn test_parse_lb_direct_all_empty_is_none() {

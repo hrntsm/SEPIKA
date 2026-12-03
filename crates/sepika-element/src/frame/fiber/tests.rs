@@ -1165,47 +1165,45 @@ fn test_vertical_column_rz_nonsingular() {
     );
 }
 
-/// 回帰テスト: 剛体回転（両端に同じ回転角 θ、曲率ゼロ）だけを与えても
-/// 内力が発生しないこと（客観性）。
 #[test]
-fn test_fiber_rigid_rotation_produces_no_force() {
-    let mut model = build_test_model(Some(78846.15));
-    set_square500_shear_section(&mut model);
-
-    let mut fiber = FiberBeam::with_plastic_zone(
-        &model.elements[0],
-        &model,
-        300.0,
-        StrengthBasis::Nominal,
-        AnalysisKind::Incremental,
-    );
-    let ctx = Ctx { model: &model };
-
+fn 剛体回転で内力が生じない() {
+    let mut plain = build_test_model(Some(78846.15));
+    set_square500_shear_section(&mut plain);
+    let cases = [
+        ("固定端", plain),
+        ("剛域", build_rigid_zone_model(400.0, 250.0)),
+        (
+            "i端ピン",
+            build_release_model([EndCondition::Pinned, EndCondition::Fixed]),
+        ),
+    ];
     let theta = 1.0e-4;
-    let l = 3000.0;
+    let length_mm = 3000.0;
+    let mut displacement = [0.0; 12];
+    displacement[5] = theta;
+    displacement[7] = theta * length_mm;
+    displacement[11] = theta;
     let du = LocalVec {
-        data: SmallVec::from_slice(&[
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            theta,
-            0.0,
-            theta * l,
-            0.0,
-            0.0,
-            0.0,
-            theta,
-        ]),
+        data: SmallVec::from_slice(&displacement),
     };
-    fiber.update_state(&du, false, &ctx).unwrap();
-    let f = fiber.internal_force(&ctx);
-    for (i, v) in f.data.iter().enumerate() {
-        assert!(
-            v.abs() < 1.0,
-            "剛体回転のみで内力が発生した（客観性違反）: dof {i} = {v}"
+
+    for (case, model) in cases {
+        let ctx = Ctx { model: &model };
+        let mut fiber = FiberBeam::with_plastic_zone(
+            &model.elements[0],
+            &model,
+            300.0,
+            StrengthBasis::Nominal,
+            AnalysisKind::Incremental,
         );
+        fiber.update_state(&du, false, &ctx).unwrap();
+        let force = fiber.internal_force(&ctx);
+        for (i, value) in force.data.iter().enumerate() {
+            assert!(
+                value.abs() < 1.0,
+                "{case}: 剛体回転で内力が発生: dof {i} = {value}"
+            );
+        }
     }
 }
 
@@ -1442,70 +1440,66 @@ fn test_plastic_zone_phi_positive_timoshenko_behavior() {
     );
 }
 
-/// 整合性テスト: 接線剛性 K が内力 f_int の微分 ∂f/∂u と一致すること
-/// （有限差分照合）。K ≠ ∂f/∂u の要素が混ざると Newton 反復が二次収束せず
-/// 幾何級数的収束（比一定）に退化するため、ソルバ収束性の前提として検証する。
-/// trial は committed 状態から評価される（path 非依存）ため、摂動ごとに
-/// 要素を作り直して評価する。
 #[test]
-fn test_fiber_tangent_consistent_with_internal_force() {
-    let model = build_test_model(Some(78846.15));
-    let ctx = Ctx { model: &model };
+fn 接線剛性は内力の変位勾配と一致する() {
+    let rigid = build_rigid_zone_model(400.0, 250.0);
+    let mut released = build_rigid_zone_model(400.0, 250.0);
+    released.elements[0].end_cond = [
+        EndCondition::SemiRigid { k_theta: 2.0e12 },
+        EndCondition::Pinned,
+    ];
+    let cases = [
+        ("剛域なし・固定端", build_test_model(Some(78846.15))),
+        ("剛域", rigid),
+        ("剛域・i端半剛・j端ピン", released),
+    ];
     let h = 1e-6;
-    let u0: [f64; 12] = [
+    let u0 = [
         0.1, 0.2, -0.1, 0.0005, 0.001, -0.0005, -0.05, 0.15, 0.1, -0.0005, 0.0008, 0.0002,
     ];
 
-    let mut b0 = FiberBeam::with_plastic_zone(
-        &model.elements[0],
-        &model,
-        300.0,
-        StrengthBasis::Nominal,
-        AnalysisKind::Incremental,
-    );
-    b0.update_state(
-        &LocalVec {
-            data: SmallVec::from_slice(&u0),
-        },
-        false,
-        &ctx,
-    )
-    .unwrap();
-    let f0 = b0.internal_force(&ctx);
-    let k = b0.tangent_stiffness(&ctx);
-    let kmax = (0..12)
-        .flat_map(|i| (0..12).map(move |j| (i, j)))
-        .map(|(i, j)| k.get(i, j).abs())
-        .fold(0.0_f64, f64::max);
-
-    for j in 0..12 {
-        let mut up = u0;
-        up[j] += h;
-        let mut bp = FiberBeam::with_plastic_zone(
-            &model.elements[0],
-            &model,
-            300.0,
-            StrengthBasis::Nominal,
-            AnalysisKind::Incremental,
-        );
-        bp.update_state(
-            &LocalVec {
-                data: SmallVec::from_slice(&up),
-            },
-            false,
-            &ctx,
-        )
-        .unwrap();
-        let fp = bp.internal_force(&ctx);
-        for i in 0..12 {
-            let fd = (fp.data[i] - f0.data[i]) / h;
-            let err = (fd - k.get(i, j)).abs() / kmax;
-            assert!(
-                err < 1e-6,
-                "K(i={i}, j={j}) が ∂f/∂u と不一致: K={}, FD={}, 相対誤差={err:.3e}",
-                k.get(i, j),
-                fd
+    for (case, model) in cases {
+        let ctx = Ctx { model: &model };
+        // 摂動ごとに未載荷状態から評価し、履歴の影響を除く。
+        let at_displacement = |u: &[f64; 12]| {
+            let mut beam = FiberBeam::with_plastic_zone(
+                &model.elements[0],
+                &model,
+                300.0,
+                StrengthBasis::Nominal,
+                AnalysisKind::Incremental,
             );
+            beam.update_state(
+                &LocalVec {
+                    data: SmallVec::from_slice(u),
+                },
+                false,
+                &ctx,
+            )
+            .unwrap();
+            beam
+        };
+        let beam = at_displacement(&u0);
+        let f0 = beam.internal_force(&ctx);
+        let k = beam.tangent_stiffness(&ctx);
+        let kmax = (0..12)
+            .flat_map(|i| (0..12).map(move |j| (i, j)))
+            .map(|(i, j)| k.get(i, j).abs())
+            .fold(0.0_f64, f64::max);
+
+        for j in 0..12 {
+            let mut up = u0;
+            up[j] += h;
+            let fp = at_displacement(&up).internal_force(&ctx);
+            for i in 0..12 {
+                let fd = (fp.data[i] - f0.data[i]) / h;
+                let tangent = k.get(i, j);
+                let err = (fd - tangent).abs() / kmax;
+                assert!(
+                    err < 1e-6,
+                    "{case}: K({i}, {j})={tangent}, FD={fd}, 相対誤差={err:.3e}"
+                );
+            }
         }
     }
 }
@@ -1998,114 +1992,6 @@ fn 剛域は片持ち先端の曲げ剛性を増大させる() {
     );
 }
 
-/// 剛域があっても剛体回転だけでは内力が発生しないこと（客観性）。
-/// 剛体アームの運動学（`rigid_arm`）の符号を誤ると、可撓端に見かけの相対
-/// たわみが生じて偽の内力が出る。
-#[test]
-fn 剛域ありでも剛体回転で内力が生じない() {
-    let model = build_rigid_zone_model(400.0, 250.0);
-    let ctx = Ctx { model: &model };
-    let mut fiber = FiberBeam::with_plastic_zone(
-        &model.elements[0],
-        &model,
-        300.0,
-        StrengthBasis::Nominal,
-        AnalysisKind::Incremental,
-    );
-
-    let theta = 1.0e-4;
-    let l = 3000.0;
-    let du = LocalVec {
-        data: SmallVec::from_slice(&[
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            theta,
-            0.0,
-            theta * l,
-            0.0,
-            0.0,
-            0.0,
-            theta,
-        ]),
-    };
-    fiber.update_state(&du, false, &ctx).unwrap();
-    let f = fiber.internal_force(&ctx);
-    for (i, v) in f.data.iter().enumerate() {
-        assert!(
-            v.abs() < 1.0,
-            "剛域つきの剛体回転で内力が発生した（客観性違反）: dof {i} = {v}"
-        );
-    }
-}
-
-/// 剛域があっても接線剛性が内力の厳密な勾配（∂f/∂u）であること。
-/// 剛体アーム変換が剛性側（Trᵀ K Tr）と内力側（Trᵀ f）で整合していないと崩れる。
-#[test]
-fn 剛域ありでも接線剛性が内力の勾配と一致する() {
-    let model = build_rigid_zone_model(400.0, 250.0);
-    let ctx = Ctx { model: &model };
-    let h = 1e-6;
-    let u0: [f64; 12] = [
-        0.1, 0.2, -0.1, 0.0005, 0.001, -0.0005, -0.05, 0.15, 0.1, -0.0005, 0.0008, 0.0002,
-    ];
-
-    let mut b0 = FiberBeam::with_plastic_zone(
-        &model.elements[0],
-        &model,
-        300.0,
-        StrengthBasis::Nominal,
-        AnalysisKind::Incremental,
-    );
-    b0.update_state(
-        &LocalVec {
-            data: SmallVec::from_slice(&u0),
-        },
-        false,
-        &ctx,
-    )
-    .unwrap();
-    let f0 = b0.internal_force(&ctx);
-    let k = b0.tangent_stiffness(&ctx);
-    let kmax = (0..12)
-        .flat_map(|i| (0..12).map(move |j| (i, j)))
-        .map(|(i, j)| k.get(i, j).abs())
-        .fold(0.0_f64, f64::max);
-
-    for j in 0..12 {
-        let mut up = u0;
-        up[j] += h;
-        let mut bp = FiberBeam::with_plastic_zone(
-            &model.elements[0],
-            &model,
-            300.0,
-            StrengthBasis::Nominal,
-            AnalysisKind::Incremental,
-        );
-        bp.update_state(
-            &LocalVec {
-                data: SmallVec::from_slice(&up),
-            },
-            false,
-            &ctx,
-        )
-        .unwrap();
-        let fp = bp.internal_force(&ctx);
-        for i in 0..12 {
-            let fd = (fp.data[i] - f0.data[i]) / h;
-            let err = (fd - k.get(i, j)).abs() / kmax;
-            assert!(
-                err < 1e-6,
-                "K(i={i}, j={j}) が ∂f/∂u と不一致: K={}, FD={}, 相対誤差={err:.3e}",
-                k.get(i, j),
-                fd
-            );
-        }
-    }
-}
-
 #[test]
 fn 剛域ありの塑性化域は可撓長基準になる() {
     let (li, lj) = (400.0, 250.0);
@@ -2331,123 +2217,6 @@ fn 半剛端は剛接とピンの中間になる() {
         EndCondition::Fixed,
     ]);
     assert_relative_eq!(k_soft, k_pin, max_relative = 1e-6);
-}
-
-/// 材端解放があっても接線剛性が内力の厳密な勾配（∂f/∂u）であること。
-/// 内部自由度の静縮約（剛性側）と内部釣合いの解（内力側）が整合していないと崩れる。
-/// i 端半剛・j 端ピンは両端に解放を持ち、ピンと回転ばねの双方を最も多く含む代表ケース。
-#[test]
-fn 材端解放ありでも接線剛性が内力の勾配と一致する() {
-    let end_cond = [
-        EndCondition::SemiRigid { k_theta: 2.0e12 },
-        EndCondition::Pinned,
-    ];
-    let mut model = build_release_model(end_cond);
-    model.elements[0].rigid_zone = sepika_core::model::RigidZone {
-        length_i: 400.0,
-        length_j: 250.0,
-        face_i: Some(400.0),
-        face_j: Some(250.0),
-        ..Default::default()
-    };
-    let ctx = Ctx { model: &model };
-    let h = 1e-6;
-    let u0: [f64; 12] = [
-        0.1, 0.2, -0.1, 0.0005, 0.001, -0.0005, -0.05, 0.15, 0.1, -0.0005, 0.0008, 0.0002,
-    ];
-
-    let mut b0 = FiberBeam::with_plastic_zone(
-        &model.elements[0],
-        &model,
-        300.0,
-        StrengthBasis::Nominal,
-        AnalysisKind::Incremental,
-    );
-    b0.update_state(
-        &LocalVec {
-            data: SmallVec::from_slice(&u0),
-        },
-        false,
-        &ctx,
-    )
-    .unwrap();
-    let f0 = b0.internal_force(&ctx);
-    let k = b0.tangent_stiffness(&ctx);
-    let kmax = (0..12)
-        .flat_map(|i| (0..12).map(move |j| (i, j)))
-        .map(|(i, j)| k.get(i, j).abs())
-        .fold(0.0_f64, f64::max);
-
-    for j in 0..12 {
-        let mut up = u0;
-        up[j] += h;
-        let mut bp = FiberBeam::with_plastic_zone(
-            &model.elements[0],
-            &model,
-            300.0,
-            StrengthBasis::Nominal,
-            AnalysisKind::Incremental,
-        );
-        bp.update_state(
-            &LocalVec {
-                data: SmallVec::from_slice(&up),
-            },
-            false,
-            &ctx,
-        )
-        .unwrap();
-        let fp = bp.internal_force(&ctx);
-        for i in 0..12 {
-            let fd = (fp.data[i] - f0.data[i]) / h;
-            let err = (fd - k.get(i, j)).abs() / kmax;
-            assert!(
-                err < 1e-6,
-                "{end_cond:?}: K(i={i}, j={j}) が ∂f/∂u と不一致: K={}, FD={}, 相対誤差={err:.3e}",
-                k.get(i, j),
-                fd
-            );
-        }
-    }
-}
-
-/// 材端解放があっても剛体回転で内力が生じないこと（客観性）。
-#[test]
-fn 材端解放ありでも剛体回転で内力が生じない() {
-    let model = build_release_model([EndCondition::Pinned, EndCondition::Fixed]);
-    let ctx = Ctx { model: &model };
-    let mut fiber = FiberBeam::with_plastic_zone(
-        &model.elements[0],
-        &model,
-        300.0,
-        StrengthBasis::Nominal,
-        AnalysisKind::Incremental,
-    );
-    let theta = 1.0e-4;
-    let l = 3000.0;
-    let du = LocalVec {
-        data: SmallVec::from_slice(&[
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            0.0,
-            theta,
-            0.0,
-            theta * l,
-            0.0,
-            0.0,
-            0.0,
-            theta,
-        ]),
-    };
-    fiber.update_state(&du, false, &ctx).unwrap();
-    let f = fiber.internal_force(&ctx);
-    for (i, v) in f.data.iter().enumerate() {
-        assert!(
-            v.abs() < 1.0,
-            "材端解放つきの剛体回転で内力が発生した（客観性違反）: dof {i} = {v}"
-        );
-    }
 }
 
 /// 降伏後（非線形域）でもピン端のモーメント解放が保たれること。

@@ -175,14 +175,6 @@ fn test_empty_grid_selection_methods_are_noop() {
 }
 
 #[test]
-fn test_parse_tsv_basic() {
-    assert_eq!(
-        parse_tsv("1\t2\n3\t4"),
-        vec![vec!["1", "2"], vec!["3", "4"]]
-    );
-}
-
-#[test]
 fn test_parse_tsv_absorbs_crlf_and_trailing_newlines() {
     assert_eq!(
         parse_tsv("1\t2\r\n3\t4\r\n\r\n"),

@@ -368,36 +368,18 @@ mod tests {
     }
 
     #[test]
-    fn detects_missing_markdown_file() {
-        let root = temp_root("missing_md");
+    fn rejects_markdown_links_to_missing_paths_and_directories() {
+        let root = temp_root("invalid_md_targets");
         let docs = root.join("docs");
-        std::fs::create_dir_all(&docs).unwrap();
-        std::fs::write(docs.join("a.md"), "[b](./missing.md)\n").unwrap();
-
-        let report = check_at(&root).unwrap();
-        assert_eq!(report.doc_links, 1);
-        assert!(report
-            .errors
-            .iter()
-            .any(|e| e == "BROKEN DOC LINK: docs/a.md -> ./missing.md"));
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn treats_directory_as_missing_markdown_file() {
-        let root = temp_root("dir_md");
-        let docs = root.join("docs");
-        std::fs::create_dir_all(&docs).unwrap();
-        std::fs::write(docs.join("a.md"), "[b](./sub.md)\n").unwrap();
         std::fs::create_dir_all(docs.join("sub.md")).unwrap();
+        std::fs::write(docs.join("a.md"), "[b](./missing.md)\n[c](./sub.md)\n").unwrap();
 
         let report = check_at(&root).unwrap();
-        assert_eq!(report.doc_links, 1);
-        assert!(report
-            .errors
-            .iter()
-            .any(|e| e == "BROKEN DOC LINK: docs/a.md -> ./sub.md"));
+        assert_eq!(report.doc_links, 2);
+        for target in ["./missing.md", "./sub.md"] {
+            let expected = format!("BROKEN DOC LINK: docs/a.md -> {target}");
+            assert!(report.errors.contains(&expected), "{:?}", report.errors);
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }
