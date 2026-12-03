@@ -4,6 +4,7 @@
 //! 指定時はリリーフ付き折れ線近似とする。`Δt<=0`（静的・線形解析）では不活性
 //! （力・剛性 0）。
 
+use super::{axial_increment, global_axial_force, global_axial_stiffness};
 use crate::behavior::{Ctx, ElementBehavior, LocalMat, LocalVec, MassOption};
 use crate::transform::LocalFrame;
 use sepika_core::dof::DofMap;
@@ -44,13 +45,12 @@ pub struct MaxwellDamperElement {
 impl MaxwellDamperElement {
     pub fn new(data: &ElementData, model: &Model) -> Self {
         let geom = crate::transform::EndGeometry::of_element(data, model);
-        let [n0, n1] = geom.nodes;
         let axis = geom
             .local_frame(data.local_axis.ref_vector)
             .unwrap_or_else(|reason| panic!("部材 ID {} の局所座標: {reason}", data.id.0));
         let props = model.damper_props(data.id).unwrap_or_default();
         Self {
-            nodes: [n0, n1],
+            nodes: geom.nodes,
             axis,
             kd: props.kd.max(0.0),
             c0: props.c0.max(0.0),
@@ -142,15 +142,6 @@ impl MaxwellDamperElement {
             self.kd * c_prime / denom
         }
     }
-
-    fn local_stiffness(&self, ka: f64) -> LocalMat {
-        let mut k = LocalMat::zeros(12);
-        k.set(0, 0, ka);
-        k.set(6, 6, ka);
-        k.set(0, 6, -ka);
-        k.set(6, 0, -ka);
-        k
-    }
 }
 
 impl ElementBehavior for MaxwellDamperElement {
@@ -163,21 +154,11 @@ impl ElementBehavior for MaxwellDamperElement {
     }
 
     fn tangent_stiffness(&self, _ctx: &Ctx) -> LocalMat {
-        self.axis
-            .to_global(&self.local_stiffness(self.axial_tangent()))
+        global_axial_stiffness(&self.axis, self.axial_tangent())
     }
 
     fn internal_force(&self, _ctx: &Ctx) -> LocalVec {
-        let mut f = LocalVec {
-            data: SmallVec::from_elem(0.0, 12),
-        };
-        let n = self.axial_force(self.trial_elong);
-        let t = self.axis.rot[0];
-        for k in 0..3 {
-            f.data[k] = -n * t[k];
-            f.data[6 + k] = n * t[k];
-        }
-        f
+        global_axial_force(&self.axis, self.axial_force(self.trial_elong))
     }
 
     fn update_state(
@@ -187,9 +168,7 @@ impl ElementBehavior for MaxwellDamperElement {
         _ctx: &Ctx,
     ) -> Result<(), crate::behavior::ElementUpdateError> {
         crate::behavior::validate_trial_increment(du, self.n_dof())?;
-        let du_global: [f64; 12] = std::array::from_fn(|i| du.data[i]);
-        let du_local = self.axis.rotate_to_local(&du_global);
-        let delong = du_local[6] - du_local[0];
+        let delong = axial_increment(&self.axis, du);
         if commit {
             let elong = self.committed_elong + delong;
             self.committed_force = self.axial_force(elong);
@@ -399,21 +378,29 @@ mod tests {
     }
 
     #[test]
-    fn test_maxwell_element_drives_axial_force() {
+    fn test_inclined_maxwell_element_projects_axial_force_and_stiffness() {
         let mut d = damper(100.0, 1000.0, 1.0, 0.01);
+        d.axis = LocalFrame::from_nodes([0.0; 3], [600.0, 800.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
         let mut du = LocalVec {
             data: SmallVec::from_elem(0.0, 12),
         };
-        du.data[6] = 1.0;
+        du.data[6] = 3.0;
+        du.data[7] = 4.0;
         let model = Model::default();
         let ctx = Ctx { model: &model };
         d.update_state(&du, false, &ctx).unwrap();
-        assert!((d.trial_elong - 1.0).abs() < 1e-9);
+        assert!((d.trial_elong - 5.0).abs() < 1e-9);
         let f = d.internal_force(&ctx);
-        let n = d.axial_force(1.0);
+        let n = d.axial_force(5.0);
         assert!(n > 0.0);
-        assert!((f.data[0] + n).abs() < 1e-9);
-        assert!((f.data[6] - n).abs() < 1e-9);
+        assert!((f.data[0] + 0.6 * n).abs() < 1e-9);
+        assert!((f.data[1] + 0.8 * n).abs() < 1e-9);
+        assert_eq!(f.data[2], 0.0);
+        assert_eq!(f.data[6], -f.data[0]);
+        assert_eq!(f.data[7], -f.data[1]);
+        let k = d.tangent_stiffness(&ctx);
+        assert!((3.0 * k.get(6, 6) + 4.0 * k.get(6, 7) - f.data[6]).abs() < 1e-9);
+        assert!((3.0 * k.get(7, 6) + 4.0 * k.get(7, 7) - f.data[7]).abs() < 1e-9);
         let mf = d
             .state_member_forces(&ctx)
             .expect("マクスウェルダンパーの状態内力");
