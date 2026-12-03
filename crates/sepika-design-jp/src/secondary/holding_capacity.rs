@@ -229,64 +229,38 @@ pub fn check_holding_capacity_at_state(
     {
         return Err("選定状態の層力・変形・階高・設計入力が欠損又は不正です".into());
     }
+    let mut stories = Vec::with_capacity(n);
     for i in 0..n {
         self::fes(rs[i], re[i]).map_err(|reason| format!("下から{}層: {reason}", i + 1))?;
         if fes[i] < 1.0 {
             return Err(format!("下から{}層: Fesが1未満です", i + 1));
         }
-        if !(ds[i] * fes[i] * qud_n[i]).is_finite()
-            || !(story_drifts_mm[i] / heights_mm[i]).is_finite()
-        {
+        let qun = ds[i] * fes[i] * qud_n[i];
+        let drift_angle = story_drifts_mm[i] / heights_mm[i];
+        if !qun.is_finite() || !drift_angle.is_finite() {
             return Err(format!(
                 "下から{}層: 必要耐力又は層間変形角を算定できません",
                 i + 1
             ));
         }
+        let qu = qu_n[i].abs();
+        stories.push(StoryCheck {
+            story: StoryId(i as u32),
+            rs: rs[i],
+            re: re[i],
+            ds: ds[i],
+            fes: fes[i],
+            qu,
+            qud: qud_n[i],
+            qun,
+            drift_angle,
+            ok: qu >= qun,
+        });
     }
-    let stories = (0..n)
-        .map(|i| {
-            story_check(
-                StoryId(i as u32),
-                qu_n[i].abs(),
-                story_drifts_mm[i] / heights_mm[i],
-                qud_n[i],
-                ds[i],
-                fes[i],
-                rs[i],
-                re[i],
-            )
-        })
-        .collect();
     Ok(HoldingCapacityResult {
         stories,
         member_ranks,
     })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn story_check(
-    story: StoryId,
-    qu: f64,
-    drift_angle: f64,
-    qud: f64,
-    ds: f64,
-    fes: f64,
-    rs: f64,
-    re: f64,
-) -> StoryCheck {
-    let qun = ds * fes * qud;
-    StoryCheck {
-        story,
-        rs,
-        re,
-        ds,
-        fes,
-        qu,
-        qud,
-        qun,
-        drift_angle,
-        ok: qu >= qun,
-    }
 }
 
 #[cfg(test)]

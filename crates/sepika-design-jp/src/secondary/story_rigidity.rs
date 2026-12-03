@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use sepika_core::dof::{structural_nodes, Dof, Dof6Mask, DOF_PER_NODE};
 use sepika_core::ids::{NodeId, StoryId};
 use sepika_core::model::{Constraint, ElementData, ElementKind, EndCondition, Model, Node};
@@ -54,12 +56,23 @@ fn rigidity_from_analysis(
     rigidity_from_flexibility(model.nodes[master.index()].coord, flexibility)
 }
 
-fn with_wall_elements(model: &Model) -> std::borrow::Cow<'_, Model> {
+fn with_wall_elements(model: &Model) -> Cow<'_, Model> {
     if model.wall_plates.is_empty() || !model.generated_wall_origins.is_empty() {
-        std::borrow::Cow::Borrowed(model)
+        Cow::Borrowed(model)
     } else {
-        std::borrow::Cow::Owned(sepika_core::wall_expand::expand_wall_elements(model).0)
+        Cow::Owned(sepika_core::wall_expand::expand_wall_elements(model).0)
     }
+}
+
+fn wall_expansion_with_checked_node_ids(
+    model: &Model,
+    story: StoryId,
+) -> Result<Cow<'_, Model>, String> {
+    let expanded = with_wall_elements(model);
+    if let Cow::Owned(model) = &expanded {
+        validate_rigidity_node_ids(model).map_err(|reason| evaluation_error(story, reason))?;
+    }
+    Ok(expanded)
 }
 
 /// 節点の配列位置と、解析部材・節点拘束からの参照を検証する。
@@ -302,11 +315,12 @@ pub fn story_rigidity_requiring_coupled_analysis(
     {
         return evaluation.clone();
     }
-    let expanded = with_wall_elements(model);
-    evaluate_story_rigidity(&expanded, story, None).or_else(|reason| {
-        validate_rigidity_column_axes(model, story)?;
-        Err(reason)
-    })
+    wall_expansion_with_checked_node_ids(model, story)
+        .and_then(|expanded| evaluate_story_rigidity(&expanded, story, None))
+        .or_else(|reason| {
+            validate_rigidity_column_axes(model, story)?;
+            Err(reason)
+        })
 }
 
 fn recorded_story_rigidity(
@@ -357,14 +371,20 @@ pub fn evaluate_story_rigidities(
     model: &Model,
     analysis: &Analysis<'_>,
 ) -> Vec<StoryRigidityEvaluation> {
-    model
-        .layers()
-        .iter()
+    let layers = model.layers();
+    if layers.is_empty() {
+        return Vec::new();
+    }
+    let node_ids = validate_rigidity_node_ids(model);
+    layers
+        .into_iter()
         .map(|layer| {
-            (
-                layer.top,
-                evaluate_story_rigidity(model, layer.top, Some(analysis)),
-            )
+            let story = layer.top;
+            let result = match &node_ids {
+                Ok(()) => evaluate_story_rigidity(model, story, Some(analysis)),
+                Err(reason) => Err(evaluation_error(story, reason.clone())),
+            };
+            (story, result)
         })
         .collect()
 }
@@ -401,7 +421,7 @@ enum CouplingIndicator {
 
 pub(super) fn coupling_indicator(model: &Model, story: StoryId) -> Result<Option<String>, String> {
     validate_rigidity_inputs(model, story)?;
-    let model = with_wall_elements(model);
+    let model = wall_expansion_with_checked_node_ids(model, story)?;
     match coupling_indicator_from_expanded(&model, story)? {
         CouplingIndicator::Candidate(reason) => Ok(Some(reason)),
         _ => Ok(None),
@@ -412,7 +432,6 @@ fn coupling_indicator_from_expanded(
     model: &Model,
     story: StoryId,
 ) -> Result<CouplingIndicator, String> {
-    validate_rigidity_node_ids(model).map_err(|reason| evaluation_error(story, reason))?;
     let connected = std::cell::OnceCell::new();
     let component = |nodes: &[NodeId]| match connected.get_or_init(|| {
         connected_components_in_layer(model, story, |node| node.restraint != Dof6Mask::FIXED, true)
