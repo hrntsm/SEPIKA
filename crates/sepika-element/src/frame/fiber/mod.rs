@@ -466,6 +466,26 @@ pub struct HingeState {
     committed_plastic: [f64; 6],
 }
 
+impl HingeState {
+    fn saved_deformations(&self) -> (Vec<f64>, Vec<f64>) {
+        let pack =
+            |eta: &[f64; 6], plastic: &[f64; 6]| eta.iter().chain(plastic).copied().collect();
+        (
+            pack(&self.trial_eta, &self.trial_plastic),
+            pack(&self.committed_eta, &self.committed_plastic),
+        )
+    }
+
+    fn restore_deformations(&mut self, trial: &[f64], committed: &[f64]) {
+        let (trial_eta, trial_plastic) = trial.split_at(self.trial_eta.len());
+        let (committed_eta, committed_plastic) = committed.split_at(self.committed_eta.len());
+        self.trial_eta.copy_from_slice(trial_eta);
+        self.trial_plastic.copy_from_slice(trial_plastic);
+        self.committed_eta.copy_from_slice(committed_eta);
+        self.committed_plastic.copy_from_slice(committed_plastic);
+    }
+}
+
 mod constitutive;
 
 const HINGE_SLOTS: [usize; 6] = [0, 4, 5, 6, 10, 11];
@@ -1400,19 +1420,7 @@ impl ElementBehavior for FiberBeam {
             .iter()
             .map(|gp| gp.mats.iter().map(|m| m.clone_box()).collect())
             .collect();
-        let h = &self.hinge;
-        let (trial_hinge, committed_hinge): (Vec<f64>, Vec<f64>) = (
-            h.trial_eta
-                .iter()
-                .chain(h.trial_plastic.iter())
-                .copied()
-                .collect(),
-            h.committed_eta
-                .iter()
-                .chain(h.committed_plastic.iter())
-                .copied()
-                .collect(),
-        );
+        let (trial_hinge, committed_hinge) = self.hinge.saved_deformations();
         Box::new((
             self.trial_disp,
             self.committed_disp,
@@ -1460,10 +1468,7 @@ impl ElementBehavior for FiberBeam {
         }
         self.trial_int = SmallVec::from_slice(trial_int);
         self.committed_int = SmallVec::from_slice(committed_int);
-        self.hinge.trial_eta.copy_from_slice(&th[..6]);
-        self.hinge.trial_plastic.copy_from_slice(&th[6..]);
-        self.hinge.committed_eta.copy_from_slice(&ch[..6]);
-        self.hinge.committed_plastic.copy_from_slice(&ch[6..]);
+        self.hinge.restore_deformations(th, ch);
         for (gp, (trial, committed)) in self.gauss_points.iter_mut().zip(responses) {
             gp.restore_response(trial);
             gp.committed_response = committed.clone();
@@ -1520,19 +1525,7 @@ impl ElementBehavior for FiberBeam {
                     .collect::<Vec<_>>()
             })
             .collect();
-        let h = &self.hinge;
-        let (trial_hinge, committed_hinge): (Vec<f64>, Vec<f64>) = (
-            h.trial_eta
-                .iter()
-                .chain(h.trial_plastic.iter())
-                .copied()
-                .collect(),
-            h.committed_eta
-                .iter()
-                .chain(h.committed_plastic.iter())
-                .copied()
-                .collect(),
-        );
+        let (trial_hinge, committed_hinge) = self.hinge.saved_deformations();
         let cp = FiberBeamCheckpoint {
             trial_member_loads: self.member_load_state.trial_member_loads.clone(),
             committed_member_loads: self.member_load_state.committed_member_loads.clone(),
@@ -1626,14 +1619,8 @@ impl ElementBehavior for FiberBeam {
                 }
                 self.trial_int = SmallVec::from_slice(&cp.trial_int);
                 self.committed_int = SmallVec::from_slice(&cp.committed_int);
-                {
-                    let h = &mut self.hinge;
-                    h.trial_eta.copy_from_slice(&cp.trial_hinge[..6]);
-                    h.trial_plastic.copy_from_slice(&cp.trial_hinge[6..]);
-                    h.committed_eta.copy_from_slice(&cp.committed_hinge[..6]);
-                    h.committed_plastic
-                        .copy_from_slice(&cp.committed_hinge[6..]);
-                }
+                self.hinge
+                    .restore_deformations(&cp.trial_hinge, &cp.committed_hinge);
                 for (gp, (trial, committed)) in self.gauss_points.iter_mut().zip(cp.responses) {
                     gp.restore_response(&trial);
                     gp.committed_response = committed;

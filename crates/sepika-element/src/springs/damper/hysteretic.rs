@@ -3,11 +3,13 @@
 //! 弾塑性バイリニア軸ばねの `ElementBehavior` 実装。変位依存のため静的・動的
 //! いずれの解析でも作用する（`dt` 不要）。
 
+use super::{axial_increment, global_axial_force, global_axial_stiffness};
 use crate::behavior::{Ctx, ElementBehavior, LocalMat, LocalVec, MassOption};
 use crate::transform::LocalFrame;
 use sepika_core::dof::DofMap;
 use sepika_core::ids::NodeId;
 use sepika_core::model::{ElementData, Model};
+use sepika_material::UniaxialMaterial;
 use smallvec::SmallVec;
 use std::any::Any;
 
@@ -27,7 +29,6 @@ pub struct HystereticDamperElement {
 impl HystereticDamperElement {
     pub fn new(data: &ElementData, model: &Model) -> Self {
         let geom = crate::transform::EndGeometry::of_element(data, model);
-        let [n0, n1] = geom.nodes;
         let axis = geom
             .local_frame(data.local_axis.ref_vector)
             .unwrap_or_else(|reason| panic!("部材 ID {} の局所座標: {reason}", data.id.0));
@@ -36,26 +37,12 @@ impl HystereticDamperElement {
         let qy = props.qy.max(1e-9);
         let hardening = props.k2_ratio.clamp(0.0, 0.999);
         Self {
-            nodes: [n0, n1],
+            nodes: geom.nodes,
             axis,
             mat: sepika_material::Bilinear::new(k1, qy, hardening),
             committed_elong: 0.0,
             trial_elong: 0.0,
         }
-    }
-
-    fn axial(&mut self, elong: f64) -> (f64, f64) {
-        use sepika_material::UniaxialMaterial;
-        self.mat.trial(elong)
-    }
-
-    fn local_stiffness(&self, ka: f64) -> LocalMat {
-        let mut k = LocalMat::zeros(12);
-        k.set(0, 0, ka);
-        k.set(6, 6, ka);
-        k.set(0, 6, -ka);
-        k.set(6, 0, -ka);
-        k
     }
 }
 
@@ -69,25 +56,15 @@ impl ElementBehavior for HystereticDamperElement {
     }
 
     fn tangent_stiffness(&self, _ctx: &Ctx) -> LocalMat {
-        use sepika_material::UniaxialMaterial;
-        let mut m = self.mat.clone();
-        let (_f, k) = m.trial(self.trial_elong);
-        self.axis.to_global(&self.local_stiffness(k))
+        let mut mat = self.mat.clone();
+        let (_, stiffness) = mat.trial(self.trial_elong);
+        global_axial_stiffness(&self.axis, stiffness)
     }
 
     fn internal_force(&self, _ctx: &Ctx) -> LocalVec {
-        use sepika_material::UniaxialMaterial;
-        let mut f = LocalVec {
-            data: SmallVec::from_elem(0.0, 12),
-        };
-        let mut m = self.mat.clone();
-        let (n, _k) = m.trial(self.trial_elong);
-        let t = self.axis.rot[0];
-        for k in 0..3 {
-            f.data[k] = -n * t[k];
-            f.data[6 + k] = n * t[k];
-        }
-        f
+        let mut mat = self.mat.clone();
+        let (force, _) = mat.trial(self.trial_elong);
+        global_axial_force(&self.axis, force)
     }
 
     fn update_state(
@@ -97,13 +74,10 @@ impl ElementBehavior for HystereticDamperElement {
         _ctx: &Ctx,
     ) -> Result<(), crate::behavior::ElementUpdateError> {
         crate::behavior::validate_trial_increment(du, self.n_dof())?;
-        let du_global: [f64; 12] = std::array::from_fn(|i| du.data[i]);
-        let du_local = self.axis.rotate_to_local(&du_global);
-        let delong = du_local[6] - du_local[0];
+        let delong = axial_increment(&self.axis, du);
         self.trial_elong = self.committed_elong + delong;
-        let _ = self.axial(self.trial_elong);
+        let _ = self.mat.trial(self.trial_elong);
         if commit {
-            use sepika_material::UniaxialMaterial;
             self.mat.commit();
             self.committed_elong = self.trial_elong;
         }
@@ -115,7 +89,6 @@ impl ElementBehavior for HystereticDamperElement {
     }
 
     fn state_member_forces(&self, _ctx: &Ctx) -> Option<crate::frame::beam::MemberForces> {
-        use sepika_material::UniaxialMaterial;
         let mut m = self.mat.clone();
         let (n, _k) = m.trial(self.trial_elong);
         let v = [n, 0.0, 0.0, 0.0, 0.0, 0.0];
@@ -125,20 +98,17 @@ impl ElementBehavior for HystereticDamperElement {
     }
 
     fn commit_state(&mut self) {
-        use sepika_material::UniaxialMaterial;
-        let _ = self.axial(self.trial_elong);
+        let _ = self.mat.trial(self.trial_elong);
         self.mat.commit();
         self.committed_elong = self.trial_elong;
     }
 
     fn revert_state(&mut self) {
-        use sepika_material::UniaxialMaterial;
         self.mat.revert();
         self.trial_elong = self.committed_elong;
     }
 
     fn snapshot_state(&self) -> Box<dyn Any> {
-        use sepika_material::UniaxialMaterial;
         Box::new((
             self.committed_elong,
             self.trial_elong,
@@ -147,7 +117,6 @@ impl ElementBehavior for HystereticDamperElement {
     }
 
     fn restore_state(&mut self, state: &dyn Any) {
-        use sepika_material::UniaxialMaterial;
         let (ce, te, ms) = crate::behavior::downcast_snapshot::<(f64, f64, Vec<u8>)>(
             "HystereticDamperElement",
             state,
@@ -160,7 +129,6 @@ impl ElementBehavior for HystereticDamperElement {
     }
 
     fn serialize_checkpoint(&self) -> Vec<u8> {
-        use sepika_material::UniaxialMaterial;
         bincode::serialize(&(
             self.committed_elong,
             self.trial_elong,
@@ -173,7 +141,6 @@ impl ElementBehavior for HystereticDamperElement {
         &mut self,
         data: &[u8],
     ) -> Result<(), crate::behavior::CheckpointError> {
-        use sepika_material::UniaxialMaterial;
         if data.is_empty() {
             return Ok(());
         }

@@ -89,18 +89,7 @@ impl EccentricMember {
             n: matrix.n,
             data: matrix.data.clone(),
         };
-        let terms = coupling(self.r);
-        for &(row, col, value) in &terms {
-            for i in 0..12 {
-                result.set(i, col, result.get(i, col) + matrix.get(i, row) * value);
-                result.set(col, i, result.get(col, i) + value * matrix.get(row, i));
-            }
-        }
-        for &(r1, c1, z1) in &terms {
-            for &(r2, c2, z2) in &terms {
-                result.set(c1, c2, result.get(c1, c2) + z1 * matrix.get(r1, r2) * z2);
-            }
-        }
+        crate::transform::add_offset_matrix_terms(matrix, &mut result, &coupling(self.r));
         result
     }
 }

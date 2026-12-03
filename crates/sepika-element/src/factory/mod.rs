@@ -13,7 +13,7 @@
 
 use crate::behavior::ElementBehavior;
 use sepika_core::ids::ElemId;
-use sepika_core::model::{ElementData, ElementKind, Model};
+use sepika_core::model::{ElementData, ElementKind, Model, WallSideColumnIndex};
 use std::collections::HashSet;
 
 mod hinge_view;
@@ -75,24 +75,11 @@ pub fn build_behavior_with_axial_factor(
     assert!(
         matches!(data.kind, ElementKind::Beam | ElementKind::Brace { .. }) || axial_factor == 1.0
     );
-    if let Some(issue) = wall_side_column_input_issue(data, model, None) {
-        panic!("{issue}");
-    }
+    let index = WallSideColumnIndex::build(model);
+    let wall_normal = input_check::wall_side_column_normal_with_index(data, model, None, &index)
+        .unwrap_or_else(|issue| panic!("{issue}"));
     match data.kind {
-        ElementKind::Beam => {
-            let mut elem = crate::frame::beam::BeamElement::new(data, model);
-            elem.a *= axial_factor;
-            let inner: Box<dyn ElementBehavior> = if let Some(axis) =
-                crate::wall::side_column::wall_side_column_release(data, model)
-            {
-                Box::new(crate::wall::side_column::InPlaneReleasedColumn::new(
-                    elem, axis,
-                ))
-            } else {
-                Box::new(elem)
-            };
-            with_panel_offset(inner, data, model)
-        }
+        ElementKind::Beam => build_elastic_beam(data, model, axial_factor, wall_normal),
         ElementKind::PanelZone => Box::new(crate::springs::panel::PanelZone::new(data, model)),
         ElementKind::Wall => {
             crate::wall::shear_section::wall_shear_rigidity(data, model)
@@ -143,6 +130,26 @@ pub fn build_behavior_with_axial_factor(
             beh
         }
     }
+}
+
+fn build_elastic_beam(
+    data: &ElementData,
+    model: &Model,
+    axial_factor: f64,
+    wall_normal: Option<[f64; 3]>,
+) -> Box<dyn ElementBehavior> {
+    use crate::wall::side_column::{release_axis_for_normal, InPlaneReleasedColumn};
+
+    let mut beam = crate::frame::beam::BeamElement::new(data, model);
+    beam.a *= axial_factor;
+    let inner: Box<dyn ElementBehavior> = if let Some(axis) =
+        wall_normal.and_then(|normal| release_axis_for_normal(data, model, normal))
+    {
+        Box::new(InPlaneReleasedColumn::new(beam, axis))
+    } else {
+        Box::new(beam)
+    };
+    with_panel_offset(inner, data, model)
 }
 
 fn with_panel_offset(
@@ -240,7 +247,7 @@ pub fn build_nonlinear_behavior(
     kind: AnalysisKind,
     wall_capacity: Option<[f64; 2]>,
 ) -> Box<dyn ElementBehavior> {
-    let index = sepika_core::model::WallSideColumnIndex::build(model);
+    let index = WallSideColumnIndex::build(model);
     let decision = input_check::frame_decision(data, model, kind, basis, &index)
         .map(|decision| decision.unwrap_or_else(|issue| panic!("{issue}")));
     if decision.is_none() {

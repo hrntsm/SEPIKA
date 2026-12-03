@@ -27,18 +27,29 @@ pub fn wall_side_column_release(data: &ElementData, model: &Model) -> Option<Rel
 }
 
 /// 壁面法線から解放すべき局所曲げ面を定める（回転軸が壁法線に平行な方）。
-fn release_axis_for_normal(
+pub(crate) fn release_axis_for_normal(
     data: &ElementData,
-    p0: [f64; 3],
-    p1: [f64; 3],
-    normal: [f64; 3],
-) -> ReleaseAxis {
+    model: &Model,
+    mut normal: [f64; 3],
+) -> Option<ReleaseAxis> {
+    let [i, j] = data.nodes.as_slice() else {
+        return None;
+    };
+    let p0 = model.nodes.get(i.index())?.coord;
+    let p1 = model.nodes.get(j.index())?.coord;
+    if normal
+        .iter()
+        .find(|v| v.abs() > 1e-12)
+        .is_some_and(|v| *v < 0.0)
+    {
+        normal = normal.map(|v| -v);
+    }
     let axis = LocalFrame::from_nodes(p0, p1, data.local_axis.ref_vector)
         .unwrap_or_else(|reason| panic!("部材 ID {} の局所座標: {reason}", data.id.0));
     let ny = dot(axis.rot[1], normal);
     let nz = dot(axis.rot[2], normal);
     let norm = ny.hypot(nz);
-    ReleaseAxis::LocalDirection([ny / norm, nz / norm])
+    Some(ReleaseAxis::LocalDirection([ny / norm, nz / norm]))
 }
 
 /// 共通物理分類による壁側柱の事前インデックス。
@@ -65,17 +76,7 @@ impl SideColumnEdges {
         {
             return None;
         }
-        let p0 = model.nodes.get(data.nodes[0].index())?.coord;
-        let p1 = model.nodes.get(data.nodes[1].index())?.coord;
-        let mut normal = binding.normal;
-        if normal
-            .iter()
-            .find(|v| v.abs() > 1e-12)
-            .is_some_and(|v| *v < 0.0)
-        {
-            normal = normal.map(|v| -v);
-        }
-        Some(release_axis_for_normal(data, p0, p1, normal))
+        release_axis_for_normal(data, model, binding.normal)
     }
 
     pub fn classification(&self) -> &WallSideColumnIndex {
