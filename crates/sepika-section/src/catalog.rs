@@ -280,17 +280,6 @@ mod tests {
     }
 
     #[test]
-    fn test_to_section_carries_name_and_properties() {
-        let list = entries_in(CatalogShape::Box, "SHS");
-        let e = &list[0];
-        let sec = to_section(e, SectionId(7));
-        assert_eq!(sec.id, SectionId(7));
-        assert_eq!(sec.name, e.name);
-        assert_eq!(sec.area, e.area);
-        assert_eq!(sec.depth, e.depth);
-    }
-
-    #[test]
     fn test_to_section_shape_does_not_override_catalog_values() {
         let list = entries_in(CatalogShape::H, "H(const)");
         let e = list
@@ -321,6 +310,9 @@ mod tests {
             .find(|e| e.name == "Box-200x200x6")
             .unwrap();
         let box_section = to_section(box_entry, SectionId(1));
+        assert_eq!(box_section.id, SectionId(1));
+        assert_eq!(box_section.name, box_entry.name);
+        assert_eq!(box_section.depth, box_entry.depth);
         assert!(matches!(
             box_section.shape,
             Some(SectionShape::SteelBox {

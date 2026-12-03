@@ -3007,35 +3007,20 @@ mod capacity_issue_tests {
         assert!(issue.contains("不成立"), "{}", issue);
     }
 
-    /// コンクリート強度 Fc が未設定の壁は不備として検出する。
-    /// Qu を算定できず弾性のまま解析すると保有水平耐力を過大評価する（危険側）。
     #[test]
-    fn test_issue_when_fc_unset() {
-        let (mut model, wall) = model_with(None, 0.0025);
-        model.materials[0].fc = None;
-        let issue = WallElement::wall_shear_capacity_issue(
-            &wall,
-            &model,
-            crate::factory::StrengthBasis::Nominal,
-        )
-        .expect("Fc 未設定は不備");
-        assert!(issue.contains("Fc"), "{}", issue);
-        assert!(fixture_capacity(&wall, &model).is_err());
-    }
-
-    /// Fc が 0 以下または非有限値でも Qu を算定できないため不備とする（未設定と同じ扱い）。
-    #[test]
-    fn test_issue_when_fc_not_positive() {
-        let (mut model, wall) = model_with(None, 0.0025);
-        model.materials[0].fc = Some(0.0);
-        let issue = WallElement::wall_shear_capacity_issue(
-            &wall,
-            &model,
-            crate::factory::StrengthBasis::Nominal,
-        )
-        .expect("Fc<=0 は不備");
-        assert!(issue.contains("Fc"), "{}", issue);
-        assert!(fixture_capacity(&wall, &model).is_err());
+    fn missing_or_zero_fc_prevents_wall_shear_capacity() {
+        for fc in [None, Some(0.0)] {
+            let (mut model, wall) = model_with(None, 0.0025);
+            model.materials[0].fc = fc;
+            let issue = WallElement::wall_shear_capacity_issue(
+                &wall,
+                &model,
+                crate::factory::StrengthBasis::Nominal,
+            )
+            .unwrap_or_else(|| panic!("Fc={fc:?} は不備"));
+            assert!(issue.contains("Fc"), "Fc={fc:?}: {issue}");
+            assert!(fixture_capacity(&wall, &model).is_err(), "Fc={fc:?}");
+        }
     }
 
     /// 断面に材料が割り当てられていない壁も不備とする（Fc を参照できない）。

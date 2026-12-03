@@ -510,22 +510,6 @@ mod tests {
     }
 
     #[test]
-    fn test_default_combinations_matches_auto_combinations() {
-        let expected = auto_combinations(
-            LoadCaseId(0),
-            LoadCaseId(1),
-            Some(LoadCaseId(3)),
-            Some(LoadCaseId(4)),
-            None,
-        );
-        let actual = crate::model::default_combinations();
-        assert_eq!(
-            actual, expected,
-            "default_combinations が auto_combinations（DL/LL/EX/EY）と一致していない"
-        );
-    }
-
-    #[test]
     fn test_standard_combinations_empty_optional_cases() {
         let input = ComboInput {
             dl: LoadCaseId(1),

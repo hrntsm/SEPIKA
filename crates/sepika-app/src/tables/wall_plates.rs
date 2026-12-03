@@ -1531,47 +1531,26 @@ mod tests {
         assert_eq!(parse_openings("   ").unwrap(), Vec::new());
     }
 
-    /// 課題例の「,」区切り＋位置指定付き開口が正しくパースされること
-    /// （offset のカンマと開口区切りのカンマの曖昧性を解消できているか）。
     #[test]
-    fn test_parse_openings_comma_separated_with_offset() {
-        let openings = parse_openings("1000x2000@600,300, 800x900@3000,500").unwrap();
-        assert_eq!(
-            openings,
-            vec![
-                WallOpening {
-                    width: 1000.0,
-                    height: 2000.0,
-                    offset: Some([600.0, 300.0]),
-                },
-                WallOpening {
-                    width: 800.0,
-                    height: 900.0,
-                    offset: Some([3000.0, 500.0]),
-                },
-            ]
-        );
-    }
-
-    /// 改行区切り（1行1開口）でも同じ結果になること。
-    #[test]
-    fn test_parse_openings_newline_separated() {
-        let openings = parse_openings("1000x2000@600,300\n800x900@3000,500").unwrap();
-        assert_eq!(
-            openings,
-            vec![
-                WallOpening {
-                    width: 1000.0,
-                    height: 2000.0,
-                    offset: Some([600.0, 300.0]),
-                },
-                WallOpening {
-                    width: 800.0,
-                    height: 900.0,
-                    offset: Some([3000.0, 500.0]),
-                },
-            ]
-        );
+    fn test_parse_openings_accepts_comma_or_newline_between_openings() {
+        let expected = vec![
+            WallOpening {
+                width: 1000.0,
+                height: 2000.0,
+                offset: Some([600.0, 300.0]),
+            },
+            WallOpening {
+                width: 800.0,
+                height: 900.0,
+                offset: Some([3000.0, 500.0]),
+            },
+        ];
+        for text in [
+            "1000x2000@600,300, 800x900@3000,500",
+            "1000x2000@600,300\n800x900@3000,500",
+        ] {
+            assert_eq!(parse_openings(text).unwrap(), expected, "{text:?}");
+        }
     }
 
     /// 大文字 'X' や前後の空白を許容すること。

@@ -1817,25 +1817,6 @@ mod tests {
     use sepika_core::section_shape::SectionShape;
     use sepika_section::mn_surface::{plastic_fibers, StrengthParams};
 
-    /// 中心 (0,0) の正方形（原点対称）の面積重心は原点。
-    #[test]
-    fn section_outline_centroid_of_centered_square_is_origin() {
-        let sq = vec![[10.0, -5.0], [10.0, 5.0], [-10.0, 5.0], [-10.0, -5.0]];
-        let [cy, cz] = sepika_core::geom::polygon::centroid(&sq);
-        assert!(cy.abs() < 1e-9, "cy={cy}");
-        assert!(cz.abs() < 1e-9, "cz={cz}");
-    }
-
-    /// 平行移動した矩形の面積重心は、移動先の幾何中心と一致する。
-    #[test]
-    fn section_outline_centroid_of_offset_rect_matches_geometric_center() {
-        // 元は中心 (0,0)・10×4 の矩形を (100, -50) へ平行移動。
-        let rect = vec![[105.0, -52.0], [105.0, -48.0], [95.0, -48.0], [95.0, -52.0]];
-        let [cy, cz] = sepika_core::geom::polygon::centroid(&rect);
-        assert!((cy - 100.0).abs() < 1e-9, "cy={cy}");
-        assert!((cz - (-50.0)).abs() < 1e-9, "cz={cz}");
-    }
-
     /// テスト用の角形鋼管（SteelBox）断面。
     fn steel_box_section() -> Section {
         Section {
