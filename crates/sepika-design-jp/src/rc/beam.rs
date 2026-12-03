@@ -523,6 +523,7 @@ fn short_shear_alpha(
     };
     let mechanism = || {
         let range = response.mechanism.as_ref().map_err(ToString::to_string)?;
+        let slab = range.slab.ok_or("QD1の床板筋の寄与を確認できません")?;
         let qd = ctx.seismic_qd.as_ref().ok_or("QD1の算定条件が未確認です")?;
         if qd.n_mechanism != 1.0 {
             return Err(
@@ -539,7 +540,7 @@ fn short_shear_alpha(
             let Some(extrema) = range.extrema(pair, demand_n)? else {
                 continue;
             };
-            let mut alpha = alpha_from_extrema(shape, extrema, "QD1", range.slab)?;
+            let mut alpha = alpha_from_extrema(shape, extrema, "QD1", slab)?;
             alpha.detail.push_str(&format!(", Q0={:.1} N", range.q0_n));
             if result
                 .as_ref()
@@ -689,11 +690,15 @@ pub(crate) fn beam_check(
     } else if !shear_reference_valid {
         None
     } else if let Some(qd) = seismic_qd {
+        let mechanism_issue = ctx.rc_beam_qd1_issue.as_deref().or(
+            (exterior_load_hold && ctx.rc_beam_qd1_slab_unverified)
+                .then_some("QD1の床板筋の寄与を確認できません"),
+        );
         let demand = super::beam_design_shear(
             qd,
             forces.pos,
             forces.qy,
-            ctx.rc_beam_qd1_issue.as_deref(),
+            mechanism_issue,
             recovered_q0,
             || {
                 let pairs = beam_qd1_end_pairs(shape, ctx, main_rebar_valid)?;
@@ -702,6 +707,17 @@ pub(crate) fn beam_check(
             },
         );
         match demand {
+            Ok((lower_bound_n, QdMethod::Qd1 | QdMethod::Min))
+                if ctx.rc_beam_short_shear.is_some() && ctx.rc_beam_qd1_slab_unverified =>
+            {
+                *section_issue = combine_incomplete_reasons(
+                    section_issue.take(),
+                    Some(&format!(
+                        "QD1の床板筋の寄与を確認できません（梁本体によるQD1の下限={lower_bound_n:.1} N）"
+                    )),
+                );
+                None
+            }
             Ok((demand_n, method)) => Some((demand_n, Some(method))),
             Err(reason) => {
                 *section_issue = combine_incomplete_reasons(section_issue.take(), Some(&reason));
@@ -794,8 +810,9 @@ pub(crate) fn beam_check(
         }
     });
     let qa = qa.filter(|qa| qa.is_finite() && *qa > 0.0);
-    let qd2_fallback =
-        seismic_qd.is_some_and(|qd| qd.method == QdMethod::Min) && exterior_load_hold;
+    let qd2_fallback = seismic_qd.is_some_and(|qd| qd.method == QdMethod::Min)
+        && exterior_load_hold
+        && !ctx.rc_beam_qd1_slab_unverified;
     let q_design = adopted_qd.filter(|_| valid_tension_props && (!qd2_fallback || qa.is_some()));
     if qd2_fallback && q_design.is_none() {
         *section_issue = combine_incomplete_reasons(

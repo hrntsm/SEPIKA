@@ -1799,7 +1799,7 @@ fn design_check_covers_every_member() {
         panic!("スラブ付き梁 {beam_id:?} 中央: {outcomes:?}");
     };
     assert!(
-        reason.contains("同じ荷重ケース・荷重組合せの由来が未確認"),
+        reason.contains("地震時の安全確保に必要な同じ荷重状態の重力参照断面力がありません"),
         "{reason}"
     );
     assert!(ng
@@ -3485,6 +3485,23 @@ fn snapshot_key_scalars() {
     line("design.dl_joint_checks", dl_joint_check_count.to_string());
     line("design.beam_checks", results.beam_checks.len().to_string());
     line("design.slab_checks", results.slab_checks.len().to_string());
+    let steel_beam_unverified = "補剛区間の強軸曲げ・横座屈は未算定です。";
+    // E68の右補剛区間はQyが反転し、|Mz|の最大は区間端に残る。
+    let e68 = results
+        .member_checks
+        .iter()
+        .find(|mc| mc.elem.0 == 68)
+        .unwrap();
+    assert!(
+        e68.positions.iter().any(|p| {
+            p.xi == 0.5
+                && matches!(&p.outcome, sepika_design_jp::CheckOutcome::Skipped { reason }
+                    if reason.starts_with(steel_beam_unverified)
+                        && reason.contains("符号付き強軸曲げの単調性または区間内部の絶対値最大"))
+        }),
+        "{:?}",
+        e68.positions
+    );
     let (checked_positions, unchecked_positions, max_ratio) = results
         .member_checks
         .iter()
@@ -3504,7 +3521,7 @@ fn snapshot_key_scalars() {
                 sepika_design_jp::CheckOutcome::Skipped { reason } => {
                     assert!(
                         reason.contains("せん断")
-                            || (reason.contains("単一補剛区間の強軸曲げ")
+                            || (reason.starts_with(steel_beam_unverified)
                                 && app.core.model.element(elem).is_some_and(|element| {
                                     app.core.model.element_section(element).is_some_and(|sec| {
                                         sec.frame_use == Some(FrameSectionUse::Girder)

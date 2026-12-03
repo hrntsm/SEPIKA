@@ -42,7 +42,7 @@ pub(super) struct MechanismRange {
     supports_mm: [f64; 2],
     gravity: LoadedFrameSection,
     pub q0_n: f64,
-    pub slab: BeamQd1Slab,
+    pub slab: Option<BeamQd1Slab>,
 }
 
 impl MechanismRange {
@@ -219,7 +219,6 @@ pub(crate) fn recover(
     })();
     let geometry_and_reference = (|| {
         let (supports_mm, slab) = mechanism_inputs.ok_or("QD1の内法の両境界を確認できません")?;
-        let slab = slab.ok_or("QD1の床板筋の寄与を確認できません")?;
         response?;
         seismic
             .as_ref()

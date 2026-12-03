@@ -7,7 +7,8 @@ use sepika_core::model::{
 use sepika_core::section_shape::SectionShape;
 use sepika_design_jp::{
     run_confirmed_static_member_design_checks, run_member_design_checks_from_saved_response,
-    CheckComponent, CheckKind, CheckOutcome, LoadTerm, MemberDesignCheckOptions, QdMethod,
+    BondMethod, CheckComponent, CheckKind, CheckOutcome, LoadTerm, MemberDesignCheckOptions,
+    QdMethod,
 };
 use sepika_element::frame::beam::MemberForces;
 use sepika_solver::statics::analysis::Analysis;
@@ -421,6 +422,111 @@ fn qd1_uses_the_clear_span_supports_for_a_point_load() {
         outcome,
         CheckOutcome::Skipped { reason } if reason.contains("安全確保に必要な同じ荷重状態の重力参照")
     )));
+}
+
+#[test]
+fn an_unverified_slab_holds_qd1_dependent_bond_and_preserves_independent_checks() {
+    let mut model = input::beam_with_recorded_continuous_slab_rebar();
+    for slab in &mut model.slabs {
+        slab.plate.top_reinforcement = None;
+    }
+    model.load_cases[0].nodal.clear();
+    model.load_cases[0].member = vec![MemberLoad::manual(
+        BEAM,
+        [0.0, 0.0, -1.0],
+        MemberLoadKind::Point {
+            a: 3250.0,
+            p: 1_000_000.0,
+        },
+    )];
+    model.load_cases.push(LoadCase {
+        origin: Default::default(),
+        id: EX,
+        name: "地震試験".into(),
+        kind: LoadCaseKind::Seismic,
+        nodal: vec![],
+        member: vec![],
+    });
+    let i_face = 250.0_f64 / 6500.0;
+    let j_face = 1.0 - i_face;
+    let rows = |qe_n: f64, me_i_nmm: f64| {
+        [(
+            BEAM,
+            MemberForces {
+                at: [0.0, i_face, 0.5, j_face, 1.0]
+                    .into_iter()
+                    .map(|xi| {
+                        let x_mm = xi * 6500.0;
+                        // 全長中央の荷重に対し、両実材端の反力は500 kNずつ。
+                        let ql_n = if x_mm > 3250.0 { -500_000.0 } else { 500_000.0 };
+                        let ml_nmm = 500_000.0 * x_mm.min(6500.0 - x_mm);
+                        (
+                            xi,
+                            [
+                                0.0,
+                                ql_n + qe_n,
+                                0.0,
+                                0.0,
+                                0.0,
+                                ml_nmm + me_i_nmm + qe_n * x_mm,
+                            ],
+                        )
+                    })
+                    .collect(),
+            },
+        )]
+    };
+    let gravity = rows(0.0, 0.0);
+    let selected = rows(200_000.0, 1e9);
+    let check = |qd_method, bond_method| {
+        run_member_design_checks_from_saved_response(
+            &model,
+            &selected,
+            &[],
+            &MemberDesignCheckOptions {
+                term: LoadTerm::Short,
+                rc_damage_control: false,
+                bond_method,
+                qd_method,
+                long_member_forces: Some(&gravity),
+                gravity_load_terms: Some(&[(DEAD, 1.0)]),
+                steel_beam_span_load_terms: Some(&[(DEAD, 1.0), (EX, 1.0)]),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .member_checks
+    };
+    for method in [QdMethod::Qd1, QdMethod::Min] {
+        let checks = check(method, BondMethod::Rc1991);
+        let mut i_checks = checks
+            .iter()
+            .filter(|(id, xi, _)| *id == BEAM && *xi == i_face);
+        assert!(i_checks.clone().all(|(_, _, outcome)| match outcome {
+            CheckOutcome::Checked(result) => result
+                .components
+                .iter()
+                .all(|c| !matches!(c.kind, CheckKind::Bond | CheckKind::Shear)),
+            CheckOutcome::Skipped { .. } => true,
+        }));
+        assert!(i_checks.any(|(_, _, outcome)| matches!(
+            outcome,
+            CheckOutcome::Skipped { reason } if reason.contains("QD1の下限=548927.0 N")
+        )));
+        if method == QdMethod::Min {
+            let result = checks
+                .iter()
+                .filter(|(id, xi, _)| *id == BEAM && *xi == j_face)
+                .find_map(|(_, _, outcome)| shear(outcome))
+                .unwrap_or_else(|| panic!("{checks:?}"));
+            assert_demand(result, 200_000.0, "QD2・");
+        }
+    }
+    let checks = check(QdMethod::Qd1, BondMethod::Rc1999);
+    assert!(checks.iter().any(|(id, xi, outcome)| *id == BEAM
+        && *xi == i_face
+        && matches!(outcome, CheckOutcome::Checked(result)
+            if result.components.iter().any(|c| c.kind == CheckKind::Bond && c.ratio > 1.0))));
 }
 
 #[test]
