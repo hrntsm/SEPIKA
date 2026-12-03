@@ -143,18 +143,18 @@ impl App {
         let mut outcomes = Vec::new();
         for joint in &bundle.joint_checks {
             if component == format!("節点{}/{}", joint.node.0, joint.label) {
-                outcomes.push(&joint.outcome);
+                outcomes.push((&joint.outcome, joint.is_hoop_recommendation()));
             }
         }
         for wall in &bundle.wall_checks {
             if component == wall.label() {
-                outcomes.push(&wall.outcome);
+                outcomes.push((&wall.outcome, false));
             }
         }
         if outcomes.is_empty() {
             return Err("参照した検定項目が欠落しています".into());
         }
-        for outcome in outcomes {
+        for (outcome, recommendation) in outcomes {
             match outcome {
                 sepika_design_jp::CheckOutcome::Checked(check) => {
                     let evaluation = result_validity::evaluate_check(check);
@@ -192,7 +192,11 @@ impl App {
                     }
                 }
                 sepika_design_jp::CheckOutcome::Skipped { reason } => {
-                    lines.push(format!("未検定: {reason}"))
+                    if recommendation {
+                        lines.push(format!("算定値 {reason}"));
+                    } else {
+                        lines.push(format!("未検定: {reason}"));
+                    }
                 }
             }
         }

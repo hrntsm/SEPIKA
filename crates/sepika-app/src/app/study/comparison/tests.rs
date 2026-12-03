@@ -578,6 +578,52 @@ fn comparison_keeps_strength_and_skipped_deflection_at_the_same_position() {
 }
 
 #[test]
+fn rc_joint_reference_and_hoop_recommendation_do_not_enter_study_verdicts() {
+    use sepika_design_jp::{CheckComponent, CheckKind, CheckOutcome, CheckResult};
+    let app = computed();
+    let mut evidence = app.studies.items[0].runs[0].comparison_checks[0].clone();
+    let baseline = check_rows(&evidence).unwrap();
+    evidence.bundle.joint_checks.extend([
+        crate::app::JointCheck {
+            node: NodeId(0),
+            label: "接合部(RC)（参考）".into(),
+            outcome: CheckOutcome::Checked(CheckResult {
+                basis: "偏心の影響は別途照査".into(),
+                detail: String::new(),
+                components: vec![CheckComponent {
+                    kind: CheckKind::Shear,
+                    ratio: 1.3,
+                    detail: String::new(),
+                }],
+            }),
+        },
+        crate::app::JointCheck {
+            node: NodeId(0),
+            label: "接合部帯筋(RC)（算定値）".into(),
+            outcome: CheckOutcome::Skipped {
+                reason: "D10 間隔 120 mm 以下".into(),
+            },
+        },
+        crate::app::JointCheck {
+            node: NodeId(0),
+            label: "接合部(RC) 別途照査".into(),
+            outcome: CheckOutcome::Skipped {
+                reason: "偏心の影響は別途照査".into(),
+            },
+        },
+    ]);
+    evidence.expected_checks = Some(ExpectedChecks::capture(&evidence.bundle));
+    let rows = check_rows(&evidence).unwrap();
+    assert_eq!(rows.len(), baseline.len() + 1);
+    assert!(rows.iter().any(|row| row.reason == "偏心の影響は別途照査"));
+    let baseline = summarize(&baseline);
+    let summary = summarize(&rows);
+    assert_eq!(summary.checked, baseline.checked);
+    assert_eq!(summary.ng, baseline.ng);
+    assert_eq!(summary.skipped, baseline.skipped + 1);
+}
+
+#[test]
 fn same_position_partial_ng_is_both_ng_and_unrated_without_comparable_difference() {
     use sepika_design_jp::{CheckComponent, CheckKind, CheckOutcome, CheckResult};
     let app = computed();

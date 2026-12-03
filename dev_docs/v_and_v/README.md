@@ -494,7 +494,7 @@ OS100%/150%別の全代表操作・可読性/性能の条件と最終HEADの全C
 
 ## RC接合部の許容せん断式（#948）
 
-[原画像・入力組立・再判定条件](RC接合部許容せん断_Issue948_照合記録.md)で有効幅の限定一致と許容式全体の未照合を分離した。状態🔶。κA・fs−0.5・断面積・設計用せん断力・全適用条件は規準本体待ちで、数値応答の維持と設計採用保留を区別する。終局式からの流用・安全性不明の修正は行わない。製品文書に個別確認と自動除外がない範囲を明記した。
+[RC規準2024年版による再照合](RC接合部許容せん断_Issue948_照合記録.md#rc規準2024年版に基づく再照合)で、矩形接合部の許容式・梁降伏に基づく需要・帯筋を確認した。状態🔶。独立算術、公開検定入口・結果表示と保存を確認し、円形・斜交、二軸同時の荷重状態、実配筋の伝達・定着、実験Validationを未確認として残す。
 
 ## RC材料の短期倍率・軽量せん断係数（#946）
 
@@ -854,7 +854,7 @@ docs deployはPRでは適用外のskipであり、公開サイトへのdeploy成
 | [STB単材形鋼の正値半径_Issue1386_確認記録.md](STB単材形鋼の正値半径_Issue1386_確認記録.md) | 公式輪郭と公開鋼材図、独立断面性能積分、正値半径のXSD検証 | 🔶（要素断片と独立候補の確認。製品接続・意味往復未） |
 | [青系パステルGUI_確認記録.md](青系パステルGUI_確認記録.md) | 配色・枠・文字描画の分離、Windowsの確定編集・荷重Modal・表示値保持 | 🔶（自動回帰・有限実機。倍率別の全代表操作・可読性/性能・最終CI未確認） |
 | [平面凸四角形シェル面積_Issue1154.md](平面凸四角形シェル面積_Issue1154.md) | 独立面積・集中/整合質量・法線回転剛性、保存成果の失効 | 🔶（有限Verification、全体応答・実験Validation未） |
-| [RC接合部許容せん断_Issue948_照合記録.md](RC接合部許容せん断_Issue948_照合記録.md) | 有効幅の限定一致、許容係数・内力・適用条件の原典待ち | 🔶（調査記録完了。規準本体・設計採用・Validation未、数値応答維持） |
+| [RC接合部許容せん断_Issue948_照合記録.md](RC接合部許容せん断_Issue948_照合記録.md#rc規準2024年版に基づく再照合) | RC規準15条の許容式・梁降伏による需要、形状、帯筋 | 🔶（矩形の面内と帯筋の限定Verification。二軸同時、実配筋・実験Validation未） |
 | [UI検討_Issue973_接続確認.md](UI検討_Issue973_接続確認.md) | Windows名前付きパイプの往復/切断/不在、現行モデルと既存2断面の一連検証データ | 🔶（接続小実験のみ、製品GUI/MCP・構造計算・権限検証は#982/#985） |
 | [主作業領域_Issue975_確認記録.md](主作業領域_Issue975_確認記録.md) | 単独／左右・上下二分割、独立視点・表示、入力・選択・配置保持、Windows実画面 | 🔶（有限GUI Verification。比較案・外部AIの一連操作は対象外） |
 | [対象操作検索_Issue977_確認記録.md](対象操作検索_Issue977_確認記録.md) | 名前検索、明示確定、入力保持、参照・二画面、狭幅・IMEの合成イベントと実機試行の境界 | 🔶（自動・有限実機Verification、Esc時AX panic修正。別の途中消失は原因未確定） |
@@ -1295,7 +1295,7 @@ Issue #879の重点項目→入口・ハーネス・独立値は[詳細記録](�
 | 24b | 比較案の確認済み断面割当採用と判断記録 | sepika-app / sepika-edit | app/study/adoption.rs、app/study/comparison.rs、app/actions/io.rs、sepika-edit/src/lib.rs | [Issue981の直接回帰索引](断面案採用_Issue981_確認記録.md#自動回帰と要素からの証拠索引) | #981 | 🔶（状態契約・有限GUI。全画面条件・外部AI・Validation未） |
 | 24c | 固定対象のAI検討依頼と観測状態 | sepika-app | app/study/ai/operations/requests.rs、app/study/ai/operations/tests.rs | [Issue983の直接回帰索引](AI検討依頼_Issue983_確認記録.md#自動回帰と要素からの証拠索引) | #983 | 廃止済み（過去の検証を記録） |
 | 950 | 鉄骨柱Kの端部・架構条件 | sepika-design-jp | steel/buckling.rs・member_design_check.rs | [国内原典と独立有限例](鉄骨柱K_独立釣合いと適用条件の確認記録.md)・tests/steel_column_k.rs、tests/steel_column_k_applicability.rs | 一次設計 | 🔶（限定照合。両軸直接指定。自動採用域全体と実験Validationは未確認） |
-| 948 | RC接合部の許容せん断 | sepika-design-jp | rc/joint.rs・joint_wiring/rc_joint.rs | [原画像とコードの対応](RC接合部許容せん断_Issue948_照合記録.md#コードとの対応と未確認項目)（今回新規の数値試験なし） | 一次設計 | 🔶（有効幅のみ限定照合、許容式全体・設計採用は保留） |
+| 948 | RC接合部の許容せん断 | sepika-design-jp / sepika-app | rc/joint.rs・joint_wiring/rc_joint.rs・joint_wiring/rc_joint_hoops.rs | [原典・独立算術・公開入口](RC接合部許容せん断_Issue948_照合記録.md#rc規準2024年版に基づく再照合) | 一次設計 | 🔶（矩形の面内と帯筋の限定Verification。二軸同時、実配筋・実験Validation未） |
 | 25 | 終局検定（塑性 Qsu・付着 Qbu・軸 Nuc/Nut・2軸せん断・接合部 Vju/Qdu・CFT 軸終局+N-M） | sepika-design-jp / sepika-job | ultimate/{rc_shear,rc_axial,joint,cft,cft_nm,mod}.rs、ultimate_demand.rs | `test_rc_shear_qsu_plastic_*`/`test_rc_joint_ultimate_*`/`test_cft_*`/`test_cft_short_column_mu_*`/`test_biaxial_*`/`test_collect_*_ultimate_checks_*`、CFT Case2は[§6-c](終局検定_参照実装照合.md#6-c-cft-中柱長柱の-n-m-相互作用)、RC梁は[両端の釣合いと静的公開入口](RC梁両端曲げ降伏時せん断力_Issue1497_確認記録.md#公開入口の観測)・[方向別曲げ耐力と公開検定](RC梁の曲げ終局耐力略算_Issue1501_確認記録.md#公開入口と再現)、RC梁・柱の[異形鉄筋1段の付着公開検定と感度](RC梁柱の異形鉄筋1段の終局付着_Issue1805_照合記録.md#独立算術と公開検定) | P7 | 🔶 |
 | 1580 | 異形鉄筋の公称断面積・周長と許容・終局検定、剛性 | sepika-core / sepika-design-jp / sepika-io | rc_rebar_geom.rs、rc_capacity.rs、rc/beam.rs、ultimate/rc_check.rs | [独立算術と公開入口の記録](異形鉄筋の公称値_Issue1580_照合記録.md#独立算術と公開入口) | 横断 | 🔶（D19とD10の有限Verification。数量積算の検証は廃止前の記録） |
 | 26e | 二次部材の共通実材判定 | sepika-core / sepika-load / sepika-design-jp / sepika-app / sepika-solver | model/secondary.rs・cascade・floor・tables/secondary.rs・precheck.rs | [Issue794の独立期待値と製品経路](二次部材の共通実材判定_Issue794_2026-10.md#独立期待値と製品経路) | 横断 | 🔶（判定・利用経路Verification、手動GUI・Validation未） |

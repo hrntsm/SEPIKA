@@ -1,256 +1,222 @@
-//! RC 造柱梁接合部の断面検定（RC 規準15条による許容応力度検定）。
-//!
-//! # 位置付け
-//! このモジュールは `sepika_core`（モデル）や要素（`sepika_element`）に依存せず、
-//! 呼び出し側（節点まわりの応力集計・断面形状の解決を担当する別モジュール）が
-//! 用意した数値入力を受け取る**純関数**として実装する。したがって節点まわりの
-//! 応力の集計方法（どの梁・柱を対象とするか、上下柱の平均化方法など）は呼び出し側の
-//! 責務であり、本モジュールはその結果を受け取って許容値との比較のみを行う。
-//!
-//! 準拠する規準: 日本建築学会「鉄筋コンクリート構造計算規準・同解説」15条
-//!
-//! # 式について
-//! - RC 接合部の有効幅 bj: `bai = min(bi/2, D/4)`（参照実装マニュアル
-//!   「bi/2 または D/4 の**小さい方**」、および RC 規準 15 条の一般的解釈）。
-//!   2026-07-11 照合で一時的に `max` としていたが、マニュアル再照合
-//!   （2026-08-12）で `min` に戻した。
+//! RC柱梁接合部の面内せん断の算定。
 
-use crate::{CheckComponent, CheckKind, CheckResult};
 use sepika_core::units::ConcreteClass;
 
-/// 柱梁接合部の形状（取り付く梁の本数・配置による分類）。
-///
-/// RC 規準 15 条の割増係数 κA の区分に対応する:
-/// 十字形（4方向に梁）/ T字形（3方向）/ ト字形（2方向・通り直交）/ L字形（2方向・隅角）。
-///
+/// 梁・柱の連続性に基づく柱梁接合部の形状区分。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JointShape {
-    /// 十字形（4方向に梁が取り付く）。κA = 10
+    /// 十字形。
     Cross,
-    /// T字形（3方向に梁が取り付く）。κA = 7
+    /// T形。
     Tee,
-    /// ト字形（通り直交2方向に梁が取り付く）。κA = 5
+    /// ト形。
     Knee,
-    /// L字形（隅角部・2方向に梁が取り付く）。κA = 3
+    /// L形。
     Corner,
 }
 
-/// RC 柱梁接合部のせん断検定の入力。
-pub struct RcJointInput {
-    /// 接合部の形状区分。
-    pub shape: JointShape,
-    /// コンクリート設計基準強度 Fc [N/mm²]。
-    pub fc: f64,
-    /// コンクリート種類（軽量1種・2種は許容せん断応力度を 0.9 倍）。
-    pub concrete_class: ConcreteClass,
-    /// 柱せい D `[mm]`（検定する加力方向の柱せい）。
-    pub col_depth: f64,
-    /// 柱幅 `[mm]`（加力方向と直交する方向の柱幅）。
-    pub col_width: f64,
-    /// 大梁幅 bb `[mm]`。
-    pub beam_width: f64,
-    /// 大梁の応力中心間距離 j `[mm]`。
-    pub beam_j: f64,
-    /// 接合部に取り付く大梁端モーメントの絶対値和 ΣM [N·mm]。
-    pub sum_beam_moments: f64,
-    /// 柱の設計用せん断力 QD `[N]`（上下柱の平均値でよい）。
-    pub col_shear: f64,
-    /// 柱の平均階高 cH `[mm]`。
-    pub col_height: f64,
-    /// 大梁の平均スパン Lb `[mm]`。
-    pub beam_span: f64,
-}
+impl JointShape {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Cross => "十字形",
+            Self::Tee => "T形",
+            Self::Knee => "ト形",
+            Self::Corner => "L形",
+        }
+    }
 
-/// RC 柱梁接合部のせん断検定（RC 規準 15 条）。
-///
-/// ## 許容せん断力
-/// `QAj = κA・(fs − 0.5)・bj・D`
-/// - κA: 十字形=10, T字形=7, ト字形=5, L字形=3
-/// - `fs`: コンクリートの**短期**許容せん断応力度
-///   （[`crate::rc::concrete_allowable_shear_class`]`(fc, concrete_class, false)`）
-/// - `bj = bb + ba1 + ba2`（接合部有効幅）。
-///   `bai = min(bi/2, D/4)`、`bi = (col_width − beam_width) / 2`。
-///   梁が柱断面の中心に取り付き、柱幅と梁幅の差が両側に均等に振り分けられる
-///   （`bi` が両側で共通）と仮定している。
-///
-/// ## 設計用せん断力
-/// `Qdj = min(Qdj1, Qdj2)`
-/// - `ξ = j / (cH・(1 − D/Lb))`
-/// - `Qdj1 = ΣM/j・(1 − ξ)`
-/// - `Qdj2 = QD・(1 − ξ)/ξ`
-///
-/// `ξ` は本来 `0 < ξ < 1` の範囲に収まる想定の幾何量である。入力の組み合わせに
-/// よっては（`col_height=0` や `col_depth ≈ beam_span` 等）分母が 0 に近づいたり
-/// `ξ` が範囲外になったりして式が発散しうるため、`ξ` が有限かつ `(0, 1)` の
-/// 範囲に収まらない場合は安全側として `ξ→0`（すなわち `Qdj1 = ΣM/j`）とみなし、
-/// `Qdj2` は最小値の対象から除外する（`Qdj2 = +∞` として扱う）。
-///
-/// 検定比 = `Qdj / QAj`（1.0 以下で OK）。
-pub fn rc_joint_shear_check(inp: &RcJointInput) -> CheckResult {
-    let kappa_a = match inp.shape {
-        JointShape::Cross => 10.0,
-        JointShape::Tee => 7.0,
-        JointShape::Knee => 5.0,
-        JointShape::Corner => 3.0,
-    };
-
-    let fs = crate::rc::concrete_allowable_shear_class(inp.fc, inp.concrete_class, false);
-
-    let bi = (inp.col_width - inp.beam_width) / 2.0;
-    let bai = (bi / 2.0).min(inp.col_depth / 4.0).max(0.0);
-    let bj = inp.beam_width + 2.0 * bai;
-
-    let qaj = kappa_a * (fs - 0.5) * bj * inp.col_depth;
-
-    let denom = inp.col_height * (1.0 - inp.col_depth / inp.beam_span);
-    let xi = inp.beam_j / denom;
-    let (qdj1, qdj2) = if xi.is_finite() && xi > 0.0 && xi < 1.0 {
-        let one_minus_xi = 1.0 - xi;
-        let qdj1 = inp.sum_beam_moments / inp.beam_j * one_minus_xi;
-        let qdj2 = inp.col_shear * one_minus_xi / xi;
-        (qdj1, qdj2)
-    } else {
-        (inp.sum_beam_moments / inp.beam_j, f64::INFINITY)
-    };
-    let qdj = qdj1.min(qdj2);
-
-    let ratio = if qaj > 0.0 { qdj / qaj } else { f64::INFINITY };
-    let shape_label = match inp.shape {
-        JointShape::Cross => "十字形(kappaA=10)",
-        JointShape::Tee => "T字形(kappaA=7)",
-        JointShape::Knee => "ト字形(kappaA=5)",
-        JointShape::Corner => "L字形(kappaA=3)",
-    };
-    let basis = format!("RC規準15条 柱梁接合部せん断検定 {}", shape_label);
-    CheckResult {
-        basis,
-        detail: String::new(),
-        components: vec![CheckComponent {
-            kind: CheckKind::Shear,
-            ratio,
-            detail: format!(
-                "fs={:.4} N/mm2, bj={:.2} mm, QAj={:.1} N, xi={:.4}, Qdj1={:.1} N, Qdj2={:.1} N, Qdj={:.1} N, ratio={:.4}",
-                fs, bj, qaj, xi, qdj1, qdj2, qdj, ratio
-            ),
-        }],
+    pub(crate) fn factor(self) -> f64 {
+        match self {
+            Self::Cross => 10.0,
+            Self::Tee => 7.0,
+            Self::Knee => 5.0,
+            Self::Corner => 3.0,
+        }
     }
 }
+
+pub(crate) struct YieldingBeamEnd {
+    pub tension_n: f64,
+    pub lever_arm_mm: f64,
+    pub center_span_mm: f64,
+    pub clear_span_mm: Option<f64>,
+}
+
+pub(crate) struct JointShearDemand {
+    pub shear_n: f64,
+    pub formula: &'static str,
+    pub coefficients: Vec<f64>,
+}
+
+pub(crate) fn joint_shear_demand(
+    ends: &[YieldingBeamEnd],
+    column_height_mm: f64,
+    column_depth_mm: f64,
+    use_individual_coefficients: bool,
+) -> Result<JointShearDemand, &'static str> {
+    let valid_coefficient = |value: f64| value.is_finite() && 0.0 < value && value < 1.0;
+    let ordinary_exterior = ends.len() == 1 && !use_individual_coefficients;
+    let mut coefficients: Vec<_> = if ordinary_exterior {
+        Vec::new()
+    } else {
+        ends.iter()
+            .map(|end| {
+                let clear_span_mm = end
+                    .clear_span_mm
+                    .ok_or("式（解15.32）に必要な梁の内法長さを確認できません")?;
+                Ok(end.lever_arm_mm * (end.center_span_mm / clear_span_mm) / column_height_mm)
+            })
+            .collect::<Result<_, &str>>()?
+    };
+    let count = ends.len() as f64;
+    let j_mm = ends.iter().map(|end| end.lever_arm_mm).sum::<f64>() / count;
+    let span_mm = ends.iter().map(|end| end.center_span_mm).sum::<f64>() / count;
+    let common = j_mm / (column_height_mm * (1.0 - column_depth_mm / span_mm));
+    let use_common = !use_individual_coefficients
+        && (ordinary_exterior
+            || (valid_coefficient(common)
+                && coefficients
+                    .iter()
+                    .all(|coefficient| roundoff_equal(common, *coefficient))));
+    let (shear_n, formula) = if use_common {
+        if !valid_coefficient(common) {
+            return Err("式（15.11）の補正係数が有限な0超1未満の値になりません");
+        }
+        coefficients = vec![common; ends.len()];
+        let sum_tension_n: f64 = ends.iter().map(|end| end.tension_n).sum();
+        (sum_tension_n * (1.0 - common), "式（15.11）")
+    } else {
+        if !coefficients.iter().copied().all(valid_coefficient) {
+            return Err("式（解15.32）の補正係数が有限な0超1未満の値になりません");
+        }
+        (
+            ends.iter()
+                .zip(&coefficients)
+                .map(|(end, coefficient)| end.tension_n * (1.0 - coefficient))
+                .sum(),
+            "式（解15.32）",
+        )
+    };
+    if !shear_n.is_finite() || shear_n <= 0.0 {
+        return Err("降伏曲げに基づく設計用せん断力が有限な正値になりません");
+    }
+    Ok(JointShearDemand {
+        shear_n,
+        formula,
+        coefficients,
+    })
+}
+
+pub(crate) fn effective_joint_width(
+    beam_edges_mm: [f64; 2],
+    column_edges_mm: [f64; 2],
+    column_depth_mm: f64,
+) -> Option<f64> {
+    let margins_mm = [
+        beam_edges_mm[0] - column_edges_mm[0],
+        column_edges_mm[1] - beam_edges_mm[1],
+    ];
+    if margins_mm
+        .into_iter()
+        .any(|margin| margin < 0.0 && !roundoff_equal(margin, 0.0))
+    {
+        return None;
+    }
+    let extra_width_mm: f64 = margins_mm
+        .into_iter()
+        .map(|margin| (margin.max(0.0) / 2.0).min(column_depth_mm / 4.0))
+        .sum();
+    Some(beam_edges_mm[1] - beam_edges_mm[0] + extra_width_mm)
+}
+
+pub(crate) fn joint_allowable_shear(
+    shape: JointShape,
+    fc_n_mm2: f64,
+    concrete_class: ConcreteClass,
+    effective_width_mm: f64,
+    column_depth_mm: f64,
+) -> Option<(f64, f64)> {
+    let fs_n_mm2 = crate::rc::concrete_allowable_shear_class(fc_n_mm2, concrete_class, false);
+    let allowable_n = shape.factor() * (fs_n_mm2 - 0.5) * effective_width_mm * column_depth_mm;
+    (allowable_n.is_finite() && allowable_n > 0.0).then_some((allowable_n, fs_n_mm2))
+}
+
+pub(crate) fn roundoff_equal(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 32.0 * f64::EPSILON * a.abs().max(b.abs()).max(1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn base_joint_input(shape: JointShape) -> RcJointInput {
-        RcJointInput {
-            shape,
-            fc: 24.0,
-            concrete_class: ConcreteClass::Normal,
-            col_depth: 600.0,
-            col_width: 600.0,
-            beam_width: 300.0,
-            beam_j: 500.0,
-            sum_beam_moments: 400_000_000.0,
-            col_shear: 200_000.0,
-            col_height: 3000.0,
-            beam_span: 6000.0,
-        }
+    #[test]
+    fn asymmetric_beam_ends_use_their_own_center_and_clear_span() {
+        let ends = [
+            YieldingBeamEnd {
+                tension_n: 2_253_420.0,
+                lever_arm_mm: 721.0,
+                center_span_mm: 8665.0,
+                clear_span_mm: Some(7815.0),
+            },
+            YieldingBeamEnd {
+                tension_n: 1_001_520.0,
+                lever_arm_mm: 446.0,
+                center_span_mm: 5090.0,
+                clear_span_mm: Some(4265.0),
+            },
+        ];
+        let demand = joint_shear_demand(&ends, 3900.0, 850.0, false).unwrap();
+        assert_eq!(demand.formula, "式（解15.32）");
+        assert!((demand.shear_n - 2_656_347.85).abs() < 0.1);
+        let (allowable_n, _) =
+            joint_allowable_shear(JointShape::Cross, 30.0, ConcreteClass::Normal, 850.0, 850.0)
+                .unwrap();
+        assert!((allowable_n - 4_949_125.0).abs() < 1e-6);
     }
 
     #[test]
-    fn rc_joint_kappa_a_by_shape() {
-        let fs = crate::rc::concrete_allowable_shear(24.0, false);
-        // bi=(600-300)/2=150, bai=min(bi/2=75, D/4=150)=75, bj=300+2*75=450
-        let bj = 450.0;
-        let d = 600.0;
-        for (shape, kappa_a) in [
-            (JointShape::Cross, 10.0),
-            (JointShape::Tee, 7.0),
-            (JointShape::Knee, 5.0),
-            (JointShape::Corner, 3.0),
-        ] {
-            let inp = base_joint_input(shape);
-            let res = rc_joint_shear_check(&inp);
-            let expected_qaj = kappa_a * (fs - 0.5) * bj * d;
-            let qdj = res.ratio() * expected_qaj;
-            assert!(qdj > 0.0, "shape={:?}", shape);
-            assert!(expected_qaj > 0.0);
-        }
-        let cross = rc_joint_shear_check(&base_joint_input(JointShape::Cross));
-        let corner = rc_joint_shear_check(&base_joint_input(JointShape::Corner));
-        assert!(cross.ratio() < corner.ratio());
+    fn equal_corrections_use_equation_15_11_even_with_different_lever_arms() {
+        let ends = [
+            YieldingBeamEnd {
+                tension_n: 100_000.0,
+                lever_arm_mm: 440.0,
+                center_span_mm: 6000.0,
+                clear_span_mm: Some(5280.0),
+            },
+            YieldingBeamEnd {
+                tension_n: 200_000.0,
+                lever_arm_mm: 460.0,
+                center_span_mm: 6000.0,
+                clear_span_mm: Some(5520.0),
+            },
+        ];
+        let demand = joint_shear_demand(&ends, 4000.0, 600.0, false).unwrap();
+        assert_eq!(demand.formula, "式（15.11）");
+        assert!((demand.shear_n - 262_500.0).abs() < 1e-8);
     }
 
     #[test]
-    fn rc_joint_bj_uses_min_of_bi_half_and_d_quarter() {
-        let mut inp = base_joint_input(JointShape::Cross);
-        let base = rc_joint_shear_check(&inp);
-        inp.col_width = 1200.0;
-        let wide = rc_joint_shear_check(&inp);
-        assert!(base.ratio() > 0.0 && base.ratio().is_finite());
-        assert!(wide.ratio() > 0.0 && wide.ratio().is_finite());
-        // 柱幅600/1200 mmに対する独立幾何値bjは450/600 mm。
-        assert!((wide.ratio() / base.ratio() - 0.75).abs() < 1e-9);
+    fn ordinary_exterior_beam_uses_equation_15_11_without_the_individual_correction() {
+        let end = YieldingBeamEnd {
+            tension_n: 1_000_000.0,
+            lever_arm_mm: 500.0,
+            center_span_mm: 6000.0,
+            clear_span_mm: None,
+        };
+        let demand = joint_shear_demand(&[end], 3000.0, 600.0, false).unwrap();
+        assert_eq!(demand.formula, "式（15.11）");
+        assert!((demand.shear_n - 814_814.814_815).abs() < 1e-6);
     }
 
     #[test]
-    fn rc_joint_qdj_takes_min_of_two_candidates() {
-        let inp = base_joint_input(JointShape::Cross);
-        let denom = inp.col_height * (1.0 - inp.col_depth / inp.beam_span);
-        let xi = inp.beam_j / denom;
-        assert!(xi > 0.0 && xi < 1.0, "xi should be in valid range: {}", xi);
-        let one_minus_xi = 1.0 - xi;
-        let qdj1 = inp.sum_beam_moments / inp.beam_j * one_minus_xi;
-        let qdj2 = inp.col_shear * one_minus_xi / xi;
-        let expected_qdj = qdj1.min(qdj2);
-
-        let res = rc_joint_shear_check(&inp);
-        let fs = crate::rc::concrete_allowable_shear(inp.fc, false);
-        let bi = (inp.col_width - inp.beam_width) / 2.0;
-        let bai = (bi / 2.0_f64).min(inp.col_depth / 4.0);
-        let bj = inp.beam_width + 2.0 * bai;
-        let qaj = 10.0 * (fs - 0.5) * bj * inp.col_depth;
-        let expected_ratio = expected_qdj / qaj;
-        assert!((res.ratio() - expected_ratio).abs() < 1e-6);
-    }
-
-    #[test]
-    fn rc_joint_degenerate_xi_falls_back_to_qdj1() {
-        // col_depth == beam_span なので denom = col_height*(1 - 1) = 0 -> xi = inf -> 退化。
-        let mut inp = base_joint_input(JointShape::Cross);
-        inp.beam_span = inp.col_depth;
-        let res = rc_joint_shear_check(&inp);
-        assert!(res.ratio().is_finite());
-        let expected_qdj1 = inp.sum_beam_moments / inp.beam_j;
-        let fs = crate::rc::concrete_allowable_shear(inp.fc, false);
-        let bi = (inp.col_width - inp.beam_width) / 2.0;
-        let bai = (bi / 2.0_f64).min(inp.col_depth / 4.0);
-        let bj = inp.beam_width + 2.0 * bai;
-        let qaj = 10.0 * (fs - 0.5) * bj * inp.col_depth;
-        let expected_ratio = expected_qdj1 / qaj;
-        assert!((res.ratio() - expected_ratio).abs() < 1e-6);
-    }
-
-    /// 軽量コンクリート1種では接合部の許容せん断応力度が普通コンクリートの
-    /// 0.9 倍になり、検定比が `(fs_普通−0.5)/(fs_軽量−0.5)` 倍（設計用せん断力
-    /// は共通なので許容値の逆比）になることを確認する。
-    #[test]
-    fn rc_joint_lightweight_reduces_shear_capacity() {
-        let normal = base_joint_input(JointShape::Cross);
-        let mut light = base_joint_input(JointShape::Cross);
-        light.concrete_class = ConcreteClass::Lightweight1;
-
-        let fs_n =
-            crate::rc::concrete_allowable_shear_class(normal.fc, normal.concrete_class, false);
-        let fs_l = crate::rc::concrete_allowable_shear_class(light.fc, light.concrete_class, false);
-        assert!((fs_l - fs_n * 0.9).abs() < 1e-12);
-
-        let res_n = rc_joint_shear_check(&normal);
-        let res_l = rc_joint_shear_check(&light);
-
-        let bi = (light.col_width - light.beam_width) / 2.0;
-        let bai = (bi / 2.0).min(light.col_depth / 4.0);
-        let bj = light.beam_width + 2.0 * bai;
-        let qaj_n = 10.0 * (fs_n - 0.5) * bj * light.col_depth;
-        let qaj_l = 10.0 * (fs_l - 0.5) * bj * light.col_depth;
-        assert!((res_l.ratio() / res_n.ratio() - qaj_n / qaj_l).abs() < 1e-9);
+    fn eccentric_face_margins_are_individually_limited() {
+        assert_eq!(
+            effective_joint_width([-390.0, -90.0], [-400.0, 400.0], 600.0),
+            Some(455.0)
+        );
+        assert_eq!(
+            effective_joint_width([-390.0, 10.0], [-400.0, 0.0], 600.0),
+            None
+        );
     }
 }

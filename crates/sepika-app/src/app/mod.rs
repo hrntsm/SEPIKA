@@ -441,6 +441,27 @@ pub struct JointCheck {
     pub outcome: sepika_design_jp::CheckOutcome,
 }
 
+impl JointCheck {
+    /// 面内検定比を参考値として表示するRC柱梁接合部か。
+    pub(crate) fn is_reference(&self) -> bool {
+        matches!(self.outcome, sepika_design_jp::CheckOutcome::Checked(_))
+            && self.label.starts_with("接合部(RC)")
+            && self.label.ends_with("（参考）")
+    }
+
+    /// 柱梁接合部帯筋の間隔等を表示する算定値か。
+    pub(crate) fn is_hoop_recommendation(&self) -> bool {
+        matches!(self.outcome, sepika_design_jp::CheckOutcome::Skipped { .. })
+            && self.label == sepika_design_jp::joint_wiring::RC_JOINT_HOOP_RECOMMENDATION_LABEL
+    }
+
+    /// 検定比と合否の集計対象となる接合部の項目か。
+    #[cfg(any(feature = "gui", test))]
+    pub(crate) fn is_assessment(&self) -> bool {
+        !self.is_reference() && !self.is_hoop_recommendation()
+    }
+}
+
 /// フラットな `(部材, 位置, 検定結果)` の列を部材単位にグループ化し、部材内を
 /// `xi` 昇順に並べ替える（`run_design_check` での検定結果組み立てに使う）。
 /// 部材の出現順は入力列での初出順を保つ。

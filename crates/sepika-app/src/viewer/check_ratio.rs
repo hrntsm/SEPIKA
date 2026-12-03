@@ -246,12 +246,11 @@ fn joint_ratios_for_filter(
     HashMap<NodeId, (f64, bool)>,
     std::collections::HashSet<NodeId>,
 ) {
-    let incomplete = incomplete_joint_nodes(checks.iter().map(|c| (c.node, &c.outcome)));
-    let mut ratios = max_ratio_by_node(
-        checks
-            .iter()
-            .map(|c| (c.node, ratio_for_filter(&c.outcome, filter))),
-    );
+    let assessments = || checks.iter().filter(|check| check.is_assessment());
+    let mut incomplete = incomplete_joint_nodes(assessments().map(|c| (c.node, &c.outcome)));
+    incomplete.extend(checks.iter().filter(|c| c.is_reference()).map(|c| c.node));
+    let mut ratios =
+        max_ratio_by_node(assessments().map(|c| (c.node, ratio_for_filter(&c.outcome, filter))));
     ratios.retain(|node, (_, ok)| !*ok || !incomplete.contains(node));
     (ratios, incomplete)
 }
@@ -358,13 +357,15 @@ pub(super) fn show_node_check_tooltip(ui: &egui::Ui, app: &App, node: NodeId) {
                                 ui.label(format!("{:.2}", crate::app::checked_ratio(cr).unwrap()));
                                 if !crate::app::evaluate_check(cr).complete {
                                     ui.colored_label(theme::PARETO_RED, "NG（未評価あり）");
+                                } else if j.is_reference() {
+                                    ui.colored_label(theme::GRAY_600, "参考");
                                 } else if cr.ok() {
                                     ui.colored_label(theme::GOOD_GREEN, "OK");
                                 } else {
                                     ui.colored_label(theme::PARETO_RED, "NG");
                                 }
                                 let mut detail = cr.basis.clone();
-                                if let Some(c) = cr.components.first() {
+                                for c in &cr.components {
                                     if !c.detail.is_empty() {
                                         detail.push_str(" / ");
                                         detail.push_str(&c.detail);
@@ -374,7 +375,12 @@ pub(super) fn show_node_check_tooltip(ui: &egui::Ui, app: &App, node: NodeId) {
                             }
                             CheckOutcome::Skipped { reason } => {
                                 ui.label("-");
-                                ui.colored_label(theme::GRAY_600, "検定不能");
+                                let status = if j.is_hoop_recommendation() {
+                                    "算定値"
+                                } else {
+                                    "検定不能"
+                                };
+                                ui.colored_label(theme::GRAY_600, status);
                                 ui.label(reason);
                             }
                         }
@@ -2648,6 +2654,80 @@ mod tests {
             assert!(incomplete_joint_nodes(items).contains(&NodeId(0)));
         }
         assert!(incomplete_joint_nodes([(NodeId(0), &checked)]).is_empty());
+    }
+
+    #[test]
+    fn rc_joint_reference_and_hoop_recommendation_have_no_verdict_in_the_viewer() {
+        let checks = vec![
+            crate::app::JointCheck {
+                node: NodeId(0),
+                label: "接合部(RC)（参考）".into(),
+                outcome: CheckOutcome::Checked(CheckResult {
+                    basis: "偏心の影響は別途照査".into(),
+                    detail: String::new(),
+                    components: vec![CheckComponent {
+                        kind: CheckKind::Shear,
+                        ratio: 1.3,
+                        detail: String::new(),
+                    }],
+                }),
+            },
+            crate::app::JointCheck {
+                node: NodeId(0),
+                label: "接合部帯筋(RC)（算定値）".into(),
+                outcome: skipped("D10 間隔 120 mm 以下"),
+            },
+        ];
+        let (hoop_ratios, hoop_incomplete) =
+            joint_ratios_for_filter(&checks[1..], CheckRatioFilter::Max);
+        assert!(hoop_ratios.is_empty() && hoop_incomplete.is_empty());
+        for filter in [
+            CheckRatioFilter::Max,
+            CheckRatioFilter::Kind(CheckKind::Shear),
+            CheckRatioFilter::Kind(CheckKind::Provision),
+        ] {
+            let (ratios, incomplete) = joint_ratios_for_filter(&checks, filter);
+            assert!(ratios.is_empty());
+            assert!(incomplete.contains(&NodeId(0)));
+        }
+        let mut app = App::default();
+        app.core.scoped.results = Some(crate::app::ResultsBundle {
+            joint_checks: checks,
+            ..Default::default()
+        });
+        app.certify_design_fixture();
+        let ctx = egui::Context::default();
+        let mut text = String::new();
+        for _ in 0..2 {
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1600.0, 1000.0),
+                    )),
+                    events: vec![egui::Event::PointerMoved(egui::pos2(30.0, 30.0))],
+                    ..Default::default()
+                },
+                |ui| show_node_check_tooltip(ui, &app, NodeId(0)),
+            );
+            for shape in output.shapes {
+                if let egui::Shape::Text(t) = shape.shape {
+                    text.push_str(t.galley.text());
+                }
+            }
+        }
+        for visible in [
+            "1.30",
+            "参考",
+            "偏心の影響は別途照査",
+            "算定値",
+            "D10 間隔 120 mm 以下",
+        ] {
+            assert!(text.contains(visible), "{visible}: {text}");
+        }
+        for hidden in ["OK", "NG", "1.00"] {
+            assert!(!text.contains(hidden), "{hidden}: {text}");
+        }
     }
 }
 

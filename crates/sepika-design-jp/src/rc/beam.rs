@@ -392,6 +392,37 @@ pub(crate) fn column_transmits_bending(
             && restrains_direction(far, rotation_axis, [Dof::Rx, Dof::Ry, Dof::Rz]))
 }
 
+pub(crate) fn beam_column_bending_connections(
+    model: &Model,
+    adjacency: &NodeAdjacency,
+    elem: &ElementData,
+) -> Result<(), String> {
+    let [i, j] = frame_end_positions(model, elem).ok_or("梁の材軸を確定できません")?;
+    let [_, _, ez] = local_frame_axes(i, j, elem.local_axis.ref_vector)?;
+    for (index, id) in elem.nodes.iter().take(2).copied().enumerate() {
+        let end = ["i端", "j端"][index];
+        let node = model
+            .node(id)
+            .ok_or_else(|| format!("梁の{end}の接続節点がありません"))?;
+        if !transmits_bending(elem.end_cond[index]) {
+            return Err(format!(
+                "梁の{end}で強軸曲げが解放されているか接合剛性が不正です"
+            ));
+        }
+        if !adjacency.elements_at(model, id).any(|column| {
+            model
+                .element_section(column)
+                .is_some_and(|section| section.frame_use == Some(FrameSectionUse::Column))
+                && column_axis_at_bending_connection(model, column, node, ez).is_some()
+        }) {
+            return Err(format!(
+                "梁の{end}から接続柱への強軸曲げ伝達を確認できません"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn column_axis_at_bending_connection(
     model: &Model,
     column: &ElementData,

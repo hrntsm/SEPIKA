@@ -2806,15 +2806,25 @@ fn rc_joint_1377_skipped_survives_json_ovika_and_report_and_design51_expires() {
     });
     app.certify_design_fixture();
     let original = &app.core.scoped.results.as_ref().unwrap().joint_checks;
-    assert_eq!(original.len(), 1);
+    assert!(original.iter().any(|check| {
+        check.node == NodeId(0)
+            && check.label.starts_with("接合部(RC)")
+            && matches!(&check.outcome, sepika_design_jp::CheckOutcome::Skipped { reason }
+                if reason.contains("柱"))
+    }));
     let json = serde_json::to_value(original).unwrap();
-    assert_eq!(json[0]["node"], 0);
-    assert_eq!(json[0]["label"], "接合部終局(RC)");
-    assert!(json[0]["outcome"]["Skipped"]["reason"]
+    let ultimate = json
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["label"] == "接合部終局(RC)")
+        .unwrap();
+    assert_eq!(ultimate["node"], 0);
+    assert!(ultimate["outcome"]["Skipped"]["reason"]
         .as_str()
         .unwrap()
         .contains("検討目的・設計状態"));
-    assert!(json[0]["outcome"].get("Checked").is_none());
+    assert!(ultimate["outcome"].get("Checked").is_none());
     let (loaded, path) = restore(
         &app,
         Some(ANALYSIS_CONTRACT_VERSION),
@@ -2844,11 +2854,8 @@ fn rc_joint_1377_skipped_survives_json_ovika_and_report_and_design51_expires() {
         let rendered = context.run_ui(Default::default(), |ui| {
             crate::design_view::design_table(ui, &mut loaded)
         });
-        for needle in [
-            "接合部終局(RC)",
-            "検定済み 0 面・項目、検定不能 1 面・項目",
-            "終局自動算定は未対応",
-        ] {
+        let counts = format!("検定済み 0 面・項目、検定不能 {} 面・項目", original.len());
+        for needle in ["接合部終局(RC)", &counts, "終局自動算定は未対応"] {
             assert!(
                 rendered
                     .shapes
@@ -2868,4 +2875,123 @@ fn rc_joint_1377_skipped_survives_json_ovika_and_report_and_design51_expires() {
     assert!(loaded.current_design_results().is_none());
     assert!(!crate::summary::build_report_csv(&loaded).contains("接合部終局(RC),0"));
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn rc_joint_reference_ratio_stays_visible_without_a_pass_verdict() {
+    use sepika_design_jp::{CheckComponent, CheckKind, CheckOutcome, CheckResult};
+
+    let mut app = App::default();
+    let label = "接合部(RC)（参考）";
+    let reason = "偏心の影響は別途照査";
+    let hoop = "接合部帯筋(RC)（算定値）";
+    let hoop_basis = "接合部帯筋 D10、間隔 120 mm 以下";
+    app.core.scoped.results = Some(ResultsBundle {
+        joint_checks: vec![
+            JointCheck {
+                node: NodeId(0),
+                label: label.into(),
+                outcome: CheckOutcome::Checked(CheckResult {
+                    basis: reason.into(),
+                    detail: String::new(),
+                    components: vec![
+                        CheckComponent {
+                            kind: CheckKind::Shear,
+                            ratio: 0.4,
+                            detail: "正加力".into(),
+                        },
+                        CheckComponent {
+                            kind: CheckKind::Shear,
+                            ratio: 0.6,
+                            detail: "負加力".into(),
+                        },
+                    ],
+                }),
+            },
+            JointCheck {
+                node: NodeId(0),
+                label: "接合部(RC) 別途照査".into(),
+                outcome: CheckOutcome::Skipped {
+                    reason: reason.into(),
+                },
+            },
+            JointCheck {
+                node: NodeId(0),
+                label: hoop.into(),
+                outcome: CheckOutcome::Skipped {
+                    reason: hoop_basis.into(),
+                },
+            },
+        ],
+        ..Default::default()
+    });
+    app.certify_design_fixture();
+
+    let (loaded, path) = restore(
+        &app,
+        Some(ANALYSIS_CONTRACT_VERSION),
+        Some(DESIGN_CONTRACT_VERSION),
+        "rc-joint-reference-current",
+    );
+    let csv = crate::summary::build_report_csv(&loaded);
+    assert!(csv.contains(&format!("{label},0.6000,参考,{reason}")));
+    assert!(csv.contains(&format!("接合部(RC) 別途照査,-,検定不能,{reason}")));
+    assert!(csv.contains(&format!("{hoop},-,算定値,{hoop_basis}")));
+    #[cfg(feature = "gui")]
+    {
+        fn text(shape: &egui::epaint::Shape, output: &mut Vec<String>) {
+            match shape {
+                egui::epaint::Shape::Text(text) => output.push(text.galley.text().to_string()),
+                egui::epaint::Shape::Vec(parts) => {
+                    for part in parts {
+                        text(part, output);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut loaded = loaded;
+        let context = egui::Context::default();
+        let rendered = context.run_ui(Default::default(), |ui| {
+            crate::design_view::design_table(ui, &mut loaded);
+        });
+        let mut labels = Vec::new();
+        for shape in &rendered.shapes {
+            text(&shape.shape, &mut labels);
+        }
+        assert!(labels.iter().any(|label| label == "0.6000"));
+        assert!(labels.iter().any(|label| label == "参考"));
+        assert!(labels.iter().any(|label| label == "参考 1 面・項目"));
+        assert!(labels.iter().any(|label| label.contains(reason)));
+        assert!(labels.iter().any(|label| label == "算定値"));
+        assert!(labels.iter().any(|label| label.contains(hoop_basis)));
+        assert!(labels
+            .iter()
+            .all(|label| label != "OK" && label != "1.0000"));
+    }
+    std::fs::remove_file(path).unwrap();
+
+    let (old, path) = restore(
+        &app,
+        Some(ANALYSIS_CONTRACT_VERSION),
+        Some(154),
+        "rc-joint-reference-design154",
+    );
+    assert!(old.current_design_results().is_none());
+    let old_csv = crate::summary::build_report_csv(&old);
+    assert!(!old_csv.contains(label));
+    assert!(!old_csv.contains(hoop));
+    std::fs::remove_file(path).unwrap();
+
+    app.core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .input_records
+        .clear();
+    let stale_csv = crate::summary::build_report_csv(&app);
+    assert!(!stale_csv.contains(label));
+    assert!(!stale_csv.contains(hoop));
+    assert!(stale_csv.contains(&format!("接合部(RC) 別途照査,-,検定不能,{reason}")));
 }

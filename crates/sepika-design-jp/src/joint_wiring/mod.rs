@@ -5,6 +5,7 @@
 
 mod common;
 mod rc_joint;
+mod rc_joint_hoops;
 mod steel_panel;
 mod wall;
 
@@ -12,9 +13,13 @@ pub use self::common::ForcesAt;
 use self::common::MemberInfo;
 
 use crate::{CheckOutcome, LoadTerm, MemberKind};
+use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::ids::{ElemId, NodeId};
 use sepika_core::model::Model;
 use sepika_solver::statics::linear::SteelPanelColumnFaceForce;
+
+/// 荷重応答に依存しないRC柱梁接合部帯筋の配置間隔算定結果のラベル。
+pub const RC_JOINT_HOOP_RECOMMENDATION_LABEL: &str = "接合部帯筋(RC)（算定値）";
 
 /// モデルと部材内力から節点単位の検定を一括実行する。
 ///
@@ -52,6 +57,7 @@ pub(crate) fn collect_joint_checks_impl(
     let mut out = Vec::new();
 
     let members = member_infos(model, member_forces);
+    let adjacency = (term == LoadTerm::Short).then(|| NodeAdjacency::primary_frame(model));
     if include_walls {
         wall::check_walls(
             &wall::WallCheckContext::new(model, term, None),
@@ -63,6 +69,10 @@ pub(crate) fn collect_joint_checks_impl(
 
     for node in &model.nodes {
         let nid = node.id;
+        if let Some(adjacency) = &adjacency {
+            rc_joint::check_rc_joint(model, adjacency, member_forces, nid, &mut out);
+        }
+        rc_joint::check_rc_joint_ultimate(model, nid, &mut out);
         let cols: Vec<&MemberInfo> = members
             .iter()
             .filter(|m| m.is_column() && m.elem.nodes.contains(&nid))
@@ -79,16 +89,19 @@ pub(crate) fn collect_joint_checks_impl(
                         section.frame_use == Some(sepika_core::model::FrameSectionUse::Column)
                     })
             }) {
-                out.push((
-                    nid,
-                    "柱梁接合部".into(),
-                    CheckOutcome::Skipped {
-                        reason: format!(
-                            "接合部 ID {}・柱 ID {}: 非0XYZ偏心柱の柱梁接合部式は未対応です",
-                            nid.0, column.id.0
-                        ),
-                    },
-                ));
+                if sepika_core::structure_kind::member_structure_kind(model, column).is_steel_like()
+                {
+                    out.push((
+                        nid,
+                        "柱梁接合部".into(),
+                        CheckOutcome::Skipped {
+                            reason: format!(
+                                "接合部 ID {}・柱 ID {}: 非0XYZ偏心柱の柱梁接合部式は未対応です",
+                                nid.0, column.id.0
+                            ),
+                        },
+                    ));
+                }
                 continue;
             }
         }
@@ -106,10 +119,6 @@ pub(crate) fn collect_joint_checks_impl(
             steel_panel_face_forces,
             &mut out,
         );
-        if !cols.is_empty() && !beams.is_empty() {
-            rc_joint::check_rc_joint(&cols, &beams, nid, &mut out);
-        }
-        rc_joint::check_rc_joint_ultimate(model, nid, &mut out);
     }
 
     out
@@ -132,7 +141,6 @@ fn member_infos<'a>(
         }
         let sec = model.element_section(elem);
         let mat = model.element_material(elem);
-        let rebar_mat = model.element_rebar_material(elem);
         let (Some(sec), Some(mat)) = (sec, mat) else {
             continue;
         };
@@ -147,10 +155,8 @@ fn member_infos<'a>(
             elem,
             sec,
             mat,
-            rebar_mat,
             forces,
             member_kind,
-            length,
         });
     }
 

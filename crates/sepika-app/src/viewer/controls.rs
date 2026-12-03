@@ -203,6 +203,7 @@ pub(super) fn view_controls_with_view(
                         .chain(
                             r.joint_checks
                                 .iter()
+                                .filter(|j| j.is_assessment())
                                 .filter_map(|j| checked_components(&j.outcome)),
                         )
                         .chain(

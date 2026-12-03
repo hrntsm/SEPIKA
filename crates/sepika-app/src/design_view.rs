@@ -625,10 +625,11 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         label: String,
         ratio: Option<f64>,
         complete: bool,
+        reference: bool,
+        recommendation: bool,
         ok: Option<bool>,
         basis: String,
-        /// 根拠セルのホバー表示用（単一式なので component の detail。
-        /// 共通 detail がある場合はその後に連結する）。
+        /// 根拠セルのホバー表示用。共通の根拠と検定成分すべての詳細。
         detail: String,
     }
     let joint_checks: Vec<JointCheckRow> = app
@@ -638,20 +639,28 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                 .iter()
                 .map(|j| match &j.outcome {
                     sepika_design_jp::CheckOutcome::Checked(cr) => {
+                        let complete = crate::app::evaluate_check(cr).complete;
+                        let reference = complete && j.is_reference();
+                        let ratio = crate::app::checked_ratio(cr);
                         let mut detail = cr.detail.clone();
-                        if let Some(c) = cr.components.first() {
-                            if !detail.is_empty() {
-                                detail.push_str(", ");
+                        for component in &cr.components {
+                            if component.detail.is_empty() {
+                                continue;
                             }
-                            detail.push_str(&c.detail);
+                            if !detail.is_empty() {
+                                detail.push('\n');
+                            }
+                            detail.push_str(&component.detail);
                         }
                         JointCheckRow {
                             node: j.node,
                             label: j.label.clone(),
-                            ratio: crate::app::checked_ratio(cr),
-                            complete: crate::app::evaluate_check(cr).complete,
-                            ok: crate::app::checked_ratio(cr).map(|r| r <= 1.0),
-                            basis: if crate::app::evaluate_check(cr).complete {
+                            ratio,
+                            complete,
+                            reference,
+                            recommendation: false,
+                            ok: ratio.filter(|_| !reference).map(|r| r <= 1.0),
+                            basis: if complete {
                                 cr.basis.clone()
                             } else {
                                 crate::app::INVALID_CHECK_COMPONENTS.into()
@@ -664,6 +673,8 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                         label: j.label.clone(),
                         ratio: None,
                         complete: false,
+                        reference: false,
+                        recommendation: j.is_hoop_recommendation(),
                         ok: None,
                         basis: reason.clone(),
                         detail: String::new(),
@@ -676,13 +687,22 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         ui.add_space(12.0);
         ui.strong("接合部・耐震壁の検定");
         let ng = joint_checks.iter().filter(|j| j.ok == Some(false)).count();
-        let checked = joint_checks.iter().filter(|j| j.complete).count();
+        let checked = joint_checks
+            .iter()
+            .filter(|j| j.complete && !j.reference && !j.recommendation)
+            .count();
+        let references = joint_checks.iter().filter(|j| j.reference).count();
+        let recommendations = joint_checks.iter().filter(|j| j.recommendation).count();
+        let unchecked = joint_checks.len() - checked - references - recommendations;
         ui.label(format!(
-            "検定済み {} 面・項目、検定不能 {} 面・項目、NG {} 件",
-            checked,
-            joint_checks.len() - checked,
-            ng
+            "検定済み {checked} 面・項目、検定不能 {unchecked} 面・項目、NG {ng} 件"
         ));
+        if references != 0 {
+            ui.label(format!("参考 {references} 面・項目"));
+        }
+        if recommendations != 0 {
+            ui.label(format!("算定値 {recommendations} 面・項目"));
+        }
         crate::table_util::standard_table(
             ui,
             "joint_checks",
@@ -703,6 +723,9 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                     crate::table_util::text_cell(ui, &j.label);
                 });
                 row.col(|ui| match j.ratio {
+                    Some(ratio) if j.reference => {
+                        ui.label(format!("{ratio:.4}"));
+                    }
                     Some(ratio) => {
                         let (color, state) = crate::theme::ratio_status(ratio);
                         ui.colored_label(color, format!("{ratio:.4} {state}"));
@@ -711,16 +734,14 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                         ui.label("-");
                     }
                 });
-                row.col(|ui| match j.ok {
-                    Some(true) => {
-                        ui.label("OK");
-                    }
-                    Some(false) => {
-                        ui.colored_label(crate::theme::ERROR_TEXT, "NG");
-                    }
-                    None => {
-                        ui.colored_label(crate::theme::UI_MUTED, "検定不能");
-                    }
+                row.col(|ui| {
+                    match (j.recommendation, j.reference, j.ok) {
+                        (true, _, _) => ui.colored_label(crate::theme::UI_MUTED, "算定値"),
+                        (_, true, _) => ui.colored_label(crate::theme::UI_MUTED, "参考"),
+                        (_, _, Some(true)) => ui.label("OK"),
+                        (_, _, Some(false)) => ui.colored_label(crate::theme::ERROR_TEXT, "NG"),
+                        (_, _, None) => ui.colored_label(crate::theme::UI_MUTED, "検定不能"),
+                    };
                 });
                 row.col(|ui| {
                     if j.detail.is_empty() {
