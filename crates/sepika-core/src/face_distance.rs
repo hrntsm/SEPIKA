@@ -32,6 +32,31 @@ pub fn girder_column_faces(
     elem: &ElementData,
     adjacency: &NodeAdjacency,
 ) -> Option<[Result<GirderColumnFace, String>; 2]> {
+    let faces = girder_column_face_candidates(model, elem, adjacency)?;
+    if let [Ok(i), Ok(j)] = &faces {
+        if i.position_mm >= j.position_mm {
+            let reason = format!(
+                "接続柱の側面間に梁区間がありません（i端 {} mm、j端 {} mm）",
+                i.position_mm, j.position_mm
+            );
+            return Some(std::array::from_fn(|side| {
+                Err(girder_face_error(elem.id, side, &reason))
+            }));
+        }
+    }
+    Some(faces)
+}
+
+fn girder_face_error(id: ElemId, side: usize, reason: &str) -> String {
+    format!("大梁 ID {} {}端の実柱面: {reason}", id.0, ["i", "j"][side])
+}
+
+/// 各端の実柱面をi/j順で返す。面間の区間が成立するかは呼出側で判定する。
+pub fn girder_column_face_candidates(
+    model: &Model,
+    elem: &ElementData,
+    adjacency: &NodeAdjacency,
+) -> Option<[Result<GirderColumnFace, String>; 2]> {
     if !elem.kind.is_primary_frame_support()
         || !model
             .element_section(elem)
@@ -39,20 +64,13 @@ pub fn girder_column_faces(
     {
         return None;
     }
-    let fail = |side: usize, reason: String| {
-        format!(
-            "大梁 ID {} {}端の実柱面: {reason}",
-            elem.id.0,
-            ["i", "j"][side]
-        )
-    };
     let geometry = (|| {
         let ends = model
             .primary_frame_axis_ends(elem)?
             .ok_or("大梁の実材軸が未解決です")?;
         Ok::<_, String>((ends, axis_direction(ends[0], ends[1])?))
     })();
-    let mut faces = std::array::from_fn(|side| {
+    Some(std::array::from_fn(|side| {
         let resolve = || {
             let (ends, forward) = geometry.as_ref().map_err(Clone::clone)?;
             let direction = if side == 0 {
@@ -111,19 +129,8 @@ pub fn girder_column_faces(
                 columns,
             })
         };
-        resolve().map_err(|reason| fail(side, reason))
-    });
-    if matches!(&faces, [Ok(i), Ok(j)] if i.position_mm >= j.position_mm) {
-        let [Ok(i), Ok(j)] = &faces else {
-            unreachable!()
-        };
-        let reason = format!(
-            "接続柱の側面間に梁区間がありません（i端 {} mm、j端 {} mm）",
-            i.position_mm, j.position_mm
-        );
-        faces = std::array::from_fn(|side| Err(fail(side, reason.clone())));
-    }
-    Some(faces)
+        resolve().map_err(|reason| girder_face_error(elem.id, side, &reason))
+    }))
 }
 
 /// 梁の偏心前には一意の柱面があり、偏心後はどの接続柱の側面にも交差しない端の柱ID（i/j順）。

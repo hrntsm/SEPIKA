@@ -12,9 +12,9 @@ mod strong_bending;
 pub(super) use shear_span::ShearSpan;
 pub use strong_bending::{
     frame_static_strong_bending, frame_strong_bending_intervals, frame_strong_bending_span,
-    frame_strong_bending_span_mm, verify_frame_bending_stations_mm, FrameStaticBendingError,
-    FrameStaticBendingSection, FrameStaticStrongBending, FrameStrongBendingPeak,
-    FrameStrongBendingSpan,
+    frame_strong_bending_span_mm, verified_frame_strong_section_response,
+    verify_frame_bending_stations_mm, FrameStaticBendingError, FrameStaticBendingSection,
+    FrameStaticStrongBending, FrameStrongBendingPeak, FrameStrongBendingSpan,
 };
 
 /// 材軸長 [mm] と実効部材荷重から、記録と検定位置の全候補が同じ切断側（荷重点では左極限）かを確認する。
@@ -441,6 +441,21 @@ impl LoadedFrameSection {
             return Err("壁側柱の切断片荷重が非有限です".into());
         }
         Ok(force)
+    }
+
+    /// 同じ部材荷重と指定の両実材端Mz [N·mm] に釣り合うQy・Mzを返す。
+    /// Mzはi/j順。支持境界は実材軸の全長区間。
+    pub fn with_strong_end_moments(&self, [mi_nmm, mj_nmm]: [f64; 2]) -> Result<Self, String> {
+        let length_mm = self.map.length_mm();
+        let mut response = self.clone();
+        response.node_force_local[1] = 0.0;
+        response.node_force_local[5] = -mi_nmm;
+        let qy_n = (mj_nmm - response.at_mm(length_mm)?[5]) / length_mm;
+        if ![mi_nmm, mj_nmm, qy_n].into_iter().all(f64::is_finite) {
+            return Err("両実材端の曲げと部材荷重に釣り合うせん断力を確認できません".into());
+        }
+        response.node_force_local[1] = qy_n;
+        Ok(response)
     }
 
     /// i端からの全長比xi∈`[0,1]`における`[N,Qy,Qz,Mx,My,Mz]`。集中荷重位置では左極限を返す。

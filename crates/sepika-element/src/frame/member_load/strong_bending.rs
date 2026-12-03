@@ -249,6 +249,23 @@ fn bending_stations_mm(
         .collect())
 }
 
+/// 実材軸の荷重と保存したQy・Mz [N, N·mm] の釣合いを照合し、その2成分を使うための部材内応答を返す。
+/// 材軸長は [mm]。両実材端の断面力を要し、集中荷重点の保存断面力は左極限。
+pub fn verified_frame_strong_section_response(
+    frame: &LocalFrame,
+    length_mm: f64,
+    loads: &[(f64, &MemberLoad)],
+    forces: &MemberForces,
+) -> Result<LoadedFrameSection, String> {
+    let mut stations_mm = bending_stations_mm(length_mm, forces)?;
+    for (_, force) in &mut stations_mm {
+        *force = [0.0, force[1], 0.0, 0.0, 0.0, force[5]];
+    }
+    let response = frame_bending_response_mm(frame, length_mm, loads, &stations_mm)?;
+    verify_bending_components(&stations_mm, |x_mm| response.at_mm(x_mm), &[1, 5])?;
+    Ok(response)
+}
+
 /// 実材軸i端起点の境界 [mm] で区切った各区間の符号付き強軸曲げ分布を確認する。
 /// 境界には両実材端を含める。全長の荷重と断面力を照合し、指定需要範囲で各区間の両端・最大を評価する。
 pub fn frame_strong_bending_intervals(
@@ -637,6 +654,14 @@ fn verify_bending_stations_with(
     stations_mm: &[(f64, [f64; 6])],
     recover: impl Fn(f64) -> Result<[f64; 6], String>,
 ) -> Result<(), String> {
+    verify_bending_components(stations_mm, recover, &[0, 1, 2, 3, 4, 5])
+}
+
+fn verify_bending_components(
+    stations_mm: &[(f64, [f64; 6])],
+    recover: impl Fn(f64) -> Result<[f64; 6], String>,
+    components: &[usize],
+) -> Result<(), String> {
     let scales: [f64; 6] = std::array::from_fn(|i| {
         stations_mm
             .iter()
@@ -645,7 +670,7 @@ fn verify_bending_stations_with(
     });
     for &(x_mm, observed) in stations_mm {
         let recovered = recover(x_mm)?;
-        if (0..6).any(|i| {
+        if components.iter().copied().any(|i| {
             !observed[i].is_finite()
                 || (recovered[i] - observed[i]).abs() > 1e-8 * scales[i].max(recovered[i].abs())
         }) {

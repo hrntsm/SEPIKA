@@ -107,26 +107,15 @@ pub(super) fn beam_design_shear(
     pos: f64,
     q_signed: Option<f64>,
     mechanism_issue: Option<&str>,
-    exact_station: bool,
     sum_my_nmm: impl FnOnce() -> Result<f64, String>,
-) -> (Result<f64, String>, Option<f64>) {
-    let ql_signed = qd
-        .long_at
-        .iter()
-        .find(|(p, _)| {
-            if exact_station {
-                crate::design_position::same_qd1_station(pos, *p)
-            } else {
-                (p - pos).abs() < 1e-6
-            }
-        })
-        .and_then(|(_, forces)| forces[1]);
+) -> Result<(f64, QdMethod), String> {
+    let ql_signed = gravity_component(qd, pos, 1);
     let qd2 = |ql_signed| {
         if !qd.n_factor.is_finite() || qd.n_factor < 1.5 {
             return Err("QD2用の水平荷重時せん断力の割増係数は有限で1.5以上が必要です");
         }
         let q_signed = q_signed.ok_or("QD2に必要な検定位置のQyが欠落しています")?;
-        let demand_n = qd2(ql_signed, q_signed, qd.n_factor);
+        let demand_n = super::beam_short_shear::qd2_signed(q_signed, ql_signed, qd.n_factor).abs();
         demand_n
             .is_finite()
             .then_some(demand_n)
@@ -134,18 +123,28 @@ pub(super) fn beam_design_shear(
     };
     let ql_signed = ql_signed.ok_or(gravity_shear_reason(1));
     if qd.method == QdMethod::Qd2 {
-        return (ql_signed.and_then(qd2).map_err(str::to_owned), None);
+        return ql_signed
+            .and_then(qd2)
+            .map(|q| (q, QdMethod::Qd2))
+            .map_err(str::to_owned);
     }
     let qd1 = beam_qd1(qd, mechanism_issue, sum_my_nmm);
-    let qd1_n = qd1.as_ref().ok().copied();
-    let design = match (qd1, ql_signed) {
-        (Ok(qd1), Ok(_)) if qd.method == QdMethod::Qd1 => Ok(qd1),
-        (Ok(qd1), Ok(ql)) => qd2(ql).map(|qd2| qd1.min(qd2)).map_err(str::to_owned),
+    match (qd1, ql_signed) {
+        (Ok(qd1), Ok(_)) if qd.method == QdMethod::Qd1 => Ok((qd1, QdMethod::Qd1)),
+        (Ok(qd1), Ok(ql)) => {
+            let qd2 = qd2(ql)?;
+            if qd1 < qd2 {
+                Ok((qd1, QdMethod::Qd1))
+            } else if qd2 < qd1 {
+                Ok((qd2, QdMethod::Qd2))
+            } else {
+                Ok((qd1, QdMethod::Min))
+            }
+        }
         (Err(qd1_reason), Err(ql_reason)) => Err(format!("{qd1_reason}。{ql_reason}")),
         (Err(reason), Ok(_)) => Err(reason),
         (Ok(_), Err(reason)) => Err(reason.into()),
-    };
-    (design, qd1_n)
+    }
 }
 
 fn beam_qd1(

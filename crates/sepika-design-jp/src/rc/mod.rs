@@ -25,10 +25,13 @@ pub(crate) mod section_props;
 mod shear_capacity;
 
 pub use beam::{beam_qd1_clear_span, beam_qd1_geometry, BeamQd1Geometry};
+pub use beam_short_shear::RcBeamShortShear;
+pub(crate) mod beam_short_shear;
 pub(crate) use beam::{
     beam_supports_slab, column_transmits_bending, frame_end_positions, restrains_direction,
     transmits_bending,
 };
+pub(crate) use beam_slab_qd1::beam_qd1_slab_contribution;
 pub use beam_slab_qd1::beam_qd1_slab_end_moments;
 use bond::rc_beam_bond_check_1999;
 pub use bond::{rc_beam_bond_check_1991, Bond1991Result, BondCheckResult};

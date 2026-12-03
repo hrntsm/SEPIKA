@@ -8,8 +8,8 @@ use sepika_element::behavior::LoadedFrameResponse;
 use sepika_element::frame::beam::MemberForces;
 use sepika_element::frame::member_load::{
     confirm_frame_recorded_section_cut, frame_point_load_right_forces,
-    frame_strong_bending_intervals, frame_strong_bending_span, FrameStrongBendingSpan,
-    LoadedFrameSection,
+    frame_strong_bending_intervals, frame_strong_bending_span,
+    verified_frame_strong_section_response, FrameStrongBendingSpan, LoadedFrameSection,
 };
 use sepika_element::transform::LocalFrame;
 
@@ -189,6 +189,17 @@ impl<'a> StaticMemberLoads<'a> {
 
     pub fn for_member(&self, id: ElemId) -> &[(f64, &'a MemberLoad)] {
         self.by_member.get(&id).map_or(&[], Vec::as_slice)
+    }
+
+    /// 実材軸上の荷重とQy・Mz [N, N·mm] の釣合いを照合する。解析・荷重状態の由来は呼出側で確認する。
+    pub fn recover_strong_section_response(
+        &self,
+        elem: &ElementData,
+        forces: &MemberForces,
+    ) -> Result<LoadedFrameSection, String> {
+        let length_mm = self.model.member_length(elem);
+        let frame = self.frame(elem, length_mm)?;
+        verified_frame_strong_section_response(&frame, length_mm, self.for_member(elem.id), forces)
     }
 
     /// i端側として記録した断面力 [N, N·mm] に、同一検定位置の集中荷重を反映する。

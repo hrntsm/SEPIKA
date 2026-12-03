@@ -646,7 +646,7 @@ fn common_member_check_retains_only_independent_failures_when_beam_bending_is_un
             QdMethod::Qd2,
             Some(gravity.as_slice()),
             None,
-            Some((2.008_344_217, 1.743_614_760)),
+            Some((1.716_221_422, 1.489_998_068)),
             None,
         ),
         (
@@ -943,7 +943,11 @@ fn verified_saved_beam_section_only_requires_components_used_by_each_check() {
             &[(
                 ElemId(0),
                 MemberForces {
-                    at: vec![(0.5, forces)],
+                    at: vec![
+                        (0.0, [f64::NAN, 20_000.0, 0.0, 0.0, 0.0, 90e6]),
+                        (0.5, forces),
+                        (1.0, [f64::NAN, 20_000.0, 0.0, 0.0, 0.0, 150e6]),
+                    ],
                 },
             )],
             &[],

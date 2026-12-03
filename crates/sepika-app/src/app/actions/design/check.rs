@@ -576,15 +576,25 @@ impl App {
                     .elements
                     .iter()
                     .filter(|elem| {
-                        sepika_core::face_distance::rc_column_girder_faces(
-                            design_model,
-                            elem,
-                            &adjacency,
-                        )
-                        .is_some_and(|geometry| {
-                            self.core.analysis_cfg.qd_method != sepika_design_jp::QdMethod::Qd2
-                                || geometry.ends.iter().any(Option::is_some)
-                        })
+                        let rc_beam = design_model.element_section(elem).is_some_and(|sec| {
+                            matches!(
+                                sec.shape,
+                                Some(sepika_core::section_shape::SectionShape::RcBeamRect { .. })
+                            ) && sepika_core::structure_kind::structure_kind_of(
+                                Some(sec),
+                                design_model.element_material(elem).map(|mat| mat.category),
+                            ) == sepika_core::structure_kind::StructureKind::Rc
+                        });
+                        rc_beam
+                            || sepika_core::face_distance::rc_column_girder_faces(
+                                design_model,
+                                elem,
+                                &adjacency,
+                            )
+                            .is_some_and(|geometry| {
+                                self.core.analysis_cfg.qd_method != sepika_design_jp::QdMethod::Qd2
+                                    || geometry.ends.iter().any(Option::is_some)
+                            })
                     })
                     .map(|elem| elem.id)
                     .collect();
