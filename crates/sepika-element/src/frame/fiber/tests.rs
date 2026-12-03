@@ -1561,7 +1561,7 @@ fn test_plastic_zone_yield_reduces_stiffness() {
 }
 
 #[test]
-fn test_plastic_zone_checkpoint_roundtrip() {
+fn test_plastic_zone_snapshot_and_checkpoint_restore_trial_and_committed_state() {
     let mut fb = make_plastic_zone_fiber(300.0, Some(235.0));
     let model = build_test_model(None);
     let ctx = Ctx { model: &model };
@@ -1569,13 +1569,28 @@ fn test_plastic_zone_checkpoint_roundtrip() {
         data: SmallVec::from_slice(&[0.0, 0.0, 0.0, 0.0, 0.02, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
     };
     fb.update_state(&du, true, &ctx).unwrap();
-    let cp = fb.serialize_checkpoint();
-
-    let mut fb2 = make_plastic_zone_fiber(300.0, Some(235.0));
-    fb2.deserialize_checkpoint(&cp).unwrap();
+    let committed = fb.internal_force(&ctx).data;
     let du2 = LocalVec {
         data: SmallVec::from_slice(&[0.0, 0.0, 0.0, 0.0, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
     };
+    fb.update_state(&du2, false, &ctx).unwrap();
+    let trial = fb.internal_force(&ctx).data;
+    assert_ne!(trial, committed);
+    let snapshot = fb.snapshot_state();
+    let checkpoint = fb.serialize_checkpoint();
+
+    fb.revert_state();
+    fb.restore_state(snapshot.as_ref());
+    assert_eq!(fb.internal_force(&ctx).data, trial);
+
+    let mut fb2 = make_plastic_zone_fiber(300.0, Some(235.0));
+    fb2.deserialize_checkpoint(&checkpoint).unwrap();
+    assert_eq!(fb2.internal_force(&ctx).data, trial);
+
+    fb.revert_state();
+    fb2.revert_state();
+    assert_eq!(fb.internal_force(&ctx).data, committed);
+    assert_eq!(fb2.internal_force(&ctx).data, committed);
     fb.update_state(&du2, false, &ctx).unwrap();
     fb2.update_state(&du2, false, &ctx).unwrap();
     let f1 = fb.internal_force(&ctx);
