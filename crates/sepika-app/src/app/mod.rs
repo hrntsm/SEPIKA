@@ -456,6 +456,7 @@ impl JointCheck {
     }
 
     /// 検定比と合否の集計対象となる接合部の項目か。
+    #[cfg(any(feature = "gui", test))]
     pub(crate) fn is_assessment(&self) -> bool {
         !self.is_reference() && !self.is_hoop_recommendation()
     }
