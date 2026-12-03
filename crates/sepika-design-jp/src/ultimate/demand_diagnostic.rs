@@ -1,16 +1,21 @@
-use sepika_core::ids::ElemId;
+use sepika_core::ids::{ElemId, LoadCaseId};
 use sepika_core::model::Model;
 
-pub(super) fn demand_diagnostic(model: &Model, member: ElemId, reason: String) -> String {
-    let format_terms = |terms: &[(sepika_core::ids::LoadCaseId, f64)]| {
+pub(super) fn demand_diagnostic(
+    model: &Model,
+    member: ElemId,
+    reason: String,
+    gravity: Result<&[(LoadCaseId, f64)], &str>,
+) -> String {
+    let format_terms = |terms: &[(LoadCaseId, f64)]| {
         terms
             .iter()
             .map(|(case, coefficient)| format!("case={} coefficient={coefficient}", case.0))
             .collect::<Vec<_>>()
             .join(", ")
     };
-    let context = match sepika_core::load_combo::ultimate_gravity_terms(model) {
-        Ok(terms) => format!("gravity_terms=[{}]", format_terms(&terms)),
+    let context = match gravity {
+        Ok(terms) => format!("gravity_terms=[{}]", format_terms(terms)),
         Err(resolution) => {
             let selected = model
                 .ultimate_gravity_combination

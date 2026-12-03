@@ -26,12 +26,17 @@ fn direct_rc_collector_rejects_missing_duplicate_nonfinite_and_unidentified_ql()
         .unwrap_err()
         .contains("ultimate_demand_missing"));
     let complete = static_demands(&model);
-    assert_eq!(
-        collect_rc_ultimate_checks(&model, &complete, &opts)
-            .unwrap()
-            .len(),
-        2
-    );
+    let checks = collect_rc_ultimate_checks(&model, &complete, &opts).unwrap();
+    assert_eq!(checks.len(), 2);
+    for check in checks {
+        assert!(
+            check
+                .detail
+                .contains("gravity_terms=[(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)]"),
+            "{}",
+            check.detail
+        );
+    }
     let mut broken = complete.clone();
     broken.pop();
     assert!(collect_rc_ultimate_checks(&model, &broken, &opts)
@@ -220,6 +225,7 @@ fn unresolved_gravity_is_reported_as_unresolved_in_direct_collector_errors() {
 fn material_diagnostics_precede_demand_context_when_material_input_is_missing() {
     let mut rc = super::tests::column_and_beam_model();
     rc.sections[0].material = None;
+    rc.ultimate_gravity_combination = None;
     assert!(
         collect_rc_ultimate_checks(&rc, &[], &UltimateShearOptions::default())
             .unwrap_err()
