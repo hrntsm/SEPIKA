@@ -60,6 +60,12 @@ pub struct AddLoadCase {
 
 impl EditCommand for AddLoadCase {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        if sepika_core::model::standard_seismic_case_axis(&self.name).is_some() {
+            return Box::new(RejectedEdit(format!(
+                "荷重ケース「{}」は Ai 地震力の自動生成専用です",
+                self.name
+            )));
+        }
         let Some(new_id) = model.next_load_case_id() else {
             return Box::new(Noop);
         };

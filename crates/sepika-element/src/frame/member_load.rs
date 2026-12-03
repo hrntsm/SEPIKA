@@ -325,6 +325,24 @@ pub struct LoadedFrameSection {
     node_force_local: [f64; 12],
 }
 
+/// 強軸せん断を評価する内法区間に模擬支点を置けない理由。
+#[derive(Clone, Debug)]
+pub enum StrongSpanIssue {
+    ExteriorLoadTransfer,
+    Unconfirmed(String),
+}
+
+impl std::fmt::Display for StrongSpanIssue {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ExteriorLoadTransfer => formatter.write_str(
+                "QD1用Q0を算定できません。内法外の部材荷重から内法への伝達を確認できません",
+            ),
+            Self::Unconfirmed(reason) => formatter.write_str(reason),
+        }
+    }
+}
+
 pub struct InwardFrameEndForces {
     /// i/j順の材軸力 [N]。圧縮を正とする。
     pub axial: Result<[f64; 2], String>,
@@ -456,6 +474,32 @@ impl LoadedFrameSection {
         }
         response.node_force_local[1] = qy_n;
         Ok(response)
+    }
+
+    /// 長期部材荷重から内法を基準とする単純梁応答と、内法両端の最大絶対せん断力 [N] を返す。
+    /// 伝達を確認できない内法外の強軸せん断成分は理由付きの未算定。
+    pub fn simple_strong_span(&self, [lo, hi]: [f64; 2]) -> Result<(Self, f64), StrongSpanIssue> {
+        if !(0.0 <= lo && lo < hi && hi <= self.map.length_mm) {
+            return Err(StrongSpanIssue::Unconfirmed(
+                "QD1用Q0の支点位置が実材軸上の正の区間を構成しません".into(),
+            ));
+        }
+        self.verify_load_projections()
+            .map_err(StrongSpanIssue::Unconfirmed)?;
+        let loads = strong_span_loads(&self.map.loads, self.frame(), [lo, hi])?;
+        let map = FrameDeadLoadMap::new(&loads, self.frame(), hi - lo, 0.0, 0.0)
+            .map_err(StrongSpanIssue::Unconfirmed)?;
+        let simple = LoadedFrameSection::new(map, [0.0; 12])
+            .with_strong_end_moments([0.0; 2])
+            .map_err(StrongSpanIssue::Unconfirmed)?;
+        let i = simple.forces_at_mm(0.0, true)[1];
+        let j = simple
+            .at_mm(hi - lo)
+            .map_err(StrongSpanIssue::Unconfirmed)?[1];
+        if !i.is_finite() {
+            return Err(StrongSpanIssue::Unconfirmed("QD1用Q0が非有限です".into()));
+        }
+        Ok((simple, i.abs().max(j.abs())))
     }
 
     /// i端からの全長比xi∈`[0,1]`における`[N,Qy,Qz,Mx,My,Mz]`。集中荷重位置では左極限を返す。
@@ -609,6 +653,99 @@ impl LoadedFrameSection {
             .collect::<Result<_, _>>()?;
         Ok(crate::frame::beam::MemberForces { at })
     }
+}
+
+fn strong_span_loads(
+    loads: &[MemberLoad],
+    frame: &LocalFrame,
+    [lo, hi]: [f64; 2],
+) -> Result<Vec<MemberLoad>, StrongSpanIssue> {
+    use num_rational::BigRational;
+    use num_traits::Zero;
+
+    let rational = |value| {
+        BigRational::from_float(value)
+            .ok_or_else(|| StrongSpanIssue::Unconfirmed("内法外の部材荷重が非有限です".into()))
+    };
+    let mut translated = Vec::new();
+    let mut exterior_points = std::collections::HashMap::<u64, BigRational>::new();
+    let mut exterior_distributions = Vec::new();
+    let mut edges = vec![lo, hi];
+    for load in loads {
+        let [_, Some(strong), _] = resolve(load, frame) else {
+            continue;
+        };
+        let kind = match (&load.kind, strong) {
+            (&MemberLoadKind::Point { a, p }, Comp::Point { p: projected, .. }) if p != 0.0 => {
+                if a < lo || a > hi {
+                    let key = if a == 0.0 { 0 } else { a.to_bits() };
+                    *exterior_points.entry(key).or_default() += rational(projected)?;
+                    continue;
+                }
+                MemberLoadKind::Point { a: a - lo, p }
+            }
+            (
+                &MemberLoadKind::Distributed { a, b, w1, w2 },
+                Comp::Dist {
+                    w1: projected_start,
+                    w2: projected_end,
+                    ..
+                },
+            ) if w1 != 0.0 || w2 != 0.0 => {
+                if a < lo || b > hi {
+                    exterior_distributions.push((
+                        a,
+                        b,
+                        rational(projected_start)?,
+                        rational(projected_end)?,
+                    ));
+                    edges.extend([a, b]);
+                }
+                let start = a.max(lo);
+                let end = b.min(hi);
+                if start >= end {
+                    continue;
+                }
+                MemberLoadKind::Distributed {
+                    a: start - lo,
+                    b: end - lo,
+                    w1: distributed_intensity(a, b, w1, w2, start),
+                    w2: distributed_intensity(a, b, w1, w2, end),
+                }
+            }
+            _ => continue,
+        };
+        let mut local_load = load.clone();
+        local_load.kind = kind;
+        translated.push(local_load);
+    }
+    if exterior_points.values().any(|p| !p.is_zero()) {
+        return Err(StrongSpanIssue::ExteriorLoadTransfer);
+    }
+    edges.sort_by(f64::total_cmp);
+    edges.dedup();
+    for pair in edges
+        .windows(2)
+        .filter(|pair| pair[1] <= lo || pair[0] >= hi)
+    {
+        let [start_mm, end_mm] = [pair[0], pair[1]];
+        let [start, end] = [rational(start_mm)?, rational(end_mm)?];
+        let mut ends = [BigRational::zero(), BigRational::zero()];
+        // 区間の正味荷重が丸めでゼロに見える場合に伝達確認を省かない。
+        for (a, b, w1, w2) in exterior_distributions
+            .iter()
+            .filter(|(a, b, _, _)| *a <= start_mm && end_mm <= *b)
+        {
+            let (a, b) = (rational(*a)?, rational(*b)?);
+            let slope = (w2 - w1) / (&b - &a);
+            ends[0] += w1 + &slope * (&start - &a);
+            ends[1] += w1 + &slope * (&end - &a);
+        }
+        if ends.iter().any(|value| !value.is_zero()) {
+            return Err(StrongSpanIssue::ExteriorLoadTransfer);
+        }
+    }
+    Ok(translated)
 }
 
 fn add_flex_load(q: &mut [f64; 12], axis: usize, comp: &Comp, length: f64, phi: [f64; 2]) {

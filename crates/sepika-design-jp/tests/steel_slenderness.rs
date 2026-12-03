@@ -162,7 +162,6 @@ fn model() -> Model {
             column_lateral_buckling_end_supports: None,
             lk_y_direct: Some(1000.0),
             lk_z_direct: Some(25000.01),
-            c_direct: None,
         }],
         ..Default::default()
     }

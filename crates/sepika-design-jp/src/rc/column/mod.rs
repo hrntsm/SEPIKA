@@ -68,20 +68,7 @@ fn gravity_shear_reference_issue(
     q_index: usize,
 ) -> Option<&'static str> {
     let qd = ctx.seismic_qd.as_ref().filter(|_| !ctx.rc_damage_control)?;
-    if pos.is_finite()
-        && qd
-            .long_at
-            .iter()
-            .find(|(p, _)| (p - pos).abs() < 1e-6)
-            .is_some_and(|(_, values)| values[q_index].is_some())
-    {
-        return None;
-    }
-    Some(if q_index == 1 {
-        "RC柱: Qy方向の設計用せん断力に必要な同位置の重力参照内力が不足または非有限です"
-    } else {
-        "RC柱: Qz方向の設計用せん断力に必要な同位置の重力参照内力が不足または非有限です"
-    })
+    super::design_shear::column_qd2_reference_issue(qd, pos, q_index)
 }
 
 pub(super) fn gravity_shear_reference_issues<'a>(

@@ -5,6 +5,7 @@ use sepika_core::ids::{ElemId, NodeId, WallPlateId};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum WallCheckKind {
     AllowableShear,
+    SafetyShear,
     AllowableFlexure,
     UltimateShear,
     UltimateFlexure,
@@ -14,10 +15,64 @@ impl WallCheckKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::AllowableShear => "許容せん断",
+            Self::SafetyShear => "短期安全性（せん断）",
             Self::AllowableFlexure => "許容曲げ",
             Self::UltimateShear => "終局せん断",
             Self::UltimateFlexure => "終局曲げ",
             Self::ReferenceSkeleton => "せん断参考骨格",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum WallSafetyRoute {
+    Route1,
+    Route2,
+    Route3,
+}
+
+impl WallSafetyRoute {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Route1 => "ルート1の耐力壁",
+            Self::Route2 => "ルート2-1・2-2の耐力壁",
+            Self::Route3 => "ルート3の一次照査",
+        }
+    }
+
+    pub fn minimum_factor(self) -> Option<f64> {
+        match self {
+            Self::Route1 | Self::Route2 => Some(2.0),
+            Self::Route3 => None,
+        }
+    }
+
+    pub(crate) fn minimum_wall_rebar_ratio(self) -> f64 {
+        match self {
+            Self::Route2 => 0.004,
+            Self::Route1 | Self::Route3 => 0.0025,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WallSafetySettings {
+    pub route: Option<WallSafetyRoute>,
+    pub factor: Option<f64>,
+}
+
+impl WallSafetySettings {
+    pub fn confirmed(self) -> Result<(WallSafetyRoute, f64), &'static str> {
+        let route = self
+            .route
+            .ok_or("RC壁の短期安全性照査に適用するルートが未指定です")?;
+        let minimum = route.minimum_factor()
+            .ok_or("ルート3の一次照査はRC規準19条3(3)の安全性照査と条件が異なります。設計者が別途照査してください")?;
+        let factor = self.factor.unwrap_or(minimum);
+        if factor.is_finite() && factor >= minimum {
+            Ok((route, factor))
+        } else {
+            Err("RC壁の地震せん断力割増係数 n が適用ルートの下限未満または非有限です")
         }
     }
 }

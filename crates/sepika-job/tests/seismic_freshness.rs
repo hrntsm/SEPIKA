@@ -159,7 +159,13 @@ fn invalid_seismic_weights_clear_both_auto_directions_without_rejecting_independ
             .unwrap()
             .id;
         let manual = NodalLoad::manual(sepika_core::ids::NodeId(2), [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
-        model.load_cases[ex.index()].nodal.push(manual.clone());
+        let dl = model
+            .load_cases
+            .iter()
+            .find(|case| case.name == DL_CASE_NAME)
+            .unwrap()
+            .id;
+        model.load_cases[dl.index()].nodal.push(manual.clone());
         model.stories[1].weight_override = Some(invalid);
         let report = prepare_model(&mut model, &settings, None, false).unwrap();
         assert!(
@@ -175,14 +181,8 @@ fn invalid_seismic_weights_clear_both_auto_directions_without_rejecting_independ
                 .unwrap();
             assert!(sepika_job::compute::missing_seismic_horizontal_load(case));
         }
-        assert!(model.load_cases[ex.index()].nodal.contains(&manual));
+        assert!(model.load_cases[dl.index()].nodal.contains(&manual));
         assert!(sepika_job::compute::compute_linear_static(model.clone(), ex).is_err());
-        let dl = model
-            .load_cases
-            .iter()
-            .find(|case| case.name == DL_CASE_NAME)
-            .unwrap()
-            .id;
         assert!(sepika_job::compute::compute_linear_static(model, dl).is_ok());
     }
 }
@@ -374,7 +374,10 @@ fn edited_generated_diaphragm_weight_and_ci_survive_density_refresh() {
         }
         if ci.is_some() {
             assert!(
-                report.notices.iter().any(|notice| notice.contains("合力")),
+                report
+                    .notices
+                    .iter()
+                    .any(|notice| notice.contains("Ci 直接指定")),
                 "{:?}",
                 report.notices
             );

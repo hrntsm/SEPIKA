@@ -29,8 +29,7 @@ fn rc_column_long_term_shear_app(model: sepika_core::model::Model) -> App {
     app
 }
 
-#[test]
-fn 重力参照が不足しても大梁のない柱の曲げ不適合を残す() {
+fn rc_column_seismic_app(method: sepika_design_jp::QdMethod) -> App {
     use sepika_core::ids::LoadCaseId;
     use sepika_core::model::{LoadCase, LoadCaseKind, LoadCombination, NodalLoad};
 
@@ -65,17 +64,20 @@ fn 重力参照が不足しても大梁のない柱の曲げ不適合を残す()
     let mut app = App::default();
     assert!(app.load_model(model));
     app.core.analysis_cfg.rc_damage_control = false;
-    app.core.analysis_cfg.qd_method = sepika_design_jp::QdMethod::Min;
+    app.core.analysis_cfg.qd_method = method;
     app.run_combination(0);
     assert!(app.require_selected_static_input().is_ok());
-    app.run_design_check_with_gravity(|_, _| None);
+    app
+}
+
+fn verify_seismic_column_shear_held(app: &App, detail: &str) {
     let rows = &app.current_design_results().unwrap().member_checks[0].positions;
     assert!(rows.iter().any(|row| matches!(&row.outcome, CheckOutcome::Checked(result)
         if result.components.iter().any(|part| part.kind == CheckKind::AxialBending && part.ratio > 1.0))), "{rows:?}");
     assert!(
         rows.iter().any(
             |row| matches!(&row.outcome, CheckOutcome::Skipped { reason }
-        if reason.contains("重力参照"))
+        if reason.contains(detail))
         ),
         "{rows:?}"
     );
@@ -85,6 +87,26 @@ fn 重力参照が不足しても大梁のない柱の曲げ不適合を残す()
         if result.components.iter().any(|part| part.kind == CheckKind::Shear))),
         "{rows:?}"
     );
+}
+
+#[test]
+fn 重力参照が不足しても大梁のない柱の曲げ不適合を残す() {
+    use sepika_design_jp::QdMethod;
+    for method in [QdMethod::Min, QdMethod::Qd2] {
+        let mut app = rc_column_seismic_app(method);
+        app.run_design_check_with_gravity(|_, _| None);
+        verify_seismic_column_shear_held(&app, "重力参照");
+    }
+}
+
+#[test]
+fn qd2_does_not_use_displayed_forces_that_differ_from_the_selected_seismic_combination() {
+    let mut app = rc_column_seismic_app(sepika_design_jp::QdMethod::Qd2);
+    let bundle = app.core.scoped.results.as_mut().unwrap();
+    bundle.member_forces[0].1.at[0].1[1] += 1_000_000.0;
+    assert!(app.require_selected_static_input().is_ok());
+    app.run_design_check();
+    verify_seismic_column_shear_held(&app, "選択した地震組合せの保存応答が一致せず");
 }
 
 #[test]
@@ -219,33 +241,32 @@ fn 短期地震の重力再計算だけ失敗なら実面曲げと構造規定�
         .find(|record| record.elem == long_term_shear_input::COLUMN)
         .unwrap()
         .positions;
-    let shear = rows
-        .iter()
-        .find_map(|row| match &row.outcome {
-            CheckOutcome::Checked(result) if row.xi == 0.05 => result
-                .components
-                .iter()
-                .find(|part| part.kind == CheckKind::Shear),
-            _ => None,
-        })
-        .unwrap();
-    let capacity_n = shear
-        .detail
-        .split("QAy=")
-        .nth(1)
-        .unwrap()
-        .split(" N")
-        .next()
-        .unwrap()
-        .parse::<f64>()
-        .unwrap();
-    assert!(
-        (shear.ratio * capacity_n - 212_000.0).abs() < 0.2,
-        "{rows:?}"
-    );
-    assert!(rows.iter().any(|row| row.xi == 0.5
-        && matches!(&row.outcome, CheckOutcome::Skipped { reason }
-        if reason.contains("検定用重力応力が不足"))));
+    for (xi, expected_n) in [(0.05, 212_000.0), (0.5, 200_000.0)] {
+        let shear = rows
+            .iter()
+            .find_map(|row| match &row.outcome {
+                CheckOutcome::Checked(result) if row.xi == xi => result
+                    .components
+                    .iter()
+                    .find(|part| part.kind == CheckKind::Shear),
+                _ => None,
+            })
+            .unwrap();
+        let capacity_n = shear
+            .detail
+            .split("QAy=")
+            .nth(1)
+            .unwrap()
+            .split(" N")
+            .next()
+            .unwrap()
+            .parse::<f64>()
+            .unwrap();
+        assert!(
+            (shear.ratio * capacity_n - expected_n).abs() < 0.2,
+            "{rows:?}"
+        );
+    }
     let mut requests = 0;
     app.run_design_check_with_gravity(|_, _| {
         requests += 1;

@@ -908,6 +908,7 @@ mod tests {
         StaticOnce {
             story_shears: None,
             story_rigidity: Vec::new(),
+            wall_shares: Vec::new(),
             disp,
             member_forces,
             panel_moments: Vec::new(),
@@ -1166,6 +1167,7 @@ mod tests {
         let res_x = StaticOnce {
             story_shears: None,
             story_rigidity: Vec::new(),
+            wall_shares: Vec::new(),
             disp: disp_x,
             member_forces: vec![(
                 ElemId(0),
@@ -1185,6 +1187,7 @@ mod tests {
         let res_y = StaticOnce {
             story_shears: None,
             story_rigidity: Vec::new(),
+            wall_shares: Vec::new(),
             disp: disp_y,
             member_forces: vec![(
                 ElemId(0),

@@ -26,7 +26,7 @@ fn fixture() -> App {
         thickness: 180.0,
         ps: 0.006,
         pwh_ratio: Some(0.006),
-        pwv_ratio: None,
+        pwv_ratio: Some(0.006),
     }
     .to_section(SectionId(2), "RC壁".into());
     rc.frame_use = Some(sepika_core::model::FrameSectionUse::Wall);
@@ -36,6 +36,9 @@ fn fixture() -> App {
     model.sections.push(rc.clone());
     rc.id = SectionId(3);
     rc.shear_rebar_material = None;
+    if let Some(SectionShape::RcWall { pwv_ratio, .. }) = &mut rc.shape {
+        *pwv_ratio = None;
+    }
     model.sections.push(rc);
     let mut steel_column = model.sections[0].clone();
     steel_column.id = SectionId(4);
@@ -441,6 +444,62 @@ fn wall_status_app_csv_save_and_recalculation_keep_keys_and_none() {
         .results
         .as_ref()
         .is_none_or(|r| r.wall_checks.is_empty()));
+}
+
+#[test]
+fn seismic_combination_reports_wall_damage_control_and_safety_with_recorded_route() {
+    use sepika_design_jp::wall_check::{WallSafetyRoute, WallSafetySettings};
+    use sepika_design_jp::CheckOutcome;
+
+    let mut app = fixture();
+    app.core.model.load_cases[1].kind = sepika_core::model::LoadCaseKind::Seismic;
+    app.core.model.combinations[0].name = "G+P+E".into();
+    app.core.analysis_cfg.rc_wall_safety = WallSafetySettings {
+        route: Some(WallSafetyRoute::Route1),
+        factor: Some(2.25),
+    };
+    app.run_combination(0);
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "{:?}",
+        app.core.scoped.last_error
+    );
+    let checks = &app.core.scoped.results.as_ref().unwrap().wall_checks;
+    assert!(checks.iter().any(|row| row.kind == WallCheckKind::SafetyShear
+        && matches!(&row.outcome, CheckOutcome::Skipped {reason} if reason.contains("自動生成した Ai 地震力"))));
+    assert!(checks
+        .iter()
+        .any(|row| row.kind == WallCheckKind::AllowableShear
+            && matches!(&row.outcome, CheckOutcome::Checked(_))));
+
+    app.run_preparation();
+    let ex = app
+        .core
+        .model
+        .load_cases
+        .iter()
+        .find(|case| case.name == sepika_core::model::EX_CASE_NAME)
+        .expect("準備計算で生成したEXケース")
+        .id;
+    app.core.model.combinations[0].terms[2].0 = ex;
+    app.run_combination(0);
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "{:?}",
+        app.core.scoped.last_error
+    );
+    let results = app.core.scoped.results.as_ref().unwrap();
+    let valid_wall: Vec<_> = results
+        .wall_checks
+        .iter()
+        .filter(|row| row.plate == Some(WallPlateId(0)))
+        .collect();
+    assert!(valid_wall.iter().any(|row| row.kind == WallCheckKind::AllowableShear
+        && matches!(&row.outcome, CheckOutcome::Checked(result) if result.basis.contains("損傷制御"))));
+    assert!(valid_wall.iter().any(|row| row.kind == WallCheckKind::SafetyShear
+        && matches!(&row.outcome, CheckOutcome::Checked(result) if result.detail.contains("n=2.250"))), "{valid_wall:?}");
+    let csv = sepika_app::summary::build_report_csv(&app);
+    assert!(csv.contains("QL=") && csv.contains("n=2.250"), "{csv}");
 }
 
 #[cfg(feature = "gui")]

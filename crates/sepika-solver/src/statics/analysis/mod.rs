@@ -29,6 +29,7 @@ pub use config::{AiMode, SeismicCfg, SeismicDir};
 pub use seismic::{
     base_elevation, build_seismic_load_case_from_model, building_height_mm, ground_elevation,
     seismic_distribution_for_model, steel_height_ratio, validate_basement_ground,
+    validate_standard_seismic_diaphragms,
 };
 
 /// 解析が実際に解いた荷重ケースまたは組合せ。

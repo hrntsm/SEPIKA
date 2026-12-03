@@ -7,26 +7,11 @@ use crate::material_strength::{steel_fc, steel_fs, steel_ft};
 use crate::{CheckComponent, CheckKind, CheckResult, DesignCtx, LoadTerm, MemberForcesAt};
 use sepika_core::model::{Material, Section};
 
-use super::section::{
-    resolve_lb, steel_beam_lateral_parameters, steel_c_factor, steel_fb_h_asd2019,
-    steel_warping_constant,
-};
+use super::section::{steel_beam_lateral_parameters, steel_fb_h_asd2019, steel_warping_constant};
 use super::{
     nonzero, safe_denom, section_modulus, shape_of, shear_component, strong_axis_h_tension,
     strong_axis_tension_bending_ratios, ShapeCategory,
 };
-
-pub(crate) fn beam_lateral_buckling_length(ctx: &DesignCtx, pos: f64) -> (f64, bool) {
-    let specified = ctx.lb.or_else(|| {
-        let attr = ctx.steel_attr.as_ref()?;
-        let brace_count = attr.lateral_brace_count.filter(|&n| n > 0);
-        (attr.lb_direct.is_some() || brace_count.is_some())
-            .then(|| resolve_lb(pos, ctx.length, attr.lb_direct, brace_count))
-    });
-    let lb = specified.unwrap_or_else(|| ctx.node_span_mm.unwrap_or(ctx.length));
-    let partial = specified.is_some_and(|lb| lb < ctx.length - 1e-9);
-    (lb, partial)
-}
 
 /// 鉄骨造梁の軸力・曲げと適用範囲内の独立せん断の検定比を返す。
 pub(crate) fn check_beam(
@@ -65,28 +50,15 @@ pub(crate) fn check_beam(
     let mut moment_parameters = None;
     let (fb_strong, lateral_length_mm) = match shape {
         ShapeCategory::H => {
-            let (lb, partial) = beam_lateral_buckling_length(ctx, forces.pos);
-            let length_is_direct_or_braced = ctx.lb.is_some()
-                || ctx.steel_attr.as_ref().is_some_and(|attr| {
-                    attr.lb_direct.is_some() || attr.lateral_brace_count.is_some_and(|n| n > 0)
-                });
-            if !length_is_direct_or_braced && ctx.node_span_mm.is_some() && lb <= 0.0 {
-                return Err("節点間距離が正でないため横座屈長さを確定できません".into());
-            }
+            let lb = ctx.lb.unwrap_or(ctx.length);
             if !lb.is_finite() || lb < 0.0 {
                 return Err("横座屈長さが負または非有限です".into());
             }
-            let unverified_bracing =
-                ctx.steel_beam_moment_diagram == super::SteelBeamMomentDiagram::UnverifiedBracing;
-            let stress = if lb == 0.0 || !unverified_bracing && lb <= 1e-9 {
-                ft_val
-            } else if let Some((c, p_lambda_b)) = match ctx.steel_beam_moment_diagram {
-                super::SteelBeamMomentDiagram::UnverifiedBracing => None,
-                super::SteelBeamMomentDiagram::Unverified if partial => {
-                    Some((steel_c_factor(ctx, true), 0.3))
-                }
-                _ => steel_beam_lateral_parameters(ctx),
-            } {
+            let parameters = steel_beam_lateral_parameters(ctx);
+            if (ctx.lb.is_some() || parameters.is_some()) && lb <= 1e-9 {
+                return Err("補剛区間の横座屈長さが有限な正値でありません".into());
+            }
+            let stress = if let Some((c, p_lambda_b)) = parameters {
                 moment_parameters = Some((c, p_lambda_b));
                 let iz = sec.iz;
                 let iw = steel_warping_constant(sec, tf);
@@ -96,11 +68,8 @@ pub(crate) fn check_beam(
                 steel_fb_h_asd2019(f, term, lb, iz, iw, j, e, g, z_strong, c, p_lambda_b)
             } else {
                 if mz != 0.0 {
-                    let reason = if unverified_bracing {
-                        "各補剛区間の強軸曲げ分布を確認できず、横座屈を考慮した強軸曲げは未算定です"
-                    } else {
-                        "単一補剛区間の強軸曲げ分布を確認できず、横座屈を考慮した強軸曲げは未算定です"
-                    };
+                    let reason =
+                        "補剛区間の強軸曲げ分布を確認できず、横座屈を考慮した強軸曲げは未算定です";
                     *incomplete = crate::member_design_check::combine_incomplete_reasons(
                         incomplete.take(),
                         Some(reason),
@@ -109,10 +78,7 @@ pub(crate) fn check_beam(
                 }
                 ft_val
             };
-            (
-                stress,
-                (!unverified_bracing || fb_label != "fb上限").then_some(lb),
-            )
+            (stress, moment_parameters.is_some().then_some(lb))
         }
         _ => (ft_val, None),
     };
@@ -196,56 +162,7 @@ mod tests {
     use crate::steel::section::steel_p_lambda_b;
     use crate::steel::test_support::{h_section, mat, rect_section};
     use crate::steel::{SteelBeamMomentDiagram, SteelDesign};
-    use crate::{CheckOutcome, DesignCheck, MemberKind};
-
-    #[test]
-    fn beam_uses_node_span_for_unspecified_lateral_buckling_and_keeps_explicit_input() {
-        use sepika_core::ids::ElemId;
-        use sepika_core::model::SteelDesignAttr;
-
-        let sec = h_section(400.0, 200.0, 8.0, 13.0);
-        let forces = MemberForcesAt::from_local(0.5, [0.0, 0.0, 0.0, 0.0, 0.0, 100e6]).unwrap();
-        let mut ctx = DesignCtx {
-            kind: MemberKind::Girder,
-            steel_beam_moment_diagram: SteelBeamMomentDiagram::InteriorMaximum,
-            length: 3500.0,
-            node_span_mm: Some(3000.0),
-            ..Default::default()
-        };
-        let material = mat("SN400B");
-        let default_check = SteelDesign
-            .check(&forces, &sec, &material, &ctx)
-            .unwrap_checked();
-        assert!(crate::full_detail(&default_check).contains("lb=3000 mm"));
-        for (lateral_brace_count, lb_direct, adopted_mm) in [
-            (Some(0), None, 3000),
-            (Some(1), None, 1750),
-            (Some(1), Some((1500.0, 2800.0, 1500.0)), 2800),
-        ] {
-            ctx.steel_attr = Some(SteelDesignAttr {
-                elem: ElemId(1),
-                lb_direct,
-                lateral_brace_count,
-                lk_y_direct: None,
-                lk_z_direct: None,
-                c_direct: None,
-                column_lateral_buckling_end_supports: None,
-            });
-            let check = SteelDesign
-                .check(&forces, &sec, &material, &ctx)
-                .unwrap_checked();
-            assert!(crate::full_detail(&check).contains(&format!("lb={adopted_mm} mm")));
-        }
-        ctx.lb = Some(3500.0);
-        let specified = SteelDesign
-            .check(&forces, &sec, &material, &ctx)
-            .unwrap_checked();
-        assert!(specified.ratio() > default_check.ratio());
-        ctx.lb = Some(-1.0);
-        assert!(
-            matches!(SteelDesign.check(&forces, &sec, &material, &ctx), CheckOutcome::Skipped { reason } if reason.contains("横座屈長さが負"))
-        );
-    }
+    use crate::{DesignCheck, MemberKind};
 
     #[test]
     fn strong_axis_bending_with_tension_uses_both_edges_without_a_pure_bending_failure() {
@@ -324,233 +241,6 @@ mod tests {
         assert!(!shear.detail.contains("組合せ比="));
         assert!(shear.detail.contains("せん断比="));
         assert!(!bending.detail.contains("せん断比="));
-    }
-
-    #[test]
-    fn test_check_beam_lb_from_attr_brace_count() {
-        use sepika_core::ids::ElemId;
-        use sepika_core::model::SteelDesignAttr;
-        let sec = h_section(600.0, 150.0, 8.0, 10.0);
-        let m = mat("SN400B");
-        let forces = MemberForcesAt {
-            pos: 0.5,
-            n: Some(0.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(1.0e8),
-        };
-        let ctx_no_brace = DesignCtx {
-            kind: MemberKind::Girder,
-            steel_beam_moment_diagram: SteelBeamMomentDiagram::InteriorMaximum,
-            length: 12_000.0,
-            ..Default::default()
-        };
-        let base = SteelDesign
-            .check(&forces, &sec, &m, &ctx_no_brace)
-            .unwrap_checked();
-        let ctx_braced = DesignCtx {
-            kind: MemberKind::Girder,
-            steel_beam_moment_diagram: SteelBeamMomentDiagram::InteriorMaximum,
-            length: 12_000.0,
-            steel_attr: Some(SteelDesignAttr {
-                elem: ElemId(0),
-                lb_direct: None,
-                lateral_brace_count: Some(5),
-                column_lateral_buckling_end_supports: None,
-                lk_y_direct: None,
-                lk_z_direct: None,
-                c_direct: None,
-            }),
-            ..Default::default()
-        };
-        let braced = SteelDesign
-            .check(&forces, &sec, &m, &ctx_braced)
-            .unwrap_checked();
-        assert!(
-            braced.ratio() < base.ratio(),
-            "braced ratio={} >= base ratio={}",
-            braced.ratio(),
-            base.ratio()
-        );
-    }
-
-    /// c_direct=1.5 を与えると、端部モーメント（異符号・自動算定なら
-    /// C=2.3）に関わらず fb1 の C=1.5 が採用され、fb・検定比が自動算定時と
-    /// 異なることを確認する。
-    #[test]
-    fn test_check_beam_c_direct_overrides_auto() {
-        use sepika_core::ids::ElemId;
-        use sepika_core::model::SteelDesignAttr;
-        let mut sec = h_section(400.0, 200.0, 8.0, 13.0);
-        sec.j = 356_762.666_666_666_7;
-        sec.property_basis.j = sepika_core::model::PropertyBasis::Supplied;
-        let m = mat("SN400B");
-        let forces = MemberForcesAt {
-            pos: 0.5,
-            n: Some(0.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(5e7),
-        };
-        let ctx_auto = DesignCtx {
-            term: LoadTerm::Long,
-            kind: MemberKind::Girder,
-            length: 6000.0,
-            steel_beam_moment_diagram: SteelBeamMomentDiagram::Monotonic([100e6, -100e6]),
-            ..Default::default()
-        };
-        let auto = SteelDesign
-            .check(&forces, &sec, &m, &ctx_auto)
-            .unwrap_checked();
-
-        let ctx_direct = DesignCtx {
-            term: LoadTerm::Long,
-            kind: MemberKind::Girder,
-            length: 6000.0,
-            steel_beam_moment_diagram: SteelBeamMomentDiagram::Monotonic([100e6, -100e6]),
-            steel_attr: Some(SteelDesignAttr {
-                elem: ElemId(0),
-                lb_direct: None,
-                lateral_brace_count: None,
-                column_lateral_buckling_end_supports: None,
-                lk_y_direct: None,
-                lk_z_direct: None,
-                c_direct: Some(1.5),
-            }),
-            ..Default::default()
-        };
-        let direct = SteelDesign
-            .check(&forces, &sec, &m, &ctx_direct)
-            .unwrap_checked();
-
-        assert!(
-            direct.ratio() > auto.ratio(),
-            "direct ratio={} <= auto ratio={}",
-            direct.ratio(),
-            auto.ratio()
-        );
-
-        assert!(
-            crate::full_detail(&direct).contains("fb=131.5331"),
-            "detail={}",
-            crate::full_detail(&direct)
-        );
-    }
-
-    /// 横補剛により lb が部材の部分区間となる場合（自動算定なら安全側 C=1.0
-    /// に落ちる）でも、c_direct の直接入力があればそちらが優先され C=1.0 に
-    /// 落ちないことを確認する。
-    #[test]
-    fn test_check_beam_c_direct_prevents_partial_lb_fallback_to_1_0() {
-        use sepika_core::ids::ElemId;
-        use sepika_core::model::SteelDesignAttr;
-        let mut sec = h_section(400.0, 200.0, 8.0, 13.0);
-        sec.j = 356_762.666_666_666_7;
-        sec.property_basis.j = sepika_core::model::PropertyBasis::Supplied;
-        let m = mat("SN400B");
-        let forces = MemberForcesAt {
-            pos: 0.5,
-            n: Some(0.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(5e7),
-        };
-        let ctx_no_direct = DesignCtx {
-            term: LoadTerm::Long,
-            kind: MemberKind::Girder,
-            length: 6000.0,
-            steel_attr: Some(SteelDesignAttr {
-                elem: ElemId(0),
-                lb_direct: None,
-                lateral_brace_count: Some(1),
-                column_lateral_buckling_end_supports: None,
-                lk_y_direct: None,
-                lk_z_direct: None,
-                c_direct: None,
-            }),
-            ..Default::default()
-        };
-        let no_direct = SteelDesign
-            .check(&forces, &sec, &m, &ctx_no_direct)
-            .unwrap_checked();
-        assert!(
-            crate::full_detail(&no_direct).contains("fb=128.2569"),
-            "部分区間では C=1.0 が採用されるはず: detail={}",
-            crate::full_detail(&no_direct)
-        );
-
-        let ctx_direct = DesignCtx {
-            term: LoadTerm::Long,
-            kind: MemberKind::Girder,
-            length: 6000.0,
-            steel_attr: Some(SteelDesignAttr {
-                elem: ElemId(0),
-                lb_direct: None,
-                lateral_brace_count: Some(1),
-                column_lateral_buckling_end_supports: None,
-                lk_y_direct: None,
-                lk_z_direct: None,
-                c_direct: Some(2.0),
-            }),
-            ..Default::default()
-        };
-        let direct = SteelDesign
-            .check(&forces, &sec, &m, &ctx_direct)
-            .unwrap_checked();
-        assert!(
-            crate::full_detail(&direct).contains("fb=143.7760"),
-            "直接入力の C=2.0 が採用され C=1.0 に落ちないはず: detail={}",
-            crate::full_detail(&direct)
-        );
-    }
-
-    /// c_direct ≤ 0 は無効な入力として無視し、内点最大の自動算定に戻す。
-    #[test]
-    fn test_check_beam_c_direct_non_positive_falls_back_to_auto() {
-        use sepika_core::ids::ElemId;
-        use sepika_core::model::SteelDesignAttr;
-        let mut sec = h_section(400.0, 200.0, 8.0, 13.0);
-        sec.j = 356_762.666_666_666_7;
-        sec.property_basis.j = sepika_core::model::PropertyBasis::Supplied;
-        let m = mat("SN400B");
-        let forces = MemberForcesAt {
-            pos: 0.5,
-            n: Some(0.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(5e7),
-        };
-        let ctx = DesignCtx {
-            term: LoadTerm::Long,
-            kind: MemberKind::Girder,
-            steel_beam_moment_diagram: SteelBeamMomentDiagram::InteriorMaximum,
-            length: 6000.0,
-            steel_attr: Some(SteelDesignAttr {
-                elem: ElemId(0),
-                lb_direct: None,
-                lateral_brace_count: None,
-                column_lateral_buckling_end_supports: None,
-                lk_y_direct: None,
-                lk_z_direct: None,
-                c_direct: Some(-2.0),
-            }),
-            ..Default::default()
-        };
-        let result = SteelDesign.check(&forces, &sec, &m, &ctx).unwrap_checked();
-
-        assert!(
-            crate::full_detail(&result).contains("fb=85.5557"),
-            "c_direct<=0 は無視され C=1.0（自動算定）になるはず: detail={}",
-            crate::full_detail(&result)
-        );
     }
 
     /// 矩形断面の検算例（手計算照合）。
@@ -652,15 +342,16 @@ mod tests {
         let ctx = DesignCtx {
             term: LoadTerm::Long,
             kind: MemberKind::Girder,
-            length: 0.0,
+            length: 1000.0,
+            steel_beam_moment_diagram: SteelBeamMomentDiagram::Monotonic([1e6, 1e6]),
             ..Default::default()
         };
         let result = SteelDesign
             .check(&forces, &sec, &mat_v, &ctx)
             .unwrap_checked();
-        // F=215（40mm 超）→ fb=ft=215/1.5=143.33...
+        // 40mm超のF=215が使われると、長期許容応力度は143.33 N/mm²以下となる。
         assert!(
-            crate::full_detail(&result).contains("fb=143.3"),
+            crate::full_detail(&result).contains("fb=143."),
             "detail should show fb from F=215: {}",
             crate::full_detail(&result)
         );
@@ -933,12 +624,8 @@ mod tests {
         );
     }
 
-    /// 梁の Asd2019 経路でも、部分補剛区間の pλb=0.3 を fb に反映する。
     #[test]
-    fn test_beam_check_fb_basis_asd2019_partial_lb_uses_p_lambda_b_0_3() {
-        use sepika_core::ids::ElemId;
-        use sepika_core::model::SteelDesignAttr;
-
+    fn beam_uses_confirmed_interval_length_and_internal_maximum() {
         let sec = h_section(400.0, 200.0, 8.0, 13.0);
         let mat_v = mat("SN400B");
         let forces = MemberForcesAt {
@@ -955,15 +642,8 @@ mod tests {
             kind: MemberKind::Girder,
             length: 6000.0,
             end_moments_z: Some((100.0, -100.0)),
-            steel_attr: Some(SteelDesignAttr {
-                elem: ElemId(0),
-                lb_direct: None,
-                lateral_brace_count: Some(1),
-                column_lateral_buckling_end_supports: None,
-                lk_y_direct: None,
-                lk_z_direct: None,
-                c_direct: None,
-            }),
+            lb: Some(3000.0),
+            steel_beam_moment_diagram: SteelBeamMomentDiagram::InteriorMaximum,
             ..Default::default()
         };
         let result = SteelDesign
@@ -1081,20 +761,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(steel_beam_lateral_parameters(&ctx), None);
-    }
-
-    /// 部分補剛区間では、全長区間と同じ端部モーメントを与えても pλb=0.3 とする。
-    #[test]
-    fn test_p_lambda_b_partial_lb_is_0_3_independent_of_end_moments() {
-        let ctx = DesignCtx {
-            end_moments_z: Some((100.0, -50.0)),
-            ..Default::default()
-        };
-        let full = steel_p_lambda_b(&ctx, false);
-        let partial = steel_p_lambda_b(&ctx, true);
-        assert!((full - 0.75).abs() < 1e-9, "full={}", full);
-        assert!((partial - 0.3).abs() < 1e-9, "partial={}", partial);
-        assert_eq!(steel_c_factor(&ctx, true), 1.0);
     }
 
     /// 梁検定 detail 末尾に必要横補剛数が出力されることを確認する。

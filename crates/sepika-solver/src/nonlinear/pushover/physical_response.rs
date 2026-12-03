@@ -22,7 +22,7 @@ pub(crate) fn fixed_dofs(model: &Model, dofmap: &DofMap) -> Arc<[[bool; 6]]> {
 }
 
 pub(crate) struct PhysicalStep {
-    pub(super) element_nodal: Vec<Vec<(usize, [f64; 6])>>,
+    pub(crate) element_nodal: Vec<Vec<(usize, [f64; 6])>>,
     pub(super) support: Vec<[f64; 6]>,
     pub(super) fixed_dofs: Arc<[[bool; 6]]>,
     pub(super) source: LoadCase,
@@ -190,11 +190,15 @@ impl PhysicalStep {
     }
 
     pub(super) fn support_above(&self, model: &Model, z: f64, d: usize) -> f64 {
-        model
-            .nodes
+        self.support_on(d, |node| model.nodes[node].coord[2] > z)
+    }
+
+    pub(crate) fn support_on(&self, axis: usize, contains: impl Fn(usize) -> bool) -> f64 {
+        self.support
             .iter()
-            .filter(|n| n.coord[2] > z)
-            .map(|n| self.support[n.id.index()][d])
+            .enumerate()
+            .filter(|(node, _)| contains(*node))
+            .map(|(_, force)| force[axis])
             .sum()
     }
 }

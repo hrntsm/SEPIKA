@@ -57,7 +57,6 @@ pub(crate) fn collect_joint_checks_impl(
             &wall::WallCheckContext::new(model, term, None),
             member_forces,
             member_forces,
-            &members,
             &mut out,
         );
     }
@@ -134,7 +133,6 @@ fn member_infos<'a>(
         let sec = model.element_section(elem);
         let mat = model.element_material(elem);
         let rebar_mat = model.element_rebar_material(elem);
-        let shear_mat = model.element_shear_rebar_material(elem);
         let (Some(sec), Some(mat)) = (sec, mat) else {
             continue;
         };
@@ -150,7 +148,6 @@ fn member_infos<'a>(
             sec,
             mat,
             rebar_mat,
-            shear_mat,
             forces,
             member_kind,
             length,
@@ -177,6 +174,7 @@ pub fn collect_wall_design_checks(
             index,
             case,
             load_terms,
+            safety: None,
         },
     )
 }
@@ -187,6 +185,40 @@ pub(crate) struct WallDesignInputs<'a> {
     pub index: Option<&'a sepika_core::wall_expand::WallExpansionIndex>,
     pub case: &'a str,
     pub load_terms: Option<&'a [(sepika_core::ids::LoadCaseId, f64)]>,
+    pub safety: Option<Result<wall::WallSafetyReference<'a>, &'a str>>,
+}
+
+pub fn collect_wall_safety_checks(
+    model: &Model,
+    member_forces: &[(ElemId, sepika_element::frame::beam::MemberForces)],
+    index: Option<&sepika_core::wall_expand::WallExpansionIndex>,
+    case: &str,
+    load_terms: Option<&[(sepika_core::ids::LoadCaseId, f64)]>,
+    settings: crate::wall_check::WallSafetySettings,
+    gravity: Result<&[(ElemId, sepika_element::frame::beam::MemberForces)], &str>,
+) -> Vec<crate::wall_check::WallCheck> {
+    let response: Vec<_> = member_forces
+        .iter()
+        .map(|(id, f)| (*id, f.at.as_slice()))
+        .collect();
+    let safety = settings.confirmed().and_then(|(route, factor)| {
+        gravity.map(|forces| wall::WallSafetyReference {
+            forces,
+            route,
+            factor,
+        })
+    });
+    collect_wall_design_checks_for_case(
+        model,
+        &response,
+        WallDesignInputs {
+            term: LoadTerm::Short,
+            index,
+            case,
+            load_terms,
+            safety: Some(safety),
+        },
+    )
 }
 
 pub(crate) fn collect_wall_design_checks_for_case(
@@ -194,8 +226,7 @@ pub(crate) fn collect_wall_design_checks_for_case(
     member_forces: &[(ElemId, ForcesAt<'_>)],
     inputs: WallDesignInputs<'_>,
 ) -> Vec<crate::wall_check::WallCheck> {
-    let members = member_infos(model, member_forces);
-    wall::collect_wall_design_checks(model, member_forces, &members, inputs)
+    wall::collect_wall_design_checks(model, member_forces, inputs)
 }
 
 pub(crate) use steel_panel::validate_steel_panel_inputs;

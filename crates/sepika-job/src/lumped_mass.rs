@@ -635,6 +635,7 @@ mod tests {
                 qz.iter().map(|(_, q)| *q).collect(),
             ]),
             story_rigidity: Vec::new(),
+            wall_shares: Vec::new(),
             disp: vec![[0.0; 6]; n_nodes],
             member_forces: qz
                 .iter()
@@ -669,6 +670,7 @@ mod tests {
                 qy.iter().map(|(_, q)| *q).collect(),
             ]),
             story_rigidity: Vec::new(),
+            wall_shares: Vec::new(),
             disp: vec![[0.0; 6]; n_nodes],
             member_forces: qy
                 .iter()

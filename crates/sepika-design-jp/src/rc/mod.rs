@@ -26,6 +26,7 @@ mod shear_capacity;
 
 pub use beam::{beam_qd1_clear_span, beam_qd1_geometry, BeamQd1Geometry};
 pub use beam_short_shear::RcBeamShortShear;
+pub use beam_short_shear::ShearExtrema as RcBeamShearExtrema;
 pub(crate) mod beam_short_shear;
 pub(crate) use beam::{
     beam_supports_slab, column_transmits_bending, frame_end_positions, restrains_direction,

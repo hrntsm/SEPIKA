@@ -26,7 +26,7 @@ mod shear_contract_tests;
 mod torsion_contract_tests;
 
 pub(crate) use section::column_span_parameters;
-pub use section::{resolve_lb, steel_fb_h_asd2019};
+pub use section::steel_fb_h_asd2019;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ShapeCategory {
@@ -698,11 +698,7 @@ pub enum SteelBeamMomentDiagram {
     /// 単調または内部最大を確認できていない。
     #[default]
     Unverified,
-    /// 中間横補剛の位置または区間分布を確認できていない。
-    UnverifiedBracing,
 }
-
-pub(crate) use beam::beam_lateral_buckling_length;
 
 impl DesignCheck for SteelDesign {
     fn check(

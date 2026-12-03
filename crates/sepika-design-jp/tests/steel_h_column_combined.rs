@@ -1242,7 +1242,6 @@ fn column_context(model: &Model, term: LoadTerm) -> DesignCtx {
             column_lateral_buckling_end_supports: None,
             lk_y_direct: None,
             lk_z_direct: None,
-            c_direct: None,
         }),
         ..Default::default()
     }

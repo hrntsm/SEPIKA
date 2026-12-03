@@ -653,6 +653,39 @@ impl EditCommand for SetPostGravityEndShares {
     }
 }
 
+/// 小梁の支持端の取付きを大梁の横補剛から除外する端を指定する。
+pub struct SetSecondaryBeamLateralBracingExclusions {
+    pub member: SecondaryMemberId,
+    pub excluded: [bool; 2],
+}
+
+impl EditCommand for SetSecondaryBeamLateralBracingExclusions {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let Some(beam) = find_secondary_mut(model, self.member)
+            .filter(|member| member.kind == SecondaryMemberKind::Beam)
+        else {
+            return Box::new(Noop);
+        };
+        let old = beam.lateral_bracing_exclusions.unwrap_or_default();
+        if old == self.excluded {
+            return Box::new(Noop);
+        }
+        beam.lateral_bracing_exclusions = self
+            .excluded
+            .iter()
+            .any(|&exclude| exclude)
+            .then_some(self.excluded);
+        Box::new(Self {
+            member: self.member,
+            excluded: old,
+        })
+    }
+
+    fn label(&self) -> &str {
+        "小梁支持端の横補剛変更"
+    }
+}
+
 /// 二次部材（小梁・間柱）の端部支持条件を変更する。
 ///
 /// 安定 ID で対象を探し、床領域内・壁領域内・未割当のいずれにあっても設定する。
@@ -723,6 +756,7 @@ impl EditCommand for SetSecondaryMemberEndSupport {
             id: self.member,
             end_offsets_mm: sm.end_offsets_mm,
             gravity_end_shares: sm.gravity_end_shares,
+            lateral_bracing_exclusions: sm.lateral_bracing_exclusions,
             kind,
             ends,
             section: sm.section,
@@ -878,6 +912,7 @@ impl EditCommand for PlaceSecondaryMember {
             id: SecondaryMemberId(u32::MAX),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             kind: self.kind,
             ends: self.ends,
             section: self.section,
@@ -971,6 +1006,7 @@ impl EditCommand for SetSecondaryMemberEnds {
             display_local_axis: sm.display_local_axis,
             end_offsets_mm: sm.end_offsets_mm,
             gravity_end_shares: sm.gravity_end_shares,
+            lateral_bracing_exclusions: sm.lateral_bracing_exclusions,
             kind: sm.kind,
             ends: self.ends,
             section: sm.section,
@@ -1097,6 +1133,7 @@ fn apply_secondary_action(model: &mut Model, action: &SecondaryAction) -> bool {
                 id: *id,
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 gravity_end_shares: None,
+                lateral_bracing_exclusions: None,
                 kind: *kind,
                 ends: *ends,
                 section: *section,
@@ -1145,6 +1182,7 @@ fn apply_secondary_action(model: &mut Model, action: &SecondaryAction) -> bool {
                 sm.end_offsets_mm = member.end_offsets_mm;
                 sm.display_local_axis = member.display_local_axis;
                 sm.gravity_end_shares = member.gravity_end_shares;
+                sm.lateral_bracing_exclusions = member.lateral_bracing_exclusions;
                 true
             }
             None => false,

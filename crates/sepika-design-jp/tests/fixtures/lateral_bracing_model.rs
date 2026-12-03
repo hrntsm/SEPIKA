@@ -98,7 +98,6 @@ pub fn frame(split: bool) -> Model {
             lateral_brace_count: None,
             lk_y_direct: Some(20_000.0),
             lk_z_direct: Some(20_000.0),
-            c_direct: None,
             column_lateral_buckling_end_supports: None,
         })
         .collect();

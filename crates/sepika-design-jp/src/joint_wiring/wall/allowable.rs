@@ -1,0 +1,578 @@
+use super::{wall_rebar_strength, ForcesAt, WallCheckContext};
+use crate::rc::wall::{rc_wall_shear_check, RcWallInput, WallSideColumn};
+use crate::{CheckOutcome, LoadTerm};
+use sepika_core::geom::vec3::{dot, local_frame_axes, sub, unit};
+use sepika_core::model::{
+    ElementData, Model, SupportMemberId, WallElementGeometry, WallSideColumnBinding,
+};
+use sepika_core::section_shape::SectionShape;
+
+pub(super) fn check(
+    context: &WallCheckContext<'_>,
+    wall: &ElementData,
+    geometry: &WallElementGeometry,
+    bindings: &[&WallSideColumnBinding],
+    forces: ForcesAt<'_>,
+) -> CheckOutcome {
+    match evaluate(context, wall, geometry, bindings, forces) {
+        Ok(outcome @ CheckOutcome::Checked(_)) => outcome,
+        Ok(CheckOutcome::Skipped { reason }) | Err(reason) => CheckOutcome::Skipped {
+            reason: format!("耐震壁 ID {}: {reason}", wall.id.0),
+        },
+    }
+}
+
+fn evaluate(
+    context: &WallCheckContext<'_>,
+    wall: &ElementData,
+    g: &WallElementGeometry,
+    bindings: &[&WallSideColumnBinding],
+    forces: ForcesAt<'_>,
+) -> Result<CheckOutcome, String> {
+    let gravity = context.safety.transpose().map_err(str::to_string)?;
+    let model = context.model;
+    let SectionShape::RcWall {
+        thickness,
+        pwh_ratio,
+        pwv_ratio,
+        ..
+    } = model.element_section(wall).unwrap().shape.as_ref().unwrap()
+    else {
+        return Err("RC壁断面が必要です".into());
+    };
+    let material = model.element_material(wall).unwrap();
+    let fc = material.fc.unwrap();
+    let long_term = context.term == LoadTerm::Long;
+    let wall_axis = g.ex_bottom;
+    let side_index = context.side_columns.get().expect("解決済みの側柱接続");
+    for binding in bindings {
+        if side_index
+            .replacement_bindings(binding.column)
+            .is_ok_and(|sides| sides.len() > 1)
+        {
+            return Err(format!(
+                "側柱 ID {} を複数の耐震壁が共有し、許容せん断力の分担を確定できません",
+                binding.column.0
+            ));
+        }
+    }
+    let side_elements: Vec<_> = bindings
+        .iter()
+        .map(|binding| {
+            model
+                .element(binding.column)
+                .ok_or_else(|| format!("側柱 ID {} が不足しています", binding.column.0))
+        })
+        .collect::<Result<_, _>>()?;
+    if side_elements
+        .iter()
+        .any(|c| c.end_offsets_mm != [[0.0; 3]; 2])
+    {
+        return Err("側柱の実材軸と壁縁の対応が確認できない偏心壁は未対応です".into());
+    }
+    for column in &side_elements {
+        let a = model
+            .node(column.nodes[0])
+            .ok_or("側柱i端の節点不足")?
+            .coord;
+        let b = model
+            .node(column.nodes[1])
+            .ok_or("側柱j端の節点不足")?
+            .coord;
+        let [dx, dy, dz] = sub(b, a);
+        let horizontal = dx.hypot(dy);
+        if !horizontal.is_finite() || !dz.is_finite() || dz == 0.0 || horizontal > 1e-8 * dz.abs() {
+            return Err(format!(
+                "傾斜する側柱 ID {} の水平切断面寸法は未対応です",
+                column.id.0
+            ));
+        }
+    }
+    let mut column_outer = 0.0;
+    let mut column_inner = 0.0;
+    let mut geometry_issue = None;
+    for (binding, column) in bindings.iter().zip(&side_elements) {
+        match column_range(model, column, wall_axis) {
+            Ok([min, max]) => {
+                let (outer, inner) = if binding.side == 0 {
+                    (-min, max)
+                } else {
+                    (max, -min)
+                };
+                column_outer += outer;
+                column_inner += inner;
+            }
+            Err(reason) => geometry_issue = Some(reason),
+        }
+    }
+    if geometry_issue.is_some() && side_elements.len() != 2 {
+        return Err("全せいが未確定で、代用できる両側の柱心間距離も不足しています".into());
+    }
+    let (ps, w_ft, side_columns, mut q2_issue) = if long_term {
+        (0.0, 0.0, Vec::new(), None)
+    } else {
+        match reinforcement(
+            model,
+            wall,
+            &side_elements,
+            wall_axis,
+            *pwh_ratio,
+            *pwv_ratio,
+        ) {
+            Ok((ratio, stress, columns)) => (ratio, stress, columns, None),
+            Err(reason) => (0.0, 0.0, Vec::new(), Some(reason)),
+        }
+    };
+    if let Some(reason) = &geometry_issue {
+        q2_issue = Some(format!("壁板内法長さが未確定です（{reason}）"));
+    }
+    let required_ratio = gravity.map_or(0.0025, |source| source.route.minimum_wall_rebar_ratio());
+    let ratio_confirmed = [*pwh_ratio, *pwv_ratio]
+        .iter()
+        .all(|ratio| ratio.is_some_and(|p| p.is_finite() && p >= required_ratio));
+    if gravity.is_some() && !ratio_confirmed {
+        return Err(format!(
+            "壁の縦筋比と横筋比が下限 {required_ratio:.4} 以上か確認できません"
+        ));
+    }
+
+    let opening = sepika_core::model::rc_wall_opening_assessment(wall, model)
+        .map_err(|reason| reason.to_string())?;
+    let trapezoid = (g.lw_top - g.lw_bottom).abs() > 1e-8 * g.lw_bottom.max(g.lw_top);
+    let top_a = model.node(g.top[0]).unwrap().coord;
+    let top_b = model.node(g.top[1]).unwrap().coord;
+    let Some(top_axis) = unit(sub(top_b, top_a)) else {
+        return Err("上辺方向を確認できません".into());
+    };
+    let normal = sepika_core::geom::vec3::cross(wall_axis, [0.0, 0.0, 1.0]);
+    if wall_axis[2].abs() > 1e-8
+        || dot(wall_axis, top_axis) < 1.0 - 1e-8
+        || dot(normal, sub(g.top_center, g.bottom_center)).abs() > 1e-8 * g.h
+    {
+        return Err("上下辺が水平・平行で同一鉛直面内にある壁のみ対応します".into());
+    }
+    if trapezoid && opening.is_some() {
+        return Err("開口がある台形壁は区間内の支配断面を確認できません".into());
+    }
+    let opening_reduction = if let Some(assessment) = opening {
+        let s = assessment.standard;
+        let r1 = 1.0 - 1.1 * s.opening_width_mm / s.wall_length_mm;
+        let r3 = opening_height_reduction(context, wall, g, s.opening_height_mm)?;
+        r1.min(assessment.r2()).min(r3)
+    } else {
+        1.0
+    };
+    let cases = context.reference_cases()?;
+    if cases.iter().flat_map(|c| &c.member).any(|load| {
+        load.elem == wall.id
+            || (side_elements.iter().any(|col| col.id == load.elem)
+                && load.dir.iter().take(2).any(|component| *component != 0.0))
+    }) {
+        return Err(
+            "壁または側柱に部材荷重があり、同じ壁断面の面内せん断力を確認できません".into(),
+        );
+    }
+    let axes = local_frame_axes(g.bottom_center, g.top_center, wall_axis)?;
+    let total = end_shears(forces, axes, wall_axis, trapezoid || gravity.is_some())?;
+    let gravity_forces = gravity
+        .map(|source| {
+            let response = source
+                .forces
+                .iter()
+                .find(|(id, _)| *id == wall.id)
+                .ok_or("壁の対応する長期応答不足")?;
+            end_shears(&response.1.at, axes, wall_axis, true)
+        })
+        .transpose()?;
+    let mut results = Vec::new();
+    for (end, center_depth) in [g.lw_bottom, g.lw_top].into_iter().enumerate() {
+        let l = center_depth + column_outer;
+        let l_clear = center_depth - column_inner;
+        if l_clear <= 0.0 && geometry_issue.is_none() {
+            return Err("側柱の範囲が重なり、壁板内法長さが正となりません".into());
+        }
+        let ql = gravity_forces.map(|values| values[end]);
+        let q = ql.zip(gravity).map_or(total[end], |(ql, source)| {
+            ql + source.factor * (total[end] - ql)
+        });
+        let inp = RcWallInput {
+            t: *thickness,
+            l: geometry_issue.as_ref().map_or(l, |_| center_depth),
+            l_clear: if geometry_issue.is_some() {
+                0.0
+            } else {
+                l_clear
+            },
+            fc,
+            concrete_class: material.concrete_class,
+            ps,
+            w_ft,
+            side_columns: side_columns.clone(),
+            opening_reduction,
+            q_design: q,
+            long_term,
+        };
+        let mut result = rc_wall_shear_check(&inp, gravity.is_some(), q2_issue.as_deref());
+        if !long_term
+            && gravity.is_none()
+            && q2_issue.is_some()
+            && matches!(&result, CheckOutcome::Checked(_))
+        {
+            let applicability = if !ratio_confirmed {
+                Err("壁の横筋比・縦筋比の下限 0.0025 を確認できません".into())
+            } else {
+                verify_concrete_only_applicability(model, g, *thickness)
+            };
+            if let Err(reason) = applicability {
+                result = CheckOutcome::Skipped {
+                    reason: format!(
+                        "Q1による適合の適用条件が未確認です（{reason}。Q2未算定: {}）",
+                        q2_issue.as_deref().unwrap()
+                    ),
+                };
+            }
+        }
+        let location = ["下端", "上端"][end];
+        let mut detail = format!(
+            "{location} (Z={:.1} mm)",
+            [g.bottom_center[2], g.top_center[2]][end]
+        );
+        if let Some(reason) = &geometry_issue {
+            detail.push_str(&format!(
+                "、柱心間距離 {:.1} mmを全せいへ代用（{reason}）",
+                inp.l
+            ));
+        }
+        if let Some(assessment) = opening {
+            detail.push_str(&format!("、{}", assessment.description()));
+        }
+        if let Some((ql, source)) = ql.zip(gravity) {
+            let qe = total[end] - ql;
+            detail.push_str(&format!(
+                "、{}、QL={ql:.1} N、QE={qe:.1} N、n={:.3}、QD=QL+nQE",
+                source.route.label(),
+                source.factor,
+            ));
+        }
+        match &mut result {
+            CheckOutcome::Checked(row) => row.detail = detail,
+            CheckOutcome::Skipped { reason } => reason.insert_str(0, &format!("{detail}: ")),
+        }
+        results.push(result);
+    }
+    Ok(results
+        .into_iter()
+        .max_by(|a, b| outcome_rank(a).total_cmp(&outcome_rank(b)))
+        .expect("上下端の検定"))
+}
+
+fn outcome_rank(outcome: &CheckOutcome) -> f64 {
+    match outcome {
+        CheckOutcome::Checked(row) if row.ratio() > 1.0 => 2.0 + row.ratio(),
+        CheckOutcome::Checked(row) => row.ratio(),
+        CheckOutcome::Skipped { .. } => 2.0,
+    }
+}
+
+fn end_shears(
+    forces: ForcesAt<'_>,
+    axes: [[f64; 3]; 3],
+    wall_axis: [f64; 3],
+    require_both_ends: bool,
+) -> Result<[f64; 2], String> {
+    let value = |f: &[f64; 6]| {
+        -dot(axes[0], wall_axis) * f[0]
+            + dot(axes[1], wall_axis) * f[1]
+            + dot(axes[2], wall_axis) * f[2]
+    };
+    let ends = [0.0, 1.0].map(|x| {
+        forces
+            .iter()
+            .find(|(pos, _)| *pos == x)
+            .map(|(_, f)| value(f))
+    });
+    let q1 = ends[0]
+        .or(ends[1])
+        .filter(|v| v.is_finite())
+        .ok_or("壁端部の符号付き面内せん断応答不足")?;
+    let q2 = ends[1]
+        .or(ends[0])
+        .filter(|v| v.is_finite())
+        .ok_or("壁端部の符号付き面内せん断応答不足")?;
+    if require_both_ends && ends.iter().any(Option::is_none) {
+        return Err("上下端の応答不足により同じ断面の検定結果を確認できません".into());
+    }
+    let scale = q1.abs().max(q2.abs()).max(1.0);
+    if forces.iter().any(|(_, f)| {
+        let projected = value(f);
+        !projected.is_finite() || (projected - q1).abs() > 1e-7 * scale
+    }) {
+        return Err("上下端と部材内の面内せん断力が一定でなく、支配断面を確認できません".into());
+    }
+    Ok([q1, q2])
+}
+
+fn verify_concrete_only_applicability(
+    model: &Model,
+    g: &WallElementGeometry,
+    thickness: f64,
+) -> Result<(), String> {
+    let bottom = frame_girder(model, g.bottom)?;
+    let top = frame_girder(model, g.top)?;
+    let bottom_xy = [g.bottom_center[0], g.bottom_center[1]];
+    let top_xy = [g.top_center[0], g.top_center[1]];
+    let lower = bottom
+        .vertical_range(bottom_xy)?
+        .ok_or("下枠梁上端の高さ不足")?[1];
+    let upper = top.vertical_range(top_xy)?.ok_or("上枠梁下端の高さ不足")?[0];
+    let clear_height = upper - lower;
+    if !clear_height.is_finite() || clear_height <= 0.0 {
+        return Err("壁板の内法高さが有限の正値として確定できません".into());
+    }
+    let minimum = 120.0_f64.max(clear_height / 30.0);
+    if thickness < minimum {
+        return Err(format!(
+            "壁板内法高さ {clear_height:.1} mm、壁厚 {thickness:.1} mm は19条7(1)の下限 {minimum:.1} mm 未満です"
+        ));
+    }
+    Ok(())
+}
+
+fn frame_girder(
+    model: &Model,
+    nodes: [sepika_core::ids::NodeId; 2],
+) -> Result<sepika_core::model::BeamPlacement, String> {
+    let mut beams = model.elements.iter().filter(|element| {
+        element.kind.is_primary_frame_support()
+            && (element.nodes.as_slice() == nodes
+                || element.nodes.as_slice() == [nodes[1], nodes[0]])
+            && model.element_section(element).is_some_and(|section| {
+                section.frame_use == Some(sepika_core::model::FrameSectionUse::Girder)
+            })
+    });
+    let beam = beams
+        .next()
+        .filter(|_| beams.next().is_none())
+        .ok_or("枠梁の実配置を一意に確認できません")?;
+    model.calculation_beam_placement(SupportMemberId::Primary(beam.id))
+}
+
+fn column_range(
+    model: &Model,
+    column: &ElementData,
+    direction: [f64; 3],
+) -> Result<[f64; 2], String> {
+    let placement = model.calculation_beam_placement(SupportMemberId::Primary(column.id))?;
+    let [from, to] = placement.section_projection_range_mm(direction)?;
+    if from.is_finite() && to.is_finite() && from < 0.0 && to > 0.0 {
+        Ok([from, to])
+    } else {
+        Err(format!(
+            "側柱 ID {} の沿壁方向寸法が未確定です",
+            column.id.0
+        ))
+    }
+}
+
+fn reinforcement(
+    model: &Model,
+    wall: &ElementData,
+    sides: &[&ElementData],
+    axis: [f64; 3],
+    horizontal: Option<f64>,
+    vertical: Option<f64>,
+) -> Result<(f64, f64, Vec<WallSideColumn>), String> {
+    let ratio = |value: Option<f64>, role: &str| {
+        value
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .ok_or_else(|| format!("壁{role}筋比の有限な非負値が不足しています"))
+    };
+    let ps = ratio(horizontal, "横")?.min(2.0 * ratio(vertical, "縦")?);
+    let shear_material = model.element_shear_rebar_material(wall);
+    wall_rebar_strength(shear_material, "横筋")?;
+    let mut columns = Vec::with_capacity(sides.len());
+    for &column in sides {
+        let fail = |reason: &str| format!("側柱 ID {}: {reason}", column.id.0);
+        let placement = model.calculation_beam_placement(SupportMemberId::Primary(column.id))?;
+        use crate::ultimate::rc_props::{rc_bar_props, RcDirection};
+        let direction = match &placement.section_shape {
+            SectionShape::RcColumnRect { .. } => {
+                if dot(axis, placement.axes[1]).abs() >= 1.0 - 1e-9 {
+                    RcDirection::Strong
+                } else if dot(axis, placement.axes[2]).abs() >= 1.0 - 1e-9 {
+                    RcDirection::Weak
+                } else {
+                    return Err(fail("壁面内方向と柱断面主軸が一致しません"));
+                }
+            }
+            SectionShape::RcColumnCircle { .. } => RcDirection::Strong,
+            _ => return Err(fail("側柱の断面と配筋を確認できません")),
+        };
+        let props = rc_bar_props(&placement.section_shape, direction, false)
+            .filter(|props| props.n_tension > 0)
+            .ok_or_else(|| {
+                fail("面内方向の主筋配筋が不足または不正で、有効せい d を確認できません")
+            })?;
+        let (b, d_eff, pw) = (props.b_dir, props.d_eff, props.pw);
+        if ![b, d_eff, pw].iter().all(|v| v.is_finite() && *v > 0.0) {
+            return Err(fail("幅・有効せい・帯筋比の有限な正値が不足しています"));
+        }
+        let hoops = model.element_shear_rebar_material(column);
+        wall_rebar_strength(hoops, "側柱帯筋").map_err(|reason| fail(&reason))?;
+        let concrete = model
+            .element_material(column)
+            .ok_or_else(|| fail("コンクリート材料が未割当です"))?;
+        let fc = concrete
+            .fc
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .ok_or_else(|| fail("コンクリート強度 Fc が不足しています"))?;
+        columns.push(WallSideColumn {
+            b,
+            d_eff,
+            pw,
+            w_ft: crate::rc::rebar_allowable_shear(&hoops.unwrap().name, false),
+            fs: crate::rc::concrete_allowable_shear_class(fc, concrete.concrete_class, false),
+        });
+    }
+    let w_ft = crate::rc::rebar_allowable_shear(&shear_material.unwrap().name, false);
+    Ok((ps, w_ft, columns))
+}
+
+fn opening_height_reduction(
+    context: &WallCheckContext<'_>,
+    wall: &ElementData,
+    g: &WallElementGeometry,
+    opening_height_mm: f64,
+) -> Result<f64, String> {
+    use sepika_core::model::{
+        rc_wall_opening_assessment, wall_element_geometry, wall_is_seismic, ElementKind,
+    };
+    let model = context.model;
+    let mut top_edge = g.top;
+    let mut top_center = g.top_center;
+    let mut sum_opening_height = opening_height_mm;
+    let axis = g.ex_bottom;
+    let normal = sepika_core::geom::vec3::cross(axis, [0.0, 0.0, 1.0]);
+    let tol = sepika_core::model::DIAPHRAGM_LEVEL_TOL_MM;
+    loop {
+        let [left, right] = top_edge.map(|node| dot(model.node(node).unwrap().coord, axis));
+        let mut upper_walls = model.elements.iter().filter_map(|other| {
+            if other.id == wall.id || other.kind != ElementKind::Wall {
+                return None;
+            }
+            let upper = wall_element_geometry(other, model)?;
+            if (upper.bottom_center[2] - top_center[2]).abs() > tol
+                || dot(normal, sub(upper.bottom_center, top_center)).abs() > tol
+                || dot(axis, upper.ex_bottom).abs() < 1.0 - 1e-8
+            {
+                return None;
+            }
+            let [a, b] = upper
+                .bottom
+                .map(|node| dot(model.node(node).unwrap().coord, axis));
+            (left.min(right).max(a.min(b)) < left.max(right).min(a.max(b)) - tol)
+                .then_some((other, upper))
+        });
+        let Some((other, upper)) = upper_walls.next() else {
+            break;
+        };
+        if upper_walls.next().is_some()
+            || (upper.bottom != top_edge && upper.bottom != [top_edge[1], top_edge[0]])
+        {
+            return Err("上階の壁との連続範囲を一意に確認できません".into());
+        }
+        if !wall_is_seismic(other, model) {
+            break;
+        }
+        if let Some(assessment) =
+            rc_wall_opening_assessment(other, model).map_err(|issue| issue.to_string())?
+        {
+            sum_opening_height += assessment.standard.opening_height_mm;
+        }
+        if upper.top_center[2] <= top_center[2] + tol {
+            return Err("連層壁の上下階の順序を確認できません".into());
+        }
+        top_edge = upper.top;
+        top_center = upper.top_center;
+    }
+    let bottom = frame_girder(model, g.bottom)?;
+    let top = frame_girder(model, top_edge)?;
+    let bottom_xy = [g.bottom_center[0], g.bottom_center[1]];
+    let top_xy = [top_center[0], top_center[1]];
+    let bottom_range = bottom
+        .vertical_range(bottom_xy)?
+        .ok_or("下枠梁の上下端寸法不足")?;
+    let top_range = top
+        .vertical_range(top_xy)?
+        .ok_or("上枠梁の上下端寸法不足")?;
+    let base = model
+        .stories
+        .first()
+        .and_then(|story| story.sl_mm())
+        .ok_or("最下階のSLが未確定のため、下枠梁の高さ基準を確認できません")?;
+    use sepika_core::dof::Dof;
+    use sepika_core::model::FrameSectionUse;
+    let has_support = |id, dof: Dof| {
+        let node = model.node(id).expect("解決済みの壁下端");
+        node.restraint.is_fixed(dof)
+            || node.support_spring.is_some_and(|spring| {
+                let stiffness = spring[dof as usize];
+                stiffness.is_finite() && stiffness > 0.0
+            })
+    };
+    let vertical_support = g.bottom.map(|id| has_support(id, Dof::Uz));
+    let horizontal_support = g.bottom.map(|id| {
+        (g.ex_bottom[0].abs() > 1e-8 && has_support(id, Dof::Ux))
+            || (g.ex_bottom[1].abs() > 1e-8 && has_support(id, Dof::Uy))
+    });
+    let column_continues_below = g.bottom.map(|id| {
+        model.elements.iter().any(|element| {
+            if !element.kind.is_primary_frame_support()
+                || model
+                    .element_section(element)
+                    .and_then(|section| section.frame_use)
+                    != Some(FrameSectionUse::Column)
+            {
+                return false;
+            }
+            let [a, b] = element.nodes.as_slice() else {
+                return false;
+            };
+            let other = if *a == id {
+                *b
+            } else if *b == id {
+                *a
+            } else {
+                return false;
+            };
+            model
+                .node(other)
+                .is_some_and(|node| node.coord[2] < g.bottom_center[2] - tol)
+        })
+    });
+    let at_structure_base =
+        (g.bottom_center[2] - base).abs() <= tol && (model.base_elevation() - base).abs() <= tol;
+    let is_base = if column_continues_below == [false; 2]
+        && (at_structure_base
+            || (vertical_support == [true; 2] && horizontal_support.contains(&true)))
+    {
+        true
+    } else if column_continues_below == [true; 2]
+        && vertical_support == [false; 2]
+        && horizontal_support == [false; 2]
+    {
+        false
+    } else {
+        return Err("下枠梁が基礎梁か上階梁か、節点支持と下階柱の連続から確認できません".into());
+    };
+    let lower = if is_base {
+        bottom_range[1]
+    } else {
+        bottom_range[0]
+    };
+    let height = top_range[1] - lower;
+    if !height.is_finite() || height <= 0.0 || sum_opening_height >= height {
+        return Err("高さ低減に用いる上下枠の総高さまたは開口高さを確認できません".into());
+    }
+    Ok(1.0 - sum_opening_height / height)
+}

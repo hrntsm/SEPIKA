@@ -367,14 +367,14 @@ pub struct DesignCtx {
     pub kind: MemberKind,
     /// 実材軸長 `[mm]`。
     pub length: f64,
-    /// 節点座標間距離 [mm]。単独検定で未指定なら、座屈長さ・横座屈長さの既定値の基準には `length` を用いる。
+    /// 節点座標間距離 [mm]。単独検定で未指定なら、座屈長さ・柱の横座屈長さの基準には `length` を用いる。
     pub node_span_mm: Option<f64>,
     /// 一般H形鋼柱の横座屈長さ [mm] または現行条件で算定できない理由。未指定時は節点間距離。
     pub column_lateral_buckling_length: Option<Result<f64, &'static str>>,
     /// フェース控除後の内法長 `[mm]`。
     /// None のときは [`Self::length`]（幾何長）で代替する。
     pub clear_length: Option<f64>,
-    /// 横座屈長さ lb [mm] の直接値。H形鋼大梁ではこの値、位置別直接入力、等間隔横補剛による値、節点間距離の順に採用する。
+    /// H形鋼大梁の確認済み補剛区間の長さ [mm]。単一補剛区間の単独検定で省略するときは `length`。
     pub lb: Option<f64>,
     /// 強軸まわり座屈長さ lk_y `[mm]`（断面二次半径 i_y=√(Iy/A) と対）。
     pub lk_y: Option<f64>,
@@ -386,6 +386,12 @@ pub struct DesignCtx {
     pub shear_span: Option<(f64, f64)>,
     /// 短期RC梁の許容せん断力に用いる、解析と照合した部材内断面力。
     pub rc_beam_short_shear: Option<rc::RcBeamShortShear>,
+    /// 長期RC梁の許容せん断力に用いる、解析と照合した部材内断面力。
+    pub rc_beam_long_shear: Option<Result<rc::RcBeamShearExtrema, String>>,
+    /// 長期のせん断ひび割れを許容する梁では true。
+    pub rc_beam_allows_long_shear_cracking: bool,
+    /// 地震時の安全確保で同じ荷重状態の重力参照を確定できなければ true。
+    pub rc_beam_missing_seismic_gravity: bool,
     /// せん断スパン比の弱軸曲げ方向代表値 `(|My|max, 対応する |Qz|)`。
     /// 柱の二方向せん断検定で qz 方向の α に用いる（加力方向ごとに
     /// せん断スパン比を評価する規定）。None の場合は当該評価位置の
@@ -442,6 +448,9 @@ impl Default for DesignCtx {
             lk_z: None,
             shear_span: None,
             rc_beam_short_shear: None,
+            rc_beam_long_shear: None,
+            rc_beam_allows_long_shear_cracking: false,
+            rc_beam_missing_seismic_gravity: false,
             shear_span_y: None,
             rc_damage_control: true,
             bond_method: BondMethod::default(),

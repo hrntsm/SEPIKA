@@ -635,6 +635,11 @@ impl App {
                 ),
             );
         }
+        if let Err(reason) =
+            sepika_solver::statics::analysis::validate_standard_seismic_diaphragms(&self.core.model)
+        {
+            return (None, Some(reason.to_string()));
+        }
         let t = match self.design_seismic_period() {
             Ok(t) => t,
             Err(msg) => return (None, Some(msg)),

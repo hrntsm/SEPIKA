@@ -47,6 +47,9 @@ pub struct SecondaryMember {
     /// 鉛直材の重力荷重を両端へ渡す負担率（[`SecondaryMemberEnds`] の端の順）。既定の `None` は未指定。
     #[serde(default)]
     pub gravity_end_shares: Option<[f64; 2]>,
+    /// 小梁の各支持端の取付きを大梁の横補剛から除外するか。未指定は両端を候補にする。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lateral_bracing_exclusions: Option<[bool; 2]>,
     pub kind: SecondaryMemberKind,
     /// 両端の支持部材への取付き位置（片持ちは支持端と自由端ベクトル）。
     pub ends: SecondaryMemberEnds,
@@ -78,6 +81,7 @@ impl Default for SecondaryMember {
             end_offsets_mm: [[0.0; 3]; 2],
             display_local_axis: None,
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             kind: SecondaryMemberKind::Beam,
             ends: SecondaryMemberEnds::Detached([[0.0; 3]; 2]),
             section: None,
@@ -94,6 +98,9 @@ impl SecondaryMember {
             shares.reverse();
             shares
         });
+        if let Some(exclusions) = &mut self.lateral_bracing_exclusions {
+            exclusions.reverse();
+        }
         if let Some(axis) = &mut self.display_local_axis {
             axis.reverse_width = !axis.reverse_width;
         }
@@ -915,6 +922,7 @@ mod tests {
             section: Some(SectionId(0)),
             end_offsets_mm: [[10.0, 20.0, 30.0], [-40.0, 20.0, 30.0]],
             gravity_end_shares: Some([0.0, 1.0]),
+            lateral_bracing_exclusions: None,
             display_local_axis: Some(SecondaryDisplayAxis {
                 ref_vector: [0.0, 0.0, 1.0],
                 reverse_width: false,
@@ -1004,6 +1012,7 @@ mod tests {
             display_local_axis: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             id: SecondaryMemberId(id),
             kind: SecondaryMemberKind::Beam,
             ends: SecondaryMemberEnds::Detached(coords),
@@ -1082,6 +1091,7 @@ mod tests {
             display_local_axis: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             id: SecondaryMemberId(0),
             kind: SecondaryMemberKind::Post,
             ends: SecondaryMemberEnds::Detached([[0.0, 0.0, 3000.0], [2000.0, 0.0, 3000.0]]),

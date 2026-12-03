@@ -127,16 +127,7 @@ pub(super) fn check(
                     } else {
                         "符号付き曲げが単調".into()
                     };
-                    let ignored_direct = if ctx
-                        .steel_attr
-                        .as_ref()
-                        .is_some_and(|a| a.c_direct.is_some())
-                    {
-                        "。C直接入力は不使用"
-                    } else {
-                        ""
-                    };
-                    format!("{interval}。{distribution}（i端 {i:.6}、j端 {j:.6} kN·m）。C={c:.4}, pλb={p_lambda_b:.4}{ignored_direct}")
+                    format!("{interval}。{distribution}（i端 {i:.6}、j端 {j:.6} kN·m）。C={c:.4}, pλb={p_lambda_b:.4}")
                 }
                 Err(reason) => {
                     span_reason = Some(reason.to_owned());

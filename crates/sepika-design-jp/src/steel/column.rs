@@ -9,7 +9,7 @@ use sepika_core::model::{Material, PropertyBasis, Section};
 use sepika_core::section_shape::SectionShape;
 
 use super::section::{
-    steel_c_factor, steel_fb_h_asd2019, steel_p_lambda_b, steel_warping_constant,
+    steel_fb_h_asd2019, steel_lateral_buckling_c, steel_p_lambda_b, steel_warping_constant,
 };
 use super::{
     nonzero, safe_denom, section_modulus, shape_of, shear_component, strong_axis_h_tension,
@@ -680,7 +680,7 @@ pub(crate) fn column_allowables(
             let e = mat.young;
             let g = mat.shear.unwrap_or(e / (2.0 * (1.0 + mat.poisson)));
             let (c, p_lambda_b) = span_parameters
-                .unwrap_or_else(|| (steel_c_factor(ctx, false), steel_p_lambda_b(ctx, false)));
+                .unwrap_or_else(|| (steel_lateral_buckling_c(ctx), steel_p_lambda_b(ctx, false)));
             if span_parameters.is_some()
                 && [lb_mm, iz, iw, j, e, g, z_strong, f]
                     .into_iter()
@@ -960,7 +960,7 @@ mod tests {
         let e = mat_v.young;
         let g = e / (2.0 * (1.0 + mat_v.poisson));
         let p_lambda_b = steel_p_lambda_b(&ctx, false);
-        let c = steel_c_factor(&ctx, false);
+        let c = steel_lateral_buckling_c(&ctx);
         let fb_expected = steel_fb_h_asd2019(
             f,
             LoadTerm::Long,

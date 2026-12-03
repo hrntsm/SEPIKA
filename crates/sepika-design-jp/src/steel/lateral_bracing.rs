@@ -442,6 +442,15 @@ mod tests {
     #[test]
     fn reference_shared_check_entry_preserves_bending_shear_and_lb() {
         let mut m = model();
+        let case = sepika_core::ids::LoadCaseId(0);
+        m.load_cases.push(sepika_core::model::LoadCase {
+            id: case,
+            name: "節点荷重".into(),
+            kind: sepika_core::model::LoadCaseKind::Dead,
+            origin: Default::default(),
+            nodal: vec![],
+            member: vec![],
+        });
         m.steel_design_attrs
             .push(sepika_core::model::SteelDesignAttr {
                 elem: ElemId(0),
@@ -450,21 +459,23 @@ mod tests {
                 lb_direct: Some((0.0, 0.0, 0.0)),
                 lk_y_direct: None,
                 lk_z_direct: None,
-                c_direct: None,
             });
         let forces = vec![(
             ElemId(0),
             MemberForces {
                 at: vec![
-                    (0.0, [0.0; 6]),
-                    (0.5, [0.0, 1000.0, 0.0, 0.0, 0.0, 1e6]),
-                    (1.0, [0.0; 6]),
+                    (0.0, [0.0, 1000.0, 0.0, 0.0, 0.0, 0.0]),
+                    (0.5, [0.0, 1000.0, 0.0, 0.0, 0.0, 10e6]),
+                    (1.0, [0.0, 1000.0, 0.0, 0.0, 0.0, 20e6]),
                 ],
             },
         )];
-        let report =
-            run_member_design_checks(&m, &forces, &[], &MemberDesignCheckOptions::default())
-                .unwrap();
+        let terms = [(case, 1.0)];
+        let options = MemberDesignCheckOptions {
+            steel_beam_span_load_terms: Some(&terms),
+            ..Default::default()
+        };
+        let report = run_member_design_checks(&m, &forces, &[], &options).unwrap();
         assert_eq!(
             report.lateral_bracing_references,
             vec![(ElemId(0), resolve_lateral_bracing_reference(&m, ElemId(0)))]
@@ -486,9 +497,7 @@ mod tests {
             })
             .collect();
         m.elements[0].end_cond[1] = EndCondition::Pinned;
-        let unavailable_report =
-            run_member_design_checks(&m, &forces, &[], &MemberDesignCheckOptions::default())
-                .unwrap();
+        let unavailable_report = run_member_design_checks(&m, &forces, &[], &options).unwrap();
         for ((_, _, outcome), ratios) in unavailable_report
             .member_checks
             .iter()

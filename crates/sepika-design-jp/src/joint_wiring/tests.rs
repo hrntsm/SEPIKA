@@ -169,22 +169,302 @@ fn wall_check_outcome(model: &Model, forces: ForcesAt<'_>) -> Option<CheckOutcom
 }
 
 #[test]
-fn allowable_shear_uses_width_sum_and_area_for_equivalent_opening() {
+fn trapezoidal_wall_long_term_identifies_narrow_end_using_in_plane_shear() {
+    let mut model = wall_model(None);
+    model.nodes[2].coord[0] = 3500.0;
+    model.nodes[3].coord[0] = 500.0;
+    let forces = [
+        (0.0, [0.0, 430_000.0, 900_000.0, 0.0, 0.0, 0.0]),
+        (0.5, [0.0, 430_000.0, 900_000.0, 0.0, 0.0, 0.0]),
+        (1.0, [0.0, 430_000.0, 900_000.0, 0.0, 0.0, 0.0]),
+    ];
+    let rows = collect_wall_design_checks(
+        &model,
+        &[(ElemId(0), &forces)],
+        LoadTerm::Long,
+        None,
+        "G+P",
+        None,
+    );
+    let CheckOutcome::Checked(result) = &rows[0].outcome else {
+        panic!("無開口の台形壁は上下端で照査できる: {:?}", rows[0]);
+    };
+    assert!(result.detail.contains("上端"), "{result:?}");
+    assert!(result.components[0].detail.contains("l=3000.0 mm"));
+    assert!((result.ratio() - 1.091).abs() < 0.01, "{result:?}");
+
+    let rows = collect_wall_design_checks(
+        &model,
+        &[(ElemId(0), &forces[..2])],
+        LoadTerm::Long,
+        None,
+        "G+P",
+        None,
+    );
+    assert!(
+        matches!(&rows[0].outcome, CheckOutcome::Skipped {reason} if reason.contains("上下端の応答不足"))
+    );
+
+    let mut malformed = forces;
+    malformed[1].1[1] = f64::NAN;
+    let rows = collect_joint_checks(&model, &[(ElemId(0), &malformed)], LoadTerm::Long);
+    assert!(rows.iter().any(|(_, label, outcome)| label == "耐震壁(RC)"
+        && matches!(
+            outcome, CheckOutcome::Skipped {reason} if reason.contains("支配断面")
+        )));
+}
+
+#[test]
+fn damage_control_q1_fallback_requires_wall_thickness_for_clear_height() {
+    let mut model = wall_with_columns_model();
+    model.nodes[2].coord[2] = 6000.0;
+    model.nodes[3].coord[2] = 6000.0;
+    model.sections[0].shear_rebar_material = None;
+    if let Some(SectionShape::RcWall { thickness, .. }) = &mut model.sections[0].shape {
+        *thickness = 120.0;
+    }
+    let forces = [(0.0, [0.0, 100_000.0, 0.0, 0.0, 0.0, 0.0])];
+    assert!(matches!(
+        wall_check_outcome(&model, &forces),
+        Some(CheckOutcome::Skipped { reason })
+            if reason.contains("19条7(1)") && reason.contains("下限 180.0 mm")
+    ));
+}
+
+#[test]
+fn wall_with_mildly_inclined_side_column_requires_horizontal_section_geometry() {
+    let mut model = wall_with_columns_model();
+    model.nodes[2].coord[0] += 100.0;
+    let forces = [(0.0, [0.0, 100_000.0, 0.0, 0.0, 0.0, 0.0]); 1];
+    assert!(matches!(
+        wall_check_outcome(&model, &forces),
+        Some(CheckOutcome::Skipped { reason })
+            if reason.contains("傾斜する側柱 ID 4") && reason.contains("水平切断面")
+    ));
+}
+
+#[test]
+fn wall_side_column_without_main_bars_cannot_supply_q2() {
+    let mut model = wall_with_columns_model();
+    let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut model.sections[1].shape else {
+        panic!("側柱の配筋断面が必要です");
+    };
+    rebar.x.clear();
+    rebar.y.clear();
+    let forces = |q| [(0.0, [0.0, q, 0.0, 0.0, 0.0, 0.0])];
+    let Some(CheckOutcome::Checked(low)) = wall_check_outcome(&model, &forces(100_000.0)) else {
+        panic!("Q1に基づく損傷制御の適合判定が必要です");
+    };
+    assert!(low.components[0].detail.contains("Q1に基づく適合"));
+    assert!(low.components[0].detail.contains("主筋配筋が不足"));
+    assert!(matches!(
+        wall_check_outcome(&model, &forces(2_000_000.0)),
+        Some(CheckOutcome::Skipped { reason }) if reason.contains("有効せい d")
+    ));
+}
+
+#[test]
+fn wall_concrete_uses_outside_dimensions_and_records_centerline_substitution() {
+    let mut model = wall_with_columns_model();
+    model.materials[0].fc = Some(24.0);
+    let forces = [(0.0, [0.0, 560_000.0, 0.0, 0.0, 0.0, 0.0])];
+    let verify = |model: &Model, expected: f64, dimension: &str, substitute| {
+        let rows = collect_wall_design_checks(
+            model,
+            &[(ElemId(0), &forces)],
+            LoadTerm::Long,
+            None,
+            "G+P",
+            None,
+        );
+        let CheckOutcome::Checked(result) = &rows[0].outcome else {
+            panic!("長期許容せん断の検定結果が必要: {:?}", rows[0]);
+        };
+        assert!(
+            result.components[0].detail.contains(dimension),
+            "{result:?}"
+        );
+        assert!((result.ratio() - expected).abs() < 0.005, "{result:?}");
+        assert_eq!(result.detail.contains("柱心間距離"), substitute);
+    };
+    verify(&model, 0.926, "l=4600.0 mm", false);
+    model.sections[1].shape = None;
+    verify(&model, 1.065, "l=4000.0 mm", true);
+}
+
+#[test]
+fn adjacent_walls_with_shared_column_do_not_reuse_its_allowable_capacity() {
+    let mut model = wall_with_columns_model();
+    for (source, id) in [(1, 4), (2, 5)] {
+        let mut node = model.nodes[source].clone();
+        node.id = NodeId(id);
+        node.coord[0] += 4000.0;
+        model.nodes.push(node);
+    }
+    for (source, id, nodes) in [
+        (0, 5, vec![1, 4, 5, 2]),
+        (1, 6, vec![1, 4]),
+        (2, 7, vec![2, 5]),
+        (4, 8, vec![4, 5]),
+    ] {
+        let mut element = model.elements[source].clone();
+        element.id = ElemId(id);
+        element.nodes = nodes.into_iter().map(NodeId).collect();
+        model.elements.push(element);
+    }
+    let forces = [(0.0, [0.0, 100_000.0, 0.0, 0.0, 0.0, 0.0])];
+    let checks = collect_wall_design_checks(
+        &model,
+        &[(ElemId(0), &forces), (ElemId(5), &forces)],
+        LoadTerm::Long,
+        None,
+        "G+P",
+        None,
+    );
+    let allowable: Vec<_> = checks
+        .iter()
+        .filter(|w| w.kind == crate::wall_check::WallCheckKind::AllowableShear)
+        .collect();
+    assert_eq!(allowable.len(), 2);
+    assert!(allowable.iter().all(|w| matches!(
+        &w.outcome, CheckOutcome::Skipped {reason} if reason.contains("側柱 ID 4") && reason.contains("共有")
+    )), "{allowable:?}");
+}
+
+#[test]
+fn wall_safety_uses_same_section_signed_gravity_and_seismic_shear() {
+    use crate::wall_check::{WallCheckKind, WallSafetyRoute, WallSafetySettings};
+    use sepika_element::frame::beam::MemberForces;
+
+    let model = wall_model(None);
+    let response = |q| MemberForces {
+        at: vec![
+            (0.0, [0.0, q, 0.0, 0.0, 0.0, 0.0]),
+            (1.0, [0.0, q, 0.0, 0.0, 0.0, 0.0]),
+        ],
+    };
+    let gravity = [(ElemId(0), response(-40_000.0))];
+    let settings = WallSafetySettings {
+        route: Some(WallSafetyRoute::Route1),
+        factor: None,
+    };
+    for (q, expected) in [(210_000.0, "QD=460000.0 N"), (-290_000.0, "QD=-540000.0 N")] {
+        let rows = collect_wall_safety_checks(
+            &model,
+            &[(ElemId(0), response(q))],
+            None,
+            "G+P±E",
+            None,
+            settings,
+            Ok(&gravity),
+        );
+        assert_eq!(rows[0].kind, WallCheckKind::SafetyShear);
+        let CheckOutcome::Checked(result) = &rows[0].outcome else {
+            panic!("安全性の検定結果が必要: {:?}", rows[0]);
+        };
+        assert!(result.components[0].detail.contains(expected), "{result:?}");
+        assert!(result.detail.contains("QL=-40000.0 N"), "{result:?}");
+    }
+    let rows = collect_wall_safety_checks(
+        &model,
+        &[(ElemId(0), response(210_000.0))],
+        None,
+        "G+P+E",
+        None,
+        settings,
+        Err("対応する長期応答不足"),
+    );
+    assert!(
+        matches!(&rows[0].outcome, CheckOutcome::Skipped {reason} if reason.contains("長期応答不足"))
+    );
+}
+
+#[test]
+fn allowable_shear_uses_rc_standard_opening_projections() {
     let forces = [(0.0, [0.0, 500_000.0, 0.0, 0.0, 0.0, 0.0])];
     let mut model = wall_with_columns_model();
+    model.nodes[0].restraint = Dof6Mask::PINNED;
+    model.nodes[1].restraint = Dof6Mask::PINNED;
     let solid = wall_check_result(&model, &forces).expect("無開口の許容せん断検定");
     model.multi_opening_mode = MultiOpeningMode::Equivalent;
     set_wall_openings(
         &mut model,
         vec![
-            opening_at(600.0, 800.0, 700.0, 500.0),
-            opening_at(400.0, 500.0, 2700.0, 500.0),
+            opening_at(300.0, 800.0, 700.0, 500.0),
+            opening_at(200.0, 500.0, 2700.0, 500.0),
         ],
     );
     let opened = wall_check_result(&model, &forces).expect("等価開口の許容せん断検定");
 
-    // 幅比 1000 / 4000 が支配し、許容せん断力は無開口の 0.75 倍になる。
-    assert!((opened.ratio() * 0.75 - solid.ratio()).abs() < 1e-9);
+    // 当該壁の高さは3000 mm、開口鉛直投影の和は800 mm。高さ項が支配する。
+    let reduction = 1.0 - 800.0 / 3000.0;
+    assert!((opened.ratio() * reduction - solid.ratio()).abs() < 1e-9);
+
+    let mut ambiguous = model.clone();
+    let mut lower_foundation = ambiguous.nodes[0].clone();
+    lower_foundation.id = NodeId(ambiguous.nodes.len() as u32);
+    lower_foundation.coord[2] = -1000.0;
+    lower_foundation.restraint = Dof6Mask::FIXED;
+    ambiguous.nodes.push(lower_foundation);
+    ambiguous.nodes[0].restraint = Dof6Mask::FREE;
+    ambiguous.nodes[1].restraint = Dof6Mask::FREE;
+    assert!(matches!(
+        wall_check_outcome(&ambiguous, &forces),
+        Some(CheckOutcome::Skipped { reason }) if reason.contains("下枠梁が基礎梁か上階梁か")
+    ));
+
+    for node in &mut model.nodes {
+        node.coord[2] += 1000.0;
+    }
+    for story in &mut model.stories {
+        story.elevation = story.elevation.map(|z| z + 1000.0);
+    }
+    model.stories.insert(
+        0,
+        sepika_core::model::Story::new(
+            sepika_core::ids::StoryId(0),
+            "低い側の基礎階".into(),
+            Some(0.0),
+            Some(0.0),
+        ),
+    );
+    for (index, story) in model.stories.iter_mut().enumerate() {
+        story.id = sepika_core::ids::StoryId(index as u32);
+    }
+    let mut lower_foundation = model.nodes[0].clone();
+    lower_foundation.id = NodeId(model.nodes.len() as u32);
+    lower_foundation.coord[2] = 0.0;
+    lower_foundation.restraint = Dof6Mask::FIXED;
+    model.nodes.push(lower_foundation);
+    assert!(model.validate_story_structure_inputs().is_ok());
+    let stepped = wall_check_result(&model, &forces).expect("高低差のある基礎の許容せん断検定");
+    assert!((stepped.ratio() - opened.ratio()).abs() < 1e-9);
+
+    for side in 0..2 {
+        let lower = NodeId(model.nodes.len() as u32);
+        let mut node = model.nodes[side].clone();
+        node.id = lower;
+        node.coord[2] = 0.0;
+        model.nodes.push(node);
+        let mut column = model.elements[3 + side].clone();
+        column.id = ElemId(model.elements.len() as u32);
+        column.nodes = [lower, NodeId(side as u32)].into_iter().collect();
+        model.elements.push(column);
+        model.nodes[side].restraint = Dof6Mask::FREE;
+        model.nodes[side]
+            .restraint
+            .set_fixed(sepika_core::dof::Dof::Ux);
+    }
+    assert!(matches!(
+        wall_check_outcome(&model, &forces),
+        Some(CheckOutcome::Skipped { reason }) if reason.contains("下枠梁が基礎梁か上階梁か")
+    ));
+
+    model.nodes[0].restraint = Dof6Mask::FREE;
+    model.nodes[1].restraint = Dof6Mask::FREE;
+    let ordinary = wall_check_result(&model, &forces).expect("上階梁の許容せん断検定");
+    let reduction = 1.0 - 800.0 / 3600.0;
+    assert!((ordinary.ratio() * reduction - solid.ratio()).abs() < 1e-9);
 }
 
 fn opening_at(width: f64, height: f64, x: f64, z: f64) -> WallOpening {
@@ -210,7 +490,7 @@ fn set_wall_openings(model: &mut Model, openings: Vec<WallOpening>) {
 /// fy を設定すれば検定する。
 #[test]
 fn wall_shear_rebar_fy_missing_is_skipped() {
-    let forces: [(f64, [f64; 6]); 1] = [(0.0, [0.0, 500_000.0, 0.0, 0.0, 0.0, 0.0])];
+    let forces: [(f64, [f64; 6]); 1] = [(0.0, [0.0, 2_000_000.0, 0.0, 0.0, 0.0, 0.0])];
 
     let mut model = wall_model(None);
     model.materials[1].name = "SR235".into();
@@ -256,7 +536,7 @@ fn wall_with_column_face_slit_is_not_checked() {
 /// 結果を出さない）。
 #[test]
 fn wall_with_unsupported_shear_rebar_grade_is_skipped_with_reason() {
-    let forces: [(f64, [f64; 6]); 1] = [(0.0, [0.0, 500_000.0, 0.0, 0.0, 0.0, 0.0])];
+    let forces: [(f64, [f64; 6]); 1] = [(0.0, [0.0, 2_000_000.0, 0.0, 0.0, 0.0, 0.0])];
     let mut model = wall_model(None);
     model.materials[1].name = "KH785".to_string();
 
@@ -276,7 +556,7 @@ fn wall_with_unsupported_shear_rebar_grade_is_skipped_with_reason() {
 }
 
 #[test]
-fn wall_auto_mode_uses_diagonal_opening_envelope_in_allowable_shear_check() {
+fn wall_opening_mode_for_notification_does_not_change_rc_standard_projections() {
     let forces = [(0.0, [0.0, 500_000.0, 0.0, 0.0, 0.0, 0.0])];
     let mut model = wall_with_columns_model();
     set_wall_openings(
@@ -290,11 +570,7 @@ fn wall_auto_mode_uses_diagonal_opening_envelope_in_allowable_shear_check() {
     let equivalent = wall_check_result(&model, &forces).expect("等価開口の許容せん断検定");
     model.multi_opening_mode = MultiOpeningMode::Auto;
     let automatic = wall_check_result(&model, &forces).expect("自動で包絡した開口の許容せん断検定");
-    set_wall_openings(&mut model, vec![opening_at(1799.0, 800.0, 500.0, 700.0)]);
-    let enveloped =
-        wall_check_result(&model, &forces).expect("包絡と同寸の単一開口の許容せん断検定");
-    assert!((automatic.ratio() - enveloped.ratio()).abs() < 1e-9);
-    assert!(automatic.ratio() > equivalent.ratio());
+    assert!((automatic.ratio() - equivalent.ratio()).abs() < 1e-9);
 }
 
 #[test]
@@ -384,6 +660,18 @@ fn wall_with_columns_model() -> Model {
             e.rigid_zone.face_j = Some(300.0);
         }
     }
+    model.stories = [0.0, 3000.0]
+        .into_iter()
+        .enumerate()
+        .map(|(id, z)| {
+            sepika_core::model::Story::new(
+                sepika_core::ids::StoryId(id as u32),
+                format!("F{id}"),
+                Some(z),
+                Some(0.0),
+            )
+        })
+        .collect();
     model.materials[0].fc = Some(17.0);
     if let Some(SectionShape::RcWall { ps, pwh_ratio, .. }) = &mut model.sections[0].shape {
         *ps = 0.002;
@@ -453,12 +741,10 @@ fn wall_reference_entry_limits_zero_face_moment_before_skeleton_validation() {
                 .recover(&batch)
                 .unwrap();
                 let mut checks = Vec::new();
-                let members = member_infos(&model, &batch);
                 let mut skeletons = wall::check_walls(
                     &wall::WallCheckContext::new(&model, LoadTerm::Short, None),
                     &batch,
                     &batch,
-                    &members,
                     &mut checks,
                 );
                 let outcome = checks
@@ -1013,14 +1299,16 @@ fn wall_skeleton_accepts_parallel_square_columns_and_rejects_relative_rotation()
                 element.local_axis.ref_vector = rotate(reference);
             }
             let checks = all_wall_outcomes(&model);
-            assert!(matches!(
-                &checks
-                    .iter()
-                    .find(|(_, label, _)| label == "耐震壁(RC)")
-                    .unwrap()
-                    .2,
-                CheckOutcome::Checked(_)
-            ));
+            let allowable = &checks
+                .iter()
+                .find(|(_, label, _)| label == "耐震壁(RC)")
+                .unwrap()
+                .2;
+            assert_eq!(
+                matches!(allowable, CheckOutcome::Checked(_)),
+                accepted,
+                "{allowable:?}"
+            );
             let outcome = &checks
                 .iter()
                 .find(|(_, label, _)| label == "耐震壁(RC)せん断非線形")
@@ -1046,7 +1334,7 @@ fn wall_skeleton_accepts_parallel_square_columns_and_rejects_relative_rotation()
 }
 
 #[test]
-fn explicit_295_and_345_are_valid_and_vertical_input_does_not_control_beta() {
+fn wall_vertical_material_does_not_control_horizontal_allowable_shear_or_beta() {
     for (name, fy) in [("SD295", 295.0), ("SD345", 345.0)] {
         let mut model = wall_with_columns_model();
         model.materials[1].name = name.into();
@@ -1070,10 +1358,10 @@ fn explicit_295_and_345_are_valid_and_vertical_input_does_not_control_beta() {
             altered.materials.push(material);
             altered.sections[0].rebar_material = vertical;
             let checks = all_wall_outcomes(&altered);
-            assert!(
-                matches!(&checks.iter().find(|(_,l,_)| l == "耐震壁(RC)").unwrap().2,
-                CheckOutcome::Skipped { reason } if reason.contains("縦筋"))
-            );
+            assert!(matches!(
+                &checks.iter().find(|(_, l, _)| l == "耐震壁(RC)").unwrap().2,
+                CheckOutcome::Checked(_)
+            ));
             assert_eq!(
                 format!(
                     "{:?}",
@@ -1323,7 +1611,7 @@ fn reference_requires_side_column_response_and_preserves_allowable_entry() {
 }
 
 #[test]
-fn tilted_wall_reference_skeleton_is_skipped_without_changing_allowable_entry() {
+fn tilted_wall_diagonal_plane_cannot_be_used_for_allowable_shear_or_reference_skeleton() {
     for angle in [0.5_f64, -0.5] {
         let mut model = wall_with_columns_model();
         let (sin, cos) = angle.sin_cos();
@@ -1341,12 +1629,11 @@ fn tilted_wall_reference_skeleton_is_skipped_without_changing_allowable_entry() 
                 .find(|(_, label, _)| label == "耐震壁(RC)")
                 .unwrap()
                 .2,
-            CheckOutcome::Checked(_)
+            CheckOutcome::Skipped { reason } if reason.contains("鉛直") || reason.contains("傾斜する側柱")
         ));
         assert!(
             matches!(&checks.iter().find(|(_, label, _)| label == "耐震壁(RC)せん断非線形").unwrap().2,
-            CheckOutcome::Skipped { reason } if reason.contains("耐震壁 ID 0")
-                && reason.contains("傾斜壁") && reason.contains("適用未確認"))
+            CheckOutcome::Skipped { reason } if reason.contains("鉛直"))
         );
     }
 }
@@ -1908,6 +2195,7 @@ fn wall_status_missing_invalid_fc_and_shape_applicability_are_distinct() {
         (Some(f64::NAN), WallSkipKind::InvalidInput),
         (Some(-1.0), WallSkipKind::InvalidInput),
     ] {
+        let response = [(0.0, [0.0, 2_000_000.0, 0.0, 0.0, 0.0, 0.0])];
         let mut model = base.clone();
         model.materials[1].fy = fy;
         let checks = collect_wall_design_checks(

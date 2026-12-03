@@ -84,6 +84,9 @@ impl App {
             if !view.static_unavailable {
                 if let Some(key) = view.static_key.or(current_key) {
                     self.static_evidence_ui(ui, key);
+                    if let StaticKey::Case(StaticCaseKey::Seismic(dir)) = key {
+                        self.wall_share_ui(ui, dir);
+                    }
                 } else {
                     ui.label("静的結果: 未計算・結果なし。入力不備や計算失敗の理由はログで確認してください。");
                 }
@@ -98,6 +101,53 @@ impl App {
             ResultsView::Pushover => self.pushover_results_panel(ui),
             ResultsView::LumpedMass => self.lumped_mass_panel(ui),
         }
+    }
+
+    fn wall_share_ui(&self, ui: &mut egui::Ui, dir: sepika_solver::statics::analysis::SeismicDir) {
+        egui::CollapsingHeader::new("耐力壁負担割合（一次設計）")
+            .id_salt("static_wall_share")
+            .show(ui, |ui| {
+                let rows = match crate::summary::seismic_wall_shares(self, dir) {
+                    Ok(rows) => rows,
+                    Err(reason) => {
+                        ui.label(reason);
+                        return;
+                    }
+                };
+                egui::ScrollArea::vertical()
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        egui::Grid::new("static_wall_share_rows")
+                            .striped(true)
+                            .show(ui, |ui| {
+                                for heading in [
+                                    "層",
+                                    "Ai 層せん断力 [kN]",
+                                    "壁側せん断力 [kN]",
+                                    "負担割合 [%]",
+                                ] {
+                                    ui.strong(heading);
+                                }
+                                ui.end_row();
+                                for row in rows {
+                                    ui.label(&row.layer_name);
+                                    match &row.result {
+                                        Ok(share) => {
+                                            ui.label(format!("{:.3}", force_kn(share.total_n)));
+                                            ui.label(format!("{:.3}", force_kn(share.wall_n)));
+                                            ui.label(format!("{:.3}", 100.0 * share.ratio));
+                                        }
+                                        Err(reason) => {
+                                            ui.label("未算定").on_hover_text(reason);
+                                            ui.label("―");
+                                            ui.label("―");
+                                        }
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                    });
+            });
     }
     /// 未設定の割当領域がある間、件数と対象 ID を結果画面へ常時表示する。
     /// 未設定は荷重・剛性の過小評価につながるため、結果を見る前に気づけるようにする。

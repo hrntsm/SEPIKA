@@ -102,6 +102,12 @@ impl EditCommand for SetLoadCaseKind {
         let Some(idx) = model.load_case_index(self.id) else {
             return Box::new(Noop);
         };
+        if sepika_core::model::standard_seismic_case_axis(&model.load_cases[idx].name).is_some() {
+            return Box::new(RejectedEdit(format!(
+                "荷重ケース「{}」は Ai 地震力の自動生成専用です",
+                model.load_cases[idx].name
+            )));
+        }
         let old = model.load_cases[idx].kind;
         if old == self.kind {
             return Box::new(Noop);

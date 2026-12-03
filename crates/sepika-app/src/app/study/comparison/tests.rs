@@ -421,20 +421,35 @@ fn equal_skipped_counts_do_not_hide_different_rated_positions_but_fully_rated_ma
 
 #[test]
 fn saved_expected_targets_positions_and_component_multisets_reject_missing_result_structure() {
+    use sepika_core::model::{
+        FrameSectionUse, SecondaryMember, SecondaryMemberAnchor, SecondaryMemberEnds,
+        SupportMemberId,
+    };
+
     let mut app = app();
     let mut model = app.core.model.clone();
     crate::app::tests::use_standard_two_axis_panel_columns(&mut model, &[NodeId(2)]);
-    model
-        .steel_design_attrs
-        .push(sepika_core::model::SteelDesignAttr {
-            elem: ElemId(2),
-            lb_direct: None,
-            lateral_brace_count: Some(1),
-            lk_y_direct: None,
-            lk_z_direct: None,
-            c_direct: None,
-            column_lateral_buckling_end_supports: None,
+    let mut section = model.sections[1].clone();
+    section.id = SectionId(model.sections.len() as u32);
+    section.name = "補剛小梁".into();
+    section.frame_use = Some(FrameSectionUse::Beam);
+    let section_id = section.id;
+    model.sections.push(section);
+    for position in [0.4, 0.6] {
+        let id = model.alloc_secondary_member_id();
+        model.unassigned_beams.push(SecondaryMember {
+            id,
+            section: Some(section_id),
+            ends: SecondaryMemberEnds::Cantilever {
+                support: SecondaryMemberAnchor {
+                    support: SupportMemberId::Primary(ElemId(2)),
+                    position,
+                },
+                free_end_vector: [0.0, 1_000.0],
+            },
+            ..Default::default()
         });
+    }
     assert!(app.load_model(model));
     let app = compute(app);
     let original = app.studies.items[0].runs[0].comparison_checks[0].clone();

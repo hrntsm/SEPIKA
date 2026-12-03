@@ -670,8 +670,16 @@ impl App {
     /// （ピック待ちの間にモデルが編集され、添字が別の荷重を指している可能性がある）。
     fn commit_load_editor(&mut self, editor: &LoadEditor) -> Result<(), String> {
         let lc = editor.lc;
-        if !self.core.model.load_cases.iter().any(|c| c.id == lc) {
-            return Err("荷重ケースが見つかりません".to_string());
+        let case = self
+            .core
+            .model
+            .load_case(lc)
+            .ok_or_else(|| "荷重ケースが見つかりません".to_string())?;
+        if sepika_core::model::standard_seismic_case_axis(&case.name).is_some() {
+            return Err(format!(
+                "荷重ケース「{}」は Ai 地震力の自動生成専用です",
+                case.name
+            ));
         }
         match &editor.draft {
             LoadDraft::Nodal(d) => {

@@ -8,7 +8,8 @@ use sepika_core::model::{
     SecondaryMemberKind, SupportMemberId,
 };
 use sepika_edit::{
-    DeleteSecondaryMember, PlaceSecondaryMember, SecondaryParent, SetSecondaryMemberEndSupport,
+    DeleteSecondaryMember, PlaceSecondaryMember, SecondaryParent,
+    SetSecondaryBeamLateralBracingExclusions, SetSecondaryMemberEndSupport,
 };
 
 /// 二次部材の配置フォームのドラフト（GUI 専用）。
@@ -509,6 +510,7 @@ pub(crate) fn secondary_member_list(app: &mut App, ui: &mut egui::Ui, kind: Seco
         post_design_inputs(app, ui, &members);
     }
     let mut pending_end_support: Vec<(SecondaryMemberId, [EndSupport; 2])> = Vec::new();
+    let mut pending_bracing = Vec::new();
     let mut pending_section = Vec::new();
     let mut pending_delete: Vec<SecondaryMemberId> = Vec::new();
     let owner_of = |app: &App, id: SecondaryMemberId| -> Option<String> {
@@ -545,91 +547,119 @@ pub(crate) fn secondary_member_list(app: &mut App, ui: &mut egui::Ui, kind: Seco
         SecondaryMemberKind::Beam => "secondary_beams_tbl",
         SecondaryMemberKind::Post => "secondary_posts_tbl",
     };
-    table_util::standard_table(
-        ui,
-        table_id,
-        &[
-            Col::text("所属"),
-            Col::text("ID"),
-            Col::text("断面"),
-            Col::name("支持条件"),
-            Col::text("操作"),
-        ],
-        members.len(),
-        |row| {
-            let i = row.index();
-            let sm = &members[i];
-            row.col(|ui| match owner_of(app, sm.id) {
-                Some(name) => table_util::text_cell(ui, &name),
-                None => table_util::muted_cell(ui, "未割当", "どの領域にも所属していません"),
-            });
-            row.col(|ui| {
-                table_util::text_cell(ui, &format!("SM{}", sm.id.0));
-            });
-            row.col(|ui| {
-                let label = sm
-                    .section
-                    .and_then(|sid| app.core.model.sections.get(sid.index()))
-                    .map(|sec| sec.display_name())
-                    .unwrap_or_else(|| "―".to_string());
-                table_util::cell_combo(ui, (table_id, sm.id.0, "section"), &label, |ui| {
+    let mut columns = vec![
+        Col::text("所属"),
+        Col::text("ID"),
+        Col::text("断面"),
+        Col::name("支持条件"),
+    ];
+    if kind == SecondaryMemberKind::Beam {
+        columns.push(Col::name("鋼大梁の横補剛"));
+    }
+    columns.push(Col::text("操作"));
+    table_util::standard_table(ui, table_id, &columns, members.len(), |row| {
+        let i = row.index();
+        let sm = &members[i];
+        row.col(|ui| match owner_of(app, sm.id) {
+            Some(name) => table_util::text_cell(ui, &name),
+            None => table_util::muted_cell(ui, "未割当", "どの領域にも所属していません"),
+        });
+        row.col(|ui| {
+            table_util::text_cell(ui, &format!("SM{}", sm.id.0));
+        });
+        row.col(|ui| {
+            let label = sm
+                .section
+                .and_then(|sid| app.core.model.sections.get(sid.index()))
+                .map(|sec| sec.display_name())
+                .unwrap_or_else(|| "―".to_string());
+            table_util::cell_combo(ui, (table_id, sm.id.0, "section"), &label, |ui| {
+                if ui
+                    .selectable_label(sm.section.is_none(), "―（未割当）")
+                    .clicked()
+                {
+                    pending_section.push((sm.id, None));
+                }
+                for section in app
+                    .core
+                    .model
+                    .sections
+                    .iter()
+                    .filter(|s| s.require_use(kind.section_use()).is_ok())
+                {
                     if ui
-                        .selectable_label(sm.section.is_none(), "―（未割当）")
+                        .selectable_label(sm.section == Some(section.id), section.display_name())
                         .clicked()
                     {
-                        pending_section.push((sm.id, None));
+                        pending_section.push((sm.id, Some(section.id)));
                     }
-                    for section in app
-                        .core
-                        .model
-                        .sections
-                        .iter()
-                        .filter(|s| s.require_use(kind.section_use()).is_ok())
-                    {
+                }
+            });
+        });
+        row.col(|ui| {
+            table_util::cell_combo(
+                ui,
+                (table_id, sm.id.0),
+                ends_support_label(&sm.ends),
+                |ui| {
+                    for candidate in [
+                        [EndSupport::Supported, EndSupport::Supported],
+                        [EndSupport::Supported, EndSupport::Free],
+                        [EndSupport::Free, EndSupport::Supported],
+                    ] {
                         if ui
                             .selectable_label(
-                                sm.section == Some(section.id),
-                                section.display_name(),
+                                ends_matches(&sm.ends, candidate),
+                                end_support_label(&candidate),
                             )
                             .clicked()
+                            && !ends_matches(&sm.ends, candidate)
                         {
-                            pending_section.push((sm.id, Some(section.id)));
+                            pending_end_support.push((sm.id, candidate));
+                        }
+                    }
+                },
+            );
+        });
+        if kind == SecondaryMemberKind::Beam {
+            row.col(|ui| {
+                let mut excluded = sm.lateral_bracing_exclusions.unwrap_or_default();
+                let model = &app.core.model;
+                ui.horizontal(|ui| {
+                    for (side, anchor) in sm.ends.anchors().iter().enumerate() {
+                        let SupportMemberId::Primary(target) = anchor.support else {
+                            continue;
+                        };
+                        let is_steel_girder = model
+                            .element(target)
+                            .is_some_and(|elem| super::steel_attrs::is_steel_girder(model, elem));
+                        if !is_steel_girder {
+                            continue;
+                        }
+                        let mut effective = !excluded[side];
+                        if ui
+                            .checkbox(&mut effective, ["i端", "j端"][side])
+                            .on_hover_text(format!(
+                                "{}の上下のフランジに有効な取付きを採用します。",
+                                support_label(model, anchor.support)
+                            ))
+                            .changed()
+                        {
+                            excluded[side] = !effective;
                         }
                     }
                 });
-            });
-            row.col(|ui| {
-                table_util::cell_combo(
-                    ui,
-                    (table_id, sm.id.0),
-                    ends_support_label(&sm.ends),
-                    |ui| {
-                        for candidate in [
-                            [EndSupport::Supported, EndSupport::Supported],
-                            [EndSupport::Supported, EndSupport::Free],
-                            [EndSupport::Free, EndSupport::Supported],
-                        ] {
-                            if ui
-                                .selectable_label(
-                                    ends_matches(&sm.ends, candidate),
-                                    end_support_label(&candidate),
-                                )
-                                .clicked()
-                                && !ends_matches(&sm.ends, candidate)
-                            {
-                                pending_end_support.push((sm.id, candidate));
-                            }
-                        }
-                    },
-                );
-            });
-            row.col(|ui| {
-                if ui.button("削除").clicked() {
-                    pending_delete.push(sm.id);
+                if excluded != sm.lateral_bracing_exclusions.unwrap_or_default() {
+                    pending_bracing.push((sm.id, excluded));
                 }
             });
-        },
-    );
+        }
+        row.col(|ui| {
+            if ui.button("削除").clicked() {
+                pending_delete.push(sm.id);
+            }
+        });
+    });
     let mut edited = false;
     for (member, section) in pending_section {
         app.apply_model_edit(Box::new(sepika_edit::SetSecondaryMemberSection {
@@ -641,6 +671,12 @@ pub(crate) fn secondary_member_list(app: &mut App, ui: &mut egui::Ui, kind: Seco
         edited |= app.apply_model_edit(Box::new(SetSecondaryMemberEndSupport {
             member,
             end_support,
+        }));
+    }
+    for (member, excluded) in pending_bracing {
+        edited |= app.apply_model_edit(Box::new(SetSecondaryBeamLateralBracingExclusions {
+            member,
+            excluded,
         }));
     }
     for member in pending_delete {

@@ -1482,7 +1482,6 @@ fn design_check_covers_every_member() {
     let adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(&app.core.model);
     let mut max_rc_mx_nmm = 0.0_f64;
     let mut symmetric_h_girders = 0;
-    let mut h_girders_with_lb_input = 0;
     let mut unverified_h_girder_shears = Vec::new();
     let mut unverified_h_girder_spans = std::collections::BTreeMap::<&str, usize>::new();
     for mc in &results.member_checks {
@@ -1506,12 +1505,6 @@ fn design_check_covers_every_member() {
             is_steel_girder && sepika_design_jp::steel::is_symmetric_h_section(section);
         if is_h_girder {
             symmetric_h_girders += 1;
-            h_girders_with_lb_input +=
-                usize::from(app.core.model.steel_design_attrs.iter().any(|attr| {
-                    attr.elem == mc.elem
-                        && (attr.lb_direct.is_some()
-                            || attr.lateral_brace_count.is_some_and(|n| n > 0))
-                }));
         }
         let regular_positions = if SLAB_GIRDERS.contains(&mc.elem.0) {
             let g =
@@ -1568,7 +1561,7 @@ fn design_check_covers_every_member() {
                         return true;
                     };
                     let Some(detail) =
-                        reason.strip_prefix("単一補剛区間の強軸曲げ・横座屈は未算定です。")
+                        reason.strip_prefix("補剛区間の強軸曲げ・横座屈は未算定です。")
                     else {
                         return true;
                     };
@@ -1751,7 +1744,9 @@ fn design_check_covers_every_member() {
             }
         }
     }
-    println!("一般H形鋼梁={symmetric_h_girders}, 横座屈長さ・補剛本数の指定あり={h_girders_with_lb_input}, 強軸曲げ・横座屈未算定={unverified_h_girder_spans:?}");
+    println!(
+        "一般H形鋼梁={symmetric_h_girders}, 強軸曲げ・横座屈未算定={unverified_h_girder_spans:?}"
+    );
     let observed_reversals = unverified_h_girder_shears
         .iter()
         .filter(|(_, lo, hi)| *lo < 0.0 && *hi > 0.0)

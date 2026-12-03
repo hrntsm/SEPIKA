@@ -318,6 +318,9 @@ fn validate_preparation_inputs(model: &Model) -> Result<(), JobError> {
         .validate_load_case_ids()
         .map_err(JobError::InvalidInput)?;
     model
+        .validate_standard_seismic_cases()
+        .map_err(JobError::InvalidInput)?;
+    model
         .validate_wall_primary_materials()
         .map_err(JobError::InvalidInput)?;
     validate_panel_generation_references(model).map_err(JobError::InvalidInput)?;
@@ -1110,6 +1113,7 @@ mod tests {
                 display_local_axis: None,
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 gravity_end_shares: None,
+                lateral_bracing_exclusions: None,
                 id: sepika_core::ids::SecondaryMemberId(0),
                 kind: sepika_core::model::SecondaryMemberKind::Beam,
                 ends: sepika_core::model::SecondaryMemberEnds::Supported([

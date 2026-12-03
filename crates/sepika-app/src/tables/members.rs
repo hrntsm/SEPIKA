@@ -9,7 +9,8 @@ use sepika_core::units::to_internal;
 use sepika_core::wall_expand::{self, WallExpansionIndex};
 use sepika_edit::{
     AddDamper, AddMember, DeleteMember, DeleteWallPlate, SetDamperProps, SetElementSection,
-    SetMemberForceRegime, SetMemberHysteresis, SetMemberHysteresisTh, SetMemberRcBeamReference,
+    SetMemberForceRegime, SetMemberHysteresis, SetMemberHysteresisTh,
+    SetMemberRcBeamLongShearCracking, SetMemberRcBeamReference,
 };
 use sepika_element::factory::FrameAnalysisMethod;
 use sepika_job::prepare::PreparedFrameAnalysis;
@@ -316,6 +317,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
         pending_hysteresis,
         pending_hysteresis_th,
         pending_rc_reference,
+        pending_rc_long_shear_cracking,
         pending_delete,
         selected_member,
     ) = {
@@ -360,6 +362,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
         let mut pending_hysteresis: Vec<(ElemId, HysteresisModel)> = Vec::new();
         let mut pending_hysteresis_th: Vec<(ElemId, Option<HysteresisModel>)> = Vec::new();
         let mut pending_rc_reference = Vec::new();
+        let mut pending_rc_long_shear_cracking = None;
         let mut pending_delete: Option<ElemId> = None;
         let mut selected_member: Option<ElemId> = None;
 
@@ -377,6 +380,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                 Col::text("履歴則(増分)"),
                 Col::text("履歴則(時刻歴)"),
                 Col::text("RC梁基準"),
+                Col::text("長期せん断ひび割れ"),
                 Col::actions(),
             ],
             n,
@@ -620,6 +624,20 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                     });
                 });
                 row.col(|ui| {
+                    if !app.core.model.can_set_rc_beam_long_shear_cracking(elem.id) {
+                        table_util::text_cell(ui, "―");
+                        return;
+                    }
+                    let mut allow = app.core.model.rc_beam_allows_long_shear_cracking(elem.id);
+                    if ui
+                        .checkbox(&mut allow, "許容")
+                        .on_hover_text("このRC大梁の長期せん断検定に式(15.2)を用います。指定しない場合は式(15.1)です。")
+                        .changed()
+                    {
+                        pending_rc_long_shear_cracking = Some(SetMemberRcBeamLongShearCracking::new(elem.id, allow));
+                    }
+                });
+                row.col(|ui| {
                     let delete_hover = if generated_wall.is_some() {
                         "壁版由来の耐震壁を削除します（対応する壁版も削除されます）"
                     } else {
@@ -639,6 +657,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
             pending_hysteresis,
             pending_hysteresis_th,
             pending_rc_reference,
+            pending_rc_long_shear_cracking,
             pending_delete,
             selected_member,
         )
@@ -693,6 +712,9 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
             &mut app.core.model,
             Box::new(SetMemberRcBeamReference { elem, reference }),
         );
+    }
+    if let Some(edit) = pending_rc_long_shear_cracking {
+        app.apply_model_edit(Box::new(edit));
     }
     if let Some(elem_id) = pending_delete {
         let applied = if let Some(plate_id) = wall_index
@@ -964,6 +986,103 @@ mod tests {
             },
             |ui| members_table(ui, app),
         )
+    }
+
+    #[test]
+    fn rc_beam_long_shear_cracking_is_a_saved_member_edit() {
+        use sepika_core::ids::MaterialId;
+        use sepika_core::model::{FrameSectionUse, MaterialCategory, PanelZoneMode};
+        use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, RebarSize, SectionShape};
+
+        let ctx = egui::Context::default();
+        let mut model = crate::sample::portal_frame();
+        model.panel_zone = PanelZoneMode::None;
+        let mut concrete = model.materials[0].clone();
+        concrete.id = MaterialId(1);
+        concrete.category = MaterialCategory::Concrete;
+        concrete.name = "Fc24".into();
+        concrete.fc = Some(24.0);
+        concrete.fy = None;
+        concrete.young = 23_000.0;
+        model.materials.push(concrete);
+        let section = SectionShape::RcBeamRect {
+            b: 400.0,
+            d: 700.0,
+            rebar: RcBeamRebar {
+                main_dia: RebarSize::DiameterMm(25.0),
+                top: vec![3],
+                bottom: vec![3],
+                cover: 50.0,
+                stirrup: BeamStirrup {
+                    dia: RebarSize::DiameterMm(10.0),
+                    pitch: 150.0,
+                    legs: 2,
+                },
+            },
+        };
+        model.sections[1] = section.to_section(SectionId(1), "G1".into());
+        model.sections[1].frame_use = Some(FrameSectionUse::Girder);
+        model.sections[1].material = Some(MaterialId(1));
+        let mut app = App::default();
+        assert!(app.load_model(model), "{:?}", app.core.scoped.last_error);
+        let beam = ElemId(2);
+        assert!(!app.core.model.rc_beam_allows_long_shear_cracking(beam));
+        app.core.scoped.staleness.design_stale = false;
+        let output = draw(&ctx, &mut app, vec![]);
+        let pos = output
+            .shapes
+            .iter()
+            .find_map(|shape| text_center(&shape.shape, "許容"))
+            .unwrap();
+        for pressed in [true, false] {
+            draw(
+                &ctx,
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert!(app.core.model.rc_beam_allows_long_shear_cracking(beam));
+        assert!(app.core.scoped.staleness.design_stale);
+        app.undo_action();
+        assert!(!app.core.model.rc_beam_allows_long_shear_cracking(beam));
+        app.redo_action();
+        assert!(app.core.model.rc_beam_allows_long_shear_cracking(beam));
+
+        let path = std::env::temp_dir().join(format!(
+            "sepika-rc-beam-cracking-{}.ovika",
+            uuid::Uuid::new_v4()
+        ));
+        app.save_project_to(path.clone());
+        assert!(app.core.scoped.last_error.is_none());
+        let mut reopened = App::default();
+        reopened.open_project_from(path.clone());
+        std::fs::remove_file(path).unwrap();
+        assert!(reopened.core.model.rc_beam_allows_long_shear_cracking(beam));
+
+        assert!(delete_frame_member(&mut reopened, ElemId(0)));
+        let remapped = ElemId(1);
+        assert!(reopened
+            .core
+            .model
+            .rc_beam_allows_long_shear_cracking(remapped));
+        assert!(!reopened.core.model.rc_beam_allows_long_shear_cracking(beam));
+        assert!(delete_frame_member(&mut reopened, remapped));
+        assert!(reopened.core.model.rc_beam_long_shear_cracking.is_empty());
+        reopened.undo_action();
+        assert!(reopened
+            .core
+            .model
+            .rc_beam_allows_long_shear_cracking(remapped));
+        reopened.undo_action();
+        assert!(reopened.core.model.rc_beam_allows_long_shear_cracking(beam));
     }
 
     #[test]

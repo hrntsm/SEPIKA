@@ -339,7 +339,8 @@ impl App {
             s.combination && s.action == sepika_core::load_combo::LoadAction::Seismic
         });
         let damage_control = self.core.analysis_cfg.rc_damage_control;
-        let needs_gravity = is_seismic_combo && !damage_control;
+        let needs_frame_gravity = is_seismic_combo && !damage_control;
+        let wall_safety_settings = self.core.analysis_cfg.rc_wall_safety;
         let selected_combo_name = match self.core.scoped.last_static {
             Some(StaticKey::Combo(index)) => {
                 results.combos.get(index).map(|(name, _)| name.as_str())
@@ -366,6 +367,30 @@ impl App {
             }),
             None => None,
         };
+        let wall_standard_seismic = is_seismic_combo
+            && load_terms.as_ref().is_some_and(|terms| {
+                terms.iter().any(|(id, factor)| {
+                    *factor != 0.0
+                        && design_model.load_cases.iter().any(|case| {
+                            case.id == *id
+                                && case.kind == sepika_core::model::LoadCaseKind::Seismic
+                                && case.validate_standard_seismic_loads().is_ok()
+                                && sepika_core::model::standard_seismic_case_axis(&case.name)
+                                    .is_some_and(|axis| {
+                                        case.nodal.iter().any(|load| load.values[axis] > 0.0)
+                                    })
+                        })
+                })
+            });
+        let needs_wall_gravity = wall_standard_seismic
+            && load_error.is_none()
+            && wall_safety_settings.confirmed().is_ok()
+            && design_model.elements.iter().any(|elem| {
+                elem.kind == sepika_core::model::ElementKind::Wall
+                    && sepika_core::model::is_rc_wall(elem, design_model)
+                    && sepika_core::model::wall_is_seismic(elem, design_model)
+            });
+        let needs_gravity = needs_frame_gravity || needs_wall_gravity;
         let gravity_terms = load_terms
             .as_deref()
             .filter(|_| needs_gravity)
@@ -444,21 +469,9 @@ impl App {
         } else {
             Vec::new()
         };
-        let long_member_forces = gravity_long_owned.as_deref().filter(|_| is_seismic_combo);
-        let q0_by_elem = if !damage_control
-            && long_member_forces.is_some()
-            && self.core.analysis_cfg.qd_method != sepika_design_jp::QdMethod::Qd2
-        {
-            match sepika_job::simple_beam_q0_by_terms(&self.core.model, &gravity_terms) {
-                Ok(q0) => q0,
-                Err(reason) => {
-                    self.report_error(reason);
-                    return;
-                }
-            }
-        } else {
-            Default::default()
-        };
+        let long_member_forces = gravity_long_owned
+            .as_deref()
+            .filter(|_| needs_frame_gravity);
         let wall_case = match self.core.scoped.last_static {
             Some(StaticKey::Case(StaticCaseKey::User(id))) => format!("case:{}", id.0),
             Some(StaticKey::Case(key)) => format!("case:{key:?}"),
@@ -483,12 +496,16 @@ impl App {
         let matches_saved_member_forces = selected_response.is_some_and(|response| {
             same_saved_member_forces(&response.member_forces, &results.member_forces)
         });
-        let rc_column_gravity_error = gravity_error.as_deref().filter(|_| {
-            load_error.is_none()
-                && is_seismic_combo
-                && !damage_control
-                && matches_saved_member_forces
-        });
+        let long_member_forces = long_member_forces.filter(|_| matches_saved_member_forces);
+        let rc_column_gravity_error = if needs_frame_gravity && load_error.is_none() {
+            if matches_saved_member_forces {
+                gravity_error.as_deref()
+            } else {
+                Some("検定断面力と選択した地震組合せの保存応答が一致せず、対応するせん断力を確認できません。組合せを選択し直してください")
+            }
+        } else {
+            None
+        };
         if damage_control
             && is_seismic_combo
             && load_error.is_none()
@@ -553,7 +570,7 @@ impl App {
                     qd_method: self.core.analysis_cfg.qd_method,
                     long_member_forces,
                     gravity_load_terms: long_member_forces.map(|_| gravity_terms.as_slice()),
-                    q_simple_by_elem: Some(&q0_by_elem),
+                    q_simple_by_elem: None,
                     rc_column_ductility_applicability: None,
                 },
             )
@@ -569,32 +586,27 @@ impl App {
         };
         if let Some(reason) = &load_error {
             report.skip_for_load_state(reason);
-        } else if let Some(reason) = &gravity_error {
-            if rc_column_gravity_error.is_some() {
-                let adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(design_model);
+        } else if let Some(reason) = gravity_error.as_ref().filter(|_| needs_frame_gravity) {
+            let saved_wall_damage =
+                matches_saved_member_forces.then(|| std::mem::take(&mut report.wall_checks));
+            if matches_saved_member_forces && rc_column_gravity_error.is_some() {
                 let affected: std::collections::HashSet<_> = design_model
                     .elements
                     .iter()
                     .filter(|elem| {
-                        let rc_beam = design_model.element_section(elem).is_some_and(|sec| {
+                        design_model.element_section(elem).is_some_and(|sec| {
                             matches!(
                                 sec.shape,
-                                Some(sepika_core::section_shape::SectionShape::RcBeamRect { .. })
+                                Some(
+                                    sepika_core::section_shape::SectionShape::RcBeamRect { .. }
+                                        | sepika_core::section_shape::SectionShape::RcColumnRect { .. }
+                                        | sepika_core::section_shape::SectionShape::RcColumnCircle { .. }
+                                )
                             ) && sepika_core::structure_kind::structure_kind_of(
                                 Some(sec),
                                 design_model.element_material(elem).map(|mat| mat.category),
                             ) == sepika_core::structure_kind::StructureKind::Rc
-                        });
-                        rc_beam
-                            || sepika_core::face_distance::rc_column_girder_faces(
-                                design_model,
-                                elem,
-                                &adjacency,
-                            )
-                            .is_some_and(|geometry| {
-                                self.core.analysis_cfg.qd_method != sepika_design_jp::QdMethod::Qd2
-                                    || geometry.ends.iter().any(Option::is_some)
-                            })
+                        })
                     })
                     .map(|elem| elem.id)
                     .collect();
@@ -626,6 +638,35 @@ impl App {
             } else {
                 report.skip_for_load_state(reason);
             }
+            if let Some(wall_damage) = saved_wall_damage {
+                report.wall_checks = wall_damage;
+            }
+        }
+        if is_seismic_combo {
+            let wall_gravity = if let Some(reason) = load_error.as_deref() {
+                Err(reason)
+            } else if !matches_saved_member_forces || verified_member_load_terms.is_none() {
+                Err("選択した地震組合せと検定断面力が一致せず、壁の地震応答を確認できません")
+            } else if !wall_standard_seismic {
+                Err("短期安全性には自動生成した Ai 地震力 EX・EY の保存組合せが必要です")
+            } else {
+                gravity_long_owned.as_deref().ok_or_else(|| {
+                    gravity_error
+                        .as_deref()
+                        .unwrap_or("壁の対応する長期応答不足")
+                })
+            };
+            report
+                .wall_checks
+                .extend(sepika_design_jp::joint_wiring::collect_wall_safety_checks(
+                    design_model,
+                    &results.member_forces,
+                    wall_index.as_ref(),
+                    &wall_case,
+                    verified_member_load_terms,
+                    wall_safety_settings,
+                    wall_gravity,
+                ));
         }
         let joint_checks = report
             .joint_checks

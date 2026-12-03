@@ -23,9 +23,12 @@ impl App {
             self.invalidate_static_cases(&[lc]);
             return;
         }
+        let key = self
+            .standard_lateral_case(lc)
+            .unwrap_or(StaticCaseKey::User(lc));
         let res = sepika_job::compute::compute_linear_static(self.core.model.clone(), lc)
             .map_err(|e| e.to_string());
-        self.apply_static_case_result(StaticCaseKey::User(lc), res);
+        self.apply_static_case_result(key, res);
     }
 
     /// `StaticCaseKey` で区別される単一荷重ケースの静的解析結果の共通適用。
@@ -105,8 +108,11 @@ impl App {
             return;
         }
         let model = self.core.model.clone();
+        let key = self
+            .standard_lateral_case(lc)
+            .unwrap_or(StaticCaseKey::User(lc));
         self.spawn_analysis_job("線形静的解析", move || JobResult::StaticCase {
-            key: StaticCaseKey::User(lc),
+            key,
             res: Self::run_compute(|| {
                 sepika_job::compute::compute_linear_static(model, lc).map_err(|e| e.to_string())
             }),
@@ -1393,6 +1399,7 @@ mod workspace_result_tests {
         let make = |value| sepika_solver::statics::linear::StaticOnce {
             story_shears: None,
             story_rigidity: Vec::new(),
+            wall_shares: Vec::new(),
             disp: vec![[value; 6]; 4],
             member_forces: Vec::new(),
             panel_moments: Vec::new(),

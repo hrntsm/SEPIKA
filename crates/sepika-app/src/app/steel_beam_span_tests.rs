@@ -144,10 +144,12 @@ fn steel_beam_designated_sections_survive_save_and_old_design_recheck_without_re
 #[test]
 fn steel_beam_middle_brace_preserves_distinct_checks_at_the_same_position_after_old_design_recheck()
 {
+    let mut model = input::simply_supported_with_middle_brace(2_000.0, 150_000.0);
+    input::add_brace(&mut model, 0.25);
+    let excluded = model.unassigned_beams[1].id;
+    model.unassigned_beams[1].lateral_bracing_exclusions = Some([true, false]);
     let mut app = App::default();
-    assert!(app.load_model(input::simply_supported_with_middle_brace(
-        2_000.0, 150_000.0
-    )));
+    assert!(app.load_model(model));
     app.run_linear_static(input::DEAD);
     assert!(
         app.core.scoped.last_error.is_none(),
@@ -197,6 +199,15 @@ fn steel_beam_middle_brace_preserves_distinct_checks_at_the_same_position_after_
         );
         std::fs::remove_file(path).unwrap();
         assert_eq!(
+            loaded
+                .core
+                .model
+                .secondary_member(excluded)
+                .unwrap()
+                .lateral_bracing_exclusions,
+            Some([true, false])
+        );
+        assert_eq!(
             loaded.core.scoped.results.as_ref().unwrap().member_forces,
             app.core.scoped.results.as_ref().unwrap().member_forces
         );
@@ -224,10 +235,9 @@ fn steel_beam_middle_brace_preserves_distinct_checks_at_the_same_position_after_
 }
 
 #[test]
-fn steel_beam_span_without_brace_positions_is_not_shown_as_passing() {
-    let mut model = input::simply_supported_with_middle_brace(2_000.0, 150_000.0);
-    model.steel_design_attrs[0].lateral_brace_count = None;
-    model.steel_design_attrs[0].lb_direct = Some((4_000.0, 4_000.0, 4_000.0));
+fn steel_beam_span_without_confirmed_end_support_is_not_shown_as_passing() {
+    let mut model = input::cantilever(6_000.0, 0.0, None);
+    model.nodes[1].restraint = sepika_core::dof::Dof6Mask::FREE;
     let mut app = App::default();
     assert!(app.load_model(model));
     app.run_linear_static(input::DEAD);
@@ -246,7 +256,7 @@ fn steel_beam_span_without_brace_positions_is_not_shown_as_passing() {
     assert!(
         rows.iter().any(
             |row| matches!(&row.outcome, CheckOutcome::Skipped { reason }
-        if reason.contains("補剛端の位置を確認できません"))
+        if reason.contains("j端に柱・梁との接合または横移動・ねじれの拘束を確認できません"))
         ),
         "{rows:?}"
     );
@@ -404,7 +414,6 @@ fn duplicated_beam_source_preserves_the_steel_column_bending_distribution() {
             lateral_brace_count: None,
             lk_y_direct: None,
             lk_z_direct: None,
-            c_direct: None,
         });
     app.run_linear_static(input::DEAD);
     let column_rows = |app: &App| {
@@ -446,7 +455,7 @@ fn duplicated_beam_source_preserves_the_steel_column_bending_distribution() {
         ));
 }
 
-fn zero_span_beam(mut model: sepika_core::model::Model) -> App {
+fn beam_with_obsolete_zero_span_input(mut model: sepika_core::model::Model) -> App {
     model
         .steel_design_attrs
         .push(sepika_core::model::SteelDesignAttr {
@@ -455,7 +464,6 @@ fn zero_span_beam(mut model: sepika_core::model::Model) -> App {
             lateral_brace_count: None,
             lk_y_direct: None,
             lk_z_direct: None,
-            c_direct: None,
             column_lateral_buckling_end_supports: None,
         });
     let mut app = App::default();
@@ -483,11 +491,14 @@ fn beam_outcomes(app: &App) -> Vec<(f64, CheckOutcome)> {
 }
 
 #[test]
-fn zero_span_beam_survives_a_missing_display_row_for_an_independent_column() {
-    let mut app = zero_span_beam(beam_with_independent_column());
+fn beam_survives_a_missing_display_row_for_an_independent_column() {
+    let mut app = beam_with_obsolete_zero_span_input(beam_with_independent_column());
     let expected = beam_outcomes(&app);
-    assert!(expected.iter().any(|(_, outcome)| matches!(outcome, CheckOutcome::Checked(check)
-        if check.components.iter().any(|component| component.kind == CheckKind::Bending && component.ratio > 0.0))));
+    assert!(expected.iter().any(
+        |(_, outcome)| matches!(outcome, CheckOutcome::Checked(check)
+        if check.components.iter().any(|component| component.kind == CheckKind::Bending
+            && component.ratio > 0.0 && component.detail.contains("lb=8000 mm")))
+    ));
     let bundle = app.core.scoped.results.as_mut().unwrap();
     assert!(bundle.member_forces.iter().any(|(id, _)| *id == ElemId(1)));
     bundle.member_forces.retain(|(id, _)| *id != ElemId(1));
@@ -505,8 +516,8 @@ fn zero_span_beam_survives_a_missing_display_row_for_an_independent_column() {
 }
 
 #[test]
-fn zero_span_beam_reports_its_missing_saved_force_row() {
-    let mut app = zero_span_beam(input::nodal_only_cases());
+fn beam_reports_its_missing_saved_force_row_with_obsolete_zero_span_input() {
+    let mut app = beam_with_obsolete_zero_span_input(input::nodal_only_cases());
     assert!(beam_outcomes(&app)
         .iter()
         .any(|(_, outcome)| matches!(outcome, CheckOutcome::Checked(_))));

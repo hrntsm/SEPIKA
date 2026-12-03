@@ -83,6 +83,7 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
             let i = row.index();
             let lc = &app.core.model.load_cases[i];
             let is_sel = app.ui.scoped.nav.focus_load_case == Some(lc.id);
+            let automatic = sepika_core::model::standard_seismic_case_axis(&lc.name).is_some();
             row.col(|ui| {
                 if table_util::id_cell(ui, is_sel, lc.id.0, "クリックで下の荷重編集の対象にする")
                 {
@@ -90,6 +91,10 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
                 }
             });
             row.col(|ui| {
+                if automatic {
+                    ui.label(&lc.name).on_hover_text("Ai 地震力の自動生成専用");
+                    return;
+                }
                 let mut text = name_draft
                     .as_ref()
                     .filter(|draft| draft.id == lc.id && draft.original == lc.name)
@@ -123,6 +128,10 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
                 }
             });
             row.col(|ui| {
+                if automatic {
+                    ui.label(load_case_kind_label(lc.kind));
+                    return;
+                }
                 table_util::cell_combo(
                     ui,
                     ("load_case_kind", lc.id.0),

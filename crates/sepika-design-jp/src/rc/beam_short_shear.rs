@@ -4,7 +4,7 @@ use sepika_core::face_distance::girder_column_face_candidates;
 use sepika_core::ids::LoadCaseId;
 use sepika_core::model::{ElementData, FrameSectionUse, LoadCaseKind, Model};
 use sepika_element::frame::beam::MemberForces;
-use sepika_element::frame::member_load::LoadedFrameSection;
+use sepika_element::frame::member_load::{LoadedFrameSection, StrongSpanIssue};
 use sepika_solver::common::member_response::StaticMemberLoads;
 
 pub(crate) const QD2_FACTOR: f64 = 1.5;
@@ -13,17 +13,17 @@ pub(crate) const QD2_FACTOR: f64 = 1.5;
 #[derive(Clone, Debug)]
 pub struct RcBeamShortShear {
     pub(super) elastic: Result<ShearExtrema, String>,
-    pub(super) mechanism: Result<MechanismRange, String>,
+    pub(super) mechanism: Result<MechanismRange, StrongSpanIssue>,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct EvaluationRange {
     bounds_mm: [f64; 2],
-    material_ends: bool,
+    description: &'static str,
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(super) struct ShearExtrema {
+pub struct ShearExtrema {
     pub mz_range_nmm: [f64; 2],
     pub max_qy_n: f64,
     range: EvaluationRange,
@@ -31,11 +31,7 @@ pub(super) struct ShearExtrema {
 
 impl ShearExtrema {
     pub fn range_detail(self) -> String {
-        let span = if self.range.material_ends {
-            "実材軸のi端・j端間"
-        } else {
-            "材端フェース間"
-        };
+        let span = self.range.description;
         let [i_mm, j_mm] = self.range.bounds_mm;
         format!("{span} {i_mm:.3}–{j_mm:.3} mm")
     }
@@ -43,9 +39,9 @@ impl ShearExtrema {
 
 #[derive(Clone, Debug)]
 pub(super) struct MechanismRange {
-    evaluation: EvaluationRange,
     supports_mm: [f64; 2],
-    gravity: Option<LoadedFrameSection>,
+    gravity: LoadedFrameSection,
+    pub q0_n: f64,
     pub slab: BeamQd1Slab,
 }
 
@@ -54,42 +50,23 @@ impl MechanismRange {
         &self,
         moments_nmm: [f64; 2],
         demand_n: f64,
-        q0_n: f64,
     ) -> Result<Option<ShearExtrema>, String> {
-        if let Some(gravity) = &self.gravity {
-            let candidate = gravity.with_strong_end_moments(moments_nmm)?;
-            let full_span = EvaluationRange {
-                bounds_mm: self.supports_mm,
-                material_ends: true,
-            };
-            let maxima = recover_extrema(&candidate, full_span, self.supports_mm[1])?;
-            let tolerance_n = 64.0 * f64::EPSILON * demand_n.max(maxima.max_qy_n);
-            if maxima.max_qy_n - demand_n > tolerance_n {
-                return Err(
-                    "両端降伏曲げと長期部材荷重に釣り合う最大せん断力がQD1を超えます".into(),
-                );
-            }
-            if demand_n - maxima.max_qy_n > tolerance_n {
-                return Ok(None);
-            }
-            return recover_extrema(&candidate, self.evaluation, self.supports_mm[1]).map(Some);
+        let candidate = self.gravity.with_strong_end_moments(moments_nmm)?;
+        let length_mm = candidate.length_mm();
+        let full_span = EvaluationRange {
+            bounds_mm: [0.0, length_mm],
+            description: "内法",
+        };
+        let mut maxima = recover_extrema(&candidate, full_span, length_mm)?;
+        let tolerance_n = 64.0 * f64::EPSILON * demand_n.max(maxima.max_qy_n);
+        if maxima.max_qy_n - demand_n > tolerance_n {
+            return Err("両端降伏曲げと長期部材荷重に釣り合う最大せん断力がQD1を超えます".into());
         }
-        if q0_n != 0.0 {
-            return Err(
-                "QD1の長期荷重項と同じ支点・荷重に対応する曲げ・せん断分布を確認できません".into(),
-            );
+        if demand_n - maxima.max_qy_n > tolerance_n {
+            return Ok(None);
         }
-        let [i_mm, j_mm] = self.supports_mm;
-        let [mi_nmm, mj_nmm] = moments_nmm;
-        let [a, b] = self.evaluation.bounds_mm.map(|x_mm| {
-            let t = (x_mm - i_mm) / (j_mm - i_mm);
-            mi_nmm * (1.0 - t) + mj_nmm * t
-        });
-        Ok(Some(ShearExtrema {
-            mz_range_nmm: [a.min(b), a.max(b)],
-            max_qy_n: demand_n,
-            range: self.evaluation,
-        }))
+        maxima.range.bounds_mm = self.supports_mm;
+        Ok(Some(maxima))
     }
 }
 
@@ -162,11 +139,11 @@ fn evaluation_range(
         }
         (Some(i_mm), Some(j_mm)) => Ok(EvaluationRange {
             bounds_mm: [i_mm, j_mm],
-            material_ends: false,
+            description: "材端フェース間",
         }),
         _ => Ok(EvaluationRange {
             bounds_mm: [0.0, length_mm],
-            material_ends: true,
+            description: "実材軸のi端・j端間",
         }),
     }
 }
@@ -182,6 +159,19 @@ fn recover_extrema(
         max_qy_n: ranges[1][0].abs().max(ranges[1][1].abs()),
         range,
     })
+}
+
+pub(crate) fn recover_long(
+    model: &Model,
+    elem: &ElementData,
+    adjacency: &NodeAdjacency,
+    loads: Result<&StaticMemberLoads<'_>, &str>,
+    forces: &MemberForces,
+) -> Result<ShearExtrema, String> {
+    let length_mm = model.member_length(elem);
+    let range = evaluation_range(model, elem, adjacency, length_mm)?;
+    let response = loads?.recover_strong_section_response(elem, forces)?;
+    recover_extrema(&response, range, length_mm)
 }
 
 pub(crate) fn recover(
@@ -227,36 +217,28 @@ pub(crate) fn recover(
         };
         recover_extrema(response, range, length_mm)
     })();
-    let mechanism = (|| {
+    let geometry_and_reference = (|| {
         let (supports_mm, slab) = mechanism_inputs.ok_or("QD1の内法の両境界を確認できません")?;
         let slab = slab.ok_or("QD1の床板筋の寄与を確認できません")?;
-        let evaluation = range?;
         response?;
         seismic
             .as_ref()
             .ok_or("地震組合せの重力参照が未確認です")?
             .amplified_loads?;
         let (gravity, _) = gravity?.ok_or("地震組合せの重力参照が未確認です")?;
-        if evaluation.bounds_mm[0] < supports_mm[0] || supports_mm[1] < evaluation.bounds_mm[1] {
-            return Err("QD1の内法外を含む評価範囲の曲げ・せん断分布を確認できません".into());
-        }
-        let same_supports = supports_mm == [0.0, length_mm];
-        if !same_supports {
-            let ranges = gravity.section_force_ranges_mm([0.0, length_mm], length_mm)?;
-            if ranges[1] != [0.0; 2] || ranges[5] != [0.0; 2] {
-                return Err(
-                    "QD1の長期荷重項と同じ支点・荷重に対応する曲げ・せん断分布を確認できません"
-                        .into(),
-                );
-            }
-        }
-        Ok(MechanismRange {
-            evaluation,
-            supports_mm,
-            gravity: same_supports.then_some(gravity),
-            slab,
-        })
+        Ok::<_, String>((supports_mm, slab, gravity))
     })();
+    let mechanism = geometry_and_reference
+        .map_err(StrongSpanIssue::Unconfirmed)
+        .and_then(|(supports_mm, slab, gravity)| {
+            let (gravity, q0_n) = gravity.simple_strong_span(supports_mm)?;
+            Ok(MechanismRange {
+                supports_mm,
+                gravity,
+                q0_n,
+                slab,
+            })
+        });
     RcBeamShortShear { elastic, mechanism }
 }
 

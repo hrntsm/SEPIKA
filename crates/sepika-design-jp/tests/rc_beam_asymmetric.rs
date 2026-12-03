@@ -823,7 +823,7 @@ fn direct_beam_check_does_not_infer_shear_failure_without_tension_bars() {
 }
 
 #[test]
-fn common_member_check_with_invalid_stirrup_spacing_keeps_only_independent_bond_failures() {
+fn common_member_check_with_invalid_stirrup_spacing_keeps_independent_long_term_failures() {
     let mut model = input::model(true);
     let forces = [(
         ElemId(0),
@@ -866,8 +866,9 @@ fn common_member_check_with_invalid_stirrup_spacing_keeps_only_independent_bond_
             if bond_failure {
                 assert!(
                     matches!(checked.as_slice(),
-                    [CheckOutcome::Checked(result)] if result.components.len() == 1
-                        && result.components[0].kind == CheckKind::Bond && !result.ok()),
+                    [CheckOutcome::Checked(result)] if result.components.len() == 2
+                        && result.components[0].kind == CheckKind::Shear
+                        && result.components[1].kind == CheckKind::Bond && !result.ok()),
                     "{checked:?}"
                 );
             } else {
@@ -1061,6 +1062,7 @@ fn symmetric_beam_with_nonfinite_stirrup_spacing_retains_spacing_independent_bon
             300_000.0,
             vec![
                 (CheckKind::Bending, 7.657_483_123),
+                (CheckKind::Shear, 6.467_019_883),
                 (CheckKind::Bond, 3.873_980_265),
             ],
         ),

@@ -139,6 +139,7 @@ pub enum RecordedSettings {
         rc_damage_control: bool,
         bond_method: sepika_design_jp::BondMethod,
         qd_method: sepika_design_jp::QdMethod,
+        wall_safety: sepika_design_jp::wall_check::WallSafetySettings,
         source: Option<(ResultInputKey, Option<Box<RecordedCalculationInput>>)>,
     },
     Vibration {
@@ -1754,6 +1755,7 @@ impl App {
                 rc_damage_control,
                 bond_method,
                 qd_method,
+                wall_safety,
                 source,
             } => {
                 ui.label(format!(
@@ -1763,6 +1765,14 @@ impl App {
                     bond_method,
                     qd_method
                 ));
+                match wall_safety.confirmed() {
+                    Ok((route, n)) => {
+                        ui.label(format!("RC壁の短期安全性: {}、n={n:.3}", route.label()));
+                    }
+                    Err(reason) => {
+                        ui.label(reason);
+                    }
+                }
                 if let Some((key, input)) = source {
                     ui.label(format!("応力の生成元: {key:?}"));
                     if let Some(input) = input {

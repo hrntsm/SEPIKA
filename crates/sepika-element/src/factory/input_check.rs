@@ -4,8 +4,8 @@
 //! - [`ensure_nonlinear_input`] — 不備があれば是正内容を示すエラーを返す
 
 use sepika_core::model::{
-    wall_steel_input_issue, AnalysisKind, ElementData, ElementKind, MaterialCategory, Model,
-    WallSideColumnIndex,
+    rc_wall_opening_unresolved_reason, wall_steel_input_issue, AnalysisKind, ElementData,
+    ElementKind, MaterialCategory, Model, WallSideColumnIndex,
 };
 use sepika_core::section_shape::SectionShape;
 
@@ -110,7 +110,9 @@ fn wall_side_column_normal(
     index: &WallSideColumnIndex,
     method: impl FnOnce() -> Option<FrameAnalysisMethod>,
 ) -> Result<Option<[f64; 3]>, String> {
-    if let Some(reason) = wall_steel_input_issue(data, model) {
+    if let Some(reason) = wall_steel_input_issue(data, model)
+        .or_else(|| rc_wall_opening_unresolved_reason(data, model))
+    {
         return Err(reason);
     }
     let owner_bindings: Vec<_> = index

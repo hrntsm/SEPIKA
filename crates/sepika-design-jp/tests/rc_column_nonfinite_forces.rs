@@ -159,6 +159,316 @@ fn long_term_center_with_axial_point_load_reports_only_the_larger_ratio() {
 }
 
 #[test]
+fn qd2_combines_signed_shear_before_taking_the_case_envelope() {
+    for circle in [false, true] {
+        let model = input::column_model(circle, 0.0);
+        for (index, capacity_prefix) in [(1, "QAy="), (2, "QAz=")] {
+            let mut gravity_forces = [0.0; 6];
+            gravity_forces[index] = 50_000.0;
+            let gravity = [(
+                ElemId(0),
+                MemberForces {
+                    at: vec![(0.5, gravity_forces)],
+                },
+            )];
+            let case_demand = |seismic_n| {
+                let mut combined = gravity_forces;
+                combined[index] += seismic_n;
+                let rows = check_column(
+                    &model,
+                    vec![(0.5, combined)],
+                    MemberDesignCheckOptions {
+                        term: LoadTerm::Short,
+                        qd_method: QdMethod::Qd2,
+                        long_member_forces: Some(&gravity),
+                        ..Default::default()
+                    },
+                );
+                let [(_, 0.5, CheckOutcome::Checked(result))] = rows.as_slice() else {
+                    panic!("{rows:?}");
+                };
+                let shear = result
+                    .components
+                    .iter()
+                    .find(|part| part.kind == CheckKind::Shear)
+                    .unwrap();
+                let capacity_n: f64 = shear
+                    .detail
+                    .split_once(capacity_prefix)
+                    .unwrap()
+                    .1
+                    .split_whitespace()
+                    .next()
+                    .unwrap()
+                    .parse()
+                    .unwrap();
+                shear.ratio * capacity_n
+            };
+            let negative = case_demand(-150_000.0);
+            let positive = case_demand(150_000.0);
+            assert!((negative - 175_000.0).abs() < 0.2, "{negative}");
+            assert!((positive - 275_000.0).abs() < 0.2, "{positive}");
+            let asymmetric_envelope = negative.max(case_demand(100_000.0));
+            assert!(
+                (asymmetric_envelope - 200_000.0).abs() < 0.2,
+                "{asymmetric_envelope}"
+            );
+        }
+    }
+}
+
+#[test]
+fn qd2_requires_one_gravity_response_at_the_same_section() {
+    let model = input::column_model(false, 0.0);
+    let selected = [0.0, 1_000_000.0, 0.0, 0.0, 0.0, 0.0];
+    let gravity = |positions: &[f64]| {
+        positions
+            .iter()
+            .map(|&pos| (pos, [0.0; 6]))
+            .collect::<Vec<_>>()
+    };
+    let reason_is_missing_gravity = |outcome: &CheckOutcome| {
+        matches!(outcome, CheckOutcome::Skipped { reason }
+            if reason.contains("重力参照内力") && reason.contains("同位置"))
+    };
+    for at in [gravity(&[]), gravity(&[0.500_000_1]), gravity(&[0.5, 0.5])] {
+        for method in [QdMethod::Min, QdMethod::Qd2] {
+            let ctx = DesignCtx {
+                kind: MemberKind::Column,
+                term: LoadTerm::Short,
+                length: 3000.0,
+                rebar_material: Some(model.materials[1].clone()),
+                shear_rebar_material: Some(model.materials[1].clone()),
+                rc_damage_control: false,
+                seismic_qd: Some(SeismicQd {
+                    method,
+                    long_at: at
+                        .iter()
+                        .map(|&(pos, values)| (pos, values.map(Some)))
+                        .collect(),
+                    n_factor: 1.5,
+                    n_mechanism: 1.0,
+                    q_simple: None,
+                    clear_length: 3000.0,
+                }),
+                ..Default::default()
+            };
+            let forces = MemberForcesAt::from_local(0.5, selected).unwrap();
+            let outcome = RcDesign.check(&forces, &model.sections[0], &model.materials[0], &ctx);
+            assert!(reason_is_missing_gravity(&outcome), "{outcome:?}");
+        }
+        let records = [(ElemId(0), MemberForces { at })];
+        let rows = check_column(
+            &model,
+            vec![(0.5, selected)],
+            MemberDesignCheckOptions {
+                term: LoadTerm::Short,
+                qd_method: QdMethod::Qd2,
+                long_member_forces: Some(&records),
+                ..Default::default()
+            },
+        );
+        assert!(
+            matches!(rows.as_slice(), [(_, 0.5, outcome)] if reason_is_missing_gravity(outcome)),
+            "{rows:?}"
+        );
+    }
+
+    let duplicate_records = [(); 2].map(|()| {
+        (
+            ElemId(0),
+            MemberForces {
+                at: gravity(&[0.5]),
+            },
+        )
+    });
+    let duplicate = check_column(
+        &model,
+        vec![(0.5, selected)],
+        MemberDesignCheckOptions {
+            term: LoadTerm::Short,
+            qd_method: QdMethod::Qd2,
+            long_member_forces: Some(&duplicate_records),
+            ..Default::default()
+        },
+    );
+    assert!(
+        matches!(duplicate.as_slice(), [(_, 0.5, outcome)] if reason_is_missing_gravity(outcome)),
+        "{duplicate:?}"
+    );
+
+    let failed = check_column(
+        &model,
+        vec![(0.5, selected)],
+        MemberDesignCheckOptions {
+            term: LoadTerm::Short,
+            qd_method: QdMethod::Qd2,
+            rc_column_gravity_error: Some("重力参照解析の失敗"),
+            ..Default::default()
+        },
+    );
+    assert!(
+        matches!(failed.as_slice(), [(_, 0.5, CheckOutcome::Skipped { reason })]
+        if reason.contains("重力参照解析の失敗")),
+        "{failed:?}"
+    );
+
+    let reference = [(
+        ElemId(0),
+        MemberForces {
+            at: gravity(&[0.5]),
+        },
+    )];
+    let duplicated_selected = [(); 2].map(|()| {
+        (
+            ElemId(0),
+            MemberForces {
+                at: vec![(0.5, selected)],
+            },
+        )
+    });
+    let rows = run_member_design_checks_from_saved_response(
+        &model,
+        &duplicated_selected,
+        &[],
+        &MemberDesignCheckOptions {
+            term: LoadTerm::Short,
+            qd_method: QdMethod::Qd2,
+            long_member_forces: Some(&reference),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .member_checks;
+    let center: Vec<_> = rows.iter().filter(|(_, pos, _)| *pos == 0.5).collect();
+    assert!(
+        matches!(center.as_slice(), [(_, _, CheckOutcome::Skipped { reason })]
+        if reason.contains("重複") && reason.contains("一意")),
+        "{center:?}"
+    );
+}
+
+#[test]
+fn confirmed_seismic_column_qd2_holds_without_gravity_reference() {
+    use sepika_core::ids::{LoadCaseId, NodeId};
+    use sepika_core::model::{LoadCase, LoadCaseKind, LoadCombination, NodalLoad};
+    use sepika_solver::statics::analysis::Analysis;
+
+    let mut model = input::column_model(false, 0.0);
+    model.load_cases.push(LoadCase {
+        id: LoadCaseId(1),
+        kind: LoadCaseKind::Seismic,
+        name: "X方向地震".into(),
+        origin: Default::default(),
+        nodal: vec![NodalLoad::manual(
+            NodeId(1),
+            [20_000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        )],
+        member: Vec::new(),
+    });
+    let analysis = Analysis::prepare(&model).unwrap();
+    let solved = analysis
+        .confirmed_linear_combination(&LoadCombination {
+            name: "固定荷重とX方向地震".into(),
+            terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)],
+        })
+        .unwrap();
+    let gravity = analysis.confirmed_linear_static(LoadCaseId(0)).unwrap();
+    let options = MemberDesignCheckOptions {
+        term: LoadTerm::Short,
+        qd_method: QdMethod::Qd2,
+        ..Default::default()
+    };
+    let with_gravity = MemberDesignCheckOptions {
+        long_member_forces: Some(&gravity.result().member_forces),
+        ..options.clone()
+    };
+    let check = |opts, expected| {
+        let rows = sepika_design_jp::run_confirmed_static_member_design_checks(&solved, &opts)
+            .unwrap()
+            .member_checks;
+        assert!(
+            rows.iter().any(|(_, pos, outcome)| *pos == 0.5
+                && matches!(outcome,
+            CheckOutcome::Skipped { reason } if reason.contains(expected))),
+            "{rows:?}"
+        );
+        assert!(!rows.iter().any(|(_, _, outcome)| matches!(outcome,
+            CheckOutcome::Checked(result) if result.components.iter().any(|part| part.kind == CheckKind::Shear))), "{rows:?}");
+    };
+    check(options, "同位置の重力参照内力");
+    check(with_gravity.clone(), "重力参照の荷重項が未確認");
+
+    let rows = check_column(
+        &model,
+        solved.result().member_forces[0].1.at.clone(),
+        MemberDesignCheckOptions {
+            load_terms: Some(solved.effective_terms()),
+            gravity_load_terms: Some(&[(LoadCaseId(0), 1.0)]),
+            ..with_gravity
+        },
+    );
+    assert!(rows.iter().any(|(_, pos, outcome)| *pos == 0.5 && matches!(outcome,
+        CheckOutcome::Skipped { reason } if reason.contains("地震組合せの解析に用いた荷重項が未確認"))), "{rows:?}");
+}
+
+#[test]
+fn qd2_holds_when_rounding_changes_the_gravity_cut_side() {
+    use sepika_core::ids::LoadCaseId;
+    use sepika_core::model::{LoadCaseKind, MemberLoad, MemberLoadKind};
+
+    let mut model = input::column_model(false, 0.0);
+    let length_mm = 8231.0;
+    let cut_mm = 2799.7;
+    let pos = cut_mm / length_mm;
+    assert!(pos * length_mm > cut_mm);
+    model.nodes[1].coord[2] = length_mm;
+    model.elements[0].rigid_zone.face_i = Some(cut_mm);
+    model.load_cases[0].member.push(MemberLoad::manual(
+        ElemId(0),
+        [1.0, 0.0, 0.0],
+        MemberLoadKind::Point {
+            a: cut_mm,
+            p: -50_000.0,
+        },
+    ));
+    let mut opposite = model.load_cases[0].clone();
+    opposite.id = LoadCaseId(1);
+    opposite.kind = LoadCaseKind::Seismic;
+    opposite.name = "X方向地震".into();
+    opposite.member[0].kind = MemberLoadKind::Point {
+        a: cut_mm,
+        p: 50_000.0,
+    };
+    model.load_cases.push(opposite);
+    let force = [0.0, 50_000.0, 0.0, 0.0, 0.0, 0.0];
+    let gravity = [(
+        ElemId(0),
+        MemberForces {
+            at: vec![(pos, force)],
+        },
+    )];
+    let checks = check_column(
+        &model,
+        vec![(pos, force)],
+        MemberDesignCheckOptions {
+            term: LoadTerm::Short,
+            qd_method: QdMethod::Qd2,
+            long_member_forces: Some(&gravity),
+            gravity_load_terms: Some(&[(LoadCaseId(0), 1.0)]),
+            steel_beam_span_load_terms: Some(&[(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)]),
+            ..Default::default()
+        },
+    );
+    let at_cut: Vec<_> = checks.iter().filter(|(_, xi, _)| *xi == pos).collect();
+    assert!(
+        matches!(at_cut.as_slice(), [(_, _, CheckOutcome::Skipped { reason })]
+        if reason.contains("重力参照の切断側を確定できません")),
+        "{at_cut:?}"
+    );
+}
+
+#[test]
 fn qd2_checks_both_gravity_sides_even_when_the_combined_jump_cancels() {
     use sepika_core::ids::LoadCaseId;
     use sepika_core::model::{MemberLoad, MemberLoadKind};
@@ -185,18 +495,21 @@ fn qd2_checks_both_gravity_sides_even_when_the_combined_jump_cancels() {
             at: vec![(0.5, [0.0, 50_000.0, 0.0, 0.0, 0.0, 0.0])],
         },
     )];
-    let checks = check_column(
-        &model,
-        vec![(0.5, [0.0, 50_000.0, 0.0, 0.0, 0.0, 0.0])],
-        MemberDesignCheckOptions {
-            term: LoadTerm::Short,
-            qd_method: QdMethod::Qd2,
-            long_member_forces: Some(&gravity),
-            gravity_load_terms: Some(&[(LoadCaseId(0), 1.0)]),
-            steel_beam_span_load_terms: Some(&[(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)]),
-            ..Default::default()
-        },
-    );
+    let check = |terms| {
+        check_column(
+            &model,
+            vec![(0.5, [0.0, 50_000.0, 0.0, 0.0, 0.0, 0.0])],
+            MemberDesignCheckOptions {
+                term: LoadTerm::Short,
+                qd_method: QdMethod::Qd2,
+                long_member_forces: Some(&gravity),
+                gravity_load_terms: Some(&[(LoadCaseId(0), 1.0)]),
+                steel_beam_span_load_terms: terms,
+                ..Default::default()
+            },
+        )
+    };
+    let checks = check(Some(&[(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)]));
     let center: Vec<_> = checks.iter().filter(|(_, xi, _)| *xi == 0.5).collect();
     let [(_, _, CheckOutcome::Checked(result))] = center.as_slice() else {
         panic!("{checks:?}");
@@ -219,6 +532,14 @@ fn qd2_checks_both_gravity_sides_even_when_the_combined_jump_cancels() {
         .unwrap();
     // 左側のQD2は重力50 kNだけ、右側は水平50 kNを1.5倍した75 kN。
     assert!((shear.ratio * qa_n - 75_000.0).abs() < 1.0, "{shear:?}");
+
+    let unconfirmed = check(None);
+    let center: Vec<_> = unconfirmed.iter().filter(|(_, xi, _)| *xi == 0.5).collect();
+    assert!(
+        matches!(center.as_slice(), [(_, _, CheckOutcome::Skipped { reason })]
+        if reason.contains("集中荷重の右側のQD2に必要な地震組合せの断面力")),
+        "{center:?}"
+    );
 }
 
 #[test]

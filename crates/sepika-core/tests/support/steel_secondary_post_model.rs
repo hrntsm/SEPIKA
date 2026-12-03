@@ -89,6 +89,7 @@ pub fn steel_post_model() -> Model {
         section: Some(SectionId(0)),
         name: "間柱P1".into(),
         gravity_end_shares: Some([1.0, 0.0]),
+        lateral_bracing_exclusions: None,
         ..Default::default()
     };
     let mut wall = WallRegion::new(

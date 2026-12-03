@@ -79,8 +79,8 @@ pub fn is_rc_wall(data: &ElementData, model: &Model) -> bool {
     sec_is_rc_wall || mat_is_rc
 }
 
-/// 耐震壁の成立条件を判定する。開口のあるRC壁は左右の側柱と上下の大梁を要する。
-/// 断面が未設定の暫定壁は、厚さと開口の判定を省略する。
+/// 耐震壁の成立条件を判定する。開口のあるRC壁は、告示とRC規準の両条件を満たす必要がある。
+/// 開口のない暫定壁は、断面が未設定なら厚さの判定を省略する。
 pub fn wall_is_seismic(data: &ElementData, model: &Model) -> bool {
     if wall_uses_steel(data, model) {
         return false;
@@ -98,19 +98,18 @@ pub fn wall_is_seismic(data: &ElementData, model: &Model) -> bool {
     if !is_rc_wall(data, model) {
         return true;
     }
-    let Some(t) = wall_thickness(data, model) else {
-        return true;
-    };
-    if !t.is_finite() || t < 120.0 {
+    let thickness = wall_thickness(data, model);
+    if thickness.is_some_and(|t| !t.is_finite() || t < 120.0) {
         return false;
     }
-    attr.is_none_or(|a| {
-        (a.openings.is_empty() && a.opening_area == 0.0)
-            || rc_wall_opening_geometry(data, model).is_some_and(|opening| opening.r0() <= 0.4)
-    })
+    match rc_wall_opening_assessment(data, model) {
+        Ok(None) => true,
+        Ok(Some(opening)) => thickness.is_some() && opening.meets_thresholds(),
+        Err(_) => false,
+    }
 }
 
-/// 開口低減に用いる開口と周辺架構の寸法 [mm]。
+/// 告示の開口周比に用いる開口と周辺架構の寸法 [mm]。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RcWallOpeningGeometry {
     pub opening_width_mm: f64,
@@ -141,43 +140,261 @@ impl RcWallOpeningGeometry {
     }
 }
 
-/// 開口周比・せん断剛性・許容せん断力に共通の幾何 [mm]。
+/// RC規準19条4項の開口投影長さ・投影高さ、側柱を含む全せいおよび上下階FL差 [mm]。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RcWallOpeningProjection {
+    pub opening_width_mm: f64,
+    pub opening_height_mm: f64,
+    pub wall_length_mm: f64,
+    pub wall_height_mm: f64,
+}
+
+/// 開口付きRC壁の成立判定に用いる、告示とRC規準それぞれの幾何 [mm]。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RcWallOpeningAssessment {
+    pub notification: RcWallOpeningGeometry,
+    pub standard: RcWallOpeningProjection,
+}
+
+impl RcWallOpeningAssessment {
+    /// 告示の開口周比。
+    pub fn r0(self) -> f64 {
+        self.notification.r0()
+    }
+
+    /// RC規準19条の損傷制御で用いる見付面積の低減率。
+    pub fn r2(self) -> f64 {
+        let geometry = self.standard;
+        let area_ratio = (geometry.opening_width_mm / geometry.wall_length_mm)
+            * (geometry.opening_height_mm / geometry.wall_height_mm);
+        1.0 - 1.1 * area_ratio.sqrt()
+    }
+
+    fn meets_thresholds(self) -> bool {
+        self.r0() <= 0.4 && self.r2() >= 0.6
+    }
+
+    /// 各規定に用いた開口寸法・壁寸法 [mm] と判定値を表示する。
+    pub fn description(self) -> String {
+        let law = self.notification;
+        let rc = self.standard;
+        format!(
+            "告示 r0={:.8}（開口幅・高さ {:.3}×{:.3} mm、柱心間・梁基準高さ {:.3}×{:.3} mm）、\
+             RC規準 r2={:.8}（水平・鉛直投影 {:.3}×{:.3} mm、全せい・上下階FL差 {:.3}×{:.3} mm）",
+            self.r0(),
+            law.opening_width_mm,
+            law.opening_height_mm,
+            law.wall_length_mm,
+            law.wall_height_mm,
+            self.r2(),
+            rc.opening_width_mm,
+            rc.opening_height_mm,
+            rc.wall_length_mm,
+            rc.wall_height_mm,
+        )
+    }
+
+    /// 告示とRC規準の閾値で耐震壁の成立条件を外れる理由を表示する。
+    pub fn exclusion_reason(self) -> Option<String> {
+        (!self.meets_thresholds()).then(|| {
+            format!(
+                "開口付き耐震壁の成立条件（告示 r0≤0.4 かつ RC規準 r2≥0.6）を満たしません。{}",
+                self.description()
+            )
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RcWallOpeningIssue {
+    /// 既知の入力で、開口付き耐震壁のモデル化の範囲を外れる。
+    Outside(String),
+    /// 成立の判断に必要な入力・配置を確認できない。
+    Unresolved(String),
+}
+
+impl std::fmt::Display for RcWallOpeningIssue {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Outside(reason) | Self::Unresolved(reason) => formatter.write_str(reason),
+        }
+    }
+}
+
+/// 開口付きRC壁の二つの成立判定値を返す。無開口は None、確認できない幾何は理由付きで返す。
+/// 閾値を外れる場合も、算定できた判定値は保持する。
+pub fn rc_wall_opening_assessment(
+    data: &ElementData,
+    model: &Model,
+) -> Result<Option<RcWallOpeningAssessment>, RcWallOpeningIssue> {
+    let Some(attr) = model.wall_attrs.iter().find(|a| a.elem == data.id) else {
+        return Ok(None);
+    };
+    if attr.openings.is_empty() && attr.opening_area == 0.0 {
+        return Ok(None);
+    }
+    let geometry = resolve_rc_wall_opening_geometry(data, model, &attr.openings)?;
+    let notification = geometry.notification;
+    let standard = rc_wall_opening_projection(model, &geometry).map_err(|reason| {
+        if notification.r0() > 0.4 {
+            RcWallOpeningIssue::Outside(format!(
+                "告示の開口周比 r0={:.8} が上限0.4を超えます（開口幅・高さ {:.3}×{:.3} mm、\
+                     柱心間・梁基準高さ {:.3}×{:.3} mm）。RC規準 r2 は未算定です。{reason}",
+                notification.r0(),
+                notification.opening_width_mm,
+                notification.opening_height_mm,
+                notification.wall_length_mm,
+                notification.wall_height_mm,
+            ))
+        } else {
+            RcWallOpeningIssue::Unresolved(format!(
+                "告示の開口周比 r0={:.8}。RC規準 r2 は未算定です。{reason}",
+                notification.r0(),
+            ))
+        }
+    })?;
+    Ok(Some(RcWallOpeningAssessment {
+        notification,
+        standard,
+    }))
+}
+
+/// 開口条件が未確認のため解析できないRC壁の理由を返す。
+pub fn rc_wall_opening_unresolved_reason(data: &ElementData, model: &Model) -> Option<String> {
+    if data.kind != ElementKind::Wall
+        || !is_rc_wall(data, model)
+        || wall_uses_steel(data, model)
+        || wall_thickness(data, model).is_some_and(|t| t.is_finite() && t < 120.0)
+        || model
+            .wall_attrs
+            .iter()
+            .any(|attr| attr.elem == data.id && attr.slit.any())
+    {
+        return None;
+    }
+    match rc_wall_opening_assessment(data, model) {
+        Err(RcWallOpeningIssue::Unresolved(reason)) => Some(reason),
+        Ok(Some(opening))
+            if opening.meets_thresholds()
+                && !wall_thickness(data, model).is_some_and(f64::is_finite) =>
+        {
+            Some(format!("壁厚を確定できません。{}", opening.description()))
+        }
+        _ => None,
+    }
+    .map(|reason| format!("壁 ID {} の耐震壁成立判定: {reason}", data.id.0))
+}
+
+/// 告示の開口周比とせん断剛性の開口低減に用いる幾何 [mm]。
 /// 無開口または周辺架構・開口配置が告示の計算に適さないときは None。
 pub fn rc_wall_opening_geometry(
     data: &ElementData,
     model: &Model,
 ) -> Option<RcWallOpeningGeometry> {
-    if data.nodes.len() != 4 {
-        return None;
-    }
     let attr = model.wall_attrs.iter().find(|a| a.elem == data.id)?;
+    resolve_rc_wall_opening_geometry(data, model, &attr.openings)
+        .ok()
+        .map(|geometry| geometry.notification)
+}
+
+struct ResolvedRcWallOpenings<'a> {
+    notification: RcWallOpeningGeometry,
+    wall: WallElementGeometry,
+    columns: [&'a ElementData; 2],
+    rectangles: Vec<[f64; 4]>,
+}
+
+fn resolve_rc_wall_opening_geometry<'a>(
+    data: &ElementData,
+    model: &'a Model,
+    openings: &[WallOpening],
+) -> Result<ResolvedRcWallOpenings<'a>, RcWallOpeningIssue> {
+    use RcWallOpeningIssue::{Outside, Unresolved};
+    if openings.is_empty() {
+        return Err(Unresolved("位置・寸法を持つ開口がありません。".into()));
+    }
+    if openings.len() > 2 {
+        return Err(Outside(
+            "一枚の耐震壁で取り扱う開口数は2個までです。".into(),
+        ));
+    }
+    let opening_rectangles: Vec<_> = openings
+        .iter()
+        .map(|opening| {
+            opening
+                .validate()
+                .map_err(|reason| Unresolved(format!("{reason}。")))?;
+            opening
+                .rect()
+                .ok_or_else(|| Unresolved("開口の位置または寸法が不明です。".into()))
+        })
+        .collect::<Result<_, _>>()?;
+    let g = super::wall_element_geometry(data, model)
+        .ok_or_else(|| Unresolved("壁の四隅を確定できません。".into()))?;
+    if data.nodes.len() != 4 {
+        return Err(Outside("開口付き耐震壁は四節点の壁が対象です。".into()));
+    }
     let (opening_width_mm, opening_height_mm) =
-        effective_opening(&attr.openings, model.multi_opening_mode)?;
-    let g = super::wall_element_geometry(data, model)?;
+        effective_opening(openings, model.multi_opening_mode).ok_or_else(|| {
+            Outside(
+                "開口が重なるか、水平投影が重なる・接する開口に明示的な取扱いがありません。".into(),
+            )
+        })?;
     let plate = model
         .generated_wall_origins
         .get(&data.id)
         .and_then(|&id| model.wall_plate(id));
-    let axis = |edge: [NodeId; 2], usage| {
-        let mut candidates = model.elements.iter().filter(|e| {
-            e.kind.is_primary_frame_support()
-                && (e.nodes.as_slice() == edge || e.nodes.as_slice() == [edge[1], edge[0]])
-                && model.element_section(e).and_then(|s| s.frame_use) == Some(usage)
-        });
-        let member = candidates.next()?;
-        candidates.next().is_none().then_some(member)
+    let axis = |edge: [NodeId; 2], usage, label| {
+        let edge_members = || {
+            model.elements.iter().filter(|e| {
+                e.kind.is_primary_frame_support()
+                    && (e.nodes.as_slice() == edge || e.nodes.as_slice() == [edge[1], edge[0]])
+            })
+        };
+        let member_use = |member| model.element_section(member).and_then(|s| s.frame_use);
+        if edge_members().any(|member| member_use(member).is_none()) {
+            return Err(Unresolved(format!("{label}の断面または用途が不明です。")));
+        }
+        let mut candidates = edge_members().filter(|member| member_use(member) == Some(usage));
+        let member = candidates
+            .next()
+            .ok_or_else(|| Outside(format!("{label}がありません。")))?;
+        if candidates.next().is_some() {
+            return Err(Unresolved(format!("{label}の候補が重複しています。")));
+        }
+        Ok(member)
     };
-    let bottom = axis(g.bottom, FrameSectionUse::Girder)?;
-    let top = axis(g.top, FrameSectionUse::Girder)?;
+    let bottom = axis(g.bottom, FrameSectionUse::Girder, "下側の大梁")?;
+    let top = axis(g.top, FrameSectionUse::Girder, "上側の大梁")?;
+    let columns = [
+        axis(
+            [g.bottom[0], g.top[0]],
+            FrameSectionUse::Column,
+            "一方の側柱",
+        )?,
+        axis(
+            [g.bottom[1], g.top[1]],
+            FrameSectionUse::Column,
+            "反対側の側柱",
+        )?,
+    ];
     let mut column_points = [[0.0; 3]; 2];
     let tolerance_mm = 1e-6;
-    for (i, point) in column_points.iter_mut().enumerate() {
-        let member = axis([g.bottom[i], g.top[i]], FrameSectionUse::Column)?;
-        let a = model.node(member.nodes[0])?.coord;
-        let b = model.node(member.nodes[1])?.coord;
+    for (member, point) in columns.iter().zip(&mut column_points) {
+        let node = |id| {
+            model
+                .node(id)
+                .map(|node| node.coord)
+                .ok_or_else(|| Unresolved(format!("側柱 ID {} の節点がありません。", member.id.0)))
+        };
+        let a = node(member.nodes[0])?;
+        let b = node(member.nodes[1])?;
         if member.end_offsets_mm != [[0.0; 3]; 2] || (b[0] - a[0]).hypot(b[1] - a[1]) > tolerance_mm
         {
-            return None;
+            return Err(Outside(format!(
+                "側柱 ID {} に偏心または傾斜があります。",
+                member.id.0
+            )));
         }
         *point = a;
     }
@@ -185,18 +402,25 @@ pub fn rc_wall_opening_geometry(
         .hypot(column_points[1][1] - column_points[0][1]);
     let lower = model
         .calculation_beam_placement(SupportMemberId::Primary(bottom.id))
-        .ok()?;
+        .map_err(Unresolved)?;
     let upper = model
         .calculation_beam_placement(SupportMemberId::Primary(top.id))
-        .ok()?;
+        .map_err(Unresolved)?;
     for beam in [&lower, &upper] {
         if (beam.actual_ends[0][2] - beam.actual_ends[1][2]).abs() > tolerance_mm {
-            return None;
+            return Err(Outside("上下の大梁は水平な部材が対象です。".into()));
         }
     }
     let mid_xy = [g.bottom_center[0], g.bottom_center[1]];
-    let lower_top_mm = lower.vertical_range(mid_xy).ok()??[1];
-    let upper_range = upper.vertical_range(mid_xy).ok()??;
+    let range = |beam: &super::BeamPlacement| {
+        beam.vertical_range(mid_xy)
+            .map_err(Unresolved)?
+            .ok_or_else(|| {
+                Unresolved("大梁の実断面と壁の位置から梁上下面を確定できません。".into())
+            })
+    };
+    let lower_top_mm = range(&lower)?[1];
+    let upper_range = range(&upper)?;
     let wall_height_mm = if plate.is_some_and(|p| p.opening_height_uses_beam_tops) {
         upper_range[1] - lower_top_mm
     } else {
@@ -212,8 +436,7 @@ pub fn rc_wall_opening_geometry(
         .unwrap_or(lower_top_mm)
         .max(lower_top_mm);
     let adjacent_floors = adjacent_floor_tops(model, plate, &g, bottom);
-    for opening in &attr.openings {
-        let [x0, z0, x1, z1] = opening.rect()?;
+    for &[x0, z0, x1, z1] in &opening_rectangles {
         let floor_top_mm = adjacent_floors
             .iter()
             .filter(|([start, end], _)| x0 < *end && x1 > *start)
@@ -224,10 +447,15 @@ pub fn rc_wall_opening_geometry(
             || x1 > wall_length_mm + tolerance_mm
             || z0 < -tolerance_mm
             || bottom_z_mm + z1 > wall_top_z_mm + tolerance_mm
-            || (bottom_z_mm + z0 <= floor_top_mm + tolerance_mm
-                && bottom_z_mm + z1 >= upper_range[0] - tolerance_mm)
         {
-            return None;
+            return Err(Unresolved("開口の範囲が壁面内に収まりません。".into()));
+        }
+        if bottom_z_mm + z0 <= floor_top_mm + tolerance_mm
+            && bottom_z_mm + z1 >= upper_range[0] - tolerance_mm
+        {
+            return Err(Outside(
+                "開口が下側の床と上側の大梁の両方に達します。".into(),
+            ));
         }
     }
     let dimensions = [
@@ -236,15 +464,93 @@ pub fn rc_wall_opening_geometry(
         wall_length_mm,
         wall_height_mm,
     ];
-    dimensions
-        .iter()
-        .all(|v| v.is_finite() && *v > 0.0)
-        .then_some(RcWallOpeningGeometry {
+    if !dimensions.iter().all(|v| v.is_finite() && *v > 0.0) {
+        return Err(Unresolved(
+            "開口または周辺架構の有限な正の寸法を得られません。".into(),
+        ));
+    }
+    Ok(ResolvedRcWallOpenings {
+        notification: RcWallOpeningGeometry {
             opening_width_mm,
             opening_height_mm,
             wall_length_mm,
             wall_height_mm,
+        },
+        wall: g,
+        columns,
+        rectangles: opening_rectangles,
+    })
+}
+
+fn rc_wall_opening_projection(
+    model: &Model,
+    openings: &ResolvedRcWallOpenings<'_>,
+) -> Result<RcWallOpeningProjection, String> {
+    let wall = &openings.wall;
+    let edge_limits = |column: &ElementData| {
+        let placement = model.calculation_beam_placement(SupportMemberId::Primary(column.id))?;
+        placement.section_projection_range_mm(wall.ex_bottom)
+    };
+    let left = edge_limits(openings.columns[0])?;
+    let right = edge_limits(openings.columns[1])?;
+    let wall_length_mm = wall.lw_bottom + right[1] - left[0];
+    let edge_matches_story = |edge: [NodeId; 2], story: &super::Story| {
+        story.sl_mm().is_some_and(|sl| {
+            edge.into_iter().all(|id| {
+                model.node(id).is_some_and(|node| {
+                    (node.coord[2] - sl).abs() <= super::DIAPHRAGM_LEVEL_TOL_MM
+                        && model
+                            .explicit_story_of_node(id)
+                            .is_none_or(|assigned| assigned == story.id)
+                })
+            })
         })
+    };
+    let mut matching_heights = model.stories.windows(2).filter_map(|stories| {
+        let [bottom, top] = stories else { return None };
+        if !edge_matches_story(wall.bottom, bottom) || !edge_matches_story(wall.top, top) {
+            return None;
+        }
+        Some(top.fl_mm()? - bottom.fl_mm()?)
+    });
+    let wall_height_mm = matching_heights
+        .next()
+        .filter(|height| height.is_finite() && *height > 0.0)
+        .filter(|_| matching_heights.next().is_none())
+        .ok_or(
+            "壁の上下辺に対応する隣接階のSLと上下階のFL差を確定できません。壁隅節点の明示所属と標高を確認してください。",
+        )?;
+    if !wall_length_mm.is_finite() || wall_length_mm <= 0.0 {
+        return Err("側柱を含む有限な正の全せいを確定できません。".into());
+    }
+    let opening_width_mm = combined_opening_projection_mm(&openings.rectangles, 0);
+    let opening_height_mm = combined_opening_projection_mm(&openings.rectangles, 1);
+    if ![opening_width_mm, opening_height_mm]
+        .into_iter()
+        .all(|length| length.is_finite() && length > 0.0)
+    {
+        return Err("開口の有限な正の投影長さを得られません。".into());
+    }
+    Ok(RcWallOpeningProjection {
+        opening_width_mm,
+        opening_height_mm,
+        wall_length_mm,
+        wall_height_mm,
+    })
+}
+
+fn combined_opening_projection_mm(rectangles: &[[f64; 4]], direction: usize) -> f64 {
+    let start = direction;
+    let end = direction + 2;
+    let span = |rect: &[f64; 4]| rect[end] - rect[start];
+    match rectangles {
+        [a, b] => {
+            let overlap = (a[end].min(b[end]) - a[start].max(b[start])).max(0.0);
+            span(a) + span(b) - overlap
+        }
+        [one] => span(one),
+        _ => unreachable!(),
+    }
 }
 
 fn adjacent_floor_tops(
@@ -417,6 +723,16 @@ pub(crate) fn wall_thickness(data: &ElementData, model: &Model) -> Option<f64> {
 #[cfg(test)]
 mod opening_tests {
     use super::*;
+
+    #[test]
+    fn combined_projection_counts_overlap_once_and_omits_gaps() {
+        let rectangles = [
+            [500.0, 200.0, 1100.0, 500.0],
+            [800.0, 600.0, 1400.0, 1000.0],
+        ];
+        assert_eq!(combined_opening_projection_mm(&rectangles, 0), 900.0);
+        assert_eq!(combined_opening_projection_mm(&rectangles, 1), 700.0);
+    }
 
     fn opening(width: f64, height: f64, x_mm: f64, z_mm: f64) -> WallOpening {
         WallOpening {

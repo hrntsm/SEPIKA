@@ -345,6 +345,61 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                 app.run_design_check();
             }
         });
+        ui.horizontal(|ui| {
+            use sepika_design_jp::wall_check::WallSafetyRoute;
+            let mut cfg = app.core.analysis_cfg;
+            let mut changed = false;
+            ui.label("RC壁の短期安全性");
+            egui::ComboBox::from_id_salt("rc_wall_safety_route")
+                .selected_text(
+                    cfg.rc_wall_safety
+                        .route
+                        .map_or("適用ルート未指定", WallSafetyRoute::label),
+                )
+                .show_ui(ui, |ui| {
+                    for route in [
+                        None,
+                        Some(WallSafetyRoute::Route1),
+                        Some(WallSafetyRoute::Route2),
+                        Some(WallSafetyRoute::Route3),
+                    ] {
+                        if ui
+                            .selectable_value(
+                                &mut cfg.rc_wall_safety.route,
+                                route,
+                                route.map_or("未指定", WallSafetyRoute::label),
+                            )
+                            .changed()
+                        {
+                            cfg.rc_wall_safety.factor = None;
+                            changed = true;
+                        }
+                    }
+                });
+            if let Some(minimum) = cfg
+                .rc_wall_safety
+                .route
+                .and_then(WallSafetyRoute::minimum_factor)
+            {
+                let mut factor = cfg.rc_wall_safety.factor.unwrap_or(minimum);
+                ui.label("地震せん断力割増係数 n");
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut factor)
+                            .range(minimum..=f64::MAX)
+                            .speed(0.05),
+                    )
+                    .changed()
+                {
+                    cfg.rc_wall_safety.factor = Some(factor);
+                    changed = true;
+                }
+            }
+            if changed {
+                app.commit_analysis_settings(cfg);
+                app.run_design_check();
+            }
+        });
     });
     if app.require_design_input().is_err() || app.core.scoped.result_contract_notice.is_some() {
         ui.colored_label(
@@ -1497,6 +1552,7 @@ pub(crate) fn wall_checks_ui(
     ui.label("NGと未検定は同じ検定行に併存する場合があります。");
     for kind in [
         sepika_design_jp::wall_check::WallCheckKind::AllowableShear,
+        sepika_design_jp::wall_check::WallCheckKind::SafetyShear,
         sepika_design_jp::wall_check::WallCheckKind::AllowableFlexure,
         sepika_design_jp::wall_check::WallCheckKind::UltimateShear,
         sepika_design_jp::wall_check::WallCheckKind::UltimateFlexure,
@@ -1541,6 +1597,9 @@ pub(crate) fn wall_checks_ui(
             reason
         ));
         if let sepika_design_jp::CheckOutcome::Checked(result) = &check.outcome {
+            if !result.detail.is_empty() {
+                ui.label(&result.detail);
+            }
             for component in &result.components {
                 ui.label(&component.detail);
             }

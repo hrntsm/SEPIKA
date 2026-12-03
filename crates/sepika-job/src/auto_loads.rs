@@ -405,6 +405,11 @@ pub fn compute_seismic_auto_load_cases(
         return AutoLoadComputeResult { cases, notices };
     }
 
+    if let Err(reason) = analysis::validate_standard_seismic_diaphragms(model) {
+        notices.push(reason.to_string());
+        return AutoLoadComputeResult { cases, notices };
+    }
+
     if let Err(reason) = model.validate_wall_weight_generation() {
         notices.push(reason);
         return AutoLoadComputeResult { cases, notices };
@@ -1239,6 +1244,7 @@ mod tests {
             display_local_axis: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             id: SecondaryMemberId(0),
             kind: sepika_core::model::SecondaryMemberKind::Beam,
             ends: SecondaryMemberEnds::Detached([[3000.0, 0.0, 0.0], [3000.0, 4000.0, 0.0]]),
@@ -1503,6 +1509,7 @@ mod cascade_tests {
             display_local_axis: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             id: sepika_core::ids::SecondaryMemberId(4),
             kind: SecondaryMemberKind::Beam,
             ends: sepika_core::model::SecondaryMemberEnds::Supported([
@@ -1522,6 +1529,7 @@ mod cascade_tests {
             display_local_axis: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             id: sepika_core::ids::SecondaryMemberId(6),
             kind: SecondaryMemberKind::Beam,
             ends: sepika_core::model::SecondaryMemberEnds::Supported([

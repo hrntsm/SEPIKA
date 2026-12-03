@@ -934,6 +934,7 @@ fn test_edit_section_shape_rejects_use_change_for_references() {
             id: sepika_core::ids::SecondaryMemberId(0),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             kind: sepika_core::model::SecondaryMemberKind::Beam,
             ends: sepika_core::model::SecondaryMemberEnds::Detached([[0.0; 3], [1.0, 0.0, 0.0]]),
             section: Some(SectionId(0)),
@@ -1238,6 +1239,7 @@ fn test_delete_section_referenced_by_beam() {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        lateral_bracing_exclusions: None,
         id: sepika_core::ids::SecondaryMemberId(0),
         kind: SecondaryMemberKind::Beam,
         ends: sepika_core::model::SecondaryMemberEnds::Detached([
@@ -3434,7 +3436,6 @@ fn test_set_steel_design_attr_add_replace_and_remove_roundtrip() {
         column_lateral_buckling_end_supports: None,
         lk_y_direct: None,
         lk_z_direct: None,
-        c_direct: None,
     };
     stack.run(
         &mut model,
@@ -3457,7 +3458,6 @@ fn test_set_steel_design_attr_add_replace_and_remove_roundtrip() {
         column_lateral_buckling_end_supports: None,
         lk_y_direct: Some(3500.0),
         lk_z_direct: Some(1750.0),
-        c_direct: Some(1.5),
     };
     stack.run(
         &mut model,
@@ -5393,6 +5393,7 @@ fn make_sm(
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        lateral_bracing_exclusions: None,
         id: sepika_core::ids::SecondaryMemberId(id),
         kind,
         ends: sepika_core::model::SecondaryMemberEnds::Detached([
@@ -5872,6 +5873,7 @@ fn test_copy_story_secondary_creates_unassigned_beam() {
             display_local_axis: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             id: sepika_core::ids::SecondaryMemberId(0),
             kind: sepika_core::model::SecondaryMemberKind::Beam,
             ends,
@@ -6054,6 +6056,7 @@ fn test_copy_story_counts_midspan_secondary_as_skipped() {
             display_local_axis: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             id: sepika_core::ids::SecondaryMemberId(0),
             kind: sepika_core::model::SecondaryMemberKind::Beam,
             ends: SecondaryMemberEnds::Supported([mids[0], mids[1]]),
@@ -6103,6 +6106,7 @@ fn test_copy_story_slab_copy_does_not_touch_floor_regions() {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        lateral_bracing_exclusions: None,
         id: sepika_core::ids::SecondaryMemberId(0),
         kind: sepika_core::model::SecondaryMemberKind::Beam,
         ends: sepika_core::model::SecondaryMemberEnds::Detached([
@@ -6499,6 +6503,7 @@ fn 間柱端部負担率を設定し取り消せる() {
             id: sepika_core::ids::SecondaryMemberId(0),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             kind: sepika_core::model::SecondaryMemberKind::Post,
             ends: sepika_core::model::SecondaryMemberEnds::Detached([
                 [0.0, 0.0, 0.0],
@@ -8354,8 +8359,15 @@ fn secondary_support_reversal_keeps_physical_end_offsets_and_undo_redo() {
     model.unassigned_beams[0].gravity_end_shares = Some([0.0, 1.0]);
     let member = SupportMemberId::Secondary(SecondaryMemberId(0));
     let original_ends = model.beam_placement(member).unwrap().actual_ends;
-    let original = model.clone();
     let mut stack = UndoStack::new();
+    assert!(stack.run(
+        &mut model,
+        Box::new(SetSecondaryBeamLateralBracingExclusions {
+            member: SecondaryMemberId(0),
+            excluded: [false, true],
+        })
+    ));
+    let original = model.clone();
     assert!(stack.run(
         &mut model,
         Box::new(SetSecondaryMemberEndSupport {
@@ -8376,8 +8388,16 @@ fn secondary_support_reversal_keeps_physical_end_offsets_and_undo_redo() {
         model.unassigned_beams[0].gravity_end_shares,
         Some([1.0, 0.0])
     );
+    assert_eq!(
+        model.unassigned_beams[0].lateral_bracing_exclusions,
+        Some([true, false])
+    );
     let edited = model.clone();
     stack.undo(&mut model);
+    assert!(model.eq_ignoring_dofmap(&original));
+    stack.undo(&mut model);
+    assert_eq!(model.unassigned_beams[0].lateral_bracing_exclusions, None);
+    stack.redo(&mut model);
     assert!(model.eq_ignoring_dofmap(&original));
     stack.redo(&mut model);
     assert!(model.eq_ignoring_dofmap(&edited));

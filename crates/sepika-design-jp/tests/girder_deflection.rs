@@ -65,7 +65,6 @@ fn girder(steel: bool, fixed: bool, m_i_knm: f64, m_j_knm: f64) -> Model {
             lb_direct: Some((0.0, 0.0, 0.0)),
             lk_y_direct: None,
             lk_z_direct: None,
-            c_direct: None,
         });
     } else if let Some(SectionShape::RcBeamRect { rebar, .. }) = &mut model.sections[0].shape {
         rebar.top = vec![4];

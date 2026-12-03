@@ -4,7 +4,9 @@
 //! 判定と幾何（袖壁長さ・腰壁/垂壁高さ）のみを提供する。
 
 use sepika_core::ids::NodeId;
-use sepika_core::model::{ElementKind, MaterialCategory, Model, WallPlate, WallSlit};
+use sepika_core::model::{
+    rc_wall_opening_unresolved_reason, ElementKind, MaterialCategory, Model, WallPlate, WallSlit,
+};
 use sepika_core::section_shape::SectionShape;
 
 pub use sepika_core::model::{
@@ -145,7 +147,9 @@ fn plate_is_misc_wall(plate: &WallPlate, model: &Model) -> bool {
                 && e.nodes.len() == boundary.len()
                 && boundary.iter().all(|n| e.nodes.contains(n))
         })
-        .is_some_and(|e| !wall_is_seismic(e, model))
+        .is_some_and(|e| {
+            !wall_is_seismic(e, model) && rc_wall_opening_unresolved_reason(e, model).is_none()
+        })
 }
 
 /// 壁版が RC 造の壁か（[`is_rc_wall`] の壁版版）。

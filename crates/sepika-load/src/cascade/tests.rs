@@ -57,6 +57,7 @@ fn secondary_beam(model: &Model, a: u32, b: u32, name: &str) -> SecondaryMember 
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        lateral_bracing_exclusions: None,
         id: sepika_core::ids::SecondaryMemberId(a),
         kind: SecondaryMemberKind::Beam,
         ends: sepika_core::model::SecondaryMemberEnds::Detached([
@@ -1070,6 +1071,7 @@ fn beam_anchored_to_girder_midspan_becomes_point_load() {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        lateral_bracing_exclusions: None,
         id: sepika_core::ids::SecondaryMemberId(0),
         kind: SecondaryMemberKind::Beam,
         ends: sepika_core::model::SecondaryMemberEnds::Detached([
@@ -1145,6 +1147,7 @@ fn vertical_post_splits_load_by_explicit_shares() {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: Some([0.5, 0.5]),
+        lateral_bracing_exclusions: None,
         id: sepika_core::ids::SecondaryMemberId(4),
         kind: SecondaryMemberKind::Post,
         ends: sepika_core::model::SecondaryMemberEnds::Detached([
@@ -1347,6 +1350,7 @@ fn floating_beam_without_load_is_not_reported() {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        lateral_bracing_exclusions: None,
         id: sepika_core::ids::SecondaryMemberId(0),
         kind: SecondaryMemberKind::Beam,
         ends: sepika_core::model::SecondaryMemberEnds::Detached([
@@ -1526,6 +1530,7 @@ fn midspan_beam_floor_conserves_total_through_cascade() {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        lateral_bracing_exclusions: None,
         id: beam_key,
         kind: SecondaryMemberKind::Beam,
         ends: sepika_core::model::SecondaryMemberEnds::Supported([

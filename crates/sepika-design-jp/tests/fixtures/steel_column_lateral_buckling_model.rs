@@ -18,7 +18,6 @@ pub fn column(offset_mm: f64, support_confirmed: bool) -> Model {
         column_lateral_buckling_end_supports: end_supports,
         lk_y_direct: Some(3500.0),
         lk_z_direct: Some(3500.0),
-        c_direct: None,
     });
     model
 }

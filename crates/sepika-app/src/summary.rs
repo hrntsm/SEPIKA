@@ -285,6 +285,28 @@ pub fn seismic_story_metrics(app: &App) -> Vec<StoryMetric> {
     compute_story_metrics_with(&app.core.model, dir, &ctx)
 }
 
+pub(crate) fn seismic_wall_shares(
+    app: &App,
+    dir: SeismicDir,
+) -> Result<&[sepika_solver::statics::linear::StoryWallShare], String> {
+    let result = app
+        .core
+        .scoped
+        .results
+        .as_ref()
+        .and_then(|bundle| bundle.seismic(dir))
+        .ok_or_else(|| "標準地震ケースの解析結果がありません".to_string())?;
+    app.require_result_input(crate::app::ResultInputKey::Static(StaticCaseKey::Seismic(
+        dir,
+    )))?;
+    if result.wall_shares.is_empty() {
+        return Err(
+            "耐力壁負担割合の計算記録がありません。標準地震ケースを再解析してください".into(),
+        );
+    }
+    Ok(&result.wall_shares)
+}
+
 pub(crate) fn drift_cells(m: &StoryMetric) -> [String; 6] {
     match &m.drift {
         Ok(Some(value)) => [
@@ -453,6 +475,39 @@ pub fn build_report_csv(app: &App) -> String {
         out.push_str("\n(解析結果なし)\n");
         return out;
     };
+
+    if !model.stories.is_empty()
+        || [SeismicDir::X, SeismicDir::Y]
+            .into_iter()
+            .any(|dir| results.seismic(dir).is_some())
+    {
+        out.push_str(
+            "\n[耐力壁負担割合（一次設計）]\nケース,層,切断面SL[mm],Ai層せん断力[kN],壁側せん断力[kN],負担割合[%],未算定理由\n",
+        );
+        for (dir, case) in [(SeismicDir::X, "EX"), (SeismicDir::Y, "EY")] {
+            match seismic_wall_shares(app, dir) {
+                Ok(rows) => {
+                    for row in rows {
+                        let name = csv_cell(&row.layer_name);
+                        let sl = row.bottom_sl_mm;
+                        match &row.result {
+                            Ok(share) => out.push_str(&format!(
+                                "{case},{name},{sl:.3},{:.3},{:.3},{:.3},\n",
+                                force_kn(share.total_n),
+                                force_kn(share.wall_n),
+                                100.0 * share.ratio
+                            )),
+                            Err(reason) => out.push_str(&format!(
+                                "{case},{name},{sl:.3},,,,{}\n",
+                                csv_cell(reason)
+                            )),
+                        }
+                    }
+                }
+                Err(reason) => out.push_str(&format!("{case},,,,,,{}\n", csv_cell(&reason))),
+            }
+        }
+    }
 
     if let Some(modal) = &results.modal {
         out.push_str("\n[固有値解析]\n次数,周期[s],有効質量比X,有効質量比Y\n");
@@ -675,6 +730,7 @@ pub fn build_report_csv(app: &App) -> String {
         out.push_str("\n[耐震壁種別集計]\n種別,壁枚数,合格,NG,未検定,対象外\n");
         for kind in [
             sepika_design_jp::wall_check::WallCheckKind::AllowableShear,
+            sepika_design_jp::wall_check::WallCheckKind::SafetyShear,
             sepika_design_jp::wall_check::WallCheckKind::AllowableFlexure,
             sepika_design_jp::wall_check::WallCheckKind::UltimateShear,
             sepika_design_jp::wall_check::WallCheckKind::UltimateFlexure,
@@ -700,7 +756,21 @@ pub fn build_report_csv(app: &App) -> String {
         out.push_str("\n[耐震壁検定]\n壁版,生成要素,case,種別,検定比,判定,理由区分,根拠\n");
         for check in &results.wall_checks {
             let (ratio, status, reason) = match &check.outcome {
-                sepika_design_jp::CheckOutcome::Checked(cr) => check_csv_fields(cr),
+                sepika_design_jp::CheckOutcome::Checked(cr) => {
+                    let (ratio, status, mut reason) = check_csv_fields(cr);
+                    for detail in std::iter::once(cr.detail.as_str())
+                        .chain(
+                            cr.components
+                                .iter()
+                                .map(|component| component.detail.as_str()),
+                        )
+                        .filter(|detail| !detail.is_empty())
+                    {
+                        reason.push_str(" / ");
+                        reason.push_str(detail);
+                    }
+                    (ratio, status, reason)
+                }
                 sepika_design_jp::CheckOutcome::Skipped { reason } => (
                     String::new(),
                     if check.seismic_target {
@@ -1763,6 +1833,7 @@ mod tests {
             StaticOnce {
                 story_shears: None,
                 story_rigidity: Vec::new(),
+                wall_shares: Vec::new(),
                 disp: vec![[0.0; 6]; 4],
                 member_forces: vec![],
                 panel_moments: vec![],

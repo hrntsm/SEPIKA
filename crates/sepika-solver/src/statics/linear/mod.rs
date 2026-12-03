@@ -126,6 +126,9 @@ pub struct StaticOnce {
     /// 地震静的と同じ弾性系の層剛性。同定対象外の従来評価は Ok(None)、保留は Err。
     #[serde(default)]
     pub story_rigidity: Vec<StoryRigidityEvaluation>,
+    /// 標準 EX/EY の層・方向別耐力壁負担割合。
+    #[serde(default)]
+    pub wall_shares: Vec<StoryWallShare>,
     pub disp: Vec<[f64; 6]>,
     pub member_forces: Vec<(sepika_core::ids::ElemId, MemberForces)>,
     /// 通常柱のi/j各端直内側で、端側から部材内部に作用する全体水平力 [N]（X/Y順）。
@@ -155,6 +158,7 @@ impl StaticOnce {
         Self {
             story_shears: None,
             story_rigidity: Vec::new(),
+            wall_shares: Vec::new(),
             disp: Vec::new(),
             member_forces: Vec::new(),
             column_end_horizontal_forces: Vec::new(),
@@ -168,9 +172,11 @@ impl StaticOnce {
 }
 
 mod rc_column_faces;
+mod wall_shares;
 pub use rc_column_faces::{
     superpose_rc_column_faces, RcColumnFaceEnds, RcColumnFaceForce, RcColumnSectionForces,
 };
+pub use wall_shares::{StoryWallShare, WallShare};
 mod steel_panel_faces;
 pub use steel_panel_faces::SteelPanelColumnFaceForce;
 
@@ -253,6 +259,7 @@ pub fn superpose_static(terms: &[(&StaticOnce, f64)]) -> Result<StaticOnce, Solv
     let result = StaticOnce {
         story_shears,
         story_rigidity: Vec::new(),
+        wall_shares: Vec::new(),
         disp,
         member_forces,
         panel_moments,
@@ -557,6 +564,12 @@ pub(crate) fn solve_static_case(
     fixed: Option<&StaticStiffness>,
     max_iter: usize,
 ) -> Result<StaticOnce, SolveError> {
+    load_case
+        .validate_standard_seismic_loads()
+        .map_err(SolveError::InvalidInput)?;
+    if sepika_core::model::standard_seismic_case_axis(&load_case.name).is_some() {
+        crate::statics::analysis::validate_standard_seismic_diaphragms(model)?;
+    }
     let physical = PhysicalLoadLedger::new(model, load_case)?;
     if reducer.n_indep > 0
         && model.stress_cfg.tension_only_iteration
@@ -855,6 +868,8 @@ fn recover_static(
     let mut rc_column_face_forces = Vec::new();
     let steel_panel_sections = steel_panel_faces::recovery_sections(model, &adjacency);
     let mut steel_panel_column_face_forces = Vec::new();
+    let seismic_axis = sepika_core::model::standard_seismic_case_axis(&physical.source.name);
+    let mut element_nodal = Vec::new();
     for (index, (elem, &(_, behavior, gdofs))) in model.elements.iter().zip(entries).enumerate() {
         let u_elem = crate::common::elem_loop::gather_u_elem(gdofs, u_free);
         let loads = physical.member_loads(elem.id);
@@ -862,6 +877,15 @@ fn recover_static(
             sepika_core::face_distance::rc_column_girder_faces(model, elem, &adjacency)
                 .map(|geometry| geometry.ends)
                 .filter(|ends| ends.iter().any(Option::is_some));
+        let mut nodal = Vec::<(usize, [f64; 6])>::new();
+        let mut add_nodal = |node: usize, d: usize, value: f64| {
+            reactions[node][d] += value;
+            if seismic_axis == Some(d) {
+                let mut force = [0.0; 6];
+                force[d] = value;
+                nodal.push((node, force));
+            }
+        };
         if behavior.owns_frame_member_loads() {
             let response = loaded_response(elem, behavior, &u_elem, loads)?;
             let positions = behavior
@@ -906,7 +930,7 @@ fn recover_static(
             );
             for (i, node) in elem.nodes.iter().enumerate() {
                 for d in 0..6 {
-                    reactions[node.index()][d] += response.nodal_residual.data[i * 6 + d];
+                    add_nodal(node.index(), d, response.nodal_residual.data[i * 6 + d]);
                 }
             }
         } else {
@@ -937,22 +961,26 @@ fn recover_static(
                 }
                 let g = full.global(a as u32);
                 if full.is_node_dof(g) {
-                    reactions[g / 6][g % 6] += u_elem
+                    let force = u_elem
                         .iter()
                         .enumerate()
                         .map(|(j, u)| k.get(i, j) * u)
                         .sum::<f64>();
+                    add_nodal(g / 6, g % 6, force);
                 }
             }
             let equivalent = equivalent_nodal_load_or_zero(model, elem, loads);
             for (i, node) in elem.nodes.iter().take(2).enumerate() {
                 for d in 0..6 {
-                    reactions[node.index()][d] -= equivalent.data[i * 6 + d];
+                    add_nodal(node.index(), d, -equivalent.data[i * 6 + d]);
                 }
             }
         }
         if let (Some(&node), Some(m)) = (elem.nodes.first(), behavior.panel_moments_from(&u_elem)) {
             panel_moments.push((node, m));
+        }
+        if seismic_axis.is_some() {
+            element_nodal.push(nodal);
         }
     }
     ensure_line_member_forces(model, &member_forces)?;
@@ -962,16 +990,32 @@ fn recover_static(
         .enumerate()
         .map(|(i, (r, p))| (i, std::array::from_fn(|d| r[d] + p[d])))
         .collect();
+    let fixed = crate::nonlinear::pushover::physical_response::fixed_dofs(model, dofmap);
     let state = crate::nonlinear::pushover::physical_response::PhysicalStep::from_nodal(
         model,
         dofmap,
-        crate::nonlinear::pushover::physical_response::fixed_dofs(model, dofmap),
+        fixed.clone(),
         u_free,
         vec![nodal],
         physical.source.clone(),
         physical.source.clone(),
     )
     .map_err(SolveError::InvalidInput)?;
+    let wall_shares = if let Some(axis) = seismic_axis {
+        let cuts = crate::nonlinear::pushover::physical_response::PhysicalStep::from_nodal(
+            model,
+            dofmap,
+            fixed,
+            u_free,
+            element_nodal,
+            physical.source.clone(),
+            physical.source.clone(),
+        )
+        .map_err(SolveError::InvalidInput)?;
+        wall_shares::recover(model, &cuts, physical.source, axis)
+    } else {
+        Vec::new()
+    };
     let story_shears = Some([
         state
             .capacity_forces(model, dofmap, crate::statics::analysis::SeismicDir::X)
@@ -986,6 +1030,7 @@ fn recover_static(
         StaticOnce {
             story_shears,
             story_rigidity: Vec::new(),
+            wall_shares,
             disp: dofmap.expand_to_nodes(u_free, model.nodes.len()),
             member_forces,
             panel_moments,
