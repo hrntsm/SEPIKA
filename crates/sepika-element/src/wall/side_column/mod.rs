@@ -9,6 +9,7 @@ pub mod local_equilibrium;
 pub mod release_connection;
 
 pub use column::{InPlaneReleasedColumn, ReleaseAxis};
+pub(crate) use detect::release_axis_for_normal;
 pub use detect::{
     is_line_member, is_side_column_member, wall_side_column_release, SideColumnEdges,
 };

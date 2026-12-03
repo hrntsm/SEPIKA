@@ -32,50 +32,41 @@ pub fn ensure_wall_side_column_analysis(
         Some(sepika_core::model::AnalysisKind::Incremental) => "増分解析",
         Some(sepika_core::model::AnalysisKind::TimeHistory) => "非線形時刻歴解析",
     };
+    let check_consistent_mass = matches!(mass, Some(crate::behavior::MassOption::Consistent))
+        && model.mass_method != sepika_core::model::MassMethod::LumpedOnly;
+    let mut columns = Vec::new();
     for data in &model.elements {
-        if let Some(issue) = wall_side_column_input_issue_with_index(data, model, kind, &index) {
-            return Err(issue.replace(&format!("{label}:"), &format!("{analysis}:")));
+        let normal = wall_side_column_normal_with_index(data, model, kind, &index)
+            .map_err(|issue| issue.replace(&format!("{label}:"), &format!("{analysis}:")))?;
+        if let Some(normal) =
+            normal.filter(|_| check_consistent_mass && !model.uses_damper_total_weight(data))
+        {
+            columns.push((data, normal));
         }
     }
-    for data in model
-        .elements
-        .iter()
-        .filter(|data| data.kind.is_primary_frame_support())
-    {
-        if wall_side_column_normal_with_index(data, model, kind, &index)?.is_none() {
-            continue;
-        }
-        let bindings = index.replacement_bindings(data.id).map_err(|issues| {
-            issues
-                .iter()
-                .map(|issue| wall_side_column_issue_message(issue, kind))
-                .collect::<Vec<_>>()
-                .join("\n")
-        })?;
-        let walls = bindings
-            .iter()
-            .map(|binding| binding.wall.0.to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
+    if !columns.is_empty() {
+        model.validate_local_frames()?;
+    }
+    for (data, normal) in columns {
         let failure = |reason: &str| {
+            let walls = index
+                .replacement_bindings(data.id)
+                .expect("壁側柱接続は判定済みです")
+                .iter()
+                .map(|binding| binding.wall.0.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
             format!(
                 "{analysis}: 部材 ID {}・壁 ID [{walls}] の壁側柱接続: {reason}",
                 data.id.0
             )
         };
-
-        if matches!(mass, Some(crate::behavior::MassOption::Consistent))
-            && model.mass_method != sepika_core::model::MassMethod::LumpedOnly
-            && !model.uses_damper_total_weight(data)
-        {
-            model.validate_local_frames()?;
-            if let Some(reason) = elastic_stiffness_input_issue(data, model) {
-                return Err(failure(&reason));
-            }
-            super::build_behavior(data, model)
-                .try_mass_matrix(crate::behavior::MassOption::Consistent)
-                .map_err(|error| failure(&error))?;
+        if let Some(reason) = elastic_stiffness_input_issue(data, model) {
+            return Err(failure(&reason));
         }
+        super::build_elastic_beam(data, model, 1.0, Some(normal))
+            .try_mass_matrix(crate::behavior::MassOption::Consistent)
+            .map_err(|error| failure(&error))?;
     }
     Ok(())
 }
@@ -101,7 +92,7 @@ pub fn wall_side_column_input_issue_with_index(
     wall_side_column_normal_with_index(data, model, kind, index).err()
 }
 
-fn wall_side_column_normal_with_index(
+pub(super) fn wall_side_column_normal_with_index(
     data: &ElementData,
     model: &Model,
     kind: Option<sepika_core::model::AnalysisKind>,
