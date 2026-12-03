@@ -278,6 +278,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0213](0213-rc-column-qd1-gravity-shear-review.md) | accepted | RC柱のQD1で大きな常時せん断力は設計者が別途照査する |
 | [0214](0214-rc-beam-q0-clear-span-supports.md) | accepted | RC梁の短期せん断に用いるQ0の支点はQD1の内法境界にそろえる |
 | [0215](0215-rc-column-qd2-signed-load-combination.md) | accepted | RC柱のQD2は荷重組合せごとに符号付きで合成する |
+| [0216](0216-rc-joint-assumed-through-reinforcement.md) | accepted | RC柱梁接合部の対向部材は主筋のほとんどが通ると仮定する |
 
 ## 規約
 
