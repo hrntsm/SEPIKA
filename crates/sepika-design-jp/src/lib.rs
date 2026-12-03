@@ -384,6 +384,8 @@ pub struct DesignCtx {
     /// （強軸曲げ方向）。「モーメントが最大となる検定位置の値を採用」の規定に
     /// 対応する。None の場合は当該評価位置の |Mz|, |Qy| を使う。
     pub shear_span: Option<(f64, f64)>,
+    /// 短期RC梁の許容せん断力に用いる、解析と照合した部材内断面力。
+    pub rc_beam_short_shear: Option<rc::RcBeamShortShear>,
     /// せん断スパン比の弱軸曲げ方向代表値 `(|My|max, 対応する |Qz|)`。
     /// 柱の二方向せん断検定で qz 方向の α に用いる（加力方向ごとに
     /// せん断スパン比を評価する規定）。None の場合は当該評価位置の
@@ -417,8 +419,6 @@ pub struct DesignCtx {
     pub rc_beam_qd1_issue: Option<String>,
     /// 床板が取り付き、QD1でスラブ筋の寄与を確定できない場合に true。
     pub rc_beam_qd1_slab_unverified: bool,
-    /// 実材端を採るQD1で、重力の保存断面位置を照合する場合に true。
-    pub rc_beam_qd1_at_material_end: bool,
     /// i端・j端それぞれで上端引張時に算入する床板筋の寄与 [N·mm]。
     pub rc_beam_qd1_slab_end_moments_nmm: Option<[f64; 2]>,
     /// S 造部材の断面検定属性（座屈長さ・横補剛）。
@@ -441,6 +441,7 @@ impl Default for DesignCtx {
             lk_y: None,
             lk_z: None,
             shear_span: None,
+            rc_beam_short_shear: None,
             shear_span_y: None,
             rc_damage_control: true,
             bond_method: BondMethod::default(),
@@ -452,7 +453,6 @@ impl Default for DesignCtx {
             beam_has_slab: false,
             rc_beam_qd1_issue: None,
             rc_beam_qd1_slab_unverified: false,
-            rc_beam_qd1_at_material_end: false,
             rc_beam_qd1_slab_end_moments_nmm: None,
             steel_attr: None,
         }

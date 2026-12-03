@@ -15,6 +15,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::rc::beam_short_shear::{self, GravityResponse, QD2_FACTOR};
 use sepika_core::ids::{ElemId, NodeId};
 use sepika_core::model::{ElementData, ElementKind, Model};
 use sepika_core::section_shape::SectionShape;
@@ -102,8 +103,8 @@ pub struct MemberDesignCheckOptions<'a> {
     /// 同じ応力バッチを生成した荷重terms。ケース文字列からは推定しない。
     /// None では大梁の長期たわみは未算定とし、壁は全荷重ケースの未対応部材荷重を検査する。
     pub load_terms: Option<&'a [(sepika_core::ids::LoadCaseId, f64)]>,
-    /// 鋼梁・鋼柱の補剛区間の曲げを照合する、解析に用いた荷重ケースID・係数。モデルは解析時の部材荷重を持つこと。
-    /// 不明ならNoneとし、強軸曲げ分布は未確認とする。
+    /// 鋼部材の曲げ分布と短期RC梁の断面力を照合する、解析に用いた荷重ケースID・係数。
+    /// モデルは解析時の部材荷重を持つこと。Noneの場合は分布を未確認とする。
     pub steel_beam_span_load_terms: Option<&'a [(sepika_core::ids::LoadCaseId, f64)]>,
     /// 保存断面力と生成入力を照合済みの大梁専用荷重項。大梁の断面・区間照査に使用し、鋼柱には使わない。
     pub saved_steel_beam_load_terms: Option<&'a [(sepika_core::ids::LoadCaseId, f64)]>,
@@ -116,7 +117,7 @@ pub struct MemberDesignCheckOptions<'a> {
     /// RC柱実材端面の短期地震時せん断検定に対応する重力参照断面力。
     pub rc_column_gravity_face_forces: &'a [(ElemId, RcColumnFaceEnds)],
     /// 確認済み短期地震組合せで、検定用の重力応答全体が得られない理由。
-    /// RC柱のQD1を含む方式と実材端面のQD2に適用する。
+    /// RC梁の短期せん断およびRC柱のQD1を含む方式と実材端面のQD2に適用する。
     pub rc_column_gravity_error: Option<&'a str>,
     /// 設計者が判断したRC柱ごとの短期圧縮靱性推奨の適用。未指定の柱は判別不能とする。
     pub rc_column_ductility_applicability:
@@ -133,7 +134,7 @@ pub struct MemberDesignCheckOptions<'a> {
     /// `Some(&[])` は汎用の参照がない短期地震QDを指定し、RC柱実材端のQD2単独では専用参照を用いる。
     /// RC柱のQD1は内法の両境界と一致する断面・切断側の軸力を要する。
     pub long_member_forces: Option<&'a [(ElemId, MemberForces)]>,
-    /// 重力参照断面力と同じ荷重ケースID・係数。集中荷重点のj端側を求める場合に用いる。
+    /// 重力参照断面力と同じ荷重ケースID・係数。集中荷重点のj端側と短期RC梁の部材内断面力の照合に用いる。
     pub gravity_load_terms: Option<&'a [(sepika_core::ids::LoadCaseId, f64)]>,
     /// RC 梁 QD1 用の単純梁せん断 Q0 `[N]`（部材 ID → 絶対値）。RC梁のQD1で不足すれば未検定。
     pub q_simple_by_elem: Option<&'a HashMap<ElemId, f64>>,
@@ -394,6 +395,7 @@ pub fn validate_model_steel_inputs(model: &Model) -> Result<(), String> {
 }
 
 /// 呼出側が指定した断面力を使う低水準の許容応力度検定。解析結果の由来は認定しない。
+/// 荷重項を渡さずにRC梁の断面算定を呼ぶ場合は、断面力を試算の入力として用いる。
 ///
 /// 部材ループ（DesignCtx 組み立て → 危険断面位置での検定）のほか、
 /// 大梁の長期たわみと節点単位検定も含む。大梁・柱の通常断面検定は部材全長の適否を示さない。
@@ -443,7 +445,14 @@ pub fn run_member_design_checks(
             }
         }
     }
-    run_member_design_checks_from_saved_response(model, member_forces, panel_moments, options)
+    run_member_design_checks_impl(
+        model,
+        member_forces,
+        panel_moments,
+        options,
+        None,
+        options.steel_beam_span_load_terms.is_some(),
+    )
 }
 
 /// 保存した解析応答から許容応力度検定を実行する。取得できない断面力成分は欠落として扱う。
@@ -453,7 +462,7 @@ pub fn run_member_design_checks_from_saved_response(
     panel_moments: &[(NodeId, [f64; 2])],
     options: &MemberDesignCheckOptions<'_>,
 ) -> Result<MemberDesignCheckReport, String> {
-    run_member_design_checks_impl(model, member_forces, panel_moments, options, None)
+    run_member_design_checks_impl(model, member_forces, panel_moments, options, None, true)
 }
 
 /// 計算モデルと一体の線形静的結果から許容応力度検定を実行する。
@@ -478,6 +487,7 @@ pub fn run_confirmed_static_member_design_checks(
         &solved.result().panel_moments,
         &options,
         Some(solved),
+        true,
     )
 }
 
@@ -487,6 +497,7 @@ fn run_member_design_checks_impl(
     panel_moments: &[(NodeId, [f64; 2])],
     options: &MemberDesignCheckOptions<'_>,
     solved: Option<&ConfirmedStaticResult<'_>>,
+    recover_short_rc_beam: bool,
 ) -> Result<MemberDesignCheckReport, String> {
     let mut elem_by_id = HashMap::with_capacity(model.elements.len());
     for e in &model.elements {
@@ -512,6 +523,15 @@ fn run_member_design_checks_impl(
     let steel_column_loads =
         StaticMemberLoads::from_terms(model, options.steel_beam_span_load_terms);
     let gravity_loads = StaticMemberLoads::from_terms(model, options.gravity_load_terms);
+    let amplified_terms = beam_short_shear::qd2_terms(
+        model,
+        options.steel_beam_span_load_terms,
+        options.gravity_load_terms,
+    );
+    let amplified_loads = amplified_terms
+        .as_deref()
+        .map_err(|&reason| reason)
+        .and_then(|terms| StaticMemberLoads::from_terms(model, Some(terms)));
     let saved_beam_loads = options
         .saved_steel_beam_load_terms
         .map(|terms| StaticMemberLoads::from_terms(model, Some(terms)));
@@ -910,7 +930,7 @@ fn run_member_design_checks_impl(
                         .map(|&(p, f)| (p, crate::available_components(f)))
                         .collect(),
                 }),
-            n_factor: 1.5,
+            n_factor: QD2_FACTOR,
             n_mechanism: 1.0,
             q_simple: options
                 .q_simple_by_elem
@@ -958,9 +978,42 @@ fn run_member_design_checks_impl(
             _ => None,
         };
 
-        let slab_moments_nmm = matches!(rc_beam_qd1, Some(Ok(_)))
-            .then(|| crate::rc::beam_qd1_slab_end_moments(model, rc_beam_adjacency.as_ref()?, elem))
+        let slab_contribution = matches!(rc_beam_qd1, Some(Ok(_)))
+            .then(|| {
+                crate::rc::beam_qd1_slab_contribution(model, rc_beam_adjacency.as_ref()?, elem)
+            })
             .flatten();
+        let slab_moments_nmm = slab_contribution.map(|slab| slab.end_moments_nmm);
+        let rc_beam_short_shear = (recover_short_rc_beam
+            && options.term == LoadTerm::Short
+            && structure == StructureKind::Rc
+            && kind == MemberKind::Girder
+            && matches!(sec.shape, Some(SectionShape::RcBeamRect { .. })))
+        .then(|| {
+            let gravity = (!rc_damage_control && options.long_member_forces.is_some()).then(|| {
+                GravityResponse {
+                    loads: gravity_loads.as_ref().map_err(|&reason| reason),
+                    forces: long_mf_by_id
+                        .as_ref()
+                        .and_then(|members| members.get(elem_id).copied())
+                        .filter(|_| !duplicate_long_ids.contains(elem_id)),
+                    amplified_loads: amplified_loads.as_ref().map_err(|&reason| reason),
+                }
+            });
+            beam_short_shear::recover(
+                model,
+                elem,
+                &column_adjacency,
+                (
+                    steel_column_loads.as_ref().map_err(|&reason| reason),
+                    recorded_mf,
+                ),
+                gravity,
+                single_qd1_geometry
+                    .filter(|_| matches!(rc_beam_qd1, Some(Ok(_))))
+                    .map(|geometry| (geometry.end_positions_mm, slab_contribution)),
+            )
+        });
         let mut ctx = DesignCtx {
             rebar_material: rebar_material.cloned(),
             shear_rebar_material: shear_rebar_material.cloned(),
@@ -980,6 +1033,7 @@ fn run_member_design_checks_impl(
             lk_y,
             lk_z,
             shear_span,
+            rc_beam_short_shear,
             shear_span_y,
             rc_damage_control: options.rc_damage_control,
             bond_method: options.bond_method,
@@ -990,7 +1044,6 @@ fn run_member_design_checks_impl(
             column_sum_my,
             beam_has_slab: kind == MemberKind::Girder && beam_has_slab(model, elem),
             rc_beam_qd1_slab_end_moments_nmm: slab_moments_nmm,
-            rc_beam_qd1_at_material_end: qd1_positions.is_some(),
             rc_beam_qd1_slab_unverified: slab_moments_nmm.is_none()
                 && matches!(rc_beam_qd1, Some(Ok(_))),
             rc_beam_qd1_issue: rc_beam_qd1.and_then(Result::err),
@@ -1712,7 +1765,8 @@ fn run_member_design_checks_impl(
             }
             let mfa = MemberForcesAt::from_available(pos, forces);
             let missing_gravity = !rc_damage_control
-                && options.long_member_forces.is_some()
+                && (options.long_member_forces.is_some()
+                    || options.rc_column_gravity_error.is_some())
                 && ctx.seismic_qd.is_none()
                 && options.term == LoadTerm::Short
                 && matches!(sec.shape, Some(SectionShape::RcBeamRect { .. }))

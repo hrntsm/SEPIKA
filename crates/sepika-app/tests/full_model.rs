@@ -1613,7 +1613,8 @@ fn design_check_covers_every_member() {
                         .all(|c| c.ratio.is_finite() && c.ratio >= 0.0));
                     assert!(
                         result.components.iter().any(|c| c.kind == CheckKind::Shear
-                            && c.rc_beam_qd1_slab_warning().is_some()),
+                            && c.detail.contains("QD2・実材軸のi端・j端間")
+                            && c.rc_beam_qd1_slab_warning().is_none()),
                         "部材 {:?} 位置 {xi}: {result:?}",
                         mc.elem
                     );
@@ -1649,7 +1650,7 @@ fn design_check_covers_every_member() {
                                     && result.components.iter().all(|c| c.ratio.is_finite()
                                         && c.ratio > 1.0
                                         && (c.kind != CheckKind::Shear
-                                            || c.rc_beam_qd1_slab_warning().is_some())),
+                                            || c.detail.contains("QD2・実材軸のi端・j端間"))),
                             CheckOutcome::Skipped { .. } => true,
                         }),
                         "部材 {:?} 位置 {xi}: {outcomes:?}",
@@ -1799,9 +1800,13 @@ fn design_check_covers_every_member() {
         .filter(|p| p.xi == 0.5)
         .map(|p| &p.outcome)
         .collect();
-    let [CheckOutcome::Checked(ng)] = outcomes.as_slice() else {
+    let [CheckOutcome::Checked(ng), CheckOutcome::Skipped { reason }] = outcomes.as_slice() else {
         panic!("スラブ付き梁 {beam_id:?} 中央: {outcomes:?}");
     };
+    assert!(
+        reason.contains("同じ荷重ケース・荷重組合せの由来が未確認"),
+        "{reason}"
+    );
     assert!(ng
         .components
         .iter()
@@ -1810,9 +1815,7 @@ fn design_check_covers_every_member() {
         .components
         .iter()
         .any(|c| c.kind == CheckKind::Bond && c.ratio > 1.0));
-    assert!(ng.components.iter().any(|c| c.kind == CheckKind::Shear
-        && c.ratio.is_finite()
-        && c.rc_beam_qd1_slab_warning().is_some()));
+    assert!(ng.components.iter().all(|c| c.kind != CheckKind::Shear));
 }
 
 fn story_metrics(app: &App, dir: SeismicDir) -> Vec<sepika_app::summary::StoryMetric> {

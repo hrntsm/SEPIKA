@@ -30,8 +30,23 @@ pub fn beam_qd1_slab_end_moments(
     adjacency: &NodeAdjacency,
     elem: &ElementData,
 ) -> Option<[f64; 2]> {
+    beam_qd1_slab_contribution(model, adjacency, elem).map(|slab| slab.end_moments_nmm)
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct BeamQd1Slab {
+    pub end_moments_nmm: [f64; 2],
+    pub area_mm2: f64,
+    pub first_moment_mm3: f64,
+}
+
+pub(crate) fn beam_qd1_slab_contribution(
+    model: &Model,
+    adjacency: &NodeAdjacency,
+    elem: &ElementData,
+) -> Option<BeamQd1Slab> {
     if !beam_supports_slab(model, elem) {
-        return Some([0.0; 2]);
+        return Some(BeamQd1Slab::default());
     }
     let section = model.element_section(elem)?;
     let width_mm = section.width;
@@ -109,7 +124,7 @@ pub fn beam_qd1_slab_end_moments(
     });
     let mut claimed_sides = [false; 2];
     let mut seen_bars = Vec::new();
-    let mut sum_my_nmm = [0.0; 2];
+    let mut contribution = BeamQd1Slab::default();
     for region in &model.floor_assignment_regions.regions {
         let Some(edge) = region.boundary.iter().find(|edge| edge.support == support) else {
             continue;
@@ -414,16 +429,24 @@ pub fn beam_qd1_slab_end_moments(
                 {
                     return None;
                 }
-                for moment in &mut sum_my_nmm {
-                    *moment += 0.9 * bar.size.area_mm2() * sigma_y_n_mm2 * d_mm;
+                let area_mm2 = bar.size.area_mm2();
+                contribution.area_mm2 += area_mm2;
+                contribution.first_moment_mm3 += area_mm2 * d_mm;
+                for moment in &mut contribution.end_moments_nmm {
+                    *moment += 0.9 * area_mm2 * sigma_y_n_mm2 * d_mm;
                 }
             }
         }
     }
-    if !claimed_sides.into_iter().any(|side| side) || !sum_my_nmm.into_iter().all(f64::is_finite) {
+    if !claimed_sides.into_iter().any(|side| side)
+        || !contribution.end_moments_nmm.into_iter().all(f64::is_finite)
+        || ![contribution.area_mm2, contribution.first_moment_mm3]
+            .into_iter()
+            .all(f64::is_finite)
+    {
         return None;
     }
-    Some(sum_my_nmm)
+    Some(contribution)
 }
 
 fn bounds(points: &[[f64; 3]], coordinate: usize) -> Option<[f64; 2]> {

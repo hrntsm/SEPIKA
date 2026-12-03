@@ -12,8 +12,8 @@ use sepika_design_jp::ultimate::{
     UltimateShearOptions,
 };
 use sepika_design_jp::{
-    run_member_design_checks_from_saved_response, BondMethod, CheckComponent, CheckKind,
-    CheckOutcome, LoadTerm, MemberDesignCheckOptions, QdMethod,
+    run_member_design_checks, run_member_design_checks_from_saved_response, BondMethod,
+    CheckComponent, CheckKind, CheckOutcome, LoadTerm, MemberDesignCheckOptions, QdMethod,
 };
 use sepika_element::frame::beam::MemberForces;
 
@@ -53,7 +53,15 @@ fn allowable(
     forces: [f64; 6],
     opts: &MemberDesignCheckOptions<'_>,
 ) -> (Vec<CheckComponent>, Vec<String>) {
-    let results = run_member_design_checks_from_saved_response(
+    let run = if matches!(
+        model.sections[0].shape,
+        Some(SectionShape::RcBeamRect { .. })
+    ) {
+        run_member_design_checks
+    } else {
+        run_member_design_checks_from_saved_response
+    };
+    let results = run(
         model,
         &[(
             ElemId(0),

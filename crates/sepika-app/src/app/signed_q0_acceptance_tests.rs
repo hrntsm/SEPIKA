@@ -299,7 +299,7 @@ fn slab_qd1_inputs_and_checked_warning_round_trip_in_ovika_without_changing_anal
 fn eccentric_beam_static_check_uses_saved_rotated_column_face_for_both_response_and_ql() {
     use sepika_core::ids::{ElemId, StoryId};
     use sepika_core::model::Story;
-    use sepika_design_jp::{CheckKind, CheckOutcome, QdMethod};
+    use sepika_design_jp::{CheckOutcome, QdMethod};
     let mut model = rc_beam_qd1_model::model();
     rc_beam_qd1_model::add_columns_at_outer_nodes(&mut model, [0.0, 1.0, 0.0]);
     model.elements[0].end_offsets_mm = [[0.0, 0.0, 1000.0], [0.0, 0.0, -500.0]];
@@ -363,23 +363,12 @@ fn eccentric_beam_static_check_uses_saved_rotated_column_face_for_both_response_
         .iter()
         .find(|p| (p.xi - xi).abs() < 1e-12)
         .unwrap();
-    let CheckOutcome::Checked(checked) = &row.outcome else {
+    let CheckOutcome::Skipped { reason } = &row.outcome else {
         panic!("{:?}", check.positions);
     };
     let demand_n = 1200.0 + 293_562_225.0 / (xi * length_mm);
-    let shear = checked
-        .components
-        .iter()
-        .find(|c| c.kind == CheckKind::Shear)
-        .unwrap();
     assert!(
-        shear.detail.contains(&format!("QD={demand_n:.1} N")),
-        "{shear:?}"
+        reason.contains(&format!("QD1候補={demand_n:.1} N")) && reason.contains("内法外"),
+        "{reason}"
     );
-    assert!(checked
-        .components
-        .iter()
-        .any(|c| c.kind == CheckKind::Bending
-            && c.detail
-                .contains(&format!("|mz|={:.1}", j.forces.as_ref().unwrap()[5].abs()))));
 }

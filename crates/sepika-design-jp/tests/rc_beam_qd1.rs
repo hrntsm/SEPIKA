@@ -85,7 +85,7 @@ fn opposite_end_moment_strengths_govern_qd1_independent_of_response_sign_and_sta
     let stations = [250.0 / 4500.0, 0.5, 1.0 - 250.0 / 4500.0];
     // RC規準（解15.7）で2-D19は97.854 kN·m、4-D19は195.708 kN·m。内法4 mで73.391 kN。
     let qd1: f64 = 73_390.556_25;
-    for (qy_n, qd2) in [(30_000.0, 70_000.0), (60_000.0, 115_000.0)] {
+    for (qy_n, qd2) in [(30_000.0, 50_000.0), (60_000.0, 95_000.0)] {
         for mz in [10e6, -10e6, 0.0] {
             let rows = stations.map(|pos| (pos, [0.0, qy_n, 0.0, 0.0, 0.0, mz]));
             for (method, q0, expected) in [
@@ -153,7 +153,7 @@ fn unavailable_qd1_preserves_independent_bending_failure_and_never_switches_to_q
         }
         let outcomes = check(&model, QdMethod::Qd2, None, &rows, -10_000.0);
         assert_eq!(outcomes.len(), 1, "{outcomes:?}");
-        assert_shear_n(&outcomes[0].2, 70_000.0);
+        assert_shear_n(&outcomes[0].2, 50_000.0);
     }
 }
 
@@ -217,7 +217,7 @@ fn qd1_requires_a_transverse_reaction_at_each_direct_support_even_with_a_finite_
             }
             let outcomes = check(&model, QdMethod::Qd2, None, &rows, -10_000.0);
             assert_eq!(outcomes.len(), 1, "{outcomes:?}");
-            assert_shear_n(&outcomes[0].2, 115_000.0);
+            assert_shear_n(&outcomes[0].2, 95_000.0);
         }
         model.nodes[index].restraint = Dof6Mask::FIXED;
         model.nodes[index].support_spring = None;
@@ -267,8 +267,8 @@ fn connected_columns_define_moment_transfer_and_physical_clear_span() {
         extended.nodes[4].restraint = restraint;
         for (method, expected_n) in [
             (QdMethod::Qd1, 77_398.0),
-            (QdMethod::Min, 70_000.0),
-            (QdMethod::Qd2, 70_000.0),
+            (QdMethod::Min, 50_000.0),
+            (QdMethod::Qd2, 50_000.0),
         ] {
             let outcomes = check(&extended, method, Some(0.0), &rows, -10_000.0);
             assert_eq!(outcomes.len(), 1, "{outcomes:?}");
@@ -336,7 +336,7 @@ fn oblique_girder_does_not_establish_qd1_support_or_a_physical_face() {
             );
         }
         let qd2 = check(&model, QdMethod::Qd2, None, &rows, -10_000.0);
-        assert_shear_n(&qd2[0].2, 70_000.0);
+        assert_shear_n(&qd2[0].2, 50_000.0);
     }
 }
 
@@ -429,8 +429,8 @@ fn a_slab_assigned_to_part_of_the_beam_warns_for_qd1_and_blocks_rectangular_ulti
     for (method, q0, expected_n) in [
         (QdMethod::Qd1, Some(0.0), 73_390.556_25),
         (QdMethod::Qd1, Some(1_000_000.0), 1_073_390.556_25),
-        (QdMethod::Min, Some(0.0), 70_000.0),
-        (QdMethod::Qd2, None, 70_000.0),
+        (QdMethod::Min, Some(0.0), 50_000.0),
+        (QdMethod::Qd2, None, 50_000.0),
     ] {
         let outcomes = check(&model, method, q0, &rows, -10_000.0);
         assert_shear_n(&outcomes[0].2, expected_n);
@@ -510,7 +510,7 @@ fn recorded_slab_reinforcement_raises_mechanism_demand_in_both_bending_direction
         let qd1 = check(&model, QdMethod::Qd1, Some(0.0), &rows, -10_000.0);
         assert_shear_n(&qd1[0].2, base_n + 3_737.333_25);
         let qd2 = check(&model, QdMethod::Qd2, None, &rows, -10_000.0);
-        assert_shear_n(&qd2[0].2, 115_000.0);
+        assert_shear_n(&qd2[0].2, 95_000.0);
     }
 }
 
