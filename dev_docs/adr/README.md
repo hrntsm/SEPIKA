@@ -267,6 +267,8 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0201](0201-rc-beam-zero-axial-force-for-shear.md) | accepted | 荷重と支持条件で確認したRC梁の軸力ゼロをせん断耐力評価に使う |
 | [0202](0202-newrc-source-applicability.md) | accepted | NewRC は原典で適用条件を確認できる範囲に限る |
 | [0203](0203-rc-wall-opening-elastic-section.md) | accepted | RC耐震壁の軸・面内曲げ剛性は開口を控除せずに評価する |
+| [0205](0205-rc-beam-short-term-shear-corresponding-actions.md) | accepted | RC梁の短期許容せん断力には採用した設計用せん断力に対応する断面力を使う |
+| [0206](0206-rc-beam-short-term-shear-evaluation-span.md) | accepted | RC梁の短期せん断に用いる部材内極値は原則として材端フェース間で求める |
 
 ## 規約
 

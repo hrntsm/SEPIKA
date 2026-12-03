@@ -6,6 +6,10 @@ ST-Bridge に関する各レポートは [ADR 0141](../adr/0141-remove-st-bridge
 
 SRC造・CFT造に固有の検証は、[ADR 0183](../adr/0183-remove-src-cft.md) による製品対応終了前の記録です。RC造・S造に共通する検証範囲は引き継ぎます。各記録が引用した旧算定式は[対応終了前の製品文書](https://github.com/hrntsm/SEPIKA/tree/f91585c230c838048dcbd7b156d692e74f25ec30/docs)に残っています。
 
+## RC梁の許容せん断と部材内極値（#2019）
+
+[短期せん断の照合記録](RC梁の許容せん断と部材内極値_Issue2019_照合記録.md)に、集中荷重・等分布荷重に対する指定断面の検定比と、安全確保の QD1・QD2 に対応する断面力を照合した結果を記録する。
+
 ## 部材荷重と自由端曲げの丸め判定
 
 [部材荷重と自由端曲げの丸め判定の検証](部材荷重と自由端曲げの丸め判定_検証.md)に、鋼柱の横座屈検定と、RC片持ち梁の自由端における曲げの釣合いとの照合を記録する。
@@ -790,6 +794,7 @@ docs deployはPRでは適用外のskipであり、公開サイトへのdeploy成
 
 | レポート | 対象 | 状態 |
 |---|---|---|
+| [RC梁の許容せん断と部材内極値](RC梁の許容せん断と部材内極値_Issue2019_照合記録.md) | 短期せん断に用いる最大曲げ・せん断・有効せいと対応する荷重状態 | 🔶（原典、公開検定と独立釣合いを照合。厳密算定を採る判断は [ADR 0205](../adr/0205-rc-beam-short-term-shear-corresponding-actions.md)） |
 | [SRC梁の材端集中ばねの曲げ降伏点](SRC材端集中ばねの曲げ降伏_Issue1950_照合記録.md) | 41条の降伏・最大点、無軸力矩形梁の独立参照値、増分と時刻歴の材端応答 | 🔶（限定Verification。是正は[#1987](https://github.com/hrntsm/SEPIKA/issues/1987)、実験Validation未） |
 | [STKN490Wの標準材種と基準強度](鋼管材種STKN490W_Issue1618_確認記録.md) | 指定原典、実板厚40・41 mmのF、明示強度と未入力診断 | 🔶（通常鋼管・CFTの公開入口のVerification。個別認定・実験Validation未） |
 | [RC柱QD1の左右大梁の引張側](RC柱QD1の左右大梁の引張側_Issue1980_照合記録.md) | 同一加力の引張面、個別包絡との差、通常・時刻歴簡易検定の現行値 | 🔶（限定Verification。方式の採用は保留） |
@@ -1094,6 +1099,8 @@ docs deployはPRでは適用外のskipであり、公開サイトへのdeploy成
 
 MCP と外部 AI 接続に関する試験名・件数・観測は廃止前の記録です。
 廃止の範囲は [ADR 0140](../adr/0140-remove-mcp-and-local-ai.md) を参照してください。
+
+Issue #2019 の RC梁短期せん断は、[独立釣合いと公開検定](RC梁の許容せん断と部材内極値_Issue2019_照合記録.md#公開検定と独立計算)を参照。一時的な統合試験で `confirmed_linear_combination` と `run_confirmed_static_member_design_checks` を照合した（🔶）。
 
 Issue #1950のSRC梁の集中ばねは、[増分・時刻歴の公開入口と対象材端](SRC材端集中ばねの曲げ降伏_Issue1950_照合記録.md#公開解析入口での観測)を[調査用プローブ](data/issue1950/public_probe.rs)で照合した。現行の折点の数値を恒久回帰にしない。原典に基づく適用範囲と実験Validationは未確認（🔶）。
 
