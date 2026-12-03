@@ -1,8 +1,10 @@
 # RC梁の短期許容せん断力には採用した設計用せん断力に対応する断面力を使う
 
-Status: accepted
+Status: partially superseded by ADR-0214（Q0の支点と長期荷重項）
 
 Related: [#2019](https://github.com/hrntsm/SEPIKA/issues/2019)、[ADR 0182](0182-normal-design-check-sections.md)、[ADR 0199](0199-explicit-section-force-availability.md)
+
+式(15.7)のQ0に用いる単純梁の支点と長期荷重の扱いは [ADR 0214](0214-rc-beam-q0-clear-span-supports.md) に従う。
 
 2024年版RC規準15条2項 (2)・(3) と解説 pp.174–175 に基づき、RC梁の短期許容せん断力は厳密な算定を採る。損傷制御では式 (15.4) で求める設計用せん断力を用いる。安全確保では式 (15.7) または式 (15.9) で設計用せん断力を求め、両者を比較する場合は解説 p.174 に従って小さい方を採る。式 (15.9) の割増係数 n は 1.5 以上とする。
 
