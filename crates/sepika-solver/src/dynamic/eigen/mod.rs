@@ -1,8 +1,7 @@
-use crate::common::assemble::{assemble_global_k, assemble_global_m};
+use crate::common::assemble::{assemble_global_k, assemble_validated_mass, ValidatedMassAssembly};
 use crate::common::constraint::Reducer;
 use sepika_core::dof::DofMap;
 use sepika_core::model::Model;
-use sepika_element::behavior::MassOption;
 use sepika_math::solver::{make_solver, LinearSolver, SolveError, SolverBackend};
 use sepika_math::sparse::sparse_matvec;
 
@@ -26,6 +25,19 @@ pub struct ModalResult {
     pub effective_mass: Vec<[f64; 3]>,
 }
 
+impl ModalResult {
+    fn empty() -> Self {
+        Self {
+            omega2: Vec::new(),
+            period: Vec::new(),
+            shapes: Vec::new(),
+            node_shapes: Vec::new(),
+            participation: Vec::new(),
+            effective_mass: Vec::new(),
+        }
+    }
+}
+
 /// 固有値解析（部分空間反復）。
 ///
 /// 要求モード数 `n_modes` が縮約後の自由度数を超える場合、返る結果のモード数は
@@ -37,26 +49,9 @@ pub fn solve_eigen(
     reducer: &Reducer,
     n_modes: usize,
 ) -> Result<ModalResult, SolveError> {
-    model
-        .validate_load_case_ids()
-        .map_err(SolveError::InvalidInput)?;
-    sepika_element::factory::ensure_wall_side_column_analysis(
-        model,
-        None,
-        "固有値解析",
-        Some(MassOption::Consistent),
-    )
-    .map_err(SolveError::InvalidInput)?;
-    crate::common::assemble::validate_global_mass_inputs(model)?;
+    let mass = ValidatedMassAssembly::for_linear_dynamics(model, "固有値解析")?;
     if reducer.n_indep == 0 || n_modes == 0 {
-        return Ok(ModalResult {
-            omega2: vec![],
-            period: vec![],
-            shapes: vec![],
-            node_shapes: vec![],
-            participation: vec![],
-            effective_mass: vec![],
-        });
+        return Ok(ModalResult::empty());
     }
 
     let k_free = assemble_global_k(model, dofmap);
@@ -72,14 +67,7 @@ pub fn solve_eigen(
         other => other,
     })?;
 
-    solve_eigen_prevalidated(
-        model,
-        dofmap,
-        reducer,
-        n_modes,
-        solver.as_ref(),
-        Some(k_red),
-    )
+    solve_eigen_prevalidated(mass, dofmap, reducer, n_modes, solver.as_ref(), Some(k_red))
 }
 
 /// `solver` は縮約後剛性行列 K_red に対して呼び出し側で既に `factorize` 済みであることを前提とする。
@@ -91,52 +79,37 @@ pub fn solve_eigen_with_solver(
     n_modes: usize,
     solver: &dyn LinearSolver,
 ) -> Result<ModalResult, SolveError> {
-    model
-        .validate_load_case_ids()
-        .map_err(SolveError::InvalidInput)?;
-    sepika_element::factory::ensure_wall_side_column_analysis(
-        model,
-        None,
-        "固有値解析",
-        Some(MassOption::Consistent),
-    )
-    .map_err(SolveError::InvalidInput)?;
-    crate::common::assemble::validate_global_mass_inputs(model)?;
-    solve_eigen_prevalidated(model, dofmap, reducer, n_modes, solver, None)
+    let mass = ValidatedMassAssembly::for_linear_dynamics(model, "固有値解析")?;
+    solve_eigen_prevalidated(mass, dofmap, reducer, n_modes, solver, None)
 }
 
 fn solve_eigen_prevalidated(
-    model: &Model,
+    mass: ValidatedMassAssembly<'_>,
     dofmap: &DofMap,
     reducer: &Reducer,
     n_modes: usize,
     solver: &dyn LinearSolver,
     k_red: Option<faer::sparse::SparseColMat<usize, f64>>,
 ) -> Result<ModalResult, SolveError> {
-    let m_free = assemble_global_m(model, dofmap, MassOption::Consistent)?;
+    let model = mass.model();
+    let m_free = assemble_validated_mass(&mass, dofmap)?;
     let m_red = reducer.reduce_k(&m_free);
     let n = m_red.nrows();
     let n_modes = n_modes.min(n);
     if n == 0 || n_modes == 0 {
-        return Ok(ModalResult {
-            omega2: vec![],
-            period: vec![],
-            shapes: vec![],
-            node_shapes: vec![],
-            participation: vec![],
-            effective_mass: vec![],
-        });
+        return Ok(ModalResult::empty());
     }
 
-    let mass_trace: f64 = (0..n)
+    let m_diag: Vec<f64> = (0..n)
         .map(|i| m_red.get(i, i).copied().unwrap_or(0.0))
-        .sum();
+        .collect();
+    let mass_trace: f64 = m_diag.iter().sum();
     if mass_trace <= 0.0 {
         return Err(SolveError::InvalidInput(
             "質量がゼロです。材料の密度(ρ)を設定するか、節点質量を与えてください。".into(),
         ));
     }
-    if (0..n).any(|i| m_red.get(i, i).copied().unwrap_or(0.0) < 0.0) {
+    if m_diag.iter().any(|&mass| mass < 0.0) {
         return Err(SolveError::InvalidInput(
             "質量行列の対角に負値があります。節点質量(node.mass)や材料の密度(ρ)に\
              負の値が入力されていないか確認してください。"
@@ -154,14 +127,10 @@ fn solve_eigen_prevalidated(
     let k_diag: Vec<f64> = (0..n)
         .map(|i| k_red.get(i, i).copied().unwrap_or(0.0))
         .collect();
-    let m_diag: Vec<f64> = (0..n)
-        .map(|i| m_red.get(i, i).copied().unwrap_or(0.0))
-        .collect();
     let mut x = init_subspace(n, q, &k_diag, &m_diag);
 
     let mut theta_prev = vec![f64::MAX; n_modes];
-    let mut is_converged = false;
-    let mut last_eigenvalues = vec![f64::MAX; q];
+    let mut mass_rank = None;
 
     let mut y = vec![0.0; n * q];
     let mut x_new = vec![0.0; n * q];
@@ -230,21 +199,19 @@ fn solve_eigen_prevalidated(
             }
             theta_prev[m] = th;
         }
-        last_eigenvalues = eigenvalues;
         if converged == n_modes {
-            is_converged = true;
+            mass_rank = Some(eigenvalues.iter().filter(|value| value.is_finite()).count());
             break;
         }
     }
 
-    if !is_converged {
+    let Some(mass_rank) = mass_rank else {
         return Err(SolveError::NonConvergence(format!(
             "固有値解析(部分空間反復)が {} 回で収束しませんでした。モデルの質量・剛性の分布を確認してください。",
             EIGEN_MAX_ITER
         )));
-    }
+    };
 
-    let mass_rank = last_eigenvalues.iter().filter(|v| v.is_finite()).count();
     if theta_prev.iter().any(|v| !v.is_finite()) {
         return Err(SolveError::InvalidInput(format!(
             "固有値解析: 要求モード数({n_modes})に対し、質量が有効な独立自由度が{mass_rank}個しか見つかりませんでした。\
@@ -252,17 +219,15 @@ node.mass や材料の密度(ρ)で並進質量を追加するか、要求モー
         )));
     }
 
-    let mut omega2 = vec![0.0; n_modes];
-    let mut period = vec![0.0; n_modes];
+    let mut period = Vec::with_capacity(n_modes);
     let mut shapes = Vec::with_capacity(n_modes);
 
-    for m in 0..n_modes {
-        omega2[m] = theta_prev[m];
-        period[m] = if omega2[m] > 0.0 {
-            2.0 * std::f64::consts::PI / omega2[m].sqrt()
+    for (m, &omega2) in theta_prev.iter().enumerate() {
+        period.push(if omega2 > 0.0 {
+            2.0 * std::f64::consts::PI / omega2.sqrt()
         } else {
             0.0
-        };
+        });
 
         let mut phi = vec![0.0; n];
         for i in 0..n {
@@ -282,7 +247,7 @@ node.mass や材料の密度(ρ)で並進質量を追加するか、要求モー
         compute_participation(&shapes, &m_free, reducer, dofmap, model);
 
     Ok(ModalResult {
-        omega2,
+        omega2: theta_prev,
         period,
         shapes,
         node_shapes,
@@ -567,13 +532,12 @@ fn compute_participation(
             phi_m_phi += phi_free[a] * m_phi[a];
         }
 
-        for (dir_idx, r) in r_free.iter().enumerate() {
-            let mut phi_m_r = 0.0;
-            for a in 0..n_free {
-                phi_m_r += m_phi[a] * r[a];
-            }
-
-            if phi_m_phi.abs() > 1e-30 {
+        if phi_m_phi.abs() > 1e-30 {
+            for (dir_idx, r) in r_free.iter().enumerate() {
+                let mut phi_m_r = 0.0;
+                for a in 0..n_free {
+                    phi_m_r += m_phi[a] * r[a];
+                }
                 participation[m_idx][dir_idx] = phi_m_r / phi_m_phi;
                 effective_mass[m_idx][dir_idx] = phi_m_r * phi_m_r / phi_m_phi;
             }

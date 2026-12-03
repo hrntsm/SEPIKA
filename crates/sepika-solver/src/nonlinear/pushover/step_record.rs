@@ -20,10 +20,7 @@ use sepika_core::model::Model;
 use sepika_element::behavior::ElementBehavior;
 use std::collections::HashSet;
 
-/// 1 ステップを記録した結果のうち、呼び出し側が制御判断に使う値。
-///
-/// 終了目標の判定（[`super::types::PushoverTarget::reached`]）と、均等刻みの
-/// 勾配更新（頂部変位の増分）に用いる。
+/// 終了目標の判定に使う確定ステップの応答。
 pub(super) struct RecordedStep {
     /// 頂部変位 [mm]（加力方向成分）。
     pub(super) roof: f64,
@@ -50,10 +47,6 @@ pub(super) struct StepRecorder<'a> {
     ductility_method: DuctilityMethod,
     /// 部材ごとの塑性率トラッカー（最大応答曲率を保持する）。
     ductility_trackers: Vec<DuctilityTracker>,
-    /// 記録用の通し番号。長期荷重の初期載荷と水平荷重の増分を通じて連番とし、
-    /// **確定したステップにのみ**採番する。`capacity_curve`・`steps` の並びと
-    /// ヒンジ・せん断降伏イベントの `step` を対応付ける単調キーになる。
-    step_no: u32,
     capacity_curve: Vec<CapacityPoint>,
     steps: Vec<PushoverStep>,
     hinges: Vec<HingeEvent>,
@@ -101,7 +94,6 @@ impl<'a> StepRecorder<'a> {
             ductility_refs: compute_ductility_refs(model),
             ductility_method,
             ductility_trackers: vec![DuctilityTracker::default(); model.elements.len()],
-            step_no: 0,
             capacity_curve: Vec::new(),
             steps: Vec::new(),
             hinges: Vec::new(),
@@ -131,10 +123,11 @@ impl<'a> StepRecorder<'a> {
         behaviors: &[Box<dyn ElementBehavior>],
         total_disp: &[f64],
     ) -> Result<RecordedStep, String> {
+        let step = self.confirmed_history.len() as u32;
         let responses = super::geom::member_recording_responses(model, behaviors)?;
         let member_step = record_member_step(model, dofmap, behaviors, total_disp, &responses)
-            .map_err(|error| format!("増分解析・部材履歴 step={}: {error}", self.step_no))?;
-        let source = super::physical_response::current_case(&self.physical_loads, 1.0, load_factor);
+            .map_err(|error| format!("増分解析・部材履歴 step={step}: {error}"))?;
+        let source = self.physical_loads.case_at(load_factor);
         let physical = super::physical_response::PhysicalStep::recover(
             model,
             dofmap,
@@ -161,7 +154,7 @@ impl<'a> StepRecorder<'a> {
             })
             .collect();
         let force_scale = crate::common::newton::l2_norm(&external).max(1.0);
-        let d = usize::from(self.dir == SeismicDir::Y);
+        let d = self.dir.horizontal_index();
         for cut in &mut cuts {
             cut.reference_n = super::physical_response::load_above(
                 model,
@@ -179,7 +172,7 @@ impl<'a> StepRecorder<'a> {
         }
 
         self.capacity_curve.push(CapacityPoint {
-            step: self.step_no,
+            step,
             roof_disp: roof,
             base_shear,
             story_shear: capacity.story,
@@ -218,7 +211,7 @@ impl<'a> StepRecorder<'a> {
             &responses,
             &self.hinge_thresholds,
             &mu,
-            self.step_no,
+            step,
             &mut self.hinges,
         );
         track_shear_yield(
@@ -226,7 +219,7 @@ impl<'a> StepRecorder<'a> {
             behaviors,
             &responses,
             &self.shear_thresholds,
-            self.step_no,
+            step,
             &mut self.shear_yields,
         );
         let axial_tolerance_n = axial_residual_tolerance_n(force_scale);
@@ -241,7 +234,7 @@ impl<'a> StepRecorder<'a> {
                     record_shear_diagnostic(
                         &mut self.shear_diagnostics,
                         elem.id,
-                        self.step_no,
+                        step,
                         None,
                         true,
                         &reason,
@@ -252,19 +245,14 @@ impl<'a> StepRecorder<'a> {
         record_member_shear(
             model,
             behaviors,
-            self.step_no,
+            step,
             &mut self.shear_yields,
             &mut self.shear_diagnostics,
         );
         self.member_history_steps.push(member_step);
         self.wall_history
             .extend(super::wall_response::record_wall_step(
-                model,
-                dofmap,
-                behaviors,
-                total_disp,
-                self.dir,
-                self.step_no,
+                model, dofmap, behaviors, total_disp, self.dir, step,
             ));
         self.confirmed_history
             .push(super::story_response::ConfirmedStepResponse {
@@ -272,7 +260,7 @@ impl<'a> StepRecorder<'a> {
                 input_generation: None,
                 direction: self.dir,
                 sign: self.run.sign,
-                step: self.step_no,
+                step,
                 members: super::member_response::compute_member_response(
                     model,
                     dofmap,
@@ -284,14 +272,12 @@ impl<'a> StepRecorder<'a> {
                 ),
                 cuts,
             });
-        self.step_no += 1;
-
         Ok(RecordedStep { roof, drift_angle })
     }
 
     /// 1 ステップも確定していないか。
     pub(super) fn is_empty(&self) -> bool {
-        self.steps.is_empty()
+        self.confirmed_history.is_empty()
     }
 
     /// 性能曲線上の最大ベースシア [N]。目的別の採用層耐力とは区別する。
@@ -369,16 +355,25 @@ mod tests {
         ] {
             assert!(error.contains(expected), "{error}");
         }
-        assert_eq!(recorder.step_no, 1);
+        assert_eq!(recorder.steps.len(), 1);
+        assert_eq!(recorder.capacity_curve.len(), 1);
+        assert_eq!(recorder.member_history_steps.len(), 1);
+        assert_eq!(recorder.confirmed_history.len(), 1);
+        assert!(recorder.hinges.is_empty());
+        assert!(recorder.shear_yields.is_empty());
+        assert!(recorder.wall_history.is_empty());
+        assert_eq!(recorder.member_history_steps[0][0].rz_i, 0.0);
+
+        disp.fill(0.0);
+        recorder
+            .record(0.5, &model, &map, &behaviors, &disp)
+            .unwrap();
         let records = recorder.finish();
-        assert_eq!(records.steps.len(), 1);
-        assert_eq!(records.capacity_curve.len(), 1);
-        assert_eq!(records.member_history_steps.len(), 1);
-        assert_eq!(records.confirmed_history.len(), 1);
-        assert!(records.hinges.is_empty());
-        assert!(records.shear_yields.is_empty());
-        assert!(records.wall_history.is_empty());
-        assert_eq!(records.member_history_steps[0][0].rz_i, 0.0);
+        assert_eq!(records.capacity_curve[0].step, 0);
+        assert_eq!(records.confirmed_history[0].step, 0);
+        assert_eq!(records.capacity_curve[1].step, 1);
+        assert_eq!(records.confirmed_history[1].step, 1);
+        assert_eq!(records.steps[1].load_factor, 0.5);
     }
 
     #[test]

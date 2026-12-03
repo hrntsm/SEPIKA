@@ -7,6 +7,39 @@ use sepika_core::model::{
 };
 
 #[test]
+fn combined_story_shears_use_every_case_for_availability_and_only_nonzero_values_for_the_sum() {
+    let first = StaticOnce {
+        story_shears: Some([vec![8.0, 5.0], vec![-4.0, 10.0]]),
+        ..StaticOnce::empty()
+    };
+    let second = StaticOnce {
+        story_shears: Some([vec![2.0, 1.0], vec![-2.0, 1.0]]),
+        ..StaticOnce::empty()
+    };
+    let nonfinite = StaticOnce {
+        story_shears: Some([vec![f64::NAN; 2], vec![f64::INFINITY; 2]]),
+        ..StaticOnce::empty()
+    };
+    let sum = superpose_static(&[(&first, 0.5), (&second, -2.0), (&nonfinite, 0.0)]).unwrap();
+    assert_eq!(sum.story_shears, Some([vec![0.0, 0.5], vec![2.0, 3.0]]));
+    assert!(matches!(
+        superpose_static(&[(&nonfinite, 1.0)]),
+        Err(SolveError::InvalidInput(reason)) if reason.contains("合成層せん断力が非有限")
+    ));
+
+    for unavailable in [
+        StaticOnce::empty(),
+        StaticOnce {
+            story_shears: Some([vec![0.0; 2], vec![0.0; 1]]),
+            ..StaticOnce::empty()
+        },
+    ] {
+        let sum = superpose_static(&[(&first, 1.0), (&unavailable, 0.0)]).unwrap();
+        assert_eq!(sum.story_shears, None);
+    }
+}
+
+#[test]
 fn no_long_axial_column_targets_fiber_by_section_use() {
     let mut model = Model::default();
     let mut section = Section::zero(SectionId(0), "C1".into());
@@ -190,6 +223,7 @@ fn owned_udl_model() -> Model {
 
 #[test]
 fn short_brace_distribution_public_static_paths_preserve_force_and_first_moment() {
+    use crate::common::assemble::assemble_global_f;
     use crate::statics::analysis::Analysis;
     for (wi, wj, resultant, first_moment) in [
         (1e16, 3e16, 2000.0, 7.0 / 6.0 * 1e-10),
@@ -218,12 +252,7 @@ fn short_brace_distribution_public_static_paths_preserve_force_and_first_moment(
             node.restraint = Dof6Mask(0b111101);
             node.support_spring = Some([0.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
         }
-        let analysis = Analysis::prepare(&model).unwrap();
-        for result in [
-            linear_static_once(&model, LoadCaseId(1)).unwrap(),
-            analysis.linear_static(LoadCaseId(1)).unwrap(),
-        ] {
-            let [ri, rj] = [result.disp[0][1], result.disp[1][1]];
+        let assert_equilibrium = |ri: f64, rj: f64| {
             assert!(
                 (ri + rj - resultant).abs() < 1e-10,
                 "{ri:e} + {rj:e} != {resultant:e}"
@@ -232,6 +261,18 @@ fn short_brace_distribution_public_static_paths_preserve_force_and_first_moment(
                 (rj / first_moment - 1.0).abs() < 2e-14,
                 "{rj:e} != {first_moment:e}"
             );
+        };
+        let dofmap = DofMap::build(&model);
+        let rhs = assemble_global_f(&model, &dofmap, LoadCaseId(1));
+        let nodal_loads = dofmap.expand_to_nodes(&rhs, model.nodes.len());
+        assert_equilibrium(nodal_loads[0][1], nodal_loads[1][1]);
+
+        let analysis = Analysis::prepare(&model).unwrap();
+        for result in [
+            linear_static_once(&model, LoadCaseId(1)).unwrap(),
+            analysis.linear_static(LoadCaseId(1)).unwrap(),
+        ] {
+            assert_equilibrium(result.disp[0][1], result.disp[1][1]);
             for (_, forces) in result.member_forces {
                 for (_, force) in forces.at {
                     assert_eq!(force, [0.0; 6]);
@@ -242,15 +283,20 @@ fn short_brace_distribution_public_static_paths_preserve_force_and_first_moment(
 }
 
 #[test]
-fn linear_rhs_rejects_missing_or_reordered_behaviors() {
+fn linear_rhs_rejects_inconsistent_element_entries() {
     let mut model = owned_udl_model();
     let mut second = model.elements[0].clone();
     second.id = ElemId(1);
     model.elements.push(second);
     let map = DofMap::build(&model);
     let reducer = Reducer::build(&model, &map);
-    let mut stiffness =
-        StaticStiffness::build(&model, &map, &reducer, model.load_cases[0].kind).unwrap();
+    let mut stiffness = StaticStiffness::build(
+        &model,
+        &map,
+        &reducer,
+        model.load_cases[0].kind.is_long_term(),
+    )
+    .unwrap();
     let entries: Vec<_> = stiffness
         .behaviors
         .iter()
@@ -259,13 +305,21 @@ fn linear_rhs_rejects_missing_or_reordered_behaviors() {
     let ledger = PhysicalLoadLedger::new(&model, &model.load_cases[0]).unwrap();
     assert!(assemble_linear_rhs(&model, &map, &ledger, &entries[..1]).is_err());
     assert!(assemble_linear_rhs(&model, &map, &ledger, &[entries[1], entries[0]]).is_err());
+    let (id, behavior, gdofs) = entries[0];
+    let mut wrong_dofs = gdofs.to_vec();
+    wrong_dofs[0] = 0;
+    let wrong_entry = (id, behavior, wrong_dofs.as_slice());
+    assert!(matches!(
+        assemble_linear_rhs(&model, &map, &ledger, &[wrong_entry, entries[1]]),
+        Err(SolveError::InvalidInput(message)) if message.contains("自由度対応")
+    ));
     stiffness.behaviors.swap(0, 1);
     assert!(solve_static_case(
         &model,
         &map,
         &reducer,
         &model.load_cases[0],
-        Some((stiffness.solver.as_ref(), &stiffness.behaviors)),
+        Some(&stiffness),
         TENSION_ONLY_MAX_ITER
     )
     .is_err());
@@ -314,8 +368,13 @@ fn ordinary_fixed_udl_reactions_balance_original_force_and_moment() {
     );
     let map = DofMap::build(&model);
     let reducer = Reducer::build(&model, &map);
-    let stiffness =
-        StaticStiffness::build(&model, &map, &reducer, model.load_cases[0].kind).unwrap();
+    let stiffness = StaticStiffness::build(
+        &model,
+        &map,
+        &reducer,
+        model.load_cases[0].kind.is_long_term(),
+    )
+    .unwrap();
     let entries: Vec<_> = stiffness
         .behaviors
         .iter()
@@ -1946,7 +2005,7 @@ fn eccentric_member_load_reactions_keep_transfer_moment_after_end_releases_and_r
                             &model,
                             &map,
                             &reducer,
-                            model.load_cases[0].kind,
+                            model.load_cases[0].kind.is_long_term(),
                         )
                         .unwrap();
                         let entries: Vec<_> = stiffness
@@ -2371,7 +2430,8 @@ fn timoshenko_point_load_matches_split_beam_reactions_and_support_rotations() {
                         let reducer = Reducer::build(m, &map);
                         let case = &m.load_cases[0];
                         let stiffness =
-                            StaticStiffness::build(m, &map, &reducer, case.kind).unwrap();
+                            StaticStiffness::build(m, &map, &reducer, case.kind.is_long_term())
+                                .unwrap();
                         let entries: Vec<_> = stiffness
                             .behaviors
                             .iter()

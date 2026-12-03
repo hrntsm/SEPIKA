@@ -7,6 +7,15 @@ pub enum SeismicDir {
     Y,
 }
 
+impl SeismicDir {
+    pub(crate) fn horizontal_index(self) -> usize {
+        match self {
+            Self::X => 0,
+            Self::Y => 1,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AiMode {
     Approx,

@@ -6,7 +6,6 @@
 //! - [`solve_initial_accel`] — 初期加速度 `M·a₀ = rhs` の求解
 //! - [`sparse_matvec_into`] — `sepika_math::sparse::sparse_matvec_into` の再エクスポート
 //! - [`accel_xy_at`] — 水平 2 方向の地動加速度 `(ẍg_x, ẍg_y)` の取得
-//! - [`accel_dir_at`] — 記録対象 1 方向の地動加速度の取得
 //! - [`resolve_dt`] — 時間刻みの解決（設定値と波形の刻みの優先順）
 //! - [`NewmarkCoeffs`] — Newmark-β の積分係数 c1〜c6
 //! - [`GroundInfluence`] — 影響ベクトル束 `M·r` と等価地震力 `p = −M·r·ẍg`
@@ -15,6 +14,7 @@
 
 use super::config::{GroundMotion, NewmarkCfg};
 use super::result::{ResponseHistory, ResponseResult};
+use crate::common::assemble::{assemble_validated_mass, ValidatedMassAssembly};
 use sepika_core::dof::{DofMap, DOF_PER_NODE};
 use sepika_core::model::Model;
 use sepika_math::solver::{make_solver, SolveError, SolverBackend};
@@ -110,18 +110,6 @@ pub(crate) fn accel_xy_at(wave: &GroundMotion, n: usize) -> (f64, f64) {
     (x, y)
 }
 
-/// 記録対象の 1 方向（`dir_y` が真なら Y、偽なら X）の地動加速度。
-/// 応答履歴（[`ResponseHistory`]）は 1 方向ぶんだけを保持するため、
-/// [`accel_xy_at`] の該当成分を選ぶ。
-pub(crate) fn accel_dir_at(wave: &GroundMotion, n: usize, dir_y: bool) -> f64 {
-    let (x, y) = accel_xy_at(wave, n);
-    if dir_y {
-        y
-    } else {
-        x
-    }
-}
-
 /// 初期加速度 M·a₀ = rhs を解く。
 /// 質量行列は回転自由度などに質量ゼロ行を含み特異になり得るため、
 /// Cholesky → LU の順に試し、いずれも失敗した場合は
@@ -167,6 +155,7 @@ pub(crate) fn resolve_dt(cfg_dt: f64, wave: &GroundMotion) -> Result<f64, SolveE
 ///
 /// 有効剛性・有効荷重の組立と、ステップ確定後の速度・加速度更新に使う。
 pub(crate) struct NewmarkCoeffs {
+    dt: f64,
     pub gamma: f64,
     pub c1: f64,
     pub c2: f64,
@@ -181,6 +170,7 @@ impl NewmarkCoeffs {
         let beta = newmark.beta;
         let gamma = newmark.gamma;
         Self {
+            dt,
             gamma,
             c1: 1.0 / (beta * dt * dt),
             c2: gamma / (beta * dt),
@@ -189,6 +179,22 @@ impl NewmarkCoeffs {
             c5: gamma / beta - 1.0,
             c6: dt * (gamma / (2.0 * beta) - 1.0),
         }
+    }
+
+    pub(crate) fn update_kinematics(
+        &self,
+        u_prev: &[f64],
+        v_prev: &[f64],
+        a_prev: &[f64],
+        u_trial: &[f64],
+    ) -> (Vec<f64>, Vec<f64>) {
+        let a: Vec<_> = (0..u_trial.len())
+            .map(|i| self.c1 * (u_trial[i] - u_prev[i]) - self.c3 * v_prev[i] - self.c4 * a_prev[i])
+            .collect();
+        let v = (0..u_trial.len())
+            .map(|i| v_prev[i] + self.dt * ((1.0 - self.gamma) * a_prev[i] + self.gamma * a[i]))
+            .collect();
+        (a, v)
     }
 }
 
@@ -202,13 +208,13 @@ pub(crate) struct GroundInfluence {
 }
 
 impl GroundInfluence {
-    pub(crate) fn build(model: &Model, dofmap: &DofMap) -> Result<Self, SolveError> {
+    pub(crate) fn build(
+        input: &ValidatedMassAssembly<'_>,
+        dofmap: &DofMap,
+    ) -> Result<Self, SolveError> {
+        let model = input.model();
         let full = dofmap.including_restrained_node_dofs();
-        let mass = crate::common::assemble::assemble_global_m(
-            model,
-            &full,
-            sepika_element::behavior::MassOption::Consistent,
-        )?;
+        let mass = assemble_validated_mass(input, &full)?;
         let (x, y) = horizontal_influence_m(model, &full, &mass);
         let theta = theta_influence_m(model, &full, &mass);
         let active = |values: Vec<f64>| {

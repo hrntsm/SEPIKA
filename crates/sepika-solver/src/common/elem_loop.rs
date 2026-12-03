@@ -4,9 +4,8 @@
 //! （`sepika_math::parallelism`）が `Auto`/`Threads` のときは rayon で並列化する。
 //! いずれのヘルパも**結果は逐次実行と完全にビット一致する**。
 
-use sepika_core::dof::DofMap;
-use sepika_core::model::MemberLoad;
-use sepika_core::model::Model;
+use sepika_core::dof::{DofMap, DOF_PER_NODE};
+use sepika_core::model::{ElementData, MemberLoad, Model};
 use sepika_element::behavior::{Ctx, ElementBehavior, ElementUpdateError, LocalVec};
 use smallvec::SmallVec;
 
@@ -58,36 +57,26 @@ fn apply_du_trial_mode(
     du_free: &[f64],
     parallel: bool,
 ) -> Result<(), String> {
-    let snapshot = super::transaction::StateSnapshot::capture(behaviors);
     let ctx = Ctx { model };
-    let update = |(index, b): (usize, &mut Box<dyn ElementBehavior>)| {
-        if b.panel_column_sections().is_some() {
-            return Ok(());
-        }
-        let gdofs = b.global_dofs(dofmap);
-        let du_elem = LocalVec {
-            data: SmallVec::from_vec(gather_u_elem(&gdofs, du_free)),
-        };
-        b.update_state(&du_elem, false, &ctx).map_err(|error| {
-            let id = model.elements.get(index).map(|e| e.id);
-            format!("要素 {id:?}（要素番号 {index}）の trial 更新失敗: {error}")
-        })
-    };
-    let results: Vec<Result<(), String>> = if parallel {
-        use rayon::prelude::*;
-        behaviors.par_iter_mut().enumerate().map(update).collect()
-    } else {
-        behaviors.iter_mut().enumerate().map(update).collect()
-    };
-    if let Err(error) = results
-        .into_iter()
-        .collect::<Result<(), _>>()
-        .and_then(|()| update_coupled_panels(model, dofmap, behaviors, du_free))
-    {
-        snapshot.restore(behaviors);
-        return Err(error);
-    }
-    Ok(())
+    update_element_trials(
+        model,
+        dofmap,
+        behaviors,
+        du_free,
+        parallel,
+        |index, behavior| {
+            let gdofs = behavior.global_dofs(dofmap);
+            let du_elem = LocalVec {
+                data: SmallVec::from_vec(gather_u_elem(&gdofs, du_free)),
+            };
+            behavior
+                .update_state(&du_elem, false, &ctx)
+                .map_err(|error| {
+                    let id = model.elements.get(index).map(|e| e.id);
+                    format!("要素 {id:?}（要素番号 {index}）の trial 更新失敗: {error}")
+                })
+        },
+    )
 }
 
 pub(crate) fn apply_du_trial(
@@ -170,60 +159,84 @@ fn apply_loaded_trial_mode(
             {
                 return Err(invalid("応答要素の物理自由度対応が一致しません"));
             }
-            let mut actual: Vec<_> = physical
-                .iter()
-                .filter(|&&g| g != usize::MAX)
-                .map(|&g| full.global(g as u32))
-                .filter(|&g| full.is_node_dof(g))
-                .map(|g| g / sepika_core::dof::DOF_PER_NODE)
-                .collect();
-            actual.sort_unstable();
-            actual.dedup();
-            let mut expected: Vec<_> = elem.nodes.iter().map(|node| node.index()).collect();
-            expected.sort_unstable();
-            expected.dedup();
-            if actual != expected {
+            if !physical_nodes_match(&full, elem, &physical) {
                 return Err(invalid("部材荷重所有要素の物理節点が一致しません"));
             }
         }
         mappings.push(gdofs);
     }
-    let snapshot = super::transaction::StateSnapshot::capture(behaviors);
     let ctx = Ctx { model };
-    let update = |(index, behavior): (usize, &mut Box<dyn ElementBehavior>)| {
+    update_element_trials(
+        model,
+        dofmap,
+        behaviors,
+        du_free,
+        parallel,
+        |index, behavior| {
+            let du = LocalVec {
+                data: SmallVec::from_vec(gather_u_elem(&mappings[index], du_free)),
+            };
+            let result = if behavior.owns_frame_member_loads() {
+                behavior.update_state_with_member_loads(&du, &absolute_loads[index], false, &ctx)
+            } else {
+                behavior.update_state(&du, false, &ctx)
+            };
+            result.map_err(|reason| {
+                reason.with_context(format!(
+                    "要素 ID {}（要素番号 {index}）・部材荷重付き trial 更新失敗",
+                    model.elements[index].id.0
+                ))
+            })
+        },
+    )
+}
+
+/// `full` は拘束節点自由度を含む対応。範囲内の要素自由度から物理節点の一致を確認する。
+pub(super) fn physical_nodes_match(full: &DofMap, elem: &ElementData, gdofs: &[usize]) -> bool {
+    let mut actual: Vec<_> = gdofs
+        .iter()
+        .filter(|&&dof| dof != usize::MAX)
+        .map(|&dof| full.global(dof as u32))
+        .filter(|&global| full.is_node_dof(global))
+        .map(|global| global / DOF_PER_NODE)
+        .collect();
+    actual.sort_unstable();
+    actual.dedup();
+    let mut expected: Vec<_> = elem.nodes.iter().map(|node| node.index()).collect();
+    expected.sort_unstable();
+    expected.dedup();
+    actual == expected
+}
+
+fn update_element_trials<E: From<String> + Send>(
+    model: &Model,
+    dofmap: &DofMap,
+    behaviors: &mut [Box<dyn ElementBehavior>],
+    du_free: &[f64],
+    parallel: bool,
+    update: impl Fn(usize, &mut dyn ElementBehavior) -> Result<(), E> + Sync,
+) -> Result<(), E> {
+    let snapshot = super::transaction::StateSnapshot::capture(behaviors);
+    let apply = |(index, behavior): (usize, &mut Box<dyn ElementBehavior>)| {
         if behavior.panel_column_sections().is_some() {
             return Ok(());
         }
-        let du = LocalVec {
-            data: SmallVec::from_vec(gather_u_elem(&mappings[index], du_free)),
-        };
-        let result = if behavior.owns_frame_member_loads() {
-            behavior.update_state_with_member_loads(&du, &absolute_loads[index], false, &ctx)
-        } else {
-            behavior.update_state(&du, false, &ctx)
-        };
-        result.map_err(|reason| {
-            reason.with_context(format!(
-                "要素 ID {}（要素番号 {index}）・部材荷重付き trial 更新失敗",
-                model.elements[index].id.0
-            ))
-        })
+        update(index, behavior.as_mut())
     };
     let results: Vec<_> = if parallel {
         use rayon::prelude::*;
-        behaviors.par_iter_mut().enumerate().map(update).collect()
+        behaviors.par_iter_mut().enumerate().map(apply).collect()
     } else {
-        behaviors.iter_mut().enumerate().map(update).collect()
+        behaviors.iter_mut().enumerate().map(apply).collect()
     };
-    if let Err(error) = results
+    let result = results
         .into_iter()
         .collect::<Result<(), _>>()
-        .and_then(|()| update_coupled_panels(model, dofmap, behaviors, du_free).map_err(Into::into))
-    {
+        .and_then(|()| update_coupled_panels(model, dofmap, behaviors, du_free).map_err(E::from));
+    if result.is_err() {
         snapshot.restore(behaviors);
-        return Err(error);
     }
-    Ok(())
+    result
 }
 
 fn update_coupled_panels(

@@ -9,6 +9,8 @@
 
 use super::model::{LumpedMassModel, StoryTrilinear};
 use crate::common::newton::NewtonCriteria;
+use crate::dynamic::damping::stiffness_proportional_coefficient;
+use crate::dynamic::timehistory::{NewmarkCfg, NewmarkCoeffs};
 use sepika_material::{HysteresisMaterial, HysteresisRule, UniaxialMaterial};
 
 /// 層ピークの方向内訳（下層→上層）。長さは層数。
@@ -64,10 +66,6 @@ impl StickDirPeaks {
     }
 }
 
-fn peak_ratio(num: f64, den: f64) -> f64 {
-    num / den
-}
-
 /// 層間ピークから方向別塑性率を作る。解析しない方向の等価降伏変位は `+∞` で μ=0。
 /// 45° の等価降伏変位は軸平行の降伏矩形に沿う斜め距離 `√2 · min(dyx, dyy)`。
 pub(crate) fn dir_ductility(drift: &StickDirPeaks, dyx: &[f64], dyy: &[f64]) -> StickDirPeaks {
@@ -76,10 +74,10 @@ pub(crate) fn dir_ductility(drift: &StickDirPeaks, dyx: &[f64], dyy: &[f64]) -> 
     for i in 0..n {
         let dx_yield = dyx.get(i).copied().unwrap_or(f64::INFINITY);
         let dy_yield = dyy.get(i).copied().unwrap_or(f64::INFINITY);
-        out.x[i] = peak_ratio(drift.x[i], dx_yield);
-        out.y[i] = peak_ratio(drift.y[i], dy_yield);
+        out.x[i] = drift.x[i] / dx_yield;
+        out.y[i] = drift.y[i] / dy_yield;
         let dy_45 = std::f64::consts::SQRT_2 * dx_yield.min(dy_yield);
-        out.deg45[i] = peak_ratio(drift.deg45[i], dy_45);
+        out.deg45[i] = drift.deg45[i] / dy_45;
     }
     out
 }
@@ -121,20 +119,45 @@ pub struct StickResponse {
 impl StickResponse {
     pub(crate) fn empty(n: usize) -> Self {
         Self {
-            total_ductility_dir: None,
-            story_total_ductility: None,
-            bending_rotations: Vec::new(),
-            time: Vec::new(),
-            roof_disp: Vec::new(),
             story_peak_drift: vec![0.0; n],
             story_peak_shear: vec![0.0; n],
             story_ductility: vec![0.0; n],
-            non_converged_steps: 0,
-            floor_disp: Vec::new(),
             drift_dir: StickDirPeaks::zeros(n),
             shear_dir: StickDirPeaks::zeros(n),
             ductility_dir: StickDirPeaks::zeros(n),
+            ..Self::default()
         }
+    }
+
+    pub(super) fn with_initial_frame(n: usize, sample_count: usize) -> Self {
+        let mut out = Self {
+            time: Vec::with_capacity(sample_count),
+            roof_disp: Vec::with_capacity(sample_count),
+            floor_disp: Vec::with_capacity(sample_count),
+            ..Self::empty(n)
+        };
+        out.time.push(0.0);
+        out.roof_disp.push(0.0);
+        out.floor_disp.push(vec![[0.0; 3]; n]);
+        out
+    }
+
+    pub(super) fn record_frame(&mut self, time: f64, frame: Vec<[f64; 3]>, roof_axis: usize) {
+        self.time.push(time);
+        self.roof_disp.push(frame[frame.len() - 1][roof_axis]);
+        self.floor_disp.push(frame);
+    }
+
+    pub(super) fn record_story_peaks(&mut self, i: usize, [dx, dy]: [f64; 2], [qx, qy]: [f64; 2]) {
+        self.story_peak_drift[i] =
+            self.story_peak_drift[i].max(self.drift_dir.accumulate(i, dx, dy));
+        self.story_peak_shear[i] =
+            self.story_peak_shear[i].max(self.shear_dir.accumulate(i, qx, qy));
+    }
+
+    pub(super) fn set_ductility(&mut self, ductility: StickDirPeaks) {
+        self.story_ductility = ductility.story_max();
+        self.ductility_dir = ductility;
     }
 
     /// 頂部（最上階質量重心）の方向別最大変位 `[mm]`。
@@ -279,34 +302,19 @@ pub fn lumped_mass_time_history(
         .map(|s| story_spring(&s.skeleton))
         .collect();
 
-    let omega1 = super::eigen::stick_omega1(lm);
-    let a1 = if omega1 > 0.0 { 2.0 * h / omega1 } else { 0.0 };
+    let omega1 = super::eigen::planar_omega1(lm);
+    let a1 = stiffness_proportional_coefficient(h, omega1);
 
-    let beta = 0.25;
-    let gamma = 0.5;
-    let c1 = 1.0 / (beta * dt * dt);
-    let c2 = gamma / (beta * dt);
+    let newmark = NewmarkCoeffs::new(&NewmarkCfg::average_accel(), dt);
+    let axis = lm.dir.horizontal_index();
 
     let mut u = vec![0.0; n];
     let mut v = vec![0.0; n];
     let mut a = vec![-accel[0]; n];
 
-    let mut time: Vec<f64> = Vec::with_capacity(accel.len());
-    let mut roof: Vec<f64> = Vec::with_capacity(accel.len());
-    let mut floor_disp: Vec<Vec<[f64; 3]>> = Vec::with_capacity(accel.len());
-    let mut peak_drift: Vec<f64> = vec![0.0; n];
-    let mut peak_shear: Vec<f64> = vec![0.0; n];
-    let mut drift_dir = StickDirPeaks::zeros(n);
-    let mut shear_dir = StickDirPeaks::zeros(n);
-
+    let mut out = StickResponse::with_initial_frame(n, accel.len());
     let drift = |u: &[f64], i: usize| if i == 0 { u[0] } else { u[i] - u[i - 1] };
-
-    let mut non_converged_steps = 0usize;
     let mut peak_force_scale = 0.0_f64;
-
-    time.push(0.0);
-    roof.push(0.0);
-    floor_disp.push(vec![[0.0; 3]; n]);
 
     for (step, &ag) in accel.iter().enumerate().skip(1) {
         let p: Vec<f64> = mass.iter().map(|&mi| -mi * ag).collect();
@@ -329,16 +337,7 @@ pub fn lumped_mass_time_history(
                 let q_above = if i + 1 < n { q[i + 1] } else { 0.0 };
                 f_int[i] = q[i] - q_above;
             }
-            let a_tr: Vec<f64> = (0..n)
-                .map(|i| {
-                    c1 * (u_tr[i] - u_prev[i])
-                        - (1.0 / (beta * dt)) * v_prev[i]
-                        - (1.0 / (2.0 * beta) - 1.0) * a_prev[i]
-                })
-                .collect();
-            let v_tr: Vec<f64> = (0..n)
-                .map(|i| v_prev[i] + dt * ((1.0 - gamma) * a_prev[i] + gamma * a_tr[i]))
-                .collect();
+            let (a_tr, v_tr) = newmark.update_kinematics(u_prev, v_prev, a_prev, &u_tr);
             let cv = tridiag_stiffness_matvec(&k_init, &v_tr, a1);
             let mut r = vec![0.0; n];
             let mut rnorm = 0.0;
@@ -354,7 +353,8 @@ pub fn lumped_mass_time_history(
                 step_converged = true;
                 break;
             }
-            let (low, diag, up) = effective_tridiagonal(&mass, &kt, &k_init, a1, c1, c2);
+            let (low, diag, up) =
+                effective_tridiagonal(&mass, &kt, &k_init, a1, newmark.c1, newmark.c2);
             let du = solve_tridiagonal(&low, &diag, &up, &r);
             for i in 0..n {
                 u_tr[i] += du[i];
@@ -362,75 +362,36 @@ pub fn lumped_mass_time_history(
         }
 
         if !step_converged {
-            non_converged_steps += 1;
+            out.non_converged_steps += 1;
         }
         for s in springs.iter_mut() {
             s.commit();
         }
-        let a_new: Vec<f64> = (0..n)
-            .map(|i| {
-                c1 * (u_tr[i] - u_prev[i])
-                    - (1.0 / (beta * dt)) * v_prev[i]
-                    - (1.0 / (2.0 * beta) - 1.0) * a_prev[i]
-            })
-            .collect();
-        let v_new: Vec<f64> = (0..n)
-            .map(|i| v_prev[i] + dt * ((1.0 - gamma) * a_prev[i] + gamma * a_new[i]))
-            .collect();
+        (a, v) = newmark.update_kinematics(u_prev, v_prev, a_prev, &u_tr);
         u = u_tr;
-        v = v_new;
-        a = a_new;
 
-        for i in 0..n {
-            let d_signed = drift(&u, i);
-            let (qi, _) = springs[i].probe(d_signed);
-            let (dx, dy, qx, qy) = match lm.dir {
-                crate::statics::analysis::SeismicDir::X => (d_signed, 0.0, qi, 0.0),
-                crate::statics::analysis::SeismicDir::Y => (0.0, d_signed, 0.0, qi),
-            };
-            peak_drift[i] = peak_drift[i].max(drift_dir.accumulate(i, dx, dy));
-            peak_shear[i] = peak_shear[i].max(shear_dir.accumulate(i, qx, qy));
-        }
-        time.push(step as f64 * dt);
-        roof.push(u[n - 1]);
         let mut frame = vec![[0.0; 3]; n];
         for (i, slot) in frame.iter_mut().enumerate() {
-            match lm.dir {
-                crate::statics::analysis::SeismicDir::X => slot[0] = u[i],
-                crate::statics::analysis::SeismicDir::Y => slot[1] = u[i],
-            }
+            let d_signed = drift(&u, i);
+            let (qi, _) = springs[i].probe(d_signed);
+            let mut delta = [0.0; 2];
+            let mut shear = [0.0; 2];
+            delta[axis] = d_signed;
+            shear[axis] = qi;
+            out.record_story_peaks(i, delta, shear);
+            slot[axis] = u[i];
         }
-        floor_disp.push(frame);
+        out.record_frame(step as f64 * dt, frame, axis);
     }
 
-    let (dyx, dyy): (Vec<f64>, Vec<f64>) = match lm.dir {
-        crate::statics::analysis::SeismicDir::X => (
-            lm.stories.iter().map(|s| s.skeleton.d2).collect(),
-            vec![f64::INFINITY; n],
-        ),
-        crate::statics::analysis::SeismicDir::Y => (
-            vec![f64::INFINITY; n],
-            lm.stories.iter().map(|s| s.skeleton.d2).collect(),
-        ),
-    };
-    let ductility_dir = dir_ductility(&drift_dir, &dyx, &dyy);
-    let ductility = ductility_dir.story_max();
-
-    Ok(StickResponse {
-        total_ductility_dir: None,
-        story_total_ductility: None,
-        bending_rotations: Vec::new(),
-        time,
-        roof_disp: roof,
-        story_peak_drift: peak_drift,
-        story_peak_shear: peak_shear,
-        story_ductility: ductility,
-        non_converged_steps,
-        floor_disp,
-        drift_dir,
-        shear_dir,
-        ductility_dir,
-    })
+    let mut yield_drifts = [Vec::new(), Vec::new()];
+    yield_drifts[axis] = lm.stories.iter().map(|s| s.skeleton.d2).collect();
+    out.set_ductility(dir_ductility(
+        &out.drift_dir,
+        &yield_drifts[0],
+        &yield_drifts[1],
+    ));
+    Ok(out)
 }
 
 /// せん断型三重対角 `(scale·K)·x` を直接計算する。`scale` は減衰係数 a1。

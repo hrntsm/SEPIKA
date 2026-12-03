@@ -4,7 +4,7 @@
 //!
 //! - [`LumpedMassModal`] — 固有値解析の結果（周期・モード形状）。
 //! - [`lumped_mass_eigen`] — 串団子モデルの固有値解析。
-//! - [`stick_omega1`] — 減衰算定用の1次固有円振動数。
+//! - [`planar_omega1`] — 平面せん断型の減衰算定用の1次固有円振動数。
 
 use super::model::LumpedMassModel;
 use faer::Side;
@@ -40,6 +40,17 @@ pub fn lumped_mass_eigen(
     if n == 0 || n_modes == 0 {
         return Ok(LumpedMassModal::default());
     }
+    if lm.is_spatial() {
+        return super::spatial::lumped_mass_eigen_spatial(lm, n_modes);
+    }
+
+    validate_story_mass(lm)?;
+    let mass: Vec<f64> = lm.stories.iter().map(|s| s.mass).collect();
+    let k1: Vec<f64> = lm.stories.iter().map(|s| s.skeleton.k1.max(0.0)).collect();
+    eigen_from_arrays(&mass, &k1, n_modes)
+}
+
+pub(super) fn validate_story_mass(lm: &LumpedMassModel) -> Result<(), SolveError> {
     if let Some(bad) = lm.stories.iter().find(|s| s.mass <= 0.0) {
         return Err(SolveError::InvalidInput(format!(
             "層 {:?} の質量が 0 以下のため固有値解析できません",
@@ -47,13 +58,7 @@ pub fn lumped_mass_eigen(
         )));
     }
 
-    if lm.is_spatial() {
-        return super::spatial::lumped_mass_eigen_spatial(lm, n_modes);
-    }
-
-    let mass: Vec<f64> = lm.stories.iter().map(|s| s.mass).collect();
-    let k1: Vec<f64> = lm.stories.iter().map(|s| s.skeleton.k1.max(0.0)).collect();
-    eigen_from_arrays(&mass, &k1, n_modes)
+    Ok(())
 }
 
 /// せん断型多質点系の固有値解析の計算コア（質量・初期剛性の配列を直接受け取る）。
@@ -121,17 +126,7 @@ fn eigen_from_arrays(
 ///
 /// 質量 0 以下の層は他層の正の質量の平均で置き換えてから固有値分解する。
 /// 全層の質量が 0 以下、固有値分解自体が収束しない、または 1 次モードが特異のときのみ逆反復法へフォールバックする。
-pub(crate) fn stick_omega1(lm: &LumpedMassModel) -> f64 {
-    if lm.is_spatial() {
-        if let Ok(modal) = super::spatial::lumped_mass_eigen_spatial(lm, 1) {
-            if let Some(&w2) = modal.omega2.first() {
-                if w2 > 0.0 {
-                    return w2.sqrt();
-                }
-            }
-        }
-    }
-
+pub(super) fn planar_omega1(lm: &LumpedMassModel) -> f64 {
     let mass: Vec<f64> = lm.stories.iter().map(|s| s.mass).collect();
     let k1: Vec<f64> = lm.stories.iter().map(|s| s.skeleton.k1.max(0.0)).collect();
 

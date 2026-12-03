@@ -8,7 +8,7 @@
 //! Newton 反復を回す解析はすべてここを通る（増分解析・非線形時刻歴）。
 //! モデルから毎回要素を組み直す線形経路は [`super::assemble`] にある。
 
-use crate::common::assemble::support_spring_terms;
+use crate::common::assemble::{add_support_spring_diag, support_spring_terms};
 use crate::common::csc_cache::CscCache;
 use sepika_core::dof::DofMap;
 use sepika_core::model::Model;
@@ -103,13 +103,7 @@ fn assemble_k_triplets_into(
         },
         |triplets| out.extend(triplets),
     );
-    for (active, k) in support_spring_terms(model, dofmap) {
-        out.push(sepika_math::sparse::Triplet {
-            row: active,
-            col: active,
-            val: k,
-        });
-    }
+    add_support_spring_diag(model, dofmap, out);
 }
 
 pub(crate) fn compute_f_int(

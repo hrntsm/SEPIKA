@@ -41,8 +41,7 @@ impl<'m> Analysis<'m> {
     /// 組合せの結果はその線形和として組み立てる（モジュールの説明を参照）。
     /// 同じ荷重ケースを 2 回以上参照する組合せでも、その荷重ケースは 1 回だけ解く。
     pub fn linear_combination(&self, combo: &LoadCombination) -> Result<StaticOnce, SolveError> {
-        self.confirmed_linear_combination(combo)
-            .map(|response| response.result)
+        self.solve_combination(combo).map(|(result, _)| result)
     }
 
     /// 組合せを構成する既存の解析経路で求解し、線形和に実際に使った係数と結果を一体に返す。
@@ -50,16 +49,22 @@ impl<'m> Analysis<'m> {
         &self,
         combo: &LoadCombination,
     ) -> Result<ConfirmedStaticResult<'m>, SolveError> {
-        let combos = std::slice::from_ref(combo);
-        let ids = referenced_case_ids(combos);
-        let cases = self.linear_static_batch(&ids);
-        let (result, terms) = self.combine_case_results_with_terms(combo, &ids, &cases)?;
+        let (result, terms) = self.solve_combination(combo)?;
         Ok(ConfirmedStaticResult {
             model: self.model,
             source: ConfirmedStaticSource::Combination(combo.name.clone()),
             terms,
             result,
         })
+    }
+
+    fn solve_combination(
+        &self,
+        combo: &LoadCombination,
+    ) -> Result<(StaticOnce, Vec<(LoadCaseId, f64)>), SolveError> {
+        let ids = referenced_case_ids(std::slice::from_ref(combo));
+        let cases = self.linear_static_batch(&ids);
+        self.combine_case_results(combo, &ids, &cases)
     }
 
     /// 複数の荷重組合せを一括で解く（分解済み K を共有）。
@@ -72,11 +77,7 @@ impl<'m> Analysis<'m> {
         combos: &[LoadCombination],
     ) -> Vec<Result<StaticOnce, SolveError>> {
         let ids = referenced_case_ids(combos);
-        let cases = self.linear_static_batch(&ids);
-        combos
-            .iter()
-            .map(|combo| self.combine_case_results(combo, &ids, &cases))
-            .collect()
+        self.linear_static_with_combinations(&ids, combos).combos
     }
 
     /// 荷重ケース単体と荷重組合せをまとめて解く（一貫計算の一括解析の入口）。
@@ -93,13 +94,16 @@ impl<'m> Analysis<'m> {
         let cases = self.linear_static_batch(lcs);
         let combos = combos
             .iter()
-            .map(|combo| self.combine_case_results(combo, lcs, &cases))
+            .map(|combo| {
+                self.combine_case_results(combo, lcs, &cases)
+                    .map(|(result, _)| result)
+            })
             .collect();
         StaticBatch { cases, combos }
     }
 
     /// 荷重ケース単体の結果（`ids` と同順の `cases`）から、1 つの荷重組合せの
-    /// 結果を線形和で組み立てる。
+    /// 結果を線形和で組み立て、実効係数とともに返す。
     ///
     /// 参照する荷重ケースの結果がない（`ids` に含まれない）、またはその荷重ケースの
     /// 解析が失敗している場合は、水平力の項が黙って 0 になるのを避けるため
@@ -110,29 +114,17 @@ impl<'m> Analysis<'m> {
         combo: &LoadCombination,
         ids: &[LoadCaseId],
         cases: &[Result<StaticOnce, SolveError>],
-    ) -> Result<StaticOnce, SolveError> {
-        self.combine_case_results_with_terms(combo, ids, cases)
-            .map(|(result, _)| result)
-    }
-
-    fn combine_case_results_with_terms(
-        &self,
-        combo: &LoadCombination,
-        ids: &[LoadCaseId],
-        cases: &[Result<StaticOnce, SolveError>],
     ) -> Result<(StaticOnce, Vec<(LoadCaseId, f64)>), SolveError> {
-        let lookup = |id: &LoadCaseId| -> Option<&Result<StaticOnce, SolveError>> {
-            ids.iter()
-                .position(|cid| cid == id)
-                .and_then(|i| cases.get(i))
-        };
         let invalid =
             |reason| SolveError::InvalidInput(format!("荷重組合せ「{}」: {reason}", combo.name));
         let effective =
             effective_combination_terms(combo, &self.model.load_cases).map_err(invalid)?;
         let mut terms: Vec<(&StaticOnce, f64)> = Vec::with_capacity(effective.len());
         for &(id, factor) in &effective {
-            let case = lookup(&id)
+            let case = ids
+                .iter()
+                .zip(cases)
+                .find_map(|(case_id, result)| (*case_id == id).then_some(result))
                 .ok_or_else(|| invalid(format!("荷重ケース {} の解析結果がありません", id.0)))?;
             let res = case.as_ref().map_err(|e| {
                 let message = format!(

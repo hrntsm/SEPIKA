@@ -328,7 +328,7 @@ fn test_y_direction_wave_selects_y_record_dir() {
         dt,
     };
 
-    let result = linear_time_history_analysis(
+    let linear = linear_time_history_analysis(
         &model,
         &dofmap,
         &reducer,
@@ -340,17 +340,30 @@ fn test_y_direction_wave_selects_y_record_dir() {
         None,
     )
     .expect("Y-direction time history should converge");
+    let nonlinear = nonlinear_time_history_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        &wave,
+        &newmark,
+        &damping,
+        DampingAccumulation::Cumulative,
+        &[0.0],
+        &[0.0],
+        NonlinearThCfg {
+            apply_long_term: false,
+            ..Default::default()
+        },
+    )
+    .expect("Y-direction nonlinear time history should converge");
 
-    assert!(
-        result.history.record_dir_y,
-        "record_dir_y should be true when only accel_y is nonzero"
-    );
-    assert!(
-        result.history.node_disp.iter().any(|v| v.abs() > 1e-6),
-        "node_disp should show nonzero Y-direction response"
-    );
-    assert_eq!(result.peak_disp[1][0], 0.0);
-    assert!(result.peak_disp[1][1] > 0.0);
+    for result in [linear, nonlinear] {
+        assert!(result.history.record_dir_y);
+        assert_eq!(result.history.node, Some(NodeId(1)));
+        assert!(result.history.node_disp.iter().any(|v| v.abs() > 1e-6));
+        assert_eq!(result.peak_disp[1][0], 0.0);
+        assert!(result.peak_disp[1][1] > 0.0);
+    }
 }
 
 /// 位相差入力（ねじれ地動加速度 `accel_theta`）が、節点重心から偏心した自由節点の
@@ -1566,7 +1579,12 @@ fn xyz_brace_ground_inertia_retains_restrained_translation_moment() {
     model.nodes[1].restraint = Dof6Mask(0b000111);
     model.nodes[1].mass = None;
     let map = DofMap::build(&model);
-    let influence = super::common::GroundInfluence::build(&model, &map).unwrap();
+    let mass = crate::common::assemble::ValidatedMassAssembly::for_linear_dynamics(
+        &model,
+        "線形時刻歴解析",
+    )
+    .unwrap();
+    let influence = super::common::GroundInfluence::build(&mass, &map).unwrap();
     for node in 0..2 {
         approx::assert_relative_eq!(
             influence.m_r_x[map.active(node * 6 + 4).unwrap() as usize],

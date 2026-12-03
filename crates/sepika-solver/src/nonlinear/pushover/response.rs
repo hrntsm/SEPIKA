@@ -11,14 +11,6 @@ use sepika_core::dof::DofMap;
 use sepika_core::ids::NodeId;
 use sepika_core::model::{Model, Story};
 
-/// 載荷方向 [`SeismicDir`] を並進 DOF の添字（X→0, Y→1）へ変換する。
-fn dir_index(dir: SeismicDir) -> usize {
-    match dir {
-        SeismicDir::X => 0,
-        SeismicDir::Y => 1,
-    }
-}
-
 /// 階を代表する節点。
 ///
 /// 剛床がある階はマスター、なければ質量最大の節点（同点は ID 最小）を返す。
@@ -48,7 +40,7 @@ pub(crate) fn compute_story_drift(
     total_disp: &[f64],
     dir: SeismicDir,
 ) -> Vec<f64> {
-    let dir_idx = dir_index(dir);
+    let dir_idx = dir.horizontal_index();
     let disp_of = |sid: sepika_core::ids::StoryId| -> f64 {
         model
             .stories
@@ -100,7 +92,7 @@ pub(crate) fn get_roof_disp(
 }
 
 pub(crate) fn get_roof_dof(model: &Model, dofmap: &DofMap, dir: SeismicDir) -> Option<usize> {
-    let dir_idx = dir_index(dir);
+    let dir_idx = dir.horizontal_index();
     if let Some(story) = model.stories.last() {
         if let Some(node) = story_reference_node(model, story) {
             let g = node.index() * 6 + dir_idx;

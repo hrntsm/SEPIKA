@@ -4,17 +4,14 @@
 //! - [`nonlinear_time_history_analysis`] — 非線形時刻歴応答解析
 
 use super::common::{
-    accel_dir_at, accel_xy_at, empty_response, reduced_vec_from, resolve_dt, solve_initial_accel,
-    sparse_matvec_into, GroundInfluence, NewmarkCoeffs,
+    empty_response, reduced_vec_from, resolve_dt, solve_initial_accel, sparse_matvec_into,
+    GroundInfluence, NewmarkCoeffs,
 };
 use super::config::{GroundMotion, NewmarkCfg};
-use super::history::{
-    choose_record_dir_y, pick_record_node, record_history_step, total_mass, update_story_drift,
-};
 use super::recording::{member_forces_nonlinear, NonlinearMemberResponse, ThRecorder};
-use super::result::{ResponseHistory, ResponseResult};
+use super::result::ResponseResult;
 use super::CommittedMemberForcesObserver;
-use crate::common::assemble::assemble_global_m;
+use crate::common::assemble::{assemble_validated_mass, NonlinearTimeHistoryMassInputs};
 use crate::common::constraint::Reducer;
 use crate::common::csc_cache::{CscCache, WeightedSumGuard};
 use crate::common::elem_loop::apply_du_trial;
@@ -28,7 +25,7 @@ use crate::common::transaction::StateSnapshot;
 use crate::dynamic::damping::{Damping, DampingAccumulation};
 use sepika_core::dof::DofMap;
 use sepika_core::model::Model;
-use sepika_element::behavior::{ElementBehavior, MassOption};
+use sepika_element::behavior::ElementBehavior;
 use sepika_element::factory::{
     prepare_nonlinear_elements, PreparedNonlinearElements, StrengthBasis,
 };
@@ -124,10 +121,7 @@ pub fn nonlinear_time_history_with_force_observer(
     cfg: NonlinearThCfg,
     observer: Option<&mut CommittedMemberForcesObserver<'_>>,
 ) -> Result<ResponseResult, SolveError> {
-    model
-        .validate_load_case_ids()
-        .map_err(SolveError::InvalidInput)?;
-    crate::common::assemble::validate_global_mass_inputs(model)?;
+    let mass_inputs = NonlinearTimeHistoryMassInputs::check(model)?;
     sepika_math::parallelism::apply_to_faer();
 
     let elements = prepare_nonlinear_elements(
@@ -138,6 +132,7 @@ pub fn nonlinear_time_history_with_force_observer(
     .map_err(SolveError::InvalidInput)?;
     run_nonlinear_time_history(
         elements,
+        mass_inputs,
         dofmap,
         reducer,
         wave,
@@ -171,14 +166,11 @@ pub fn nonlinear_time_history_with_prepared_elements(
         sepika_element::factory::AnalysisKind::TimeHistory
     );
     assert_eq!(elements.basis(), StrengthBasis::Nominal);
-    elements
-        .model()
-        .validate_load_case_ids()
-        .map_err(SolveError::InvalidInput)?;
-    crate::common::assemble::validate_global_mass_inputs(elements.model())?;
+    let mass_inputs = NonlinearTimeHistoryMassInputs::check(elements.model())?;
     sepika_math::parallelism::apply_to_faer();
     run_nonlinear_time_history(
         elements,
+        mass_inputs,
         dofmap,
         reducer,
         wave,
@@ -195,6 +187,7 @@ pub fn nonlinear_time_history_with_prepared_elements(
 #[allow(clippy::too_many_arguments)]
 fn run_nonlinear_time_history(
     elements: PreparedNonlinearElements<'_>,
+    mass_inputs: NonlinearTimeHistoryMassInputs<'_>,
     dofmap: &DofMap,
     reducer: &Reducer,
     wave: &GroundMotion,
@@ -237,13 +230,12 @@ fn run_nonlinear_time_history(
     }
     let mut peak_force_scale = 0.0_f64;
 
-    let m_free = assemble_global_m(model, dofmap, MassOption::Consistent)?;
+    let mass = mass_inputs.for_assembly()?;
+    let m_free = assemble_validated_mass(&mass, dofmap)?;
     let m_red = reducer.reduce_k(&m_free);
 
     let n_free = dofmap.n_active();
-    let infl = GroundInfluence::build(model, dofmap)?;
-    let m_r_x: &[f64] = &infl.m_r_x;
-    let m_r_y: &[f64] = &infl.m_r_y;
+    let infl = GroundInfluence::build(&mass, dofmap)?;
 
     let NewmarkCoeffs {
         c1,
@@ -349,44 +341,18 @@ fn run_nonlinear_time_history(
     reducer.expand_u_into(&v, &mut v_free);
     reducer.expand_u_into(&a, &mut a_free);
 
-    let mut peak_disp_free = vec![0.0f64; n_free];
-    for i in 0..n_free {
-        peak_disp_free[i] = peak_disp_free[i].max(u_free[i].abs());
-    }
-    let mut story_drift_angle = vec![0.0f64; model.layer_count()];
-    update_story_drift(model, dofmap, &u_free, &mut story_drift_angle);
-
-    let record_dir_y = choose_record_dir_y(wave);
-    let dir_idx = if record_dir_y { 1 } else { 0 };
-    let m_r_record: &[f64] = if record_dir_y { m_r_y } else { m_r_x };
-    let mut history = ResponseHistory {
-        node: pick_record_node(model, dofmap, dir_idx),
-        record_dir_y,
-        ..Default::default()
-    };
-    let rmr_record = total_mass(m_r_record, dofmap, model.nodes.len(), dir_idx);
     let mut ma_free = vec![0.0f64; n_free];
     sparse_matvec_into(&m_free, &a_free, &mut ma_free);
-    {
-        let xg_init = accel_dir_at(wave, 0, record_dir_y);
-        record_history_step(
-            &mut history,
-            model,
-            dofmap,
-            dir_idx,
-            rmr_record,
-            &u_free,
-            &ma_free,
-            xg_init,
-        );
-    }
-    let mut time = Vec::with_capacity(n_steps + 1);
-    time.push(0.0);
 
-    let mut recorder = ThRecorder::new(model, dofmap, n_steps, cfg.record_every)
-        .with_force_observer(model, observer);
+    let mut recorder = ThRecorder::new(
+        model,
+        dofmap,
+        wave,
+        [&infl.m_r_x, &infl.m_r_y],
+        cfg.record_every,
+        observer,
+    );
     {
-        let (xg_x_init, xg_y_init) = accel_xy_at(wave, 0);
         let mf_init = member_forces_nonlinear(model, &behaviors)?;
         recorder.observe(
             0,
@@ -396,21 +362,7 @@ fn run_nonlinear_time_history(
             &mf_init.loaded,
             &|index, length_mm| mf_init.strong_bending(index, length_mm),
         );
-        recorder.record_step(
-            0,
-            0.0,
-            model,
-            dofmap,
-            m_r_x,
-            m_r_y,
-            &ma_free,
-            &u_free,
-            &v_free,
-            &a_free,
-            xg_x_init,
-            xg_y_init,
-            &mf_init.forces,
-        );
+        recorder.record_step(0, 0.0, &ma_free, &u_free, &v_free, &a_free, &mf_init.forces);
     }
 
     let mut p_free_buf = vec![0.0f64; n_free];
@@ -635,29 +587,11 @@ fn run_nonlinear_time_history(
                 b.commit_state();
             }
 
-            time.push(t_next);
-
             reducer.expand_u_into(&u, &mut u_free);
-            for i in 0..n_free {
-                peak_disp_free[i] = peak_disp_free[i].max(u_free[i].abs());
-            }
-            update_story_drift(model, dofmap, &u_free, &mut story_drift_angle);
             reducer.expand_u_into(&v, &mut v_free);
             reducer.expand_u_into(&a, &mut a_free);
             sparse_matvec_into(&m_free, &a_free, &mut ma_free);
-            let xg_next = accel_dir_at(wave, n + 1, record_dir_y);
-            record_history_step(
-                &mut history,
-                model,
-                dofmap,
-                dir_idx,
-                rmr_record,
-                &u_free,
-                &ma_free,
-                xg_next,
-            );
 
-            let (xg_x_next, xg_y_next) = accel_xy_at(wave, n + 1);
             recorder.observe(
                 (n + 1) as u64,
                 t_next,
@@ -669,35 +603,16 @@ fn run_nonlinear_time_history(
             recorder.record_step(
                 (n + 1) as u64,
                 t_next,
-                model,
-                dofmap,
-                m_r_x,
-                m_r_y,
                 &ma_free,
                 &u_free,
                 &v_free,
                 &a_free,
-                xg_x_next,
-                xg_y_next,
                 &mf_now.forces,
             );
         }
     }
 
-    let peak_disp = dofmap.expand_to_nodes(&peak_disp_free, model.nodes.len());
-
-    Ok(ResponseResult {
-        wall_capacities,
-        rc_wall_shear_method: model.stress_cfg.rc_wall_shear_method,
-        non_converged_steps: 0,
-        time,
-        peak_disp,
-        story_drift_angle,
-        history,
-        recording: Some(recorder.finish()),
-        nonlinear: true,
-        applied_long_term: cfg.apply_long_term,
-    })
+    Ok(recorder.finish(true, cfg.apply_long_term, wall_capacities))
 }
 
 pub(super) fn checked_step_member_forces(

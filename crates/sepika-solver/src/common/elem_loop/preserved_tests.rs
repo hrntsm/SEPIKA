@@ -122,7 +122,7 @@ fn real_batch(model: &Model) -> Vec<Box<dyn ElementBehavior>> {
 }
 
 #[test]
-fn real_damper_and_failed_fiber_batch_preserves_uncommitted_state_in_both_modes() {
+fn failed_fiber_batch_restores_uncommitted_damper_state_with_and_without_load_table() {
     use sepika_core::model::{DamperKind, ElementKind};
     for parallel in [false, true] {
         for damper_kind in [DamperKind::Maxwell, DamperKind::HystereticBilinear] {
@@ -152,16 +152,33 @@ fn real_damper_and_failed_fiber_batch_preserves_uncommitted_state_in_both_modes(
                 let mut bad = vec![0.0; dofmap.n_active()];
                 bad[dofmap.active(8).unwrap() as usize] = 30.0;
                 bad[dofmap.active(3 * 6 + 3).unwrap() as usize] = f64::MAX;
-                let error = apply_du_trial_mode(&model, &dofmap, &mut behaviors, &bad, parallel)
-                    .unwrap_err();
-                assert!(
-                    error.contains("ElemId(1)") && error.contains("構成則"),
-                    "{error}"
-                );
-                for (i, b) in behaviors.iter().enumerate() {
-                    assert_eq!(b.serialize_checkpoint(), checkpoints[i]);
-                    assert_eq!(b.internal_force(&ctx).data, forces[i]);
-                    assert_eq!(b.tangent_stiffness(&ctx).data, tangents[i]);
+                for loaded in [false, true] {
+                    let (error, element_label) = if loaded {
+                        let error = apply_loaded_trial_mode(
+                            &model,
+                            &dofmap,
+                            &mut behaviors,
+                            &bad,
+                            &[vec![], vec![]],
+                            parallel,
+                        )
+                        .unwrap_err();
+                        (error.to_string(), "要素 ID 1")
+                    } else {
+                        let error =
+                            apply_du_trial_mode(&model, &dofmap, &mut behaviors, &bad, parallel)
+                                .unwrap_err();
+                        (error, "ElemId(1)")
+                    };
+                    assert!(
+                        error.contains(element_label) && error.contains("構成則"),
+                        "{error}"
+                    );
+                    for (i, b) in behaviors.iter().enumerate() {
+                        assert_eq!(b.serialize_checkpoint(), checkpoints[i]);
+                        assert_eq!(b.internal_force(&ctx).data, forces[i]);
+                        assert_eq!(b.tangent_stiffness(&ctx).data, tangents[i]);
+                    }
                 }
                 let mut control = real_batch(&model);
                 for (b, cp) in control.iter_mut().zip(&checkpoints) {

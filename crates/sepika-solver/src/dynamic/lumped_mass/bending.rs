@@ -337,6 +337,18 @@ pub(crate) fn eigen(lm: &LumpedMassModel, n_modes: usize) -> Result<LumpedMassMo
         return Ok(LumpedMassModal::default());
     }
     let (_, k) = restoring(lm, &mut axes(lm)?, &vec![0.0; nd], false)?;
+    eigen_from_matrices(lm, n_modes, &mass, &k)
+}
+
+fn eigen_from_matrices(
+    lm: &LumpedMassModel,
+    n_modes: usize,
+    mass: &[f64],
+    k: &[f64],
+) -> Result<LumpedMassModal, SolveError> {
+    let ns = stride(lm);
+    let n = lm.stories.len();
+    let nd = n * ns;
     let m = faer::Mat::from_fn(nd, nd, |i, j| mass[i * nd + j]);
     let me = m
         .self_adjoint_eigen(Side::Lower)
@@ -376,7 +388,7 @@ pub(crate) fn eigen(lm: &LumpedMassModel, n_modes: usize) -> Result<LumpedMassMo
         let mut shape = vec![0.0; n];
         for i in 0..n {
             if ns == 2 {
-                let axis = usize::from(lm.dir == SeismicDir::Y);
+                let axis = lm.dir.horizontal_index();
                 xyz[i][axis] = modes[(i * ns, j)] / scale;
                 rotations[i][1 - axis] =
                     modes[(i * ns + 1, j)] / scale * if axis == 1 { -1.0 } else { 1.0 };
@@ -431,7 +443,7 @@ pub fn bending_shear_time_history(
     }
     let mut ax = axes(lm)?;
     let (_, ki) = restoring(lm, &mut ax, &vec![0.0; nd], false)?;
-    let omega = eigen(lm, 1)?.omega2[0].sqrt();
+    let omega = eigen_from_matrices(lm, 1, &mass, &ki)?.omega2[0].sqrt();
     let cc = 2.0 * damping / omega;
     let c1 = 4.0 / (dt * dt);
     let c2 = 2.0 / dt;
@@ -448,10 +460,7 @@ pub fn bending_shear_time_history(
     let mut u = vec![0.0; nd];
     let mut v = u.clone();
     let mut a: Vec<_> = influence.iter().map(|r| -r * accel[0]).collect();
-    let mut out = StickResponse::empty(n);
-    out.time.push(0.0);
-    out.roof_disp.push(0.0);
-    out.floor_disp.push(vec![[0.0; 3]; n]);
+    let mut out = StickResponse::with_initial_frame(n, accel.len());
     out.bending_rotations.push(vec![[0.0; 2]; n]);
     let mut shear_drift = StickDirPeaks::zeros(n);
     let mut peak_scale = 0.0_f64;
@@ -510,7 +519,7 @@ pub fn bending_shear_time_history(
             let (dx, dy, qx, qy, sx, sy) = if ns == 2 {
                 let d = u[i * ns] - if i > 0 { u[(i - 1) * ns] } else { 0.0 };
                 let x = &ax[i];
-                let axis = usize::from(lm.dir == SeismicDir::Y);
+                let axis = lm.dir.horizontal_index();
                 frame[i][axis] = u[i * ns];
                 rot[i][1 - axis] = u[i * ns + 1] * if axis == 1 { -1.0 } else { 1.0 };
                 if axis == 0 {
@@ -532,16 +541,10 @@ pub fn bending_shear_time_history(
                     ax[i * 2 + 1].deformation,
                 )
             };
-            out.story_peak_drift[i] =
-                out.story_peak_drift[i].max(out.drift_dir.accumulate(i, dx, dy));
-            out.story_peak_shear[i] =
-                out.story_peak_shear[i].max(out.shear_dir.accumulate(i, qx, qy));
+            out.record_story_peaks(i, [dx, dy], [qx, qy]);
             shear_drift.accumulate(i, sx, sy);
         }
-        out.time.push(step as f64 * dt);
-        out.roof_disp
-            .push(frame[n - 1][usize::from(lm.dir == SeismicDir::Y)]);
-        out.floor_disp.push(frame);
+        out.record_frame(step as f64 * dt, frame, lm.dir.horizontal_index());
         out.bending_rotations.push(rot);
     }
     let mut dyx = vec![f64::INFINITY; n];
@@ -556,8 +559,7 @@ pub fn bending_shear_time_history(
             dyy[i] = ax[i].sk.d2;
         }
     }
-    out.ductility_dir = dir_ductility(&shear_drift, &dyx, &dyy);
-    out.story_ductility = out.ductility_dir.story_max();
+    out.set_ductility(dir_ductility(&shear_drift, &dyx, &dyy));
     if !lm.identifications.is_empty() {
         let mut total_x = vec![f64::INFINITY; n];
         let mut total_y = total_x.clone();

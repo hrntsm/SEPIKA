@@ -210,10 +210,10 @@ pub fn pushover_analysis_recording_signed(
     }
     let physical_loads = PhysicalPushoverLoads::new(model, &gravity_terms, load_case)
         .map_err(PushoverError::InvalidInput)?;
-    let gravity_case = physical_loads.gravity_case();
+    let gravity_case = &physical_loads.gravity;
     let zero_axial_shear_beams = super::rc_beam_shear::zero_axial_shear_beams(
         model,
-        &gravity_case,
+        gravity_case,
         &physical_loads.reference,
     );
     let mut behaviors =
@@ -224,7 +224,7 @@ pub fn pushover_analysis_recording_signed(
     }
     let has_gravity = !gravity_case.nodal.is_empty() || !gravity_case.member.is_empty();
     let (f0, gravity_member_loads) =
-        prepare_nonlinear_loads(model, dofmap, &behaviors, &gravity_case)
+        prepare_nonlinear_loads(model, dofmap, &behaviors, gravity_case)
             .map_err(PushoverError::Analysis)?;
     let empty_loads = vec![Vec::new(); behaviors.len()];
     apply_du_trial_with_member_loads(
@@ -307,13 +307,12 @@ pub fn pushover_analysis_recording_signed(
         let mut compression_limit = None;
 
         for _attempt in 0..5 {
-            let snap = StateSnapshot::capture(&behaviors);
             let f_ext: Vec<f64> = f0
                 .iter()
                 .zip(q.iter())
                 .map(|(&f0i, &qi)| f0i + qi * current_lambda)
                 .collect();
-            let converged = newton_converge(
+            match try_load_step(
                 model,
                 dofmap,
                 reducer,
@@ -321,35 +320,25 @@ pub fn pushover_analysis_recording_signed(
                 &f_ext,
                 &gravity_member_loads,
                 &format!("増分解析・荷重制御 λ={current_lambda}"),
-                &total_disp,
+                &mut total_disp,
                 &mut st,
-            );
-
-            if let Ok(Some(step_du_free)) = converged {
-                for b in behaviors.iter_mut() {
-                    b.commit_state();
+            ) {
+                Ok(true) => {
+                    confirmed_response = Some(
+                        recorder
+                            .record(current_lambda, model, dofmap, &behaviors, &total_disp)
+                            .map_err(PushoverError::Analysis)?,
+                    );
+                    lambda = current_lambda;
+                    break;
                 }
-                for (&du, td) in step_du_free.iter().zip(total_disp.iter_mut()) {
-                    *td += du;
+                Ok(false) => {}
+                Err(ElementUpdateError::ConcreteCompressionLimit(reason)) => {
+                    compression_limit = Some(reason);
                 }
-                confirmed_response = Some(
-                    recorder
-                        .record(current_lambda, model, dofmap, &behaviors, &total_disp)
-                        .map_err(PushoverError::Analysis)?,
-                );
-                lambda = current_lambda;
-                break;
-            } else {
-                match converged {
-                    Err(ElementUpdateError::ConcreteCompressionLimit(reason)) => {
-                        compression_limit = Some(reason);
-                    }
-                    Err(ElementUpdateError::Other(reason)) => element_failure = Some(reason),
-                    _ => {}
-                }
-                snap.restore(&mut behaviors);
-                current_lambda = lambda + (current_lambda - lambda) * 0.5;
+                Err(ElementUpdateError::Other(reason)) => element_failure = Some(reason),
             }
+            current_lambda = lambda + (current_lambda - lambda) * 0.5;
         }
         let Some(response) = confirmed_response else {
             if let Some(error) = element_failure.take() {
@@ -486,8 +475,7 @@ fn apply_initial_load(
     total_disp: &mut [f64],
     st: &mut SolverState,
 ) -> Result<(), PushoverError> {
-    let snap = StateSnapshot::capture(behaviors);
-    match newton_converge(
+    match try_load_step(
         model,
         dofmap,
         reducer,
@@ -498,20 +486,9 @@ fn apply_initial_load(
         total_disp,
         st,
     ) {
-        Ok(Some(step_du_free)) => {
-            for behavior in behaviors.iter_mut() {
-                behavior.commit_state();
-            }
-            for (&du, td) in step_du_free.iter().zip(total_disp.iter_mut()) {
-                *td += du;
-            }
-            Ok(())
-        }
-        failed => {
-            snap.restore(behaviors);
-            if let Err(error) = failed {
-                return Err(PushoverError::Analysis(error.to_string()));
-            }
+        Ok(true) => Ok(()),
+        Err(error) => Err(PushoverError::Analysis(error.to_string())),
+        Ok(false) => {
             let detail = current_failure_detail(
                 model,
                 dofmap,
@@ -521,6 +498,48 @@ fn apply_initial_load(
                 "長期荷重の初期載荷における接線剛性",
             );
             Err(PushoverError::NonConvergence(detail))
+        }
+    }
+}
+
+/// 収束した場合は変位と要素状態を確定して `true` を返す。
+/// 未収束または要素更新の失敗時には、試行前の状態を保つ。
+#[allow(clippy::too_many_arguments)]
+fn try_load_step(
+    model: &Model,
+    dofmap: &DofMap,
+    reducer: &Reducer,
+    behaviors: &mut [Box<dyn ElementBehavior>],
+    f_ext: &[f64],
+    absolute_loads: &[Vec<MemberLoad>],
+    phase: &str,
+    total_disp: &mut [f64],
+    st: &mut SolverState,
+) -> Result<bool, ElementUpdateError> {
+    let snapshot = StateSnapshot::capture(behaviors);
+    match newton_converge(
+        model,
+        dofmap,
+        reducer,
+        behaviors,
+        f_ext,
+        absolute_loads,
+        phase,
+        total_disp,
+        st,
+    ) {
+        Ok(Some(increment)) => {
+            for behavior in behaviors.iter_mut() {
+                behavior.commit_state();
+            }
+            for (disp, delta) in total_disp.iter_mut().zip(increment) {
+                *disp += delta;
+            }
+            Ok(true)
+        }
+        failed => {
+            snapshot.restore(behaviors);
+            failed.map(|_| false)
         }
     }
 }
@@ -545,6 +564,8 @@ fn newton_converge(
     let mut step_du_free = vec![0.0; total_disp_base.len()];
     apply_du_trial_with_member_loads(model, dofmap, behaviors, &step_du_free, absolute_loads)
         .map_err(|e| e.with_context(format!("{phase}・初期荷重更新")))?;
+    reducer.reduce_f_into(f_ext, &mut st.f_ext_red);
+    let force_scale = l2_norm(&st.f_ext_red).max(1.0);
     for iter in STATIC_NEWTON.iters() {
         let k_free = assemble_k_cached(model, dofmap, behaviors, &mut st.k_free_cache);
         let k_red = reducer.reduce_k_cached(&k_free, &mut st.k_red_cache);
@@ -557,10 +578,8 @@ fn newton_converge(
         add_support_spring_f_int(model, dofmap, &u_trial, &mut f_int);
         let r_free: Vec<f64> = f_ext.iter().zip(f_int.iter()).map(|(e, i)| e - i).collect();
         reducer.reduce_f_into(&r_free, &mut st.r_red);
-        reducer.reduce_f_into(f_ext, &mut st.f_ext_red);
         let r_norm = l2_norm(&st.r_red);
-        let f_norm = l2_norm(&st.f_ext_red);
-        if STATIC_NEWTON.converged(r_norm, f_norm.max(1.0)) {
+        if STATIC_NEWTON.converged(r_norm, force_scale) {
             return Ok(Some(step_du_free));
         }
         if st.solver.factorize(&k_red).is_err() {

@@ -1,11 +1,10 @@
 //! 3 次元質点系（各階 Ux, Uy, θz）の固有値と時刻歴。
 
-use super::eigen::LumpedMassModal;
+use super::eigen::{planar_omega1, validate_story_mass, LumpedMassModal};
 use super::model::{LumpedMassModel, StorySpatial};
-use super::time_history::{
-    dir_ductility, story_spring, StickDirPeaks, StickResponse, STICK_NEWTON,
-};
-use crate::statics::analysis::SeismicDir;
+use super::time_history::{dir_ductility, story_spring, StickResponse, STICK_NEWTON};
+use crate::dynamic::damping::stiffness_proportional_coefficient;
+use crate::dynamic::timehistory::{NewmarkCfg, NewmarkCoeffs};
 use faer::Side;
 use sepika_material::{HysteresisMaterial, UniaxialMaterial};
 use sepika_math::solver::SolveError;
@@ -81,15 +80,10 @@ fn assemble_spatial_k(spatial: &[StorySpatial], k_scale: impl Fn(usize, usize) -
 }
 
 fn mass_diag(lm: &LumpedMassModel) -> Result<Vec<f64>, SolveError> {
+    validate_story_mass(lm)?;
     let n = lm.stories.len();
     let mut m = vec![0.0; 3 * n];
     for i in 0..n {
-        if lm.stories[i].mass <= 0.0 {
-            return Err(SolveError::InvalidInput(format!(
-                "層 {:?} の質量が 0 以下のため固有値解析できません",
-                lm.stories[i].story
-            )));
-        }
         let j = lm.spatial[i].j;
         if j <= 0.0 {
             return Err(SolveError::InvalidInput(format!(
@@ -113,8 +107,17 @@ pub(crate) fn lumped_mass_eigen_spatial(
         return Ok(LumpedMassModal::default());
     }
     let mass = mass_diag(lm)?;
-    let nd = mass.len();
     let k = assemble_spatial_k(&lm.spatial, |_, _| 1.0);
+    eigen_from_matrices(&mass, &k, n_modes)
+}
+
+fn eigen_from_matrices(
+    mass: &[f64],
+    k: &[f64],
+    n_modes: usize,
+) -> Result<LumpedMassModal, SolveError> {
+    let nd = mass.len();
+    let n = nd / 3;
     let sqrt_m: Vec<f64> = mass.iter().map(|&mi| mi.sqrt()).collect();
     let a = faer::Mat::from_fn(nd, nd, |i, j| k[i * nd + j] / (sqrt_m[i] * sqrt_m[j]));
     let eig = a
@@ -279,17 +282,14 @@ pub(crate) fn lumped_mass_time_history_spatial(
         .map(|s| story_spring(&s.skeleton_y))
         .collect();
 
-    let omega1 = super::eigen::stick_omega1(lm);
-    let a1 = if omega1 > 0.0 { 2.0 * h / omega1 } else { 0.0 };
-    let beta = 0.25;
-    let gamma = 0.5;
-    let c1 = 1.0 / (beta * dt * dt);
-    let c2 = gamma / (beta * dt);
-
-    let dir_idx = match lm.dir {
-        SeismicDir::X => 0,
-        SeismicDir::Y => 1,
-    };
+    let omega1 = eigen_from_matrices(&mass, &k_init, 1)
+        .ok()
+        .and_then(|modal| modal.omega2.first().copied())
+        .filter(|&omega2| omega2 > 0.0)
+        .map_or_else(|| planar_omega1(lm), f64::sqrt);
+    let a1 = stiffness_proportional_coefficient(h, omega1);
+    let newmark = NewmarkCoeffs::new(&NewmarkCfg::average_accel(), dt);
+    let dir_idx = lm.dir.horizontal_index();
 
     let mut u = vec![0.0; nd];
     let mut v = vec![0.0; nd];
@@ -297,19 +297,8 @@ pub(crate) fn lumped_mass_time_history_spatial(
     for i in 0..n {
         a[3 * i + dir_idx] = -accel[0];
     }
-    let mut time = Vec::with_capacity(accel.len());
-    let mut roof = Vec::with_capacity(accel.len());
-    let mut floor_disp = Vec::with_capacity(accel.len());
-    let mut peak_drift = vec![0.0_f64; n];
-    let mut peak_shear = vec![0.0_f64; n];
-    let mut drift_dir = StickDirPeaks::zeros(n);
-    let mut shear_dir = StickDirPeaks::zeros(n);
-    let mut non_converged_steps = 0usize;
+    let mut out = StickResponse::with_initial_frame(n, accel.len());
     let mut peak_force_scale = 0.0_f64;
-
-    time.push(0.0);
-    roof.push(0.0);
-    floor_disp.push(vec![[0.0; 3]; n]);
 
     for (step, &ag) in accel.iter().enumerate().skip(1) {
         let mut p = vec![0.0; nd];
@@ -335,16 +324,7 @@ pub(crate) fn lumped_mass_time_history_spatial(
                 let mz = lm.spatial[i].kr.max(0.0) * rel[2];
                 add_story_force(&mut f_int, i, &lm.spatial, qx, qy, mz);
             }
-            let a_tr: Vec<f64> = (0..nd)
-                .map(|i| {
-                    c1 * (u_tr[i] - u_prev[i])
-                        - (1.0 / (beta * dt)) * v_prev[i]
-                        - (1.0 / (2.0 * beta) - 1.0) * a_prev[i]
-                })
-                .collect();
-            let v_tr: Vec<f64> = (0..nd)
-                .map(|i| v_prev[i] + dt * ((1.0 - gamma) * a_prev[i] + gamma * a_tr[i]))
-                .collect();
+            let (a_tr, v_tr) = newmark.update_kinematics(u_prev, v_prev, a_prev, &u_tr);
             let cv = k_matvec(&k_init, &v_tr, nd, a1);
             let mut r = vec![0.0; nd];
             let mut rnorm = 0.0;
@@ -366,12 +346,12 @@ pub(crate) fn lumped_mass_time_history_spatial(
                 _ => 1.0,
             });
             let mut keff = vec![0.0; nd * nd];
-            let cd = c2 * a1;
+            let cd = newmark.c2 * a1;
             for i in 0..nd {
                 for j in 0..nd {
                     keff[i * nd + j] = kt[i * nd + j] + cd * k_init[i * nd + j];
                 }
-                keff[i * nd + i] += c1 * mass[i];
+                keff[i * nd + i] += newmark.c1 * mass[i];
             }
             let du = solve_dense(&keff, &r, nd);
             for i in 0..nd {
@@ -379,62 +359,28 @@ pub(crate) fn lumped_mass_time_history_spatial(
             }
         }
         if !step_converged {
-            non_converged_steps += 1;
+            out.non_converged_steps += 1;
         }
         for s in springs_x.iter_mut().chain(springs_y.iter_mut()) {
             s.commit();
         }
-        let a_new: Vec<f64> = (0..nd)
-            .map(|i| {
-                c1 * (u_tr[i] - u_prev[i])
-                    - (1.0 / (beta * dt)) * v_prev[i]
-                    - (1.0 / (2.0 * beta) - 1.0) * a_prev[i]
-            })
-            .collect();
-        let v_new: Vec<f64> = (0..nd)
-            .map(|i| v_prev[i] + dt * ((1.0 - gamma) * a_prev[i] + gamma * a_new[i]))
-            .collect();
+        (a, v) = newmark.update_kinematics(u_prev, v_prev, a_prev, &u_tr);
         u = u_tr;
-        v = v_new;
-        a = a_new;
 
         for i in 0..n {
-            let rel = relative_at_rigidity(&u, i, &lm.spatial);
-            peak_drift[i] = peak_drift[i].max(drift_dir.accumulate(i, rel[0], rel[1]));
-            let (qx, _) = springs_x[i].probe(rel[0]);
-            let (qy, _) = springs_y[i].probe(rel[1]);
-            peak_shear[i] = peak_shear[i].max(shear_dir.accumulate(i, qx, qy));
+            let [dx, dy, _] = relative_at_rigidity(&u, i, &lm.spatial);
+            let (qx, _) = springs_x[i].probe(dx);
+            let (qy, _) = springs_y[i].probe(dy);
+            out.record_story_peaks(i, [dx, dy], [qx, qy]);
         }
-        time.push(step as f64 * dt);
-        let top = 3 * (n - 1) + dir_idx;
-        roof.push(u[top]);
-        let mut frame = vec![[0.0; 3]; n];
-        for i in 0..n {
-            frame[i] = [u[3 * i], u[3 * i + 1], u[3 * i + 2]];
-        }
-        floor_disp.push(frame);
+        let frame = u.as_chunks::<3>().0.to_vec();
+        out.record_frame(step as f64 * dt, frame, dir_idx);
     }
 
     let dyx: Vec<f64> = lm.spatial.iter().map(|s| s.skeleton_x.d2).collect();
     let dyy: Vec<f64> = lm.spatial.iter().map(|s| s.skeleton_y.d2).collect();
-    let ductility_dir = dir_ductility(&drift_dir, &dyx, &dyy);
-    let ductility = ductility_dir.story_max();
-
-    StickResponse {
-        total_ductility_dir: None,
-        story_total_ductility: None,
-        bending_rotations: Vec::new(),
-        time,
-        roof_disp: roof,
-        story_peak_drift: peak_drift,
-        story_peak_shear: peak_shear,
-        story_ductility: ductility,
-        non_converged_steps,
-        floor_disp,
-        drift_dir,
-        shear_dir,
-        ductility_dir,
-    }
+    out.set_ductility(dir_ductility(&out.drift_dir, &dyx, &dyy));
+    out
 }
 
 #[cfg(test)]

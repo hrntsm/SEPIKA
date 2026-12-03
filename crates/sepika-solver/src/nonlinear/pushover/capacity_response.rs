@@ -15,7 +15,7 @@ impl PhysicalStep {
         dofmap: &DofMap,
         dir: SeismicDir,
     ) -> Result<CapacityForces, String> {
-        let d = usize::from(dir == SeismicDir::Y);
+        let d = dir.horizontal_index();
         let mut end = vec![0.; model.nodes.len()];
         let mut fixed_nodal = 0.;
         for forces in &self.element_nodal {

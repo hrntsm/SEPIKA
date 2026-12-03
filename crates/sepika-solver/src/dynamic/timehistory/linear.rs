@@ -3,22 +3,19 @@
 //! - [`linear_time_history_analysis`] — 線形時刻歴応答解析
 
 use super::common::{
-    accel_dir_at, accel_xy_at, empty_response, reduced_vec_from, resolve_dt, solve_initial_accel,
-    sparse_matvec_into, GroundInfluence, NewmarkCoeffs,
+    empty_response, reduced_vec_from, resolve_dt, solve_initial_accel, sparse_matvec_into,
+    GroundInfluence, NewmarkCoeffs,
 };
 use super::config::{GroundMotion, NewmarkCfg};
-use super::history::{
-    choose_record_dir_y, pick_record_node, record_history_step, total_mass, update_story_drift,
-};
 use super::recording::{confirmed_full_span, member_forces_linear, ThRecorder};
-use super::result::{ResponseHistory, ResponseResult};
+use super::result::ResponseResult;
 use super::CommittedMemberForcesObserver;
-use crate::common::assemble::{assemble_global_k, assemble_global_m};
+use crate::common::assemble::{assemble_global_k, assemble_validated_mass, ValidatedMassAssembly};
 use crate::common::constraint::Reducer;
 use crate::dynamic::damping::Damping;
 use sepika_core::dof::DofMap;
 use sepika_core::model::Model;
-use sepika_element::behavior::{ElementBehavior, MassOption};
+use sepika_element::behavior::ElementBehavior;
 use sepika_element::factory::build_behavior;
 use sepika_math::solver::{make_solver, SolveError, SolverBackend};
 use sepika_math::sparse::sparse_matvec;
@@ -71,11 +68,7 @@ pub fn linear_time_history_with_force_observer(
     record_every: Option<usize>,
     observer: Option<&mut CommittedMemberForcesObserver<'_>>,
 ) -> Result<ResponseResult, SolveError> {
-    model
-        .validate_load_case_ids()
-        .map_err(SolveError::InvalidInput)?;
-    validate_wall_connection(model)?;
-    crate::common::assemble::validate_global_mass_inputs(model)?;
+    let mass = ValidatedMassAssembly::for_linear_dynamics(model, "線形時刻歴解析")?;
     sepika_math::parallelism::apply_to_faer();
 
     let dt = resolve_dt(newmark.dt, wave)?;
@@ -84,7 +77,7 @@ pub fn linear_time_history_with_force_observer(
         return Ok(empty_response(model, false, false));
     }
 
-    let mut setup = LinearSetup::build(model, dofmap, reducer, newmark, damping, dt)?;
+    let mut setup = LinearSetup::build(&mass, dofmap, reducer, newmark, damping, dt)?;
 
     let u = reduced_vec_from(n_indep, initial_disp);
     let v = reduced_vec_from(n_indep, initial_vel);
@@ -135,14 +128,15 @@ struct LinearSetup {
 
 impl LinearSetup {
     fn build(
-        model: &Model,
+        mass: &ValidatedMassAssembly<'_>,
         dofmap: &DofMap,
         reducer: &Reducer,
         newmark: &NewmarkCfg,
         damping: &Damping,
         dt: f64,
     ) -> Result<Self, SolveError> {
-        let m_free = assemble_global_m(model, dofmap, MassOption::Consistent)?;
+        let model = mass.model();
+        let m_free = assemble_validated_mass(mass, dofmap)?;
         let behaviors: Vec<Box<dyn ElementBehavior>> = model
             .elements
             .iter()
@@ -154,7 +148,7 @@ impl LinearSetup {
         let k_red = reducer.reduce_k(&k_free);
         let c_red = damping.assemble_c(&m_red, &k_red);
 
-        let infl = GroundInfluence::build(model, dofmap)?;
+        let infl = GroundInfluence::build(mass, dofmap)?;
         let coeffs = NewmarkCoeffs::new(newmark, dt);
 
         let k_eff = sepika_math::sparse::weighted_sum_csc(
@@ -175,16 +169,6 @@ impl LinearSetup {
             solver,
         })
     }
-}
-
-fn validate_wall_connection(model: &Model) -> Result<(), SolveError> {
-    sepika_element::factory::ensure_wall_side_column_analysis(
-        model,
-        None,
-        "線形時刻歴解析",
-        Some(MassOption::Consistent),
-    )
-    .map_err(SolveError::InvalidInput)
 }
 
 fn step_error(step: u64, time_s: f64, reason: &str) -> SolveError {
@@ -227,34 +211,22 @@ fn run_steps(
         c6,
         ..
     } = *coeffs;
-    let m_r_x: &[f64] = &infl.m_r_x;
-    let m_r_y: &[f64] = &infl.m_r_y;
-
     let n_indep = reducer.n_indep;
     let n_free = dofmap.n_active();
 
     let mut u_free = vec![0.0f64; n_free];
     let mut v_free = vec![0.0f64; n_free];
     let mut a_free = vec![0.0f64; n_free];
-    let mut peak_disp_free = vec![0.0f64; n_free];
-    let mut story_drift_angle = vec![0.0f64; model.layer_count()];
-
-    let n_steps = wave.accel_x.len() - 1;
-    let mut time = Vec::with_capacity(n_steps + 1);
     let mut ma_free = vec![0.0f64; n_free];
 
-    let mut recorder =
-        ThRecorder::new(model, dofmap, n_steps, record_every).with_force_observer(model, observer);
-
-    let record_dir_y = choose_record_dir_y(wave);
-    let dir_idx = if record_dir_y { 1 } else { 0 };
-    let m_r_record = if record_dir_y { m_r_y } else { m_r_x };
-    let mut history = ResponseHistory {
-        node: pick_record_node(model, dofmap, dir_idx),
-        record_dir_y,
-        ..Default::default()
-    };
-    let rmr_record = total_mass(m_r_record, dofmap, model.nodes.len(), dir_idx);
+    let mut recorder = ThRecorder::new(
+        model,
+        dofmap,
+        wave,
+        [&infl.m_r_x, &infl.m_r_y],
+        record_every,
+        observer,
+    );
 
     let mut p_free_buf = vec![0.0f64; n_free];
     let mut p_red_buf = vec![0.0f64; n_indep];
@@ -265,7 +237,7 @@ fn run_steps(
     let mut p_eff_buf = vec![0.0f64; n_indep];
     let mut u_next_buf = vec![0.0f64; n_indep];
 
-    for step in 0..=n_steps as u64 {
+    for step in 0..wave.accel_x.len() as u64 {
         let time_s = step as f64 * dt;
         if !time_s.is_finite() {
             return Err(step_error(step, time_s, "時刻が非有限です"));
@@ -341,53 +313,16 @@ fn run_steps(
                 confirmed_full_span(&response.section, length_mm, forces)
             },
         );
-        time.push(time_s);
-        for i in 0..n_free {
-            peak_disp_free[i] = peak_disp_free[i].max(u_free[i].abs());
-        }
-        update_story_drift(model, dofmap, &u_free, &mut story_drift_angle);
-        let xg = accel_dir_at(wave, step as usize, record_dir_y);
-        record_history_step(
-            &mut history,
-            model,
-            dofmap,
-            dir_idx,
-            rmr_record,
-            &u_free,
-            &ma_free,
-            xg,
-        );
-
-        let (xg_x, xg_y) = accel_xy_at(wave, step as usize);
         recorder.record_step(
             step,
             time_s,
-            model,
-            dofmap,
-            m_r_x,
-            m_r_y,
             &ma_free,
             &u_free,
             &v_free,
             &a_free,
-            xg_x,
-            xg_y,
             &member_forces,
         );
     }
 
-    let peak_disp = dofmap.expand_to_nodes(&peak_disp_free, model.nodes.len());
-
-    Ok(ResponseResult {
-        wall_capacities: Vec::new(),
-        rc_wall_shear_method: model.stress_cfg.rc_wall_shear_method,
-        non_converged_steps: 0,
-        time,
-        peak_disp,
-        story_drift_angle,
-        history,
-        recording: Some(recorder.finish()),
-        nonlinear: false,
-        applied_long_term: false,
-    })
+    Ok(recorder.finish(false, false, Vec::new()))
 }

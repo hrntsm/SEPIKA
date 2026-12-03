@@ -1,9 +1,10 @@
-use crate::common::assemble::{add_support_spring_diag, support_spring_terms};
+use crate::common::assemble::{
+    add_support_spring_diag, equivalent_nodal_load_or_zero, support_spring_terms,
+};
 use crate::common::constraint::Reducer;
 use crate::common::csc_cache::CscCache;
 use crate::common::linear_load::{
-    assemble_linear_rhs, element_error, legacy_member_force, loaded_response, validate_entries,
-    PhysicalLoadLedger,
+    assemble_linear_rhs, element_error, loaded_response, PhysicalLoadLedger,
 };
 use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::dof::DofMap;
@@ -55,8 +56,8 @@ pub(crate) fn uses_long_axial_stiffness(model: &Model, kind: LoadCaseKind) -> bo
             .any(|elem| is_axial_disabled_target(elem, model, &model.stress_cfg))
 }
 
-fn long_axial_factor(model: &Model, elem: &ElementData, kind: LoadCaseKind) -> f64 {
-    if kind.is_long_term() && is_axial_disabled_target(elem, model, &model.stress_cfg) {
+fn long_axial_factor(model: &Model, elem: &ElementData, apply_long_axial_settings: bool) -> f64 {
+    if apply_long_axial_settings && is_axial_disabled_target(elem, model, &model.stress_cfg) {
         AXIAL_DISABLE_FACTOR
     } else {
         1.0
@@ -65,7 +66,7 @@ fn long_axial_factor(model: &Model, elem: &ElementData, kind: LoadCaseKind) -> f
 
 pub(crate) struct StaticStiffness {
     pub(crate) solver: Box<dyn LinearSolver>,
-    pub(crate) behaviors: Vec<crate::statics::BehaviorEntry>,
+    behaviors: Vec<crate::statics::BehaviorEntry>,
 }
 
 impl StaticStiffness {
@@ -73,13 +74,13 @@ impl StaticStiffness {
         model: &Model,
         dofmap: &DofMap,
         reducer: &Reducer,
-        kind: LoadCaseKind,
+        apply_long_axial_settings: bool,
     ) -> Result<Self, SolveError> {
         let mut behaviors = Vec::with_capacity(model.elements.len());
         let mut triplets = Vec::new();
         for elem in &model.elements {
-            let behavior =
-                build_behavior_with_axial_factor(elem, model, long_axial_factor(model, elem, kind));
+            let factor = long_axial_factor(model, elem, apply_long_axial_settings);
+            let behavior = build_behavior_with_axial_factor(elem, model, factor);
             let gdofs = behavior.global_dofs(dofmap);
             triplets.extend(
                 behavior
@@ -149,6 +150,23 @@ pub struct StaticOnce {
     pub rc_column_face_forces: Vec<(ElemId, RcColumnFaceEnds)>,
 }
 
+impl StaticOnce {
+    pub(super) fn empty() -> Self {
+        Self {
+            story_shears: None,
+            story_rigidity: Vec::new(),
+            disp: Vec::new(),
+            member_forces: Vec::new(),
+            column_end_horizontal_forces: Vec::new(),
+            column_end_axial_forces: Vec::new(),
+            panel_moments: Vec::new(),
+            girder_column_face_forces: Vec::new(),
+            rc_column_face_forces: Vec::new(),
+            steel_panel_column_face_forces: Vec::new(),
+        }
+    }
+}
+
 mod rc_column_faces;
 pub use rc_column_faces::{
     superpose_rc_column_faces, RcColumnFaceEnds, RcColumnFaceForce, RcColumnSectionForces,
@@ -175,18 +193,7 @@ pub type GirderColumnFaceEnds = [Result<GirderColumnFaceForces, String>; 2];
 /// 係数または合成結果が非有限の場合は入力エラーを返す。
 pub fn superpose_static(terms: &[(&StaticOnce, f64)]) -> Result<StaticOnce, SolveError> {
     let Some((first, _)) = terms.first() else {
-        return Ok(StaticOnce {
-            story_shears: None,
-            story_rigidity: Vec::new(),
-            disp: Vec::new(),
-            member_forces: Vec::new(),
-            column_end_horizontal_forces: Vec::new(),
-            column_end_axial_forces: Vec::new(),
-            panel_moments: Vec::new(),
-            girder_column_face_forces: Vec::new(),
-            rc_column_face_forces: Vec::new(),
-            steel_panel_column_face_forces: Vec::new(),
-        });
+        return Ok(StaticOnce::empty());
     };
     let mut disp = vec![[0.0; 6]; first.disp.len()];
     let mut member_forces: Vec<(ElemId, MemberForces)> = first
@@ -206,51 +213,45 @@ pub fn superpose_static(terms: &[(&StaticOnce, f64)]) -> Result<StaticOnce, Solv
         .iter()
         .map(|(node, _)| (*node, [0.0; 2]))
         .collect();
+    let mut story_shears = first
+        .story_shears
+        .as_ref()
+        .map(|values| values.each_ref().map(|axis| vec![0.0; axis.len()]));
+
     for (res, factor) in terms {
         if !factor.is_finite() {
             return Err(SolveError::InvalidInput("応答の係数が非有限です".into()));
+        }
+        // 係数ゼロの早期終了より先に、層せん断力の未算定を合成結果へ伝える必要がある。
+        if let Some(sum) = &mut story_shears {
+            match &res.story_shears {
+                Some(values) if sum.each_ref().map(Vec::len) == values.each_ref().map(Vec::len) => {
+                    if *factor != 0.0 {
+                        for (out, current) in sum.iter_mut().zip(values) {
+                            add_scaled_components(out, current, *factor);
+                        }
+                    }
+                }
+                _ => story_shears = None,
+            }
         }
         if *factor == 0.0 {
             continue;
         }
         for (dst, src) in disp.iter_mut().zip(res.disp.iter()) {
-            for (d, s) in dst.iter_mut().zip(src.iter()) {
-                *d += s * factor;
-            }
+            add_scaled_components(dst, src, *factor);
         }
         for ((_, dst), (_, src)) in member_forces.iter_mut().zip(res.member_forces.iter()) {
             for ((_, d6), (_, s6)) in dst.at.iter_mut().zip(src.at.iter()) {
-                for (d, s) in d6.iter_mut().zip(s6.iter()) {
-                    *d += s * factor;
-                }
+                add_scaled_components(d6, s6, *factor);
             }
         }
         for ((_, dst), (_, src)) in panel_moments.iter_mut().zip(res.panel_moments.iter()) {
-            for (d, s) in dst.iter_mut().zip(src.iter()) {
-                *d += s * factor;
-            }
+            add_scaled_components(dst, src, *factor);
         }
     }
     let result = StaticOnce {
-        story_shears: terms.iter().try_fold(
-            std::array::from_fn(|axis| {
-                vec![0.0; first.story_shears.as_ref().map_or(0, |q| q[axis].len())]
-            }),
-            |mut sum, (result, factor)| {
-                let q = result.story_shears.as_ref()?;
-                for axis in 0..2 {
-                    if sum[axis].len() != q[axis].len() {
-                        return None;
-                    }
-                    if *factor != 0.0 {
-                        for (out, value) in sum[axis].iter_mut().zip(&q[axis]) {
-                            *out += factor * value;
-                        }
-                    }
-                }
-                Some(sum)
-            },
-        ),
+        story_shears,
         story_rigidity: Vec::new(),
         disp,
         member_forces,
@@ -308,6 +309,12 @@ pub fn superpose_static(terms: &[(&StaticOnce, f64)]) -> Result<StaticOnce, Solv
     Ok(result)
 }
 
+fn add_scaled_components(sum: &mut [f64], values: &[f64], factor: f64) {
+    for (out, value) in sum.iter_mut().zip(values) {
+        *out += factor * value;
+    }
+}
+
 type ColumnEndResponses<T> = [(ElemId, Result<T, String>)];
 
 fn superpose_column_end_forces<T: Copy + Default>(
@@ -334,12 +341,7 @@ fn superpose_column_end_forces<T: Copy + Default>(
                 match current.get(id).copied() {
                     Some(Ok(ends)) => {
                         let mut ends = *ends;
-                        for (out, &value) in components(values)
-                            .iter_mut()
-                            .zip(components(&mut ends).iter())
-                        {
-                            *out += factor * value;
-                        }
+                        add_scaled_components(components(values), components(&mut ends), *factor);
                     }
                     Some(Err(reason)) => *sum = Err(reason.clone()),
                     None => *sum = Err(format!("合成対象ケースの柱端{quantity}がありません")),
@@ -552,7 +554,7 @@ pub(crate) fn solve_static_case(
     dofmap: &DofMap,
     reducer: &Reducer,
     load_case: &LoadCase,
-    fixed: Option<(&dyn LinearSolver, &[crate::statics::BehaviorEntry])>,
+    fixed: Option<&StaticStiffness>,
     max_iter: usize,
 ) -> Result<StaticOnce, SolveError> {
     let physical = PhysicalLoadLedger::new(model, load_case)?;
@@ -565,23 +567,28 @@ pub(crate) fn solve_static_case(
         );
     }
     let owned;
-    let (solver, behaviors) = match fixed {
+    let stiffness = match fixed {
         Some(fixed) => fixed,
         None => {
-            owned = StaticStiffness::build(model, dofmap, reducer, physical.source.kind)?;
-            (owned.solver.as_ref(), owned.behaviors.as_slice())
+            owned = StaticStiffness::build(
+                model,
+                dofmap,
+                reducer,
+                physical.source.kind.is_long_term(),
+            )?;
+            &owned
         }
     };
-    let entries: Vec<_> = behaviors
+    let entries: Vec<_> = stiffness
+        .behaviors
         .iter()
         .map(|(id, behavior, gdofs)| (*id, behavior.as_ref(), gdofs.as_slice()))
         .collect();
-    validate_entries(model, dofmap, &entries)?;
     let rhs = assemble_linear_rhs(model, dofmap, &physical, &entries)?;
     let u_free = if reducer.n_indep == 0 {
         vec![0.0; dofmap.n_active()]
     } else {
-        reducer.expand_u(&solver.solve(&reducer.reduce_f(&rhs))?)
+        reducer.expand_u(&stiffness.solver.solve(&reducer.reduce_f(&rhs))?)
     };
     recover_static(model, dofmap, &u_free, &physical, &entries).map(|(result, _)| result)
 }
@@ -755,7 +762,7 @@ impl BraceIterAssembly {
         let mut behavior_disabled = Vec::with_capacity(n_elem);
 
         for (i, elem) in model.elements.iter().enumerate() {
-            let factor = long_axial_factor(model, elem, kind);
+            let factor = long_axial_factor(model, elem, kind.is_long_term());
             let b_active = build_behavior_with_axial_factor(elem, model, factor);
             let g = b_active.global_dofs(dofmap);
             let k = b_active.tangent_stiffness(&Ctx { model });
@@ -825,6 +832,7 @@ impl BraceIterAssembly {
     }
 }
 
+/// 荷重ベクトルの組み立て時に検証済みの要素と自由度対応を受け取る。
 fn recover_static(
     model: &Model,
     dofmap: &DofMap,
@@ -832,7 +840,6 @@ fn recover_static(
     physical: &PhysicalLoadLedger<'_>,
     entries: &[(ElemId, &dyn ElementBehavior, &[usize])],
 ) -> Result<(StaticOnce, Vec<[f64; 6]>), SolveError> {
-    validate_entries(model, dofmap, entries)?;
     let full = dofmap.including_restrained_node_dofs();
     let mut reactions: Vec<_> = physical
         .nodal
@@ -937,9 +944,7 @@ fn recover_static(
                         .sum::<f64>();
                 }
             }
-            let equivalent = legacy_member_force(model, elem, loads);
-            let equivalent =
-                sepika_element::frame::eccentric::transform_nodal_load(elem, model, &equivalent);
+            let equivalent = equivalent_nodal_load_or_zero(model, elem, loads);
             for (i, node) in elem.nodes.iter().take(2).enumerate() {
                 for d in 0..6 {
                     reactions[node.index()][d] -= equivalent.data[i * 6 + d];

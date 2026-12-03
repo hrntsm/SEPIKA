@@ -10,15 +10,6 @@ use sepika_element::factory::StrengthBasis;
 use sepika_element::wall::static_face::StaticWallFace;
 use sepika_element::wall::wall_element::WallElement;
 
-/// 対象壁がなければ静的求解・Ai生成を行わない。全壁の正負が成功した場合だけ値を返す。
-pub(crate) fn resolve(
-    model: &Model,
-    apply_long_term: bool,
-    basis: StrengthBasis,
-) -> Result<Vec<(ElemId, [f64; 2])>, String> {
-    resolve_inputs(model, apply_long_term, basis)
-}
-
 pub(crate) fn resolve_with_gravity_terms(
     model: &Model,
     terms: &[(LoadCaseId, f64)],
@@ -48,7 +39,8 @@ pub(crate) fn resolve_with_gravity_terms(
     resolve(&work, !terms.is_empty(), basis)
 }
 
-fn resolve_inputs(
+/// 対象壁がなければ静的求解・Ai生成を行わない。全壁の正負が成功した場合だけ値を返す。
+pub(crate) fn resolve(
     model: &Model,
     apply_long_term: bool,
     basis: StrengthBasis,
