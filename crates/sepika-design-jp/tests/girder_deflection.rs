@@ -1,9 +1,7 @@
 use approx::assert_abs_diff_eq;
 use sepika_core::dof::{Dof, Dof6Mask};
 use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId};
-use sepika_core::model::{
-    FrameSectionUse, MaterialCategory, MemberLoad, Model, NodalLoad, SteelDesignAttr,
-};
+use sepika_core::model::{FrameSectionUse, MaterialCategory, MemberLoad, Model, NodalLoad};
 use sepika_core::section_shape::SectionShape;
 use sepika_design_jp::{
     run_member_design_checks, CheckKind, CheckOutcome, LoadTerm, MemberDesignCheckOptions,
@@ -58,14 +56,6 @@ fn girder(steel: bool, fixed: bool, m_i_knm: f64, m_j_knm: f64) -> Model {
         section.frame_use = Some(FrameSectionUse::Girder);
         section.material = Some(MaterialId(0));
         model.sections[0] = section;
-        model.steel_design_attrs.push(SteelDesignAttr {
-            elem: ElemId(0),
-            lateral_brace_count: None,
-            column_lateral_buckling_end_supports: None,
-            lb_direct: Some((0.0, 0.0, 0.0)),
-            lk_y_direct: None,
-            lk_z_direct: None,
-        });
     } else if let Some(SectionShape::RcBeamRect { rebar, .. }) = &mut model.sections[0].shape {
         rebar.top = vec![4];
         rebar.bottom = vec![4];
@@ -86,6 +76,7 @@ fn analyze(
         &MemberDesignCheckOptions {
             term,
             load_terms: terms,
+            saved_steel_beam_load_terms: Some(&TERMS),
             ..Default::default()
         },
     )
@@ -183,6 +174,7 @@ fn steel_girder_without_a_center_force_explains_unavailable_deflection_on_a_reta
         &solved.panel_moments,
         &MemberDesignCheckOptions {
             load_terms: Some(&TERMS),
+            saved_steel_beam_load_terms: Some(&TERMS),
             ..Default::default()
         },
     )
@@ -221,6 +213,12 @@ fn unsupported_conditions_keep_the_strength_results_and_explain_missing_deflecti
         let mut cantilever = girder(steel, false, 0.0, 0.0);
         cantilever.nodes[0].restraint = Dof6Mask::FIXED;
         cantilever.nodes[1].restraint = Dof6Mask::FREE;
+        if steel {
+            cantilever.nodes[1].restraint.set_fixed(Dof::Uy);
+            cantilever.nodes[1].restraint.set_fixed(Dof::Rx);
+            // 横座屈の曲げ図を確認する区間で、自由端のせん断力が丸め誤差と区別できる荷重にする。
+            cantilever.load_cases[0].nodal[1].values[Dof::Uz as usize] = -1000.0;
+        }
         let mut face = girder(steel, false, 0.0, 0.0);
         face.elements[0].rigid_zone.face_i = Some(500.0);
         face.elements[0].rigid_zone.face_j = Some(1000.0);
@@ -239,7 +237,7 @@ fn unsupported_conditions_keep_the_strength_results_and_explain_missing_deflecti
                     _ => None,
                 })
                 .collect::<Vec<_>>();
-            assert_eq!(strength.len(), 3);
+            assert_eq!(strength.len(), 3, "steel={steel}, {reason}: {report:?}");
             assert!(strength.iter().all(|result| result
                 .components
                 .iter()

@@ -457,7 +457,7 @@ mod tests {
         {
             model.load_cases.push(LoadCase {
                 id: LoadCaseId(axis as u32),
-                name: ["EX", "EY", "G"][axis].into(),
+                name: ["X", "Y", "G"][axis].into(),
                 kind,
                 origin: Default::default(),
                 nodal: (0..4)

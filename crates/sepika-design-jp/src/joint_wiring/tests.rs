@@ -1391,8 +1391,19 @@ fn horizontal_ratio_is_explicit_and_missing_or_inconsistent_input_is_skipped() {
             *pwh_ratio = ratio;
         }
         let checks = all_wall_outcomes(&model);
+        let short = &checks.iter().find(|(_, l, _)| l == "耐震壁(RC)").unwrap().2;
+        if ratio.is_some_and(|value| value.is_finite() && value >= 0.0) {
+            assert!(matches!(short, CheckOutcome::Checked(_)));
+        } else {
+            assert!(matches!(
+                short,
+                CheckOutcome::Skipped { reason } if reason.contains("横筋比")
+            ));
+        }
+        let forces = [(0.0, [0.0, 800_000.0, 0.0, 0.0, 0.0, 0.0])];
+        let long = collect_joint_checks(&model, &[(ElemId(0), &forces)], LoadTerm::Long);
         assert!(matches!(
-            &checks.iter().find(|(_, l, _)| l == "耐震壁(RC)").unwrap().2,
+            &long.iter().find(|(_, l, _)| l == "耐震壁(RC)").unwrap().2,
             CheckOutcome::Checked(_)
         ));
         assert!(
@@ -1406,7 +1417,7 @@ fn common_dispatch_and_direct_entry_report_identical_missing_material() {
     use sepika_element::frame::beam::MemberForces;
     let mut model = wall_with_columns_model();
     model.sections[0].shear_rebar_material = None;
-    let rows = vec![(0.0, [0.0; 6])];
+    let rows = vec![(0.0, [0.0, 2_000_000.0, 0.0, 0.0, 0.0, 0.0])];
     let direct = collect_joint_checks(&model, &[(ElemId(0), rows.as_slice())], LoadTerm::Short);
     let report = crate::run_member_design_checks(
         &model,

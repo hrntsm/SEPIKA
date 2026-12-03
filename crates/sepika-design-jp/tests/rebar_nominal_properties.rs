@@ -162,6 +162,10 @@ fn beam_bond_checks_use_perimeter_and_transverse_area() {
 fn rc_beam_bending_and_shear_use_nominal_areas() {
     let mut model = beam_model();
     let ctx = beam_ctx(&model);
+    let cracking_ctx = DesignCtx {
+        rc_beam_allows_long_shear_cracking: true,
+        ..beam_ctx(&model)
+    };
     let forces = beam_forces();
 
     let j = 481.25;
@@ -189,6 +193,11 @@ fn rc_beam_bending_and_shear_use_nominal_areas() {
         assert_near(ratio(&rc, CheckKind::Bending), 30e6 / rc_ma);
         assert_near(
             ratio(&rc, CheckKind::Shear),
+            20_000.0 / (350.0 * j * alpha * fc_shear),
+        );
+        let cracked = checked(RcDesign.check(&forces, sec, &model.materials[0], &cracking_ctx));
+        assert_near(
+            ratio(&cracked, CheckKind::Shear),
             20_000.0 / (350.0 * j * (alpha * fc_shear + 97.5 * (pw - 0.002))),
         );
     }

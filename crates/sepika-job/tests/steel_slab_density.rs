@@ -133,7 +133,7 @@ fn steel_slab_preparation_invalidates_old_auto_preserves_manual_and_recovers() {
     for name in [DL_CASE_NAME, EX_CASE_NAME, EY_CASE_NAME] {
         let case = model.load_cases.iter().find(|c| c.name == name).unwrap();
         if name == DL_CASE_NAME {
-            assert_eq!(case.nodal, [manual.clone()]);
+            assert_eq!(case.nodal.as_slice(), std::slice::from_ref(&manual));
         } else {
             assert!(case.nodal.is_empty());
         }

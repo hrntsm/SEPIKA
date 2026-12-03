@@ -63,8 +63,9 @@ use sepika_app::app::{App, StaticCaseKey};
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId, WallPlateId};
 use sepika_core::model::{
-    ElementData, ElementKind, EndCondition, ForceRegime, FrameSectionUse, LocalAxis, Material,
-    MaterialCategory, Model, NodalLoad, Node, RigidZone, Section, WallOpening, WallPlate,
+    ElementData, ElementKind, EndCondition, ForceRegime, FrameSectionUse, LoadCase, LoadCaseKind,
+    LocalAxis, Material, MaterialCategory, Model, NodalLoad, Node, RigidZone, Section, WallOpening,
+    WallPlate, EX_CASE_NAME,
 };
 use sepika_core::section_shape::{RcBeamRebar, RcRectColumnRebar, SectionShape};
 use sepika_core::wall_region_rebuild::rebuild_wall_regions;
@@ -426,32 +427,6 @@ fn unperforated_wall_bay_app() -> App {
     app
 }
 
-fn balance_ex_floor_rotation(model: &mut Model) {
-    let story = model.layers()[0].top;
-    let master = model.diaphragms_of(story).next().unwrap().master;
-    let ex = model
-        .load_cases
-        .iter()
-        .find(|case| case.name == sepika_core::model::EX_CASE_NAME)
-        .unwrap()
-        .id;
-    let x = sepika_job::compute::compute_linear_static(model.clone(), ex).unwrap();
-    let mut torsion_model = sepika_core::wall_expand::expand_wall_elements(model).0;
-    let moment_nmm = 1_000_000.0;
-    let case = &mut torsion_model.load_cases[ex.index()];
-    case.member.clear();
-    case.nodal = vec![NodalLoad::manual(
-        master,
-        [0.0, 0.0, 0.0, 0.0, 0.0, moment_nmm],
-    )];
-    let torsion = sepika_solver::statics::linear::linear_static_once(&torsion_model, ex).unwrap();
-    let balance_nmm = -moment_nmm * x.disp[master.index()][5] / torsion.disp[master.index()][5];
-    model.load_cases[ex.index()].nodal.push(NodalLoad::manual(
-        master,
-        [0.0, 0.0, 0.0, 0.0, 0.0, balance_nmm],
-    ));
-}
-
 #[test]
 fn nonlinear_opening_wall_refuses_job_without_publishing_partial_results() {
     for time_history in [false, true] {
@@ -536,17 +511,25 @@ fn test_wall_frame_mismatch_appears_in_gui_diagnostics() {
 
 #[test]
 fn undefined_side_column_shape_is_an_input_error() {
-    let mut app = wall_bay_app();
-    app.core.model.sections[3].shape = None;
-    app.core.model.sections[3].property_basis.area = sepika_core::model::PropertyBasis::Supplied;
-    app.core.model.sections[3].property_basis.j = sepika_core::model::PropertyBasis::Supplied;
-    app.run_diagnostics();
-    assert!(app
-        .core
-        .scoped
-        .diagnostics
-        .iter()
-        .any(|d| d.message.contains("側柱") && d.message.contains("断面形状が未定義")));
+    use sepika_app::app::DiagSeverity;
+    for (mut app, expected) in [
+        (unperforated_wall_bay_app(), ["側柱", "断面形状が未定義"]),
+        (wall_bay_app(), ["RC規準 r2 は未算定", "実断面形状が未指定"]),
+    ] {
+        app.core.model.sections[3].shape = None;
+        app.core.model.sections[3].property_basis.area =
+            sepika_core::model::PropertyBasis::Supplied;
+        app.core.model.sections[3].property_basis.j = sepika_core::model::PropertyBasis::Supplied;
+        app.run_diagnostics();
+        assert!(
+            app.core.scoped.diagnostics.iter().any(|d| {
+                d.severity == DiagSeverity::Error
+                    && expected.iter().all(|token| d.message.contains(token))
+            }),
+            "{:?}",
+            app.core.scoped.diagnostics
+        );
+    }
 }
 
 #[test]
@@ -1172,16 +1155,44 @@ fn wall_bay_uses_rigid_floor_rigidity_when_column_drift_partly_cancels() {
     };
     let original_forces_n = wall_side_forces(x);
     assert!(original_forces_n.iter().all(|q| q.abs() < 1e-6));
-    let mut comparison = model.clone();
-    balance_ex_floor_rotation(&mut comparison);
-    let ex = comparison
+    let ex = model
         .load_cases
         .iter()
-        .find(|case| case.name == sepika_core::model::EX_CASE_NAME)
-        .unwrap()
-        .id;
-    let balanced = sepika_job::compute::compute_linear_static(comparison, ex).unwrap();
+        .find(|case| case.name == EX_CASE_NAME)
+        .unwrap();
+    let mut probe = expanded.clone();
+    let probe_id = probe.next_load_case_id().unwrap();
+    probe.load_cases.push(LoadCase {
+        origin: Default::default(),
+        id: probe_id,
+        name: "剛床応答の検証用水平荷重".into(),
+        kind: LoadCaseKind::Seismic,
+        nodal: Vec::new(),
+        member: Vec::new(),
+    });
+    let mut solve = |loads| {
+        probe.load_cases.last_mut().unwrap().nodal = loads;
+        sepika_solver::statics::linear::linear_static_once(&probe, probe_id).unwrap()
+    };
+    let moment_nmm = 1_000_000.0;
+    let torsion = solve(vec![NodalLoad::manual(
+        master,
+        [0.0, 0.0, 0.0, 0.0, 0.0, moment_nmm],
+    )]);
+    let [u, v, _, _, _, theta] = torsion.disp[master.index()];
+    let balance_nmm = -moment_nmm * angle_rad / theta;
+    let balanced = solve(
+        ex.nodal
+            .iter()
+            .map(|load| NodalLoad::manual(load.node, load.values))
+            .chain([NodalLoad::manual(
+                master,
+                [0.0, 0.0, 0.0, 0.0, 0.0, balance_nmm],
+            )])
+            .collect(),
+    );
     assert!(balanced.disp[master.index()][5].abs() < 1e-12);
+    assert!((balanced.disp[4][0] - balanced.disp[7][0]).abs() < 1e-10);
     let horizontal_force_n = |result: &sepika_solver::statics::linear::StaticOnce| {
         result.story_shears.as_ref().unwrap()[0][0]
     };
@@ -1197,17 +1208,6 @@ fn wall_bay_uses_rigid_floor_rigidity_when_column_drift_partly_cancels() {
     let [(_, Ok(Some(rigidity)))] = x.story_rigidity.as_slice() else {
         panic!("壁展開後の層剛性が記録されていません");
     };
-    let mut probe = expanded.clone();
-    let mut solve = |load: [f64; 6]| {
-        let case = &mut probe.load_cases[ex.index()];
-        case.member.clear();
-        case.nodal = vec![NodalLoad::manual(master, load)];
-        sepika_solver::statics::linear::linear_static_once(&probe, ex)
-            .unwrap()
-            .disp[master.index()]
-    };
-    let moment_nmm = 1_000_000.0;
-    let [u, v, _, _, _, theta] = solve([0.0, 0.0, 0.0, 0.0, 0.0, moment_nmm]);
     let [origin_x, origin_y, _] = expanded.nodes[master.index()].coord;
     let cor = [origin_x - v / theta, origin_y + u / theta];
     let kr = moment_nmm / theta;
@@ -1216,9 +1216,16 @@ fn wall_bay_uses_rigid_floor_rigidity_when_column_drift_partly_cancels() {
     }
     assert!((rigidity.torsional_stiffness_nmm / kr - 1.0).abs() < 1e-10);
     let force_n = 1000.0;
-    let [ux, uy, _, _, _, rx] =
-        solve([force_n, 0.0, 0.0, 0.0, 0.0, -force_n * (cor[1] - origin_y)]);
-    let [vx, vy, _, _, _, ry] = solve([0.0, force_n, 0.0, 0.0, 0.0, force_n * (cor[0] - origin_x)]);
+    let [ux, uy, _, _, _, rx] = solve(vec![NodalLoad::manual(
+        master,
+        [force_n, 0.0, 0.0, 0.0, 0.0, -force_n * (cor[1] - origin_y)],
+    )])
+    .disp[master.index()];
+    let [vx, vy, _, _, _, ry] = solve(vec![NodalLoad::manual(
+        master,
+        [0.0, force_n, 0.0, 0.0, 0.0, force_n * (cor[0] - origin_x)],
+    )])
+    .disp[master.index()];
     assert!(uy.abs() < 1e-9 && vx.abs() < 1e-9);
     assert!(rx.abs() < 1e-12 && ry.abs() < 1e-12);
     let [kx, kxy, ky] = rigidity.translational_stiffness_n_per_mm;
@@ -1265,7 +1272,6 @@ fn snapshot_wall_response_and_ds_hold() {
         "準備計算: {:?}",
         app.core.scoped.last_error
     );
-    balance_ex_floor_rotation(&mut app.core.model);
     select_frame_gravity(&mut app.core.model);
     app.run_static_all();
     assert!(
@@ -1273,11 +1279,6 @@ fn snapshot_wall_response_and_ds_hold() {
         "静的解析: {:?}",
         app.core.scoped.last_error
     );
-    let x = static_res_for(&app, StaticCaseKey::Seismic(SeismicDir::X));
-    let model = &app.core.model;
-    let floor = model.diaphragms_of(model.layers()[0].top).next().unwrap();
-    assert!(x.disp[floor.master.index()][5].abs() < 1e-12);
-    assert!((x.disp[4][0] - x.disp[7][0]).abs() < 1e-10);
     app.run_eigen(app.core.analysis_cfg.n_modes);
     assert!(
         app.core.scoped.last_error.is_none(),
@@ -1457,7 +1458,6 @@ fn test_holding_capacity_auto_rank_detects_wall_before_ds_hold() {
         "準備計算: {:?}",
         app.core.scoped.last_error
     );
-    balance_ex_floor_rotation(&mut app.core.model);
     select_frame_gravity(&mut app.core.model);
     app.run_static_all();
     assert!(
@@ -1497,7 +1497,6 @@ fn wall_committed_results_reach_csv_save_schema_and_reject_unrecorded_design_inp
     use sepika_solver::nonlinear::pushover::wall_response::WallUnavailableReason;
     let mut app = unperforated_wall_bay_app();
     app.run_preparation();
-    balance_ex_floor_rotation(&mut app.core.model);
     select_frame_gravity(&mut app.core.model);
     app.run_static_all();
     app.run_pushover();

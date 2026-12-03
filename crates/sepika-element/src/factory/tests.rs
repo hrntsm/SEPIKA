@@ -715,13 +715,17 @@ fn test_build_behavior_brace_uses_full_truss_stiffness() {
     );
 }
 
-/// 壁要素の開口低減: wall_attrs の開口面積からせん断剛性が低減されること
-/// （RC規準（耐震壁）の開口低減 r=1−1.25·√(開口面積/壁面積)）。
+/// 壁の開口寸法に応じて、告示第594号による面内せん断剛性の低減が反映されること。
 #[test]
 fn test_build_behavior_wall_opening_reduces_shear_stiffness() {
-    use sepika_core::model::WallAttr;
+    use sepika_core::ids::StoryId;
+    use sepika_core::model::{Story, WallAttr};
 
     let mut model = wall_side_column_factory_model();
+    model.stories = vec![
+        Story::new(StoryId(0), "基部".into(), Some(0.0), Some(0.0)),
+        Story::new(StoryId(1), "上階".into(), Some(3000.0), Some(0.0)),
+    ];
     let wall = model.elements[2].clone();
 
     let shear_pattern = |k: &crate::behavior::LocalMat| -> f64 {

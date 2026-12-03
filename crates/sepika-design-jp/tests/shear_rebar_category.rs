@@ -149,7 +149,7 @@ fn allowable_rc_keeps_bending_and_cover_but_only_independent_bond_and_shear() {
                     .filter(|row| {
                         row.ratio > 1.0
                             && match row.kind {
-                                CheckKind::Shear => !beam && term == LoadTerm::Long,
+                                CheckKind::Shear => term == LoadTerm::Long,
                                 CheckKind::Bond => {
                                     beam && (term == LoadTerm::Long
                                         || bond_method == BondMethod::Rc1991)
@@ -169,7 +169,7 @@ fn allowable_rc_keeps_bending_and_cover_but_only_independent_bond_and_shear() {
                 if beam && (term == LoadTerm::Long || bond_method == BondMethod::Rc1991) {
                     assert!(partial.iter().any(|row| row.kind == CheckKind::Bond));
                 }
-                if !beam && term == LoadTerm::Long {
+                if term == LoadTerm::Long {
                     assert!(partial.iter().any(|row| row.kind == CheckKind::Shear));
                 }
             }
@@ -623,6 +623,8 @@ fn allowable_rc_column_retains_independent_shear_in_the_weak_direction() {
 fn allowable_rc_columns_require_gravity_reference_for_each_independent_short_term_shear() {
     for circle in [false, true] {
         let mut model = rc_column::column_model(circle, 0.0);
+        model.elements[0].rigid_zone.face_i = Some(0.0);
+        model.elements[0].rigid_zone.face_j = Some(0.0);
         match model.sections[0].shape.as_mut().unwrap() {
             SectionShape::RcColumnRect { rebar, .. } => rebar.hoop.pitch = 0.0,
             SectionShape::RcColumnCircle { rebar, .. } => rebar.hoop.pitch = 0.0,
@@ -650,7 +652,18 @@ fn allowable_rc_columns_require_gravity_reference_for_each_independent_short_ter
             assert!(partial.is_empty(), "{method:?}: {partial:?}");
             assert_diagnostic(&diagnostics[0], &model, "RC柱", MaterialCategory::Steel);
             for axis in ["Qy方向", "Qz方向"] {
-                assert!(diagnostics[0].contains(&format!("{axis}の設計用せん断力")));
+                assert_eq!(
+                    diagnostics[0].contains(&format!("{axis}の設計用せん断力")),
+                    method != QdMethod::Qd1,
+                    "{method:?}: {diagnostics:?}"
+                );
+            }
+            if method == QdMethod::Qd1 {
+                assert!(
+                    diagnostics[0].contains("RC柱のQD1は未算定")
+                        && diagnostics[0].contains("j端: 柱端の重力参照軸力が不足"),
+                    "{diagnostics:?}"
+                );
             }
         }
 
