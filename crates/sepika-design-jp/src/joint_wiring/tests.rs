@@ -1051,98 +1051,452 @@ fn cross_joint_model(col_shape: SectionShape, beam_shape: SectionShape) -> Model
     }
 }
 
-/// 実配筋モデル（`RcBeamRect`＋`RcColumnRect`）の RC 十字形接合部で、
-/// 許容応力度・終局の両検定が出力される。
-#[test]
-fn rc_cross_joint_new_types_emits_checks() {
-    use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, RcRectColumnRebar, RectColumnHoop};
+fn joint_design_model() -> Model {
+    use sepika_core::section_shape::{
+        BeamStirrup, RcBeamRebar, RcRectColumnRebar, RebarSize, RectColumnHoop, StandardRebar,
+    };
 
-    let col_shape = SectionShape::RcColumnRect {
+    let column = SectionShape::RcColumnRect {
         b: 600.0,
         d: 600.0,
         rebar: RcRectColumnRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(25.0),
+            main_dia: RebarSize::DiameterMm(25.0),
             x: vec![4, 2],
             y: vec![4],
             cover: 40.0,
             hoop: RectColumnHoop {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
+                dia: RebarSize::Standard(StandardRebar::D10),
                 pitch: 100.0,
                 legs_x: 2,
                 legs_y: 2,
             },
         },
     };
-    let beam_shape = SectionShape::RcBeamRect {
+    let beam = SectionShape::RcBeamRect {
         b: 400.0,
         d: 700.0,
         rebar: RcBeamRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(25.0),
+            main_dia: RebarSize::DiameterMm(25.0),
             top: vec![4, 2],
             bottom: vec![3, 2],
             cover: 40.0,
             stirrup: BeamStirrup {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
+                dia: RebarSize::DiameterMm(10.0),
                 pitch: 100.0,
                 legs: 2,
             },
         },
     };
-    let mut model = cross_joint_model(col_shape, beam_shape);
+    let mut model = cross_joint_model(column, beam);
+    for i in [3, 4] {
+        attach_base_column(&mut model, NodeId(i));
+    }
+    model
+}
 
-    let col_f: [(f64, [f64; 6]); 2] = [
-        (0.0, [0.0, 100_000.0, 0.0, 0.0, 0.0, 0.0]),
-        (1.0, [0.0, 100_000.0, 0.0, 0.0, 0.0, 0.0]),
+fn attach_base_column(model: &mut Model, head: NodeId) {
+    let mut node = model.nodes[1].clone();
+    node.id = NodeId(model.nodes.len() as u32);
+    node.coord = model.node(head).unwrap().coord;
+    node.coord[2] -= 3000.0;
+    let mut column = model.elements[0].clone();
+    column.id = ElemId(model.elements.len() as u32);
+    column.nodes = [node.id, head].into_iter().collect();
+    model.nodes.push(node);
+    model.elements.push(column);
+}
+
+fn joint_design_results(model: &Model) -> Vec<(NodeId, String, CheckOutcome)> {
+    let forces = [
+        (0.0, [-100_000.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        (1.0, [-100_000.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
     ];
-    let beam_f: [(f64, [f64; 6]); 2] = [
-        (0.0, [0.0, 0.0, 0.0, 0.0, 0.0, 2.0e8]),
-        (1.0, [0.0, 0.0, 0.0, 0.0, 0.0, 2.0e8]),
-    ];
-    // 梁下端dt=87.5、上端dt=250/3 mm。QAj=1,785,000 N。
-    for (moment, expected_ratio, qdj1) in [
-        (2.0e8, 0.22621293415325314, "Qdj1=1396141.7 N"),
-        (-2.0e8, 0.22430593859165293, "Qdj1=1672547.5 N"),
-        (0.0, 0.22621293415325314, "Qdj1=1396141.7 N"),
-    ] {
-        let beam_f = beam_f.map(|(pos, mut f)| {
-            f[5] = moment;
-            (pos, f)
-        });
-        let member_forces = [
-            (ElemId(0), col_f.as_slice()),
-            (ElemId(1), col_f.as_slice()),
-            (ElemId(2), beam_f.as_slice()),
-            (ElemId(3), beam_f.as_slice()),
-        ];
-        let checks = collect_joint_checks(&model, &member_forces, LoadTerm::Short);
-        assert_eq!(
-            checks
-                .iter()
-                .map(|(n, l, _)| (*n, l.as_str()))
-                .collect::<Vec<_>>(),
-            [(NodeId(0), "接合部(RC)"), (NodeId(0), "接合部終局(RC)")]
-        );
-        let allowable = checks[0].2.clone().unwrap_checked();
-        assert!((allowable.ratio() - expected_ratio).abs() < 1e-12);
-        assert!(allowable.components[0].detail.contains(qdj1));
+    let responses: Vec<_> = model
+        .elements
+        .iter()
+        .map(|elem| (elem.id, forces.as_slice()))
+        .collect();
+    collect_joint_checks(model, &responses, LoadTerm::Short)
+        .into_iter()
+        .filter(|(id, _, _)| *id == NodeId(0))
+        .collect()
+}
+
+fn primary_joint_result(checks: &[(NodeId, String, CheckOutcome)]) -> &CheckResult {
+    checks
+        .iter()
+        .find_map(|(_, label, outcome)| match outcome {
+            CheckOutcome::Checked(result) if label.starts_with("接合部(RC)") => Some(result),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("接合部の面内せん断が未算定: {checks:?}"))
+}
+
+fn hoop_recommendation(checks: &[(NodeId, String, CheckOutcome)]) -> Option<&str> {
+    checks.iter().find_map(|(_, label, outcome)| match outcome {
+        CheckOutcome::Skipped { reason } if label == RC_JOINT_HOOP_RECOMMENDATION_LABEL => {
+            Some(reason.as_str())
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn rc_joint_uses_the_opposite_tension_faces_without_elastic_beam_moments() {
+    let mut model = joint_design_model();
+    let checks = joint_design_results(&model);
+    let allowable = primary_joint_result(&checks);
+    assert!(allowable.basis.contains("十字形"));
+    assert!(allowable.detail.contains("QAj=1785000.0 N"));
+    assert!(hoop_recommendation(&checks).is_some_and(|reason| reason.contains("接合部帯筋 D10")));
+    assert_eq!(allowable.components.len(), 2);
+    for component in &allowable.components {
         assert!(
-            matches!(&checks[1].2, CheckOutcome::Skipped { reason } if reason.contains("検討目的・設計状態"))
+            component.detail.contains("式（解15.32） QDj=1491723.9 N"),
+            "{}",
+            component.detail
+        );
+        assert!((component.ratio - 0.835_699_651_673_465_6).abs() < 1e-10);
+    }
+    assert!(checks.iter().any(|(_, label, outcome)| label == "接合部終局(RC)"
+        && matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("検討目的・設計状態"))));
+
+    model.elements[0].end_offsets_mm = [[100.0, 0.0, 0.0]; 2];
+    let checks = joint_design_results(&model);
+    assert!(checks.iter().any(|(_, label, outcome)| label == "接合部(RC)"
+        && matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("柱 ID 0") && reason.contains("非0XYZ偏心"))));
+}
+
+#[test]
+fn rc_joint_hoop_recommendation_survives_unavailable_beam_yield() {
+    let mut model = joint_design_model();
+    model.materials[1].fy = None;
+    let checks = joint_design_results(&model);
+    assert!(checks.iter().any(|(_, label, outcome)| label == "接合部(RC)"
+        && matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("規格降伏点"))));
+    assert!(hoop_recommendation(&checks)
+        .is_some_and(|reason| reason.contains("接合部帯筋 D10") && reason.contains(" mm 以下")));
+}
+
+#[test]
+fn rc_joint_hoop_recommendation_requires_beam_to_fit_the_column_width() {
+    let mut model = joint_design_model();
+    model.elements[3].end_offsets_mm = [[0.0, 60.0, 0.0]; 2];
+    let contained = joint_design_results(&model);
+    assert!(hoop_recommendation(&contained).is_some());
+
+    model.elements[3].end_offsets_mm = [[0.0, 150.0, 0.0]; 2];
+    let projecting = joint_design_results(&model);
+    assert!(hoop_recommendation(&projecting).is_none());
+    assert!(projecting.iter().any(|(_, label, outcome)| label == "接合部帯筋(RC)"
+        && matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("取付きが柱断面の範囲に収まらず"))));
+}
+
+#[test]
+fn rc_joint_hoop_recommendation_survives_unavailable_shear_concrete() {
+    let mut model = joint_design_model();
+    let mut upper_concrete = model.materials[0].clone();
+    upper_concrete.id = MaterialId(model.materials.len() as u32);
+    let mut upper_section = model.sections[0].clone();
+    upper_section.id = SectionId(model.sections.len() as u32);
+    upper_section.material = Some(upper_concrete.id);
+    model.elements[1].section = Some(upper_section.id);
+    model.sections.push(upper_section);
+    model.materials.push(upper_concrete);
+    for (fc, expected_reason) in [
+        (Some(30.0), "上下柱で共通するコンクリート"),
+        (None, "柱 ID 1 のコンクリート設計基準強度"),
+    ] {
+        model.materials[3].fc = fc;
+        let checks = joint_design_results(&model);
+        assert!(checks.iter().any(|(_, label, outcome)| label == "接合部(RC)"
+            && matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains(expected_reason))));
+        assert!(
+            hoop_recommendation(&checks).is_some_and(|reason| reason.contains("接合部帯筋 D10"))
         );
     }
-    model.elements[0].end_offsets_mm = [[100.0, 0.0, 0.0]; 2];
-    let forces = [
-        (ElemId(0), col_f.as_slice()),
-        (ElemId(1), col_f.as_slice()),
-        (ElemId(2), beam_f.as_slice()),
-        (ElemId(3), beam_f.as_slice()),
-    ];
-    let eccentric = collect_joint_checks(&model, &forces, LoadTerm::Short);
-    let joint: Vec<_> = eccentric
+    model.materials[3].fc = Some(24.0);
+    model.elements.retain(|elem| elem.id != ElemId(0));
+    let checks = joint_design_results(&model);
+    assert!(checks.iter().any(|(_, label, outcome)| label == "接合部(RC)"
+        && matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("下側に柱のない接合部"))));
+    assert!(hoop_recommendation(&checks).is_some_and(|reason| reason.contains("接合部帯筋 D10")));
+}
+
+#[test]
+fn rc_joint_load_state_hold_preserves_hoop_recommendation_and_withholds_shear() {
+    let mut report = crate::MemberDesignCheckReport {
+        joint_checks: joint_design_results(&joint_design_model()),
+        ..Default::default()
+    };
+    let proposed = hoop_recommendation(&report.joint_checks)
+        .unwrap()
+        .to_string();
+    assert!(primary_joint_result(&report.joint_checks).ratio() > 0.0);
+
+    report.skip_for_load_state("荷重状態の応答が不足しています");
+    assert_eq!(
+        hoop_recommendation(&report.joint_checks),
+        Some(proposed.as_str())
+    );
+    assert!(report.joint_checks.iter().any(|(_, label, outcome)| label == "接合部(RC)"
+        && matches!(outcome, CheckOutcome::Skipped { reason } if reason == "荷重状態の応答が不足しています")));
+}
+
+#[test]
+fn rc_joint_ordinary_exterior_uses_column_centers_without_a_unique_far_face() {
+    let mut model = joint_design_model();
+    model.elements.retain(|elem| elem.id != ElemId(2));
+    let mut far_section = model.sections[0].clone();
+    far_section.id = SectionId(model.sections.len() as u32);
+    let Some(SectionShape::RcColumnRect { d, .. }) = far_section.shape.as_mut() else {
+        unreachable!();
+    };
+    *d = 1000.0;
+    far_section.depth = 1000.0;
+    let mut far_node = model.nodes[2].clone();
+    far_node.id = NodeId(model.nodes.len() as u32);
+    far_node.coord[0] = 6000.0;
+    let mut far_column = model.elements[1].clone();
+    far_column.id = ElemId(6);
+    far_column.nodes = [NodeId(4), far_node.id].into_iter().collect();
+    far_column.section = Some(far_section.id);
+    model.sections.push(far_section);
+    model.nodes.push(far_node);
+    model.elements.push(far_column);
+
+    let right_index = model
+        .elements
         .iter()
-        .filter(|(id, _, _)| *id == NodeId(0))
+        .position(|elem| elem.id == ElemId(3))
+        .unwrap();
+    let right_beam = &model.elements[right_index];
+    assert!(crate::rc::beam_qd1_geometry(
+        &model,
+        &NodeAdjacency::primary_frame(&model),
+        right_beam
+    )
+    .is_err());
+    let checks = joint_design_results(&model);
+    let check = primary_joint_result(&checks);
+    assert_eq!(check.components.len(), 1);
+    let detail = &check.components[0].detail;
+    assert!(
+        detail.contains("式（15.11） QDj=813043.9 N")
+            && detail.contains("上端引張")
+            && !detail.contains("ℓ="),
+        "{detail}"
+    );
+
+    model.elements[right_index].end_offsets_mm[1] = [-500.0, 0.0, 0.0];
+    let checks = joint_design_results(&model);
+    assert!(checks.iter().any(|(_, label, outcome)| label == "接合部(RC)（参考）"
+        && matches!(outcome, CheckOutcome::Checked(result) if result.basis.contains("偏心の影響は別途照査"))));
+    model.elements[right_index].end_offsets_mm[1] = [0.0; 3];
+
+    model.elements[right_index].end_cond[1] = EndCondition::Pinned;
+    let checks = joint_design_results(&model);
+    assert!(checks.iter().any(|(_, label, outcome)| label == "接合部(RC)"
+        && matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("j端で強軸曲げが解放"))));
+
+    model.elements[right_index].end_cond[1] = EndCondition::Fixed;
+    model.elements.last_mut().unwrap().end_offsets_mm = [[200.0, 0.0, 0.0]; 2];
+    let checks = joint_design_results(&model);
+    assert!(checks.iter().any(|(_, label, outcome)| label == "接合部(RC)"
+        && matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("他端の接続柱に偏心") && reason.contains("柱心間長さ"))));
+}
+
+#[test]
+fn rc_joint_marks_a_vertical_offset_at_the_adjacent_story_in_the_same_plane() {
+    let mut model = joint_design_model();
+    let original = primary_joint_result(&joint_design_results(&model)).ratio();
+    let mut other_node = model.nodes[4].clone();
+    other_node.id = NodeId(model.nodes.len() as u32);
+    other_node.coord = [6000.0, 0.0, 6000.0];
+    let far = other_node.id;
+    let mut neighbor = model.elements[3].clone();
+    neighbor.id = ElemId(model.elements.len() as u32);
+    neighbor.nodes = [NodeId(2), far].into_iter().collect();
+    neighbor.end_offsets_mm = [[0.0, 0.0, 200.0]; 2];
+    model.nodes.push(other_node);
+    model.elements.push(neighbor);
+
+    let shifted = joint_design_results(&model);
+    assert!((primary_joint_result(&shifted).ratio() - original).abs() < 1e-12);
+    assert!(shifted.iter().any(|(_, label, outcome)| label == "接合部(RC)（参考）"
+        && matches!(outcome, CheckOutcome::Checked(result) if result.basis.contains("隣接層の梁芯に鉛直偏心"))));
+
+    model.nodes[far.index()].coord = [0.0, 6000.0, 6000.0];
+    let orthogonal = joint_design_results(&model);
+    assert!(orthogonal.iter().any(|(_, label, outcome)| label == "接合部(RC)"
+        && matches!(outcome, CheckOutcome::Checked(result) if (result.ratio() - original).abs() < 1e-12)));
+
+    model.nodes[far.index()].coord = [6000.0, 100.0, 6000.0];
+    model.elements.last_mut().unwrap().end_offsets_mm = [[0.0, 0.0, 200.0], [0.0, -100.0, 0.0]];
+    let inclined = joint_design_results(&model);
+    assert!(inclined.iter().any(|(_, label, outcome)| label == "接合部(RC)（参考）"
+        && matches!(outcome, CheckOutcome::Checked(result) if result.basis.contains("隣接層の梁芯に鉛直偏心"))));
+}
+
+#[test]
+fn rc_joint_retains_its_plane_with_reversed_members_and_orthogonal_girder() {
+    let mut model = joint_design_model();
+    let original = primary_joint_result(&joint_design_results(&model)).ratio();
+
+    for elem in &mut model.elements {
+        elem.nodes.reverse();
+    }
+    model.elements.reverse();
+    let reversed = joint_design_results(&model);
+    assert!((primary_joint_result(&reversed).ratio() - original).abs() < 1e-12);
+    model.elements.sort_by_key(|elem| elem.id.0);
+
+    let mut other_node = model.nodes[4].clone();
+    other_node.id = NodeId(model.nodes.len() as u32);
+    other_node.coord = [0.0, 6000.0, 3000.0];
+    let mut orthogonal = model.elements[3].clone();
+    orthogonal.id = ElemId(model.elements.len() as u32);
+    orthogonal.nodes = [NodeId(0), other_node.id].into_iter().collect();
+    let head = other_node.id;
+    model.nodes.push(other_node);
+    model.elements.push(orthogonal);
+    attach_base_column(&mut model, head);
+
+    let two_planes = joint_design_results(&model);
+    assert!(two_planes.iter().any(|(_, label, outcome)| label == "接合部二軸せん断(RC)"
+        && matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("同一の設計加力状態"))));
+    let x_plane = two_planes
+        .iter()
+        .find_map(|(_, label, outcome)| match outcome {
+            CheckOutcome::Checked(result) if label.contains("柱局所y方向（参考）") => {
+                Some(result)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!((x_plane.ratio() - original).abs() < 1e-12);
+    assert!(x_plane.basis.contains("十字形"));
+    let y_plane = two_planes
+        .iter()
+        .find_map(|(_, label, outcome)| match outcome {
+            CheckOutcome::Checked(result) if label.contains("柱局所z方向（参考）") => {
+                Some(result)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(y_plane.basis.contains("ト形"));
+    assert_eq!(y_plane.components.len(), 1);
+    assert!(y_plane.components[0].detail.contains("上端引張"));
+}
+
+#[test]
+fn rc_joint_half_depth_overlap_is_not_through_reinforcement() {
+    let mut model = joint_design_model();
+    for (offset_mm, shape, capacity) in
+        [(200.0, "十字形", "1785000.0"), (350.0, "ト形", "892500.0")]
+    {
+        model.elements[3].end_offsets_mm = [[0.0, 0.0, offset_mm]; 2];
+        let checks = joint_design_results(&model);
+        let result = primary_joint_result(&checks);
+        assert!(result.basis.contains(shape), "{}", result.basis);
+        assert!(result.basis.contains("偏心の影響は別途照査"));
+        assert!(result.basis.contains("梁芯間の柱高さは別途照査"));
+        assert!(result.detail.contains(&format!("QAj={capacity} N")));
+        assert!(checks.iter().any(|(_, label, outcome)| label == "接合部帯筋(RC)"
+            && matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("配筋範囲と有効脚"))));
+    }
+}
+
+#[test]
+fn rc_joint_assigns_nonoverlapping_beams_to_separate_half_columns() {
+    let mut model = joint_design_model();
+    let Some(SectionShape::RcBeamRect { b, rebar, .. }) = model.sections[1].shape.as_mut() else {
+        unreachable!();
+    };
+    *b = 280.0;
+    rebar.top = vec![3];
+    rebar.bottom = vec![2];
+    model.sections[1].width = 280.0;
+    model.elements[2].end_offsets_mm = [[0.0, -150.0, 0.0]; 2];
+    model.elements[3].end_offsets_mm = [[0.0, 150.0, 0.0]; 2];
+    let results = joint_design_results(&model);
+    let faces: Vec<_> = results
+        .iter()
+        .filter_map(|(_, label, outcome)| match outcome {
+            CheckOutcome::Checked(result) if label.ends_with("（参考）") => Some(result),
+            _ => None,
+        })
         .collect();
-    assert!(!joint.is_empty());
-    assert!(joint.iter().all(|(_,_,check)| matches!(check, CheckOutcome::Skipped { reason } if reason.contains("柱 ID 0") && reason.contains("非0XYZ偏心"))));
+    assert_eq!(faces.len(), 2, "{results:?}");
+    for face in faces {
+        assert!(face.basis.contains("ト形") && face.basis.contains("偏心の影響は別途照査"));
+        assert!(face.detail.contains("bj=290.00 mm"));
+        assert_eq!(face.components.len(), 2);
+        assert!(face
+            .components
+            .iter()
+            .all(|c| c.detail.contains("式（解15.32）")));
+    }
+    model.elements[2].end_offsets_mm = [[0.0, -135.0, 0.0]; 2];
+    let results = joint_design_results(&model);
+    assert!(results.iter().any(|(_, _, outcome)| matches!(outcome,
+        CheckOutcome::Skipped { reason } if reason.contains("半断面に収まりません"))));
+    assert!(results
+        .iter()
+        .all(|(_, _, outcome)| matches!(outcome, CheckOutcome::Skipped { .. })));
+}
+
+#[test]
+fn rc_joint_keeps_a_centered_unequal_width_in_the_through_plane() {
+    let mut model = joint_design_model();
+    let mut wide = model.sections[1].clone();
+    wide.id = SectionId(model.sections.len() as u32);
+    let Some(SectionShape::RcBeamRect { b, .. }) = wide.shape.as_mut() else {
+        unreachable!();
+    };
+    *b = 600.0;
+    wide.width = 600.0;
+    model.elements[3].section = Some(wide.id);
+    model.sections.push(wide);
+    let Some(SectionShape::RcBeamRect { b, rebar, .. }) = model.sections[1].shape.as_mut() else {
+        unreachable!();
+    };
+    *b = 280.0;
+    rebar.top = vec![3];
+    rebar.bottom = vec![2];
+    model.sections[1].width = 280.0;
+
+    let checks = joint_design_results(&model);
+    let result = primary_joint_result(&checks);
+    assert!(result.basis.contains("十字形"));
+    assert!(!result.basis.contains("偏心"));
+    assert!(result.detail.contains("bj=440.00 mm"));
+}
+
+#[test]
+fn rc_joint_uses_the_column_axes_when_the_whole_frame_is_rotated() {
+    let mut model = joint_design_model();
+    let expected = primary_joint_result(&joint_design_results(&model)).ratio();
+    let rotate = |[x, y, z]: [f64; 3]| [0.6 * x - 0.8 * y, 0.8 * x + 0.6 * y, z];
+    for node in &mut model.nodes {
+        node.coord = rotate(node.coord);
+    }
+    for element in &mut model.elements {
+        element.local_axis.ref_vector = rotate(element.local_axis.ref_vector);
+    }
+    let rotated = joint_design_results(&model);
+    assert!((primary_joint_result(&rotated).ratio() - expected).abs() < 1e-12);
+
+    model.nodes[4].coord[0] += 100.0;
+    model.nodes[6].coord[0] += 100.0;
+    let skew = joint_design_results(&model);
+    assert!(skew
+        .iter()
+        .any(|(_, label, outcome)| label.contains("梁 ID 3")
+            && matches!(
+                outcome, CheckOutcome::Skipped { reason } if reason.contains("斜交")
+            )));
 }
 
 /// 実配筋の幾何が不整合な梁が取り付く接合部は、RC 接合部検定を実施せず

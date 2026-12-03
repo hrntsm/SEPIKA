@@ -801,13 +801,20 @@ pub fn build_report_csv(app: &App) -> String {
     if !results.joint_checks.is_empty() {
         out.push_str("\n[接合部検定]\n節点,種別,検定比,判定,根拠\n");
         for j in &results.joint_checks {
-            if !design_available && matches!(j.outcome, sepika_design_jp::CheckOutcome::Checked(_))
+            if !design_available
+                && (matches!(j.outcome, sepika_design_jp::CheckOutcome::Checked(_))
+                    || j.is_hoop_recommendation())
             {
                 continue;
             }
             match &j.outcome {
                 sepika_design_jp::CheckOutcome::Checked(cr) => {
                     let (ratio, status, basis) = check_csv_fields(cr);
+                    let status = if j.is_reference() && matches!(status, "OK" | "NG") {
+                        "参考"
+                    } else {
+                        status
+                    };
                     out.push_str(&format!(
                         "{},{},{},{},{}\n",
                         j.node.0,
@@ -818,8 +825,13 @@ pub fn build_report_csv(app: &App) -> String {
                     ));
                 }
                 sepika_design_jp::CheckOutcome::Skipped { reason } => {
+                    let status = if j.is_hoop_recommendation() {
+                        "算定値"
+                    } else {
+                        "検定不能"
+                    };
                     out.push_str(&format!(
-                        "{},{},-,検定不能,{}\n",
+                        "{},{},-,{status},{}\n",
                         j.node.0,
                         j.label.replace(',', ";"),
                         reason.replace(',', ";")

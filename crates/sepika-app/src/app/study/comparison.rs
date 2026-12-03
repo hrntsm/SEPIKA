@@ -492,7 +492,12 @@ pub(in crate::app::study) mod projection {
                 );
             }
         }
-        for joint in &evidence.bundle.joint_checks {
+        for joint in evidence
+            .bundle
+            .joint_checks
+            .iter()
+            .filter(|joint| joint.is_assessment())
+        {
             add(
                 Some(ReferenceTarget::Node(joint.node)),
                 None,

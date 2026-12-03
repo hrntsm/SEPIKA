@@ -12,12 +12,8 @@ pub(super) struct MemberInfo<'a> {
     pub(super) elem: &'a ElementData,
     pub(super) sec: &'a Section,
     pub(super) mat: &'a Material,
-    /// 断面が持つ主筋の材料（RC のみ。降伏点 σy の解決に用いる）。
-    pub(super) rebar_mat: Option<&'a Material>,
-    /// 断面が持つせん断補強筋の材料（RC のみ。許容応力度 w_ft の解決に用いる）。
     pub(super) forces: ForcesAt<'a>,
     pub(super) member_kind: MemberKind,
-    pub(super) length: f64,
 }
 
 impl MemberInfo<'_> {
