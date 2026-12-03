@@ -159,26 +159,7 @@ impl RcDesign {
         )
     }
 
-    pub(crate) fn check_ordinary_with_incomplete(
-        &self,
-        forces: &MemberForcesAt,
-        sec: &Section,
-        mat: &Material,
-        ctx: &DesignCtx,
-        missing_shear_reference: Option<&str>,
-        column_gravity: ColumnGravityMode,
-    ) -> (CheckOutcome, Option<String>) {
-        self.check_with_gravity_mode(
-            forces,
-            sec,
-            mat,
-            ctx,
-            missing_shear_reference,
-            column_gravity,
-        )
-    }
-
-    fn check_with_gravity_mode(
+    pub(crate) fn check_with_gravity_mode(
         &self,
         forces: &MemberForcesAt,
         sec: &Section,
@@ -356,22 +337,10 @@ impl RcDesign {
             return Err("RC 検定: Fc 未設定（Material.fc が None/0 です。コンクリート強度を設定してください）".into());
         }
 
-        let new_rebar_unset = match &sec.shape {
-            Some(SectionShape::RcBeamRect { rebar, .. }) => rebar.is_unset(),
-            Some(SectionShape::RcColumnRect { rebar, .. }) => rebar.is_unset(),
-            Some(SectionShape::RcColumnCircle { rebar, .. }) => rebar.is_unset(),
-            _ => false,
-        };
-        if new_rebar_unset {
-            return Err("RC 検定: 配筋が未入力です".into());
-        }
-
-        let shape = match &sec.shape {
-            Some(
-                s @ (SectionShape::RcBeamRect { .. }
-                | SectionShape::RcColumnRect { .. }
-                | SectionShape::RcColumnCircle { .. }),
-            ) => s,
+        let (shape, rebar_unset) = match &sec.shape {
+            Some(shape @ SectionShape::RcBeamRect { rebar, .. }) => (shape, rebar.is_unset()),
+            Some(shape @ SectionShape::RcColumnRect { rebar, .. }) => (shape, rebar.is_unset()),
+            Some(shape @ SectionShape::RcColumnCircle { rebar, .. }) => (shape, rebar.is_unset()),
             _ => {
                 return Err("RC 検定: 配筋情報なし\
                              （Section.shape が RcBeamRect/\
@@ -379,6 +348,9 @@ impl RcDesign {
                     .into());
             }
         };
+        if rebar_unset {
+            return Err("RC 検定: 配筋が未入力です".into());
+        }
 
         if ctx.rebar_material.is_none() {
             return Err(

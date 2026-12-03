@@ -48,6 +48,14 @@ pub(crate) fn is_member_level_station(pos: f64) -> bool {
     (pos - 0.5).abs() < 1e-6
 }
 
+fn cover_errors(cover_mm: f64) -> Vec<String> {
+    if cover_mm + 1e-9 < 30.0 {
+        vec![format!("かぶり厚 {cover_mm:.0} mm < 30 mm（入力エラー）")]
+    } else {
+        Vec::new()
+    }
+}
+
 pub(crate) fn column_member_provisions(
     shape: &SectionShape,
     mat: &Material,
@@ -68,7 +76,6 @@ pub(crate) fn column_member_provisions(
         ctx.clear_length.filter(|&l| l > 1e-9).unwrap_or(ctx.length),
         mat.concrete_class,
         gross_area,
-        info.main_area,
         pw,
     ))
 }
@@ -83,15 +90,9 @@ pub(crate) fn beam_provisions(
     ft: Option<f64>,
     check_stirrup_spacing: bool,
 ) -> ProvisionCheck {
-    let mut errors = Vec::new();
+    let mut errors = cover_errors(info.cover);
     let mut warnings = Vec::new();
 
-    if info.cover + 1e-9 < 30.0 {
-        errors.push(format!(
-            "かぶり厚 {:.0} mm < 30 mm（入力エラー）",
-            info.cover
-        ));
-    }
     let pitch = info.shear_pitch;
     if check_stirrup_spacing && pitch > 0.0 {
         let lim_err = (0.75 * d_full).min(300.0);
@@ -151,18 +152,10 @@ pub(crate) fn column_provisions_info(
     length: f64,
     concrete_class: ConcreteClass,
     ag: f64,
-    as_total: f64,
     pw_min: f64,
 ) -> ProvisionCheck {
-    let mut errors = Vec::new();
+    let mut errors = cover_errors(info.cover);
     let mut warnings = Vec::new();
-
-    if info.cover + 1e-9 < 30.0 {
-        errors.push(format!(
-            "かぶり厚 {:.0} mm < 30 mm（入力エラー）",
-            info.cover
-        ));
-    }
 
     let min_bars = if info.is_circle { 8u32 } else { 4u32 };
     if info.main_count < min_bars {
@@ -191,7 +184,7 @@ pub(crate) fn column_provisions_info(
     }
 
     if ag > 0.0 {
-        let pg = as_total / ag;
+        let pg = info.main_area / ag;
         if pg + 1e-12 < 0.008 {
             warnings.push(format!("主筋比 pg={:.3}% < 0.8%", pg * 100.0));
         }
@@ -256,7 +249,6 @@ mod tests {
             4000.0,
             ConcreteClass::Normal,
             800.0 * 400.0,
-            info.main_area,
             2.0 * one_bar_area(10.0) / (800.0 * 250.0),
         );
         // pw_d = 2·(π·5²)/(400·250) ≈ 0.00157 < 0.002
@@ -280,7 +272,6 @@ mod tests {
             7000.0,
             ConcreteClass::Normal,
             ag,
-            info.main_area,
             2.0 * one_bar_area(10.0) / (400.0 * 100.0),
         );
         assert!(
@@ -297,7 +288,6 @@ mod tests {
             5000.0,
             ConcreteClass::Normal,
             ag,
-            info.main_area,
             2.0 * one_bar_area(10.0) / (400.0 * 100.0),
         );
         assert!(

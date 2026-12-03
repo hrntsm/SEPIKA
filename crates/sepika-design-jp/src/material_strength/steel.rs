@@ -62,12 +62,29 @@ pub fn section_steel_f(sec: &Section, mat: Option<&Material>) -> Result<f64, Str
             return Err(format!("断面「{}」の実形状寸法が不正です。寸法は正の有限値 [mm] とし、内法が成立する値を入力してください", sec.name));
         }
     }
-    let thicknesses = match sec.shape.as_ref() {
+    let thicknesses = plate_thicknesses(sec);
+    if thicknesses
+        .iter()
+        .flatten()
+        .any(|t| !t.is_finite() || *t <= 0.0)
+    {
+        return Err(format!(
+            "断面「{}」の実板厚が不正です。正の有限値 [mm] を入力してください",
+            sec.name
+        ));
+    }
+    let thickness_mm = thicknesses.into_iter().flatten().reduce(f64::max);
+    sepika_core::material_grade::resolve_steel_f(mat, thickness_mm)
+        .map_err(|reason| format!("断面「{}」: {reason}", sec.name))
+}
+
+fn plate_thicknesses(sec: &Section) -> [Option<f64>; 2] {
+    match sec.shape.as_ref() {
         Some(SectionShape::SteelBox {
             thick,
             horizontal_thick,
             ..
-        }) => vec![*thick, *horizontal_thick],
+        }) => [Some(*thick), Some(*horizontal_thick)],
         Some(
             SectionShape::SteelH {
                 web_thick,
@@ -84,24 +101,15 @@ pub fn section_steel_f(sec: &Section, mat: Option<&Material>) -> Result<f64, Str
                 flange_thick,
                 ..
             },
-        ) => vec![*web_thick, *flange_thick],
+        ) => [Some(*web_thick), Some(*flange_thick)],
         Some(
             SectionShape::SteelAngle { thick, .. }
             | SectionShape::SteelPipe { thick, .. }
             | SectionShape::SteelFlatBar { thick, .. },
-        ) => vec![*thick],
-        Some(SectionShape::SteelRoundBar { dia }) => vec![*dia],
-        _ => sec.thickness.into_iter().collect(),
-    };
-    if thicknesses.iter().any(|t| !t.is_finite() || *t <= 0.0) {
-        return Err(format!(
-            "断面「{}」の実板厚が不正です。正の有限値 [mm] を入力してください",
-            sec.name
-        ));
+        ) => [Some(*thick), None],
+        Some(SectionShape::SteelRoundBar { dia }) => [Some(*dia), None],
+        _ => [sec.thickness, None],
     }
-    let thickness_mm = thicknesses.into_iter().reduce(f64::max);
-    sepika_core::material_grade::resolve_steel_f(mat, thickness_mm)
-        .map_err(|reason| format!("断面「{}」: {reason}", sec.name))
 }
 
 /// F 値の板厚区分判定に用いる最大板厚 `[mm]`。
@@ -109,40 +117,11 @@ pub fn section_steel_f(sec: &Section, mat: Option<&Material>) -> Result<f64, Str
 /// `Section.shape` があれば形状の最大板厚、なければ `Section.thickness`、
 /// いずれもなければ 40mm 以下区分として扱う。
 pub fn plate_thickness(sec: &Section) -> f64 {
-    if let Some(shape) = &sec.shape {
-        match *shape {
-            SectionShape::SteelBox {
-                thick,
-                horizontal_thick,
-                ..
-            } => return thick.max(horizontal_thick),
-            SectionShape::SteelH {
-                web_thick,
-                flange_thick,
-                ..
-            }
-            | SectionShape::SteelChannel {
-                web_thick,
-                flange_thick,
-                ..
-            }
-            | SectionShape::SteelTee {
-                web_thick,
-                flange_thick,
-                ..
-            } => return web_thick.max(flange_thick),
-            SectionShape::SteelAngle { thick, .. }
-            | SectionShape::SteelPipe { thick, .. }
-            | SectionShape::SteelFlatBar { thick, .. } => return thick,
-            SectionShape::SteelRoundBar { dia } => return dia,
-            SectionShape::RcBeamRect { .. }
-            | SectionShape::RcColumnRect { .. }
-            | SectionShape::RcColumnCircle { .. }
-            | SectionShape::RcWall { .. }
-            | SectionShape::RcSlab { .. } => {}
-        }
-    }
-    sec.thickness.unwrap_or(40.0)
+    plate_thicknesses(sec)
+        .into_iter()
+        .flatten()
+        .reduce(f64::max)
+        .unwrap_or(40.0)
 }
 
 /// 長期・短期許容引張／曲げ（座屈無視）応力度 ft [N/mm²]。

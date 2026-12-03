@@ -455,12 +455,10 @@ fn wall_reference_entry_limits_zero_face_moment_before_skeleton_validation() {
                 let mut checks = Vec::new();
                 let members = member_infos(&model, &batch);
                 let mut skeletons = wall::check_walls(
-                    &model,
+                    &wall::WallCheckContext::new(&model, LoadTerm::Short, None),
                     &batch,
                     &batch,
-                    None,
                     &members,
-                    LoadTerm::Short,
                     &mut checks,
                 );
                 let outcome = checks

@@ -626,6 +626,22 @@ pub(super) fn column_check(
                 components.extend(column_axial_overload(n_design, None, nt));
             }
         };
+    let finish_section = |basis,
+                          mut detail: String,
+                          mut components: Vec<CheckComponent>,
+                          boundary_shear_only: bool| {
+        if (!boundary_shear_only || force_issue) && checks_provisions_here {
+            let prov = crate::rc::column_member_provisions(shape, mat, ctx)
+                .expect("柱の断面諸元と配筋は確認済み");
+            components.extend(prov.provision_component());
+            detail.push_str(&prov.warning_suffix());
+        }
+        CheckOutcome::Checked(CheckResult {
+            basis,
+            detail,
+            components,
+        })
+    };
 
     if let SectionShape::RcColumnCircle { d, .. } = shape {
         let d_full = *d;
@@ -727,7 +743,7 @@ pub(super) fn column_check(
             return outcome;
         }
         let basis = "RC 規準14条（円形柱、等価矩形近似）".to_string();
-        let mut detail = format!("at={:.1} mm², d={:.1} mm", props.at, props.d);
+        let detail = format!("at={:.1} mm², d={:.1} mm", props.at, props.d);
 
         if let Some((ratio, lower_bound)) = shear_ratio(
             [q_design_y, q_design_z],
@@ -751,20 +767,7 @@ pub(super) fn column_check(
             });
         }
 
-        if (!boundary_shear_only || force_issue) && checks_provisions_here {
-            let prov = crate::rc::column_member_provisions(shape, mat, ctx)
-                .expect("円形柱の断面諸元と配筋は確認済み");
-            if let Some(c) = prov.provision_component() {
-                components.push(c);
-            }
-            detail.push_str(&prov.warning_suffix());
-        }
-
-        return CheckOutcome::Checked(CheckResult {
-            basis,
-            detail,
-            components,
-        });
+        return finish_section(basis, detail, components, boundary_shear_only);
     }
 
     if let SectionShape::RcColumnRect { b, d, .. } = shape {
@@ -884,7 +887,6 @@ pub(super) fn column_check(
             return outcome;
         }
         let basis = "RC 規準14条（柱、軸力+二軸曲げ+せん断）".to_string();
-        let mut detail = String::new();
 
         if let Some((ratio, lower_bound)) = shear_ratio(
             [q_design_y, q_design_z],
@@ -909,20 +911,7 @@ pub(super) fn column_check(
             });
         }
 
-        if (!boundary_shear_only || force_issue) && checks_provisions_here {
-            let prov = crate::rc::column_member_provisions(shape, mat, ctx)
-                .expect("矩形柱の断面諸元と配筋は確認済み");
-            if let Some(c) = prov.provision_component() {
-                components.push(c);
-            }
-            detail.push_str(&prov.warning_suffix());
-        }
-
-        return CheckOutcome::Checked(CheckResult {
-            basis,
-            detail,
-            components,
-        });
+        return finish_section(basis, String::new(), components, boundary_shear_only);
     }
 
     unreachable!()
