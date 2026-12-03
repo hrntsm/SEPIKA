@@ -140,6 +140,10 @@ RC規準15条本文 pp.21–22 と解説 p.175 は、設計する梁の最大せ
 `cargo test -p sepika-element --lib --offline clear_span_uses_net_exterior_load_at_each_position` で、内法外の正味荷重に関する要素試験1件が合格した。
 
 `cargo test -p sepika-app --lib --offline eccentric_beam_static_check_uses_saved_rotated_column_face_for_both_response_and_ql` で、偏心梁の保存実柱面を用いるGUI回帰試験1件が合格した。
+
+`cargo test -p sepika-app --features gui --test full_model --locked --offline design_check_covers_every_member` で、床板筋の寄与を確認できないRC梁でもQ0を確認でき、QD2が梁本体によるQD1の下限より小さい場合にQD2で照査することを確認した。重力参照の照合が成立しない保存応力では、せん断の未算定理由と独立して確定した曲げ・付着の不適合を確認した。
+
+床板筋未確認の梁でQD1下限548.927 kNを比較に使う回帰を追加した。QD1単独と、min方式でQD2が下限以上の断面では、せん断と1991方式の付着が未算定となる。反対側の断面でQD2が200 kNの場合はmin方式で照査でき、独立した1999方式の付着の不適合も保持する。`cargo test -p sepika-design-jp --test rc_beam_short_shear --locked --offline` の6件が合格した。
 単純支持の曲げ最大は両範囲とも中央。せん断力は実材端で 100 kN、材端フェースで 70 kN。片持ち梁の曲げは固定端で −125 kN·m、取付き面で −50 kN·m、集中荷重点で +62.5 kN·m。最大せん断力の絶対値は両範囲とも 125 kN。この二例では α の増減が逆になるため、実材軸全長と内法のどちらかを一律に採ることによる安全側は保証できない。
 
 通常の断面検定を行う位置は [ADR 0182](../adr/0182-normal-design-check-sections.md) による。ここで比較したのは、指定断面の許容せん断力を算定するために M と Q を求める範囲。既存の `section_force_ranges_mm` は実材軸の途中にある区間境界にも集中荷重の両側を含むことを、`cargo test --locked --offline -p sepika-element section_extrema` の3件で確認した。
