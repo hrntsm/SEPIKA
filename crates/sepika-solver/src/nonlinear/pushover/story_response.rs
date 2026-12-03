@@ -1036,6 +1036,11 @@ mod tests {
         m.elements.retain(|e| [0, 3, 4].contains(&e.id.0));
         for n in &mut m.nodes {
             n.restraint = sepika_core::dof::Dof6Mask::FREE;
+            n.story = m
+                .stories
+                .iter()
+                .find(|story| story.sl_mm() == Some(n.coord[2]))
+                .map(|story| story.id);
         }
         for (source, id, x) in [(1, 4, 8000.0), (2, 5, 8000.0), (0, 6, 0.0), (3, 7, 0.0)] {
             let mut n = m.nodes[source].clone();

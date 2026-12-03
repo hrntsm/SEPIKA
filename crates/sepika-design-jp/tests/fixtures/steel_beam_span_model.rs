@@ -1,7 +1,9 @@
-use sepika_core::ids::{ElemId, LoadCaseId, NodeId};
+use sepika_core::dof::Dof;
+use sepika_core::ids::{ElemId, LoadCaseId, NodeId, SectionId};
 use sepika_core::model::{
     FrameSectionUse, LoadCase, LoadCaseKind, LoadCombination, MemberLoad, MemberLoadKind, Model,
-    NodalLoad, SteelDesignAttr, LL_FRAME_CASE_NAME,
+    NodalLoad, SecondaryMember, SecondaryMemberAnchor, SecondaryMemberEnds, SupportMemberId,
+    LL_FRAME_CASE_NAME,
 };
 
 use super::combined_column;
@@ -22,19 +24,6 @@ pub fn split_cantilever(mut model: Model, split_mm: f64) -> Model {
     second.nodes[0] = NodeId(2);
     model.elements[0].nodes[1] = NodeId(2);
     model.elements.push(second);
-    let length = LENGTH_MM;
-    model.steel_design_attrs = [BEAM, SECOND_BEAM]
-        .into_iter()
-        .map(|elem| SteelDesignAttr {
-            elem,
-            lb_direct: Some((length, length, length)),
-            lateral_brace_count: None,
-            lk_y_direct: None,
-            lk_z_direct: None,
-            c_direct: None,
-            column_lateral_buckling_end_supports: None,
-        })
-        .collect();
     model
 }
 
@@ -42,6 +31,8 @@ pub fn cantilever(tip_n: f64, tip_my_nmm: f64, load: Option<MemberLoadKind>) -> 
     let mut model = combined_column::cantilever(0.0, 0.0, 0.0);
     model.sections[0].frame_use = Some(FrameSectionUse::Girder);
     model.nodes[1].coord = [LENGTH_MM, 0.0, 0.0];
+    model.nodes[1].restraint.set_fixed(Dof::Uy);
+    model.nodes[1].restraint.set_fixed(Dof::Rx);
     model.elements[0].local_axis.ref_vector = [0.0, 0.0, 1.0];
     model.elements[0].rigid_zone.face_i = Some(0.0);
     model.elements[0].rigid_zone.face_j = Some(0.0);
@@ -125,8 +116,7 @@ pub fn nodal_only_cases() -> Model {
 }
 
 pub fn simply_supported_with_middle_brace(point_mm: f64, load_n: f64) -> Model {
-    use sepika_core::dof::{Dof, Dof6Mask};
-    use sepika_core::model::SteelDesignAttr;
+    use sepika_core::dof::Dof6Mask;
 
     let mut model = cantilever(
         0.0,
@@ -138,17 +128,40 @@ pub fn simply_supported_with_middle_brace(point_mm: f64, load_n: f64) -> Model {
     );
     for node in &mut model.nodes {
         node.restraint = Dof6Mask::PINNED;
+        node.restraint.set_fixed(Dof::Rx);
     }
-    model.nodes[0].restraint.set_fixed(Dof::Rx);
     model.load_cases[0].nodal.clear();
-    model.steel_design_attrs.push(SteelDesignAttr {
-        elem: BEAM,
-        lateral_brace_count: Some(1),
-        lb_direct: None,
-        c_direct: None,
-        lk_y_direct: None,
-        lk_z_direct: None,
-        column_lateral_buckling_end_supports: None,
-    });
+    add_brace(&mut model, 0.5);
     model
+}
+
+pub fn add_brace(model: &mut Model, position: f64) {
+    let section = if let Some(section) = model
+        .sections
+        .iter()
+        .find(|section| section.frame_use == Some(FrameSectionUse::Beam))
+    {
+        section.id
+    } else {
+        let mut section = model.sections[0].clone();
+        section.id = SectionId(model.sections.len() as u32);
+        section.name = "補剛小梁".into();
+        section.frame_use = Some(FrameSectionUse::Beam);
+        let id = section.id;
+        model.sections.push(section);
+        id
+    };
+    let id = model.alloc_secondary_member_id();
+    model.unassigned_beams.push(SecondaryMember {
+        id,
+        section: Some(section),
+        ends: SecondaryMemberEnds::Cantilever {
+            support: SecondaryMemberAnchor {
+                support: SupportMemberId::Primary(BEAM),
+                position,
+            },
+            free_end_vector: [0.0, 1000.0],
+        },
+        ..Default::default()
+    });
 }

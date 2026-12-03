@@ -162,8 +162,8 @@ fn legacy_column_design_shear_uses_min_and_fallbacks() {
     ctx.seismic_qd.as_mut().unwrap().method = QdMethod::Min;
     let q_no_mu = legacy_column_design_shear(&ctx, 0.0, Some(150_000.0), 1, 0.0).unwrap();
     assert!((q_no_mu - 200_000.0).abs() < 1e-6);
-    let q_missing = legacy_column_design_shear(&ctx, 0.5, Some(150_000.0), 1, 400.0e6).unwrap();
-    assert!((q_missing - 150_000.0).abs() < 1e-6);
+    let q_missing = legacy_column_design_shear(&ctx, 0.5, Some(150_000.0), 1, 400.0e6);
+    assert_eq!(q_missing, None);
     ctx.seismic_qd = None;
     let q_none = legacy_column_design_shear(&ctx, 0.0, Some(150_000.0), 1, 400.0e6).unwrap();
     assert!((q_none - 150_000.0).abs() < 1e-6);

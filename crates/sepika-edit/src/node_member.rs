@@ -490,6 +490,9 @@ impl EditCommand for AddMember {
         if let Err(error) = model.validate_steel_design_attr_refs() {
             return Box::new(RejectedEdit(error.to_string()));
         }
+        if let Err(error) = model.validate_rc_beam_long_shear_cracking_refs() {
+            return Box::new(RejectedEdit(error.to_string()));
+        }
         if let Err(error) = model.validate_member_weight_refs() {
             return Box::new(RejectedEdit(error.to_string()));
         }
@@ -538,6 +541,9 @@ impl EditCommand for AddDamper {
             return Box::new(Noop);
         }
         if let Err(error) = model.validate_steel_design_attr_refs() {
+            return Box::new(RejectedEdit(error.to_string()));
+        }
+        if let Err(error) = model.validate_rc_beam_long_shear_cracking_refs() {
             return Box::new(RejectedEdit(error.to_string()));
         }
         if let Err(error) = model.validate_member_weight_refs() {

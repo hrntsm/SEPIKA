@@ -1,16 +1,10 @@
-//! RC 造耐震壁の断面検定（RC 規準18条による許容応力度検定）。
-//!
-//! # 位置付け
-//! このモジュールは `sepika_core`（モデル）や要素（`sepika_element`）に依存せず、
-//! 呼び出し側（節点まわりの応力集計・断面形状の解決を担当する別モジュール）が
-//! 用意した数値入力を受け取る**純関数**として実装する。
-//!
-//! 準拠する規準: 日本建築学会「鉄筋コンクリート構造計算規準・同解説」18条
+//! RC 造壁部材の面内せん断検定。
 
-use crate::{CheckComponent, CheckKind, CheckResult};
+use crate::{CheckComponent, CheckKind, CheckOutcome, CheckResult};
 use sepika_core::units::ConcreteClass;
 
 /// 耐震壁の側柱（壁の両側または片側に取り付く柱）の諸元。
+#[derive(Clone)]
 pub struct WallSideColumn {
     /// 柱幅 b `[mm]`。
     pub b: f64,
@@ -20,13 +14,15 @@ pub struct WallSideColumn {
     pub pw: f64,
     /// 帯筋の短期許容引張応力度 [N/mm²]。
     pub w_ft: f64,
+    /// 側柱コンクリートの短期許容せん断応力度 [N/mm²]。
+    pub fs: f64,
 }
 
 /// RC 造耐震壁のせん断検定の入力。
 pub struct RcWallInput {
     /// 壁厚 t `[mm]`。
     pub t: f64,
-    /// 柱中心間の壁全せい L `[mm]`。
+    /// 側柱を含む壁全せい l `[mm]`。
     pub l: f64,
     /// 壁板内法長さ l′ `[mm]`。
     pub l_clear: f64,
@@ -34,87 +30,121 @@ pub struct RcWallInput {
     pub fc: f64,
     /// コンクリート種類（軽量1種・2種は許容せん断応力度を 0.9 倍）。
     pub concrete_class: ConcreteClass,
-    /// 壁筋比（直交2方向のうち小さい方）ps。
+    /// 横筋比を縦筋比の2倍で制限した壁筋比 ps。
     pub ps: f64,
     /// 壁筋の短期許容引張応力度 [N/mm²]。
     pub w_ft: f64,
     /// 側柱（0〜2本）。
     pub side_columns: Vec<WallSideColumn>,
-    /// 開口寸法 `(l0, h0, h, l)`。`l0`,`h0`: 開口幅・開口高さ、`h`,`l`: 壁板の
-    /// 梁中心間高さ・柱中心間の壁全せい。`None` の場合は無開口（低減係数 r=1）。
-    pub opening: Option<(f64, f64, f64, f64)>,
+    /// 許容せん断力の開口低減率。無開口は 1。
+    pub opening_reduction: f64,
     /// 設計用せん断力 QD `[N]`。
     pub q_design: f64,
     /// 長期荷重時の検定かどうか（`true`=長期、`false`=短期）。
     pub long_term: bool,
 }
 
-/// RC 造耐震壁のせん断検定（RC 規準 18 条）。
-///
-/// コンクリート負担 `Q1` と壁筋＋側柱負担 `Q2`（短期のみ有効）の大きい方を
-/// 許容値とする。開口低減 r を乗じる。
-/// - 壁の有効長さ `le`: 側柱2本 = `l′`、側柱1本 = `0.9・l′`、側柱なし = `0.8・l′`
-///
-/// ## 開口低減係数
-/// 開口がある場合 `r = min(γ1, γ2, γ3)`
-/// （`γ1 = 1 − l0/l`、`γ2 = 1 − √(h0・l0 / (h・l))`、`γ3 = 1 − h0/h`）。
-/// 開口がない場合は `r = 1`。極端な開口寸法で `r` が負になる場合は
-/// 安全側として 0 にクランプする。
-///
-/// ## 許容せん断力・検定比
-/// - 長期: `Qa = Q1`
-/// - 短期: `Qa = max(Q1, Q2)`
-/// - 検定比 = `|QD| / Qa`（1.0 以下で OK）
-pub fn rc_wall_shear_check(inp: &RcWallInput) -> CheckResult {
+/// RC 造壁部材の面内せん断検定。Q2の入力不足は損傷制御でのみQ1による適合判定を許す。
+pub fn rc_wall_shear_check(
+    inp: &RcWallInput,
+    safety: bool,
+    q2_issue: Option<&str>,
+) -> CheckOutcome {
     let fs = crate::rc::concrete_allowable_shear_class(inp.fc, inp.concrete_class, inp.long_term);
-
-    let r = sepika_core::rc_wall_capacity::wall_opening_reduction_strength(inp.opening);
-
+    let r = inp.opening_reduction;
     let q1 = r * inp.t * inp.l * fs;
-
-    let le = match inp.side_columns.len() {
-        n if n >= 2 => inp.l_clear,
-        1 => 0.9 * inp.l_clear,
-        _ => 0.8 * inp.l_clear,
-    };
-
-    let qw = inp.ps * inp.t * le * inp.w_ft;
-    let sum_qc: f64 = inp
-        .side_columns
-        .iter()
-        .map(|c| {
-            let j = 7.0 / 8.0 * c.d_eff;
-            let pw_term = (c.pw - 0.002).max(0.0);
-            c.b * j * (1.5 * fs + 0.5 * c.w_ft * pw_term)
-        })
-        .sum();
-    let q2 = r * (qw + sum_qc);
-
-    let qa = if inp.long_term { q1 } else { q1.max(q2) };
-
-    let ratio = if qa > 0.0 {
-        inp.q_design.abs() / qa
+    if !q1.is_finite() || q1 <= 0.0 || !inp.q_design.is_finite() {
+        return CheckOutcome::Skipped {
+            reason: "壁の許容せん断力 Q1 または面内せん断力を確認できません".into(),
+        };
+    }
+    let (qa, q2_detail) = if inp.long_term {
+        (q1, String::new())
+    } else if let Some(reason) = q2_issue {
+        if safety || inp.q_design.abs() > q1 {
+            return CheckOutcome::Skipped {
+                reason: format!(
+                    "Q2を算定できません（{reason}、QD={:.1} N、Q1={q1:.1} N）",
+                    inp.q_design,
+                ),
+            };
+        }
+        (q1, format!(", Q1に基づく適合（Q2未算定: {reason}）"))
     } else {
-        f64::INFINITY
+        let (length_factor, ps_cap, confinement) = match inp.side_columns.len() {
+            2 => (1.0, 0.012, 1.5),
+            1 => (0.9, 0.006, 1.0),
+            _ => (0.8, 0.006, 1.0),
+        };
+        let le = length_factor * inp.l_clear;
+        let allowable_stress = |ft: f64| if safety { ft } else { ft.min(390.0) };
+        let ps = inp.side_columns.iter().fold(inp.ps.min(ps_cap), |ps, col| {
+            ps.min(col.pw.min(0.012) * col.b / inp.t)
+        });
+        let qw = ps * inp.t * le * allowable_stress(inp.w_ft);
+        let sum_qc: f64 = inp
+            .side_columns
+            .iter()
+            .map(|col| {
+                let j = 7.0 / 8.0 * col.d_eff;
+                col.b
+                    * j
+                    * (confinement * col.fs
+                        + 0.5 * allowable_stress(col.w_ft) * (col.pw.min(0.012) - 0.002))
+            })
+            .sum();
+        let q2 = r * (qw + sum_qc);
+        if !q2.is_finite() {
+            return CheckOutcome::Skipped {
+                reason: "壁筋・側柱負担による許容せん断力 Q2 が有限範囲を超えています".into(),
+            };
+        }
+        (
+            q1.max(q2),
+            format!(", le={le:.1} mm, ps={ps:.5}, Qw={qw:.1} N, SumQc={sum_qc:.1} N, Q2={q2:.1} N"),
+        )
     };
-    let term_label = if inp.long_term { "長期" } else { "短期" };
-    let basis = format!("RC規準18条 耐震壁せん断検定 ({})", term_label);
-    CheckResult {
-        basis,
+    let ratio = inp.q_design.abs() / qa;
+    if !ratio.is_finite() {
+        return CheckOutcome::Skipped {
+            reason: "壁のせん断検定比が有限範囲を超えています".into(),
+        };
+    }
+    let clear_depth = if inp.l_clear > 0.0 {
+        format!("{:.1} mm", inp.l_clear)
+    } else {
+        "未確認".into()
+    };
+    let basis = if inp.long_term {
+        "RC規準19条3(1) 長期使用性"
+    } else if safety {
+        "RC規準19条3(3) 短期安全性"
+    } else {
+        "RC規準19条3(2) 短期損傷制御"
+    };
+    CheckOutcome::Checked(CheckResult {
+        basis: basis.into(),
         detail: String::new(),
         components: vec![CheckComponent {
             kind: CheckKind::Shear,
             ratio,
             detail: format!(
-                "fs={:.4} N/mm2, r={:.4}, le={:.1} mm, Q1={:.1} N, Qw={:.1} N, SumQc={:.1} N, Q2={:.1} N, Qa={:.1} N, ratio={:.4}",
-                fs, r, le, q1, qw, sum_qc, q2, qa, ratio
+                "l={:.1} mm, l'={clear_depth}, fs={fs:.4} N/mm2, r={r:.4}, QD={:.1} N, Q1={q1:.1} N{q2_detail}, Qa={qa:.1} N, ratio={ratio:.4}",
+                inp.l, inp.q_design,
             ),
         }],
-    }
+    })
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn checked(inp: &RcWallInput) -> CheckResult {
+        let CheckOutcome::Checked(result) = rc_wall_shear_check(inp, false, None) else {
+            panic!("壁のせん断検定を算定できません");
+        };
+        result
+    }
 
     fn base_wall_input() -> RcWallInput {
         RcWallInput {
@@ -131,15 +161,17 @@ mod tests {
                     d_eff: 500.0,
                     pw: 0.004,
                     w_ft: 195.0,
+                    fs: crate::rc::concrete_allowable_shear(24.0, false),
                 },
                 WallSideColumn {
                     b: 500.0,
                     d_eff: 500.0,
                     pw: 0.004,
                     w_ft: 195.0,
+                    fs: crate::rc::concrete_allowable_shear(24.0, false),
                 },
             ],
-            opening: None,
+            opening_reduction: 1.0,
             q_design: 500_000.0,
             long_term: false,
         }
@@ -149,7 +181,7 @@ mod tests {
     fn rc_wall_long_term_uses_q1_only() {
         let mut inp = base_wall_input();
         inp.long_term = true;
-        let res = rc_wall_shear_check(&inp);
+        let res = checked(&inp);
 
         let fs = crate::rc::concrete_allowable_shear(inp.fc, true);
         let q1 = inp.t * inp.l * fs;
@@ -160,7 +192,7 @@ mod tests {
     #[test]
     fn rc_wall_hand_calc_short_term() {
         let inp = base_wall_input();
-        let res = rc_wall_shear_check(&inp);
+        let res = checked(&inp);
 
         let fs = crate::rc::concrete_allowable_shear(inp.fc, false);
         let q1 = inp.t * inp.l * fs;
@@ -181,6 +213,28 @@ mod tests {
         assert!((res.ratio() - expected_ratio).abs() < 1e-6);
     }
 
+    #[test]
+    fn concrete_alone_can_prove_damage_control_only_up_to_q1() {
+        let mut input = base_wall_input();
+        let fs = crate::rc::concrete_allowable_shear(24.0, false);
+        input.q_design = -input.t * input.l * fs;
+        let reason = Some("側柱帯筋材料が未割当です");
+        assert!(matches!(
+            rc_wall_shear_check(&input, false, reason),
+            CheckOutcome::Checked(result)
+                if result.ratio() == 1.0 && result.components[0].detail.contains("Q1に基づく適合")
+        ));
+        assert!(matches!(
+            rc_wall_shear_check(&input, true, reason),
+            CheckOutcome::Skipped { reason } if reason.contains("側柱帯筋材料")
+        ));
+        input.q_design -= 1.0;
+        assert!(matches!(
+            rc_wall_shear_check(&input, false, reason),
+            CheckOutcome::Skipped { reason } if reason.contains("側柱帯筋材料")
+        ));
+    }
+
     /// 軽量コンクリート1種では壁の許容せん断応力度が普通コンクリートの
     /// 0.9 倍になり、長期（`Qa = Q1` で `fs` に比例）の検定比は 1/0.9 倍に
     /// なることを確認する。
@@ -199,8 +253,8 @@ mod tests {
         light.side_columns.clear();
         light.concrete_class = ConcreteClass::Lightweight1;
 
-        let res_n = rc_wall_shear_check(&normal);
-        let res_l = rc_wall_shear_check(&light);
+        let res_n = checked(&normal);
+        let res_l = checked(&light);
         assert!((res_l.ratio() / res_n.ratio() - 1.0 / 0.9).abs() < 1e-9);
     }
 }

@@ -30,6 +30,7 @@ fn app() -> App {
         section: Some(section),
         name: "B1".into(),
         gravity_end_shares: None,
+        lateral_bracing_exclusions: None,
         end_offsets_mm: [[0.0; 3]; 2],
     });
     assert!(app.load_model(model));

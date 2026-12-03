@@ -437,7 +437,7 @@ fn moment_pair_sum_nmm([i_nmm, j_nmm]: [f64; 2]) -> f64 {
     i_nmm.abs() + j_nmm.abs()
 }
 
-struct ShortShearAlpha {
+struct BeamShearAlpha {
     alpha: f64,
     detail: String,
 }
@@ -447,12 +447,13 @@ fn alpha_from_extrema(
     extrema: ShearExtrema,
     method: &str,
     slab: BeamQd1Slab,
-) -> Result<ShortShearAlpha, String> {
+) -> Result<BeamShearAlpha, String> {
     let [min_nmm, max_nmm] = extrema.mz_range_nmm;
     let abs_max_nmm = min_nmm.abs().max(max_nmm.abs());
-    let mut result: Option<ShortShearAlpha> = None;
+    let tie_tolerance_nmm = 64.0 * f64::EPSILON * abs_max_nmm;
+    let mut result: Option<BeamShearAlpha> = None;
     for mz_nmm in extrema.mz_range_nmm {
-        if mz_nmm.abs() != abs_max_nmm {
+        if abs_max_nmm - mz_nmm.abs() > tie_tolerance_nmm {
             continue;
         }
         let (alpha, depth) = if mz_nmm == 0.0 {
@@ -483,7 +484,7 @@ fn alpha_from_extrema(
             .as_ref()
             .is_none_or(|previous| alpha < previous.alpha)
         {
-            result = Some(ShortShearAlpha {
+            result = Some(BeamShearAlpha {
                 alpha,
                 detail: format!(
                     "。{method}・{}: 最大 |Qy|={:.1} N, 最大絶対値の Mz={mz_nmm:.1} N·mm{depth}",
@@ -502,7 +503,7 @@ fn short_shear_alpha(
     demand_n: f64,
     method: Option<QdMethod>,
     pairs: Option<[[f64; 2]; 2]>,
-) -> Result<ShortShearAlpha, String> {
+) -> Result<BeamShearAlpha, String> {
     let response = ctx
         .rc_beam_short_shear
         .as_ref()
@@ -521,9 +522,9 @@ fn short_shear_alpha(
         )
     };
     let mechanism = || {
-        let range = response.mechanism.as_ref().map_err(Clone::clone)?;
+        let range = response.mechanism.as_ref().map_err(ToString::to_string)?;
+        let slab = range.slab.ok_or("QD1の床板筋の寄与を確認できません")?;
         let qd = ctx.seismic_qd.as_ref().ok_or("QD1の算定条件が未確認です")?;
-        let q0_n = qd.q_simple.ok_or("QD1の長期荷重項が未確認です")?;
         if qd.n_mechanism != 1.0 {
             return Err(
                 "QD1と同じ両端降伏曲げ・長期荷重項に対応する断面力分布を確認できません".into(),
@@ -531,15 +532,16 @@ fn short_shear_alpha(
         }
         let pairs = pairs.ok_or("QD1の両端降伏曲げを確認できません")?;
         let max_sum_nmm = moment_pair_sum_nmm(pairs[0]).max(moment_pair_sum_nmm(pairs[1]));
-        let mut result: Option<ShortShearAlpha> = None;
+        let mut result: Option<BeamShearAlpha> = None;
         for pair in pairs
             .into_iter()
             .filter(|&p| moment_pair_sum_nmm(p) == max_sum_nmm)
         {
-            let Some(extrema) = range.extrema(pair, demand_n, q0_n)? else {
+            let Some(extrema) = range.extrema(pair, demand_n)? else {
                 continue;
             };
-            let alpha = alpha_from_extrema(shape, extrema, "QD1", range.slab)?;
+            let mut alpha = alpha_from_extrema(shape, extrema, "QD1", slab)?;
+            alpha.detail.push_str(&format!(", Q0={:.1} N", range.q0_n));
             if result
                 .as_ref()
                 .is_none_or(|previous| alpha.alpha < previous.alpha)
@@ -669,14 +671,35 @@ pub(crate) fn beam_check(
         .into_iter()
         .all(|value| value.is_finite() && value > 0.0);
     let mut moment_pairs = None;
-    let demand = if !shear_reference_valid {
+    let recovered_q0 = ctx
+        .rc_beam_short_shear
+        .as_ref()
+        .map(|span| span.mechanism.as_ref().map(|mechanism| mechanism.q0_n));
+    let exterior_load_hold = matches!(
+        recovered_q0,
+        Some(Err(
+            sepika_element::frame::member_load::StrongSpanIssue::ExteriorLoadTransfer
+        ))
+    );
+    let demand = if ctx.rc_beam_missing_seismic_gravity {
+        *section_issue = combine_incomplete_reasons(
+            section_issue.take(),
+            Some("地震時の安全確保に必要な同じ荷重状態の重力参照断面力がありません"),
+        );
+        None
+    } else if !shear_reference_valid {
         None
     } else if let Some(qd) = seismic_qd {
+        let mechanism_issue = ctx.rc_beam_qd1_issue.as_deref().or(
+            (exterior_load_hold && ctx.rc_beam_qd1_slab_unverified)
+                .then_some("QD1の床板筋の寄与を確認できません"),
+        );
         let demand = super::beam_design_shear(
             qd,
             forces.pos,
             forces.qy,
-            ctx.rc_beam_qd1_issue.as_deref(),
+            mechanism_issue,
+            recovered_q0,
             || {
                 let pairs = beam_qd1_end_pairs(shape, ctx, main_rebar_valid)?;
                 moment_pairs = Some(pairs);
@@ -684,6 +707,17 @@ pub(crate) fn beam_check(
             },
         );
         match demand {
+            Ok((lower_bound_n, QdMethod::Qd1 | QdMethod::Min))
+                if ctx.rc_beam_short_shear.is_some() && ctx.rc_beam_qd1_slab_unverified =>
+            {
+                *section_issue = combine_incomplete_reasons(
+                    section_issue.take(),
+                    Some(&format!(
+                        "QD1の床板筋の寄与を確認できません（梁本体によるQD1の下限={lower_bound_n:.1} N）"
+                    )),
+                );
+                None
+            }
             Ok((demand_n, method)) => Some((demand_n, Some(method))),
             Err(reason) => {
                 *section_issue = combine_incomplete_reasons(section_issue.take(), Some(&reason));
@@ -695,8 +729,21 @@ pub(crate) fn beam_check(
     }
     .filter(|_| forces.mz.is_some());
     let adopted_qd = demand.map(|(demand_n, _)| demand_n);
-    let bond_demand = adopted_qd.filter(|_| valid_tension_props);
-    let (alpha, alpha_detail) = if ctx.rc_beam_short_shear.is_some() {
+    let concrete_only = long_term && !ctx.rc_beam_allows_long_shear_cracking;
+    let (alpha, alpha_detail) = if let Some(response) = &ctx.rc_beam_long_shear {
+        match response.as_ref().map_err(Clone::clone).and_then(|extrema| {
+            alpha_from_extrema(shape, *extrema, "長期解析断面力", BeamQd1Slab::default())
+        }) {
+            Ok(input) => (Some(input.alpha), input.detail),
+            Err(reason) => {
+                *section_issue = combine_incomplete_reasons(
+                    section_issue.take(),
+                    Some(&format!("RC 梁長期せん断検定不能: {reason}")),
+                );
+                (None, String::new())
+            }
+        }
+    } else if ctx.rc_beam_short_shear.is_some() {
         match demand.map(|(q, method)| short_shear_alpha(shape, ctx, q, method, moment_pairs)) {
             Some(Ok(input)) => (Some(input.alpha), input.detail),
             Some(Err(reason)) => {
@@ -716,7 +763,7 @@ pub(crate) fn beam_check(
         let alpha = span
             .filter(|(m, q)| m.is_finite() && q.is_finite())
             .map(|(m, q)| shear_alpha(m, q, props.d, 2.0));
-        (alpha, String::new())
+        (alpha, "。保存点による試算（部材内極値の照合なし）".into())
     };
     let shear_input_issue = if forces.qy.is_none() && (adopted_qd.is_none() || span.is_none()) {
         Some("RC 梁せん断検定不能: 解析せん断力Qyが欠落しています")
@@ -746,9 +793,10 @@ pub(crate) fn beam_check(
             props.pw = 0.0;
         }
     }
-    let qa = alpha
-        .filter(|_| stirrup_effect_available && props.pw.is_finite())
-        .and_then(|alpha| {
+    let qa = alpha.and_then(|alpha| {
+        if concrete_only {
+            Some(props.b * props.j * alpha * allow.fs)
+        } else if stirrup_effect_available && props.pw.is_finite() {
             shear_capacity(
                 &props,
                 &allow,
@@ -757,21 +805,41 @@ pub(crate) fn beam_check(
                 ctx.rc_damage_control,
                 false,
             )
-        });
-    let q_design = adopted_qd.filter(|_| valid_tension_props);
-    if let Some(((q_design, qa), alpha)) = q_design
-        .zip(qa)
-        .filter(|&(_, qa)| qa.is_finite() && qa > 0.0)
-        .zip(alpha)
-    {
+        } else {
+            None
+        }
+    });
+    let qa = qa.filter(|qa| qa.is_finite() && *qa > 0.0);
+    let qd2_fallback = seismic_qd.is_some_and(|qd| qd.method == QdMethod::Min)
+        && exterior_load_hold
+        && !ctx.rc_beam_qd1_slab_unverified;
+    let q_design = adopted_qd.filter(|_| valid_tension_props && (!qd2_fallback || qa.is_some()));
+    if qd2_fallback && q_design.is_none() {
+        *section_issue = combine_incomplete_reasons(
+            section_issue.take(),
+            Some("内法外の荷重伝達を確認できずQD1用Q0を算定できません。QD2単独に必要な同断面の検定条件も不足しています"),
+        );
+    }
+    if let Some(((q_design, qa), alpha)) = q_design.zip(qa).zip(alpha) {
         let demand_label = if seismic_qd.is_some() { "QD" } else { "|Q|" };
+        let reinforcement = if concrete_only {
+            "（式(15.1)）".to_owned()
+        } else if long_term {
+            format!(", pw={:.5}（式(15.2)）", props.pw)
+        } else {
+            format!(", pw={:.5}", props.pw)
+        };
         components.push(CheckComponent {
             kind: CheckKind::Shear,
             ratio: q_design / qa,
             detail: format!(
-                "QA={:.1} N, {demand_label}={:.1} N, α={:.3}, pw={:.5}",
-                qa, q_design, alpha, props.pw,
+                "QA={qa:.1} N, {demand_label}={q_design:.1} N, α={alpha:.3}{reinforcement}"
             ) + &alpha_detail
+                + if qd2_fallback {
+                    "。QD2単独を採用（QD1用Q0は内法外の荷重伝達を確認できないため未算定）"
+                } else {
+                    ""
+                }
                 + &if uses_qd1
                     && ctx.rc_beam_short_shear.is_none()
                     && ctx.rc_beam_qd1_slab_unverified
@@ -789,87 +857,89 @@ pub(crate) fn beam_check(
             Some("RC 梁付着検定未算定: 丸鋼主筋に適用できる方式がなく、端部フックと実際の付着長さを確認できません"),
         );
     }
-    let (ratio_bond, bond_detail) = match (
-        ctx.bond_method,
-        bond_rebar_supported,
-        bond_demand,
-        forces.mz,
-    ) {
-        (BondMethod::Rc1999, true, _, Some(mz))
-            if valid_tension_props
-                && (long_term || stirrup_effect_available)
-                && [forces.pos, ctx.length].into_iter().all(f64::is_finite)
-                && (shear_rebar_valid
-                    || long_term
-                    || info.shear_pitch <= 0.0
-                    || info.shear_legs == 0
-                    || info.shear_dia.area_mm2() == 0.0) =>
-        {
-            let bond = rc_beam_bond_check_1999(
-                forces.pos,
-                ctx.length,
-                props.b,
-                props.d,
-                props.j,
-                props.at,
-                mz.abs(),
-                &info,
-                fc_raw,
-                long_term,
-                tension_is_top,
-            )
-            .filter(|bond| bond.ratio.is_finite());
-            let ratio = bond.as_ref().map(|b| b.ratio).unwrap_or(0.0);
-            let detail = bond.as_ref().map(|b| {
-                format!(
-                    "1999: ld={:.1} mm, ldb={:.1} mm, K={:.3}, W={:.3} mm, fb={:.3} N/mm², \
+    let (ratio_bond, bond_detail) =
+        match (ctx.bond_method, bond_rebar_supported, q_design, forces.mz) {
+            (BondMethod::Rc1999, true, _, Some(mz))
+                if valid_tension_props
+                    && (long_term || stirrup_effect_available)
+                    && [forces.pos, ctx.length].into_iter().all(f64::is_finite)
+                    && (shear_rebar_valid
+                        || long_term
+                        || info.shear_pitch <= 0.0
+                        || info.shear_legs == 0
+                        || info.shear_dia.area_mm2() == 0.0) =>
+            {
+                let bond = rc_beam_bond_check_1999(
+                    forces.pos,
+                    ctx.length,
+                    props.b,
+                    props.d,
+                    props.j,
+                    props.at,
+                    mz.abs(),
+                    &info,
+                    fc_raw,
+                    long_term,
+                    tension_is_top,
+                )
+                .filter(|bond| bond.ratio.is_finite());
+                let ratio = bond.as_ref().map(|b| b.ratio).unwrap_or(0.0);
+                let detail = bond.as_ref().map(|b| {
+                    format!(
+                        "1999: ld={:.1} mm, ldb={:.1} mm, K={:.3}, W={:.3} mm, fb={:.3} N/mm², \
                      σt={:.1} N/mm², 付着検定比={:.3}（{}・{}）",
-                    b.ld,
-                    b.ldb,
-                    b.k,
-                    b.w,
-                    b.fb,
-                    b.sigma_t,
-                    b.ratio,
-                    if b.is_end { "端部" } else { "中央" },
-                    if tension_is_top {
-                        "上端筋"
-                    } else {
-                        "下端筋"
-                    }
-                )
-            });
-            (ratio, detail)
-        }
-        (BondMethod::Rc1991, true, Some(q_design), _) => {
-            let n_t = info.tension_count_1991;
-            let phi = n_t * info.main_dia.perimeter_mm();
-            let is_end = !(0.25 < forces.pos && forces.pos < 0.75);
-            let bond =
-                rc_beam_bond_check_1991(q_design, props.j, phi, fc_raw, tension_is_top, long_term)
-                    .filter(|bond| bond.ratio.is_finite());
-            let ratio = bond.as_ref().map(|b| b.ratio).unwrap_or(0.0);
-            let detail = bond.as_ref().map(|b| {
-                format!(
-                    "1991: τa={:.3} N/mm², fa={:.3} N/mm², ψ={:.1} mm, \
-                     Q={:.1} N, 付着検定比={:.3}（{}・{}）",
-                    b.tau,
-                    b.fa,
-                    phi,
+                        b.ld,
+                        b.ldb,
+                        b.k,
+                        b.w,
+                        b.fb,
+                        b.sigma_t,
+                        b.ratio,
+                        if b.is_end { "端部" } else { "中央" },
+                        if tension_is_top {
+                            "上端筋"
+                        } else {
+                            "下端筋"
+                        }
+                    )
+                });
+                (ratio, detail)
+            }
+            (BondMethod::Rc1991, true, Some(q_design), _) => {
+                let n_t = info.tension_count_1991;
+                let phi = n_t * info.main_dia.perimeter_mm();
+                let is_end = !(0.25 < forces.pos && forces.pos < 0.75);
+                let bond = rc_beam_bond_check_1991(
                     q_design,
-                    b.ratio,
-                    if is_end { "端部" } else { "中央" },
-                    if tension_is_top {
-                        "上端筋"
-                    } else {
-                        "下端筋"
-                    }
+                    props.j,
+                    phi,
+                    fc_raw,
+                    tension_is_top,
+                    long_term,
                 )
-            });
-            (ratio, detail)
-        }
-        _ => (0.0, None),
-    };
+                .filter(|bond| bond.ratio.is_finite());
+                let ratio = bond.as_ref().map(|b| b.ratio).unwrap_or(0.0);
+                let detail = bond.as_ref().map(|b| {
+                    format!(
+                        "1991: τa={:.3} N/mm², fa={:.3} N/mm², ψ={:.1} mm, \
+                     Q={:.1} N, 付着検定比={:.3}（{}・{}）",
+                        b.tau,
+                        b.fa,
+                        phi,
+                        q_design,
+                        b.ratio,
+                        if is_end { "端部" } else { "中央" },
+                        if tension_is_top {
+                            "上端筋"
+                        } else {
+                            "下端筋"
+                        }
+                    )
+                });
+                (ratio, detail)
+            }
+            _ => (0.0, None),
+        };
 
     let basis = "RC 規準13条（梁の曲げ・せん断・付着）".to_string();
     let detail = format!(

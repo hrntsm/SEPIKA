@@ -1,5 +1,5 @@
 use super::test_support::{h_section, mat};
-use super::SteelDesign;
+use super::{SteelBeamMomentDiagram, SteelDesign};
 use crate::{
     CheckKind, CheckOutcome, DesignCheck, DesignCtx, LoadTerm, MemberForcesAt, MemberKind,
 };
@@ -336,6 +336,8 @@ fn h_web_bending_and_shear_uses_the_interior_web_edge() {
                 &DesignCtx {
                     kind,
                     term: LoadTerm::Short,
+                    length: 3_000.0,
+                    steel_beam_moment_diagram: SteelBeamMomentDiagram::InteriorMaximum,
                     column_lateral_buckling_length: Some(Ok(1.0)),
                     ..Default::default()
                 },

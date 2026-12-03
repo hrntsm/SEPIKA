@@ -52,17 +52,11 @@ pub(crate) fn column_span_parameters(
 
 pub(super) fn steel_beam_lateral_parameters(ctx: &DesignCtx) -> Option<(f64, f64)> {
     use super::SteelBeamMomentDiagram;
-    let (c, p_lambda_b) = match ctx.steel_beam_moment_diagram {
-        SteelBeamMomentDiagram::Monotonic(ends) => monotonic_bending_parameters(ends)?,
-        SteelBeamMomentDiagram::InteriorMaximum => (1.0, 0.3),
-        _ => return None,
-    };
-    let direct_c = ctx
-        .steel_attr
-        .as_ref()
-        .and_then(|a| a.c_direct)
-        .filter(|&v| v > 1e-9);
-    Some((direct_c.unwrap_or(c), p_lambda_b))
+    match ctx.steel_beam_moment_diagram {
+        SteelBeamMomentDiagram::Monotonic(ends) => monotonic_bending_parameters(ends),
+        SteelBeamMomentDiagram::InteriorMaximum => Some((1.0, 0.3)),
+        SteelBeamMomentDiagram::Unverified => None,
+    }
 }
 
 /// 端部強軸モーメントの絶対値が大きい方をM1、小さい方をM2とした比を返す。
@@ -90,20 +84,6 @@ fn end_moment_ratio_m2_m1(ctx: &DesignCtx) -> Option<f64> {
     } else {
         -ratio_abs
     })
-}
-
-/// 有効なC直接入力を最優先し、自動算定の上限を適用せず返す。
-/// 直接入力が無効または未設定なら、部分座屈区間は1、それ以外は端部モーメントから自動算定する。
-pub(crate) fn steel_c_factor(ctx: &DesignCtx, lb_is_partial: bool) -> f64 {
-    if let Some(c) = ctx.steel_attr.as_ref().and_then(|a| a.c_direct) {
-        if c > 1e-9 {
-            return c;
-        }
-    }
-    if lb_is_partial {
-        return 1.0;
-    }
-    steel_lateral_buckling_c(ctx)
 }
 
 /// 2019年版のH形鋼強軸の許容曲げ応力度 `[N/mm²]` を返す。
@@ -181,34 +161,9 @@ pub(crate) fn steel_warping_constant(sec: &Section, tf: f64) -> f64 {
     sec.iz * flange_centroid_distance_mm.powi(2) / 4.0
 }
 
-/// 横座屈長さ `[mm]` を、直接入力・等間隔横補剛・部材長の優先順で返す。
-/// 直接入力tupleは始端・中央・終端の順。無次元位置posが0.25未満は始端、0.75未満は中央、それ以外は終端。
-/// 直接入力も補剛本数もなければlength `[mm]` を用いる。
-pub fn resolve_lb(
-    pos: f64,
-    length: f64,
-    lb_direct: Option<(f64, f64, f64)>,
-    brace_count: Option<u32>,
-) -> f64 {
-    if let Some((start, mid, end)) = lb_direct {
-        return if pos < 0.25 {
-            start
-        } else if pos < 0.75 {
-            mid
-        } else {
-            end
-        };
-    }
-    if let Some(n) = brace_count {
-        return length / (n as f64 + 1.0);
-    }
-    length
-}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sepika_core::ids::ElemId;
-    use sepika_core::model::SteelDesignAttr;
 
     #[test]
     fn symmetric_h_warping_uses_full_weak_axis_inertia_and_flange_centroid_distance() {
@@ -432,103 +387,5 @@ mod tests {
             c_diff,
             c_same
         );
-    }
-
-    /// c_direct（正値）があれば、自動算定結果や上限 2.3 を無視してその値を
-    /// そのまま採用する（自動算定なら異符号端モーメントで C=2.3 になる状況
-    /// でも、c_direct=1.5 が優先されること）。
-    #[test]
-    fn test_c_factor_direct_input_overrides_auto() {
-        let ctx = DesignCtx {
-            end_moments_z: Some((100.0, -100.0)),
-            steel_attr: Some(SteelDesignAttr {
-                elem: ElemId(0),
-                lb_direct: None,
-                lateral_brace_count: None,
-                column_lateral_buckling_end_supports: None,
-                lk_y_direct: None,
-                lk_z_direct: None,
-                c_direct: Some(1.5),
-            }),
-            ..Default::default()
-        };
-        let auto = steel_lateral_buckling_c(&ctx);
-        assert!((auto - 2.3).abs() < 1e-9, "auto={auto}");
-        assert_eq!(steel_c_factor(&ctx, false), 1.5);
-        assert_eq!(steel_c_factor(&ctx, true), 1.5);
-    }
-
-    /// c_direct がない場合、部分区間（lb_is_partial=true。横補剛により座屈
-    /// 区間が部材の部分区間となり区間端モーメント比が不明）では安全側の
-    /// C=1.0 とする（自動算定なら異なる値になる状況でも 1.0 に落ちること）。
-    #[test]
-    fn test_c_factor_partial_lb_without_direct_is_1_0() {
-        let ctx = DesignCtx {
-            end_moments_z: Some((100.0, -100.0)),
-            ..Default::default()
-        };
-        assert_eq!(steel_c_factor(&ctx, true), 1.0);
-        let auto = steel_c_factor(&ctx, false);
-        assert!((auto - 2.3).abs() < 1e-9, "auto={auto}");
-    }
-
-    /// c_direct ≤ 0 は無効な入力（未入力相当）として無視し、2./3. の規定へ
-    /// フォールバックすること。
-    #[test]
-    fn test_c_factor_direct_non_positive_falls_back() {
-        let ctx_zero = DesignCtx {
-            steel_attr: Some(SteelDesignAttr {
-                elem: ElemId(0),
-                lb_direct: None,
-                lateral_brace_count: None,
-                column_lateral_buckling_end_supports: None,
-                lk_y_direct: None,
-                lk_z_direct: None,
-                c_direct: Some(0.0),
-            }),
-            ..Default::default()
-        };
-        assert_eq!(steel_c_factor(&ctx_zero, true), 1.0);
-        assert_eq!(steel_c_factor(&ctx_zero, false), 1.0);
-
-        let ctx_neg = DesignCtx {
-            steel_attr: Some(SteelDesignAttr {
-                elem: ElemId(0),
-                lb_direct: None,
-                lateral_brace_count: None,
-                column_lateral_buckling_end_supports: None,
-                lk_y_direct: None,
-                lk_z_direct: None,
-                c_direct: Some(-1.5),
-            }),
-            ..Default::default()
-        };
-        assert_eq!(steel_c_factor(&ctx_neg, true), 1.0);
-    }
-
-    /// resolve_lb: 直接入力があれば位置に応じて始端/中央/終端を返す。
-    #[test]
-    fn test_resolve_lb_direct_input_priority() {
-        let direct = Some((1000.0, 2000.0, 3000.0));
-        assert_eq!(resolve_lb(0.0, 9000.0, direct, Some(2)), 1000.0);
-        assert_eq!(resolve_lb(0.24, 9000.0, direct, Some(2)), 1000.0);
-        assert_eq!(resolve_lb(0.25, 9000.0, direct, Some(2)), 2000.0);
-        assert_eq!(resolve_lb(0.5, 9000.0, direct, Some(2)), 2000.0);
-        assert_eq!(resolve_lb(0.74, 9000.0, direct, Some(2)), 2000.0);
-        assert_eq!(resolve_lb(0.75, 9000.0, direct, Some(2)), 3000.0);
-        assert_eq!(resolve_lb(1.0, 9000.0, direct, Some(2)), 3000.0);
-    }
-
-    /// resolve_lb: 直接入力がなく等間隔横補剛の本数があれば L/(n+1)。
-    #[test]
-    fn test_resolve_lb_brace_count_when_no_direct() {
-        assert_eq!(resolve_lb(0.5, 9000.0, None, Some(2)), 3000.0);
-        assert_eq!(resolve_lb(0.0, 9000.0, None, Some(2)), 3000.0);
-    }
-
-    /// resolve_lb: どちらもなければ部材長そのまま。
-    #[test]
-    fn test_resolve_lb_falls_back_to_length() {
-        assert_eq!(resolve_lb(0.5, 9000.0, None, None), 9000.0);
     }
 }

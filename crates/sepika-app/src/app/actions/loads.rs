@@ -297,7 +297,7 @@ impl App {
                     std::slice::from_ref(case),
                 );
                 assert!(self.adopt_prepared_model(prepared));
-                self.report_notice(format!("{} の Ai 地震力を再生成できないため、旧 Auto 水平力と単体・依存組合せの旧結果を除去しました。準備計算の条件を修正してください（手入力水平力だけでは解析できません）。", case.name));
+                self.report_notice(format!("{} の Ai 地震力を再生成できないため、旧 Auto 水平力と単体・依存組合せの旧結果を除去しました。準備計算の条件を修正してください。", case.name));
             }
         }
         self.invalidate_missing_standard_seismic_auto_results();
@@ -350,7 +350,7 @@ mod tests {
 
     #[test]
     fn one_direction_failure_rejects_both_and_keeps_unrelated_results() {
-        use sepika_core::model::{LoadCombination, LoadSource, NodalLoad};
+        use sepika_core::model::{LoadCombination, NodalLoad};
         use sepika_job::auto_loads::{AutoLoadCaseContent, AutoLoadComputeResult};
         let mut app = App::default();
         app.load_model(crate::sample::portal_frame());
@@ -371,12 +371,11 @@ mod tests {
             .find(|lc| lc.name == EY_CASE_NAME)
             .unwrap()
             .id;
-        app.core.model.load_cases[ey.index()]
-            .nodal
-            .push(NodalLoad::manual(
-                sepika_core::ids::NodeId(2),
-                [0.0, 100.0, 0.0, 0.0, 0.0, 0.0],
-            ));
+        let manual = NodalLoad::manual(
+            sepika_core::ids::NodeId(2),
+            [0.0, 100.0, 0.0, 0.0, 0.0, 0.0],
+        );
+        app.core.model.load_cases[0].nodal.push(manual.clone());
         app.core.model.combinations = vec![
             LoadCombination {
                 name: "EY依存".into(),
@@ -429,11 +428,8 @@ mod tests {
         );
         assert!(app.current_static().is_none());
         assert!(app.core.model.load_cases[ex.index()].nodal.is_empty());
-        assert_eq!(app.core.model.load_cases[ey.index()].nodal.len(), 1);
-        assert_eq!(
-            app.core.model.load_cases[ey.index()].nodal[0].source,
-            LoadSource::Manual
-        );
+        assert!(app.core.model.load_cases[ey.index()].nodal.is_empty());
+        assert!(app.core.model.load_cases[0].nodal.contains(&manual));
         assert!(app
             .core
             .scoped

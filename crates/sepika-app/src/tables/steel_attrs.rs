@@ -1,7 +1,4 @@
-//! S 造部材の断面検定用属性（`Model.steel_design_attrs` = `SteelDesignAttr`:
-//! 横座屈長さ lb の直接入力、
-//! 等間隔横補剛本数、座屈長さ lk_y/lk_z の直接入力、横座屈修正係数 C の
-//! 直接入力）の編集 UI。
+//! S 造部材の断面検定用属性を編集する UI。
 //! 対象は柱・大梁・ブレース。
 //! 編集は `sepika_edit::{SetSteelDesignAttr, RemoveSteelDesignAttr}` 経由
 //! （undo 対応）。空（すべて既定値）を適用した場合は削除として扱う
@@ -36,8 +33,6 @@ pub struct SteelAttrDraft {
     pub lk_y_direct: String,
     /// 弱軸まわり座屈長さ lk_z の直接入力 `[mm]`（空欄は未指定）。
     pub lk_z_direct: String,
-    /// 横座屈修正係数 C の直接入力（空欄=自動算定）。
-    pub c_direct: String,
 }
 
 impl SteelAttrDraft {
@@ -66,7 +61,6 @@ impl SteelAttrDraft {
             attr.column_lateral_buckling_end_supports.clone();
         self.lk_y_direct = attr.lk_y_direct.map(|v| v.to_string()).unwrap_or_default();
         self.lk_z_direct = attr.lk_z_direct.map(|v| v.to_string()).unwrap_or_default();
-        self.c_direct = attr.c_direct.map(|v| format!("{v:.2}")).unwrap_or_default();
     }
 }
 
@@ -80,6 +74,15 @@ fn is_symmetric_h_column(model: &Model, elem: &ElementData) -> bool {
         })
         && sepika_core::structure_kind::structure_kind_of(section, material)
             == sepika_core::structure_kind::StructureKind::S
+}
+
+pub(super) fn is_steel_girder(model: &Model, elem: &ElementData) -> bool {
+    sepika_design_jp::MemberKind::try_of_element(elem, model)
+        == Ok(sepika_design_jp::MemberKind::Girder)
+        && sepika_core::structure_kind::structure_kind_of(
+            model.element_section(elem),
+            model.element_material(elem).map(|mat| mat.category),
+        ) == sepika_core::structure_kind::StructureKind::S
 }
 
 /// 横座屈長さ lb 直接入力（始端/中央/終端）をパースする。3 欄すべて空欄なら
@@ -155,14 +158,6 @@ fn opt_len_desc(v: Option<f64>) -> String {
     }
 }
 
-/// 横座屈修正係数 C 直接入力の表示文字列（小数第2位まで）。
-fn opt_c_desc(v: Option<f64>) -> String {
-    match v {
-        Some(x) => format!("{x:.2}"),
-        None => "自動".to_string(),
-    }
-}
-
 /// 等間隔横補剛本数の表示文字列。
 fn opt_count_desc(v: Option<u32>) -> String {
     match v {
@@ -175,12 +170,7 @@ const STEEL_BUCKLING_GUIDANCE: &str =
     "S部材の座屈長さは軸ごとに直接入力を優先します。空欄は節点間距離の柱1.2倍、梁・ブレース1.0倍です。";
 
 pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
-    ui.label(
-        "S造部材の断面検定用属性（横座屈長さ lb の直接入力、\
-         等間隔横補剛本数、座屈長さ lk_y/lk_z の直接入力、横座屈修正係数 C の直接入力）\
-         を設定します。\
-         C の直接入力は自動算定（材端モーメント比・上限2.3）より優先されます。",
-    );
+    ui.label("鋼大梁の横補剛位置は、小梁一覧で採用した取付きと大梁の実材軸端から決まります。");
     ui.label(STEEL_BUCKLING_GUIDANCE);
     ui.separator();
 
@@ -205,15 +195,23 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
         for attr in &app.core.model.steel_design_attrs {
             ui.horizontal(|ui| {
                 ui.label(format!(
-                    "部材#{}: lb={} / 横補剛n={} / \
-                     lk_y={} lk_z={} / C={}",
+                    "部材#{}: lk_y={} lk_z={}",
                     attr.elem.0,
-                    lb_direct_desc(attr.lb_direct),
-                    opt_count_desc(attr.lateral_brace_count),
                     opt_len_desc(attr.lk_y_direct),
                     opt_len_desc(attr.lk_z_direct),
-                    opt_c_desc(attr.c_direct),
                 ));
+                if app
+                    .core
+                    .model
+                    .element(attr.elem)
+                    .is_some_and(|elem| !is_steel_girder(&app.core.model, elem))
+                {
+                    ui.label(format!(
+                        "lb={} / 横補剛n={}",
+                        lb_direct_desc(attr.lb_direct),
+                        opt_count_desc(attr.lateral_brace_count),
+                    ));
+                }
                 if attr.column_lateral_buckling_end_supports.is_some() {
                     ui.label("柱の両実材端支持の確認記録あり");
                 }
@@ -289,44 +287,48 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
                 column_lateral_buckling_end_supports: None,
                 lk_y_direct: None,
                 lk_z_direct: None,
-                c_direct: None,
             });
             app.ui.scoped.steel_attr_draft.sync_from(&attr);
         }
     }
 
-    ui.horizontal(|ui| {
-        ui.label("横座屈長さ lb 直接入力[mm] 始端:");
-        ui.add(
-            egui::TextEdit::singleline(&mut app.ui.scoped.steel_attr_draft.lb_start)
-                .desired_width(70.0),
-        );
-        ui.label("中央:");
-        ui.add(
-            egui::TextEdit::singleline(&mut app.ui.scoped.steel_attr_draft.lb_mid)
-                .desired_width(70.0),
-        );
-        ui.label("終端:");
-        ui.add(
-            egui::TextEdit::singleline(&mut app.ui.scoped.steel_attr_draft.lb_end)
-                .desired_width(70.0),
-        );
-    })
-    .response
-    .on_hover_text(
-        "大梁用。3欄すべて空欄なら等間隔横補剛による区間長か、材端節点間距離を用います。",
-    );
+    let uses_geometry_bracing = app
+        .ui
+        .scoped
+        .steel_attr_draft
+        .elem
+        .and_then(|id| app.core.model.element(id))
+        .is_some_and(|elem| is_steel_girder(&app.core.model, elem));
+    if !uses_geometry_bracing {
+        ui.horizontal(|ui| {
+            ui.label("横座屈長さ lb 直接入力[mm] 始端:");
+            ui.add(
+                egui::TextEdit::singleline(&mut app.ui.scoped.steel_attr_draft.lb_start)
+                    .desired_width(70.0),
+            );
+            ui.label("中央:");
+            ui.add(
+                egui::TextEdit::singleline(&mut app.ui.scoped.steel_attr_draft.lb_mid)
+                    .desired_width(70.0),
+            );
+            ui.label("終端:");
+            ui.add(
+                egui::TextEdit::singleline(&mut app.ui.scoped.steel_attr_draft.lb_end)
+                    .desired_width(70.0),
+            );
+        })
+        .response
+        .on_hover_text("対象部材で確認した横座屈長さ。3欄すべて空欄の場合は指定しません。");
 
-    ui.horizontal(|ui| {
-        ui.label("等間隔横補剛本数:");
-        ui.add(
-            egui::TextEdit::singleline(&mut app.ui.scoped.steel_attr_draft.lateral_brace_count)
-                .desired_width(50.0),
-        )
-        .on_hover_text(
-            "大梁で lb の直接入力がなく本数が正の場合、実材軸長/(本数+1) を用います。本数が空欄または0の場合は材端節点間距離を用います。柱では本数から支持点を決めません。",
-        );
-    });
+        ui.horizontal(|ui| {
+            ui.label("等間隔横補剛本数:");
+            ui.add(
+                egui::TextEdit::singleline(&mut app.ui.scoped.steel_attr_draft.lateral_brace_count)
+                    .desired_width(50.0),
+            )
+            .on_hover_text("柱では中間横補剛の有無を記録します。本数から支持点は決まりません。");
+        });
+    }
 
     let model = &app.core.model;
     if let Some(elem) = app
@@ -381,35 +383,23 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
     .response
     .on_hover_text(STEEL_BUCKLING_GUIDANCE);
 
-    ui.horizontal(|ui| {
-        ui.label("C 係数直接入力（空欄=自動）:");
-        ui.add(
-            egui::TextEdit::singleline(&mut app.ui.scoped.steel_attr_draft.c_direct)
-                .id(egui::Id::new("steel_attr_c_direct"))
-                .desired_width(60.0),
-        );
-    })
-    .response
-    .on_hover_text(
-        "直接入力に対応する部材では指定値をそのまま採用し、自動算定の上限2.3は適用しません。上下対称H形鋼柱の通常検定では、この入力を使わず補剛区間全体の曲げ分布から算定します。",
-    );
-
-    let parsed_lb = parse_lb_direct(
-        &app.ui.scoped.steel_attr_draft.lb_start,
-        &app.ui.scoped.steel_attr_draft.lb_mid,
-        &app.ui.scoped.steel_attr_draft.lb_end,
-    );
-    let parsed_brace_count = parse_brace_count(&app.ui.scoped.steel_attr_draft.lateral_brace_count);
+    let (parsed_lb, parsed_brace_count) = if uses_geometry_bracing {
+        (Ok(None), Ok(None))
+    } else {
+        let draft = &app.ui.scoped.steel_attr_draft;
+        (
+            parse_lb_direct(&draft.lb_start, &draft.lb_mid, &draft.lb_end),
+            parse_brace_count(&draft.lateral_brace_count),
+        )
+    };
     let parsed_lk_y = parse_lk_direct(&app.ui.scoped.steel_attr_draft.lk_y_direct, "lk_y");
     let parsed_lk_z = parse_lk_direct(&app.ui.scoped.steel_attr_draft.lk_z_direct, "lk_z");
-    let parsed_c = parse_lk_direct(&app.ui.scoped.steel_attr_draft.c_direct, "C係数");
 
     for (label, r) in [
         ("lb", parsed_lb.as_ref().err()),
         ("横補剛本数", parsed_brace_count.as_ref().err()),
         ("lk_y", parsed_lk_y.as_ref().err()),
         ("lk_z", parsed_lk_z.as_ref().err()),
-        ("C係数", parsed_c.as_ref().err()),
     ] {
         if let Some(e) = r {
             ui.colored_label(crate::theme::ERROR_RED, format!("{label}の入力エラー: {e}"));
@@ -420,8 +410,7 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
         && parsed_lb.is_ok()
         && parsed_brace_count.is_ok()
         && parsed_lk_y.is_ok()
-        && parsed_lk_z.is_ok()
-        && parsed_c.is_ok();
+        && parsed_lk_z.is_ok();
     ui.horizontal(|ui| {
         if ui
             .add_enabled(can_apply, egui::Button::new("✔ 適用"))
@@ -436,14 +425,12 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
                 Ok(lateral_brace_count),
                 Ok(lk_y_direct),
                 Ok(lk_z_direct),
-                Ok(c_direct),
             ) = (
                 app.ui.scoped.steel_attr_draft.elem,
                 parsed_lb,
                 parsed_brace_count,
                 parsed_lk_y,
                 parsed_lk_z,
-                parsed_c,
             ) {
                 let attr = SteelDesignAttr {
                     elem,
@@ -457,7 +444,6 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
                         .clone(),
                     lk_y_direct,
                     lk_z_direct,
-                    c_direct,
                 };
                 if attr.is_empty() {
                     app.core.scoped.undo.run(
@@ -696,7 +682,7 @@ mod tests {
     }
 
     #[test]
-    fn changing_only_c_preserves_lateral_buckling_lengths_and_losses() {
+    fn changing_only_axial_buckling_preserves_other_lengths() {
         for (lb_direct, lb_label) in [
             (Some((0.4, 0.0, 0.04)), "0.4/0/0.04"),
             (Some((0.0, 0.4, 0.0)), "0/0.4/0"),
@@ -704,25 +690,24 @@ mod tests {
         ] {
             let mut model = crate::sample::portal_frame();
             let attr = SteelDesignAttr {
-                elem: model.elements[2].id,
+                elem: model.elements[0].id,
                 lb_direct,
                 lateral_brace_count: None,
                 column_lateral_buckling_end_supports: None,
                 lk_y_direct: None,
                 lk_z_direct: None,
-                c_direct: Some(1.25),
             };
             model.steel_design_attrs = vec![attr.clone()];
             let mut app = App::default();
             assert!(app.load_model(model));
             let ctx = egui::Context::default();
             click_text(&ctx, &mut app, "✏");
-            type_field(&ctx, &mut app, "steel_attr_c_direct", "1.375");
+            type_field(&ctx, &mut app, "steel_attr_lk_y", "1375.25");
             click_text(&ctx, &mut app, "✔ 適用");
             assert_eq!(
                 app.core.model.steel_design_attrs,
                 [SteelDesignAttr {
-                    c_direct: Some(1.375),
+                    lk_y_direct: Some(1375.25),
                     ..attr
                 }]
             );
@@ -793,7 +778,5 @@ mod tests {
         assert_eq!(opt_len_desc(Some(3500.0)), "3500");
         assert_eq!(opt_count_desc(None), "なし");
         assert_eq!(opt_count_desc(Some(3)), "3");
-        assert_eq!(opt_c_desc(None), "自動");
-        assert_eq!(opt_c_desc(Some(1.5)), "1.50");
     }
 }

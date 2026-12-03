@@ -2110,7 +2110,15 @@ mod tests {
 
     #[test]
     fn test_wall_element_opening_reduces_inplane_shear() {
+        use sepika_core::ids::StoryId;
+        use sepika_core::model::{wall_is_seismic, Story};
+
         let mut model = crate::factory::wall_side_column_factory_model();
+        model.constraints.clear();
+        model.stories = vec![
+            Story::new(StoryId(0), "1F".into(), Some(0.0), Some(0.0)),
+            Story::new(StoryId(1), "2F".into(), Some(3000.0), Some(0.0)),
+        ];
         let data = model.elements[2].clone();
         let wall = WallElement::try_new(&data, &model).unwrap();
         let k_no = {
@@ -2129,6 +2137,7 @@ mod tests {
             }],
             finish_intensity: 0.0,
         });
+        assert!(wall_is_seismic(&data, &model));
         let wall_o = WallElement::try_new(&data, &model).unwrap();
         let ctx = Ctx { model: &model };
         let k_o = wall_o.stiffness_24(&ctx);

@@ -1518,10 +1518,9 @@ fn test_sync_seismic_semiprecise_without_eigen_sets_notice_and_skips() {
     );
 }
 
-/// 準備計算が自動生成する荷重ケース（EX など）へ手で足した荷重は、
-/// 同期を繰り返しても消えない。自動生成分だけが作り直される。
 #[test]
-fn test_manual_load_in_auto_case_survives_sync() {
+fn standard_seismic_cases_reject_manual_nodal_and_member_loads() {
+    use sepika_core::model::{MemberLoad, MemberLoadKind};
     let mut app = App::default();
     app.load_model(crate::sample::portal_frame());
     app.generate_stories_action();
@@ -1542,18 +1541,29 @@ fn test_manual_load_in_auto_case_survives_sync() {
     let auto_before = ex.nodal.len();
     assert!(auto_before > 0, "Ai 分布の水平力が入っているはず");
 
-    let mut manual = sepika_core::model::NodalLoad::manual(
+    let manual = sepika_core::model::NodalLoad::manual(
         sepika_core::ids::NodeId(0),
         [1234.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     );
-    manual.name = "手入力の水平力".into();
-    app.core.scoped.undo.run(
+    assert!(!app.core.scoped.undo.run(
         &mut app.core.model,
         Box::new(sepika_edit::AddNodalLoad {
             lc: ex_id,
-            load: manual.clone(),
+            load: manual,
         }),
+    ));
+    let member = MemberLoad::manual(
+        app.core.model.elements[0].id,
+        [1.0, 0.0, 0.0],
+        MemberLoadKind::Point { a: 0.0, p: 100.0 },
     );
+    assert!(!app.core.scoped.undo.run(
+        &mut app.core.model,
+        Box::new(sepika_edit::AddMemberLoad {
+            lc: ex_id,
+            load: member
+        }),
+    ));
 
     app.sync_auto_load_cases_action();
 
@@ -1564,13 +1574,86 @@ fn test_manual_load_in_auto_case_survives_sync() {
         .iter()
         .find(|lc| lc.id == ex_id)
         .unwrap();
-    let manual_loads: Vec<_> = ex.manual_nodal().map(|(_, nl)| nl.clone()).collect();
-    assert_eq!(manual_loads, vec![manual], "手入力は同期で消えてはいけない");
+    assert!(ex.manual_nodal().next().is_none());
+    assert!(ex.member.is_empty());
     assert_eq!(
         ex.nodal.iter().filter(|nl| nl.source.is_auto()).count(),
         auto_before,
         "自動生成分は増減せず作り直されるだけ"
     );
+}
+
+#[test]
+fn standard_wall_share_report_requires_current_case_input() {
+    let mut app = App::default();
+    app.load_model(crate::sample::portal_frame());
+    app.generate_stories_action();
+    let ex = app
+        .core
+        .model
+        .load_cases
+        .iter()
+        .find(|case| case.name == EX_CASE_NAME)
+        .unwrap()
+        .id;
+    app.run_linear_static(ex);
+    let rows = crate::summary::seismic_wall_shares(&app, SeismicDir::X).unwrap();
+    let [row] = rows else {
+        panic!("1 層の結果を取得できません: {rows:?}");
+    };
+    let expected = row.result.as_ref().unwrap();
+    assert_eq!(expected.ratio, 0.0);
+    let csv = crate::summary::build_report_csv(&app);
+    assert!(csv.contains("[耐力壁負担割合（一次設計）]"));
+    assert!(csv.contains("EY,,,,,,\"標準地震ケースの解析結果がありません\""));
+
+    let expected = (expected.total_n, expected.wall_n, expected.ratio);
+    let path = test_tmp().join("standard-wall-share-report.ovika");
+    app.save_project_to(path.clone());
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "{:?}",
+        app.core.scoped.last_error
+    );
+    let mut loaded = App::default();
+    loaded.open_project_from(path);
+    let rows = crate::summary::seismic_wall_shares(&loaded, SeismicDir::X).unwrap();
+    let [row] = rows else {
+        panic!("保存した1層の結果を取得できません: {rows:?}");
+    };
+    let actual = row.result.as_ref().unwrap();
+    assert_eq!((actual.total_n, actual.wall_n, actual.ratio), expected);
+
+    loaded.core.model.nodes[0].coord[0] += 10.0;
+    assert!(crate::summary::seismic_wall_shares(&loaded, SeismicDir::X).is_err());
+}
+
+#[test]
+fn standard_seismic_preparation_explains_an_explicit_diaphragm_ci() {
+    use sepika_core::model::Constraint;
+    let mut app = App::default();
+    app.load_model(seismic_freshness_fixture::two_storeys_with_manual_floor_weight());
+    app.run_preparation();
+    let ci_override = app
+        .core
+        .model
+        .constraints
+        .iter_mut()
+        .find_map(|constraint| match constraint {
+            Constraint::RigidDiaphragm {
+                story, ci_override, ..
+            } if story.0 > 0 => Some(ci_override),
+            _ => None,
+        })
+        .unwrap();
+    *ci_override = Some(0.3);
+    app.run_preparation();
+    let summary = app.core.scoped.preparation.as_ref().unwrap();
+    assert!(summary.seismic.is_none());
+    assert!(summary
+        .seismic_note
+        .as_deref()
+        .is_some_and(|reason| reason.contains("Ci 直接指定")));
 }
 
 /// 剛床代表節点は慣性力重心に自動生成される。再度自動生成しても
@@ -4026,6 +4109,7 @@ fn test_floor_design_reports_complete_overlap_instead_of_silent_aggregation() {
             display_local_axis: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             id: sepika_core::ids::SecondaryMemberId(0),
             kind: SecondaryMemberKind::Beam,
             ends: sepika_core::model::SecondaryMemberEnds::Detached([
@@ -4200,6 +4284,7 @@ pub(super) fn make_floor_secondary_beam_test_model() -> sepika_core::model::Mode
             display_local_axis: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             id: sepika_core::ids::SecondaryMemberId(0),
             kind: SecondaryMemberKind::Beam,
             ends: sepika_core::model::SecondaryMemberEnds::Supported([
@@ -4704,6 +4789,7 @@ fn test_floor_design_checks_beam_uses_beam_live_load() {
             display_local_axis: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             id: sepika_core::ids::SecondaryMemberId(0),
             kind: SecondaryMemberKind::Beam,
             ends: sepika_core::model::SecondaryMemberEnds::Supported([
@@ -4893,6 +4979,7 @@ fn test_floor_design_checks_cantilever_beam() {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        lateral_bracing_exclusions: None,
         id: sepika_core::ids::SecondaryMemberId(0),
         kind: SecondaryMemberKind::Beam,
         ends: sepika_core::model::SecondaryMemberEnds::Cantilever {
@@ -4990,6 +5077,7 @@ fn test_floor_design_checks_loaded_secondary_beam_without_section_is_unchecked()
             display_local_axis: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             id: sepika_core::ids::SecondaryMemberId(0),
             kind: SecondaryMemberKind::Beam,
             ends: sepika_core::model::SecondaryMemberEnds::Supported([
@@ -5115,6 +5203,7 @@ fn test_floor_design_checks_secondary_beam_uses_same_level_slab() {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        lateral_bracing_exclusions: None,
         id: sepika_core::ids::SecondaryMemberId(0),
         kind: SecondaryMemberKind::Beam,
         ends: sepika_core::model::SecondaryMemberEnds::Supported([
@@ -5263,6 +5352,7 @@ fn test_floor_design_checks_secondary_beam_on_shared_edge_averages_width() {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        lateral_bracing_exclusions: None,
         id: sepika_core::ids::SecondaryMemberId(0),
         kind: SecondaryMemberKind::Beam,
         ends: sepika_core::model::SecondaryMemberEnds::Supported([
@@ -5957,8 +6047,8 @@ fn test_load_case_job_routes_standard_lateral_cases() {
 }
 
 #[test]
-fn ai_failure_clears_old_auto_results_but_keeps_manual() {
-    use sepika_core::model::{LoadCombination, LoadSource, NodalLoad};
+fn ai_failure_clears_old_auto_results_but_keeps_manual_in_independent_case() {
+    use sepika_core::model::{LoadCombination, NodalLoad};
     for preparation_only in [false, true] {
         let mut app = App::default();
         app.load_model(crate::sample::portal_frame());
@@ -5979,12 +6069,11 @@ fn ai_failure_clears_old_auto_results_but_keeps_manual() {
             .find(|lc| lc.name == EY_CASE_NAME)
             .unwrap()
             .id;
-        app.core.model.load_cases[ex.index()]
-            .nodal
-            .push(NodalLoad::manual(
-                sepika_core::ids::NodeId(2),
-                [100.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-            ));
+        let manual = NodalLoad::manual(
+            sepika_core::ids::NodeId(2),
+            [100.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        );
+        app.core.model.load_cases[0].nodal.push(manual.clone());
         app.core.model.combinations = vec![
             LoadCombination {
                 name: "EX依存".into(),
@@ -6015,14 +6104,8 @@ fn ai_failure_clears_old_auto_results_but_keeps_manual() {
         assert_eq!(bundle.combos[0].0, "無関係");
         assert!(app.current_static().is_none());
         assert!(bundle.member_forces.is_empty());
-        assert!(app.core.model.load_cases[ex.index()]
-            .nodal
-            .iter()
-            .any(|load| load.source == LoadSource::Manual));
-        assert!(app.core.model.load_cases[ex.index()]
-            .nodal
-            .iter()
-            .all(|load| load.source != LoadSource::Auto));
+        assert!(app.core.model.load_cases[0].nodal.contains(&manual));
+        assert!(app.core.model.load_cases[ex.index()].nodal.is_empty());
         app.run_linear_static(ex);
         assert!(app.core.scoped.last_error.is_some());
         app.start_combination_job(0);
@@ -6060,8 +6143,7 @@ fn seismic_app_without_stories() -> App {
 
 #[test]
 fn tip_ex_ey_failure_invalidates_previous_case_combo_and_display() {
-    use sepika_core::ids::NodeId;
-    use sepika_core::model::{LoadCombination, NodalLoad};
+    use sepika_core::model::LoadCombination;
 
     for path in 0..8 {
         let mut app = seismic_app_without_stories();
@@ -6081,14 +6163,6 @@ fn tip_ex_ey_failure_invalidates_previous_case_combo_and_display() {
             name: "G".into(),
             terms: vec![(LoadCaseId(0), 1.0)],
         });
-        app.core.model.load_cases[2].nodal.push(NodalLoad::manual(
-            NodeId(2),
-            if dir == SeismicDir::X {
-                [1000.0, 0.0, 0.0, 0.0, 0.0, 0.0]
-            } else {
-                [0.0, 1000.0, 0.0, 0.0, 0.0, 0.0]
-            },
-        ));
         app.core.model.stories = explicit_story_inputs(&[0.0, 3500.0]);
         app.generate_stories_action();
         app.run_static_all();
@@ -6162,13 +6236,7 @@ fn tip_ex_ey_failure_invalidates_previous_case_combo_and_display() {
 
 #[test]
 fn test_tip_seismic_sync_and_job_use_same_load_case() {
-    use sepika_core::ids::NodeId;
-    use sepika_core::model::NodalLoad;
     let mut app = seismic_app_without_stories();
-    app.core.model.load_cases[2].nodal.push(NodalLoad::manual(
-        NodeId(2),
-        [1000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-    ));
     app.core.model.stories = explicit_story_inputs(&[0.0, 3500.0]);
     app.generate_stories_action();
     app.run_static_target(StaticTarget::Case(LoadCaseId(2)));
@@ -7011,6 +7079,7 @@ fn test_secondary_beam_subdivided_slab_dl_cmq_and_solve() {
             display_local_axis: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             id: sepika_core::ids::SecondaryMemberId(0),
             kind: SecondaryMemberKind::Beam,
             ends: sepika_core::model::SecondaryMemberEnds::Supported([
@@ -9082,6 +9151,7 @@ fn dummy_static_once() -> sepika_solver::statics::linear::StaticOnce {
     sepika_solver::statics::linear::StaticOnce {
         story_shears: None,
         story_rigidity: Vec::new(),
+        wall_shares: Vec::new(),
         disp: vec![],
         member_forces: vec![],
         panel_moments: vec![],
@@ -9650,19 +9720,15 @@ fn test_hydrate_saved_vibration_views_fills_graph_data() {
 
 #[test]
 fn preparation_seismic_invalid_coefficient_is_not_a_zero_result() {
-    use sepika_core::model::{LoadCombination, LoadSource, NodalLoad};
+    use sepika_core::model::{LoadCombination, NodalLoad};
 
     let mut app = App::default();
     app.load_model(crate::sample::portal_frame());
     app.generate_stories_action();
     let ex = app.seismic_case_id(SeismicDir::X).unwrap();
     let ey = app.seismic_case_id(SeismicDir::Y).unwrap();
-    app.core.model.load_cases[ex.index()]
-        .nodal
-        .push(NodalLoad::manual(
-            NodeId(2),
-            [100.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-        ));
+    let manual = NodalLoad::manual(NodeId(2), [100.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    app.core.model.load_cases[0].nodal.push(manual.clone());
     app.core.model.combinations = vec![LoadCombination {
         name: "EX依存".into(),
         terms: vec![(ex, 1.0)],
@@ -9678,10 +9744,7 @@ fn preparation_seismic_invalid_coefficient_is_not_a_zero_result() {
     assert!(prep.seismic.is_none());
     assert!(prep.seismic_note.as_ref().unwrap().contains("C0"));
     for (id, dir) in [(ex, SeismicDir::X), (ey, SeismicDir::Y)] {
-        assert!(app.core.model.load_cases[id.index()]
-            .nodal
-            .iter()
-            .all(|load| load.source == LoadSource::Manual));
+        assert!(app.core.model.load_cases[id.index()].nodal.is_empty());
         assert!(app
             .core
             .scoped
@@ -9691,6 +9754,7 @@ fn preparation_seismic_invalid_coefficient_is_not_a_zero_result() {
             .seismic(dir)
             .is_none());
     }
+    assert!(app.core.model.load_cases[0].nodal.contains(&manual));
     assert!(app.core.scoped.results.as_ref().unwrap().combos.is_empty());
     app.run_combination(0);
     assert!(app
@@ -9948,7 +10012,6 @@ fn load_state_gui_contract_model() -> sepika_core::model::Model {
             lb_direct: None,
             lateral_brace_count: None,
             column_lateral_buckling_end_supports: None,
-            c_direct: None,
         });
     model.load_cases = [
         (K::Dead, 100.0),
@@ -10361,16 +10424,14 @@ fn high_density_steel_gui_preparation_sync_rejects_and_undo_recovers() {
         app.load_model(model);
         app.run_preparation();
         assert!(app.core.scoped.last_error.is_none());
-        for name in [DL_CASE_NAME, EX_CASE_NAME, EY_CASE_NAME] {
-            app.core
-                .model
-                .load_cases
-                .iter_mut()
-                .find(|case| case.name == name)
-                .unwrap()
-                .nodal
-                .push(sepika_core::model::NodalLoad::manual(NodeId(2), [1.0; 6]));
-        }
+        app.core
+            .model
+            .load_cases
+            .iter_mut()
+            .find(|case| case.name == DL_CASE_NAME)
+            .unwrap()
+            .nodal
+            .push(sepika_core::model::NodalLoad::manual(NodeId(2), [1.0; 6]));
         let manual_before: Vec<_> = app
             .core
             .model

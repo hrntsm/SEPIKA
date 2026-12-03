@@ -246,6 +246,32 @@ pub enum LoadCaseOrigin {
 }
 
 impl LoadCase {
+    /// EX/EY は Ai 分布から自動生成される水平節点荷重の専用ケース。
+    pub fn validate_standard_seismic_loads(&self) -> Result<(), String> {
+        let Some(axis) = standard_seismic_case_axis(&self.name) else {
+            return Ok(());
+        };
+        if (self.kind != LoadCaseKind::Seismic && !self.nodal.is_empty())
+            || !self.member.is_empty()
+            || self.nodal.iter().any(|load| {
+                load.source != LoadSource::Auto
+                    || !load.values[axis].is_finite()
+                    || load.values[axis] < 0.0
+                    || load
+                        .values
+                        .iter()
+                        .enumerate()
+                        .any(|(d, &v)| d != axis && v != 0.0)
+            })
+        {
+            return Err(format!(
+                "荷重ケース「{}」は Ai 地震力の自動生成専用です。手入力荷重は別のケースへ移してください。",
+                self.name
+            ));
+        }
+        Ok(())
+    }
+
     /// 明示種別を初回だけ保存し、生成に用いる種別へ更新する。
     pub fn apply_generated_kind(&mut self, kind: LoadCaseKind) {
         if self.origin == LoadCaseOrigin::Explicit && self.kind != kind {
@@ -337,6 +363,15 @@ pub const EX_CASE_NAME: &str = "EX";
 
 /// 地震荷重（Y 方向・Ai 分布）の標準荷重ケース名。[`EX_CASE_NAME`] の Y 方向版。
 pub const EY_CASE_NAME: &str = "EY";
+
+/// 標準地震ケース名に対応する全体水平軸（X=0、Y=1）。
+pub fn standard_seismic_case_axis(name: &str) -> Option<usize> {
+    match name {
+        EX_CASE_NAME => Some(0),
+        EY_CASE_NAME => Some(1),
+        _ => None,
+    }
+}
 
 /// 新規モデルにデフォルトで用意する標準荷重ケース一式
 /// （DL・LL(架構用)・LL(地震用)・EX・EY。内容は空で、解析実行前の

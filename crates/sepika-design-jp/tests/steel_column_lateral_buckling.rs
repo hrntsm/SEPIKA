@@ -32,29 +32,26 @@ fn checks(model: &Model, mz_nmm: f64) -> Result<Vec<CheckOutcome>, String> {
 }
 
 #[test]
-fn static_h_column_span_uses_its_verified_distribution_even_with_direct_c() {
-    for c_direct in [None, Some(2.3)] {
-        let mut model = input::column(0.0, true);
-        model.steel_design_attrs[0].c_direct = c_direct;
-        let outcomes = checks(&model, 215e6).unwrap();
-        assert_eq!(outcomes.len(), 3);
-        for outcome in outcomes {
-            let CheckOutcome::Checked(result) = outcome else {
-                panic!("{outcome:?}");
-            };
-            let bending = result
-                .components
-                .iter()
-                .find(|component| component.kind == CheckKind::AxialBending)
-                .unwrap();
-            assert!(
-                result.detail.contains("横座屈長さ lb=3000 mm"),
-                "{result:?}"
-            );
-            assert!(bending.detail.contains("fbX=192.3854 N/mm²"), "{bending:?}");
-            assert!((bending.ratio - 0.973_267_776).abs() < 1e-8, "{bending:?}");
-            assert!(result.ok());
-        }
+fn static_h_column_span_uses_its_verified_distribution() {
+    let model = input::column(0.0, true);
+    let outcomes = checks(&model, 215e6).unwrap();
+    assert_eq!(outcomes.len(), 3);
+    for outcome in outcomes {
+        let CheckOutcome::Checked(result) = outcome else {
+            panic!("{outcome:?}");
+        };
+        let bending = result
+            .components
+            .iter()
+            .find(|component| component.kind == CheckKind::AxialBending)
+            .unwrap();
+        assert!(
+            result.detail.contains("横座屈長さ lb=3000 mm"),
+            "{result:?}"
+        );
+        assert!(bending.detail.contains("fbX=192.3854 N/mm²"), "{bending:?}");
+        assert!((bending.ratio - 0.973_267_776).abs() < 1e-8, "{bending:?}");
+        assert!(result.ok());
     }
 }
 

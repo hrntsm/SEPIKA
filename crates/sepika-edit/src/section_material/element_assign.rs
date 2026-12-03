@@ -227,3 +227,59 @@ impl EditCommand for SetMemberRcBeamReference {
         "RC梁基準変更"
     }
 }
+
+/// 矩形RC大梁の長期せん断ひび割れを許容する指定を変更する。
+pub struct SetMemberRcBeamLongShearCracking {
+    elem: ElemId,
+    allow: bool,
+    insertion_index: Option<usize>,
+}
+
+impl SetMemberRcBeamLongShearCracking {
+    pub fn new(elem: ElemId, allow: bool) -> Self {
+        Self {
+            elem,
+            allow,
+            insertion_index: None,
+        }
+    }
+}
+
+impl EditCommand for SetMemberRcBeamLongShearCracking {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        if model.element(self.elem).is_none()
+            || self.allow
+                && self.insertion_index.is_none()
+                && !model.can_set_rc_beam_long_shear_cracking(self.elem)
+        {
+            return Box::new(Noop);
+        }
+        let entries = &mut model.rc_beam_long_shear_cracking;
+        let old_position = entries.iter().position(|attr| attr.elem == self.elem);
+        match (self.allow, old_position) {
+            (true, None) => {
+                let position = self
+                    .insertion_index
+                    .unwrap_or(entries.len())
+                    .min(entries.len());
+                entries.insert(
+                    position,
+                    sepika_core::model::RcBeamLongShearCracking { elem: self.elem },
+                );
+            }
+            (false, Some(position)) => {
+                entries.remove(position);
+            }
+            _ => return Box::new(Noop),
+        }
+        Box::new(Self {
+            elem: self.elem,
+            allow: old_position.is_some(),
+            insertion_index: old_position,
+        })
+    }
+
+    fn label(&self) -> &str {
+        "RC梁の長期せん断ひび割れ許容を変更"
+    }
+}

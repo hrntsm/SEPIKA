@@ -151,52 +151,41 @@ fn checks_that_do_not_use_j_accept_unresolved_j() {
 }
 
 #[test]
-fn asd2019_requires_j_only_above_the_resolved_buckling_length_threshold() {
+fn asd2019_requires_j_for_valid_girder_spans_and_columns_above_the_threshold() {
     for kind in [MemberKind::Girder, MemberKind::Column] {
-        for route in 0..if kind == MemberKind::Girder { 3 } else { 1 } {
-            for lb_mm in [0.0, 5e-10, 1e-9, 2e-9] {
-                if kind == MemberKind::Column && lb_mm == 0.0 {
-                    continue;
-                }
-                let mut ctx = context(kind);
-                match route {
-                    0 if kind == MemberKind::Column => {
-                        ctx.column_lateral_buckling_length = Some(Ok(lb_mm))
-                    }
-                    0 => ctx.length = lb_mm,
-                    1 => ctx.lb = Some(lb_mm),
-                    _ => {
-                        ctx.steel_attr = Some(sepika_core::model::SteelDesignAttr {
-                            elem: sepika_core::ids::ElemId(0),
-                            lb_direct: Some((lb_mm, lb_mm, lb_mm)),
-                            lateral_brace_count: None,
-                            column_lateral_buckling_end_supports: None,
-                            lk_y_direct: None,
-                            lk_z_direct: None,
-                            c_direct: None,
-                        });
-                    }
-                }
-                let mut section = test_support::h_section(400.0, 200.0, 8.0, 13.0);
-                let expected = checked(&section, &ctx);
-                for (basis, cache_mm4, reason_fragment) in [
-                    (PropertyBasis::PendingShape, 1e12, "未算定"),
-                    (PropertyBasis::Supplied, f64::NAN, "有限な非負値"),
-                    (PropertyBasis::Supplied, -1.0, "有限な非負値"),
-                ] {
-                    section.property_basis.j = basis;
-                    section.j = cache_mm4;
-                    let outcome =
-                        SteelDesign.check(&forces(), &section, &test_support::mat("SN400B"), &ctx);
-                    if lb_mm <= 1e-9 {
-                        assert_same_result(&outcome.unwrap_checked(), &expected);
-                    } else {
-                        assert!(
-                            matches!(outcome, CheckOutcome::Skipped { reason }
-                                if reason.contains(reason_fragment)),
-                            "{kind:?}, route={route}, lb={lb_mm}"
-                        );
-                    }
+        for lb_mm in [5e-10, 1e-9, 2e-9] {
+            let mut ctx = context(kind);
+            if kind == MemberKind::Column {
+                ctx.column_lateral_buckling_length = Some(Ok(lb_mm));
+            } else {
+                ctx.lb = Some(lb_mm);
+            }
+            let mut section = test_support::h_section(400.0, 200.0, 8.0, 13.0);
+            if kind == MemberKind::Girder && lb_mm <= 1e-9 {
+                assert!(matches!(
+                    SteelDesign.check(&forces(), &section, &test_support::mat("SN400B"), &ctx),
+                    CheckOutcome::Skipped { reason } if reason.contains("有限な正値")
+                ));
+                continue;
+            }
+            let expected = checked(&section, &ctx);
+            for (basis, cache_mm4, reason_fragment) in [
+                (PropertyBasis::PendingShape, 1e12, "未算定"),
+                (PropertyBasis::Supplied, f64::NAN, "有限な非負値"),
+                (PropertyBasis::Supplied, -1.0, "有限な非負値"),
+            ] {
+                section.property_basis.j = basis;
+                section.j = cache_mm4;
+                let outcome =
+                    SteelDesign.check(&forces(), &section, &test_support::mat("SN400B"), &ctx);
+                if lb_mm <= 1e-9 {
+                    assert_same_result(&outcome.unwrap_checked(), &expected);
+                } else {
+                    assert!(
+                        matches!(outcome, CheckOutcome::Skipped { reason }
+                            if reason.contains(reason_fragment)),
+                        "{kind:?}, lb={lb_mm}"
+                    );
                 }
             }
         }

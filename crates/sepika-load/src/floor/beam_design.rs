@@ -1102,6 +1102,7 @@ mod tests {
             id: sepika_core::ids::SecondaryMemberId(4),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             kind: SecondaryMemberKind::Beam,
             ends: sepika_core::model::SecondaryMemberEnds::Supported([
                 sepika_core::model::SecondaryMemberAnchor {
@@ -1506,6 +1507,7 @@ mod tests {
                 id: sepika_core::ids::SecondaryMemberId(6),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 gravity_end_shares: None,
+                lateral_bracing_exclusions: None,
                 kind: SecondaryMemberKind::Beam,
                 ends: sepika_core::model::SecondaryMemberEnds::Detached([
                     [2005.0, 0.0, 0.0],
@@ -1622,6 +1624,7 @@ mod tests {
                 id: sepika_core::ids::SecondaryMemberId(8),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 gravity_end_shares: None,
+                lateral_bracing_exclusions: None,
                 kind: SecondaryMemberKind::Beam,
                 ends: sepika_core::model::SecondaryMemberEnds::Detached([
                     [0.0, 5.0, 0.0],
@@ -1708,6 +1711,7 @@ mod tests {
             id: sepika_core::ids::SecondaryMemberId(10),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             kind: SecondaryMemberKind::Beam,
             ends: sepika_core::model::SecondaryMemberEnds::Detached([
                 [8000.0, 0.0, 0.0],

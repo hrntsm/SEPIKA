@@ -1,10 +1,10 @@
 # 等間隔の中間横補剛を指定したH形鋼梁は区間ごとに最大曲げを照査する
 
-- Status: partially superseded by ADR-0182（通常断面検定の需要位置のみ）
+- Status: partially superseded by ADR-0182（通常断面検定の需要位置） and ADR-0211（鋼大梁の横補剛区間の入力）
 - Date: 2026-11-26
 - Related: [#1897](https://github.com/hrntsm/SEPIKA/issues/1897)、[ADR 0158](0158-grouped-steel-girder-lateral-buckling.md)
 
-通常断面検定の需要位置は [ADR 0182](0182-normal-design-check-sections.md) に置き換えた。補剛区間から許容値を求める判断は維持する。
+通常断面検定の需要位置は [ADR 0182](0182-normal-design-check-sections.md) に置き換えた。鋼大梁の補剛区間の設定は [ADR 0211](0211-derive-girder-bracing-positions-from-secondary-beams.md) に置き換えた。補剛区間の曲げ分布から許容値を求める判断は維持する。
 
 ## Context
 

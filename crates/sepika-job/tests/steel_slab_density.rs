@@ -119,20 +119,24 @@ fn steel_slab_preparation_invalidates_old_auto_preserves_manual_and_recovers() {
     let settings = Default::default();
     prepare_model(&mut model, &settings, None, true).unwrap();
     assert!(weights_are_current(&model, settings.mass_method));
-    for name in [DL_CASE_NAME, EX_CASE_NAME, EY_CASE_NAME] {
-        let case = model
-            .load_cases
-            .iter_mut()
-            .find(|c| c.name == name)
-            .unwrap();
-        case.nodal.push(NodalLoad::manual(NodeId(2), [1.0; 6]));
-    }
+    let manual = NodalLoad::manual(NodeId(2), [1.0; 6]);
+    model
+        .load_cases
+        .iter_mut()
+        .find(|c| c.name == DL_CASE_NAME)
+        .unwrap()
+        .nodal
+        .push(manual.clone());
     model.materials[1].density = 85e-6 / 9806.65;
     assert!(prepare_model(&mut model, &settings, None, false).is_err());
     assert!(!weights_are_current(&model, settings.mass_method));
     for name in [DL_CASE_NAME, EX_CASE_NAME, EY_CASE_NAME] {
         let case = model.load_cases.iter().find(|c| c.name == name).unwrap();
-        assert_eq!(case.nodal, vec![NodalLoad::manual(NodeId(2), [1.0; 6])]);
+        if name == DL_CASE_NAME {
+            assert_eq!(case.nodal.as_slice(), std::slice::from_ref(&manual));
+        } else {
+            assert!(case.nodal.is_empty());
+        }
         assert!(case.member.iter().all(|l| l.source != LoadSource::Auto));
     }
     model.materials[1].density = 7.85e-9;

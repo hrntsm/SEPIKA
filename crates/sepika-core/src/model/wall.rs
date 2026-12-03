@@ -139,10 +139,10 @@ impl WallAttr {
 #[serde(deny_unknown_fields)]
 pub struct SteelDesignAttr {
     pub elem: ElemId,
-    /// 横座屈長さの直接入力 (始端, 中央, 終端) `[mm]`（None=自動）
+    /// 横座屈長さの直接入力 (始端, 中央, 終端) `[mm]`。鋼大梁の検定では使用しない。
     #[serde(default)]
     pub lb_direct: Option<(f64, f64, f64)>,
-    /// 等間隔横補剛の本数（lb 自動計算: lb = L/(n+1)）
+    /// 等間隔横補剛の本数。鋼大梁の検定では使用しない。
     #[serde(default)]
     pub lateral_brace_count: Option<u32>,
     /// 強軸まわり座屈長さの直接入力 lk_y `[mm]`（正の有限値。None は未指定）
@@ -151,10 +151,6 @@ pub struct SteelDesignAttr {
     /// 弱軸まわり座屈長さの直接入力 lk_z `[mm]`（正の有限値。None は未指定）
     #[serde(default)]
     pub lk_z_direct: Option<f64>,
-    /// 横座屈修正係数 C の直接入力（None=自動算定）。
-    /// 入力がある場合は自動算定（M2/M1 比・上限 2.3）を行わず入力値を採用する。
-    #[serde(default)]
-    pub c_direct: Option<f64>,
     /// 一般H形鋼柱の両実材端支持と中間横補剛なしを確認したときの入力条件。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column_lateral_buckling_end_supports: Option<super::ColumnEndSupports>,
@@ -168,7 +164,6 @@ impl SteelDesignAttr {
             && self.column_lateral_buckling_end_supports.is_none()
             && self.lk_y_direct.is_none()
             && self.lk_z_direct.is_none()
-            && self.c_direct.is_none()
     }
 }
 

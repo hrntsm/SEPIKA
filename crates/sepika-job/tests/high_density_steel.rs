@@ -22,8 +22,10 @@ fn high_density_rejects_real_preparation_and_old_dl_seismic_then_recovers() {
             case.nodal.iter().any(|l| l.source == LoadSource::Auto)
                 || case.member.iter().any(|l| l.source == LoadSource::Auto)
         );
-        case.nodal
-            .push(NodalLoad::manual(sepika_core::ids::NodeId(2), [1.0; 6]));
+        if name == DL_CASE_NAME {
+            case.nodal
+                .push(NodalLoad::manual(sepika_core::ids::NodeId(2), [1.0; 6]));
+        }
     }
     let manual_before: Vec<_> = model
         .load_cases

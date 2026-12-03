@@ -11,6 +11,20 @@ use super::config::{AiMode, SeismicCfg, SeismicDir};
 use super::Analysis;
 use crate::statics::linear::StaticOnce;
 
+/// 標準 EX/EY は各床レベルの Ai 分布を採用する。
+pub fn validate_standard_seismic_diaphragms(model: &Model) -> Result<(), SolveError> {
+    if model.stories.iter().any(|story| {
+        model
+            .diaphragms_of(story.id)
+            .any(|diaphragm| diaphragm.ci_override.is_some())
+    }) {
+        return Err(SolveError::InvalidInput(
+            "標準 EX/EY に副剛床の Ci 直接指定は適用できません。Ai を求める床レベルを個別の階として定義し、Ci 直接指定を解除してください。".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// 建物の基部レベル（elevation の基準 0）を求める。
 pub fn base_elevation(model: &Model) -> f64 {
     model.base_elevation()
@@ -230,9 +244,9 @@ impl Analysis<'_> {
 
     /// 地震静的解析（設定指定版）。Z・地盤種別・C0 を UI から与える。
     pub fn seismic_static_with(&self, cfg: SeismicCfg) -> Result<StaticOnce, SolveError> {
+        validate_standard_seismic_diaphragms(self.model)?;
         let lc = self.build_seismic_load_case(cfg)?;
-
-        self.solve_and_recover(&lc)
+        self.solve_standard_seismic(cfg.dir, lc)
     }
 
     /// 地震荷重ケース構築に用いる設計用固有周期 T `[s]` を算定する。
@@ -301,8 +315,21 @@ impl Analysis<'_> {
         cfg: SeismicCfg,
         t: f64,
     ) -> Result<StaticOnce, SolveError> {
+        validate_standard_seismic_diaphragms(self.model)?;
         let lc = self.build_seismic_load_case_with_period(cfg, t)?;
+        self.solve_standard_seismic(cfg.dir, lc)
+    }
 
+    fn solve_standard_seismic(
+        &self,
+        dir: SeismicDir,
+        mut lc: sepika_core::model::LoadCase,
+    ) -> Result<StaticOnce, SolveError> {
+        lc.name = match dir {
+            SeismicDir::X => sepika_core::model::EX_CASE_NAME,
+            SeismicDir::Y => sepika_core::model::EY_CASE_NAME,
+        }
+        .into();
         self.solve_and_recover(&lc)
     }
 }

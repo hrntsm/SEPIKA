@@ -211,11 +211,19 @@ fn h_girder_web_failure_and_incomplete_weak_shear_survive_report_and_save() {
     std::fs::remove_file(path).unwrap();
     for run in [&app, &reopened] {
         let rows = &run.current_design_results().unwrap().member_checks[0].positions;
-        let (pairs, remainder) = rows.as_chunks::<2>();
+        let free_tip = |row: &&crate::app::PositionCheck| {
+            matches!(&row.outcome, CheckOutcome::Skipped { reason }
+                if reason.contains("j端に柱・梁との接合または横移動・ねじれの拘束を確認できません"))
+        };
+        let (end_support_diagnostics, section_checks): (Vec<_>, Vec<_>) =
+            rows.iter().partition(free_tip);
+        assert_eq!(end_support_diagnostics.len(), 1, "{rows:?}");
+        let (pairs, remainder) = section_checks.as_chunks::<2>();
         assert_eq!(pairs.len(), 3, "{rows:?}");
-        assert!(remainder.is_empty());
-        for [failure, incomplete] in pairs {
-            assert_eq!(failure.xi, incomplete.xi);
+        assert!(remainder.is_empty(), "{rows:?}");
+        for (xi, [failure, incomplete]) in [0.0, 0.5, 1.0].into_iter().zip(pairs) {
+            assert_eq!(failure.xi, xi);
+            assert_eq!(incomplete.xi, xi);
             assert!(
                 matches!(&failure.outcome, CheckOutcome::Checked(r) if r.components.iter().any(|c| c.kind == sepika_design_jp::CheckKind::Shear && c.ratio > 1.0))
             );
@@ -503,7 +511,6 @@ fn h_column_combination_report_keeps_confirmed_axial_bending_ng_and_reason() {
             lateral_brace_count: None,
             lk_y_direct: Some(3600.0),
             lk_z_direct: Some(3000.0),
-            c_direct: None,
             column_lateral_buckling_end_supports: None,
         });
     assert!(app.load_model(model));

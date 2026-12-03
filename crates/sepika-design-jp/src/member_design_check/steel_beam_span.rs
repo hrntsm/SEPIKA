@@ -1,43 +1,78 @@
-use sepika_core::model::{ElementData, Section};
+use std::collections::HashMap;
+
+use sepika_core::adjacency::NodeAdjacency;
+use sepika_core::dof::Dof;
+use sepika_core::geom::vec3::{cross, local_frame_axes};
+use sepika_core::ids::ElemId;
+use sepika_core::model::{ElementData, Model, SecondaryMemberKind, Section, SupportMemberId};
 use sepika_core::structure_kind::StructureKind;
 use sepika_element::frame::beam::MemberForces;
-use sepika_element::frame::member_load::FrameStrongBendingPeak;
+use sepika_element::frame::member_load::FrameStrongBendingSpan;
 use sepika_solver::common::member_response::{ConfirmedMemberResponse, StaticMemberLoads};
 
-use crate::steel::{beam_lateral_buckling_length, SteelBeamMomentDiagram};
-use crate::{DesignCtx, MemberKind};
+use crate::steel::SteelBeamMomentDiagram;
+use crate::MemberKind;
 
 pub(super) fn requires_bending_span(
     sec: &Section,
     structure: StructureKind,
-    ctx: &DesignCtx,
+    kind: MemberKind,
 ) -> bool {
     structure == StructureKind::S
-        && ctx.kind == MemberKind::Girder
+        && kind == MemberKind::Girder
         && crate::steel::requires_h_section_verification(sec)
-        && (has_equal_brace_count(ctx) || has_positive_buckling_length(ctx))
 }
 
-fn has_equal_brace_count(ctx: &DesignCtx) -> bool {
-    ctx.steel_attr.as_ref().is_some_and(|attr| {
-        attr.lb_direct.is_none() && attr.lateral_brace_count.is_some_and(|n| n > 0)
-    })
+pub(super) fn bracing_positions(model: &Model) -> HashMap<ElemId, Vec<f64>> {
+    let mut by_girder = HashMap::<_, Vec<_>>::new();
+    for beam in model
+        .beams()
+        .filter(|beam| beam.kind == SecondaryMemberKind::Beam)
+    {
+        let excluded = beam.lateral_bracing_exclusions.unwrap_or_default();
+        for (anchor, excluded) in beam.ends.anchors().iter().zip(excluded) {
+            let SupportMemberId::Primary(girder) = anchor.support else {
+                continue;
+            };
+            if !excluded {
+                by_girder.entry(girder).or_default().push(anchor.position);
+            }
+        }
+    }
+    by_girder
 }
 
-fn has_positive_buckling_length(ctx: &DesignCtx) -> bool {
-    [0.0, 0.5, 1.0]
-        .into_iter()
-        .any(|pos| beam_lateral_buckling_length(ctx, pos).0 > 0.0)
-}
-
-pub(super) fn has_middle_bracing(ctx: &DesignCtx) -> bool {
-    ctx.steel_attr
-        .as_ref()
-        .is_some_and(|attr| attr.lateral_brace_count.is_some_and(|n| n > 0))
-        || [0.0, 0.5, 1.0].into_iter().any(|pos| {
-            let (lb, partial) = beam_lateral_buckling_length(ctx, pos);
-            lb > 0.0 && partial
-        })
+fn end_supports_exist(
+    model: &Model,
+    adjacent: &NodeAdjacency,
+    elem: &ElementData,
+) -> Result<(), String> {
+    let [i, j] = model
+        .primary_frame_axis_end_positions(elem)?
+        .ok_or("鋼大梁の実材軸を確認できません")?;
+    let [axis, _, lateral] = local_frame_axes(i, j, elem.local_axis.ref_vector)?;
+    let translations = [Dof::Ux, Dof::Uy, Dof::Uz];
+    let rotations = [Dof::Rx, Dof::Ry, Dof::Rz];
+    for (side, &node) in elem.nodes.iter().enumerate() {
+        let frame_joint = adjacent
+            .elements_at(model, node)
+            .any(|other| other.id != elem.id);
+        let restraint = model.node(node).is_some_and(|node| {
+            let offset_lever = cross(elem.end_offsets_mm[side], lateral);
+            (0..3).all(|d| {
+                (lateral[d] == 0.0 || node.restraint.is_fixed(translations[d]))
+                    && (axis[d] == 0.0 && offset_lever[d] == 0.0
+                        || node.restraint.is_fixed(rotations[d]))
+            })
+        });
+        if !frame_joint && !restraint {
+            let side = ["i端", "j端"][side];
+            return Err(format!(
+                "鋼大梁の{side}に柱・梁との接合または横移動・ねじれの拘束を確認できません"
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(super) enum BendingInput<'a> {
@@ -47,95 +82,60 @@ pub(super) enum BendingInput<'a> {
 
 pub(super) fn bending_span(
     input: BendingInput<'_>,
+    model: &Model,
+    adjacent: &NodeAdjacency,
     elem: &ElementData,
-    ctx: &DesignCtx,
-) -> Result<RecoveredBending, String> {
-    let count = ctx
-        .steel_attr
-        .as_ref()
-        .and_then(|a| a.lateral_brace_count)
-        .unwrap_or(0);
-    if count == 0
-        && [0.0, 0.5, 1.0].into_iter().any(|pos| {
-            let (lb, partial) = beam_lateral_buckling_length(ctx, pos);
-            partial || !lb.is_finite() || (lb - ctx.length).abs() > 1e-9
-        })
-        || count > 0
-            && ctx
-                .steel_attr
-                .as_ref()
-                .is_some_and(|a| a.lb_direct.is_some())
-    {
-        return Err("指定した横座屈長さから補剛端の位置を確認できません".into());
+    positions: &[f64],
+    length_mm: f64,
+) -> Result<Vec<SteelBeamInterval>, String> {
+    end_supports_exist(model, adjacent, elem)?;
+    if !length_mm.is_finite() || length_mm <= 1e-9 {
+        return Err("鋼大梁の実材軸長が有限な正値でありません".into());
     }
-    let [Some(face_i_mm), Some(face_j_mm)] = [elem.rigid_zone.face_i, elem.rigid_zone.face_j]
-    else {
-        return Err("鋼梁の両端の材端フェース位置が未確認です".into());
-    };
-    let end_mm = ctx.length - face_j_mm;
-    if !face_i_mm.is_finite()
-        || !face_j_mm.is_finite()
-        || face_i_mm < 0.0
-        || face_j_mm < 0.0
-        || face_i_mm >= end_mm
-    {
-        return Err("鋼梁の材端フェース間に正の区間を確認できません".into());
-    }
-    let demand = [face_i_mm, end_mm];
-    if count == 0 {
-        let span = match input {
-            BendingInput::Confirmed(response) => {
-                response.strong_bending_span([0.0, ctx.length], demand)
-            }
-            BendingInput::Saved(loads, forces) => {
-                loads.recover_strong_bending_span(elem, ctx.length, demand, forces)
-            }
-        }?;
-        return Ok(RecoveredBending::Single {
-            diagram: beam_diagram(&span),
-            cuts: span.demand_peaks,
-        });
-    }
-    if count > 10_000 {
-        return Err("等間隔横補剛本数が通常検定の上限（10,000）を超えています".into());
-    }
-    let sections = f64::from(count) + 1.0;
-    let length_mm = ctx.length / sections;
-    if length_mm <= 1e-9 || !(face_i_mm < length_mm && end_mm > ctx.length - length_mm) {
-        return Err("材端フェース間で各等間隔補剛区間の正の検定範囲を確認できません".into());
-    }
-    let boundaries = (0..=u64::from(count) + 1)
-        .map(|index| ctx.length * (index as f64 / sections))
-        .collect::<Vec<_>>();
-    let spans = match input {
-        BendingInput::Confirmed(response) => response.strong_bending_intervals(&boundaries, demand),
-        BendingInput::Saved(loads, forces) => {
-            loads.recover_strong_bending_intervals(elem, &boundaries, demand, forces)
+    let mut boundaries = vec![0.0, length_mm];
+    for &position in positions {
+        if !(0.0..=1.0).contains(&position) {
+            return Err("小梁の取付き位置を鋼大梁の実材軸上に確認できません".into());
         }
-    }?;
-    Ok(RecoveredBending::Multiple(
-        spans
-            .into_iter()
-            .zip(boundaries.windows(2))
-            .map(|(span, bounds)| SteelBeamInterval {
-                bounds_mm: [bounds[0], bounds[1]],
-                bounds_xi: [bounds[0] / ctx.length, bounds[1] / ctx.length],
-                length_mm,
-                diagram: beam_diagram(&span),
-                boundary_cuts: span
-                    .demand_peaks
-                    .into_iter()
-                    .filter(|cut| cut.x_mm == bounds[0] || cut.x_mm == bounds[1])
-                    .collect(),
-            })
-            .collect(),
-    ))
+        if position > 0.0 && position < 1.0 {
+            boundaries.push(position * length_mm);
+        }
+    }
+    boundaries.sort_by(f64::total_cmp);
+    boundaries.dedup();
+    if boundaries.windows(2).any(|w| w[1] - w[0] <= 1e-9) {
+        return Err("鋼大梁の隣接する補剛位置を正の長さの区間として区別できません".into());
+    }
+    let full_axis = [0.0, length_mm];
+    let spans = match (input, boundaries.len()) {
+        (BendingInput::Confirmed(response), 2) => {
+            vec![response.strong_bending_span(full_axis, full_axis)?]
+        }
+        (BendingInput::Saved(loads, forces), 2) => {
+            vec![loads.recover_strong_bending_span(elem, length_mm, full_axis, forces)?]
+        }
+        (BendingInput::Confirmed(response), _) => {
+            response.strong_bending_intervals(&boundaries, full_axis)?
+        }
+        (BendingInput::Saved(loads, forces), _) => {
+            loads.recover_strong_bending_intervals(elem, &boundaries, full_axis, forces)?
+        }
+    };
+    Ok(spans
+        .into_iter()
+        .zip(boundaries.windows(2))
+        .map(|(span, bounds)| SteelBeamInterval {
+            bounds_mm: [bounds[0], bounds[1]],
+            diagram: beam_diagram(&span),
+            issue: span.unverified_distribution,
+        })
+        .collect())
 }
 
-fn beam_diagram(
-    span: &sepika_element::frame::member_load::FrameStrongBendingSpan,
-) -> SteelBeamMomentDiagram {
-    if span.interior_maximum {
+fn beam_diagram(span: &FrameStrongBendingSpan) -> SteelBeamMomentDiagram {
+    if span.unverified_distribution.is_some() {
+        SteelBeamMomentDiagram::Unverified
+    } else if span.interior_maximum {
         SteelBeamMomentDiagram::InteriorMaximum
     } else if span.monotonic {
         SteelBeamMomentDiagram::Monotonic(span.end_moments_nmm)
@@ -144,18 +144,8 @@ fn beam_diagram(
     }
 }
 
-pub(super) enum RecoveredBending {
-    Single {
-        diagram: SteelBeamMomentDiagram,
-        cuts: Vec<FrameStrongBendingPeak>,
-    },
-    Multiple(Vec<SteelBeamInterval>),
-}
-
 pub(super) struct SteelBeamInterval {
     pub bounds_mm: [f64; 2],
-    pub bounds_xi: [f64; 2],
-    pub length_mm: f64,
     pub diagram: SteelBeamMomentDiagram,
-    pub boundary_cuts: Vec<FrameStrongBendingPeak>,
+    pub issue: Option<&'static str>,
 }

@@ -227,11 +227,11 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0157](0157-rc-shear-damage-control-demand.md) | partially superseded by ADR-0180（時刻歴の断面検定のみ廃止） | RC梁・柱の損傷制御では長期・水平の合算応答を用いる |
 | [0158](0158-grouped-steel-girder-lateral-buckling.md) | superseded by ADR-0184 | 一本部材の鋼梁横座屈は明示した単一補剛区間全体で照合する |
 | [0159](0159-rc-beam-round-bar-primary-bond-hold.md) | partially superseded by ADR-0180（時刻歴の断面検定のみ廃止） | 丸鋼主筋を使うRC梁の一次付着は未算定とする |
-| [0160](0160-steel-beam-intermediate-bracing.md) | partially superseded by ADR-0182（通常断面検定の需要位置のみ） | 等間隔の中間横補剛を指定したH形鋼梁は区間ごとに最大曲げを照査する |
+| [0160](0160-steel-beam-intermediate-bracing.md) | partially superseded by ADR-0182（通常断面検定の需要位置） and ADR-0211（鋼大梁の横補剛区間の入力） | 等間隔の中間横補剛を指定したH形鋼梁は区間ごとに最大曲げを照査する |
 | [0161](0161-rc-grouped-beam-qd1.md) | superseded by ADR-0184 | 一本部材のRC矩形梁は物理スパン全体の釣合いでQD1を求める |
 | [0162](0162-rc-beam-qd1-slab-reinforcement-source.md) | accepted | RC梁のQD1に用いるスラブ筋は床版の実配筋から判定する |
 | [0163](0163-rc-beam-qd1-support-path.md) | accepted | RC梁のQD1の算定条件に接続先の支持経路を含めない |
-| [0164](0164-rc-beam-qd1-eccentric-material-end.md) | partially superseded by ADR-0180（時刻歴の断面検定のみ廃止） | 偏心で実柱面を取れないRC梁端は実材端で検定する |
+| [0164](0164-rc-beam-qd1-eccentric-material-end.md) | partially superseded by ADR-0180（時刻歴の断面検定） and ADR-0214（Q0の支点） | 偏心で実柱面を取れないRC梁端は実材端で検定する |
 | [0165](0165-rc-column-qd1-girder-bending-axis.md) | partially superseded by ADR-0180（時刻歴の断面検定のみ廃止） | RC柱QD1の片端梁降伏は検討曲げ軸に対応する場合に採用する |
 | [0166](0166-symmetric-column-time-history-lateral-buckling.md) | superseded by ADR-0180 | 上下対称H形鋼柱の時刻歴横座屈を同時刻・補剛区間で照査する |
 | [0167](0167-rc-physical-beam-ultimate-shear.md) | partially superseded by ADR-0184（複数要素の合成を廃止） | RC梁の終局せん断は採用ステップの一本部材全体の内力から求める |
@@ -267,8 +267,17 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0201](0201-rc-beam-zero-axial-force-for-shear.md) | accepted | 荷重と支持条件で確認したRC梁の軸力ゼロをせん断耐力評価に使う |
 | [0202](0202-newrc-source-applicability.md) | accepted | NewRC は原典で適用条件を確認できる範囲に限る |
 | [0203](0203-rc-wall-opening-elastic-section.md) | accepted | RC耐震壁の軸・面内曲げ剛性は開口を控除せずに評価する |
-| [0205](0205-rc-beam-short-term-shear-corresponding-actions.md) | accepted | RC梁の短期許容せん断力には採用した設計用せん断力に対応する断面力を使う |
+| [0205](0205-rc-beam-short-term-shear-corresponding-actions.md) | partially superseded by ADR-0214（Q0の支点と長期荷重項） | RC梁の短期許容せん断力には採用した設計用せん断力に対応する断面力を使う |
 | [0206](0206-rc-beam-short-term-shear-evaluation-span.md) | accepted | RC梁の短期せん断に用いる部材内極値は原則として材端フェース間で求める |
+| [0207](0207-manual-wall-frame-column-check.md) | accepted | 耐力壁付き架構の柱の追加照査は設計者が行う |
+| [0208](0208-rc-beam-long-term-shear-cracking.md) | accepted | RC梁の長期許容せん断力はひび割れ許容の指定で切り替える |
+| [0209](0209-rc-beam-long-term-shear-extrema.md) | accepted | RC梁の長期許容せん断力に使う極値は荷重区間から求める |
+| [0210](0210-steel-beam-code-lateral-buckling-factor.md) | accepted | 鋼梁の横座屈修正係数は補剛区間ごとに規準式で算定する |
+| [0211](0211-derive-girder-bracing-positions-from-secondary-beams.md) | accepted | 鋼大梁の横補剛の候補位置を小梁の取付きから求める |
+| [0212](0212-rc-wall-overall-depth-and-fallback.md) | accepted | RC耐震壁の許容せん断には壁の全せいを用いる |
+| [0213](0213-rc-column-qd1-gravity-shear-review.md) | accepted | RC柱のQD1で大きな常時せん断力は設計者が別途照査する |
+| [0214](0214-rc-beam-q0-clear-span-supports.md) | accepted | RC梁の短期せん断に用いるQ0の支点はQD1の内法境界にそろえる |
+| [0215](0215-rc-column-qd2-signed-load-combination.md) | accepted | RC柱のQD2は荷重組合せごとに符号付きで合成する |
 
 ## 規約
 

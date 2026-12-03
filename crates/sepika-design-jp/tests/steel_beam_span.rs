@@ -91,9 +91,6 @@ fn connected_beams_use_their_own_section_for_bending() {
     second.material = model.sections[0].material;
     model.sections.push(second);
     model.elements[1].section = Some(SectionId(1));
-    for attr in &mut model.steel_design_attrs {
-        attr.lb_direct = Some((0.0, 0.0, 0.0));
-    }
     let solved = sepika_solver::statics::linear::linear_static_once(&model, input::DEAD).unwrap();
     let rows = |id| {
         check_member(
@@ -314,18 +311,14 @@ fn unverified_middle_bracing_retains_only_independently_proven_bending_failure()
             .unwrap()
             .linear_static(input::DEAD)
             .unwrap();
-        let mut direct = model.clone();
-        direct.steel_design_attrs[0].lateral_brace_count = None;
-        direct.steel_design_attrs[0].lb_direct = Some((4_000.0, 4_000.0, 4_000.0));
-        let mut conflicting = model.clone();
-        conflicting.steel_design_attrs[0].lb_direct = Some((3_000.0, 3_000.0, 3_000.0));
+        let mut no_end_support = model.clone();
+        no_end_support.nodes[1].restraint = sepika_core::dof::Dof6Mask::FREE;
         for (input, load_terms, reason) in [
             (&model, None, "荷重組合せの由来が未確認"),
-            (&direct, Some(&terms[..]), "補剛端の位置を確認できません"),
             (
-                &conflicting,
+                &no_end_support,
                 Some(&terms[..]),
-                "補剛端の位置を確認できません",
+                "j端に柱・梁との接合または横移動・ねじれの拘束を確認できません",
             ),
         ] {
             let rows = check(input, &solved, LoadTerm::Short, load_terms);
@@ -351,38 +344,48 @@ fn unverified_middle_bracing_retains_only_independently_proven_bending_failure()
 }
 
 #[test]
-fn brace_count_limit_applies_even_to_very_short_calculated_lengths() {
-    for length in [input::LENGTH_MM, 1.0] {
-        let mut model = input::simply_supported_with_middle_brace(length / 4.0, 150.0);
-        model.nodes[1].coord[0] = length;
-        model.steel_design_attrs[0].lateral_brace_count = Some(u32::MAX);
+fn same_position_braces_and_per_end_exclusion_change_only_the_adopted_intervals() {
+    let mut model = input::simply_supported_with_middle_brace(2_000.0, 80_000.0);
+    input::add_brace(&mut model, 0.5);
+    if let sepika_core::model::SecondaryMemberEnds::Cantilever {
+        free_end_vector, ..
+    } = &mut model.unassigned_beams[1].ends
+    {
+        *free_end_vector = [0.0, -1000.0];
+    }
+    for excluded in [0, 1, 2] {
+        for (index, beam) in model.unassigned_beams.iter_mut().enumerate() {
+            beam.lateral_bracing_exclusions = Some([index < excluded, false]);
+        }
         let solved = Analysis::prepare(&model)
             .unwrap()
-            .linear_static(input::DEAD)
+            .confirmed_linear_static(input::DEAD)
             .unwrap();
-        let terms = [(input::DEAD, 1.0)];
-        let rows = check(&model, &solved, LoadTerm::Short, Some(&terms));
+        let rows = sepika_design_jp::run_confirmed_static_member_design_checks(
+            &solved,
+            &MemberDesignCheckOptions::default(),
+        )
+        .unwrap()
+        .member_checks;
+        let center = rows
+            .iter()
+            .filter_map(|(_, xi, row)| match row {
+                CheckOutcome::Checked(result) if *xi == 0.5 => Some(result),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(center.len(), if excluded == 2 { 1 } else { 2 }, "{rows:?}");
         assert!(
-            rows.iter()
-                .any(|(_, row)| matches!(row, CheckOutcome::Skipped { reason }
-            if reason.contains("等間隔横補剛本数が通常検定の上限"))),
+            center.iter().all(
+                |row| row.components.iter().any(|c| c.kind == CheckKind::Bending
+                    && c.detail.contains(if excluded == 2 {
+                        "lb=8000 mm"
+                    } else {
+                        "lb=4000 mm"
+                    }))
+            ),
             "{rows:?}"
         );
-        assert!(
-            !rows.iter().any(|(xi, row)| *xi == 0.5
-                && matches!(row, CheckOutcome::Checked(result) if result.ok())),
-            "{rows:?}"
-        );
-
-        model.steel_design_attrs[0].lb_direct = Some((0.0, 0.0, 0.0));
-        let direct = check(&model, &solved, LoadTerm::Short, None);
-        assert!(direct
-            .iter()
-            .all(|(_, row)| matches!(row, CheckOutcome::Checked(_))));
-        assert!(at(&direct, 0.5)
-            .components
-            .iter()
-            .any(|c| c.kind == CheckKind::Bending && c.detail.contains("lb=0 mm")));
     }
 }
 
@@ -507,7 +510,18 @@ fn uniform_load_checks_both_intervals_at_the_zero_shear_brace() {
 
 #[test]
 fn point_load_at_the_brace_uses_each_intervals_inner_cut() {
-    let model = input::simply_supported_with_middle_brace(4_000.0, 100_000.0);
+    let mut model = input::simply_supported_with_middle_brace(4_000.0, 100_000.0);
+    input::add_brace(&mut model, 0.25);
+    model.load_cases[0]
+        .member
+        .push(sepika_core::model::MemberLoad::manual(
+            input::BEAM,
+            [0.0, 0.0, 1.0],
+            MemberLoadKind::Point {
+                a: 6_000.0,
+                p: -20_000.0,
+            },
+        ));
     let solved = Analysis::prepare(&model)
         .unwrap()
         .linear_static(input::DEAD)
@@ -518,9 +532,23 @@ fn point_load_at_the_brace_uses_each_intervals_inner_cut() {
     let [(_, CheckOutcome::Checked(result))] = brace.as_slice() else {
         panic!("{rows:?}");
     };
+    // 中央は左側Q=55 kN、右側Q=-45 kN、M=220 kN·m。長い右側の区間が曲げで支配する。
     assert!(
-        result.detail.contains("[0.000, 4000.000]")
-            || result.detail.contains("[4000.000, 8000.000]"),
+        result.detail.contains("[4000.000, 8000.000]") && result.detail.contains("集中荷重の右側"),
+        "{result:?}"
+    );
+    assert!(
+        result
+            .components
+            .iter()
+            .any(|c| c.kind == CheckKind::Bending && c.detail.contains("fb=216.8745")),
+        "{result:?}"
+    );
+    assert!(
+        result
+            .components
+            .iter()
+            .any(|c| c.kind == CheckKind::Shear && c.detail.contains("τ=14.0625")),
         "{result:?}"
     );
 }
@@ -628,7 +656,7 @@ fn nonmonotonic_with_largest_absolute_moment_at_end_has_no_verified_coefficient(
     let terms = [(input::DEAD, 1.0)];
     let results = check(&model, &solved, LoadTerm::Short, Some(&terms));
     assert!(results.iter().any(|(_, result)| matches!(result,
-        CheckOutcome::Skipped { reason } if reason.contains("単調性または区間内部の絶対値最大を確認できません"))), "{results:?}");
+        CheckOutcome::Skipped { reason } if reason.contains("単調性または区間内部の絶対値最大を確認できない"))), "{results:?}");
     assert!(results.iter().all(|(_, result)| !matches!(result, CheckOutcome::Checked(row) if row.components.iter().any(|c| c.kind == CheckKind::Bending))));
 }
 
@@ -736,17 +764,7 @@ fn missing_and_duplicate_member_rows_have_distinct_unavailable_outcomes() {
     }
 
     let mut partial = model;
-    partial
-        .steel_design_attrs
-        .push(sepika_core::model::SteelDesignAttr {
-            elem: input::BEAM,
-            lateral_brace_count: Some(1),
-            column_lateral_buckling_end_supports: None,
-            lb_direct: None,
-            lk_y_direct: None,
-            lk_z_direct: None,
-            c_direct: None,
-        });
+    input::add_brace(&mut partial, 0.4);
     assert!(matches!(
         &check(&partial, &solved, LoadTerm::Short, None)[..],
         [(_, CheckOutcome::Skipped { reason })] if reason.contains("鋼梁の解析断面力がありません")
@@ -827,7 +845,7 @@ fn strong_bending_at_an_interior_point_load_reports_only_the_governing_side() {
 }
 
 #[test]
-fn the_recovered_demand_range_uses_unclamped_faces_and_rejects_unconfirmed_faces() {
+fn girder_uses_the_whole_axis_regardless_of_nominal_faces() {
     let mut model = input::cantilever(
         22_500.0,
         0.0,
@@ -850,13 +868,16 @@ fn the_recovered_demand_range_uses_unclamped_faces_and_rejects_unconfirmed_faces
         .any(|c| c.detail.contains("C=1.0000")));
     assert_design_positions(&rows, &[0.0, 0.5, 1.0]);
 
-    for (face, expected) in [
-        (None, "材端フェース位置が未確認"),
-        (Some(8_000.0), "材端フェース間に正の区間を確認できません"),
-    ] {
+    for face in [None, Some(8_000.0)] {
         model.elements[0].rigid_zone.face_i = face;
         let rows = check(&model, &solved, LoadTerm::Short, Some(&terms));
-        assert!(rows.iter().any(|(_, row)| matches!(row, CheckOutcome::Skipped { reason } if reason.contains(expected))), "{rows:?}");
+        assert!(
+            at(&rows, 0.5)
+                .components
+                .iter()
+                .any(|c| c.detail.contains("C=1.0000")),
+            "{rows:?}"
+        );
     }
 }
 
@@ -1028,7 +1049,8 @@ fn assert_j_face_inside_cut(face_j_mm: f64) {
 #[test]
 fn only_specified_sections_are_checked_with_multiple_intermediate_braces() {
     let mut model = input::simply_supported_with_middle_brace(1_000.0, 100_000.0);
-    model.steel_design_attrs[0].lateral_brace_count = Some(3);
+    input::add_brace(&mut model, 0.25);
+    input::add_brace(&mut model, 0.75);
     let solved = Analysis::prepare(&model)
         .unwrap()
         .confirmed_linear_static(input::DEAD)
@@ -1082,19 +1104,12 @@ fn only_specified_sections_are_checked_with_multiple_intermediate_braces() {
 fn unequal_xyz_offsets_check_actual_sections_without_transferring_moments_to_nodes() {
     let mut model = input::cantilever(-1_000.0, 0.0, None);
     model.nodes[1].coord = [8000.0, -520.0, -300.0];
-    model
-        .steel_design_attrs
-        .push(sepika_core::model::SteelDesignAttr {
-            elem: input::BEAM,
-            lb_direct: Some((7500.0, 7500.0, 7500.0)),
-            lateral_brace_count: None,
-            lk_y_direct: None,
-            lk_z_direct: None,
-            c_direct: None,
-            column_lateral_buckling_end_supports: None,
-        });
+    model.nodes[1]
+        .restraint
+        .set_fixed(sepika_core::dof::Dof::Rz);
     let elem = &mut model.elements[0];
     elem.end_offsets_mm = [[200.0, -520.0, 150.0], [-300.0, 0.0, 450.0]];
+    input::add_brace(&mut model, 0.4);
     let ends = model
         .primary_frame_axis_ends(&model.elements[0])
         .unwrap()
@@ -1137,6 +1152,12 @@ fn unequal_xyz_offsets_check_actual_sections_without_transferring_moments_to_nod
             result.components.iter().any(|c| c.detail.contains(&stress)),
             "{result:?}"
         );
+        let interval = if xi == 0.0 {
+            "[0.000, 3000.000]"
+        } else {
+            "[3000.000, 7500.000]"
+        };
+        assert!(result.detail.contains(interval), "{result:?}");
         if xi == 1.0 {
             assert!(forces[5].abs() > 250_000.0);
         }

@@ -105,7 +105,6 @@ pub fn portal(beam_i_ratio: f64) -> Model {
             column_lateral_buckling_end_supports: None,
             lk_y_direct: None,
             lk_z_direct: Some(3000.0),
-            c_direct: None,
         });
     }
     model

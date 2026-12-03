@@ -1,7 +1,8 @@
 //! 耐震壁（Wall 要素 × RcWall 形状）のせん断検定配線。
 
-use super::common::{ForcesAt, MemberInfo};
-use crate::rc::wall::{rc_wall_shear_check, RcWallInput, WallSideColumn};
+use super::common::ForcesAt;
+mod allowable;
+
 use crate::rc::wall_nonlinear::{wall_shear_trilinear, WallShearTrilinearInput};
 use crate::wall_check::WallShearReference;
 use crate::{CheckComponent, CheckKind, CheckOutcome, CheckResult, LoadTerm};
@@ -9,15 +10,24 @@ use sepika_core::ids::{ElemId, LoadCaseId, NodeId};
 use sepika_core::model::rc_wall_opening_geometry;
 use sepika_core::model::{ElementKind, LoadCase, Model, WallSideColumnIndex};
 use sepika_core::section_shape::SectionShape;
+use sepika_element::frame::beam::MemberForces;
 use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::collections::HashMap;
+
+#[derive(Clone, Copy)]
+pub(crate) struct WallSafetyReference<'a> {
+    pub(crate) forces: &'a [(ElemId, MemberForces)],
+    pub(crate) route: crate::wall_check::WallSafetyRoute,
+    pub(crate) factor: f64,
+}
 
 pub(super) struct WallCheckContext<'a> {
     model: &'a Model,
     term: LoadTerm,
     selected_terms: Option<&'a [(LoadCaseId, f64)]>,
     side_columns: OnceCell<WallSideColumnIndex>,
+    safety: Option<Result<WallSafetyReference<'a>, &'a str>>,
     reference_cases: OnceCell<Result<Cow<'a, [LoadCase]>, &'static str>>,
 }
 
@@ -32,6 +42,7 @@ impl<'a> WallCheckContext<'a> {
             term,
             selected_terms,
             side_columns: OnceCell::new(),
+            safety: None,
             reference_cases: OnceCell::new(),
         }
     }
@@ -67,7 +78,6 @@ pub(super) fn check_walls(
     context: &WallCheckContext<'_>,
     member_forces: &[(ElemId, ForcesAt<'_>)],
     reference_batch: &[(ElemId, ForcesAt<'_>)],
-    members: &[MemberInfo<'_>],
     out: &mut Vec<(NodeId, String, CheckOutcome)>,
 ) -> HashMap<ElemId, WallShearReference> {
     let model = context.model;
@@ -78,7 +88,6 @@ pub(super) fn check_walls(
             context,
             &[(id, forces)],
             reference_batch,
-            members,
             out,
         ));
         let Some(method) = model
@@ -106,10 +115,9 @@ fn check_walls_selected(
     context: &WallCheckContext<'_>,
     member_forces: &[(ElemId, ForcesAt<'_>)],
     reference_batch: &[(ElemId, ForcesAt<'_>)],
-    members: &[MemberInfo<'_>],
     out: &mut Vec<(NodeId, String, CheckOutcome)>,
 ) -> HashMap<ElemId, WallShearReference> {
-    let (model, term) = (context.model, context.term);
+    let model = context.model;
     let mut skeletons = HashMap::new();
     for (eid, forces) in member_forces {
         let Some(elem) = model.element(*eid) else {
@@ -183,7 +191,6 @@ fn check_walls_selected(
             continue;
         }
         let wall_shear_mat = model.element_shear_rebar_material(elem);
-        let wall_vertical_mat = model.element_rebar_material(elem);
         let coords: Vec<[f64; 3]> = elem
             .nodes
             .iter()
@@ -242,43 +249,37 @@ fn check_walls_selected(
                 continue;
             }
         };
+        let wall_geometry = sepika_core::model::wall_element_geometry(elem, model);
+        let outcome = wall_geometry.as_ref().map_or_else(
+            || CheckOutcome::Skipped {
+                reason: "壁の検定用幾何が不足しています".into(),
+            },
+            |geometry| allowable::check(context, elem, geometry, &bindings, forces),
+        );
+        out.push((elem.nodes[0], "耐震壁(RC)".into(), outcome));
+        if context.safety.is_some() {
+            continue;
+        }
+        let q_design = forces
+            .iter()
+            .map(|(_, f)| f[1].abs().max(f[2].abs()))
+            .fold(0.0, f64::max);
         let sigma_wh = match wall_rebar_strength(wall_shear_mat, "横筋") {
             Ok(strength) => Some(strength),
             Err(msg) => {
-                let labels: &[&str] = if term == LoadTerm::Long {
-                    &["耐震壁(RC)せん断非線形"]
-                } else {
-                    &["耐震壁(RC)", "耐震壁(RC)せん断非線形"]
-                };
-                for label in labels {
-                    out.push((
-                        elem.nodes[0],
-                        (*label).into(),
-                        CheckOutcome::Skipped {
-                            reason: format!("耐震壁 ID {} の{}", elem.id.0, msg),
-                        },
-                    ));
-                }
-                if term != LoadTerm::Long {
-                    continue;
-                }
-                None
+                out.push((
+                    elem.nodes[0],
+                    "耐震壁(RC)せん断非線形".into(),
+                    CheckOutcome::Skipped {
+                        reason: format!("耐震壁 ID {} の{}", elem.id.0, msg),
+                    },
+                ));
+                continue;
             }
         };
-        let mut allowable_issue = if term == LoadTerm::Long {
-            None
-        } else {
-            wall_rebar_strength(wall_vertical_mat, "縦筋").err()
-        };
-        if term != LoadTerm::Long && (!ps.is_finite() || ps < 0.0) {
-            allowable_issue = Some("直交最小筋比 ps が有限の非負値ではありません".into());
-        }
-        let mut side_columns = Vec::new();
-        let mut sum_col_depth = 0.0;
         let mut nonlinear_issue = (mat.concrete_class != sepika_core::units::ConcreteClass::Normal)
             .then(|| "通常コンクリート以外の参考骨格は未対応です".to_string());
         let mut column_geometry = [None; 2];
-        let wall_geometry = sepika_core::model::wall_element_geometry(elem, model);
         if !wall_geometry.as_ref().is_some_and(|geometry| {
             sepika_core::geom::vec3::unit_from(geometry.bottom_center, geometry.top_center)
                 .is_some_and(|direction| (direction[2].abs() - 1.0).abs() <= 1e-9)
@@ -288,29 +289,6 @@ fn check_walls_selected(
         }
         let mut col_main_area_max = 0.0_f64;
         let mut dc_max = 0.0_f64;
-        for m in members {
-            if !bindings.iter().any(|binding| binding.column == m.elem.id) {
-                continue;
-            }
-            let Some((b, d, d_eff, pw, _)) = wall_side_column_props(m.sec.shape.as_ref()) else {
-                continue;
-            };
-            if let Err(msg) = wall_rebar_strength(m.shear_mat, "側柱帯筋") {
-                if term != LoadTerm::Long {
-                    allowable_issue = Some(format!("側柱 ID {} の{}", m.elem.id.0, msg));
-                }
-            }
-            side_columns.push(WallSideColumn {
-                b,
-                d_eff,
-                pw,
-                w_ft: crate::rc::rebar_allowable_shear(
-                    m.shear_mat.map(|mm| mm.name.as_str()).unwrap_or(""),
-                    term == LoadTerm::Long,
-                ),
-            });
-            sum_col_depth += d;
-        }
         let mut reference_column_shape = None;
         let mut reference_column_depth = 0.0;
         if let Some(geometry) = &wall_geometry {
@@ -385,39 +363,6 @@ fn check_walls_selected(
                 [Some(_), Some(_)] => None,
             };
         }
-        let l_clear = (l - sum_col_depth / 2.0).max(0.1 * l);
-        let q_design = forces
-            .iter()
-            .map(|(_, f)| f[1].abs().max(f[2].abs()))
-            .fold(0.0, f64::max);
-        let inp = RcWallInput {
-            t: thickness,
-            l,
-            l_clear,
-            fc,
-            concrete_class: mat.concrete_class,
-            ps,
-            w_ft: crate::rc::rebar_allowable_shear(
-                wall_shear_mat.map(|mm| mm.name.as_str()).unwrap_or(""),
-                term == LoadTerm::Long,
-            )
-            .min(crate::rc::rebar_allowable_shear(
-                wall_vertical_mat.map(|mm| mm.name.as_str()).unwrap_or(""),
-                term == LoadTerm::Long,
-            )),
-            side_columns,
-            opening,
-            q_design,
-            long_term: term == LoadTerm::Long,
-        };
-        let outcome = match allowable_issue {
-            Some(msg) => CheckOutcome::Skipped {
-                reason: format!("耐震壁 ID {} の{}", elem.id.0, msg),
-            },
-            None => CheckOutcome::Checked(rc_wall_shear_check(&inp)),
-        };
-        out.push((elem.nodes[0], "耐震壁(RC)".into(), outcome));
-
         if opening.is_some() {
             out.push((
                 elem.nodes[0],
@@ -704,37 +649,6 @@ fn wall_rebar_strength(
         })
 }
 
-/// 壁側柱の RC 諸元 `(b, d, d_eff, pw, 主筋総面積)` を形状から引く。
-///
-/// 実配筋モデルの API から算定する。円形柱は等価正方形断面として扱う。
-fn wall_side_column_props(shape: Option<&SectionShape>) -> Option<(f64, f64, f64, f64, f64)> {
-    match shape? {
-        SectionShape::RcColumnRect { b, d, rebar } => {
-            let dt = rebar.cover
-                + rebar.hoop.dia.designation_or_diameter_mm()
-                + rebar.main_dia.designation_or_diameter_mm() / 2.0;
-            let pw = if *b > 0.0 && rebar.hoop.pitch > 0.0 {
-                rebar.aw_x_mm2() / (*b * rebar.hoop.pitch)
-            } else {
-                0.0
-            };
-            Some((*b, *d, *d - dt, pw, rebar.total_main_area()))
-        }
-        SectionShape::RcColumnCircle { d, rebar } => {
-            let side = rebar.equivalent_square_side_mm(*d);
-            let d_eff = rebar.equivalent_effective_depth_mm(*d);
-            Some((side, side, d_eff, rebar.pw(side), rebar.total_main_area()))
-        }
-        SectionShape::RcBeamRect { b, d, rebar } => {
-            let dt = rebar
-                .top_centroid_from_edge()
-                .max(rebar.bottom_centroid_from_edge());
-            Some((*b, *d, *d - dt, rebar.pw(*b), rebar.total_main_area()))
-        }
-        _ => None,
-    }
-}
-
 fn reference_shear_method(
     model: &Model,
     section: Option<&sepika_core::model::Section>,
@@ -755,7 +669,6 @@ fn reference_shear_method(
 pub(super) fn collect_wall_design_checks(
     model: &Model,
     forces: &[(ElemId, ForcesAt<'_>)],
-    members: &[MemberInfo<'_>],
     inputs: super::WallDesignInputs<'_>,
 ) -> Vec<crate::wall_check::WallCheck> {
     use crate::wall_check::{WallCheck, WallCheckKind, WallSkipKind};
@@ -764,7 +677,7 @@ pub(super) fn collect_wall_design_checks(
         index,
         case,
         load_terms,
-        ..
+        safety,
     } = inputs;
     let mut out = Vec::new();
     let mut candidates: Vec<_> = model
@@ -778,7 +691,8 @@ pub(super) fn collect_wall_design_checks(
             candidates.push((Some(plate.id), None));
         }
     }
-    let context = WallCheckContext::new(model, term, load_terms);
+    let mut context = WallCheckContext::new(model, term, load_terms);
+    context.safety = safety;
     for (plate_id, elem) in candidates {
         let plate = plate_id.and_then(|id| model.wall_plate(id));
         let input_invalid = elem
@@ -797,7 +711,7 @@ pub(super) fn collect_wall_design_checks(
                     .iter()
                     .any(|a| a.elem == e.id && a.slit.any())
             });
-        let seismic_target = !known_slit
+        let mut seismic_target = !known_slit
             && (input_invalid
                 || match elem {
                     Some(e) => sepika_element::wall::misc_wall::wall_is_seismic(e, model),
@@ -813,6 +727,24 @@ pub(super) fn collect_wall_design_checks(
         let steel_issue = plate
             .and_then(|p| model.wall_plate_steel_input_issue(p))
             .or_else(|| elem.and_then(|e| sepika_core::model::wall_steel_input_issue(e, model)));
+        let opening_assessment = elem
+            .filter(|e| sepika_core::model::is_rc_wall(e, model))
+            .map(|e| sepika_core::model::rc_wall_opening_assessment(e, model));
+        let opening_issue = match opening_assessment {
+            Some(Ok(Some(a))) => a
+                .exclusion_reason()
+                .map(|reason| (WallSkipKind::NotApplicable, reason)),
+            Some(Err(sepika_core::model::RcWallOpeningIssue::Outside(reason))) => {
+                Some((WallSkipKind::NotApplicable, reason))
+            }
+            Some(Err(sepika_core::model::RcWallOpeningIssue::Unresolved(reason)))
+                if !known_slit =>
+            {
+                seismic_target = true;
+                Some((WallSkipKind::MissingInput, reason))
+            }
+            _ => None,
+        };
         let issue = if let Some(reason) = steel_issue {
             Some((WallSkipKind::InvalidInput, reason))
         } else if input_invalid {
@@ -820,6 +752,8 @@ pub(super) fn collect_wall_design_checks(
                 WallSkipKind::InvalidInput,
                 "壁幾何または板厚が不正です（入力不足を自重のみへ読み替えません）".into(),
             ))
+        } else if let Some(issue) = opening_issue {
+            Some(issue)
         } else if !seismic_target {
             Some((
                 WallSkipKind::NotApplicable,
@@ -830,23 +764,11 @@ pub(super) fn collect_wall_design_checks(
                 WallSkipKind::MissingInput,
                 "壁要素を生成できません（断面割当または壁領域・境界入力不足）".into(),
             ))
-        } else if section.is_none() {
-            Some((
-                WallSkipKind::MissingInput,
-                "壁断面が未割当または解決不能です".into(),
-            ))
-        } else if section
-            .and_then(|s| s.material)
-            .and_then(|id| model.materials.get(id.index()).filter(|m| m.id == id))
-            .is_none()
-        {
-            Some((
-                WallSkipKind::MissingInput,
-                "壁主材料が未割当または解決不能です".into(),
-            ))
-        } else {
-            let sec = section.unwrap();
-            let mat = model.materials.get(sec.material.unwrap().index()).unwrap();
+        } else if let Some((sec, mat)) = section.and_then(|sec| {
+            let id = sec.material?;
+            let mat = model.materials.get(id.index()).filter(|mat| mat.id == id)?;
+            Some((sec, mat))
+        }) {
             match sec.shape.as_ref() {
                 Some(SectionShape::RcWall { .. })
                     if mat.category != sepika_core::model::MaterialCategory::Concrete =>
@@ -890,6 +812,13 @@ pub(super) fn collect_wall_design_checks(
                     "この壁形状・材料への検定式は適用できません".into(),
                 )),
             }
+        } else {
+            let reason = if section.is_some() {
+                "壁主材料が未割当または解決不能です"
+            } else {
+                "壁断面が未割当または解決不能です"
+            };
+            Some((WallSkipKind::MissingInput, reason.into()))
         };
         let mut computed = Vec::new();
         let mut skeletons = if issue.is_none() {
@@ -898,16 +827,20 @@ pub(super) fn collect_wall_design_checks(
                 &context,
                 &[(e.id, response.unwrap())],
                 forces,
-                members,
                 &mut computed,
             )
         } else {
             HashMap::new()
         };
-        for kind in [
-            WallCheckKind::AllowableShear,
-            WallCheckKind::ReferenceSkeleton,
-        ] {
+        let kinds: &[WallCheckKind] = if context.safety.is_some() {
+            &[WallCheckKind::SafetyShear]
+        } else {
+            &[
+                WallCheckKind::AllowableShear,
+                WallCheckKind::ReferenceSkeleton,
+            ]
+        };
+        for &kind in kinds {
             let (outcome, skip_kind) = if let Some((why, reason)) = &issue {
                 (
                     CheckOutcome::Skipped {
@@ -924,17 +857,7 @@ pub(super) fn collect_wall_design_checks(
                     Some((_, _, outcome @ CheckOutcome::Skipped { reason })) => {
                         let required_material_issue = elem.and_then(|e| {
                             if kind == WallCheckKind::ReferenceSkeleton || term != LoadTerm::Long {
-                                wall_rebar_skip_kind(model.element_shear_rebar_material(e)).or_else(
-                                    || {
-                                        (kind == WallCheckKind::AllowableShear)
-                                            .then(|| {
-                                                wall_rebar_skip_kind(
-                                                    model.element_rebar_material(e),
-                                                )
-                                            })
-                                            .flatten()
-                                    },
-                                )
+                                wall_rebar_skip_kind(model.element_shear_rebar_material(e))
                             } else {
                                 None
                             }
@@ -1012,34 +935,5 @@ fn wall_rebar_skip_kind(
         None => Some(WallSkipKind::MissingInput),
         Some(fy) if !fy.is_finite() || fy <= 0.0 => Some(WallSkipKind::InvalidInput),
         _ => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::wall_side_column_props;
-    use sepika_core::section_shape::{CircleColumnHoop, RcCircleColumnRebar, SectionShape};
-
-    #[test]
-    fn wall_side_circle_column_uses_hoop_ratio() {
-        let rebar = RcCircleColumnRebar {
-            count: 8,
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            cover: 40.0,
-            hoop: CircleColumnHoop {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-            },
-        };
-        let shape = SectionShape::RcColumnCircle { d: 600.0, rebar };
-        let (_, _, _, pw, _) = wall_side_column_props(Some(&shape)).expect("円形側柱諸元");
-        let side = shape
-            .circle_column_rebar()
-            .expect("円形柱配筋")
-            .equivalent_square_side_mm(600.0);
-        let expected = shape.circle_column_rebar().expect("円形柱配筋").pw(side);
-
-        assert!(pw > 0.0);
-        assert_eq!(pw, expected);
     }
 }

@@ -1800,6 +1800,7 @@ mod beam_placement_tests {
             section: Some(SectionId(1)),
             name: "B1".into(),
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             end_offsets_mm: [[0.0, 0.0, -100.0]; 2],
         };
         assert!(secondary_end_node_indices(&model, &sm).is_none());

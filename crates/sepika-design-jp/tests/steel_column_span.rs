@@ -212,49 +212,46 @@ fn the_column_uses_the_inside_when_the_check_interval_ends_at_a_point_load() {
 #[test]
 fn an_unspecified_peak_governs_the_allowable_but_not_the_demand() {
     use sepika_solver::statics::analysis::Analysis;
-    for direct_c in [None, Some(2.3)] {
-        let mut model = input::column(115_000.0, -135_000.0);
-        model.steel_design_attrs[0].c_direct = direct_c;
-        let solved = Analysis::prepare(&model)
-            .unwrap()
-            .confirmed_linear_static(input::CASE)
-            .unwrap();
-        let report = sepika_design_jp::run_confirmed_static_member_design_checks(
-            &solved,
-            &MemberDesignCheckOptions {
-                term: LoadTerm::Short,
-                ..Default::default()
-            },
-        )
+    let model = input::column(115_000.0, -135_000.0);
+    let solved = Analysis::prepare(&model)
+        .unwrap()
+        .confirmed_linear_static(input::CASE)
         .unwrap();
-        let results = report
-            .member_checks
-            .into_iter()
-            .map(|(_, xi, row)| (xi, row))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            results.iter().map(|(xi, _)| *xi).collect::<Vec<_>>(),
-            vec![0.0, 0.5, 1.0]
-        );
-        // M(0)=210、M(1000)=230、M(1500)=172.5 kN·m。C=1、短期 fb=192.3854、Z=1148243.4133。
-        let nmm_per_ratio = 250e6 / 1.131_706_715_914_949_4;
-        assert!(230e6 / nmm_per_ratio > 1.0);
-        let responses = solved.member_responses().unwrap();
-        let column = responses.member(model.elements[0].id).unwrap();
-        for (xi, mz_knm) in [(0.0, 210.0), (0.5, 172.5), (1.0, 0.0)] {
-            let forces = column.recorded_section_forces(xi).unwrap();
-            close(forces[0], 0.0);
-            close(forces[5] / 1e6, mz_knm);
-            let result = checked(&results, xi).next().unwrap();
-            assert!(result.ok(), "{result:?}");
-            close(ratio(result), mz_knm * 1e6 / nmm_per_ratio);
-            assert!(result.detail.contains("C=1.0000, pλb=0.3000"), "{result:?}");
-            if mz_knm != 0.0 {
-                assert!(
-                    result.components[0].detail.contains("fbX=192.3854"),
-                    "{result:?}"
-                );
-            }
+    let report = sepika_design_jp::run_confirmed_static_member_design_checks(
+        &solved,
+        &MemberDesignCheckOptions {
+            term: LoadTerm::Short,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let results = report
+        .member_checks
+        .into_iter()
+        .map(|(_, xi, row)| (xi, row))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        results.iter().map(|(xi, _)| *xi).collect::<Vec<_>>(),
+        vec![0.0, 0.5, 1.0]
+    );
+    // M(0)=210、M(1000)=230、M(1500)=172.5 kN·m。C=1、短期 fb=192.3854、Z=1148243.4133。
+    let nmm_per_ratio = 250e6 / 1.131_706_715_914_949_4;
+    assert!(230e6 / nmm_per_ratio > 1.0);
+    let responses = solved.member_responses().unwrap();
+    let column = responses.member(model.elements[0].id).unwrap();
+    for (xi, mz_knm) in [(0.0, 210.0), (0.5, 172.5), (1.0, 0.0)] {
+        let forces = column.recorded_section_forces(xi).unwrap();
+        close(forces[0], 0.0);
+        close(forces[5] / 1e6, mz_knm);
+        let result = checked(&results, xi).next().unwrap();
+        assert!(result.ok(), "{result:?}");
+        close(ratio(result), mz_knm * 1e6 / nmm_per_ratio);
+        assert!(result.detail.contains("C=1.0000, pλb=0.3000"), "{result:?}");
+        if mz_knm != 0.0 {
+            assert!(
+                result.components[0].detail.contains("fbX=192.3854"),
+                "{result:?}"
+            );
         }
     }
 }

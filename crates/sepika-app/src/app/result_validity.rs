@@ -38,6 +38,7 @@ pub(super) fn decode_recorded_input(
                 bool,
                 sepika_design_jp::BondMethod,
                 sepika_design_jp::QdMethod,
+                sepika_design_jp::wall_check::WallSafetySettings,
                 Option<(ResultInputKey, Option<Vec<u8>>)>,
             );
             let (
@@ -46,6 +47,7 @@ pub(super) fn decode_recorded_input(
                 rc_damage_control,
                 bond_method,
                 qd_method,
+                wall_safety,
                 source,
             ): DesignInput = rmp_serde::from_slice(bytes).map_err(unavailable)?;
             let source = source.map(|(key, input)| {
@@ -61,6 +63,7 @@ pub(super) fn decode_recorded_input(
                     rc_damage_control,
                     bond_method,
                     qd_method,
+                    wall_safety,
                     source,
                 },
             })
@@ -873,6 +876,7 @@ impl App {
             self.core.analysis_cfg.rc_damage_control,
             self.core.analysis_cfg.bond_method,
             self.core.analysis_cfg.qd_method,
+            self.core.analysis_cfg.rc_wall_safety,
             source,
         ))
         .expect("検定入力の直列化")
@@ -2267,17 +2271,6 @@ mod purpose_tests {
         use sepika_core::ids::{LoadCaseId, NodeId};
         use sepika_core::model::{LoadCase, LoadCaseKind, NodalLoad};
         let mut app = ready();
-        let ex = app
-            .core
-            .model
-            .load_cases
-            .iter_mut()
-            .find(|c| c.name == "EX")
-            .unwrap();
-        ex.nodal.push(NodalLoad::manual(
-            NodeId(1),
-            [100.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-        ));
         let id = LoadCaseId(app.core.model.load_cases.len() as u32);
         app.core.model.load_cases.push(LoadCase {
             origin: Default::default(),
@@ -2304,47 +2297,46 @@ mod purpose_tests {
         app.adopt_holding_evaluation(EvaluationPurpose::HoldingCapacity)
             .unwrap();
         assert!(app.compute_unconfirmed_holding_capacity().is_ok());
-        let ds = &app
+        let ds = app
             .core
             .scoped
             .results
             .as_ref()
             .unwrap()
-            .holding_evaluations[0];
+            .holding_evaluations[0]
+            .clone();
         assert_eq!(ds.conditions.c0, 0.2);
-        assert!(app.holding_evaluation_is_current(ds));
-        app.core
+        assert!(app.holding_evaluation_is_current(&ds));
+        let ex = app
+            .core
             .model
             .load_cases
             .iter_mut()
             .find(|c| c.name == "EX")
-            .unwrap()
-            .nodal
-            .iter_mut()
-            .find(|n| n.source == sepika_core::model::LoadSource::Manual)
-            .unwrap()
-            .values[0] += 1.0;
-        let ds = &app
-            .core
-            .scoped
-            .results
-            .as_ref()
-            .unwrap()
-            .holding_evaluations[0];
-        assert!(!app.holding_evaluation_is_current(ds));
+            .unwrap();
+        ex.nodal.push(NodalLoad::manual(
+            NodeId(1),
+            [100.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        ));
+        let ex_id = ex.id;
+        let reason = sepika_job::compute::compute_linear_static(app.core.model.clone(), ex_id)
+            .unwrap_err()
+            .to_string();
+        assert!(reason.contains("Ai 地震力の自動生成専用"));
+        assert!(!app.holding_evaluation_is_current(&ds));
         assert!(app.compute_holding_capacity().is_err());
         assert!(crate::summary::build_report_csv(&app).contains("生成入力が現在モデルと不一致"));
-        app.core
+        let removed = app
+            .core
             .model
             .load_cases
             .iter_mut()
             .find(|c| c.name == "EX")
             .unwrap()
             .nodal
-            .iter_mut()
-            .find(|n| n.source == sepika_core::model::LoadSource::Manual)
-            .unwrap()
-            .values[0] -= 1.0;
+            .pop();
+        assert!(removed.is_some_and(|nl| nl.source == sepika_core::model::LoadSource::Manual));
+        assert!(app.holding_evaluation_is_current(&ds));
         app.core
             .model
             .load_cases
@@ -2353,14 +2345,7 @@ mod purpose_tests {
             .unwrap()
             .nodal[0]
             .values[2] -= 1.0;
-        let ds = &app
-            .core
-            .scoped
-            .results
-            .as_ref()
-            .unwrap()
-            .holding_evaluations[0];
-        assert!(!app.holding_evaluation_is_current(ds));
+        assert!(!app.holding_evaluation_is_current(&ds));
         assert!(app.compute_holding_capacity().is_err());
     }
     #[test]

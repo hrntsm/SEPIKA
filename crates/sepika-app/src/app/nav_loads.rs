@@ -63,6 +63,10 @@ impl App {
         action: &mut Option<LoadTreeAction>,
     ) {
         let lc_id = self.core.model.load_cases[case_index].id;
+        let automatic = sepika_core::model::standard_seismic_case_axis(
+            &self.core.model.load_cases[case_index].name,
+        )
+        .is_some();
         let label = format!(
             "[{}] {}",
             case_index, self.core.model.load_cases[case_index].name
@@ -74,8 +78,12 @@ impl App {
             .default_open(false)
             .id_salt(("nav_lc", lc_id.0));
         let resp = header.show(ui, |ui| {
-            self.nav_load_group(ui, case_index, LoadGroup::Nodal, action);
-            self.nav_load_group(ui, case_index, LoadGroup::Member, action);
+            if automatic {
+                ui.label("Ai 地震力の自動生成");
+            } else {
+                self.nav_load_group(ui, case_index, LoadGroup::Nodal, action);
+                self.nav_load_group(ui, case_index, LoadGroup::Member, action);
+            }
         });
 
         if resp.header_response.clicked() {
@@ -89,11 +97,11 @@ impl App {
             );
         }
         resp.header_response.context_menu(|ui| {
-            if ui.button("節点荷重を追加").clicked() {
+            if !automatic && ui.button("節点荷重を追加").clicked() {
                 *action = Some(LoadTreeAction::AddNodal(lc_id));
                 ui.close();
             }
-            if ui.button("部材荷重を追加").clicked() {
+            if !automatic && ui.button("部材荷重を追加").clicked() {
                 *action = Some(LoadTreeAction::AddMember(lc_id));
                 ui.close();
             }

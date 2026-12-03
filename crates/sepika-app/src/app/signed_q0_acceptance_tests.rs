@@ -299,7 +299,7 @@ fn slab_qd1_inputs_and_checked_warning_round_trip_in_ovika_without_changing_anal
 fn eccentric_beam_static_check_uses_saved_rotated_column_face_for_both_response_and_ql() {
     use sepika_core::ids::{ElemId, StoryId};
     use sepika_core::model::Story;
-    use sepika_design_jp::{CheckOutcome, QdMethod};
+    use sepika_design_jp::{CheckKind, CheckOutcome, QdMethod};
     let mut model = rc_beam_qd1_model::model();
     rc_beam_qd1_model::add_columns_at_outer_nodes(&mut model, [0.0, 1.0, 0.0]);
     model.elements[0].end_offsets_mm = [[0.0, 0.0, 1000.0], [0.0, 0.0, -500.0]];
@@ -319,56 +319,81 @@ fn eccentric_beam_static_check_uses_saved_rotated_column_face_for_both_response_
     let source = fixture::model();
     model.load_cases = source.load_cases;
     model.combinations = source.combinations;
-    let mut app = App::default();
-    assert!(app.load_model(model));
-    app.core.analysis_cfg.rc_damage_control = false;
-    app.core.analysis_cfg.qd_method = QdMethod::Qd1;
-    app.run_preparation();
-    assert!(
-        app.core.scoped.last_error.is_none(),
-        "{:?}",
-        app.core.scoped.last_error
-    );
-    app.run_combination(0);
-    assert!(
-        app.core.scoped.last_error.is_none(),
-        "{:?}",
-        app.core.scoped.last_error
-    );
-    let result = app.current_static().unwrap();
-    let (_, member) = result
-        .member_forces
-        .iter()
-        .find(|(id, _)| *id == ElemId(0))
-        .unwrap();
-    let (_, faces) = result
-        .girder_column_face_forces
-        .iter()
-        .find(|(id, _)| *id == ElemId(0))
-        .unwrap();
-    assert!(faces[0].is_err());
-    let j = faces[1].as_ref().unwrap();
     let xi = 1.0 - 250.0 * std::f64::consts::SQRT_2 / 4500.0;
     let length_mm = f64::hypot(4500.0, 1500.0);
-    assert!((j.face.position_mm - xi * length_mm).abs() < 1e-8);
-    assert!(member.at.iter().all(|(pos, _)| (pos - xi).abs() > 1e-6));
-    let checked = app.current_design_results().unwrap();
-    let check = checked
-        .member_checks
-        .iter()
-        .find(|m| m.elem == ElemId(0))
-        .unwrap();
-    let row = check
-        .positions
-        .iter()
-        .find(|p| (p.xi - xi).abs() < 1e-12)
-        .unwrap();
-    let CheckOutcome::Skipped { reason } = &row.outcome else {
-        panic!("{:?}", check.positions);
-    };
-    let demand_n = 1200.0 + 293_562_225.0 / (xi * length_mm);
-    assert!(
-        reason.contains(&format!("QD1候補={demand_n:.1} N")) && reason.contains("内法外"),
-        "{reason}"
-    );
+    let span_mm = xi * length_mm;
+    for j_load_mm in [4000.0, 4500.0] {
+        let mut model = model.clone();
+        model.load_cases[1].member = vec![fixture::point(j_load_mm, 1000.0)];
+        let mut app = App::default();
+        assert!(app.load_model(model));
+        app.core.analysis_cfg.rc_damage_control = false;
+        app.core.analysis_cfg.qd_method = QdMethod::Qd1;
+        app.run_preparation();
+        assert!(
+            app.core.scoped.last_error.is_none(),
+            "{:?}",
+            app.core.scoped.last_error
+        );
+        app.run_combination(0);
+        assert!(
+            app.core.scoped.last_error.is_none(),
+            "{:?}",
+            app.core.scoped.last_error
+        );
+        let result = app.current_static().unwrap();
+        let (_, member) = result
+            .member_forces
+            .iter()
+            .find(|(id, _)| *id == ElemId(0))
+            .unwrap();
+        let (_, faces) = result
+            .girder_column_face_forces
+            .iter()
+            .find(|(id, _)| *id == ElemId(0))
+            .unwrap();
+        assert!(faces[0].is_err());
+        let j = faces[1].as_ref().unwrap();
+        assert!((j.face.position_mm - span_mm).abs() < 1e-8);
+        assert!(member.at.iter().all(|(pos, _)| (pos - xi).abs() > 1e-6));
+        let checked = app.current_design_results().unwrap();
+        let check = checked
+            .member_checks
+            .iter()
+            .find(|m| m.elem == ElemId(0))
+            .unwrap();
+        let row = check
+            .positions
+            .iter()
+            .find(|p| (p.xi - xi).abs() < 1e-12)
+            .unwrap();
+        if j_load_mm < span_mm {
+            let CheckOutcome::Checked(result) = &row.outcome else {
+                panic!("{:?}", check.positions);
+            };
+            let shear = result
+                .components
+                .iter()
+                .find(|c| c.kind == CheckKind::Shear)
+                .unwrap();
+            // 鉛直荷重の強軸せん断方向成分は1000×4500/L。内法のj端反力が大きい。
+            let q0_n = (1000.0 * 4500.0 / length_mm) * (1500.0 + j_load_mm) / span_mm;
+            let demand_n = q0_n + 293_562_225.0 / span_mm;
+            assert!(
+                shear.detail.contains(&format!("QD={demand_n:.1} N")),
+                "{shear:?}"
+            );
+            assert!(
+                shear.detail.contains(&format!("Q0={q0_n:.1} N")),
+                "{shear:?}"
+            );
+        } else {
+            assert!(
+                matches!(&row.outcome, CheckOutcome::Skipped { reason }
+                if reason.contains("内法外の部材荷重から内法への伝達を確認できません")),
+                "{:?}",
+                check.positions
+            );
+        }
+    }
 }

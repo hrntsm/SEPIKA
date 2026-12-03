@@ -1,6 +1,7 @@
 //! 地震時短期の設計用せん断力 QD = min(QD1, QD2)。
 
 use crate::{DesignCtx, QdMethod, SeismicQd};
+use sepika_element::frame::member_load::StrongSpanIssue;
 
 pub(crate) fn shear_demand_without_main_rebar(
     ctx: &DesignCtx,
@@ -14,9 +15,8 @@ pub(crate) fn shear_demand_without_main_rebar(
     if qd.method != QdMethod::Qd2 {
         return None;
     }
-    let (_, forces) = qd.long_at.iter().find(|(p, _)| (p - pos).abs() < 1e-6)?;
-    let demand = qd2(forces[q_index]?, q_signed?, qd.n_factor);
-    demand.is_finite().then_some(demand)
+    let ql = gravity_component(qd, pos, q_index)?;
+    column_qd2(ql, q_signed, qd.n_factor).ok()
 }
 
 pub(crate) fn gravity_component(qd: &SeismicQd, pos: f64, index: usize) -> Option<f64> {
@@ -24,8 +24,8 @@ pub(crate) fn gravity_component(qd: &SeismicQd, pos: f64, index: usize) -> Optio
         return None;
     }
     let mut records = qd.long_at.iter().filter(|(p, _)| *p == pos);
-    let value = records.next()?.1[index];
-    records.next().is_none().then_some(value).flatten()
+    let value = records.next()?.1[index]?;
+    (records.next().is_none() && value.is_finite()).then_some(value)
 }
 
 pub(crate) fn gravity_shear_reason(index: usize) -> &'static str {
@@ -82,7 +82,7 @@ fn column_qd2(ql: f64, q_signed: Option<f64>, factor: f64) -> Result<f64, &'stat
     if !factor.is_finite() || factor < 1.5 {
         return Err("QD2用の水平荷重時せん断力の割増係数は有限で1.5以上が必要です");
     }
-    let demand = qd2(ql, q_signed, factor);
+    let demand = super::beam_short_shear::qd2_signed(q_signed, ql, factor).abs();
     demand
         .is_finite()
         .then_some(demand)
@@ -107,6 +107,7 @@ pub(super) fn beam_design_shear(
     pos: f64,
     q_signed: Option<f64>,
     mechanism_issue: Option<&str>,
+    recovered_q0: Option<Result<f64, &StrongSpanIssue>>,
     sum_my_nmm: impl FnOnce() -> Result<f64, String>,
 ) -> Result<(f64, QdMethod), String> {
     let ql_signed = gravity_component(qd, pos, 1);
@@ -128,7 +129,22 @@ pub(super) fn beam_design_shear(
             .map(|q| (q, QdMethod::Qd2))
             .map_err(str::to_owned);
     }
-    let qd1 = beam_qd1(qd, mechanism_issue, sum_my_nmm);
+    if qd.method == QdMethod::Min
+        && mechanism_issue.is_none()
+        && qd.n_mechanism == 1.0
+        && matches!(
+            recovered_q0,
+            Some(Err(StrongSpanIssue::ExteriorLoadTransfer))
+        )
+    {
+        let sum_my_nmm = sum_my_nmm()?;
+        beam_mechanism_shear(qd, sum_my_nmm)?;
+        return ql_signed
+            .and_then(qd2)
+            .map(|q| (q, QdMethod::Qd2))
+            .map_err(|reason| format!("{}。{reason}", StrongSpanIssue::ExteriorLoadTransfer));
+    }
+    let qd1 = beam_qd1(qd, mechanism_issue, recovered_q0, sum_my_nmm);
     match (qd1, ql_signed) {
         (Ok(qd1), Ok(_)) if qd.method == QdMethod::Qd1 => Ok((qd1, QdMethod::Qd1)),
         (Ok(qd1), Ok(ql)) => {
@@ -150,36 +166,44 @@ pub(super) fn beam_design_shear(
 fn beam_qd1(
     qd: &SeismicQd,
     mechanism_issue: Option<&str>,
+    recovered_q0: Option<Result<f64, &StrongSpanIssue>>,
     sum_my_nmm: impl FnOnce() -> Result<f64, String>,
 ) -> Result<f64, String> {
-    let q0 = qd.q_simple.filter(|q| q.is_finite() && *q >= 0.0);
+    let q0 = match recovered_q0 {
+        Some(q0) => q0.map_err(ToString::to_string),
+        None => qd
+            .q_simple
+            .filter(|q| q.is_finite() && *q >= 0.0)
+            .ok_or_else(|| BEAM_Q0_ISSUE.to_string()),
+    };
     if let Some(reason) = mechanism_issue {
-        return if q0.is_none() {
-            Err(format!("{reason}。{BEAM_Q0_ISSUE}"))
-        } else {
-            Err(reason.into())
-        };
+        return Err(match q0 {
+            Ok(_) => reason.into(),
+            Err(q0_issue) => format!("{reason}。{q0_issue}"),
+        });
     }
-    let q0 = q0.ok_or(BEAM_Q0_ISSUE)?;
-    let sum_my_nmm = sum_my_nmm()?;
+    let demand_n = q0? + beam_mechanism_shear(qd, sum_my_nmm()?)?;
+    demand_n
+        .is_finite()
+        .then_some(demand_n)
+        .ok_or_else(|| "QD1の設計用せん断力が非有限です".into())
+}
+
+fn beam_mechanism_shear(qd: &SeismicQd, sum_my_nmm: f64) -> Result<f64, String> {
     if !qd.clear_length.is_finite() || qd.clear_length <= 0.0 {
         return Err("QD1用の内法長さは有限な正値でなければなりません".into());
     }
     if !qd.n_mechanism.is_finite() || qd.n_mechanism < 1.0 {
         return Err("QD1用のメカニズム側割増係数は有限で1.0以上が必要です".into());
     }
-    let demand_n = q0 + qd.n_mechanism * sum_my_nmm / qd.clear_length;
-    if !demand_n.is_finite() {
-        return Err("QD1の設計用せん断力が非有限です".into());
+    let q_n = qd.n_mechanism * sum_my_nmm / qd.clear_length;
+    if !q_n.is_finite() || q_n <= 0.0 {
+        return Err("QD1の両端降伏曲げによるせん断力は有限な正値が必要です".into());
     }
-    Ok(demand_n)
+    Ok(q_n)
 }
 
 const BEAM_Q0_ISSUE: &str = "QD1用の部材荷重由来Q0が不足または不正です。FEMのQLでは代替しません";
-
-fn qd2(ql_signed: f64, q_signed: f64, n_factor: f64) -> f64 {
-    ql_signed.abs() + n_factor * (q_signed - ql_signed).abs()
-}
 
 /// 地震時短期の設計用せん断力 QD [N]。`QD = min(QD1, QD2)`。
 /// `ctx.seismic_qd` が None の場合は解析せん断力 `|q_signed|` を返す。
@@ -194,13 +218,11 @@ pub(crate) fn legacy_column_design_shear(
     let Some(qd) = &ctx.seismic_qd else {
         return q_signed.map(f64::abs);
     };
-    let Some((_, components)) = qd.long_at.iter().find(|(p, _)| (p - pos).abs() < 1e-6) else {
-        return q_signed.map(f64::abs);
-    };
     let qd1 = mechanism_shear(qd, sum_mu);
     if qd.method == QdMethod::Qd1 {
         return qd1;
     }
-    let qd2 = qd2(components[q_index]?, q_signed?, qd.n_factor);
+    let ql = gravity_component(qd, pos, q_index)?;
+    let qd2 = column_qd2(ql, q_signed, qd.n_factor).ok()?;
     Some(qd1.map_or(qd2, |qd1| qd.method.resolve(qd1, qd2)))
 }

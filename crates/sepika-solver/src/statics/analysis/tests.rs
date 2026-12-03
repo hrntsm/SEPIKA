@@ -1922,6 +1922,7 @@ fn test_model_issues_warns_unassigned_beam() {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        lateral_bracing_exclusions: None,
         id: sepika_core::ids::SecondaryMemberId(0),
         kind: SecondaryMemberKind::Beam,
         ends: beam_ends,
@@ -2017,6 +2018,7 @@ fn test_model_issues_allows_steel_secondary_section() {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        lateral_bracing_exclusions: None,
         id: sepika_core::ids::SecondaryMemberId(0),
         kind: SecondaryMemberKind::Beam,
         ends: SecondaryMemberEnds::Cantilever {
@@ -2049,6 +2051,7 @@ fn test_model_issues_errors_unresolved_secondary() {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        lateral_bracing_exclusions: None,
         id: sepika_core::ids::SecondaryMemberId(0),
         kind: SecondaryMemberKind::Beam,
         ends: sepika_core::model::SecondaryMemberEnds::Detached([
@@ -2104,6 +2107,7 @@ fn test_model_issues_warns_free_end_on_support() {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        lateral_bracing_exclusions: None,
         id: sepika_core::ids::SecondaryMemberId(0),
         kind: SecondaryMemberKind::Beam,
         ends: SecondaryMemberEnds::Cantilever {
@@ -2148,6 +2152,7 @@ fn test_model_issues_warns_free_end_on_free_tip() {
             display_local_axis: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             id: sepika_core::ids::SecondaryMemberId(id),
             kind: SecondaryMemberKind::Beam,
             ends: SecondaryMemberEnds::Cantilever {

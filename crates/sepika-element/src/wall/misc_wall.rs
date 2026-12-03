@@ -4,7 +4,9 @@
 //! 判定と幾何（袖壁長さ・腰壁/垂壁高さ）のみを提供する。
 
 use sepika_core::ids::NodeId;
-use sepika_core::model::{ElementKind, MaterialCategory, Model, WallPlate, WallSlit};
+use sepika_core::model::{
+    rc_wall_opening_unresolved_reason, ElementKind, MaterialCategory, Model, WallPlate, WallSlit,
+};
 use sepika_core::section_shape::SectionShape;
 
 pub use sepika_core::model::{
@@ -145,7 +147,9 @@ fn plate_is_misc_wall(plate: &WallPlate, model: &Model) -> bool {
                 && e.nodes.len() == boundary.len()
                 && boundary.iter().all(|n| e.nodes.contains(n))
         })
-        .is_some_and(|e| !wall_is_seismic(e, model))
+        .is_some_and(|e| {
+            !wall_is_seismic(e, model) && rc_wall_opening_unresolved_reason(e, model).is_none()
+        })
 }
 
 /// 壁版が RC 造の壁か（[`is_rc_wall`] の壁版版）。
@@ -542,8 +546,33 @@ mod tests {
 
     #[test]
     fn test_collect_misc_walls_and_lengths() {
+        use sepika_core::ids::StoryId;
+        use sepika_core::model::{Section, Story};
+
         let (mut model, data) = make_model(150.0);
+        model.stories = vec![
+            Story::new(StoryId(0), "基部".into(), Some(0.0), Some(0.0)),
+            Story::new(StoryId(1), "上階".into(), Some(3000.0), Some(0.0)),
+        ];
+        model.sections[0].material = Some(MaterialId(0));
+        let frame = crate::wall::static_face::fixture::expanded_model();
+        let support_section = |source: usize, id| Section {
+            id,
+            rebar_material: None,
+            shear_rebar_material: None,
+            ..frame.sections[source].clone()
+        };
+        model.sections[1] = support_section(1, SectionId(1));
+        model.sections.push(support_section(0, SectionId(2)));
         model.elements.push(data);
+        for (id, nodes) in [(3, [0, 3]), (4, [1, 2])] {
+            model.elements.push(ElementData {
+                id: ElemId(id),
+                nodes: nodes.map(NodeId).into_iter().collect(),
+                section: Some(SectionId(2)),
+                ..frame.elements[0].clone()
+            });
+        }
         let openings = vec![WallOpening {
             width: 2400.0,
             height: 1500.0,
@@ -558,6 +587,14 @@ mod tests {
             finish_intensity: 0.0,
         });
         add_wall_plate(&mut model, openings, WallSlit::default());
+        let opening = sepika_core::model::rc_wall_opening_assessment(
+            model.element(ElemId(0)).unwrap(),
+            &model,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(opening.r0() > 0.4);
+        assert!(opening.r2() < 0.6);
         let walls = collect_misc_walls(&model);
         assert_eq!(walls.len(), 1);
         let w = &walls[0];

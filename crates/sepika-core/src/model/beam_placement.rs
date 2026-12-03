@@ -684,10 +684,14 @@ impl BeamPlacement {
             ));
         }
         let direction = [-x[1] / norm, x[0] / norm, 0.0];
-        let range = self
-            .geometry
-            .projected_range([dot(self.axes[1], direction), dot(self.axes[2], direction)])?;
+        let range = self.section_projection_range_mm(direction)?;
         Ok(range[1] - range[0])
+    }
+
+    /// 実断面を全体座標の単位方向へ投影した材軸基準の範囲 [mm]。
+    pub fn section_projection_range_mm(&self, direction: [f64; 3]) -> Result<[f64; 2], String> {
+        self.geometry
+            .projected_range([dot(self.axes[1], direction), dot(self.axes[2], direction)])
     }
 
     /// 材軸のXYを通る鉛直線と梁実上面の交点が線形になる材軸位置 `[mm]`。
@@ -1271,6 +1275,7 @@ mod tests {
             section: Some(SectionId(0)),
             name: "B1".into(),
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             end_offsets_mm: [[0.0, 0.0, 100.0]; 2],
         });
         let primary = SupportMemberId::Primary(ElemId(0));
@@ -1333,6 +1338,7 @@ mod tests {
             section: Some(SectionId(0)),
             name: "B2".into(),
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         });
         for position in [-0.25, 1.1, f64::INFINITY, f64::NAN] {

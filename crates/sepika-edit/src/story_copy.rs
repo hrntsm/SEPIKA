@@ -1320,6 +1320,7 @@ fn copy_secondary(
             id,
             end_offsets_mm: sm.end_offsets_mm,
             gravity_end_shares: sm.gravity_end_shares,
+            lateral_bracing_exclusions: sm.lateral_bracing_exclusions,
             kind: sm.kind,
             ends,
             section,

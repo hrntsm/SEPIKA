@@ -1482,7 +1482,6 @@ fn design_check_covers_every_member() {
     let adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(&app.core.model);
     let mut max_rc_mx_nmm = 0.0_f64;
     let mut symmetric_h_girders = 0;
-    let mut h_girders_with_lb_input = 0;
     let mut unverified_h_girder_shears = Vec::new();
     let mut unverified_h_girder_spans = std::collections::BTreeMap::<&str, usize>::new();
     for mc in &results.member_checks {
@@ -1506,12 +1505,6 @@ fn design_check_covers_every_member() {
             is_steel_girder && sepika_design_jp::steel::is_symmetric_h_section(section);
         if is_h_girder {
             symmetric_h_girders += 1;
-            h_girders_with_lb_input +=
-                usize::from(app.core.model.steel_design_attrs.iter().any(|attr| {
-                    attr.elem == mc.elem
-                        && (attr.lb_direct.is_some()
-                            || attr.lateral_brace_count.is_some_and(|n| n > 0))
-                }));
         }
         let regular_positions = if SLAB_GIRDERS.contains(&mc.elem.0) {
             let g =
@@ -1568,7 +1561,7 @@ fn design_check_covers_every_member() {
                         return true;
                     };
                     let Some(detail) =
-                        reason.strip_prefix("単一補剛区間の強軸曲げ・横座屈は未算定です。")
+                        reason.strip_prefix("補剛区間の強軸曲げ・横座屈は未算定です。")
                     else {
                         return true;
                     };
@@ -1751,7 +1744,9 @@ fn design_check_covers_every_member() {
             }
         }
     }
-    println!("一般H形鋼梁={symmetric_h_girders}, 横座屈長さ・補剛本数の指定あり={h_girders_with_lb_input}, 強軸曲げ・横座屈未算定={unverified_h_girder_spans:?}");
+    println!(
+        "一般H形鋼梁={symmetric_h_girders}, 強軸曲げ・横座屈未算定={unverified_h_girder_spans:?}"
+    );
     let observed_reversals = unverified_h_girder_shears
         .iter()
         .filter(|(_, lo, hi)| *lo < 0.0 && *hi > 0.0)
@@ -1804,7 +1799,7 @@ fn design_check_covers_every_member() {
         panic!("スラブ付き梁 {beam_id:?} 中央: {outcomes:?}");
     };
     assert!(
-        reason.contains("同じ荷重ケース・荷重組合せの由来が未確認"),
+        reason.contains("地震時の安全確保に必要な同じ荷重状態の重力参照断面力がありません"),
         "{reason}"
     );
     assert!(ng
@@ -3490,6 +3485,23 @@ fn snapshot_key_scalars() {
     line("design.dl_joint_checks", dl_joint_check_count.to_string());
     line("design.beam_checks", results.beam_checks.len().to_string());
     line("design.slab_checks", results.slab_checks.len().to_string());
+    let steel_beam_unverified = "補剛区間の強軸曲げ・横座屈は未算定です。";
+    // E68の右補剛区間はQyが反転し、|Mz|の最大は区間端に残る。
+    let e68 = results
+        .member_checks
+        .iter()
+        .find(|mc| mc.elem.0 == 68)
+        .unwrap();
+    assert!(
+        e68.positions.iter().any(|p| {
+            p.xi == 0.5
+                && matches!(&p.outcome, sepika_design_jp::CheckOutcome::Skipped { reason }
+                    if reason.starts_with(steel_beam_unverified)
+                        && reason.contains("符号付き強軸曲げの単調性または区間内部の絶対値最大"))
+        }),
+        "{:?}",
+        e68.positions
+    );
     let (checked_positions, unchecked_positions, max_ratio) = results
         .member_checks
         .iter()
@@ -3509,7 +3521,7 @@ fn snapshot_key_scalars() {
                 sepika_design_jp::CheckOutcome::Skipped { reason } => {
                     assert!(
                         reason.contains("せん断")
-                            || (reason.contains("単一補剛区間の強軸曲げ")
+                            || (reason.starts_with(steel_beam_unverified)
                                 && app.core.model.element(elem).is_some_and(|element| {
                                     app.core.model.element_section(element).is_some_and(|sec| {
                                         sec.frame_use == Some(FrameSectionUse::Girder)

@@ -272,6 +272,7 @@ fn test_base_master_ignores_non_structural_slaves() {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        lateral_bracing_exclusions: None,
         id: sepika_core::ids::SecondaryMemberId(0),
         kind: SecondaryMemberKind::Beam,
         ends,
@@ -1551,6 +1552,7 @@ fn secondary_beam_model() -> Model {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        lateral_bracing_exclusions: None,
         id: sepika_core::ids::SecondaryMemberId(1),
         kind: SecondaryMemberKind::Beam,
         ends,
@@ -1690,6 +1692,7 @@ fn test_secondary_beam_steel_weight_factor_applies_to_design_and_mass() {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        lateral_bracing_exclusions: None,
         id: sepika_core::ids::SecondaryMemberId(1),
         kind: SecondaryMemberKind::Beam,
         ends: sepika_core::model::SecondaryMemberEnds::Detached([
@@ -1843,6 +1846,7 @@ fn secondary_beam_on_girder_midspan_model(with_beam: bool) -> Model {
             display_local_axis: None,
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             id: sepika_core::ids::SecondaryMemberId(0),
             kind: SecondaryMemberKind::Beam,
             ends: sepika_core::model::SecondaryMemberEnds::Supported([

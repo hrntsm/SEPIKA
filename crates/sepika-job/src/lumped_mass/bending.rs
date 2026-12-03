@@ -540,7 +540,8 @@ mod tests {
     fn solved_frame_static_modes_and_plastic_response_comparison() {
         use sepika_core::ids::{LoadCaseId, MaterialId, SectionId};
         use sepika_core::model::{
-            ElementKind, ForceRegime, FrameSectionUse, MassMethod, Material, MaterialCategory,
+            ElementKind, ForceRegime, FrameSectionUse, LoadSource, MassMethod, Material,
+            MaterialCategory,
         };
         use sepika_solver::dynamic::lumped_mass::{bending_shear_element, lumped_mass_eigen};
         use sepika_solver::nonlinear::pushover::PushoverTermination;
@@ -725,11 +726,9 @@ mod tests {
                     [i, j].map(second_plane).into_iter().collect();
             }
         }
-        for case in weakly_eccentric
-            .load_cases
-            .iter_mut()
-            .filter(|case| [ex_id, ey_id].contains(&case.id))
-        {
+        for (id, name) in [(ex_id, "偏心X"), (ey_id, "偏心Y")] {
+            let case = &mut weakly_eccentric.load_cases[id.index()];
+            case.name = name.into();
             for load in &mut case.nodal {
                 let node = &weakly_eccentric.nodes[load.node.index()];
                 let [x, y, _] = node.coord;
@@ -740,6 +739,7 @@ mod tests {
                     .center_xy_mm;
                 let moment_to_center = (cx - x) * load.values[1] - (cy - y) * load.values[0];
                 load.values[5] += 0.9 * moment_to_center;
+                load.source = LoadSource::Manual;
             }
         }
         let [eccentric_ex, eccentric_ey] = [ex_id, ey_id].map(|id| {

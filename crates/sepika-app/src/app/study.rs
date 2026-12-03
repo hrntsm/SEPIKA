@@ -2432,6 +2432,7 @@ mod tests {
                     rc_damage_control,
                     bond_method,
                     qd_method,
+                    wall_safety,
                     source,
                 } => {
                     assert_eq!(short_term, input.settings.design_term == LoadTerm::Short);
@@ -2441,6 +2442,7 @@ mod tests {
                     );
                     assert_eq!(bond_method, input.settings.analysis_cfg.bond_method);
                     assert_eq!(qd_method, input.settings.analysis_cfg.qd_method);
+                    assert_eq!(wall_safety, input.settings.analysis_cfg.rc_wall_safety);
                     assert_eq!(source.map(|(key, _)| key), bundle.design_source);
                 }
                 _ => panic!("検定条件ではない"),

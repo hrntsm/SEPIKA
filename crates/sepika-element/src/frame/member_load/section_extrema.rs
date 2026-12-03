@@ -184,6 +184,37 @@ mod tests {
     }
 
     #[test]
+    fn clear_span_uses_net_exterior_load_at_each_position() {
+        let load = |a, b, w| MemberLoadKind::Distributed { a, b, w1: w, w2: w };
+        let response = |second_point_mm, second_distribution_end_mm| {
+            section(
+                1_000.0,
+                0.0,
+                [
+                    MemberLoadKind::Point { a: 100.0, p: 200.0 },
+                    MemberLoadKind::Point {
+                        a: second_point_mm,
+                        p: -200.0,
+                    },
+                    load(0.0, 500.0, 5.0),
+                    load(0.0, 100.0, -5.0),
+                    load(100.0, second_distribution_end_mm, -5.0),
+                ],
+            )
+        };
+        let support = [200.0, 800.0];
+        let (_, q0_n) = response(100.0, 250.0).simple_strong_span(support).unwrap();
+        // 250～500 mmの分布だけが残り、i端側反力は1250×(800−375)/600。
+        assert!((q0_n - 885.416_666_666_667).abs() < 1e-9);
+        for unresolved in [response(120.0, 250.0), response(100.0, 150.0)] {
+            assert!(matches!(
+                unresolved.simple_strong_span(support),
+                Err(super::super::StrongSpanIssue::ExteriorLoadTransfer)
+            ));
+        }
+    }
+
+    #[test]
     fn point_load_inside_member_retains_two_sides_at_end_of_evaluation_range() {
         let response = section(
             1_000.0,

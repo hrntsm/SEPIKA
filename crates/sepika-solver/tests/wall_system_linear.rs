@@ -13,6 +13,220 @@ mod rc_wall_side_column_model;
 const KINDS: [ElementKind; 1] = [ElementKind::Beam];
 
 #[test]
+fn standard_seismic_wall_share_counts_the_wall_across_a_skip_floor() {
+    use sepika_core::ids::StoryId;
+    use sepika_solver::statics::analysis::{Analysis, SeismicCfg, SeismicDir};
+
+    for (axis, direction, shared_column, off_level_master) in [
+        (Dof::Ux, SeismicDir::X, false, false),
+        (Dof::Ux, SeismicDir::X, true, false),
+        (Dof::Ux, SeismicDir::X, false, true),
+        (Dof::Uy, SeismicDir::Y, false, false),
+    ] {
+        let mut model = fixture(ElementKind::Beam, axis, 0.0);
+        let mut base = model.nodes[0].clone();
+        base.id = NodeId(4);
+        base.coord[0] = 7500.0;
+        model.nodes.push(base);
+        model.stories[0].node_ids.push(NodeId(4));
+        let mut skip_floor_node = model.nodes[2].clone();
+        skip_floor_node.id = NodeId(5);
+        skip_floor_node.coord = [7500.0, 0.0, 1500.0];
+        model.nodes.push(skip_floor_node);
+        let mut standalone_column = model.elements[0].clone();
+        standalone_column.id = ElemId(5);
+        standalone_column.nodes = [NodeId(4), NodeId(5)].into_iter().collect();
+        model.elements.push(standalone_column);
+        for node in &mut model.nodes[2..4] {
+            node.story = Some(StoryId(2));
+        }
+        model.stories[1].id = StoryId(2);
+        model.stories[1].seismic_weight = Some(1_000_000.0);
+        model.stories[1].weight_override = Some(1_000_000.0);
+        let mut skip_floor = model.stories[1].clone();
+        skip_floor.id = StoryId(1);
+        skip_floor.name = "中間床".into();
+        skip_floor.elevation = Some(1500.0);
+        skip_floor.node_ids = vec![NodeId(5)];
+        model.stories.insert(1, skip_floor);
+
+        if shared_column {
+            for (id, original, story) in [(6, 1, 0), (7, 3, 2)] {
+                let mut node = model.nodes[original].clone();
+                node.id = NodeId(id);
+                node.coord[0] = 8000.0;
+                model.nodes.push(node);
+                model.stories[story].node_ids.push(NodeId(id));
+            }
+            if let Constraint::RigidLink { slaves, .. } = &mut model.constraints[0] {
+                slaves.push(NodeId(7));
+            }
+            for (id, original, nodes) in [
+                (6, 1, vec![NodeId(6), NodeId(7)]),
+                (7, 2, vec![NodeId(3), NodeId(7)]),
+                (8, 3, vec![NodeId(1), NodeId(6)]),
+                (9, 4, vec![NodeId(1), NodeId(6), NodeId(7), NodeId(3)]),
+            ] {
+                let mut element = model.elements[original].clone();
+                element.id = ElemId(id);
+                element.nodes = nodes.into_iter().collect();
+                model.elements.push(element);
+            }
+        }
+        if off_level_master {
+            for id in [2, 3, 5] {
+                model.nodes[id].restraint.set_free(Dof::Uy);
+            }
+            let mut master = model.nodes[2].clone();
+            master.id = NodeId(6);
+            master.coord = [2000.0, 0.0, 1200.0];
+            master.story = None;
+            model.nodes.push(master);
+            model.constraints[0] = Constraint::RigidDiaphragm {
+                story: StoryId(2),
+                master: NodeId(6),
+                slaves: vec![NodeId(2), NodeId(3)],
+                weight: Some(1_000_000.0),
+                ci_override: None,
+            };
+            let mut middle_master = model.nodes[5].clone();
+            middle_master.id = NodeId(7);
+            middle_master.story = None;
+            model.nodes.push(middle_master);
+            model.nodes[5].coord[2] += 0.5;
+            model.constraints.push(Constraint::RigidDiaphragm {
+                story: StoryId(1),
+                master: NodeId(7),
+                slaves: vec![NodeId(5)],
+                weight: Some(1_000_000.0),
+                ci_override: None,
+            });
+        }
+
+        let cfg = SeismicCfg {
+            dir: direction,
+            ..Default::default()
+        };
+        let result = Analysis::prepare(&model)
+            .unwrap()
+            .seismic_static_with_period(cfg, 0.1)
+            .unwrap();
+        assert_eq!(result.wall_shares.len(), 2);
+        let lower = result.wall_shares[0].result.as_ref().unwrap();
+        let upper = result.wall_shares[1].result.as_ref().unwrap();
+        let expected_q2 = 228_129.648_073_018;
+        close(lower.total_n, 400_000.0, 1e-7);
+        close(upper.total_n, expected_q2, 1e-7);
+        if direction == SeismicDir::X {
+            close(lower.wall_n, expected_q2, 1e-7);
+            close(lower.ratio, expected_q2 / 400_000.0, 1e-10);
+            close(upper.wall_n, expected_q2, 1e-7);
+            close(upper.ratio, 1.0, 1e-10);
+        } else {
+            assert_eq!((lower.wall_n, upper.wall_n), (0.0, 0.0));
+        }
+    }
+}
+
+#[test]
+fn standard_seismic_rejects_a_manual_load_alongside_generated_ai() {
+    let mut model = fixture(ElementKind::Beam, Dof::Ux, 100_000.0);
+    let case = &mut model.load_cases[0];
+    case.name = EX_CASE_NAME.into();
+    case.kind = LoadCaseKind::Seismic;
+    case.nodal[0].source = LoadSource::Auto;
+    let error = linear_static_once(&model, LoadCaseId(0)).unwrap_err();
+    assert!(error.to_string().contains("Ai 地震力の自動生成専用"));
+}
+
+#[test]
+fn standard_seismic_classifies_sleeve_wall_by_its_analysis_representation() {
+    use sepika_solver::statics::analysis::Analysis;
+
+    let mut model = fixture(ElementKind::Beam, Dof::Ux, 0.0);
+    model.elements.remove(1);
+    for (index, element) in model.elements.iter_mut().enumerate() {
+        element.id = ElemId(index as u32);
+    }
+    model.stories[1].seismic_weight = Some(500_000.0);
+    model.stories[1].weight_override = Some(500_000.0);
+    let ratio = |model: &Model| {
+        Analysis::prepare(model)
+            .unwrap()
+            .seismic_static_with_period(Default::default(), 0.06)
+            .unwrap()
+            .wall_shares[0]
+            .result
+            .as_ref()
+            .unwrap()
+            .ratio
+    };
+    close(ratio(&model), 1.0, 1e-10);
+
+    assert_eq!(model.elements.pop().unwrap().kind, ElementKind::Wall);
+    let original = &model.sections[0];
+    let mut shape = original.shape.clone().unwrap();
+    let SectionShape::RcColumnRect { b, .. } = &mut shape else {
+        unreachable!();
+    };
+    *b = 800.0;
+    let mut widened_column = shape.to_section(original.id, original.name.clone());
+    widened_column.frame_use = original.frame_use;
+    widened_column.material = original.material;
+    widened_column.rebar_material = original.rebar_material;
+    widened_column.shear_rebar_material = original.shear_rebar_material;
+    model.sections[0] = widened_column;
+    assert_eq!(ratio(&model), 0.0);
+}
+
+#[test]
+fn standard_seismic_ai_for_five_skip_floor_load_levels_matches_unrounded_reference() {
+    use sepika_core::ids::StoryId;
+    use sepika_solver::statics::analysis::build_seismic_load_case_from_model;
+
+    let template = rc_wall_side_column_model::expanded_model();
+    let mut model = Model::default();
+    for (index, elevation) in [0.0, 5000.0, 10_000.0, 15_000.0, 20_000.0, 25_000.0]
+        .into_iter()
+        .enumerate()
+    {
+        let node_id = NodeId(index as u32);
+        let mut node = template.nodes[0].clone();
+        node.id = node_id;
+        node.coord[2] = elevation;
+        node.story = Some(StoryId(index as u32));
+        model.nodes.push(node);
+        let mut story = template.stories[0].clone();
+        story.id = StoryId(index as u32);
+        story.name = format!("{index}F");
+        story.elevation = Some(elevation);
+        story.node_ids = vec![node_id];
+        let weight = [0.0, 1e6, 1e6, 1e6, 1e6, 2e6][index];
+        story.seismic_weight = Some(weight);
+        story.weight_override = Some(weight);
+        model.stories.push(story);
+    }
+    let lc = build_seismic_load_case_from_model(&model, Default::default(), 0.5).unwrap();
+    let expected = [
+        0.095_155_287_329,
+        0.126_259_687_159,
+        0.159_173_770_542,
+        0.195_616_459_092,
+        0.623_794_795_878,
+    ];
+    assert_eq!(lc.nodal.len(), expected.len());
+    for (i, (nodal, expected)) in lc.nodal.iter().zip(expected).enumerate() {
+        assert_eq!(nodal.node, NodeId(i as u32 + 1));
+        close(nodal.values[0] / 1e6, expected, 1e-10);
+    }
+    close(
+        lc.nodal.iter().map(|n| n.values[0]).sum::<f64>(),
+        1.2e6,
+        1e-7,
+    );
+}
+
+#[test]
 fn physical_story_shear_includes_wall_brace_and_support_conditions() {
     for brace in [false, true] {
         for spring in [false, true] {
@@ -154,6 +368,8 @@ fn opening_wall_classification_uses_individual_openings_and_side_columns() {
         offset: Some([x, z]),
     };
     let mut input = fixture(ElementKind::Beam, Dof::Ux, 100_000.0);
+    input.stories[1].elevation = Some(3400.0);
+    input.stories[1].sl_offset_mm = Some(-400.0);
     input.wall_attrs = vec![WallAttr {
         elem: ElemId(4),
         opening_area: 0.0,
@@ -186,6 +402,125 @@ fn opening_wall_classification_uses_individual_openings_and_side_columns() {
     assert!(seismic(&expanded));
     expanded.elements.retain(|element| element.id != ElemId(0));
     assert!(!seismic(&expanded));
+}
+
+#[test]
+fn rc_opening_area_threshold_changes_the_linear_analysis_wall_model() {
+    let mut model = rc_opening_threshold_model(600.0, 1500.0, 1700.0);
+    let wall = model.element(ElemId(4)).unwrap();
+    let assessment = rc_wall_opening_assessment(wall, &model).unwrap().unwrap();
+    close(assessment.r0(), 0.399_217_985_566_782_8, 1e-12);
+    close(assessment.r2(), 0.590_500_039_815_259_1, 1e-12);
+    close(assessment.standard.wall_length_mm, 4600.0, 1e-9);
+    close(assessment.standard.wall_height_mm, 4000.0, 1e-9);
+    assert!(assessment
+        .exclusion_reason()
+        .unwrap()
+        .contains("r2=0.59050004"));
+    assert!(!wall_is_seismic(wall, &model));
+    assert!(WallSideColumnIndex::build(&model)
+        .wall_replacement_bindings(ElemId(4))
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        sepika_element::wall::misc_wall::misc_stiffness_wall_plates(&model),
+        vec![model.wall_plates[0].id]
+    );
+    let misc_wall_displacement = linear_static_once(&model, LoadCaseId(0)).unwrap().disp[2][0];
+
+    model.stories[1].elevation = Some(4250.0);
+    model.stories[1].sl_offset_mm = Some(-250.0);
+    let wall = model.element(ElemId(4)).unwrap();
+    assert!(wall_is_seismic(wall, &model));
+    assert_eq!(
+        WallSideColumnIndex::build(&model)
+            .wall_replacement_bindings(ElemId(4))
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(sepika_element::wall::misc_wall::misc_stiffness_wall_plates(&model).is_empty());
+    let seismic_wall_displacement = linear_static_once(&model, LoadCaseId(0)).unwrap().disp[2][0];
+    assert!((misc_wall_displacement - seismic_wall_displacement).abs() > 1e-6);
+}
+
+#[test]
+fn rc_opening_classification_accepts_equality_at_both_limits() {
+    let mut model = rc_opening_threshold_model(840.0, 1600.0, 1600.0);
+    let wall = model.element(ElemId(4)).unwrap();
+    let assessment = rc_wall_opening_assessment(wall, &model).unwrap().unwrap();
+    assert_eq!(assessment.r0(), 0.4);
+    assert_eq!(assessment.r2(), 0.6);
+    assert!(assessment.exclusion_reason().is_none());
+    assert!(wall_is_seismic(wall, &model));
+
+    model.stories[1].elevation = Some(3999.0);
+    model.stories[1].sl_offset_mm = Some(1.0);
+    let wall = model.element(ElemId(4)).unwrap();
+    assert!(!wall_is_seismic(wall, &model));
+    let assessment = rc_wall_opening_assessment(wall, &model).unwrap().unwrap();
+    assert_eq!(assessment.r0(), 0.4);
+    assert!(assessment.r2() < 0.6);
+}
+
+#[test]
+fn rc_opening_with_an_unresolved_story_level_cannot_use_misc_wall_stiffness() {
+    let mut model = rc_opening_threshold_model(600.0, 1500.0, 1600.0);
+    assert!(wall_is_seismic(model.element(ElemId(4)).unwrap(), &model));
+    model.stories[1].sl_offset_mm = Some(2.0);
+    let wall = model.element(ElemId(4)).unwrap();
+    assert!(!wall_is_seismic(wall, &model));
+    assert!(matches!(
+        rc_wall_opening_assessment(wall, &model),
+        Err(RcWallOpeningIssue::Unresolved(reason))
+            if reason.contains("RC規準 r2 は未算定") && reason.contains("上下階のFL差")
+    ));
+    assert!(sepika_element::wall::misc_wall::misc_stiffness_wall_plates(&model).is_empty());
+    let error = linear_static_once(&model, LoadCaseId(0)).err().unwrap();
+    assert!(error.to_string().contains("RC規準 r2 は未算定"), "{error}");
+
+    model.stories[1].sl_offset_mm = Some(0.0);
+    model.nodes[2].story = Some(model.stories[0].id);
+    let wall = model.element(ElemId(4)).unwrap();
+    assert!(matches!(
+        rc_wall_opening_assessment(wall, &model),
+        Err(RcWallOpeningIssue::Unresolved(reason)) if reason.contains("明示所属")
+    ));
+    assert!(sepika_element::wall::misc_wall::misc_stiffness_wall_plates(&model).is_empty());
+}
+
+fn rc_opening_threshold_model(column_size_mm: f64, width_mm: f64, height_mm: f64) -> Model {
+    let mut input = fixture(ElementKind::Beam, Dof::Ux, 100_000.0);
+    for node in &mut input.nodes[2..4] {
+        node.coord[2] = 4000.0;
+    }
+    input.stories[1].elevation = Some(4000.0);
+    let column = &mut input.sections[0];
+    let mut shape = column.shape.clone().unwrap();
+    let SectionShape::RcColumnRect { b, d, .. } = &mut shape else {
+        unreachable!();
+    };
+    *b = column_size_mm;
+    *d = column_size_mm;
+    let mut resized = shape.to_section(column.id, column.name.clone());
+    resized.frame_use = column.frame_use;
+    resized.material = column.material;
+    resized.rebar_material = column.rebar_material;
+    resized.shear_rebar_material = column.shear_rebar_material;
+    *column = resized;
+    input.wall_attrs = vec![WallAttr {
+        elem: ElemId(4),
+        opening_area: 0.0,
+        opening_weight: 0.0,
+        slit: Default::default(),
+        openings: vec![WallOpening {
+            width: width_mm,
+            height: height_mm,
+            offset: Some([600.0, 650.0]),
+        }],
+        finish_intensity: 0.0,
+    }];
+    opening_audit_plate_expansion(&input)
 }
 
 #[test]
@@ -240,6 +575,8 @@ fn opening_reaching_the_offset_slab_and_upper_girder_is_misc_wall() {
 #[test]
 fn beam_top_height_uses_the_wall_plates_setting() {
     let mut input = fixture(ElementKind::Beam, Dof::Ux, 100_000.0);
+    input.stories[1].elevation = Some(3500.0);
+    input.stories[1].sl_offset_mm = Some(-500.0);
     input.wall_attrs = vec![WallAttr {
         elem: ElemId(4),
         opening_area: 0.0,
@@ -262,12 +599,25 @@ fn beam_top_height_uses_the_wall_plates_setting() {
     input.sections.push(upper_girder);
     input.elements[2].section = Some(sepika_core::ids::SectionId(3));
     let mut expanded = opening_audit_plate_expansion(&input);
-    let geometry =
-        |model: &Model| rc_wall_opening_geometry(model.element(ElemId(4)).unwrap(), model).unwrap();
-    close(geometry(&expanded).wall_height_mm, 3000.0, 1e-9);
+    let assessment = |model: &Model| {
+        rc_wall_opening_assessment(model.element(ElemId(4)).unwrap(), model)
+            .unwrap()
+            .unwrap()
+    };
+    close(
+        assessment(&expanded).notification.wall_height_mm,
+        3000.0,
+        1e-9,
+    );
+    close(assessment(&expanded).standard.wall_height_mm, 3500.0, 1e-9);
     assert!(!wall_is_seismic(&expanded.elements[4], &expanded));
     expanded.wall_plates[0].opening_height_uses_beam_tops = true;
-    close(geometry(&expanded).wall_height_mm, 3200.0, 1e-9);
+    close(
+        assessment(&expanded).notification.wall_height_mm,
+        3200.0,
+        1e-9,
+    );
+    close(assessment(&expanded).standard.wall_height_mm, 3500.0, 1e-9);
     assert!(wall_is_seismic(&expanded.elements[4], &expanded));
 }
 

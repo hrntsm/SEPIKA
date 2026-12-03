@@ -2,7 +2,15 @@
 
 use super::*;
 use sepika_core::ids::*;
-use sepika_core::model::MemberLoad;
+use sepika_core::model::{standard_seismic_case_axis, MemberLoad};
+
+fn manual_case_edit_rejection(name: &str) -> Option<Box<dyn EditCommand>> {
+    standard_seismic_case_axis(name).map(|_| {
+        Box::new(RejectedEdit(format!(
+            "荷重ケース「{name}」は Ai 地震力の自動生成専用です"
+        ))) as Box<dyn EditCommand>
+    })
+}
 
 /// 荷重ケース名変更。
 pub struct SetLoadCaseName {
@@ -17,6 +25,11 @@ impl EditCommand for SetLoadCaseName {
         };
         if model.load_cases[idx].name == self.name {
             return Box::new(Noop);
+        }
+        if let Some(rejected) = manual_case_edit_rejection(&model.load_cases[idx].name)
+            .or_else(|| manual_case_edit_rejection(&self.name))
+        {
+            return rejected;
         }
         let old = std::mem::replace(&mut model.load_cases[idx].name, self.name.clone());
         crate::load_case::retain_load_case_input_origin(
@@ -53,6 +66,9 @@ impl EditCommand for AddNodalLoad {
         let Some(idx) = model.load_case_index(self.lc) else {
             return Box::new(Noop);
         };
+        if let Some(rejected) = manual_case_edit_rejection(&model.load_cases[idx].name) {
+            return rejected;
+        }
         if self.load.source.is_auto() || !crate::refs::node_exists(model, self.load.node) {
             return Box::new(Noop);
         }
@@ -87,6 +103,9 @@ impl EditCommand for SetNodalLoad {
         let Some(idx) = model.load_case_index(self.lc) else {
             return Box::new(Noop);
         };
+        if let Some(rejected) = manual_case_edit_rejection(&model.load_cases[idx].name) {
+            return rejected;
+        }
         if !crate::refs::node_exists(model, self.load.node) {
             return Box::new(Noop);
         }
@@ -209,6 +228,9 @@ impl EditCommand for AddMemberLoad {
         let Some(idx) = model.load_case_index(self.lc) else {
             return Box::new(Noop);
         };
+        if let Some(rejected) = manual_case_edit_rejection(&model.load_cases[idx].name) {
+            return rejected;
+        }
         if self.load.source.is_auto() {
             return Box::new(Noop);
         }
@@ -243,6 +265,9 @@ impl EditCommand for SetMemberLoad {
         let Some(idx) = model.load_case_index(self.lc) else {
             return Box::new(Noop);
         };
+        if let Some(rejected) = manual_case_edit_rejection(&model.load_cases[idx].name) {
+            return rejected;
+        }
         if let Err(rejected) = validate_member_load(model, self.lc, self.index, &self.load) {
             return rejected;
         }

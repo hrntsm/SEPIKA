@@ -124,6 +124,9 @@ pub fn save_ovika(path: &Path, model: &Model, extras: OvikaExtras<'_>) -> Result
         .validate_reference_ids()
         .map_err(|e| IoError::Decode(e.to_string()))?;
     model
+        .validate_standard_seismic_cases()
+        .map_err(IoError::Decode)?;
+    model
         .validate_wall_primary_materials()
         .map_err(IoError::Decode)?;
     model
@@ -273,6 +276,9 @@ pub fn load_ovika(path: &Path) -> Result<OvikaContents, IoError> {
         .validate_reference_ids()
         .map_err(|e| IoError::Decode(e.to_string()))?;
     model
+        .validate_standard_seismic_cases()
+        .map_err(IoError::Decode)?;
+    model
         .validate_wall_primary_materials()
         .map_err(IoError::Decode)?;
     model
@@ -338,6 +344,46 @@ mod tests {
             load_ovika(&invalid_path),
             Err(IoError::Decode(reason)) if reason.contains(duplicate)
         ));
+    }
+
+    #[test]
+    fn ovika_rejects_invalid_standard_seismic_cases_on_save_and_load() {
+        let mut model = make_3node_model();
+        model.load_cases = default_load_cases();
+        let dir = crate::test_util::test_tmp();
+        let path = dir.join("standard-seismic-valid.ovika");
+        save_ovika(&path, &model, OvikaExtras::default()).unwrap();
+        let original = std::fs::read(&path).unwrap();
+
+        for (duplicate, expected) in [
+            (false, "Ai 地震力の自動生成専用"),
+            (true, "標準地震荷重ケース「EX」が重複"),
+        ] {
+            let mut invalid = model.clone();
+            if duplicate {
+                invalid.load_cases[4].name = EX_CASE_NAME.into();
+            } else {
+                invalid.load_cases[3].nodal.push(NodalLoad::manual(
+                    NodeId(1),
+                    [100.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                ));
+            }
+            assert!(matches!(
+                save_ovika(&path, &invalid, OvikaExtras::default()),
+                Err(IoError::Decode(reason)) if reason.contains(expected)
+            ));
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+
+            let invalid_path = dir.join(format!("standard-seismic-invalid-{duplicate}.ovika"));
+            let bytes = rmp_serde::to_vec_named(&invalid).unwrap();
+            let mut manifest = read_manifest(&path);
+            manifest.entries[0].sha256 = sha256_of(&bytes);
+            write_zip_with_manifest(&invalid_path, &manifest, &bytes);
+            assert!(matches!(
+                load_ovika(&invalid_path),
+                Err(IoError::Decode(reason)) if reason.contains(expected)
+            ));
+        }
     }
 
     #[test]
@@ -882,6 +928,7 @@ mod tests {
                         name: "逆用途".into(),
                         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                         gravity_end_shares: None,
+                        lateral_bracing_exclusions: None,
                     };
                     match (wrong_kind, mode <= 2) {
                         (SecondaryMemberKind::Beam, true) => model.unassigned_beams.push(sm),
@@ -972,6 +1019,7 @@ mod tests {
                         name: "逆用途".into(),
                         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                         gravity_end_shares: None,
+                        lateral_bracing_exclusions: None,
                     };
                     match (wrong_kind, assigned) {
                         (SecondaryMemberKind::Beam, false) => model.unassigned_beams.push(sm),
@@ -1374,6 +1422,7 @@ mod tests {
                 id: sepika_core::ids::SecondaryMemberId(0),
                 end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
                 gravity_end_shares: Some([0.75, 0.25]),
+                lateral_bracing_exclusions: None,
                 kind: sepika_core::model::SecondaryMemberKind::Post,
                 ends: sepika_core::model::SecondaryMemberEnds::Detached([
                     [0.0, 0.0, 0.0],

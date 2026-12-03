@@ -78,6 +78,8 @@ pub struct AnalysisSettings {
     pub snow_delta3: f64,
     /// RC短期せん断の検討目的。trueは損傷制御、falseは安全確保。
     pub rc_damage_control: bool,
+    /// RC壁の短期安全性で使う適用ルートと地震せん断力の割増係数。
+    pub rc_wall_safety: sepika_design_jp::wall_check::WallSafetySettings,
     /// 地震時短期の設計用せん断力 QD の決定方法（QD1/QD2/min）。
     pub qd_method: sepika_design_jp::QdMethod,
     /// RC 梁付着検定の方式（1999 / 1991。既定 1999）。
@@ -212,6 +214,7 @@ impl Default for AnalysisSettings {
             snow_delta1: 0.7,
             snow_delta3: 0.35,
             rc_damage_control: true,
+            rc_wall_safety: Default::default(),
             qd_method: sepika_design_jp::QdMethod::Min,
             bond_method: sepika_design_jp::BondMethod::Rc1999,
             threads: 0,

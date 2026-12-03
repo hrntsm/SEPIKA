@@ -134,6 +134,7 @@ fn split_by_post() -> Model {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: Some([0.5, 0.5]),
+        lateral_bracing_exclusions: None,
         id: sepika_core::ids::SecondaryMemberId(0),
         kind: SecondaryMemberKind::Post,
         ends: sepika_core::model::SecondaryMemberEnds::Supported([
@@ -566,6 +567,7 @@ fn 柱に並走する間柱は柱の荷重を奪わない() {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: None,
+        lateral_bracing_exclusions: None,
         id: sepika_core::ids::SecondaryMemberId(1),
         kind: SecondaryMemberKind::Post,
         ends: sepika_core::model::SecondaryMemberEnds::Supported([
@@ -625,6 +627,7 @@ fn midspan_post_bay() -> Model {
         display_local_axis: None,
         end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
         gravity_end_shares: Some([0.5, 0.5]),
+        lateral_bracing_exclusions: None,
         id: SecondaryMemberId(0),
         kind: SecondaryMemberKind::Post,
         ends: sepika_core::model::SecondaryMemberEnds::Supported([

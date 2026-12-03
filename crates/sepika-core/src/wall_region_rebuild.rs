@@ -279,6 +279,7 @@ mod tests {
             id: crate::ids::SecondaryMemberId(0),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             kind: crate::model::SecondaryMemberKind::Post,
             ends: crate::model::SecondaryMemberEnds::Detached([
                 [0.0, 0.0, 0.0],
@@ -348,6 +349,7 @@ mod tests {
             id: crate::ids::SecondaryMemberId(0),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
             kind: crate::model::SecondaryMemberKind::Post,
             ends: crate::model::SecondaryMemberEnds::Detached([
                 [2000.0, 0.0, 0.0],

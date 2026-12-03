@@ -782,28 +782,33 @@ fn invalid_geometry_and_nonfinite_input_are_diagnostics() {
 
 #[test]
 fn real_assembly_preserves_physical_wall_mass_in_both_routes_and_methods() {
+    let rc_unit_weight = 24e-6;
+    let finish_intensity = 0.001;
+    let wall_opening = WallOpening {
+        width: 1500.0,
+        ..opening(1000.0, 1000.0)
+    };
+    let wall_net_area = 3400.0 * 2400.0 - wall_opening.width * wall_opening.height;
+    let wall_weight = wall_net_area * (200.0 * rc_unit_weight + finish_intensity);
+    // 柱脚の梁せい600 mm相当の追加質量を含む。
+    let frame_length = 2.0 * (4000.0 + 3000.0 + 600.0);
+    let frame_weight = 600.0 * 600.0 * frame_length * rc_unit_weight;
+    let total_weight = wall_weight + frame_weight;
+
     for slit in [false, true] {
         for generated in [true, false] {
             for method in [MassMethod::CorrectedLumped, MassMethod::LumpedOnly] {
                 let mut model = fixture(6000.0);
-                let column = SectionId(model.sections.len() as u32);
-                let steel = MaterialId(model.materials.len() as u32);
-                model.materials.push(Material {
-                    id: steel,
-                    name: "質量なしの支持鋼材".into(),
-                    category: MaterialCategory::Steel,
-                    young: 205000.0,
-                    poisson: 0.3,
-                    density: 0.0,
-                    fc: None,
-                    fy: Some(235.0),
-                    ..model.materials[0].clone()
-                });
-                let mut section =
-                    SectionShape::SteelRoundBar { dia: 200.0 }.to_section(column, "支持柱".into());
-                section.frame_use = Some(FrameSectionUse::Column);
-                section.material = Some(steel);
-                model.sections.push(section);
+                let supports = rc_wall_side_column_model::expanded_model();
+                let support_section = |source: usize, id| Section {
+                    id,
+                    rebar_material: None,
+                    shear_rebar_material: None,
+                    ..supports.sections[source].clone()
+                };
+                let column = SectionId(2);
+                model.sections[1] = support_section(1, SectionId(1));
+                model.sections.push(support_section(0, column));
                 for index in [1, 3] {
                     model.elements[index].section = Some(column);
                 }
@@ -812,14 +817,22 @@ fn real_assembly_preserves_physical_wall_mass_in_both_routes_and_methods() {
                     model.wall_plates[0].slit.column_face = [true, true];
                     model.wall_plates[0].slit.beam_face = [true, false];
                 }
-                model.wall_plates[0].openings = vec![opening(1000.0, 2000.0)];
+                model.wall_plates[0].openings = vec![wall_opening.clone()];
                 model.wall_plates[0].loads.push(AreaLoad {
                     kind: "仕上げ".into(),
-                    value: 0.001,
+                    value: finish_intensity,
                 });
                 if !generated {
                     model.wall_regions.clear();
                 }
+                close(
+                    model
+                        .wall_weight(&model.wall_plates[0])
+                        .unwrap()
+                        .totals
+                        .physical_n,
+                    wall_weight,
+                );
                 let gen = generate_stories_with_opts(&model, &[], true, method).unwrap();
                 for (n, story) in model.nodes.iter_mut().zip(&gen.node_story) {
                     n.story = *story;
@@ -839,6 +852,19 @@ fn real_assembly_preserves_physical_wall_mass_in_both_routes_and_methods() {
                         .count(),
                     usize::from(generated)
                 );
+                if generated {
+                    let wall = expanded
+                        .elements
+                        .iter()
+                        .find(|element| index.plate_of(element.id).is_some())
+                        .unwrap();
+                    assert_eq!(wall_is_seismic(wall, &expanded), !slit);
+                    assert_eq!(
+                        sepika_element::wall::misc_wall::misc_stiffness_wall_plates(&expanded)
+                            .contains(&WallPlateId(0)),
+                        slit
+                    );
+                }
                 let map = sepika_core::dof::DofMap::build(&expanded);
                 let matrix = sepika_solver::common::assemble::assemble_global_m(
                     &expanded,
@@ -856,8 +882,8 @@ fn real_assembly_preserves_physical_wall_mass_in_both_routes_and_methods() {
                     .map(|(i, j)| matrix[(i, j)])
                     .sum();
                 assert!(
-                    (total * GRAVITY_MM_S2 - 58000.0).abs() < 1e-5,
-                    "generated={generated} method={method:?} actual={} wall={:?}",
+                    (total * GRAVITY_MM_S2 - total_weight).abs() < 1e-5,
+                    "generated={generated} slit={slit} method={method:?} actual={} expected={total_weight} wall={:?}",
                     total * GRAVITY_MM_S2,
                     expanded.wall_weight(&expanded.wall_plates[0])
                 );
@@ -1141,6 +1167,7 @@ fn enclosed_secondary_beam_receives_all_dl_before_reaction_cascade() {
             name: "支持小梁".into(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: None,
+            lateral_bracing_exclusions: None,
         });
         model.wall_assignment_regions.regions[0].boundary[0].support =
             SupportMemberId::Secondary(key);
@@ -1310,6 +1337,7 @@ fn enclosed_partial_beam_spans_and_midspan_posts_support_all_dl_modes() {
             name: "梁中間の間柱".into(),
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             gravity_end_shares: Some([1.0, 0.0]),
+            lateral_bracing_exclusions: None,
         });
     }
     let boundary = &mut model.wall_assignment_regions.regions[0].boundary;

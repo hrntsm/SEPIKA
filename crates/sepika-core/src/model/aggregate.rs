@@ -7,6 +7,7 @@ use super::*;
 
 const WALL_ATTR_LABEL: &str = "壁属性（開口・耐震スリット・仕上げ）";
 const STEEL_DESIGN_ATTR_LABEL: &str = "鉄骨部材の検定属性";
+const RC_BEAM_LONG_SHEAR_CRACKING_LABEL: &str = "RC梁の長期せん断ひび割れ許容";
 const MEMBER_HYSTERESIS_ATTR_LABEL: &str = "部材の履歴則指定";
 const DAMPER_ATTR_LABEL: &str = "制振ダンパー属性";
 
@@ -14,10 +15,22 @@ macro_rules! for_each_elem_attr_collection {
     ($visit:ident) => {
         $visit!(wall_attrs, elem, WALL_ATTR_LABEL);
         $visit!(steel_design_attrs, elem, STEEL_DESIGN_ATTR_LABEL);
+        $visit!(
+            rc_beam_long_shear_cracking,
+            elem,
+            RC_BEAM_LONG_SHEAR_CRACKING_LABEL
+        );
         $visit!(member_hysteresis_attrs, elem, MEMBER_HYSTERESIS_ATTR_LABEL);
         $visit!(damper_attrs, elem, DAMPER_ATTR_LABEL);
         $visit!(load_cfg);
     };
+}
+
+/// 長期せん断ひび割れを許容するRC梁の指定。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RcBeamLongShearCracking {
+    pub elem: ElemId,
 }
 
 /// 1 つの要素に紐づく側テーブル属性のスナップショット。要素の削除・挿入
@@ -29,6 +42,8 @@ pub struct ElemAttrs {
     pub wall: Vec<(usize, WallAttr)>,
     /// 元の配列位置と鉄骨部材の検定属性。
     pub steel_design: Vec<(usize, SteelDesignAttr)>,
+    /// 元の配列位置とRC梁の長期せん断ひび割れ許容指定。
+    pub rc_beam_long_shear_cracking: Vec<(usize, RcBeamLongShearCracking)>,
     /// 元の配列位置と部材の履歴則指定。
     pub hysteresis: Vec<(usize, MemberHysteresisAttr)>,
     /// 元の配列位置と制振ダンパー属性。
@@ -104,6 +119,9 @@ pub struct Model {
     /// S 造部材の座屈・横補剛の検定用属性。
     #[serde(default)]
     pub steel_design_attrs: Vec<SteelDesignAttr>,
+    /// 長期せん断ひび割れを許容するRC梁。未指定の梁では許容しない。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rc_beam_long_shear_cracking: Vec<RcBeamLongShearCracking>,
     /// 部材の履歴則の個別指定（各履歴則の原典）。
     /// 未指定の部材は構造種別ごとの既定（[`default_member_hysteresis`]）に従う。
     #[serde(default)]
@@ -256,6 +274,23 @@ impl Model {
         Ok(())
     }
 
+    /// 準備・解析前に標準地震ケースへの手入力混在や同名重複を検査する。
+    pub fn validate_standard_seismic_cases(&self) -> Result<(), String> {
+        let mut seen = [false; 2];
+        for case in &self.load_cases {
+            if let Some(axis) = super::standard_seismic_case_axis(&case.name) {
+                if std::mem::replace(&mut seen[axis], true) {
+                    return Err(format!(
+                        "標準地震荷重ケース「{}」が重複しています",
+                        case.name
+                    ));
+                }
+                case.validate_standard_seismic_loads()?;
+            }
+        }
+        Ok(())
+    }
+
     /// 節点・要素・断面・材料・階・床/壁領域・床板/壁版の添字 ID と、
     /// 主架構・二次部材・版・領域・通り芯・階・拘束・荷重・部材別重量・生成記録の参照を検査する。
     /// 壁属性の参照先は壁要素に限る。二次部材 ID と荷重ケース番号は一意性だけを要求する。
@@ -295,6 +330,7 @@ impl Model {
 
         self.validate_wall_attr_refs()?;
         self.validate_steel_design_attr_refs()?;
+        self.validate_rc_beam_long_shear_cracking_refs()?;
         self.validate_member_weight_refs()?;
         self.validate_member_hysteresis_attr_refs()?;
         self.validate_damper_attr_refs()?;
@@ -1066,6 +1102,7 @@ impl Model {
             && self.wall_plates == other.wall_plates
             && self.stress_cfg == other.stress_cfg
             && self.steel_design_attrs == other.steel_design_attrs
+            && self.rc_beam_long_shear_cracking == other.rc_beam_long_shear_cracking
             && self.unassigned_beams == other.unassigned_beams
             && self.unassigned_posts == other.unassigned_posts
             && self.axes == other.axes
@@ -1364,6 +1401,50 @@ impl Model {
         Ok(())
     }
 
+    /// 指定が普通のRC矩形大梁に適用できるかを返す。
+    pub fn can_set_rc_beam_long_shear_cracking(&self, elem: ElemId) -> bool {
+        self.element(elem)
+            .filter(|element| element.kind == ElementKind::Beam)
+            .and_then(|element| self.element_section(element))
+            .is_some_and(|section| {
+                section.frame_use == Some(FrameSectionUse::Girder)
+                    && matches!(
+                        section.shape,
+                        Some(crate::section_shape::SectionShape::RcBeamRect { .. })
+                    )
+            })
+    }
+
+    /// 対象のRC梁で長期せん断ひび割れを許容する指定があるかを返す。
+    pub fn rc_beam_allows_long_shear_cracking(&self, elem: ElemId) -> bool {
+        self.can_set_rc_beam_long_shear_cracking(elem)
+            && self
+                .rc_beam_long_shear_cracking
+                .iter()
+                .any(|attr| attr.elem == elem)
+    }
+
+    /// 参照先が存在しない、または重複した長期せん断ひび割れ許容指定を報告する。
+    pub fn validate_rc_beam_long_shear_cracking_refs(&self) -> Result<(), crate::error::CoreError> {
+        use crate::error::CoreError;
+        let mut seen = std::collections::HashSet::new();
+        for attr in &self.rc_beam_long_shear_cracking {
+            if self.element(attr.elem).is_none() {
+                return Err(CoreError::DanglingRef(format!(
+                    "{RC_BEAM_LONG_SHEAR_CRACKING_LABEL} -> 部材 {}",
+                    attr.elem.0
+                )));
+            }
+            if !seen.insert(attr.elem) {
+                return Err(CoreError::DuplicateId(format!(
+                    "{RC_BEAM_LONG_SHEAR_CRACKING_LABEL} -> 部材 {}",
+                    attr.elem.0
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// 参照先が存在しない最初の履歴則・RC梁基準分布の指定を、部材番号付きエラーで返す。
     pub fn validate_member_hysteresis_attr_refs(&self) -> Result<(), crate::error::CoreError> {
         for attr in &self.member_hysteresis_attrs {
@@ -1473,6 +1554,10 @@ impl Model {
             steel_design: take_ordered(&mut self.steel_design_attrs, |attr| {
                 (attr.elem == elem).then(|| attr.clone())
             }),
+            rc_beam_long_shear_cracking: take_ordered(
+                &mut self.rc_beam_long_shear_cracking,
+                |attr| (attr.elem == elem).then_some(*attr),
+            ),
             hysteresis: take_ordered(&mut self.member_hysteresis_attrs, |attr| {
                 (attr.elem == elem).then_some(*attr)
             }),
@@ -1497,6 +1582,11 @@ impl Model {
             attr.elem = elem;
             self.steel_design_attrs
                 .insert(index.min(self.steel_design_attrs.len()), attr);
+        }
+        for (index, mut attr) in attrs.rc_beam_long_shear_cracking {
+            attr.elem = elem;
+            let entries = &mut self.rc_beam_long_shear_cracking;
+            entries.insert(index.min(entries.len()), attr);
         }
         for (index, mut attr) in attrs.hysteresis {
             attr.elem = elem;

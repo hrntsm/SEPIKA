@@ -9,7 +9,7 @@
 use crate::error::{JobError, JobResult};
 use crate::settings::{AnalysisSettings, ThDampingModel};
 use sepika_core::ids::LoadCaseId;
-use sepika_core::model::{LoadCase, LoadCaseKind, LoadSource, EX_CASE_NAME, EY_CASE_NAME};
+use sepika_core::model::{standard_seismic_case_axis, LoadCase, LoadCaseKind, LoadSource};
 use sepika_design_jp::secondary::story_rigidity::evaluate_story_rigidities;
 use sepika_solver::statics::analysis::Analysis;
 
@@ -55,25 +55,13 @@ fn 動的solverの入力不備は公開ジョブでも入力不備の分類を�
 
 /// 標準 EX/EY に再生成済みの Auto 水平力が欠けているか。
 pub fn missing_seismic_horizontal_load(case: &LoadCase) -> bool {
-    let axis = match (case.name.as_str(), case.kind) {
-        (EX_CASE_NAME, LoadCaseKind::Seismic) => 0,
-        (EY_CASE_NAME, LoadCaseKind::Seismic) => 1,
-        _ => return false,
+    let Some(axis) = standard_seismic_case_axis(&case.name) else {
+        return false;
     };
     !case
         .nodal
         .iter()
-        .any(|load| load.source == LoadSource::Auto && load.values[axis] != 0.0)
-        && !case.member.iter().any(|load| {
-            load.source == LoadSource::Auto
-                && load.dir[axis] != 0.0
-                && match load.kind {
-                    sepika_core::model::MemberLoadKind::Point { p, .. } => p != 0.0,
-                    sepika_core::model::MemberLoadKind::Distributed { w1, w2, .. } => {
-                        w1 != 0.0 || w2 != 0.0
-                    }
-                }
-        })
+        .any(|load| load.source == LoadSource::Auto && load.values[axis] > 0.0)
 }
 
 /// 線形静的解析。前処理を通したモデルを渡すこと。
@@ -85,11 +73,13 @@ pub fn compute_linear_static(
         .validate_load_case_ids()
         .map_err(JobError::InvalidInput)?;
     if let Some(case) = model.load_cases.iter().find(|case| case.id == lc) {
+        case.validate_standard_seismic_loads()
+            .map_err(JobError::InvalidInput)?;
         if missing_seismic_horizontal_load(case) {
             sepika_solver::statics::analysis::validate_basement_ground(&model)
                 .map_err(dynamic_solve_error)?;
             return Err(JobError::InvalidInput(format!(
-                "荷重ケース「{}」の Ai 地震水平力を再生成できていません。準備計算の条件を修正し、Ai 地震力を再生成してください（手入力水平力だけでは解析できません）。",
+                "荷重ケース「{}」の Ai 地震水平力を再生成できていません。準備計算の条件を修正し、Ai 地震力を再生成してください。",
                 case.name
             )));
         }

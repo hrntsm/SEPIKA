@@ -58,7 +58,7 @@ fn long_term_center_and_eccentricity_use_the_upper_cut_in_both_end_orders() {
         let [x, y] = [0, 1].map(|axis| {
             let mut load = [0.0; 6];
             load[axis] = 1000.0;
-            let id = add_case(&mut model, ["EX", "EY"][axis], load);
+            let id = add_case(&mut model, ["X", "Y"][axis], load);
             model.load_cases[id.index()]
                 .nodal
                 .push(NodalLoad::manual(NodeId(3), load));
@@ -113,7 +113,7 @@ fn shared_upper_sl_counts_every_independent_column_in_both_directions() {
     let responses = [0, 1].map(|axis| {
         let mut forces = [0.0; 6];
         forces[axis] = 1000.0;
-        let case = add_case(&mut model, if axis == 0 { "EX" } else { "EY" }, forces);
+        let case = add_case(&mut model, ["X", "Y"][axis], forces);
         forces[axis] = 500.0;
         for node in [NodeId(3), NodeId(5)] {
             model.load_cases[case.index()]

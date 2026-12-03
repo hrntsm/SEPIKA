@@ -7,7 +7,8 @@ use sepika_core::model::{
 use sepika_core::section_shape::SectionShape;
 use sepika_design_jp::{
     run_confirmed_static_member_design_checks, run_member_design_checks_from_saved_response,
-    CheckComponent, CheckKind, CheckOutcome, LoadTerm, MemberDesignCheckOptions, QdMethod,
+    BondMethod, CheckComponent, CheckKind, CheckOutcome, LoadTerm, MemberDesignCheckOptions,
+    QdMethod,
 };
 use sepika_element::frame::beam::MemberForces;
 use sepika_solver::statics::analysis::Analysis;
@@ -86,18 +87,14 @@ fn damage_control_recovers_the_peak_between_saved_stations_and_both_face_cuts() 
                     .collect(),
             },
         )];
-        let report = run_member_design_checks_from_saved_response(
-            &model,
-            &response,
-            &[],
-            &MemberDesignCheckOptions {
-                term: LoadTerm::Short,
-                rc_damage_control: true,
-                steel_beam_span_load_terms: Some(&terms),
-                ..Default::default()
-            },
-        )
-        .unwrap();
+        let options = MemberDesignCheckOptions {
+            term: LoadTerm::Short,
+            rc_damage_control: true,
+            steel_beam_span_load_terms: Some(&terms),
+            ..Default::default()
+        };
+        let report =
+            run_member_design_checks_from_saved_response(&model, &response, &[], &options).unwrap();
         let face: Vec<_> = report
             .member_checks
             .iter()
@@ -119,6 +116,34 @@ fn damage_control_recovers_the_peak_between_saved_stations_and_both_face_cuts() 
         } else {
             assert!(face[0].detail.contains("|Q|=170000.0 N"));
         }
+        let long_options = MemberDesignCheckOptions {
+            term: LoadTerm::Long,
+            ..options
+        };
+        let long_check = |model: &sepika_core::model::Model| {
+            let report =
+                run_member_design_checks_from_saved_response(model, &response, &[], &long_options)
+                    .unwrap();
+            let face = report
+                .member_checks
+                .iter()
+                .find(|(_, x, outcome)| *x == 0.15 && shear(outcome).is_some())
+                .expect("長期の指定断面");
+            let component = shear(&face.2).unwrap();
+            assert!(component.detail.contains(expected_alpha), "{component:?}");
+            assert!(component
+                .detail
+                .contains(&format!("|Q|={expected_q_n:.1} N")));
+            component.clone()
+        };
+        let uncracked = long_check(&model);
+        assert!(uncracked.detail.contains("式(15.1)"));
+        model
+            .rc_beam_long_shear_cracking
+            .push(sepika_core::model::RcBeamLongShearCracking { elem: BEAM });
+        let cracked = long_check(&model);
+        assert!(cracked.detail.contains("式(15.2)"));
+        assert!(cracked.ratio < uncracked.ratio);
     }
 }
 
@@ -180,15 +205,29 @@ fn equal_absolute_moment_uses_the_critical_tension_depth_at_every_design_section
 
 #[test]
 fn each_seismic_state_keeps_its_direction_and_adopts_qd_at_the_design_section() {
+    use sepika_core::ids::StoryId;
+    use sepika_core::model::Story;
+
     let mut model = input::model();
     input::add_columns_at_outer_nodes(&mut model, [0.0, 1.0, 0.0]);
+    model.stories = vec![
+        Story::new(StoryId(0), "基礎階".into(), Some(-3_000.0), Some(0.0)),
+        Story::new(StoryId(1), "梁階".into(), Some(0.0), Some(0.0)),
+    ];
+    for node in &mut model.nodes {
+        node.story = Some(if node.coord[2] == 0.0 {
+            StoryId(1)
+        } else {
+            StoryId(0)
+        });
+    }
     model.sections[1].rebar_material = model.sections[0].rebar_material;
     model.sections[1].shear_rebar_material = model.sections[0].shear_rebar_material;
     model.load_cases[0].nodal.clear();
     model.load_cases.push(LoadCase {
         origin: Default::default(),
         id: EX,
-        name: "EX".into(),
+        name: "地震試験".into(),
         kind: LoadCaseKind::Seismic,
         nodal: [NodeId(0), NodeId(1)]
             .map(|node| NodalLoad::manual(node, [120_000.0, 0.0, 0.0, 0.0, 0.0, 0.0]))
@@ -197,12 +236,18 @@ fn each_seismic_state_keeps_its_direction_and_adopts_qd_at_the_design_section() 
     });
     for loaded in [true, false] {
         model.load_cases[0].member = if loaded {
-            vec![MemberLoad::full_length_uniform(
-                BEAM,
-                [0.0, 0.0, -1.0],
-                4_500.0,
-                50.0,
-            )]
+            model.materials[0].density = 2.4e-9;
+            let (_, generated) =
+                sepika_load::self_weight::self_weight_case_content(&model, &Default::default())
+                    .unwrap();
+            let beam_weight = generated
+                .into_iter()
+                .find(|load| load.elem == BEAM)
+                .expect("RC大梁の全長に配分する自動自重");
+            assert!(matches!(beam_weight.kind,
+                MemberLoadKind::Distributed { a: 0.0, b: 4500.0, w1, w2 }
+                if w1 > 0.0 && w1 == w2));
+            vec![beam_weight]
         } else {
             Vec::new()
         };
@@ -249,30 +294,239 @@ fn each_seismic_state_keeps_its_direction_and_adopts_qd_at_the_design_section() 
             } else {
                 1.0 - 250.0 / 4500.0
             };
-            for (_, x, outcome) in &checks {
-                if loaded && *x == small_end {
-                    let result = shear(outcome).expect("同じ地震方向のQD2で検定できる");
-                    assert_demand(result, 1_750.0, "QD2・材端フェース間");
-                    assert!(
-                        (value_after(&result.detail, "最大 |Qy|=") - 198_250.0).abs() < 1.0,
-                        "{result:?}"
-                    );
-                } else if loaded && *x == 0.5 {
-                    let result = shear(outcome).expect("材中央ではQD2を採用する");
-                    assert_demand(result, 98_250.0, "QD2・");
-                } else if !loaded {
+            for (_, _, outcome) in &checks {
+                if loaded {
+                    let result = shear(outcome).expect("同じ地震方向のQD2だけで検定できる");
+                    assert!(result.detail.contains("QD2・材端フェース間"), "{result:?}");
+                    assert!(result.detail.contains("QD2単独を採用"), "{result:?}");
+                    assert!(result.detail.contains("内法外の荷重伝達"), "{result:?}");
+                } else {
                     let result = shear(outcome)
                         .expect("長期重力せん断・曲げがゼロならQD1の分布を確認できる");
                     assert_demand(result, 73_390.6, "QD1・");
                 }
             }
             if loaded {
-                assert!(checks.iter().any(|(_, _, outcome)| matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("QD1の長期荷重項"))), "{checks:?}");
+                let qd2_options = MemberDesignCheckOptions {
+                    qd_method: QdMethod::Qd2,
+                    ..options.clone()
+                };
+                let qd2 = beam(
+                    run_confirmed_static_member_design_checks(&response, &qd2_options).unwrap(),
+                );
+                for (_, position, outcome) in &checks {
+                    let explicit = qd2
+                        .iter()
+                        .find(|(_, qd2_position, _)| position == qd2_position)
+                        .and_then(|(_, _, outcome)| shear(outcome))
+                        .expect("明示QD2の同断面の結果");
+                    assert_eq!(shear(outcome).unwrap().ratio, explicit.ratio);
+                }
+                let qd1_options = MemberDesignCheckOptions {
+                    qd_method: QdMethod::Qd1,
+                    ..options
+                };
+                let qd1 = beam(
+                    run_confirmed_static_member_design_checks(&response, &qd1_options).unwrap(),
+                );
+                assert!(qd1.iter().all(|(_, _, outcome)| shear(outcome).is_none()));
+                assert!(qd1.iter().any(|(_, _, outcome)| matches!(
+                    outcome,
+                    CheckOutcome::Skipped { reason } if reason.contains("内法外の部材荷重")
+                )));
             }
             assert!(checks.iter().any(|(_, x, _)| *x == small_end));
             assert!(checks.iter().any(|(_, x, _)| *x == 0.5));
         }
     }
+}
+
+#[test]
+fn qd1_uses_the_clear_span_supports_for_a_point_load() {
+    let mut model = input::model();
+    model.nodes[1].coord[0] = 6_000.0;
+    input::add_columns_at_outer_nodes(&mut model, [0.0, 1.0, 0.0]);
+    let old_column = &model.sections[1];
+    let mut shape = old_column.shape.clone().unwrap();
+    let SectionShape::RcColumnRect { b, d, .. } = &mut shape else {
+        unreachable!();
+    };
+    *b = 1_200.0;
+    *d = 1_200.0;
+    let mut column = shape.to_section(old_column.id, old_column.name.clone());
+    column.material = old_column.material;
+    column.rebar_material = model.sections[0].rebar_material;
+    column.shear_rebar_material = model.sections[0].shear_rebar_material;
+    column.frame_use = old_column.frame_use;
+    model.sections[1] = column;
+    model.load_cases[0].nodal.clear();
+    model.load_cases[0].member = vec![MemberLoad::manual(
+        BEAM,
+        [0.0, 0.0, -1.0],
+        MemberLoadKind::Point {
+            a: 1_200.0,
+            p: 300_000.0,
+        },
+    )];
+    model.load_cases.push(LoadCase {
+        origin: Default::default(),
+        id: EX,
+        name: "地震試験".into(),
+        kind: LoadCaseKind::Seismic,
+        nodal: vec![],
+        member: vec![],
+    });
+    let analysis = Analysis::prepare(&model).unwrap();
+    let gravity = analysis.confirmed_linear_static(DEAD).unwrap();
+    let response = analysis
+        .confirmed_linear_combination(&LoadCombination {
+            name: "G + E".into(),
+            terms: vec![(DEAD, 1.0), (EX, 1.0)],
+        })
+        .unwrap();
+    let options = MemberDesignCheckOptions {
+        term: LoadTerm::Short,
+        rc_damage_control: false,
+        qd_method: QdMethod::Qd1,
+        long_member_forces: Some(&gravity.result().member_forces),
+        gravity_load_terms: Some(&[(DEAD, 1.0)]),
+        ..Default::default()
+    };
+    let report = run_confirmed_static_member_design_checks(&response, &options).unwrap();
+    let component = report
+        .member_checks
+        .iter()
+        .filter(|(id, _, _)| *id == BEAM)
+        .find_map(|(_, _, outcome)| shear(outcome))
+        .unwrap_or_else(|| panic!("{:?}", report.member_checks));
+    assert!(component.detail.contains("Q0=262500.0 N"), "{component:?}");
+    assert_demand(component, 323_658.8, "QD1・");
+
+    let missing_reference = run_confirmed_static_member_design_checks(
+        &response,
+        &MemberDesignCheckOptions {
+            long_member_forces: None,
+            gravity_load_terms: None,
+            ..options
+        },
+    )
+    .unwrap();
+    let mut checks = missing_reference
+        .member_checks
+        .iter()
+        .filter(|(id, _, _)| *id == BEAM);
+    assert!(checks
+        .clone()
+        .all(|(_, _, outcome)| shear(outcome).is_none()));
+    assert!(checks.any(|(_, _, outcome)| matches!(
+        outcome,
+        CheckOutcome::Skipped { reason } if reason.contains("安全確保に必要な同じ荷重状態の重力参照")
+    )));
+}
+
+#[test]
+fn an_unverified_slab_holds_qd1_dependent_bond_and_preserves_independent_checks() {
+    let mut model = input::beam_with_recorded_continuous_slab_rebar();
+    for slab in &mut model.slabs {
+        slab.plate.top_reinforcement = None;
+    }
+    model.load_cases[0].nodal.clear();
+    model.load_cases[0].member = vec![MemberLoad::manual(
+        BEAM,
+        [0.0, 0.0, -1.0],
+        MemberLoadKind::Point {
+            a: 3250.0,
+            p: 1_000_000.0,
+        },
+    )];
+    model.load_cases.push(LoadCase {
+        origin: Default::default(),
+        id: EX,
+        name: "地震試験".into(),
+        kind: LoadCaseKind::Seismic,
+        nodal: vec![],
+        member: vec![],
+    });
+    let i_face = 250.0_f64 / 6500.0;
+    let j_face = 1.0 - i_face;
+    let rows = |qe_n: f64, me_i_nmm: f64| {
+        [(
+            BEAM,
+            MemberForces {
+                at: [0.0, i_face, 0.5, j_face, 1.0]
+                    .into_iter()
+                    .map(|xi| {
+                        let x_mm = xi * 6500.0;
+                        // 全長中央の荷重に対し、両実材端の反力は500 kNずつ。
+                        let ql_n = if x_mm > 3250.0 { -500_000.0 } else { 500_000.0 };
+                        let ml_nmm = 500_000.0 * x_mm.min(6500.0 - x_mm);
+                        (
+                            xi,
+                            [
+                                0.0,
+                                ql_n + qe_n,
+                                0.0,
+                                0.0,
+                                0.0,
+                                ml_nmm + me_i_nmm + qe_n * x_mm,
+                            ],
+                        )
+                    })
+                    .collect(),
+            },
+        )]
+    };
+    let gravity = rows(0.0, 0.0);
+    let selected = rows(200_000.0, 1e9);
+    let check = |qd_method, bond_method| {
+        run_member_design_checks_from_saved_response(
+            &model,
+            &selected,
+            &[],
+            &MemberDesignCheckOptions {
+                term: LoadTerm::Short,
+                rc_damage_control: false,
+                bond_method,
+                qd_method,
+                long_member_forces: Some(&gravity),
+                gravity_load_terms: Some(&[(DEAD, 1.0)]),
+                steel_beam_span_load_terms: Some(&[(DEAD, 1.0), (EX, 1.0)]),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .member_checks
+    };
+    for method in [QdMethod::Qd1, QdMethod::Min] {
+        let checks = check(method, BondMethod::Rc1991);
+        let mut i_checks = checks
+            .iter()
+            .filter(|(id, xi, _)| *id == BEAM && *xi == i_face);
+        assert!(i_checks.clone().all(|(_, _, outcome)| match outcome {
+            CheckOutcome::Checked(result) => result
+                .components
+                .iter()
+                .all(|c| !matches!(c.kind, CheckKind::Bond | CheckKind::Shear)),
+            CheckOutcome::Skipped { .. } => true,
+        }));
+        assert!(i_checks.any(|(_, _, outcome)| matches!(
+            outcome,
+            CheckOutcome::Skipped { reason } if reason.contains("QD1の下限=548927.0 N")
+        )));
+        if method == QdMethod::Min {
+            let result = checks
+                .iter()
+                .filter(|(id, xi, _)| *id == BEAM && *xi == j_face)
+                .find_map(|(_, _, outcome)| shear(outcome))
+                .unwrap_or_else(|| panic!("{checks:?}"));
+            assert_demand(result, 200_000.0, "QD2・");
+        }
+    }
+    let checks = check(QdMethod::Qd1, BondMethod::Rc1999);
+    assert!(checks.iter().any(|(id, xi, outcome)| *id == BEAM
+        && *xi == i_face
+        && matches!(outcome, CheckOutcome::Checked(result)
+            if result.components.iter().any(|c| c.kind == CheckKind::Bond && c.ratio > 1.0))));
 }
 
 #[test]
@@ -285,7 +539,7 @@ fn equal_design_shear_uses_the_lower_allowable_capacity() {
     model.load_cases.push(LoadCase {
         origin: Default::default(),
         id: EX,
-        name: "EX".into(),
+        name: "地震試験".into(),
         kind: LoadCaseKind::Seismic,
         nodal: vec![],
         member: vec![],
