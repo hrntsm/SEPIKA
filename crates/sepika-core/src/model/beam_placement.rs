@@ -42,6 +42,61 @@ impl Model {
         self.resolve_beam_placement(member, true)
     }
 
+    /// 節点間に置いた主架構線材と指定点から単位方向へ延ばした直線の交点範囲 [mm]。
+    /// 形状指定のない断面は入力幅・せいの外形を使う。
+    pub fn primary_frame_nominal_section_line_range_mm(
+        &self,
+        data: &ElementData,
+        origin: [f64; 3],
+        direction: [f64; 3],
+    ) -> Result<Option<[f64; 2]>, String> {
+        let member = SupportMemberId::Primary(data.id);
+        let resolve = || {
+            let [i, j] = data.nodes.as_slice() else {
+                return Err("二節点の線材が必要です".into());
+            };
+            let a = self.node(*i).ok_or("i端節点がありません")?.coord;
+            let b = self.node(*j).ok_or("j端節点がありません")?.coord;
+            let section = self.element_section(data).ok_or("断面が未指定です")?;
+            let geometry = match &section.shape {
+                Some(shape) => SectionGeometry::of(shape)?,
+                None => {
+                    if ![section.depth, section.width]
+                        .iter()
+                        .all(|v| v.is_finite() && *v > 0.0)
+                    {
+                        return Err("断面の幅・せいは正の有限値が必要です".into());
+                    }
+                    SectionGeometry {
+                        parts: vec![(
+                            Primitive::Rectangle {
+                                y: [-section.depth / 2.0, section.depth / 2.0],
+                                z: [-section.width / 2.0, section.width / 2.0],
+                            },
+                            Some(0),
+                        )],
+                    }
+                }
+            };
+            let axes = local_frame_axes(a, b, data.local_axis.ref_vector)?;
+            let offset = sub(origin, a);
+            let p = axes.map(|axis| dot(offset, axis));
+            let v = axes.map(|axis| dot(direction, axis));
+            let mut cap = [f64::NEG_INFINITY, f64::INFINITY];
+            if !clip(&mut cap, p[0], v[0], [0.0, dist(a, b)])? {
+                return Ok(None);
+            }
+            let intervals = BeamPlacement::material_intervals(&geometry, p, v, cap, member, 0.0)?;
+            Ok::<_, String>(
+                intervals
+                    .first()
+                    .zip(intervals.last())
+                    .map(|(first, last)| [first[0], last[1]]),
+            )
+        };
+        resolve().map_err(|reason| format!("{} の節点配置: {reason}", beam_label(member)))
+    }
+
     /// 梁実材端からの側面出口距離 `[mm]`。側面を横切らないことが確定する場合は None、採用面を解決できない場合はエラー。
     pub(crate) fn girder_exit_at_column_face_mm(
         &self,

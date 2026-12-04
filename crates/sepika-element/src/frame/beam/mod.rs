@@ -11,6 +11,7 @@ pub(crate) mod state;
 mod stiffness;
 mod stiffness_factors;
 mod torsion;
+mod wall_girder;
 
 pub use element::{BeamElement, MemberForces};
 pub use rigid_zone::{
@@ -19,6 +20,7 @@ pub use rigid_zone::{
 pub use stiffness_factors::{
     is_elastic_wall_girder, stiffness_breakdown, StiffnessBreakdown, WALL_GIRDER_STIFF_FACTOR,
 };
+pub use wall_girder::{WallGirderBending, WallGirderMomentAxis};
 
 pub use torsion::{i_end_torsion_release, i_end_torsion_release_skip, TorsionReleaseSkip};
 

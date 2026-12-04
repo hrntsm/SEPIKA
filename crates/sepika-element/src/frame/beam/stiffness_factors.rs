@@ -1,14 +1,16 @@
 //! スラブ協力幅・壁エレメント上下大梁による剛性の増大率算定。
 
-use sepika_core::ids::NodeId;
-use sepika_core::model::Model;
+use super::wall_girder::{composite_bending, matching_walls, WallGirderBending};
+use super::BeamPropertyError;
+use crate::transform::EndGeometry;
+use sepika_core::model::{is_rc_wall, ElementKind, Model};
 use sepika_core::section_shape::SectionShape;
 
 #[derive(Clone, Copy, Debug)]
-struct SlabFlange {
+pub(super) struct SlabFlange {
     slab: sepika_core::ids::SlabId,
-    width_mm: f64,
-    thickness_mm: f64,
+    pub(super) width_mm: f64,
+    pub(super) thickness_mm: f64,
 }
 
 fn flanged_inertia(b_mm: f64, d_mm: f64, sides: &[Option<SlabFlange>; 2]) -> Result<f64, String> {
@@ -314,20 +316,27 @@ fn rc_slab_sides(
     Ok([average_slab_side(left)?, average_slab_side(right)?])
 }
 
-fn slab_stiffness_factor(
+fn slab_flanges(
     model: &Model,
     data: &sepika_core::model::ElementData,
     b_mm: f64,
     d_mm: f64,
-) -> Result<f64, String> {
+) -> Result<[Option<SlabFlange>; 2], String> {
     let sides = rc_slab_sides(model, data, b_mm, d_mm)?;
-    let flanges = sides.each_ref().map(|s| {
+    Ok(sides.each_ref().map(|s| {
         s.as_ref().map(|s| {
             debug_assert!(!s.slabs.is_empty());
             s.flange
         })
-    });
-    let inertia = flanged_inertia(b_mm, d_mm, &flanges)?;
+    }))
+}
+
+fn slab_stiffness_factor(
+    b_mm: f64,
+    d_mm: f64,
+    flanges: &[Option<SlabFlange>; 2],
+) -> Result<f64, String> {
+    let inertia = flanged_inertia(b_mm, d_mm, flanges)?;
     let factor = inertia / (b_mm * d_mm.powi(3) / 12.0);
     if !factor.is_finite() || factor <= 0.0 {
         return Err("曲げ剛性増大率が正の有限値ではありません".into());
@@ -343,8 +352,10 @@ pub const WALL_GIRDER_STIFF_FACTOR: f64 = 100.0;
 pub struct StiffnessBreakdown {
     /// 強軸曲げ剛性の増大率。対象外は 1.0。
     pub slab: f64,
-    /// 上下大梁の剛性倍率（対象外は 1.0）。
+    /// 上下大梁の従来倍率（対象外は 1.0）。一体断面を使う面内曲げには適用しない。
     pub wall_girder: f64,
+    /// RC耐震壁の上下梁に用いる一体断面の面内曲げ。
+    pub wall_composite: Option<WallGirderBending>,
 }
 
 impl Default for StiffnessBreakdown {
@@ -352,6 +363,7 @@ impl Default for StiffnessBreakdown {
         Self {
             slab: 1.0,
             wall_girder: 1.0,
+            wall_composite: None,
         }
     }
 }
@@ -361,24 +373,35 @@ pub(super) fn breakdown_with(
     model: &Model,
     data: &sepika_core::model::ElementData,
     sec: &sepika_core::model::Section,
-    is_horizontal: bool,
-) -> Result<StiffnessBreakdown, String> {
-    let slab = match &sec.shape {
+    geom: EndGeometry,
+) -> Result<StiffnessBreakdown, BeamPropertyError> {
+    let slab_error = |reason| format!("部材 ID {} の床板協力剛性: {reason}", data.id.0);
+    let flanges = match &sec.shape {
         Some(SectionShape::RcBeamRect { .. }) => {
-            slab_stiffness_factor(model, data, sec.width, sec.depth)
-                .map_err(|reason| format!("部材 ID {} の床板協力剛性: {reason}", data.id.0))?
+            slab_flanges(model, data, sec.width, sec.depth).map_err(slab_error)?
         }
-        _ => 1.0,
+        _ => [None; 2],
     };
-    let wall_girder = if is_horizontal
-        && data.nodes.len() >= 2
-        && is_wall_top_bottom_girder(model, data.nodes[0], data.nodes[1])
-    {
+    let slab = if matches!(&sec.shape, Some(SectionShape::RcBeamRect { .. })) {
+        slab_stiffness_factor(sec.width, sec.depth, &flanges).map_err(slab_error)?
+    } else {
+        1.0
+    };
+    let mut walls = matching_walls(model, geom.nodes)
+        .filter(|_| data.kind == ElementKind::Beam)
+        .peekable();
+    let wall_girder = if is_horizontal(geom.coords) && walls.peek().is_some() {
         WALL_GIRDER_STIFF_FACTOR
     } else {
         1.0
     };
-    Ok(StiffnessBreakdown { slab, wall_girder })
+    let wall_composite = composite_bending(data, model, sec, &flanges, walls)
+        .map_err(BeamPropertyError::WallSupport)?;
+    Ok(StiffnessBreakdown {
+        slab,
+        wall_girder,
+        wall_composite,
+    })
 }
 
 /// 部材の剛性算定で適用される割増し率を、モデルと要素データから求める。
@@ -396,26 +419,21 @@ pub fn stiffness_breakdown(
     ) else {
         return Ok(StiffnessBreakdown::default());
     };
-    let (Some(p0), Some(p1)) = (
-        model.nodes.get(data.nodes[0].index()),
-        model.nodes.get(data.nodes[1].index()),
-    ) else {
-        return Ok(StiffnessBreakdown::default());
-    };
-    let (dx, dy, dz) = (
-        p1.coord[0] - p0.coord[0],
-        p1.coord[1] - p0.coord[1],
-        p1.coord[2] - p0.coord[2],
-    );
-    let lp = (dx * dx + dy * dy).sqrt();
-    let is_horizontal = lp > 1e-9 && dz.abs() <= 0.05 * lp;
-    breakdown_with(model, data, sec, is_horizontal)
+    let geom = EndGeometry::try_of_element(data, model)?;
+    breakdown_with(model, data, sec, geom).map_err(String::from)
 }
 
-/// 壁上下の弾性剛梁として、壁剛性倍率が適用される線材かを返す。
+/// 耐震壁の上下辺を構成する弾性梁かを返す。
 pub fn is_elastic_wall_girder(model: &Model, data: &sepika_core::model::ElementData) -> bool {
-    matches!(data.kind, sepika_core::model::ElementKind::Beam)
-        && stiffness_breakdown(model, data).is_ok_and(|b| b.wall_girder > 1.0)
+    let [i, j] = data.nodes.as_slice() else {
+        return false;
+    };
+    data.kind == ElementKind::Beam
+        && matching_walls(model, [*i, *j]).any(|(wall, _, _)| {
+            is_rc_wall(wall, model)
+                || EndGeometry::try_of_element(data, model)
+                    .is_ok_and(|geom| is_horizontal(geom.coords))
+        })
 }
 
 pub(super) fn validate_rc_concrete_material(
@@ -435,15 +453,9 @@ pub(super) fn validate_rc_concrete_material(
     Ok(())
 }
 
-/// 自部材（両端節点 n0, n1）が壁エレメントモデルの上辺・下辺大梁かどうかを判定する。
-pub(super) fn is_wall_top_bottom_girder(model: &Model, n0: NodeId, n1: NodeId) -> bool {
-    model.elements.iter().any(|e| {
-        matches!(e.kind, sepika_core::model::ElementKind::Wall)
-            && e.nodes.len() >= 4
-            && e.nodes.contains(&n0)
-            && e.nodes.contains(&n1)
-            && crate::wall::misc_wall::wall_is_seismic(e, model)
-    })
+fn is_horizontal([p0, p1]: [[f64; 3]; 2]) -> bool {
+    let lp = (p1[0] - p0[0]).hypot(p1[1] - p0[1]);
+    lp > 1e-9 && (p1[2] - p0[2]).abs() <= 0.05 * lp
 }
 
 #[cfg(test)]

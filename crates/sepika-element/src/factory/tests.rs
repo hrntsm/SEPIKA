@@ -190,7 +190,17 @@ fn wall_girder_role_keeps_elastic_stiffness_force_mass_and_hinge_contract() {
         ];
         assert_eq!(beam.a, 100.0 * bare.a);
         assert_eq!(beam.iy, 100.0 * bare.iy);
-        assert_eq!(beam.iz, 100.0 * bare.iz);
+        assert_eq!(beam.iz, 99_900_000_000.0);
+        assert_eq!(beam.j, 100.0 * bare.j);
+        assert_eq!(beam.as_y, 100.0 * bare.as_y);
+        assert_eq!(beam.as_z, 100.0 * bare.as_z);
+        let elastic_ctx = Ctx { model: &model };
+        assert_eq!(
+            build_behavior(data, &model)
+                .tangent_stiffness(&elastic_ctx)
+                .data,
+            beam.tangent_stiffness(&elastic_ctx).data
+        );
         for kind in [AnalysisKind::Incremental, AnalysisKind::TimeHistory] {
             let ctx = Ctx { model: &model };
             let mut behavior =
@@ -240,6 +250,317 @@ fn wall_girder_role_keeps_elastic_stiffness_force_mass_and_hinge_contract() {
             assert!(!resolves_to_concentrated_spring(data, &model));
         }
     }
+}
+
+fn wall_girder_composite_model() -> Model {
+    use sepika_core::section_shape::SectionShape;
+    let mut model = elastic_wall_girder_model();
+    let Some(SectionShape::RcBeamRect { rebar, .. }) = model.sections[0].shape.clone() else {
+        panic!("梁のRC矩形断面が必要です");
+    };
+    let material = model.sections[0].material;
+    model.sections[0] = SectionShape::RcBeamRect {
+        b: 400.0,
+        d: 700.0,
+        rebar,
+    }
+    .to_section(SectionId(0), "G1".into());
+    model.sections[0].frame_use = Some(FrameSectionUse::Girder);
+    model.sections[0].material = material;
+    model.sections[2].shape = Some(SectionShape::RcWall {
+        thickness: 200.0,
+        pwh_ratio: None,
+        pwv_ratio: None,
+        ps: 0.0025,
+    });
+    model.sections[2].thickness = Some(200.0);
+    model.sections[2].width = 200.0;
+    model
+}
+
+fn add_upper_wall(model: &mut Model, roof_z_mm: f64, wall_section: SectionId) {
+    for i in 2..=3 {
+        let mut node = model.nodes[i].clone();
+        node.id = NodeId(i as u32 + 2);
+        node.coord[2] = roof_z_mm;
+        model.nodes.push(node);
+    }
+    let mut roof = model.elements[1].clone();
+    roof.id = ElemId(3);
+    roof.nodes = smallvec::smallvec![NodeId(4), NodeId(5)];
+    model.elements.push(roof);
+    let mut wall = model.elements[2].clone();
+    wall.id = ElemId(4);
+    wall.section = Some(wall_section);
+    wall.nodes = smallvec::smallvec![NodeId(4), NodeId(3), NodeId(5), NodeId(2)];
+    model.elements.push(wall);
+}
+
+#[test]
+fn wall_girder_composite_bending_uses_one_or_both_half_height_strips() {
+    use crate::frame::beam::{
+        BeamElement, StiffnessBreakdown, WallGirderBending, WallGirderMomentAxis,
+    };
+    let mut model = wall_girder_composite_model();
+    let bottom = BeamElement::try_new(&model.elements[0], &model).unwrap();
+    let roof = BeamElement::try_new(&model.elements[1], &model).unwrap();
+    assert!((bottom.iz - 144_824_877_450.980_4).abs() < 1e-3);
+    assert_eq!(bottom.iz, roof.iz);
+    add_upper_wall(&mut model, 6000.0, SectionId(2));
+    let intermediate = BeamElement::try_new(&model.elements[1], &model).unwrap();
+    assert!((intermediate.iz - 455_716_666_666.666_7).abs() < 1e-3);
+    let factors: StiffnessBreakdown =
+        crate::frame::beam::stiffness_breakdown(&model, &model.elements[1]).unwrap();
+    assert_eq!(
+        factors.wall_composite,
+        Some(WallGirderBending {
+            axis: WallGirderMomentAxis::SectionY,
+            inertia_mm4: intermediate.iz,
+            area_mm2: 740_000.0,
+            centroid_mm: 0.0,
+        })
+    );
+    assert_eq!(intermediate.iy, roof.iy);
+    assert_eq!(intermediate.a, roof.a);
+    assert_eq!(intermediate.j, roof.j);
+    assert_eq!(intermediate.as_y, roof.as_y);
+    assert_eq!(intermediate.as_z, roof.as_z);
+    assert_eq!(intermediate.mass_properties, roof.mass_properties);
+}
+
+#[test]
+fn wall_girder_composite_bending_weights_each_height_thickness_and_material() {
+    let mut model = wall_girder_composite_model();
+    let mut material = model.materials[0].clone();
+    material.id = MaterialId(1);
+    material.young = 26_000.0;
+    model.materials.push(material);
+    let mut section = model.sections[2].clone();
+    section.id = SectionId(3);
+    section.material = Some(MaterialId(1));
+    section.shape = Some(sepika_core::section_shape::SectionShape::RcWall {
+        thickness: 180.0,
+        pwh_ratio: None,
+        pwv_ratio: None,
+        ps: 0.0025,
+    });
+    section.thickness = Some(180.0);
+    section.width = 180.0;
+    model.sections.push(section);
+    add_upper_wall(&mut model, 6700.0, SectionId(3));
+    let beam = crate::frame::beam::BeamElement::try_new(&model.elements[1], &model).unwrap();
+    assert!((beam.iz - 689_195_963_995.354_2).abs() < 1e-3);
+}
+
+#[test]
+fn wall_girder_and_misc_wall_strips_share_the_same_neutral_axis() {
+    use crate::frame::beam::BeamElement;
+    use sepika_core::ids::WallPlateId;
+    use sepika_core::model::WallPlate;
+    use sepika_core::section_shape::SectionShape;
+
+    let mut model = wall_girder_composite_model();
+    let mut wall_material = model.materials[0].clone();
+    wall_material.id = MaterialId(1);
+    wall_material.young = 26_000.0;
+    model.materials.push(wall_material);
+    model.sections[2].material = Some(MaterialId(1));
+    let mut misc = SectionShape::RcWall {
+        thickness: 100.0,
+        pwh_ratio: None,
+        pwv_ratio: None,
+        ps: 0.0025,
+    }
+    .to_section(SectionId(3), "W100".into());
+    misc.material = Some(MaterialId(0));
+    model.sections.push(misc);
+    add_upper_wall(&mut model, 6000.0, SectionId(3));
+    let bare = BeamElement::try_new(&model.elements[1], &model).unwrap();
+    let plate = model.add_enclosed_wall_plate_from_nodes(
+        &[NodeId(2), NodeId(3), NodeId(5), NodeId(4)],
+        WallPlate {
+            id: WallPlateId(0),
+            section: Some(SectionId(3)),
+            opening_height_uses_beam_tops: false,
+            dl_support: None,
+            self_weight_shares: Vec::new(),
+            opening_weight: 0.0,
+            openings: Vec::new(),
+            loads: Vec::new(),
+            slit: Default::default(),
+        },
+    );
+    assert_eq!(
+        crate::wall::misc_wall::misc_stiffness_wall_plates(&model),
+        vec![plate]
+    );
+
+    for vertical_sign in [1.0, -1.0] {
+        model.elements[1].local_axis.ref_vector[2] = vertical_sign;
+        let beam = BeamElement::try_new(&model.elements[1], &model).unwrap();
+        // 下の耐震壁 200×1150 mm（E比1.3）、上の雑壁 100×1150 mm（E比1.0）。
+        assert!((beam.iz - 369_547_641_690.682).abs() < 1e-3);
+        assert_eq!(beam.iy, bare.iy);
+        assert_eq!(beam.a - bare.a, 115_000.0);
+        assert!((beam.as_y - bare.as_y - 95_833.333_333_333_34).abs() < 1e-8);
+        assert_eq!(beam.as_z, bare.as_z);
+        assert_eq!(beam.mass_properties, bare.mass_properties);
+    }
+}
+
+#[test]
+fn wall_girder_composite_uses_nominal_beam_faces_for_a_trapezoidal_wall() {
+    let mut model = wall_girder_composite_model();
+    model.nodes[2].coord[0] = 500.0;
+    model.elements[1].end_offsets_mm = [[0.0, 0.0, 80.0]; 2];
+    let beam = crate::frame::beam::BeamElement::try_new(&model.elements[0], &model).unwrap();
+    assert!((beam.iz - 144_824_877_450.980_4).abs() < 1e-3);
+}
+
+#[test]
+fn wall_girder_composite_bending_and_section_mass_are_independent_of_beam_offsets() {
+    use crate::frame::beam::BeamElement;
+
+    let mut model = wall_girder_composite_model();
+    let baseline = BeamElement::try_new(&model.elements[0], &model).unwrap();
+    for offsets in [
+        [[1500.0, 0.0, 0.0]; 2],
+        [[0.0, 0.0, 1000.0]; 2],
+        [[0.0, 500.0, 0.0]; 2],
+        [[0.0, -400.0, 0.0], [0.0, 400.0, 0.0]],
+        [[0.0; 3], [0.0, 0.0, 600.0]],
+    ] {
+        model.elements[1].end_offsets_mm = offsets;
+        for data in &model.elements[..2] {
+            let beam = BeamElement::try_new(data, &model).unwrap();
+            assert_eq!(beam.iz, baseline.iz, "{offsets:?}");
+            assert_eq!(beam.mass_properties, baseline.mass_properties);
+        }
+    }
+}
+
+#[test]
+fn wall_girder_composite_uses_clear_height_across_five_percent_sloped_beams() {
+    let mut model = wall_girder_composite_model();
+    model.nodes[1].coord[2] = 250.0;
+    model.nodes[3].coord[2] = 3250.0;
+    let beam = crate::frame::beam::BeamElement::try_new(&model.elements[0], &model).unwrap();
+    assert!((beam.iz - 144_386_430_519.752_2).abs() < 1e-3);
+}
+
+#[test]
+fn wall_girder_remains_elastic_and_uses_composite_bending_above_legacy_offset_slope() {
+    let mut model = wall_girder_composite_model();
+    model.elements[0].end_offsets_mm[1][2] = 300.0;
+    let data = &model.elements[0];
+    assert!(crate::frame::beam::is_elastic_wall_girder(&model, data));
+    let beam = crate::frame::beam::BeamElement::try_new(data, &model).unwrap();
+    assert!((beam.length - 5000.0_f64.hypot(300.0)).abs() < 1e-9);
+    assert_eq!(beam.a, model.sections[0].area);
+    assert!((beam.iz - 144_824_877_450.980_4).abs() < 1e-3);
+}
+
+#[test]
+fn wall_girder_composite_uses_local_weak_axis_when_section_depth_is_horizontal() {
+    let mut model = wall_girder_composite_model();
+    for beam in &mut model.elements[..2] {
+        beam.local_axis.ref_vector = [0.0, 1.0, 0.0];
+    }
+    let beam = crate::frame::beam::BeamElement::try_new(&model.elements[0], &model).unwrap();
+    assert!((beam.iy - 137_753_703_703.703_7).abs() < 1e-3);
+    assert_eq!(beam.iz, 100.0 * model.sections[0].iy);
+}
+
+#[test]
+fn diagonal_wall_edge_does_not_receive_wall_girder_stiffness() {
+    let mut model = wall_girder_composite_model();
+    model.nodes[2].coord[2] = 100.0;
+    model.nodes[3].coord[2] = 100.0;
+    let mut diagonal = model.elements[0].clone();
+    diagonal.nodes = smallvec::smallvec![NodeId(0), NodeId(3)];
+    diagonal.id = ElemId(3);
+    model.elements.push(diagonal);
+    assert!(!crate::frame::beam::is_elastic_wall_girder(
+        &model,
+        &model.elements[3]
+    ));
+}
+
+#[test]
+fn wall_girder_diagnoses_oblique_nominal_section_axes() {
+    let mut model = wall_girder_composite_model();
+    model.elements[0].local_axis.ref_vector = [0.0, 1.0, 1.0];
+    let reason = assert_wall_girder_factory_rejection(&model);
+    for expected in ["部材 ID 0", "壁 ID 2", "主軸"] {
+        assert!(reason.contains(expected), "{reason}");
+    }
+}
+
+#[test]
+fn wall_girder_diagnoses_twisted_nominal_wall_edges() {
+    let mut model = wall_girder_composite_model();
+    model.nodes[2].coord[1] = -500.0;
+    model.nodes[3].coord[1] = 500.0;
+    let reason = assert_wall_girder_factory_rejection(&model);
+    for expected in ["部材 ID 0", "壁 ID 2", "同一平面"] {
+        assert!(reason.contains(expected), "{reason}");
+    }
+}
+
+#[test]
+fn accepted_opening_does_not_change_wall_girder_composite_bending() {
+    use sepika_core::ids::StoryId;
+    use sepika_core::model::{wall_is_seismic, Story, WallAttr, WallOpening};
+    use sepika_core::section_shape::{RcRectColumnRebar, RebarSize, RectColumnHoop, SectionShape};
+    let mut model = wall_girder_composite_model();
+    model.stories = vec![
+        Story::new(StoryId(0), "1F".into(), Some(0.0), Some(0.0)),
+        Story::new(StoryId(1), "2F".into(), Some(3000.0), Some(0.0)),
+    ];
+    let mut column = SectionShape::RcColumnRect {
+        b: 600.0,
+        d: 600.0,
+        rebar: RcRectColumnRebar {
+            main_dia: RebarSize::DiameterMm(22.0),
+            x: vec![4],
+            y: vec![4],
+            cover: 40.0,
+            hoop: RectColumnHoop {
+                dia: RebarSize::DiameterMm(10.0),
+                pitch: 100.0,
+                legs_x: 2,
+                legs_y: 2,
+            },
+        },
+    }
+    .to_section(SectionId(1), "C1".into());
+    column.frame_use = Some(FrameSectionUse::Column);
+    column.material = Some(MaterialId(0));
+    model.sections[1] = column;
+    for (id, i, j) in [(3, 0, 2), (4, 1, 3)] {
+        let mut column = model.elements[0].clone();
+        column.id = ElemId(id);
+        column.nodes = smallvec::smallvec![NodeId(i), NodeId(j)];
+        column.section = Some(SectionId(1));
+        column.local_axis.ref_vector = [0.0, 1.0, 0.0];
+        model.elements.push(column);
+    }
+    let before = crate::frame::beam::BeamElement::try_new(&model.elements[0], &model).unwrap();
+    model.wall_attrs.push(WallAttr {
+        elem: ElemId(2),
+        opening_area: 0.0,
+        opening_weight: 0.0,
+        slit: Default::default(),
+        openings: vec![WallOpening {
+            width: 600.0,
+            height: 600.0,
+            offset: Some([1200.0, 400.0]),
+        }],
+        finish_intensity: 0.0,
+    });
+    assert!(wall_is_seismic(&model.elements[2], &model));
+    let after = crate::frame::beam::BeamElement::try_new(&model.elements[0], &model).unwrap();
+    assert_eq!(before.iz, after.iz);
 }
 
 #[test]

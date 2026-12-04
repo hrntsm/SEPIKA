@@ -13,6 +13,133 @@ mod rc_wall_side_column_model;
 const KINDS: [ElementKind; 1] = [ElementKind::Beam];
 
 #[test]
+fn static_modal_and_history_solvers_use_the_same_wall_girder_bending_stiffness() {
+    use sepika_solver::common::constraint::Reducer;
+    use sepika_solver::dynamic::damping::Damping;
+    use sepika_solver::dynamic::timehistory::{
+        linear_time_history_analysis, GroundMotion, NewmarkCfg,
+    };
+    use sepika_solver::statics::analysis::Analysis;
+
+    let mut model = fixture(ElementKind::Beam, Dof::Ry, 2_000_000.0);
+    model.nodes[3].restraint = Dof6Mask::FIXED;
+    model.constraints.clear();
+    model.mass_method = MassMethod::LumpedOnly;
+    model.nodes[2].mass = Some([0.0, 0.0, 0.0, 0.0, 200_000_000.0, 0.0]);
+    let model = with_physical_wall_plate(model);
+    // 節点並進を拘束すると、壁柱と回転解放済みの側柱は単独の梁端回転を拘束しない。
+    // 一体断面 I = 110311904761.90475 mm⁴ を用いたせん断変形込みの固定端回転ばね。
+    let rotational_stiffness = 3_272_937_039_085.606;
+    let static_result = linear_static_once(&model, LoadCaseId(0)).unwrap();
+    close(
+        static_result.disp[2][Dof::Ry as usize],
+        1_000_000.0 / rotational_stiffness,
+        1e-14,
+    );
+    let eigen = Analysis::prepare(&model).unwrap().eigen(1).unwrap();
+    let omega2 = rotational_stiffness / 200_000_000.0;
+    close(eigen.omega2[0], omega2, 1e-6);
+
+    let dofmap = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &dofmap);
+    assert_eq!(reducer.n_indep, 1);
+    let wave = GroundMotion {
+        dt: 0.01,
+        accel_x: vec![0.0; 2],
+        accel_y: None,
+        accel_theta: None,
+    };
+    let initial_rotation = 0.001;
+    let history = linear_time_history_analysis(
+        &model,
+        &dofmap,
+        &reducer,
+        &wave,
+        &NewmarkCfg::average_accel(),
+        &Damping::MassProportional { h: 0.0, omega: 1.0 },
+        &[initial_rotation],
+        &[0.0],
+        Some(1),
+    )
+    .unwrap();
+    let rotation = history.recording.unwrap().node_disp[1][2][Dof::Ry as usize];
+    let step_ratio = omega2 * wave.dt.powi(2) / 4.0;
+    close(
+        rotation,
+        initial_rotation * (1.0 - step_ratio) / (1.0 + step_ratio),
+        1e-14,
+    );
+}
+
+#[test]
+fn linear_solvers_accept_wall_girder_offsets_and_diagnose_oblique_section_axes() {
+    use sepika_math::solver::SolveError;
+    use sepika_solver::common::constraint::Reducer;
+    use sepika_solver::dynamic::damping::Damping;
+    use sepika_solver::dynamic::eigen::solve_eigen;
+    use sepika_solver::dynamic::timehistory::{
+        linear_time_history_analysis, GroundMotion, NewmarkCfg,
+    };
+
+    let mut model = with_physical_wall_plate(fixture(ElementKind::Beam, Dof::Ux, 100_000.0));
+    let dofmap = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &dofmap);
+    let initial = vec![0.0; reducer.n_indep];
+    let wave = GroundMotion {
+        dt: 0.01,
+        accel_x: vec![0.0, 1.0, 0.0],
+        accel_y: None,
+        accel_theta: None,
+    };
+    let newmark = NewmarkCfg::average_accel();
+    let damping = Damping::MassProportional { h: 0.0, omega: 1.0 };
+    for (ref_vector, offsets, oblique) in [
+        ([0.0, 1.0, 1.0], [[0.0; 3]; 2], true),
+        (
+            [0.0, 0.0, 1.0],
+            [[1500.0, -400.0, 1000.0], [1500.0, 400.0, 1600.0]],
+            false,
+        ),
+    ] {
+        model.elements[2].local_axis.ref_vector = ref_vector;
+        model.elements[2].end_offsets_mm = offsets;
+        for result in [
+            linear_static_once(&model, LoadCaseId(0)).map(|_| ()),
+            solve_eigen(&model, &dofmap, &reducer, 1).map(|_| ()),
+            linear_time_history_analysis(
+                &model, &dofmap, &reducer, &wave, &newmark, &damping, &initial, &initial, None,
+            )
+            .map(|_| ()),
+        ] {
+            if oblique {
+                let error = result.unwrap_err();
+                let SolveError::InvalidInput(reason) = error else {
+                    panic!("{error}");
+                };
+                for expected in ["壁上下梁", "壁 ID 4", "主軸"] {
+                    assert!(reason.contains(expected), "{reason}");
+                }
+            } else {
+                result.unwrap();
+            }
+        }
+    }
+}
+
+fn with_physical_wall_plate(mut model: Model) -> Model {
+    model.wall_weight_generation = Some(WallWeightGenerationMode::GravityCasesOnly);
+    model.wall_attrs.push(WallAttr {
+        elem: ElemId(4),
+        opening_area: 0.0,
+        opening_weight: 0.0,
+        slit: Default::default(),
+        openings: Vec::new(),
+        finish_intensity: 0.0,
+    });
+    opening_audit_plate_expansion(&model)
+}
+
+#[test]
 fn standard_seismic_wall_share_counts_the_wall_across_a_skip_floor() {
     use sepika_core::ids::StoryId;
     use sepika_solver::statics::analysis::{Analysis, SeismicCfg, SeismicDir};

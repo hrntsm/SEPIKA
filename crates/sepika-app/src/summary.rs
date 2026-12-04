@@ -1163,28 +1163,30 @@ pub fn build_preparation_csv(app: &App) -> String {
             p.member_stiffness_candidates
         ));
         out.push_str(
-            "部材ID,種別,断面,材料,スラブ増大率,壁上下梁倍率,元A[mm2],元Iy[mm4],実効A[mm2],実効Iy[mm4],総増大率\n",
+            "部材ID,種別,断面,材料,スラブ単独増大率,壁上下梁の軸倍率,曲げ軸,壁梁一体断面,元A[mm2],元I[mm4],実効A[mm2],実効I[mm4],総増大率\n",
         );
         for r in &p.member_stiffness {
             out.push_str(&format!(
-                "{},{},{},{},{:.4},{:.1},{:.1},{:.4e},{},{},{}\n",
+                "{},{},{},{},{:.4},{:.1},{},{},{:.1},{:.4e},{},{},{}\n",
                 r.elem.0,
                 member_kind_label(r.kind),
                 r.section_name,
                 r.material,
                 r.slab_factor,
-                r.wall_girder_factor,
+                r.wall_girder_axial_factor,
+                r.inertia_label(),
+                if r.wall_composite { "あり" } else { "なし" },
                 r.section_area,
-                r.section_iy,
+                r.section_inertia,
                 r.effective_area
                     .map(|v| format!("{v:.1}"))
                     .unwrap_or_else(|| "未算定".into()),
-                r.effective_iy
+                r.effective_inertia
                     .map(|v| format!("{v:.4e}"))
                     .unwrap_or_else(|| "未算定".into()),
-                r.effective_iy
-                    .filter(|_| r.section_iy > 0.0)
-                    .map(|v| format!("{:.4}", v / r.section_iy))
+                r.effective_inertia
+                    .filter(|_| r.section_inertia > 0.0)
+                    .map(|v| format!("{:.4}", v / r.section_inertia))
                     .unwrap_or_default(),
             ));
         }
