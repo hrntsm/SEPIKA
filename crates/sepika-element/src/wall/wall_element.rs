@@ -311,18 +311,10 @@ impl WallElement {
         let r = crate::factory::wall_opening_reduction(data, model).max(1e-6);
 
         let section = super::shear_section::WallSection::new(data, model).ok()?;
-        let ps = match &sec.shape {
-            Some(SectionShape::RcWall { ps, .. }) => (*ps).max(0.0),
-            _ => 0.0,
-        };
-        let rebar_factor = if mat.fc.is_some() && young > 0.0 && ps > 0.0 {
-            1.0 + (E_STEEL / young - 1.0) * ps
-        } else {
-            1.0
-        };
-
         let shear_rigidity = section.properties().ok()?.shear_rigidity_n;
         let area = t * lw;
+        let iy = lw * t.powi(3) / 12.0;
+        let iz = t * lw.powi(3) / 12.0;
         let rc_density = mat
             .fc
             .filter(|fc| fc.is_finite() && *fc > 0.0)
@@ -343,28 +335,19 @@ impl WallElement {
         } else {
             mat.density
         };
-        let section_mass_properties = sepika_core::model::SectionMassProperties::uniform(
-            mass_density,
-            area,
-            lw * t.powi(3) / 12.0,
-            t * lw.powi(3) / 12.0,
-        );
+        let section_mass_properties =
+            sepika_core::model::SectionMassProperties::uniform(mass_density, area, iy, iz);
         let concrete_g = mat
             .shear
             .filter(|shear| shear.is_finite() && *shear > 0.0)
             .unwrap_or_else(|| young / (2.0 * (1.0 + mat.poisson)));
-        let (a, iy, iz) = (
-            area * rebar_factor,
-            lw * t.powi(3) / 12.0,
-            t * lw.powi(3) / 12.0 * rebar_factor,
-        );
         let j = lw * t.powi(3) / 3.0;
         let as_z = r * area / KAPPA_RC;
         let column = BeamElement {
             id: data.id,
             e: young * stiffness_scale,
             g: concrete_g * stiffness_scale,
-            a,
+            a: area,
             iy,
             iz,
             j,
@@ -1703,10 +1686,9 @@ mod tests {
             .with_shear_capacity([1000.0, 2000.0])
             .with_shear_hysteresis(HysteresisModel::MaxPointOriented);
         assert!(wall.shear_k0 > 0.0);
-        assert_eq!(
-            wall.shear_spring.as_ref().unwrap().probe(0.0),
-            (0.0, wall.shear_k0)
-        );
+        let (initial_force, initial_stiffness) = wall.shear_spring.as_ref().unwrap().probe(0.0);
+        assert_eq!(initial_force, 0.0);
+        assert!((initial_stiffness / wall.shear_k0 - 1.0).abs() <= f64::EPSILON);
         let zero = LocalVec {
             data: smallvec::smallvec![0.0;24],
         };
@@ -2152,15 +2134,12 @@ mod tests {
         assert_eq!(wall_o.column.iz, wall.column.iz);
     }
 
-    /// 鉄筋剛性の考慮: a = t·lw·(1+(n−1)·ps)、n=Es/Ec。
     #[test]
-    fn test_wall_element_rebar_factor() {
+    fn elastic_wall_column_uses_concrete_gross_section() {
         let (model, data) = make_wall_model();
         let wall = WallElement::try_new(&data, &model).unwrap();
-        let ec = model.materials[0].young;
-        let n = sepika_core::section_shape::E_STEEL / ec;
-        let expected = 150.0 * 4000.0 * (1.0 + (n - 1.0) * 0.0025);
-        assert!((wall.column.a - expected).abs() < 1e-6);
+        assert_eq!(wall.column.e * wall.column.a, 13_800_000_000.0);
+        assert_eq!(wall.column.e * wall.column.iz, 18_400_000_000_000_000.0);
         assert!(
             (wall.column.mass_properties.mass_per_length - 24.0 / 9.80665e9 * 150.0 * 4000.0).abs()
                 < 1e-12
