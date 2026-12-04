@@ -601,16 +601,16 @@ mod tests {
         let recorded = recorder.finish();
         let first = recorded.wall_history[0].response.as_ref().unwrap();
         let second = recorded.wall_history[1].response.as_ref().unwrap();
-        // EA=23,000·150·4,000 + (205,000−23,000)·0.0025·150·4,000。
-        // N=EA·0.3/3000、一定曲率M=−2·(EA·4000²/12)·0.0001/3000。
+        // 総断面のEA=23,000·150·4,000、EI=EA·4000²/12。
+        // N=EA·0.3/3000、一定曲率のM=−EI·0.0002/3000。
         for (_, f) in &first.virtual_column.as_ref().unwrap().at {
-            close(f[0], 1_407_300.0);
+            close(f[0], 1_380_000.0);
             close(f[1], 0.0);
-            assert!((f[5] + 1_250_933_333.3333333).abs() < 1e-4);
+            assert!((f[5] + 1_226_666_666.666_666_7).abs() < 1e-4);
         }
         for (_, f) in &second.virtual_column.as_ref().unwrap().at {
-            close(f[0], 2_814_600.0);
-            assert!((f[5] + 2_501_866_666.6666665).abs() < 1e-4);
+            close(f[0], 2_760_000.0);
+            assert!((f[5] + 2_453_333_333.333_333_5).abs() < 1e-4);
         }
         close(first.qw_n, 0.0);
         close3(first.equilibrium_residual.force_n, [0.0; 3]);

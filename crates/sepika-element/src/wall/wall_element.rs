@@ -2146,6 +2146,15 @@ mod tests {
         );
     }
 
+    #[test]
+    fn elastic_wall_column_requires_finite_positive_concrete_young_modulus() {
+        let (mut model, data) = make_wall_model();
+        for young in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            model.materials[0].young = young;
+            assert!(WallElement::try_new(&data, &model).is_none());
+        }
+    }
+
     /// 側柱があるとせん断断面に算入され、I 形の形状係数 κ が用いられる。
     #[test]
     fn test_wall_element_side_columns_increase_shear_area() {
