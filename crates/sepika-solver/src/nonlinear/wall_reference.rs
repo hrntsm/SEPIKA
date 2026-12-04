@@ -259,9 +259,10 @@ mod tests {
     fn restrained_wall_ai_reference_can_approach_zero_face_moment_with_nonzero_shear() {
         use sepika_core::dof::{Dof, Dof6Mask};
         let mut model = fixture::expanded_model();
+        // 高さ300 mmの壁脚フェースでM=0となるばねは、(側柱EA/H + 壁板2EI/(HL²))/4。
         for node in &mut model.nodes[..2] {
             node.restraint.set_free(Dof::Uz);
-            node.support_spring = Some([0.0, 0.0, 923_640.0, 0.0, 0.0, 0.0]);
+            node.support_spring = Some([0.0, 0.0, 920_000.0, 0.0, 0.0, 0.0]);
         }
         for node in &mut model.nodes[2..] {
             node.restraint = Dof6Mask::FIXED;

@@ -1432,8 +1432,8 @@ fn orient_fixture(model: &mut Model, rotated: bool, reversed_wall: bool, reverse
 #[test]
 fn wall_system_signed_rotated_and_reordered_states_match_independent_reference() {
     let mut states = 0;
-    let stiffness = 2_668_279.578_323_177_5;
-    let displacement = 0.037_477_332_140_300_995;
+    let stiffness = 2_661_103.375_631_965_7;
+    let displacement = 0.037_578_397_335_372_87;
     let wall_q = 100_000.0;
     let wall_z = 37_500.0;
     for kind in KINDS {
@@ -1526,9 +1526,9 @@ fn wall_system_signed_rotated_and_reordered_states_match_independent_reference()
 
 #[test]
 fn rc_wall_stiffness_forces_reactions_and_work_match_independent_reference() {
-    // 区分多項式のせん断流積分As=785670.7448491786 mm²と壁板EIから得た閉式基準。
-    const STIFFNESS_N_MM: f64 = 2_668_279.578_323_177_5;
-    const DISPLACEMENT_MM: f64 = 0.037_477_332_140_300_995;
+    // 区分多項式のせん断流積分As=785670.7448491786 mm²と壁板の総断面EIから得た閉式基準。
+    const STIFFNESS_N_MM: f64 = 2_661_103.375_631_965_7;
+    const DISPLACEMENT_MM: f64 = 0.037_578_397_335_372_87;
 
     for kind in KINDS {
         let model = fixture(kind, Dof::Ux, 100_000.0);
@@ -1551,7 +1551,7 @@ fn rc_wall_stiffness_forces_reactions_and_work_match_independent_reference() {
         }
         check_lateral_reactions(&model, &forces, 100_000.0, 100_000.0, 0.0);
         let work = lateral_work(kind);
-        close(work[4], 1_873.866_607_015_049_8, 1e-6);
+        close(work[4], 1_878.919_866_768_643_3, 1e-6);
         for value in &work[..4] {
             close(*value, 0.0, 1e-6);
         }
@@ -1638,10 +1638,10 @@ fn steel_walls_are_rejected_before_static_modal_and_incremental_analysis() {
 
 #[test]
 fn rc_wall_axial_stiffness_and_column_forces_match_independent_reference() {
-    // 壁板のEA/H=8116666.666666667、側柱各EA/H=1600000 N/mmの並列和。
-    const STIFFNESS_N_MM: f64 = 11_316_666.666_666_668;
-    const TOTAL_FORCE_N: f64 = 113_166.666_666_666_68;
-    const VIRTUAL_COLUMN_FORCE_N: f64 = 81_166.666_666_666_67;
+    // 壁板のEA/H=8000000、側柱各EA/H=1600000 N/mmの並列和。
+    const STIFFNESS_N_MM: f64 = 11_200_000.0;
+    const TOTAL_FORCE_N: f64 = 112_000.0;
+    const VIRTUAL_COLUMN_FORCE_N: f64 = 80_000.0;
     for kind in KINDS {
         let model = fixture(kind, Dof::Uz, TOTAL_FORCE_N);
         let result = linear_static_once(&model, LoadCaseId(0)).unwrap();
@@ -1690,4 +1690,67 @@ fn rc_wall_axial_stiffness_and_column_forces_match_independent_reference() {
             wall_force[2][2] + wall_force[3][2]
         );
     }
+}
+
+#[test]
+fn rc_opening_reduces_shear_stiffness_while_linear_wall_uses_gross_ea_and_ei() {
+    // 水平は総断面EI=3.2e16 N mm²とr1=0.604715292479を用いた両端固定のたわみ。
+    // 鉛直は壁板と側柱の総断面EAから算定した変位。
+    for (dof, load_n, expected_mm) in [
+        (Dof::Ux, 100_000.0, 0.057_546_174_486_445_126),
+        (Dof::Uz, 112_000.0, 0.01),
+    ] {
+        let mut model = fixture(ElementKind::Beam, dof, load_n);
+        let Some(SectionShape::RcWall {
+            ps,
+            pwh_ratio,
+            pwv_ratio,
+            ..
+        }) = model.sections[2].shape.as_mut()
+        else {
+            unreachable!();
+        };
+        *ps = 0.008;
+        *pwh_ratio = Some(*ps);
+        *pwv_ratio = Some(0.01);
+        model.wall_attrs.push(WallAttr {
+            elem: ElemId(4),
+            opening_area: 0.0,
+            opening_weight: 0.0,
+            slit: Default::default(),
+            openings: vec![WallOpening {
+                width: 1000.0,
+                height: 1200.0,
+                offset: Some([1500.0, 900.0]),
+            }],
+            finish_intensity: 0.0,
+        });
+        let model = opening_audit_plate_expansion(&model);
+        assert!(wall_is_seismic(&model.elements[4], &model));
+        let result = linear_static_once(&model, LoadCaseId(0)).unwrap();
+        check_displacements(&result, dof, expected_mm);
+    }
+}
+
+#[test]
+fn rc_opening_without_side_columns_keeps_the_non_seismic_wall_stiffness() {
+    let load_n = 0.01;
+    let mut model = fixture(ElementKind::Beam, Dof::Uz, load_n);
+    model.elements.retain(|element| element.id.0 >= 2);
+    model.wall_attrs.push(WallAttr {
+        elem: ElemId(4),
+        opening_area: 0.0,
+        opening_weight: 0.0,
+        slit: Default::default(),
+        openings: vec![WallOpening {
+            width: 1000.0,
+            height: 1200.0,
+            offset: Some([1500.0, 900.0]),
+        }],
+        finish_intensity: 0.0,
+    });
+    assert!(!wall_is_seismic(model.element(ElemId(4)).unwrap(), &model));
+    let result = linear_static_once(&model, LoadCaseId(0)).unwrap();
+    // 旧換算のEA/H=8116666.666666667 N/mmを10^-9倍した壁柱のばね。
+    close(load_n / result.disp[2][2], 0.008_116_666_666_666_667, 1e-11);
 }

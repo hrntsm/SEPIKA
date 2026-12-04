@@ -10,9 +10,10 @@ fn preparation_and_pushover_accept_wall_with_reference_moment_near_zero() {
         build_seismic_load_case_from_model, Analysis, SeismicCfg, SeismicDir,
     };
     let mut model = fixture::input_model();
+    // 高さ300 mmの壁脚フェースでM=0となるばねは、(側柱EA/H + 壁板2EI/(HL²))/4。
     for node in &mut model.nodes[..2] {
         node.restraint.set_free(Dof::Uz);
-        node.support_spring = Some([0.0, 0.0, 923_640.0, 0.0, 0.0, 0.0]);
+        node.support_spring = Some([0.0, 0.0, 920_000.0, 0.0, 0.0, 0.0]);
     }
     for node in &mut model.nodes[2..] {
         node.restraint = Dof6Mask::FIXED;

@@ -10,6 +10,8 @@ use sepika_core::model::{ElementData, HysteresisModel, Model};
 use sepika_core::section_shape::{SectionShape, E_STEEL, KAPPA_RC};
 use smallvec::SmallVec;
 
+pub(crate) const NON_SEISMIC_WALL_STIFFNESS_SCALE: f64 = 1e-9;
+
 /// 耐震壁（壁エレメントモデル）。
 pub struct WallElement {
     /// [下辺a, 下辺b, 上辺a, 上辺b]（a→b が剛梁の軸方向。上下で対応付け済み）
@@ -267,16 +269,17 @@ impl WallElement {
             })
     }
 
+    /// 耐震壁として扱う仮想壁柱を構築する。
     /// 鋼材を主材料とする壁、4 節点未満、寸法・断面が不定の場合は `None`。
     pub fn try_new(data: &ElementData, model: &Model) -> Option<Self> {
-        Self::try_new_scaled(data, model, 1.0)
+        Self::try_new_classified(data, model, true)
     }
 
-    /// 剛性スケール付き生成。`stiffness_scale` で壁要素の剛性をスケールする。
-    pub(crate) fn try_new_scaled(
+    /// 耐震壁として成立しない壁には微小剛性を与える。
+    pub(crate) fn try_new_classified(
         data: &ElementData,
         model: &Model,
-        stiffness_scale: f64,
+        is_seismic: bool,
     ) -> Option<Self> {
         let geom = wall_element_geometry(data, model)?;
         let (ids_b0, ids_b1) = (geom.bottom[0], geom.bottom[1]);
@@ -311,18 +314,10 @@ impl WallElement {
         let r = crate::factory::wall_opening_reduction(data, model).max(1e-6);
 
         let section = super::shear_section::WallSection::new(data, model).ok()?;
-        let ps = match &sec.shape {
-            Some(SectionShape::RcWall { ps, .. }) => (*ps).max(0.0),
-            _ => 0.0,
-        };
-        let rebar_factor = if mat.fc.is_some() && young > 0.0 && ps > 0.0 {
-            1.0 + (E_STEEL / young - 1.0) * ps
-        } else {
-            1.0
-        };
-
         let shear_rigidity = section.properties().ok()?.shear_rigidity_n;
         let area = t * lw;
+        let iy = lw * t.powi(3) / 12.0;
+        let iz = t * lw.powi(3) / 12.0;
         let rc_density = mat
             .fc
             .filter(|fc| fc.is_finite() && *fc > 0.0)
@@ -343,30 +338,36 @@ impl WallElement {
         } else {
             mat.density
         };
-        let section_mass_properties = sepika_core::model::SectionMassProperties::uniform(
-            mass_density,
-            area,
-            lw * t.powi(3) / 12.0,
-            t * lw.powi(3) / 12.0,
-        );
+        let section_mass_properties =
+            sepika_core::model::SectionMassProperties::uniform(mass_density, area, iy, iz);
         let concrete_g = mat
             .shear
             .filter(|shear| shear.is_finite() && *shear > 0.0)
             .unwrap_or_else(|| young / (2.0 * (1.0 + mat.poisson)));
-        let (a, iy, iz) = (
-            area * rebar_factor,
-            lw * t.powi(3) / 12.0,
-            t * lw.powi(3) / 12.0 * rebar_factor,
-        );
+        let (stiffness_scale, axial_flexure_factor) = if is_seismic {
+            (1.0, 1.0)
+        } else {
+            // 微小剛性の変更は数値解に影響するため、耐震壁が不成立のときは従来の換算を保つ。
+            let ps = match &sec.shape {
+                Some(SectionShape::RcWall { ps, .. }) => (*ps).max(0.0),
+                _ => 0.0,
+            };
+            let factor = if mat.fc.is_some() && young > 0.0 && ps > 0.0 {
+                1.0 + (E_STEEL / young - 1.0) * ps
+            } else {
+                1.0
+            };
+            (NON_SEISMIC_WALL_STIFFNESS_SCALE, factor)
+        };
         let j = lw * t.powi(3) / 3.0;
         let as_z = r * area / KAPPA_RC;
         let column = BeamElement {
             id: data.id,
             e: young * stiffness_scale,
             g: concrete_g * stiffness_scale,
-            a,
+            a: area * axial_flexure_factor,
             iy,
-            iz,
+            iz: iz * axial_flexure_factor,
             j,
             as_y: r * shear_rigidity / concrete_g,
             as_z,
@@ -1698,15 +1699,14 @@ mod tests {
     fn zero_increment_asymmetric_wall_shear_keeps_return_map_trial_commit_and_revert() {
         let (model, data) = make_wall_model();
         let ctx = Ctx { model: &model };
-        let mut wall = WallElement::try_new_scaled(&data, &model, 1.0)
+        let mut wall = WallElement::try_new(&data, &model)
             .unwrap()
             .with_shear_capacity([1000.0, 2000.0])
             .with_shear_hysteresis(HysteresisModel::MaxPointOriented);
         assert!(wall.shear_k0 > 0.0);
-        assert_eq!(
-            wall.shear_spring.as_ref().unwrap().probe(0.0),
-            (0.0, wall.shear_k0)
-        );
+        let (initial_force, initial_stiffness) = wall.shear_spring.as_ref().unwrap().probe(0.0);
+        assert_eq!(initial_force, 0.0);
+        assert!((initial_stiffness / wall.shear_k0 - 1.0).abs() <= f64::EPSILON);
         let zero = LocalVec {
             data: smallvec::smallvec![0.0;24],
         };
@@ -2152,19 +2152,25 @@ mod tests {
         assert_eq!(wall_o.column.iz, wall.column.iz);
     }
 
-    /// 鉄筋剛性の考慮: a = t·lw·(1+(n−1)·ps)、n=Es/Ec。
     #[test]
-    fn test_wall_element_rebar_factor() {
+    fn elastic_wall_column_uses_concrete_gross_section() {
         let (model, data) = make_wall_model();
         let wall = WallElement::try_new(&data, &model).unwrap();
-        let ec = model.materials[0].young;
-        let n = sepika_core::section_shape::E_STEEL / ec;
-        let expected = 150.0 * 4000.0 * (1.0 + (n - 1.0) * 0.0025);
-        assert!((wall.column.a - expected).abs() < 1e-6);
+        assert_eq!(wall.column.e * wall.column.a, 13_800_000_000.0);
+        assert_eq!(wall.column.e * wall.column.iz, 18_400_000_000_000_000.0);
         assert!(
             (wall.column.mass_properties.mass_per_length - 24.0 / 9.80665e9 * 150.0 * 4000.0).abs()
                 < 1e-12
         );
+    }
+
+    #[test]
+    fn elastic_wall_column_requires_finite_positive_concrete_young_modulus() {
+        let (mut model, data) = make_wall_model();
+        for young in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            model.materials[0].young = young;
+            assert!(WallElement::try_new(&data, &model).is_none());
+        }
     }
 
     /// 側柱があるとせん断断面に算入され、I 形の形状係数 κ が用いられる。
@@ -2899,7 +2905,7 @@ mod capacity_issue_tests {
         assert!(qu[1] > qu[0] && qu[0] > 0.0, "{qu:?}");
         for mode in 0..3 {
             let limits = if mode == 2 { qu.map(|q| q * 0.001) } else { qu };
-            let mut element = WallElement::try_new_scaled(&wall, &model, 1.0)
+            let mut element = WallElement::try_new(&wall, &model)
                 .unwrap()
                 .with_shear_capacity(limits);
             if mode > 0 {

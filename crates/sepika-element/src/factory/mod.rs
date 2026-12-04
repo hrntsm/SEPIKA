@@ -82,28 +82,24 @@ pub fn build_behavior_with_axial_factor(
         ElementKind::Beam => build_elastic_beam(data, model, axial_factor, wall_normal),
         ElementKind::PanelZone => Box::new(crate::springs::panel::PanelZone::new(data, model)),
         ElementKind::Wall => {
+            use crate::wall::wall_element::{WallElement, NON_SEISMIC_WALL_STIFFNESS_SCALE};
+
             crate::wall::shear_section::wall_shear_rigidity(data, model)
                 .unwrap_or_else(|reason| panic!("壁 ID {}: {reason}", data.id.0));
-            let stiffness_scale = if crate::wall::misc_wall::wall_is_seismic(data, model) {
-                1.0
-            } else {
-                1e-9
-            };
-            match crate::wall::wall_element::WallElement::try_new_scaled(
-                data,
-                model,
-                stiffness_scale,
-            ) {
+            let is_seismic = crate::wall::misc_wall::wall_is_seismic(data, model);
+            match WallElement::try_new_classified(data, model, is_seismic) {
                 Some(panel) => Box::new(panel),
                 None => {
                     let mut elem = crate::frame::beam::BeamElement::new(data, model);
                     let r = wall_opening_reduction(data, model).max(1e-6);
                     elem.as_y *= r;
                     elem.as_z *= r;
-                    elem.a *= stiffness_scale;
-                    elem.iy *= stiffness_scale;
-                    elem.iz *= stiffness_scale;
-                    elem.j *= stiffness_scale;
+                    if !is_seismic {
+                        elem.a *= NON_SEISMIC_WALL_STIFFNESS_SCALE;
+                        elem.iy *= NON_SEISMIC_WALL_STIFFNESS_SCALE;
+                        elem.iz *= NON_SEISMIC_WALL_STIFFNESS_SCALE;
+                        elem.j *= NON_SEISMIC_WALL_STIFFNESS_SCALE;
+                    }
                     Box::new(elem)
                 }
             }
@@ -401,7 +397,7 @@ fn build_nonlinear_element(
                 "壁 ID {}: runのQuは有限正値が必要です",
                 data.id.0
             );
-            let panel = WallElement::try_new_scaled(data, model, 1.0)
+            let panel = WallElement::try_new(data, model)
                 .unwrap_or_else(|| panic!("壁要素ID {}を生成できません", data.id.0))
                 .with_fiber_flexure(data, model, basis, kind)
                 .unwrap_or_else(|reason| panic!("{reason}"))
