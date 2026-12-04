@@ -10,6 +10,8 @@ use sepika_core::model::{ElementData, HysteresisModel, Model};
 use sepika_core::section_shape::{SectionShape, E_STEEL, KAPPA_RC};
 use smallvec::SmallVec;
 
+pub(crate) const NON_SEISMIC_WALL_STIFFNESS_SCALE: f64 = 1e-9;
+
 /// 耐震壁（壁エレメントモデル）。
 pub struct WallElement {
     /// [下辺a, 下辺b, 上辺a, 上辺b]（a→b が剛梁の軸方向。上下で対応付け済み）
@@ -267,16 +269,17 @@ impl WallElement {
             })
     }
 
+    /// 耐震壁として扱う仮想壁柱を構築する。
     /// 鋼材を主材料とする壁、4 節点未満、寸法・断面が不定の場合は `None`。
     pub fn try_new(data: &ElementData, model: &Model) -> Option<Self> {
-        Self::try_new_scaled(data, model, 1.0)
+        Self::try_new_classified(data, model, true)
     }
 
-    /// 剛性スケール付き生成。`stiffness_scale` で壁要素の剛性をスケールする。
-    pub(crate) fn try_new_scaled(
+    /// 耐震壁として成立しない壁には微小剛性を与える。
+    pub(crate) fn try_new_classified(
         data: &ElementData,
         model: &Model,
-        stiffness_scale: f64,
+        is_seismic: bool,
     ) -> Option<Self> {
         let geom = wall_element_geometry(data, model)?;
         let (ids_b0, ids_b1) = (geom.bottom[0], geom.bottom[1]);
@@ -341,15 +344,30 @@ impl WallElement {
             .shear
             .filter(|shear| shear.is_finite() && *shear > 0.0)
             .unwrap_or_else(|| young / (2.0 * (1.0 + mat.poisson)));
+        let (stiffness_scale, axial_flexure_factor) = if is_seismic {
+            (1.0, 1.0)
+        } else {
+            // 微小剛性の変更は数値解に影響するため、耐震壁が不成立のときは従来の換算を保つ。
+            let ps = match &sec.shape {
+                Some(SectionShape::RcWall { ps, .. }) => (*ps).max(0.0),
+                _ => 0.0,
+            };
+            let factor = if mat.fc.is_some() && young > 0.0 && ps > 0.0 {
+                1.0 + (E_STEEL / young - 1.0) * ps
+            } else {
+                1.0
+            };
+            (NON_SEISMIC_WALL_STIFFNESS_SCALE, factor)
+        };
         let j = lw * t.powi(3) / 3.0;
         let as_z = r * area / KAPPA_RC;
         let column = BeamElement {
             id: data.id,
             e: young * stiffness_scale,
             g: concrete_g * stiffness_scale,
-            a: area,
+            a: area * axial_flexure_factor,
             iy,
-            iz,
+            iz: iz * axial_flexure_factor,
             j,
             as_y: r * shear_rigidity / concrete_g,
             as_z,
@@ -1681,7 +1699,7 @@ mod tests {
     fn zero_increment_asymmetric_wall_shear_keeps_return_map_trial_commit_and_revert() {
         let (model, data) = make_wall_model();
         let ctx = Ctx { model: &model };
-        let mut wall = WallElement::try_new_scaled(&data, &model, 1.0)
+        let mut wall = WallElement::try_new(&data, &model)
             .unwrap()
             .with_shear_capacity([1000.0, 2000.0])
             .with_shear_hysteresis(HysteresisModel::MaxPointOriented);
@@ -2887,7 +2905,7 @@ mod capacity_issue_tests {
         assert!(qu[1] > qu[0] && qu[0] > 0.0, "{qu:?}");
         for mode in 0..3 {
             let limits = if mode == 2 { qu.map(|q| q * 0.001) } else { qu };
-            let mut element = WallElement::try_new_scaled(&wall, &model, 1.0)
+            let mut element = WallElement::try_new(&wall, &model)
                 .unwrap()
                 .with_shear_capacity(limits);
             if mode > 0 {

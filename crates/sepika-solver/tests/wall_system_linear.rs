@@ -1731,3 +1731,26 @@ fn rc_opening_reduces_shear_stiffness_while_linear_wall_uses_gross_ea_and_ei() {
         check_displacements(&result, dof, expected_mm);
     }
 }
+
+#[test]
+fn rc_opening_without_side_columns_keeps_the_non_seismic_wall_stiffness() {
+    let load_n = 0.01;
+    let mut model = fixture(ElementKind::Beam, Dof::Uz, load_n);
+    model.elements.retain(|element| element.id.0 >= 2);
+    model.wall_attrs.push(WallAttr {
+        elem: ElemId(4),
+        opening_area: 0.0,
+        opening_weight: 0.0,
+        slit: Default::default(),
+        openings: vec![WallOpening {
+            width: 1000.0,
+            height: 1200.0,
+            offset: Some([1500.0, 900.0]),
+        }],
+        finish_intensity: 0.0,
+    });
+    assert!(!wall_is_seismic(model.element(ElemId(4)).unwrap(), &model));
+    let result = linear_static_once(&model, LoadCaseId(0)).unwrap();
+    // 旧換算のEA/H=8116666.666666667 N/mmを10^-9倍した壁柱のばね。
+    close(load_n / result.disp[2][2], 0.008_116_666_666_666_667, 1e-11);
+}
