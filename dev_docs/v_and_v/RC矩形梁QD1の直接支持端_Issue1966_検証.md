@@ -1,6 +1,6 @@
 # RC矩形梁QD1の直接支持端（#1966）
 
-[Issue #1966](https://github.com/hrntsm/SEPIKA/issues/1966)・[現行の検定条件](../../docs/calc_basis/06_一次設計/02_02_RC梁のせん断検定.md#rc矩形梁のqd1に使う両端の降伏曲げ)
+[Issue #1966](https://github.com/hrntsm/SEPIKA/issues/1966)・[現行の検定条件](../../docs/design/allowable/rc-beam-shear/qd1.md)
 
 ## 原典との照合
 

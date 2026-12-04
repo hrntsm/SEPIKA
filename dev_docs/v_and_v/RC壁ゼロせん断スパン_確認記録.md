@@ -1,6 +1,6 @@
 # RC壁のゼロせん断スパンと計算経路（#1288）
 
-先行の[#1389](https://github.com/hrntsm/SEPIKA/pull/1389)は基点 `d251cdc1` を用いた限定Verification。本追補は `c47f7b59` の製品経路と原典を照合した。状態🔶。[#1288](https://github.com/hrntsm/SEPIKA/issues/1288)は未完了で、受理条件を拡張・縮小せず、算定動作は変更しない。現在仕様の正本は[壁脚内力と初期耐力](../../docs/calc_basis/08_部材終局耐力/08_RC壁の壁脚内力と初期耐力.md#平均圧縮応力度とせん断スパン比)と[参考骨格](../../docs/nonlinear/05_RC_部材_非線形復元力特性.md#耐力骨格点単位)に置く。
+先行の[#1389](https://github.com/hrntsm/SEPIKA/pull/1389)は基点 `d251cdc1` を用いた限定Verification。本追補は `c47f7b59` の製品経路と原典を照合した。状態🔶。[#1288](https://github.com/hrntsm/SEPIKA/issues/1288)は未完了で、受理条件を拡張・縮小せず、算定動作は変更しない。現在仕様の正本は[壁脚内力と初期耐力](../../docs/design/ultimate/08_RC壁の壁脚内力と初期耐力.md#平均圧縮応力度とせん断スパン比)と[参考骨格](../../docs/theory/nonlinear/rc-backbones/wall-shear.md#耐力骨格点単位)に置く。
 
 ## 経路ごとの観測
 

@@ -8,4 +8,4 @@ Status: accepted
 
 旧結果に保存された自立壁の剛性率評価用変位や質点系の結果を再利用しないよう、解析契約版を92に更新する。
 
-[製品の算定条件](../../docs/calc_basis/07_二次設計/04_形状係数_Fes.md#偏心率-re-と係数-fe)・[負担水平力の評価断面](0133-column-horizontal-force-section.md)
+[製品の算定条件](../../docs/design/seismic/irregularity/eccentricity-ratio.md)・[負担水平力の評価断面](0133-column-horizontal-force-section.md)

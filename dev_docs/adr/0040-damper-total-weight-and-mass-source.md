@@ -40,7 +40,7 @@ Status: partially superseded by [ADR 0176](0176-remove-explicit-multi-spring.md)
 ## 記録の範囲
 
 2026-10-07 に実装・直接検証を完了した。
-現在仕様は [地震用重量・層データの生成](../../docs/calc_basis/01_荷重/05_地震用重量_層データの生成.md)、
+現在仕様は [地震用重量・層データの生成](../../docs/theory/loads/05_地震用重量_層データの生成.md)、
 検証証拠は [Issue #422 の V&V](../v_and_v/明示線材とダンパー総重量_Issue422_2026-10.md) を参照する。
 
 関連判断: [ADR-0025](0025-consistent-mass-section-properties.md)（通常線材の断面質量特性）、[ADR-0035](0035-lumped-mass-physical-mass.md)（層の動的質量と質量方式）。

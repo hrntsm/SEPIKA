@@ -1,0 +1,21 @@
+[book]
+title = "SEPIKA 設計"
+language = "ja"
+src = "."
+
+[build]
+build-dir = "../../book/design"
+create-missing = false
+
+[output.html]
+default-theme = "rust"
+preferred-dark-theme = "ayu"
+git-repository-url = "https://github.com/hrntsm/SEPIKA"
+edit-url-template = "https://github.com/hrntsm/SEPIKA/edit/main/docs/design/{path}"
+mathjax-support = true
+additional-css = ["../theme/footer.css", "../theme/impl-ref.css"]
+additional-js = ["../theme/site.js"]
+
+[output.html.fold]
+enable = true
+level = 0

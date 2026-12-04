@@ -3,7 +3,7 @@
 ## 対象と証拠の範囲
 
 [Issue #766](https://github.com/hrntsm/SEPIKA/issues/766) の既存 CFT 角形・円形の `Section.steel_material` を対象とする。
-計算式・スキーマ・材料モデルは変更しない。製品仕様は[断面の符号と階](../../docs/model_edit/02_断面の符号と階.md#材料は断面が持つ)を正とする。
+計算式・スキーマ・材料モデルは変更しない。製品仕様は[断面の符号と階](../../docs/guide/model/section-input/list.md#材料は断面が持つ)を正とする。
 以下は Windows 上のヘッドレス egui と App の公開操作・実 OVIKA ファイルによる Verification であり、ネイティブ GUI の手動操作・実験 Validation ではない。
 
 ## 変更前の再現と役割差

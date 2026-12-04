@@ -8,4 +8,4 @@ Status: superseded by ADR-0183
 
 ST-Bridge入出力は廃止されたため復活させない。剛床Auto等でSRC梁が集中ばねを使う場合は今回の強度経路の対象外とする。現行のSRC梁・柱の方向別せん断降伏は非対応であり、本判断はその復元力や判定式を追加するものではない。
 
-[製品の計算根拠](../../docs/nonlinear/03_ファイバー断面.md#矩形src断面の内蔵鉄骨)・[Issue #1732](https://github.com/hrntsm/SEPIKA/issues/1732)・[方向別せん断の後続調査 #1946](https://github.com/hrntsm/SEPIKA/issues/1946)
+[製品の計算根拠](../../docs/theory/nonlinear/03_ファイバー断面.md#矩形src断面の内蔵鉄骨)・[Issue #1732](https://github.com/hrntsm/SEPIKA/issues/1732)・[方向別せん断の後続調査 #1946](https://github.com/hrntsm/SEPIKA/issues/1946)

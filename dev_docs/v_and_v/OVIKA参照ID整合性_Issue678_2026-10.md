@@ -4,7 +4,7 @@
 base は `7dcc54e3a2d78e5014c89514153521cff7cbe73f`、作業ブランチは `fix/678-ovika-reference-identity`。
 Source freeze は 2026-10-15 16:13:54 UTC の未コミット差分で、コミット済み HEAD の検証とは区別する。
 本記録は参照選択・拒否・保持の Verification であり、構造計算の数値精度や安全側／危険側の Validation ではない。
-製品仕様は [OVIKA](../../docs/model_io/01_プロジェクト形式_ovika.md#未完成の入力と参照の整合性)、判断は [ADR 0059](../adr/0059-incomplete-model-reference-integrity.md) を正とする。
+製品仕様は [OVIKA](../../docs/guide/files/formats/project/incomplete.md)、判断は [ADR 0059](../adr/0059-incomplete-model-reference-integrity.md) を正とする。
 
 ## 証拠と実施者
 

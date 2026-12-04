@@ -19,5 +19,5 @@ Status: partially superseded by [ADR 0176](0176-remove-explicit-multi-spring.md)
 
 ## 関連文書
 
-- [利用者向け表示仕様](../../docs/result_view/09_ヒンジ図の表示.md)
+- [利用者向け表示仕様](../../docs/guide/results/09_ヒンジ図の表示.md)
 - [用語（解析骨格・採用曲げ面）](../../CONTEXT.md#解析)

@@ -34,8 +34,8 @@ Status: accepted
 ## 関連
 
 - [未設定の材料・断面を既定値で埋めない](0009-fail-loud-unassigned-inputs.md)
-- [材料の許容応力度](../../docs/calc_basis/06_一次設計/01_材料の許容応力度.md)
-- [RC 終局せん断（塑性理論式・靭性指針式）](../../docs/calc_basis/08_部材終局耐力/02_RC_終局せん断.md)
+- [材料の許容応力度](../../docs/design/allowable/01_材料の許容応力度.md)
+- [RC 終局せん断（塑性理論式・靭性指針式）](../../docs/design/ultimate/02_RC_終局せん断.md)
 
 Legacy source:
 - `dev_docs/v_and_v/断面検定_参照実装照合.md`（製品別 w_ft・pw 上限の当時の照合記録）

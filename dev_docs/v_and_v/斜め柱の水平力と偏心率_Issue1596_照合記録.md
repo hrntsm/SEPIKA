@@ -75,7 +75,7 @@ cargo test --locked -p sepika-design-jp --test inclined_column_eccentricity -- -
 - X/Y連成を含む剛心・ねじり剛性と偏心率の評価条件は [#1675](https://github.com/hrntsm/SEPIKA/issues/1675)。非剛床、複数層、壁や付加ばねを含む架構の扱い、結果の設計採否と適用外診断は未確認。
 - 微小な変位差は [#1595](https://github.com/hrntsm/SEPIKA/issues/1595)、柱の連なりは [#1640](https://github.com/hrntsm/SEPIKA/issues/1640)、ファイバー・マルチスプリング柱は [#1534](https://github.com/hrntsm/SEPIKA/issues/1534) を参照する。層間変形角の評価は [#490](https://github.com/hrntsm/SEPIKA/issues/490) の範囲。実験Validation、実架構での法令適合、手動GUI・CSV確認は実施していない。
 
-製品の現在の算定と適用上の制約は [形状係数Fes](../../docs/calc_basis/07_二次設計/04_形状係数_Fes.md) を参照。
+製品の現在の算定と適用上の制約は [形状係数Fes](../../docs/design/seismic/irregularity/index.md) を参照。
 
 ## #1674 の修正後の照合
 

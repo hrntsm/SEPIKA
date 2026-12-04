@@ -30,7 +30,7 @@ PyMuPDFの1.5倍レンダリング画像で確認した。作業画像はworktre
 
 ## 原典・実装・製品文書の対応
 
-現行仕様の正本は[SRC/CFT断面検定](../../docs/calc_basis/06_一次設計/04_SRC_CFT_断面検定.md)、[等価断面性能](../../docs/calc_basis/03_断面性能/06_SRC_CFT_の等価断面性能.md)、[材料の許容応力度](../../docs/calc_basis/06_一次設計/01_材料の許容応力度.md)。
+現行仕様の正本は[SRC/CFT断面検定](../../docs/calc_basis/06_一次設計/04_SRC_CFT_断面検定.md)、[等価断面性能](../../docs/calc_basis/03_断面性能/06_SRC_CFT_の等価断面性能.md)、[材料の許容応力度](../../docs/design/allowable/01_材料の許容応力度.md)。
 実装入口は`cft::CftDesign::check`（`crates/sepika-design-jp/src/cft/mod.rs`）、材料表は`sepika-core::material_grade`、等価性能は`SectionShape::try_cft_equivalent_props`（`crates/sepika-core/src/section_shape/composite.rs`）。
 長さ・板厚mm、面積mm²、断面係数mm³、E・F・Fc・応力度N/mm²、N・QはN、MはN·mm、比は無次元。
 

@@ -1,6 +1,6 @@
 # 軸力を見込まないRC矩形梁の集中ばね（Issue #1874）
 
-[Issue #1874](https://github.com/hrntsm/SEPIKA/issues/1874)の範囲で、[ADR 0147](../adr/0147-rc-calculation-sources.md)に基づく[製品の集中ばね基準](../../docs/nonlinear/05_RC_部材_非線形復元力特性.md#梁の曲げ降伏骨格)を照合した。採用前の式との比較は[#941の確認記録](RC梁αy_Issue941_採用式照合.md)に残す。
+[Issue #1874](https://github.com/hrntsm/SEPIKA/issues/1874)の範囲で、[ADR 0147](../adr/0147-rc-calculation-sources.md)に基づく[製品の集中ばね基準](../../docs/theory/nonlinear/rc-backbones/beam-bending.md)を照合した。採用前の式との比較は[#941の確認記録](RC梁αy_Issue941_採用式照合.md)に残す。
 
 ## 原典の照合
 

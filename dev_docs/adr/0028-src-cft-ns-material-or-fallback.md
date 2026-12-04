@@ -28,5 +28,5 @@ docs は `N_S_EQ = 15` を ns の既定として説明していたが、実装�
 ## 関連
 
 - [SRC / CFT の等価断面性能](../../docs/calc_basis/03_断面性能/06_SRC_CFT_の等価断面性能.md)
-- [部材剛性](../../docs/preparation/09_部材剛性.md)
+- [部材剛性](../../docs/guide/preparation/09_部材剛性.md)
 - [V&V: SRC/CFT 等価断面の ns フォールバック](../v_and_v/SRC_CFT等価断面のnsフォールバック_2026-09.md)

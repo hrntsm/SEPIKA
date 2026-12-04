@@ -1,6 +1,6 @@
 # 自立壁n倍法の点検（Issue #620）
 
-2026-10-25、main `49e83a70` 由来の作業ブランチを点検した。現在仕様の正本は[形状係数Fes](../../docs/calc_basis/07_二次設計/04_形状係数_Fes.md)であり、本書は確認経路と有限例のVerificationを記録する。
+2026-10-25、main `49e83a70` 由来の作業ブランチを点検した。現在仕様の正本は[形状係数Fes](../../docs/design/seismic/irregularity/index.md)であり、本書は確認経路と有限例のVerificationを記録する。
 
 ## 到達性と修正の対応
 

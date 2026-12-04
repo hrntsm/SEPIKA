@@ -14,8 +14,8 @@
 
 回帰試験と入力条件は次のとおり。
 
-- [公開終局・許容応力度検定の試験](../../crates/sepika-design-jp/tests/shear_rebar_category.rs)と[RC部材の終局検定](../../docs/calc_basis/08_部材終局耐力/02_RC_終局せん断.md#入力記号単位)
-- [公開増分・時刻歴解析の試験](../../crates/sepika-solver/tests/src_pushover_shear.rs)と[線材のせん断降伏判定用耐力](../../docs/calc_basis/08_部材終局耐力/10_02_線材のせん断降伏判定用耐力.md#入力条件と既定値)
+- [公開終局・許容応力度検定の試験](../../crates/sepika-design-jp/tests/shear_rebar_category.rs)と[RC部材の終局検定](../../docs/design/ultimate/02_RC_終局せん断.md#入力記号単位)
+- [公開増分・時刻歴解析の試験](../../crates/sepika-solver/tests/src_pushover_shear.rs)と[線材のせん断降伏判定用耐力](../../docs/design/ultimate/10_02_線材のせん断降伏判定用耐力.md#入力条件と既定値)
 
 ## 確認範囲
 

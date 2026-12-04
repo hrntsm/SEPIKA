@@ -282,6 +282,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0217](0217-rc-wall-gross-elastic-section.md) | accepted | RC耐震壁の線形軸・面内曲げ剛性にコンクリート総断面を用いる |
 | [0218](0218-stiffness-ratio-translational-analysis.md) | accepted | 剛性率は並進架構の専用解析で評価する |
 | [0219](0219-eccentricity-seismic-force-resultant.md) | accepted | 偏心率の作用位置は標準地震荷重の層せん断力の合力から求める |
+| [0220](0220-split-product-docs-into-three-books.md) | accepted | 製品ドキュメントは静的なトップと3冊の mdBook で公開する |
 
 ## 規約
 

@@ -1,7 +1,7 @@
 # ピン端ファイバー梁の数値釣合い（#1182）
 
 2026-11-03、Windows、rustc 1.99.1で確認した数値的なVerificationを記録する。
-物理モデル・収束判定の正本は[非線形梁要素のモデル化](../../docs/nonlinear/04_非線形梁要素のモデル化.md#整合接線と履歴)、課題は[#1182](https://github.com/hrntsm/SEPIKA/issues/1182)を参照する。
+物理モデル・収束判定の正本は[非線形梁要素のモデル化](../../docs/theory/nonlinear/04_非線形梁要素のモデル化.md#整合接線と履歴)、課題は[#1182](https://github.com/hrntsm/SEPIKA/issues/1182)を参照する。
 
 ## 再現と原因の切分け
 

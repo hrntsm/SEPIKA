@@ -122,4 +122,4 @@ python dev_docs/v_and_v/data/issue1698/independent_frame.py --output target/issu
 
 `input.csv` に部材座標・上端点別の重量・軸剛性・断面積・軸力上下限、`directions.csv` に2架構 × 8方向 × 正負 × 4境界条件の128件を出力する。各点の変位、拘束反力、全斜材の一次応力と軸力、力の三成分、鉛直支持反力の地震時増分、Qu、到達点・降伏順序、部材の塑性伸びを含む機構、比較用Rs・Re・Fes・Qun を確認できる。Re以降の形状係数関連値を出力するのは回転固定の2条件。 `sweep.csv` は自由載荷720件。全848件で立体釣合い・弾性解・塑性上下界を、代表128件で増分終局耐力との一致も確認した。本文の値は表示桁に丸めた。
 
-製品の現行条件は[形状係数 Fes](../../docs/calc_basis/07_二次設計/04_形状係数_Fes.md#方向間連成と剛床の剛心ねじり剛性)を参照する。層に方向間連成がある場合は、通常の解析結果を保持し、設計用Reと下流のFes・Qun・合否は保留する。[設計クレートの同定・保留試験](../../crates/sepika-design-jp/tests/inclined_column_eccentricity.rs)・[GUIの下流伝達試験](../../crates/sepika-app/src/app/tests.rs)
+製品の現行条件は[形状係数 Fes](../../docs/design/seismic/irregularity/eccentricity-ratio.md#方向間連成と剛床の剛心ねじり剛性)を参照する。層に方向間連成がある場合は、通常の解析結果を保持し、設計用Reと下流のFes・Qun・合否は保留する。[設計クレートの同定・保留試験](../../crates/sepika-design-jp/tests/inclined_column_eccentricity.rs)・[GUIの下流伝達試験](../../crates/sepika-app/src/app/tests.rs)

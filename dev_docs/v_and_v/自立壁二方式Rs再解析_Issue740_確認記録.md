@@ -1,6 +1,6 @@
 # 自立壁二方式とRs評価用再解析の確認（Issue #740）
 
-2026-10-27のユーザー合意に基づく実装の確認記録。採用判断は[ADR 0085](../adr/0085-misc-wall-methods-and-rs-analysis.md)、利用者向け仕様は[形状係数Fes](../../docs/calc_basis/07_二次設計/04_形状係数_Fes.md)を正とする。
+2026-10-27のユーザー合意に基づく実装の確認記録。採用判断は[ADR 0085](../adr/0085-misc-wall-methods-and-rs-analysis.md)、利用者向け仕様は[形状係数Fes](../../docs/design/seismic/irregularity/index.md)を正とする。
 
 ## 独立した期待値
 

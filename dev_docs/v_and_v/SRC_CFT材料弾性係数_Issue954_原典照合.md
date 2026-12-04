@@ -2,7 +2,7 @@
 
 ## 判定と範囲
 
-2026-11-18、[Issue #954](https://github.com/hrntsm/SEPIKA/issues/954)の初期弾性解析用の材料定数を調査した。照合時の製品コードは `8c7e2669`。SRCの標準Es、Ecの式および曲げ剛性の累加に根拠を確認した。SRCには採用Gの不一致があり、表10.1と製品の既定Gの差、および明示Gによる鋼項の変動を確認した。純充填CFTは専用指針の本文照合が残る。現行の解析方式を維持し、採用条件と制約を[等価断面性能](../../docs/calc_basis/03_断面性能/06_SRC_CFT_の等価断面性能.md#出典と確認範囲)と[コンクリートのヤング係数](../../docs/calc_basis/03_断面性能/04_コンクリートのヤング係数_Ec.md#出典と確認済みの範囲)に記載する。
+2026-11-18、[Issue #954](https://github.com/hrntsm/SEPIKA/issues/954)の初期弾性解析用の材料定数を調査した。照合時の製品コードは `8c7e2669`。SRCの標準Es、Ecの式および曲げ剛性の累加に根拠を確認した。SRCには採用Gの不一致があり、表10.1と製品の既定Gの差、および明示Gによる鋼項の変動を確認した。純充填CFTは専用指針の本文照合が残る。現行の解析方式を維持し、採用条件と制約を[等価断面性能](../../docs/calc_basis/03_断面性能/06_SRC_CFT_の等価断面性能.md#出典と確認範囲)と[コンクリートのヤング係数](../../docs/theory/sections/04_コンクリートのヤング係数_Ec.md#出典と確認済みの範囲)に記載する。
 
 [#434の解析用Es/Ecと検定用nの分離](SRC解析用弾性係数比_Issue434_2026-10.md)、[#887のCFT材料・許容耐力](CFT適用材料許容耐力_Issue887_原典照合.md)、[PR #1272](https://github.com/hrntsm/SEPIKA/pull/1272)・[PR #1273](https://github.com/hrntsm/SEPIKA/pull/1273)の文書を引き継いだ。鋼管の許容圧縮の採用方針（[#767](https://github.com/hrntsm/SEPIKA/issues/767)・[#924](https://github.com/hrntsm/SEPIKA/issues/924)）、[RC一般の断面設計用n](RC断面設計n_Issue944_適用照合.md)、新規断面機能は対象外とした。
 

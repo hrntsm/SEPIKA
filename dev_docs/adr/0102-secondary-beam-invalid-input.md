@@ -16,5 +16,5 @@ Status: accepted
 
 ## 関連
 
-- [小梁・床の断面検定](../../docs/calc_basis/06_一次設計/05_小梁・床の断面検定.md)
+- [小梁・床の断面検定](../../docs/design/allowable/05_小梁・床の断面検定.md)
 - Issue #1126

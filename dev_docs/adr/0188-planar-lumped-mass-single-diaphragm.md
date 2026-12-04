@@ -12,4 +12,4 @@ Related: [#2069](https://github.com/hrntsm/SEPIKA/issues/2069)、[#2076](https:/
 
 旧「柱 ki」と旧床条件の結果を現行成果と混同しないよう、既存の解析契約版を更新する。変更範囲専用の保存互換処理は追加しない。
 
-[製品の適用条件](../../docs/calc_basis/05_構造解析/09_質点系解析.md#前提)
+[製品の適用条件](../../docs/theory/analysis/lumped-mass/assumptions.md)

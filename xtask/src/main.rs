@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+mod build_docs;
 mod check_docs;
 
 fn main() -> anyhow::Result<()> {
@@ -8,9 +9,11 @@ fn main() -> anyhow::Result<()> {
     match args.get(1).map(String::as_str) {
         Some("check-deps") => run_check_deps(),
         Some("check-docs") => run_check_docs(),
+        Some("build-docs") if args.len() <= 3 => build_docs::run(args.get(2).map(PathBuf::from)),
         _ => {
             eprintln!("Usage: cargo run -p xtask -- check-deps");
             eprintln!("       cargo run -p xtask -- check-docs");
+            eprintln!("       cargo run -p xtask -- build-docs [output-dir]");
             std::process::exit(1);
         }
     }

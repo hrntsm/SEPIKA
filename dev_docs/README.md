@@ -22,7 +22,7 @@
 | [architecture.md](architecture.md) | クレート構成・依存方向等のアーキテクチャ |
 | [theme.rs](../crates/sepika-app/src/theme.rs)・[table_util.rs](../crates/sepika-app/src/table_util.rs) | UI のテーマ・frame helper・表の規約と実装 |
 | [full_model.rs](../crates/sepika-app/tests/full_model.rs)・[wall_model.rs](../crates/sepika-app/tests/wall_model.rs) | 実モデル統合テスト固有の情報・実行方法 |
-| [book.toml](../docs/book.toml)・[theme/](../docs/theme/)・[docs workflow](../.github/workflows/docs.yml) | mdBook 設定、表示・フッター、公開と API リファレンス生成の実装 |
+| [トップ](../docs/index.html)・[使い方](../docs/guide/book.toml)・[解析理論](../docs/theory/book.toml)・[設計](../docs/design/book.toml)・[theme/](../docs/theme/)・[docs workflow](../.github/workflows/docs.yml) | 製品ドキュメントの入口、mdBook 設定、共通ナビゲーション、公開と API リファレンス生成 |
 
 `docs/` は **GUIから利用する構造設計者向け**の製品ドキュメントとする。
 本文は、理論・計算根拠・利用者から見える現在仕様・制約を中心とする。
@@ -86,4 +86,4 @@ UI用パレットと、モデル・結果の意味を表す配色を分け、UI�
 - GUI未接続の計算は機能不足としてGitHub Issuesで管理する。必要な計算資料・適用条件・未確認事項をIssueへ集約し、GUI実装時に確定した根拠を `docs/` へ反映する。
 - 一時的な作業資料を `issue-*` 等の作業名のままGitで追跡しない。残す必要のある証跡は用途に対応する管理場所と内容を示す名前で保存する。
 
-GUIの表示は[文字と状態表示](../docs/model_edit/15_文字と状態表示.md)を参照する。
+GUIの表示は[文字と状態表示](../docs/guide/model/15_文字と状態表示.md)を参照する。

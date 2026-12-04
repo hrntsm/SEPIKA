@@ -1,6 +1,6 @@
 # 対称H形鋼柱の引張・強軸曲げの幅厚比（#1912）
 
-[Issue #1912](https://github.com/hrntsm/SEPIKA/issues/1912) で、無欠損の上下対称H形鋼柱に引張軸力と強軸曲げが作用する場合の全断面の適用条件を確認した。現在の仕様は[一次設計の製品文書](../../docs/calc_basis/06_一次設計/03_05_鋼柱_ブレースの軸力_曲げ検定.md#対称h形鋼柱の引張と強軸曲げ)を参照する。
+[Issue #1912](https://github.com/hrntsm/SEPIKA/issues/1912) で、無欠損の上下対称H形鋼柱に引張軸力と強軸曲げが作用する場合の全断面の適用条件を確認した。現在の仕様は[一次設計の製品文書](../../docs/design/allowable/steel-column-brace/tension.md)を参照する。
 
 ## 適用条件の照合
 

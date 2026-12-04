@@ -1,6 +1,6 @@
 # RC・SRC梁柱のせん断補強筋の材料区分（Issue #1729）
 
-[Issue #1729](https://github.com/hrntsm/SEPIKA/issues/1729) では、せん断補強筋に「鉄筋」以外の区分の材料を割り当てた場合の検定結果を確認した。修正元の検定版は98（`6ce2dbcc`）。算定式の根拠と適用範囲は[RCの許容せん断式](../../docs/calc_basis/06_一次設計/02_05_RC梁_柱の許容せん断の共通式.md)、[RC梁の付着・定着](../../docs/calc_basis/06_一次設計/02_07_RC梁の付着_定着検定.md)、[SRCの許容せん断式](../../docs/calc_basis/06_一次設計/04_03_SRC梁_柱の許容せん断検定.md)、[RC終局せん断](../../docs/calc_basis/08_部材終局耐力/02_RC_終局せん断.md)を参照する。
+[Issue #1729](https://github.com/hrntsm/SEPIKA/issues/1729) では、せん断補強筋に「鉄筋」以外の区分の材料を割り当てた場合の検定結果を確認した。修正元の検定版は98（`6ce2dbcc`）。算定式の根拠と適用範囲は[RCの許容せん断式](../../docs/design/allowable/02_05_RC梁_柱の許容せん断の共通式.md)、[RC梁の付着・定着](../../docs/design/allowable/02_07_RC梁の付着_定着検定.md)、[SRCの許容せん断式](../../docs/calc_basis/06_一次設計/04_03_SRC梁_柱の許容せん断検定.md)、[RC終局せん断](../../docs/design/ultimate/02_RC_終局せん断.md)を参照する。
 
 ## 検定の比較
 

@@ -32,5 +32,5 @@ Related: [#1883](https://github.com/hrntsm/SEPIKA/issues/1883)、[ADR 0162](0162
 長期・QD2単独における変断面位置での一般部耐力の扱いは [#2009](https://github.com/hrntsm/SEPIKA/issues/2009) に切り分ける。
 通常検定の仮定付着長と実付着区間の照合は [#2018](https://github.com/hrntsm/SEPIKA/issues/2018) に切り分ける。
 
-[製品仕様・計算根拠](../../docs/calc_basis/06_一次設計/02_02_RC梁のせん断検定.md#ハンチ付き材端フェースの降伏曲げ)・
+[製品仕様・計算根拠](../../docs/design/allowable/02_02_RC梁のせん断検定.md#ハンチ付き材端フェースの降伏曲げ)・
 [独立算術と確認範囲](../v_and_v/RC梁のハンチ付き材端QD1_Issue1883_検証.md)

@@ -105,14 +105,14 @@ GUI から見えない処理順序・データ構造、実装上の回避策、�
 
 ## ページ構成
 
-- ページを追加・削除したら [SUMMARY.md](../docs/SUMMARY.md) と章の README の一覧を更新する。
-- 章は章ディレクトリと小項目ページで構成する。
+- [静的トップ](../docs/index.html) から、[使い方](../docs/guide/SUMMARY.md)・[解析理論](../docs/theory/SUMMARY.md)・[設計](../docs/design/SUMMARY.md)の各 mdBook に進む。
+- サイト全体のライセンス・免責事項とプロジェクト情報は静的トップに置く。各冊のフッターからトップのライセンス・免責事項を参照する。
+- 章・節には項目を探すときのまとまりを置く。本文ページは一つの操作・算定・検定を単位とする。例えば、H形断面の幾何性能とねじり定数は [H形断面](../docs/theory/sections/h-section.md)に置く。
+- ページを追加・削除したら、該当する冊の `SUMMARY.md` と章の案内ページを更新する。冊をまたぐリンクも Markdown ファイルへの相対パスで書く。
 - 章・節番号は mdBook が自動採番するため、SUMMARY のタイトルやページ見出しに番号を手書きしない。
   本文の節参照には、番号ではなく見出しタイトルへのリンクを使う。
 - 数式は MathJax 用の `\\(...\\)` / `\\[...\\]` で記述する。
-- 章の追加や表示・フッターを変更する場合は [book.toml](../docs/book.toml)、
-  [実装参照の表示](../docs/theme/impl-ref.css)、[footer.js](../docs/theme/footer.js) と
-  [footer.css](../docs/theme/footer.css) の設定・実装を確認する。redirect やアンカーの取り決めはこれらを正とする。
+- 冊ごとの出力設定は [使い方](../docs/guide/book.toml)・[解析理論](../docs/theory/book.toml)・[設計](../docs/design/book.toml)の `book.toml` を参照する。共通ナビゲーションと免責表示は [site.js](../docs/theme/site.js) と [footer.css](../docs/theme/footer.css)、実装参照の表示は [impl-ref.css](../docs/theme/impl-ref.css) で管理する。
 - 公開・API リファレンス生成の処理は [docs workflow](../.github/workflows/docs.yml) を正とする。
 
 ## ローカルでの確認
@@ -124,13 +124,14 @@ GUI から見えない処理順序・データ構造、実装上の回避策、�
 # リンク切れと実装参照パスの実在を確認する
 cargo run -p xtask -- check-docs
 
-# 静的 HTML のビルド
-mdbook build docs
+# トップと3冊を book/ にビルド
+cargo run -p xtask -- build-docs
 
-# プレビュー（変更を自動リロード）
-mdbook serve docs --open
+# サイト全体を http://localhost:8000/ でプレビュー
+python -m http.server 8000 --directory book
 ```
 
+冊をまたぐリンクは、サイト全体を同じサーバーで配信して確認する。API リファレンスは公開ワークフローの Rustdoc 生成で追加する。
 `check-docs` はビルド時のリポジトリルートにある `docs/` を検査する。ルートまたは `docs/` が
 存在しない、ディレクトリではない、読み取れない場合は、対象パスと理由を示して失敗する。
 開発者向け文書を変更した場合は、変更した文書の

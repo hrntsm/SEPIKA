@@ -100,7 +100,7 @@ H・Box の独立解はモデル差の比較用とし、本番エンジンへ拡
 `accepted` は設計判断の採用を表す。単一輪郭の Windows release 初期計測は再利用判断の根拠であり、再利用実装の完了や原 Issue 全体の成功を示さない。
 独立数値 V&V、全代表域の収束と処理時間、実 Windows アプリの多数部材経路は未確認である。
 未完了作業と原 Issue の全 6 完了条件は [#416](https://github.com/hrntsm/SEPIKA/issues/416)、検証証拠は [V&V](../v_and_v/README.md) で管理する。
-製品の式・単位・適用条件・限界・出典は[断面諸量](../../docs/calc_basis/03_断面性能/02_断面諸量.md)と[SRC / CFT の等価断面性能](../../docs/calc_basis/03_断面性能/06_SRC_CFT_の等価断面性能.md)を正本とし、本 ADR はその更新完了を示さない。
+製品の式・単位・適用条件・限界・出典は[断面諸量](../../docs/theory/sections/elastic-properties.md)と[SRC / CFT の等価断面性能](../../docs/calc_basis/03_断面性能/06_SRC_CFT_の等価断面性能.md)を正本とし、本 ADR はその更新完了を示さない。
 
 Legacy source:
 - [Issue #416](https://github.com/hrntsm/SEPIKA/issues/416) の採用仕様・原完了条件と算定元・幾何分離・数値品質の採用判断

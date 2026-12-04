@@ -21,4 +21,4 @@ Ds 判定と保有耐力比較を別目的の EvaluationPoint とし、入力世
 
 - [ADR 0041](0041-holding-result-input-validity.md)
 - [ADR 0045](0045-wall-committed-response.md)
-- [保有水平耐力の判定](../../docs/calc_basis/07_二次設計/01_保有水平耐力の判定.md)
+- [保有水平耐力の判定](../../docs/design/seismic/01_保有水平耐力の判定.md)

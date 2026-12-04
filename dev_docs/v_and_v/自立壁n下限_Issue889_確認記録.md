@@ -1,6 +1,6 @@
 # 自立壁n倍法の係数下限（Issue #889）
 
-2026-10-27、main `440654c7` を基点に[Issue #889](https://github.com/hrntsm/SEPIKA/issues/889)を確認した。採用範囲の判断は[ADR 0083](../adr/0083-misc-wall-coefficient-lower-bound.md)、製品仕様は[形状係数Fes](../../docs/calc_basis/07_二次設計/04_形状係数_Fes.md)を正本とする。[#620の点検](自立壁n倍法_Issue620_確認記録.md)と[#740のRs接続保留](自立壁Rs接続_Issue740_調査記録.md)は維持する。
+2026-10-27、main `440654c7` を基点に[Issue #889](https://github.com/hrntsm/SEPIKA/issues/889)を確認した。採用範囲の判断は[ADR 0083](../adr/0083-misc-wall-coefficient-lower-bound.md)、製品仕様は[形状係数Fes](../../docs/design/seismic/irregularity/index.md)を正本とする。[#620の点検](自立壁n倍法_Issue620_確認記録.md)と[#740のRs接続保留](自立壁Rs接続_Issue740_調査記録.md)は維持する。
 
 ## 原典照合と結論の限界
 

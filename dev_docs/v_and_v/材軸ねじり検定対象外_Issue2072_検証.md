@@ -1,6 +1,6 @@
 # 材軸ねじりを検定対象外とした範囲の検証
 
-対象は [#2072](https://github.com/hrntsm/SEPIKA/issues/2072)。照査範囲を限定する判断は[ADR 0189](../adr/0189-member-torsion-outside-design-checks.md)、製品仕様は[材軸ねじりの対象範囲](../../docs/calc_basis/06_一次設計/README.md#材軸ねじりの対象範囲)を参照。
+対象は [#2072](https://github.com/hrntsm/SEPIKA/issues/2072)。照査範囲を限定する判断は[ADR 0189](../adr/0189-member-torsion-outside-design-checks.md)、製品仕様は[材軸ねじりの対象範囲](../../docs/design/allowable/basis/torsion.md)を参照。
 
 | 検証条件 | 比較対象と観測内容 |
 | --- | --- |
