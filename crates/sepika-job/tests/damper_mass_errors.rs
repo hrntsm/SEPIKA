@@ -335,6 +335,7 @@ fn 質点系job入口も不正指定と編集後の古い質量を拒否する()
             disp: vec![[0.0; 6]; model.nodes.len()],
             story_rigidity: Vec::new(),
             wall_shares: Vec::new(),
+            parallel_seismic: None,
             member_forces: Vec::new(),
             panel_moments: Vec::new(),
             girder_column_face_forces: Vec::new(),

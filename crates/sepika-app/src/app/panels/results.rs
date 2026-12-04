@@ -403,7 +403,7 @@ impl App {
             });
         }
         ui.collapsing("壁単体の確定step応答", |ui| {
-            for (label, value) in crate::summary::wall_response_rows(po) {
+            for (label, value) in crate::summary::wall_response_rows(&self.core.model, po) {
                 ui.label(format!("{label}: {value}"));
             }
         });

@@ -48,7 +48,7 @@ fn rc_rank_and_ds_are_held_when_clear_span_is_unconfirmed() {
 }
 
 #[test]
-fn eccentricity_requires_the_upper_cut_and_keeps_holding_capacity_adoption_separate() {
+fn eccentricity_requires_matching_parallel_cuts_and_keeps_holding_capacity_adoption_separate() {
     use sepika_app::summary::{build_report_csv, seismic_story_metrics};
     use sepika_solver::statics::analysis::SeismicDir;
 
@@ -63,7 +63,7 @@ fn eccentricity_requires_the_upper_cut_and_keeps_holding_capacity_adoption_separ
         "{holding_reason}"
     );
 
-    let (_, x) = app
+    let (_, y) = app
         .core
         .scoped
         .results
@@ -71,14 +71,15 @@ fn eccentricity_requires_the_upper_cut_and_keeps_holding_capacity_adoption_separ
         .unwrap()
         .statics
         .iter_mut()
-        .find(|(key, _)| *key == sepika_app::app::StaticCaseKey::Seismic(SeismicDir::X))
+        .find(|(key, _)| *key == sepika_app::app::StaticCaseKey::Seismic(SeismicDir::Y))
         .unwrap();
-    x.column_end_horizontal_forces
-        .retain(|(id, _)| *id != ElemId(0));
+    let parallel = y.parallel_seismic.as_mut().unwrap().as_mut().unwrap();
+    let forces = parallel.story_element_forces[0].1.as_mut().unwrap();
+    forces.retain(|(id, _)| *id != ElemId(0));
     let metric = seismic_story_metrics(&app).remove(0);
     let reason = metric.re.unwrap_err();
     assert!(
-        reason.contains("柱0") && reason.contains("上端の負担水平力が欠損"),
+        reason.contains("部材0") && reason.contains("層切断面"),
         "{reason}"
     );
     assert_eq!(metric.fes.unwrap_err(), reason);

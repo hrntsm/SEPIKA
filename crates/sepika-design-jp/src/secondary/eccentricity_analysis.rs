@@ -340,7 +340,8 @@ pub fn center_of_gravity_from_axial(
     }
 }
 
-/// 応力解析結果に基づく当該層の偏心率（精算ルート）。
+/// 応力解析結果から長期軸力または質量重心を用いる比較用の偏心率。
+/// 標準EX・EYによる設計用Reには [`super::evaluate_story_eccentricity`] を用いる。
 ///
 /// - 方向間連成がある層では、弾力半径の採用条件が未定義のため階と理由を返す。
 /// - 重心: 長期結果が未指定又は圧縮軸力の合計が非正なら質量重心を用いる。
@@ -909,6 +910,7 @@ mod tests {
             story_shears: None,
             story_rigidity: Vec::new(),
             wall_shares: Vec::new(),
+            parallel_seismic: None,
             disp,
             member_forces,
             panel_moments: Vec::new(),
@@ -1168,6 +1170,7 @@ mod tests {
             story_shears: None,
             story_rigidity: Vec::new(),
             wall_shares: Vec::new(),
+            parallel_seismic: None,
             disp: disp_x,
             member_forces: vec![(
                 ElemId(0),
@@ -1188,6 +1191,7 @@ mod tests {
             story_shears: None,
             story_rigidity: Vec::new(),
             wall_shares: Vec::new(),
+            parallel_seismic: None,
             disp: disp_y,
             member_forces: vec![(
                 ElemId(0),

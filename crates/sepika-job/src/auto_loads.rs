@@ -442,13 +442,23 @@ pub fn compute_seismic_auto_load_cases(
             soil: settings.soil,
             c0: settings.c0,
         };
-        match analysis::build_seismic_load_case_from_model(model, cfg, t) {
-            Ok(lc) => cases.push(AutoLoadCaseContent {
-                name,
-                kind: LoadCaseKind::Seismic,
-                nodal: lc.nodal,
-                member: lc.member,
-            }),
+        match analysis::build_seismic_load_case_with_resultants(model, cfg, t) {
+            Ok((lc, resultants)) => {
+                notices.extend(resultants.into_iter().filter_map(|row| {
+                    row.resultant.err().map(|reason| {
+                        format!(
+                            "{name} の層 {} の Ai 地震力の合力位置を算定できません: {reason}",
+                            row.story_id.0
+                        )
+                    })
+                }));
+                cases.push(AutoLoadCaseContent {
+                    name,
+                    kind: LoadCaseKind::Seismic,
+                    nodal: lc.nodal,
+                    member: lc.member,
+                });
+            }
             Err(error) => notices.push(format!("{name} の Ai 地震力を再生成できません: {error}")),
         }
     }

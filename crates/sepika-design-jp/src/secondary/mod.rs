@@ -7,5 +7,10 @@ pub mod member_rank;
 pub mod principal_axis;
 pub mod stiffness_ratio;
 pub mod story_columns;
+mod story_eccentricity;
 pub mod story_rigidity;
 pub mod width_thickness;
+
+pub use story_eccentricity::{
+    evaluate_story_eccentricity, ReferenceEccentricity, StoryEccentricityEvaluation,
+};

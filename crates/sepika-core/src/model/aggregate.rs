@@ -421,6 +421,9 @@ impl Model {
         for case in &self.load_cases {
             for (index, load) in case.nodal.iter().enumerate() {
                 check_node(&format!("LoadCase {}.nodal[{index}]", case.id.0), load.node)?;
+                if let LoadSource::SeismicAi(story) = load.source {
+                    check_story(&format!("LoadCase {}.nodal[{index}]", case.id.0), story)?;
+                }
             }
         }
         for (index, &node) in self.generated_masters.iter().enumerate() {
@@ -1040,7 +1043,7 @@ impl Model {
             })
     }
 
-    /// 通り芯・保存波形設定・層間変形角の参考比較設定を除いた計算入力照合用モデルを返す。
+    /// 通り芯・保存波形設定を除いた計算入力照合用モデルを返す。
     pub fn calculation_model(&self) -> Self {
         let mut model = self.clone();
         for sm in model
@@ -1067,7 +1070,6 @@ impl Model {
         for slab in &mut model.slabs {
             slab.plate.top_reinforcement = None;
         }
-        model.stress_cfg.drift_limit_denom = StressAnalysisCfg::default().drift_limit_denom;
         model.vibration_cases.clear();
         model.lumped_vibration_cases.clear();
         model
@@ -1243,6 +1245,11 @@ impl Model {
         for node in &mut self.nodes {
             if let Some(sid) = &mut node.story {
                 f(sid);
+            }
+        }
+        for load in self.load_cases.iter_mut().flat_map(|case| &mut case.nodal) {
+            if let LoadSource::SeismicAi(story) = &mut load.source {
+                f(story);
             }
         }
         for c in self.constraints.iter_mut().chain(

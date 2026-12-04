@@ -13,11 +13,14 @@ use sepika_design_jp::secondary::eccentricity_analysis::{
     center_of_gravity_from_axial, column_horizontal_stiffnesses, column_stiffnesses_from_analysis,
     story_eccentricity_from_analysis,
 };
+use sepika_design_jp::secondary::evaluate_story_eccentricity;
 use sepika_design_jp::secondary::story_rigidity::{
     coupling_reason, rigid_floor_story_rigidity, story_rigidity_requiring_coupled_analysis,
 };
-use sepika_solver::statics::analysis::SeismicDir;
-use sepika_solver::statics::linear::{linear_static_once, superpose_static};
+use sepika_solver::statics::analysis::{Analysis, SeismicDir};
+use sepika_solver::statics::linear::{
+    linear_static_once, superpose_static, ParallelSeismicResponse,
+};
 use smallvec::smallvec;
 
 #[path = "fixtures/eccentricity_model.rs"]
@@ -333,6 +336,272 @@ fn rigid_floor_rigidity_matches_independent_responses_and_holds_coupled_eccentri
         reason.contains("階1") && reason.contains("方向間連成") && reason.contains("弾力半径"),
         "{reason}"
     );
+
+    let load_xy_mm = [2500.0, 3000.0];
+    let evaluated = evaluate_story_eccentricity(&model, TOP, [&res_x, &res_y], load_xy_mm);
+    assert!(evaluated.design.unwrap_err().contains("方向間連成"));
+    let reference = evaluated.reference.unwrap();
+    let kr = 1_000_000.0 / res_twist.disp[1][Dof::Rz as usize];
+    assert_relative_eq!(
+        reference.re_x,
+        (3000.0 - 2_862.348_055_979_125) / (kr * res_x.disp[1][Dof::Ux as usize] / 1000.0).sqrt(),
+        max_relative = 1e-10
+    );
+    assert_relative_eq!(
+        reference.re_y,
+        (2500.0 - 2_166.687_027_709_256) / (kr * res_y.disp[1][Dof::Uy as usize] / 1000.0).sqrt(),
+        max_relative = 1e-10
+    );
+
+    let mut multiple_floors = model.clone();
+    multiple_floors.constraints = vec![
+        Constraint::rigid_diaphragm(TOP, NodeId(1), vec![NodeId(3)]),
+        Constraint::rigid_diaphragm(TOP, NodeId(5), Vec::new()),
+    ];
+    let outside = evaluate_story_eccentricity(&multiple_floors, TOP, [&res_x, &res_y], load_xy_mm);
+    assert!(outside.design.is_err());
+    assert_eq!(outside.reference, None);
+    let [mut prior_x, mut prior_y] = [res_x.clone(), res_y.clone()];
+    for response in [&mut prior_x, &mut prior_y] {
+        response.story_rigidity = vec![(TOP, Ok(Some(rigidity)))];
+    }
+    let outside =
+        evaluate_story_eccentricity(&multiple_floors, TOP, [&prior_x, &prior_y], load_xy_mm);
+    assert!(outside.design.is_err());
+    assert_eq!(outside.reference, None);
+}
+
+#[test]
+fn orthogonal_story_torsional_stiffness_includes_wall_columns_and_brace() {
+    use sepika_core::section_shape::{
+        BeamStirrup, RcBeamRebar, RcRectColumnRebar, RebarSize, RectColumnHoop,
+    };
+
+    let mut model = column_model(
+        &[[0.0, 0.0], [6000.0, 0.0], [0.0, 6000.0], [6000.0, 6000.0]],
+        0.0,
+        0.0,
+    );
+    model.materials[0].density = 7.85e-9;
+    let mut concrete = model.materials[0].clone();
+    concrete.id = MaterialId(1);
+    concrete.name = "Fc24".into();
+    concrete.category = MaterialCategory::Concrete;
+    concrete.young = 23_000.0;
+    concrete.poisson = 0.2;
+    concrete.density = 2.4e-9;
+    concrete.fc = Some(24.0);
+    model.materials.push(concrete);
+    let mut rebar = model.materials[0].clone();
+    rebar.id = MaterialId(2);
+    rebar.name = "SD345".into();
+    rebar.category = MaterialCategory::Rebar;
+    rebar.fy = Some(345.0);
+    model.materials.push(rebar);
+
+    let longitudinal = RebarSize::DiameterMm(22.0);
+    let transverse = RebarSize::DiameterMm(10.0);
+    let column = SectionShape::RcColumnRect {
+        b: 500.0,
+        d: 500.0,
+        rebar: RcRectColumnRebar {
+            main_dia: longitudinal,
+            x: vec![4],
+            y: vec![4],
+            cover: 40.0,
+            hoop: RectColumnHoop {
+                dia: transverse,
+                pitch: 100.0,
+                legs_x: 2,
+                legs_y: 2,
+            },
+        },
+    };
+    let girder = SectionShape::RcBeamRect {
+        b: 500.0,
+        d: 500.0,
+        rebar: RcBeamRebar {
+            main_dia: longitudinal,
+            top: vec![4],
+            bottom: vec![4],
+            cover: 40.0,
+            stirrup: BeamStirrup {
+                dia: transverse,
+                pitch: 100.0,
+                legs: 2,
+            },
+        },
+    };
+    let wall = SectionShape::RcWall {
+        thickness: 200.0,
+        ps: 0.002,
+        pwh_ratio: Some(0.004),
+        pwv_ratio: Some(0.002),
+    };
+    let mut brace_section = model.sections[0].clone();
+    brace_section.name = "筋かい".into();
+    brace_section.id = SectionId(3);
+    brace_section.frame_use = Some(FrameSectionUse::Brace);
+    model.sections = [
+        (column, FrameSectionUse::Column, "柱"),
+        (girder, FrameSectionUse::Girder, "梁"),
+        (wall, FrameSectionUse::Wall, "壁"),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(id, (shape, usage, name))| {
+        let mut section = shape.to_section(SectionId(id as u32), name.into());
+        section.material = Some(MaterialId(1));
+        section.rebar_material = Some(MaterialId(2));
+        section.shear_rebar_material = Some(MaterialId(2));
+        section.frame_use = Some(usage);
+        section
+    })
+    .chain([brace_section])
+    .collect();
+
+    for (id, nodes) in [(4, [0, 2]), (5, [1, 3])] {
+        let mut girder = model.elements[0].clone();
+        girder.id = ElemId(id);
+        girder.nodes = nodes.into_iter().map(NodeId).collect();
+        girder.section = Some(SectionId(1));
+        girder.local_axis.ref_vector = [0.0, 0.0, 1.0];
+        model.elements.push(girder);
+    }
+    let mut brace = model.elements[0].clone();
+    brace.id = ElemId(6);
+    brace.kind = ElementKind::Brace {
+        tension_only: false,
+    };
+    brace.nodes = smallvec![NodeId(4), NodeId(7)];
+    brace.section = Some(SectionId(3));
+    model.elements.push(brace);
+    let boundary = [NodeId(0), NodeId(2), NodeId(3), NodeId(1)];
+    let plate = model.add_enclosed_wall_plate_from_nodes(
+        &boundary,
+        WallPlate {
+            opening_height_uses_beam_tops: false,
+            dl_support: Some(sepika_core::model::WallDlSupport::LowerBeam),
+            self_weight_shares: Vec::new(),
+            id: sepika_core::ids::WallPlateId(0),
+            section: Some(SectionId(2)),
+            opening_weight: 0.0,
+            openings: Vec::new(),
+            loads: Vec::new(),
+            slit: Default::default(),
+        },
+    );
+    let mut region =
+        sepika_core::model::WallRegion::new(sepika_core::ids::WallRegionId(0), boundary.to_vec());
+    region.wall_plate_ids.push(plate);
+    model.wall_regions.push(region);
+    for head in model.nodes.iter_mut().skip(1).step_by(2) {
+        for dof in [Dof::Uz, Dof::Rx, Dof::Ry] {
+            head.restraint.set_fixed(dof);
+        }
+    }
+    model.constraints.push(Constraint::rigid_diaphragm(
+        TOP,
+        NodeId(1),
+        vec![NodeId(3), NodeId(5), NodeId(7)],
+    ));
+    let cases = ["EX", "EY"]
+        .into_iter()
+        .enumerate()
+        .map(|(axis, name)| {
+            let mut values = [0.0; 6];
+            values[axis] = 1000.0;
+            let id = add_case(&mut model, name, values);
+            model.load_cases[id.index()].nodal =
+                vec![NodalLoad::seismic_ai(TOP, NodeId(1), values)];
+            id
+        })
+        .collect::<Vec<_>>();
+    let (expanded, _, report) = sepika_core::wall_expand::expand_wall_elements(&model);
+    assert_eq!(report.generated, 1);
+    let mut parallel_model = expanded.clone();
+    for head in parallel_model.nodes.iter_mut().skip(1).step_by(2) {
+        head.restraint.set_fixed(Dof::Rz);
+    }
+    let parallel = Analysis::prepare(&parallel_model).unwrap();
+    let mut ordinary = cases
+        .iter()
+        .map(|&id| linear_static_once(&expanded, id).unwrap())
+        .collect::<Vec<_>>();
+    let mut directional = [[0.0; 2]; 2];
+    let mut wall_force_n = 0.0;
+    let mut brace_force_n = 0.0;
+    for (axis, (&id, usual)) in cases.iter().zip(&mut ordinary).enumerate() {
+        let (response, cuts) = parallel
+            .linear_static_with_story_element_forces(&parallel_model.load_cases[id.index()])
+            .unwrap();
+        let drift = response.disp[1][axis];
+        for &(element, forces) in cuts[0].1.as_ref().unwrap() {
+            if axis == 0 {
+                let other_line = match element.0 {
+                    0 | 1 | 7 => false,
+                    2 | 3 | 6 => true,
+                    unexpected => panic!("層切断面に想定外の部材{unexpected}"),
+                };
+                directional[0][usize::from(other_line)] += forces[0] / drift;
+                if element == ElemId(6) {
+                    brace_force_n = forces[0];
+                }
+                if element == ElemId(7) {
+                    wall_force_n = forces[0];
+                }
+            } else if element.0 < 4 {
+                directional[1][(element.index()) % 2] += forces[1] / drift;
+            }
+        }
+        assert_relative_eq!(
+            directional[axis].iter().sum::<f64>(),
+            1000.0 / drift,
+            max_relative = 1e-9
+        );
+        usual.parallel_seismic = Some(Ok(ParallelSeismicResponse {
+            story_drifts: vec![(TOP, drift)],
+            story_element_forces: cuts,
+        }));
+    }
+    assert!(wall_force_n > 1.0 && brace_force_n > 1.0);
+    let evaluated =
+        evaluate_story_eccentricity(&model, TOP, [&ordinary[0], &ordinary[1]], [0.0; 2]);
+    let result = evaluated.design.unwrap();
+    assert_eq!(evaluated.reference, None);
+    let [[front, back], [left, right]] = directional;
+    let distance_mm = 6000.0_f64;
+    assert_relative_eq!(
+        result.ex,
+        distance_mm * right / (left + right),
+        max_relative = 1e-9
+    );
+    assert_relative_eq!(
+        result.ey,
+        distance_mm * back / (front + back),
+        max_relative = 1e-9
+    );
+    let expected_kr =
+        distance_mm.powi(2) * (front * back / (front + back) + left * right / (left + right));
+    assert_relative_eq!(result.kr, expected_kr, max_relative = 1e-9);
+    assert_relative_eq!(
+        result.rex.powi(2),
+        expected_kr / (front + back),
+        max_relative = 1e-9
+    );
+    assert_relative_eq!(
+        result.rey.powi(2),
+        expected_kr / (left + right),
+        max_relative = 1e-9
+    );
+
+    ordinary[0].story_rigidity = vec![(TOP, Ok(None))];
+    let inconsistent =
+        evaluate_story_eccentricity(&model, TOP, [&ordinary[0], &ordinary[1]], [0.0; 2]);
+    assert!(inconsistent
+        .design
+        .unwrap_err()
+        .contains("記録が一致しません"));
 }
 
 #[test]

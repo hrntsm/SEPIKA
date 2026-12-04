@@ -310,6 +310,10 @@ impl InternalReference {
         model.stories.clear();
         model.constraints.clear();
         model.seismic_weight_generation = None;
+        for case in &mut model.load_cases {
+            case.nodal
+                .retain(|load| !matches!(load.source, LoadSource::SeismicAi(_)));
+        }
         for node in &mut model.nodes {
             node.story = None;
         }

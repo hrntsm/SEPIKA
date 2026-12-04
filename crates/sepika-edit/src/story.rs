@@ -11,8 +11,8 @@
 //! 以降の階の ID を [`Model::visit_story_ids`] で繰り上げる。
 
 use crate::EditCommand;
-use sepika_core::ids::StoryId;
-use sepika_core::model::{Model, Story};
+use sepika_core::ids::{LoadCaseId, StoryId};
+use sepika_core::model::{LoadSource, Model, NodalLoad, Story};
 
 pub struct SetStoryFireproof {
     pub story: StoryId,
@@ -83,6 +83,7 @@ pub struct RestoreStoryDefs {
     pub slab_story: Vec<Option<StoryId>>,
     /// 復元後の拘束（剛床の `story` 参照を含む）。
     pub constraints: Vec<sepika_core::model::Constraint>,
+    seismic_nodal_loads: Vec<(LoadCaseId, Vec<NodalLoad>)>,
 }
 
 /// 現在の階定義・階参照のスナップショットを撮る。
@@ -94,6 +95,16 @@ pub(crate) fn snapshot(model: &Model) -> RestoreStoryDefs {
         node_story: model.nodes.iter().map(|n| n.story).collect(),
         slab_story: model.slabs.iter().map(|s| s.reference_story).collect(),
         constraints: model.constraints.clone(),
+        seismic_nodal_loads: model
+            .load_cases
+            .iter()
+            .filter(|case| {
+                case.nodal
+                    .iter()
+                    .any(|load| matches!(load.source, LoadSource::SeismicAi(_)))
+            })
+            .map(|case| (case.id, case.nodal.clone()))
+            .collect(),
     }
 }
 
@@ -255,6 +266,10 @@ impl EditCommand for DeleteStory {
             )
         });
         let removed = self.story;
+        for case in &mut model.load_cases {
+            case.nodal
+                .retain(|load| load.source != LoadSource::SeismicAi(removed));
+        }
         for slab in &mut model.slabs {
             if slab.reference_story == Some(removed) {
                 slab.reference_story = None;
@@ -315,6 +330,18 @@ impl RestoreStoryDefs {
             slab.reference_story = *story;
         }
         model.constraints = self.constraints.clone();
+        for case in &mut model.load_cases {
+            if let Some((_, loads)) = self
+                .seismic_nodal_loads
+                .iter()
+                .find(|(id, _)| *id == case.id)
+            {
+                case.nodal.clone_from(loads);
+            } else {
+                case.nodal
+                    .retain(|load| !matches!(load.source, LoadSource::SeismicAi(_)));
+            }
+        }
     }
 }
 

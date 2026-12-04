@@ -104,13 +104,15 @@ pub struct HoldingEvaluationInput {
 #[derive(Clone, Debug)]
 pub struct HoldingCapacitySource {
     pub direction: SeismicDir,
-    /// 下層から順に、保有耐力比較で明示採用した確定ステップ。
+    /// 地上階の下層から順に、保有耐力比較で明示採用した確定ステップ。
     pub qu_steps: Vec<Option<u32>>,
     /// Ds 判定の部材応答を採用した確定ステップ。
     pub response_step: Option<u32>,
     pub ds_point: sepika_solver::nonlinear::pushover::story_response::EvaluationPoint,
     pub capacity_point: sepika_solver::nonlinear::pushover::story_response::EvaluationPoint,
+    /// Ds 判定に用いた地上階の切断面力。
     pub ds_forces: Vec<sepika_solver::nonlinear::pushover::story_response::StoryForceEvaluation>,
+    /// 保有耐力比較に用いた地上階の切断面力。
     pub capacity_forces:
         Vec<sepika_solver::nonlinear::pushover::story_response::StoryForceEvaluation>,
     pub termination: sepika_solver::nonlinear::pushover::PushoverTermination,
@@ -1388,7 +1390,7 @@ mod tests {
     }
 
     #[test]
-    fn 長期軸力の精算に使う組合せも再解析が必要になる() {
+    fn 長期組合せが旧結果でも現行の地震結果で偏心率と必要耐力を算定できる() {
         let mut app = ready();
         let index = app.core.model.ultimate_gravity_combination.unwrap();
         app.core.model.combinations[index].name = "長期".into();
@@ -1402,12 +1404,11 @@ mod tests {
         app.run_pushover();
         super::super::tests::select_holding_points(&mut app);
         assert!(app
-            .compute_holding_capacity()
-            .err()
-            .expect("拒否される")
-            .contains("静的組合せ「長期」"));
-        app.run_static_all();
-        assert!(app.compute_unconfirmed_holding_capacity().is_ok());
+            .require_result_input(ResultInputKey::Combo("長期".into()))
+            .is_err());
+        let result = app.compute_unconfirmed_holding_capacity().unwrap().0;
+        assert!(result.stories[0].qun > 0.0);
+        assert!(result.stories[0].re.is_finite());
     }
 
     #[test]
@@ -1538,7 +1539,9 @@ mod tests {
     }
 
     #[test]
-    fn 地下_qudは上部_c0一のせん断力と地下震度重量を加算する() {
+    fn 保有耐力は地下を除いた地上の層番号と必要耐力を返す() {
+        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+
         let mut app = ready();
         let basement_node = NodeId(app.core.model.nodes.len() as u32);
         let spring_id = ElemId(app.core.model.elements.len() as u32);
@@ -1623,6 +1626,7 @@ mod tests {
             column.nodes = [bottom, top].into_iter().collect();
             app.core.model.elements.push(column);
         }
+        let basement_column_id = app.core.model.elements.last().unwrap().id;
         app.run_seismic(SeismicDir::X);
         app.run_seismic(SeismicDir::Y);
         assert!(
@@ -1637,9 +1641,120 @@ mod tests {
             "{:?}",
             app.core.scoped.last_error
         );
+        let run = app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .pushover_x
+            .as_mut()
+            .unwrap();
+        let adopted_steps = [
+            run.ds_evaluation.as_ref().unwrap().step,
+            run.capacity_evaluation.as_ref().unwrap().step,
+        ];
+        let ds = run.ds_evaluation.as_mut().unwrap();
+        ds.member_capacities_n
+            .retain(|(id, _)| *id != basement_column_id);
+        ds.member_capacities_n.push((basement_column_id, 0.0));
+        for response in run
+            .confirmed_history
+            .as_mut()
+            .unwrap()
+            .iter_mut()
+            .filter(|response| adopted_steps.contains(&response.step))
+        {
+            let basement = &mut response.cuts[0];
+            for force in &mut basement.forces {
+                force.force_n = 0.0;
+            }
+            basement.external_n = 0.0;
+            basement.reference_n = 0.0;
+            basement.support_n = 0.0;
+        }
+        for purpose in [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity] {
+            app.adopt_holding_evaluation(purpose).unwrap();
+        }
+        app.core.design_rank_auto = true;
         let result = app.compute_unconfirmed_holding_capacity().unwrap().0;
-        assert!((result.stories[0].qud - 110_000.0).abs() < 1e-8);
-        assert!((result.stories[1].qud - 100_000.0).abs() < 1e-8);
+        assert_eq!(result.stories.len(), 1);
+        assert_eq!(result.stories[0].story, StoryId(2));
+        assert!((result.stories[0].qud - 100_000.0).abs() < 1e-8);
+        assert_eq!(result.stories[0].rs, 1.0);
+        let ranked_ids: Vec<_> = result.member_ranks.iter().map(|(id, _)| id.0).collect();
+        assert_eq!(ranked_ids, [0, 1, 2]);
+        let source = app.core.scoped.holding_capacity_source.as_ref().unwrap();
+        for forces in [&source.ds_forces, &source.capacity_forces] {
+            assert_eq!(
+                forces.iter().map(|force| force.layer).collect::<Vec<_>>(),
+                [1]
+            );
+        }
+        let bundle = app.core.scoped.results.as_ref().unwrap();
+        for input in &bundle.holding_evaluations {
+            let raw = input
+                .run
+                .confirmed_response(&input.point, input.point.purpose)
+                .unwrap();
+            assert_eq!(raw.cuts.len(), 2);
+            assert!(raw.cuts[0]
+                .evaluate()
+                .unwrap_err()
+                .contains("βuの分母がゼロ"));
+        }
+        let csv = crate::summary::build_report_csv(&app);
+        for label in ["Ds判定", "保有耐力比較"] {
+            assert!(csv.contains(&format!("{label} 層2 符号付き層切断面力[N]")));
+            assert!(!csv.contains(&format!("{label} 層1 符号付き層切断面力[N]")));
+            assert!(!csv.contains(&format!("{label}集計不能")));
+        }
+        let metrics = crate::summary::seismic_story_metrics_for_dir(&app, SeismicDir::X);
+        assert!(!metrics[0].above_ground);
+        assert_eq!(metrics[0].rs_ok, None);
+        assert_eq!(metrics[1].rs, Ok(result.stories[0].rs));
+
+        let bundle = app.core.scoped.results.as_mut().unwrap();
+        let ds = bundle
+            .holding_evaluations
+            .iter_mut()
+            .find(|input| input.point.purpose == EvaluationPurpose::Ds)
+            .unwrap();
+        let (_, q) = ds
+            .point
+            .member_capacities_n
+            .iter_mut()
+            .find(|(id, _)| id.0 == 0)
+            .unwrap();
+        let valid_q = std::mem::take(q);
+        let reason = app.compute_unconfirmed_holding_capacity().err().unwrap();
+        assert!(reason.contains("耐力入力が重複・非有限・非正"), "{reason}");
+        let bundle = app.core.scoped.results.as_mut().unwrap();
+        let ds = bundle
+            .holding_evaluations
+            .iter_mut()
+            .find(|input| input.point.purpose == EvaluationPurpose::Ds)
+            .unwrap();
+        ds.point
+            .member_capacities_n
+            .iter_mut()
+            .find(|(id, _)| id.0 == 0)
+            .unwrap()
+            .1 = valid_q;
+        let capacity = bundle
+            .holding_evaluations
+            .iter_mut()
+            .find(|input| input.point.purpose == EvaluationPurpose::HoldingCapacity)
+            .unwrap();
+        let state = capacity
+            .run
+            .capacity_curve
+            .iter_mut()
+            .find(|state| state.step == capacity.point.step)
+            .unwrap();
+        state.story_drift[0] = f64::NAN;
+        let reason = app.compute_unconfirmed_holding_capacity().err().unwrap();
+        assert!(reason.contains("層間変位が非有限"), "{reason}");
     }
 }
 

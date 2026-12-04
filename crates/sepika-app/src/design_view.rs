@@ -145,7 +145,7 @@ fn story_metrics_section(ui: &mut egui::Ui, app: &mut App) {
     } else {
         let metrics = crate::summary::seismic_story_metrics(app);
         ui.label(format!(
-            "対象ケース: 地震静的 {:?}（設定値との参考比較。法令適合の判定は行いません）",
+            "層間変形角の対象ケース: 地震静的 {:?}",
             cfg.seismic_dir
         ));
         crate::table_util::standard_table(
@@ -155,12 +155,13 @@ fn story_metrics_section(ui: &mut egui::Ui, app: &mut App) {
                 Col::label("階"),
                 Col::num("FL間高さ[mm]"),
                 Col::label("状態・理由"),
-                Col::label("支配柱ID / 柱頭位置[mm]"),
+                Col::label("支配部材・端 / 上端位置[mm]"),
                 Col::num("層間変位[mm]"),
                 Col::num("層間変形角"),
-                Col::label("設定値との参考比較"),
+                Col::label("1/200との比較"),
                 Col::num("剛性率Rs(≥0.6)"),
                 Col::num("偏心率Re(≤0.15)"),
+                Col::num("偏心率Re（参考）"),
                 Col::num("Fes"),
             ],
             metrics.len(),
@@ -186,11 +187,13 @@ fn story_metrics_section(ui: &mut egui::Ui, app: &mut App) {
                     ui.label(angle);
                 });
                 row.col(|ui| {
-                    ui.label(format!("1/{}: {comparison}", m.drift_limit_denom));
+                    ui.label(comparison);
                 });
                 row.col(|ui| {
-                    let txt = crate::summary::metric_value_text(&m.rs);
-                    if m.rs_ok == Some(true) {
+                    let txt = crate::summary::story_design_metric_text(m, &m.rs);
+                    if !m.above_ground {
+                        ui.label(txt);
+                    } else if m.rs_ok == Some(true) {
                         ui.colored_label(crate::theme::GOOD_TEXT, txt);
                     } else {
                         ui.colored_label(
@@ -201,8 +204,10 @@ fn story_metrics_section(ui: &mut egui::Ui, app: &mut App) {
                     }
                 });
                 row.col(|ui| {
-                    let txt = crate::summary::metric_value_text(&m.re);
-                    if m.re_ok == Some(true) {
+                    let txt = crate::summary::story_design_metric_text(m, &m.re);
+                    if !m.above_ground {
+                        ui.label(txt);
+                    } else if m.re_ok == Some(true) {
                         ui.colored_label(crate::theme::GOOD_TEXT, txt);
                     } else {
                         ui.colored_label(
@@ -213,12 +218,18 @@ fn story_metrics_section(ui: &mut egui::Ui, app: &mut App) {
                     }
                 });
                 row.col(|ui| {
-                    let text = crate::summary::metric_value_text(&m.fes);
+                    let text = crate::summary::reference_eccentricity_text(m.re_reference);
+                    if !text.is_empty() {
+                        ui.label(text).on_hover_text("直交外力ゼロでの参考値");
+                    }
+                });
+                row.col(|ui| {
+                    let text = crate::summary::story_design_metric_text(m, &m.fes);
                     ui.label(&text).on_hover_text(text);
                 });
             },
         );
-        for metric in &metrics {
+        for metric in metrics.iter().filter(|metric| metric.above_ground) {
             if let Err(reason) = &metric.fes {
                 ui.colored_label(
                     crate::theme::ERROR_TEXT,
@@ -882,7 +893,8 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                         .core
                         .model
                         .layers()
-                        .get(i)
+                        .into_iter()
+                        .find(|layer| layer.top == s.story)
                         .map(|l| l.name.clone())
                         .unwrap_or_else(|| format!("{}", s.story.0));
                     row.col(|ui| {
@@ -991,7 +1003,10 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                     .join(", ");
                 ui.colored_label(
                     crate::theme::UI_MUTED,
-                    format!("βu（耐力壁・筋かいの水平耐力比、下階→上階）: {}", list),
+                    format!(
+                        "βu（耐力壁・筋かいの水平耐力比、地上の下階→上階）: {}",
+                        list
+                    ),
                 );
             }
             if app.core.design_rank_auto && !app.core.scoped.ds_rank_fallback_stories.is_empty() {
@@ -1437,6 +1452,7 @@ fn secondary_label<'a>(
 pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app::App) {
     use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
     let dir = app.core.scoped.pushover_view_dir;
+    let model = &app.core.model;
     let Some(bundle) = &mut app.core.scoped.results else {
         return;
     };
@@ -1501,6 +1517,7 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
                 ui.collapsing(
                     "部材群の耐力入力 [N]（負担力とは別）",
                     |ui| {
+                        let rank_member_ids = crate::app::App::holding_rank_member_ids(model);
                         if let Some(record) = po
                             .confirmed_history
                             .as_ref()
@@ -1511,6 +1528,7 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
                                 .iter()
                                 .map(|r| r.elem)
                                 .chain(record.cuts.iter().flat_map(|c| &c.forces).map(|f| f.elem))
+                                .filter(|elem| rank_member_ids.contains(elem))
                                 .collect();
                             for elem in elements {
                                 if !point.member_capacities_n.iter().any(|(e, _)| *e == elem) {
@@ -1518,7 +1536,11 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
                                 }
                             }
                         }
-                        for (elem, capacity) in &mut point.member_capacities_n {
+                        for (elem, capacity) in point
+                            .member_capacities_n
+                            .iter_mut()
+                            .filter(|(elem, _)| rank_member_ids.contains(elem))
+                        {
                             ui.horizontal(|ui| {
                                 ui.label(format!("部材 {}", elem.0));
                                 ui.add(egui::DragValue::new(capacity));
@@ -1856,7 +1878,7 @@ mod tests {
         for cell in expected {
             assert!(text.contains(&cell), "{cell}: {text}");
         }
-        assert!(text.contains("設定値との参考比較"));
+        assert!(text.contains("1/200との比較"));
         assert!(text.contains("地震静的 X"));
         assert!(text.contains("3500"));
         app.core.analysis_cfg.seismic_dir = SeismicDir::Y;
@@ -1868,5 +1890,21 @@ mod tests {
         let text = render(&mut app);
         assert!(text.contains("層間変形角 算定不能"));
         assert!(crate::summary::build_report_csv(&app).contains("層間変形角 算定不能"));
+
+        let mut model = crate::sample::portal_frame();
+        model.panel_zone = sepika_core::model::PanelZoneMode::None;
+        model.elements[0].local_axis.ref_vector = [1.0, 1.0, 0.0];
+        let mut coupled = App::default();
+        assert!(coupled.load_model(model));
+        coupled.generate_stories_action();
+        coupled.run_seismic(SeismicDir::X);
+        coupled.run_seismic(SeismicDir::Y);
+        let metric = crate::summary::seismic_story_metrics(&coupled).remove(0);
+        let reference = metric.re_reference.expect("方向間連成層の参考値");
+        assert!(metric.re.is_err() && metric.fes.is_err());
+        let text = render(&mut coupled);
+        assert!(text.contains("偏心率Re（参考）"));
+        assert!(text.contains(&format!("{reference:.3}")));
+        assert!(text.contains("必要保有水平耐力・合否は算定不能"));
     }
 }

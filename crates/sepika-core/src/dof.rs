@@ -1,4 +1,6 @@
+use crate::ids::NodeId;
 use crate::model::Model;
+use std::collections::HashSet;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Dof {
@@ -128,6 +130,11 @@ pub struct DofMap {
 
 impl DofMap {
     pub fn build(model: &Model) -> Self {
+        Self::build_with_fixed_rz(model, &HashSet::new())
+    }
+
+    /// 元モデルの拘束に加え、指定節点の全体 Rz を写像から除外する。
+    pub fn build_with_fixed_rz(model: &Model, fixed_rz: &HashSet<NodeId>) -> Self {
         let structural = structural_nodes(model);
         let is_panel = panel_zone_nodes(model);
 
@@ -159,7 +166,9 @@ impl DofMap {
                     4 => Dof::Ry,
                     _ => Dof::Rz,
                 };
-                if !node.restraint.is_fixed(dof) {
+                if !(node.restraint.is_fixed(dof)
+                    || (dof == Dof::Rz && fixed_rz.contains(&node.id)))
+                {
                     active_of[g] = Some(counter);
                     global_of.push(g);
                     counter += 1;

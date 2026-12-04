@@ -81,9 +81,16 @@ pub struct StoryForceEvaluation {
 
 impl StoryCut {
     pub fn evaluate(&self) -> Result<StoryForceEvaluation, String> {
+        self.check_balance()?.evaluate()
+    }
+
+    fn check_balance(&self) -> Result<BalancedStoryCut<'_>, String> {
         let fail = |s: &str| format!("層 {}: {s}", self.layer + 1);
         if let Some(reason) = &self.unavailable {
             return Err(fail(reason));
+        }
+        if !self.elevation_mm.is_finite() {
+            return Err(fail("切断面高さが非有限です"));
         }
         if [
             self.external_n,
@@ -114,41 +121,90 @@ impl StoryCut {
         }
         let qu = wall + brace + frame;
         let residual = qu - self.external_n;
-        let beta = (qu.abs() > self.tolerance_n).then(|| (wall + brace) / qu);
-        let diagnostic = |reason: &str| {
-            let beta_text = beta.map_or_else(|| "未定義".into(), |v| v.to_string());
-            fail(&format!(
-                "{reason}; Qu={qu} N Wall={wall} N Brace={brace} N Frame={frame} N 上層外力={} N 基準外力={} N 上側支持抵抗={} N 残差={residual} N 許容差={} N βu={beta_text} [-]",
-                self.external_n, self.reference_n, self.support_n, self.tolerance_n
-            ))
+        let balanced = BalancedStoryCut {
+            cut: self,
+            qu,
+            wall,
+            brace,
+            frame,
+            residual,
         };
-        if residual.abs() > self.tolerance_n {
-            return Err(diagnostic(
-                "層切断面力と上層外力の釣合い残差が許容差を超えています",
-            ));
+        if ![wall, brace, frame, qu, residual]
+            .into_iter()
+            .all(f64::is_finite)
+        {
+            return Err(fail("層切断面力の集計が非有限です"));
         }
-        if qu.abs() <= self.tolerance_n {
-            return Err(diagnostic("βuの分母がゼロまたは許容差以下です"));
+        if residual.abs() > self.tolerance_n {
+            return Err(
+                balanced.diagnostic("層切断面力と上層外力の釣合い残差が許容差を超えています")
+            );
+        }
+        Ok(balanced)
+    }
+}
+
+struct BalancedStoryCut<'a> {
+    cut: &'a StoryCut,
+    qu: f64,
+    wall: f64,
+    brace: f64,
+    frame: f64,
+    residual: f64,
+}
+
+impl BalancedStoryCut<'_> {
+    fn diagnostic(&self, reason: &str) -> String {
+        let Self {
+            cut,
+            qu,
+            wall,
+            brace,
+            frame,
+            residual,
+        } = self;
+        let beta_text = if qu.abs() > cut.tolerance_n {
+            ((wall + brace) / qu).to_string()
+        } else {
+            "未定義".into()
+        };
+        format!(
+            "層 {}: {reason}; Qu={qu} N Wall={wall} N Brace={brace} N Frame={frame} N 上層外力={} N 基準外力={} N 上側支持抵抗={} N 残差={residual} N 許容差={} N βu={beta_text} [-]",
+            cut.layer + 1, cut.external_n, cut.reference_n, cut.support_n, cut.tolerance_n
+        )
+    }
+
+    fn evaluate(&self) -> Result<StoryForceEvaluation, String> {
+        let Self {
+            cut,
+            qu,
+            wall,
+            brace,
+            frame,
+            residual,
+        } = *self;
+        if qu.abs() <= cut.tolerance_n {
+            return Err(self.diagnostic("βuの分母がゼロまたは許容差以下です"));
         }
         let beta = (wall + brace) / qu;
         if !(0.0..=1.0).contains(&beta) {
-            return Err(diagnostic("βuが0〜1の範囲外です"));
+            return Err(self.diagnostic("βuが0〜1の範囲外です"));
         }
         let sign = qu.signum();
         if [wall, brace, frame].iter().any(|v| v * sign < 0.0) {
-            return Err(diagnostic("負の負担寄与があります"));
+            return Err(self.diagnostic("負の負担寄与があります"));
         }
         Ok(StoryForceEvaluation {
-            layer: self.layer,
+            layer: cut.layer,
             qu_n: qu,
             wall_n: wall,
             brace_n: brace,
             frame_n: frame,
-            external_n: self.external_n,
-            reference_n: self.reference_n,
-            support_n: self.support_n,
+            external_n: cut.external_n,
+            reference_n: cut.reference_n,
+            support_n: cut.support_n,
             residual_n: residual,
-            tolerance_n: self.tolerance_n,
+            tolerance_n: cut.tolerance_n,
             beta_u: beta,
         })
     }
@@ -339,31 +395,76 @@ impl PushoverResult {
         point: &EvaluationPoint,
         purpose: EvaluationPurpose,
     ) -> Result<Vec<StoryForceEvaluation>, String> {
-        let record = self.confirmed_response(point, purpose)?;
-        if record.cuts.is_empty() {
-            return Err("層切断面の確定履歴がありません".into());
-        }
-        record
-            .cuts
+        self.confirmed_story_cuts(point, purpose)?
             .iter()
-            .enumerate()
-            .map(|(i, cut)| {
-                if cut.layer != i {
-                    return Err("層切断面の順序・層識別が不整合です".into());
-                }
-                cut.evaluate().map_err(|reason| {
-                    format!(
-                        "purpose={:?} run={} direction={:?} step={} reason={}: {reason}",
-                        point.purpose,
-                        point.run_id,
-                        point.direction,
-                        point.step,
-                        point.selection_reason
-                    )
-                })
+            .map(|cut| {
+                cut.evaluate()
+                    .map_err(|reason| story_evaluation_diagnostic(point, &reason))
             })
             .collect()
     }
+
+    /// 全層の切断面力の釣合いを確認し、指定した 0 始まりの層番号順に Qu・βu を返す。
+    /// βu の適用条件は指定層で確認する。層番号の重複・範囲外は Err。
+    pub fn evaluate_stories_in_layers(
+        &self,
+        point: &EvaluationPoint,
+        purpose: EvaluationPurpose,
+        layers: &[usize],
+    ) -> Result<Vec<StoryForceEvaluation>, String> {
+        let cuts = self.confirmed_story_cuts(point, purpose)?;
+        if self
+            .capacity_curve
+            .iter()
+            .find(|state| state.step == point.step)
+            .is_none_or(|state| state.story_shear.len() != cuts.len())
+        {
+            return Err("採用 step の層数と層切断面の記録件数が一致しません".into());
+        }
+        let balanced = cuts
+            .iter()
+            .map(|cut| {
+                cut.check_balance()
+                    .map_err(|reason| story_evaluation_diagnostic(point, &reason))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut selected = std::collections::HashSet::new();
+        layers
+            .iter()
+            .map(|&layer| {
+                if !selected.insert(layer) {
+                    return Err(format!("指定層番号 {layer} が重複しています"));
+                }
+                let cut = balanced
+                    .get(layer)
+                    .ok_or_else(|| format!("指定層番号 {layer} が範囲外です"))?;
+                cut.evaluate()
+                    .map_err(|reason| story_evaluation_diagnostic(point, &reason))
+            })
+            .collect()
+    }
+
+    fn confirmed_story_cuts(
+        &self,
+        point: &EvaluationPoint,
+        purpose: EvaluationPurpose,
+    ) -> Result<&[StoryCut], String> {
+        let cuts = &self.confirmed_response(point, purpose)?.cuts;
+        if cuts.is_empty() {
+            return Err("層切断面の確定履歴がありません".into());
+        }
+        if cuts.iter().enumerate().any(|(i, cut)| cut.layer != i) {
+            return Err("層切断面の順序・層識別が不整合です".into());
+        }
+        Ok(cuts)
+    }
+}
+
+fn story_evaluation_diagnostic(point: &EvaluationPoint, reason: &str) -> String {
+    format!(
+        "purpose={:?} run={} direction={:?} step={} reason={}: {reason}",
+        point.purpose, point.run_id, point.direction, point.step, point.selection_reason
+    )
 }
 
 #[cfg(test)]
@@ -750,6 +851,91 @@ mod tests {
             [0.6, 0.6]
         );
     }
+
+    #[test]
+    fn 指定層の評価は別層の未定義または範囲外の負担率に依存しない() {
+        let purpose = EvaluationPurpose::HoldingCapacity;
+        for (qu, wall, reason) in [(0.0, 0.0, "分母"), (100.0, 110.0, "範囲外")] {
+            let po = result(
+                "A",
+                SeismicDir::X,
+                vec![vec![
+                    cut(0, qu, wall),
+                    cut(1, 150.0, 90.0),
+                    cut(2, 50.0, 20.0),
+                ]],
+            );
+            let point = point(&po, purpose, SeismicDir::X, 0);
+            let selected = po
+                .evaluate_stories_in_layers(&point, purpose, &[2, 1])
+                .unwrap();
+            assert_eq!(
+                selected
+                    .iter()
+                    .map(|s| (s.layer, s.qu_n, s.beta_u))
+                    .collect::<Vec<_>>(),
+                [(2, 50.0, 0.4), (1, 150.0, 0.6)]
+            );
+            let confirmed = po.confirmed_response(&point, purpose).unwrap();
+            assert_eq!(confirmed.cuts[0].external_n, qu);
+            assert_eq!(confirmed.cuts[0].forces[0].force_n, wall);
+            assert!(po
+                .evaluate_stories(&point, purpose)
+                .unwrap_err()
+                .contains(reason));
+            assert!(po
+                .evaluate_stories_in_layers(&point, purpose, &[1, 0])
+                .unwrap_err()
+                .contains(reason));
+            assert!(po
+                .evaluate_stories_in_layers(&point, purpose, &[1, 1])
+                .unwrap_err()
+                .contains("重複"));
+            assert!(po
+                .evaluate_stories_in_layers(&point, purpose, &[3])
+                .unwrap_err()
+                .contains("範囲外"));
+        }
+    }
+
+    #[test]
+    fn 指定層の評価は別層でも切断力と確定履歴に不備があれば保留する() {
+        let purpose = EvaluationPurpose::Ds;
+        let balanced = cut(0, 0.0, 0.0);
+        let mut imbalance = balanced.clone();
+        imbalance.external_n = 1.0;
+        let mut nonfinite = balanced.clone();
+        nonfinite.forces[0].force_n = f64::NAN;
+        let mut duplicate = balanced.clone();
+        duplicate.forces.push(duplicate.forces[0].clone());
+        let mut mismatched = balanced;
+        mismatched.layer = 1;
+        for (basement, diagnostic) in [
+            (imbalance, "釣合い"),
+            (nonfinite, "有限な確定内力"),
+            (duplicate, "重複"),
+            (mismatched, "層識別"),
+        ] {
+            let po = result("A", SeismicDir::X, vec![vec![basement, cut(1, 50.0, 20.0)]]);
+            let point = point(&po, purpose, SeismicDir::X, 0);
+            let error = po
+                .evaluate_stories_in_layers(&point, purpose, &[1])
+                .unwrap_err();
+            assert!(error.contains(diagnostic), "{error}");
+        }
+        let mut po = result(
+            "A",
+            SeismicDir::X,
+            vec![vec![cut(0, 50.0, 20.0), cut(1, 20.0, 5.0)]],
+        );
+        let point = point(&po, purpose, SeismicDir::X, 0);
+        po.confirmed_history.as_mut().unwrap()[0].cuts.pop();
+        let error = po
+            .evaluate_stories_in_layers(&point, purpose, &[0])
+            .unwrap_err();
+        assert!(error.contains("記録件数"), "{error}");
+    }
+
     #[test]
     fn 層ピークが異なっても明示stepの150対90と120対84を混合しない() {
         let po = result(

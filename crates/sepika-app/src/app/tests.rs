@@ -2981,6 +2981,8 @@ fn coupled_story_holds_re_fes_and_required_holding_capacity_after_static_analysi
 
     let metric = crate::summary::seismic_story_metrics(&app).remove(0);
     assert_eq!(metric.rs, Ok(1.0));
+    let reference = metric.re_reference.expect("方向間連成層の参考値");
+    assert!(reference.is_finite() && reference >= 0.0);
     let reason = metric.re.unwrap_err();
     assert!(
         reason.contains("階1") && reason.contains("方向間連成"),
@@ -3009,7 +3011,12 @@ fn coupled_story_holds_re_fes_and_required_holding_capacity_after_static_analysi
     assert_eq!(x, rigidity_of(&loaded, SeismicDir::Y));
     let restored = crate::summary::seismic_story_metrics(&loaded).remove(0);
     assert_eq!(restored.re, Err(reason.clone()));
+    assert_eq!(restored.re_reference, Some(reference));
     assert_eq!(restored.fes, Err(reason.clone()));
+    loaded.core.analysis_cfg.c0 += 0.01;
+    let stale = crate::summary::seismic_story_metrics(&loaded).remove(0);
+    assert_eq!(stale.re_reference, None);
+    assert!(stale.re.unwrap_err().contains("一致しません"));
 
     app.core.analysis_cfg.push_steps = 10;
     app.run_pushover();
@@ -3019,66 +3026,56 @@ fn coupled_story_holds_re_fes_and_required_holding_capacity_after_static_analysi
         app.core.scoped.last_error
     );
     assert_eq!(app.compute_holding_capacity().err(), Some(reason));
+    assert!(app.core.scoped.holding_capacity_source.is_none());
     let csv = crate::summary::build_report_csv(&app);
+    assert!(csv.contains("偏心率Re（参考・直交外力ゼロ）"));
+    assert!(csv.lines().any(|line| {
+        line.starts_with("\"1F\",地震静的,X,")
+            && line.contains(&format!(",判定なし,{reference:.3},算定不能:"))
+    }));
     assert!(csv.lines().any(|line| {
         line.starts_with("必要保有水平耐力・合否,算定不能,") && line.contains("方向間連成")
     }));
+    assert!(csv
+        .lines()
+        .filter(|line| line.starts_with("必要保有水平耐力・合否,"))
+        .all(|line| line.starts_with("必要保有水平耐力・合否,算定不能,")));
 }
 
 #[test]
-fn holding_capacity_reports_ambiguous_sl_links_and_interior_branches_after_analysis() {
-    for (split_drop_mm, branch, expected) in [
-        (0.5, false, "上階SLの柱3"),
-        (1750.0, true, "柱3は中間節点で分岐し（節点4）"),
-    ] {
-        let mut model = with_explicit_pushover_gravity(crate::sample::portal_frame());
-        let mut middle = model.nodes[2].clone();
-        middle.id = NodeId(4);
-        middle.coord[2] -= split_drop_mm;
-        model.nodes.push(middle);
-        let mut upper = model.elements[0].clone();
-        upper.id = ElemId(3);
-        upper.nodes[0] = NodeId(4);
-        model.elements[0].nodes[1] = NodeId(4);
-        model.elements.push(upper);
-        if branch {
-            let mut base = model.nodes[0].clone();
-            base.id = NodeId(5);
-            base.coord[0] = -1000.0;
-            model.nodes.push(base);
-            let mut lower = model.elements[0].clone();
-            lower.id = ElemId(4);
-            lower.nodes[0] = NodeId(5);
-            model.elements.push(lower);
-        }
+fn holding_capacity_uses_parallel_results_when_ordinary_drift_end_is_ambiguous() {
+    let mut model = with_explicit_pushover_gravity(crate::sample::portal_frame());
+    let mut middle = model.nodes[2].clone();
+    middle.id = NodeId(4);
+    middle.coord[2] -= 0.5;
+    model.nodes.push(middle);
+    let mut upper = model.elements[0].clone();
+    upper.id = ElemId(3);
+    upper.nodes[0] = NodeId(4);
+    model.elements[0].nodes[1] = NodeId(4);
+    model.elements.push(upper);
 
-        let mut app = App::default();
-        assert!(app.load_model(model));
-        app.generate_stories_action();
-        app.run_seismic(SeismicDir::X);
-        app.run_seismic(SeismicDir::Y);
-        app.core.analysis_cfg.push_steps = 10;
-        app.core.analysis_cfg.seismic_dir = SeismicDir::X;
-        app.run_pushover();
-        assert!(
-            app.core.scoped.last_error.is_none(),
-            "{:?}",
-            app.core.scoped.last_error
-        );
-        let reason = app
-            .compute_holding_capacity()
-            .err()
-            .expect("保有水平耐力の判定は算定不能");
-        assert!(reason.contains(expected), "{reason}");
-        let csv = crate::summary::build_report_csv(&app);
-        assert!(
-            csv.lines()
-                .any(|line| line.starts_with("必要保有水平耐力・合否,算定不能,")
-                    && line.contains(expected)),
-            "{reason}"
-        );
-        assert!(app.core.scoped.holding_capacity_source.is_none());
-    }
+    let mut app = App::default();
+    assert!(app.load_model(model));
+    app.generate_stories_action();
+    app.run_seismic(SeismicDir::X);
+    app.run_seismic(SeismicDir::Y);
+    app.core.analysis_cfg.push_steps = 10;
+    app.core.analysis_cfg.seismic_dir = SeismicDir::X;
+    app.run_pushover();
+    select_holding_points(&mut app);
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "{:?}",
+        app.core.scoped.last_error
+    );
+    let metric = crate::summary::seismic_story_metrics(&app).remove(0);
+    let reason = metric.drift.unwrap_err();
+    assert!(reason.contains("上階SLの柱3"), "{reason}");
+    assert!(crate::summary::build_report_csv(&app).contains(&reason));
+    let result = app.compute_unconfirmed_holding_capacity().unwrap().0;
+    assert_eq!(result.stories[0].fes, metric.fes.unwrap());
+    assert!(result.stories[0].qun > 0.0);
 }
 
 /// 架構種別が「S ブレース」なのに筋かい部材を検出できない場合、βu を算定できないため
@@ -9152,6 +9149,7 @@ fn dummy_static_once() -> sepika_solver::statics::linear::StaticOnce {
         story_shears: None,
         story_rigidity: Vec::new(),
         wall_shares: Vec::new(),
+        parallel_seismic: None,
         disp: vec![],
         member_forces: vec![],
         panel_moments: vec![],
@@ -10541,13 +10539,8 @@ fn high_density_steel_gui_preparation_sync_rejects_and_undo_recovers() {
             .load_cases
             .iter()
             .filter(|c| [DL_CASE_NAME, EX_CASE_NAME, EY_CASE_NAME].contains(&c.name.as_str()))
-            .all(|c| c
-                .nodal
-                .iter()
-                .all(|l| l.source != sepika_core::model::LoadSource::Auto)
-                && c.member
-                    .iter()
-                    .all(|l| l.source != sepika_core::model::LoadSource::Auto)));
+            .all(|c| c.nodal.iter().all(|l| !l.source.is_auto())
+                && c.member.iter().all(|l| !l.source.is_auto())));
         if material == 1 {
             app.core.model.materials[material as usize].density = 7.85e-9;
             app.run_preparation();
@@ -11176,7 +11169,11 @@ fn fes_718_success_then_unavailable_never_keeps_capacity_source_or_verdict() {
     assert!(app.core.scoped.holding_capacity_source.is_some());
 
     for (_, result) in &mut app.core.scoped.results.as_mut().unwrap().statics {
-        result.disp.fill([0.0; 6]);
+        if let Some(Ok(parallel)) = &mut result.parallel_seismic {
+            for (_, drift) in &mut parallel.story_drifts {
+                *drift = 0.0;
+            }
+        }
     }
     let reason = app.compute_holding_capacity().err().expect("全層ゼロ変位");
     assert!(reason.contains("Rs 算定不能"), "{reason}");
@@ -11205,8 +11202,18 @@ fn fes_718_missing_direction_and_zero_radius_stop_required_capacity() {
         .iter_mut()
         .find(|(key, _)| *key == StaticCaseKey::Seismic(SeismicDir::Y))
         .unwrap();
-    for (_, forces) in &mut y.1.column_end_horizontal_forces {
-        *forces.as_mut().expect("通常柱の端水平力") = [[0.0; 2]; 2];
+    for (_, forces) in &mut y
+        .1
+        .parallel_seismic
+        .as_mut()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .story_element_forces
+    {
+        for (_, force) in forces.as_mut().unwrap() {
+            *force = [0.0; 2];
+        }
     }
     let reason = app.compute_holding_capacity().err().unwrap();
     assert!(reason.contains("Re 算定不能"), "{reason}");
@@ -11219,7 +11226,10 @@ fn fes_718_missing_direction_and_zero_radius_stop_required_capacity() {
         .statics
         .retain(|(key, _)| *key != StaticCaseKey::Seismic(SeismicDir::Y));
     let reason = app.compute_holding_capacity().err().unwrap();
-    assert!(reason.contains("X/Y 方向"), "{reason}");
+    assert!(
+        reason.contains("地震静的 Y の解析結果がありません"),
+        "{reason}"
+    );
     assert!(crate::summary::build_report_csv(&app).contains("地震静的 Y の解析結果がありません"));
 }
 
@@ -11229,7 +11239,7 @@ fn fes_718_ovika_preserves_current_versions_and_rejects_legacy_analysis_or_desig
     let mut app = fes_718_ready_app();
     let normal_count = app.core.scoped.results.as_ref().unwrap().statics.len();
     for (_, result) in &mut app.core.scoped.results.as_mut().unwrap().statics {
-        result.disp.fill([0.0; 6]);
+        result.parallel_seismic = None;
     }
     let path = test_tmp().join("fes_718_unavailable.ovika");
     app.save_project_to(path.clone());
@@ -11354,7 +11364,7 @@ fn fes_718_gui_draws_target_reason_without_normal_verdict() {
     app.compute_unconfirmed_holding_capacity()
         .expect("有効な方向別結果");
     for (_, result) in &mut app.core.scoped.results.as_mut().unwrap().statics {
-        result.disp.fill([0.0; 6]);
+        result.parallel_seismic = None;
     }
     let context = egui::Context::default();
     let output = context.run_ui(

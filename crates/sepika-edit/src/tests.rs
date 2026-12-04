@@ -4008,6 +4008,60 @@ fn story_edit_model(zs: &[f64], levels: &[(&str, f64)]) -> Model {
     }
 }
 
+#[test]
+fn editing_stories_renumbers_ai_floor_ids_and_undo_restores_loads() {
+    use sepika_core::model::{LoadCase, LoadCaseKind, LoadSource, NodalLoad};
+
+    let mut model = story_edit_model(
+        &[0.0, 3000.0, 6000.0],
+        &[("1F", 0.0), ("2F", 3000.0), ("RF", 6000.0)],
+    );
+    model.load_cases.push(LoadCase {
+        origin: Default::default(),
+        id: LoadCaseId(0),
+        name: "EX".into(),
+        kind: LoadCaseKind::Seismic,
+        nodal: [StoryId(1), StoryId(2)]
+            .into_iter()
+            .map(|story| {
+                NodalLoad::seismic_ai(story, NodeId(story.0), [1.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+            })
+            .collect(),
+        member: Vec::new(),
+    });
+    let original = model.load_cases[0].nodal.clone();
+    let mut undo = UndoStack::new();
+    assert!(undo.run(
+        &mut model,
+        Box::new(AddStory {
+            name: "中間階".into(),
+            elevation: Some(1500.0),
+            sl_offset_mm: Some(0.0),
+        }),
+    ));
+    assert_eq!(
+        model.load_cases[0].nodal[0].source,
+        LoadSource::SeismicAi(StoryId(2))
+    );
+    assert_eq!(
+        model.load_cases[0].nodal[1].source,
+        LoadSource::SeismicAi(StoryId(3))
+    );
+    undo.undo(&mut model);
+    assert_eq!(model.load_cases[0].nodal, original);
+
+    assert!(undo.run(&mut model, Box::new(DeleteStory { story: StoryId(1) })));
+    let loads = &model.load_cases[0].nodal;
+    assert_eq!(loads.len(), 1);
+    assert_eq!(loads[0].node, NodeId(2));
+    assert_eq!(loads[0].source, LoadSource::SeismicAi(StoryId(1)));
+    model.validate_reference_ids().unwrap();
+    undo.undo(&mut model);
+    assert_eq!(model.load_cases[0].nodal, original);
+    undo.redo(&mut model);
+    assert_eq!(model.load_cases[0].nodal.len(), 1);
+}
+
 /// 階の追加は標高昇順の位置へ入り、以降の階の ID が繰り上がる。undo で元に戻る。
 #[test]
 fn 階共通柱仕上げの編集と階操作は設定を保持してundoできる() {

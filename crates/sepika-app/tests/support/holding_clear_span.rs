@@ -8,7 +8,7 @@ mod frame_gravity;
 
 pub fn rc_rank_portal(mut model: Model, circular_column: bool, story_height_mm: f64) -> App {
     use sepika_core::dof::{Dof, Dof6Mask};
-    use sepika_core::ids::{NodeId, SectionId};
+    use sepika_core::ids::{ElemId, NodeId, SectionId};
     use sepika_core::model::{Constraint, EndCondition, GirderTorsionMode, Node};
     use sepika_core::section_shape::{CircleColumnHoop, RcCircleColumnRebar, SectionShape};
 
@@ -24,7 +24,20 @@ pub fn rc_rank_portal(mut model: Model, circular_column: bool, story_height_mm: 
     let story = model.stories[1].id;
     let [left, right] = [model.nodes[2].id, model.nodes[3].id];
     let floor = if circular_column {
-        Constraint::rigid_diaphragm(story, right, vec![left])
+        let mut end_nodes = [NodeId(0); 2];
+        for (end, existing) in [1, 3].into_iter().enumerate() {
+            let mut node = model.nodes[existing].clone();
+            node.id = NodeId(model.nodes.len() as u32);
+            node.coord[1] += 2000.0;
+            end_nodes[end] = node.id;
+            model.nodes.push(node);
+        }
+        let mut column = model.elements[1].clone();
+        column.id = ElemId(model.elements.len() as u32);
+        column.section = Some(SectionId(2));
+        column.nodes = end_nodes.into_iter().collect();
+        model.elements.push(column);
+        Constraint::rigid_diaphragm(story, right, vec![left, end_nodes[1]])
     } else {
         let master = NodeId(model.nodes.len() as u32);
         let midpoint_x = (model.nodes[2].coord[0] + model.nodes[3].coord[0]) / 2.0;

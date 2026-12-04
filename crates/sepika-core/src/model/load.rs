@@ -23,16 +23,23 @@ pub enum LoadSource {
     /// 利用者が入力した荷重。自動同期の対象外で、消えることはない。
     #[default]
     Manual,
-    /// 準備計算（床荷重の分配・自重の集計・Ai 分布の水平力）が生成した荷重。
+    /// 準備計算（床荷重の分配・自重の集計）が生成した荷重。
     Auto,
     /// 同期DLのうち、物理壁版に由来する自重。階帯重量と独立に識別する。
     WallSelfWeight,
+    /// Ai 分布による水平節点荷重。分配時に決めた載荷階を保持する。
+    SeismicAi(StoryId),
 }
 
 impl LoadSource {
     /// 準備計算が生成した荷重か。
     pub fn is_auto(self) -> bool {
-        matches!(self, LoadSource::Auto | LoadSource::WallSelfWeight)
+        self != Self::Manual
+    }
+
+    /// 標準地震荷重ケースに入る自動水平力の生成元か。
+    pub fn is_seismic_auto(self) -> bool {
+        matches!(self, Self::Auto | Self::SeismicAi(_))
     }
 }
 
@@ -54,6 +61,14 @@ impl NodalLoad {
             values,
             name: String::new(),
             source: LoadSource::Auto,
+        }
+    }
+
+    /// 準備計算が Ai 分布から算定した載荷階を保持する節点荷重を作る。
+    pub fn seismic_ai(story: StoryId, node: NodeId, values: [f64; 6]) -> Self {
+        Self {
+            source: LoadSource::SeismicAi(story),
+            ..Self::auto(node, values)
         }
     }
 }
@@ -254,7 +269,7 @@ impl LoadCase {
         if (self.kind != LoadCaseKind::Seismic && !self.nodal.is_empty())
             || !self.member.is_empty()
             || self.nodal.iter().any(|load| {
-                load.source != LoadSource::Auto
+                !load.source.is_seismic_auto()
                     || !load.values[axis].is_finite()
                     || load.values[axis] < 0.0
                     || load
@@ -307,21 +322,18 @@ impl LoadCase {
     /// 通常の自動生成分だけを `auto_nodal` / `auto_member` へ入れ替える。
     /// 手入力の荷重は順序を保ったまま残す。
     ///
-    /// 渡された荷重の `source` は [`LoadSource::Auto`] に揃える。手入力扱いのまま
-    /// 積むと次回の入れ替えで残ってしまい、同期のたびに荷重が増え続けるため。
+    /// 渡された手入力荷重の `source` は [`LoadSource::Auto`] に変更する。
     pub fn replace_auto_loads(&mut self, auto_nodal: Vec<NodalLoad>, auto_member: Vec<MemberLoad>) {
-        self.nodal
-            .retain(|nl| !matches!(nl.source, LoadSource::Auto | LoadSource::WallSelfWeight));
+        self.nodal.retain(|nl| !nl.source.is_auto());
         self.nodal.extend(auto_nodal.into_iter().map(|mut nl| {
-            if nl.source != LoadSource::WallSelfWeight {
+            if !nl.source.is_auto() {
                 nl.source = LoadSource::Auto;
             }
             nl
         }));
-        self.member
-            .retain(|ml| !matches!(ml.source, LoadSource::Auto | LoadSource::WallSelfWeight));
+        self.member.retain(|ml| !ml.source.is_auto());
         self.member.extend(auto_member.into_iter().map(|mut ml| {
-            if ml.source != LoadSource::WallSelfWeight {
+            if !ml.source.is_auto() {
                 ml.source = LoadSource::Auto;
             }
             ml
@@ -333,12 +345,12 @@ impl LoadCase {
     pub fn auto_loads_match(&self, auto_nodal: &[NodalLoad], auto_member: &[MemberLoad]) -> bool {
         self.nodal
             .iter()
-            .filter(|nl| matches!(nl.source, LoadSource::Auto | LoadSource::WallSelfWeight))
+            .filter(|nl| nl.source.is_auto())
             .eq(auto_nodal.iter())
             && self
                 .member
                 .iter()
-                .filter(|ml| matches!(ml.source, LoadSource::Auto | LoadSource::WallSelfWeight))
+                .filter(|ml| ml.source.is_auto())
                 .eq(auto_member.iter())
     }
 }
