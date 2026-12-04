@@ -2057,13 +2057,19 @@ fn test_beam_new_seismic_wall_no_misc_wall_augmentation() {
             column_elem.clone(),
             beam_elem.clone(),
             wall_elem,
-            edge(3, 3, 2),
+            ElementData {
+                section: Some(SectionId(1)),
+                ..edge(3, 3, 2)
+            },
             edge(4, 1, 2),
         ],
         sections: vec![
             col_sec.clone(),
             beam_sec.clone(),
-            wall_shape.to_section(SectionId(2), "W150".into()),
+            Section {
+                material: Some(MaterialId(0)),
+                ..wall_shape.to_section(SectionId(2), "W150".into())
+            },
         ],
         materials: vec![mat],
         ..Default::default()
@@ -2084,8 +2090,8 @@ fn test_beam_new_seismic_wall_no_misc_wall_augmentation() {
 
     let beam = BeamElement::new(&beam_elem, &model);
     assert!(
-        (beam.iz / beam_sec.iy - WALL_GIRDER_STIFF_FACTOR).abs() < 1e-9,
-        "耐震壁成立時は従来どおり上下大梁100倍のはず: iz={} base={}",
+        (beam.iz - 103_336_842_105.263_15).abs() < 1e-3,
+        "耐震壁と実梁の一体断面の慣性モーメント: iz={} base={}",
         beam.iz,
         beam_sec.iy
     );

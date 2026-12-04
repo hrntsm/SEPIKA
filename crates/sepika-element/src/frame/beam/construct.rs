@@ -2,6 +2,7 @@
 
 use super::element::BeamElement;
 use super::stiffness_factors::breakdown_with;
+use super::WallGirderMomentAxis;
 use crate::frame::section_lookup::{get_material, get_section, sec_material};
 use sepika_core::ids::NodeId;
 use sepika_core::model::{ElementKind, FrameSectionUse, Model};
@@ -14,6 +15,14 @@ pub(crate) enum BeamPropertyError {
 impl From<String> for BeamPropertyError {
     fn from(reason: String) -> Self {
         Self::Other(reason)
+    }
+}
+
+impl From<BeamPropertyError> for String {
+    fn from(error: BeamPropertyError) -> Self {
+        match error {
+            BeamPropertyError::WallSupport(reason) | BeamPropertyError::Other(reason) => reason,
+        }
     }
 }
 
@@ -40,9 +49,7 @@ impl BeamElement {
 
     /// 採用 G [N/mm²]・可撓部剛性の不正や、床板の協力・合成剛性の未確定は部材ID付きエラー。
     pub fn try_new(data: &sepika_core::model::ElementData, model: &Model) -> Result<Self, String> {
-        let beam = Self::resolve_properties(data, model).map_err(|error| match error {
-            BeamPropertyError::WallSupport(reason) | BeamPropertyError::Other(reason) => reason,
-        })?;
+        let beam = Self::resolve_properties(data, model).map_err(String::from)?;
         if matches!(data.kind, sepika_core::model::ElementKind::Beam) {
             beam.checked_stiffness_flex_raw()?;
         }
@@ -106,7 +113,7 @@ impl BeamElement {
 
         let lp = ((p1[0] - p0[0]).powi(2) + (p1[1] - p0[1]).powi(2)).sqrt();
         let is_horizontal = lp > 1e-9 && (p1[2] - p0[2]).abs() <= 0.05 * lp;
-        let factors = breakdown_with(model, data, &sec, is_horizontal)?;
+        let factors = breakdown_with(model, data, &sec, geom)?;
         let iz = iz * factors.slab;
 
         let wall_girder_factor = factors.wall_girder;
@@ -116,6 +123,12 @@ impl BeamElement {
         let j = j * wall_girder_factor;
         let mut as_y = as_y * wall_girder_factor;
         let mut as_z = as_z * wall_girder_factor;
+        if let Some(bending) = factors.wall_composite {
+            match bending.axis {
+                WallGirderMomentAxis::SectionY => iz = bending.inertia_mm4,
+                WallGirderMomentAxis::SectionZ => iy = bending.inertia_mm4,
+            }
+        }
 
         let is_concrete_member = mat.fc.is_some();
         let misc_walls = if is_concrete_member {
@@ -140,19 +153,20 @@ impl BeamElement {
             let same_pair = |a: [NodeId; 2], b: (NodeId, NodeId)| -> bool {
                 (a[0] == b.0 && a[1] == b.1) || (a[0] == b.1 && a[1] == b.0)
             };
-            let compose = |i0: f64, ac: f64, contrib: &[(f64, f64, f64)]| -> f64 {
-                let sum_aw: f64 = contrib.iter().map(|c| c.0).sum();
-                if sum_aw <= 0.0 {
-                    return i0;
-                }
-                let sum_aw_e: f64 = contrib.iter().map(|c| c.0 * c.1).sum();
-                let g = sum_aw_e / (ac + sum_aw);
-                let mut i_new = i0 + ac * g * g;
-                for &(aw, e, self_i) in contrib {
-                    i_new += self_i + aw * (e - g).powi(2);
-                }
-                i_new
-            };
+            let compose =
+                |i0: f64, ac: f64, centroid_mm: f64, contrib: &[(f64, f64, f64)]| -> f64 {
+                    let sum_aw: f64 = contrib.iter().map(|c| c.0).sum();
+                    if sum_aw <= 0.0 {
+                        return i0;
+                    }
+                    let sum_aw_e: f64 = contrib.iter().map(|c| c.0 * c.1).sum();
+                    let g = (ac * centroid_mm + sum_aw_e) / (ac + sum_aw);
+                    let mut i_new = i0 + ac * (centroid_mm - g).powi(2);
+                    for &(aw, e, self_i) in contrib {
+                        i_new += self_i + aw * (e - g).powi(2);
+                    }
+                    i_new
+                };
 
             if is_vertical_member {
                 let d_col = sec.depth.max(sec.width);
@@ -199,17 +213,16 @@ impl BeamElement {
                 }
 
                 if !contrib_y.is_empty() {
-                    iz = compose(iz, ac, &contrib_y);
+                    iz = compose(iz, ac, 0.0, &contrib_y);
                     as_y += contrib_y.iter().map(|c| c.0).sum::<f64>() / 1.2;
                 }
                 if !contrib_z.is_empty() {
-                    iy = compose(iy, ac, &contrib_z);
+                    iy = compose(iy, ac, 0.0, &contrib_z);
                     as_z += contrib_z.iter().map(|c| c.0).sum::<f64>() / 1.2;
                 }
                 a_stiff += a_add;
             } else if is_horizontal {
                 let d_beam = sec.depth;
-                let ac = a_stiff;
                 let mut contrib: Vec<(f64, f64, f64)> = Vec::new();
                 let mut a_add = 0.0;
 
@@ -240,7 +253,13 @@ impl BeamElement {
                 }
 
                 if !contrib.is_empty() {
-                    iz = compose(iz, ac, &contrib);
+                    let (area_mm2, centroid_mm) = factors
+                        .wall_composite
+                        .filter(|bending| bending.axis == WallGirderMomentAxis::SectionY)
+                        .map_or((a_stiff, 0.0), |bending| {
+                            (bending.area_mm2, bending.centroid_mm)
+                        });
+                    iz = compose(iz, area_mm2, centroid_mm, &contrib);
                     as_y += contrib.iter().map(|c| c.0).sum::<f64>() / 1.2;
                 }
                 a_stiff += a_add;

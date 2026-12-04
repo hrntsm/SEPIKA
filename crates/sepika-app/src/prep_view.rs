@@ -864,10 +864,11 @@ fn member_stiffness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
             Col::label("種別"),
             Col::text("断面"),
             Col::name("材料"),
-            Col::num("スラブ"),
-            Col::num("壁上下梁"),
-            Col::num("元 Iy [cm⁴]"),
-            Col::num("実効 Iy [cm⁴]"),
+            Col::num("スラブ単独"),
+            Col::num("壁上下梁の軸倍率"),
+            Col::text("曲げ軸"),
+            Col::num("元 I [cm⁴]"),
+            Col::num("実効 I [cm⁴]"),
             Col::num("総増大率"),
         ],
         rows.len(),
@@ -889,21 +890,29 @@ fn member_stiffness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
                 label_factor(ui, r.slab_factor);
             });
             row.col(|ui| {
-                label_factor(ui, r.wall_girder_factor);
+                label_factor(ui, r.wall_girder_axial_factor);
             });
             row.col(|ui| {
-                ui.label(format!("{:.0}", r.section_iy * 1e-4));
+                let axis = r.inertia_label();
+                if r.wall_composite {
+                    ui.label(format!("{axis}（一体断面）"));
+                } else {
+                    ui.label(axis);
+                }
+            });
+            row.col(|ui| {
+                ui.label(format!("{:.0}", r.section_inertia * 1e-4));
             });
             row.col(|ui| {
                 ui.label(
-                    r.effective_iy
+                    r.effective_inertia
                         .map(|v| format!("{:.0}", v * 1e-4))
                         .unwrap_or_else(|| "未算定".into()),
                 );
             });
             row.col(|ui| {
-                if let Some(iy) = r.effective_iy.filter(|_| r.section_iy > 0.0) {
-                    ui.label(format!("{:.2} 倍", iy / r.section_iy));
+                if let Some(inertia) = r.effective_inertia.filter(|_| r.section_inertia > 0.0) {
+                    ui.label(format!("{:.2} 倍", inertia / r.section_inertia));
                 } else {
                     ui.colored_label(crate::theme::UI_MUTED, "—");
                 }
@@ -913,10 +922,9 @@ fn member_stiffness_section(ui: &mut egui::Ui, prep: &PreparationResult) {
     ui.add_space(4.0);
     ui.colored_label(
         crate::theme::UI_MUTED,
-        "「スラブ」は RC 矩形梁のスラブ協力幅（T 形断面）による\
-         強軸曲げの増大率、「壁上下梁」は壁エレメント上下大梁の一律倍率です。\
-         「実効 Iy」はこれらをすべて適用した強軸曲げ剛性用の値で、\
-          フレーム内雑壁（腰壁・垂壁・袖壁）の算入分は含みません。",
+        "「スラブ単独」は RC 矩形梁のスラブ協力幅だけを考慮した強軸曲げの倍率です。\
+         「実効 I」は表示した曲げ軸について解析に用いる値です。\
+         壁上下梁の一体断面では、壁面内の曲げ軸を表示します。",
     );
 }
 

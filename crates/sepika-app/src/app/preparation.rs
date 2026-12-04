@@ -330,16 +330,32 @@ pub struct PrepMemberStiffnessRow {
     pub material: String,
     /// スラブ協力幅（RC 矩形梁）による強軸曲げ剛性の増大率。
     pub slab_factor: f64,
-    /// 壁エレメントモデルの上下大梁の剛性倍率（軸・曲げ・ねじり・せん断に一律）。
-    pub wall_girder_factor: f64,
-    /// 元断面の A・Iy（強軸）[mm²・mm⁴]。等価換算・割増しとの比較用。
+    /// 壁エレメントモデルの上下大梁の軸剛性倍率。
+    #[serde(alias = "wall_girder_factor")]
+    pub wall_girder_axial_factor: f64,
+    #[serde(default)]
+    pub wall_composite: bool,
+    #[serde(default)]
+    pub uses_weak_axis: bool,
+    /// 元断面の A・曲げ用 I [mm²・mm⁴]。
     pub section_area: f64,
-    pub section_iy: f64,
-    /// 割増し・等価換算をすべて適用した後の強軸曲げ剛性用 I `[mm⁴]`。
-    /// 元断面 Iy に対する比が「実際に効いている総増大率」になる。
-    pub effective_iy: Option<f64>,
+    #[serde(alias = "section_iy")]
+    pub section_inertia: f64,
+    /// 解析に使用する曲げ剛性用 I `[mm⁴]`。
+    #[serde(alias = "effective_iy")]
+    pub effective_inertia: Option<f64>,
     /// 同じく軸剛性用の断面積 `[mm²]`。
     pub effective_area: Option<f64>,
+}
+
+impl PrepMemberStiffnessRow {
+    pub(crate) fn inertia_label(&self) -> &'static str {
+        if self.uses_weak_axis {
+            "Iz"
+        } else {
+            "Iy"
+        }
+    }
 }
 
 /// 荷重ケースの集計 1 行。
@@ -969,9 +985,14 @@ impl App {
                 continue;
             }
             let factors = sepika_element::frame::beam::stiffness_breakdown(model, e)?;
-            if factors.slab == 1.0 && factors.wall_girder == 1.0 {
+            if factors.slab == 1.0 && factors.wall_girder == 1.0 && factors.wall_composite.is_none()
+            {
                 continue;
             }
+            let beam = sepika_element::frame::beam::BeamElement::try_new(e, model)?;
+            let uses_weak_axis = factors.wall_composite.is_some_and(|bending| {
+                bending.axis == sepika_element::frame::beam::WallGirderMomentAxis::SectionZ
+            });
             rows.push(PrepMemberStiffnessRow {
                 elem: e.id,
                 kind: sepika_design_jp::MemberKind::of_element(e, model),
@@ -981,11 +1002,13 @@ impl App {
                     .map(|m| m.name.clone())
                     .unwrap_or_else(|| "未割当".into()),
                 slab_factor: factors.slab,
-                wall_girder_factor: factors.wall_girder,
+                wall_girder_axial_factor: factors.wall_girder,
+                wall_composite: factors.wall_composite.is_some(),
+                uses_weak_axis,
                 section_area: sec.area,
-                section_iy: sec.iy,
-                effective_iy: Some(sec.iy * factors.slab * factors.wall_girder),
-                effective_area: Some(sec.area * factors.wall_girder),
+                section_inertia: if uses_weak_axis { sec.iz } else { sec.iy },
+                effective_inertia: Some(if uses_weak_axis { beam.iy } else { beam.iz }),
+                effective_area: Some(beam.a),
             });
         }
         Ok((rows, candidates))
@@ -1392,6 +1415,30 @@ mod tests {
             ..app.core.analysis_cfg
         }));
         assert_eq!(app.prepared_frame_analysis().err(), retry);
+    }
+
+    #[test]
+    fn stored_preparation_restores_legacy_wall_girder_stiffness_row() {
+        let stored = serde_json::json!({
+            "elem": 7,
+            "kind": sepika_design_jp::MemberKind::Girder,
+            "section_name": "G1",
+            "material": "Fc24",
+            "slab_factor": 1.0,
+            "wall_girder_factor": 100.0,
+            "section_area": 280_000.0,
+            "section_iy": 11_400_000_000.0,
+            "effective_iy": 1_140_000_000_000.0,
+            "effective_area": 28_000_000.0
+        });
+        let packed = rmp_serde::to_vec_named(&stored).unwrap();
+        let row: super::PrepMemberStiffnessRow = rmp_serde::from_slice(&packed).unwrap();
+        assert_eq!(row.elem, ElemId(7));
+        assert_eq!(row.wall_girder_axial_factor, 100.0);
+        assert_eq!(row.section_inertia, 11_400_000_000.0);
+        assert_eq!(row.effective_inertia, Some(1_140_000_000_000.0));
+        assert_eq!(row.inertia_label(), "Iy");
+        assert!(!row.wall_composite);
     }
 
     #[test]
