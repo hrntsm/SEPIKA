@@ -503,6 +503,7 @@ mod workspace_navigation_tests {
                         story_shears: None,
                         story_rigidity: Vec::new(),
                         wall_shares: Vec::new(),
+                        parallel_seismic: None,
                         disp: vec![[1.0; 6]; 4],
                         member_forces: vec![],
                         panel_moments: vec![],

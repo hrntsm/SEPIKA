@@ -56,7 +56,7 @@ fn rigidity_from_analysis(
     rigidity_from_flexibility(model.nodes[master.index()].coord, flexibility)
 }
 
-fn with_wall_elements(model: &Model) -> Cow<'_, Model> {
+pub(super) fn with_wall_elements(model: &Model) -> Cow<'_, Model> {
     if model.wall_plates.is_empty() || !model.generated_wall_origins.is_empty() {
         Cow::Borrowed(model)
     } else {
@@ -141,7 +141,7 @@ pub fn rigid_floor_story_rigidity(
         .map_err(|reason| evaluation_error(story, reason))
 }
 
-fn evaluation_master(model: &Model, story: StoryId) -> Result<NodeId, String> {
+pub(super) fn evaluation_master(model: &Model, story: StoryId) -> Result<NodeId, String> {
     let layers = model.layers();
     let [layer] = layers.as_slice() else {
         return Err("独立な層応答の同定は全1層の場合に限ります".into());
@@ -303,6 +303,28 @@ pub fn story_rigidity_requiring_coupled_analysis(
     story: StoryId,
     responses: [Option<&StaticOnce>; 2],
 ) -> Result<Option<RigidFloorStoryRigidity>, String> {
+    story_rigidity_from_responses(model, story, responses, RigidityPurpose::General)
+}
+
+pub(super) fn story_rigidity_for_eccentricity(
+    model: &Model,
+    story: StoryId,
+    responses: [&StaticOnce; 2],
+) -> Result<Option<RigidFloorStoryRigidity>, String> {
+    story_rigidity_from_responses(
+        model,
+        story,
+        responses.map(Some),
+        RigidityPurpose::Eccentricity,
+    )
+}
+
+fn story_rigidity_from_responses(
+    model: &Model,
+    story: StoryId,
+    responses: [Option<&StaticOnce>; 2],
+    purpose: RigidityPurpose,
+) -> Result<Option<RigidFloorStoryRigidity>, String> {
     if story_layer(model, story).is_none() {
         return Err(evaluation_error(
             story,
@@ -313,10 +335,19 @@ pub fn story_rigidity_requiring_coupled_analysis(
     if let Some((_, evaluation)) = recorded_story_rigidity(story, responses)
         .map_err(|reason| evaluation_error(story, reason))?
     {
-        return evaluation.clone();
+        if matches!(purpose, RigidityPurpose::General)
+            || matches!(evaluation, Ok(None))
+            || matches!(evaluation, Ok(Some(rigidity)) if coupling_reason(story, *rigidity).is_some())
+            || !is_orthogonal_braced_story(model, story)?
+        {
+            return evaluation.clone();
+        }
+        if evaluation.is_ok() {
+            return Ok(None);
+        }
     }
     wall_expansion_with_checked_node_ids(model, story)
-        .and_then(|expanded| evaluate_story_rigidity(&expanded, story, None))
+        .and_then(|expanded| evaluate_story_rigidity(&expanded, story, None, purpose))
         .or_else(|reason| {
             validate_rigidity_column_axes(model, story)?;
             Err(reason)
@@ -381,7 +412,9 @@ pub fn evaluate_story_rigidities(
         .map(|layer| {
             let story = layer.top;
             let result = match &node_ids {
-                Ok(()) => evaluate_story_rigidity(model, story, Some(analysis)),
+                Ok(()) => {
+                    evaluate_story_rigidity(model, story, Some(analysis), RigidityPurpose::General)
+                }
                 Err(reason) => Err(evaluation_error(story, reason.clone())),
             };
             (story, result)
@@ -393,8 +426,9 @@ fn evaluate_story_rigidity(
     model: &Model,
     story: StoryId,
     analysis: Option<&Analysis<'_>>,
+    purpose: RigidityPurpose,
 ) -> Result<Option<RigidFloorStoryRigidity>, String> {
-    let indicator = coupling_indicator_from_expanded(model, story)?;
+    let indicator = coupling_indicator_from_expanded(model, story, purpose)?;
     let master = match evaluation_master(model, story) {
         Ok(master) => master,
         Err(reason) => {
@@ -422,15 +456,35 @@ enum CouplingIndicator {
 pub(super) fn coupling_indicator(model: &Model, story: StoryId) -> Result<Option<String>, String> {
     validate_rigidity_inputs(model, story)?;
     let model = wall_expansion_with_checked_node_ids(model, story)?;
-    match coupling_indicator_from_expanded(&model, story)? {
+    match coupling_indicator_from_expanded(&model, story, RigidityPurpose::General)? {
         CouplingIndicator::Candidate(reason) => Ok(Some(reason)),
         _ => Ok(None),
     }
 }
 
+#[derive(Clone, Copy)]
+enum RigidityPurpose {
+    General,
+    Eccentricity,
+}
+
+fn is_orthogonal_braced_story(model: &Model, story: StoryId) -> Result<bool, String> {
+    if !model
+        .elements
+        .iter()
+        .any(|element| matches!(element.kind, ElementKind::Brace { .. }))
+    {
+        return Ok(false);
+    }
+    let model = wall_expansion_with_checked_node_ids(model, story)?;
+    let indicator = coupling_indicator_from_expanded(&model, story, RigidityPurpose::Eccentricity)?;
+    Ok(matches!(indicator, CouplingIndicator::None))
+}
+
 fn coupling_indicator_from_expanded(
     model: &Model,
     story: StoryId,
+    purpose: RigidityPurpose,
 ) -> Result<CouplingIndicator, String> {
     let connected = std::cell::OnceCell::new();
     let component = |nodes: &[NodeId]| match connected.get_or_init(|| {
@@ -574,7 +628,11 @@ fn coupling_indicator_from_expanded(
         {
             if span {
                 horizontal[axis].push(element);
-                if z_span {
+                // 偏心率の方向別集計では、曲げに抵抗しない筋かいに傾斜曲げ材の判定を適用しない。
+                if z_span
+                    && (matches!(purpose, RigidityPurpose::General)
+                        || !matches!(kind, ElementKind::Brace { .. }))
+                {
                     sloped[axis].push(element);
                 }
             }

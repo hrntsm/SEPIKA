@@ -1,5 +1,7 @@
+use super::StoryElementForces;
 use crate::common::newton::STATIC_NEWTON;
 use crate::nonlinear::pushover::physical_response::PhysicalStep;
+use sepika_core::dof::Dof;
 use sepika_core::model::{
     wall_element_geometry, wall_is_seismic, ElementKind, Layer, LoadCase, Model,
     WallSideColumnIndex,
@@ -71,6 +73,67 @@ pub(super) fn recover(
                 bottom_sl_mm: z,
                 result,
             }
+        })
+        .collect()
+}
+
+pub(super) fn recover_element_forces(
+    model: &Model,
+    state: &PhysicalStep,
+    load: &LoadCase,
+    axis: usize,
+) -> Vec<StoryElementForces> {
+    let layers = model.layers();
+    let shears = assigned_ai_shears(model, &layers, load, axis);
+    let elevations = cut_node_elevations(model).map(|mut elevations| {
+        if let Some(base) = layers.first() {
+            // 並進解析の基部は水平固定節点を剛床の代わりに使えるため、同じ SL の許容差を適用する。
+            for node in model
+                .elements
+                .iter()
+                .flat_map(|elem| &elem.nodes)
+                .filter_map(|id| model.node(*id))
+            {
+                if node.restraint.is_fixed(Dof::Ux)
+                    && node.restraint.is_fixed(Dof::Uy)
+                    && model.on_diaphragm_level(base.bottom, node.coord[2])
+                {
+                    elevations[node.id.index()] = base.bottom_sl_mm;
+                }
+            }
+        }
+        elevations
+    });
+    layers
+        .iter()
+        .map(|layer| {
+            let result = (|| {
+                let elevations = elevations.as_ref().map_err(Clone::clone)?;
+                let shear = shears.as_ref().map_err(Clone::clone)?[layer.index];
+                let above = |node: usize| elevations[node] > layer.bottom_sl_mm;
+                let forces: Vec<_> = model.elements.iter().zip(&state.element_nodal)
+                    .filter(|(elem, nodal)| crosses_story_cut(elem.kind, nodal, above))
+                    .map(|(elem, nodal)| {
+                        (elem.id, std::array::from_fn(|d| story_cut_force(nodal, d, above)))
+                    })
+                    .collect();
+                for d in 0..2 {
+                    let support = state.support_on(d, above);
+                    let applied = if d == axis { shear } else { 0.0 };
+                    let sum: f64 = forces.iter().map(|(_, values)| values[d]).sum();
+                    let scale: f64 = forces.iter().map(|(_, values)| values[d].abs()).sum();
+                    let residual = sum - (applied + support);
+                    let tol = STATIC_NEWTON.tol * scale.max(applied.abs()).max(support.abs()).max(1.0);
+                    if !residual.is_finite() || residual.abs() > tol {
+                        return Err(format!(
+                            "層「{}」の並進解析で水平力が釣り合いません（{}方向の残差 {residual:.3} N）",
+                            layer.name, if d == 0 { "X" } else { "Y" }
+                        ));
+                    }
+                }
+                Ok(forces)
+            })();
+            (layer.top, result)
         })
         .collect()
 }
@@ -186,20 +249,10 @@ fn share_at(
         .zip(&state.element_nodal)
         .zip(wall_groups)
     {
-        if elem.kind == ElementKind::PanelZone {
+        if !crosses_story_cut(elem.kind, nodal, &above) {
             continue;
         }
-        if !nodal.iter().any(|(node, _)| above(*node))
-            || !nodal.iter().any(|(node, _)| !above(*node))
-        {
-            continue;
-        }
-        // Ai ケースは節点載荷だけなので、切断面上側の物理節点での要素力の和で交差要素の合力を回復できる。
-        let force: f64 = nodal
-            .iter()
-            .filter(|(node, _)| above(*node))
-            .map(|(_, values)| values[axis])
-            .sum();
+        let force = story_cut_force(nodal, axis, &above);
         if is_wall {
             wall_n += force;
         } else {
@@ -220,4 +273,23 @@ fn share_at(
         wall_n,
         ratio,
     })
+}
+
+fn crosses_story_cut(
+    kind: ElementKind,
+    nodal: &[(usize, [f64; 6])],
+    above: impl Fn(usize) -> bool,
+) -> bool {
+    kind != ElementKind::PanelZone
+        && nodal.iter().any(|(node, _)| above(*node))
+        && nodal.iter().any(|(node, _)| !above(*node))
+}
+
+fn story_cut_force(nodal: &[(usize, [f64; 6])], axis: usize, above: impl Fn(usize) -> bool) -> f64 {
+    // Ai ケースは節点載荷だけなので、切断面上側の物理節点での要素力の和で交差要素の合力を回復できる。
+    nodal
+        .iter()
+        .filter(|(node, _)| above(*node))
+        .map(|(_, values)| values[axis])
+        .sum()
 }

@@ -9,7 +9,7 @@
 use crate::error::{JobError, JobResult};
 use crate::settings::{AnalysisSettings, ThDampingModel};
 use sepika_core::ids::LoadCaseId;
-use sepika_core::model::{standard_seismic_case_axis, LoadCase, LoadCaseKind, LoadSource};
+use sepika_core::model::{standard_seismic_case_axis, LoadCase, LoadCaseKind};
 use sepika_design_jp::secondary::story_rigidity::evaluate_story_rigidities;
 use sepika_solver::statics::analysis::Analysis;
 
@@ -61,7 +61,7 @@ pub fn missing_seismic_horizontal_load(case: &LoadCase) -> bool {
     !case
         .nodal
         .iter()
-        .any(|load| load.source == LoadSource::Auto && load.values[axis] > 0.0)
+        .any(|load| load.source.is_seismic_auto() && load.values[axis] > 0.0)
 }
 
 /// 線形静的解析。前処理を通したモデルを渡すこと。
@@ -90,12 +90,16 @@ pub fn compute_linear_static(
             let mut result = analysis
                 .linear_static(lc)
                 .map_err(|e| JobError::Solve(format!("{e:?}")))?;
-            if model
+            if let Some(case) = model
                 .load_cases
                 .iter()
-                .any(|case| case.id == lc && case.kind == LoadCaseKind::Seismic)
+                .find(|case| case.id == lc && case.kind == LoadCaseKind::Seismic)
             {
                 result.story_rigidity = evaluate_story_rigidities(&model, &analysis);
+                crate::parallel_seismic::add_parallel_seismic_responses(
+                    &model,
+                    std::iter::once((case, &mut result)),
+                );
             }
             Ok(result)
         }
@@ -140,10 +144,14 @@ pub fn compute_seismic(
     let (model, _) = expand_walls(model)?;
     match Analysis::prepare(&model) {
         Ok(analysis) => {
-            let mut result = analysis
-                .seismic_static_with_period(cfg, t)
+            let (mut result, case) = analysis
+                .seismic_static_with_period_and_case(cfg, t)
                 .map_err(|e| JobError::Solve(format!("{e:?}")))?;
             result.story_rigidity = evaluate_story_rigidities(&model, &analysis);
+            crate::parallel_seismic::add_parallel_seismic_responses(
+                &model,
+                std::iter::once((&case, &mut result)),
+            );
             Ok(result)
         }
         Err(e) => Err(JobError::Prepare(format!("{e:?}"))),

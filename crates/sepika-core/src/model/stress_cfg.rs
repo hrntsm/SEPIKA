@@ -35,10 +35,6 @@ pub struct StressAnalysisCfg {
     pub no_long_axial_brace: bool,
     /// 長期応力解析で柱（鉛直な `ElementKind::Beam`）に軸力を負担させない。
     pub no_long_axial_column: bool,
-    /// 層間変形角の設定値との参考比較に使う正の有限な分母。既定200。
-    /// 法令適合や緩和適用資格は判定せず、不正値では参考比較を行わない。
-    #[serde(default = "default_drift_limit_denom")]
-    pub drift_limit_denom: f64,
     /// 線形（弾性）応力解析で引張専用ブレースを active-set 反復で扱うか（既定 `false`）。
     #[serde(default)]
     pub tension_only_iteration: bool,
@@ -59,17 +55,12 @@ fn default_rigid_zone_consider_walls() -> bool {
     true
 }
 
-fn default_drift_limit_denom() -> f64 {
-    200.0
-}
-
 impl Default for StressAnalysisCfg {
     fn default() -> Self {
         StressAnalysisCfg {
             rc_wall_shear_method: RcWallShearMethod::default(),
             no_long_axial_brace: false,
             no_long_axial_column: false,
-            drift_limit_denom: default_drift_limit_denom(),
             tension_only_iteration: false,
             rigid_zone_consider_walls: default_rigid_zone_consider_walls(),
             consider_rigid_zones: true,

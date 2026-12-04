@@ -515,6 +515,7 @@ fn fit_to_view_preserves_direction_selection_and_results_in_model_and_frame_view
                     story_shears: None,
                     story_rigidity: Vec::new(),
                     wall_shares: Vec::new(),
+                    parallel_seismic: None,
                     disp: vec![[0.0, 0.0, 10.0, 0.0, 0.0, 0.0]; h.app.core.model.nodes.len()],
                     member_forces: vec![],
                     panel_moments: vec![],

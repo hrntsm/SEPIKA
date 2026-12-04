@@ -1,9 +1,14 @@
-//! 上下階SL節点の柱層間変位と、Rs用の重心位置変位を算定する。
+//! 上下階SL節点の層間変位と、応答比較用の重心位置変位を算定する。
+//! 設計用の剛性率Rsには、剛床の回転を拘束した専用解析の並進変位を用いる。
 
-use sepika_core::ids::{ElemId, StoryId};
-use sepika_core::model::Model;
+use std::borrow::Cow;
+use std::collections::HashSet;
 
-use super::story_columns::drift_story_columns;
+use sepika_core::ids::{ElemId, NodeId, StoryId, WallPlateId};
+use sepika_core::model::{wall_element_geometry, wall_is_seismic, ElementKind, Model};
+use sepika_core::wall_expand::{expand_wall_elements, model_has_wall_plates_to_expand};
+
+use super::story_columns::{drift_story_columns, story_layer, StoryColumn};
 
 /// 柱 1 本の層間変位（加力方向）。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,30 +34,37 @@ pub fn column_drifts(
     }
     drift_story_columns(model, story)?
         .into_iter()
-        .map(|col| {
-            let top = &model.nodes[col.top.index()];
-            let displacement = |node: sepika_core::ids::NodeId| {
-                disp.get(node.index())
-                    .map(|u| u[dir])
-                    .filter(|u| u.is_finite())
-                    .ok_or_else(|| {
-                        format!(
-                            "柱{} 節点{}の変位が欠落又は非有限です",
-                            col.top_elem.0, node.0
-                        )
-                    })
-            };
-            let drift = (displacement(col.top)? - displacement(col.bottom)?).abs();
-            if !drift.is_finite() {
-                return Err(format!("柱{}の変位差が非有限です", col.top_elem.0));
-            }
-            Ok(ColumnDrift {
-                elem: col.top_elem,
-                pos: [top.coord[0], top.coord[1]],
-                drift,
-            })
-        })
+        .map(|col| evaluate_column_drift(model, disp, dir, &col))
         .collect()
+}
+
+fn evaluate_column_drift(
+    model: &Model,
+    disp: &[[f64; 6]],
+    dir: usize,
+    col: &StoryColumn,
+) -> Result<ColumnDrift, String> {
+    let top = &model.nodes[col.top.index()];
+    let displacement = |node: NodeId| {
+        disp.get(node.index())
+            .map(|u| u[dir])
+            .filter(|u| u.is_finite())
+            .ok_or_else(|| {
+                format!(
+                    "柱{} 節点{}の変位が欠落又は非有限です",
+                    col.top_elem.0, node.0
+                )
+            })
+    };
+    let drift = (displacement(col.top)? - displacement(col.bottom)?).abs();
+    if !drift.is_finite() {
+        return Err(format!("柱{}の変位差が非有限です", col.top_elem.0));
+    }
+    Ok(ColumnDrift {
+        elem: col.top_elem,
+        pos: [top.coord[0], top.coord[1]],
+        drift,
+    })
 }
 
 /// 最大柱層間変位 `[mm]` と同じ対象のID・柱頭位置を返す。
@@ -68,11 +80,156 @@ pub fn max_column_drift(
         .max_by(|a, b| a.drift.total_cmp(&b.drift)))
 }
 
-/// 当該層の重心位置の水平変位 `[mm]`（加力方向）。
-///
-/// 剛床の並進＋回転を仮定すると質量重み付き平均変位は重心位置の変位に一致する
-/// （u_i = u_g + θ×(r_i − r_g) の質量加重平均は u_g）。質量未定義の節点は重み 0、
-/// 層の全質量が 0 の場合は単純平均で代用する。
+/// 最大層間変位を与える柱または耐震壁端。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DriftTarget {
+    Column(ElemId),
+    /// 壁要素・生成元の壁版と、壁要素の幾何で対応付けた辺の番号（0・1）。
+    WallEdge {
+        wall: ElemId,
+        plate: Option<WallPlateId>,
+        edge: usize,
+    },
+}
+
+/// 最大層間変位と同じ対象の位置およびID。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MemberDrift {
+    pub target: DriftTarget,
+    /// 上端節点の平面位置 (x, y) `[mm]`。
+    pub pos: [f64; 2],
+    /// 上下SL節点の加力方向の水平変位差の絶対値 `[mm]`。
+    pub drift: f64,
+}
+
+/// 算定できた対象の最大値と、別途照査が必要な壁端の診断。
+#[derive(Debug, Default, PartialEq)]
+pub struct StoryDriftEvaluation {
+    pub maximum: Option<MemberDrift>,
+    pub separate_checks: Vec<String>,
+}
+
+/// 指定層の柱および耐震壁端の最大層間変位 `[mm]` を返す。
+/// `disp` は節点ID順、`dir` は0=X・1=Y。柱の接続・変位の不整合はErr。
+pub fn max_story_drift(
+    model: &Model,
+    disp: &[[f64; 6]],
+    dir: usize,
+    story: StoryId,
+) -> Result<StoryDriftEvaluation, String> {
+    if dir > 1 {
+        return Err(format!("層間変形角: 水平方向{dir}が不正です"));
+    }
+    let Some(layer) = story_layer(model, story) else {
+        return Err(format!("上端階{}の上下階SL又はFL間高さが不正です", story.0));
+    };
+    let columns = drift_story_columns(model, story)?;
+    let mut column_ends = HashSet::new();
+    let mut evaluation = StoryDriftEvaluation::default();
+    for column in columns {
+        let drift = evaluate_column_drift(model, disp, dir, &column)?;
+        column_ends.insert((column.bottom, column.top));
+        if evaluation
+            .maximum
+            .is_none_or(|max| max.drift <= drift.drift)
+        {
+            evaluation.maximum = Some(MemberDrift {
+                target: DriftTarget::Column(drift.elem),
+                pos: drift.pos,
+                drift: drift.drift,
+            });
+        }
+    }
+    let wall_model =
+        if model.generated_wall_origins.is_empty() && model_has_wall_plates_to_expand(model) {
+            Cow::Owned(expand_wall_elements(model).0)
+        } else {
+            Cow::Borrowed(model)
+        };
+    let story_label = format!("上端階{}", story.0);
+    for wall in wall_model
+        .elements
+        .iter()
+        .filter(|wall| wall.kind == ElementKind::Wall)
+    {
+        let (mut min_z, mut max_z) = (f64::INFINITY, f64::NEG_INFINITY);
+        for node in wall.nodes.iter().take(4) {
+            if let Some(node) = wall_model.nodes.get(node.index()) {
+                min_z = min_z.min(node.coord[2]);
+                max_z = max_z.max(node.coord[2]);
+            }
+        }
+        if max_z.is_finite()
+            && (max_z <= layer.bottom_sl_mm
+                || min_z >= layer.top_sl_mm
+                || model.on_diaphragm_level(layer.bottom, max_z)
+                || model.on_diaphragm_level(layer.top, min_z))
+        {
+            continue;
+        }
+        let plate = wall_model.generated_wall_origins.get(&wall.id).copied();
+        let label = || match plate {
+            Some(plate) => format!("壁版{}", plate.0),
+            None => format!("壁要素{}", wall.id.0),
+        };
+        let Some(geometry) = wall_element_geometry(wall, &wall_model) else {
+            evaluation.separate_checks.push(format!(
+                "{story_label} {}: 壁端の対応を特定できません",
+                label()
+            ));
+            continue;
+        };
+        if !wall_is_seismic(wall, &wall_model) {
+            continue;
+        }
+        for (edge, (bottom, top)) in geometry.bottom.into_iter().zip(geometry.top).enumerate() {
+            if column_ends.contains(&(bottom, top)) {
+                continue;
+            }
+            let bottom_node = &wall_model.nodes[bottom.index()];
+            let top_node = &wall_model.nodes[top.index()];
+            if !model.on_diaphragm_level(layer.bottom, bottom_node.coord[2])
+                || !model.on_diaphragm_level(layer.top, top_node.coord[2])
+            {
+                evaluation.separate_checks.push(format!(
+                    "{story_label} {} 辺{}: 上下階SLの接合節点を特定できません",
+                    label(),
+                    edge + 1
+                ));
+                continue;
+            }
+            let drift = disp
+                .get(top.index())
+                .zip(disp.get(bottom.index()))
+                .map(|(top, bottom)| (top[dir] - bottom[dir]).abs())
+                .filter(|drift| drift.is_finite());
+            let Some(drift) = drift else {
+                evaluation.separate_checks.push(format!(
+                    "{story_label} {} 辺{}: 変位が欠落又は非有限です",
+                    label(),
+                    edge + 1
+                ));
+                continue;
+            };
+            if evaluation.maximum.is_none_or(|max| max.drift < drift) {
+                evaluation.maximum = Some(MemberDrift {
+                    target: DriftTarget::WallEdge {
+                        wall: wall.id,
+                        plate,
+                        edge,
+                    },
+                    pos: [top_node.coord[0], top_node.coord[1]],
+                    drift,
+                });
+            }
+        }
+    }
+    Ok(evaluation)
+}
+
+/// 応答比較用に、指定階のSL節点の水平変位の質量加重平均 `[mm]` を返す。
+/// 質量未定義の節点は重み0とし、総質量が0の場合は単純平均を用いる。
+/// `dir` は0=X・1=Y。階・質量・変位の不整合はErr。
 pub fn cog_horizontal_disp(
     model: &Model,
     disp: &[[f64; 6]],
@@ -80,7 +237,10 @@ pub fn cog_horizontal_disp(
     story: StoryId,
 ) -> Result<f64, String> {
     if dir > 1 || !model.stories.iter().any(|s| s.id == story) {
-        return Err(format!("Rs: 階{}又は加力方向{}が不正です", story.0, dir));
+        return Err(format!(
+            "重心位置変位: 階{}又は加力方向{}が不正です",
+            story.0, dir
+        ));
     }
     let nodes = model
         .nodes
@@ -93,12 +253,15 @@ pub fn cog_horizontal_disp(
     for node in nodes {
         node_count += 1;
         let mass = node.mass.map(|m| m[0]).unwrap_or(0.0);
-        let u = disp
-            .get(node.id.index())
-            .ok_or_else(|| format!("Rs: 階{}の節点{}の変位がありません", story.0, node.id.0))?[dir];
+        let u = disp.get(node.id.index()).ok_or_else(|| {
+            format!(
+                "重心位置変位: 階{}の節点{}の変位がありません",
+                story.0, node.id.0
+            )
+        })?[dir];
         if !mass.is_finite() || mass < 0.0 || !u.is_finite() {
             return Err(format!(
-                "Rs: 階{}の節点{}の質量又は変位が不正です",
+                "重心位置変位: 階{}の節点{}の質量又は変位が不正です",
                 story.0, node.id.0
             ));
         }
@@ -107,7 +270,10 @@ pub fn cog_horizontal_disp(
         sum_disp += u;
     }
     if node_count == 0 {
-        return Err(format!("Rs: 階{}の床レベルに節点がありません", story.0));
+        return Err(format!(
+            "重心位置変位: 階{}の床レベルに節点がありません",
+            story.0
+        ));
     }
     let result = if total_mass > 0.0 {
         weighted_disp / total_mass
@@ -115,17 +281,17 @@ pub fn cog_horizontal_disp(
         sum_disp / node_count as f64
     };
     if !total_mass.is_finite() || !weighted_disp.is_finite() || !result.is_finite() {
-        return Err(format!("Rs: 階{}の重心位置変位を算定できません", story.0));
+        return Err(format!("重心位置変位: 階{}の変位を算定できません", story.0));
     }
     Ok(result)
 }
 
-/// 全層の重心位置の層間変位 `[mm]` を下層から上層の順で返す。
+/// 応答比較用に、上下階の重心位置の水平変位差の絶対値 `[mm]` を下層から上層の順で返す。
 /// dir は 0=X・1=Y。階対応・必要節点変位の欠損、不正値・演算不能は Err。
 pub fn cog_story_drifts(model: &Model, disp: &[[f64; 6]], dir: usize) -> Result<Vec<f64>, String> {
     let layers = model.layers();
     if dir > 1 || layers.is_empty() {
-        return Err("Rs: 層又は水平加力方向がありません".into());
+        return Err("重心位置の層間変位: 層又は水平加力方向がありません".into());
     }
     let mut previous_top = None;
     layers
@@ -140,7 +306,7 @@ pub fn cog_story_drifts(model: &Model, disp: &[[f64; 6]], dir: usize) -> Result<
             let drift = (top - bottom).abs();
             if !drift.is_finite() {
                 Err(format!(
-                    "Rs: 上端階{}の層間変位を算定できません",
+                    "重心位置の層間変位: 上端階{}の変位差を算定できません",
                     layer.top.0
                 ))
             } else {
@@ -154,11 +320,12 @@ pub fn cog_story_drifts(model: &Model, disp: &[[f64; 6]], dir: usize) -> Result<
 mod tests {
     use super::*;
     use sepika_core::dof::Dof6Mask;
-    use sepika_core::ids::{ElemId, NodeId, SectionId};
+    use sepika_core::ids::{ElemId, NodeId, SectionId, WallRegionId};
     use sepika_core::model::{
         ElementData, ElementKind, EndCondition, ForceRegime, FrameSectionUse, LocalAxis, Node,
-        RigidZone, Section, Story,
+        RigidZone, Section, Story, WallPlate, WallRegion,
     };
+    use sepika_core::section_shape::SectionShape;
     use smallvec::SmallVec;
 
     /// 1 層 3 本柱（2 本鉛直・1 本斜め）のテストモデル。
@@ -279,6 +446,146 @@ mod tests {
         let max = max_column_drift(&model, &disp, 0, s0).unwrap().unwrap();
         assert_eq!(max.elem, ElemId(1));
         assert!((max.drift - 20.0).abs() < 1e-12);
+    }
+
+    fn add_wall_without_side_columns(model: &mut Model, top_mm: f64) {
+        for (id, x_mm, z_mm, story) in [
+            (6, 0.0, 0.0, 0),
+            (7, 6000.0, 0.0, 0),
+            (8, 0.0, top_mm, 1),
+            (9, 6000.0, top_mm, 1),
+        ] {
+            let mut node = model.nodes[story * 3].clone();
+            node.id = NodeId(id);
+            node.coord = [x_mm, 4000.0, z_mm];
+            model.nodes.push(node);
+            model.stories[story].node_ids.push(NodeId(id));
+        }
+
+        let mut girder_section = Section::zero(SectionId(1), "G".into());
+        girder_section.frame_use = Some(FrameSectionUse::Girder);
+        model.sections.push(girder_section);
+        let mut wall_section = Section::zero(SectionId(2), "W".into());
+        wall_section.shape = Some(SectionShape::RcWall {
+            thickness: 180.0,
+            ps: 0.0025,
+            pwh_ratio: None,
+            pwv_ratio: None,
+        });
+        model.sections.push(wall_section);
+
+        for (id, nodes) in [(3, [6, 7]), (4, [8, 9])] {
+            let mut girder = model.elements[0].clone();
+            girder.id = ElemId(id);
+            girder.section = Some(SectionId(1));
+            girder.nodes = nodes.map(NodeId).into_iter().collect();
+            model.elements.push(girder);
+        }
+        let mut wall = model.elements[0].clone();
+        wall.id = ElemId(5);
+        wall.kind = ElementKind::Wall;
+        wall.section = Some(SectionId(2));
+        wall.nodes = [8, 6, 9, 7].map(NodeId).into_iter().collect();
+        model.elements.push(wall);
+    }
+
+    #[test]
+    fn max_story_drift_can_be_governed_by_a_wall_without_side_columns() {
+        let (mut model, story) = build_model();
+        add_wall_without_side_columns(&mut model, 3000.0);
+        let mut disp = disp_field();
+        disp.resize(10, [0.0; 6]);
+        disp[6][0] = 8.0;
+        disp[7][0] = 7.0;
+        disp[8][0] = 30.0;
+        disp[9][0] = 35.0;
+
+        let evaluated = max_story_drift(&model, &disp, 0, story).unwrap();
+        assert_eq!(
+            evaluated.maximum,
+            Some(MemberDrift {
+                target: DriftTarget::WallEdge {
+                    wall: ElemId(5),
+                    plate: None,
+                    edge: 1
+                },
+                pos: [6000.0, 4000.0],
+                drift: 28.0,
+            })
+        );
+        assert!(evaluated.separate_checks.is_empty());
+
+        let mut side_column = model.elements[0].clone();
+        side_column.id = ElemId(6);
+        side_column.nodes = [7, 9].map(NodeId).into_iter().collect();
+        model.elements.push(side_column);
+        let evaluated = max_story_drift(&model, &disp, 0, story).unwrap();
+        assert_eq!(
+            evaluated.maximum.unwrap().target,
+            DriftTarget::Column(ElemId(6))
+        );
+        assert!(evaluated.separate_checks.is_empty());
+    }
+
+    #[test]
+    fn wall_without_sl_connections_requires_separate_check() {
+        let (mut model, story) = build_model();
+        add_wall_without_side_columns(&mut model, 2800.0);
+        let mut disp = disp_field();
+        disp.resize(10, [0.0; 6]);
+        disp[9][0] = 35.0;
+
+        let evaluated = max_story_drift(&model, &disp, 0, story).unwrap();
+        assert_eq!(
+            evaluated.maximum.unwrap().target,
+            DriftTarget::Column(ElemId(1))
+        );
+        assert_eq!(evaluated.separate_checks.len(), 2);
+        assert!(evaluated
+            .separate_checks
+            .iter()
+            .all(|reason| reason.contains("壁要素5") && reason.contains("上下階SL")));
+    }
+
+    #[test]
+    fn max_story_drift_identifies_the_source_wall_plate() {
+        let (mut model, story) = build_model();
+        add_wall_without_side_columns(&mut model, 3000.0);
+        model.elements.pop().unwrap();
+        let boundary = [6, 7, 9, 8].map(NodeId);
+        let plate = model.add_enclosed_wall_plate_from_nodes(
+            &boundary,
+            WallPlate {
+                id: WallPlateId(0),
+                section: Some(SectionId(2)),
+                self_weight_shares: vec![],
+                opening_weight: 0.0,
+                openings: vec![],
+                opening_height_uses_beam_tops: false,
+                loads: vec![],
+                slit: Default::default(),
+                dl_support: None,
+            },
+        );
+        model.wall_regions.push(WallRegion {
+            id: WallRegionId(0),
+            name: String::new(),
+            boundary: boundary.to_vec(),
+            wall_plate_ids: vec![plate],
+            posts: vec![],
+        });
+        let mut disp = disp_field();
+        disp.resize(10, [0.0; 6]);
+        disp[9][0] = 35.0;
+
+        let evaluated = max_story_drift(&model, &disp, 0, story).unwrap();
+        let maximum = evaluated.maximum.unwrap();
+        assert!(
+            matches!(maximum.target, DriftTarget::WallEdge { plate: Some(source), .. } if source == plate)
+        );
+        assert_eq!(maximum.pos, [6000.0, 4000.0]);
+        assert_eq!(maximum.drift, 35.0);
+        assert!(evaluated.separate_checks.is_empty());
     }
 
     #[test]
@@ -454,7 +761,8 @@ mod tests {
             let reason = column_drifts(&model, &disp, 0, top).unwrap_err();
             assert!(reason.contains(ambiguous_link), "{reason}");
             assert!(reason.contains("一意に特定できません"), "{reason}");
-            assert_eq!(max_column_drift(&model, &disp, 0, top), Err(reason));
+            assert_eq!(max_column_drift(&model, &disp, 0, top), Err(reason.clone()));
+            assert_eq!(max_story_drift(&model, &disp, 0, top), Err(reason));
         }
 
         model.nodes[1].coord[2] = 1500.0;

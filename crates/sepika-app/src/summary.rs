@@ -1,16 +1,20 @@
 //! 層指標（二次設計チェック）とレポート文字列の生成。GUI 非依存。
 
-use sepika_core::model::Model;
+use sepika_core::ids::StoryId;
+use sepika_core::model::{Layer, LoadCaseKind, Model, StoryLevelKind, EX_CASE_NAME, EY_CASE_NAME};
 use sepika_core::units::to_display::{force_kn, length_m};
-use sepika_design_jp::secondary::eccentricity_analysis::story_eccentricity_from_analysis;
+use sepika_core::wall_expand::{expand_wall_elements, model_has_wall_plates_to_expand};
+use sepika_design_jp::secondary::evaluate_story_eccentricity;
 use sepika_design_jp::secondary::holding_capacity::{eccentricity_ratio, fes, stiffness_ratios};
-use sepika_design_jp::secondary::stiffness_ratio::{
-    cog_story_drifts, max_column_drift, ColumnDrift,
+use sepika_design_jp::secondary::stiffness_ratio::{max_story_drift, DriftTarget, MemberDrift};
+use sepika_solver::statics::analysis::{
+    seismic_layer_resultants, SeismicDir, SeismicLayerResultant,
 };
-use sepika_solver::statics::analysis::SeismicDir;
 use sepika_solver::statics::linear::StaticOnce;
 
 use crate::app::{App, ResultsBundle, StaticCaseKey, StaticKey};
+
+const STORY_DRIFT_LIMIT: f64 = 1.0 / 200.0;
 
 fn check_csv_fields(check: &sepika_design_jp::CheckResult) -> (String, &'static str, String) {
     let evaluation = crate::app::evaluate_check(check);
@@ -41,13 +45,14 @@ fn check_csv_fields(check: &sepika_design_jp::CheckResult) -> (String, &'static 
 #[derive(Clone, Debug)]
 pub struct StoryMetric {
     pub name: String,
+    pub above_ground: bool,
     /// 階高 `[mm]`
     pub height: f64,
     /// 最大角を与える対象。Ok(None)は対象なし、Errは未計算又は内部不整合。
     pub drift: Result<Option<StoryDrift>, String>,
-    /// 設定値との参考比較の分母。法令適合の判定条件ではない。
-    pub drift_limit_denom: f64,
-    /// 設定値との参考比較。対象なし・未計算・内部不整合・設定不正はNone。
+    /// 最大角を確定するために別途照査が必要な壁端と理由。
+    pub drift_separate_checks: Vec<String>,
+    /// 1/200以下か。既知の超過を除き、比較に必要な情報が不足する場合はNone。
     pub drift_ok: Option<bool>,
     /// 剛性率 Rs。算定不能時は対象と理由。
     pub rs: Result<f64, String>,
@@ -57,52 +62,38 @@ pub struct StoryMetric {
     pub re: Result<f64, String>,
     /// Re ≤ 0.15 か（令82条の6）。算定不能時は `None`。
     pub re_ok: Option<bool>,
+    /// 単層・単一剛床の連成架構における、直交外力ゼロでの参考偏心率。
+    pub re_reference: Option<f64>,
     /// 形状係数 Fes = Fs·Fe。Rs 又は Re が算定不能なら同じ理由を返す。
     pub fes: Result<f64, String>,
 }
 
-/// 同じ対象から得た変位差・柱頭位置・FL間高さによる最大層間変形角。
+/// 柱または壁端の水平方向の変位差とFL間高さによる最大層間変形角。
 #[derive(Clone, Debug)]
 pub struct StoryDrift {
-    pub column: ColumnDrift,
+    pub member: MemberDrift,
     /// 上下階FL間高さ `[mm]`。
     pub height_mm: f64,
     /// 水平変位差の絶対値 / FL間高さ（無次元）。
     pub angle: f64,
 }
 
-/// 層指標算定の追加入力（偏心率の精算・重心の長期軸力算定用）。
+/// 層指標に使用する方向別の地震静的結果とその入力の照合結果。
 /// X/Y のいずれかがない場合は偏心率と Fes を算定できない。
 #[derive(Default, Clone)]
-pub struct StoryMetricsCtx<'a> {
+struct StoryMetricsCtx<'a> {
     /// X 方向加力の弾性応力解析結果（剛心の精算 ki=Qi/δi 用）
     pub seismic_x: Option<&'a StaticOnce>,
     /// Y 方向加力の弾性応力解析結果（同上）
     pub seismic_y: Option<&'a StaticOnce>,
-    /// 長期応力解析結果（重心の長期軸力算定用）
-    pub long_term: Option<&'a StaticOnce>,
     /// 層間変形角・Rsに用いる選択方向の結果生成入力・計算契約の不整合。
     pub drift_error: Option<String>,
-    /// Reに用いるX/Y・採用長期結果の欠測、生成入力・計算契約の不整合。
+    /// Reに用いるX/Y結果の欠測、生成入力・計算契約の不整合。
     pub re_error: Option<String>,
 }
 
-fn metrics_long_term_result<'a>(
-    model: &Model,
-    results: Option<&'a ResultsBundle>,
-) -> Option<&'a (String, StaticOnce)> {
-    results?
-        .combos
-        .iter()
-        .find(|(name, _)| sepika_core::load_combo::is_gravity_combination(name, model))
-}
-
 /// 解析結果一式から `StoryMetricsCtx` を組み立てる。
-/// 長期は保存された常時G+P組合せ結果の先頭を用い、なければNone。
-pub fn metrics_ctx_from_results<'a>(
-    model: &Model,
-    results: Option<&'a ResultsBundle>,
-) -> StoryMetricsCtx<'a> {
+fn metrics_ctx_from_results(results: Option<&ResultsBundle>) -> StoryMetricsCtx<'_> {
     let Some(r) = results else {
         return StoryMetricsCtx::default();
     };
@@ -112,20 +103,76 @@ pub fn metrics_ctx_from_results<'a>(
             .find(|(k, _)| *k == StaticCaseKey::Seismic(dir))
             .map(|(_, s)| s)
     };
-    let long_term = metrics_long_term_result(model, Some(r)).map(|(_, s)| s);
     StoryMetricsCtx {
         seismic_x: find_seismic(SeismicDir::X),
         seismic_y: find_seismic(SeismicDir::Y),
-        long_term,
-        drift_error: None,
-        re_error: None,
+        ..Default::default()
     }
+}
+
+pub(crate) fn is_above_ground(layer: &Layer) -> bool {
+    !matches!(layer.level_kind, StoryLevelKind::Basement { .. })
+}
+
+fn story_stiffness_ratios(
+    layers: &[Layer],
+    dir: SeismicDir,
+    seismic: Option<&StaticOnce>,
+) -> Result<Vec<(StoryId, f64)>, String> {
+    let parallel = seismic
+        .ok_or_else(|| format!("地震静的 {dir:?} の解析結果がありません"))?
+        .parallel_seismic
+        .as_ref()
+        .ok_or_else(|| format!("地震静的 {dir:?} の並進架構の解析結果がありません"))?
+        .as_ref()
+        .map_err(Clone::clone)?;
+    let above_ground: Vec<_> = layers
+        .iter()
+        .filter(|layer| is_above_ground(layer))
+        .collect();
+    let heights: Vec<_> = above_ground.iter().map(|layer| layer.height).collect();
+    let drifts = above_ground
+        .iter()
+        .map(|layer| {
+            parallel
+                .story_drifts
+                .iter()
+                .find(|(story, _)| *story == layer.top)
+                .map(|(_, drift)| drift.abs())
+                .ok_or_else(|| format!("{}: 並進架構の層間変位がありません", layer.name))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(above_ground
+        .into_iter()
+        .map(|layer| layer.top)
+        .zip(stiffness_ratios(&heights, &drifts)?)
+        .collect())
+}
+
+fn seismic_resultants(model: &Model, name: &str) -> Result<Vec<SeismicLayerResultant>, String> {
+    let case = model
+        .load_cases
+        .iter()
+        .find(|case| case.name == name && case.kind == LoadCaseKind::Seismic)
+        .ok_or_else(|| format!("標準地震ケース {name} がありません"))?;
+    Ok(seismic_layer_resultants(model, case))
+}
+
+fn resultant_coordinate_mm(rows: &[SeismicLayerResultant], story: StoryId) -> Result<f64, String> {
+    let row = rows
+        .iter()
+        .find(|row| row.story_id == story)
+        .ok_or("層の水平外力の合力位置がありません")?;
+    row.resultant
+        .as_ref()
+        .map(|force| force.transverse_coordinate_m * 1000.0)
+        .map_err(Clone::clone)
 }
 
 /// 階ごとの層間変形角 `[rad]`・Rs・Re・Fes を返す。階が未定義なら空となる。
 /// Rs は対応方向、Re は X/Y 双方の有効な地震静的結果が必要。
 /// Rs・Re・Fes の算定不能時は対象と理由を返し、対応する判定は `None` となる。
-pub fn compute_story_metrics_with(
+fn compute_story_metrics_with(
     model: &Model,
     dir: SeismicDir,
     ctx: &StoryMetricsCtx<'_>,
@@ -144,54 +191,74 @@ pub fn compute_story_metrics_with(
         SeismicDir::Y => ctx.seismic_y,
     };
     let metric_disp = seismic.map(|s| s.disp.as_slice()).unwrap_or(&[]);
-    let heights: Vec<_> = layers.iter().map(|l| l.height).collect();
-
     let rs_all = if let Some(reason) = &ctx.drift_error {
         Err(reason.clone())
-    } else if seismic.is_none() {
-        Err(format!(
-            "対応する {:?} 方向の地震静的解析結果がありません",
-            dir
-        ))
     } else {
-        cog_story_drifts(model, metric_disp, d)
-            .and_then(|drifts| stiffness_ratios(&heights, &drifts))
+        story_stiffness_ratios(&layers, dir, seismic)
     };
-
-    let denom = model.stress_cfg.drift_limit_denom;
+    let re_inputs = if let Some(reason) = &ctx.re_error {
+        Err(reason.clone())
+    } else if let (Some(rx), Some(ry)) = (ctx.seismic_x, ctx.seismic_y) {
+        seismic_resultants(model, EX_CASE_NAME).and_then(|load_x| {
+            seismic_resultants(model, EY_CASE_NAME).map(|load_y| ([rx, ry], [load_x, load_y]))
+        })
+    } else {
+        Err("偏心率に必要な X/Y 方向の地震静的解析結果がありません".into())
+    };
+    let can_evaluate = (seismic.is_some() && ctx.drift_error.is_none()) || re_inputs.is_ok();
+    let expanded = (can_evaluate && model_has_wall_plates_to_expand(model))
+        .then(|| expand_wall_elements(model).0);
+    let evaluation_model = expanded.as_ref().unwrap_or(model);
 
     layers
         .iter()
         .map(|l| {
-            let i = l.index;
-            let re = if let Some(reason) = &ctx.re_error {
-                Err(reason.clone())
+            let above_ground = is_above_ground(l);
+            let (rs, re, re_reference) = if above_ground {
+                let rs = rs_all
+                    .as_ref()
+                    .map_err(Clone::clone)
+                    .and_then(|values| {
+                        values
+                            .iter()
+                            .find(|(story, _)| *story == l.top)
+                            .map(|(_, rs)| *rs)
+                            .ok_or_else(|| "対応する層の剛性率がありません".into())
+                    })
+                    .map_err(|reason| format!("{} {:?}: Rs 算定不能: {reason}", l.name, dir));
+                let eccentricity =
+                    re_inputs
+                        .as_ref()
+                        .map_err(Clone::clone)
+                        .and_then(|(ordinary, loads)| {
+                            let center_x = resultant_coordinate_mm(&loads[1], l.top)?;
+                            let center_y = resultant_coordinate_mm(&loads[0], l.top)?;
+                            Ok(evaluate_story_eccentricity(
+                                evaluation_model,
+                                l.top,
+                                *ordinary,
+                                [center_x, center_y],
+                            ))
+                        });
+                let reference = eccentricity
+                    .as_ref()
+                    .ok()
+                    .and_then(|evaluation| evaluation.reference)
+                    .map(|value| match dir {
+                        SeismicDir::X => value.re_x,
+                        SeismicDir::Y => value.re_y,
+                    });
+                let re = eccentricity
+                    .and_then(|evaluation| evaluation.design)
+                    .and_then(|ecc| match dir {
+                        SeismicDir::X => eccentricity_ratio(ecc.ey, ecc.rex),
+                        SeismicDir::Y => eccentricity_ratio(ecc.ex, ecc.rey),
+                    })
+                    .map_err(|reason| format!("{} {:?}: Re 算定不能: {reason}", l.name, dir));
+                (rs, re, reference)
             } else {
-                match (ctx.seismic_x, ctx.seismic_y) {
-                    (Some(rx), Some(ry)) => {
-                        story_eccentricity_from_analysis(model, l.top, rx, ry, ctx.long_term)
-                            .and_then(|ecc| {
-                                let (e_dist, radius) = match dir {
-                                    SeismicDir::X => (ecc.ey, ecc.rex),
-                                    SeismicDir::Y => (ecc.ex, ecc.rey),
-                                };
-                                eccentricity_ratio(e_dist, radius)
-                            })
-                    }
-                    _ => Err("偏心率に必要な X/Y 方向の地震静的解析結果がありません".into()),
-                }
-            }
-            .map_err(|reason| format!("{} {:?}: Re 算定不能: {reason}", l.name, dir));
-            let rs = rs_all
-                .as_ref()
-                .map_err(Clone::clone)
-                .and_then(|values| {
-                    values
-                        .get(i)
-                        .copied()
-                        .ok_or_else(|| "対応する層の剛性率がありません".into())
-                })
-                .map_err(|reason| format!("{} {:?}: Rs 算定不能: {reason}", l.name, dir));
+                (Err("地階は対象外".into()), Err("地階は対象外".into()), None)
+            };
             let fes = match (&rs, &re) {
                 (Ok(rs), Ok(re)) => fes(*rs, *re),
                 (Err(rs), Err(re)) => Err(format!("{rs} / {re}")),
@@ -199,6 +266,7 @@ pub fn compute_story_metrics_with(
             };
             let rs_ok = rs.as_ref().ok().map(|rs| *rs >= 0.6);
             let re_ok = re.as_ref().ok().map(|re| *re <= 0.15);
+            let mut drift_separate_checks = Vec::new();
             let drift = if let Some(reason) = &ctx.drift_error {
                 Err(format!("内部不整合: {reason}"))
             } else if seismic.is_none() {
@@ -206,19 +274,21 @@ pub fn compute_story_metrics_with(
             } else if !l.height.is_finite() || l.height <= 0.0 {
                 Err("内部不整合: FL間高さが正の有限値ではありません".into())
             } else {
-                max_column_drift(model, metric_disp, d, l.top)
-                    .and_then(|column| {
-                        column
-                            .map(|column| {
-                                let angle = column.drift / l.height;
+                max_story_drift(evaluation_model, metric_disp, d, l.top)
+                    .and_then(|result| {
+                        drift_separate_checks = result.separate_checks;
+                        result
+                            .maximum
+                            .map(|member| {
+                                let angle = member.drift / l.height;
                                 if !angle.is_finite() {
                                     return Err(format!(
-                                        "柱{}の層間変形角が非有限です",
-                                        column.elem.0
+                                        "{}の層間変形角が非有限です",
+                                        drift_target_text(&member.target)
                                     ));
                                 }
                                 Ok(StoryDrift {
-                                    column,
+                                    member,
                                     height_mm: l.height,
                                     angle,
                                 })
@@ -227,33 +297,37 @@ pub fn compute_story_metrics_with(
                     })
                     .map_err(|reason| format!("内部不整合: {reason}"))
             };
-            let drift_ok = drift
-                .as_ref()
-                .ok()
-                .and_then(|v| v.as_ref())
-                .filter(|_| denom.is_finite() && denom > 0.0 && (1.0 / denom).is_finite())
-                .map(|v| v.angle <= 1.0 / denom);
+            let drift_ok = drift.as_ref().ok().and_then(|v| v.as_ref()).and_then(|v| {
+                let within_limit = v.angle <= STORY_DRIFT_LIMIT;
+                (!within_limit || drift_separate_checks.is_empty()).then_some(within_limit)
+            });
             StoryMetric {
                 name: l.name.clone(),
-                height: heights[i],
+                above_ground,
+                height: l.height,
                 drift,
-                drift_limit_denom: denom,
+                drift_separate_checks,
                 drift_ok,
                 rs,
                 rs_ok,
                 re,
                 re_ok,
+                re_reference,
                 fes,
             }
         })
         .collect()
 }
 
-/// Rsは選択方向、ReはX/Yと採用長期結果の生成入力・計算契約を照合して集計する。
+/// Rsと層間変形角は選択方向、ReはX/Yの生成入力と計算契約を照合して集計する。
 pub fn seismic_story_metrics(app: &App) -> Vec<StoryMetric> {
+    seismic_story_metrics_for_dir(app, app.core.analysis_cfg.seismic_dir)
+}
+
+/// 入力と計算契約を照合した指定方向の層指標。階未定義なら空となる。
+pub fn seismic_story_metrics_for_dir(app: &App, dir: SeismicDir) -> Vec<StoryMetric> {
     use crate::app::ResultInputKey;
-    let dir = app.core.analysis_cfg.seismic_dir;
-    let mut ctx = metrics_ctx_from_results(&app.core.model, app.core.scoped.results.as_ref());
+    let mut ctx = metrics_ctx_from_results(app.core.scoped.results.as_ref());
     let seismic_error = |direction, result: Option<&StaticOnce>| {
         if result.is_none() {
             Some(format!("地震静的 {direction:?} の解析結果がありません"))
@@ -269,18 +343,7 @@ pub fn seismic_story_metrics(app: &App) -> Vec<StoryMetric> {
         SeismicDir::X => ctx.seismic_x.and(x_error.clone()),
         SeismicDir::Y => ctx.seismic_y.and(y_error.clone()),
     };
-    let long_term_error =
-        metrics_long_term_result(&app.core.model, app.core.scoped.results.as_ref()).and_then(
-            |(name, _)| {
-                app.require_result_input(ResultInputKey::Combo(name.clone()))
-                    .err()
-                    .map(|reason| format!("長期組合せ「{name}」: {reason}"))
-            },
-        );
-    let reasons: Vec<_> = [x_error, y_error, long_term_error]
-        .into_iter()
-        .flatten()
-        .collect();
+    let reasons: Vec<_> = [x_error, y_error].into_iter().flatten().collect();
     ctx.re_error = (!reasons.is_empty()).then(|| reasons.join(" / "));
     compute_story_metrics_with(&app.core.model, dir, &ctx)
 }
@@ -308,19 +371,29 @@ pub(crate) fn seismic_wall_shares(
 }
 
 pub(crate) fn drift_cells(m: &StoryMetric) -> [String; 6] {
+    let separate_check = (!m.drift_separate_checks.is_empty())
+        .then(|| format!("別途照査: {}", m.drift_separate_checks.join(" / ")));
     match &m.drift {
         Ok(Some(value)) => [
-            "算定済み".into(),
-            value.column.elem.0.to_string(),
-            format!("x={:.3}; y={:.3}", value.column.pos[0], value.column.pos[1]),
-            format!("{:.3}", value.column.drift),
+            separate_check.unwrap_or_else(|| "算定済み".into()),
+            drift_target_text(&value.member.target),
+            format!("x={:.3}; y={:.3}", value.member.pos[0], value.member.pos[1]),
+            format!("{:.3}", value.member.drift),
             format!("{:.9}", value.angle),
             m.drift_ok
-                .map(metric_verdict_text_bool)
-                .unwrap_or_else(|| "比較なし: 比較分母が正の有限値ではありません".into()),
+                .map(|ok| {
+                    if m.above_ground {
+                        metric_verdict_text_bool(ok)
+                    } else if ok {
+                        "参考: 1/200以内".into()
+                    } else {
+                        "参考: 1/200超過".into()
+                    }
+                })
+                .unwrap_or_else(|| "比較なし".into()),
         ],
         Ok(None) => [
-            "対象なし".into(),
+            separate_check.unwrap_or_else(|| "対象なし".into()),
             String::new(),
             String::new(),
             String::new(),
@@ -335,6 +408,16 @@ pub(crate) fn drift_cells(m: &StoryMetric) -> [String; 6] {
             String::new(),
             "比較なし".into(),
         ],
+    }
+}
+
+fn drift_target_text(target: &DriftTarget) -> String {
+    match target {
+        DriftTarget::Column(column) => format!("柱{}", column.0),
+        DriftTarget::WallEdge { wall, plate, edge } => match plate {
+            Some(plate) => format!("壁要素{} 壁版{} 端{}", wall.0, plate.0, edge + 1),
+            None => format!("壁要素{} 端{}", wall.0, edge + 1),
+        },
     }
 }
 
@@ -355,6 +438,20 @@ pub(crate) fn metric_value_text(value: &Result<f64, String>) -> String {
         Ok(value) => format!("{value:.3}"),
         Err(reason) => format!("算定不能: {}", reason.replace(',', ";").replace('\n', " ")),
     }
+}
+
+pub(crate) fn story_design_metric_text(m: &StoryMetric, value: &Result<f64, String>) -> String {
+    if m.above_ground {
+        metric_value_text(value)
+    } else {
+        "対象外（地階）".into()
+    }
+}
+
+pub(crate) fn reference_eccentricity_text(reference: Option<f64>) -> String {
+    reference
+        .map(|value| format!("{value:.3}"))
+        .unwrap_or_default()
 }
 
 pub(crate) fn metric_verdict_text(value: Option<bool>) -> &'static str {
@@ -428,7 +525,7 @@ pub fn build_report_csv(app: &App) -> String {
     {
         let metrics = seismic_story_metrics(app);
         if !metrics.is_empty() {
-            out.push_str("\n[層指標(二次設計)]\n階,ケース,方向,FL間高さ[mm],状態・理由,支配柱ID,柱頭位置[mm],層間変位[mm],層間変形角,設定比較分母,設定値との参考比較,剛性率Rs,Rs判定,偏心率Re,Re判定,Fes\n");
+            out.push_str("\n[層指標(二次設計)]\n階,ケース,方向,FL間高さ[mm],状態・理由,支配部材・端,上端位置[mm],層間変位[mm],層間変形角,1/200との比較,剛性率Rs,Rs判定,偏心率Re,Re判定,偏心率Re（参考・直交外力ゼロ）,Fes\n");
             for m in &metrics {
                 let [state, id, pos, delta, angle, comparison] = drift_cells(m);
                 out.push_str(&format!(
@@ -441,16 +538,16 @@ pub fn build_report_csv(app: &App) -> String {
                     csv_cell(&pos),
                     delta,
                     angle,
-                    m.drift_limit_denom,
                     csv_cell(&comparison),
-                    metric_value_text(&m.rs),
+                    story_design_metric_text(m, &m.rs),
                     metric_verdict_text(m.rs_ok),
-                    metric_value_text(&m.re),
+                    story_design_metric_text(m, &m.re),
                     metric_verdict_text(m.re_ok),
-                    metric_value_text(&m.fes)
+                    reference_eccentricity_text(m.re_reference),
+                    story_design_metric_text(m, &m.fes)
                 ));
             }
-            for m in &metrics {
+            for m in metrics.iter().filter(|m| m.above_ground) {
                 if let Err(reason) = &m.fes {
                     out.push_str(&format!(
                         "必要保有水平耐力・合否,算定不能,{}\n",
@@ -540,7 +637,7 @@ pub fn build_report_csv(app: &App) -> String {
     }
 
     {
-        let ctx = metrics_ctx_from_results(&app.core.model, app.core.scoped.results.as_ref());
+        let ctx = metrics_ctx_from_results(app.core.scoped.results.as_ref());
         if let (Some(rx), Some(ry)) = (ctx.seismic_x, ctx.seismic_y) {
             let cfg = sepika_solver::statics::analysis::SeismicCfg {
                 dir: SeismicDir::X,
@@ -855,7 +952,7 @@ pub fn build_report_csv(app: &App) -> String {
             out.push_str("集計不能,目的別採用runの生成入力が現在モデルと不一致\n");
             continue;
         }
-        for (label, value) in holding_evaluation_rows(&input.run) {
+        for (label, value) in holding_evaluation_rows(model, &input.run) {
             out.push_str(&format!("{},{}\n", csv_cell(&label), csv_cell(&value)));
         }
     }
@@ -902,7 +999,7 @@ fn push_pushover_report(
     out.push_str(&format!(
         "\n[壁単体 確定step応答{case_suffix}]\n項目,値または未記録理由\n"
     ));
-    for (label, value) in wall_response_rows(po) {
+    for (label, value) in wall_response_rows(model, po) {
         out.push_str(&format!("{},{}\n", csv_cell(&label), csv_cell(&value)));
     }
     let layers = model.layers();
@@ -1330,10 +1427,11 @@ pub(crate) fn member_shear_rows(
 }
 
 pub(crate) fn wall_response_rows(
+    model: &Model,
     po: &sepika_solver::nonlinear::pushover::PushoverResult,
 ) -> Vec<(String, String)> {
     use sepika_solver::nonlinear::pushover::wall_response::WallUnavailableReason;
-    let mut rows = holding_evaluation_rows(po);
+    let mut rows = holding_evaluation_rows(model, po);
     let Some(records) = &po.wall_history else {
         return vec![(
             "壁応答".into(),
@@ -1447,10 +1545,17 @@ pub(crate) fn wall_response_rows(
 }
 
 fn holding_evaluation_rows(
+    model: &Model,
     po: &sepika_solver::nonlinear::pushover::PushoverResult,
 ) -> Vec<(String, String)> {
     use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
     let mut rows = vec![("増分解析終了理由".into(), format!("{:?}", po.termination))];
+    let above_ground_indices: Vec<_> = model
+        .layers()
+        .iter()
+        .filter(|layer| is_above_ground(layer))
+        .map(|layer| layer.index)
+        .collect();
     for (purpose, point, label) in [
         (EvaluationPurpose::Ds, &po.ds_evaluation, "Ds判定"),
         (
@@ -1478,7 +1583,7 @@ fn holding_evaluation_rows(
             format!("{label} 群耐力重み[N]"),
             format!("{:?}", point.member_capacities_n),
         ));
-        match po.evaluate_stories(point, purpose) {
+        match po.evaluate_stories_in_layers(point, purpose, &above_ground_indices) {
             Ok(stories) => {
                 for s in stories {
                     rows.push((format!("{label} 層{} 符号付き層切断面力[N]", s.layer+1), format!("Qu={} Wall={} Brace={} Frame={} βu={} 上層外力={} 基準外力={} 上側支持抵抗={} 残差={} 許容差={}", s.qu_n, s.wall_n, s.brace_n, s.frame_n, s.beta_u, s.external_n, s.reference_n, s.support_n, s.residual_n, s.tolerance_n)));
@@ -1736,10 +1841,12 @@ mod tests {
     }
 
     #[test]
-    fn metrics_810_selected_long_term_unknown_or_mismatched_never_falls_back() {
+    fn story_metrics_use_ai_loads_independently_of_a_saved_gravity_result() {
         use crate::app::ResultInputKey;
         for unknown in [false, true] {
             let mut app = metrics_810_app(true);
+            let expected = seismic_story_metrics(&app).remove(0);
+            assert!(expected.re.is_ok());
             let results = app.core.scoped.results.as_mut().unwrap();
             let name = results.combos[0].0.clone();
             assert!(sepika_core::load_combo::is_gravity_combination(
@@ -1761,16 +1868,8 @@ mod tests {
             let m = seismic_story_metrics(&app).remove(0);
             assert_eq!(m.rs, Ok(1.0));
             assert!(m.drift.is_ok());
-            assert_eq!(m.re_ok, None);
-            let reason = m.re.as_ref().unwrap_err();
-            assert!(reason.contains(&name), "{reason}");
-            assert!(reason.contains(if unknown {
-                "入力識別情報"
-            } else {
-                "一致しません"
-            }));
-            assert!(m.fes.is_err());
-            assert!(build_report_csv(&app).contains(reason));
+            assert_eq!(m.re, expected.re);
+            assert_eq!(m.fes, expected.fes);
         }
     }
 
@@ -1784,7 +1883,6 @@ mod tests {
                 .push(("無関係な組合せ".into(), results.statics[0].1.clone()));
             app.core.analysis_cfg.push_steps += 1;
             app.core.analysis_cfg.push_max_disp += 1.0;
-            app.core.model.stress_cfg.drift_limit_denom = 120.0;
             for dir in [SeismicDir::X, SeismicDir::Y] {
                 app.core.analysis_cfg.seismic_dir = dir;
                 let m = seismic_story_metrics(&app).remove(0);
@@ -1848,6 +1946,7 @@ mod tests {
                 story_shears: None,
                 story_rigidity: Vec::new(),
                 wall_shares: Vec::new(),
+                parallel_seismic: None,
                 disp: vec![[0.0; 6]; 4],
                 member_forces: vec![],
                 panel_moments: vec![],
@@ -1869,17 +1968,53 @@ mod tests {
                 response.disp[3][d] = sign * 10.0;
                 let m = drift_result(&model, dir, &response);
                 let v = m.drift.unwrap().unwrap();
-                assert_eq!(v.column.elem.0, 0);
-                assert_eq!(v.column.pos, [0.0, 0.0]);
-                assert_eq!(v.column.drift, 18.0);
+                assert_eq!(
+                    v.member.target,
+                    DriftTarget::Column(sepika_core::ids::ElemId(0))
+                );
+                assert_eq!(v.member.pos, [0.0, 0.0]);
+                assert_eq!(v.member.drift, 18.0);
                 assert_eq!(v.height_mm, 3000.0);
                 assert_eq!(v.angle, 0.006);
+                assert_eq!(m.drift_ok, Some(false));
+                response.disp[2][d] = sign * 15.0;
+                assert_eq!(drift_result(&model, dir, &response).drift_ok, Some(true));
                 response.disp[2][d] = sign * 20.0;
                 response.disp[3][d] = sign * 18.0;
                 let v = drift_result(&model, dir, &response).drift.unwrap().unwrap();
-                assert_eq!(v.column.elem.0, 0);
+                assert_eq!(
+                    v.member.target,
+                    DriftTarget::Column(sepika_core::ids::ElemId(0))
+                );
                 assert_eq!(v.angle, 1.0 / 150.0);
             }
+        }
+    }
+
+    #[test]
+    fn incomplete_wall_drift_keeps_known_exceedance_and_withholds_clear_result() {
+        use sepika_core::ids::ElemId;
+        use sepika_core::model::ElementKind;
+
+        let (mut model, mut response) = drift_fixture();
+        let mut wall = model.elements[0].clone();
+        wall.id = ElemId(3);
+        wall.kind = ElementKind::Wall;
+        wall.section = None;
+        model.elements.push(wall);
+        for (drift, comparison, verdict) in [(15.0, "比較なし", None), (18.0, "NG", Some(false))]
+        {
+            response.disp[2][0] = drift;
+            let metric = drift_result(&model, SeismicDir::X, &response);
+            let [state, target, _, delta, _, comparison_text] = drift_cells(&metric);
+            assert!(
+                state.contains("別途照査") && state.contains("壁要素3"),
+                "{state}"
+            );
+            assert_eq!(target, "柱0");
+            assert_eq!(delta, format!("{drift:.3}"));
+            assert_eq!(comparison_text, comparison);
+            assert_eq!(metric.drift_ok, verdict);
         }
     }
 
@@ -1916,9 +2051,9 @@ mod tests {
                 .drift
                 .unwrap()
                 .unwrap();
-            assert_eq!(v.column.elem, ElemId(3));
-            assert_eq!(v.column.pos, [1000.0, 0.0]);
-            assert_eq!(v.column.drift, 18.0);
+            assert_eq!(v.member.target, DriftTarget::Column(ElemId(3)));
+            assert_eq!(v.member.pos, [1000.0, 0.0]);
+            assert_eq!(v.member.drift, 18.0);
             assert_eq!(v.height_mm, 3500.0);
             assert_eq!(v.angle, 18.0 / 3500.0);
         }
@@ -1968,12 +2103,17 @@ mod tests {
                 let a = response.disp[2][0].abs();
                 let b = response.disp[3][0].abs();
                 let (expected_id, expected_drift) = if a > b { (3, a) } else { (1, b) };
-                assert_eq!(value.column.elem, ElemId(expected_id));
-                assert_eq!(value.column.drift, expected_drift);
+                assert_eq!(
+                    value.member.target,
+                    DriftTarget::Column(ElemId(expected_id))
+                );
+                assert_eq!(value.member.drift, expected_drift);
                 assert!(expected_drift > 0.0);
                 assert_eq!(value.angle, expected_drift / 3500.0);
                 assert!(metric.drift_ok.is_some());
-                assert!(csv.contains(&format!("地震静的,X,3500.000,\"算定済み\",{expected_id},")));
+                assert!(csv.contains(&format!(
+                    "地震静的,X,3500.000,\"算定済み\",柱{expected_id},"
+                )));
             } else {
                 let reason = metric.drift.as_ref().unwrap_err();
                 let boundary = if split_mm == 2999.5 {
@@ -1992,32 +2132,8 @@ mod tests {
                 );
                 assert_eq!(comparison, "比較なし");
                 assert!(csv.contains(&format!(
-                    "地震静的,X,3500.000,\"{reason}\",,\"\",,,200,\"比較なし\","
+                    "地震静的,X,3500.000,\"{reason}\",,\"\",,,\"比較なし\","
                 )));
-            }
-            for dir in [SeismicDir::X, SeismicDir::Y] {
-                app.core.analysis_cfg.seismic_dir = dir;
-                let metric = seismic_story_metrics(&app).remove(0);
-                assert_eq!(metric.rs, Ok(1.0));
-                if split_mm == 1500.0 {
-                    assert!(metric.re.unwrap().is_finite());
-                    assert!(metric.fes.unwrap().is_finite());
-                } else {
-                    let reason = metric.re.unwrap_err();
-                    let boundary = if split_mm == 2999.5 {
-                        "上階SLの柱3"
-                    } else {
-                        "下階SLの柱0"
-                    };
-                    assert!(reason.contains(boundary), "{reason}");
-                    assert_eq!(metric.re_ok, None);
-                    assert_eq!(metric.fes, Err(reason.clone()));
-                    let csv = build_report_csv(&app);
-                    assert!(
-                        csv.contains(&format!("算定不能: {reason},判定なし,算定不能: {reason}"))
-                    );
-                    assert!(csv.contains(&format!("必要保有水平耐力・合否,算定不能,{reason}")));
-                }
             }
         }
     }
@@ -2046,101 +2162,13 @@ mod tests {
             .drift
             .unwrap()
             .unwrap();
-        assert_eq!(v.column.elem, ElemId(0));
-        assert_eq!(v.column.drift, 18.0);
+        assert_eq!(v.member.target, DriftTarget::Column(ElemId(0)));
+        assert_eq!(v.member.drift, 18.0);
         assert_eq!(v.angle, 0.006);
     }
 
-    fn set_column_responses(model: &Model, result: &mut StaticOnce, axis: usize) {
-        use sepika_core::ids::ElemId;
-        use sepika_element::frame::beam::MemberForces;
-
-        let ids = [0, 1, 3, 4, 5].map(ElemId);
-        let mut local = [0.0; 6];
-        local[axis + 1] = 1_000.0;
-        result.member_forces = ids
-            .into_iter()
-            .map(|id| {
-                (
-                    id,
-                    MemberForces {
-                        at: vec![(0.0, local)],
-                    },
-                )
-            })
-            .collect();
-        let mut lower = [0.0; 2];
-        lower[axis] = 1_000.0;
-        let upper = lower.map(|value| -value);
-        result.column_end_horizontal_forces = ids
-            .into_iter()
-            .map(|id| {
-                let element = model.element(id).unwrap();
-                let zi = model.nodes[element.nodes[0].index()].coord[2];
-                let zj = model.nodes[element.nodes[1].index()].coord[2];
-                let ends = if zi < zj {
-                    [lower, upper]
-                } else {
-                    [upper, lower]
-                };
-                (id, Ok(ends))
-            })
-            .collect();
-    }
-
     #[test]
-    fn torsional_cancellation_holds_eccentricity_and_shape_factor_for_the_layer() {
-        use sepika_core::dof::Dof;
-        use sepika_core::ids::{ElemId, NodeId, StoryId};
-        use sepika_core::model::Constraint;
-
-        let (mut model, response) = drift_fixture();
-        for node in &mut model.nodes[..2] {
-            node.story = Some(StoryId(0));
-        }
-        for node in &mut model.nodes[2..] {
-            node.story = Some(StoryId(1));
-        }
-        model.constraints.push(Constraint::rigid_diaphragm(
-            StoryId(1),
-            NodeId(2),
-            vec![NodeId(3)],
-        ));
-        let mut x = response.clone();
-        x.disp[2][Dof::Ux as usize] = 1.0;
-        x.disp[3][Dof::Ux as usize] = 1.0;
-        x.column_end_horizontal_forces = vec![
-            (ElemId(0), Ok([[-100.0, 0.0], [100.0, 0.0]])),
-            (ElemId(1), Ok([[-100.0, 0.0], [100.0, 0.0]])),
-        ];
-        let mut y = response;
-        y.disp[2][Dof::Uy as usize] = 0.01;
-        y.disp[2][Dof::Rz as usize] = 0.00033;
-        y.disp[3][Dof::Uy as usize] = 1.99;
-        y.disp[3][Dof::Rz as usize] = 0.00033;
-        y.column_end_horizontal_forces = vec![
-            (ElemId(0), Ok([[0.0, -10.0], [0.0, 10.0]])),
-            (ElemId(1), Ok([[0.0, -100.0], [0.0, 100.0]])),
-        ];
-        let ctx = StoryMetricsCtx {
-            seismic_x: Some(&x),
-            seismic_y: Some(&y),
-            ..Default::default()
-        };
-        for dir in [SeismicDir::X, SeismicDir::Y] {
-            let metric = compute_story_metrics_with(&model, dir, &ctx).remove(0);
-            assert_eq!(metric.rs.unwrap(), 1.0);
-            let reason = metric.re.unwrap_err();
-            for expected in ["1F", "階1", "Y方向", "柱0", "ねじれ", "相殺"] {
-                assert!(reason.contains(expected), "{reason}");
-            }
-            assert_eq!(metric.re_ok, None);
-            assert_eq!(metric.fes, Err(reason));
-        }
-    }
-
-    #[test]
-    fn reevaluation_holds_re_and_fes_when_an_sl_to_sl_column_cannot_be_traced() {
+    fn drift_stops_at_an_interior_branch_without_excluding_other_columns() {
         use sepika_core::ids::{ElemId, NodeId, StoryId};
         use sepika_core::model::ElementKind;
 
@@ -2176,7 +2204,6 @@ mod tests {
             for (node, value) in [(2, 18.0), (3, 10.0), (7, 10.0)] {
                 result.disp[node][axis] = value;
             }
-            set_column_responses(&model, &mut result, axis);
             result
         });
         let ctx = StoryMetricsCtx {
@@ -2189,15 +2216,8 @@ mod tests {
         let kind = ElementKind::Beam;
         model.elements[3].kind = kind;
         let evaluated = metric(&model);
-        let reason = evaluated.re.unwrap_err();
-        assert!(
-            reason.contains("柱0") && reason.contains("中間節点の高さが順に下がらず"),
-            "{reason}"
-        );
-        assert_eq!(evaluated.re_ok, None);
-        assert_eq!(evaluated.fes.unwrap_err(), reason);
         let drift = evaluated.drift.unwrap().unwrap();
-        assert_eq!(drift.column.elem, ElemId(0));
+        assert_eq!(drift.member.target, DriftTarget::Column(ElemId(0)));
         assert_eq!(drift.angle, 18.0 / 3000.0);
 
         model.elements[4].nodes = [NodeId(4), NodeId(0)].into_iter().collect();
@@ -2206,27 +2226,14 @@ mod tests {
             let kind = ElementKind::Beam;
             model.elements[3].kind = kind;
             let evaluated = metric(&model);
-            let reason = evaluated.re.unwrap_err();
-            assert!(
-                reason.contains("柱0") && reason.contains("中間節点で分岐"),
-                "{branch_height_mm}: {reason}"
-            );
-            assert_eq!(evaluated.re_ok, None);
-            assert_eq!(evaluated.fes.unwrap_err(), reason);
             let drift = evaluated.drift.unwrap().unwrap();
-            assert_ne!(drift.column.elem, ElemId(0));
+            assert_ne!(drift.member.target, DriftTarget::Column(ElemId(0)));
             assert_eq!(drift.angle, 10.0 / 3000.0);
         }
-
-        model.nodes[5].coord[2] = -1000.0;
-        model.elements.retain(|elem| elem.id != ElemId(4));
-        let disconnected = metric(&model);
-        assert!(disconnected.re.unwrap().is_finite());
-        assert!(disconnected.fes.unwrap().is_finite());
     }
 
     #[test]
-    fn layer_metrics_keep_eccentricity_separate_from_drift_when_a_top_branch_is_excluded() {
+    fn story_drift_excludes_a_top_branch_outside_its_layer() {
         use sepika_core::ids::{ElemId, NodeId, StoryId};
         use sepika_core::model::Story;
 
@@ -2275,7 +2282,6 @@ mod tests {
             ] {
                 result.disp[node][axis] = value;
             }
-            set_column_responses(&model, &mut result, axis);
             result
         });
         let ctx = StoryMetricsCtx {
@@ -2288,39 +2294,22 @@ mod tests {
                 .pop()
                 .unwrap()
         };
-        let complete = metric(&model);
-        let expected_re = complete.re.unwrap();
-        let expected_fes = complete.fes.unwrap();
         let mut excluded_branch = model.elements[0].clone();
         excluded_branch.id = ElemId(6);
         model.elements.push(excluded_branch);
         for branch_end in [4, 8] {
             model.elements[6].nodes = [NodeId(2), NodeId(branch_end)].into_iter().collect();
             let evaluated = metric(&model);
-            assert_eq!(evaluated.re.unwrap(), expected_re);
-            assert_eq!(evaluated.fes.unwrap(), expected_fes);
             assert_eq!(evaluated.drift.unwrap().unwrap().angle, 6.0 / 3000.0);
         }
     }
 
     #[test]
-    fn drift_490_zero_absent_missing_nonfinite_and_bad_setting_are_distinct() {
+    fn drift_490_zero_absent_missing_and_nonfinite_are_distinct() {
         let (mut model, mut response) = drift_fixture();
         let zero = drift_result(&model, SeismicDir::X, &response);
         assert_eq!(zero.drift.as_ref().unwrap().as_ref().unwrap().angle, 0.0);
         assert_eq!(zero.drift_ok, Some(true));
-        for value in [
-            0.0,
-            -120.0,
-            f64::NAN,
-            f64::INFINITY,
-            f64::MIN_POSITIVE / 100.0,
-        ] {
-            model.stress_cfg.drift_limit_denom = value;
-            let m = drift_result(&model, SeismicDir::X, &response);
-            assert_eq!(m.drift_ok, None);
-            assert!(drift_cells(&m)[5].contains("比較なし"));
-        }
         response.disp.truncate(3);
         let m = drift_result(&model, SeismicDir::X, &response);
         assert!(m.drift.unwrap_err().contains("節点3"));
@@ -2336,38 +2325,6 @@ mod tests {
         let m = compute_story_metrics_with(&model, SeismicDir::Y, &StoryMetricsCtx::default())
             .remove(0);
         assert!(m.drift.unwrap_err().contains("未計算"));
-    }
-
-    #[test]
-    fn drift_490_reference_setting_changes_only_comparison_of_current_results() {
-        let mut app = App::default();
-        app.load_model(crate::sample::portal_frame());
-        app.generate_stories_action();
-        app.run_seismic(SeismicDir::X);
-        app.core.analysis_cfg.seismic_dir = SeismicDir::X;
-        let response = &mut app.core.scoped.results.as_mut().unwrap().statics[0].1;
-        response.disp[2][0] = 18.0;
-        response.disp[3][0] = 10.0;
-        app.run_design_check();
-        assert!(app.current_design_results().is_some());
-        let before_results = rmp_serde::to_vec_named(&app.core.scoped.results).unwrap();
-        let before = seismic_story_metrics(&app).remove(0);
-        assert_eq!(before.drift_ok, Some(false));
-        let angle = before.drift.unwrap().unwrap().angle;
-        app.core.model.stress_cfg.drift_limit_denom = 120.0;
-        let after = seismic_story_metrics(&app).remove(0);
-        assert_eq!(after.drift.as_ref().unwrap().as_ref().unwrap().angle, angle);
-        assert_eq!(after.drift_ok, Some(true));
-        assert!(app.current_design_results().is_some());
-        assert_eq!(
-            rmp_serde::to_vec_named(&app.core.scoped.results).unwrap(),
-            before_results
-        );
-        app.core.model.stress_cfg.drift_limit_denom = f64::NAN;
-        let invalid = seismic_story_metrics(&app).remove(0);
-        assert_eq!(invalid.drift.unwrap().unwrap().angle, angle);
-        assert_eq!(invalid.drift_ok, None);
-        assert!(app.current_design_results().is_some());
     }
 
     #[test]
@@ -2402,7 +2359,7 @@ mod tests {
                 .unwrap()
                 .as_ref()
                 .unwrap()
-                .column
+                .member
                 .drift,
             18.0
         );
@@ -2427,7 +2384,7 @@ mod tests {
     }
 
     #[test]
-    fn fes_718_missing_height_displacement_and_direction_are_unavailable() {
+    fn story_metric_dependencies_separate_ordinary_and_parallel_displacements() {
         let mut app = App::default();
         app.load_model(crate::sample::portal_frame());
         app.generate_stories_action();
@@ -2435,7 +2392,7 @@ mod tests {
         app.run_seismic(SeismicDir::Y);
         assert!(app.core.scoped.last_error.is_none());
         let results = app.core.scoped.results.as_ref().unwrap();
-        let ctx = metrics_ctx_from_results(&app.core.model, Some(results));
+        let ctx = metrics_ctx_from_results(Some(results));
         let normal = compute_story_metrics_with(&app.core.model, SeismicDir::X, &ctx);
         assert_eq!(normal[0].rs, Ok(1.0));
         assert_eq!(normal[0].re, Ok(0.0));
@@ -2452,7 +2409,20 @@ mod tests {
             seismic_x: Some(&missing),
             ..ctx.clone()
         };
+        let ordinary_missing =
+            compute_story_metrics_with(&app.core.model, SeismicDir::X, &missing_ctx);
+        assert!(ordinary_missing[0].drift.is_err());
+        assert_eq!(ordinary_missing[0].rs, normal[0].rs);
+        assert_eq!(ordinary_missing[0].re, normal[0].re);
+
+        let mut missing = ctx.seismic_x.unwrap().clone();
+        missing.parallel_seismic = None;
+        let missing_ctx = StoryMetricsCtx {
+            seismic_x: Some(&missing),
+            ..ctx.clone()
+        };
         let invalid = compute_story_metrics_with(&app.core.model, SeismicDir::X, &missing_ctx);
+        assert!(invalid[0].drift.is_ok());
         assert!(invalid[0].rs.is_err());
         assert!(invalid[0].re.is_err());
         assert_eq!(invalid[0].rs_ok, None);
@@ -2478,7 +2448,7 @@ mod tests {
             app.core.scoped.last_error
         );
 
-        let ctx = metrics_ctx_from_results(&app.core.model, app.core.scoped.results.as_ref());
+        let ctx = metrics_ctx_from_results(app.core.scoped.results.as_ref());
         let metrics = compute_story_metrics_with(&app.core.model, SeismicDir::X, &ctx);
         assert_eq!(metrics.len(), 1);
         assert!(
@@ -2488,7 +2458,7 @@ mod tests {
                 .unwrap()
                 .as_ref()
                 .unwrap()
-                .column
+                .member
                 .drift
                 > 0.0
         );
@@ -2559,31 +2529,6 @@ mod tests {
         assert!(csv.contains("[未設定の割当領域]"), "{csv}");
         assert!(csv.contains("床板 未設定件数,1"), "{csv}");
         assert!(csv.contains("床板 対象ID,R0"), "{csv}");
-    }
-
-    #[test]
-    fn test_drift_limit_denom_relaxation() {
-        let mut app = App::default();
-        app.load_model(crate::sample::portal_frame());
-        app.generate_stories_action();
-        app.core.model.stress_cfg.drift_limit_denom = 120.0;
-        app.run_seismic(SeismicDir::X);
-        assert!(
-            app.core.scoped.last_error.is_none(),
-            "{:?}",
-            app.core.scoped.last_error
-        );
-
-        let ctx = metrics_ctx_from_results(&app.core.model, app.core.scoped.results.as_ref());
-        let metrics = compute_story_metrics_with(&app.core.model, SeismicDir::X, &ctx);
-        assert_eq!(metrics[0].drift_limit_denom, 120.0);
-        assert_eq!(
-            metrics[0].drift_ok,
-            Some(metrics[0].drift.as_ref().unwrap().as_ref().unwrap().angle <= 1.0 / 120.0)
-        );
-        let csv = build_report_csv(&app);
-        assert!(csv.contains("設定値との参考比較"));
-        assert!(csv.contains(",120,"));
     }
 
     #[test]

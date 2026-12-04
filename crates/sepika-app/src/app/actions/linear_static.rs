@@ -483,7 +483,8 @@ impl App {
         let ids: Vec<LoadCaseId> = case_keys.iter().map(|(id, _)| *id).collect();
         let mut batch = analysis.linear_static_with_combinations(&ids, &combos);
         let mut story_rigidity = None;
-        for ((_, key), result) in case_keys.iter().zip(&mut batch.cases) {
+        let mut seismic_results = Vec::new();
+        for ((id, key), result) in case_keys.iter().zip(&mut batch.cases) {
             if let (StaticCaseKey::Seismic(_), Ok(result)) = (key, result) {
                 result.story_rigidity = story_rigidity
                     .get_or_insert_with(|| {
@@ -492,8 +493,15 @@ impl App {
                         )
                     })
                     .clone();
+                if let Some(case) = model.load_case(*id) {
+                    seismic_results.push((case, result));
+                }
             }
         }
+        sepika_job::parallel_seismic::add_parallel_seismic_responses(
+            &model,
+            seismic_results.into_iter(),
+        );
         let case_name = |id: LoadCaseId| {
             model
                 .load_cases
@@ -895,11 +903,11 @@ impl App {
 
     fn check_seismic_period_for_synced_case(&self, id: LoadCaseId) -> Result<(), String> {
         if self.core.analysis_cfg.ai_mode == AiMode::SemiPrecise
-            && self.core.model.load_case(id).is_some_and(|case| {
-                case.nodal
-                    .iter()
-                    .any(|load| load.source == sepika_core::model::LoadSource::Auto)
-            })
+            && self
+                .core
+                .model
+                .load_case(id)
+                .is_some_and(|case| case.nodal.iter().any(|load| load.source.is_seismic_auto()))
         {
             self.design_seismic_period()?;
         }
@@ -1400,6 +1408,7 @@ mod workspace_result_tests {
             story_shears: None,
             story_rigidity: Vec::new(),
             wall_shares: Vec::new(),
+            parallel_seismic: None,
             disp: vec![[value; 6]; 4],
             member_forces: Vec::new(),
             panel_moments: Vec::new(),

@@ -3,8 +3,13 @@
 //! 略算周期・鉄骨造比、階水平力の剛床への分配（多剛床・副剛床の Ci 直接入力）、
 //! Ai 分布による層せん断力から節点水平力の荷重ケースを構築する。
 
-use sepika_core::ids::{LoadCaseId, NodeId};
-use sepika_core::model::{DiaphragmRef, Layer, Model, Node, Story, StoryLevelKind, StoryStructure};
+use std::collections::{HashMap, HashSet};
+
+use sepika_core::ids::{LoadCaseId, NodeId, StoryId};
+use sepika_core::model::{
+    standard_seismic_case_axis, DiaphragmRef, Layer, LoadCase, LoadCaseKind, LoadSource, Model,
+    NodalLoad, Node, Story, StoryLevelKind, StoryStructure,
+};
 use sepika_math::solver::SolveError;
 
 use super::config::{AiMode, SeismicCfg, SeismicDir};
@@ -23,6 +28,163 @@ pub fn validate_standard_seismic_diaphragms(model: &Model) -> Result<(), SolveEr
         ));
     }
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeismicForceResultant {
+    pub total_force_kn: f64,
+    pub signed_moment_kn_m: f64,
+    pub transverse_coordinate_m: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SeismicLayerResultant {
+    /// 層の上端床。
+    pub story_id: StoryId,
+    pub resultant: Result<SeismicForceResultant, String>,
+}
+
+/// 生成済みの標準 EX/EY の合力を下層から順に返す。座標は EX が Y、EY が X `[m]`。
+/// 階の確定帰属を持たない荷重や不足した載荷先があれば、影響する層を未算定とする。
+pub fn seismic_layer_resultants(model: &Model, case: &LoadCase) -> Vec<SeismicLayerResultant> {
+    let axis = standard_seismic_case_axis(&case.name)
+        .ok_or_else(|| "標準 EX/EY の荷重ケースではありません。".to_string());
+    let axis = axis.and_then(|axis| {
+        if case.kind != LoadCaseKind::Seismic || !case.member.is_empty() {
+            return Err("標準 EX/EY の節点水平力を確認できません。".into());
+        }
+        validate_standard_seismic_diaphragms(model).map_err(|error| error.to_string())?;
+        Ok(axis)
+    });
+    collect_seismic_layer_resultants(model, &case.nodal, axis)
+}
+
+fn collect_seismic_layer_resultants(
+    model: &Model,
+    loads: &[NodalLoad],
+    axis: Result<usize, String>,
+) -> Vec<SeismicLayerResultant> {
+    let layers = model.layers();
+    let unknown_floor = |reason: String| {
+        layers
+            .iter()
+            .map(|layer| SeismicLayerResultant {
+                story_id: layer.top,
+                resultant: Err(reason.clone()),
+            })
+            .collect()
+    };
+    let axis = match axis {
+        Ok(axis) => axis,
+        Err(reason) => return unknown_floor(reason),
+    };
+    let mut by_floor: HashMap<_, Vec<_>> = layers.iter().map(|l| (l.top, Vec::new())).collect();
+    for load in loads {
+        let LoadSource::SeismicAi(story) = load.source else {
+            return unknown_floor("Ai 地震力の載荷階を確認できません。再生成してください。".into());
+        };
+        let Some(floor_loads) = by_floor.get_mut(&story) else {
+            return unknown_floor(format!("Ai 地震力の載荷階 {} が存在しません。", story.0));
+        };
+        floor_loads.push(load);
+    }
+
+    let moment_sign = if axis == 0 { -1.0 } else { 1.0 };
+    let mut cumulative = Ok((0.0, 0.0));
+    let mut resultants = Vec::with_capacity(layers.len());
+    for layer in layers.iter().rev() {
+        cumulative = cumulative.and_then(|(force, moment)| {
+            let story = model
+                .stories
+                .get(layer.top.index())
+                .filter(|story| story.id == layer.top)
+                .ok_or_else(|| format!("載荷階 {} の参照が不正です。", layer.top.0))?;
+            let (floor_force, floor_moment) = seismic_floor_force_and_moment(
+                model,
+                story,
+                &by_floor[&layer.top],
+                axis,
+                moment_sign,
+            )
+            .map_err(|reason| format!("{}: {reason}", story.name))?;
+            Ok((force + floor_force, moment + floor_moment))
+        });
+        let resultant = cumulative
+            .clone()
+            .and_then(|(total_force_kn, signed_moment_kn_m)| {
+                let transverse_coordinate_m = moment_sign * signed_moment_kn_m / total_force_kn;
+                if total_force_kn == 0.0 {
+                    return Err("累積 Ai 地震水平力が 0 のため合力位置を求められません。".into());
+                }
+                if !total_force_kn.is_finite() || !transverse_coordinate_m.is_finite() {
+                    return Err("累積 Ai 地震水平力またはモーメントが非有限です。".into());
+                }
+                Ok(SeismicForceResultant {
+                    total_force_kn,
+                    signed_moment_kn_m,
+                    transverse_coordinate_m,
+                })
+            });
+        resultants.push(SeismicLayerResultant {
+            story_id: layer.top,
+            resultant,
+        });
+    }
+    resultants.reverse();
+    resultants
+}
+
+fn seismic_floor_force_and_moment(
+    model: &Model,
+    story: &Story,
+    loads: &[&NodalLoad],
+    axis: usize,
+    moment_sign: f64,
+) -> Result<(f64, f64), String> {
+    let mut destinations: HashMap<_, _> = distribute_seismic_forces(model, story, 1.0)
+        .into_iter()
+        .collect();
+    if loads.is_empty() {
+        return Err("Ai 地震力の載荷記録がありません。".into());
+    }
+    let mut force = 0.0;
+    let mut moment = 0.0;
+    for load in loads {
+        if destinations.remove(&load.node).is_none() {
+            return Err(format!(
+                "Ai 地震力の載荷先 {} が不一致または重複しています。",
+                load.node.0
+            ));
+        }
+        let coordinate_m = model
+            .nodes
+            .get(load.node.index())
+            .filter(|node| node.id == load.node)
+            .map(|node| node.coord[1 - axis] / 1000.0)
+            .filter(|coordinate| coordinate.is_finite())
+            .ok_or_else(|| format!("Ai 地震力の載荷先 {} の座標が不正です。", load.node.0))?;
+        let load_n = load.values[axis];
+        if !load_n.is_finite()
+            || load_n < 0.0
+            || load
+                .values
+                .iter()
+                .enumerate()
+                .any(|(i, &value)| i != axis && value != 0.0)
+        {
+            return Err(format!(
+                "Ai 地震力の載荷先 {} の荷重成分が不正です。",
+                load.node.0
+            ));
+        }
+        let load_kn = load_n / 1000.0;
+        force += load_kn;
+        moment += moment_sign * coordinate_m * load_kn;
+    }
+    if destinations.values().any(|fraction| *fraction > 0.0) {
+        return Err("Ai 地震力の載荷先の一部が欠けています。".into());
+    }
+    Ok((force, moment))
 }
 
 /// 建物の基部レベル（elevation の基準 0）を求める。
@@ -247,6 +409,7 @@ impl Analysis<'_> {
         validate_standard_seismic_diaphragms(self.model)?;
         let lc = self.build_seismic_load_case(cfg)?;
         self.solve_standard_seismic(cfg.dir, lc)
+            .map(|(result, _)| result)
     }
 
     /// 地震荷重ケース構築に用いる設計用固有周期 T `[s]` を算定する。
@@ -315,6 +478,16 @@ impl Analysis<'_> {
         cfg: SeismicCfg,
         t: f64,
     ) -> Result<StaticOnce, SolveError> {
+        self.seismic_static_with_period_and_case(cfg, t)
+            .map(|(result, _)| result)
+    }
+
+    /// 指定周期の標準地震静的結果と、解析に用いた自動生成荷重ケースを返す。
+    pub fn seismic_static_with_period_and_case(
+        &self,
+        cfg: SeismicCfg,
+        t: f64,
+    ) -> Result<(StaticOnce, LoadCase), SolveError> {
         validate_standard_seismic_diaphragms(self.model)?;
         let lc = self.build_seismic_load_case_with_period(cfg, t)?;
         self.solve_standard_seismic(cfg.dir, lc)
@@ -324,13 +497,13 @@ impl Analysis<'_> {
         &self,
         dir: SeismicDir,
         mut lc: sepika_core::model::LoadCase,
-    ) -> Result<StaticOnce, SolveError> {
+    ) -> Result<(StaticOnce, LoadCase), SolveError> {
         lc.name = match dir {
             SeismicDir::X => sepika_core::model::EX_CASE_NAME,
             SeismicDir::Y => sepika_core::model::EY_CASE_NAME,
         }
         .into();
-        self.solve_and_recover(&lc)
+        Ok((self.solve_and_recover(&lc)?, lc))
     }
 }
 
@@ -571,7 +744,7 @@ pub fn build_seismic_load_case_from_model(
                 story.name
             )));
         }
-        let mut destinations = std::collections::HashSet::new();
+        let mut destinations = HashSet::new();
         if story.node_ids.iter().any(|id| {
             model.nodes.get(id.index()).is_none_or(|n| n.id != *id) || !destinations.insert(*id)
         }) {
@@ -601,22 +774,44 @@ pub fn build_seismic_load_case_from_model(
             )));
         }
         for (master, share) in forces {
-            if share == 0.0 {
+            // 床の力が 0 の場合は、生成記録がない床と区別するため載荷先を保持する。
+            if share == 0.0 && resultant > 0.0 {
                 continue;
             }
             let f = [dir_vec[0] * share, dir_vec[1] * share, 0.0, 0.0, 0.0, 0.0];
-            lc.nodal
-                .push(sepika_core::model::NodalLoad::auto(master, f));
+            lc.nodal.push(NodalLoad::seismic_ai(story.id, master, f));
         }
     }
 
-    if lc.nodal.is_empty() {
+    if !lc
+        .nodal
+        .iter()
+        .any(|load| load.values[dir.horizontal_index()] > 0.0)
+    {
         return Err(SolveError::InvalidInput(
                 "地震力を作用させる剛床(ダイアフラム)が階に定義されていません。解析タブの「準備計算 実行」を行ってください。".into(),
             ));
     }
 
     Ok(lc)
+}
+
+/// 標準 EX/EY 荷重ケースと、その生成時点の層せん断力の合力位置を返す。
+pub fn build_seismic_load_case_with_resultants(
+    model: &Model,
+    cfg: SeismicCfg,
+    t: f64,
+) -> Result<(LoadCase, Vec<SeismicLayerResultant>), SolveError> {
+    validate_standard_seismic_diaphragms(model)?;
+    let mut case = build_seismic_load_case_from_model(model, cfg, t)?;
+    case.name = match cfg.dir {
+        SeismicDir::X => sepika_core::model::EX_CASE_NAME,
+        SeismicDir::Y => sepika_core::model::EY_CASE_NAME,
+    }
+    .into();
+    let resultants =
+        collect_seismic_layer_resultants(model, &case.nodal, Ok(cfg.dir.horizontal_index()));
+    Ok((case, resultants))
 }
 
 impl Analysis<'_> {

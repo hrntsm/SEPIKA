@@ -1098,9 +1098,7 @@ fn test_region_gen_wall_finds_all_four_faces() {
 #[test]
 fn wall_bay_uses_rigid_floor_rigidity_when_column_drift_partly_cancels() {
     use sepika_app::summary::seismic_story_metrics;
-    use sepika_design_jp::secondary::eccentricity_analysis::{
-        center_of_gravity_from_axial, column_horizontal_stiffnesses,
-    };
+    use sepika_design_jp::secondary::eccentricity_analysis::column_horizontal_stiffnesses;
     use sepika_element::factory::build_behavior;
 
     let mut app = unperforated_wall_bay_app();
@@ -1233,24 +1231,22 @@ fn wall_bay_uses_rigid_floor_rigidity_when_column_drift_partly_cancels() {
     assert!((kx * ux / force_n - 1.0).abs() < 1e-10);
     assert!((ky * vy / force_n - 1.0).abs() < 1e-10);
 
-    let gravity = &app
-        .core
-        .scoped
-        .results
-        .as_ref()
-        .unwrap()
-        .combos
+    let total_n = ex.nodal.iter().map(|load| load.values[0]).sum::<f64>();
+    let moment_nmm = ex
+        .nodal
         .iter()
-        .find(|(name, _)| sepika_core::load_combo::is_gravity_combination(name, model))
-        .unwrap()
-        .1;
-    let cog = center_of_gravity_from_axial(model, story, gravity)
-        .unwrap()
-        .unwrap();
-    let expected_re = (cog[1] - cor[1]).abs() * (force_n / ux / kr).sqrt();
+        .map(|load| {
+            let y_mm = model.node(load.node).unwrap().coord[1];
+            load.values[0] * y_mm
+        })
+        .sum::<f64>();
+    let expected_re = (moment_nmm / total_n - cor[1]).abs() * (force_n / ux / kr).sqrt();
     let metric = seismic_story_metrics(&app).remove(0);
     let re = metric.re.unwrap();
-    assert!((re - expected_re).abs() < 1e-10);
+    assert!(
+        (re - expected_re).abs() < 1e-10,
+        "Re={re}, expected={expected_re}"
+    );
     assert_eq!(metric.re_ok, Some(false));
     assert_eq!(metric.fes, Ok(1.5));
     println!("剛心={cor:?}, KR={kr}, Kxx={kx}, Kxy={kxy}, Kyy={ky}, X偏心率={re}");
@@ -1414,14 +1410,7 @@ fn snapshot_wall_response_and_ds_hold() {
         po.mechanism_at(ds_point, &expanded).unwrap(),
         sepika_solver::nonlinear::pushover::MechanismType::Partial
     ));
-    let metrics = sepika_app::summary::compute_story_metrics_with(
-        &app.core.model,
-        SeismicDir::X,
-        &sepika_app::summary::metrics_ctx_from_results(
-            &app.core.model,
-            app.core.scoped.results.as_ref(),
-        ),
-    );
+    let metrics = sepika_app::summary::seismic_story_metrics_for_dir(&app, SeismicDir::X);
     assert_eq!(metrics[0].fes, Ok(1.5));
     let analysis = sepika_solver::statics::analysis::Analysis::prepare(&app.core.model).unwrap();
     let t = analysis

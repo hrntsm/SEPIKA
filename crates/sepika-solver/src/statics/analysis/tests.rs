@@ -2762,6 +2762,132 @@ fn seismic_two_layer_contract_model() -> Model {
     model
 }
 
+fn seismic_two_floor_resultant_model() -> Model {
+    let mut model = seismic_two_layer_contract_model();
+    for story in &mut model.stories[1..] {
+        story.seismic_weight = Some(500_000.0);
+    }
+    for constraint in &mut model.constraints {
+        if let Constraint::RigidDiaphragm { weight, .. } = constraint {
+            *weight = Some(500_000.0);
+        }
+    }
+    model.nodes[1].coord = [3000.0, 1000.0, 6500.0];
+    model.nodes[2].coord = [5000.0, 7000.0, 1500.0];
+    model
+}
+
+fn seismic_case_for_resultant(
+    model: &Model,
+    dir: SeismicDir,
+) -> (LoadCase, Vec<SeismicLayerResultant>) {
+    let cfg = SeismicCfg {
+        dir,
+        ..SeismicCfg::default()
+    };
+    let t = 0.2 / (2.0 * (2.0_f64.sqrt() - 0.5) - 0.6);
+    build_seismic_load_case_with_resultants(model, cfg, t).unwrap()
+}
+
+#[test]
+fn seismic_resultant_sums_actual_ai_forces_at_and_above_each_floor() {
+    let model = seismic_two_floor_resultant_model();
+    for (dir, values) in [
+        (SeismicDir::X, [(200.0, -920.0, 4.6), (120.0, -840.0, 7.0)]),
+        (SeismicDir::Y, [(200.0, 840.0, 4.2), (120.0, 600.0, 5.0)]),
+    ] {
+        let (mut case, generated) = seismic_case_for_resultant(&model, dir);
+        assert_eq!(seismic_layer_resultants(&model, &case), generated);
+        let loads = std::mem::take(&mut case.nodal);
+        case.replace_auto_loads(loads, Vec::new());
+        assert_eq!(seismic_layer_resultants(&model, &case), generated);
+        let reloaded: LoadCase = bincode::deserialize(&bincode::serialize(&case).unwrap()).unwrap();
+        assert_eq!(seismic_layer_resultants(&model, &reloaded), generated);
+        assert_eq!(generated.len(), 2);
+        for (i, (row, (force, moment, coord))) in generated.into_iter().zip(values).enumerate() {
+            assert_eq!(row.story_id, StoryId((i + 1) as u32));
+            let row = row.resultant.unwrap();
+            assert!((row.total_force_kn - force).abs() < 1e-10);
+            assert!((row.signed_moment_kn_m - moment).abs() < 1e-10);
+            assert!((row.transverse_coordinate_m - coord).abs() < 1e-10);
+        }
+    }
+}
+
+#[test]
+fn seismic_resultant_requires_every_loaded_destination_in_each_contributing_floor() {
+    let mut model = seismic_two_floor_resultant_model();
+    model.nodes[1].coord[1] = -2000.0;
+    let mut node = model.nodes[1].clone();
+    node.id = NodeId(3);
+    node.coord[1] = 2000.0;
+    model.nodes.push(node);
+    let Constraint::RigidDiaphragm { weight, .. } = &mut model.constraints[0] else {
+        unreachable!();
+    };
+    *weight = Some(125_000.0);
+    model.constraints.push(Constraint::RigidDiaphragm {
+        story: StoryId(1),
+        master: NodeId(3),
+        slaves: Vec::new(),
+        weight: Some(375_000.0),
+        ci_override: None,
+    });
+    let (mut case, generated) = seismic_case_for_resultant(&model, SeismicDir::X);
+    let lower = generated[0].resultant.as_ref().unwrap();
+    assert!((lower.transverse_coordinate_m - 4.6).abs() < 1e-10);
+
+    case.nodal.retain(|load| load.node != NodeId(3));
+    let resultants = seismic_layer_resultants(&model, &case);
+    assert!(resultants[0]
+        .resultant
+        .as_ref()
+        .unwrap_err()
+        .contains("一部が欠け"));
+    assert_eq!(resultants[1], generated[1]);
+
+    case.nodal.retain(|load| load.node != NodeId(2));
+    let resultants = seismic_layer_resultants(&model, &case);
+    assert!(resultants.iter().all(|row| row
+        .resultant
+        .as_ref()
+        .unwrap_err()
+        .contains("載荷記録がありません")));
+}
+
+#[test]
+fn seismic_resultant_does_not_replace_invalid_coordinates_or_zero_shear() {
+    let mut model = seismic_two_floor_resultant_model();
+    let (mut case, generated) = seismic_case_for_resultant(&model, SeismicDir::X);
+    model.nodes[1].coord[1] = f64::INFINITY;
+    let resultants = seismic_layer_resultants(&model, &case);
+    assert!(resultants[0]
+        .resultant
+        .as_ref()
+        .unwrap_err()
+        .contains("座標が不正"));
+    assert_eq!(resultants[1], generated[1]);
+
+    model.nodes[1].coord[1] = 1000.0;
+    for load in &mut case.nodal {
+        load.values = [0.0; 6];
+    }
+    let resultants = seismic_layer_resultants(&model, &case);
+    assert!(resultants.iter().all(|row| row
+        .resultant
+        .as_ref()
+        .unwrap_err()
+        .contains("水平力が 0")));
+
+    case.nodal[0].source = sepika_core::model::LoadSource::Auto;
+    let resultants = seismic_layer_resultants(&model, &case);
+    assert!(resultants.iter().all(|row| row
+        .resultant
+        .as_ref()
+        .unwrap_err()
+        .contains("載荷階を確認できません")));
+}
+
 #[test]
 fn seismic_two_layer_entry_matches_hand_values_and_rejects_negative_pi() {
     let mut model = seismic_two_layer_contract_model();

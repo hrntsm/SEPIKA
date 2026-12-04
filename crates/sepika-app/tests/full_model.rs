@@ -1814,9 +1814,7 @@ fn design_check_covers_every_member() {
 }
 
 fn story_metrics(app: &App, dir: SeismicDir) -> Vec<sepika_app::summary::StoryMetric> {
-    let results = app.core.scoped.results.as_ref().expect("解析結果");
-    let ctx = sepika_app::summary::metrics_ctx_from_results(&app.core.model, Some(results));
-    sepika_app::summary::compute_story_metrics_with(&app.core.model, dir, &ctx)
+    sepika_app::summary::seismic_story_metrics_for_dir(app, dir)
 }
 
 #[test]
@@ -1825,13 +1823,27 @@ fn story_metrics_hold_eccentricity_in_every_coupled_layer() {
     for dir in [SeismicDir::X, SeismicDir::Y] {
         let metrics = story_metrics(&app, dir);
         assert_eq!(metrics.len(), 4, "層指標の層数（階数 5 − 1）");
+        let result = app
+            .core
+            .scoped
+            .results
+            .as_ref()
+            .unwrap()
+            .seismic(dir)
+            .unwrap();
+        let parallel = result.parallel_seismic.as_ref().unwrap().as_ref().unwrap();
+        let mean = metrics.iter().map(|m| *m.rs.as_ref().unwrap()).sum::<f64>() / 4.0;
+        assert!((mean - 1.0).abs() < 1e-12);
         for (i, (m, name)) in metrics.iter().zip(["1FL", "2FL", "3FL", "RFL"]).enumerate() {
             assert_eq!(m.name, name);
             assert!(m.height.is_finite() && m.height > 0.0, "{m:?}");
-            let drift = m.drift.as_ref().unwrap().as_ref().unwrap().column.drift;
+            let drift = m.drift.as_ref().unwrap().as_ref().unwrap().member.drift;
             assert!(drift.is_finite() && drift > 0.0, "{name} {dir:?}: {drift}");
             let rs = *m.rs.as_ref().unwrap();
             assert!(rs.is_finite() && rs > 0.0, "{name} {dir:?}: {rs}");
+            let r = m.height / parallel.story_drifts[i].1.abs();
+            let first_r = metrics[0].height / parallel.story_drifts[0].1.abs();
+            assert!((rs / metrics[0].rs.as_ref().unwrap() - r / first_r).abs() < 1e-12);
             let reason = m.re.as_ref().unwrap_err();
             for expected in [
                 format!("{name} {dir:?}: Re 算定不能"),
@@ -1843,6 +1855,7 @@ fn story_metrics_hold_eccentricity_in_every_coupled_layer() {
                 assert!(reason.contains(&expected), "{reason}");
             }
             assert_eq!(m.re_ok, None);
+            assert_eq!(m.re_reference, None);
             assert_eq!(m.fes.as_ref().unwrap_err(), reason);
         }
     }
@@ -1917,46 +1930,95 @@ fn imported_orthogonal_girders_transfer_horizontal_motion_through_vertical_displ
 }
 
 #[test]
-fn story_metrics_compute_eccentricity_with_vertical_restraint() {
-    use sepika_design_jp::secondary::eccentricity::center_of_mass;
-    use sepika_design_jp::secondary::eccentricity_analysis::{
-        center_of_gravity_from_axial, column_stiffnesses_from_analysis,
-    };
-
+fn fixing_vertical_translation_can_leave_cross_axis_element_forces() {
     let mut app = prepared();
     for node in &mut app.core.model.nodes {
         node.restraint.set_fixed(sepika_core::dof::Dof::Uz);
     }
     app.run_static_all();
     assert_no_error(&app, "鉛直変位を拘束した対照の静的解析");
+    let metric = story_metrics(&app, SeismicDir::X).remove(0);
+    let reason = metric.re.unwrap_err();
+    println!("鉛直拘束時の偏心率保留理由: {reason}");
+    assert!(
+        reason.contains("部材0") && reason.contains("直交方向の水平力"),
+        "{reason}"
+    );
+    assert_eq!(metric.fes, Err(reason));
+    assert!(metric.rs.is_ok());
+    assert!(metric.drift.is_ok());
+}
+
+#[test]
+fn story_metrics_eccentricity_matches_load_moments_in_an_orthogonal_frame() {
+    use sepika_core::model::{LoadSource, EX_CASE_NAME, EY_CASE_NAME};
+    use sepika_core::section_shape::SectionShape;
+
+    let mut app = prepared_steel_portal(true);
+    let model = &mut app.core.model;
+    let column = &model.sections[0];
+    let mut shape = column.shape.clone().unwrap();
+    let SectionShape::SteelH { width, .. } = &mut shape else {
+        unreachable!();
+    };
+    *width = 350.0;
+    let section_id = SectionId(model.sections.len() as u32);
+    let mut right_column = shape.to_section(section_id, "右柱 H-300x350".into());
+    right_column.material = column.material;
+    right_column.frame_use = column.frame_use;
+    model.sections.push(right_column);
+    for member in model
+        .elements
+        .iter_mut()
+        .filter(|member| member.id.0 % 3 == 1)
+    {
+        member.section = Some(section_id);
+    }
+    app.run_static_all();
+    assert_no_error(&app, "直交する4層鋼構造の静的解析");
     let model = &app.core.model;
-    let ctx =
-        sepika_app::summary::metrics_ctx_from_results(model, app.core.scoped.results.as_ref());
     let layers = model.layers();
     assert_eq!(layers.len(), 4);
-    let responses = [ctx.seismic_x.unwrap(), ctx.seismic_y.unwrap()];
-    for response in responses {
-        assert!(response.disp.iter().all(|disp| disp[2] == 0.0));
-    }
     let directions = [SeismicDir::X, SeismicDir::Y];
+    let bundle = app.core.scoped.results.as_ref().unwrap();
+    let responses = directions.map(|direction| bundle.seismic(direction).unwrap());
+    let cases = [EX_CASE_NAME, EY_CASE_NAME].map(|name| {
+        model
+            .load_cases
+            .iter()
+            .find(|case| case.name == name)
+            .unwrap()
+    });
     let metrics = directions.map(|dir| story_metrics(&app, dir));
     assert!(metrics.iter().all(|items| items.len() == layers.len()));
+    assert!(metrics[1]
+        .iter()
+        .any(|m| m.re.as_ref().is_ok_and(|re| *re > 1e-6)));
     for (layer_index, layer) in layers.iter().enumerate() {
-        let stiffnesses =
-            column_stiffnesses_from_analysis(model, layer.top, responses[0], responses[1]).unwrap();
-        let cg = ctx
-            .long_term
-            .and_then(|result| center_of_gravity_from_axial(model, layer.top, result).unwrap())
-            .unwrap_or_else(|| center_of_mass(model, layer.top).unwrap());
-        let moments = stiffnesses.iter().fold([[0.0; 3]; 2], |mut sums, c| {
-            for (terms, (k, transverse_mm)) in
-                sums.iter_mut().zip([(c.dx, c.pos[1]), (c.dy, c.pos[0])])
-            {
-                terms[0] += k;
-                terms[1] += k * transverse_mm;
-                terms[2] += k * transverse_mm * transverse_mm;
-            }
-            sums
+        let moments = [0, 1].map(|axis| {
+            let parallel = responses[axis]
+                .parallel_seismic
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .unwrap();
+            let (story, drift) = parallel.story_drifts[layer_index];
+            assert_eq!(story, layer.top);
+            assert_eq!(parallel.story_element_forces[layer_index].0, layer.top);
+            parallel.story_element_forces[layer_index]
+                .1
+                .as_ref()
+                .unwrap()
+                .iter()
+                .fold([0.0; 3], |mut sums, (id, force)| {
+                    let member = model.element(*id).unwrap();
+                    let position = model.node(member.nodes[0]).unwrap().coord[1 - axis];
+                    let k = force[axis] / drift;
+                    sums[0] += k;
+                    sums[1] += k * position;
+                    sums[2] += k * position.powi(2);
+                    sums
+                })
         });
         // 各方向の原点まわり二次モーメントを平行軸の定理で剛心まわりに移す。
         let torsion_nmm: f64 = moments
@@ -1966,14 +2028,24 @@ fn story_metrics_compute_eccentricity_with_vertical_restraint() {
         for (axis, dir) in directions.into_iter().enumerate() {
             let m = &metrics[axis][layer_index];
             let [k, first, _] = moments[axis];
-            let offset_mm = (cg[1 - axis] - first / k).abs();
+            let [force, moment] = cases[axis].nodal.iter().fold([0.0; 2], |mut sums, load| {
+                if let LoadSource::SeismicAi(story) = load.source {
+                    if layers[layer_index..].iter().any(|upper| upper.top == story) {
+                        sums[0] += load.values[axis];
+                        sums[1] +=
+                            load.values[axis] * model.node(load.node).unwrap().coord[1 - axis];
+                    }
+                }
+                sums
+            });
+            let offset_mm = (moment / force - first / k).abs();
             let expected = offset_mm * (k / torsion_nmm).sqrt();
             assert!(
                 (m.re.as_ref().unwrap() - expected).abs() < 1e-12,
                 "{dir:?} {m:?}, Re={expected}"
             );
-            assert_eq!(m.re_ok, Some(true), "{dir:?} {m:?}");
-            assert_eq!(m.fes, Ok(1.0), "{dir:?} {m:?}");
+            assert_eq!(m.re_ok, Some(expected <= 0.15), "{dir:?} {m:?}");
+            assert!(m.fes.as_ref().is_ok_and(|f| *f >= 1.0), "{dir:?} {m:?}");
         }
     }
 }
@@ -2040,14 +2112,7 @@ fn steel_portal_ds_hold_preserves_response_and_imported_rc_ultimate_checks() {
     let forces = po
         .evaluate_stories(capacity_point, EvaluationPurpose::HoldingCapacity)
         .unwrap();
-    let metrics = sepika_app::summary::compute_story_metrics_with(
-        &app.core.model,
-        SeismicDir::X,
-        &sepika_app::summary::metrics_ctx_from_results(
-            &app.core.model,
-            app.core.scoped.results.as_ref(),
-        ),
-    );
+    let metrics = story_metrics(&app, SeismicDir::X);
     let qud = required_story_shear(&app);
     // h=14m、S造高さ比1よりT=.42s、地盤IIのRt=1。独立手計算のQud。
     let expected_qud = [
@@ -3577,9 +3642,7 @@ fn snapshot_key_scalars() {
         sig4(beam_max_ratio),
     );
 
-    let ctx = sepika_app::summary::metrics_ctx_from_results(&app.core.model, Some(results));
-    let metrics =
-        sepika_app::summary::compute_story_metrics_with(&app.core.model, SeismicDir::X, &ctx);
+    let metrics = story_metrics(&app, SeismicDir::X);
     for m in &metrics {
         line(
             &format!("metrics[{}].drift_angle", m.name),
@@ -4195,7 +4258,7 @@ fn gui_basement_depth_edit_rejects_conflicting_ground_in_all_standard_results() 
     assert!(
         (ex.nodal
             .iter()
-            .filter(|l| l.source == sepika_core::model::LoadSource::Auto)
+            .filter(|l| l.source.is_auto())
             .map(|l| l.values[0])
             .sum::<f64>()
             - 57_250.0)

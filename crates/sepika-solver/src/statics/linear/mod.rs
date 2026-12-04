@@ -119,6 +119,17 @@ pub struct RigidFloorStoryRigidity {
 
 pub type StoryRigidityEvaluation = (StoryId, Result<Option<RigidFloorStoryRigidity>, String>);
 
+pub type StoryElementForces = (StoryId, Result<Vec<(ElemId, [f64; 2])>, String>);
+
+/// 同じ EX/EY を剛床回転拘束で解き直した層の応答。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct ParallelSeismicResponse {
+    /// 上端階 ID と加力方向の層間変位 [mm]。上端変位から下端変位を引いた符号付きの値。
+    pub story_drifts: Vec<(StoryId, f64)>,
+    /// 上端階 ID と層下端を横切る要素の上側節点力 [N]（正方向は全体 X・Y 軸と同じ）。
+    pub story_element_forces: Vec<StoryElementForces>,
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct StaticOnce {
     /// 性能曲線と同じ物理節点力・支持反力による全層せん断 `[N]`。要素種別によらず X/Y 順。
@@ -129,6 +140,9 @@ pub struct StaticOnce {
     /// 標準 EX/EY の層・方向別耐力壁負担割合。
     #[serde(default)]
     pub wall_shares: Vec<StoryWallShare>,
+    /// 標準 EX/EY の剛床回転を拘束した別解析。対象外の理由は Err。
+    #[serde(default)]
+    pub parallel_seismic: Option<Result<ParallelSeismicResponse, String>>,
     pub disp: Vec<[f64; 6]>,
     pub member_forces: Vec<(sepika_core::ids::ElemId, MemberForces)>,
     /// 通常柱のi/j各端直内側で、端側から部材内部に作用する全体水平力 [N]（X/Y順）。
@@ -159,6 +173,7 @@ impl StaticOnce {
             story_shears: None,
             story_rigidity: Vec::new(),
             wall_shares: Vec::new(),
+            parallel_seismic: None,
             disp: Vec::new(),
             member_forces: Vec::new(),
             column_end_horizontal_forces: Vec::new(),
@@ -260,6 +275,7 @@ pub fn superpose_static(terms: &[(&StaticOnce, f64)]) -> Result<StaticOnce, Solv
         story_shears,
         story_rigidity: Vec::new(),
         wall_shares: Vec::new(),
+        parallel_seismic: None,
         disp,
         member_forces,
         panel_moments,
@@ -553,6 +569,7 @@ pub fn linear_static_once(model: &Model, lc: LoadCaseId) -> Result<StaticOnce, S
         load_case,
         None,
         TENSION_ONLY_MAX_ITER,
+        None,
     )
 }
 
@@ -563,6 +580,7 @@ pub(crate) fn solve_static_case(
     load_case: &LoadCase,
     fixed: Option<&StaticStiffness>,
     max_iter: usize,
+    story_element_forces: Option<&mut Vec<StoryElementForces>>,
 ) -> Result<StaticOnce, SolveError> {
     load_case
         .validate_standard_seismic_loads()
@@ -576,7 +594,13 @@ pub(crate) fn solve_static_case(
         && has_tension_only_brace(model)
     {
         return solve_tension_only_iterative(
-            model, dofmap, reducer, load_case, &physical, max_iter,
+            model,
+            dofmap,
+            reducer,
+            load_case,
+            &physical,
+            max_iter,
+            story_element_forces,
         );
     }
     let owned;
@@ -603,7 +627,15 @@ pub(crate) fn solve_static_case(
     } else {
         reducer.expand_u(&stiffness.solver.solve(&reducer.reduce_f(&rhs))?)
     };
-    recover_static(model, dofmap, &u_free, &physical, &entries).map(|(result, _)| result)
+    recover_static(
+        model,
+        dofmap,
+        &u_free,
+        &physical,
+        &entries,
+        story_element_forces,
+    )
+    .map(|(result, _)| result)
 }
 
 /// 引張専用ブレースの active-set 反復の最大回数。
@@ -638,6 +670,7 @@ fn solve_tension_only_iterative(
     load_case: &LoadCase,
     physical: &PhysicalLoadLedger<'_>,
     max_iter: usize,
+    story_element_forces: Option<&mut Vec<StoryElementForces>>,
 ) -> Result<StaticOnce, SolveError> {
     let mut braces: Vec<ToBrace> = Vec::new();
     for (i, e) in model.elements.iter().enumerate() {
@@ -725,8 +758,15 @@ fn solve_tension_only_iterative(
             .collect();
 
         if new_active == active_used {
-            return recover_static(model, dofmap, &u_free, physical, &entries)
-                .map(|(result, _)| result);
+            return recover_static(
+                model,
+                dofmap,
+                &u_free,
+                physical,
+                &entries,
+                story_element_forces,
+            )
+            .map(|(result, _)| result);
         }
         active = new_active;
     }
@@ -852,6 +892,7 @@ fn recover_static(
     u_free: &[f64],
     physical: &PhysicalLoadLedger<'_>,
     entries: &[(ElemId, &dyn ElementBehavior, &[usize])],
+    story_element_forces: Option<&mut Vec<StoryElementForces>>,
 ) -> Result<(StaticOnce, Vec<[f64; 6]>), SolveError> {
     let full = dofmap.including_restrained_node_dofs();
     let mut reactions: Vec<_> = physical
@@ -880,7 +921,7 @@ fn recover_static(
         let mut nodal = Vec::<(usize, [f64; 6])>::new();
         let mut add_nodal = |node: usize, d: usize, value: f64| {
             reactions[node][d] += value;
-            if seismic_axis == Some(d) {
+            if seismic_axis == Some(d) || (story_element_forces.is_some() && d < 2) {
                 let mut force = [0.0; 6];
                 force[d] = value;
                 nodal.push((node, force));
@@ -1012,7 +1053,13 @@ fn recover_static(
             physical.source.clone(),
         )
         .map_err(SolveError::InvalidInput)?;
-        wall_shares::recover(model, &cuts, physical.source, axis)
+        if let Some(story_element_forces) = story_element_forces {
+            *story_element_forces =
+                wall_shares::recover_element_forces(model, &cuts, physical.source, axis);
+            Vec::new()
+        } else {
+            wall_shares::recover(model, &cuts, physical.source, axis)
+        }
     } else {
         Vec::new()
     };
@@ -1031,6 +1078,7 @@ fn recover_static(
             story_shears,
             story_rigidity: Vec::new(),
             wall_shares,
+            parallel_seismic: None,
             disp: dofmap.expand_to_nodes(u_free, model.nodes.len()),
             member_forces,
             panel_moments,

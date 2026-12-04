@@ -19,8 +19,8 @@ fn high_density_rejects_real_preparation_and_old_dl_seismic_then_recovers() {
             .find(|c| c.name == name)
             .unwrap();
         assert!(
-            case.nodal.iter().any(|l| l.source == LoadSource::Auto)
-                || case.member.iter().any(|l| l.source == LoadSource::Auto)
+            case.nodal.iter().any(|l| l.source.is_auto())
+                || case.member.iter().any(|l| l.source.is_auto())
         );
         if name == DL_CASE_NAME {
             case.nodal

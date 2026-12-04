@@ -10,7 +10,7 @@ use crate::dynamic::eigen::{self, ModalResult};
 use crate::dynamic::timehistory::{GroundMotion, NewmarkCfg, ResponseResult};
 use crate::statics::linear::{
     has_tension_only_brace, solve_static_case, uses_long_axial_stiffness, StaticOnce,
-    StaticStiffness, TENSION_ONLY_MAX_ITER,
+    StaticStiffness, StoryElementForces, TENSION_ONLY_MAX_ITER,
 };
 
 pub type StaticResult = StaticOnce;
@@ -18,6 +18,7 @@ use sepika_core::dof::{Dof, DofMap, DOF_PER_NODE};
 use sepika_core::ids::{LoadCaseId, NodeId};
 use sepika_core::model::{LoadCase, Model};
 use sepika_math::solver::SolveError;
+use std::collections::HashSet;
 
 mod combination;
 mod config;
@@ -27,9 +28,10 @@ mod seismic;
 pub use combination::StaticBatch;
 pub use config::{AiMode, SeismicCfg, SeismicDir};
 pub use seismic::{
-    base_elevation, build_seismic_load_case_from_model, building_height_mm, ground_elevation,
-    seismic_distribution_for_model, steel_height_ratio, validate_basement_ground,
-    validate_standard_seismic_diaphragms,
+    base_elevation, build_seismic_load_case_from_model, build_seismic_load_case_with_resultants,
+    building_height_mm, ground_elevation, seismic_distribution_for_model, seismic_layer_resultants,
+    steel_height_ratio, validate_basement_ground, validate_standard_seismic_diaphragms,
+    SeismicForceResultant, SeismicLayerResultant,
 };
 
 /// 解析が実際に解いた荷重ケースまたは組合せ。
@@ -94,9 +96,18 @@ impl<'m> Analysis<'m> {
     /// 断面/材料割当・孤立節点）を行い、問題があればユーザー向けの日本語診断
     /// メッセージ付きでエラーを返す。
     pub fn prepare(model: &'m Model) -> Result<Self, SolveError> {
+        Self::prepare_with_fixed_rz(model, &HashSet::new())
+    }
+
+    /// 指定節点の Rz を追加拘束し、元モデルの部材剛性で線形解析を準備する。
+    /// 元の剛床連動を保つには、追加拘束するマスターとその従属節点をすべて指定する。
+    pub fn prepare_with_fixed_rz(
+        model: &'m Model,
+        fixed_rz: &HashSet<NodeId>,
+    ) -> Result<Self, SolveError> {
         sepika_math::parallelism::apply_to_faer();
         precheck::precheck_model(model)?;
-        let dofmap = DofMap::build(model);
+        let dofmap = DofMap::build_with_fixed_rz(model, fixed_rz);
         let reducer = Reducer::build(model, &dofmap);
         let reference_stiffness = StaticStiffness::build(model, &dofmap, &reducer, false)?;
 
@@ -120,6 +131,14 @@ impl<'m> Analysis<'m> {
     }
 
     fn solve_and_recover(&self, load_case: &LoadCase) -> Result<StaticOnce, SolveError> {
+        self.solve_with_optional_cuts(load_case, None)
+    }
+
+    fn solve_with_optional_cuts(
+        &self,
+        load_case: &LoadCase,
+        story_element_forces: Option<&mut Vec<StoryElementForces>>,
+    ) -> Result<StaticOnce, SolveError> {
         let iterative =
             self.model.stress_cfg.tension_only_iteration && has_tension_only_brace(self.model);
         let fixed = if iterative {
@@ -139,7 +158,23 @@ impl<'m> Analysis<'m> {
             load_case,
             fixed,
             TENSION_ONLY_MAX_ITER,
+            story_element_forces,
         )
+    }
+
+    /// 標準 EX/EY を解き、壁負担割合の代わりに各層下端を横切る要素の水平力を返す。
+    pub fn linear_static_with_story_element_forces(
+        &self,
+        load_case: &LoadCase,
+    ) -> Result<(StaticOnce, Vec<StoryElementForces>), SolveError> {
+        if sepika_core::model::standard_seismic_case_axis(&load_case.name).is_none() {
+            return Err(SolveError::InvalidInput(
+                "要素の層切断力を取得できるのは標準 EX・EY のみです".into(),
+            ));
+        }
+        let mut story_element_forces = Vec::new();
+        let result = self.solve_with_optional_cuts(load_case, Some(&mut story_element_forces))?;
+        Ok((result, story_element_forces))
     }
 
     /// 不存在の荷重ケース ID は、拘束状態に関係なく ID を含む `SolveError::InvalidInput` を返す。
