@@ -1487,10 +1487,38 @@ mod tests {
 
     #[test]
     fn rc_wall_619_existing_ds_entry_uses_adopted_run_wall_response_and_reports_inputs() {
-        let mut app = App::default();
-        app.load_model(crate::app::tests::with_explicit_pushover_gravity(
-            single_wall_619_model(1500.0),
+        use sepika_core::ids::NodeId;
+        use sepika_core::model::Constraint;
+        use sepika_design_jp::secondary::eccentricity_analysis::story_eccentricity_from_analysis;
+        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+
+        let mut model = single_wall_619_model(1500.0);
+        // 面内曲げを解放した壁側柱だけでは、X方向の偏心率に使う柱の水平剛性を確保できない。
+        for (source, id) in [
+            (0, NodeId(4)),
+            (1, NodeId(5)),
+            (2, NodeId(6)),
+            (3, NodeId(7)),
+        ] {
+            let mut node = model.nodes[source].clone();
+            node.id = id;
+            node.coord[1] = 3000.0;
+            model.stories[node.story.unwrap().index()].node_ids.push(id);
+            model.nodes.push(node);
+        }
+        for (source, id, nodes) in [(0, ElemId(4), [4, 6]), (1, ElemId(5), [5, 7])] {
+            let mut column = model.elements[source].clone();
+            column.id = id;
+            column.nodes = nodes.map(NodeId).into_iter().collect();
+            model.elements.push(column);
+        }
+        model.constraints.push(Constraint::rigid_diaphragm(
+            model.stories[1].id,
+            NodeId(2),
+            vec![NodeId(3), NodeId(6), NodeId(7)],
         ));
+        let mut app = App::default();
+        app.load_model(crate::app::tests::with_explicit_pushover_gravity(model));
         app.core.analysis_cfg.push_steps = 2;
         app.core.analysis_cfg.push_use_max_disp = true;
         app.core.analysis_cfg.push_use_drift_angle = false;
@@ -1512,11 +1540,37 @@ mod tests {
         crate::app::tests::select_holding_points(&mut app);
         app.core.design_rank_auto = true;
         let po = app.displayed_pushover().unwrap();
-        let point = po.ds_evaluation.as_ref().unwrap();
+        let point = po.ds_evaluation.as_ref().unwrap_or_else(|| {
+            let reason = po.capacity_curve.last().and_then(|last| {
+                po.evaluation_point(
+                    EvaluationPurpose::Ds,
+                    SeismicDir::X,
+                    last.step,
+                    "Ds 採用点の確認".into(),
+                )
+                .err()
+            });
+            panic!("Ds 採用点なし: {:?}, {reason:?}", po.termination);
+        });
         let wall_id = po.wall_capacities[0].0;
         let qw_n = po.wall_response_at(wall_id, point.step).unwrap().qw_n;
         assert!(qw_n.is_finite() && qw_n.abs() > 0.0);
+        let model = &app.core.model;
+        let metrics =
+            crate::summary::metrics_ctx_from_results(model, app.core.scoped.results.as_ref());
+        let eccentricity = story_eccentricity_from_analysis(
+            model,
+            model.layers()[0].top,
+            metrics.seismic_x.unwrap(),
+            metrics.seismic_y.unwrap(),
+            metrics.long_term,
+        )
+        .unwrap();
+        for radius in [eccentricity.rex, eccentricity.rey] {
+            assert!(radius.is_finite() && radius > 0.0);
+        }
         let result = app.compute_unconfirmed_holding_capacity().unwrap().0;
+        assert_eq!(result.stories[0].re, eccentricity.ey / eccentricity.rex);
         assert!(result.member_ranks.iter().any(|(id, _)| *id == wall_id));
         let detail = &app.core.scoped.ds_wall_details[0];
         assert!(detail.contains(&format!("Q_Ds={qw_n:.3}")), "{detail}");
