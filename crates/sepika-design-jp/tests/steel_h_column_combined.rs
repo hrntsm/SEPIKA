@@ -397,18 +397,18 @@ fn issue_1931_applies_the_web_limit_for_each_loading() {
     let intermediate = rolled_h(200.0, 6.0, 0.0);
     let compact = &model.sections[0];
     // 短期、d=374 mm、F=235、E=205000。中間断面の d/t は62.3333で、軸力によって緩和の成否が分かれる。
-    for (section, n, mz, rejected_by) in [
-        (&slender, 0.0, 100e6, Some("上限 70.8850")),
-        (&slender, 0.0, 1_000e6, Some("上限 70.8850")),
-        (&intermediate, 0.0, -100e6, None),
-        (&intermediate, -77_000.0, 0.0, Some("上限 47.2567")),
-        (compact, -77_000.0, 0.0, None),
-        (&intermediate, -77_000.0, 100e6, None),
-        (&intermediate, -190_850.0, 100e6, None),
-        (&intermediate, -190_864.0, 100e6, Some("ウェブ d/t=62.3333")),
-        (&intermediate, -300_000.0, 100e6, Some("上限 57.4430")),
-        (&intermediate, -600_000.0, 100e6, Some("上限 47.2567")),
-        (compact, -800_000.0, 20e6, None),
+    for (section, n, mz, rejected_by, effective_area) in [
+        (&slender, 0.0, 100e6, Some("上限 70.8850"), None),
+        (&slender, 0.0, 1_000e6, Some("上限 70.8850"), None),
+        (&intermediate, 0.0, -100e6, None, None),
+        (&intermediate, -77_000.0, 0.0, Some("上限 47.2567"), None),
+        (compact, -77_000.0, 0.0, None, None),
+        (&intermediate, -77_000.0, 100e6, None, None),
+        (&intermediate, -190_850.0, 100e6, None, None),
+        (&intermediate, -190_864.0, 100e6, None, Some("7443.9884")),
+        (&intermediate, -300_000.0, 100e6, None, Some("7267.9478")),
+        (&intermediate, -600_000.0, 100e6, None, Some("6901.2396")),
+        (compact, -800_000.0, 20e6, None, None),
     ] {
         let forces = with_forces(
             &issue_forces(),
@@ -431,7 +431,11 @@ fn issue_1931_applies_the_web_limit_for_each_loading() {
         } else {
             assert!(
                 matches!(&outcome, CheckOutcome::Checked(result)
-                if result.ok() && result.components[0].kind == CheckKind::AxialBending),
+                if result.components[0].kind == CheckKind::AxialBending
+                    && match effective_area {
+                        Some(area) => result.components[0].detail.contains(&format!("有効断面 A={area} mm²")),
+                        None => result.ok() && !result.components[0].detail.contains("有効断面"),
+                    }),
                 "{outcome:?}"
             );
         }
@@ -446,7 +450,6 @@ fn issue_1931_checks_the_flange_that_can_be_in_compression() {
         (0.0, 100e6, "上フランジ"),
         (0.0, -100e6, "下フランジ"),
         (-77_000.0, 0.0, "上下フランジ"),
-        (-77_000.0, -100e6, "上下フランジ"),
     ] {
         let forces = with_forces(
             &issue_forces(),
@@ -464,6 +467,25 @@ fn issue_1931_checks_the_flange_that_can_be_in_compression() {
             matches!(&outcome, CheckOutcome::Skipped { reason }
             if reason.contains(&format!("{flange} b/t=19.2308（上限 15.6538）"))
                 && !reason.contains("ウェブ d/t")),
+            "{outcome:?}"
+        );
+    }
+    for (mz, centroid) in [(100e6, "図心 y=-15.8254"), (-100e6, "図心 y=15.8254")] {
+        let forces = with_forces(
+            &issue_forces(),
+            issue_forces().position(),
+            [(0, -77_000.0), (5, mz), (2, 0.0)],
+        );
+        let outcome = check(
+            &model,
+            &section,
+            &forces,
+            LoadTerm::Short,
+            MemberKind::Column,
+        );
+        assert!(
+            matches!(&outcome, CheckOutcome::Checked(result) if result.components.iter().any(|c|
+            c.kind == CheckKind::AxialBending && c.detail.contains("有効断面 A=14782.9733 mm²") && c.detail.contains(centroid))),
             "{outcome:?}"
         );
     }
@@ -543,9 +565,11 @@ fn issue_1931_preserves_independent_compression_and_web_shear_failures() {
         assert!(
             matches!(outcomes.as_slice(), [CheckOutcome::Checked(result), CheckOutcome::Skipped { reason }]
             if !result.ok()
-                && result.components.iter().map(|c| c.kind).eq([CheckKind::Axial, CheckKind::Shear])
-                && result.components[0].ratio > 1.0
-                && result.components[0].detail.contains("fc=")
+                && result.components.iter().any(|c| c.kind == CheckKind::Axial && c.ratio > 1.0 && c.detail.contains("fc="))
+                && result.components.iter().any(|c| c.kind == CheckKind::Shear && c.ratio > 1.0
+                    && c.detail.contains("材料許容上限"))
+                && (mz == 0.0 || result.components.iter().any(|c| c.kind == CheckKind::AxialBending
+                    && c.detail.contains("有効断面")))
                 && reason.contains("局部座屈")),
             "{outcomes:?}"
         );
@@ -652,6 +676,135 @@ fn issue_1943_pure_weak_bending_checks_only_the_compressed_flange_outstands() {
             assert!(result.ok(), "{result:?}");
         }
     }
+}
+
+#[test]
+fn batch_effective_section_requires_matching_full_section_properties() {
+    use sepika_element::frame::beam::MemberForces;
+    let mut model = input::cantilever(-420_000.0, 10e6, 0.0);
+    let elem = model.elements[0].id;
+    let mut section = symmetric_h(260.0, 10.0, 6.0, false);
+    section.material = model.sections[0].material;
+    section.frame_use = model.sections[0].frame_use;
+    model.sections[0] = section.clone();
+    model
+        .steel_design_attrs
+        .push(sepika_core::model::SteelDesignAttr {
+            elem,
+            lb_direct: None,
+            lateral_brace_count: None,
+            lk_y_direct: Some(6000.0),
+            lk_z_direct: Some(6000.0),
+            column_lateral_buckling_end_supports: None,
+        });
+    let check = |model: &Model, axial_n| {
+        let loads = [(model.load_cases[0].id, 1.0)];
+        let forces = MemberForces {
+            at: [0.0, 0.5, 1.0]
+                .map(|pos| (pos, [axial_n, 0.0, 0.0, 0.0, 0.0, 10e6]))
+                .to_vec(),
+        };
+        sepika_design_jp::run_member_design_checks(
+            model,
+            &[(elem, forces)],
+            &[],
+            &sepika_design_jp::MemberDesignCheckOptions {
+                term: LoadTerm::Long,
+                load_terms: Some(&loads),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .member_checks
+    };
+
+    for property_basis in [PropertyBasis::Shape, PropertyBasis::Supplied] {
+        let control = &mut model.sections[0];
+        control.property_basis.area = property_basis;
+        control.property_basis.iy = property_basis;
+        control.property_basis.iz = property_basis;
+        control.iy = f64::from_bits(section.iy.to_bits() + 1);
+        let outcomes = check(&model, -420_000.0);
+        assert!(
+            outcomes.iter().any(
+                |(_, _, outcome)| matches!(outcome, CheckOutcome::Checked(result)
+            if result.components.iter().any(|c| c.kind == CheckKind::AxialBending && c.ratio > 1.1
+                && c.detail.contains("有効断面")))
+            ),
+            "{outcomes:?}"
+        );
+    }
+
+    let before_shape_update = symmetric_h(260.0, 760.0 / 376.0, 12.0, false);
+    let supplied_basis = model.sections[0].property_basis;
+    for (basis, area, iy, iz, expected_reason) in [
+        (
+            section.property_basis,
+            section.area,
+            section.iy,
+            before_shape_update.iz,
+            "弱軸断面二次モーメントの記録値",
+        ),
+        (
+            supplied_basis,
+            section.area,
+            section.iy,
+            before_shape_update.iz,
+            "弱軸断面二次モーメントの記録値",
+        ),
+        (
+            supplied_basis,
+            section.area,
+            section.iy,
+            1e6,
+            "弱軸断面二次モーメントの記録値",
+        ),
+        (
+            supplied_basis,
+            section.area,
+            section.iy * 2.0,
+            section.iz,
+            "強軸断面二次モーメントの記録値",
+        ),
+        (
+            supplied_basis,
+            1000.0,
+            section.iy,
+            section.iz,
+            "全断面積の供給値",
+        ),
+    ] {
+        model.sections[0].property_basis = basis;
+        model.sections[0].area = area;
+        model.sections[0].iy = iy;
+        model.sections[0].iz = iz;
+        let outcomes = check(&model, -420_000.0);
+        assert!(
+            outcomes.iter().any(
+                |(_, _, outcome)| matches!(outcome, CheckOutcome::Skipped { reason }
+            if reason.contains(expected_reason) && reason.contains("現在の断面形状と一致しません"))
+            ),
+            "{outcomes:?}"
+        );
+        assert!(
+            outcomes
+                .iter()
+                .all(|(_, _, outcome)| !matches!(outcome, CheckOutcome::Checked(_))),
+            "{outcomes:?}"
+        );
+    }
+
+    model.sections[0].area = section.area;
+    model.sections[0].iz = before_shape_update.iz;
+    model.load_cases[0].nodal[0].values[2] = -1_200_000.0;
+    let outcomes = check(&model, -1_200_000.0);
+    assert!(
+        outcomes.iter().any(
+            |(_, _, outcome)| matches!(outcome, CheckOutcome::Checked(result)
+        if result.components.iter().any(|c| c.kind == CheckKind::Axial && c.ratio > 1.0))
+        ),
+        "{outcomes:?}"
+    );
 }
 
 #[test]

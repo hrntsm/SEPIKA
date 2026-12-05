@@ -151,6 +151,21 @@ fn representative_manual_study_retains_three_completed_runs() {
                     == serde_json::json!({"Combo":"保存長期架構G+P"})
             })
             .unwrap();
+        let whole_member_max_check_ratio = checks
+            .bundle
+            .member_checks
+            .iter()
+            .flat_map(|member| &member.positions)
+            .filter_map(|position| match &position.outcome {
+                sepika_design_jp::CheckOutcome::Checked(check) => {
+                    let ratio = check.ratio();
+                    assert!(ratio.is_finite() && ratio >= 0.0);
+                    Some(ratio)
+                }
+                sepika_design_jp::CheckOutcome::Skipped { .. } => None,
+            })
+            .max_by(f64::total_cmp)
+            .expect("比較案の全部材に算定済みの検定比がない");
         let target_checks = checks
             .bundle
             .member_checks
@@ -171,10 +186,15 @@ fn representative_manual_study_retains_three_completed_runs() {
             .find(|(elem, _)| *elem == target)
             .unwrap()
             .1;
+        let section = run
+            .prepared
+            .model
+            .section(run.prepared.model.elements[target.index()].section.unwrap())
+            .unwrap();
         for position in &target_checks.positions {
             match &position.outcome {
                 sepika_design_jp::CheckOutcome::Checked(check) => {
-                    assert!(check.ratio().is_finite());
+                    assert!(check.ratio().is_finite() && check.ratio() >= 0.0);
                 }
                 sepika_design_jp::CheckOutcome::Skipped { reason } => {
                     let (_, forces) = target_forces
@@ -182,8 +202,17 @@ fn representative_manual_study_retains_three_completed_runs() {
                         .iter()
                         .find(|(xi, _)| (*xi - position.xi).abs() < 1e-9)
                         .unwrap();
+                    let slender_web = slender_web_shear_skip(section, forces, reason);
+                    if slender_web {
+                        assert!(target_checks.positions.iter().all(|other| {
+                            other.xi != position.xi
+                                || !matches!(&other.outcome, sepika_design_jp::CheckOutcome::Checked(check)
+                                    if check.components.iter().any(|component| component.kind == sepika_design_jp::CheckKind::Shear))
+                        }));
+                    }
                     assert!(
-                        (forces[3] != 0.0 && reason.contains("ねじりモーメントMx"))
+                        slender_web
+                            || (forces[3] != 0.0 && reason.contains("ねじりモーメントMx"))
                             || (forces[2] != 0.0 && reason.contains("弱軸せん断力Qz"))
                             || (position.xi == 0.5
                                 && reason
@@ -197,12 +226,7 @@ fn representative_manual_study_retains_three_completed_runs() {
                 }
             }
         }
-        let section = run
-            .prepared
-            .model
-            .section(run.prepared.model.elements[target.index()].section.unwrap())
-            .unwrap();
-        observations.push(serde_json::json!({"proposal":run.proposal_name,"input":run.input.references,"prepared":run.prepared.references,"target":target,"node14_z_mm":z,"section":section,"target_checks":target_checks,"whole_member_checks":checks.bundle.member_checks.len(),"notice":run.notice,"error":run.error}));
+        observations.push(serde_json::json!({"proposal":run.proposal_name,"input":run.input.references,"prepared":run.prepared.references,"target":target,"node14_z_mm":z,"section":section,"target_checks":target_checks,"whole_member_checks":checks.bundle.member_checks.len(),"whole_member_max_check_ratio":whole_member_max_check_ratio,"notice":run.notice,"error":run.error}));
         eprintln!(
             "Issue985 {} node14 Z={z:.12} mm, target={} section={:?}, checks={}",
             run.proposal_name,

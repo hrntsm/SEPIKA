@@ -1430,6 +1430,47 @@ fn seismic_static_produces_monotonic_story_displacement() {
     }
 }
 
+fn slender_web_shear_skip(
+    section: &sepika_core::model::Section,
+    forces: &[f64; 6],
+    reason: &str,
+) -> bool {
+    let Some((_, detail)) = reason.split_once("ウェブのせん断を含む照査は未算定です。")
+    else {
+        return false;
+    };
+    let Some((_, reported)) = detail.split_once("ウェブ d/t=") else {
+        return false;
+    };
+    let (ratio, limit) = reported.split_once("（上限 ").unwrap();
+    let limit: f64 = limit.split_once('）').unwrap().0.parse().unwrap();
+    let Some(sepika_core::section_shape::SectionShape::SteelH {
+        height,
+        flange_thick,
+        web_thick,
+        root_r,
+        ..
+    }) = section.shape
+    else {
+        panic!("{}: {reason}", section.name);
+    };
+    let web_ratio = (height - 2.0 * (flange_thick + root_r.unwrap_or(0.0))) / web_thick;
+    assert_eq!(
+        ratio,
+        format!("{web_ratio:.4}"),
+        "{}: {reason}",
+        section.name
+    );
+    assert!(
+        limit.is_finite() && limit > 0.0 && web_ratio > limit,
+        "{reason}"
+    );
+    assert!([forces[1], forces[2]].iter().all(|q| q.is_finite()));
+    assert!(forces[1] != 0.0 || forces[2] != 0.0, "{forces:?}: {reason}");
+    assert!(detail.contains("設計者が別途照査"), "{reason}");
+    true
+}
+
 /// 全部材の危険断面・全接合部・全スラブに検定結果があり、照査条件を満たさない位置には理由が付く。
 #[test]
 fn design_check_covers_every_member() {
@@ -1688,15 +1729,21 @@ fn design_check_covers_every_member() {
                 );
                 continue;
             }
-            if is_steel
+            let slender_web = is_steel
                 && outcomes.iter().any(|outcome| {
                     matches!(outcome, CheckOutcome::Skipped { reason }
+                    if slender_web_shear_skip(section, local_forces, reason))
+                });
+            if is_steel
+                && (slender_web
+                    || outcomes.iter().any(|outcome| {
+                        matches!(outcome, CheckOutcome::Skipped { reason }
                         if reason.contains("作用するせん断力の断面形状・方向")
                             || reason.contains("弱軸せん断力Qz")
                             || reason.contains("弱軸せん断と強軸曲げ")
                             || reason.contains("弱軸せん断・強軸曲げ")
                             || reason.contains("式(5.24)の同一点"))
-                })
+                    }))
             {
                 assert!(local_forces[1] != 0.0 || local_forces[2] != 0.0);
                 assert_eq!(
@@ -1707,7 +1754,14 @@ fn design_check_covers_every_member() {
                     1
                 );
                 assert!(outcomes.iter().all(|outcome| match outcome {
-                    CheckOutcome::Checked(result) => result.ratio().is_finite() && !result.ok(),
+                    CheckOutcome::Checked(result) =>
+                        result.ratio().is_finite()
+                            && !result.ok()
+                            && (!slender_web
+                                || result
+                                    .components
+                                    .iter()
+                                    .all(|component| component.kind != CheckKind::Shear)),
                     CheckOutcome::Skipped { .. } => true,
                 }));
                 steel_unavailable_shear_positions += 1;

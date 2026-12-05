@@ -8,6 +8,8 @@ use crate::{DesignCtx, LoadTerm};
 use sepika_core::model::Section;
 use sepika_core::section_shape::SectionShape;
 
+pub(super) mod effective_h;
+
 /// 座屈区間の強軸モーメントから横座屈修正係数Cを返す。自動算定の上限は2.3。
 /// 端部モーメントが未設定、または中央の絶対値が両端より大きい場合は1。
 pub(crate) fn steel_lateral_buckling_c(ctx: &DesignCtx) -> f64 {

@@ -15,6 +15,187 @@ mod input;
 pub(crate) mod support_column;
 
 #[test]
+fn named_h_column_without_plate_geometry_is_unverified_in_results() {
+    let mut model = combined_column::cantilever(-20_000.0, 10_000_000.0, 0.0);
+    let section = &mut model.sections[0];
+    section.thickness = Some(13.0);
+    section.shape = None;
+    section.property_basis = Default::default();
+
+    let mut app = App::default();
+    assert!(app.load_model(model));
+    app.run_linear_static(input::CASE);
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "{:?}",
+        app.core.scoped.last_error
+    );
+
+    const REASON: &str = "局部座屈の幅厚比条件は未確認";
+    let result = &app.current_design_results().unwrap().member_checks[0];
+    assert!(
+        result.positions.iter().any(|position| {
+            matches!(&position.outcome, CheckOutcome::Skipped { reason }
+            if reason.contains(REASON) && reason.contains("強軸曲げ・横座屈は未算定"))
+        }),
+        "{result:?}"
+    );
+    assert!(
+        result.positions.iter().all(|position| {
+            !matches!(&position.outcome, CheckOutcome::Checked(check) if check.ok())
+        }),
+        "{result:?}"
+    );
+
+    let csv = crate::summary::build_report_csv(&app);
+    assert!(csv
+        .lines()
+        .any(|row| row.contains("検定不能") && row.contains(REASON)));
+    #[cfg(feature = "gui")]
+    {
+        let rendered = egui::Context::default().run_ui(Default::default(), |ui| {
+            crate::design_view::design_table(ui, &mut app)
+        });
+        assert!(rendered.shapes.iter().any(|shape| {
+            super::shear_area_acceptance_tests::design_table_contains(&shape.shape, REASON)
+        }));
+    }
+}
+
+#[test]
+fn named_h_column_keeps_independent_slenderness_failure_without_plate_geometry() {
+    let mut model = combined_column::cantilever(-20_000.0, 10_000_000.0, 0.0);
+    let section = &mut model.sections[0];
+    section.thickness = Some(13.0);
+    section.shape = None;
+    section.property_basis = Default::default();
+    model
+        .steel_design_attrs
+        .push(sepika_core::model::SteelDesignAttr {
+            elem: model.elements[0].id,
+            lb_direct: None,
+            lateral_brace_count: None,
+            lk_y_direct: Some(100_000.0),
+            lk_z_direct: Some(100_000.0),
+            column_lateral_buckling_end_supports: None,
+        });
+
+    let mut app = App::default();
+    assert!(app.load_model(model));
+    app.run_linear_static(input::CASE);
+    let result = &app.current_design_results().unwrap().member_checks[0];
+    assert!(
+        result.positions.iter().any(|position| {
+            matches!(&position.outcome, CheckOutcome::Checked(check) if check.components.iter().any(
+                |component| component.kind == CheckKind::Provision && component.ratio > 1.0
+            ))
+        }),
+        "{result:?}"
+    );
+    assert!(
+        result.positions.iter().any(|position| {
+            matches!(&position.outcome, CheckOutcome::Skipped { reason }
+            if reason.contains("局部座屈の幅厚比条件は未確認"))
+        }),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn named_h_column_keeps_independent_compression_failure_without_plate_geometry() {
+    let mut model = combined_column::cantilever(-1_200_000.0, 10_000_000.0, 0.0);
+    let section = &mut model.sections[0];
+    section.thickness = Some(13.0);
+    section.shape = None;
+    section.property_basis = Default::default();
+    model
+        .steel_design_attrs
+        .push(sepika_core::model::SteelDesignAttr {
+            elem: model.elements[0].id,
+            lb_direct: None,
+            lateral_brace_count: None,
+            lk_y_direct: Some(3000.0),
+            lk_z_direct: Some(3000.0),
+            column_lateral_buckling_end_supports: None,
+        });
+
+    let mut app = App::default();
+    assert!(app.load_model(model));
+    app.run_linear_static(input::CASE);
+    let result = &app.current_design_results().unwrap().member_checks[0];
+    // λ=65.189 は法定上限内。N/A=146.48 N/mm² に対し長期 fc=122.04 N/mm²。
+    assert!(
+        result.positions.iter().any(|position| {
+            matches!(&position.outcome, CheckOutcome::Checked(check)
+            if check.components.iter().any(|component| component.kind == CheckKind::Axial
+                && (component.ratio - 1.20026).abs() < 1e-4 && component.detail.contains("fc=")))
+        }),
+        "{result:?}"
+    );
+    assert!(
+        result.positions.iter().any(|position| {
+            matches!(&position.outcome, CheckOutcome::Skipped { reason }
+            if reason.contains("局部座屈の幅厚比条件は未確認"))
+        }),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn circular_tube_diameter_failure_is_reported_with_the_gross_section_scope() {
+    use sepika_core::section_shape::SectionShape;
+
+    let mut model = combined_column::cantilever(0.0, 0.0, 0.0);
+    let old_section = &model.sections[0];
+    let mut section = SectionShape::SteelPipe {
+        outer_dia: 500.0,
+        thick: 2.0,
+    }
+    .to_section(old_section.id, "円形鋼管 D500×2".into());
+    section.frame_use = old_section.frame_use;
+    section.material = old_section.material;
+    model.sections[0] = section;
+
+    let mut app = App::default();
+    assert!(app.load_model(model));
+    app.run_linear_static(input::CASE);
+    let results = app.current_design_results().unwrap();
+    let diameter = results.member_checks[0]
+        .positions
+        .iter()
+        .find_map(|position| match &position.outcome {
+            CheckOutcome::Checked(check) if check.basis.contains("9.6") => Some(check),
+            _ => None,
+        })
+        .unwrap();
+    assert!(!diameter.ok());
+    assert_eq!(diameter.components[0].kind, CheckKind::Provision);
+
+    const SCOPE: &str = "ボルト孔のある断面は別途照査";
+    let csv = crate::summary::build_report_csv(&app);
+    assert!(
+        csv.lines().any(|row| {
+            row.contains("NG") && row.contains("D/t=250.0000") && row.contains(SCOPE)
+        }),
+        "{csv}"
+    );
+    #[cfg(feature = "gui")]
+    {
+        let rendered = egui::Context::default().run_ui(Default::default(), |ui| {
+            crate::design_view::design_table(ui, &mut app)
+        });
+        for needle in ["径厚比", "2.5139", "NG"] {
+            assert!(
+                rendered.shapes.iter().any(|shape| {
+                    super::shear_area_acceptance_tests::design_table_contains(&shape.shape, needle)
+                }),
+                "{needle}"
+            );
+        }
+    }
+}
+
+#[test]
 fn steel_column_span_assumed_factor_is_reported_on_the_numeric_result() {
     let mut model = input::column(100_000.0, 0.0);
     model.load_cases[0].member.push(MemberLoad::manual(

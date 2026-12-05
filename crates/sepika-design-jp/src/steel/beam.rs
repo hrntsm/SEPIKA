@@ -7,13 +7,17 @@ use crate::material_strength::{steel_fc, steel_fs, steel_ft};
 use crate::{CheckComponent, CheckKind, CheckResult, DesignCtx, LoadTerm, MemberForcesAt};
 use sepika_core::model::{Material, Section};
 
-use super::section::{steel_beam_lateral_parameters, steel_fb_h_asd2019, steel_warping_constant};
+use super::section::{
+    effective_h::{resolved_lateral_buckling_j, EffectiveHSection},
+    steel_beam_lateral_parameters, steel_fb_h_asd2019, steel_warping_constant,
+};
 use super::{
     nonzero, safe_denom, section_modulus, shape_of, shear_component, strong_axis_h_tension,
     strong_axis_tension_bending_ratios, ShapeCategory,
 };
 
 /// 鉄骨造梁の軸力・曲げと適用範囲内の独立せん断の検定比を返す。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn check_beam(
     forces: &MemberForcesAt,
     sec: &Section,
@@ -22,6 +26,7 @@ pub(crate) fn check_beam(
     f: f64,
     lambda: f64,
     incomplete: &mut Option<String>,
+    effective: Option<&EffectiveHSection>,
 ) -> Result<CheckResult, String> {
     let n = forces.n.ok_or("断面力Nが欠落しています")?;
     let my = forces.my.ok_or("断面力MYが欠落しています")?;
@@ -62,7 +67,7 @@ pub(crate) fn check_beam(
                 moment_parameters = Some((c, p_lambda_b));
                 let iz = sec.iz;
                 let iw = steel_warping_constant(sec, tf);
-                let j = sec.resolved_j()?;
+                let j = resolved_lateral_buckling_j(sec, effective.is_some() && mz != 0.0)?;
                 let e = mat.young;
                 let g = mat.shear.unwrap_or(e / (2.0 * (1.0 + mat.poisson)));
                 steel_fb_h_asd2019(f, term, lb, iz, iw, j, e, g, z_strong, c, p_lambda_b)
@@ -130,18 +135,26 @@ pub(crate) fn check_beam(
 組合せ比={:.4}",
         sigma_ax, sigma_by, sigma_bz, fc_val, fb_strong, ratio_comb
     );
+    let ratio = if let Some(effective) = effective {
+        let [compression, tension] = effective.bending_stresses_mpa(n, mz);
+        let ratio = (compression / safe_denom(fb_strong)).max(tension / safe_denom(ft_val));
+        bending_detail = format!(
+            "{}。曲げ圧縮縁={compression:.4} N/mm², 曲げ引張縁={tension:.4} N/mm², {fb_label}={fb_strong:.4} N/mm², ft={ft_val:.4} N/mm², 曲げ検定比={ratio:.4}",
+            effective.detail(n, mz),
+        );
+        ratio
+    } else if tension_with_strong_bending {
+        ratio_comb
+    } else {
+        bending_detail.push_str(&format!(", My比={ratio_my:.4}, Mz比={ratio_mz:.4}"));
+        ratio_comb.max(ratio_my).max(ratio_mz)
+    };
     if let Some(lb) = lateral_length_mm {
         bending_detail.push_str(&format!(", 採用横座屈長さ lb={lb} mm"));
     }
     if let Some((c, p_lambda_b)) = moment_parameters {
         bending_detail.push_str(&format!(", C={c:.4}, 塑性限界細長比={p_lambda_b:.4}"));
     }
-    let ratio = if tension_with_strong_bending {
-        ratio_comb
-    } else {
-        bending_detail.push_str(&format!(", My比={ratio_my:.4}, Mz比={ratio_mz:.4}"));
-        ratio_comb.max(ratio_my).max(ratio_mz)
-    };
     let mut components = vec![CheckComponent {
         kind: CheckKind::Bending,
         ratio,
@@ -150,7 +163,11 @@ pub(crate) fn check_beam(
     components.extend(shear_component(forces, sec, ctx, fs_val));
 
     Ok(CheckResult {
-        basis,
+        basis: if effective.is_some() {
+            format!("{basis}。9.1(3)の有効断面による強軸曲げ")
+        } else {
+            basis
+        },
         detail: super::lateral_bracing::UNCONFIRMED_DETAIL.to_string(),
         components,
     })
