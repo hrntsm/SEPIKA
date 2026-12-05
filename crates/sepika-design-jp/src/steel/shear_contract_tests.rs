@@ -221,6 +221,20 @@ fn effective_bending_cannot_use_a_larger_torsion_constant_from_another_section()
             if reason.contains("ねじり定数 J の供給値が現在の断面形状と一致しません")),
             "{incompatible:?}"
         );
+        if kind == MemberKind::Column {
+            let compression =
+                MemberForcesAt::from_local(0.5, [-1_200_000.0, 0.0, 0.0, 0.0, 0.0, 26e6]).unwrap();
+            let outcomes = SteelDesign
+                .check_outcomes(&compression, &supplied, &material, &ctx)
+                .collect::<Vec<_>>();
+            assert!(
+                matches!(&outcomes[..], [CheckOutcome::Checked(axial), CheckOutcome::Skipped { reason }]
+                if matches!(&axial.components[..], [c] if c.kind == CheckKind::Axial && c.ratio > 1.0)
+                    && axial.basis.contains("独立照査") && !axial.basis.contains("せん断")
+                    && reason.contains("ねじり定数 J の供給値")),
+                "{outcomes:?}"
+            );
+        }
 
         ctx.steel_beam_moment_diagram = SteelBeamMomentDiagram::Unverified;
         ctx.column_lateral_buckling_length = Some(Err(j_required));

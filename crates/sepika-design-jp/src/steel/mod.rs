@@ -1531,20 +1531,13 @@ impl SteelDesign {
                     .into_iter()
                     .chain(independent_h_web_shear_failure(forces, sec, mat, ctx))
                     .collect();
-                let mut basis = "強軸ウェブせん断が許容値を超えるため不適合";
                 if let Some(scope) =
                     static_column.filter(|scope| scope.independent_stress_available)
                 {
-                    if let Some(shear) =
-                        static_column_same_point_failure(forces, sec, mat, ctx, scope)
-                    {
-                        basis = "式(5.24)の同一点組合せ応力度が許容値を超えるため不適合";
-                        components.push(shear);
-                    }
-                    if let Some(edge) = static_column_tension_edge_failure(forces, sec, mat, ctx) {
-                        basis = "鋼構造許容応力度設計規準 H形鋼柱の独立照査";
-                        components.push(edge);
-                    }
+                    components.extend(static_column_same_point_failure(
+                        forces, sec, mat, ctx, scope,
+                    ));
+                    components.extend(static_column_tension_edge_failure(forces, sec, mat, ctx));
                 }
                 if components.is_empty() {
                     return CheckOutcome::Skipped { reason };
@@ -1554,7 +1547,7 @@ impl SteelDesign {
                     Some(&reason),
                 );
                 CheckOutcome::Checked(CheckResult {
-                    basis: basis.into(),
+                    basis: "鋼構造許容応力度設計規準 H形鋼の独立照査".into(),
                     detail: String::new(),
                     components,
                 })
