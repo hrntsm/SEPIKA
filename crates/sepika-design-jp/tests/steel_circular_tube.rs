@@ -2,10 +2,10 @@
 mod input;
 
 use sepika_core::dof::{Dof, Dof6Mask};
-use sepika_core::ids::{ElemId, LoadCaseId, NodeId, StoryId};
+use sepika_core::ids::{ElemId, LoadCaseId, NodeId, SectionId, StoryId};
 use sepika_core::model::{
-    ElementKind, FrameSectionUse, LoadCaseKind, LoadSource, MemberLoad, MemberLoadKind, Model,
-    NodalLoad, Story,
+    Constraint, ElementKind, FrameSectionUse, LoadCaseKind, LoadSource, MemberLoad, MemberLoadKind,
+    Model, NodalLoad, Story,
 };
 use sepika_core::section_shape::SectionShape;
 use sepika_design_jp::{
@@ -336,6 +336,54 @@ fn generated_ai_force_is_used_for_stresses_without_establishing_a_physical_load_
     assert_automatic_load_span_unavailable(&report);
     assert!(!report.member_checks.iter().any(|(_, _, outcome)| {
         matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("短期せん断の参考比"))
+    }));
+
+    let mut rigid_model = model.clone();
+    rigid_model.nodes[1].restraint.set_fixed(Dof::Rz);
+    let mut master = rigid_model.nodes[1].clone();
+    master.id = NodeId(2);
+    master.coord[0] += 2000.0;
+    master.restraint = Dof6Mask::FIXED;
+    master.restraint.set_free(Dof::Ux);
+    rigid_model.nodes.push(master);
+    let mut anchor = rigid_model.nodes[1].clone();
+    anchor.id = NodeId(3);
+    anchor.coord[1] += 3000.0;
+    anchor.restraint = Dof6Mask::FIXED;
+    rigid_model.nodes.push(anchor);
+    let mut brace_section = rigid_model.sections[0].clone();
+    brace_section.id = SectionId(1);
+    brace_section.frame_use = Some(FrameSectionUse::Brace);
+    rigid_model.sections.push(brace_section);
+    let mut brace = rigid_model.elements[0].clone();
+    brace.id = ElemId(1);
+    brace.kind = ElementKind::Brace {
+        tension_only: false,
+    };
+    brace.nodes = [NodeId(1), NodeId(3)].into_iter().collect();
+    brace.section = Some(SectionId(1));
+    rigid_model.elements.push(brace);
+    rigid_model.constraints.push(Constraint::rigid_diaphragm(
+        story_id,
+        NodeId(2),
+        vec![NodeId(1)],
+    ));
+    rigid_model.load_cases[0].nodal[0].node = NodeId(2);
+    let report = assess(&rigid_model, LoadTerm::Short);
+    near(
+        check_ratio(&report, 0.5, "4.1.2", CheckKind::AxialBending),
+        bending,
+    );
+    assert_automatic_load_span_unavailable(&report);
+    assert!(report.member_checks.iter().any(|(id, pos, outcome)| {
+        *id == PIPE && *pos == 0.5
+            && matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("剛床を介して受ける地震時の横等価節点力"))
+    }));
+    rigid_model.load_cases[0].nodal[0].source = LoadSource::Manual;
+    let report = assess(&rigid_model, LoadTerm::Short);
+    assert!(report.member_checks.iter().any(|(id, pos, outcome)| {
+        *id == PIPE && *pos == 0.5
+            && matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("せん断方向の拘束を確認できず"))
     }));
 
     model.load_cases[0].nodal = vec![NodalLoad::manual(NodeId(1), force)];

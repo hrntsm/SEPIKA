@@ -48,6 +48,17 @@ impl ShearBucklingSpans {
                 continue;
             }
             for load in &case.nodal {
+                if let LoadSource::SeismicAi(story) = load.source {
+                    let [fx, fy, _, _, _, _] = load.values;
+                    if (fx != 0.0 || fy != 0.0)
+                        && model.diaphragms_of(story).any(|floor| {
+                            floor.master == load.node
+                                && [i, j].iter().any(|node| floor.slaves.contains(node))
+                        })
+                    {
+                        return Err("剛床を介して受ける地震時の横等価節点力から実際の荷重点を特定できず、せん断座屈長さは未算定です");
+                    }
+                }
                 let Some(side) = [i, j].iter().position(|&node| node == load.node) else {
                     continue;
                 };
@@ -330,7 +341,8 @@ fn connected_transfer_end(
         if !sine.is_finite() || sine <= DIRECTION_TOLERANCE {
             return None;
         }
-        transverse_joint = true;
+        // 軸材の取付き方向だけでは、管の横せん断を受ける反力点とは判断できない。
+        transverse_joint |= other.kind == ElementKind::Beam;
     }
     Some(transverse_joint)
 }
