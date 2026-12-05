@@ -184,8 +184,7 @@ pub(in crate::steel) fn resolve_effective_h_section(
     let gross_area_mm2 = shape.try_calc_area()?;
     let gross_inertia_mm4 = shape.try_calc_iy()?;
     let unresolved = "局部座屈を考慮した有効断面の照査に必要な全断面性能を確定できません";
-    let section_area_mm2 = sec
-        .resolved_area()
+    let section_area_mm2 = super::super::column::full_section_area(sec, true)
         .map_err(|reason| format!("{unresolved}。{reason}"))?;
     if section_area_mm2 <= 0.0 {
         return Err(format!("{unresolved}。全断面積が正値でありません"));
@@ -196,6 +195,7 @@ pub(in crate::steel) fn resolve_effective_h_section(
         "強軸",
         || Ok(gross_inertia_mm4),
         unresolved,
+        true,
     )?;
     super::super::column::plate_inertia(
         sec.property_basis.iz,
@@ -203,6 +203,7 @@ pub(in crate::steel) fn resolve_effective_h_section(
         "弱軸",
         || shape.try_calc_iz(),
         unresolved,
+        true,
     )?;
     let half_depth_mm = plate.depth_mm / 2.0;
     if [gross_area_mm2, gross_inertia_mm4]
@@ -249,9 +250,13 @@ pub(in crate::steel) fn resolve_effective_h_section(
     let effective = effective_with(initially_compressed)?;
     if ineffective_flange_width_mm > 0.0 {
         let compressed = compressed_flanges(&effective);
-        if (0..2).any(|i| compressed[i] && !initially_compressed[i]) {
-            // 図心移動後に圧縮となった側も、全幅を残すと作用応力度を過小評価しうる。
-            return effective_with([true, true]).map(Some);
+        if compressed != initially_compressed {
+            // 片側控除と両側控除で反対側フランジの応力度の符号が往復すると、両側控除の検定比が小さくなり得る。
+            let recalculated = effective_with(compressed)?;
+            if compressed_flanges(&recalculated) != compressed {
+                return Err("局部座屈を考慮した有効断面の圧縮フランジを確定できません。無効幅の控除後に圧縮を受ける側が再び変わります".into());
+            }
+            return Ok(Some(recalculated));
         }
     }
     Ok(Some(effective))

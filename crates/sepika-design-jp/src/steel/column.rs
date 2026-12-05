@@ -265,6 +265,7 @@ fn weak_axis_compressed_plates(
         "弱軸",
         || shape.try_calc_iz(),
         unresolved,
+        false,
     )?;
     let strong_gradient_mpa_per_mm = if mz == 0.0 {
         0.0
@@ -275,6 +276,7 @@ fn weak_axis_compressed_plates(
             "強軸",
             || shape.try_calc_iy(),
             unresolved,
+            false,
         )?;
         mz / iy_mm4
     };
@@ -317,13 +319,14 @@ pub(super) fn plate_inertia(
     axis: &str,
     calculate: impl FnOnce() -> Result<f64, String>,
     unresolved: &str,
+    require_shape_agreement: bool,
 ) -> Result<f64, String> {
     if basis == PropertyBasis::PendingShape || !stored_mm4.is_finite() || stored_mm4 <= 0.0 {
         return Err(format!(
             "{unresolved}。{axis}断面二次モーメントが未算定または不正です"
         ));
     }
-    if basis == PropertyBasis::Shape {
+    if basis == PropertyBasis::Shape || require_shape_agreement {
         let calculated_mm4 = calculate().map_err(|reason| format!("{unresolved}。{reason}"))?;
         let tolerance_mm4 = 8.0 * f64::EPSILON * stored_mm4.max(calculated_mm4);
         if !calculated_mm4.is_finite()
@@ -338,6 +341,28 @@ pub(super) fn plate_inertia(
     Ok(stored_mm4)
 }
 
+pub(super) fn full_section_area(
+    sec: &Section,
+    require_shape_agreement: bool,
+) -> Result<f64, String> {
+    let area_mm2 = sec.resolved_area()?;
+    if require_shape_agreement && sec.property_basis.area == PropertyBasis::Supplied {
+        let calculated_mm2 = sec
+            .shape
+            .as_ref()
+            .ok_or("全断面積を照合する断面形状が未設定です")?
+            .try_calc_area()?;
+        let tolerance_mm2 = 8.0 * f64::EPSILON * area_mm2.max(calculated_mm2);
+        if !calculated_mm2.is_finite()
+            || calculated_mm2 <= 0.0
+            || (area_mm2 - calculated_mm2).abs() > tolerance_mm2
+        {
+            return Err("全断面積の供給値が現在の断面形状と一致しません".into());
+        }
+    }
+    Ok(area_mm2)
+}
+
 pub(super) enum HColumnCompressionSlenderness {
     Confirmed(f64),
     Partial {
@@ -347,14 +372,14 @@ pub(super) enum HColumnCompressionSlenderness {
 }
 
 impl HColumnCompressionSlenderness {
-    pub(super) fn resolve(sec: &Section, ctx: &DesignCtx) -> Self {
+    pub(super) fn resolve(sec: &Section, ctx: &DesignCtx, require_shape_agreement: bool) -> Self {
         let unresolved = "有効細長比と許容圧縮応力度に必要なH形断面性能を確定できません";
         let shape = || {
             sec.shape
                 .as_ref()
                 .ok_or_else(|| "形状算定に必要なH形断面の形状を確認できません".to_owned())
         };
-        let area_mm2 = match sec.resolved_area() {
+        let area_mm2 = match full_section_area(sec, require_shape_agreement) {
             Ok(area_mm2) if area_mm2 > 0.0 => area_mm2,
             result => {
                 let reason = result
@@ -376,6 +401,7 @@ impl HColumnCompressionSlenderness {
                     "強軸",
                     || shape()?.try_calc_iy(),
                     unresolved,
+                    require_shape_agreement,
                 ),
             ),
             (
@@ -386,6 +412,7 @@ impl HColumnCompressionSlenderness {
                     "弱軸",
                     || shape()?.try_calc_iz(),
                     unresolved,
+                    require_shape_agreement,
                 ),
             ),
         ];
@@ -490,6 +517,7 @@ fn tension_compressed_plates(
         "強軸",
         || shape.try_calc_iy(),
         unresolved,
+        false,
     )?;
 
     let tension_mpa = n / area_mm2;

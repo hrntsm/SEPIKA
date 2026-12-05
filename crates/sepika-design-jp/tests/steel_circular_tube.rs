@@ -2,10 +2,10 @@
 mod input;
 
 use sepika_core::dof::{Dof, Dof6Mask};
-use sepika_core::ids::{ElemId, LoadCaseId, NodeId};
+use sepika_core::ids::{ElemId, LoadCaseId, NodeId, StoryId};
 use sepika_core::model::{
     ElementKind, FrameSectionUse, LoadCaseKind, LoadSource, MemberLoad, MemberLoadKind, Model,
-    NodalLoad,
+    NodalLoad, Story,
 };
 use sepika_core::section_shape::SectionShape;
 use sepika_design_jp::{
@@ -309,6 +309,55 @@ fn inclined_tube_with_two_supports_does_not_treat_self_weight_as_unloaded_span()
     model.load_cases[0]
         .nodal
         .retain(|load| load.source == LoadSource::Manual);
+    let report = assess(&model, LoadTerm::Long);
+    assert!(check_ratio(&report, 0.5, "4.1.5", CheckKind::Shear) > 0.0);
+}
+
+#[test]
+fn generated_ai_force_is_used_for_stresses_without_establishing_a_physical_load_point() {
+    let mut model = pipe(FrameSectionUse::Column);
+    let base_id = StoryId(0);
+    let story_id = StoryId(1);
+    model
+        .stories
+        .push(Story::new(base_id, "下階".into(), Some(0.0), Some(0.0)));
+    model
+        .stories
+        .push(Story::new(story_id, "上階".into(), Some(3000.0), Some(0.0)));
+    model.nodes[0].story = Some(base_id);
+    model.nodes[1].story = Some(story_id);
+    model.nodes[1].restraint.set_fixed(Dof::Uy);
+    model.load_cases[0].kind = LoadCaseKind::Seismic;
+    let force = [50_000.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    model.load_cases[0].nodal = vec![NodalLoad::seismic_ai(story_id, NodeId(1), force)];
+    let report = assess(&model, LoadTerm::Short);
+    let bending = check_ratio(&report, 0.5, "4.1.2", CheckKind::AxialBending);
+    assert!(bending > 0.0);
+    assert_automatic_load_span_unavailable(&report);
+    assert!(!report.member_checks.iter().any(|(_, _, outcome)| {
+        matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("短期せん断の参考比"))
+    }));
+
+    model.load_cases[0].nodal = vec![NodalLoad::manual(NodeId(1), force)];
+    let report = assess(&model, LoadTerm::Short);
+    near(
+        check_ratio(&report, 0.5, "4.1.2", CheckKind::AxialBending),
+        bending,
+    );
+    assert!(report.member_checks.iter().any(|(_, pos, outcome)| {
+        *pos == 0.5
+            && matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("短期せん断の参考比=1.1299"))
+    }));
+}
+
+#[test]
+fn a_real_translation_reaction_can_bound_a_span_without_a_nodal_force() {
+    let mut model = pipe(FrameSectionUse::Column);
+    model.nodes[1].restraint.set_fixed(Dof::Ux);
+    model.load_cases[0].nodal = vec![NodalLoad::manual(
+        NodeId(1),
+        [0.0, 0.0, 0.0, 0.0, 55_000_000.0, 0.0],
+    )];
     let report = assess(&model, LoadTerm::Long);
     assert!(check_ratio(&report, 0.5, "4.1.5", CheckKind::Shear) > 0.0);
 }

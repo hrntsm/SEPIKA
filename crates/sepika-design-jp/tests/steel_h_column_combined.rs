@@ -679,7 +679,7 @@ fn issue_1943_pure_weak_bending_checks_only_the_compressed_flange_outstands() {
 }
 
 #[test]
-fn batch_effective_section_rejects_stale_shape_inertia_without_losing_material_failure() {
+fn batch_effective_section_requires_matching_full_section_properties() {
     use sepika_element::frame::beam::MemberForces;
     let mut model = input::cantilever(-420_000.0, 10e6, 0.0);
     let elem = model.elements[0].id;
@@ -719,7 +719,11 @@ fn batch_effective_section_rejects_stale_shape_inertia_without_losing_material_f
     };
 
     for property_basis in [PropertyBasis::Shape, PropertyBasis::Supplied] {
-        model.sections[0].property_basis.iz = property_basis;
+        let control = &mut model.sections[0];
+        control.property_basis.area = property_basis;
+        control.property_basis.iy = property_basis;
+        control.property_basis.iz = property_basis;
+        control.iy = f64::from_bits(section.iy.to_bits() + 1);
         let outcomes = check(&model, -420_000.0);
         assert!(
             outcomes.iter().any(
@@ -732,24 +736,66 @@ fn batch_effective_section_rejects_stale_shape_inertia_without_losing_material_f
     }
 
     let before_shape_update = symmetric_h(260.0, 760.0 / 376.0, 12.0, false);
-    model.sections[0].property_basis.iz = PropertyBasis::Shape;
-    model.sections[0].iz = before_shape_update.iz;
-    let outcomes = check(&model, -420_000.0);
-    assert!(
-        outcomes.iter().any(
-            |(_, _, outcome)| matches!(outcome, CheckOutcome::Skipped { reason }
-        if reason.contains("弱軸断面二次モーメントの記録値が現在の断面形状と一致しません"))
+    let supplied_basis = model.sections[0].property_basis;
+    for (basis, area, iy, iz, expected_reason) in [
+        (
+            section.property_basis,
+            section.area,
+            section.iy,
+            before_shape_update.iz,
+            "弱軸断面二次モーメントの記録値",
         ),
-        "{outcomes:?}"
-    );
-    assert!(
-        outcomes.iter().all(
-            |(_, _, outcome)| !matches!(outcome, CheckOutcome::Checked(result)
-        if result.ok() || result.components.iter().any(|c| c.kind == CheckKind::AxialBending))
+        (
+            supplied_basis,
+            section.area,
+            section.iy,
+            before_shape_update.iz,
+            "弱軸断面二次モーメントの記録値",
         ),
-        "{outcomes:?}"
-    );
+        (
+            supplied_basis,
+            section.area,
+            section.iy,
+            1e6,
+            "弱軸断面二次モーメントの記録値",
+        ),
+        (
+            supplied_basis,
+            section.area,
+            section.iy * 2.0,
+            section.iz,
+            "強軸断面二次モーメントの記録値",
+        ),
+        (
+            supplied_basis,
+            1000.0,
+            section.iy,
+            section.iz,
+            "全断面積の供給値",
+        ),
+    ] {
+        model.sections[0].property_basis = basis;
+        model.sections[0].area = area;
+        model.sections[0].iy = iy;
+        model.sections[0].iz = iz;
+        let outcomes = check(&model, -420_000.0);
+        assert!(
+            outcomes.iter().any(
+                |(_, _, outcome)| matches!(outcome, CheckOutcome::Skipped { reason }
+            if reason.contains(expected_reason) && reason.contains("現在の断面形状と一致しません"))
+            ),
+            "{outcomes:?}"
+        );
+        assert!(
+            outcomes
+                .iter()
+                .all(|(_, _, outcome)| !matches!(outcome, CheckOutcome::Checked(_))),
+            "{outcomes:?}"
+        );
+    }
 
+    model.sections[0].area = section.area;
+    model.sections[0].iz = before_shape_update.iz;
     model.load_cases[0].nodal[0].values[2] = -1_200_000.0;
     let outcomes = check(&model, -1_200_000.0);
     assert!(

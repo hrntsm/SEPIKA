@@ -851,13 +851,17 @@ impl SteelDesign {
             );
         }
         let material_cap = || symmetric_h_material_cap_mpa(sec, mat);
+        let require_shape_agreement =
+            || resolve_effective_h_section(forces, sec, mat, ctx.kind).is_err();
         let compression_slenderness = || {
             let compressive = |n: Option<f64>| n.is_some_and(|n| n < 0.0);
             (compressive(forces.n)
                 && scope
                     .other_cut_on_disagreement
                     .is_none_or(|other| compressive(other[0])))
-            .then(|| column::HColumnCompressionSlenderness::resolve(sec, ctx))
+            .then(|| {
+                column::HColumnCompressionSlenderness::resolve(sec, ctx, require_shape_agreement())
+            })
         };
         let supplied_h_section = sec.shape.is_none() && requires_h_section_verification(sec);
         if supplied_h_section && forces.n.is_some_and(|n| n < 0.0) {
@@ -883,7 +887,7 @@ impl SteelDesign {
             if !supplied_h_section {
                 symmetric_h_web(sec)?;
             }
-            let area_mm2 = sec.resolved_area().ok()?;
+            let area_mm2 = column::full_section_area(sec, require_shape_agreement()).ok()?;
             let f = crate::material_strength::section_steel_f(sec, Some(mat)).ok()?;
             if !supplied_h_section {
                 verified.allowable_compression_limit(f, mat.young, ctx.term)?;
@@ -1102,7 +1106,9 @@ impl SteelDesign {
         let invalid_effective_section = symmetric_h_column && effective_resolution.is_err();
         let h_slenderness = ((ordinary_weak_h_column || invalid_effective_section)
             && forces.n.is_some_and(|n| n < 0.0))
-        .then(|| column::HColumnCompressionSlenderness::resolve(sec, ctx));
+        .then(|| {
+            column::HColumnCompressionSlenderness::resolve(sec, ctx, invalid_effective_section)
+        });
         let h_slenderness_reason = h_slenderness
             .as_ref()
             .and_then(column::HColumnCompressionSlenderness::reason);
@@ -1182,7 +1188,7 @@ impl SteelDesign {
                         || unidentified_h_column)
                         && matches!(&outcome, CheckOutcome::Skipped { .. })
                 {
-                    sec.resolved_area()
+                    column::full_section_area(sec, invalid_effective_section)
                         .ok()
                         .zip(crate::material_strength::section_steel_f(sec, Some(mat)).ok())
                         .and_then(|(area_mm2, f)| {
@@ -1320,8 +1326,7 @@ impl SteelDesign {
                     Some(other_reason),
                 );
             }
-            let components: Vec<_> = sec
-                .resolved_area()
+            let components: Vec<_> = column::full_section_area(sec, invalid_effective_section)
                 .ok()
                 .and_then(|area_mm2| {
                     if let Some(verified) = &h_slenderness {

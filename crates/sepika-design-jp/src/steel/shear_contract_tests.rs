@@ -157,6 +157,33 @@ fn removal_of_web_material_can_put_the_opposite_flange_in_compression() {
 }
 
 #[test]
+fn changing_flange_compression_does_not_accept_a_smaller_axial_bending_ratio() {
+    let mut section = h_section(400.0, 500.0, 2.0, 3.0);
+    section.j = 10_000.0;
+    section.property_basis.j = sepika_core::model::PropertyBasis::Supplied;
+    let material = mat("SN400B");
+    let ctx = DesignCtx {
+        kind: MemberKind::Column,
+        term: LoadTerm::Long,
+        length: 3000.0,
+        lk_y: Some(3000.0),
+        lk_z: Some(3000.0),
+        column_lateral_buckling_length: Some(Ok(20_000.0)),
+        ..Default::default()
+    };
+    for mz in [4_336_096.5, -4_336_096.5] {
+        let forces = MemberForcesAt::from_local(0.5, [-24_000.0, 0.0, 0.0, 0.0, 0.0, mz]).unwrap();
+        // 反対フランジ内縁の応力度は全断面・片側控除・両側控除の順に -0.317, +0.120, -0.184 MPa（圧縮正）。
+        let outcome = SteelDesign.check(&forces, &section, &material, &ctx);
+        assert!(
+            matches!(&outcome, CheckOutcome::Skipped { reason }
+            if reason.contains("有効断面の圧縮フランジを確定できません")),
+            "{outcome:?}"
+        );
+    }
+}
+
+#[test]
 fn compression_precheck_keeps_independent_h_web_failure() {
     let section = h_section(400.0, 200.0, 8.0, 13.0);
     let forces = MemberForcesAt {

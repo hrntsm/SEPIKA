@@ -10,6 +10,7 @@ use sepika_element::transform::LocalFrame;
 use sepika_solver::common::member_response::StaticMemberLoads;
 
 const UNKNOWN_SPAN: &str = "せん断座屈長さを定める実際の荷重点・反力点の組を特定できません";
+const DIRECTION_TOLERANCE: f64 = 32.0 * f64::EPSILON;
 
 pub(crate) struct ShearBucklingSpans {
     length_mm: f64,
@@ -17,6 +18,7 @@ pub(crate) struct ShearBucklingSpans {
     interior_point_jumps_n: Vec<(f64, [f64; 2])>,
     distributed_load_intervals_mm: Vec<[f64; 2]>,
     unverified_auto_points_mm: Vec<f64>,
+    end_support_directions: [Option<[[f64; 2]; 3]>; 2],
 }
 
 impl ShearBucklingSpans {
@@ -60,13 +62,12 @@ impl ShearBucklingSpans {
                             *sum += force;
                         }
                     }
-                    LoadSource::Auto | LoadSource::WallSelfWeight => {
+                    LoadSource::Auto | LoadSource::WallSelfWeight | LoadSource::SeismicAi(_) => {
                         let [_, qy, qz] = member_load_direction_in_frame(force_n, &frame);
                         if qy != 0.0 || qz != 0.0 {
-                            return Err("自動生成の横等価節点力から元の荷重分布を特定できず、せん断座屈長さは未算定です");
+                            return Err("自動生成の横等価節点力から実際の荷重点・元の荷重分布を特定できず、せん断座屈長さは未算定です");
                         }
                     }
-                    LoadSource::SeismicAi(_) => {}
                 }
             }
         }
@@ -135,6 +136,7 @@ impl ShearBucklingSpans {
                 }
             }
         }
+        let mut end_support_directions = [None; 2];
         for (side, node) in [ni, nj].into_iter().enumerate() {
             let end_mm = [0.0, length_mm][side];
             let Some(transverse_joint) = connected_transfer_end(model, elem, node.id, &frame)
@@ -143,18 +145,29 @@ impl ShearBucklingSpans {
                 continue;
             };
             let transverse = member_load_direction_in_frame(end_loads[side], &frame);
-            let support = [Dof::Ux, Dof::Uy, Dof::Uz]
-                .into_iter()
-                .enumerate()
-                .any(|(axis, dof)| {
+            if transverse[1] != 0.0 || transverse[2] != 0.0 || transverse_joint {
+                load_points_mm.push(end_mm);
+            } else if !load_points_mm.contains(&end_mm) {
+                let directions = std::array::from_fn(|axis| {
+                    let dof = [Dof::Ux, Dof::Uy, Dof::Uz][axis];
                     let constrained = node.restraint.is_fixed(dof)
                         || node
                             .support_spring
                             .is_some_and(|spring| spring[axis].is_finite() && spring[axis] > 0.0);
-                    constrained && (frame.rot[1][axis] != 0.0 || frame.rot[2][axis] != 0.0)
+                    if constrained {
+                        [frame.rot[1][axis], frame.rot[2][axis]]
+                    } else {
+                        [0.0; 2]
+                    }
                 });
-            if support || transverse[1] != 0.0 || transverse[2] != 0.0 || transverse_joint {
-                load_points_mm.push(end_mm);
+                if directions
+                    .iter()
+                    .copied()
+                    .any(|dir| unit_transverse_direction(dir).is_some())
+                {
+                    load_points_mm.push(end_mm);
+                    end_support_directions[side] = Some(directions);
+                }
             }
         }
         load_points_mm.sort_by(f64::total_cmp);
@@ -165,6 +178,7 @@ impl ShearBucklingSpans {
             interior_point_jumps_n,
             distributed_load_intervals_mm,
             unverified_auto_points_mm,
+            end_support_directions,
         })
     }
 
@@ -203,7 +217,19 @@ impl ShearBucklingSpans {
         {
             return Err("対象区間に横分布荷重があり、せん断座屈長さを特定できません");
         }
-        if !self.transverse_interval_verified(forces, [from_mm, to_mm]) {
+        let [Some(qy), Some(qz)] = [forces.qy, forces.qz] else {
+            return Err(UNKNOWN_SPAN);
+        };
+        let shear = [qy, qz];
+        if ![from_mm, to_mm]
+            .into_iter()
+            .all(|end_mm| self.support_can_transfer(end_mm, shear))
+        {
+            return Err(
+                "対象区間の反力点でせん断方向の拘束を確認できず、せん断座屈長さは未算定です",
+            );
+        }
+        if !self.transverse_interval_verified(shear, [from_mm, to_mm]) {
             return Err(
                 "集中荷重点を越えるせん断の伝達範囲を確定できず、せん断座屈長さを特定できません",
             );
@@ -211,15 +237,24 @@ impl ShearBucklingSpans {
         Ok(to_mm - from_mm)
     }
 
-    fn transverse_interval_verified(&self, forces: &MemberForcesAt, ends_mm: [f64; 2]) -> bool {
-        let Some((qy, qz)) = forces.qy.zip(forces.qz) else {
-            return false;
-        };
+    fn support_can_transfer(&self, end_mm: f64, shear: [f64; 2]) -> bool {
+        [0.0, self.length_mm]
+            .into_iter()
+            .zip(self.end_support_directions)
+            .find(|(point_mm, _)| *point_mm == end_mm)
+            .and_then(|(_, directions)| directions)
+            .is_none_or(|directions| supports_transverse_direction(directions, shear))
+    }
+
+    fn transverse_interval_verified(&self, shear: [f64; 2], ends_mm: [f64; 2]) -> bool {
         let one_point_between_end_transfers = self.interior_point_jumps_n.len() == 1
             && self.distributed_load_intervals_mm.is_empty()
             && self.unverified_auto_points_mm.is_empty()
             && self.load_points_mm.first() == Some(&0.0)
-            && self.load_points_mm.last() == Some(&self.length_mm);
+            && self.load_points_mm.last() == Some(&self.length_mm)
+            && [0.0, self.length_mm]
+                .into_iter()
+                .all(|end_mm| self.support_can_transfer(end_mm, shear));
         ends_mm.into_iter().zip([-1.0, 1.0]).all(|(end_mm, sign)| {
             let Some((_, [dqy, dqz])) = self
                 .interior_point_jumps_n
@@ -228,15 +263,33 @@ impl ShearBucklingSpans {
             else {
                 return true;
             };
-            let inside = [qy, qz];
+            let [qy, qz] = shear;
             let outside = [qy + sign * dqy, qz + sign * dqz];
             if outside == [0.0; 2] {
                 return true;
             }
             // 符号が反転しても、両端の伝達点と単独の荷重点が揃う場合だけ区間を分ける。
-            one_point_between_end_transfers && opposite_on_same_axis(inside, outside)
+            one_point_between_end_transfers && opposite_on_same_axis(shear, outside)
         })
     }
+}
+
+fn unit_transverse_direction([y, z]: [f64; 2]) -> Option<[f64; 2]> {
+    let length = y.hypot(z);
+    (length.is_finite() && length > DIRECTION_TOLERANCE).then(|| [y / length, z / length])
+}
+
+fn supports_transverse_direction(directions: [[f64; 2]; 3], shear: [f64; 2]) -> bool {
+    let Some([qy, qz]) = unit_transverse_direction(shear) else {
+        return false;
+    };
+    let mut directions = directions.into_iter().filter_map(unit_transverse_direction);
+    let Some([y, z]) = directions.next() else {
+        return false;
+    };
+    (y * qz - z * qy).abs() <= DIRECTION_TOLERANCE
+        || directions
+            .any(|[other_y, other_z]| (y * other_z - z * other_y).abs() > DIRECTION_TOLERANCE)
 }
 
 fn opposite_on_same_axis(inside: [f64; 2], outside: [f64; 2]) -> bool {
@@ -247,7 +300,7 @@ fn opposite_on_same_axis(inside: [f64; 2], outside: [f64; 2]) -> bool {
     }
     let [iy, iz] = inside.map(|q| q / qi);
     let [oy, oz] = outside.map(|q| q / qo);
-    iy * oy + iz * oz < 0.0 && (iy * oz - iz * oy).abs() <= 32.0 * f64::EPSILON
+    iy * oy + iz * oz < 0.0 && (iy * oz - iz * oy).abs() <= DIRECTION_TOLERANCE
 }
 
 fn connected_transfer_end(
@@ -274,7 +327,7 @@ fn connected_transfer_end(
         let [i, j] = ends?;
         let direction = vec3::unit_from(i, j)?;
         let sine = vec3::norm(vec3::cross(direction, frame.rot[0]));
-        if !sine.is_finite() || sine <= 32.0 * f64::EPSILON {
+        if !sine.is_finite() || sine <= DIRECTION_TOLERANCE {
             return None;
         }
         transverse_joint = true;
@@ -293,6 +346,7 @@ mod tests {
             interior_point_jumps_n: vec![(1500.0, [-100_000.0, 0.0])],
             distributed_load_intervals_mm: Vec::new(),
             unverified_auto_points_mm: Vec::new(),
+            end_support_directions: [None; 2],
         }
     }
 
@@ -322,6 +376,19 @@ mod tests {
         assert!(spans
             .length_at(&shear(0.5, 50_000.0, 25_000.0), false)
             .is_err());
+    }
+
+    #[test]
+    fn circular_tube_reaction_must_support_the_observed_shear_direction() {
+        let mut spans = central_point_load();
+        spans.load_points_mm = vec![0.0, 3000.0];
+        spans.interior_point_jumps_n.clear();
+        spans.end_support_directions[1] = Some([[0.0, 0.8], [0.0; 2], [0.0; 2]]);
+        assert!(spans.length_at(&shear(0.5, 50_000.0, 0.0), false).is_err());
+        assert_eq!(
+            spans.length_at(&shear(0.5, 0.0, 50_000.0), false),
+            Ok(3000.0)
+        );
     }
 
     #[test]
