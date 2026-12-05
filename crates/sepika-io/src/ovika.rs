@@ -858,6 +858,7 @@ mod tests {
                         count: 12,
                         cover: 40.0,
                         hoop: CircleColumnHoop {
+                            kind: sepika_core::section_shape::CircleColumnHoopKind::Other,
                             dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
                             pitch: 150.0,
                         },
@@ -868,6 +869,76 @@ mod tests {
                 "RC 柱用断面は柱・間柱専用",
             ),
         ]
+    }
+
+    #[test]
+    fn ovika_records_circle_hoop_kind_and_keeps_unknown_input_distinct() {
+        let dir = crate::test_util::test_tmp();
+        let path = dir.join("circle-hoop-kinds.ovika");
+        let mut model = Model::default();
+        for (index, kind) in [
+            CircleColumnHoopKind::SingleSpiral,
+            CircleColumnHoopKind::WeldedClosed,
+            CircleColumnHoopKind::Other,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let shape = SectionShape::RcColumnCircle {
+                d: 600.0,
+                rebar: RcCircleColumnRebar {
+                    main_dia: RebarSize::Standard(StandardRebar::D19),
+                    count: 12,
+                    cover: 40.0,
+                    hoop: CircleColumnHoop {
+                        dia: RebarSize::Standard(StandardRebar::D10),
+                        pitch: 100.0,
+                        kind,
+                    },
+                },
+            };
+            let mut section = shape.to_section(SectionId(index as u32), format!("C{}", index + 1));
+            section.frame_use = Some(FrameSectionUse::Column);
+            model.sections.push(section);
+        }
+        save_ovika(&path, &model, OvikaExtras::default()).unwrap();
+        let saved_kinds = |model: &Model| -> Vec<_> {
+            model
+                .sections
+                .iter()
+                .map(|section| {
+                    section
+                        .shape
+                        .as_ref()
+                        .unwrap()
+                        .circle_column_rebar()
+                        .unwrap()
+                        .hoop
+                        .kind
+                })
+                .collect()
+        };
+        assert_eq!(
+            saved_kinds(&load_ovika(&path).unwrap().model),
+            vec![
+                CircleColumnHoopKind::SingleSpiral,
+                CircleColumnHoopKind::WeldedClosed,
+                CircleColumnHoopKind::Other,
+            ]
+        );
+
+        let mut value = serde_json::to_value(&model).unwrap();
+        let hoop = &mut value["sections"][0]["shape"]["RcColumnCircle"]["rebar"]["hoop"];
+        hoop.as_object_mut().unwrap().remove("kind").unwrap();
+        let bytes = rmp_serde::to_vec_named(&value).unwrap();
+        let mut manifest = read_manifest(&path);
+        manifest.entries[0].sha256 = sha256_of(&bytes);
+        let unspecified_path = dir.join("circle-hoop-kind-unspecified.ovika");
+        write_zip_with_manifest(&unspecified_path, &manifest, &bytes);
+        assert_eq!(
+            saved_kinds(&load_ovika(&unspecified_path).unwrap().model)[0],
+            CircleColumnHoopKind::Other
+        );
     }
 
     #[test]

@@ -272,6 +272,19 @@ pub struct RectColumnHoop {
     pub legs_y: u32,
 }
 
+/// RC円形柱の帯筋形式。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CircleColumnHoopKind {
+    /// 一重の円形スパイラル筋。
+    SingleSpiral,
+    /// 溶接によって閉じた円形帯筋。
+    WeldedClosed,
+    /// 独立したフック付き円形帯筋など、他の形式または未特定。
+    #[default]
+    Other,
+}
+
 /// RC 円形柱の帯筋。
 ///
 /// `dia`: 標準呼び名または数値径 `[mm]`。`pitch`: 間隔 `[mm]`。
@@ -279,6 +292,8 @@ pub struct RectColumnHoop {
 pub struct CircleColumnHoop {
     pub dia: super::RebarSize,
     pub pitch: f64,
+    #[serde(default)]
+    pub kind: CircleColumnHoopKind,
 }
 
 /// 主筋 1 本の断面内座標。

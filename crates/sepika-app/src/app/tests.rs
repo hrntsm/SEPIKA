@@ -3233,8 +3233,7 @@ fn test_holding_capacity_rank_auto_rejects_missing_rank() {
     assert!(app.core.scoped.ds_rank_fallback_stories.is_empty());
 }
 
-/// RC矩形門型の自動部材ランクを観測する。梁は部材種別表、柱は固定FDと照合する。
-/// 柱ランクと独立した手計算の整合は未確認であり、規準適合・安全性の確認とは扱わない。
+/// RC矩形門型の梁・柱の部材種別候補を、各部材の表条件と照合する。
 #[test]
 fn test_holding_capacity_rank_auto_rc_rect_from_shape() {
     use sepika_core::dof::Dof6Mask;
@@ -3467,12 +3466,12 @@ fn test_holding_capacity_rank_auto_rc_rect_from_shape() {
 
     assert!(
         !result.member_ranks.is_empty(),
-        "RC 部材(RC矩形+fc)のせん断余裕度からランクが算定されているはず"
+        "RC矩形部材の種別表から候補が算定されているはず"
     );
 
     let mat = &app.core.model.materials[0];
     let fc = mat.fc.expect("fc 設定済み");
-    let resp: std::collections::HashMap<ElemId, _> = app
+    let run = app
         .core
         .scoped
         .results
@@ -3480,30 +3479,49 @@ fn test_holding_capacity_rank_auto_rc_rect_from_shape() {
         .unwrap()
         .pushover_x
         .as_ref()
-        .unwrap()
-        .member_response
-        .iter()
-        .map(|r| (r.elem, *r))
-        .collect();
+        .unwrap();
+    let point = run.ds_evaluation.as_ref().unwrap();
+    let accepted = run.confirmed_response(point, point.purpose).unwrap();
     let gross = 400.0 * 600.0;
 
-    let response = resp.get(&ElemId(2)).expect("終局時応答があるはず");
+    let response = accepted
+        .members
+        .iter()
+        .find(|response| response.elem == ElemId(2))
+        .unwrap();
     let tau_over_fc = (response.shear_strong / gross) / fc;
     let beam_rank = rc_beam_type(tau_over_fc, false);
     assert_eq!(beam_rank, MemberRank::FA);
 
-    for (elem_id, rank) in &result.member_ranks {
-        let expected = match elem_id.0 {
-            2 => beam_rank,
-            1 | 0 => MemberRank::FD,
-            _ => MemberRank::FD,
-        };
-        assert_eq!(
-            *rank, expected,
-            "ElemId({}) のランクが固定した回帰期待値と一致しません",
-            elem_id.0
-        );
+    assert!(result.member_ranks.contains(&(ElemId(2), beam_rank)));
+    for member_id in [ElemId(0), ElemId(1)] {
+        let response = accepted
+            .members
+            .iter()
+            .find(|response| response.elem == member_id)
+            .unwrap();
+        let actions = response.rc_column_actions.unwrap();
+        let clear_height_mm = actions.face_positions_mm[1] - actions.face_positions_mm[0];
+        let compression_ratio = response.rc_column_table_compression_n.unwrap() / (gross * fc);
+        let main_area_mm2 = std::f64::consts::PI * 11.0_f64.powi(2);
+        for (axis, [width_mm, depth_mm, tension_bars]) in [[400.0, 600.0, 3.0], [600.0, 400.0, 2.0]]
+            .into_iter()
+            .enumerate()
+        {
+            let lever_arm_mm = (depth_mm - 40.0 - 10.0 - 11.0) * (7.0 / 8.0);
+            let tension_ratio_percent = 100.0 * tension_bars * main_area_mm2 / gross;
+            let shear_ratio = response.rc_column_table_shear_n.unwrap()[axis]
+                .unwrap()
+                .abs()
+                / (width_mm * lever_arm_mm * fc);
+            assert!(clear_height_mm / depth_mm >= 2.5);
+            assert!(compression_ratio <= 0.35);
+            assert!(tension_ratio_percent <= 0.8);
+            assert!(shear_ratio <= 0.10);
+        }
+        assert!(result.member_ranks.contains(&(member_id, MemberRank::FA)));
     }
+    assert!(app.compute_holding_capacity().is_err());
     let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut app.core.model.sections[0].shape
     else {
         panic!("RC柱断面");

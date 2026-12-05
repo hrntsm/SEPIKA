@@ -591,6 +591,36 @@ impl RcUltimateBondInput {
         concrete_class: ConcreteClass,
         model_effective_depth_mm: f64,
     ) -> Result<RcUltimateBondCheck, &'static str> {
+        self.check_for_layer(fc_mpa, concrete_class, model_effective_depth_mm, true)
+    }
+
+    pub(crate) fn check_column_layer(
+        self,
+        fc_mpa: f64,
+        concrete_class: ConcreteClass,
+        model_effective_depth_mm: f64,
+        outermost: bool,
+    ) -> Result<(Result<RcUltimateBondStress, &'static str>, Option<bool>), &'static str> {
+        if let Some(stress) = self.bar.elastic_stress() {
+            if self
+                .design_yield_stress_mpa
+                .is_some_and(|yield_mpa| stress.reaches_yield_before_amplification(yield_mpa))
+            {
+                return Err(YIELD_BEFORE_AMPLIFICATION);
+            }
+        }
+        let check =
+            self.check_for_layer(fc_mpa, concrete_class, model_effective_depth_mm, outermost)?;
+        Ok((check.stress, check.development_length_ok))
+    }
+
+    fn check_for_layer(
+        self,
+        fc_mpa: f64,
+        concrete_class: ConcreteClass,
+        model_effective_depth_mm: f64,
+        outermost: bool,
+    ) -> Result<RcUltimateBondCheck, &'static str> {
         let positive = |value: f64| value.is_finite() && value > 0.0;
         if !positive(self.effective_depth_mm) {
             return Err("終局付着の有効せいを確認できません");
@@ -607,6 +637,7 @@ impl RcUltimateBondInput {
             .bar
             .elastic_stress()
             .map(|stress| design_yield_stress_mpa.and_then(|fy| stress.limited_stress_mpa(fy)));
+        let antisymmetric_factor = if outermost { 2.0 } else { 1.5 };
         let (length, development_length_ok, tensile) = match self.bar {
             RcUltimateBondBar::Through {
                 cutoff_unnecessary_distance_mm,
@@ -619,7 +650,7 @@ impl RcUltimateBondInput {
                 }
                 let tensile = match yielding {
                     RcUltimateThroughBarYield::BothEnds => {
-                        design_yield_stress_mpa.map(|fy| 2.0 * fy)
+                        design_yield_stress_mpa.map(|fy| antisymmetric_factor * fy)
                     }
                     RcUltimateThroughBarYield::OneEndWithOtherElastic => design_yield_stress_mpa,
                     RcUltimateThroughBarYield::WithoutFlexuralYield {
@@ -627,7 +658,9 @@ impl RcUltimateBondInput {
                         ..
                     } => {
                         let coefficient = match moment_distribution {
-                            RcUltimateBondMomentDistribution::NearAntisymmetric => 2.0,
+                            RcUltimateBondMomentDistribution::NearAntisymmetric => {
+                                antisymmetric_factor
+                            }
                             RcUltimateBondMomentDistribution::NearPinnedEnd => 1.0,
                         };
                         elastic_sigma_d_mpa
@@ -651,6 +684,20 @@ impl RcUltimateBondInput {
                 {
                     return Err("カットオフ筋の付着長さが適用範囲外です");
                 }
+                let stress_factor = if !outermost && development_length_mm <= clear_span_mm / 2.0 {
+                    0.75
+                } else {
+                    1.0
+                };
+                let tensile = match stress {
+                    RcUltimateCutoffBarStress::FlexuralYield => design_yield_stress_mpa,
+                    RcUltimateCutoffBarStress::WithoutFlexuralYield(_) => {
+                        elastic_sigma_d_mpa.unwrap()
+                    }
+                    RcUltimateCutoffBarStress::Unverified => {
+                        Err("カットオフ筋の曲げ降伏状態を確認できません")
+                    }
+                };
                 (
                     development_length_mm,
                     Some(
@@ -658,15 +705,7 @@ impl RcUltimateBondInput {
                             >= unnecessary_distance_mm
                                 + self.effective_depth_mm.max(model_effective_depth_mm),
                     ),
-                    match stress {
-                        RcUltimateCutoffBarStress::FlexuralYield => design_yield_stress_mpa,
-                        RcUltimateCutoffBarStress::WithoutFlexuralYield(_) => {
-                            elastic_sigma_d_mpa.unwrap()
-                        }
-                        RcUltimateCutoffBarStress::Unverified => {
-                            Err("カットオフ筋の曲げ降伏状態を確認できません")
-                        }
-                    },
+                    tensile.map(|stress| stress_factor * stress),
                 )
             }
         };
@@ -677,7 +716,13 @@ impl RcUltimateBondInput {
         let effective_length_mm = length - self.effective_depth_mm;
         Ok(RcUltimateBondCheck {
             stress: if positive_effective_length {
-                self.check_stress(effective_length_mm, tensile, fc_mpa, concrete_class)
+                self.check_stress(
+                    effective_length_mm,
+                    tensile,
+                    fc_mpa,
+                    concrete_class,
+                    outermost,
+                )
             } else {
                 Err("付着長さから有効せいを引いた長さを正の値として確認できません")
             },
@@ -704,6 +749,7 @@ impl RcUltimateBondInput {
         factored_tensile_stress_mpa: Result<f64, &'static str>,
         fc_mpa: f64,
         concrete_class: ConcreteClass,
+        outermost: bool,
     ) -> Result<RcUltimateBondStress, &'static str> {
         let positive = |value: f64| value.is_finite() && value > 0.0;
         if !positive(self.bar_designation_mm) {
@@ -716,7 +762,8 @@ impl RcUltimateBondInput {
             .coefficient(self.bar_designation_mm)?;
         let demand_mpa =
             factored_tensile_stress_mpa? * (self.bar_designation_mm / effective_length) / 4.0;
-        let capacity_mpa = confinement * fb_mpa;
+        let layer_factor = if outermost { 1.0 } else { 0.6 };
+        let capacity_mpa = confinement * fb_mpa * layer_factor;
         if !demand_mpa.is_finite() || demand_mpa < 0.0 || !positive(capacity_mpa) {
             return Err("終局付着の応力度または許容値を算定できません");
         }

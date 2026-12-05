@@ -506,6 +506,10 @@ mod tests {
             wall_shear_signed: None,
             rc_ultimate_shear: None,
             rc_beam_ultimate_shear: None,
+            rc_column_actions: None,
+            rc_column_table_compression_n: None,
+            rc_column_table_shear_n: None,
+            rc_column_force_issue: None,
         }];
         let mut ql = HashMap::new();
         ql.insert(ElemId(3), 8_000.0);
@@ -544,6 +548,10 @@ mod wall_availability_tests {
             wall_shear_signed: None,
             rc_ultimate_shear: None,
             rc_beam_ultimate_shear: None,
+            rc_column_actions: None,
+            rc_column_table_compression_n: None,
+            rc_column_table_shear_n: None,
+            rc_column_force_issue: None,
         };
         let demand = member_demand_from_pushover(&[response], None).unwrap();
         assert_eq!(demand.len(), 1);

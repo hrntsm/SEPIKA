@@ -9,8 +9,8 @@ use crate::app::App;
 use sepika_core::ids::SectionId;
 use sepika_core::model::{FrameSectionUse, Section};
 use sepika_core::section_shape::{
-    BeamStirrup, CircleColumnHoop, RcBeamRebar, RcCircleColumnRebar, RcRectColumnRebar, RebarSize,
-    RectColumnHoop, SectionShape, StandardRebar,
+    BeamStirrup, CircleColumnHoop, CircleColumnHoopKind, RcBeamRebar, RcCircleColumnRebar,
+    RcRectColumnRebar, RebarSize, RectColumnHoop, SectionShape, StandardRebar,
 };
 use sepika_edit::{
     AddCatalogSection, AddSectionShape, EditSectionShape, SectionField, SetSectionField,
@@ -53,6 +53,7 @@ pub struct SectionEditorDraft {
     pub main_x: Vec<u32>,
     pub main_y: Vec<u32>,
     pub circle_count: u32,
+    pub circle_hoop_kind: CircleColumnHoopKind,
     pub cover: f64,
     pub shear_dia: RebarSize,
     pub shear_pitch: f64,
@@ -102,6 +103,7 @@ impl Default for SectionEditorDraft {
             main_x: vec![3],
             main_y: vec![3],
             circle_count: 8,
+            circle_hoop_kind: CircleColumnHoopKind::SingleSpiral,
             cover: 40.0,
             shear_dia: RebarSize::Standard(StandardRebar::D13),
             shear_pitch: 100.0,
@@ -416,7 +418,11 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
             ui.label("種別:");
             for k in ShapeKind::ALL {
                 if ui.selectable_label(draft.kind == k, k.label()).clicked() {
-                    if draft.shape_origin == ShapeDraftOrigin::PreviousSelection {
+                    let from_previous = draft.shape_origin == ShapeDraftOrigin::PreviousSelection;
+                    if k == ShapeKind::RcColumnCircle && (draft.kind != k || from_previous) {
+                        draft.circle_hoop_kind = CircleColumnHoopKind::SingleSpiral;
+                    }
+                    if from_previous {
                         draft.shape_origin = ShapeDraftOrigin::CurrentSelection;
                     }
                     draft.kind = k;
@@ -941,6 +947,22 @@ fn rc_circle_column_fields(ui: &mut egui::Ui, d: &mut SectionEditorDraft) {
         ui.label("ピッチ:");
         num_field(ui, &mut d.shear_pitch);
     });
+    let label = |kind| match kind {
+        CircleColumnHoopKind::SingleSpiral => "一重の円形スパイラル筋",
+        CircleColumnHoopKind::WeldedClosed => "溶接閉鎖型",
+        CircleColumnHoopKind::Other => "その他・未特定",
+    };
+    egui::ComboBox::from_label("帯筋形式")
+        .selected_text(label(d.circle_hoop_kind))
+        .show_ui(ui, |ui| {
+            for kind in [
+                CircleColumnHoopKind::SingleSpiral,
+                CircleColumnHoopKind::WeldedClosed,
+                CircleColumnHoopKind::Other,
+            ] {
+                ui.selectable_value(&mut d.circle_hoop_kind, kind, label(kind));
+            }
+        });
 }
 
 fn rc_common_fields(ui: &mut egui::Ui, d: &mut SectionEditorDraft) {
@@ -1113,6 +1135,7 @@ fn sync_concrete_shape(draft: &mut SectionEditorDraft, shape: &SectionShape) -> 
             draft.cover = rebar.cover;
             draft.shear_dia = rebar.hoop.dia;
             draft.shear_pitch = rebar.hoop.pitch;
+            draft.circle_hoop_kind = rebar.hoop.kind;
         }
         SectionShape::RcWall {
             thickness,
@@ -1219,6 +1242,7 @@ fn build_shape(d: &SectionEditorDraft) -> SectionShape {
                 hoop: CircleColumnHoop {
                     dia: d.shear_dia,
                     pitch: d.shear_pitch,
+                    kind: d.circle_hoop_kind,
                 },
             },
         },
@@ -1946,6 +1970,125 @@ mod tests {
         assert!(!ShapeKind::ALL
             .iter()
             .any(|kind| kind.label().contains("円形梁")));
+    }
+
+    #[test]
+    fn circle_hoop_kind_defaults_to_spiral_and_preserves_explicit_edits() {
+        let id = SectionId(0);
+        let use_kind = Some(FrameSectionUse::Column);
+        let mut draft = SectionEditorDraft {
+            kind: ShapeKind::RcColumnCircle,
+            frame_use: use_kind,
+            ..Default::default()
+        };
+        let mut model = sepika_core::model::Model::default();
+        let mut undo = sepika_edit::UndoStack::new();
+        assert!(undo.run(
+            &mut model,
+            Box::new(AddSectionShape {
+                shape: build_shape(&draft),
+                new_id: id,
+                name: "C1".into(),
+                floor: None,
+                frame_use: use_kind,
+            }),
+        ));
+        let hoop_kind = |model: &sepika_core::model::Model| {
+            model.sections[0]
+                .shape
+                .as_ref()
+                .unwrap()
+                .circle_column_rebar()
+                .unwrap()
+                .hoop
+                .kind
+        };
+        assert_eq!(hoop_kind(&model), CircleColumnHoopKind::SingleSpiral);
+
+        draft.circle_hoop_kind = CircleColumnHoopKind::WeldedClosed;
+        let area = model.sections[0].area;
+        assert!(undo.run(
+            &mut model,
+            Box::new(EditSectionShape {
+                section: id,
+                new_shape: build_shape(&draft),
+                frame_use: use_kind,
+            }),
+        ));
+        assert_eq!(hoop_kind(&model), CircleColumnHoopKind::WeldedClosed);
+        assert_eq!(model.sections[0].area, area);
+
+        undo.undo(&mut model);
+        assert_eq!(hoop_kind(&model), CircleColumnHoopKind::SingleSpiral);
+        undo.redo(&mut model);
+        let mut reopened = SectionEditorDraft::default();
+        sync_selected_section(&mut reopened, model.sections.first());
+        assert_eq!(
+            reopened.circle_hoop_kind,
+            CircleColumnHoopKind::WeldedClosed
+        );
+    }
+
+    #[test]
+    fn switching_to_a_new_circle_column_uses_the_spiral_default() {
+        let circle = SectionEditorDraft {
+            kind: ShapeKind::RcColumnCircle,
+            circle_hoop_kind: CircleColumnHoopKind::WeldedClosed,
+            ..Default::default()
+        };
+        let rectangular = SectionEditorDraft {
+            kind: ShapeKind::RcColumnRect,
+            ..Default::default()
+        };
+        let steel = SectionEditorDraft {
+            r: Some(0.0),
+            ..Default::default()
+        };
+        let sections = [circle, rectangular, steel]
+            .iter()
+            .enumerate()
+            .map(|(index, draft)| Section {
+                frame_use: Some(FrameSectionUse::Column),
+                ..build_shape(draft).to_section(SectionId(index as u32), format!("C{index}"))
+            })
+            .collect();
+        let mut app = App::default();
+        assert!(app.load_model(sepika_core::model::Model {
+            sections,
+            ..Default::default()
+        }));
+        let context = egui::Context::default();
+        let circle_kind = ShapeKind::RcColumnCircle.label();
+        let hoop_kind = |section: &Section| {
+            section
+                .shape
+                .as_ref()
+                .unwrap()
+                .circle_column_rebar()
+                .unwrap()
+                .hoop
+                .kind
+        };
+        app.ui.scoped.nav.focus_section = Some(SectionId(0));
+        click_panel_text(&context, &mut app, circle_kind);
+        app.ui.scoped.section_draft.name = "C0-複製".into();
+        click_panel_text(&context, &mut app, "+ 追加");
+        assert_eq!(
+            hoop_kind(&app.core.model.sections[3]),
+            CircleColumnHoopKind::WeldedClosed
+        );
+
+        for (id, name) in [(SectionId(1), "新規1"), (SectionId(2), "新規2")] {
+            app.ui.scoped.nav.focus_section = Some(SectionId(0));
+            click_panel_text(&context, &mut app, circle_kind);
+            app.ui.scoped.nav.focus_section = Some(id);
+            click_panel_text(&context, &mut app, circle_kind);
+            app.ui.scoped.section_draft.name = name.into();
+            click_panel_text(&context, &mut app, "+ 追加");
+            let section = app.core.model.sections.last().unwrap();
+            assert_eq!(section.name, name);
+            assert_eq!(hoop_kind(section), CircleColumnHoopKind::SingleSpiral);
+        }
     }
 
     #[test]

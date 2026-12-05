@@ -514,6 +514,7 @@ fn test_rc_circle_beam_and_column_smoke() {
             count: 12,
             cover: 40.0,
             hoop: CircleColumnHoop {
+                kind: sepika_core::section_shape::CircleColumnHoopKind::Other,
                 dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
                 pitch: 100.0,
             },
@@ -590,6 +591,7 @@ fn rc_column_circle_shape() -> SectionShape {
             count: 8,
             cover: 40.0,
             hoop: CircleColumnHoop {
+                kind: sepika_core::section_shape::CircleColumnHoopKind::Other,
                 dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
                 pitch: 100.0,
             },
@@ -729,6 +731,7 @@ fn test_rc_circle_beam_bending_matches_circle_axis_props() {
             count: 12,
             cover: 40.0,
             hoop: CircleColumnHoop {
+                kind: sepika_core::section_shape::CircleColumnHoopKind::Other,
                 dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
                 pitch: 100.0,
             },

@@ -2611,6 +2611,7 @@ fn test_rc_circle_fibers_match_circle_area() {
         count: 8,
         cover: 40.0,
         hoop: sepika_core::section_shape::CircleColumnHoop {
+            kind: sepika_core::section_shape::CircleColumnHoopKind::Other,
             dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
             pitch: 100.0,
         },

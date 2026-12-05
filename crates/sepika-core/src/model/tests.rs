@@ -1751,6 +1751,7 @@ mod rc_section_reference_resolution {
                         count: 12,
                         cover: 40.0,
                         hoop: CircleColumnHoop {
+                            kind: crate::section_shape::CircleColumnHoopKind::Other,
                             dia: crate::section_shape::RebarSize::DiameterMm(10.0),
                             pitch: 150.0,
                         },

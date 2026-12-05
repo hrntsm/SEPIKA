@@ -71,7 +71,17 @@ impl App {
                 continue;
             }
             let kind = MemberKind::of_element(member, model);
-            if concrete {
+            let column_checked_separately = kind == MemberKind::Column
+                && model.element_section(member).is_some_and(|section| {
+                    matches!(
+                        section.shape,
+                        Some(
+                            sepika_core::section_shape::SectionShape::RcColumnRect { .. }
+                                | sepika_core::section_shape::SectionShape::RcColumnCircle { .. }
+                        )
+                    )
+                });
+            if concrete && !column_checked_separately {
                 reasons.push(format!("RC部材 ID {}: Ds算定階の崩壊時応力・破壊形式の確認情報がありません。選択step・解析ヒンジ履歴だけでは確定できません。", member.id.0));
             }
             if kind == MemberKind::Column {

@@ -3424,6 +3424,7 @@ fn rc柱仕上げは階共通値と実形状を使いdlと地震用重量で一�
                     count: 0,
                     cover: 40.0,
                     hoop: CircleColumnHoop {
+                        kind: sepika_core::section_shape::CircleColumnHoopKind::Other,
                         dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
                         pitch: 100.0,
                     },

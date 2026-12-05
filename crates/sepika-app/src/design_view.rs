@@ -1024,15 +1024,21 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
             }
             let note = if app.core.design_rank_auto {
                 "Qu は保有耐力比較用に明示採用した同じ確定点の層切断面力。\
-                 Ds の候補は部材ランク自動判定（鋼=幅厚比、RC矩形=せん断余裕度 Qsu/Qmu の略算。柱は\
-                 軸力考慮の曲げ終局から Qmu を算定）。形状未設定・RC円形・Fc未設定材料は\
-                 自動判定不能として理由を表示。"
+                 Ds の候補は部材種別の数値条件から算定。RC柱は採用点の部材内力と、別途照査を含む破壊防止の確認を用います。"
             } else {
                 "Qu は保有耐力比較用の確定点の層切断面力。Ds の候補は明示ランク\
                  （部材ランク自動判定OFF）。"
             };
             ui.colored_label(crate::theme::UI_MUTED, note);
         }
+    }
+
+    if !app.core.scoped.ds_column_details.is_empty() {
+        ui.collapsing("RC柱の部材種別・保証設計", |ui| {
+            for detail in &app.core.scoped.ds_column_details {
+                ui.label(detail);
+            }
+        });
     }
 
     floor_design_section(ui, app);
@@ -1451,6 +1457,7 @@ fn secondary_label<'a>(
 
 pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app::App) {
     use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+    app.holding_rc_column_confirmations_ui(ui);
     let dir = app.core.scoped.pushover_view_dir;
     let model = &app.core.model;
     let Some(bundle) = &mut app.core.scoped.results else {

@@ -1,5 +1,7 @@
 use super::super::*;
 
+mod rc_column;
+
 #[derive(Debug)]
 struct RcWallDsGeometry {
     plate: sepika_core::ids::WallPlateId,
@@ -216,6 +218,15 @@ fn holding_rank_members<'a>(
 }
 
 impl App {
+    pub(crate) fn rc_column_holding_report(&self) -> Vec<String> {
+        use sepika_solver::statics::analysis::SeismicDir;
+        [SeismicDir::X, SeismicDir::Y]
+            .into_iter()
+            .flat_map(|direction| rc_column::evaluate_adopted_columns(self, direction))
+            .flat_map(|checks| checks.details)
+            .collect()
+    }
+
     #[cfg(feature = "gui")]
     pub(crate) fn holding_rank_member_ids(
         model: &sepika_core::model::Model,
@@ -245,6 +256,7 @@ impl App {
         if let Some(reason) = self.holding_ds_conditions_unavailable_reason() {
             reasons.push(reason);
         }
+        reasons.extend(self.core.scoped.ds_column_unavailable.iter().cloned());
         if reasons.is_empty() {
             Ok(candidate)
         } else {
@@ -282,7 +294,20 @@ impl App {
         self.core.scoped.ds_beta_u_unavailable = false;
         self.core.scoped.ds_rank_fallback_stories.clear();
         self.core.scoped.ds_wall_details.clear();
+        self.core.scoped.ds_column_details.clear();
+        self.core.scoped.ds_column_unavailable.clear();
         self.apply_rigid_zones_for_analysis()?;
+        let [column_ds, column_qu] = rc_column::evaluate_current_columns(self);
+        self.core.scoped.ds_column_details = column_ds
+            .details
+            .into_iter()
+            .chain(column_qu.details)
+            .collect();
+        self.core.scoped.ds_column_unavailable = column_ds
+            .unavailable
+            .into_iter()
+            .chain(column_qu.unavailable)
+            .collect();
         for elem in &self.core.model.elements {
             if !matches!(
                 elem.kind,
@@ -748,36 +773,14 @@ impl App {
                     rank_new_rc_beam(
                         elem.id, sec.id, *b, *d, rebar, mat, rebar_mat, shear_mat, resp, clear_span,
                     )?
-                } else if let Some(
-                    shape @ (SectionShape::RcColumnRect { .. }
-                    | SectionShape::RcColumnCircle { .. }),
-                ) = sec.shape.as_ref()
-                {
-                    if sepika_design_jp::MemberKind::of_element(elem, model)
-                        != sepika_design_jp::MemberKind::Column
-                    {
-                        return Err(format!(
-                            "部材 {:?}・断面 {:?}: 新型RC柱断面の用途が柱ではありません",
-                            elem.id, sec.id
-                        ));
-                    }
-                    let Some(resp) = resp_by_elem.get(&elem.id) else {
-                        return Err(format!(
-                            "部材 {:?}・断面 {:?}: 増分解析応答がありません",
-                            elem.id, sec.id
-                        ));
-                    };
-                    let clear_span = rc_rank_clear_span(model, elem, sec)?;
-                    match shape {
-                        SectionShape::RcColumnRect { b, d, rebar } => rank_new_rc_column_rect(
-                            elem.id, sec.id, *b, *d, rebar, mat, rebar_mat, shear_mat, resp,
-                            clear_span,
-                        )?,
-                        SectionShape::RcColumnCircle { d, rebar } => rank_new_rc_circle_column(
-                            elem.id, sec.id, *d, rebar, mat, rebar_mat, shear_mat, resp, clear_span,
-                        )?,
-                        _ => unreachable!(),
-                    }
+                } else if matches!(
+                    sec.shape,
+                    Some(SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. })
+                ) {
+                    column_ds.candidates.get(&elem.id).copied().ok_or_else(|| {
+                        let missing = self.core.scoped.ds_column_unavailable.join("\n");
+                        format!("柱 ID {}の自動部材種別を保留します。\n{missing}", elem.id.0)
+                    })?
                 } else {
                     continue;
                 };
@@ -956,171 +959,6 @@ fn rc_rank_clear_span(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn rank_new_rc_column_rect(
-    elem_id: ElemId,
-    section_id: sepika_core::ids::SectionId,
-    b: f64,
-    d: f64,
-    rebar: &sepika_core::section_shape::RcRectColumnRebar,
-    mat: &sepika_core::model::Material,
-    rebar_mat: Option<&sepika_core::model::Material>,
-    shear_mat: Option<&sepika_core::model::Material>,
-    response: &sepika_solver::nonlinear::pushover::PushoverMemberResponse,
-    clear_span: f64,
-) -> Result<sepika_design_jp::secondary::holding_capacity::MemberRank, String> {
-    use sepika_core::rc_capacity::{rc_column_mu_simple, rc_qsu_simple, RcCapacityInput};
-    use sepika_core::rc_rebar_geom::RectEdge;
-    use sepika_design_jp::secondary::ds_group::rc_column_type;
-    let error = |s: &str| format!("部材 {:?}・断面 {:?}: {}", elem_id, section_id, s);
-    if rebar.is_unset() {
-        return Err(error("配筋が未設定です"));
-    }
-    rebar
-        .validate(b, d)
-        .map_err(|_| error("配筋形状が不正です"))?;
-    validate_new_column_materials(mat, rebar_mat, shear_mat, clear_span).map_err(error)?;
-    if !b.is_finite() || !d.is_finite() || b <= 0.0 || d <= 0.0 {
-        return Err(error("断面寸法が不正です"));
-    }
-    let fc = mat.fc.unwrap();
-    let sigma_y = sepika_core::material_grade::rebar_yield_strength(rebar_mat)
-        .or(mat.fy)
-        .ok_or_else(|| error("主筋の降伏強度を解決できません"))?;
-    let sigma_wy = sepika_core::material_grade::shear_rebar_yield_strength(shear_mat)
-        .ok_or_else(|| error("せん断補強筋の降伏強度を解決できません"))?;
-    let ag = rebar.total_main_area();
-    let eval = |strong: bool, shear: f64| {
-        let (bd, dd, edge, aw) = if strong {
-            (b, d, RectEdge::Top, rebar.aw_x_mm2())
-        } else {
-            (d, b, RectEdge::Left, rebar.aw_y_mm2())
-        };
-        let steel = rebar.edge_steel(edge, b, d);
-        let pitch = rebar.hoop.pitch;
-        let pw = if bd <= 0.0 || pitch <= 0.0 {
-            0.0
-        } else {
-            aw / (bd * pitch)
-        };
-        let input = RcCapacityInput {
-            b: bd,
-            d: dd,
-            at: steel.area_mm2,
-            d_eff: steel.effective_depth_mm,
-            sigma_y,
-            fc,
-            pw,
-            sigma_wy,
-            clear_span,
-            sigma_0: response.axial / (b * d),
-        };
-        let qmu = 2.0 * rc_column_mu_simple(&input, ag, response.axial) / clear_span;
-        let qsu = rc_qsu_simple(&input);
-        rc_column_type(
-            clear_span / dd,
-            response.axial / (b * d * fc),
-            100.0 * input.at / (bd * input.d_eff),
-            (shear / (bd)) / fc,
-            qsu < qmu,
-        )
-    };
-    Ok(sepika_design_jp::secondary::member_rank::worst_rank(&[
-        eval(true, response.shear_strong.abs()),
-        eval(false, response.shear_weak.abs()),
-    ])
-    .expect("二軸の候補は空ではありません"))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn rank_new_rc_circle_column(
-    elem_id: ElemId,
-    section_id: sepika_core::ids::SectionId,
-    d: f64,
-    rebar: &sepika_core::section_shape::RcCircleColumnRebar,
-    mat: &sepika_core::model::Material,
-    rebar_mat: Option<&sepika_core::model::Material>,
-    shear_mat: Option<&sepika_core::model::Material>,
-    response: &sepika_solver::nonlinear::pushover::PushoverMemberResponse,
-    clear_span: f64,
-) -> Result<sepika_design_jp::secondary::holding_capacity::MemberRank, String> {
-    use sepika_core::rc_capacity::{rc_column_mu_simple, rc_qsu_simple, RcCapacityInput};
-    use sepika_design_jp::secondary::ds_group::rc_column_type;
-    let error = |s: &str| format!("部材 {:?}・断面 {:?}: {}", elem_id, section_id, s);
-    if rebar.is_unset() {
-        return Err(error("配筋が未設定です"));
-    }
-    rebar.validate(d).map_err(|_| error("配筋形状が不正です"))?;
-    validate_new_column_materials(mat, rebar_mat, shear_mat, clear_span).map_err(error)?;
-    if !d.is_finite() || d <= 0.0 {
-        return Err(error("断面寸法が不正です"));
-    }
-    let fc = mat.fc.unwrap();
-    let side = rebar.equivalent_square_side_mm(d);
-    let sigma_y = sepika_core::material_grade::rebar_yield_strength(rebar_mat)
-        .or(mat.fy)
-        .ok_or_else(|| error("主筋の降伏強度を解決できません"))?;
-    let sigma_wy = sepika_core::material_grade::shear_rebar_yield_strength(shear_mat)
-        .ok_or_else(|| error("せん断補強筋の降伏強度を解決できません"))?;
-    let input = RcCapacityInput {
-        b: side,
-        d: side,
-        at: rebar.equivalent_tension_area_mm2(),
-        d_eff: rebar.equivalent_effective_depth_mm(d),
-        sigma_y,
-        fc,
-        pw: rebar.pw(side),
-        sigma_wy,
-        clear_span,
-        sigma_0: response.axial / (side * side),
-    };
-    let qmu =
-        2.0 * rc_column_mu_simple(&input, rebar.total_main_area(), response.axial) / clear_span;
-    let qsu = rc_qsu_simple(&input);
-    let rank = |shear: f64| {
-        rc_column_type(
-            clear_span / d,
-            response.axial / (side * side * fc),
-            100.0 * input.at / (side * input.d_eff),
-            (shear / (side * side)) / fc,
-            qsu < qmu,
-        )
-    };
-    Ok(sepika_design_jp::secondary::member_rank::worst_rank(&[
-        rank(response.shear_strong.abs()),
-        rank(response.shear_weak.abs()),
-    ])
-    .expect("二軸の候補は空ではありません"))
-}
-
-fn validate_new_column_materials(
-    mat: &sepika_core::model::Material,
-    rebar_mat: Option<&sepika_core::model::Material>,
-    shear_mat: Option<&sepika_core::model::Material>,
-    clear_span: f64,
-) -> Result<(), &'static str> {
-    if mat.fc.filter(|v| v.is_finite() && *v > 0.0).is_none() {
-        return Err("Fc が未設定または 0 以下です");
-    }
-    if !clear_span.is_finite() || clear_span <= 0.0 {
-        return Err("内法スパンが 0 以下です");
-    }
-    if sepika_core::material_grade::rebar_yield_strength(rebar_mat)
-        .or(mat.fy)
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .is_none()
-    {
-        return Err("主筋の降伏強度を解決できません");
-    }
-    if sepika_core::material_grade::shear_rebar_yield_strength(shear_mat)
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .is_none()
-    {
-        return Err("せん断補強筋の降伏強度を解決できません");
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
 fn rank_new_rc_beam(
     elem_id: ElemId,
     section_id: sepika_core::ids::SectionId,
@@ -1234,14 +1072,13 @@ fn rank_new_rc_beam_side(
 #[cfg(test)]
 #[path = "../../../../tests/support/holding_clear_span.rs"]
 mod holding_clear_span;
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::holding_column_rank::give_wall_candidate_fixture_independent_column_ranks;
     use sepika_core::model::Material;
     use sepika_core::section_shape::{BeamStirrup, RcBeamRebar};
     use sepika_design_jp::secondary::holding_capacity::MemberRank;
-    use sepika_design_jp::secondary::member_rank::worst_rank;
 
     #[test]
     fn rc_rank_candidates_use_both_confirmed_faces() {
@@ -1311,6 +1148,213 @@ mod tests {
             "{error}"
         );
         assert!(app.core.scoped.holding_capacity_source.is_none());
+    }
+
+    #[test]
+    fn rc_column_ds_details_are_available_without_a_holding_capacity_point() {
+        use super::holding_clear_span::rc_rank_portal;
+        use crate::app::rc_wall_side_column_tests::fixture::expanded_model;
+        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+
+        let mut app = rc_rank_portal(expanded_model(), false, 3000.0);
+        app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
+        let bundle = app.core.scoped.results.as_mut().unwrap();
+        bundle.pushover_x.as_mut().unwrap().capacity_evaluation = None;
+        let error = app
+            .compute_holding_capacity()
+            .err()
+            .expect("保有耐力比較の保留");
+        assert!(error.contains("保有耐力比較用の評価点"), "{error}");
+        assert!(
+            app.core.scoped.ds_column_details.iter().any(|line| {
+                line.contains("Ds部材種別") && line.contains("柱 ID 0") && line.contains("確定保留")
+            }),
+            "{:?}",
+            app.core.scoped.ds_column_details
+        );
+        assert!(app
+            .core
+            .scoped
+            .ds_column_details
+            .iter()
+            .all(|line| { !line.contains("保有水平耐力の保証設計") }));
+    }
+
+    #[test]
+    fn rc_column_ds_retains_endpoint_axial_fd_when_beam_face_forces_are_missing() {
+        use super::holding_clear_span::rc_rank_portal;
+        use crate::app::rc_wall_side_column_tests::fixture::expanded_model;
+        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+        use sepika_solver::nonlinear::pushover::RcColumnForceIssue;
+
+        let mut app = rc_rank_portal(expanded_model(), false, 3000.0);
+        app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
+        let adoption = app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .holding_evaluations
+            .iter_mut()
+            .find(|input| input.point.purpose == EvaluationPurpose::Ds)
+            .unwrap();
+        let target = ElemId(0);
+        let record = adoption
+            .run
+            .confirmed_history
+            .as_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|record| record.step == adoption.point.step)
+            .unwrap();
+        let response = record
+            .members
+            .iter_mut()
+            .find(|member| member.elem == target)
+            .unwrap();
+        response.axial = 0.0;
+        response.rc_column_table_compression_n = Some(20_000_000.0);
+        response.rc_column_table_shear_n = Some([None, None]);
+        response.rc_column_actions = None;
+        response.rc_column_force_issue = Some(RcColumnForceIssue::PointLoadSideUnconfirmed);
+        record
+            .rc_column_force_profiles
+            .retain(|(elem, _)| *elem != target);
+
+        let (candidate, _) = app.compute_unconfirmed_holding_capacity().unwrap();
+        assert!(candidate.member_ranks.contains(&(target, MemberRank::FD)));
+        assert!(
+            app.core.scoped.ds_column_details.iter().any(|line| {
+                line.contains("柱 ID 0")
+                    && line.contains("FD、σ0/Fc=")
+                    && line.contains("τu/Fc=未算定")
+                    && line.contains("集中部材荷重の内外を回復精度内で特定できない")
+            }),
+            "{:?}",
+            app.core.scoped.ds_column_details
+        );
+    }
+
+    #[test]
+    fn rc_column_variable_shear_holds_rank_but_uses_adopted_section_forces_for_guarantee() {
+        use super::holding_clear_span::rc_rank_portal;
+        use crate::app::rc_wall_side_column_tests::fixture::expanded_model;
+        use crate::app::result_validity::RcColumnLocalDirection;
+        use sepika_core::model::{MemberLoad, MemberLoadKind};
+        use sepika_core::section_shape::{RebarSize, SectionShape, StandardRebar};
+        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+        use sepika_solver::statics::analysis::SeismicDir;
+
+        let mut model = expanded_model();
+        let Some(SectionShape::RcColumnRect { rebar, .. }) = model.sections[0].shape.as_mut()
+        else {
+            panic!("矩形RC柱が必要");
+        };
+        rebar.main_dia = RebarSize::Standard(StandardRebar::D22);
+        let target = ElemId(0);
+        model.load_cases[0].member.push(MemberLoad::manual(
+            target,
+            [1.0, 0.0, 0.0],
+            MemberLoadKind::Distributed {
+                a: 200.0,
+                b: 2_600.0,
+                w1: -1.0,
+                w2: 2.0,
+            },
+        ));
+        let mut app = rc_rank_portal(model, false, 3000.0);
+        let purposes = [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity];
+        for purpose in purposes {
+            app.adopt_holding_evaluation(purpose).unwrap();
+        }
+        for input in &mut app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .holding_evaluations
+        {
+            assert!(input
+                .run
+                .confirmed_history
+                .as_ref()
+                .unwrap()
+                .iter()
+                .any(|record| record.step == 0));
+            for direction in [RcColumnLocalDirection::Y, RcColumnLocalDirection::Z] {
+                input.test_confirm_through_main_bars(target, direction);
+            }
+        }
+        let report = app.rc_column_holding_report();
+        assert!(
+            report.iter().any(|row| row.contains("Ds部材種別")
+                && row.contains("柱 ID 0")
+                && row.contains("τu/Fc=未算定")
+                && row.contains("QD=")
+                && row.contains("QG=")),
+            "{report:?}"
+        );
+        assert!(
+            report
+                .iter()
+                .any(|row| row.contains("保有水平耐力の保証設計")
+                    && row.contains("柱 ID 0")
+                    && row.contains("QD=")
+                    && row.contains("実材軸i端から")
+                    && row.contains("ΔQ=")
+                    && row.contains("実せん断の支配断面")
+                    && row.contains("|Q|=")),
+            "{report:?}"
+        );
+
+        app.core.analysis_cfg.push_dir = SeismicDir::Y;
+        app.run_pushover();
+        let y = app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .pushover_y
+            .as_mut()
+            .unwrap();
+        y.ds_evaluation = Some(
+            y.evaluation_point(
+                EvaluationPurpose::Ds,
+                SeismicDir::Y,
+                y.capacity_curve.last().unwrap().step,
+                "Y方向の採用点".into(),
+            )
+            .unwrap(),
+        );
+        app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
+        let csv = crate::summary::build_report_csv(&app);
+        let adopted = &app
+            .core
+            .scoped
+            .results
+            .as_ref()
+            .unwrap()
+            .holding_evaluations;
+        for direction in [SeismicDir::X, SeismicDir::Y] {
+            let point = &adopted
+                .iter()
+                .find(|input| {
+                    input.point.direction == direction
+                        && input.point.purpose == EvaluationPurpose::Ds
+                })
+                .unwrap()
+                .point;
+            assert!(
+                csv.contains(&format!(
+                    "全体{direction:?}方向 run ID {} Ds部材種別",
+                    point.run_id
+                )),
+                "{csv}"
+            );
+        }
     }
 
     fn single_wall_619_model(clear_height_mm: f64) -> sepika_core::model::Model {
@@ -1563,6 +1607,7 @@ mod tests {
             app.core.scoped.last_error
         );
         crate::app::tests::select_holding_points(&mut app);
+        give_wall_candidate_fixture_independent_column_ranks(&mut app);
         app.core.design_rank_auto = true;
         let po = app.displayed_pushover().unwrap();
         let point = po.ds_evaluation.as_ref().unwrap_or_else(|| {
@@ -1757,6 +1802,10 @@ mod tests {
                 wall_shear_signed: None,
                 rc_ultimate_shear: None,
                 rc_beam_ultimate_shear: None,
+                rc_column_actions: None,
+                rc_column_table_compression_n: None,
+                rc_column_table_shear_n: None,
+                rc_column_force_issue: None,
             },
         )
     }
@@ -1848,383 +1897,6 @@ mod tests {
     }
 
     #[test]
-    fn 新型_rc柱の未設定配筋は識別情報付きで失敗する() {
-        use sepika_core::section_shape::{
-            CircleColumnHoop, RcCircleColumnRebar, RcRectColumnRebar, RectColumnHoop,
-        };
-
-        let (mat, main_steel, shear_steel, response) = rank_input();
-        let elem = ElemId(3);
-        let section = sepika_core::ids::SectionId(4);
-        let rect = RcRectColumnRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            x: vec![],
-            y: vec![],
-            cover: 40.0,
-            hoop: RectColumnHoop {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs_x: 2,
-                legs_y: 2,
-            },
-        };
-        let circle = RcCircleColumnRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            count: 0,
-            cover: 40.0,
-            hoop: CircleColumnHoop {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-            },
-        };
-        for error in [
-            rank_new_rc_column_rect(
-                elem,
-                section,
-                400.0,
-                600.0,
-                &rect,
-                &mat,
-                Some(&main_steel),
-                Some(&shear_steel),
-                &response,
-                3000.0,
-            )
-            .unwrap_err(),
-            rank_new_rc_circle_column(
-                elem,
-                section,
-                600.0,
-                &circle,
-                &mat,
-                Some(&main_steel),
-                Some(&shear_steel),
-                &response,
-                3000.0,
-            )
-            .unwrap_err(),
-        ] {
-            assert!(error.contains("部材 ElemId(3)"), "{error}");
-            assert!(error.contains("断面 SectionId(4)"), "{error}");
-            assert!(error.contains("配筋が未設定"), "{error}");
-        }
-    }
-
-    #[test]
-    fn 新型_rc矩形柱は二方向の断面算定ランクの最悪値を採用する() {
-        use sepika_core::rc_capacity::{rc_column_mu_simple, rc_qsu_simple, RcCapacityInput};
-        use sepika_core::rc_rebar_geom::RectEdge;
-        use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop};
-        use sepika_design_jp::secondary::ds_group::rc_column_type;
-
-        let (mat, main_steel, shear_steel, response) = rank_input();
-        let rebar = RcRectColumnRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            x: vec![3],
-            y: vec![3],
-            cover: 40.0,
-            hoop: RectColumnHoop {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs_x: 2,
-                legs_y: 3,
-            },
-        };
-        let a1 = std::f64::consts::PI * 22.0_f64.powi(2) / 4.0;
-        let ag = rebar.total_main_area();
-        assert!((ag - 8.0 * a1).abs() < 1e-10);
-        let expected = |strong: bool| {
-            let (bd, dd, edge, aw, shear) = if strong {
-                (
-                    400.0,
-                    600.0,
-                    RectEdge::Top,
-                    rebar.aw_x_mm2(),
-                    response.shear_strong,
-                )
-            } else {
-                (
-                    600.0,
-                    400.0,
-                    RectEdge::Left,
-                    rebar.aw_y_mm2(),
-                    response.shear_weak,
-                )
-            };
-            let steel = rebar.edge_steel(edge, 400.0, 600.0);
-            assert!((steel.area_mm2 - 3.0 * a1).abs() < 1e-10);
-            let input = RcCapacityInput {
-                b: bd,
-                d: dd,
-                at: steel.area_mm2,
-                d_eff: steel.effective_depth_mm,
-                sigma_y: 345.0,
-                fc: 24.0,
-                pw: aw / (bd * 100.0),
-                sigma_wy: 295.0,
-                clear_span: 3000.0,
-                sigma_0: response.axial / (400.0 * 600.0),
-            };
-            let qmu = 2.0 * rc_column_mu_simple(&input, ag, response.axial) / 3000.0;
-            let qsu = rc_qsu_simple(&input);
-            rc_column_type(
-                3000.0 / dd,
-                response.axial / (400.0 * 600.0 * 24.0),
-                100.0 * input.at / (bd * input.d_eff),
-                (shear.abs() / (bd)) / 24.0,
-                qsu < qmu,
-            )
-        };
-        assert_ne!(rebar.aw_x_mm2(), rebar.aw_y_mm2());
-        assert_eq!(
-            rebar.aw_x_mm2() / (400.0 * 100.0),
-            rebar.aw_y_mm2() / (600.0 * 100.0)
-        );
-        let expected_rank = worst_rank(&[expected(true), expected(false)]).unwrap();
-        assert_eq!(
-            rank_new_rc_column_rect(
-                ElemId(3),
-                sepika_core::ids::SectionId(4),
-                400.0,
-                600.0,
-                &rebar,
-                &mat,
-                Some(&main_steel),
-                Some(&shear_steel),
-                &response,
-                3000.0
-            )
-            .unwrap(),
-            expected_rank,
-        );
-    }
-
-    #[test]
-    fn 新型_rc矩形柱は帯筋ピッチ非正でpwゼロとしてランク付けする() {
-        use sepika_core::rc_capacity::{rc_column_mu_simple, rc_qsu_simple, RcCapacityInput};
-        use sepika_core::rc_rebar_geom::RectEdge;
-        use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop};
-        use sepika_design_jp::secondary::ds_group::rc_column_type;
-
-        let (mat, main_steel, shear_steel, response) = rank_input();
-        let base = RcRectColumnRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            x: vec![3],
-            y: vec![3],
-            cover: 40.0,
-            hoop: RectColumnHoop {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs_x: 2,
-                legs_y: 3,
-            },
-        };
-        let ag = base.total_main_area();
-        let expected_zero_pw = |strong: bool| {
-            let (bd, dd, edge, shear) = if strong {
-                (400.0, 600.0, RectEdge::Top, response.shear_strong)
-            } else {
-                (600.0, 400.0, RectEdge::Left, response.shear_weak)
-            };
-            let steel = base.edge_steel(edge, 400.0, 600.0);
-            let input = RcCapacityInput {
-                b: bd,
-                d: dd,
-                at: steel.area_mm2,
-                d_eff: steel.effective_depth_mm,
-                sigma_y: 345.0,
-                fc: 24.0,
-                pw: 0.0,
-                sigma_wy: 295.0,
-                clear_span: 3000.0,
-                sigma_0: response.axial / (400.0 * 600.0),
-            };
-            let qmu = 2.0 * rc_column_mu_simple(&input, ag, response.axial) / 3000.0;
-            let qsu = rc_qsu_simple(&input);
-            assert!(qmu.is_finite() && qsu.is_finite());
-            rc_column_type(
-                3000.0 / dd,
-                response.axial / (400.0 * 600.0 * 24.0),
-                100.0 * input.at / (bd * input.d_eff),
-                (shear.abs() / bd) / 24.0,
-                qsu < qmu,
-            )
-        };
-        let expected = worst_rank(&[expected_zero_pw(true), expected_zero_pw(false)]).unwrap();
-        for pitch in [0.0, -50.0] {
-            let mut rebar = base.clone();
-            rebar.hoop.pitch = pitch;
-            let rank = rank_new_rc_column_rect(
-                ElemId(3),
-                sepika_core::ids::SectionId(4),
-                400.0,
-                600.0,
-                &rebar,
-                &mat,
-                Some(&main_steel),
-                Some(&shear_steel),
-                &response,
-                3000.0,
-            )
-            .unwrap();
-            assert_eq!(rank, expected, "pitch={pitch}");
-        }
-    }
-
-    #[test]
-    fn 新型_rc円形柱は実径と二方向せん断応答の最悪ランクを採用する() {
-        use sepika_core::rc_capacity::{rc_column_mu_simple, rc_qsu_simple, RcCapacityInput};
-        use sepika_core::section_shape::{CircleColumnHoop, RcCircleColumnRebar};
-        use sepika_design_jp::secondary::ds_group::rc_column_type;
-
-        let (mat, main_steel, shear_steel, mut response) = rank_input();
-        response.shear_strong = 100_000.0;
-        response.shear_weak = 500_000.0;
-        let rebar = RcCircleColumnRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            count: 8,
-            cover: 40.0,
-            hoop: CircleColumnHoop {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-            },
-        };
-        let d: f64 = 600.0;
-        let side = (std::f64::consts::PI * d.powi(2) / 4.0).sqrt();
-        let a1 = std::f64::consts::PI * 22.0_f64.powi(2) / 4.0;
-        let ag = rebar.total_main_area();
-        let at = rebar.equivalent_tension_area_mm2();
-        let pw = 2.0 * (std::f64::consts::PI * 10.0_f64.powi(2) / 4.0) / (side * 100.0);
-        assert!((ag - 8.0 * a1).abs() < 1e-10);
-        assert!((at - 2.0 * a1).abs() < 1e-10);
-        let input = RcCapacityInput {
-            b: side,
-            d: side,
-            at,
-            d_eff: rebar.equivalent_effective_depth_mm(d),
-            sigma_y: 345.0,
-            fc: 24.0,
-            pw,
-            sigma_wy: 295.0,
-            clear_span: 3000.0,
-            sigma_0: response.axial / side.powi(2),
-        };
-        let qmu = 2.0 * rc_column_mu_simple(&input, ag, response.axial) / 3000.0;
-        let qsu = rc_qsu_simple(&input);
-        let qgross = side.powi(2);
-        let expected = |shear: f64| {
-            rc_column_type(
-                3000.0 / d,
-                response.axial / (qgross * 24.0),
-                100.0 * at / (side * input.d_eff),
-                (shear.abs() / qgross) / 24.0,
-                qsu < qmu,
-            )
-        };
-        let expected_rank = worst_rank(&[
-            expected(response.shear_strong),
-            expected(response.shear_weak),
-        ])
-        .unwrap();
-        assert_ne!(response.shear_strong, response.shear_weak);
-        assert_eq!(
-            rank_new_rc_circle_column(
-                ElemId(3),
-                sepika_core::ids::SectionId(4),
-                d,
-                &rebar,
-                &mat,
-                Some(&main_steel),
-                Some(&shear_steel),
-                &response,
-                3000.0
-            )
-            .unwrap(),
-            expected_rank,
-        );
-    }
-
-    #[test]
-    fn 新型_rc柱の不正形状と未設定配筋は識別情報付きで失敗する() {
-        use sepika_core::section_shape::{
-            CircleColumnHoop, RcCircleColumnRebar, RcRectColumnRebar, RectColumnHoop,
-        };
-
-        let (mat, main_steel, shear_steel, response) = rank_input();
-        let elem = ElemId(3);
-        let section = sepika_core::ids::SectionId(4);
-        let rect = RcRectColumnRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
-            x: vec![4, 2],
-            y: vec![3],
-            cover: 40.0,
-            hoop: RectColumnHoop {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
-                pitch: 100.0,
-                legs_x: 2,
-                legs_y: 3,
-            },
-        };
-        let unset_rect = RcRectColumnRebar {
-            x: vec![],
-            y: vec![],
-            ..rect.clone()
-        };
-        let unset_circle = RcCircleColumnRebar {
-            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(0.0),
-            count: 0,
-            cover: 0.0,
-            hoop: CircleColumnHoop {
-                dia: sepika_core::section_shape::RebarSize::DiameterMm(0.0),
-                pitch: 0.0,
-            },
-        };
-        for error in [
-            rank_new_rc_column_rect(
-                elem,
-                section,
-                400.0,
-                600.0,
-                &rect,
-                &mat,
-                Some(&main_steel),
-                Some(&shear_steel),
-                &response,
-                3000.0,
-            )
-            .unwrap_err(),
-            rank_new_rc_column_rect(
-                elem,
-                section,
-                400.0,
-                600.0,
-                &unset_rect,
-                &mat,
-                Some(&main_steel),
-                Some(&shear_steel),
-                &response,
-                3000.0,
-            )
-            .unwrap_err(),
-            rank_new_rc_circle_column(
-                elem,
-                section,
-                600.0,
-                &unset_circle,
-                &mat,
-                Some(&main_steel),
-                Some(&shear_steel),
-                &response,
-                3000.0,
-            )
-            .unwrap_err(),
-        ] {
-            assert!(error.contains("部材 ElemId(3)"), "{error}");
-            assert!(error.contains("断面 SectionId(4)"), "{error}");
-        }
-    }
-
-    #[test]
     fn ds871_diagonal_wall_candidate_uses_local_shear_without_confirming_conditions() {
         use sepika_core::section_shape::SectionShape;
         let mut app = App::default();
@@ -2312,6 +1984,7 @@ mod tests {
                 response.story_rigidity = vec![(sepika_core::ids::StoryId(1), Ok(Some(rigidity)))];
             }
         }
+        give_wall_candidate_fixture_independent_column_ranks(&mut app);
         use sepika_design_jp::secondary::holding_capacity::MemberRank;
         for (qw, expected) in [
             (qu[0], MemberRank::FD),

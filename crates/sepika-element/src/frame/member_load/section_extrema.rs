@@ -1,7 +1,54 @@
 use super::{distributed_intensity, resolve, Comp, LoadedFrameSection, MemberLoadKind};
 use crate::transform::LocalFrame;
 
+/// 実材軸の区間 [mm] と、区間内の N・Qy・Qz [N] の2次係数（区間座標 0〜1 の昇べき順）。
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct FrameForceInterval {
+    pub range_mm: [f64; 2],
+    pub coefficients_n: [[f64; 3]; 3],
+}
+
+/// 実材軸の範囲内における断面力の区分多項式。軸力も同じ切断面の符号規約を使う。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct FrameForceProfile {
+    pub intervals: Vec<FrameForceInterval>,
+}
+
+/// 指定範囲の内側だけで断面力を回復できない理由。
+#[derive(Debug)]
+pub enum InnerSectionForceError {
+    PointLoadSideUnconfirmed,
+    Unavailable(String),
+}
+
 impl LoadedFrameSection {
+    /// 実材軸の全長で一定と確認した局所 y・z のせん断力 [N]。i 端側の切断規約を用いる。
+    pub fn constant_section_shear_n(&self) -> [Option<f64>; 2] {
+        if self.verify_load_projections().is_err() {
+            return [None; 2];
+        }
+        std::array::from_fn(|axis| {
+            let component = axis + 1;
+            let varies =
+                self.map
+                    .loads
+                    .iter()
+                    .any(|load| match resolve(load, self.frame())[component] {
+                        Some(Comp::Point { p, .. }) => p != 0.0,
+                        Some(Comp::Dist { w1, w2, .. }) => w1 != 0.0 || w2 != 0.0,
+                        None => false,
+                    });
+            let i = self.node_force_local[component];
+            let j = -self.node_force_local[6 + component];
+            let magnitude = i.abs().max(j.abs());
+            (!varies
+                && i.is_finite()
+                && j.is_finite()
+                && (i - j).abs() <= 64.0 * f64::EPSILON * magnitude)
+                .then_some(if i.abs() >= j.abs() { i } else { j })
+        })
+    }
+
     /// 部材荷重を回復する全長軸の局所基底。
     pub fn frame(&self) -> &LocalFrame {
         self.map.frame()
@@ -36,14 +83,13 @@ impl LoadedFrameSection {
         Ok(())
     }
 
-    /// 実材軸i端からの距離と実材軸長［mm］を指定し、区間内の各断面力の最小・最大を返す。
-    /// 成分順は N, Qy, Qz, Mx, My, Mz［N, N·mm］。集中荷重点では部材が存在する各側を含む。
-    /// 回復座標・荷重境界・断面力を確認できないときはエラー。
-    pub fn section_force_ranges_mm(
+    /// 実材軸i端からの距離と実材軸長 [mm] を使い、N・Qy・Qz [N] の区分多項式を返す。
+    /// 集中荷重点の左右の値は、それぞれの区間の端点に対応する。
+    fn section_force_profile_mm(
         &self,
         [lo, hi]: [f64; 2],
         length_mm: f64,
-    ) -> Result<[[f64; 2]; 6], String> {
+    ) -> Result<(FrameForceProfile, Vec<[f64; 6]>), String> {
         let stored_mm = self.map.length_mm();
         let tol_mm = 32.0 * f64::EPSILON * stored_mm.max(1.0);
         if !length_mm.is_finite()
@@ -77,6 +123,117 @@ impl LoadedFrameSection {
         }
         breaks.sort_by(f64::total_cmp);
         breaks.dedup();
+        let mut intervals = Vec::with_capacity(breaks.len() - 1);
+        let mut interval_starts = Vec::with_capacity(breaks.len() - 1);
+        for limits in breaks.windows(2) {
+            let [a, b] = [limits[0], limits[1]];
+            let width_mm = b - a;
+            let mut start = self.at_mm(a)?;
+            for (force, jump) in start.iter_mut().zip(self.point_load_jump(a)) {
+                *force += jump;
+            }
+            let mut coefficients_n = [[0.0; 3]; 3];
+            for (axis, spans) in distributed.iter().enumerate() {
+                let [w_a, w_b] = spans
+                    .iter()
+                    .filter(|&&(lo, hi, _, _)| lo <= a && b <= hi)
+                    .fold([0.0, 0.0], |[w_a, w_b], &(lo, hi, w1, w2)| {
+                        [
+                            w_a + distributed_intensity(lo, hi, w1, w2, a),
+                            w_b + distributed_intensity(lo, hi, w1, w2, b),
+                        ]
+                    });
+                let sign = if axis == 0 { -1.0 } else { 1.0 };
+                let linear = sign * width_mm * w_a;
+                let quadratic = sign * width_mm * (0.5 * w_b - 0.5 * w_a);
+                if (linear != 0.0 || quadratic != 0.0) && (a.midpoint(b) == a || a.midpoint(b) == b)
+                {
+                    return Err("分布荷重区間の内部の極値を確認できません".into());
+                }
+                if ![start[axis], linear, quadratic]
+                    .into_iter()
+                    .all(f64::is_finite)
+                {
+                    return Err("荷重区間の断面力の係数が非有限です".into());
+                }
+                coefficients_n[axis] = [start[axis], linear, quadratic];
+            }
+            intervals.push(FrameForceInterval {
+                range_mm: [a, b],
+                coefficients_n,
+            });
+            interval_starts.push(start);
+        }
+        Ok((FrameForceProfile { intervals }, interval_starts))
+    }
+
+    /// 実材軸i端からの距離と実材軸長［mm］を指定し、区間内の各断面力の最小・最大を返す。
+    /// 成分順は N, Qy, Qz, Mx, My, Mz［N, N·mm］。集中荷重点では部材が存在する各側を含む。
+    pub fn section_force_ranges_mm(
+        &self,
+        positions_mm: [f64; 2],
+        length_mm: f64,
+    ) -> Result<[[f64; 2]; 6], String> {
+        let (profile, starts) = self.section_force_profile_mm(positions_mm, length_mm)?;
+        self.section_force_ranges(&profile, &starts, true)
+    }
+
+    /// 実材軸上の指定区間 [mm] の断面力を返す。境界は内側のみ、内部集中荷重点は両側を含む。
+    /// 梁面の丸め幅には幾何の座標スケール [mm] を使う。確定した実材軸端には丸め幅を適用しない。
+    pub fn inner_section_force_profile_and_ranges_mm(
+        &self,
+        positions_mm: [f64; 2],
+        length_mm: f64,
+        geometry_scale_mm: [f64; 2],
+        confirmed_axis_ends: [bool; 2],
+    ) -> Result<(FrameForceProfile, [[f64; 2]; 6]), InnerSectionForceError> {
+        let stored_mm = self.map.length_mm();
+        let [lo, mut hi] = positions_mm;
+        if hi == length_mm {
+            hi = stored_mm;
+        }
+        if !geometry_scale_mm
+            .into_iter()
+            .all(|scale| scale.is_finite() && scale > 0.0)
+        {
+            return Err(InnerSectionForceError::Unavailable(
+                "実梁面の幾何計算の座標スケールを確認できません".into(),
+            ));
+        }
+        let tol_mm =
+            geometry_scale_mm.map(|scale| 32.0 * f64::EPSILON * stored_mm.max(scale).max(1.0));
+        let confirmed_axis_ends = [
+            confirmed_axis_ends[0] && lo == 0.0,
+            confirmed_axis_ends[1] && hi == stored_mm,
+        ];
+        if self.map.loads.iter().any(|load| {
+            let MemberLoadKind::Point { a, p } = load.kind else {
+                return false;
+            };
+            p != 0.0
+                && [lo, hi]
+                    .into_iter()
+                    .zip(tol_mm)
+                    .zip(confirmed_axis_ends)
+                    .any(|((face_mm, tol_mm), axis_end)| !axis_end && (a - face_mm).abs() <= tol_mm)
+        }) {
+            return Err(InnerSectionForceError::PointLoadSideUnconfirmed);
+        }
+        let (profile, starts) = self
+            .section_force_profile_mm(positions_mm, length_mm)
+            .map_err(InnerSectionForceError::Unavailable)?;
+        let ranges = self
+            .section_force_ranges(&profile, &starts, false)
+            .map_err(InnerSectionForceError::Unavailable)?;
+        Ok((profile, ranges))
+    }
+
+    fn section_force_ranges(
+        &self,
+        profile: &FrameForceProfile,
+        starts: &[[f64; 6]],
+        include_outer_faces: bool,
+    ) -> Result<[[f64; 2]; 6], String> {
         let mut ranges = [[f64::INFINITY, f64::NEG_INFINITY]; 6];
         let mut include = |values: [f64; 6]| {
             if !values.into_iter().all(f64::is_finite) {
@@ -88,41 +245,24 @@ impl LoadedFrameSection {
             }
             Ok(())
         };
-        if lo > 0.0 && self.has_point_load_at(lo) {
-            include(self.at_mm(lo)?)?;
-        }
-        if hi < stored_mm && self.has_point_load_at(hi) {
-            include(self.forces_at_mm(hi, true))?;
-        }
-        for limits in breaks.windows(2) {
-            let a = limits[0];
-            let b = limits[1];
-            let width_mm = b - a;
-            let mut start = self.at_mm(a)?;
-            for (value, jump) in start.iter_mut().zip(self.point_load_jump(a)) {
-                *value += jump;
+        if include_outer_faces {
+            let lo = profile.intervals.first().unwrap().range_mm[0];
+            let hi = profile.intervals.last().unwrap().range_mm[1];
+            if lo > 0.0 && self.has_point_load_at(lo) {
+                include(self.at_mm(lo)?)?;
             }
-            include(start)?;
+            if hi < self.map.length_mm() && self.has_point_load_at(hi) {
+                include(self.forces_at_mm(hi, true))?;
+            }
+        }
+        for (interval, start) in profile.intervals.iter().zip(starts) {
+            let [a, b] = interval.range_mm;
+            let width_mm = b - a;
+            include(*start)?;
             include(self.at_mm(b)?)?;
-            for (axis, spans) in distributed.iter().enumerate() {
-                let [w_a, w_b] = spans
-                    .iter()
-                    .filter(|&&(lo, hi, _, _)| lo <= a && b <= hi)
-                    .fold([0.0, 0.0], |[w_a, w_b], &(lo, hi, w1, w2)| {
-                        [
-                            w_a + distributed_intensity(lo, hi, w1, w2, a),
-                            w_b + distributed_intensity(lo, hi, w1, w2, b),
-                        ]
-                    });
-                let linear = width_mm * w_a;
-                let quadratic = width_mm * (0.5 * w_b - 0.5 * w_a);
-                if (linear != 0.0 || quadratic != 0.0) && (a.midpoint(b) == a || a.midpoint(b) == b)
-                {
-                    return Err("分布荷重区間の内部の極値を確認できません".into());
-                }
-                if ![linear, quadratic].into_iter().all(f64::is_finite) {
-                    return Err("荷重区間の断面力の係数が非有限です".into());
-                }
+            for (axis, [constant, linear, quadratic]) in
+                interval.coefficients_n.into_iter().enumerate()
+            {
                 let mut include_at = |t: f64| {
                     let x_mm = t.mul_add(width_mm, a);
                     if 0.0 < t && t < 1.0 && a < x_mm && x_mm < b {
@@ -134,7 +274,7 @@ impl LoadedFrameSection {
                     include_at(-0.5 * linear / quadratic)?;
                 }
                 if axis != 0 && (linear != 0.0 || quadratic != 0.0) {
-                    let coeff = [quadratic, linear, start[axis]];
+                    let coeff = [quadratic, linear, constant];
                     let scale = coeff.into_iter().map(f64::abs).fold(0.0, f64::max);
                     let scaled = coeff.map(|c| c / scale);
                     if coeff
@@ -181,6 +321,230 @@ mod tests {
         let mut nodal = [0.0; 12];
         nodal[1] = qy_i_n;
         LoadedFrameSection::new(map, nodal)
+    }
+
+    #[test]
+    fn rc_column_table_axial_uses_nodal_end_before_the_end_point_load() {
+        let length_mm = 1_000.0;
+        let frame =
+            LocalFrame::from_nodes([0.0; 3], [length_mm, 0.0, 0.0], [0.0, 1.0, 0.0]).unwrap();
+        let point = MemberLoad::manual(
+            ElemId(0),
+            frame.rot[0],
+            MemberLoadKind::Point { a: 0.0, p: -30.0 },
+        );
+        let map = FrameDeadLoadMap::new(&[point], &frame, length_mm, 0.0, 0.0).unwrap();
+        let mut nodal = [0.0; 12];
+        nodal[0] = 130.0;
+        nodal[6] = -100.0;
+        let column = LoadedFrameSection::new(map, nodal);
+
+        assert_eq!(column.max_nodal_end_compression_n(), Some(130.0));
+        assert_eq!(column.inward_end_forces().axial.unwrap(), [100.0; 2]);
+        let (_, ranges) = column
+            .inner_section_force_profile_and_ranges_mm(
+                [0.0, length_mm],
+                length_mm,
+                [length_mm; 2],
+                [true; 2],
+            )
+            .unwrap();
+        assert_eq!(ranges[0], [-100.0; 2]);
+    }
+
+    #[test]
+    fn rc_column_clear_span_uses_only_inward_face_sections_and_both_sides_of_inner_point_loads() {
+        let column = section(
+            1_000.0,
+            300_000.0,
+            [
+                MemberLoadKind::Point {
+                    a: 200.0,
+                    p: -80_000.0,
+                },
+                MemberLoadKind::Point {
+                    a: 500.0,
+                    p: -20_000.0,
+                },
+                MemberLoadKind::Point {
+                    a: 800.0,
+                    p: 160_000.0,
+                },
+            ],
+        );
+        let faces = [200.0, 800.0];
+        assert!(matches!(
+            column.inner_section_force_profile_and_ranges_mm(
+                faces,
+                1_000.0,
+                [1_000.0; 2],
+                [false; 2]
+            ),
+            Err(InnerSectionForceError::PointLoadSideUnconfirmed)
+        ));
+        let inward = [200.000_001, 799.999_999];
+        let (profile, ranges) = column
+            .inner_section_force_profile_and_ranges_mm(inward, 1_000.0, [1_000.0; 2], [false; 2])
+            .unwrap();
+        assert_eq!(ranges[1], [200_000.0, 220_000.0]);
+        let [first, second] = profile.intervals.as_slice() else {
+            panic!("内法内の集中荷重点で区間を分けます");
+        };
+        assert_eq!(first.range_mm, [inward[0], 500.0]);
+        assert_eq!(first.coefficients_n[1], [220_000.0, 0.0, 0.0]);
+        assert_eq!(second.range_mm, [500.0, inward[1]]);
+        assert_eq!(second.coefficients_n[1], [200_000.0, 0.0, 0.0]);
+        assert_eq!(
+            column.section_force_ranges_mm(faces, 1_000.0).unwrap()[1],
+            [200_000.0, 360_000.0]
+        );
+    }
+
+    #[test]
+    fn rc_column_holds_clear_span_shear_when_rounding_obscures_which_side_has_the_point_load() {
+        let length_mm = 3000.3;
+        let j_face_mm = length_mm - 300.1;
+        let point_mm = 2700.2;
+        assert_ne!(j_face_mm, point_mm);
+        let column = section(
+            length_mm,
+            220_000.0,
+            [MemberLoadKind::Point {
+                a: point_mm,
+                p: 80_000.0,
+            }],
+        );
+        assert!(matches!(
+            column.inner_section_force_profile_and_ranges_mm(
+                [300.0, j_face_mm],
+                length_mm,
+                [length_mm; 2],
+                [false; 2]
+            ),
+            Err(InnerSectionForceError::PointLoadSideUnconfirmed)
+        ));
+        assert_eq!(
+            column
+                .section_force_ranges_mm([300.0, j_face_mm], length_mm)
+                .unwrap()[1],
+            [220_000.0, 300_000.0]
+        );
+        assert!(matches!(
+            column.inner_section_force_profile_and_ranges_mm(
+                [300.0, point_mm],
+                length_mm,
+                [length_mm; 2],
+                [false; 2]
+            ),
+            Err(InnerSectionForceError::PointLoadSideUnconfirmed)
+        ));
+    }
+
+    #[test]
+    fn rc_column_uses_geometry_scale_to_detect_an_ambiguous_face_at_large_coordinates() {
+        let length_mm = 303_000.4 - 300_000.1;
+        let j_face_mm = length_mm - 300.1;
+        let point_mm = 2700.2;
+        let column = section(
+            length_mm,
+            220_000.0,
+            [MemberLoadKind::Point {
+                a: point_mm,
+                p: 80_000.0,
+            }],
+        );
+        assert!(column
+            .inner_section_force_profile_and_ranges_mm(
+                [300.0, j_face_mm],
+                length_mm,
+                [length_mm; 2],
+                [false; 2]
+            )
+            .is_ok());
+        assert!(matches!(
+            column.inner_section_force_profile_and_ranges_mm(
+                [300.0, j_face_mm],
+                length_mm,
+                [303_000.4; 2],
+                [false; 2]
+            ),
+            Err(InnerSectionForceError::PointLoadSideUnconfirmed)
+        ));
+        assert!(matches!(
+            column.inner_section_force_profile_and_ranges_mm(
+                [300.0, point_mm],
+                length_mm,
+                [303_000.4; 2],
+                [false; 2]
+            ),
+            Err(InnerSectionForceError::PointLoadSideUnconfirmed)
+        ));
+    }
+
+    #[test]
+    fn shear_at_interval_start_keeps_the_jump_after_balancing_the_preceding_force() {
+        let response = section(
+            1_000.0,
+            1e16,
+            [
+                MemberLoadKind::Point { a: 200.0, p: -1e16 },
+                MemberLoadKind::Point { a: 500.0, p: 1.0 },
+            ],
+        );
+        assert_eq!(
+            response
+                .section_force_ranges_mm([500.0, 800.0], 1_000.0)
+                .unwrap()[1],
+            [0.0, 1.0]
+        );
+        let (profile, ranges) = response
+            .inner_section_force_profile_and_ranges_mm(
+                [499.0, 800.0],
+                1_000.0,
+                [1_000.0; 2],
+                [false; 2],
+            )
+            .unwrap();
+        assert_eq!(profile.intervals[1].coefficients_n[1], [1.0, 0.0, 0.0]);
+        assert_eq!(ranges[1][1], 1.0);
+    }
+
+    #[test]
+    fn rc_column_confirms_both_axis_ends_and_keeps_two_adjacent_interior_loads_distinct() {
+        let length_mm = 1_000.0;
+        let left_mm = 500.0_f64;
+        let right_mm = left_mm.next_up();
+        let column = section(
+            length_mm,
+            20.0,
+            [
+                MemberLoadKind::Point { a: 0.0, p: 5.0 },
+                MemberLoadKind::Point {
+                    a: left_mm,
+                    p: 10.0,
+                },
+                MemberLoadKind::Point {
+                    a: right_mm,
+                    p: 20.0,
+                },
+                MemberLoadKind::Point {
+                    a: length_mm,
+                    p: 30.0,
+                },
+            ],
+        );
+        let (profile, ranges) = column
+            .inner_section_force_profile_and_ranges_mm(
+                [0.0, length_mm],
+                length_mm,
+                [length_mm; 2],
+                [true; 2],
+            )
+            .unwrap();
+        assert_eq!(ranges[1], [25.0, 55.0]);
+        assert_eq!(profile.intervals.len(), 3);
+        assert_eq!(profile.intervals[1].range_mm, [left_mm, right_mm]);
+        assert_eq!(profile.intervals[1].coefficients_n[1], [35.0, 0.0, 0.0]);
     }
 
     #[test]

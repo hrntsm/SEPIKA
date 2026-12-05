@@ -1008,6 +1008,8 @@ pub struct ModelScoped {
     /// `compute_holding_capacity` が設定する（表示用）。
     pub ds_beta_u_by_story: Vec<f64>,
     pub ds_wall_details: Vec<String>,
+    pub(crate) ds_column_details: Vec<String>,
+    pub(crate) ds_column_unavailable: Vec<String>,
     pub holding_capacity_source: Option<HoldingCapacitySource>,
     /// 架構種別が耐力壁付き／筋かい付きなのに耐力壁・筋かいを検出できず、βu を
     /// 算定できなかったため架構種別別 Ds 表へフォールバックしたか（表示用）。
@@ -1092,6 +1094,8 @@ impl Default for ModelScoped {
             prepared_frame_analysis: None,
             ds_beta_u_by_story: Vec::new(),
             ds_wall_details: Vec::new(),
+            ds_column_details: Vec::new(),
+            ds_column_unavailable: Vec::new(),
             holding_capacity_source: None,
             ds_beta_u_unavailable: false,
             ds_rank_fallback_stories: Vec::new(),
@@ -2484,6 +2488,9 @@ mod frame_node_count_tests;
 #[cfg(all(test, feature = "gui"))]
 mod rc_wall_direction_tests;
 
+#[cfg(test)]
+#[path = "../../tests/support/holding_column_rank.rs"]
+mod holding_column_rank;
 #[cfg(test)]
 mod rc_wall_cracking_tests;
 #[cfg(test)]
