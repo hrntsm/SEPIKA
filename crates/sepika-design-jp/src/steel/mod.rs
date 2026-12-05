@@ -14,6 +14,7 @@ pub use crate::material_strength::{
 
 mod beam;
 mod brace;
+pub(crate) mod circular_tube;
 mod column;
 pub(crate) use column::check_symmetric_h_plate_slenderness;
 pub(crate) use column::column_allowables;
@@ -26,7 +27,20 @@ mod shear_contract_tests;
 mod torsion_contract_tests;
 
 pub(crate) use section::column_span_parameters;
+use section::effective_h::{resolve_effective_h_section, web_shear_issue, EffectiveHSection};
 pub use section::steel_fb_h_asd2019;
+
+pub(crate) fn check_h_column_local_buckling_applicability(
+    forces: &MemberForcesAt,
+    sec: &Section,
+    mat: &Material,
+) -> Result<(), String> {
+    if resolve_effective_h_section(forces, sec, mat, MemberKind::Column)?.is_some() {
+        Ok(())
+    } else {
+        check_symmetric_h_plate_slenderness(forces, sec, mat)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ShapeCategory {
@@ -226,7 +240,25 @@ fn independent_h_web_shear_failure(
     mat: &Material,
     ctx: &DesignCtx,
 ) -> Option<CheckComponent> {
-    h_web_shear_check(forces, sec, mat, ctx).filter(|component| component.ratio > 1.0)
+    let (height_mm, web_depth_mm, web_thick_mm) = symmetric_h_web(sec)?;
+    if !matches!(ctx.kind, MemberKind::Girder | MemberKind::Column)
+        || forces.mx != Some(0.0)
+        || height_mm <= web_depth_mm
+        || ![height_mm, web_depth_mm, web_thick_mm]
+            .into_iter()
+            .all(|value| value.is_finite() && value > 0.0)
+    {
+        return None;
+    }
+    let f = sepika_core::material_grade::resolve_steel_f(Some(mat), Some(web_thick_mm)).ok()?;
+    let mut component = shear_component(forces, sec, ctx, steel_fs(f, ctx.term))?;
+    if !component.ratio.is_finite() || component.ratio <= 1.0 {
+        return None;
+    }
+    component
+        .detail
+        .push_str("。ウェブのせん断応力度が材料許容上限を超えるため不適合");
+    Some(component)
 }
 
 fn h_web_shear_check(
@@ -239,6 +271,7 @@ fn h_web_shear_check(
         || symmetric_h_web(sec).is_none()
         || forces.mx != Some(0.0)
         || forces.qy.is_none()
+        || web_shear_issue(forces, sec, mat, ctx.kind).is_err()
     {
         return None;
     }
@@ -301,9 +334,10 @@ fn check_same_point_shear(
     sec: &Section,
     ctx: &DesignCtx,
     f: f64,
-    zero_shear_limit: bool,
-    static_column: bool,
+    static_column: Option<StaticColumnSectionCheck>,
+    effective: Option<&EffectiveHSection>,
 ) -> Option<&'static str> {
+    let zero_shear_limit = static_column.is_some_and(|scope| scope.zero_shear_limit);
     if ctx.kind == MemberKind::Brace
         || (!zero_shear_limit && forces.qy == Some(0.0) && forces.qz == Some(0.0))
     {
@@ -326,7 +360,14 @@ fn check_same_point_shear(
     }
     let stresses = if let Some(SectionShape::SteelPipe { .. }) = sec.shape {
         (my == 0.0 && mz == 0.0).then(|| (n.abs() / sec.area, qy.hypot(qz) / (sec.area / 2.0)))
-    } else if static_column {
+    } else if let Some(effective) = effective {
+        symmetric_h_web(sec).map(|(_, depth_mm, thickness_mm)| {
+            (
+                effective.normal_web_stress_mpa(n, mz, depth_mm),
+                qy.abs() / (depth_mm * thickness_mm),
+            )
+        })
+    } else if static_column.is_some() {
         static_column_web_stresses(forces, sec)
     } else if let Some((_, web_depth_mm, tw)) = symmetric_h_web(sec) {
         [web_depth_mm, tw, sec.area, sec.iy, sec.iz]
@@ -346,7 +387,7 @@ fn check_same_point_shear(
     if let Some((sigma, tau)) = stresses.filter(|(sigma, tau)| {
         sigma.is_finite()
             && tau.is_finite()
-            && (static_column || sec.area.is_finite() && sec.area > 0.0)
+            && (static_column.is_some() || sec.area.is_finite() && sec.area > 0.0)
     }) {
         let ft = crate::material_strength::steel_ft(f, ctx.term);
         let fs = crate::material_strength::steel_fs(f, ctx.term);
@@ -409,22 +450,24 @@ fn static_column_same_point_failure(
     {
         return None;
     }
-    if forces.n.is_some_and(|n| n < 0.0)
-        || forces.my.is_some_and(|my| my != 0.0)
-        || forces.mz.is_some_and(|mz| mz != 0.0)
+    let effective = resolve_effective_h_section(forces, sec, mat, ctx.kind).ok()?;
+    if effective.is_none()
+        && (forces.n.is_some_and(|n| n < 0.0)
+            || forces.my.is_some_and(|my| my != 0.0)
+            || forces.mz.is_some_and(|mz| mz != 0.0))
     {
         check_symmetric_h_plate_slenderness(forces, sec, mat).ok()?;
     }
     let f = crate::material_strength::section_steel_f(sec, Some(mat)).ok()?;
-    let mut shear = shear_component(forces, sec, ctx, steel_fs(f, ctx.term))?;
+    let mut shear = h_web_shear_check(forces, sec, mat, ctx)?;
     check_same_point_shear(
         Some(&mut shear),
         forces,
         sec,
         ctx,
         f,
-        scope.zero_shear_limit,
-        true,
+        Some(scope),
+        effective.as_ref(),
     )
     .is_none()
     .then_some(shear)
@@ -816,19 +859,43 @@ impl SteelDesign {
                     .is_none_or(|other| compressive(other[0])))
             .then(|| column::HColumnCompressionSlenderness::resolve(sec, ctx))
         };
+        let supplied_h_section = sec.shape.is_none() && requires_h_section_verification(sec);
+        if supplied_h_section && forces.n.is_some_and(|n| n < 0.0) {
+            if let Some(verified) = compression_slenderness() {
+                incomplete = crate::member_design_check::combine_incomplete_reasons(
+                    incomplete,
+                    verified.reason(),
+                );
+            }
+            let material_reason = crate::material_strength::section_steel_f(sec, Some(mat)).err();
+            incomplete = crate::member_design_check::combine_incomplete_reasons(
+                incomplete,
+                material_reason.as_deref(),
+            );
+            if !mat.young.is_finite() || mat.young <= 0.0 {
+                incomplete = crate::member_design_check::combine_incomplete_reasons(
+                    incomplete,
+                    Some("許容圧縮応力度に必要なヤング係数を確認できません"),
+                );
+            }
+        }
         let compression_failure = |verified: &column::HColumnCompressionSlenderness| {
-            symmetric_h_web(sec)?;
+            if !supplied_h_section {
+                symmetric_h_web(sec)?;
+            }
             let area_mm2 = sec.resolved_area().ok()?;
             let f = crate::material_strength::section_steel_f(sec, Some(mat)).ok()?;
-            verified.allowable_compression_limit(f, mat.young, ctx.term)?;
+            if !supplied_h_section {
+                verified.allowable_compression_limit(f, mat.young, ctx.term)?;
+            }
             independent_h_column_compression_failure(
                 forces.n?, area_mm2, mat, ctx.term, f, verified,
             )
         };
         let web_shear_failure = || {
-            scope
-                .same_cut_component(forces, |force| h_web_shear_check(force, sec, mat, ctx))
-                .filter(|component| component.ratio > 1.0)
+            scope.same_cut_component(forces, |force| {
+                independent_h_web_shear_failure(force, sec, mat, ctx)
+            })
         };
         if let CheckOutcome::Checked(result) = &mut outcome {
             if missing_shear && !result.components.iter().any(|c| c.kind == CheckKind::Shear) {
@@ -977,26 +1044,70 @@ impl SteelDesign {
         )
         .filter(|_| static_column.is_none() || forces.qz.is_some());
         let symmetric_h_column = ctx.kind == MemberKind::Column && symmetric_h_web(sec).is_some();
+        let verify_h_section = !secondary_post
+            && matches!(ctx.kind, MemberKind::Girder | MemberKind::Column)
+            && symmetric_h_web(sec).is_some()
+            && torsion_reason.is_none();
+        let effective_resolution = if verify_h_section {
+            resolve_effective_h_section(forces, sec, mat, ctx.kind)
+        } else {
+            Ok(None)
+        };
+        let effective = effective_resolution.as_ref().ok().and_then(Option::as_ref);
+        let effective_check_unavailable = effective
+            .is_some()
+            .then_some("局部座屈を考慮した有効断面の軸曲げ検定の適否を確定できません");
+        if matches!(
+            lateral_buckling,
+            column::ColumnLateralBuckling::Unconfirmed(_)
+        ) {
+            *incomplete = crate::member_design_check::combine_incomplete_reasons(
+                incomplete.take(),
+                effective_check_unavailable,
+            );
+        }
+        let applying_shear = [forces.qy, forces.qz]
+            .into_iter()
+            .flatten()
+            .any(|q| q != 0.0);
+        let web_shear_reason = (verify_h_section
+            && (applying_shear || static_column.is_some_and(|scope| scope.zero_shear_limit)))
+        .then(|| web_shear_issue(forces, sec, mat, ctx.kind).err())
+        .flatten()
+        .map(|reason| {
+            format!("ウェブのせん断を含む照査は未算定です。局部座屈の影響を含め設計者が別途照査してください。{reason}")
+        });
         let ordinary_weak_h_column =
             symmetric_h_column && !secondary_post && forces.my.is_some_and(|my| my != 0.0);
-        let check_plate_slenderness = if forces.my == Some(0.0) {
-            forces.n.is_some_and(|n| n < 0.0) || forces.mz.is_some_and(|mz| mz != 0.0)
-        } else {
-            ordinary_weak_h_column
+        let check_plate_slenderness = forces.n.is_some_and(|n| n < 0.0)
+            || [forces.my, forces.mz]
+                .into_iter()
+                .flatten()
+                .any(|m| m != 0.0);
+        let unidentified_h_column = !secondary_post
+            && ctx.kind == MemberKind::Column
+            && requires_h_section_verification(sec)
+            && !symmetric_h_column
+            && check_plate_slenderness
+            && torsion_reason.is_none();
+        const H_PLATE_DIMENSIONS_UNAVAILABLE: &str =
+            "H形鋼柱の実断面形状を確認できないため、局部座屈の幅厚比条件は未確認です";
+        let plate_slenderness_reason = match effective_resolution.as_ref() {
+            Err(reason) => Some(reason.clone()),
+            Ok(None) if verify_h_section && check_plate_slenderness => {
+                column::check_h_plate_slenderness(forces, sec, mat, ctx.kind).err()
+            }
+            _ => None,
         };
-        let plate_slenderness_reason = (!secondary_post
-            && symmetric_h_column
-            && torsion_reason.is_none()
-            && check_plate_slenderness)
-            .then(|| column::check_symmetric_h_plate_slenderness(forces, sec, mat).err())
-            .flatten();
-        let weak_h_slenderness = (ordinary_weak_h_column && forces.n.is_some_and(|n| n < 0.0))
-            .then(|| column::HColumnCompressionSlenderness::resolve(sec, ctx));
-        let weak_h_slenderness_reason = weak_h_slenderness
+        let invalid_effective_section = symmetric_h_column && effective_resolution.is_err();
+        let h_slenderness = ((ordinary_weak_h_column || invalid_effective_section)
+            && forces.n.is_some_and(|n| n < 0.0))
+        .then(|| column::HColumnCompressionSlenderness::resolve(sec, ctx));
+        let h_slenderness_reason = h_slenderness
             .as_ref()
             .and_then(column::HColumnCompressionSlenderness::reason);
         let incomplete_weak_h_column = ordinary_weak_h_column
-            && (plate_slenderness_reason.is_some() || weak_h_slenderness_reason.is_some());
+            && (plate_slenderness_reason.is_some() || h_slenderness_reason.is_some());
         let h_combined_reason =
             h_combined_reason.filter(|_| !incomplete_weak_h_column || forces.qz.is_some());
         let weak_shear_reason = (incomplete_weak_h_column
@@ -1007,20 +1118,20 @@ impl SteelDesign {
         let invalid_shear =
             ctx.kind != MemberKind::Brace && (forces.qy.is_none() || forces.qz.is_none());
         let invalid_shear_reason = invalid_shear.then_some(MISSING_SHEAR_FORCE);
-        let slenderness = if let Some(verified) = &weak_h_slenderness {
+        let slenderness = if let Some(verified) = &h_slenderness {
             let lower_bound = verified.lower_bound();
             let limit = 200.0;
             if let Some(lambda) = lower_bound.filter(|&lambda| lambda > limit) {
                 *incomplete = crate::member_design_check::combine_incomplete_reasons(
                     incomplete.take(),
-                    weak_h_slenderness_reason,
+                    h_slenderness_reason,
                 );
                 Err(compression_slenderness_failure(
                     lambda,
                     limit,
-                    weak_h_slenderness_reason.is_some(),
+                    h_slenderness_reason.is_some(),
                 ))
-            } else if let Some(reason) = weak_h_slenderness_reason {
+            } else if let Some(reason) = h_slenderness_reason {
                 Err(CheckOutcome::Skipped {
                     reason: reason.into(),
                 })
@@ -1046,6 +1157,9 @@ impl SteelDesign {
                     .chain(h_combined_reason.filter(|_| forces.n.is_some_and(|n| n <= 0.0)))
                     .chain(weak_shear_reason)
                     .chain(invalid_shear_reason)
+                    .chain(web_shear_reason.as_deref())
+                    .chain(unidentified_h_column.then_some(H_PLATE_DIMENSIONS_UNAVAILABLE))
+                    .chain(effective_check_unavailable)
                     .chain(plate_slenderness_reason.as_deref())
                 {
                     match &mut outcome {
@@ -1062,14 +1176,17 @@ impl SteelDesign {
                     }
                 }
                 let independent_axial = if incomplete_weak_h_column
-                    || (plate_slenderness_reason.is_some()
-                        && matches!(&outcome, CheckOutcome::Skipped { .. }))
+                    || invalid_effective_section
+                    || (effective.is_some()
+                        || plate_slenderness_reason.is_some()
+                        || unidentified_h_column)
+                        && matches!(&outcome, CheckOutcome::Skipped { .. })
                 {
                     sec.resolved_area()
                         .ok()
                         .zip(crate::material_strength::section_steel_f(sec, Some(mat)).ok())
                         .and_then(|(area_mm2, f)| {
-                            if let Some(verified) = &weak_h_slenderness {
+                            if let Some(verified) = &h_slenderness {
                                 independent_h_column_compression_failure(
                                     forces.n?, area_mm2, mat, ctx.term, f, verified,
                                 )
@@ -1172,6 +1289,8 @@ impl SteelDesign {
                     .into_iter()
                     .chain(weak_shear_reason)
                     .chain(invalid_shear_reason)
+                    .chain(web_shear_reason.as_deref())
+                    .chain(unidentified_h_column.then_some(H_PLATE_DIMENSIONS_UNAVAILABLE))
                     .chain(plate_slenderness_reason.as_deref())
                 {
                     reason.push('。');
@@ -1191,6 +1310,7 @@ impl SteelDesign {
             for other_reason in [
                 h_combined_reason.or(weak_shear_reason),
                 invalid_shear_reason,
+                web_shear_reason.as_deref(),
             ]
             .into_iter()
             .flatten()
@@ -1204,11 +1324,14 @@ impl SteelDesign {
                 .resolved_area()
                 .ok()
                 .and_then(|area_mm2| {
-                    if let Some(verified) = &weak_h_slenderness {
+                    if let Some(verified) = &h_slenderness {
                         independent_h_column_compression_failure(
                             forces.n?, area_mm2, mat, term, f, verified,
                         )
-                    } else if forces.n.is_some_and(|n| n < 0.0) {
+                    } else if forces.n.is_some_and(|n| n < 0.0)
+                        && mat.young.is_finite()
+                        && mat.young > 0.0
+                    {
                         // 局部座屈で有効面積が減っても、全断面で算定する許容圧縮応力度は変わらない。
                         let fc_mpa = steel_fc(f, mat.young, lambda, term);
                         axial_limit_failure(forces.n?, area_mm2, fc_mpa, "fc")
@@ -1233,8 +1356,10 @@ impl SteelDesign {
             });
         }
         let cr = match ctx.kind {
-            MemberKind::Girder => beam::check_beam(forces, sec, mat, ctx, f, lambda, incomplete)
-                .map(CheckOutcome::Checked),
+            MemberKind::Girder => {
+                beam::check_beam(forces, sec, mat, ctx, f, lambda, incomplete, effective)
+                    .map(CheckOutcome::Checked)
+            }
             MemberKind::Column => column_allowables(
                 sec,
                 mat,
@@ -1250,8 +1375,15 @@ impl SteelDesign {
                 }),
             )
             .map(|allowables| {
-                let mut outcome =
-                    column::check_column(forces, sec, ctx, allowables, lambda, &lateral_buckling);
+                let mut outcome = column::check_column(
+                    forces,
+                    sec,
+                    ctx,
+                    allowables,
+                    lambda,
+                    &lateral_buckling,
+                    effective,
+                );
                 if forces.mz.is_some_and(|mz| mz != 0.0)
                     && matches!(
                         lateral_buckling,
@@ -1283,11 +1415,25 @@ impl SteelDesign {
                 .ok_or_else(|| "軸力Nが欠落しています".into()),
         };
         let cr = cr.map_err(|reason| format!("鋼横座屈検定: {reason}"));
-        let zero_shear_limit = static_column.is_some_and(|scope| scope.zero_shear_limit);
         let weak_shear_disagreement =
             static_column.is_some_and(|scope| scope.weak_shear_disagreement);
         match cr {
             Ok(CheckOutcome::Checked(mut result)) => {
+                if unidentified_h_column {
+                    let reason = match result.components.iter().find(|component| {
+                        component.kind == CheckKind::AxialBending && component.ratio.is_finite()
+                    }) {
+                        Some(component) => format!(
+                            "{H_PLATE_DIMENSIONS_UNAVAILABLE}。全断面による参考比={:.4}。{}",
+                            component.ratio, component.detail
+                        ),
+                        None => H_PLATE_DIMENSIONS_UNAVAILABLE.into(),
+                    };
+                    *incomplete = crate::member_design_check::combine_incomplete_reasons(
+                        incomplete.take(),
+                        Some(&reason),
+                    );
+                }
                 let shear_unconfirmed = invalid_shear;
                 if shear_unconfirmed {
                     result
@@ -1301,23 +1447,59 @@ impl SteelDesign {
                         .components
                         .extend(independent_h_web_shear_failure(forces, sec, mat, ctx));
                 }
+                let web_shear_unavailable = web_shear_reason.is_some();
+                if let Some(mut reason) = web_shear_reason {
+                    result
+                        .components
+                        .retain(|component| component.kind != CheckKind::Shear);
+                    if applying_shear {
+                        if let Some(normal) = result.components.iter().find(|component| {
+                            matches!(component.kind, CheckKind::Bending | CheckKind::AxialBending)
+                                && component.ratio.is_finite()
+                        }) {
+                            let limitation = if incomplete.is_some() {
+                                "（確認できた条件での下限）"
+                            } else {
+                                ""
+                            };
+                            reason.push_str(&format!(
+                                "。算定できた{}検定比={:.4}{limitation}。{}",
+                                normal.kind.label(),
+                                normal.ratio,
+                                normal.detail
+                            ));
+                        }
+                    }
+                    if effective.is_some()
+                        && ctx.kind == MemberKind::Column
+                        && mat.young.is_finite()
+                        && mat.young > 0.0
+                    {
+                        let fc_mpa = steel_fc(f, mat.young, lambda, term);
+                        result
+                            .components
+                            .extend(sec.resolved_area().ok().and_then(|area_mm2| {
+                                axial_limit_failure(forces.n?, area_mm2, fc_mpa, "fc")
+                            }));
+                    }
+                    result
+                        .components
+                        .extend(independent_h_web_shear_failure(forces, sec, mat, ctx));
+                    *incomplete = crate::member_design_check::combine_incomplete_reasons(
+                        incomplete.take(),
+                        Some(&reason),
+                    );
+                }
                 let shear = result
                     .components
                     .iter_mut()
                     .find(|c| c.kind == CheckKind::Shear);
-                let shear_reason = if weak_shear_disagreement || shear_unconfirmed {
-                    None
-                } else {
-                    check_same_point_shear(
-                        shear,
-                        forces,
-                        sec,
-                        ctx,
-                        f,
-                        zero_shear_limit,
-                        static_column.is_some(),
-                    )
-                };
+                let shear_reason =
+                    if weak_shear_disagreement || shear_unconfirmed || web_shear_unavailable {
+                        None
+                    } else {
+                        check_same_point_shear(shear, forces, sec, ctx, f, static_column, effective)
+                    };
                 if let Some(reason) = h_combined_reason.or(shear_reason) {
                     result
                         .components
@@ -1330,10 +1512,18 @@ impl SteelDesign {
                 CheckOutcome::Checked(result)
             }
             Ok(CheckOutcome::Skipped { reason }) | Err(reason) => {
-                let reason = match h_combined_reason {
+                let mut reason = match h_combined_reason {
                     Some(combined) if !reason.contains(combined) => format!("{reason}。{combined}"),
                     _ => reason,
                 };
+                if let Some(web_reason) = web_shear_reason {
+                    reason.push('。');
+                    reason.push_str(&web_reason);
+                }
+                if unidentified_h_column {
+                    reason.push('。');
+                    reason.push_str(H_PLATE_DIMENSIONS_UNAVAILABLE);
+                }
                 let mut components: Vec<_> = independent_h_web_shear_failure(forces, sec, mat, ctx)
                     .into_iter()
                     .collect();

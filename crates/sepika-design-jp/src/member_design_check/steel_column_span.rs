@@ -8,7 +8,7 @@ use sepika_element::frame::member_load::{
 
 use super::{combine_incomplete_reasons, retain_governing_section_checks, strength_outcomes};
 use crate::steel::{
-    check_symmetric_h_plate_slenderness, column_span_parameters, StaticColumnSectionCheck,
+    check_h_column_local_buckling_applicability, column_span_parameters, StaticColumnSectionCheck,
     SAME_POINT_SHEAR_FORMULA,
 };
 use crate::{
@@ -61,7 +61,7 @@ pub(super) fn check(
     let section_issue = section_issue.or_else(|| {
         crate::steel::symmetric_h_web(sec)
             .is_none()
-            .then_some("上下対称H形鋼の実断面形状を確認できないため、強軸曲げ・横座屈は未算定です")
+            .then_some("局部座屈の幅厚比条件は未確認です。上下対称H形鋼の実断面形状を確認できないため、強軸曲げ・横座屈は未算定です")
     });
     let recovered = recover(model, elem, loads, forces);
     let partial_recovery = recovered.is_ok()
@@ -651,7 +651,7 @@ fn section_applicability_difference(
             && (f.n.is_some_and(|n| n < 0.0)
                 || f.my.is_some_and(|my| my != 0.0)
                 || f.mz.is_some_and(|mz| mz != 0.0)))
-        .then(|| check_symmetric_h_plate_slenderness(&f, sec, mat).err())
+        .then(|| check_h_column_local_buckling_applicability(&f, sec, mat).err())
         .flatten()
     };
     let reason = match (limitation(saved), limitation(recovered)) {

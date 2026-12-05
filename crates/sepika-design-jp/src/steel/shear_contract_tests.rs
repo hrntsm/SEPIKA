@@ -8,6 +8,155 @@ use sepika_core::model::Section;
 use sepika_core::section_shape::SectionShape;
 
 #[test]
+fn flange_effective_width_changes_column_centroid_and_same_point_stress() {
+    let section = h_section(400.0, 260.0, 10.0, 6.0);
+    let mut forces = MemberForcesAt {
+        pos: 0.5,
+        n: Some(-80_000.0),
+        qy: Some(100_000.0),
+        qz: Some(0.0),
+        mx: Some(0.0),
+        my: Some(0.0),
+        mz: Some(60e6),
+    };
+    let ctx = DesignCtx {
+        kind: MemberKind::Column,
+        term: LoadTerm::Short,
+        length: 3000.0,
+        lk_y: Some(1.0),
+        lk_z: Some(1.0),
+        column_lateral_buckling_length: Some(Ok(1.0)),
+        ..Default::default()
+    };
+    for (moment_nmm, centroid, translated) in [
+        (60e6, "図心 y=-12.9871", "M=61038965.0292"),
+        (-60e6, "図心 y=12.9871", "M=-61038965.0292"),
+    ] {
+        forces.mz = Some(moment_nmm);
+        let result = SteelDesign
+            .check(&forces, &section, &mat("SN400B"), &ctx)
+            .unwrap_checked();
+        let [axial, shear] = result.components.as_slice() else {
+            panic!("{result:?}")
+        };
+        assert!(
+            axial.detail.contains(centroid) && axial.detail.contains(translated),
+            "{axial:?}"
+        );
+        assert!(axial.detail.contains("A=6567.0712 mm²"), "{axial:?}");
+        // 残存フランジとウェブの矩形積分による手計算。fbは1 mmの横座屈長でFに収束する。
+        assert!(
+            (axial.ratio - 0.416_132_533_586_278_2).abs() < 1e-8,
+            "{axial:?}"
+        );
+        assert!(
+            (shear.ratio - 0.448_124_036_522_348_67).abs() < 1e-10,
+            "{shear:?}"
+        );
+        assert!(shear.detail.contains("σ=95.3795 N/mm²"), "{shear:?}");
+    }
+}
+
+#[test]
+fn excessive_web_width_keeps_beam_bending_and_excludes_shear_from_evaluation() {
+    let section = h_section(400.0, 200.0, 4.0, 13.0);
+    let mut forces = MemberForcesAt {
+        pos: 0.5,
+        n: Some(0.0),
+        qy: Some(60_000.0),
+        qz: Some(0.0),
+        mx: Some(0.0),
+        my: Some(0.0),
+        mz: Some(20e6),
+    };
+    let ctx = DesignCtx {
+        kind: MemberKind::Girder,
+        term: LoadTerm::Short,
+        length: 3000.0,
+        lb: Some(1.0),
+        steel_beam_moment_diagram: SteelBeamMomentDiagram::InteriorMaximum,
+        ..Default::default()
+    };
+    let material = mat("SN400B");
+    assert!(
+        matches!(SteelDesign.check(&forces, &section, &material, &ctx),
+        CheckOutcome::Skipped { reason } if reason.contains("ウェブのせん断を含む照査は未算定")
+            && reason.contains("算定できた曲げ検定比") && reason.contains("有効断面"))
+    );
+    forces.qy = Some(700_000.0);
+    let rows = SteelDesign
+        .check_outcomes(&forces, &section, &material, &ctx)
+        .collect::<Vec<_>>();
+    assert!(
+        matches!(rows.as_slice(), [CheckOutcome::Checked(result), CheckOutcome::Skipped { reason }]
+        if matches!(result.components.as_slice(), [shear] if shear.kind == CheckKind::Shear && shear.ratio > 1.0
+            && shear.detail.contains("材料許容上限")) && reason.contains("ウェブのせん断を含む照査は未算定"))
+    );
+    forces.qy = Some(60_000.0);
+    forces.mz = Some(500e6);
+    let rows = SteelDesign
+        .check_outcomes(&forces, &section, &material, &ctx)
+        .collect::<Vec<_>>();
+    assert!(
+        matches!(rows.as_slice(), [CheckOutcome::Checked(result), CheckOutcome::Skipped { .. }]
+        if result.components.iter().all(|c| c.kind == CheckKind::Bending && c.ratio > 1.0))
+    );
+    forces.mz = Some(20e6);
+    forces.qy = Some(0.0);
+    let checked = SteelDesign
+        .check(&forces, &section, &material, &ctx)
+        .unwrap_checked();
+    let bending = checked
+        .components
+        .iter()
+        .find(|c| c.kind == CheckKind::Bending)
+        .unwrap();
+    assert!(bending.detail.contains("A=6334.1597 mm²"), "{bending:?}");
+    assert!(
+        (bending.ratio - 0.080_302_653_218_612_67).abs() < 1e-8,
+        "{bending:?}"
+    );
+    forces.my = Some(1e6);
+    assert!(
+        matches!(SteelDesign.check(&forces, &section, &material, &ctx),
+        CheckOutcome::Skipped { reason } if reason.contains("局部座屈"))
+    );
+}
+
+#[test]
+fn removal_of_web_material_can_put_the_opposite_flange_in_compression() {
+    let section = h_section(400.0, 100.0, 2.0, 3.0);
+    let forces = MemberForcesAt {
+        pos: 0.5,
+        n: Some(-10_000.0),
+        qy: Some(0.0),
+        qz: Some(0.0),
+        mx: Some(0.0),
+        my: Some(0.0),
+        mz: Some(1_239_900.0),
+    };
+    let ctx = DesignCtx {
+        kind: MemberKind::Column,
+        term: LoadTerm::Short,
+        length: 3000.0,
+        lk_y: Some(1.0),
+        lk_z: Some(1.0),
+        column_lateral_buckling_length: Some(Ok(1.0)),
+        ..Default::default()
+    };
+    let result = SteelDesign
+        .check(&forces, &section, &mat("SN400B"), &ctx)
+        .unwrap_checked();
+    let bending = &result.components[0];
+    assert!(bending.detail.contains("A=841.9717 mm²"), "{bending:?}");
+    assert!(bending.detail.contains("M=1239900.0000"), "{bending:?}");
+    assert!(
+        (bending.ratio - 0.086_138_811_822_139_7).abs() < 1e-8,
+        "{bending:?}"
+    );
+}
+
+#[test]
 fn compression_precheck_keeps_independent_h_web_failure() {
     let section = h_section(400.0, 200.0, 8.0, 13.0);
     let forces = MemberForcesAt {

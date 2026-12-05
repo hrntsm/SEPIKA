@@ -76,9 +76,22 @@ fn asd2019_h_preserves_supplied_j_without_shape() {
         section.property_basis.j = PropertyBasis::Supplied;
         section.thickness = Some(13.0);
         section.shape = None;
-        let expected = checked(&section, &ctx);
+        let unverified = |section: &Section| {
+            let (outcome, incomplete) = SteelDesign.check_with_incomplete(
+                &forces(),
+                section,
+                &test_support::mat("SN400B"),
+                &ctx,
+            );
+            if kind == MemberKind::Column {
+                assert!(incomplete
+                    .is_some_and(|reason| reason.contains("局部座屈の幅厚比条件は未確認")));
+            }
+            outcome.unwrap_checked().ratio()
+        };
+        let expected = unverified(&section);
         section.j *= 10.0;
-        assert_ne!(checked(&section, &ctx).ratio(), expected.ratio());
+        assert_ne!(unverified(&section), expected);
     }
 }
 

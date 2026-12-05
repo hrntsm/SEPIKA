@@ -132,9 +132,12 @@ fn stkn490w_requires_explicit_strength_in_steel_column_checks() {
                     .linear_static(LoadCaseId(0))
                     .unwrap();
                 let report = check(&solved).unwrap();
-                assert_eq!(report.member_checks.len(), 3, "{case}");
+                let (diameter, stresses) = report.member_checks.split_last().unwrap();
+                assert_eq!(stresses.len(), 3, "{case}");
+                assert!(matches!(&diameter.2, CheckOutcome::Checked(result)
+                    if result.basis.contains("9.6") && result.ok()));
                 let expected_ratio = 1.5 * TENSION_N / (steel_area_mm2 * adopted_f);
-                for (_, _, outcome) in report.member_checks {
+                for (_, _, outcome) in stresses {
                     let CheckOutcome::Checked(result) = outcome else {
                         panic!("{case}: {outcome:?}");
                     };

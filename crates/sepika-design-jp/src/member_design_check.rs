@@ -16,6 +16,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::rc::beam_short_shear::{self, GravityResponse, QD2_FACTOR};
+use crate::steel::circular_tube::{self, ShearBucklingSpans};
 use sepika_core::ids::{ElemId, NodeId};
 use sepika_core::model::{ElementData, ElementKind, LoadCaseKind, Model};
 use sepika_core::section_shape::SectionShape;
@@ -240,6 +241,19 @@ fn is_rc_column_target(model: &Model, elem: &ElementData) -> bool {
 
 fn frame_check_target(elem: &ElementData) -> bool {
     matches!(elem.kind, ElementKind::Beam | ElementKind::Brace { .. })
+}
+
+const STEEL_SECTION_SCOPE: &str = "無欠損断面が対象。ボルト孔のある断面は別途照査";
+
+fn add_steel_section_scope(outcome: &mut CheckOutcome) {
+    let text = match outcome {
+        CheckOutcome::Checked(result) => &mut result.basis,
+        CheckOutcome::Skipped { reason } => reason,
+    };
+    if !text.is_empty() {
+        text.push('。');
+    }
+    text.push_str(STEEL_SECTION_SCOPE);
 }
 
 pub(crate) fn member_torsion_exclusion_reason(forces: &MemberForcesAt) -> Option<&'static str> {
@@ -522,6 +536,21 @@ fn run_member_design_checks_impl(
 
     let steel_column_loads =
         StaticMemberLoads::from_terms(model, options.steel_beam_span_load_terms);
+    let short_wind_or_seismic = options.term == LoadTerm::Short
+        && steel_column_loads.is_ok()
+        && options.steel_beam_span_load_terms.is_some_and(|terms| {
+            let mut factors = HashMap::<_, f64>::new();
+            for &(id, factor) in terms {
+                if model.load_case(id).is_some_and(|case| {
+                    matches!(case.kind, LoadCaseKind::Wind | LoadCaseKind::Seismic)
+                }) {
+                    *factors.entry(id).or_default() += factor;
+                }
+            }
+            factors
+                .values()
+                .any(|&factor| factor.is_finite() && factor != 0.0)
+        });
     let seismic_safety_state = options.term == LoadTerm::Short
         && !options.rc_damage_control
         && options
@@ -566,6 +595,7 @@ fn run_member_design_checks_impl(
     let mut lateral_bracing_references = Vec::new();
     let mut steel_deflection_references = Vec::new();
     let mut standalone_deflection_checks = Vec::new();
+    let mut circular_tube_checks = Vec::new();
     let is_long_rc_column = |elem: &ElementData| {
         options.term == LoadTerm::Long
             && frame_check_target(elem)
@@ -622,6 +652,17 @@ fn run_member_design_checks_impl(
         .iter()
         .filter(|elem| frame_check_target(elem))
     {
+        let sec = model.element_section(elem);
+        let mat = model.element_material(elem);
+        let structure = structure_kind_of(sec, mat.map(|material| material.category));
+        let kind = MemberKind::try_of_element(elem, model);
+        if let Some(outcome) = sec
+            .filter(|_| structure == StructureKind::S)
+            .filter(|_| kind.is_ok())
+            .and_then(|sec| circular_tube::diameter_thickness(sec, mat))
+        {
+            circular_tube_checks.push((elem.id, 0.5, outcome));
+        }
         let row_count = force_rows.get(&elem.id).copied().unwrap_or_default();
         let beam_source_error = options
             .steel_beam_span_source_error
@@ -632,12 +673,9 @@ fn run_member_design_checks_impl(
         if row_count == 1 && beam_source_error.is_none() {
             continue;
         }
-        let (Some(sec), Some(mat)) = (model.element_section(elem), model.element_material(elem))
-        else {
+        let (Some(sec), Some(_)) = (sec, mat) else {
             continue;
         };
-        let structure = structure_kind_of(Some(sec), Some(mat.category));
-        let kind = MemberKind::try_of_element(elem, model);
         if structure != StructureKind::S || !crate::steel::requires_h_section_verification(sec) {
             if row_count != 1
                 && matches!(kind, Ok(MemberKind::Girder | MemberKind::Column))
@@ -1095,6 +1133,15 @@ fn run_member_design_checks_impl(
         }
 
         let steel_beam = steel_beam_span::requires_bending_span(sec, structure, kind);
+        let tube_local_buckling =
+            structure == StructureKind::S && circular_tube::is_candidate(sec, mat);
+        let tube_spans = tube_local_buckling.then(|| {
+            let loads = steel_column_loads.as_ref().map_err(|&reason| reason)?;
+            let terms = options
+                .steel_beam_span_load_terms
+                .ok_or("解析応答と同じ荷重ケース・荷重組合せの由来が未確認です")?;
+            ShearBucklingSpans::resolve(model, elem, loads, terms)
+        });
         let station_key = |xi: f64| if xi == 0.0 { 0 } else { xi.to_bits() };
         let repeated_stations: HashSet<_> = if steel_beam {
             let mut observed = HashSet::new();
@@ -1459,7 +1506,7 @@ fn run_member_design_checks_impl(
             .chain(verified_sections)
             .chain(confirmed_sections);
         let mut selected_sections = Vec::new();
-        let point_loads = if steel_girder {
+        let point_loads = if steel_girder && !tube_local_buckling {
             beam_span_loads
         } else {
             &steel_column_loads
@@ -1787,6 +1834,39 @@ fn run_member_design_checks_impl(
                 ctx.steel_beam_moment_diagram = interval.diagram;
             }
             let mfa = MemberForcesAt::from_available(pos, forces);
+            if let Some(spans) = &tube_spans {
+                let shear_length = spans
+                    .as_ref()
+                    .map_err(|&reason| reason)
+                    .and_then(|spans| spans.length_at(&mfa, uses_right));
+                circular_tube_checks.extend(
+                    circular_tube::local_buckling_checks(
+                        sec,
+                        mat,
+                        &mfa,
+                        options.term,
+                        short_wind_or_seismic,
+                        shear_length,
+                    )
+                    .into_iter()
+                    .map(|mut outcome| {
+                        if let Some(side) = cut_side {
+                            match &mut outcome {
+                                CheckOutcome::Checked(result) => {
+                                    if !result.detail.is_empty() {
+                                        result.detail.push('。');
+                                    }
+                                    result.detail.push_str(side);
+                                }
+                                CheckOutcome::Skipped { reason } => {
+                                    reason.insert_str(0, &format!("{side}。"));
+                                }
+                            }
+                        }
+                        (*elem_id, pos, outcome)
+                    }),
+                );
+            }
             let missing_gravity = !rc_damage_control
                 && (options.long_member_forces.is_some()
                     || options.rc_column_gravity_error.is_some())
@@ -2137,6 +2217,14 @@ fn run_member_design_checks_impl(
         .collect();
     // 同じ位置の既存行を先に置き、たわみ算定可否で比較時の順序を変えない。
     member_checks.extend(standalone_deflection_checks);
+    member_checks.extend(circular_tube_checks);
+    for (elem, _, outcome) in &mut member_checks {
+        if elem_by_id.get(elem).is_some_and(|elem| {
+            sepika_core::structure_kind::member_structure_kind(model, elem) == StructureKind::S
+        }) {
+            add_steel_section_scope(outcome);
+        }
+    }
 
     let joint_checks = crate::joint_wiring::collect_joint_checks_impl(
         model,

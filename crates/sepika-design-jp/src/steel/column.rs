@@ -9,7 +9,8 @@ use sepika_core::model::{Material, PropertyBasis, Section};
 use sepika_core::section_shape::SectionShape;
 
 use super::section::{
-    steel_fb_h_asd2019, steel_lateral_buckling_c, steel_p_lambda_b, steel_warping_constant,
+    effective_h::EffectiveHSection, steel_fb_h_asd2019, steel_lateral_buckling_c, steel_p_lambda_b,
+    steel_warping_constant,
 };
 use super::{
     nonzero, safe_denom, section_modulus, shape_of, shear_component, strong_axis_h_tension,
@@ -116,6 +117,15 @@ pub(crate) fn check_symmetric_h_plate_slenderness(
     sec: &Section,
     mat: &Material,
 ) -> Result<(), String> {
+    check_h_plate_slenderness(forces, sec, mat, crate::MemberKind::Column)
+}
+
+pub(super) fn check_h_plate_slenderness(
+    forces: &MemberForcesAt,
+    sec: &Section,
+    mat: &Material,
+    kind: crate::MemberKind,
+) -> Result<(), String> {
     let n = forces.n.ok_or("断面力Nが欠落しています")?;
     let my = forces.my.ok_or("断面力MYが欠落しています")?;
     let mz = forces.mz.ok_or("断面力MZが欠落しています")?;
@@ -178,7 +188,7 @@ pub(crate) fn check_symmetric_h_plate_slenderness(
     let web_limit_coefficient = |f_mpa: f64| {
         Ok(if my != 0.0 {
             1.6
-        } else if n == 0.0 {
+        } else if n == 0.0 || (kind == crate::MemberKind::Girder && n > 0.0) {
             2.4
         } else if n < 0.0 && mz != 0.0 {
             let web_area_mm2 = web_flat_mm * web_thick_mm;
@@ -301,7 +311,7 @@ fn weak_axis_compressed_plates(
     Ok((flanges, min_web_mpa < 0.0))
 }
 
-fn plate_inertia(
+pub(super) fn plate_inertia(
     basis: PropertyBasis,
     stored_mm4: f64,
     axis: &str,
@@ -505,6 +515,7 @@ pub(super) fn check_column(
     a: ColumnAllowables,
     lambda: f64,
     lateral_buckling: &ColumnLateralBuckling,
+    effective: Option<&EffectiveHSection>,
 ) -> CheckOutcome {
     let (Some(n), Some(my), Some(mz)) = (forces.n, forces.my, forces.mz) else {
         return CheckOutcome::Skipped {
@@ -540,24 +551,45 @@ pub(super) fn check_column(
         _ => axial_ratio + sigma_bx / safe_denom(fb_strong) + sigma_by / safe_denom(fb_weak),
     };
 
-    let (axial_stress, ratio_axial_bend, axial_basis) = if n < 0.0 {
-        let sigma_c = n.abs() / area;
-        let ratio = combined_ratio(sigma_c / safe_denom(fc_val));
-        (sigma_c, ratio, "圧縮+曲げ: σc/fc(座屈考慮)+ΣσB/fb")
-    } else if let Some(ratios) = &tension_bending {
+    let effective_ratios = effective.map(|effective| {
+        let axial_mpa = effective.axial_compression_mpa(n);
+        let [compressive_bending_mpa, tensile_bending_mpa] = effective.bending_stresses_mpa(n, mz);
+        let compression =
+            axial_mpa / safe_denom(fc_val) + compressive_bending_mpa / safe_denom(fb_strong);
+        let tension = (tensile_bending_mpa - axial_mpa).max(0.0) / safe_denom(ft_val);
         (
-            sigma_t,
-            ratios.governing(),
-            if mz == 0.0 {
-                "引張: σt/ft"
-            } else {
-                "引張+強軸曲げ: 式(6.3)・(6.4)"
-            },
+            axial_mpa,
+            compressive_bending_mpa,
+            tensile_bending_mpa,
+            compression,
+            tension,
         )
-    } else {
-        let ratio = combined_ratio(sigma_t / safe_denom(ft_val));
-        (sigma_t, ratio, "引張+曲げ: σt/ft+ΣσB/fb")
-    };
+    });
+    let (axial_stress, ratio_axial_bend, axial_basis) =
+        if let Some((axial_mpa, _, _, compression, tension)) = effective_ratios {
+            (
+                axial_mpa,
+                compression.max(tension),
+                "9.1(3)の有効断面による圧縮+強軸曲げ: 式(6.1)・(6.2)",
+            )
+        } else if n < 0.0 {
+            let sigma_c = n.abs() / area;
+            let ratio = combined_ratio(sigma_c / safe_denom(fc_val));
+            (sigma_c, ratio, "圧縮+曲げ: σc/fc(座屈考慮)+ΣσB/fb")
+        } else if let Some(ratios) = &tension_bending {
+            (
+                sigma_t,
+                ratios.governing(),
+                if mz == 0.0 {
+                    "引張: σt/ft"
+                } else {
+                    "引張+強軸曲げ: 式(6.3)・(6.4)"
+                },
+            )
+        } else {
+            let ratio = combined_ratio(sigma_t / safe_denom(ft_val));
+            (sigma_t, ratio, "引張+曲げ: σt/ft+ΣσB/fb")
+        };
 
     let term_label = match ctx.term {
         LoadTerm::Long => "長期",
@@ -599,7 +631,16 @@ pub(super) fn check_column(
     let axial_bending = CheckComponent {
         kind: CheckKind::AxialBending,
         ratio: ratio_axial_bend,
-        detail: if let Some(ratios) = tension_bending {
+        detail: if let Some((
+            effective,
+            (axial_mpa, compressive_bending_mpa, tensile_bending_mpa, compression, tension),
+        )) = effective.zip(effective_ratios)
+        {
+            format!(
+                "{}。σc={axial_mpa:.4} N/mm², 圧縮側曲げ={compressive_bending_mpa:.4} N/mm², 引張側曲げ={tensile_bending_mpa:.4} N/mm², fc={fc_val:.4} N/mm², {fb_strong_detail}, ft={ft_val:.4} N/mm², 式(6.1) 圧縮側={compression:.4}, 式(6.2) 引張側={tension:.4}, {ratio_label}={ratio_axial_bend:.4}",
+                effective.detail(n, mz),
+            )
+        } else if let Some(ratios) = tension_bending {
             if mz == 0.0 {
                 format!(
                     "A_N={area:.4} mm², σt={sigma_t:.4} N/mm², ft={ft_val:.4} N/mm², \
@@ -840,7 +881,7 @@ mod tests {
     /// fc（λ に応じて単調減少）を介して確認する。
     #[test]
     fn test_column_equal_buckling_lengths_use_the_smaller_radius() {
-        let mut sec = rect_section(300.0, 200.0, "H-300x200x8x12");
+        let mut sec = rect_section(300.0, 200.0, "一般断面");
         sec.thickness = Some(12.0);
         let mat_v = mat("SN400");
         let forces = MemberForcesAt {
@@ -882,7 +923,7 @@ mod tests {
     /// を十分小さくして弱軸が支配しやすい断面とする。
     #[test]
     fn test_column_lk_z_only_governs_weak_axis_slenderness() {
-        let mut sec = rect_section(100.0, 300.0, "H-300x100x8x12");
+        let mut sec = rect_section(100.0, 300.0, "一般断面");
         sec.thickness = Some(12.0);
         let mat_v = mat("SN400");
         let forces = MemberForcesAt {

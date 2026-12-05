@@ -119,8 +119,11 @@ fn analysis_torque_reaches_all_three_public_design_positions() {
             },
         )
         .unwrap();
-        assert_eq!(report.member_checks.len(), POSITIONS.len());
-        for ((elem, pos, outcome), position) in report.member_checks.iter().zip(POSITIONS) {
+        let (diameter, stresses) = report.member_checks.split_last().unwrap();
+        assert_eq!(stresses.len(), POSITIONS.len());
+        assert!(matches!(&diameter.2, CheckOutcome::Checked(result)
+            if result.basis.contains("9.6") && result.ok()));
+        for ((elem, pos, outcome), position) in stresses.iter().zip(POSITIONS) {
             assert_eq!((*elem, *pos), (COLUMN, position));
             if mx_nmm == 0.0 {
                 let CheckOutcome::Checked(result) = outcome else {
