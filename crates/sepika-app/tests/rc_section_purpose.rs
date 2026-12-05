@@ -56,6 +56,7 @@ impl RcKind {
                     count: 12,
                     cover: 40.0,
                     hoop: CircleColumnHoop {
+                        kind: sepika_core::section_shape::CircleColumnHoopKind::Other,
                         dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
                         pitch: 150.0,
                     },

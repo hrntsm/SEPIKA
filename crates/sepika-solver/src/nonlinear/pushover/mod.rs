@@ -39,7 +39,7 @@ pub use types::{
     CapacityPoint, DuctilityMethod, HingeEvent, HingeLevel, MechanismType, MemberHistory,
     MemberShearDiagnostic, MemberShearYield, MemberStepState, PushoverMemberResponse,
     PushoverResult, PushoverSign, PushoverStep, PushoverTarget, PushoverTermination,
-    ShearYieldEvent,
+    RcColumnConfirmedActions, RcColumnForceIssue, ShearYieldEvent,
 };
 
 #[cfg(test)]

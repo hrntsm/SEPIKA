@@ -239,6 +239,56 @@ impl MemberShearDiagnostic {
     }
 }
 
+/// RC柱の実梁面間の確定内力と、断面を同定する実材軸の座標 [mm]。
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub struct RcColumnConfirmedActions {
+    pub face_positions_mm: [f64; 2],
+    /// 圧縮正の軸力範囲 [N]。最小、最大の順。
+    pub axial_range_n: [f64; 2],
+    /// 確定載荷経路での最小圧縮軸力 [N]。同じ断面区間を連続して確認できない場合は `None`。
+    pub path_min_axial_n: Option<f64>,
+    /// 局所 y・z の最大絶対せん断力 [N] とそれぞれに対応する最大絶対曲げ [N·mm]。
+    pub max_shear_n: [f64; 2],
+    pub max_moment_nmm: [f64; 2],
+    pub max_torsion_nmm: f64,
+    /// 長期載荷直後から現在の確定点までの実梁面間の応力成分。未確認の場合は `None`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_directions: Option<RcColumnResponseDirections>,
+    /// 解析の長期載荷成分がゼロなら true。
+    pub gravity_absent: bool,
+}
+
+/// 許容丸め誤差を超える応力が確認された局所成分。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RcColumnResponseDirections {
+    /// 局所 y・z 方向の曲げまたはせん断。
+    pub bending_or_shear: [bool; 2],
+    pub torsion: bool,
+}
+
+impl RcColumnResponseDirections {
+    pub(super) fn from_step(shear_n: [f64; 2], moment_nmm: [f64; 2], torsion_nmm: f64) -> Self {
+        let significant = |value, scale| value > 64.0 * f64::EPSILON * scale;
+        Self {
+            bending_or_shear: std::array::from_fn(|axis| {
+                let other = 1 - axis;
+                significant(shear_n[axis], shear_n[other])
+                    || significant(moment_nmm[axis], moment_nmm[other])
+            }),
+            torsion: significant(torsion_nmm, moment_nmm[0].max(moment_nmm[1])),
+        }
+    }
+
+    pub(super) fn combined(self, previous: Self) -> Self {
+        Self {
+            bending_or_shear: std::array::from_fn(|axis| {
+                self.bending_or_shear[axis] || previous.bending_or_shear[axis]
+            }),
+            torsion: self.torsion || previous.torsion,
+        }
+    }
+}
+
 /// 終局時の部材別応答（設計用応力・部材変形角 Rp）。
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PushoverMemberResponse {
@@ -267,6 +317,23 @@ pub struct PushoverMemberResponse {
     /// 同一確定ステップの梁全体の終局せん断用内力または確認できない理由。対象外・未記録は `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rc_beam_ultimate_shear: Option<sepika_core::rc_capacity::RcBeamUltimateShearResponse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rc_column_actions: Option<RcColumnConfirmedActions>,
+    /// 柱の実材軸での i・j 端の最大圧縮力 [N]。引張のみの場合は 0。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rc_column_table_compression_n: Option<f64>,
+    /// 柱の全実材軸で一定と確認した局所 y・z の符号付き最大端せん断力 [N]。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rc_column_table_shear_n: Option<[Option<f64>; 2]>,
+    /// 柱の実梁面間の断面力を記録できなかった理由。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rc_column_force_issue: Option<RcColumnForceIssue>,
+}
+
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+pub enum RcColumnForceIssue {
+    PointLoadSideUnconfirmed,
+    GirderFaceUnconfirmed,
 }
 
 /// ヒンジ詳細図用の部材応答履歴（1 部材分）。結果サイズを抑えるため、ヒンジまたは

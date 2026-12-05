@@ -38,6 +38,6 @@ pub use shear::{
     StripSectionProperties,
 };
 pub use types::{
-    one_bar_area, BeamStirrup, CircleColumnHoop, RcBeamRebar, RcCircleColumnRebar,
-    RcRectColumnRebar, RebarPoint, RectColumnHoop, SectionShape,
+    one_bar_area, BeamStirrup, CircleColumnHoop, CircleColumnHoopKind, RcBeamRebar,
+    RcCircleColumnRebar, RcRectColumnRebar, RebarPoint, RectColumnHoop, SectionShape,
 };

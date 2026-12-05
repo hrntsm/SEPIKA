@@ -7,12 +7,13 @@ use sepika_core::geom::vec3;
 use sepika_core::model::{MemberLoad, MemberLoadKind, RigidZone};
 
 mod section_extrema;
+pub use section_extrema::{FrameForceInterval, FrameForceProfile, InnerSectionForceError};
 mod shear_span;
 mod strong_bending;
 pub(super) use shear_span::ShearSpan;
 pub use strong_bending::{
     frame_static_strong_bending, frame_strong_bending_intervals, frame_strong_bending_span,
-    frame_strong_bending_span_mm, verified_frame_strong_section_response,
+    frame_strong_bending_span_mm, quadratic_roots, verified_frame_strong_section_response,
     verify_frame_bending_stations_mm, FrameStaticBendingError, FrameStaticBendingSection,
     FrameStaticStrongBending, FrameStrongBendingPeak, FrameStrongBendingSpan,
 };
@@ -361,6 +362,12 @@ impl LoadedFrameSection {
     /// 部材荷重を持たないとき true。
     pub fn is_unloaded(&self) -> bool {
         self.map.loads.is_empty()
+    }
+
+    /// 実材軸に沿う両節点端力の最大圧縮成分 [N]。引張のみは0、非有限なら `None`。
+    pub fn max_nodal_end_compression_n(&self) -> Option<f64> {
+        let [i, j] = [self.node_force_local[0], -self.node_force_local[6]];
+        (i.is_finite() && j.is_finite()).then(|| 0.0_f64.max(i).max(j))
     }
 
     /// 部材荷重の元節点における等価並進力を全体系 `[N]` で返す。

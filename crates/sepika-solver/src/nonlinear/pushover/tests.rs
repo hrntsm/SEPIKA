@@ -127,6 +127,172 @@ fn public_pushover_keeps_transverse_gravity_in_final_physical_member_response() 
 }
 
 #[test]
+fn rc_column_records_signed_gravity_shear_and_variable_axial_force_for_the_same_run() {
+    use sepika_core::model::{MemberLoad, MemberLoadKind, NodalLoad};
+    let (mut model, ..) = rc_hinge_model();
+    model.stories[1].seismic_weight = Some(30_000.0);
+    model.nodes[1].story = Some(StoryId(1));
+    model.elements[0].rigid_zone.face_i = Some(0.0);
+    model.elements[0].rigid_zone.face_j = Some(0.0);
+    model.load_cases[0].nodal.push(NodalLoad::manual(
+        NodeId(1),
+        [-3_000.0, 0.0, -25_000.0, 0.0, 0.0, 0.0],
+    ));
+    model.load_cases[0].member.push(MemberLoad::manual(
+        ElemId(0),
+        [0.0, 0.0, -1.0],
+        MemberLoadKind::Distributed {
+            a: 0.0,
+            b: 3000.0,
+            w1: 1.0,
+            w2: 1.0,
+        },
+    ));
+    let run = |model: &Model| {
+        let map = DofMap::build(model);
+        let reducer = Reducer::build(model, &map);
+        pushover_analysis(model, &map, &reducer, SeismicDir::X, 4, 0.0).unwrap()
+    };
+    let column_actions = |response: &story_response::ConfirmedStepResponse| {
+        response.members[0].rc_column_actions.unwrap()
+    };
+    let run_without_horizontal_member_load = run(&model);
+    let history = run_without_horizontal_member_load
+        .confirmed_history
+        .as_ref()
+        .unwrap();
+    assert_eq!(run_without_horizontal_member_load.steps[0].load_factor, 0.0);
+    let gravity = column_actions(&history[0]);
+    let accepted = column_actions(history.last().unwrap());
+    assert_eq!(gravity.face_positions_mm, [0.0, 3000.0]);
+    assert_eq!(accepted.face_positions_mm, gravity.face_positions_mm);
+    for (actual, expected) in gravity.axial_range_n.into_iter().zip([25_000.0, 28_000.0]) {
+        assert!((actual - expected).abs() < 0.01, "{gravity:?}");
+    }
+    assert!(
+        (history[0].members[0].rc_column_table_shear_n.unwrap()[0].unwrap() - 3000.0).abs() < 0.01,
+        "{gravity:?}"
+    );
+    assert!(
+        (accepted.path_min_axial_n.unwrap() - 25_000.0).abs() < 0.01,
+        "{accepted:?}"
+    );
+    assert!(
+        history.last().unwrap().members[0]
+            .rc_column_table_shear_n
+            .unwrap()[0]
+            .unwrap()
+            < 0.0,
+        "{accepted:?}"
+    );
+    let gravity_record = &history[0];
+    let compression_n = gravity_record.members[0]
+        .rc_column_table_compression_n
+        .unwrap();
+    assert!((compression_n - 28_000.0).abs() < 0.01);
+    let (_, profile) = &gravity_record.rc_column_force_profiles[0];
+    assert_eq!(profile.intervals.len(), 1);
+    let [start_n, slope_n, curvature_n] = profile.intervals[0].coefficients_n[0];
+    assert!((start_n + 28_000.0).abs() < 0.01);
+    assert!((slope_n - 3_000.0).abs() < 0.01);
+    assert_eq!(curvature_n, 0.0);
+
+    for (a, p) in [(1000.0, -20.0), (2000.0, 20.0)] {
+        model.load_cases[0].member.push(MemberLoad::manual(
+            ElemId(0),
+            [1.0, 0.0, 0.0],
+            MemberLoadKind::Point { a, p },
+        ));
+    }
+    let with_horizontal_member_load = run(&model);
+    let history = with_horizontal_member_load.confirmed_history.unwrap();
+    let gravity = column_actions(&history[0]);
+    let [in_plane, transverse] = history[0].members[0].rc_column_table_shear_n.unwrap();
+    assert!(in_plane.is_none(), "{gravity:?}");
+    assert!(transverse.unwrap().abs() < 1e-7, "{gravity:?}");
+    assert!(
+        (gravity.max_shear_n[0] - 3000.0).abs() < 0.01,
+        "{gravity:?}"
+    );
+    let (_, profile) = &history[0].rc_column_force_profiles[0];
+    assert_eq!(
+        profile
+            .intervals
+            .iter()
+            .map(|part| part.range_mm)
+            .collect::<Vec<_>>(),
+        [[0.0, 1000.0], [1000.0, 2000.0], [2000.0, 3000.0]]
+    );
+    let q_at_starts: Vec<_> = profile
+        .intervals
+        .iter()
+        .map(|part| part.coefficients_n[1][0])
+        .collect();
+    assert!(((q_at_starts[0] - q_at_starts[1]).abs() - 20.0).abs() < 0.01);
+    assert!((q_at_starts[0] - q_at_starts[2]).abs() < 0.01);
+}
+
+#[test]
+fn rc_column_keeps_transverse_bending_and_torsion_from_intermediate_confirmed_steps() {
+    use super::step_record::StepRecorder;
+    use sepika_element::behavior::{Ctx, LocalVec};
+
+    let (mut model, ..) = rc_hinge_model();
+    model.elements[0].rigid_zone.face_i = Some(0.0);
+    model.elements[0].rigid_zone.face_j = Some(0.0);
+    let map = DofMap::build(&model);
+    let heights = super::response::story_heights(&model);
+    let mut recorder = StepRecorder::new(
+        &model,
+        &map,
+        SeismicDir::X,
+        &heights,
+        DuctilityMethod::default(),
+        super::shear_yield::build_shear_yield_thresholds(&model),
+        super::loads::PhysicalPushoverLoads::empty(),
+    );
+    let mut displacement = vec![0.0; map.n_active()];
+    for (load_factor, ux, uy, rz) in [
+        (0.0, 0.0, 0.0, 0.0),
+        (0.5, 0.1, 0.1, 0.0001),
+        (1.0, 0.2, 0.0, 0.0),
+    ] {
+        let mut nodal = [0.0; 12];
+        for (axis, value) in [(0, ux), (1, uy), (5, rz)] {
+            displacement[map.active(6 + axis).unwrap() as usize] = value;
+            nodal[6 + axis] = value;
+        }
+        let mut behavior = sepika_element::factory::build_behavior(&model.elements[0], &model);
+        behavior
+            .update_state(
+                &LocalVec {
+                    data: smallvec::SmallVec::from_slice(&nodal),
+                },
+                true,
+                &Ctx { model: &model },
+            )
+            .unwrap();
+        recorder
+            .record(load_factor, &model, &map, &[behavior], &displacement)
+            .unwrap();
+    }
+    let responses = recorder.finish().confirmed_history;
+    let [gravity, intervening, adopted] =
+        std::array::from_fn(|i| responses[i].members[0].rc_column_actions.unwrap());
+    assert_eq!(gravity.max_shear_n[1], 0.0);
+    assert_eq!(gravity.max_torsion_nmm, 0.0);
+    assert!(intervening.max_moment_nmm[1] > 0.0);
+    assert!(intervening.max_shear_n[1] > 0.0);
+    assert!(intervening.max_torsion_nmm > 0.0);
+    assert!(adopted.max_shear_n[1] < 1e-7);
+    assert!(adopted.max_moment_nmm[1] < 1e-7);
+    assert_eq!(adopted.max_torsion_nmm, 0.0);
+    let path = adopted.path_directions.unwrap();
+    assert_eq!(path.bending_or_shear, [true, true]);
+    assert!(path.torsion);
+}
+
+#[test]
 fn test_pushover_load_control_endpoint_is_mesh_independent() {
     // 本モデルは弾性降伏変位 ≈69mm（Qy=My/L≈13.05kN、k=3EI/L³≈189.8N/mm）で、
     // λ=1 の base_shear=16000N は降伏後（塑性域）にあり複数反復ステップを含む。

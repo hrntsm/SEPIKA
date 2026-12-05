@@ -568,6 +568,13 @@ pub fn build_report_csv(app: &App) -> String {
             csv_cell(&holding_reasons.join("\n"))
         ));
     }
+    let rc_columns = app.rc_column_holding_report();
+    if !rc_columns.is_empty() {
+        out.push_str("\n[RC柱の部材種別・保証設計]\n照査結果\n");
+        for line in rc_columns {
+            out.push_str(&format!("{}\n", csv_cell(&line)));
+        }
+    }
     let Some(results) = &app.core.scoped.results else {
         out.push_str("\n(解析結果なし)\n");
         return out;

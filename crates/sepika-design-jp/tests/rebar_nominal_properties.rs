@@ -216,6 +216,7 @@ fn rc_column_axial_checks_use_nominal_area_for_all_main_bars() {
             count: 8,
             cover: 40.0,
             hoop: sepika_core::section_shape::CircleColumnHoop {
+                kind: sepika_core::section_shape::CircleColumnHoopKind::Other,
                 dia: rebar.stirrup.dia,
                 pitch: 100.0,
             },

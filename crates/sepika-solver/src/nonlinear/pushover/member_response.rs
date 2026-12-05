@@ -10,18 +10,23 @@ use super::geom::{
     axial_compression, axial_force_signed, dot3, member_local_frame, recording_face_force,
     recording_force,
 };
-use super::types::{MemberStepState, PushoverMemberResponse};
+use super::types::{
+    MemberStepState, PushoverMemberResponse, RcColumnConfirmedActions, RcColumnForceIssue,
+    RcColumnResponseDirections,
+};
 use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::dof::DofMap;
 use sepika_core::geom::vec3::{cross, dist, norm, sub, unit};
-use sepika_core::ids::NodeId;
+use sepika_core::ids::{ElemId, NodeId};
 use sepika_core::model::{
     Constraint, ElementData, FrameSectionUse, LoadCase, Model, SupportMemberId,
 };
 use sepika_core::rc_capacity::RcUltimateShearActions;
 use sepika_core::section_shape::SectionShape;
 use sepika_element::behavior::{Ctx, ElementBehavior, LoadedFrameResponse, LocalVec};
-use sepika_element::frame::member_load::LoadedFrameSection;
+use sepika_element::frame::member_load::{
+    FrameForceProfile, InnerSectionForceError, LoadedFrameSection,
+};
 use std::collections::HashSet;
 
 /// 部材の変形角 R [rad]を節点変位から算定する。
@@ -189,11 +194,15 @@ pub(crate) fn compute_member_response(
     total_disp: &[f64],
     dir: crate::statics::analysis::SeismicDir,
     responses: &[Option<LoadedFrameResponse>],
-    (case, force_scale): (&LoadCase, f64),
-) -> Vec<PushoverMemberResponse> {
+    (case, force_scale, gravity_absent): (&LoadCase, f64, bool),
+) -> (
+    Vec<PushoverMemberResponse>,
+    Vec<(ElemId, FrameForceProfile)>,
+) {
     let dir_idx = dir.horizontal_index();
     let ctx = Ctx { model };
     let mut out = Vec::with_capacity(model.elements.len());
+    let mut column_force_profiles = Vec::new();
     let mut shear_face_geometry = None;
     let applied = model
         .elements
@@ -257,6 +266,64 @@ pub(crate) fn compute_member_response(
         } else {
             None
         };
+        let rc_column_section = response
+            .as_ref()
+            .filter(|_| is_rc_design_column(model, elem))
+            .map(|response| &response.section);
+        let rc_column_table_compression_n =
+            rc_column_section.and_then(LoadedFrameSection::max_nodal_end_compression_n);
+        let rc_column_table_shear_n =
+            rc_column_section.map(LoadedFrameSection::constant_section_shear_n);
+        let mut rc_column_force_issue = None;
+        let rc_column_actions = rc_column_section.and_then(|section| {
+            let faces = match rc_column_certified_shear_faces(
+                model,
+                elem,
+                [pi.coord, pj.coord],
+                &mut shear_face_geometry,
+            ) {
+                Ok(faces) => faces?,
+                Err(issue) => {
+                    rc_column_force_issue = Some(issue);
+                    return None;
+                }
+            };
+            let recovery = section.inner_section_force_profile_and_ranges_mm(
+                faces.positions_mm,
+                faces.length_mm,
+                faces.geometry_scale_mm,
+                faces.confirmed_axis_ends,
+            );
+            if matches!(
+                recovery,
+                Err(InnerSectionForceError::PointLoadSideUnconfirmed)
+            ) {
+                rc_column_force_issue = Some(RcColumnForceIssue::PointLoadSideUnconfirmed);
+            }
+            let (profile, ranges) = recovery.ok()?;
+            column_force_profiles.push((elem.id, profile));
+            let max_abs = |component: usize| {
+                let [lo, hi] = ranges[component];
+                lo.abs().max(hi.abs())
+            };
+            let max_shear_n = [max_abs(1), max_abs(2)];
+            let max_moment_nmm = [max_abs(5), max_abs(4)];
+            let max_torsion_nmm = max_abs(3);
+            Some(RcColumnConfirmedActions {
+                face_positions_mm: faces.positions_mm,
+                axial_range_n: [-ranges[0][1], -ranges[0][0]],
+                path_min_axial_n: Some(-ranges[0][1]),
+                max_shear_n,
+                max_moment_nmm,
+                max_torsion_nmm,
+                path_directions: Some(RcColumnResponseDirections::from_step(
+                    max_shear_n,
+                    max_moment_nmm,
+                    max_torsion_nmm,
+                )),
+                gravity_absent,
+            })
+        });
         let rp = member_rp_angle(model, dofmap, total_disp, elem);
         let horizontal_force = horizontal_force_in_dir(&f, elem.nodes.len(), dir_idx);
 
@@ -272,9 +339,24 @@ pub(crate) fn compute_member_response(
             wall_shear_signed: None,
             rc_ultimate_shear,
             rc_beam_ultimate_shear,
+            rc_column_actions,
+            rc_column_table_compression_n,
+            rc_column_table_shear_n,
+            rc_column_force_issue,
         });
     }
-    out
+    (out, column_force_profiles)
+}
+
+fn is_rc_design_column(model: &Model, elem: &ElementData) -> bool {
+    elem.kind.is_primary_frame_support()
+        && model.element_section(elem).is_some_and(|section| {
+            section.frame_use == Some(FrameSectionUse::Column)
+                && matches!(
+                    section.shape,
+                    Some(SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. })
+                )
+        })
 }
 
 fn rc_column_ultimate_shear_actions(
@@ -285,11 +367,147 @@ fn rc_column_ultimate_shear_actions(
     geometry: &mut Option<RcShearFaceGeometry>,
 ) -> Option<RcUltimateShearActions> {
     let section = model.element_section(elem)?;
-    if !response.is_unloaded()
-        || !elem.kind.is_primary_frame_support()
-        || section.frame_use != Some(FrameSectionUse::Column)
-        || !matches!(section.shape, Some(SectionShape::RcColumnRect { .. }))
+    if !response.is_unloaded() || !matches!(section.shape, Some(SectionShape::RcColumnRect { .. }))
     {
+        return None;
+    }
+    let (length_mm, positions_mm) =
+        rc_column_ultimate_shear_faces(model, elem, node_ends, geometry)?;
+    rc_ultimate_section_actions(response, length_mm, positions_mm)
+}
+
+struct RcColumnShearFaces {
+    length_mm: f64,
+    positions_mm: [f64; 2],
+    geometry_scale_mm: [f64; 2],
+    confirmed_axis_ends: [bool; 2],
+}
+
+fn rc_column_certified_shear_faces(
+    model: &Model,
+    elem: &ElementData,
+    node_ends: [[f64; 3]; 2],
+    geometry: &mut Option<RcShearFaceGeometry>,
+) -> Result<Option<RcColumnShearFaces>, RcColumnForceIssue> {
+    let geometry = geometry.get_or_insert_with(|| RcShearFaceGeometry::new(model));
+    if elem
+        .nodes
+        .iter()
+        .any(|node| geometry.other_connections.contains(node))
+    {
+        return Ok(None);
+    }
+    let Some(certified) =
+        sepika_core::face_distance::rc_column_girder_faces(model, elem, &geometry.frame)
+    else {
+        return Ok(None);
+    };
+    if !certified.has_positive_span || certified.ends.iter().flatten().any(Result::is_err) {
+        return Err(RcColumnForceIssue::GirderFaceUnconfirmed);
+    }
+    let ends = model
+        .primary_frame_axis_ends(elem)
+        .map_err(|_| RcColumnForceIssue::GirderFaceUnconfirmed)?
+        .unwrap_or(node_ends);
+    let length_mm = dist(ends[0], ends[1]);
+    let Some(axis) = unit(sub(ends[1], ends[0])) else {
+        return Ok(None);
+    };
+    let column_scale_mm = node_ends
+        .into_iter()
+        .chain(ends)
+        .chain(elem.end_offsets_mm)
+        .flatten()
+        .map(f64::abs)
+        .fold(length_mm, f64::max);
+    let mut faces = RcColumnShearFaces {
+        length_mm,
+        positions_mm: [0.0, length_mm],
+        geometry_scale_mm: [column_scale_mm; 2],
+        confirmed_axis_ends: [false; 2],
+    };
+    for (side, face) in certified.ends.into_iter().enumerate() {
+        let inward = if side == 0 { axis } else { axis.map(|v| -v) };
+        let node = elem.nodes[side];
+        let mut continued = false;
+        for other in geometry
+            .frame
+            .elements_at(model, node)
+            .filter(|other| other.id != elem.id)
+        {
+            let Some(section) = model.element_section(other) else {
+                return Ok(None);
+            };
+            let placement = model
+                .calculation_beam_placement(SupportMemberId::Primary(other.id))
+                .map_err(|_| RcColumnForceIssue::GirderFaceUnconfirmed)?;
+            match section.frame_use {
+                Some(FrameSectionUse::Column) => {
+                    let Some(end) = other.nodes.iter().position(|&id| id == node) else {
+                        return Ok(None);
+                    };
+                    if continued
+                        || other.end_offsets_mm[end] != elem.end_offsets_mm[side]
+                        || !column_continues_at_contact(
+                            placement.actual_ends,
+                            end,
+                            ends[side],
+                            inward,
+                        )
+                    {
+                        return Ok(None);
+                    }
+                    continued = true;
+                }
+                Some(FrameSectionUse::Girder) if face.is_some() => {
+                    let Some(SectionShape::RcBeamRect { b, d, .. }) = section.shape.as_ref() else {
+                        return Ok(None);
+                    };
+                    faces.geometry_scale_mm[side] = placement
+                        .reference_ends
+                        .into_iter()
+                        .chain(placement.actual_ends)
+                        .chain(placement.end_offsets_mm)
+                        .flatten()
+                        .map(f64::abs)
+                        .fold(faces.geometry_scale_mm[side].max(*b).max(*d), f64::max);
+                }
+                _ => return Ok(None),
+            }
+        }
+        if let Some(face) = face {
+            let face = face.map_err(|_| RcColumnForceIssue::GirderFaceUnconfirmed)?;
+            if face.length_mm != faces.length_mm {
+                return Err(RcColumnForceIssue::GirderFaceUnconfirmed);
+            }
+            faces.positions_mm[side] = face.position_mm;
+        } else {
+            let prepared = [elem.rigid_zone.face_i, elem.rigid_zone.face_j][side];
+            let panel_offset_mm = [
+                elem.rigid_zone.panel_offset_i,
+                elem.rigid_zone.panel_offset_j,
+            ][side];
+            if panel_offset_mm != 0.0
+                || !(continued
+                    || prepared == Some(0.0)
+                        && elem.end_offsets_mm[side] == [0.0; 3]
+                        && ends[side] == node_ends[side])
+            {
+                return Ok(None);
+            }
+            faces.confirmed_axis_ends[side] = true;
+        }
+    }
+    Ok(Some(faces))
+}
+
+fn rc_column_ultimate_shear_faces(
+    model: &Model,
+    elem: &ElementData,
+    node_ends: [[f64; 3]; 2],
+    geometry: &mut Option<RcShearFaceGeometry>,
+) -> Option<(f64, [f64; 2])> {
+    if !is_rc_design_column(model, elem) {
         return None;
     }
     let geometry = geometry.get_or_insert_with(|| RcShearFaceGeometry::new(model));
@@ -325,7 +543,7 @@ fn rc_column_ultimate_shear_actions(
             length_mm - distance
         })
     };
-    rc_ultimate_section_actions(response, length_mm, [position(0)?, position(1)?])
+    Some((length_mm, [position(0)?, position(1)?]))
 }
 
 pub(super) struct RcShearFaceGeometry {
@@ -386,30 +604,23 @@ fn column_beam_face_distance<'a>(
     let mut continuation = false;
     for other in others {
         let section = model.element_section(other)?;
+        let placement = model
+            .calculation_beam_placement(SupportMemberId::Primary(other.id))
+            .ok()?;
         match section.frame_use? {
             FrameSectionUse::Column => {
                 let side = other.nodes.iter().position(|&id| id == node)?;
-                let ends = model
-                    .calculation_beam_placement(SupportMemberId::Primary(other.id))
-                    .ok()?
-                    .actual_ends;
-                let axis = unit(sub(ends[1 - side], ends[side]))?;
                 if continuation
-                    || ends[side] != origin
-                    || !parallel(axis)
-                    || dot3(axis, inward) >= 0.0
+                    || !column_continues_at_contact(placement.actual_ends, side, origin, inward)
                 {
                     return None;
                 }
                 continuation = true;
             }
             FrameSectionUse::Girder => {
-                if !matches!(section.shape.as_ref()?, SectionShape::RcBeamRect { .. }) {
+                let SectionShape::RcBeamRect { .. } = section.shape.as_ref()? else {
                     return None;
-                }
-                let placement = model
-                    .calculation_beam_placement(SupportMemberId::Primary(other.id))
-                    .ok()?;
+                };
                 if !placement.axes[1..].iter().copied().any(parallel) {
                     return None;
                 }
@@ -425,6 +636,18 @@ fn column_beam_face_distance<'a>(
         }
     }
     Some(distance.unwrap_or(0.0))
+}
+
+fn column_continues_at_contact(
+    ends: [[f64; 3]; 2],
+    side: usize,
+    origin: [f64; 3],
+    inward: [f64; 3],
+) -> bool {
+    ends[side] == origin
+        && unit(sub(ends[1 - side], ends[side])).is_some_and(|axis| {
+            norm(cross(axis, inward)) <= 32.0 * f64::EPSILON && dot3(axis, inward) < 0.0
+        })
 }
 
 fn rc_ultimate_section_actions(
@@ -451,10 +674,249 @@ mod tests {
     use super::*;
     use sepika_core::dof::Dof6Mask;
     use sepika_core::ids::{ElemId, SectionId};
-    use sepika_core::model::{ElementKind, RigidZone};
+    use sepika_core::model::{ElementKind, MemberLoad, MemberLoadKind, RigidZone};
     use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, RebarSize};
     use sepika_element::behavior::{LocalMat, MassOption};
     use sepika_element::frame::beam::BeamElement;
+
+    fn column_at_girder(
+        column_z_mm: [f64; 2],
+        supported_end: usize,
+        girder_depth_mm: f64,
+        girder_offset_mm: f64,
+    ) -> Model {
+        let (mut model, ..) = super::super::tests::rc_column_model_with_rigid_zone(RigidZone {
+            face_i: Some(0.0),
+            face_j: Some(0.0),
+            ..Default::default()
+        });
+        model.nodes[0].coord[2] = column_z_mm[0];
+        model.nodes[1].coord[2] = column_z_mm[1];
+        model.sections[0].frame_use = Some(FrameSectionUse::Column);
+        model.elements[0].local_axis.ref_vector = [1.0, 0.0, 0.0];
+        let support_node = model.nodes[supported_end].id;
+        let mut tip = model.nodes[supported_end].clone();
+        tip.id = NodeId(2);
+        tip.coord[1] = 3_600.0;
+        model.nodes.push(tip);
+
+        let mut girder = SectionShape::RcBeamRect {
+            b: 400.0,
+            d: girder_depth_mm,
+            rebar: RcBeamRebar {
+                main_dia: RebarSize::DiameterMm(25.0),
+                top: vec![4],
+                bottom: vec![4],
+                cover: 40.0,
+                stirrup: BeamStirrup {
+                    dia: RebarSize::DiameterMm(10.0),
+                    pitch: 100.0,
+                    legs: 2,
+                },
+            },
+        }
+        .to_section(SectionId(1), "RC梁".into());
+        girder.frame_use = Some(FrameSectionUse::Girder);
+        girder.material = model.sections[0].material;
+        girder.rebar_material = model.sections[0].rebar_material;
+        girder.shear_rebar_material = model.sections[0].shear_rebar_material;
+        model.sections.push(girder);
+        let mut beam = model.elements[0].clone();
+        beam.id = ElemId(1);
+        beam.section = Some(SectionId(1));
+        beam.nodes = [support_node, NodeId(2)].into_iter().collect();
+        beam.local_axis.ref_vector = [0.0, 0.0, 1.0];
+        beam.end_offsets_mm = [[0.0, 0.0, girder_offset_mm]; 2];
+        model.elements.push(beam);
+        model
+    }
+
+    fn record_column_point_load(
+        model: &Model,
+        position_mm: f64,
+        direction: [f64; 3],
+    ) -> (
+        Vec<PushoverMemberResponse>,
+        Vec<(ElemId, FrameForceProfile)>,
+    ) {
+        let map = DofMap::build(model);
+        let behaviors: Vec<Box<dyn ElementBehavior>> = model
+            .elements
+            .iter()
+            .map(|element| Box::new(BeamElement::new(element, model)) as Box<dyn ElementBehavior>)
+            .collect();
+        let displacement = vec![0.0; map.n_active()];
+        let load = MemberLoad::manual(
+            ElemId(0),
+            direction,
+            MemberLoadKind::Point {
+                a: position_mm,
+                p: 8_000.0,
+            },
+        );
+        let mut case = sepika_core::model::default_load_cases().remove(0);
+        case.member = vec![load];
+        let loaded = behaviors[0]
+            .frame_load_response(&[0.0; 12], &case.member)
+            .unwrap()
+            .unwrap();
+        let mut responses = Vec::with_capacity(model.elements.len());
+        responses.push(Some(loaded));
+        responses.resize_with(model.elements.len(), || None);
+        compute_member_response(
+            model,
+            &map,
+            &behaviors,
+            &displacement,
+            crate::statics::analysis::SeismicDir::X,
+            &responses,
+            (&case, 8_000.0, false),
+        )
+    }
+
+    #[test]
+    fn shifted_beam_face_holds_ambiguous_cut_but_records_constant_column_shear_by_direction() {
+        let model = column_at_girder([300_000.1, 303_000.4], 1, 600.2, 0.0);
+        let record =
+            |position_mm, direction| record_column_point_load(&model, position_mm, direction);
+        let (records, profiles) = record(2700.2, [1.0, 0.0, 0.0]);
+        let column = &records[0];
+        assert!(matches!(
+            column.rc_column_force_issue,
+            Some(RcColumnForceIssue::PointLoadSideUnconfirmed)
+        ));
+        let [in_plane, transverse] = column.rc_column_table_shear_n.unwrap();
+        assert!(in_plane.is_none());
+        assert!(transverse.unwrap().abs() < 1e-7);
+        assert!(column.rc_column_actions.is_none());
+        assert!(profiles.is_empty());
+
+        let (records, _) = record(2700.2, [0.0, 0.0, -1.0]);
+        assert!(matches!(
+            records[0].rc_column_force_issue,
+            Some(RcColumnForceIssue::PointLoadSideUnconfirmed)
+        ));
+        assert!(records[0]
+            .rc_column_table_shear_n
+            .unwrap()
+            .into_iter()
+            .all(|q| q.is_some_and(|value| value.abs() < 1e-7)));
+
+        let (records, profiles) = record(2699.0, [1.0, 0.0, 0.0]);
+        assert!(records[0].rc_column_force_issue.is_none());
+        assert!(records[0].rc_column_actions.is_some());
+        assert_eq!(profiles[0].1.intervals.len(), 2);
+    }
+
+    #[test]
+    fn column_holds_points_at_coincident_calculated_girder_faces_and_recovers_true_axis_ends() {
+        for offset_mm in [-1e-14, 0.0] {
+            let model = column_at_girder([1_000.0, 4_000.0], 0, 600.0, offset_mm);
+            let faces = rc_column_certified_shear_faces(
+                &model,
+                &model.elements[0],
+                [model.nodes[0].coord, model.nodes[1].coord],
+                &mut None,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(faces.positions_mm, [300.0, 3_000.0]);
+            let (records, profiles) = record_column_point_load(&model, 300.0, [1.0, 0.0, 0.0]);
+            assert!(matches!(
+                records[0].rc_column_force_issue,
+                Some(RcColumnForceIssue::PointLoadSideUnconfirmed)
+            ));
+            let [in_plane, transverse] = records[0].rc_column_table_shear_n.unwrap();
+            assert!(in_plane.is_none());
+            assert!(transverse.unwrap().abs() < 1e-7);
+            assert!(profiles.is_empty());
+
+            let (records, profiles) = record_column_point_load(&model, 300.01, [1.0, 0.0, 0.0]);
+            assert!(records[0].rc_column_force_issue.is_none());
+            assert_eq!(profiles[0].1.intervals.len(), 2);
+        }
+
+        let mut model = column_at_girder([300_000.0, 303_000.0], 0, 600.0, 0.0);
+        model.elements.pop();
+        for (position_mm, interval_count) in [(0.0, 1), (1e-9, 2), (3_000.0, 1)] {
+            let (records, profiles) =
+                record_column_point_load(&model, position_mm, [1.0, 0.0, 0.0]);
+            assert!(records[0].rc_column_actions.is_some());
+            assert!(records[0].rc_column_force_issue.is_none());
+            assert_eq!(profiles[0].1.intervals.len(), interval_count);
+        }
+
+        model.nodes[2].coord = [0.0, 0.0, 297_000.0];
+        model.elements[0].rigid_zone.face_i = None;
+        let mut continuation = model.elements[0].clone();
+        continuation.id = ElemId(1);
+        continuation.nodes = [NodeId(2), NodeId(0)].into_iter().collect();
+        model.elements.push(continuation);
+        let (records, profiles) = record_column_point_load(&model, 1e-9, [1.0, 0.0, 0.0]);
+        assert_eq!(
+            records[0].rc_column_actions.unwrap().face_positions_mm[0],
+            0.0
+        );
+        assert_eq!(profiles[0].1.intervals.len(), 2);
+    }
+
+    #[test]
+    fn column_uses_the_confirmed_girder_face_when_only_the_column_section_contacts_the_girder() {
+        let mut model = column_at_girder([0.0, 3_000.0], 0, 600.0, 0.0);
+        let column = &mut model.sections[0];
+        let Some(SectionShape::RcColumnRect { rebar, .. }) = column.shape.take() else {
+            panic!("矩形RC柱");
+        };
+        let mut square = SectionShape::RcColumnRect {
+            b: 600.0,
+            d: 600.0,
+            rebar,
+        }
+        .to_section(column.id, column.name.clone());
+        square.frame_use = column.frame_use;
+        square.material = column.material;
+        square.rebar_material = column.rebar_material;
+        square.shear_rebar_material = column.shear_rebar_material;
+        *column = square;
+        model.nodes[2].coord = [3_000.0, 0.0, 0.0];
+        model.elements[1].end_offsets_mm = [[200.0, 0.0, 0.0]; 2];
+
+        let column = &model.elements[0];
+        let ends = [model.nodes[0].coord, model.nodes[1].coord];
+        assert!(rc_column_ultimate_shear_faces(&model, column, ends, &mut None).is_none());
+        let (records, profiles) = record_column_point_load(&model, 500.0, [1.0, 0.0, 0.0]);
+        let actions = records[0].rc_column_actions.unwrap();
+        assert_eq!(actions.face_positions_mm, [300.0, 3_000.0]);
+        assert!(records[0].rc_column_force_issue.is_none());
+        assert_eq!(profiles[0].1.intervals[0].range_mm, [300.0, 500.0]);
+    }
+
+    #[test]
+    fn column_holds_shear_when_two_support_faces_have_different_geometric_residuals() {
+        let mut model = column_at_girder([1_000.0, 4_000.0], 0, 600.0, 0.0);
+        let mut tip = model.nodes[2].clone();
+        tip.id = NodeId(3);
+        tip.coord[1] = -tip.coord[1];
+        model.nodes.push(tip);
+        let mut opposite = model.elements[1].clone();
+        opposite.id = ElemId(2);
+        opposite.nodes[1] = NodeId(3);
+        opposite.end_offsets_mm = [[0.0, 0.0, 1e-14]; 2];
+        model.elements.push(opposite);
+
+        let (records, profiles) = record_column_point_load(&model, 1_000.0, [0.0, 0.0, -1.0]);
+        assert!(matches!(
+            records[0].rc_column_force_issue,
+            Some(RcColumnForceIssue::GirderFaceUnconfirmed)
+        ));
+        assert!(records[0].rc_column_actions.is_none());
+        assert!(records[0]
+            .rc_column_table_shear_n
+            .unwrap()
+            .into_iter()
+            .all(|value| value.is_some()));
+        assert!(profiles.is_empty());
+    }
 
     #[test]
     fn inclined_uniaxial_frame_recovers_design_faces_without_a_weak_axis_action() {

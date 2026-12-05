@@ -940,6 +940,7 @@ mod tests {
             count,
             cover: 40.0,
             hoop: CircleColumnHoop {
+                kind: crate::section_shape::CircleColumnHoopKind::Other,
                 dia: crate::section_shape::RebarSize::DiameterMm(10.0),
                 pitch: 100.0,
             },

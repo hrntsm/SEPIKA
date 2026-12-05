@@ -254,6 +254,43 @@ impl<'a> StepRecorder<'a> {
             .extend(super::wall_response::record_wall_step(
                 model, dofmap, behaviors, total_disp, self.dir, step,
             ));
+        let (mut members, rc_column_force_profiles) =
+            super::member_response::compute_member_response(
+                model,
+                dofmap,
+                behaviors,
+                total_disp,
+                self.dir,
+                &responses,
+                (
+                    &physical.source,
+                    force_scale,
+                    self.physical_loads.gravity.nodal.is_empty()
+                        && self.physical_loads.gravity.member.is_empty(),
+                ),
+            );
+        if step != 0 {
+            let preceding = self
+                .confirmed_history
+                .last()
+                .filter(|previous| previous.step + 1 == step);
+            for (index, current) in members.iter_mut().enumerate() {
+                if let Some(actions) = &mut current.rc_column_actions {
+                    let prior = preceding
+                        .and_then(|previous| previous.members.get(index))
+                        .filter(|member| member.elem == current.elem)
+                        .and_then(|member| member.rc_column_actions)
+                        .filter(|prior| prior.face_positions_mm == actions.face_positions_mm);
+                    actions.path_min_axial_n = prior
+                        .and_then(|prior| prior.path_min_axial_n)
+                        .map(|min| min.min(actions.axial_range_n[0]));
+                    actions.path_directions = actions
+                        .path_directions
+                        .zip(prior.and_then(|prior| prior.path_directions))
+                        .map(|(current, prior)| current.combined(prior));
+                }
+            }
+        }
         self.confirmed_history
             .push(super::story_response::ConfirmedStepResponse {
                 run_id: self.run.run_id.clone(),
@@ -261,15 +298,8 @@ impl<'a> StepRecorder<'a> {
                 direction: self.dir,
                 sign: self.run.sign,
                 step,
-                members: super::member_response::compute_member_response(
-                    model,
-                    dofmap,
-                    behaviors,
-                    total_disp,
-                    self.dir,
-                    &responses,
-                    (&physical.source, force_scale),
-                ),
+                members,
+                rc_column_force_profiles,
                 cuts,
             });
         Ok(RecordedStep { roof, drift_angle })

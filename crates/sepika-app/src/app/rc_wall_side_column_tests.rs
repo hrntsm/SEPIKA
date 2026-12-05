@@ -403,6 +403,7 @@ fn holding_capacity_requires_same_run_wall_capacity_and_current_input() {
             app.core.scoped.last_error
         );
         super::tests::select_holding_points(&mut app);
+        holding_column_rank::give_wall_candidate_fixture_independent_column_ranks(&mut app);
         app.core.design_rank_auto = true;
         let valid = app.compute_unconfirmed_holding_capacity();
         assert!(valid.is_ok(), "{:?}", valid.err());

@@ -3,6 +3,12 @@ use super::*;
 use sepika_core::result_contract::{ANALYSIS_CONTRACT_VERSION, DESIGN_CONTRACT_VERSION};
 use sepika_design_jp::CheckOutcome;
 
+mod rc_column_confirmations;
+use rc_column_confirmations::RcColumnConfirmations;
+pub(crate) use rc_column_confirmations::{
+    RcColumnConfirmation, RcColumnHinges, RcColumnLocalDirection,
+};
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ResultInputKey {
     Static(StaticCaseKey),
@@ -99,6 +105,8 @@ pub struct HoldingEvaluationInput {
     pub point: sepika_solver::nonlinear::pushover::story_response::EvaluationPoint,
     pub conditions: AnalysisSettings,
     pub run: sepika_solver::nonlinear::pushover::PushoverResult,
+    #[serde(default)]
+    rc_column_confirmations: RcColumnConfirmations,
 }
 
 #[derive(Clone, Debug)]
@@ -487,6 +495,8 @@ impl App {
             self.core.scoped.holding_capacity_source = None;
             self.core.scoped.ds_beta_u_by_story.clear();
             self.core.scoped.ds_wall_details.clear();
+            self.core.scoped.ds_column_details.clear();
+            self.core.scoped.ds_column_unavailable.clear();
             self.core.scoped.ds_beta_u_unavailable = false;
             self.core.scoped.ds_rank_fallback_stories.clear();
         } else if let Some(bundle) = self.core.scoped.results.as_mut() {
@@ -639,7 +649,14 @@ impl App {
         po.confirmed_response(&point, purpose)?;
         let mut run = po.clone();
         if let Some(history) = &mut run.confirmed_history {
-            history.retain(|r| r.step == point.step);
+            history.retain(|r| {
+                r.step == point.step
+                    || r.step == 0
+                        && r.members.iter().any(|member| {
+                            member.rc_column_actions.is_some()
+                                || member.rc_column_force_issue.is_some()
+                        })
+            });
         }
         if let Some(history) = &mut run.wall_history {
             history.retain(|r| r.step == point.step);
@@ -649,29 +666,40 @@ impl App {
         } else {
             run.ds_evaluation = None;
         }
+        let adoptions = &mut self
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .holding_evaluations;
+        let same_purpose_direction = |input: &HoldingEvaluationInput| {
+            input.point.direction == dir
+                && input.point.purpose == purpose
+                && self::holding_run_sign(&input.run) == sign
+        };
+        let mut existing = adoptions
+            .iter()
+            .filter(|input| same_purpose_direction(input));
+        let rc_column_confirmations = existing
+            .next()
+            .filter(|_| existing.next().is_none())
+            .filter(|input| {
+                input.point.run_id == point.run_id
+                    && input.point.step == point.step
+                    && input.point.input_generation == point.input_generation
+            })
+            .map_or_else(Default::default, |input| {
+                input.rc_column_confirmations.clone()
+            });
         let input = HoldingEvaluationInput {
             point,
             conditions,
             run,
+            rc_column_confirmations,
         };
-        self.core
-            .scoped
-            .results
-            .as_mut()
-            .unwrap()
-            .holding_evaluations
-            .retain(|e| {
-                e.point.direction != dir
-                    || e.point.purpose != purpose
-                    || self::holding_run_sign(&e.run) != sign
-            });
-        self.core
-            .scoped
-            .results
-            .as_mut()
-            .unwrap()
-            .holding_evaluations
-            .push(input);
+        adoptions.retain(|input| !same_purpose_direction(input));
+        adoptions.push(input);
         Ok(())
     }
 
@@ -1127,7 +1155,7 @@ mod tests {
     use super::*;
     use sepika_core::{dof::Dof6Mask, ids::StoryId};
 
-    fn ready() -> App {
+    pub(super) fn ready() -> App {
         let mut app = App::default();
         app.load_model(crate::app::tests::with_explicit_pushover_gravity(
             crate::sample::portal_frame(),
@@ -1435,7 +1463,7 @@ mod tests {
         let mut app = ready();
         let mut bundle = app.core.scoped.results.take().unwrap();
         bundle.input_records.clear();
-        let bytes = rmp_serde::to_vec(&bundle).unwrap();
+        let bytes = rmp_serde::to_vec_named(&bundle).unwrap();
         app.core.scoped.results = Some(rmp_serde::from_slice(&bytes).unwrap());
         let reason = app.compute_holding_capacity().err().expect("拒否される");
         assert!(reason.contains("入力識別情報がありません"));
@@ -1443,7 +1471,7 @@ mod tests {
         app.run_seismic(SeismicDir::Y);
         app.run_pushover();
         super::super::tests::select_holding_points(&mut app);
-        let bytes = rmp_serde::to_vec(app.core.scoped.results.as_ref().unwrap()).unwrap();
+        let bytes = rmp_serde::to_vec_named(app.core.scoped.results.as_ref().unwrap()).unwrap();
         app.core.scoped.results = Some(rmp_serde::from_slice(&bytes).unwrap());
         assert!(app.compute_unconfirmed_holding_capacity().is_ok());
     }

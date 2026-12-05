@@ -112,6 +112,7 @@ fn rebar_edits_preserve_properties_and_update_design_and_fiber_inputs() {
                     count: 12,
                     cover: 40.0,
                     hoop: CircleColumnHoop {
+                        kind: sepika_core::section_shape::CircleColumnHoopKind::Other,
                         dia: RebarSize::DiameterMm(10.0),
                         pitch: 150.0,
                     },

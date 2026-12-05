@@ -74,6 +74,9 @@ use sepika_solver::statics::analysis::SeismicDir;
 #[path = "support/frame_gravity.rs"]
 mod frame_gravity;
 use frame_gravity::select_frame_gravity;
+#[path = "support/holding_column_rank.rs"]
+mod holding_column_rank;
+use holding_column_rank::give_wall_candidate_fixture_independent_column_ranks;
 
 /// 有効数字 4 桁の指数表記（`full_model.rs::sig4` と同じ丸め規則。両ファイルの
 /// スナップショットを比較できるよう合わせている）。
@@ -555,6 +558,7 @@ fn circular_side_column_shear_section_runs_analysis() {
         count: 8,
         cover: 40.0,
         hoop: sepika_core::section_shape::CircleColumnHoop {
+            kind: sepika_core::section_shape::CircleColumnHoopKind::Other,
             dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
             pitch: 100.0,
         },
@@ -1463,6 +1467,7 @@ fn test_holding_capacity_auto_rank_detects_wall_before_ds_hold() {
     app.run_pushover();
     app.run_seismic(SeismicDir::Y);
     select_holding_points(&mut app);
+    give_wall_candidate_fixture_independent_column_ranks(&mut app);
     assert!(
         app.core.scoped.last_error.is_none(),
         "増分解析: {:?}",
@@ -1491,6 +1496,7 @@ fn wall_committed_results_reach_csv_save_schema_and_reject_unrecorded_design_inp
     app.run_pushover();
     app.run_seismic(SeismicDir::Y);
     select_holding_points(&mut app);
+    give_wall_candidate_fixture_independent_column_ranks(&mut app);
     assert!(
         app.core.scoped.last_error.is_none(),
         "{:?}",
@@ -1722,6 +1728,7 @@ fn diagonal_wall_response_is_preserved_when_directional_coupling_holds_required_
             response.story_rigidity = vec![(*story, Ok(Some(rigidity)))];
         }
     }
+    give_wall_candidate_fixture_independent_column_ranks(&mut app);
     let reason = app.compute_holding_capacity().err().unwrap();
     assert!(reason.contains("Ds判定保留"), "{reason}");
     assert!(reason.contains("壁せん断破壊時のβuは採用保留"), "{reason}");

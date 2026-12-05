@@ -66,7 +66,7 @@ fn centroid_from_edge(counts: &[u32], main_dia: f64, cover: f64, stirrup_dia: f6
 }
 
 /// 段別本数から一面の主筋諸元を作る。
-fn beam_side(
+fn steel_side(
     counts: &[u32],
     main_dia: RebarSize,
     cover: f64,
@@ -360,14 +360,14 @@ impl RcBeamRebar {
 
     /// 指定した引張側の曲げ検討用諸元。`tension_is_top=true` は上端側を引張とする。
     pub fn bending_steel(&self, d: f64, tension_is_top: bool) -> BeamBendingSteel {
-        let top = beam_side(
+        let top = steel_side(
             &self.top,
             self.main_dia,
             self.cover,
             self.stirrup.dia.designation_or_diameter_mm(),
             d,
         );
-        let bottom = beam_side(
+        let bottom = steel_side(
             &self.bottom,
             self.main_dia,
             self.cover,
@@ -586,6 +586,25 @@ impl RcRectColumnRebar {
             effective_depth_mm: depth - k0,
         }
     }
+
+    /// 指定した辺の全段の主筋諸元。寸法は [mm]。重心は各段の主筋面積で重み付けする。
+    /// 配筋全体が未入力（`is_unset`）の場合は全項目0。
+    pub fn edge_steel_all_layers(&self, edge: RectEdge, b: f64, d: f64) -> SteelSide {
+        if self.is_unset() {
+            return self.edge_steel(edge, b, d);
+        }
+        let (counts, depth) = match edge {
+            RectEdge::Top | RectEdge::Bottom => (&self.x, d),
+            RectEdge::Left | RectEdge::Right => (&self.y, b),
+        };
+        steel_side(
+            counts,
+            self.main_dia,
+            self.cover,
+            self.hoop.dia.designation_or_diameter_mm(),
+            depth,
+        )
+    }
 }
 
 impl RcCircleColumnRebar {
@@ -738,6 +757,7 @@ mod tests {
             count,
             cover: 40.0,
             hoop: CircleColumnHoop {
+                kind: crate::section_shape::CircleColumnHoopKind::Other,
                 dia: crate::section_shape::RebarSize::DiameterMm(10.0),
                 pitch: 100.0,
             },
@@ -1091,6 +1111,19 @@ mod tests {
 
         assert_eq!(top.count, r.x[0] as usize);
         assert_ne!(top.count, (r.x[0] + r.x[1]) as usize);
+    }
+
+    #[test]
+    fn rect_column_edge_centroid_weights_each_layer_by_steel_area() {
+        let r = rect_column(vec![4, 2], vec![4]);
+        let top = r.edge_steel_all_layers(RectEdge::Top, 600.0, 700.0);
+        assert_eq!(top.count, 6);
+        // 4本が縁から72.5 mm、2本が135 mm。
+        assert!((top.effective_depth_mm - 606.666_666_666_666_6).abs() < 1e-9);
+        assert_eq!(
+            r.edge_steel_all_layers(RectEdge::Left, 600.0, 700.0),
+            r.edge_steel(RectEdge::Left, 600.0, 700.0),
+        );
     }
 
     /// 円形柱: 等価正方形断面の辺長・引張側鉄筋量・有効せい。

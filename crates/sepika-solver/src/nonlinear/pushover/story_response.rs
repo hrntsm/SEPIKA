@@ -61,6 +61,12 @@ pub struct ConfirmedStepResponse {
     pub sign: PushoverSign,
     pub step: u32,
     pub members: Vec<PushoverMemberResponse>,
+    /// 同じ確定ステップにおける実梁面間の RC 柱断面力。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rc_column_force_profiles: Vec<(
+        ElemId,
+        sepika_element::frame::member_load::FrameForceProfile,
+    )>,
     pub cuts: Vec<StoryCut>,
 }
 
@@ -748,6 +754,7 @@ mod tests {
                     sign: PushoverSign::Positive,
                     step: step as u32,
                     members: vec![],
+                    rc_column_force_profiles: vec![],
                     cuts,
                 });
         }
@@ -1047,6 +1054,10 @@ mod tests {
             wall_shear_signed: None,
             rc_ultimate_shear: None,
             rc_beam_ultimate_shear: None,
+            rc_column_actions: None,
+            rc_column_table_compression_n: None,
+            rc_column_table_shear_n: None,
+            rc_column_force_issue: None,
         };
         let mut invalid = member(17);
         invalid.axial = f64::NAN;
