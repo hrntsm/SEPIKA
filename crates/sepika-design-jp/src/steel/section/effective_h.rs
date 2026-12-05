@@ -1,10 +1,29 @@
 use crate::{MemberForcesAt, MemberKind};
 use sepika_core::material_grade::resolve_steel_f;
-use sepika_core::model::{Material, Section};
+use sepika_core::model::{Material, PropertyBasis, Section};
 use sepika_core::section_shape::SectionShape;
 
 const INVALID_SECTION: &str =
     "局部座屈の幅厚比照査に必要なH形断面の寸法・全断面性能を確定できません";
+
+pub(in crate::steel) fn resolved_lateral_buckling_j(
+    sec: &Section,
+    require_shape_agreement: bool,
+) -> Result<f64, String> {
+    let j_mm4 = sec.resolved_j()?;
+    if require_shape_agreement && sec.property_basis.j == PropertyBasis::Supplied {
+        let calculated_mm4 = sec
+            .shape
+            .as_ref()
+            .ok_or("横座屈用のねじり定数 J を照合する断面形状が未設定です")?
+            .try_calc_j()?;
+        let tolerance_mm4 = 8.0 * f64::EPSILON * j_mm4.max(calculated_mm4);
+        if (j_mm4 - calculated_mm4).abs() > tolerance_mm4 {
+            return Err("有効断面の横座屈照査に用いる全断面のねじり定数 J の供給値が現在の断面形状と一致しません".into());
+        }
+    }
+    Ok(j_mm4)
+}
 
 struct HPlateDimensions {
     depth_mm: f64,

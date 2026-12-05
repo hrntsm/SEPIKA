@@ -9,8 +9,8 @@ use sepika_core::model::{Material, PropertyBasis, Section};
 use sepika_core::section_shape::SectionShape;
 
 use super::section::{
-    effective_h::EffectiveHSection, steel_fb_h_asd2019, steel_lateral_buckling_c, steel_p_lambda_b,
-    steel_warping_constant,
+    effective_h::{resolved_lateral_buckling_j, EffectiveHSection},
+    steel_fb_h_asd2019, steel_lateral_buckling_c, steel_p_lambda_b, steel_warping_constant,
 };
 use super::{
     nonzero, safe_denom, section_modulus, shape_of, shear_component, strong_axis_h_tension,
@@ -723,6 +723,7 @@ pub(crate) fn column_allowables(
     f: f64,
     checked_slenderness: Option<f64>,
     lateral: Option<(f64, Option<(f64, f64)>)>,
+    require_shape_agreement: bool,
 ) -> Result<ColumnAllowables, String> {
     let term = ctx.term;
     let h = sec.depth;
@@ -745,7 +746,7 @@ pub(crate) fn column_allowables(
         (ShapeCategory::H, Some((lb_mm, span_parameters))) if lb_mm > 1e-9 => {
             let iz = sec.iz;
             let iw = steel_warping_constant(sec, tf);
-            let j = sec.resolved_j()?;
+            let j = resolved_lateral_buckling_j(sec, require_shape_agreement)?;
             let e = mat.young;
             let g = mat.shear.unwrap_or(e / (2.0 * (1.0 + mat.poisson)));
             let (c, p_lambda_b) = span_parameters

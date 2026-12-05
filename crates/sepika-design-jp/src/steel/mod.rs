@@ -1360,6 +1360,14 @@ impl SteelDesign {
                 components,
             });
         }
+        let effective_axial_failure = || {
+            if effective.is_none() || ctx.kind != MemberKind::Column {
+                return None;
+            }
+            let area_mm2 = sec.resolved_area().ok()?;
+            let fc_mpa = steel_fc(f, mat.young, lambda, term);
+            axial_limit_failure(forces.n?, area_mm2, fc_mpa, "fc")
+        };
         let cr = match ctx.kind {
             MemberKind::Girder => {
                 beam::check_beam(forces, sec, mat, ctx, f, lambda, incomplete, effective)
@@ -1378,6 +1386,7 @@ impl SteelDesign {
                     };
                     (length_mm, parameters)
                 }),
+                effective.is_some(),
             )
             .map(|allowables| {
                 let mut outcome = column::check_column(
@@ -1475,18 +1484,7 @@ impl SteelDesign {
                             ));
                         }
                     }
-                    if effective.is_some()
-                        && ctx.kind == MemberKind::Column
-                        && mat.young.is_finite()
-                        && mat.young > 0.0
-                    {
-                        let fc_mpa = steel_fc(f, mat.young, lambda, term);
-                        result
-                            .components
-                            .extend(sec.resolved_area().ok().and_then(|area_mm2| {
-                                axial_limit_failure(forces.n?, area_mm2, fc_mpa, "fc")
-                            }));
-                    }
+                    result.components.extend(effective_axial_failure());
                     result
                         .components
                         .extend(independent_h_web_shear_failure(forces, sec, mat, ctx));
@@ -1529,8 +1527,9 @@ impl SteelDesign {
                     reason.push('。');
                     reason.push_str(H_PLATE_DIMENSIONS_UNAVAILABLE);
                 }
-                let mut components: Vec<_> = independent_h_web_shear_failure(forces, sec, mat, ctx)
+                let mut components: Vec<_> = effective_axial_failure()
                     .into_iter()
+                    .chain(independent_h_web_shear_failure(forces, sec, mat, ctx))
                     .collect();
                 let mut basis = "強軸ウェブせん断が許容値を超えるため不適合";
                 if let Some(scope) =

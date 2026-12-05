@@ -8,8 +8,8 @@ use crate::{CheckComponent, CheckKind, CheckResult, DesignCtx, LoadTerm, MemberF
 use sepika_core::model::{Material, Section};
 
 use super::section::{
-    effective_h::EffectiveHSection, steel_beam_lateral_parameters, steel_fb_h_asd2019,
-    steel_warping_constant,
+    effective_h::{resolved_lateral_buckling_j, EffectiveHSection},
+    steel_beam_lateral_parameters, steel_fb_h_asd2019, steel_warping_constant,
 };
 use super::{
     nonzero, safe_denom, section_modulus, shape_of, shear_component, strong_axis_h_tension,
@@ -67,7 +67,7 @@ pub(crate) fn check_beam(
                 moment_parameters = Some((c, p_lambda_b));
                 let iz = sec.iz;
                 let iw = steel_warping_constant(sec, tf);
-                let j = sec.resolved_j()?;
+                let j = resolved_lateral_buckling_j(sec, effective.is_some() && mz != 0.0)?;
                 let e = mat.young;
                 let g = mat.shear.unwrap_or(e / (2.0 * (1.0 + mat.poisson)));
                 steel_fb_h_asd2019(f, term, lb, iz, iw, j, e, g, z_strong, c, p_lambda_b)

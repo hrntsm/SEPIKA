@@ -158,9 +158,7 @@ fn removal_of_web_material_can_put_the_opposite_flange_in_compression() {
 
 #[test]
 fn changing_flange_compression_does_not_accept_a_smaller_axial_bending_ratio() {
-    let mut section = h_section(400.0, 500.0, 2.0, 3.0);
-    section.j = 10_000.0;
-    section.property_basis.j = sepika_core::model::PropertyBasis::Supplied;
+    let section = h_section(400.0, 500.0, 2.0, 3.0);
     let material = mat("SN400B");
     let ctx = DesignCtx {
         kind: MemberKind::Column,
@@ -179,6 +177,58 @@ fn changing_flange_compression_does_not_accept_a_smaller_axial_bending_ratio() {
             matches!(&outcome, CheckOutcome::Skipped { reason }
             if reason.contains("有効断面の圧縮フランジを確定できません")),
             "{outcome:?}"
+        );
+    }
+}
+
+#[test]
+fn effective_bending_cannot_use_a_larger_torsion_constant_from_another_section() {
+    let original = h_section(400.0, 260.0, 10.0, 6.0);
+    let material = mat("SN400B");
+    for (kind, n, j_required) in [
+        (
+            MemberKind::Girder,
+            0.0,
+            "補剛区間の強軸曲げ分布を確認できず",
+        ),
+        (MemberKind::Column, -80_000.0, "テスト用の横座屈条件未確認"),
+    ] {
+        let mut ctx = DesignCtx {
+            kind,
+            term: LoadTerm::Long,
+            length: 3000.0,
+            lk_y: Some(3000.0),
+            lk_z: Some(3000.0),
+            lb: Some(15_000.0),
+            steel_beam_moment_diagram: SteelBeamMomentDiagram::InteriorMaximum,
+            column_lateral_buckling_length: Some(Ok(15_000.0)),
+            ..Default::default()
+        };
+        let forces = MemberForcesAt::from_local(0.5, [n, 0.0, 0.0, 0.0, 0.0, 26e6]).unwrap();
+        let cases = |section: &Section, context: &DesignCtx| {
+            SteelDesign.check(&forces, section, &material, context)
+        };
+        let expected = cases(&original, &ctx).unwrap_checked();
+        assert!(expected.ratio() > 1.2, "{expected:?}");
+        let mut supplied = original.clone();
+        supplied.property_basis.j = sepika_core::model::PropertyBasis::Supplied;
+        assert_eq!(cases(&supplied, &ctx).unwrap_checked(), expected);
+
+        supplied.j = original.j * 100.0;
+        let incompatible = cases(&supplied, &ctx);
+        assert!(
+            matches!(&incompatible, CheckOutcome::Skipped { reason }
+            if reason.contains("ねじり定数 J の供給値が現在の断面形状と一致しません")),
+            "{incompatible:?}"
+        );
+
+        ctx.steel_beam_moment_diagram = SteelBeamMomentDiagram::Unverified;
+        ctx.column_lateral_buckling_length = Some(Err(j_required));
+        let without_lateral_buckling = cases(&supplied, &ctx);
+        assert!(
+            matches!(&without_lateral_buckling, CheckOutcome::Skipped { reason }
+            if reason.contains(j_required) && !reason.contains("ねじり定数 J の供給値")),
+            "{without_lateral_buckling:?}"
         );
     }
 }
