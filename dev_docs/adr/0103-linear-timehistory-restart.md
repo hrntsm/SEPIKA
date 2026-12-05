@@ -18,6 +18,6 @@ Status: superseded by ADR-0190
 
 ## 関連
 
-- [時刻歴応答解析](../../docs/calc_basis/05_構造解析/05_時刻歴応答解析.md)
+- [時刻歴応答解析](../../docs/theory/analysis/time-history/index.md)
 - [保存互換性](0014-schema-compatibility.md)
 - Issue #1174

@@ -44,8 +44,8 @@ jobs:
             | tar -xz -C /usr/local/bin
           mdbook --version
 
-      - name: Build book
-        run: mdbook build docs
+      - name: Build documentation site
+        run: cargo run -p xtask -- build-docs
 
       - name: Build API docs (rustdoc)
         run: |

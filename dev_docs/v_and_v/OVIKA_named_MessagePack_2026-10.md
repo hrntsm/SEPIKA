@@ -7,7 +7,7 @@
 Issue #374 の named 化について、保存・復元の正しさとサイズ・codec 時間を確認しました。
 比較の基点は `92153a9f`、作業ブランチは `refactor/374-ovika-named-msgpack` です。
 版番号据え置きと開発中ファイルへの互換層を設けない条件は、Issue 原文よりユーザー合意を優先しました。
-現行仕様は [OVIKA](../../docs/model_io/01_プロジェクト形式_ovika.md)、方針は [ADR 0014](../adr/0014-schema-compatibility.md) を参照してください。
+現行仕様は [OVIKA](../../docs/guide/files/formats/01_プロジェクト形式_ovika.md)、方針は [ADR 0014](../adr/0014-schema-compatibility.md) を参照してください。
 
 ## 保存・復元の直接検証
 

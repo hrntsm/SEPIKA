@@ -13,7 +13,7 @@
 [Issue #437](https://github.com/hrntsm/SEPIKA/issues/437)の確定契約に従い、
 無開口・全周支持の単純多角形について有限線分最近接と全同距離等分を採用する。
 共有端点への等距離群を片全域で認証し、候補群変更が可能な真面積から辺別誤差上界を算定する。
-最大セル寸法、局所原点、丸めεと要求精度の扱いは[製品仕様](../../docs/calc_basis/01_荷重/03_床荷重の分配.md#多角形床の幾何分配)を正本とする。
+最大セル寸法、局所原点、丸めεと要求精度の扱いは[製品仕様](../../docs/theory/loads/floor-distribution/polygon-floor.md)を正本とする。
 
 ## Consequences
 
@@ -25,4 +25,4 @@
 ## Evidence
 
 [Issue437検証](../v_and_v/凹形床の有限線分と格子積分_Issue437_2026-10.md)と、
-[製品仕様の採用方式と適用限界](../../docs/calc_basis/01_荷重/03_床荷重の分配.md#採用方式と適用限界)を参照。
+[製品仕様の採用方式と適用限界](../../docs/theory/loads/floor-distribution/polygon-floor.md#採用方式と適用限界)を参照。

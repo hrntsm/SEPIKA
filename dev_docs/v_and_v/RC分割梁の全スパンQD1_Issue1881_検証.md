@@ -1,6 +1,6 @@
 # RC分割梁の全スパンQD1（#1881）
 
-[Issue #1881](https://github.com/hrntsm/SEPIKA/issues/1881)・[製品の算定条件](../../docs/calc_basis/06_一次設計/02_02_RC梁のせん断検定.md#一本部材に指定した分割梁)
+[Issue #1881](https://github.com/hrntsm/SEPIKA/issues/1881)・[製品の算定条件](../../docs/design/allowable/02_02_RC梁のせん断検定.md#一本部材に指定した分割梁)
 
 ## 原典と独立計算
 

@@ -109,4 +109,4 @@ cargo test --offline --locked -p sepika-design-jp --test rc_ultimate_beam_hinge
 - 現行は略算の適用条件を診断しない。静的需要で適用範囲外や判別不能を理由付きで保留し、確定総応答のせん断判定と参考曲げ耐力の扱いを分ける是正は [#1711](https://github.com/hrntsm/SEPIKA/issues/1711)。安全な静的需要の扱いには、耐力の下限と需要の上限を分けて根拠を定める必要がある。独立計算は是正に用いる共通の材料モデルや倍率を確定していない。
 - 付着割裂・定着の条件は [#1500](https://github.com/hrntsm/SEPIKA/issues/1500)・[#1502](https://github.com/hrntsm/SEPIKA/issues/1502)、方向別両端ヒンジの需要は [#1582](https://github.com/hrntsm/SEPIKA/issues/1582)、増分解析の曲げヒンジ表示への影響は [#1712](https://github.com/hrntsm/SEPIKA/issues/1712) を参照。今回は限定的な計算と公開検定のVerificationで、実験試験体の独立再計算・実架構の載荷解析・手動GUI／MCP実通信・実験Validationは未実施。
 
-利用者向けの適用条件は [RC梁の曲げ終局耐力と曲げ終局時せん断力](../../docs/calc_basis/08_部材終局耐力/01_01_RC梁の曲げ終局耐力と曲げ終局時せん断力.md) と [静的・両端ヒンジ略算による終局検定](../../docs/calc_basis/08_部材終局耐力/07_01_静的_両端ヒンジ略算による終局検定.md) に記載した。
+利用者向けの適用条件は [RC梁の曲げ終局耐力と曲げ終局時せん断力](../../docs/design/ultimate/01_01_RC梁の曲げ終局耐力と曲げ終局時せん断力.md) と [静的・両端ヒンジ略算による終局検定](../../docs/design/ultimate/07_01_静的_両端ヒンジ略算による終局検定.md) に記載した。

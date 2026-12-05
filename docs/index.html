@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ja">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>SEPIKA ドキュメント</title>
+    <link rel="stylesheet" href="landing.css">
+</head>
+<body>
+    <main>
+        <header>
+            <h1>SEPIKA ドキュメント</h1>
+            <p>日本の建築構造計算一貫プログラム SEPIKA の利用者向けドキュメントです。</p>
+            <p><a href="#license">ライセンスと免責事項</a></p>
+        </header>
+        <nav aria-label="ドキュメント">
+            <ul class="books">
+                <li><a href="guide/index.html"><strong>使い方</strong><span>モデルを入力し、解析を実行して結果を確認する</span></a></li>
+                <li><a href="theory/index.html"><strong>解析理論</strong><span>断面性能、荷重、要素剛性、解析手法の根拠を調べる</span></a></li>
+                <li><a href="design/index.html"><strong>設計</strong><span>部材検定、終局耐力、建物全体の耐震評価の根拠を確認する</span></a></li>
+            </ul>
+        </nav>
+        <section class="site-info" aria-labelledby="license">
+            <h2 id="license">ライセンスと免責事項</h2>
+            <p>SEPIKA は MIT License のもとで公開しています。<br>Copyright © 2026 Hiroaki NATSUME</p>
+            <ul>
+                <li><a href="https://github.com/hrntsm/SEPIKA/blob/main/LICENSE">MIT License 全文</a></li>
+                <li><a href="https://github.com/hrntsm/SEPIKA/blob/main/crates/sepika-math/LICENSE-LAPACK">LAPACK由来部分の第三者ライセンス</a></li>
+            </ul>
+            <p>バイナリを再配布する場合は、第三者ライセンスも同梱してください。</p>
+
+            <h3>無保証（AS IS）</h3>
+            <p>SEPIKA は「現状のまま（AS IS）」提供され、明示・黙示を問わずいかなる保証もありません。計算結果の正確性、妥当性、特定の目的への適合性についても同様です。SEPIKA の使用または使用不能によって生じたいかなる損害についても、著作権者および貢献者は責任を負いません。</p>
+            <p>このドキュメントは、各計算が依拠する法令・規準や採用式を説明します。個々の建築物について計算結果が正しいことや、適法であることを保証するものではありません。</p>
+
+            <h3>利用にあたって</h3>
+            <p>SEPIKA は国土交通大臣の認定を受けた構造計算プログラム（大臣認定プログラム）ではありません。確認申請における認定プログラムとしての審査の特例は受けられません。</p>
+            <p>入力データの妥当性、モデル化の適否、出力結果の検証は利用者の責任です。計算結果は、手計算や理論解、ほかのプログラムとの突合などで検証したうえで使用してください。設計における式の適用範囲や前提条件は設計者が判断してください。</p>
+        </section>
+        <section class="site-info" aria-labelledby="project">
+            <h2 id="project">プロジェクト情報</h2>
+            <p>SEPIKAの名前は、一貫計算（IKKAN）と、コウイカを意味する Sepia、日本語のイカ（IKA）に由来します。</p>
+            <ul>
+                <li><a href="theory/fundamentals/index.html">計算根拠の読み方</a></li>
+                <li><a href="api/index.html">API リファレンス</a></li>
+                <li><a href="https://github.com/hrntsm/SEPIKA/tree/main/dev_docs">開発者向け資料</a> · <a href="https://github.com/hrntsm/SEPIKA/blob/main/CONTRIBUTING.md">開発への参加</a></li>
+                <li><a href="https://github.com/hrntsm/SEPIKA/tree/main/dev_docs/v_and_v">検証記録</a> · <a href="https://github.com/hrntsm/SEPIKA/blob/main/dev_docs/v_and_v/未検証一覧.md">未検証一覧</a> · <a href="https://github.com/hrntsm/SEPIKA/blob/main/dev_docs/v_and_v/原典照合リスト.md">原典照合リスト</a></li>
+                <li><a href="https://github.com/hrntsm/SEPIKA/blob/main/dev_docs/architecture.md">アーキテクチャ</a> · <a href="https://github.com/hrntsm/SEPIKA/blob/main/dev_docs/adr/README.md">設計判断（ADR）</a></li>
+                <li><a href="https://github.com/hrntsm/SEPIKA/issues">不具合報告・提案</a></li>
+            </ul>
+        </section>
+        <footer>
+            <a href="https://github.com/hrntsm/SEPIKA">ソースコード（GitHub）</a>
+        </footer>
+    </main>
+</body>
+</html>

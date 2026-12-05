@@ -1,7 +1,7 @@
 # RC梁のハンチ付き材端の短期QD1（#1883）
 
 [Issue #1883](https://github.com/hrntsm/SEPIKA/issues/1883)・
-[現行の検定条件](../../docs/calc_basis/06_一次設計/02_02_RC梁のせん断検定.md#ハンチ付き材端フェースの降伏曲げ)
+[現行の検定条件](../../docs/design/allowable/02_02_RC梁のせん断検定.md#ハンチ付き材端フェースの降伏曲げ)
 
 ## 原典と独立手計算
 

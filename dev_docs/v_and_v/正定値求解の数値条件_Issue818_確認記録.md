@@ -1,6 +1,6 @@
 # 正定値求解の数値条件（Issue #818）確認記録
 
-2026-10-25、Windows・Rust stable 1.99.1・faer 0.24.0。起点は `59f2deb7237ebc505d4726b65d6c75bb883aff8c`。本記録は当該起点に対する作業差分のVerificationであり、最終headの独立レビュー・CI・mergeは公開PRで確認する。現行式と適用条件は[線形代数ソルバ](../../docs/calc_basis/05_構造解析/01_線形代数ソルバ.md)、方式選択は[ADR 0078](../adr/0078-equilibrated-cholesky-condition-estimate.md)を正とする。
+2026-10-25、Windows・Rust stable 1.99.1・faer 0.24.0。起点は `59f2deb7237ebc505d4726b65d6c75bb883aff8c`。本記録は当該起点に対する作業差分のVerificationであり、最終headの独立レビュー・CI・mergeは公開PRで確認する。現行式と適用条件は[線形代数ソルバ](../../docs/theory/analysis/01_線形代数ソルバ.md)、方式選択は[ADR 0078](../adr/0078-equilibrated-cholesky-condition-estimate.md)を正とする。
 
 ## 再現と原因
 

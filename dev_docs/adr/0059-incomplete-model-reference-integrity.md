@@ -42,7 +42,7 @@ GUI の `open_project_from` は従来の全 `Model.validate` を維持し、IO �
 
 入力途中の通常保存と、構造 ID・参照不整合の拒否を両立する。参照不整合による失敗で既存ファイルやアプリのモデル・履歴・成果を変更しない。
 不正な旧ファイルを自動修復する migration は追加せず、初回リリース前の互換方針は ADR 0014 に従う。
-現在仕様は [OVIKA](../../docs/model_io/01_プロジェクト形式_ovika.md#未完成の入力と参照の整合性) を正とする。
+現在仕様は [OVIKA](../../docs/guide/files/formats/project/incomplete.md) を正とする。
 
 一般参照の全網羅とはしない。Story 所属・Constraint/Mpc・荷重・生成記録等の未網羅集合は
 [#681](https://github.com/hrntsm/SEPIKA/issues/681) が独立調査する。実到達や数値影響は静的な未網羅確認から推定しない。

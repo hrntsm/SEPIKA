@@ -4,7 +4,7 @@
 
 建築研究報告 No.139（2001年）§3.3.4、pp.57–58 の式 (5)、(8)、(9)、(14) を確認した。式 (9) の圧縮強度に掛かる係数は MPa 系で −0.0171。SEPIKA は横拘束の寄与をゼロとし、設計基準強度をシリンダー圧縮強度として用いる。[建築研究報告 No.139](https://www.kenken.go.jp/japanese/contents/publications/report/139/4.pdf#page=33)
 
-製品の入力範囲は RC 規準第3条解説で設計式を検討した普通コンクリートの Fc=18〜60 N/mm²。材料入力と計算式は[一軸材料構成則](../../docs/nonlinear/01_一軸材料構成則.md#newrc-コンクリート構成則ファイバー柱の既定)、適用範囲と打切りの採用理由は [ADR 0202](../adr/0202-newrc-source-applicability.md) を参照する。
+製品の入力範囲は RC 規準第3条解説で設計式を検討した普通コンクリートの Fc=18〜60 N/mm²。材料入力と計算式は[一軸材料構成則](../../docs/theory/nonlinear/uniaxial/newrc.md)、適用範囲と打切りの採用理由は [ADR 0202](../adr/0202-newrc-source-applicability.md) を参照する。
 
 ## New RC の研究範囲と圧縮包絡線の適用条件
 

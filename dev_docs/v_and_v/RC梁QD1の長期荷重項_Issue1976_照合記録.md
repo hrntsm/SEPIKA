@@ -1,6 +1,6 @@
 # RC梁QD1の長期荷重項の支点と作用腕（#1976）
 
-[Issue #1976](https://github.com/hrntsm/SEPIKA/issues/1976)・[現行のQ0算定](../../docs/calc_basis/06_一次設計/02_02_RC梁のせん断検定.md#rc梁の単純梁せん断q0)
+[Issue #1976](https://github.com/hrntsm/SEPIKA/issues/1976)・[現行のQ0算定](../../docs/design/allowable/rc-beam-shear/q0.md)
 
 単一RC矩形梁について照合した。実材軸端と実柱面では、同じ荷重でもQ0が異なり得る。照合した原典から式(15.7)の長期荷重項の支点・作用腕を一意に定められないため、比較モデルへの置換は保留し、現行の式・適用条件は変更していない。
 

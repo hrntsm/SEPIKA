@@ -2,7 +2,7 @@
 
 対象: [Issue #871](https://github.com/hrntsm/SEPIKA/issues/871)。2026-10-27。実装コミット: `538347c5`。
 
-原典の画像照合は[Issue #719](https://github.com/hrntsm/SEPIKA/issues/719)で実施した[原画像再照合](#2025年版の原画像再照合)を引き継ぐ。本件で原典を新たに閲覧したとはしない。製品仕様の正本は[構造特性係数Ds](../../docs/calc_basis/07_二次設計/02_構造特性係数_Ds.md)。
+原典の画像照合は[Issue #719](https://github.com/hrntsm/SEPIKA/issues/719)で実施した[原画像再照合](#2025年版の原画像再照合)を引き継ぐ。本件で原典を新たに閲覧したとはしない。製品仕様の正本は[構造特性係数Ds](../../docs/design/seismic/02_構造特性係数_Ds.md)。
 
 ## 修正の判断と境界
 

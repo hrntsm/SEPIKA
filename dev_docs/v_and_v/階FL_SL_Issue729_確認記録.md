@@ -2,7 +2,7 @@
 
 作成日: 2026-10-24
 
-対象: [#729](https://github.com/hrntsm/SEPIKA/issues/729)。製品仕様は[階の分布](../../docs/preparation/01_階の分布.md)、設計判断は[ADR 0070](../adr/0070-story-fl-sl.md)を正とする。
+対象: [#729](https://github.com/hrntsm/SEPIKA/issues/729)。製品仕様は[階の分布](../../docs/guide/preparation/01_階の分布.md)、設計判断は[ADR 0070](../adr/0070-story-fl-sl.md)を正とする。
 
 ## 実装判断と直接確認
 

@@ -35,7 +35,7 @@
 - **時刻歴簡易検定**では、長期荷重を初期状態に含めた非線形時刻歴の該当経路で安全確保用QDを用いる。QD1とMinの柱機構は柱端の応答軸力と重力参照軸力を使うものの、せん断需要は通常検定と同じく常時せん断を直接加算しない。QD2に必要な同位置・同方向の重力参照せん断力や柱機構に必要な柱端重力参照軸力を確認できなければ、依存する照査は未算定となる。線形、長期未載荷、別方式の照査をこのQD1の適用範囲に含めない。
 - 分岐元では時刻歴で保存済み常時組合せを名称・種別で選ぶ。別件の [#1961](https://github.com/hrntsm/SEPIKA/pull/1961)（#1830の解決）では、実際の初期載荷と保存組合せの荷重ケース・有効係数を照合する。これは初期載荷の荷重条件の対応を確かめるもので、線形静的参照と非線形初期内力の一致を保証せず、柱QD1への算入も行わない。同じ初期荷重に対する両者の差は [#1958](https://github.com/hrntsm/SEPIKA/issues/1958) の対象。
 
-根拠となる経路は、[通常検定の組立て](../../crates/sepika-app/src/app/actions/design/check.rs)、[公開部材検定](../../crates/sepika-design-jp/src/member_design_check.rs)、[時刻歴の最大応力に対する検定](../../crates/sepika-app/src/viewer/th_detail.rs)、[RC柱の検定](../../crates/sepika-design-jp/src/rc/column/mod.rs)、[共通の設計用せん断力](../../crates/sepika-design-jp/src/rc/design_shear.rs)。利用上の制限は[RC柱のせん断検定](../../docs/calc_basis/06_一次設計/02_04_RC柱のせん断検定.md)に記載済み。
+根拠となる経路は、[通常検定の組立て](../../crates/sepika-app/src/app/actions/design/check.rs)、[公開部材検定](../../crates/sepika-design-jp/src/member_design_check.rs)、[時刻歴の最大応力に対する検定](../../crates/sepika-app/src/viewer/th_detail.rs)、[RC柱の検定](../../crates/sepika-design-jp/src/rc/column/mod.rs)、[共通の設計用せん断力](../../crates/sepika-design-jp/src/rc/design_shear.rs)。利用上の制限は[RC柱のせん断検定](../../docs/design/allowable/02_04_RC柱のせん断検定.md)に記載済み。
 
 ## 公開部材検定での観測
 

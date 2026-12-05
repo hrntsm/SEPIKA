@@ -1,0 +1,76 @@
+:root {
+    color-scheme: light dark;
+    color: #222c32;
+    background: #f7f5ef;
+    font: 100%/1.65 system-ui, sans-serif;
+    --panel: #fffcf5;
+    --border: #c9ccc2;
+    --link: #20565c;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        color: #e1e7e6;
+        background: #141c21;
+        --panel: #1d282f;
+        --border: #536267;
+        --link: #99d6d9;
+    }
+}
+
+main {
+    max-width: 64rem;
+    margin: 0 auto;
+    padding: clamp(2rem, 8vw, 7rem) clamp(1rem, 5vw, 3rem) 3rem;
+}
+
+h1 {
+    margin: 0;
+    font-size: clamp(1.85rem, 6vw, 3.5rem);
+    line-height: 1.2;
+}
+
+.books {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+    gap: 1rem;
+    margin: 2.75rem 0;
+    padding: 0;
+    list-style: none;
+}
+
+a { color: var(--link); }
+
+.books a {
+    display: block;
+    box-sizing: border-box;
+    height: 100%;
+    padding: 1.3rem;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 0.45rem;
+    text-decoration: none;
+}
+
+.books a:hover, .books a:focus-visible { border-color: var(--link); }
+.books a:hover strong, .books a:focus-visible strong { text-decoration: underline; }
+.books strong { display: block; font-size: 1.3rem; }
+.books span { display: block; margin-top: 0.35rem; color: CanvasText; }
+
+.site-info {
+    max-width: 48rem;
+    margin: 0 0 2rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border);
+}
+
+.site-info h2 {
+    margin-top: 0;
+}
+
+footer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1.4rem;
+    font-size: 0.9rem;
+}

@@ -8,4 +8,4 @@ Status: superseded by ADR-0188
 
 採用を保留した層では代替ばねを同定するための独立応答がないため、対象柱と理由を示して質点系の生成を止める。既存の保存質点系が新しい採用条件を経ず利用されることを防ぐため、解析契約版を更新する。
 
-[製品の算定条件](../../docs/calc_basis/05_構造解析/09_質点系解析.md#柱-ki線形時)
+[製品の算定条件](../../docs/theory/analysis/lumped-mass/story-stiffness.md#柱-ki線形時)

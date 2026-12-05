@@ -1,8 +1,7 @@
 //! 断面形状の寸法表記（[`SectionShape::dimension_label`]）。
 //!
 //! 断面リスト上で形状と各寸法を 1 つの文字列で示すための表記で、記号は
-//! ASCII のみを用いる。表記の一覧と各記号の意味は
-//! `docs/model_io/断面形状の表記.md` を参照。
+//! ASCII のみを用いる。
 
 use super::types::SectionShape;
 

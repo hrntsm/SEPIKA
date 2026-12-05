@@ -1,6 +1,6 @@
 # Ds・Qu採用条件の不足理由と合否保留（#872）
 
-2026-10-27。[Issue #872](https://github.com/hrntsm/SEPIKA/issues/872)と追加された[#882原典照合](RC耐震ルート_Issue882_原典照合.md)の適用条件を対象とする。製品仕様は[保有水平耐力](../../docs/calc_basis/07_二次設計/01_保有水平耐力の判定.md#dsとquを採用する状態の条件)を正とする。状態🔶。既存の数値評価と採用条件の確認を分離するVerificationであり、実験Validation・専門家サインオフ・法規ルート全体の適合確認ではない。
+2026-10-27。[Issue #872](https://github.com/hrntsm/SEPIKA/issues/872)と追加された[#882原典照合](RC耐震ルート_Issue882_原典照合.md)の適用条件を対象とする。製品仕様は[保有水平耐力](../../docs/design/seismic/horizontal-capacity/ds-qu.md)を正とする。状態🔶。既存の数値評価と採用条件の確認を分離するVerificationであり、実験Validation・専門家サインオフ・法規ルート全体の適合確認ではない。
 
 ## 根拠と確認できる情報
 

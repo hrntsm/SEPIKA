@@ -8,5 +8,5 @@ Status: accepted
 
 ## 関連文書
 
-- [現在の仕様（床荷重の分配）](../../docs/calc_basis/01_荷重/03_床荷重の分配.md)
-- [準備計算のモデル整合性チェック](../../docs/preparation/README.md#モデル整合性チェック)
+- [現在の仕様（床荷重の分配）](../../docs/theory/loads/floor-distribution/index.md)
+- [準備計算のモデル整合性チェック](../../docs/guide/preparation/details/diagnostics.md)

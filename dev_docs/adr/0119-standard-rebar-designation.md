@@ -22,4 +22,4 @@ OVIKA のプロジェクト保存では、標準呼び名を MessagePack の文�
 保存形式は初回リリース前の [ADR 0014](0014-schema-compatibility.md) に従いスキーマ版1とする。
 主筋・せん断補強筋の公称面積は復元力・ヒンジ判定・ファイバー断面にも伝播するため、解析契約と検定契約をともに更新する。
 
-関連: [Issue #1584](https://github.com/hrntsm/SEPIKA/issues/1584)、[配筋寸法と公称値](../../docs/calc_basis/06_一次設計/01_02_鉄筋の許容応力度.md#配筋寸法と公称値)。
+関連: [Issue #1584](https://github.com/hrntsm/SEPIKA/issues/1584)、[配筋寸法と公称値](../../docs/design/allowable/01_02_鉄筋の許容応力度.md#配筋寸法と公称値)。

@@ -25,15 +25,14 @@ pub fn check_at(root: &Path) -> anyhow::Result<Report> {
         root.display()
     );
     let docs_dir = root.join("docs");
-    let summary = docs_dir.join("SUMMARY.md");
     let mut report = Report::default();
 
     let mut files = Vec::new();
     collect_md_files(&docs_dir, &mut files)?;
-    files.sort_by(|a, b| (a != &summary, a).cmp(&(b != &summary, b)));
+    files.sort();
 
     for file in &files {
-        let is_summary = file == &summary;
+        let is_summary = file.file_name().is_some_and(|name| name == "SUMMARY.md");
         let text = std::fs::read_to_string(file)?;
         let rel = rel_display(root, file);
         let base = file.parent().unwrap_or(docs_dir.as_path());
@@ -404,17 +403,26 @@ mod tests {
     }
 
     #[test]
-    fn resolves_existing_impl_ref_in_summary() {
+    fn checks_links_and_impl_refs_in_each_books_summary() {
         let root = temp_root("summary_existing_impl");
-        let docs = root.join("docs");
         let impl_dir = root.join("crates").join("a");
-        std::fs::create_dir_all(&docs).unwrap();
         std::fs::create_dir_all(&impl_dir).unwrap();
-        std::fs::write(docs.join("SUMMARY.md"), "実装 `crates/a/b.rs`\n").unwrap();
         std::fs::write(impl_dir.join("b.rs"), "\n").unwrap();
 
+        for book in ["guide", "theory", "design"] {
+            let dir = root.join("docs").join(book);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("index.md"), "# Overview\n").unwrap();
+            std::fs::write(
+                dir.join("SUMMARY.md"),
+                "[Overview](index.md)\n実装 `crates/a/b.rs`\n",
+            )
+            .unwrap();
+        }
+
         let report = check_at(&root).unwrap();
-        assert_eq!(report.impl_refs, 1);
+        assert_eq!(report.summary_links, 3);
+        assert_eq!(report.impl_refs, 3);
         assert!(
             report.errors.is_empty(),
             "unexpected errors: {:?}",

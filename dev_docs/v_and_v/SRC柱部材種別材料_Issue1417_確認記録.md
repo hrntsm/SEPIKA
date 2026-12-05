@@ -1,6 +1,6 @@
 # SRC柱の部材種別に用いる内蔵鉄骨の材料（#1417）
 
-[Issue #953](https://github.com/hrntsm/SEPIKA/issues/953) の再現条件に対し、材種・板厚から基準強度を決める契約と、不足時の未評価理由を検証する。確認した原典、製品の採用範囲と候補計算の適用限界は [SRC 柱の種別](../../docs/calc_basis/07_二次設計/03_部材ランク.md#src-柱の種別) を参照。
+[Issue #953](https://github.com/hrntsm/SEPIKA/issues/953) の再現条件に対し、材種・板厚から基準強度を決める契約と、不足時の未評価理由を検証する。確認した原典、製品の採用範囲と候補計算の適用限界は [SRC 柱の種別](../../docs/design/seismic/03_部材ランク.md#src-柱の種別) を参照。
 
 JIS G 3136:2022 の箇条4 表1・注aは、SN400A・BおよびSN490Bの適用厚さを6～100 mm、SN400CおよびSN490Cを16～100 mmとし、圧延H形鋼の参照厚をフランジ厚とする。鋼板を組み立てた場合にも参照する厚さの条件が成立するよう、候補計算では両板にこれらの範囲を適用する。 [日本規格協会の規格情報](https://webdesk.jsa.or.jp/books/W11M0090/?bunsyo_id=JIS+G+3136%3A2022)・[日本鉄鋼連盟の改正原案 表1](https://www.jisf.or.jp/business/standard/jis/documents/docs_kouzai010_jis07G3136_20210728.pdf#page=6)・[鋼材メーカーの公表資料](https://www.nipponsteel.com/product/construction/handbook/pdf/3-3.pdf)
 

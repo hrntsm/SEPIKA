@@ -2,7 +2,7 @@
 
 2026-11-18。状態🔶。純引張の軸力釣合いと製品入口のVerificationを対象とし、全配筋・全軸力域・円形近似・二軸合成の一般的妥当性や実験Validationは確認していない。
 
-現在仕様は[RC柱の純引張](../../docs/calc_basis/06_一次設計/02_RC_断面検定.md#柱の純引張)、[二軸曲げの合成](../../docs/calc_basis/06_一次設計/02_RC_断面検定.md#柱の二軸曲げの合成)、[保存成果の契約](../../docs/model_io/01_プロジェクト形式_ovika.md#保存結果の計算契約と再実行)を正とする。
+現在仕様は[RC柱の純引張](../../docs/design/allowable/02_RC_断面検定.md#柱の純引張)、[二軸曲げの合成](../../docs/design/allowable/02_RC_断面検定.md#柱の二軸曲げの合成)、[保存成果の契約](../../docs/guide/files/formats/project/results.md)を正とする。
 
 ## 独立した期待値
 

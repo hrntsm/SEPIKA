@@ -16,4 +16,4 @@ Status: accepted
 
 ## 根拠
 
-[Issue #853](https://github.com/hrntsm/SEPIKA/issues/853)。製品の式と選択肢は[床荷重の分配](../../docs/calc_basis/01_荷重/03_床荷重の分配.md)、検証証拠は[Verification記録](../v_and_v/荷重責務と剛域切替_Issue853.md)を参照する。
+[Issue #853](https://github.com/hrntsm/SEPIKA/issues/853)。製品の式と選択肢は[床荷重の分配](../../docs/theory/loads/floor-distribution/index.md)、検証証拠は[Verification記録](../v_and_v/荷重責務と剛域切替_Issue853.md)を参照する。

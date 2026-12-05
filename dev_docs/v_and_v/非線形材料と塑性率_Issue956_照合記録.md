@@ -1,6 +1,6 @@
 # 非線形解析の塑性率・NewRC・コンクリート履歴則（Issue #956）
 
-確認日 2026-11-18。製品実装の確認基点は `81cbae55229d`。調査範囲は現行の増分解析と非線形立体時刻歴応答解析で使用する値・分岐。製品仕様は[プッシュオーバー解析](../../docs/calc_basis/05_構造解析/07_プッシュオーバー解析.md)、[一軸材料構成則](../../docs/nonlinear/01_一軸材料構成則.md)、[部材履歴則](../../docs/nonlinear/02_部材履歴則.md)を参照。[調査 #956](https://github.com/hrntsm/SEPIKA/issues/956)・[分離元 #697](https://github.com/hrntsm/SEPIKA/issues/697)・[外挿決定 #385](https://github.com/hrntsm/SEPIKA/issues/385)。
+確認日 2026-11-18。製品実装の確認基点は `81cbae55229d`。調査範囲は現行の増分解析と非線形立体時刻歴応答解析で使用する値・分岐。製品仕様は[プッシュオーバー解析](../../docs/theory/analysis/pushover/index.md)、[一軸材料構成則](../../docs/theory/nonlinear/01_一軸材料構成則.md)、[部材履歴則](../../docs/theory/nonlinear/02_部材履歴則.md)を参照。[調査 #956](https://github.com/hrntsm/SEPIKA/issues/956)・[分離元 #697](https://github.com/hrntsm/SEPIKA/issues/697)・[外挿決定 #385](https://github.com/hrntsm/SEPIKA/issues/385)。
 
 ## 製品で値が使われる経路
 

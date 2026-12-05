@@ -21,4 +21,4 @@
 | 準備計算・解析・自重 | [公開計算の回帰](../../crates/sepika-job/tests/shape_area.rs)。不一致で各入口が断面と理由を示して停止し、正常な形状算定と明示供給値の軸剛性と線自重は上表の独立期待値に一致 |
 | カタログ値 | [ブレースのカタログ回帰](../../crates/sepika-element/src/frame/truss.rs)の `catalog_properties_are_protected_but_brace_mass_follows_fillet_and_corner_r`。カタログの軸剛性用面積と材料領域による物理質量の双方を確認 |
 
-計算結果の適用条件が変わるため、解析契約を80、検定契約を75とした。結果の再利用条件は[保存結果の計算契約](../../docs/model_io/01_プロジェクト形式_ovika.md#保存結果の計算契約と再実行)を参照する。仕口パネル・接合部検定の単独入口の面積参照は [#1568](https://github.com/hrntsm/SEPIKA/issues/1568) で追跡する。
+計算結果の適用条件が変わるため、解析契約を80、検定契約を75とした。結果の再利用条件は[保存結果の計算契約](../../docs/guide/files/formats/project/results.md)を参照する。仕口パネル・接合部検定の単独入口の面積参照は [#1568](https://github.com/hrntsm/SEPIKA/issues/1568) で追跡する。

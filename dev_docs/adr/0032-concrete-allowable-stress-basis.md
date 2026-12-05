@@ -27,5 +27,5 @@ Status: accepted
 
 ## 関連
 
-- [材料の許容応力度](../../docs/calc_basis/06_一次設計/01_材料の許容応力度.md)
+- [材料の許容応力度](../../docs/design/allowable/01_材料の許容応力度.md)
 - Issue #334

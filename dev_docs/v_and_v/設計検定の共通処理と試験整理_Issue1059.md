@@ -29,13 +29,13 @@
 
 ## Rustdocと確認の限界
 
-終局RCせん断・靭性せん断・CFT軸耐力/N–Mの完全式や算定経緯は既存の[RC終局せん断](../../docs/calc_basis/08_部材終局耐力/02_RC_終局せん断.md)・[CFT柱終局耐力](../../docs/calc_basis/08_部材終局耐力/06_CFT_柱_終局耐力.md)に掲載済みである。Rustdocは単位・前提・戻り順・不正入力時挙動に絞り、圧縮側主筋面積acの対称仮定という誤記を訂正する。正本の式・制約は変更しない。strict Rustdocが検出した既存8行の単位の誤リンクは、単位文字列と契約文言を維持してinline codeへ修正した。
+終局RCせん断・靭性せん断・CFT軸耐力/N–Mの完全式や算定経緯は既存の[RC終局せん断](../../docs/design/ultimate/02_RC_終局せん断.md)・[CFT柱終局耐力](../../docs/calc_basis/08_部材終局耐力/06_CFT_柱_終局耐力.md)に掲載済みである。Rustdocは単位・前提・戻り順・不正入力時挙動に絞り、圧縮側主筋面積acの対称仮定という誤記を訂正する。正本の式・制約は変更しない。strict Rustdocが検出した既存8行の単位の誤リンクは、単位文字列と契約文言を維持してinline codeへ修正した。
 
 文書配置の同一項目alias008には、次の全対象も含む。完全式・内部How・整理経緯だけを除き、計算本体・試験の入力/assertは変更していない。
 
 | 対象 | 契約として保持する内容と既存の正本 |
 | --- | --- |
-| `steel/section.rs` の `steel_i_t`、`steel_lateral_buckling_i_af`、`steel_fb_h`、`steel_lateral_buckling_c`、`end_moment_ratio_m2_m1`、`steel_c_factor`、`steel_fb_h_asd2019`、`steel_p_lambda_b`、`steel_warping_constant`、`steel_h_z_with_loss`、`resolve_lb` | 単位・戻り順・shape選択・C直接入力優先・C/pλb既定・端部比符号・横座屈長さ入力優先/位置区間・端部欠損適用。式と制約は[鋼構造の正本](../../docs/calc_basis/06_一次設計/03_鋼構造_断面検定.md#許容曲げ応力度と横座屈)、GUI非提供1973式は[GUI改善Issueの計算資料](https://github.com/hrntsm/SEPIKA/issues/1166)へ集約 |
+| `steel/section.rs` の `steel_i_t`、`steel_lateral_buckling_i_af`、`steel_fb_h`、`steel_lateral_buckling_c`、`end_moment_ratio_m2_m1`、`steel_c_factor`、`steel_fb_h_asd2019`、`steel_p_lambda_b`、`steel_warping_constant`、`steel_h_z_with_loss`、`resolve_lb` | 単位・戻り順・shape選択・C直接入力優先・C/pλb既定・端部比符号・横座屈長さ入力優先/位置区間・端部欠損適用。式と制約は[鋼構造の正本](../../docs/design/allowable/03_鋼構造_断面検定.md#許容曲げ応力度と横座屈)、GUI非提供1973式は[GUI改善Issueの計算資料](https://github.com/hrntsm/SEPIKA/issues/1166)へ集約 |
 | `quantity/mod.rs` の出力単位・数量用単位重量、矩形/円形配筋helper、壁内法寸法、壁版数量と `quantity/tests.rs` の壁版2試験Rustdoc | 出力単位、固定荷重と数量の単位重量の用途区別、対象・寸法単位・配筋未入力時不変更・内法戻り順/対象外・壁区分/断面符号/鉄筋未算定状態。[数量正本](https://github.com/hrntsm/SEPIKA/blob/46ea44bf8d5a45357837f1bca7eb3df3a4812332/docs/calc_basis/10_数量積算/01_数量積算の算定式.md)の既存式・全本数/周長・未算定制約を保持 |
 
 bj試験は中央取付き有効幅minのVerificationであり、許容式全体のValidationではない。κA/fs/Qdjの規準本文未照合・設計採用保留、RCせん断のkst代表式全域採用と円形換算の安全性未確認、CFT長方形準用等の制約を維持する。原典照合や新たな安全側判定は行わない。半径None/明示0、Add/Edit/SetRadius/Catalogの拒否と原子性を検証する対象外試験は変更していない。

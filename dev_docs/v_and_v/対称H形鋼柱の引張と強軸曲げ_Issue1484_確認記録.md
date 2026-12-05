@@ -1,6 +1,6 @@
 # 対称H形鋼柱の引張と強軸曲げの確認（#1484）
 
-[Issue #1484](https://github.com/hrntsm/SEPIKA/issues/1484) の対象である、無欠損の対称H形鋼柱の引張・強軸曲げを照合した。現在の適用条件と算定式は[製品文書](../../docs/calc_basis/06_一次設計/03_05_鋼柱_ブレースの軸力_曲げ検定.md#対称h形鋼柱の引張と強軸曲げ)を参照する。
+[Issue #1484](https://github.com/hrntsm/SEPIKA/issues/1484) の対象である、無欠損の対称H形鋼柱の引張・強軸曲げを照合した。現在の適用条件と算定式は[製品文書](../../docs/design/allowable/steel-column-brace/tension.md)を参照する。
 
 ## 原典との照合
 

@@ -8,6 +8,6 @@ Status: accepted
 
 ## 関連文書
 
-- [現在の仕様](../../docs/calc_basis/01_荷重/06_自重の長期応力解析への接続.md#解析要素にならない壁版の自重)
-- [利用者向け計算根拠](../../docs/calc_basis/01_荷重/09_壁の断面と自重.md#スリットを指定する辺の指し方)
-- [準備計算の診断](../../docs/preparation/README.md)
+- [現在の仕様](../../docs/theory/loads/dead-load/wall.md)
+- [利用者向け計算根拠](../../docs/theory/loads/09_壁の断面と自重.md#スリットを指定する辺の指し方)
+- [準備計算の診断](../../docs/guide/preparation/index.md)
