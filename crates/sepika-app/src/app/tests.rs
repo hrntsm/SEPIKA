@@ -4571,11 +4571,11 @@ fn test_floor_design_checks_secondary_member_beam_high_density_steel() {
     assert!(jr.m_max > 0.0);
 
     for (name, thickness_mm, fy, expected_f) in [
-        ("SS400", 40.0, Some(235.0), 235.0),
-        ("SS400", 40.001, Some(235.0), 215.0),
-        ("SS400", 50.0, Some(235.0), 215.0),
-        ("SS400", 50.0, None, 215.0),
-        ("直接入力鋼材", 50.0, Some(310.0), 310.0),
+        ("SS400", 40.0, Some(235.0), Some(235.0)),
+        ("SS400", 40.001, Some(235.0), Some(215.0)),
+        ("SS400", 50.0, Some(235.0), Some(215.0)),
+        ("SS400", 50.0, None, Some(215.0)),
+        ("直接入力鋼材", 50.0, Some(310.0), None),
     ] {
         let mut check_app = App::default();
         check_app.core.model = app.core.model.clone();
@@ -4612,15 +4612,25 @@ fn test_floor_design_checks_secondary_member_beam_high_density_steel() {
         steel.name = name.into();
         steel.fy = fy;
         check_app.run_design_check();
-        assert!(
-            check_app.core.scoped.last_error.is_none(),
-            "{name}: {:?}",
-            check_app.core.scoped.last_error
-        );
         let checked = &check_app.current_design_results().unwrap().beam_checks[0].2;
-        assert!(checked.unchecked, "接合条件未設定でも曲げ結果を保持");
-        assert!((checked.sigma_allow - expected_f / 1.5).abs() < 1e-10);
-        assert!((checked.bending_ratio - checked.sigma / (expected_f / 1.5)).abs() < 1e-10);
+        assert!(checked.unchecked);
+        if let Some(expected_f) = expected_f {
+            assert!(check_app.core.scoped.last_error.is_none());
+            assert!((checked.sigma_allow - expected_f / 1.5).abs() < 1e-10);
+            assert!((checked.bending_ratio - checked.sigma / (expected_f / 1.5)).abs() < 1e-10);
+        } else {
+            let error = check_app
+                .core
+                .scoped
+                .last_error
+                .as_deref()
+                .unwrap_or_default();
+            assert!(
+                error.contains(name) && error.contains("検定未算定"),
+                "{error}"
+            );
+            assert!(checked.sigma_allow <= 0.0);
+        }
     }
 
     let material = sepika_core::ids::MaterialId(app.core.model.materials.len() as u32);

@@ -944,7 +944,7 @@ mod tests {
         let manual = crate::springs::panel::PanelZone::new(&data, &model);
         assert_eq!(manual.db[0], 580.0);
         assert_eq!(manual.ve[0], 2_857_660.0);
-        assert!((manual.k_panel[0] - 225_315_500_000.0).abs() < 1.0);
+        assert!((manual.k_panel[0] - 225_755_140_000.0).abs() < 1.0);
         model.sections[0].shape = Some(SectionShape::SteelPipe {
             outer_dia: 600.0,
             thick: 20.0,

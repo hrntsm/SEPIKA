@@ -114,7 +114,7 @@ fn constructed_cantilever_matches_independent_bending_plus_shear_in_both_directi
             let app = cantilever(section, load_n);
             let delta_mm = app.current_static().unwrap().disp[1][global_direction];
             let expected_mm = 100_000.0 * 1000.0_f64.powi(3) / (3.0 * 205_000.0 * i_mm4)
-                + 100_000.0 * 1000.0 / ((205_000.0 / 2.6) * as_mm2);
+                + 100_000.0 * 1000.0 / (79_000.0 * as_mm2);
             assert!(
                 (delta_mm / expected_mm - 1.0).abs() < 1e-8,
                 "{delta_mm} / {expected_mm}"
@@ -146,7 +146,7 @@ fn constructed_cantilever_keeps_supplied_stiffness_area() {
     let app = cantilever(section, [0.0, 0.0, 100_000.0, 0.0, 0.0, 0.0]);
     let delta_mm = app.current_static().unwrap().disp[1][2];
     let expected_mm = 100_000.0 * 1000.0_f64.powi(3) / (3.0 * 205_000.0 * 229648682.66666666)
-        + 100_000.0 * 1000.0 / ((205_000.0 / 2.6) * 1600.0);
+        + 100_000.0 * 1000.0 / (79_000.0 * 1600.0);
     assert!((delta_mm / expected_mm - 1.0).abs() < 1e-8);
     assert_eq!(app.core.model.sections[0].as_z, 1600.0);
 }

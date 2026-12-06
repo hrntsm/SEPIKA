@@ -80,7 +80,7 @@ pub fn concrete_young_modulus(fc: f64, gamma_kn_m3: Option<f64>) -> f64 {
 
 /// コンクリートの付着許容応力度 fa [N/mm²]（異形鉄筋のみ）。
 ///
-/// 長期は上端筋・その他で 2 分岐、短期は長期の 1.5 倍。
+/// 表6.3のかぶり低減前の値。普通コンクリートの設計基準強度は18〜60 N/mm²。
 pub fn concrete_allowable_bond(fc: f64, top_bar: bool, long_term: bool) -> f64 {
     concrete_allowable_bond_for_rebar(fc, top_bar, long_term, true)
 }
@@ -91,7 +91,6 @@ pub(crate) fn concrete_allowable_bond_for_rebar(
     long_term: bool,
     deformed: bool,
 ) -> f64 {
-    let fc = fc.min(36.0);
     let long = if top_bar {
         if deformed {
             (fc / 15.0).min(0.9 + 2.0 / 75.0 * fc)

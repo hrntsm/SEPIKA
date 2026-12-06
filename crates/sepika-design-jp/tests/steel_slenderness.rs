@@ -14,13 +14,14 @@ fn section() -> Section {
         width: 200.0,
         material: Some(MaterialId(0)),
         frame_use: Some(FrameSectionUse::Girder),
+        thickness: Some(20.0),
         ..Section::zero(SectionId(0), "直接性能".into())
     }
 }
 fn material() -> Material {
     Material {
         id: MaterialId(0),
-        name: "直接鋼材".into(),
+        name: "SS400".into(),
         category: MaterialCategory::Steel,
         young: 205000.0,
         poisson: 0.3,

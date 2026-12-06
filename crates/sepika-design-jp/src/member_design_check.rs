@@ -42,8 +42,8 @@ use crate::design_position::{
     is_near_design_position, nominal_design_positions, normal_design_positions,
 };
 use crate::{
-    beam_has_slab, girder_deflection, BondMethod, CheckOutcome, CheckResult, DesignCtx, LoadTerm,
-    MemberForcesAt, MemberKind, QdMethod, SeismicQd,
+    beam_has_slab, girder_deflection, CheckOutcome, CheckResult, DesignCtx, LoadTerm,
+    MemberForcesAt, MemberKind, QdMethod, SeismicQd, SteelCompressionMethod,
 };
 
 fn with_qd1_column_faces(
@@ -128,10 +128,10 @@ pub struct MemberDesignCheckOptions<'a> {
         Option<&'a HashMap<ElemId, RcColumnDuctilityApplicability>>,
     /// RC短期せん断を損傷制御で検定する場合はtrue。断面力には長期・水平荷重を同じ位置で合算して渡す。
     pub rc_damage_control: bool,
-    /// RC 梁付着検定の方式（既定は 1999）。
-    pub bond_method: BondMethod,
     /// 地震時短期 QD の決定方法。
     pub qd_method: QdMethod,
+    /// 鋼部材の許容圧縮応力度の算定方式。
+    pub steel_compression_method: SteelCompressionMethod,
     /// 呼出側が解析対象の組合せ・部材・局所加力の向きとの一致を確認する。
     /// Some は当該組合せのルート2-1検定を指定し、該当部材の入力がなければ未算定とする。
     /// 地震時短期QD用の長期（DL+LL等）内力。NoneならQDを用いない。
@@ -199,11 +199,13 @@ impl MemberDesignCheckReport {
             }
             match outcome {
                 CheckOutcome::Checked(result) => {
+                    let steel_tube = result.basis.starts_with(circular_tube::DIAMETER_THICKNESS_BASIS);
                     let components: Vec<_> = result
                         .components
                         .iter()
                         .filter(|component| {
                             crate::rc::ProvisionCheck::is_load_independent_failure(component)
+                                || (steel_tube && component.ratio > 1.0)
                         })
                         .cloned()
                         .collect();
@@ -212,7 +214,11 @@ impl MemberDesignCheckReport {
                             *elem,
                             *pos,
                             CheckOutcome::Checked(CheckResult {
-                                basis: "RC部材の構造規定".into(),
+                                basis: if steel_tube {
+                                    result.basis.clone()
+                                } else {
+                                    "RC部材の構造規定".into()
+                                },
                                 detail: String::new(),
                                 components,
                             }),
@@ -425,6 +431,9 @@ pub fn validate_model_steel_inputs(model: &Model) -> Result<(), String> {
         }
         let sec =
             sec.ok_or_else(|| format!("部材 {}: 断面が未割当または参照先が不明です", elem.id.0))?;
+        if mat.and_then(|mat| sepika_core::material_grade::steel_design_scope_issue(sec, mat)).is_some() {
+            continue;
+        }
         crate::material_strength::section_steel_f(sec, mat)
             .map_err(|reason| format!("部材 {}: {reason}", elem.id.0))?;
     }
@@ -738,6 +747,15 @@ fn run_member_design_checks_impl(
         let mat = model.element_material(elem);
         let structure = structure_kind_of(sec, mat.map(|material| material.category));
         let kind = MemberKind::try_of_element(elem, model);
+        if let Some(reason) = sec.zip(mat).and_then(|(sec, mat)| {
+            (structure == StructureKind::S)
+                .then(|| sepika_core::material_grade::steel_design_scope_issue(sec, mat))
+                .flatten()
+        }) {
+            unavailable_frame_ids.insert(elem.id);
+            member_checks.push((elem.id, 0.5, CheckOutcome::Skipped { reason }));
+            continue;
+        }
         if let Some(outcome) = sec
             .filter(|_| structure == StructureKind::S)
             .filter(|_| kind.is_ok())
@@ -1208,6 +1226,7 @@ fn run_member_design_checks_impl(
             shear_rebar_material: shear_rebar_material.cloned(),
             term: options.term,
             kind,
+            steel_compression_method: options.steel_compression_method,
             length,
             node_span_mm: (structure == StructureKind::S)
                 .then(|| crate::steel::frame_node_span_mm(model, elem)),
@@ -1224,6 +1243,14 @@ fn run_member_design_checks_impl(
             shear_span,
             rc_beam_short_shear,
             rc_beam_long_shear,
+            rc_beam_bond: is_rc_beam.then(|| {
+                let loads = if force_rows.get(elem_id) != Some(&1) {
+                    Err("同じ部材の一意の解析断面力がありません")
+                } else {
+                    steel_column_loads.as_ref().map_err(|&reason| reason)
+                };
+                crate::rc::bond::recover(model, elem, loads, recorded_mf)
+            }),
             rc_beam_allows_long_shear_cracking: is_rc_beam
                 && model.rc_beam_allows_long_shear_cracking(*elem_id),
             rc_beam_missing_seismic_gravity: is_rc_beam
@@ -1231,7 +1258,6 @@ fn run_member_design_checks_impl(
                 && mf_long.is_none(),
             shear_span_y,
             rc_damage_control: options.rc_damage_control,
-            bond_method: options.bond_method,
             end_moments_z,
             mid_moment_z,
             steel_beam_moment_diagram: crate::steel::SteelBeamMomentDiagram::Unverified,
@@ -1611,7 +1637,10 @@ fn run_member_design_checks_impl(
                         *elem_id,
                         pos,
                         CheckOutcome::Skipped {
-                            reason: reason.into(),
+                            reason: ctx.rc_beam_bond.as_ref().map_or_else(
+                                || reason.into(),
+                                |span| format!("{reason}{}", span.outside_detail()),
+                            ),
                         },
                     )),
                 }

@@ -2375,7 +2375,7 @@ fn steel_hinge_model(name: &str, fy: f64, strength_factor: Option<f64>) -> Model
             as_z: 0.0,
             floor: None,
             panel_thickness: None,
-            thickness: None,
+            thickness: Some(50.0),
             shape: None,
             material: Some(MaterialId(0)),
             rebar_material: None,
@@ -2399,68 +2399,33 @@ fn steel_hinge_model(name: &str, fy: f64, strength_factor: Option<f64>) -> Model
     }
 }
 
-/// 鋼材文脈: 材料強度係数の解決順序（直接入力 > 既知グレード名 > 1.0）を
-/// `compute_hinge_thresholds` の My で確認する。既知の鋼材グレード名
-/// （SS400=1.1倍、SA440=590N級で1.05倍）は未知名称の材料に対する比が係数と
-/// 一致し、直接入力の `Material::strength_factor` は名称からグレードを解決
-/// できない材料でも最優先で使われる。
 #[test]
-fn test_compute_hinge_thresholds_steel_strength_factor_resolution() {
-    let my_of = |name: &str, fy: f64, factor: Option<f64>| {
-        compute_hinge_thresholds(&steel_hinge_model(name, fy, factor))[0].my
-    };
-
-    let my_unknown = my_of("未知鋼材", 235.0, None);
-    let my_ss400 = my_of("SS400", 235.0, None);
-    assert!(
-        (my_ss400 / my_unknown - 1.1).abs() < 1e-9,
-        "SS400（既知グレード）は未知名称の1.1倍のはず: {my_ss400}/{my_unknown}"
-    );
-
-    let my_unknown2 = my_of("未知鋼材2", 440.0, None);
-    let my_sa440 = my_of("SA440", 440.0, None);
-    assert!(
-        (my_sa440 / my_unknown2 - 1.05).abs() < 1e-9,
-        "SA440（590N級）は未知名称の1.05倍のはず: {my_sa440}/{my_unknown2}"
-    );
-
-    let my_default = my_of("カスタム材料", 235.0, None);
-    let my_scaled = my_of("カスタム材料", 235.0, Some(1.25));
-    assert!(
-        (my_scaled / my_default - 1.25).abs() < 1e-9,
-        "直接入力係数1.25が最優先で使われるはず: {my_scaled}/{my_default}"
-    );
-}
-
-#[test]
-fn steel_grade_recognition_agrees_in_factory_and_hinge_consumers() {
+fn steel_material_strength_agrees_in_spring_and_hinge_consumers() {
     use sepika_element::factory::{build_hinge_view, StrengthBasis};
-    for (name, automatic_fy) in [
-        ("未知鋼材", 200.0),
-        ("SN400-custom", 200.0),
-        ("SM400YA", 200.0),
-        ("sn400b", 200.0),
-        ("SN400B", 220.0),
-        (" \tSN400B\n ", 220.0),
-        ("SA440", 210.0),
-        (" SA440 ", 210.0),
-        ("TMCP440", 210.0),
-        (" TMCP440 ", 210.0),
+    for (name, design_strength_mpa) in [
+        ("未知鋼材", None),
+        ("SN400-custom", None),
+        ("SM400YA", None),
+        ("sn400b", None),
+        ("SS400", Some(236.5)),
+        (" \tSN400B\n ", Some(236.5)),
+        (" SA440 ", Some(462.0)),
+        (" TMCP440 ", Some(462.0)),
     ] {
-        for (factor, expected_fy) in [(None, automatic_fy), (Some(1.07), 214.0)] {
+        for factor in [None, Some(1.07)] {
             let mut model = steel_hinge_model(name, 200.0, factor);
             model.elements[0].kind = ElementKind::Beam;
             model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
             model.sections[0].iy = 5_000_000.0;
             model.sections[0].iz = 5_000_000.0;
-            let expected_moment = expected_fy * 100_000.0;
+            let expected_moment = design_strength_mpa.map(|fy| fy * 100_000.0);
             let hinge = &compute_hinge_thresholds(&model)[0];
             assert!(
-                (hinge.my - expected_moment).abs() < 1e-7,
+                (hinge.my - expected_moment.unwrap_or(0.0)).abs() < 1e-7,
                 "{name:?} {factor:?}"
             );
             for (basis, moment) in [
-                (StrengthBasis::Nominal, 20_000_000.0),
+                (StrengthBasis::Nominal, Some(20_000_000.0)),
                 (StrengthBasis::MaterialStrength, expected_moment),
             ] {
                 let view = build_hinge_view(
@@ -2473,11 +2438,16 @@ fn steel_grade_recognition_agrees_in_factory_and_hinge_consumers() {
                     8,
                 )
                 .unwrap();
-                let points = view.backbone.unwrap();
-                assert!(
-                    (points[1][1] - moment).abs() < 1e-7,
-                    "factory {name:?} {factor:?} {basis:?}"
-                );
+                if let Some(moment) = moment {
+                    let points = view.backbone.unwrap();
+                    assert!(
+                        (points[1][1] - moment).abs() < 1e-7,
+                        "factory {name:?} {factor:?} {basis:?}"
+                    );
+                } else {
+                    assert!(view.backbone.is_none());
+                    assert!(view.unavailability_reason.unwrap().contains("対応リスト"));
+                }
             }
             assert_eq!(model.materials[0].fy, Some(200.0));
         }
@@ -3839,7 +3809,7 @@ fn low_yield_strength_with_positive_hardening_reaches_target_in_equilibrium() {
     let post_yield_stiffness =
         (last.base_shear - previous.base_shear) / (last.roof_disp - previous.roof_disp);
     // 1/k=L³/(3EI)+L/(GA_s)+L²Lp(1/(0.01EI_f)−1/(EI_f))、Lp=50、I_f=8.3125e6。
-    let expected = 1.0 / (1.0 / 31.835058008936937 + 3000.0 / ((205000.0 / 2.6) * (10000.0 / 1.2)));
+    let expected = 1.0 / (1.0 / 31.835058008936937 + 3000.0 / (79_000.0 * (10000.0 / 1.2)));
     assert!((post_yield_stiffness - expected).abs() < 1.0e-5);
 }
 

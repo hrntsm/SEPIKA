@@ -32,6 +32,7 @@ pub(crate) enum SlabBending {
 pub(crate) struct BeamBendingStation {
     pub seismic: Option<bool>,
     pub slab: SlabBending,
+    pub bond_slabs: Result<[[f64; 2]; 2], &'static str>,
 }
 
 /// 指定断面ごとの床板圧縮域と、短期地震時の梁端の適用条件。
@@ -332,6 +333,48 @@ fn resolve_flange(
     }
 }
 
+fn physical_slabs(
+    strips: &[Vec<RcBeamSlabStrip>; 2],
+    position: f64,
+) -> Result<[[f64; 2]; 2], &'static str> {
+    let at_cut = |xi: f64, from_i: bool| {
+        let mut sides = [[0.0; 2]; 2];
+        for (strips, side) in strips.iter().rev().zip(&mut sides) {
+            let mut matches = strips.iter().filter(|strip| {
+                let [lo, hi] = strip.span;
+                if from_i {
+                    lo + POSITION_TOL < xi && xi <= hi + POSITION_TOL
+                } else {
+                    lo - POSITION_TOL <= xi && xi < hi - POSITION_TOL
+                }
+            });
+            if let Some(strip) = matches.next() {
+                if matches.next().is_some() {
+                    return Err("同じ側の床板が重複し、実かぶりを求められません");
+                }
+                *side = [strip.physical_width_mm, strip.thickness_mm];
+            }
+        }
+        Ok(sides)
+    };
+    if position <= POSITION_TOL {
+        return at_cut(position, false);
+    }
+    let before = at_cut(position, true)?;
+    if 1.0 - position > POSITION_TOL {
+        let after = at_cut(position, false)?;
+        if !before
+            .into_iter()
+            .flatten()
+            .zip(after.into_iter().flatten())
+            .all(|(before, after)| (before - after).abs() <= DISTANCE_TOL_MM)
+        {
+            return Err("指定断面の前後で床板の外周が異なり、実かぶりを確認できません");
+        }
+    }
+    Ok(before)
+}
+
 pub(crate) fn resolve(
     model: &Model,
     adjacency: &NodeAdjacency,
@@ -371,11 +414,17 @@ pub(crate) fn resolve(
         })
         .map(|p| p.actual_ends[0][2] + d / 2.0);
     let span = width_span(model, adjacency, elem);
+    let slab_unverified = || {
+        (
+            SlabBending::Unverified,
+            Err("床板の取付き・一体性を確認できません"),
+        )
+    };
     let at = |position| {
         let mut attached = false;
         for &(range, assignment) in &assignments {
             if assignment != PlateAssignment::NoPlate && range.iter().any(|xi| !xi.is_finite()) {
-                return SlabBending::Unverified;
+                return slab_unverified();
             }
             if !contains_position(range, position) {
                 continue;
@@ -383,11 +432,11 @@ pub(crate) fn resolve(
             if assignment != PlateAssignment::NoPlate
                 && range.iter().any(|xi| !(0.0..=1.0).contains(xi))
             {
-                return SlabBending::Unverified;
+                return slab_unverified();
             }
             match assignment {
                 PlateAssignment::NoPlate => continue,
-                PlateAssignment::Unset => return SlabBending::Unverified,
+                PlateAssignment::Unset => return slab_unverified(),
                 PlateAssignment::Plate(id) => {
                     let matches_top = attachment_top_mm.zip(slab_top_mm(model, id)).is_some_and(
                         |(beam_top_mm, slab_top_mm)| {
@@ -395,7 +444,7 @@ pub(crate) fn resolve(
                         },
                     );
                     if !matches_top {
-                        return SlabBending::Unverified;
+                        return slab_unverified();
                     }
                     attached = true;
                 }
@@ -403,45 +452,39 @@ pub(crate) fn resolve(
         }
         if !attached {
             return if assignments.is_empty() {
-                SlabBending::Unverified
+                slab_unverified()
             } else {
-                SlabBending::Absent
+                (SlabBending::Absent, Ok([[0.0; 2]; 2]))
             };
         }
         let Ok(strips) = rc_beam_slab_strips_at(model, elem, *b, *d, position) else {
-            return SlabBending::Incomplete(
-                "T形梁を構成する床板の取付区間・実厚・幅を確定できません",
+            return (
+                SlabBending::Incomplete("T形梁を構成する床板の取付区間・実厚・幅を確定できません"),
+                Err("床板の取付区間・実厚・幅を確定できません"),
             );
         };
-        let Some(span) = span else {
-            return SlabBending::Incomplete("T形梁の有効幅を定める支持条件を確認できません");
-        };
-        resolve_flange(model, beam_material, &strips, span, position)
-            .unwrap_or_else(SlabBending::Incomplete)
+        let flange = span
+            .ok_or("T形梁の有効幅を定める支持条件を確認できません")
+            .and_then(|span| resolve_flange(model, beam_material, &strips, span, position))
+            .unwrap_or_else(SlabBending::Incomplete);
+        (flange, physical_slabs(&strips, position))
+    };
+    let station = |position, seismic| {
+        let (slab, bond_slabs) = at(position);
+        (
+            position,
+            BeamBendingStation {
+                seismic,
+                slab,
+                bond_slabs,
+            },
+        )
     };
     Some(RcBeamBending {
         stations: [
-            (
-                ends[0],
-                BeamBendingStation {
-                    seismic,
-                    slab: at(ends[0]),
-                },
-            ),
-            (
-                ends[1],
-                BeamBendingStation {
-                    seismic,
-                    slab: at(ends[1]),
-                },
-            ),
-            (
-                0.5,
-                BeamBendingStation {
-                    seismic: Some(false),
-                    slab: at(0.5),
-                },
-            ),
+            station(ends[0], seismic),
+            station(ends[1], seismic),
+            station(0.5, Some(false)),
         ],
     })
 }

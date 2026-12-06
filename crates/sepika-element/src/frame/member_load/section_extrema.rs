@@ -14,6 +14,12 @@ pub struct FrameForceProfile {
     pub intervals: Vec<FrameForceInterval>,
 }
 
+/// 各断面力の最小・最大と、それを生じる実材軸i端からの距離 [mm]。
+pub struct FrameForceExtrema {
+    pub values: [[f64; 2]; 6],
+    pub positions_mm: [[f64; 2]; 6],
+}
+
 /// 指定範囲の内側だけで断面力を回復できない理由。
 #[derive(Debug)]
 pub enum InnerSectionForceError {
@@ -175,7 +181,20 @@ impl LoadedFrameSection {
         length_mm: f64,
     ) -> Result<[[f64; 2]; 6], String> {
         let (profile, starts) = self.section_force_profile_mm(positions_mm, length_mm)?;
-        self.section_force_ranges(&profile, &starts, true)
+        self.section_force_extrema(&profile, &starts, true, None)
+            .map(|extrema| extrema.values)
+    }
+
+    /// 実材軸i端からの距離で指定した区間内の極値と位置。成分順はN, Qy, Qz, Mx, My, Mz。
+    /// 強軸曲げが同値となる極値では、指定した条件を満たす位置を優先する。
+    pub fn section_force_extrema_mm(
+        &self,
+        positions_mm: [f64; 2],
+        length_mm: f64,
+        prefer_mz_position: impl Fn(f64) -> bool,
+    ) -> Result<FrameForceExtrema, String> {
+        let (profile, starts) = self.section_force_profile_mm(positions_mm, length_mm)?;
+        self.section_force_extrema(&profile, &starts, true, Some(&prefer_mz_position))
     }
 
     /// 実材軸上の指定区間 [mm] の断面力を返す。境界は内側のみ、内部集中荷重点は両側を含む。
@@ -222,26 +241,44 @@ impl LoadedFrameSection {
         let (profile, starts) = self
             .section_force_profile_mm(positions_mm, length_mm)
             .map_err(InnerSectionForceError::Unavailable)?;
-        let ranges = self
-            .section_force_ranges(&profile, &starts, false)
+        let extrema = self
+            .section_force_extrema(&profile, &starts, false, None)
             .map_err(InnerSectionForceError::Unavailable)?;
-        Ok((profile, ranges))
+        Ok((profile, extrema.values))
     }
 
-    fn section_force_ranges(
+    fn section_force_extrema(
         &self,
         profile: &FrameForceProfile,
         starts: &[[f64; 6]],
         include_outer_faces: bool,
-    ) -> Result<[[f64; 2]; 6], String> {
+        prefer_mz_position: Option<&dyn Fn(f64) -> bool>,
+    ) -> Result<FrameForceExtrema, String> {
         let mut ranges = [[f64::INFINITY, f64::NEG_INFINITY]; 6];
-        let mut include = |values: [f64; 6]| {
+        let mut positions_mm = [[0.0; 2]; 6];
+        let mut include = |x_mm, values: [f64; 6]| {
             if !values.into_iter().all(f64::is_finite) {
                 return Err("区間内の断面力が非有限です".to_owned());
             }
-            for ([min, max], value) in ranges.iter_mut().zip(values) {
-                *min = min.min(value);
-                *max = max.max(value);
+            for (axis, (([min, max], [min_at, max_at]), value)) in ranges
+                .iter_mut()
+                .zip(&mut positions_mm)
+                .zip(values)
+                .enumerate()
+            {
+                let preferred = |previous| {
+                    axis == 5
+                        && prefer_mz_position
+                            .is_some_and(|prefer| prefer(x_mm) && !prefer(previous))
+                };
+                if value < *min || value == *min && preferred(*min_at) {
+                    *min = value;
+                    *min_at = x_mm;
+                }
+                if value > *max || value == *max && preferred(*max_at) {
+                    *max = value;
+                    *max_at = x_mm;
+                }
             }
             Ok(())
         };
@@ -249,24 +286,37 @@ impl LoadedFrameSection {
             let lo = profile.intervals.first().unwrap().range_mm[0];
             let hi = profile.intervals.last().unwrap().range_mm[1];
             if lo > 0.0 && self.has_point_load_at(lo) {
-                include(self.at_mm(lo)?)?;
+                include(lo, self.at_mm(lo)?)?;
             }
             if hi < self.map.length_mm() && self.has_point_load_at(hi) {
-                include(self.forces_at_mm(hi, true))?;
+                include(hi, self.forces_at_mm(hi, true))?;
             }
         }
         for (interval, start) in profile.intervals.iter().zip(starts) {
             let [a, b] = interval.range_mm;
             let width_mm = b - a;
-            include(*start)?;
-            include(self.at_mm(b)?)?;
+            include(a, *start)?;
+            include(b, self.at_mm(b)?)?;
+            if start[5] != 0.0 && interval.coefficients_n[1] == [0.0; 3] {
+                if let Some(prefer) = prefer_mz_position {
+                    let x_mm = (0.25_f64).mul_add(width_mm, a);
+                    let other_mm = (0.75_f64).mul_add(width_mm, a);
+                    for x_mm in [x_mm, other_mm]
+                        .into_iter()
+                        .filter(|&x_mm| a < x_mm && x_mm < b && prefer(x_mm))
+                        .take(1)
+                    {
+                        include(x_mm, self.at_mm(x_mm)?)?;
+                    }
+                }
+            }
             for (axis, [constant, linear, quadratic]) in
                 interval.coefficients_n.into_iter().enumerate()
             {
                 let mut include_at = |t: f64| {
                     let x_mm = t.mul_add(width_mm, a);
                     if 0.0 < t && t < 1.0 && a < x_mm && x_mm < b {
-                        include(self.at_mm(x_mm)?)?;
+                        include(x_mm, self.at_mm(x_mm)?)?;
                     }
                     Ok::<_, String>(())
                 };
@@ -295,7 +345,10 @@ impl LoadedFrameSection {
                 }
             }
         }
-        Ok(ranges)
+        Ok(FrameForceExtrema {
+            values: ranges,
+            positions_mm,
+        })
     }
 }
 
@@ -321,6 +374,26 @@ mod tests {
         let mut nodal = [0.0; 12];
         nodal[1] = qy_i_n;
         LoadedFrameSection::new(map, nodal)
+    }
+
+    #[test]
+    fn strong_moment_extrema_can_represent_an_outside_station_on_a_constant_span() {
+        let length_mm = 1_000.0;
+        let frame =
+            LocalFrame::from_nodes([0.0; 3], [length_mm, 0.0, 0.0], [0.0, 1.0, 0.0]).unwrap();
+        let map = FrameDeadLoadMap::new(&[], &frame, length_mm, 0.0, 0.0).unwrap();
+        let mut nodal = [0.0; 12];
+        nodal[5] = 1e6;
+        nodal[11] = -1e6;
+        let section = LoadedFrameSection::new(map, nodal);
+        let result = section
+            .section_force_extrema_mm([0.0, length_mm], length_mm, |x_mm| {
+                ![0.0, 500.0, 1000.0].contains(&x_mm)
+            })
+            .unwrap();
+        assert_eq!(result.values[5][0].abs(), 1e6);
+        assert_eq!(result.values[5][0], result.values[5][1]);
+        assert_eq!(result.positions_mm[5], [250.0; 2]);
     }
 
     #[test]

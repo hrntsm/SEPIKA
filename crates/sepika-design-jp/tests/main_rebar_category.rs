@@ -17,7 +17,7 @@ use sepika_design_jp::ultimate::{
     collect_rc_ultimate_checks, MemberDemand, StaticBeamHingeMechanism, UltimateShearOptions,
 };
 use sepika_design_jp::{
-    run_member_design_checks, BondMethod, CheckComponent, CheckKind, CheckOutcome, LoadTerm,
+    run_member_design_checks, CheckComponent, CheckKind, CheckOutcome, LoadTerm,
     MemberDesignCheckOptions, QdMethod,
 };
 use sepika_element::frame::beam::MemberForces;
@@ -279,37 +279,31 @@ fn rc_allowable_usd590_beam_bond_requires_an_independently_known_bar_shape() {
         };
         rebar.main_dia = size;
         for term in [LoadTerm::Long, LoadTerm::Short] {
-            for bond_method in [BondMethod::Rc1991, BondMethod::Rc1999] {
-                let options = MemberDesignCheckOptions {
-                    term,
-                    bond_method,
-                    ..Default::default()
-                };
-                let bond = |model: &Model| {
-                    allowable_checks_with_demand(model, demand, &options)
-                        .into_iter()
-                        .filter_map(|(_, _, outcome)| match outcome {
-                            CheckOutcome::Checked(result) => Some(result.components),
-                            CheckOutcome::Skipped { .. } => None,
-                        })
-                        .flatten()
-                        .find(|row| row.kind == CheckKind::Bond)
-                };
-                model.materials[main].name = "SD345".into();
-                model.materials[main].fy = Some(345.0);
-                let ordinary = bond(&model).expect("既知の異形鉄筋では付着が算定される");
-                assert!(
-                    ordinary.ratio > 1.0,
-                    "{term:?} {bond_method:?}: {ordinary:?}"
-                );
-                model.materials[main].name = "USD590".into();
-                model.materials[main].fy = Some(590.0);
-                assert_eq!(
-                    bond(&model),
-                    deformed.then_some(ordinary),
-                    "{size:?} {term:?} {bond_method:?}"
-                );
-            }
+            let options = MemberDesignCheckOptions {
+                term,
+                ..Default::default()
+            };
+            let bond = |model: &Model| {
+                allowable_checks_with_demand(model, demand, &options)
+                    .into_iter()
+                    .filter_map(|(_, _, outcome)| match outcome {
+                        CheckOutcome::Checked(result) => Some(result.components),
+                        CheckOutcome::Skipped { .. } => None,
+                    })
+                    .flatten()
+                    .find(|row| row.kind == CheckKind::Bond)
+            };
+            model.materials[main].name = "SD345".into();
+            model.materials[main].fy = Some(345.0);
+            let ordinary = bond(&model).expect("既知の異形鉄筋では付着が算定される");
+            assert!(ordinary.ratio > 1.0, "{term:?}: {ordinary:?}");
+            model.materials[main].name = "USD590".into();
+            model.materials[main].fy = Some(590.0);
+            assert_eq!(
+                bond(&model),
+                deformed.then_some(ordinary),
+                "{size:?} {term:?}"
+            );
         }
     }
 }
@@ -352,11 +346,8 @@ fn rc_allowable_preserves_explicit_deformed_bar_bond_failure() {
     let model = rc_standard_beam::model();
     let components = components_with_wrong_material(
         &model,
-        [0.0, 10_000_000.0, 0.0, 0.0, 0.0, 1_000_000.0],
-        &MemberDesignCheckOptions {
-            bond_method: BondMethod::Rc1991,
-            ..short_term()
-        },
+        [0.0, 10_000_000.0, 0.0, 0.0, 0.0, 2_000_000_000.0],
+        &short_term(),
     );
     assert!(components.iter().any(|row| row.kind == CheckKind::Bond));
     assert!(components.iter().any(|row| row.kind == CheckKind::Shear));

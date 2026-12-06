@@ -9,10 +9,12 @@ use sepika_edit::{
 };
 
 const STRENGTH_FACTOR_HELP: &str = "保有水平耐力計算（増分解析）の材料強度割増係数。\
-    自動設定の例は鋼材1.1、590N級1.05、告示第2464号の対象となる普通強度JIS主筋・壁縦筋1.1。\
+    鋼材は材種に対応する1.1または1.05を使用。\
     告示第2464号の対象となる普通強度JIS主筋・壁縦筋はFyに基準強度を入力し、割増は空欄または1.0～1.1。\
     SD490の主筋・壁縦筋はFy=490 N/mm²、割増は空欄または1.0。\
     大臣認定品を梁・柱の主筋に使う場合、認定・指定条件を確認し、Fyに指定書の材料強度、割増に1.0を入力。";
+const YIELD_STRENGTH_HELP: &str =
+    "鋼材は時刻歴応答解析等の公称降伏応力度。設計用の基準強度 F は、対応する材種と実板厚で決まります。";
 
 /// プリセット追加 UI の選択状態（区分・グレード名）。
 /// `ui.data`/`data_mut` の temp storage に保持する。
@@ -42,7 +44,10 @@ fn first_name_in(presets: &[MaterialPreset], category: MaterialCategory) -> Stri
 /// プリセットのグレード選択に添えるホバーテキスト（主要値の要約）。
 fn preset_hover_text(p: &MaterialPreset) -> String {
     match p.category {
-        MaterialCategory::Steel => format!("F={} (t≤40)", p.fy.unwrap_or_default()),
+        MaterialCategory::Steel => format!(
+            "公称Fy={}。設計用Fは実板厚によります",
+            p.fy.unwrap_or_default()
+        ),
         MaterialCategory::Rebar => format!("降伏点 {}", p.fy.unwrap_or_default()),
         MaterialCategory::Concrete => format!("Fc={}, Ec={:.0}", p.fc.unwrap_or_default(), p.young),
     }
@@ -187,9 +192,13 @@ pub fn materials_table(ui: &mut egui::Ui, app: &mut App) {
                 resp.on_hover_text(format!("材料追加 {label}: {reason}"));
             }
         }
-        ui.label("割増");
-        ui.add(egui::TextEdit::singleline(&mut draft[6]).desired_width(50.0))
-            .on_hover_text(STRENGTH_FACTOR_HELP);
+        if custom_category != MaterialCategory::Steel {
+            ui.label("割増");
+            ui.add(egui::TextEdit::singleline(&mut draft[6]).desired_width(50.0))
+                .on_hover_text(STRENGTH_FACTOR_HELP);
+        } else {
+            draft[6].clear();
+        }
         let parsed = parse_material_draft(&draft);
         if let Err(reason) = &parsed {
             ui.colored_label(crate::theme::ERROR_RED, reason);
@@ -278,7 +287,7 @@ pub fn materials_table(ui: &mut egui::Ui, app: &mut App) {
             Col::num("ν"),
             Col::num("ρ [t/mm³]"),
             Col::num("Fc"),
-            Col::num("Fy"),
+            Col::num("Fy").hover(YIELD_STRENGTH_HELP),
             Col::num("割増").hover(STRENGTH_FACTOR_HELP),
             Col::actions(),
         ],
@@ -368,6 +377,17 @@ pub fn materials_table(ui: &mut egui::Ui, app: &mut App) {
             ];
             for (field, current, required) in cells {
                 row.col(|ui| {
+                    if field == MaterialField::StrengthFactor
+                        && mat.category == MaterialCategory::Steel
+                    {
+                        let factor =
+                            sepika_core::material_grade::steel_grade_base(&mat.name).map(|_| {
+                                sepika_core::material_grade::material_strength_factor_steel(mat)
+                            });
+                        ui.label(factor.map_or("—".into(), |factor| factor.to_string()))
+                            .on_hover_text(STRENGTH_FACTOR_HELP);
+                        return;
+                    }
                     let editable = field != MaterialField::Young
                         || young_editable(mat.category, mat.concrete_class);
                     let cell_id = material_cell_id(mat_id, field, material_id_revision);

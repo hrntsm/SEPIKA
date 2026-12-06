@@ -30,6 +30,17 @@ pub struct ShearExtrema {
 }
 
 impl ShearExtrema {
+    pub(super) fn from_force_ranges(ranges: [[f64; 2]; 6], bounds_mm: [f64; 2]) -> Self {
+        Self {
+            mz_range_nmm: ranges[5],
+            max_qy_n: ranges[1][0].abs().max(ranges[1][1].abs()),
+            range: EvaluationRange {
+                bounds_mm,
+                description: "材端フェース間",
+            },
+        }
+    }
+
     pub fn range_detail(self) -> String {
         let span = self.range.description;
         let [i_mm, j_mm] = self.range.bounds_mm;

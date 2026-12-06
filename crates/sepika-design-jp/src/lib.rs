@@ -42,14 +42,21 @@ pub use steel::SteelDesign;
 
 use sepika_core::model::{Material, Section, SteelDesignAttr};
 
-/// 異形鉄筋を主筋に使うRC梁の付着検定方式。丸鋼主筋の付着はどちらの方式でも未算定。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
-pub enum BondMethod {
-    /// RC 規準1999 方式（必要付着長さ ldb と付着長さ ld の比。既定）。
+/// 鋼梁・柱・筋かいの許容圧縮応力度の算定方式。学会規準式が既定。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SteelCompressionMethod {
     #[default]
-    Rc1999,
-    /// RC 規準1991 方式（τa = Q/(ψ·j) ≦ fa）。
-    Rc1991,
+    Aij,
+    Notice1024,
+}
+
+impl SteelCompressionMethod {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Aij => "学会規準式",
+            Self::Notice1024 => "告示第1024号",
+        }
+    }
 }
 
 /// 地震時短期の設計用せん断力 QD の決定方法（RC規準。
@@ -379,6 +386,8 @@ pub struct DesignCtx {
     pub shear_rebar_material: Option<sepika_core::model::Material>,
     pub term: LoadTerm,
     pub kind: MemberKind,
+    /// 鋼部材の許容圧縮応力度に共通して用いる方式。
+    pub steel_compression_method: SteelCompressionMethod,
     /// 実材軸長 `[mm]`。
     pub length: f64,
     /// 節点座標間距離 [mm]。単独検定で未指定なら、座屈長さ・柱の横座屈長さの基準には `length` を用いる。
@@ -402,6 +411,9 @@ pub struct DesignCtx {
     pub rc_beam_short_shear: Option<rc::RcBeamShortShear>,
     /// 長期RC梁の許容せん断力に用いる、解析と照合した部材内断面力。
     pub rc_beam_long_shear: Option<Result<rc::RcBeamShearExtrema, String>>,
+    /// 平均付着に用いる内法長さと、同じ荷重組合せの部材内断面力。
+    /// 単断面入口で省略する場合は局所y軸を鉛直上向きとし、確認済みの内法長さを指定する。
+    pub rc_beam_bond: Option<rc::RcBeamBondSpan>,
     /// 長期のせん断ひび割れを許容する梁では true。
     pub rc_beam_allows_long_shear_cracking: bool,
     /// 地震時の安全確保で同じ荷重状態の重力参照を確定できなければ true。
@@ -414,8 +426,6 @@ pub struct DesignCtx {
     /// RC短期せん断を損傷制御で検定する場合はtrue。長期・水平荷重を合算した断面力を使う。
     /// false の場合は「安全確保のための検討」式。
     pub rc_damage_control: bool,
-    /// RC 梁付着検定の方式（既定は 1999）。
-    pub bond_method: BondMethod,
     /// 部材両端の強軸まわり曲げモーメント `(M_i端, M_j端)` [N·mm]（符号付き）。
     /// 鋼柱の横座屈修正係数 C と RC 梁の構造規定に用いる。
     pub end_moments_z: Option<(f64, f64)>,
@@ -454,6 +464,7 @@ impl Default for DesignCtx {
             shear_rebar_material: None,
             term: LoadTerm::Long,
             kind: MemberKind::Girder,
+            steel_compression_method: SteelCompressionMethod::default(),
             length: 0.0,
             node_span_mm: None,
             column_lateral_buckling_length: None,
@@ -464,11 +475,11 @@ impl Default for DesignCtx {
             shear_span: None,
             rc_beam_short_shear: None,
             rc_beam_long_shear: None,
+            rc_beam_bond: None,
             rc_beam_allows_long_shear_cracking: false,
             rc_beam_missing_seismic_gravity: false,
             shear_span_y: None,
             rc_damage_control: true,
-            bond_method: BondMethod::default(),
             end_moments_z: None,
             mid_moment_z: None,
             steel_beam_moment_diagram: steel::SteelBeamMomentDiagram::Unverified,

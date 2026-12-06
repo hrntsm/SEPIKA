@@ -242,6 +242,12 @@ pub fn secondary_beam_steel_e_and_ft<'a>(
     if !crate::member_design_check::is_steel_input_target(Some(sec), mat) {
         return Ok(None);
     }
+    if mat
+        .and_then(|mat| sepika_core::material_grade::steel_design_scope_issue(sec, mat))
+        .is_some()
+    {
+        return Ok(None);
+    }
     let (e, ft) = beam_steel_e_and_ft(sec, mat)
         .map_err(|reason| format!("小梁 {}: {reason}", member.id.0))?;
     Ok(Some((sec, e, ft)))

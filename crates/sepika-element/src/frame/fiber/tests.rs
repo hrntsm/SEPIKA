@@ -716,7 +716,7 @@ fn 任意方向材の整合質量は独立な座標変換と一致する() {
         rotary_inertia_z_per_length: 0.04,
     };
     let length_mm = (3000.0_f64.powi(2) + 1200.0_f64.powi(2) + 2400.0_f64.powi(2)).sqrt();
-    let shear_modulus = 205000.0 / (2.0 * (1.0 + 0.3));
+    let shear_modulus = 79_000.0;
     let shear_area_mm2 = 20000.0 / 1.2;
     let phi_xy =
         12.0 * 205000.0 * 66666666.66666667 / (shear_modulus * shear_area_mm2 * length_mm.powi(2));
@@ -1528,8 +1528,8 @@ fn test_plastic_zone_elastic_axial_and_timoshenko_stiffness() {
     assert_relative_eq!(k_axial.get(0, 0), ea_over_l, max_relative = 1e-9);
     let k_el = &pz_axial.hinge.k_el;
     let ratio = k_el.get(1, 1) / k_el.get(2, 2);
-    // E/G=2.6、A_s=20000/1.2、L=3000よりφ強=26/1875、φ弱=13/3750。
-    let expected = 4.0 * (1.0 + 13.0 / 3750.0) / (1.0 + 26.0 / 1875.0);
+    // G=79000、A_s=20000/1.2、L=3000 を Timoshenko の式に代入した値。
+    let expected = 3.959_047_777_592_808;
     assert!(
         (ratio - expected).abs() / expected < 1e-12,
         "k_el(1,1)/k_el(2,2)={} expected Timoshenko ratio={}",
@@ -2575,7 +2575,6 @@ fn test_steel_box_fibers_are_hollow() {
             steel: Some(295.0),
         },
         1.0,
-        1.0,
         StrengthParams {
             steel_fy: 295.0,
             rebar_fy: 295.0,
@@ -2631,7 +2630,6 @@ fn test_rc_circle_fibers_match_circle_area() {
             rebar: Some(345.0),
             steel: None,
         },
-        1.0,
         1.0,
         StrengthParams {
             steel_fy: 235.0,

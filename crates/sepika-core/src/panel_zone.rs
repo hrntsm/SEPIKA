@@ -53,7 +53,7 @@
 
 use crate::geom;
 use crate::ids::{ElemId, NodeId};
-use crate::model::{ElementData, FrameSectionUse, Model, PropertyBasis, Section};
+use crate::model::{ElementData, FrameSectionUse, Material, Model, PropertyBasis, Section};
 use crate::section_shape::SectionShape;
 use crate::structure_kind::{member_structure_kind, StructureKind};
 
@@ -67,12 +67,37 @@ pub struct PanelColumnSection {
     pub axis: [f64; 3],
 }
 
-/// 標準形式の採用柱と上下の柱の同軸性・断面・基準強度を確認し、下・上の順に断面位置を返す。
+/// 仕口パネルの柱が共通に持つ強度の確認条件。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PanelStrengthBasis {
+    /// 公称値による解析用。未対応材種では入力した降伏応力度を使う。
+    Nominal,
+    /// 設計用。対応リストと実板厚から基準強度 F を求める。
+    Design,
+}
+
+fn panel_yield_stress_mpa(
+    material: Option<&Material>,
+    thickness_mm: f64,
+    basis: PanelStrengthBasis,
+) -> Result<f64, String> {
+    match basis {
+        PanelStrengthBasis::Nominal => {
+            crate::material_grade::resolve_nominal_steel_f(material, thickness_mm)
+        }
+        PanelStrengthBasis::Design => {
+            crate::material_grade::resolve_steel_f(material, Some(thickness_mm))
+        }
+    }
+}
+
+/// 標準形式の柱の同軸性・断面と採用強度を確認し、下・上の順に断面位置を返す。
 pub fn steel_panel_column_sections<'a>(
     model: &Model,
     node: NodeId,
     adopted: ElemId,
     flanges: BeamFlangePositions,
+    strength_basis: PanelStrengthBasis,
     members: impl IntoIterator<Item = &'a ElementData>,
 ) -> Result<[PanelColumnSection; 2], String> {
     let columns: Vec<_> = members
@@ -108,6 +133,13 @@ pub fn steel_panel_column_sections<'a>(
     let fy_for = |column: &ElementData| -> Result<f64, String> {
         let section = model.element_section(column).ok_or("柱断面がありません")?;
         let material = model.element_material(column);
+        if strength_basis == PanelStrengthBasis::Design {
+            if let Some(reason) = material.and_then(|mat| {
+                crate::material_grade::steel_product_shape_issue(&mat.name, section.shape.as_ref())
+            }) {
+                return Err(reason);
+            }
+        }
         let thicknesses = match section.shape.as_ref() {
             Some(SectionShape::SteelH {
                 web_thick,
@@ -128,8 +160,8 @@ pub fn steel_panel_column_sections<'a>(
                 column.id.0, thicknesses[0]
             ));
         }
-        let first = crate::material_grade::resolve_steel_f(material, Some(thicknesses[0]))?;
-        let second = crate::material_grade::resolve_steel_f(material, Some(thicknesses[1]))?;
+        let first = panel_yield_stress_mpa(material, thicknesses[0], strength_basis)?;
+        let second = panel_yield_stress_mpa(material, thicknesses[1], strength_basis)?;
         if first != second {
             return Err("柱断面の抵抗板の基準強度Fが一致しません".into());
         }
@@ -1186,8 +1218,12 @@ fn panel_analysis_joint(
             }
             _ => stiffness(ve, "G・Ve"),
         }?;
-        let fy = crate::material_grade::resolve_steel_f(Some(material), Some(product_thickness_mm))
-            .map_err(|reason| invalid(format!("{label}: {reason}")))?;
+        let fy = panel_yield_stress_mpa(
+            Some(material),
+            product_thickness_mm,
+            PanelStrengthBasis::Nominal,
+        )
+        .map_err(|reason| invalid(format!("{label}: {reason}")))?;
         let reference_yield_n_mm = ve / kappa * fy / 3.0_f64.sqrt();
         if !reference_yield_n_mm.is_finite() || reference_yield_n_mm < 1e-9 {
             return Err(invalid(format!(
@@ -2264,6 +2300,27 @@ mod tests {
         assert_eq!(
             resolve_panel_analysis_joint(&model, NodeId(0), &model.elements).unwrap(),
             None
+        );
+    }
+
+    #[test]
+    fn nominal_panel_geometry_and_stiffness_allow_custom_steel_with_physical_yield() {
+        let mut model = joint_model(h_beam(), 600.0, h_col());
+        let standard = resolve_explicit_panel_analysis_joint(&model, NodeId(0), &model.elements)
+            .unwrap()
+            .unwrap();
+        model.materials[0].name = "試験鋼材".into();
+        model.materials[0].fy = Some(287.0);
+        let custom = resolve_explicit_panel_analysis_joint(&model, NodeId(0), &model.elements)
+            .unwrap()
+            .unwrap();
+        assert_eq!(custom.panels.map(|panel| panel.fy), [287.0; 2]);
+        assert_eq!(
+            custom.panels.map(|panel| panel.stiffness_n_mm),
+            standard.panels.map(|panel| panel.stiffness_n_mm)
+        );
+        assert!(
+            crate::material_grade::resolve_steel_f(Some(&model.materials[0]), Some(20.0)).is_err()
         );
     }
 

@@ -42,7 +42,7 @@ fn pipe_column(mx_nmm: f64) -> Model {
         ],
         materials: vec![Material {
             id: MaterialId(0),
-            name: "直接鋼材".into(),
+            name: "STK400".into(),
             category: MaterialCategory::Steel,
             young: 205_000.0,
             poisson: 0.3,

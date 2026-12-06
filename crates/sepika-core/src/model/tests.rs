@@ -278,7 +278,7 @@ fn secondary_assignments_reject_missing_or_mismatched_use() {
 }
 
 #[test]
-fn test_shear_modulus_uses_override_or_elastic_constants() {
+fn test_shear_modulus_uses_override_standard_steel_value_or_elastic_constants() {
     let mut mat = Material {
         concrete_class: Default::default(),
         id: MaterialId(0),
@@ -292,12 +292,24 @@ fn test_shear_modulus_uses_override_or_elastic_constants() {
         fc: None,
         fy: None,
     };
-    for (shear, expected) in [(Some(80000.0), 80000.0), (None, 78_846.153_846_153_84)] {
+    for (category, young, poisson, shear, expected) in [
+        (
+            MaterialCategory::Steel,
+            205_000.0,
+            0.3,
+            Some(80_000.0),
+            80_000.0,
+        ),
+        (MaterialCategory::Steel, 205_000.0, 0.3, None, 79_000.0),
+        (MaterialCategory::Steel, 208_000.0, 0.3, None, 80_000.0),
+        (MaterialCategory::Steel, 205_000.0, 0.25, None, 82_000.0),
+        (MaterialCategory::Concrete, 30_000.0, 0.2, None, 12_500.0),
+    ] {
+        mat.category = category;
+        mat.young = young;
+        mat.poisson = poisson;
         mat.shear = shear;
-        assert!(
-            (mat.shear_modulus() - expected).abs() < 1e-9,
-            "shear={shear:?}"
-        );
+        assert!((mat.shear_modulus() - expected).abs() < 1e-9, "{mat:?}");
     }
 }
 

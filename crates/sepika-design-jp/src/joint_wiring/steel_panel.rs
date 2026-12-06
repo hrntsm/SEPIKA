@@ -9,7 +9,7 @@ use sepika_core::model::Model;
 use sepika_core::panel_zone::{
     panel_column_moment_axes, panel_joint_planes, resolve_panel_joint, standard_flange_differences,
     steel_panel_column_sections, BeamFlangePositions, MemberOrientation, PanelColumnSection,
-    PanelGeometry, PanelPlane, PanelShapeKind, PANEL_DIRECTION_TOL,
+    PanelGeometry, PanelPlane, PanelShapeKind, PanelStrengthBasis, PANEL_DIRECTION_TOL,
 };
 use sepika_core::section_shape::SectionShape;
 use sepika_core::structure_kind::member_structure_kind;
@@ -205,6 +205,7 @@ pub(super) fn check_s_panel(
                     nid,
                     seed.column,
                     flange,
+                    PanelStrengthBasis::Design,
                     attached.iter().copied(),
                 )?;
                 Some(mean_panel_axial_n(cuts, cols, steel_panel_face_forces)?.abs())
@@ -627,6 +628,12 @@ pub(crate) fn validate_steel_panel_inputs(model: &Model) -> Result<(), String> {
             Some(_) => continue,
         };
         let material = { model.element_material(column) };
+        if material
+            .and_then(|mat| sepika_core::material_grade::steel_design_scope_issue(sec, mat))
+            .is_some()
+        {
+            continue;
+        }
         crate::material_strength::section_steel_f(sec, material)
             .map_err(|reason| format!("接合部 {} 採用柱 {}: {reason}", node.id.0, column.id.0))?;
         if sec

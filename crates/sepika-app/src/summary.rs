@@ -779,11 +779,13 @@ pub fn build_report_csv(app: &App) -> String {
     }
     if design_available && !results.member_checks.is_empty() {
         out.push_str("\n[部材検定]\n部材,位置,検定比,判定,根拠,検定断面,照査範囲\n");
-        let scope = sepika_design_jp::MEMBER_TORSION_CHECK_SCOPE;
         let labels = crate::app::CheckPositionLabels::new(&app.core.model);
         for m in &results.member_checks {
             for p in &m.positions {
                 let name = labels.name(m.elem, p.xi).unwrap_or("");
+                let common_scope = sepika_design_jp::MEMBER_TORSION_CHECK_SCOPE;
+                let scope = crate::app::steel_route_two_member_scope(&p.outcome)
+                    .map_or_else(|| common_scope.to_owned(), |route| format!("{common_scope}。{route}"));
                 match &p.outcome {
                     sepika_design_jp::CheckOutcome::Checked(cr) => {
                         let (ratio, status, basis) = check_csv_fields(cr);
@@ -801,7 +803,7 @@ pub fn build_report_csv(app: &App) -> String {
                             "{},{:.3},-,検定不能,{},{name},{scope}\n",
                             m.elem.0,
                             p.xi,
-                            reason.replace(',', ";")
+                            reason.replace([',', '\n', '\r'], " ")
                         ));
                     }
                 }

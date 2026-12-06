@@ -547,7 +547,7 @@ fn panel_759_public_solver_preserves_original_span_loads_reactions_and_shear_wor
         .unwrap()
         .linear_static(LoadCaseId(1))
         .unwrap();
-    let stiffness_n_mm = (205_000.0 / 2.6) * 2.0 * 188.0 * 583.0 * 12.0;
+    let stiffness_n_mm = 79_000.0 * 2.0 * 188.0 * 583.0 * 12.0;
     let shear_rotation = 60_050_000.0 / stiffness_n_mm;
     let extra_tip_disp = result.disp[1][2] - reference.disp[1][2];
     assert!((extra_tip_disp + 6000.0 * shear_rotation).abs() < 1e-9);

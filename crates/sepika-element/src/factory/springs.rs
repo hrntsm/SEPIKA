@@ -39,13 +39,14 @@ pub(super) fn build_fiber(
 /// RC=0.9·at·σy·j、鉄骨=Zp·σy（全塑性 Mp）、
 /// それ以外（複合断面・形状不明）は σy·Z弾性でフォールバックする。
 fn flexural_yield_moment(data: &ElementData, model: &Model, basis: StrengthBasis) -> f64 {
-    let mat = model.element_material(data);
     let rebar_mat = model.element_rebar_material(data);
     sepika_core::flexural_strength::member_flexural_yield_moment(
         data,
         model,
         sepika_core::flexural_strength::FlexuralStrengthFactors {
-            steel: basis.steel_factor(mat),
+            steel_yield_mpa: basis
+                .steel_yield_mpa(data, model)
+                .unwrap_or_else(|reason| panic!("{reason}")),
             rebar: basis.rebar_factor(rebar_mat),
         },
     )
@@ -58,8 +59,10 @@ pub(super) fn yield_moment_and_axial(
     basis: StrengthBasis,
 ) -> (f64, f64) {
     let sec = data.section.and_then(|sid| model.sections.get(sid.index()));
-    let mat = model.element_material(data);
-    let fy_sigma = mat.and_then(|m| m.fy).unwrap_or(235.0) * basis.steel_factor(mat);
+    let fy_sigma = basis
+        .steel_yield_mpa(data, model)
+        .unwrap_or_else(|reason| panic!("{reason}"))
+        .unwrap_or(235.0);
     let area = sec.map(|s| s.area).unwrap_or(1.0e4);
     (flexural_yield_moment(data, model, basis), fy_sigma * area)
 }

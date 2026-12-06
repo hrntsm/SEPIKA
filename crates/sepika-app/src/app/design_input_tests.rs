@@ -148,6 +148,40 @@ fn design602_pure_bending_th_save_undo_and_explicit_recheck() {
 }
 
 #[test]
+fn steel_compression_method_is_restored_per_project_and_defaults_on_model_replacement() {
+    use sepika_design_jp::SteelCompressionMethod;
+    let mut app = App::default();
+    app.core.analysis_cfg.steel_compression_method = SteelCompressionMethod::Notice1024;
+    let path = std::env::temp_dir().join(format!(
+        "sepika-steel-compression-method-{}.ovika",
+        std::process::id()
+    ));
+    app.save_project_to(path.clone());
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "{:?}",
+        app.core.scoped.last_error
+    );
+
+    assert!(app.load_model(sepika_core::model::Model::default()));
+    assert_eq!(
+        app.core.analysis_cfg.steel_compression_method,
+        SteelCompressionMethod::Aij
+    );
+    app.open_project_from(path.clone());
+    std::fs::remove_file(&path).unwrap();
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "{:?}",
+        app.core.scoped.last_error
+    );
+    assert_eq!(
+        app.core.analysis_cfg.steel_compression_method,
+        SteelCompressionMethod::Notice1024
+    );
+}
+
+#[test]
 fn design602_same_input_metadata_conditions_missing_and_failure() {
     let mut app = pure_bending();
     app.run_time_history_sample();
@@ -163,12 +197,14 @@ fn design602_same_input_metadata_conditions_missing_and_failure() {
     assert!(app.require_design_input().is_err());
     app.core.analysis_cfg.rc_damage_control = !app.core.analysis_cfg.rc_damage_control;
     assert!(app.require_design_input().is_ok());
-    app.core.analysis_cfg.bond_method = sepika_design_jp::BondMethod::Rc1991;
-    assert!(app.require_design_input().is_err());
-    app.core.analysis_cfg.bond_method = sepika_design_jp::BondMethod::Rc1999;
     app.core.analysis_cfg.qd_method = sepika_design_jp::QdMethod::Qd1;
     assert!(app.require_design_input().is_err());
     app.core.analysis_cfg.qd_method = sepika_design_jp::QdMethod::Min;
+    assert!(app.require_design_input().is_ok());
+    app.core.analysis_cfg.steel_compression_method =
+        sepika_design_jp::SteelCompressionMethod::Notice1024;
+    assert!(app.require_design_input().is_err());
+    app.core.analysis_cfg.steel_compression_method = sepika_design_jp::SteelCompressionMethod::Aij;
     assert!(app.require_design_input().is_ok());
     app.core
         .scoped

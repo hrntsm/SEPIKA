@@ -1,6 +1,6 @@
 # 鋼材の許容圧縮式を登録材料のEで共通適用する
 
-Status: accepted
+Status: partially superseded by ADR-0225（圧縮式の選択）
 
 ## 背景
 

@@ -6,7 +6,7 @@ pub fn portal(beam_i_ratio: f64) -> Model {
     let mut model = Model::default();
     model.materials.push(Material {
         id: MaterialId(0),
-        name: "直接鋼材".into(),
+        name: "STKR400".into(),
         category: MaterialCategory::Steel,
         young: 205000.0,
         poisson: 0.3,

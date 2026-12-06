@@ -33,7 +33,7 @@ fn check(
 ) -> CheckOutcome {
     let material = Material {
         id: MaterialId(0),
-        name: "直接鋼材".into(),
+        name: "SS400".into(),
         category: MaterialCategory::Steel,
         young: 205_000.0,
         poisson: 0.3,

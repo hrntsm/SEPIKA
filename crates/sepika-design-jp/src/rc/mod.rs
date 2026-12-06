@@ -9,7 +9,7 @@ mod beam;
 pub(crate) mod beam_bending_slab;
 pub(crate) mod beam_flexure;
 mod beam_slab_qd1;
-mod bond;
+pub(crate) mod bond;
 mod clear_span;
 mod column;
 /// RC 柱の短期設計せん断力用 ΣMy（崩壊メカニズム判定）。
@@ -41,8 +41,7 @@ pub(crate) use beam::{
 pub use beam_bending_slab::RcBeamBending;
 pub(crate) use beam_slab_qd1::beam_qd1_slab_contribution;
 pub use beam_slab_qd1::beam_qd1_slab_end_moments;
-use bond::rc_beam_bond_check_1999;
-pub use bond::{rc_beam_bond_check_1991, Bond1991Result, BondCheckResult};
+pub use bond::RcBeamBondSpan;
 pub use clear_span::{rc_member_clear_span, RcClearSpanError};
 pub(crate) use column_mechanism::compute_column_mechanism;
 pub use column_mechanism::{

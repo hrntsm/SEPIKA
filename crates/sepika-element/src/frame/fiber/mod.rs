@@ -114,15 +114,16 @@ pub(crate) struct FiberYield {
 pub(crate) fn resolve_fiber_yield(
     model: &sepika_core::model::Model,
     data: &sepika_core::model::ElementData,
-) -> FiberYield {
-    let main = model.element_material(data).and_then(|m| m.fy);
+    basis: crate::factory::StrengthBasis,
+) -> Result<FiberYield, String> {
+    let main = basis.steel_yield_mpa(data, model)?;
     let rebar =
         sepika_core::material_grade::rebar_yield_strength(model.element_rebar_material(data));
-    FiberYield {
+    Ok(FiberYield {
         main,
         rebar,
         steel: main,
-    }
+    })
 }
 
 /// 断面形状が生成するファイバ領域の降伏点が [`FiberYield`] から解決できるか。
@@ -147,12 +148,12 @@ pub(crate) fn fiber_strength_params(
     data: &sepika_core::model::ElementData,
     model: &sepika_core::model::Model,
     basis: crate::factory::StrengthBasis,
+    yield_: FiberYield,
 ) -> StrengthParams {
     fiber_strength_params_from_yield(
         data,
         model,
-        basis,
-        resolve_fiber_yield(model, data),
+        yield_,
         basis.rebar_factor(model.element_rebar_material(data)),
     )
 }
@@ -172,19 +173,16 @@ pub(crate) fn fiber_young_moduli(
 fn fiber_strength_params_from_yield(
     data: &sepika_core::model::ElementData,
     model: &sepika_core::model::Model,
-    basis: crate::factory::StrengthBasis,
     yield_: FiberYield,
     rebar_factor: f64,
 ) -> StrengthParams {
     let mat_ref = model.element_material(data);
-    let steel_mat_ref = model.element_material(data);
     let (_, steel_e) = fiber_young_moduli(data, model);
     let fc = mat_ref.and_then(|m| m.fc);
     let rebar_fy = yield_.rebar.or(yield_.main);
     let steel_fy = yield_.steel;
-    let steel_factor = basis.steel_factor(steel_mat_ref);
     StrengthParams {
-        steel_fy: steel_fy.unwrap_or(235.0) * steel_factor,
+        steel_fy: steel_fy.unwrap_or(235.0),
         rebar_fy: rebar_fy.unwrap_or(345.0) * rebar_factor,
         concrete_fc: fc.unwrap_or(24.0),
         steel_e,
@@ -199,6 +197,7 @@ pub(crate) fn build_gauss_fiber_pair(
     data: &sepika_core::model::ElementData,
     model: &sepika_core::model::Model,
     basis: crate::factory::StrengthBasis,
+    yield_: FiberYield,
     kind: AnalysisKind,
     width: f64,
     depth: f64,
@@ -209,10 +208,8 @@ pub(crate) fn build_gauss_fiber_pair(
     let shape = model.element_section(data).and_then(|s| s.shape.as_ref());
     let fc = mat_ref.and_then(|m| m.fc);
     let (concrete_e, steel_e) = fiber_young_moduli(data, model);
-    let steel_factor = basis.steel_factor(model.element_material(data));
-    let yield_ = resolve_fiber_yield(model, data);
     let rebar_factor = basis.rebar_factor(model.element_rebar_material(data));
-    let strength = fiber_strength_params_from_yield(data, model, basis, yield_, rebar_factor);
+    let strength = fiber_strength_params_from_yield(data, model, yield_, rebar_factor);
     let concrete_rule = crate::factory::resolve_fiber_concrete_hysteresis(data, model, kind);
     let build = || {
         build_gauss_fibers(
@@ -225,7 +222,6 @@ pub(crate) fn build_gauss_fiber_pair(
             concrete_e,
             steel_e,
             yield_,
-            steel_factor,
             rebar_factor,
             strength,
             concrete_rule,
@@ -250,7 +246,6 @@ pub(crate) fn build_gauss_fibers(
     concrete_e: f64,
     steel_e: f64,
     yield_: FiberYield,
-    steel_factor: f64,
     rebar_factor: f64,
     strength: StrengthParams,
     concrete_rule: HysteresisModel,
@@ -276,7 +271,7 @@ pub(crate) fn build_gauss_fibers(
             let base: Box<dyn UniaxialMaterial> = if fc.is_some() {
                 concrete_fiber_material(fc, concrete_e, concrete_rule)
             } else {
-                steel_fiber_material(steel_e, yield_.main.map(|fy| fy * steel_factor))
+                steel_fiber_material(steel_e, yield_.main)
             };
             let tag = if fc.is_some() { 0 } else { 2 };
             let grid = sepika_section::fiber::rect_fiber_section(width, depth, nw, nd, tag);
@@ -856,8 +851,9 @@ impl FiberBeam {
         let k_shear =
             Self::compute_shear_stiffness(flex_length, phi_y, phi_z, g * sec_as_z, g * sec_as_y);
 
+        let yield_ = resolve_fiber_yield(model, data, basis)?;
         let [(sec_a, mats_a), (sec_b, mats_b)] =
-            build_gauss_fiber_pair(data, model, basis, kind, width, depth, nw, nd)
+            build_gauss_fiber_pair(data, model, basis, yield_, kind, width, depth, nw, nd)
                 .map_err(|error| format!("ファイバー断面を生成できません: {error}"))?;
         let lp = clamp_plastic_zone(lp, flex_length);
         let gauss_points = vec![

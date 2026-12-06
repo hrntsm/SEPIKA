@@ -264,15 +264,15 @@ pub(crate) fn beam_minimum_tension_area(
         .filter(|fc| fc.is_finite() && *fc > 0.0)
         .ok_or("コンクリートの設計基準強度を確認できません")?;
     let allow = super::rc_allow(fc_raw, mat.concrete_class, None, true);
-    let (flexure, _) = super::beam_flexure::flexure_at(forces, ctx, shape, ft, &allow)?;
+    let (flexure, _) = super::beam_flexure::flexure_at(forces, ctx, shape, &allow)?;
     let mz_nmm = mz_nmm.abs();
     let tension_group_mm2 = flexure.tension_area_mm2();
     let approximate_mm2 = mz_nmm / (ft * (7.0 / 8.0) * flexure.effective_depth_mm());
     if flexure
-        .capacity(1.0)
+        .capacity(1.0, ft)
         .is_some_and(|moment| moment.uses_lever_arm)
         && flexure
-            .capacity(approximate_mm2 / tension_group_mm2)
+            .capacity(approximate_mm2 / tension_group_mm2, ft)
             .is_some_and(|moment| moment.uses_lever_arm && capacity_reaches(moment.ma, mz_nmm))
     {
         return Ok((
@@ -284,7 +284,7 @@ pub(crate) fn beam_minimum_tension_area(
 
     let exact_capacity = |area_mm2: f64| {
         flexure
-            .exact_capacity(area_mm2 / tension_group_mm2)
+            .exact_capacity(area_mm2 / tension_group_mm2, ft)
             .map(|moment| moment.ma)
             .ok_or("引張鉄筋量を変えた断面の許容曲げを算定できません")
     };

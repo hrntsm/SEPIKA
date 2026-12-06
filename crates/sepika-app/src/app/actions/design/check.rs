@@ -530,50 +530,50 @@ impl App {
             Ok((_, errors)) => Ok(errors),
             Err(reason) => Err(reason.as_str()),
         });
+        let frame_options = sepika_design_jp::MemberDesignCheckOptions {
+            term: self.core.design_term,
+            rc_beam_qd1_face_forces: selected_response
+                .filter(|_| matches_saved_member_forces)
+                .map_or(&[], |response| &response.girder_column_face_forces),
+            rc_beam_qd1_gravity_faces: &gravity_faces,
+            steel_panel_column_face_forces: selected_response
+                .filter(|response| {
+                    response.panel_moments == results.panel_moments
+                        && (response.member_forces == results.member_forces
+                            || selected_combo_name.is_some()
+                                && same_saved_member_forces(
+                                    &response.member_forces,
+                                    &results.member_forces,
+                                ))
+                })
+                .map_or(&[], |response| &response.steel_panel_column_face_forces),
+            wall_index: wall_index.as_ref(),
+            wall_case: &wall_case,
+            load_terms: load_terms.as_deref(),
+            rc_deflection_combination: selected_combo_name,
+            steel_beam_span_load_terms: verified_member_load_terms,
+            saved_steel_beam_load_terms: saved_beam_input.map(|(terms, _)| terms.as_slice()),
+            steel_beam_span_source_error: beam_source_error,
+            rc_long_term_source_error,
+            rc_column_face_forces: selected_response
+                .filter(|_| matches_saved_member_forces)
+                .map_or(&[], |response| &response.rc_column_face_forces),
+            rc_column_gravity_face_forces: &rc_column_gravity_faces,
+            rc_column_gravity_error,
+            rc_damage_control: self.core.analysis_cfg.rc_damage_control,
+            qd_method: self.core.analysis_cfg.qd_method,
+            steel_compression_method: self.core.analysis_cfg.steel_compression_method,
+            long_member_forces,
+            gravity_load_terms: long_member_forces.map(|_| gravity_terms.as_slice()),
+            q_simple_by_elem: None,
+            rc_column_ductility_applicability: None,
+        };
         let frame_report = if frame_design_requested {
             sepika_design_jp::run_member_design_checks_from_saved_response(
                 design_model,
                 &results.member_forces,
                 &results.panel_moments,
-                &sepika_design_jp::MemberDesignCheckOptions {
-                    term: self.core.design_term,
-                    rc_beam_qd1_face_forces: selected_response
-                        .filter(|_| matches_saved_member_forces)
-                        .map_or(&[], |response| &response.girder_column_face_forces),
-                    rc_beam_qd1_gravity_faces: &gravity_faces,
-                    steel_panel_column_face_forces: selected_response
-                        .filter(|response| {
-                            response.panel_moments == results.panel_moments
-                                && (response.member_forces == results.member_forces
-                                    || selected_combo_name.is_some()
-                                        && same_saved_member_forces(
-                                            &response.member_forces,
-                                            &results.member_forces,
-                                        ))
-                        })
-                        .map_or(&[], |response| &response.steel_panel_column_face_forces),
-                    wall_index: wall_index.as_ref(),
-                    wall_case: &wall_case,
-                    load_terms: load_terms.as_deref(),
-                    rc_deflection_combination: selected_combo_name,
-                    steel_beam_span_load_terms: verified_member_load_terms,
-                    saved_steel_beam_load_terms: saved_beam_input
-                        .map(|(terms, _)| terms.as_slice()),
-                    steel_beam_span_source_error: beam_source_error,
-                    rc_long_term_source_error,
-                    rc_column_face_forces: selected_response
-                        .filter(|_| matches_saved_member_forces)
-                        .map_or(&[], |response| &response.rc_column_face_forces),
-                    rc_column_gravity_face_forces: &rc_column_gravity_faces,
-                    rc_column_gravity_error,
-                    rc_damage_control: self.core.analysis_cfg.rc_damage_control,
-                    bond_method: self.core.analysis_cfg.bond_method,
-                    qd_method: self.core.analysis_cfg.qd_method,
-                    long_member_forces,
-                    gravity_load_terms: long_member_forces.map(|_| gravity_terms.as_slice()),
-                    q_simple_by_elem: None,
-                    rc_column_ductility_applicability: None,
-                },
+                &frame_options,
             )
         } else {
             Ok(sepika_design_jp::MemberDesignCheckReport::default())
@@ -668,6 +668,30 @@ impl App {
                     wall_safety_settings,
                     wall_gravity,
                 ));
+        }
+        if is_seismic_combo {
+            if self.core.analysis_cfg.steel_route_two {
+                let response = (|| {
+                    if !matches_saved_member_forces {
+                        return Err("表示断面力と選択した組合せの保存結果を照合できません".into());
+                    }
+                    let name = selected_combo_name.ok_or("地震荷重組合せを確認できません")?;
+                    let combo = design_model
+                        .combinations
+                        .iter()
+                        .find(|combo| combo.name == name)
+                        .ok_or("地震荷重組合せを確認できません")?;
+                    sepika_job::steel_route_two::steel_route_two_demand(design_model, combo)
+                })();
+                super::steel_route_two::apply_steel_route_two(
+                    &mut report,
+                    design_model,
+                    &frame_options,
+                    response,
+                );
+            } else {
+                super::steel_route_two::document_ordinary_seismic_scope(&mut report, design_model);
+            }
         }
         let joint_checks = report
             .joint_checks
@@ -840,6 +864,15 @@ impl App {
             let region = self.core.model.floor_region_of_beam(sm.id);
             let region_slab = region.and_then(|r| r.slab_ids.first().copied());
             let slab_id = region_slab.or_else(|| entry.and_then(|e| e.rep_slab_id));
+            if let Some(reason) = sm.section
+                .and_then(|id| self.core.model.section(id))
+                .zip(self.core.model.secondary_material(sm))
+                .and_then(|(sec, mat)| sepika_core::material_grade::steel_design_scope_issue(sec, mat))
+            {
+                support_errors.push(format!("小梁 {} の検定未算定: {reason}", sm.id.0));
+                beam_checks.push((slab_id, target, fd::beam_unchecked(span)));
+                continue;
+            }
 
             let on_single_diaphragm = match region {
                 Some(r) => self.core.model.floor_region_on_single_diaphragm(r),

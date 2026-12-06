@@ -48,14 +48,15 @@ fn issue601_table_strength_uses_actual_maximum_thickness_and_ignores_saved_fy() 
 }
 
 #[test]
-fn issue601_direct_fy_requires_no_thickness_bucket_but_invalid_shapes_are_rejected() {
+fn unknown_grade_does_not_use_direct_fy_even_with_valid_thickness() {
     use sepika_core::material_grade::resolve_steel_f;
     use sepika_core::section_shape::SectionShape;
     use sepika_design_jp::material_strength::section_steel_f;
     let sec = Section::zero(SectionId(0), "断面諸量直接入力".into());
-    assert_eq!(
-        section_steel_f(&sec, Some(&material("直接鋼材", Some(277.0)))).unwrap(),
-        277.0
+    assert!(
+        section_steel_f(&sec, Some(&material("直接鋼材", Some(277.0))))
+            .unwrap_err()
+            .contains("対応リスト")
     );
     for fy in [
         None,
@@ -63,9 +64,10 @@ fn issue601_direct_fy_requires_no_thickness_bucket_but_invalid_shapes_are_reject
         Some(-1.0),
         Some(f64::NAN),
         Some(f64::INFINITY),
+        Some(277.0),
     ] {
-        let error = resolve_steel_f(Some(&material("直接鋼材", fy)), None).unwrap_err();
-        assert!(error.contains("fy"));
+        let error = resolve_steel_f(Some(&material("直接鋼材", fy)), Some(20.0)).unwrap_err();
+        assert!(error.contains("対応リスト"));
         assert!(error.contains("直接鋼材"));
     }
     for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY] {
@@ -80,7 +82,7 @@ fn issue601_direct_fy_requires_no_thickness_bucket_but_invalid_shapes_are_reject
             shape: Some(shape),
             ..sec.clone()
         };
-        assert!(section_steel_f(&sec, Some(&material("直接鋼材", Some(277.0)))).is_err());
+        assert!(section_steel_f(&sec, Some(&material("SS400", Some(235.0)))).is_err());
     }
 }
 
@@ -114,10 +116,13 @@ fn issue601_missing_wrong_material_and_known_out_of_range_do_not_fall_back() {
         resolve_steel_f(Some(&material("SS400", None)), Some(100.0)).unwrap(),
         215.0
     );
-    assert_eq!(
-        resolve_steel_f(Some(&material("BCP325", None)), Some(100.0001)).unwrap(),
-        325.0
-    );
+    let bcp = material("BCP325", Some(999.0));
+    for thickness in [12.0, 40.0] {
+        assert_eq!(resolve_steel_f(Some(&bcp), Some(thickness)).unwrap(), 325.0);
+    }
+    for thickness in [11.999, 40.001, 100.0001] {
+        assert!(resolve_steel_f(Some(&bcp), Some(thickness)).is_err());
+    }
 }
 
 #[test]
@@ -157,7 +162,7 @@ fn issue601_supplied_properties_do_not_hide_invalid_actual_dimensions() {
             width: 300.0,
             ..Section::zero(SectionId(0), "供給性能と不正形状".into())
         };
-        assert!(section_steel_f(&sec, Some(&material("直接鋼材", Some(277.0)))).is_err());
+        assert!(section_steel_f(&sec, Some(&material("SS400", Some(235.0)))).is_err());
     }
 }
 
@@ -262,10 +267,51 @@ fn primary_model() -> sepika_core::model::Model {
 }
 
 #[test]
+fn steel_products_use_their_certified_section_types() {
+    use sepika_core::section_shape::SectionShape;
+    use sepika_design_jp::material_strength::section_steel_f;
+
+    let pipe = SectionShape::SteelPipe {
+        outer_dia: 400.0,
+        thick: 22.0,
+    }
+    .to_section(SectionId(0), "円形鋼管".into());
+    for name in [
+        "BCR295", "JBCR295", "BCP235", "BCP325", "LY225", "SA440", "TMCP325", "TMCP355", "TMCP385",
+        "TMCP440",
+    ] {
+        let error = section_steel_f(&pipe, Some(&material(name, Some(295.0)))).unwrap_err();
+        assert!(error.contains(name));
+    }
+    let square = SectionShape::SteelBox {
+        height: 720.0,
+        width: 720.0,
+        thick: 24.0,
+        horizontal_thick: 24.0,
+        corner_r: Some(60.0),
+    };
+    let section = square.to_section(SectionId(0), "角形鋼管".into());
+    for name in ["BCR295", "JBCR295", " JBCR295 "] {
+        assert_eq!(
+            section_steel_f(&section, Some(&material(name, None))).unwrap(),
+            295.0
+        );
+        assert_eq!(
+            sepika_design_jp::secondary::width_thickness::s_member_rank_by_kihon(
+                &square,
+                sepika_design_jp::secondary::width_thickness::SteelMemberUse::Column,
+                name,
+            ),
+            Some(sepika_design_jp::secondary::holding_capacity::MemberRank::FA)
+        );
+    }
+}
+
+#[test]
 fn public_batch_rejects_invalid_steel_inputs_even_without_force_rows() {
     use sepika_design_jp::run_member_design_checks;
     let base = primary_model();
-    for case in 0..10 {
+    for case in 0..7 {
         let mut model = base.clone();
         match case {
             0 => model.sections[0].material = None,
@@ -281,10 +327,6 @@ fn public_batch_rejects_invalid_steel_inputs_even_without_force_rows() {
                 model.sections[0].shape = None;
                 model.sections[0].thickness = Some(101.0);
             }
-            7..=9 => {
-                model.materials[0].name = "直接鋼材".into();
-                model.materials[0].fy = [None, Some(0.0), Some(f64::INFINITY)][case - 7];
-            }
             _ => unreachable!(),
         }
         let error = run_member_design_checks(&model, &[], &[], &Default::default()).unwrap_err();
@@ -298,6 +340,59 @@ fn public_batch_rejects_invalid_steel_inputs_even_without_force_rows() {
     let mut known_no_fy = base;
     known_no_fy.materials[0].fy = None;
     assert!(run_member_design_checks(&known_no_fy, &[], &[], &Default::default()).is_ok());
+}
+
+#[test]
+fn public_batch_records_unsupported_material_and_keeps_supported_checks() {
+    use sepika_core::dof::Dof6Mask;
+    use sepika_core::ids::{ElemId, NodeId};
+    use sepika_core::model::{ElementKind, Node};
+    use sepika_element::frame::beam::MemberForces;
+
+    let mut model = primary_model();
+    model.nodes = [[0.0, 0.0, 0.0], [1000.0, 0.0, 0.0]]
+        .into_iter()
+        .enumerate()
+        .map(|(i, coord)| Node {
+            id: NodeId(i as u32),
+            coord,
+            restraint: Dof6Mask::FIXED,
+            mass: None,
+            story: None,
+            support_spring: None,
+        })
+        .collect();
+    let mut custom = material("直接鋼材", Some(277.0));
+    custom.id = MaterialId(1);
+    model.materials.push(custom);
+    let mut other_section = model.sections[0].clone();
+    other_section.id = SectionId(1);
+    other_section.material = Some(MaterialId(1));
+    model.sections.push(other_section);
+    model.elements[0].kind = ElementKind::Brace {
+        tension_only: false,
+    };
+    let mut other_member = model.elements[0].clone();
+    other_member.id = ElemId(1);
+    other_member.section = Some(SectionId(1));
+    model.elements.push(other_member);
+    let forces = MemberForces {
+        at: vec![(0.5, [100_000.0, 0.0, 0.0, 0.0, 0.0, 0.0])],
+    };
+    let report = sepika_design_jp::run_member_design_checks(
+        &model,
+        &[(ElemId(0), forces)],
+        &[],
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(report.member_checks.iter().any(|(id, _, outcome)| {
+        *id == ElemId(0) && matches!(outcome, CheckOutcome::Checked(_))
+    }));
+    assert!(report.member_checks.iter().any(|(id, _, outcome)| {
+        *id == ElemId(1)
+            && matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("直接鋼材"))
+    }));
 }
 
 #[test]

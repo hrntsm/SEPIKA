@@ -1,6 +1,6 @@
 //! 鉄骨造柱の許容応力度検定。
 
-use crate::material_strength::{steel_fc, steel_fs, steel_ft, STEEL_FC_ELASTIC_COEFFICIENT};
+use crate::material_strength::{steel_fs, steel_ft, SteelCompressionCurve};
 use crate::{
     CheckComponent, CheckKind, CheckOutcome, CheckResult, DesignCtx, LoadTerm, MemberForcesAt,
 };
@@ -468,24 +468,15 @@ impl HColumnCompressionSlenderness {
 
     pub(super) fn allowable_compression_limit(
         &self,
-        f_mpa: f64,
-        young_mpa: f64,
+        curve: &SteelCompressionCurve,
         term: LoadTerm,
     ) -> Option<(f64, &'static str)> {
         let lambda = self.lower_bound()?;
-        let transition = super::big_lambda(f_mpa, young_mpa);
-        if !transition.is_finite() || transition <= 1e-9 {
-            return None;
-        }
-        let mut fc_mpa = steel_fc(f_mpa, young_mpa, lambda, term);
+        let mut fc_mpa = curve.allowable(lambda, term);
         let label = if self.reason().is_some() {
-            if lambda <= transition {
+            if lambda <= curve.transition {
                 // 境界直後の許容値は丸められた係数により境界値より大きくなり得る。
-                let elastic_supremum_mpa = STEEL_FC_ELASTIC_COEFFICIENT * f_mpa;
-                fc_mpa = fc_mpa.max(match term {
-                    LoadTerm::Long => elastic_supremum_mpa,
-                    LoadTerm::Short => 1.5 * elastic_supremum_mpa,
-                });
+                fc_mpa = fc_mpa.max(curve.elastic_upper_bound(term));
             }
             "fc上限"
         } else {
@@ -623,7 +614,12 @@ pub(super) fn check_column(
         LoadTerm::Long => "長期",
         LoadTerm::Short => "短期",
     };
-    let basis = format!("鋼構造許容応力度設計規準 {term_label} 柱: {axial_basis}{buckling_note}");
+    let mut basis =
+        format!("鋼構造許容応力度設計規準 {term_label} 柱: {axial_basis}{buckling_note}");
+    if n < 0.0 {
+        basis.push_str("。許容圧縮応力度は");
+        basis.push_str(ctx.steel_compression_method.label());
+    }
     let (fb_strong_detail, ratio_label) = match lateral_buckling {
         ColumnLateralBuckling::Unconfirmed(_) => {
             (format!("fbX上限={fb_strong:.4} N/mm²"), "軸曲げ比の下限")
@@ -688,10 +684,15 @@ pub(super) fn check_column(
                 )
             }
         } else {
+            let axial_limit = if n < 0.0 {
+                format!("fc={fc_val:.4} N/mm²")
+            } else {
+                format!("ft={ft_val:.4} N/mm²")
+            };
             format!(
-                "σax={:.4} N/mm², σbX={:.4} N/mm², σbY={:.4} N/mm², fc={:.4} N/mm², {fb_strong_detail}, \
+                "σax={:.4} N/mm², σbX={:.4} N/mm², σbY={:.4} N/mm², {axial_limit}, {fb_strong_detail}, \
 fbY={:.4} N/mm², λ={:.3}, {ratio_label}={:.4}",
-                axial_stress, sigma_bx, sigma_by, fc_val, fb_weak, lambda, ratio_axial_bend,
+                axial_stress, sigma_bx, sigma_by, fb_weak, lambda, ratio_axial_bend,
             )
         },
     };
@@ -721,7 +722,7 @@ pub(crate) fn column_allowables(
     mat: &Material,
     ctx: &DesignCtx,
     f: f64,
-    checked_slenderness: Option<f64>,
+    fc_val: f64,
     lateral: Option<(f64, Option<(f64, f64)>)>,
     require_shape_agreement: bool,
 ) -> Result<ColumnAllowables, String> {
@@ -737,18 +738,13 @@ pub(crate) fn column_allowables(
     let ft_val = steel_ft(f, term);
     let fs_val = steel_fs(f, term);
 
-    let lambda = checked_slenderness.unwrap_or_else(|| {
-        crate::effective_slenderness(sec.iy, sec.iz, area, ctx.length, ctx.lk_y, ctx.lk_z)
-    });
-    let fc_val = steel_fc(f, mat.young, lambda, term);
-
     let fb_strong = match (shape, lateral) {
         (ShapeCategory::H, Some((lb_mm, span_parameters))) if lb_mm > 1e-9 => {
             let iz = sec.iz;
             let iw = steel_warping_constant(sec, tf);
             let j = resolved_lateral_buckling_j(sec, require_shape_agreement)?;
             let e = mat.young;
-            let g = mat.shear.unwrap_or(e / (2.0 * (1.0 + mat.poisson)));
+            let g = mat.shear_modulus();
             let (c, p_lambda_b) = span_parameters
                 .unwrap_or_else(|| (steel_lateral_buckling_c(ctx), steel_p_lambda_b(ctx, false)));
             if span_parameters.is_some()
@@ -779,6 +775,7 @@ pub(crate) fn column_allowables(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::material_strength::steel_fc;
     use crate::steel::test_support::{h_section, mat, rect_section};
     use crate::steel::SteelDesign;
     use crate::{DesignCheck, MemberKind};
@@ -1028,7 +1025,7 @@ mod tests {
         let z_strong = sec.iy / (sec.depth / 2.0);
         let iw = steel_warping_constant(&sec, 13.0);
         let e = mat_v.young;
-        let g = e / (2.0 * (1.0 + mat_v.poisson));
+        let g = 79_000.0;
         let p_lambda_b = steel_p_lambda_b(&ctx, false);
         let c = steel_lateral_buckling_c(&ctx);
         let fb_expected = steel_fb_h_asd2019(

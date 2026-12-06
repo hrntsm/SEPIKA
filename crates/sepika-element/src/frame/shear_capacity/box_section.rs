@@ -1,6 +1,4 @@
 use super::ShearLimit;
-use sepika_core::material_grade::resolve_steel_f;
-use sepika_core::model::Material;
 
 #[derive(Clone, Copy, Debug)]
 struct Plate {
@@ -100,7 +98,7 @@ impl BoxSection {
         vertical_thick_mm: f64,
         horizontal_thick_mm: f64,
         outside_corner_radius_mm: Option<f64>,
-        material: &Material,
+        strength: impl Fn(f64) -> Result<f64, String>,
     ) -> Result<Self, String> {
         let outside_radius_mm = outside_corner_radius_mm.ok_or("角形鋼管の外角Rが未確定です")?;
         let half_height = (height_mm - horizontal_thick_mm) / 2.0;
@@ -128,8 +126,8 @@ impl BoxSection {
         } else {
             return Err("角丸の板厚中心線には等厚で同心の内外角が必要です".into());
         };
-        let fy_v = resolve_steel_f(Some(material), Some(vertical_thick_mm))?;
-        let fy_h = resolve_steel_f(Some(material), Some(horizontal_thick_mm))?;
+        let fy_v = strength(vertical_thick_mm)?;
+        let fy_h = strength(horizontal_thick_mm)?;
         let plate = |start_mm, end_mm, thickness_mm, fy_mpa: f64, corner_radius_mm| Plate {
             start_mm,
             end_mm,

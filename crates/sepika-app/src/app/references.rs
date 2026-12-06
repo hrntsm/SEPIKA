@@ -137,8 +137,9 @@ pub enum RecordedSettings {
     Design {
         short_term: bool,
         rc_damage_control: bool,
-        bond_method: sepika_design_jp::BondMethod,
         qd_method: sepika_design_jp::QdMethod,
+        steel_compression_method: sepika_design_jp::SteelCompressionMethod,
+        steel_route_two: bool,
         wall_safety: sepika_design_jp::wall_check::WallSafetySettings,
         source: Option<(ResultInputKey, Option<Box<RecordedCalculationInput>>)>,
     },
@@ -1753,18 +1754,24 @@ impl App {
             RecordedSettings::Design {
                 short_term,
                 rc_damage_control,
-                bond_method,
                 qd_method,
+                steel_compression_method,
+                steel_route_two,
                 wall_safety,
                 source,
             } => {
                 ui.label(format!(
-                    "継続時間: {} / RC損傷制御: {} / 付着方式: {:?} / 設計用せん断力方式: {:?}",
+                    "継続時間: {} / RC損傷制御: {} / 設計用せん断力方式: {:?}",
                     if *short_term { "短期" } else { "長期" },
                     rc_damage_control,
-                    bond_method,
                     qd_method
                 ));
+                ui.label(format!("鋼材の許容圧縮応力度 {}", steel_compression_method.label()));
+                ui.label(if *steel_route_two {
+                    "S造ルート2の応力割増しを指定"
+                } else {
+                    "通常の部材検定"
+                });
                 match wall_safety.confirmed() {
                     Ok((route, n)) => {
                         ui.label(format!("RC壁の短期安全性: {}、n={n:.3}", route.label()));
@@ -2488,10 +2495,12 @@ mod tests {
         let result = calculate(&mut app);
         let old_c0 = app.core.analysis_cfg.c0;
         let old_damage = app.core.analysis_cfg.rc_damage_control;
-        let old_bond = app.core.analysis_cfg.bond_method;
         let old_qd = app.core.analysis_cfg.qd_method;
+        let old_steel_compression_method = app.core.analysis_cfg.steel_compression_method;
         app.core.analysis_cfg.c0 = 0.91;
         app.core.analysis_cfg.rc_damage_control = !old_damage;
+        app.core.analysis_cfg.steel_compression_method =
+            sepika_design_jp::SteelCompressionMethod::Notice1024;
         let (_, analysis) = app.recorded_calculation_input(&result.kind).unwrap();
         let RecordedSettings::Analysis { cfg, .. } = analysis.settings else {
             panic!("解析条件が必要")
@@ -2502,8 +2511,8 @@ mod tests {
             .unwrap();
         let RecordedSettings::Design {
             rc_damage_control,
-            bond_method,
             qd_method,
+            steel_compression_method,
             source,
             ..
         } = design.settings
@@ -2511,8 +2520,8 @@ mod tests {
             panic!("検定条件が必要")
         };
         assert_eq!(rc_damage_control, old_damage);
-        assert_eq!(bond_method, old_bond);
         assert_eq!(qd_method, old_qd);
+        assert_eq!(steel_compression_method, old_steel_compression_method);
         assert!(source.is_some_and(|(_, input)| input.is_some()));
         assert_eq!(app.core.analysis_cfg.c0, 0.91);
     }

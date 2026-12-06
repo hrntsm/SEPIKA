@@ -925,7 +925,10 @@ impl App {
                 reason: sepika_core::material_grade::steel_f_value_issue(
                     &mat.name,
                     sepika_design_jp::material_strength::plate_thickness(sec),
-                ),
+                )
+                .or_else(|| {
+                    sepika_core::material_grade::steel_product_shape_issue(&mat.name, Some(shape))
+                }),
             });
         }
         rows

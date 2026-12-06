@@ -16,8 +16,8 @@ use sepika_design_jp::ultimate::{
     UltimateShearOptions,
 };
 use sepika_design_jp::{
-    run_member_design_checks, run_member_design_checks_from_saved_response, BondMethod,
-    CheckComponent, CheckKind, CheckOutcome, LoadTerm, MemberDesignCheckOptions, QdMethod,
+    run_member_design_checks, run_member_design_checks_from_saved_response, CheckComponent,
+    CheckKind, CheckOutcome, LoadTerm, MemberDesignCheckOptions, QdMethod,
 };
 use sepika_element::frame::beam::MemberForces;
 
@@ -96,7 +96,6 @@ fn allowable(
 fn allowable_requires_rebar_category_and_rechecks_same_grade_and_fy_after_correction() {
     let opts = MemberDesignCheckOptions {
         term: LoadTerm::Short,
-        bond_method: BondMethod::Rc1999,
         ..Default::default()
     };
     for (mut model, member) in rc_members(rc_standard_beam::model()) {
@@ -135,47 +134,41 @@ fn allowable_rc_keeps_bending_and_cover_but_only_independent_bond_and_shear() {
         }
         let demand = [0.0, 10_000_000.0, 0.0, 0.0, 0.0, 2_000_000_000.0];
         for term in [LoadTerm::Long, LoadTerm::Short] {
-            for bond_method in [BondMethod::Rc1991, BondMethod::Rc1999] {
-                let opts = MemberDesignCheckOptions {
-                    term,
-                    bond_method,
+            let opts = MemberDesignCheckOptions {
+                term,
 
-                    ..Default::default()
-                };
-                let (normal, _) = allowable(&model, demand, &opts);
-                let mut wrong = model.clone();
-                assign_shear_rebar(&mut wrong, MaterialCategory::Steel);
-                let (partial, diagnostics) = allowable(&wrong, demand, &opts);
-                assert_diagnostic(&diagnostics[0], &wrong, member, MaterialCategory::Steel);
-                let beam = member == "RC梁";
-                let expected: Vec<_> = normal
-                    .into_iter()
-                    .filter(|row| {
-                        row.ratio > 1.0
-                            && match row.kind {
-                                CheckKind::Shear => term == LoadTerm::Long,
-                                CheckKind::Bond => {
-                                    beam && (term == LoadTerm::Long
-                                        || bond_method == BondMethod::Rc1991)
-                                }
-                                _ => true,
-                            }
-                    })
-                    .collect();
-                assert_eq!(partial, expected);
-                assert!(partial.iter().any(|row| row.kind == CheckKind::Provision));
-                assert!(partial.iter().any(|row| row.kind
-                    == if beam {
-                        CheckKind::Bending
-                    } else {
-                        CheckKind::AxialBending
-                    }));
-                if beam && (term == LoadTerm::Long || bond_method == BondMethod::Rc1991) {
-                    assert!(partial.iter().any(|row| row.kind == CheckKind::Bond));
-                }
-                if term == LoadTerm::Long {
-                    assert!(partial.iter().any(|row| row.kind == CheckKind::Shear));
-                }
+                ..Default::default()
+            };
+            let (normal, _) = allowable(&model, demand, &opts);
+            let mut wrong = model.clone();
+            assign_shear_rebar(&mut wrong, MaterialCategory::Steel);
+            let (partial, diagnostics) = allowable(&wrong, demand, &opts);
+            assert_diagnostic(&diagnostics[0], &wrong, member, MaterialCategory::Steel);
+            let beam = member == "RC梁";
+            let expected: Vec<_> = normal
+                .into_iter()
+                .filter(|row| {
+                    row.ratio > 1.0
+                        && match row.kind {
+                            CheckKind::Shear => term == LoadTerm::Long,
+                            CheckKind::Bond => beam,
+                            _ => true,
+                        }
+                })
+                .collect();
+            assert_eq!(partial, expected);
+            assert!(partial.iter().any(|row| row.kind == CheckKind::Provision));
+            assert!(partial.iter().any(|row| row.kind
+                == if beam {
+                    CheckKind::Bending
+                } else {
+                    CheckKind::AxialBending
+                }));
+            if beam {
+                assert!(partial.iter().any(|row| row.kind == CheckKind::Bond));
+            }
+            if term == LoadTerm::Long {
+                assert!(partial.iter().any(|row| row.kind == CheckKind::Shear));
             }
         }
     }
@@ -206,7 +199,7 @@ fn allowable_retains_rc_beam_shear_if_reinforcement_term_is_zero() {
 }
 
 #[test]
-fn allowable_beams_keep_bending_failure_and_material_diagnostic_without_gravity() {
+fn allowable_beams_keep_bending_and_average_bond_failures_without_gravity() {
     let mut model = rc_standard_beam::model();
     assign_shear_rebar(&mut model, MaterialCategory::Steel);
     let (partial, diagnostics) = allowable(
@@ -214,15 +207,16 @@ fn allowable_beams_keep_bending_failure_and_material_diagnostic_without_gravity(
         [0.0, 1_000_000.0, 0.0, 0.0, 0.0, 2_000_000_000.0],
         &MemberDesignCheckOptions {
             term: LoadTerm::Short,
-            bond_method: BondMethod::Rc1991,
             long_member_forces: Some(&[]),
             qd_method: QdMethod::Qd2,
             ..Default::default()
         },
     );
-    assert_eq!(partial.len(), 1, "{partial:?}");
-    assert_eq!(partial[0].kind, CheckKind::Bending);
-    assert!(partial[0].ratio > 1.0);
+    assert_eq!(
+        partial.iter().map(|row| row.kind).collect::<Vec<_>>(),
+        [CheckKind::Bending, CheckKind::Bond]
+    );
+    assert!(partial.iter().all(|row| row.ratio > 1.0));
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert_diagnostic(&diagnostics[0], &model, "RC梁", MaterialCategory::Steel);
     assert!(diagnostics[0].contains("重力参照内力が不足"));
@@ -700,7 +694,7 @@ fn allowable_rc_columns_require_gravity_reference_for_each_independent_short_ter
 }
 
 #[test]
-fn allowable_rc1999_keeps_short_term_bond_failure_when_hoops_add_no_confinement() {
+fn allowable_keeps_short_term_average_bond_independent_of_hoops() {
     for zero_pitch in [true, false] {
         let mut model = rc_beam::model(false);
         let Some(SectionShape::RcBeamRect { rebar, .. }) = model.sections[0].shape.as_mut() else {
@@ -713,7 +707,6 @@ fn allowable_rc1999_keeps_short_term_bond_failure_when_hoops_add_no_confinement(
         }
         let opts = MemberDesignCheckOptions {
             term: LoadTerm::Short,
-            bond_method: BondMethod::Rc1999,
             ..Default::default()
         };
         let demand = [0.0, 0.0, 0.0, 0.0, 0.0, 2e9];
@@ -722,7 +715,7 @@ fn allowable_rc1999_keeps_short_term_bond_failure_when_hoops_add_no_confinement(
             .iter()
             .find(|row| row.kind == CheckKind::Bond)
             .unwrap();
-        assert!(bond.ratio > 1.0 && bond.detail.contains("W=0.000"));
+        assert!(bond.ratio > 1.0 && bond.detail.contains("式(16.4)"));
         assign_shear_rebar(&mut model, MaterialCategory::Steel);
         let (partial, diagnostics) = allowable(&model, demand, &opts);
         assert!(partial.contains(bond));
@@ -758,7 +751,6 @@ fn both_invalid_rebar_assignments_keep_independent_failures_and_both_diagnostics
         [0.0, 10e6, 0.0, 0.0, 0.0, 0.0],
         &MemberDesignCheckOptions {
             term: LoadTerm::Short,
-            bond_method: BondMethod::Rc1991,
             ..Default::default()
         },
     );
@@ -766,7 +758,7 @@ fn both_invalid_rebar_assignments_keep_independent_failures_and_both_diagnostics
     assert_both_diagnostics(&diagnostics[0], &model, "RC梁");
     assert!(partial.iter().all(|row| row.ratio > 1.0));
     assert!(partial.iter().any(|row| row.kind == CheckKind::Shear));
-    assert!(partial.iter().any(|row| row.kind == CheckKind::Bond));
+    assert!(partial.iter().all(|row| row.kind != CheckKind::Bond));
 
     let result = ultimate(
         &model,

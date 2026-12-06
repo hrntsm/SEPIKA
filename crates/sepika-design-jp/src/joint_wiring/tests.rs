@@ -3092,9 +3092,14 @@ fn add_panel_face_fixture_points(model: &Model, rows: &mut [Vec<(f64, [f64; 6])>
         .flat_map(|plane| plane.beams)
         .filter_map(|beam| beam.flanges.ok())
     {
-        let Ok(cuts) =
-            steel_panel_column_sections(model, node, adopted.id, flange, &model.elements)
-        else {
+        let Ok(cuts) = steel_panel_column_sections(
+            model,
+            node,
+            adopted.id,
+            flange,
+            sepika_core::panel_zone::PanelStrengthBasis::Design,
+            &model.elements,
+        ) else {
             continue;
         };
         for cut in cuts {
@@ -3569,7 +3574,7 @@ fn panel_601_missing_selected_steel_column_shape_stops_public_batch() {
     model.elements[1].section = Some(SectionId(2));
     model.sections[0].shape = None;
     model.sections[0].thickness = Some(50.0);
-    model.materials[2].name = "直接鋼材".into();
+    model.materials[2].name = "SS400".into();
     model.materials[2].fy = Some(310.0);
 
     assert!(crate::material_strength::section_steel_f(
@@ -3609,14 +3614,14 @@ fn panel_601_standard_h_requires_single_yield_strength_and_uses_the_product_grad
     let direct = result(&model);
     assert_eq!(first.len(), 1);
     assert_eq!(direct.len(), 1);
-    let ratio =
-        |checks: &[CheckOutcome], axis: usize| checks[axis].clone().unwrap_checked().ratio();
-    assert!((ratio(&first, 0) - ratio(&direct, 0)).abs() < 1e-12);
+    assert!(matches!(first[0], CheckOutcome::Checked(_)));
+    assert!(matches!(&direct[0], CheckOutcome::Skipped { reason }
+        if reason.contains("直接鋼材") && reason.contains("対応リスト")));
 }
 
 #[test]
 fn equal_thickness_square_steel_panel_checks_yield_on_both_column_axes() {
-    let mut model = panel_892_model(24_576.0, 235.0);
+    let mut model = panel_892_model(24_576.0);
     if let Some(SectionShape::SteelH { height, .. }) = &mut model.sections[1].shape {
         *height = 520.0;
     }
@@ -3643,7 +3648,7 @@ fn equal_thickness_square_steel_panel_checks_yield_on_both_column_axes() {
     );
 }
 
-fn panel_892_model(area_mm2: f64, fy_n_mm2: f64) -> Model {
+fn panel_892_model(area_mm2: f64) -> Model {
     let mut model = panel_758_model(0.0);
     model.sections[0].shape = Some({
         SectionShape::SteelBox {
@@ -3655,8 +3660,8 @@ fn panel_892_model(area_mm2: f64, fy_n_mm2: f64) -> Model {
         }
     });
     model.sections[0].area = area_mm2;
-    model.materials[2].name = "直接入力鋼材".into();
-    model.materials[2].fy = Some(fy_n_mm2);
+    model.materials[2].name = "STKR400".into();
+    model.materials[2].fy = Some(235.0);
     model
 }
 
@@ -3673,15 +3678,15 @@ fn panel_892_actual_positive_area_matches_independent_capacity_for_steel() {
     {
         for direct in [false, true] {
             let [compressed_ratio, unreduced_ratio] =
-                { [0.157_849_542_025_862_04, 0.136_701_713_370_135_9] };
+                [0.134_340_035_766_691_1, 0.116_341_883_719_264_6];
             for (area, compression, expected_n, expected_ratio) in [
-                (5e-10, 5e-8, "0.5000", compressed_ratio),
-                (1e-9, 1e-7, "0.5000", compressed_ratio),
-                (24576.0, 2457600.0, "0.5000", compressed_ratio),
+                (5e-10, 5.875e-8, "0.5000", compressed_ratio),
+                (1e-9, 1.175e-7, "0.5000", compressed_ratio),
+                (24576.0, 2_887_680.0, "0.5000", compressed_ratio),
                 (24576.0, 0.0, "0.0000", unreduced_ratio),
-                (24576.0, -2457600.0, { "0.5000" }, { compressed_ratio }),
+                (24576.0, -2_887_680.0, "0.5000", compressed_ratio),
             ] {
-                let model = panel_892_model(area, 200.0);
+                let model = panel_892_model(area);
                 let checks = panel_892_checks(&model, compression, direct);
                 assert_eq!(checks.len(), 2, "{checks:?}");
                 for (index, outcome) in checks.into_iter().enumerate() {
@@ -3696,9 +3701,8 @@ fn panel_892_actual_positive_area_matches_independent_capacity_for_steel() {
                         .contains(&format!("n={expected_n}")));
                 }
             }
-            for compression in [4915200.0, 9830400.0] {
-                let checks =
-                    panel_892_checks(&panel_892_model(24576.0, 200.0), compression, direct);
+            for compression in [5_775_360.0, 11_550_720.0] {
+                let checks = panel_892_checks(&panel_892_model(24576.0), compression, direct);
                 assert_eq!(checks.len(), 2);
                 for result in checks {
                     let result = result.unwrap_checked();
@@ -3715,26 +3719,25 @@ fn panel_892_invalid_area_capacity_and_unrepresentable_ratio_are_skipped_with_re
     let subnormal = f64::from_bits(1);
     {
         for direct in [false, true] {
-            for (area, fy, compression, reason, expected_count) in [
-                (0.0, 200.0, 0.0, "断面積A", 1),
-                (-1.0, 200.0, 0.0, "断面積A", 1),
-                (f64::NAN, 200.0, 0.0, "断面積A", 1),
-                (f64::INFINITY, 200.0, 0.0, "断面積A", 1),
-                (f64::NEG_INFINITY, 200.0, 0.0, "断面積A", 1),
-                (2.0, f64::MAX, 0.0, "基準軸耐力F×A", 2),
-                (subnormal, 0.5, 0.0, "基準軸耐力F×A", 2),
-                (subnormal, 200.0, f64::MAX, "軸力比N/(F×A)", 2),
-                (1e300, 200.0, subnormal, "軸力比N/(F×A)", 2),
-                (24576.0, 200.0, f64::NAN, "軸力は有限値", 2),
-                (24576.0, 200.0, f64::INFINITY, "軸力は有限値", 2),
+            for (area, compression, reason, expected_count) in [
+                (0.0, 0.0, "断面積A", 1),
+                (-1.0, 0.0, "断面積A", 1),
+                (f64::NAN, 0.0, "断面積A", 1),
+                (f64::INFINITY, 0.0, "断面積A", 1),
+                (f64::NEG_INFINITY, 0.0, "断面積A", 1),
+                (1e307, 0.0, "基準軸耐力F×A", 2),
+                (subnormal, f64::MAX, "軸力比N/(F×A)", 2),
+                (1e300, subnormal, "軸力比N/(F×A)", 2),
+                (24576.0, f64::NAN, "軸力は有限値", 2),
+                (24576.0, f64::INFINITY, "軸力は有限値", 2),
             ] {
-                let checks = panel_892_checks(&panel_892_model(area, fy), compression, direct);
+                let checks = panel_892_checks(&panel_892_model(area), compression, direct);
                 assert_eq!(checks.len(), expected_count, "{checks:?}");
                 for check in checks {
                     assert!(
                         matches!(check, CheckOutcome::Skipped { reason: ref actual }
                         if actual.contains("接合部 ID 0") && actual.contains(reason)),
-                        "direct={direct}, A={area}, F={fy}, N={compression}: {check:?}"
+                        "direct={direct}, A={area}, N={compression}: {check:?}"
                     );
                 }
             }
@@ -3744,12 +3747,12 @@ fn panel_892_invalid_area_capacity_and_unrepresentable_ratio_are_skipped_with_re
 
 #[test]
 fn steel_panel_uses_both_signed_column_face_forces() {
-    let model = panel_892_model(24_576.0, 200.0);
+    let model = panel_892_model(24_576.0);
     let demand = Some([0.0, 1e8]);
     for ([lower, upper], expected) in [
         ([-3_000_000.0, 3_000_000.0], "0.0000"),
-        ([-3_000_000.0, -1_915_200.0], "0.5000"),
-        ([1_915_200.0, 3_000_000.0], "0.5000"),
+        ([-3_000_000.0, -2_775_360.0], "0.5000"),
+        ([2_775_360.0, 3_000_000.0], "0.5000"),
     ] {
         let mut forces = [[0.0; 6]; 4];
         forces[0][0] = lower;

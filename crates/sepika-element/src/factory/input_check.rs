@@ -327,20 +327,27 @@ fn nonlinear_element_input_issue(
     use FrameAnalysisMethod::{ConcentratedSpring, Elastic, Fiber};
 
     if method == Some(Elastic) {
-        return member_strength_issue(elem, model, Elastic);
+        return member_strength_issue(elem, model, Elastic, basis);
     }
     let concentrated = method == Some(ConcentratedSpring);
     if let Some(issue) = rc_reference_target_diagnostic(elem, model, concentrated) {
         return Some(issue);
     }
     match elem.kind {
-        ElementKind::Brace { .. } => elastic_stiffness_input_issue(elem, model),
-        ElementKind::PanelZone => crate::springs::panel::PanelZone::nonlinear_issue(elem, model),
+        ElementKind::Brace { .. } => elastic_stiffness_input_issue(elem, model).or_else(|| {
+            basis
+                .steel_yield_mpa(elem, model)
+                .err()
+                .map(|reason| format!("筋かい ID {} の鋼材強度: {reason}", elem.id.0))
+        }),
+        ElementKind::PanelZone => {
+            crate::springs::panel::PanelZone::nonlinear_issue(elem, model, basis)
+        }
         ElementKind::Wall => crate::wall::wall_element::WallElement::nonlinear_wall_capacity_issue(
             elem, model, basis, kind,
         ),
         ElementKind::Beam => nonlinear_rebar_input_issue(elem, model, kind, basis, concentrated)
-            .or_else(|| member_strength_issue(elem, model, method.expect("線材の方式判定")))
+            .or_else(|| member_strength_issue(elem, model, method.expect("線材の方式判定"), basis))
             .or_else(|| {
                 if concentrated {
                     rc_reference_diagnostic(
@@ -553,7 +560,9 @@ pub fn rc_beam_reference_input_issue(
         .is_ok();
     super::springs::rc_reference_target_issue(data, model, concentrated)
         .or_else(|| member_rebar_material_strength_issue(data, model, basis, concentrated))
-        .or_else(|| member_strength_issue(data, model, FrameAnalysisMethod::ConcentratedSpring))
+        .or_else(|| {
+            member_strength_issue(data, model, FrameAnalysisMethod::ConcentratedSpring, basis)
+        })
         .or_else(|| {
             super::springs::rc_reference_issue(
                 data,
@@ -739,6 +748,7 @@ pub(super) fn member_strength_issue(
     data: &ElementData,
     model: &Model,
     method: FrameAnalysisMethod,
+    basis: StrengthBasis,
 ) -> Option<String> {
     let elastic_wall_girder = method == FrameAnalysisMethod::Elastic;
     let Some(sec) = data.section.and_then(|sid| model.sections.get(sid.index())) else {
@@ -900,6 +910,12 @@ pub(super) fn member_strength_issue(
     }
     if elastic_wall_girder {
         return elastic_member_input_issue(data, model);
+    }
+    if basis == StrengthBasis::MaterialStrength && mat.category == MaterialCategory::Steel {
+        return basis
+            .steel_yield_mpa(data, model)
+            .err()
+            .map(|reason| format!("部材 ID {} の鋼材強度: {reason}", data.id.0));
     }
     if sec.shape.as_ref().is_some() {
         if !mat.fy.is_some_and(|fy| fy > 0.0) {

@@ -5,6 +5,24 @@
 use super::*;
 
 impl App {
+    #[cfg(feature = "gui")]
+    pub(crate) fn rerun_after_steel_route_two_setting_changed(&mut self) {
+        let combo_index = self.selected_design_source().and_then(|key| {
+            let ResultInputKey::Combo(name) = key else { return None; };
+            self.core.model.combinations.iter().position(|combo| {
+                combo.name == name
+                    && sepika_job::steel_route_two::is_standard_route_two_combination(
+                        &self.core.model, combo,
+                    )
+            })
+        });
+        if let Some(index) = combo_index {
+            self.start_combination_job(index);
+        } else {
+            self.run_design_check();
+        }
+    }
+
     /// 線形静的解析を実行し、結果を `self.core.scoped.results` に格納する。
     /// 指定した荷重ケースが存在しない場合はエラーメッセージをセット。
     ///
@@ -179,19 +197,26 @@ impl App {
             return;
         }
         let name = combo.name.clone();
-        let res = Self::compute_combination(self.core.model.clone(), combo);
+        let res = Self::compute_combination(
+            self.core.model.clone(), combo, self.core.analysis_cfg.steel_route_two,
+        );
         self.apply_combo_result(name, res);
     }
 
     /// 荷重組合せ解析の純粋計算部分。所有権を取り `&self` を使わないため、
     /// バックグラウンドジョブ（`start_combination_job`）からも呼び出せる。
-    /// `Analysis::linear_combination` は参照する荷重ケースを単体で解いてから
-    /// その結果を線形和する（荷重ベクトルを合成して解き直すことはしない）。
+    /// 通常はケース応答を線形合成し、指定されたS造ルート2の標準地震組合せは直接解く。
     fn compute_combination(
         model: sepika_core::model::Model,
         combo: sepika_core::model::LoadCombination,
+        steel_route_two: bool,
     ) -> Result<sepika_solver::statics::linear::StaticOnce, String> {
         let model = sepika_core::wall_expand::expand_wall_elements_owned(model).0;
+        if steel_route_two
+            && sepika_job::steel_route_two::is_standard_route_two_combination(&model, &combo)
+        {
+            return sepika_job::steel_route_two::steel_route_two_unamplified_response(&model, &combo);
+        }
         match Analysis::prepare(&model) {
             Ok(analysis) => analysis
                 .linear_combination(&combo)
@@ -267,9 +292,10 @@ impl App {
         }
         let model = self.core.model.clone();
         let name = combo.name.clone();
+        let steel_route_two = self.core.analysis_cfg.steel_route_two;
         self.spawn_analysis_job("荷重組合せ解析", move || JobResult::Combo {
             name,
-            res: Self::run_compute(|| Self::compute_combination(model, combo)),
+            res: Self::run_compute(|| Self::compute_combination(model, combo, steel_route_two)),
         });
     }
 
@@ -299,7 +325,9 @@ impl App {
             return;
         }
         let (case_keys, combos, errors, excluded) = self.static_all_inputs();
-        let computed = Self::compute_static_all(self.core.model.clone(), case_keys, combos);
+        let computed = Self::compute_static_all(
+            self.core.model.clone(), case_keys, combos, self.core.analysis_cfg.steel_route_two,
+        );
         self.apply_static_all_result(computed, errors, excluded);
     }
 
@@ -477,6 +505,7 @@ impl App {
         model: sepika_core::model::Model,
         case_keys: Vec<(LoadCaseId, StaticCaseKey)>,
         combos: Vec<sepika_core::model::LoadCombination>,
+        steel_route_two: bool,
     ) -> Result<StaticAllComputed, String> {
         let model = sepika_core::wall_expand::expand_wall_elements_owned(model).0;
         let analysis = Analysis::prepare(&model).map_err(|e| format!("解析準備エラー: {:?}", e))?;
@@ -524,10 +553,15 @@ impl App {
             .iter()
             .zip(batch.combos)
             .map(|(combo, res)| {
-                (
-                    combo.name.clone(),
-                    res.map_err(|e| format!("[{}] {:?}", combo.name, e)),
-                )
+                let response = if steel_route_two
+                    && sepika_job::steel_route_two::is_standard_route_two_combination(&model, combo)
+                {
+                    sepika_job::steel_route_two::steel_route_two_unamplified_response(&model, combo)
+                        .map_err(|error| format!("[{}] {error}", combo.name))
+                } else {
+                    res.map_err(|e| format!("[{}] {:?}", combo.name, e))
+                };
+                (combo.name.clone(), response)
             })
             .collect();
         Ok(StaticAllComputed { cases, combos })
@@ -749,8 +783,9 @@ impl App {
         }
         let (case_keys, combos, pre_errors, excluded) = self.static_all_inputs();
         let model = self.core.model.clone();
+        let steel_route_two = self.core.analysis_cfg.steel_route_two;
         self.spawn_analysis_job("一括解析", move || JobResult::StaticAll {
-            computed: Self::run_compute(|| Self::compute_static_all(model, case_keys, combos)),
+            computed: Self::run_compute(|| Self::compute_static_all(model, case_keys, combos, steel_route_two)),
             pre_errors,
             excluded,
         });
