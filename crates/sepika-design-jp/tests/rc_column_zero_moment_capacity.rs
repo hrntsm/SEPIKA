@@ -16,7 +16,8 @@ use input::column_model;
 fn common_product_entry_retains_only_known_shear_ng_at_the_unchecked_position() {
     for circle in [false, true] {
         let na_n = reference::axial_limit_n(circle);
-        let model = column_model(circle, na_n);
+        let mut model = column_model(circle, na_n);
+        model.nodes[1].restraint = sepika_core::dof::Dof6Mask::PINNED;
         for (term, gravity, qz_n, ng_positions, missing_axes) in [
             (LoadTerm::Long, None, 0.0, &[0.0][..], &[][..]),
             (
@@ -53,12 +54,9 @@ fn common_product_entry_retains_only_known_shear_ng_at_the_unchecked_position() 
                 ElemId(0),
                 MemberForces {
                     at: vec![
-                        (
-                            0.0,
-                            [-n_n, 1_000_000.0, qz_n, 0.0, 1_000_000.0, 2_000_000.0],
-                        ),
-                        (0.5, [-n_n, 0.0, 0.0, 0.0, 1_000_000.0, 2_000_000.0]),
-                        (1.0, [-n_n, 10_000.0, 0.0, 0.0, 1_000_000.0, 2_000_000.0]),
+                        (0.0, [-n_n, 1_000_000.0, qz_n, 0.0, f64::NAN, 2_000_000.0]),
+                        (0.5, [-n_n, 0.0, 0.0, 0.0, f64::NAN, 2_000_000.0]),
+                        (1.0, [-n_n, 10_000.0, 0.0, 0.0, f64::NAN, 2_000_000.0]),
                     ],
                 },
             )];
@@ -101,10 +99,7 @@ fn common_product_entry_retains_only_known_shear_ng_at_the_unchecked_position() 
                         ng.push(pos);
                     }
                     CheckOutcome::Skipped { reason } => {
-                        assert!(
-                            reason.contains("MA_y=0") && reason.contains("検定不能"),
-                            "{reason}"
-                        );
+                        assert!(reason.contains("曲げMyが欠落"), "{reason}");
                         assert_eq!(
                             reason.contains("重力参照内力"),
                             missing_axes.contains(&pos),
@@ -128,6 +123,7 @@ fn common_product_entry_uses_required_force_components_for_qd1_and_minimum() {
         let mut model = column_model(circle, na_n);
         model.elements[0].kind = element_kind;
         model.nodes[1].coord[2] = 500.0;
+        model.nodes[1].restraint = sepika_core::dof::Dof6Mask::PINNED;
         model.elements[0].rigid_zone.face_i = Some(0.0);
         model.elements[0].rigid_zone.face_j = Some(0.0);
         for (qd_method, gravity_at_middle, gravity_end_n, response_end_n, missing_reason) in [
@@ -199,7 +195,7 @@ fn common_product_entry_uses_required_force_components_for_qd1_and_minimum() {
                     ]
                     .into_iter()
                     .filter_map(|(pos, n)| {
-                        n.map(|n| (pos, [n, 1_000_000.0, 0.0, 0.0, 1_000_000.0, 2_000_000.0]))
+                        n.map(|n| (pos, [n, 1_000_000.0, 0.0, 0.0, f64::NAN, 2_000_000.0]))
                     })
                     .collect(),
                 },
@@ -242,7 +238,7 @@ fn common_product_entry_uses_required_force_components_for_qd1_and_minimum() {
             let Some(CheckOutcome::Skipped { reason }) = middle.last() else {
                 panic!("{middle:?}")
             };
-            assert!(reason.contains("許容曲げが非正"), "{reason}");
+            assert!(reason.contains("曲げMyが欠落"), "{reason}");
             if let Some(missing_reason) = missing_reason {
                 assert!(reason.contains(missing_reason), "{reason}");
             } else {
@@ -257,48 +253,13 @@ fn common_product_entry_uses_required_force_components_for_qd1_and_minimum() {
     }
 }
 
-fn assert_axial_overload_and_unchecked_bending(
-    report: &[(ElemId, f64, CheckOutcome)],
-    demand_n: f64,
-    limit_n: f64,
-    axial_ng: bool,
-) {
-    assert_eq!(report.len(), if axial_ng { 6 } else { 3 }, "{report:?}");
-    for xi in [0.0, 0.5, 1.0] {
-        let mut at_xi = report
-            .iter()
-            .filter(|(elem, pos, _)| *elem == ElemId(0) && *pos == xi);
-        if axial_ng {
-            let Some((_, _, CheckOutcome::Checked(result))) = at_xi.next() else {
-                panic!("{report:?}")
-            };
-            let [axial] = result.components.as_slice() else {
-                panic!("{result:?}")
-            };
-            assert_eq!(axial.kind, CheckKind::Axial);
-            assert!(!result.ok());
-            assert!((axial.ratio - 1.01).abs() < 1e-12, "{axial:?}");
-            let limit_label = if demand_n < 0.0 { "NA" } else { "NT" };
-            assert!(axial
-                .detail
-                .contains(&format!("{limit_label}={limit_n:.1} N")));
-            assert!(axial.detail.contains(&format!("N={:.1} N", -demand_n)));
-        }
-        let Some((_, _, CheckOutcome::Skipped { reason })) = at_xi.next() else {
-            panic!("{report:?}")
-        };
-        for field in ["NA=", "N=", "MA_z=0", "MA_y=0", "mz=", "my=", "検定不能"] {
-            assert!(reason.contains(field), "{reason}");
-        }
-        assert!(at_xi.next().is_none(), "{report:?}");
-    }
-}
-
 #[test]
 fn common_product_entry_rejects_nonzero_bending_at_zero_capacity() {
     for circle in [false, true] {
         let na_n = reference::axial_limit_n(circle);
         let model = column_model(circle, na_n);
+        let mut supported_model = model.clone();
+        supported_model.nodes[1].restraint = sepika_core::dof::Dof6Mask::PINNED;
         for term in [LoadTerm::Long, LoadTerm::Short] {
             let limit_n = na_n * if term == LoadTerm::Long { 1.0 } else { 2.0 };
             for (factor, moments, expected_ok) in [
@@ -330,7 +291,7 @@ fn common_product_entry_rejects_nonzero_bending_at_zero_capacity() {
                     },
                 )];
                 let report = run_member_design_checks_from_saved_response(
-                    &model,
+                    &supported_model,
                     &forces,
                     &[],
                     &MemberDesignCheckOptions {
@@ -340,17 +301,8 @@ fn common_product_entry_rejects_nonzero_bending_at_zero_capacity() {
                     },
                 )
                 .unwrap();
-                if factor >= 1.0 && moments != [0.0, 0.0] {
-                    assert_axial_overload_and_unchecked_bending(
-                        &report.member_checks,
-                        -factor * limit_n,
-                        limit_n,
-                        factor > 1.0,
-                    );
-                    continue;
-                }
                 assert_eq!(report.member_checks.len(), 3);
-                for (_, pos, outcome) in report.member_checks {
+                for (_, _, outcome) in report.member_checks {
                     let CheckOutcome::Checked(result) = outcome else {
                         panic!("{outcome:?}")
                     };
@@ -359,19 +311,17 @@ fn common_product_entry_rejects_nonzero_bending_at_zero_capacity() {
                         .iter()
                         .find(|c| c.kind == CheckKind::AxialBending)
                         .unwrap();
-                    assert!((nm.ratio - factor).abs() < 1e-12);
+                    if moments == [0.0, 0.0] {
+                        assert!((nm.ratio - factor).abs() < 1e-12, "{nm:?}");
+                    } else {
+                        assert!(nm.ratio > factor, "{nm:?}");
+                    }
                     assert_eq!(result.ok(), expected_ok);
                     assert!(result
                         .components
                         .iter()
                         .filter(|c| c.kind != CheckKind::AxialBending)
                         .all(|c| c.ratio <= 1.0));
-                    if circle && factor >= 1.0 {
-                        assert!(nm.detail.contains("MA=0.0 N·mm"));
-                    } else if !circle && factor >= 1.0 {
-                        assert!(nm.detail.contains("MA_z=0.0 N·mm, MA_y=0.0 N·mm"));
-                    }
-                    println!("circle={circle}, pos={pos}, factor={factor}, moments={moments:?}, ok={}, {}, {}", result.ok(), nm.detail, result.detail);
                 }
             }
         }
@@ -401,13 +351,14 @@ fn common_product_entry_rejects_nonzero_bending_at_zero_capacity() {
             },
         )
         .unwrap();
-        assert_eq!(report.member_checks.len(), 3);
+        assert_eq!(report.member_checks.len(), 4);
         for (_, _, outcome) in report.member_checks {
             match outcome {
-                CheckOutcome::Skipped { reason } => assert!(reason.contains("検定不能")),
                 CheckOutcome::Checked(result) => {
-                    assert!(circle && !result.ok(), "{result:?}");
-                    assert!(result.ratio().is_finite());
+                    assert!(!result.ok() && result.ratio().is_finite(), "{result:?}")
+                }
+                CheckOutcome::Skipped { reason } => {
+                    assert!(reason.contains("細長さは別途照査"), "{reason}")
                 }
             }
         }
@@ -422,7 +373,9 @@ mod tension_reference;
 #[test]
 fn common_product_entry_checks_tension_against_all_main_bars_for_both_load_terms() {
     for circle in [false, true] {
-        let model = tension_input::tension_model(input::column_model(circle, 0.0), 0.0, [0.0, 0.0]);
+        let mut model =
+            tension_input::tension_model(input::column_model(circle, 0.0), 0.0, [0.0, 0.0]);
+        model.nodes[1].restraint = sepika_core::dof::Dof6Mask::PINNED;
         for term in [LoadTerm::Long, LoadTerm::Short] {
             let nt_n = tension_reference::tension_limit_n(term == LoadTerm::Long);
             for factor in [-0.1, 0.0, 0.25, 0.99, 1.0, 1.01] {
@@ -454,15 +407,6 @@ fn common_product_entry_checks_tension_against_all_main_bars_for_both_load_terms
                         },
                     )
                     .unwrap();
-                    if factor >= 0.99 && moments != [0.0, 0.0] {
-                        assert_axial_overload_and_unchecked_bending(
-                            &report.member_checks,
-                            factor * nt_n,
-                            nt_n,
-                            factor > 1.0,
-                        );
-                        continue;
-                    }
                     assert_eq!(report.member_checks.len(), 3);
                     for (_, _, outcome) in report.member_checks {
                         let CheckOutcome::Checked(result) = outcome else {
@@ -488,12 +432,21 @@ fn common_product_entry_checks_tension_against_all_main_bars_for_both_load_terms
                             };
                             assert!((nm.ratio - expected).abs() < 1e-12, "{nm:?}");
                         }
-                        assert_eq!(
-                            result.ok(),
-                            factor <= 1.0,
-                            "{circle} {term:?} {factor} {result:?}"
-                        );
-                        assert!(nm.detail.contains("NT="));
+                        if factor != 0.99 || moments == [0.0, 0.0] {
+                            let expected_ok =
+                                factor < 1.0 || (factor == 1.0 && moments == [0.0, 0.0]);
+                            assert_eq!(
+                                result.ok(),
+                                expected_ok,
+                                "{circle} {term:?} {factor} {result:?}"
+                            );
+                        }
+                        if moments == [0.0, 0.0] && factor >= 0.0 {
+                            assert!(nm.detail.contains("NT="));
+                        } else if moments != [0.0, 0.0] {
+                            assert!(nm.detail.contains("引張主筋"), "{nm:?}");
+                            assert!(nm.ratio > factor, "{nm:?}");
+                        }
                     }
                 }
             }
@@ -542,11 +495,12 @@ fn common_product_entry_retains_axial_ng_if_the_ratio_exceeds_f64_range() {
         unreachable!()
     };
     rebar.main_dia = RebarSize::DiameterMm(0.01);
+    model.nodes[1].restraint = sepika_core::dof::Dof6Mask::PINNED;
     model.validate().unwrap();
     let forces = [(
         ElemId(0),
         MemberForces {
-            at: vec![(0.5, [f64::MAX, 0.0, 0.0, 0.0, 1_000_000.0, 0.0])],
+            at: vec![(0.5, [f64::MAX, 0.0, 0.0, 0.0, f64::NAN, 0.0])],
         },
     )];
     let report = run_member_design_checks_from_saved_response(
@@ -572,5 +526,115 @@ fn common_product_entry_retains_axial_ng_if_the_ratio_exceeds_f64_range() {
     assert_eq!(axial.kind, CheckKind::Axial);
     assert_eq!(axial.ratio, f64::MAX);
     assert!(axial.detail.contains("検定比の下限"), "{axial:?}");
-    assert!(reason.contains("許容曲げが非正"), "{reason}");
+    assert!(reason.contains("曲げMyが欠落"), "{reason}");
+}
+
+#[test]
+fn common_product_entry_applies_slenderness_table_to_verified_supports() {
+    for (term, allowable_multiplier) in [(LoadTerm::Long, 1.0), (LoadTerm::Short, 2.0)] {
+        for (height_mm, expected_factor) in [
+            (6000.0, 1.0),
+            (7500.0, 1.2),
+            (8000.0, 1.25),
+            (10000.0, 1.75),
+        ] {
+            let mut model = column_model(false, 0.0);
+            model.nodes[1].coord[2] = height_mm;
+            model.nodes[1].restraint = sepika_core::dof::Dof6Mask::PINNED;
+            model.elements[0].rigid_zone.face_i = Some(0.0);
+            model.elements[0].rigid_zone.face_j = Some(0.0);
+            let demand_n = 0.81 * reference::axial_limit_n(false) * allowable_multiplier;
+            let forces = [(
+                ElemId(0),
+                MemberForces {
+                    at: [0.0, 0.5, 1.0]
+                        .map(|xi| (xi, [-demand_n, 0.0, 0.0, 0.0, 0.0, 0.0]))
+                        .to_vec(),
+                },
+            )];
+            let report = run_member_design_checks_from_saved_response(
+                &model,
+                &forces,
+                &[],
+                &MemberDesignCheckOptions {
+                    term,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(report.member_checks.len(), 3, "{report:?}");
+            for (_, _, outcome) in report.member_checks {
+                let CheckOutcome::Checked(result) = outcome else {
+                    panic!("{outcome:?}");
+                };
+                let axial = result
+                    .components
+                    .iter()
+                    .find(|piece| piece.kind == CheckKind::AxialBending)
+                    .unwrap();
+                assert!(
+                    (axial.ratio - 0.81 * expected_factor).abs() < 1.0e-10,
+                    "{axial:?}"
+                );
+                if expected_factor > 1.0 {
+                    assert!(
+                        axial
+                            .detail
+                            .contains(&format!("割増係数={expected_factor:.6}")),
+                        "{axial:?}"
+                    );
+                }
+                assert_eq!(result.ok(), 0.81 * expected_factor <= 1.0);
+            }
+        }
+    }
+}
+
+#[test]
+fn long_column_without_verified_supports_or_below_table_retains_known_ng() {
+    for (height_mm, continue_column, supported, reason_fragment) in [
+        (5000.0, false, false, "主要支点間距離を確認できません"),
+        (5000.0, true, false, "主要支点間距離を確認できません"),
+        (10500.0, false, true, "1/25未満"),
+    ] {
+        let mut model = column_model(false, 0.0);
+        model.nodes[1].coord[2] = height_mm;
+        model.elements[0].rigid_zone.face_i = Some(0.0);
+        model.elements[0].rigid_zone.face_j = Some(0.0);
+        if supported {
+            model.nodes[1].restraint = sepika_core::dof::Dof6Mask::PINNED;
+        }
+        if continue_column {
+            let mut node = model.nodes[1].clone();
+            node.id = sepika_core::ids::NodeId(2);
+            node.coord[2] += 3000.0;
+            model.nodes.push(node);
+            let mut column = model.elements[0].clone();
+            column.id = ElemId(1);
+            column.nodes = [sepika_core::ids::NodeId(1), sepika_core::ids::NodeId(2)]
+                .into_iter()
+                .collect();
+            model.elements.push(column);
+        }
+        let demand_n = 1.1 * reference::axial_limit_n(false);
+        let forces = [(
+            ElemId(0),
+            MemberForces {
+                at: [0.0, 0.5, 1.0]
+                    .map(|xi| (xi, [-demand_n, 0.0, 0.0, 0.0, 0.0, 0.0]))
+                    .to_vec(),
+            },
+        )];
+        let report = run_member_design_checks_from_saved_response(
+            &model,
+            &forces,
+            &[],
+            &MemberDesignCheckOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(report.member_checks.iter().filter(|(id, pos, outcome)| *id == ElemId(0) && *pos == 0.5 && matches!(outcome, CheckOutcome::Skipped {reason} if reason.contains(reason_fragment) && reason.contains("別途照査"))).count(), 1, "{report:?}");
+        for xi in [0.0, 0.5, 1.0] {
+            assert!(report.member_checks.iter().any(|(_, pos, outcome)| *pos == xi && matches!(outcome, CheckOutcome::Checked(result) if result.ratio() > 1.0)), "{report:?}");
+        }
+    }
 }

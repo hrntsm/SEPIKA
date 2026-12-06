@@ -114,7 +114,10 @@ pub struct SecondaryTransfer {
 
 #[derive(Clone, Copy, Debug)]
 enum PrimaryReceiver {
-    Node(NodeId),
+    Node {
+        node: NodeId,
+        anchor_member: Option<sepika_core::ids::ElemId>,
+    },
     Span {
         elem: sepika_core::ids::ElemId,
         a: f64,
@@ -158,6 +161,29 @@ impl SecondaryTransfer {
         self.primary_loads_at(model, false)
     }
 
+    pub(crate) fn nodal_reaction_supports(
+        &self,
+    ) -> impl Iterator<Item = Result<sepika_core::ids::ElemId, String>> + '_ {
+        self.primary_receivers
+            .values()
+            .flatten()
+            .filter_map(|receiver| {
+                let Some(PrimaryReceiver::Node {
+                    node,
+                    anchor_member,
+                }) = receiver
+                else {
+                    return None;
+                };
+                Some(anchor_member.ok_or_else(|| {
+                    format!(
+                        "節点 {} へ伝達される小梁反力の支持部材を確定できません",
+                        node.0
+                    )
+                }))
+            })
+    }
+
     pub(crate) fn primary_loads_at(
         &self,
         model: &Model,
@@ -168,7 +194,7 @@ impl SecondaryTransfer {
         for (key, ends) in &self.primary_receivers {
             for (receiver, p) in ends.iter().zip(self.members[key].reactions) {
                 let (elem, a) = match *receiver {
-                    Some(PrimaryReceiver::Node(node)) => {
+                    Some(PrimaryReceiver::Node { node, .. }) => {
                         nodal.push((node, p));
                         continue;
                     }
@@ -235,7 +261,10 @@ fn primary_receiver(
     let node = model.nodes.iter().find(|n| points_equal(n.coord, point));
     if let Some(node) = node {
         if connected.get(node.id.index()).copied().unwrap_or(false) {
-            return Some(PrimaryReceiver::Node(node.id));
+            return Some(PrimaryReceiver::Node {
+                node: node.id,
+                anchor_member: None,
+            });
         }
     }
     crate::secondary::best_span_position(
@@ -880,10 +909,15 @@ fn checked_primary_receiver(
     let at = primary_receiver(model, point, connected, beams)
         .ok_or("実際の主架構の荷重支持先が欠落しています")?;
     match at {
-        PrimaryReceiver::Span { elem, .. } => validate_span_receiver(model, member, end, elem)?,
-        PrimaryReceiver::Node(node) => validate_nodal_anchor(model, member, end, node)?,
+        PrimaryReceiver::Span { elem, .. } => {
+            validate_span_receiver(model, member, end, elem)?;
+            Ok(at)
+        }
+        PrimaryReceiver::Node { node, .. } => Ok(PrimaryReceiver::Node {
+            node,
+            anchor_member: validate_nodal_anchor(model, member, end, node)?,
+        }),
     }
-    Ok(at)
 }
 
 fn validate_nodal_anchor(
@@ -891,14 +925,15 @@ fn validate_nodal_anchor(
     member: &SecondaryMember,
     end: usize,
     node: NodeId,
-) -> Result<(), String> {
+) -> Result<Option<sepika_core::ids::ElemId>, String> {
     use sepika_core::model::SupportMemberId;
     if let Some(SupportMemberId::Primary(id)) = member.ends.anchors().get(end).map(|a| a.support) {
         if let Some(elem) = model.element(id).filter(|e| e.nodes.contains(&node)) {
-            return validate_explicit_primary_support(model, elem);
+            validate_explicit_primary_support(model, elem)?;
+            return Ok(Some(id));
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 fn validate_span_receiver(

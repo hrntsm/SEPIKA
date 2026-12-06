@@ -285,6 +285,10 @@ fn each_seismic_state_keeps_its_direction_and_adopts_qd_at_the_design_section() 
                     .member_checks
                     .into_iter()
                     .filter(|(id, _, _)| *id == BEAM)
+                    .filter(|(_, _, outcome)| {
+                        !matches!(outcome, CheckOutcome::Skipped { reason }
+                            if reason.starts_with("RC梁の構造規定は一部未判定です"))
+                    })
                     .collect::<Vec<_>>()
             };
             let checks = beam(report);

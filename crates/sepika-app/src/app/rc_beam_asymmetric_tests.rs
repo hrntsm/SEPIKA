@@ -6,7 +6,7 @@ use sepika_design_jp::{CheckComponent, CheckKind, CheckOutcome, CheckResult};
 pub(crate) mod input;
 
 #[test]
-fn rc_beam_asymmetric_gui_preserves_provision_failure_and_unchecked_reason() {
+fn rc_beam_asymmetric_gui_reports_bending_and_provision_failures() {
     let mut app = App::default();
     let mut model = input::model(true);
     let Some(sepika_core::section_shape::SectionShape::RcBeamRect { rebar, .. }) =
@@ -31,13 +31,15 @@ fn rc_beam_asymmetric_gui_preserves_provision_failure_and_unchecked_reason() {
 
     let expected = &app.current_design_results().unwrap().member_checks;
     assert_eq!(expected.len(), 1);
-    assert_eq!(expected[0].positions.len(), 4);
     for pos in [0.0, 0.5, 1.0] {
         assert!(expected[0].positions.iter().any(|position| position.xi == pos &&
-            matches!(&position.outcome, CheckOutcome::Skipped { reason } if reason.contains("正曲げ") && reason.contains("重心までの距離が一致しません"))));
+            matches!(&position.outcome, CheckOutcome::Checked(result) if result.components.iter().any(|component|
+                component.kind == CheckKind::Bending
+                    && (component.ratio - 45e6 / 39_629_735.652_512_8).abs() < 1e-8))));
     }
     assert!(expected[0].positions.iter().any(|position| position.xi == 0.5 &&
-        matches!(&position.outcome, CheckOutcome::Checked(result) if !result.ok() && result.components.len() == 1 && result.components[0].kind == CheckKind::Provision)));
+        matches!(&position.outcome, CheckOutcome::Checked(result) if result.components.iter().any(|c|
+            c.kind == CheckKind::Provision && c.ratio > 1.0))));
     let expected = serde_json::to_value(expected).unwrap();
 
     let path =
@@ -135,11 +137,19 @@ fn rc_beam_nonfinite_spacing_reuses_saved_analysis_after_design_106_expires() {
             .filter(|position| position.xi == xi)
             .map(|position| &position.outcome)
             .collect();
-        let [CheckOutcome::Checked(result), CheckOutcome::Skipped { reason }] = outcomes.as_slice()
-        else {
+        let Some(CheckOutcome::Checked(result)) = outcomes
+            .iter()
+            .copied()
+            .find(|outcome| matches!(outcome, CheckOutcome::Checked(result) if result.components.iter().any(|c| c.kind == CheckKind::Bending))) else {
             panic!("{xi}: {outcomes:?}")
         };
-        assert!(reason.contains("あばら筋間隔が非有限"), "{reason}");
+        assert!(
+            outcomes
+                .iter()
+                .any(|outcome| matches!(outcome, CheckOutcome::Skipped { reason }
+            if reason.contains("あばら筋間隔が非有限"))),
+            "{outcomes:?}"
+        );
         assert_eq!(result.components.len(), 2, "{result:?}");
         let [bending, bond] = result.components.as_slice() else {
             unreachable!()

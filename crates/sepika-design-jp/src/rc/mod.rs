@@ -6,6 +6,8 @@ use sepika_core::model::{Material, Section};
 use sepika_core::section_shape::SectionShape;
 
 mod beam;
+pub(crate) mod beam_bending_slab;
+pub(crate) mod beam_flexure;
 mod beam_slab_qd1;
 mod bond;
 mod clear_span;
@@ -14,7 +16,11 @@ mod column;
 pub mod column_mechanism;
 pub mod joint;
 mod provisions;
-pub(crate) use provisions::{column_member_provisions, ProvisionCheck};
+pub(crate) use column::{column_slenderness_issue, ColumnSupportSpan};
+pub(crate) use provisions::{
+    beam_minimum_tension_area, beam_provisions, column_member_provisions, is_member_level_station,
+    ProvisionCheck,
+};
 pub mod wall;
 /// 鉄筋コンクリート造耐震壁のせん断非線形特性（トリリニア Qc/βu/Qu）。
 pub mod wall_nonlinear;
@@ -32,6 +38,7 @@ pub(crate) use beam::{
     beam_column_bending_connections, beam_supports_slab, column_transmits_bending,
     frame_end_positions, restrains_direction, transmits_bending,
 };
+pub use beam_bending_slab::RcBeamBending;
 pub(crate) use beam_slab_qd1::beam_qd1_slab_contribution;
 pub use beam_slab_qd1::beam_qd1_slab_end_moments;
 use bond::rc_beam_bond_check_1999;
@@ -59,6 +66,7 @@ pub(crate) use design_shear::*;
 pub(crate) use section_props::*;
 pub(crate) use shear_capacity::*;
 
+/// 単独の柱検定は断面応力度の照査に限る。告示第433号の照査は、主要支点を確認する通常の部材検定で扱う。
 pub struct RcDesign;
 
 #[derive(Clone, Copy)]
@@ -72,6 +80,7 @@ pub(crate) enum ColumnGravityMode<'a> {
         require_same_position_gravity: bool,
         shear_response_error: Option<&'a str>,
         separate_provisions: bool,
+        support_span: ColumnSupportSpan,
     },
 }
 

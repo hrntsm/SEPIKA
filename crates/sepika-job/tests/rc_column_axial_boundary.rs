@@ -43,13 +43,14 @@ fn prepared_column_with_self_weight_reaches_axial_limit_at_loaded_end() {
             },
         )
         .unwrap();
-        assert_eq!(report.member_checks.len(), 3);
+        assert_eq!(report.member_checks.len(), 4);
         for (_, _, outcome) in report.member_checks {
             match outcome {
-                CheckOutcome::Skipped { reason } => assert!(reason.contains("検定不能")),
                 CheckOutcome::Checked(result) => {
-                    assert!(circle && !result.ok(), "{result:?}");
-                    assert!(result.ratio().is_finite());
+                    assert!(!result.ok() && result.ratio().is_finite(), "{result:?}")
+                }
+                CheckOutcome::Skipped { reason } => {
+                    assert!(reason.contains("細長さは別途照査"), "{reason}")
                 }
             }
         }

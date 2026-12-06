@@ -1,5 +1,7 @@
 #[path = "fixtures/rc_column_axial_boundary_model.rs"]
-mod rc;
+mod rc_column;
+#[path = "fixtures/rc_transversely_supported_column_model.rs"]
+mod supported_column;
 
 use sepika_core::ids::ElemId;
 use sepika_core::model::Model;
@@ -29,7 +31,7 @@ fn run(model: &Model, forces: Vec<(f64, [f64; 6])>) -> Vec<(ElemId, f64, CheckOu
 
 #[test]
 fn torsion_is_reported_only_at_the_affected_design_positions() {
-    let model = rc::column_model(false, 0.0);
+    let model = supported_column::model(false);
     let negative_zero = (0.0, [0.0, 0.0, 0.0, -0.0, 0.0, 0.0]);
     let pure_mx_nmm = 100.0e6;
     let pure = (0.5, [0.0, 0.0, 0.0, pure_mx_nmm, 0.0, 0.0]);
@@ -71,7 +73,7 @@ fn torsion_is_reported_only_at_the_affected_design_positions() {
 
 #[test]
 fn torsion_diagnostics_and_independent_ng_coexist_at_the_same_position() {
-    let model = rc::column_model(false, 0.0);
+    let model = supported_column::model(false);
     let without_torsion = [-30.0e6, 0.0, 0.0, 0.0, 0.0, 0.0];
     let baseline = run(&model, vec![(0.5, without_torsion)]);
     let [(_, _, CheckOutcome::Checked(baseline))] = &baseline[..] else {
@@ -106,7 +108,7 @@ fn torsion_diagnostics_and_independent_ng_coexist_at_the_same_position() {
 
 #[test]
 fn rc_provision_ng_remains_even_under_pure_torsion() {
-    let mut model = rc::column_model(false, 0.0);
+    let mut model = supported_column::model(false);
     let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut model.sections[0].shape else {
         unreachable!()
     };

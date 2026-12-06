@@ -13,6 +13,11 @@ mod input;
 use input::{material, section};
 use sepika_design_jp::{CheckKind, CheckOutcome, DesignCheck, DesignCtx, MemberForcesAt, RcDesign};
 
+#[allow(dead_code)]
+#[path = "fixtures/rc_beam_qd1_model.rs"]
+mod slab_input;
+use input as asymmetric;
+
 struct Case {
     name: &'static str,
     top: &'static [u32],
@@ -335,30 +340,29 @@ fn asymmetric_beams_compare_virtual_position_real_centroids_and_each_layer() {
                 .sum::<f64>();
         close(values[2][1] - values[1][1], dispersion_mm4);
         close(at_mm2 * 215.0 * 7.0 * d_mm / 8.0, case.ma_t);
+        let outer_tension_mm = t_layers.iter().map(|&(y, _)| y).fold(0.0, f64::max);
+        let tensile_limit = 215.0 * values[2][1] / (15.0 * (outer_tension_mm - x_mm));
+        let ma_c = case.expected[2][2];
+        let ma_t = if tensile_limit <= ma_c {
+            case.ma_t
+        } else {
+            tensile_limit
+        };
         for (pos, slab) in [(0.0, false), (0.5, false), (1.0, true), (0.5, true)] {
-            let outcome = beam_check(case, pos, slab, 200e6, 0.0);
-            if pos == 0.5 && slab && !case.negative {
-                let component = bending(outcome);
-                check_capacity(&component, 200e6, case.ma_t, None);
-                assert!(component.detail.contains("中央+スラブ正曲げ"));
-            } else if case.name == "single" {
-                check_capacity(
-                    &bending(outcome),
-                    200e6,
-                    case.ma_t,
-                    Some(case.expected[0][2]),
-                );
-            } else {
-                assert!(
-                    matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("重心までの距離が一致しません"))
-                );
-            }
+            let component = bending(beam_check(case, pos, slab, 200e6, 0.0));
+            check_capacity(&component, 200e6, ma_t, Some(ma_c));
+            assert_eq!(
+                component
+                    .detail
+                    .contains("スラブの取付き・一体性を確認できない"),
+                slab && !case.negative,
+            );
         }
     }
 }
 
 #[test]
-fn standard_asymmetric_beam_is_unchecked_at_the_previous_passing_moment() {
+fn standard_asymmetric_beam_fails_at_the_previous_passing_moment() {
     let case = CASES
         .iter()
         .find(|c| c.name == "two_one_shallow" && !c.negative)
@@ -368,9 +372,9 @@ fn standard_asymmetric_beam_is_unchecked_at_the_previous_passing_moment() {
         .any(|size| size.designation_number() == case.main_dia_mm));
     assert!(sepika_core::material_grade::MAIN_REBAR_GRADES.contains(&"SD345"));
     assert!(45e6 / case.ma_t.min(case.expected[0][2]) < 1.0);
-    assert!(
-        matches!(beam_check(case, 0.0, false, 45e6, 0.0), CheckOutcome::Skipped { reason } if reason.contains("正曲げ") && reason.contains("重心までの距離が一致しません"))
-    );
+    let check = bending(beam_check(case, 0.0, false, 45e6, 0.0));
+    close(check.ratio, 45e6 / case.expected[2][2]);
+    assert!(check.ratio > 1.0);
     assert!(45e6 / case.ma_t.min(case.expected[1][2]) > 1.0);
     assert!(45e6 / case.ma_t.min(case.expected[2][2]) > 1.0);
     let reverse = CASES
@@ -421,27 +425,27 @@ fn check_capacity(
 
 #[test]
 fn equal_centroid_beams_keep_tension_and_compression_controlled_capacities() {
-    // 圧縮縁を基準にした独立釣合いと、各側の重心から求めた固定期待値。
+    // 圧縮縁を基準にした独立釣合いから求めた固定期待値。
     for (top, bottom, signed_expected) in [
         (
             &[3, 3][..],
             &[3, 3][..],
-            [(165_377_084.723_124_9, 174_596_511.723_861_25); 2],
+            [(165_377_084.723_124_9, 175_844_238.964_191_5); 2],
         ),
         (
             &[2, 2][..],
             &[3, 3][..],
             [
-                (165_377_084.723_124_9, 165_022_113.044_584_36),
-                (110_251_389.815_416_6, 150_205_067.501_363_5),
+                (165_377_084.723_124_9, 166_031_587.902_304_77),
+                (110_251_389.815_416_6, 151_421_342.155_107_1),
             ],
         ),
         (
             &[2, 6][..],
             &[2, 1, 1][..],
             [
-                (107_717_794.742_251_49, 145_175_388.758_810_5),
-                (215_435_589.484_502_97, 171_366_419.468_029_08),
+                (107_717_794.742_251_49, 147_326_424.565_059_72),
+                (189_869_398.491_856_93, 172_886_255.340_759_5),
             ],
         ),
     ] {
@@ -464,8 +468,8 @@ fn equal_centroid_beams_keep_tension_and_compression_controlled_capacities() {
 }
 
 #[test]
-fn equal_centroids_with_bars_crossing_the_neutral_axis_are_unchecked() {
-    // 上下対称でも、重心集約の中立軸102.154 mmを2段目107 mmと3段目154.5 mmが越える。
+fn equal_centroids_with_bars_crossing_the_neutral_axis_use_layer_stress() {
+    // 圧縮側2段目・3段目は中立軸102.341048 mmより引張側になる。
     for negative in [false, true] {
         let case = Case {
             name: "crosses_neutral_axis",
@@ -478,18 +482,453 @@ fn equal_centroids_with_bars_crossing_the_neutral_axis_are_unchecked() {
             ma_t: 54_885_670.111_303_18,
             expected: [[0.0; 3]; 3],
         };
-        assert!(
-            matches!(beam_check(&case, 0.0, false, 45e6, 0.0), CheckOutcome::Skipped { reason } if reason.contains("中立軸"))
+        let check = bending(beam_check(&case, 0.0, false, 45e6, 0.0));
+        assert!(check.detail.contains("段別応力度"));
+        check_capacity(
+            &check,
+            45e6,
+            49_316_503.045_816_97,
+            Some(77_502_785.903_179_1),
         );
-        if !negative {
-            check_capacity(
-                &bending(beam_check(&case, 0.5, true, 45e6, 0.0)),
-                45e6,
-                case.ma_t,
-                None,
-            );
+    }
+}
+
+#[test]
+fn verified_slab_uses_the_effective_width_for_its_support_conditions() {
+    use sepika_core::model::EndCondition;
+
+    let mut model = slab_input::beam_with_recorded_continuous_slab_rebar();
+    model.sections[0] = section(350.0, 600.0, 25.0, &[4, 4], &[4, 4]);
+    let ends = [250.0 / 6500.0, 1.0 - 250.0 / 6500.0];
+    let forces = [(
+        ElemId(0),
+        MemberForces {
+            at: [ends[0], 0.5, ends[1]]
+                .map(|xi| (xi, [0.0, 10_000.0, 0.0, 0.0, 0.0, 100e6]))
+                .to_vec(),
+        },
+    )];
+    let check_at = |model: &sepika_core::model::Model, options, xi: f64| {
+        let report = run_member_design_checks(model, &forces, &[], options).unwrap();
+        report
+            .member_checks
+            .iter()
+            .filter(|(_, position, _)| (*position - xi).abs() < 1e-12)
+            .flat_map(|(_, _, outcome)| match outcome {
+                CheckOutcome::Checked(result) => result.components.clone(),
+                CheckOutcome::Skipped { .. } => Vec::new(),
+            })
+            .find(|component| component.kind == CheckKind::Bending)
+            .unwrap_or_else(|| panic!("{xi}: {:?}", report.member_checks))
+    };
+    let long = MemberDesignCheckOptions::default();
+    // 片側有効幅573.692308 mm、スラブ厚150 mm、中立軸179.125577 mmの断面の手計算値。
+    let t = check_at(&model, &long, 0.5);
+    assert!(t.detail.contains("T形断面") && t.detail.contains("573.7 mm"));
+    check_capacity(
+        &t,
+        100e6,
+        373_999_855.894_398_2,
+        Some(383_206_892.359_878_7),
+    );
+    let mut without_pour = model.clone();
+    for slab in &mut without_pour.slabs {
+        slab.plate.top_reinforcement = None;
+    }
+    let t_without_pour = check_at(&without_pour, &long, 0.5);
+    assert_eq!(t_without_pour, t);
+
+    for (ends, effective_width) in [
+        ([EndCondition::Pinned; 2], "699.3 mm"),
+        ([EndCondition::Pinned, EndCondition::Fixed], "645.5 mm"),
+    ] {
+        model.elements[0].end_cond = ends;
+        let mid = check_at(&model, &long, 0.5);
+        assert!(
+            mid.detail.contains("T形断面") && mid.detail.contains(effective_width),
+            "{}",
+            mid.detail,
+        );
+    }
+}
+
+#[test]
+fn short_bending_at_slab_beam_ends_requires_confirmed_load_provenance() {
+    use sepika_core::dof::{Dof, Dof6Mask};
+    use sepika_core::ids::{LoadCaseId, MaterialId, StoryId};
+    use sepika_core::model::{LoadCaseKind, MemberLoad, MemberLoadKind, Story};
+    use sepika_design_jp::{
+        run_confirmed_static_member_design_checks, run_member_design_checks_from_saved_response,
+    };
+    use sepika_solver::statics::analysis::Analysis;
+
+    let mut model = slab_input::beam_with_recorded_continuous_slab_rebar();
+    model.sections[0] = section(350.0, 600.0, 25.0, &[4, 4], &[4, 4]);
+    model.sections[1].rebar_material = Some(MaterialId(1));
+    model.sections[1].shear_rebar_material = Some(MaterialId(1));
+    model.stories = vec![
+        Story::new(StoryId(0), "基礎".into(), Some(-3000.0), Some(0.0)),
+        Story::new(StoryId(1), "2F".into(), Some(300.0), Some(-300.0)),
+    ];
+    for slab in &mut model.slabs {
+        slab.reference_story = Some(StoryId(1));
+    }
+    for node in &mut model.nodes {
+        node.restraint = Dof6Mask::FIXED;
+        node.story = Some(StoryId(u32::from(node.coord[2] >= 0.0)));
+    }
+    model.nodes.last_mut().unwrap().restraint.set_free(Dof::Ux);
+    model.load_cases[0].nodal.clear();
+    model.load_cases[0].member.push(MemberLoad::manual(
+        ElemId(0),
+        [0.0, 0.0, 1.0],
+        MemberLoadKind::Distributed {
+            a: 0.0,
+            b: 6500.0,
+            w1: 200.0,
+            w2: 200.0,
+        },
+    ));
+    let terms = [(LoadCaseId(0), 1.0)];
+    let options = MemberDesignCheckOptions {
+        term: LoadTerm::Short,
+        rc_damage_control: true,
+        ..Default::default()
+    };
+    for kind in [LoadCaseKind::Wind, LoadCaseKind::Seismic] {
+        model.load_cases[0].kind = kind;
+        let solved = Analysis::prepare(&model)
+            .unwrap()
+            .confirmed_linear_static(LoadCaseId(0))
+            .unwrap();
+        let report = run_confirmed_static_member_design_checks(&solved, &options).unwrap();
+        let end = 250.0 / 6500.0;
+        let bending_at_end = report
+            .member_checks
+            .iter()
+            .find_map(|(elem, xi, outcome)| {
+                if *elem != ElemId(0) || (*xi - end).abs() > 1e-12 {
+                    return None;
+                }
+                match outcome {
+                    CheckOutcome::Checked(result) => result
+                        .components
+                        .iter()
+                        .find(|c| c.kind == CheckKind::Bending),
+                    CheckOutcome::Skipped { .. } => None,
+                }
+            })
+            .unwrap_or_else(|| panic!("{:?}", report.member_checks));
+        if kind == LoadCaseKind::Seismic {
+            assert!(bending_at_end
+                .detail
+                .contains("スラブの圧縮寄与を見込まず、梁本体の矩形断面で検定"));
+            assert!(bending_at_end.ratio > 1.0);
+        } else {
+            assert!(bending_at_end.detail.contains("T形断面"));
+            assert!(bending_at_end.ratio < 1.0);
+        }
+        for (recorded_terms, matching_forces_terms) in [
+            (None, None),
+            (Some(terms.as_slice()), None),
+            (None, Some(terms.as_slice())),
+            (Some(terms.as_slice()), Some(terms.as_slice())),
+        ] {
+            let saved = run_member_design_checks_from_saved_response(
+                &model,
+                &solved.result().member_forces,
+                &[],
+                &MemberDesignCheckOptions {
+                    load_terms: Some(&terms),
+                    saved_steel_beam_load_terms: recorded_terms,
+                    steel_beam_span_load_terms: matching_forces_terms,
+                    ..options.clone()
+                },
+            )
+            .unwrap();
+            let mut at_end = saved
+                .member_checks
+                .iter()
+                .filter(|(elem, xi, _)| *elem == ElemId(0) && (*xi - end).abs() < 1e-12);
+            if recorded_terms.is_some() && matching_forces_terms.is_some() {
+                let bending = at_end
+                    .find_map(|(_, _, outcome)| match outcome {
+                        CheckOutcome::Checked(result) => result
+                            .components
+                            .iter()
+                            .find(|c| c.kind == CheckKind::Bending),
+                        CheckOutcome::Skipped { .. } => None,
+                    })
+                    .unwrap_or_else(|| panic!("{:?}", saved.member_checks));
+                close(bending.ratio, bending_at_end.ratio);
+            } else {
+                assert!(at_end.any(|(_, _, outcome)| matches!(outcome,
+                    CheckOutcome::Skipped {reason} if reason.contains("短期地震荷重を含むか確認できない")
+                )), "{:?}", saved.member_checks);
+            }
         }
     }
+}
+
+fn beam_with_slab_transition(opposite_sides: bool) -> sepika_core::model::Model {
+    use sepika_core::dof::Dof6Mask;
+    use sepika_core::ids::{
+        FloorPlateAssignmentRegionId, MaterialId, NodeId, SectionId, SlabId, StoryId,
+    };
+    use sepika_core::model::{
+        FloorPlateAssignmentRegion, FrameSectionUse, PlateAssignment, Slab, SlabPlate, Story,
+        SupportBoundary, SupportMemberId,
+    };
+
+    let mut model = input::model(false);
+    model.nodes[1].coord[0] = 6500.0;
+    model.nodes[1].restraint = Dof6Mask::FIXED;
+    model.elements[0].local_axis.ref_vector = [0.0, 0.0, 1.0];
+    model.elements[0].rigid_zone.face_i = Some(250.0);
+    model.elements[0].rigid_zone.face_j = Some(250.0);
+    model.sections[0] = section(350.0, 600.0, 25.0, &[2], &[4, 4, 4]);
+    let mut slab_section =
+        SectionShape::RcSlab { thickness: 150.0 }.to_section(SectionId(1), "S1".into());
+    slab_section.frame_use = Some(FrameSectionUse::Slab);
+    slab_section.material = Some(MaterialId(0));
+    model.sections.push(slab_section);
+    model
+        .stories
+        .push(Story::new(StoryId(0), "2F".into(), Some(300.0), Some(0.0)));
+
+    let mut middle = model.nodes[0].clone();
+    middle.id = NodeId(2);
+    middle.coord[0] = 3250.0;
+    model.nodes.push(middle);
+    for (index, (nodes, span, y)) in [
+        ([NodeId(0), NodeId(2)], [0.0, 0.5], 2000.0),
+        (
+            [NodeId(2), NodeId(1)],
+            [0.5, 1.0],
+            if opposite_sides { -2000.0 } else { 2000.0 },
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let [far_i, far_j] = nodes.map(|id| {
+            let mut node = model.nodes[id.index()].clone();
+            node.id = NodeId(model.nodes.len() as u32);
+            node.coord[1] = y;
+            let id = node.id;
+            model.nodes.push(node);
+            id
+        });
+        let mut boundary = vec![SupportBoundary {
+            support: SupportMemberId::Primary(ElemId(0)),
+            span,
+        }];
+        for corners in [[nodes[1], far_j], [far_j, far_i], [far_i, nodes[0]]] {
+            let mut beam = model.elements[0].clone();
+            beam.id = ElemId(model.elements.len() as u32);
+            beam.nodes = corners.into_iter().collect();
+            boundary.push(SupportBoundary {
+                support: SupportMemberId::Primary(beam.id),
+                span: [0.0, 1.0],
+            });
+            model.elements.push(beam);
+        }
+        let slab = SlabId(index as u32);
+        model.slabs.push(Slab {
+            id: slab,
+            plate: SlabPlate {
+                section: Some(SectionId(1)),
+                ..Default::default()
+            },
+            reference_story: Some(StoryId(0)),
+            vertical_eccentricity_mm: Some(0.0),
+        });
+        model
+            .floor_assignment_regions
+            .regions
+            .push(FloorPlateAssignmentRegion {
+                id: FloorPlateAssignmentRegionId(index as u32),
+                boundary,
+                assignment: PlateAssignment::Plate(slab),
+            });
+    }
+    model
+}
+
+#[test]
+fn slab_transition_does_not_combine_flanges_from_different_sections() {
+    use sepika_core::model::PlateAssignment;
+    let forces = [(
+        ElemId(0),
+        MemberForces {
+            at: vec![
+                (250.0 / 6500.0, [0.0, 0.0, 0.0, 0.0, 0.0, 400e6]),
+                (0.5, [0.0, 800e3, 0.0, 0.0, 0.0, 400e6]),
+            ],
+        },
+    )];
+    let run = |model: &sepika_core::model::Model| {
+        run_member_design_checks(model, &forces, &[], &MemberDesignCheckOptions::default())
+            .unwrap()
+            .member_checks
+    };
+    let check = run(&beam_with_slab_transition(true));
+    // 片側だけでは349.970 kN·m。互いに届かない左右の床板を合成すると483.612 kN·mになる。
+    assert!(
+        check.iter().any(|(_, xi, outcome)| *xi == 0.5
+            && matches!(outcome,
+        CheckOutcome::Skipped {reason} if reason.contains("前後で床板が異なり"))),
+        "{check:?}"
+    );
+    assert!(
+        check.iter().any(|(_, xi, outcome)| *xi == 0.5
+            && matches!(outcome,
+        CheckOutcome::Checked(result) if result.components.iter().any(|c| c.kind == CheckKind::Shear
+            && c.ratio > 1.0) && result.components.iter().all(|c| c.kind != CheckKind::Bending))),
+        "{check:?}"
+    );
+    let mut model = beam_with_slab_transition(false);
+    for assignment in [PlateAssignment::NoPlate, PlateAssignment::Unset] {
+        model.floor_assignment_regions.regions[1].assignment = assignment;
+        let check = run(&model);
+        assert!(check.iter().any(|(_, xi, outcome)| *xi < 0.5 && matches!(outcome,
+            CheckOutcome::Checked(result) if result.components.iter().any(|c| c.kind == CheckKind::Bending
+                && c.detail.contains("T形断面") && c.ratio > 1.0))), "{check:?}");
+    }
+}
+
+#[test]
+fn an_opposing_beam_separated_from_the_slab_cannot_define_t_section_width() {
+    use sepika_element::frame::beam::{rc_girder_gross_inertia, stiffness_breakdown};
+
+    let mut model = slab_input::beam_with_recorded_continuous_slab_rebar();
+    let opposite = model
+        .elements
+        .iter()
+        .position(|elem| {
+            elem.nodes
+                .iter()
+                .map(|&id| model.node(id).unwrap().coord)
+                .eq([[0.0, 2000.0, 0.0], [6500.0, 2000.0, 0.0]])
+        })
+        .unwrap();
+    let nominal_factor = stiffness_breakdown(&model, &model.elements[0])
+        .unwrap()
+        .slab;
+    assert!(nominal_factor > 1.0);
+    assert!(rc_girder_gross_inertia(&model, &model.elements[0], 350.0, 600.0).is_ok());
+    for (offset_mm, expected_reason) in [
+        ([0.0, 0.0, -500.0], "対向梁と床板の天端"),
+        ([0.0, 500.0, 0.0], "対向梁側面またはスラブ自由縁までの幅"),
+        ([500.0, 0.0, 0.0], "対向梁側面またはスラブ自由縁までの幅"),
+    ] {
+        model.elements[opposite].end_offsets_mm = [offset_mm; 2];
+        let report = run_member_design_checks(
+            &model,
+            &[(
+                ElemId(0),
+                MemberForces {
+                    at: vec![(0.5, [0.0, 800e3, 0.0, 0.0, 0.0, 400e6])],
+                },
+            )],
+            &[],
+            &MemberDesignCheckOptions::default(),
+        )
+        .unwrap();
+        assert!(report.member_checks.iter().any(|(id, xi, outcome)| {
+            *id == ElemId(0) && *xi == 0.5
+                && matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains(expected_reason))
+        }), "{offset_mm:?}: {:?}", report.member_checks);
+        if offset_mm[2] == 0.0 {
+            assert!(matches!(
+                rc_girder_gross_inertia(&model, &model.elements[0], 350.0, 600.0),
+                Err(reason) if reason.contains("対向大梁の幅を確認できません")
+            ));
+        }
+        assert_eq!(
+            stiffness_breakdown(&model, &model.elements[0])
+                .unwrap()
+                .slab,
+            nominal_factor
+        );
+    }
+}
+
+#[test]
+fn a_cross_girder_with_retained_torsion_does_not_confirm_pin_supported_effective_width() {
+    use sepika_core::dof::Dof6Mask;
+    use sepika_core::model::GirderTorsionMode;
+
+    let mut model = beam_with_slab_transition(false);
+    model.girder_torsion = GirderTorsionMode::Keep;
+    for node in model.nodes.iter_mut().take(2) {
+        node.restraint = Dof6Mask::PINNED;
+    }
+    let end = 250.0 / 6500.0;
+    let report = run_member_design_checks(
+        &model,
+        &[(
+            ElemId(0),
+            MemberForces {
+                at: vec![(end, [0.0, 0.0, 0.0, 0.0, 0.0, 400e6])],
+            },
+        )],
+        &[],
+        &MemberDesignCheckOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        report
+            .member_checks
+            .iter()
+            .any(|(elem, xi, outcome)| *elem == ElemId(0)
+                && (*xi - end).abs() < 1e-12
+                && matches!(outcome,
+            CheckOutcome::Skipped {reason} if reason.contains("有効幅を定める支持条件"))),
+        "{:?}",
+        report.member_checks
+    );
+}
+
+#[test]
+fn identified_slab_with_missing_dimensions_holds_bending_and_keeps_shear_failure() {
+    let mut model = slab_input::beam_with_recorded_continuous_slab_rebar();
+    for slab in &mut model.slabs {
+        slab.plate.section = None;
+    }
+    let report = run_member_design_checks(
+        &model,
+        &[(
+            ElemId(0),
+            MemberForces {
+                at: vec![(0.5, [0.0, 700e3, 0.0, 0.0, 0.0, 100e6])],
+            },
+        )],
+        &[],
+        &MemberDesignCheckOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        report
+            .member_checks
+            .iter()
+            .any(|(_, xi, outcome)| *xi == 0.5
+                && matches!(outcome, CheckOutcome::Skipped { reason }
+            if reason.contains("T形梁") && reason.contains("実厚"))),
+        "{:?}",
+        report.member_checks
+    );
+    assert!(
+        report
+            .member_checks
+            .iter()
+            .any(|(_, xi, outcome)| *xi == 0.5
+                && matches!(outcome, CheckOutcome::Checked(result)
+            if result.components.iter().any(|c| c.kind == CheckKind::Shear && c.ratio > 1.0)
+            && result.components.iter().all(|c| c.kind != CheckKind::Bending))),
+        "{:?}",
+        report.member_checks
+    );
 }
 
 #[test]
@@ -511,7 +950,7 @@ fn singly_reinforced_beams_require_steel_on_the_tension_side() {
         check_capacity(
             &bending(beam_check(&case, 0.0, false, 45e6, 0.0)),
             45e6,
-            case.ma_t,
+            45_288_369.353_398_11,
             Some(31_838_366.621_351_764),
         );
         let opposite = Case {
@@ -526,8 +965,8 @@ fn singly_reinforced_beams_require_steel_on_the_tension_side() {
 }
 
 #[test]
-fn singly_reinforced_beam_with_tension_layers_crossing_the_neutral_axis_is_unchecked() {
-    // 引張側最内段が圧縮縁から174 mm、中立軸が176.238156 mm。
+fn singly_reinforced_beam_with_tension_layers_crossing_the_neutral_axis_uses_layer_stress() {
+    // 引張縁側の最内段は圧縮縁から174 mmで、中立軸176.287143 mmより圧縮側になる。
     let case = Case {
         name: "tension_layers_cross_neutral_axis",
         top: &[],
@@ -539,8 +978,14 @@ fn singly_reinforced_beam_with_tension_layers_crossing_the_neutral_axis_is_unche
         ma_t: 0.0,
         expected: [[0.0; 3]; 3],
     };
-    assert!(matches!(beam_check(&case, 0.0, false, 45e6, 0.0),
-        CheckOutcome::Skipped { reason } if reason.contains("中立軸")));
+    let check = bending(beam_check(&case, 0.0, false, 45e6, 0.0));
+    assert!(check.detail.contains("段別応力度"));
+    check_capacity(
+        &check,
+        45e6,
+        110_848_991.529_932_98,
+        Some(38_777_623.071_436_23),
+    );
 }
 
 #[test]
@@ -562,7 +1007,7 @@ fn without_bending_demand_asymmetric_beam_retains_shear_check_without_capacity()
 }
 
 #[test]
-fn common_member_check_runner_preserves_unchecked_stations_with_zero_bending_at_one_end() {
+fn common_member_check_runner_checks_asymmetric_sections_with_zero_bending_at_one_end() {
     let model = input::model(true);
     let forces = MemberForces {
         at: vec![
@@ -578,22 +1023,42 @@ fn common_member_check_runner_preserves_unchecked_stations_with_zero_bending_at_
         &MemberDesignCheckOptions::default(),
     )
     .unwrap();
-    assert_eq!(report.member_checks.len(), 3);
-    for (_, pos, outcome) in report.member_checks {
-        if pos == 1.0 {
-            assert!(
-                matches!(outcome, CheckOutcome::Checked(result) if result.components.iter().any(|c| c.kind == CheckKind::Shear && c.ratio > 0.0))
-            );
-        } else {
-            assert!(
-                matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("正曲げ") && reason.contains("重心までの距離が一致しません"))
-            );
-        }
+    for (pos, expected) in [
+        (0.0, 45e6 / CASES[0].expected[2][2]),
+        (0.5, 45e6 / CASES[0].expected[2][2]),
+        (1.0, 0.0),
+    ] {
+        let result = report
+            .member_checks
+            .iter()
+            .find_map(|(_, xi, outcome)| match outcome {
+                CheckOutcome::Checked(result)
+                    if *xi == pos
+                        && result
+                            .components
+                            .iter()
+                            .any(|c| c.kind == CheckKind::Bending) =>
+                {
+                    Some(result)
+                }
+                _ => None,
+            })
+            .unwrap();
+        let bending = result
+            .components
+            .iter()
+            .find(|c| c.kind == CheckKind::Bending)
+            .unwrap();
+        close(bending.ratio, expected);
+        assert!(result
+            .components
+            .iter()
+            .any(|c| c.kind == CheckKind::Shear && c.ratio > 0.0));
     }
 }
 
 #[test]
-fn common_member_check_retains_only_independent_failures_when_beam_bending_is_unchecked() {
+fn common_member_check_retains_independent_bending_and_shear_results() {
     let mut model = input::model(true);
     let Some(SectionShape::RcBeamRect { rebar, .. }) = model.sections[0].shape.as_mut() else {
         unreachable!()
@@ -718,39 +1183,47 @@ fn common_member_check_retains_only_independent_failures_when_beam_bending_is_un
             let mut reasons = vec![];
             for (_, _, outcome) in report.member_checks.iter().filter(|(_, p, _)| *p == pos) {
                 match outcome {
-                    CheckOutcome::Checked(result) => {
-                        assert!(!result.ok());
-                        components.extend(&result.components);
-                    }
+                    CheckOutcome::Checked(result) => components.extend(&result.components),
                     CheckOutcome::Skipped { reason } => reasons.push(reason),
                 }
             }
-            assert_eq!(reasons.len(), 1);
-            assert!(reasons[0].contains("正曲げ") && reasons[0].contains("重心までの距離"));
             if let Some(reference) = reference_reason {
-                assert!(reasons[0].contains(reference), "{reasons:?}");
+                assert!(
+                    reasons.iter().any(|reason| reason.contains(reference)),
+                    "{reasons:?}"
+                );
             }
-            let mut expected_components = vec![];
+            let expected_bend = match term {
+                LoadTerm::Long => 45e6 / CASES[0].expected[2][2],
+                LoadTerm::Short => 0.603_282_727_068_874_6,
+            };
+            if expected.is_some() || term == LoadTerm::Long {
+                let bending = components
+                    .iter()
+                    .find(|component| component.kind == CheckKind::Bending);
+                assert!(
+                    bending.is_some_and(|component| (component.ratio - expected_bend).abs() < 1e-8),
+                    "{term:?} {method:?} {pos}: {components:?} {reasons:?}"
+                );
+            }
             if let Some((shear, bond)) = expected {
-                expected_components.push((CheckKind::Shear, shear));
-                if bond > 1.0 {
-                    expected_components.push((CheckKind::Bond, bond));
+                for (kind, ratio) in [(CheckKind::Shear, shear), (CheckKind::Bond, bond)] {
+                    assert!(
+                        components.iter().any(|component| component.kind == kind
+                            && (component.ratio - ratio).abs() < 1e-8),
+                        "{kind:?}: {components:?}"
+                    );
                 }
             }
             if pos == 0.5 {
-                expected_components.push((CheckKind::Provision, 1.01));
-            }
-            assert_eq!(
-                components.len(),
-                expected_components.len(),
-                "{components:?}"
-            );
-            for (component, (kind, ratio)) in components.into_iter().zip(expected_components) {
-                assert_eq!(component.kind, kind);
-                assert!((component.ratio - ratio).abs() < 1e-8, "{component:?}");
-                if kind == CheckKind::Provision {
-                    assert!(component.detail.contains("あばら間隔 350 mm"));
-                }
+                assert!(
+                    components
+                        .iter()
+                        .any(|component| component.kind == CheckKind::Provision
+                            && component.ratio > 1.0
+                            && component.detail.contains("350.0 mm")),
+                    "{components:?}"
+                );
             }
         }
     }
@@ -780,15 +1253,21 @@ fn direct_beam_check_reports_bending_and_reference_issues() {
         }),
         ..Default::default()
     };
-    assert!(matches!(
-        RcDesign.check(&forces, section, concrete, &ctx),
-        CheckOutcome::Skipped { reason } if reason.contains("重心までの距離") && reason.contains("Q0")
-    ));
-    for (mz, length) in [
-        (f64::NAN, 3000.0),
-        (f64::INFINITY, 3000.0),
-        (300e6, f64::INFINITY),
-    ] {
+    let outcomes = RcDesign
+        .check_outcomes(&forces, section, concrete, &ctx)
+        .collect::<Vec<_>>();
+    assert!(
+        outcomes.iter().any(|outcome| matches!(outcome,
+        CheckOutcome::Skipped{reason} if reason.contains("Q0"))),
+        "{outcomes:?}"
+    );
+    assert!(
+        outcomes.iter().any(|outcome| matches!(outcome,
+        CheckOutcome::Checked(result) if result.components.iter().any(|c|
+            c.kind == CheckKind::Bending && c.ratio > 1.0))),
+        "{outcomes:?}"
+    );
+    for (mz, length) in [(f64::NAN, 3000.0), (f64::INFINITY, 3000.0)] {
         let mut values = forces.components();
         values[5] = mz.is_finite().then_some(mz);
         let forces = MemberForcesAt::from_components(0.5, values).unwrap();
@@ -858,21 +1337,27 @@ fn common_member_check_with_invalid_stirrup_spacing_keeps_independent_long_term_
                 .map(|(_, _, outcome)| outcome)
                 .partition(|outcome| matches!(outcome, CheckOutcome::Skipped { .. }));
             assert!(
-                matches!(unrated.as_slice(),
-                [CheckOutcome::Skipped { reason }] if reason.contains("重心までの距離")
-                    && reason.contains("あばら筋間隔が非有限")),
+                unrated.iter().any(|outcome| matches!(outcome,
+                    CheckOutcome::Skipped { reason } if reason.contains("あばら筋間隔が非有限"))),
                 "{unrated:?}"
             );
             if bond_failure {
                 assert!(
                     matches!(checked.as_slice(),
-                    [CheckOutcome::Checked(result)] if result.components.len() == 2
-                        && result.components[0].kind == CheckKind::Shear
-                        && result.components[1].kind == CheckKind::Bond && !result.ok()),
+                    [CheckOutcome::Checked(result)] if
+                        result.components.iter().any(|c| c.kind == CheckKind::Shear && c.ratio > 1.0)
+                        && result.components.iter().any(|c| c.kind == CheckKind::Bond && c.ratio > 1.0)
+                        && result.components.iter().any(|c| c.kind == CheckKind::Bending && c.ratio > 1.0)),
                     "{checked:?}"
                 );
             } else {
-                assert!(checked.is_empty(), "{checked:?}");
+                assert!(
+                    matches!(checked.as_slice(),
+                    [CheckOutcome::Checked(result)] if result.components.len() == 1
+                        && result.components[0].kind == CheckKind::Bending
+                        && result.components[0].ratio > 1.0),
+                    "{checked:?}"
+                );
             }
         }
     }
@@ -916,6 +1401,11 @@ fn symmetric_beam_outcomes(
             assert_eq!(pos, 0.5);
             outcome
         })
+        .filter(|outcome| {
+            !matches!(outcome,
+            CheckOutcome::Skipped { reason } if reason.starts_with("RC梁の構造規定")
+                || reason.starts_with("RC梁の長期の最小引張鉄筋量"))
+        })
         .collect()
 }
 
@@ -957,7 +1447,12 @@ fn verified_saved_beam_section_only_requires_components_used_by_each_check() {
         .unwrap()
         .member_checks
         .into_iter()
-        .filter_map(|(_, pos, outcome)| (pos == 0.5).then_some(outcome))
+        .filter_map(|(_, pos, outcome)| {
+            (pos == 0.5
+                && !matches!(&outcome,
+            CheckOutcome::Skipped { reason } if reason.starts_with("RC梁の構造規定")))
+            .then_some(outcome)
+        })
         .collect::<Vec<_>>()
     };
     let reference = run([0.0, 20_000.0, 0.0, 0.0, 0.0, 120e6]);
@@ -1108,8 +1603,14 @@ fn symmetric_beam_without_stirrups_retains_concrete_shear_and_1999_bond() {
             _ => panic!("{pitch_mm}: {outcomes:?}"),
         };
         assert!(!result.ok(), "{result:?}");
+        let independent = result
+            .components
+            .iter()
+            .filter(|c| c.kind != CheckKind::Provision)
+            .cloned()
+            .collect::<Vec<_>>();
         assert_components(
-            &result.components,
+            &independent,
             &[
                 (CheckKind::Bending, 4.021_884_847),
                 (CheckKind::Shear, 6.467_019_883),

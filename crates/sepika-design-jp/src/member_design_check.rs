@@ -28,6 +28,7 @@ use sepika_solver::statics::linear::{
     GirderColumnFaceEnds, GirderColumnFaceForces, RcColumnFaceEnds, SteelPanelColumnFaceForce,
 };
 
+mod rc_beam_provisions;
 mod rc_column_ductility;
 mod rc_column_faces;
 mod rc_column_qd1;
@@ -102,8 +103,10 @@ pub struct MemberDesignCheckOptions<'a> {
     /// 検定する荷重ケース・組合せの既存キー。
     pub wall_case: &'a str,
     /// 同じ応力バッチを生成した荷重terms。ケース文字列からは推定しない。
-    /// None では大梁の長期たわみは未算定とし、壁は全荷重ケースの未対応部材荷重を検査する。
+    /// None では鋼大梁の長期たわみは未算定とし、壁は全荷重ケースの未対応部材荷重を検査する。
     pub load_terms: Option<&'a [(sepika_core::ids::LoadCaseId, f64)]>,
+    /// RC大梁の長期たわみを照査する、選択済みの保存荷重組合せ名。単独ケースはNone。
+    pub rc_deflection_combination: Option<&'a str>,
     /// 鋼部材の曲げ分布と長期・短期RC梁の断面力を照合する、同じ解析の荷重ケースID・係数。
     /// モデルは解析時の部材荷重を持つこと。Noneの場合は分布を未確認とする。
     pub steel_beam_span_load_terms: Option<&'a [(sepika_core::ids::LoadCaseId, f64)]>,
@@ -111,8 +114,8 @@ pub struct MemberDesignCheckOptions<'a> {
     pub saved_steel_beam_load_terms: Option<&'a [(sepika_core::ids::LoadCaseId, f64)]>,
     /// 鋼梁の断面力の照合に失敗した部材と理由。ケース全体の失敗は `Err`。
     pub steel_beam_span_source_error: Option<Result<&'a HashMap<ElemId, &'static str>, &'a str>>,
-    /// 選択した解析結果と検定断面力が一致しない場合の理由。RC柱の通常の長期せん断を未算定とする。
-    pub rc_column_long_term_source_error: Option<&'a str>,
+    /// 選択した長期解析結果と検定断面力が一致しない場合の理由。
+    pub rc_long_term_source_error: Option<&'a str>,
     /// 通常RC柱検定と同じ荷重ケース・組合せの実材端面断面力。欠損端を節点・剛域の断面力で補わない。
     pub rc_column_face_forces: &'a [(ElemId, RcColumnFaceEnds)],
     /// RC柱実材端面の短期地震時せん断検定に対応する重力参照断面力。
@@ -163,12 +166,12 @@ pub struct MemberDesignCheckReport {
 }
 
 impl MemberDesignCheckReport {
-    /// 荷重状態・必要応力が不足する場合、全検定を理由付き未検定にする。
+    /// 荷重状態・必要応力が不足する場合の理由を表示し、モデルだけで確定する不適合を保持する。
     pub fn skip_for_load_state(&mut self, reason: &str) {
         self.skip_except_members(reason, |_| false, false);
     }
 
-    /// 荷重状態・必要応力が不足する場合、独立に照査できる指定部材の断面検定以外を未検定にする。
+    /// 指定部材の断面検定と、モデルだけで確定する不適合を保持する。
     pub fn skip_except_members(
         &mut self,
         reason: &str,
@@ -189,15 +192,38 @@ impl MemberDesignCheckReport {
         for (_, detail) in &mut self.steel_deflection_references {
             *detail = format!("たわみ参考 未算定（{reason}）");
         }
-        for (elem, _, outcome) in &mut self.member_checks {
+        let mut model_provision_failures = Vec::new();
+        for (elem, pos, outcome) in &mut self.member_checks {
             if preserve(*elem) {
                 continue;
             }
             match outcome {
-                CheckOutcome::Checked(_) => *outcome = skipped(),
+                CheckOutcome::Checked(result) => {
+                    let components: Vec<_> = result
+                        .components
+                        .iter()
+                        .filter(|component| {
+                            crate::rc::ProvisionCheck::is_load_independent_failure(component)
+                        })
+                        .cloned()
+                        .collect();
+                    if !components.is_empty() {
+                        model_provision_failures.push((
+                            *elem,
+                            *pos,
+                            CheckOutcome::Checked(CheckResult {
+                                basis: "RC部材の構造規定".into(),
+                                detail: String::new(),
+                                components,
+                            }),
+                        ));
+                    }
+                    *outcome = skipped();
+                }
                 CheckOutcome::Skipped { reason: prior } => prior.push_str(&format!("。{reason}")),
             }
         }
+        self.member_checks.extend(model_provision_failures);
         for (_, _, outcome) in &mut self.joint_checks {
             if matches!(outcome, CheckOutcome::Checked(_)) {
                 *outcome = skipped();
@@ -490,6 +516,12 @@ pub fn run_confirmed_static_member_design_checks(
     let options = MemberDesignCheckOptions {
         rc_column_face_forces: &result.rc_column_face_forces,
         rc_beam_qd1_face_forces: &result.girder_column_face_forces,
+        rc_deflection_combination: match solved.source() {
+            sepika_solver::statics::analysis::ConfirmedStaticSource::Combination(name) => {
+                Some(name)
+            }
+            sepika_solver::statics::analysis::ConfirmedStaticSource::Case(_) => None,
+        },
         steel_beam_span_load_terms: Some(solved.effective_terms()),
         saved_steel_beam_load_terms: None,
         steel_beam_span_source_error: None,
@@ -551,6 +583,32 @@ fn run_member_design_checks_impl(
                 .values()
                 .any(|&factor| factor.is_finite() && factor != 0.0)
         });
+    // 鋼梁用の部材別照合だけでは、表示中のRC梁断面力と保存応答の一致を確認できない。
+    let verified_saved_terms = options
+        .steel_beam_span_load_terms
+        .and(options.saved_steel_beam_load_terms);
+    let rc_beam_seismic_bending = if options.term == LoadTerm::Long {
+        Some(false)
+    } else {
+        solved
+            .map(ConfirmedStaticResult::effective_terms)
+            .or(verified_saved_terms)
+            .and_then(|terms| {
+                let mut factors = HashMap::<_, f64>::new();
+                for &(id, factor) in terms {
+                    if !factor.is_finite() {
+                        return None;
+                    }
+                    if model.load_case(id)?.kind == LoadCaseKind::Seismic {
+                        *factors.entry(id).or_default() += factor;
+                    }
+                }
+                factors
+                    .values()
+                    .all(|factor| factor.is_finite())
+                    .then(|| factors.values().any(|factor| *factor != 0.0))
+            })
+    };
     let seismic_safety_state = options.term == LoadTerm::Short
         && !options.rc_damage_control
         && options
@@ -607,6 +665,30 @@ fn run_member_design_checks_impl(
         *force_rows.entry(*id).or_default() += 1;
     }
     let frame_adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(model);
+    let rc_deflection = options
+        .rc_deflection_combination
+        .filter(|_| options.term == LoadTerm::Long)
+        .filter(|_| {
+            model
+                .sections
+                .iter()
+                .any(|section| matches!(section.shape, Some(SectionShape::RcBeamRect { .. })))
+        })
+        .map(|name| {
+            let terms = match solved {
+                Some(result) => Ok(result.effective_terms()),
+                None => match options.steel_beam_span_source_error {
+                    Some(Err(reason)) => Err(reason),
+                    _ if options.steel_beam_span_load_terms.is_none() => {
+                        Err("保存した断面力と選択した長期荷重組合せを照合できません")
+                    }
+                    _ => options
+                        .saved_steel_beam_load_terms
+                        .ok_or("保存した荷重組合せの生成入力を一意に確認できません"),
+                },
+            };
+            girder_deflection::rc::RcDeflectionLoads::new(model, name, terms)
+        });
     let girder_bracing = steel_beam_span::bracing_positions(model);
     let rc_column_geometry: HashMap<_, _> = model
         .elements
@@ -676,11 +758,16 @@ fn run_member_design_checks_impl(
         let (Some(sec), Some(_)) = (sec, mat) else {
             continue;
         };
+        let rc_beam_shape = sec.shape.as_ref().filter(|shape| {
+            structure == StructureKind::Rc
+                && kind == Ok(MemberKind::Girder)
+                && matches!(shape, SectionShape::RcBeamRect { .. })
+        });
         if structure != StructureKind::S || !crate::steel::requires_h_section_verification(sec) {
             if row_count != 1
                 && matches!(kind, Ok(MemberKind::Girder | MemberKind::Column))
                 && !column_requires_ordinary_response(elem)
-                && prepared_sections
+                && (prepared_sections || rc_beam_shape.is_some())
                 && unavailable_frame_ids.insert(elem.id)
             {
                 let reason = if row_count == 0 {
@@ -688,6 +775,7 @@ fn run_member_design_checks_impl(
                 } else {
                     "部材の解析断面力が重複し、一意の解析応答を確認できません"
                 };
+                let first_row = member_checks.len();
                 for pos in normal_design_positions(
                     elem,
                     model.member_length(elem),
@@ -700,6 +788,24 @@ fn run_member_design_checks_impl(
                             reason: reason.into(),
                         },
                     ));
+                }
+                if let Some(shape) = rc_beam_shape {
+                    rc_beam_provisions::include_member_provisions(
+                        &mut member_checks,
+                        first_row,
+                        elem.id,
+                        shape,
+                        model.element_rebar_material(elem),
+                        model.element_shear_rebar_material(elem),
+                    );
+                    if options.term == LoadTerm::Long {
+                        rc_beam_provisions::skip_minimum_tension(
+                            &mut member_checks,
+                            elem.id,
+                            0.5,
+                            reason,
+                        );
+                    }
                 }
             }
             continue;
@@ -839,6 +945,26 @@ fn run_member_design_checks_impl(
                     },
                     member_torsion_exclusion_reason(&MemberForcesAt::from_recovered(*pos, *forces)),
                 );
+            }
+            if structure == StructureKind::Rc && kind == Ok(MemberKind::Girder) {
+                if let Some(shape @ SectionShape::RcBeamRect { .. }) = sec.shape.as_ref() {
+                    rc_beam_provisions::include_member_provisions(
+                        &mut member_checks,
+                        member_first_row,
+                        *elem_id,
+                        shape,
+                        model.element_rebar_material(elem),
+                        model.element_shear_rebar_material(elem),
+                    );
+                    if options.term == LoadTerm::Long {
+                        rc_beam_provisions::skip_minimum_tension(
+                            &mut member_checks,
+                            *elem_id,
+                            0.5,
+                            &reason,
+                        );
+                    }
+                }
             }
             continue;
         }
@@ -1112,6 +1238,36 @@ fn run_member_design_checks_impl(
             seismic_qd,
             column_sum_my,
             beam_has_slab: kind == MemberKind::Girder && beam_has_slab(model, elem),
+            rc_beam_bending: if is_rc_beam {
+                sec.shape.as_ref().and_then(|shape| {
+                    let ends = verified_geometry.map_or_else(
+                        || crate::design_position::prepared_end_positions(elem, length),
+                        |geometry| geometry.end_positions,
+                    );
+                    crate::rc::beam_bending_slab::resolve(
+                        model,
+                        &frame_adjacency,
+                        elem,
+                        (shape, mat),
+                        ends,
+                        if options.term == LoadTerm::Short
+                            && solved.is_none()
+                            && options.steel_beam_span_source_error.is_some_and(|issues| {
+                                match issues {
+                                    Ok(issues) => issues.contains_key(elem_id),
+                                    Err(_) => true,
+                                }
+                            })
+                        {
+                            None
+                        } else {
+                            rc_beam_seismic_bending
+                        },
+                    )
+                })
+            } else {
+                None
+            },
             rc_beam_qd1_slab_end_moments_nmm: slab_moments_nmm,
             rc_beam_qd1_slab_unverified: slab_moments_nmm.is_none()
                 && matches!(rc_beam_qd1, Some(Ok(_))),
@@ -1181,10 +1337,24 @@ fn run_member_design_checks_impl(
             .map_or(&[][..], Vec::as_slice);
 
         let length_mm = model.member_length(elem);
+        let column_support_span = rc_column_faces::support_span(
+            column_geometry,
+            model,
+            &frame_adjacency,
+            elem,
+            length_mm,
+        );
         let require_prepared_faces = prepared_sections
             && kind == MemberKind::Girder
             && !steel_girder
             && qd1_positions.is_none();
+        let nominal_faces = elem.rigid_zone.face_stations(length_mm);
+        let unconfirmed_beam_face = nominal_faces
+            .iter()
+            .zip([elem.rigid_zone.face_i, elem.rigid_zone.face_j])
+            .any(|(face, assigned)| {
+                face.is_none() && (require_prepared_faces || assigned.is_some())
+            });
         let special_column_faces = column_geometry.filter(|geometry| {
             !geometry.has_positive_span || geometry.ends.iter().any(Option::is_some)
         });
@@ -1208,12 +1378,7 @@ fn run_member_design_checks_impl(
             _ => default_positions(),
         };
         if require_prepared_faces {
-            for (side, face) in elem
-                .rigid_zone
-                .face_stations(length_mm)
-                .into_iter()
-                .enumerate()
-            {
+            for (side, face) in nominal_faces.into_iter().enumerate() {
                 if face.is_some() {
                     continue;
                 }
@@ -1506,6 +1671,7 @@ fn run_member_design_checks_impl(
             .chain(verified_sections)
             .chain(confirmed_sections);
         let mut selected_sections = Vec::new();
+        let mut unconfirmed_beam_cut = false;
         let point_loads = if steel_girder && !tube_local_buckling {
             beam_span_loads
         } else {
@@ -1598,13 +1764,16 @@ fn run_member_design_checks_impl(
                             interval,
                             !inward_right,
                         )),
-                        Err(reason) => member_checks.push((
-                            *elem_id,
-                            pos,
-                            CheckOutcome::Skipped {
-                                reason: format!("{}。{reason}", labels[side]),
-                            },
-                        )),
+                        Err(reason) => {
+                            unconfirmed_beam_cut = true;
+                            member_checks.push((
+                                *elem_id,
+                                pos,
+                                CheckOutcome::Skipped {
+                                    reason: format!("{}。{reason}", labels[side]),
+                                },
+                            ));
+                        }
                     }
                     continue;
                 }
@@ -1691,17 +1860,54 @@ fn run_member_design_checks_impl(
                             inside_brace.or(interval),
                             true,
                         )),
-                        Err(reason) => member_checks.push((
-                            *elem_id,
-                            pos,
-                            CheckOutcome::Skipped {
-                                reason: reason.into(),
-                            },
-                        )),
+                        Err(reason) => {
+                            unconfirmed_beam_cut = true;
+                            member_checks.push((
+                                *elem_id,
+                                pos,
+                                CheckOutcome::Skipped {
+                                    reason: reason.into(),
+                                },
+                            ));
+                        }
                     }
                 }
             }
         }
+        let beam_tension_stations = (is_rc_beam
+            && kind == MemberKind::Girder
+            && options.term == LoadTerm::Long)
+            .then(|| -> Result<_, &str> {
+                if let Some(reason) = options.rc_long_term_source_error.or_else(|| {
+                    options
+                        .steel_beam_span_source_error
+                        .and_then(|source| match source {
+                            Ok(reasons) => reasons.get(elem_id).copied(),
+                            Err(reason) => Some(reason),
+                        })
+                }) {
+                    return Err(reason);
+                }
+                if unconfirmed_beam_face {
+                    return Err("材端フェース位置を確認できず、最大曲げ位置は未確定です");
+                }
+                if unconfirmed_beam_cut {
+                    return Err("集中荷重点の必要な切断側を確認できず、最大曲げ位置は未確定です");
+                }
+                if point_loads.is_err()
+                    && (options.steel_beam_span_load_terms.is_some()
+                        || rc_beam_provisions::may_need_point_cut(
+                            model, *elem_id, length_mm, &positions,
+                        ))
+                {
+                    return Err("同じ解析の荷重項を照合できず、指定断面の切断側は未確認です");
+                }
+                let stations: Vec<_> = selected_sections
+                    .iter()
+                    .map(|(pos, forces, _, _, _)| MemberForcesAt::from_available(*pos, *forces))
+                    .collect();
+                rc_beam_provisions::minimum_tension_stations(&positions, &stations)
+            });
         for (pos, forces, cut_side, interval, uses_right) in selected_sections {
             let at_rc_column_face = column_geometry.is_some_and(|geometry| {
                 geometry
@@ -1934,7 +2140,7 @@ fn run_member_design_checks_impl(
                             || column_qd1.is_some()
                             || column_qd2_requested,
                         shear_response_error: if long_rc_column {
-                            options.rc_column_long_term_source_error
+                            options.rc_long_term_source_error
                         } else if (column_geometry.is_some()
                             || column_qd1.is_some()
                             || column_qd2_requested)
@@ -1948,6 +2154,7 @@ fn run_member_design_checks_impl(
                             ordinary_qd2_cut_issue
                         },
                         separate_provisions: column_geometry.is_some(),
+                        support_span: column_support_span,
                     },
                 );
                 if let Some(reason) = qd2_alternative {
@@ -2072,6 +2279,36 @@ fn run_member_design_checks_impl(
         }
 
         retain_governing_section_checks(&mut member_checks, first_row, &paired_positions);
+        if is_rc_column {
+            if let Some(reason) = sec.shape.as_ref().and_then(|shape| {
+                crate::rc::column_slenderness_issue(shape, mat, column_support_span)
+            }) {
+                member_checks.push((*elem_id, 0.5, CheckOutcome::Skipped { reason }));
+            }
+        }
+        if is_rc_beam && kind == MemberKind::Girder {
+            if let Some(shape) = &sec.shape {
+                rc_beam_provisions::include_member_provisions(
+                    &mut member_checks,
+                    member_first_row,
+                    *elem_id,
+                    shape,
+                    rebar_material,
+                    shear_rebar_material,
+                );
+                if let Some(stations) = beam_tension_stations {
+                    rc_beam_provisions::include_minimum_tension(
+                        &mut member_checks,
+                        member_first_row,
+                        *elem_id,
+                        shape,
+                        mat,
+                        &ctx,
+                        stations,
+                    );
+                }
+            }
+        }
 
         if let Some(span) = beam_span {
             let issue = match span {
@@ -2140,8 +2377,9 @@ fn run_member_design_checks_impl(
         {
             continue;
         }
-        let deflection = girder_deflection::maximum(model, elem, sec, mat, mf, options.load_terms);
         if structure == StructureKind::S {
+            let deflection =
+                girder_deflection::maximum(model, elem, sec, mat, mf, options.load_terms);
             let detail = match deflection {
                 Ok(value) => value.steel_detail(),
                 Err(reason) => format!("たわみ参考 未算定（{reason}）"),
@@ -2160,12 +2398,36 @@ fn run_member_design_checks_impl(
             }
             steel_deflection_references.push((*elem_id, detail));
         } else {
-            let component = deflection.and_then(|value| {
-                value
-                    .rc_component()
-                    .ok_or_else(|| "検定比を有限な数値で算定できません".into())
-            });
+            use girder_deflection::rc::{RcDeflection, RcDeflectionError};
+            let Some(deflection) = &rc_deflection else {
+                continue;
+            };
+            let Some(shape) = &sec.shape else {
+                continue;
+            };
             let center_rows = &mut member_checks[first_row..];
+            let component = match deflection.check(model, &frame_adjacency, elem, shape, mf) {
+                Ok(RcDeflection::NotRequired(detail)) => {
+                    if let Some((_, _, outcome)) = center_rows
+                        .iter_mut()
+                        .min_by(|(_, a, _), (_, b, _)| (a - 0.5).abs().total_cmp(&(b - 0.5).abs()))
+                    {
+                        match outcome {
+                            CheckOutcome::Checked(result) => {
+                                result.detail.push_str(&format!(", {detail}"))
+                            }
+                            CheckOutcome::Skipped { reason } => {
+                                reason.push_str(&format!("。{detail}"))
+                            }
+                        }
+                    }
+                    continue;
+                }
+                Ok(RcDeflection::Calculated(value)) => value.rc_component().ok_or_else(|| {
+                    RcDeflectionError::Calculation("検定比を有限な数値で算定できません".into())
+                }),
+                Err(error) => Err(error),
+            };
             let unchecked_center = center_rows.iter().position(|(_, pos, outcome)| {
                 *pos == 0.5 && matches!(outcome, CheckOutcome::Skipped { .. })
             });
@@ -2190,18 +2452,18 @@ fn run_member_design_checks_impl(
                     }),
                 )),
                 (
-                    Err(reason),
+                    Err(error),
                     Some(CheckOutcome::Skipped {
                         reason: strength_reason,
                     }),
                 ) => {
-                    strength_reason.push_str(&format!("。長期たわみ未算定（{reason}）"));
+                    strength_reason.push_str(&format!("。{}", error.detail()));
                 }
-                (Err(reason), _) => standalone_deflection_checks.push((
+                (Err(error), _) => standalone_deflection_checks.push((
                     *elem_id,
                     0.5,
                     CheckOutcome::Skipped {
-                        reason: format!("長期たわみ未算定（{reason}）"),
+                        reason: error.detail(),
                     },
                 )),
             }

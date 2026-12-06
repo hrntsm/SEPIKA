@@ -1472,6 +1472,32 @@ fn slender_web_shear_skip(
 }
 
 /// 全部材の危険断面・全接合部・全スラブに検定結果があり、照査条件を満たさない位置には理由が付く。
+fn rc_beam_provision_input_is_unverified(
+    shape: &sepika_core::section_shape::SectionShape,
+    reason: &str,
+) -> bool {
+    use sepika_core::section_shape::{RebarSize, SectionShape};
+
+    let SectionShape::RcBeamRect { rebar, .. } = shape else {
+        return false;
+    };
+    reason.starts_with("RC梁の構造規定は一部未判定です。")
+        && (matches!(rebar.main_dia, RebarSize::DiameterMm(_)) && reason.contains("主筋の入力径")
+            || matches!(rebar.stirrup.dia, RebarSize::DiameterMm(_))
+                && reason.contains("あばら筋の入力径"))
+}
+
+fn rc_beam_flange_is_unverified(
+    shape: &sepika_core::section_shape::SectionShape,
+    reason: &str,
+) -> bool {
+    matches!(
+        shape,
+        sepika_core::section_shape::SectionShape::RcBeamRect { .. }
+    ) && reason.starts_with("RC 梁曲げ検定不能（正曲げ）")
+        && reason.contains("T形梁の対向梁側面またはスラブ自由縁までの幅を確定できません")
+}
+
 #[test]
 fn design_check_covers_every_member() {
     use sepika_core::ids::ElemId;
@@ -1520,6 +1546,7 @@ fn design_check_covers_every_member() {
     let mut rc_zero_torsion_positions = 0usize;
     let mut slab_girder_positions = 0usize;
     let mut slab_girder_checked = 0usize;
+    let mut rc_beam_provision_unverified = 0;
     let adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(&app.core.model);
     let mut max_rc_mx_nmm = 0.0_f64;
     let mut symmetric_h_girders = 0;
@@ -1592,32 +1619,39 @@ fn design_check_covers_every_member() {
                 assert!(xi > 0.0 && xi < 1.0);
                 steel_column_positions += 1;
             }
-            let outcomes: Vec<_> = mc
-                .positions
-                .iter()
-                .filter(|p| p.xi == xi)
-                .map(|p| &p.outcome)
-                .filter(|outcome| {
-                    let CheckOutcome::Skipped { reason } = outcome else {
-                        return true;
-                    };
-                    let Some(detail) =
-                        reason.strip_prefix("補剛区間の強軸曲げ・横座屈は未算定です。")
-                    else {
-                        return true;
-                    };
-                    assert!(is_h_girder, "部材 {:?}: {reason}", mc.elem);
-                    *unverified_h_girder_spans.entry(detail).or_default() += 1;
-                    let (q_min, q_max) = forces
-                        .at
-                        .iter()
-                        .fold((0.0_f64, 0.0_f64), |(lo, hi), (_, f)| {
-                            (lo.min(f[1]), hi.max(f[1]))
-                        });
-                    unverified_h_girder_shears.push((mc.elem, q_min, q_max));
-                    false
-                })
-                .collect();
+            let outcomes: Vec<_> =
+                mc.positions
+                    .iter()
+                    .filter(|p| p.xi == xi)
+                    .map(|p| &p.outcome)
+                    .filter(|outcome| {
+                        let CheckOutcome::Skipped { reason } = outcome else {
+                            return true;
+                        };
+                        if section.shape.as_ref().is_some_and(|shape| {
+                            rc_beam_provision_input_is_unverified(shape, reason)
+                        }) {
+                            assert_eq!(xi, 0.5, "部材 {:?}: {reason}", mc.elem);
+                            rc_beam_provision_unverified += 1;
+                            return false;
+                        }
+                        let Some(detail) =
+                            reason.strip_prefix("補剛区間の強軸曲げ・横座屈は未算定です。")
+                        else {
+                            return true;
+                        };
+                        assert!(is_h_girder, "部材 {:?}: {reason}", mc.elem);
+                        *unverified_h_girder_spans.entry(detail).or_default() += 1;
+                        let (q_min, q_max) = forces
+                            .at
+                            .iter()
+                            .fold((0.0_f64, 0.0_f64), |(lo, hi), (_, f)| {
+                                (lo.min(f[1]), hi.max(f[1]))
+                            });
+                        unverified_h_girder_shears.push((mc.elem, q_min, q_max));
+                        false
+                    })
+                    .collect();
             let (_, local_forces) = forces
                 .at
                 .iter()
@@ -1637,7 +1671,17 @@ fn design_check_covers_every_member() {
                     section.shape,
                     Some(SectionShape::RcBeamRect { .. })
                 ));
-                if mx_nmm == 0.0 {
+                if outcomes.iter().any(|outcome| {
+                    matches!(outcome, CheckOutcome::Skipped { reason }
+                        if section.shape.as_ref().is_some_and(|shape| rc_beam_flange_is_unverified(shape, reason)))
+                }) {
+                    assert!(local_forces[5] > 0.0, "部材 {:?} 位置 {xi}", mc.elem);
+                    assert!(outcomes.iter().all(|outcome| match outcome {
+                        CheckOutcome::Checked(result) => result.components.iter().all(|component|
+                            component.kind != CheckKind::Bending && component.ratio > 1.0),
+                        CheckOutcome::Skipped { .. } => true,
+                    }));
+                } else if mx_nmm == 0.0 {
                     let [CheckOutcome::Checked(result)] = &outcomes[..] else {
                         panic!("部材 {:?} 位置 {xi}: {outcomes:?}", mc.elem);
                     };
@@ -1816,6 +1860,7 @@ fn design_check_covers_every_member() {
     println!("RC 部材の検定位置の最大 |Mx| = {max_rc_mx_nmm} N·mm");
     assert_eq!(slab_girder_positions, SLAB_GIRDERS.len() * 3);
     assert!(slab_girder_checked > 0);
+    assert!(rc_beam_provision_unverified > 0);
 
     let beam_id = ElemId(40);
     let (_, forces) = app
@@ -1849,13 +1894,28 @@ fn design_check_covers_every_member() {
         .filter(|p| p.xi == 0.5)
         .map(|p| &p.outcome)
         .collect();
-    let [CheckOutcome::Checked(ng), CheckOutcome::Skipped { reason }] = outcomes.as_slice() else {
+    let [CheckOutcome::Checked(ng), CheckOutcome::Skipped { reason }, CheckOutcome::Skipped {
+        reason: provision_reason,
+    }] = outcomes.as_slice()
+    else {
         panic!("スラブ付き梁 {beam_id:?} 中央: {outcomes:?}");
     };
     assert!(
         reason.contains("地震時の安全確保に必要な同じ荷重状態の重力参照断面力がありません"),
         "{reason}"
     );
+    let shape = app
+        .core
+        .model
+        .element_section(app.core.model.element(beam_id).unwrap())
+        .unwrap()
+        .shape
+        .as_ref()
+        .unwrap();
+    assert!(rc_beam_provision_input_is_unverified(
+        shape,
+        provision_reason
+    ));
     assert!(ng
         .components
         .iter()
@@ -3638,8 +3698,17 @@ fn snapshot_key_scalars() {
                     (checked + 1, unchecked, max_ratio.max(ratio))
                 }
                 sepika_design_jp::CheckOutcome::Skipped { reason } => {
+                    let shape = app
+                        .core
+                        .model
+                        .element(elem)
+                        .and_then(|element| app.core.model.element_section(element))
+                        .and_then(|section| section.shape.as_ref());
                     assert!(
-                        reason.contains("せん断")
+                        shape.is_some_and(|shape| {
+                            (p.xi == 0.5 && rc_beam_provision_input_is_unverified(shape, reason))
+                                || rc_beam_flange_is_unverified(shape, reason)
+                        }) || reason.contains("せん断")
                             || (reason.starts_with(steel_beam_unverified)
                                 && app.core.model.element(elem).is_some_and(|element| {
                                     app.core.model.element_section(element).is_some_and(|sec| {

@@ -236,6 +236,8 @@ pub(crate) const STEEL_COLUMN_ASSUMED_C: &str = "C=1.0（仮定）";
 /// 通常・終局部材検定の共通の照査範囲。
 pub const MEMBER_TORSION_CHECK_SCOPE: &str = "材軸ねじりとそれを含む組合せは検定対象外";
 
+pub(crate) const RC_COLUMN_SLENDERNESS_REVIEW: &str = "細長さは別途照査";
+
 impl CheckComponent {
     /// 柱の強軸曲げで横座屈修正係数を仮定した場合に、その注記を返す。
     pub fn steel_column_assumed_c(&self) -> Option<&'static str> {
@@ -294,6 +296,18 @@ pub enum CheckOutcome {
     Skipped {
         reason: String,
     },
+}
+
+impl CheckOutcome {
+    /// 普通コンクリート柱で細長さの別途照査を要する場合の未算定理由。
+    pub fn rc_column_slenderness_reason(&self) -> Option<&str> {
+        match self {
+            Self::Skipped { reason } if reason.contains(RC_COLUMN_SLENDERNESS_REVIEW) => {
+                Some(reason)
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -417,9 +431,10 @@ pub struct DesignCtx {
     /// RC 柱の方向別メカニズム ΣMy [N·mm]。適用できる算定値が未指定の方向は
     /// 検定位置軸力の `2·Mu` で代替する。材料区分の不適合は QD1 に伝える。
     pub column_sum_my: Option<rc::ColumnMechanism>,
-    /// 梁にスラブが取り付くか（両端節点がいずれかのスラブ境界に含まれる）。
-    /// 中央部の許容曲げを `Ma = at·ft·j` のみとする判定に用いる。
+    /// 単独検定で、寸法未確認のスラブが取り付く場合は true。
     pub beam_has_slab: bool,
+    /// 確認したRC大梁の指定断面の床板・梁端の条件。
+    pub rc_beam_bending: Option<rc::RcBeamBending>,
     /// RC矩形梁のQD1を適用できない理由。QD1/minで `None` を渡す呼出側は、
     /// 両端の強軸曲げ伝達と、有限で正のフェース間内法を確認する。
     pub rc_beam_qd1_issue: Option<String>,
@@ -460,6 +475,7 @@ impl Default for DesignCtx {
             seismic_qd: None,
             column_sum_my: None,
             beam_has_slab: false,
+            rc_beam_bending: None,
             rc_beam_qd1_issue: None,
             rc_beam_qd1_slab_unverified: false,
             rc_beam_qd1_slab_end_moments_nmm: None,

@@ -14,10 +14,7 @@ use crate::{
 use sepika_core::model::Material;
 use sepika_core::section_shape::SectionShape;
 
-mod nm_interaction;
-
-pub(crate) use nm_interaction::interp_ma;
-use nm_interaction::*;
+mod section_stress;
 
 const MAX_SHEAR_ALPHA: f64 = 1.5;
 
@@ -199,60 +196,6 @@ fn shear_input_issue(q_index: usize) -> &'static str {
     }
 }
 
-fn column_allowable_moment(curve: &[(f64, f64)], n_design: f64) -> f64 {
-    if n_design < 0.0 && curve.first().is_some_and(|point| n_design < point.0) {
-        // 引張側の算定範囲外では、端点の曲げ耐力を外挿できない。
-        0.0
-    } else {
-        interp_ma(curve, n_design)
-    }
-}
-
-fn column_moment_ratio(
-    forces: &MemberForcesAt,
-    n_design: f64,
-    na_n: f64,
-    ma_z_nmm: f64,
-    ma_y_nmm: f64,
-    circle: bool,
-) -> Result<f64, String> {
-    let nonzero = |m: Option<f64>| m.is_some_and(|m| m != 0.0);
-    if (ma_z_nmm <= 0.0 && nonzero(forces.mz)) || (ma_y_nmm <= 0.0 && nonzero(forces.my)) {
-        return Err(format!(
-            "RC柱: 許容曲げが非正で非零の曲げ需要があるため検定不能: NA={na_n} N, N={} N, MA_z={ma_z_nmm} N·mm, MA_y={ma_y_nmm} N·mm, mz={} N·mm, my={} N·mm{}",
-            n_design, moment_label(forces.mz), moment_label(forces.my),
-            if circle { "（円形柱、等価矩形近似）" } else { "" },
-        ));
-    }
-    Ok(available_column_moment_ratio(
-        forces, ma_z_nmm, ma_y_nmm, circle,
-    ))
-}
-
-fn available_column_moment_ratio(
-    forces: &MemberForcesAt,
-    ma_z_nmm: f64,
-    ma_y_nmm: f64,
-    circle: bool,
-) -> f64 {
-    [(forces.mz, ma_z_nmm), (forces.my, ma_y_nmm)]
-        .into_iter()
-        .filter_map(|(m, ma)| (ma > 0.0).then_some((m?, ma)))
-        .map(|(m, ma)| {
-            let ratio = m.abs() / ma;
-            if circle {
-                ratio.powi(2)
-            } else {
-                ratio
-            }
-        })
-        .sum()
-}
-
-fn moment_label(moment: Option<f64>) -> String {
-    moment.map_or_else(|| "未算定".into(), |moment| format!("{moment}"))
-}
-
 fn column_axial_overload(n_design_n: f64, na_n: Option<f64>, nt_n: f64) -> Option<CheckComponent> {
     let (label, limit_n) = if n_design_n < 0.0 {
         ("NT", nt_n)
@@ -276,15 +219,209 @@ fn column_axial_overload(n_design_n: f64, na_n: Option<f64>, nt_n: f64) -> Optio
     })
 }
 
-/// 矩形柱の直交方向主筋総断面積 at_perp [mm²]。
-///
-/// 全主筋 ag から検討方向の引張側・圧縮側最外段 at・ac を除いた残り（負にならない）。
-fn rect_column_at_perp(ag_mm2: f64, at_mm2: f64, ac_mm2: f64) -> f64 {
-    (ag_mm2 - at_mm2 - ac_mm2).max(0.0)
+#[derive(Clone, Copy)]
+pub(crate) enum ColumnSupportSpan {
+    Confirmed(f64),
+    Unknown,
 }
 
-/// 柱の断面検定（RC 規準 14条）。
-/// 許容曲げが非正の方向に非零需要があれば、理由付き未検定を返す。
+struct StressAmplification {
+    factor: f64,
+    detail: String,
+}
+
+fn stress_amplification(
+    shape: &SectionShape,
+    concrete_class: sepika_core::units::ConcreteClass,
+    support: Option<ColumnSupportSpan>,
+) -> Result<StressAmplification, String> {
+    let standard = StressAmplification {
+        factor: 1.0,
+        detail: String::new(),
+    };
+    if concrete_class != sepika_core::units::ConcreteClass::Normal {
+        return Ok(standard);
+    }
+    let diameter_mm = match shape {
+        SectionShape::RcColumnRect { b, d, .. } => b.min(*d),
+        SectionShape::RcColumnCircle { d, .. } => *d,
+        _ => unreachable!(),
+    };
+    let Some(support) = support else {
+        return Ok(standard);
+    };
+    let span_mm = match support {
+        ColumnSupportSpan::Confirmed(span) if span.is_finite() && span > 0.0 => span,
+        _ => {
+            return Err(format!(
+                "RC柱の主要支点間距離を確認できません（{}）",
+                crate::RC_COLUMN_SLENDERNESS_REVIEW
+            ))
+        }
+    };
+    let ratio = diameter_mm / span_mm;
+    if ratio >= 1.0 / 15.0 {
+        return Ok(standard);
+    }
+    if ratio < 1.0 / 25.0 {
+        return Err(format!("RC柱の小径／主要支点間距離={ratio:.6}（D={diameter_mm:.1} mm、H0={span_mm:.1} mm）が1/25未満のため{}", crate::RC_COLUMN_SLENDERNESS_REVIEW));
+    }
+    let factor = if ratio >= 1.0 / 20.0 {
+        2.0 - 15.0 * ratio
+    } else {
+        3.75 - 50.0 * ratio
+    };
+    Ok(StressAmplification {
+        factor,
+        detail: format!("。告示第433号 D={diameter_mm:.1} mm、H0={span_mm:.1} mm、D/H0={ratio:.6}、割増係数={factor:.6}"),
+    })
+}
+
+pub(crate) fn column_slenderness_issue(
+    shape: &SectionShape,
+    mat: &Material,
+    support_span: ColumnSupportSpan,
+) -> Option<String> {
+    stress_amplification(shape, mat.concrete_class, Some(support_span)).err()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn axial_bending(
+    forces: &MemberForcesAt,
+    shape: &SectionShape,
+    ctx: &DesignCtx,
+    mat: &Material,
+    mode: ColumnGravityMode,
+    allow: &super::RcAllow,
+    gross_area_mm2: f64,
+    info: &super::RcRebarInfo,
+    main_rebar_valid: bool,
+) -> (Vec<CheckComponent>, Option<String>, String) {
+    let ft = main_rebar_valid
+        .then(|| {
+            rebar_allowable_tension(
+                main_rebar_grade(ctx.rebar_material.as_ref()),
+                info.main_dia.designation_or_diameter_mm(),
+                ctx.term == LoadTerm::Long,
+            )
+        })
+        .flatten();
+    let Some(ft) = ft else {
+        return (Vec::new(), None, String::new());
+    };
+    let nt = info.main_area * ft;
+    let na = allow.n_ratio.map(|n| {
+        let ae = gross_area_mm2 + (n - 1.0) * info.main_area;
+        allow.fc.min(ft / n) * ae
+    });
+    let compression_n = forces.n.map(|n| -n);
+    let independent_axial = || compression_n.and_then(|n| column_axial_overload(n, na, nt));
+    let full = compression_n.zip(forces.my.zip(forces.mz));
+    let Some((compression_n, (my, mz))) = full else {
+        let mut results: Vec<_> = independent_axial().into_iter().collect();
+        let moments = [forces.my, forces.mz];
+        if let Some(limits) = allow
+            .n_ratio
+            .and_then(|n| section_stress::unconditional_moment_limits(shape, n, allow.fc, ft))
+        {
+            let bound = moments
+                .into_iter()
+                .zip(limits)
+                .filter_map(|(moment, limit)| {
+                    let moment = moment?;
+                    (limit.is_finite() && limit > 0.0 && moment.abs() > limit)
+                        .then(|| moment.abs() / limit)
+                })
+                .fold(0.0, f64::max);
+            if bound > 1.0 {
+                results.push(CheckComponent {
+                    kind: CheckKind::AxialBending,
+                    ratio: bound.min(f64::MAX),
+                    detail: "許容応力度から得られる曲げモーメントの上限を超過（検定比の下限）"
+                        .into(),
+                });
+            }
+        }
+        return (results, None, String::new());
+    };
+    let assessment = (|| {
+        if my == 0.0 && mz == 0.0 {
+            let (label, limit) = if compression_n <= 0.0 {
+                ("NT", nt)
+            } else {
+                ("NA", na.ok_or(super::allowable::UNSUPPORTED_YOUNG_RATIO)?)
+            };
+            if !limit.is_finite() || limit <= 0.0 {
+                return Err("RC柱の許容軸力を確認できません".into());
+            }
+            return Ok((
+                compression_n.abs() / limit,
+                format!("{label}={limit:.1} N、N={compression_n:.1} N（圧縮正）"),
+            ));
+        }
+        let n = allow
+            .n_ratio
+            .ok_or(super::allowable::UNSUPPORTED_YOUNG_RATIO)?;
+        let stress = section_stress::solve(shape, n, compression_n, my, mz)?;
+        let concrete = stress.concrete_compression_mpa;
+        let steel_compression = stress.steel_compression_mpa;
+        let steel_tension = stress.steel_tension_mpa;
+        let ratio = (concrete / allow.fc)
+            .max(steel_compression / ft)
+            .max(steel_tension / ft);
+        Ok((ratio, format!("N={compression_n:.1} N（圧縮正）、My={my:.1} N·mm、Mz={mz:.1} N·mm、応力度／許容応力度 [N/mm²] 圧縮縁コンクリート {concrete:.3}/{:.3}、圧縮主筋 {steel_compression:.3}/{ft:.3}、引張主筋 {steel_tension:.3}/{ft:.3}", allow.fc)))
+    })();
+    let (mut ratio, mut detail) = match assessment {
+        Ok(checked) => checked,
+        Err(reason) => {
+            return (
+                independent_axial().into_iter().collect(),
+                Some(reason),
+                String::new(),
+            )
+        }
+    };
+    let ordinary = matches!(mode, ColumnGravityMode::Ordinary { .. });
+    let support = match mode {
+        ColumnGravityMode::Ordinary { support_span, .. } => Some(support_span),
+        ColumnGravityMode::SingleOutcome => None,
+    };
+    let issue = match stress_amplification(shape, mat.concrete_class, support) {
+        Ok(amplification) => {
+            ratio *= amplification.factor;
+            detail.push_str(&amplification.detail);
+            None
+        }
+        Err(reason) => {
+            detail.push_str(&format!(
+                "。細長さ照査前の検定比の下限 {:.3}",
+                ratio.min(f64::MAX)
+            ));
+            Some(reason)
+        }
+    };
+    if ratio.is_infinite() {
+        ratio = f64::MAX;
+        if issue.is_some() {
+            detail.push_str("（表現可能な最大値）");
+        } else {
+            detail.push_str("。検定比の下限（表現可能な最大値）");
+        }
+    }
+    if ordinary && issue.is_some() && ratio <= 1.0 {
+        return (Vec::new(), None, detail);
+    }
+    (
+        vec![CheckComponent {
+            kind: CheckKind::AxialBending,
+            ratio,
+            detail,
+        }],
+        if ordinary { None } else { issue },
+        String::new(),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn column_check(
     forces: &MemberForcesAt,
@@ -361,11 +498,6 @@ pub(super) fn column_check(
             }
         }
     }
-    let partial_detail = if bending_partial {
-        "、得られた成分による検定比の下限"
-    } else {
-        ""
-    };
     let spans = [
         ctx.shear_span
             .or_else(|| Some((forces.mz?.abs(), forces.qy?.abs()))),
@@ -452,18 +584,6 @@ pub(super) fn column_check(
             false,
         )
     };
-    let mut bending_issue = None;
-    let girder_yield_held =
-        qd1_mechanism(ctx).is_some_and(|m| m.girder_yield_holds.iter().any(Option::is_some));
-    let finish_bending = |bending_issue: Option<String>, incomplete: &mut Option<String>| {
-        if let Some(reason) = bending_issue {
-            if !(ordinary || force_issue) {
-                return Err(CheckOutcome::Skipped { reason });
-            }
-            *incomplete = combine_incomplete_reasons(incomplete.take(), Some(&reason));
-        }
-        Ok(())
-    };
     let short_partial = force_issue
         || span_issue
         || matches!(
@@ -473,47 +593,6 @@ pub(super) fn column_check(
                 ..
             }
         );
-    let push_axial_bending = |components: &mut Vec<CheckComponent>,
-                              bending_unchecked,
-                              n_design: f64,
-                              na: Option<f64>,
-                              nt,
-                              ratio_moment: f64,
-                              mut detail: String| {
-        let mut ratio_axial = if n_design < 0.0 {
-            -n_design / nt
-        } else {
-            na.filter(|&na| na > 0.0).map_or(0.0, |na| n_design / na)
-        };
-        if (ordinary || force_issue || girder_yield_held) && bending_unchecked {
-            if let Some(axial_ng) = column_axial_overload(n_design, na, nt) {
-                components.push(axial_ng);
-                // 有限曲げ成分の下限に、単独で記録した軸力比を重ねない。
-                ratio_axial = 0.0;
-            }
-            if !bending_partial {
-                return;
-            }
-        }
-        let ratio = if short_partial
-            && (ratio_moment == f64::INFINITY
-                || ratio_axial == f64::INFINITY
-                    && column_axial_overload(n_design, na, nt).is_some())
-        {
-            if !bending_partial {
-                detail.push_str("、検定比の下限");
-            }
-            detail.push_str("（表現可能な最大値）");
-            f64::MAX
-        } else {
-            ratio_axial.max(ratio_moment)
-        };
-        components.push(CheckComponent {
-            kind: CheckKind::AxialBending,
-            ratio,
-            detail,
-        });
-    };
     let shear_reference_valid = |boundary_shear_only: bool, incomplete: &mut Option<String>| {
         if !shear_reference_valid {
             return false;
@@ -593,26 +672,6 @@ pub(super) fn column_check(
         }
     };
     let capacity = |qa: Option<f64>| qa.map_or_else(|| "未算定".into(), |qa| format!("{qa:.1} N"));
-    let push_without_young_ratio =
-        |components: &mut Vec<CheckComponent>, n_design, nt, incomplete: &mut Option<String>| {
-            if n_design <= 0.0 && forces.my == Some(0.0) && forces.mz == Some(0.0) {
-                push_axial_bending(
-                    components,
-                    false,
-                    n_design,
-                    None,
-                    nt,
-                    0.0,
-                    format!("NT={nt:.1} N, N={n_design:.1} N（圧縮正）{partial_detail}"),
-                );
-            } else {
-                *incomplete = combine_incomplete_reasons(
-                    incomplete.take(),
-                    Some(super::allowable::UNSUPPORTED_YOUNG_RATIO),
-                );
-                components.extend(column_axial_overload(n_design, None, nt));
-            }
-        };
     let finish_section = |basis,
                           mut detail: String,
                           mut components: Vec<CheckComponent>,
@@ -638,48 +697,17 @@ pub(super) fn column_check(
             rebar_info_from_shape(shape, true).expect("円形柱の鉄筋情報を算定できる形状のみ来る");
         let gross_area = std::f64::consts::PI * d_full * d_full / 4.0;
         let as_total = info.main_area;
-        let mut components = Vec::new();
-        let grade = main_rebar_grade(ctx.rebar_material.as_ref());
-        if let Some((ft, n_design)) =
-            rebar_allowable_tension(grade, info.main_dia.designation_or_diameter_mm(), long_term)
-                .filter(|_| main_rebar_valid)
-                .zip(n_design)
-        {
-            let nt = as_total * ft;
-            if let Some(n_ratio) = allow.n_ratio {
-                let na = column_axial_capacity(gross_area, as_total, allow.fc, ft, n_ratio);
-
-                let axis = ColumnAxis {
-                    props,
-                    at_perp: 0.0,
-                    ft,
-                };
-                let curve = column_nm_curve(&axis, &allow, na);
-                let ma = column_allowable_moment(&curve, n_design);
-                let ratio_moment = match column_moment_ratio(forces, n_design, na, ma, ma, true) {
-                    Ok(ratio) => ratio,
-                    Err(reason) => {
-                        bending_issue = Some(reason);
-                        available_column_moment_ratio(forces, ma, ma, true)
-                    }
-                };
-                let axial_bending_detail = format!(
-                "NA={:.1} N, NT={:.1} N, N={:.1} N, MA={:.1} N·mm（等価矩形近似）, mz={} N·mm, my={} N·mm{partial_detail}",
-                na, nt, n_design, ma, moment_label(forces.mz), moment_label(forces.my),
-            );
-                push_axial_bending(
-                    &mut components,
-                    bending_issue.is_some() || bending_partial,
-                    n_design,
-                    Some(na),
-                    nt,
-                    ratio_moment,
-                    axial_bending_detail,
-                );
-            } else {
-                push_without_young_ratio(&mut components, n_design, nt, incomplete);
-            }
-        }
+        let (mut components, bending_issue, reference_detail) = axial_bending(
+            forces,
+            shape,
+            ctx,
+            mat,
+            column_gravity,
+            &allow,
+            gross_area,
+            &info,
+            main_rebar_valid,
+        );
 
         let boundary_shear_only = ordinary && bending_issue.is_some();
         let confirmed_shear_only = boundary_shear_only || ordinary && (force_issue || span_issue);
@@ -726,11 +754,14 @@ pub(super) fn column_check(
         let (qay, alpha_y, bound_y) = shear_capacity(&props, 0, q_design_y, incomplete);
         let (qaz, alpha_z, bound_z) = shear_capacity(&props, 1, q_design_z, incomplete);
 
-        if let Err(outcome) = finish_bending(bending_issue, incomplete) {
-            return outcome;
+        *incomplete = combine_incomplete_reasons(incomplete.take(), bending_issue.as_deref());
+        let basis =
+            "RC 規準14条（円形柱、軸力＋二軸曲げ）・15条（せん断、等価矩形近似）".to_string();
+        let mut detail = format!("at={:.1} mm², d={:.1} mm", props.at, props.d);
+        if !reference_detail.is_empty() {
+            detail.push('。');
+            detail.push_str(&reference_detail);
         }
-        let basis = "RC 規準14条（円形柱、等価矩形近似）".to_string();
-        let detail = format!("at={:.1} mm², d={:.1} mm", props.at, props.d);
 
         if let Some((ratio, lower_bound)) = shear_ratio(
             [q_design_y, q_design_z],
@@ -766,61 +797,17 @@ pub(super) fn column_check(
             rebar_info_from_shape(shape, true).expect("矩形柱の鉄筋情報を算定できる形状のみ来る");
         let gross_area = b * d;
         let as_total = info.main_area;
-        let mut components = Vec::new();
-        let grade = main_rebar_grade(ctx.rebar_material.as_ref());
-        if let Some((ft_z, n_design)) =
-            rebar_allowable_tension(grade, info.main_dia.designation_or_diameter_mm(), long_term)
-                .filter(|_| main_rebar_valid)
-                .zip(n_design)
-        {
-            let ft_y = ft_z;
-            let nt = as_total * ft_z;
-            if let Some(n_ratio) = allow.n_ratio {
-                let na = column_axial_capacity(gross_area, as_total, allow.fc, ft_z, n_ratio);
-
-                let at_perp_for_z = rect_column_at_perp(as_total, props_z.at, props_z.ac);
-                let at_perp_for_y = rect_column_at_perp(as_total, props_y.at, props_y.ac);
-
-                let axis_z = ColumnAxis {
-                    props: props_z,
-                    at_perp: at_perp_for_z,
-                    ft: ft_z,
-                };
-                let axis_y = ColumnAxis {
-                    props: props_y,
-                    at_perp: at_perp_for_y,
-                    ft: ft_y,
-                };
-
-                let curve_z = column_nm_curve(&axis_z, &allow, na);
-                let curve_y = column_nm_curve(&axis_y, &allow, na);
-                let ma_z = column_allowable_moment(&curve_z, n_design);
-                let ma_y = column_allowable_moment(&curve_y, n_design);
-                let ratio_moment =
-                    match column_moment_ratio(forces, n_design, na, ma_z, ma_y, false) {
-                        Ok(ratio) => ratio,
-                        Err(reason) => {
-                            bending_issue = Some(reason);
-                            available_column_moment_ratio(forces, ma_z, ma_y, false)
-                        }
-                    };
-                let axial_bending_detail = format!(
-                "NA={:.1} N, NT={:.1} N, N={:.1} N, MA_z={:.1} N·mm, MA_y={:.1} N·mm, mz={} N·mm, my={} N·mm{partial_detail}",
-                na, nt, n_design, ma_z, ma_y, moment_label(forces.mz), moment_label(forces.my),
-            );
-                push_axial_bending(
-                    &mut components,
-                    bending_issue.is_some() || bending_partial,
-                    n_design,
-                    Some(na),
-                    nt,
-                    ratio_moment,
-                    axial_bending_detail,
-                );
-            } else {
-                push_without_young_ratio(&mut components, n_design, nt, incomplete);
-            }
-        }
+        let (mut components, bending_issue, reference_detail) = axial_bending(
+            forces,
+            shape,
+            ctx,
+            mat,
+            column_gravity,
+            &allow,
+            gross_area,
+            &info,
+            main_rebar_valid,
+        );
 
         let boundary_shear_only = ordinary && bending_issue.is_some();
         let confirmed_shear_only = boundary_shear_only || ordinary && (force_issue || span_issue);
@@ -870,9 +857,7 @@ pub(super) fn column_check(
         let (qay, alpha_y, bound_y) = shear_capacity(&props_z, 0, q_design_y, incomplete);
         let (qaz, alpha_z, bound_z) = shear_capacity(&props_y, 1, q_design_z, incomplete);
 
-        if let Err(outcome) = finish_bending(bending_issue, incomplete) {
-            return outcome;
-        }
+        *incomplete = combine_incomplete_reasons(incomplete.take(), bending_issue.as_deref());
         let basis = "RC 規準14条（柱、軸力+二軸曲げ+せん断）".to_string();
 
         if let Some((ratio, lower_bound)) = shear_ratio(
@@ -898,7 +883,7 @@ pub(super) fn column_check(
             });
         }
 
-        return finish_section(basis, String::new(), components, boundary_shear_only);
+        return finish_section(basis, reference_detail, components, boundary_shear_only);
     }
 
     unreachable!()
@@ -907,51 +892,8 @@ pub(super) fn column_check(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rc::beam::beam_moment_capacity;
-    use crate::rc::tests::{
-        ctx_column, make_material, make_section, rc_column_rect_shape, rc_rect_shape,
-    };
+    use crate::rc::tests::{ctx_column, make_material, make_section, rc_rect_shape};
     use crate::DesignCheck;
-
-    #[test]
-    fn outside_curve_restriction_applies_only_to_tension() {
-        let curve = [(10.0, 20.0), (100.0, 0.0)];
-        assert_eq!(column_allowable_moment(&curve, -1.0), 0.0);
-        assert_eq!(column_allowable_moment(&curve, 0.0), 20.0);
-        assert_eq!(column_allowable_moment(&curve, 5.0), 20.0);
-        assert_eq!(column_allowable_moment(&curve, 110.0), 0.0);
-    }
-
-    #[test]
-    fn one_zero_capacity_axis_preserves_the_other_axis_demand() {
-        for zero_z in [true, false] {
-            let (ma_z, ma_y) = if zero_z { (0.0, 20.0) } else { (20.0, 0.0) };
-            let mut forces = MemberForcesAt {
-                pos: 0.5,
-                n: Some(-100.0),
-                qy: Some(0.0),
-                qz: Some(0.0),
-                mz: Some(if zero_z { 0.0 } else { 30.0 }),
-                mx: Some(0.0),
-                my: Some(if zero_z { 30.0 } else { 0.0 }),
-            };
-            assert_eq!(
-                column_moment_ratio(&forces, 100.0, 100.0, ma_z, ma_y, false),
-                Ok(1.5)
-            );
-            if zero_z {
-                forces.mz = Some(-1.0);
-            } else {
-                forces.my = Some(-1.0);
-            }
-            let reason = column_moment_ratio(&forces, 100.0, 100.0, ma_z, ma_y, false).unwrap_err();
-            for field in [
-                "NA=100 N", "N=100 N", "MA_z=", "MA_y=", "20 N·mm", "30 N·mm", "-1 N·mm",
-            ] {
-                assert!(reason.contains(field), "{reason}");
-            }
-        }
-    }
 
     #[test]
     fn public_column_check_uses_195_for_nominal_d29_diameter_mm() {
@@ -1000,109 +942,7 @@ mod tests {
     }
 
     #[test]
-    fn test_column_axial_capacity_handcalc() {
-        let fc = 8.0; // 長期許容圧縮（Fc=24 なら 8.0）
-        let ft = 215.0;
-        let n_ratio = 15.0;
-        let gross = 400.0 * 400.0;
-        let as_total = 8.0 * std::f64::consts::PI * (22.0 / 2.0f64).powi(2);
-        let na = column_axial_capacity(gross, as_total, fc, ft, n_ratio);
-
-        let ae = gross + (n_ratio - 1.0) * as_total;
-        let expected = (fc * ae).min(ft * ae / n_ratio);
-        assert!((na - expected).abs() < 1e-6);
-    }
-
-    #[test]
-    fn test_column_n0_moment_close_to_beam_ma_t() {
-        // 梁側のj≒7d/8による近似差を含む比較なので、柱と梁の曲げ耐力には20%の差を許容する。
-        let b = 400.0;
-        let d_full = 400.0;
-        let shape = rc_rect_shape(b, d_full, 8, 22.0, 2, 40.0, 10.0, 100.0, 2);
-        let rebar = match &shape {
-            SectionShape::RcColumnRect { rebar, .. } => rebar.clone(),
-            _ => unreachable!(),
-        };
-        let sec = make_section(shape.clone());
-
-        let allow = rc_allow(
-            24.0,
-            sepika_core::units::ConcreteClass::Normal,
-            Some("SD345"),
-            true,
-        );
-        let ft = rebar_allowable_tension("SD345", 22.0, true).unwrap();
-
-        let props_z = axis_props_from_shape(&shape, RcDirection::Strong, true).unwrap();
-        let bm = beam_moment_capacity(&props_z, ft, allow.fc, allow.n_ratio.unwrap()).unwrap();
-
-        let gross_area = sec.width * sec.depth;
-        let as_total = rebar.total_main_area();
-        let na = column_axial_capacity(gross_area, as_total, allow.fc, ft, allow.n_ratio.unwrap());
-
-        let axis_z = ColumnAxis {
-            props: props_z,
-            at_perp: rebar.y_direction_area_mm2(),
-            ft,
-        };
-        let curve = column_nm_curve(&axis_z, &allow, na);
-        let ma_at_n0 = interp_ma(&curve, 0.0);
-
-        let rel_diff = (ma_at_n0 - bm.ma).abs() / bm.ma;
-        assert!(
-            rel_diff < 0.2,
-            "N=0 の柱 MA={ma_at_n0} が梁 MA={} と 20% 以上乖離",
-            bm.ma
-        );
-    }
-
-    #[test]
-    fn test_column_moment_increases_then_decreases_with_compression() {
-        // 過大配筋では耐力のピークが引張側へずれ得るため、圧縮側の山形を確認する入力は軽配筋とする。
-        let b = 400.0;
-        let d_full = 400.0;
-        let shape = rc_rect_shape(b, d_full, 4, 19.0, 1, 40.0, 10.0, 100.0, 2);
-        let rebar = match &shape {
-            SectionShape::RcColumnRect { rebar, .. } => rebar.clone(),
-            _ => unreachable!(),
-        };
-        let sec = make_section(shape.clone());
-
-        let allow = rc_allow(
-            24.0,
-            sepika_core::units::ConcreteClass::Normal,
-            Some("SD345"),
-            true,
-        );
-        let ft = rebar_allowable_tension("SD345", 19.0, true).unwrap();
-        let props_z = axis_props_from_shape(&shape, RcDirection::Strong, true).unwrap();
-        let gross_area = sec.width * sec.depth;
-        let as_total = rebar.total_main_area();
-        let na = column_axial_capacity(gross_area, as_total, allow.fc, ft, allow.n_ratio.unwrap());
-
-        let axis_z = ColumnAxis {
-            props: props_z,
-            at_perp: rebar.y_direction_area_mm2(),
-            ft,
-        };
-        let curve = column_nm_curve(&axis_z, &allow, na);
-
-        let m_at_0 = interp_ma(&curve, 0.0);
-        let m_at_mid = interp_ma(&curve, na * 0.3);
-        let m_at_near_na = interp_ma(&curve, na * 0.98);
-
-        assert!(
-            m_at_mid > m_at_0,
-            "圧縮軸力の増加で MA は一旦増加するはず: m0={m_at_0}, mid={m_at_mid}"
-        );
-        assert!(
-            m_at_near_na < m_at_mid,
-            "軸力が NA に近づくと MA は減少するはず: mid={m_at_mid}, near_na={m_at_near_na}"
-        );
-    }
-
-    #[test]
-    fn test_column_biaxial_linear_sum() {
+    fn axial_force_and_bending_stresses_scale_with_load() {
         let b = 400.0;
         let d_full = 400.0;
         let shape = rc_rect_shape(b, d_full, 8, 22.0, 2, 40.0, 10.0, 100.0, 2);
@@ -1258,112 +1098,6 @@ mod tests {
             "外側 None と内側 (None,None) は同じ 2·Mu: {} vs {}",
             shear(&r0),
             shear(&r1)
-        );
-    }
-
-    /// `RcColumnRect` 柱の検定値が、`axis_props_from_shape` 経由の諸元と一致する。
-    #[test]
-    fn test_old_rect_column_check_matches_axis_props_from_shape() {
-        let shape = rc_rect_shape(400.0, 400.0, 8, 22.0, 1, 40.0, 10.0, 100.0, 2);
-        let sec = make_section(shape.clone());
-        let mat = make_material(24.0, "SD345");
-        let ctx = ctx_column(LoadTerm::Short);
-        let forces = MemberForcesAt {
-            pos: 0.0,
-            n: Some(-300_000.0),
-            qy: Some(0.0),
-            qz: Some(0.0),
-            mx: Some(0.0),
-            my: Some(0.0),
-            mz: Some(40_000_000.0),
-        };
-        let r = crate::rc::RcDesign
-            .check(&forces, &sec, &mat, &ctx)
-            .unwrap_checked();
-
-        let rebar = match &shape {
-            SectionShape::RcColumnRect { rebar, .. } => rebar,
-            _ => unreachable!(),
-        };
-        let allow = rc_allow(
-            24.0,
-            sepika_core::units::ConcreteClass::Normal,
-            Some("SD345"),
-            false,
-        );
-        let props_z = axis_props_from_shape(&shape, RcDirection::Strong, true).unwrap();
-        let ft =
-            rebar_allowable_tension("SD345", rebar.main_dia.designation_or_diameter_mm(), false)
-                .unwrap();
-        let ft_axial =
-            rebar_allowable_tension("SD345", rebar.main_dia.designation_or_diameter_mm(), false)
-                .unwrap();
-        let gross_area = sec.width * sec.depth;
-        let as_total = rebar.total_main_area();
-        let na = column_axial_capacity(
-            gross_area,
-            as_total,
-            allow.fc,
-            ft_axial,
-            allow.n_ratio.unwrap(),
-        );
-        let axis_z = ColumnAxis {
-            props: props_z,
-            at_perp: rect_column_at_perp(as_total, props_z.at, props_z.ac),
-            ft,
-        };
-        let ma_z = interp_ma(&column_nm_curve(&axis_z, &allow, na), -forces.n.unwrap());
-        let expected = ((-forces.n.unwrap()) / na).max(forces.mz.unwrap().abs() / ma_z);
-
-        assert!(
-            (r.ratio() - expected).abs() < 1e-9,
-            "RcColumnRect 柱の検定比が axis_props_from_shape 経由と一致しない: {} vs {}",
-            r.ratio(),
-            expected
-        );
-    }
-
-    /// 新 `RcColumnRect` の許容 N-M 用 at_perp は、全主筋 ag から検討方向の
-    /// 引張側・圧縮側最外段 at・ac を除いた残りであり、交点筋を二重計上しない。
-    #[test]
-    fn test_rc_column_rect_at_perp_excludes_intersection_bars() {
-        let shape = rc_column_rect_shape();
-        let rebar = match &shape {
-            SectionShape::RcColumnRect { rebar, .. } => rebar,
-            _ => unreachable!(),
-        };
-        let ag = rebar.total_main_area();
-        let props_z = axis_props_from_shape(&shape, RcDirection::Strong, true).unwrap();
-        let props_y = axis_props_from_shape(&shape, RcDirection::Weak, true).unwrap();
-
-        let at_perp_z = rect_column_at_perp(ag, props_z.at, props_z.ac);
-        let at_perp_y = rect_column_at_perp(ag, props_y.at, props_y.ac);
-
-        assert!(
-            (props_z.at + props_z.ac + at_perp_z - ag).abs() < 1e-9,
-            "強軸: at+ac+at_perp が全主筋 ag に一致しない: {} + {} + {} != {}",
-            props_z.at,
-            props_z.ac,
-            at_perp_z,
-            ag
-        );
-        assert!(
-            (props_y.at + props_y.ac + at_perp_y - ag).abs() < 1e-9,
-            "弱軸: at+ac+at_perp が全主筋 ag に一致しない: {} + {} + {} != {}",
-            props_y.at,
-            props_y.ac,
-            at_perp_y,
-            ag
-        );
-        assert!(
-            (at_perp_z - rebar.y_direction_area_mm2()).abs() > 1e-9,
-            "強軸 at_perp が Y 方向全筋（交点筋を二重計上）になっている: {}",
-            at_perp_z
-        );
-        assert!(
-            (at_perp_y - rebar.x_direction_area_mm2()).abs() > 1e-9,
-            "弱軸 at_perp が X 方向全筋（交点筋を二重計上）になっている: {}",
-            at_perp_y
         );
     }
 }

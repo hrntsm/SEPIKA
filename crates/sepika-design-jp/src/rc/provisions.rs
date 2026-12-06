@@ -1,20 +1,20 @@
-//! RC 部材の構造規定（マニュアル 2.5.2 / 2.5.3）と梁の長期たわみ略算。
-//!
-//! - **入力エラー** → [`CheckKind::Provision`]（検定比 > 1 で NG）
-//! - **警告** → 共通 detail へ付記（検定比には載せない）
-//!
-//! 計算ルート依存の項目（割増率下限・pw のルート別下限）はルート設定が未実装のため
-//! 対象外（pw はルート1/3 相当の 0.2% 下限のみ警告）。
+//! RC 部材の構造規定。
 
-use sepika_core::model::Material;
-use sepika_core::section_shape::SectionShape;
+use sepika_core::model::{Material, MaterialCategory};
+use sepika_core::section_shape::{RebarSize, SectionShape, StandardRebar};
 use sepika_core::units::ConcreteClass;
 
-use super::section_props::{axis_props_from_shape, rebar_info_from_shape, AxisProps, RcRebarInfo};
+use super::section_props::{axis_props_from_shape, rebar_info_from_shape, RcRebarInfo};
+use crate::material_strength::{
+    main_rebar_category_issue, main_rebar_grade, rebar_allowable_tension,
+};
 use crate::ultimate::rc_props::RcDirection;
-use crate::{CheckComponent, CheckKind, DesignCtx};
+use crate::{CheckComponent, CheckKind, DesignCtx, MemberForcesAt};
+
+const MODEL_PROVISION_ERROR: &str = "構造規定エラー: ";
 
 /// 構造規定の判定結果。
+#[derive(Default)]
 pub(crate) struct ProvisionCheck {
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
@@ -28,8 +28,14 @@ impl ProvisionCheck {
         Some(CheckComponent {
             kind: CheckKind::Provision,
             ratio: 1.0 + self.errors.len() as f64 * 0.01,
-            detail: format!("構造規定エラー: {}", self.errors.join(" / ")),
+            detail: format!("{MODEL_PROVISION_ERROR}{}", self.errors.join(" / ")),
         })
+    }
+
+    pub(crate) fn is_load_independent_failure(component: &CheckComponent) -> bool {
+        component.kind == CheckKind::Provision
+            && component.ratio > 1.0
+            && component.detail.starts_with(MODEL_PROVISION_ERROR)
     }
 
     pub(crate) fn warning_suffix(&self) -> String {
@@ -80,66 +86,230 @@ pub(crate) fn column_member_provisions(
     ))
 }
 
-/// RC 梁の構造規定（マニュアル 2.5.2(5)）。
+pub(crate) struct BeamProvisionCheck {
+    pub(crate) determined: ProvisionCheck,
+    pub(crate) unverified: Vec<String>,
+}
+
+impl BeamProvisionCheck {
+    pub(crate) fn unverified_detail(&self) -> Option<String> {
+        (!self.unverified.is_empty()).then(|| {
+            format!(
+                "RC梁の構造規定は一部未判定です。{}",
+                self.unverified.join("。")
+            )
+        })
+    }
+}
+
+fn round_rebar(material: Option<&Material>) -> bool {
+    material.is_some_and(|material| {
+        material.category == MaterialCategory::Rebar
+            && matches!(material.name.trim(), "SR235" | "SR295")
+    })
+}
+
 pub(crate) fn beam_provisions(
-    d_full: f64,
-    props: &AxisProps,
-    info: &RcRebarInfo,
-    long_term: bool,
-    mz_abs: Option<f64>,
-    ft: Option<f64>,
-    check_stirrup_spacing: bool,
-) -> ProvisionCheck {
-    let mut errors = cover_errors(info.cover);
-    let mut warnings = Vec::new();
-
-    let pitch = info.shear_pitch;
-    if check_stirrup_spacing && pitch > 0.0 {
-        let lim_err = (0.75 * d_full).min(300.0);
-        if pitch > lim_err + 1e-9 {
-            errors.push(format!(
-                "あばら間隔 {:.0} mm > min(3/4·D, 300)={:.0} mm（入力エラー）",
-                pitch, lim_err
+    shape: &SectionShape,
+    main_rebar: Option<&Material>,
+    shear_rebar: Option<&Material>,
+    girder: bool,
+) -> Option<BeamProvisionCheck> {
+    let SectionShape::RcBeamRect { b, d, rebar } = shape else {
+        return None;
+    };
+    let mut determined = ProvisionCheck::default();
+    let mut unverified = Vec::new();
+    if rebar.cover.is_finite() {
+        determined.errors.extend(cover_errors(rebar.cover));
+    } else {
+        unverified.push("かぶり厚を確認できません".into());
+    }
+    if rebar.is_unset() {
+        unverified.push("主筋の配置が未入力です".into());
+    } else {
+        if girder && (rebar.top.is_empty() || rebar.bottom.is_empty()) {
+            determined
+                .errors
+                .push("主要な梁に上端・下端両側の主筋が必要です（複筋）".into());
+        }
+        let [top, bottom] = [rebar.top.len(), rebar.bottom.len()];
+        if top > 2 || bottom > 2 {
+            determined.warnings.push(format!(
+                "上端{top}段・下端{bottom}段。3段以上の配筋は例外条件を別途確認"
             ));
         }
-        let lim_warn = (0.5 * d_full).min(250.0);
-        if pitch > lim_warn + 1e-9 {
-            warnings.push(format!(
-                "あばら間隔 {:.0} mm > min(D/2, 250)={:.0} mm",
-                pitch, lim_warn
+        if round_rebar(main_rebar) || rebar.main_dia == RebarSize::Standard(StandardRebar::D10) {
+            determined.errors.push(format!(
+                "主筋 {} はD13以上の異形鉄筋の条件を満たしません",
+                rebar.main_dia
+            ));
+        } else if matches!(rebar.main_dia, RebarSize::DiameterMm(_)) {
+            unverified.push(format!(
+                "主筋の入力径 {} からD13以上の異形鉄筋であることを確認できません",
+                rebar.main_dia
             ));
         }
     }
-    if info.main_dia.designation_or_diameter_mm() + 1e-9 < 13.0 {
-        warnings.push(format!("主筋径 {} < D13", info.main_dia));
+    let pitch = rebar.stirrup.pitch;
+    if pitch.is_finite() && pitch > 0.0 && d.is_finite() && *d > 0.0 {
+        for (upper_mm, basis) in [
+            (0.75 * d, "令78条の3D/4"),
+            ((0.5 * d).min(250.0), "RC規準15条2(4) iiiのmin(D/2, 250)"),
+        ] {
+            if pitch > upper_mm + 1e-9 {
+                determined.errors.push(format!(
+                    "あばら筋間隔 {pitch:.1} mm > {upper_mm:.1} mm（{basis}）"
+                ));
+            }
+        }
+    } else {
+        unverified.push("あばら筋間隔または梁せいを確認できません".into());
     }
-    if check_stirrup_spacing && props.pw + 1e-12 < 0.002 {
-        warnings.push(format!("pw={:.4} < 0.2%", props.pw));
-    }
-    if let Some((ft, mz_abs)) = ft
-        .filter(|&ft| long_term && ft > 0.0 && props.j > 0.0 && props.d > 0.0 && props.b > 0.0)
-        .zip(mz_abs)
+    let stirrup_diameter_mm = rebar.stirrup.dia.designation_or_diameter_mm();
+    let aw_mm2 = rebar.aw_mm2();
+    let pw = if rebar.stirrup.legs == 0 {
+        Some(0.0)
+    } else if [pitch, *b]
+        .into_iter()
+        .all(|value| value.is_finite() && value > 0.0)
+        && aw_mm2.is_finite()
+        && stirrup_diameter_mm > 0.0
     {
-        let at_min_geom = 0.004 * props.b * props.d;
-        let at_req = if mz_abs > 0.0 {
-            mz_abs / (ft * props.j)
-        } else {
-            0.0
-        };
-        let at_need = if at_req > 0.0 {
-            at_min_geom.min((4.0 / 3.0) * at_req)
-        } else {
-            at_min_geom
-        };
-        if props.at + 1e-9 < at_need {
-            warnings.push(format!(
-                "引張鉄筋 at={:.0} mm² < min(0.004bd, 4/3·必要量)={:.0} mm²",
-                props.at, at_need
-            ));
+        Some(rebar.pw(*b))
+    } else {
+        None
+    };
+    match pw {
+        Some(pw) if pw + 1e-12 < 0.002 => {
+            determined
+                .errors
+                .push(format!("せん断補強筋比 pw={:.4}% < 0.2000%", 100.0 * pw));
         }
+        None => {
+            unverified.push("せん断補強筋比の算定に必要な幅・間隔・配筋を確認できません".into())
+        }
+        Some(_) => {}
     }
 
-    ProvisionCheck { errors, warnings }
+    if rebar.stirrup.legs > 0 {
+        match rebar.stirrup.dia {
+            RebarSize::DiameterMm(mm) if mm.is_finite() && mm > 0.0 && round_rebar(shear_rebar) => {
+                if mm < 9.0 {
+                    determined
+                        .errors
+                        .push(format!("丸鋼あばら筋径 {mm:.1} mm < 9 mm"));
+                }
+            }
+            RebarSize::Standard(_) if !round_rebar(shear_rebar) => {}
+            diameter => unverified.push(format!(
+                "あばら筋の入力径 {diameter} から鉄筋種類と最小径の条件を確認できません"
+            )),
+        }
+    }
+    Some(BeamProvisionCheck {
+        determined,
+        unverified,
+    })
+}
+
+/// 実配筋と照査値 [mm²]、幾何の照査だけで適合が確定したかを返す。
+pub(crate) fn beam_minimum_tension_area(
+    shape: &SectionShape,
+    mat: &Material,
+    ctx: &DesignCtx,
+    forces: &MemberForcesAt,
+) -> Result<(f64, f64, bool), &'static str> {
+    let SectionShape::RcBeamRect { b, rebar, .. } = shape else {
+        return Err("梁の断面と配筋を確認できません");
+    };
+    let mz_nmm = forces.mz.ok_or("長期曲げモーメントが欠落しています")?;
+    if shape
+        .validate_rebar_size_materials(
+            ctx.rebar_material.as_ref(),
+            ctx.shear_rebar_material.as_ref(),
+        )
+        .is_err()
+    {
+        return Err("鉄筋材料と径の指定が一致しません");
+    }
+    let props = axis_props_from_shape(shape, RcDirection::Strong, mz_nmm < 0.0)
+        .ok_or("引張側の段別配筋を確認できません")?;
+    let at_mm2 = props.at;
+    let depth_mm = props.d;
+    let geometry_limit_mm2 = 0.004 * b * depth_mm;
+    if !at_mm2.is_finite()
+        || at_mm2 <= 0.0
+        || !geometry_limit_mm2.is_finite()
+        || geometry_limit_mm2 <= 0.0
+    {
+        return Err("引張鉄筋量または有効せいを確定できません");
+    }
+    if at_mm2 >= geometry_limit_mm2 {
+        return Ok((at_mm2, geometry_limit_mm2, true));
+    }
+
+    let rebar_material = ctx.rebar_material.as_ref().ok_or("主筋材料が未割当です")?;
+    if main_rebar_category_issue(Some(rebar_material)).is_some() {
+        return Err("入力から主筋の材料を確認できません");
+    }
+    let ft = rebar_allowable_tension(
+        main_rebar_grade(Some(rebar_material)),
+        rebar.main_dia.designation_or_diameter_mm(),
+        true,
+    )
+    .ok_or("主筋の長期許容引張応力度を確認できません")?;
+    let fc_raw = mat
+        .fc
+        .filter(|fc| fc.is_finite() && *fc > 0.0)
+        .ok_or("コンクリートの設計基準強度を確認できません")?;
+    let allow = super::rc_allow(fc_raw, mat.concrete_class, None, true);
+    let (flexure, _) = super::beam_flexure::flexure_at(forces, ctx, shape, ft, &allow)?;
+    let mz_nmm = mz_nmm.abs();
+    let tension_group_mm2 = flexure.tension_area_mm2();
+    let approximate_mm2 = mz_nmm / (ft * (7.0 / 8.0) * flexure.effective_depth_mm());
+    if flexure
+        .capacity(1.0)
+        .is_some_and(|moment| moment.uses_lever_arm)
+        && flexure
+            .capacity(approximate_mm2 / tension_group_mm2)
+            .is_some_and(|moment| moment.uses_lever_arm && capacity_reaches(moment.ma, mz_nmm))
+    {
+        return Ok((
+            at_mm2,
+            geometry_limit_mm2.min((4.0 / 3.0) * approximate_mm2),
+            false,
+        ));
+    }
+
+    let exact_capacity = |area_mm2: f64| {
+        flexure
+            .exact_capacity(area_mm2 / tension_group_mm2)
+            .map(|moment| moment.ma)
+            .ok_or("引張鉄筋量を変えた断面の許容曲げを算定できません")
+    };
+    let mut upper_mm2 = 0.75 * geometry_limit_mm2;
+    if !capacity_reaches(exact_capacity(upper_mm2)?, mz_nmm) {
+        return Ok((at_mm2, geometry_limit_mm2, false));
+    }
+    let mut lower_mm2 = 0.0;
+    for _ in 0..48 {
+        let mid_mm2 = f64::midpoint(lower_mm2, upper_mm2);
+        if capacity_reaches(exact_capacity(mid_mm2)?, mz_nmm) {
+            upper_mm2 = mid_mm2;
+        } else {
+            lower_mm2 = mid_mm2;
+        }
+    }
+    Ok((
+        at_mm2,
+        geometry_limit_mm2.min((4.0 / 3.0) * upper_mm2),
+        false,
+    ))
+}
+
+fn capacity_reaches(capacity_nmm: f64, demand_nmm: f64) -> bool {
+    capacity_nmm + 64.0 * f64::EPSILON * demand_nmm >= demand_nmm
 }
 
 /// 実配筋モデル柱の構造規定。
@@ -224,20 +394,32 @@ mod tests {
 
     #[test]
     fn beam_cover_error_and_pitch_error() {
-        let info = sample_info(20.0, 400.0, 19.0, 4);
-        let props = AxisProps {
+        use sepika_core::section_shape::{BeamStirrup, RcBeamRebar};
+
+        let shape = SectionShape::RcBeamRect {
             b: 300.0,
-            d_full: 600.0,
-            dt: 50.0,
-            d: 550.0,
-            at: 1000.0,
-            ac: 1000.0,
-            j: 7.0 * 550.0 / 8.0,
-            pw: 0.003,
+            d: 600.0,
+            rebar: RcBeamRebar {
+                main_dia: RebarSize::Standard(StandardRebar::D13),
+                top: vec![2],
+                bottom: vec![2],
+                cover: 20.0,
+                stirrup: BeamStirrup {
+                    dia: RebarSize::Standard(StandardRebar::D10),
+                    pitch: 400.0,
+                    legs: 2,
+                },
+            },
         };
-        let p = beam_provisions(600.0, &props, &info, true, Some(0.0), Some(195.0), true);
-        assert!(p.errors.iter().any(|e| e.contains("かぶり")));
-        assert!(p.errors.iter().any(|e| e.contains("あばら間隔")));
+        let provisions = beam_provisions(&shape, None, None, true).unwrap();
+        let errors = provisions.determined.errors;
+        assert!(errors.iter().any(|error| error.contains("かぶり")));
+        assert!(errors
+            .iter()
+            .any(|error| error.contains("250.0 mm（RC規準")));
+        assert!(!errors.iter().any(|error| error.contains("令78条")));
+        assert!(errors.iter().any(|error| error.contains("pw=0.1189%")));
+        assert!(provisions.unverified.is_empty());
     }
 
     #[test]

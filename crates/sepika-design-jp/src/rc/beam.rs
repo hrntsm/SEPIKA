@@ -1,12 +1,15 @@
 //! 鉄筋コンクリート造梁の断面検定（RC 規準13条: 曲げ・せん断・付着）。
 //! 強軸曲げ（`mz`）とそれに対のせん断（`qy`）のみを検定する。
 
+use super::beam_flexure::flexure_at;
 use super::beam_short_shear::ShearExtrema;
 use super::beam_slab_qd1::BeamQd1Slab;
+#[cfg(test)]
+use super::AxisProps;
 use super::{
     axis_props_from_shape, main_rebar_grade, rc_allow, rc_beam_bond_check_1991,
     rc_beam_bond_check_1999, rebar_allowable_tension, rebar_info_from_shape, rebar_sigma_y_of,
-    shear_alpha, shear_capacity, shear_rebar_grade, AxisProps,
+    shear_alpha, shear_capacity, shear_rebar_grade,
 };
 use crate::member_design_check::combine_incomplete_reasons;
 use crate::ultimate::rc_props::RcDirection;
@@ -25,18 +28,18 @@ use sepika_core::model::{
 };
 use sepika_core::section_shape::{RcBeamRebar, SectionShape};
 
+#[cfg(test)]
 pub(crate) struct BeamMoment {
     /// 引張鉄筋支配の許容曲げモーメント MA_t = at・ft・j。
     pub(crate) ma_t: f64,
     /// 圧縮縁コンクリート支配の許容曲げモーメント MA_c。
     pub(crate) ma_c: f64,
-    /// 圧縮縁から中立軸までの距離 [mm]。
-    xn_mm: f64,
     /// MA = min(MA_t, MA_c)。
     pub(crate) ma: f64,
 }
 
 /// 梁の許容曲げモーメント MA を算定する（RC 規準 13条）。
+#[cfg(test)]
 pub(crate) fn beam_moment_capacity(
     props: &AxisProps,
     ft: f64,
@@ -67,27 +70,14 @@ pub(crate) fn beam_moment_capacity(
     Some(BeamMoment {
         ma_t,
         ma_c,
-        xn_mm,
         ma: ma_t.min(ma_c),
     })
-}
-
-fn layer_count_and_first_moment(layers: &[u32]) -> (u128, u128) {
-    layers
-        .iter()
-        .enumerate()
-        .fold((0, 0), |(total, first_moment), (layer, &count)| {
-            let count = u128::from(count);
-            (total + count, first_moment + (layer as u128) * count)
-        })
 }
 
 fn bending_component(
     forces: &MemberForcesAt,
     ctx: &DesignCtx,
-    rebar: &RcBeamRebar,
-    props: &AxisProps,
-    tension_is_top: bool,
+    shape: &SectionShape,
     ft: f64,
     allow: &super::RcAllow,
 ) -> Result<CheckComponent, &'static str> {
@@ -95,51 +85,29 @@ fn bending_component(
     let demand_nmm = mz.abs();
     let (ratio, detail) = if demand_nmm == 0.0 {
         (0.0, "強軸曲げ需要=0 N·mm".into())
-    } else if props.at <= 0.0 {
-        return Err("引張側の主筋がありません");
-    } else if (forces.pos - 0.5).abs() < 1e-6 && ctx.beam_has_slab && mz > 0.0 {
-        let ma_t = props.at * ft * props.j;
-        (
-            demand_nmm / ma_t,
-            format!("MA_t={ma_t:.1} N·mm, MA={ma_t:.1} N·mm, |mz|={demand_nmm:.1} N·mm, 中央+スラブ正曲げ: MA=at·ft·j"),
-        )
     } else {
-        let (tension, compression) = if tension_is_top {
-            (&rebar.top, &rebar.bottom)
+        let (section, note) = flexure_at(forces, ctx, shape, ft, allow)?;
+        let bm = section.capacity(1.0).ok_or("許容曲げを求められません")?;
+        let method = if bm.uses_lever_arm {
+            "引張筋側の算定はj=7d/8"
         } else {
-            (&rebar.bottom, &rebar.top)
+            "引張筋側の算定は段別応力度"
         };
-        let (tension_count, tension_moment) = layer_count_and_first_moment(tension);
-        let (compression_count, compression_moment) = layer_count_and_first_moment(compression);
-        // 共通の段間隔を消去すれば、浮動小数点で重心の一致を判定する必要がない。
-        if compression_moment * tension_count != tension_moment * compression_count {
-            return Err(
-                "圧縮縁から圧縮筋重心までの距離と引張縁から引張筋重心までの距離が一致しません",
-            );
+        let mut detail = format!(
+            "MA_t={:.1} N·mm, MA_c={:.1} N·mm, MA={:.1} N·mm, |mz|={demand_nmm:.1} N·mm, x_n={:.2} mm, {method}",
+            bm.ma_t, bm.ma_c, bm.ma, bm.xn_mm,
+        );
+        if let Some(flange) = section.flange {
+            detail.push_str(&format!(
+                ", T形断面: 左右の有効幅の和={:.1} mm, スラブ厚={:.1} mm",
+                flange.extra_width_mm, flange.thickness_mm,
+            ));
         }
-        let n_ratio = allow
-            .n_ratio
-            .ok_or(super::allowable::UNSUPPORTED_YOUNG_RATIO)?;
-        let bm = beam_moment_capacity(props, ft, allow.fc, n_ratio)
-            .ok_or("矩形断面の許容曲げを求められません")?;
-        let (top_inner, bottom_inner) = rebar.innermost_bar_distances_from_edges_mm();
-        let (tension_inner, compression_inner) = if tension_is_top {
-            (top_inner, bottom_inner)
-        } else {
-            (bottom_inner, top_inner)
-        };
-        if compression_inner.is_some_and(|distance_mm| distance_mm >= bm.xn_mm)
-            || tension_inner.is_some_and(|distance_mm| props.d_full - distance_mm <= bm.xn_mm)
-        {
-            return Err("主筋の全段が中立軸の想定側に収まりません（中立軸上の段を含む）");
+        if let Some(note) = note {
+            detail.push_str(", ");
+            detail.push_str(note);
         }
-        (
-            demand_nmm / bm.ma,
-            format!(
-                "MA_t={:.1} N·mm, MA_c={:.1} N·mm, MA={:.1} N·mm, |mz|={demand_nmm:.1} N·mm",
-                bm.ma_t, bm.ma_c, bm.ma,
-            ),
-        )
+        (demand_nmm / bm.ma, detail)
     };
     Ok(CheckComponent {
         kind: CheckKind::Bending,
@@ -680,7 +648,7 @@ pub(crate) fn beam_check(
         .filter(|_| main_rebar_valid);
     let mut components = Vec::new();
     if let Some(ft) = ft {
-        match bending_component(forces, ctx, rebar, &props, tension_is_top, ft, &allow) {
+        match bending_component(forces, ctx, shape, ft, &allow) {
             Ok(bending) => components.push(bending),
             Err(reason) => {
                 let direction = if forces.mz.is_none() {
@@ -995,26 +963,18 @@ pub(crate) fn beam_check(
 
     let mut detail = detail;
     if super::provisions::is_member_level_station(forces.pos) {
-        let mz_for_at = forces
-            .mz
-            .into_iter()
-            .chain(ctx.end_moments_z.into_iter().flat_map(|(mi, mj)| [mi, mj]))
-            .chain(ctx.mid_moment_z)
-            .map(f64::abs)
-            .reduce(f64::max);
-        let prov = super::provisions::beam_provisions(
-            props.d_full,
-            &props,
-            &info,
-            long_term,
-            mz_for_at,
-            ft,
-            check_stirrup_spacing,
-        );
-        if let Some(c) = prov.provision_component() {
-            components.push(c);
+        if let Some(provisions) = super::provisions::beam_provisions(
+            shape,
+            ctx.rebar_material.as_ref(),
+            ctx.shear_rebar_material.as_ref(),
+            ctx.kind == crate::MemberKind::Girder,
+        ) {
+            components.extend(provisions.determined.provision_component());
+            detail.push_str(&provisions.determined.warning_suffix());
+            if let Some(reason) = provisions.unverified_detail() {
+                detail.push_str(&format!("。{reason}"));
+            }
         }
-        detail.push_str(&prov.warning_suffix());
     }
 
     CheckOutcome::Checked(CheckResult {
@@ -1153,7 +1113,7 @@ mod tests {
     }
 
     #[test]
-    fn test_beam_mid_with_slab_uses_ma_t_only() {
+    fn test_beam_mid_with_unverified_slab_keeps_rectangular_capacity() {
         let shape = rc_beam_shape(400.0, 600.0, 4, 25.0, 2, 40.0, 10.0, 100.0, 2);
         let mat = make_material(24.0, "SD345");
         let forces = MemberForcesAt {
@@ -1193,11 +1153,10 @@ mod tests {
             .find(|c| c.kind == crate::CheckKind::Bending)
             .unwrap()
             .ratio;
-        assert!(
-            bend1 < bend0 - 1e-9,
-            "中央+スラブは MA_t 採用で検定比が下がるはず: plain={bend0}, slab={bend1}"
-        );
-        assert!(r1.components[0].detail.contains("中央+スラブ"));
+        assert_eq!(bend1, bend0);
+        assert!(r1.components[0]
+            .detail
+            .contains("スラブの取付き・一体性を確認できない"));
     }
 
     #[test]

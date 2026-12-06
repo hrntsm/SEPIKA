@@ -441,29 +441,44 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
             r.member_checks
                 .iter()
                 .flat_map(|m| {
+                    let slenderness_reason = m
+                        .positions
+                        .iter()
+                        .find_map(|p| p.outcome.rc_column_slenderness_reason());
                     m.positions.iter().map(move |p| match &p.outcome {
-                        sepika_design_jp::CheckOutcome::Checked(cr) => CheckRow {
-                            elem: m.elem,
-                            pos: p.xi,
-                            ratio: crate::app::checked_ratio(cr),
-                            complete: crate::app::evaluate_check(cr).complete,
-                            ok: crate::app::checked_ratio(cr).map(|r| r <= 1.0),
-                            basis: if crate::app::evaluate_check(cr).complete {
-                                cr.basis.clone()
+                        sepika_design_jp::CheckOutcome::Checked(cr) => {
+                            let evaluation = crate::app::evaluate_check(cr);
+                            let complete = evaluation.complete && slenderness_reason.is_none();
+                            let ratio = if complete {
+                                evaluation.valid_max
                             } else {
-                                crate::app::INVALID_CHECK_COMPONENTS.into()
-                            },
-                            detail: cr.detail.clone(),
-                            components: if crate::app::checked_ratio(cr).is_some() {
-                                cr.components
-                                    .iter()
-                                    .filter(|c| c.ratio.is_finite() && c.ratio >= 0.0)
-                                    .cloned()
-                                    .collect()
-                            } else {
-                                Vec::new()
-                            },
-                        },
+                                evaluation.known_ng
+                            };
+                            CheckRow {
+                                elem: m.elem,
+                                pos: p.xi,
+                                ratio,
+                                complete,
+                                ok: ratio.map(|r| r <= 1.0),
+                                basis: if let Some(reason) = slenderness_reason {
+                                    reason.into()
+                                } else if complete {
+                                    cr.basis.clone()
+                                } else {
+                                    crate::app::INVALID_CHECK_COMPONENTS.into()
+                                },
+                                detail: cr.detail.clone(),
+                                components: if ratio.is_some() || slenderness_reason.is_some() {
+                                    cr.components
+                                        .iter()
+                                        .filter(|c| c.ratio.is_finite() && c.ratio >= 0.0)
+                                        .cloned()
+                                        .collect()
+                                } else {
+                                    Vec::new()
+                                },
+                            }
+                        }
                         sepika_design_jp::CheckOutcome::Skipped { reason } => CheckRow {
                             elem: m.elem,
                             pos: p.xi,

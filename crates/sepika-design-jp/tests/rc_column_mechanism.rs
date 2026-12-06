@@ -91,6 +91,7 @@ fn check_stations(
     .unwrap()
     .member_checks
     .into_iter()
+    .filter(|(_, _, row)| !matches!(row, CheckOutcome::Skipped {reason} if reason.contains("細長さは別途照査")))
     .filter_map(|(elem, pos, row)| (elem == COLUMN && pos == 0.5).then_some(row))
     .collect()
 }
@@ -1134,6 +1135,56 @@ fn inconsistent_girder_faces_hold_qd1_but_do_not_prevent_the_independent_qd2() {
 }
 
 #[test]
+fn slenderness_requires_support_beyond_the_attached_girder_faces() {
+    let mut model = yielding_head_model();
+    for node in &mut model.nodes[1..] {
+        node.coord[2] = 8000.0;
+    }
+    let adjacency = sepika_core::adjacency::NodeAdjacency::primary_frame(&model);
+    let face = sepika_core::face_distance::rc_column_girder_faces(
+        &model,
+        &model.elements[COLUMN.index()],
+        &adjacency,
+    )
+    .unwrap();
+    assert!(matches!(&face.ends[1], Some(Ok(_))), "{:?}", face.ends);
+    let response = [(
+        COLUMN,
+        MemberForces {
+            at: vec![(0.5, [-100_000.0, 10_000.0, 0.0, 0.0, 0.0, 0.0])],
+        },
+    )];
+    let check = |model: &Model| {
+        run_member_design_checks(model, &response, &[], &MemberDesignCheckOptions::default())
+            .unwrap()
+            .member_checks
+            .into_iter()
+            .filter(|(id, _, _)| *id == COLUMN)
+            .collect::<Vec<_>>()
+    };
+    let unanchored = check(&model);
+    assert!(unanchored.iter().any(|(_, _, row)| matches!(row, CheckOutcome::Skipped {reason} if reason.contains("細長さは別途照査"))), "{unanchored:?}");
+    assert!(unanchored.iter().any(|(_, pos, row)| *pos == 0.5 && matches!(row, CheckOutcome::Checked(result) if result.components.iter().any(|part| part.kind == CheckKind::Shear))), "{unanchored:?}");
+    let mut hanging = model.clone();
+    for joint in [NodeId(2), NodeId(3)] {
+        fixture::add_column_above(&mut hanging, joint, ElementKind::Beam);
+    }
+    let hanging_rows = check(&hanging);
+    assert!(hanging_rows.iter().any(|(_, _, row)| matches!(row, CheckOutcome::Skipped {reason} if reason.contains("細長さは別途照査"))), "{hanging_rows:?}");
+    for node in &mut hanging.nodes[model.nodes.len()..] {
+        node.restraint = sepika_core::dof::Dof6Mask::FIXED;
+    }
+    let indirect = check(&hanging);
+    assert!(indirect.iter().any(|(_, _, row)| matches!(row, CheckOutcome::Skipped {reason} if reason.contains("細長さは別途照査"))), "{indirect:?}");
+    for node in &mut model.nodes[2..] {
+        node.restraint = sepika_core::dof::Dof6Mask::PINNED;
+    }
+    let anchored = check(&model);
+    assert!(!anchored.iter().any(|(_, _, row)| matches!(row, CheckOutcome::Skipped {reason} if reason.contains("細長さは別途照査"))), "{anchored:?}");
+    assert!(anchored.iter().any(|(_, pos, row)| *pos == 0.5 && matches!(row, CheckOutcome::Checked(result) if result.components.iter().any(|part| part.kind == CheckKind::AxialBending && part.detail.contains("告示第433号")))), "{anchored:?}");
+}
+
+#[test]
 fn minimum_does_not_switch_the_direction_with_an_independent_girder_input_error() {
     let mut model = fixture::column_with_girder(column::column_model(false, 0.0));
     model.elements[COLUMN.index()].rigid_zone.face_i = None;
@@ -1491,6 +1542,7 @@ fn assert_analyzed_column_qd1(mut model: Model, expected_qd1_n: f64, expected_pa
         .member_checks
         .iter()
         .filter(|(id, _, _)| *id == COLUMN)
+        .filter(|(_, _, row)| !matches!(row, CheckOutcome::Skipped {reason} if reason.contains("細長さは別途照査")))
         .collect::<Vec<_>>();
     assert_eq!(column_checks.len(), 3);
     let unclassified = model.elements.iter().any(|element| {
@@ -1655,6 +1707,7 @@ fn qd1_short_column_uses_the_girder_face_for_both_connection_types() {
                 .member_checks
                 .iter()
                 .filter(|(elem, _, _)| *elem == COLUMN)
+                .filter(|(_, _, row)| !matches!(row, CheckOutcome::Skipped {reason} if reason.contains("細長さは別途照査")))
                 .collect();
             assert_eq!(column_checks.len(), 3);
             for (_, _, outcome) in column_checks {
