@@ -174,7 +174,7 @@ fn rc_qd1_model() -> sepika_core::model::Model {
 #[test]
 fn qd1_does_not_use_simple_span_q0_at_a_rotation_only_end_of_a_loaded_beam() {
     use sepika_core::dof::Dof;
-    use sepika_design_jp::{CheckOutcome, QdMethod};
+    use sepika_design_jp::{CheckKind, CheckOutcome, QdMethod};
     use sepika_solver::statics::linear::linear_static_once;
 
     let mut app = app();
@@ -209,10 +209,18 @@ fn qd1_does_not_use_simple_span_q0_at_a_rotation_only_end_of_a_loaded_beam() {
             assert!(shear_demand(&app) > 20_000.0);
         } else {
             let positions = &app.current_design_results().unwrap().member_checks[0].positions;
-            assert!(!positions.is_empty());
-            assert!(positions.iter().all(|position| matches!(&position.outcome,
-                CheckOutcome::Skipped { reason } if reason.contains("j端") && reason.contains("局所Qy方向の反力")
-            )), "{positions:?}");
+            for xi in [0.0, 0.5, 1.0] {
+                assert!(positions.iter().any(|position| position.xi == xi && matches!(&position.outcome,
+                    CheckOutcome::Skipped { reason } if reason.contains("j端") && reason.contains("局所Qy方向の反力")
+                )), "{positions:?}");
+            }
+            assert!(positions.iter().all(|position| match &position.outcome {
+                CheckOutcome::Skipped { .. } => true,
+                CheckOutcome::Checked(result) => result
+                    .components
+                    .iter()
+                    .all(|component| component.kind != CheckKind::Shear),
+            }));
         }
     }
 }
@@ -280,14 +288,17 @@ fn slab_qd1_inputs_and_checked_warning_round_trip_in_ovika_without_changing_anal
     let restored_checks: Vec<(ElemId, f64, CheckOutcome)> =
         rmp_serde::from_slice(&restored.results.unwrap()).unwrap();
     assert_eq!(checks, restored_checks);
-    let CheckOutcome::Checked(checked) = &restored_checks[0].2 else {
-        panic!("{restored_checks:?}");
-    };
-    let shear = checked
-        .components
+    let shear = restored_checks
         .iter()
-        .find(|c| c.kind == CheckKind::Shear)
-        .unwrap();
+        .filter(|(id, xi, _)| *id == ElemId(0) && *xi == 0.5)
+        .find_map(|(_, _, outcome)| match outcome {
+            CheckOutcome::Skipped { .. } => None,
+            CheckOutcome::Checked(result) => result
+                .components
+                .iter()
+                .find(|c| c.kind == CheckKind::Shear),
+        })
+        .unwrap_or_else(|| panic!("{restored_checks:?}"));
     assert!(shear.ratio > 0.0 && shear.ratio <= 1.0);
     assert!(shear
         .rc_beam_qd1_slab_warning()
