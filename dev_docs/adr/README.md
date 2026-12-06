@@ -284,6 +284,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0219](0219-eccentricity-seismic-force-resultant.md) | accepted | 偏心率の作用位置は標準地震荷重の層せん断力の合力から求める |
 | [0220](0220-split-product-docs-into-three-books.md) | accepted | 製品ドキュメントは静的なトップと3冊の mdBook で公開する |
 | [0221](0221-rc-column-ds-shear-lever-arm.md) | accepted | 矩形RC柱の部材種別判定に用いる応力中心距離は7d/8とする |
+| [0222](0222-rc-primary-design-section-and-slab-assumptions.md) | accepted | RC梁・柱の一次設計は指定断面と確認できる床板・支点に基づいて照査する |
 
 ## 規約
 
