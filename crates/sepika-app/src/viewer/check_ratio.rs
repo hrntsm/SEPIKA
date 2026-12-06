@@ -1457,9 +1457,11 @@ mod tests {
             );
             let checks = &app.current_design_results().unwrap().member_checks;
             let (_, rows) = build_tooltip_rows(&checks[0].positions);
-            assert!(rows
-                .iter()
-                .all(|row| matches!(row.verdict, RowVerdict::Skipped(_))));
+            assert!(!rows.is_empty());
+            assert!(rows.iter().all(|row| matches!(
+                &row.verdict,
+                RowVerdict::Skipped(reason) if reason.contains("細長さは別途照査")
+            )));
             for filter in [
                 CheckRatioFilter::Max,
                 CheckRatioFilter::Kind(CheckKind::AxialBending),
@@ -1494,12 +1496,6 @@ mod tests {
             );
             assert!(
                 !labels.iter().any(|label| label.contains("1.00 OK")),
-                "{labels:?}"
-            );
-            assert!(
-                labels
-                    .iter()
-                    .any(|label| label.contains("細長さは別途照査")),
                 "{labels:?}"
             );
         }
