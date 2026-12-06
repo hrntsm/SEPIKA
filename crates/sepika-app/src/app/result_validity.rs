@@ -746,7 +746,8 @@ impl App {
                 && self.core.model.combinations.iter().any(|combo| {
                     combo.name == *name
                         && sepika_job::steel_route_two::is_standard_route_two_combination(
-                            &self.core.model, combo,
+                            &self.core.model,
+                            combo,
                         )
                 });
         }

@@ -1764,6 +1764,8 @@ pub(crate) use result_validity::{
 };
 mod actions;
 pub(crate) use actions::design::steel_route_two::member_scope as steel_route_two_member_scope;
+#[cfg(feature = "gui")]
+pub(crate) use actions::design::steel_route_two::overview_scope as steel_route_two_overview_scope;
 pub mod node_grid;
 #[cfg(test)]
 mod node_grid_tests;

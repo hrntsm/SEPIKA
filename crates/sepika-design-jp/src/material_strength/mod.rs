@@ -15,11 +15,11 @@ pub use rebar::{
     main_rebar_grade, rebar_allowable_shear, rebar_allowable_tension, rebar_sigma_y_of,
     shear_rebar_grade,
 };
-pub(crate) use steel::{steel_compression_curve, SteelCompressionCurve};
 pub use steel::{
     big_lambda, plate_thickness, section_steel_f, steel_f_value, steel_f_value_prefix, steel_fc,
     steel_fs, steel_ft,
 };
+pub(crate) use steel::{steel_compression_curve, SteelCompressionCurve};
 
 #[cfg(test)]
 mod tests {

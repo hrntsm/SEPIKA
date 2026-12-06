@@ -346,7 +346,7 @@ fn public_batch_rejects_invalid_steel_inputs_even_without_force_rows() {
 fn public_batch_records_unsupported_material_and_keeps_supported_checks() {
     use sepika_core::dof::Dof6Mask;
     use sepika_core::ids::{ElemId, NodeId};
-    use sepika_core::model::{ElementKind, Node};
+    use sepika_core::model::{ElementKind, FrameSectionUse, Node};
     use sepika_element::frame::beam::MemberForces;
 
     let mut model = primary_model();
@@ -365,6 +365,7 @@ fn public_batch_records_unsupported_material_and_keeps_supported_checks() {
     let mut custom = material("直接鋼材", Some(277.0));
     custom.id = MaterialId(1);
     model.materials.push(custom);
+    model.sections[0].frame_use = Some(FrameSectionUse::Brace);
     let mut other_section = model.sections[0].clone();
     other_section.id = SectionId(1);
     other_section.material = Some(MaterialId(1));

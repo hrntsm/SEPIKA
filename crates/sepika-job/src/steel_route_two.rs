@@ -59,7 +59,11 @@ fn route_two_cases<'a>(
     standard_seismic_case_axis(&case.name)
         .ok_or("S造ルート2には自動生成した Ai 地震力 EX・EY が必要です")?;
     case.validate_standard_seismic_loads()?;
-    Ok(RouteTwoCases { terms, earthquake: case, sign })
+    Ok(RouteTwoCases {
+        terms,
+        earthquake: case,
+        sign,
+    })
 }
 
 /// 選択した組合せが、S造ルート2用の標準地震力と重力荷重の組合せであるか。

@@ -122,6 +122,10 @@ pub fn resolve_nominal_steel_f(mat: Option<&Material>, thickness_mm: f64) -> Res
     if steel_grade_base(&mat.name).is_some() {
         return listed_steel_f(&mat.name, Some(thickness_mm), false);
     }
+    nominal_steel_yield_mpa(mat)
+}
+
+fn nominal_steel_yield_mpa(mat: &Material) -> Result<f64, String> {
     mat.fy
         .filter(|fy| fy.is_finite() && *fy > 0.0)
         .ok_or_else(|| {
@@ -361,6 +365,34 @@ pub fn resolve_steel_section_material_strength(
     mat: &Material,
 ) -> Result<f64, String> {
     resolve_steel_section_f(sec, Some(mat)).map(|f| f * material_strength_factor_steel(mat))
+}
+
+/// 増分解析の鋼材強度 [N/mm²]。対応材種は設計用の材料強度、対応外は公称値を使う。
+pub fn resolve_incremental_steel_strength(sec: &Section, mat: &Material) -> Result<f64, String> {
+    if steel_grade_base(&mat.name).is_some() {
+        resolve_steel_section_material_strength(sec, mat)
+    } else {
+        nominal_steel_yield_mpa(assigned_steel_material(Some(mat))?)
+    }
+}
+
+/// 保有水平耐力の判定に必要な鋼部材の材料強度を確認できない場合に、対象と理由を返す。
+pub fn steel_holding_material_issue(model: &crate::model::Model) -> Option<String> {
+    use crate::model::ElementKind;
+    use crate::structure_kind::{member_structure_kind, StructureKind};
+
+    model.elements.iter().find_map(|elem| {
+        if !matches!(elem.kind, ElementKind::Beam | ElementKind::Brace { .. })
+            || member_structure_kind(model, elem) != StructureKind::S
+        {
+            return None;
+        }
+        let strength = model.element_section(elem).ok_or_else(|| "断面が未割当です".to_owned())
+            .and_then(|section| resolve_steel_section_f(section, model.element_material(elem)));
+        strength.err().map(|reason| format!(
+            "部材 ID {} の鋼材強度: {reason}。この増分解析を保有水平耐力・保証設計に採用できません", elem.id.0
+        ))
+    })
 }
 
 const ORDINARY_JIS_REBAR_MAX_STRENGTH_FACTOR: f64 = 1.1;

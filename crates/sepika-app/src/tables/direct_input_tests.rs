@@ -74,6 +74,13 @@ fn material_draft(ctx: &egui::Context, app: &mut App, values: [&str; 6]) {
     }
     ctx.data_mut(|d| d.insert_temp(egui::Id::new("material_custom_draft"), draft));
 }
+
+fn select_rebar_for_direct_add(ctx: &egui::Context) {
+    let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let id = ui.id().with("custom_material_category");
+        ui.data_mut(|d| d.insert_temp(id, sepika_core::model::MaterialCategory::Rebar));
+    });
+}
 fn snapshot(
     app: &App,
 ) -> (
@@ -526,6 +533,7 @@ fn issue546_real_node_add_matrix_preserves_redo_results_and_draft() {
 fn issue546_real_material_add_matrix_is_atomic_and_preserves_redo() {
     let ctx = egui::Context::default();
     let mut app = ready_app();
+    select_rebar_for_direct_add(&ctx);
     material_draft(
         &ctx,
         &mut app,
@@ -571,6 +579,7 @@ fn issue546_real_single_text_edit_matrix_retains_draft_and_redo() {
     use sepika_edit::MaterialField::*;
     let ctx = egui::Context::default();
     let mut app = ready_app();
+    app.core.model.materials[0].category = sepika_core::model::MaterialCategory::Rebar;
     edit_cell(&ctx, &mut app, Young, "2.04e5");
     assert_eq!(app.core.model.materials[0].young, 204000.0);
     assert_edited(&app);
@@ -645,6 +654,7 @@ fn issue546_finite_controls_through_real_add_and_single_edit() {
     for text in [" 1e3 ", "0", "-0", "-2.5", "5e-324"] {
         let ctx = egui::Context::default();
         let mut app = App::default();
+        select_rebar_for_direct_add(&ctx);
         material_draft(&ctx, &mut app, [text, text, text, text, text, text]);
         click_text(&ctx, &mut app, true, "+ 追加", true);
         let value = text.trim().parse::<f64>().unwrap();
@@ -675,6 +685,7 @@ fn issue546_finite_controls_through_real_add_and_single_edit() {
     }
     let ctx = egui::Context::default();
     let mut app = App::default();
+    select_rebar_for_direct_add(&ctx);
     material_draft(&ctx, &mut app, ["205000", "0.3", "7.85e-9", "  ", "", ""]);
     click_text(&ctx, &mut app, true, "+ 追加", true);
     assert_eq!(app.core.model.materials[0].fc, None);
@@ -795,6 +806,7 @@ fn issue546_real_signed_zero_changes_all_fields_with_undo_redo() {
     use sepika_edit::MaterialField::*;
     let ctx = egui::Context::default();
     let mut app = App::default();
+    select_rebar_for_direct_add(&ctx);
     material_draft(&ctx, &mut app, ["0", "0", "0", "0", "0", "0"]);
     click_text(&ctx, &mut app, true, "+ 追加", true);
     for field in [Young, Poisson, Density, Fc, Fy, StrengthFactor] {

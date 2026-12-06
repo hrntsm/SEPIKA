@@ -3184,6 +3184,24 @@ fn round_steel_panel_checks_the_resultant_and_is_invariant_to_column_reference_a
 }
 
 #[test]
+fn circular_panel_does_not_adopt_a_certified_plate_grade() {
+    let mut model = panel_758_model(0.0);
+    model.sections[0].shape = Some(SectionShape::SteelPipe {
+        outer_dia: 400.0,
+        thick: 20.0,
+    });
+    for name in ["SA440", "TMCP440", "LY225"] {
+        model.materials[2].name = name.into();
+        model.materials[2].fy = Some(440.0);
+        let checks = panel_758_collect(&model, &[[0.0; 6]; 4], Some([0.0, 500e6]));
+        assert!(checks.iter().any(|(node, _, outcome)| {
+            *node == NodeId(0) && matches!(outcome, CheckOutcome::Skipped { reason }
+                if reason.contains(name) && (reason.contains("円形鋼管") || reason.contains("鋼板製品")))
+        }), "{name}: {checks:?}");
+    }
+}
+
+#[test]
 fn unsupported_steel_panel_with_shear_demand_adds_only_a_joint_scope_diagnostic() {
     let mut model = panel_758_model(0.0);
     model.elements.retain(|element| element.id != ElemId(1));

@@ -408,6 +408,9 @@ pub struct PushoverResult {
     /// 線材せん断ばねの適用条件を確認できなかった確定ステップ。
     #[serde(default)]
     pub shear_diagnostics: Vec<MemberShearDiagnostic>,
+    /// 材種・実板厚の確認により保有水平耐力や保証設計に採用できない場合の理由。
+    #[serde(default)]
+    pub steel_design_issue: Option<String>,
     pub mechanism: MechanismType,
     /// 性能曲線上の最大ベースシア `[N]`。保有耐力比較の採用点とは独立。
     pub qu: f64,

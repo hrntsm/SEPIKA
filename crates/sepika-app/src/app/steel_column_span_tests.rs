@@ -282,7 +282,7 @@ fn assert_designated_results(app: &App) {
             .iter()
             .find(|c| c.kind == CheckKind::AxialBending)
             .unwrap();
-        let ratio = mz_knm / 250.0 * 1.131_706_715_914_949_4;
+        let ratio = mz_knm / 250.0 * 1.131_669_271_696_073_7;
         assert!((bending.ratio - ratio).abs() < 1e-8, "{bending:?}");
     }
 }

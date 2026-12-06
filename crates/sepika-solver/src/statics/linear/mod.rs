@@ -848,11 +848,31 @@ fn solve_tension_only_iterative(
             if require_stable_without_inactive_braces {
                 for (brace, &active) in braces.iter().zip(&active_used) {
                     let elem = model.elements[brace.elem].id;
-                    if !active && physical.member_loads(elem).iter().any(|load| match load.kind {
-                        MemberLoadKind::Point { p, .. } => p != 0.0,
-                        MemberLoadKind::Distributed { w1, w2, .. } => w1 != 0.0 || w2 != 0.0,
+                    let mut loads =
+                        physical
+                            .member_loads(elem)
+                            .iter()
+                            .filter(|load| match load.kind {
+                                MemberLoadKind::Point { p, .. } => p != 0.0,
+                                MemberLoadKind::Distributed { w1, w2, .. } => {
+                                    w1 != 0.0 || w2 != 0.0
+                                }
+                            });
+                    if !active {
+                        if loads.next().is_some() {
+                            return Err(element_error(
+                                elem,
+                                "無効な引張専用筋かいに作用する部材荷重の伝達は別途照査してください",
+                            ));
+                        }
+                    } else if loads.any(|load| {
+                        use sepika_core::geom::vec3::{dot, norm};
+                        dot(brace.t, load.dir).abs() > 1e-12 * norm(load.dir)
                     }) {
-                        return Err(element_error(elem, "無効な引張専用筋かいに作用する部材荷重の伝達は別途照査してください"));
+                        return Err(element_error(
+                            elem,
+                            "引張専用筋かいに軸方向の部材荷重があり、材内の圧縮の有無は別途照査してください",
+                        ));
                     }
                 }
             }

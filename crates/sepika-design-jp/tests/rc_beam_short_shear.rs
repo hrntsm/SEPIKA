@@ -163,6 +163,31 @@ fn average_bond_uses_same_load_shear_to_select_effective_length_and_reports_off_
                 && matches!(outcome, CheckOutcome::Skipped { reason }
                 if reason.contains("付着検定未算定") && reason.contains("33.333%"))
         }));
+        let mut partial_model = model.clone();
+        let Some(SectionShape::RcBeamRect { rebar, .. }) = partial_model.sections[0].shape.as_mut()
+        else {
+            unreachable!();
+        };
+        rebar.stirrup.pitch = f64::NAN;
+        let partial =
+            run_member_design_checks_from_saved_response(&partial_model, &response, &[], &options)
+                .unwrap();
+        assert!(partial.member_checks.iter().any(|(_, xi, outcome)| {
+            *xi == 0.5
+                && matches!(outcome, CheckOutcome::Skipped { reason }
+                if reason.contains("あばら筋間隔が非有限") && reason.contains("33.333%"))
+        }));
+        let mut torsion = response.clone();
+        for (_, forces) in &mut torsion[0].1.at {
+            forces[3] = 1000.0;
+        }
+        let partial =
+            run_member_design_checks_from_saved_response(&model, &torsion, &[], &options).unwrap();
+        assert!(partial.member_checks.iter().any(|(_, xi, outcome)| {
+            *xi == 0.5
+                && matches!(outcome, CheckOutcome::Skipped { reason }
+                if reason.contains("ねじり") && reason.contains("33.333%"))
+        }));
     }
 }
 

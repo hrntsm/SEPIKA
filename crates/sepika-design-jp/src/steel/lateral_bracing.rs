@@ -355,7 +355,11 @@ mod tests {
             assert!(
                 count(20000.0, &section(), &material(name))
                     .unwrap_err()
-                    .contains("対象外"),
+                    .contains(if name == "TMCP325" {
+                        "適用範囲外"
+                    } else {
+                        "対象外"
+                    }),
                 "{name}"
             );
         }

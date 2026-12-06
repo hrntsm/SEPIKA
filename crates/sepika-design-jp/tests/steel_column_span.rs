@@ -235,7 +235,7 @@ fn an_unspecified_peak_governs_the_allowable_but_not_the_demand() {
         vec![0.0, 0.5, 1.0]
     );
     // M(0)=210、M(1000)=230、M(1500)=172.5 kN·m。C=1、短期 fb=192.3854、Z=1148243.4133。
-    let nmm_per_ratio = 250e6 / 1.131_706_715_914_949_4;
+    let nmm_per_ratio = 250e6 / 1.131_669_271_696_073_7;
     assert!(230e6 / nmm_per_ratio > 1.0);
     let responses = solved.member_responses().unwrap();
     let column = responses.member(model.elements[0].id).unwrap();
@@ -289,7 +289,7 @@ fn missing_shear_at_another_cut_does_not_hide_the_reported_strong_bending_ng() {
             "{results:?}"
         );
         for &row in &governed {
-            close(ratio(row), 1.131_706_715_914_949_4);
+            close(ratio(row), 1.131_669_271_696_073_7);
             assert!(
                 row.detail.contains("C=1.0000") && row.detail.contains("右側"),
                 "{row:?}"
@@ -352,7 +352,7 @@ fn missing_weak_shear_at_the_peak_does_not_hide_local_axial_bending() {
         let peak: Vec<_> = checked(&result, 0.5).collect();
         assert_eq!(peak.len(), usize::from(expect_ng), "{result:?}");
         if let [row] = peak.as_slice() {
-            close(ratio(row), 1.131_706_715_914_949);
+            close(ratio(row), 1.131_669_271_696_073_7);
             assert!(row.detail.contains("C=1.0000"), "{row:?}");
             assert!(row
                 .components
@@ -1118,7 +1118,7 @@ fn weak_shear_disagreement_does_not_hide_confirmed_axial_bending_ng() {
         let at_peak: Vec<_> = checked(&result, 0.5).collect();
         assert_eq!(at_peak.len(), usize::from(axial_bending_ng), "{result:?}");
         if let [row] = at_peak.as_slice() {
-            close(ratio(row), 1.131_706_715_914_949);
+            close(ratio(row), 1.131_669_271_696_073_7);
             if qz_n != 0.0 {
                 assert!(row
                     .components
@@ -2676,7 +2676,7 @@ fn a_nonmonotonic_distribution_with_only_an_end_maximum_has_no_favorable_end_fac
     };
     let results = rows(&model, forces, Some(&[(input::CASE, 1.0)]));
     let j = assumed_at(&results, 1.0);
-    close(ratio(j), 1.131_706_715_914_949);
+    close(ratio(j), 1.131_669_271_696_073_7);
     assert!(!j.ok());
 }
 

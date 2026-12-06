@@ -8,6 +8,8 @@ const SCOPE: &str =
     "S造ルート2の応力割増し。部材の許容応力度を照査。計算ルートの適用資格と接合部等は別途照査";
 const ORDINARY_NOTE: &str =
     "通常の地震時応力による検定。S造ルート2の応力割増しと周辺部材・下階への伝達は未確認";
+const EXCLUDED: &str =
+    "未割増しの地震時応力による検定。S造ルート2の割増し応力による接合部・柱脚と壁は別途照査";
 
 pub(super) fn document_ordinary_seismic_scope(report: &mut MemberDesignCheckReport, model: &Model) {
     if !model.elements.iter().any(|elem| {
@@ -21,6 +23,12 @@ pub(super) fn document_ordinary_seismic_scope(report: &mut MemberDesignCheckRepo
     for (_, _, outcome) in &mut report.member_checks {
         label_scope(outcome, ORDINARY_NOTE);
     }
+    for (_, _, outcome) in &mut report.joint_checks {
+        label_scope(outcome, ORDINARY_NOTE);
+    }
+    for wall in &mut report.wall_checks {
+        label_scope(&mut wall.outcome, ORDINARY_NOTE);
+    }
 }
 
 pub(super) fn apply_steel_route_two(
@@ -30,9 +38,11 @@ pub(super) fn apply_steel_route_two(
     response: Result<SteelRouteTwoDemand, String>,
 ) {
     let mut ordinary = std::mem::take(&mut report.member_checks);
-    let excluded = "S造ルート2の割増し応力による接合部・柱脚、壁の照査は別途確認してください";
     for (_, _, result) in &mut report.joint_checks {
-        label_scope(result, excluded);
+        label_scope(result, EXCLUDED);
+    }
+    for wall in &mut report.wall_checks {
+        label_scope(&mut wall.outcome, EXCLUDED);
     }
     let mut independent = MemberDesignCheckReport {
         member_checks: ordinary.clone(),
@@ -173,7 +183,24 @@ pub(crate) fn member_scope(outcome: &CheckOutcome) -> Option<&str> {
         CheckOutcome::Skipped { reason } => reason,
     };
     let first = detail.lines().next()?;
-    (first.starts_with(SCOPE) || first.starts_with(ORDINARY_NOTE)).then_some(first)
+    (first.starts_with(SCOPE)
+        || first == ORDINARY_NOTE
+        || first == EXCLUDED
+        || first.starts_with("S造ルート2 未算定"))
+    .then_some(first)
+}
+
+#[cfg(feature = "gui")]
+pub(crate) fn overview_scope(outcome: &CheckOutcome) -> Option<&str> {
+    member_scope(outcome).map(|scope| {
+        if scope.starts_with(SCOPE) {
+            SCOPE
+        } else if scope.starts_with("S造ルート2 未算定") {
+            "S造ルート2の未算定箇所は検定詳細を確認してください"
+        } else {
+            scope
+        }
+    })
 }
 
 fn label_scope(outcome: &mut CheckOutcome, label: &str) {
@@ -198,8 +225,7 @@ mod tests {
     use sepika_core::section_shape::SectionShape;
     use sepika_design_jp::{CheckComponent, CheckKind, CheckResult};
 
-    #[test]
-    fn steel_route_two_scope_is_visible_in_seismic_design_and_csv() {
+    fn portal_with_brace(tension_only: bool) -> Model {
         let mut model = crate::sample::portal_frame();
         let mut section = SectionShape::SteelFlatBar {
             width: 75.0,
@@ -212,9 +238,7 @@ mod tests {
         let mut brace = model.elements[2].clone();
         brace.id = ElemId(3);
         brace.section = Some(SectionId(2));
-        brace.kind = ElementKind::Brace {
-            tension_only: false,
-        };
+        brace.kind = ElementKind::Brace { tension_only };
         brace.nodes = [NodeId(0), NodeId(3)].into_iter().collect();
         brace.end_cond = [EndCondition::Pinned; 2];
         model.elements.push(brace);
@@ -226,6 +250,13 @@ mod tests {
             member: Vec::new(),
             nodal: Vec::new(),
         });
+        model.stress_cfg.tension_only_iteration = tension_only;
+        model
+    }
+
+    #[test]
+    fn steel_route_two_scope_is_visible_in_seismic_design_and_csv() {
+        let mut model = portal_with_brace(false);
         model.combinations.push(LoadCombination {
             name: "G+P+地震X".into(),
             terms: vec![
@@ -248,10 +279,104 @@ mod tests {
                 && member_scope(&row.outcome) == Some(ORDINARY_NOTE)
         }));
         assert!(crate::summary::build_report_csv(&app).contains(ORDINARY_NOTE));
+        #[cfg(feature = "gui")]
+        assert_visible_route_two_scope(&mut app, true);
 
         app.run_linear_static(LoadCaseId(0));
         assert!(app.current_design_results().is_some());
         assert!(!crate::summary::build_report_csv(&app).contains(ORDINARY_NOTE));
+        #[cfg(feature = "gui")]
+        assert_visible_route_two_scope(&mut app, false);
+    }
+
+    #[cfg(feature = "gui")]
+    fn assert_visible_route_two_scope(app: &mut App, expected: bool) {
+        app.select_member(ElemId(3));
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1600.0, 1600.0),
+            )),
+            ..Default::default()
+        };
+        let design = egui::Context::default().run_ui(input.clone(), |ui| {
+            crate::design_view::design_table(ui, app)
+        });
+        let inspector = egui::Context::default().run_ui(input, |ui| app.inspector_panel(ui));
+        for output in [design, inspector] {
+            assert_eq!(
+                output.shapes.iter().any(|shape| {
+                    crate::app::shear_area_acceptance_tests::design_table_contains(
+                        &shape.shape,
+                        ORDINARY_NOTE,
+                    )
+                }),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn opting_in_saves_the_direct_signed_combination_with_its_own_input() {
+        use crate::app::references::ResultInputKey;
+        use sepika_core::ids::StoryId;
+        use sepika_core::model::NodalLoad;
+        let mut model = portal_with_brace(true);
+        model.load_cases[1].name = "EX".into();
+        model.load_cases[1].nodal = [NodeId(2), NodeId(3)]
+            .into_iter()
+            .map(|node| {
+                NodalLoad::seismic_ai(StoryId(1), node, [20_000.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+            })
+            .collect();
+        let name = "G+P-EX 検証";
+        model.combinations.push(LoadCombination {
+            name: name.into(),
+            terms: vec![
+                (LoadCaseId(0), 1.0),
+                (LoadCaseId(2), 1.0),
+                (LoadCaseId(1), -1.0),
+            ],
+        });
+        let mut app = App::default();
+        assert!(app.load_model(model));
+        app.run_combination(0);
+        let key = ResultInputKey::Combo(name.into());
+        assert!(
+            app.require_result_input(key.clone()).is_ok(),
+            "{:?}",
+            app.core.scoped.last_error
+        );
+        let brace_n = |app: &App| {
+            app.current_static()
+                .unwrap()
+                .member_forces
+                .iter()
+                .find(|(id, _)| *id == ElemId(3))
+                .unwrap()
+                .1
+                .at[0]
+                .1[0]
+        };
+        assert!(brace_n(&app) < -1.0);
+        app.core.analysis_cfg.steel_route_two = true;
+        let stale = app.require_result_input(key.clone()).unwrap_err();
+        assert!(stale.contains(name) && stale.contains("再実行してください"));
+        app.run_combination(0);
+        assert!(
+            app.require_result_input(key).is_ok(),
+            "{:?}",
+            app.core.scoped.last_error
+        );
+        assert_eq!(brace_n(&app), 0.0);
+        let report = app.current_design_results().unwrap();
+        assert!(report.member_checks.iter().any(|member| {
+            member.elem == ElemId(3)
+                && member
+                    .positions
+                    .iter()
+                    .any(|p| member_scope(&p.outcome).is_some_and(|scope| scope.starts_with(SCOPE)))
+        }));
     }
 
     #[test]
@@ -297,7 +422,7 @@ mod tests {
                 stories: Vec::new(),
                 factor_by_member: HashMap::new(),
                 unconfirmed: HashMap::new(),
-                direction_issue: Some("筋かいの圧縮".into()),
+                direction_issue: Some("筋かいの圧縮,要確認".into()),
             }),
         );
         let mut app = App::default();
@@ -308,7 +433,10 @@ mod tests {
         });
         app.certify_design_fixture();
         let csv = crate::summary::build_report_csv(&app);
-        assert!(csv.contains("S造ルート2 未算定（筋かいの圧縮）"));
+        assert!(csv.contains(&format!(
+            "\"{}。S造ルート2 未算定（筋かいの圧縮,要確認）\"",
+            sepika_design_jp::MEMBER_TORSION_CHECK_SCOPE,
+        )));
         assert!(csv.contains("1.2000,NG"));
         assert!(!csv.contains("0.8000,OK"));
     }

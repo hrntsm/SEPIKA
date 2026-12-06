@@ -7,7 +7,8 @@ use crate::factory::StrengthBasis;
 use box_section::BoxSection;
 use rc::RcSection;
 use sepika_core::material_grade::{
-    resolve_nominal_steel_f, resolve_steel_material_strength, steel_product_shape_issue,
+    resolve_nominal_steel_f, resolve_steel_material_strength, steel_grade_base,
+    steel_product_shape_issue,
 };
 use sepika_core::model::{ElementData, ElementKind, Model};
 use sepika_core::section_shape::SectionShape;
@@ -113,11 +114,11 @@ impl ShearCapacity {
                 return Err(reason);
             }
         }
-        let strength = |thickness_mm| match basis {
-            StrengthBasis::Nominal => resolve_nominal_steel_f(Some(material), thickness_mm),
-            StrengthBasis::MaterialStrength => {
+        let strength = |thickness_mm| match (basis, steel_grade_base(&material.name)) {
+            (StrengthBasis::MaterialStrength, Some(_)) => {
                 resolve_steel_material_strength(material, thickness_mm)
             }
+            _ => resolve_nominal_steel_f(Some(material), thickness_mm),
         };
         let capacity = match *shape {
             SectionShape::SteelH {

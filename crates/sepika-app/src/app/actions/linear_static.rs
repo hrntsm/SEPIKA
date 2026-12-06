@@ -8,11 +8,14 @@ impl App {
     #[cfg(feature = "gui")]
     pub(crate) fn rerun_after_steel_route_two_setting_changed(&mut self) {
         let combo_index = self.selected_design_source().and_then(|key| {
-            let ResultInputKey::Combo(name) = key else { return None; };
+            let ResultInputKey::Combo(name) = key else {
+                return None;
+            };
             self.core.model.combinations.iter().position(|combo| {
                 combo.name == name
                     && sepika_job::steel_route_two::is_standard_route_two_combination(
-                        &self.core.model, combo,
+                        &self.core.model,
+                        combo,
                     )
             })
         });
@@ -198,7 +201,9 @@ impl App {
         }
         let name = combo.name.clone();
         let res = Self::compute_combination(
-            self.core.model.clone(), combo, self.core.analysis_cfg.steel_route_two,
+            self.core.model.clone(),
+            combo,
+            self.core.analysis_cfg.steel_route_two,
         );
         self.apply_combo_result(name, res);
     }
@@ -215,7 +220,9 @@ impl App {
         if steel_route_two
             && sepika_job::steel_route_two::is_standard_route_two_combination(&model, &combo)
         {
-            return sepika_job::steel_route_two::steel_route_two_unamplified_response(&model, &combo);
+            return sepika_job::steel_route_two::steel_route_two_unamplified_response(
+                &model, &combo,
+            );
         }
         match Analysis::prepare(&model) {
             Ok(analysis) => analysis
@@ -326,7 +333,10 @@ impl App {
         }
         let (case_keys, combos, errors, excluded) = self.static_all_inputs();
         let computed = Self::compute_static_all(
-            self.core.model.clone(), case_keys, combos, self.core.analysis_cfg.steel_route_two,
+            self.core.model.clone(),
+            case_keys,
+            combos,
+            self.core.analysis_cfg.steel_route_two,
         );
         self.apply_static_all_result(computed, errors, excluded);
     }
@@ -785,7 +795,9 @@ impl App {
         let model = self.core.model.clone();
         let steel_route_two = self.core.analysis_cfg.steel_route_two;
         self.spawn_analysis_job("一括解析", move || JobResult::StaticAll {
-            computed: Self::run_compute(|| Self::compute_static_all(model, case_keys, combos, steel_route_two)),
+            computed: Self::run_compute(|| {
+                Self::compute_static_all(model, case_keys, combos, steel_route_two)
+            }),
             pre_errors,
             excluded,
         });

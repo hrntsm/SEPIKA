@@ -61,10 +61,11 @@ impl NonlinearPanel {
         let adopted = model
             .element_section(column)
             .ok_or_else(|| invalid("採用柱断面がありません"))?;
-        if basis == crate::factory::StrengthBasis::MaterialStrength {
-            let material = model
-                .element_material(column)
-                .ok_or_else(|| invalid("採用柱の鋼材がありません"))?;
+        let design_material = model.element_material(column).filter(|material| {
+            basis == crate::factory::StrengthBasis::MaterialStrength
+                && sepika_core::material_grade::steel_grade_base(&material.name).is_some()
+        });
+        if let Some(material) = design_material {
             for panel in &mut joint.panels {
                 panel.fy = sepika_core::material_grade::resolve_steel_material_strength(
                     material,
@@ -117,7 +118,7 @@ impl NonlinearPanel {
                 ))
             }
         };
-        let strength_basis = if basis == crate::factory::StrengthBasis::MaterialStrength {
+        let strength_basis = if design_material.is_some() {
             PanelStrengthBasis::Design
         } else {
             PanelStrengthBasis::Nominal

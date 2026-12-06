@@ -286,6 +286,15 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
     }
 
     ui.strong("部材検定（許容応力度）");
+    if let Some(scope) = app.current_design_results().and_then(|results| {
+        results
+            .member_checks
+            .iter()
+            .flat_map(|member| &member.positions)
+            .find_map(|position| crate::app::steel_route_two_overview_scope(&position.outcome))
+    }) {
+        ui.add(egui::Label::new(scope).wrap());
+    }
     app.result_origin_ui(ui, crate::app::references::ResultInputKey::Design);
     ui.collapsing("保持された検定結果の位置・根拠（履歴を含む）", |ui| {
         let recorded_model = app.calculation_snapshot(&crate::app::references::ResultInputKey::Design).ok().map(|(_, model)| model);
@@ -347,7 +356,10 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
             egui::ComboBox::from_id_salt("steel_compression_method")
                 .selected_text(cfg.steel_compression_method.label())
                 .show_ui(ui, |ui| {
-                    for method in [SteelCompressionMethod::Aij, SteelCompressionMethod::Notice1024] {
+                    for method in [
+                        SteelCompressionMethod::Aij,
+                        SteelCompressionMethod::Notice1024,
+                    ] {
                         ui.selectable_value(
                             &mut cfg.steel_compression_method,
                             method,
@@ -1518,6 +1530,10 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
     let Some(po) = po else {
         return;
     };
+    if let Some(reason) = &po.steel_design_issue {
+        ui.colored_label(crate::theme::SECONDARY_AMBER, reason);
+        return;
+    }
     if let Some(reason) = po
         .capacity_curve
         .last()

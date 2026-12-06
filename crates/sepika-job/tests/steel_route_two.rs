@@ -2,7 +2,8 @@ use sepika_core::dof::{Dof, Dof6Mask};
 use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId, StoryId};
 use sepika_core::model::{
     default_load_cases, ElementData, ElementKind, EndCondition, ForceRegime, FrameSectionUse,
-    LoadCombination, LocalAxis, Material, MaterialCategory, Model, NodalLoad, Node, Story,
+    LoadCombination, LocalAxis, Material, MaterialCategory, MemberLoad, MemberLoadKind, Model,
+    NodalLoad, Node, Story,
 };
 use sepika_core::section_shape::SectionShape;
 use sepika_element::frame::beam::MemberForces;
@@ -196,4 +197,36 @@ fn slack_diagonal_cannot_stabilize_a_pin_jointed_story() {
     model.elements.pop();
     assert!(steel_route_two_demand(&model, &combination(&model, 1.0)).is_ok());
     assert!(steel_route_two_demand(&model, &combination(&model, -1.0)).is_err());
+}
+
+#[test]
+fn loaded_slack_diagonal_reports_unconfirmed_load_transfer() {
+    let mut model = braced_upper_story(true);
+    model.load_cases[0].member.push(MemberLoad::manual(
+        ElemId(6),
+        [0.8, 0.0, 0.6],
+        MemberLoadKind::Point { a: 2500.0, p: 2.0 },
+    ));
+    let result = steel_route_two_demand(&model, &combination(&model, -1.0));
+    assert!(
+        matches!(result, Err(reason) if reason.contains("無効な引張専用筋かい")
+        && reason.contains("部材荷重"))
+    );
+}
+
+#[test]
+fn opposing_axial_point_loads_report_unconfirmed_compression_inside_a_tension_brace() {
+    let mut model = braced_upper_story(true);
+    for (a, p) in [(1250.0, -40.0), (3750.0, 40.0)] {
+        model.load_cases[0].member.push(MemberLoad::manual(
+            ElemId(6),
+            [0.8, 0.0, 0.6],
+            MemberLoadKind::Point { a, p },
+        ));
+    }
+    let result = steel_route_two_demand(&model, &combination(&model, 1.0));
+    assert!(
+        matches!(result, Err(reason) if reason.contains("筋かいに軸方向の部材荷重")
+        && reason.contains("材内の圧縮"))
+    );
 }

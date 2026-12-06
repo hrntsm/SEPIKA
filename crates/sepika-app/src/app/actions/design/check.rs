@@ -864,10 +864,13 @@ impl App {
             let region = self.core.model.floor_region_of_beam(sm.id);
             let region_slab = region.and_then(|r| r.slab_ids.first().copied());
             let slab_id = region_slab.or_else(|| entry.and_then(|e| e.rep_slab_id));
-            if let Some(reason) = sm.section
+            if let Some(reason) = sm
+                .section
                 .and_then(|id| self.core.model.section(id))
                 .zip(self.core.model.secondary_material(sm))
-                .and_then(|(sec, mat)| sepika_core::material_grade::steel_design_scope_issue(sec, mat))
+                .and_then(|(sec, mat)| {
+                    sepika_core::material_grade::steel_design_scope_issue(sec, mat)
+                })
             {
                 support_errors.push(format!("小梁 {} の検定未算定: {reason}", sm.id.0));
                 beam_checks.push((slab_id, target, fd::beam_unchecked(span)));

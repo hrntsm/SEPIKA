@@ -3213,6 +3213,14 @@ fn test_holding_capacity_rank_auto_rejects_missing_rank() {
     );
 
     for sec in &mut app.core.model.sections {
+        sec.thickness = sec.shape.as_ref().and_then(|shape| match shape {
+            sepika_core::section_shape::SectionShape::SteelH {
+                web_thick,
+                flange_thick,
+                ..
+            } => Some(web_thick.max(*flange_thick)),
+            _ => None,
+        });
         sec.shape = None;
         sec.property_basis.area = sepika_core::model::PropertyBasis::Supplied;
         sec.property_basis.j = sepika_core::model::PropertyBasis::Supplied;
@@ -4214,7 +4222,7 @@ pub(super) fn set_floor_test_self_weight_geometry(model: &mut sepika_core::model
     let material = MaterialId(model.materials.len() as u32);
     model.materials.push(Material {
         id: material,
-        name: "床分配検証用の無質量鋼材".into(),
+        name: "SS400".into(),
         category: MaterialCategory::Steel,
         young: 205000.0,
         poisson: 0.3,
@@ -4227,9 +4235,12 @@ pub(super) fn set_floor_test_self_weight_geometry(model: &mut sepika_core::model
     });
     for section in &mut model.sections {
         if section.depth > 0.0 && section.width > 0.0 && section.shape.is_none() {
-            section.shape = Some(SectionShape::SteelFlatBar {
+            section.shape = Some(SectionShape::SteelH {
+                height: section.depth,
                 width: section.width,
-                thick: section.depth,
+                web_thick: 8.0_f64.min(section.width / 4.0),
+                flange_thick: 13.0_f64.min(section.depth / 4.0),
+                root_r: Some(0.0),
             });
         }
         if section.material.is_none() {
@@ -4237,9 +4248,12 @@ pub(super) fn set_floor_test_self_weight_geometry(model: &mut sepika_core::model
         }
     }
     let id = SectionId(model.sections.len() as u32);
-    let mut section = SectionShape::SteelFlatBar {
+    let mut section = SectionShape::SteelH {
+        height: 400.0,
         width: 200.0,
-        thick: 400.0,
+        web_thick: 8.0,
+        flange_thick: 13.0,
+        root_r: Some(0.0),
     }
     .to_section(id, "床分配検証用支持梁".into());
     section.frame_use = Some(FrameSectionUse::Girder);
@@ -9204,6 +9218,7 @@ pub(super) fn dummy_pushover(qu: f64) -> sepika_solver::nonlinear::pushover::Pus
         hinges: vec![],
         shear_yields: vec![],
         shear_diagnostics: vec![],
+        steel_design_issue: None,
         mechanism: sepika_solver::nonlinear::pushover::MechanismType::Partial,
         qu,
         member_response: vec![],
@@ -11460,11 +11475,6 @@ fn steel601_secondary_input_failure_clears_design_results() {
         "unassigned",
         "missing-reference",
         "non-steel",
-        "direct-missing-fy",
-        "direct-zero-fy",
-        "direct-negative-fy",
-        "direct-nan-fy",
-        "direct-infinite-fy",
         "known-missing-thickness",
         "known-invalid-thickness",
         "known-out-of-range",
@@ -11492,11 +11502,6 @@ fn steel601_secondary_input_failure_clears_design_results() {
             "unassigned" => section.material = None,
             "missing-reference" => section.material = Some(MaterialId(999)),
             "non-steel" => steel.category = sepika_core::model::MaterialCategory::Concrete,
-            "direct-missing-fy" => steel.fy = None,
-            "direct-zero-fy" => steel.fy = Some(0.0),
-            "direct-negative-fy" => steel.fy = Some(-1.0),
-            "direct-infinite-fy" => steel.fy = Some(f64::INFINITY),
-            "direct-nan-fy" => steel.fy = Some(f64::NAN),
             "known-missing-thickness" => {
                 steel.name = "SS400".into();
                 section.shape = None;
@@ -11518,8 +11523,6 @@ fn steel601_secondary_input_failure_clears_design_results() {
         let error = app.core.scoped.last_error.as_deref().unwrap();
         assert!(error.contains("601"), "{case}: {error}");
         let reason = match case {
-            "direct-missing-fy" | "direct-zero-fy" | "direct-negative-fy" | "direct-nan-fy"
-            | "direct-infinite-fy" => "fy",
             "known-missing-thickness" | "known-invalid-thickness" => "板厚",
             "known-out-of-range" => "適用範囲",
             _ => "鋼材",
@@ -11545,7 +11548,7 @@ fn steel601_secondary_input_failure_clears_design_results() {
 }
 
 #[test]
-fn steel601_holding_brace_rank_uses_direct_f_and_rejects_missing_required_thickness() {
+fn steel601_holding_brace_rank_uses_listed_f_and_rejects_unlisted_grade_or_missing_thickness() {
     use sepika_core::ids::MaterialId;
     use sepika_core::model::{ElementKind, FrameSectionUse};
     use sepika_core::section_shape::SectionShape;
@@ -11553,11 +11556,11 @@ fn steel601_holding_brace_rank_uses_direct_f_and_rejects_missing_required_thickn
     let mut model = with_explicit_pushover_gravity(crate::sample::portal_frame());
     model.panel_zone = sepika_core::model::PanelZoneMode::None;
     let mid = MaterialId(model.materials.len() as u32);
-    let mut direct = model.materials[0].clone();
-    direct.id = mid;
-    direct.name = "直接指定筋かい".into();
-    direct.fy = Some(400.0);
-    model.materials.push(direct);
+    let mut material = model.materials[0].clone();
+    material.id = mid;
+    material.name = "STKR490".into();
+    material.fy = Some(400.0);
+    model.materials.push(material);
     let sid = SectionId(model.sections.len() as u32);
     let mut section = SectionShape::SteelBox {
         height: 310.0,
@@ -11594,7 +11597,7 @@ fn steel601_holding_brace_rank_uses_direct_f_and_rejects_missing_required_thickn
     );
     app.core.design_rank_auto = true;
     let (result, _) = app.compute_unconfirmed_holding_capacity().unwrap();
-    // 細長比は約57、400の種別境界890/√400=44.5を超える。
+    // 細長比は約57で、F=325 N/mm²の種別境界890/√325≒49.4を超える。
     assert_eq!(
         result
             .member_ranks
@@ -11604,6 +11607,12 @@ fn steel601_holding_brace_rank_uses_direct_f_and_rejects_missing_required_thickn
             .1,
         MemberRank::FC
     );
+    app.core.model.materials[mid.index()].name = "直接指定筋かい".into();
+    let unlisted = app
+        .compute_holding_capacity()
+        .err()
+        .expect("対応外の鋼材では保有水平耐力を判定できない");
+    assert!(unlisted.contains("直接指定筋かい") && unlisted.contains("対応リスト"));
     app.core.model.materials[mid.index()].name = "SS400".into();
     app.core.model.sections[sid.index()].shape = None;
     app.core.model.sections[sid.index()].thickness = None;

@@ -885,9 +885,6 @@ pub(crate) fn beam_check(
         }
     }
 
-    if let Some((issue, span)) = section_issue.as_mut().zip(ctx.rc_beam_bond.as_ref()) {
-        issue.push_str(&span.outside_detail());
-    }
     CheckOutcome::Checked(CheckResult {
         basis,
         detail,

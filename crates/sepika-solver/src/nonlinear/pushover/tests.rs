@@ -1746,6 +1746,7 @@ fn ordinary_steel_pushover_does_not_use_elastic_areas_as_shear_yield_strengths()
         .expect("pushover should run end-to-end");
     assert!(result.qu > 50.0 * 235.0 / 3.0_f64.sqrt());
     assert!(result.shear_yields.is_empty());
+    assert!(result.steel_design_issue.unwrap().contains("対応リスト"));
 }
 
 #[test]
@@ -1791,7 +1792,7 @@ fn steel_h_web_shear_limit_and_out_of_scope_weak_shear_are_both_recorded() {
     assert_eq!(event.elem, ElemId(0));
     assert!(!detail.is_rc);
     assert_eq!(detail.governing_axis, Some(0));
-    assert!((detail.limit_n - 408_117.358_284_762_7).abs() < 1e-6);
+    assert!((detail.limit_n - 448_929.094_113_239).abs() < 1e-6);
     assert!(detail.shear_n[0].abs() >= detail.limit_n);
     assert_eq!(detail.shear_n[1], 0.0);
     assert!(result.shear_diagnostics.iter().any(|diagnostic| {
@@ -2403,14 +2404,14 @@ fn steel_hinge_model(name: &str, fy: f64, strength_factor: Option<f64>) -> Model
 fn steel_material_strength_agrees_in_spring_and_hinge_consumers() {
     use sepika_element::factory::{build_hinge_view, StrengthBasis};
     for (name, design_strength_mpa) in [
-        ("未知鋼材", None),
-        ("SN400-custom", None),
-        ("SM400YA", None),
-        ("sn400b", None),
-        ("SS400", Some(236.5)),
-        (" \tSN400B\n ", Some(236.5)),
-        (" SA440 ", Some(462.0)),
-        (" TMCP440 ", Some(462.0)),
+        ("未知鋼材", 200.0),
+        ("SN400-custom", 200.0),
+        ("SM400YA", 200.0),
+        ("sn400b", 200.0),
+        ("SS400", 236.5),
+        (" \tSN400B\n ", 236.5),
+        (" SA440 ", 462.0),
+        (" TMCP440 ", 462.0),
     ] {
         for factor in [None, Some(1.07)] {
             let mut model = steel_hinge_model(name, 200.0, factor);
@@ -2418,14 +2419,14 @@ fn steel_material_strength_agrees_in_spring_and_hinge_consumers() {
             model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
             model.sections[0].iy = 5_000_000.0;
             model.sections[0].iz = 5_000_000.0;
-            let expected_moment = design_strength_mpa.map(|fy| fy * 100_000.0);
+            let expected_moment = design_strength_mpa * 100_000.0;
             let hinge = &compute_hinge_thresholds(&model)[0];
             assert!(
-                (hinge.my - expected_moment.unwrap_or(0.0)).abs() < 1e-7,
+                (hinge.my - expected_moment).abs() < 1e-7,
                 "{name:?} {factor:?}"
             );
             for (basis, moment) in [
-                (StrengthBasis::Nominal, Some(20_000_000.0)),
+                (StrengthBasis::Nominal, 20_000_000.0),
                 (StrengthBasis::MaterialStrength, expected_moment),
             ] {
                 let view = build_hinge_view(
@@ -2438,16 +2439,11 @@ fn steel_material_strength_agrees_in_spring_and_hinge_consumers() {
                     8,
                 )
                 .unwrap();
-                if let Some(moment) = moment {
-                    let points = view.backbone.unwrap();
-                    assert!(
-                        (points[1][1] - moment).abs() < 1e-7,
-                        "factory {name:?} {factor:?} {basis:?}"
-                    );
-                } else {
-                    assert!(view.backbone.is_none());
-                    assert!(view.unavailability_reason.unwrap().contains("対応リスト"));
-                }
+                let points = view.backbone.unwrap();
+                assert!(
+                    (points[1][1] - moment).abs() < 1e-7,
+                    "factory {name:?} {factor:?} {basis:?}"
+                );
             }
             assert_eq!(model.materials[0].fy, Some(200.0));
         }

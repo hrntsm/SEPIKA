@@ -7,7 +7,7 @@ use sepika_core::{
 use sepika_element::frame::beam::MemberForces;
 use sepika_solver::common::member_response::StaticMemberLoads;
 
-use super::beam::alpha_from_extrema;
+use super::beam::{alpha_from_extrema, BeamQd1Geometry};
 use super::beam_flexure::flexure_at;
 use super::beam_short_shear::ShearExtrema;
 use super::beam_slab_qd1::BeamQd1Slab;
@@ -75,8 +75,12 @@ pub(crate) fn recover(
     elem: &ElementData,
     loads: Result<&StaticMemberLoads<'_>, &str>,
     recorded: &MemberForces,
+    geometry: Option<BeamQd1Geometry>,
 ) -> RcBeamBondSpan {
-    let clear_length_mm = rc_member_clear_span(elem, model).map_err(|reason| reason.to_string());
+    let clear_length_mm = geometry.map_or_else(
+        || rc_member_clear_span(elem, model).map_err(|reason| reason.to_string()),
+        |geometry| Ok(geometry.clear_span_mm),
+    );
     let cast_down = (|| {
         let [i, j] = super::frame_end_positions(model, elem)
             .ok_or("主筋の下側を求める梁の実材軸を確認できません")?;
@@ -89,9 +93,18 @@ pub(crate) fn recover(
     })();
     let response = (|| {
         clear_length_mm.as_ref().map_err(Clone::clone)?;
-        let length_mm = model.member_length(elem);
-        let [Some((i, i_mm)), Some((j, j_mm))] = elem.rigid_zone.face_stations(length_mm) else {
-            return Err("両端フェースの位置を実材軸上で確定できません".into());
+        let length_mm = geometry.map_or_else(
+            || model.member_length(elem),
+            |geometry| geometry.axis_length_mm,
+        );
+        let ([i, j], [i_mm, j_mm]) = if let Some(geometry) = geometry {
+            (geometry.end_positions, geometry.end_positions_mm)
+        } else {
+            let [Some((i, i_mm)), Some((j, j_mm))] = elem.rigid_zone.face_stations(length_mm)
+            else {
+                return Err("両端フェースの位置を実材軸上で確定できません".into());
+            };
+            ([i, j], [i_mm, j_mm])
         };
         let response = loads?.recover_strong_section_response(elem, recorded)?;
         let is_design_position = |pos| {

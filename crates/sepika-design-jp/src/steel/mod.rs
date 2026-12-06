@@ -1051,18 +1051,15 @@ impl SteelDesign {
             }),
             CheckOutcome::Skipped { .. } => None,
         };
-        let mut bending = failure(self.check_section(
-            &bending_forces,
-            sec,
-            mat,
-            ctx,
-            scope,
-            &mut None,
-        ))
-        .or_else(|| {
-            let cap = symmetric_h_material_cap_mpa(sec, mat)?;
-            failure(column::strong_bending_material_failure(forces, sec, mat, ctx, cap)?)
-        })?;
+        let mut bending =
+            failure(self.check_section(&bending_forces, sec, mat, ctx, scope, &mut None)).or_else(
+                || {
+                    let cap = symmetric_h_material_cap_mpa(sec, mat)?;
+                    failure(column::strong_bending_material_failure(
+                        forces, sec, mat, ctx, cap,
+                    )?)
+                },
+            )?;
         bending.kind = CheckKind::Bending;
         bending.detail.insert_str(0, "曲げのみの独立照査。");
         Some(bending)

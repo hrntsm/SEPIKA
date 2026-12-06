@@ -2442,7 +2442,10 @@ mod tests {
                         input.settings.analysis_cfg.rc_damage_control
                     );
                     assert_eq!(qd_method, input.settings.analysis_cfg.qd_method);
-                    assert_eq!(steel_compression_method, input.settings.analysis_cfg.steel_compression_method);
+                    assert_eq!(
+                        steel_compression_method,
+                        input.settings.analysis_cfg.steel_compression_method
+                    );
                     assert_eq!(steel_route_two, input.settings.analysis_cfg.steel_route_two);
                     assert_eq!(wall_safety, input.settings.analysis_cfg.rc_wall_safety);
                     assert_eq!(source.map(|(key, _)| key), bundle.design_source);

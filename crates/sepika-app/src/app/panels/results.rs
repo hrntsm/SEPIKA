@@ -270,6 +270,9 @@ impl App {
         }
         ui.separator();
 
+        if let Some(reason) = &po.steel_design_issue {
+            ui.colored_label(crate::theme::SECONDARY_AMBER, reason);
+        }
         ui.horizontal(|ui| {
             ui.label(format!(
                 "解析経過の最大ベースシア = {:.1} kN",

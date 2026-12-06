@@ -371,6 +371,12 @@ pub(super) fn show_node_check_tooltip(ui: &egui::Ui, app: &App, node: NodeId) {
                                     ui.colored_label(theme::PARETO_RED, "NG");
                                 }
                                 let mut detail = cr.basis.clone();
+                                if let Some(scope) =
+                                    crate::app::steel_route_two_member_scope(&j.outcome)
+                                {
+                                    detail.push_str(" / ");
+                                    detail.push_str(scope);
+                                }
                                 for c in &cr.components {
                                     if !c.detail.is_empty() {
                                         detail.push_str(" / ");
@@ -825,6 +831,14 @@ pub(super) fn show_check_tooltip(ui: &egui::Ui, app: &App, elem_id: ElemId) {
             if let Some(note) = governing_column_assumption(positions) {
                 ui.label(format!("最大検定比の算定条件　{note}"));
             }
+            let mut scopes = std::collections::BTreeSet::new();
+            for position in positions {
+                if let Some(scope) = crate::app::steel_route_two_member_scope(&position.outcome) {
+                    if scopes.insert(scope) {
+                        ui.add(egui::Label::new(scope).wrap());
+                    }
+                }
+            }
             if let Some(advisory) = advisory {
                 ui.label("RC柱の短期圧縮靱性推奨（許容応力度検定とは別）");
                 ui.add(
@@ -1031,6 +1045,21 @@ fn draw_legend(
                 theme::GRAY_600,
             );
             y = scope.max.y + 4.0;
+            if let Some(scope) = results
+                .member_checks
+                .iter()
+                .flat_map(|member| &member.positions)
+                .find_map(|position| crate::app::steel_route_two_overview_scope(&position.outcome))
+            {
+                let scope = painter.text(
+                    egui::pos2(x0, y),
+                    egui::Align2::LEFT_TOP,
+                    scope,
+                    egui::FontId::proportional(12.0),
+                    theme::GRAY_600,
+                );
+                y = scope.max.y + 4.0;
+            }
         }
         if !results.wall_checks.is_empty() {
             let s = crate::app::displayed_wall_summary(&results.wall_checks);
@@ -1788,7 +1817,7 @@ mod tests {
             .collect::<Vec<_>>()
         };
         assert!(labels(&app).iter().any(|text| text.contains("0.80")));
-        crate::app::design_input_tests::edit_fy(&mut app);
+        crate::app::design_input_tests::edit_steel_grade(&mut app);
         app.run_time_history_sample();
         let text = labels(&app);
         assert!(!text.iter().any(|text| text.contains("0.80")), "{text:?}");
@@ -2802,6 +2831,7 @@ mod issue901_tests {
         };
         let base = crate::app::design_input_tests::pure_bending();
         let mut model = base.core.model.clone();
+        model.materials[0].name = "SS400".into();
         model.nodes[1].coord = [6000.0, 0.0, 0.0];
         let mut section = sepika_core::section_shape::SectionShape::SteelAngle {
             leg_a: 100.0,

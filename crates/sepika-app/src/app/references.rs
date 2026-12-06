@@ -1766,7 +1766,10 @@ impl App {
                     rc_damage_control,
                     qd_method
                 ));
-                ui.label(format!("鋼材の許容圧縮応力度 {}", steel_compression_method.label()));
+                ui.label(format!(
+                    "鋼材の許容圧縮応力度 {}",
+                    steel_compression_method.label()
+                ));
                 ui.label(if *steel_route_two {
                     "S造ルート2の応力割増しを指定"
                 } else {

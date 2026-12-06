@@ -531,9 +531,9 @@ fn h_column_combination_report_keeps_confirmed_axial_bending_ng_and_reason() {
         assert_eq!(member.positions.len(), 6, "{:?}", member.positions);
         assert_eq!(rows.len(), 6, "{rows:?}");
         for (xi, x_mm, expected_ratio) in [
-            (0.0, 0.0, 43.7583),
-            (0.5, 1500.0, 23.6152),
-            (1.0, 3000.0, 3.4721),
+            (0.0, 0.0, 43.758_177_024_842_86),
+            (0.5, 1500.0, 23.615_100_756_150_28),
+            (1.0, 3000.0, 3.472_024_487_457_701_5),
         ] {
             let at: Vec<_> = member
                 .positions

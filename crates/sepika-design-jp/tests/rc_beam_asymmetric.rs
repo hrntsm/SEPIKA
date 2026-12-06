@@ -185,6 +185,18 @@ const CASES: &[Case] = &[
 ];
 
 fn beam_check(case: &Case, pos: f64, slab: bool, demand_nmm: f64, shear_n: f64) -> CheckOutcome {
+    beam_checks(case, pos, slab, demand_nmm, shear_n)
+        .pop()
+        .expect("RC梁の検定結果")
+}
+
+fn beam_checks(
+    case: &Case,
+    pos: f64,
+    slab: bool,
+    demand_nmm: f64,
+    shear_n: f64,
+) -> Vec<CheckOutcome> {
     let ctx = DesignCtx {
         rebar_material: Some(material("SD345", MaterialCategory::Rebar)),
         shear_rebar_material: Some(material("SD345", MaterialCategory::Rebar)),
@@ -220,8 +232,7 @@ fn beam_check(case: &Case, pos: f64, slab: bool, demand_nmm: f64, shear_n: f64) 
             &material("FC24", MaterialCategory::Concrete),
             &ctx,
         )
-        .next()
-        .expect("RC梁の検定結果")
+        .collect()
 }
 
 fn bending(outcome: CheckOutcome) -> CheckComponent {
@@ -354,7 +365,8 @@ fn asymmetric_beams_compare_virtual_position_real_centroids_and_each_layer() {
         };
         let demand_nmm = 1.1 * ma_t.min(ma_c);
         for (pos, slab) in [(0.0, false), (0.5, false), (1.0, true), (0.5, true)] {
-            let component = bending(beam_check(case, pos, slab, demand_nmm, 0.0));
+            let outcomes = beam_checks(case, pos, slab, demand_nmm, 0.0);
+            let component = bending(outcomes.into_iter().next().expect("RC梁の検定結果"));
             check_capacity(&component, demand_nmm, ma_t, Some(ma_c));
             assert_eq!(
                 component

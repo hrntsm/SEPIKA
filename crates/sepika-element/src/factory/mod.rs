@@ -228,7 +228,7 @@ impl StrengthBasis {
         if let (Self::MaterialStrength, Some(mat)) = (self, material) {
             if mat.category == sepika_core::model::MaterialCategory::Steel {
                 let section = model.element_section(data).ok_or("断面が未割当です")?;
-                return sepika_core::material_grade::resolve_steel_section_material_strength(
+                return sepika_core::material_grade::resolve_incremental_steel_strength(
                     section, mat,
                 )
                 .map(Some);

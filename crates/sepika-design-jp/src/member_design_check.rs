@@ -199,7 +199,9 @@ impl MemberDesignCheckReport {
             }
             match outcome {
                 CheckOutcome::Checked(result) => {
-                    let steel_tube = result.basis.starts_with(circular_tube::DIAMETER_THICKNESS_BASIS);
+                    let steel_tube = result
+                        .basis
+                        .starts_with(circular_tube::DIAMETER_THICKNESS_BASIS);
                     let components: Vec<_> = result
                         .components
                         .iter()
@@ -431,7 +433,10 @@ pub fn validate_model_steel_inputs(model: &Model) -> Result<(), String> {
         }
         let sec =
             sec.ok_or_else(|| format!("部材 {}: 断面が未割当または参照先が不明です", elem.id.0))?;
-        if mat.and_then(|mat| sepika_core::material_grade::steel_design_scope_issue(sec, mat)).is_some() {
+        if mat
+            .and_then(|mat| sepika_core::material_grade::steel_design_scope_issue(sec, mat))
+            .is_some()
+        {
             continue;
         }
         crate::material_strength::section_steel_f(sec, mat)
@@ -1249,7 +1254,7 @@ fn run_member_design_checks_impl(
                 } else {
                     steel_column_loads.as_ref().map_err(|&reason| reason)
                 };
-                crate::rc::bond::recover(model, elem, loads, recorded_mf)
+                crate::rc::bond::recover(model, elem, loads, recorded_mf, verified_geometry)
             }),
             rc_beam_allows_long_shear_cracking: is_rc_beam
                 && model.rc_beam_allows_long_shear_cracking(*elem_id),
@@ -1637,10 +1642,7 @@ fn run_member_design_checks_impl(
                         *elem_id,
                         pos,
                         CheckOutcome::Skipped {
-                            reason: ctx.rc_beam_bond.as_ref().map_or_else(
-                                || reason.into(),
-                                |span| format!("{reason}{}", span.outside_detail()),
-                            ),
+                            reason: reason.into(),
                         },
                     )),
                 }
@@ -2335,6 +2337,14 @@ fn run_member_design_checks_impl(
                         &ctx,
                         stations,
                     );
+                }
+            }
+        }
+        if let Some(span) = &ctx.rc_beam_bond {
+            let outside_detail = span.outside_detail();
+            for (_, _, outcome) in &mut member_checks[member_first_row..] {
+                if let CheckOutcome::Skipped { reason } = outcome {
+                    reason.push_str(&outside_detail);
                 }
             }
         }
