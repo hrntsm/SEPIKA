@@ -10,6 +10,8 @@ use sepika_load::floor::response::Polynomial;
 
 use crate::{CheckComponent, CheckKind};
 
+pub(crate) mod rc;
+
 pub(crate) struct Deflection {
     downward_mm: f64,
     position_mm: f64,
@@ -28,7 +30,7 @@ impl Deflection {
             kind: CheckKind::Deflection,
             ratio,
             detail: format!(
-                "δ={:.6} mm, v={:+.6} mm（下向き正）, x={:.3} mm（i端から）, L={:.3} mm, α={alpha:.0}, α·δ/L={relative:.6}, 制限 1/250, 検定比={ratio:.6}",
+                "長期たわみ計算が必要。δ={:.6} mm, v={:+.6} mm（下向き正）, x={:.3} mm（i端から）, L={:.3} mm, α={alpha:.0}, α·δ/L={relative:.6}, 制限 1/250, 検定比={ratio:.6}",
                 self.downward_mm.abs(), self.downward_mm, self.position_mm, self.span_mm,
             ),
         })

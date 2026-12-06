@@ -1,13 +1,126 @@
 use std::collections::HashMap;
 
+use sepika_core::adjacency::NodeAdjacency;
+use sepika_core::dof::Dof;
 use sepika_core::face_distance::{RcColumnGirderFace, RcColumnGirderFaces};
-use sepika_core::ids::ElemId;
-use sepika_core::model::ElementData;
+use sepika_core::geom::vec3::{cross, dot, sub, unit};
+use sepika_core::ids::{ElemId, NodeId};
+use sepika_core::model::{ElementData, FrameSectionUse, Model};
 use sepika_element::frame::beam::MemberForces;
 use sepika_solver::statics::linear::{RcColumnFaceEnds, RcColumnFaceForce, RcColumnSectionForces};
 
 use crate::design_position::{design_positions, prepared_end_positions};
+use crate::rc::ColumnSupportSpan;
 use crate::{CheckOutcome, CheckResult};
+
+pub(super) fn support_span(
+    geometry: Option<&RcColumnGirderFaces>,
+    model: &Model,
+    adjacency: &NodeAdjacency,
+    elem: &ElementData,
+    length_mm: f64,
+) -> ColumnSupportSpan {
+    let [Some(&i), Some(&j)] = [elem.nodes.first(), elem.nodes.get(1)] else {
+        return ColumnSupportSpan::Unknown;
+    };
+    let [a, b] = match model.primary_frame_axis_ends(elem) {
+        Ok(Some(ends)) => ends,
+        Ok(None) => match model.node(i).zip(model.node(j)) {
+            Some((a, b)) => [a.coord, b.coord],
+            None => return ColumnSupportSpan::Unknown,
+        },
+        Err(_) => return ColumnSupportSpan::Unknown,
+    };
+    let axis = sub(b, a);
+    let Some(direction) = unit(axis) else {
+        return ColumnSupportSpan::Unknown;
+    };
+    if geometry.is_some_and(|faces| !faces.has_positive_span) {
+        return ColumnSupportSpan::Unknown;
+    }
+    let panel_offsets = [
+        elem.rigid_zone.panel_offset_i,
+        elem.rigid_zone.panel_offset_j,
+    ];
+    let positions = [0, 1].map(|side| {
+        let node = [i, j][side];
+        let face = geometry.and_then(|faces| faces.ends[side].as_ref());
+        match face {
+            Some(Ok(face))
+                if face.length_mm == length_mm
+                    && (0.0..=length_mm).contains(&face.position_mm)
+                    && has_anchored_girders(model, adjacency, node, direction) =>
+            {
+                Some(face.position_mm)
+            }
+            _ if elem.end_offsets_mm[side] == [0.0; 3]
+                && panel_offsets[side] == 0.0
+                && laterally_fixed(model, node, axis) =>
+            {
+                Some(side as f64 * length_mm)
+            }
+            _ => None,
+        }
+    });
+    match positions {
+        [Some(i), Some(j)] => ColumnSupportSpan::Confirmed(j - i),
+        _ => ColumnSupportSpan::Unknown,
+    }
+}
+
+fn laterally_fixed(model: &Model, id: NodeId, axis: [f64; 3]) -> bool {
+    model.node(id).is_some_and(|node| {
+        [Dof::Ux, Dof::Uy, Dof::Uz]
+            .into_iter()
+            .enumerate()
+            .all(|(k, dof)| {
+                node.restraint.is_fixed(dof)
+                    || (axis[k] != 0.0 && (0..3).filter(|&j| j != k).all(|j| axis[j] == 0.0))
+            })
+    })
+}
+
+fn has_anchored_girders(
+    model: &Model,
+    adjacency: &NodeAdjacency,
+    joint: NodeId,
+    column_direction: [f64; 3],
+) -> bool {
+    let Some(origin) = model.node(joint).map(|node| node.coord) else {
+        return false;
+    };
+    let mut first_direction = None;
+    for beam in adjacency.elements_at(model, joint).filter(|beam| {
+        model
+            .element_section(beam)
+            .and_then(|section| section.frame_use)
+            == Some(FrameSectionUse::Girder)
+    }) {
+        let Some((side, &end)) = beam.nodes.iter().enumerate().find(|(_, n)| **n != joint) else {
+            continue;
+        };
+        if side >= 2 || beam.end_offsets_mm != [[0.0; 3]; 2] {
+            continue;
+        }
+        if !laterally_fixed(model, end, column_direction) {
+            continue;
+        }
+        let Some(direction) = model
+            .node(end)
+            .and_then(|node| unit(sub(node.coord, origin)))
+        else {
+            continue;
+        };
+        if let Some(first) = first_direction {
+            if dot(cross(first, direction), column_direction).abs() > 1.0e-6 {
+                return true;
+            }
+        } else {
+            first_direction = Some(direction);
+        }
+    }
+    false
+}
 
 pub(super) fn response_index(
     rows: &[(ElemId, RcColumnFaceEnds)],

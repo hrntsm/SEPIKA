@@ -156,6 +156,9 @@ fn position_marker_ratios(
     positions: &[PositionCheck],
     filter: CheckRatioFilter,
 ) -> impl Iterator<Item = (f64, f64)> {
+    let slenderness_unchecked = positions
+        .iter()
+        .any(|p| p.outcome.rc_column_slenderness_reason().is_some());
     let mut by_position = BTreeMap::<u64, f64>::new();
     for p in positions {
         if !(0.0..=1.0).contains(&p.xi) {
@@ -164,6 +167,9 @@ fn position_marker_ratios(
         let Some((ratio, _)) = ratio_for_filter(&p.outcome, filter) else {
             continue;
         };
+        if slenderness_unchecked && ratio <= 1.0 {
+            continue;
+        }
         let key = if p.xi == 0.0 { 0 } else { p.xi.to_bits() };
         by_position
             .entry(key)
@@ -441,6 +447,9 @@ pub(super) struct TooltipRow {
 /// （`available_check_kinds` には含めない）、行の判定は
 /// [`RowVerdict::Skipped`] になる。
 pub(super) fn build_tooltip_rows(positions: &[PositionCheck]) -> (Vec<CheckKind>, Vec<TooltipRow>) {
+    let slenderness_reason = positions
+        .iter()
+        .find_map(|p| p.outcome.rc_column_slenderness_reason());
     let kinds = available_check_kinds(positions.iter().filter_map(|p| match &p.outcome {
         CheckOutcome::Checked(cr) if crate::app::checked_ratio(cr).is_some() => {
             Some(cr.components.as_slice())
@@ -472,7 +481,13 @@ pub(super) fn build_tooltip_rows(positions: &[PositionCheck]) -> (Vec<CheckKind>
                 TooltipRow {
                     xi: p.xi,
                     values,
-                    verdict: if !crate::app::evaluate_check(cr).complete {
+                    verdict: if let Some(reason) = slenderness_reason {
+                        if cr.ok() {
+                            RowVerdict::Skipped(reason.to_owned())
+                        } else {
+                            RowVerdict::NgUnrated
+                        }
+                    } else if !crate::app::evaluate_check(cr).complete {
                         RowVerdict::NgUnrated
                     } else if cr.ok() {
                         RowVerdict::Ok
@@ -1104,7 +1119,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rc_column_axial_ng_and_unchecked_bending_are_drawn_after_real_analysis() {
+    fn rc_column_biaxial_stress_and_shear_are_drawn_after_real_analysis() {
         use crate::app::rc_column_boundary_tests::{input, reference};
         use sepika_core::ids::LoadCaseId;
 
@@ -1126,30 +1141,25 @@ mod tests {
                 let checks = &app.current_design_results().unwrap().member_checks;
                 let positions = elem_check_positions(checks, ElemId(0));
                 let (kinds, rows) = build_tooltip_rows(positions);
-                let expected_kinds = if shear_ng {
-                    &[CheckKind::Shear, CheckKind::Axial][..]
-                } else {
-                    &[CheckKind::Axial][..]
-                };
-                assert_eq!(kinds, expected_kinds);
-                assert_eq!(rows.len(), 6);
+                assert_eq!(kinds, [CheckKind::Shear, CheckKind::AxialBending]);
+                assert_eq!(rows.len(), 4);
+                assert!(rows.iter().any(|row| row.xi == 0.5 && matches!(&row.verdict, RowVerdict::Skipped(reason) if reason.contains("細長さは別途照査"))));
                 for xi in [0.0, 0.5, 1.0] {
-                    assert!(rows.iter().any(|row| row.xi == xi && matches!(&row.verdict, RowVerdict::Skipped(reason) if reason.contains("MA_y=0"))));
                     let row = rows
                         .iter()
-                        .find(|row| row.xi == xi && matches!(row.verdict, RowVerdict::Ng))
+                        .find(|row| row.xi == xi && matches!(row.verdict, RowVerdict::NgUnrated))
                         .unwrap();
-                    assert_eq!(row.values.len(), expected_kinds.len());
-                    assert!(row
-                        .values
-                        .iter()
-                        .all(|value| value.is_some_and(|ratio| ratio > 1.0)));
+                    assert_eq!(row.values.len(), 2);
+                    assert_eq!(row.values[0].unwrap() > 1.0, shear_ng);
+                    assert!(row.values[1].unwrap() > 1.0);
                 }
                 let ratios = member_ratios_for_filter(checks, CheckRatioFilter::Max);
                 assert_eq!(ratios.len(), 1);
                 assert!(!ratios[&ElemId(0)].1);
-                let axial_ratios =
-                    member_ratios_for_filter(checks, CheckRatioFilter::Kind(CheckKind::Axial));
+                let axial_ratios = member_ratios_for_filter(
+                    checks,
+                    CheckRatioFilter::Kind(CheckKind::AxialBending),
+                );
                 assert_eq!(axial_ratios.len(), 1);
                 assert!(!axial_ratios[&ElemId(0)].1);
 
@@ -1188,12 +1198,8 @@ mod tests {
                 assert!(
                     labels
                         .iter()
-                        .any(|label| label.contains("検定不能（RC柱: 許容曲げ")),
-                    "{labels:?}"
-                );
-                assert!(
-                    labels.iter().any(|label| label == "軸")
-                        && labels.iter().any(|label| label == "NG")
+                        .any(|label| label == CheckKind::AxialBending.label())
+                        && labels.iter().any(|label| label == "NG（未評価あり）")
                         && labels.iter().any(|label| label.contains("未検定あり"))
                         && !labels.iter().any(|label| label == "OK"),
                     "{labels:?}"
@@ -1203,7 +1209,7 @@ mod tests {
     }
 
     #[test]
-    fn rc_column_tension_ng_and_unchecked_bending_are_drawn_after_real_analysis() {
+    fn rc_column_tension_and_biaxial_stress_ng_are_drawn_after_real_analysis() {
         mod boundary {
             include!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -1217,9 +1223,7 @@ mod tests {
             ));
         }
         for circle in [false, true] {
-            for (moments, bending_unchecked) in
-                [([0.0, 0.0], false), ([1_000_000.0, 2_000_000.0], true)]
-            {
+            for moments in [[0.0, 0.0], [1_000_000.0, 2_000_000.0]] {
                 let mut app = App::default();
                 app.load_model(input::tension_model(
                     boundary::column_model(circle, 0.0),
@@ -1235,19 +1239,15 @@ mod tests {
                 );
                 let checks = &app.current_design_results().unwrap().member_checks;
                 let (kinds, rows) = build_tooltip_rows(&checks[0].positions);
-                if bending_unchecked {
-                    assert_eq!(kinds, [CheckKind::Axial]);
-                    assert_eq!(rows.len(), 6);
-                    for xi in [0.0, 0.5, 1.0] {
-                        assert!(rows.iter().any(|row| row.xi == xi && matches!(&row.verdict, RowVerdict::Skipped(reason) if reason.contains("検定不能"))));
-                        assert!(rows.iter().any(|row| row.xi == xi
-                            && matches!(row.verdict, RowVerdict::Ng)
-                            && row.values[0].is_some_and(|ratio| ratio > 2.0)));
-                    }
-                } else {
-                    assert_eq!(rows.len(), 3);
-                    assert!(kinds.contains(&CheckKind::AxialBending));
-                    assert!(rows.iter().all(|row| matches!(row.verdict, RowVerdict::Ng)));
+                assert_eq!(rows.len(), 4);
+                let axis = kinds
+                    .iter()
+                    .position(|kind| *kind == CheckKind::AxialBending)
+                    .unwrap();
+                for xi in [0.0, 0.5, 1.0] {
+                    assert!(rows.iter().any(|row| row.xi == xi
+                        && matches!(row.verdict, RowVerdict::NgUnrated)
+                        && row.values[axis].is_some_and(|ratio| ratio > 2.0)));
                 }
                 assert!(
                     member_ratios_for_filter(checks, CheckRatioFilter::Max)[&ElemId(0)].0 > 2.0
@@ -1283,7 +1283,7 @@ mod tests {
     }
 
     #[test]
-    fn rc_beam_asymmetric_draws_shear_failure_and_unchecked_bending_after_real_analysis() {
+    fn rc_beam_asymmetric_draws_shear_and_bending_failures_after_real_analysis() {
         mod input {
             include!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -1307,13 +1307,17 @@ mod tests {
             .iter()
             .position(|kind| *kind == CheckKind::Shear)
             .unwrap();
-        assert!(!kinds.contains(&CheckKind::Bending));
+        let bending_column = kinds
+            .iter()
+            .position(|kind| *kind == CheckKind::Bending)
+            .unwrap();
         for xi in [0.0, 0.5, 1.0] {
-            assert!(rows.iter().any(|row| row.xi == xi &&
-                matches!(&row.verdict, RowVerdict::Skipped(reason) if reason.contains("重心までの距離が一致しません"))));
             assert!(rows.iter().any(|row| row.xi == xi
                 && matches!(&row.verdict, RowVerdict::Ng)
                 && row.values[shear_column].is_some_and(|ratio| ratio > 1.0)));
+            assert!(rows.iter().any(|row| row.xi == xi
+                && matches!(&row.verdict, RowVerdict::Ng)
+                && row.values[bending_column].is_some_and(|ratio| ratio > 1.0)));
         }
         assert!(!member_ratios_for_filter(checks, CheckRatioFilter::Max)[&ElemId(0)].1);
 
@@ -1335,12 +1339,6 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert!(
-            labels
-                .iter()
-                .any(|label| label.contains("付着（未検定あり）")),
-            "{labels:?}"
-        );
         assert!(
             labels.iter().any(|label| label.contains("NG 1件")),
             "{labels:?}"
@@ -1431,7 +1429,7 @@ mod tests {
     }
 
     #[test]
-    fn rc_column_zero_capacity_is_drawn_as_unchecked_after_real_analysis() {
+    fn unconfirmed_slenderness_prevents_passing_color_for_a_rc_cantilever_column() {
         mod input {
             include!(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -1448,7 +1446,7 @@ mod tests {
             let mut app = App::default();
             app.load_model(input::column_model(
                 circle,
-                1.01 * reference::axial_limit_n(circle),
+                0.50 * reference::axial_limit_n(circle),
             ));
             app.run_preparation();
             app.run_linear_static(sepika_core::ids::LoadCaseId(0));
@@ -1457,6 +1455,22 @@ mod tests {
                 "{:?}",
                 app.core.scoped.last_error
             );
+            let checks = &app.current_design_results().unwrap().member_checks;
+            let (_, rows) = build_tooltip_rows(&checks[0].positions);
+            assert!(!rows.is_empty());
+            assert!(rows.iter().all(|row| matches!(
+                &row.verdict,
+                RowVerdict::Skipped(reason) if reason.contains("細長さは別途照査")
+            )));
+            for filter in [
+                CheckRatioFilter::Max,
+                CheckRatioFilter::Kind(CheckKind::AxialBending),
+            ] {
+                assert!(!member_ratios_for_filter(checks, filter).contains_key(&ElemId(0)));
+                assert!(position_marker_ratios(&checks[0].positions, filter)
+                    .next()
+                    .is_none());
+            }
             let ctx = egui::Context::default();
             let output = ctx.run_ui(Default::default(), |ui| {
                 draw_check_ratio(
@@ -1482,10 +1496,6 @@ mod tests {
             );
             assert!(
                 !labels.iter().any(|label| label.contains("1.00 OK")),
-                "{labels:?}"
-            );
-            assert!(
-                labels.iter().any(|label| label.contains("検定不能")),
                 "{labels:?}"
             );
         }

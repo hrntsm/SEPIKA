@@ -15,8 +15,12 @@ fn check_column(
     at: Vec<(f64, [f64; 6])>,
     options: MemberDesignCheckOptions<'_>,
 ) -> Vec<(ElemId, f64, CheckOutcome)> {
+    let mut model = model.clone();
+    for direction in [sepika_core::dof::Dof::Ux, sepika_core::dof::Dof::Uy] {
+        model.nodes[1].restraint.set_fixed(direction);
+    }
     run_member_design_checks_from_saved_response(
-        model,
+        &model,
         &[(ElemId(0), MemberForces { at })],
         &[],
         &options,
@@ -119,6 +123,9 @@ fn long_term_center_with_axial_point_load_reports_only_the_larger_ratio() {
             (100_000.0, 400_000.0, "集中荷重の左側"),
         ] {
             let mut model = input::column_model(circle, 0.0);
+            for direction in [sepika_core::dof::Dof::Ux, sepika_core::dof::Dof::Uy] {
+                model.nodes[1].restraint.set_fixed(direction);
+            }
             model.load_cases[0].nodal = vec![NodalLoad::manual(
                 model.nodes[1].id,
                 [0.0, 0.0, tip_n, 0.0, 0.0, 0.0],
@@ -340,7 +347,7 @@ fn qd2_requires_one_gravity_response_at_the_same_section() {
     )
     .unwrap()
     .member_checks;
-    let center: Vec<_> = rows.iter().filter(|(_, pos, _)| *pos == 0.5).collect();
+    let center: Vec<_> = rows.iter().filter(|(_, pos, row)| *pos == 0.5 && !matches!(row, CheckOutcome::Skipped {reason} if reason.contains("細長さは別途照査"))).collect();
     assert!(
         matches!(center.as_slice(), [(_, _, CheckOutcome::Skipped { reason })]
         if reason.contains("重複") && reason.contains("一意")),
@@ -792,21 +799,8 @@ fn short_term_keeps_bending_failure_at_the_numeric_limit_during_a_partial_check(
                 component.ratio.is_finite() && component.ratio > 1.0,
                 "{component:?}"
             );
-            if circle {
-                assert_eq!(component.ratio, f64::MAX);
-                assert_eq!(
-                    component.detail.matches("検定比の下限").count(),
-                    1,
-                    "{component:?}"
-                );
-                assert!(
-                    component.detail.contains("表現可能な最大値"),
-                    "{component:?}"
-                );
-            } else {
-                assert!(component.ratio < f64::MAX, "{component:?}");
-                assert_eq!(component.detail.contains("検定比の下限"), local_my.is_nan());
-            }
+            assert!(component.ratio < f64::MAX, "{component:?}");
+            assert_eq!(component.detail.contains("検定比の下限"), local_my.is_nan());
         }
     }
 }

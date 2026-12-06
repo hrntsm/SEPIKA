@@ -327,9 +327,22 @@ fn 短期地震の重力再計算だけ失敗なら実面曲げと構造規定�
         .find(|record| record.elem == long_term_shear_input::COLUMN)
         .unwrap()
         .positions;
-    assert!(rows
+    let checked = rows
         .iter()
-        .all(|row| matches!(&row.outcome, CheckOutcome::Skipped { .. })));
+        .filter_map(|row| match &row.outcome {
+            CheckOutcome::Checked(result) => Some(result),
+            CheckOutcome::Skipped { .. } => None,
+        })
+        .collect::<Vec<_>>();
+    let [result] = checked.as_slice() else {
+        panic!("{rows:?}")
+    };
+    let [provision] = result.components.as_slice() else {
+        panic!("{rows:?}")
+    };
+    assert_eq!(provision.kind, CheckKind::Provision);
+    assert!(provision.ratio > 1.0);
+    assert!(rows.iter().any(|row| matches!(&row.outcome, CheckOutcome::Skipped { reason } if reason.contains("保存応答が一致せず"))), "{rows:?}");
 }
 
 #[test]
@@ -433,8 +446,9 @@ fn rc_column_long_term_shear_preserves_current_analysis_and_rechecks_old_ovika()
             .iter()
             .find(|record| record.elem == long_term_shear_input::COLUMN)
             .unwrap();
-        assert_eq!(column.positions.len(), 3);
-        for position in &column.positions {
+        let positions = column.positions.iter().filter(|position| !matches!(&position.outcome, CheckOutcome::Skipped { reason } if reason.contains("細長さは別途照査"))).collect::<Vec<_>>();
+        assert_eq!(positions.len(), 3);
+        for position in positions {
             assert!(
                 matches!(&position.outcome, CheckOutcome::Checked(result) if result.components.iter().any(|component| component.kind == CheckKind::Shear
                     && component.ratio < 1.0))
@@ -547,16 +561,14 @@ fn rc_column_long_term_shear_localizes_invalid_saved_section_position() {
         .iter()
         .find(|member| member.elem == long_term_shear_input::COLUMN)
         .unwrap();
-    assert_eq!(expected.positions.len(), 3);
+    let positions = expected.positions.iter().filter(|position| !matches!(&position.outcome, CheckOutcome::Skipped { reason } if reason.contains("細長さは別途照査"))).collect::<Vec<_>>();
+    assert_eq!(positions.len(), 3);
     assert!(
-        expected
-            .positions
-            .iter()
-            .all(|position| matches!(&position.outcome,
-                CheckOutcome::Checked(result) if result.components.iter().any(|component| {
-                    component.kind == CheckKind::Shear && component.ratio < 1.0
-                })
-            )),
+        positions.iter().all(|position| matches!(&position.outcome,
+            CheckOutcome::Checked(result) if result.components.iter().any(|component| {
+                component.kind == CheckKind::Shear && component.ratio < 1.0
+            })
+        )),
         "{expected:?}"
     );
     let expected = serde_json::to_value(&expected.positions).unwrap();
@@ -628,7 +640,7 @@ fn rc_column_long_term_shear_localizes_invalid_saved_section_position() {
 }
 
 #[test]
-fn rc_column_boundary_gui_saves_axial_and_shear_ng_with_unchecked_bending() {
+fn rc_column_boundary_gui_saves_biaxial_stress_and_shear_ng() {
     for circle in [false, true] {
         let mut app = App::default();
         let mut model = input::column_model(circle, 1.01 * reference::axial_limit_n(circle));
@@ -649,7 +661,10 @@ fn rc_column_boundary_gui_saves_axial_and_shear_ng_with_unchecked_bending() {
         let expected_forces = design.member_forces.clone();
         let expected = design.member_checks.clone();
         assert_eq!(expected.len(), 1);
-        assert_eq!(expected[0].positions.len(), 6);
+        assert_eq!(expected[0].positions.len(), 4);
+        assert!(expected[0].positions.iter().any(|position| {
+            position.xi == 0.5 && matches!(&position.outcome, CheckOutcome::Skipped { reason } if reason.contains("細長さは別途照査"))
+        }));
         for xi in [0.0, 0.5, 1.0] {
             let at_xi = || {
                 expected[0]
@@ -657,7 +672,6 @@ fn rc_column_boundary_gui_saves_axial_and_shear_ng_with_unchecked_bending() {
                     .iter()
                     .filter(|position| position.xi == xi)
             };
-            assert!(at_xi().any(|position| matches!(&position.outcome, CheckOutcome::Skipped { reason } if reason.contains("検定不能") && reason.contains("MA_y=0"))));
             let checked = at_xi()
                 .find_map(|position| match &position.outcome {
                     CheckOutcome::Checked(result) => Some(result),
@@ -667,8 +681,8 @@ fn rc_column_boundary_gui_saves_axial_and_shear_ng_with_unchecked_bending() {
             let [axial, shear] = checked.components.as_slice() else {
                 panic!("{checked:?}")
             };
-            assert_eq!(axial.kind, CheckKind::Axial);
-            assert!(axial.ratio > 1.0 && axial.detail.contains("NA="));
+            assert_eq!(axial.kind, CheckKind::AxialBending);
+            assert!(axial.ratio > 1.0 && axial.detail.contains("圧縮縁コンクリート"));
             assert_eq!(shear.kind, CheckKind::Shear);
             assert!(shear.ratio > 1.0);
         }
@@ -742,8 +756,12 @@ fn rc_column_tension_gui_preserves_ng_and_invalidates_previous_contract() {
         );
         let expected = app.current_design_results().unwrap().member_checks.clone();
         assert_eq!(expected.len(), 1);
-        assert_eq!(expected[0].positions.len(), 3);
+        assert_eq!(expected[0].positions.len(), 4);
         for position in &expected[0].positions {
+            if matches!(&position.outcome, CheckOutcome::Skipped { reason } if reason.contains("細長さは別途照査"))
+            {
+                continue;
+            }
             let CheckOutcome::Checked(result) = &position.outcome else {
                 panic!("{position:?}")
             };

@@ -1,0 +1,447 @@
+use super::beam::{beam_supports_slab, frame_end_positions};
+use crate::design_position::{is_near_design_position, same_qd1_station};
+use sepika_core::adjacency::NodeAdjacency;
+use sepika_core::dof::Dof;
+use sepika_core::geom::vec3::{dist, dot, local_frame_axes, sub};
+use sepika_core::ids::SlabId;
+use sepika_core::model::{
+    ElementData, ElementKind, EndCondition, FrameSectionUse, Material, Model, PlateAssignment,
+    SupportMemberId,
+};
+use sepika_core::section_shape::SectionShape;
+use sepika_element::frame::beam::{i_end_torsion_release, rc_beam_slab_strips_at, RcBeamSlabStrip};
+
+const POSITION_TOL: f64 = 32.0 * f64::EPSILON;
+const DISTANCE_TOL_MM: f64 = 1e-6;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct BeamFlange {
+    pub extra_width_mm: f64,
+    pub thickness_mm: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SlabBending {
+    Absent,
+    Present(BeamFlange),
+    Unverified,
+    Incomplete(&'static str),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct BeamBendingStation {
+    pub seismic: Option<bool>,
+    pub slab: SlabBending,
+}
+
+/// 指定断面ごとの床板圧縮域と、短期地震時の梁端の適用条件。
+pub struct RcBeamBending {
+    stations: [(f64, BeamBendingStation); 3],
+}
+
+impl RcBeamBending {
+    pub(crate) fn section_at(&self, position: f64) -> Option<BeamBendingStation> {
+        if let Some((_, station)) = self
+            .stations
+            .iter()
+            .find(|(xi, _)| same_qd1_station(*xi, position))
+        {
+            return Some(*station);
+        }
+        let mut matches = self
+            .stations
+            .iter()
+            .filter(|(xi, _)| is_near_design_position(position, &[*xi]));
+        let (_, station) = matches.next()?;
+        matches.next().is_none().then_some(*station)
+    }
+}
+
+fn contains_position(span: [f64; 2], position: f64) -> bool {
+    position >= span[0].min(span[1]) - POSITION_TOL
+        && position <= span[0].max(span[1]) + POSITION_TOL
+}
+
+fn slab_top_mm(model: &Model, id: SlabId) -> Option<f64> {
+    let slab = model.slab(id)?;
+    let reference = slab.reference_story?;
+    let story = model.stories.iter().find(|story| story.id == reference)?;
+    Some(story.fl_mm()? + slab.vertical_eccentricity_mm?)
+}
+
+#[derive(Clone, Copy)]
+enum Support {
+    Rigid,
+    Pin,
+    Free,
+}
+
+#[derive(Clone, Copy)]
+enum WidthSpan {
+    Continuous(f64),
+    SimpleEquivalent(f64),
+}
+
+impl WidthSpan {
+    fn side_width_mm(self, clear_width_mm: f64) -> f64 {
+        match self {
+            Self::Continuous(length_mm) => {
+                let ratio = clear_width_mm / length_mm;
+                if ratio < 0.5 {
+                    (0.5 - 0.6 * ratio) * clear_width_mm
+                } else {
+                    0.1 * length_mm
+                }
+            }
+            Self::SimpleEquivalent(length_mm) => {
+                let ratio = clear_width_mm / length_mm;
+                if ratio < 1.0 {
+                    (0.5 - 0.3 * ratio) * clear_width_mm
+                } else {
+                    0.2 * length_mm
+                }
+            }
+        }
+    }
+}
+
+fn width_span(model: &Model, adjacency: &NodeAdjacency, elem: &ElementData) -> Option<WidthSpan> {
+    let [i, j] = frame_end_positions(model, elem)?;
+    let [_, _, ez] = local_frame_axes(i, j, elem.local_axis.ref_vector).ok()?;
+    let span_mm = dist(i, j);
+    let support = |side: usize| {
+        let node = model.node(*elem.nodes.get(side)?)?;
+        let mut connected = adjacency
+            .elements_at(model, node.id)
+            .filter(|other| other.id != elem.id)
+            .peekable();
+        let has_frame = connected.peek().is_some();
+        let mut frame_support = false;
+        let mut frame_rigid = false;
+        let mut unknown_connection = false;
+        for other in connected {
+            let Some(section) = model.element_section(other) else {
+                unknown_connection = true;
+                continue;
+            };
+            if !matches!(
+                section.frame_use,
+                Some(FrameSectionUse::Column | FrameSectionUse::Girder)
+            ) {
+                unknown_connection = true;
+                continue;
+            }
+            let Some([start, end]) = frame_end_positions(model, other) else {
+                unknown_connection = true;
+                continue;
+            };
+            let axis = sub(end, start);
+            let length = dist(start, end);
+            let at = usize::from(other.nodes[0] != node.id);
+            let carries_vertical = if section.frame_use == Some(FrameSectionUse::Column) {
+                axis[2].abs() > DISTANCE_TOL_MM
+            } else {
+                true
+            };
+            frame_support |= carries_vertical;
+            if carries_vertical && dot(axis, ez).abs() < (1.0 - POSITION_TOL) * length {
+                frame_rigid |= other.end_cond[at] == EndCondition::Fixed;
+                unknown_connection |= matches!(other.end_cond[at], EndCondition::SemiRigid { .. });
+            } else if section.frame_use == Some(FrameSectionUse::Girder) {
+                unknown_connection |= !i_end_torsion_release(other, model);
+            }
+        }
+        let fixed_vertical = node.restraint.is_fixed(Dof::Uz);
+        let rotations = ez
+            .into_iter()
+            .zip([Dof::Rx, Dof::Ry, Dof::Rz])
+            .filter(|(component, _)| component.abs() > POSITION_TOL);
+        let fixed_rotation = rotations
+            .clone()
+            .all(|(_, dof)| node.restraint.is_fixed(dof));
+        let some_rotation_fixed = rotations
+            .clone()
+            .any(|(_, dof)| node.restraint.is_fixed(dof));
+        let spring = node.support_spring.is_some_and(|stiffness| {
+            stiffness[Dof::Uz as usize] != 0.0
+                || rotations
+                    .clone()
+                    .any(|(_, dof)| stiffness[dof as usize] != 0.0)
+        });
+        let other_support = || {
+            model.elements.iter().any(|other| {
+                other.id != elem.id
+                    && other.kind != ElementKind::Beam
+                    && other.nodes.contains(&node.id)
+            })
+        };
+        match elem.end_cond[side] {
+            EndCondition::Pinned if fixed_vertical || frame_support => Some(Support::Pin),
+            EndCondition::Fixed if (fixed_vertical && fixed_rotation) || frame_rigid => {
+                Some(Support::Rigid)
+            }
+            EndCondition::Fixed
+                if (fixed_vertical || frame_support)
+                    && !some_rotation_fixed
+                    && !spring
+                    && !unknown_connection
+                    && !other_support() =>
+            {
+                Some(Support::Pin)
+            }
+            EndCondition::Fixed | EndCondition::Pinned
+                if !fixed_vertical
+                    && !some_rotation_fixed
+                    && !spring
+                    && !has_frame
+                    && !other_support() =>
+            {
+                Some(Support::Free)
+            }
+            _ => None,
+        }
+    };
+    match [support(0)?, support(1)?] {
+        [Support::Rigid, Support::Rigid] => Some(WidthSpan::Continuous(span_mm)),
+        [Support::Pin, Support::Pin] => Some(WidthSpan::SimpleEquivalent(span_mm)),
+        [Support::Pin, Support::Rigid] | [Support::Rigid, Support::Pin] => {
+            Some(WidthSpan::SimpleEquivalent(0.7 * span_mm))
+        }
+        [Support::Free, Support::Rigid] | [Support::Rigid, Support::Free] => {
+            Some(WidthSpan::SimpleEquivalent(2.0 * span_mm))
+        }
+        _ => None,
+    }
+}
+
+fn strip_flange(
+    model: &Model,
+    beam: &Material,
+    strip: &RcBeamSlabStrip,
+    span: WidthSpan,
+) -> Result<BeamFlange, &'static str> {
+    let slab = model
+        .slab(strip.slab)
+        .and_then(|slab| model.slab_plate_material(slab))
+        .ok_or("T形梁を構成する床板のコンクリート材料を確認できません")?;
+    if !slab.is_standard_concrete() || !beam.is_standard_concrete() || slab.fc != beam.fc {
+        return Err("T形梁の梁本体と床板で普通コンクリートの設計基準強度が一致しません");
+    }
+    let opposite_placement = strip
+        .opposing_girder
+        .and_then(|id| model.element(id))
+        .and_then(|opposite| {
+            let section = model.element_section(opposite)?;
+            let Some(SectionShape::RcBeamRect { d, .. }) = section.shape else {
+                return None;
+            };
+            if section.frame_use != Some(FrameSectionUse::Girder)
+                || !model
+                    .element_material(opposite)
+                    .is_some_and(Material::is_standard_concrete)
+            {
+                return None;
+            }
+            let placement = model
+                .calculation_beam_placement(SupportMemberId::Primary(opposite.id))
+                .ok()?;
+            Some((placement, d))
+        });
+    let Some((opposite, depth_mm)) = opposite_placement else {
+        return Err("T形梁の対向梁側面またはスラブ自由縁までの幅を確定できません");
+    };
+    if strip.clear_width_mm <= 0.0 {
+        return Err("T形梁の対向梁までの内法距離を確定できません");
+    }
+    let slab_top_mm =
+        slab_top_mm(model, strip.slab).ok_or("T形梁を構成する床板の天端を確認できません")?;
+    if opposite.axes[1][2] < 1.0 - POSITION_TOL
+        || opposite
+            .actual_ends
+            .iter()
+            .any(|end| (end[2] + depth_mm / 2.0 - slab_top_mm).abs() > DISTANCE_TOL_MM)
+    {
+        return Err("T形梁の対向梁と床板の天端が一致せず、一体性を確認できません");
+    }
+    Ok(BeamFlange {
+        extra_width_mm: span.side_width_mm(strip.clear_width_mm),
+        thickness_mm: strip.thickness_mm,
+    })
+}
+
+fn resolve_flange(
+    model: &Model,
+    material: &Material,
+    strips: &[Vec<RcBeamSlabStrip>; 2],
+    span: WidthSpan,
+    position: f64,
+) -> Result<SlabBending, &'static str> {
+    let on_side = |from_i: bool| -> Result<[Option<BeamFlange>; 2], &'static str> {
+        let mut flanges = [None; 2];
+        for (strips, flange) in strips.iter().zip(&mut flanges) {
+            for strip in strips {
+                let [lo, hi] = strip.span;
+                let included = if from_i {
+                    lo + POSITION_TOL < position && position <= hi + POSITION_TOL
+                } else {
+                    lo - POSITION_TOL <= position && position < hi - POSITION_TOL
+                };
+                if included {
+                    if flange.is_some() {
+                        return Err("T形梁の断面で同じ側の床板が重複しています");
+                    }
+                    *flange = Some(strip_flange(model, material, strip, span)?);
+                }
+            }
+        }
+        Ok(flanges)
+    };
+    let flanges = if position <= POSITION_TOL {
+        on_side(false)?
+    } else if 1.0 - position <= POSITION_TOL {
+        on_side(true)?
+    } else {
+        let before = on_side(true)?;
+        let after = on_side(false)?;
+        let same_side =
+            |(before, after): (Option<BeamFlange>, Option<BeamFlange>)| match (before, after) {
+                (None, None) => true,
+                (Some(a), Some(b)) => {
+                    (a.extra_width_mm - b.extra_width_mm).abs() <= DISTANCE_TOL_MM
+                        && (a.thickness_mm - b.thickness_mm).abs() <= DISTANCE_TOL_MM
+                }
+                _ => false,
+            };
+        if !before.into_iter().zip(after).all(same_side) {
+            return Err("T形梁の指定断面の前後で床板が異なり、切断側を特定できません");
+        }
+        before
+    };
+    match flanges {
+        [None, None] => Err("T形梁の断面に対応する床板の実寸法を求められません"),
+        [Some(flange), None] | [None, Some(flange)] => Ok(SlabBending::Present(flange)),
+        [Some(left), Some(right)] => {
+            if (left.thickness_mm - right.thickness_mm).abs() > DISTANCE_TOL_MM {
+                return Err("T形梁の断面で床板の実厚が一致しません");
+            }
+            Ok(SlabBending::Present(BeamFlange {
+                thickness_mm: left.thickness_mm,
+                extra_width_mm: left.extra_width_mm + right.extra_width_mm,
+            }))
+        }
+    }
+}
+
+pub(crate) fn resolve(
+    model: &Model,
+    adjacency: &NodeAdjacency,
+    elem: &ElementData,
+    section: (&SectionShape, &Material),
+    ends: [f64; 2],
+    seismic: Option<bool>,
+) -> Option<RcBeamBending> {
+    let (SectionShape::RcBeamRect { b, d, .. }, beam_material) = section else {
+        return None;
+    };
+    let support = SupportMemberId::Primary(elem.id);
+    let assignments: Vec<_> = model
+        .floor_assignment_regions
+        .regions
+        .iter()
+        .flat_map(|region| {
+            region
+                .boundary
+                .iter()
+                .filter(|edge| edge.support == support)
+                .map(|edge| (edge.span, region.assignment))
+        })
+        .collect();
+    let legacy_slab_reference = model.floor_regions.iter().any(|region| {
+        !region.slab_ids.is_empty() && elem.nodes.iter().all(|node| region.boundary.contains(node))
+    });
+    if assignments.is_empty() && !legacy_slab_reference && !beam_supports_slab(model, elem) {
+        return None;
+    }
+    let attachment_top_mm = model
+        .calculation_beam_placement(support)
+        .ok()
+        .filter(|p| {
+            p.axes[1][2] > 1.0 - POSITION_TOL
+                && (p.actual_ends[0][2] - p.actual_ends[1][2]).abs() <= DISTANCE_TOL_MM
+        })
+        .map(|p| p.actual_ends[0][2] + d / 2.0);
+    let span = width_span(model, adjacency, elem);
+    let at = |position| {
+        let mut attached = false;
+        for &(range, assignment) in &assignments {
+            if assignment != PlateAssignment::NoPlate && range.iter().any(|xi| !xi.is_finite()) {
+                return SlabBending::Unverified;
+            }
+            if !contains_position(range, position) {
+                continue;
+            }
+            if assignment != PlateAssignment::NoPlate
+                && range.iter().any(|xi| !(0.0..=1.0).contains(xi))
+            {
+                return SlabBending::Unverified;
+            }
+            match assignment {
+                PlateAssignment::NoPlate => continue,
+                PlateAssignment::Unset => return SlabBending::Unverified,
+                PlateAssignment::Plate(id) => {
+                    let matches_top = attachment_top_mm.zip(slab_top_mm(model, id)).is_some_and(
+                        |(beam_top_mm, slab_top_mm)| {
+                            (beam_top_mm - slab_top_mm).abs() <= DISTANCE_TOL_MM
+                        },
+                    );
+                    if !matches_top {
+                        return SlabBending::Unverified;
+                    }
+                    attached = true;
+                }
+            }
+        }
+        if !attached {
+            return if assignments.is_empty() {
+                SlabBending::Unverified
+            } else {
+                SlabBending::Absent
+            };
+        }
+        let Ok(strips) = rc_beam_slab_strips_at(model, elem, *b, *d, position) else {
+            return SlabBending::Incomplete(
+                "T形梁を構成する床板の取付区間・実厚・幅を確定できません",
+            );
+        };
+        let Some(span) = span else {
+            return SlabBending::Incomplete("T形梁の有効幅を定める支持条件を確認できません");
+        };
+        resolve_flange(model, beam_material, &strips, span, position)
+            .unwrap_or_else(SlabBending::Incomplete)
+    };
+    Some(RcBeamBending {
+        stations: [
+            (
+                ends[0],
+                BeamBendingStation {
+                    seismic,
+                    slab: at(ends[0]),
+                },
+            ),
+            (
+                ends[1],
+                BeamBendingStation {
+                    seismic,
+                    slab: at(ends[1]),
+                },
+            ),
+            (
+                0.5,
+                BeamBendingStation {
+                    seismic: Some(false),
+                    slab: at(0.5),
+                },
+            ),
+        ],
+    })
+}

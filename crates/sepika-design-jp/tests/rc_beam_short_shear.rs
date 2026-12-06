@@ -285,6 +285,10 @@ fn each_seismic_state_keeps_its_direction_and_adopts_qd_at_the_design_section() 
                     .member_checks
                     .into_iter()
                     .filter(|(id, _, _)| *id == BEAM)
+                    .filter(|(_, _, outcome)| {
+                        !matches!(outcome, CheckOutcome::Skipped { reason }
+                            if reason.starts_with("RC梁の構造規定は一部未判定です"))
+                    })
                     .collect::<Vec<_>>()
             };
             let checks = beam(report);
@@ -478,6 +482,7 @@ fn an_unverified_slab_holds_qd1_dependent_bond_and_preserves_independent_checks(
     };
     let gravity = rows(0.0, 0.0);
     let selected = rows(200_000.0, 1e9);
+    let selected_terms = [(DEAD, 1.0), (EX, 1.0)];
     let check = |qd_method, bond_method| {
         run_member_design_checks_from_saved_response(
             &model,
@@ -490,7 +495,9 @@ fn an_unverified_slab_holds_qd1_dependent_bond_and_preserves_independent_checks(
                 qd_method,
                 long_member_forces: Some(&gravity),
                 gravity_load_terms: Some(&[(DEAD, 1.0)]),
-                steel_beam_span_load_terms: Some(&[(DEAD, 1.0), (EX, 1.0)]),
+                load_terms: Some(&selected_terms),
+                steel_beam_span_load_terms: Some(&selected_terms),
+                saved_steel_beam_load_terms: Some(&selected_terms),
                 ..Default::default()
             },
         )

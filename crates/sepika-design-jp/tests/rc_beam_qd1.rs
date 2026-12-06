@@ -51,7 +51,13 @@ fn check(
     .member_checks
     .into_iter()
     .filter(|(id, _, _)| *id == response[0].0)
+    .filter(|(_, _, outcome)| examines_design_section(outcome))
     .collect()
+}
+
+fn examines_design_section(outcome: &CheckOutcome) -> bool {
+    !matches!(outcome, CheckOutcome::Skipped { reason }
+        if reason.starts_with("RC梁の構造規定は一部未判定です"))
 }
 
 fn assert_shear_n(outcome: &CheckOutcome, expected_n: f64) {
@@ -492,8 +498,13 @@ fn damage_control_beam_uses_signed_combined_shear_without_qd_selection() {
                     },
                 )
                 .unwrap();
-                assert_eq!(report.member_checks.len(), 1);
-                assert_shear_n(&report.member_checks[0].2, expected_n);
+                let checks: Vec<_> = report
+                    .member_checks
+                    .iter()
+                    .filter(|(_, _, outcome)| examines_design_section(outcome))
+                    .collect();
+                assert_eq!(checks.len(), 1);
+                assert_shear_n(&checks[0].2, expected_n);
             }
         }
     }
@@ -520,7 +531,7 @@ fn only_confirmed_empty_layout_avoids_a_slab_qd1_fallback_warning() {
     use sepika_core::section_shape::StandardRebar;
 
     let model = beam_with_recorded_continuous_slab_rebar();
-    let rows = [(0.5, [0., 60_000., 0., 0., 0., 10e6])];
+    let rows = [(0.5, [0., 60_000., 0., 0., 0., -10e6])];
     let owner = model
         .slabs
         .iter()
@@ -736,7 +747,7 @@ fn unequal_opposing_girders_do_not_select_a_flange_width_from_boundary_order() {
         [new, original]
     };
     region.boundary.splice(pos..=pos, pair);
-    let forces = [(0.5, [0., 60_000., 0., 0., 0., 10e6])];
+    let forces = [(0.5, [0., 60_000., 0., 0., 0., -10e6])];
     let region_index = model
         .floor_assignment_regions
         .regions
@@ -784,7 +795,7 @@ fn supports_outside_the_actual_floor_boundary_cannot_confirm_flange_or_anchorage
             .unwrap()
             .id
     });
-    let forces = [(0.5, [0., 60_000., 0., 0., 0., 10e6])];
+    let forces = [(0.5, [0., 60_000., 0., 0., 0., -10e6])];
     for id in support_ids {
         for kind in 0..6 {
             let mut changed = model.clone();

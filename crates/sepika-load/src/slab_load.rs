@@ -4,7 +4,7 @@ use crate::floor::{self, BeamLoad, LoadShape, LoadTarget};
 use crate::secondary::{beam_span_position, resolve_nodal_to_primary, SPAN_TOL_MM};
 use sepika_core::ids::{ElemId, NodeId};
 use sepika_core::model::{ElementKind, MemberLoad, MemberLoadKind, Model, NodalLoad, Slab};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// 節点対 (min,max) → 実 `Beam`（2 節点）要素の `ElemId` を引く索引。
 pub fn beam_elem_map(model: &Model) -> HashMap<(NodeId, NodeId), ElemId> {
@@ -66,6 +66,31 @@ pub fn slab_beam_loads_with(
         .validate_resolved_reactions()
         .map_err(crate::floor::FloorDistributionError::Support)?;
     Ok(transfer_loads(model, transfer, beam_map))
+}
+
+/// 床板荷重を直接または二次部材経由で受ける主架構の実部材を返す。支持部材が不明な非零反力があればエラー。
+pub fn floor_load_receiving_members(model: &Model) -> Result<HashSet<ElemId>, String> {
+    let transfer =
+        crate::cascade::solve(model, |_| 1.0, false).map_err(|reason| reason.to_string())?;
+    transfer.validate_resolved_reactions()?;
+    if !transfer.invalid_end_shares.is_empty() || !transfer.cyclic.is_empty() {
+        return Err(
+            "二次部材の端部負担率または支持関係から床板荷重の伝達先を確認できません".into(),
+        );
+    }
+    let mut members = transfer
+        .nodal_reaction_supports()
+        .collect::<Result<HashSet<_>, _>>()?;
+    let loads = transfer_loads(model, transfer, &beam_elem_map(model));
+    if loads
+        .iter()
+        .any(|load| matches!(load.target, LoadTarget::Span { .. }) && load.elem == ElemId(u32::MAX))
+    {
+        return Err("床板の分配荷重に対応する主架構の部材を確認できません".into());
+    }
+    let (_, member_loads) = slab_load_case_content(model, &loads);
+    members.extend(member_loads.into_iter().map(|load| load.elem));
+    Ok(members)
 }
 
 fn transfer_loads(

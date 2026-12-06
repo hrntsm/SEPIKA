@@ -22,12 +22,14 @@ pub(crate) struct AxisProps {
     /// 検討方向のせい D [mm]。
     pub(crate) d_full: f64,
     /// 引張縁から引張筋重心までの距離 dt [mm]。
+    #[cfg(test)]
     pub(crate) dt: f64,
     /// 有効せい d = D - dt [mm]。
     pub(crate) d: f64,
     /// 引張鉄筋断面積 at [mm²]（片側）。
     pub(crate) at: f64,
     /// 圧縮側主筋の断面積 ac [mm²]。
+    #[cfg(test)]
     pub(crate) ac: f64,
     /// 応力中心間距離 j = 7d/8 [mm]。
     pub(crate) j: f64,
@@ -49,9 +51,11 @@ pub(crate) fn axis_props_from_shape(
     Some(AxisProps {
         b: p.b_dir,
         d_full: p.d_dir,
+        #[cfg(test)]
         dt: p.dt,
         d: p.d_eff,
         at: p.at,
+        #[cfg(test)]
         ac: p.ac,
         j: 7.0 * p.d_eff / 8.0,
         pw: p.pw,

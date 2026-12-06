@@ -723,7 +723,7 @@ fn test_rc_beam_rect_bending_depends_on_tension_side() {
 
 /// 新型 `RcColumnCircle` の柱検定は円形断面の曲げ耐力（N-M 相関）を用いる。
 #[test]
-fn test_rc_circle_beam_bending_matches_circle_axis_props() {
+fn circular_column_stress_ratio_scales_with_moment() {
     let shape = SectionShape::RcColumnCircle {
         d: 600.0,
         rebar: RcCircleColumnRebar {
@@ -737,7 +737,7 @@ fn test_rc_circle_beam_bending_matches_circle_axis_props() {
             },
         },
     };
-    let sec = make_section(shape.clone());
+    let sec = make_section(shape);
     let mat = make_material(24.0, "SD345");
     let ctx = ctx_column(LoadTerm::Short);
     let forces_at = |mz: f64| MemberForcesAt {
@@ -764,8 +764,8 @@ fn test_rc_circle_beam_bending_matches_circle_axis_props() {
     let r40 = axial_bending(40_000_000.0);
     assert!(r20 > 0.0 && r20.is_finite(), "r20={r20}");
     assert!(
-        (r40 / r20 - 4.0).abs() < 1e-9,
-        "2乗則のはず: r20={r20}, r40={r40}"
+        (r40 / r20 - 2.0).abs() < 1e-9,
+        "曲げが2倍なら応力度比も2倍: r20={r20}, r40={r40}"
     );
 }
 
@@ -984,6 +984,8 @@ mod rc_gravity_contract_tests {
 
     #[test]
     fn public_runner_rc_requested_gravity_never_falls_back_to_ordinary_check() {
+        use sepika_core::section_shape::{RebarSize, SectionShape, StandardRebar};
+
         let mut model = Model {
             nodes: [0.0, 6000.0]
                 .into_iter()
@@ -1003,9 +1005,13 @@ mod rc_gravity_contract_tests {
             ],
             ..Default::default()
         };
-        let mut section = make_section(rc_beam_shape(
-            300.0, 600.0, 4, 19.0, 1, 40.0, 10.0, 100.0, 2,
-        ));
+        let mut shape = rc_beam_shape(300.0, 600.0, 4, 19.0, 1, 40.0, 10.0, 100.0, 2);
+        let SectionShape::RcBeamRect { rebar, .. } = &mut shape else {
+            unreachable!();
+        };
+        rebar.main_dia = RebarSize::Standard(StandardRebar::D19);
+        rebar.stirrup.dia = RebarSize::Standard(StandardRebar::D10);
+        let mut section = make_section(shape);
         section.material = Some(MaterialId(0));
         section.rebar_material = Some(MaterialId(1));
         section.shear_rebar_material = Some(MaterialId(1));

@@ -68,10 +68,15 @@ fn analyze(model: &mut Model) -> StaticOnce {
 }
 
 fn check(model: &Model, solved: &StaticOnce) -> Vec<(f64, CheckOutcome)> {
-    check_report(model, solved)
+    column_section_checks(check_report(model, solved))
+}
+
+fn column_section_checks(report: MemberDesignCheckReport) -> Vec<(f64, CheckOutcome)> {
+    report
         .member_checks
         .into_iter()
         .filter(|(id, _, _)| *id == COLUMN)
+        .filter(|(_, _, row)| row.rc_column_slenderness_reason().is_none())
         .map(|(_, xi, outcome)| (xi, outcome))
         .collect()
 }
@@ -89,6 +94,23 @@ fn check_report(model: &Model, solved: &StaticOnce) -> MemberDesignCheckReport {
     .unwrap()
 }
 
+fn assert_column_supports_unconfirmed(report: &MemberDesignCheckReport, column: ElemId) {
+    let slenderness: Vec<_> = report
+        .member_checks
+        .iter()
+        .filter(|(id, _, _)| *id == column)
+        .filter_map(|(_, xi, row)| {
+            row.rc_column_slenderness_reason()
+                .map(|reason| (*xi, reason))
+        })
+        .collect();
+    assert!(
+        matches!(&slenderness[..], [(0.5, reason)]
+            if reason.contains("主要支点間距離を確認できません")),
+        "{slenderness:?}"
+    );
+}
+
 fn shear(outcome: &CheckOutcome) -> &CheckComponent {
     let CheckOutcome::Checked(result) = outcome else {
         panic!("{outcome:?}");
@@ -97,6 +119,27 @@ fn shear(outcome: &CheckOutcome) -> &CheckComponent {
         .components
         .iter()
         .find(|c| c.kind == CheckKind::Shear)
+        .unwrap()
+}
+
+fn axial_bending_reference_ratio(result: &sepika_design_jp::CheckResult) -> f64 {
+    if let Some(component) = result
+        .components
+        .iter()
+        .find(|part| part.kind == CheckKind::AxialBending)
+    {
+        return component.ratio;
+    }
+    result
+        .detail
+        .split_once("細長さ照査前の検定比の下限 ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .trim_end_matches('。')
+        .parse()
         .unwrap()
 }
 
@@ -170,9 +213,16 @@ fn 回転大梁の実面の符号付き断面力を長期と短期の検定に�
                 )
                 .unwrap();
                 let station = section_mm / LENGTH_MM;
+                assert_column_supports_unconfirmed(&check, COLUMN);
+                let demand = format!(
+                    "N={:.1} N（圧縮正）、My={:.1} N·mm、Mz={:.1} N·mm",
+                    -expected[0], expected[4], expected[5],
+                );
                 assert!(check.member_checks.iter().any(|(id, xi, outcome)| *id == COLUMN && *xi == station
                     && matches!(outcome, CheckOutcome::Checked(result)
-                        if result.components.iter().any(|part| part.kind == CheckKind::AxialBending))),
+                        if result.detail.contains(&demand)
+                            || result.components.iter().any(|part| part.kind == CheckKind::AxialBending
+                                && part.detail.contains(&demand)))),
                     "{check:?}");
                 assert!(
                     section_mm == 300.0
@@ -187,7 +237,7 @@ fn 回転大梁の実面の符号付き断面力を長期と短期の検定に�
 }
 
 #[test]
-fn 回転大梁の実面で軸力ゼロの長期曲げ適否が変わる() {
+fn 回転大梁の実面で軸力ゼロの長期曲げ不適合が確定する条件が変わる() {
     for (axis, station, is_ng) in [([0.0, 0.0, 1.0], 0.1, false), (Y, 0.05, true)] {
         let mut model = model(false, false);
         model.elements[1].local_axis.ref_vector = axis;
@@ -197,20 +247,27 @@ fn 回転大梁の実面で軸力ゼロの長期曲げ適否が変わる() {
             [36_100.0, 0.0, 8472.9456, 0.0, 0.0, 0.0],
         )];
         let response = analyze(&mut model);
-        let rows = check(&model, &response);
+        let report = check_report(&model, &response);
+        assert_column_supports_unconfirmed(&report, COLUMN);
+        let rows = column_section_checks(report);
         let outcome = &rows.iter().find(|(xi, _)| *xi == station).unwrap().1;
         let CheckOutcome::Checked(result) = outcome else {
             panic!("{rows:?}");
         };
-        let nm = result
-            .components
-            .iter()
-            .find(|part| part.kind == CheckKind::AxialBending)
-            .unwrap();
+        let nm = axial_bending_reference_ratio(result);
         // 三角形コンクリート圧縮域と主筋合力の釣合いから、N=0の強軸許容曲げは約100.20 kN·m。
         let demand_knm = if is_ng { 102.885 } else { 97.470 };
-        assert_close(nm.ratio, demand_knm / 100.20, 0.002);
-        assert_eq!(nm.ratio > 1.0, is_ng, "{rows:?}");
+        assert_close(nm, demand_knm / 100.20, 0.002);
+        assert_eq!(nm > 1.0, is_ng, "{rows:?}");
+        assert_eq!(
+            result
+                .components
+                .iter()
+                .find(|part| part.kind == CheckKind::AxialBending)
+                .map(|part| part.ratio > 1.0),
+            is_ng.then_some(true),
+            "{rows:?}",
+        );
     }
 }
 
@@ -1093,11 +1150,13 @@ fn 中央を越える柱脚面を切り詰めず構造規定の不適合を保�
         false,
     );
     let response = analyze(&mut model);
-    let rows = check(&model, &response);
+    let report = check_report(&model, &response);
+    assert_column_supports_unconfirmed(&report, COLUMN);
+    let rows = column_section_checks(report);
     assert!(
         rows.iter().any(|(xi, outcome)| *xi == 1600.0 / LENGTH_MM
             && matches!(outcome, CheckOutcome::Checked(result)
-            if result.components.iter().any(|part| part.kind == CheckKind::AxialBending))),
+            if result.detail.contains("圧縮縁コンクリート"))),
         "{rows:?}"
     );
     assert!(
@@ -1172,7 +1231,9 @@ fn 矩形と円形で柱脚と柱頭の小さい方の割増係数を採用す�
         assert_close(face(0.1)[1], -187_000.0, 1e-5);
         assert_close(face(1.0)[5], tip_moment, 1e-2);
         assert_close(face(1.0)[1], -25_000.0, 1e-5);
-        let rows = check(&model, &solved);
+        let report = check_report(&model, &solved);
+        assert_column_supports_unconfirmed(&report, COLUMN);
+        let rows = column_section_checks(report);
         assert_eq!(
             rows.iter().map(|(xi, _)| *xi).collect::<Vec<_>>(),
             [0.1, 0.5, 1.0]
@@ -1183,10 +1244,14 @@ fn 矩形と円形で柱脚と柱頭の小さい方の割増係数を採用す�
             };
             assert!(!result.ok(), "{outcome:?}");
             if tip_moment == -145_000_000.0 {
-                assert!(result
-                    .components
-                    .iter()
-                    .any(|c| c.kind == CheckKind::AxialBending && c.ratio < 1.0));
+                assert!(axial_bending_reference_ratio(result) < 1.0);
+                assert!(
+                    result
+                        .components
+                        .iter()
+                        .all(|part| part.kind != CheckKind::AxialBending),
+                    "{outcome:?}"
+                );
             }
             let component = shear(&outcome);
             assert_close(component.ratio, 187_000.0 / expected_qa_n, 1e-8);
@@ -1374,10 +1439,16 @@ fn 釣合いを満たす内力系列が重複しても他の柱の長期せん�
     }
     solved.member_forces.push(duplicate);
     let report = check_report(&model, &solved);
+    for column in [COLUMN, ElemId(2)] {
+        assert_column_supports_unconfirmed(&original, column);
+        assert_column_supports_unconfirmed(&report, column);
+    }
     let target: Vec<_> = report
         .member_checks
         .iter()
-        .filter(|(id, _, _)| *id == COLUMN)
+        .filter(|(id, _, outcome)| {
+            *id == COLUMN && outcome.rc_column_slenderness_reason().is_none()
+        })
         .collect();
     assert_eq!(target.len(), 3);
     assert!(
@@ -1387,23 +1458,28 @@ fn 釣合いを満たす内力系列が重複しても他の柱の長期せん�
         ),
         "{target:?}"
     );
-    let all_other_columns = |(id, _, _): &&(ElemId, f64, CheckOutcome)| *id == ElemId(2);
+    let other_column_sections = |(id, _, outcome): &&(ElemId, f64, CheckOutcome)| {
+        *id == ElemId(2) && outcome.rc_column_slenderness_reason().is_none()
+    };
     assert_eq!(
         original
             .member_checks
             .iter()
-            .filter(all_other_columns)
+            .filter(other_column_sections)
             .count(),
         3
     );
-    assert!(original.member_checks.iter().filter(all_other_columns).all(|(_, _, outcome)| {
+    assert!(original.member_checks.iter().filter(other_column_sections).all(|(_, _, outcome)| {
         matches!(outcome, CheckOutcome::Checked(result) if result.components.iter().any(|component| component.kind == CheckKind::Shear))
     }));
     assert!(report
         .member_checks
         .iter()
-        .filter(all_other_columns)
-        .eq(original.member_checks.iter().filter(all_other_columns)));
+        .filter(|(id, _, _)| *id == ElemId(2))
+        .eq(original
+            .member_checks
+            .iter()
+            .filter(|(id, _, _)| *id == ElemId(2))));
 }
 
 #[test]

@@ -17,9 +17,11 @@ pub use element::{BeamElement, MemberForces};
 pub use rigid_zone::{
     apply_auto_rigid_zones, auto_rigid_zones, recompute_auto_zones, RigidZoneRule,
 };
+pub use stiffness_factors::rc_girder_gross_inertia;
 pub use stiffness_factors::{
     is_elastic_wall_girder, stiffness_breakdown, StiffnessBreakdown, WALL_GIRDER_STIFF_FACTOR,
 };
+pub use stiffness_factors::{rc_beam_slab_strips_at, RcBeamSlabStrip};
 pub use wall_girder::{WallGirderBending, WallGirderMomentAxis};
 
 pub use torsion::{i_end_torsion_release, i_end_torsion_release_skip, TorsionReleaseSkip};

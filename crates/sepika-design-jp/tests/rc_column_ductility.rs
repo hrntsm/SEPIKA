@@ -115,7 +115,11 @@ fn standard_is_inclusive_for_rectangular_and_circular_gross_areas_at_all_station
         {
             assert_comparison(*actual, stress, exceeds);
         }
-        assert!(report.member_checks.iter().all(
+        let strengths: Vec<_> = report.member_checks.iter()
+            .filter(|(_, _, outcome)| !matches!(outcome, CheckOutcome::Skipped { reason } if reason.contains("細長さは別途照査")))
+            .collect();
+        assert_eq!(strengths.len(), 3);
+        assert!(strengths.iter().all(
             |(_, _, outcome)| matches!(outcome, CheckOutcome::Checked(result) if result.ok())
         ));
     }

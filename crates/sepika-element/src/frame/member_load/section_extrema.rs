@@ -83,9 +83,9 @@ impl LoadedFrameSection {
         Ok(())
     }
 
-    /// 実材軸i端からの距離と実材軸長 [mm] を使い、N・Qy・Qz [N] の区分多項式を返す。
-    /// 集中荷重点の左右の値は、それぞれの区間の端点に対応する。
-    fn section_force_profile_mm(
+    /// 実材軸i端からの距離と実材軸長 [mm] を使い、区間のN・Qy・Qz [N] と各区間始端の内側断面力 [N, N·mm] を返す。
+    /// 集中荷重点の左右の値はそれぞれの区間の端点に対応する。
+    pub fn section_force_profile_mm(
         &self,
         [lo, hi]: [f64; 2],
         length_mm: f64,

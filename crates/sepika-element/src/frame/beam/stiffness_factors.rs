@@ -40,13 +40,62 @@ fn flanged_inertia(b_mm: f64, d_mm: f64, sides: &[Option<SlabFlange>; 2]) -> Res
     Ok(inertia)
 }
 
+/// 一体打ちを仮定した床板の厚さ、材料、幅を確認したRC梁全断面の強軸断面二次モーメント [mm⁴]。
+pub fn rc_girder_gross_inertia(
+    model: &Model,
+    beam: &sepika_core::model::ElementData,
+    width_mm: f64,
+    depth_mm: f64,
+) -> Result<f64, String> {
+    let beam_material = model
+        .element_material(beam)
+        .ok_or("梁の材料を確認できません")?;
+    let [left, right] = rc_beam_slab_strips(model, beam, width_mm, depth_mm)?;
+    let confirmed_flange = |strips: Vec<RcBeamSlabStrip>| {
+        if let Some(first) = strips.first() {
+            for strip in &strips {
+                if strip.opposing_girder.is_none() {
+                    return Err(format!(
+                        "床板 {}: 対向大梁の幅を確認できません",
+                        strip.slab.0
+                    ));
+                }
+                if strip.thickness_mm != first.thickness_mm {
+                    return Err(
+                        "材途中で床板厚が変化するため、実際の厚さ分布で別途照査してください".into(),
+                    );
+                }
+                let slab = model
+                    .slab(strip.slab)
+                    .ok_or_else(|| format!("床板 {}: 参照先がありません", strip.slab.0))?;
+                let material = model.slab_plate_material(slab);
+                if !material.is_some_and(|material| {
+                    material.is_standard_concrete() && material.young == beam_material.young
+                }) {
+                    return Err(format!(
+                        "床板 {}: 梁と同じヤング係数の普通コンクリートであることを確認できません",
+                        strip.slab.0
+                    ));
+                }
+            }
+        }
+        average_slab_side(strips).map(|side| side.map(|side| side.flange))
+    };
+    flanged_inertia(
+        width_mm,
+        depth_mm,
+        &[confirmed_flange(left)?, confirmed_flange(right)?],
+    )
+}
+
 #[derive(Clone, Copy, Debug)]
-struct SlabStrip {
-    slab: sepika_core::ids::SlabId,
-    span: [f64; 2],
-    clear_width_mm: f64,
+pub struct RcBeamSlabStrip {
+    pub slab: sepika_core::ids::SlabId,
+    pub span: [f64; 2],
+    pub clear_width_mm: f64,
     flange_width_mm: f64,
-    thickness_mm: f64,
+    pub thickness_mm: f64,
+    pub opposing_girder: Option<sepika_core::ids::ElemId>,
 }
 
 #[derive(Debug)]
@@ -57,7 +106,7 @@ struct SlabSide {
 
 const SLAB_SPAN_TOL: f64 = 1e-12;
 
-fn average_slab_side(mut strips: Vec<SlabStrip>) -> Result<Option<SlabSide>, String> {
+fn average_slab_side(mut strips: Vec<RcBeamSlabStrip>) -> Result<Option<SlabSide>, String> {
     if strips.is_empty() {
         return Ok(None);
     }
@@ -110,18 +159,55 @@ fn average_slab_side(mut strips: Vec<SlabStrip>) -> Result<Option<SlabSide>, Str
     }))
 }
 
-fn rc_slab_sides(
+/// 梁の左右別に、確認した床板の取付区間と幅・実厚 [mm] を返す。
+/// 区間は梁実材軸全長比。対向大梁が特定できない帯の内法幅は剛性算定用の仮定値。
+pub fn rc_beam_slab_strips(
     model: &Model,
     data: &sepika_core::model::ElementData,
     b_mm: f64,
     d_mm: f64,
-) -> Result<[Option<SlabSide>; 2], String> {
+) -> Result<[Vec<RcBeamSlabStrip>; 2], String> {
+    rc_beam_slab_strips_in(model, data, b_mm, d_mm, None)
+}
+
+/// 梁実材軸全長比 `position` の断面に達する左右の床板帯を返す。
+/// 区間境界では両側の帯を返すため、断面の切断側は呼出側が選ぶ。
+pub fn rc_beam_slab_strips_at(
+    model: &Model,
+    data: &sepika_core::model::ElementData,
+    b_mm: f64,
+    d_mm: f64,
+    position: f64,
+) -> Result<[Vec<RcBeamSlabStrip>; 2], String> {
+    if !position.is_finite() || !(0.0..=1.0).contains(&position) {
+        return Err("床板の検定断面位置は0〜1の有限値が必要です".into());
+    }
+    rc_beam_slab_strips_in(model, data, b_mm, d_mm, Some(position))
+}
+
+fn rc_beam_slab_strips_in(
+    model: &Model,
+    data: &sepika_core::model::ElementData,
+    b_mm: f64,
+    d_mm: f64,
+    position: Option<f64>,
+) -> Result<[Vec<RcBeamSlabStrip>; 2], String> {
     use sepika_core::model::{PlateAssignment, SupportMemberId};
     let support = SupportMemberId::Primary(data.id);
+    let at_section = |span: [f64; 2]| {
+        position.is_none_or(|xi| {
+            let [lo, hi] = [span[0].min(span[1]), span[0].max(span[1])];
+            xi >= lo - SLAB_SPAN_TOL && xi <= hi + SLAB_SPAN_TOL
+        })
+    };
     let mut candidates = std::collections::HashSet::new();
     let mut no_plate_regions = Vec::new();
     for region in &model.floor_assignment_regions.regions {
-        if !region.boundary.iter().any(|edge| edge.support == support) {
+        if !region
+            .boundary
+            .iter()
+            .any(|edge| edge.support == support && at_section(edge.span))
+        {
             continue;
         }
         match region.assignment {
@@ -152,21 +238,23 @@ fn rc_slab_sides(
             .slab(id)
             .ok_or_else(|| format!("床板 {}: 参照先がありません", id.0))?;
     }
-    for region in &model.floor_regions {
-        if data.nodes.iter().all(|n| region.boundary.contains(n)) {
-            for &id in &region.slab_ids {
-                model
-                    .slab(id)
-                    .ok_or_else(|| format!("床板 {}: 参照先がありません", id.0))?;
-                if model.slab_assignment_region(id).is_none() {
-                    return Err(format!("床板 {}: 支持する割当領域がありません", id.0));
+    if position.is_none() {
+        for region in &model.floor_regions {
+            if data.nodes.iter().all(|n| region.boundary.contains(n)) {
+                for &id in &region.slab_ids {
+                    model
+                        .slab(id)
+                        .ok_or_else(|| format!("床板 {}: 参照先がありません", id.0))?;
+                    if model.slab_assignment_region(id).is_none() {
+                        return Err(format!("床板 {}: 支持する割当領域がありません", id.0));
+                    }
                 }
             }
         }
     }
-    let mut strips: [Vec<SlabStrip>; 2] = [Vec::new(), Vec::new()];
+    let mut strips = [Vec::new(), Vec::new()];
     if candidates.is_empty() {
-        return Ok([None, None]);
+        return Ok(strips);
     }
     let placement = model.calculation_beam_placement(support)?;
     let [p0, p1] = placement.actual_ends;
@@ -239,6 +327,7 @@ fn rc_slab_sides(
         }
 
         let mut far_width_mm = b_mm;
+        let mut opposing_girder = None;
         for edge in &floor.support_boundary {
             let SupportMemberId::Primary(eid) = edge.support else {
                 continue;
@@ -267,6 +356,13 @@ fn rc_slab_sides(
                     .element_section(e)
                     .ok_or("対向梁の断面がありません")?
                     .width;
+                // 割当領域の境界は節点軸で定まるため、面内偏心がある梁の実側面をこの幅では確認できない。
+                if e.end_offsets_mm
+                    .iter()
+                    .all(|&[x, y, _]| x == 0.0 && y == 0.0)
+                {
+                    opposing_girder = Some(eid);
+                }
                 break;
             }
         }
@@ -283,12 +379,13 @@ fn rc_slab_sides(
         } else {
             0.1 * length_mm
         };
-        strips[side].push(SlabStrip {
+        strips[side].push(RcBeamSlabStrip {
             slab: id,
             span,
             clear_width_mm: a_mm,
             flange_width_mm: ba_mm,
             thickness_mm: floor.thickness_mm,
+            opposing_girder,
         });
     }
     for region in no_plate_regions {
@@ -304,15 +401,40 @@ fn rc_slab_sides(
         let positive = points.iter().any(|&p| signed_dist(p) > tol);
         let negative = points.iter().any(|&p| signed_dist(p) < -tol);
         for (side, exists) in [positive, negative].into_iter().enumerate() {
-            if exists && !strips[side].is_empty() {
+            let overlap = |plate: &RcBeamSlabStrip| {
+                if position.is_none() {
+                    return true;
+                }
+                region.boundary.iter().any(|edge| {
+                    if edge.support != support || !at_section(edge.span) {
+                        return false;
+                    }
+                    let [lo, hi] = [
+                        edge.span[0].min(edge.span[1]),
+                        edge.span[0].max(edge.span[1]),
+                    ];
+                    hi.min(plate.span[1]) - lo.max(plate.span[0]) > SLAB_SPAN_TOL
+                })
+            };
+            if let (true, Some(strip)) = (exists, strips[side].iter().find(|plate| overlap(plate)))
+            {
                 return Err(format!(
                     "床板 {} と床板割当領域 {}: 同じ側で床板ありとNoPlateが混在しています",
-                    strips[side][0].slab.0, region.id.0
+                    strip.slab.0, region.id.0
                 ));
             }
         }
     }
-    let [left, right] = strips;
+    Ok(strips)
+}
+
+fn rc_slab_sides(
+    model: &Model,
+    data: &sepika_core::model::ElementData,
+    b_mm: f64,
+    d_mm: f64,
+) -> Result<[Option<SlabSide>; 2], String> {
+    let [left, right] = rc_beam_slab_strips(model, data, b_mm, d_mm)?;
     Ok([average_slab_side(left)?, average_slab_side(right)?])
 }
 
@@ -518,12 +640,13 @@ mod averaged_thickness_safety_tests {
 
     #[test]
     fn side_mean_uses_support_length_and_retains_every_slab_id() {
-        let strip = |id, span, t| SlabStrip {
+        let strip = |id, span, t| RcBeamSlabStrip {
             slab: SlabId(id),
             span,
             clear_width_mm: 1000.0,
             flange_width_mm: 440.0,
             thickness_mm: t,
+            opposing_girder: None,
         };
         let side = average_slab_side(vec![
             strip(1, [0.25, 1.0], 175.0),
@@ -555,12 +678,13 @@ mod averaged_thickness_safety_tests {
             let strips = cuts
                 .windows(2)
                 .enumerate()
-                .map(|(i, s)| SlabStrip {
+                .map(|(i, s)| RcBeamSlabStrip {
                     slab: SlabId(i as u32),
                     span: [s[0], s[1]],
                     clear_width_mm: 1000.0,
                     flange_width_mm: 440.0,
                     thickness_mm: if i == 0 { first_thickness_mm } else { 600.0 },
+                    opposing_girder: None,
                 })
                 .collect();
             let side = average_slab_side(strips).unwrap().unwrap();
