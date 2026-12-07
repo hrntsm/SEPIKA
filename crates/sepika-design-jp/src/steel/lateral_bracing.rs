@@ -57,10 +57,12 @@ fn class_coefficient(name: &str) -> Result<f64, String> {
 }
 
 fn count(length: f64, sec: &Section, mat: &Material) -> Result<(u32, f64), String> {
-    if let Some(reason) =
-        sepika_core::material_grade::steel_f_value_issue(&mat.name, super::plate_thickness(sec))
-    {
-        return Err(reason);
+    if sepika_core::material_grade::steel_grade_base(&mat.name).is_some() {
+        if let Some(reason) =
+            sepika_core::material_grade::steel_f_value_issue(&mat.name, super::plate_thickness(sec))
+        {
+            return Err(reason);
+        }
     }
     let coefficient = class_coefficient(&mat.name)?;
     if mat.category != MaterialCategory::Steel || sec.frame_use != Some(FrameSectionUse::Girder) {
@@ -100,19 +102,7 @@ fn count(length: f64, sec: &Section, mat: &Material) -> Result<(u32, f64), Strin
     }) {
         return Err("Hフィレット寸法が不正です".into());
     }
-    if let Some(fy) = mat.fy {
-        positive(fy, "入力fy")?;
-    }
-    if let Some(factor) = mat.strength_factor {
-        positive(factor, "強度割増係数")?;
-    }
-    let f = super::steel_f_value_prefix(
-        &mat.name.trim().to_ascii_uppercase(),
-        super::plate_thickness(sec),
-    )
-    .or(mat.fy)
-    .ok_or("基準強度が未確認です")?;
-    positive(f, "F")?;
+    crate::material_strength::section_steel_f(sec, Some(mat))?;
     let radius_sq = sec.iz / sec.area;
     positive(radius_sq, "Iz/A")?;
     let radius = radius_sq.sqrt();
@@ -362,8 +352,20 @@ mod tests {
             "FY235", "SS400XYZ", "SN490A", "SM400YA", "SM400YB", "BCP235", "BCR235", "TMCP325",
             "SM520", "SN400ABC",
         ] {
+            let mut candidate = section();
+            if name == "TMCP325" {
+                if let Some(SectionShape::SteelH {
+                    web_thick,
+                    flange_thick,
+                    ..
+                }) = &mut candidate.shape
+                {
+                    *web_thick = 50.0;
+                    *flange_thick = 50.0;
+                }
+            }
             assert!(
-                count(20000.0, &section(), &material(name))
+                count(20000.0, &candidate, &material(name))
                     .unwrap_err()
                     .contains("対象外"),
                 "{name}"
@@ -390,7 +392,7 @@ mod tests {
             }
             let mut mat = material("SS400");
             mat.fy = Some(value);
-            assert!(count(20000.0, &section(), &mat).is_err());
+            assert!(count(20000.0, &section(), &mat).is_ok());
             let mut sec = section();
             if let Some(SectionShape::SteelH { height, .. }) = &mut sec.shape {
                 *height = value;

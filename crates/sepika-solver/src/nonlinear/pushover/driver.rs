@@ -437,6 +437,7 @@ pub fn pushover_analysis_recording_signed(
         hinges: recorded.hinges,
         shear_yields: recorded.shear_yields,
         shear_diagnostics: recorded.shear_diagnostics,
+        steel_design_issue: sepika_core::material_grade::steel_holding_material_issue(model),
         mechanism,
         qu,
         member_response,

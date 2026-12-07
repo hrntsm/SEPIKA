@@ -33,7 +33,7 @@ fn check(
 ) -> CheckOutcome {
     let material = Material {
         id: MaterialId(0),
-        name: "直接鋼材".into(),
+        name: "SS400".into(),
         category: MaterialCategory::Steel,
         young: 205_000.0,
         poisson: 0.3,
@@ -154,6 +154,7 @@ fn statutory_slenderness_failure_takes_precedence_for_flat_bar_in_compression() 
 fn unverified_shape_does_not_get_a_shear_ratio_from_stiffness_areas() {
     let mut name_only = section(FLAT_BAR);
     name_only.shape = None;
+    name_only.thickness = Some(10.0);
     name_only.property_basis.as_y = PropertyBasis::Supplied;
     name_only.property_basis.as_z = PropertyBasis::Supplied;
     name_only.as_y = 4000.0;

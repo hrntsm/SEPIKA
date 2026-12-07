@@ -36,6 +36,10 @@ SRC造・CFT造に固有の検証は、[ADR 0183](../adr/0183-remove-src-cft.md)
 
 [片側壁と適用範囲の比較](壁上下梁の片側壁を含む一体断面_比較.md)に、突出部・屋上梁・基礎梁に一体断面を適用した場合の応力分担と、基礎支持条件による差を記録する。
 
+## RC梁の通し筋とカットオフ筋の平均付着（#2018）
+
+[原典・独立断面計算と保存応答の照合](RC梁の平均付着_Issue2018_照合記録.md)に、同じ断面でもカットオフによって適否が変わる条件と、自動検定の適用範囲を記録する。状態は🔶。
+
 ## RC梁の許容せん断と部材内極値（#2019）
 
 [短期せん断の照合記録](RC梁の許容せん断と部材内極値_Issue2019_照合記録.md)に、集中荷重・等分布荷重に対する指定断面の検定比と、安全確保の QD1・QD2 に対応する断面力を照合した結果を記録する。
@@ -848,6 +852,7 @@ docs deployはPRでは適用外のskipであり、公開サイトへのdeploy成
 | [鋼大梁の横補剛](鋼大梁の実材軸と小梁取付きによる横補剛_検証.md) | 非等間隔の補剛区間、指定断面の両側、小梁の採否 | 🔶（有限の検定と編集・保存の回帰。実際の補剛経路の耐力・剛性は設計者が確認） |
 | [RC柱QD2の符号付き合成](RC柱のQD2の符号付き合成_検証.md) | 同位置・切断側・方向の重力参照、正負ケースの検定需要 | 🔶（独立算術と回帰。実建物の妥当性は未確認） |
 | [RC壁の許容せん断と安全性](RC壁の許容せん断と安全性_検証.md) | 全せい、開口判定、短期損傷制御と安全性 | 🔶（原典・有限例の照合。共有側柱・未確定断面、曲げ降伏方式の照査は別途） |
+| [RC梁の平均付着](RC梁の平均付着_Issue2018_照合記録.md) | 通し筋とカットオフ筋の付着長さと検定比 | 🔶（原典、独立断面計算と保存応答の検定を照合。実配筋の妥当性確認は別途実施） |
 | [RC梁の許容せん断と部材内極値](RC梁の許容せん断と部材内極値_Issue2019_照合記録.md) | 短期せん断に用いる最大曲げ・せん断・有効せいと対応する荷重状態 | 🔶（原典、公開検定と独立釣合いを照合。厳密算定を採る判断は [ADR 0205](../adr/0205-rc-beam-short-term-shear-corresponding-actions.md)） |
 | [SRC梁の材端集中ばねの曲げ降伏点](SRC材端集中ばねの曲げ降伏_Issue1950_照合記録.md) | 41条の降伏・最大点、無軸力矩形梁の独立参照値、増分と時刻歴の材端応答 | 🔶（限定Verification。是正は[#1987](https://github.com/hrntsm/SEPIKA/issues/1987)、実験Validation未） |
 | [STKN490Wの標準材種と基準強度](鋼管材種STKN490W_Issue1618_確認記録.md) | 指定原典、実板厚40・41 mmのF、明示強度と未入力診断 | 🔶（通常鋼管・CFTの公開入口のVerification。個別認定・実験Validation未） |
@@ -912,7 +917,7 @@ docs deployはPRでは適用外のskipであり、公開サイトへのdeploy成
 | [RC部材力学モデル_Issue883_原典照合.md](RC部材力学モデル_Issue883_原典照合.md) | 梁Mu/Mc・柱Mu軸力三分岐・壁Qu/βs/Qcと適用条件 | 🔶（原画像・独立6probe成功。壁Qu上限是正#910、適用根拠#939〜#943・Validation未） |
 | [RC壁Qu適用条件_Issue943_調査記録.md](RC壁Qu適用条件_Issue943_調査記録.md) | 壁Quの0.4Fc・側柱有無・端部筋・引張域、公開APIと製品入口の区別 | 🔶（限定原典照合・独立算術。公開APIの無側柱・片側柱拒否は[#969](RC壁公開耐力の適用外拒否_Issue969_確認記録.md)で是正済み、全適用域・Validation未） |
 | [鉄骨耐震ルート_Issue880_原典照合.md](鉄骨耐震ルート_Issue880_原典照合.md) | ルート適用資格・Qun積と等号・一次筋かいβの応力割増し | 🔶（積と境界の有限Verification。ルート2自動適用なし・Validation未） |
-| [割増し・伝達と公開入口の確認](鉄骨ルート2筋かい応力_Issue952_照合記録.md) | S造ルート2の一次地震時β・応力割増し・周辺部材への伝達と現行の制限 | 🔶（原画像照合と共通検定の合否反転をVerification。自動適用・実建物Validationなし） |
+| [割増し・伝達と公開入口の確認](鉄骨ルート2筋かい応力_Issue952_照合記録.md) | S造ルート2の一次地震時β・応力割増しと下階柱への伝達 | 🔶（原画像と二層架構の数値を照合。適用資格と実建物Validationは未確認） |
 | [RC耐震ルート_Issue882_原典照合.md](RC耐震ルート_Issue882_原典照合.md) | RCルート適用範囲・連層壁・ピロティ・側柱適格境界 | 🔶（原画像・公開入口の限定Verification。適用条件是正・全性能・Validationは残る） |
 | [鉄骨材料と許容応力度_Issue879_原典照合.md](鉄骨材料と許容応力度_Issue879_原典照合.md) | 原典指定範囲・F/厚さ境界・ft/fs・fc/Λ・細長比上限 | 🔶（限定原典照合と入口Verification。圧縮式の危険側疑い・上限修正・別原典とValidationは残る） |
 | [S造合成梁の剛性・協力幅の原典照合](S造合成梁剛性_Issue1306_原典照合.md) | RC協力幅、合成指針の確認位置、接合・材料・載荷条件と現行の平均剛性の適用 | 🔶（公開資料と独立有限例。合成指針本文・現行方式の採否・Validationは保留） |
@@ -1210,8 +1215,9 @@ Issue #879の重点項目→入口・ハーネス・独立値は[詳細記録](�
 | 878 | 鉄骨柱脚・接合・ブレース・防火被覆 | sepika-design-jp / sepika-load | steel/brace.rs・story_gen/tests.rs | [短命probeと既存焦点試験](鉄骨柱脚接合構造細則_Issue878_原典照合.md#要素テスト索引と残範囲)（新規恒久試験なし） | 横断 | 🔶（部材軸力/重量の有限Verification。接合詳細・防火性能の専用判定未対応） |
 | 880 | 鉄骨耐震ルート・Qun | sepika-design-jp / sepika-app | secondary/holding_capacity.rs・app/actions/design/holding.rs | [独立数値と証拠](鉄骨耐震ルート_Issue880_原典照合.md#独立数値と要素証拠索引)、保存probe3試験 | 原典／二次設計 | 🔶（積・境界Verification、ルート2自動適用なし・Validation未） |
 | 1195 | 鋼・RC大梁の略算たわみ | sepika-element / sepika-design-jp | frame/beam/forces.rs・member_design_check.rs・steel/beam.rs・rc/provisions.rs | [曲率積分と公開入口](鋼RC大梁略算たわみ_Issue1195_照合記録.md#公開入口の有限例)、既存たわみ試験 | 許容応力度 | 🔶（有限Verification、最大値と支持・符号による過小評価は[#1435](https://github.com/hrntsm/SEPIKA/issues/1435)） |
-| 952 | 鉄骨筋かいの一次地震時応力 | sepika-design-jp / sepika-app / sepika-mcp | member_design_check.rs・steel/brace.rs・app/actions/design/check.rs・job/design_check.rs | [公開入口の有限Verification](鉄骨ルート2筋かい応力_Issue952_照合記録.md#現行入口と有限verification)、`tests/steel_route_2_brace.rs` | 原典／許容応力度 | 🔶（固定断面力でOK→NG。増分伝達は原典照合、GUI・MCPはコード追跡） |
+| 952 | 鉄骨筋かいの一次地震時応力 | sepika-solver / sepika-job / sepika-app / sepika-design-jp | statics/analysis・steel_route_two.rs・member_design_check.rs | [原典と公開入口の照合](鉄骨ルート2筋かい応力_Issue952_照合記録.md)、`sepika-job/tests/steel_route_two.rs` | 原典／許容応力度 | 🔶（正負の筋かい有効状態、境界梁の倍率、下階軸力と機構を有限Verification） |
 | 731 | 梁の床板嵩上げ | sepika-core / sepika-load / sepika-job / sepika-app | beam_placement.rs・self_weight/beam_upstand.rs・cascade.rs・app/girder_weight_tests.rs | [独立値と実入口](梁の床板嵩上げ_Issue731_2026-10.md#確認した入口) | 横断 | 🔶（数値Verification、手動GUI・Validation未） |
+| 2018 | RC梁の通し筋の平均付着 | sepika-design-jp / sepika-element | rc/bond.rs・member_load/section_extrema.rs | [独立計算と保存応答の検定](RC梁の平均付着_Issue2018_照合記録.md)・設計統合試験 rc_beam_short_shear | 許容応力度 | 🔶（付着長さの分岐・検定比・指定断面外の表示を検証。詳細配筋は別途照査） |
 | 810 | 層指標の生成入力照合 | sepika-app | summary.rs・design_view.rs | [独立期待値と実入口](層指標の生成入力照合_Issue810_2026-10.md#対象と独立期待値) | 横断 | 🔶（手動GUI・Validation未） |
 | 808 | 塑性確定点のバイリニア接線 | sepika-material / sepika-element / sepika-solver | bilinear_yield_surface.rs・frame/concentrated・general_member_loads.rs | [自動回帰と実行証拠](塑性確定点のバイリニア接線_Issue808_2026-10.md#自動回帰と実行証拠) | 横断 | 🔶（方向別・初期剛性比例Verification、一般応答・Validation未） |
 | 802 | 集中ばね梁の部材荷重 | sepika-element / sepika-solver / sepika-mcp | frame/concentrated・general_member_loads.rs・persist.rs | [独立期待値と公開入口](集中ばね梁の部材荷重_Issue802_2026-10.md#対象と独立期待値) | 横断 | 🔶（限定Verification、Validation未） |

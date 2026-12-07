@@ -229,6 +229,11 @@ impl App {
                             .map(|m| m.positions.as_slice())
                             .unwrap_or(&[]);
                         ui.label(format!("検定結果（{} 件）", positions.len()));
+                        if let Some(scope) = positions.iter().find_map(|position| {
+                            crate::app::steel_route_two_overview_scope(&position.outcome)
+                        }) {
+                            ui.add(egui::Label::new(scope).wrap());
+                        }
                         let labels = crate::app::CheckPositionLabels::new(&self.core.model);
                         for p in positions.iter().take(8) {
                             let location = labels.display(elem_id, p.xi);

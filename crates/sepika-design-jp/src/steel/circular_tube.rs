@@ -7,7 +7,7 @@ mod shear_buckling_spans;
 pub(crate) use shear_buckling_spans::ShearBucklingSpans;
 
 const MPA_PER_TON_FORCE_PER_CM2: f64 = 98.0665;
-const DIAMETER_THICKNESS_BASIS: &str =
+pub(crate) const DIAMETER_THICKNESS_BASIS: &str =
     "円形鋼管の部材共通の径厚比（鋼構造許容応力度設計規準2019年 式(9.6)）";
 const INTERACTION_ADVISORY: &str =
     "局部座屈の相互作用は別途照査（鋼管構造設計施工指針・同解説1980年 解説4.1 式(4.1.7)・(4.1.8)）";

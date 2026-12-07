@@ -157,9 +157,18 @@ fn unavailable_qd1_preserves_independent_bending_failure_and_never_switches_to_q
                 .any(|c| c.kind == CheckKind::Bending && c.ratio > 1.0));
             assert!(ng.components.iter().all(|c| c.kind != CheckKind::Shear));
         }
-        let outcomes = check(&model, QdMethod::Qd2, None, &rows, -10_000.0);
-        assert_eq!(outcomes.len(), 1, "{outcomes:?}");
-        assert_shear_n(&outcomes[0].2, 50_000.0);
+        let qd2_rows = [(0.5, [0.0, 300_000.0, 0.0, 0.0, 0.0, 1e9])];
+        let outcomes = check(&model, QdMethod::Qd2, None, &qd2_rows, -10_000.0);
+        assert_shear_n(&outcomes[0].2, 455_000.0);
+        if !model.elements[0].rigid_zone.faces_computed()
+            || model.elements[0]
+                .rigid_zone
+                .face_j
+                .is_some_and(|face| !face.is_finite())
+        {
+            assert!(outcomes.iter().any(|(_, _, outcome)| matches!(outcome,
+                CheckOutcome::Skipped { reason } if reason.contains("付着検定未算定"))));
+        }
     }
 }
 
@@ -383,7 +392,7 @@ fn a_slab_assigned_to_part_of_the_beam_warns_for_qd1_and_blocks_rectangular_ulti
         edge.support == SupportMemberId::Primary(ElemId(0))
             && matches!(edge.span, [0.25, 0.75] | [0.75, 0.25])
     }));
-    let rows = [(0.5, [0.0, 30_000.0, 0.0, 0.0, 0.0, 10e6])];
+    let rows = [(0.5, [0.0, 1_000_000.0, 0.0, 0.0, 0.0, 10e6])];
     model.ultimate_gravity_combination = Some(0);
     let ultimate = |model: &Model| {
         let demands: Vec<_> = model
@@ -409,8 +418,8 @@ fn a_slab_assigned_to_part_of_the_beam_warns_for_qd1_and_blocks_rectangular_ulti
     };
     for assignment in [PlateAssignment::Unset, PlateAssignment::NoPlate] {
         model.floor_assignment_regions.regions[0].assignment = assignment;
-        let qd1 = check(&model, QdMethod::Qd1, Some(0.0), &rows, -10_000.0);
-        assert_shear_n(&qd1[0].2, 73_390.556_25);
+        let qd1 = check(&model, QdMethod::Qd1, Some(500_000.0), &rows, -10_000.0);
+        assert_shear_n(&qd1[0].2, 573_390.556_25);
         let result = ultimate(&model);
         assert!(result.ok && result.qsu.is_finite(), "{result:?}");
     }
@@ -433,10 +442,10 @@ fn a_slab_assigned_to_part_of_the_beam_warns_for_qd1_and_blocks_rectangular_ulti
     });
     model.floor_assignment_regions.regions[0].assignment = PlateAssignment::Plate(slab_id);
     for (method, q0, expected_n) in [
-        (QdMethod::Qd1, Some(0.0), 73_390.556_25),
+        (QdMethod::Qd1, Some(500_000.0), 573_390.556_25),
         (QdMethod::Qd1, Some(1_000_000.0), 1_073_390.556_25),
-        (QdMethod::Min, Some(0.0), 50_000.0),
-        (QdMethod::Qd2, None, 50_000.0),
+        (QdMethod::Min, Some(500_000.0), 573_390.556_25),
+        (QdMethod::Qd2, None, 1_505_000.0),
     ] {
         let outcomes = check(&model, method, q0, &rows, -10_000.0);
         assert_shear_n(&outcomes[0].2, expected_n);
@@ -448,7 +457,9 @@ fn a_slab_assigned_to_part_of_the_beam_warns_for_qd1_and_blocks_rectangular_ulti
             .iter()
             .find(|c| c.kind == CheckKind::Shear)
             .unwrap();
-        assert_eq!(shear.ratio <= 1.0, q0 != Some(1_000_000.0));
+        assert!(shear.ratio > 1.0);
+        assert!(outcomes.iter().any(|(_, _, outcome)| matches!(outcome,
+            CheckOutcome::Skipped { reason } if reason.contains("付着検定未算定"))));
         assert_eq!(
             shear.detail.contains("スラブ筋の寄与を確認できず"),
             method != QdMethod::Qd2
@@ -762,8 +773,8 @@ fn unequal_opposing_girders_do_not_select_a_flange_width_from_boundary_order() {
         model.floor_assignment_regions.regions[region_index]
             .boundary
             .rotate_left(rotate);
-        let check = check(&model, QdMethod::Qd1, Some(0.0), &forces, -10_000.0);
-        assert_shear_n(&check[0].2, 48_927.037_5);
+        let check = check(&model, QdMethod::Qd1, Some(500_000.0), &forces, -10_000.0);
+        assert_shear_n(&check[0].2, 548_927.037_5);
         let CheckOutcome::Checked(result) = &check[0].2 else {
             unreachable!()
         };
@@ -859,6 +870,27 @@ fn eccentric_rc_beam_uses_the_end_force_at_a_missed_column_and_the_real_face_at_
             (j_xi, 20e6),
         ]
         .map(|(xi, mz)| (xi, [0., 60_000., 0., 0., 0., mz]));
+        if j_offset < 0.0 {
+            let outcomes = check(&model, QdMethod::Qd1, Some(400_000.0), &rows, -10_000.0);
+            for xi in [0.0, 0.5, j_xi] {
+                let design_at = outcomes.iter().filter(|(_, pos, _)| *pos == xi);
+                let shear = design_at
+                    .clone()
+                    .find_map(|(_, _, outcome)| match outcome {
+                        CheckOutcome::Checked(result)
+                            if result.components.iter().any(|c| c.kind == CheckKind::Shear) =>
+                        {
+                            Some(outcome)
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{outcomes:?}"));
+                assert_shear_n(shear, 400_000.0 + 293_562_225.0 / length_mm);
+                assert!(design_at.clone().any(|(_, _, outcome)| matches!(outcome,
+                    CheckOutcome::Skipped { reason } if reason.contains("傾斜梁の主筋"))));
+            }
+            continue;
+        }
         let outcomes = check(&model, QdMethod::Qd1, Some(8_000.0), &rows, -10_000.0);
         assert_eq!(
             outcomes.iter().map(|(_, xi, _)| *xi).collect::<Vec<_>>(),
@@ -875,6 +907,13 @@ fn eccentric_rc_beam_uses_the_end_force_at_a_missed_column_and_the_real_face_at_
             .components
             .iter()
             .any(|c| c.kind == CheckKind::Bending && c.detail.contains("|mz|=10000000.0")));
+        assert!(
+            result
+                .components
+                .iter()
+                .any(|c| c.kind == CheckKind::Bond && c.detail.contains("ld=4500.0 mm")),
+            "{result:?}"
+        );
         let outcomes = check(&model, QdMethod::Qd1, Some(8_000.0), &rows[1..], -10_000.0);
         assert!(outcomes.iter().any(|(_, x, result)| *x == 0.0 &&
             matches!(result, CheckOutcome::Skipped { reason } if reason.contains("保存解析断面力がありません"))));

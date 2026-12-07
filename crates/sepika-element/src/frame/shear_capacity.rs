@@ -3,9 +3,13 @@
 mod box_section;
 mod rc;
 
+use crate::factory::StrengthBasis;
 use box_section::BoxSection;
 use rc::RcSection;
-use sepika_core::material_grade::resolve_steel_f;
+use sepika_core::material_grade::{
+    resolve_nominal_steel_f, resolve_steel_material_strength, steel_grade_base,
+    steel_product_shape_issue,
+};
 use sepika_core::model::{ElementData, ElementKind, Model};
 use sepika_core::section_shape::SectionShape;
 use sepika_core::structure_kind::{member_structure_kind, StructureKind};
@@ -75,8 +79,17 @@ impl ShearLimit {
 }
 
 impl ShearCapacity {
-    /// 増分解析のS造・RC造線材に使う断面の条件。今回の対象外は `None`。
+    /// 公称値によるS造・RC造線材のせん断降伏条件。対象外は `None`。
+    #[cfg(test)]
     pub fn from_model(model: &Model, elem: &ElementData) -> Result<Option<Self>, String> {
+        Self::with_basis(model, elem, StrengthBasis::Nominal)
+    }
+
+    pub(crate) fn with_basis(
+        model: &Model,
+        elem: &ElementData,
+        basis: StrengthBasis,
+    ) -> Result<Option<Self>, String> {
         if !matches!(elem.kind, ElementKind::Beam)
             || super::beam::is_elastic_wall_girder(model, elem)
         {
@@ -96,7 +109,17 @@ impl ShearCapacity {
             return RcSection::from_model(model, elem, shape, material)
                 .map(|section| Some(Self(Capacity::Rc(Box::new(section)))));
         }
-        let strength = |thickness_mm| resolve_steel_f(Some(material), Some(thickness_mm));
+        if basis == StrengthBasis::MaterialStrength {
+            if let Some(reason) = steel_product_shape_issue(&material.name, Some(shape)) {
+                return Err(reason);
+            }
+        }
+        let strength = |thickness_mm| match (basis, steel_grade_base(&material.name)) {
+            (StrengthBasis::MaterialStrength, Some(_)) => {
+                resolve_steel_material_strength(material, thickness_mm)
+            }
+            _ => resolve_nominal_steel_f(Some(material), thickness_mm),
+        };
         let capacity = match *shape {
             SectionShape::SteelH {
                 height,
@@ -116,7 +139,7 @@ impl ShearCapacity {
                 thick,
                 horizontal_thick,
                 corner_r,
-                material,
+                strength,
             )?),
             SectionShape::SteelPipe { outer_dia, thick } => {
                 if !thick.is_finite()

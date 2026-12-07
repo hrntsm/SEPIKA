@@ -303,19 +303,19 @@ mod tests {
         assert_eq!(column_box_rank, beam_box_rank);
     }
 
-    /// 未知の鋼種名は F 値が解決できないため 490級（安全側）にフォールバックする。
-    /// H形フランジで b/t=9.5 は 400級なら FA だが 490級だと FB になる境界値を使う。
     #[test]
-    fn test_s_member_rank_by_kihon_unresolvable_grade_falls_back_to_490() {
+    fn width_thickness_rank_requires_a_supported_steel_grade() {
         let shape = steel_h_flange_only(190.0);
-        let rank_unknown =
-            s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "UNKNOWN999").expect("Some");
+        assert_eq!(
+            s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "UNKNOWN999"),
+            None
+        );
         let rank_400 =
             s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "SN400B").expect("Some");
         let rank_490 =
             s_member_rank_by_kihon(&shape, SteelMemberUse::Column, "SM490A").expect("Some");
-        assert_eq!(rank_unknown, rank_490);
-        assert_ne!(rank_unknown, rank_400);
+        assert_eq!(rank_400, MemberRank::FA);
+        assert_eq!(rank_490, MemberRank::FB);
     }
 
     /// 高強度鋼（F>325）は幅厚比限界が √(235/F) 側へ厳しくなる（技術基準解説書 表 備考2）。

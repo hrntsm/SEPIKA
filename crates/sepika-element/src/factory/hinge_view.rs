@@ -269,16 +269,20 @@ pub(crate) fn analysis_plastic_fibers(
     let Some(sec) = data.section.and_then(|sid| model.sections.get(sid.index())) else {
         return Ok(None);
     };
-    if super::input_check::member_strength_issue(data, model, FrameAnalysisMethod::Fiber).is_some()
+    if super::input_check::member_strength_issue(data, model, FrameAnalysisMethod::Fiber, basis)
+        .is_some()
     {
         return Ok(None);
     }
-    if !fiber_yield_covers_shape(sec.shape.as_ref(), &resolve_fiber_yield(model, data)) {
+    let Ok(yield_) = resolve_fiber_yield(model, data, basis) else {
+        return Ok(None);
+    };
+    if !fiber_yield_covers_shape(sec.shape.as_ref(), &yield_) {
         return Ok(None);
     }
-    let strength = fiber_strength_params(data, model, basis);
+    let strength = fiber_strength_params(data, model, basis, yield_);
     let [(section, mats), _] = build_gauss_fiber_pair(
-        data, model, basis, kind, sec.width, sec.depth, FIBER_NW, FIBER_ND,
+        data, model, basis, yield_, kind, sec.width, sec.depth, FIBER_NW, FIBER_ND,
     )?;
     Ok(Some(
         section
@@ -549,7 +553,8 @@ mod tests {
             crate::factory::input_check::member_strength_issue(
                 &rc_beam,
                 &rc_model,
-                FrameAnalysisMethod::ConcentratedSpring
+                FrameAnalysisMethod::ConcentratedSpring,
+                basis
             )
             .is_none(),
             "正しい RC モデルは入力不備なし（早期 return 経路を通らない）"

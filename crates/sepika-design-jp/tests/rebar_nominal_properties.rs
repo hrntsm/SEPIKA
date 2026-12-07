@@ -15,8 +15,8 @@ use sepika_design_jp::{
     ultimate::{
         collect_rc_ultimate_checks, MemberDemand, StaticBeamHingeMechanism, UltimateShearOptions,
     },
-    BondMethod, CheckKind, CheckOutcome, CheckResult, DesignCheck, DesignCtx, LoadTerm,
-    MemberForcesAt, MemberKind, RcDesign,
+    CheckKind, CheckOutcome, CheckResult, DesignCheck, DesignCtx, LoadTerm, MemberForcesAt,
+    MemberKind, RcDesign,
 };
 use std::f64::consts::PI;
 
@@ -122,23 +122,24 @@ fn beam_ctx(model: &Model) -> DesignCtx {
         rebar_material: Some(model.materials[1].clone()),
         shear_rebar_material: Some(model.materials[1].clone()),
         length: 4000.0,
+        clear_length: Some(4000.0),
         ..Default::default()
     }
 }
 
 #[test]
-fn beam_bond_checks_use_perimeter_and_transverse_area() {
+fn average_bond_uses_the_steel_area_for_tension_stress() {
     let mut model = beam_model();
-    let mut ctx = beam_ctx(&model);
+    let ctx = beam_ctx(&model);
+    let short_ctx = DesignCtx {
+        term: LoadTerm::Short,
+        ..beam_ctx(&model)
+    };
     let forces = beam_forces();
-    for (main, shear, bond_1991, length_1999) in [
-        (
-            DiameterMm(19.0),
-            DiameterMm(10.0),
-            0.226_050_287_1,
-            202.580_379_6,
-        ),
-        (Standard(D19), Standard(D10), 0.224_883_341_8, 203.693_634_6),
+    let mut ratios = Vec::new();
+    for (main, shear) in [
+        (DiameterMm(19.0), DiameterMm(10.0)),
+        (Standard(D19), Standard(D10)),
     ] {
         let sec = &mut model.sections[0];
         let Some(SectionShape::RcBeamRect { rebar, .. }) = sec.shape.as_mut() else {
@@ -146,16 +147,15 @@ fn beam_bond_checks_use_perimeter_and_transverse_area() {
         };
         rebar.main_dia = main;
         rebar.stirrup.dia = shear;
-        ctx.bond_method = BondMethod::Rc1991;
-        ctx.term = LoadTerm::Long;
-        let result = checked(RcDesign.check(&forces, sec, &model.materials[0], &ctx));
-        assert_near(ratio(&result, CheckKind::Bond), bond_1991);
-
-        ctx.bond_method = BondMethod::Rc1999;
-        ctx.term = LoadTerm::Short;
-        let result = checked(RcDesign.check(&forces, sec, &model.materials[0], &ctx));
-        assert_near(ratio(&result, CheckKind::Bond), length_1999 / 2275.0);
+        let long = checked(RcDesign.check(&forces, sec, &model.materials[0], &ctx));
+        let short = checked(RcDesign.check(&forces, sec, &model.materials[0], &short_ctx));
+        let long_ratio = ratio(&long, CheckKind::Bond);
+        let short_ratio = ratio(&short, CheckKind::Bond);
+        assert!(long_ratio > 0.0);
+        assert_near(short_ratio * 1.5, long_ratio);
+        ratios.push(long_ratio);
     }
+    assert!(ratios[0] > ratios[1]);
 }
 
 #[test]

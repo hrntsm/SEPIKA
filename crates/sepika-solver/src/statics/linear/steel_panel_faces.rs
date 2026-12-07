@@ -4,7 +4,7 @@ use sepika_core::ids::ElemId;
 use sepika_core::model::Model;
 use sepika_core::panel_zone::{
     member_orientation, panel_joint_planes, select_panel_column, steel_panel_column_sections,
-    MemberOrientation, PanelColumnSection,
+    MemberOrientation, PanelColumnSection, PanelStrengthBasis,
 };
 use sepika_core::structure_kind::{member_structure_kind, StructureKind};
 use sepika_element::frame::member_load::LoadedFrameSection;
@@ -44,9 +44,14 @@ pub(super) fn recovery_sections(
             .flat_map(|plane| &plane.beams)
             .filter_map(|beam| beam.flanges.as_ref().ok())
         {
-            let Ok(cuts) =
-                steel_panel_column_sections(model, node.id, adopted.id, *flange, members())
-            else {
+            let Ok(cuts) = steel_panel_column_sections(
+                model,
+                node.id,
+                adopted.id,
+                *flange,
+                PanelStrengthBasis::Nominal,
+                members(),
+            ) else {
                 continue;
             };
             for cut in cuts {

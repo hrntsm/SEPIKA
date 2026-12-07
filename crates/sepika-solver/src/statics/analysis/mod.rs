@@ -9,7 +9,8 @@ use crate::dynamic::damping::Damping;
 use crate::dynamic::eigen::{self, ModalResult};
 use crate::dynamic::timehistory::{GroundMotion, NewmarkCfg, ResponseResult};
 use crate::statics::linear::{
-    has_tension_only_brace, solve_static_case, uses_long_axial_stiffness, StaticOnce,
+    has_tension_only_brace, solve_static_case, uses_long_axial_stiffness,
+    ShortTermComponentSolution, SignedAiStorySolution, StaticOnce, StaticSolveExtras,
     StaticStiffness, StoryElementForces, TENSION_ONLY_MAX_ITER,
 };
 
@@ -131,13 +132,13 @@ impl<'m> Analysis<'m> {
     }
 
     fn solve_and_recover(&self, load_case: &LoadCase) -> Result<StaticOnce, SolveError> {
-        self.solve_with_optional_cuts(load_case, None)
+        self.solve_with_extras(load_case, StaticSolveExtras::None)
     }
 
-    fn solve_with_optional_cuts(
+    fn solve_with_extras(
         &self,
         load_case: &LoadCase,
-        story_element_forces: Option<&mut Vec<StoryElementForces>>,
+        extras: StaticSolveExtras<'_>,
     ) -> Result<StaticOnce, SolveError> {
         let iterative =
             self.model.stress_cfg.tension_only_iteration && has_tension_only_brace(self.model);
@@ -158,7 +159,7 @@ impl<'m> Analysis<'m> {
             load_case,
             fixed,
             TENSION_ONLY_MAX_ITER,
-            story_element_forces,
+            extras,
         )
     }
 
@@ -167,14 +168,99 @@ impl<'m> Analysis<'m> {
         &self,
         load_case: &LoadCase,
     ) -> Result<(StaticOnce, Vec<StoryElementForces>), SolveError> {
-        if sepika_core::model::standard_seismic_case_axis(&load_case.name).is_none() {
-            return Err(SolveError::InvalidInput(
-                "要素の層切断力を取得できるのは標準 EX・EY のみです".into(),
-            ));
-        }
-        let mut story_element_forces = Vec::new();
-        let result = self.solve_with_optional_cuts(load_case, Some(&mut story_element_forces))?;
-        Ok((result, story_element_forces))
+        let solved = self.ai_story_element_forces(load_case, false, false)?;
+        Ok((solved.response, solved.cuts))
+    }
+
+    /// 標準 EX/EY の指定方向を独立に解き、符号付きの層切断力を返す。
+    /// 無効な引張専用筋かいの軸剛性はゼロとし、架構が不安定ならエラーを返す。
+    pub fn signed_ai_story_element_forces(
+        &self,
+        load_case: &LoadCase,
+        reverse: bool,
+    ) -> Result<SignedAiStorySolution, SolveError> {
+        self.ai_story_element_forces(load_case, reverse, true)
+    }
+
+    fn ai_story_element_forces(
+        &self,
+        load_case: &LoadCase,
+        reverse: bool,
+        strict: bool,
+    ) -> Result<SignedAiStorySolution, SolveError> {
+        let axis =
+            sepika_core::model::standard_seismic_case_axis(&load_case.name).ok_or_else(|| {
+                SolveError::InvalidInput(
+                    "要素の層切断力を取得できるのは標準 EX・EY のみです".into(),
+                )
+            })?;
+        load_case
+            .validate_standard_seismic_loads()
+            .map_err(SolveError::InvalidInput)?;
+        validate_standard_seismic_diaphragms(self.model)?;
+        let reversed;
+        let load_case = if reverse {
+            reversed = LoadCase {
+                name: format!("{} 負方向", load_case.name),
+                nodal: load_case
+                    .nodal
+                    .iter()
+                    .cloned()
+                    .map(|mut row| {
+                        row.values[axis] = -row.values[axis];
+                        row
+                    })
+                    .collect(),
+                ..load_case.clone()
+            };
+            &reversed
+        } else {
+            load_case
+        };
+        let mut cuts = Vec::new();
+        let mut inactive_braces = Vec::new();
+        let response = self.solve_with_extras(
+            load_case,
+            StaticSolveExtras::StoryCuts(axis, &mut cuts, &mut inactive_braces, strict),
+        )?;
+        Ok(SignedAiStorySolution {
+            response,
+            cuts,
+            inactive_braces,
+        })
+    }
+
+    /// 短期成分を合成して解き、無効筋かいを軸剛性ゼロとする同じ系で成分を回収する。
+    pub fn short_term_load_components(
+        &self,
+        name: &str,
+        components: &[LoadCase],
+    ) -> Result<ShortTermComponentSolution, SolveError> {
+        let combined = LoadCase {
+            id: LoadCaseId(0),
+            origin: Default::default(),
+            name: format!("荷重組合せ {name}"),
+            kind: sepika_core::model::LoadCaseKind::Seismic,
+            nodal: components
+                .iter()
+                .flat_map(|case| case.nodal.iter().cloned())
+                .collect(),
+            member: components
+                .iter()
+                .flat_map(|case| case.member.iter().cloned())
+                .collect(),
+        };
+        let mut results = Vec::with_capacity(components.len());
+        let mut inactive_braces = Vec::new();
+        let total = self.solve_with_extras(
+            &combined,
+            StaticSolveExtras::Components(components, &mut results, &mut inactive_braces),
+        )?;
+        Ok(ShortTermComponentSolution {
+            total,
+            components: results,
+            inactive_braces,
+        })
     }
 
     /// 不存在の荷重ケース ID は、拘束状態に関係なく ID を含む `SolveError::InvalidInput` を返す。

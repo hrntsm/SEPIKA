@@ -2005,7 +2005,7 @@ mod tests {
             as_y: 6666.7,
             as_z: 6666.7,
             panel_thickness: None,
-            thickness: None,
+            thickness: Some(12.0),
             shape: None,
             material: Some(MaterialId(0)),
             rebar_material: Some(MaterialId(1)),

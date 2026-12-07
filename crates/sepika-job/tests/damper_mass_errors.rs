@@ -313,6 +313,7 @@ fn sample_pushover() -> sepika_solver::nonlinear::pushover::PushoverResult {
         hinges: vec![],
         shear_yields: vec![],
         shear_diagnostics: vec![],
+        steel_design_issue: None,
         mechanism: MechanismType::Overall,
         qu: 250.0,
         member_response: vec![],

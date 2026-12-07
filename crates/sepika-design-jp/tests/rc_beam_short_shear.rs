@@ -6,9 +6,9 @@ use sepika_core::model::{
 };
 use sepika_core::section_shape::SectionShape;
 use sepika_design_jp::{
-    run_confirmed_static_member_design_checks, run_member_design_checks_from_saved_response,
-    BondMethod, CheckComponent, CheckKind, CheckOutcome, LoadTerm, MemberDesignCheckOptions,
-    QdMethod,
+    run_confirmed_static_member_design_checks, run_member_design_checks,
+    run_member_design_checks_from_saved_response, CheckComponent, CheckKind, CheckOutcome,
+    LoadTerm, MemberDesignCheckOptions, QdMethod,
 };
 use sepika_element::frame::beam::MemberForces;
 use sepika_solver::statics::analysis::Analysis;
@@ -32,6 +32,163 @@ fn shear(outcome: &CheckOutcome) -> Option<&CheckComponent> {
         .components
         .iter()
         .find(|component| component.kind == CheckKind::Shear)
+}
+
+#[test]
+fn average_bond_matches_vertical_casting_class_on_a_rolled_horizontal_beam() {
+    let mut model = input::model();
+    model.sections[0] = asymmetric::section(400.0, 600.0, 20.0, &[4], &[4]);
+    let forces = [(
+        BEAM,
+        MemberForces {
+            at: vec![(0.5, [0.0, 0.0, 0.0, 0.0, 0.0, 30e6])],
+        },
+    )];
+    let mut ratios = Vec::new();
+    for (rotation, category) in [
+        ([0.0, 0.0, 1.0], "その他の鉄筋"),
+        ([0.0, 1.0, 0.0], "上端筋"),
+    ] {
+        model.elements[0].local_axis.ref_vector = rotation;
+        let report =
+            run_member_design_checks(&model, &forces, &[], &MemberDesignCheckOptions::default())
+                .unwrap();
+        let checked = report
+            .member_checks
+            .iter()
+            .find_map(|(_, xi, outcome)| match outcome {
+                CheckOutcome::Checked(result) if *xi == 0.5 => {
+                    result.components.iter().find(|c| c.kind == CheckKind::Bond)
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{report:?}"));
+        assert!(checked.detail.contains(category), "{checked:?}");
+        ratios.push(checked.ratio);
+    }
+    assert!((ratios[1] - 1.5 * ratios[0]).abs() < 1e-12, "{ratios:?}");
+}
+
+#[test]
+fn average_bond_uses_same_load_shear_to_select_effective_length_and_reports_off_station_peak() {
+    let mut model = input::model();
+    model.nodes[1].coord[0] = 6000.0;
+    model.elements[0].rigid_zone.face_i = Some(0.0);
+    model.elements[0].rigid_zone.face_j = Some(0.0);
+    model.sections[0] = asymmetric::section(400.0, 600.0, 20.0, &[4], &[4]);
+    model.load_cases[0].nodal.clear();
+    let terms = [(DEAD, 1.0)];
+    let options = MemberDesignCheckOptions {
+        term: LoadTerm::Long,
+        steel_beam_span_load_terms: Some(&terms),
+        ..Default::default()
+    };
+    // FC24の対称断面で中立軸162.807 mm、換算断面二次モーメント3.44314 × 10^9 mm⁴。
+    for (point_load_n, reaction_n, qz_n, ratio, length) in [
+        (
+            90_000.0,
+            60_000.0,
+            0.0,
+            0.066_689_756_651,
+            "ld（式(15.1)以下）=6000.0 mm",
+        ),
+        (
+            90_000.0,
+            60_000.0,
+            2_000.0,
+            0.073_285_446_869,
+            "ld−d=5460.0 mm",
+        ),
+        (
+            300_000.0,
+            200_000.0,
+            0.0,
+            0.244_284_822_898,
+            "ld−d=5460.0 mm",
+        ),
+    ] {
+        model.load_cases[0].member = vec![MemberLoad::manual(
+            BEAM,
+            [0.0, 0.0, -1.0],
+            MemberLoadKind::Point {
+                a: 2000.0,
+                p: point_load_n,
+            },
+        )];
+        let response = [(
+            BEAM,
+            MemberForces {
+                at: [0.0_f64, 3000.0, 6000.0]
+                    .map(|x| {
+                        let qy_n = if x <= 2000.0 {
+                            reaction_n
+                        } else {
+                            reaction_n - point_load_n
+                        };
+                        let mz_nmm = reaction_n * x - point_load_n * (x - 2000.0).max(0.0);
+                        (x / 6000.0, [0.0, qy_n, qz_n, 0.0, -qz_n * x, mz_nmm])
+                    })
+                    .to_vec(),
+            },
+        )];
+        let report =
+            run_member_design_checks_from_saved_response(&model, &response, &[], &options).unwrap();
+        let rows = &report.member_checks;
+        assert!(rows.iter().all(|(_, xi, _)| [0.0, 0.5, 1.0].contains(xi)));
+        let center = rows
+            .iter()
+            .find_map(|(_, xi, outcome)| match outcome {
+                CheckOutcome::Checked(result) if *xi == 0.5 => result
+                    .components
+                    .iter()
+                    .find(|component| component.kind == CheckKind::Bond),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{rows:?}"));
+        assert!((center.ratio - ratio).abs() < 1e-9, "{center:?}");
+        assert!(center.detail.contains(length), "{center:?}");
+        assert!(center.detail.contains("33.333%"), "{center:?}");
+        assert!(center.detail.contains("別途照査"), "{center:?}");
+        let mut unknown_material = model.clone();
+        unknown_material.materials[0].fc = Some(60.1);
+        let incomplete = run_member_design_checks_from_saved_response(
+            &unknown_material,
+            &response,
+            &[],
+            &options,
+        )
+        .unwrap();
+        assert!(incomplete.member_checks.iter().any(|(_, xi, outcome)| {
+            *xi == 0.5
+                && matches!(outcome, CheckOutcome::Skipped { reason }
+                if reason.contains("付着検定未算定") && reason.contains("33.333%"))
+        }));
+        let mut partial_model = model.clone();
+        let Some(SectionShape::RcBeamRect { rebar, .. }) = partial_model.sections[0].shape.as_mut()
+        else {
+            unreachable!();
+        };
+        rebar.stirrup.pitch = f64::NAN;
+        let partial =
+            run_member_design_checks_from_saved_response(&partial_model, &response, &[], &options)
+                .unwrap();
+        assert!(partial.member_checks.iter().any(|(_, xi, outcome)| {
+            *xi == 0.5
+                && matches!(outcome, CheckOutcome::Skipped { reason }
+                if reason.contains("あばら筋間隔が非有限") && reason.contains("33.333%"))
+        }));
+        let mut torsion = response.clone();
+        for (_, forces) in &mut torsion[0].1.at {
+            forces[3] = 1000.0;
+        }
+        let partial =
+            run_member_design_checks_from_saved_response(&model, &torsion, &[], &options).unwrap();
+        assert!(partial.member_checks.iter().any(|(_, xi, outcome)| {
+            *xi == 0.5
+                && matches!(outcome, CheckOutcome::Skipped { reason }
+                if reason.contains("ねじり") && reason.contains("33.333%"))
+        }));
+    }
 }
 
 #[test]
@@ -483,7 +640,7 @@ fn an_unverified_slab_holds_qd1_dependent_bond_and_preserves_independent_checks(
     let gravity = rows(0.0, 0.0);
     let selected = rows(200_000.0, 1e9);
     let selected_terms = [(DEAD, 1.0), (EX, 1.0)];
-    let check = |qd_method, bond_method| {
+    let check = |qd_method| {
         run_member_design_checks_from_saved_response(
             &model,
             &selected,
@@ -491,7 +648,6 @@ fn an_unverified_slab_holds_qd1_dependent_bond_and_preserves_independent_checks(
             &MemberDesignCheckOptions {
                 term: LoadTerm::Short,
                 rc_damage_control: false,
-                bond_method,
                 qd_method,
                 long_member_forces: Some(&gravity),
                 gravity_load_terms: Some(&[(DEAD, 1.0)]),
@@ -505,7 +661,7 @@ fn an_unverified_slab_holds_qd1_dependent_bond_and_preserves_independent_checks(
         .member_checks
     };
     for method in [QdMethod::Qd1, QdMethod::Min] {
-        let checks = check(method, BondMethod::Rc1991);
+        let checks = check(method);
         let mut i_checks = checks
             .iter()
             .filter(|(id, xi, _)| *id == BEAM && *xi == i_face);
@@ -529,11 +685,6 @@ fn an_unverified_slab_holds_qd1_dependent_bond_and_preserves_independent_checks(
             assert_demand(result, 200_000.0, "QD2・");
         }
     }
-    let checks = check(QdMethod::Qd1, BondMethod::Rc1999);
-    assert!(checks.iter().any(|(id, xi, outcome)| *id == BEAM
-        && *xi == i_face
-        && matches!(outcome, CheckOutcome::Checked(result)
-            if result.components.iter().any(|c| c.kind == CheckKind::Bond && c.ratio > 1.0))));
 }
 
 #[test]

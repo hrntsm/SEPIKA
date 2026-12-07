@@ -8,8 +8,8 @@ use crate::section_shape::SectionShape;
 /// 曲げ降伏 My 算定に用いる材料強度係数。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FlexuralStrengthFactors {
-    /// 鋼材（部材材料）の σy 倍率。
-    pub steel: f64,
+    /// 鋼材の採用降伏応力度 [N/mm²]。未指定は材料の公称値を用いる。
+    pub steel_yield_mpa: Option<f64>,
     /// RC 主筋の σy 倍率。
     pub rebar: f64,
 }
@@ -17,7 +17,7 @@ pub struct FlexuralStrengthFactors {
 impl FlexuralStrengthFactors {
     /// 公称値（割増なし）。
     pub const NOMINAL: Self = Self {
-        steel: 1.0,
+        steel_yield_mpa: None,
         rebar: 1.0,
     };
 }
@@ -46,7 +46,7 @@ pub fn member_flexural_yield_moment(
     let sec = elem.section.and_then(|sid| model.sections.get(sid.index()));
     let mat = model.element_material(elem);
     let ze = sec.map(section_elastic_modulus).unwrap_or(0.0);
-    let fy = mat.and_then(|m| m.fy);
+    let fy = factors.steel_yield_mpa.or_else(|| mat.and_then(|m| m.fy));
     match sec.and_then(|s| s.shape.as_ref()) {
         Some(SectionShape::RcBeamRect { b: _, d, rebar }) => {
             let bottom = rebar.bending_steel(*d, false);
@@ -97,13 +97,13 @@ pub fn member_flexural_yield_moment(
             factors.rebar,
         ),
         Some(shape) => {
-            let sy = fy.unwrap_or(235.0) * factors.steel;
+            let sy = fy.unwrap_or(235.0);
             match shape.plastic_modulus_strong() {
                 Some(zp) => sy * zp,
                 None => sy * ze,
             }
         }
-        None => fy.unwrap_or(235.0) * factors.steel * ze,
+        None => fy.unwrap_or(235.0) * ze,
     }
 }
 
@@ -198,7 +198,7 @@ mod tests {
             &elem,
             &model,
             FlexuralStrengthFactors {
-                steel: 1.1,
+                steel_yield_mpa: Some(258.5),
                 rebar: 1.0,
             },
         );

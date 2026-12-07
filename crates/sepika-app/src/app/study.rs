@@ -2430,8 +2430,9 @@ mod tests {
                 references::RecordedSettings::Design {
                     short_term,
                     rc_damage_control,
-                    bond_method,
                     qd_method,
+                    steel_compression_method,
+                    steel_route_two,
                     wall_safety,
                     source,
                 } => {
@@ -2440,8 +2441,12 @@ mod tests {
                         rc_damage_control,
                         input.settings.analysis_cfg.rc_damage_control
                     );
-                    assert_eq!(bond_method, input.settings.analysis_cfg.bond_method);
                     assert_eq!(qd_method, input.settings.analysis_cfg.qd_method);
+                    assert_eq!(
+                        steel_compression_method,
+                        input.settings.analysis_cfg.steel_compression_method
+                    );
+                    assert_eq!(steel_route_two, input.settings.analysis_cfg.steel_route_two);
                     assert_eq!(wall_safety, input.settings.analysis_cfg.rc_wall_safety);
                     assert_eq!(source.map(|(key, _)| key), bundle.design_source);
                 }

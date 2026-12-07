@@ -555,7 +555,6 @@ impl WallElement {
                     self.column.e,
                     crate::frame::fiber::FiberYield::default(),
                     1.0,
-                    1.0,
                     sepika_section::mn_surface::StrengthParams::default(),
                     concrete_rule,
                 )

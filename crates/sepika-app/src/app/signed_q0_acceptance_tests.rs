@@ -333,9 +333,11 @@ fn eccentric_beam_static_check_uses_saved_rotated_column_face_for_both_response_
     let xi = 1.0 - 250.0 * std::f64::consts::SQRT_2 / 4500.0;
     let length_mm = f64::hypot(4500.0, 1500.0);
     let span_mm = xi * length_mm;
+    let load_n = 500_000.0;
     for j_load_mm in [4000.0, 4500.0] {
         let mut model = model.clone();
-        model.load_cases[1].member = vec![fixture::point(j_load_mm, 1000.0)];
+        model.load_cases[0].member = vec![fixture::point(1500.0, load_n)];
+        model.load_cases[1].member = vec![fixture::point(j_load_mm, load_n)];
         let mut app = App::default();
         assert!(app.load_model(model));
         app.core.analysis_cfg.rc_damage_control = false;
@@ -373,22 +375,27 @@ fn eccentric_beam_static_check_uses_saved_rotated_column_face_for_both_response_
             .iter()
             .find(|m| m.elem == ElemId(0))
             .unwrap();
-        let row = check
-            .positions
-            .iter()
-            .find(|p| (p.xi - xi).abs() < 1e-12)
-            .unwrap();
+        let rows = check.positions.iter().filter(|p| (p.xi - xi).abs() < 1e-12);
+        assert!(
+            rows.clone().any(|row| matches!(&row.outcome,
+            CheckOutcome::Skipped { reason } if reason.contains("傾斜梁の主筋"))),
+            "{:?}",
+            check.positions
+        );
         if j_load_mm < span_mm {
-            let CheckOutcome::Checked(result) = &row.outcome else {
-                panic!("{:?}", check.positions);
-            };
-            let shear = result
-                .components
-                .iter()
-                .find(|c| c.kind == CheckKind::Shear)
-                .unwrap();
-            // 鉛直荷重の強軸せん断方向成分は1000×4500/L。内法のj端反力が大きい。
-            let q0_n = (1000.0 * 4500.0 / length_mm) * (1500.0 + j_load_mm) / span_mm;
+            let shear = rows
+                .clone()
+                .find_map(|row| match &row.outcome {
+                    CheckOutcome::Checked(result) => result
+                        .components
+                        .iter()
+                        .find(|c| c.kind == CheckKind::Shear),
+                    CheckOutcome::Skipped { .. } => None,
+                })
+                .unwrap_or_else(|| panic!("{:?}", check.positions));
+            assert!(shear.ratio > 1.0, "{shear:?}");
+            // 内法のj端反力が大きい。
+            let q0_n = (load_n * 4500.0 / length_mm) * (1500.0 + j_load_mm) / span_mm;
             let demand_n = q0_n + 293_562_225.0 / span_mm;
             assert!(
                 shear.detail.contains(&format!("QD={demand_n:.1} N")),
@@ -400,8 +407,10 @@ fn eccentric_beam_static_check_uses_saved_rotated_column_face_for_both_response_
             );
         } else {
             assert!(
-                matches!(&row.outcome, CheckOutcome::Skipped { reason }
-                if reason.contains("内法外の部材荷重から内法への伝達を確認できません")),
+                rows.clone().any(
+                    |row| matches!(&row.outcome, CheckOutcome::Skipped { reason }
+                if reason.contains("内法外の部材荷重から内法への伝達を確認できません"))
+                ),
                 "{:?}",
                 check.positions
             );

@@ -42,8 +42,9 @@ pub(super) fn decode_recorded_input(
                 sepika_core::model::Model,
                 bool,
                 bool,
-                sepika_design_jp::BondMethod,
                 sepika_design_jp::QdMethod,
+                sepika_design_jp::SteelCompressionMethod,
+                bool,
                 sepika_design_jp::wall_check::WallSafetySettings,
                 Option<(ResultInputKey, Option<Vec<u8>>)>,
             );
@@ -51,8 +52,9 @@ pub(super) fn decode_recorded_input(
                 model,
                 short_term,
                 rc_damage_control,
-                bond_method,
                 qd_method,
+                steel_compression_method,
+                steel_route_two,
                 wall_safety,
                 source,
             ): DesignInput = rmp_serde::from_slice(bytes).map_err(unavailable)?;
@@ -67,8 +69,9 @@ pub(super) fn decode_recorded_input(
                 settings: RecordedSettings::Design {
                     short_term,
                     rc_damage_control,
-                    bond_method,
                     qd_method,
+                    steel_compression_method,
+                    steel_route_two,
                     wall_safety,
                     source,
                 },
@@ -738,6 +741,16 @@ impl App {
             threads: cfg.threads,
             ..Default::default()
         };
+        if let ResultInputKey::Combo(name) = key {
+            relevant.steel_route_two = cfg.steel_route_two
+                && self.core.model.combinations.iter().any(|combo| {
+                    combo.name == *name
+                        && sepika_job::steel_route_two::is_standard_route_two_combination(
+                            &self.core.model,
+                            combo,
+                        )
+                });
+        }
         if let ResultInputKey::Pushover(dir) = key {
             relevant.push_dir = *dir;
             relevant.push_steps = cfg.push_steps;
@@ -904,8 +917,9 @@ impl App {
             model,
             term,
             self.core.analysis_cfg.rc_damage_control,
-            self.core.analysis_cfg.bond_method,
             self.core.analysis_cfg.qd_method,
+            self.core.analysis_cfg.steel_compression_method,
+            self.core.analysis_cfg.steel_route_two,
             self.core.analysis_cfg.rc_wall_safety,
             source,
         ))

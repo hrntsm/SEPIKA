@@ -294,6 +294,9 @@ impl PushoverResult {
         point: &EvaluationPoint,
         purpose: EvaluationPurpose,
     ) -> Result<&ConfirmedStepResponse, String> {
+        if let Some(reason) = &self.steel_design_issue {
+            return Err(reason.clone());
+        }
         let run = self
             .wall_run
             .as_ref()
@@ -721,6 +724,7 @@ mod tests {
             hinges: vec![],
             shear_yields: vec![],
             shear_diagnostics: vec![],
+            steel_design_issue: None,
             mechanism: super::super::MechanismType::Overall,
             qu: 0.0,
             member_response: vec![],
@@ -807,6 +811,21 @@ mod tests {
             }
             assert_eq!(po.capacity_curve.len(), 3);
         }
+    }
+
+    #[test]
+    fn exploratory_steel_run_keeps_capacity_curve_without_accepting_design_points() {
+        let mut po = result("A", SeismicDir::X, vec![vec![cut(0, 150.0, 90.0)]]);
+        let purposes = [EvaluationPurpose::HoldingCapacity, EvaluationPurpose::Ds];
+        let points = purposes.map(|purpose| point(&po, purpose, SeismicDir::X, 0));
+        po.steel_design_issue = Some("部材 ID 0 の鋼材「試験材」: 対応リスト外".into());
+        for (purpose, point) in purposes.into_iter().zip(&points) {
+            assert!(po
+                .confirmed_response(point, purpose)
+                .unwrap_err()
+                .contains("試験材"));
+        }
+        assert_eq!(po.capacity_curve[0].base_shear, 150.0);
     }
 
     #[test]

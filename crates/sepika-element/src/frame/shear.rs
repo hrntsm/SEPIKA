@@ -22,9 +22,10 @@ pub(crate) fn connect(
     inner: Box<dyn ElementBehavior>,
     data: &ElementData,
     model: &Model,
+    basis: crate::factory::StrengthBasis,
     zero_axial_for_shear: bool,
 ) -> Box<dyn ElementBehavior> {
-    let capacity = match ShearCapacity::from_model(model, data) {
+    let capacity = match ShearCapacity::with_basis(model, data, basis) {
         Ok(Some(capacity)) => capacity,
         Ok(None) => return inner,
         Err(reason) => {

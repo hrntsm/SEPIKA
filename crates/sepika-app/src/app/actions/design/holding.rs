@@ -319,27 +319,10 @@ impl App {
             let Some(sec) = self.core.model.element_section(elem) else {
                 continue;
             };
-            let material = if elem_is_steel(elem, &self.core.model) {
-                self.core.model.element_material(elem)
-            } else {
-                None
-            };
-            let is_steel_brace = elem_is_steel(elem, &self.core.model)
-                && (matches!(elem.kind, sepika_core::model::ElementKind::Brace { .. })
-                    || sepika_design_jp::MemberKind::of_element(elem, &self.core.model)
-                        == sepika_design_jp::MemberKind::Brace);
-            if is_steel_brace {
+            if elem_is_steel(elem, &self.core.model) {
+                let material = self.core.model.element_material(elem);
                 sepika_design_jp::material_strength::section_steel_f(sec, material)
                     .map_err(|reason| format!("部材 {:?}・断面 {:?}: {reason}", elem.id, sec.id))?;
-                continue;
-            }
-            if let Some(reason) = material.and_then(|m| {
-                sepika_core::material_grade::steel_f_value_issue(
-                    &m.name,
-                    sepika_design_jp::material_strength::plate_thickness(sec),
-                )
-            }) {
-                return Err(format!("部材 {:?}・断面 {:?}: {reason}", elem.id, sec.id));
             }
         }
 
@@ -656,13 +639,10 @@ impl App {
                 if let Some(reason) = sepika_core::model::wall_steel_input_issue(elem, model) {
                     return Err(reason);
                 }
-                let thickness = sepika_design_jp::material_strength::plate_thickness(sec);
-                let grade = if elem_steel { mat.name.as_str() } else { "" };
-                if let Some(reason) =
-                    sepika_core::material_grade::steel_f_value_issue(grade, thickness)
-                {
-                    return Err(format!("部材 {:?}・断面 {:?}: {reason}", elem.id, sec.id));
-                }
+                let steel_f = elem_steel
+                    .then(|| sepika_design_jp::material_strength::section_steel_f(sec, Some(mat)))
+                    .transpose()
+                    .map_err(|reason| format!("部材 {:?}・断面 {:?}: {reason}", elem.id, sec.id))?;
                 let rank = if is_brace_elem && elem_steel {
                     let len = model.member_length(elem);
                     let i_min = sec.iy.min(sec.iz);
@@ -673,11 +653,7 @@ impl App {
                     if radius <= 0.0 {
                         continue;
                     }
-                    let f_value =
-                        sepika_design_jp::material_strength::section_steel_f(sec, Some(mat))
-                            .map_err(|reason| {
-                                format!("部材 {:?}・断面 {:?}: {reason}", elem.id, sec.id)
-                            })?;
+                    let f_value = steel_f.expect("鋼部材の基準強度を解決済み");
                     steel_brace_type(len / radius, f_value)
                 } else if elem_steel {
                     let Some(shape) = sec.shape.as_ref() else {

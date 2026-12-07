@@ -4,7 +4,7 @@ pub fn model() -> Model {
     let mut model = Model::default();
     model.materials.push(Material {
         id: MaterialId(0),
-        name: "鋼材".into(),
+        name: "SS400".into(),
         category: MaterialCategory::Steel,
         young: 205000.,
         poisson: 0.3,

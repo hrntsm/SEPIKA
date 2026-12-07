@@ -128,7 +128,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 
 | [0083](0083-misc-wall-coefficient-lower-bound.md) | superseded by ADR-0185 | 自立壁n倍法の下限と方式全体の適合判断を分離する |
 
-| [0084](0084-steel-compression-material-e.md) | accepted | 鋼材の許容圧縮式を登録材料のEで共通適用する |
+| [0084](0084-steel-compression-material-e.md) | partially superseded by ADR-0225（圧縮式の選択） | 鋼材の許容圧縮式を登録材料のEで共通適用する |
 
 | [0085](0085-misc-wall-methods-and-rs-analysis.md) | superseded by ADR-0185 | 自立壁の基準剛性を二方式から選択し、Rsは付加剛性を反映して再解析する |
 
@@ -285,6 +285,11 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0220](0220-split-product-docs-into-three-books.md) | accepted | 製品ドキュメントは静的なトップと3冊の mdBook で公開する |
 | [0221](0221-rc-column-ds-shear-lever-arm.md) | accepted | 矩形RC柱の部材種別判定に用いる応力中心距離は7d/8とする |
 | [0222](0222-rc-primary-design-section-and-slab-assumptions.md) | accepted | RC梁・柱の一次設計は指定断面と確認できる床板・支点に基づいて照査する |
+| [0223](0223-steel-route2-brace-stress-transfer.md) | accepted | S造ルート2の割増し応力は付録①を標準とし、柱軸力の下階伝達を照査する |
+| [0224](0224-steel-design-strength-list.md) | accepted | 鋼材の設計用基準強度は対応リストから決める |
+| [0225](0225-steel-compression-formula-selection.md) | accepted | 鋼材の許容圧縮応力度は学会規準式を既定とし告示式も選べる |
+| [0226](0226-standard-steel-shear-modulus.md) | accepted | 標準鋼材は学会規準表のせん断弾性係数を使う |
+| [0227](0227-rc-allowable-bond-table-scope.md) | accepted | RC規準表6.3の付着照査は普通コンクリートの実際の設計基準強度を用いる |
 
 ## 規約
 

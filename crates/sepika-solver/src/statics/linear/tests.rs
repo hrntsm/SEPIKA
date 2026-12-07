@@ -321,7 +321,7 @@ fn linear_rhs_rejects_inconsistent_element_entries() {
         &model.load_cases[0],
         Some(&stiffness),
         TENSION_ONLY_MAX_ITER,
-        None,
+        StaticSolveExtras::None,
     )
     .is_err());
 }
@@ -342,7 +342,8 @@ fn wall_normal_release_retains_loaded_support_balance_without_end_moments() {
     assert!(assemble_linear_rhs(&model, &map, &ledger, &entries)
         .unwrap()
         .is_empty());
-    let (result, reactions) = recover_static(&model, &map, &[], &ledger, &entries, None).unwrap();
+    let (result, reactions) =
+        recover_static(&model, &map, &[], &ledger, &entries, None, None).unwrap();
     for reaction in &reactions {
         assert!((reaction[1] + 1000.0).abs() < 1e-8);
         assert!(reaction[5].abs() < 1e-7);
@@ -382,7 +383,7 @@ fn ordinary_fixed_udl_reactions_balance_original_force_and_moment() {
         .map(|(id, b, g)| (*id, b.as_ref(), g.as_slice()))
         .collect();
     let ledger = PhysicalLoadLedger::new(&model, &model.load_cases[0]).unwrap();
-    let (_, reactions) = recover_static(&model, &map, &[], &ledger, &entries, None).unwrap();
+    let (_, reactions) = recover_static(&model, &map, &[], &ledger, &entries, None, None).unwrap();
     for reaction in &reactions {
         assert!((reaction[1] + 3000.0).abs() < 1e-8);
     }
@@ -443,6 +444,7 @@ fn wall_physical_balance_preserves_normalized_node_order() {
             &u,
             &ledger,
             &[(ElemId(0), &behavior, gdofs.as_slice())],
+            None,
             None,
         )
         .unwrap();
@@ -1873,7 +1875,7 @@ fn active_set_requires_unchanged_set_and_reports_case_and_limit() {
             &model.load_cases[0],
             None,
             limit,
-            None,
+            StaticSolveExtras::None,
         );
         if success {
             let result = result.unwrap();
@@ -2024,7 +2026,8 @@ fn eccentric_member_load_reactions_keep_transfer_moment_after_end_releases_and_r
                             .collect();
                         let ledger = PhysicalLoadLedger::new(&model, &model.load_cases[0]).unwrap();
                         let (result, reactions) =
-                            recover_static(&model, &map, &[], &ledger, &entries, None).unwrap();
+                            recover_static(&model, &map, &[], &ledger, &entries, None, None)
+                                .unwrap();
                         for reaction in reactions {
                             assert!((reaction[0] + 1000.0).abs() < 1e-7, "{reaction:?}");
                             assert!((reaction[4] + 1000.0 * e).abs() < 1e-7, "{reaction:?}");
@@ -2455,7 +2458,7 @@ fn timoshenko_point_load_matches_split_beam_reactions_and_support_rotations() {
                                 }
                             }
                         }
-                        recover_static(m, &map, &u, &ledger, &entries, None)
+                        recover_static(m, &map, &u, &ledger, &entries, None, None)
                             .unwrap()
                             .1
                     };

@@ -63,15 +63,20 @@ pub fn build_behavior(data: &ElementData, model: &Model) -> Box<dyn ElementBehav
     build_behavior_with_axial_factor(data, model, 1.0)
 }
 
-/// Beam・Brace の軸剛性だけに正の有限な係数を乗じる。他種別の係数は1に限る。
-/// 形状・質量・曲げ・せん断剛性は保持する。
+/// Beam・Brace の軸剛性だけに有限な正の係数を乗じる。引張専用Braceは0も指定できる。
+/// 他種別の係数は1。形状・質量・曲げ・せん断剛性は保持する。
 /// `model` は `Model::validate_local_frames` 済みを前提とする。
 pub fn build_behavior_with_axial_factor(
     data: &ElementData,
     model: &Model,
     axial_factor: f64,
 ) -> Box<dyn ElementBehavior> {
-    assert!(axial_factor.is_finite() && axial_factor > 0.0);
+    assert!(
+        axial_factor.is_finite()
+            && (axial_factor > 0.0
+                || axial_factor == 0.0
+                    && matches!(data.kind, ElementKind::Brace { tension_only: true }))
+    );
     assert!(
         matches!(data.kind, ElementKind::Beam | ElementKind::Brace { .. }) || axial_factor == 1.0
     );
@@ -177,18 +182,26 @@ fn build_connected_fiber(
             .unwrap_or_else(|reason| panic!("部材 ID {} の壁側柱接続: {reason}", data.id.0));
         return Box::new(member);
     }
-    with_member_shear(Box::new(member), data, model, kind, zero_axial_for_shear)
+    with_member_shear(
+        Box::new(member),
+        data,
+        model,
+        basis,
+        kind,
+        zero_axial_for_shear,
+    )
 }
 
 fn with_member_shear(
     member: Box<dyn ElementBehavior>,
     data: &ElementData,
     model: &Model,
+    basis: StrengthBasis,
     kind: AnalysisKind,
     zero_axial_for_shear: bool,
 ) -> Box<dyn ElementBehavior> {
     if kind == AnalysisKind::Incremental {
-        crate::frame::shear::connect(member, data, model, zero_axial_for_shear)
+        crate::frame::shear::connect(member, data, model, basis, zero_axial_for_shear)
     } else {
         member
     }
@@ -205,14 +218,23 @@ pub enum StrengthBasis {
 }
 
 impl StrengthBasis {
-    /// 鋼材文脈の材料強度割増係数。
-    pub(crate) fn steel_factor(self, mat: Option<&sepika_core::model::Material>) -> f64 {
-        match self {
-            StrengthBasis::Nominal => 1.0,
-            StrengthBasis::MaterialStrength => mat
-                .map(sepika_core::material_grade::material_strength_factor_steel)
-                .unwrap_or(1.0),
+    /// 鋼材の採用降伏応力度 [N/mm²]。保有水平耐力計算では断面の実板厚を使う。
+    pub(crate) fn steel_yield_mpa(
+        self,
+        data: &ElementData,
+        model: &Model,
+    ) -> Result<Option<f64>, String> {
+        let material = model.element_material(data);
+        if let (Self::MaterialStrength, Some(mat)) = (self, material) {
+            if mat.category == sepika_core::model::MaterialCategory::Steel {
+                let section = model.element_section(data).ok_or("断面が未割当です")?;
+                return sepika_core::material_grade::resolve_incremental_steel_strength(
+                    section, mat,
+                )
+                .map(Some);
+            }
         }
+        Ok(material.and_then(|mat| mat.fy))
     }
 
     /// RC 主筋文脈の材料強度割増係数。
@@ -252,7 +274,7 @@ pub fn build_nonlinear_behavior(
                 .or_else(|| input_check::rc_reference_target_diagnostic(data, model, false))
                 .or_else(|| {
                     if data.kind == ElementKind::PanelZone {
-                        crate::springs::panel::PanelZone::nonlinear_issue(data, model)
+                        crate::springs::panel::PanelZone::nonlinear_issue(data, model, basis)
                     } else {
                         None
                     }
@@ -360,7 +382,14 @@ fn build_nonlinear_element(
                     } else {
                         beam
                     };
-                    with_member_shear(Box::new(beam), data, model, kind, zero_axial_for_shear)
+                    with_member_shear(
+                        Box::new(beam),
+                        data,
+                        model,
+                        basis,
+                        kind,
+                        zero_axial_for_shear,
+                    )
                 }
                 FrameAnalysisMethod::Fiber => build_connected_fiber(
                     data,
@@ -408,7 +437,7 @@ fn build_nonlinear_element(
         ElementKind::PanelZone => {
             use crate::springs::panel::PanelZone;
 
-            Box::new(PanelZone::new_nonlinear(data, model))
+            Box::new(PanelZone::new_nonlinear(data, model, basis))
         }
         _ => build_behavior(data, model),
     }

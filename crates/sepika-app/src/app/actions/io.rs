@@ -37,6 +37,8 @@ impl App {
         }
         self.studies = study::Studies::default();
         self.core.model = model;
+        self.core.analysis_cfg.steel_route_two = false;
+        self.core.analysis_cfg.steel_compression_method = Default::default();
         self.core.scoped = ModelScoped::default();
         self.ui.scoped = UiModelScoped::default();
         #[cfg(feature = "gui")]
@@ -353,8 +355,7 @@ impl App {
     /// 実行済み扱いにする。ただし現在の標準パネル適用条件を満たさない旧成功成果は、
     /// 共通理由の未算定記録を確認して利用不可にする。準備計算・解析結果は、同梱がない・復号に失敗した場合は
     /// 未実行のままとし、解析実行時または「準備計算 実行」で再計算する。解析タブの
-    /// 設定値は、同梱がない・復号に失敗した場合は現状（既定値）のまま変更しない
-    /// （同梱に含まれない場合があるため）。ただし質量モデルの方式
+    /// 設定値は、同梱がない・復号に失敗した場合はモデル差し替え直後の値を用いる。ただし質量モデルの方式
     /// （`mass_method`）だけは、解析タブの設定値の同梱有無によらず、読み込んだ
     /// モデル側の値へ必ず同期する（単一情報源の原則。詳細は本体側のコメント参照）。
     pub fn open_project_from(&mut self, path: std::path::PathBuf) {

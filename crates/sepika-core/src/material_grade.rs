@@ -17,8 +17,8 @@
 //! - [`parse_concrete_fc`] — コンクリート `FcXX` 名称の解釈
 //! - [`material_presets`] — UI に提示する標準材料プリセット一覧
 
-use crate::model::{Material, MaterialCategory};
-use crate::section_shape::{concrete_young_modulus_gamma, E_STEEL};
+use crate::model::{Material, MaterialCategory, Section};
+use crate::section_shape::{concrete_young_modulus_gamma, SectionShape, E_STEEL};
 use crate::units::{
     concrete_unit_weight_kn_m3, to_internal::mass_density_from_unit_weight_kn_m3, ConcreteClass,
     ConcreteComposition, STEEL_MASS_DENSITY_TON_MM3,
@@ -37,8 +37,8 @@ fn bucket2(t: f64, le40: f64, gt40: f64) -> f64 {
 /// 鋼材の基準強度表で扱う分類名一覧。種別記号付きの対応名は別途解決する。
 pub const STEEL_GRADES: &[&str] = &[
     "SS400", "SS490", "SM400", "SM490", "SM520", "SN400", "SN490", "STK400", "STK490", "STKN400",
-    "STKN490", "STKR400", "STKR490", "SNR400", "SNR490", "SSC400", "SWH400", "BCR235", "BCR295",
-    "BCP235", "BCP325", "TMCP325", "TMCP355", "TMCP385", "TMCP440", "SA440", "LY100", "LY225",
+    "STKN490", "STKR400", "STKR490", "SNR400", "SNR490", "SSC400", "SWH400", "BCR295", "BCP235",
+    "BCP325", "TMCP325", "TMCP355", "TMCP385", "TMCP440", "SA440", "LY100", "LY225",
 ];
 
 /// 鋼材の基準強度 F [N/mm²]。板厚は mm で指定する。
@@ -63,7 +63,6 @@ pub fn steel_f_value(grade: &str, thickness: f64) -> Option<f64> {
         }
         "SM520" => None,
         "BCR295" => Some(295.0),
-        "BCR235" => Some(235.0),
         "BCP235" => Some(235.0),
         "BCP325" => Some(325.0),
         "TMCP325" => Some(325.0),
@@ -80,6 +79,9 @@ pub fn steel_f_value(grade: &str, thickness: f64) -> Option<f64> {
 /// 対応する鋼材名から基準強度表の分類名を返す。前後空白は除き、大小文字は区別する。
 pub fn steel_grade_base(name: &str) -> Option<&'static str> {
     let name = name.trim();
+    if name == "JBCR295" {
+        return Some("BCR295");
+    }
     STEEL_GRADES.iter().copied().find(|base| {
         name == *base
             || name.strip_prefix(base).is_some_and(|suffix| match *base {
@@ -103,37 +105,63 @@ pub fn steel_f_value_prefix(name: &str, thickness: f64) -> Option<f64> {
     steel_grade_base(name).and_then(|grade| steel_f_value(grade, thickness))
 }
 
-/// 対応済み SM520 系列の板厚 `[mm]` が適用範囲外の場合に、未算定理由を返す。
-/// 未知の名称と他鋼種は `None`。
+/// 材種または製品板厚が基準強度 F の適用外の場合に、未算定理由を返す。
 pub fn steel_f_value_issue(name: &str, thickness: f64) -> Option<String> {
-    (steel_grade_base(name) == Some("SM520")
-        && (!thickness.is_finite() || thickness <= 0.0 || thickness > 100.0))
-        .then(|| format!("鋼材「{}」の板厚 {thickness} mm は SM520 系列の基準強度 F の適用範囲（0 < t ≤ 100 mm）外です。明示 fy や既定強度では補完できません", name.trim()))
+    listed_steel_f(name, Some(thickness), true).err()
 }
 
-/// 割当鋼材と製品板厚 `[mm]` から F `[N/mm²]` を求める。既知材種は表、未知名は正有限の fy を用いる。
-/// 材料不備・既知材種の必要板厚欠落や表の適用範囲外は理由付きエラー。
+/// 割当鋼材と製品板厚 [mm] から基準強度 F [N/mm²] を求める。材種または板厚が適用外の場合は理由を返す。
 pub fn resolve_steel_f(mat: Option<&Material>, thickness_mm: Option<f64>) -> Result<f64, String> {
+    let mat = assigned_steel_material(mat)?;
+    listed_steel_f(&mat.name, thickness_mm, true)
+}
+
+/// 公称値を使う解析の鋼材強度 [N/mm²]。対応名の表値または登録済みの公称値を使う。
+pub fn resolve_nominal_steel_f(mat: Option<&Material>, thickness_mm: f64) -> Result<f64, String> {
+    let mat = assigned_steel_material(mat)?;
+    if steel_grade_base(&mat.name).is_some() {
+        return listed_steel_f(&mat.name, Some(thickness_mm), false);
+    }
+    nominal_steel_yield_mpa(mat)
+}
+
+fn nominal_steel_yield_mpa(mat: &Material) -> Result<f64, String> {
+    mat.fy
+        .filter(|fy| fy.is_finite() && *fy > 0.0)
+        .ok_or_else(|| {
+            format!(
+                "鋼材「{}」の公称降伏応力度 fy は有限の正値が必要です",
+                mat.name
+            )
+        })
+}
+
+fn assigned_steel_material(mat: Option<&Material>) -> Result<&Material, String> {
     let mat = mat.ok_or("鋼材が未割当、または参照先が不明です")?;
     if mat.category != MaterialCategory::Steel {
         return Err(format!("材料「{}」は鋼材ではありません", mat.name));
     }
-    let Some(grade) = steel_grade_base(&mat.name) else {
-        return mat
-            .fy
-            .filter(|fy| fy.is_finite() && *fy > 0.0)
-            .ok_or_else(|| {
-                format!(
-                    "直接入力鋼材「{}」の基準強度 fy は正の有限値で入力してください",
-                    mat.name
-                )
-            });
-    };
-    let thickness_mm = thickness_mm.filter(|t| t.is_finite() && *t > 0.0).ok_or_else(|| {
-        format!("鋼材「{}」の基準強度 F に必要な実板厚が未入力または不正です。正の有限値 [mm] を入力してください", mat.name)
+    Ok(mat)
+}
+
+fn listed_steel_f(
+    name: &str,
+    thickness_mm: Option<f64>,
+    check_certified_range: bool,
+) -> Result<f64, String> {
+    let grade = steel_grade_base(name).ok_or_else(|| {
+        format!(
+            "鋼材「{}」は基準強度 F の対応リストにありません",
+            name.trim()
+        )
     })?;
-    if let Some(reason) = steel_f_value_issue(&mat.name, thickness_mm) {
-        return Err(reason);
+    let thickness_mm = thickness_mm.filter(|t| t.is_finite() && *t > 0.0).ok_or_else(|| {
+        format!("鋼材「{name}」の基準強度 F に必要な実板厚が未入力または適用範囲外です。正の有限値 [mm] を入力してください")
+    })?;
+    if check_certified_range {
+        if let Some(reason) = certified_steel_thickness_issue(name, grade, thickness_mm) {
+            return Err(reason);
+        }
     }
     if thickness_mm > 100.0
         && matches!(
@@ -154,16 +182,134 @@ pub fn resolve_steel_f(mat: Option<&Material>, thickness_mm: Option<f64>) -> Res
                 | "STKN490"
                 | "STKR490"
                 | "SNR490"
+                | "SM520"
         )
     {
-        return Err(format!("鋼材「{}」の実板厚 {thickness_mm} mm は基準強度 F の適用範囲（0 < t ≤ 100 mm）外です。明示 fy や既定強度では補完できません", mat.name));
+        return Err(format!("鋼材「{name}」の実板厚 {thickness_mm} mm は基準強度 F の適用範囲（0 < t ≤ 100 mm）外です"));
     }
     steel_f_value(grade, thickness_mm).ok_or_else(|| {
-        format!(
-            "鋼材「{}」の実板厚 {thickness_mm} mm に対する基準強度 F が未定義です",
-            mat.name
-        )
+        format!("鋼材「{name}」の実板厚 {thickness_mm} mm に対する基準強度 F が未定義です")
     })
+}
+
+fn certified_steel_thickness_issue(name: &str, grade: &str, thickness_mm: f64) -> Option<String> {
+    let (within_range, range) = match grade {
+        "BCR295" => Some(((6.0..=28.0).contains(&thickness_mm), "6 ≤ t ≤ 28 mm")),
+        "BCP235" | "BCP325" => Some(((12.0..=40.0).contains(&thickness_mm), "12 ≤ t ≤ 40 mm")),
+        "TMCP325" | "TMCP355" => Some((
+            (40.0..=100.0).contains(&thickness_mm) && thickness_mm > 40.0,
+            "40 < t ≤ 100 mm",
+        )),
+        "TMCP385" => Some(((12.0..=100.0).contains(&thickness_mm), "12 ≤ t ≤ 100 mm")),
+        "SA440" | "TMCP440" => Some(((19.0..=100.0).contains(&thickness_mm), "19 ≤ t ≤ 100 mm")),
+        "LY100" | "LY225" => Some(((6.0..=40.0).contains(&thickness_mm), "6 ≤ t ≤ 40 mm")),
+        _ => None,
+    }?;
+    (!within_range).then(|| {
+        format!("鋼材「{name}」の実板厚 {thickness_mm} mm は {grade} の適用範囲（{range}）外です")
+    })
+}
+
+/// 認定鋼材の断面形状が設計で採用できる製品の範囲外なら理由を返す。
+pub fn steel_product_shape_issue(name: &str, shape: Option<&SectionShape>) -> Option<String> {
+    let grade = steel_grade_base(name)?;
+    match grade {
+        "BCR295" | "BCP235" | "BCP325" if !matches!(shape, Some(SectionShape::SteelBox { .. })) => {
+            Some(format!(
+                "鋼材「{name}」は設計上、角形鋼管の製品を対象とします"
+            ))
+        }
+        "LY100" | "LY225" if matches!(shape, None | Some(SectionShape::SteelPipe { .. })) => Some(
+            format!("鋼材「{name}」は設計上、断面形状を確認できる鋼板製品を対象とします"),
+        ),
+        "SA440" | "TMCP325" | "TMCP355" | "TMCP385" | "TMCP440"
+            if matches!(shape, Some(SectionShape::SteelPipe { .. })) =>
+        {
+            Some(format!(
+                "鋼材「{name}」の円形鋼管は設計の対応製品に含まれません"
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// 材種・製品の適用範囲外を示す。材料割当や板厚そのものの不正は個別の入力検証で扱う。
+pub fn steel_design_scope_issue(sec: &Section, mat: &Material) -> Option<String> {
+    if mat.category != MaterialCategory::Steel {
+        return None;
+    }
+    let Some(grade) = steel_grade_base(&mat.name) else {
+        return Some(format!(
+            "鋼材「{}」は基準強度 F の対応リストにありません",
+            mat.name.trim()
+        ));
+    };
+    steel_product_shape_issue(&mat.name, sec.shape.as_ref()).or_else(|| {
+        steel_product_thicknesses(sec)
+            .into_iter()
+            .flatten()
+            .filter(|t| t.is_finite() && *t > 0.0)
+            .find_map(|t| certified_steel_thickness_issue(&mat.name, grade, t))
+    })
+}
+
+/// 断面形状の製品板厚 [mm]。形状から確認できない場合は断面に明示された板厚を使う。
+pub fn steel_product_thicknesses(sec: &Section) -> [Option<f64>; 2] {
+    match sec.shape.as_ref() {
+        Some(SectionShape::SteelBox {
+            thick,
+            horizontal_thick,
+            ..
+        }) => [Some(*thick), Some(*horizontal_thick)],
+        Some(
+            SectionShape::SteelH {
+                web_thick,
+                flange_thick,
+                ..
+            }
+            | SectionShape::SteelChannel {
+                web_thick,
+                flange_thick,
+                ..
+            }
+            | SectionShape::SteelTee {
+                web_thick,
+                flange_thick,
+                ..
+            },
+        ) => [Some(*web_thick), Some(*flange_thick)],
+        Some(
+            SectionShape::SteelAngle { thick, .. }
+            | SectionShape::SteelPipe { thick, .. }
+            | SectionShape::SteelFlatBar { thick, .. },
+        ) => [Some(*thick), None],
+        Some(SectionShape::SteelRoundBar { dia }) => [Some(*dia), None],
+        _ => [sec.thickness, None],
+    }
+}
+
+/// 断面を一つの基準強度で評価する場合の F [N/mm²]。実板厚のうち最小の F を用いる。
+pub fn resolve_steel_section_f(sec: &Section, mat: Option<&Material>) -> Result<f64, String> {
+    if let Some(reason) =
+        mat.and_then(|mat| steel_product_shape_issue(&mat.name, sec.shape.as_ref()))
+    {
+        return Err(format!("断面「{}」: {reason}", sec.name));
+    }
+    let thicknesses = steel_product_thicknesses(sec);
+    thicknesses
+        .into_iter()
+        .flatten()
+        .try_fold(f64::INFINITY, |minimum, thickness| {
+            resolve_steel_f(mat, Some(thickness)).map(|f| minimum.min(f))
+        })
+        .and_then(|f| {
+            if f.is_finite() {
+                Ok(f)
+            } else {
+                resolve_steel_f(mat, None)
+            }
+        })
+        .map_err(|reason| format!("断面「{}」: {reason}", sec.name))
 }
 
 /// 既知の鋼管専用材種なら真。未知名は鋼管専用とみなさない。
@@ -177,7 +323,6 @@ pub fn is_tube_steel_grade(name: &str) -> bool {
                 | "STKR490"
                 | "STKN400"
                 | "STKN490"
-                | "BCR235"
                 | "BCR295"
                 | "BCP235"
                 | "BCP325"
@@ -203,17 +348,51 @@ pub fn steel_material_strength_factor(name: &str) -> f64 {
     }
 }
 
-/// 保有水平耐力計算（プッシュオーバー）で、材料の降伏強度 fy を
-/// **鋼材**として用いる文脈（鋼材断面の集中ばね・純鋼材ファイバー・
-/// 曲げヒンジ・せん断降伏閾値）の材料強度割増係数。
-///
-/// 直接入力の割増係数（[`crate::model::Material::strength_factor`]）があれば
-/// それを優先し、なければ材料名から自動判定する
-/// （[`steel_material_strength_factor`]: 鋼材グレード=1.1、590N 級=1.05、
-/// 名称から解決できない材料=1.0）。
+/// 保有水平耐力計算に用いる鋼材の材料強度割増係数。
+/// 材種の適用と基準強度 F は断面と実板厚から別途確認する。
 pub fn material_strength_factor_steel(mat: &crate::model::Material) -> f64 {
-    mat.strength_factor
-        .unwrap_or_else(|| steel_material_strength_factor(&mat.name))
+    steel_material_strength_factor(&mat.name)
+}
+
+/// 製品板厚 [mm] に対応する保有水平耐力計算用の鋼材強度 [N/mm²]。
+pub fn resolve_steel_material_strength(mat: &Material, thickness_mm: f64) -> Result<f64, String> {
+    resolve_steel_f(Some(mat), Some(thickness_mm)).map(|f| f * material_strength_factor_steel(mat))
+}
+
+/// 断面を一つの材料強度で評価する場合の保有水平耐力計算用の鋼材強度 [N/mm²]。
+pub fn resolve_steel_section_material_strength(
+    sec: &Section,
+    mat: &Material,
+) -> Result<f64, String> {
+    resolve_steel_section_f(sec, Some(mat)).map(|f| f * material_strength_factor_steel(mat))
+}
+
+/// 増分解析の鋼材強度 [N/mm²]。対応材種は設計用の材料強度、対応外は公称値を使う。
+pub fn resolve_incremental_steel_strength(sec: &Section, mat: &Material) -> Result<f64, String> {
+    if steel_grade_base(&mat.name).is_some() {
+        resolve_steel_section_material_strength(sec, mat)
+    } else {
+        nominal_steel_yield_mpa(assigned_steel_material(Some(mat))?)
+    }
+}
+
+/// 保有水平耐力の判定に必要な鋼部材の材料強度を確認できない場合に、対象と理由を返す。
+pub fn steel_holding_material_issue(model: &crate::model::Model) -> Option<String> {
+    use crate::model::ElementKind;
+    use crate::structure_kind::{member_structure_kind, StructureKind};
+
+    model.elements.iter().find_map(|elem| {
+        if !matches!(elem.kind, ElementKind::Beam | ElementKind::Brace { .. })
+            || member_structure_kind(model, elem) != StructureKind::S
+        {
+            return None;
+        }
+        let strength = model.element_section(elem).ok_or_else(|| "断面が未割当です".to_owned())
+            .and_then(|section| resolve_steel_section_f(section, model.element_material(elem)));
+        strength.err().map(|reason| format!(
+            "部材 ID {} の鋼材強度: {reason}。この増分解析を保有水平耐力・保証設計に採用できません", elem.id.0
+        ))
+    })
 }
 
 const ORDINARY_JIS_REBAR_MAX_STRENGTH_FACTOR: f64 = 1.1;
@@ -488,15 +667,9 @@ pub struct MaterialPreset {
     pub density: f64,
     /// コンクリート設計基準強度 Fc [N/mm²]（鋼材・鉄筋は None）
     pub fc: Option<f64>,
-    /// 基準強度 F（板厚 40mm 以下）／鉄筋降伏点 [N/mm²]（コンクリートは None）
+    /// 公称降伏応力度 [N/mm²]（コンクリートは None）。
     pub fy: Option<f64>,
 }
-
-/// UI プリセットとして提示する鋼材グレード（表示順）。
-const PRESET_STEEL: &[&str] = &[
-    "SS400", "SN400", "SM400", "SM490", "SN490", "BCR295", "BCP235", "TMCP325", "TMCP355",
-    "TMCP385", "TMCP440", "SA440", "LY100", "LY225",
-];
 
 /// UI プリセットとして提示する鉄筋グレード（表示順）。
 const PRESET_REBAR: &[&str] = &["SD295", "SD345", "SD390"];
@@ -516,14 +689,13 @@ const PRESET_CONCRETE_NAMES: &[&str] = &[
 ///
 /// - 鋼材・鉄筋: E=205000、ν=0.3、質量密度 7.85 t/m³（物理質量。設計用単位体積重量
 ///   78.5 kN/m³ とは別で、固定荷重側は材料区分から解決する）。
-///   `fy` は基準強度 F（板厚 40mm 以下）。設計計算では名称から
-///   [`steel_f_value_prefix`] で板厚区分込みの F を再解決する。
+///   鋼材の設計用 F は材種と実板厚から別途決める。
 /// - コンクリート: ν=0.2。E は Ec=3.35·10⁴·(γC/24)²·(Fc/60)^(1/3)
 ///   （γC = γRC - 1.0）。密度は単位体積重量表の γRC（鉄筋込み）から導出する。
 pub fn material_presets() -> Vec<MaterialPreset> {
     let steel_density = STEEL_MASS_DENSITY_TON_MM3;
     let mut out = Vec::new();
-    for &name in PRESET_STEEL {
+    for &name in STEEL_GRADES {
         out.push(MaterialPreset {
             name,
             category: MaterialCategory::Steel,
@@ -531,7 +703,7 @@ pub fn material_presets() -> Vec<MaterialPreset> {
             poisson: 0.3,
             density: steel_density,
             fc: None,
-            fy: steel_f_value(name, 0.0),
+            fy: steel_f_value(name, 40.0),
         });
     }
     for &name in PRESET_REBAR {
@@ -671,8 +843,8 @@ mod tests {
             ("SNR490B", 325., 295.),
             ("SSC400", 235., 215.),
             ("SWH400", 235., 215.),
-            ("BCR235", 235., 235.),
             ("BCR295", 295., 295.),
+            ("JBCR295", 295., 295.),
             ("BCP235", 235., 235.),
             ("BCP325", 325., 325.),
             ("TMCP325", 325., 325.),
@@ -732,6 +904,7 @@ mod tests {
             "STK400B",
             "STKR490B",
             "BCR295X",
+            "BCR235",
             "TMCP325X",
             "LY100X",
             "SM400AA",
@@ -758,7 +931,6 @@ mod tests {
         }
     }
 
-    /// 文脈別係数: 直接入力の割増係数が最優先、なければ鋼材=名称判定・主筋=1.1。
     #[test]
     fn test_material_strength_factor_by_context() {
         let mk = |name: &str, factor: Option<f64>| crate::model::Material {
@@ -788,7 +960,11 @@ mod tests {
         ] {
             let mut mat = mk(name, Some(1.07));
             mat.fy = Some(200.0);
-            assert_eq!(material_strength_factor_steel(&mat), 1.07, "{name:?}");
+            assert_eq!(
+                material_strength_factor_steel(&mat),
+                steel_material_strength_factor(name),
+                "{name:?}"
+            );
         }
         assert_eq!(material_strength_factor_steel(&mk("SS400", None)), 1.1);
         assert_eq!(material_strength_factor_steel(&mk("SA440", None)), 1.05);
@@ -797,7 +973,7 @@ mod tests {
         assert_eq!(material_strength_factor_rebar(&mk("SD345", None)), 1.1);
         assert_eq!(
             material_strength_factor_steel(&mk("カスタム", Some(1.2))),
-            1.2
+            1.0
         );
         assert_eq!(material_strength_factor_rebar(&mk("Fc24", Some(1.0))), 1.0);
         let mut conflict = mk("SD490", Some(1.2));
@@ -973,7 +1149,13 @@ mod tests {
     #[test]
     fn test_material_presets() {
         let presets = material_presets();
-        assert_eq!(presets.len(), 14 + 3 + 13);
+        assert_eq!(presets.len(), STEEL_GRADES.len() + 3 + 13);
+        let steel_names: Vec<_> = presets
+            .iter()
+            .filter(|preset| preset.category == MaterialCategory::Steel)
+            .map(|preset| preset.name)
+            .collect();
+        assert_eq!(steel_names, STEEL_GRADES);
         let find = |name: &str| {
             presets
                 .iter()
@@ -1053,19 +1235,41 @@ mod steel_f_resolution_tests {
     }
 
     #[test]
-    fn direct_steel_uses_positive_finite_fy_without_a_thickness_bucket() {
-        let material = steel("直接入力", Some(287.0));
-        assert_eq!(resolve_steel_f(Some(&material), None), Ok(287.0));
-        assert_eq!(resolve_steel_f(Some(&material), Some(150.0)), Ok(287.0));
-        for fy in [
-            None,
-            Some(0.0),
-            Some(-1.0),
-            Some(f64::NAN),
-            Some(f64::INFINITY),
-        ] {
-            assert!(resolve_steel_f(Some(&steel("直接入力", fy)), None).is_err());
+    fn unknown_steel_is_outside_design_scope_even_with_finite_yield_strength() {
+        for fy in [None, Some(287.0)] {
+            let material = steel("直接入力", fy);
+            for thickness_mm in [None, Some(20.0)] {
+                let error = resolve_steel_f(Some(&material), thickness_mm).unwrap_err();
+                assert!(error.contains("直接入力"));
+                assert!(error.contains("対応リスト"));
+            }
         }
+    }
+
+    #[test]
+    fn material_strength_uses_thickness_and_certified_steel_factor() {
+        for (name, thickness_mm, expected) in [
+            ("SS400", 40.0, 258.5),
+            ("SS400", 50.0, 236.5),
+            ("SM520B", 75.0, 368.5),
+            ("SM520B", 75.001, 357.5),
+            ("BCR295", 6.0, 324.5),
+            ("JBCR295", 28.0, 324.5),
+            ("SA440", 50.0, 462.0),
+            ("TMCP440", 50.0, 462.0),
+        ] {
+            let mut material = steel(name, Some(999.0));
+            material.strength_factor = Some(1.5);
+            let actual = resolve_steel_material_strength(&material, thickness_mm).unwrap();
+            assert!((actual - expected).abs() < 1e-10, "{name}: {actual}");
+        }
+        let material = steel("BCR295", Some(295.0));
+        for thickness_mm in [5.999, 28.001] {
+            assert!(resolve_steel_material_strength(&material, thickness_mm).is_err());
+        }
+        let material = steel("BCP325", Some(325.0));
+        assert_eq!(resolve_nominal_steel_f(Some(&material), 9.0), Ok(325.0));
+        assert!(resolve_steel_f(Some(&material), Some(9.0)).is_err());
     }
 
     #[test]

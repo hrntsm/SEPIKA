@@ -82,8 +82,12 @@ pub struct AnalysisSettings {
     pub rc_wall_safety: sepika_design_jp::wall_check::WallSafetySettings,
     /// 地震時短期の設計用せん断力 QD の決定方法（QD1/QD2/min）。
     pub qd_method: sepika_design_jp::QdMethod,
-    /// RC 梁付着検定の方式（1999 / 1991。既定 1999）。
-    pub bond_method: sepika_design_jp::BondMethod,
+    /// 鋼部材の許容圧縮応力度をモデルで共通に算定する方式。
+    #[serde(default)]
+    pub steel_compression_method: sepika_design_jp::SteelCompressionMethod,
+    /// 選択した地震組合せの断面検定に S造ルート2の応力割増しを適用する。
+    #[serde(default)]
+    pub steel_route_two: bool,
     /// 解析の並列スレッド数（0=自動(全コア)、1=単一スレッド(結果の完全再現性を保証)、n=固定）。
     pub threads: usize,
     /// 動的解析の質量モデルの方式（[`sepika_core::model::MassMethod`]）。
@@ -216,7 +220,8 @@ impl Default for AnalysisSettings {
             rc_damage_control: true,
             rc_wall_safety: Default::default(),
             qd_method: sepika_design_jp::QdMethod::Min,
-            bond_method: sepika_design_jp::BondMethod::Rc1999,
+            steel_compression_method: sepika_design_jp::SteelCompressionMethod::default(),
+            steel_route_two: false,
             threads: 0,
             mass_method: sepika_core::model::MassMethod::default(),
             lumped_dim: StickDim::default(),

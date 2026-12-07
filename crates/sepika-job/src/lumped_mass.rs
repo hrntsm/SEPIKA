@@ -742,6 +742,7 @@ mod tests {
             hinges: Vec::new(),
             shear_yields: Vec::new(),
             shear_diagnostics: Vec::new(),
+            steel_design_issue: None,
             mechanism: sepika_solver::nonlinear::pushover::MechanismType::Overall,
             qu: 0.0,
             member_response: Vec::new(),

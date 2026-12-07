@@ -555,7 +555,7 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
                             mat,
                             &ctx,
                             f,
-                            None,
+                            crate::material_strength::steel_ft(f, ctx.term),
                             Some((ctx.length, None)),
                             false,
                         )

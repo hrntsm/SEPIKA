@@ -157,23 +157,15 @@ enum BoxGrade {
     Bcp325,
 }
 
-/// 角形鋼管の専用グレード名（前方一致）。複数一致しうる場合は最長一致を採用する
-/// （[`crate::steel::steel_f_value_prefix`] と同様の方針。実際にはこれらの記号に
-/// 接頭辞の重複はない）。
-const BOX_GRADE_NAMES: &[(&str, BoxGrade)] = &[
-    ("STKR400", BoxGrade::Stkr400),
-    ("STKR490", BoxGrade::Stkr490),
-    ("BCR295", BoxGrade::Bcr295),
-    ("BCP235", BoxGrade::Bcp235),
-    ("BCP325", BoxGrade::Bcp325),
-];
-
 fn box_grade_from_name(name: &str) -> Option<BoxGrade> {
-    BOX_GRADE_NAMES
-        .iter()
-        .filter(|(prefix, _)| name.starts_with(prefix))
-        .max_by_key(|(prefix, _)| prefix.len())
-        .map(|(_, g)| *g)
+    match sepika_core::material_grade::steel_grade_base(name)? {
+        "STKR400" => Some(BoxGrade::Stkr400),
+        "STKR490" => Some(BoxGrade::Stkr490),
+        "BCR295" => Some(BoxGrade::Bcr295),
+        "BCP235" => Some(BoxGrade::Bcp235),
+        "BCP325" => Some(BoxGrade::Bcp325),
+        _ => None,
+    }
 }
 
 /// 角形鋼管（角形鋼管・BOX）の幅厚比限界（d=H、部位は柱の行のみ。梁の角形鋼管も
@@ -209,7 +201,7 @@ fn box_limits(g: BoxGrade) -> WtLimits {
 }
 
 /// 角形鋼管の限界値を鋼種名から解決する。`grade_name` が
-/// STKR400/STKR490/BCR295/BCP235/BCP325 のいずれにも前方一致しない場合は、
+/// STKR400/STKR490/BCR295/BCP235/BCP325 のいずれの分類にも該当しない場合は、
 /// F 値ベースの鋼種級判定（[`is_490_class`]）により STKR400/STKR490 の限界値へ
 /// フォールバックする。
 fn box_limits_for(grade_name: &str, thickness: f64) -> WtLimits {
@@ -265,14 +257,14 @@ fn is_490_class(grade_name: &str, thickness: f64) -> bool {
 /// `member_use` によらず柱の行を準用する。
 ///
 /// # 鋼種の判定
-/// `grade_name`（例 "SN400B", "SM490A", "BCR295"）は前方一致で判定する。
+/// `grade_name`（例 "SN400B", "SM490A", "BCR295"）は対応リストの分類名で判定する。
 /// - `BCR295`/`BCP235`/`BCP325`/`STKR400`/`STKR490` は角形鋼管専用の行。
 /// - それ以外は [`crate::steel::steel_f_value_prefix`] の F 値により
 ///   400N/mm²級／490N/mm²級を判定する（詳細は `is_490_class`）。
 ///
 /// # 戻り値
 /// 対象外の形状、または板厚が 0 以下・内法寸法が負になる不正な寸法の場合は
-/// `None`。SM520 系列の板厚が適用範囲外の場合も `None`。FC 限界を超える場合は `FD`。
+/// `None`。材種・実板厚が適用範囲外の場合も `None`。FC 限界を超える場合は `FD`。
 pub fn s_member_rank_by_kihon(
     shape: &SectionShape,
     member_use: SteelMemberUse,
@@ -295,7 +287,9 @@ pub fn s_member_rank_by_kihon(
         SectionShape::SteelPipe { thick, .. } => thick,
         _ => 40.0,
     };
-    if sepika_core::material_grade::steel_f_value_issue(grade_name, thickness).is_some() {
+    if sepika_core::material_grade::steel_product_shape_issue(grade_name, Some(shape)).is_some()
+        || sepika_core::material_grade::steel_f_value_issue(grade_name, thickness).is_some()
+    {
         return None;
     }
     match *shape {
@@ -391,8 +385,8 @@ mod sm520_tests {
                 for name in ["SM520", "SM520B", "SM520C"] {
                     assert_eq!(s_member_rank_by_kihon(&shape, usage, name), None);
                 }
-                assert!(s_member_rank_by_kihon(&shape, usage, "SM490").is_some());
-                assert!(s_member_rank_by_kihon(&shape, usage, "任意鋼材").is_some());
+                assert_eq!(s_member_rank_by_kihon(&shape, usage, "SM490"), None);
+                assert_eq!(s_member_rank_by_kihon(&shape, usage, "任意鋼材"), None);
             }
         }
     }

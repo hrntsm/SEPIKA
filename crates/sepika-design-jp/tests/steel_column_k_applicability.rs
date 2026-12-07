@@ -29,7 +29,10 @@ fn column_fills_each_missing_buckling_length_for_compression() {
             &model,
             &solved.member_forces,
             &solved.panel_moments,
-            &MemberDesignCheckOptions::default(),
+            &MemberDesignCheckOptions {
+                steel_beam_span_load_terms: Some(&[(model.load_cases[0].id, 1.0)]),
+                ..Default::default()
+            },
         )
         .unwrap();
         let columns: Vec<_> = report
@@ -69,7 +72,10 @@ fn column_invalid_direct_axis_never_falls_back() {
                 &model,
                 &solved.member_forces,
                 &solved.panel_moments,
-                &MemberDesignCheckOptions::default(),
+                &MemberDesignCheckOptions {
+                    steel_beam_span_load_terms: Some(&[(model.load_cases[0].id, 1.0)]),
+                    ..Default::default()
+                },
             )
             .unwrap();
             let columns: Vec<_> = report
@@ -116,7 +122,10 @@ fn column_default_direct_and_invalid_lengths_use_identical_face_positions() {
             &model,
             &solved.member_forces,
             &solved.panel_moments,
-            &MemberDesignCheckOptions::default(),
+            &MemberDesignCheckOptions {
+                steel_beam_span_load_terms: Some(&[(model.load_cases[0].id, 1.0)]),
+                ..Default::default()
+            },
         )
         .unwrap();
         for id in [0, 1] {

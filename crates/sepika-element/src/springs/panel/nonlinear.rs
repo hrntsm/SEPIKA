@@ -4,7 +4,7 @@ use sepika_core::ids::NodeId;
 use sepika_core::model::Model;
 use sepika_core::panel_zone::{
     panel_joint_planes, steel_panel_column_sections, PanelAnalysisJoint, PanelShapeKind,
-    PANEL_DIRECTION_TOL,
+    PanelStrengthBasis, PANEL_DIRECTION_TOL,
 };
 use sepika_core::section_shape::SectionShape;
 use sepika_material::uniaxial::{Bilinear, UniaxialMaterial};
@@ -51,13 +51,29 @@ impl NonlinearPanel {
     pub(super) fn new(
         model: &Model,
         node: NodeId,
-        joint: PanelAnalysisJoint,
+        mut joint: PanelAnalysisJoint,
+        basis: crate::factory::StrengthBasis,
     ) -> Result<Self, String> {
         let invalid = |reason: &str| format!("接合部 ID {} の非線形仕口パネル: {reason}", node.0);
-        let adopted = model
+        let column = model
             .element(joint.column)
-            .and_then(|element| model.element_section(element))
+            .ok_or_else(|| invalid("採用柱がありません"))?;
+        let adopted = model
+            .element_section(column)
             .ok_or_else(|| invalid("採用柱断面がありません"))?;
+        let design_material = model.element_material(column).filter(|material| {
+            basis == crate::factory::StrengthBasis::MaterialStrength
+                && sepika_core::material_grade::steel_grade_base(&material.name).is_some()
+        });
+        if let Some(material) = design_material {
+            for panel in &mut joint.panels {
+                panel.fy = sepika_core::material_grade::resolve_steel_material_strength(
+                    material,
+                    panel.product_thickness_mm,
+                )
+                .map_err(|reason| invalid(&reason))?;
+            }
+        }
         let planes = panel_joint_planes(model, node, &model.elements);
         let [plane] = planes.as_slice() else {
             return Err(invalid(
@@ -102,9 +118,20 @@ impl NonlinearPanel {
                 ))
             }
         };
-        let columns =
-            steel_panel_column_sections(model, node, joint.column, positions, &model.elements)
-                .map_err(|reason| invalid(&reason))?;
+        let strength_basis = if design_material.is_some() {
+            PanelStrengthBasis::Design
+        } else {
+            PanelStrengthBasis::Nominal
+        };
+        let columns = steel_panel_column_sections(
+            model,
+            node,
+            joint.column,
+            positions,
+            strength_basis,
+            &model.elements,
+        )
+        .map_err(|reason| invalid(&reason))?;
         let area_mm2 = adopted.resolved_area().map_err(|reason| invalid(&reason))?;
         let direction = joint.panels[0];
         let perpendicular_stiffness = joint.panels[1].stiffness_n_mm;

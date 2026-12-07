@@ -85,7 +85,11 @@ fn resolve(model: &Model, node: NodeId) -> Result<Option<ResolvedPanel>, String>
 }
 
 impl PanelZone {
-    pub(crate) fn nonlinear_issue(data: &ElementData, model: &Model) -> Option<String> {
+    pub(crate) fn nonlinear_issue(
+        data: &ElementData,
+        model: &Model,
+        basis: crate::factory::StrengthBasis,
+    ) -> Option<String> {
         let Some(&node) = data.nodes.first() else {
             return Some(format!(
                 "仕口パネル要素 ID {} に節点がありません。",
@@ -94,7 +98,7 @@ impl PanelZone {
         };
         match resolve_explicit_panel_analysis_joint(model, node, &model.elements) {
             Err(reason) => Some(reason.to_string()),
-            Ok(Some(joint)) => NonlinearPanel::new(model, node, joint).err(),
+            Ok(Some(joint)) => NonlinearPanel::new(model, node, joint, basis).err(),
             Ok(None) => None,
         }
     }
@@ -148,10 +152,14 @@ impl PanelZone {
         }
     }
 
-    pub(crate) fn new_nonlinear(data: &ElementData, model: &Model) -> Self {
+    pub(crate) fn new_nonlinear(
+        data: &ElementData,
+        model: &Model,
+        basis: crate::factory::StrengthBasis,
+    ) -> Self {
         let mut panel = Self::new(data, model);
         match resolve_explicit_panel_analysis_joint(model, panel.node, &model.elements) {
-            Ok(Some(joint)) => match NonlinearPanel::new(model, panel.node, joint) {
+            Ok(Some(joint)) => match NonlinearPanel::new(model, panel.node, joint, basis) {
                 Ok(state) => {
                     panel.axes = state.axes;
                     panel.nonlinear = Some(state);
@@ -726,7 +734,8 @@ mod tests {
         crate::springs::panel_gen::apply_auto_panel_zones(&mut model).unwrap();
         let dof = DofMap::build(&model);
         let ctx = Ctx { model: &model };
-        let mut panel = PanelZone::new_nonlinear(&data, &model);
+        let mut panel =
+            PanelZone::new_nonlinear(&data, &model, crate::factory::StrengthBasis::Nominal);
         let [lower, upper] = panel.panel_column_sections().unwrap();
         assert_eq!((lower.element, upper.element), (ElemId(2), ElemId(3)));
         assert_eq!([lower.position_mm, upper.position_mm], [2708.5, 291.5]);
@@ -751,7 +760,8 @@ mod tests {
         assert!((panel.tangent_stiffness(&ctx).get(principal, principal) - 0.01 * k).abs() < 1e-5);
         let tangent = panel.panel_coupled_tangent(&dof);
         assert_eq!(tangent.len(), 1);
-        let mut perturbed = PanelZone::new_nonlinear(&data, &model);
+        let mut perturbed =
+            PanelZone::new_nonlinear(&data, &model, crate::factory::StrengthBasis::Nominal);
         perturbed
             .update_panel_state(&increment(gamma), applied_axial + 1.0, vec![])
             .unwrap();
@@ -766,7 +776,8 @@ mod tests {
             .update_panel_state(&increment(-0.04), axial_capacity, vec![])
             .is_err());
         assert_eq!(panel.serialize_checkpoint(), checkpoint);
-        let mut restored = PanelZone::new_nonlinear(&data, &model);
+        let mut restored =
+            PanelZone::new_nonlinear(&data, &model, crate::factory::StrengthBasis::Nominal);
         restored.deserialize_checkpoint(&checkpoint).unwrap();
         for spring in [&mut panel, &mut restored] {
             spring
@@ -798,7 +809,8 @@ mod tests {
             for node in &mut model.nodes {
                 node.coord = rotate(node.coord);
             }
-            let mut panel = PanelZone::new_nonlinear(&data, &model);
+            let mut panel =
+                PanelZone::new_nonlinear(&data, &model, crate::factory::StrengthBasis::Nominal);
             let active = panel.axes[0];
             let orthogonal = panel.axes[1];
             let increment = |axis: [f64; 3], gamma| LocalVec {
@@ -833,7 +845,8 @@ mod tests {
         for node in &mut model.nodes[1..=2] {
             node.coord[0] = node.coord[1];
         }
-        let mut panel = PanelZone::new_nonlinear(&data, &model);
+        let mut panel =
+            PanelZone::new_nonlinear(&data, &model, crate::factory::StrengthBasis::Nominal);
         let strain = 0.01;
         let axis = panel.axes[0];
         let increment = LocalVec {
@@ -1081,7 +1094,7 @@ mod tests {
         for (actual, expected) in panel
             .k_panel
             .into_iter()
-            .zip([226_480_925_000.0, 772_250_769_230.769_2])
+            .zip([226_922_839_000.0, 773_757_600_000.0])
         {
             assert!((actual / expected - 1.0).abs() < 1e-12);
         }
@@ -1090,8 +1103,8 @@ mod tests {
         };
         panel.update_state(&increment, false, &ctx).unwrap();
         let expected_matrix = [
-            [422_958_068_923.076_9, 261_969_525_230.769_17],
-            [261_969_525_230.769_17, 575_773_625_307.692_3],
+            [423_783_352_960.0, 262_480_685_280.0],
+            [262_480_685_280.0, 576_897_086_040.0],
         ];
         let tangent = panel.tangent_stiffness(&ctx);
         for (i, row) in expected_matrix.iter().enumerate() {
@@ -1100,14 +1113,11 @@ mod tests {
             }
         }
         let moments = panel.panel_moments();
-        for (actual, expected) in moments
-            .into_iter()
-            .zip([-10_098_098.153_846_145, -88_957_772.538_461_54])
-        {
+        for (actual, expected) in moments.into_iter().zip([-10_117_801.76, -89_131_348.68]) {
             assert!((actual / expected - 1.0).abs() < 1e-12);
         }
         let work = increment.data[0] * moments[0] + increment.data[1] * moments[1];
-        assert!((work / 16_781.744_692_307_693 - 1.0).abs() < 1e-12);
+        assert!((work / 16_814.489_56 - 1.0).abs() < 1e-12);
         let generated = crate::springs::panel_gen::apply_auto_panel_zones(&mut model).unwrap();
         let generated = generated
             .iter()
@@ -1246,7 +1256,7 @@ mod tests {
             assert_eq!(p.dc[0], 379.0);
             assert_eq!(p.tp[0], 13.0);
             assert_eq!(p.fy[0], 235.0);
-            assert_eq!(p.g, 205_000.0 / 2.6);
+            assert_eq!(p.g, 79_000.0);
         }
     }
     #[test]

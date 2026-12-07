@@ -28,19 +28,19 @@ fn column_default_length_comes_from_the_nodes_even_with_material_end_offsets() {
 #[test]
 fn ideal_pin_portal_exposes_the_limit_of_the_default_length() {
     for (direct, adopted_mm, load_scale, ratio, ok) in [
-        (None, "3600", 1.0, 0.9340281677153761, true),
+        (None, "3600", 1.0, 0.960_338_835_804_418_9, true),
         (
             Some(6983.630277482522),
             "6983.630277482522",
             1.0,
-            1.014743328291276,
+            1.023_873_587_030_618_8,
             false,
         ),
         (
             Some(6983.630277482522),
             "6983.630277482522",
             0.5,
-            0.507371664145638,
+            0.511_936_793_515_309_4,
             true,
         ),
     ] {
@@ -59,7 +59,7 @@ fn ideal_pin_portal_exposes_the_limit_of_the_default_length() {
         for (id, forces) in &solved.member_forces {
             if id.0 < 2 {
                 for (_, force) in &forces.at {
-                    assert!((force[0] + 2215200.0 * load_scale).abs() < 1e-7);
+                    assert!((force[0] + 4_057_200.0 * load_scale).abs() < 1e-7);
                     assert!(force[1..].iter().all(|v| v.abs() < 1e-7));
                 }
             }
@@ -70,6 +70,7 @@ fn ideal_pin_portal_exposes_the_limit_of_the_default_length() {
             &solved.panel_moments,
             &MemberDesignCheckOptions {
                 term: LoadTerm::Long,
+                steel_beam_span_load_terms: Some(&[(model.load_cases[0].id, 1.0)]),
                 ..Default::default()
             },
         )

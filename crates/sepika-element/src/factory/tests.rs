@@ -9,7 +9,7 @@ use sepika_core::model::{
 fn member_strength_issue(data: &ElementData, model: &Model) -> Option<String> {
     let method =
         regime::frame_analysis_method(data, model, Some(AnalysisKind::Incremental)).unwrap();
-    input_check::member_strength_issue(data, model, method)
+    input_check::member_strength_issue(data, model, method, StrengthBasis::Nominal)
 }
 
 fn make_diaphragm_model() -> Model {

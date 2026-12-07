@@ -1,8 +1,8 @@
 use super::*;
 use result_validity::ResultInputKey;
 
-/// 独立 oracle: 中実矩形 B=100,D=200 の Z=BD²/6。
-/// 純曲げ σ=0.8*235/1.5、端モーメント M=σZ。自重は密度0で抑止。
+/// 独立 oracle: 板厚40 mmのSM520B、中実矩形 B=100,D=40 の Z=BD²/6。
+/// 純曲げ σ=0.8*355/1.5、端モーメント M=σZ。自重は密度0で抑止。
 pub(crate) fn pure_bending() -> App {
     let mut model = crate::sample::portal_frame();
     model.panel_zone = sepika_core::model::PanelZoneMode::None;
@@ -19,17 +19,17 @@ pub(crate) fn pure_bending() -> App {
     model.elements = vec![beam];
     let mut section = sepika_core::section_shape::SectionShape::SteelFlatBar {
         width: 100.0,
-        thick: 200.0,
+        thick: 40.0,
     }
     .to_section(SectionId(0), "独立矩形大梁".into());
     section.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
     section.material = Some(sepika_core::ids::MaterialId(0));
     model.sections = vec![section];
-    model.materials[0].name = "独立カスタム鋼".into();
+    model.materials[0].name = "SM520B".into();
     model.materials[0].density = 0.0;
     model.load_cases.truncate(1);
     model.load_cases[0].member.clear();
-    let moment = (0.8 * 235.0 / 1.5) * (100.0 * 200.0_f64.powi(2) / 6.0);
+    let moment = (0.8 * 355.0 / 1.5) * (100.0 * 40.0_f64.powi(2) / 6.0);
     model.load_cases[0].nodal = vec![sepika_core::model::NodalLoad::manual(
         NodeId(1),
         [0.0, 0.0, 0.0, 0.0, moment, 0.0],
@@ -64,18 +64,15 @@ fn bending(app: &App) -> f64 {
         .fold(0.0, f64::max)
 }
 
-pub(crate) fn edit_fy(app: &mut App) {
+pub(crate) fn edit_steel_grade(app: &mut App) {
     #[cfg(feature = "gui")]
-    assert!(
-        app.apply_model_edit(Box::new(sepika_edit::SetMaterialField {
-            id: sepika_core::ids::MaterialId(0),
-            field: sepika_edit::MaterialField::Fy,
-            value: Some(117.5),
-        }))
-    );
+    assert!(app.apply_model_edit(Box::new(sepika_edit::SetMaterialName {
+        id: sepika_core::ids::MaterialId(0),
+        name: "SS400".into(),
+    })));
     #[cfg(not(feature = "gui"))]
     {
-        app.core.model.materials[0].fy = Some(117.5);
+        app.core.model.materials[0].name = "SS400".into();
         app.core.scoped.staleness.mark_edited();
     }
 }
@@ -85,13 +82,13 @@ fn design602_pure_bending_th_save_undo_and_explicit_recheck() {
     let mut app = pure_bending();
     assert!((bending(&app) - 0.8).abs() < 1e-10);
     let forces = &app.core.scoped.results.as_ref().unwrap().member_forces[0].1;
-    let moment = (0.8 * 235.0 / 1.5) * (100.0 * 200.0_f64.powi(2) / 6.0);
+    let moment = (0.8 * 355.0 / 1.5) * (100.0 * 40.0_f64.powi(2) / 6.0);
     for (_, force) in &forces.at {
         assert!(force[..4].iter().all(|v| v.abs() < 1e-6), "{force:?}");
         assert!(force[4].abs() < 1e-6, "{force:?}");
         assert!((force[5].abs() - moment).abs() < 1e-6, "{force:?}");
     }
-    edit_fy(&mut app);
+    edit_steel_grade(&mut app);
     assert!(app.require_design_input().is_err());
     app.run_time_history_sample();
     assert!(
@@ -134,7 +131,7 @@ fn design602_pure_bending_th_save_undo_and_explicit_recheck() {
         "{:?}",
         app.core.scoped.last_error
     );
-    assert!((bending(&app) - 1.6).abs() < 1e-10);
+    assert!((bending(&app) - 284.0 / 235.0).abs() < 1e-10);
     assert!(app
         .current_design_results()
         .unwrap()
@@ -143,8 +140,42 @@ fn design602_pure_bending_th_save_undo_and_explicit_recheck() {
         .flat_map(|m| &m.positions)
         .any(|p| matches!(&p.outcome, sepika_design_jp::CheckOutcome::Checked(c) if !c.ok())));
     let csv = crate::summary::build_report_csv(&app);
-    assert!(csv.contains("1.6000,NG"), "{csv}");
+    assert!(csv.contains("1.2085,NG"), "{csv}");
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn steel_compression_method_is_restored_per_project_and_defaults_on_model_replacement() {
+    use sepika_design_jp::SteelCompressionMethod;
+    let mut app = App::default();
+    app.core.analysis_cfg.steel_compression_method = SteelCompressionMethod::Notice1024;
+    let path = std::env::temp_dir().join(format!(
+        "sepika-steel-compression-method-{}.ovika",
+        std::process::id()
+    ));
+    app.save_project_to(path.clone());
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "{:?}",
+        app.core.scoped.last_error
+    );
+
+    assert!(app.load_model(sepika_core::model::Model::default()));
+    assert_eq!(
+        app.core.analysis_cfg.steel_compression_method,
+        SteelCompressionMethod::Aij
+    );
+    app.open_project_from(path.clone());
+    std::fs::remove_file(&path).unwrap();
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "{:?}",
+        app.core.scoped.last_error
+    );
+    assert_eq!(
+        app.core.analysis_cfg.steel_compression_method,
+        SteelCompressionMethod::Notice1024
+    );
 }
 
 #[test]
@@ -163,12 +194,14 @@ fn design602_same_input_metadata_conditions_missing_and_failure() {
     assert!(app.require_design_input().is_err());
     app.core.analysis_cfg.rc_damage_control = !app.core.analysis_cfg.rc_damage_control;
     assert!(app.require_design_input().is_ok());
-    app.core.analysis_cfg.bond_method = sepika_design_jp::BondMethod::Rc1991;
-    assert!(app.require_design_input().is_err());
-    app.core.analysis_cfg.bond_method = sepika_design_jp::BondMethod::Rc1999;
     app.core.analysis_cfg.qd_method = sepika_design_jp::QdMethod::Qd1;
     assert!(app.require_design_input().is_err());
     app.core.analysis_cfg.qd_method = sepika_design_jp::QdMethod::Min;
+    assert!(app.require_design_input().is_ok());
+    app.core.analysis_cfg.steel_compression_method =
+        sepika_design_jp::SteelCompressionMethod::Notice1024;
+    assert!(app.require_design_input().is_err());
+    app.core.analysis_cfg.steel_compression_method = sepika_design_jp::SteelCompressionMethod::Aij;
     assert!(app.require_design_input().is_ok());
     app.core
         .scoped
@@ -180,7 +213,7 @@ fn design602_same_input_metadata_conditions_missing_and_failure() {
     assert!(app.require_design_input().is_err());
     app.run_design_check();
     assert!(app.require_design_input().is_ok());
-    edit_fy(&mut app);
+    edit_steel_grade(&mut app);
     app.run_design_check();
     assert!(app.current_design_results().is_none());
     assert!(app
@@ -226,7 +259,7 @@ fn design602_partial_analysis_never_certifies_old_design() {
                 .1
                 .clone();
             if edited {
-                edit_fy(&mut app);
+                edit_steel_grade(&mut app);
             }
             match run {
                 0 => app.run_eigen(1),
@@ -314,7 +347,7 @@ fn design602_actual_table_hides_old_ratios_after_th() {
         assert!(text.iter().any(|cell| cell == name), "{text:?}");
     }
     assert!(!text.iter().any(|cell| cell.contains("部材全長")));
-    edit_fy(&mut app);
+    edit_steel_grade(&mut app);
     app.run_time_history_sample();
     let text = labels(&mut app);
     assert!(!text
@@ -363,12 +396,12 @@ fn design602_combo_source_and_independent_selected_display() {
     );
     app.ui.scoped.nav.focus_result = Some(StaticKey::Case(StaticCaseKey::User(LoadCaseId(0))));
     assert!(app.require_design_input().is_ok());
-    edit_fy(&mut app);
+    edit_steel_grade(&mut app);
     app.run_time_history_sample();
     assert!(app.require_design_input().is_err());
     app.run_combination(0);
-    assert!((bending(&app) - 1.6).abs() < 1e-10);
-    assert!(crate::summary::build_report_csv(&app).contains("1.6000,NG"));
+    assert!((bending(&app) - 284.0 / 235.0).abs() < 1e-10);
+    assert!(crate::summary::build_report_csv(&app).contains("1.2085,NG"));
 }
 
 #[test]
@@ -387,7 +420,7 @@ fn design602_failed_analysis_and_rejected_job_do_not_make_design_current() {
         .1
         .clone();
     app.start_eigen_job(1);
-    edit_fy(&mut app);
+    edit_steel_grade(&mut app);
     super::tests::wait_for_job(&mut app);
     assert!(app
         .core
@@ -443,7 +476,7 @@ fn design602_failed_analysis_and_rejected_job_do_not_make_design_current() {
 #[test]
 fn design602_pending_analysis_and_save_cancel_keep_old_input_unavailable() {
     let mut app = pure_bending();
-    edit_fy(&mut app);
+    edit_steel_grade(&mut app);
     let records = app
         .core
         .scoped

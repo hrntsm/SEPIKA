@@ -286,6 +286,15 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
     }
 
     ui.strong("部材検定（許容応力度）");
+    if let Some(scope) = app.current_design_results().and_then(|results| {
+        results
+            .member_checks
+            .iter()
+            .flat_map(|member| &member.positions)
+            .find_map(|position| crate::app::steel_route_two_overview_scope(&position.outcome))
+    }) {
+        ui.add(egui::Label::new(scope).wrap());
+    }
     app.result_origin_ui(ui, crate::app::references::ResultInputKey::Design);
     ui.collapsing("保持された検定結果の位置・根拠（履歴を含む）", |ui| {
         let recorded_model = app.calculation_snapshot(&crate::app::references::ResultInputKey::Design).ok().map(|(_, model)| model);
@@ -335,27 +344,46 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                     changed = true;
                 }
             }
-            ui.label("付着:");
-            for (m, label) in [
-                (sepika_design_jp::BondMethod::Rc1999, "1999"),
-                (sepika_design_jp::BondMethod::Rc1991, "1991"),
-            ] {
-                if ui
-                    .selectable_label(cfg.bond_method == m, label)
-                    .on_hover_text(
-                        "RC 梁付着検定の方式。1999=必要付着長さ、1991=τa=Q/(ψ·j)。既定は 1999",
-                    )
-                    .clicked()
-                {
-                    cfg.bond_method = m;
-                    changed = true;
-                }
-            }
             if changed {
                 app.commit_analysis_settings(cfg);
                 app.run_design_check();
             }
         });
+        ui.horizontal(|ui| {
+            use sepika_design_jp::SteelCompressionMethod;
+            let mut cfg = app.core.analysis_cfg;
+            ui.label("鋼材の許容圧縮応力度");
+            egui::ComboBox::from_id_salt("steel_compression_method")
+                .selected_text(cfg.steel_compression_method.label())
+                .show_ui(ui, |ui| {
+                    for method in [
+                        SteelCompressionMethod::Aij,
+                        SteelCompressionMethod::Notice1024,
+                    ] {
+                        ui.selectable_value(
+                            &mut cfg.steel_compression_method,
+                            method,
+                            method.label(),
+                        );
+                    }
+                });
+            if cfg.steel_compression_method != app.core.analysis_cfg.steel_compression_method {
+                app.commit_analysis_settings(cfg);
+                app.run_design_check();
+            }
+        });
+        let mut cfg = app.core.analysis_cfg;
+        if ui
+            .add_enabled(
+                app.core.scoped.job.is_none(),
+                egui::Checkbox::new(&mut cfg.steel_route_two, "S造ルート2の応力割増し"),
+            )
+            .on_hover_text("適用ルートを設計者が確認し、地震荷重組合せを選択してください")
+            .changed()
+        {
+            app.commit_analysis_settings(cfg);
+            app.rerun_after_steel_route_two_setting_changed();
+        }
         ui.horizontal(|ui| {
             use sepika_design_jp::wall_check::WallSafetyRoute;
             let mut cfg = app.core.analysis_cfg;
@@ -1502,6 +1530,10 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
     let Some(po) = po else {
         return;
     };
+    if let Some(reason) = &po.steel_design_issue {
+        ui.colored_label(crate::theme::SECONDARY_AMBER, reason);
+        return;
+    }
     if let Some(reason) = po
         .capacity_curve
         .last()

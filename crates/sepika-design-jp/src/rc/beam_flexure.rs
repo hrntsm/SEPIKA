@@ -17,7 +17,6 @@ pub(crate) struct BeamFlexure {
     pub(super) flange: Option<BeamFlange>,
     layers: Vec<SteelLayer>,
     fc: f64,
-    ft: f64,
     n_ratio: f64,
 }
 
@@ -57,12 +56,47 @@ impl BeamFlexure {
             / self.tension_area_mm2()
     }
 
-    pub(crate) fn capacity(&self, tension_area_scale: f64) -> Option<BeamMoment> {
-        self.solve(tension_area_scale, true)
+    pub(crate) fn capacity(&self, tension_area_scale: f64, ft: f64) -> Option<BeamMoment> {
+        self.solve(tension_area_scale, ft, true)
     }
 
-    pub(crate) fn exact_capacity(&self, tension_area_scale: f64) -> Option<BeamMoment> {
-        self.solve(tension_area_scale, false)
+    pub(crate) fn exact_capacity(&self, tension_area_scale: f64, ft: f64) -> Option<BeamMoment> {
+        self.solve(tension_area_scale, ft, false)
+    }
+
+    pub(super) fn tension_stress_at(
+        &self,
+        moment_nmm: f64,
+    ) -> Option<(f64, impl Fn(f64) -> Option<f64>)> {
+        let (xn_mm, icr_mm4) = self.neutral_axis(&self.layers)?;
+        let tolerance_mm = self.neutral_tolerance_mm();
+        let tension_moment = self
+            .layers
+            .iter()
+            .map(|layer| {
+                let lever_mm = layer.depth_mm - xn_mm;
+                if lever_mm > tolerance_mm {
+                    [layer.area_mm2 * layer.depth_mm, layer.area_mm2]
+                } else {
+                    [0.0; 2]
+                }
+            })
+            .fold([0.0; 2], |[sum, area], [first, layer_area]| {
+                [sum + first, area + layer_area]
+            });
+        let d_mm = tension_moment[0] / tension_moment[1];
+        let gradient = self.n_ratio * moment_nmm.abs() / icr_mm4;
+        (d_mm.is_finite() && d_mm > 0.0 && gradient.is_finite()).then_some((
+            d_mm,
+            move |depth_mm| {
+                let lever_mm = depth_mm - xn_mm;
+                (lever_mm > tolerance_mm).then_some(gradient * lever_mm)
+            },
+        ))
+    }
+
+    fn neutral_tolerance_mm(&self) -> f64 {
+        32.0 * f64::EPSILON * self.depth_mm
     }
 
     fn section_moments(&self, xn_mm: f64, layers: &[SteelLayer]) -> (f64, f64) {
@@ -87,7 +121,27 @@ impl BeamFlexure {
         (first, second)
     }
 
-    fn solve(&self, tension_area_scale: f64, allow_lever_arm: bool) -> Option<BeamMoment> {
+    fn neutral_axis(&self, layers: &[SteelLayer]) -> Option<(f64, f64)> {
+        let mut lower_mm = 0.0_f64;
+        let mut upper_mm = self.depth_mm;
+        for _ in 0..56 {
+            let mid_mm = lower_mm.midpoint(upper_mm);
+            let (residual, _) = self.section_moments(mid_mm, layers);
+            if !residual.is_finite() {
+                return None;
+            }
+            if residual < 0.0 {
+                lower_mm = mid_mm;
+            } else {
+                upper_mm = mid_mm;
+            }
+        }
+        let xn_mm = lower_mm.midpoint(upper_mm);
+        let (_, icr_mm4) = self.section_moments(xn_mm, layers);
+        (icr_mm4.is_finite() && icr_mm4 > 0.0).then_some((xn_mm, icr_mm4))
+    }
+
+    fn solve(&self, tension_area_scale: f64, ft: f64, allow_lever_arm: bool) -> Option<BeamMoment> {
         if !tension_area_scale.is_finite() || tension_area_scale < 0.0 {
             return None;
         }
@@ -106,22 +160,8 @@ impl BeamFlexure {
                 .collect::<Vec<_>>()
         });
         let layers = scaled_layers.as_deref().unwrap_or(&self.layers);
-        let mut lower_mm = 0.0_f64;
-        let mut upper_mm = self.depth_mm;
-        for _ in 0..56 {
-            let mid_mm = lower_mm.midpoint(upper_mm);
-            let (residual, _) = self.section_moments(mid_mm, layers);
-            if !residual.is_finite() {
-                return None;
-            }
-            if residual < 0.0 {
-                lower_mm = mid_mm;
-            } else {
-                upper_mm = mid_mm;
-            }
-        }
-        let xn_mm = lower_mm.midpoint(upper_mm);
-        let neutral_tolerance_mm = 32.0 * f64::EPSILON * self.depth_mm;
+        let (xn_mm, icr_mm4) = self.neutral_axis(layers)?;
+        let neutral_tolerance_mm = self.neutral_tolerance_mm();
         let mut tension_lever_mm = 0.0_f64;
         let mut tension_first_mm3 = 0.0;
         let mut layers_on_expected_side = true;
@@ -135,13 +175,12 @@ impl BeamFlexure {
                 layers_on_expected_side &= !layer.on_tension_face;
             }
         }
-        let (_, icr_mm4) = self.section_moments(xn_mm, layers);
         let concrete_gradient = self.fc / xn_mm;
-        let tension_gradient = self.ft / (self.n_ratio * tension_lever_mm);
+        let tension_gradient = ft / (self.n_ratio * tension_lever_mm);
         let uses_lever_arm =
             allow_lever_arm && layers_on_expected_side && tension_gradient <= concrete_gradient;
         let ma_t = if uses_lever_arm {
-            7.0 / 8.0 * self.ft * tension_first_mm3
+            7.0 / 8.0 * ft * tension_first_mm3
         } else {
             tension_gradient * icr_mm4
         };
@@ -160,7 +199,6 @@ pub(crate) fn flexure_at(
     forces: &MemberForcesAt,
     ctx: &DesignCtx,
     shape: &SectionShape,
-    ft: f64,
     allow: &RcAllow,
 ) -> Result<(BeamFlexure, Option<&'static str>), &'static str> {
     let SectionShape::RcBeamRect { b, d, rebar } = shape else {
@@ -244,7 +282,6 @@ pub(crate) fn flexure_at(
             flange,
             layers,
             fc: allow.fc,
-            ft,
             n_ratio,
         },
         note,

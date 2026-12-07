@@ -167,6 +167,9 @@ pub fn check_holding_capacity(
     story_heights: &[f64],
     member_ranks: Vec<(ElemId, MemberRank)>,
 ) -> Result<HoldingCapacityResult, String> {
+    if let Some(reason) = &pushover.steel_design_issue {
+        return Err(reason.clone());
+    }
     let last_point = pushover
         .capacity_curve
         .last()
@@ -476,6 +479,7 @@ mod tests {
             hinges: vec![],
             shear_yields: vec![],
             shear_diagnostics: vec![],
+            steel_design_issue: None,
             mechanism: MechanismType::Overall,
             qu: 0.0,
             member_response: vec![],
@@ -526,6 +530,7 @@ mod tests {
             hinges: vec![],
             shear_yields: vec![],
             shear_diagnostics: vec![],
+            steel_design_issue: None,
             mechanism: MechanismType::Overall,
             qu: 150.0,
             member_response: vec![],

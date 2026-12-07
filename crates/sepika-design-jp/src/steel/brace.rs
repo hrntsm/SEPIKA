@@ -1,9 +1,9 @@
 //! 鉄骨ブレースの断面検定（鋼構造許容応力度設計規準の
 //! 鉄骨ブレースの許容応力度検定）。
 
-use crate::material_strength::{steel_fc, steel_ft};
+use crate::material_strength::steel_ft;
 use crate::{CheckComponent, CheckKind, CheckResult, DesignCtx, LoadTerm};
-use sepika_core::model::{Material, Section};
+use sepika_core::model::Section;
 
 use super::{nonzero, safe_denom};
 
@@ -13,12 +13,12 @@ use super::{nonzero, safe_denom};
 pub(crate) fn check_brace(
     n: f64,
     sec: &Section,
-    mat: &Material,
     ctx: &DesignCtx,
     f: f64,
-    term: LoadTerm,
     lambda: f64,
+    fc_val: f64,
 ) -> CheckResult {
+    let term = ctx.term;
     let area = nonzero(sec.area);
     let lk_y_resolved = ctx.lk_y.unwrap_or(ctx.length);
     let lk_z_resolved = ctx.lk_z.unwrap_or(ctx.length);
@@ -35,12 +35,13 @@ pub(crate) fn check_brace(
 
     if n < 0.0 {
         let sigma_c = n.abs() / area;
-        let fc_val = steel_fc(f, mat.young, lambda, term);
         let ratio = sigma_c / safe_denom(fc_val);
         CheckResult {
             basis: format!(
-                "鋼構造許容応力度設計規準 {} ブレース: 圧縮 σc/fc(座屈考慮){}",
-                term_label, buckling_note
+                "{} {} ブレース: 圧縮 σc/fc(座屈考慮){}",
+                ctx.steel_compression_method.label(),
+                term_label,
+                buckling_note
             ),
             detail: String::new(),
             components: vec![CheckComponent {

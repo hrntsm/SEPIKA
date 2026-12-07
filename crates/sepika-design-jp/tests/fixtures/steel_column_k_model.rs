@@ -1,12 +1,13 @@
 use sepika_core::dof::{Dof, Dof6Mask};
 use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId};
 use sepika_core::model::*;
+use sepika_core::section_shape::SectionShape;
 
 pub fn portal(beam_i_ratio: f64) -> Model {
     let mut model = Model::default();
     model.materials.push(Material {
         id: MaterialId(0),
-        name: "直接鋼材".into(),
+        name: "SS400".into(),
         category: MaterialCategory::Steel,
         young: 205000.0,
         poisson: 0.3,
@@ -21,26 +22,20 @@ pub fn portal(beam_i_ratio: f64) -> Model {
         (0, FrameSectionUse::Column, 1.0),
         (1, FrameSectionUse::Girder, beam_i_ratio),
     ] {
-        model.sections.push(Section {
-            material: Some(MaterialId(0)),
-            frame_use: Some(usage),
-            area: 15600.0,
-            as_y: 7600.0,
-            as_z: 7600.0,
-            iy: 395720000.0 * i_ratio,
-            iz: 395720000.0 * i_ratio,
-            j: 593190000.0,
-            depth: 400.0,
-            width: 400.0,
-            shape: Some(sepika_core::section_shape::SectionShape::SteelBox {
-                height: 400.0,
-                width: 400.0,
-                thick: 10.0,
-                horizontal_thick: 10.0,
-                corner_r: Some(0.0),
-            }),
-            ..Section::zero(SectionId(id), "直接性能".into())
-        });
+        // 平面内せん断を検定できる断面とし、釣合い計算の微小なせん断残差が座屈長さの検証を妨げないようにする。
+        let mut section = SectionShape::SteelH {
+            height: 400.0,
+            width: 600.0,
+            web_thick: 10.0,
+            flange_thick: 20.0,
+            root_r: Some(0.0),
+        }
+        .to_section(SectionId(id), "H-400x600x10x20".into());
+        section.material = Some(MaterialId(0));
+        section.frame_use = Some(usage);
+        section.iy *= i_ratio;
+        section.iz *= i_ratio;
+        model.sections.push(section);
     }
     for (id, coord) in [
         (0, [0.0, 0.0, 0.0]),
@@ -93,7 +88,7 @@ pub fn portal(beam_i_ratio: f64) -> Model {
         kind: LoadCaseKind::Dead,
         nodal: [2, 3]
             .into_iter()
-            .map(|id| NodalLoad::manual(NodeId(id), [0.0, 0.0, -2215200.0, 0.0, 0.0, 0.0]))
+            .map(|id| NodalLoad::manual(NodeId(id), [0.0, 0.0, -4_057_200.0, 0.0, 0.0, 0.0]))
             .collect(),
         member: vec![],
     });

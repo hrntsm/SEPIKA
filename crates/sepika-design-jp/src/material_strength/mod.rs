@@ -15,11 +15,11 @@ pub use rebar::{
     main_rebar_grade, rebar_allowable_shear, rebar_allowable_tension, rebar_sigma_y_of,
     shear_rebar_grade,
 };
-pub(crate) use steel::STEEL_FC_ELASTIC_COEFFICIENT;
 pub use steel::{
     big_lambda, plate_thickness, section_steel_f, steel_f_value, steel_f_value_prefix, steel_fc,
     steel_fs, steel_ft,
 };
+pub(crate) use steel::{steel_compression_curve, SteelCompressionCurve};
 
 #[cfg(test)]
 mod tests {
@@ -70,7 +70,8 @@ mod tests {
             (22.51, 1.5002666666666666, 2.2504, 2.2504, 3.3756),
             (24.0, 1.54, 2.31, 2.31, 3.465),
             (36.0, 1.86, 2.79, 2.79, 4.185),
-            (48.0, 1.86, 2.79, 2.79, 4.185),
+            (48.0, 2.18, 3.27, 3.27, 4.905),
+            (60.0, 2.5, 3.75, 3.75, 5.625),
         ] {
             for (top_bar, long_term, expected) in [
                 (true, true, top_long),

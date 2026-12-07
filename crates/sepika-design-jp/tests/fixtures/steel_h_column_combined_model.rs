@@ -38,7 +38,7 @@ pub fn cantilever(axial_n: f64, strong_moment_nmm: f64, weak_shear_n: f64) -> Mo
         ],
         materials: vec![Material {
             id: MaterialId(0),
-            name: "直接鋼材".into(),
+            name: "SS400".into(),
             category: MaterialCategory::Steel,
             young: 205_000.0,
             poisson: 0.3,

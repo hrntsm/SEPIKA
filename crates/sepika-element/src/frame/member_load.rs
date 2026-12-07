@@ -7,7 +7,9 @@ use sepika_core::geom::vec3;
 use sepika_core::model::{MemberLoad, MemberLoadKind, RigidZone};
 
 mod section_extrema;
-pub use section_extrema::{FrameForceInterval, FrameForceProfile, InnerSectionForceError};
+pub use section_extrema::{
+    FrameForceExtrema, FrameForceInterval, FrameForceProfile, InnerSectionForceError,
+};
 mod shear_span;
 mod strong_bending;
 pub(super) use shear_span::ShearSpan;

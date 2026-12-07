@@ -116,6 +116,7 @@ pub(crate) fn ctx_beam(term: LoadTerm) -> DesignCtx {
     ctx_materials(DesignCtx {
         term,
         kind: MemberKind::Girder,
+        clear_length: Some(3_000.0),
         ..Default::default()
     })
 }

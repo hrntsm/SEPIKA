@@ -779,11 +779,15 @@ pub fn build_report_csv(app: &App) -> String {
     }
     if design_available && !results.member_checks.is_empty() {
         out.push_str("\n[部材検定]\n部材,位置,検定比,判定,根拠,検定断面,照査範囲\n");
-        let scope = sepika_design_jp::MEMBER_TORSION_CHECK_SCOPE;
         let labels = crate::app::CheckPositionLabels::new(&app.core.model);
         for m in &results.member_checks {
             for p in &m.positions {
                 let name = labels.name(m.elem, p.xi).unwrap_or("");
+                let common_scope = sepika_design_jp::MEMBER_TORSION_CHECK_SCOPE;
+                let scope = crate::app::steel_route_two_member_scope(&p.outcome).map_or_else(
+                    || common_scope.to_owned(),
+                    |route| csv_cell(&format!("{common_scope}。{route}")),
+                );
                 match &p.outcome {
                     sepika_design_jp::CheckOutcome::Checked(cr) => {
                         let (ratio, status, basis) = check_csv_fields(cr);
@@ -801,7 +805,7 @@ pub fn build_report_csv(app: &App) -> String {
                             "{},{:.3},-,検定不能,{},{name},{scope}\n",
                             m.elem.0,
                             p.xi,
-                            reason.replace(',', ";")
+                            reason.replace(',', ";").replace(['\n', '\r'], " ")
                         ));
                     }
                 }
@@ -903,7 +907,7 @@ pub fn build_report_csv(app: &App) -> String {
     }
 
     if !results.joint_checks.is_empty() {
-        out.push_str("\n[接合部検定]\n節点,種別,検定比,判定,根拠\n");
+        out.push_str("\n[接合部検定]\n節点,種別,検定比,判定,根拠,照査範囲\n");
         for j in &results.joint_checks {
             if !design_available
                 && (matches!(j.outcome, sepika_design_jp::CheckOutcome::Checked(_))
@@ -911,6 +915,8 @@ pub fn build_report_csv(app: &App) -> String {
             {
                 continue;
             }
+            let scope =
+                csv_cell(crate::app::steel_route_two_member_scope(&j.outcome).unwrap_or(""));
             match &j.outcome {
                 sepika_design_jp::CheckOutcome::Checked(cr) => {
                     let (ratio, status, basis) = check_csv_fields(cr);
@@ -920,7 +926,7 @@ pub fn build_report_csv(app: &App) -> String {
                         status
                     };
                     out.push_str(&format!(
-                        "{},{},{},{},{}\n",
+                        "{},{},{},{},{},{scope}\n",
                         j.node.0,
                         j.label.replace(',', ";"),
                         ratio,
@@ -935,10 +941,10 @@ pub fn build_report_csv(app: &App) -> String {
                         "検定不能"
                     };
                     out.push_str(&format!(
-                        "{},{},-,{status},{}\n",
+                        "{},{},-,{status},{},{scope}\n",
                         j.node.0,
                         j.label.replace(',', ";"),
-                        reason.replace(',', ";")
+                        reason.replace([',', '\n', '\r'], " ")
                     ));
                 }
             }
@@ -1429,6 +1435,9 @@ pub(crate) fn member_shear_rows(
         .and_then(|last| po.shear_design_unavailable_at(last.step))
     {
         rows.push(("保有水平耐力評価の制限".into(), reason));
+    }
+    if let Some(reason) = &po.steel_design_issue {
+        rows.push(("保有水平耐力評価の制限".into(), reason.clone()));
     }
     rows
 }

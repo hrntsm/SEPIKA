@@ -6,7 +6,7 @@ use sepika_solver::statics::analysis::Analysis;
 
 const LENGTH_MM: f64 = 3000.0;
 const TORQUE_NMM: f64 = 1.0e6;
-const STEEL_G_MPA: f64 = 205_000.0 / 2.6;
+const STEEL_G_MPA: f64 = 79_000.0;
 
 fn cantilever(shape: SectionShape, kind: ElementKind) -> Model {
     let mut section = shape

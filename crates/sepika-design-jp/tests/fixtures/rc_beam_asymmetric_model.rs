@@ -89,7 +89,11 @@ pub fn model(asymmetric: bool) -> Model {
             },
             end_cond: [EndCondition::Fixed; 2],
             force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
+            rigid_zone: RigidZone {
+                face_i: Some(0.0),
+                face_j: Some(0.0),
+                ..Default::default()
+            },
             end_offsets_mm: [[0.0; 3]; 2],
             plastic_zone: None,
             spring: None,

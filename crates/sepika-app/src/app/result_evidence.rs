@@ -155,10 +155,12 @@ impl App {
             return Err("参照した検定項目が欠落しています".into());
         }
         for (outcome, recommendation) in outcomes {
+            let scope = crate::app::steel_route_two_member_scope(outcome);
             match outcome {
                 sepika_design_jp::CheckOutcome::Checked(check) => {
                     let evaluation = result_validity::evaluate_check(check);
                     if !evaluation.complete {
+                        append_check_scope(&mut lines, scope);
                         lines.push(
                         "未評価: 検定成分が欠落・非有限・負のため、検定比と合否を確定しません。"
                             .into(),
@@ -296,11 +298,13 @@ impl App {
                 .filter(|p| p.xi == position)
             {
                 n_checks += 1;
+                let scope = crate::app::steel_route_two_member_scope(&check.outcome);
                 match &check.outcome {
                     sepika_design_jp::CheckOutcome::Checked(check) => {
                         let evaluation = result_validity::evaluate_check(check);
                         if !evaluation.complete {
                             complete = false;
+                            append_check_scope(&mut lines, scope);
                             lines.push(result_validity::INVALID_CHECK_COMPONENTS.into());
                             if let Some(ratio) = evaluation.known_ng {
                                 lines.push(format!("確認済みNG: 検定比 {ratio:.4}（未評価あり）"));
@@ -556,6 +560,12 @@ impl App {
         } else if let Some(return_to) = evidence.return_to {
             self.return_from_evidence_editor(return_to);
         }
+    }
+}
+
+fn append_check_scope(lines: &mut Vec<String>, scope: Option<&str>) {
+    if let Some(scope) = scope.filter(|&scope| !lines.iter().any(|line| line.as_str() == scope)) {
+        lines.push(scope.into());
     }
 }
 
@@ -1261,6 +1271,8 @@ mod tests {
     }
     #[test]
     fn malformed_check_components_stay_unrated_in_common_member_and_joint_evidence() {
+        let scope =
+            "通常の地震時応力による検定。S造ルート2の応力割増しと周辺部材・下階への伝達は未確認";
         for invalid in [None, Some(f64::NAN), Some(f64::INFINITY), Some(-0.5)] {
             let mut app = calculated();
             let member = app.core.scoped.results.as_ref().unwrap().member_checks[0].elem;
@@ -1276,7 +1288,7 @@ mod tests {
                 .collect();
             let outcome = sepika_design_jp::CheckOutcome::Checked(sepika_design_jp::CheckResult {
                 basis: "不正成分".into(),
-                detail: String::new(),
+                detail: format!("{scope}\n既存詳細"),
                 components,
             });
             let bundle = app.core.scoped.results.as_mut().unwrap();
@@ -1291,6 +1303,10 @@ mod tests {
             let lines = &app.ui.scoped.result_evidence.as_ref().unwrap().lines;
             assert!(lines.iter().any(|l| l.contains("未評価:")));
             assert!(!lines.iter().any(|l| l.contains(" / OK")));
+            assert_eq!(
+                lines.iter().filter(|line| line.as_str() == scope).count(),
+                1
+            );
             let reference = app
                 .recorded_target_result_reference(
                     ResultInputKey::Design,
@@ -1306,6 +1322,10 @@ mod tests {
             let lines = &app.ui.scoped.result_evidence.as_ref().unwrap().lines;
             assert!(lines.iter().any(|l| l.contains("未評価:")));
             assert!(!lines.iter().any(|l| l.contains(" / OK")));
+            assert_eq!(
+                lines.iter().filter(|line| line.as_str() == scope).count(),
+                1
+            );
             assert_eq!(before, bytes(&app.core.scoped.results));
         }
     }

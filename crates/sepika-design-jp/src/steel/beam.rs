@@ -3,7 +3,7 @@
 //! 検定比には含まれない参考情報として、大梁の必要横補剛数とたわみ
 //! （長期のみ）も併せて算定する。
 
-use crate::material_strength::{steel_fc, steel_fs, steel_ft};
+use crate::material_strength::{steel_fs, steel_ft};
 use crate::{CheckComponent, CheckKind, CheckResult, DesignCtx, LoadTerm, MemberForcesAt};
 use sepika_core::model::{Material, Section};
 
@@ -24,7 +24,7 @@ pub(crate) fn check_beam(
     mat: &Material,
     ctx: &DesignCtx,
     f: f64,
-    lambda: f64,
+    fc_val: f64,
     incomplete: &mut Option<String>,
     effective: Option<&EffectiveHSection>,
 ) -> Result<CheckResult, String> {
@@ -48,8 +48,6 @@ pub(crate) fn check_beam(
     let ft_val = steel_ft(f, term);
     let fs_val = steel_fs(f, term);
 
-    let fc_val = steel_fc(f, mat.young, lambda, term);
-
     let fb_weak = ft_val;
     let mut fb_label = "fb";
     let mut moment_parameters = None;
@@ -69,7 +67,7 @@ pub(crate) fn check_beam(
                 let iw = steel_warping_constant(sec, tf);
                 let j = resolved_lateral_buckling_j(sec, effective.is_some() && mz != 0.0)?;
                 let e = mat.young;
-                let g = mat.shear.unwrap_or(e / (2.0 * (1.0 + mat.poisson)));
+                let g = mat.shear_modulus();
                 steel_fb_h_asd2019(f, term, lb, iz, iw, j, e, g, z_strong, c, p_lambda_b)
             } else {
                 if mz != 0.0 {
@@ -126,14 +124,23 @@ pub(crate) fn check_beam(
         LoadTerm::Long => "長期",
         LoadTerm::Short => "短期",
     };
-    let basis = format!(
+    let mut basis = format!(
         "鋼構造 梁: 軸力+二軸曲げ ({}, {}, fb=鋼構造許容応力度設計規準2019年版)",
         term_label, axial_basis
     );
+    if n < 0.0 {
+        basis.push_str("。許容圧縮応力度は");
+        basis.push_str(ctx.steel_compression_method.label());
+    }
+    let axial_limit = if n < 0.0 {
+        format!("fc={fc_val:.4} N/mm²")
+    } else {
+        format!("ft={ft_val:.4} N/mm²")
+    };
     let mut bending_detail = format!(
-        "σax={:.4} N/mm², σby={:.4} N/mm², σbz={:.4} N/mm², fc={:.4} N/mm², {fb_label}={:.4} N/mm², \
+        "σax={:.4} N/mm², σby={:.4} N/mm², σbz={:.4} N/mm², {axial_limit}, {fb_label}={:.4} N/mm², \
 組合せ比={:.4}",
-        sigma_ax, sigma_by, sigma_bz, fc_val, fb_strong, ratio_comb
+        sigma_ax, sigma_by, sigma_bz, fb_strong, ratio_comb
     );
     let ratio = if let Some(effective) = effective {
         let [compression, tension] = effective.bending_stresses_mpa(n, mz);
@@ -176,6 +183,7 @@ pub(crate) fn check_beam(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::material_strength::steel_fc;
     use crate::steel::section::steel_p_lambda_b;
     use crate::steel::test_support::{h_section, mat, rect_section};
     use crate::steel::{SteelBeamMomentDiagram, SteelDesign};
@@ -416,7 +424,7 @@ mod tests {
         let fc = steel_fc(f, mat_v.young, lambda, LoadTerm::Long);
         let ft = steel_ft(f, LoadTerm::Long);
         // この圧縮・二軸曲げ入力では、座屈を反映したfc・fbにより組合せ式が支配する。
-        let fb_strong = 112.36201317432739;
+        let fb_strong = 112.370_663_594_579_03;
         let expected_comb = sigma_c / fc + sigma_by / fb_strong + sigma_bz / ft;
         assert!(
             (result.ratio() - expected_comb).abs() < 1e-9,
@@ -544,7 +552,7 @@ mod tests {
         let f = 235.0;
         let iz = sec.iz;
         let iw = steel_warping_constant(&sec, 13.0);
-        let g = mat_v.young / (2.0 * (1.0 + mat_v.poisson));
+        let g = 79_000.0;
         let fb_expected = steel_fb_h_asd2019(
             f,
             LoadTerm::Long,
@@ -594,7 +602,7 @@ mod tests {
         let z_strong = sec.iy / (sec.depth / 2.0);
         let iw = steel_warping_constant(&sec, 13.0);
         let e = mat_v.young;
-        let g = e / (2.0 * (1.0 + mat_v.poisson));
+        let g = 79_000.0;
         let p_lambda_b = steel_p_lambda_b(&ctx, false);
         let lb = 300.0_f64;
 
@@ -668,7 +676,7 @@ mod tests {
             .unwrap_checked();
         let iw = steel_warping_constant(&sec, 13.0);
         let e = mat_v.young;
-        let g = e / (2.0 * (1.0 + mat_v.poisson));
+        let g = 79_000.0;
         let fb_expected = steel_fb_h_asd2019(
             235.0,
             LoadTerm::Long,
@@ -697,7 +705,7 @@ mod tests {
         let mat_v = mat("SN400B");
         let z_strong = sec.iy / (sec.depth / 2.0);
         let iw = steel_warping_constant(&sec, 13.0);
-        let g = mat_v.young / (2.0 * (1.0 + mat_v.poisson));
+        let g = 79_000.0;
         let ctx = DesignCtx {
             term: LoadTerm::Long,
             kind: MemberKind::Girder,

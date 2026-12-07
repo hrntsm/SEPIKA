@@ -60,9 +60,18 @@ impl Material {
             && self.concrete_class == crate::units::ConcreteClass::Normal
     }
 
+    /// 採用せん断弾性係数 [N/mm²]。明示値を優先し、標準弾性定数の鋼材は 79,000 を用いる。
     pub fn shear_modulus(&self) -> f64 {
-        self.shear
-            .unwrap_or_else(|| self.young / (2.0 * (1.0 + self.poisson)))
+        self.shear.unwrap_or_else(|| {
+            if self.category == MaterialCategory::Steel
+                && self.young == crate::section_shape::E_STEEL
+                && self.poisson == 0.3
+            {
+                79_000.0
+            } else {
+                self.young / (2.0 * (1.0 + self.poisson))
+            }
+        })
     }
 
     /// 固定荷重（DL・地震用重量）算定に用いる単位体積重量 [N/mm³]。
