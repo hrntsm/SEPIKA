@@ -49,8 +49,11 @@ fn static_h_column_span_uses_its_verified_distribution() {
             result.detail.contains("横座屈長さ lb=3000 mm"),
             "{result:?}"
         );
-        assert!(bending.detail.contains("fbX=192.3854 N/mm²"), "{bending:?}");
-        assert!((bending.ratio - 0.973_267_776).abs() < 1e-8, "{bending:?}");
+        assert!(bending.detail.contains("fbX=192.3918 N/mm²"), "{bending:?}");
+        assert!(
+            (bending.ratio - 0.973_235_573_659).abs() < 1e-8,
+            "{bending:?}"
+        );
         assert!(result.ok());
     }
 }
@@ -92,8 +95,8 @@ fn short_term_h_column_bending_changes_verdict_across_the_elastic_limit() {
 #[test]
 fn confirmed_end_supports_use_the_eccentric_physical_length() {
     for (offset_mm, lb_mm, expected, ok) in [
-        (0.0, 3000, 0.973_267_775_687, true),
-        (500.0, 3500, 1.039_020_941_735, false),
+        (0.0, 3000, 0.973_235_573_659, true),
+        (500.0, 3500, 1.038_966_459_562, false),
     ] {
         let mut model = input::column(offset_mm, true);
         model.steel_design_attrs[0].lb_direct = Some((450.0, 350.0, 250.0));

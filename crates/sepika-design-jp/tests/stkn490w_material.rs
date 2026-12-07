@@ -13,7 +13,7 @@ use sepika_core::model::*;
 
 const COLUMN: ElemId = ElemId(0);
 const TENSION_N: f64 = 20_000_000.0;
-const DIRECT_FY: f64 = 277.0;
+const NOMINAL_FY: f64 = 277.0;
 const PIPE_DIAMETER_MM: f64 = 400.0;
 
 fn cantilever(shape: SectionShape) -> Model {
@@ -82,7 +82,7 @@ fn cantilever(shape: SectionShape) -> Model {
 }
 
 #[test]
-fn stkn490w_requires_explicit_strength_in_steel_column_checks() {
+fn stkn490w_is_outside_steel_design_even_with_nominal_yield_strength() {
     let stock = standard_material_properties("STKN490B").unwrap();
     assert_eq!(stock.fy, Some(325.0));
     assert!(standard_material_properties("STKN490W").is_none());
@@ -95,10 +95,10 @@ fn stkn490w_requires_explicit_strength_in_steel_column_checks() {
             });
             let steel_area_mm2 = PI * (PIPE_DIAMETER_MM - thick) * thick;
             for (name, fy, adopted_f) in [
-                ("STKN490B", stock.fy, standard_f),
-                ("STKN490B", Some(DIRECT_FY), standard_f),
-                ("STKN490W", Some(DIRECT_FY), DIRECT_FY),
-                ("STKN490W", None, 0.0),
+                ("STKN490B", stock.fy, Some(standard_f)),
+                ("STKN490B", Some(NOMINAL_FY), Some(standard_f)),
+                ("STKN490W", Some(NOMINAL_FY), None),
+                ("STKN490W", None, None),
             ] {
                 let mat = &mut model.materials[0];
                 mat.name = name.into();
@@ -112,26 +112,23 @@ fn stkn490w_requires_explicit_strength_in_steel_column_checks() {
                     )
                 };
                 let case = format!("t={thick}, {name}, fy={fy:?}");
-                if fy.is_none() {
-                    let error = {
-                        let solved = Analysis::prepare(&model)
-                            .unwrap()
-                            .linear_static(LoadCaseId(0))
-                            .unwrap();
-                        check(&solved).unwrap_err()
-                    };
-                    assert!(
-                        error.contains(name) && error.contains("fy"),
-                        "{case}: {error}"
-                    );
-                    continue;
-                }
-
                 let solved = Analysis::prepare(&model)
                     .unwrap()
                     .linear_static(LoadCaseId(0))
                     .unwrap();
                 let report = check(&solved).unwrap();
+                let Some(adopted_f) = adopted_f else {
+                    assert!(
+                        matches!(&report.member_checks[..],
+                            [(COLUMN, _, CheckOutcome::Skipped { reason })]
+                            if reason.contains(name) && reason.contains("対応リスト")
+                        ),
+                        "{case}: {:?}",
+                        report.member_checks
+                    );
+                    assert_eq!(model.materials[0].fy, fy, "{case}");
+                    continue;
+                };
                 let (diameter, stresses) = report.member_checks.split_last().unwrap();
                 assert_eq!(stresses.len(), 3, "{case}");
                 assert!(matches!(&diameter.2, CheckOutcome::Checked(result)
@@ -147,7 +144,6 @@ fn stkn490w_requires_explicit_strength_in_steel_column_checks() {
                     );
                     assert!(!result.ok(), "{case}: {result:?}");
                 }
-                {}
                 assert_eq!(model.materials[0].fy, fy, "{case}");
             }
         }

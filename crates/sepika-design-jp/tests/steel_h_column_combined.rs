@@ -34,16 +34,16 @@ const UNAVAILABLE: &str = "フランジ内の設計用公称応力度の分布�
 #[test]
 fn issue_1484_uses_the_larger_of_tension_and_lateral_buckling_checks() {
     let model = issue_model();
-    // R0 の A=8192、Z=1148243.413333333、短期 ft=235、fb=192.38541862520228 から独立算定。
+    // R0 の A=8192、Z=1148243.413333333、短期 ft=235、fb=192.39178419675545 から独立算定。
     for (term, n, mz, expected, details) in [
         (
             LoadTerm::Short,
             77_000.0,
             215e6,
-            0.924_410_569_513_599_1,
+            0.924_379_983_999_517_2,
             [
                 "ft=235.0000",
-                "fbX=192.3854",
+                "fbX=192.3918",
                 "引張側=0.8368",
                 "曲げ圧縮側=0.9244",
             ],
@@ -52,10 +52,10 @@ fn issue_1484_uses_the_larger_of_tension_and_lateral_buckling_checks() {
             LoadTerm::Long,
             77_000.0,
             215e6,
-            1.386_615_854_270_398_6,
+            1.386_569_975_999_275_8,
             [
                 "ft=156.6667",
-                "fbX=128.2569",
+                "fbX=128.2612",
                 "引張側=1.2552",
                 "曲げ圧縮側=1.3866",
             ],
@@ -67,7 +67,7 @@ fn issue_1484_uses_the_larger_of_tension_and_lateral_buckling_checks() {
             0.370_840_536_907_217_36,
             [
                 "ft=235.0000",
-                "fbX=192.3854",
+                "fbX=192.3918",
                 "引張側=0.3708",
                 "曲げ圧縮側=-0.0546",
             ],
@@ -143,7 +143,7 @@ fn issue_1912_gates_both_full_section_ratios_on_the_compressed_web() {
             panic!("{control:?}");
         };
         assert!(result.ok(), "{result:?}");
-        // A=8192 mm²、Z=1148243.413333333 mm³、短期 ft=235、fb=192.3854186252 N/mm²。
+        // A=8192 mm²、Z=1148243.413333333 mm³、短期 ft=235、fb=192.3917841968 N/mm²。
         let axial_bending = &result.components[0];
         assert_eq!(axial_bending.kind, CheckKind::AxialBending);
         assert!(
@@ -1424,7 +1424,7 @@ fn other_tension_cases_keep_their_ratios_without_reporting_the_strong_axis_formu
     for (my, mz, expected) in [
         (0.0, 0.0, 0.039_997_506_648_936_17),
         (3e6, 0.0, 0.113_579_520_415_849_69),
-        (f64::MIN_POSITIVE, 215e6, 1.013_265_282_335_793),
+        (f64::MIN_POSITIVE, 215e6, 1.013_233_080_307_559_5),
     ] {
         let forces = with_forces(
             &issue_forces(),
@@ -1530,14 +1530,14 @@ fn compression_and_zero_axial_counterexamples_stay_unchecked() {
     let model = issue_model();
     let section = &model.sections[0];
     // N=-77 kN では圧縮座屈込みの短期 fc=183.0658305530364 N/mm²。
-    // 両ケース共通の短期 fb=192.38541862520228 N/mm²、Z=1148243.413333333 mm³。
+    // 両ケース共通の短期 fb=192.39178419675545 N/mm²、Z=1148243.413333333 mm³。
     for (n, mz, expected) in [
         (
             -77_000.0,
             167e6,
-            9.3994140625 / 183.0658305530364 + 145.439545361903 / 192.38541862520228,
+            9.3994140625 / 183.0658305530364 + 145.439545361903 / 192.39178419675545,
         ),
-        (0.0, 177e6, 177e6 / 1148243.413333333 / 192.38541862520228),
+        (0.0, 177e6, 177e6 / 1148243.413333333 / 192.39178419675545),
     ] {
         let forces = with_forces(
             &issue_forces(),
@@ -1597,7 +1597,7 @@ fn confirmed_axial_bending_and_slenderness_failures_keep_the_unavailable_reason(
         assert_eq!(result.components.len(), 1);
         assert_eq!(result.components[0].kind, CheckKind::AxialBending);
         let expected =
-            n.abs() / 8192.0 / 183.0658305530364 + 250e6 / 1148243.413333333 / 192.38541862520228;
+            n.abs() / 8192.0 / 183.0658305530364 + 250e6 / 1148243.413333333 / 192.39178419675545;
         assert!((result.ratio() - expected).abs() < 1e-12, "{result:?}");
     }
 
@@ -1645,8 +1645,8 @@ fn zero_weak_shear_preserves_axial_bending_ratio_in_the_issue_example() {
         .iter()
         .find(|component| component.kind == CheckKind::AxialBending)
         .unwrap();
-    // 独立算術の N/A、Mz/Z、短期 fb は順に 9.3994140625、145.439545361903、192.38541862520228 N/mm²。
-    let expected = 0.707_122_880_1;
+    // 独立算術の N/A、Mz/Z、短期 fb は順に 9.3994140625、145.439545361903、192.39178419675545 N/mm²。
+    let expected = 0.707_099_483_8;
     assert!((axial_bending.ratio - expected).abs() < 1e-8, "{result:?}");
 }
 

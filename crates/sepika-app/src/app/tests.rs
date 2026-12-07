@@ -11559,7 +11559,7 @@ fn steel601_holding_brace_rank_uses_listed_f_and_rejects_unlisted_grade_or_missi
     let mut material = model.materials[0].clone();
     material.id = mid;
     material.name = "STKR490".into();
-    material.fy = Some(400.0);
+    material.fy = Some(100.0);
     model.materials.push(material);
     let sid = SectionId(model.sections.len() as u32);
     let mut section = SectionShape::SteelBox {
@@ -11597,7 +11597,7 @@ fn steel601_holding_brace_rank_uses_listed_f_and_rejects_unlisted_grade_or_missi
     );
     app.core.design_rank_auto = true;
     let (result, _) = app.compute_unconfirmed_holding_capacity().unwrap();
-    // 細長比は約57で、F=325 N/mm²の種別境界890/√325≒49.4を超える。
+    // 細長比は約57で、F=325の境界890/√325≒49.4を超える。公称Fy=100ならFB。
     assert_eq!(
         result
             .member_ranks

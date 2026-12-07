@@ -70,6 +70,7 @@ fn ideal_pin_portal_exposes_the_limit_of_the_default_length() {
             &solved.panel_moments,
             &MemberDesignCheckOptions {
                 term: LoadTerm::Long,
+                steel_beam_span_load_terms: Some(&[(model.load_cases[0].id, 1.0)]),
                 ..Default::default()
             },
         )

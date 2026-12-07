@@ -24,7 +24,7 @@ fn unamplified_route_2_brace_demand_can_pass_when_amplified_demand_fails() {
         sections: vec![section],
         materials: vec![Material {
             id: MaterialId(0),
-            name: "基準強度235 N/mm²".into(),
+            name: "SS400".into(),
             category: MaterialCategory::Steel,
             young: 205_000.0,
             poisson: 0.3,

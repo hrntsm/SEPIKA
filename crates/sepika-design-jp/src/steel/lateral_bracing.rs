@@ -352,14 +352,22 @@ mod tests {
             "FY235", "SS400XYZ", "SN490A", "SM400YA", "SM400YB", "BCP235", "BCR235", "TMCP325",
             "SM520", "SN400ABC",
         ] {
+            let mut candidate = section();
+            if name == "TMCP325" {
+                if let Some(SectionShape::SteelH {
+                    web_thick,
+                    flange_thick,
+                    ..
+                }) = &mut candidate.shape
+                {
+                    *web_thick = 50.0;
+                    *flange_thick = 50.0;
+                }
+            }
             assert!(
-                count(20000.0, &section(), &material(name))
+                count(20000.0, &candidate, &material(name))
                     .unwrap_err()
-                    .contains(if name == "TMCP325" {
-                        "適用範囲外"
-                    } else {
-                        "対象外"
-                    }),
+                    .contains("対象外"),
                 "{name}"
             );
         }

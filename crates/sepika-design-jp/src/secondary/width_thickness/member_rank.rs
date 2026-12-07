@@ -385,8 +385,8 @@ mod sm520_tests {
                 for name in ["SM520", "SM520B", "SM520C"] {
                     assert_eq!(s_member_rank_by_kihon(&shape, usage, name), None);
                 }
-                assert!(s_member_rank_by_kihon(&shape, usage, "SM490").is_some());
-                assert!(s_member_rank_by_kihon(&shape, usage, "任意鋼材").is_some());
+                assert_eq!(s_member_rank_by_kihon(&shape, usage, "SM490"), None);
+                assert_eq!(s_member_rank_by_kihon(&shape, usage, "任意鋼材"), None);
             }
         }
     }

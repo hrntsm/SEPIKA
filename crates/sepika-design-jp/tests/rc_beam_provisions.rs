@@ -177,6 +177,7 @@ fn has_minimum_hold(report: &MemberDesignCheckReport, detail: &str) -> bool {
 #[test]
 fn 不明なフェースで最大曲げを保留し中央が適用外なら確認済みフェースで判定する() {
     let mut model = standard_beam();
+    model.elements[0].rigid_zone.face_i = None;
     model.elements[0].rigid_zone.face_j = Some(300.0);
     let source_errors = Default::default();
     let options = MemberDesignCheckOptions {

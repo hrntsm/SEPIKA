@@ -3749,7 +3749,11 @@ fn panel_892_invalid_area_capacity_and_unrepresentable_ratio_are_skipped_with_re
                 (24576.0, f64::NAN, "軸力は有限値", 2),
                 (24576.0, f64::INFINITY, "軸力は有限値", 2),
             ] {
-                let checks = panel_892_checks(&panel_892_model(area), compression, direct);
+                let mut model = panel_892_model(area);
+                if area == 1e307 {
+                    model.materials[2].young = 1.0;
+                }
+                let checks = panel_892_checks(&model, compression, direct);
                 assert_eq!(checks.len(), expected_count, "{checks:?}");
                 for check in checks {
                     assert!(

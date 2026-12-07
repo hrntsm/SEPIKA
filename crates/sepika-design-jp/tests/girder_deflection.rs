@@ -782,6 +782,12 @@ fn rc_girder_checks_the_new_face_but_not_the_center_outside_the_span() {
 fn verified_rc_girder_does_not_substitute_a_node_end_for_an_unprepared_face() {
     use sepika_solver::statics::analysis::Analysis;
     let mut model = girder(false, true, 0.0, 0.0);
+    model.load_cases[0].member = vec![MemberLoad::full_length_uniform(
+        ElemId(0),
+        [0.0, 0.0, -1.0],
+        6000.0,
+        200.0,
+    )];
     model.elements[0].rigid_zone.face_i = None;
     let solved = Analysis::prepare(&model)
         .unwrap()
@@ -802,8 +808,12 @@ fn verified_rc_girder_does_not_substitute_a_node_end_for_an_unprepared_face() {
     assert!(report.member_checks.iter().any(|(_, xi, row)| *xi == 0.0
         && matches!(row, CheckOutcome::Skipped { reason } if reason.contains("材端フェース位置を確認できません"))));
     assert!(!report.member_checks.iter().any(|(_, xi, _)| *xi == 0.15));
-    assert!(report
-        .member_checks
-        .iter()
-        .any(|(_, xi, row)| *xi == 0.5 && matches!(row, CheckOutcome::Checked(_))));
+    assert!(report.member_checks.iter().any(|(_, xi, row)| *xi == 0.5
+        && matches!(row, CheckOutcome::Checked(result)
+            if result.components.iter().any(|c| c.kind == CheckKind::Bending && c.ratio > 1.0))));
+    assert!(report.member_checks.iter().any(|(_, xi, row)| {
+        *xi == 0.5
+            && matches!(row, CheckOutcome::Skipped { reason }
+            if reason.contains("付着検定未算定") && reason.contains("i端のフェース距離"))
+    }));
 }

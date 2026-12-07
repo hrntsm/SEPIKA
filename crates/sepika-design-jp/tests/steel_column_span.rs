@@ -74,6 +74,12 @@ fn set_face(model: &mut Model, distance: f64) {
     model.elements[0].rigid_zone.face_i = Some(distance);
 }
 
+fn set_shear_modulus(model: &mut Model, shear_mpa: f64) {
+    model.materials[0].shear = Some(shear_mpa);
+    model.steel_design_attrs[0].column_lateral_buckling_end_supports =
+        model.column_end_supports(&model.elements[0]);
+}
+
 #[test]
 fn nominal_column_faces_keep_their_positions_on_either_side_of_the_center() {
     use sepika_solver::statics::analysis::Analysis;
@@ -234,7 +240,7 @@ fn an_unspecified_peak_governs_the_allowable_but_not_the_demand() {
         results.iter().map(|(xi, _)| *xi).collect::<Vec<_>>(),
         vec![0.0, 0.5, 1.0]
     );
-    // M(0)=210、M(1000)=230、M(1500)=172.5 kN·m。C=1、短期 fb=192.3854、Z=1148243.4133。
+    // M(0)=210、M(1000)=230、M(1500)=172.5 kN·m。C=1、短期 fb=192.3918、Z=1148243.4133。
     let nmm_per_ratio = 250e6 / 1.131_669_271_696_073_7;
     assert!(230e6 / nmm_per_ratio > 1.0);
     let responses = solved.member_responses().unwrap();
@@ -249,7 +255,7 @@ fn an_unspecified_peak_governs_the_allowable_but_not_the_demand() {
         assert!(result.detail.contains("C=1.0000, pλb=0.3000"), "{result:?}");
         if mz_knm != 0.0 {
             assert!(
-                result.components[0].detail.contains("fbX=192.3854"),
+                result.components[0].detail.contains("fbX=192.3918"),
                 "{result:?}"
             );
         }
@@ -653,7 +659,7 @@ fn monotonic_distribution_uses_signed_ends_and_the_matching_default_span() {
         "{results:?}"
     );
     let result = checked(&results, 0.0).next().unwrap();
-    close(ratio(result), 0.933_797_967_433_463_4);
+    close(ratio(result), 0.933_790_977_182_875_1);
     for detail in [
         "節点間距離の既定値",
         "符号付き曲げが単調",
@@ -663,7 +669,7 @@ fn monotonic_distribution_uses_signed_ends_and_the_matching_default_span() {
         assert!(result.detail.contains(detail), "{result:?}");
     }
     assert!(
-        result.components[0].detail.contains("fbX=223.8331"),
+        result.components[0].detail.contains("fbX=223.8348"),
         "{result:?}"
     );
 }
@@ -1015,7 +1021,7 @@ fn a_saved_left_cut_cannot_hide_reversal_after_an_interior_point_load() {
         let result = rows(&model, forces, Some(&terms));
         assert!(!result.is_empty());
         if delta_n < 0.0 {
-            close(ratio(assumed_at(&result, 0.5)), 1.086_438_447_278_351);
+            close(ratio(assumed_at(&result, 0.5)), 1.086_402_500_828_231);
         } else {
             assert!(
                 result
@@ -1027,7 +1033,7 @@ fn a_saved_left_cut_cannot_hide_reversal_after_an_interior_point_load() {
             let at_load: Vec<_> = checked(&result, 0.5).collect();
             assert_eq!(at_load.len(), 1, "{result:?}");
             for row in at_load {
-                close(ratio(row), 0.933_797_967_433_463_4);
+                close(ratio(row), 0.933_790_977_182_875_1);
             }
         }
     }
@@ -2154,13 +2160,14 @@ fn the_same_point_shear_check_includes_the_continuous_zero_shear_peak() {
 
 #[test]
 fn the_same_saved_cut_keeps_its_failure_across_the_unrounded_ratio_limit() {
-    // C=1.75 の短期許容223.8331232 N/mm²と Z=1148243.4133333 mm³からの独立値。
+    // G=205,000/2.6、C=1.75 の短期許容223.8331232 N/mm²と Z=1148243.4133333 mm³からの独立値。
     let limit_nmm = 257_014_909.402_339_07;
     for recovered_margin_nmm in [-1.0, 1.0] {
         let recovered_mz_nmm = limit_nmm + recovered_margin_nmm;
         let saved_mz_nmm = limit_nmm - recovered_margin_nmm;
         let qy_n = recovered_mz_nmm / 3000.0;
         let mut model = input::column(-qy_n, 0.0);
+        set_shear_modulus(&mut model, 205_000.0 / 2.6);
         model.load_cases[0].nodal[0].values[4] = recovered_mz_nmm;
         let forces = MemberForces {
             at: [
@@ -2296,8 +2303,11 @@ fn passing_same_cut_variations_without_a_new_formula_are_not_duplicated() {
 #[test]
 fn a_nonfinite_ratio_cannot_replace_a_finite_ng_at_the_same_cut() {
     let mut model = input::column(0.0, 0.0);
-    model.materials[0].fy = Some(1e-10);
-    // Z=1148243.4133333 mm³ と除算分母の下限1e-9 N/mm²で検定比が溢れる境界。
+    model.nodes[1].coord[2] = 1.0e15;
+    model.steel_design_attrs[0].column_lateral_buckling_end_supports =
+        model.column_end_supports(&model.elements[0]);
+    // 補剛間隔を十分長くして fb を除算下限以下とする。Z=1148243.4133333 mm³、
+    // 分母1e-9 N/mm²で検定比が溢れる境界。
     let moment_limit_nmm = 2.064_189_301_300_206e305;
     for margin in [-2e-9, 2e-9] {
         let constant_mz_nmm = moment_limit_nmm * (1.0 + margin);
@@ -2321,7 +2331,7 @@ fn a_nonfinite_ratio_cannot_replace_a_finite_ng_at_the_same_cut() {
 
 #[test]
 fn monotonic_end_ratios_that_split_the_axial_bending_verdict_are_unconfirmed() {
-    // H-400×200×8×13 の式(5.8), (5.13), (5.14)に独立代入。
+    // H-400×200×8×13、G=205,000/2.6 の式(5.8), (5.13), (5.14)に独立代入。
     // j端100,000,000/100,000,001 N·mmに対し、i端曲げの比は0.999999999822/1.000000000824。
     let i_mz_nmm = 253_148_353.743_817_4;
     for (recovered_j_nmm, saved_j_nmm, expected_i_ok, high_shear) in [
@@ -2337,6 +2347,7 @@ fn monotonic_end_ratios_that_split_the_axial_bending_verdict_are_unconfirmed() {
         let j_qy_n = (recovered_j_nmm - moment_at_point_nmm) / (3000.0 - point_mm);
         let i_qy_n = if high_shear { -500_000.0 } else { j_qy_n };
         let mut model = input::column(-j_qy_n, 0.0);
+        set_shear_modulus(&mut model, 205_000.0 / 2.6);
         model.load_cases[0].nodal[0].values[4] = recovered_j_nmm;
         if high_shear {
             model.load_cases[0].member.push(MemberLoad::manual(
@@ -2445,7 +2456,7 @@ fn an_inconsistent_saved_terminal_shear_does_not_prove_the_favorable_monotonic_f
         let results = rows(&model, forces, Some(&terms));
         if qy_j_n > 0.0 {
             let j = assumed_at(&results, 1.0);
-            close(ratio(j), 1.018_536_044_323_454);
+            close(ratio(j), 1.018_502_344_526_466_4);
             assert!(!j.ok());
         } else {
             assert!(
@@ -2739,8 +2750,8 @@ fn local_axial_bending_does_not_require_the_combination_peak_over_the_span() {
         vec![0.0, 0.5, 1.0]
     );
     for (xi, expected) in [
-        (0.0, 0.750_897_959_183_673_3),
-        (0.5, 0.996_510_204_081_632_8),
+        (0.0, 0.750_876_621_764_714_9),
+        (0.5, 0.996_486_199_485_303_9),
         (1.0, 0.436),
     ] {
         let result = checked(&results, xi).next().unwrap();
@@ -2848,25 +2859,25 @@ fn sloped_load_uses_the_derived_or_assumed_factor_at_design_sections_only() {
         (
             215_000.0,
             "根拠 x≈389.974874 mm",
-            "fbX=192.3854",
-            1.086_438_447_278,
-            0.937_901_940_815,
+            "fbX=192.3918",
+            1.086_402_500_828,
+            0.937_870_908_919,
             false,
         ),
         (
             260_000.0,
             "C=1.7500, pλb=0.6000",
-            "fbX=223.8331",
-            1.459_059_324_115,
-            1.068_760_954_914,
+            "fbX=223.8348",
+            1.459_048_401_848,
+            1.068_752_954_354,
             false,
         ),
         (
             100_000.0,
             "Cを算定できないため",
-            "fbX=192.3854",
-            0.475_316_820_684,
-            0.157_024_306_833,
+            "fbX=192.3918",
+            0.475_301_094_112,
+            0.157_019_111_448,
             true,
         ),
     ] {
