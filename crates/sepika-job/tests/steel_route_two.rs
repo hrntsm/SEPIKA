@@ -230,3 +230,14 @@ fn opposing_axial_point_loads_report_unconfirmed_compression_inside_a_tension_br
         && reason.contains("材内の圧縮"))
     );
 }
+
+#[test]
+fn active_brace_crossing_two_stories_holds_the_direction() {
+    let mut model = braced_upper_story(true);
+    model.elements[6].nodes[0] = NodeId(0);
+    let result = steel_route_two_demand(&model, &combination(&model, 1.0)).unwrap();
+    assert!(result.stories.iter().all(|story| story.brace_n > 0.0));
+    let reason = &result.unconfirmed[&ElemId(6)];
+    assert!(reason.contains("引張専用筋かい 6") && reason.contains("所属層"));
+    assert_eq!(result.direction_issue.as_deref(), Some(reason.as_str()));
+}

@@ -155,20 +155,19 @@ pub fn steel_route_two_demand(
     };
     let mut transfer_members = Vec::new();
     for elem in model.elements.iter().filter(|e| is_frame(e.kind)) {
-        let Some(usage) = model.element_section(elem).and_then(|sec| sec.frame_use) else {
-            demand
-                .unconfirmed
-                .insert(elem.id, "断面用途を確認できません".into());
-            continue;
-        };
+        let inactive = inactive_braces.contains(&elem.id);
+        let active_tension_brace = is_tension_only(elem) && !inactive;
         let result = (|| {
+            let usage = model
+                .element_section(elem)
+                .and_then(|sec| sec.frame_use)
+                .ok_or("断面用途を確認できません")?;
             let factor = member_factor(model, elem, usage, &layers, &demand.stories)?;
             let total = required_response(&total_index, elem.id)?;
             let gravity = required_response(&gravity_index, elem.id)?;
             let seismic = required_response(&earthquake_index, elem.id)?;
-            let inactive = inactive_braces.contains(&elem.id);
             let amplified = amplified_member_forces(total, gravity, seismic, factor, inactive)?;
-            if is_tension_only(elem) && !inactive {
+            if active_tension_brace {
                 if let Some((_, f)) = amplified.at.iter().find(|(_, f)| f[0] < -1e-6) {
                     let reason = format!(
                         "引張専用筋かい {} の割増し後軸力が圧縮 {:.3} N です。伝達を別途照査してください",
@@ -192,6 +191,16 @@ pub fn steel_route_two_demand(
                 }
             }
             Err(reason) => {
+                let reason = if active_tension_brace {
+                    let reason = format!(
+                        "引張専用筋かい {} の割増し後の軸力を確認できません（{reason}）",
+                        elem.id.0
+                    );
+                    demand.direction_issue.get_or_insert_with(|| reason.clone());
+                    reason
+                } else {
+                    reason
+                };
                 demand.unconfirmed.insert(elem.id, reason);
             }
         }
