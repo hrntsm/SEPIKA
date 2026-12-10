@@ -1246,7 +1246,8 @@ fn inclined_beam_reactions_match_simple_beam() {
     // 材軸上 1/5 の位置に集中荷重を足すと、鉛直反力は 4:1 に分かれる
     // （水平てこでのモーメントつり合い。混ぜると 0.62:0.38 になってしまう）。
     let p = 1000.0_f64;
-    let (ri, rj) = super::reactions_of(&MemberLoadKind::Point { a: 1000.0, p }, 5000.0, None);
+    let (ri, rj) =
+        super::reactions_of(&MemberLoadKind::Point { a: 1000.0, p }, 5000.0, None).unwrap();
     assert!((ri - 0.8 * p).abs() < 1e-9, "R_i={ri}");
     assert!((rj - 0.2 * p).abs() < 1e-9, "R_j={rj}");
 
@@ -1254,7 +1255,8 @@ fn inclined_beam_reactions_match_simple_beam() {
         &MemberLoadKind::Point { a: 1000.0, p },
         5000.0,
         Some([0.5, 0.5]),
-    );
+    )
+    .unwrap();
     assert!((ri - 0.5 * p).abs() < 1e-9 && (rj - 0.5 * p).abs() < 1e-9);
 }
 
