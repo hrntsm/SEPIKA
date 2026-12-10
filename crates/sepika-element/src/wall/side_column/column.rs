@@ -144,6 +144,8 @@ crate::behavior::forward_element_behavior!(InPlaneReleasedColumn, inner, {
     ductility_probe: forward,
     fiber_section_states: forward,
     end_spring_rotations: forward,
+    steel_end_plasticity: forward,
+    steel_end_shear_bending: forward,
     set_time_step: forward,
 }, custom {
     fn owns_frame_member_loads(&self) -> bool { true }

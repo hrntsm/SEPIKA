@@ -110,6 +110,20 @@ pub(crate) fn track_hinges(
         if sepika_element::frame::beam::is_elastic_wall_girder(model, elem) {
             continue;
         }
+        if let Some(ends) = b.steel_end_plasticity() {
+            for (end_idx, state) in ends.iter().enumerate() {
+                if state.has_plastic_rotation {
+                    hinges.push(HingeEvent {
+                        step,
+                        elem: elem.id,
+                        pos: end_idx as f64,
+                        level: HingeLevel::Yield,
+                        ductility: ductility.get(i).copied().unwrap_or(0.0).max(1.0),
+                    });
+                }
+            }
+            continue;
+        }
         let f = recording_force(b.as_ref(), response.as_ref(), &ctx);
         let Some(fl) = recording_face_force(model, elem, &f.data, response.as_ref()) else {
             continue;

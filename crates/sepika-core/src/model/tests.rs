@@ -547,6 +547,79 @@ fn test_set_member_hysteresis_roundtrip() {
     assert!(model.member_hysteresis_attrs.is_empty());
 }
 
+#[test]
+fn time_history_defaults_independently_for_steel_nm_end_springs() {
+    use crate::section_shape::SectionShape;
+    use HysteresisModel::{Auto, Standard, SteelBuckling};
+
+    let mut model = two_node_model(&[[0.; 3], [1000., 0., 0.]]);
+    push_element_beam(&mut model, 0, 0, 1);
+    let id = ElemId(0);
+    model.elements[0].section = Some(SectionId(0));
+    model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
+    model.materials.push(Material {
+        id: MaterialId(0),
+        name: "SN400B".into(),
+        category: MaterialCategory::Steel,
+        young: 205_000.,
+        poisson: 0.3,
+        density: 7.85e-9,
+        shear: None,
+        fc: None,
+        fy: Some(235.),
+        concrete_class: Default::default(),
+        strength_factor: None,
+    });
+    for (shape, independent_time_history) in [
+        (
+            SectionShape::SteelH {
+                height: 400.,
+                width: 200.,
+                web_thick: 8.,
+                flange_thick: 13.,
+                root_r: Some(13.),
+            },
+            true,
+        ),
+        (
+            SectionShape::SteelBox {
+                height: 400.,
+                width: 300.,
+                thick: 12.,
+                horizontal_thick: 12.,
+                corner_r: Some(24.),
+            },
+            true,
+        ),
+        (
+            SectionShape::SteelPipe {
+                outer_dia: 350.,
+                thick: 12.,
+            },
+            true,
+        ),
+        (SectionShape::SteelRoundBar { dia: 350. }, false),
+    ] {
+        let mut section = shape.to_section(SectionId(0), "鋼材端ばね".into());
+        section.material = Some(MaterialId(0));
+        section.frame_use = Some(FrameSectionUse::Column);
+        model.sections = vec![section];
+        model.set_member_hysteresis(id, SteelBuckling);
+        model.set_member_hysteresis_th(id, None);
+        let inherited = (!independent_time_history).then_some(SteelBuckling);
+        assert_eq!(model.member_hysteresis_th(id), inherited, "{shape:?}");
+        for explicit in [Standard, SteelBuckling, Auto] {
+            model.set_member_hysteresis_th(id, Some(explicit));
+            assert_eq!(model.member_hysteresis_th(id), Some(explicit));
+        }
+        model.set_member_hysteresis_th(id, None);
+
+        model.elements[0].force_regime = ForceRegime::Fiber;
+        assert_eq!(model.member_hysteresis_th(id), Some(SteelBuckling));
+        model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
+    }
+}
+
 /// 標準荷重ケース一式（DL・LL(架構用)・LL(地震用)・EX・EY）の構成と、
 /// `Model::with_default_load_cases` が validate を通ることを確認する。
 #[test]

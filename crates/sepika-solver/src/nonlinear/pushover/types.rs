@@ -92,6 +92,10 @@ pub enum PushoverTermination {
         /// 範囲を超えた要素と試行状態の診断。
         reason: String,
     },
+    /// 鋼梁・柱の部材耐力または塑性回転の適用限界で打ち切った。
+    SteelMemberLimit { load_factor: f64, reason: String },
+    /// 鋼材端の塑性補正が収束せず、荷重増分を打ち切った。
+    SteelPlasticNonConvergence { load_factor: f64, reason: String },
     /// 終了理由が未記録の場合。
     #[default]
     Unknown,
@@ -106,6 +110,8 @@ impl PushoverTermination {
                 | PushoverTermination::NonConvergence { .. }
                 | PushoverTermination::TangentSingular { .. }
                 | PushoverTermination::ConcreteCompressionLimit { .. }
+                | PushoverTermination::SteelMemberLimit { .. }
+                | PushoverTermination::SteelPlasticNonConvergence { .. }
         )
     }
 
@@ -130,6 +136,18 @@ impl PushoverTermination {
                 reason,
             } => {
                 format!("コンクリートの圧縮ひずみの適用範囲で打切り（最終確定 λ={load_factor:.3}）: {reason}")
+            }
+            PushoverTermination::SteelMemberLimit {
+                load_factor,
+                reason,
+            } => {
+                format!("鋼部材の適用限界で打切り（最終確定 λ={load_factor:.5}）: {reason}")
+            }
+            PushoverTermination::SteelPlasticNonConvergence {
+                load_factor,
+                reason,
+            } => {
+                format!("鋼材端の塑性補正が収束せず打切り（最終確定 λ={load_factor:.5}）: {reason}")
             }
             PushoverTermination::Unknown => "終了理由未記録（旧形式の結果）".into(),
         }
@@ -237,6 +255,13 @@ impl MemberShearDiagnostic {
             None => "可撓部区間",
         }
     }
+}
+
+/// 確定ステップと同じ断面力による鋼部材の耐力・塑性回転の照査。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct SteelLimitRecord {
+    pub step: u32,
+    pub check: super::steel_limits::SteelLimitCheck,
 }
 
 /// RC柱の実梁面間の確定内力と、断面を同定する実材軸の座標 [mm]。
@@ -408,6 +433,9 @@ pub struct PushoverResult {
     /// 線材せん断ばねの適用条件を確認できなかった確定ステップ。
     #[serde(default)]
     pub shear_diagnostics: Vec<MemberShearDiagnostic>,
+    /// 確定ステップごとの鋼部材の照査。
+    #[serde(default)]
+    pub steel_limit_checks: Vec<SteelLimitRecord>,
     /// 材種・実板厚の確認により保有水平耐力や保証設計に採用できない場合の理由。
     #[serde(default)]
     pub steel_design_issue: Option<String>,

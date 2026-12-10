@@ -25,6 +25,7 @@ pub(crate) mod physical_response;
 mod rc_beam_shear;
 mod response;
 mod shear_yield;
+mod steel_limits;
 mod step_record;
 pub mod story_response;
 mod types;
@@ -35,11 +36,12 @@ pub use driver::{
     PushoverError,
 };
 pub use response::story_reference_node;
+pub use steel_limits::{SteelLimitCheck, SteelLimitKind};
 pub use types::{
     CapacityPoint, DuctilityMethod, HingeEvent, HingeLevel, MechanismType, MemberHistory,
     MemberShearDiagnostic, MemberShearYield, MemberStepState, PushoverMemberResponse,
     PushoverResult, PushoverSign, PushoverStep, PushoverTarget, PushoverTermination,
-    RcColumnConfirmedActions, RcColumnForceIssue, ShearYieldEvent,
+    RcColumnConfirmedActions, RcColumnForceIssue, ShearYieldEvent, SteelLimitRecord,
 };
 
 #[cfg(test)]

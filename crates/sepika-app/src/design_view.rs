@@ -1088,11 +1088,11 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
 }
 
 fn incremental_end_hysteresis_section(ui: &mut egui::Ui, app: &App) {
-    use sepika_core::model::AnalysisKind;
+    use sepika_core::model::{AnalysisKind, STEEL_NM_END_SPRING_LABEL};
     use sepika_element::factory::{resolve_member_hysteresis, FrameAnalysisMethod};
     use std::collections::BTreeMap;
 
-    ui.label("増分解析で材端集中ばねの採用を確認できた部材の曲げ履歴則を集計します（部材表で個別指定可）。");
+    ui.label("増分解析で採用する材端集中ばねを集計します。");
     let prepared = match app.prepared_frame_analysis() {
         Ok(prepared) => prepared,
         Err(reason) => {
@@ -1109,6 +1109,10 @@ fn incremental_end_hysteresis_section(ui: &mut egui::Ui, app: &App) {
             prepared.decision(e.id, Some(kind)),
             Some(Ok(decision)) if decision.method == FrameAnalysisMethod::ConcentratedSpring
         ) {
+            continue;
+        }
+        if model.uses_steel_nm_end_springs(e) {
+            *counts.entry(STEEL_NM_END_SPRING_LABEL).or_default() += 1;
             continue;
         }
         let eff = resolve_member_hysteresis(e, model, kind);
@@ -1537,7 +1541,7 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
     if let Some(reason) = po
         .capacity_curve
         .last()
-        .and_then(|last| po.shear_design_unavailable_at(last.step))
+        .and_then(|last| po.member_design_unavailable_at(last.step))
     {
         ui.colored_label(crate::theme::SECONDARY_AMBER, reason);
     }

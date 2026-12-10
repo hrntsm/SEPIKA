@@ -6,6 +6,31 @@
 
 use super::*;
 
+/// 増分解析の鋼材端 N–M 連成ばねの表示名。
+pub const STEEL_NM_END_SPRING_LABEL: &str = "完全弾塑性 N–M 連成（降伏後剛性 0%）";
+
+impl Model {
+    /// 断面・材料と指定方式が、増分解析の鋼材端 N–M 連成ばねの対象かを返す。
+    pub fn uses_steel_nm_end_springs(&self, elem: &ElementData) -> bool {
+        use crate::section_shape::SectionShape;
+
+        elem.kind == ElementKind::Beam
+            && elem.force_regime == ForceRegime::ConcentratedSpring
+            && matches!(
+                self.element_section(elem)
+                    .and_then(|section| section.shape.as_ref()),
+                Some(
+                    SectionShape::SteelH { .. }
+                        | SectionShape::SteelBox { .. }
+                        | SectionShape::SteelPipe { .. }
+                )
+            )
+            && self
+                .element_material(elem)
+                .is_some_and(|material| material.category == MaterialCategory::Steel)
+    }
+}
+
 /// 材端曲げばねや壁せん断ばねなどに指定する部材の履歴則（復元力特性）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum HysteresisModel {
@@ -66,7 +91,7 @@ pub enum AnalysisKind {
 
 /// 既定の部材曲げ履歴則（本実装の既定の非線形特性。各履歴則の原典による）。
 /// 材端集中バネの曲げは **RC 造＝武田型（トリリニア）**、
-/// **S 造＝標準型（バイリニア）** を既定とする（増分・時刻歴共通）。
+/// **S 造＝標準型（バイリニア）** を既定とする。増分解析の鋼材端 N–M 連成ばねは対象外。
 /// ブレースの軸は S 造＝標準型。`rc_like` は RC（コンクリート系）か否か。
 pub fn default_member_hysteresis(rc_like: bool) -> HysteresisModel {
     if rc_like {
@@ -96,13 +121,13 @@ pub enum RcBeamReference {
 
 /// 部材の履歴則の指定。
 /// 増分解析用（`rule`）と時刻歴応答解析用（`rule_th`）を別々に指定できる。
-/// `rule_th = None` は「時刻歴も増分用と同じ指定に従う」。
+/// `rule_th = None` の解決規則は [`Model::member_hysteresis_th`] に従う。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MemberHysteresisAttr {
     pub elem: ElemId,
     /// 増分解析（保有水平耐力計算）用の履歴則。
     pub rule: HysteresisModel,
-    /// 時刻歴応答解析用の履歴則（`None` = 増分用と同じ）。
+    /// 時刻歴応答解析用の明示指定。
     #[serde(default)]
     pub rule_th: Option<HysteresisModel>,
     /// RC梁の明示基準（未指定は自動接続不可）。

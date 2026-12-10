@@ -9,9 +9,10 @@ use super::response::{compute_story_drift, get_roof_disp, max_story_drift_angle}
 use super::shear_yield::{
     record_member_shear, record_shear_diagnostic, track_shear_yield, ShearThreshold,
 };
+use super::steel_limits::SteelLimitCheck;
 use super::types::{
     CapacityPoint, DuctilityMethod, HingeEvent, MemberShearDiagnostic, MemberStepState,
-    PushoverStep, ShearYieldEvent,
+    PushoverStep, ShearYieldEvent, SteelLimitRecord,
 };
 use crate::statics::analysis::SeismicDir;
 use sepika_core::dof::DofMap;
@@ -52,6 +53,7 @@ pub(super) struct StepRecorder<'a> {
     hinges: Vec<HingeEvent>,
     shear_yields: Vec<ShearYieldEvent>,
     shear_diagnostics: Vec<MemberShearDiagnostic>,
+    steel_limit_checks: Vec<SteelLimitRecord>,
     pub(super) zero_axial_shear_beams: HashSet<ElemId>,
     member_history_steps: Vec<Vec<MemberStepState>>,
     wall_history: Vec<super::wall_response::WallStepResponse>,
@@ -69,6 +71,7 @@ pub(super) struct RecordedSteps {
     pub(super) hinges: Vec<HingeEvent>,
     pub(super) shear_yields: Vec<ShearYieldEvent>,
     pub(super) shear_diagnostics: Vec<MemberShearDiagnostic>,
+    pub(super) steel_limit_checks: Vec<SteelLimitRecord>,
     pub(super) member_history_steps: Vec<Vec<MemberStepState>>,
     pub(super) wall_history: Vec<super::wall_response::WallStepResponse>,
     pub(super) run: super::wall_response::WallRunIdentity,
@@ -99,6 +102,7 @@ impl<'a> StepRecorder<'a> {
             hinges: Vec::new(),
             shear_yields: Vec::new(),
             shear_diagnostics: Vec::new(),
+            steel_limit_checks: Vec::new(),
             zero_axial_shear_beams: HashSet::new(),
             member_history_steps: Vec::new(),
             wall_history: Vec::new(),
@@ -305,6 +309,15 @@ impl<'a> StepRecorder<'a> {
         Ok(RecordedStep { roof, drift_angle })
     }
 
+    pub(super) fn record_steel_checks(&mut self, checks: Vec<SteelLimitCheck>) {
+        let step = (self.confirmed_history.len() - 1) as u32;
+        self.steel_limit_checks.extend(
+            checks
+                .into_iter()
+                .map(|check| SteelLimitRecord { step, check }),
+        );
+    }
+
     /// 1 ステップも確定していないか。
     pub(super) fn is_empty(&self) -> bool {
         self.confirmed_history.is_empty()
@@ -335,6 +348,7 @@ impl<'a> StepRecorder<'a> {
             hinges: self.hinges,
             shear_yields: self.shear_yields,
             shear_diagnostics: self.shear_diagnostics,
+            steel_limit_checks: self.steel_limit_checks,
             member_history_steps: self.member_history_steps,
             wall_history: self.wall_history,
             run: self.run,

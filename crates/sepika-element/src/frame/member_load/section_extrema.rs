@@ -28,6 +28,22 @@ pub enum InnerSectionForceError {
 }
 
 impl LoadedFrameSection {
+    /// 実材軸i端からの指定区間 [mm] の内側に、相殺前の非零横方向部材荷重が作用するかを返す。
+    pub fn has_transverse_member_load_on_interval(&self, [lo, hi]: [f64; 2]) -> bool {
+        self.map.loads.iter().any(|load| {
+            resolve(load, self.frame())
+                .into_iter()
+                .skip(1)
+                .flatten()
+                .any(|component| match component {
+                    Comp::Point { a, p } => lo < a && a < hi && p != 0.0,
+                    Comp::Dist { a, b, w1, w2 } => {
+                        a < b && a < hi && lo < b && (w1 != 0.0 || w2 != 0.0)
+                    }
+                })
+        })
+    }
+
     /// 実材軸の全長で一定と確認した局所 y・z のせん断力 [N]。i 端側の切断規約を用いる。
     pub fn constant_section_shear_n(&self) -> [Option<f64>; 2] {
         if self.verify_load_projections().is_err() {

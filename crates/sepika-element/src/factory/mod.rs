@@ -357,6 +357,18 @@ fn build_nonlinear_element(
         ElementKind::Beam => {
             let decision = decision.expect("線材の方式判定");
             let inner: Box<dyn ElementBehavior> = match decision.method {
+                FrameAnalysisMethod::ConcentratedSpring
+                    if kind == AnalysisKind::Incremental
+                        && model.uses_steel_nm_end_springs(data) =>
+                {
+                    let beam = crate::frame::steel_concentrated::SteelConcentratedBeam::new(
+                        data, model, basis,
+                    )
+                    .unwrap_or_else(|reason| {
+                        panic!("部材 ID {} の鋼材端集中ばね: {reason}", data.id.0)
+                    });
+                    with_member_shear(Box::new(beam), data, model, basis, kind, false)
+                }
                 FrameAnalysisMethod::ConcentratedSpring => {
                     let elem = crate::frame::beam::BeamElement::new(data, model);
                     let rule = resolve_member_hysteresis(data, model, kind);

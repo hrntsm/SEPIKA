@@ -128,6 +128,7 @@ fn pushover(qu: f64) -> sepika_solver::nonlinear::pushover::PushoverResult {
         shear_yields: vec![],
         shear_diagnostics: vec![],
         steel_design_issue: None,
+        steel_limit_checks: vec![],
         mechanism: MechanismType::Partial,
         qu,
         member_response: vec![],

@@ -22,6 +22,8 @@ pub enum ElementUpdateError {
     Other(String),
     #[error("{0}")]
     ConcreteCompressionLimit(String),
+    #[error("{0}")]
+    SteelPlasticConvergence(String),
 }
 
 impl From<String> for ElementUpdateError {
@@ -43,6 +45,9 @@ impl ElementUpdateError {
             Self::Other(reason) => Self::Other(format!("{context}: {reason}")),
             Self::ConcreteCompressionLimit(reason) => {
                 Self::ConcreteCompressionLimit(format!("{context}: {reason}"))
+            }
+            Self::SteelPlasticConvergence(reason) => {
+                Self::SteelPlasticConvergence(format!("{context}: {reason}"))
             }
         }
     }
@@ -121,6 +126,35 @@ pub struct MemberShearStatus {
     pub end_issues: [Option<String>; 2],
     /// 可撓区間の内点を端部の判定で評価できない理由。
     pub span_issue: Option<String>,
+}
+
+/// 可撓端の塑性変形。各配列は軸伸縮 [mm]、局所 z・y 軸回転 [rad] の順。
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SteelEndPlasticState {
+    /// 試行状態までの符号付き塑性変形。
+    pub deformation: [f64; 3],
+    /// 今回の塑性変形増分。
+    pub increment: [f64; 3],
+    /// 符号付き塑性回転が相殺されても、過去に生じた曲げ塑性化を保持する。
+    pub has_plastic_rotation: bool,
+}
+
+impl SteelEndPlasticState {
+    /// 今回の回転増分の二軸合成値が 10⁻¹² [rad] を超えたかを返す。
+    pub fn has_plastic_rotation_increment(&self) -> bool {
+        self.increment[1].hypot(self.increment[2]) > 1e-12
+    }
+}
+
+/// 可撓端の曲げ耐力に対するせん断力の影響。配列は強軸・弱軸の順。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SteelEndShearBendingStatus {
+    /// 指針の作用せん断力／上限値。円形中空断面の二方向合力は強軸欄に入る。
+    pub guideline_ratio: [Option<f64>; 2],
+    /// 軸力を考慮した全塑性モーメントに乗じる低減係数。
+    pub reduction: [f64; 2],
+    /// 同時作用条件で低減の適用を確認できない場合の理由。
+    pub issue: Option<&'static str>,
 }
 
 pub struct Ctx<'a> {
@@ -492,6 +526,14 @@ pub trait ElementBehavior: Send + Sync {
     fn end_spring_rotations(&self) -> Option<[f64; 2]> {
         None
     }
+    /// 鋼連成ばねの i/j 端試行状態。増分は直前の確定状態を基準とする。
+    fn steel_end_plasticity(&self) -> Option<[SteelEndPlasticState; 2]> {
+        None
+    }
+    /// 同一試行の鋼材端の曲げ耐力に対するせん断力の影響（i/j 端順）。
+    fn steel_end_shear_bending(&self) -> Option<[SteelEndShearBendingStatus; 2]> {
+        None
+    }
     /// 時刻歴解析の時間刻み Δt `[s]` を要素へ通知する。
     /// `dt<=0` では減衰要素は不活性となる。対応しない要素は何もしない。
     fn set_time_step(&mut self, _dt: f64) {}
@@ -534,6 +576,8 @@ macro_rules! forward_element_behavior {
         ductility_probe: $m_ductility_probe:ident,
         fiber_section_states: $m_fiber_section_states:ident,
         end_spring_rotations: $m_end_spring_rotations:ident,
+        steel_end_plasticity: $m_steel_end_plasticity:ident,
+        steel_end_shear_bending: $m_steel_end_shear_bending:ident,
         set_time_step: $m_set_time_step:ident $(,)?
     } $(, custom { $($custom:tt)* })? $(,)?) => {
         impl $crate::behavior::ElementBehavior for $ty {
@@ -738,6 +782,20 @@ macro_rules! forward_element_behavior {
                     #[allow(unused_imports)]
                     use $crate::behavior::ElementBehavior as _;
                     self.$inner.end_spring_rotations()
+                }
+            );
+            $crate::forward_element_behavior!(@opt $m_steel_end_plasticity
+                fn steel_end_plasticity(&self) -> Option<[$crate::behavior::SteelEndPlasticState; 2]> {
+                    #[allow(unused_imports)]
+                    use $crate::behavior::ElementBehavior as _;
+                    self.$inner.steel_end_plasticity()
+                }
+            );
+            $crate::forward_element_behavior!(@opt $m_steel_end_shear_bending
+                fn steel_end_shear_bending(&self) -> Option<[$crate::behavior::SteelEndShearBendingStatus; 2]> {
+                    #[allow(unused_imports)]
+                    use $crate::behavior::ElementBehavior as _;
+                    self.$inner.steel_end_shear_bending()
                 }
             );
             $crate::forward_element_behavior!(@opt $m_set_time_step

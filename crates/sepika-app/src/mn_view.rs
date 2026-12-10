@@ -30,7 +30,7 @@ const SLICE_PTS: usize = 64;
 /// モデル化手法ごとの表示色。
 fn model_color(kind: YieldModelKind) -> egui::Color32 {
     match kind {
-        YieldModelKind::SimpleSpring => theme::PARETO_RED,
+        YieldModelKind::SimpleSpring | YieldModelKind::SteelCoupledSpring => theme::PARETO_RED,
         YieldModelKind::MultiFiber => theme::DATA_BLUE,
     }
 }

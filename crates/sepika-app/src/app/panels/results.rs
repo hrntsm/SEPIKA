@@ -405,6 +405,19 @@ impl App {
                 }
             });
         }
+        if let Some(last) = po.capacity_curve.last() {
+            let steel_rows = crate::summary::steel_member_limit_rows(po, Some(last.step));
+            if !steel_rows.is_empty() {
+                ui.collapsing("鋼部材の耐力・塑性回転の照査", |ui| {
+                    if let Some(reason) = po.member_design_unavailable_at(last.step) {
+                        ui.colored_label(crate::theme::SECONDARY_AMBER, reason);
+                    }
+                    for (label, value) in steel_rows {
+                        ui.label(format!("{label} {value}"));
+                    }
+                });
+            }
+        }
         ui.collapsing("壁単体の確定step応答", |ui| {
             for (label, value) in crate::summary::wall_response_rows(&self.core.model, po) {
                 ui.label(format!("{label}: {value}"));

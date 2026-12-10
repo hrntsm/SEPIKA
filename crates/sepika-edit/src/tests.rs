@@ -4518,6 +4518,91 @@ fn test_copy_story_assigns_sections_with_target_floor_name() {
     assert_eq!(model.sections.len(), n_sections + 1);
 }
 
+#[test]
+fn copied_steel_section_uses_a_separate_time_history_setting_on_the_target_story() {
+    use sepika_core::frame_gen::{frame_model, FrameSpec};
+    use sepika_core::model::{FrameSectionUse, HysteresisModel};
+    use sepika_core::section_shape::SectionShape;
+
+    let mut model = frame_model(&FrameSpec::default()).unwrap();
+    assign_node_stories(&mut model);
+    let mut stack = UndoStack::new();
+    assert!(stack.run(
+        &mut model,
+        Box::new(AddMaterial {
+            name: "SN400B".into(),
+            category: MaterialCategory::Steel,
+            young: 205_000.0,
+            poisson: 0.3,
+            density: 7.85e-9,
+            fc: None,
+            fy: Some(235.0),
+            strength_factor: None,
+            concrete_class: Default::default(),
+        })
+    ));
+    let mut section = SectionShape::SteelH {
+        height: 400.0,
+        width: 200.0,
+        web_thick: 8.0,
+        flange_thick: 13.0,
+        root_r: Some(13.0),
+    }
+    .to_section(SectionId(model.sections.len() as u32), "G1".into());
+    section.frame_use = Some(FrameSectionUse::Girder);
+    section.material = model.materials.last().map(|material| material.id);
+    section.floor = Some("2F".into());
+    let steel_section = section.id;
+    model.sections.push(section);
+    let girders_on = |model: &Model, story| {
+        model
+            .elements
+            .iter()
+            .filter(|elem| model.member_story(elem) == Some(story))
+            .filter(|elem| {
+                model.node(elem.nodes[0]).unwrap().coord[2]
+                    == model.node(elem.nodes[1]).unwrap().coord[2]
+            })
+            .map(|elem| elem.id)
+            .collect::<Vec<_>>()
+    };
+    for id in girders_on(&model, StoryId(1)) {
+        model.elements[id.index()].section = Some(steel_section);
+    }
+    let target = girders_on(&model, StoryId(2))[0];
+    model.elements[target.index()].force_regime = ForceRegime::ConcentratedSpring;
+    model.set_member_hysteresis(target, HysteresisModel::OriginOriented);
+    assert_eq!(
+        model.member_hysteresis_th(target),
+        Some(HysteresisModel::OriginOriented)
+    );
+    assert!(stack.run(
+        &mut model,
+        Box::new(CopyStory {
+            from: StoryId(1),
+            to: vec![StoryId(2)],
+            targets: CopyTargets {
+                sections: true,
+                ..Default::default()
+            },
+            overwrite: true,
+        })
+    ));
+    assert_eq!(model.member_hysteresis_th(target), None);
+    assert!(!stack.run(
+        &mut model,
+        Box::new(SetMemberHysteresis {
+            elem: target,
+            rule: HysteresisModel::SteelBuckling,
+        })
+    ));
+    stack.undo(&mut model);
+    assert_eq!(
+        model.member_hysteresis_th(target),
+        Some(HysteresisModel::OriginOriented)
+    );
+}
+
 /// 階への複製を 2 回実行しても、荷重が二重にならない（足すのではなく載せ替える）。
 ///
 /// 足すだけにすると同じ部材へ同じ荷重が積み上がり、見た目では気づけないまま

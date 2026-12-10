@@ -1,5 +1,5 @@
 use super::*;
-use crate::factory::{build_nonlinear_behavior, StrengthBasis};
+use crate::factory::{build_behavior, build_nonlinear_behavior, StrengthBasis};
 use sepika_core::{
     ids::{ElemId, MaterialId, NodeId, SectionId},
     model::{
@@ -88,14 +88,18 @@ fn transverse_mm(y: f64, z: f64) -> LocalVec {
 }
 
 #[test]
-fn elastic_shear_and_loaded_face_forces_remain_identical_through_both_element_routes() {
+fn elastic_shear_reports_loaded_face_forces_for_each_restoring_law() {
     for method in [ForceRegime::ConcentratedSpring, ForceRegime::Fiber] {
         let mut model = member_model(h_shape(), method);
         model.sections[0].frame_use = Some(FrameSectionUse::Girder);
         model.elements[0].end_offsets_mm = [[0.0, 5.0, 0.0]; 2];
         let ctx = Ctx { model: &model };
         let mut new = build(&model, AnalysisKind::Incremental);
-        let mut previous = build(&model, AnalysisKind::TimeHistory);
+        let mut reference = if method == ForceRegime::Fiber {
+            build(&model, AnalysisKind::TimeHistory)
+        } else {
+            build_behavior(&model.elements[0], &model)
+        };
         let loads = [MemberLoad {
             elem: ElemId(0),
             dir: [0.0, 1.0, 0.0],
@@ -109,18 +113,27 @@ fn elastic_shear_and_loaded_face_forces_remain_identical_through_both_element_ro
             name: "台形分布荷重".into(),
             source: Default::default(),
         }];
-        for element in [&mut new, &mut previous] {
+        for element in [&mut new, &mut reference] {
             element
                 .update_state_with_member_loads(&transverse_mm(0.0002, 0.0), &loads, false, &ctx)
                 .unwrap();
         }
         let a = new.state_frame_load_response().unwrap().unwrap();
-        let b = previous.state_frame_load_response().unwrap().unwrap();
-        assert_eq!(a.nodal_residual.data, b.nodal_residual.data);
-        assert_eq!(a.flex_face_force_local, b.flex_face_force_local);
-        assert_eq!(
-            new.tangent_stiffness(&ctx).data,
-            previous.tangent_stiffness(&ctx).data
+        let b = reference.state_frame_load_response().unwrap().unwrap();
+        let assert_same = |actual: &[f64], reference: &[f64]| {
+            if method == ForceRegime::Fiber {
+                assert_eq!(actual, reference);
+            } else {
+                for (&a, &b) in actual.iter().zip(reference) {
+                    assert!((a - b).abs() <= 1e-10 * b.abs().max(1.0), "{a} != {b}");
+                }
+            }
+        };
+        assert_same(&a.nodal_residual.data, &b.nodal_residual.data);
+        assert_same(&a.flex_face_force_local, &b.flex_face_force_local);
+        assert_same(
+            &new.tangent_stiffness(&ctx).data,
+            &reference.tangent_stiffness(&ctx).data,
         );
         let state = new.member_shear_status().unwrap();
         assert!(state.span_issue.is_none());
@@ -128,7 +141,7 @@ fn elastic_shear_and_loaded_face_forces_remain_identical_through_both_element_ro
             let face = state.ends[i].as_ref().unwrap().as_ref().unwrap();
             assert!((face.shear_n[0] - a.section.at(i as f64).unwrap()[1]).abs() < 1e-8);
         }
-        assert!(previous.member_shear_status().is_none());
+        assert!(reference.member_shear_status().is_none());
     }
 }
 

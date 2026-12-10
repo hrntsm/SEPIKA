@@ -217,6 +217,21 @@ impl BalancedStoryCut<'_> {
 }
 
 impl PushoverResult {
+    /// 指定した確定ステップを部材の適用範囲から設計に採用できない理由。
+    pub fn member_design_unavailable_at(&self, step: u32) -> Option<String> {
+        self.shear_design_unavailable_at(step).or_else(|| {
+            self.steel_limit_checks
+                .iter()
+                .find(|record| record.step <= step && record.check.prevents_design_adoption())
+                .map(|record| {
+                    format!(
+                        "鋼部材の別途照査: 部材ID {} step {}（{}）。このstep以降は参考結果です",
+                        record.check.member.0, record.step, record.check.detail
+                    )
+                })
+        })
+    }
+
     /// RC線材のせん断耐力または適用条件で、指定stepを設計に採用できない理由を返す。
     pub fn shear_design_unavailable_at(&self, step: u32) -> Option<String> {
         let reached = self
@@ -351,7 +366,7 @@ impl PushoverResult {
                 "{cause}: member=unresolved 確定履歴のrun・入力世代・方向・stepが不整合です"
             ));
         }
-        if let Some(reason) = self.shear_design_unavailable_at(point.step) {
+        if let Some(reason) = self.member_design_unavailable_at(point.step) {
             return Err(reason);
         }
         let mut seen = std::collections::HashSet::new();
@@ -725,6 +740,7 @@ mod tests {
             shear_yields: vec![],
             shear_diagnostics: vec![],
             steel_design_issue: None,
+            steel_limit_checks: vec![],
             mechanism: super::super::MechanismType::Overall,
             qu: 0.0,
             member_response: vec![],
@@ -1057,6 +1073,44 @@ mod tests {
             .unwrap_err()
             .contains("確定履歴がありません"));
     }
+    #[test]
+    fn unverified_steel_interaction_prevents_adoption_from_its_first_confirmed_step() {
+        use crate::nonlinear::pushover::{SteelLimitCheck, SteelLimitKind, SteelLimitRecord};
+
+        let mut po = result("A", SeismicDir::X, vec![vec![cut(0, 150.0, 90.0)]; 3]);
+        let purpose = EvaluationPurpose::HoldingCapacity;
+        let [before, first, after] = [0, 1, 2].map(|step| point(&po, purpose, SeismicDir::X, step));
+        let unsupported = SteelLimitCheck {
+            member: ElemId(7),
+            interval_mm: None,
+            kind: SteelLimitKind::ShearWithBending,
+            ratio: None,
+            detail: "二方向せん断を伴う曲げ耐力は未算定です".into(),
+            stop_at_capacity: false,
+            ends: [false; 2],
+        };
+        po.steel_limit_checks = vec![
+            SteelLimitRecord {
+                step: 0,
+                check: SteelLimitCheck {
+                    kind: SteelLimitKind::ShearGuidelineRatio,
+                    ratio: Some(1.1),
+                    detail: "曲げ耐力の低減係数 0.8".into(),
+                    ..unsupported.clone()
+                },
+            },
+            SteelLimitRecord {
+                step: 1,
+                check: unsupported,
+            },
+        ];
+        assert!(po.confirmed_response(&before, purpose).is_ok());
+        for step in [first, after] {
+            let error = po.confirmed_response(&step, purpose).unwrap_err();
+            assert!(error.contains("部材ID 7 step 1"), "{error}");
+        }
+    }
+
     #[test]
     fn 非有限と重複の確定応答は該当する部材を識別する() {
         let mut po = result("A", SeismicDir::X, vec![vec![cut(0, 150.0, 90.0)]]);
