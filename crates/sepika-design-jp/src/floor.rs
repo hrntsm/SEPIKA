@@ -8,6 +8,8 @@
 //!
 //! 単位は N-mm（面荷重 N/mm²、線荷重 N/mm）。
 
+use sepika_core::model::BeamSupport;
+
 /// 小梁（単純梁・片持ち梁）の設計結果。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BeamDesignResult {
@@ -29,7 +31,7 @@ pub struct BeamDesignResult {
     pub sigma_allow: f64,
     /// 曲げ検定比 σ/σ_allow。
     pub bending_ratio: f64,
-    /// たわみ `[mm]`（等分布なら 5wL⁴/(384EI)。二次部材は数値積分）。
+    /// スパン内の最大絶対たわみ `[mm]`。
     pub deflection: f64,
     /// たわみ比 δ/L。
     pub deflection_span_ratio: f64,
@@ -84,7 +86,12 @@ pub fn design_beam_from_forces(
     let sigma = m_max / section_modulus;
     let bending_ratio = sigma / sigma_allow;
     let deflection_span_ratio = deflection / span;
-    let deflection_ratio = deflection_span_ratio * defl_limit_denom;
+    let deflection_limit = span / defl_limit_denom;
+    let deflection_ratio = if deflection_limit.is_finite() && deflection_limit > 0.0 {
+        deflection / deflection_limit
+    } else {
+        deflection_span_ratio * defl_limit_denom
+    };
     for (name, value, has_demand) in [
         ("曲げ応力度", sigma, m_max > 0.0),
         ("曲げ検定比", bending_ratio, m_max > 0.0),
@@ -192,8 +199,14 @@ pub fn design_slab_oneway(
     }
 }
 
-/// たわみ制限の既定分母（δ/L ≤ 1/250）。
-pub const DEFLECTION_LIMIT_DENOM: f64 = 250.0;
+/// 鋼小梁のたわみ制限 L/分母を返す。両端支持は 300、片持ちは 250。
+pub fn joist_deflection_limit_denom(support: BeamSupport) -> f64 {
+    match support {
+        BeamSupport::Pinned => 300.0,
+        BeamSupport::FixedStart | BeamSupport::FixedEnd => 250.0,
+    }
+}
+
 /// スラブ設計の既定かぶり `[mm]`（圧縮縁〜鉄筋重心）。
 pub const SLAB_DEFAULT_COVER: f64 = 30.0;
 /// スラブ設計の既定 j 比（応力中心距離 / 有効せい）。
@@ -258,7 +271,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn joist_bending_ratio_uses_specified_sections_with_unchanged_deflection() {
+    fn joist_bending_ratio_uses_specified_sections_with_maximum_deflection() {
         use sepika_core::model::MemberLoadKind;
 
         let ex = sepika_load::floor::simple_beam_extremes(
@@ -279,14 +292,14 @@ mod tests {
             ex.deflection,
             500_000.0,
             120.0,
-            250.0,
+            joist_deflection_limit_denom(BeamSupport::Pinned),
         )
         .unwrap();
         // 許容曲げ60 kN·mに対し、荷重点は75 kN·m、中央は50 kN·m。
         assert_eq!(check.m_max, 50.0e6);
         assert_eq!(check.q_max, 75_000.0);
         assert!((check.bending_ratio - 5.0 / 6.0).abs() < 1e-12);
-        assert!((check.deflection_ratio - 0.284_053_350_800_278).abs() < 0.0004);
+        assert!((check.deflection_ratio - 0.340_864_020_960_334).abs() < 1e-12);
         assert!(check.ok);
     }
 
@@ -321,6 +334,31 @@ mod tests {
                     .unwrap();
             assert!((r.ratio - ratio).abs() < 1e-12);
             assert_eq!(r.ok, ok);
+        }
+    }
+
+    #[test]
+    fn joist_deflection_limits_depend_on_support() {
+        for (support, limit_mm) in [(BeamSupport::Pinned, 10.0), (BeamSupport::FixedStart, 12.0)] {
+            for (delta_mm, expected_ok) in [
+                (limit_mm - 0.001, true),
+                (limit_mm, true),
+                (limit_mm + 0.001, false),
+            ] {
+                let check = design_beam_from_forces(
+                    3000.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    delta_mm,
+                    1.0e6,
+                    160.0,
+                    joist_deflection_limit_denom(support),
+                )
+                .unwrap();
+                assert_eq!(check.deflection_ratio, delta_mm / limit_mm);
+                assert_eq!(check.ok, expected_ok);
+            }
         }
     }
 

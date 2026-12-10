@@ -532,7 +532,8 @@ pub(crate) fn accumulate_synced_self_weight(
             let element = model
                 .element(load.elem)
                 .ok_or("床板の支持部材を解決できません")?;
-            let (ri, rj) = crate::floor::simple_reactions(&load.kind, model.member_length(element));
+            let (ri, rj) =
+                crate::floor::simple_reactions(&load.kind, model.member_length(element))?;
             target[element.nodes[0].index()] += ri;
             target[element.nodes[1].index()] += rj;
         }

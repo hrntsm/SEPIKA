@@ -5053,6 +5053,7 @@ fn test_floor_design_checks_cantilever_beam() {
     let (beams, _, _) = app.floor_design_checks().unwrap();
     assert_eq!(beams.len(), 1, "片持ち小梁が1件設計される");
     let (_sid, _target, jr) = &beams[0];
+    assert_eq!(jr.deflection_ratio, jr.deflection / (jr.span / 250.0));
     let bolts = jr.bolts.as_ref().unwrap();
     assert_eq!(bolts.supported, [true, false]);
     assert!(bolts.ratios[0].is_some());

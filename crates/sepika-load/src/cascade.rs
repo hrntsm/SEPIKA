@@ -466,12 +466,16 @@ fn segments_cross(p: &Axis, q: &Axis) -> bool {
 }
 
 /// 荷重 1 件の両端反力 [N]。鉛直材は指定した負担率、その他は単純梁の釣合いを使う。
-fn reactions_of(load: &MemberLoadKind, span: f64, end_shares: Option<[f64; 2]>) -> (f64, f64) {
-    let (r_i, r_j) = simple_reactions(load, span);
-    match end_shares {
+fn reactions_of(
+    load: &MemberLoadKind,
+    span: f64,
+    end_shares: Option<[f64; 2]>,
+) -> Result<(f64, f64), &'static str> {
+    let (r_i, r_j) = simple_reactions(load, span)?;
+    Ok(match end_shares {
         Some(r) => ((r_i + r_j) * r[0], (r_i + r_j) * r[1]),
         None => (r_i, r_j),
-    }
+    })
 }
 
 /// 二次部材の自重を設計重量で扱うか物理質量相当で扱うか。
@@ -753,12 +757,21 @@ fn solve_transfer(
             continue;
         }
 
-        let mut r = [0.0_f64; 2];
-        for l in &loads {
-            let (ri, rj) = reactions_of(l, ax.len, end_shares_by_key.get(key).copied());
-            r[0] += ri;
-            r[1] += rj;
-        }
+        let end_shares = end_shares_by_key.get(key).copied();
+        let reactions = loads.iter().try_fold([0.0; 2], |[left, right], load| {
+            let (ri, rj) = reactions_of(load, ax.len, end_shares)?;
+            Ok::<_, &'static str>([left + ri, right + rj])
+        });
+        let mut r = match reactions {
+            Ok(r) => r,
+            Err(reason) => {
+                let reason = format!("二次部材 {} の反力を算定できません: {reason}", key.0);
+                issues.report(&reason)?;
+                issues.block(*key, &reason);
+                block_secondary_receivers(&mut issues, sup, [true; 2], &reason);
+                continue;
+            }
+        };
         match ax.end_support {
             [EndSupport::Free, EndSupport::Supported] => {
                 r[1] += r[0];

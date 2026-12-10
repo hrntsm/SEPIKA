@@ -34,7 +34,7 @@ fn signed_reactions_and_moments_match_independent_equilibrium() {
         let total_n = integrate(w, a, b);
         let first_nmm = integrate(|s| s * w(s), a, b);
         let kind = MemberLoadKind::Distributed { a, b, w1, w2 };
-        let (ri, rj) = simple_reactions(&kind, l);
+        let (ri, rj) = simple_reactions(&kind, l).unwrap();
         close(ri, expected_i, 1e-8); // N
         close(rj, expected_j, 1e-8);
         close(ri + rj, total_n, 1e-8);
@@ -66,10 +66,10 @@ fn signed_reactions_and_moments_match_independent_equilibrium() {
             w1: -w1,
             w2: -w2,
         };
-        let (rev_i, rev_j) = simple_reactions(&reversed, l);
+        let (rev_i, rev_j) = simple_reactions(&reversed, l).unwrap();
         close(rev_i, rj, 1e-8);
         close(rev_j, ri, 1e-8);
-        let (neg_i, neg_j) = simple_reactions(&negative, l);
+        let (neg_i, neg_j) = simple_reactions(&negative, l).unwrap();
         close(neg_i, -ri, 1e-8);
         close(neg_j, -rj, 1e-8);
         for x in [1500.0, 4500.0] {
@@ -127,7 +127,7 @@ fn signed_point_superposition_and_floor_range_adapter() {
         (7000.0, (0.0, 1000.0)),
     ] {
         assert_eq!(
-            simple_reactions(&MemberLoadKind::Point { a, p: 1000.0 }, l),
+            simple_reactions(&MemberLoadKind::Point { a, p: 1000.0 }, l).unwrap(),
             expected
         );
     }
@@ -145,7 +145,7 @@ fn signed_point_superposition_and_floor_range_adapter() {
         close(simple_beam_moment_at(&loads, l, x), 0.0, 1e-8);
     }
     assert_eq!(
-        simple_reactions(&loads[0], l).0 + simple_reactions(&loads[1], l).0,
+        simple_reactions(&loads[0], l).unwrap().0 + simple_reactions(&loads[1], l).unwrap().0,
         0.0
     );
     for (a, b) in [(1.0, 1.0), (2.0, 1.0), (0.0, 1e-10)] {
@@ -158,87 +158,33 @@ fn signed_point_superposition_and_floor_range_adapter() {
                     w2: 1.0
                 },
                 l
-            ),
+            )
+            .unwrap(),
             (0.0, 0.0)
         );
     }
     assert_eq!(
-        simple_reactions(
-            &MemberLoadKind::Distributed {
-                a: 0.0,
-                b: 2.0,
-                w1: 1.0,
-                w2: 1.0
-            },
-            1e-10
-        ),
-        (1.0, 1.0)
-    );
-    assert_eq!(
-        simple_reactions(&MemberLoadKind::Point { a: 0.0, p: 10.0 }, 0.0),
+        simple_reactions(&MemberLoadKind::Point { a: 0.0, p: 10.0 }, 0.0).unwrap(),
         (5.0, 5.0)
-    );
-    // 原区間を保持する入力adapter。支間外の数学保証を意味しない。
-    assert_eq!(
-        simple_reactions(
-            &MemberLoadKind::Distributed {
-                a: -1000.0,
-                b: 7000.0,
-                w1: 1.0,
-                w2: 1.0
-            },
-            l
-        ),
-        (4000.0, 4000.0)
     );
 }
 
 #[test]
 #[should_panic]
 fn negative_span_point_keeps_existing_floor_adapter_panic() {
-    simple_reactions(&MemberLoadKind::Point { a: 0.0, p: 1000.0 }, -1.0);
+    let _ = simple_reactions(&MemberLoadKind::Point { a: 0.0, p: 1000.0 }, -1.0);
 }
 
 #[test]
-fn out_of_span_distributions_use_original_interval_without_centroid_clamp() {
-    // 原区間受理の観測値。域外の物理的妥当性は正常域の独立受入と分ける。
-    for (a, b, w1, w2, expected_i, expected_j, tolerance_n) in [
-        (7000.0, 8000.0, 1.0, 1.0, -250.0, 1250.0, 1e-9),
-        (-2000.0, -1000.0, 1.0, 1.0, 1250.0, -250.0, 1e-9),
-        (-2000.0, 1000.0, 1.0, 1.0, 3250.0, -250.0, 1e-9),
-        (5000.0, 8000.0, 1.0, 1.0, -250.0, 3250.0, 1e-9),
-        (-1000.0, 7000.0, 1.0, 1.0, 4000.0, 4000.0, 1e-9),
-        (
-            -1000.0,
-            7000.0,
-            1.0,
-            -1.0,
-            1777.7777777777778,
-            -1777.7777777777778,
-            1e-9,
-        ),
-        (
-            -1000.0,
-            7000.0,
-            1e-13,
-            0.0,
-            2.888888888888889e-10,
-            1.111111111111111e-10,
-            1e-24,
-        ),
-        (
-            7000.0,
-            8000.0,
-            1e-13,
-            0.0,
-            -1.111111111111111e-11,
-            6.111111111111111e-11,
-            1e-24,
-        ),
-        (-2000.0, 1000.0, 1e-13, 0.0, 1.75e-10, -2.5e-11, 1e-24),
-    ] {
-        let (ri, rj) = simple_reactions(&MemberLoadKind::Distributed { a, b, w1, w2 }, 6000.0);
-        close(ri, expected_i, tolerance_n);
-        close(rj, expected_j, tolerance_n);
+fn out_of_span_distributions_have_no_calculated_reactions() {
+    for (a, b) in [(-1000.0, 5000.0), (5000.0, 7000.0), (7000.0, 8000.0)] {
+        let load = MemberLoadKind::Distributed {
+            a,
+            b,
+            w1: 1.0,
+            w2: 1.0,
+        };
+        assert!(simple_reactions(&load, 6000.0).is_err());
+        assert!(simple_beam_moment_at(&[load], 6000.0, 3000.0).is_nan());
     }
 }

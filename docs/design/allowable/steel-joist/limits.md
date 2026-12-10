@@ -2,7 +2,9 @@
 
 [鋼小梁の曲げ・たわみ検定](../05_01_鋼小梁の曲げ_たわみ検定.md)の項目一覧
 
-参考表示のせん断力はスパンを **64 等分**した点（端点を含む）の最大絶対値で、小梁本体やボルト接合の検定には用いません。たわみは曲率を **80 等分**した台形積分で求め（両端支持は両端ピンの条件、片持ちは基端固定・先端自由の条件）、スパン全体の最大絶対値を用います。ヤング係数は小梁断面に割り当てた鋼材に登録した正の有限値Eを用います。標準的な鋼材の材料プリセットは205000 N/mm²ですが、不正な値の代替値ではありません。Eは必須入力で、未設定を表す値はありません。材料未割当・参照先不明、Eが0・負・NaN・正負の無限大の場合は補完せず、対象小梁と理由を示して検定全体を停止します。
+参考表示のせん断力はスパンを **64 等分**した点（端点を含む）の最大絶対値で、小梁本体やボルト接合の検定には用いません。たわみは[スパン全体の最大絶対値](responses.md)を用います。
+
+ヤング係数は小梁断面に割り当てた鋼材に登録した正の有限値Eを用います。標準的な鋼材の材料プリセットは205000 N/mm²ですが、不正な値の代替値ではありません。Eは必須入力で、未設定を表す値はありません。材料未割当・参照先不明、Eが0・負・NaN・正負の無限大の場合は補完せず、対象小梁と理由を示して検定全体を停止します。
 
 断面二次モーメントIy [mm⁴]と曲げ剛性EI [N·mm²]も正の有限値を必要とします。有限のE・Iyで積EIが無限大や0になる場合、曲率やたわみ積分が非有限になる場合も同様に停止します。算定不能をたわみ0 mmや限界以下へ読み替えません。
 
@@ -40,7 +42,7 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_design_jp::floor::design_beam_from_forces`、`crates/sepika-design-jp/src/floor.rs`、`sepika_load::floor::{simple_beam_extremes, cantilever_extremes}`、`cascade::solve`、`crates/sepika-load/src/`。
+**実装参照**：`sepika_design_jp::floor::design_beam_from_forces`、`crates/sepika-design-jp/src/floor.rs`、`sepika_load::floor::joist_extremes`、`sepika_load::floor::response::beam_response`、`cascade::solve`、`crates/sepika-load/src/`。
 
 </div>
 

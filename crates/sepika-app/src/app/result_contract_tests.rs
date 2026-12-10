@@ -860,9 +860,12 @@ fn direct_secondary_beam_material_has_explicit_standard_young_and_no_unset_fallb
     let mut app = direct_secondary_beam_app();
     assert_eq!(app.core.model.materials[0].young, 205_000.0);
     app.run_design_check();
-    let standard_deflection = app.current_design_results().unwrap().beam_checks[0]
-        .2
-        .deflection;
+    let standard = &app.current_design_results().unwrap().beam_checks[0].2;
+    assert_eq!(
+        standard.deflection_ratio,
+        standard.deflection / (standard.span / 300.0)
+    );
+    let standard_deflection = standard.deflection;
     assert!(standard_deflection > 0.0);
     app.core.model.materials[0].young = 102_500.0;
     app.run_design_check();

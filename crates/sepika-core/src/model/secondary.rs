@@ -1106,9 +1106,9 @@ mod tests {
     }
 }
 
-/// 間柱の独立検定に用いる横支持。端番号は二次部材の端点順。
+/// 二次部材の単体梁としての曲げ支持。始端と終端は材軸順。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum PostLateralSupport {
+pub enum BeamSupport {
     #[default]
     Pinned,
     FixedStart,
@@ -1129,7 +1129,7 @@ pub struct PostLateralLoad {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PostDesignInput {
     pub member: SecondaryMemberId,
-    pub lateral_support: PostLateralSupport,
+    pub lateral_support: BeamSupport,
     /// 強軸曲げを生じる横力方向の全体X軸からの角度 `[度]`。
     pub strong_direction_deg: Option<f64>,
     /// 強軸・弱軸の軸圧縮座屈長さ `[mm]`。
@@ -1147,7 +1147,7 @@ impl Default for PostDesignInput {
     fn default() -> Self {
         Self {
             member: SecondaryMemberId(0),
-            lateral_support: PostLateralSupport::Pinned,
+            lateral_support: BeamSupport::Pinned,
             strong_direction_deg: None,
             buckling_lengths_mm: None,
             lateral_buckling_length_mm: None,

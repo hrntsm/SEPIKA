@@ -806,9 +806,10 @@ impl App {
         beam_checks: &mut Vec<crate::app::BeamCheck>,
         support_errors: &mut Vec<String>,
     ) -> Result<(), String> {
+        use sepika_core::model::BeamSupport;
         use sepika_core::model::{LoadPurpose, SecondaryMemberKind};
         use sepika_design_jp::floor as fd;
-        use sepika_load::floor::{cantilever_extremes, simple_beam_extremes};
+        use sepika_load::floor::joist_extremes;
 
         let w_of =
             |s: &sepika_core::model::Slab| self.core.model.slab_intensity(s, LoadPurpose::Beam);
@@ -902,12 +903,14 @@ impl App {
                 continue;
             };
             let z = sec.iy / (sec.depth / 2.0);
-            let ex = if sm.is_cantilever() {
-                cantilever_extremes(&entry.member_loads, span, e, sec.iy)
+            let cantilever = sm.is_cantilever();
+            let support = if cantilever {
+                BeamSupport::FixedStart
             } else {
-                simple_beam_extremes(&entry.member_loads, span, e, sec.iy)
-            }
-            .map_err(|reason| format!("小梁 {}: {reason}", sm.id.0))?;
+                BeamSupport::Pinned
+            };
+            let ex = joist_extremes(&entry.member_loads, span, e, sec.iy, support)
+                .map_err(|reason| format!("小梁 {}: {reason}", sm.id.0))?;
             if ex.w_equiv.abs() <= 1e-9
                 && ex.m_max <= 1e-9
                 && ex.deflection <= 1e-9
@@ -926,15 +929,15 @@ impl App {
                 ex.deflection,
                 z,
                 ft,
-                fd::DEFLECTION_LIMIT_DENOM,
+                fd::joist_deflection_limit_denom(support),
             )
             .map_err(|reason| format!("小梁 {}: {reason}", sm.id.0))?;
             let bolts = sepika_design_jp::floor_bolt::design_beam_bolts(
                 &sec.name,
                 self.core.model.secondary_beam_bolts.get(&sec.name),
                 entry.reactions,
-                [true, !sm.is_cantilever()],
-                sm.is_cantilever(),
+                [true, !cantilever],
+                cantilever,
             );
             if let Some(ratio) = bolts.max_ratio() {
                 r.ratio = r.ratio.max(ratio);
