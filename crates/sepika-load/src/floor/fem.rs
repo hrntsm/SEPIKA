@@ -81,10 +81,40 @@ pub(super) fn linear_load_reactions(a: f64, b: f64, w1: f64, w2: f64, span_mm: f
     [total_n - right_n, right_n]
 }
 
-/// 単純梁の位置 x [mm] の曲げ [N·mm]。支間内の有効な荷重を受け付ける。
+/// 単純梁の位置 x [mm] の曲げ [N·mm]。
+/// 点荷重の位置は支間内に制限し、分布荷重は支間外を含む原区間で評価する。
 pub fn simple_beam_moment_at(loads: &[MemberLoadKind], l: f64, x: f64) -> f64 {
-    super::response::beam_response(loads, l, 1.0, sepika_core::model::BeamSupport::Pinned)
-        .map_or(f64::NAN, |response| response.moment_at(x / l))
+    loads
+        .iter()
+        .map(|load| single_load_moment_at(load, l, x))
+        .sum()
+}
+
+fn single_load_moment_at(load: &MemberLoadKind, l: f64, x: f64) -> f64 {
+    match *load {
+        MemberLoadKind::Point { a, p } => {
+            let a = a.clamp(0.0, l);
+            if x <= a {
+                p * (l - a) / l * x
+            } else {
+                p * a / l * (l - x)
+            }
+        }
+        MemberLoadKind::Distributed { a, b, w1, w2 } => {
+            if b <= a {
+                return 0.0;
+            }
+            let (r_i, _) = simple_reactions(load, l);
+            let slope = (w2 - w1) / (b - a);
+            let intercept = w1 - slope * a;
+            let integral_at = |s: f64| {
+                slope * x * s * s / 2.0 - slope * s * s * s / 3.0 + intercept * x * s
+                    - intercept * s * s / 2.0
+            };
+            let loaded_end = x.min(b).max(a);
+            r_i * x - (integral_at(loaded_end) - integral_at(a))
+        }
+    }
 }
 
 /// [-1,1] 上の Gauss-Legendre 3点則の節点・重み。
