@@ -597,6 +597,9 @@ mod tests {
             ..column
         });
         assert_eq!(lateral(&model).ratio, Some(0.0));
+        model.elements[3].end_offsets_mm[1] = [0.0, 0.0, 25.0];
+        model.elements[4].end_offsets_mm[1] = [0.0, 0.0, 25.0];
+        assert_eq!(lateral(&model).ratio, Some(0.0));
         model.nodes[5].coord = [length_mm + 9000.0, 0.0, 0.0];
         assert!(lateral(&model).prevents_design_adoption());
 

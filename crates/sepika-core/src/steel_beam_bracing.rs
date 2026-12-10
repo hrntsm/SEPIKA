@@ -105,17 +105,15 @@ fn has_rotational_support_path(
     lateral: [f64; 3],
 ) -> bool {
     let mut visited = HashSet::<(NodeId, bool)>::new();
-    let starts_at_node = model
-        .node(start_id)
-        .is_some_and(|node| norm(sub(supported_end_mm, node.coord)) <= 1e-9);
-    let mut pending = VecDeque::from([(start_id, EndCondition::Fixed, starts_at_node)]);
+    let mut pending = VecDeque::from([(start_id, EndCondition::Fixed, false)]);
     let mut translation_supports = [None; 2];
     // 照査する梁まで経路に含めると、片持梁が自身の固定端で支持されたことになる。
     while let Some((node_id, connection, at_node)) = pending.pop_front() {
         let Some(node) = model.node(node_id) else {
             continue;
         };
-        if at_node
+        let rotation_continuous = transfers_rotation(connection);
+        if (at_node || rotation_continuous)
             && node.restraint.0 & Dof6Mask::PINNED.0 == Dof6Mask::PINNED.0
             && translation_supports_restraint(
                 &mut translation_supports,
@@ -128,7 +126,7 @@ fn has_rotational_support_path(
             return true;
         }
         let fixed = connection == EndCondition::Fixed;
-        if !transfers_rotation(connection) || !visited.insert((node_id, fixed)) {
+        if !rotation_continuous || !visited.insert((node_id, fixed)) {
             continue;
         }
         if fixed
