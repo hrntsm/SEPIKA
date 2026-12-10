@@ -260,7 +260,7 @@ fn test_simple_reactions_and_moment_point_load() {
     let load = MemberLoadKind::Point { a, p };
     // 反力 R_i=P·b/L, R_j=P·a/L
     let b = l - a;
-    let (r_i, r_j) = simple_reactions(&load, l);
+    let (r_i, r_j) = simple_reactions(&load, l).unwrap();
     assert!((r_i - p * b / l).abs() / (p * b / l) < 1e-9);
     assert!((r_j - p * a / l).abs() / (p * a / l) < 1e-9);
     assert!((r_i + r_j - p).abs() < 1e-6, "反力の和は総荷重に一致する");

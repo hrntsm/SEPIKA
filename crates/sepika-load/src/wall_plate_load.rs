@@ -620,7 +620,7 @@ fn accumulate_wall_and_secondary_with_basis(
                 w1: w,
                 w2: w,
             };
-            let (ri, rj) = crate::floor::simple_reactions(&load, len);
+            let (ri, rj) = crate::floor::simple_reactions(&load, len)?;
             node_weight[element.nodes[0].index()] += ri;
             node_weight[element.nodes[1].index()] += rj;
         }
@@ -639,7 +639,7 @@ fn accumulate_wall_and_secondary_with_basis(
         let (ri, rj) = crate::floor::simple_reactions(
             &MemberLoadKind::Point { a: x, p },
             model.member_length(elem),
-        );
+        )?;
         node_weight[elem.nodes[0].index()] += ri;
         node_weight[elem.nodes[1].index()] += rj;
     }

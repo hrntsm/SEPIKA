@@ -170,6 +170,18 @@ impl BeamResponse {
         &self.intervals[i.min(self.intervals.len() - 1)]
     }
 
+    /// t は全長で正規化した位置。曲げモーメント [N·mm] を返す。
+    pub(super) fn moment_at(&self, t: f64) -> f64 {
+        if t == 0.0 {
+            return self.support_moments[0];
+        }
+        if t == 1.0 {
+            return self.support_moments[1];
+        }
+        let i = self.interval_from(t);
+        i.moment.value(i.position(t))
+    }
+
     /// 始端内側、中央始端側、中央終端側、終端内側の順。
     pub fn design_sections(&self) -> [SectionForces; 4] {
         let center_left = self.section_forces(0.5, false);

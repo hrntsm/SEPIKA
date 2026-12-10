@@ -50,22 +50,24 @@ pub(crate) fn fem_trapezoid(w0: f64, a: f64, b: f64, l: f64) -> Cmq {
 }
 
 /// 単純梁の符号付き反力 `[N]` を (i端, j端) の順で返す。位置・支間は `[mm]`。
-/// 点位置は支間内へ制限し、分布は原区間を用いる。区間長≤1e−9は0。
-/// 反力比は制限しない。正常域外の物理的妥当性は保証しない。
+/// 点位置は支間内へ制限する。分布荷重の区間が支間外ならエラー、区間長≤1e−9なら反力0。
 /// 支間は非負を前提とし、1e−9以下なら合力を半分ずつ返す。負支間の点荷重はpanicする。
-pub fn simple_reactions(load: &MemberLoadKind, l: f64) -> (f64, f64) {
+pub fn simple_reactions(load: &MemberLoadKind, l: f64) -> Result<(f64, f64), &'static str> {
     match *load {
         MemberLoadKind::Point { a, p } => {
             let a = a.clamp(0.0, l);
             let r_j = if l > 1e-9 { p * (a / l) } else { p / 2.0 };
-            (p - r_j, r_j)
+            Ok((p - r_j, r_j))
         }
         MemberLoadKind::Distributed { a, b, w1, w2 } => {
+            if !l.is_finite() || !(0.0..=l).contains(&a) || !(0.0..=l).contains(&b) {
+                return Err("分布荷重の区間が支間外または非有限です");
+            }
             if b - a <= 1e-9 {
-                return (0.0, 0.0);
+                return Ok((0.0, 0.0));
             }
             let [r_i, r_j] = linear_load_reactions(a, b, w1, w2, l);
-            (r_i, r_j)
+            Ok((r_i, r_j))
         }
     }
 }
@@ -81,40 +83,11 @@ pub(super) fn linear_load_reactions(a: f64, b: f64, w1: f64, w2: f64, span_mm: f
     [total_n - right_n, right_n]
 }
 
-/// 単純梁の位置 x [mm] の曲げ [N·mm]。
-/// 点荷重の位置は支間内に制限し、分布荷重は支間外を含む原区間で評価する。
+/// 単純梁の位置 x [mm] の曲げ [N·mm]。荷重位置・評価位置は支間内。
+/// 梁応答を構成できない荷重・支間では NaN を返す。
 pub fn simple_beam_moment_at(loads: &[MemberLoadKind], l: f64, x: f64) -> f64 {
-    loads
-        .iter()
-        .map(|load| single_load_moment_at(load, l, x))
-        .sum()
-}
-
-fn single_load_moment_at(load: &MemberLoadKind, l: f64, x: f64) -> f64 {
-    match *load {
-        MemberLoadKind::Point { a, p } => {
-            let a = a.clamp(0.0, l);
-            if x <= a {
-                p * (l - a) / l * x
-            } else {
-                p * a / l * (l - x)
-            }
-        }
-        MemberLoadKind::Distributed { a, b, w1, w2 } => {
-            if b <= a {
-                return 0.0;
-            }
-            let (r_i, _) = simple_reactions(load, l);
-            let slope = (w2 - w1) / (b - a);
-            let intercept = w1 - slope * a;
-            let integral_at = |s: f64| {
-                slope * x * s * s / 2.0 - slope * s * s * s / 3.0 + intercept * x * s
-                    - intercept * s * s / 2.0
-            };
-            let loaded_end = x.min(b).max(a);
-            r_i * x - (integral_at(loaded_end) - integral_at(a))
-        }
-    }
+    super::response::beam_response(loads, l, 1.0, sepika_core::model::BeamSupport::Pinned)
+        .map_or(f64::NAN, |response| response.moment_at(x / l))
 }
 
 /// [-1,1] 上の Gauss-Legendre 3点則の節点・重み。
