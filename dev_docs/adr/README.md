@@ -290,6 +290,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0225](0225-steel-compression-formula-selection.md) | accepted | 鋼材の許容圧縮応力度は学会規準式を既定とし告示式も選べる |
 | [0226](0226-standard-steel-shear-modulus.md) | accepted | 標準鋼材は学会規準表のせん断弾性係数を使う |
 | [0227](0227-rc-allowable-bond-table-scope.md) | accepted | RC規準表6.3の付着照査は普通コンクリートの実際の設計基準強度を用いる |
+| [0228](0228-steel-concentrated-spring-plastic-moment.md) | accepted | 鋼材端集中ばねの曲げ降伏には軸力を考慮した全塑性モーメントを使う |
 
 ## 規約
 
