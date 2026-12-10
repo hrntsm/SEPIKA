@@ -1,5 +1,5 @@
 use super::*;
-use sepika_core::model::PostLateralSupport;
+use sepika_core::model::BeamSupport;
 #[cfg(feature = "gui")]
 use sepika_core::model::SecondaryMemberKind;
 mod fixture {
@@ -182,7 +182,7 @@ fn calculate_post_with_deflection_ratio_overflow(app: &mut App) {
     model.combinations[0].name = "たわみ限界超過の組合せ".into();
     model.materials[0].young = 205_000.0;
     let input = &mut model.post_design_inputs[0];
-    input.lateral_support = PostLateralSupport::Pinned;
+    input.lateral_support = BeamSupport::Pinned;
     input.deflection_limit_denom = Some(f64::MAX);
     input.lateral_loads[0].direction = [1.0, 0.0];
     input.lateral_loads[0].load = sepika_core::model::MemberLoadKind::Distributed {
@@ -230,7 +230,7 @@ fn post_inputs_results_roundtrip_and_design_edit_invalidates() {
         app.current_design_results().unwrap().beam_checks
     );
     let mut changed = loaded.core.model.post_design_inputs[0].clone();
-    changed.lateral_support = PostLateralSupport::FixedStart;
+    changed.lateral_support = BeamSupport::FixedStart;
     assert!(loaded.core.scoped.undo.run(
         &mut loaded.core.model,
         Box::new(sepika_edit::SetPostDesignInput {
@@ -276,12 +276,15 @@ fn post_inputs_results_roundtrip_and_design_edit_invalidates() {
     );
     assert!(combination.support_moments.is_none());
     let displacement = combination.displacement.as_ref().unwrap();
-    assert_eq!(displacement.axes_mm, [None, Some(0.0)]);
-    assert!(displacement.resultant_mm.is_none());
+    let ei = loaded.core.model.materials[0].young * loaded.core.model.sections[0].iy;
+    let expected_mm = 1e306 * (3000.0_f64.powi(3) / (3.0 * ei));
+    assert!((displacement.axes_mm[0].unwrap() / expected_mm - 1.0).abs() < 1e-12);
+    assert_eq!(displacement.axes_mm[1], Some(0.0));
+    assert!((displacement.resultant_mm.unwrap() / expected_mm - 1.0).abs() < 1e-12);
 
     loaded.core.model.materials[0].young = 2.05e-303;
     let input = &mut loaded.core.model.post_design_inputs[0];
-    input.lateral_support = PostLateralSupport::Pinned;
+    input.lateral_support = BeamSupport::Pinned;
     input.lateral_loads[0].load = normal_load;
     input.lateral_loads[0].direction = [0.01, 0.9999_f64.sqrt()];
     loaded.core.scoped.staleness.mark_edited();
@@ -390,7 +393,7 @@ fn production_post_input_and_design_button_pointer_events() {
     click(&ctx, &mut app, true, pos(&out, "始端固定・終端自由"));
     assert_eq!(
         app.core.model.post_design_inputs[0].lateral_support,
-        PostLateralSupport::FixedStart
+        BeamSupport::FixedStart
     );
     assert!(app.current_design_results().is_none());
     draw(&ctx, &mut app, false, vec![]);
@@ -488,7 +491,7 @@ fn production_post_input_and_design_button_pointer_events() {
     model.combinations[0].name = "弱軸方向の変位を算定できない組合せ".into();
     model.materials[0].young = 2.05e-303;
     let input = &mut model.post_design_inputs[0];
-    input.lateral_support = PostLateralSupport::Pinned;
+    input.lateral_support = BeamSupport::Pinned;
     input.lateral_loads[0].load = normal_load;
     input.lateral_loads[0].direction = [0.01, 0.9999_f64.sqrt()];
     app.core.scoped.staleness.mark_edited();

@@ -701,9 +701,7 @@ fn optional_number(ui: &mut egui::Ui, label: &str, value: &mut Option<f64>, init
 }
 
 fn post_design_inputs(app: &mut App, ui: &mut egui::Ui, members: &[SecondaryMember]) {
-    use sepika_core::model::{
-        MemberLoadKind, PostDesignInput, PostLateralLoad, PostLateralSupport,
-    };
+    use sepika_core::model::{BeamSupport, MemberLoadKind, PostDesignInput, PostLateralLoad};
     ui.label("間柱の独立検定条件（局部横荷重は主架構へ自動転送しません。端部反力を別途主架構へ考慮してください）");
     for sm in members {
         let mut input = app
@@ -728,17 +726,17 @@ fn post_design_inputs(app: &mut App, ui: &mut egui::Ui, members: &[SecondaryMemb
                     ui.label("横支持");
                     ui.selectable_value(
                         &mut input.lateral_support,
-                        PostLateralSupport::Pinned,
+                        BeamSupport::Pinned,
                         "両端ピン",
                     );
                     ui.selectable_value(
                         &mut input.lateral_support,
-                        PostLateralSupport::FixedStart,
+                        BeamSupport::FixedStart,
                         "始端固定・終端自由",
                     );
                     ui.selectable_value(
                         &mut input.lateral_support,
-                        PostLateralSupport::FixedEnd,
+                        BeamSupport::FixedEnd,
                         "始端自由・終端固定",
                     );
                 });

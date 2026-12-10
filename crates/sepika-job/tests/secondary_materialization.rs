@@ -145,7 +145,9 @@ fn multistage_secondary_display_offsets_leave_transfer_weight_and_design_unchang
                     demand.deflection,
                     section.iy / (section.depth / 2.0),
                     ft,
-                    sepika_design_jp::floor::DEFLECTION_LIMIT_DENOM,
+                    sepika_design_jp::floor::joist_deflection_limit_denom(
+                        sepika_core::model::BeamSupport::Pinned,
+                    ),
                 )
                 .unwrap();
                 Some((sm.id, result))

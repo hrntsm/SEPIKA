@@ -3,7 +3,7 @@
 use crate::{CheckKind, CheckOutcome, DesignCtx, LoadTerm, MemberForcesAt, MemberKind};
 use sepika_core::load_combo::effective_combination_terms;
 use sepika_core::model::{
-    LoadCaseKind, LoadPurpose, MemberLoadKind, Model, PostLateralSupport, SecondaryMember,
+    BeamSupport, LoadCaseKind, LoadPurpose, MemberLoadKind, Model, SecondaryMember,
 };
 use sepika_load::floor::response::{beam_response, BeamResponse, Polynomial};
 
@@ -54,7 +54,7 @@ pub struct PostCombinationResult {
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PostDesignResult {
-    pub support: PostLateralSupport,
+    pub support: BeamSupport,
     pub combinations: Vec<PostCombinationResult>,
     pub reasons: Vec<String>,
 }
@@ -98,58 +98,20 @@ fn scaled(load: &MemberLoadKind, s: f64) -> MemberLoadKind {
         },
     }
 }
-fn interval(response: &BeamResponse, t: f64) -> &sepika_load::floor::response::ResponseInterval {
-    response
-        .intervals
-        .iter()
-        .find(|i| t >= i.range[0] - 1e-12 && t <= i.range[1] + 1e-12)
-        .expect("応答区間")
-}
-fn squared_norm(first: &Polynomial, second: &Polynomial, second_weight: f64) -> Polynomial {
+fn squared_norm(first: &Polynomial, second: &Polynomial) -> Polynomial {
     let scale = first
         .0
         .iter()
         .chain(&second.0)
         .map(|v| v.abs())
-        .fold(1.0, f64::max);
+        .fold(0.0, f64::max);
+    if scale == 0.0 {
+        return Polynomial::constant(0.0);
+    }
     // 極値位置だけを求めるため、二乗があふれない共通尺度を使える。
-    let first = first.scale(1.0 / scale);
-    let second = second.scale(1.0 / scale);
-    first
-        .multiply(&first)
-        .add(&second.multiply(&second).scale(second_weight))
-}
-
-fn finite_roots(p: &Polynomial, a: f64, b: f64) -> Result<Vec<f64>, String> {
-    if p.0.iter().all(|v| v.is_finite()) {
-        Ok(p.roots(a, b))
-    } else {
-        Err("応答・検定の評価位置を有限値で算定できません".into())
-    }
-}
-
-fn candidates(polys: &[Polynomial], a: f64, b: f64) -> Result<Vec<f64>, String> {
-    let mut result = vec![a, b];
-    for p in polys {
-        result.extend(finite_roots(p, a, b)?);
-    }
-    result.sort_by(f64::total_cmp);
-    result.dedup_by(|x, y| (*x - *y).abs() < 1e-10);
-    Ok(result)
-}
-
-fn axis_displacement(response: &BeamResponse) -> Result<f64, String> {
-    let mut max_mm = 0.0_f64;
-    for i in &response.intervals {
-        for t in candidates(&[i.displacement.derivative()], i.range[0], i.range[1])? {
-            let delta = i.displacement.value(t).abs();
-            if !delta.is_finite() {
-                return Err("方向別変位を有限値で算定できません".into());
-            }
-            max_mm = max_mm.max(delta);
-        }
-    }
-    Ok(max_mm)
+    let first = Polynomial(first.0.iter().map(|v| v / scale).collect());
+    let second = Polynomial(second.0.iter().map(|v| v / scale).collect());
+    first.multiply(&first).add(&second.multiply(&second))
 }
 
 fn resultant_displacement(y: &BeamResponse, z: &BeamResponse) -> Result<f64, String> {
@@ -158,14 +120,17 @@ fn resultant_displacement(y: &BeamResponse, z: &BeamResponse) -> Result<f64, Str
         knots.extend(response.intervals.iter().flat_map(|i| i.range));
     }
     knots.sort_by(f64::total_cmp);
-    knots.dedup_by(|a, b| (*a - *b).abs() < 1e-10);
+    knots.dedup();
     let mut resultant_mm = 0.0_f64;
     for w in knots.windows(2) {
-        let t = (w[0] + w[1]) / 2.0;
-        let dy = &interval(y, t).displacement;
-        let dz = &interval(z, t).displacement;
-        let squared = squared_norm(dy, dz, 1.0);
-        for t in candidates(&[squared.derivative()], w[0], w[1])? {
+        let range = [w[0], w[1]];
+        let dy = y.interval_from(w[0]).displacement_on(range);
+        let dz = z.interval_from(w[0]).displacement_on(range);
+        let squared = squared_norm(&dy, &dz);
+        for t in squared
+            .extrema_positions(0.0, 1.0)
+            .ok_or("応答・検定の評価位置を有限値で算定できません")?
+        {
             let delta = dy.value(t).hypot(dz.value(t));
             if !delta.is_finite() {
                 return Err("同位置合成変位を有限値で算定できません".into());
@@ -202,7 +167,7 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
     if sm.is_detached() {
         result.reasons.push("支持先が未解決です".into());
     }
-    if sm.is_cantilever() && input.lateral_support != PostLateralSupport::FixedStart {
+    if sm.is_cantilever() && input.lateral_support != BeamSupport::FixedStart {
         result
             .reasons
             .push("片持ち配置の横支持は、支持アンカーがある始端固定のみ設定できます".into());
@@ -441,7 +406,7 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
                                 return (None, None);
                             }
                         };
-                        let delta = match axis_displacement(&response) {
+                        let delta = match response.maximum_abs_displacement_mm() {
                             Ok(delta) => Some(delta),
                             Err(reason) => {
                                 c.reasons.push(format!(
@@ -527,7 +492,7 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
             let Some(gravity_reactions) = c.gravity_reactions else {
                 return Ok(());
             };
-            let g = beam_response(&gravity, l, 1.0, PostLateralSupport::Pinned)
+            let g = beam_response(&gravity, l, 1.0, BeamSupport::Pinned)
                 .map_err(|e| format!("鉛直荷重応答: {e}"))?;
             let ctx = DesignCtx {
                 kind: MemberKind::Column,
@@ -566,10 +531,10 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
                 Err("断面形式・座屈条件が未確定です".into())
             };
             for ((gi, yi), zi) in g
-                .design_sections
+                .design_sections()
                 .into_iter()
-                .zip(y.design_sections)
-                .zip(z.design_sections)
+                .zip(y.design_sections())
+                .zip(z.design_sections())
             {
                 let t = gi.t;
                 let forces = PostSectionForces {
@@ -930,7 +895,7 @@ mod tests {
         m.combinations[0].name = "固定端曲げの組合せ".into();
         m.combinations[0].terms = vec![(dead, 1.0)];
         let input = &mut m.post_design_inputs[0];
-        input.lateral_support = PostLateralSupport::FixedStart;
+        input.lateral_support = BeamSupport::FixedStart;
         input.lateral_loads[0].load = MemberLoadKind::Point {
             a: 3000.0,
             p: 1e306,
@@ -1163,7 +1128,7 @@ mod tests {
                     .resultant_mm
                     .unwrap()
         );
-        m.post_design_inputs[0].lateral_support = PostLateralSupport::FixedStart;
+        m.post_design_inputs[0].lateral_support = BeamSupport::FixedStart;
         let cant = run(&m);
         assert!((cant.combinations[0].support_moments.unwrap()[0][1].abs() - 9e6).abs() < 1e-6);
         m.post_design_inputs[0].deflection_limit_denom = None;
@@ -1261,6 +1226,68 @@ mod tests {
     }
 
     #[test]
+    fn resultant_displacement_combines_axes_with_different_load_boundaries() {
+        let l = 4000.0_f64;
+        let ei = 2.0e12;
+        let y = beam_response(
+            &[MemberLoadKind::Distributed {
+                a: 0.0,
+                b: l,
+                w1: 2.0,
+                w2: 2.0,
+            }],
+            l,
+            ei,
+            BeamSupport::Pinned,
+        )
+        .unwrap();
+        let z = beam_response(
+            &[
+                MemberLoadKind::Point {
+                    a: l / 4.0,
+                    p: 3000.0,
+                },
+                MemberLoadKind::Point {
+                    a: 3.0 * l / 4.0,
+                    p: 3000.0,
+                },
+            ],
+            l,
+            ei,
+            BeamSupport::Pinned,
+        )
+        .unwrap();
+        // 対称な両荷重の最大たわみは中央。同位置の閉形式から合成値を得る。
+        let uniform_mm = 5.0 * 2.0 * l.powi(4) / (384.0 * ei);
+        let point_pair_mm = 11.0 * 3000.0 * l.powi(3) / (384.0 * ei);
+        let expected = uniform_mm.hypot(point_pair_mm);
+        assert!((resultant_displacement(&y, &z).unwrap() - expected).abs() < 1e-10);
+    }
+
+    #[test]
+    fn tiny_uniaxial_load_keeps_nonzero_resultant_displacement() {
+        let mut model = fixture::steel_post_model();
+        let input = &mut model.post_design_inputs[0];
+        let load_case = input.lateral_loads[0].case;
+        input.lateral_loads[0].load = MemberLoadKind::Distributed {
+            a: 0.0,
+            b: 3000.0,
+            w1: 1e-180,
+            w2: 1e-180,
+        };
+        model.combinations[0].terms = vec![(load_case, 1.0)];
+
+        let result = run(&model);
+        let displacement = result.combinations[0].displacement.as_ref().unwrap();
+        let expected_mm = 2.231_043_424_126_302e-181;
+        let strong_mm = displacement.axes_mm[0].unwrap();
+        let resultant_mm = displacement.resultant_mm.unwrap();
+        assert!((strong_mm / expected_mm - 1.0).abs() < 1e-12);
+        assert_eq!(displacement.axes_mm[1], Some(0.0));
+        assert!((resultant_mm / expected_mm - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
     fn deflection_ratio_overflow_preserves_confirmed_limit_exceedance() {
         let mut m = fixture::steel_post_model();
         let input = &mut m.post_design_inputs[0];
@@ -1300,7 +1327,7 @@ mod tests {
         m.materials[0].young = 1e-190;
         let input = &mut m.post_design_inputs[0];
         let dead = input.lateral_loads[0].case;
-        input.lateral_support = PostLateralSupport::FixedStart;
+        input.lateral_support = BeamSupport::FixedStart;
         input.lateral_loads[0].load = MemberLoadKind::Point { a: 0.001, p: 1e134 };
         input.deflection_limit_denom = Some(250.0);
         m.combinations[0].terms = vec![(dead, 1.0)];

@@ -9,11 +9,11 @@ use std::collections::{HashMap, HashSet};
 
 use sepika_core::geom::MEMBER_AXIS_TOL_MM;
 use sepika_core::ids::{NodeId, SecondaryMemberId, SlabId};
-use sepika_core::model::{ElementKind, MemberLoadKind, Model, Slab, SupportMemberId};
+use sepika_core::model::{BeamSupport, ElementKind, MemberLoadKind, Model, Slab, SupportMemberId};
 use sepika_core::units::GRAVITY_MM_S2;
 
-use super::fem::{simple_beam_moment_at, simple_reactions};
 use super::geometry::dist3;
+use super::response::beam_response;
 use super::types::{BeamLoad, LoadShape, LoadTarget};
 use super::{
     distribute_slab_geometry, resolve_edges_to_span, FloorDistributionError,
@@ -123,53 +123,8 @@ pub fn flip_member_loads(loads: &[MemberLoadKind], len: f64) -> Vec<MemberLoadKi
         .collect()
 }
 
-fn member_load_total(load: &MemberLoadKind) -> f64 {
-    match *load {
-        MemberLoadKind::Point { p, .. } => p,
-        MemberLoadKind::Distributed { a, b, w1, w2 } => {
-            if b <= a {
-                0.0
-            } else {
-                (w1 + w2) / 2.0 * (b - a)
-            }
-        }
-    }
-}
-
-fn load_intensity_up_to(load: &MemberLoadKind, x: f64) -> f64 {
-    match *load {
-        MemberLoadKind::Point { a, p } => {
-            if x >= a {
-                p
-            } else {
-                0.0
-            }
-        }
-        MemberLoadKind::Distributed { a, b, w1, w2 } => {
-            if b <= a || x <= a {
-                return 0.0;
-            }
-            let x_eff = x.min(b);
-            let m = (w2 - w1) / (b - a);
-            let c = w1 - m * a;
-            let integral_linear = |s0: f64, s1: f64| {
-                let f = |s: f64| m * s * s / 2.0 + c * s;
-                f(s1) - f(s0)
-            };
-            integral_linear(a, x_eff)
-        }
-    }
-}
-
-fn simple_beam_shear_at(loads: &[MemberLoadKind], x: f64, r_i: f64) -> f64 {
-    let loaded: f64 = loads.iter().map(|l| load_intensity_up_to(l, x)).sum();
-    r_i - loaded
-}
-
-/// 曲げ・せん断の最大値を探す分割数（スパンをこの数で等分。端点を含む）。
+/// 参考せん断力の評価点を定める分割数。スパンの端点を含む。
 pub const JOIST_FORCE_SAMPLE_DIVISIONS: usize = 64;
-/// たわみ積分・最大値探索の分割数。
-pub const JOIST_DEFLECTION_SAMPLE_DIVISIONS: usize = 80;
 
 fn beam_flexural_rigidity(young: f64, inertia: f64) -> Result<f64, &'static str> {
     if !young.is_finite() || young <= 0.0 {
@@ -185,47 +140,6 @@ fn beam_flexural_rigidity(young: f64, inertia: f64) -> Result<f64, &'static str>
     Ok(ei)
 }
 
-/// 単純梁（両端ピン）の最大たわみ [mm]。
-fn simple_beam_max_deflection(
-    loads: &[MemberLoadKind],
-    span: f64,
-    young: f64,
-    inertia: f64,
-) -> Result<f64, &'static str> {
-    let ei = beam_flexural_rigidity(young, inertia)?;
-    if span <= 1e-9 || loads.is_empty() {
-        return Ok(0.0);
-    }
-    const N: usize = JOIST_DEFLECTION_SAMPLE_DIVISIONS;
-    let h = span / N as f64;
-    let kappa: Vec<f64> = (0..=N)
-        .map(|i| simple_beam_moment_at(loads, span, i as f64 * h) / ei)
-        .collect();
-    if kappa.iter().any(|v| !v.is_finite()) {
-        return Err("曲率を有限値として算定できません");
-    }
-    let mut integral_kappa_l = 0.0;
-    for j in 0..N {
-        integral_kappa_l += (kappa[j] + kappa[j + 1]) / 2.0 * (span - (j as f64 + 0.5) * h) * h;
-    }
-    let mut max_d = 0.0_f64;
-    for i in 0..=N {
-        let x = i as f64 * h;
-        let mut area = 0.0;
-        for j in 0..i {
-            let s_mid = (j as f64 + 0.5) * h;
-            let kap = (kappa[j] + kappa[j + 1]) / 2.0;
-            area += kap * (x - s_mid) * h;
-        }
-        let d = area - x / span * integral_kappa_l;
-        if !d.is_finite() {
-            return Err("たわみ積分を有限値として算定できません");
-        }
-        max_d = max_d.max(d.abs());
-    }
-    Ok(max_d)
-}
-
 /// 梁の設計部材力（重ね合わせ）。支持条件（両端支持／片持ち）は算定側が選ぶ。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BeamExtremes {
@@ -239,188 +153,65 @@ pub struct BeamExtremes {
     pub w_equiv: f64,
 }
 
-fn max_design_moment(span_mm: f64, moment_at: impl Fn(f64) -> f64) -> Result<f64, &'static str> {
-    [0.0, span_mm * 0.5, span_mm]
-        .into_iter()
-        .map(moment_at)
-        .try_fold(0.0_f64, |max, m| {
-            if m.is_finite() {
-                Ok(max.max(m.abs()))
-            } else {
-                Err("指定断面の曲げモーメントは有限値が必要です")
-            }
-        })
+/// 指定した支持条件で、小梁の指定断面曲げ、参考せん断力、最大たわみを返す。
+/// E [N/mm²]・Iy [mm⁴]・EI は正の有限値が必要。
+pub fn joist_extremes(
+    loads: &[MemberLoadKind],
+    span: f64,
+    young: f64,
+    inertia: f64,
+    support: BeamSupport,
+) -> Result<BeamExtremes, &'static str> {
+    let ei = beam_flexural_rigidity(young, inertia)?;
+    if !span.is_finite() {
+        return Err("スパンが有限値ではありません");
+    }
+    if span <= 1e-9 || loads.is_empty() {
+        return Ok(BeamExtremes {
+            m_max: 0.0,
+            q_max: 0.0,
+            deflection: 0.0,
+            w_equiv: 0.0,
+        });
+    }
+    let response = beam_response(loads, span, ei, support)?;
+    let moments = response.design_sections().map(|s| s.moment.abs());
+    if !moments.iter().all(|m| m.is_finite()) {
+        return Err("指定断面の曲げモーメントは有限値が必要です");
+    }
+    const N: usize = JOIST_FORCE_SAMPLE_DIVISIONS;
+    let q_max = (0..=N)
+        .map(|i| response.shear_after(i as f64 / N as f64).abs())
+        .fold(0.0, f64::max);
+    let total_n: f64 = response.reactions.into_iter().sum();
+    Ok(BeamExtremes {
+        m_max: moments.into_iter().fold(0.0, f64::max),
+        q_max,
+        deflection: response.maximum_abs_displacement_mm()?,
+        w_equiv: total_n / span,
+    })
 }
 
-/// `loads` を単純梁として重ね合わせ、両端・中央の曲げの最大絶対値と、全スパンのせん断・たわみの評価値を返す。
-/// E [N/mm²]・Iy `[mm⁴]`・EIが正の有限値でない場合、たわみ算定が非有限になる場合はエラー。
+/// 両端支持の小梁の指定断面曲げ、参考せん断力、最大たわみを返す。
+/// E [N/mm²]・Iy [mm⁴]・EI は正の有限値が必要。
 pub fn simple_beam_extremes(
     loads: &[MemberLoadKind],
     span: f64,
     young: f64,
     inertia: f64,
 ) -> Result<BeamExtremes, &'static str> {
-    beam_flexural_rigidity(young, inertia)?;
-    if !span.is_finite() {
-        return Err("スパンが有限値ではありません");
-    }
-    if span <= 1e-9 || loads.is_empty() {
-        return Ok(BeamExtremes {
-            m_max: 0.0,
-            q_max: 0.0,
-            deflection: 0.0,
-            w_equiv: 0.0,
-        });
-    }
-    const N: usize = JOIST_FORCE_SAMPLE_DIVISIONS;
-    let r_i: f64 = loads.iter().map(|l| simple_reactions(l, span).0).sum();
-    let m_max = max_design_moment(span, |x| simple_beam_moment_at(loads, span, x))?;
-    let mut q_max = 0.0_f64;
-    for i in 0..=N {
-        let x = span * i as f64 / N as f64;
-        q_max = q_max.max(simple_beam_shear_at(loads, x, r_i).abs());
-    }
-    let total: f64 = loads.iter().map(member_load_total).sum();
-    Ok(BeamExtremes {
-        m_max,
-        q_max,
-        deflection: simple_beam_max_deflection(loads, span, young, inertia)?,
-        w_equiv: total / span,
-    })
+    joist_extremes(loads, span, young, inertia, BeamSupport::Pinned)
 }
 
-/// `MemberLoadKind` 1件のみが作用する片持ち梁（基端 i、先端 j 自由）の、
-/// 基端から `x` [mm] の曲げモーメント。
-fn single_load_cantilever_moment_at(load: &MemberLoadKind, l: f64, x: f64) -> f64 {
-    match *load {
-        MemberLoadKind::Point { a, p } => {
-            let a = a.clamp(0.0, l);
-            if x < a {
-                -p * (a - x)
-            } else {
-                0.0
-            }
-        }
-        MemberLoadKind::Distributed { a, b, w1, w2 } => {
-            if b <= a {
-                return 0.0;
-            }
-            let s1 = x.clamp(a, b);
-            if b <= s1 {
-                return 0.0;
-            }
-            let m = (w2 - w1) / (b - a);
-            let c = w1 - m * a;
-            let f = |s: f64| m * s.powi(3) / 3.0 + (c - m * x) * s * s / 2.0 - c * x * s;
-            -(f(b) - f(s1))
-        }
-    }
-}
-
-/// `loads` 列の片持ち梁（基端 i、先端 j 自由）の曲げモーメントを、基端から `x` [mm] で評価する。
-fn cantilever_moment_at(loads: &[MemberLoadKind], l: f64, x: f64) -> f64 {
-    loads
-        .iter()
-        .map(|load| single_load_cantilever_moment_at(load, l, x))
-        .sum()
-}
-
-/// `loads` 列のうち基端から `x` [mm] より先にある荷重の合計 [N]（片持ち梁のせん断力）。
-fn cantilever_shear_at(loads: &[MemberLoadKind], x: f64) -> f64 {
-    loads
-        .iter()
-        .map(|load| match *load {
-            MemberLoadKind::Point { a, p } => {
-                if a > x {
-                    p
-                } else {
-                    0.0
-                }
-            }
-            MemberLoadKind::Distributed { a, b, w1, w2 } => {
-                if b <= a {
-                    return 0.0;
-                }
-                let s1 = x.clamp(a, b);
-                if b <= s1 {
-                    return 0.0;
-                }
-                let w_s1 = w1 + (w2 - w1) * (s1 - a) / (b - a);
-                (w_s1 + w2) / 2.0 * (b - s1)
-            }
-        })
-        .sum()
-}
-
-/// 片持ち梁（基端固定・先端自由）の最大たわみ [mm]。
-fn cantilever_max_deflection(
-    loads: &[MemberLoadKind],
-    span: f64,
-    young: f64,
-    inertia: f64,
-) -> Result<f64, &'static str> {
-    let ei = beam_flexural_rigidity(young, inertia)?;
-    if span <= 1e-9 || loads.is_empty() {
-        return Ok(0.0);
-    }
-    const N: usize = JOIST_DEFLECTION_SAMPLE_DIVISIONS;
-    let h = span / N as f64;
-    let kappa: Vec<f64> = (0..=N)
-        .map(|i| cantilever_moment_at(loads, span, i as f64 * h) / ei)
-        .collect();
-    if kappa.iter().any(|v| !v.is_finite()) {
-        return Err("曲率を有限値として算定できません");
-    }
-    let mut slope = vec![0.0_f64; N + 1];
-    for j in 0..N {
-        slope[j + 1] = slope[j] + (kappa[j] + kappa[j + 1]) / 2.0 * h;
-    }
-    let mut max_d = 0.0_f64;
-    let mut v = 0.0_f64;
-    for j in 0..N {
-        v += (slope[j] + slope[j + 1]) / 2.0 * h;
-        if !v.is_finite() {
-            return Err("たわみ積分を有限値として算定できません");
-        }
-        max_d = max_d.max(v.abs());
-    }
-    Ok(max_d)
-}
-
-/// `loads` を片持ち梁（基端固定・先端自由）として重ね合わせ、両端・中央の曲げの最大絶対値と、全スパンのせん断・たわみの評価値を返す。
-/// E [N/mm²]・Iy `[mm⁴]`・EIが正の有限値でない場合、たわみ算定が非有限になる場合はエラー。
+/// 始端固定・終端自由の小梁の指定断面曲げ、参考せん断力、最大たわみを返す。
+/// E [N/mm²]・Iy [mm⁴]・EI は正の有限値が必要。
 pub fn cantilever_extremes(
     loads: &[MemberLoadKind],
     span: f64,
     young: f64,
     inertia: f64,
 ) -> Result<BeamExtremes, &'static str> {
-    beam_flexural_rigidity(young, inertia)?;
-    if !span.is_finite() {
-        return Err("スパンが有限値ではありません");
-    }
-    if span <= 1e-9 || loads.is_empty() {
-        return Ok(BeamExtremes {
-            m_max: 0.0,
-            q_max: 0.0,
-            deflection: 0.0,
-            w_equiv: 0.0,
-        });
-    }
-    const N: usize = JOIST_FORCE_SAMPLE_DIVISIONS;
-    let m_max = max_design_moment(span, |x| cantilever_moment_at(loads, span, x))?;
-    let mut q_max = 0.0_f64;
-    for i in 0..=N {
-        let x = span * i as f64 / N as f64;
-        q_max = q_max.max(cantilever_shear_at(loads, x).abs());
-    }
-    let total: f64 = loads.iter().map(member_load_total).sum();
-    Ok(BeamExtremes {
-        m_max,
-        q_max,
-        deflection: cantilever_max_deflection(loads, span, young, inertia)?,
-        w_equiv: total / span,
-    })
+    joist_extremes(loads, span, young, inertia, BeamSupport::FixedStart)
 }
 
 /// 二次部材小梁 1 本ぶんの分配荷重。
@@ -1036,6 +827,20 @@ pub fn secondary_beam_distribution_gaps(
 mod tests {
     use super::super::types::LoadShape;
     use super::*;
+
+    fn member_load_total(load: &MemberLoadKind) -> f64 {
+        match *load {
+            MemberLoadKind::Point { p, .. } => p,
+            MemberLoadKind::Distributed { a, b, w1, w2 } => {
+                if b <= a {
+                    0.0
+                } else {
+                    (w1 + w2) / 2.0 * (b - a)
+                }
+            }
+        }
+    }
+
     use sepika_core::ids::SectionId;
     use sepika_core::ids::{ElemId, FloorRegionId};
     use sepika_core::model::{
@@ -1198,7 +1003,7 @@ mod tests {
         assert!((ex.m_max - m).abs() / m < 1e-6, "m_max={}", ex.m_max);
         assert!((ex.q_max - q).abs() / q < 1e-6, "q_max={}", ex.q_max);
         assert!(
-            (ex.deflection - d).abs() / d < 2e-3,
+            (ex.deflection - d).abs() / d < 1e-12,
             "defl={}",
             ex.deflection
         );
@@ -1214,8 +1019,54 @@ mod tests {
         let ex = simple_beam_extremes(&loads, 4000.0, 205_000.0, 1.0e8).unwrap();
         assert_eq!(ex.m_max, 50.0e6);
         assert_eq!(ex.q_max, 75_000.0);
-        // 集中荷重のたわみ閉形式による最大値。80分割積分なので近似する。
-        assert!((ex.deflection - 4.544_853_612_804_454).abs() < 0.005);
+        // L/4 の集中荷重では最大たわみ位置は (1 - √5/4)L。
+        assert!((ex.deflection - 4.544_853_612_804_454).abs() < 1e-10);
+    }
+
+    #[test]
+    fn simple_beam_combines_partial_linear_and_point_loads_at_midspan() {
+        let loads = [
+            MemberLoadKind::Distributed {
+                a: 1000.0,
+                b: 2000.0,
+                w1: 0.0,
+                w2: 12.0,
+            },
+            MemberLoadKind::Distributed {
+                a: 2000.0,
+                b: 3000.0,
+                w1: 12.0,
+                w2: 0.0,
+            },
+            MemberLoadKind::Point {
+                a: 2000.0,
+                p: 1500.0,
+            },
+        ];
+        let ex = simple_beam_extremes(&loads, 4000.0, 205_000.0, 1.0e7).unwrap();
+        let l = 4000.0_f64;
+        // 中央に単位荷重を置いた仮想仕事から求めた変位。
+        let expected =
+            (151.0 * 12.0 * l.powi(4) / 30720.0 + 1500.0 * l.powi(3) / 48.0) / (205_000.0 * 1.0e7);
+        assert!((ex.deflection - expected).abs() < 1e-10);
+    }
+
+    #[test]
+    fn cantilever_maximum_can_be_inside_an_interval_with_opposing_loads() {
+        let loads = [
+            MemberLoadKind::Point {
+                a: 2000.0,
+                p: 15_000.0,
+            },
+            MemberLoadKind::Point {
+                a: 4000.0,
+                p: -4000.0,
+            },
+        ];
+        let ex = cantilever_extremes(&loads, 4000.0, 205_000.0, 1.0e7).unwrap();
+        // 二つの集中荷重のたわみ角が相殺する 3L/4 で最大となる。
+        let expected = 250.0 * 4000.0_f64.powi(3) / (205_000.0 * 1.0e7);
+        assert!((ex.deflection - expected).abs() < 1e-10);
     }
 
     #[test]
@@ -1255,7 +1106,7 @@ mod tests {
         assert!((ex.m_max - m).abs() / m < 1e-6, "m_max={}", ex.m_max);
         assert!((ex.q_max - q).abs() / q < 1e-6, "q_max={}", ex.q_max);
         assert!(
-            (ex.deflection - d).abs() / d < 2e-3,
+            (ex.deflection - d).abs() / d < 1e-12,
             "defl={}",
             ex.deflection
         );
@@ -1276,7 +1127,7 @@ mod tests {
         assert!((ex.m_max - m).abs() / m < 1e-6, "m_max={}", ex.m_max);
         assert!((ex.q_max - p).abs() / p < 1e-6, "q_max={}", ex.q_max);
         assert!(
-            (ex.deflection - d).abs() / d < 2e-3,
+            (ex.deflection - d).abs() / d < 1e-12,
             "defl={}",
             ex.deflection
         );

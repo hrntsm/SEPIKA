@@ -1362,7 +1362,7 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App) {
             .and_then(|id| app.core.model.section(id))
             .map(|s| s.display_name())
             .unwrap_or_else(|| "断面未設定".into());
-        egui::CollapsingHeader::new(format!("間柱 {} SM{} / {} / {}",name,member.0,section,match post.support {sepika_core::model::PostLateralSupport::Pinned=>"両端ピン",sepika_core::model::PostLateralSupport::FixedStart=>"始端固定・終端自由",sepika_core::model::PostLateralSupport::FixedEnd=>"始端自由・終端固定"})).id_salt(("post_result",member.0)).show(ui,|ui|{
+        egui::CollapsingHeader::new(format!("間柱 {} SM{} / {} / {}",name,member.0,section,match post.support {sepika_core::model::BeamSupport::Pinned=>"両端ピン",sepika_core::model::BeamSupport::FixedStart=>"始端固定・終端自由",sepika_core::model::BeamSupport::FixedEnd=>"始端自由・終端固定"})).id_salt(("post_result",member.0)).show(ui,|ui|{
             ui.label("局部横荷重は独立検定専用です。主架構へ自動転送しません。以下の端部反力を別途扱ってください。");
             for reason in &post.reasons{ui.colored_label(crate::theme::UI_MUTED,format!("未検定: {reason}"));}
             for (ci,c)in post.combinations.iter().enumerate(){

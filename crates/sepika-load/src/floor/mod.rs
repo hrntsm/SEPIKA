@@ -32,11 +32,11 @@ pub(crate) use beam_design::secondary_beam_distribution;
 pub use beam_design::{
     beam_distribution_is_ready, beam_distribution_is_sufficient, beam_expected_slabs_covered,
     beam_mass_equiv_udl, beam_self_weight_udl, cantilever_extremes, covered_length_of_loads,
-    flip_member_loads, load_shape_to_member_loads, orient_member_loads,
+    flip_member_loads, joist_extremes, load_shape_to_member_loads, orient_member_loads,
     secondary_beam_distribution_gaps, secondary_beam_distribution_loads,
     secondary_beam_distribution_split, secondary_beams_missing_distribution, simple_beam_extremes,
     span_node_key, BeamExtremes, SecondaryBeamDistributionGaps, JOIST_COVER_MIN_RATIO,
-    JOIST_DEFLECTION_SAMPLE_DIVISIONS, JOIST_FORCE_SAMPLE_DIVISIONS,
+    JOIST_FORCE_SAMPLE_DIVISIONS,
 };
 pub(crate) use fem::fem_uniform;
 pub use fem::{fixed_end_moments, simple_beam_moment_at, simple_reactions};
