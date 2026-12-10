@@ -9219,6 +9219,7 @@ pub(super) fn dummy_pushover(qu: f64) -> sepika_solver::nonlinear::pushover::Pus
         shear_yields: vec![],
         shear_diagnostics: vec![],
         steel_design_issue: None,
+        steel_limit_checks: vec![],
         mechanism: sepika_solver::nonlinear::pushover::MechanismType::Partial,
         qu,
         member_response: vec![],

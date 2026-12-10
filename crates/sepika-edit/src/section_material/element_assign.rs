@@ -132,6 +132,7 @@ impl EditCommand for SetMemberForceRegime {
 }
 
 /// 部材の履歴則（復元力特性）変更（各履歴則の原典による）。
+/// 増分解析で鋼材端 N–M 連成ばねの対象となる部材には適用しない。
 /// `HysteresisModel::Auto` を指定すると個別指定を解除し既定へ戻す。
 pub struct SetMemberHysteresis {
     pub elem: ElemId,
@@ -140,8 +141,14 @@ pub struct SetMemberHysteresis {
 
 impl EditCommand for SetMemberHysteresis {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        let idx = self.elem.index();
-        if idx >= model.elements.len() || model.elements[idx].id != self.elem {
+        let Some(elem) = model
+            .elements
+            .get(self.elem.index())
+            .filter(|elem| elem.id == self.elem)
+        else {
+            return Box::new(Noop);
+        };
+        if model.uses_steel_nm_end_springs(elem) {
             return Box::new(Noop);
         }
         let old = model.set_member_hysteresis(self.elem, self.rule);
@@ -156,7 +163,7 @@ impl EditCommand for SetMemberHysteresis {
     }
 }
 
-/// 部材の履歴則(時刻歴応答解析用スロット)変更。`None` は「増分と同じ」へ戻す。
+/// 部材の履歴則（時刻歴応答解析用スロット）変更。`None` は明示指定の解除。
 pub struct SetMemberHysteresisTh {
     pub elem: ElemId,
     pub rule_th: Option<sepika_core::model::HysteresisModel>,

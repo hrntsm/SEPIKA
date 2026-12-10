@@ -123,7 +123,7 @@ pub struct Model {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rc_beam_long_shear_cracking: Vec<RcBeamLongShearCracking>,
     /// 部材の履歴則の個別指定（各履歴則の原典）。
-    /// 未指定の部材は構造種別ごとの既定（[`default_member_hysteresis`]）に従う。
+    /// 採用する履歴則は解析種別と部材に対して解決する。
     #[serde(default)]
     pub member_hysteresis_attrs: Vec<MemberHysteresisAttr>,
     /// 制振ダンパー要素（`ElementKind::Damper`）の特性（各制振部材の力学モデル）。
@@ -1627,7 +1627,7 @@ impl Model {
         }
     }
 
-    /// 部材に指定された履歴則（増分解析用）を返す（未指定は `None`＝既定に従う）。
+    /// 部材に保存された履歴則（増分解析用）の指定を返す。
     pub fn member_hysteresis(&self, elem: ElemId) -> Option<HysteresisModel> {
         self.member_hysteresis_attrs
             .iter()
@@ -1636,18 +1636,23 @@ impl Model {
     }
 
     /// 部材に指定された履歴則（時刻歴応答解析用）を返す。
-    /// 時刻歴用スロットが未指定（`None`）の部材は増分用の指定に従う。
-    /// どちらも未指定は `None`＝既定に従う。
+    /// 未指定の場合、増分解析で鋼材端 N–M 連成ばねの対象となる部材は `None` を返す。
+    /// その他の部材は増分用の指定に従う。
     pub fn member_hysteresis_th(&self, elem: ElemId) -> Option<HysteresisModel> {
         self.member_hysteresis_attrs
             .iter()
             .find(|a| a.elem == elem)
-            .map(|a| a.rule_th.unwrap_or(a.rule))
+            .and_then(|a| {
+                a.rule_th.or_else(|| {
+                    (!self
+                        .element(elem)
+                        .is_some_and(|member| self.uses_steel_nm_end_springs(member)))
+                    .then_some(a.rule)
+                })
+            })
     }
 
-    /// 部材に指定された時刻歴用スロットの生値を返す（`None`=増分用と同じ）。
-    /// UI の「増分と同じ」表示の判定に用いる（[`Self::member_hysteresis_th`] は
-    /// 増分用へフォールバックした解決後の値を返す）。
+    /// 部材に指定された時刻歴用スロットの生値を返す。
     pub fn member_hysteresis_th_raw(&self, elem: ElemId) -> Option<HysteresisModel> {
         self.member_hysteresis_attrs
             .iter()
@@ -1655,7 +1660,6 @@ impl Model {
             .and_then(|a| a.rule_th)
     }
 
-    /// 属性が既定（増分=Auto・時刻歴=増分と同じ）と等価なら側テーブルから除去する。
     fn prune_default_hysteresis(&mut self, elem: ElemId) {
         self.member_hysteresis_attrs.retain(|a| {
             !(a.elem == elem
@@ -1692,8 +1696,7 @@ impl Model {
         old
     }
 
-    /// 部材の履歴則（時刻歴応答解析用スロット）を設定する。`None` は
-    /// 「増分用と同じ」に戻す。増分用の指定は変更しない。
+    /// 部材の履歴則（時刻歴応答解析用スロット）を設定する。`None` は明示指定の解除。
     /// 戻り値は変更前のスロット生値（undo 用）。
     pub fn set_member_hysteresis_th(
         &mut self,

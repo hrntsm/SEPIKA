@@ -471,12 +471,13 @@ pub(super) fn dominant_bend_axis_z(last: &MemberStepState) -> bool {
 
 /// ヒンジ詳細で表示する採用曲げ面（強軸 Mz=true）を決める（純粋関数）。
 ///
-/// 材端集中ばねは非線形ばねが強軸（局所 z）のみに作用するため、応答が弱軸支配でも
-/// 強軸に固定する。ファイバーは最終ステップの支配軸に従う。
+/// 強軸のみの材端集中ばねは強軸に固定する。二軸曲げのモデルは最終ステップの支配軸に従う。
 fn effective_bend_dir_z(model: AnalysisHingeModel, dominant_z: bool) -> bool {
     match model {
         AnalysisHingeModel::ConcentratedSpring => true,
-        AnalysisHingeModel::Fiber | AnalysisHingeModel::Other => dominant_z,
+        AnalysisHingeModel::SteelCoupledSpring
+        | AnalysisHingeModel::Fiber
+        | AnalysisHingeModel::Other => dominant_z,
     }
 }
 
@@ -764,9 +765,11 @@ fn draw_hinge_detail_content(
         AnalysisHingeModel::ConcentratedSpring => {
             "採用曲げ面: 強軸(Mz)固定（非線形ばねは強軸のみ。弱軸 My は弾性）。".to_string()
         }
-        AnalysisHingeModel::Fiber | AnalysisHingeModel::Other => {
+        AnalysisHingeModel::SteelCoupledSpring
+        | AnalysisHingeModel::Fiber
+        | AnalysisHingeModel::Other => {
             format!(
-                "採用曲げ面: {}",
+                "表示曲げ面: {}",
                 if bend_dir_z {
                     "強軸(Mz)"
                 } else {
@@ -792,6 +795,9 @@ fn draw_hinge_detail_content(
 
     if view.model != AnalysisHingeModel::Other {
         ui.strong("N-M 相関図");
+        if view.model == AnalysisHingeModel::SteelCoupledSpring {
+            ui.label("断面の降伏曲面（せん断による低減前）と確定ステップの応答。");
+        }
         match mn_display(view) {
             MnDisplay::Linear => {
                 let mn = view.mn_linear.as_ref().expect("Linear は mn_linear を持つ");
@@ -833,7 +839,7 @@ enum MnDisplay {
     None,
     /// 集中ばねの N-M 線形相関。
     Linear,
-    /// ファイバーの N-M 曲面。
+    /// N–My–Mz 曲面。
     Surface,
 }
 
@@ -841,7 +847,11 @@ enum MnDisplay {
 fn mn_display(view: &HingeView) -> MnDisplay {
     match view.model {
         AnalysisHingeModel::ConcentratedSpring if view.mn_linear.is_some() => MnDisplay::Linear,
-        AnalysisHingeModel::Fiber if view.mn_surface.is_some() => MnDisplay::Surface,
+        AnalysisHingeModel::SteelCoupledSpring | AnalysisHingeModel::Fiber
+            if view.mn_surface.is_some() =>
+        {
+            MnDisplay::Surface
+        }
         _ => MnDisplay::None,
     }
 }
@@ -852,6 +862,7 @@ fn mn_unavailable_message(view: &HingeView) -> &'static str {
         AnalysisHingeModel::ConcentratedSpring => {
             "この解析モデルでは N-M 相関を使用していません（履歴材料は N-M 相関非対応）。"
         }
+        AnalysisHingeModel::SteelCoupledSpring => "鋼材端ばねの N-M 曲面を表示できません。",
         AnalysisHingeModel::Fiber => "このファイバー断面では N-M 曲面を表示できません。",
         AnalysisHingeModel::Other => "この要素種別では N-M 相関図を表示しません。",
     }
@@ -860,7 +871,9 @@ fn mn_unavailable_message(view: &HingeView) -> &'static str {
 /// 解析モデルの表示ラベル。
 fn analysis_model_label(model: AnalysisHingeModel) -> &'static str {
     match model {
-        AnalysisHingeModel::ConcentratedSpring => "材端集中ばね",
+        AnalysisHingeModel::ConcentratedSpring | AnalysisHingeModel::SteelCoupledSpring => {
+            "材端集中ばね"
+        }
         AnalysisHingeModel::Fiber => "ファイバー（マルチファイバー）",
         AnalysisHingeModel::Other => "その他（非線形ヒンジなし）",
     }
@@ -984,7 +997,7 @@ fn plot_m_theta_end(
     }
 }
 
-/// N-M 相関図（ファイバー）: N-My-Mz 曲面の 3D ワイヤーフレーム
+/// N-M 相関図: N-My-Mz 曲面の 3D ワイヤーフレーム
 /// （上段）＋ 2D スライス（採用曲げ面での正曲げ側・負曲げ側の曲線＋応答経路、下段）。
 fn draw_mn_plot(
     ui: &mut egui::Ui,
@@ -3009,6 +3022,47 @@ mod tests {
         .expect("配筋は妥当");
         assert_eq!(other_view.model, AnalysisHingeModel::Other);
         assert_eq!(mn_display(&other_view), MnDisplay::None);
+    }
+
+    #[test]
+    fn steel_coupled_hinge_uses_the_yield_surface_and_can_show_the_weak_axis() {
+        let mut model = crate::sample::portal_frame();
+        let col = &mut model.elements[0];
+        col.force_regime = ForceRegime::ConcentratedSpring;
+        let view = build_hinge_view(
+            &model.elements[0],
+            &model,
+            StrengthBasis::MaterialStrength,
+            AnalysisKind::Incremental,
+            0.0,
+            mn_draw::N_ALPHA,
+            mn_draw::N_BETA,
+        )
+        .unwrap();
+        assert_eq!(view.model, AnalysisHingeModel::SteelCoupledSpring);
+        assert_eq!(mn_display(&view), MnDisplay::Surface);
+        assert_eq!(
+            hinge_history_label(
+                &model.elements[0],
+                &model,
+                AnalysisKind::Incremental,
+                view.model,
+            ),
+            Some(("材端ばね", sepika_core::model::STEEL_NM_END_SPRING_LABEL))
+        );
+        assert!(view.backbone.is_none());
+        assert!(view.mn_linear.is_none());
+        assert!(!effective_bend_dir_z(view.model, false));
+        let surface = view.mn_surface.unwrap();
+        for (bend_dir_z, moment_limit) in [(false, surface.mp_y), (true, surface.mp_z)] {
+            let (positive, negative) = mn_beta_columns(mn_draw::N_BETA, bend_dir_z);
+            let m_at_zero_n = |index| {
+                extract_mn_meridian(&surface.grid, index, bend_dir_z)[mn_draw::N_ALPHA / 2][0]
+            };
+            let limit_kn_m = moment_kn_m(moment_limit);
+            assert!((m_at_zero_n(positive) - limit_kn_m).abs() < 1e-6);
+            assert!((m_at_zero_n(negative) + limit_kn_m).abs() < 1e-6);
+        }
     }
 
     #[test]

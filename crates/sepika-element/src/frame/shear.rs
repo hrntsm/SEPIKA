@@ -573,13 +573,15 @@ crate::behavior::forward_element_behavior!(ShearMember, inner, {
     ductility_probe: forward,
     fiber_section_states: forward,
     end_spring_rotations: forward,
+    steel_end_plasticity: forward,
+    steel_end_shear_bending: forward,
     set_time_step: forward,
 }, custom {
     fn member_shear_status(&self) -> Option<&MemberShearStatus> {
         Some(&self.trial.status)
     }
     fn member_shear_uses_nonsymmetric_tangent(&self) -> bool {
-        self.mechanics.is_ok()
+        self.mechanics.is_ok() || self.inner.member_shear_uses_nonsymmetric_tangent()
     }
     fn tangent_stiffness(&self, ctx: &Ctx) -> LocalMat {
         match &self.trial.tangent {

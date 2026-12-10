@@ -350,6 +350,13 @@ fn nonlinear_element_input_issue(
             .or_else(|| member_strength_issue(elem, model, method.expect("線材の方式判定"), basis))
             .or_else(|| {
                 if concentrated {
+                    if kind == AnalysisKind::Incremental && model.uses_steel_nm_end_springs(elem) {
+                        return crate::frame::steel_concentrated::SteelConcentratedBeam::new(
+                            elem, model, basis,
+                        )
+                        .err()
+                        .map(|reason| format!("部材 ID {} の鋼材端集中ばね: {reason}", elem.id.0));
+                    }
                     rc_reference_diagnostic(
                         elem,
                         model,

@@ -7,7 +7,7 @@
 use sepika_core::error::RebarGeometryError;
 use sepika_core::model::{
     AnalysisKind, ElementData, HysteresisModel, Model, RcBeamReference, RigidZone,
-    WallSideColumnIndex,
+    WallSideColumnIndex, STEEL_NM_END_SPRING_LABEL,
 };
 use sepika_section::fiber::Fiber;
 use sepika_section::mn_surface::{
@@ -28,6 +28,8 @@ use crate::frame::fiber::{
 pub enum AnalysisHingeModel {
     /// 材端集中ばね（M-θ 骨格 + N-M 線形相関）。
     ConcentratedSpring,
+    /// 鋼材端の軸力・二軸曲げ連成ばね。
+    SteelCoupledSpring,
     /// ファイバー要素（N-M 曲面）。
     Fiber,
     /// 非線形ヒンジモデルを持たない（線形・ブレース・壁・その他）。
@@ -46,7 +48,7 @@ pub struct HingeView {
     pub unavailability_reason: Option<String>,
     /// N-M 線形相関（材端集中ばね）。持たないモデル・非対応の履歴則は `None`。
     pub mn_linear: Option<MnInteraction>,
-    /// 3D N-M 曲面（ファイバー）。持たないモデルは `None`。
+    /// 3D N-M 曲面。鋼連成ばねの曲面にはせん断による低減を含めない。
     pub mn_surface: Option<MnSurface>,
 }
 
@@ -67,6 +69,7 @@ impl HingeView {
 #[derive(Clone, Debug, PartialEq)]
 pub struct HingeViewDependencies {
     concentrated: bool,
+    steel_coupled: bool,
     wall_side_column: bool,
     elastic_wall_girder: bool,
     wall_side_column_diagnostic: Option<String>,
@@ -79,7 +82,7 @@ pub struct HingeViewDependencies {
 impl HingeViewDependencies {
     /// ステップと軸力をキャッシュの照合に含めるか。
     pub fn uses_step_response(&self) -> bool {
-        self.concentrated
+        self.concentrated && !self.steel_coupled
     }
 }
 
@@ -91,15 +94,18 @@ pub fn hinge_view_dependencies(
 ) -> HingeViewDependencies {
     let kind = AnalysisKind::Incremental;
     let concentrated = resolves_to_concentrated_spring(data, model);
+    let steel_coupled = concentrated && model.uses_steel_nm_end_springs(data);
     HingeViewDependencies {
         concentrated,
+        steel_coupled,
         wall_side_column: crate::wall::side_column::wall_side_column_release(data, model).is_some(),
         elastic_wall_girder: crate::frame::beam::is_elastic_wall_girder(model, data),
         wall_side_column_diagnostic: super::wall_side_column_input_issue(data, model, Some(kind)),
         rigid_zone: concentrated.then_some(data.rigid_zone),
         rc_beam_reference: model.member_rc_beam_reference(data.id),
         rc_reference_diagnostic: super::rc_beam_reference_input_issue(data, model, kind, basis),
-        hysteresis: concentrated.then(|| resolve_member_hysteresis(data, model, kind)),
+        hysteresis: (concentrated && !steel_coupled)
+            .then(|| resolve_member_hysteresis(data, model, kind)),
     }
 }
 
@@ -115,6 +121,7 @@ pub fn hinge_history_label(
             "履歴則",
             resolve_member_hysteresis(data, model, kind).label(),
         )),
+        AnalysisHingeModel::SteelCoupledSpring => Some(("材端ばね", STEEL_NM_END_SPRING_LABEL)),
         AnalysisHingeModel::Fiber => super::adopted_fiber_concrete_hysteresis(data, model, kind)
             .map(|rule| ("コンクリート除荷則", rule.label())),
         AnalysisHingeModel::Other => None,
@@ -137,6 +144,7 @@ pub fn build_hinge_view(
     n_beta: usize,
 ) -> Result<HingeView, RebarGeometryError> {
     let index = WallSideColumnIndex::build(model);
+    let steel_coupled = kind == AnalysisKind::Incremental && model.uses_steel_nm_end_springs(data);
     if let Some(reason) =
         super::wall_side_column_input_issue_with_index(data, model, Some(kind), &index)
     {
@@ -147,6 +155,9 @@ pub fn build_hinge_view(
     match super::nonlinear_frame_analysis_decision(data, model, kind, basis, &index) {
         Some(Err(reason)) => {
             let hinge_model = match frame_analysis_method(data, model, Some(kind)) {
+                Some(FrameAnalysisMethod::ConcentratedSpring) if steel_coupled => {
+                    AnalysisHingeModel::SteelCoupledSpring
+                }
                 Some(FrameAnalysisMethod::ConcentratedSpring) => {
                     AnalysisHingeModel::ConcentratedSpring
                 }
@@ -162,6 +173,9 @@ pub fn build_hinge_view(
             view.unavailability_reason =
                 Some("壁上下の剛梁は弾性高剛性部材です。材料降伏は評価しません。".into());
             Ok(view)
+        }
+        Some(Ok(FrameAnalysisMethod::ConcentratedSpring)) if steel_coupled => {
+            Ok(steel_spring_view(data, model, basis, n_alpha, n_beta))
         }
         Some(Ok(FrameAnalysisMethod::ConcentratedSpring)) => Ok(spring_view(
             data,
@@ -223,10 +237,68 @@ fn spring_view(
         model: AnalysisHingeModel::ConcentratedSpring,
         backbone: Some(points),
         total_backbone,
-        unavailability_reason: None,
+        unavailability_reason: (kind == AnalysisKind::Incremental
+            && model.element_material(data).is_some_and(|material| {
+                material.category == sepika_core::model::MaterialCategory::Steel
+            }))
+        .then(|| {
+            "この鋼断面は軸力・二軸曲げ連成ばねの適用対象外です。従来の集中ばねを使います。".into()
+        }),
         mn_linear: mn,
         mn_surface: None,
     }
+}
+
+fn steel_spring_view(
+    data: &ElementData,
+    model: &Model,
+    basis: StrengthBasis,
+    n_alpha: usize,
+    n_beta: usize,
+) -> HingeView {
+    let mut view = HingeView::none(AnalysisHingeModel::SteelCoupledSpring);
+    let surface = match crate::frame::steel_concentrated::yield_surface(data, model, basis) {
+        Ok(surface) => surface,
+        Err(reason) => {
+            view.unavailability_reason = Some(reason);
+            return view;
+        }
+    };
+    let [ny, mp_z, mp_y] = surface.capacities();
+    let n_alpha = n_alpha.max(2);
+    let n_beta = n_beta.max(4);
+    let grid = (0..=n_alpha)
+        .map(|i| {
+            let n = ny * (2.0 * i as f64 / n_alpha as f64 - 1.0);
+            let [limit_z, limit_y] = surface.moment_limits(n);
+            (0..n_beta)
+                .map(|j| {
+                    let angle = std::f64::consts::TAU * j as f64 / n_beta as f64;
+                    let z = limit_z * angle.sin();
+                    let y = limit_y * angle.cos();
+                    let (mut lo, mut hi) = (0.0_f64, 2.0_f64);
+                    for _ in 0..40 {
+                        let mid = lo.midpoint(hi);
+                        if surface.utilization([n, mid * z, mid * y], [1.0; 2]) <= 1.0 {
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    [n, lo * y, lo * z]
+                })
+                .collect()
+        })
+        .collect();
+    view.mn_surface = Some(MnSurface {
+        kind: YieldModelKind::SteelCoupledSpring,
+        grid,
+        n_comp: -ny,
+        n_tens: ny,
+        mp_y,
+        mp_z,
+    });
+    view
 }
 
 /// ファイバー要素（解析の `nw=12`, `nd=20`）の N-M 曲面。

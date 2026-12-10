@@ -137,6 +137,7 @@ fn mixed_gravity_and_confirmed_pushover_keep_all_member_load_paths_consistent() 
         &loads,
         &mut displacement,
         &mut solver,
+        None,
     )
     .unwrap();
     close(displacement[active], 1e6 / (205000. * 10000.));
@@ -309,6 +310,7 @@ fn fixed_member_full_initial_load_matches_one_committed_trial_and_restores_on_fa
         &loads,
         &mut [],
         &mut solver,
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -339,6 +341,7 @@ fn fixed_member_full_initial_load_matches_one_committed_trial_and_restores_on_fa
         &[vec![load], vec![invalid]],
         &mut [],
         &mut solver,
+        None,
     )
     .unwrap_err();
     let PushoverError::Analysis(error) = error else {
@@ -407,6 +410,7 @@ fn initial_newton_factor_failure_preserves_displacement_and_loaded_element_snaps
         &[vec![load]],
         &mut displacement,
         &mut solver,
+        None,
     )
     .unwrap_err();
     let PushoverError::NonConvergence(error) = error else {

@@ -101,7 +101,7 @@ pub(super) fn is_rc_like_section(data: &ElementData, model: &Model) -> bool {
 }
 
 /// 解析種別に応じた部材個別指定のスロットを返す（増分用／時刻歴用）。
-/// 時刻歴用スロットが未指定の部材は増分用の指定に従う（`member_hysteresis_th`）。
+/// 時刻歴用の未指定は [`Model::member_hysteresis_th`] の規則で解決する。
 fn specified_hysteresis(
     data: &ElementData,
     model: &Model,
@@ -113,7 +113,8 @@ fn specified_hysteresis(
     }
 }
 
-/// 部材の曲げ履歴則（材端集中バネ用）を解決する。
+/// 独立した材端回転ばねの曲げ履歴則を解決する。
+/// 増分解析の鋼材端 N–M 連成ばねでは、個別の曲げ履歴則を使用しない。
 pub fn resolve_member_hysteresis(
     data: &ElementData,
     model: &Model,

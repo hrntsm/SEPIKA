@@ -1009,6 +1009,14 @@ fn push_pushover_report(
             out.push_str(&format!("{},{}\n", csv_cell(&label), csv_cell(&value)));
         }
     }
+    if !po.steel_limit_checks.is_empty() {
+        out.push_str(&format!(
+            "\n[鋼部材の耐力・塑性回転の照査{case_suffix}]\n項目,値\n"
+        ));
+        for (label, value) in steel_member_limit_rows(po, None) {
+            out.push_str(&format!("{},{}\n", csv_cell(&label), csv_cell(&value)));
+        }
+    }
     out.push_str(&format!(
         "\n[壁単体 確定step応答{case_suffix}]\n項目,値または未記録理由\n"
     ));
@@ -1432,7 +1440,7 @@ pub(crate) fn member_shear_rows(
     if let Some(reason) = po
         .capacity_curve
         .last()
-        .and_then(|last| po.shear_design_unavailable_at(last.step))
+        .and_then(|last| po.member_design_unavailable_at(last.step))
     {
         rows.push(("保有水平耐力評価の制限".into(), reason));
     }
@@ -1440,6 +1448,28 @@ pub(crate) fn member_shear_rows(
         rows.push(("保有水平耐力評価の制限".into(), reason.clone()));
     }
     rows
+}
+
+pub(crate) fn steel_member_limit_rows(
+    po: &sepika_solver::nonlinear::pushover::PushoverResult,
+    step: Option<u32>,
+) -> Vec<(String, String)> {
+    po.steel_limit_checks
+        .iter()
+        .filter(|record| step.is_none_or(|step| step == record.step))
+        .map(|record| {
+            let check = &record.check;
+            let interval = check
+                .interval_mm
+                .map_or(String::new(), |[i, j]| format!("（{i:.1}–{j:.1} mm）"));
+            let label = format!("部材ID {} step {}{interval}", check.member.0, record.step);
+            let mut value = format!("{} {}", check.kind.label(), check.detail);
+            if let Some(ratio) = check.ratio {
+                value.push_str(&format!(" 判定比 {ratio:.3}"));
+            }
+            (label, value)
+        })
+        .collect()
 }
 
 pub(crate) fn wall_response_rows(

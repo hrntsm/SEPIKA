@@ -21,6 +21,7 @@ pub struct ShearCapacity(Capacity);
 #[derive(Clone, Debug)]
 enum Capacity {
     Web(f64),
+    H([f64; 2]),
     Box(BoxSection),
     Pipe(f64),
     Rc(Box<RcSection>),
@@ -126,7 +127,16 @@ impl ShearCapacity {
                 web_thick,
                 flange_thick,
                 ..
-            } => Self::web(height - 2.0 * flange_thick, web_thick, strength(web_thick)?)?,
+            } => {
+                if model.uses_steel_nm_end_springs(elem) {
+                    let limit_n = super::steel_shear::SteelShear::from_model(model, elem, basis)?
+                        .and_then(|section| section.h_shape_yield_n())
+                        .ok_or("H形断面のせん断降伏耐力を算定できません")?;
+                    Capacity::H(limit_n)
+                } else {
+                    Self::web(height - 2.0 * flange_thick, web_thick, strength(web_thick)?)?
+                }
+            }
             SectionShape::SteelBox {
                 height,
                 width,
@@ -235,6 +245,14 @@ impl ShearCapacity {
         }
         let result = match &self.0 {
             Capacity::Web(yield_n) => ShearLimit::direction(0, shear_n[0], *yield_n),
+            Capacity::H(yield_n) => {
+                let end = [0, 1].map(|i| ShearLimit::direction(i, shear_n[i], yield_n[i]));
+                if end[0].utilization >= end[1].utilization {
+                    end[0]
+                } else {
+                    end[1]
+                }
+            }
             Capacity::Box(section) => section.limit(shear_n),
             Capacity::Pipe(yield_n) => {
                 let norm_n = shear_n[0].hypot(shear_n[1]);

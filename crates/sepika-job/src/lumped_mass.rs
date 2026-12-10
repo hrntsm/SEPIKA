@@ -743,6 +743,7 @@ mod tests {
             shear_yields: Vec::new(),
             shear_diagnostics: Vec::new(),
             steel_design_issue: None,
+            steel_limit_checks: vec![],
             mechanism: sepika_solver::nonlinear::pushover::MechanismType::Overall,
             qu: 0.0,
             member_response: Vec::new(),

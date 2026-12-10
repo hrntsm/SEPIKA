@@ -177,7 +177,7 @@ pub fn check_holding_capacity(
     let usable = pushover
         .capacity_curve
         .iter()
-        .filter(|point| pushover.shear_design_unavailable_at(point.step).is_none());
+        .filter(|point| pushover.member_design_unavailable_at(point.step).is_none());
     let n = qud_by_story.len();
     let mut qu = vec![0.0_f64; n];
     let mut last_usable = None;
@@ -192,7 +192,7 @@ pub fn check_holding_capacity(
     }
     let last_usable = last_usable.ok_or_else(|| {
         pushover
-            .shear_design_unavailable_at(last_point.step)
+            .member_design_unavailable_at(last_point.step)
             .unwrap_or_else(|| "保有耐力: 採用可能な性能曲線がありません".into())
     })?;
     check_holding_capacity_at_state(
@@ -480,6 +480,7 @@ mod tests {
             shear_yields: vec![],
             shear_diagnostics: vec![],
             steel_design_issue: None,
+            steel_limit_checks: vec![],
             mechanism: MechanismType::Overall,
             qu: 0.0,
             member_response: vec![],
@@ -531,6 +532,7 @@ mod tests {
             shear_yields: vec![],
             shear_diagnostics: vec![],
             steel_design_issue: None,
+            steel_limit_checks: vec![],
             mechanism: MechanismType::Overall,
             qu: 150.0,
             member_response: vec![],

@@ -11,6 +11,7 @@ use super::loads::PhysicalPushoverLoads;
 use super::mechanism::determine_mechanism;
 use super::response::story_heights;
 use super::shear_yield::build_shear_yield_thresholds;
+use super::steel_limits::{SteelLimitCheck, SteelLimitKind, SteelLimits};
 use super::step_record::StepRecorder;
 use super::types::{
     DuctilityMethod, MemberHistory, PushoverResult, PushoverSign, PushoverTarget,
@@ -55,6 +56,12 @@ struct SolverState {
     f_ext_red: Vec<f64>,
     du_red: Vec<f64>,
     du_free: Vec<f64>,
+}
+
+enum LoadStepOutcome {
+    Confirmed(Vec<SteelLimitCheck>),
+    NotConverged,
+    SteelLimit(String),
 }
 
 impl SolverState {
@@ -277,12 +284,16 @@ pub fn pushover_analysis_recording_signed(
     let mut lambda = 0.0;
     let lambda_cap = if target.is_enabled() { 10.0 } else { 1.0 };
     let max_load_steps = n_steps * 10;
+    let steel_limit_tolerance = dlambda * 1e-4;
+    let steel_limit_refinements = 14;
     let mut termination = None;
+    let steel_limits = SteelLimits::new(model);
+    let mut steel_upper: Option<(f64, String)> = None;
 
     recorder.reference_external = q.clone();
     recorder.constant_external = f0.clone();
     if has_gravity {
-        apply_initial_load(
+        let checks = apply_initial_load(
             model,
             dofmap,
             reducer,
@@ -291,22 +302,42 @@ pub fn pushover_analysis_recording_signed(
             &gravity_member_loads,
             &mut total_disp,
             &mut st,
+            Some(&steel_limits),
         )?;
         recorder
             .record(0.0, model, dofmap, &behaviors, &total_disp)
             .map_err(PushoverError::Analysis)?;
+        recorder.record_steel_checks(checks);
     }
 
-    for _step in 0..max_load_steps {
-        let mut current_lambda = lambda + dlambda;
+    for step in 0..max_load_steps + steel_limit_refinements {
+        if step >= max_load_steps && steel_upper.is_none() {
+            break;
+        }
+        if let Some((upper, reason)) = &steel_upper {
+            if upper - lambda <= steel_limit_tolerance {
+                termination = Some(PushoverTermination::SteelMemberLimit {
+                    load_factor: lambda,
+                    reason: reason.clone(),
+                });
+                break;
+            }
+        }
+        let mut current_lambda = steel_upper
+            .as_ref()
+            .map_or(lambda + dlambda, |(upper, _)| f64::midpoint(lambda, *upper));
         if current_lambda >= lambda_cap - 1e-12 {
             current_lambda = lambda_cap;
         }
         let mut confirmed_response = None;
         let mut element_failure = None;
         let mut compression_limit = None;
+        let mut steel_convergence = None;
 
-        for _attempt in 0..5 {
+        for attempt in 0..=steel_limit_refinements {
+            if attempt >= 5 && steel_upper.is_none() {
+                break;
+            }
             let f_ext: Vec<f64> = f0
                 .iter()
                 .zip(q.iter())
@@ -322,19 +353,27 @@ pub fn pushover_analysis_recording_signed(
                 &format!("増分解析・荷重制御 λ={current_lambda}"),
                 &mut total_disp,
                 &mut st,
+                Some(&steel_limits),
             ) {
-                Ok(true) => {
+                Ok(LoadStepOutcome::Confirmed(checks)) => {
                     confirmed_response = Some(
                         recorder
                             .record(current_lambda, model, dofmap, &behaviors, &total_disp)
                             .map_err(PushoverError::Analysis)?,
                     );
+                    recorder.record_steel_checks(checks);
                     lambda = current_lambda;
                     break;
                 }
-                Ok(false) => {}
+                Ok(LoadStepOutcome::NotConverged) => {}
+                Ok(LoadStepOutcome::SteelLimit(reason)) => {
+                    steel_upper = Some((current_lambda, reason));
+                }
                 Err(ElementUpdateError::ConcreteCompressionLimit(reason)) => {
                     compression_limit = Some(reason);
+                }
+                Err(ElementUpdateError::SteelPlasticConvergence(reason)) => {
+                    steel_convergence = Some(reason);
                 }
                 Err(ElementUpdateError::Other(reason)) => element_failure = Some(reason),
             }
@@ -349,6 +388,26 @@ pub fn pushover_analysis_recording_signed(
                     return Err(PushoverError::Analysis(reason));
                 }
                 termination = Some(PushoverTermination::ConcreteCompressionLimit {
+                    load_factor: lambda,
+                    reason,
+                });
+                break;
+            }
+            if let Some((_, reason)) = steel_upper {
+                if recorder.is_empty() {
+                    return Err(PushoverError::Analysis(reason));
+                }
+                termination = Some(PushoverTermination::SteelMemberLimit {
+                    load_factor: lambda,
+                    reason,
+                });
+                break;
+            }
+            if let Some(reason) = steel_convergence {
+                if recorder.is_empty() {
+                    return Err(PushoverError::NonConvergence(reason));
+                }
+                termination = Some(PushoverTermination::SteelPlasticNonConvergence {
                     load_factor: lambda,
                     reason,
                 });
@@ -437,6 +496,7 @@ pub fn pushover_analysis_recording_signed(
         hinges: recorded.hinges,
         shear_yields: recorded.shear_yields,
         shear_diagnostics: recorded.shear_diagnostics,
+        steel_limit_checks: recorded.steel_limit_checks,
         steel_design_issue: sepika_core::material_grade::steel_holding_material_issue(model),
         mechanism,
         qu,
@@ -475,7 +535,8 @@ fn apply_initial_load(
     gravity_member_loads: &[Vec<MemberLoad>],
     total_disp: &mut [f64],
     st: &mut SolverState,
-) -> Result<(), PushoverError> {
+    steel_limits: Option<&SteelLimits>,
+) -> Result<Vec<SteelLimitCheck>, PushoverError> {
     match try_load_step(
         model,
         dofmap,
@@ -486,10 +547,12 @@ fn apply_initial_load(
         "増分解析・長期荷重の初期載荷 μ=1",
         total_disp,
         st,
+        steel_limits,
     ) {
-        Ok(true) => Ok(()),
+        Ok(LoadStepOutcome::Confirmed(checks)) => Ok(checks),
+        Ok(LoadStepOutcome::SteelLimit(reason)) => Err(PushoverError::Analysis(reason)),
         Err(error) => Err(PushoverError::Analysis(error.to_string())),
-        Ok(false) => {
+        Ok(LoadStepOutcome::NotConverged) => {
             let detail = current_failure_detail(
                 model,
                 dofmap,
@@ -503,8 +566,8 @@ fn apply_initial_load(
     }
 }
 
-/// 収束した場合は変位と要素状態を確定して `true` を返す。
-/// 未収束または要素更新の失敗時には、試行前の状態を保つ。
+/// 釣合いと部材の適用条件が成立した場合に変位と要素状態を確定する。
+/// 適用限界・未収束・要素更新の失敗時には、試行前の状態を保つ。
 #[allow(clippy::too_many_arguments)]
 fn try_load_step(
     model: &Model,
@@ -516,7 +579,8 @@ fn try_load_step(
     phase: &str,
     total_disp: &mut [f64],
     st: &mut SolverState,
-) -> Result<bool, ElementUpdateError> {
+    steel_limits: Option<&SteelLimits>,
+) -> Result<LoadStepOutcome, ElementUpdateError> {
     let snapshot = StateSnapshot::capture(behaviors);
     match newton_converge(
         model,
@@ -530,19 +594,131 @@ fn try_load_step(
         st,
     ) {
         Ok(Some(increment)) => {
+            let checks = match steel_checks(model, behaviors, steel_limits) {
+                Ok(checks) => checks,
+                Err(error) => {
+                    snapshot.restore(behaviors);
+                    return Err(error);
+                }
+            };
+            if let Some(reason) = steel_limit_reason(behaviors, &checks) {
+                snapshot.restore(behaviors);
+                return Ok(LoadStepOutcome::SteelLimit(reason));
+            }
             for behavior in behaviors.iter_mut() {
                 behavior.commit_state();
             }
             for (disp, delta) in total_disp.iter_mut().zip(increment) {
                 *disp += delta;
             }
-            Ok(true)
+            Ok(LoadStepOutcome::Confirmed(checks))
         }
         failed => {
             snapshot.restore(behaviors);
-            failed.map(|_| false)
+            failed.map(|_| LoadStepOutcome::NotConverged)
         }
     }
+}
+
+fn steel_checks(
+    model: &Model,
+    behaviors: &[Box<dyn ElementBehavior>],
+    limits: Option<&SteelLimits>,
+) -> Result<Vec<SteelLimitCheck>, ElementUpdateError> {
+    let Some(limits) = limits.filter(|_| {
+        behaviors
+            .iter()
+            .any(|behavior| behavior.steel_end_plasticity().is_some())
+    }) else {
+        return Ok(Vec::new());
+    };
+    let responses = super::geom::member_recording_responses(model, behaviors)
+        .map_err(ElementUpdateError::Other)?;
+    let mut checks = limits.evaluate(&responses);
+    for (element, behavior) in model.elements.iter().zip(behaviors) {
+        let Some(ends) = behavior.steel_end_shear_bending() else {
+            continue;
+        };
+        let directions = if matches!(
+            model
+                .element_section(element)
+                .and_then(|section| section.shape.as_ref()),
+            Some(sepika_core::section_shape::SectionShape::SteelPipe { .. })
+        ) {
+            ["せん断合力", ""]
+        } else {
+            ["z曲げ面", "y曲げ面"]
+        };
+        for (end_name, status) in ["i端", "j端"].into_iter().zip(ends) {
+            for ((axis, ratio), factor) in directions
+                .into_iter()
+                .zip(status.guideline_ratio)
+                .zip(status.reduction)
+            {
+                if ratio.is_some() || factor < 1.0 {
+                    let mut detail = format!("{end_name} {axis}");
+                    if factor < 1.0 {
+                        detail.push_str(&format!(" 曲げ耐力の低減係数 {factor:.3}"));
+                    }
+                    checks.push(SteelLimitCheck {
+                        member: element.id,
+                        interval_mm: None,
+                        kind: SteelLimitKind::ShearGuidelineRatio,
+                        ratio,
+                        detail,
+                        stop_at_capacity: false,
+                        ends: [false; 2],
+                    });
+                }
+            }
+            if let Some(reason) = status.issue {
+                checks.push(SteelLimitCheck {
+                    member: element.id,
+                    interval_mm: None,
+                    kind: SteelLimitKind::ShearWithBending,
+                    ratio: None,
+                    detail: format!("{end_name} {reason}"),
+                    stop_at_capacity: false,
+                    ends: [false; 2],
+                });
+            }
+        }
+    }
+    Ok(checks)
+}
+
+fn steel_limit_reason(
+    behaviors: &[Box<dyn ElementBehavior>],
+    checks: &[SteelLimitCheck],
+) -> Option<String> {
+    checks.iter().find_map(|check| {
+        let plastic_before_limit = behaviors
+            .get(check.member.index())
+            .and_then(|behavior| behavior.steel_end_plasticity())
+            .is_some_and(|ends| {
+                ends.iter()
+                    .zip(check.ends)
+                    .any(|(end, restricted)| restricted && end.has_plastic_rotation_increment())
+            });
+        let capacity_reached = check.stop_at_capacity && check.ratio.is_some_and(|r| r >= 1.0);
+        (capacity_reached || plastic_before_limit).then(|| {
+            let label = check.member.0;
+            let reason = match check.kind {
+                SteelLimitKind::BeamLateralBuckling => "横座屈曲げ耐力への到達",
+                SteelLimitKind::BeamPlasticBracing if check.ratio.is_some() => {
+                    "塑性回転に必要な補剛間隔を満たさない"
+                }
+                SteelLimitKind::BeamPlasticBracing => "塑性回転に必要な補剛条件が未確認",
+                SteelLimitKind::ColumnStrength => "柱の部材耐力への到達",
+                SteelLimitKind::ColumnPlasticRotation => "柱の塑性回転条件を満たさない",
+                _ => check.kind.label(),
+            };
+            let interval = check.interval_mm.map_or(String::new(), |[start, end]| {
+                format!("（実材軸上 {start:.1}–{end:.1} mm）")
+            });
+            format!("部材ID {label}{interval} {reason}。{}", check.detail)
+        })
+    })
 }
 
 /// 固定外力 `f_ext` に対する Newton 反復。
@@ -590,8 +766,14 @@ fn newton_converge(
             return Ok(None);
         }
         reducer.expand_u_into(&st.du_red, &mut st.du_free);
+        if st.du_free.iter().any(|value| !value.is_finite()) {
+            return Ok(None);
+        }
         for (acc, &d) in step_du_free.iter_mut().zip(st.du_free.iter()) {
             *acc += d;
+        }
+        if step_du_free.iter().any(|value| !value.is_finite()) {
+            return Ok(None);
         }
         apply_du_trial_with_member_loads(model, dofmap, behaviors, &st.du_free, absolute_loads)
             .map_err(|e| e.with_context(format!("{phase}・Newton={iter}")))?;

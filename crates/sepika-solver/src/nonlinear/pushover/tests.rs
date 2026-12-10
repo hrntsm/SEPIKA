@@ -1750,6 +1750,124 @@ fn ordinary_steel_pushover_does_not_use_elastic_areas_as_shear_yield_strengths()
 }
 
 #[test]
+fn coupled_steel_cantilever_returns_confirmed_points_below_perfect_plastic_capacity() {
+    let outer_dia = 200.0;
+    let thick = 10.0;
+    let fy = 235.0;
+    let length_mm = 3000.0;
+    let mut model = single_column_model(fy, 1_000_000.0);
+    let mut section =
+        SectionShape::SteelPipe { outer_dia, thick }.to_section(SectionId(0), "200×10".into());
+    section.frame_use = Some(sepika_core::model::FrameSectionUse::Column);
+    section.material = Some(MaterialId(0));
+    model.sections[0] = section;
+    model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
+    let map = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &map);
+
+    let result = pushover_analysis(&model, &map, &reducer, SeismicDir::X, 20, 0.0)
+        .expect("耐力に達する前の釣合い点が得られる");
+    let capacity_n =
+        fy * (outer_dia.powi(3) - (outer_dia - 2.0 * thick).powi(3)) / (6.0 * length_mm);
+    assert!(
+        result.termination.is_premature(),
+        "{:?}",
+        result.termination
+    );
+    assert!(
+        result.qu <= capacity_n * 1.001,
+        "{} > {capacity_n}",
+        result.qu
+    );
+    assert!(
+        result.qu >= capacity_n * 0.97,
+        "{} < {capacity_n}",
+        result.qu
+    );
+    let checks = result.steel_limit_checks.last().unwrap();
+    let confirmed = result.confirmed_history.as_ref().unwrap().last().unwrap();
+    assert_eq!(checks.step, confirmed.step);
+    assert_eq!(result.steps.len(), result.capacity_curve.len());
+}
+
+#[test]
+fn coupled_steel_portal_continues_after_beam_yield_under_changing_axial_force() {
+    use sepika_core::model::FrameSectionUse;
+    let mut model = single_column_model(500.0, 1_000_000.0);
+    let mut beam_material = model.materials[0].clone();
+    beam_material.id = MaterialId(1);
+    beam_material.fy = Some(140.0);
+    model.materials.push(beam_material);
+    for (id, outer_dia, thick, role) in [
+        (0, 450.0, 24.0, FrameSectionUse::Column),
+        (1, 200.0, 18.0, FrameSectionUse::Girder),
+        (2, 400.0, 22.0, FrameSectionUse::Column),
+    ] {
+        let mut section = SectionShape::SteelPipe { outer_dia, thick }
+            .to_section(SectionId(id), format!("{outer_dia}×{thick}"));
+        section.frame_use = Some(role);
+        section.material = Some(MaterialId(u32::from(id == 1)));
+        if id == 0 {
+            model.sections[0] = section;
+        } else {
+            model.sections.push(section);
+        }
+    }
+    model.nodes[1].restraint = Dof6Mask(0b101010);
+    for source in 0..2 {
+        let mut node = model.nodes[source].clone();
+        node.id = NodeId(node.id.0 + 2);
+        node.coord[0] = 4500.0;
+        model.nodes.push(node);
+    }
+    model.stories[1].node_ids.push(NodeId(3));
+    let column = &mut model.elements[0];
+    column.force_regime = ForceRegime::ConcentratedSpring;
+    let second_column = ElementData {
+        id: ElemId(1),
+        nodes: smallvec::smallvec![NodeId(2), NodeId(3)],
+        section: Some(SectionId(2)),
+        ..column.clone()
+    };
+    let beam = ElementData {
+        id: ElemId(2),
+        nodes: smallvec::smallvec![NodeId(1), NodeId(3)],
+        section: Some(SectionId(1)),
+        local_axis: LocalAxis {
+            ref_vector: [0.0, 0.0, 1.0],
+        },
+        ..column.clone()
+    };
+    model.elements.extend([second_column, beam]);
+    let map = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &map);
+
+    for divisions in [20, 50] {
+        let result = pushover_analysis(&model, &map, &reducer, SeismicDir::X, divisions, 42.0)
+            .expect("梁が降伏した後も柱の抵抗が残る");
+        assert_eq!(result.termination, PushoverTermination::TargetReached);
+        let first_hinge = result
+            .hinges
+            .iter()
+            .find(|hinge| hinge.elem == ElemId(2))
+            .unwrap();
+        let history = result
+            .member_history
+            .iter()
+            .find(|history| history.elem == ElemId(2))
+            .unwrap();
+        let first = history.records[first_hinge.step as usize];
+        let last = history.records.last().unwrap();
+        assert!(first_hinge.step as usize + 1 < history.records.len());
+        assert!((last.n - first.n).abs() > 100.0);
+        assert!(
+            last.spring_rz_i.abs() > first.spring_rz_i.abs()
+                || last.spring_rz_j.abs() > first.spring_rz_j.abs()
+        );
+    }
+}
+
+#[test]
 fn steel_h_web_shear_limit_and_out_of_scope_weak_shear_are_both_recorded() {
     let mut model = single_column_model(235.0, 3_200_000.0);
     model.nodes[1].coord[2] = 900.0;

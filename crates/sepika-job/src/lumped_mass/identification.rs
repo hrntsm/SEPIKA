@@ -36,7 +36,7 @@ fn source_limit(po: &PushoverResult, heights: &[f64]) -> JobResult<(usize, f64)>
         ));
     }
     let require_admissible = |step| {
-        if let Some(reason) = po.shear_design_unavailable_at(step) {
+        if let Some(reason) = po.member_design_unavailable_at(step) {
             return Err(JobError::InvalidInput(format!(
                 "元増分解析のstep {step}を同定に採用できません。{reason}"
             )));

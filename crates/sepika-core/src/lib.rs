@@ -21,6 +21,7 @@ pub mod region_gen;
 pub mod region_rebuild;
 pub mod result_contract;
 pub mod section_shape;
+pub mod steel_beam_bracing;
 pub mod structure_kind;
 pub mod units;
 pub mod wall_region_rebuild;
