@@ -2191,9 +2191,9 @@ fn select_holding_points(app: &mut App) -> u32 {
     selected_step
 }
 
-/// 鋼構造の解析点・Qud・FesとDs保留、および実建物モデルのRC梁の静的終局検定の未検定理由。
+/// 鋼構造の採用保留と確定応答・Qud・Fes、および実建物モデルのRC梁の静的終局検定の未検定理由。
 #[test]
-fn steel_portal_ds_hold_preserves_response_and_imported_rc_ultimate_checks() {
+fn steel_portal_holding_adoption_limits_preserve_response_and_imported_rc_checks() {
     let mut app = prepared_steel_portal(true);
     app.run_static_all();
     assert_no_error(&app, "鋼構造サンプルの静的解析");
@@ -2201,7 +2201,6 @@ fn steel_portal_ds_hold_preserves_response_and_imported_rc_ultimate_checks() {
     assert_no_error(&app, "鋼構造サンプルの固有値解析");
     app.run_pushover();
     assert_no_error(&app, "増分解析");
-    let selected_step = select_holding_points(&mut app);
     let po = app
         .core
         .scoped
@@ -2211,21 +2210,31 @@ fn steel_portal_ds_hold_preserves_response_and_imported_rc_ultimate_checks() {
         .pushover_x
         .as_ref()
         .unwrap();
-    assert_eq!(po.capacity_curve.last().unwrap().step, selected_step);
+    let last = po.capacity_curve.last().unwrap();
     println!(
-        "holding terminal step={selected_step}, termination={:?}",
-        po.termination
+        "holding terminal step={}, termination={:?}",
+        last.step, po.termination
     );
 
     use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
-    let ds_point = po.ds_evaluation.as_ref().unwrap();
-    let capacity_point = po.capacity_evaluation.as_ref().unwrap();
-    assert_eq!(ds_point.step, selected_step);
-    assert_eq!(capacity_point.step, selected_step);
-    assert_eq!(ds_point.run_id, capacity_point.run_id);
-    let forces = po
-        .evaluate_stories(capacity_point, EvaluationPurpose::HoldingCapacity)
-        .unwrap();
+    for purpose in [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity] {
+        let reason = po
+            .evaluation_point(purpose, SeismicDir::X, last.step, "終端確定step".into())
+            .unwrap_err();
+        assert!(
+            reason.contains("鋼部材の別途照査") && reason.contains("部材荷重の作用高さ"),
+            "{reason}"
+        );
+    }
+    assert!(po.ds_evaluation.is_none());
+    assert!(po.capacity_evaluation.is_none());
+    let confirmed = po.confirmed_history.as_ref().unwrap().last().unwrap();
+    assert_eq!(confirmed.step, last.step);
+    let forces = confirmed
+        .cuts
+        .iter()
+        .map(|cut| cut.evaluate().unwrap())
+        .collect::<Vec<_>>();
     let metrics = story_metrics(&app, SeismicDir::X);
     let qud = required_story_shear(&app);
     // h=14m、S造高さ比1よりT=.42s、地盤IIのRt=1。独立手計算のQud。
@@ -2250,20 +2259,15 @@ fn steel_portal_ds_hold_preserves_response_and_imported_rc_ultimate_checks() {
         .enumerate()
         .map(|(i, (force, metric))| {
             format!(
-                "story[{i}].Qu={}\nstory[{i}].Fes={}",
+                "story[{i}].shear={}\nstory[{i}].Fes={}",
                 sig4(force.qu_n),
                 sig4(*metric.fes.as_ref().unwrap())
             )
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let reason = app.compute_holding_capacity().err().unwrap();
-    assert!(
-        reason.contains("Ds判定保留")
-            && reason.contains("柱脚の有無・形式")
-            && reason.contains("Ai/Qun外力分布は採用保留"),
-        "{reason}"
-    );
+    let reason = app.compute_holding_capacity().err().expect("設計採用不可");
+    assert!(reason.contains("Ds判定用の評価点を明示"), "{reason}");
     assert!(app.core.scoped.holding_capacity_source.is_none());
     let mut app = analyzed();
     analyze_ultimate_gravity(&mut app);
@@ -2331,7 +2335,7 @@ fn steel_portal_ds_hold_preserves_response_and_imported_rc_ultimate_checks() {
         assert!(check.qmu.is_nan() && check.shear_margin.is_nan() && check.bond_margin.is_nan());
     }
     insta::assert_snapshot!(
-        "four_story_steel_portal_response_on_ds_hold",
+        "four_story_steel_portal_unadopted_response",
         response_scalars
     );
 }
@@ -2484,9 +2488,9 @@ fn assert_steel_portal_gravity_and_panel_loads(
         let lj_mm = beam.rigid.rigid_length_j();
         assert_eq!(li_mm, lj_mm);
         let flex_mm = beam.length - li_mm - lj_mm;
-        // 同一の両端ばねks=6EI/Lでは、反対称端モーメントの荷重縮約率は1/(1+2EI/(Lks))=3/4。
-        let q_moment_nmm = w_n_per_mm
-            * (0.75 * flex_mm.powi(2) / 12.0 + li_mm * flex_mm / 2.0 + li_mm.powi(2) / 2.0);
+        // 全長等分布の可撓部固定端曲げは wL²/12。両剛域の荷重は腕長で節点へ移す。
+        let q_moment_nmm =
+            w_n_per_mm * (flex_mm.powi(2) / 12.0 + li_mm * flex_mm / 2.0 + li_mm.powi(2) / 2.0);
         let mut local = [0.0; 12];
         local[1] = -expected_shear_n;
         local[7] = -expected_shear_n;

@@ -2,11 +2,11 @@
 source: crates/sepika-app/tests/full_model.rs
 expression: response_scalars
 ---
-story[0].Qu=1.081e5
+story[0].shear=1.615e5
 story[0].Fes=1.000e0
-story[1].Qu=9.302e4
+story[1].shear=1.391e5
 story[1].Fes=1.000e0
-story[2].Qu=7.182e4
+story[2].shear=1.074e5
 story[2].Fes=1.000e0
-story[3].Qu=4.345e4
+story[3].shear=6.496e4
 story[3].Fes=1.000e0
