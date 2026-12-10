@@ -284,7 +284,7 @@ fn 鋼断面と主材料の区分不一致は自重方式とfyによらず診断
 }
 
 #[test]
-fn 鋼主材料を割り当てると自重方式ごとに重力を伝え骨格と解析結果を得られる() {
+fn 鋼主材料を割り当てると自重方式ごとに重力を伝え降伏面と解析結果を得られる() {
     let settings = AnalysisSettings {
         push_steps: 24,
         push_use_max_disp: false,
@@ -304,9 +304,11 @@ fn 鋼主材料を割り当てると自重方式ごとに重力を伝え骨格�
 
         ensure_nonlinear_input(&model).unwrap();
         let view = hinge_view(&model);
-        assert!(matches!(view.model, AnalysisHingeModel::ConcentratedSpring));
+        assert_eq!(view.model, AnalysisHingeModel::SteelCoupledSpring);
         assert!(view.unavailability_reason.is_none());
-        assert!(view.backbone.unwrap().iter().any(|point| point[1] > 0.0));
+        let surface = view.mn_surface.unwrap();
+        assert!(surface.n_comp < 0.0 && surface.n_tens > 0.0);
+        assert!(surface.mp_y > 0.0 && surface.mp_z > 0.0);
 
         let result = compute_pushover(model, settings).unwrap();
         assert_eq!(
