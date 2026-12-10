@@ -474,7 +474,7 @@ pub enum DistributionMethod {
     TributaryArea,
 }
 
-/// 積載荷重の用途（令85条1項・令別表第1）。`Floor`（床用）と `Beam`（小梁用）は (い) 欄「床の構造計算を
+/// 積載荷重の用途（令85条1項の表）。`Floor`（床用）と `Beam`（小梁用）は (い) 欄「床の構造計算を
 /// する場合」に、`Frame`（大梁・柱・基礎用）は (ろ) 欄、`Seismic`（地震力用）は (は) 欄に対応する。床スラブ
 /// 検定・小梁検定・長期骨組解析・地震用重量の算定に用い、官庁営繕「建築構造設計基準」等は (い) 欄を「床版又は小梁計算用」と整理する。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -491,7 +491,7 @@ pub enum LoadPurpose {
 pub enum SlabUsage {
     /// 住宅の居室、住宅以外の建築物における寝室又は病室。
     Residential,
-    /// 事務室、会議室及び食堂。
+    /// 事務室。
     Office,
     /// 研究室（値は事務室に同じ。実況に応じて算定する）。
     ResearchRoom,
@@ -503,7 +503,7 @@ pub enum SlabUsage {
     AssemblyFixed,
     /// 同上（その他の場合）。
     AssemblyOther,
-    /// 廊下・玄関・階段（劇場・集会場・売場等に連絡するもの）。
+    /// 令85条1項の表（三）から（五）の室に連絡する廊下・玄関・階段。
     Corridor,
     /// 法務局登記書庫（法務省型鋼製書架 W型8段6連を配置した場合）。
     RegistryArchive,
@@ -523,11 +523,9 @@ pub enum SlabUsage {
     Gymnasium,
     /// 自動車車庫及び自動車通路。
     Garage,
-    /// 片持形式のバルコニー、庇等（令85条のバルコニーを準用）。
-    Balcony,
-    /// 屋上広場（常時人が使用する場合。学校・百貨店の類を除く）。
+    /// 学校・百貨店を除く建築物の屋上広場又はバルコニー。
     RoofResidential,
-    /// 屋上広場（常時人が使用する場合。学校・百貨店の類）。
+    /// 学校・百貨店の屋上広場又はバルコニー。
     RoofStore,
     /// 屋上（通常人が使用しない場合）。
     RoofUnused,
@@ -547,14 +545,13 @@ impl SlabUsage {
     /// 用途別の積載荷重 [N/mm²]。任意入力以外では床用と小梁用は同じ値を返す。
     pub fn live_load(self, purpose: LoadPurpose) -> f64 {
         let (floor, frame, seismic) = match self {
-            SlabUsage::Residential => (1800.0, 1300.0, 600.0),
+            SlabUsage::Residential | SlabUsage::RoofResidential => (1800.0, 1300.0, 600.0),
             SlabUsage::Office => (2900.0, 1800.0, 800.0),
             SlabUsage::ResearchRoom => (2900.0, 1800.0, 800.0),
             SlabUsage::Classroom => (2300.0, 2100.0, 1100.0),
-            SlabUsage::Store => (2900.0, 2400.0, 1300.0),
+            SlabUsage::Store | SlabUsage::RoofStore => (2900.0, 2400.0, 1300.0),
             SlabUsage::AssemblyFixed => (2900.0, 2600.0, 1600.0),
-            SlabUsage::AssemblyOther => (3500.0, 3200.0, 2100.0),
-            SlabUsage::Corridor => (3500.0, 3200.0, 2100.0),
+            SlabUsage::AssemblyOther | SlabUsage::Corridor => (3500.0, 3200.0, 2100.0),
             SlabUsage::RegistryArchive => (5900.0, 4900.0, 3900.0),
             SlabUsage::GeneralArchive => (7800.0, 6900.0, 4900.0),
             SlabUsage::MobileArchive => (11800.0, 10300.0, 7400.0),
@@ -564,9 +561,6 @@ impl SlabUsage {
             SlabUsage::MachineRoom => (4900.0, 2400.0, 1300.0),
             SlabUsage::Gymnasium => (3500.0, 3200.0, 2100.0),
             SlabUsage::Garage => (5400.0, 3900.0, 2000.0),
-            SlabUsage::Balcony => (1800.0, 1300.0, 600.0),
-            SlabUsage::RoofResidential => (1800.0, 1300.0, 600.0),
-            SlabUsage::RoofStore => (2900.0, 2400.0, 1300.0),
             SlabUsage::RoofUnused => (980.0, 600.0, 400.0),
             SlabUsage::RoofSteelGym => (980.0, 0.0, 0.0),
             SlabUsage::Custom {
@@ -613,7 +607,7 @@ mod tests {
 
     #[test]
     fn test_usage_table_values_n_per_mm2() {
-        // 令別表第1: 事務室 = 床用 2900 / 大梁用 1800 / 地震用 800 [N/m²]。
+        // 令85条1項の表: 事務室 = 床用 2900 / 大梁用 1800 / 地震用 800 [N/m²]。
         // 令85条1項の (い) 欄は「床の構造計算をする場合」で床版と小梁を分けないため、小梁用は床用と同じ値。
         let o = SlabUsage::Office;
         for (purpose, expected_n_per_mm2) in [
@@ -636,7 +630,7 @@ mod tests {
         );
         assert!((r.live_load(LoadPurpose::Frame) - 1300e-6).abs() < 1e-12);
         assert!((r.live_load(LoadPurpose::Seismic) - 600e-6).abs() < 1e-12);
-        // 国交省営繕基準（令和3年度版）で追加した室用途の値（[N/m²]）。
+        // 令85条1項の表および官庁営繕資料の値 [N/m²]。
         let cases: &[(SlabUsage, f64, f64, f64)] = &[
             (SlabUsage::ResearchRoom, 2900.0, 1800.0, 800.0),
             (SlabUsage::RegistryArchive, 5900.0, 4900.0, 3900.0),
@@ -647,7 +641,9 @@ mod tests {
             (SlabUsage::ComputerRoom, 4900.0, 2400.0, 1300.0),
             (SlabUsage::MachineRoom, 4900.0, 2400.0, 1300.0),
             (SlabUsage::Gymnasium, 3500.0, 3200.0, 2100.0),
-            (SlabUsage::Balcony, 1800.0, 1300.0, 600.0),
+            (SlabUsage::Corridor, 3500.0, 3200.0, 2100.0),
+            (SlabUsage::RoofResidential, 1800.0, 1300.0, 600.0),
+            (SlabUsage::RoofStore, 2900.0, 2400.0, 1300.0),
             (SlabUsage::RoofUnused, 980.0, 600.0, 400.0),
             (SlabUsage::RoofSteelGym, 980.0, 0.0, 0.0),
         ];
@@ -679,7 +675,6 @@ mod tests {
             SlabUsage::MachineRoom,
             SlabUsage::Gymnasium,
             SlabUsage::Garage,
-            SlabUsage::Balcony,
             SlabUsage::RoofResidential,
             SlabUsage::RoofStore,
             SlabUsage::RoofUnused,

@@ -12,6 +12,7 @@
 //! 受け持ち、寸法から架構を組み立てる判断はコアへ委ねる。
 
 use crate::app::App;
+use crate::tables::slabs::usage_label;
 use sepika_core::frame_gen::{BaseSupport, FrameSpec};
 use sepika_core::material_grade::material_presets;
 use sepika_core::model::{MaterialCategory, SlabUsage};
@@ -44,15 +45,15 @@ impl Default for FrameWizardState {
 /// 10 階前後までがスクロールなしで収まる。
 const STORY_ROWS_MAX_HEIGHT: f32 = 260.0;
 
-/// 用途選択で提示するプリセット（床タブと同じ並びの抜粋）。
-const USAGE_PRESETS: &[(Option<SlabUsage>, &str)] = &[
-    (None, "なし"),
-    (Some(SlabUsage::Office), "事務室"),
-    (Some(SlabUsage::Residential), "住宅の居室"),
-    (Some(SlabUsage::Classroom), "教室"),
-    (Some(SlabUsage::Store), "店舗の売場"),
-    (Some(SlabUsage::Corridor), "廊下・階段"),
-    (Some(SlabUsage::RoofUnused), "屋上（通常人が使用しない）"),
+/// 用途選択で提示するプリセット（床タブの選択肢の抜粋）。
+const USAGE_PRESETS: &[Option<SlabUsage>] = &[
+    None,
+    Some(SlabUsage::Office),
+    Some(SlabUsage::Residential),
+    Some(SlabUsage::Classroom),
+    Some(SlabUsage::Store),
+    Some(SlabUsage::Corridor),
+    Some(SlabUsage::RoofUnused),
 ];
 
 /// ウィザードのウィンドウを描く。生成が確定したら現在のモデルを置き換える。
@@ -311,16 +312,11 @@ fn options_section(ui: &mut egui::Ui, w: &mut FrameWizardState) {
                         .range(1.0..=1000.0),
                 );
                 ui.label("用途:");
-                let cur = USAGE_PRESETS
-                    .iter()
-                    .find(|(u, _)| *u == w.spec.slab_usage)
-                    .map(|(_, l)| *l)
-                    .unwrap_or("なし");
                 egui::ComboBox::from_id_salt("wiz_slab_usage")
-                    .selected_text(cur)
+                    .selected_text(usage_label(w.spec.slab_usage))
                     .show_ui(ui, |ui| {
-                        for (u, label) in USAGE_PRESETS {
-                            ui.selectable_value(&mut w.spec.slab_usage, *u, *label);
+                        for &usage in USAGE_PRESETS {
+                            ui.selectable_value(&mut w.spec.slab_usage, usage, usage_label(usage));
                         }
                     });
             });
