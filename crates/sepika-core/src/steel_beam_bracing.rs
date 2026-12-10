@@ -4,9 +4,9 @@ use std::collections::HashMap;
 
 use crate::adjacency::NodeAdjacency;
 use crate::dof::Dof;
-use crate::geom::vec3::{cross, local_frame_axes};
+use crate::geom::vec3::{cross, local_frame_axes, sub};
 use crate::ids::ElemId;
-use crate::model::{ElementData, EndCondition, Model, SecondaryMemberKind, SupportMemberId};
+use crate::model::{ElementData, EndCondition, Model, Node, SecondaryMemberKind, SupportMemberId};
 
 /// 横補剛から除外していない小梁の取付き位置を、大梁ID別の実材軸比で返す。
 pub fn bracing_positions(model: &Model) -> HashMap<ElemId, Vec<f64>> {
@@ -38,13 +38,6 @@ fn end_supports_exist(
         .primary_frame_axis_end_positions(elem)?
         .ok_or("鋼大梁の実材軸を確認できません")?;
     let [axis, _, lateral] = local_frame_axes(i, j, elem.local_axis.ref_vector)?;
-    let translations = [Dof::Ux, Dof::Uy, Dof::Uz];
-    let rotations = [Dof::Rx, Dof::Ry, Dof::Rz];
-    let transfers_rotation = |end| match end {
-        EndCondition::Fixed => true,
-        EndCondition::Pinned => false,
-        EndCondition::SemiRigid { k_theta } => k_theta.is_finite() && k_theta > 0.0,
-    };
     for (side, &node) in elem.nodes.iter().enumerate() {
         let end_name = ["i端", "j端"][side];
         if check_rotational_connections && !transfers_rotation(elem.end_cond[side]) {
@@ -58,15 +51,26 @@ fn end_supports_exist(
                         .iter()
                         .take(2)
                         .position(|&endpoint| endpoint == node)
-                        .is_some_and(|end| transfers_rotation(other.end_cond[end])))
+                        .is_some_and(|end| {
+                            transfers_rotation(other.end_cond[end])
+                                && far_end_has_restraint_or_connection(
+                                    model,
+                                    adjacent,
+                                    other,
+                                    end,
+                                    [i, j][side],
+                                    axis,
+                                    lateral,
+                                )
+                        }))
         });
         let restraint = model.node(node).is_some_and(|node| {
-            let offset_lever = cross(elem.end_offsets_mm[side], lateral);
-            (0..3).all(|d| {
-                (lateral[d] == 0.0 || node.restraint.is_fixed(translations[d]))
-                    && (axis[d] == 0.0 && offset_lever[d] == 0.0
-                        || node.restraint.is_fixed(rotations[d]))
-            })
+            restrains_lateral_translation_and_torsion(
+                node,
+                elem.end_offsets_mm[side],
+                axis,
+                lateral,
+            )
         });
         if !frame_joint && !restraint {
             if check_rotational_connections {
@@ -80,6 +84,57 @@ fn end_supports_exist(
         }
     }
     Ok(())
+}
+
+fn transfers_rotation(end: EndCondition) -> bool {
+    match end {
+        EndCondition::Fixed => true,
+        EndCondition::Pinned => false,
+        EndCondition::SemiRigid { k_theta } => k_theta.is_finite() && k_theta > 0.0,
+    }
+}
+
+fn restrains_lateral_translation_and_torsion(
+    node: &Node,
+    offset_mm: [f64; 3],
+    axis: [f64; 3],
+    lateral: [f64; 3],
+) -> bool {
+    let translations = [Dof::Ux, Dof::Uy, Dof::Uz];
+    let rotations = [Dof::Rx, Dof::Ry, Dof::Rz];
+    let offset_lever = cross(offset_mm, lateral);
+    (0..3).all(|d| {
+        (lateral[d] == 0.0 || node.restraint.is_fixed(translations[d]))
+            && (axis[d] == 0.0 && offset_lever[d] == 0.0 || node.restraint.is_fixed(rotations[d]))
+    })
+}
+
+fn far_end_has_restraint_or_connection(
+    model: &Model,
+    adjacent: &NodeAdjacency,
+    member: &ElementData,
+    end: usize,
+    supported_end_mm: [f64; 3],
+    axis: [f64; 3],
+    lateral: [f64; 3],
+) -> bool {
+    let far = 1 - end;
+    let Some(&far_id) = member.nodes.get(far) else {
+        return false;
+    };
+    // 自由端で終わる延長材は、接合部の横移動とねじれに剛体変位で追従できる。
+    model.node(far_id).is_some_and(|node| {
+        (member.end_cond[far] == EndCondition::Fixed
+            && restrains_lateral_translation_and_torsion(
+                node,
+                sub(supported_end_mm, node.coord),
+                axis,
+                lateral,
+            ))
+            || adjacent
+                .elements_at(model, far_id)
+                .any(|other| other.id != member.id)
+    })
 }
 
 /// 支持を確認した実材軸端と採用する小梁取付きを、i端起点 [mm] の昇順で返す。

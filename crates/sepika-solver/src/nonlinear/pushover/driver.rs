@@ -703,10 +703,20 @@ fn steel_limit_reason(
         let capacity_reached = check.stop_at_capacity && check.ratio.is_some_and(|r| r >= 1.0);
         (capacity_reached || plastic_before_limit).then(|| {
             let label = check.member.0;
+            let reason = match check.kind {
+                SteelLimitKind::BeamLateralBuckling => "横座屈曲げ耐力への到達",
+                SteelLimitKind::BeamPlasticBracing if check.ratio.is_some() => {
+                    "塑性回転に必要な補剛間隔を満たさない"
+                }
+                SteelLimitKind::BeamPlasticBracing => "塑性回転に必要な補剛条件が未確認",
+                SteelLimitKind::ColumnStrength => "柱の部材耐力への到達",
+                SteelLimitKind::ColumnPlasticRotation => "柱の塑性回転条件を満たさない",
+                _ => check.kind.label(),
+            };
             let interval = check.interval_mm.map_or(String::new(), |[start, end]| {
                 format!("（実材軸上 {start:.1}–{end:.1} mm）")
             });
-            format!("部材ID {label}{interval} {}", check.detail)
+            format!("部材ID {label}{interval} {reason}。{}", check.detail)
         })
     })
 }

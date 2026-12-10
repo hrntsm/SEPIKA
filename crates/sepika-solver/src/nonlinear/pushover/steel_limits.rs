@@ -422,7 +422,7 @@ fn euler_n(e_mpa: f64, inertia_mm4: f64, length_mm: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sepika_core::dof::Dof6Mask;
+    use sepika_core::dof::{Dof, Dof6Mask};
     use sepika_core::ids::{MaterialId, NodeId, SectionId};
     use sepika_core::model::{ForceRegime, LocalAxis};
     use sepika_element::behavior::LocalVec;
@@ -453,7 +453,7 @@ mod tests {
     }
 
     #[test]
-    fn pinned_connections_do_not_supply_pushover_lateral_buckling_support() {
+    fn only_restrained_connections_supply_pushover_lateral_buckling_support() {
         let length_mm = 6000.0;
         let mut model = super::super::tests::single_column_model(235.0, 80_000.0);
         model.nodes[1].coord = [length_mm, 0.0, 0.0];
@@ -528,6 +528,39 @@ mod tests {
 
         model.nodes[0].restraint = Dof6Mask::FIXED;
         model.nodes[1].restraint = Dof6Mask::FIXED;
+        assert_eq!(lateral(&model).ratio, Some(0.0));
+
+        model.nodes[1].restraint = Dof6Mask::FREE;
+        model.nodes[3].coord = [length_mm + 3000.0, 0.0, 0.0];
+        model.nodes[3].restraint = Dof6Mask::FREE;
+        model.elements[2].local_axis = axis;
+        model.elements[2].end_cond[1] = EndCondition::Fixed;
+        let unsupported = lateral(&model);
+        assert!(unsupported.detail.contains("j端"));
+        assert!(unsupported.prevents_design_adoption());
+        assert!(sepika_core::steel_beam_bracing::bracing_boundaries_mm(
+            &model,
+            &adjacent,
+            &model.elements[0],
+            &[],
+            length_mm,
+        )
+        .is_ok());
+
+        model.nodes[3].restraint.set_fixed(Dof::Ux);
+        assert!(lateral(&model).prevents_design_adoption());
+        model.nodes[3].restraint = Dof6Mask::FREE;
+        model.nodes[3].restraint.set_fixed(Dof::Uy);
+        model.nodes[3].restraint.set_fixed(Dof::Rx);
+        assert!(lateral(&model).prevents_design_adoption());
+        model.nodes[3].restraint.set_fixed(Dof::Rz);
+        assert_eq!(lateral(&model).ratio, Some(0.0));
+        model.nodes[3].restraint = Dof6Mask::PINNED;
+        assert!(lateral(&model).prevents_design_adoption());
+        model.nodes[3].restraint = Dof6Mask::FIXED;
+        model.elements[2].end_cond[0] = EndCondition::Pinned;
+        assert!(lateral(&model).prevents_design_adoption());
+        model.elements[2].end_cond[0] = EndCondition::Fixed;
         assert_eq!(lateral(&model).ratio, Some(0.0));
 
         model.elements[0].end_cond[0] = EndCondition::Pinned;
