@@ -103,7 +103,7 @@ pub(crate) fn assign_slab_draft(
     Ok(())
 }
 
-/// 用途選択で提示するプリセット（令別表第1／国交省営繕基準・令和3年度版）。
+/// 用途選択で提示するプリセット（令85条1項の表・官庁営繕資料）。
 /// `None` は「なし（積載寄与なし）」。任意入力（`Custom`）は値を保持するため
 /// ここには入れず、コンボ内の特別な項目から初期化する。並びは国交省営繕基準の表に概ね沿う。
 const USAGE_PRESETS: &[Option<SlabUsage>] = &[
@@ -125,25 +125,24 @@ const USAGE_PRESETS: &[Option<SlabUsage>] = &[
     Some(SlabUsage::MachineRoom),
     Some(SlabUsage::Gymnasium),
     Some(SlabUsage::Garage),
-    Some(SlabUsage::Balcony),
     Some(SlabUsage::RoofResidential),
     Some(SlabUsage::RoofStore),
     Some(SlabUsage::RoofUnused),
     Some(SlabUsage::RoofSteelGym),
 ];
 
-fn usage_label(u: Option<SlabUsage>) -> &'static str {
+pub(crate) fn usage_label(u: Option<SlabUsage>) -> &'static str {
     match u {
         None => "なし",
         Some(SlabUsage::Residential) => "住宅の居室・寝室・病室",
-        Some(SlabUsage::Office) => "事務室・会議室・食堂",
+        Some(SlabUsage::Office) => "事務室",
         Some(SlabUsage::ResearchRoom) => "研究室",
         Some(SlabUsage::Classroom) => "教室",
         Some(SlabUsage::Store) => "百貨店・店舗の売場",
         Some(SlabUsage::AssemblyFixed) => "集会室・客席（固定席）",
         Some(SlabUsage::AssemblyOther) => "集会室・客席（その他）",
-        Some(SlabUsage::Corridor) => "廊下・玄関・階段",
-        Some(SlabUsage::RegistryArchive) => "法務局登記書庫",
+        Some(SlabUsage::Corridor) => "廊下・玄関・階段（教室・売場・客席等に連絡）",
+        Some(SlabUsage::RegistryArchive) => "法務局登記書庫（W型書架8段6連）",
         Some(SlabUsage::GeneralArchive) => "一般書庫・倉庫等",
         Some(SlabUsage::MobileArchive) => "移動書架書庫・電算室空調機室・用具庫等",
         Some(SlabUsage::LabChemistry) => "一般実験室（化学系）",
@@ -152,9 +151,8 @@ fn usage_label(u: Option<SlabUsage>) -> &'static str {
         Some(SlabUsage::MachineRoom) => "機械室",
         Some(SlabUsage::Gymnasium) => "体育館・武道場等",
         Some(SlabUsage::Garage) => "自動車車庫・通路",
-        Some(SlabUsage::Balcony) => "片持バルコニー・庇等",
-        Some(SlabUsage::RoofResidential) => "屋上（学校・百貨店の類を除く）",
-        Some(SlabUsage::RoofStore) => "屋上（学校・百貨店の類）",
+        Some(SlabUsage::RoofResidential) => "屋上広場・バルコニー（学校・百貨店以外）",
+        Some(SlabUsage::RoofStore) => "屋上広場・バルコニー（学校・百貨店）",
         Some(SlabUsage::RoofUnused) => "屋上（通常人が使用しない）",
         Some(SlabUsage::RoofSteelGym) => "屋上（鉄骨造体育館・武道場等／短期）",
         Some(SlabUsage::Custom { .. }) => "任意入力",
@@ -1007,6 +1005,25 @@ fn slab_top_reinforcement(ui: &mut egui::Ui, app: &mut App) {
             if let Some(reason) = app.core.scoped.undo.last_error() {
                 ui.colored_label(crate::theme::ERROR_RED, reason);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roof_and_balcony_presets_identify_the_building_use() {
+        for (usage, expected_label) in [
+            (
+                SlabUsage::RoofResidential,
+                "屋上広場・バルコニー（学校・百貨店以外）",
+            ),
+            (SlabUsage::RoofStore, "屋上広場・バルコニー（学校・百貨店）"),
+        ] {
+            assert!(USAGE_PRESETS.contains(&Some(usage)));
+            assert_eq!(usage_label(Some(usage)), expected_label);
         }
     }
 }
