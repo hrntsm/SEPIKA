@@ -563,6 +563,43 @@ mod tests {
         model.elements[2].end_cond[0] = EndCondition::Fixed;
         assert_eq!(lateral(&model).ratio, Some(0.0));
 
+        model.nodes[3].restraint = Dof6Mask::FREE;
+        let mut continuation = model.nodes[3].clone();
+        continuation.id = NodeId(4);
+        continuation.coord[0] += 3000.0;
+        continuation.restraint = Dof6Mask::FIXED;
+        model.nodes.push(continuation);
+        model.elements.push(ElementData {
+            id: ElemId(3),
+            nodes: smallvec::smallvec![NodeId(3), NodeId(4)],
+            local_axis: axis,
+            end_cond: [EndCondition::Pinned, EndCondition::Fixed],
+            ..column.clone()
+        });
+        assert!(lateral(&model).prevents_design_adoption());
+        model.elements[3].end_cond[0] = EndCondition::Fixed;
+        model.elements[2].end_cond[0] = EndCondition::Pinned;
+        assert!(lateral(&model).prevents_design_adoption());
+        model.elements[2].end_cond[0] = EndCondition::Fixed;
+        assert_eq!(lateral(&model).ratio, Some(0.0));
+        model.nodes[4].restraint = Dof6Mask::FREE;
+        assert!(lateral(&model).prevents_design_adoption());
+
+        model.nodes[4].restraint = Dof6Mask::PINNED;
+        let mut second_support = model.nodes[4].clone();
+        second_support.id = NodeId(5);
+        second_support.coord = [length_mm + 6000.0, 3000.0, 0.0];
+        model.nodes.push(second_support);
+        model.elements.push(ElementData {
+            id: ElemId(4),
+            nodes: smallvec::smallvec![NodeId(3), NodeId(5)],
+            local_axis: axis,
+            ..column
+        });
+        assert_eq!(lateral(&model).ratio, Some(0.0));
+        model.nodes[5].coord = [length_mm + 9000.0, 0.0, 0.0];
+        assert!(lateral(&model).prevents_design_adoption());
+
         model.elements[0].end_cond[0] = EndCondition::Pinned;
         assert!(lateral(&model).detail.contains("回転を解放した接合"));
     }

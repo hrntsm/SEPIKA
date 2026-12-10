@@ -1,11 +1,11 @@
 //! 鋼大梁の横補剛区間を定めるモデル幾何。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::adjacency::NodeAdjacency;
-use crate::dof::Dof;
-use crate::geom::vec3::{cross, local_frame_axes, sub};
-use crate::ids::ElemId;
+use crate::dof::{Dof, Dof6Mask};
+use crate::geom::vec3::{cross, dot, local_frame_axes, norm, sub};
+use crate::ids::{ElemId, NodeId};
 use crate::model::{ElementData, EndCondition, Model, Node, SecondaryMemberKind, SupportMemberId};
 
 /// 横補剛から除外していない小梁の取付き位置を、大梁ID別の実材軸比で返す。
@@ -43,36 +43,22 @@ fn end_supports_exist(
         if check_rotational_connections && !transfers_rotation(elem.end_cond[side]) {
             return Err(format!("鋼大梁の{end_name}は回転を解放した接合です"));
         }
-        let frame_joint = adjacent.elements_at(model, node).any(|other| {
-            other.id != elem.id
-                && (!check_rotational_connections
-                    || other
-                        .nodes
-                        .iter()
-                        .take(2)
-                        .position(|&endpoint| endpoint == node)
-                        .is_some_and(|end| {
-                            transfers_rotation(other.end_cond[end])
-                                && far_end_has_restraint_or_connection(
-                                    model,
-                                    adjacent,
-                                    other,
-                                    end,
-                                    [i, j][side],
-                                    axis,
-                                    lateral,
-                                )
-                        }))
-        });
-        let restraint = model.node(node).is_some_and(|node| {
-            restrains_lateral_translation_and_torsion(
-                node,
-                elem.end_offsets_mm[side],
-                axis,
-                lateral,
-            )
-        });
-        if !frame_joint && !restraint {
+        let supported = if check_rotational_connections {
+            has_rotational_support_path(model, adjacent, elem.id, node, [i, j][side], axis, lateral)
+        } else {
+            adjacent
+                .elements_at(model, node)
+                .any(|other| other.id != elem.id)
+                || model.node(node).is_some_and(|node| {
+                    restrains_lateral_translation_and_torsion(
+                        node,
+                        elem.end_offsets_mm[side],
+                        axis,
+                        lateral,
+                    )
+                })
+        };
+        if !supported {
             if check_rotational_connections {
                 return Err(format!(
                     "鋼大梁の{end_name}に回転を伝達できる柱・梁との接合または横移動・ねじれの拘束を確認できません"
@@ -109,32 +95,102 @@ fn restrains_lateral_translation_and_torsion(
     })
 }
 
-fn far_end_has_restraint_or_connection(
+fn has_rotational_support_path(
     model: &Model,
     adjacent: &NodeAdjacency,
-    member: &ElementData,
-    end: usize,
+    girder_id: ElemId,
+    start_id: NodeId,
     supported_end_mm: [f64; 3],
     axis: [f64; 3],
     lateral: [f64; 3],
 ) -> bool {
-    let far = 1 - end;
-    let Some(&far_id) = member.nodes.get(far) else {
-        return false;
-    };
-    // 自由端で終わる延長材は、接合部の横移動とねじれに剛体変位で追従できる。
-    model.node(far_id).is_some_and(|node| {
-        (member.end_cond[far] == EndCondition::Fixed
+    let mut visited = HashSet::<(NodeId, bool)>::new();
+    let starts_at_node = model
+        .node(start_id)
+        .is_some_and(|node| norm(sub(supported_end_mm, node.coord)) <= 1e-9);
+    let mut pending = VecDeque::from([(start_id, EndCondition::Fixed, starts_at_node)]);
+    let mut translation_supports = [None; 2];
+    // 照査する梁まで経路に含めると、片持梁が自身の固定端で支持されたことになる。
+    while let Some((node_id, connection, at_node)) = pending.pop_front() {
+        let Some(node) = model.node(node_id) else {
+            continue;
+        };
+        if at_node
+            && node.restraint.0 & Dof6Mask::PINNED.0 == Dof6Mask::PINNED.0
+            && translation_supports_restraint(
+                &mut translation_supports,
+                node.coord,
+                supported_end_mm,
+                axis,
+                lateral,
+            )
+        {
+            return true;
+        }
+        let fixed = connection == EndCondition::Fixed;
+        if !transfers_rotation(connection) || !visited.insert((node_id, fixed)) {
+            continue;
+        }
+        if fixed
             && restrains_lateral_translation_and_torsion(
                 node,
                 sub(supported_end_mm, node.coord),
                 axis,
                 lateral,
-            ))
-            || adjacent
-                .elements_at(model, far_id)
-                .any(|other| other.id != member.id)
-    })
+            )
+        {
+            return true;
+        }
+        pending.extend(
+            adjacent
+                .elements_at(model, node_id)
+                .filter(|other| other.id != girder_id)
+                .filter_map(|other| {
+                    let [i, j, ..] = *other.nodes.as_slice() else {
+                        return None;
+                    };
+                    let [near, far] = if i == node_id { [0, 1] } else { [1, 0] };
+                    let nodes = [i, j];
+                    transfers_rotation(other.end_cond[near]).then_some((
+                        nodes[far],
+                        other.end_cond[far],
+                        other.end_offsets_mm[far] == [0.0; 3],
+                    ))
+                }),
+        );
+    }
+    false
+}
+
+fn translation_supports_restraint(
+    supports: &mut [Option<[f64; 3]>; 2],
+    support_mm: [f64; 3],
+    supported_end_mm: [f64; 3],
+    axis: [f64; 3],
+    lateral: [f64; 3],
+) -> bool {
+    let Some(first_mm) = supports[0] else {
+        supports[0] = Some(support_mm);
+        return false;
+    };
+    let spacing_mm = sub(support_mm, first_mm);
+    let length_mm = norm(spacing_mm);
+    if length_mm <= 1e-9 {
+        return false;
+    }
+    let support_axis = spacing_mm.map(|value| value / length_mm);
+    if let Some(second_mm) = supports[1] {
+        let first_axis = sub(second_mm, first_mm);
+        if norm(cross(first_axis, support_axis)) > 1e-10 * norm(first_axis) {
+            return true;
+        }
+    } else {
+        supports[1] = Some(support_mm);
+    }
+    // 二つの並進支点だけでは、両支点を結ぶ直線まわりの剛体回転が拘束されない。
+    let lever_mm = sub(supported_end_mm, first_mm);
+    dot(support_axis, axis).abs() <= 1e-10
+        && dot(cross(support_axis, lever_mm), lateral).abs() <= 1e-10 * norm(lever_mm).max(1.0)
 }
 
 /// 支持を確認した実材軸端と採用する小梁取付きを、i端起点 [mm] の昇順で返す。
