@@ -45,6 +45,7 @@ fn demand(axial_range_n: [f64; 2], max_mq: [(f64, f64); 2]) -> MemberDemand {
             axial_range_n,
             max_mq,
         }),
+        rc_column_axial_range_n: Some(axial_range_n),
         ..MemberDemand::from_pushover(axial_range_n[1], 5.0e8, 0.0, 2.0e5, 0.0, 0.0)
     }
 }

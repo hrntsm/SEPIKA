@@ -97,6 +97,11 @@ pub fn member_demand_from_pushover(
                     r.rp,
                 );
                 d.rc_ultimate_shear = r.rc_ultimate_shear;
+                d.rc_column_axial_range_n = r.rc_column_actions.and_then(|actions| {
+                    let [start_mm, end_mm] = actions.face_positions_mm;
+                    (start_mm.is_finite() && end_mm.is_finite() && start_mm < end_mm)
+                        .then_some(actions.axial_range_n)
+                });
                 d.rc_beam_ultimate_shear = r.rc_beam_ultimate_shear;
                 d.q_long = q_long_by_elem.and_then(|m| m.get(&r.elem).copied());
                 (r.elem, d)
@@ -494,6 +499,8 @@ mod tests {
 
     #[test]
     fn pushover_maps_response_and_optional_ql() {
+        use sepika_solver::nonlinear::pushover::RcColumnConfirmedActions;
+
         let resp = [PushoverMemberResponse {
             elem: ElemId(3),
             axial: 2000.0,
@@ -506,7 +513,16 @@ mod tests {
             wall_shear_signed: None,
             rc_ultimate_shear: None,
             rc_beam_ultimate_shear: None,
-            rc_column_actions: None,
+            rc_column_actions: Some(RcColumnConfirmedActions {
+                face_positions_mm: [100.0, 2_850.0],
+                axial_range_n: [-5_000.0, 3_000.0],
+                path_min_axial_n: Some(-10_000.0),
+                max_shear_n: [40_000.0, 5_000.0],
+                max_moment_nmm: [3.0e6, 1.0e6],
+                max_torsion_nmm: 0.0,
+                path_directions: None,
+                gravity_absent: false,
+            }),
             rc_column_table_compression_n: None,
             rc_column_table_shear_n: None,
             rc_column_force_issue: None,
@@ -519,6 +535,19 @@ mod tests {
         assert_eq!(*id, ElemId(3));
         assert!((d.n_axial - 2000.0).abs() < 1e-12);
         assert_eq!(d.q_long, Some(8_000.0));
+        assert_eq!(d.rc_column_axial_range_n, Some([-5_000.0, 3_000.0]));
+        let mut invalid_span = resp[0];
+        invalid_span
+            .rc_column_actions
+            .as_mut()
+            .unwrap()
+            .face_positions_mm = [2_850.0, 100.0];
+        assert_eq!(
+            member_demand_from_pushover(&[invalid_span], None).unwrap()[0]
+                .1
+                .rc_column_axial_range_n,
+            None
+        );
         for axial in [-2000.0, 0.0, 2000.0] {
             let signed = [PushoverMemberResponse { axial, ..resp[0] }];
             assert_eq!(
