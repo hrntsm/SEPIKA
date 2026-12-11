@@ -8,7 +8,9 @@ use super::geom::member_local_frame;
 use super::geom::{axial_compression, dot3, recording_force};
 use super::types::{MemberShearDiagnostic, MemberShearYield, ShearYieldEvent};
 use sepika_core::ids::ElemId;
-use sepika_core::material_grade::{material_strength_factor_rebar, material_strength_factor_steel};
+use sepika_core::material_grade::{
+    material_strength_factor_main_rebar, material_strength_factor_steel,
+};
 use sepika_core::model::{ElementData, Material, MaterialCategory, Model, Section};
 use sepika_core::rc_capacity::{rc_qsu_simple, RcCapacityInput};
 use sepika_core::section_shape::SectionShape;
@@ -150,7 +152,9 @@ fn real_rebar_capacity_input(
         sigma_y: sepika_core::material_grade::rebar_yield_strength(rebar_mat)
             .or(mat.fy)
             .unwrap_or(345.0)
-            * rebar_mat.map(material_strength_factor_rebar).unwrap_or(1.1),
+            * rebar_mat
+                .map(material_strength_factor_main_rebar)
+                .unwrap_or(1.1),
         fc,
         pw,
         sigma_wy: sepika_core::material_grade::shear_rebar_yield_strength(shear_mat)

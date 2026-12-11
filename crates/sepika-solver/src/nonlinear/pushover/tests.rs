@@ -1562,8 +1562,8 @@ fn test_compute_shear_yield_qy_rc_rect_matches_arakawa_handcalc() {
     // y 方向（強軸曲げのせん断）: b=幅, d=せい, 引張鉄筋は X 方向最外段。
     // しきい値のせん断有効断面積は断面 as_z（ウェブ）由来（クロス変換）。
     // 本モジュール（shear_yield.rs）は保有水平耐力計算専用のため、主筋 σy には
-    // 材料強度係数（直接入力係数優先、なければ一律1.1）を無条件で乗じる
-    // （`material_strength_factor_rebar`）。せん断補強筋 σwy=295 は割増対象外。
+    // 主筋SD345の割増が空欄の場合は1.1。
+    // （`material_strength_factor_main_rebar`）。せん断補強筋 σwy=295 は割増対象外。
     let edge_y = rebar.edge_steel(RectEdge::Top, b, d);
     let qsu_y_handcalc = rc_qsu_simple(&RcCapacityInput {
         b,
@@ -2200,7 +2200,7 @@ fn test_build_shear_yield_thresholds_rc_rect_falls_back_when_rigid_zone_exceeds_
         d_eff: rebar
             .edge_steel(sepika_core::rc_rebar_geom::RectEdge::Top, b, d)
             .effective_depth_mm,
-        // 主筋の材料強度係数（一律1.1）を乗じた 345×1.1。
+        // 主筋SD345の割増が空欄のため345×1.1。
         sigma_y: 345.0 * 1.1,
         fc: 24.0,
         pw: rebar.aw_x_mm2() / (b * rebar.hoop.pitch),
@@ -2658,7 +2658,7 @@ fn rc_rebar_strength_in_pushover_capacity_and_yield_thresholds() {
 }
 
 #[test]
-fn pushover_uses_entered_high_strength_main_rebar_fy_and_factor() {
+fn pushover_uses_input_factor_or_one_for_custom_main_rebar() {
     use sepika_core::model::AnalysisKind;
     use sepika_core::section_shape::{RebarSize, StandardRebar};
     use sepika_element::factory::{build_hinge_view, StrengthBasis};
@@ -2683,7 +2683,6 @@ fn pushover_uses_entered_high_strength_main_rebar_fy_and_factor() {
     };
 
     for (name, fy, factor) in [
-        ("USD685B", Some(685.0), None),
         ("USD685A", Some(685.0), Some(0.0)),
         ("USD685", Some(685.0), Some(-0.95)),
         ("USD685B", Some(685.0), Some(f64::NAN)),
@@ -2693,9 +2692,7 @@ fn pushover_uses_entered_high_strength_main_rebar_fy_and_factor() {
         ("USD590", None, Some(1.0)),
         ("USD590A", None, Some(1.0)),
         ("USD590B", None, Some(1.0)),
-        ("USD658B", Some(685.0), None),
         ("直接入力の主筋", Some(685.0), Some(f64::INFINITY)),
-        ("SD685", Some(685.0), None),
     ] {
         model.materials[1].name = name.into();
         model.materials[1].fy = fy;
@@ -2733,30 +2730,38 @@ fn pushover_uses_entered_high_strength_main_rebar_fy_and_factor() {
     let expected_tension = 12.0 * 506.7 * 685.0;
     assert!((nominal.mn_surface.unwrap().n_tens - expected_tension).abs() < 1e-6);
 
-    let [unscaled_capacity, increased_capacity, reduced_capacity] = [
-        ("USD685B", 685.0, 1.0, 685.0),
-        (" USD685A ", 685.0, 1.2, 822.0),
-        ("直接入力の主筋", 685.0, 0.95, 650.75),
-    ]
-    .map(|(name, fy, factor, expected_fy)| {
-        model.materials[1].name = name.into();
-        model.materials[1].fy = Some(fy);
-        model.materials[1].strength_factor = Some(factor);
-        let view = hinge(
-            &model,
-            StrengthBasis::MaterialStrength,
-            AnalysisKind::Incremental,
-        );
-        let expected_tension = 12.0 * 506.7 * expected_fy;
-        assert!((view.mn_surface.unwrap().n_tens - expected_tension).abs() < 1e-6);
-        let shear = build_shear_yield_thresholds(&model);
-        let DirThreshold::RcArakawa { input, .. } = &shear[0].y else {
-            panic!("RC矩形柱のせん断耐力を算定できません");
-        };
-        assert_eq!(input.sigma_y, expected_fy);
-        assert_eq!(input.sigma_wy, 295.0);
-        run(&model).unwrap().qu
-    });
+    let [unscaled_capacity, approved_blank, custom_high_blank, alias_blank, alias_explicit, increased_capacity, reduced_capacity] =
+        [
+            ("USD685B", 685.0, Some(1.0), 685.0),
+            ("USD685B", 685.0, None, 685.0),
+            ("SD685", 685.0, None, 685.0),
+            ("SD345-別材料", 345.0, None, 345.0),
+            ("SD345-別材料", 345.0, Some(1.0), 345.0),
+            (" USD685A ", 685.0, Some(1.2), 822.0),
+            ("直接入力の主筋", 685.0, Some(0.95), 650.75),
+        ]
+        .map(|(name, fy, factor, expected_fy)| {
+            model.materials[1].name = name.into();
+            model.materials[1].fy = Some(fy);
+            model.materials[1].strength_factor = factor;
+            let view = hinge(
+                &model,
+                StrengthBasis::MaterialStrength,
+                AnalysisKind::Incremental,
+            );
+            let expected_tension = 12.0 * 506.7 * expected_fy;
+            assert!((view.mn_surface.unwrap().n_tens - expected_tension).abs() < 1e-6);
+            let shear = build_shear_yield_thresholds(&model);
+            let DirThreshold::RcArakawa { input, .. } = &shear[0].y else {
+                panic!("RC矩形柱のせん断耐力を算定できません");
+            };
+            assert_eq!(input.sigma_y, expected_fy);
+            assert_eq!(input.sigma_wy, 295.0);
+            run(&model).unwrap().qu
+        });
+    assert_eq!(approved_blank, unscaled_capacity);
+    assert_eq!(custom_high_blank, unscaled_capacity);
+    assert_eq!(alias_blank, alias_explicit);
     assert!(increased_capacity > unscaled_capacity);
     assert!(unscaled_capacity > reduced_capacity && reduced_capacity > 0.0);
 
@@ -2833,18 +2838,11 @@ fn pushover_withholds_reference_backbone_for_concentrated_rc_beam_with_usd685() 
     let dofmap = DofMap::build(&model);
     let reducer = Reducer::build(&model, &dofmap);
     let run = |model: &Model| pushover_analysis(model, &dofmap, &reducer, SeismicDir::X, 40, 5.0);
-    let diagnostic = run(&model).expect_err("認定主筋の割増の空欄を診断する");
-    assert!(
-        diagnostic.contains("部材 ID 1 の主筋の材料 ID 3"),
-        "{diagnostic}"
-    );
-    assert!(
-        diagnostic.contains("割増には正の有限値の明示"),
-        "{diagnostic}"
-    );
-    model.materials[3].strength_factor = Some(1.05);
-    let diagnostic = run(&model).expect_err("指定骨格の降伏モーメントを確認できません");
-    assert!(diagnostic.contains("降伏モーメント"), "{diagnostic}");
+    for factor in [None, Some(1.05)] {
+        model.materials[3].strength_factor = factor;
+        let diagnostic = run(&model).expect_err("指定骨格の降伏モーメントを確認できません");
+        assert!(diagnostic.contains("降伏モーメント"), "{diagnostic}");
+    }
     model.materials[3].name = "SD345".into();
     model.materials[3].fy = Some(345.0);
     assert!(run(&model).unwrap().qu > 0.0);

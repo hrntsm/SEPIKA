@@ -71,19 +71,21 @@ fn confirmed_axial_limits_use_the_whole_rectangular_and_circular_section() {
 }
 
 #[test]
-fn confirmed_axial_check_uses_the_input_factor_and_rejects_unverified_ranges() {
+fn confirmed_axial_check_uses_input_factor_or_one_and_rejects_unverified_ranges() {
     let mut model = model(false);
     let mut main = model.materials[1].clone();
     main.id = sepika_core::ids::MaterialId(2);
     main.name = "任意登録の主筋".into();
     main.fy = Some(600.0);
-    main.strength_factor = Some(1.2);
     model.sections[0].rebar_material = Some(main.id);
     model.materials.push(main);
-    let result = check(&model, Some([-1_500_000.0, 4_000_000.0]), 40_000.0);
-    let axial = result.axial_check.unwrap().unwrap();
-    assert!((axial.capacity.nut + 8.0 * PI * 9.5 * 9.5 * 720.0).abs() < 1e-6);
-    assert!(axial.is_ok());
+    for (factor, expected_fy, expected_ok) in [(None, 600.0, false), (Some(1.2), 720.0, true)] {
+        model.materials[2].strength_factor = factor;
+        let result = check(&model, Some([-1_500_000.0, 4_000_000.0]), 40_000.0);
+        let axial = result.axial_check.unwrap().unwrap();
+        assert!((axial.capacity.nut + 8.0 * PI * 9.5 * 9.5 * expected_fy).abs() < 1e-6);
+        assert_eq!(axial.is_ok(), expected_ok);
+    }
 
     for range in [None, Some([1.0, -1.0]), Some([0.0, f64::INFINITY])] {
         let result = check(&model, range, 40_000.0);

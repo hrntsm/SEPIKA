@@ -671,7 +671,7 @@ pub(crate) fn member_rebar_material_strength_issue(
     if concentrated {
         return None;
     }
-    let factor = basis.rebar_factor(Some(material));
+    let factor = basis.main_rebar_factor(Some(material));
     let reason = match material.fy {
         _ if !factor.is_finite() || factor <= 0.0 => "割増には正の有限値が必要です",
         Some(fy) if fy.is_finite() && fy > 0.0 => {

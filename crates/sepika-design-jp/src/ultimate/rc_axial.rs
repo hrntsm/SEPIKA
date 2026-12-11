@@ -1,7 +1,7 @@
 //! RC柱の軸終局耐力と確定総応答に対する照査。圧縮正、引張負。
 
 use sepika_core::material_grade::{
-    main_rebar_material_strength_issue, material_strength_factor_rebar, rebar_yield_strength,
+    main_rebar_material_strength_issue, material_strength_factor_main_rebar, rebar_yield_strength,
 };
 use sepika_core::model::{Material, MaterialCategory};
 use sepika_core::section_shape::SectionShape;
@@ -62,7 +62,7 @@ pub(super) fn confirmed_column_axial_capacity(
         _ => return Err("軸終局耐力の対象となるRC柱断面を確認できません".into()),
     };
     let concrete_n = shape.try_calc_area()? * fc;
-    let steel_n = steel_area_mm2 * (fy * material_strength_factor_rebar(material));
+    let steel_n = steel_area_mm2 * (fy * material_strength_factor_main_rebar(material));
     let compression_n = concrete_n + steel_n;
     if concrete_n > 0.0 && steel_n > 0.0 && compression_n.is_finite() {
         Ok(RcAxialUltimate {

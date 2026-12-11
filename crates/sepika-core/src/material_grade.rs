@@ -397,14 +397,24 @@ pub fn steel_holding_material_issue(model: &crate::model::Model) -> Option<Strin
 
 const ORDINARY_JIS_REBAR_MAX_STRENGTH_FACTOR: f64 = 1.1;
 
-/// 保有水平耐力計算の主筋・壁縦筋に用いる無次元の材料強度割増係数。
+/// 保有水平耐力計算の壁縦筋に用いる無次元の材料強度割増係数。
 /// SD490 は 1.0。他の材種は直接指定値を優先し、空欄は 1.1。
-/// JIS 主筋の入力は [`rebar_material_strength_issue`] で検証する。せん断補強筋には適用しない。
+/// JIS材の入力は [`rebar_material_strength_issue`] で検証する。せん断補強筋には適用しない。
 pub fn material_strength_factor_rebar(mat: &crate::model::Material) -> f64 {
     if main_rebar_grade(mat) == Some("SD490") {
         1.0
     } else {
         mat.strength_factor.unwrap_or(1.1)
+    }
+}
+
+/// 保有水平耐力計算とRC柱の軸終局照査の主筋割増係数。
+/// 対応済みJIS材種以外は、入力係数を使い、空欄は 1.0 とする。
+pub fn material_strength_factor_main_rebar(mat: &crate::model::Material) -> f64 {
+    if has_jis_rebar_strength_limit(mat) {
+        material_strength_factor_rebar(mat)
+    } else {
+        mat.strength_factor.unwrap_or(1.0)
     }
 }
 
@@ -478,13 +488,11 @@ pub fn main_rebar_material_strength_issue(mat: &crate::model::Material) -> Optio
         return rebar_material_strength_issue(mat);
     }
     let fy = mat.fy.filter(|fy| fy.is_finite() && *fy > 0.0);
-    let factor = mat
-        .strength_factor
-        .filter(|factor| factor.is_finite() && *factor > 0.0);
-    let reason = match (fy, factor) {
-        (None, _) => "Fy には正の有限値 [N/mm²] が必要です",
-        (_, None) => "割増には正の有限値の明示が必要です",
-        (Some(fy), Some(factor)) => {
+    let factor = material_strength_factor_main_rebar(mat);
+    let reason = match fy {
+        None => "Fy には正の有限値 [N/mm²] が必要です",
+        Some(_) if !factor.is_finite() || factor <= 0.0 => "割増には正の有限値が必要です",
+        Some(fy) => {
             let strength = fy * factor;
             if strength.is_finite() && strength > 0.0 {
                 return None;
@@ -493,7 +501,7 @@ pub fn main_rebar_material_strength_issue(mat: &crate::model::Material) -> Optio
         }
     };
     Some(format!(
-        "材料 ID {}「{}」の保有水平耐力計算用の入力を確認してください。{reason}。設計者が認定・指定書等の適用条件を確認し、採用する Fy [N/mm²] と割増を入力してください",
+        "材料 ID {}「{}」の保有水平耐力計算用の入力を確認してください。{reason}。設計者が認定・指定書等の適用条件を確認し、採用する Fy [N/mm²] と必要に応じて割増を入力してください",
         mat.id.0, mat.name
     ))
 }
