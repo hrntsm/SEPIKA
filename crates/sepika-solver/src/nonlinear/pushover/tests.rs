@@ -2658,7 +2658,7 @@ fn rc_rebar_strength_in_pushover_capacity_and_yield_thresholds() {
 }
 
 #[test]
-fn pushover_uses_explicit_high_strength_main_rebar_without_increase() {
+fn pushover_uses_entered_high_strength_main_rebar_fy_and_factor() {
     use sepika_core::model::AnalysisKind;
     use sepika_core::section_shape::{RebarSize, StandardRebar};
     use sepika_element::factory::{build_hinge_view, StrengthBasis};
@@ -2684,16 +2684,17 @@ fn pushover_uses_explicit_high_strength_main_rebar_without_increase() {
 
     for (name, fy, factor) in [
         ("USD685B", Some(685.0), None),
-        (" USD685A ", Some(685.0), Some(1.1)),
-        ("USD685", Some(685.0), Some(0.95)),
+        ("USD685A", Some(685.0), Some(0.0)),
+        ("USD685", Some(685.0), Some(-0.95)),
         ("USD685B", Some(685.0), Some(f64::NAN)),
+        ("USD685B", Some(685.0), Some(f64::MAX)),
         ("USD685B", None, Some(1.0)),
         ("USD685B", Some(f64::INFINITY), Some(1.0)),
         ("USD590", None, Some(1.0)),
         ("USD590A", None, Some(1.0)),
         ("USD590B", None, Some(1.0)),
         ("USD658B", Some(685.0), None),
-        ("直接入力の主筋", Some(685.0), Some(1.1)),
+        ("直接入力の主筋", Some(685.0), Some(f64::INFINITY)),
         ("SD685", Some(685.0), None),
     ] {
         model.materials[1].name = name.into();
@@ -2708,7 +2709,6 @@ fn pushover_uses_explicit_high_strength_main_rebar_without_increase() {
             diagnostic.contains(name) && diagnostic.contains("認定・指定書等"),
             "{diagnostic}"
         );
-        assert!(diagnostic.contains("割増を 1.0"), "{diagnostic}");
         let view = hinge(
             &model,
             StrengthBasis::MaterialStrength,
@@ -2733,24 +2733,35 @@ fn pushover_uses_explicit_high_strength_main_rebar_without_increase() {
     let expected_tension = 12.0 * 506.7 * 685.0;
     assert!((nominal.mn_surface.unwrap().n_tens - expected_tension).abs() < 1e-6);
 
-    model.materials[1].strength_factor = Some(1.0);
-    let explicit_capacity = run(&model).unwrap().qu;
-    assert!(explicit_capacity > 0.0);
-    let view = hinge(
-        &model,
-        StrengthBasis::MaterialStrength,
-        AnalysisKind::Incremental,
-    );
-    assert!((view.mn_surface.unwrap().n_tens - expected_tension).abs() < 1e-6);
-    let shear = build_shear_yield_thresholds(&model);
-    let DirThreshold::RcArakawa { input, .. } = &shear[0].y else {
-        panic!("RC矩形柱のせん断耐力を算定できません");
-    };
-    assert_eq!(input.sigma_y, 685.0);
-    assert_eq!(input.sigma_wy, 295.0);
+    let [unscaled_capacity, increased_capacity, reduced_capacity] = [
+        ("USD685B", 685.0, 1.0, 685.0),
+        (" USD685A ", 685.0, 1.2, 822.0),
+        ("直接入力の主筋", 685.0, 0.95, 650.75),
+    ]
+    .map(|(name, fy, factor, expected_fy)| {
+        model.materials[1].name = name.into();
+        model.materials[1].fy = Some(fy);
+        model.materials[1].strength_factor = Some(factor);
+        let view = hinge(
+            &model,
+            StrengthBasis::MaterialStrength,
+            AnalysisKind::Incremental,
+        );
+        let expected_tension = 12.0 * 506.7 * expected_fy;
+        assert!((view.mn_surface.unwrap().n_tens - expected_tension).abs() < 1e-6);
+        let shear = build_shear_yield_thresholds(&model);
+        let DirThreshold::RcArakawa { input, .. } = &shear[0].y else {
+            panic!("RC矩形柱のせん断耐力を算定できません");
+        };
+        assert_eq!(input.sigma_y, expected_fy);
+        assert_eq!(input.sigma_wy, 295.0);
+        run(&model).unwrap().qu
+    });
+    assert!(increased_capacity > unscaled_capacity);
+    assert!(unscaled_capacity > reduced_capacity && reduced_capacity > 0.0);
 
     model.materials[0].strength_factor = Some(1.0);
-    assert_eq!(run(&model).unwrap().qu, explicit_capacity);
+    assert_eq!(run(&model).unwrap().qu, reduced_capacity);
 }
 
 #[test]
@@ -2827,8 +2838,11 @@ fn pushover_withholds_reference_backbone_for_concentrated_rc_beam_with_usd685() 
         diagnostic.contains("部材 ID 1 の主筋の材料 ID 3"),
         "{diagnostic}"
     );
-    assert!(diagnostic.contains("割増を 1.0"), "{diagnostic}");
-    model.materials[3].strength_factor = Some(1.0);
+    assert!(
+        diagnostic.contains("割増には正の有限値の明示"),
+        "{diagnostic}"
+    );
+    model.materials[3].strength_factor = Some(1.05);
     let diagnostic = run(&model).expect_err("指定骨格の降伏モーメントを確認できません");
     assert!(diagnostic.contains("降伏モーメント"), "{diagnostic}");
     model.materials[3].name = "SD345".into();

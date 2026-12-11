@@ -472,20 +472,28 @@ pub fn requires_direct_high_strength_main_rebar(mat: &crate::model::Material) ->
 }
 
 /// 保有水平耐力計算で梁・柱の主筋に使う鉄筋区分の材料について、強度の入力不備を返す。
-/// 高強度鉄筋の直接入力には、正の有限Fy [N/mm²] と明示の割増1.0が必要。
+/// 高強度鉄筋の直接入力では Fy [N/mm²]、割増係数、その積が正の有限値であることを求める。
 pub fn main_rebar_material_strength_issue(mat: &crate::model::Material) -> Option<String> {
     if !requires_direct_high_strength_main_rebar(mat) {
         return rebar_material_strength_issue(mat);
     }
-    let reason = if mat.fy.is_none_or(|fy| !fy.is_finite() || fy <= 0.0) {
-        "Fy が未指定または不正です"
-    } else if mat.strength_factor != Some(1.0) {
-        "一般主筋の割増は適用できません"
-    } else {
-        return None;
+    let fy = mat.fy.filter(|fy| fy.is_finite() && *fy > 0.0);
+    let factor = mat
+        .strength_factor
+        .filter(|factor| factor.is_finite() && *factor > 0.0);
+    let reason = match (fy, factor) {
+        (None, _) => "Fy には正の有限値 [N/mm²] が必要です",
+        (_, None) => "割増には正の有限値の明示が必要です",
+        (Some(fy), Some(factor)) => {
+            let strength = fy * factor;
+            if strength.is_finite() && strength > 0.0 {
+                return None;
+            }
+            "割増後の材料強度には正の有限値が必要です"
+        }
     };
     Some(format!(
-        "材料 ID {}「{}」の保有水平耐力計算用の入力を確認してください。{reason}。設計者が認定・指定書等の適用条件を確認し、材料強度を正の有限値の Fy [N/mm²] として入力し、割増を 1.0 と明示してください",
+        "材料 ID {}「{}」の保有水平耐力計算用の入力を確認してください。{reason}。設計者が認定・指定書等の適用条件を確認し、採用する Fy [N/mm²] と割増を入力してください",
         mat.id.0, mat.name
     ))
 }
