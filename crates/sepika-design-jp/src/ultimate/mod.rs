@@ -29,7 +29,9 @@ pub use options::{
     MemberDemand, StaticBeamBending, StaticBeamHingeMechanism, UltimateDemandMode,
     UltimateShearOptions,
 };
-pub use rc_axial::{rc_axial_margin, rc_column_axial_ultimate, RcAxialUltimate};
+pub use rc_axial::{
+    rc_axial_margin, rc_column_axial_ultimate, RcAxialUltimate, RcColumnAxialCheck,
+};
 pub use rc_beam_hinge_shear::{
     RcUltimateBeamHingeShear, RcUltimateBeamHingeShearChecks, RcUltimateBeamHingeShearDemand,
     RcUltimateBeamHingeShearDirectionDemand,

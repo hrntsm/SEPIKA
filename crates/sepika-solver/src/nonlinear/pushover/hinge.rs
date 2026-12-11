@@ -10,7 +10,7 @@ use sepika_core::flexural_strength::{
     member_flexural_yield_moment, section_elastic_modulus, FlexuralStrengthFactors,
 };
 use sepika_core::material_grade::{
-    material_strength_factor_rebar, resolve_incremental_steel_strength,
+    material_strength_factor_main_rebar, resolve_incremental_steel_strength,
 };
 use sepika_core::model::{ElementData, MaterialCategory, Model};
 use sepika_core::section_shape::SectionShape;
@@ -49,7 +49,9 @@ fn member_moment_thresholds(elem: &ElementData, model: &Model) -> HingeThreshold
     };
     let factors = FlexuralStrengthFactors {
         steel_yield_mpa,
-        rebar: rebar_mat.map(material_strength_factor_rebar).unwrap_or(1.0),
+        rebar: rebar_mat
+            .map(material_strength_factor_main_rebar)
+            .unwrap_or(1.0),
     };
     let ze = section_elastic_modulus(sec);
     let kind = sepika_core::structure_kind::structure_kind_of(Some(sec), mat.map(|m| m.category));

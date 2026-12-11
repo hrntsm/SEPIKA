@@ -26,7 +26,10 @@ use super::options::{
     MemberDemand, StaticBeamBending, StaticBeamHingeMechanism, UltimateDemandMode,
     UltimateShearOptions,
 };
-use super::rc_axial::{rc_column_axial_ultimate, RcAxialUltimate};
+use super::rc_axial::{
+    check_confirmed_column_axial, confirmed_column_axial_capacity, rc_column_axial_ultimate,
+    RcAxialUltimate, RcColumnAxialCheck,
+};
 use super::rc_beam_hinge_shear::{self, RcUltimateBeamHingeShearChecks, BOND_HINGE_CONFLICT};
 use super::rc_bond::{
     RcUltimateBeamBondChecks, RcUltimateBeamBondDirectionCheck, RcUltimateBeamBondDirectionDemand,
@@ -81,8 +84,10 @@ pub struct UltimateCheck {
     /// 付着余裕度 Kfb/τD。算定済み需要が 0 の場合、または通常の検定結果で付着が無効なら無限大。
     /// 未算定は NaN。部材の検定を開始できない場合は、付着が無効でも NaN。
     pub bond_margin: f64,
-    /// 軸終局耐力（柱のみ Some）。
+    /// 算定できた柱の軸終局耐力。静的・両端ヒンジ略算では参考値。
     pub axial: Option<RcAxialUltimate>,
+    /// 確定総応答による柱の軸終局照査。未算定は Err とその理由、対象外は None。
+    pub axial_check: Option<Result<RcColumnAxialCheck, String>>,
     /// 対象範囲内の有効な照査がすべて成立した場合だけ true。部材全体の適合を示さない。
     pub ok: bool,
     /// 部材・重力用途・組合せを付記した未検定理由。採用した方式で NG の部材では `None`。
@@ -170,6 +175,7 @@ fn unchecked_member(elem: ElemId, kind: MemberKind, reason: &str) -> UltimateChe
         biaxial_bending_margin: None,
         bond_margin: f64::NAN,
         axial: None,
+        axial_check: None,
         ok: false,
         unchecked_reason: Some(reason.into()),
         basis: match kind {
@@ -179,6 +185,41 @@ fn unchecked_member(elem: ElemId, kind: MemberKind, reason: &str) -> UltimateChe
         .into(),
         detail: reason.into(),
     }
+}
+
+fn apply_column_axial_check(
+    check: &mut UltimateCheck,
+    capacity: Result<RcAxialUltimate, String>,
+    range_n: Option<[f64; 2]>,
+) {
+    check.axial = capacity.as_ref().ok().copied();
+    let axial = capacity.and_then(|capacity| check_confirmed_column_axial(capacity, range_n));
+    match &axial {
+        Ok(axial) => {
+            let status = if axial.is_ok() { "OK" } else { "NG" };
+            check.detail.push_str(&format!(
+                "。軸終局照査 {status}（圧縮 {:.3} / {:.3} kN、引張 {:.3} / {:.3} kN、圧縮正）",
+                axial.compression_n / 1000.0,
+                axial.capacity.nuc / 1000.0,
+                axial.tension_n / 1000.0,
+                axial.capacity.nut / 1000.0,
+            ));
+            if !axial.is_ok() {
+                check.ok = false;
+                check.unchecked_reason = None;
+            }
+        }
+        Err(reason) => {
+            let reason = format!("軸終局照査は未算定（{reason}）");
+            check.detail.push_str(&format!("。{reason}"));
+            if check.ok || check.unchecked_reason.is_some() {
+                check.ok = false;
+                check.unchecked_reason =
+                    combine_incomplete_reasons(check.unchecked_reason.take(), Some(&reason));
+            }
+        }
+    }
+    check.axial_check = Some(axial);
 }
 
 fn node_connection_counts(model: &Model) -> HashMap<NodeId, usize> {
@@ -1161,7 +1202,11 @@ fn check_member(
     };
 
     let axial = sigma_y
-        .filter(|_| kind == MemberKind::Column && legacy_span_mm.is_some())
+        .filter(|_| {
+            kind == MemberKind::Column
+                && demand.mode == UltimateDemandMode::StaticHinge
+                && legacy_span_mm.is_some()
+        })
         .map(|fy| rc_column_axial_ultimate(p.b_dir, p.d_dir, fc, ag, fy));
 
     let demand_symbol = demand.mode.strong_shear_demand_symbol();
@@ -1334,6 +1379,7 @@ fn check_member(
         biaxial_bending_margin,
         bond_margin,
         axial,
+        axial_check: None,
         ok,
         unchecked_reason,
         basis,
@@ -1459,6 +1505,14 @@ pub fn collect_rc_ultimate_checks(
         if let Some(mut check) =
             check_member(elem, sec, mat, model, &connection_counts, demand, opts)?
         {
+            if let Some(shape) = sec.shape.as_ref().filter(|_| {
+                check.kind == MemberKind::Column
+                    && demand.mode == UltimateDemandMode::ConfirmedTotal
+            }) {
+                let capacity =
+                    confirmed_column_axial_capacity(shape, mat, model.element_rebar_material(elem));
+                apply_column_axial_check(&mut check, capacity, demand.rc_column_axial_range_n);
+            }
             check.unchecked_reason = check.unchecked_reason.map(diagnose);
             check.detail = format!(
                 "mode={:?}, gravity_terms={:?}; {}",

@@ -154,7 +154,7 @@ pub(crate) fn fiber_strength_params(
         data,
         model,
         yield_,
-        basis.rebar_factor(model.element_rebar_material(data)),
+        basis.main_rebar_factor(model.element_rebar_material(data)),
     )
 }
 
@@ -208,7 +208,7 @@ pub(crate) fn build_gauss_fiber_pair(
     let shape = model.element_section(data).and_then(|s| s.shape.as_ref());
     let fc = mat_ref.and_then(|m| m.fc);
     let (concrete_e, steel_e) = fiber_young_moduli(data, model);
-    let rebar_factor = basis.rebar_factor(model.element_rebar_material(data));
+    let rebar_factor = basis.main_rebar_factor(model.element_rebar_material(data));
     let strength = fiber_strength_params_from_yield(data, model, yield_, rebar_factor);
     let concrete_rule = crate::factory::resolve_fiber_concrete_hysteresis(data, model, kind);
     let build = || {

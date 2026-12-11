@@ -43,7 +43,7 @@ fn direct_input_main_rebar_strength_is_used_by_fiber_and_mn_surface() {
                 None,
                 StrengthBasis::MaterialStrength,
                 AnalysisKind::Incremental,
-                379.5,
+                345.0,
             ),
             (
                 "直接入力主筋",
@@ -68,6 +68,14 @@ fn direct_input_main_rebar_strength_is_used_by_fiber_and_mn_surface() {
                 StrengthBasis::MaterialStrength,
                 AnalysisKind::Incremental,
                 345.0,
+            ),
+            (
+                "SD345",
+                Some(1.2),
+                None,
+                StrengthBasis::MaterialStrength,
+                AnalysisKind::Incremental,
+                379.5,
             ),
         ] {
             model.materials[0].strength_factor = concrete_factor;

@@ -242,14 +242,19 @@ fn rc_column_axial_checks_use_nominal_area_for_all_main_bars() {
         200_000.0 / (8.0 * 286.5 * 215.0),
     );
 
-    let demand = MemberDemand::from_pushover(-200_000.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    let demand = MemberDemand {
+        rc_column_axial_range_n: Some([-200_000.0; 2]),
+        ..MemberDemand::from_pushover(-200_000.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+    };
     let result = &collect_rc_ultimate_checks(
         &model,
         &[(ElemId(0), demand)],
         &UltimateShearOptions::default(),
     )
     .unwrap()[0];
-    assert_near(result.axial.unwrap().nut, -8.0 * 286.5 * 345.0);
+    let axial = result.axial_check.as_ref().unwrap().as_ref().unwrap();
+    assert_near(axial.capacity.nut, -8.0 * 286.5 * 379.5);
+    assert_eq!(axial.tension_n, -200_000.0);
 }
 
 #[test]

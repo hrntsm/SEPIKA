@@ -822,6 +822,10 @@ fn arakawa_mean_distinguishes_invalid_pitch_from_absent_reinforcement() {
                 _ => unreachable!(),
             }
             let model = single_shape_model(shape, width, depth, beam);
+            let demand = MemberDemand {
+                rc_column_axial_range_n: (!beam).then_some([0.0; 2]),
+                ..demand
+            };
             let result = collect_rc_ultimate_checks(&model, &[(ElemId(0), demand)], &opts)
                 .unwrap()
                 .remove(0);
@@ -920,11 +924,13 @@ fn rectangular_column_arakawa_mean_uses_the_verified_minimum_compression() {
         .unwrap()
         .contains("断面力の範囲"));
     demand.min_axial_for_shear_n = Some(840_000.0);
+    demand.rc_column_axial_range_n = Some([840_000.0, 1_000_000.0]);
     let result = check(demand);
     // 式(付1.3-16)に d=639 mm、M/(Qd)=2 と圧縮応力度 2 N/mm² を代入。
     assert!((result.qsu - 680049.569603855).abs() < 1e-5, "{result:?}");
     assert!(result.ok, "{result:?}");
     demand.min_axial_for_shear_n = Some(-1.0);
+    demand.rc_column_axial_range_n = Some([-1.0, 1_000_000.0]);
     let result = check(demand);
     assert!(
         result.qsu.is_nan() && result.unchecked_reason.is_some(),

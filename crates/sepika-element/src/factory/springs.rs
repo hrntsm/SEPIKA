@@ -47,7 +47,7 @@ fn flexural_yield_moment(data: &ElementData, model: &Model, basis: StrengthBasis
             steel_yield_mpa: basis
                 .steel_yield_mpa(data, model)
                 .unwrap_or_else(|reason| panic!("{reason}")),
-            rebar: basis.rebar_factor(rebar_mat),
+            rebar: basis.main_rebar_factor(rebar_mat),
         },
     )
 }
@@ -367,7 +367,7 @@ fn rc_reference_yield_moment(
     let fy = sepika_core::material_grade::rc_standard_deformed_rebar_fy(material, rebar.main_dia)
         .ok_or(
         "RC梁の降伏モーメントには、材種と基準強度が一致するD41以下のJIS異形鉄筋が必要です",
-    )? * basis.rebar_factor(Some(material));
+    )? * basis.main_rebar_factor(Some(material));
     let lever_arm_mm = tension.effective_depth_mm - steel.compression.centroid_from_edge_mm;
     if !lever_arm_mm.is_finite() || lever_arm_mm <= 0.0 {
         return Err("RC梁の引張・圧縮主筋重心間距離は正の有限値が必要です".into());

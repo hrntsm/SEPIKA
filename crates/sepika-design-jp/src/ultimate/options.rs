@@ -56,7 +56,7 @@ pub enum StaticBeamHingeMechanism {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct MemberDemand {
     pub mode: UltimateDemandMode,
-    /// 設計軸力 `[N]`（**圧縮正**）。柱の Mu・軸余裕度に用いる。
+    /// 設計軸力 `[N]`（**圧縮正**）。柱の Mu 等に用いる。
     pub n_axial: f64,
     /// 強軸曲げ [N·mm]。符号を確認した静的RC梁は、最大絶対値をとる評価位置の符号を保つ（負が上端引張）。
     pub mz: f64,
@@ -78,6 +78,8 @@ pub struct MemberDemand {
     pub min_axial_for_shear_n: Option<f64>,
     /// 個別部材の終局せん断用内力。直接指定する場合も、同一ステップの実フェース間に正の内法が成立し、範囲を確認済みであること。
     pub rc_ultimate_shear: Option<sepika_core::rc_capacity::RcUltimateShearActions>,
+    /// 同じ確定ステップのRC柱の実フェース間全体で確認した軸力 `[N]`。圧縮正で最小、最大の順。
+    pub rc_column_axial_range_n: Option<[f64; 2]>,
     /// 実フェース間の梁全体の同一確定ステップの内力または不成立理由。分割梁では各区間で同じ結果が必要。
     pub rc_beam_ultimate_shear: Option<sepika_core::rc_capacity::RcBeamUltimateShearResponse>,
     /// 大地震時の付着照査の配筋組。非降伏RC梁は `beam_bond` に方向別の入力を指定する。
@@ -107,6 +109,7 @@ impl MemberDemand {
     /// 軸力 `[N]`（圧縮正）、軸別の曲げ `[N·mm]` とせん断 `[N]`、部材変形角 Rp `[rad]` を指定して確定総応答の需要を作る。
     /// 軸別のせん断力と Rp は必須。RC終局せん断の需要には別途確認した専用内力の同軸 `Q` が優先される。
     /// 専用内力を指定しない直接入力では、検討区間の最小軸力も別途確認して指定する。
+    /// RC柱の軸終局照査には `rc_column_axial_range_n` に確認済みの最小・最大軸力を指定する。
     #[allow(clippy::too_many_arguments)]
     pub fn from_pushover(
         n_axial: f64,

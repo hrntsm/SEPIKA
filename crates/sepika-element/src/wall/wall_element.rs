@@ -223,8 +223,8 @@ fn wall_rebar_strength(
             return Err(wall_input_error(data, role, reason));
         }
     }
-    let factor = if vertical {
-        basis.rebar_factor(Some(mat))
+    let factor = if material_strength_vertical {
+        sepika_core::material_grade::material_strength_factor_rebar(mat)
     } else {
         1.0
     };

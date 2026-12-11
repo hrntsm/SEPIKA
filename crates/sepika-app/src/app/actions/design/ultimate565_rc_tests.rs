@@ -97,6 +97,115 @@ fn solve_statics(app: &mut App) {
     }
 }
 
+#[test]
+fn rc_column_axial_check_reads_the_selected_step_and_reports_independent_failure() {
+    use sepika_core::model::{MemberLoad, MemberLoadKind, PanelZoneMode, ZoneSource};
+
+    let mut app = column();
+    app.core.model.panel_zone = PanelZoneMode::None;
+    let zone = &mut app.core.model.elements[0].rigid_zone;
+    zone.source_i = ZoneSource::Manual;
+    zone.source_j = ZoneSource::Manual;
+    zone.face_i = Some(0.0);
+    zone.face_j = Some(0.0);
+    app.core.model.load_cases[0].member.push(MemberLoad::manual(
+        ElemId(0),
+        [0.0, 0.0, -1.0],
+        MemberLoadKind::Point {
+            a: 1_500.0,
+            p: 100_000.0,
+        },
+    ));
+    app.generate_stories_action();
+    app.run_seismic(SeismicDir::X);
+    app.core.analysis_cfg.push_steps = 4;
+    app.run_pushover();
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "{:?}",
+        app.core.scoped.last_error
+    );
+    app.core.ultimate_use_pushover = true;
+    app.core.ultimate_include_bond = false;
+    let run = app
+        .core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .pushover_x
+        .as_mut()
+        .unwrap();
+    let history = run.confirmed_history.as_ref().unwrap();
+    let response = &history[1];
+    let step = response.step;
+    assert_ne!(step, history.last().unwrap().step);
+    let [min_n, max_n] = response.members[0].rc_column_actions.unwrap().axial_range_n;
+    close(max_n - min_n, 100_000.0);
+    run.capacity_evaluation = Some(
+        run.evaluation_point(
+            EvaluationPurpose::HoldingCapacity,
+            SeismicDir::X,
+            step,
+            "柱の軸力照査の非最終採用点".into(),
+        )
+        .unwrap(),
+    );
+    run.member_response.clear();
+
+    let result = app.compute_ultimate_checks().unwrap().remove(0);
+    let axial = result.axial_check.unwrap().unwrap();
+    assert!(axial.is_ok());
+    close(axial.compression_n, max_n);
+    assert_eq!(axial.tension_n, 0.0);
+
+    let response = &mut app
+        .core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .pushover_x
+        .as_mut()
+        .unwrap()
+        .confirmed_history
+        .as_mut()
+        .unwrap()[1]
+        .members[0];
+    response.rc_column_actions.as_mut().unwrap().axial_range_n = [-2_000_000.0, max_n];
+    let result = app.compute_ultimate_checks().unwrap().remove(0);
+    assert!(
+        !result.ok && result.unchecked_reason.is_none(),
+        "{result:?}"
+    );
+    assert_eq!(result.axial_check.unwrap().unwrap().tension_n, -2_000_000.0);
+    #[cfg(feature = "gui")]
+    assert!(ultimate_table_labels(&mut app)
+        .iter()
+        .any(|label| label == "NG"));
+
+    let response = &mut app
+        .core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .pushover_x
+        .as_mut()
+        .unwrap()
+        .confirmed_history
+        .as_mut()
+        .unwrap()[1]
+        .members[0];
+    response.rc_column_actions = None;
+    let result = app.compute_ultimate_checks().unwrap().remove(0);
+    assert!(result
+        .axial_check
+        .unwrap()
+        .unwrap_err()
+        .contains("実フェース間"));
+}
+
 fn close(actual: f64, expected: f64) {
     assert!(
         (actual - expected).abs() <= 1e-6 * expected.abs().max(1.0),
@@ -915,7 +1024,7 @@ fn rc_ultimate_ovika_rejects_retired_settings_and_old_response_contract() {
     for expected in [
         "終局せん断は適用条件を満たす普通コンクリートの無孔矩形断面が対象",
         "梁は荒川mean式、柱は修正荒川mean式",
-        "円形柱は曲げ・軸の照査対象ですが、終局せん断は未算定",
+        "確定総応答による軸終局照査は矩形柱・充実円形柱が対象",
         "RC規準16条",
         "確定総応答が不足・未検定",
         "増分解析を再実行",

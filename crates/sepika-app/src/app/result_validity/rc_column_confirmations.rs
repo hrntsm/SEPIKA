@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use sepika_core::ids::ElemId;
 use sepika_core::material_grade::{
-    material_strength_factor_rebar, rc_standard_deformed_rebar_fy, rebar_material_strength_issue,
+    material_strength_factor_main_rebar, rc_standard_deformed_rebar_fy,
+    rebar_material_strength_issue,
 };
 use sepika_core::rc_rebar_geom::RectEdge;
 use sepika_design_jp::secondary::rc_column_ds_bond::{RcColumnDsBondLayer, RcColumnDsBondSection};
@@ -178,7 +179,7 @@ impl RcColumnConfirmation {
             let fy = rc_standard_deformed_rebar_fy(material, section.rebar.main_dia)?;
             rebar_material_strength_issue(material)
                 .is_none()
-                .then(|| fy * material_strength_factor_rebar(material))
+                .then(|| fy * material_strength_factor_main_rebar(material))
         });
         let (edges, counts) = match section.axis {
             RcUltimateBondAxis::Strong => ([RectEdge::Top, RectEdge::Bottom], &section.rebar.x),

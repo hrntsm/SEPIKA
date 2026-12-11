@@ -1,4 +1,4 @@
-//! RC部材のせん断・付着余裕度の結果表示。
+//! RC部材の終局検定の結果表示。
 
 use crate::app::{member_kind_label, App};
 use crate::table_util::Col;
@@ -22,16 +22,7 @@ fn bond_margin_cell(margin: f64, partial: bool, enabled: bool) -> (String, egui:
     if margin.is_nan() {
         return ("未算定".into(), UI_MUTED);
     }
-    let value = if margin.is_infinite() {
-        "∞".into()
-    } else {
-        let rounded = format!("{margin:.2}");
-        if margin < 1.0 && rounded == "1.00" {
-            "＜1.00".into()
-        } else {
-            rounded
-        }
-    };
+    let value = format_margin(margin);
     if partial {
         let color = if margin < 1.0 {
             margin_color(margin)
@@ -41,6 +32,18 @@ fn bond_margin_cell(margin: f64, partial: bool, enabled: bool) -> (String, egui:
         (format!("{value}（一部）"), color)
     } else {
         (value, margin_color(margin))
+    }
+}
+
+fn format_margin(margin: f64) -> String {
+    if margin.is_infinite() {
+        return "∞".into();
+    }
+    let rounded = format!("{margin:.2}");
+    if margin < 1.0 && rounded == "1.00" {
+        "＜1.00".into()
+    } else {
+        rounded
     }
 }
 
@@ -76,10 +79,10 @@ fn demand_source_note(app: &App) -> Result<String, String> {
 
 /// 終局検定表を描画する（設計タブ「終局検定」サブビュー）。
 pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
-    ui.strong("RC梁・柱の終局検定（せん断・付着余裕度）");
+    ui.strong("RC梁・柱の終局検定");
     ui.label(
         "終局せん断は適用条件を満たす普通コンクリートの無孔矩形断面が対象です。梁は荒川mean式、柱は修正荒川mean式で算定します。\
-         円形柱は曲げ・軸の照査対象ですが、終局せん断は未算定です。大地震時の付着はRC規準16条の独立照査です。",
+         確定総応答による軸終局照査は矩形柱・充実円形柱が対象です。大地震時の付着はRC規準16条の独立照査です。",
     );
     ui.add_space(4.0);
     let mut selection = app.core.model.ultimate_gravity_combination;
@@ -250,6 +253,7 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
                     Col::wide_num(&format!("{demand_symbol}[kN]")),
                     Col::wide_num(&format!("{shear_symbol}[kN]")),
                     Col::wide_num("せん断余裕度（軸別）"),
+                    Col::wide_num("軸余裕度（圧縮 / 引張）"),
                     Col::num("τD[N/mm²]"),
                     Col::num("Kfb[N/mm²]"),
                     Col::wide_num("付着余裕度"),
@@ -318,6 +322,25 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
                         if let Some(m) = c.weak_shear_margin {
                             ui.colored_label(margin_color(m), format!("弱 {m:.2}"))
                                 .on_hover_text(&c.detail);
+                        }
+                    });
+                    row.col(|ui| match &c.axial_check {
+                        Some(Ok(axial)) => {
+                            let [compression, tension] = axial.margins().map(format_margin);
+                            let color = if axial.is_ok() {
+                                crate::theme::GOOD_GREEN
+                            } else {
+                                crate::theme::ERROR_RED
+                            };
+                            ui.colored_label(color, format!("{compression} / {tension}"))
+                                .on_hover_text(&c.detail);
+                        }
+                        Some(Err(reason)) => {
+                            ui.colored_label(crate::theme::UI_MUTED, "未算定")
+                                .on_hover_text(reason);
+                        }
+                        None => {
+                            ui.label("–");
                         }
                     });
                     for value in [
