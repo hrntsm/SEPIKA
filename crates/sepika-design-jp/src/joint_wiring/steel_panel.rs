@@ -874,7 +874,12 @@ fn project(
 ) -> Result<f64, String> {
     let positions = model
         .primary_frame_axis_ends(member.elem)?
-        .ok_or("部材の実材軸を解決できません")?;
+        .unwrap_or_else(|| {
+            [
+                model.nodes[member.elem.nodes[0].index()].coord,
+                model.nodes[member.elem.nodes[1].index()].coord,
+            ]
+        });
     if values[start..start + 3]
         .iter()
         .chain(member.elem.local_axis.ref_vector.iter())

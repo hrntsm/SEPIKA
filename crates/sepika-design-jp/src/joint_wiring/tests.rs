@@ -3147,9 +3147,11 @@ fn panel_758_assert_demands<const N: usize>(checks: &[CheckOutcome], expected: [
 
 #[test]
 fn panel_2128_saved_short_term_faces_preserve_the_governing_sides_and_load_state() {
+    use crate::{run_member_design_checks_from_saved_response, MemberDesignCheckOptions};
     use sepika_core::face_distance::girder_column_faces;
     use sepika_core::ids::LoadCaseId;
     use sepika_core::model::{LoadCase, MemberLoad, MemberLoadKind, NodalLoad};
+    use sepika_element::frame::beam::MemberForces;
     use sepika_solver::statics::linear::{GirderColumnFaceForces, SteelPanelColumnFaceForce};
 
     let mut model = panel_758_model(0.0);
@@ -3165,9 +3167,15 @@ fn panel_2128_saved_short_term_faces_preserve_the_governing_sides_and_load_state
         )],
         member: vec![],
     });
-    let node_rows = [(0.0, [0.0; 6]), (1.0, [0.0; 6])];
     let member_forces = (0..4)
-        .map(|id| (ElemId(id), node_rows.as_slice()))
+        .map(|id| {
+            (
+                ElemId(id),
+                MemberForces {
+                    at: vec![(0.0, [0.0; 6]), (1.0, [0.0; 6])],
+                },
+            )
+        })
         .collect::<Vec<_>>();
     let adjacency = NodeAdjacency::primary_frame(&model);
     let mut girders =
@@ -3198,18 +3206,20 @@ fn panel_2128_saved_short_term_faces_preserve_the_governing_sides_and_load_state
     ];
     let terms = [(id, 1.0)];
     let checks = |model: &Model, columns: &[_], girders: &[_], moments: &[_]| {
-        collect_joint_checks_impl(
+        run_member_design_checks_from_saved_response(
             model,
             &member_forces,
             moments,
-            PanelFaceInputs {
-                columns: Some(columns),
-                girders: Some(girders),
-                terms: Some(&terms),
+            &MemberDesignCheckOptions {
+                term: LoadTerm::Short,
+                steel_panel_column_face_forces: columns,
+                rc_beam_qd1_face_forces: girders,
+                steel_beam_span_load_terms: Some(&terms),
+                ..Default::default()
             },
-            LoadTerm::Short,
-            false,
         )
+        .unwrap()
+        .joint_checks
         .into_iter()
         .filter(|(node, label, _)| {
             *node == NodeId(0)
