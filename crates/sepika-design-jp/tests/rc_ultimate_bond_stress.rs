@@ -90,6 +90,7 @@ fn check_bond_demand(model: &Model, bond: RcUltimateBondDemand) -> UltimateCheck
     let demand = MemberDemand {
         bond: Some(bond),
         min_axial_for_shear_n: Some(0.0),
+        rc_column_axial_range_n: Some([0.0; 2]),
         ..MemberDemand::from_pushover(0.0, 10e6, 0.0, 1000.0, 0.0, 0.0)
     };
     let [result] = collect_rc_ultimate_checks(
