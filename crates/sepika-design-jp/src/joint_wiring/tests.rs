@@ -3082,7 +3082,21 @@ fn panel_758_collect(
 }
 
 fn add_panel_face_fixture_points(model: &Model, rows: &mut [Vec<(f64, [f64; 6])>]) {
+    use sepika_core::face_distance::girder_column_faces;
     use sepika_core::panel_zone::{panel_joint_planes, steel_panel_column_sections};
+    let adjacency = NodeAdjacency::primary_frame(model);
+    for elem in &model.elements {
+        if let (Some([i, j]), Some(row)) = (
+            girder_column_faces(model, elem, &adjacency),
+            rows.get_mut(elem.id.index()),
+        ) {
+            for (side, face) in [i, j].into_iter().enumerate() {
+                if let Ok(face) = face {
+                    row.push((face.position_mm / face.length_mm, row[side].1));
+                }
+            }
+        }
+    }
     let node = NodeId(0);
     let Some(adopted) = model.element(ElemId(0)) else {
         return;
@@ -3129,6 +3143,129 @@ fn panel_758_assert_demands<const N: usize>(checks: &[CheckOutcome], expected: [
             "{check:?}, expected={moment}"
         );
     }
+}
+
+#[test]
+fn panel_2128_saved_short_term_faces_preserve_the_governing_sides_and_load_state() {
+    use sepika_core::face_distance::girder_column_faces;
+    use sepika_core::ids::LoadCaseId;
+    use sepika_core::model::{LoadCase, MemberLoad, MemberLoadKind, NodalLoad};
+    use sepika_solver::statics::linear::{GirderColumnFaceForces, SteelPanelColumnFaceForce};
+
+    let mut model = panel_758_model(0.0);
+    let id = LoadCaseId(1);
+    model.load_cases.push(LoadCase {
+        id,
+        name: "短期".into(),
+        origin: Default::default(),
+        kind: Default::default(),
+        nodal: vec![NodalLoad::manual(
+            NodeId(0),
+            [100e3, 0.0, 0.0, 0.0, 0.0, 0.0],
+        )],
+        member: vec![],
+    });
+    let node_rows = [(0.0, [0.0; 6]), (1.0, [0.0; 6])];
+    let member_forces = (0..4)
+        .map(|id| (ElemId(id), node_rows.as_slice()))
+        .collect::<Vec<_>>();
+    let adjacency = NodeAdjacency::primary_frame(&model);
+    let mut girders =
+        [(-400e6, &model.elements[2]), (400e6, &model.elements[3])].map(|(moment, beam)| {
+            let ends = girder_column_faces(&model, beam, &adjacency).unwrap();
+            let values = [0.0, 0.0, 0.0, 0.0, 0.0, moment];
+            (
+                beam.id,
+                ends.map(|face| {
+                    face.map(|face| GirderColumnFaceForces {
+                        face,
+                        forces: Ok(values),
+                        opposite: None,
+                    })
+                }),
+            )
+        });
+    let column_cut = |element, position_mm, i, j| SteelPanelColumnFaceForce {
+        element: ElemId(element),
+        position_mm,
+        axial_n: Ok(0.0),
+        forces: [i, j].map(|(n, q)| Ok([n, q, 0.0, 0.0, 0.0, 0.0])),
+    };
+    let compression_n = -0.8 * 235.0 * 24_576.0;
+    let mut columns = [
+        column_cut(0, 2710.0, (compression_n, -100e3), (0.0, 100e3)),
+        column_cut(1, 290.0, (0.0, 0.0), (compression_n, 50e3)),
+    ];
+    let terms = [(id, 1.0)];
+    let checks = |model: &Model, columns: &[_], girders: &[_], moments: &[_]| {
+        collect_joint_checks_impl(
+            model,
+            &member_forces,
+            moments,
+            PanelFaceInputs {
+                columns: Some(columns),
+                girders: Some(girders),
+                terms: Some(&terms),
+            },
+            LoadTerm::Short,
+            false,
+        )
+        .into_iter()
+        .filter(|(node, label, _)| {
+            *node == NodeId(0)
+                && (label.starts_with("パネルゾーン(S) 強軸")
+                    || label == "仕口パネル（S） 適用範囲")
+        })
+        .map(|(_, _, outcome)| outcome)
+        .collect::<Vec<_>>()
+    };
+
+    // 下柱i側と上柱j側の組が支配する。需要の最大値843.5 kN·mを与える組とは異なる。
+    let governing = checks(&model, &columns, &girders, &[]);
+    panel_758_assert_demands(&governing, [785.5e6]);
+    let ratio = governing[0].clone().unwrap_checked().ratio();
+    assert!(
+        (ratio - 785.5 / (859.535678838604 * 0.6)).abs() < 1e-10,
+        "{ratio}"
+    );
+
+    let point = |a| {
+        MemberLoad::manual(
+            ElemId(3),
+            [1.0, 0.0, 0.0],
+            MemberLoadKind::Point { a, p: 100e3 },
+        )
+    };
+    model.load_cases[0].member = vec![point(300.0)];
+    panel_758_assert_demands(&checks(&model, &columns, &girders, &[]), [785.5e6]);
+    model.load_cases[0].member = vec![point(100.0)];
+    assert!(matches!(&checks(&model, &columns, &girders, &[])[0],
+        CheckOutcome::Skipped {reason} if reason.contains("水平集中部材荷重") && reason.contains("別途照査")));
+    let mut unselected = model.load_cases[0].clone();
+    unselected.id = LoadCaseId(2);
+    model.load_cases.push(unselected);
+    model.load_cases[0].member = vec![point(200.0)];
+    panel_758_assert_demands(&checks(&model, &columns, &girders, &[]), [785.5e6]);
+    girders[1].1[0].as_mut().unwrap().opposite = Some(Err("梁の反対側が未取得".into()));
+    columns[1].forces[0] = Err("柱のi端側が未取得".into());
+    let partial = checks(&model, &columns, &girders, &[]);
+    assert!(partial
+        .iter()
+        .any(|outcome| matches!(outcome, CheckOutcome::Checked(check) if !check.ok())));
+    assert!(partial.iter().any(|outcome| matches!(outcome,
+        CheckOutcome::Skipped { reason } if reason.contains("未取得"))));
+
+    let mut panel = model.elements[0].clone();
+    panel.id = ElemId(4);
+    panel.kind = ElementKind::PanelZone;
+    panel.nodes = smallvec::smallvec![NodeId(0)];
+    model.elements.push(panel);
+    assert!(matches!(&checks(&model, &columns, &girders, &[])[..],
+        [CheckOutcome::Skipped {reason}] if reason.contains("パネル要素") && reason.contains("再実行")));
+    panel_758_assert_demands(
+        &checks(&model, &columns, &girders, &[(NodeId(0), [0.0, 110e6])]),
+        [110e6],
+    );
 }
 
 #[test]

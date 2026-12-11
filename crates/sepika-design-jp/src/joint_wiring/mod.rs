@@ -16,7 +16,6 @@ use crate::{CheckOutcome, LoadTerm, MemberKind};
 use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::ids::{ElemId, NodeId};
 use sepika_core::model::Model;
-use sepika_solver::statics::linear::SteelPanelColumnFaceForce;
 
 /// 荷重応答に依存しないRC柱梁接合部帯筋の配置間隔算定結果のラベル。
 pub const RC_JOINT_HOOP_RECOMMENDATION_LABEL: &str = "接合部帯筋(RC)（算定値）";
@@ -35,7 +34,7 @@ pub fn collect_joint_checks(
 /// `panel_moments` には、仕口パネルをモデル化した接合部で解析が出力した
 /// せん断モーメント `{MSX, MSY}` [N·mm] を節点ごとに渡す。該当する節点の
 /// S造仕口パネル検定は、柱2主軸へ仕事共役な逆変換で復元する。
-/// 応答がない節点では鉛直柱の材端力を符号付きで集約する。非鉛直柱の材端力組立は未算定。
+/// パネル要素を持たない節点の短期検定には、照査対象の実フェース位置の断面力が必要。
 /// 標準形式と方向別のフランジ高さ・dbが不整合な軸は理由付き未算定。
 pub fn collect_joint_checks_with_panel_moments(
     model: &Model,
@@ -43,14 +42,21 @@ pub fn collect_joint_checks_with_panel_moments(
     panel_moments: &[(NodeId, [f64; 2])],
     term: LoadTerm,
 ) -> Vec<(NodeId, String, CheckOutcome)> {
-    collect_joint_checks_impl(model, member_forces, panel_moments, None, term, true)
+    collect_joint_checks_impl(
+        model,
+        member_forces,
+        panel_moments,
+        Default::default(),
+        term,
+        true,
+    )
 }
 
 pub(crate) fn collect_joint_checks_impl(
     model: &Model,
     member_forces: &[(ElemId, ForcesAt<'_>)],
     panel_moments: &[(NodeId, [f64; 2])],
-    steel_panel_face_forces: Option<&[SteelPanelColumnFaceForce]>,
+    steel_panel_faces: steel_panel::PanelFaceInputs<'_>,
     term: LoadTerm,
     include_walls: bool,
 ) -> Vec<(NodeId, String, CheckOutcome)> {
@@ -58,6 +64,9 @@ pub(crate) fn collect_joint_checks_impl(
 
     let members = member_infos(model, member_forces);
     let adjacency = (term == LoadTerm::Short).then(|| NodeAdjacency::primary_frame(model));
+    let panel_loads = adjacency
+        .as_ref()
+        .map(|_| steel_panel::horizontal_point_loads(model, steel_panel_faces.terms));
     if include_walls {
         wall::check_walls(
             &wall::WallCheckContext::new(model, term, None),
@@ -116,13 +125,18 @@ pub(crate) fn collect_joint_checks_impl(
             &beams,
             nid,
             panel_moment,
-            steel_panel_face_forces,
+            (
+                &steel_panel_faces,
+                adjacency.as_ref().zip(panel_loads.as_ref()),
+            ),
             &mut out,
         );
     }
 
     out
 }
+
+pub(crate) use steel_panel::PanelFaceInputs;
 
 #[cfg(test)]
 mod tests;
