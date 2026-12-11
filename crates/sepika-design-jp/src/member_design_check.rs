@@ -92,11 +92,11 @@ fn saved_girder_cut(
 pub struct MemberDesignCheckOptions<'a> {
     /// 検定条件（長期/短期）。
     pub term: LoadTerm,
-    /// RC梁実材端検定と同じ保存応答の実柱面内力。通常の評価断面に同位置がない場合だけ使う。
+    /// 同じ保存応答の実柱面内力。RC梁の実材端検定とS仕口パネルの短期検定に使う。
     pub rc_beam_qd1_face_forces: &'a [(ElemId, GirderColumnFaceEnds)],
     /// 上記と同じ実柱面の重力参照内力。保存位置を推定して補わない。
     pub rc_beam_qd1_gravity_faces: &'a [(ElemId, GirderColumnFaceEnds)],
-    /// 同じ解析結果のS造仕口フランジ位置における荷重込み柱軸力。
+    /// 同じ解析結果のS造仕口フランジ位置における切断側別の柱断面力。
     pub steel_panel_column_face_forces: &'a [SteelPanelColumnFaceForce],
     /// 壁展開時の元壁版と生成要素の対応。壁版のない要素fixtureではNoneを許す。
     pub wall_index: Option<&'a sepika_core::wall_expand::WallExpansionIndex>,
@@ -107,7 +107,7 @@ pub struct MemberDesignCheckOptions<'a> {
     pub load_terms: Option<&'a [(sepika_core::ids::LoadCaseId, f64)]>,
     /// RC大梁の長期たわみを照査する、選択済みの保存荷重組合せ名。単独ケースはNone。
     pub rc_deflection_combination: Option<&'a str>,
-    /// 鋼部材の曲げ分布と長期・短期RC梁の断面力を照合する、同じ解析の荷重ケースID・係数。
+    /// 鋼部材・RC梁の断面力の照合とS仕口パネルの部材荷重の判定に使う、同じ解析の荷重ケースID・係数。
     /// モデルは解析時の部材荷重を持つこと。Noneの場合は分布を未確認とする。
     pub steel_beam_span_load_terms: Option<&'a [(sepika_core::ids::LoadCaseId, f64)]>,
     /// 保存断面力と生成入力を照合済みの大梁専用荷重項。大梁の断面・区間照査に使用し、鋼柱には使わない。
@@ -530,6 +530,7 @@ pub fn run_confirmed_static_member_design_checks(
     let options = MemberDesignCheckOptions {
         rc_column_face_forces: &result.rc_column_face_forces,
         rc_beam_qd1_face_forces: &result.girder_column_face_forces,
+        steel_panel_column_face_forces: &result.steel_panel_column_face_forces,
         rc_deflection_combination: match solved.source() {
             sepika_solver::statics::analysis::ConfirmedStaticSource::Combination(name) => {
                 Some(name)
@@ -2531,7 +2532,11 @@ fn run_member_design_checks_impl(
         model,
         &mf_slices,
         panel_moments,
-        Some(options.steel_panel_column_face_forces),
+        crate::joint_wiring::PanelFaceInputs {
+            columns: Some(options.steel_panel_column_face_forces),
+            girders: Some(options.rc_beam_qd1_face_forces),
+            terms: options.steel_beam_span_load_terms,
+        },
         options.term,
         false,
     );

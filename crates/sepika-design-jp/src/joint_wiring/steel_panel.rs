@@ -2,18 +2,37 @@
 
 use super::common::MemberInfo;
 use crate::steel::panel_zone::{s_panel_zone_check, supported_steel_panel_yield, SPanelInput};
-use crate::CheckOutcome;
+use crate::{CheckOutcome, CheckResult};
+use sepika_core::adjacency::NodeAdjacency;
+use sepika_core::face_distance::girder_column_faces;
 use sepika_core::geom::vec3::{cross, dot};
-use sepika_core::ids::NodeId;
-use sepika_core::model::Model;
+use sepika_core::ids::{ElemId, LoadCaseId, NodeId};
+use sepika_core::model::{ElementData, ElementKind, MemberLoadKind, Model};
 use sepika_core::panel_zone::{
-    panel_column_moment_axes, panel_joint_planes, resolve_panel_joint, standard_flange_differences,
-    steel_panel_column_sections, BeamFlangePositions, MemberOrientation, PanelColumnSection,
-    PanelGeometry, PanelPlane, PanelShapeKind, PanelStrengthBasis, PANEL_DIRECTION_TOL,
+    member_orientation, panel_column_moment_axes, panel_joint_planes, resolve_panel_joint,
+    standard_flange_differences, steel_panel_column_sections, BeamFlangePositions,
+    MemberOrientation, PanelColumnSection, PanelGeometry, PanelPlane, PanelShapeKind,
+    PanelStrengthBasis, PANEL_DIRECTION_TOL,
 };
 use sepika_core::section_shape::SectionShape;
 use sepika_core::structure_kind::member_structure_kind;
-use sepika_solver::statics::linear::SteelPanelColumnFaceForce;
+use sepika_solver::statics::linear::{GirderColumnFaceEnds, SteelPanelColumnFaceForce};
+use std::collections::HashMap;
+
+#[derive(Default)]
+pub(crate) struct PanelFaceInputs<'a> {
+    pub columns: Option<&'a [SteelPanelColumnFaceForce]>,
+    pub girders: Option<&'a [(ElemId, GirderColumnFaceEnds)]>,
+    pub terms: Option<&'a [(LoadCaseId, f64)]>,
+}
+
+type PanelAction = Result<(f64, f64), String>;
+type ColumnFaceAction = Result<([f64; 2], f64), String>;
+type HorizontalPointLoads = HashMap<ElemId, Vec<f64>>;
+pub(super) type PanelInputs<'a> = (
+    &'a PanelFaceInputs<'a>,
+    Option<(&'a NodeAdjacency, &'a HorizontalPointLoads)>,
+);
 
 enum PanelCheckError {
     Joint(String),
@@ -39,7 +58,7 @@ pub(super) fn check_s_panel(
     beams: &[&MemberInfo<'_>],
     nid: NodeId,
     panel_moment: Option<[f64; 2]>,
-    steel_panel_face_forces: Option<&[SteelPanelColumnFaceForce]>,
+    (faces, short_term): PanelInputs<'_>,
     out: &mut Vec<(NodeId, String, CheckOutcome)>,
 ) {
     let planes = panel_joint_planes(model, nid, &model.elements);
@@ -52,8 +71,7 @@ pub(super) fn check_s_panel(
             .iter()
             .filter(move |e| {
                 e.nodes.iter().take(2).any(|n| *n == nid)
-                    && (sepika_core::panel_zone::member_orientation(model, e)
-                        != Some(MemberOrientation::Beam)
+                    && (member_orientation(model, e) != Some(MemberOrientation::Beam)
                         || plane.beams.iter().any(|p| p.element == e.id))
             })
             .collect::<Vec<_>>()
@@ -83,8 +101,7 @@ pub(super) fn check_s_panel(
         .elements
         .iter()
         .filter(|e| {
-            e.nodes.iter().take(2).any(|n| *n == nid)
-                && sepika_core::panel_zone::member_orientation(model, e).is_some()
+            e.nodes.iter().take(2).any(|n| *n == nid) && member_orientation(model, e).is_some()
         })
         .collect::<Vec<_>>();
     if attached
@@ -95,9 +112,7 @@ pub(super) fn check_s_panel(
     }
     if attached
         .iter()
-        .filter(|e| {
-            sepika_core::panel_zone::member_orientation(model, e) == Some(MemberOrientation::Column)
-        })
+        .filter(|e| member_orientation(model, e) == Some(MemberOrientation::Column))
         .count()
         != 2
     {
@@ -123,6 +138,26 @@ pub(super) fn check_s_panel(
         append_input_diagnostics(nid, &plane_errors, out);
         return;
     }
+    let face_adjacency = if let Some((adjacency, loads)) =
+        short_term.filter(|_| panel_moment.is_none())
+    {
+        let reason = if model.elements.iter().any(|element| {
+            element.kind == ElementKind::PanelZone && element.nodes.first() == Some(&nid)
+        }) {
+            Some("パネル要素のせん断モーメントが未取得です。対象の解析を再実行してください".into())
+        } else {
+            panel_interior_load(model, nid, seed.column, &planes, &attached, adjacency, loads)
+                .map(|member| format!("部材 ID {} の仕口パネル内に水平集中部材荷重が作用します。設計者が別途照査してください", member.0))
+        };
+        if let Some(reason) = reason {
+            append_scope_diagnostic(nid, &reason, out);
+            append_input_diagnostics(nid, &plane_errors, out);
+            return;
+        }
+        Some(adjacency)
+    } else {
+        None
+    };
     let mut demands = [0.0; 2];
     let mut axis_results = Vec::new();
     for index in 0..if circular { 1 } else { 2 } {
@@ -197,9 +232,7 @@ pub(super) fn check_s_panel(
             let flange = flange.ok_or("梁フランジ位置が未解決です")?;
             let db = flange.db();
             let col = cols.iter().find(|c| c.elem.id == seed.column);
-            let axial_n = if unsupported_axis {
-                None
-            } else {
+            let column_cuts = || {
                 let cuts = steel_panel_column_sections(
                     model,
                     nid,
@@ -208,46 +241,78 @@ pub(super) fn check_s_panel(
                     PanelStrengthBasis::Design,
                     attached.iter().copied(),
                 )?;
-                Some(mean_panel_axial_n(cuts, cols, steel_panel_face_forces)?.abs())
+                Ok::<_, String>(cuts)
             };
-            let demand = if let Some(moment) = panel_moment {
-                let analysis_db = planes
-                    .iter()
-                    .flat_map(|plane| plane.beams.iter())
-                    .filter_map(|beam| {
-                        model
-                            .element(beam.element)
-                            .and_then(|e| model.element_section(e))
-                    })
-                    .filter_map(|section| sepika_core::panel_zone::beam_panel_depth(section).ok())
-                    .fold(0.0_f64, f64::max);
-                if (analysis_db - db).abs() > 2.0 * sepika_core::panel_zone::FLANGE_POSITION_TOL_MM
-                {
-                    return Err(format!("解析MS応答の共通db={analysis_db} mmと柱{axis_label}のフランジ間距離db={db} mmが不整合です").into());
-                }
-                if circular {
-                    moment[0].hypot(moment[1])
-                } else {
-                    principal_moments(moment, axes)?[index]
-                }
-            } else if circular {
-                let strong =
-                    directional_panel_demand(model, cols, beams, nid, &sources, axes[0], db)?;
-                let weak =
-                    directional_panel_demand(model, cols, beams, nid, &sources, axes[1], db)?;
-                strong.hypot(weak)
+            let axes_to_check = if circular {
+                &axes[..]
             } else {
-                directional_panel_demand(model, cols, beams, nid, &sources, axis, db)?
+                std::slice::from_ref(&axis)
             };
-            if !demand.is_finite() {
-                return Err("設計用パネルモーメントは有限値が必要です".into());
-            }
-            demands[index] = demand;
+            let actions = if let Some(adjacency) = face_adjacency {
+                face_actions(
+                    model,
+                    nid,
+                    &sources,
+                    cols,
+                    beams,
+                    column_cuts()?,
+                    axes_to_check,
+                    db,
+                    adjacency,
+                    faces,
+                )?
+            } else {
+                let demand = if let Some(moment) = panel_moment {
+                    let analysis_db = planes
+                        .iter()
+                        .flat_map(|plane| plane.beams.iter())
+                        .filter_map(|beam| {
+                            model
+                                .element(beam.element)
+                                .and_then(|e| model.element_section(e))
+                        })
+                        .filter_map(|section| {
+                            sepika_core::panel_zone::beam_panel_depth(section).ok()
+                        })
+                        .fold(0.0_f64, f64::max);
+                    if (analysis_db - db).abs()
+                        > 2.0 * sepika_core::panel_zone::FLANGE_POSITION_TOL_MM
+                    {
+                        return Err(format!("解析MS応答の共通db={analysis_db} mmと柱{axis_label}のフランジ間距離db={db} mmが不整合です").into());
+                    }
+                    if circular {
+                        moment[0].hypot(moment[1])
+                    } else {
+                        principal_moments(moment, axes)?[index]
+                    }
+                } else if circular {
+                    let strong =
+                        directional_panel_demand(model, cols, beams, nid, &sources, axes[0], db)?;
+                    let weak =
+                        directional_panel_demand(model, cols, beams, nid, &sources, axes[1], db)?;
+                    strong.hypot(weak)
+                } else {
+                    directional_panel_demand(model, cols, beams, nid, &sources, axis, db)?
+                };
+                let axial_n = if unsupported_axis {
+                    0.0
+                } else {
+                    mean_panel_axial_n(column_cuts()?, cols, faces.columns)?.abs()
+                };
+                vec![Ok((demand, axial_n))]
+            };
+            demands[index] = actions
+                .iter()
+                .filter_map(|action| action.as_ref().ok())
+                .map(|(demand, _)| demand.abs())
+                .fold(0.0, f64::max);
             if unsupported_axis {
+                if let Some(Err(reason)) = actions.into_iter().find(Result::is_err) {
+                    return Err(reason.into());
+                }
                 return Ok(None);
             }
             let col = col.ok_or("採用柱の検定用応力が未取得")?;
-            let axial_n = axial_n.ok_or("パネルの軸力が未取得")?;
             let geometry = geometry.ok_or("柱2主軸のパネル諸元が未解決")?[index];
             let thickness = match col.sec.shape.as_ref().unwrap() {
                 SectionShape::SteelH {
@@ -285,29 +350,58 @@ pub(super) fn check_s_panel(
             if !axial_capacity_n.is_finite() || axial_capacity_n <= 0.0 {
                 return Err("採用柱の基準軸耐力F×Aは有限の正値 [N] が必要です".into());
             }
-            let axial_ratio = axial_n / axial_capacity_n;
-            if !axial_ratio.is_finite() || (axial_n > 0.0 && axial_ratio == 0.0) {
-                return Err("パネルの軸力比N/(F×A)を有限の正値で表現できません".into());
+            let mut best: Option<CheckResult> = None;
+            let mut missing = None;
+            for action in actions {
+                let result = action.and_then(|(demand, axial_n)| {
+                    let axial_ratio = axial_n / axial_capacity_n;
+                    if !axial_ratio.is_finite() || (axial_n > 0.0 && axial_ratio == 0.0) {
+                        return Err("パネルの軸力比N/(F×A)を有限の正値で表現できません".into());
+                    }
+                    let mut result = s_panel_zone_check(&SPanelInput {
+                        beam_flanges: Some([flange; 2]),
+                        geometry,
+                        db,
+                        fy,
+                        axial_ratio,
+                        beam_moment_left: 0.0,
+                        beam_moment_right: 0.0,
+                        col_shear_upper: 0.0,
+                        col_shear_lower: 0.0,
+                        design_moment: Some(demand),
+                    })?;
+                    if let Some((plastic_moment, _)) =
+                        geometry.steel_plastic_moment(db, fy, area_mm2, axial_ratio, thickness)
+                    {
+                        result.detail = format!("（参考）全塑性耐力 pMp={plastic_moment:.1} N·mm");
+                    }
+                    Ok(result)
+                });
+                match result {
+                    Ok(result)
+                        if best
+                            .as_ref()
+                            .is_none_or(|best| result.ratio() > best.ratio()) =>
+                    {
+                        best = Some(result)
+                    }
+                    Ok(_) => {}
+                    Err(reason) => {
+                        missing.get_or_insert(reason);
+                    }
+                }
             }
-            let input = SPanelInput {
-                beam_flanges: Some([flange; 2]),
-                geometry,
-                db,
-                fy,
-                axial_ratio,
-                beam_moment_left: 0.0,
-                beam_moment_right: 0.0,
-                col_shear_upper: 0.0,
-                col_shear_lower: 0.0,
-                design_moment: Some(demand),
-            };
-            let mut result = s_panel_zone_check(&input)?;
-            if let Some((plastic_moment, _)) =
-                geometry.steel_plastic_moment(db, fy, area_mm2, axial_ratio, thickness)
-            {
-                result.detail = format!("（参考）全塑性耐力 pMp={plastic_moment:.1} N·mm");
+            if let Some(reason) = missing {
+                if best.as_ref().is_none_or(CheckResult::ok) {
+                    return Err(reason.into());
+                }
+                out.push((
+                    nid,
+                    format!("{label} 別途照査"),
+                    CheckOutcome::Skipped { reason },
+                ));
             }
-            Ok(Some(result))
+            Ok(best)
         })();
         if unsupported_axis {
             let known_demands = axes.and_then(|axes| {
@@ -351,6 +445,270 @@ pub(super) fn check_s_panel(
 
 fn moment_roundoff(moment: [f64; 2]) -> f64 {
     32.0 * f64::EPSILON * moment[0].abs().max(moment[1].abs())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn face_actions(
+    model: &Model,
+    nid: NodeId,
+    sources: &[(usize, &PanelPlane)],
+    cols: &[&MemberInfo<'_>],
+    beams: &[&MemberInfo<'_>],
+    cuts: [PanelColumnSection; 2],
+    axes: &[[f64; 3]],
+    db: f64,
+    adjacency: &NodeAdjacency,
+    faces: &PanelFaceInputs<'_>,
+) -> Result<Vec<PanelAction>, String> {
+    let mut beam_moments = [0.0; 2];
+    let mut incomplete_beam = None;
+    for (_, plane) in sources {
+        let normal = [-plane.axis[1], plane.axis[0], 0.0];
+        if axes
+            .iter()
+            .all(|axis| dot(normal, *axis).abs() <= PANEL_DIRECTION_TOL)
+        {
+            continue;
+        }
+        for beam in &plane.beams {
+            let member = beams
+                .iter()
+                .find(|beam_info| beam_info.elem.id == beam.element)
+                .ok_or("梁の検定用応力が未取得")?;
+            let side = usize::from(member.elem.nodes[0] != nid);
+            let face = girder_column_faces(model, member.elem, adjacency)
+                .ok_or("梁の実柱面が未取得")?[side]
+                .clone()?;
+            let moment_at = |values: &[f64; 6]| project(model, member, values, 3, normal);
+            let moment = match faces.girders {
+                Some(rows) => {
+                    let (_, ends) = rows
+                        .iter()
+                        .find(|(id, _)| *id == beam.element)
+                        .ok_or("梁の実柱面の保存応力が未取得")?;
+                    let saved = ends[side].as_ref().map_err(Clone::clone)?;
+                    if saved.face != face {
+                        return Err("梁の実柱面と保存応力の評価位置が不一致です".into());
+                    }
+                    let primary = saved
+                        .forces
+                        .as_ref()
+                        .map_err(Clone::clone)
+                        .and_then(moment_at);
+                    if let Some(opposite) = &saved.opposite {
+                        let opposite = opposite.as_ref().map_err(Clone::clone).and_then(moment_at);
+                        // 集中部材荷重は力なので、作用点で曲げモーメントは跳ばない。
+                        match (primary, opposite) {
+                            (Ok(first), Ok(second)) if first == second => first,
+                            (Ok(known), Err(reason)) | (Err(reason), Ok(known)) => {
+                                incomplete_beam.get_or_insert(reason);
+                                known
+                            }
+                            (Err(reason), Err(_)) => return Err(reason),
+                            (Ok(_), Ok(_)) => {
+                                return Err("梁の実柱面の両側で曲げモーメントが不一致です".into())
+                            }
+                        }
+                    } else {
+                        primary?
+                    }
+                }
+                None => {
+                    let position = face.position_mm / face.length_mm;
+                    moment_at(
+                        &member
+                            .forces
+                            .iter()
+                            .find(|(xi, _)| *xi == position)
+                            .ok_or("梁の実柱面の検定用応力が未取得")?
+                            .1,
+                    )?
+                }
+            };
+            let end_sign = if side == 0 { -1.0 } else { 1.0 };
+            for (total, axis) in beam_moments.iter_mut().zip(axes) {
+                *total += end_sign * moment * dot(normal, *axis);
+            }
+        }
+    }
+    let column_actions = |cut: PanelColumnSection| -> Result<Vec<ColumnFaceAction>, String> {
+        let member = cols
+            .iter()
+            .find(|column| column.elem.id == cut.element)
+            .ok_or("柱の検定用応力が未取得")?;
+        let convert = |values: &[f64; 6]| {
+            let axial_n = values[0];
+            if !axial_n.is_finite() {
+                return Err(format!(
+                    "柱 ID {} の仕口フランジ位置で軸力は有限値が必要です",
+                    cut.element.0
+                ));
+            }
+            let mut corrections = [0.0; 2];
+            for (correction, axis) in corrections.iter_mut().zip(axes) {
+                let direction = cross(*axis, [0.0, 0.0, 1.0]);
+                *correction =
+                    project(model, member, values, 0, direction)? * cut.axis[2].signum() * db / 2.0;
+            }
+            Ok((corrections, axial_n))
+        };
+        match faces.columns {
+            Some(rows) => {
+                let row = rows
+                    .iter()
+                    .find(|row| row.element == cut.element && row.position_mm == cut.position_mm)
+                    .ok_or("柱の仕口フランジ面の保存応力が未取得")?;
+                let mut sides: Vec<_> = row
+                    .forces
+                    .iter()
+                    .map(|side| side.as_ref().map_err(Clone::clone).and_then(convert))
+                    .collect();
+                sides.dedup();
+                Ok(sides)
+            }
+            None => {
+                let position = cut.position_mm / cut.length_mm;
+                let mut sides = member
+                    .forces
+                    .iter()
+                    .filter(|(xi, _)| *xi == position)
+                    .map(|(_, values)| convert(values))
+                    .collect::<Vec<_>>();
+                sides.dedup();
+                if sides.is_empty() {
+                    return Err("柱の仕口フランジ面の検定用応力が未取得".into());
+                }
+                Ok(sides)
+            }
+        }
+    };
+    let lower = column_actions(cuts[0])?;
+    let upper = column_actions(cuts[1])?;
+    let mut actions = Vec::with_capacity(lower.len() * upper.len());
+    actions.extend(incomplete_beam.map(Err));
+    for low in &lower {
+        for up in &upper {
+            actions.push((|| {
+                let (low_q, low_n) = low.as_ref().map_err(Clone::clone)?;
+                let (up_q, up_n) = up.as_ref().map_err(Clone::clone)?;
+                let moment: [f64; 2] =
+                    std::array::from_fn(|i| beam_moments[i] + low_q[i] + up_q[i]);
+                let demand = if axes.len() == 2 {
+                    moment[0].hypot(moment[1])
+                } else {
+                    moment[0]
+                };
+                let mean = mean_axial_n(*low_n, *up_n)?;
+                Ok((demand, mean.abs()))
+            })());
+        }
+    }
+    Ok(actions)
+}
+
+pub(super) fn horizontal_point_loads(
+    model: &Model,
+    terms: Option<&[(LoadCaseId, f64)]>,
+) -> HorizontalPointLoads {
+    let mut loads = HorizontalPointLoads::new();
+    let mut combined = HashMap::<(ElemId, u64), [f64; 2]>::new();
+    for case in &model.load_cases {
+        let factor = terms.map_or(1.0, |terms| {
+            terms
+                .iter()
+                .filter(|(id, _)| *id == case.id)
+                .map(|(_, factor)| factor)
+                .sum::<f64>()
+        });
+        if factor == 0.0 {
+            continue;
+        }
+        for load in &case.member {
+            let MemberLoadKind::Point { a, p } = load.kind else {
+                continue;
+            };
+            if p == 0.0 || (load.dir[0] == 0.0 && load.dir[1] == 0.0) {
+                continue;
+            }
+            if terms.is_none() {
+                loads.entry(load.elem).or_default().push(a);
+                continue;
+            }
+            let scale = factor * p / sepika_core::geom::vec3::norm(load.dir);
+            let location = if a == 0.0 { 0 } else { a.to_bits() };
+            let total = combined.entry((load.elem, location)).or_default();
+            total[0] += scale * load.dir[0];
+            total[1] += scale * load.dir[1];
+        }
+    }
+    for ((element, position), force) in combined {
+        if force != [0.0; 2] {
+            loads
+                .entry(element)
+                .or_default()
+                .push(f64::from_bits(position));
+        }
+    }
+    loads
+}
+
+fn panel_interior_load(
+    model: &Model,
+    node: NodeId,
+    adopted_column: ElemId,
+    planes: &[PanelPlane],
+    attached: &[&ElementData],
+    adjacency: &NodeAdjacency,
+    loads: &HorizontalPointLoads,
+) -> Option<ElemId> {
+    if loads.is_empty() {
+        return None;
+    }
+    let interior = |element, at_i, face_mm| {
+        loads.get(&element).is_some_and(|positions| {
+            positions
+                .iter()
+                .any(|a| if at_i { *a < face_mm } else { *a > face_mm })
+        })
+    };
+    let has_column_load = attached.iter().any(|member| {
+        loads.contains_key(&member.id)
+            && member_orientation(model, member) == Some(MemberOrientation::Column)
+    });
+    for beam in planes.iter().flat_map(|plane| &plane.beams) {
+        if loads.contains_key(&beam.element) {
+            let member = model.element(beam.element)?;
+            let at_i = member.nodes[0] == node;
+            if let Some(faces) = girder_column_faces(model, member, adjacency) {
+                if let Ok(face) = &faces[usize::from(!at_i)] {
+                    if interior(beam.element, at_i, face.position_mm) {
+                        return Some(beam.element);
+                    }
+                }
+            }
+        }
+        if has_column_load {
+            let Ok(flanges) = beam.flanges else {
+                continue;
+            };
+            if let Ok(cuts) = steel_panel_column_sections(
+                model,
+                node,
+                adopted_column,
+                flanges,
+                PanelStrengthBasis::Design,
+                attached.iter().copied(),
+            ) {
+                for cut in cuts {
+                    let member = &model.elements[cut.element_position];
+                    if interior(cut.element, member.nodes[0] == node, cut.position_mm) {
+                        return Some(cut.element);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn directional_panel_demand(
@@ -458,6 +816,10 @@ fn mean_panel_axial_n(
     };
     let first = force(cuts[0])?;
     let second = force(cuts[1])?;
+    mean_axial_n(first, second)
+}
+
+fn mean_axial_n(first: f64, second: f64) -> Result<f64, String> {
     let mean = first.midpoint(second);
     if mean == 0.0 && first != -second {
         return Err("上下柱の軸力平均の非零値を表現できません".into());
@@ -510,6 +872,14 @@ fn project(
     start: usize,
     direction: [f64; 3],
 ) -> Result<f64, String> {
+    let positions = model
+        .primary_frame_axis_ends(member.elem)?
+        .unwrap_or_else(|| {
+            [
+                model.nodes[member.elem.nodes[0].index()].coord,
+                model.nodes[member.elem.nodes[1].index()].coord,
+            ]
+        });
     if values[start..start + 3]
         .iter()
         .chain(member.elem.local_axis.ref_vector.iter())
@@ -521,8 +891,8 @@ fn project(
         ));
     }
     let frame = sepika_element::transform::LocalFrame::from_nodes(
-        model.nodes[member.elem.nodes[0].index()].coord,
-        model.nodes[member.elem.nodes[1].index()].coord,
+        positions[0],
+        positions[1],
         member.elem.local_axis.ref_vector,
     )
     .map_err(|reason| format!("部材 ID {} の局所座標: {reason}", member.elem.id.0))?;

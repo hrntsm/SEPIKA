@@ -176,6 +176,32 @@ fn static_panel_face_axial_forces_include_column_loads_and_superpose_by_the_same
 }
 
 #[test]
+fn static_panel_face_combination_preserves_each_side_of_a_concentrated_force() {
+    use sepika_core::model::{MemberLoad, MemberLoadKind};
+    use sepika_solver::statics::linear::{linear_static_once, superpose_static};
+
+    let mut model = l_frame(false);
+    add_upper_panel_column(&mut model);
+    model.load_cases[0].member.push(MemberLoad::manual(
+        ElemId(1),
+        [1.0, 0.0, 0.0],
+        MemberLoadKind::Point { a: 2708.5, p: 40e3 },
+    ));
+    let response = linear_static_once(&model, LoadCaseId(1)).unwrap();
+    let combined = superpose_static(&[(&response, 0.75), (&response, -0.25)]).unwrap();
+    for (result, jump_n) in [(&response, 40e3), (&combined, 20e3)] {
+        let face = result
+            .steel_panel_column_face_forces
+            .iter()
+            .find(|face| face.element == ElemId(1) && face.position_mm == 2708.5)
+            .unwrap();
+        let [i, j] = face.forces.each_ref().map(|side| side.as_ref().unwrap());
+        assert!(((i[1] - j[1]).abs() - jump_n).abs() < 1e-8);
+        assert_eq!(i[5], j[5]);
+    }
+}
+
+#[test]
 fn standard_panel_face_recovery_and_nonlinear_validation_use_the_same_column_requirements() {
     use sepika_core::model::AnalysisKind;
     use sepika_element::factory::{ensure_nonlinear_input_with_basis, StrengthBasis};

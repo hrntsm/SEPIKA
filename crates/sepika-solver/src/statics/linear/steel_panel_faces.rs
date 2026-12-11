@@ -10,12 +10,20 @@ use sepika_core::structure_kind::{member_structure_kind, StructureKind};
 use sepika_element::frame::member_load::LoadedFrameSection;
 use sepika_math::solver::SolveError;
 
-/// 仕口パネルのフランジ面位置における、引張正の柱軸力 [N]。
+/// 仕口パネルのフランジ中心高さでの柱の荷重込み断面力。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SteelPanelColumnFaceForce {
     pub element: ElemId,
     pub position_mm: f64,
+    /// パネル要素の解析応答を使う検定用の、引張正の柱軸力 [N]。
     pub axial_n: Result<f64, String>,
+    /// i端側・j端側の順の局所 `[N,Qy,Qz,Mx,My,Mz]` [N, N·mm]。
+    #[serde(default = "missing_face_forces")]
+    pub forces: [Result<[f64; 6], String>; 2],
+}
+
+fn missing_face_forces() -> [Result<[f64; 6], String>; 2] {
+    std::array::from_fn(|_| Err("仕口フランジ面の断面力が未取得です".into()))
 }
 
 pub(super) fn recovery_sections(
@@ -71,20 +79,29 @@ pub(super) fn recover(
     result: &mut Vec<SteelPanelColumnFaceForce>,
 ) {
     result.extend(cuts.iter().map(|cut| {
+        let qualify = |reason: String| {
+            format!(
+                "柱 ID {} の仕口フランジ位置 {} mm: {reason}",
+                cut.element.0, cut.position_mm
+            )
+        };
         let axial_n = section
             .ok_or_else(|| "荷重込み断面力を回収できません".into())
             .and_then(|section| section.at_continuous_section_mm(cut.position_mm, cut.length_mm))
             .map(|force| force[0])
-            .map_err(|reason| {
-                format!(
-                    "柱 ID {} の仕口フランジ位置 {} mm: {reason}",
-                    cut.element.0, cut.position_mm
-                )
-            });
+            .map_err(qualify);
         SteelPanelColumnFaceForce {
             element: cut.element,
             position_mm: cut.position_mm,
             axial_n,
+            forces: [false, true].map(|right| {
+                section
+                    .ok_or_else(|| "荷重込み断面力を回収できません".into())
+                    .and_then(|section| {
+                        section.at_girder_check_end_mm(cut.position_mm, cut.length_mm, right)
+                    })
+                    .map_err(qualify)
+            }),
         }
     }));
 }
@@ -104,6 +121,9 @@ pub(super) fn superpose(
     for cut in &mut result {
         if let Ok(value) = &mut cut.axial_n {
             *value = 0.0;
+        }
+        for side in cut.forces.iter_mut().flatten() {
+            *side = [0.0; 6];
         }
     }
     for (response, factor) in nonzero() {
@@ -137,6 +157,21 @@ pub(super) fn superpose(
                             ))
                         }
                     });
+            }
+            for (side, source) in cut.forces.iter_mut().zip(&source.forces) {
+                if let Ok(values) = side {
+                    *side = source.as_ref().map_err(Clone::clone).and_then(|current| {
+                        let next = std::array::from_fn(|i| values[i] + factor * current[i]);
+                        if next.iter().all(|value| value.is_finite()) {
+                            Ok(next)
+                        } else {
+                            Err(format!(
+                                "柱 ID {} の合成仕口フランジ面断面力が非有限です",
+                                cut.element.0
+                            ))
+                        }
+                    });
+                }
             }
         }
     }
