@@ -292,6 +292,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0227](0227-rc-allowable-bond-table-scope.md) | accepted | RC規準表6.3の付着照査は普通コンクリートの実際の設計基準強度を用いる |
 | [0228](0228-steel-concentrated-spring-plastic-moment.md) | accepted | 鋼材端集中ばねの曲げ降伏には軸力を考慮した全塑性モーメントを使う |
 | [0229](0229-steel-panel-face-forces.md) | accepted | S仕口パネルの短期検定はパネル要素をモデル化しない場合にフェース応力を使う |
+| [0230](0230-steel-joist-web-shear.md) | accepted | 鋼小梁の長期ウェブせん断を総合判定に含める |
 
 ## 規約
 
