@@ -1,0 +1,1103 @@
+use super::step_record::StepRecorder;
+use super::story_response::{
+    wall_cut_group, ConfirmedStepResponse, EvaluationPoint, EvaluationPurpose, StoryCut,
+};
+use super::{PushoverResult, PushoverSign, PushoverTermination};
+use crate::statics::analysis::SeismicDir;
+use sepika_core::ids::ElemId;
+use sepika_core::model::{ElementKind, LoadCase, Model};
+use sepika_core::rc_wall_capacity::wall_shear_ultimate;
+use sepika_element::behavior::{Ctx, ElementBehavior, ElementUpdateError};
+use sepika_element::factory::StrengthBasis;
+use sepika_element::wall::static_face::{StaticWallFace, WallFaceForces};
+use sepika_element::wall::wall_element::{RcWallShearParameters, WallElement};
+
+/// 同じ壁脚共通faceの確定応力と耐力。力は [N]、曲げは [Nmm]。
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RcWallShearCheck {
+    pub wall: ElemId,
+    pub layer: usize,
+    pub compression_n: f64,
+    pub moment_nmm: f64,
+    pub shear_n: f64,
+    pub ultimate_n: f64,
+}
+
+impl RcWallShearCheck {
+    pub(super) fn excess_n(&self) -> f64 {
+        self.shear_n.abs() - self.ultimate_n
+    }
+
+    /// 終局強度との力差が増分解析の数値許容差以内か。
+    pub fn at_ultimate(&self) -> bool {
+        self.ultimate_n.is_finite()
+            && self.ultimate_n > 0.0
+            && self.excess_n().abs() <= crate::common::newton::STATIC_NEWTON.tol * self.ultimate_n
+    }
+
+    fn matches_face_check(&self, expected: &Self) -> bool {
+        let equal = |a: f64, b: f64| {
+            a.is_finite() && b.is_finite() && (a - b).abs() <= a.abs().max(b.abs()).max(1.0) * 1e-10
+        };
+        self.layer == expected.layer
+            && equal(self.compression_n, expected.compression_n)
+            && equal(self.moment_nmm, expected.moment_nmm)
+            && equal(self.shear_n, expected.shear_n)
+            && equal(self.ultimate_n, expected.ultimate_n)
+    }
+}
+
+/// 最初にせん断破壊した壁と層の、0始まりの確定時点。
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RcWallShearBreak {
+    pub step: u32,
+    pub layers: Vec<usize>,
+    pub walls: Vec<ElemId>,
+}
+
+/// 線材・層切断面と同じrun、入力世代、加力方向、確定stepのRC壁せん断照査。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct RcWallShearStep {
+    pub run_id: String,
+    pub input_generation: Option<Vec<u8>>,
+    pub direction: SeismicDir,
+    pub sign: PushoverSign,
+    pub step: u32,
+    pub checks: Vec<RcWallShearCheck>,
+}
+
+/// 増分解析のRC壁せん断照査と適用条件。
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct RcWallShearHistory {
+    pub checks: Vec<RcWallShearStep>,
+    pub eligible_walls: Vec<ElemId>,
+    pub issues: Vec<(ElemId, String)>,
+    pub first_break: Option<RcWallShearBreak>,
+    #[serde(default)]
+    pub upper: Option<RcWallShearUpper>,
+}
+
+/// 確定壁脚に対応する左右側柱の局所断面力と軸力判定許容差。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct RcWallSideColumnFaces {
+    axial_tolerance_n: f64,
+    forces: Vec<(ElemId, [[f64; 6]; 2])>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(super) struct RcWallFaceTrial {
+    pub(super) wall: ElemId,
+    center: [f64; 6],
+    side_columns: [[f64; 6]; 2],
+}
+
+/// 終局超過側の未確定試行における壁脚の元応答と層切断面。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct RcWallShearUpper {
+    pub(super) run_id: String,
+    pub(super) lambda: f64,
+    pub(super) axial_tolerance_n: f64,
+    pub(super) walls: Vec<RcWallFaceTrial>,
+    pub(super) cuts: Vec<StoryCut>,
+}
+
+impl PushoverResult {
+    /// 終了時に記録した破壊候補。採用条件の判定は検証付きAPIで行う。
+    pub fn rc_wall_shear_break(&self) -> Option<&RcWallShearBreak> {
+        self.rc_wall_shear.as_ref()?.first_break.as_ref()
+    }
+
+    pub fn rc_wall_shear_issue(&self, elem: ElemId) -> Option<&str> {
+        self.rc_wall_shear
+            .as_ref()?
+            .issues
+            .iter()
+            .find_map(|(wall, reason)| (*wall == elem).then_some(reason.as_str()))
+    }
+
+    /// 壁せん断照査を同時点の符号付き壁単体応答と照合する。確定せん断ゼロなら `Ok(None)`。
+    pub fn validated_rc_wall_shear_at(
+        &self,
+        model: &Model,
+        elem: ElemId,
+        step: u32,
+    ) -> Result<Option<&RcWallShearCheck>, String> {
+        let input = self.rc_wall_check_input(model, elem)?;
+        let (confirmed, record) = self.rc_wall_shear_step_at(step)?;
+        self.verify_rc_wall_check(&input, confirmed, record)
+    }
+
+    /// 他の耐震壁も同時点の照査対象である破壊点。適用外の耐震壁がある場合はエラー。
+    pub fn validated_rc_wall_shear_break(
+        &self,
+        model: &Model,
+    ) -> Result<Option<&RcWallShearBreak>, String> {
+        let Some(failure) = self.validated_rc_wall_shear_break_reference(model)? else {
+            return Ok(None);
+        };
+        for elem in model
+            .elements
+            .iter()
+            .filter(|elem| is_seismic_wall(elem, model) && !failure.walls.contains(&elem.id))
+        {
+            self.rc_wall_check_input(model, elem.id)
+                .and_then(|input| self.verify_rc_wall_path(&input, failure.step))
+                .map_err(|reason| {
+                    format!(
+                        "耐震壁 ID {} の先行破壊を除外できません。{reason}",
+                        elem.id.0
+                    )
+                })?;
+        }
+        Ok(Some(failure))
+    }
+
+    /// 破壊壁と同じ確定stepの層切断を照合した参考値。架構全体の支配点には使えない。
+    pub fn validated_rc_wall_shear_break_reference(
+        &self,
+        model: &Model,
+    ) -> Result<Option<&RcWallShearBreak>, String> {
+        let invalid = || "RC耐力壁のせん断破壊時点と最終確定履歴が不整合です".to_owned();
+        let failure = self.rc_wall_shear_break();
+        let PushoverTermination::RcWallShearBreak { load_factor } = self.termination else {
+            return failure.map_or(Ok(None), |_| Err(invalid()));
+        };
+        let failure = failure.ok_or_else(invalid)?;
+        if failure.walls.is_empty()
+            || failure.step as usize + 1 != self.steps.len()
+            || self
+                .steps
+                .last()
+                .is_none_or(|step| step.load_factor != load_factor)
+            || !load_factor.is_finite()
+        {
+            return Err(invalid());
+        }
+        let (confirmed, record) = self.rc_wall_shear_step_at(failure.step)?;
+        let history = self.rc_wall_shear.as_ref().ok_or_else(invalid)?;
+        if history.checks.len() != self.steps.len()
+            || history.checks.iter().enumerate().any(|(step, earlier)| {
+                earlier.step as usize != step
+                    || !earlier.same_run(record)
+                    || !earlier.checks_unique()
+                    || (earlier.step < failure.step
+                        && earlier.checks.iter().any(|check| check.excess_n() >= 0.0))
+            })
+        {
+            return Err(invalid());
+        }
+        let mut walls = std::collections::BTreeSet::new();
+        let mut layers = std::collections::BTreeSet::new();
+        for &wall in &failure.walls {
+            let input = self.rc_wall_check_input(model, wall)?;
+            let check = self
+                .verify_rc_wall_path(&input, failure.step)?
+                .filter(|check| check.at_ultimate())
+                .ok_or_else(invalid)?;
+            let cut = confirmed
+                .cuts
+                .get(check.layer)
+                .filter(|cut| cut.layer == check.layer)
+                .ok_or_else(invalid)?;
+            cut.evaluate()?;
+            let wall_response = self
+                .wall_response_at(wall, failure.step)
+                .map_err(|reason| reason.description().to_owned())?;
+            let axis_projection = input.inplane_axis[record.direction.horizontal_index()];
+            let projected_n = check.shear_n * axis_projection;
+            if !walls.insert(wall)
+                || !same_force(wall_response.qdir_n, projected_n)
+                || !cut_has_wall_force(cut, wall, axis_projection, projected_n)
+            {
+                return Err(invalid());
+            }
+            if let Some(upper) = &history.upper {
+                Self::verify_wall_upper(&input, upper, cut, record, load_factor, axis_projection)?;
+            } else if check.excess_n() != 0.0 {
+                return Err("RC耐力壁のせん断終局を挟む上限試行の記録がありません".into());
+            }
+            layers.insert(check.layer);
+        }
+        if layers.into_iter().ne(failure.layers.iter().copied()) {
+            return Err(invalid());
+        }
+        Ok(Some(failure))
+    }
+
+    fn rc_wall_shear_step_at(
+        &self,
+        step: u32,
+    ) -> Result<(&ConfirmedStepResponse, &RcWallShearStep), String> {
+        let history = self
+            .rc_wall_shear
+            .as_ref()
+            .ok_or("RC耐力壁のせん断照査履歴が未記録です。再解析してください")?;
+        let mut rows = history.checks.iter().filter(|row| row.step == step);
+        let row = rows
+            .next()
+            .ok_or("RC耐力壁の指定stepの照査履歴がありません")?;
+        let point = EvaluationPoint {
+            purpose: EvaluationPurpose::Ds,
+            run_id: row.run_id.clone(),
+            input_generation: row
+                .input_generation
+                .clone()
+                .ok_or("RC耐力壁の照査入力が未識別です")?,
+            direction: row.direction,
+            step,
+            selection_reason: "RC耐力壁のせん断照査".into(),
+            member_capacities_n: Vec::new(),
+        };
+        let confirmed = self.confirmed_response(&point, point.purpose)?;
+        if rows.next().is_some() || row.sign != confirmed.sign || !row.checks_unique() {
+            return Err(
+                "RC耐力壁のせん断照査と確定履歴のrun・入力・加力方向・stepが不整合です".into(),
+            );
+        }
+        Ok((confirmed, row))
+    }
+
+    fn verify_wall_upper(
+        input: &WallCheckInput,
+        upper: &RcWallShearUpper,
+        lower_cut: &StoryCut,
+        lower: &RcWallShearStep,
+        lower_load: f64,
+        axis_projection: f64,
+    ) -> Result<(), String> {
+        let invalid = || "RC耐力壁のせん断終局を挟む上限試行の記録が不整合です".to_owned();
+        let mut witnesses = upper.walls.iter().filter(|row| row.wall == input.id);
+        let witness = witnesses.next().ok_or_else(invalid)?;
+        let upper_cut = upper.cuts.get(input.layer).ok_or_else(invalid)?;
+        let forces = input
+            .face
+            .recover_sections(witness.center, witness.side_columns)?;
+        let trial = input
+            .evaluate(forces, upper.axial_tolerance_n)?
+            .filter(|trial| trial.issue.is_none() && trial.check.excess_n() > 0.0)
+            .ok_or_else(invalid)?;
+        let (upper_shear, upper_tolerance) = upper_cut.balanced_shear()?;
+        let (lower_shear, lower_tolerance) = lower_cut.balanced_shear()?;
+        let expected_external = lower_cut.external_n
+            + lower_cut.support_n
+            + (upper.lambda - lower_load) * lower_cut.reference_n;
+        if upper.run_id != lower.run_id
+            || !upper.lambda.is_finite()
+            || upper.lambda <= lower_load
+            || witnesses.next().is_some()
+            || upper_cut.layer != lower_cut.layer
+            || upper_cut.elevation_mm != lower_cut.elevation_mm
+            || !same_force(upper_cut.reference_n, lower_cut.reference_n)
+            || !same_force(
+                upper_cut.external_n + upper_cut.support_n,
+                expected_external,
+            )
+            || !cut_has_wall_force(
+                upper_cut,
+                input.id,
+                axis_projection,
+                trial.check.shear_n * axis_projection,
+            )
+            || (upper_shear - lower_shear).abs() > upper_tolerance.min(lower_tolerance)
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn verify_rc_wall_path(
+        &self,
+        input: &WallCheckInput,
+        last: u32,
+    ) -> Result<Option<&RcWallShearCheck>, String> {
+        for step in 0..last {
+            let (confirmed, record) = self.rc_wall_shear_step_at(step)?;
+            if self
+                .verify_rc_wall_check(input, confirmed, record)?
+                .is_some_and(|check| check.excess_n() >= 0.0)
+            {
+                return Err(format!(
+                    "壁 ID {} は既に確定ステップ {} でせん断終局に達しています",
+                    input.id.0, step
+                ));
+            }
+        }
+        let (confirmed, record) = self.rc_wall_shear_step_at(last)?;
+        self.verify_rc_wall_check(input, confirmed, record)
+    }
+
+    fn rc_wall_check_input(&self, model: &Model, elem: ElemId) -> Result<WallCheckInput, String> {
+        let data = model
+            .element(elem)
+            .filter(|wall| is_seismic_wall(wall, model))
+            .filter(|wall| sepika_element::wall::misc_wall::is_rc_wall(wall, model));
+        if self.rc_wall_shear_method != model.stress_cfg.rc_wall_shear_method
+            || self
+                .rc_wall_shear
+                .as_ref()
+                .is_none_or(|history| !history.eligible_walls.contains(&elem))
+        {
+            return Err(self.rc_wall_shear_issue(elem).map_or_else(
+                || format!("壁 ID {} はせん断終局の適用範囲を確認していません", elem.0),
+                str::to_owned,
+            ));
+        }
+        WallCheckInput::new(
+            model,
+            data.ok_or_else(|| format!("壁 ID {} の耐震壁形状が不明です", elem.0))?,
+        )
+    }
+
+    fn verify_rc_wall_check<'a>(
+        &self,
+        input: &WallCheckInput,
+        confirmed: &ConfirmedStepResponse,
+        row: &'a RcWallShearStep,
+    ) -> Result<Option<&'a RcWallShearCheck>, String> {
+        let elem = input.id;
+        let invalid = || format!("壁 ID {} のせん断照査が同じ確定壁応答と不整合です", elem.0);
+        let mut wall_rows = self
+            .wall_history
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .filter(|wall| wall.step == row.step && wall.elem == elem);
+        if wall_rows.nth(1).is_some() {
+            return Err(invalid());
+        }
+        let wall = self
+            .wall_response_at(elem, row.step)
+            .map_err(|reason| format!("壁 ID {}: {}", elem.0, reason.description()))?;
+        let check = row.checks.iter().find(|check| check.wall == elem);
+        let mut origins = wall
+            .virtual_column
+            .as_ref()
+            .ok_or_else(invalid)?
+            .at
+            .iter()
+            .filter(|(position, _)| *position == 0.0);
+        let (_, center) = origins.next().ok_or_else(invalid)?;
+        let faces = confirmed.rc_wall_faces.as_ref().ok_or_else(invalid)?;
+        let mut rows = faces.forces.iter().filter(|(id, _)| *id == elem);
+        let (_, columns) = rows.next().ok_or_else(invalid)?;
+        if origins.next().is_some() || rows.next().is_some() {
+            return Err(invalid());
+        }
+        let forces = input.face.recover_sections(*center, *columns)?;
+        let evaluated = input.evaluate(forces, faces.axial_tolerance_n)?;
+        match (check, evaluated) {
+            (None, None) if same_force(wall.qw_n, 0.0) => Ok(None),
+            (Some(check), Some(expected))
+                if expected.issue.is_none()
+                    && check.excess_n() <= 0.0
+                    && same_force(check.shear_n, wall.qw_n)
+                    && check.matches_face_check(&expected.check) =>
+            {
+                Ok(Some(check))
+            }
+            _ => Err(invalid()),
+        }
+    }
+}
+
+impl RcWallShearStep {
+    fn same_run(&self, other: &Self) -> bool {
+        self.run_id == other.run_id
+            && self.input_generation == other.input_generation
+            && self.direction == other.direction
+            && self.sign == other.sign
+    }
+
+    fn checks_unique(&self) -> bool {
+        let mut walls = std::collections::HashSet::new();
+        self.checks.iter().all(|check| walls.insert(check.wall))
+    }
+}
+
+fn same_force(a: f64, b: f64) -> bool {
+    a.is_finite() && b.is_finite() && (a - b).abs() <= a.abs().max(b.abs()).max(1.0) * 1e-6
+}
+
+fn cut_has_wall_force(cut: &StoryCut, wall: ElemId, axis_projection: f64, force_n: f64) -> bool {
+    cut.forces.iter().any(|force| {
+        force.elem == wall
+            && force.group == wall_cut_group(axis_projection)
+            && same_force(force.force_n, force_n)
+    })
+}
+
+fn is_seismic_wall(elem: &sepika_core::model::ElementData, model: &Model) -> bool {
+    matches!(elem.kind, ElementKind::Wall)
+        && sepika_element::wall::misc_wall::wall_is_seismic(elem, model)
+}
+
+struct WallCheckInput {
+    id: ElemId,
+    layer: usize,
+    inplane_axis: [f64; 3],
+    face: StaticWallFace,
+    parameters: RcWallShearParameters,
+}
+
+struct FaceCheck {
+    check: RcWallShearCheck,
+    issue: Option<String>,
+}
+
+impl WallCheckInput {
+    fn new(model: &Model, elem: &sepika_core::model::ElementData) -> Result<Self, String> {
+        let face = StaticWallFace::new(elem, model)?;
+        let parameters = WallElement::rc_wall_shear_parameters(
+            elem,
+            model,
+            StrengthBasis::MaterialStrength,
+            face.height_above_lower_beam_center_mm(),
+        )?;
+        let geometry =
+            sepika_core::model::wall_element_geometry(elem, model).ok_or("壁形状が未解決です")?;
+        let bottom = model.nodes[geometry.bottom[0].index()].coord[2];
+        let top = model.nodes[geometry.top[0].index()].coord[2];
+        let mut layers = model.layers().into_iter().filter(|layer| {
+            let cut = (layer.bottom_sl_mm + layer.top_sl_mm) * 0.5;
+            bottom < cut && cut < top
+        });
+        let layer = layers
+            .next()
+            .filter(|_| layers.next().is_none())
+            .ok_or("壁を一つの層切断面へ対応付けられません")?
+            .index;
+        Ok(Self {
+            id: elem.id,
+            layer,
+            inplane_axis: geometry.ex_bottom,
+            face,
+            parameters,
+        })
+    }
+
+    fn evaluate(
+        &self,
+        forces: WallFaceForces,
+        axial_tolerance_n: f64,
+    ) -> Result<Option<FaceCheck>, String> {
+        if !axial_tolerance_n.is_finite() || axial_tolerance_n < 0.0 {
+            return Err("壁脚軸力の数値許容差が不正です".into());
+        }
+        // 壁柱下側の断面せん断力と、壁ばねの上辺伝達力は逆符号。
+        let shear_n = -forces.shear_n;
+        if shear_n == 0.0 {
+            return Ok(None);
+        }
+        let mut input = self.parameters.capacity[usize::from(shear_n < 0.0)];
+        let compression_n =
+            if forces.compression_n < 0.0 && forces.compression_n >= -axial_tolerance_n {
+                0.0
+            } else {
+                forces.compression_n
+            };
+        input.sigma_0 = compression_n / forces.physical_area_mm2;
+        if !input.sigma_0.is_finite() {
+            return Err("壁脚の平均圧縮応力度が非有限です".into());
+        }
+        let denominator = shear_n.abs() * forces.depth_mm;
+        if !denominator.is_finite() || denominator <= 0.0 {
+            return Err("壁脚のせん断スパン比を求められません".into());
+        }
+        input.shear_span_ratio = (forces.moment_nmm.abs() / denominator).clamp(1.0, 3.0);
+        // 試行中の適用外は軸力クランプで釣合いを探索し、その状態を確定しない。
+        let ultimate_n = wall_shear_ultimate(&input)?;
+        let issue = if !(0.0..=0.4 * input.fc).contains(&input.sigma_0) {
+            Some(format!(
+                "壁脚の平均圧縮応力度 {} N/mm² が耐力算定の適用範囲外です",
+                input.sigma_0
+            ))
+        } else if ultimate_n <= self.parameters.crack_n {
+            Some("試行せん断終局耐力がひび割れ強度を上回りません".into())
+        } else {
+            None
+        };
+        Ok(Some(FaceCheck {
+            check: RcWallShearCheck {
+                wall: self.id,
+                layer: self.layer,
+                compression_n,
+                moment_nmm: forces.moment_nmm,
+                shear_n,
+                ultimate_n,
+            },
+            issue,
+        }))
+    }
+}
+
+struct Wall {
+    input: WallCheckInput,
+    position: usize,
+    columns: [(ElemId, usize, f64); 2],
+    initial_n: f64,
+}
+
+#[derive(Default)]
+pub(super) struct RcWallShearSystem {
+    walls: Vec<Wall>,
+    pub(super) history: RcWallShearHistory,
+    pub(super) trial: Vec<RcWallShearCheck>,
+    pub(super) trial_issues: Vec<(ElemId, String)>,
+    pub(super) trial_faces: Vec<RcWallFaceTrial>,
+    pub(super) axial_tolerance_n: f64,
+}
+
+impl RcWallShearSystem {
+    pub(super) fn new(
+        model: &Model,
+        behaviors: &mut [Box<dyn ElementBehavior>],
+        gravity: &LoadCase,
+        reference: &LoadCase,
+        wall_capacities: &[(ElemId, [f64; 2])],
+    ) -> Self {
+        let mut system = Self::default();
+        for (position, elem) in model.elements.iter().enumerate() {
+            if !is_seismic_wall(elem, model)
+                || !sepika_element::wall::misc_wall::is_rc_wall(elem, model)
+            {
+                continue;
+            }
+            let mut prepare = || {
+                let input = WallCheckInput::new(model, elem)?;
+                input
+                    .face
+                    .ensure_loads(std::slice::from_ref(gravity), true)?;
+                input
+                    .face
+                    .ensure_loads(std::slice::from_ref(reference), false)?;
+                let column = |(id, xi)| {
+                    let location = model
+                        .elements
+                        .iter()
+                        .position(|e| e.id == id)
+                        .ok_or_else(|| format!("側柱 ID {} が解析モデルにありません", id.0))?;
+                    Ok::<_, String>((id, location, xi))
+                };
+                let [left, right] = input.face.column_queries();
+                let columns = [column(left)?, column(right)?];
+                let initial_n = wall_capacities
+                    .iter()
+                    .find(|(id, _)| *id == elem.id)
+                    .map(|(_, capacity)| capacity[0])
+                    .ok_or("無せん断時の骨格初期値がありません")?;
+                behaviors
+                    .get_mut(position)
+                    .ok_or("RC壁の解析要素がありません")?
+                    .enable_coupled_rc_wall_shear(
+                        input.parameters.crack_n,
+                        input.parameters.beta_s,
+                    )?;
+                Ok(Wall {
+                    input,
+                    position,
+                    columns,
+                    initial_n,
+                })
+            };
+            match prepare() {
+                Ok(wall) => {
+                    system.history.eligible_walls.push(wall.input.id);
+                    system.walls.push(wall);
+                }
+                Err(reason) => system.history.issues.push((elem.id, reason)),
+            }
+        }
+        system
+    }
+
+    pub(super) fn update(
+        &mut self,
+        model: &Model,
+        behaviors: &mut [Box<dyn ElementBehavior>],
+        axial_tolerance_n: f64,
+    ) -> Result<(), ElementUpdateError> {
+        self.trial.clear();
+        self.trial_issues.clear();
+        self.trial_faces.clear();
+        self.axial_tolerance_n = axial_tolerance_n;
+        let ctx = Ctx { model };
+        for wall in &self.walls {
+            let mut columns = [[0.0; 6]; 2];
+            let wall_id = wall.input.id;
+            let error =
+                |reason: String| ElementUpdateError::Other(format!("壁ID {}: {reason}", wall_id.0));
+            for (force, (id, position, xi)) in columns.iter_mut().zip(wall.columns) {
+                let response = behaviors
+                    .get(position)
+                    .ok_or_else(|| error(format!("側柱ID {} の解析要素がありません", id.0)))?
+                    .state_frame_load_response()
+                    .map_err(error)?
+                    .ok_or_else(|| error(format!("側柱ID {} の実断面力がありません", id.0)))?;
+                *force = response.section.at(xi).map_err(error)?;
+            }
+            let mut trial = None;
+            let mut issue = None;
+            let mut trial_center = None;
+            behaviors
+                .get_mut(wall.position)
+                .ok_or_else(|| error("RC壁の解析要素がありません".into()))?
+                .update_coupled_rc_wall_shear(&ctx, &mut |center| {
+                    trial_center = Some(center);
+                    trial = None;
+                    issue = None;
+                    let forces = wall.input.face.recover_sections(center, columns)?;
+                    let Some(evaluated) = wall.input.evaluate(forces, axial_tolerance_n)? else {
+                        return Ok(wall.initial_n);
+                    };
+                    issue = evaluated.issue;
+                    let ultimate_n = evaluated.check.ultimate_n;
+                    if issue.is_none() {
+                        trial = Some(evaluated.check);
+                    }
+                    Ok(if ultimate_n > wall.input.parameters.crack_n {
+                        ultimate_n
+                    } else {
+                        wall.initial_n
+                    })
+                })
+                .map_err(|e| e.with_context(format!("壁ID {}・せん断復元力", wall_id.0)))?;
+            self.trial_faces.push(RcWallFaceTrial {
+                wall: wall_id,
+                center: trial_center.ok_or_else(|| error("壁柱の試行断面力がありません".into()))?,
+                side_columns: columns,
+            });
+            self.trial.extend(trial);
+            self.trial_issues
+                .extend(issue.map(|reason| (wall_id, reason)));
+        }
+        Ok(())
+    }
+
+    pub(super) fn commit(&mut self, recorder: &mut StepRecorder<'_>) {
+        let checks = std::mem::take(&mut self.trial);
+        let faces = RcWallSideColumnFaces {
+            axial_tolerance_n: self.axial_tolerance_n,
+            forces: self
+                .trial_faces
+                .drain(..)
+                .map(|row| (row.wall, row.side_columns))
+                .collect(),
+        };
+        self.history
+            .checks
+            .push(recorder.rc_wall_shear_step(checks, faces));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::constraint::Reducer;
+    use crate::nonlinear::pushover::story_response::ForceGroup;
+    use crate::nonlinear::pushover::{
+        pushover_analysis_recording_signed, DuctilityMethod, PushoverSign, PushoverTarget,
+        PushoverTermination,
+    };
+    use crate::nonlinear::wall_reference::fixture;
+    use crate::statics::analysis::SeismicDir;
+    use sepika_core::dof::{Dof6Mask, DofMap};
+    use sepika_core::ids::{LoadCaseId, NodeId};
+    use sepika_core::model::{LoadCaseKind, LoadCombination, RcWallShearMethod};
+    use sepika_core::section_shape::{RebarSize, SectionShape};
+
+    #[test]
+    fn wall_failure_uses_one_equilibrium_point_for_story_force_and_beta() {
+        let mut model = fixture::expanded_model();
+        for node in &mut model.nodes[2..] {
+            node.coord[2] = 1700.0;
+            node.restraint = Dof6Mask(0b111110);
+        }
+        model.stories[1].elevation = Some(1700.0);
+        model.stories[1].weight_override = Some(20_000_000.0);
+        model.stories[1].seismic_weight = Some(20_000_000.0);
+        model.stress_cfg.rc_wall_shear_method = RcWallShearMethod::ArakawaMin;
+        let Some(SectionShape::RcWall { pwv_ratio, .. }) = model.sections[2].shape.as_mut() else {
+            panic!("壁断面がありません");
+        };
+        *pwv_ratio = Some(0.012);
+        // せん断抵抗が手計算できる線形ばねを並列に置き、壁だけのβu=1を避ける。
+        let spring_stiffness = 12_000.0;
+        for side in 0..2 {
+            let mut spring = model.elements[side].clone();
+            spring.id = ElemId(model.elements.len() as u32);
+            spring.kind = ElementKind::NodalSpring;
+            spring.section = None;
+            spring.spring = Some([0.0, spring_stiffness, spring_stiffness, 0.0, 0.0, 0.0]);
+            model.elements.push(spring);
+        }
+        let dofmap = DofMap::build(&model);
+        let reducer = Reducer::build(&model, &dofmap);
+        for sign in [PushoverSign::Positive, PushoverSign::Negative] {
+            let mut result = pushover_analysis_recording_signed(
+                &model,
+                &dofmap,
+                &reducer,
+                SeismicDir::X,
+                sign,
+                5,
+                PushoverTarget::from_max_disp(500.0),
+                false,
+                DuctilityMethod::default(),
+            )
+            .expect("壁の終局まで増分解析できる");
+            result.identify_wall_input(vec![1]);
+            let reached = result
+                .validated_rc_wall_shear_break(&model)
+                .unwrap()
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{} {:?} {:?}",
+                        result.termination.describe(),
+                        result.steps.last(),
+                        result.rc_wall_shear.as_ref().map(|r| r.checks.last())
+                    )
+                });
+            assert_eq!(reached.walls, [ElemId(4)]);
+            assert_eq!(reached.layers, [0]);
+            assert!(matches!(
+                result.termination,
+                PushoverTermination::RcWallShearBreak { .. }
+            ));
+            assert_eq!(reached.step as usize + 1, result.steps.len());
+            let check = result
+                .validated_rc_wall_shear_at(&model, ElemId(4), reached.step)
+                .unwrap()
+                .unwrap();
+            assert!(check.at_ultimate());
+            assert_eq!(check.shear_n.signum(), sign.factor());
+            let compression_stress = check.compression_n / 1_332_000.0;
+            let lambda = (check.moment_nmm.abs() / (check.shear_n.abs() * 4600.0)).clamp(1.0, 3.0);
+            let a_t = 10.0 * std::f64::consts::PI * 11.0_f64.powi(2);
+            let p_te = 100.0 * a_t / (270.0 * 4300.0);
+            let expected_qu = (0.053 * p_te.powf(0.23) * 42.0 / (lambda + 0.12)
+                + 0.85 * (295.0_f64 * 0.004 * 180.0 / 270.0).sqrt()
+                + 0.1 * compression_stress)
+                * 270.0
+                * (4300.0 * 7.0 / 8.0);
+            assert!((check.ultimate_n - expected_qu).abs() < 1e-7);
+            let step = &result.steps[reached.step as usize];
+            let expected_story = expected_qu + (2.0 * spring_stiffness * step.top_disp).abs();
+            let evaluated = result.confirmed_history.as_ref().unwrap()[reached.step as usize].cuts
+                [0]
+            .evaluate()
+            .unwrap();
+            assert!((evaluated.qu_n.abs() - expected_story).abs() < 12.0);
+            assert!((evaluated.beta_u - expected_qu / expected_story).abs() < 1e-5);
+            assert!((step.load_factor * 5.0).fract().abs() > 1e-3);
+        }
+    }
+
+    fn cantilever_model() -> Model {
+        let mut model = fixture::expanded_model();
+        for node in &mut model.nodes[2..] {
+            node.coord[2] = 5600.0;
+            node.restraint = Dof6Mask(0b101010);
+        }
+        model.stories[1].elevation = Some(5600.0);
+        model.stories[1].weight_override = Some(20_000_000.0);
+        model.stories[1].seismic_weight = Some(20_000_000.0);
+        model.stress_cfg.rc_wall_shear_method = RcWallShearMethod::ArakawaMin;
+        for gravity in &mut model.load_cases[0].nodal {
+            gravity.values[2] = -1_500_000.0;
+        }
+        model.load_cases.push(LoadCase {
+            origin: Default::default(),
+            id: LoadCaseId(1),
+            name: "P".into(),
+            kind: LoadCaseKind::Live,
+            nodal: Vec::new(),
+            member: Vec::new(),
+        });
+        model.combinations.push(LoadCombination {
+            name: "G + P".into(),
+            terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)],
+        });
+        model.ultimate_gravity_combination = Some(0);
+        let Some(SectionShape::RcColumnRect { rebar, .. }) = model.sections[0].shape.as_mut()
+        else {
+            panic!("RC側柱断面がありません");
+        };
+        rebar.main_dia = RebarSize::DiameterMm(35.0);
+        let Some(SectionShape::RcWall { pwv_ratio, .. }) = model.sections[2].shape.as_mut() else {
+            panic!("壁断面がありません");
+        };
+        *pwv_ratio = Some(0.012);
+        let mut spring = model.elements[0].clone();
+        spring.id = ElemId(5);
+        spring.kind = ElementKind::NodalSpring;
+        spring.section = None;
+        spring.spring = Some([0.0, 24_000.0, 24_000.0, 0.0, 0.0, 0.0]);
+        model.elements.push(spring);
+        model
+    }
+
+    fn run(model: &Model, sign: PushoverSign) -> PushoverResult {
+        let dofmap = DofMap::build(model);
+        let reducer = Reducer::build(model, &dofmap);
+        let mut result = pushover_analysis_recording_signed(
+            model,
+            &dofmap,
+            &reducer,
+            SeismicDir::X,
+            sign,
+            5,
+            PushoverTarget::from_max_disp(500.0),
+            true,
+            DuctilityMethod::default(),
+        )
+        .unwrap();
+        result.identify_wall_input(vec![1]);
+        result
+    }
+
+    #[test]
+    fn wall_face_actions_and_capacity_match_cantilever_equilibrium_with_gravity() {
+        let model = cantilever_model();
+        for sign in [PushoverSign::Positive, PushoverSign::Negative] {
+            let result = run(&model, sign);
+            let failure = result
+                .validated_rc_wall_shear_break(&model)
+                .unwrap()
+                .unwrap_or_else(|| panic!("{}", result.termination.describe()));
+            let state = &result.steps[failure.step as usize];
+            let check = result
+                .validated_rc_wall_shear_at(&model, ElemId(4), failure.step)
+                .unwrap()
+                .unwrap();
+            let expected_compression_n = 3_000_000.0;
+            let expected_story_n = sign.factor() * 4_000_000.0 * state.load_factor;
+            let expected_shear_n = expected_story_n - 24_000.0 * state.top_disp;
+            let expected_moment_nmm = expected_shear_n * 5300.0;
+            // 53/46 は壁脚から上端の腕長を全断面せいで除した値。
+            let p_te = 100.0 * 10.0 * std::f64::consts::PI * 17.5_f64.powi(2) / (270.0 * 4300.0);
+            let expected_ultimate_n = (0.053 * p_te.powf(0.23) * 42.0 / (53.0 / 46.0 + 0.12)
+                + 0.85 * (295.0_f64 * 0.004 * 180.0 / 270.0).sqrt()
+                + 0.1 * expected_compression_n / 1_332_000.0)
+                * 270.0
+                * (4300.0 * 7.0 / 8.0);
+            assert!(
+                (check.compression_n - expected_compression_n).abs() < 20.0,
+                "{check:?}"
+            );
+            assert!((check.shear_n - expected_shear_n).abs() < 20.0, "{check:?}");
+            assert!(
+                (check.moment_nmm.abs() - expected_moment_nmm.abs()).abs() < 120_000.0,
+                "{check:?}"
+            );
+            assert!(
+                (check.ultimate_n - expected_ultimate_n).abs() < 20.0,
+                "{check:?}"
+            );
+            let cut = &result.confirmed_history.as_ref().unwrap()[failure.step as usize].cuts[0];
+            let force = cut.evaluate().unwrap();
+            assert!((force.qu_n - expected_story_n).abs() < 20.0);
+            assert!((force.beta_u - expected_shear_n / expected_story_n).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn rejects_unbound_or_conflicting_wall_failure_evidence() {
+        let model = cantilever_model();
+        let result = run(&model, PushoverSign::Positive);
+        let json = serde_json::to_vec(&result).unwrap();
+        let result: PushoverResult = serde_json::from_slice(&json).unwrap();
+        let step = result
+            .validated_rc_wall_shear_break(&model)
+            .unwrap()
+            .unwrap()
+            .step as usize;
+        type Tamper = fn(&mut PushoverResult, usize);
+        let changes: [Tamper; 16] = [
+            |run, step| {
+                run.rc_wall_shear.as_mut().unwrap().checks[step]
+                    .run_id
+                    .push('x')
+            },
+            |run, step| {
+                run.rc_wall_shear.as_mut().unwrap().checks[step].input_generation = Some(vec![2])
+            },
+            |run, step| run.rc_wall_shear.as_mut().unwrap().checks[step].direction = SeismicDir::Y,
+            |run, step| {
+                run.rc_wall_shear.as_mut().unwrap().checks[step].sign = PushoverSign::Negative
+            },
+            |run, step| run.rc_wall_shear.as_mut().unwrap().checks[step].checks[0].shear_n *= -1.0,
+            |run, step| {
+                run.rc_wall_shear.as_mut().unwrap().checks[step].checks[0].compression_n += 500.0
+            },
+            |run, step| {
+                run.rc_wall_shear.as_mut().unwrap().checks[step].checks[0].moment_nmm += 500_000.0
+            },
+            |run, step| {
+                run.rc_wall_shear.as_mut().unwrap().checks[step].checks[0].ultimate_n += 0.25
+            },
+            |run, step| run.confirmed_history.as_mut().unwrap()[step].rc_wall_faces = None,
+            |run, step| {
+                let records = &mut run.rc_wall_shear.as_mut().unwrap().checks[..step];
+                records
+                    .iter_mut()
+                    .find(|record| !record.checks.is_empty())
+                    .unwrap()
+                    .checks
+                    .clear();
+            },
+            |run, _| run.rc_wall_shear.as_mut().unwrap().upper = None,
+            |run, _| {
+                run.rc_wall_shear
+                    .as_mut()
+                    .unwrap()
+                    .upper
+                    .as_mut()
+                    .unwrap()
+                    .cuts[0]
+                    .external_n += 100.0;
+            },
+            |run, step| {
+                let history = &mut run.rc_wall_shear.as_mut().unwrap().checks;
+                history.push(history[step].clone());
+            },
+            |run, _| run.rc_wall_shear.as_mut().unwrap().first_break = None,
+            |run, _| {
+                run.rc_wall_shear
+                    .as_mut()
+                    .unwrap()
+                    .first_break
+                    .as_mut()
+                    .unwrap()
+                    .step -= 1
+            },
+            |run, step| {
+                run.confirmed_history.as_mut().unwrap()[step].cuts[0]
+                    .forces
+                    .iter_mut()
+                    .find(|force| force.elem == ElemId(4))
+                    .unwrap()
+                    .group = ForceGroup::Frame
+            },
+        ];
+        for change in changes {
+            let mut invalid = result.clone();
+            change(&mut invalid, step);
+            assert!(invalid.validated_rc_wall_shear_break(&model).is_err());
+        }
+
+        let mut mixed = model.clone();
+        for mut node in model.nodes.iter().cloned() {
+            node.id.0 += 4;
+            node.coord[0] = 15_000.0 + 0.35 * node.coord[0];
+            mixed.nodes.push(node);
+        }
+        for mut elem in model.elements[..5].iter().cloned() {
+            elem.id.0 += 6;
+            for node in &mut elem.nodes {
+                node.0 += 4;
+            }
+            mixed.elements.push(elem);
+        }
+        assert!(result
+            .validated_rc_wall_shear_break_reference(&mixed)
+            .unwrap()
+            .is_some());
+        let reason = result.validated_rc_wall_shear_break(&mixed).unwrap_err();
+        assert!(reason.contains("耐震壁 ID 10 の先行破壊"), "{reason}");
+    }
+
+    #[test]
+    fn perpendicular_wall_can_fail_with_zero_projected_story_force() {
+        let model = cantilever_model();
+        let mut result = run(&model, PushoverSign::Positive);
+        let step = result.rc_wall_shear_break().unwrap().step as usize;
+        let history = result.rc_wall_shear.as_mut().unwrap();
+        // 壁の元応答を残し、直交方向の力を並列架構が負担する釣合い履歴を作る。
+        let perpendicular_cut = |cut: &mut StoryCut| {
+            for force in &mut cut.forces {
+                force.group = ForceGroup::Frame;
+                force.force_n = if force.elem == ElemId(5) {
+                    cut.external_n
+                } else {
+                    0.0
+                };
+            }
+        };
+        for row in &mut history.checks {
+            row.direction = SeismicDir::Y;
+        }
+        for row in result.confirmed_history.as_mut().unwrap() {
+            row.direction = SeismicDir::Y;
+            perpendicular_cut(&mut row.cuts[0]);
+        }
+        perpendicular_cut(&mut history.upper.as_mut().unwrap().cuts[0]);
+        for row in result.wall_history.as_mut().unwrap() {
+            row.response.as_mut().unwrap().qdir_n = 0.0;
+        }
+        let failure = result
+            .validated_rc_wall_shear_break(&model)
+            .unwrap()
+            .unwrap();
+        assert_eq!(failure.walls, [ElemId(4)]);
+        assert_eq!(failure.layers, [0]);
+        let cut = &mut result.confirmed_history.as_mut().unwrap()[step].cuts[0];
+        assert_eq!(cut.evaluate().unwrap().beta_u, 0.0);
+        cut.forces
+            .iter_mut()
+            .find(|force| force.elem == ElemId(4))
+            .unwrap()
+            .force_n += 150.0;
+        cut.forces
+            .iter_mut()
+            .find(|force| force.elem == ElemId(5))
+            .unwrap()
+            .force_n -= 150.0;
+        assert!(cut.evaluate().is_ok());
+        assert!(result.validated_rc_wall_shear_break(&model).is_err());
+    }
+
+    #[test]
+    fn refuses_to_continue_past_a_wall_axial_limit_found_in_a_trial() {
+        let mut model = cantilever_model();
+        for gravity in &mut model.load_cases[0].nodal {
+            gravity.values[2] = -60_000.0;
+        }
+        let spring = &mut model.elements[5];
+        spring.nodes[1] = NodeId(3);
+        spring.spring = Some([500_000.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let result = run(&model, PushoverSign::Negative);
+        let PushoverTermination::RcWallShearLimit {
+            load_factor,
+            reason,
+        } = &result.termination
+        else {
+            panic!("{}", result.termination.describe());
+        };
+        assert!(reason.contains("平均圧縮応力度"), "{reason}");
+        assert!(result.rc_wall_shear_break().is_none());
+        assert!(*load_factor < 0.2, "{load_factor}");
+        assert!(result
+            .steps
+            .windows(2)
+            .any(|steps| { steps[1].load_factor - steps[0].load_factor < 0.2 / 32.0 }));
+        let last = result
+            .validated_rc_wall_shear_at(&model, ElemId(4), result.steps.len() as u32 - 1)
+            .unwrap()
+            .unwrap();
+        let cut = &result
+            .confirmed_history
+            .as_ref()
+            .unwrap()
+            .last()
+            .unwrap()
+            .cuts[0];
+        let diagonal = cut
+            .forces
+            .iter()
+            .find(|force| force.elem == ElemId(5))
+            .unwrap();
+        let compression_n = 120_000.0 + diagonal.force_n * (5600.0 / 4000.0);
+        assert!(compression_n >= 0.0);
+        assert!((last.compression_n - compression_n).abs() < 2.0, "{last:?}");
+    }
+}

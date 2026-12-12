@@ -258,11 +258,15 @@ impl App {
 
     /// 増分解析（プッシュオーバー）。
     fn pushover_section(&mut self, ui: &mut egui::Ui, running: bool) {
+        use sepika_solver::nonlinear::pushover::PushoverSign;
+
         let mut cfg = self.core.analysis_cfg;
         ui.horizontal_wrapped(|ui| {
             ui.label("方向:");
             ui.selectable_value(&mut cfg.push_dir, SeismicDir::X, "X");
             ui.selectable_value(&mut cfg.push_dir, SeismicDir::Y, "Y");
+            ui.selectable_value(&mut cfg.push_sign, PushoverSign::Positive, "正加力");
+            ui.selectable_value(&mut cfg.push_sign, PushoverSign::Negative, "負加力");
             ui.label("基準分割数:").on_hover_text(
                 "荷重係数 λ=1 までの基準分割数です。収束しない刻みは半減して再試行します。",
             );

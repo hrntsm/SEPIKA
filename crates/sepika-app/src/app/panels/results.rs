@@ -419,7 +419,11 @@ impl App {
             }
         }
         ui.collapsing("壁単体の確定step応答", |ui| {
-            for (label, value) in crate::summary::wall_response_rows(&self.core.model, po) {
+            let holding = self
+                .current_latest_holding_run()
+                .and_then(|run| self.earlier_other_collapse_for_run(run));
+            for (label, value) in crate::summary::wall_response_rows(&self.core.model, po, holding)
+            {
                 ui.label(format!("{label}: {value}"));
             }
         });

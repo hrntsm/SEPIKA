@@ -87,6 +87,13 @@ impl HysteresisMaterial {
         self
     }
 
+    /// 確定した履歴を保ったまま、正負共通の試行用包絡線へ更新する。
+    /// 履歴則の種類を変更する用途には使わない。
+    pub fn replace_symmetric_rule(&mut self, rule: HysteresisRule) {
+        self.rule = rule;
+        self.negative_rule = None;
+    }
+
     fn rule_for(&self, direction: f64) -> &HysteresisRule {
         if direction < 0.0 {
             self.negative_rule.as_ref().unwrap_or(&self.rule)

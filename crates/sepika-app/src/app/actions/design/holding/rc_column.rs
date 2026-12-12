@@ -1,7 +1,7 @@
 use super::{holding_rank_members, rc_rank_clear_span};
 use crate::app::result_validity::{
-    holding_run_sign, HoldingEvaluationInput, RcColumnConfirmation, RcColumnHinges,
-    RcColumnLocalDirection, ResultInputKey,
+    holding_point_at_wall_failure, holding_run_sign, HoldingEvaluationInput, RcColumnConfirmation,
+    RcColumnHinges, RcColumnLocalDirection, ResultInputKey,
 };
 use crate::app::App;
 use sepika_core::ids::ElemId;
@@ -26,7 +26,7 @@ use sepika_element::frame::member_load::FrameForceProfile;
 use sepika_solver::nonlinear::pushover::story_response::{
     ConfirmedStepResponse, EvaluationPoint, EvaluationPurpose,
 };
-use sepika_solver::nonlinear::pushover::{PushoverResult, PushoverSign, RcColumnForceIssue};
+use sepika_solver::nonlinear::pushover::{PushoverResult, RcColumnForceIssue};
 use sepika_solver::statics::analysis::SeismicDir;
 use std::collections::HashMap;
 
@@ -66,13 +66,14 @@ fn evaluate_columns_for_direction(
     } else {
         model
     };
-    [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity].map(|purpose| {
+    let source_for = |purpose| {
         let bundle = app.core.scoped.results.as_ref();
+        let sign = app.core.analysis_cfg.push_sign;
         let saved = bundle.and_then(|bundle| {
             bundle.holding_evaluations.iter().find(|input| {
                 input.point.direction == view_dir
                     && input.point.purpose == purpose
-                    && holding_run_sign(&input.run) == PushoverSign::Positive
+                    && holding_run_sign(&input.run) == sign
             })
         });
         let source = if let Some(saved) = saved {
@@ -82,6 +83,9 @@ fn evaluate_columns_for_direction(
             let key = ResultInputKey::Pushover(view_dir);
             app.require_result_input(key.clone()).ok().and_then(|_| {
                 let run = bundle?.pushover_for_dir(view_dir)?;
+                if holding_run_sign(run) != sign {
+                    return None;
+                }
                 let point = match purpose {
                     EvaluationPurpose::Ds => run.ds_evaluation.as_ref()?,
                     EvaluationPurpose::HoldingCapacity => run.capacity_evaluation.as_ref()?,
@@ -94,15 +98,37 @@ fn evaluate_columns_for_direction(
         } else {
             None
         };
+        source.map(|(run, point)| (run, point, saved))
+    };
+    let wall_failure = source_for(EvaluationPurpose::Ds).filter(|(run, _, _)| {
+        run.validated_rc_wall_shear_break(evaluation_model)
+            .is_ok_and(|failure| failure.is_some())
+    });
+    [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity].map(|purpose| {
+        let source = wall_failure.or_else(|| source_for(purpose));
         source
-            .and_then(|(run, point)| {
-                let record = run.confirmed_response(point, purpose).ok()?;
+            .and_then(|(run, selected, saved)| {
+                let earlier = app.earlier_other_collapse_for_run(run).ok()?;
+                let mut point = if let Some(other) = earlier {
+                    std::borrow::Cow::Borrowed(&other.point)
+                } else {
+                    holding_point_at_wall_failure(evaluation_model, run, selected, selected.purpose)
+                        .ok()?
+                };
+                if point.purpose != purpose {
+                    point.to_mut().purpose = purpose;
+                }
+                let adopted = saved.filter(|input| {
+                    input.point.purpose == purpose
+                        && earlier.map_or(input.point.step, |other| other.point.step) == point.step
+                });
+                let record = run.confirmed_response(&point, purpose).ok()?;
                 let mut checks = evaluate_columns(
                     evaluation_model,
                     run,
-                    point,
+                    &point,
                     record,
-                    saved,
+                    adopted,
                     saved
                         .map_or(app.core.analysis_cfg, |input| input.conditions)
                         .push_apply_long_term,

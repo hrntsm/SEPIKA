@@ -215,6 +215,13 @@ impl super::types::PushoverResult {
                     record.input_generation = Some(input.clone());
                 }
             }
+            if let Some(history) = &mut self.rc_wall_shear {
+                for record in &mut history.checks {
+                    if record.run_id == run.run_id && record.input_generation.is_none() {
+                        record.input_generation = Some(input.clone());
+                    }
+                }
+            }
             run.input_generation = Some(input);
             run.input_unavailable = None;
         }

@@ -25,12 +25,16 @@ impl App {
             }
         }
         let mut reasons = Vec::new();
+        let wall_failure_run = self.current_rc_wall_failure_run();
+        let wall_failure = wall_failure_run.and_then(|run| run.rc_wall_shear_break());
         for wall in model
             .elements
             .iter()
             .filter(|e| e.kind == ElementKind::Wall)
         {
-            if member_structure_kind(model, wall) == StructureKind::Rc {
+            if member_structure_kind(model, wall) == StructureKind::Rc
+                && !wall_failure.is_some_and(|failure| failure.walls.contains(&wall.id))
+            {
                 reasons.push(format!(
                     "RC壁 ID {}: Ds算定階の崩壊時応力・破壊形式の確認情報がありません。",
                     wall.id.0
@@ -42,9 +46,22 @@ impl App {
             .iter()
             .filter(|p| model.wall_plate_becomes_element(p))
         {
+            let failure_confirmed =
+                wall_failure_run
+                    .zip(wall_failure)
+                    .is_some_and(|(run, failure)| {
+                        run.wall_history.as_ref().is_some_and(|history| {
+                            history.iter().any(|record| {
+                                record.step == failure.step
+                                    && record.plate == Some(plate.id)
+                                    && failure.walls.contains(&record.elem)
+                            })
+                        })
+                    });
             if model
                 .wall_plate_material(plate)
                 .is_some_and(|m| m.category == sepika_core::model::MaterialCategory::Concrete)
+                && !failure_confirmed
             {
                 reasons.push(format!(
                     "RC壁版 ID {}: Ds算定階の崩壊時応力・破壊形式の確認情報がありません。",

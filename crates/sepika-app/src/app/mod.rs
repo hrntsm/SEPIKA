@@ -1762,6 +1762,10 @@ pub(crate) use result_validity::{check_is_unrated, checked_ratio};
 pub(crate) use result_validity::{
     displayed_wall_checks, displayed_wall_summary, evaluate_check, INVALID_CHECK_COMPONENTS,
 };
+pub(crate) use result_validity::{
+    holding_analysis_model, rc_wall_failure_evaluation_point, rc_wall_shear_limit_reason,
+    OtherCollapseConfirmation,
+};
 mod actions;
 pub(crate) use actions::design::steel_route_two::member_scope as steel_route_two_member_scope;
 #[cfg(feature = "gui")]

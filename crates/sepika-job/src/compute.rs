@@ -192,11 +192,7 @@ pub fn compute_pushover(
     model: sepika_core::model::Model,
     cfg: AnalysisSettings,
 ) -> JobResult<sepika_solver::nonlinear::pushover::PushoverResult> {
-    compute_pushover_signed(
-        model,
-        cfg,
-        sepika_solver::nonlinear::pushover::PushoverSign::Positive,
-    )
+    compute_pushover_signed(model, cfg, cfg.push_sign)
 }
 
 /// 同じ全体軸の正負加力を独立したrunとして実行する。

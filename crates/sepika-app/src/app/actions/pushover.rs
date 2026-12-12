@@ -123,6 +123,12 @@ impl App {
         let input = self.result_input(&input_key);
         match res {
             Ok(mut result) => {
+                if crate::app::result_validity::holding_run_sign(&result)
+                    != self.core.analysis_cfg.push_sign
+                {
+                    self.report_error("増分解析結果の加力符号が実行条件と一致しません");
+                    return;
+                }
                 result.identify_wall_input(input.clone());
                 if result.termination.is_premature() {
                     self.append_analysis_notice(format!(

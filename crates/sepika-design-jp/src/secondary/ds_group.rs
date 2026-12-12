@@ -192,16 +192,6 @@ pub fn rc_beam_type(tau_over_fc: f64, brittle: bool) -> MemberRank {
     }
 }
 
-/// RC 耐力壁のせん断頭打ち（脆性破壊）判定閾値。終局時負担水平力が Qu のこの比率以上なら WD。
-pub const RC_WALL_SHEAR_BRITTLE_RATIO: f64 = 0.99;
-
-/// RC 耐力壁のせん断頭打ち（脆性）判定。
-/// 終局時の負担水平力が Qu に達していればせん断破壊とみなす。
-/// Qu が 0 以下のときは false。
-pub fn rc_wall_shear_brittle(horizontal_force: f64, qu: f64) -> bool {
-    qu > 0.0 && horizontal_force >= RC_WALL_SHEAR_BRITTLE_RATIO * qu
-}
-
 /// RC 耐力壁の平均せん断応力度比 τu/Fc。
 /// Q `[N]` は符号付き、壁厚・側柱心間距離は `[mm]`、Fc は `[N/mm²]`。
 /// Q の非有限値、寸法・Fc の非正値／非有限値、算定結果の非有限値は None。
@@ -377,15 +367,6 @@ mod tests {
         ] {
             assert_eq!(rc_wall_type(tau_over_fc, wall_structure, brittle), expected);
         }
-    }
-
-    #[test]
-    fn test_rc_wall_shear_brittle() {
-        let qu = 1_000_000.0;
-        assert!(!rc_wall_shear_brittle(0.98 * qu, qu));
-        assert!(rc_wall_shear_brittle(RC_WALL_SHEAR_BRITTLE_RATIO * qu, qu));
-        assert!(rc_wall_shear_brittle(qu, qu));
-        assert!(!rc_wall_shear_brittle(qu, 0.0));
     }
 
     #[test]

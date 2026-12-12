@@ -364,7 +364,7 @@ fn incremental_modeling_reads_adopted_run_numbers_and_rejects_missing_invalid_or
 }
 
 #[test]
-fn holding_capacity_requires_same_run_wall_capacity_and_current_input() {
+fn holding_capacity_uses_committed_wall_shear_check_and_current_input() {
     for method in [
         sepika_core::model::RcWallShearMethod::ArakawaMean,
         sepika_core::model::RcWallShearMethod::ArakawaMin,
@@ -411,10 +411,8 @@ fn holding_capacity_requires_same_run_wall_capacity_and_current_input() {
         let po = app.displayed_pushover().unwrap();
         assert_eq!(po.rc_wall_shear_method, method);
         let wall_id = po.wall_capacities[0].0;
-        let qw = po
-            .wall_response_at(wall_id, po.ds_evaluation.as_ref().unwrap().step)
-            .unwrap()
-            .qw_n;
+        let step = po.ds_evaluation.as_ref().unwrap().step;
+        let qw = po.wall_response_at(wall_id, step).unwrap().qw_n;
         assert!(qw.abs() > 0.0);
         let branch = usize::from(qw < 0.0);
         let mut ranks = Vec::new();
@@ -444,18 +442,23 @@ fn holding_capacity_requires_same_run_wall_capacity_and_current_input() {
             ranks,
             vec![
                 sepika_design_jp::secondary::holding_capacity::MemberRank::FA,
-                sepika_design_jp::secondary::holding_capacity::MemberRank::FD
+                sepika_design_jp::secondary::holding_capacity::MemberRank::FA
             ]
         );
         assert_eq!(ledger(&app), before);
         let bundle = app.core.scoped.results.as_mut().unwrap();
         let po = bundle.pushover_x.as_mut().unwrap();
-        po.wall_capacities.clear();
+        po.rc_wall_shear.as_mut().unwrap().checks[step as usize]
+            .checks
+            .clear();
         let missing = app
             .compute_holding_capacity()
             .err()
-            .expect("採用Qu欠落は未算定");
-        assert!(missing.contains("初期Quが未解決"), "{missing}");
+            .expect("確定ステップの壁脚照査欠落は未算定");
+        assert!(
+            missing.contains("せん断照査が同じ確定壁応答と不整合"),
+            "{missing}"
+        );
         assert_eq!(ledger(&app), before);
         app.core.model.materials[2].fy = Some(345.0);
         assert!(app.compute_holding_capacity().is_err());

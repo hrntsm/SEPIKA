@@ -1,4 +1,4 @@
-//! 線形静的バッチの壁脚共通切断面。
+//! 壁脚共通切断面における壁全体内力の回収。
 
 use sepika_core::geom::vec3::{cross, dot, sub, unit};
 use sepika_core::ids::ElemId;
@@ -280,12 +280,42 @@ impl StaticWallFace {
             }
             Ok(rows[0].1)
         };
-        let central = row(self.wall, 0.0)?;
+        self.recover_sections(
+            row(self.wall, 0.0)?,
+            [
+                row(self.columns[0], self.column_positions[0])?,
+                row(self.columns[1], self.column_positions[1])?,
+            ],
+        )
+    }
+
+    /// 共通faceを横切る側柱と各側柱の材軸比を、壁の左右順に返す。
+    pub fn column_queries(&self) -> [(ElemId, f64); 2] {
+        std::array::from_fn(|i| (self.columns[i], self.column_positions[i]))
+    }
+
+    /// 下側梁心から壁脚共通faceまでの鉛直距離 [mm]。
+    pub fn height_above_lower_beam_center_mm(&self) -> f64 {
+        self.face_mm
+    }
+
+    /// 壁梁心位置と左右の側柱face位置の局所6成分を合成する。
+    pub fn recover_sections(
+        &self,
+        central: [f64; 6],
+        columns: [[f64; 6]; 2],
+    ) -> Result<WallFaceForces, String> {
+        if central
+            .iter()
+            .chain(columns.iter().flatten())
+            .any(|v| !v.is_finite())
+        {
+            return Err(format!("壁 ID {}: 必要face応答が非有限です", self.wall.0));
+        }
         let mut compression_n = -central[0];
         let mut compression_scale_n = central[0].abs();
         let mut moment_nmm = central[5] + central[1] * self.face_mm;
-        for side in 0..2 {
-            let f = row(self.columns[side], self.column_positions[side])?;
+        for (side, f) in columns.into_iter().enumerate() {
             let axis = self.column_axes[side];
             let s = self.column_signs[side];
             let q = s * (f[1] * dot(axis[1], self.y) + f[2] * dot(axis[2], self.y));

@@ -1,7 +1,116 @@
+use crate::app::result_validity::{
+    holding_analysis_model, holding_point_at_wall_failure, holding_run_sign,
+    rc_wall_failure_evaluation_point, HoldingEvaluationInput, OtherCollapseConfirmation,
+    ResultInputKey,
+};
 use crate::app::App;
+use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+use sepika_solver::nonlinear::pushover::PushoverResult;
 
 impl App {
+    fn selected_holding_ds_adoption(&self) -> Option<&HoldingEvaluationInput> {
+        let dir = self.core.scoped.pushover_view_dir;
+        let sign = self.core.analysis_cfg.push_sign;
+        let bundle = self.core.scoped.results.as_ref()?;
+        bundle.holding_evaluations.iter().find(|input| {
+            input.point.direction == dir
+                && input.point.purpose == EvaluationPurpose::Ds
+                && holding_run_sign(&input.run) == sign
+        })
+    }
+
+    pub(crate) fn current_latest_holding_run(&self) -> Result<&PushoverResult, String> {
+        let dir = self.core.scoped.pushover_view_dir;
+        let key = ResultInputKey::Pushover(dir);
+        self.require_result_input(key.clone())?;
+        let run = self
+            .pushover_for(dir)
+            .ok_or("対象方向の増分解析結果がありません")?;
+        let identity = run
+            .wall_run
+            .as_ref()
+            .ok_or("増分解析のrunと加力符号が未記録です")?;
+        if identity.sign != self.core.analysis_cfg.push_sign
+            || identity.input_generation.as_ref() != Some(&self.result_input(&key))
+            || run.confirmed_history.as_ref().is_none_or(|history| {
+                history.is_empty() || history.iter().any(|record| record.direction != dir)
+            })
+        {
+            return Err("増分解析runの入力・方向・加力符号が現在の指定と一致しません".into());
+        }
+        Ok(run)
+    }
+
+    pub(crate) fn current_rc_wall_report_run(&self) -> Option<&PushoverResult> {
+        if let Some(input) = self.selected_holding_ds_adoption() {
+            self.holding_evaluation_is_current(input)
+                .then_some(&input.run)
+        } else {
+            self.current_latest_holding_run().ok()
+        }
+    }
+
+    pub(crate) fn earlier_other_collapse_for_run(
+        &self,
+        run: &PushoverResult,
+    ) -> Result<Option<&OtherCollapseConfirmation>, String> {
+        let Some(identity) = &run.wall_run else {
+            return Ok(None);
+        };
+        let Some(saved) = self.core.scoped.results.as_ref().and_then(|bundle| {
+            bundle.holding_evaluations.iter().find(|saved| {
+                saved.other_collapse.is_some()
+                    && saved.point.purpose == EvaluationPurpose::Ds
+                    && saved.point.run_id == identity.run_id
+                    && saved.conditions.push_sign == identity.sign
+                    && Some(&saved.point.input_generation) == identity.input_generation.as_ref()
+                    && self.holding_evaluation_is_current(saved)
+            })
+        }) else {
+            return Ok(None);
+        };
+        let model = holding_analysis_model(&self.core.model);
+        let Some(failure) = run.validated_rc_wall_shear_break(&model)? else {
+            return Ok(None);
+        };
+        let earlier = saved.earlier_other_collapse(&model, failure.step)?;
+        if let Some(other) = earlier {
+            run.confirmed_response(&other.point, EvaluationPurpose::Ds)?;
+        }
+        Ok(earlier)
+    }
+
+    pub(crate) fn current_rc_wall_failure_run(&self) -> Option<&PushoverResult> {
+        let run = self.current_rc_wall_report_run()?;
+        run.rc_wall_shear_break()?;
+        let model = holding_analysis_model(&self.core.model);
+        let failure = run.validated_rc_wall_shear_break(&model).ok()??;
+        if let Some(saved) = self.selected_holding_ds_adoption() {
+            if saved
+                .earlier_other_collapse(&model, failure.step)
+                .ok()?
+                .is_some()
+            {
+                return None;
+            }
+        }
+        let point = if let Some(point) = &run.ds_evaluation {
+            holding_point_at_wall_failure(&model, run, point, EvaluationPurpose::Ds)
+                .ok()?
+                .into_owned()
+        } else {
+            rc_wall_failure_evaluation_point(run, failure, EvaluationPurpose::Ds).ok()?
+        };
+        if point.direction != self.core.scoped.pushover_view_dir {
+            return None;
+        }
+        run.evaluate_stories_in_layers(&point, EvaluationPurpose::Ds, &failure.layers)
+            .ok()?;
+        Some(run)
+    }
+
     pub(crate) fn holding_adoption_unavailable_reasons(&self) -> Vec<String> {
+        let wall_failure_confirmed = self.current_rc_wall_failure_run().is_some();
         [
             (
                 "Ai/Qun外力分布",
@@ -9,7 +118,7 @@ impl App {
             ),
             (
                 "全体・部分・局部崩壊形",
-                "必要な崩壊形の網羅と各耐力の最小値の確認がありません。機構分類・通常収束・目標到達・任意終了・数値的特異だけでは成立しません",
+                "必要な崩壊形の網羅と各耐力の最小値の確認がありません。他の先行崩壊形は別途照査してください。評価点と選定理由は照査の証拠に使えません",
             ),
             (
                 "非崩壊階の別途Ds応力",
@@ -49,6 +158,7 @@ impl App {
             ),
         ]
         .into_iter()
+        .filter(|(condition, _)| *condition != "壁せん断破壊時のβu" || !wall_failure_confirmed)
         .map(|(condition, evidence)| format!("{condition}は採用保留。{evidence}"))
         .collect()
     }

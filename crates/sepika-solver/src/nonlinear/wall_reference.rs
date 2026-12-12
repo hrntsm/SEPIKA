@@ -218,7 +218,7 @@ pub(crate) fn resolve(
 
 #[cfg(test)]
 #[path = "../../tests/support/rc_wall_side_column_model.rs"]
-mod fixture;
+pub(crate) mod fixture;
 
 #[cfg(test)]
 mod tests {

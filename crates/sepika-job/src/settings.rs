@@ -122,6 +122,9 @@ pub struct AnalysisSettings {
     /// 質点系時刻歴のサンプル波振幅 [mm/s²]（既定 1000）。
     #[serde(default = "default_lumped_th_amp")]
     pub lumped_th_amp: f64,
+    /// 増分解析の水平加力の符号。
+    #[serde(default)]
+    pub push_sign: sepika_solver::nonlinear::pushover::PushoverSign,
 }
 
 fn default_lumped_n_modes() -> usize {
@@ -234,6 +237,7 @@ impl Default for AnalysisSettings {
             lumped_th_duration: 10.0,
             lumped_th_period: 0.5,
             lumped_th_amp: 1000.0,
+            push_sign: Default::default(),
         }
     }
 }

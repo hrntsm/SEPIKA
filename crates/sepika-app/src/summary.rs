@@ -952,12 +952,23 @@ pub fn build_report_csv(app: &App) -> String {
     }
 
     if let Some(po) = app.displayed_pushover() {
-        push_pushover_report(&mut out, model, po, "");
+        let holding = app
+            .current_latest_holding_run()
+            .and_then(|run| app.earlier_other_collapse_for_run(run));
+        push_pushover_report(&mut out, model, po, "", holding);
     }
     for input in &results.holding_evaluations {
-        let case = format!("{:?}", input.point.direction);
+        let case = format!(
+            "{:?} {:?}",
+            input.point.direction, input.conditions.push_sign
+        );
+        let label = if crate::app::rc_wall_shear_limit_reason(&input.run).is_some() {
+            "目的別参照run"
+        } else {
+            "目的別採用run"
+        };
         out.push_str(&format!(
-            "\n[目的別採用run {:?} {case}]\n解析条件,{}\n",
+            "\n[{label} {:?} {case}]\n解析条件,{}\n",
             input.point.purpose,
             csv_cell(&pushover_conditions_text(&input.conditions))
         ));
@@ -965,7 +976,11 @@ pub fn build_report_csv(app: &App) -> String {
             out.push_str("集計不能,目的別採用runの生成入力が現在モデルと不一致\n");
             continue;
         }
-        for (label, value) in holding_evaluation_rows(model, &input.run) {
+        for (label, value) in holding_evaluation_rows(
+            model,
+            &input.run,
+            app.earlier_other_collapse_for_run(&input.run),
+        ) {
             out.push_str(&format!("{},{}\n", csv_cell(&label), csv_cell(&value)));
         }
     }
@@ -995,9 +1010,12 @@ fn push_pushover_report(
     model: &Model,
     po: &sepika_solver::nonlinear::pushover::PushoverResult,
     case_suffix: &str,
+    holding: Result<Option<&crate::app::OtherCollapseConfirmation>, String>,
 ) {
+    let sign = po.wall_run.as_ref().map(|run| run.sign);
     out.push_str(&format!(
-        "\n[増分解析{case_suffix}]\n終了理由,{}\n解析経過の最大ベースシア[kN],{:.2}\nヒンジ数,{}\n",
+        "\n[増分解析{case_suffix}]\n加力符号,{}\n終了理由,{}\n解析経過の最大ベースシア[kN],{:.2}\nヒンジ数,{}\n",
+        sign.map_or_else(|| "未記録".into(), |sign| format!("{sign:?}")),
         csv_cell(&po.termination.describe()),
         force_kn(po.qu),
         po.hinges.len()
@@ -1020,7 +1038,7 @@ fn push_pushover_report(
     out.push_str(&format!(
         "\n[壁単体 確定step応答{case_suffix}]\n項目,値または未記録理由\n"
     ));
-    for (label, value) in wall_response_rows(model, po) {
+    for (label, value) in wall_response_rows(model, po, holding) {
         out.push_str(&format!("{},{}\n", csv_cell(&label), csv_cell(&value)));
     }
     let layers = model.layers();
@@ -1475,16 +1493,18 @@ pub(crate) fn steel_member_limit_rows(
 pub(crate) fn wall_response_rows(
     model: &Model,
     po: &sepika_solver::nonlinear::pushover::PushoverResult,
+    holding: Result<Option<&crate::app::OtherCollapseConfirmation>, String>,
 ) -> Vec<(String, String)> {
     use sepika_solver::nonlinear::pushover::wall_response::WallUnavailableReason;
-    let mut rows = holding_evaluation_rows(model, po);
+    let mut rows = holding_evaluation_rows(model, po, holding);
     let Some(records) = &po.wall_history else {
-        return vec![(
+        rows.push((
             "壁応答".into(),
             WallUnavailableReason::LegacyNotRecorded
                 .description()
                 .into(),
-        )];
+        ));
+        return rows;
     };
     if let Some(run) = &po.wall_run {
         rows.push(("壁解析run".into(), run.run_id.clone()));
@@ -1593,15 +1613,29 @@ pub(crate) fn wall_response_rows(
 fn holding_evaluation_rows(
     model: &Model,
     po: &sepika_solver::nonlinear::pushover::PushoverResult,
+    holding: Result<Option<&crate::app::OtherCollapseConfirmation>, String>,
 ) -> Vec<(String, String)> {
     use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+    use sepika_solver::nonlinear::pushover::PushoverTermination;
     let mut rows = vec![("増分解析終了理由".into(), format!("{:?}", po.termination))];
+    match holding {
+        Ok(earlier) => rows.extend(rc_wall_shear_failure_rows(model, po, earlier)),
+        Err(reason) => {
+            rows.push(("Ds・保有耐力の評価は保留".into(), reason));
+            return rows;
+        }
+    }
+    if crate::app::rc_wall_shear_limit_reason(po).is_some() {
+        return rows;
+    }
     let above_ground_indices: Vec<_> = model
         .layers()
         .iter()
         .filter(|layer| is_above_ground(layer))
         .map(|layer| layer.index)
         .collect();
+    let has_wall_break = po.rc_wall_shear_break().is_some()
+        || matches!(po.termination, PushoverTermination::RcWallShearBreak { .. });
     for (purpose, point, label) in [
         (EvaluationPurpose::Ds, &po.ds_evaluation, "Ds判定"),
         (
@@ -1615,7 +1649,11 @@ fn holding_evaluation_rows(
             continue;
         };
         rows.push((
-            format!("{label}採用点"),
+            if has_wall_break {
+                format!("{label}指定点（参考）")
+            } else {
+                format!("{label}採用点")
+            },
             format!(
                 "run={} direction={:?} step={} generation_sha256={} reason={}",
                 point.run_id,
@@ -1629,6 +1667,9 @@ fn holding_evaluation_rows(
             format!("{label} 群耐力重み[N]"),
             format!("{:?}", point.member_capacities_n),
         ));
+        if has_wall_break {
+            continue;
+        }
         match po.evaluate_stories_in_layers(point, purpose, &above_ground_indices) {
             Ok(stories) => {
                 for s in stories {
@@ -1641,9 +1682,162 @@ fn holding_evaluation_rows(
     rows
 }
 
+pub(crate) fn rc_wall_shear_failure_rows(
+    model: &Model,
+    run: &sepika_solver::nonlinear::pushover::PushoverResult,
+    earlier_other: Option<&crate::app::OtherCollapseConfirmation>,
+) -> Vec<(String, String)> {
+    use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+    use sepika_solver::nonlinear::pushover::PushoverTermination;
+    let purpose = EvaluationPurpose::Ds;
+    let mut rows: Vec<_> = run
+        .rc_wall_shear
+        .iter()
+        .flat_map(|history| &history.issues)
+        .map(|(id, reason)| {
+            (
+                format!("RC耐力壁 ID {} せん断終局照査保留", id.0),
+                reason.clone(),
+            )
+        })
+        .collect();
+    if let Some(reason) = crate::app::rc_wall_shear_limit_reason(run) {
+        rows.push(("Ds・保有耐力の評価は保留".into(), reason));
+        return rows;
+    }
+    if run.rc_wall_shear_break().is_none()
+        && !matches!(
+            run.termination,
+            PushoverTermination::RcWallShearBreak { .. }
+        )
+    {
+        return rows;
+    }
+    let model = crate::app::holding_analysis_model(model);
+    let (failure, reference_only) = match run.validated_rc_wall_shear_break(&model) {
+        Ok(Some(failure)) => (failure, earlier_other.is_some()),
+        Ok(None) => return rows,
+        Err(reason) => match run.validated_rc_wall_shear_break_reference(&model) {
+            Ok(Some(failure)) => {
+                rows.push(("RC耐力壁せん断終局の到達参考".into(), reason));
+                (failure, true)
+            }
+            _ => {
+                rows.push(("RC耐力壁せん断破壊時点は未確定".into(), reason));
+                return rows;
+            }
+        },
+    };
+    let point = match crate::app::rc_wall_failure_evaluation_point(run, failure, purpose) {
+        Ok(point) => point,
+        Err(reason) => {
+            rows.push(("RC耐力壁せん断破壊時点は未確定".into(), reason));
+            return rows;
+        }
+    };
+    let sign = run.wall_run.as_ref().expect("確定点のrunを検証済み").sign;
+    rows.push((
+        if reference_only {
+            "RC耐力壁せん断終局の到達参考時点".into()
+        } else {
+            "RC耐力壁せん断破壊時点".into()
+        },
+        format!(
+            "run={} 方向={:?} 加力={sign:?} step={}",
+            point.run_id, point.direction, point.step
+        ),
+    ));
+    if let Some(other) = earlier_other {
+        rows.push(("採用する先行崩壊".into(), other.describe()));
+        for layer in model.layers().iter().filter(|layer| is_above_ground(layer)) {
+            let index = layer.index;
+            let (label, force_label) = if other.includes_layer(index) {
+                ("別途確認した先行崩壊時のQu・βu", "Qu")
+            } else {
+                ("先行崩壊時の非崩壊階の参考値", "参考層せん断力")
+            };
+            let value = match run.evaluate_stories_in_layers(&other.point, purpose, &[index]) {
+                Ok(forces) => {
+                    let force = &forces[0];
+                    format!(
+                        "{force_label}={:.3} kN βu={:.6} 符号付き層切断面力={:.3} kN",
+                        force_kn(force.qu_n.abs()),
+                        force.beta_u,
+                        force_kn(force.qu_n)
+                    )
+                }
+                Err(reason) => reason,
+            };
+            rows.push((format!("層{} {label}", index + 1), value));
+        }
+    } else {
+        rows.push((
+            "先行する他の崩壊形".into(),
+            "他の崩壊形が同じrunで先行する場合は、別途照査した根拠と確定stepを登録してください"
+                .into(),
+        ));
+    }
+    for &wall in &failure.walls {
+        let check = run
+            .validated_rc_wall_shear_at(&model, wall, point.step)
+            .expect("破壊した壁のrunとstepを検証済み")
+            .expect("破壊した壁の照査を検証済み");
+        rows.push((
+            if reference_only {
+                format!("RC耐力壁 ID {} 壁脚せん断終局の到達参考", wall.0)
+            } else {
+                format!("RC耐力壁 ID {} 壁脚せん断破壊", wall.0)
+            },
+            format!(
+                "層{} 壁脚Q={:.3} kN Qwsu={:.3} kN",
+                check.layer + 1,
+                force_kn(check.shear_n),
+                force_kn(check.ultimate_n)
+            ),
+        ));
+    }
+    let indices: Vec<_> = model
+        .layers()
+        .iter()
+        .filter(|layer| is_above_ground(layer) || failure.layers.contains(&layer.index))
+        .map(|layer| layer.index)
+        .collect();
+    for layer in indices {
+        let failed = failure.layers.contains(&layer);
+        let label = if earlier_other.is_some() {
+            format!("層{} 後行する壁せん断終局の参考値", layer + 1)
+        } else if reference_only {
+            format!("層{} せん断終局の到達参考値", layer + 1)
+        } else if failed {
+            format!("層{} せん断破壊時のQu・βu", layer + 1)
+        } else {
+            format!("層{} 非崩壊階の参考値", layer + 1)
+        };
+        let value = match run.evaluate_stories_in_layers(&point, purpose, &[layer]) {
+            Ok(forces) => {
+                let force = &forces[0];
+                format!(
+                    "{}={:.3} kN βu={:.6} 符号付き層切断面力={:.3} kN",
+                    if failed && !reference_only {
+                        "Qu"
+                    } else {
+                        "参考層せん断力"
+                    },
+                    force_kn(force.qu_n.abs()),
+                    force.beta_u,
+                    force_kn(force.qu_n)
+                )
+            }
+            Err(reason) => reason,
+        };
+        rows.push((label, value));
+    }
+    rows
+}
+
 pub(crate) fn pushover_conditions_text(cfg: &sepika_job::AnalysisSettings) -> String {
-    format!("Ai={:?}, Z={}, C0={}, 地盤={:?}, 基準分割数={}, 目標変位={:?} mm, 目標層間角={:?}, 長期載荷={}, 塑性率={:?}",
-        cfg.ai_mode, cfg.z, cfg.c0, cfg.soil, cfg.push_steps,
+    format!("Ai={:?}, Z={}, C0={}, 地盤={:?}, 加力符号={:?}, 基準分割数={}, 目標変位={:?} mm, 目標層間角={:?}, 長期載荷={}, 塑性率={:?}",
+        cfg.ai_mode, cfg.z, cfg.c0, cfg.soil, cfg.push_sign, cfg.push_steps,
         cfg.push_use_max_disp.then_some(cfg.push_max_disp),
         cfg.push_use_drift_angle.then_some(1.0/cfg.push_drift_denom), cfg.push_apply_long_term, cfg.ductility_method)
 }
