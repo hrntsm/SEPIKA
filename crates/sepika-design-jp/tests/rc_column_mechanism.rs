@@ -887,7 +887,7 @@ fn assert_strong_qd1_demand(model: &Model, expected_n: f64) {
 }
 
 #[test]
-fn qd1_issue1970_excludes_legacy_terminal_head_and_foot_candidates_with_rotated_girders() {
+fn qd1_terminal_column_excludes_rotated_head_girders_and_never_replaces_the_foot() {
     let mut terminal_head = yielding_head_model();
     let mut terminal_foot =
         fixture::column_with_legacy_foot_girders(column::column_model(false, 0.0));
@@ -895,7 +895,7 @@ fn qd1_issue1970_excludes_legacy_terminal_head_and_foot_candidates_with_rotated_
         (
             [0.0, 0.0, 1.0],
             reference::TWO_HEAD_GIRDERS_HALF_QD1_N,
-            reference::REVERSIBLE_ONE_BAR_FOOT_QD1_N,
+            reference::THREE_BAR_COLUMN_ENDS_QD1_N,
         ),
         (
             [0.0, 1.0, 0.0],
@@ -1460,26 +1460,157 @@ fn qd1_excludes_foot_girder_yield_when_a_brace_has_offset_at_the_column_foot() {
     }
 }
 
-#[test]
-fn qd1_keeps_existing_foot_girder_yield_when_the_head_has_no_direct_upper_column() {
-    let mut model = fixture::column_with_reversible_girders(column::column_model(false, 0.0), 4, 1);
-    model.elements[3].nodes[0] = NodeId(2);
-    model.nodes[4].coord[0] = model.nodes[2].coord[0];
-    let assert_foot_yield = |model: &Model| {
-        model.validate().unwrap();
+fn paired_girders(head: [[u32; 2]; 2], foot: [[u32; 2]; 2]) -> Model {
+    let mut model = fixture::column_for_head_axis_comparison(column::column_model(false, 0.0));
+    // 梁せい600 mmの上下の実材端面間を1,500 mmとする。
+    for node in &mut model.nodes {
+        if node.coord[2] == 1500.0 {
+            node.coord[2] = 2100.0;
+        }
+    }
+    model.stories[1].elevation = Some(2100.0);
+    let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut model.sections[0].shape else {
+        unreachable!()
+    };
+    rebar.x = vec![4];
+    rebar.y = vec![4];
+    for (girder, [top, bottom]) in [5, 1, 7, 6].into_iter().zip(head.into_iter().chain(foot)) {
+        let mut section = model.sections[2].clone();
+        section.id = SectionId(model.sections.len() as u32);
+        let Some(SectionShape::RcBeamRect { rebar, .. }) = &mut section.shape else {
+            unreachable!()
+        };
+        rebar.top = vec![top];
+        rebar.bottom = vec![bottom];
+        model.elements[girder].section = Some(section.id);
+        model.sections.push(section);
+    }
+    model
+}
+
+fn assert_checked_qd1(model: &Model, expected_kn: f64) {
+    model.validate().unwrap();
+    for qy in [-1000.0, 1000.0] {
+        let rows = check(
+            model,
+            QdMethod::Qd1,
+            Some(-100_000.0),
+            [-100_000.0, qy, 0.0, 0.0, 0.0, 0.0],
+        );
+        let [CheckOutcome::Checked(result)] = &rows[..] else {
+            panic!("{rows:?}");
+        };
+        let shear = shear_component(&rows).unwrap();
+        assert!(shear.detail.contains("QAy=270029.5 N"), "{shear:?}");
         assert_near(
-            column_qd1_by_direction(model, [-100_000.0; 2], 1500.0)[0],
-            reference::REVERSIBLE_ONE_BAR_FOOT_QD1_N,
+            shear.ratio * reference::COLUMN_ALLOWABLE_SHEAR_N / 1000.0,
+            expected_kn,
             1e-6,
         );
-    };
-    assert_foot_yield(&model);
-    model.constraints.push(Constraint::RigidLink {
-        master: NodeId(1),
-        slaves: vec![NodeId(2)],
-        dofs: Dof6Mask::FIXED,
-    });
-    assert_foot_yield(&model);
+        assert_eq!(
+            result.ok(),
+            expected_kn * 1000.0 <= reference::COLUMN_ALLOWABLE_SHEAR_N,
+            "{result:?}"
+        );
+    }
+}
+
+#[test]
+fn qd1_pairs_opposite_tension_faces_before_comparing_the_end_mechanisms() {
+    // 各梁の上端・下端の本数。柱My=217.288602 kN·m、梁主筋1本あたり47.583281 kN·m。
+    for (head, foot, expected_kn) in [
+        ([[2, 2]; 2], [[5, 5]; 2], 208.303443),
+        ([[4, 3]; 2], [[5, 5]; 2], 255.886724),
+        ([[4, 2], [1, 3]], [[5, 5]; 2], 255.886724),
+        ([[4, 1]; 2], [[3, 3]; 2], 224.164537),
+        ([[4, 1]; 2], [[2, 2]; 2], 208.303443),
+        ([[4, 1], [1, 4]], [[1, 4], [4, 1]], 271.747818),
+    ] {
+        assert_checked_qd1(&paired_girders(head, foot), expected_kn);
+    }
+}
+
+#[test]
+fn qd1_tracks_physical_tension_faces_when_reversing_members_and_sections() {
+    for (head, foot, right) in [([[4, 1]; 2], [[5, 5]; 2], 1), ([[5, 5]; 2], [[4, 1]; 2], 6)] {
+        let mut model = paired_girders(head, foot);
+        assert_checked_qd1(&model, 224.164537);
+        model.elements[right].nodes.swap(0, 1);
+        model.elements[0].nodes.swap(0, 1);
+        assert_checked_qd1(&model, 224.164537);
+        model.elements[right].local_axis.ref_vector = [0.0, 0.0, -1.0];
+        assert_checked_qd1(&model, 271.747818);
+        let section = model.elements[right].section.unwrap();
+        let Some(SectionShape::RcBeamRect { rebar, .. }) =
+            &mut model.sections[section.index()].shape
+        else {
+            unreachable!()
+        };
+        std::mem::swap(&mut rebar.top, &mut rebar.bottom);
+        assert_checked_qd1(&model, 224.164537);
+    }
+}
+
+#[test]
+fn qd1_pairing_does_not_waive_the_concrete_requirement_when_individual_maxima_exceed_column_yield()
+{
+    let mut model = paired_girders([[3, 1]; 2], [[5, 5]; 2]);
+    assert_checked_qd1(&model, 208.303443);
+    let section = model.elements[1].section.unwrap();
+    model.sections[section.index()].material = Some(fixture::WRONG_REBAR);
+    assert_strong_qd1_demand(&model, reference::FOUR_BAR_COLUMN_ENDS_QD1_N);
+}
+
+#[test]
+fn qd1_does_not_pair_girders_on_the_same_side_or_select_two_out_of_three() {
+    let mut same_side = paired_girders([[2, 1], [1, 2]], [[5, 5]; 2]);
+    same_side.nodes[6].coord = [3000.0, 0.0, 3000.0];
+    let mut three = paired_girders([[2, 1]; 2], [[5, 5]; 2]);
+    three.nodes[3].coord = [3000.0, 0.0, 3000.0];
+    three.elements[2].section = three.elements[1].section;
+    // 同一構面の傾斜梁を含む。各梁の上下の最大値を合計するとそれぞれ4本分、6本分。
+    assert_strong_qd1_demand(&same_side, 208_303.442_920_260);
+    assert_strong_qd1_demand(&three, 240_025.630_364_887);
+}
+
+#[test]
+fn qd1_distinguishes_a_single_head_girder_from_missing_opposite_strength() {
+    let mut model = paired_girders([[1, 2], [1, 4]], [[5, 5]; 2]);
+    let left = model.elements[5].section.unwrap();
+    let material = &mut model.materials[fixture::WRONG_REBAR.index()];
+    material.category = sepika_core::model::MaterialCategory::Rebar;
+    material.fy = None;
+    model.sections[left.index()].rebar_material = Some(material.id);
+    assert_checked_qd1(&model, 289.718136);
+    model.elements.swap_remove(5);
+    model.elements[5].id = ElemId(5);
+    assert_checked_qd1(&model, 208.303443);
+    model.elements[3].nodes[0] = NodeId(2);
+    model.nodes[4].coord[0] = model.nodes[2].coord[0];
+    assert_checked_qd1(&model, 271.747818);
+}
+
+#[test]
+fn qd1_excludes_foot_yield_at_a_support_or_without_a_confirmed_upper_column() {
+    let mut model = paired_girders([[5, 5]; 2], [[2, 2]; 2]);
+    assert_checked_qd1(&model, 208.303443);
+    model.nodes[0].restraint = Dof6Mask::FIXED;
+    assert_checked_qd1(&model, 289.718136);
+    model.elements.swap_remove(4);
+    model.elements[4].id = ElemId(4);
+    assert_checked_qd1(&model, 289.718136);
+    for (bars, terminal_kn) in [([5, 5], 289.718136), ([2, 1], 240.025630)] {
+        let mut model = paired_girders([bars; 2], [[2, 2]; 2]);
+        model.elements[3].nodes[0] = NodeId(2);
+        model.nodes[4].coord[0] = model.nodes[2].coord[0];
+        assert_checked_qd1(&model, terminal_kn);
+        model.constraints.push(Constraint::RigidLink {
+            master: NodeId(1),
+            slaves: vec![NodeId(2)],
+            dofs: Dof6Mask::FIXED,
+        });
+        assert_checked_qd1(&model, 289.718136);
+    }
 }
 
 #[test]
