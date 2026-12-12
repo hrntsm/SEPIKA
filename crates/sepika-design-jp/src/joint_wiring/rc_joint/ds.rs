@@ -148,14 +148,7 @@ fn beam_action(
     if demand.material_end {
         return Err("梁の両端で実柱面を確定できません".into());
     }
-    if demand.slab
-        || model.floor_assignment_regions.regions.iter().any(|region| {
-            region.assignment.is_unset()
-                && region.boundary.iter().any(|edge| {
-                    edge.support == sepika_core::model::SupportMemberId::Primary(beam.elem.id)
-                })
-        })
-    {
+    if demand.slab || crate::rc::beam_slab_unassigned(model, beam.elem) {
         return Err("スラブ筋の寄与があるか、寄与なしを確認できません".into());
     }
     let capacity = beam_face_capacity(model, beam.elem, top == beam.top_is_local_top)?;

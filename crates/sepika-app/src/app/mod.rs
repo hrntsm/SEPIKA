@@ -605,6 +605,12 @@ pub struct ResultsBundle {
     /// 通常の短期RC柱検定に付記する靱性推奨の比較結果。
     #[serde(default)]
     pub rc_column_ductility_advisories: Vec<sepika_design_jp::RcColumnDuctilityAdvisory>,
+    #[serde(default)]
+    pub(crate) rc_beam_confirmations:
+        std::collections::BTreeMap<ElemId, result_validity::RcBeamConfirmation>,
+    #[serde(default)]
+    pub(crate) rc_beam_opposite_runs:
+        [Option<Box<sepika_solver::nonlinear::pushover::PushoverResult>>; 2],
 }
 
 impl ResultsBundle {
