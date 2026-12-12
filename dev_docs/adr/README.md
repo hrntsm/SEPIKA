@@ -274,7 +274,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0209](0209-rc-beam-long-term-shear-extrema.md) | accepted | RC梁の長期許容せん断力に使う極値は荷重区間から求める |
 | [0210](0210-steel-beam-code-lateral-buckling-factor.md) | accepted | 鋼梁の横座屈修正係数は補剛区間ごとに規準式で算定する |
 | [0211](0211-derive-girder-bracing-positions-from-secondary-beams.md) | accepted | 鋼大梁の横補剛の候補位置を小梁の取付きから求める |
-| [0212](0212-rc-wall-overall-depth-and-fallback.md) | accepted | RC耐震壁の許容せん断には壁の全せいを用いる |
+| [0212](0212-rc-wall-overall-depth-and-fallback.md) | partially superseded by ADR-0233（両端曲げ降伏方式の追加を保留） | RC耐震壁の許容せん断には壁の全せいを用いる |
 | [0213](0213-rc-column-qd1-gravity-shear-review.md) | accepted | RC柱のQD1で大きな常時せん断力は設計者が別途照査する |
 | [0214](0214-rc-beam-q0-clear-span-supports.md) | accepted | RC梁の短期せん断に用いるQ0の支点はQD1の内法境界にそろえる |
 | [0215](0215-rc-column-qd2-signed-load-combination.md) | accepted | RC柱のQD2は荷重組合せごとに符号付きで合成する |
@@ -295,6 +295,8 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0230](0230-steel-joist-web-shear.md) | accepted | 鋼小梁の長期ウェブせん断を総合判定に含める |
 | [0231](0231-rc-column-axial-ultimate-confirmed-total.md) | accepted | 増分・確定総応答のRC柱終局検定に軸耐力の照査を含める |
 | [0232](0232-rc-wall-ds-shear-adopted-step.md) | accepted | RC耐力壁のせん断終局を照査してからDs算定時の応力を選定する |
+| [0233](0233-rc-wall-safety-route-shear.md) | accepted | RC耐力壁の短期安全性には計算ルートに従う割増し方式を維持する |
+| [0234](0234-continuous-rc-wall-allowable-shear.md) | accepted | スパン方向に連続するRC耐震壁の許容せん断力を一体算定する |
 
 ## 規約
 
