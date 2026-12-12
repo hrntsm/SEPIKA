@@ -12,7 +12,8 @@ mod wall;
 pub use self::common::ForcesAt;
 use self::common::MemberInfo;
 pub use self::rc_joint::ds::{
-    rc_joint_ds_checks, RcJointDsCheck, RcJointDsHistory, RC_JOINT_MIN_ALPHA,
+    rc_beam_face_capacity, rc_beam_face_yield, rc_joint_ds_checks, RcJointDsCheck,
+    RcJointDsHistory, RC_JOINT_MIN_ALPHA,
 };
 
 use crate::{CheckOutcome, LoadTerm, MemberKind};

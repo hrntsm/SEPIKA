@@ -6,7 +6,7 @@ use num_rational::BigRational;
 use num_traits::Zero;
 use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::dof::{Dof, Dof6Mask};
-use sepika_core::geom::vec3::{cross, local_frame_axes_and_fallback_reference, norm, sub};
+use sepika_core::geom::vec3::{cross, dot, local_frame_axes_and_fallback_reference, norm, sub};
 use sepika_core::ids::{ElemId, NodeId};
 use sepika_core::model::{
     Constraint, ElementData, ElementKind, EndCondition, Material, MaterialCategory, Model,
@@ -48,39 +48,26 @@ fn mechanism_moment(
     [foot_my, head_my]: [f64; 2],
     [foot_beams, head_beams]: [Option<f64>; 2],
     head: ColumnHead,
-    allow_new_head_yield: impl FnOnce() -> bool,
+    allow_continuous_head_yield: impl FnOnce() -> bool,
     allow_foot_yield: impl FnOnce() -> bool,
 ) -> f64 {
-    let both_columns = foot_my + head_my;
-    if head != ColumnHead::Continuous {
-        // 上階に続かない場合は、一般階の上下反転で従来の採否を置き換えられない。
-        // 柱頭で梁降伏しないことを確認できなければ、柱脚を置換する条件も確定しない。
-        let Some(head_beams) = head_beams else {
-            return both_columns;
-        };
-        let foot_beams = foot_beams.unwrap_or(0.0);
-        return if beam_yield_is_lower(head_beams, head_my) {
-            match head {
-                ColumnHead::Terminal => foot_my + head_beams,
-                _ => both_columns,
-            }
-        } else if beam_yield_is_lower(foot_beams, foot_my) {
-            head_my + 0.5 * foot_beams
-        } else {
-            both_columns
-        };
-    }
-
-    let mut moment = both_columns;
+    let mut moment = foot_my + head_my;
     let head_beams = head_beams.unwrap_or(0.0);
-    let head_beam_my = 0.5 * head_beams;
+    let head_beam_my = match head {
+        ColumnHead::Continuous => 0.5 * head_beams,
+        ColumnHead::Terminal => head_beams,
+        ColumnHead::Unconfirmed => return moment,
+    };
     if beam_yield_is_lower(head_beam_my, head_my)
-        && (beam_yield_is_lower(head_beams, head_my) || allow_new_head_yield())
+        && (head == ColumnHead::Terminal || allow_continuous_head_yield())
     {
         moment = moment.min(foot_my + head_beam_my);
     }
     let foot_beam_my = 0.5 * foot_beams.unwrap_or(0.0);
-    if beam_yield_is_lower(foot_beam_my, foot_my) && allow_foot_yield() {
+    if head == ColumnHead::Continuous
+        && beam_yield_is_lower(foot_beam_my, foot_my)
+        && allow_foot_yield()
+    {
         moment = moment.min(head_my + foot_beam_my);
     }
     moment
@@ -126,8 +113,8 @@ fn aligns_exclusively(
     s > sp + 1e-12 || ((s - sp).abs() <= 1e-12 && prefer_on_tie)
 }
 
-/// 梁の略算降伏モーメント。上下の大きい方を用いる。
-fn beam_my_simple(shape: &SectionShape, material: Option<&Material>) -> Option<f64> {
+/// 局所上端引張・下端引張の順の梁降伏モーメント絶対値 [N·mm]。
+fn beam_my_simple(shape: &SectionShape, material: Option<&Material>) -> Option<[f64; 2]> {
     let sigma_y = rebar_sigma_y_of(material);
     if sigma_y <= 0.0 {
         return None;
@@ -153,7 +140,7 @@ fn beam_my_simple(shape: &SectionShape, material: Option<&Material>) -> Option<f
     };
     let top = axis_props_from_shape(shape, RcDirection::Strong, true)?;
     let bottom = axis_props_from_shape(shape, RcDirection::Strong, false)?;
-    Some(mu_of(top)?.max(mu_of(bottom)?))
+    Some([mu_of(top)?, mu_of(bottom)?])
 }
 
 fn column_my_at_n(model: &Model, elem: &ElementData, n_axial: f64, strong: bool) -> Option<f64> {
@@ -299,14 +286,33 @@ impl MemberAxis {
 
 #[derive(Default)]
 struct GirderMoments<'a> {
-    sum_my: f64,
+    sum_by_rotation: [f64; 2],
+    sum_of_maxima: f64,
+    sides: [bool; 2],
     girders: SmallVec<[&'a ElementData; 2]>,
     floor_girders: SmallVec<[ElemId; 2]>,
 }
 
+impl GirderMoments<'_> {
+    fn confirmed_sum(&self, excluded: bool) -> Option<f64> {
+        if excluded || !self.floor_girders.is_empty() {
+            return None;
+        }
+        if self.girders.len() == 2 && self.sides == [true; 2] {
+            let [positive, negative] = self.sum_by_rotation;
+            Some(positive.max(negative))
+        } else {
+            Some(self.sum_of_maxima)
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum GirderAxisRelation {
-    StrongBending,
+    StrongBending {
+        top_positive: bool,
+        side: Option<usize>,
+    },
     TorsionOnly,
     Unconfirmed,
 }
@@ -327,6 +333,7 @@ fn sum_beam_my_at_node<'a>(
             other.nodes.first().and_then(|n| model.nodes.get(n.index())),
             other.nodes.get(1).and_then(|n| model.nodes.get(n.index())),
         ) else {
+            sum = None;
             continue;
         };
         let axis = sub(n1.coord, n0.coord);
@@ -373,8 +380,15 @@ fn sum_beam_my_at_node<'a>(
         let assigned = aligns(axis) || aligns(actual_axis);
         let axis_relation = column_bending_axis.map(|column_axis| {
             match actual_ends.and_then(|ends| actual_axes(ends, other.local_axis.ref_vector).ok()) {
-                Some([_, _, girder_z]) if column_axis.is_parallel(&girder_z) => {
-                    GirderAxisRelation::StrongBending
+                Some([_, girder_y, girder_z]) if column_axis.is_parallel(&girder_z) => {
+                    // 局所上端の引張力が節点に及ぼす曲げは、i端では−z回り、j端では＋z回り。
+                    let same_axis = dot(column_axis.unit, girder_z.unit) > 0.0;
+                    let top_positive = same_axis == (end == 1);
+                    // 物理的な上側を引張としたときの節点曲げの向きで左右を分ける。
+                    let up = girder_y.unit[2];
+                    let side =
+                        (up.abs() > 1e-12).then_some(usize::from(top_positive == (up > 0.0)));
+                    GirderAxisRelation::StrongBending { top_positive, side }
                 }
                 Some([girder_x, _, _]) if column_axis.is_parallel(&girder_x) => {
                     GirderAxisRelation::TorsionOnly
@@ -388,7 +402,7 @@ fn sum_beam_my_at_node<'a>(
         let affects_direction = assigned
             || matches!(
                 axis_relation,
-                Some(GirderAxisRelation::StrongBending | GirderAxisRelation::Unconfirmed)
+                Some(GirderAxisRelation::StrongBending { .. } | GirderAxisRelation::Unconfirmed)
             );
         match end_condition {
             _ if !affects_direction => continue,
@@ -426,12 +440,24 @@ fn sum_beam_my_at_node<'a>(
             }
             continue;
         }
+        let Some(GirderAxisRelation::StrongBending { top_positive, side }) = axis_relation else {
+            continue;
+        };
         sum = sum
             .zip(beam_my_simple(shape, material))
-            .and_then(|(mut sum, my)| {
-                sum.sum_my += my;
+            .and_then(|(mut sum, mut my)| {
+                if let Some(side) = side {
+                    sum.sides[side] = true;
+                }
+                sum.sum_of_maxima += my[0].max(my[1]);
+                if !top_positive {
+                    my.reverse();
+                }
+                for (total, value) in sum.sum_by_rotation.iter_mut().zip(my) {
+                    *total += value;
+                }
                 sum.girders.push(other);
-                sum.sum_my.is_finite().then_some(sum)
+                sum.sum_of_maxima.is_finite().then_some(sum)
             });
     }
     material_issue.map_or(Ok(sum), Err)
@@ -527,7 +553,7 @@ impl ColumnMechanismTopology {
         beam_supports_slab(model, girder)
     }
 
-    fn allows_new_head_yield(
+    fn allows_continuous_head_yield(
         model: &Model,
         girders: &[&ElementData],
         bending_axis: Option<[f64; 2]>,
@@ -869,27 +895,23 @@ pub(crate) fn compute_column_mechanism(
                 (col_j, col_i)
             };
             let moment = match (&foot_beams, &head_beams) {
-                (Some(foot_beams), Some(head_beams)) if check_axes => {
-                    let confirmed_sum = |beams: &GirderMoments<'_>, excluded: bool| {
-                        (beams.floor_girders.is_empty() && !excluded).then_some(beams.sum_my)
-                    };
-                    mechanism_moment(
-                        [foot_my, head_my],
-                        [
-                            confirmed_sum(foot_beams, excludes_foot_axes),
-                            confirmed_sum(head_beams, excludes_head_axes),
-                        ],
-                        column_head,
-                        || {
-                            ColumnMechanismTopology::allows_new_head_yield(
+                (Some(foot_beams), Some(head_beams)) if check_axes => mechanism_moment(
+                    [foot_my, head_my],
+                    [
+                        foot_beams.confirmed_sum(excludes_foot_axes),
+                        head_beams.confirmed_sum(excludes_head_axes),
+                    ],
+                    column_head,
+                    || {
+                        beam_yield_is_lower(head_beams.sum_of_maxima, head_my)
+                            || ColumnMechanismTopology::allows_continuous_head_yield(
                                 model,
                                 &head_beams.girders,
                                 bending_axis,
                             )
-                        },
-                        allow_foot_yield,
-                    )
-                }
+                    },
+                    allow_foot_yield,
+                ),
                 _ => col_i + col_j,
             };
             if hold.is_some() && !(moment.is_finite() && moment > 0.0) {

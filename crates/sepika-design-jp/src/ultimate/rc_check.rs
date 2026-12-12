@@ -20,6 +20,7 @@ use sepika_core::model::{
     Constraint, ElementData, ElementKind, EndCondition, Material, Model, Section,
 };
 use sepika_core::rc_capacity::{rc_mu_simple, RcCapacityInput};
+use sepika_core::rc_rebar_geom::RectEdge;
 use sepika_core::section_shape::{RebarSize, SectionShape};
 
 use super::options::{
@@ -34,7 +35,7 @@ use super::rc_beam_hinge_shear::{self, RcUltimateBeamHingeShearChecks, BOND_HING
 use super::rc_bond::{
     RcUltimateBeamBondChecks, RcUltimateBeamBondDirectionCheck, RcUltimateBeamBondDirectionDemand,
     RcUltimateBeamBondSection, RcUltimateBeamBondTensionSide, RcUltimateBondAxis,
-    RcUltimateBondDemand, RcUltimateBondInput, RcUltimateBondStress,
+    RcUltimateBondDemand, RcUltimateBondInput, RcUltimateBondRow, RcUltimateBondStress,
 };
 use super::rc_props::{rc_bar_props, RcBarProps, RcDirection};
 use super::rc_strength::{biaxial_margin, column_mu, member_shear_strength};
@@ -532,10 +533,10 @@ fn check_member(
         .then_some(demand.rc_beam_ultimate_shear)
         .flatten();
     let supports_slab = || beam_supports_slab(model, elem);
-    let check_bond_input = |input: RcUltimateBondInput,
+    let check_bond_input = |mut input: RcUltimateBondInput,
                             section: Option<RcUltimateBeamBondSection>,
                             shared_side: bool,
-                            is_pair: bool| {
+                            row: Option<RcUltimateBondRow>| {
         let l_clear = *l_clear
             .as_ref()
             .map_err(|_| "付着照査の内法長さを確認できません")?;
@@ -559,10 +560,16 @@ fn check_member(
         if let Some(section) = section {
             section.check_lengths(l_clear, input.bar)?;
         }
+        if let Some(row) = row {
+            row.check_location(input, section, l_clear)?;
+        }
         let props = rc_bar_props(
             shape,
             direction,
-            section.is_none_or(|s| s.tension_side == RcUltimateBeamBondTensionSide::Top),
+            row.map_or_else(
+                || section.is_none_or(|s| s.tension_side == RcUltimateBeamBondTensionSide::Top),
+                |row| row.edge == RectEdge::Top,
+            ),
         )
         .ok_or("付着照査の検討方向の配筋を確認できません")?;
         let matches_depth = |depth: f64| (input.effective_depth_mm - depth).abs() <= depth * 1e-9;
@@ -570,8 +577,9 @@ fn check_member(
         if !matches_depth(props.d_eff) {
             return Err(depth_mismatch);
         }
-        let opposite_at_zero_moment = section
-            .filter(|s| s.long_term_mz_nmm == 0.0 && s.lateral_mz_nmm == 0.0 && props.n_tension > 0)
+        let zero_moment = section.filter(|s| s.long_term_mz_nmm == 0.0 && s.lateral_mz_nmm == 0.0);
+        let opposite_at_zero_moment = zero_moment
+            .filter(|_| props.n_tension > 0)
             .and_then(|s| {
                 rc_bar_props(
                     shape,
@@ -580,7 +588,7 @@ fn check_member(
                 )
             })
             .filter(|other| other.n_tension > 0 && matches_depth(other.d_eff));
-        let (model_depth_mm, model_tension_count) = if section.is_some() {
+        let (model_depth_mm, model_tension_count) = if section.is_some() || row.is_some() {
             opposite_at_zero_moment.map_or((props.d_eff, props.n_tension), |other| {
                 (
                     props.d_eff.max(other.d_eff),
@@ -602,14 +610,33 @@ fn check_member(
         if input.bar_designation_mm != props.main_dia.designation_or_diameter_mm() {
             return Err("付着照査の鉄筋呼び名がモデルと一致しません");
         }
+        let groups = row.map_or(Ok(()), |row| {
+            row.check_groups(props.n_tension)?;
+            if zero_moment.is_some() && opposite_at_zero_moment.is_none_or(|other| other.n_tension < 2) {
+                return Err("曲げがともにゼロのため、両側の主筋が各2本以上で有効せいが一致することを確認してください");
+            }
+            Ok(())
+        });
+        let plane_issue = row.and_then(|row| {
+            let plane = groups.and_then(|()| row.check_plane(input.confinement, props));
+            input.confinement = plane.ok();
+            plane.err()
+        });
         let mut check = input.check(fc, mat.concrete_class, model_depth_mm)?;
-        if is_pair && model_tension_count < 2 {
-            let reason = "引張側の主筋が2本未満のため、通し筋とカットオフ筋を別々に確認できません";
-            check.stress = Err(reason);
-            check.development_length_ok = check.development_length_ok.filter(|&ok| !ok);
-            check.length_unchecked_reason = Some(reason);
-            check.through_tension_side_confirmed = None;
-            return Ok(check);
+        if let Some(row) = row {
+            check.cutoff_absent = false;
+            if let Err(reason) = groups {
+                check.stress = Err(reason);
+                check.development_length_ok = check
+                    .development_length_ok
+                    .filter(|&ok| !ok && row.has_cutoff(props.n_tension));
+                check.length_unchecked_reason = Some(reason);
+                check.through_tension_side_confirmed = None;
+                return Ok(check);
+            }
+            if let Some(reason) = plane_issue {
+                check.stress = Err(reason);
+            }
         }
         let elastic_stress = input.bar.elastic_stress();
         let tension_side_confirmed = match section {
@@ -681,12 +708,9 @@ fn check_member(
         Ok(check)
     };
     let check_legacy_bond = |bond| {
-        RcUltimateBeamBondDirectionCheck::from_bars(
-            bond,
-            None,
-            None,
-            |bar, shared_side, is_pair| check_bond_input(bar, None, shared_side, is_pair),
-        )
+        RcUltimateBeamBondDirectionCheck::from_bars(bond, None, None, |bar, shared_side, row| {
+            check_bond_input(bar, None, shared_side, row)
+        })
     };
     let mut beam_bond = None;
     let mut legacy_length_reason = None;
@@ -735,7 +759,7 @@ fn check_member(
                 input.bars,
                 section,
                 conflict,
-                |bar, shared_side, is_pair| check_bond_input(bar, section, shared_side, is_pair),
+                |bar, shared_side, row| check_bond_input(bar, section, shared_side, row),
             );
             if !input.represents_all_bond_checks {
                 result.unchecked_reason.get_or_insert(

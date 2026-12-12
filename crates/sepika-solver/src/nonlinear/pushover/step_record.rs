@@ -55,6 +55,7 @@ pub(super) struct StepRecorder<'a> {
     shear_diagnostics: Vec<MemberShearDiagnostic>,
     steel_limit_checks: Vec<SteelLimitRecord>,
     pub(super) zero_axial_shear_beams: HashSet<ElemId>,
+    pub(super) beam_faces: Vec<super::rc_beam_faces::BeamFaces>,
     member_history_steps: Vec<Vec<MemberStepState>>,
     wall_history: Vec<super::wall_response::WallStepResponse>,
     pub(super) run: super::wall_response::WallRunIdentity,
@@ -107,6 +108,7 @@ impl<'a> StepRecorder<'a> {
             shear_diagnostics: Vec::new(),
             steel_limit_checks: Vec::new(),
             zero_axial_shear_beams: HashSet::new(),
+            beam_faces: Vec::new(),
             member_history_steps: Vec::new(),
             wall_history: Vec::new(),
             run,
@@ -215,7 +217,7 @@ impl<'a> StepRecorder<'a> {
     ) -> Result<RecordedStep, String> {
         let step = self.confirmed_history.len() as u32;
         let responses = super::geom::member_recording_responses(model, behaviors)?;
-        let member_step = record_member_step(model, dofmap, behaviors, total_disp, &responses)
+        let mut member_step = record_member_step(model, dofmap, behaviors, total_disp, &responses)
             .map_err(|error| format!("増分解析・部材履歴 step={step}: {error}"))?;
         let physical = self.physical_step(
             load_factor,
@@ -312,6 +314,9 @@ impl<'a> StepRecorder<'a> {
             &mut self.shear_yields,
             &mut self.shear_diagnostics,
         );
+        for beam in &mut self.beam_faces {
+            beam.record(step, &responses, &mut member_step);
+        }
         self.member_history_steps.push(member_step);
         self.wall_history
             .extend(super::wall_response::record_wall_step(
@@ -661,6 +666,196 @@ mod tests {
         }
         assert!(recorder.wall_history[0].response.as_ref().unwrap().qdir_n > 0.0);
     }
+    #[test]
+    fn rc_beam_hinge_threshold_and_confirmed_end_response() {
+        use sepika_core::model::{AnalysisKind, ForceRegime};
+        use sepika_core::section_shape::{RebarSize, SectionShape, StandardRebar};
+        use sepika_element::factory::{build_nonlinear_behavior, StrengthBasis};
+        for (regime, near_balance) in [
+            (ForceRegime::Fiber, false),
+            (ForceRegime::ConcentratedSpring, false),
+            (ForceRegime::Fiber, true),
+        ] {
+            let mut model = super::super::tests::prepared_wall_story_model_with(4000.0, 100_000.0);
+            model.elements.remove(0);
+            for (i, e) in model.elements.iter_mut().enumerate() {
+                e.id = ElemId(i as u32);
+                e.rigid_zone = Default::default();
+            }
+            let beam = 1;
+            model.elements[beam].force_regime = regime;
+            if regime == ForceRegime::ConcentratedSpring {
+                model.set_member_rc_beam_reference(ElemId(1), Some(sepika_core::model::RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce));
+            }
+            let Some(SectionShape::RcBeamRect { rebar, .. }) = &mut model.sections[2].shape else {
+                unreachable!()
+            };
+            rebar.main_dia = RebarSize::Standard(StandardRebar::D22);
+            rebar.stirrup.dia = RebarSize::Standard(StandardRebar::D10);
+            rebar.top = vec![if regime == ForceRegime::Fiber { 5 } else { 4 }];
+            rebar.bottom = vec![4];
+            if near_balance {
+                rebar.main_dia = RebarSize::Standard(StandardRebar::D29);
+                rebar.top = vec![2];
+                rebar.bottom = vec![2];
+                rebar.cover = 40.0;
+                let shape = SectionShape::RcBeamRect {
+                    b: 480.0,
+                    d: 202.0,
+                    rebar: rebar.clone(),
+                };
+                let old = &model.sections[2];
+                let mut sec = shape.to_section(old.id, "RC480×202".into());
+                sec.material = old.material;
+                sec.rebar_material = old.rebar_material;
+                sec.shear_rebar_material = old.shear_rebar_material;
+                sec.frame_use = old.frame_use;
+                model.sections[2] = sec;
+                model.materials[0].fc = Some(18.0);
+                model.materials[1].name = "SD490".into();
+                model.materials[1].fy = Some(490.0);
+            }
+            let map = DofMap::build(&model);
+            let heights = super::super::response::story_heights(&model);
+            let new_recorder = || {
+                StepRecorder::new(
+                    &model,
+                    &map,
+                    SeismicDir::X,
+                    &heights,
+                    DuctilityMethod::default(),
+                    super::super::shear_yield::build_shear_yield_thresholds(&model),
+                    super::super::loads::PhysicalPushoverLoads::empty(),
+                )
+            };
+            let mut behaviors: Vec<_> = model
+                .elements
+                .iter()
+                .map(|e| {
+                    if e.id == ElemId(beam as u32) {
+                        build_nonlinear_behavior(
+                            e,
+                            &model,
+                            StrengthBasis::MaterialStrength,
+                            AnalysisKind::Incremental,
+                            None,
+                        )
+                    } else {
+                        sepika_element::factory::build_behavior(e, &model)
+                    }
+                })
+                .collect();
+            let mut recorder = new_recorder();
+            let mut control = new_recorder();
+            recorder.beam_faces =
+                super::super::rc_beam_faces::BeamFaces::unloaded(&model, &behaviors);
+            let mut disp = vec![0.0; map.n_active()];
+            let mut du = sepika_element::behavior::LocalVec {
+                data: smallvec::smallvec![0.0; 12],
+            };
+            let point = MemberLoad::manual(
+                ElemId(1),
+                [0.0, 0.0, -1.0],
+                MemberLoadKind::Point {
+                    a: 300.0,
+                    p: 1000.0,
+                },
+            );
+            let ctx = sepika_element::behavior::Ctx { model: &model };
+            if regime == ForceRegime::Fiber && !near_balance {
+                let mut missing = new_recorder();
+                missing.beam_faces =
+                    super::super::rc_beam_faces::BeamFaces::unloaded(&model, &behaviors);
+                behaviors[beam]
+                    .update_state_with_member_loads(&du, std::slice::from_ref(&point), false, &ctx)
+                    .unwrap();
+                recorder
+                    .trial_cuts(0.0, &model, &map, &behaviors, &disp)
+                    .unwrap();
+                missing.record(0., &model, &map, &behaviors, &disp).unwrap();
+                behaviors[beam].revert_state();
+                missing.record(1., &model, &map, &behaviors, &disp).unwrap();
+                for step in missing.member_history_steps {
+                    assert_eq!(
+                        step[beam].rc_beam_faces[0],
+                        Err(super::super::RcBeamFaceIssue::Forces)
+                    );
+                    assert!(step[beam].rc_beam_faces[1].is_ok());
+                }
+            }
+            du.data[8] = if near_balance { 2.0 } else { 0.5 };
+            for step in 1..=if near_balance { 15 } else { 36 } {
+                behaviors[beam].update_state(&du, true, &ctx).unwrap();
+                behaviors[beam].commit_state();
+                disp[map.active(14).unwrap() as usize] += du.data[8];
+                control
+                    .record(step as f64, &model, &map, &behaviors, &disp)
+                    .unwrap();
+                recorder
+                    .record(step as f64, &model, &map, &behaviors, &disp)
+                    .unwrap();
+            }
+            let observable = |r: &StepRecorder<'_>| {
+                bincode::serialize(&(
+                    &r.capacity_curve,
+                    &r.steps,
+                    &r.hinges,
+                    &r.shear_yields,
+                    r.qu(),
+                ))
+                .unwrap()
+            };
+            assert_eq!(observable(&recorder), observable(&control));
+            let records = recorder.finish();
+            use sepika_element::behavior::RcBeamEndState::*;
+            let first_step = |end: usize, state| {
+                records
+                    .member_history_steps
+                    .iter()
+                    .position(|r| r[beam].rc_beam_ends[end] == state)
+            };
+            let first_marker = records.hinges.iter().find(|h| {
+                h.elem == ElemId(1) && !matches!(h.level, super::super::HingeLevel::Crack)
+            });
+            if regime == ForceRegime::ConcentratedSpring {
+                assert!(records
+                    .member_history_steps
+                    .iter()
+                    .all(|s| s[beam].rc_beam_ends == [Unavailable; 2]
+                        && s[beam].rc_beam_faces
+                            == [Err(super::super::RcBeamFaceIssue::Unavailable); 2]));
+            } else if near_balance {
+                assert!(first_marker.is_none());
+                for end in 0..2 {
+                    assert_eq!(first_step(end, CompressionLimit), Some(12));
+                    assert_eq!(first_step(end, TopYield), None);
+                    assert_eq!(first_step(end, BottomYield), None);
+                }
+            } else {
+                let marker = first_marker.unwrap();
+                assert_eq!((marker.step, marker.pos), (10, 1.0));
+                assert_eq!(
+                    records.member_history_steps[10][beam].rc_beam_ends,
+                    [BeforeYield; 2]
+                );
+                assert_eq!(first_step(0, BottomYield), Some(21));
+                assert_eq!(first_step(1, TopYield), Some(25));
+                assert_eq!(first_step(1, CompressionLimit), Some(35));
+                for r in &records.member_history_steps {
+                    let [i, j] = r[beam].rc_beam_faces.map(Result::unwrap);
+                    assert_eq!([i.state, j.state], [BeforeYield; 2]);
+                    assert!(i.mz > 0.0 && j.mz < 0.0);
+                }
+                let [i, j] = records.member_history_steps[25][beam]
+                    .rc_beam_faces
+                    .map(Result::unwrap);
+                approx::assert_abs_diff_eq!(i.mz, 462.314e6, epsilon = 500.);
+                approx::assert_abs_diff_eq!(j.mz, -515.573e6, epsilon = 500.);
+                approx::assert_abs_diff_eq!(i.n, -1171.959e3, epsilon = 0.5);
+            }
+        }
+    }
+
     #[test]
     fn elastic_wall_girders_skip_yield_events_while_ordinary_girders_keep_them() {
         for with_wall in [true, false] {

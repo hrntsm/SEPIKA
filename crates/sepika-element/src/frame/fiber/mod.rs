@@ -1,5 +1,6 @@
 use crate::behavior::{
     Ctx, DuctilityProbe, ElementBehavior, ElementUpdateError, LocalMat, LocalVec, MassOption,
+    RcBeamEndState,
 };
 use crate::frame::member_load::FrameDeadLoadMap;
 use sepika_core::dof::DofMap;
@@ -482,6 +483,8 @@ impl HingeState {
 }
 
 mod constitutive;
+mod face_section;
+pub use face_section::RcBeamFaceSection;
 
 const HINGE_SLOTS: [usize; 6] = [0, 4, 5, 6, 10, 11];
 const HINGE_SIGN: [f64; 6] = [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0];
@@ -508,6 +511,60 @@ pub struct GaussPoint {
 }
 
 impl GaussPoint {
+    fn rc_beam_state(&self, [eps0, ky, kz]: [f64; 3], width: f64, depth: f64) -> RcBeamEndState {
+        use RcBeamEndState::*;
+        // コンクリートの積分点は断面の内側にあるため、平面保持で四隅のうち最も圧縮される縁まで戻す。
+        let min_strain = eps0 - ky.abs() * width / 2.0 - kz.abs() * depth / 2.0;
+        if !min_strain.is_finite() || !(width > 0.0 && depth > 0.0) {
+            return Unavailable;
+        }
+        let mut concrete = false;
+        let mut present = [false; 2];
+        let mut yielded = [true; 2];
+        for (i, f) in self.section.fibers.iter().enumerate() {
+            match f.material {
+                0 if !concrete => {
+                    let peak = self.mats[i].reference_strain();
+                    if !peak.is_finite() || peak <= 0.0 {
+                        return Unavailable;
+                    }
+                    if -min_strain >= peak {
+                        return CompressionLimit;
+                    }
+                    concrete = true;
+                }
+                0 => {}
+                1 => {
+                    let side = usize::from(f.y < 0.0);
+                    let stress = self.trial_stress[i];
+                    let fy = self.mats[i].reference_stress();
+                    let strain = eps0 - kz * f.y + ky * f.z;
+                    if !stress.is_finite()
+                        || !fy.is_finite()
+                        || fy <= 0.0
+                        || !strain.is_finite()
+                        || f.y == 0.0
+                    {
+                        return Unavailable;
+                    }
+                    present[side] = true;
+                    // 滑らかな鋼材履歴では基準ひずみに達しても応力が降伏強度に達するとは限らない。
+                    yielded[side] &= strain > 0.0 && stress >= fy;
+                }
+                _ => return Unavailable,
+            }
+        }
+        if !concrete || !present.into_iter().all(|p| p) {
+            return Unavailable;
+        }
+        match yielded {
+            [true, false] if kz < 0.0 && min_strain < 0.0 => TopYield,
+            [false, true] if kz > 0.0 && min_strain < 0.0 => BottomYield,
+            [false, false] => BeforeYield,
+            _ => Unavailable,
+        }
+    }
+
     pub fn new(xi: f64, section: FiberSection, mut mats: Vec<Box<dyn UniaxialMaterial>>) -> Self {
         let n = section.fibers.len();
         let trial_et: Vec<f64> = mats.iter_mut().map(|m| m.trial(0.0).1).collect();
@@ -1673,6 +1730,28 @@ impl ElementBehavior for FiberBeam {
             max_yield_ratio: max_yr,
             jm,
         })
+    }
+
+    fn rc_beam_end_states(&self, width_mm: f64, depth_mm: f64) -> [RcBeamEndState; 2] {
+        std::array::from_fn(|end| {
+            let Some(gp) = self
+                .gauss_points
+                .get(end)
+                .filter(|gp| gp.xi == [-1.0, 1.0][end])
+            else {
+                return RcBeamEndState::Unavailable;
+            };
+            let eta = std::array::from_fn(|i| self.hinge.trial_eta[3 * end + i]);
+            gp.rc_beam_state(eta, width_mm, depth_mm)
+        })
+    }
+
+    fn rc_beam_face_section(&self, end: usize) -> Option<RcBeamFaceSection> {
+        if self.connection_started {
+            return None;
+        }
+        let gp = self.gauss_points.get(end)?;
+        (gp.xi == *[-1.0, 1.0].get(end)?).then(|| RcBeamFaceSection::new(gp))
     }
 
     fn fiber_section_states(&self) -> Option<Vec<crate::behavior::FiberSectionState>> {
