@@ -1471,10 +1471,10 @@ mod tests {
                 .find(|e| e.kind == ElementKind::Wall)
                 .unwrap();
             let text = rendered_wall_detail(&app, &model, wall);
+            let prefix = format!("面内せん断の初期参照耐力（{}）: 正 Qu=", method.label());
             assert!(
                 text.iter()
-                    .any(|text| text
-                        .starts_with(&format!("面内せん断（{}）: 正 Qu=", method.label()))),
+                    .any(|text| text.starts_with(&prefix) && text.contains("／負 Qu=")),
                 "{text:?}"
             );
         }
