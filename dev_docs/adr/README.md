@@ -297,6 +297,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0232](0232-rc-wall-ds-shear-adopted-step.md) | accepted | RC耐力壁のせん断終局を照査してからDs算定時の応力を選定する |
 | [0233](0233-rc-wall-safety-route-shear.md) | accepted | RC耐力壁の短期安全性には計算ルートに従う割増し方式を維持する |
 | [0234](0234-continuous-rc-wall-allowable-shear.md) | accepted | スパン方向に連続するRC耐震壁の許容せん断力を一体算定する |
+| [0235](0235-rc-joint-ds-shear.md) | accepted | RC柱梁接合部のDs算定時の保証設計にRC規準の許容せん断力を用いる |
 
 ## 規約
 
