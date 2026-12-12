@@ -575,6 +575,13 @@ pub fn build_report_csv(app: &App) -> String {
             out.push_str(&format!("{}\n", csv_cell(&line)));
         }
     }
+    let joints = app.rc_joint_ds_report();
+    if !joints.is_empty() {
+        out.push_str("\n[RC柱梁接合部の保証設計（Ds算定時）]\n照査結果\n");
+        for line in joints {
+            out.push_str(&format!("{}\n", csv_cell(&line)));
+        }
+    }
     let Some(results) = &app.core.scoped.results else {
         out.push_str("\n(解析結果なし)\n");
         return out;

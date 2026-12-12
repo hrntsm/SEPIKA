@@ -2840,7 +2840,7 @@ fn rc_joint_1377_skipped_survives_json_ovika_and_report_and_design51_expires() {
     );
     let csv = crate::summary::build_report_csv(&loaded);
     assert!(
-        csv.contains("接合部終局(RC),-,検定不能,RC柱梁接合部の終局自動算定は未対応です。"),
+        csv.contains("接合部終局(RC),-,検定不能,静的検定では接合部終局を判定しません。"),
         "{csv}"
     );
     #[cfg(feature = "gui")]
@@ -2858,7 +2858,11 @@ fn rc_joint_1377_skipped_survives_json_ovika_and_report_and_design51_expires() {
             crate::design_view::design_table(ui, &mut loaded)
         });
         let counts = format!("検定済み 0 面・項目、検定不能 {} 面・項目", original.len());
-        for needle in ["接合部終局(RC)", &counts, "終局自動算定は未対応"] {
+        for needle in [
+            "接合部終局(RC)",
+            &counts,
+            "静的検定では接合部終局を判定しません",
+        ] {
             assert!(
                 rendered
                     .shapes

@@ -11,6 +11,9 @@ mod wall;
 
 pub use self::common::ForcesAt;
 use self::common::MemberInfo;
+pub use self::rc_joint::ds::{
+    rc_joint_ds_checks, RcJointDsCheck, RcJointDsHistory, RC_JOINT_MIN_ALPHA,
+};
 
 use crate::{CheckOutcome, LoadTerm, MemberKind};
 use sepika_core::adjacency::NodeAdjacency;

@@ -1261,6 +1261,269 @@ fn joint_design_model() -> Model {
     model
 }
 
+mod ds_joint {
+    use super::*;
+    use sepika_core::section_shape::{RebarSize, StandardRebar};
+
+    fn cross() -> Model {
+        let mut model = joint_design_model();
+        let d22 = RebarSize::Standard(StandardRebar::D22);
+        let Some(SectionShape::RcColumnRect { rebar, .. }) = &mut model.sections[0].shape else {
+            unreachable!()
+        };
+        rebar.main_dia = d22;
+        let Some(SectionShape::RcBeamRect { rebar, .. }) = &mut model.sections[1].shape else {
+            unreachable!()
+        };
+        rebar.main_dia = d22;
+        rebar.top = vec![4];
+        rebar.bottom = vec![3];
+        model
+    }
+
+    use sepika_solver::nonlinear::pushover::{
+        HingeEvent, HingeLevel, MemberHistory, MemberStepState,
+    };
+    fn hinge(elem: u32, pos: f64, step: u32) -> HingeEvent {
+        HingeEvent {
+            elem: ElemId(elem),
+            step,
+            pos,
+            level: HingeLevel::Yield,
+            ductility: 1.1,
+        }
+    }
+    fn check(model: &Model, sign: f64, alpha: f64) -> Result<RcJointDsCheck, String> {
+        evaluate(
+            model,
+            sign,
+            alpha,
+            &[
+                hinge(2, 1.0, 1),
+                hinge(
+                    3,
+                    if model.elements[3].nodes[0] == NodeId(0) {
+                        0.0
+                    } else {
+                        1.0
+                    },
+                    2,
+                ),
+            ],
+            -600e6 * sign as f32,
+        )
+    }
+    fn evaluate(
+        model: &Model,
+        sign: f64,
+        alpha: f64,
+        hinges: &[HingeEvent],
+        mz: f32,
+    ) -> Result<RcJointDsCheck, String> {
+        let history = [2, 3].map(|id| {
+            let reversed = id == 3 && model.elements[id].nodes[1] == NodeId(0);
+            let force = if reversed { -mz } else { mz };
+            MemberHistory {
+                elem: ElemId(id as u32),
+                records: vec![
+                    MemberStepState {
+                        mz_i: force,
+                        mz_j: force,
+                        ..Default::default()
+                    };
+                    4
+                ],
+            }
+        });
+        let evidence = RcJointDsHistory {
+            step: 3,
+            hinges,
+            shear_yields: &[],
+            member_history: &history,
+            confirmed: &(0..4).map(ElemId).collect(),
+        };
+        rc_joint_ds_checks(model, [sign, 0.0, 0.0], alpha, &evidence)
+            .into_iter()
+            .find(|(id, _)| *id == NodeId(0))
+            .unwrap()
+            .1
+    }
+
+    #[test]
+    fn both_beam_ends_must_yield_in_plane_before_columns_by_ds_step() {
+        let model = cross();
+        let a = hinge(2, 1.0, 1);
+        let b = hinge(3, 0.0, 2);
+        let check = |events: &[HingeEvent]| evaluate(&model, 1.0, 1.1, events, -600e6);
+        assert!(check(&[a.clone(), b.clone(), hinge(0, 1.0, 3)])
+            .unwrap()
+            .passed());
+        for other in [hinge(0, 1.0, 1), hinge(1, 0.0, 2)] {
+            assert!(check(&[a.clone(), b.clone(), other])
+                .unwrap_err()
+                .contains("先行"));
+        }
+        for other in [hinge(3, 1.0, 1), hinge(3, 0.0, 4)] {
+            assert!(check(&[a.clone(), other]).unwrap_err().contains("曲げ降伏"));
+        }
+        for mz in [0.0, 600e6, -100e6] {
+            assert!(evaluate(&model, 1.0, 1.1, &[a.clone(), b.clone()], mz)
+                .unwrap_err()
+                .contains("強軸"));
+        }
+    }
+
+    #[test]
+    fn actual_tension_side_must_reach_capacity_before_column_yield() {
+        use sepika_solver::nonlinear::pushover::ShearYieldEvent;
+        let model = cross();
+        let mut members = [2, 3].map(|id| MemberHistory {
+            elem: ElemId(id),
+            records: vec![
+                MemberStepState {
+                    mz_i: -400e6,
+                    mz_j: -400e6,
+                    ..Default::default()
+                };
+                4
+            ],
+        });
+        members[0].records[1].mz_j = -270e6;
+        let hinges = [
+            hinge(2, 1.0, 2),
+            hinge(3, 0.0, 1),
+            hinge(2, 1.0, 1),
+            hinge(0, 1.0, 3),
+        ];
+        let shear = [ShearYieldEvent {
+            step: 3,
+            elem: ElemId(3),
+            detail: None,
+        }];
+        let mut history = RcJointDsHistory {
+            step: 2,
+            hinges: &hinges,
+            shear_yields: &shear,
+            member_history: &members,
+            confirmed: &(0..4).map(ElemId).collect(),
+        };
+        let check = |evidence: &RcJointDsHistory<'_>| {
+            rc_joint_ds_checks(&model, [1.0, 0.0, 0.0], 1.1, evidence)
+                .remove(0)
+                .1
+        };
+        assert_eq!(check(&history).unwrap().beam_yield_steps, [2, 1]);
+        history.step = 3;
+        assert!(check(&history).unwrap_err().contains("せん断降伏"));
+        history.shear_yields = &[];
+        history.member_history = &members[..1];
+        assert!(check(&history).unwrap_err().contains("曲げ履歴"));
+        let incomplete = (0..3).map(ElemId).collect();
+        history.confirmed = &incomplete;
+        assert!(check(&history).unwrap_err().contains("確定応答"));
+    }
+
+    #[test]
+    fn through_diameter_equality_is_allowed_only_for_columns() {
+        let mut model = cross();
+        let Some(SectionShape::RcBeamRect { d, .. }) = &mut model.sections[1].shape else {
+            unreachable!()
+        };
+        *d = 600.0;
+        // SD345・D22、相手せい600 mmで D/d が下限に一致する Fc。
+        model.materials[0].fc = Some(725.0 / 36.0);
+        let failures = check(&model, 1.0, 1.1).unwrap().diameter_failures;
+        assert_eq!(failures.len(), 2);
+        assert!(failures.iter().all(|reason| reason.starts_with('梁')));
+        model.materials[0].fc = Some(20.0);
+        assert_eq!(check(&model, 1.0, 1.1).unwrap().diameter_failures.len(), 4);
+        model.materials[0].fc = Some(21.0);
+        assert!(check(&model, 1.0, 1.1).unwrap().passed());
+    }
+
+    #[test]
+    fn uses_design_strength_and_scales_the_net_joint_force() {
+        let model = cross();
+        let result = check(&model, 1.0, 1.1).unwrap();
+        assert!(result.passed());
+        assert_eq!(result.beams, [ElemId(2), ElemId(3)]);
+        assert_eq!(result.width_mm, 500.0);
+        assert!((result.strength_n - 1_785_000.0).abs() < 1e-6);
+        assert!((result.column_shear_n - 219_034.534_95).abs() < 1e-6);
+        assert!((result.demand_n - 890_226.276_555).abs() < 1e-6);
+        assert!(result.hoop.contains("D10"));
+        assert!(!check(&model, 1.0, 2.3).unwrap().passed());
+        for alpha in [1.099, f64::NAN, f64::INFINITY] {
+            assert!(check(&model, 1.0, alpha).unwrap_err().contains("1.1"));
+        }
+    }
+
+    #[test]
+    fn unequal_depths_keep_each_moment_arm_and_follow_loading_direction() {
+        let mut model = cross();
+        let mut deeper = model.sections[1].clone();
+        deeper.id = SectionId(2);
+        let Some(SectionShape::RcBeamRect { d, .. }) = &mut deeper.shape else {
+            unreachable!()
+        };
+        *d = 800.0;
+        model.sections.push(deeper);
+        model.elements[3].section = Some(SectionId(2));
+        assert!(check(&model, 1.0, 1.1).unwrap_err().contains("梁上端"));
+        model.elements[3].end_offsets_mm = [[0.0, 0.0, -50.0]; 2];
+        let positive = check(&model, 1.0, 1.1).unwrap();
+        assert!((positive.demand_n - 874_066.787_055).abs() < 1e-6);
+        model.elements[3].nodes.reverse();
+        let negative = check(&model, -1.0, 1.1).unwrap();
+        assert_eq!(negative.beams, [ElemId(3), ElemId(2)]);
+        assert!((negative.demand_n - 868_680.290_555).abs() < 1e-6);
+    }
+
+    #[test]
+    fn bar_limit_failure_is_independent_of_shear_and_missing_information() {
+        let mut model = cross();
+        let Some(SectionShape::RcBeamRect { rebar, .. }) = &mut model.sections[1].shape else {
+            unreachable!()
+        };
+        rebar.main_dia = RebarSize::Standard(StandardRebar::D25);
+        let result = check(&model, 1.0, 1.1).unwrap();
+        assert!(result.demand_n < result.strength_n);
+        assert!(!result.passed());
+        assert_eq!(result.diameter_failures.len(), 2);
+        model.sections[0].rebar_material = None;
+        assert!(check(&model, 1.0, 1.1).unwrap_err().contains("主筋材料"));
+    }
+
+    #[test]
+    fn slab_with_unknown_contribution_or_missing_yield_basis_cannot_pass() {
+        use sepika_core::ids::{FloorPlateAssignmentRegionId, SlabId};
+        use sepika_core::model::{
+            FloorPlateAssignmentRegion, PlateAssignment, SupportBoundary, SupportMemberId,
+        };
+        let mut model = cross();
+        assert!(evaluate(&model, 1.0, 1.1, &[], 0.0)
+            .unwrap_err()
+            .contains("曲げ降伏"));
+        model
+            .floor_assignment_regions
+            .regions
+            .push(FloorPlateAssignmentRegion {
+                id: FloorPlateAssignmentRegionId(0),
+                assignment: PlateAssignment::Unset,
+                boundary: vec![SupportBoundary {
+                    support: SupportMemberId::Primary(ElemId(3)),
+                    span: [0.0, 0.5],
+                }],
+            });
+        for assignment in [PlateAssignment::Unset, PlateAssignment::Plate(SlabId(0))] {
+            model.floor_assignment_regions.regions[0].assignment = assignment;
+            assert!(check(&model, 1.0, 1.1).unwrap_err().contains("スラブ筋"));
+        }
+        model.floor_assignment_regions.regions[0].assignment = PlateAssignment::NoPlate;
+        assert!(check(&model, 1.0, 1.1).unwrap().passed());
+    }
+}
+
 fn attach_base_column(model: &mut Model, head: NodeId) {
     let mut node = model.nodes[1].clone();
     node.id = NodeId(model.nodes.len() as u32);

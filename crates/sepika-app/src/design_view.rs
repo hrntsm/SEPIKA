@@ -1103,6 +1103,8 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         });
     }
 
+    app.holding_rc_joint_ds_ui(ui);
+
     floor_design_section(ui, app);
 }
 
