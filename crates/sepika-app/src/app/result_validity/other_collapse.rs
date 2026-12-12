@@ -150,8 +150,8 @@ impl HoldingEvaluationInput {
     }
 }
 
+#[cfg(any(feature = "gui", test))]
 impl App {
-    #[cfg(any(feature = "gui", test))]
     pub(in crate::app) fn set_other_collapse(
         &mut self,
         index: usize,
