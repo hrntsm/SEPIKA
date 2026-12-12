@@ -375,8 +375,7 @@ pub enum RcColumnForceIssue {
     GirderFaceUnconfirmed,
 }
 
-/// ヒンジ詳細図用の部材応答履歴（1 部材分）。結果サイズを抑えるため、ヒンジまたは
-/// せん断降伏が記録された部材についてのみ [`PushoverResult::member_history`] に保持する。
+/// RC矩形大梁の実柱面照合とヒンジ詳細図に用いる1部材分の履歴。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MemberHistory {
     pub elem: ElemId,
@@ -384,12 +383,46 @@ pub struct MemberHistory {
     pub records: Vec<MemberStepState>,
 }
 
-/// 1 確定ステップの部材端応答（ヒンジ詳細図の応答経路の 1 点。格納量を抑えるため
-/// f32）。曲げは危険断面＝剛域フェイス位置の局所成分、回転は弦（変形後の材端を
-/// 結ぶ直線）からの材端回転で、M-θ 曲線・N-M 相関図の応答経路の描画に用いる。
-/// 各成分は有限値で、f32 変換後に非有限となる応答は解析エラーとする。
-#[derive(Clone, Copy, Debug, Default, serde::Serialize, serde::Deserialize)]
+/// RC矩形大梁の実柱面における同一確定ステップの断面力と材料応答。
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RcBeamFaceState {
+    /// 初期荷重がある場合はその確定を0とする。
+    pub step: u32,
+    /// 実材軸のi端からの距離 [mm]。
+    pub position_mm: f64,
+    /// 軸力 [N]（引張正）。
+    pub n: f64,
+    /// 局所y軸まわりの曲げ [N·mm]（局所z正側引張が正）。
+    pub my: f64,
+    /// 局所z軸まわりの曲げ [N·mm]（局所y正側引張が負）。
+    pub mz: f64,
+    pub state: sepika_element::behavior::RcBeamEndState,
+}
+
+/// 実柱面で確定履歴を追えなくなった理由。以降のステップでも同じ理由を保持する。
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, thiserror::Error,
+)]
+pub enum RcBeamFaceIssue {
+    #[error("実柱面の断面応答を取得できません")]
+    Unavailable,
+    #[error("実柱面の位置を特定できません")]
+    Position,
+    #[error("実柱面の荷重込み断面力を一意に確認できません")]
+    Forces,
+    #[error("実柱面の軸力と二軸曲げに対する断面の釣合いを確認できません")]
+    Equilibrium,
+}
+
+/// 1確定ステップの部材端応答。実柱面の照合用断面力と剛域端の描画用局所曲げを区別する。
+/// 描画用成分はf32変換後に非有限となる場合、解析エラーとする。
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MemberStepState {
+    /// RC矩形大梁の実柱面の断面応答（i・j順）。
+    pub rc_beam_faces: [Result<RcBeamFaceState, RcBeamFaceIssue>; 2],
+    /// RC矩形梁の可撓端の断面応答（i・j順）。
+    #[serde(default)]
+    pub rc_beam_ends: [sepika_element::behavior::RcBeamEndState; 2],
     /// 軸力 `[N]`（圧縮正、引張は負値）。
     pub n: f32,
     /// i 端の局所曲げモーメント My（弱軸まわり）[N·mm]。
@@ -414,6 +447,26 @@ pub struct MemberStepState {
     /// j 端の材端集中ばねのばね変形（局所 z まわり）`[rad]`。
     /// 端ばねを持たない要素は 0。
     pub spring_rz_j: f32,
+}
+
+impl Default for MemberStepState {
+    fn default() -> Self {
+        Self {
+            rc_beam_faces: [Err(RcBeamFaceIssue::Unavailable); 2],
+            rc_beam_ends: Default::default(),
+            n: 0.0,
+            my_i: 0.0,
+            mz_i: 0.0,
+            my_j: 0.0,
+            mz_j: 0.0,
+            ry_i: 0.0,
+            rz_i: 0.0,
+            ry_j: 0.0,
+            rz_j: 0.0,
+            spring_rz_i: 0.0,
+            spring_rz_j: 0.0,
+        }
+    }
 }
 
 /// プッシュオーバー解析結果
@@ -458,7 +511,7 @@ pub struct PushoverResult {
     pub qu: f64,
     /// 最終確定ステップの部材別応答。同じ確定履歴がある場合はその記録と同一。
     pub member_response: Vec<PushoverMemberResponse>,
-    /// ヒンジ詳細図用の部材応答履歴（ヒンジ・せん断降伏が記録された部材のみ）。
+    /// RC矩形大梁、ヒンジまたはせん断降伏が記録された部材の応答履歴。
     #[serde(default)]
     pub member_history: Vec<MemberHistory>,
     /// 終局時のファイバー断面状態（ヒンジ・せん断降伏が記録されたファイバー要素のみ）。

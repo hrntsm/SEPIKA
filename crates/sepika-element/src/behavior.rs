@@ -167,6 +167,19 @@ pub enum MassOption {
     Consistent,
 }
 
+/// RC矩形梁の可撓端または実柱面の断面応答。上下は部材局所yの正側・負側。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RcBeamEndState {
+    #[default]
+    Unavailable,
+    /// 圧縮縁はピーク前で、片側全数の引張降伏には未到達。
+    BeforeYield,
+    TopYield,
+    BottomYield,
+    /// 同一ステップでの主筋降伏を含む。
+    CompressionLimit,
+}
+
 /// ヒンジ詳細表示用: 1 ガウス点断面のファイバー状態スナップショット。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FiberSectionState {
@@ -537,6 +550,15 @@ pub trait ElementBehavior: Send + Sync {
     fn fiber_section_states(&self) -> Option<Vec<FiberSectionState>> {
         None
     }
+    /// RC矩形梁の断面幅・せい [mm] に対応する i・j 端の現在の応答。断面を持たない要素は取得不能。
+    fn rc_beam_end_states(&self, _width_mm: f64, _depth_mm: f64) -> [RcBeamEndState; 2] {
+        [RcBeamEndState::Unavailable; 2]
+    }
+    /// 初期載荷前のRC矩形梁から実柱面の検定用断面を生成する（0: i端、1: j端）。
+    /// 載荷済み、または対応するファイバー断面がない場合は `None`。
+    fn rc_beam_face_section(&self, _end: usize) -> Option<crate::frame::fiber::RcBeamFaceSection> {
+        None
+    }
     /// 材端集中ばねの確定した端ばね変形 `[rad]`（[i端, j端]、局所 z まわり）。
     /// 端ばねを持たない要素は `None`。
     fn end_spring_rotations(&self) -> Option<[f64; 2]> {
@@ -791,6 +813,16 @@ macro_rules! forward_element_behavior {
                     #[allow(unused_imports)]
                     use $crate::behavior::ElementBehavior as _;
                     self.$inner.fiber_section_states()
+                }
+                fn rc_beam_end_states(&self, width_mm: f64, depth_mm: f64) -> [$crate::behavior::RcBeamEndState; 2] {
+                    #[allow(unused_imports)]
+                    use $crate::behavior::ElementBehavior as _;
+                    self.$inner.rc_beam_end_states(width_mm, depth_mm)
+                }
+                fn rc_beam_face_section(&self, end: usize) -> Option<$crate::frame::fiber::RcBeamFaceSection> {
+                    #[allow(unused_imports)]
+                    use $crate::behavior::ElementBehavior as _;
+                    self.$inner.rc_beam_face_section(end)
                 }
             );
             $crate::forward_element_behavior!(@opt $m_end_spring_rotations

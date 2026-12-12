@@ -261,6 +261,7 @@ pub fn pushover_analysis_recording_signed(
     let (f0, gravity_member_loads) =
         prepare_nonlinear_loads(model, dofmap, &behaviors, gravity_case)
             .map_err(PushoverError::Analysis)?;
+    let beam_faces = super::rc_beam_faces::BeamFaces::unloaded(model, &behaviors);
     let empty_loads = vec![Vec::new(); behaviors.len()];
     apply_du_trial_with_member_loads(
         model,
@@ -308,6 +309,7 @@ pub fn pushover_analysis_recording_signed(
         physical_loads,
     );
     recorder.run.sign = sign;
+    recorder.beam_faces = beam_faces;
     recorder.zero_axial_shear_beams = zero_axial_shear_beams;
     let mut total_disp = vec![0.0; n_active];
     let n_steps = max_steps.clamp(1, 100);
@@ -594,13 +596,15 @@ pub fn pushover_analysis_recording_signed(
         .elements
         .iter()
         .enumerate()
-        .filter(|(_, e)| detail_elems.contains(&e.id))
+        .filter(|(_, e)| {
+            detail_elems.contains(&e.id) || super::rc_beam_shear::beam_section(model, e).is_some()
+        })
         .map(|(i, e)| MemberHistory {
             elem: e.id,
             records: recorded
                 .member_history_steps
                 .iter()
-                .filter_map(|s| s.get(i).copied())
+                .map(|s| s.get(i).copied().unwrap_or_default())
                 .collect(),
         })
         .collect();

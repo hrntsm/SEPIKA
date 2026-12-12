@@ -159,6 +159,12 @@ pub(crate) fn record_member_step(
             };
 
             Ok(MemberStepState {
+                rc_beam_ends: match model.element_section(elem).and_then(|s| s.shape.as_ref()) {
+                    Some(SectionShape::RcBeamRect { b: width, d, .. }) => {
+                        b.rc_beam_end_states(*width, *d)
+                    }
+                    _ => Default::default(),
+                },
                 n: record(n, "n")?,
                 my_i: record(my_i, "my_i")?,
                 mz_i: record(mz_i, "mz_i")?,
@@ -170,6 +176,7 @@ pub(crate) fn record_member_step(
                 rz_j: record(rz_j, "rz_j")?,
                 spring_rz_i: record(end_spring.map_or(0.0, |g| g[0]), "spring_rz_i")?,
                 spring_rz_j: record(end_spring.map_or(0.0, |g| g[1]), "spring_rz_j")?,
+                ..Default::default()
             })
         })
         .collect()

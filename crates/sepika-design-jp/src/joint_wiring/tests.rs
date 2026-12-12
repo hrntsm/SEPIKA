@@ -1264,6 +1264,7 @@ fn joint_design_model() -> Model {
 mod ds_joint {
     use super::*;
     use sepika_core::section_shape::{RebarSize, StandardRebar};
+    use sepika_element::behavior::RcBeamEndState;
 
     fn cross() -> Model {
         let mut model = joint_design_model();
@@ -1282,7 +1283,7 @@ mod ds_joint {
     }
 
     use sepika_solver::nonlinear::pushover::{
-        HingeEvent, HingeLevel, MemberHistory, MemberStepState,
+        HingeEvent, HingeLevel, MemberHistory, MemberStepState, RcBeamFaceIssue, RcBeamFaceState,
     };
     fn hinge(elem: u32, pos: f64, step: u32) -> HingeEvent {
         HingeEvent {
@@ -1310,29 +1311,48 @@ mod ds_joint {
                     2,
                 ),
             ],
-            -600e6 * sign as f32,
+            -600e6 * sign,
         )
+    }
+    fn face_step(step: u32, mz: f64) -> MemberStepState {
+        let mut state = MemberStepState {
+            mz_i: mz as f32,
+            mz_j: mz as f32,
+            ..Default::default()
+        };
+        for (end, (position_mm, moment)) in [(300.0, -mz), (5700.0, mz)].into_iter().enumerate() {
+            state.rc_beam_faces[end] = Ok(RcBeamFaceState {
+                step,
+                position_mm,
+                n: 0.0,
+                my: 0.0,
+                mz: moment,
+                state: if moment < 0.0 {
+                    RcBeamEndState::TopYield
+                } else if moment > 0.0 {
+                    RcBeamEndState::BottomYield
+                } else {
+                    RcBeamEndState::BeforeYield
+                },
+            });
+        }
+        state
     }
     fn evaluate(
         model: &Model,
         sign: f64,
         alpha: f64,
         hinges: &[HingeEvent],
-        mz: f32,
+        mz: f64,
     ) -> Result<RcJointDsCheck, String> {
         let history = [2, 3].map(|id| {
             let reversed = id == 3 && model.elements[id].nodes[1] == NodeId(0);
             let force = if reversed { -mz } else { mz };
             MemberHistory {
                 elem: ElemId(id as u32),
-                records: vec![
-                    MemberStepState {
-                        mz_i: force,
-                        mz_j: force,
-                        ..Default::default()
-                    };
-                    4
-                ],
+                records: (0..4)
+                    .map(|step| face_step(step, if step == 0 { 0.0 } else { force }))
+                    .collect(),
             }
         });
         let evidence = RcJointDsHistory {
@@ -1366,10 +1386,10 @@ mod ds_joint {
         for other in [hinge(3, 1.0, 1), hinge(3, 0.0, 4)] {
             assert!(check(&[a.clone(), other]).unwrap_err().contains("曲げ降伏"));
         }
-        for mz in [0.0, 600e6, -100e6] {
+        for (mz, reason) in [(0.0, "強軸"), (600e6, "反対側"), (-100e6, "強軸")] {
             assert!(evaluate(&model, 1.0, 1.1, &[a.clone(), b.clone()], mz)
                 .unwrap_err()
-                .contains("強軸"));
+                .contains(reason));
         }
     }
 
@@ -1380,15 +1400,16 @@ mod ds_joint {
         let mut members = [2, 3].map(|id| MemberHistory {
             elem: ElemId(id),
             records: vec![
-                MemberStepState {
-                    mz_i: -400e6,
-                    mz_j: -400e6,
-                    ..Default::default()
-                };
-                4
+                face_step(0, 0.0),
+                face_step(1, -400e6),
+                face_step(2, -400e6),
+                face_step(3, -400e6),
             ],
         });
-        members[0].records[1].mz_j = -270e6;
+        let early = &mut members[0].records[1];
+        early.rc_beam_ends[1] = RcBeamEndState::TopYield;
+        early.rc_beam_faces[1].as_mut().unwrap().mz = -270e6;
+        early.rc_beam_faces[1].as_mut().unwrap().state = RcBeamEndState::BeforeYield;
         let hinges = [
             hinge(2, 1.0, 2),
             hinge(3, 0.0, 1),
@@ -1413,6 +1434,50 @@ mod ds_joint {
                 .1
         };
         assert_eq!(check(&history).unwrap().beam_yield_steps, [2, 1]);
+        for (my, mz) in [(500e6, -400e6), (0.0, 400e6)] {
+            let mut changed = members.clone();
+            changed[0].records[1].my_j = my;
+            changed[0].records[1].mz_j = mz;
+            assert!(check(&RcJointDsHistory {
+                member_history: &changed,
+                ..history
+            })
+            .unwrap_err()
+            .contains("可撓端"));
+        }
+        for (step, state, reason) in [
+            (0, RcBeamEndState::Unavailable, "断面応答"),
+            (0, RcBeamEndState::CompressionLimit, "圧縮縁"),
+            (2, RcBeamEndState::CompressionLimit, "圧縮縁"),
+            (1, RcBeamEndState::BottomYield, "反対側"),
+            (2, RcBeamEndState::BeforeYield, "全主筋"),
+        ] {
+            let mut changed = members.clone();
+            changed[0].records[step].rc_beam_faces[1]
+                .as_mut()
+                .unwrap()
+                .state = state;
+            let altered = RcJointDsHistory {
+                member_history: &changed,
+                ..history
+            };
+            assert!(check(&altered).unwrap_err().contains(reason));
+        }
+        let mut changed = members.clone();
+        changed[0].records[1].rc_beam_faces[1] = Err(RcBeamFaceIssue::Equilibrium);
+        assert!(check(&RcJointDsHistory {
+            member_history: &changed,
+            ..history
+        })
+        .unwrap_err()
+        .contains("釣合い"));
+        changed[0].records.remove(1);
+        assert!(check(&RcJointDsHistory {
+            member_history: &changed,
+            ..history
+        })
+        .unwrap_err()
+        .contains("順序"));
         history.step = 3;
         assert!(check(&history).unwrap_err().contains("せん断降伏"));
         history.shear_yields = &[];
@@ -1421,6 +1486,81 @@ mod ds_joint {
         let incomplete = (0..3).map(ElemId).collect();
         history.confirmed = &incomplete;
         assert!(check(&history).unwrap_err().contains("確定応答"));
+    }
+
+    #[test]
+    fn face_yield_requires_the_requested_position_and_current_step_on_each_end() {
+        let mut beam = MemberHistory {
+            elem: ElemId(2),
+            records: vec![
+                face_step(0, 0.0),
+                face_step(1, -400e6),
+                face_step(2, -400e6),
+            ],
+        };
+        beam.records[1].rc_beam_faces[0].as_mut().unwrap().state = RcBeamEndState::BeforeYield;
+        beam.records[2].rc_beam_faces[1].as_mut().unwrap().state = RcBeamEndState::BeforeYield;
+        let ends = |step| {
+            [
+                rc_beam_face_yield(&beam, 0, 300.0, false, step, 250e6).unwrap(),
+                rc_beam_face_yield(&beam, 1, 5700.0, true, step, 350e6).unwrap(),
+            ]
+        };
+        assert_eq!(ends(1), [false, true]);
+        assert_eq!(ends(2), [true, false]);
+        assert!(rc_beam_face_yield(&beam, 0, 150.0, false, 2, 250e6)
+            .unwrap_err()
+            .contains("位置"));
+        beam.records[0].rc_beam_faces[0].as_mut().unwrap().n = f64::NAN;
+        assert!(rc_beam_face_yield(&beam, 0, 300.0, false, 2, 250e6)
+            .unwrap_err()
+            .contains("軸力"));
+        beam.records[1].rc_beam_faces[1].as_mut().unwrap().my = 400e6;
+        assert!(rc_beam_face_yield(&beam, 1, 5700.0, true, 2, 350e6)
+            .unwrap_err()
+            .contains("強軸"));
+    }
+
+    #[test]
+    fn beam_tension_ratio_must_be_below_two_percent() {
+        // 4-D22は1548.4 mm²・有効せい196 mm、3-D29は1927.2 mm²・有効せい292 mm。
+        for (width, depth, bars, size) in [
+            (395.0, 257.0, 4, StandardRebar::D22),
+            (330.0, 356.5, 3, StandardRebar::D29),
+        ] {
+            let mut model = cross();
+            let Some(SectionShape::RcBeamRect { b, d, rebar }) = &mut model.sections[1].shape
+            else {
+                unreachable!()
+            };
+            *b = width;
+            *d = depth;
+            rebar.top = vec![bars];
+            rebar.main_dia = RebarSize::Standard(size);
+            rebar.cover = 40.0;
+            let reason = check(&model, 1.0, 1.1).unwrap_err();
+            assert!(reason.contains("2%"), "{reason}");
+            assert!(rc_beam_face_capacity(&model, &model.elements[2], true)
+                .unwrap_err()
+                .contains("2%"));
+        }
+    }
+
+    #[test]
+    fn face_capacity_uses_the_requested_local_side_and_validated_materials() {
+        let mut model = cross();
+        let capacity = |model: &Model, top| rc_beam_face_capacity(model, &model.elements[2], top);
+        assert!((capacity(&model, true).unwrap() - 337_938_996.78).abs() < 1e-6);
+        assert!((capacity(&model, false).unwrap() - 253_454_247.585).abs() < 1e-6);
+        model.materials[0].fc = Some(61.0);
+        assert!(capacity(&model, true)
+            .unwrap_err()
+            .contains("普通コンクリート"));
+        model.materials[0].fc = Some(24.0);
+        model.materials[1].strength_factor = Some(1.2);
+        assert!(capacity(&model, true).is_err());
+        model.sections[1].rebar_material = None;
+        assert!(capacity(&model, true).unwrap_err().contains("主筋材料"));
     }
 
     #[test]

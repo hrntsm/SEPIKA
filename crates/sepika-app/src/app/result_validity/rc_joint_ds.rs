@@ -143,7 +143,7 @@ fn joint_result(check: &sepika_design_jp::joint_wiring::RcJointDsCheck) -> Strin
     };
     format!(
         "{status} 梁降伏型十字形・全主筋を通し筋と仮定。\
-         上端引張 梁 ID {}（降伏 step {top_step}）、下端引張 梁 ID {}（降伏 step {bottom_step}）。\
+         上端引張 梁 ID {}（実柱面で降伏 step {top_step}）、下端引張 梁 ID {}（実柱面で降伏 step {bottom_step}）。\
          T={t:.3} kN、T′={u:.3} kN、Qcu={:.3} kN、設計用せん断力={:.3} kN、\
          bj={:.1} mm、せん断耐力={:.3} kN、せん断検定比={:.4}。{}。{bars}",
         top.0,
