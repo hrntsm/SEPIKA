@@ -5,6 +5,10 @@ use sepika_core::section_shape::SectionShape;
 use sepika_design_jp::wall_check::{WallCheckKind, WallCheckSummary, WallSkipKind};
 
 fn fixture() -> App {
+    wall_pair(false)
+}
+
+fn wall_pair(continuous: bool) -> App {
     let mut app = App::default();
     let model = &mut app.core.model;
     *model = sepika_app::sample::portal_frame();
@@ -91,9 +95,18 @@ fn fixture() -> App {
     }
     let column_axis = model.elements[0].local_axis;
     let girder_axis = model.elements[2].local_axis;
-    for (index, section) in [2, 3].into_iter().enumerate() {
+    for (index, section) in [2, if continuous { 2 } else { 3 }].into_iter().enumerate() {
         let boundary = if index == 0 {
             [NodeId(0), NodeId(1), NodeId(3), NodeId(2)]
+        } else if continuous {
+            let first = model.nodes.len() as u32;
+            for source in [1, 3] {
+                let mut node = model.nodes[source].clone();
+                node.id = NodeId(model.nodes.len() as u32);
+                node.coord[0] += 6000.0;
+                model.nodes.push(node);
+            }
+            [NodeId(1), NodeId(first), NodeId(first + 1), NodeId(3)]
         } else {
             let first = model.nodes.len() as u32;
             for (offset, coord) in [
@@ -211,6 +224,34 @@ fn fixture() -> App {
         .flatten()
         .all(|value| *value == 0.0));
     app
+}
+
+#[test]
+fn continuous_wall_reports_one_ratio_and_both_span_forces_in_csv() {
+    let mut app = wall_pair(true);
+    app.core.model.load_cases[1].nodal[0] =
+        sepika_core::model::NodalLoad::manual(NodeId(3), [100_000.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+    app.run_combination(0);
+    assert!(
+        app.core.scoped.last_error.is_none(),
+        "{:?}",
+        app.core.scoped.last_error
+    );
+    let checks = &app.core.scoped.results.as_ref().unwrap().wall_checks;
+    let results: Vec<_> = checks
+        .iter()
+        .filter(|row| row.kind == WallCheckKind::AllowableShear)
+        .map(|row| match &row.outcome {
+            sepika_design_jp::CheckOutcome::Checked(result) => result,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(results.len(), 2);
+    assert!(results[0].ratio() > 0.0);
+    assert_eq!(results[0].ratio(), results[1].ratio());
+    assert_eq!(results[0].detail.matches(" Q=").count(), 2);
+    let csv = sepika_app::summary::build_report_csv(&app);
+    assert_eq!(csv.matches("連続2スパン全体の一体検定").count(), 2, "{csv}");
 }
 
 #[test]

@@ -1,6 +1,6 @@
 # RC耐震壁の許容せん断には壁の全せいを用いる
 
-Status: accepted
+Status: partially superseded by ADR-0233（両端曲げ降伏方式の追加を保留）
 
 Related: [ADR 0203](0203-rc-wall-opening-elastic-section.md)
 

@@ -2,10 +2,13 @@ use super::{wall_rebar_strength, ForcesAt, WallCheckContext};
 use crate::rc::wall::{rc_wall_shear_check, RcWallInput, WallSideColumn};
 use crate::{CheckOutcome, LoadTerm};
 use sepika_core::geom::vec3::{dot, local_frame_axes, sub, unit};
+use sepika_core::ids::ElemId;
 use sepika_core::model::{
     ElementData, Model, SupportMemberId, WallElementGeometry, WallSideColumnBinding,
 };
 use sepika_core::section_shape::SectionShape;
+
+mod continuous;
 
 pub(super) fn check(
     context: &WallCheckContext<'_>,
@@ -13,7 +16,16 @@ pub(super) fn check(
     geometry: &WallElementGeometry,
     bindings: &[&WallSideColumnBinding],
     forces: ForcesAt<'_>,
+    batch: &[(ElemId, ForcesAt<'_>)],
 ) -> CheckOutcome {
+    let index = context.side_columns.get().expect("解決済みの側柱接続");
+    if bindings.iter().any(|b| {
+        index
+            .replacement_bindings(b.column)
+            .is_ok_and(|s| s.len() > 1)
+    }) {
+        return continuous::check(context, wall.id, batch);
+    }
     match evaluate(context, wall, geometry, bindings, forces) {
         Ok(outcome @ CheckOutcome::Checked(_)) => outcome,
         Ok(CheckOutcome::Skipped { reason }) | Err(reason) => CheckOutcome::Skipped {
@@ -22,40 +34,45 @@ pub(super) fn check(
     }
 }
 
-fn evaluate(
+struct Span {
+    input: RcWallInput,
+    total: [f64; 2],
+    gravity_forces: Option<[f64; 2]>,
+    geometry_issue: Option<String>,
+    q2_issue: Option<String>,
+    ratio_confirmed: bool,
+    opening_detail: Option<String>,
+}
+
+fn prepare(
     context: &WallCheckContext<'_>,
     wall: &ElementData,
     g: &WallElementGeometry,
     bindings: &[&WallSideColumnBinding],
     forces: ForcesAt<'_>,
-) -> Result<CheckOutcome, String> {
+    continuous: bool,
+) -> Result<Span, String> {
     let gravity = context.safety.transpose().map_err(str::to_string)?;
     let model = context.model;
-    let SectionShape::RcWall {
+    let section = model.element_section(wall).ok_or("RC壁断面が必要です")?;
+    let Some(SectionShape::RcWall {
         thickness,
         pwh_ratio,
         pwv_ratio,
         ..
-    } = model.element_section(wall).unwrap().shape.as_ref().unwrap()
+    }) = section.shape.as_ref()
     else {
         return Err("RC壁断面が必要です".into());
     };
-    let material = model.element_material(wall).unwrap();
-    let fc = material.fc.unwrap();
+    let material = model
+        .element_material(wall)
+        .ok_or("壁のコンクリート材料が不足しています")?;
+    let fc = material
+        .fc
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .ok_or("壁のFcが不足しています")?;
     let long_term = context.term == LoadTerm::Long;
     let wall_axis = g.ex_bottom;
-    let side_index = context.side_columns.get().expect("解決済みの側柱接続");
-    for binding in bindings {
-        if side_index
-            .replacement_bindings(binding.column)
-            .is_ok_and(|sides| sides.len() > 1)
-        {
-            return Err(format!(
-                "側柱 ID {} を複数の耐震壁が共有し、許容せん断力の分担を確定できません",
-                binding.column.0
-            ));
-        }
-    }
     let side_elements: Vec<_> = bindings
         .iter()
         .map(|binding| {
@@ -139,6 +156,35 @@ fn evaluate(
     let opening = sepika_core::model::rc_wall_opening_assessment(wall, model)
         .map_err(|reason| reason.to_string())?;
     let trapezoid = (g.lw_top - g.lw_bottom).abs() > 1e-8 * g.lw_bottom.max(g.lw_top);
+    if continuous {
+        if opening.is_some() || trapezoid {
+            return Err("開口または台形を含む連続耐震壁は未対応です".into());
+        }
+        if let Some(reason) = &geometry_issue {
+            return Err(format!("連続耐震壁の柱寸法が不足しています（{reason}）"));
+        }
+        if section
+            .thickness
+            .is_some_and(|t| !t.is_finite() || t <= 0.0)
+        {
+            return Err("壁厚が不正です".into());
+        }
+        let bottom = frame_girder_element(model, g.bottom)?;
+        let top = frame_girder_element(model, g.top)?;
+        for member in [bottom, top]
+            .into_iter()
+            .chain(side_elements.iter().copied())
+        {
+            if member.end_cond != [sepika_core::model::EndCondition::Fixed; 2]
+                || member.end_offsets_mm != [[0.0; 3]; 2]
+            {
+                return Err(format!(
+                    "部材 ID {} の端部条件または偏心により枠梁と柱の一体接続を確認できません",
+                    member.id.0
+                ));
+            }
+        }
+    }
     let top_a = model.node(g.top[0]).unwrap().coord;
     let top_b = model.node(g.top[1]).unwrap().coord;
     let Some(top_axis) = unit(sub(top_b, top_a)) else {
@@ -184,44 +230,111 @@ fn evaluate(
             end_shears(&response.1.at, axes, wall_axis, true)
         })
         .transpose()?;
-    let mut results = Vec::new();
-    for (end, center_depth) in [g.lw_bottom, g.lw_top].into_iter().enumerate() {
-        let l = center_depth + column_outer;
-        let l_clear = center_depth - column_inner;
-        if l_clear <= 0.0 && geometry_issue.is_none() {
-            return Err("側柱の範囲が重なり、壁板内法長さが正となりません".into());
-        }
-        let ql = gravity_forces.map(|values| values[end]);
-        let q = ql.zip(gravity).map_or(total[end], |(ql, source)| {
-            ql + source.factor * (total[end] - ql)
-        });
-        let inp = RcWallInput {
+    if g.lw_bottom.min(g.lw_top) <= column_inner && geometry_issue.is_none() {
+        return Err("側柱の範囲が重なり、壁板内法長さが正となりません".into());
+    }
+    Ok(Span {
+        input: RcWallInput {
             t: *thickness,
-            l: geometry_issue.as_ref().map_or(l, |_| center_depth),
+            l: g.lw_bottom
+                + if geometry_issue.is_some() {
+                    0.0
+                } else {
+                    column_outer
+                },
             l_clear: if geometry_issue.is_some() {
                 0.0
             } else {
-                l_clear
+                g.lw_bottom - column_inner
             },
             fc,
             concrete_class: material.concrete_class,
             ps,
             w_ft,
-            side_columns: side_columns.clone(),
+            side_columns,
             opening_reduction,
-            q_design: q,
+            q_design: 0.0,
             long_term,
+        },
+        total,
+        gravity_forces,
+        geometry_issue,
+        q2_issue,
+        ratio_confirmed,
+        opening_detail: opening.map(|a| a.description()),
+    })
+}
+
+fn evaluate(
+    context: &WallCheckContext<'_>,
+    wall: &ElementData,
+    g: &WallElementGeometry,
+    bindings: &[&WallSideColumnBinding],
+    forces: ForcesAt<'_>,
+) -> Result<CheckOutcome, String> {
+    let span = prepare(context, wall, g, bindings, forces, false)?;
+    finish(context, g, span, &[])
+}
+
+struct Panel {
+    id: ElemId,
+    geometry: WallElementGeometry,
+    span: Span,
+}
+
+fn finish(
+    context: &WallCheckContext<'_>,
+    g: &WallElementGeometry,
+    span: Span,
+    panels: &[Panel],
+) -> Result<CheckOutcome, String> {
+    let Span {
+        input,
+        total,
+        gravity_forces,
+        geometry_issue,
+        q2_issue,
+        ratio_confirmed,
+        opening_detail,
+    } = span;
+    let gravity = context.safety.transpose().map_err(str::to_string)?;
+    let mut results = Vec::new();
+    for (end, center_depth) in [g.lw_bottom, g.lw_top].into_iter().enumerate() {
+        let mut inp = input.clone();
+        if panels.is_empty() {
+            inp.l += center_depth - g.lw_bottom;
+            if geometry_issue.is_none() {
+                inp.l_clear += center_depth - g.lw_bottom;
+            }
+        }
+        let ql = gravity_forces.map(|values| values[end]);
+        inp.q_design = ql.zip(gravity).map_or(total[end], |(ql, source)| {
+            ql + source.factor * (total[end] - ql)
+        });
+        let mut result = if panels.is_empty() {
+            rc_wall_shear_check(&inp, gravity.is_some(), q2_issue.as_deref())
+        } else {
+            crate::rc::wall::check_with_panels(
+                &inp,
+                gravity.is_some(),
+                q2_issue.as_deref(),
+                panels.iter().map(|p| &p.span.input),
+            )
         };
-        let mut result = rc_wall_shear_check(&inp, gravity.is_some(), q2_issue.as_deref());
-        if !long_term
+        if !inp.long_term
             && gravity.is_none()
             && q2_issue.is_some()
             && matches!(&result, CheckOutcome::Checked(_))
         {
             let applicability = if !ratio_confirmed {
                 Err("壁の横筋比・縦筋比の下限 0.0025 を確認できません".into())
+            } else if panels.is_empty() {
+                verify_concrete_only_applicability(context.model, g, inp.t)
             } else {
-                verify_concrete_only_applicability(model, g, *thickness)
+                panels.iter().try_for_each(|p| {
+                    verify_concrete_only_applicability(context.model, &p.geometry, inp.t)
+                        .map_err(|reason| format!("壁 ID {}: {reason}", p.id.0))
+                })
             };
             if let Err(reason) = applicability {
                 result = CheckOutcome::Skipped {
@@ -237,14 +350,33 @@ fn evaluate(
             "{location} (Z={:.1} mm)",
             [g.bottom_center[2], g.top_center[2]][end]
         );
+        if !panels.is_empty() {
+            let parts = panels
+                .iter()
+                .map(|p| {
+                    let q = p.span.total[end];
+                    let mut part = format!("壁 ID {} Q={q:.1} N", p.id.0);
+                    if let Some(ql) = p.span.gravity_forces {
+                        part.push_str(&format!(" (QL={:.1} N, QE={:.1} N)", ql[end], q - ql[end]));
+                    }
+                    part
+                })
+                .collect::<Vec<_>>();
+            detail.push_str(&format!(
+                "、連続{}スパン全体の一体検定（壁 ID {} の面内方向）［{}］",
+                panels.len(),
+                panels[0].id.0,
+                parts.join("、")
+            ));
+        }
         if let Some(reason) = &geometry_issue {
             detail.push_str(&format!(
                 "、柱心間距離 {:.1} mmを全せいへ代用（{reason}）",
                 inp.l
             ));
         }
-        if let Some(assessment) = opening {
-            detail.push_str(&format!("、{}", assessment.description()));
+        if let Some(description) = &opening_detail {
+            detail.push_str(&format!("、{description}"));
         }
         if let Some((ql, source)) = ql.zip(gravity) {
             let qe = total[end] - ql;
@@ -342,6 +474,14 @@ fn frame_girder(
     model: &Model,
     nodes: [sepika_core::ids::NodeId; 2],
 ) -> Result<sepika_core::model::BeamPlacement, String> {
+    let beam = frame_girder_element(model, nodes)?;
+    model.calculation_beam_placement(SupportMemberId::Primary(beam.id))
+}
+
+fn frame_girder_element(
+    model: &Model,
+    nodes: [sepika_core::ids::NodeId; 2],
+) -> Result<&ElementData, String> {
     let mut beams = model.elements.iter().filter(|element| {
         element.kind.is_primary_frame_support()
             && (element.nodes.as_slice() == nodes
@@ -350,11 +490,10 @@ fn frame_girder(
                 section.frame_use == Some(sepika_core::model::FrameSectionUse::Girder)
             })
     });
-    let beam = beams
+    beams
         .next()
         .filter(|_| beams.next().is_none())
-        .ok_or("枠梁の実配置を一意に確認できません")?;
-    model.calculation_beam_placement(SupportMemberId::Primary(beam.id))
+        .ok_or_else(|| "枠梁の実配置を一意に確認できません".into())
 }
 
 fn column_range(

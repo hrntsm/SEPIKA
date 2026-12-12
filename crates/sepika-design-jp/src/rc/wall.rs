@@ -19,6 +19,7 @@ pub struct WallSideColumn {
 }
 
 /// RC 造耐震壁のせん断検定の入力。
+#[derive(Clone)]
 pub struct RcWallInput {
     /// 壁厚 t `[mm]`。
     pub t: f64,
@@ -50,6 +51,16 @@ pub fn rc_wall_shear_check(
     safety: bool,
     q2_issue: Option<&str>,
 ) -> CheckOutcome {
+    check_with_panels(inp, safety, q2_issue, std::iter::once(inp))
+}
+
+/// 全体断面の柱は各1本、各壁板の筋比制限にはその壁板に接する柱を用いる。
+pub(crate) fn check_with_panels<'a>(
+    inp: &RcWallInput,
+    safety: bool,
+    q2_issue: Option<&str>,
+    panels: impl Iterator<Item = &'a RcWallInput>,
+) -> CheckOutcome {
     let fs = crate::rc::concrete_allowable_shear_class(inp.fc, inp.concrete_class, inp.long_term);
     let r = inp.opening_reduction;
     let q1 = r * inp.t * inp.l * fs;
@@ -71,17 +82,31 @@ pub fn rc_wall_shear_check(
         }
         (q1, format!(", Q1に基づく適合（Q2未算定: {reason}）"))
     } else {
-        let (length_factor, ps_cap, confinement) = match inp.side_columns.len() {
-            2 => (1.0, 0.012, 1.5),
-            1 => (0.9, 0.006, 1.0),
-            _ => (0.8, 0.006, 1.0),
-        };
-        let le = length_factor * inp.l_clear;
         let allowable_stress = |ft: f64| if safety { ft } else { ft.min(390.0) };
-        let ps = inp.side_columns.iter().fold(inp.ps.min(ps_cap), |ps, col| {
-            ps.min(col.pw.min(0.012) * col.b / inp.t)
-        });
-        let qw = ps * inp.t * le * allowable_stress(inp.w_ft);
+        let mut panel_details = Vec::new();
+        let mut sum_qw = 0.0;
+        for panel in panels {
+            let (length_factor, ps_cap) = match panel.side_columns.len() {
+                2 => (1.0, 0.012),
+                1 => (0.9, 0.006),
+                _ => (0.8, 0.006),
+            };
+            let le = length_factor * panel.l_clear;
+            let ps = panel
+                .side_columns
+                .iter()
+                .fold(panel.ps.min(ps_cap), |ps, col| {
+                    ps.min(col.pw.min(0.012) * col.b / panel.t)
+                });
+            let qw = ps * panel.t * le * allowable_stress(panel.w_ft);
+            sum_qw += qw;
+            panel_details.push(format!("le={le:.1} mm, ps={ps:.5}, Qw={qw:.1} N"));
+        }
+        let confinement = if inp.side_columns.len() >= 2 {
+            1.5
+        } else {
+            1.0
+        };
         let sum_qc: f64 = inp
             .side_columns
             .iter()
@@ -93,7 +118,7 @@ pub fn rc_wall_shear_check(
                         + 0.5 * allowable_stress(col.w_ft) * (col.pw.min(0.012) - 0.002))
             })
             .sum();
-        let q2 = r * (qw + sum_qc);
+        let q2 = r * (sum_qw + sum_qc);
         if !q2.is_finite() {
             return CheckOutcome::Skipped {
                 reason: "壁筋・側柱負担による許容せん断力 Q2 が有限範囲を超えています".into(),
@@ -101,7 +126,10 @@ pub fn rc_wall_shear_check(
         }
         (
             q1.max(q2),
-            format!(", le={le:.1} mm, ps={ps:.5}, Qw={qw:.1} N, SumQc={sum_qc:.1} N, Q2={q2:.1} N"),
+            format!(
+                ", {}, SumQc={sum_qc:.1} N, Q2={q2:.1} N",
+                panel_details.join(" / ")
+            ),
         )
     };
     let ratio = inp.q_design.abs() / qa;
