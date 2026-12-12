@@ -750,6 +750,7 @@ mod tests {
             member_history: Vec::new(),
             fiber_states: Vec::new(),
             termination: Default::default(),
+            rc_wall_shear: None,
         }
     }
 

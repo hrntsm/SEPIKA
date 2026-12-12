@@ -31,20 +31,29 @@ impl App {
             .enumerate()
             .filter(|(_, input)| input.point.direction == dir)
             .filter(|(_, input)| self.holding_evaluation_is_current(input))
+            .filter(|(_, input)| crate::app::rc_wall_shear_limit_reason(&input.run).is_none())
             .map(|(index, _)| index)
             .collect();
         if indices.is_empty() {
             return;
         }
+        let points: Vec<_> = indices
+            .iter()
+            .map(|&index| {
+                let input = &bundle.holding_evaluations[index];
+                self.earlier_other_collapse_for_run(&input.run)
+                    .ok()
+                    .flatten()
+                    .filter(|_| input.point.purpose == EvaluationPurpose::Ds)
+                    .map_or_else(|| input.point.clone(), |other| other.point.clone())
+            })
+            .collect();
 
         let bundle = self.core.scoped.results.as_mut().unwrap();
         let mut changed = false;
-        for index in indices {
+        for (index, point) in indices.into_iter().zip(points) {
             let input = &mut bundle.holding_evaluations[index];
-            let Ok(record) = input
-                .run
-                .confirmed_response(&input.point, input.point.purpose)
-            else {
+            let Ok(record) = input.run.confirmed_response(&point, input.point.purpose) else {
                 continue;
             };
             let columns: Vec<_> = record
@@ -65,10 +74,10 @@ impl App {
                 "保有耐力比較"
             };
             let sign = super::super::holding_run_sign(&input.run);
-            let point_key = (purpose, &input.point.run_id, input.point.step);
+            let point_key = (purpose, &point.run_id, point.step);
             let label = format!(
                 "RC柱の設計者確認 · {purpose}・{:?} {:?}・step {}",
-                input.point.direction, sign, input.point.step
+                point.direction, sign, point.step
             );
             egui::CollapsingHeader::new(label)
                 .id_salt(point_key)

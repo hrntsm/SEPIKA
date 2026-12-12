@@ -99,6 +99,10 @@ pub enum PushoverTermination {
     /// 終了理由が未記録の場合。
     #[default]
     Unknown,
+    /// RC壁の最初のせん断終局時点を確定した。
+    RcWallShearBreak { load_factor: f64 },
+    /// RC壁のせん断終局時点を確定できず、直前の確定応答で停止した。
+    RcWallShearLimit { load_factor: f64, reason: String },
 }
 
 impl PushoverTermination {
@@ -112,6 +116,7 @@ impl PushoverTermination {
                 | PushoverTermination::ConcreteCompressionLimit { .. }
                 | PushoverTermination::SteelMemberLimit { .. }
                 | PushoverTermination::SteelPlasticNonConvergence { .. }
+                | PushoverTermination::RcWallShearLimit { .. }
         )
     }
 
@@ -150,6 +155,15 @@ impl PushoverTermination {
                 format!("鋼材端の塑性補正が収束せず打切り（最終確定 λ={load_factor:.5}）: {reason}")
             }
             PushoverTermination::Unknown => "終了理由未記録（旧形式の結果）".into(),
+            PushoverTermination::RcWallShearBreak { load_factor } => {
+                format!("RC壁のせん断終局に到達（λ={load_factor:.5}）")
+            }
+            PushoverTermination::RcWallShearLimit {
+                load_factor,
+                reason,
+            } => {
+                format!("RC壁せん断終局の確定前に停止（最終確定 λ={load_factor:.5}）: {reason}")
+            }
         }
     }
 }
@@ -453,6 +467,9 @@ pub struct PushoverResult {
     /// 解析がどのように終了したか（[`PushoverTermination`]）。
     #[serde(default)]
     pub termination: PushoverTermination,
+    /// 確定応力によるRC壁のせん断照査。旧解析結果では未記録。
+    #[serde(default)]
+    pub rc_wall_shear: Option<super::rc_wall_shear::RcWallShearHistory>,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]

@@ -450,6 +450,22 @@ pub trait ElementBehavior: Send + Sync {
         }
     }
 
+    /// 増分解析用の無開口RC壁に、ひび割れ強度 [N] と終局割線剛性比を設定する。
+    fn enable_coupled_rc_wall_shear(&mut self, _crack_n: f64, _beta_s: f64) -> Result<(), String> {
+        Err("RC壁せん断復元力の連成に対応しない要素です".into())
+    }
+
+    /// 壁柱梁心の局所6成分から終局強度 [N] を評価し、同じ trial 状態のせん断復元力と整合させる。
+    fn update_coupled_rc_wall_shear(
+        &mut self,
+        _ctx: &Ctx,
+        _capacity: &mut dyn FnMut([f64; 6]) -> Result<f64, String>,
+    ) -> Result<(), ElementUpdateError> {
+        Err(ElementUpdateError::Other(
+            "RC壁せん断復元力の連成に対応しない要素です".into(),
+        ))
+    }
+
     /// 同一試行状態の線材せん断応答。増分解析で復元力を評価する要素だけが返す。
     fn member_shear_status(&self) -> Option<&MemberShearStatus> {
         None

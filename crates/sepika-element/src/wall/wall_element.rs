@@ -8,9 +8,20 @@ use sepika_core::geom::vec3::{sub, unit};
 use sepika_core::ids::NodeId;
 use sepika_core::model::{ElementData, HysteresisModel, Model};
 use sepika_core::section_shape::{SectionShape, E_STEEL, KAPPA_RC};
+use sepika_material::{HysteresisMaterial, HysteresisRule, UniaxialMaterial};
 use smallvec::SmallVec;
 
+#[path = "coupled_shear.rs"]
+mod coupled_shear;
+
 pub(crate) const NON_SEISMIC_WALL_STIFFNESS_SCALE: f64 = 1e-9;
+
+/// 実応力によるせん断照査に使う無開口RC壁の材料・断面入力。
+pub struct RcWallShearParameters {
+    pub crack_n: f64,
+    pub beta_s: f64,
+    pub capacity: [sepika_core::rc_wall_capacity::RcWallShearInput; 2],
+}
 
 /// 耐震壁（壁エレメントモデル）。
 pub struct WallElement {
@@ -39,10 +50,11 @@ pub struct WallElement {
     /// トライアル塑性せん断すべり γp [mm]。
     trial_slip: f64,
     /// 面内せん断の復元力ばね。`None` は弾完全塑性リターンマッピング。
-    shear_spring: Option<Box<dyn sepika_material::UniaxialMaterial>>,
+    shear_spring: Option<Box<HysteresisMaterial>>,
     /// せん断ばねの変形測度 D = γp + Q/k_s0 に用いる弾性モード剛性
     /// k_s0 = pᵀ·K_elastic·p [N/mm]（ばね骨格の初期剛性と共有）。
     shear_k0: f64,
+    coupled_shear: Option<coupled_shear::CoupledShear>,
     /// 壁柱の軸・曲げの弾塑性評価（ファイバー断面＋塑性増分ヒンジ）。
     /// `Some` のとき軸・曲げの応答（剛性・内力）はこのファイバー壁柱から得る。
     fiber_column: Option<crate::frame::fiber::FiberBeam>,
@@ -490,6 +502,7 @@ impl WallElement {
             trial_slip: 0.0,
             shear_spring: None,
             shear_k0: 0.0,
+            coupled_shear: None,
             fiber_column: None,
             fiber_u12_trial: [0.0; 12],
             fiber_u12_committed: [0.0; 12],
@@ -611,54 +624,66 @@ impl WallElement {
     /// 開口低減は耐力用 r2 = 1−max(r0, l0/lw, h0/h)（剛性用 r1 = 1−1.25·r0 とは別式）。
     /// 圧縮側柱せいが非有限・非正ならエラー。他の入力不足（Fc 未設定など）は `Ok(0)`。
     fn shear_capacity(inp: &WallShearGeometry) -> Result<f64, String> {
-        let &WallShearGeometry {
-            method,
-            fc,
-            t,
-            te,
-            sigma_0,
-            shear_span_ratio,
-            lw,
-            h,
-            pwh_ratio,
-            pwv_ratio,
-            d_wall,
-            dc_compression,
-            col_main_at,
-            sigma_wh,
-            opening,
-        } = inp;
-        let Some(fc) = fc else {
+        let Some(fc) = inp.fc else {
             return Ok(0.0);
         };
-        if fc <= 0.0 || t <= 0.0 || lw <= 0.0 || h <= 0.0 {
+        if fc <= 0.0 || inp.t <= 0.0 || inp.lw <= 0.0 || inp.h <= 0.0 {
             return Ok(0.0);
         }
-        let d_eff = d_wall - dc_compression / 2.0;
-        if d_eff <= 0.0 {
+        let d_eff = inp.d_wall - inp.dc_compression / 2.0;
+        if d_eff <= 0.0 || inp.col_main_at <= 0.0 {
             return Ok(0.0);
         }
-        let at = col_main_at;
-        if at <= 0.0 {
-            return Ok(0.0);
+        sepika_core::rc_wall_capacity::wall_shear_ultimate(&Self::capacity_input(inp, fc))
+    }
+
+    fn capacity_input(
+        input: &WallShearGeometry,
+        fc: f64,
+    ) -> sepika_core::rc_wall_capacity::RcWallShearInput {
+        sepika_core::rc_wall_capacity::RcWallShearInput {
+            method: input.method,
+            fc,
+            te: input.te,
+            t: input.t,
+            d_wall: input.d_wall,
+            dc_compression: input.dc_compression,
+            tension_column_at: input.col_main_at,
+            sigma_wh: input.sigma_wh,
+            pwh_ratio: input.pwh_ratio,
+            pwv_ratio: input.pwv_ratio,
+            sigma_0: input.sigma_0,
+            shear_span_ratio: input.shear_span_ratio,
+            opening: input.opening.map(|geometry| geometry.strength_dimensions()),
         }
-        sepika_core::rc_wall_capacity::wall_shear_ultimate(
-            &sepika_core::rc_wall_capacity::RcWallShearInput {
-                method,
-                fc,
-                te,
-                t,
-                d_wall,
-                dc_compression,
-                tension_column_at: at,
-                sigma_wh,
-                pwh_ratio,
-                pwv_ratio,
-                sigma_0,
-                shear_span_ratio,
-                opening: opening.map(|geometry| geometry.strength_dimensions()),
-            },
-        )
+    }
+
+    /// 無開口RC壁のひび割れ強度 [N]・終局割線剛性比と正負の耐力式入力を得る。
+    pub fn rc_wall_shear_parameters(
+        wall: &ElementData,
+        model: &Model,
+        basis: crate::factory::StrengthBasis,
+        wall_foot_offset_mm: f64,
+    ) -> Result<RcWallShearParameters, String> {
+        use sepika_core::rc_wall_capacity::{wall_shear_beta_s, wall_shear_crack};
+        let inputs = Self::shear_inputs(wall, model, basis)?;
+        let data = &inputs[0];
+        let issue = |reason: &str| wall_input_error(wall, "せん断復元力", reason);
+        if data.opening.is_some() {
+            return Err(issue("無開口壁が必要です"));
+        }
+        if !(0.33..=1.63).contains(&((data.h - wall_foot_offset_mm) / data.lw)) {
+            return Err(issue(
+                "壁脚から上梁心までの高さ/側柱中心間距離が原研究範囲外です",
+            ));
+        }
+        let fc = data.fc.ok_or_else(|| issue("有限正Fcが必要です"))?;
+        Ok(RcWallShearParameters {
+            crack_n: wall_shear_crack(fc, data.t, data.lw).map_err(|reason| issue(&reason))?,
+            beta_s: wall_shear_beta_s(fc, data.sigma_wh, data.pwh_ratio)
+                .map_err(|reason| issue(&reason))?,
+            capacity: inputs.map(|input| Self::capacity_input(&input, fc)),
+        })
     }
 
     /// 耐力用開口低減率 r2（無開口は 1.0）。
@@ -898,7 +923,6 @@ impl WallElement {
     /// 除荷・再載荷則のみ `rule` に従う。
     /// `qu_shear <= 0` や k_s0 が取れない場合は何もしない。
     pub(crate) fn with_shear_hysteresis(mut self, rule: HysteresisModel) -> Self {
-        use sepika_material::{HysteresisMaterial, HysteresisRule};
         if self.qu_shear.iter().any(|q| *q <= 0.0) {
             return self;
         }
@@ -1166,7 +1190,25 @@ impl ElementBehavior for WallElement {
         if k_s <= 0.0 {
             return k;
         }
-        let factor = if self.shear_spring.is_some() && self.shear_k0 > 0.0 {
+        let factor = if self.coupled_shear.is_some() {
+            self.shear_spring
+                .as_ref()
+                .zip(self.inplane_shear_fiber(ctx))
+                .map_or(0.0, |(spring, q)| {
+                    let d = self.trial_slip + q / self.shear_k0;
+                    if d == 0.0 {
+                        return 0.0;
+                    }
+                    let (_, spring_tangent) = spring.probe(d);
+                    let ratio = 1.0 - spring_tangent / self.shear_k0;
+                    let tangent = spring_tangent + k_s * ratio;
+                    if tangent.is_finite() && tangent > 0.0 {
+                        ratio * k_s / tangent
+                    } else {
+                        0.0
+                    }
+                })
+        } else if self.shear_spring.is_some() && self.shear_k0 > 0.0 {
             0.0
         } else {
             let yielded = match self.inplane_shear_fiber(ctx) {
@@ -1222,6 +1264,10 @@ impl ElementBehavior for WallElement {
         let previous = self.snapshot_state();
         for i in 0..24.min(du.data.len()) {
             self.trial_disp[i] += du.data[i];
+        }
+        // 側柱の試行内力が揃ってから、同じ変位で復元力を解く。
+        if self.coupled_shear.is_some() {
+            return Ok(());
         }
         if self.fiber_column.is_some() {
             let mut slip = self.committed_slip;
@@ -1330,7 +1376,7 @@ impl ElementBehavior for WallElement {
             self.fiber_column.as_ref().map(|f| f.snapshot_state()),
             self.fiber_u12_trial,
             self.fiber_u12_committed,
-            self.shear_spring.as_ref().map(|sp| sp.serialize_state()),
+            self.shear_spring.clone(),
         ))
     }
 
@@ -1343,7 +1389,7 @@ impl ElementBehavior for WallElement {
             Option<Box<dyn std::any::Any>>,
             [f64; 12],
             [f64; 12],
-            Option<Vec<u8>>,
+            Option<Box<HysteresisMaterial>>,
         );
         let (committed, trial, cslip, tslip, fsnap, u12t, u12c, spring) =
             crate::behavior::downcast_snapshot::<Snapshot>("WallElement", state);
@@ -1356,10 +1402,7 @@ impl ElementBehavior for WallElement {
         }
         self.fiber_u12_trial = *u12t;
         self.fiber_u12_committed = *u12c;
-        if let (Some(sp), Some(bytes)) = (&mut self.shear_spring, spring.as_ref()) {
-            sp.deserialize_state(bytes)
-                .expect("壁せん断ばねのスナップショット復元");
-        }
+        self.shear_spring = spring.clone();
     }
 
     fn serialize_checkpoint(&self) -> Vec<u8> {
@@ -1482,6 +1525,18 @@ impl ElementBehavior for WallElement {
             *u -= slip * p;
         }
         self.recover_forces(&u_eff)
+    }
+
+    fn enable_coupled_rc_wall_shear(&mut self, crack_n: f64, beta_s: f64) -> Result<(), String> {
+        self.enable_coupled_shear(crack_n, beta_s)
+    }
+
+    fn update_coupled_rc_wall_shear(
+        &mut self,
+        ctx: &Ctx,
+        capacity: &mut dyn FnMut([f64; 6]) -> Result<f64, String>,
+    ) -> Result<(), crate::behavior::ElementUpdateError> {
+        self.update_coupled_shear(ctx, capacity)
     }
 
     fn recover_forces(&self, u_elem: &[f64]) -> Option<crate::frame::beam::MemberForces> {

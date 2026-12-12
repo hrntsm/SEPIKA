@@ -2,6 +2,47 @@
 
 use crate::model::RcWallShearMethod;
 
+const N_PER_MM2_PER_KGF_PER_CM2: f64 = 0.0980665;
+
+/// 無開口壁のせん断ひび割れ強度 [N]。Fc [N/mm²]、実壁厚・柱心距離 [mm]。
+pub fn wall_shear_crack(fc: f64, thickness_mm: f64, wall_length_mm: f64) -> Result<f64, String> {
+    if [fc, thickness_mm, wall_length_mm]
+        .iter()
+        .any(|v| !v.is_finite() || *v <= 0.0)
+    {
+        return Err("Qc用のFc・実壁厚・柱心距離は有限の正値が必要です".into());
+    }
+    if fc > 360.0 * N_PER_MM2_PER_KGF_PER_CM2 {
+        return Err("Qcの算定はFcが360 kgf/cm²（約35.3 N/mm²）以下の範囲です".into());
+    }
+    let tau_cr = (fc / 20.0).min(1.5 * (5.0 * N_PER_MM2_PER_KGF_PER_CM2 + fc / 100.0));
+    let crack_n = tau_cr * thickness_mm * wall_length_mm;
+    if !crack_n.is_finite() || crack_n <= 0.0 {
+        return Err("Qc用壁板面積・ひび割れ耐力を有限の正値として算定できません".into());
+    }
+    Ok(crack_n)
+}
+
+/// 無開口壁の終局割線剛性比。Fc・横筋強度 [N/mm²]、横筋比は実壁厚基準。
+pub fn wall_shear_beta_s(fc: f64, sigma_wh: f64, pwh_ratio: f64) -> Result<f64, String> {
+    if !fc.is_finite()
+        || !(170.0 * N_PER_MM2_PER_KGF_PER_CM2..=280.0 * N_PER_MM2_PER_KGF_PER_CM2).contains(&fc)
+    {
+        return Err("Fc が剛性低下率の原研究範囲（170〜280 kgf/cm²）外です".into());
+    }
+    if !sigma_wh.is_finite() || sigma_wh <= 0.0 {
+        return Err("横筋の降伏強度 fy は有限の正値が必要です".into());
+    }
+    if !pwh_ratio.is_finite() || !(0.0..=0.015).contains(&pwh_ratio) {
+        return Err("横筋比 pwh_ratio は有限かつ 0〜0.015 が必要です".into());
+    }
+    let beta = 0.46 * pwh_ratio * sigma_wh / fc + 0.14;
+    if !(0.0..1.0).contains(&beta) {
+        return Err("横筋による剛性低下率が 0〜1 の適用域を満たしません".into());
+    }
+    Ok(beta)
+}
+
 /// 両側柱付き耐震壁の終局せん断強度算定の入力（SI 系: 長さ `[mm]`・面積 `[mm²]`・応力 [N/mm²]）。
 #[derive(Clone, Copy, Debug)]
 pub struct RcWallShearInput {

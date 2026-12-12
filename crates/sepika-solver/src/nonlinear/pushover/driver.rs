@@ -9,6 +9,7 @@ mod mixed_load_tests;
 use super::diagnosis::{nonconvergence_detail, tangent_singular_diagnosis};
 use super::loads::PhysicalPushoverLoads;
 use super::mechanism::determine_mechanism;
+use super::rc_wall_shear::{RcWallShearBreak, RcWallShearSystem, RcWallShearUpper};
 use super::response::story_heights;
 use super::shear_yield::build_shear_yield_thresholds;
 use super::steel_limits::{SteelLimitCheck, SteelLimitKind, SteelLimits};
@@ -56,12 +57,31 @@ struct SolverState {
     f_ext_red: Vec<f64>,
     du_red: Vec<f64>,
     du_free: Vec<f64>,
+    rc_wall: RcWallShearSystem,
 }
 
 enum LoadStepOutcome {
-    Confirmed(Vec<SteelLimitCheck>),
+    Confirmed(Vec<SteelLimitCheck>, Option<WallFailure>),
     NotConverged,
     SteelLimit(String),
+    WallOver(RcWallShearUpper),
+    WallOutsideRange(Vec<(sepika_core::ids::ElemId, String)>),
+}
+
+struct WallFailure {
+    event: RcWallShearBreak,
+    upper: Option<RcWallShearUpper>,
+}
+
+struct RcWallRangeUpper {
+    lambda: f64,
+    issues: Vec<(sepika_core::ids::ElemId, String)>,
+}
+
+struct WallStep<'a, 'b> {
+    lambda: f64,
+    recorder: &'a StepRecorder<'b>,
+    upper: Option<&'a RcWallShearUpper>,
 }
 
 impl SolverState {
@@ -74,6 +94,7 @@ impl SolverState {
             f_ext_red: vec![0.0; n_indep],
             du_red: vec![0.0; n_indep],
             du_free: vec![0.0; n_active],
+            rc_wall: RcWallShearSystem::default(),
         }
     }
 }
@@ -225,6 +246,13 @@ pub fn pushover_analysis_recording_signed(
     );
     let mut behaviors =
         elements.build_with_zero_axial_rc_shear(&wall_capacities, &zero_axial_shear_beams);
+    st.rc_wall = RcWallShearSystem::new(
+        model,
+        &mut behaviors,
+        gravity_case,
+        &physical_loads.reference,
+        &wall_capacities,
+    );
     let backend = crate::common::tangent::tangent_solver_backend(&behaviors);
     if matches!(backend, SolverBackend::DirectSparseLu) {
         st.solver = make_solver(backend);
@@ -242,6 +270,9 @@ pub fn pushover_analysis_recording_signed(
         &empty_loads,
     )
     .map_err(|e| PushoverError::Analysis(format!("増分解析・初期無荷重状態: {e}")))?;
+    st.rc_wall
+        .update(model, &mut behaviors, 0.0)
+        .map_err(|e| PushoverError::Analysis(format!("増分解析・初期無荷重状態: {e}")))?;
     let mut q = vec![0.0; n_active];
     for load in &physical_loads.reference.nodal {
         for (d, value) in load.values.iter().enumerate() {
@@ -286,9 +317,12 @@ pub fn pushover_analysis_recording_signed(
     let max_load_steps = n_steps * 10;
     let steel_limit_tolerance = dlambda * 1e-4;
     let steel_limit_refinements = 14;
+    let wall_limit_refinements = 40;
     let mut termination = None;
     let steel_limits = SteelLimits::new(model);
     let mut steel_upper: Option<(f64, String)> = None;
+    let mut wall_upper: Option<RcWallShearUpper> = None;
+    let mut range_upper: Option<RcWallRangeUpper> = None;
 
     recorder.reference_external = q.clone();
     recorder.constant_external = f0.clone();
@@ -308,14 +342,29 @@ pub fn pushover_analysis_recording_signed(
             .record(0.0, model, dofmap, &behaviors, &total_disp)
             .map_err(PushoverError::Analysis)?;
         recorder.record_steel_checks(checks);
+        st.rc_wall.commit(&mut recorder);
     }
 
-    for step in 0..max_load_steps + steel_limit_refinements {
-        if step >= max_load_steps && steel_upper.is_none() {
+    let mut wall_refinements = 0;
+    for step in 0..max_load_steps + steel_limit_refinements + wall_limit_refinements {
+        if step >= max_load_steps
+            && steel_upper.is_none()
+            && wall_upper.is_none()
+            && range_upper.is_none()
+        {
             break;
         }
+        if wall_upper.is_some() || range_upper.is_some() {
+            wall_refinements += 1;
+            if wall_refinements > wall_limit_refinements {
+                break;
+            }
+        }
         if let Some((upper, reason)) = &steel_upper {
-            if upper - lambda <= steel_limit_tolerance {
+            if upper - lambda <= steel_limit_tolerance
+                && wall_upper.as_ref().is_none_or(|wall| *upper <= wall.lambda)
+                && range_upper.as_ref().is_none_or(|wall| *upper < wall.lambda)
+            {
                 termination = Some(PushoverTermination::SteelMemberLimit {
                     load_factor: lambda,
                     reason: reason.clone(),
@@ -323,10 +372,19 @@ pub fn pushover_analysis_recording_signed(
                 break;
             }
         }
-        let mut current_lambda = steel_upper
+        let upper = steel_upper
             .as_ref()
-            .map_or(lambda + dlambda, |(upper, _)| f64::midpoint(lambda, *upper));
-        if current_lambda >= lambda_cap - 1e-12 {
+            .map(|(upper, _)| *upper)
+            .into_iter()
+            .chain(wall_upper.as_ref().map(|bound| bound.lambda))
+            .chain(range_upper.as_ref().map(|bound| bound.lambda))
+            .min_by(f64::total_cmp);
+        let mut current_lambda =
+            upper.map_or(lambda + dlambda, |upper| f64::midpoint(lambda, upper));
+        if current_lambda <= lambda {
+            break;
+        }
+        if upper.is_none() && current_lambda >= lambda_cap - 1e-12 {
             current_lambda = lambda_cap;
         }
         let mut confirmed_response = None;
@@ -335,7 +393,11 @@ pub fn pushover_analysis_recording_signed(
         let mut steel_convergence = None;
 
         for attempt in 0..=steel_limit_refinements {
-            if attempt >= 5 && steel_upper.is_none() {
+            if attempt >= 5
+                && steel_upper.is_none()
+                && wall_upper.is_none()
+                && range_upper.is_none()
+            {
                 break;
             }
             let f_ext: Vec<f64> = f0
@@ -354,8 +416,20 @@ pub fn pushover_analysis_recording_signed(
                 &mut total_disp,
                 &mut st,
                 Some(&steel_limits),
+                Some(WallStep {
+                    lambda: current_lambda,
+                    recorder: &recorder,
+                    upper: wall_upper.as_ref().filter(|wall| {
+                        steel_upper
+                            .as_ref()
+                            .is_none_or(|(steel, _)| wall.lambda < *steel)
+                            && range_upper
+                                .as_ref()
+                                .is_none_or(|range| wall.lambda < range.lambda)
+                    }),
+                }),
             ) {
-                Ok(LoadStepOutcome::Confirmed(checks)) => {
+                Ok(LoadStepOutcome::Confirmed(checks, wall_break)) => {
                     confirmed_response = Some(
                         recorder
                             .record(current_lambda, model, dofmap, &behaviors, &total_disp)
@@ -363,11 +437,28 @@ pub fn pushover_analysis_recording_signed(
                     );
                     recorder.record_steel_checks(checks);
                     lambda = current_lambda;
+                    st.rc_wall.commit(&mut recorder);
+                    if let Some(wall_break) = wall_break {
+                        st.rc_wall.history.first_break = Some(wall_break.event);
+                        st.rc_wall.history.upper = wall_break.upper;
+                        termination = Some(PushoverTermination::RcWallShearBreak {
+                            load_factor: lambda,
+                        });
+                    }
                     break;
                 }
                 Ok(LoadStepOutcome::NotConverged) => {}
                 Ok(LoadStepOutcome::SteelLimit(reason)) => {
                     steel_upper = Some((current_lambda, reason));
+                }
+                Ok(LoadStepOutcome::WallOver(bound)) => {
+                    wall_upper = Some(bound);
+                }
+                Ok(LoadStepOutcome::WallOutsideRange(issues)) => {
+                    range_upper = Some(RcWallRangeUpper {
+                        lambda: current_lambda,
+                        issues,
+                    });
                 }
                 Err(ElementUpdateError::ConcreteCompressionLimit(reason)) => {
                     compression_limit = Some(reason);
@@ -393,13 +484,32 @@ pub fn pushover_analysis_recording_signed(
                 });
                 break;
             }
-            if let Some((_, reason)) = steel_upper {
+            if range_upper.as_ref().is_some_and(|range| {
+                wall_upper
+                    .as_ref()
+                    .is_none_or(|wall| range.lambda <= wall.lambda)
+                    && steel_upper
+                        .as_ref()
+                        .is_none_or(|(steel, _)| range.lambda <= *steel)
+            }) {
+                break;
+            }
+            if let Some(wall) = &wall_upper {
+                if steel_upper
+                    .as_ref()
+                    .is_none_or(|(upper, _)| wall.lambda < *upper)
+                {
+                    termination = Some(unresolved_wall_break(lambda));
+                    break;
+                }
+            }
+            if let Some((_, reason)) = &steel_upper {
                 if recorder.is_empty() {
-                    return Err(PushoverError::Analysis(reason));
+                    return Err(PushoverError::Analysis(reason.clone()));
                 }
                 termination = Some(PushoverTermination::SteelMemberLimit {
                     load_factor: lambda,
-                    reason,
+                    reason: reason.clone(),
                 });
                 break;
             }
@@ -418,6 +528,9 @@ pub fn pushover_analysis_recording_signed(
             });
             break;
         };
+        if termination.is_some() {
+            break;
+        }
         if target.reached(sign.factor() * response.roof, response.drift_angle) {
             termination = Some(PushoverTermination::TargetReached);
             break;
@@ -425,6 +538,32 @@ pub fn pushover_analysis_recording_signed(
         if lambda == lambda_cap {
             termination = Some(PushoverTermination::LambdaCap { lambda });
             break;
+        }
+    }
+
+    if termination.is_none() {
+        if let Some(range) = range_upper.filter(|range| {
+            wall_upper
+                .as_ref()
+                .is_none_or(|wall| range.lambda <= wall.lambda)
+                && steel_upper
+                    .as_ref()
+                    .is_none_or(|(steel, _)| range.lambda <= *steel)
+        }) {
+            let reason = wall_range_reason(&range.issues);
+            st.rc_wall.history.issues.extend(range.issues);
+            if recorder.is_empty() {
+                recorder
+                    .record(0.0, model, dofmap, &behaviors, &total_disp)
+                    .map_err(PushoverError::Analysis)?;
+                st.rc_wall.trial.clear();
+                st.rc_wall.trial_faces.clear();
+                st.rc_wall.commit(&mut recorder);
+            }
+            termination = Some(PushoverTermination::RcWallShearLimit {
+                load_factor: lambda,
+                reason,
+            });
         }
     }
 
@@ -475,9 +614,15 @@ pub fn pushover_analysis_recording_signed(
         .filter(|(e, _)| detail_elems.contains(&e.id))
         .filter_map(|(e, b)| b.fiber_section_states().map(|s| (e.id, s)))
         .collect();
-    let termination = termination.unwrap_or(PushoverTermination::StepLimit {
-        steps: max_load_steps,
-        load_factor: lambda,
+    let termination = termination.unwrap_or_else(|| {
+        if wall_upper.is_some() {
+            unresolved_wall_break(lambda)
+        } else {
+            PushoverTermination::StepLimit {
+                steps: max_load_steps,
+                load_factor: lambda,
+            }
+        }
     });
     let mut run = recorded.run;
     run.gravity_terms = gravity_terms;
@@ -504,7 +649,23 @@ pub fn pushover_analysis_recording_signed(
         member_history,
         fiber_states,
         termination,
+        rc_wall_shear: Some(st.rc_wall.history),
     })
+}
+
+fn unresolved_wall_break(load_factor: f64) -> PushoverTermination {
+    PushoverTermination::RcWallShearLimit {
+        load_factor,
+        reason: "壁のせん断終局耐力をまたぎましたが、壁脚の耐力差と層せん断力差が許容差内となる釣合い点を確認できません".into(),
+    }
+}
+
+fn wall_range_reason(issues: &[(sepika_core::ids::ElemId, String)]) -> String {
+    issues
+        .iter()
+        .map(|(id, reason)| format!("壁ID {}: {reason}", id.0))
+        .collect::<Vec<_>>()
+        .join("。")
 }
 
 /// 現時点の要素状態における接線剛性を組み立て直し、非収束の原因を切り分けた
@@ -548,9 +709,14 @@ fn apply_initial_load(
         total_disp,
         st,
         steel_limits,
+        None,
     ) {
-        Ok(LoadStepOutcome::Confirmed(checks)) => Ok(checks),
+        Ok(LoadStepOutcome::Confirmed(checks, _)) => Ok(checks),
         Ok(LoadStepOutcome::SteelLimit(reason)) => Err(PushoverError::Analysis(reason)),
+        Ok(LoadStepOutcome::WallOver(_)) => unreachable!("初期載荷に超過区間はない"),
+        Ok(LoadStepOutcome::WallOutsideRange(issues)) => {
+            Err(PushoverError::Analysis(wall_range_reason(&issues)))
+        }
         Err(error) => Err(PushoverError::Analysis(error.to_string())),
         Ok(LoadStepOutcome::NotConverged) => {
             let detail = current_failure_detail(
@@ -580,6 +746,7 @@ fn try_load_step(
     total_disp: &mut [f64],
     st: &mut SolverState,
     steel_limits: Option<&SteelLimits>,
+    wall_step: Option<WallStep<'_, '_>>,
 ) -> Result<LoadStepOutcome, ElementUpdateError> {
     let snapshot = StateSnapshot::capture(behaviors);
     match newton_converge(
@@ -605,19 +772,129 @@ fn try_load_step(
                 snapshot.restore(behaviors);
                 return Ok(LoadStepOutcome::SteelLimit(reason));
             }
+            if !st.rc_wall.trial_issues.is_empty() {
+                snapshot.restore(behaviors);
+                return Ok(LoadStepOutcome::WallOutsideRange(std::mem::take(
+                    &mut st.rc_wall.trial_issues,
+                )));
+            }
+            let wall_break = match wall_trial_outcome(
+                model,
+                dofmap,
+                behaviors,
+                total_disp,
+                &increment,
+                &st.rc_wall,
+                wall_step,
+            ) {
+                Ok(Ok(wall_break)) => wall_break,
+                Ok(Err(upper)) => {
+                    snapshot.restore(behaviors);
+                    return Ok(LoadStepOutcome::WallOver(upper));
+                }
+                Err(error) => {
+                    snapshot.restore(behaviors);
+                    return Err(ElementUpdateError::Other(error));
+                }
+            };
             for behavior in behaviors.iter_mut() {
                 behavior.commit_state();
             }
             for (disp, delta) in total_disp.iter_mut().zip(increment) {
                 *disp += delta;
             }
-            Ok(LoadStepOutcome::Confirmed(checks))
+            Ok(LoadStepOutcome::Confirmed(checks, wall_break))
         }
         failed => {
             snapshot.restore(behaviors);
             failed.map(|_| LoadStepOutcome::NotConverged)
         }
     }
+}
+
+fn wall_trial_outcome(
+    model: &Model,
+    dofmap: &DofMap,
+    behaviors: &[Box<dyn ElementBehavior>],
+    total_disp: &[f64],
+    increment: &[f64],
+    shear: &RcWallShearSystem,
+    step: Option<WallStep<'_, '_>>,
+) -> Result<Result<Option<WallFailure>, RcWallShearUpper>, String> {
+    let walls = &shear.trial;
+    let crossed: Vec<_> = walls
+        .iter()
+        .filter(|wall| wall.excess_n() > 0.0)
+        .map(|wall| wall.wall)
+        .collect();
+    let Some(step) = step else {
+        if walls.iter().any(|wall| wall.excess_n() >= 0.0) {
+            return Err("初期載荷でRC耐力壁がせん断終局に到達しました".into());
+        }
+        return Ok(Ok(None));
+    };
+    let near: Vec<_> = walls
+        .iter()
+        .filter(|wall| match step.upper {
+            None => wall.excess_n() == 0.0,
+            Some(upper) => {
+                wall.at_ultimate() && upper.walls.iter().any(|trial| trial.wall == wall.wall)
+            }
+        })
+        .collect();
+    if crossed.is_empty() && near.is_empty() {
+        return Ok(Ok(None));
+    }
+    let disp: Vec<_> = total_disp
+        .iter()
+        .zip(increment)
+        .map(|(u, du)| u + du)
+        .collect();
+    let cuts = step
+        .recorder
+        .trial_cuts(step.lambda, model, dofmap, behaviors, &disp)?;
+    if !crossed.is_empty() {
+        return Ok(Err(RcWallShearUpper {
+            run_id: step.recorder.run.run_id.clone(),
+            lambda: step.lambda,
+            axial_tolerance_n: shear.axial_tolerance_n,
+            walls: shear
+                .trial_faces
+                .iter()
+                .filter(|trial| crossed.contains(&trial.wall))
+                .cloned()
+                .collect(),
+            cuts,
+        }));
+    }
+    let mut layers = Vec::new();
+    for &wall in &near {
+        let (force, tolerance) = cuts
+            .get(wall.layer)
+            .ok_or("壁の対応層に切断面応答がありません")?
+            .balanced_shear()?;
+        if let Some(upper) = step.upper {
+            let (upper_force, upper_tolerance) = upper
+                .cuts
+                .get(wall.layer)
+                .ok_or("壁の終局超過時の層切断面応答がありません")?
+                .balanced_shear()?;
+            if (upper_force - force).abs() > tolerance.min(upper_tolerance) {
+                return Ok(Ok(None));
+            }
+        }
+        layers.push(wall.layer);
+    }
+    layers.sort_unstable();
+    layers.dedup();
+    Ok(Ok(Some(WallFailure {
+        event: RcWallShearBreak {
+            step: step.recorder.next_step(),
+            layers,
+            walls: near.iter().map(|wall| wall.wall).collect(),
+        },
+        upper: step.upper.cloned(),
+    })))
 }
 
 fn steel_checks(
@@ -743,6 +1020,8 @@ fn newton_converge(
         .map_err(|e| e.with_context(format!("{phase}・初期荷重更新")))?;
     reducer.reduce_f_into(f_ext, &mut st.f_ext_red);
     let force_scale = l2_norm(&st.f_ext_red).max(1.0);
+    let axial_tolerance_n = STATIC_NEWTON.tol * force_scale;
+    st.rc_wall.update(model, behaviors, axial_tolerance_n)?;
     for iter in STATIC_NEWTON.iters() {
         let k_free = assemble_k_cached(model, dofmap, behaviors, &mut st.k_free_cache);
         let k_red = reducer.reduce_k_cached(&k_free, &mut st.k_red_cache);
@@ -777,6 +1056,7 @@ fn newton_converge(
         }
         apply_du_trial_with_member_loads(model, dofmap, behaviors, &st.du_free, absolute_loads)
             .map_err(|e| e.with_context(format!("{phase}・Newton={iter}")))?;
+        st.rc_wall.update(model, behaviors, axial_tolerance_n)?;
     }
     Ok(None)
 }

@@ -135,6 +135,7 @@ fn pushover(qu: f64) -> sepika_solver::nonlinear::pushover::PushoverResult {
         member_history: vec![],
         fiber_states: vec![],
         termination: Default::default(),
+        rc_wall_shear: None,
     }
 }
 

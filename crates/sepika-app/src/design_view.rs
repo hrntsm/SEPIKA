@@ -882,7 +882,26 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
 
         holding_evaluation_inputs(ui, app);
     });
-    match app.compute_holding_capacity() {
+    let (holding, wall_failure_ds) = app.compute_holding_capacity_with_wall_failure();
+    if let Some(run) = app.current_rc_wall_report_run() {
+        let rows = match app.earlier_other_collapse_for_run(run) {
+            Ok(earlier) => {
+                crate::summary::rc_wall_shear_failure_rows(&app.core.model, run, earlier)
+            }
+            Err(reason) => vec![("別途照査した崩壊の照合は保留".into(), reason)],
+        };
+        if !rows.is_empty() {
+            ui.collapsing("RC耐力壁のせん断破壊時の層応答", |ui| {
+                for (label, value) in rows {
+                    ui.label(format!("{label}　{value}"));
+                }
+                for detail in &wall_failure_ds {
+                    ui.label(detail);
+                }
+            });
+        }
+    }
+    match holding {
         Err(msg) => {
             ui.colored_label(crate::theme::UI_MUTED, &msg);
             let needs_analysis = msg.contains("増分解析")
@@ -1504,8 +1523,11 @@ fn secondary_label<'a>(
 
 pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app::App) {
     use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+    use sepika_solver::nonlinear::pushover::PushoverSign;
+    app.holding_other_collapse_ui(ui);
     app.holding_rc_column_confirmations_ui(ui);
     let dir = app.core.scoped.pushover_view_dir;
+    let sign = app.core.analysis_cfg.push_sign;
     let model = &app.core.model;
     let Some(bundle) = &mut app.core.scoped.results else {
         return;
@@ -1513,12 +1535,21 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
     let mut adopt = None;
     for input in bundle.holding_evaluations.iter().filter(|e| {
         e.point.direction == dir
-            && e.run.wall_run.as_ref().is_none_or(|id| {
-                id.sign == sepika_solver::nonlinear::pushover::PushoverSign::Positive
-            })
+            && e.run
+                .wall_run
+                .as_ref()
+                .map_or(PushoverSign::Positive, |id| id.sign)
+                == sign
     }) {
+        if let Some(reason) = crate::app::rc_wall_shear_limit_reason(&input.run) {
+            ui.label(format!(
+                "保存参照 {:?} {sign:?}: run {} step {} / {reason}",
+                input.point.purpose, input.point.run_id, input.point.step
+            ));
+            continue;
+        }
         ui.label(format!(
-            "保存採用 {:?}: run {} step {} / {}",
+            "保存採用 {:?} {sign:?}: run {} step {} / {}",
             input.point.purpose, input.point.run_id, input.point.step, input.point.selection_reason
         ));
         ui.label(format!(
@@ -1534,6 +1565,19 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
     let Some(po) = po else {
         return;
     };
+    if po
+        .wall_run
+        .as_ref()
+        .map_or(PushoverSign::Positive, |id| id.sign)
+        != sign
+    {
+        ui.label("選択した加力符号の増分解析結果がありません。");
+        return;
+    }
+    if let Some(reason) = crate::app::rc_wall_shear_limit_reason(po) {
+        ui.colored_label(crate::theme::SECONDARY_AMBER, reason);
+        return;
+    }
     if let Some(reason) = &po.steel_design_issue {
         ui.colored_label(crate::theme::SECONDARY_AMBER, reason);
         return;
@@ -1545,7 +1589,18 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
     {
         ui.colored_label(crate::theme::SECONDARY_AMBER, reason);
     }
-    ui.label("目的別に確定stepと選定理由を指定してください。法的な停止点は自動選択しません。");
+    let wall_failure_step = po.rc_wall_shear_break().and_then(|_| {
+        let evaluation_model = crate::app::holding_analysis_model(model);
+        po.validated_rc_wall_shear_break(&evaluation_model)
+            .ok()
+            .flatten()
+            .map(|failure| failure.step)
+    });
+    if let Some(step) = wall_failure_step {
+        ui.label(format!("目的別に評価点を指定してください。RC耐力壁のせん断破壊を確認したrunでは、破壊時点 step {step} を使います。"));
+    } else {
+        ui.label("目的別に確定stepと選定理由を指定してください。法的な停止点は自動選択しません。");
+    }
     for (purpose, label) in [
         (EvaluationPurpose::Ds, "Ds判定"),
         (EvaluationPurpose::HoldingCapacity, "保有耐力比較"),
@@ -1608,7 +1663,8 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
                 );
             }
         } else if ui.button(format!("{label}の評価点を指定")).clicked() {
-            let step = po.capacity_curve.first().map_or(0, |p| p.step);
+            let step = wall_failure_step
+                .unwrap_or_else(|| po.capacity_curve.first().map_or(0, |p| p.step));
             if let Ok(point) = po.evaluation_point(purpose, dir, step, "利用者指定step".into())
             {
                 if purpose == EvaluationPurpose::Ds {

@@ -31,6 +31,14 @@ pub enum ForceGroup {
     Frame,
 }
 
+pub(super) fn wall_cut_group(axis_projection: f64) -> ForceGroup {
+    if axis_projection.abs() > 1e-6 {
+        ForceGroup::Wall
+    } else {
+        ForceGroup::Frame
+    }
+}
+
 /// 物理要素を一度だけ計上した切断交点の符号付き合力 `[N]`。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct CutForce {
@@ -67,6 +75,9 @@ pub struct ConfirmedStepResponse {
         ElemId,
         sepika_element::frame::member_load::FrameForceProfile,
     )>,
+    /// 同じ確定ステップの壁脚側柱断面力 [N, Nmm]。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rc_wall_faces: Option<super::rc_wall_shear::RcWallSideColumnFaces>,
     pub cuts: Vec<StoryCut>,
 }
 
@@ -88,6 +99,10 @@ pub struct StoryForceEvaluation {
 impl StoryCut {
     pub fn evaluate(&self) -> Result<StoryForceEvaluation, String> {
         self.check_balance()?.evaluate()
+    }
+
+    pub(super) fn balanced_shear(&self) -> Result<(f64, f64), String> {
+        self.check_balance().map(|cut| (cut.qu, self.tolerance_n))
     }
 
     fn check_balance(&self) -> Result<BalancedStoryCut<'_>, String> {
@@ -598,7 +613,7 @@ pub(super) fn record_cuts_with_responses(
                         model
                             .element(binding.wall)
                             .and_then(|wall| sepika_core::model::wall_element_geometry(wall, model))
-                            .is_some_and(|g| g.ex_bottom[d].abs() > 1e-6)
+                            .is_some_and(|g| wall_cut_group(g.ex_bottom[d]) == ForceGroup::Wall)
                     }),
                     Err(issues) => {
                         cut.unavailable = Some(
@@ -616,12 +631,11 @@ pub(super) fn record_cuts_with_responses(
                         continue;
                     }
                 };
-                let group = if (matches!(elem.kind, ElementKind::Wall)
-                    && sepika_core::model::wall_element_geometry(elem, model)
-                        .is_some_and(|g| g.ex_bottom[d].abs() > 1e-6))
-                    || side_column
-                {
+                let group = if side_column {
                     ForceGroup::Wall
+                } else if matches!(elem.kind, ElementKind::Wall) {
+                    sepika_core::model::wall_element_geometry(elem, model)
+                        .map_or(ForceGroup::Frame, |g| wall_cut_group(g.ex_bottom[d]))
                 } else if matches!(elem.kind, ElementKind::Brace { .. }) {
                     ForceGroup::Brace
                 } else {
@@ -747,6 +761,7 @@ mod tests {
             member_history: vec![],
             fiber_states: vec![],
             termination: Default::default(),
+            rc_wall_shear: None,
         };
         for (step, cuts) in cuts.into_iter().enumerate() {
             let shear: Vec<_> = cuts.iter().map(|c| c.external_n).collect();
@@ -775,6 +790,7 @@ mod tests {
                     step: step as u32,
                     members: vec![],
                     rc_column_force_profiles: vec![],
+                    rc_wall_faces: None,
                     cuts,
                 });
         }

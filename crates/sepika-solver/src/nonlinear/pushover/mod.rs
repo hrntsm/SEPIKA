@@ -23,6 +23,7 @@ mod mechanism;
 pub(crate) mod member_response;
 pub(crate) mod physical_response;
 mod rc_beam_shear;
+mod rc_wall_shear;
 mod response;
 mod shear_yield;
 mod steel_limits;
@@ -34,6 +35,10 @@ pub mod wall_response;
 pub use driver::{
     pushover_analysis, pushover_analysis_recording, pushover_analysis_recording_signed,
     PushoverError,
+};
+pub use rc_wall_shear::{
+    RcWallShearBreak, RcWallShearCheck, RcWallShearHistory, RcWallShearStep, RcWallShearUpper,
+    RcWallSideColumnFaces,
 };
 pub use response::story_reference_node;
 pub use steel_limits::{SteelLimitCheck, SteelLimitKind};

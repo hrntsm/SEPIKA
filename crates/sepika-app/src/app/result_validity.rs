@@ -110,12 +110,19 @@ pub struct HoldingEvaluationInput {
     pub run: sepika_solver::nonlinear::pushover::PushoverResult,
     #[serde(default)]
     rc_column_confirmations: RcColumnConfirmations,
+    #[serde(default)]
+    pub(crate) other_collapse: Option<OtherCollapseConfirmation>,
 }
+
+mod other_collapse;
+pub(crate) use other_collapse::OtherCollapseConfirmation;
+#[cfg(test)]
+pub(in crate::app) use other_collapse::OtherCollapseScope;
 
 #[derive(Clone, Debug)]
 pub struct HoldingCapacitySource {
     pub direction: SeismicDir,
-    /// 地上階の下層から順に、保有耐力比較で明示採用した確定ステップ。
+    /// 保有耐力評価に採用した地上階の確定ステップ（下階から上階）。
     pub qu_steps: Vec<Option<u32>>,
     /// Ds 判定の部材応答を採用した確定ステップ。
     pub response_step: Option<u32>,
@@ -123,6 +130,9 @@ pub struct HoldingCapacitySource {
     pub capacity_point: sepika_solver::nonlinear::pushover::story_response::EvaluationPoint,
     /// Ds 判定に用いた地上階の切断面力。
     pub ds_forces: Vec<sepika_solver::nonlinear::pushover::story_response::StoryForceEvaluation>,
+    /// 同じ確定点でRC壁のせん断破壊が支配する層番号（0始まり）。
+    pub rc_wall_failure_layers: Vec<usize>,
+    pub(crate) other_collapse: Option<OtherCollapseConfirmation>,
     /// 保有耐力比較に用いた地上階の切断面力。
     pub capacity_forces:
         Vec<sepika_solver::nonlinear::pushover::story_response::StoryForceEvaluation>,
@@ -615,7 +625,7 @@ impl App {
     ) -> Result<(), String> {
         self.adopt_holding_evaluation_for(
             self.core.scoped.pushover_view_dir,
-            sepika_solver::nonlinear::pushover::PushoverSign::Positive,
+            self.core.analysis_cfg.push_sign,
             purpose,
         )
     }
@@ -635,39 +645,50 @@ impl App {
         if self::holding_run_sign(po) != sign {
             return Err("対象方向・符号の増分解析結果がありません".into());
         }
+        if let Some(reason) = rc_wall_shear_limit_reason(po) {
+            return Err(reason);
+        }
         let point = if purpose == EvaluationPurpose::Ds {
             &po.ds_evaluation
         } else {
             &po.capacity_evaluation
         }
         .as_ref()
-        .ok_or("目的別評価点が未指定です")?
-        .clone();
+        .ok_or("目的別評価点が未指定です")?;
         if self.result_input_with_settings(&ResultInputKey::Pushover(dir), conditions)
             != point.input_generation
             || point.direction != dir
         {
             return Err("目的別評価点の方向・生成入力が現在のモデルと一致しません".into());
         }
-        po.confirmed_response(&point, purpose)?;
+        let model = holding_analysis_model(&self.core.model);
+        let point = holding_point_at_wall_failure(&model, po, point, purpose)?.into_owned();
         let mut run = po.clone();
-        if let Some(history) = &mut run.confirmed_history {
-            history.retain(|r| {
-                r.step == point.step
-                    || r.step == 0
-                        && r.members.iter().any(|member| {
-                            member.rc_column_actions.is_some()
-                                || member.rc_column_force_issue.is_some()
-                        })
-            });
-        }
-        if let Some(history) = &mut run.wall_history {
-            history.retain(|r| r.step == point.step);
+        // 最初の壁せん断破壊を照合できるよう、破壊ありのrunは経路を保持する。
+        if run.rc_wall_shear_break().is_none() {
+            if let Some(history) = &mut run.confirmed_history {
+                history.retain(|r| {
+                    r.step == point.step
+                        || r.step == 0
+                            && r.members.iter().any(|member| {
+                                member.rc_column_actions.is_some()
+                                    || member.rc_column_force_issue.is_some()
+                            })
+                });
+            }
+            if let Some(history) = &mut run.wall_history {
+                history.retain(|r| r.step == point.step);
+            }
+            if let Some(history) = &mut run.rc_wall_shear {
+                history.checks.retain(|record| record.step == point.step);
+            }
         }
         if purpose == EvaluationPurpose::Ds {
+            run.ds_evaluation = Some(point.clone());
             run.capacity_evaluation = None;
         } else {
             run.ds_evaluation = None;
+            run.capacity_evaluation = Some(point.clone());
         }
         let adoptions = &mut self
             .core
@@ -684,22 +705,23 @@ impl App {
         let mut existing = adoptions
             .iter()
             .filter(|input| same_purpose_direction(input));
-        let rc_column_confirmations = existing
+        let existing = existing
             .next()
             .filter(|_| existing.next().is_none())
             .filter(|input| {
                 input.point.run_id == point.run_id
                     && input.point.step == point.step
                     && input.point.input_generation == point.input_generation
-            })
-            .map_or_else(Default::default, |input| {
-                input.rc_column_confirmations.clone()
             });
+        let rc_column_confirmations = existing.map_or_else(Default::default, |input| {
+            input.rc_column_confirmations.clone()
+        });
         let input = HoldingEvaluationInput {
             point,
             conditions,
             run,
             rc_column_confirmations,
+            other_collapse: existing.and_then(|input| input.other_collapse.clone()),
         };
         adoptions.retain(|input| !same_purpose_direction(input));
         adoptions.push(input);
@@ -709,11 +731,12 @@ impl App {
     pub(crate) fn holding_evaluation_is_current(&self, input: &HoldingEvaluationInput) -> bool {
         self.core.scoped.results.as_ref().is_some_and(|bundle| {
             bundle.analysis_contract_version == Some(ANALYSIS_CONTRACT_VERSION)
-        }) && input.point.input_generation
-            == self.result_input_with_settings(
-                &ResultInputKey::Pushover(input.point.direction),
-                input.conditions,
-            )
+        }) && holding_run_sign(&input.run) == input.conditions.push_sign
+            && input.point.input_generation
+                == self.result_input_with_settings(
+                    &ResultInputKey::Pushover(input.point.direction),
+                    input.conditions,
+                )
     }
 
     fn calculation_model(&self) -> sepika_core::model::Model {
@@ -753,6 +776,7 @@ impl App {
         }
         if let ResultInputKey::Pushover(dir) = key {
             relevant.push_dir = *dir;
+            relevant.push_sign = cfg.push_sign;
             relevant.push_steps = cfg.push_steps;
             relevant.push_max_disp = cfg.push_max_disp;
             relevant.push_use_max_disp = cfg.push_use_max_disp;
@@ -1157,6 +1181,77 @@ pub(super) fn holding_run_sign(
     run.wall_run
         .as_ref()
         .map_or(PushoverSign::Positive, |id| id.sign)
+}
+
+pub(crate) fn holding_point_at_wall_failure<'a>(
+    model: &sepika_core::model::Model,
+    run: &sepika_solver::nonlinear::pushover::PushoverResult,
+    point: &'a sepika_solver::nonlinear::pushover::story_response::EvaluationPoint,
+    purpose: sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose,
+) -> Result<
+    std::borrow::Cow<'a, sepika_solver::nonlinear::pushover::story_response::EvaluationPoint>,
+    String,
+> {
+    if let Some(reason) = rc_wall_shear_limit_reason(run) {
+        return Err(reason);
+    }
+    run.confirmed_response(point, purpose)?;
+    if let Some(failure) = run.validated_rc_wall_shear_break(model)? {
+        let mut effective = rc_wall_failure_evaluation_point(run, failure, purpose)?;
+        if effective.direction != point.direction {
+            return Err("壁のせん断破壊時点と目的別評価点の方向が不整合です".into());
+        }
+        effective
+            .member_capacities_n
+            .clone_from(&point.member_capacities_n);
+        Ok(std::borrow::Cow::Owned(effective))
+    } else {
+        Ok(std::borrow::Cow::Borrowed(point))
+    }
+}
+
+pub(crate) fn rc_wall_shear_limit_reason(
+    run: &sepika_solver::nonlinear::pushover::PushoverResult,
+) -> Option<String> {
+    let sepika_solver::nonlinear::pushover::PushoverTermination::RcWallShearLimit {
+        reason, ..
+    } = &run.termination
+    else {
+        return None;
+    };
+    Some(format!(
+        "RC耐力壁のせん断終局が未確定です。Ds・保有耐力の採用を保留します。{reason}"
+    ))
+}
+
+pub(crate) fn holding_analysis_model(
+    model: &sepika_core::model::Model,
+) -> std::borrow::Cow<'_, sepika_core::model::Model> {
+    use sepika_core::wall_expand::{expand_wall_elements, model_has_wall_plates_to_expand};
+    if model_has_wall_plates_to_expand(model) {
+        std::borrow::Cow::Owned(expand_wall_elements(model).0)
+    } else {
+        std::borrow::Cow::Borrowed(model)
+    }
+}
+
+pub(crate) fn rc_wall_failure_evaluation_point(
+    run: &sepika_solver::nonlinear::pushover::PushoverResult,
+    failure: &sepika_solver::nonlinear::pushover::RcWallShearBreak,
+    purpose: sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose,
+) -> Result<sepika_solver::nonlinear::pushover::story_response::EvaluationPoint, String> {
+    let direction = run
+        .confirmed_history
+        .as_ref()
+        .and_then(|records| records.iter().find(|record| record.step == failure.step))
+        .map(|record| record.direction)
+        .ok_or("RC耐力壁のせん断破壊時点と確定履歴が不整合です")?;
+    run.evaluation_point(
+        purpose,
+        direction,
+        failure.step,
+        "RC耐力壁の最初のせん断破壊".into(),
+    )
 }
 
 fn is_standard_seismic_case(case: &sepika_core::model::LoadCase) -> bool {

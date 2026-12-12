@@ -1,6 +1,13 @@
 use super::super::*;
+use crate::app::result_validity::{
+    holding_analysis_model, holding_point_at_wall_failure, rc_wall_shear_limit_reason,
+};
+use sepika_design_jp::secondary::holding_capacity::{HoldingCapacityResult, MemberRank};
+use sepika_solver::nonlinear::pushover::story_response::ForceGroup;
 
 mod rc_column;
+
+type HoldingCalculation = Result<(HoldingCapacityResult, Vec<MemberRank>), String>;
 
 #[derive(Debug)]
 struct RcWallDsGeometry {
@@ -217,6 +224,23 @@ fn holding_rank_members<'a>(
     })
 }
 
+fn holding_group_for_member(
+    model: &sepika_core::model::Model,
+    elem: &sepika_core::model::ElementData,
+    cut_group: Option<ForceGroup>,
+) -> Option<ForceGroup> {
+    use sepika_core::{model::ElementKind, section_shape::SectionShape};
+    if cut_group == Some(ForceGroup::Frame)
+        && matches!(elem.kind, ElementKind::Wall)
+        && model
+            .element_section(elem)
+            .is_some_and(|section| matches!(section.shape, Some(SectionShape::RcWall { .. })))
+    {
+        return None;
+    }
+    Some(cut_group.unwrap_or(ForceGroup::Frame))
+}
+
 impl App {
     pub(crate) fn rc_column_holding_report(&self) -> Vec<String> {
         use sepika_solver::statics::analysis::SeismicDir;
@@ -241,53 +265,74 @@ impl App {
     }
 
     /// 保有水平耐力の層別判定と採用ランクを返す。条件未確認時は対象と不足理由を返す。
-    #[allow(clippy::type_complexity)]
-    pub fn compute_holding_capacity(
+    pub fn compute_holding_capacity(&mut self) -> HoldingCalculation {
+        self.compute_holding_capacity_with_wall_failure().0
+    }
+
+    pub(crate) fn compute_holding_capacity_with_wall_failure(
         &mut self,
-    ) -> Result<
-        (
-            sepika_design_jp::secondary::holding_capacity::HoldingCapacityResult,
-            Vec<sepika_design_jp::secondary::holding_capacity::MemberRank>,
-        ),
-        String,
-    > {
-        let candidate = self.compute_unconfirmed_holding_capacity()?;
+    ) -> (HoldingCalculation, Vec<String>) {
+        let candidate = match self.compute_unconfirmed_holding_capacity() {
+            Ok(candidate) => candidate,
+            Err(reason) => return (Err(reason), Vec::new()),
+        };
+        let wall_failure_ds = self
+            .core
+            .scoped
+            .holding_capacity_source
+            .iter()
+            .flat_map(|source| {
+                candidate
+                    .0
+                    .stories
+                    .iter()
+                    .zip(&source.ds_forces)
+                    .filter(|(_, force)| {
+                        source.other_collapse.is_some()
+                            || source.rc_wall_failure_layers.contains(&force.layer)
+                    })
+                    .map(|(story, force)| {
+                        let collapse = if source.other_collapse.is_some() {
+                            "別途確認した先行崩壊"
+                        } else {
+                            "RC耐力壁せん断破壊"
+                        };
+                        format!(
+                            "層{} {collapse} step {}: Qu={:.3} kN、βu={:.6}、Ds候補={:.3}",
+                            force.layer + 1,
+                            source.ds_point.step,
+                            force.qu_n.abs() / 1000.0,
+                            force.beta_u,
+                            story.ds,
+                        )
+                    })
+            })
+            .collect();
         let mut reasons = self.holding_adoption_unavailable_reasons();
         if let Some(reason) = self.holding_ds_conditions_unavailable_reason() {
             reasons.push(reason);
         }
         reasons.extend(self.core.scoped.ds_column_unavailable.iter().cloned());
         if reasons.is_empty() {
-            Ok(candidate)
+            (Ok(candidate), wall_failure_ds)
         } else {
             self.core.scoped.holding_capacity_source = None;
             self.core.scoped.ds_beta_u_by_story.clear();
             self.core.scoped.ds_wall_details.clear();
-            Err(reasons.join("\n"))
+            (Err(reasons.join("\n")), wall_failure_ds)
         }
     }
 
     /// 適用条件未確認の候補を返す。製品の表示・保存・適合判定には使用しない。
-    #[allow(clippy::type_complexity)]
-    pub(in crate::app) fn compute_unconfirmed_holding_capacity(
-        &mut self,
-    ) -> Result<
-        (
-            sepika_design_jp::secondary::holding_capacity::HoldingCapacityResult,
-            Vec<sepika_design_jp::secondary::holding_capacity::MemberRank>,
-        ),
-        String,
-    > {
+    pub(in crate::app) fn compute_unconfirmed_holding_capacity(&mut self) -> HoldingCalculation {
         use sepika_core::section_shape::SectionShape;
         use sepika_design_jp::secondary::ds_group::{
-            ds_rc, ds_steel, member_group, rank_index_for_group, rc_wall_shear_brittle,
-            rc_wall_tau_over_fc, rc_wall_type, steel_brace_type, GroupType,
+            ds_rc, ds_steel, member_group, rank_index_for_group, rc_wall_tau_over_fc, rc_wall_type,
+            steel_brace_type, GroupType,
         };
-        use sepika_design_jp::secondary::holding_capacity::{
-            check_holding_capacity_at_state, MemberRank,
-        };
+        use sepika_design_jp::secondary::holding_capacity::check_holding_capacity_at_state;
         use sepika_design_jp::secondary::member_rank::worst_rank;
-        use sepika_solver::nonlinear::pushover::story_response::{EvaluationPurpose, ForceGroup};
+        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
 
         self.core.scoped.holding_capacity_source = None;
         self.core.scoped.ds_beta_u_by_story.clear();
@@ -332,6 +377,7 @@ impl App {
             );
         }
         let view_dir = self.core.scoped.pushover_view_dir;
+        let sign = self.core.analysis_cfg.push_sign;
         if self.core.model.constraints.iter().any(|constraint| {
             matches!(
                 constraint,
@@ -373,23 +419,23 @@ impl App {
             entries.iter().find(|e| {
                 e.point.direction == view_dir
                     && e.point.purpose == EvaluationPurpose::Ds
-                    && result_validity::holding_run_sign(&e.run)
-                        == sepika_solver::nonlinear::pushover::PushoverSign::Positive
+                    && result_validity::holding_run_sign(&e.run) == sign
             })
         });
         let saved_capacity = saved_evaluations.and_then(|entries| {
             entries.iter().find(|e| {
                 e.point.direction == view_dir
                     && e.point.purpose == EvaluationPurpose::HoldingCapacity
-                    && result_validity::holding_run_sign(&e.run)
-                        == sepika_solver::nonlinear::pushover::PushoverSign::Positive
+                    && result_validity::holding_run_sign(&e.run) == sign
             })
         });
         let mut dependencies = vec![
             ResultInputKey::Pushover(view_dir),
             ResultInputKey::Static(StaticCaseKey::Seismic(view_dir)),
         ];
-        if saved_ds.is_some() && saved_capacity.is_some() {
+        if saved_ds
+            .is_some_and(|ds| saved_capacity.is_some() || ds.run.rc_wall_shear_break().is_some())
+        {
             dependencies.retain(|key| !matches!(key, ResultInputKey::Pushover(_)));
         }
         let reasons: Vec<_> = dependencies
@@ -404,17 +450,26 @@ impl App {
             .scoped
             .results
             .as_ref()
-            .and_then(|r| r.pushover_for_dir(view_dir));
+            .and_then(|r| r.pushover_for_dir(view_dir))
+            .filter(|run| result_validity::holding_run_sign(run) == sign);
         let po = saved_ds
             .map(|e| &e.run)
             .or(latest)
-            .ok_or("増分解析未実行です。増分解析を実行してください")?;
-        let capacity_po = saved_capacity
-            .map(|e| &e.run)
-            .or(latest)
-            .ok_or("保有耐力比較用の増分解析結果がありません")?;
+            .ok_or("対象方向・符号の増分解析結果がありません。増分解析を実行してください")?;
+        if let Some(reason) = rc_wall_shear_limit_reason(po) {
+            return Err(reason);
+        }
+        let evaluation_model = holding_analysis_model(&self.core.model);
+        let evaluation_model = evaluation_model.as_ref();
+        let wall_break = po.validated_rc_wall_shear_break(evaluation_model)?;
+        let earlier_other_collapse = match (saved_ds, wall_break) {
+            (Some(saved), Some(wall)) => {
+                saved.earlier_other_collapse(evaluation_model, wall.step)?
+            }
+            _ => None,
+        };
+        let rc_wall_failure = wall_break.filter(|_| earlier_other_collapse.is_none());
         let ds_conditions = saved_ds.map_or(self.core.analysis_cfg, |e| e.conditions);
-        let capacity_conditions = saved_capacity.map_or(self.core.analysis_cfg, |e| e.conditions);
         self.core
             .scoped
             .results
@@ -427,8 +482,16 @@ impl App {
         let above_ground: Vec<_> = layers
             .iter()
             .filter(|layer| crate::summary::is_above_ground(layer))
+            .filter(|layer| {
+                rc_wall_failure.is_none_or(|failure| failure.layers.contains(&layer.index))
+                    && earlier_other_collapse
+                        .is_none_or(|other| other.scope.includes_layer(layer.index))
+            })
             .collect();
         if above_ground.is_empty() {
+            if rc_wall_failure.is_some() {
+                return Err("RC耐力壁のせん断破壊が支配した地上階がありません".into());
+            }
             return Err("必要保有水平耐力を評価する地上階がありません".into());
         }
         let above_ground_indices: Vec<_> = above_ground.iter().map(|layer| layer.index).collect();
@@ -460,14 +523,55 @@ impl App {
                 return Err("壁応答の生成入力が現在の計算入力と一致しません".into());
             }
         }
-        let ds_point = saved_ds
+        let selected_ds_point = saved_ds
             .map(|e| &e.point)
             .or(po.ds_evaluation.as_ref())
             .ok_or("Ds判定用の評価点を明示してください")?;
-        let capacity_point = saved_capacity
-            .map(|e| &e.point)
-            .or(capacity_po.capacity_evaluation.as_ref())
-            .ok_or("保有耐力比較用の評価点を明示してください")?;
+        let ds_selection = if let Some(other) = earlier_other_collapse {
+            let mut point = other.point.clone();
+            point
+                .member_capacities_n
+                .clone_from(&selected_ds_point.member_capacities_n);
+            std::borrow::Cow::Owned(point)
+        } else {
+            holding_point_at_wall_failure(
+                evaluation_model,
+                po,
+                selected_ds_point,
+                EvaluationPurpose::Ds,
+            )?
+        };
+        let ds_point = ds_selection.as_ref();
+        let (capacity_po, capacity_selection, capacity_conditions) = if wall_break.is_some() {
+            let mut point = ds_point.clone();
+            point.purpose = EvaluationPurpose::HoldingCapacity;
+            point.member_capacities_n.clear();
+            (po, std::borrow::Cow::Owned(point), ds_conditions)
+        } else {
+            let run = saved_capacity
+                .map(|e| &e.run)
+                .or(latest)
+                .ok_or("対象方向・符号の保有耐力比較用増分解析結果がありません")?;
+            if let Some(reason) = rc_wall_shear_limit_reason(run) {
+                return Err(reason);
+            }
+            if run
+                .validated_rc_wall_shear_break(evaluation_model)?
+                .is_some()
+            {
+                return Err("保有耐力比較用runだけでRC耐力壁がせん断破壊しています。DsとQuに同じ破壊時のrunを採用してください".into());
+            }
+            let point = saved_capacity
+                .map(|e| &e.point)
+                .or(run.capacity_evaluation.as_ref())
+                .ok_or("保有耐力比較用の評価点を明示してください")?;
+            (
+                run,
+                std::borrow::Cow::Borrowed(point),
+                saved_capacity.map_or(self.core.analysis_cfg, |e| e.conditions),
+            )
+        };
+        let capacity_point = capacity_selection.as_ref();
         for (point, conditions) in [
             (ds_point, ds_conditions),
             (capacity_point, capacity_conditions),
@@ -496,15 +600,6 @@ impl App {
         }) {
             return Err("評価点の地上階が現在モデルと一致しません".into());
         }
-        let expanded_storage;
-        let evaluation_model =
-            if sepika_core::wall_expand::model_has_wall_plates_to_expand(&self.core.model) {
-                expanded_storage =
-                    sepika_core::wall_expand::expand_wall_elements(&self.core.model).0;
-                &expanded_storage
-            } else {
-                &self.core.model
-            };
         for (point, run) in [(ds_point, po), (capacity_point, capacity_po)] {
             let record = run.confirmed_response(point, point.purpose)?;
             if record.cuts.len() != n_stories {
@@ -582,9 +677,26 @@ impl App {
                     wall_index = Default::default();
                     &self.core.model
                 };
-            let rank_members: Vec<_> = holding_rank_members(model, &layers).collect();
-            let rank_member_ids: std::collections::HashSet<_> =
-                rank_members.iter().map(|(elem, _)| elem.id).collect();
+            let rank_members: Vec<_> = holding_rank_members(model, &layers)
+                .filter(|(_, layer)| wall_break.is_none() || above_ground_indices.contains(layer))
+                .map(|(elem, layer)| {
+                    let cut_group = ds_response
+                        .cuts
+                        .iter()
+                        .flat_map(|cut| &cut.forces)
+                        .find(|force| force.elem == elem.id)
+                        .map(|force| force.group);
+                    (
+                        elem,
+                        layer,
+                        holding_group_for_member(model, elem, cut_group),
+                    )
+                })
+                .collect();
+            let rank_member_ids: std::collections::HashSet<_> = rank_members
+                .iter()
+                .filter_map(|(elem, _, group)| group.map(|_| elem.id))
+                .collect();
             let mut capacities_by_member = std::collections::HashMap::new();
             for &(elem, q) in &ds_point.member_capacities_n {
                 if rank_member_ids.contains(&elem)
@@ -595,7 +707,7 @@ impl App {
                     return Err("部材群の耐力入力が重複・非有限・非正です".into());
                 }
             }
-            for (elem, idx) in rank_members {
+            for (elem, idx, group) in rank_members {
                 let Some(sec) = elem.section.and_then(|sid| model.sections.get(sid.index())) else {
                     if matches!(elem.kind, sepika_core::model::ElementKind::Wall) {
                         return Err(format!("壁要素 {:?}: 断面が未設定です", elem.id));
@@ -683,27 +795,25 @@ impl App {
                             .ok_or_else(|| format!("壁要素 {:?}: 壁幾何が不正です", elem.id))?;
                     let geometry = rc_wall_ds_geometry(elem, model, wall_index.plate_of(elem.id))
                         .map_err(|reason| format!("壁要素 {:?}: {reason}", elem.id))?;
-                    let Some(tau_over_fc) =
-                        rc_wall_tau_over_fc(wall.qw_n, *thickness, wgeom.lw, fc)
+                    let brittle =
+                        rc_wall_failure.is_some_and(|failure| failure.walls.contains(&elem.id));
+                    let (shear_n, ultimate_n) =
+                        match po.validated_rc_wall_shear_at(model, elem.id, ds_step)? {
+                            Some(check) if brittle || check.shear_n.abs() < check.ultimate_n => {
+                                (check.shear_n, Some(check.ultimate_n))
+                            }
+                            Some(_) => {
+                                return Err(format!(
+                                    "壁 ID {}: 壁脚せん断終局照査と破壊時点が不整合です",
+                                    elem.id.0
+                                ))
+                            }
+                            None => (0.0, None),
+                        };
+                    let Some(tau_over_fc) = rc_wall_tau_over_fc(shear_n, *thickness, wgeom.lw, fc)
                     else {
                         return Err(format!("壁要素 {:?}: τu/Fc の入力が不正です", elem.id));
                     };
-                    let capacities = po
-                        .wall_capacities
-                        .iter()
-                        .find(|(id, _)| *id == elem.id)
-                        .map(|(_, qu)| *qu)
-                        .ok_or_else(|| {
-                            format!("壁 ID {}: 採用runの初期Quが未解決です", elem.id.0)
-                        })?;
-                    let qu = capacities[usize::from(wall.qw_n < 0.0)];
-                    if !qu.is_finite() || qu <= 0.0 {
-                        return Err(format!(
-                            "壁要素 {:?}: 正負別せん断耐力を算定できません",
-                            elem.id
-                        ));
-                    }
-                    let brittle = rc_wall_shear_brittle(wall.qw_n.abs(), qu);
                     let eligible = geometry.columns.map(|(_, area, diameter)| {
                         sepika_design_jp::secondary::ds_group::rc_wall_side_column_eligible(
                             geometry.clear_length_mm,
@@ -719,9 +829,13 @@ impl App {
                     let [left, right] = eligible;
                     let eligible = [left?, right?];
                     let wall_structure = self.core.wall_structure || eligible.contains(&false);
+                    let ultimate = ultimate_n
+                        .map_or_else(|| "—（壁脚Q=0）".into(), |value| format!("{value:.3} N"));
                     self.core.scoped.ds_wall_details.push(format!(
-                        "壁 ID {} / 壁版 ID {}: Q_Ds={:.3} N, t={:.3} mm, l_cc={:.3} mm, Fc={:.3} N/mm², τu/Fc={:.9}; 内法 {:.3}×{:.3} mm; 側柱 ID {} (Ac={:.3} mm², 最小径={:.3} mm): {} / ID {} (Ac={:.3} mm², 最小径={:.3} mm): {}; 適用表: {}。2015年版引用（日本建築防災協会 2024年3月報告書 本文44頁）",
-                        elem.id.0, geometry.plate.0, wall.qw_n, thickness, wgeom.lw, fc, tau_over_fc,
+                        "壁 ID {} / 壁版 ID {}: Q_Ds={:.3} N, Q_壁脚={:.3} N, Qwsu={ultimate}, {}, t={:.3} mm, l_cc={:.3} mm, Fc={:.3} N/mm², τu/Fc={:.9}; 内法 {:.3}×{:.3} mm; 側柱 ID {} (Ac={:.3} mm², 最小径={:.3} mm): {} / ID {} (Ac={:.3} mm², 最小径={:.3} mm): {}; 適用表: {}。2015年版引用（日本建築防災協会 2024年3月報告書 本文44頁）",
+                        elem.id.0, geometry.plate.0, wall.qw_n, shear_n,
+                        if brittle { "せん断破壊" } else { "せん断終局未到達" },
+                        thickness, wgeom.lw, fc, tau_over_fc,
                         geometry.clear_length_mm, geometry.clear_height_mm,
                         geometry.columns[0].0.0, geometry.columns[0].1, geometry.columns[0].2,
                         if eligible[0] { "適格" } else { "寸法不足" },
@@ -763,6 +877,9 @@ impl App {
                 per_story[idx].push(rank);
                 computed.push((elem.id, rank));
 
+                let Some(group) = group else {
+                    continue;
+                };
                 let capacity_n = capacities_by_member.get(&elem.id).copied().ok_or_else(|| {
                     format!(
                         "部材 {:?}: 群判定用の耐力入力がありません。負担力では代用できません",
@@ -770,13 +887,7 @@ impl App {
                     )
                 })?;
                 let gi = rank_index_for_group(rank);
-                let group = ds_response
-                    .cuts
-                    .iter()
-                    .flat_map(|c| &c.forces)
-                    .find(|f| f.elem == elem.id)
-                    .map(|f| f.group);
-                if matches!(group, Some(ForceGroup::Wall | ForceGroup::Brace)) {
+                if matches!(group, ForceGroup::Wall | ForceGroup::Brace) {
                     wall_members[idx].push((gi, capacity_n));
                 } else {
                     cb_members[idx].push((gi, capacity_n));
@@ -829,7 +940,13 @@ impl App {
                 };
                 let cb_group = if self.core.design_rank_auto {
                     member_group(&cb_members[i]).ok_or_else(|| {
-                        if ds_response.cuts[i].forces.iter().any(|f| f.group == ForceGroup::Frame) {
+                        if ds_response.cuts[i].forces.iter().any(|force| {
+                            force.group == ForceGroup::Frame
+                                && evaluation_model.element(force.elem).is_some_and(|elem| {
+                                    holding_group_for_member(evaluation_model, elem, Some(force.group))
+                                        == Some(ForceGroup::Frame)
+                                })
+                        }) {
                             format!("層{}: 存在する柱梁群の耐力入力が欠損しています", i+1)
                         } else {
                             format!("層{}: 柱梁群を持たない構造の自動Ds判定は未対応です。明示設計入力が必要です", i+1)
@@ -858,6 +975,8 @@ impl App {
                     member_group(&wall_members[i]).ok_or_else(|| {
                         format!("層{}: 壁・筋かい群の耐力入力が欠損しています", i + 1)
                     })?
+                } else if rc_wall_failure.is_some_and(|failure| failure.layers.contains(&i)) {
+                    GroupType::D
                 } else {
                     explicit_group(rep_rank)
                 };
@@ -910,6 +1029,9 @@ impl App {
             ds_point: ds_point.clone(),
             capacity_point: capacity_point.clone(),
             ds_forces,
+            rc_wall_failure_layers: rc_wall_failure
+                .map_or_else(Vec::new, |failure| failure.layers.clone()),
+            other_collapse: earlier_other_collapse.cloned(),
             capacity_forces,
             termination: po.termination.clone(),
             capacity_termination: capacity_po.termination.clone(),
@@ -1055,6 +1177,42 @@ mod tests {
     use sepika_core::model::Material;
     use sepika_core::section_shape::{BeamStirrup, RcBeamRebar};
     use sepika_design_jp::secondary::holding_capacity::MemberRank;
+
+    #[test]
+    fn orthogonal_rc_wall_rank_does_not_change_the_column_and_beam_group() {
+        use sepika_design_jp::secondary::ds_group::{
+            ds_rc, member_group, rank_index_for_group, GroupType,
+        };
+        use MemberRank::{FA, FD};
+
+        let model = crate::app::rc_wall_side_column_tests::fixture::expanded_model();
+        let wall = model.element(ElemId(4)).unwrap();
+        let capacities = [
+            (ElemId(0), FA, 400_000.0),
+            (ElemId(2), FA, 500_000.0),
+            (wall.id, FD, 900_000.0),
+        ];
+        let frame: Vec<_> = capacities
+            .into_iter()
+            .filter(|(id, _, _)| {
+                holding_group_for_member(
+                    &model,
+                    model.element(*id).unwrap(),
+                    Some(ForceGroup::Frame),
+                ) == Some(ForceGroup::Frame)
+            })
+            .map(|(_, rank, capacity)| (rank_index_for_group(rank), capacity))
+            .collect();
+
+        assert_eq!(frame.len(), 2);
+        let group = member_group(&frame).unwrap();
+        assert_eq!(group, GroupType::A);
+        assert_eq!(ds_rc(GroupType::D, 0.0, group), 0.3);
+        assert_eq!(
+            holding_group_for_member(&model, wall, Some(ForceGroup::Wall)),
+            Some(ForceGroup::Wall)
+        );
+    }
 
     #[test]
     fn rc_rank_candidates_use_both_confirmed_faces() {
@@ -1531,11 +1689,9 @@ mod tests {
             .contains("Qの負担範囲を確認できません"));
     }
 
-    #[test]
-    fn rc_wall_619_existing_ds_entry_uses_adopted_run_wall_response_and_reports_inputs() {
+    fn wall_with_parallel_frame_holding_app() -> App {
         use sepika_core::ids::NodeId;
         use sepika_core::model::Constraint;
-        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
 
         let mut model = single_wall_619_model(1500.0);
         // 面内曲げを解放した壁側柱だけでは、X方向の偏心率に使う柱の水平剛性を確保できない。
@@ -1584,6 +1740,14 @@ mod tests {
         );
         crate::app::tests::select_holding_points(&mut app);
         give_wall_candidate_fixture_independent_column_ranks(&mut app);
+        app
+    }
+
+    #[test]
+    fn rc_wall_619_existing_ds_entry_uses_adopted_run_wall_response_and_reports_inputs() {
+        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+
+        let mut app = wall_with_parallel_frame_holding_app();
         app.core.design_rank_auto = true;
         let po = app.displayed_pushover().unwrap();
         let point = po.ds_evaluation.as_ref().unwrap_or_else(|| {
@@ -1654,6 +1818,583 @@ mod tests {
         app.core.model.materials[0].fc = Some(25.0);
         assert!(app.compute_holding_capacity().is_err());
         assert!(app.core.scoped.ds_wall_details.is_empty());
+    }
+
+    fn wall_shear_app(max_disp_mm: f64) -> App {
+        wall_shear_app_with_layers(max_disp_mm, true, 1)
+    }
+
+    fn wall_shear_app_with_layers(max_disp_mm: f64, gravity: bool, layers: usize) -> App {
+        use sepika_core::dof::Dof6Mask;
+        use sepika_core::ids::{NodeId, SectionId, StoryId};
+        use sepika_core::model::RcWallShearMethod;
+        use sepika_core::section_shape::{RebarSize, SectionShape};
+
+        let mut model = crate::app::rc_wall_side_column_tests::fixture::input_model();
+        for node in &mut model.nodes[2..] {
+            node.coord[2] = 5600.0;
+            node.restraint = Dof6Mask::FREE;
+        }
+        model.stories[1].elevation = Some(5600.0);
+        model.stories[1].weight_override = Some(20_000_000.0);
+        model.stress_cfg.rc_wall_shear_method = RcWallShearMethod::ArakawaMin;
+        model.wall_weight_generation = None;
+        for gravity in &mut model.load_cases[0].nodal {
+            gravity.values[2] = -1_500_000.0;
+        }
+        let SectionShape::RcColumnRect { rebar, .. } = model.sections[0].shape.as_mut().unwrap()
+        else {
+            panic!("RC側柱断面がありません");
+        };
+        rebar.main_dia = RebarSize::DiameterMm(35.0);
+        let SectionShape::RcWall { pwv_ratio, .. } = model.sections[2].shape.as_mut().unwrap()
+        else {
+            panic!("RC耐力壁断面がありません");
+        };
+        *pwv_ratio = Some(0.012);
+        for y_mm in [-3000.0, 3000.0] {
+            let offset = model.nodes.len() as u32;
+            for source in 0..4 {
+                let mut node = model.nodes[source].clone();
+                node.id = NodeId(offset + source as u32);
+                node.coord[1] = y_mm;
+                model.stories[node.story.unwrap().index()]
+                    .node_ids
+                    .push(node.id);
+                model.nodes.push(node);
+            }
+            for source in 0..2 {
+                let mut element = model.elements[source].clone();
+                element.id = ElemId(model.elements.len() as u32);
+                element.nodes.iter_mut().for_each(|node| node.0 += offset);
+                model.elements.push(element);
+            }
+        }
+        let mut columns: Vec<_> = [0, 1, 4, 5, 6, 7]
+            .iter()
+            .map(|&index| model.elements[index].clone())
+            .collect();
+        let upper_section = SectionId(model.sections.len() as u32);
+        if layers > 1 {
+            let source = &model.sections[0];
+            let SectionShape::RcColumnRect { rebar, .. } = source.shape.clone().unwrap() else {
+                unreachable!();
+            };
+            let mut section = SectionShape::RcColumnRect {
+                b: 900.0,
+                d: 900.0,
+                rebar,
+            }
+            .to_section(upper_section, "上階柱".into());
+            section.frame_use = source.frame_use;
+            section.material = source.material;
+            section.rebar_material = source.rebar_material;
+            section.shear_rebar_material = source.shear_rebar_material;
+            model.sections.push(section);
+        }
+        for layer in 1..layers {
+            let mut story = model.stories.last().unwrap().clone();
+            story.id = StoryId((layer + 1) as u32);
+            story.name = format!("{}F", layer + 2);
+            story.elevation = story.elevation.map(|elevation| elevation + 2800.0);
+            story.weight_override = Some(500_000.0);
+            story.node_ids.clear();
+            for column in &mut columns {
+                let mut node = model.nodes[column.nodes[1].index()].clone();
+                node.id = NodeId(model.nodes.len() as u32);
+                node.story = Some(story.id);
+                node.coord[2] += 2800.0;
+                story.node_ids.push(node.id);
+                column.id = ElemId(model.elements.len() as u32);
+                column.section = Some(upper_section);
+                column.nodes[0] = column.nodes[1];
+                column.nodes[1] = node.id;
+                model.nodes.push(node);
+                model.elements.push(column.clone());
+            }
+            model.stories.push(story);
+        }
+
+        let mut app = App::default();
+        app.load_model(crate::app::tests::with_explicit_pushover_gravity(model));
+        app.core.analysis_cfg.push_steps = 5;
+        app.core.analysis_cfg.push_use_max_disp = true;
+        app.core.analysis_cfg.push_use_drift_angle = false;
+        app.core.analysis_cfg.push_max_disp = max_disp_mm;
+        app.core.analysis_cfg.push_apply_long_term = gravity;
+        app.core.design_rank = MemberRank::FA;
+        app.core.design_frame = sepika_design_jp::secondary::holding_capacity::FrameType::RcWall;
+        app.run_preparation();
+        app.run_seismic(SeismicDir::X);
+        app.run_seismic(SeismicDir::Y);
+        app.run_pushover();
+        crate::app::tests::select_holding_points(&mut app);
+        app
+    }
+
+    #[test]
+    fn current_wall_failure_csv_holds_when_loading_settings_change() {
+        let mut app = wall_shear_app(500.0);
+        let csv = crate::summary::build_report_csv(&app);
+        assert!(csv.contains("せん断破壊時のQu・βu"));
+        assert!(csv.contains("壁脚せん断破壊"));
+        app.core.analysis_cfg.push_steps += 1;
+        let csv = crate::summary::build_report_csv(&app);
+        assert!(csv.contains("Ds・保有耐力の評価は保留"));
+        assert!(!csv.contains("せん断破壊時のQu・βu"));
+        assert!(!csv.contains("壁脚せん断破壊"));
+    }
+
+    #[test]
+    fn independently_confirmed_collapse_uses_earlier_same_run_for_both_evaluations() {
+        use crate::app::result_validity::OtherCollapseScope;
+        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::Ds;
+        let mut app = wall_shear_app(500.0);
+        app.adopt_holding_evaluation(Ds).unwrap();
+        let run = app.current_rc_wall_failure_run().unwrap();
+        let failure_step = run.rc_wall_shear_break().unwrap().step;
+        assert!(failure_step > 1);
+        let run_id = run.wall_run.as_ref().unwrap().run_id.clone();
+        let early_step = failure_step - 1;
+        let early_force = run.confirmed_history.as_ref().unwrap()[early_step as usize].cuts[0]
+            .evaluate()
+            .unwrap();
+        let apply = |app: &mut App, step| {
+            app.set_other_collapse(
+                0,
+                Some((
+                    step,
+                    OtherCollapseScope::Stories(vec![0]),
+                    "独立照査・層1・表4".into(),
+                )),
+            )
+        };
+        assert!(app
+            .set_other_collapse(0, Some((early_step, OtherCollapseScope::Whole, " ".into())))
+            .is_err());
+        assert!(app
+            .set_other_collapse(
+                0,
+                Some((
+                    early_step,
+                    OtherCollapseScope::Local {
+                        layer: 0,
+                        member: ElemId(u32::MAX)
+                    },
+                    "独立照査・範囲外部材".into()
+                ))
+            )
+            .is_err());
+        assert!(apply(&mut app, failure_step + 1).is_err());
+        assert_eq!(app.displayed_pushover().unwrap().steps[0].load_factor, 0.0);
+        let reason = apply(&mut app, 0).unwrap_err();
+        assert!(reason.contains("水平加力後の確定ステップ"), "{reason}");
+        apply(&mut app, failure_step).unwrap();
+        app.compute_unconfirmed_holding_capacity().unwrap();
+        assert_eq!(
+            app.core
+                .scoped
+                .holding_capacity_source
+                .as_ref()
+                .unwrap()
+                .ds_point
+                .step,
+            failure_step
+        );
+
+        apply(&mut app, early_step).unwrap();
+        let (candidate, _) = app.compute_unconfirmed_holding_capacity().unwrap();
+        let source = app.core.scoped.holding_capacity_source.as_ref().unwrap();
+        assert_eq!(source.ds_point.run_id, run_id);
+        assert_eq!(source.capacity_point.run_id, run_id);
+        assert_eq!(source.ds_point.step, early_step);
+        assert_eq!(source.capacity_point.step, early_step);
+        assert_eq!(source.ds_forces[0].beta_u, early_force.beta_u);
+        assert_eq!(candidate.stories[0].qu, early_force.qu_n.abs());
+        assert!(source.rc_wall_failure_layers.is_empty());
+        let (overall, details) = app.compute_holding_capacity_with_wall_failure();
+        assert!(overall
+            .err()
+            .unwrap()
+            .contains("全体・部分・局部崩壊形は採用保留"));
+        assert!(details
+            .iter()
+            .any(|detail| detail.contains(&format!("先行崩壊 step {early_step}"))));
+
+        let data = rmp_serde::to_vec_named(app.core.scoped.results.as_ref().unwrap()).unwrap();
+        app.core.scoped.results = Some(rmp_serde::from_slice(&data).unwrap());
+        let csv = crate::summary::build_report_csv(&app);
+        assert!(csv.contains("独立照査・層1・表4"));
+        assert!(csv.contains("先行崩壊時のQu・βu"));
+        assert!(!csv.contains("せん断破壊時のQu・βu"));
+
+        let saved = &mut app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .holding_evaluations[0];
+        saved
+            .other_collapse
+            .as_mut()
+            .unwrap()
+            .point
+            .run_id
+            .push_str("-別run");
+        let error = app.compute_unconfirmed_holding_capacity().err().unwrap();
+        assert!(error.contains("confirmed_run_mismatch"), "{error}");
+        assert!(app.core.scoped.holding_capacity_source.is_none());
+    }
+
+    #[test]
+    fn first_lateral_step_can_be_confirmed_when_gravity_is_omitted() {
+        use crate::app::result_validity::OtherCollapseScope;
+        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::Ds;
+        let mut app = wall_shear_app_with_layers(500.0, false, 1);
+        let run = app.displayed_pushover().unwrap();
+        assert!(run.steps[0].load_factor > 0.0);
+        assert!(run.rc_wall_shear_break().is_some(), "{:?}", run.termination);
+        app.adopt_holding_evaluation(Ds).unwrap();
+        app.set_other_collapse(
+            0,
+            Some((
+                0,
+                OtherCollapseScope::Whole,
+                "別途照査・最初の加力点".into(),
+            )),
+        )
+        .unwrap();
+        app.compute_unconfirmed_holding_capacity().unwrap();
+        let source = app.core.scoped.holding_capacity_source.as_ref().unwrap();
+        assert_eq!(source.ds_point.step, 0);
+        assert_eq!(source.capacity_point.step, 0);
+    }
+
+    #[test]
+    fn partial_collapse_report_uses_earlier_step_for_collapsed_and_other_layers() {
+        use crate::app::result_validity::OtherCollapseScope;
+        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::Ds;
+        let mut app = wall_shear_app_with_layers(500.0, true, 3);
+        app.adopt_holding_evaluation(Ds).unwrap();
+        let run = app.current_rc_wall_failure_run().unwrap_or_else(|| {
+            let raw = app.displayed_pushover().unwrap();
+            let model = holding_analysis_model(&app.core.model);
+            panic!(
+                "{:?}; {} steps; {:?}; {:?}",
+                raw.termination,
+                raw.steps.len(),
+                raw.validated_rc_wall_shear_break(&model),
+                raw.rc_wall_shear.as_ref().map(|history| &history.issues)
+            );
+        });
+        let step = run.rc_wall_shear_break().unwrap().step - 1;
+        let force = run.confirmed_history.as_ref().unwrap()[step as usize].cuts[2]
+            .evaluate()
+            .unwrap();
+        let value = format!(
+            "参考層せん断力={:.3} kN βu={:.6}",
+            force.qu_n.abs() / 1000.0,
+            force.beta_u
+        );
+        for layers in [vec![], vec![0, 0], vec![0, 3]] {
+            assert!(app
+                .set_other_collapse(
+                    0,
+                    Some((
+                        step,
+                        OtherCollapseScope::Stories(layers),
+                        "別途照査・範囲不正".into()
+                    ))
+                )
+                .is_err());
+        }
+        app.set_other_collapse(
+            0,
+            Some((
+                step,
+                OtherCollapseScope::Stories(vec![0, 1]),
+                "別途照査・複数層".into(),
+            )),
+        )
+        .unwrap();
+        let csv = crate::summary::build_report_csv(&app);
+        assert!(csv.contains("層1 別途確認した先行崩壊時のQu・βu"));
+        assert!(csv.contains("層2 別途確認した先行崩壊時のQu・βu"));
+        assert!(
+            csv.lines()
+                .any(|line| line.contains("層3 先行崩壊時の非崩壊階の参考値")
+                    && line.contains(&value))
+        );
+        assert!(csv.contains("層3 後行する壁せん断終局の参考値"));
+    }
+
+    #[test]
+    fn unresolved_wall_shear_holds_current_and_previously_saved_purpose_points() {
+        use sepika_solver::nonlinear::pushover::{
+            story_response::EvaluationPurpose::{Ds, HoldingCapacity},
+            PushoverTermination,
+        };
+        let mut app = wall_shear_app(0.2);
+        for purpose in [Ds, HoldingCapacity] {
+            app.adopt_holding_evaluation(purpose).unwrap();
+        }
+        let bundle = app.core.scoped.results.as_mut().unwrap();
+        let run = bundle.pushover_x.as_mut().unwrap();
+        assert!(run.rc_wall_shear_break().is_none());
+        let completed = run.termination.clone();
+        let unresolved = PushoverTermination::RcWallShearLimit {
+            load_factor: run.steps.last().unwrap().load_factor,
+            reason: "壁脚の耐力算定条件を確認できません".into(),
+        };
+        run.termination = unresolved.clone();
+        for input in &mut bundle.holding_evaluations {
+            input.run.termination = unresolved.clone();
+        }
+        let assert_held = |app: &mut App| {
+            let reason = app.compute_unconfirmed_holding_capacity().err().unwrap();
+            assert!(reason.contains("せん断終局が未確定"), "{reason}");
+            let csv = crate::summary::build_report_csv(app);
+            assert!(csv.contains("壁脚の耐力算定条件を確認できません"));
+            assert!(!csv.contains("Ds判定採用点"));
+            assert!(!csv.contains("保有耐力比較採用点"));
+            assert!(!csv.contains("層1 符号付き層切断面力[N]"));
+        };
+        assert_held(&mut app);
+        assert!(app
+            .adopt_holding_evaluation(Ds)
+            .unwrap_err()
+            .contains("せん断終局が未確定"));
+        assert!(app.adopt_holding_evaluation(HoldingCapacity).is_err());
+        let saved = rmp_serde::to_vec_named(app.core.scoped.results.as_ref().unwrap()).unwrap();
+        let bundle = app.core.scoped.results.as_mut().unwrap();
+        bundle
+            .holding_evaluations
+            .iter_mut()
+            .find(|input| input.point.purpose == Ds)
+            .unwrap()
+            .run
+            .termination = completed;
+        let reason = app.compute_unconfirmed_holding_capacity().err().unwrap();
+        assert!(reason.contains("せん断終局が未確定"), "{reason}");
+        app.core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .holding_evaluations
+            .clear();
+        assert_held(&mut app);
+        app.core.scoped.results = Some(rmp_serde::from_slice(&saved).unwrap());
+        app.core.analysis_cfg.push_steps += 1;
+        assert_held(&mut app);
+        let csv = crate::summary::build_report_csv(&app);
+        assert!(csv.contains("目的別参照run"));
+        assert!(!csv.contains("目的別採用run"));
+    }
+
+    #[test]
+    fn wall_failure_in_one_purpose_cannot_mix_with_another_runs_earlier_response() {
+        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::{
+            Ds, HoldingCapacity,
+        };
+        for (first, second) in [(Ds, HoldingCapacity), (HoldingCapacity, Ds)] {
+            let mut app = wall_shear_app(0.2);
+            assert!(app
+                .displayed_pushover()
+                .unwrap()
+                .rc_wall_shear_break()
+                .is_none());
+            app.adopt_holding_evaluation(first).unwrap();
+            let original = app
+                .displayed_pushover()
+                .unwrap()
+                .wall_run
+                .as_ref()
+                .unwrap()
+                .run_id
+                .clone();
+            app.core.analysis_cfg.push_max_disp = 500.0;
+            app.run_pushover();
+            crate::app::tests::select_holding_points(&mut app);
+            let run = app
+                .core
+                .scoped
+                .results
+                .as_mut()
+                .unwrap()
+                .pushover_x
+                .as_mut()
+                .unwrap();
+            let step = run.rc_wall_shear_break().unwrap().step;
+            let failure_run = run.wall_run.as_ref().unwrap().run_id.clone();
+            assert_ne!(failure_run, original);
+            app.adopt_holding_evaluation(second).unwrap();
+            let evaluation = app.compute_unconfirmed_holding_capacity();
+            if second == Ds {
+                evaluation.unwrap();
+                let source = app.core.scoped.holding_capacity_source.as_ref().unwrap();
+                assert_eq!(source.capacity_point.run_id, failure_run);
+                assert_eq!(source.ds_point.run_id, failure_run);
+                assert_eq!(source.capacity_point.step, step);
+                assert_eq!(source.ds_point.step, step);
+            } else {
+                let reason = evaluation.err().expect("同一破壊時点での照査が必要");
+                assert!(
+                    reason.contains("保有耐力比較用runだけでRC耐力壁がせん断破壊"),
+                    "{reason}"
+                );
+                assert!(app.core.scoped.holding_capacity_source.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn negative_pushover_uses_its_own_wall_forces_and_preserves_positive_adoption() {
+        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::Ds;
+        use sepika_solver::nonlinear::pushover::PushoverSign::{Negative, Positive};
+
+        let mut app = wall_shear_app(500.0);
+        app.adopt_holding_evaluation(Ds).unwrap();
+        app.core.analysis_cfg.push_sign = Negative;
+        assert!(app.current_rc_wall_report_run().is_none());
+        assert!(app.compute_unconfirmed_holding_capacity().is_err());
+
+        app.run_pushover();
+        crate::app::tests::select_holding_points(&mut app);
+        let step = app
+            .displayed_pushover()
+            .unwrap()
+            .rc_wall_shear_break()
+            .unwrap()
+            .step;
+        app.adopt_holding_evaluation(Ds).unwrap();
+        let signs: Vec<_> = app
+            .core
+            .scoped
+            .results
+            .as_ref()
+            .unwrap()
+            .holding_evaluations
+            .iter()
+            .map(|entry| entry.conditions.push_sign)
+            .collect();
+        assert_eq!(signs, vec![Positive, Negative]);
+        let run = app.current_rc_wall_failure_run().unwrap();
+        assert_eq!(run.wall_run.as_ref().unwrap().sign, Negative);
+        let report = crate::summary::rc_wall_shear_failure_rows(&app.core.model, run, None);
+        assert!(report
+            .iter()
+            .any(|(_, value)| value.contains(&format!("加力=Negative step={step}"))));
+        assert!(report
+            .iter()
+            .any(|(_, value)| value.contains("符号付き層切断面力=-")));
+
+        let (candidate, _) = app.compute_unconfirmed_holding_capacity().unwrap();
+        let source = app.core.scoped.holding_capacity_source.as_ref().unwrap();
+        assert_eq!(source.ds_point.run_id, source.capacity_point.run_id);
+        assert_eq!(source.ds_point.step, step);
+        assert!(source.ds_forces[0].qu_n < 0.0);
+        assert_eq!(candidate.stories[0].qu, source.ds_forces[0].qu_n.abs());
+    }
+
+    #[test]
+    fn wall_failure_overrides_earlier_reference_and_uses_one_state_for_qu_beta_and_ds() {
+        use sepika_solver::nonlinear::pushover::story_response::{EvaluationPurpose, ForceGroup};
+        let mut app = wall_shear_app(500.0);
+        let (step, qu_n, beta_u) = {
+            let run = app
+                .core
+                .scoped
+                .results
+                .as_mut()
+                .unwrap()
+                .pushover_x
+                .as_mut()
+                .unwrap();
+            let step = run.rc_wall_shear_break().unwrap().step;
+            let cut = &run
+                .confirmed_history
+                .as_ref()
+                .unwrap()
+                .iter()
+                .find(|r| r.step == step)
+                .unwrap()
+                .cuts[0];
+            let qu_n = cut.forces.iter().map(|force| force.force_n).sum::<f64>();
+            let wall_n = cut
+                .forces
+                .iter()
+                .filter(|force| force.group == ForceGroup::Wall)
+                .map(|force| force.force_n)
+                .sum::<f64>();
+            assert!(step > 1);
+            run.ds_evaluation.as_mut().unwrap().step = step - 1;
+            run.capacity_evaluation = None;
+            (step, qu_n, wall_n / qu_n)
+        };
+        let (candidate, _) = app.compute_unconfirmed_holding_capacity().unwrap();
+        let source = app.core.scoped.holding_capacity_source.as_ref().unwrap();
+        assert_eq!(source.ds_point.step, step);
+        assert_eq!(source.capacity_point.step, step);
+        assert_eq!(source.ds_point.run_id, source.capacity_point.run_id);
+        assert!((candidate.stories[0].qu - qu_n).abs() < 1e-6);
+        assert!((source.ds_forces[0].beta_u - beta_u).abs() < 1e-12);
+        assert!((0.0..=1.0).contains(&beta_u) && beta_u > 0.0);
+        let expected_ds = if beta_u <= 0.3 {
+            0.40
+        } else if beta_u <= 0.7 {
+            0.45
+        } else {
+            0.55
+        };
+        assert_eq!(candidate.stories[0].ds, expected_ds);
+        app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
+        let saved = &app
+            .core
+            .scoped
+            .results
+            .as_ref()
+            .unwrap()
+            .holding_evaluations[0];
+        assert_eq!(saved.point.step, step);
+        assert!(saved
+            .run
+            .confirmed_history
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|r| r.step == step));
+        let report = crate::summary::rc_wall_shear_failure_rows(&app.core.model, &saved.run, None);
+        assert!(report
+            .iter()
+            .any(|(_, text)| text.contains(&format!("Qu={:.3} kN βu={beta_u:.6}", qu_n / 1000.0))));
+        let (overall, wall_failure) = app.compute_holding_capacity_with_wall_failure();
+        let Err(reason) = overall else {
+            panic!("壁の破壊時点だけでは全体の採用条件を満たさない");
+        };
+        assert!(
+            reason.contains("全体・部分・局部崩壊形は採用保留"),
+            "{reason}"
+        );
+        assert!(!reason.contains("壁せん断破壊時のβuは採用保留"), "{reason}");
+        assert!(wall_failure
+            .iter()
+            .any(|row| row.contains(&format!("Ds候補={expected_ds:.3}"))));
+        let saved = &mut app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .holding_evaluations[0];
+        saved.run.rc_wall_shear.as_mut().unwrap().checks[step as usize].checks[0].ultimate_n *= 1.2;
+        assert!(app.current_rc_wall_failure_run().is_none());
+        let reason = app.compute_holding_capacity().err().unwrap();
+        assert!(
+            reason.contains("せん断照査が同じ確定壁応答と不整合"),
+            "{reason}"
+        );
     }
 
     fn rebar() -> RcBeamRebar {
@@ -1927,22 +2668,11 @@ mod tests {
         let elem_id = last.elem;
         let (expanded, _, _) = sepika_core::wall_expand::expand_wall_elements(&app.core.model);
         let elem = expanded.element(elem_id).unwrap();
-        let qu = po
-            .wall_capacities
-            .iter()
-            .find(|(id, _)| *id == elem_id)
-            .unwrap()
-            .1;
         let geom = sepika_core::model::wall_element_geometry(elem, &expanded).unwrap();
-        let r2 = sepika_element::wall::wall_element::WallElement::opening_strength_reduction(
-            elem, &expanded,
-        );
         let fc = expanded.element_material(elem).unwrap().fc.unwrap();
-        let tau_case_qw = 0.105 * fc * 150.0 * geom.lw * r2;
-        assert!(
-            tau_case_qw < 0.99 * qu[0],
-            "τu単独の試験で頭打ちに達しない: Qw={tau_case_qw}, Qu={qu:?}"
-        );
+        let expected_detail = format!("τu/Fc={:.9}", wall.qw_n.abs() / (fc * 150.0 * geom.lw));
+        let projected_detail = format!("τu/Fc={:.9}", wall.qdir_n.abs() / (fc * 150.0 * geom.lw));
+        assert_ne!(expected_detail, projected_detail);
         app.core.design_rank_auto = true;
         app.core.wall_structure = true;
         let reason = app.compute_holding_capacity().err().unwrap();
@@ -1961,49 +2691,29 @@ mod tests {
             }
         }
         give_wall_candidate_fixture_independent_column_ranks(&mut app);
-        use sepika_design_jp::secondary::holding_capacity::MemberRank;
-        for (qw, expected) in [
-            (qu[0], MemberRank::FD),
-            (-qu[1], MemberRank::FD),
-            (tau_case_qw, MemberRank::FB),
-        ] {
-            let bundle = app.core.scoped.results.as_mut().unwrap();
-            let po = bundle.pushover_x.as_mut().unwrap();
-            let wall = po
-                .wall_history
-                .as_mut()
+        let (holding, _) = app
+            .compute_unconfirmed_holding_capacity()
+            .expect("斜め壁の専用応答で種別を判定");
+        assert_eq!(
+            holding
+                .member_ranks
+                .iter()
+                .find(|(id, _)| *id == elem_id)
                 .unwrap()
-                .last_mut()
-                .unwrap()
-                .response
-                .as_mut()
-                .unwrap();
-            wall.qw_n = qw;
-            wall.top.force_n = wall.inplane_axis.map(|component| qw * component);
-            wall.qdir_n = wall.top.force_n[0];
-            wall.bottom.force_n = wall.top.force_n.map(|force| -force);
-            wall.top.moment_nmm = [0.0; 3];
-            wall.bottom.moment_nmm = [
-                wall.height_mm * wall.top.force_n[1],
-                -wall.height_mm * wall.top.force_n[0],
-                0.0,
-            ];
-            wall.equilibrium_residual.force_n = [0.0; 3];
-            wall.equilibrium_residual.moment_nmm = [0.0; 3];
-            assert!((wall.qdir_n.abs() - c * qw.abs()).abs() < 1e-6);
-            let (holding, _) = app
-                .compute_unconfirmed_holding_capacity()
-                .expect("斜め壁の専用応答で種別を判定");
-            assert_eq!(
-                holding
-                    .member_ranks
-                    .iter()
-                    .find(|(id, _)| *id == elem_id)
-                    .unwrap()
-                    .1,
-                expected,
-                "Qdirへ投影して局所頭打ち/τuを低下させない"
-            );
-        }
+                .1,
+            MemberRank::FA
+        );
+        assert!(app
+            .core
+            .scoped
+            .ds_wall_details
+            .iter()
+            .any(|detail| detail.contains(&expected_detail)));
+        assert!(app
+            .core
+            .scoped
+            .ds_wall_details
+            .iter()
+            .all(|detail| !detail.contains(&projected_detail)));
     }
 }

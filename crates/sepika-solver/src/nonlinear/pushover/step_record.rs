@@ -79,6 +79,9 @@ pub(super) struct RecordedSteps {
 }
 
 impl<'a> StepRecorder<'a> {
+    pub(super) fn next_step(&self) -> u32 {
+        self.confirmed_history.len() as u32
+    }
     pub(super) fn new(
         model: &Model,
         dofmap: &DofMap,
@@ -115,49 +118,60 @@ impl<'a> StepRecorder<'a> {
         }
     }
 
-    /// 確定したステップを 1 つ記録する。
-    ///
-    /// `load_factor` は参照外力ベクトル q に対する倍率で、呼び出し側が決めて渡す。
-    /// 性能曲線は同じ確定状態の物理材端力と支持反力から回復する。
-    pub(super) fn record(
-        &mut self,
+    pub(super) fn trial_cuts(
+        &self,
         load_factor: f64,
         model: &Model,
         dofmap: &DofMap,
         behaviors: &[Box<dyn ElementBehavior>],
-        total_disp: &[f64],
-    ) -> Result<RecordedStep, String> {
-        let step = self.confirmed_history.len() as u32;
+        trial_disp: &[f64],
+    ) -> Result<Vec<super::story_response::StoryCut>, String> {
         let responses = super::geom::member_recording_responses(model, behaviors)?;
-        let member_step = record_member_step(model, dofmap, behaviors, total_disp, &responses)
-            .map_err(|error| format!("増分解析・部材履歴 step={step}: {error}"))?;
-        let source = self.physical_loads.case_at(load_factor);
-        let physical = super::physical_response::PhysicalStep::recover(
+        let physical = self.physical_step(
+            load_factor,
+            model,
+            dofmap,
+            behaviors,
+            trial_disp,
+            &responses,
+        )?;
+        self.story_cuts(load_factor, model, dofmap, behaviors, &responses, &physical)
+    }
+
+    fn physical_step(
+        &self,
+        load_factor: f64,
+        model: &Model,
+        dofmap: &DofMap,
+        behaviors: &[Box<dyn ElementBehavior>],
+        displacement: &[f64],
+        responses: &[Option<sepika_element::behavior::LoadedFrameResponse>],
+    ) -> Result<super::physical_response::PhysicalStep, String> {
+        super::physical_response::PhysicalStep::recover(
             model,
             dofmap,
             self.fixed_dofs.clone(),
             behaviors,
-            &responses,
-            total_disp,
-            source,
+            responses,
+            displacement,
+            self.physical_loads.case_at(load_factor),
             self.physical_loads.reference.clone(),
-        )?;
-        let capacity = physical.capacity_forces(model, dofmap, self.dir)?;
-        let roof = get_roof_disp(total_disp, model, dofmap, self.dir);
-        let base_shear = capacity.base;
-        let story_drift = compute_story_drift(model, dofmap, total_disp, self.dir);
-        let drift_angle = max_story_drift_angle(&story_drift, self.heights);
+        )
+    }
 
+    fn story_cuts(
+        &self,
+        load_factor: f64,
+        model: &Model,
+        dofmap: &DofMap,
+        behaviors: &[Box<dyn ElementBehavior>],
+        responses: &[Option<sepika_element::behavior::LoadedFrameResponse>],
+        physical: &super::physical_response::PhysicalStep,
+    ) -> Result<Vec<super::story_response::StoryCut>, String> {
         let mut cuts = super::story_response::record_cuts_with_responses(
-            model, dofmap, behaviors, self.dir, &responses, &physical,
+            model, dofmap, behaviors, self.dir, responses, physical,
         );
-        let external: Vec<_> = (0..dofmap.n_active())
-            .map(|a| {
-                self.reference_external.get(a).copied().unwrap_or(0.) * load_factor
-                    + self.constant_external.get(a).copied().unwrap_or(0.)
-            })
-            .collect();
-        let force_scale = crate::common::newton::l2_norm(&external).max(1.0);
+        let force_scale = self.force_scale(dofmap, load_factor);
         let d = self.dir.horizontal_index();
         for cut in &mut cuts {
             cut.reference_n = super::physical_response::load_above(
@@ -174,6 +188,51 @@ impl<'a> StepRecorder<'a> {
                 * force_scale
                 * (model.nodes.len() as f64).sqrt();
         }
+        Ok(cuts)
+    }
+
+    fn force_scale(&self, dofmap: &DofMap, load_factor: f64) -> f64 {
+        let external: Vec<_> = (0..dofmap.n_active())
+            .map(|a| {
+                self.reference_external.get(a).copied().unwrap_or(0.) * load_factor
+                    + self.constant_external.get(a).copied().unwrap_or(0.)
+            })
+            .collect();
+        crate::common::newton::l2_norm(&external).max(1.0)
+    }
+
+    /// 確定したステップを 1 つ記録する。
+    ///
+    /// `load_factor` は参照外力ベクトル q に対する倍率で、呼び出し側が決めて渡す。
+    /// 性能曲線は同じ確定状態の物理材端力と支持反力から回復する。
+    pub(super) fn record(
+        &mut self,
+        load_factor: f64,
+        model: &Model,
+        dofmap: &DofMap,
+        behaviors: &[Box<dyn ElementBehavior>],
+        total_disp: &[f64],
+    ) -> Result<RecordedStep, String> {
+        let step = self.confirmed_history.len() as u32;
+        let responses = super::geom::member_recording_responses(model, behaviors)?;
+        let member_step = record_member_step(model, dofmap, behaviors, total_disp, &responses)
+            .map_err(|error| format!("増分解析・部材履歴 step={step}: {error}"))?;
+        let physical = self.physical_step(
+            load_factor,
+            model,
+            dofmap,
+            behaviors,
+            total_disp,
+            &responses,
+        )?;
+        let capacity = physical.capacity_forces(model, dofmap, self.dir)?;
+        let roof = get_roof_disp(total_disp, model, dofmap, self.dir);
+        let base_shear = capacity.base;
+        let story_drift = compute_story_drift(model, dofmap, total_disp, self.dir);
+        let drift_angle = max_story_drift_angle(&story_drift, self.heights);
+
+        let cuts = self.story_cuts(load_factor, model, dofmap, behaviors, &responses, &physical)?;
+        let force_scale = self.force_scale(dofmap, load_factor);
 
         self.capacity_curve.push(CapacityPoint {
             step,
@@ -304,6 +363,7 @@ impl<'a> StepRecorder<'a> {
                 step,
                 members,
                 rc_column_force_profiles,
+                rc_wall_faces: None,
                 cuts,
             });
         Ok(RecordedStep { roof, drift_angle })
@@ -316,6 +376,26 @@ impl<'a> StepRecorder<'a> {
                 .into_iter()
                 .map(|check| SteelLimitRecord { step, check }),
         );
+    }
+
+    pub(super) fn rc_wall_shear_step(
+        &mut self,
+        checks: Vec<super::rc_wall_shear::RcWallShearCheck>,
+        faces: super::rc_wall_shear::RcWallSideColumnFaces,
+    ) -> super::rc_wall_shear::RcWallShearStep {
+        let step = self
+            .confirmed_history
+            .last_mut()
+            .expect("確定ステップ記録済み");
+        step.rc_wall_faces = Some(faces);
+        super::rc_wall_shear::RcWallShearStep {
+            run_id: step.run_id.clone(),
+            input_generation: step.input_generation.clone(),
+            direction: step.direction,
+            sign: step.sign,
+            step: step.step,
+            checks,
+        }
     }
 
     /// 1 ステップも確定していないか。

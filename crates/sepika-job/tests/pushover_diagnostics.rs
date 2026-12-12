@@ -6,6 +6,7 @@ use sepika_core::model::{
 };
 use sepika_job::compute::compute_pushover;
 use sepika_job::{AnalysisSettings, JobError};
+use sepika_solver::nonlinear::pushover::PushoverSign;
 
 fn perfectly_plastic_damper_model() -> Model {
     let mut horizontal = Dof6Mask::FIXED;
@@ -120,4 +121,20 @@ fn 水平荷重で確定ステップを得られない場合は公開解析ジ�
         matches!(&error, JobError::Convergence(reason) if reason.contains("水平荷重の増分で確定ステップが得られません")),
         "{error}"
     );
+}
+
+#[test]
+fn 公開の増分解析ジョブは設定した符号で載荷する() {
+    let model = perfectly_plastic_damper_model();
+    let cfg = AnalysisSettings {
+        push_apply_long_term: false,
+        push_steps: 1,
+        push_sign: PushoverSign::Negative,
+        push_use_drift_angle: false,
+        ..Default::default()
+    };
+    let result = compute_pushover(model, cfg).unwrap();
+    assert_eq!(result.wall_run.unwrap().sign, PushoverSign::Negative);
+    assert!(result.steps.last().unwrap().top_disp < 0.0);
+    assert!(result.steps.last().unwrap().base_shear < 0.0);
 }

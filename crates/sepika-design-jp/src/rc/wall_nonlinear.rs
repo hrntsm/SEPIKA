@@ -100,42 +100,13 @@ pub fn wall_shear_crack(inp: &WallShearTrilinearInput) -> Result<f64, String> {
     if inp.opening.is_some() {
         return Err("有開口壁のQc用開口低減率が未確定のため参考骨格は未対応です".into());
     }
-    if [inp.fc, inp.t, inp.wall_length_mm]
-        .iter()
-        .any(|v| !v.is_finite() || *v <= 0.0)
-    {
-        return Err("Qc用のFc・実壁厚・柱心距離は有限の正値が必要です".into());
-    }
-    const N_PER_MM2_PER_KGF_PER_CM2: f64 = 0.0980665;
-    if inp.fc > 360.0 * N_PER_MM2_PER_KGF_PER_CM2 {
-        return Err("Qcの算定はFcが360 kgf/cm²（約35.3 N/mm²）以下の範囲です".into());
-    }
-    let aw_qc_mm2 = inp.t * inp.wall_length_mm;
-    let tau_cr = (inp.fc / 20.0).min(1.5 * (5.0 * N_PER_MM2_PER_KGF_PER_CM2 + inp.fc / 100.0));
-    let qc_n = tau_cr * aw_qc_mm2;
-    if !aw_qc_mm2.is_finite() || aw_qc_mm2 <= 0.0 || !qc_n.is_finite() || qc_n <= 0.0 {
-        return Err("Qc用壁板面積・ひび割れ耐力を有限の正値として算定できません".into());
-    }
-    Ok(qc_n)
+    sepika_core::rc_wall_capacity::wall_shear_crack(inp.fc, inp.t, inp.wall_length_mm)
 }
 
 /// 横筋比（実壁厚基準）・横筋降伏強度/Fc `[N/mm²]` から終局割線剛性比を求める。
 /// 強度は有限正、比は有限かつ 0〜0.015。Fc の原研究範囲外はエラー。
 pub fn wall_shear_beta_s(inp: &WallShearTrilinearInput) -> Result<f64, String> {
-    if !inp.fc.is_finite() || !(170.0 * 0.0980665..=280.0 * 0.0980665).contains(&inp.fc) {
-        return Err("Fc が剛性低下率の原研究範囲（170〜280 kgf/cm²）外です".into());
-    }
-    if !inp.sigma_wh.is_finite() || inp.sigma_wh <= 0.0 {
-        return Err("横筋の降伏強度 fy は有限の正値が必要です".into());
-    }
-    if !inp.pwh_ratio.is_finite() || !(0.0..=0.015).contains(&inp.pwh_ratio) {
-        return Err("横筋比 pwh_ratio は有限かつ 0〜0.015 が必要です".into());
-    }
-    let beta = 0.46 * inp.pwh_ratio * inp.sigma_wh / inp.fc + 0.14;
-    if !(0.0..1.0).contains(&beta) {
-        return Err("横筋による剛性低下率が 0〜1 の適用域を満たしません".into());
-    }
-    Ok(beta)
+    sepika_core::rc_wall_capacity::wall_shear_beta_s(inp.fc, inp.sigma_wh, inp.pwh_ratio)
 }
 
 /// 開口低減率 r（無次元、耐震壁。RC 終局強度設計資料）。

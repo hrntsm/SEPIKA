@@ -487,6 +487,7 @@ mod tests {
             member_history: vec![],
             fiber_states: vec![],
             termination: Default::default(),
+            rc_wall_shear: None,
         }
     }
 
@@ -539,6 +540,7 @@ mod tests {
             member_history: vec![],
             fiber_states: vec![],
             termination: Default::default(),
+            rc_wall_shear: None,
         };
         let result = check_holding_capacity(
             &pushover,
