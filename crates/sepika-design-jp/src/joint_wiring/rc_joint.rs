@@ -1,5 +1,7 @@
 //! RC柱梁接合部の検定入力。
 
+pub(super) mod ds;
+
 use super::{rc_joint_hoops, ForcesAt, RC_JOINT_HOOP_RECOMMENDATION_LABEL};
 use crate::rc::joint::{
     effective_joint_width, joint_allowable_shear, joint_shear_demand, roundoff_equal, JointShape,
@@ -547,6 +549,11 @@ fn joint_hoops(
     }) {
         return Err("梁の取付きが柱断面の範囲に収まらず、接合部帯筋の配筋範囲と有効脚を確定できません。別途照査してください".into());
     }
+    hoop_layout(model, columns)
+}
+
+fn hoop_layout(model: &Model, columns: &[Column<'_>]) -> Result<String, String> {
+    let first = &columns[0];
     let normalized: Vec<_> = columns
         .iter()
         .map(|column| {
@@ -759,14 +766,11 @@ struct PlaneContext<'a> {
     general_reviews: &'a [&'a str],
 }
 
-/// RC柱梁接合部の一次設計結果を追加する。
-pub(super) fn check_rc_joint(
-    model: &Model,
-    adjacency: &NodeAdjacency,
-    member_forces: &[(ElemId, ForcesAt<'_>)],
+fn joint_members<'a>(
+    model: &'a Model,
+    adjacency: &'a NodeAdjacency,
     nid: NodeId,
-    out: &mut Vec<JointRow>,
-) {
+) -> Option<(Vec<&'a ElementData>, Vec<&'a ElementData>)> {
     let mut cols = Vec::new();
     let mut girders = Vec::new();
     for elem in adjacency.elements_at(model, nid) {
@@ -786,8 +790,22 @@ pub(super) fn check_rc_joint(
         .iter()
         .any(|elem| matches!(shape_of(elem), Some(SectionShape::RcBeamRect { .. })))
     {
-        return;
+        return None;
     }
+    Some((cols, girders))
+}
+
+/// RC柱梁接合部の一次設計結果を追加する。
+pub(super) fn check_rc_joint(
+    model: &Model,
+    adjacency: &NodeAdjacency,
+    member_forces: &[(ElemId, ForcesAt<'_>)],
+    nid: NodeId,
+    out: &mut Vec<JointRow>,
+) {
+    let Some((cols, mut girders)) = joint_members(model, adjacency, nid) else {
+        return;
+    };
     let columns = cols
         .iter()
         .map(|elem| {
@@ -922,7 +940,7 @@ pub(super) fn check_rc_joint_ultimate(
     }
     if has_column && has_beam {
         out.push((nid, "接合部終局(RC)".to_string(), CheckOutcome::Skipped {
-            reason: "RC柱梁接合部の終局自動算定は未対応です。検討目的・設計状態、検討方向別の柱梁・直交梁と形状・有効幅・せい、左右梁引張力と同一面の上下柱せん断力、材料・配筋・定着条件の成立を一組で確認できません。未指定の材料・配筋・応力を0又は適合とは扱いません。".to_string(),
+            reason: "静的検定では接合部終局を判定しません。Ds算定時の保証設計は保有水平耐力の画面で確認してください。静的応力だけでは検討目的・設計状態、検討方向別の梁降伏型、上下柱せん断力と材料・配筋・定着の成立を確認できません。".to_string(),
         }));
     }
 }

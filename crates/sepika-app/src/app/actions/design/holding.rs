@@ -1285,6 +1285,51 @@ mod tests {
     }
 
     #[test]
+    fn rc_joint_ds_alpha_and_unavailable_reason_follow_only_the_adopted_run() {
+        use super::holding_clear_span::rc_rank_portal;
+        use crate::app::rc_wall_side_column_tests::fixture::expanded_model;
+        use sepika_core::result_contract::{ANALYSIS_CONTRACT_VERSION, DESIGN_CONTRACT_VERSION};
+        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+
+        let mut app = rc_rank_portal(expanded_model(), false, 3000.0);
+        app.adopt_holding_evaluation(EvaluationPurpose::HoldingCapacity)
+            .unwrap();
+        assert!(app.rc_joint_ds_report().is_empty());
+        app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
+        let ds = app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .holding_evaluations
+            .iter_mut()
+            .find(|input| input.point.purpose == EvaluationPurpose::Ds)
+            .unwrap();
+        assert_eq!(ds.rc_joint_alpha, 1.1);
+        ds.rc_joint_alpha = 1.25;
+        app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
+        let (mut restored, path) = crate::app::result_contract_tests::restore(
+            &app,
+            Some(ANALYSIS_CONTRACT_VERSION),
+            Some(DESIGN_CONTRACT_VERSION),
+            "rc-joint-ds-alpha",
+        );
+        std::fs::remove_file(path).unwrap();
+        let lines = restored.rc_joint_ds_report();
+        assert!(!lines.is_empty());
+        assert!(
+            lines
+                .iter()
+                .all(|line| line.contains("α=1.25 未算定") && line.contains("十字形")),
+            "{lines:?}"
+        );
+        assert!(crate::summary::build_report_csv(&restored).contains("α=1.25 未算定"));
+        restored.core.model.nodes[0].coord[0] += 1.0;
+        assert!(restored.rc_joint_ds_report().is_empty());
+    }
+
+    #[test]
     fn rc_column_ds_details_are_available_without_a_holding_capacity_point() {
         use super::holding_clear_span::rc_rank_portal;
         use crate::app::rc_wall_side_column_tests::fixture::expanded_model;
