@@ -6,14 +6,15 @@ mod column;
 use sepika_core::{
     dof::Dof6Mask,
     model::{default_combinations, default_load_cases, Model},
+    rc_rebar_geom::RectEdge,
     section_shape::{RebarSize, SectionShape, StandardRebar},
 };
 use sepika_design_jp::ultimate::{
     collect_rc_ultimate_checks, MemberDemand, RcUltimateBondAxis, RcUltimateBondBar,
     RcUltimateBondConfinement, RcUltimateBondDemand, RcUltimateBondElasticStress,
     RcUltimateBondInput, RcUltimateBondMomentDistribution, RcUltimateBondPlacement,
-    RcUltimateBondTransverseRebar, RcUltimateCutoffBarStress, RcUltimateThroughBarYield,
-    UltimateCheck, UltimateShearOptions,
+    RcUltimateBondRow, RcUltimateBondTransverseRebar, RcUltimateCutoffBarStress,
+    RcUltimateThroughBarYield, UltimateCheck, UltimateShearOptions,
 };
 
 fn member(is_beam: bool) -> Model {
@@ -105,6 +106,153 @@ fn check_bond_demand(model: &Model, bond: RcUltimateBondDemand) -> UltimateCheck
 }
 
 #[test]
+fn six_bars_share_one_splitting_plane_but_use_distinct_lengths() {
+    for (is_beam, depth, through_tau, cutoff_tau) in [
+        (true, 287.5, 1.990049751243781, 1.45985401459854),
+        (false, 537.5, 2.099447513812155, 1.623931623931624),
+    ] {
+        let mut model = member(is_beam);
+        let d25 = RebarSize::Standard(StandardRebar::D25);
+        match model.sections[0].shape.as_mut().unwrap() {
+            SectionShape::RcBeamRect { b, rebar, .. } => {
+                *b = 452.0;
+                rebar.top = vec![6];
+                rebar.main_dia = d25;
+                rebar.stirrup.legs = 3;
+                rebar.stirrup.pitch = 142.66;
+            }
+            SectionShape::RcColumnRect { b, rebar, .. } => {
+                *b = 452.0;
+                rebar.x = vec![6];
+                rebar.main_dia = d25;
+                rebar.hoop.legs_x = 3;
+                rebar.hoop.pitch = 142.66;
+            }
+            _ => unreachable!(),
+        }
+        let previous = &model.sections[0];
+        let mut updated = previous
+            .shape
+            .as_ref()
+            .unwrap()
+            .to_section(previous.id, previous.name.clone());
+        updated.material = previous.material;
+        updated.rebar_material = previous.rebar_material;
+        updated.shear_rebar_material = previous.shear_rebar_material;
+        updated.frame_use = previous.frame_use;
+        model.sections[0] = updated;
+        model.validate().unwrap();
+        let plane = RcUltimateBondConfinement {
+            clear_spacing_mm: 40.0,
+            minimum_cover_mm: 40.0,
+            splitting_plane_bar_count: 6,
+            transverse_rebar: Some(RcUltimateBondTransverseRebar {
+                area_mm2: 213.99,
+                spacing_mm: 142.66,
+            }),
+        };
+        let row = |through: &[u32], cutoff: &[u32], common| {
+            RcUltimateBondRow::from_detail(RectEdge::Top, 0.0, true, through, cutoff, common)
+        };
+        let complete = row(&[1, 2, 5, 6], &[3, 4], true);
+        let run = |row, yielding, length, through_plane, cutoff_plane| {
+            let bar_input = |bar, confinement| RcUltimateBondInput {
+                bar_designation_mm: 25.0,
+                effective_depth_mm: depth,
+                confinement,
+                ..input(is_beam, bar)
+            };
+            check_bond_demand(
+                &model,
+                RcUltimateBondDemand::ThroughAndCutoff {
+                    row,
+                    through: bar_input(
+                        RcUltimateBondBar::Through {
+                            yielding,
+                            clear_span_mm: 3000.0,
+                            cutoff_unnecessary_distance_mm: Some(200.0),
+                        },
+                        through_plane,
+                    ),
+                    cutoff: bar_input(cutoff(length, 200.0), cutoff_plane),
+                },
+            )
+        };
+        let one = RcUltimateThroughBarYield::OneEndWithOtherElastic;
+        for (yielding, expected) in [
+            (RcUltimateThroughBarYield::BothEnds, through_tau),
+            (one, cutoff_tau),
+        ] {
+            let result = run(complete, yielding, 2000.0, Some(plane), Some(plane));
+            assert!(result.bond_unchecked_reason.is_none(), "{result:?}");
+            let stress = result.bond_stress.unwrap();
+            assert!((stress.capacity_mpa - 1.68).abs() < 1e-12);
+            assert!((stress.demand_mpa - expected).abs() < 1e-12);
+            assert_eq!(result.bond_development_length_ok, Some(true));
+        }
+        for (row, reason) in [
+            (row(&[1, 2, 5, 6], &[2, 4], true), "重複"),
+            (row(&[1, 2, 5, 6], &[3], true), "漏れ"),
+            (row(&[1, 2], &[3], true), "合計本数"),
+            (row(&[1, 2, 5, 6], &[], true), "両組"),
+        ] {
+            let result = run(row, one, 2000.0, Some(plane), Some(plane));
+            assert!(result.bond_stress.is_none() && result.bond_development_length_ok.is_none());
+            assert!(result.bond_unchecked_reason.unwrap().contains(reason));
+        }
+        for (cutoff, expected) in [(&[2, 4][..], Some(false)), (&[2, 5][..], None)] {
+            let result = run(
+                row(&[1, 2, 5, 6], cutoff, true),
+                one,
+                400.0,
+                Some(plane),
+                Some(plane),
+            );
+            assert_eq!(result.bond_development_length_ok, expected);
+        }
+        let unknown = row(&[1, 2, 5, 6], &[3, 4], false);
+        let fewer = RcUltimateBondConfinement {
+            splitting_plane_bar_count: 4,
+            ..plane
+        };
+        let wider = RcUltimateBondConfinement {
+            clear_spacing_mm: 41.0,
+            ..plane
+        };
+        let denser = RcUltimateBondConfinement {
+            transverse_rebar: Some(RcUltimateBondTransverseRebar {
+                area_mm2: 213.99,
+                spacing_mm: 100.0,
+            }),
+            ..plane
+        };
+        for (row, through, cutoff, reason) in [
+            (unknown, Some(plane), Some(plane), "共通の付着割裂面"),
+            (complete, Some(plane), None, "横補強筋"),
+            (complete, Some(fewer), Some(fewer), "鉄筋本数"),
+            (complete, Some(wider), Some(wider), "あき・かぶり"),
+            (complete, Some(denser), Some(denser), "横補強筋"),
+            (
+                complete,
+                Some(plane),
+                Some(RcUltimateBondConfinement {
+                    transverse_rebar: None,
+                    ..plane
+                }),
+                "両組で共通",
+            ),
+        ] {
+            for (length, ok) in [(2000.0, true), (400.0, false)] {
+                let result = run(row, one, length, through, cutoff);
+                assert!(result.bond_stress.is_none() && !result.ok);
+                assert_eq!(result.bond_development_length_ok, Some(ok));
+                assert!(result.bond_unchecked_reason.unwrap().contains(reason));
+            }
+        }
+    }
+}
+
+#[test]
 fn cutoff_geometry_reason_is_kept_alongside_an_earlier_stress_reason_without_directions() {
     let model = member(false);
     let through = RcUltimateBondInput {
@@ -136,7 +284,11 @@ fn cutoff_geometry_reason_is_kept_alongside_an_earlier_stress_reason_without_dir
     ] {
         let result = check_bond_demand(
             &model,
-            RcUltimateBondDemand::ThroughAndCutoff { through, cutoff },
+            RcUltimateBondDemand::ThroughAndCutoff {
+                through,
+                cutoff,
+                row: RcUltimateBondRow::from_detail(RectEdge::Top, 0.0, true, &[1, 3], &[2], true),
+            },
         );
         assert!(result.beam_bond.is_none() && result.bond_development_length_ok.is_none());
         assert!(result

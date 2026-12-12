@@ -1131,7 +1131,22 @@ fn ultimate_bond_uses_yield_stress_and_keeps_an_independent_cutoff_length_failur
                     tension_side: RcUltimateBeamBondTensionSide::Bottom,
                 },
                 represents_all_bond_checks: true,
-                bars: bond,
+                bars: match bond {
+                    RcUltimateBondDemand::ThroughAndCutoff {
+                        through,
+                        cutoff,
+                        mut row,
+                    } => {
+                        row.distance_from_i_face_mm = distance_from_i_face_mm;
+                        row.cutoff_toward_j = distance_from_i_face_mm == 0.0;
+                        RcUltimateBondDemand::ThroughAndCutoff {
+                            through,
+                            cutoff,
+                            row,
+                        }
+                    }
+                    _ => bond,
+                },
             };
             MemberDemand {
                 beam_bond: Some(RcUltimateBeamBondDemand {
@@ -1253,8 +1268,21 @@ fn ultimate_bond_uses_yield_stress_and_keeps_an_independent_cutoff_length_failur
                 Some(345.0),
             )
         };
-        let combined =
-            |cutoff| check_pair(RcUltimateBondDemand::ThroughAndCutoff { through, cutoff });
+        let row = super::RcUltimateBondRow::from_detail(
+            sepika_core::rc_rebar_geom::RectEdge::Bottom,
+            0.0,
+            true,
+            &[1, 4],
+            &[2, 3],
+            true,
+        );
+        let combined = |cutoff| {
+            check_pair(RcUltimateBondDemand::ThroughAndCutoff {
+                through,
+                cutoff,
+                row,
+            })
+        };
         let low_cutoff_stress =
             RcUltimateCutoffBarStress::WithoutFlexuralYield(RcUltimateBondElasticStress {
                 long_term_tensile_stress_mpa: 85.0,
@@ -1280,6 +1308,7 @@ fn ultimate_bond_uses_yield_stress_and_keeps_an_independent_cutoff_length_failur
             RcUltimateBondDemand::ThroughAndCutoff {
                 through,
                 cutoff: cutoff(3500.0, l_prime, low_cutoff_stress),
+                row,
             },
         ] {
             let result = check_pair_with(bond, false);
@@ -1304,6 +1333,7 @@ fn ultimate_bond_uses_yield_stress_and_keeps_an_independent_cutoff_length_failur
         assert!((cutoff_governs.bond_stress.unwrap().demand_mpa - 0.66).abs() < 1e-12);
         assert!(!cutoff_governs.ok && cutoff_governs.unchecked_reason.is_none());
         let missing = check_pair(RcUltimateBondDemand::Single(through));
+        assert!(missing.bond_stress.is_none());
         assert!(!missing.ok && missing.bond_development_length_ok.is_none());
         assert!(missing.detail.contains("併用するカットオフ筋の照査入力"));
         let mismatched = combined(cutoff(3500.0, l_prime + 100.0, low_cutoff_stress));

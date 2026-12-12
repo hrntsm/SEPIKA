@@ -3,6 +3,7 @@ mod asymmetric;
 
 use sepika_core::dof::Dof6Mask;
 use sepika_core::model::Model;
+use sepika_core::rc_rebar_geom::RectEdge;
 use sepika_core::section_shape::{BeamStirrup, RebarSize, SectionShape, StandardRebar};
 use sepika_design_jp::ultimate::{
     collect_rc_ultimate_checks, MemberDemand, RcUltimateBeamBondDemand,
@@ -10,8 +11,8 @@ use sepika_design_jp::ultimate::{
     RcUltimateBeamHingeShearDemand, RcUltimateBeamHingeShearDirectionDemand, RcUltimateBondAxis,
     RcUltimateBondBar, RcUltimateBondConfinement, RcUltimateBondDemand,
     RcUltimateBondElasticStress, RcUltimateBondInput, RcUltimateBondMomentDistribution,
-    RcUltimateBondPlacement, RcUltimateCutoffBarStress, RcUltimateThroughBarYield,
-    StaticBeamHingeMechanism, UltimateCheck, UltimateShearOptions,
+    RcUltimateBondPlacement, RcUltimateBondRow, RcUltimateCutoffBarStress,
+    RcUltimateThroughBarYield, StaticBeamHingeMechanism, UltimateCheck, UltimateShearOptions,
 };
 use sepika_solver::statics::analysis::SeismicDir;
 
@@ -54,6 +55,10 @@ fn input(bar: RcUltimateBondBar, side: RcUltimateBeamBondTensionSide) -> RcUltim
             transverse_rebar: None,
         }),
     }
+}
+
+fn top_row() -> RcUltimateBondRow {
+    RcUltimateBondRow::from_detail(RectEdge::Top, 0.0, true, &[1, 4], &[2, 3], true)
 }
 
 fn through(
@@ -629,6 +634,100 @@ fn cutoff_length_pass_requires_the_design_tension_side_but_not_a_calculated_stre
 }
 
 #[test]
+fn paired_direction_requires_the_declared_row_and_checks_factors_before_lengths() {
+    use RcUltimateBeamBondTensionSide::Top;
+    let model = model();
+    let both = demand();
+    let through = input(
+        RcUltimateBondBar::Through {
+            clear_span_mm: 3000.0,
+            cutoff_unnecessary_distance_mm: Some(200.0),
+            yielding: RcUltimateThroughBarYield::WithoutFlexuralYield {
+                moment_distribution: RcUltimateBondMomentDistribution::NearAntisymmetric,
+                stress: top_stress(),
+            },
+        },
+        Top,
+    );
+    let check = |row, development_length_mm, lateral_factor| {
+        let cutoff = input(
+            RcUltimateBondBar::Cutoff {
+                development_length_mm,
+                clear_span_mm: 3000.0,
+                unnecessary_distance_mm: 200.0,
+                stress: RcUltimateCutoffBarStress::WithoutFlexuralYield(
+                    RcUltimateBondElasticStress {
+                        long_term_tensile_stress_mpa: 60.0,
+                        lateral_tensile_stress_mpa: 100.0,
+                        lateral_factor,
+                    },
+                ),
+            },
+            Top,
+        );
+        directional(
+            &model,
+            RcUltimateBeamBondDemand {
+                positive: Some(RcUltimateBeamBondDirectionDemand {
+                    bars: RcUltimateBondDemand::ThroughAndCutoff {
+                        through,
+                        cutoff,
+                        row,
+                    },
+                    ..both.positive.unwrap()
+                }),
+                ..both
+            },
+        )
+    };
+    let verified = check(top_row(), 1600.0, 1.5);
+    let positive = verified.beam_bond.unwrap().positive;
+    assert!(positive.unchecked_reason.is_none());
+    assert!((positive.through_sigma_d_mpa.unwrap() - 176.77558101977465).abs() < 1e-10);
+    assert_eq!(positive.cutoff_sigma_d_mpa, Some(210.0));
+    assert_eq!(verified.bond_development_length_ok, Some(true));
+    let mut wrong_section = top_row();
+    wrong_section.distance_from_i_face_mm = 150.0;
+    let mut wrong_side = top_row();
+    wrong_side.edge = RectEdge::Bottom;
+    let mut wrong_end = top_row();
+    wrong_end.cutoff_toward_j = false;
+    let mut no_plane = top_row();
+    no_plane.common_plane_confirmed = false;
+    let overlap = RcUltimateBondRow::from_detail(RectEdge::Top, 0.0, true, &[1, 4], &[1, 3], true);
+    for (row, length, factor, reason, expected) in [
+        (wrong_section, 1600.0, 1.5, "検定断面の位置", None),
+        (wrong_side, 1600.0, 1.5, "対象辺", None),
+        (wrong_end, 1600.0, 1.5, "指定側の内法", None),
+        (overlap, 1600.0, 1.5, "重複", None),
+        (overlap, 310.0, 1.5, "重複", Some(false)),
+        (no_plane, 1600.0, 1.5, "共通の付着割裂面", Some(true)),
+        (no_plane, 310.0, 1.5, "共通の付着割裂面", Some(false)),
+        (top_row(), 3001.0, 2.0, "割増が一致しません", None),
+        (overlap, 310.0, 2.0, "割増が一致しません", Some(false)),
+    ] {
+        let checked = check(row, length, factor);
+        let directions = checked.beam_bond.unwrap();
+        assert!(directions.negative.stress.is_some() && directions.positive.stress.is_none());
+        assert!(
+            directions
+                .positive
+                .unchecked_reason
+                .unwrap()
+                .contains(reason),
+            "{checked:?}"
+        );
+        assert_eq!(checked.bond_development_length_ok, expected);
+        assert!(!checked.ok);
+    }
+    let missing_length = check(top_row(), f64::NAN, 1.5);
+    let local = missing_length.beam_bond.unwrap().positive;
+    assert!(local.through_sigma_d_mpa.is_some() && local.cutoff_sigma_d_mpa.is_none());
+    assert!(local.unchecked_reason.unwrap().contains("付着長さ"));
+    assert_eq!(missing_length.bond_development_length_ok, None);
+}
+
+#[test]
 fn paired_cutoff_can_confirm_its_length_without_using_the_through_bar_stress() {
     use RcUltimateBeamBondTensionSide::Top;
     let model = model();
@@ -742,7 +841,11 @@ fn paired_cutoff_can_confirm_its_length_without_using_the_through_bar_stress() {
             &model,
             RcUltimateBeamBondDemand {
                 positive: Some(RcUltimateBeamBondDirectionDemand {
-                    bars: RcUltimateBondDemand::ThroughAndCutoff { through, cutoff },
+                    bars: RcUltimateBondDemand::ThroughAndCutoff {
+                        through,
+                        cutoff,
+                        row: top_row(),
+                    },
                     ..positive
                 }),
                 ..supplied
@@ -775,6 +878,7 @@ fn paired_cutoff_can_confirm_its_length_without_using_the_through_bar_stress() {
             RcUltimateBeamBondDemand {
                 positive: Some(RcUltimateBeamBondDirectionDemand {
                     bars: RcUltimateBondDemand::ThroughAndCutoff {
+                        row: top_row(),
                         through: through_with_factor(f64::NAN),
                         cutoff: cutoff(
                             ld_mm,
@@ -879,7 +983,22 @@ fn paired_cutoff_can_confirm_its_length_without_using_the_through_bar_stress() {
                         tension_side,
                         ..positive.section
                     },
-                    bars: RcUltimateBondDemand::ThroughAndCutoff { through, cutoff },
+                    bars: RcUltimateBondDemand::ThroughAndCutoff {
+                        through,
+                        cutoff,
+                        row: if tension_side == Top {
+                            top_row()
+                        } else {
+                            RcUltimateBondRow::from_detail(
+                                RectEdge::Bottom,
+                                0.0,
+                                true,
+                                &[1],
+                                &[2],
+                                true,
+                            )
+                        },
+                    },
                 }),
                 ..supplied
             },
@@ -943,7 +1062,18 @@ fn single_bar_in_the_tension_layer_cannot_confirm_two_distinct_bond_groups() {
                 &model,
                 RcUltimateBeamBondDemand {
                     positive: Some(RcUltimateBeamBondDirectionDemand {
-                        bars: RcUltimateBondDemand::ThroughAndCutoff { through, cutoff },
+                        bars: RcUltimateBondDemand::ThroughAndCutoff {
+                            through,
+                            cutoff,
+                            row: RcUltimateBondRow::from_detail(
+                                RectEdge::Top,
+                                0.0,
+                                true,
+                                &[],
+                                &[1],
+                                true,
+                            ),
+                        },
                         ..positive
                     }),
                     ..supplied
@@ -961,6 +1091,55 @@ fn single_bar_in_the_tension_layer_cannot_confirm_two_distinct_bond_groups() {
             );
             assert!(by_direction.negative.stress.is_some() && checked.bond_stress.is_some());
             assert!(checked.detail.contains("引張側の主筋が2本未満"));
+        }
+    }
+}
+
+#[test]
+fn zero_moments_require_two_bars_on_each_side_to_confirm_paired_length() {
+    use RcUltimateBeamBondTensionSide::Top;
+    let mut model = model();
+    let mut supplied = demand();
+    let mut positive = supplied.positive.unwrap();
+    positive.section.long_term_mz_nmm = 0.0;
+    positive.section.lateral_mz_nmm = 0.0;
+    for (bottom_count, development_length_mm, expected) in [
+        (2, 1600.0, Some(true)),
+        (1, 1600.0, None),
+        (1, 310.0, Some(false)),
+    ] {
+        let Some(SectionShape::RcBeamRect { rebar, .. }) = model.sections[0].shape.as_mut() else {
+            unreachable!()
+        };
+        rebar.bottom = vec![bottom_count];
+        model.validate().unwrap();
+        positive.bars = RcUltimateBondDemand::ThroughAndCutoff {
+            through: input(
+                RcUltimateBondBar::Through {
+                    clear_span_mm: 3000.0,
+                    cutoff_unnecessary_distance_mm: Some(200.0),
+                    yielding: RcUltimateThroughBarYield::Unverified,
+                },
+                Top,
+            ),
+            cutoff: input(
+                RcUltimateBondBar::Cutoff {
+                    development_length_mm,
+                    clear_span_mm: 3000.0,
+                    unnecessary_distance_mm: 200.0,
+                    stress: RcUltimateCutoffBarStress::Unverified,
+                },
+                Top,
+            ),
+            row: top_row(),
+        };
+        supplied.positive = Some(positive);
+        let checked = directional(&model, supplied);
+        let local = checked.beam_bond.unwrap().positive;
+        assert_eq!(local.development_length_ok, expected, "{checked:?}");
+        assert_eq!(checked.bond_development_length_ok, expected);
+        if bottom_count == 1 {
+            assert!(local.unchecked_reason.unwrap().contains("両側の主筋"));
         }
     }
 }
@@ -1046,6 +1225,7 @@ fn explicit_yield_conflicts_with_directional_bond_even_when_both_moments_are_zer
             )
         };
         let pair = |yielding| RcUltimateBondDemand::ThroughAndCutoff {
+            row: top_row(),
             through: input(
                 RcUltimateBondBar::Through {
                     clear_span_mm: 3000.0,
@@ -1271,6 +1451,14 @@ fn cutoff_distances_cannot_reach_past_either_face_from_the_verification_section(
     for bars in [
         RcUltimateBondDemand::Single(misplaced_cutoff),
         RcUltimateBondDemand::ThroughAndCutoff {
+            row: RcUltimateBondRow::from_detail(
+                RectEdge::Top,
+                1500.0,
+                true,
+                &[1, 4],
+                &[2, 3],
+                true,
+            ),
             through,
             cutoff: misplaced_cutoff,
         },
@@ -1456,6 +1644,7 @@ fn reaching_yield_before_amplification_contradicts_non_yielding_without_hiding_l
         };
         let checked = check(
             RcUltimateBondDemand::ThroughAndCutoff {
+                row: top_row(),
                 through: paired_through,
                 cutoff: RcUltimateBondInput {
                     effective_depth_mm,
