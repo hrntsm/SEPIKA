@@ -12,7 +12,7 @@ use sepika_core::model::{ElementKind, LoadCase, Model, WallSideColumnIndex};
 use sepika_core::section_shape::SectionShape;
 use sepika_element::frame::beam::MemberForces;
 use std::borrow::Cow;
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
@@ -27,6 +27,7 @@ pub(super) struct WallCheckContext<'a> {
     term: LoadTerm,
     selected_terms: Option<&'a [(LoadCaseId, f64)]>,
     side_columns: OnceCell<WallSideColumnIndex>,
+    continuous: RefCell<HashMap<ElemId, CheckOutcome>>,
     safety: Option<Result<WallSafetyReference<'a>, &'a str>>,
     reference_cases: OnceCell<Result<Cow<'a, [LoadCase]>, &'static str>>,
 }
@@ -42,6 +43,7 @@ impl<'a> WallCheckContext<'a> {
             term,
             selected_terms,
             side_columns: OnceCell::new(),
+            continuous: RefCell::new(HashMap::new()),
             safety: None,
             reference_cases: OnceCell::new(),
         }
@@ -254,7 +256,9 @@ fn check_walls_selected(
             || CheckOutcome::Skipped {
                 reason: "壁の検定用幾何が不足しています".into(),
             },
-            |geometry| allowable::check(context, elem, geometry, &bindings, forces),
+            |geometry| {
+                allowable::check(context, elem, geometry, &bindings, forces, reference_batch)
+            },
         );
         out.push((elem.nodes[0], "耐震壁(RC)".into(), outcome));
         if context.safety.is_some() {

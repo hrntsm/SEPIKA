@@ -292,43 +292,210 @@ fn wall_concrete_uses_outside_dimensions_and_records_centerline_substitution() {
     verify(&model, 1.065, "l=4000.0 mm", true);
 }
 
-#[test]
-fn adjacent_walls_with_shared_column_do_not_reuse_its_allowable_capacity() {
+fn continuous_wall_model(extra_spans: &[f64]) -> Model {
     let mut model = wall_with_columns_model();
-    for (source, id) in [(1, 4), (2, 5)] {
-        let mut node = model.nodes[source].clone();
-        node.id = NodeId(id);
-        node.coord[0] += 4000.0;
-        model.nodes.push(node);
+    let mut left = [1, 2];
+    for &length in extra_spans {
+        let bottom = model.nodes.len() as u32;
+        let top = bottom + 1;
+        for (source, id) in [(left[0], bottom), (left[1], top)] {
+            let mut node = model.nodes[source as usize].clone();
+            node.id = NodeId(id);
+            node.coord[0] += length;
+            model.nodes.push(node);
+        }
+        for (source, nodes) in [
+            (0, vec![left[0], bottom, top, left[1]]),
+            (1, vec![left[0], bottom]),
+            (2, vec![left[1], top]),
+            (4, vec![bottom, top]),
+        ] {
+            let mut element = model.elements[source].clone();
+            element.id = ElemId(model.elements.len() as u32);
+            element.nodes = nodes.into_iter().map(NodeId).collect();
+            model.elements.push(element);
+        }
+        left = [bottom, top];
     }
-    for (source, id, nodes) in [
-        (0, 5, vec![1, 4, 5, 2]),
-        (1, 6, vec![1, 4]),
-        (2, 7, vec![2, 5]),
-        (4, 8, vec![4, 5]),
-    ] {
-        let mut element = model.elements[source].clone();
-        element.id = ElemId(id);
-        element.nodes = nodes.into_iter().map(NodeId).collect();
-        model.elements.push(element);
-    }
-    let forces = [(0.0, [0.0, 100_000.0, 0.0, 0.0, 0.0, 0.0])];
-    let checks = collect_wall_design_checks(
-        &model,
-        &[(ElemId(0), &forces), (ElemId(5), &forces)],
-        LoadTerm::Long,
-        None,
-        "G+P",
-        None,
-    );
-    let allowable: Vec<_> = checks
+    model
+}
+
+fn continuous_wall_checks(model: &Model, term: LoadTerm, shears: &[f64]) -> Vec<CheckOutcome> {
+    let responses: Vec<_> = shears
         .iter()
-        .filter(|w| w.kind == crate::wall_check::WallCheckKind::AllowableShear)
+        .map(|&q| [(0.0, [0.0, q, 0.0, 0.0, 0.0, 0.0])])
         .collect();
-    assert_eq!(allowable.len(), 2);
-    assert!(allowable.iter().all(|w| matches!(
-        &w.outcome, CheckOutcome::Skipped {reason} if reason.contains("側柱 ID 4") && reason.contains("共有")
-    )), "{allowable:?}");
+    let batch: Vec<_> = [0, 5, 9]
+        .into_iter()
+        .zip(&responses)
+        .map(|(id, f)| (ElemId(id), f.as_slice()))
+        .collect();
+    collect_wall_design_checks(model, &batch, term, None, "G+P", None)
+        .into_iter()
+        .filter(|w| w.kind == crate::wall_check::WallCheckKind::AllowableShear)
+        .map(|w| w.outcome)
+        .collect()
+}
+
+#[test]
+fn continuous_wall_counts_middle_column_once_and_keeps_signed_span_forces() {
+    let model = continuous_wall_model(&[4000.0]);
+    for (term, qa) in [
+        (LoadTerm::Long, 877_200.0),
+        (LoadTerm::Short, 4_836_206.049),
+    ] {
+        let checks = continuous_wall_checks(&model, term, &[500_000.0, -400_000.0]);
+        assert_eq!(checks.len(), 2);
+        for outcome in checks {
+            let CheckOutcome::Checked(result) = outcome else {
+                panic!("{outcome:?}")
+            };
+            assert!(result.detail.contains("連続2スパン全体"));
+            assert!(result.detail.contains("壁 ID 5 Q=-400000.0 N"));
+            assert!(
+                result.components[0].detail.contains("l=8600.0 mm"),
+                "{result:?}"
+            );
+            assert!((result.ratio() - 100_000.0 / qa).abs() < 1e-8, "{result:?}");
+        }
+    }
+}
+
+#[test]
+fn continuous_wall_uses_each_panel_reinforcement_and_normalizes_reversed_span() {
+    let mut model = continuous_wall_model(&[6000.0, 3000.0]);
+    let mut section = model.sections[0].clone();
+    section.id = SectionId(3);
+    if let Some(SectionShape::RcWall { pwh_ratio, .. }) = &mut section.shape {
+        *pwh_ratio = Some(0.004);
+    }
+    model.sections.push(section);
+    model.elements[5].section = Some(SectionId(3));
+    model.elements[5].nodes = [4, 1, 2, 5].map(NodeId).into_iter().collect();
+    let checks =
+        continuous_wall_checks(&model, LoadTerm::Short, &[100_000.0, -300_000.0, 200_000.0]);
+    assert_eq!(checks.len(), 3);
+    for outcome in checks {
+        let CheckOutcome::Checked(result) = outcome else {
+            panic!("{outcome:?}")
+        };
+        assert!(
+            result.components[0].detail.contains("l=13600.0 mm"),
+            "{result:?}"
+        );
+        assert!(
+            (result.ratio() - 600_000.0 / 6_019_347.271).abs() < 1e-8,
+            "{result:?}"
+        );
+    }
+}
+
+#[test]
+fn continuous_wall_does_not_cut_out_spans_when_one_is_unsupported() {
+    let mut model = continuous_wall_model(&[6000.0, 3000.0]);
+    let skipped = |model: &Model, q: &[f64]| {
+        let checks = continuous_wall_checks(model, LoadTerm::Long, q);
+        assert_eq!(checks.len(), 3);
+        assert!(
+            checks
+                .iter()
+                .all(|r| matches!(r, CheckOutcome::Skipped { .. })),
+            "{checks:?}"
+        );
+    };
+    skipped(&model, &[10.0, 20.0]);
+    model.elements[7].end_cond[0] = EndCondition::Pinned;
+    skipped(&model, &[10.0, 20.0, 30.0]);
+    model.elements[7].end_cond[0] = EndCondition::Fixed;
+    set_wall_openings(&mut model, vec![opening_at(300.0, 800.0, 700.0, 500.0)]);
+    skipped(&model, &[10.0, 20.0, 30.0]);
+    model.wall_attrs.clear();
+    let mut section = model.sections[0].clone();
+    section.id = SectionId(3);
+    section.thickness = Some(200.0);
+    if let Some(SectionShape::RcWall { thickness, .. }) = &mut section.shape {
+        *thickness = 200.0;
+    }
+    model.sections.push(section);
+    model.elements[9].section = Some(SectionId(3));
+    skipped(&model, &[10.0, 20.0, 30.0]);
+    model.elements[9].section = Some(SectionId(0));
+    model.elements.pop();
+    skipped(&model, &[10.0, 20.0, 30.0]);
+}
+
+#[test]
+fn continuous_wall_damage_control_requires_q1_applicability_in_every_span() {
+    let mut model = continuous_wall_model(&[4000.0]);
+    model.sections[0].shear_rebar_material = None;
+    let checks = continuous_wall_checks(&model, LoadTerm::Short, &[700_000.0, 615_800.0]);
+    assert!(checks.iter().all(|r| matches!(r, CheckOutcome::Checked(result)
+        if result.components[0].detail.contains("Q1に基づく適合") && (result.ratio() - 1.0).abs() < 1e-10)), "{checks:?}");
+    let checks = continuous_wall_checks(&model, LoadTerm::Short, &[700_000.0, 615_801.0]);
+    assert!(checks
+        .iter()
+        .all(|r| matches!(r, CheckOutcome::Skipped { .. })));
+    let mut section = model.sections[0].clone();
+    section.id = SectionId(3);
+    if let Some(SectionShape::RcWall { pwv_ratio, .. }) = &mut section.shape {
+        *pwv_ratio = Some(0.002);
+    }
+    model.sections.push(section);
+    model.elements[5].section = Some(SectionId(3));
+    let checks = continuous_wall_checks(&model, LoadTerm::Short, &[10.0, 20.0]);
+    assert!(checks
+        .iter()
+        .all(|r| matches!(r, CheckOutcome::Skipped { reason } if reason.contains("下限"))));
+}
+
+#[test]
+fn continuous_wall_safety_amplifies_only_the_signed_seismic_sum() {
+    use crate::wall_check::{WallSafetyRoute, WallSafetySettings};
+    use sepika_element::frame::beam::MemberForces;
+    let mut model = continuous_wall_model(&[4000.0]);
+    model.elements[5].nodes = [4, 1, 2, 5].map(NodeId).into_iter().collect();
+    let response = |q| MemberForces {
+        at: vec![
+            (0.0, [0.0, q, 0.0, 0.0, 0.0, 0.0]),
+            (1.0, [0.0, q, 0.0, 0.0, 0.0, 0.0]),
+        ],
+    };
+    let gravity = [
+        (ElemId(0), response(-40_000.0)),
+        (ElemId(5), response(-10_000.0)),
+    ];
+    let checks = |g: &[(ElemId, MemberForces)]| {
+        collect_wall_safety_checks(
+            &model,
+            &[
+                (ElemId(5), response(60_000.0)),
+                (ElemId(0), response(210_000.0)),
+            ],
+            None,
+            "G+P+E",
+            None,
+            WallSafetySettings {
+                route: Some(WallSafetyRoute::Route1),
+                factor: None,
+            },
+            Ok(g),
+        )
+    };
+    let rows = checks(&gravity);
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let CheckOutcome::Checked(result) = row.outcome else {
+            panic!("{row:?}")
+        };
+        assert!(
+            result.detail.contains("QL=-30000.0 N、QE=180000.0 N"),
+            "{result:?}"
+        );
+        assert!(result.components[0].detail.contains("QD=330000.0 N"));
+    }
+    assert!(checks(&gravity[..1]).iter().all(
+        |w| matches!(&w.outcome,CheckOutcome::Skipped { reason } if reason.contains("長期応答不足"))
+    ));
 }
 
 #[test]
