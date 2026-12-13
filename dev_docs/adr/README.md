@@ -306,6 +306,8 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0241](0241-rc-noncollapsed-story-design-ds.md) | accepted | RC造の非崩壊階では最初の崩壊時点の応力から求めたDsを設計に用いる |
 | [0242](0242-exclude-elastic-wall-girders-from-ds.md) | accepted | 壁と一体のRC剛梁をDsの自動部材種別と柱梁群の集計から除く |
 | [0243](0243-rc-brittle-member-shear-qu.md) | accepted | 事前指定したRC梁・柱のせん断破壊時に対象階のQuを求める |
+| [0244](0244-pushover-qu-evaluation.md) | accepted | 増分解析でQuを評価する時点を終了目標と抵抗限界の先後で決める |
+| [0245](0245-standard-seismic-wall-reference.md) | accepted | RC耐力壁の初期耐力を求める水平参照荷重に標準EX・EYを使う |
 
 ## 規約
 
