@@ -145,3 +145,25 @@ fn negative_load_uses_its_own_selection_and_preserves_signed_shear() {
         .external_n += 5000.;
     assert!(brittle_qu(&m, &change, SeismicDir::X).is_err());
 }
+
+#[test]
+fn earlier_spring_limit_blocks_design_even_with_coverage() {
+    use sepika_solver::nonlinear::pushover::{MemberShearYield, ShearYieldEvent};
+    let m = input();
+    let mut run = solve(&m, 5);
+    run.shear_yields.push(ShearYieldEvent {
+        step: 0,
+        elem: ElemId(0),
+        detail: Some(MemberShearYield {
+            at_i: true,
+            is_rc: true,
+            shear_n: [105_000., 0.],
+            limit_n: 100_000.,
+            governing_axis: Some(0),
+            exactly_at_limit: false,
+        }),
+    });
+    let event = brittle_qu(&m, &run, SeismicDir::X).unwrap().unwrap();
+    assert!(event.step > 0);
+    assert!(event.restriction.unwrap().contains("step 0"));
+}

@@ -1806,11 +1806,43 @@ pub(crate) fn rc_wall_shear_failure_rows(
             reported_layers.push(layer);
         }
         if reference && !earlier {
+            if let Some(wall) = run.rc_wall_shear_break() {
+                for id in &wall.walls {
+                    rows.push((
+                        format!("RC耐力壁 ID {} 壁脚せん断終局の到達参考", id.0),
+                        format!("指定RC部材と同じ step {} で到達", wall.step),
+                    ));
+                }
+            }
             return rows;
         }
     }
     let earlier_other =
         earlier_other.filter(|other| other.point.step as usize + 1 < run.steps.len());
+    if let Some(other) = earlier_other {
+        rows.push(("採用する先行崩壊".into(), other.describe()));
+        for layer in model.layers().iter().filter(|layer| is_above_ground(layer)) {
+            let index = layer.index;
+            let (label, force_label) = if other.includes_layer(index) {
+                ("別途確認した先行崩壊時のQu・βu", "Qu")
+            } else {
+                ("先行崩壊時の非崩壊階の参考層せん断力とβu", "参考層せん断力")
+            };
+            let value = match run.evaluate_stories_in_layers(&other.point, purpose, &[index]) {
+                Ok(forces) => {
+                    let force = &forces[0];
+                    format!(
+                        "{force_label}={:.3} kN βu={:.6} 符号付き層切断面力={:.3} kN",
+                        force_kn(force.qu_n.abs()),
+                        force.beta_u,
+                        force_kn(force.qu_n)
+                    )
+                }
+                Err(reason) => reason,
+            };
+            rows.push((format!("層{} {label}", index + 1), value));
+        }
+    }
     if run.rc_wall_shear_break().is_none()
         && !matches!(
             run.termination,
@@ -1853,30 +1885,7 @@ pub(crate) fn rc_wall_shear_failure_rows(
             point.run_id, point.direction, point.step
         ),
     ));
-    if let Some(other) = earlier_other {
-        rows.push(("採用する先行崩壊".into(), other.describe()));
-        for layer in model.layers().iter().filter(|layer| is_above_ground(layer)) {
-            let index = layer.index;
-            let (label, force_label) = if other.includes_layer(index) {
-                ("別途確認した先行崩壊時のQu・βu", "Qu")
-            } else {
-                ("先行崩壊時の非崩壊階の参考層せん断力とβu", "参考層せん断力")
-            };
-            let value = match run.evaluate_stories_in_layers(&other.point, purpose, &[index]) {
-                Ok(forces) => {
-                    let force = &forces[0];
-                    format!(
-                        "{force_label}={:.3} kN βu={:.6} 符号付き層切断面力={:.3} kN",
-                        force_kn(force.qu_n.abs()),
-                        force.beta_u,
-                        force_kn(force.qu_n)
-                    )
-                }
-                Err(reason) => reason,
-            };
-            rows.push((format!("層{} {label}", index + 1), value));
-        }
-    } else {
+    if earlier_other.is_none() && !run.has_brittle_break() {
         rows.push((
             "先行する他の崩壊形".into(),
             "他の崩壊形が同じrunで先行する場合は、別途照査した根拠と確定stepを登録してください"

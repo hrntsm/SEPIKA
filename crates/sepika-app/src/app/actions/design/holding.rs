@@ -2391,6 +2391,28 @@ mod tests {
         std::fs::remove_file(path).unwrap();
         assert!(crate::summary::build_report_csv(&restored).contains("指定RC部材破壊時のQu"));
         restored.compute_unconfirmed_holding_capacity().unwrap();
+        restored
+            .set_other_collapse(
+                0,
+                Some((
+                    step - 1,
+                    OtherCollapseScope::Whole,
+                    "先行する全体崩壊の確認".into(),
+                )),
+            )
+            .unwrap();
+        restored.compute_unconfirmed_holding_capacity().unwrap();
+        let report = crate::summary::build_report_csv(&restored);
+        assert!(report.contains("別途確認した先行崩壊時のQu・βu"));
+        assert!(report.contains("指定RC部材破壊時の参考層せん断力"));
+        let source = restored
+            .core
+            .scoped
+            .holding_capacity_source
+            .as_ref()
+            .unwrap();
+        assert_eq!(source.capacity_point.step, step - 1);
+        assert_eq!(source.ds_point.step, step - 1);
         restored.core.model.stress_cfg.rc_brittle[0]
             .coverage
             .clear();
