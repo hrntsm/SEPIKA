@@ -304,6 +304,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0239](0239-required-steel-joist-bolts.md) | accepted | 鋼小梁の支持端の高力ボルトを必須入力とする（準備計算時と小梁算定APIの実行前に確認） |
 | [0240](0240-rc-noncollapsed-story-reference-ds.md) | superseded by ADR-0241 | RC造の非崩壊階では最初の崩壊時点の応力から参考Dsを算定する |
 | [0241](0241-rc-noncollapsed-story-design-ds.md) | accepted | RC造の非崩壊階では最初の崩壊時点の応力から求めたDsを設計に用いる |
+| [0242](0242-exclude-elastic-wall-girders-from-ds.md) | accepted | 壁と一体のRC剛梁をDsの自動部材種別と柱梁群の集計から除く |
 
 ## 規約
 
