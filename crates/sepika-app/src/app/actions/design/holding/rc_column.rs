@@ -26,7 +26,7 @@ use sepika_element::frame::member_load::FrameForceProfile;
 use sepika_solver::nonlinear::pushover::story_response::{
     ConfirmedStepResponse, EvaluationPoint, EvaluationPurpose,
 };
-use sepika_solver::nonlinear::pushover::{PushoverResult, PushoverSign, RcColumnForceIssue};
+use sepika_solver::nonlinear::pushover::{PushoverResult, RcColumnForceIssue};
 use sepika_solver::statics::analysis::SeismicDir;
 use std::collections::HashMap;
 
@@ -40,48 +40,12 @@ pub(super) struct ColumnChecks {
 impl App {
     pub(crate) fn rc_column_bond_checks(
         &self,
-        direction: SeismicDir,
-        sign: PushoverSign,
+        sources: [Option<(&HoldingEvaluationInput, &EvaluationPoint)>; 2],
     ) -> HashMap<ElemId, RcBondAdoption> {
         let mut checks = HashMap::new();
-        let Some(bundle) = &self.core.scoped.results else {
-            return checks;
-        };
         let model = &self.core.model;
-        let saved_for = |purpose| {
-            bundle
-                .holding_evaluations
-                .iter()
-                .find(|saved| {
-                    saved.point.direction == direction
-                        && saved.point.purpose == purpose
-                        && holding_run_sign(&saved.run) == sign
-                })
-                .filter(|saved| self.holding_evaluation_is_current(saved))
-        };
-        let ds = saved_for(EvaluationPurpose::Ds);
-        let same_point = ds
-            .filter(|saved| {
-                saved.run.has_brittle_break() || saved.run.rc_wall_shear_break().is_some()
-            })
-            .map(|saved| {
-                saved
-                    .other_collapse
-                    .as_ref()
-                    .map_or(&saved.point, |other| &other.point)
-            });
-        let qu = saved_for(EvaluationPurpose::HoldingCapacity)
-            .filter(|saved| same_point.is_none_or(|point| same_column_point(&saved.point, point)));
         let mut passed = std::collections::HashSet::new();
-        for saved in [ds, qu].into_iter().flatten() {
-            let point = if saved.other_collapse.is_some() {
-                let Ok(Some(other)) = self.earlier_other_collapse_for_run(&saved.run) else {
-                    continue;
-                };
-                &other.point
-            } else {
-                &saved.point
-            };
+        for (saved, point) in sources.into_iter().flatten() {
             let Ok(record) = saved.run.confirmed_response(point, saved.point.purpose) else {
                 continue;
             };

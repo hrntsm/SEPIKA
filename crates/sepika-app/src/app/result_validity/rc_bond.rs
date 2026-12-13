@@ -4,7 +4,7 @@ use crate::summary::input_generation_hash;
 use sepika_core::ids::ElemId;
 use sepika_core::section_shape::SectionShape;
 use sepika_design_jp::ultimate::RcBondAdoption;
-use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+use sepika_solver::nonlinear::pushover::story_response::{EvaluationPoint, EvaluationPurpose};
 use sepika_solver::nonlinear::pushover::{brittle_index, PushoverSign};
 use sepika_solver::statics::analysis::SeismicDir;
 use serde::{Deserialize, Serialize};
@@ -70,6 +70,8 @@ pub(crate) struct RcBondAdoptions<'a> {
     dir: SeismicDir,
     sign: PushoverSign,
     generation: OnceCell<String>,
+    points: [Option<&'a EvaluationPoint>; 2],
+    saved: [Option<&'a HoldingEvaluationInput>; 2],
     columns: HashMap<ElemId, RcBondAdoption>,
 }
 
@@ -79,12 +81,56 @@ impl App {
         dir: SeismicDir,
         sign: PushoverSign,
     ) -> RcBondAdoptions<'_> {
+        let bundle = self.core.scoped.results.as_ref();
+        let latest = bundle
+            .and_then(|b| b.pushover_for_dir(dir))
+            .filter(|run| holding_run_sign(run) == sign);
+        let saved_for = |purpose| {
+            bundle?
+                .holding_evaluations
+                .iter()
+                .find(|input| {
+                    input.point.direction == dir
+                        && input.point.purpose == purpose
+                        && holding_run_sign(&input.run) == sign
+                })
+                .filter(|saved| self.holding_evaluation_is_current(saved))
+        };
+        let ds = saved_for(EvaluationPurpose::Ds).and_then(|saved| {
+            let point = self
+                .earlier_other_collapse_for_run(&saved.run)
+                .ok()?
+                .map_or(&saved.point, |other| &other.point);
+            Some((saved, point))
+        });
+        let ds_point = ds
+            .map(|(_, point)| point)
+            .or_else(|| latest?.ds_evaluation.as_ref());
+        let shared = ds
+            .map(|(saved, _)| &saved.run)
+            .or(latest)
+            .filter(|run| run.has_brittle_break() || run.rc_wall_shear_break().is_some())
+            .and(ds_point);
+        let qu = saved_for(EvaluationPurpose::HoldingCapacity)
+            .filter(|saved| {
+                shared.is_none_or(|point| {
+                    saved.point.run_id == point.run_id
+                        && saved.point.step == point.step
+                        && saved.point.input_generation == point.input_generation
+                })
+            })
+            .map(|saved| (saved, &saved.point));
+        let qu_point = shared
+            .or_else(|| qu.map(|(_, point)| point))
+            .or_else(|| latest?.capacity_evaluation.as_ref());
         RcBondAdoptions {
             app: self,
             dir,
             sign,
             generation: OnceCell::new(),
-            columns: self.rc_column_bond_checks(dir, sign),
+            points: [ds_point, qu_point],
+            saved: [ds, qu].map(|source| source.map(|(saved, _)| saved)),
+            columns: self.rc_column_bond_checks([ds, qu]),
         }
     }
 
@@ -128,21 +174,6 @@ impl App {
 }
 
 impl RcBondAdoptions<'_> {
-    fn saved(&self, purpose: EvaluationPurpose) -> Option<&HoldingEvaluationInput> {
-        self.app
-            .core
-            .scoped
-            .results
-            .as_ref()?
-            .holding_evaluations
-            .iter()
-            .find(|input| {
-                input.point.direction == self.dir
-                    && input.point.purpose == purpose
-                    && holding_run_sign(&input.run) == self.sign
-            })
-    }
-
     fn generation(&self) -> &str {
         self.generation.get_or_init(|| {
             let core = &self.app.core;
@@ -151,19 +182,9 @@ impl RcBondAdoptions<'_> {
             let input = self
                 .app
                 .result_input_with_settings(&ResultInputKey::Pushover(self.dir), cfg);
-            let bundle = core.scoped.results.as_ref();
-            let latest = bundle
-                .and_then(|b| b.pushover_for_dir(self.dir))
-                .filter(|run| holding_run_sign(run) == self.sign);
-            let points =
-                [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity].map(|purpose| {
-                    let saved = self.saved(purpose);
-                    let point = saved.map(|input| &input.point).or_else(|| match purpose {
-                        EvaluationPurpose::Ds => latest?.ds_evaluation.as_ref(),
-                        EvaluationPurpose::HoldingCapacity => latest?.capacity_evaluation.as_ref(),
-                    });
-                    (point, saved.and_then(|input| input.other_collapse.as_ref()))
-                });
+            let points = self
+                .points
+                .map(|point| point.map(|p| (&p.run_id, p.direction, p.step, &p.input_generation)));
             // 照査の無効化や手動の部材種別指定で、確定した不適合を失効させない。
             input_generation_hash(
                 &rmp_serde::to_vec_named(&(
@@ -180,11 +201,10 @@ impl RcBondAdoptions<'_> {
     }
 
     fn digest(&self, id: ElemId, evidence: &Evidence) -> String {
-        let confirmations =
-            [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity].map(|purpose| {
-                [RcColumnLocalDirection::Y, RcColumnLocalDirection::Z]
-                    .map(|axis| self.saved(purpose)?.rc_column_confirmation(id, axis))
-            });
+        let confirmations = self.saved.map(|saved| {
+            [RcColumnLocalDirection::Y, RcColumnLocalDirection::Z]
+                .map(|axis| saved?.rc_column_confirmation(id, axis)?.bond_conditions())
+        });
         input_generation_hash(
             &rmp_serde::to_vec_named(&(
                 self.generation(),

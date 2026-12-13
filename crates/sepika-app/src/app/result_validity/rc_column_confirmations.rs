@@ -111,6 +111,18 @@ pub(crate) struct RcColumnConfirmation {
 }
 
 impl RcColumnConfirmation {
+    pub(super) fn bond_conditions(&self) -> Option<impl serde::Serialize + '_> {
+        let hinges = self.confirmed_hinges();
+        let layers = self
+            .detailed_bond_yielding()
+            .map(|_| &self.bond_layer_inputs);
+        (self.through_main_bars || hinges != RcColumnHinges::Unconfirmed).then_some((
+            self.through_main_bars,
+            hinges,
+            layers,
+        ))
+    }
+
     pub(crate) fn through_main_bars_confirmed(&self) -> bool {
         self.through_main_bars
     }
@@ -238,6 +250,15 @@ impl HoldingEvaluationInput {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_column_bond_failure(&mut self, elem: ElemId) {
+        let directions = self.rc_column_confirmations.0.entry(elem).or_default();
+        directions[RcColumnLocalDirection::Y.index()].detailed_bond = ConfirmedCheck {
+            finding: CheckFinding::BrittleFailure,
+            basis: "付着割裂の別途照査表 A-6 不適合".into(),
+        };
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_column_bond_layers(
         &mut self,
         elem: ElemId,
@@ -283,6 +304,57 @@ mod tests {
     use sepika_core::result_contract::{ANALYSIS_CONTRACT_VERSION, DESIGN_CONTRACT_VERSION};
     use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
     use sepika_solver::statics::analysis::SeismicDir;
+
+    #[test]
+    fn unrelated_checks_and_edited_descriptions_do_not_remove_a_bond_failure() {
+        use crate::app::rc_wall_side_column_tests::{fixture::input_model, wall_app};
+        use sepika_design_jp::ultimate::RcBondAdoption;
+        use sepika_solver::nonlinear::pushover::PushoverSign;
+        let mut app = wall_app(input_model());
+        app.run_seismic(SeismicDir::X);
+        app.run_pushover();
+        crate::app::tests::select_holding_points(&mut app);
+        app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
+        let elem = ElemId(0);
+        let confirmations = &mut app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .holding_evaluations[0]
+            .rc_column_confirmations
+            .0;
+        let local = &mut confirmations.entry(elem).or_default()[0];
+        local.hinges = RcColumnHinges::NeitherEnd;
+        local.hinge_basis = "塑性ヒンジの確認表 A-1".into();
+        app.fail_test_rc_bond(elem);
+        let saved = &mut app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .holding_evaluations[0];
+        let local = &mut saved.rc_column_confirmations.0.entry(elem).or_default()[0];
+        local.hinge_basis.push_str("（追記）");
+        local.compression = ConfirmedCheck {
+            finding: CheckFinding::FailurePrevented,
+            basis: "圧縮破壊の照査表 B-3".into(),
+        };
+        local.detailed_bond = ConfirmedCheck {
+            finding: CheckFinding::FailurePrevented,
+            basis: "付着の照査表 A-7".into(),
+        };
+        saved.point.selection_reason.push_str("（追記）");
+        saved.point.member_capacities_n.clear();
+        app.confirm_test_rc_bonds();
+        assert!(matches!(
+            app.rc_bond_adoptions(SeismicDir::X, PushoverSign::Positive)
+                .for_member(elem),
+            RcBondAdoption::Failed(_)
+        ));
+    }
 
     #[test]
     fn rc_column_confirmation_is_saved_for_only_its_adopted_point_member_and_local_direction() {
