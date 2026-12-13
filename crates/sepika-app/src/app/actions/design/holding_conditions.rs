@@ -6,12 +6,14 @@ use sepika_design_jp::MemberKind;
 impl App {
     pub(crate) fn holding_ds_conditions_unavailable_reason(&self) -> Option<String> {
         let model = &self.core.model;
+        let analysis_model = crate::app::result_validity::holding_analysis_model(model);
         let members: Vec<_> = model
             .elements
             .iter()
             .filter(|e| {
                 matches!(e.kind, ElementKind::Beam)
                     && e.nodes.len() == 2
+                    && !super::holding::is_rc_wall_girder(&analysis_model, e)
                     && matches!(
                         MemberKind::try_of_element(e, model),
                         Ok(MemberKind::Column | MemberKind::Girder)

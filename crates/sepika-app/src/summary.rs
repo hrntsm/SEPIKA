@@ -1696,10 +1696,12 @@ fn holding_evaluation_rows(
                 point.selection_reason
             ),
         ));
-        rows.push((
-            format!("{label} 群耐力重み[N]"),
-            format!("{:?}", point.member_capacities_n),
-        ));
+        let mut weights = point.member_capacities_n.clone();
+        if !weights.is_empty() {
+            let ids = App::holding_rank_member_ids(model);
+            weights.retain(|(id, _)| ids.contains(id));
+        }
+        rows.push((format!("{label} 群耐力重み[N]"), format!("{weights:?}")));
         if has_wall_break {
             continue;
         }
