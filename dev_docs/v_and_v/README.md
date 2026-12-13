@@ -459,6 +459,10 @@ OS100%/150%別の全代表操作・可読性/性能の条件と最終HEADの全C
 | Takedaのprobe一致と内側ループ | `hysteresis::material::tests::test_takeda_inner_loop_polygon_and_probe_preserve_response`。0.03・0.01を確定した同じ履歴で、−0.005の反復probe・cloneのtrial・実trialを完全一致で照合。そのtrialを確定し、0.008の再反転応力が内側点を上回る保証を保持 |
 | 座屈履歴のprobe一致とRO除荷初期剛性 | `hysteresis::steel_buckling::tests::test_steel_buckling_ro_unloading_and_probe_preserve_response`。k1=1000・Mp100・Mu/Mp1.2、3θyを確定し、2.5θyの反復probe・cloneのtrial・実trialを完全一致で照合。試行を復元し、微小除荷接線は元の絶対公差20で検査 |
 
+## 鋼小梁の長期ウェブせん断と端部ボルト
+
+[検証記録](鋼小梁の長期ウェブせん断と端部ボルト_検証.md)に、総合を支配するせん断力、指定断面間の見落とし例とボルト未設定を拒否する条件を記載しています。
+
 ## 小梁端部の高力ボルト（#1048）
 
 [一次根拠・数値・保存とGUI経路の確認記録](小梁高力ボルト_Issue1048_確認記録.md)に有限なVerificationと残るValidationの境界を記録する。せん断成分の適合を接合部全体の安全性へ拡張しない。
