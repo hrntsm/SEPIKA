@@ -238,6 +238,32 @@ impl HoldingEvaluationInput {
     }
 
     #[cfg(test)]
+    pub(crate) fn test_column_bond_layers(
+        &mut self,
+        elem: ElemId,
+        direction: RcColumnLocalDirection,
+        hinges: RcColumnHinges,
+        spacing_mm: f64,
+    ) {
+        let inputs = self.rc_column_confirmations.0.entry(elem).or_default();
+        inputs[direction.index()] = RcColumnConfirmation {
+            through_main_bars: true,
+            hinges,
+            hinge_basis: "採用点の曲げ降伏確認表".into(),
+            bond_layer_inputs: std::array::from_fn(|_| {
+                vec![BondLayerInput {
+                    confirmed: true,
+                    clear_spacing_mm: spacing_mm,
+                    minimum_cover_mm: 40.0,
+                    splitting_plane_bar_count: 2,
+                    ..Default::default()
+                }]
+            }),
+            ..Default::default()
+        };
+    }
+
+    #[cfg(test)]
     pub(crate) fn test_confirm_through_main_bars(
         &mut self,
         elem: ElemId,

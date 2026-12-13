@@ -5,6 +5,8 @@ use sepika_design_jp::CheckOutcome;
 
 mod rc_beam_confirmations;
 pub(crate) use rc_beam_confirmations::RcBeamConfirmation;
+mod rc_bond;
+pub(super) use rc_bond::RcBondRecords;
 mod rc_column_confirmations;
 mod rc_joint_ds;
 use rc_column_confirmations::RcColumnConfirmations;

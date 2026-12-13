@@ -106,9 +106,9 @@ impl App {
                             ui.collapsing(axis_label, |ui| {
                                 let confirmation = &mut directions[direction.index()];
                                 edit_confirmation(ui, confirmation, spiral);
-                                if let Some(rebar) = rectangular_rebar.filter(|_| {
-                                    for_ds && confirmation.detailed_bond_yielding().is_some()
-                                }) {
+                                if let Some(rebar) = rectangular_rebar
+                                    .filter(|_| confirmation.detailed_bond_yielding().is_some())
+                                {
                                     let (edges, counts) = match direction {
                                         RcColumnLocalDirection::Y => (["上側", "下側"], &rebar.x),
                                         RcColumnLocalDirection::Z => (["左側", "右側"], &rebar.y),

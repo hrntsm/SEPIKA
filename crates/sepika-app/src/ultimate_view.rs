@@ -182,7 +182,9 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
         "静的・両端ヒンジ略算では終局せん断は未算定です。算定には増分解析の確定総応答を指定してください。"
     });
     app.rc_beam_hinge_shear_ui(ui);
-    match app.compute_ultimate_checks() {
+    let checks = app.compute_ultimate_checks();
+    app.rc_bond_inputs(ui);
+    match checks {
         Err(msg) => {
             ui.colored_label(crate::theme::UI_MUTED, format!("未検定（{msg}）"));
             let needs_analysis = msg.contains("静的") || msg.contains("解析");
@@ -220,6 +222,13 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
             ui.add_space(4.0);
 
             let include_bond = app.core.ultimate_include_bond;
+            let dir = app.core.scoped.pushover_view_dir;
+            let sign = app.core.analysis_cfg.push_sign;
+            let bonds = app.rc_bond_adoptions(dir, sign);
+            ui.label(format!(
+                "付着による設計採用の制約は {dir:?}軸 {} の結果です。",
+                sign.label()
+            ));
             let mode = if app.core.ultimate_use_pushover {
                 UltimateDemandMode::ConfirmedTotal
             } else {
@@ -260,6 +269,7 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
                     Col::wide_num("付着余裕度"),
                     Col::wide_num("必要延長"),
                     Col::label("照査項目の判定"),
+                    Col::label("付着による制約"),
                 ],
                 checks.len(),
                 |row| {
@@ -392,6 +402,7 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
                                 .on_hover_text(&c.detail);
                         }
                     });
+                    row.col(|ui| bonds.table_cell(ui, c));
                 },
             );
 

@@ -21,12 +21,12 @@ use sepika_design_jp::secondary::rc_column_ds::{
 use sepika_design_jp::secondary::rc_column_ds_bond::{
     check_rc_column_ds_bond, RcColumnDsBondResult, RcColumnDsBondSection, RcColumnDsBondStatus,
 };
-use sepika_design_jp::ultimate::RcUltimateBondAxis;
+use sepika_design_jp::ultimate::{RcBondAdoption, RcUltimateBondAxis};
 use sepika_element::frame::member_load::FrameForceProfile;
 use sepika_solver::nonlinear::pushover::story_response::{
     ConfirmedStepResponse, EvaluationPoint, EvaluationPurpose,
 };
-use sepika_solver::nonlinear::pushover::{PushoverResult, RcColumnForceIssue};
+use sepika_solver::nonlinear::pushover::{PushoverResult, PushoverSign, RcColumnForceIssue};
 use sepika_solver::statics::analysis::SeismicDir;
 use std::collections::HashMap;
 
@@ -37,18 +37,125 @@ pub(super) struct ColumnChecks {
     pub(super) unavailable: Vec<String>,
 }
 
-pub(super) fn evaluate_current_columns(app: &App) -> [ColumnChecks; 2] {
-    evaluate_columns_for_direction(app, app.core.scoped.pushover_view_dir, false)
+impl App {
+    pub(crate) fn rc_column_bond_checks(
+        &self,
+        direction: SeismicDir,
+        sign: PushoverSign,
+    ) -> HashMap<ElemId, RcBondAdoption> {
+        let mut checks = HashMap::new();
+        let Some(bundle) = &self.core.scoped.results else {
+            return checks;
+        };
+        let model = &self.core.model;
+        let saved_for = |purpose| {
+            bundle
+                .holding_evaluations
+                .iter()
+                .find(|saved| {
+                    saved.point.direction == direction
+                        && saved.point.purpose == purpose
+                        && holding_run_sign(&saved.run) == sign
+                })
+                .filter(|saved| self.holding_evaluation_is_current(saved))
+        };
+        let ds = saved_for(EvaluationPurpose::Ds);
+        let same_point = ds
+            .filter(|saved| {
+                saved.run.has_brittle_break() || saved.run.rc_wall_shear_break().is_some()
+            })
+            .map(|saved| {
+                saved
+                    .other_collapse
+                    .as_ref()
+                    .map_or(&saved.point, |other| &other.point)
+            });
+        let qu = saved_for(EvaluationPurpose::HoldingCapacity)
+            .filter(|saved| same_point.is_none_or(|point| same_column_point(&saved.point, point)));
+        let mut passed = std::collections::HashSet::new();
+        for saved in [ds, qu].into_iter().flatten() {
+            let point = if saved.other_collapse.is_some() {
+                let Ok(Some(other)) = self.earlier_other_collapse_for_run(&saved.run) else {
+                    continue;
+                };
+                &other.point
+            } else {
+                &saved.point
+            };
+            let Ok(record) = saved.run.confirmed_response(point, saved.point.purpose) else {
+                continue;
+            };
+            for response in &record.members {
+                let Some(elem) = model.element(response.elem) else {
+                    continue;
+                };
+                let Some(section) = model.element_section(elem) else {
+                    continue;
+                };
+                let Some(
+                    shape @ (SectionShape::RcColumnRect { .. }
+                    | SectionShape::RcColumnCircle { .. }),
+                ) = section.shape.as_ref()
+                else {
+                    continue;
+                };
+                let height_mm = response
+                    .rc_column_actions
+                    .map(|a| a.face_positions_mm[1] - a.face_positions_mm[0])
+                    .or_else(|| rc_rank_clear_span(model, elem, section).ok());
+                let mut all_passed = true;
+                for (axis, local) in [RcColumnLocalDirection::Y, RcColumnLocalDirection::Z]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let Some(input) = saved.rc_column_confirmation(elem.id, local) else {
+                        all_passed = false;
+                        continue;
+                    };
+                    let check = rectangular_detailed_bond(
+                        model,
+                        elem,
+                        shape,
+                        axis == 0,
+                        height_mm,
+                        Some(input),
+                    );
+                    let failed = check.filter(|c| c.status == RcColumnDsBondStatus::Unsatisfied);
+                    if let Some(reason) = failed
+                        .and_then(|c| c.reason)
+                        .or_else(|| input.detailed_bond_failure_basis())
+                    {
+                        checks.insert(
+                            elem.id,
+                            RcBondAdoption::Failed(format!(
+                                "柱の付着割裂（{:?} step {} 局所{local:?}方向）{reason}",
+                                point.purpose, point.step,
+                            )),
+                        );
+                    }
+                    all_passed &=
+                        check.is_some_and(|c| c.status == RcColumnDsBondStatus::DetailedSatisfied);
+                }
+                if all_passed && point.purpose == EvaluationPurpose::Ds {
+                    passed.insert(elem.id);
+                } else if all_passed && passed.contains(&elem.id) {
+                    checks.entry(elem.id).or_insert(RcBondAdoption::Confirmed);
+                }
+            }
+        }
+        checks
+    }
 }
 
-pub(super) fn evaluate_adopted_columns(app: &App, direction: SeismicDir) -> [ColumnChecks; 2] {
-    evaluate_columns_for_direction(app, direction, true)
+fn same_column_point(a: &EvaluationPoint, b: &EvaluationPoint) -> bool {
+    a.step == b.step && a.run_id == b.run_id && a.input_generation == b.input_generation
 }
 
-fn evaluate_columns_for_direction(
+pub(super) fn evaluate_columns_for_direction(
     app: &App,
     view_dir: SeismicDir,
     adopted_only: bool,
+    bond_for: &dyn Fn(ElemId) -> RcBondAdoption,
 ) -> [ColumnChecks; 2] {
     let model = &app.core.model;
     if !model.sections.iter().any(|section| {
@@ -118,10 +225,18 @@ fn evaluate_columns_for_direction(
                 if point.purpose != purpose {
                     point.to_mut().purpose = purpose;
                 }
-                let adopted = saved.filter(|input| {
-                    input.point.purpose == purpose
-                        && earlier.map_or(input.point.step, |other| other.point.step) == point.step
-                });
+                let adopted =
+                    if purpose == EvaluationPurpose::HoldingCapacity && wall_failure.is_some() {
+                        source_for(purpose)
+                            .and_then(|(_, _, input)| input)
+                            .filter(|input| same_column_point(&input.point, &point))
+                    } else {
+                        saved.filter(|input| {
+                            input.point.purpose == purpose
+                                && earlier.map_or(input.point.step, |other| other.point.step)
+                                    == point.step
+                        })
+                    };
                 let record = run.confirmed_response(&point, purpose).ok()?;
                 let mut checks = evaluate_columns(
                     evaluation_model,
@@ -132,6 +247,7 @@ fn evaluate_columns_for_direction(
                     saved
                         .map_or(app.core.analysis_cfg, |input| input.conditions)
                         .push_apply_long_term,
+                    bond_for,
                 );
                 if adopted_only {
                     for line in &mut checks.details {
@@ -154,6 +270,7 @@ fn evaluate_columns(
     record: &ConfirmedStepResponse,
     adopted: Option<&HoldingEvaluationInput>,
     long_term_applied: bool,
+    bond_for: &dyn Fn(ElemId) -> RcBondAdoption,
 ) -> ColumnChecks {
     let gravity_record = long_term_applied
         .then(|| gravity_record(run, point))
@@ -194,6 +311,21 @@ fn evaluate_columns(
         );
         if adopted.is_none() {
             prefix.push_str(" 候補（採用未確定）");
+        }
+        let bond = bond_for(elem.id);
+        match &bond {
+            RcBondAdoption::Confirmed => {}
+            RcBondAdoption::Failed(reason) => {
+                checks.details.push(format!(
+                    "{prefix} 付着不適合・設計上FD、Qu採用保留（{reason}）"
+                ));
+                checks.candidates.insert(elem.id, MemberRank::FD);
+            }
+            RcBondAdoption::Pending(reason) => {
+                checks.details.push(format!(
+                    "{prefix} 付着未確認・部材種別とQuの採用保留（{reason}）"
+                ));
+            }
         }
         let input = (|| {
             if sepika_design_jp::MemberKind::of_element(elem, model)
@@ -295,7 +427,9 @@ fn evaluate_columns(
                 confirmation.and_then(RcColumnConfirmation::compression_failure_basis);
             let bond_failure =
                 confirmation.and_then(RcColumnConfirmation::detailed_bond_failure_basis);
-            let brittle_confirmed = compression_failure.is_some() || bond_failure.is_some();
+            let brittle_confirmed = compression_failure.is_some()
+                || bond_failure.is_some()
+                || matches!(bond, RcBondAdoption::Failed(_));
             if circular && zero_demand(axis) && !zero_demand(1 - axis) && !brittle_confirmed {
                 continue;
             }
@@ -375,14 +509,21 @@ fn evaluate_columns(
                 max_compression_n: resp.rc_column_table_compression_n,
                 table_shear_n: table_shear_n[axis].map(f64::abs),
                 shear_actions: actions,
-                bond_confirmed: detailed_bond_confirmed,
+                bond_confirmed: detailed_bond_confirmed || bond == RcBondAdoption::Confirmed,
                 continuous_main_bars_without_hinges: through_main_bars
                     && hinges == RcColumnHinges::NeitherEnd,
                 detailed_bond_confirmed: false,
                 compression_confirmed,
                 brittle_confirmed,
             };
-            if let Some(bond) = rectangular_detailed_bond(model, elem, shape, check, confirmation) {
+            if let Some(bond) = rectangular_detailed_bond(
+                model,
+                elem,
+                shape,
+                axis == 0,
+                clear_height_mm,
+                confirmation,
+            ) {
                 let ok = bond.status == RcColumnDsBondStatus::DetailedSatisfied;
                 detailed_bond_confirmed |= ok;
                 if ok {
@@ -410,6 +551,7 @@ fn evaluate_columns(
                 }
                 if bond.status == RcColumnDsBondStatus::Unsatisfied {
                     detailed_bond_confirmed = false;
+                    check.brittle_confirmed = true;
                     check.bond_confirmed = false;
                     check.continuous_main_bars_without_hinges = false;
                 }
@@ -481,9 +623,10 @@ fn evaluate_columns(
                 }
             }
             let confirmed = result.confirmed.filter(|&rank| {
-                adopted.is_some()
+                (adopted.is_some() || matches!(bond, RcBondAdoption::Failed(_)))
                     && (rank == MemberRank::FD
-                        || !simultaneous_actions
+                        || bond == RcBondAdoption::Confirmed
+                            && !simultaneous_actions
                             && !result.shear.is_ok_and(|shear| !shear.raw.passes()))
             });
             if simultaneous_actions {
@@ -529,11 +672,14 @@ fn evaluate_columns(
                         .then(|| "圧縮破壊は別途照査".to_owned()),
                         (confirmed.is_none()
                             && !detailed_bond_confirmed
+                            && bond != RcBondAdoption::Confirmed
                             && bond_failure.is_none()
                             && !bond_uses_shear_check)
                             .then(|| "付着割裂は別途照査".to_owned()),
-                        (bond_uses_shear_check && !detailed_bond_confirmed)
-                            .then(|| "せん断照査を付着割裂の確認に兼用".to_owned()),
+                        (bond_uses_shear_check
+                            && !detailed_bond_confirmed
+                            && bond != RcBondAdoption::Confirmed)
+                            .then(|| "せん断照査に加え大地震時の付着確認が必要".to_owned()),
                         (result.tau_over_fc.is_none()
                             && resp.rc_column_table_shear_n.is_some()
                             && table_shear_n[axis].is_none())
@@ -607,7 +753,8 @@ fn rectangular_detailed_bond(
     model: &Model,
     elem: &ElementData,
     shape: &SectionShape,
-    check: RcColumnDsInput<'_>,
+    strong_axis: bool,
+    clear_height_mm: Option<f64>,
     confirmation: Option<&RcColumnConfirmation>,
 ) -> Option<RcColumnDsBondResult> {
     let SectionShape::RcColumnRect { b, d, rebar } = shape else {
@@ -616,15 +763,15 @@ fn rectangular_detailed_bond(
     let material = model.element_material(elem)?;
     let confirmation = confirmation?;
     let section = RcColumnDsBondSection {
-        clear_span_mm: check.clear_height_mm?,
+        clear_span_mm: clear_height_mm?,
         width_mm: *b,
         depth_mm: *d,
-        axis: if check.strong_axis {
+        axis: if strong_axis {
             RcUltimateBondAxis::Strong
         } else {
             RcUltimateBondAxis::Weak
         },
-        fc_mpa: check.fc_mpa,
+        fc_mpa: material.fc?,
         concrete_class: material.concrete_class,
         main_rebar_material: model.element_rebar_material(elem),
         rebar,

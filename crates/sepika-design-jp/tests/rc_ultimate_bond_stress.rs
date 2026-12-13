@@ -10,11 +10,12 @@ use sepika_core::{
     section_shape::{RebarSize, SectionShape, StandardRebar},
 };
 use sepika_design_jp::ultimate::{
-    collect_rc_ultimate_checks, MemberDemand, RcUltimateBondAxis, RcUltimateBondBar,
-    RcUltimateBondConfinement, RcUltimateBondDemand, RcUltimateBondElasticStress,
-    RcUltimateBondInput, RcUltimateBondMomentDistribution, RcUltimateBondPlacement,
-    RcUltimateBondRow, RcUltimateBondTransverseRebar, RcUltimateCutoffBarStress,
-    RcUltimateThroughBarYield, UltimateCheck, UltimateDemandMode, UltimateShearOptions,
+    collect_rc_ultimate_checks, MemberDemand, RcBondAdoption, RcUltimateBondAxis,
+    RcUltimateBondBar, RcUltimateBondConfinement, RcUltimateBondDemand,
+    RcUltimateBondElasticStress, RcUltimateBondInput, RcUltimateBondMomentDistribution,
+    RcUltimateBondPlacement, RcUltimateBondRow, RcUltimateBondTransverseRebar,
+    RcUltimateCutoffBarStress, RcUltimateThroughBarYield, UltimateCheck, UltimateDemandMode,
+    UltimateShearOptions,
 };
 
 fn member(is_beam: bool) -> Model {
@@ -467,6 +468,7 @@ fn zero_tensile_demand_of_either_sign_has_positive_infinite_bond_margin() {
         );
         assert_eq!(result.bond_stress.unwrap().demand_mpa, 0.0, "{result:?}");
         assert_eq!(result.bond_margin, f64::INFINITY, "{result:?}");
+        assert_eq!(result.bond_adoption(), RcBondAdoption::Confirmed);
         assert!(result.bond_unchecked_reason.is_none(), "{result:?}");
         assert!(result.ok, "{result:?}");
     }
@@ -522,6 +524,7 @@ fn through_only_needs_matching_geometry_but_not_a_calculated_stress() {
 fn details_identify_the_stress_failure_when_the_rounded_margin_is_one() {
     let result = check(&member(true), input(true, cutoff(1021.2, 200.0)));
     assert!((result.bond_margin - 0.9998890703601107).abs() < 1e-12);
+    assert!(matches!(result.bond_adoption(), RcBondAdoption::Failed(_)));
     assert_eq!(result.bond_development_length_ok, Some(true));
     assert!(!result.ok && result.unchecked_reason.is_none());
     assert!(

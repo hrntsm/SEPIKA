@@ -1,0 +1,289 @@
+use super::{holding_run_sign, HoldingEvaluationInput, RcColumnLocalDirection, ResultInputKey};
+use crate::app::App;
+use crate::summary::input_generation_hash;
+use sepika_core::ids::ElemId;
+use sepika_core::section_shape::SectionShape;
+use sepika_design_jp::ultimate::RcBondAdoption;
+use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+use sepika_solver::nonlinear::pushover::{brittle_index, PushoverSign};
+use sepika_solver::statics::analysis::SeismicDir;
+use serde::{Deserialize, Serialize};
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, HashMap};
+
+#[cfg(feature = "gui")]
+mod gui;
+#[cfg(test)]
+mod tests;
+
+pub(in crate::app) type RcBondRecords = BTreeMap<ElemId, [Vec<RcBondRecord>; 4]>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum Finding {
+    Passed,
+    Failed,
+    Omitted,
+}
+
+impl Finding {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Passed => "別途照査で適合",
+            Self::Failed => "別途照査で不適合",
+            Self::Omitted => "省略",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Evidence {
+    finding: Option<Finding>,
+    reason: String,
+    reference: String,
+}
+
+impl Evidence {
+    fn complete(&self) -> bool {
+        self.finding.is_some()
+            && !self.reason.trim().is_empty()
+            && !self.reference.trim().is_empty()
+    }
+
+    fn description(&self) -> String {
+        format!(
+            "{}（{}、参照資料 {}）",
+            self.finding.map_or("未確認", Finding::label),
+            self.reason,
+            self.reference
+        )
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(in crate::app) struct RcBondRecord {
+    evidence: Evidence,
+    digest: String,
+}
+
+pub(crate) struct RcBondAdoptions<'a> {
+    app: &'a App,
+    dir: SeismicDir,
+    sign: PushoverSign,
+    generation: OnceCell<String>,
+    columns: HashMap<ElemId, RcBondAdoption>,
+}
+
+impl App {
+    pub(crate) fn rc_bond_adoptions(
+        &self,
+        dir: SeismicDir,
+        sign: PushoverSign,
+    ) -> RcBondAdoptions<'_> {
+        RcBondAdoptions {
+            app: self,
+            dir,
+            sign,
+            generation: OnceCell::new(),
+            columns: self.rc_column_bond_checks(dir, sign),
+        }
+    }
+
+    fn bond_members(&self) -> impl Iterator<Item = (ElemId, &str)> {
+        let model = &self.core.model;
+        model.elements.iter().filter_map(|elem| {
+            let sec = model.element_section(elem)?;
+            matches!(
+                sec.shape,
+                Some(
+                    SectionShape::RcBeamRect { .. }
+                        | SectionShape::RcColumnRect { .. }
+                        | SectionShape::RcColumnCircle { .. }
+                )
+            )
+            .then_some((elem.id, sec.name.as_str()))
+        })
+    }
+
+    pub(crate) fn rc_bond_report(&self) -> Vec<String> {
+        let mut rows = Vec::new();
+        if self.bond_members().next().is_none() {
+            return rows;
+        }
+        for dir in [SeismicDir::X, SeismicDir::Y] {
+            for sign in [PushoverSign::Positive, PushoverSign::Negative] {
+                let checks = self.rc_bond_adoptions(dir, sign);
+                for (id, name) in self.bond_members() {
+                    rows.push(format!(
+                        "部材 ID {} {} {dir:?}軸 {}　{}",
+                        id.0,
+                        name,
+                        sign.label(),
+                        checks.description(id)
+                    ));
+                }
+            }
+        }
+        rows
+    }
+}
+
+impl RcBondAdoptions<'_> {
+    fn saved(&self, purpose: EvaluationPurpose) -> Option<&HoldingEvaluationInput> {
+        self.app
+            .core
+            .scoped
+            .results
+            .as_ref()?
+            .holding_evaluations
+            .iter()
+            .find(|input| {
+                input.point.direction == self.dir
+                    && input.point.purpose == purpose
+                    && holding_run_sign(&input.run) == self.sign
+            })
+    }
+
+    fn generation(&self) -> &str {
+        self.generation.get_or_init(|| {
+            let core = &self.app.core;
+            let mut cfg = core.analysis_cfg;
+            cfg.push_sign = self.sign;
+            let input = self
+                .app
+                .result_input_with_settings(&ResultInputKey::Pushover(self.dir), cfg);
+            let bundle = core.scoped.results.as_ref();
+            let latest = bundle
+                .and_then(|b| b.pushover_for_dir(self.dir))
+                .filter(|run| holding_run_sign(run) == self.sign);
+            let points =
+                [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity].map(|purpose| {
+                    let saved = self.saved(purpose);
+                    let point = saved.map(|input| &input.point).or_else(|| match purpose {
+                        EvaluationPurpose::Ds => latest?.ds_evaluation.as_ref(),
+                        EvaluationPurpose::HoldingCapacity => latest?.capacity_evaluation.as_ref(),
+                    });
+                    (point, saved.and_then(|input| input.other_collapse.as_ref()))
+                });
+            // 照査の無効化や手動の部材種別指定で、確定した不適合を失効させない。
+            input_generation_hash(
+                &rmp_serde::to_vec_named(&(
+                    input_generation_hash(&input),
+                    points,
+                    core.ultimate_upper_factor,
+                    core.ultimate_biaxial_bending,
+                    core.ultimate_biaxial_shear,
+                    core.ultimate_use_pushover,
+                ))
+                .expect("付着の計算条件の直列化"),
+            )
+        })
+    }
+
+    fn digest(&self, id: ElemId, evidence: &Evidence) -> String {
+        let confirmations =
+            [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity].map(|purpose| {
+                [RcColumnLocalDirection::Y, RcColumnLocalDirection::Z]
+                    .map(|axis| self.saved(purpose)?.rc_column_confirmation(id, axis))
+            });
+        input_generation_hash(
+            &rmp_serde::to_vec_named(&(
+                self.generation(),
+                id,
+                self.dir,
+                self.sign,
+                confirmations,
+                evidence,
+            ))
+            .expect("付着照査の根拠の直列化"),
+        )
+    }
+
+    fn records(&self, id: ElemId) -> &[RcBondRecord] {
+        self.app
+            .core
+            .scoped
+            .rc_bond_records
+            .get(&id)
+            .map_or(&[], |records| &records[brittle_index(self.dir, self.sign)])
+    }
+
+    fn current(&self, id: ElemId) -> Option<&Evidence> {
+        self.records(id)
+            .iter()
+            .filter(|record| {
+                record.evidence.complete() && record.digest == self.digest(id, &record.evidence)
+            })
+            .map(|record| &record.evidence)
+            .max_by_key(|e| e.finding == Some(Finding::Failed))
+    }
+
+    pub(crate) fn for_member(&self, id: ElemId) -> RcBondAdoption {
+        use RcBondAdoption::*;
+        if let Some(Failed(reason)) = self.columns.get(&id) {
+            return Failed(reason.clone());
+        }
+        if let Some(evidence) = self.current(id) {
+            return if evidence.finding == Some(Finding::Failed) {
+                Failed(evidence.description())
+            } else {
+                Confirmed
+            };
+        }
+        if let Some(checked) = self.columns.get(&id) {
+            return checked.clone();
+        }
+        let reason = if !self.records(id).is_empty() {
+            "配筋・計算条件または根拠が確認時と一致しません。再確認が必要です"
+        } else if !self.app.core.ultimate_include_bond {
+            "付着照査が無効で、別途照査・省略の根拠なし"
+        } else {
+            "付着応力度・カットオフ筋の有無と必要延長が未確認"
+        };
+        Pending(reason.into())
+    }
+
+    fn description(&self, id: ElemId) -> String {
+        match self.for_member(id) {
+            RcBondAdoption::Confirmed => format!(
+                "付着による制約なし　{}",
+                self.current(id)
+                    .map_or_else(|| "柱の段別付着照査に適合".into(), Evidence::description)
+            ),
+            RcBondAdoption::Failed(reason) => {
+                format!("付着不適合・設計上FD、破壊時点未確認のためQu採用保留（{reason}）")
+            }
+            RcBondAdoption::Pending(reason) => {
+                format!("付着未確認・部材種別とQu採用保留（{reason}）")
+            }
+        }
+    }
+
+    #[cfg(any(feature = "gui", test))]
+    fn record(&self, id: ElemId, evidence: Evidence) -> Option<RcBondRecord> {
+        if !evidence.complete() || matches!(self.for_member(id), RcBondAdoption::Failed(_)) {
+            return None;
+        }
+        Some(RcBondRecord {
+            digest: self.digest(id, &evidence),
+            evidence,
+        })
+    }
+}
+
+#[cfg(any(feature = "gui", test))]
+impl App {
+    fn save_bond_record(
+        &mut self,
+        id: ElemId,
+        dir: SeismicDir,
+        sign: PushoverSign,
+        record: RcBondRecord,
+    ) {
+        let records =
+            &mut self.core.scoped.rc_bond_records.entry(id).or_default()[brittle_index(dir, sign)];
+        // 以前の配筋・条件に戻したとき、当時の確定NGを別条件の記録で上書きしない。
+        records.retain(|r| r.evidence.finding == Some(Finding::Failed));
+        records.push(record);
+        self.core.scoped.staleness.unsaved_changes = true;
+    }
+}

@@ -630,6 +630,14 @@ pub fn build_report_csv(app: &App) -> String {
             csv_cell(&holding_reasons.join("\n"))
         ));
     }
+    let bonds = app.rc_bond_report();
+    if !bonds.is_empty() {
+        out.push_str("\n[RC梁・柱の付着照査と設計採用]\n");
+        out.push_str("注意,付着による採用保留がある範囲では、以下の解析評価点のQu・層切断面力は参考値です。\n");
+        for line in bonds {
+            out.push_str(&format!("{}\n", csv_cell(&line)));
+        }
+    }
     let rc_columns = app.rc_column_holding_report();
     if !rc_columns.is_empty() {
         out.push_str("\n[RC柱の部材種別・保証設計]\n照査結果\n");

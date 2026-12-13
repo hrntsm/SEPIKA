@@ -44,7 +44,7 @@ pub use rc_bond::{
     RcUltimateBondPlacement, RcUltimateBondRow, RcUltimateBondStress,
     RcUltimateBondTransverseRebar, RcUltimateCutoffBarStress, RcUltimateThroughBarYield,
 };
-pub use rc_check::{collect_rc_ultimate_checks, UltimateCheck};
+pub use rc_check::{collect_rc_ultimate_checks, RcBondAdoption, UltimateCheck};
 pub use rc_strength::biaxial_margin;
 
 #[cfg(test)]

@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StudySettings {
+    #[serde(default)]
+    rc_bond_records: result_validity::RcBondRecords,
     pub design_term: LoadTerm,
     pub design_frame: sepika_design_jp::secondary::holding_capacity::FrameType,
     pub design_rank: sepika_design_jp::secondary::holding_capacity::MemberRank,
@@ -27,6 +29,7 @@ impl StudySettings {
     }
     pub(super) fn capture(core: &AppCore) -> Self {
         Self {
+            rc_bond_records: core.scoped.rc_bond_records.clone(),
             design_term: core.design_term,
             design_frame: core.design_frame,
             design_rank: core.design_rank,
@@ -41,6 +44,9 @@ impl StudySettings {
         }
     }
     pub(super) fn apply(&self, core: &mut AppCore) {
+        core.scoped
+            .rc_bond_records
+            .clone_from(&self.rc_bond_records);
         core.design_term = self.design_term;
         core.design_frame = self.design_frame;
         core.design_rank = self.design_rank;
