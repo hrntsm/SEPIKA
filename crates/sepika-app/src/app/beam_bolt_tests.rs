@@ -5,7 +5,7 @@ use sepika_core::model::{
     SecondaryMemberEnds, SupportMemberId,
 };
 
-fn connection(count: u32) -> SecondaryBeamBoltConnection {
+pub(super) fn connection(count: u32) -> SecondaryBeamBoltConnection {
     SecondaryBeamBoltConnection {
         bolt: HighStrengthBolt::F8TGalvanized,
         diameter_mm: 20,
@@ -130,18 +130,49 @@ fn symbol_counts_apply_to_all_beams_and_follow_assignment_changes() {
 }
 
 #[test]
-fn unset_connection_retains_bending_and_deflection_without_overall_pass() {
-    let app = multiple_beams();
-    for (_, _, r) in app.floor_design_checks().unwrap().0 {
-        assert!(r.unchecked);
-        assert!(!r.ok);
-        assert!(r.bending_ratio > 0.0);
-        assert!(r.deflection_ratio > 0.0);
-        let bolts = r.bolts.unwrap();
-        assert!(!bolts.complete());
-        assert_eq!(bolts.max_ratio(), None);
-        assert!(bolts.reasons[0].contains("未設定"));
+fn unset_connection_stops_preparation_and_direct_design_until_corrected() {
+    let mut app = super::result_contract_tests::direct_secondary_beam_app();
+    let symbol = app.core.model.sections[0].name.clone();
+    app.run_design_check();
+    assert!(app.current_design_results().is_some());
+    for invalid in [None, Some(connection(0))] {
+        app.core.model.secondary_beam_bolts.clear();
+        if let Some(input) = invalid {
+            app.core
+                .model
+                .secondary_beam_bolts
+                .insert(symbol.clone(), input);
+        }
+        app.run_preparation();
+        let error = app.core.scoped.last_error.as_deref().unwrap();
+        assert!(
+            error.contains(&symbol) && error.contains("高力ボルト"),
+            "{error}"
+        );
+        app.core.scoped.last_error = None;
+        app.ensure_preparation();
+        assert!(app
+            .core
+            .scoped
+            .last_error
+            .as_deref()
+            .unwrap()
+            .contains("高力ボルト"));
+        app.core.scoped.last_error = None;
+        app.run_design_check();
+        let error = app.core.scoped.last_error.as_deref().unwrap();
+        assert!(
+            error.contains(&symbol) && error.contains("高力ボルト"),
+            "{error}"
+        );
+        assert!(app.current_design_results().is_none());
     }
+    app.core
+        .model
+        .secondary_beam_bolts
+        .insert(symbol, connection(2));
+    app.run_design_check();
+    assert!(app.current_design_results().is_some());
 }
 
 #[test]
@@ -199,7 +230,15 @@ fn bolt_conditions_and_results_roundtrip_and_edit_invalidates() {
 fn production_bolt_input_and_recheck_pointer_events_show_each_end_and_unchecked_reason() {
     let mut app = super::result_contract_tests::direct_secondary_beam_app();
     app.ui.scoped.nav.focus_section = Some(SectionId(0));
+    app.core.model.secondary_beam_bolts.clear();
     app.run_design_check();
+    assert!(app
+        .core
+        .scoped
+        .last_error
+        .as_deref()
+        .unwrap()
+        .contains("高力ボルト"));
     let ctx = egui::Context::default();
     fn draw(
         ctx: &egui::Context,
@@ -259,8 +298,7 @@ fn production_bolt_input_and_recheck_pointer_events_show_each_end_and_unchecked_
             );
         }
     }
-    let out = draw(&ctx, &mut app, false, vec![]);
-    pos(&out, "断面符号のボルト接合条件が未設定");
+    assert!(app.current_design_results().is_none());
     let out = draw(&ctx, &mut app, true, vec![]);
     click(&ctx, &mut app, true, pos(&out, "小梁端部の高力ボルト"));
     let out = draw(&ctx, &mut app, true, vec![]);
@@ -327,6 +365,7 @@ fn production_bolt_input_and_recheck_pointer_events_show_each_end_and_unchecked_
         "終端 Q=",
         "F8T（溶融亜鉛めっき） M20・2面摩擦",
         "曲げ比",
+        "小梁本体のウェブせん断",
         "せん断伝達OK",
         "接合部全体の安全性を示しません",
     ] {

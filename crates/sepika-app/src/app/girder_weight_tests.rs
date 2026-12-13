@@ -620,6 +620,8 @@ fn 二次小梁の表示偏心を変えても嵩上げを含む直接設計は�
         NodeId(0),
         (1..6).map(NodeId).collect(),
     )];
+    base.secondary_beam_bolts
+        .insert("小梁".into(), super::beam_bolt_tests::connection(2));
     let design = |model: Model| {
         let mut app = App::default();
         app.core.model = model;

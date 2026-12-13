@@ -432,6 +432,10 @@ fn saved_expected_targets_positions_and_component_multisets_reject_missing_resul
     let mut section = model.sections[1].clone();
     section.id = SectionId(model.sections.len() as u32);
     section.name = "補剛小梁".into();
+    model.secondary_beam_bolts.insert(
+        section.name.clone(),
+        crate::app::beam_bolt_tests::connection(2),
+    );
     section.frame_use = Some(FrameSectionUse::Beam);
     let section_id = section.id;
     model.sections.push(section);

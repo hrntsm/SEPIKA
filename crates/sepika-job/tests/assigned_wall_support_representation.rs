@@ -67,6 +67,13 @@ fn fixture() -> Model {
     beam.id = SectionId(3);
     beam.name = "小梁".into();
     beam.frame_use = Some(FrameSectionUse::Beam);
+    model.secondary_beam_bolts.insert(
+        beam.name.clone(),
+        sepika_core::model::SecondaryBeamBoltConnection {
+            count: 2,
+            ..Default::default()
+        },
+    );
     model.sections.push(beam);
     for (i, coord) in [
         [0., 0., 0.],

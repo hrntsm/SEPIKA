@@ -311,6 +311,8 @@ pub fn prepare_model(
 }
 
 fn validate_preparation_inputs(model: &Model) -> Result<(), JobError> {
+    sepika_design_jp::floor_bolt::validate_beam_bolt_inputs(model)
+        .map_err(JobError::InvalidInput)?;
     model
         .validate_wall_plate_openings()
         .map_err(JobError::InvalidInput)?;
@@ -1101,6 +1103,13 @@ mod tests {
         let mut beam_section = frame.clone();
         beam_section.id = SectionId(2);
         beam_section.name = "自重除外小梁".into();
+        model.secondary_beam_bolts.insert(
+            beam_section.name.clone(),
+            sepika_core::model::SecondaryBeamBoltConnection {
+                count: 2,
+                ..Default::default()
+            },
+        );
         beam_section.frame_use = Some(sepika_core::model::FrameSectionUse::Beam);
         model.sections.push(frame);
         model.sections.push(beam_section);

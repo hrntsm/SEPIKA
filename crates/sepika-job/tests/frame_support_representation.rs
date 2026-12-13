@@ -196,6 +196,15 @@ fn 中間アンカーの両端支持二次材と二分割版は準備後も支�
         section.id = SectionId(model.sections.len() as u32);
         section.name = kind.section_use().label().into();
         section.frame_use = Some(kind.section_use());
+        if kind == SecondaryMemberKind::Beam {
+            model.secondary_beam_bolts.insert(
+                section.name.clone(),
+                sepika_core::model::SecondaryBeamBoltConnection {
+                    count: 2,
+                    ..Default::default()
+                },
+            );
+        }
         let section_id = section.id;
         model.sections.push(section);
         let sm = SecondaryMember {

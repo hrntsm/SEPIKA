@@ -167,6 +167,62 @@ fn issue601_supplied_properties_do_not_hide_invalid_actual_dimensions() {
 }
 
 #[test]
+fn joist_checks_web_and_supports_separately_and_requires_bolts() {
+    use sepika_core::model::{BeamSupport, SecondaryBeamBoltConnection};
+    use sepika_core::section_shape::SectionShape;
+    let steel = material("SS400", Some(235.0));
+    let section = |web_thick| {
+        SectionShape::SteelH {
+            height: 400.0,
+            width: 200.0,
+            web_thick,
+            flange_thick: 13.0,
+            root_r: Some(0.0),
+        }
+        .to_section(SectionId(0), "B1".into())
+    };
+    let bolts = SecondaryBeamBoltConnection {
+        count: 8,
+        surface_treatment_confirmed: true,
+        concentric_shear_only_confirmed: true,
+        ..Default::default()
+    };
+    let check = |tw, q, connection| {
+        floor::design_beam_from_forces(
+            &section(tw),
+            &steel,
+            connection,
+            BeamSupport::Pinned,
+            4000.0,
+            &sepika_load::floor::BeamExtremes {
+                m_max: 10.0e6,
+                q_max: q,
+                deflection: 1.0,
+                w_equiv: 0.0,
+            },
+            [q, -q],
+        )
+    };
+    let zero = SecondaryBeamBoltConnection::default();
+    for connection in [None, Some(&zero)] {
+        assert!(check(8., 300_000., connection).unwrap_err().contains("B1"));
+    }
+    let below = check(8., 289_000., Some(&bolts)).unwrap();
+    assert!(below.ok && !below.unchecked);
+    let above = check(8., 300_000., Some(&bolts)).unwrap();
+    assert!(!above.ok && !above.unchecked);
+    assert!(above.bolts.unwrap().max_ratio().unwrap() < 1.0);
+    assert!((above.ratio - 1.036466574).abs() < 1e-7);
+    assert_eq!(above.ratio, above.web_shear.unwrap().ratio);
+    let slender = check(4., 50_000., Some(&bolts)).unwrap();
+    assert!(slender.unchecked && !slender.ok);
+    assert!(slender.web_shear_issue.unwrap().contains("d/t"));
+    let exceeded = check(4., 150_000., Some(&bolts)).unwrap();
+    assert!(exceeded.unchecked && !exceeded.ok);
+    assert!(exceeded.web_shear.unwrap().ratio > 1.0);
+}
+
+#[test]
 fn issue601_thick_secondary_and_primary_use_the_same_table_strength() {
     let material = Material {
         id: MaterialId(0),
@@ -190,9 +246,28 @@ fn issue601_thick_secondary_and_primary_use_the_same_table_strength() {
         thickness: Some(50.0),
         ..Section::zero(SectionId(0), "実厚50mm".into())
     };
-    let (_, ft) = floor::beam_steel_e_and_ft(&section, Some(&material)).unwrap();
-    let secondary =
-        floor::design_beam_from_forces(4_000.0, 0.0, 150.0e6, 0.0, 0.0, 1.0e6, ft, 250.0).unwrap();
+    let connection = sepika_core::model::SecondaryBeamBoltConnection {
+        count: 2,
+        surface_treatment_confirmed: true,
+        concentric_shear_only_confirmed: true,
+        ..Default::default()
+    };
+    let secondary = floor::design_beam_from_forces(
+        &section,
+        &material,
+        Some(&connection),
+        sepika_core::model::BeamSupport::Pinned,
+        4000.0,
+        &sepika_load::floor::BeamExtremes {
+            m_max: 75.0e6,
+            q_max: 0.0,
+            deflection: 0.0,
+            w_equiv: 0.0,
+        },
+        [0.0; 2],
+    )
+    .unwrap();
+    assert!(secondary.unchecked && secondary.web_shear.is_none());
     assert!((secondary.bending_ratio - 1.0465116279069768).abs() < 1e-12);
     assert!(!secondary.ok);
     assert_eq!(

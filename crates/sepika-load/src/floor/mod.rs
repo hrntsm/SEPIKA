@@ -36,7 +36,6 @@ pub use beam_design::{
     secondary_beam_distribution_gaps, secondary_beam_distribution_loads,
     secondary_beam_distribution_split, secondary_beams_missing_distribution, simple_beam_extremes,
     span_node_key, BeamExtremes, SecondaryBeamDistributionGaps, JOIST_COVER_MIN_RATIO,
-    JOIST_FORCE_SAMPLE_DIVISIONS,
 };
 pub(crate) use fem::fem_uniform;
 pub use fem::{fixed_end_moments, simple_beam_moment_at, simple_reactions};

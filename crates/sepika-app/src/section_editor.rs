@@ -712,7 +712,7 @@ pub(crate) fn secondary_beam_bolt_panel(ui: &mut egui::Ui, app: &mut App) {
         .id_salt(("secondary_beam_bolts", &symbol))
         .show(ui, |ui| {
             ui.label(
-                "同じ符号の全小梁・各支持端に共通です（階が異なっても共通）。本数は片端分です。",
+                "同じ符号の全小梁・各支持端に共通です。鋼小梁には準備計算・検定の前に片端1本以上を設定してください。",
             );
             let mut enabled = input.is_some();
             if ui.checkbox(&mut enabled, "接合条件を設定").changed() {

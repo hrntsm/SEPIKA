@@ -146,6 +146,13 @@ pub fn add_brace(model: &mut Model, position: f64) {
         let mut section = model.sections[0].clone();
         section.id = SectionId(model.sections.len() as u32);
         section.name = "補剛小梁".into();
+        model.secondary_beam_bolts.insert(
+            section.name.clone(),
+            sepika_core::model::SecondaryBeamBoltConnection {
+                count: 2,
+                ..Default::default()
+            },
+        );
         section.frame_use = Some(FrameSectionUse::Beam);
         let id = section.id;
         model.sections.push(section);

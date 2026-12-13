@@ -99,6 +99,9 @@ fn floor_load_checks_the_selected_small_beam_before_the_nominal_boundary() {
             ..Default::default()
         },
     );
+    model
+        .secondary_beam_bolts
+        .insert("J".into(), super::beam_bolt_tests::connection(2));
     let key = SecondaryMemberId(1);
     model.unassigned_beams.push(SecondaryMember {
         id: key,

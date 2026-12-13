@@ -3,6 +3,27 @@ mod fixture;
 use sepika_core::{ids::*, model::*};
 
 #[test]
+fn preparation_rejects_missing_and_zero_bolts_before_changing_the_model() {
+    for connection in [None, Some(SecondaryBeamBoltConnection::default())] {
+        let mut model = fixture::model();
+        if let Some(input) = connection {
+            model.secondary_beam_bolts.insert("H400小梁".into(), input);
+        }
+        let before = rmp_serde::to_vec_named(&model).unwrap();
+        let error =
+            sepika_job::prepare::prepare_model_for_analysis(&mut model, &Default::default(), None)
+                .err()
+                .expect("ボルト入力の不足を拒否")
+                .to_string();
+        assert!(
+            error.contains("小梁 0") && error.contains("H400小梁") && error.contains("高力ボルト"),
+            "{error}"
+        );
+        assert_eq!(rmp_serde::to_vec_named(&model).unwrap(), before);
+    }
+}
+
+#[test]
 fn unassigned_complete_overlap_stops_transfer_and_design_without_changing_input() {
     for (primary, secondary, expected_count) in [
         (-300.0, 0.0, 1),
@@ -127,7 +148,7 @@ fn multistage_secondary_display_offsets_leave_transfer_weight_and_design_unchang
         model
             .beams()
             .filter_map(|sm| {
-                let (section, young, ft) =
+                let (section, young, _) =
                     sepika_design_jp::floor::secondary_beam_steel_e_and_ft(model, sm).unwrap()?;
                 let entry = transfer.members.get(&sm.id)?;
                 let demand = sepika_load::floor::simple_beam_extremes(
@@ -138,16 +159,18 @@ fn multistage_secondary_display_offsets_leave_transfer_weight_and_design_unchang
                 )
                 .unwrap();
                 let result = sepika_design_jp::floor::design_beam_from_forces(
+                    section,
+                    model.secondary_material(sm).unwrap(),
+                    Some(&SecondaryBeamBoltConnection {
+                        count: 2,
+                        surface_treatment_confirmed: true,
+                        concentric_shear_only_confirmed: true,
+                        ..Default::default()
+                    }),
+                    BeamSupport::Pinned,
                     entry.span,
-                    demand.w_equiv,
-                    demand.m_max,
-                    demand.q_max,
-                    demand.deflection,
-                    section.iy / (section.depth / 2.0),
-                    ft,
-                    sepika_design_jp::floor::joist_deflection_limit_denom(
-                        sepika_core::model::BeamSupport::Pinned,
-                    ),
+                    &demand,
+                    entry.reactions,
                 )
                 .unwrap();
                 Some((sm.id, result))
