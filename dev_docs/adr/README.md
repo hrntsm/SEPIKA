@@ -308,6 +308,8 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0243](0243-rc-brittle-member-shear-qu.md) | accepted | 事前指定したRC梁・柱のせん断破壊時に対象階のQuを求める |
 | [0244](0244-pushover-qu-evaluation.md) | accepted | 増分解析でQuを評価する時点を終了目標と抵抗限界の先後で決める |
 | [0245](0245-standard-seismic-wall-reference.md) | accepted | RC耐力壁の初期耐力を求める水平参照荷重に標準EX・EYを使う |
+| [0246](0246-rc-ultimate-demand-rotation.md) | accepted | RC終局検定の直接入力で部材変形角を必要とする条件 |
+| [0247](0247-rc-bond-design-adoption.md) | accepted | RC梁・柱の付着照査と部材種別・Quの設計採用 |
 
 ## 規約
 
