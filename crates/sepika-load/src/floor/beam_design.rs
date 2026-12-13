@@ -123,9 +123,6 @@ pub fn flip_member_loads(loads: &[MemberLoadKind], len: f64) -> Vec<MemberLoadKi
         .collect()
 }
 
-/// 参考せん断力の評価点を定める分割数。スパンの端点を含む。
-pub const JOIST_FORCE_SAMPLE_DIVISIONS: usize = 64;
-
 fn beam_flexural_rigidity(young: f64, inertia: f64) -> Result<f64, &'static str> {
     if !young.is_finite() || young <= 0.0 {
         return Err("ヤング係数Eは正の有限値が必要です");
@@ -145,7 +142,7 @@ fn beam_flexural_rigidity(young: f64, inertia: f64) -> Result<f64, &'static str>
 pub struct BeamExtremes {
     /// 両端・中央の曲げモーメント [N·mm] の最大絶対値。
     pub m_max: f64,
-    /// 最大せん断力 `[N]`（絶対値）。
+    /// 両端内側・中央両側のせん断力の最大絶対値 `[N]`。
     pub q_max: f64,
     /// 最大たわみ `[mm]`（絶対値）。
     pub deflection: f64,
@@ -153,7 +150,7 @@ pub struct BeamExtremes {
     pub w_equiv: f64,
 }
 
-/// 指定した支持条件で、小梁の指定断面曲げ、参考せん断力、最大たわみを返す。
+/// 指定した支持条件で、小梁の指定断面の曲げ・せん断力と最大たわみを返す。
 /// E [N/mm²]・Iy [mm⁴]・EI は正の有限値が必要。
 pub fn joist_extremes(
     loads: &[MemberLoadKind],
@@ -175,24 +172,25 @@ pub fn joist_extremes(
         });
     }
     let response = beam_response(loads, span, ei, support)?;
-    let moments = response.design_sections().map(|s| s.moment.abs());
-    if !moments.iter().all(|m| m.is_finite()) {
-        return Err("指定断面の曲げモーメントは有限値が必要です");
+    let sections = response.design_sections();
+    if sections
+        .iter()
+        .any(|s| !s.moment.is_finite() || !s.shear.is_finite())
+    {
+        return Err("指定断面の曲げモーメントとせん断力は有限値が必要です");
     }
-    const N: usize = JOIST_FORCE_SAMPLE_DIVISIONS;
-    let q_max = (0..=N)
-        .map(|i| response.shear_after(i as f64 / N as f64).abs())
-        .fold(0.0, f64::max);
+    let m_max = sections.iter().map(|s| s.moment.abs()).fold(0.0, f64::max);
+    let q_max = sections.iter().map(|s| s.shear.abs()).fold(0.0, f64::max);
     let total_n: f64 = response.reactions.into_iter().sum();
     Ok(BeamExtremes {
-        m_max: moments.into_iter().fold(0.0, f64::max),
+        m_max,
         q_max,
         deflection: response.maximum_abs_displacement_mm()?,
         w_equiv: total_n / span,
     })
 }
 
-/// 両端支持の小梁の指定断面曲げ、参考せん断力、最大たわみを返す。
+/// 両端支持の小梁の指定断面の曲げ・せん断力と最大たわみを返す。
 /// E [N/mm²]・Iy [mm⁴]・EI は正の有限値が必要。
 pub fn simple_beam_extremes(
     loads: &[MemberLoadKind],
@@ -203,7 +201,7 @@ pub fn simple_beam_extremes(
     joist_extremes(loads, span, young, inertia, BeamSupport::Pinned)
 }
 
-/// 始端固定・終端自由の小梁の指定断面曲げ、参考せん断力、最大たわみを返す。
+/// 始端固定・終端自由の小梁の指定断面の曲げ・せん断力と最大たわみを返す。
 /// E [N/mm²]・Iy [mm⁴]・EI は正の有限値が必要。
 pub fn cantilever_extremes(
     loads: &[MemberLoadKind],
@@ -981,6 +979,23 @@ mod tests {
             );
             assert!(extremes(&loads, 4000.0, f64::MIN_POSITIVE, 1.0).is_err());
             assert!(extremes(&loads, 4000.0, f64::MIN_POSITIVE, f64::MIN_POSITIVE).is_err());
+        }
+    }
+
+    #[test]
+    fn joist_shear_uses_both_sides_of_midspan_and_only_member_sides_at_ends() {
+        for (a, b, expected_n) in [
+            (1000., 2000., 75_000.),
+            (2000., 3000., 75_000.),
+            (1000., 1200., 5_000.),
+            (0., 4000., 0.),
+        ] {
+            let loads = [
+                MemberLoadKind::Point { a, p: 100_000. },
+                MemberLoadKind::Point { a: b, p: -100_000. },
+            ];
+            let ex = simple_beam_extremes(&loads, 4000., 205_000., 1.0e8).unwrap();
+            assert!((ex.q_max - expected_n).abs() < 1e-7, "{a}..{b}: {ex:?}");
         }
     }
 

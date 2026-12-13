@@ -150,7 +150,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0097](0097-secondary-steel-post-check.md) | partially superseded by ADR-0186（H形の未指定フィレット半径） and ADR-0194（断面検定位置） | 鋼製間柱の独立検定条件を鉛直荷重伝達と分離する |
 | [0098](0098-fixed-elastic-story-yield.md) | accepted | 共通弾性静的応答を固定した層骨格と未同定診断を分離する |
 | [0100](0100-rounded-cft-flexure.md) | superseded by ADR-0183 | 角形CFTの許容・終局曲げで同じ角部材料領域を積分する |
-| [0101](0101-secondary-beam-bolt-symbol.md) | accepted | 小梁のボルト条件を断面符号名で共有し、部分検定と総合判定を分ける |
+| [0101](0101-secondary-beam-bolt-symbol.md) | partially superseded by ADR-0239（設定なし・片端0本の扱い） | 小梁のボルト条件を断面符号名で共有し、部分検定と総合判定を分ける |
 | [0102](0102-secondary-beam-invalid-input.md) | accepted | 小梁の必要入力が不正な場合は検定全体をエラーにする |
 
 | [0103](0103-linear-timehistory-restart.md) | superseded by ADR-0190 | 線形時刻歴の再開状態に前半結果と生成条件を保持する |
@@ -292,7 +292,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0227](0227-rc-allowable-bond-table-scope.md) | accepted | RC規準表6.3の付着照査は普通コンクリートの実際の設計基準強度を用いる |
 | [0228](0228-steel-concentrated-spring-plastic-moment.md) | accepted | 鋼材端集中ばねの曲げ降伏には軸力を考慮した全塑性モーメントを使う |
 | [0229](0229-steel-panel-face-forces.md) | accepted | S仕口パネルの短期検定はパネル要素をモデル化しない場合にフェース応力を使う |
-| [0230](0230-steel-joist-web-shear.md) | accepted | 鋼小梁の長期ウェブせん断を総合判定に含める |
+| [0230](0230-steel-joist-web-shear.md) | accepted | 鋼小梁の長期ウェブせん断を総合判定に含める（両端と中央の3断面） |
 | [0231](0231-rc-column-axial-ultimate-confirmed-total.md) | accepted | 増分・確定総応答のRC柱終局検定に軸耐力の照査を含める |
 | [0232](0232-rc-wall-ds-shear-adopted-step.md) | accepted | RC耐力壁のせん断終局を照査してからDs算定時の応力を選定する |
 | [0233](0233-rc-wall-safety-route-shear.md) | accepted | RC耐力壁の短期安全性には計算ルートに従う割増し方式を維持する |
@@ -301,6 +301,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0236](0236-rc-beam-end-yield-evidence.md) | accepted | RC梁の引張降伏先行はヒンジ表示と梁端断面応答を併せて確認する |
 | [0237](0237-rc-column-qd1-girder-pairing.md) | accepted | RC柱の短期せん断では同一加力の梁端曲げを組み合わせ、柱頭は片側一本も対象とする |
 | [0238](0238-rc-bond-common-splitting-plane.md) | accepted | 一段配筋の通し筋とカットオフ筋の併用照査は共通の付着割裂面に限る |
+| [0239](0239-required-steel-joist-bolts.md) | accepted | 鋼小梁の支持端の高力ボルトを必須入力とする（準備計算時と小梁算定APIの実行前に確認） |
 
 ## 規約
 

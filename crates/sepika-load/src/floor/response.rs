@@ -194,16 +194,6 @@ impl BeamResponse {
         [start, center_left, center_right, end]
     }
 
-    /// t は全長で正規化した位置。集中荷重点では終端側のせん断力 [N]。
-    pub fn shear_after(&self, t: f64) -> f64 {
-        if t == 1.0 {
-            -self.reactions[1]
-        } else {
-            let i = self.interval_from(t);
-            i.shear.value(i.position(t))
-        }
-    }
-
     fn section_forces(&self, t: f64, right: bool) -> SectionForces {
         let idx = if right {
             self.intervals.partition_point(|i| i.range[1] <= t)

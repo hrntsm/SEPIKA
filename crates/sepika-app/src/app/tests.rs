@@ -4234,6 +4234,11 @@ pub(super) fn set_floor_test_self_weight_geometry(model: &mut sepika_core::model
         strength_factor: None,
     });
     for section in &mut model.sections {
+        if section.frame_use == Some(FrameSectionUse::Beam) {
+            model
+                .secondary_beam_bolts
+                .insert(section.name.clone(), super::beam_bolt_tests::connection(2));
+        }
         if section.depth > 0.0 && section.width > 0.0 && section.shape.is_none() {
             section.shape = Some(SectionShape::SteelH {
                 height: section.depth,
@@ -4627,7 +4632,7 @@ fn test_floor_design_checks_secondary_member_beam_high_density_steel() {
         steel.fy = fy;
         check_app.run_design_check();
         let checked = &check_app.current_design_results().unwrap().beam_checks[0].2;
-        assert!(checked.unchecked);
+        assert_eq!(checked.unchecked, expected_f.is_none());
         if let Some(expected_f) = expected_f {
             assert!(check_app.core.scoped.last_error.is_none());
             assert!((checked.sigma_allow - expected_f / 1.5).abs() < 1e-10);
@@ -9616,6 +9621,10 @@ fn rounded_partial_supplied_story_action_does_not_apply_dl_mass_or_success() {
     app.core.model.elements.push(support);
     let mut beam = app.core.model.sections[id.index()].clone();
     beam.id = SectionId(app.core.model.sections.len() as u32);
+    app.core
+        .model
+        .secondary_beam_bolts
+        .insert("未知小梁".into(), super::beam_bolt_tests::connection(2));
     beam.name = "未知小梁".into();
     beam.frame_use = Some(sepika_core::model::FrameSectionUse::Beam);
     let beam_id = beam.id;
@@ -11454,6 +11463,9 @@ fn steel601_secondary_input_failure_clears_design_results() {
     let mut section = model.sections[0].clone();
     section.id = sid;
     section.frame_use = Some(sepika_core::model::FrameSectionUse::Beam);
+    model
+        .secondary_beam_bolts
+        .insert(section.name.clone(), super::beam_bolt_tests::connection(2));
     model.sections.push(section);
     model.unassigned_beams.push(SecondaryMember {
         id: SecondaryMemberId(601),
@@ -11975,6 +11987,10 @@ mod secondary_materialization_fixture;
 fn independent_eccentric_beam_remains_in_floor_design_targets() {
     let mut app = App::default();
     app.core.model = secondary_materialization_fixture::model();
+    app.core
+        .model
+        .secondary_beam_bolts
+        .insert("H400小梁".into(), super::beam_bolt_tests::connection(2));
     app.core.model.elements[0].end_offsets_mm = [[0.0, 0.0, -300.0]; 2];
     let (beams, _, _) = app.floor_design_checks().unwrap();
     assert_eq!(beams.len(), 1);

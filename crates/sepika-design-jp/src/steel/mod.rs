@@ -195,6 +195,38 @@ pub fn column_lateral_buckling_length(
     Ok(current.length_mm())
 }
 
+fn web_stress_mpa(q_n: f64, depth_mm: f64, thickness_mm: f64) -> Option<f64> {
+    let area_mm2 = depth_mm * thickness_mm;
+    (area_mm2.is_finite() && area_mm2 > 0.0 && depth_mm > 0.0).then(|| q_n.abs() / area_mm2)
+}
+
+pub(crate) fn joist_web_shear(
+    sec: &Section,
+    mat: &Material,
+    q_n: f64,
+) -> Result<(Option<CheckComponent>, Option<String>), String> {
+    let Some((height, _, web)) = symmetric_h_web(sec) else {
+        return Ok((
+            None,
+            Some("小梁のウェブせん断は実寸のある対称H形鋼が対象です".into()),
+        ));
+    };
+    let forces = MemberForcesAt::from_local(0.0, [0.0, q_n, 0.0, 0.0, 0.0, 0.0])?;
+    let issue = web_shear_issue(&forces, sec, mat, MemberKind::Girder).err();
+    let tau = web_stress_mpa(q_n, height, web).ok_or("小梁のウェブ断面積が不正です")?;
+    let f = if issue.is_some() {
+        sepika_core::material_grade::resolve_steel_f(Some(mat), Some(web))?
+    } else {
+        crate::material_strength::section_steel_f(sec, Some(mat))?
+    };
+    let fs = steel_fs(f, crate::LoadTerm::Long);
+    let component = shear_stress_component(tau, fs, "H形鋼のウェブ面内せん断");
+    if !component.ratio.is_finite() || (q_n != 0.0 && component.ratio == 0.0) {
+        return Err("小梁のウェブせん断検定比を有限精度で表現できません".into());
+    }
+    Ok((Some(component), issue))
+}
+
 fn shear_component(
     forces: &MemberForcesAt,
     sec: &Section,
@@ -210,11 +242,10 @@ fn shear_component(
             } else {
                 web_depth
             };
-            let web_area_mm2 = web_depth_mm * web_thick;
-            if !web_area_mm2.is_finite() || web_area_mm2 <= 0.0 || web_depth_mm <= 0.0 {
-                return None;
-            }
-            (forces.qy?.abs() / web_area_mm2, "H形鋼のウェブ面内せん断")
+            (
+                web_stress_mpa(forces.qy?, web_depth_mm, web_thick)?,
+                "H形鋼のウェブ面内せん断",
+            )
         }
         _ if matches!(sec.shape, Some(SectionShape::SteelPipe { .. }))
             && sec.area.is_finite()
@@ -227,14 +258,18 @@ fn shear_component(
         }
         _ => return None,
     };
-    Some(CheckComponent {
+    Some(shear_stress_component(tau_mpa, fs_mpa, basis))
+}
+
+fn shear_stress_component(tau_mpa: f64, fs_mpa: f64, basis: &str) -> CheckComponent {
+    CheckComponent {
         kind: CheckKind::Shear,
         ratio: tau_mpa / fs_mpa,
         detail: format!(
             "{basis}: τ={tau_mpa:.4} N/mm², fs={fs_mpa:.4} N/mm², せん断比={:.4}",
             tau_mpa / fs_mpa
         ),
-    })
+    }
 }
 
 fn independent_h_web_shear_failure(

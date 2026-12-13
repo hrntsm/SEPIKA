@@ -156,6 +156,12 @@ impl App {
 
     pub(super) fn sync_prepared_model(&mut self, initialize_stories: bool) {
         if let Err(reason) =
+            sepika_design_jp::floor_bolt::validate_beam_bolt_inputs(&self.core.model)
+        {
+            self.report_error(reason);
+            return;
+        }
+        if let Err(reason) =
             sepika_element::springs::panel_gen::validate_panel_generation_references(
                 &self.core.model,
             )

@@ -747,6 +747,7 @@ impl App {
         use sepika_core::model::LoadPurpose;
         use sepika_design_jp::floor as fd;
 
+        sepika_design_jp::floor_bolt::validate_beam_bolt_inputs(&self.core.model)?;
         for beam in self.core.model.beams() {
             if beam.section.is_none() || self.core.model.secondary_primary_overlap(beam).is_some() {
                 continue;
@@ -897,12 +898,10 @@ impl App {
                 continue;
             };
 
-            let Some((sec, e, ft)) = fd::secondary_beam_steel_e_and_ft(&self.core.model, sm)?
-            else {
+            let Some((sec, e, _)) = fd::secondary_beam_steel_e_and_ft(&self.core.model, sm)? else {
                 beam_checks.push((slab_id, target, fd::beam_unchecked(span)));
                 continue;
             };
-            let z = sec.iy / (sec.depth / 2.0);
             let cantilever = sm.is_cantilever();
             let support = if cantilever {
                 BeamSupport::FixedStart
@@ -921,30 +920,21 @@ impl App {
                 continue;
             }
 
-            let mut r = fd::design_beam_from_forces(
+            let mat = self
+                .core
+                .model
+                .secondary_material(sm)
+                .ok_or_else(|| format!("小梁 {}: 鋼材が未割当です", sm.id.0))?;
+            let r = fd::design_beam_from_forces(
+                sec,
+                mat,
+                self.core.model.secondary_beam_bolts.get(&sec.name),
+                support,
                 span,
-                ex.w_equiv,
-                ex.m_max,
-                ex.q_max,
-                ex.deflection,
-                z,
-                ft,
-                fd::joist_deflection_limit_denom(support),
+                &ex,
+                entry.reactions,
             )
             .map_err(|reason| format!("小梁 {}: {reason}", sm.id.0))?;
-            let bolts = sepika_design_jp::floor_bolt::design_beam_bolts(
-                &sec.name,
-                self.core.model.secondary_beam_bolts.get(&sec.name),
-                entry.reactions,
-                [true, !cantilever],
-                cantilever,
-            );
-            if let Some(ratio) = bolts.max_ratio() {
-                r.ratio = r.ratio.max(ratio);
-            }
-            r.ok = r.ok && bolts.complete() && r.ratio <= 1.0;
-            r.unchecked = !bolts.complete();
-            r.bolts = Some(bolts);
             beam_checks.push((slab_id, target, r));
         }
         Ok(())

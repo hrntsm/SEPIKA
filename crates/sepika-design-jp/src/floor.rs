@@ -8,7 +8,8 @@
 //!
 //! 単位は N-mm（面荷重 N/mm²、線荷重 N/mm）。
 
-use sepika_core::model::BeamSupport;
+use sepika_core::model::{BeamSupport, Material, SecondaryBeamBoltConnection, Section};
+use sepika_load::floor::BeamExtremes;
 
 /// 小梁（単純梁・片持ち梁）の設計結果。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -23,8 +24,12 @@ pub struct BeamDesignResult {
     pub w: f64,
     /// 指定断面の曲げモーメント [N·mm] の最大絶対値。
     pub m_max: f64,
-    /// 最大せん断力 `[N]`。
+    /// 両端内側・中央両側のせん断力の最大絶対値 `[N]`。
     pub q_max: f64,
+    #[serde(default)]
+    pub web_shear: Option<crate::CheckComponent>,
+    #[serde(default)]
+    pub web_shear_issue: Option<String>,
     /// 曲げ応力度 σ = M/Z [N/mm²]。
     pub sigma: f64,
     /// 許容曲げ応力度 [N/mm²]。
@@ -46,11 +51,59 @@ pub struct BeamDesignResult {
     pub unchecked: bool,
 }
 
+/// 鋼小梁の長期検定。スパン [mm]、指定断面力・最大たわみ [N, mm]、始端・終端の反力 [N] を用いる。
+/// 端部ボルトが未設定・片端0本の場合は入力エラー。接合や断面の適用条件を確認できない場合は総合未検定。
+pub fn design_beam_from_forces(
+    sec: &Section,
+    mat: &Material,
+    connection: Option<&SecondaryBeamBoltConnection>,
+    support: BeamSupport,
+    span_mm: f64,
+    demand: &BeamExtremes,
+    reactions_n: [f64; 2],
+) -> Result<BeamDesignResult, String> {
+    let supported = match support {
+        BeamSupport::Pinned => [true, true],
+        BeamSupport::FixedStart => [true, false],
+        BeamSupport::FixedEnd => [false, true],
+    };
+    let bolts = crate::floor_bolt::design_beam_bolts(
+        &sec.name,
+        connection,
+        reactions_n,
+        supported,
+        support != BeamSupport::Pinned,
+    )?;
+    let (_, ft) = beam_steel_e_and_ft(sec, Some(mat))?;
+    let mut result = check_bending_and_deflection(
+        span_mm,
+        demand.w_equiv,
+        demand.m_max,
+        demand.q_max,
+        demand.deflection,
+        sec.iy / (sec.depth / 2.0),
+        ft,
+        joist_deflection_limit_denom(support),
+    )?;
+    (result.web_shear, result.web_shear_issue) =
+        crate::steel::joist_web_shear(sec, mat, result.q_max)?;
+    if let Some(shear) = &result.web_shear {
+        result.ratio = result.ratio.max(shear.ratio);
+    }
+    if let Some(ratio) = bolts.max_ratio() {
+        result.ratio = result.ratio.max(ratio);
+    }
+    result.unchecked = !bolts.complete() || result.web_shear_issue.is_some();
+    result.ok = !result.unchecked && result.ratio <= 1.0;
+    result.bolts = Some(bolts);
+    Ok(result)
+}
+
 /// N-mm 単位の部材力を用いて小梁の曲げ・たわみを検定する（符号は絶対値で評価）。
 /// スパン`[mm]`・断面係数`[mm³]`・許容応力度`[N/mm²]`・たわみ限界分母は正の有限値が必要。
 /// 荷重・部材力・たわみの非有限値、または計算結果を表現できない場合は理由付きエラー。
 #[allow(clippy::too_many_arguments)]
-pub fn design_beam_from_forces(
+fn check_bending_and_deflection(
     span: f64,
     w: f64,
     m_max: f64,
@@ -105,6 +158,8 @@ pub fn design_beam_from_forces(
     let ratio = bending_ratio.max(deflection_ratio);
     Ok(BeamDesignResult {
         bolts: None,
+        web_shear: None,
+        web_shear_issue: None,
         post: None,
         span,
         w,
@@ -126,6 +181,8 @@ pub fn design_beam_from_forces(
 pub fn beam_unchecked(span: f64) -> BeamDesignResult {
     BeamDesignResult {
         bolts: None,
+        web_shear: None,
+        web_shear_issue: None,
         post: None,
         span,
         w: 0.0,
@@ -284,7 +341,7 @@ mod tests {
             1.0e8,
         )
         .unwrap();
-        let check = design_beam_from_forces(
+        let check = check_bending_and_deflection(
             4000.0,
             ex.w_equiv,
             ex.m_max,
@@ -306,7 +363,8 @@ mod tests {
     #[test]
     fn beam_normal_values_and_signed_forces() {
         let positive =
-            design_beam_from_forces(4000.0, 10.0, 2.0e7, 2.0e4, 8.0, 1.0e6, 160.0, 250.0).unwrap();
+            check_bending_and_deflection(4000.0, 10.0, 2.0e7, 2.0e4, 8.0, 1.0e6, 160.0, 250.0)
+                .unwrap();
         assert_eq!(positive.sigma, 20.0);
         assert_eq!(positive.bending_ratio, 0.125);
         assert_eq!(positive.deflection_span_ratio, 0.002);
@@ -315,7 +373,7 @@ mod tests {
         assert!(positive.ok);
         assert!(!positive.unchecked);
         let negative =
-            design_beam_from_forces(4000.0, 10.0, -2.0e7, -2.0e4, -8.0, 1.0e6, 160.0, 250.0)
+            check_bending_and_deflection(4000.0, 10.0, -2.0e7, -2.0e4, -8.0, 1.0e6, 160.0, 250.0)
                 .unwrap();
         assert_eq!(negative, positive);
     }
@@ -329,9 +387,10 @@ mod tests {
             (0.0, 17.6, 1.1, false),
             (0.0, 0.0, 0.0, true),
         ] {
-            let r =
-                design_beam_from_forces(4000.0, 0.0, moment, 0.0, deflection, 1.0e6, 160.0, 250.0)
-                    .unwrap();
+            let r = check_bending_and_deflection(
+                4000.0, 0.0, moment, 0.0, deflection, 1.0e6, 160.0, 250.0,
+            )
+            .unwrap();
             assert!((r.ratio - ratio).abs() < 1e-12);
             assert_eq!(r.ok, ok);
         }
@@ -345,7 +404,7 @@ mod tests {
                 (limit_mm, true),
                 (limit_mm + 0.001, false),
             ] {
-                let check = design_beam_from_forces(
+                let check = check_bending_and_deflection(
                     3000.0,
                     0.0,
                     0.0,
@@ -383,7 +442,7 @@ mod tests {
             for value in invalid {
                 let mut args = [4000.0, 10.0, 2.0e7, 2.0e4, 10.0, 1.0e6, 160.0, 250.0];
                 args[index] = value;
-                let error = design_beam_from_forces(
+                let error = check_bending_and_deflection(
                     args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7],
                 )
                 .unwrap_err();
@@ -404,7 +463,7 @@ mod tests {
             (0.0, f64::MIN_POSITIVE, 1.0e6, 160.0, f64::MAX, 250.0),
             (0.0, 1.0, 1.0e6, 160.0, f64::MAX, f64::MIN_POSITIVE),
         ] {
-            assert!(design_beam_from_forces(
+            assert!(check_bending_and_deflection(
                 span, 0.0, moment, 0.0, deflection, modulus, stress, limit
             )
             .is_err());

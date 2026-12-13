@@ -1158,7 +1158,7 @@ fn incremental_end_hysteresis_section(ui: &mut egui::Ui, app: &App) {
 }
 
 /// 床の中での小梁・スラブ設計の表示（`ResultsBundle.beam_checks`/`slab_checks`）。
-/// 小梁は曲げ・たわみ・端部せん断伝達を検定し、スラブは一方向版として設計曲げ
+/// 小梁は曲げ・ウェブせん断・たわみ・端部せん断伝達を検定し、スラブは一方向版として設計曲げ
 /// モーメント・必要鉄筋量を表示する（いずれも全体 FEM から独立）。
 fn floor_design_section(ui: &mut egui::Ui, app: &App) {
     use crate::table_util::Col;
@@ -1173,7 +1173,7 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App) {
     ui.strong("小梁・床の長期略算／鋼製間柱の独立検定");
     ui.colored_label(
         crate::theme::UI_MUTED,
-        "小梁の曲げと間柱の断面力は、両端と中央で検定します。小梁はたわみと高力ボルト端部せん断伝達も検定します\
+        "小梁の曲げ・ウェブせん断と間柱の断面力は、両端と中央で検定します。小梁はたわみと高力ボルト端部せん断伝達も検定します\
          （反力は大梁へ CMQ として伝達）。スラブは一方向版として設計曲げと必要鉄筋量を算定します。\
          鋼小梁の E・長期 ft は断面材料に基づき、材料・板厚・強度不足時は停止します。鉄筋は SD295（長期 ft=195）です。",
     );
@@ -1310,6 +1310,19 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App) {
             "{name} / 断面符号 {} / 曲げ比 {:.4}・たわみ比 {:.4}",
             bolts.symbol, row.bending_ratio, row.deflection_ratio
         ));
+        if let Some(shear) = &row.web_shear {
+            let state = if shear.ratio > 1.0 {
+                "NG"
+            } else if row.web_shear_issue.is_some() {
+                "参考"
+            } else {
+                "OK"
+            };
+            ui.label(format!("小梁本体のウェブせん断 {state}　{}", shear.detail));
+        }
+        if let Some(reason) = &row.web_shear_issue {
+            ui.label(format!("ウェブせん断は未検定（{reason}）"));
+        }
         if let Some(i) = &bolts.input {
             ui.label(format!(
                 "{} M{}・{}面摩擦・各支持端{}本 / 摩擦面条件{}・引張なし/偏心付加力不要{}",

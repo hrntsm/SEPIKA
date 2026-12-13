@@ -62,6 +62,13 @@ fn parallel_beam_model() -> Model {
     beam.id = SectionId(2);
     beam.name = "小梁H400".into();
     beam.frame_use = Some(FrameSectionUse::Beam);
+    model.secondary_beam_bolts.insert(
+        beam.name.clone(),
+        sepika_core::model::SecondaryBeamBoltConnection {
+            count: 2,
+            ..Default::default()
+        },
+    );
     model.sections.push(beam);
     // 最初の近傍節点を選ぶ実部材化判定で、5mm離れた下梁端点を拾わせない。
     for (i, coord) in [
