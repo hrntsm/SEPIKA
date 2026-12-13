@@ -3772,10 +3772,15 @@ fn snapshot_key_scalars() {
             r.unchecked
                 && !r.ok
                 && r.bolts.as_ref().is_some_and(|bolts| {
-                    bolts.input.is_none() && !bolts.complete() && !bolts.reasons.is_empty()
+                    bolts.input.as_ref().is_some_and(|input| input.count == 2)
+                        && !bolts.complete()
+                        && bolts
+                            .reasons
+                            .iter()
+                            .any(|reason| reason.contains("摩擦面処理"))
                 })
         }),
-        "接合条件未設定の小梁は理由付きの総合未検定となる"
+        "片端2本を設定しても摩擦面処理が未確認の小梁は理由付きの総合未検定となる"
     );
     let beam_max_ratio = beam_results
         .iter()
