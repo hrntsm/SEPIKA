@@ -1,5 +1,4 @@
 use super::super::*;
-use sepika_core::units::to_display::length_m;
 
 impl App {
     /// 地震荷重(Ai分布)の設計用固有周期 T[s] を、暗黙の解析なしで決定する。
@@ -15,14 +14,9 @@ impl App {
     /// 実行することはない（暗黙の重い解析を避けるための入口）。
     pub(crate) fn design_seismic_period(&self) -> Result<f64, String> {
         match self.core.analysis_cfg.ai_mode {
-            AiMode::Approx => {
-                let height_m = length_m(sepika_solver::statics::analysis::building_height_mm(
-                    &self.core.model,
-                ));
-                let steel_ratio =
-                    sepika_solver::statics::analysis::steel_height_ratio(&self.core.model);
-                Ok(sepika_load::ai::approx_t(height_m, steel_ratio))
-            }
+            AiMode::Approx => Ok(sepika_solver::statics::analysis::approximate_period_s(
+                &self.core.model,
+            )),
             AiMode::SemiPrecise => {
                 self.require_result_input(ResultInputKey::Modal)?;
                 self.core

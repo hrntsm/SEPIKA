@@ -486,11 +486,8 @@ impl App {
         let qud = sepika_solver::statics::analysis::seismic_distribution_for_model(
             &self.core.model,
             sepika_solver::statics::analysis::SeismicCfg {
-                dir: view_dir,
-                mode: self.core.analysis_cfg.ai_mode,
-                z: self.core.analysis_cfg.z,
-                soil: self.core.analysis_cfg.soil,
                 c0: 1.0,
+                ..self.core.analysis_cfg.seismic_cfg(view_dir)
             },
             t,
         )

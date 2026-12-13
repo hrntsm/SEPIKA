@@ -660,13 +660,7 @@ impl App {
             Ok(t) => t,
             Err(msg) => return (None, Some(msg)),
         };
-        let cfg = sepika_solver::statics::analysis::SeismicCfg {
-            dir: SeismicDir::X,
-            mode: self.core.analysis_cfg.ai_mode,
-            z: self.core.analysis_cfg.z,
-            soil: self.core.analysis_cfg.soil,
-            c0: self.core.analysis_cfg.c0,
-        };
+        let cfg = self.core.analysis_cfg.seismic_cfg(SeismicDir::X);
         let dist = match sepika_solver::statics::analysis::seismic_distribution_for_model(
             &self.core.model,
             cfg,

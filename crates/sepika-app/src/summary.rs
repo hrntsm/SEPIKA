@@ -326,6 +326,10 @@ pub fn seismic_story_metrics(app: &App) -> Vec<StoryMetric> {
 
 /// 入力と計算契約を照合した指定方向の層指標。階未定義なら空となる。
 pub fn seismic_story_metrics_for_dir(app: &App, dir: SeismicDir) -> Vec<StoryMetric> {
+    compute_story_metrics_with(&app.core.model, dir, &checked_seismic_context(app, dir))
+}
+
+fn checked_seismic_context(app: &App, dir: SeismicDir) -> StoryMetricsCtx<'_> {
     use crate::app::ResultInputKey;
     let mut ctx = metrics_ctx_from_results(app.core.scoped.results.as_ref());
     let seismic_error = |direction, result: Option<&StaticOnce>| {
@@ -345,7 +349,35 @@ pub fn seismic_story_metrics_for_dir(app: &App, dir: SeismicDir) -> Vec<StoryMet
     };
     let reasons: Vec<_> = [x_error, y_error].into_iter().flatten().collect();
     ctx.re_error = (!reasons.is_empty()).then(|| reasons.join(" / "));
-    compute_story_metrics_with(&app.core.model, dir, &ctx)
+    ctx
+}
+
+fn principal_axis_for_report(app: &App) -> Option<f64> {
+    let ctx = checked_seismic_context(app, SeismicDir::X);
+    if ctx.re_error.is_some() {
+        return None;
+    }
+    let model = &app.core.model;
+    let [ex, ey] = sepika_solver::statics::analysis::standard_seismic_cases(model).ok()??;
+    let forces = |case: &sepika_core::model::LoadCase, axis: usize| {
+        let mut p = vec![0.0; model.nodes.len()];
+        for load in &case.nodal {
+            p[load.node.index()] += load.values[axis];
+        }
+        p
+    };
+    let p = forces(ex, 0);
+    if p != forces(ey, 1) || p.iter().any(|v| !v.is_finite()) {
+        return None;
+    }
+    Some(
+        sepika_design_jp::secondary::principal_axis::principal_axis_from_results(
+            model,
+            &p,
+            ctx.seismic_x?,
+            ctx.seismic_y?,
+        ),
+    )
 }
 
 pub(crate) fn seismic_wall_shares(
@@ -676,31 +708,11 @@ pub fn build_report_csv(app: &App) -> String {
         ));
     }
 
-    {
-        let ctx = metrics_ctx_from_results(app.core.scoped.results.as_ref());
-        if let (Some(rx), Some(ry)) = (ctx.seismic_x, ctx.seismic_y) {
-            let cfg = sepika_solver::statics::analysis::SeismicCfg {
-                dir: SeismicDir::X,
-                mode: app.core.analysis_cfg.ai_mode,
-                z: app.core.analysis_cfg.z,
-                soil: app.core.analysis_cfg.soil,
-                c0: app.core.analysis_cfg.c0,
-            };
-            let (expanded, _wall_index, _wall_report) =
-                sepika_core::wall_expand::expand_wall_elements(model);
-            if let Ok(analysis) = sepika_solver::statics::analysis::Analysis::prepare(&expanded) {
-                if let Ok(p) = analysis.seismic_nodal_force_magnitudes(cfg) {
-                    let theta =
-                        sepika_design_jp::secondary::principal_axis::principal_axis_from_results(
-                            &expanded, &p, rx, ry,
-                        );
-                    out.push_str(&format!(
-                        "\n[主軸の計算]\n主軸角Θ[deg],{:.3}\n",
-                        theta.to_degrees()
-                    ));
-                }
-            }
-        }
+    if let Some(theta) = principal_axis_for_report(app) {
+        out.push_str(&format!(
+            "\n[主軸の計算]\n主軸角Θ[deg],{:.3}\n",
+            theta.to_degrees()
+        ));
     }
 
     {
@@ -2146,6 +2158,18 @@ mod tests {
         );
         app.core.analysis_cfg.seismic_dir = SeismicDir::X;
         app
+    }
+
+    #[test]
+    fn 主軸角は両方向の地震静的結果の入力が一致する間だけ出力する() {
+        let mut app = metrics_810_app(false);
+        assert!(build_report_csv(&app).contains("主軸角Θ[deg]"));
+        app.core.analysis_cfg.c0 = 0.3;
+        assert!(!build_report_csv(&app).contains("主軸角Θ[deg]"));
+        app.run_seismic(SeismicDir::X);
+        assert!(!build_report_csv(&app).contains("主軸角Θ[deg]"));
+        app.run_seismic(SeismicDir::Y);
+        assert!(build_report_csv(&app).contains("主軸角Θ[deg]"));
     }
 
     #[test]

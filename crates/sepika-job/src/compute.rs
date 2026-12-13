@@ -186,6 +186,31 @@ pub fn effective_time_history_wave(
     Ok(wave)
 }
 
+fn sync_standard_seismic_cases(
+    model: &mut sepika_core::model::Model,
+    cfg: &AnalysisSettings,
+) -> JobResult<()> {
+    let seismic = crate::auto_loads::compute_seismic_auto_load_cases(model, cfg, None);
+    if seismic.cases.len() != 2 {
+        return Err(JobError::InvalidInput(seismic.notices.join("、")));
+    }
+    crate::auto_loads::apply_auto_load_cases(model, &seismic.cases);
+    for expected in &seismic.cases {
+        let synced = model.load_cases.iter().any(|case| {
+            case.name == expected.name
+                && !missing_seismic_horizontal_load(case)
+                && case.auto_loads_match(&expected.nodal, &expected.member)
+        });
+        if !synced {
+            return Err(JobError::InvalidInput(format!(
+                "標準地震荷重{}を設定できません。",
+                expected.name
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// 増分解析（プッシュオーバー）。モデルは呼び出し側で複製したものを渡すこと。
 /// 剛域・仕口パネルは [`crate::prepare`] で適用済みのモデルを渡すこと。
 pub fn compute_pushover(
@@ -197,7 +222,7 @@ pub fn compute_pushover(
 
 /// 同じ全体軸の正負加力を独立したrunとして実行する。
 pub fn compute_pushover_signed(
-    model: sepika_core::model::Model,
+    mut model: sepika_core::model::Model,
     cfg: AnalysisSettings,
     sign: sepika_solver::nonlinear::pushover::PushoverSign,
 ) -> JobResult<sepika_solver::nonlinear::pushover::PushoverResult> {
@@ -209,6 +234,7 @@ pub fn compute_pushover_signed(
     model
         .validate_member_hysteresis_attr_refs()
         .map_err(|e| JobError::InvalidInput(e.to_string()))?;
+    sync_standard_seismic_cases(&mut model, &cfg)?;
     let (work, wall_index) = expand_walls(model)?;
     Analysis::prepare(&work).map_err(|e| JobError::Prepare(e.to_string()))?;
     let dofmap = sepika_core::dof::DofMap::build(&work);
@@ -279,7 +305,7 @@ pub fn compute_time_history(
         .validate_damper_mass_placement()
         .map_err(JobError::InvalidInput)?;
     let wave = effective_time_history_wave(&cfg, wave)?;
-    let (model, _) = expand_walls(model)?;
+    let (mut model, _) = expand_walls(model)?;
     sepika_element::factory::ensure_wall_side_column_analysis(
         &model,
         cfg.th_nonlinear
@@ -292,6 +318,9 @@ pub fn compute_time_history(
         Some(sepika_element::behavior::MassOption::Consistent),
     )
     .map_err(JobError::InvalidInput)?;
+    if cfg.th_nonlinear && sepika_solver::nonlinear::needs_wall_reference(&model) {
+        sync_standard_seismic_cases(&mut model, &cfg)?;
+    }
     let analysis = Analysis::prepare(&model).map_err(|e| JobError::Prepare(e.to_string()))?;
     let damping = time_history_damping(&analysis, cfg)?;
     if cfg.th_nonlinear {

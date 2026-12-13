@@ -2786,7 +2786,13 @@ fn seismic_case_for_resultant(
         ..SeismicCfg::default()
     };
     let t = 0.2 / (2.0 * (2.0_f64.sqrt() - 0.5) - 0.6);
-    build_seismic_load_case_with_resultants(model, cfg, t).unwrap()
+    let [ex, ey] = build_standard_seismic_cases(model, cfg, t).unwrap();
+    let case = match dir {
+        SeismicDir::X => ex,
+        SeismicDir::Y => ey,
+    };
+    let resultants = seismic_layer_resultants(model, &case);
+    (case, resultants)
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! 解析条件（GUI の「解析」タブの設定値に対応する。GUI 非依存）。
 
 use sepika_solver::dynamic::lumped_mass::{LumpedStiffnessSource, StickDim};
-use sepika_solver::statics::analysis::{AiMode, SeismicDir};
+use sepika_solver::statics::analysis::{AiMode, SeismicCfg, SeismicDir};
 
 /// 解析タブの設定値（GUI 非依存）。
 ///
@@ -170,6 +170,17 @@ pub enum ThDampingModel {
 }
 
 impl AnalysisSettings {
+    /// 指定方向の標準地震荷重に使う算定条件。
+    pub fn seismic_cfg(&self, dir: SeismicDir) -> SeismicCfg {
+        SeismicCfg {
+            dir,
+            mode: self.ai_mode,
+            z: self.z,
+            soil: self.soil,
+            c0: self.c0,
+        }
+    }
+
     /// 二次元では層 Q/δ、三次元では指定された層並進剛性の定義を返す。
     pub fn lumped_stiffness_source(&self) -> LumpedStiffnessSource {
         match self.lumped_dim {
@@ -181,13 +192,14 @@ impl AnalysisSettings {
 
 impl Default for AnalysisSettings {
     fn default() -> Self {
+        let seismic = SeismicCfg::default();
         Self {
             n_modes: 3,
-            seismic_dir: SeismicDir::X,
-            ai_mode: AiMode::Approx,
-            z: 1.0,
-            soil: sepika_load::ai::SoilClass::II,
-            c0: 0.2,
+            seismic_dir: seismic.dir,
+            ai_mode: seismic.mode,
+            z: seismic.z,
+            soil: seismic.soil,
+            c0: seismic.c0,
             push_dir: SeismicDir::X,
             push_steps: 50,
             push_max_disp: 500.0,
