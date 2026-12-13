@@ -440,6 +440,7 @@ fn holding_capacity_uses_committed_wall_shear_check_and_current_input() {
         super::tests::select_holding_points(&mut app);
         holding_column_rank::give_wall_candidate_fixture_independent_column_ranks(&mut app);
         app.core.design_rank_auto = true;
+        app.confirm_test_rc_bonds();
         let valid = app.compute_unconfirmed_holding_capacity();
         assert!(valid.is_ok(), "{:?}", valid.err());
         let before = ledger(&app);

@@ -99,6 +99,40 @@ pub struct UltimateCheck {
     pub detail: String,
 }
 
+/// 大地震時の付着照査による部材種別と保有水平耐力の採用条件。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RcBondAdoption {
+    /// 付着による制約なし。他の照査は別途必要。
+    Confirmed,
+    /// 未確認の理由。影響する部材種別とQuを保留する。
+    Pending(String),
+    /// 不適合の理由。設計上FDとし、破壊時点が未確認のため影響するQuを保留する。
+    Failed(String),
+}
+
+impl UltimateCheck {
+    /// 入力した照査範囲の付着の適否を返す。他の未算定や不適合から独立して判定する。
+    pub fn bond_adoption(&self) -> RcBondAdoption {
+        if let Some(reason) = combine_incomplete_reasons(
+            (self.bond_margin < 1.0).then(|| "付着余裕度が1未満".into()),
+            (self.bond_development_length_ok == Some(false))
+                .then_some("カットオフ筋の必要延長不足"),
+        ) {
+            return RcBondAdoption::Failed(reason);
+        }
+        if let Some(reason) = &self.bond_unchecked_reason {
+            return RcBondAdoption::Pending(reason.clone());
+        }
+        if self.bond_stress.is_none() || self.bond_margin.is_nan() {
+            return RcBondAdoption::Pending("付着照査が無効または応力度が未算定".into());
+        }
+        if !self.bond_cutoff_absent && self.bond_development_length_ok.is_none() {
+            return RcBondAdoption::Pending("カットオフ筋の有無・必要延長が未確認".into());
+        }
+        RcBondAdoption::Confirmed
+    }
+}
+
 /// `mz > 0` は下端引張、`mz < 0` は上端引張。柱と確定総応答の `mz == 0` は
 /// 上下の引張鉄筋量 `at` が小さい側を使う。
 fn strong_tension_is_top(shape: &SectionShape, mz: f64) -> bool {
@@ -1412,6 +1446,8 @@ fn check_member(
 }
 
 /// RC梁・柱の終局検定。必須需要・材料・配筋・寸法の不足は部材ID付きのエラーを返す。
+/// 確定総応答の直接入力では、同じ正常な解析実行・初期重力・方向・確定評価点の内力であることを呼び出し側で確認する。
+/// 確定総応答には両軸のせん断力が必須。部材変形角を用いない照査では `MemberDemand::rp` に `None` を指定できる。
 /// 上限強度倍率は静的・両端ヒンジ略算で有限の正値、確定総応答で 1.0 を要し、違反時は部材ID付きのエラーを返す。
 /// 鉄筋の材料区分や内法長さ等の適用条件を満たさない部材は、未検定理由を保持する。
 /// 梁の確認済み両端降伏による方向別せん断需要は `UltimateCheck::beam_hinge_shear` に返す。
@@ -1517,12 +1553,11 @@ pub fn collect_rc_ultimate_checks(
             UltimateDemandMode::ConfirmedTotal
                 if demand.shear.is_none()
                     || demand.shear_weak.is_none()
-                    || demand.rp.is_none()
                     || demand.q_long.is_some()
                     || demand.q_long_weak.is_some()
                     || opts.upper_strength_factor != 1.0 =>
             {
-                return Err(diagnose(format!("ultimate_total_unsupported: RC部材 ID {} の確定総応答は追加QLなし・倍率1の完全な応答が必要です", elem.id.0)));
+                return Err(diagnose(format!("ultimate_total_unsupported: RC部材 ID {} の確定総応答は両軸のせん断力が必須で、追加QLなし・倍率1に限ります", elem.id.0)));
             }
             _ => {}
         }

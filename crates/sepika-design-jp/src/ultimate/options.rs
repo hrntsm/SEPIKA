@@ -88,7 +88,8 @@ pub struct MemberDemand {
     pub beam_bond: Option<super::rc_bond::RcUltimateBeamBondDemand>,
     /// 確認済みの方向別RC梁両端降伏せん断需要。既定の None では独立結果を求めない。
     pub beam_hinge_shear: Option<super::rc_beam_hinge_shear::RcUltimateBeamHingeShearDemand>,
-    /// 確定応答の部材変形角 [rad]。
+    /// 確定応答の部材変形角 `[rad]`。RC終局検定への直接入力では、これを用いない照査に限り `None` を指定できる。
+    /// `None` はゼロを意味しない。指定する場合は有限値を要する。
     pub rp: Option<f64>,
     /// 強軸の長期せん断力 QL `[N]`。静的ヒンジでは必須、確定総応答では `None`（追加なし）。
     pub q_long: Option<f64>,
@@ -107,7 +108,7 @@ impl MemberDemand {
     }
 
     /// 軸力 `[N]`（圧縮正）、軸別の曲げ `[N·mm]` とせん断 `[N]`、部材変形角 Rp `[rad]` を指定して確定総応答の需要を作る。
-    /// 軸別のせん断力と Rp は必須。RC終局せん断の需要には別途確認した専用内力の同軸 `Q` が優先される。
+    /// 解析記録からは両軸のせん断力と Rp を渡す。RC終局せん断には別途確認した専用内力の同軸 `Q` が優先される。
     /// 専用内力を指定しない直接入力では、検討区間の最小軸力も別途確認して指定する。
     /// RC柱の軸終局照査には `rc_column_axial_range_n` に確認済みの最小・最大軸力を指定する。
     #[allow(clippy::too_many_arguments)]

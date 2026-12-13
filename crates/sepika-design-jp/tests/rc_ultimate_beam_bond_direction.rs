@@ -6,7 +6,7 @@ use sepika_core::model::Model;
 use sepika_core::rc_rebar_geom::RectEdge;
 use sepika_core::section_shape::{BeamStirrup, RebarSize, SectionShape, StandardRebar};
 use sepika_design_jp::ultimate::{
-    collect_rc_ultimate_checks, MemberDemand, RcUltimateBeamBondDemand,
+    collect_rc_ultimate_checks, MemberDemand, RcBondAdoption, RcUltimateBeamBondDemand,
     RcUltimateBeamBondDirectionDemand, RcUltimateBeamBondSection, RcUltimateBeamBondTensionSide,
     RcUltimateBeamHingeShearDemand, RcUltimateBeamHingeShearDirectionDemand, RcUltimateBondAxis,
     RcUltimateBondBar, RcUltimateBondConfinement, RcUltimateBondDemand,
@@ -199,6 +199,7 @@ fn confirmed_load_directions_use_distinct_sections_and_tension_layers() {
     assert!((checked.bond_margin - 2.139078947368421).abs() < 1e-12);
     assert!(checked.bond_margin > 1.0);
     assert!(checked.bond_cutoff_absent && checked.bond_unchecked_reason.is_none());
+    assert_eq!(checked.bond_adoption(), RcBondAdoption::Confirmed);
     assert!(!checked.ok && checked.qsu.is_nan());
     assert!(checked
         .unchecked_reason
@@ -341,6 +342,10 @@ fn missing_direction_or_unconfirmed_coverage_does_not_pass_and_preserves_ng() {
         .unchecked_reason
         .is_some());
     assert!(partial.bond_margin > 1.0);
+    assert!(matches!(
+        partial.bond_adoption(),
+        RcBondAdoption::Pending(_)
+    ));
     assert!(!partial.bond_cutoff_absent);
     assert!(partial
         .bond_unchecked_reason
@@ -358,6 +363,10 @@ fn missing_direction_or_unconfirmed_coverage_does_not_pass_and_preserves_ng() {
         },
     );
     assert!(!not_representative.ok && not_representative.bond_margin > 1.0);
+    assert!(matches!(
+        not_representative.bond_adoption(),
+        RcBondAdoption::Pending(_)
+    ));
     assert!(!not_representative.bond_cutoff_absent);
     assert!(not_representative
         .beam_bond
@@ -420,6 +429,7 @@ fn missing_direction_or_unconfirmed_coverage_does_not_pass_and_preserves_ng() {
         );
         assert_eq!(result.stress.is_some(), tau_available);
         assert!(checked.bond_unchecked_reason.is_some() && !checked.bond_cutoff_absent);
+        assert!(matches!(checked.bond_adoption(), RcBondAdoption::Failed(_)));
         if tau_available {
             assert!((result.cutoff_sigma_d_mpa.unwrap() - 176.77558101977465).abs() < 1e-10);
             assert!(checked.bond_margin < 1.0);

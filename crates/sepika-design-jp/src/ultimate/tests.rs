@@ -938,15 +938,11 @@ fn rectangular_column_arakawa_mean_uses_the_verified_minimum_compression() {
     );
 }
 
-#[test]
-fn bond_stress_can_fail_independently_of_unavailable_shear() {
-    use super::{
-        RcUltimateBondAxis, RcUltimateBondBar, RcUltimateBondConfinement, RcUltimateBondDemand,
-        RcUltimateBondInput, RcUltimateBondPlacement, RcUltimateThroughBarYield,
-    };
-
-    let multiple_layers = beam_rect_shape();
-    let mut single_layer = multiple_layers.clone();
+fn single_layer_beam_bond(
+    clear_span_mm: f64,
+    clear_spacing_mm: f64,
+) -> (SectionShape, RcUltimateBondInput) {
+    let mut single_layer = beam_rect_shape();
     let SectionShape::RcBeamRect { rebar, .. } = &mut single_layer else {
         unreachable!()
     };
@@ -955,7 +951,7 @@ fn bond_stress_can_fail_independently_of_unavailable_shear() {
     rebar.bottom = vec![4];
     let bond = RcUltimateBondInput {
         bar: RcUltimateBondBar::Through {
-            clear_span_mm: 6000.0,
+            clear_span_mm,
             cutoff_unnecessary_distance_mm: None,
             yielding: RcUltimateThroughBarYield::BothEnds,
         },
@@ -965,12 +961,89 @@ fn bond_stress_can_fail_independently_of_unavailable_shear() {
         design_yield_stress_mpa: Some(345.0),
         placement: RcUltimateBondPlacement::TopCast,
         confinement: Some(RcUltimateBondConfinement {
-            clear_spacing_mm: 13.0,
+            clear_spacing_mm,
             minimum_cover_mm: 40.0,
             splitting_plane_bar_count: 4,
             transverse_rebar: None,
         }),
     };
+    (single_layer, bond)
+}
+
+#[test]
+fn bond_adoption_is_required_on_both_sides_of_short_beam_examples() {
+    use crate::secondary::ds_group::rc_beam_type;
+    use crate::secondary::holding_capacity::MemberRank;
+
+    // Fc24、D22、あき22 mmの上端筋でKfb=0.84 N/mm²。両端降伏、L′−d=5225 mm。
+    let (shape, bond) = single_layer_beam_bond(5764.0, 22.0);
+    let mut model = single_shape_model(shape, 400.0, 600.0, true);
+    model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
+    model.nodes[1].coord[0] = 5764.0;
+    let short = RcUltimateBondInput {
+        bar: RcUltimateBondBar::Cutoff {
+            clear_span_mm: 5764.0,
+            development_length_mm: 400.0,
+            unnecessary_distance_mm: 200.0,
+            stress: RcUltimateCutoffBarStress::FlexuralYield,
+        },
+        ..bond
+    };
+    let through = |fy| RcUltimateBondInput {
+        design_yield_stress_mpa: Some(fy),
+        ..bond
+    };
+    for (span_ratio, q_n, rank) in [
+        (1.99, 1_146_240.0, MemberRank::FB),
+        (2.00, 1_152_000.0, MemberRank::FB),
+        (2.01, 1_157_760.0, MemberRank::FC),
+    ] {
+        assert_eq!(rc_beam_type(q_n / 5_760_000.0, false), rank);
+        let check = |input: Option<RcUltimateBondInput>, include_bond| {
+            let demand = MemberDemand {
+                min_axial_for_shear_n: Some(0.0),
+                bond: input.map(RcUltimateBondDemand::Single),
+                ..MemberDemand::from_pushover(0.0, span_ratio * q_n * 539.0, 0.0, q_n, 0.0, 0.0)
+            };
+            collect_rc_ultimate_checks(
+                &model,
+                &[(ElemId(0), demand)],
+                &UltimateShearOptions {
+                    include_bond,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .remove(0)
+        };
+        let pass = check(Some(through(399.0)), true);
+        assert!((pass.bond_margin - 1.0).abs() < 1e-12);
+        assert_eq!(pass.bond_adoption(), RcBondAdoption::Confirmed);
+        assert!(!pass.ok);
+        let disabled = check(Some(through(399.0)), false);
+        assert!(disabled.bond_margin.is_infinite());
+        assert!(
+            matches!(disabled.bond_adoption(), RcBondAdoption::Pending(reason) if reason.contains("無効"))
+        );
+        assert!(
+            matches!(check(None, true).bond_adoption(), RcBondAdoption::Pending(reason) if reason.contains("正負地震荷重"))
+        );
+        let stress_ng = check(Some(through(420.0)), true);
+        assert!((stress_ng.bond_margin - 0.95).abs() < 1e-12);
+        assert!(
+            matches!(stress_ng.bond_adoption(), RcBondAdoption::Failed(reason) if reason.contains("付着余裕度"))
+        );
+        let length_ng = check(Some(short), true);
+        assert!(length_ng.bond_stress.is_none());
+        assert!(
+            matches!(length_ng.bond_adoption(), RcBondAdoption::Failed(reason) if reason.contains("必要延長不足"))
+        );
+    }
+}
+
+#[test]
+fn bond_stress_can_fail_independently_of_unavailable_shear() {
+    let (single_layer, bond) = single_layer_beam_bond(6000.0, 13.0);
     let demand = MemberDemand {
         q_long: Some(0.0),
         mz: 10e6,
@@ -1016,7 +1089,7 @@ fn bond_stress_can_fail_independently_of_unavailable_shear() {
         .unchecked_reason
         .unwrap()
         .contains("有効せいが検討方向"));
-    let multilayer = check(multiple_layers, demand);
+    let multilayer = check(beam_rect_shape(), demand);
     assert!(multilayer.bond_stress.is_none());
     assert!(multilayer.unchecked_reason.unwrap().contains("一段配筋"));
 
@@ -1059,15 +1132,25 @@ fn bond_stress_can_fail_independently_of_unavailable_shear() {
             ..bond
         };
         let result = check_column(entry);
+        assert_eq!(result.bond_adoption(), RcBondAdoption::Confirmed);
         assert!(
             (result.bond_stress.unwrap().demand_mpa - expected).abs() < 1e-6,
             "{result:?}"
         );
+        let failed = check_column(RcUltimateBondInput {
+            design_yield_stress_mpa: Some(420.0),
+            ..entry
+        });
+        assert!(matches!(failed.bond_adoption(), RcBondAdoption::Failed(_)));
         let mismatched = check_column(RcUltimateBondInput {
             effective_depth_mm: depth - 50.0,
             ..entry
         });
         assert!(mismatched.bond_stress.is_none());
+        assert!(matches!(
+            mismatched.bond_adoption(),
+            RcBondAdoption::Pending(_)
+        ));
         assert!(mismatched
             .unchecked_reason
             .unwrap()

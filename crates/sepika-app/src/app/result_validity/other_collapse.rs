@@ -226,7 +226,9 @@ impl App {
             .holding_evaluations[index];
         saved.other_collapse = confirmed;
         if previous_step != selected_step {
-            saved.rc_column_confirmations = Default::default();
+            saved
+                .rc_column_confirmations
+                .retain_bond_inputs(previous_step);
         }
         self.core.scoped.staleness.unsaved_changes = true;
         Ok(())

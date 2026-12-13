@@ -90,7 +90,11 @@ impl App {
                         SectionShape::RcColumnCircle { rebar, .. }
                             if rebar.hoop.kind == CircleColumnHoopKind::SingleSpiral
                     );
-                    let existing = input.rc_column_confirmations.0.get(&elem);
+                    let existing = input
+                        .rc_column_confirmations
+                        .0
+                        .get(&point.step)
+                        .and_then(|columns| columns.get(&elem));
                     let default = <[RcColumnConfirmation; 2]>::default();
                     let original = existing.unwrap_or(&default);
                     let mut directions = original.clone();
@@ -106,9 +110,9 @@ impl App {
                             ui.collapsing(axis_label, |ui| {
                                 let confirmation = &mut directions[direction.index()];
                                 edit_confirmation(ui, confirmation, spiral);
-                                if let Some(rebar) = rectangular_rebar.filter(|_| {
-                                    for_ds && confirmation.detailed_bond_yielding().is_some()
-                                }) {
+                                if let Some(rebar) = rectangular_rebar
+                                    .filter(|_| confirmation.detailed_bond_yielding().is_some())
+                                {
                                     let (edges, counts) = match direction {
                                         RcColumnLocalDirection::Y => (["上側", "下側"], &rebar.x),
                                         RcColumnLocalDirection::Z => (["左側", "右側"], &rebar.y),
@@ -127,10 +131,15 @@ impl App {
                         return;
                     }
                     changed = true;
+                    let columns = input
+                        .rc_column_confirmations
+                        .0
+                        .entry(point.step)
+                        .or_default();
                     if directions == default {
-                        input.rc_column_confirmations.0.remove(&elem);
+                        columns.remove(&elem);
                     } else {
-                        input.rc_column_confirmations.0.insert(elem, directions);
+                        columns.insert(elem, directions);
                     }
                 });
         }
@@ -224,7 +233,35 @@ fn edit_confirmation(ui: &mut egui::Ui, confirmation: &mut RcColumnConfirmation,
         );
     }
     edit_confirmed_check(ui, &mut confirmation.compression, "圧縮破壊の別途照査");
-    edit_confirmed_check(ui, &mut confirmation.detailed_bond, "付着割裂の別途照査");
+    edit_bond_check(ui, &mut confirmation.detailed_bond);
+}
+
+fn edit_bond_check(ui: &mut egui::Ui, check: &mut ConfirmedCheck) {
+    if let Some(basis) = check.basis_for(CheckFinding::BrittleFailure) {
+        ui.label(format!("付着割裂の別途照査：急激な耐力低下のおそれを確認（{basis}）。この採用点では不適合を上書きできません。"));
+        return;
+    }
+    let key = ui.id().with("付着割裂の別途照査");
+    let mut draft = ui
+        .data(|data| data.get_temp(key))
+        .unwrap_or_else(|| check.clone());
+    edit_confirmed_check(ui, &mut draft, "付着割裂の別途照査");
+    if draft.finding == CheckFinding::BrittleFailure {
+        ui.label("不適合を記録すると、この採用点では上書きできません。");
+    }
+    let complete = draft.finding == CheckFinding::Unconfirmed || !draft.basis.trim().is_empty();
+    if ui
+        .add_enabled(
+            complete && draft != *check,
+            egui::Button::new("付着割裂の照査結果を記録"),
+        )
+        .clicked()
+    {
+        *check = draft;
+        ui.data_mut(|data| data.remove::<ConfirmedCheck>(key));
+    } else {
+        ui.data_mut(|data| data.insert_temp(key, draft));
+    }
 }
 
 fn edit_confirmed_check(ui: &mut egui::Ui, check: &mut ConfirmedCheck, label: &str) {
@@ -302,4 +339,61 @@ fn edit_bond_layers(
             });
         }
     });
+}
+
+#[cfg(test)]
+#[test]
+fn confirmed_bond_failure_allows_typing_the_full_basis_and_cannot_be_reset() {
+    use egui::{Event, PointerButton, Shape};
+    let mut check = ConfirmedCheck::default();
+    let ctx = egui::Context::default();
+    let mut draw = |events| {
+        ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                edit_bond_check(ui, &mut check);
+            },
+        )
+        .shapes
+        .into_iter()
+        .filter_map(|shape| match shape.shape {
+            Shape::Text(t) => Some((
+                t.galley.text().to_owned(),
+                t.galley.rect.translate(t.pos.to_vec2()).center(),
+            )),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+    };
+    for label in [
+        "急激な耐力低下のおそれを確認",
+        "照査根拠",
+        "付着割裂の照査結果を記録",
+    ] {
+        draw(vec![]);
+        let (_, pos) = draw(vec![])
+            .into_iter()
+            .find(|(text, _)| text == label)
+            .unwrap();
+        let click = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        draw(vec![Event::PointerMoved(pos), click(true)]);
+        draw(vec![click(false)]);
+        if label == "照査根拠" {
+            draw(vec![Event::Text("S".into())]);
+            draw(vec![Event::Text("-05".into())]);
+        }
+    }
+    let labels = draw(vec![]);
+    assert!(labels
+        .iter()
+        .all(|(s, _)| s != "未確認" && s != "破壊防止を確認"));
+    assert_eq!(check.basis_for(CheckFinding::BrittleFailure), Some("S-05"));
 }

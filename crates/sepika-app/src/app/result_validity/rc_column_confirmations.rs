@@ -111,6 +111,18 @@ pub(crate) struct RcColumnConfirmation {
 }
 
 impl RcColumnConfirmation {
+    pub(super) fn bond_conditions(&self) -> Option<impl serde::Serialize + '_> {
+        let hinges = self.confirmed_hinges();
+        let layers = self
+            .detailed_bond_yielding()
+            .map(|_| &self.bond_layer_inputs);
+        (self.through_main_bars || hinges != RcColumnHinges::Unconfirmed).then_some((
+            self.through_main_bars,
+            hinges,
+            layers,
+        ))
+    }
+
     pub(crate) fn through_main_bars_confirmed(&self) -> bool {
         self.through_main_bars
     }
@@ -220,10 +232,47 @@ impl RcColumnConfirmation {
     }
 }
 
+type ColumnInputs = BTreeMap<ElemId, [RcColumnConfirmation; 2]>;
+
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
-pub(super) struct RcColumnConfirmations(BTreeMap<ElemId, [RcColumnConfirmation; 2]>);
+pub(super) struct RcColumnConfirmations(BTreeMap<u32, ColumnInputs>);
+
+impl RcColumnConfirmations {
+    pub(super) fn retain_bond_inputs(&mut self, step: u32) {
+        let Some(columns) = self.0.get_mut(&step) else {
+            return;
+        };
+        columns.retain(|_, directions| {
+            for input in directions.iter_mut() {
+                input.compression = Default::default();
+                input.spiral_anchorage = false;
+                if input.detailed_bond_failure_basis().is_none() {
+                    input.detailed_bond = Default::default();
+                }
+            }
+            *directions != <[RcColumnConfirmation; 2]>::default()
+        });
+        if columns.is_empty() {
+            self.0.remove(&step);
+        }
+    }
+}
 
 impl HoldingEvaluationInput {
+    pub(super) fn column_step(&self) -> u32 {
+        self.other_collapse
+            .as_ref()
+            .map_or(self.point.step, |other| {
+                self.point.step.min(other.point.step)
+            })
+    }
+
+    #[cfg(test)]
+    fn test_columns_mut(&mut self) -> &mut ColumnInputs {
+        let step = self.column_step();
+        self.rc_column_confirmations.0.entry(step).or_default()
+    }
+
     /// 採用点に保存した、当該柱・局所方向の設計者確認を返す。
     pub(crate) fn rc_column_confirmation(
         &self,
@@ -232,9 +281,45 @@ impl HoldingEvaluationInput {
     ) -> Option<&RcColumnConfirmation> {
         self.rc_column_confirmations
             .0
+            .get(&self.column_step())?
             .get(&elem)
             .map(|directions| &directions[direction.index()])
             .filter(|confirmation| **confirmation != RcColumnConfirmation::default())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_column_bond_failure(&mut self, elem: ElemId) {
+        let directions = self.test_columns_mut().entry(elem).or_default();
+        directions[RcColumnLocalDirection::Y.index()].detailed_bond = ConfirmedCheck {
+            finding: CheckFinding::BrittleFailure,
+            basis: "付着割裂の別途照査表 A-6 不適合".into(),
+        };
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_column_bond_layers(
+        &mut self,
+        elem: ElemId,
+        direction: RcColumnLocalDirection,
+        hinges: RcColumnHinges,
+        spacing_mm: f64,
+    ) {
+        let inputs = self.test_columns_mut().entry(elem).or_default();
+        inputs[direction.index()] = RcColumnConfirmation {
+            through_main_bars: true,
+            hinges,
+            hinge_basis: "採用点の曲げ降伏確認表".into(),
+            bond_layer_inputs: std::array::from_fn(|_| {
+                vec![BondLayerInput {
+                    confirmed: true,
+                    clear_spacing_mm: spacing_mm,
+                    minimum_cover_mm: 40.0,
+                    splitting_plane_bar_count: 2,
+                    ..Default::default()
+                }]
+            }),
+            ..Default::default()
+        };
     }
 
     #[cfg(test)]
@@ -243,7 +328,7 @@ impl HoldingEvaluationInput {
         elem: ElemId,
         direction: RcColumnLocalDirection,
     ) {
-        let directions = self.rc_column_confirmations.0.entry(elem).or_default();
+        let directions = self.test_columns_mut().entry(elem).or_default();
         directions[direction.index()].through_main_bars = true;
     }
 }
@@ -257,6 +342,56 @@ mod tests {
     use sepika_core::result_contract::{ANALYSIS_CONTRACT_VERSION, DESIGN_CONTRACT_VERSION};
     use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
     use sepika_solver::statics::analysis::SeismicDir;
+
+    #[test]
+    fn unrelated_checks_and_edited_descriptions_do_not_remove_a_bond_failure() {
+        use crate::app::rc_wall_side_column_tests::{fixture::input_model, wall_app};
+        use sepika_design_jp::ultimate::RcBondAdoption;
+        use sepika_solver::nonlinear::pushover::PushoverSign;
+        let mut app = wall_app(input_model());
+        app.run_seismic(SeismicDir::X);
+        app.run_pushover();
+        crate::app::tests::select_holding_points(&mut app);
+        app.adopt_holding_evaluation(EvaluationPurpose::Ds).unwrap();
+        let elem = ElemId(0);
+        let confirmations = app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .holding_evaluations[0]
+            .test_columns_mut();
+        let local = &mut confirmations.entry(elem).or_default()[0];
+        local.hinges = RcColumnHinges::NeitherEnd;
+        local.hinge_basis = "塑性ヒンジの確認表 A-1".into();
+        app.fail_test_rc_bond(elem);
+        let saved = &mut app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .holding_evaluations[0];
+        let local = &mut saved.test_columns_mut().entry(elem).or_default()[0];
+        local.hinge_basis.push_str("（追記）");
+        local.compression = ConfirmedCheck {
+            finding: CheckFinding::FailurePrevented,
+            basis: "圧縮破壊の照査表 B-3".into(),
+        };
+        local.detailed_bond = ConfirmedCheck {
+            finding: CheckFinding::FailurePrevented,
+            basis: "付着の照査表 A-7".into(),
+        };
+        saved.point.selection_reason.push_str("（追記）");
+        saved.point.member_capacities_n.clear();
+        app.confirm_test_rc_bonds();
+        assert!(matches!(
+            app.rc_bond_adoptions(SeismicDir::X, PushoverSign::Positive)
+                .for_member(elem),
+            RcBondAdoption::Failed(_)
+        ));
+    }
 
     #[test]
     fn rc_column_confirmation_is_saved_for_only_its_adopted_point_member_and_local_direction() {
@@ -278,7 +413,7 @@ mod tests {
             .unwrap();
         let adopted_step = input.point.step;
         input.test_confirm_through_main_bars(elem, RcColumnLocalDirection::Y);
-        let confirmation = &mut input.rc_column_confirmations.0.entry(elem).or_default()[0];
+        let confirmation = &mut input.test_columns_mut().entry(elem).or_default()[0];
         confirmation.hinges = RcColumnHinges::BothEnds;
         confirmation.detailed_bond.basis = "付着照査表 A-6".into();
         assert_eq!(confirmation.confirmed_hinges(), RcColumnHinges::Unconfirmed);
@@ -340,21 +475,30 @@ mod tests {
             .find(|point| point.step != adopted_step)
             .unwrap()
             .step;
+        let original = run.ds_evaluation.clone();
         run.ds_evaluation = Some(
             run.evaluation_point(ds, SeismicDir::X, other_step, "別の設計評価点".into())
                 .unwrap(),
         );
         app.adopt_holding_evaluation(ds).unwrap();
-        assert!(app
-            .core
-            .scoped
-            .results
-            .unwrap()
+        let bundle = app.core.scoped.results.as_mut().unwrap();
+        assert!(bundle.holding_evaluations.iter().all(|input| input
+            .rc_column_confirmation(elem, RcColumnLocalDirection::Y)
+            .is_none()));
+        bundle.pushover_x.as_mut().unwrap().ds_evaluation = original;
+        app.adopt_holding_evaluation(ds).unwrap();
+        let bundle = app.core.scoped.results.as_ref().unwrap();
+        let restored = bundle
             .holding_evaluations
             .iter()
-            .all(|input| input
-                .rc_column_confirmation(elem, RcColumnLocalDirection::Y)
-                .is_none()));
+            .find(|input| input.point.purpose == ds)
+            .unwrap()
+            .rc_column_confirmation(elem, RcColumnLocalDirection::Y)
+            .unwrap();
+        assert!(restored.through_main_bars_confirmed());
+        assert_eq!(restored.confirmed_hinges(), RcColumnHinges::BothEnds);
+        assert!(restored.compression_failure_basis().is_none());
+        assert!(restored.detailed_bond_basis().is_none());
     }
 
     #[test]

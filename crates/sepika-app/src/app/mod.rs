@@ -960,6 +960,7 @@ type FramePreparationState = Result<CachedFrameAnalysis, (u64, String)>;
 /// [`App::load_model`] が `Default::default()` の代入で丸ごと破棄するため、
 /// ここへ足したフィールドは自動的にリセット対象になる。
 pub struct ModelScoped {
+    rc_bond_records: result_validity::RcBondRecords,
     pub(crate) reference_preparation_revisions: u64,
     pub reference_session: String,
     pub(crate) applying_result_source: Option<references::InputReference>,
@@ -1077,6 +1078,7 @@ pub struct ModelScoped {
 impl Default for ModelScoped {
     fn default() -> Self {
         Self {
+            rc_bond_records: Default::default(),
             reference_preparation_revisions: 0,
             reference_session: uuid::Uuid::new_v4().to_string(),
             references: references::ProjectReferences::default(),

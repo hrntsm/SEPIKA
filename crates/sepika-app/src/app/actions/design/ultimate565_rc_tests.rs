@@ -890,7 +890,7 @@ fn actual_rc_beam_with_verified_zero_axial_force_displays_arakawa_mean_capacity(
 
 #[cfg(feature = "gui")]
 #[test]
-fn rc_ultimate_ovika_rejects_retired_settings_and_old_response_contract() {
+fn rc_ultimate_ovika_rejects_nonfinite_rp_retired_settings_and_old_response_contract() {
     use sepika_core::result_contract::ANALYSIS_CONTRACT_VERSION;
     use sepika_io::ovika::{load_ovika, save_ovika, OvikaExtras};
 
@@ -966,6 +966,26 @@ fn rc_ultimate_ovika_rejects_retired_settings_and_old_response_contract() {
         saved_results.bundle.analysis_contract_version,
         Some(ANALYSIS_CONTRACT_VERSION)
     );
+    let mut invalid_results = saved_results.clone();
+    let run = invalid_results.bundle.pushover_x.as_mut().unwrap();
+    run.confirmed_history.as_mut().unwrap()[1].members[0].rp = f64::NAN;
+    let invalid_results = rmp_serde::to_vec_named(&invalid_results).unwrap();
+    save_ovika(
+        &path,
+        &saved.model,
+        OvikaExtras {
+            results: Some(&invalid_results),
+            analysis_settings: saved.analysis_settings.as_deref(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut invalid = App::default();
+    invalid.open_project_from(path.clone());
+    assert!(invalid.core.ultimate_use_pushover);
+    let error = invalid.compute_ultimate_checks().unwrap_err();
+    assert!(error.contains("confirmed_member_nonfinite"), "{error}");
+
     // 廃止直前の版の境界を検証するため、入力照合に必要な現行の記録をそろえたまま版を戻す。
     saved_results.bundle.analysis_contract_version = Some(108);
     saved_results.bundle.design_contract_version = Some(109);

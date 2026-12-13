@@ -3468,9 +3468,10 @@ fn test_holding_capacity_rank_auto_rc_rect_from_shape() {
     );
 
     app.core.design_rank_auto = true;
+    app.confirm_test_rc_bonds();
     let (result, _story_ranks) = app
         .compute_unconfirmed_holding_capacity()
-        .expect("RC 矩形 + fc 付き材料があれば Ok のはず");
+        .expect("RC矩形断面・Fc・付着確認済み");
 
     assert!(
         !result.member_ranks.is_empty(),
@@ -3541,6 +3542,12 @@ fn test_holding_capacity_rank_auto_rc_rect_from_shape() {
     assert!(app.compute_holding_capacity().is_err());
     app.run_pushover();
     select_holding_points(&mut app);
+    assert!(app
+        .compute_unconfirmed_holding_capacity()
+        .err()
+        .unwrap()
+        .contains("再確認"));
+    app.confirm_test_rc_bonds();
     assert!(app.compute_unconfirmed_holding_capacity().is_ok());
 }
 
