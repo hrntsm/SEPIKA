@@ -301,6 +301,106 @@ impl PushoverResult {
         })
     }
 
+    /// 終了目標で停止したときのQu評価step。先行する破壊など他の終了理由ではNone。
+    /// 水平加力後の許容範囲内の確定点がない場合や記録が不整合の場合はエラー。
+    pub fn target_qu_step(&self, model: &Model) -> Result<Option<u32>, String> {
+        if self.termination != super::PushoverTermination::TargetReached {
+            return Ok(None);
+        }
+        let invalid = || {
+            "Qu未算定。終了目標と変形の確定履歴が不整合です。増分解析を再実行してください。"
+                .to_string()
+        };
+        let target = self.target.filter(|t| t.is_enabled()).ok_or_else(invalid)?;
+        let sign = self.wall_run.as_ref().ok_or_else(invalid)?.sign.factor();
+        let heights = super::response::story_heights(model);
+        if [target.max_disp, target.max_drift_angle]
+            .into_iter()
+            .flatten()
+            .any(|v| !v.is_finite() || v <= 0.0)
+            || self.steps.len() != self.capacity_curve.len()
+            || heights.is_empty()
+            || heights.iter().any(|h| !h.is_finite() || *h <= 0.0)
+        {
+            return Err(invalid());
+        }
+        let mut previous = None;
+        for (i, (state, point)) in self.steps.iter().zip(&self.capacity_curve).enumerate() {
+            if point.step as usize != i
+                || !state.load_factor.is_finite()
+                || state.load_factor < 0.0
+                || (i > 0 && state.load_factor <= self.steps[i - 1].load_factor)
+                || !point.roof_disp.is_finite()
+                || point.roof_disp != state.top_disp
+                || point.story_drift.len() != heights.len()
+                || point.story_drift != state.story_drifts
+                || point.story_drift.iter().any(|d| !d.is_finite())
+            {
+                return Err(invalid());
+            }
+            if state.load_factor == 0.0 {
+                continue;
+            }
+            let roof = sign * point.roof_disp;
+            let angle = super::response::max_story_drift_angle(&point.story_drift, &heights);
+            if target.reached(roof, angle) {
+                if i + 1 != self.steps.len() {
+                    return Err(invalid());
+                }
+                if target.exceeded(roof, angle) {
+                    return previous.map(Some).ok_or_else(|| format!(
+                        "Qu未算定。初回の水平加力で終了目標を超えました（頂部変位 {:.6} mm、最大層間変形角 {:.8} rad）。地震荷重・基準分割数・終了目標を確認し、再設定してください。",
+                        point.roof_disp, angle
+                    ));
+                }
+                return Ok(Some(point.step));
+            }
+            previous = Some(point.step);
+        }
+        Err(invalid())
+    }
+
+    /// 入力識別を付与した解析結果から、終了目標による保有耐力比較用の確定点を作る。
+    pub fn target_qu_evaluation(
+        &self,
+        model: &Model,
+        direction: SeismicDir,
+    ) -> Result<Option<EvaluationPoint>, String> {
+        let Some(step) = self.target_qu_step(model)? else {
+            return Ok(None);
+        };
+        let heights = super::response::story_heights(model);
+        let describe = |p: &super::CapacityPoint| {
+            format!(
+                "step {} 頂部変位 {:.6} mm、最大層間変形角 {:.8} rad",
+                p.step,
+                p.roof_disp,
+                super::response::max_story_drift_angle(&p.story_drift, &heights)
+            )
+        };
+        let selected = &self.capacity_curve[step as usize];
+        let reason = match self.capacity_curve.get(step as usize + 1) {
+            None => format!("終了目標に一致（{}）", describe(selected)),
+            Some(end) => format!(
+                "終了目標を超える直前（{}）。終了点は{}",
+                describe(selected),
+                describe(end)
+            ),
+        };
+        self.evaluation_point(EvaluationPurpose::HoldingCapacity, direction, step, reason)
+            .map(Some)
+    }
+
+    /// 終了目標で決まるQu評価点と保存・指定したstepの一致を検査する。
+    pub fn validate_target_qu_step(&self, model: &Model, step: u32) -> Result<(), String> {
+        if let Some(expected) = self.target_qu_step(model)? {
+            if expected != step {
+                return Err(format!("許容変形量内の最後の水平加力点はstep {expected}です。step {step}はQuに使えません。"));
+            }
+        }
+        Ok(())
+    }
+
     /// 明示した採用点を作る。終了理由から法的な評価点を自動推定しない。
     pub fn evaluation_point(
         &self,

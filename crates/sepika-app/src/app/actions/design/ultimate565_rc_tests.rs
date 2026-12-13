@@ -119,6 +119,7 @@ fn rc_column_axial_check_reads_the_selected_step_and_reports_independent_failure
     app.generate_stories_action();
     app.run_seismic(SeismicDir::X);
     app.core.analysis_cfg.push_steps = 4;
+    app.core.analysis_cfg.push_use_drift_angle = false;
     app.run_pushover();
     assert!(
         app.core.scoped.last_error.is_none(),
@@ -783,6 +784,7 @@ fn actual_rc_beam_with_verified_zero_axial_force_displays_arakawa_mean_capacity(
     app.run_seismic(SeismicDir::Y);
     app.core.analysis_cfg.push_dir = SeismicDir::Y;
     app.core.analysis_cfg.push_steps = 3;
+    app.core.analysis_cfg.push_use_drift_angle = false;
     app.run_pushover();
     assert!(
         app.core.scoped.last_error.is_none(),
@@ -899,6 +901,7 @@ fn rc_ultimate_ovika_rejects_retired_settings_and_old_response_contract() {
     app.generate_stories_action();
     app.run_seismic(SeismicDir::X);
     app.core.analysis_cfg.push_steps = 3;
+    app.core.analysis_cfg.push_use_drift_angle = false;
     app.run_pushover();
     assert!(
         app.core.scoped.last_error.is_none(),
@@ -1137,6 +1140,7 @@ fn actual_rc_beam_shear_uses_a_valid_physical_span_even_if_legacy_span_is_negati
     app.run_seismic(SeismicDir::Y);
     app.core.analysis_cfg.push_dir = SeismicDir::Y;
     app.core.analysis_cfg.push_steps = 3;
+    app.core.analysis_cfg.push_use_drift_angle = false;
     app.run_pushover();
     assert!(
         app.core.scoped.last_error.is_none(),
@@ -1252,6 +1256,7 @@ fn actual_rc_cantilever_with_member_load_displays_capacity_and_reference_mu() {
     app.run_seismic(SeismicDir::Y);
     app.core.analysis_cfg.push_dir = SeismicDir::Y;
     app.core.analysis_cfg.push_steps = 3;
+    app.core.analysis_cfg.push_use_drift_angle = false;
     app.run_pushover();
     assert!(
         app.core.scoped.last_error.is_none(),

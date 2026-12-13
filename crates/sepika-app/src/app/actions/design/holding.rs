@@ -9,6 +9,27 @@ mod rc_column;
 
 type HoldingCalculation = Result<(HoldingCapacityResult, Vec<MemberRank>), String>;
 
+fn target_shortfalls(
+    result: &HoldingCapacityResult,
+    source: &HoldingCapacitySource,
+) -> Vec<String> {
+    if source.capacity_termination
+        != sepika_solver::nonlinear::pushover::PushoverTermination::TargetReached
+    {
+        return Vec::new();
+    }
+    let sign = source.capacity_conditions.push_sign.label();
+    result.stories.iter().zip(&source.capacity_forces)
+        .filter(|(story, _)| !story.ok)
+        .map(|(story, force)| {
+            format!(
+                "{:?}{sign} 層{} 許容変形量で耐力不足（Qu評価step {}、Qu={:.3} kN、Qun={:.3} kN、不足量={:.3} kN、Ds候補による比較）",
+                source.direction, force.layer + 1, source.capacity_point.step,
+                story.qu / 1000.0, story.qun / 1000.0, (story.qun - story.qu) / 1000.0
+            )
+        }).collect()
+}
+
 #[derive(Default)]
 struct HoldingOutput {
     source: Option<HoldingCapacitySource>,
@@ -316,6 +337,32 @@ impl App {
         self.compute_holding_capacity_with_wall_failure().0
     }
 
+    pub(crate) fn target_capacity_shortfalls(&self) -> Vec<String> {
+        use sepika_solver::nonlinear::pushover::PushoverTermination;
+        let dir = self.core.scoped.pushover_view_dir;
+        if !self.core.scoped.results.as_ref().is_some_and(|bundle| {
+            bundle
+                .pushover_for_dir(dir)
+                .into_iter()
+                .chain(bundle.holding_evaluations.iter().map(|e| &e.run))
+                .any(|run| {
+                    run.termination == PushoverTermination::TargetReached
+                        && run.capacity_evaluation.is_some()
+                })
+        }) {
+            return Vec::new();
+        }
+        let mut output = HoldingOutput::default();
+        match self.evaluate_holding(&mut output) {
+            Ok((result, _)) => output
+                .source
+                .as_ref()
+                .map(|source| target_shortfalls(&result, source))
+                .unwrap_or_default(),
+            Err(_) => Vec::new(),
+        }
+    }
+
     pub(crate) fn compute_holding_capacity_with_wall_failure(
         &mut self,
     ) -> (HoldingCalculation, Vec<String>) {
@@ -382,6 +429,9 @@ impl App {
         if reasons.is_empty() {
             (Ok(candidate), details)
         } else {
+            if let Some(source) = &self.core.scoped.holding_capacity_source {
+                reasons.splice(0..0, target_shortfalls(&candidate.0, source));
+            }
             self.core.scoped.holding_capacity_source = None;
             self.core.scoped.ds_beta_u_by_story.clear();
             self.core.scoped.ds_wall_details.clear();
@@ -554,6 +604,11 @@ impl App {
         let evaluation_model = evaluation_model.as_ref();
         let wall_break = po.validated_rc_wall_shear_break(evaluation_model)?;
         let failure_step = result_validity::validated_shear_step(evaluation_model, po, view_dir)?;
+        if failure_step.is_none() {
+            if let Some(run) = saved_capacity.map(|e| &e.run).or(latest) {
+                run.target_qu_step(evaluation_model)?;
+            }
+        }
         let earlier_other_collapse = match (saved_ds, failure_step) {
             (Some(saved), Some(step)) => saved.earlier_other_collapse(evaluation_model, step)?,
             _ => None,
@@ -676,6 +731,7 @@ impl App {
             )
         };
         let capacity_point = capacity_selection.as_ref();
+        capacity_po.validate_target_qu_step(evaluation_model, capacity_point.step)?;
         for (point, conditions) in [
             (ds_point, ds_conditions),
             (capacity_point, capacity_conditions),
@@ -2595,7 +2651,7 @@ mod tests {
             story_response::EvaluationPurpose::{Ds, HoldingCapacity},
             PushoverTermination,
         };
-        let mut app = wall_shear_app(0.2);
+        let mut app = wall_shear_app(2.0);
         for purpose in [Ds, HoldingCapacity] {
             app.adopt_holding_evaluation(purpose).unwrap();
         }
@@ -2659,7 +2715,7 @@ mod tests {
             Ds, HoldingCapacity,
         };
         for (first, second) in [(Ds, HoldingCapacity), (HoldingCapacity, Ds)] {
-            let mut app = wall_shear_app(0.2);
+            let mut app = wall_shear_app(2.0);
             assert!(app
                 .displayed_pushover()
                 .unwrap()

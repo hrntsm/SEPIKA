@@ -92,9 +92,8 @@ pub fn rc_rank_portal(mut model: Model, circular_column: bool, story_height_mm: 
     app.core.analysis_cfg.threads = 1;
     app.core.analysis_cfg.push_apply_long_term = true;
     app.core.analysis_cfg.push_steps = 2;
-    app.core.analysis_cfg.push_use_max_disp = true;
+    app.core.analysis_cfg.push_use_max_disp = false;
     app.core.analysis_cfg.push_use_drift_angle = false;
-    app.core.analysis_cfg.push_max_disp = 0.002;
     app.run_preparation();
     app.run_seismic(SeismicDir::X);
     app.run_seismic(SeismicDir::Y);

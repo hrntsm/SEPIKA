@@ -890,18 +890,21 @@ mod tests {
         let dofmap = DofMap::build(&model);
         let reducer = Reducer::build(&model, &dofmap);
         for sign in [PushoverSign::Positive, PushoverSign::Negative] {
-            let mut result = pushover_analysis_recording_signed(
-                &model,
-                &dofmap,
-                &reducer,
-                SeismicDir::X,
-                sign,
-                5,
-                PushoverTarget::from_max_disp(500.0),
-                false,
-                DuctilityMethod::default(),
-            )
-            .expect("壁の終局まで増分解析できる");
+            let solve = |limit| {
+                pushover_analysis_recording_signed(
+                    &model,
+                    &dofmap,
+                    &reducer,
+                    SeismicDir::X,
+                    sign,
+                    5,
+                    PushoverTarget::from_max_disp(limit),
+                    false,
+                    DuctilityMethod::default(),
+                )
+                .expect("壁の終局まで増分解析できる")
+            };
+            let mut result = solve(500.0);
             result.identify_wall_input(vec![1]);
             let reached = result
                 .validated_rc_wall_shear_break(&model)
@@ -921,6 +924,14 @@ mod tests {
                 PushoverTermination::RcWallShearBreak { .. }
             ));
             assert_eq!(reached.step as usize + 1, result.steps.len());
+            assert_eq!(result.target_qu_step(&model), Ok(None));
+            let crossed = solve(0.5 * (result.steps[0].top_disp + result.steps[1].top_disp).abs());
+            assert_eq!(crossed.termination, PushoverTermination::TargetReached);
+            assert_eq!(crossed.target_qu_step(&model), Ok(Some(0)));
+            assert!(crossed
+                .validated_rc_wall_shear_break(&model)
+                .unwrap()
+                .is_none());
             let check = result
                 .validated_rc_wall_shear_at(&model, ElemId(4), reached.step)
                 .unwrap()

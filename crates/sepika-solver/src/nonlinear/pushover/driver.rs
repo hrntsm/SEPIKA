@@ -486,15 +486,15 @@ pub fn pushover_with_brittle_check(
                 }),
             ) {
                 Ok(LoadStepOutcome::Confirmed(checks, wall_break)) => {
-                    confirmed_response = Some(
-                        recorder
-                            .record(current_lambda, model, dofmap, &behaviors, &total_disp)
-                            .map_err(PushoverError::Analysis)?,
-                    );
+                    let response = recorder
+                        .record(current_lambda, model, dofmap, &behaviors, &total_disp)
+                        .map_err(PushoverError::Analysis)?;
                     recorder.record_steel_checks(checks);
                     lambda = current_lambda;
                     st.rc_wall.commit(&mut recorder);
-                    if let Some(wall_break) = wall_break {
+                    if target.exceeded(sign.factor() * response.roof, response.drift_angle) {
+                        termination = Some(PushoverTermination::TargetReached);
+                    } else if let Some(wall_break) = wall_break {
                         st.rc_wall.history.brittle_members = wall_break.members;
                         st.rc_wall.history.upper = wall_break.upper;
                         termination = Some(if wall_break.event.walls.is_empty() {
@@ -508,6 +508,7 @@ pub fn pushover_with_brittle_check(
                             }
                         });
                     }
+                    confirmed_response = Some(response);
                     break;
                 }
                 Ok(LoadStepOutcome::NotConverged) => {}

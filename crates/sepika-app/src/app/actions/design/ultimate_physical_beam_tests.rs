@@ -60,6 +60,7 @@ fn pushed(mut model: Model) -> App {
     app.run_seismic(SeismicDir::Y);
     app.core.analysis_cfg.push_dir = SeismicDir::Y;
     app.core.analysis_cfg.push_steps = 3;
+    app.core.analysis_cfg.push_use_drift_angle = false;
     app.run_pushover();
     assert!(
         app.core.scoped.last_error.is_none(),

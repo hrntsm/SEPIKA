@@ -1091,7 +1091,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                 );
             }
             let note = if app.core.design_rank_auto {
-                "Qu は保有耐力比較用に明示採用した同じ確定点の層切断面力。\
+                "Qu は保有耐力比較用に選んだ同じ確定点の層切断面力。\
                  Ds の候補は部材種別の数値条件から算定。RC柱は採用点の部材内力と、別途照査を含む破壊防止の確認を用います。"
             } else {
                 "Qu は保有耐力比較用の確定点の層切断面力。Ds の候補は明示ランク\
@@ -1617,17 +1617,46 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
             .flatten()
             .map(|failure| failure.step)
     });
+    let target_step = po.target_qu_step(model);
     if po.has_brittle_break() {
         ui.label("指定RC梁・柱の初到達に対するDsは、Ds判定用の解析を保持し、同時点または先行する崩壊形を別途確認してください。");
     } else if let Some(step) = wall_failure_step {
         ui.label(format!("目的別に評価点を指定してください。RC耐力壁のせん断破壊を確認したrunでは、破壊時点 step {step} を使います。"));
+    } else if matches!(target_step, Ok(None)) {
+        ui.label(
+            "目的別に確定stepと選定理由を指定してください。終了理由だけでは崩壊を確認できません。",
+        );
     } else {
-        ui.label("目的別に確定stepと選定理由を指定してください。法的な停止点は自動選択しません。");
+        ui.label("Ds判定用の確定stepと選定理由を指定してください。保有耐力比較には許容変形量内の最後の水平加力点を使います。");
     }
     for (purpose, label) in [
         (EvaluationPurpose::Ds, "Ds判定"),
         (EvaluationPurpose::HoldingCapacity, "保有耐力比較"),
     ] {
+        if purpose == EvaluationPurpose::HoldingCapacity {
+            match &target_step {
+                Err(reason) => {
+                    ui.colored_label(crate::theme::SECONDARY_AMBER, reason);
+                    continue;
+                }
+                Ok(Some(step)) => {
+                    if let Some(point) = po.capacity_evaluation.as_ref().filter(|p| p.step == *step)
+                    {
+                        ui.label(format!("{label} step {step}  {}", point.selection_reason));
+                        if ui
+                            .button(format!("{label}にこのrun・stepを採用して保持"))
+                            .clicked()
+                        {
+                            adopt = Some(purpose);
+                        }
+                    } else {
+                        ui.colored_label(crate::theme::SECONDARY_AMBER, format!("Qu未算定。評価点step {step}の部材照査と解析結果を確認してください。"));
+                    }
+                    continue;
+                }
+                Ok(None) => {}
+            }
+        }
         let slot = if purpose == EvaluationPurpose::Ds {
             &mut po.ds_evaluation
         } else {

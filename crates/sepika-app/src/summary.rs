@@ -611,12 +611,16 @@ pub fn build_report_csv(app: &App) -> String {
             _ => {}
         }
     }
+    let shortfalls = app.target_capacity_shortfalls();
+    for line in &shortfalls {
+        out.push_str(&format!("許容変形量での比較,{}\n", csv_cell(line)));
+    }
     let mut holding_reasons = app.holding_adoption_unavailable_reasons();
     if let Some(reason) = app.holding_ds_conditions_unavailable_reason() {
         holding_reasons.push(reason);
     }
     if !holding_reasons.is_empty() {
-        let label = if has_noncollapsed_ds {
+        let label = if has_noncollapsed_ds || !shortfalls.is_empty() {
             "建物全体の合否"
         } else {
             "必要保有水平耐力・合否"
@@ -1690,6 +1694,24 @@ fn holding_evaluation_rows(
             "保有耐力比較",
         ),
     ] {
+        if purpose == EvaluationPurpose::HoldingCapacity {
+            match po.target_qu_step(model) {
+                Err(reason) => {
+                    rows.push((label.into(), reason));
+                    continue;
+                }
+                Ok(Some(step)) if point.as_ref().is_some_and(|p| p.step != step) => {
+                    rows.push((
+                        label.into(),
+                        format!(
+                            "Qu未算定。許容変形量内の評価点step {step}と指定点が一致しません。"
+                        ),
+                    ));
+                    continue;
+                }
+                _ => {}
+            }
+        }
         let Some(point) = point else {
             rows.push((label.into(), "目的別評価点が未指定".into()));
             continue;
