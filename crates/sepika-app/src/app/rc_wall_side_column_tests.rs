@@ -19,23 +19,56 @@ fn diagnostics_show_a_damper_attr_with_the_number_used_by_an_expanded_wall() {
     }));
 }
 
-fn ready() -> App {
-    let mut app = App::default();
-    app.load_model(crate::app::tests::with_explicit_pushover_gravity(
-        fixture::input_model(),
+pub(crate) fn add_parallel_columns(model: &mut sepika_core::model::Model) {
+    use sepika_core::ids::NodeId;
+    use sepika_core::model::Constraint;
+
+    // 面内曲げを解放した壁側柱だけでは、X方向の偏心率に使う柱の水平剛性を確保できない。
+    for (source, id) in [
+        (0, NodeId(4)),
+        (1, NodeId(5)),
+        (2, NodeId(6)),
+        (3, NodeId(7)),
+    ] {
+        let mut node = model.nodes[source].clone();
+        node.id = id;
+        node.coord[1] = 3000.0;
+        model.stories[node.story.unwrap().index()].node_ids.push(id);
+        model.nodes.push(node);
+    }
+    for (source, id, nodes) in [(0, ElemId(4), [4, 6]), (1, ElemId(5), [5, 7])] {
+        let mut column = model.elements[source].clone();
+        column.id = id;
+        column.nodes = nodes.map(NodeId).into_iter().collect();
+        model.elements.push(column);
+    }
+    model.constraints.push(Constraint::rigid_diaphragm(
+        model.stories[1].id,
+        NodeId(2),
+        vec![NodeId(3), NodeId(6), NodeId(7)],
     ));
-    app.core.analysis_cfg.push_steps = 2;
-    app.core.analysis_cfg.push_use_max_disp = true;
-    app.core.analysis_cfg.push_use_drift_angle = false;
-    app.core.analysis_cfg.push_max_disp = 0.2;
-    app.core.analysis_cfg.th_nonlinear = true;
-    app.core.analysis_cfg.th_duration = 0.04;
+}
+
+fn ready() -> App {
+    let mut app = wall_app(fixture::input_model());
     app.run_preparation();
     assert!(
         app.core.scoped.last_error.is_none(),
         "{:?}",
         app.core.scoped.last_error
     );
+    app
+}
+
+pub(crate) fn wall_app(model: sepika_core::model::Model) -> App {
+    let mut app = App::default();
+    app.load_model(crate::app::tests::with_explicit_pushover_gravity(model));
+    app.core.analysis_cfg.push_steps = 2;
+    app.core.analysis_cfg.push_use_max_disp = true;
+    app.core.analysis_cfg.push_use_drift_angle = false;
+    app.core.analysis_cfg.push_max_disp = 0.2;
+    app.core.analysis_cfg.th_nonlinear = true;
+    app.core.analysis_cfg.th_duration = 0.04;
     app
 }
 
@@ -369,7 +402,9 @@ fn holding_capacity_uses_committed_wall_shear_check_and_current_input() {
         sepika_core::model::RcWallShearMethod::ArakawaMean,
         sepika_core::model::RcWallShearMethod::ArakawaMin,
     ] {
-        let mut app = ready();
+        let mut model = fixture::input_model();
+        add_parallel_columns(&mut model);
+        let mut app = wall_app(model);
         app.set_rc_wall_shear_method(method);
         use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, SectionShape};
         let mut beam = SectionShape::RcBeamRect {

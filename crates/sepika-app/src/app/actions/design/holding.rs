@@ -235,6 +235,20 @@ fn rc_wall_ds_geometry(
     })
 }
 
+pub(super) fn is_rc_wall_girder(
+    model: &sepika_core::model::Model,
+    elem: &sepika_core::model::ElementData,
+) -> bool {
+    use sepika_core::structure_kind::{member_structure_kind, StructureKind};
+    use sepika_design_jp::MemberKind;
+
+    matches!(
+        MemberKind::try_of_element(elem, model),
+        Ok(MemberKind::Girder)
+    ) && member_structure_kind(model, elem) == StructureKind::Rc
+        && sepika_element::frame::beam::is_elastic_wall_girder(model, elem)
+}
+
 fn holding_rank_members<'a>(
     model: &'a sepika_core::model::Model,
     layers: &'a [sepika_core::model::Layer],
@@ -244,7 +258,8 @@ fn holding_rank_members<'a>(
         if !matches!(
             elem.kind,
             ElementKind::Wall | ElementKind::Beam | ElementKind::Brace { .. }
-        ) {
+        ) || is_rc_wall_girder(model, elem)
+        {
             return None;
         }
         let story = elem
@@ -286,15 +301,12 @@ impl App {
             .collect()
     }
 
-    #[cfg(feature = "gui")]
     pub(crate) fn holding_rank_member_ids(
         model: &sepika_core::model::Model,
     ) -> std::collections::HashSet<ElemId> {
-        use sepika_core::wall_expand::{expand_wall_elements, model_has_wall_plates_to_expand};
-        let expanded =
-            model_has_wall_plates_to_expand(model).then(|| expand_wall_elements(model).0);
+        let expanded = holding_analysis_model(model);
         let layers = model.layers();
-        holding_rank_members(expanded.as_ref().unwrap_or(model), &layers)
+        holding_rank_members(&expanded, &layers)
             .map(|(elem, _)| elem.id)
             .collect()
     }
@@ -1864,41 +1876,14 @@ mod tests {
             .contains("Qの負担範囲を確認できません"));
     }
 
-    fn wall_with_parallel_frame_holding_app() -> App {
-        use sepika_core::ids::NodeId;
-        use sepika_core::model::Constraint;
-
+    fn wall_with_parallel_frame_model() -> sepika_core::model::Model {
         let mut model = single_wall_619_model(1500.0);
-        // 面内曲げを解放した壁側柱だけでは、X方向の偏心率に使う柱の水平剛性を確保できない。
-        for (source, id) in [
-            (0, NodeId(4)),
-            (1, NodeId(5)),
-            (2, NodeId(6)),
-            (3, NodeId(7)),
-        ] {
-            let mut node = model.nodes[source].clone();
-            node.id = id;
-            node.coord[1] = 3000.0;
-            model.stories[node.story.unwrap().index()].node_ids.push(id);
-            model.nodes.push(node);
-        }
-        for (source, id, nodes) in [(0, ElemId(4), [4, 6]), (1, ElemId(5), [5, 7])] {
-            let mut column = model.elements[source].clone();
-            column.id = id;
-            column.nodes = nodes.map(NodeId).into_iter().collect();
-            model.elements.push(column);
-        }
-        model.constraints.push(Constraint::rigid_diaphragm(
-            model.stories[1].id,
-            NodeId(2),
-            vec![NodeId(3), NodeId(6), NodeId(7)],
-        ));
-        let mut app = App::default();
-        app.load_model(crate::app::tests::with_explicit_pushover_gravity(model));
-        app.core.analysis_cfg.push_steps = 2;
-        app.core.analysis_cfg.push_use_max_disp = true;
-        app.core.analysis_cfg.push_use_drift_angle = false;
-        app.core.analysis_cfg.push_max_disp = 0.2;
+        crate::app::rc_wall_side_column_tests::add_parallel_columns(&mut model);
+        model
+    }
+
+    fn wall_with_parallel_frame_holding_app(model: sepika_core::model::Model) -> App {
+        let mut app = crate::app::rc_wall_side_column_tests::wall_app(model);
         app.run_preparation();
         assert!(
             app.core.scoped.last_error.is_none(),
@@ -1919,10 +1904,91 @@ mod tests {
     }
 
     #[test]
+    fn ds_excludes_both_wall_edges_but_keeps_an_external_girder_on_the_same_node() {
+        use sepika_core::ids::NodeId;
+
+        let mut model = crate::app::rc_wall_side_column_tests::fixture::expanded_model();
+        model.elements[2].nodes.reverse();
+        let mut node = model.nodes[3].clone();
+        node.id = NodeId(4);
+        node.coord[0] += 3000.0;
+        model.stories[1].node_ids.push(node.id);
+        let mut external = model.elements[2].clone();
+        external.id = ElemId(5);
+        external.nodes = [NodeId(3), node.id].into_iter().collect();
+        model.nodes.push(node);
+        model.elements.push(external);
+        let ids = App::holding_rank_member_ids(&model);
+        assert!(!ids.contains(&ElemId(2)));
+        assert!(ids.contains(&ElemId(5)));
+        let mut app = App::default();
+        app.core.model = model;
+        let reasons = app.holding_ds_conditions_unavailable_reason().unwrap();
+        assert!(!reasons.contains("RC部材 ID 2:"), "{reasons}");
+        assert!(!reasons.contains("RC部材 ID 3:"), "{reasons}");
+        assert!(reasons.contains("RC部材 ID 5:"), "{reasons}");
+        assert!(reasons.contains("接続梁 ID [5]"), "{reasons}");
+        assert!(
+            reasons.contains("接合部 節点 ID 3・部材 ID [1、5]"),
+            "{reasons}"
+        );
+    }
+
+    #[test]
+    fn wall_girder_shear_material_and_saved_weight_do_not_control_ds() {
+        use sepika_core::ids::MaterialId;
+        use sepika_core::model::MaterialCategory;
+
+        let mut model = wall_with_parallel_frame_model();
+        let mut reference = wall_with_parallel_frame_holding_app(model.clone());
+        reference.core.design_rank_auto = true;
+        let expected = reference.compute_unconfirmed_holding_capacity().unwrap().0;
+        let mut unused = model.materials[1].clone();
+        unused.id = MaterialId(3);
+        unused.category = MaterialCategory::Steel;
+        unused.fy = None;
+        model.sections[1].shear_rebar_material = Some(unused.id);
+        model.materials.push(unused);
+        let mut app = wall_with_parallel_frame_holding_app(model);
+        app.core.design_rank_auto = true;
+        let run = app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .pushover_x
+            .as_mut()
+            .unwrap();
+        let weights = &mut run.ds_evaluation.as_mut().unwrap().member_capacities_n;
+        weights.retain(|(id, _)| *id != ElemId(2));
+        weights.push((ElemId(2), 0.0));
+        let result = app.compute_unconfirmed_holding_capacity().unwrap().0;
+        assert!(!result.member_ranks.iter().any(|(id, _)| *id == ElemId(2)));
+        assert!(result.member_ranks.iter().any(|(id, _)| *id == ElemId(4)));
+        let story = &result.stories[0];
+        let baseline = &expected.stories[0];
+        assert_eq!(story.ds, baseline.ds);
+        assert!((story.qu - baseline.qu).abs() < 1e-6);
+        assert!((story.qun - baseline.qun).abs() < 1e-6);
+        assert_eq!(
+            app.core.scoped.ds_beta_u_by_story,
+            reference.core.scoped.ds_beta_u_by_story
+        );
+        let csv = crate::summary::build_report_csv(&app);
+        let row = csv
+            .lines()
+            .find(|line| line.contains("Ds判定 群耐力重み"))
+            .unwrap();
+        assert!(!row.contains("ElemId(2)"), "{row}");
+        assert!(row.contains("ElemId(4)"), "{row}");
+    }
+
+    #[test]
     fn rc_wall_619_existing_ds_entry_uses_adopted_run_wall_response_and_reports_inputs() {
         use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
 
-        let mut app = wall_with_parallel_frame_holding_app();
+        let mut app = wall_with_parallel_frame_holding_app(wall_with_parallel_frame_model());
         app.core.design_rank_auto = true;
         let po = app.displayed_pushover().unwrap();
         let point = po.ds_evaluation.as_ref().unwrap_or_else(|| {
@@ -1968,7 +2034,7 @@ mod tests {
             assert!(reason.contains("Ds判定保留"), "{reason}");
             assert!(reason.contains("RC非ヒンジ柱種別"), "{reason}");
             assert!(reason.contains("崩壊時応力・破壊形式"), "{reason}");
-            assert!(reason.contains("対象だけの最低種別"), "{reason}");
+            assert!(!reason.contains("接合部 節点 ID"), "{reason}");
             assert!(app.core.scoped.holding_capacity_source.is_none());
         }
         let valid_results = app.core.scoped.results.clone();
@@ -2957,18 +3023,8 @@ mod tests {
             }
         }
         give_wall_candidate_fixture_independent_column_ranks(&mut app);
-        let (holding, _) = app
-            .compute_unconfirmed_holding_capacity()
-            .expect("斜め壁の専用応答で種別を判定");
-        assert_eq!(
-            holding
-                .member_ranks
-                .iter()
-                .find(|(id, _)| *id == elem_id)
-                .unwrap()
-                .1,
-            MemberRank::FA
-        );
+        let reason = app.compute_unconfirmed_holding_capacity().err().unwrap();
+        assert!(reason.contains("柱梁群を持たない構造"), "{reason}");
         assert!(app
             .core
             .scoped
