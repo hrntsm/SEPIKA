@@ -101,7 +101,7 @@ fn evaluate_columns_for_direction(
         source.map(|(run, point)| (run, point, saved))
     };
     let wall_failure = source_for(EvaluationPurpose::Ds).filter(|(run, _, _)| {
-        run.validated_rc_wall_shear_break(evaluation_model)
+        crate::app::result_validity::validated_shear_step(evaluation_model, run, view_dir)
             .is_ok_and(|failure| failure.is_some())
     });
     [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity].map(|purpose| {

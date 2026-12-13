@@ -329,6 +329,18 @@ impl App {
             Ok(candidate) => candidate,
             Err(reason) => return (Err(reason), details),
         };
+        let same_step = self
+            .core
+            .scoped
+            .holding_capacity_source
+            .as_ref()
+            .is_some_and(|source| {
+                source.other_collapse.is_some()
+                    && self.current_rc_wall_report_run().is_some_and(|run| {
+                        run.has_brittle_break()
+                            && run.steps.len() == source.ds_point.step as usize + 1
+                    })
+            });
         let wall_failure_ds: Vec<_> = self
             .core
             .scoped
@@ -345,10 +357,10 @@ impl App {
                             || source.rc_wall_failure_layers.contains(&force.layer)
                     })
                     .map(|(story, force)| {
-                        let collapse = if source.other_collapse.is_some() {
-                            "別途確認した先行崩壊"
-                        } else {
-                            "RC耐力壁せん断破壊"
+                        let collapse = match &source.other_collapse {
+                            None => "RC耐力壁せん断破壊",
+                            Some(_) if same_step => "指定RC部材破壊と同時の崩壊",
+                            Some(_) => "別途確認した先行崩壊",
                         };
                         format!(
                             "層{} {collapse} step {}: Qu={:.3} kN、βu={:.6}、Ds候補={:.3}",
@@ -513,9 +525,11 @@ impl App {
             ResultInputKey::Pushover(view_dir),
             ResultInputKey::Static(StaticCaseKey::Seismic(view_dir)),
         ];
-        if saved_ds
-            .is_some_and(|ds| saved_capacity.is_some() || ds.run.rc_wall_shear_break().is_some())
-        {
+        if saved_ds.is_some_and(|ds| {
+            saved_capacity.is_some()
+                || ds.run.rc_wall_shear_break().is_some()
+                || ds.run.has_brittle_break()
+        }) {
             dependencies.retain(|key| !matches!(key, ResultInputKey::Pushover(_)));
         }
         let reasons: Vec<_> = dependencies
@@ -542,13 +556,17 @@ impl App {
         let evaluation_model = holding_analysis_model(&self.core.model);
         let evaluation_model = evaluation_model.as_ref();
         let wall_break = po.validated_rc_wall_shear_break(evaluation_model)?;
-        let earlier_other_collapse = match (saved_ds, wall_break) {
-            (Some(saved), Some(wall)) => {
-                saved.earlier_other_collapse(evaluation_model, wall.step)?
-            }
+        let failure_step = result_validity::validated_shear_step(evaluation_model, po, view_dir)?;
+        let earlier_other_collapse = match (saved_ds, failure_step) {
+            (Some(saved), Some(step)) => saved.earlier_other_collapse(evaluation_model, step)?,
             _ => None,
         };
-        let rc_wall_failure = wall_break.filter(|_| earlier_other_collapse.is_none());
+        if po.has_brittle_break() && earlier_other_collapse.is_none() {
+            return Err("指定RC梁・柱の初到達だけではDsを算定できません。Ds判定用の解析を保存し、同時点または先行する崩壊形を別途確認してください".into());
+        }
+        let rc_wall_failure = wall_break.filter(|wall| {
+            earlier_other_collapse.is_none_or(|other| other.point.step == wall.step)
+        });
         let ds_conditions = saved_ds.map_or(self.core.analysis_cfg, |e| e.conditions);
         self.core
             .scoped
@@ -564,14 +582,15 @@ impl App {
             sepika_design_jp::secondary::holding_capacity::FrameType::RcFrame
                 | sepika_design_jp::secondary::holding_capacity::FrameType::RcWall
         );
-        let include_noncollapsed = wall_break.is_some() && is_rc_frame;
+        let include_noncollapsed = failure_step.is_some() && is_rc_frame;
         let above_ground: Vec<_> = layers
             .iter()
             .filter(|layer| crate::summary::is_above_ground(layer))
             .filter(|layer| {
-                rc_wall_failure.is_none_or(|failure| failure.layers.contains(&layer.index))
-                    && earlier_other_collapse
-                        .is_none_or(|other| other.scope.includes_layer(layer.index))
+                earlier_other_collapse.map_or_else(
+                    || rc_wall_failure.is_none_or(|failure| failure.layers.contains(&layer.index)),
+                    |other| other.scope.includes_layer(layer.index),
+                )
             })
             .collect();
         if above_ground.is_empty() {
@@ -627,7 +646,7 @@ impl App {
             )?
         };
         let ds_point = ds_selection.as_ref();
-        let (capacity_po, capacity_selection, capacity_conditions) = if wall_break.is_some() {
+        let (capacity_po, capacity_selection, capacity_conditions) = if failure_step.is_some() {
             let mut point = ds_point.clone();
             point.purpose = EvaluationPurpose::HoldingCapacity;
             point.member_capacities_n.clear();
@@ -639,6 +658,9 @@ impl App {
                 .ok_or("対象方向・符号の保有耐力比較用増分解析結果がありません")?;
             if let Some(reason) = rc_wall_shear_limit_reason(run) {
                 return Err(reason);
+            }
+            if run.has_brittle_break() {
+                return Err("DsとQuに同じ指定RC梁・柱の破壊時のrunを採用してください".into());
             }
             if run
                 .validated_rc_wall_shear_break(evaluation_model)?
@@ -836,7 +858,14 @@ impl App {
                     .then(|| sepika_design_jp::material_strength::section_steel_f(sec, Some(mat)))
                     .transpose()
                     .map_err(|reason| format!("部材 {:?}・断面 {:?}: {reason}", elem.id, sec.id))?;
-                let rank = if is_brace_elem && elem_steel {
+                let rank = if failure_step == Some(ds_step)
+                    && po
+                        .rc_wall_shear
+                        .as_ref()
+                        .is_some_and(|history| history.brittle_members.contains(&elem.id))
+                {
+                    MemberRank::FD
+                } else if is_brace_elem && elem_steel {
                     let len = model.member_length(elem);
                     let i_min = sec.iy.min(sec.iz);
                     if sec.area <= 0.0 || i_min <= 0.0 || len <= 0.0 {
@@ -2286,6 +2315,108 @@ mod tests {
         let error = app.compute_unconfirmed_holding_capacity().err().unwrap();
         assert!(error.contains("confirmed_run_mismatch"), "{error}");
         assert!(app.core.scoped.holding_capacity_source.is_none());
+    }
+
+    #[test]
+    fn brittle_qu_needs_a_separate_collapse_for_ds_and_survives_save() {
+        use crate::app::result_validity::OtherCollapseScope;
+        use sepika_core::model::RcBrittleMember;
+        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::Ds;
+        let mut model = crate::app::rc_wall_side_column_tests::fixture::expanded_model();
+        model.elements.pop();
+        crate::app::rc_wall_side_column_tests::add_parallel_columns(&mut model);
+        model
+            .elements
+            .retain(|e| e.section == Some(sepika_core::ids::SectionId(0)));
+        for (i, elem) in model.elements.iter_mut().enumerate() {
+            elem.id = ElemId(i as u32);
+            elem.rigid_zone = Default::default();
+        }
+        for node in &mut model.nodes {
+            if node.coord[2] > 0. {
+                node.coord[2] = 1200.;
+                node.restraint = sepika_core::dof::Dof6Mask(0b011100);
+            }
+        }
+        model.stories[1].elevation = Some(1200.);
+        model.stories[1].weight_override = Some(24_000_000.);
+        let sel = &mut model.stress_cfg.rc_brittle[0];
+        sel.coverage = "全柱の照査".into();
+        sel.members = (0..4)
+            .map(|i| RcBrittleMember {
+                elem: ElemId(i),
+                layer: 0,
+                basis: "柱の破壊形式".into(),
+            })
+            .collect();
+        let mut app = App::default();
+        app.load_model(crate::app::tests::with_explicit_pushover_gravity(model));
+        app.core.analysis_cfg.push_steps = 10;
+        app.core.analysis_cfg.push_apply_long_term = false;
+        app.core.design_rank = MemberRank::FD;
+        app.core.design_frame = sepika_design_jp::secondary::holding_capacity::FrameType::RcFrame;
+        app.run_preparation();
+        app.run_seismic(SeismicDir::X);
+        app.run_seismic(SeismicDir::Y);
+        app.run_pushover();
+        assert!(
+            app.core.scoped.last_error.is_none(),
+            "{:?}",
+            app.core.scoped.last_error
+        );
+        crate::app::tests::select_holding_points(&mut app);
+        let run = app.displayed_pushover().unwrap();
+        assert!(run.has_brittle_break(), "{:?}", run.termination);
+        let step = run.steps.len() as u32 - 1;
+        app.adopt_holding_evaluation(Ds).unwrap();
+        assert!(app
+            .compute_unconfirmed_holding_capacity()
+            .err()
+            .unwrap()
+            .contains("崩壊形"));
+        app.set_other_collapse(
+            0,
+            Some((step, OtherCollapseScope::Whole, "全体崩壊の確認".into())),
+        )
+        .unwrap();
+        app.compute_unconfirmed_holding_capacity().unwrap();
+        let source = app.core.scoped.holding_capacity_source.as_ref().unwrap();
+        assert_eq!(source.capacity_point.step, step);
+        assert_eq!(source.ds_point.step, step);
+        let path =
+            std::env::temp_dir().join(format!("sepika-brittle-{}.ovika", std::process::id()));
+        app.save_project_to(path.clone());
+        let mut restored = App::default();
+        restored.open_project_from(path.clone());
+        std::fs::remove_file(path).unwrap();
+        assert!(crate::summary::build_report_csv(&restored).contains("指定RC部材破壊時のQu"));
+        restored.compute_unconfirmed_holding_capacity().unwrap();
+        restored
+            .set_other_collapse(
+                0,
+                Some((
+                    step - 1,
+                    OtherCollapseScope::Whole,
+                    "先行する全体崩壊の確認".into(),
+                )),
+            )
+            .unwrap();
+        restored.compute_unconfirmed_holding_capacity().unwrap();
+        let report = crate::summary::build_report_csv(&restored);
+        assert!(report.contains("別途確認した先行崩壊時のQu・βu"));
+        assert!(report.contains("指定RC部材破壊時の参考層せん断力"));
+        let source = restored
+            .core
+            .scoped
+            .holding_capacity_source
+            .as_ref()
+            .unwrap();
+        assert_eq!(source.capacity_point.step, step - 1);
+        assert_eq!(source.ds_point.step, step - 1);
+        restored.core.model.stress_cfg.rc_brittle[0]
+            .coverage
+            .clear();
+        assert!(restored.compute_unconfirmed_holding_capacity().is_err());
     }
 
     #[test]

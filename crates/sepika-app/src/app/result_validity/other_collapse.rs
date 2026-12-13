@@ -112,6 +112,24 @@ impl OtherCollapseConfirmation {
             return Err("別途確認した崩壊には水平加力後の確定ステップを指定してください".into());
         }
         self.scope.validate_layers(&layers)?;
+        if saved.run.has_brittle_break() && self.point.step == saved.point.step {
+            let event = sepika_job::brittle::brittle_qu(model, &saved.run, self.point.direction)?
+                .ok_or("指定部材の初到達時点を確認できません")?;
+            if event
+                .forces_n
+                .iter()
+                .any(|(layer, _)| !self.scope.includes_layer(*layer))
+                || saved.run.rc_wall_shear_break().is_some_and(|wall| {
+                    wall.layers
+                        .iter()
+                        .any(|layer| !self.scope.includes_layer(*layer))
+                })
+            {
+                return Err(
+                    "同時点のせん断破壊が支配する層と確認した崩壊範囲が整合しません".into(),
+                );
+            }
+        }
         if let OtherCollapseScope::Local { layer, member } = self.scope {
             let member_present = record.cuts.iter().any(|cut| {
                 cut.layer == layer && cut.forces.iter().any(|force| force.elem == member)
@@ -146,7 +164,9 @@ impl HoldingEvaluationInput {
             return Ok(None);
         };
         other.validate(model, self)?;
-        Ok((other.point.step < wall_step).then_some(other))
+        Ok((other.point.step < wall_step
+            || self.run.has_brittle_break() && other.point.step == wall_step)
+            .then_some(other))
     }
 }
 
@@ -169,15 +189,13 @@ impl App {
             })
             .ok_or("現在のDs判定用runを保存してください")?;
         let model = holding_analysis_model(&self.core.model);
-        let failure = saved
-            .run
-            .validated_rc_wall_shear_break(&model)?
-            .ok_or("同じrunのRC耐力壁せん断破壊時点を確認できません")?;
+        let failure_step = super::validated_shear_step(&model, &saved.run, saved.point.direction)?
+            .ok_or("同じrunのRC部材せん断破壊時点を確認できません")?;
         let previous_step = saved
-            .earlier_other_collapse(&model, failure.step)
+            .earlier_other_collapse(&model, failure_step)
             .ok()
             .flatten()
-            .map_or(failure.step, |other| other.point.step);
+            .map_or(failure_step, |other| other.point.step);
         let confirmed = if let Some((step, scope, reference)) = confirmation {
             let point = saved.run.evaluation_point(
                 EvaluationPurpose::Ds,
@@ -198,7 +216,7 @@ impl App {
         };
         let selected_step = confirmed
             .as_ref()
-            .map_or(failure.step, |other| other.point.step.min(failure.step));
+            .map_or(failure_step, |other| other.point.step.min(failure_step));
         let saved = &mut self
             .core
             .scoped

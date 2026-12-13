@@ -69,6 +69,7 @@ enum LoadStepOutcome {
 }
 
 struct WallFailure {
+    members: Vec<sepika_core::ids::ElemId>,
     event: RcWallShearBreak,
     upper: Option<RcWallShearUpper>,
 }
@@ -79,6 +80,7 @@ struct RcWallRangeUpper {
 }
 
 struct WallStep<'a, 'b> {
+    brittle: Option<(&'a sepika_core::model::RcBrittleSelection, BrittleCheck)>,
     lambda: f64,
     recorder: &'a StepRecorder<'b>,
     upper: Option<&'a RcWallShearUpper>,
@@ -160,6 +162,57 @@ pub fn pushover_analysis_recording_signed(
     apply_long_term: bool,
     ductility_method: DuctilityMethod,
 ) -> Result<PushoverResult, PushoverError> {
+    pushover_with_brittle_check(
+        model,
+        dofmap,
+        reducer,
+        dir,
+        sign,
+        max_steps,
+        target,
+        apply_long_term,
+        ductility_method,
+        None,
+    )
+}
+
+/// 指定順に終局せん断耐力に対する需要比を返す。
+pub type BrittleCheck = fn(
+    &Model,
+    &[super::PushoverMemberResponse],
+    &sepika_core::model::RcBrittleSelection,
+) -> Result<Vec<f64>, String>;
+
+/// 加力軸・符号に対応する脆性部材指定の添字。
+pub fn brittle_index(dir: SeismicDir, sign: PushoverSign) -> usize {
+    dir.horizontal_index() * 2 + usize::from(sign == PushoverSign::Negative)
+}
+
+/// 脆性部材を指定した方向では、収束した試行ごとに終局検定を行う。
+#[allow(clippy::too_many_arguments)]
+pub fn pushover_with_brittle_check(
+    model: &Model,
+    dofmap: &DofMap,
+    reducer: &Reducer,
+    dir: SeismicDir,
+    sign: PushoverSign,
+    max_steps: usize,
+    target: PushoverTarget,
+    apply_long_term: bool,
+    ductility_method: DuctilityMethod,
+    check: Option<BrittleCheck>,
+) -> Result<PushoverResult, PushoverError> {
+    let selection = &model.stress_cfg.rc_brittle[brittle_index(dir, sign)];
+    let brittle = if selection.members.is_empty() {
+        None
+    } else {
+        Some((
+            selection,
+            check.ok_or_else(|| {
+                PushoverError::InvalidInput("指定RC梁・柱のせん断終局照査が必要です".into())
+            })?,
+        ))
+    };
     model
         .validate_load_case_ids()
         .map_err(PushoverError::InvalidInput)?;
@@ -345,6 +398,15 @@ pub fn pushover_analysis_recording_signed(
             .map_err(PushoverError::Analysis)?;
         recorder.record_steel_checks(checks);
         st.rc_wall.commit(&mut recorder);
+        if let Some((selection, check)) = brittle {
+            let ratios = check(model, recorder.last_members(), selection)
+                .map_err(PushoverError::Analysis)?;
+            if ratios.iter().any(|r| *r >= 1.0) {
+                return Err(PushoverError::Analysis(
+                    "初期重力で指定RC梁・柱のせん断終局に到達しました".into(),
+                ));
+            }
+        }
     }
 
     let mut wall_refinements = 0;
@@ -419,6 +481,7 @@ pub fn pushover_analysis_recording_signed(
                 &mut st,
                 Some(&steel_limits),
                 Some(WallStep {
+                    brittle,
                     lambda: current_lambda,
                     recorder: &recorder,
                     upper: wall_upper.as_ref().filter(|wall| {
@@ -441,10 +504,17 @@ pub fn pushover_analysis_recording_signed(
                     lambda = current_lambda;
                     st.rc_wall.commit(&mut recorder);
                     if let Some(wall_break) = wall_break {
-                        st.rc_wall.history.first_break = Some(wall_break.event);
+                        st.rc_wall.history.brittle_members = wall_break.members;
                         st.rc_wall.history.upper = wall_break.upper;
-                        termination = Some(PushoverTermination::RcWallShearBreak {
-                            load_factor: lambda,
+                        termination = Some(if wall_break.event.walls.is_empty() {
+                            PushoverTermination::RcBrittleBreak {
+                                load_factor: lambda,
+                            }
+                        } else {
+                            st.rc_wall.history.first_break = Some(wall_break.event);
+                            PushoverTermination::RcWallShearBreak {
+                                load_factor: lambda,
+                            }
                         });
                     }
                     break;
@@ -628,6 +698,7 @@ pub fn pushover_analysis_recording_signed(
             }
         }
     });
+    st.rc_wall.history.selection = brittle.map(|(selection, _)| Box::new(selection.clone()));
     let mut run = recorded.run;
     run.gravity_terms = gravity_terms;
     run.gravity_applied = apply_long_term;
@@ -660,7 +731,7 @@ pub fn pushover_analysis_recording_signed(
 fn unresolved_wall_break(load_factor: f64) -> PushoverTermination {
     PushoverTermination::RcWallShearLimit {
         load_factor,
-        reason: "壁のせん断終局耐力をまたぎましたが、壁脚の耐力差と層せん断力差が許容差内となる釣合い点を確認できません".into(),
+        reason: "RC部材のせん断終局耐力をまたぎましたが、部材の耐力差と層せん断力差が許容差内となる釣合い点を確認できません".into(),
     }
 }
 
@@ -846,7 +917,7 @@ fn wall_trial_outcome(
             }
         })
         .collect();
-    if crossed.is_empty() && near.is_empty() {
+    if step.brittle.is_none() && crossed.is_empty() && near.is_empty() {
         return Ok(Ok(None));
     }
     let disp: Vec<_> = total_disp
@@ -854,11 +925,43 @@ fn wall_trial_outcome(
         .zip(increment)
         .map(|(u, du)| u + du)
         .collect();
+    let mut members = Vec::new();
+    let mut reached = Vec::new();
+    let mut member_layers = Vec::new();
+    let mut over = false;
+    if let Some((selection, check)) = step.brittle {
+        members = step
+            .recorder
+            .trial_members(step.lambda, model, dofmap, behaviors, &disp)?;
+        let ratios = check(model, &members, selection)?;
+        if ratios.len() != selection.members.len()
+            || ratios.iter().any(|r| !r.is_finite() || *r < 0.)
+        {
+            return Err("指定部材のせん断耐力比が不正です".into());
+        }
+        over = ratios.iter().any(|r| *r > 1.0);
+        if !over && ratios.iter().any(|r| *r >= 1.0 - STATIC_NEWTON.tol) {
+            let upper = step
+                .upper
+                .map(|u| check(model, &u.members, selection))
+                .transpose()?;
+            for (i, member) in selection.members.iter().enumerate() {
+                if reached_brittle(ratios[i], upper.as_ref().and_then(|u| u.get(i).copied())) {
+                    reached.push(member.elem);
+                    member_layers.push(member.layer);
+                }
+            }
+        }
+        if !over && reached.is_empty() && crossed.is_empty() && near.is_empty() {
+            return Ok(Ok(None));
+        }
+    }
     let cuts = step
         .recorder
         .trial_cuts(step.lambda, model, dofmap, behaviors, &disp)?;
-    if !crossed.is_empty() {
+    if over || !crossed.is_empty() {
         return Ok(Err(RcWallShearUpper {
+            members,
             run_id: step.recorder.run.run_id.clone(),
             lambda: step.lambda,
             axial_tolerance_n: shear.axial_tolerance_n,
@@ -872,26 +975,29 @@ fn wall_trial_outcome(
         }));
     }
     let mut layers = Vec::new();
-    for &wall in &near {
+    for layer in near.iter().map(|wall| wall.layer).chain(member_layers) {
         let (force, tolerance) = cuts
-            .get(wall.layer)
-            .ok_or("壁の対応層に切断面応答がありません")?
+            .get(layer)
+            .ok_or("対象層に切断面応答がありません")?
             .balanced_shear()?;
         if let Some(upper) = step.upper {
             let (upper_force, upper_tolerance) = upper
                 .cuts
-                .get(wall.layer)
-                .ok_or("壁の終局超過時の層切断面応答がありません")?
+                .get(layer)
+                .ok_or("終局超過時の層切断面応答がありません")?
                 .balanced_shear()?;
             if (upper_force - force).abs() > tolerance.min(upper_tolerance) {
                 return Ok(Ok(None));
             }
         }
+    }
+    for wall in &near {
         layers.push(wall.layer);
     }
     layers.sort_unstable();
     layers.dedup();
     Ok(Ok(Some(WallFailure {
+        members: reached,
         event: RcWallShearBreak {
             step: step.recorder.next_step(),
             layers,
@@ -899,6 +1005,11 @@ fn wall_trial_outcome(
         },
         upper: step.upper.cloned(),
     })))
+}
+
+pub(super) fn reached_brittle(ratio: f64, upper: Option<f64>) -> bool {
+    ratio == 1.0
+        || ((1.0 - STATIC_NEWTON.tol..1.0).contains(&ratio) && upper.is_some_and(|r| r > 1.0))
 }
 
 fn steel_checks(

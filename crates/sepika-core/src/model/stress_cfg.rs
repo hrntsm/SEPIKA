@@ -19,6 +19,23 @@ impl RcWallShearMethod {
     }
 }
 
+/// 解析前に設計者が脆性破壊の根拠と対象層（下から0始まり）を指定したRC梁・柱。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RcBrittleMember {
+    pub elem: crate::ids::ElemId,
+    pub layer: usize,
+    pub basis: String,
+}
+
+/// 同じ加力軸・符号についての指定と、先行破壊の見落としがないことの確認根拠。
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RcBrittleSelection {
+    pub members: Vec<RcBrittleMember>,
+    pub coverage: String,
+}
+
 /// 長期応力解析の計算条件（令82条の応力解析）。
 ///
 /// 計算条件の指定により、一部の部材（ブレース・柱・制振間柱）について
@@ -29,6 +46,9 @@ impl RcWallShearMethod {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StressAnalysisCfg {
+    /// X正・X負・Y正・Y負の順。空の方向ではRC梁・柱の脆性破壊を自動判定しない。
+    #[serde(default)]
+    pub rc_brittle: Box<[RcBrittleSelection; 4]>,
     /// RC壁の終局せん断耐力に用いる建物共通の方式。
     pub rc_wall_shear_method: RcWallShearMethod,
     /// 長期応力解析でブレース（`ElementKind::Brace`）に軸力を負担させない。
@@ -58,6 +78,7 @@ fn default_rigid_zone_consider_walls() -> bool {
 impl Default for StressAnalysisCfg {
     fn default() -> Self {
         StressAnalysisCfg {
+            rc_brittle: Default::default(),
             rc_wall_shear_method: RcWallShearMethod::default(),
             no_long_axial_brace: false,
             no_long_axial_column: false,

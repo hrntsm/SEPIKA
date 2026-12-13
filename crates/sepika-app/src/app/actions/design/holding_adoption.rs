@@ -70,10 +70,12 @@ impl App {
             return Ok(None);
         };
         let model = holding_analysis_model(&self.core.model);
-        let Some(failure) = run.validated_rc_wall_shear_break(&model)? else {
+        let Some(failure_step) =
+            crate::app::result_validity::validated_shear_step(&model, run, saved.point.direction)?
+        else {
             return Ok(None);
         };
-        let earlier = saved.earlier_other_collapse(&model, failure.step)?;
+        let earlier = saved.earlier_other_collapse(&model, failure_step)?;
         if let Some(other) = earlier {
             run.confirmed_response(&other.point, EvaluationPurpose::Ds)?;
         }
@@ -114,9 +116,14 @@ impl App {
         matches!(
             self.core.design_frame,
             FrameType::RcFrame | FrameType::RcWall
-        ) && self
-            .current_rc_wall_report_run()
-            .is_some_and(|run| run.rc_wall_shear_break().is_some())
+        ) && self.current_rc_wall_report_run().is_some_and(|run| {
+            if run.has_brittle_break() {
+                self.earlier_other_collapse_for_run(run)
+                    .is_ok_and(|v| v.is_some())
+            } else {
+                run.rc_wall_shear_break().is_some()
+            }
+        })
     }
 
     pub(crate) fn holding_adoption_unavailable_reasons(&self) -> Vec<String> {

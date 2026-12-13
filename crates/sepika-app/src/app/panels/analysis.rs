@@ -256,6 +256,82 @@ impl App {
         );
     }
 
+    fn brittle_selection_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        dir: SeismicDir,
+        sign: sepika_solver::nonlinear::pushover::PushoverSign,
+        running: bool,
+    ) {
+        use sepika_solver::nonlinear::pushover::{brittle_index, PushoverSign};
+        let slot = brittle_index(dir, sign);
+        let selection = &mut self.core.model.stress_cfg.rc_brittle[slot];
+        let label = if sign == PushoverSign::Positive {
+            "正"
+        } else {
+            "負"
+        };
+        let title = format!("RC梁・柱の脆性部材指定（{dir:?}{label}）");
+        egui::CollapsingHeader::new(title)
+            .id_salt(("brittle", slot))
+            .show(ui, |ui| {
+                ui.add_enabled_ui(!running, |ui| {
+                    let before = selection.clone();
+                    Self::edit_brittle_selection(ui, selection, &before.members);
+                    if *selection != before {
+                        self.core.scoped.staleness.mark_edited();
+                    }
+                });
+            });
+    }
+
+    fn edit_brittle_selection(
+        ui: &mut egui::Ui,
+        selection: &mut sepika_core::model::RcBrittleSelection,
+        before: &[sepika_core::model::RcBrittleMember],
+    ) {
+        ui.label("指定部材が終局せん断耐力に初到達した時点で脆性破壊とみなします。");
+        ui.label("対象層の番号は最下層を1とします。");
+        let mut remove = None;
+        for (i, item) in selection.members.iter_mut().enumerate() {
+            ui.push_id(i, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("部材ID");
+                    ui.add(egui::DragValue::new(&mut item.elem.0));
+                    ui.label("対象層");
+                    let mut number = item.layer.saturating_add(1);
+                    let field = egui::DragValue::new(&mut number).range(1..=usize::MAX);
+                    if ui.add(field).changed() {
+                        item.layer = number - 1;
+                    }
+                    if ui.button("削除").clicked() {
+                        remove = Some(i);
+                    }
+                });
+                let input = egui::TextEdit::singleline(&mut item.basis);
+                ui.add(input.hint_text("部材の破壊形式・対象層の根拠"));
+            });
+        }
+        if let Some(i) = remove {
+            selection.members.remove(i);
+        }
+        if ui.button("脆性部材を追加").clicked() {
+            selection.members.push(sepika_core::model::RcBrittleMember {
+                elem: sepika_core::ids::ElemId(0),
+                layer: 0,
+                basis: String::new(),
+            });
+        }
+        if before != selection.members {
+            selection.coverage.clear();
+        }
+        if !selection.members.is_empty() {
+            ui.label("指定範囲の確認根拠");
+            ui.label("未指定部材の先行破壊を除外できない場合は空欄にしてください。算定値は参考表示に限ります。");
+            ui.text_edit_singleline(&mut selection.coverage);
+        }
+    }
+
     /// 増分解析（プッシュオーバー）。
     fn pushover_section(&mut self, ui: &mut egui::Ui, running: bool) {
         use sepika_solver::nonlinear::pushover::PushoverSign;
@@ -272,6 +348,7 @@ impl App {
             );
             ui.add(egui::DragValue::new(&mut cfg.push_steps).range(1..=100));
         });
+        self.brittle_selection_ui(ui, cfg.push_dir, cfg.push_sign, running);
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut cfg.push_use_drift_angle, "目標層間変形角:")
                 .on_hover_text("いずれかの層の層間変形角がこの値に達した時点で解析を打ち切ります");
