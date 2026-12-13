@@ -1761,6 +1761,26 @@ pub mod references;
 pub mod result_evidence;
 mod result_validity;
 pub mod study;
+/// 非崩壊階の設計用Dsと必要保有水平耐力。層番号は下から0始まり。
+#[derive(Debug)]
+pub struct NoncollapsedStoryDs {
+    pub layer: usize,
+    pub step: u32,
+    pub run_id: String,
+    pub direction: sepika_solver::statics::analysis::SeismicDir,
+    pub sign: sepika_solver::nonlinear::pushover::PushoverSign,
+    /// その階の部材種別や負担率が確定できない場合は理由を返す。
+    pub design: Result<StoryDsDemand, String>,
+}
+
+#[derive(Debug)]
+pub struct StoryDsDemand {
+    pub beta_u: f64,
+    pub ds: f64,
+    /// 必要保有水平耐力 [N]。形状係数などの不足はDsと分けて返す。
+    pub qun_n: Result<f64, String>,
+}
+
 pub use result_validity::HoldingCapacitySource;
 pub(crate) use result_validity::ResultInputKey;
 #[cfg(feature = "gui")]

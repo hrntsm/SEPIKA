@@ -233,7 +233,10 @@ fn story_metrics_section(ui: &mut egui::Ui, app: &mut App) {
             if let Err(reason) = &metric.fes {
                 ui.colored_label(
                     crate::theme::ERROR_TEXT,
-                    format!("必要保有水平耐力・合否は算定不能: {reason}"),
+                    format!(
+                        "{}の必要保有水平耐力・合否は算定不能: {reason}",
+                        metric.name
+                    ),
                 );
             }
         }
@@ -895,11 +898,11 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                 for (label, value) in rows {
                     ui.label(format!("{label}　{value}"));
                 }
-                for detail in &wall_failure_ds {
-                    ui.label(detail);
-                }
             });
         }
+    }
+    for line in &wall_failure_ds {
+        ui.label(line);
     }
     match holding {
         Err(msg) => {

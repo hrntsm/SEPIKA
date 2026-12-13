@@ -558,13 +558,39 @@ pub fn build_report_csv(app: &App) -> String {
         }
     }
 
+    let mut has_noncollapsed_ds = false;
+    if app.uses_first_collapse_ds() {
+        match app.noncollapsed_story_design_ds() {
+            Ok(stories) if !stories.is_empty() => {
+                has_noncollapsed_ds = stories.iter().any(|story| story.design.is_ok());
+                out.push_str("\n[非崩壊階の設計用Ds・必要保有水平耐力]\n");
+                out.push_str(&format!(
+                    "注意,{}\n",
+                    csv_cell(crate::app::NoncollapsedStoryDs::CAUTION)
+                ));
+                for story in stories {
+                    out.push_str(&format!("{}\n", csv_cell(&story.description())));
+                }
+            }
+            Err(reason) => out.push_str(&format!(
+                "非崩壊階の設計用Ds,未算定,{}\n",
+                csv_cell(&reason)
+            )),
+            _ => {}
+        }
+    }
     let mut holding_reasons = app.holding_adoption_unavailable_reasons();
     if let Some(reason) = app.holding_ds_conditions_unavailable_reason() {
         holding_reasons.push(reason);
     }
     if !holding_reasons.is_empty() {
+        let label = if has_noncollapsed_ds {
+            "建物全体の合否"
+        } else {
+            "必要保有水平耐力・合否"
+        };
         out.push_str(&format!(
-            "\n必要保有水平耐力・合否,算定不能,{}\n",
+            "\n{label},算定不能,{}\n",
             csv_cell(&holding_reasons.join("\n"))
         ));
     }
@@ -1761,7 +1787,7 @@ pub(crate) fn rc_wall_shear_failure_rows(
             let (label, force_label) = if other.includes_layer(index) {
                 ("別途確認した先行崩壊時のQu・βu", "Qu")
             } else {
-                ("先行崩壊時の非崩壊階の参考値", "参考層せん断力")
+                ("先行崩壊時の非崩壊階の参考層せん断力とβu", "参考層せん断力")
             };
             let value = match run.evaluate_stories_in_layers(&other.point, purpose, &[index]) {
                 Ok(forces) => {
@@ -1818,7 +1844,7 @@ pub(crate) fn rc_wall_shear_failure_rows(
         } else if failed {
             format!("層{} せん断破壊時のQu・βu", layer + 1)
         } else {
-            format!("層{} 非崩壊階の参考値", layer + 1)
+            format!("層{} 非崩壊階の参考層せん断力とβu", layer + 1)
         };
         let value = match run.evaluate_stories_in_layers(&point, purpose, &[layer]) {
             Ok(forces) => {

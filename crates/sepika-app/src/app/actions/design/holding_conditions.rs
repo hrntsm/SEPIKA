@@ -139,6 +139,16 @@ impl App {
                 reasons.push(format!("接合部 節点 ID {}・部材 ID [{}]: 崩壊時に塑性ヒンジ又は脆性破壊を生じる対象部材の識別と、その対象だけの最低種別が未確認です。", node.0, connected.join("、")));
             }
         }
-        (!reasons.is_empty()).then(|| format!("Ds判定保留（必要保有水平耐力・合否は算定不能）: 自動・手動ランクのいずれも次の確認不足を補えません。\n{}", reasons.join("\n")))
+        (!reasons.is_empty()).then(|| {
+            let status = if self.uses_first_collapse_ds() {
+                "建物全体の合否は判定保留"
+            } else {
+                "Ds判定保留（必要保有水平耐力・合否は算定不能）"
+            };
+            format!(
+                "{status}: 自動・手動ランクのいずれも次の確認不足を補えません。\n{}",
+                reasons.join("\n")
+            )
+        })
     }
 }

@@ -217,7 +217,10 @@ impl App {
         });
         ui.separator();
 
-        let hc_verdict = self.compute_holding_capacity();
+        let (hc_verdict, collapse_details) = self.compute_holding_capacity_with_wall_failure();
+        for line in collapse_details {
+            ui.label(line);
+        }
 
         let po = self.displayed_pushover().expect("checked above");
 
