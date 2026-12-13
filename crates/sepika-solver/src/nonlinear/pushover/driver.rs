@@ -25,10 +25,7 @@ use crate::common::linear_load::prepare_nonlinear_loads;
 use crate::common::newton::{l2_norm, STATIC_NEWTON};
 use crate::common::tangent::{add_support_spring_f_int, assemble_k_cached, compute_f_int};
 use crate::common::transaction::StateSnapshot;
-use crate::statics::analysis::{
-    build_seismic_load_case_from_model, building_height_mm, steel_height_ratio, SeismicCfg,
-    SeismicDir,
-};
+use crate::statics::analysis::SeismicDir;
 use sepika_core::dof::DofMap;
 use sepika_core::model::{MemberLoad, Model};
 use sepika_element::behavior::{ElementBehavior, ElementUpdateError};
@@ -262,30 +259,24 @@ pub fn pushover_with_brittle_check(
     sepika_element::factory::ensure_rc_beam_reference_loads(model, &active_cases)
         .map_err(PushoverError::InvalidInput)?;
 
-    let wall_capacities = crate::nonlinear::wall_reference::resolve_with_gravity_terms(
-        model,
-        &gravity_terms,
-        StrengthBasis::MaterialStrength,
-    )
-    .map_err(PushoverError::Analysis)?;
     let layers = model.layers();
     if layers.is_empty() {
         return Err(PushoverError::InvalidInput(
             "階が定義されていません。増分解析の対象となる階を設定してください。".into(),
         ));
     }
-    let height_m = building_height_mm(model) / 1000.0;
-    let steel_ratio = steel_height_ratio(model);
-    let t = sepika_load::ai::approx_t(height_m, steel_ratio);
-    let mut load_case = build_seismic_load_case_from_model(
+    let [ex, ey] = super::super::seismic_cases(model).map_err(PushoverError::InvalidInput)?;
+    let wall_capacities = crate::nonlinear::wall_reference::resolve_with_gravity_terms(
         model,
-        SeismicCfg {
-            dir,
-            ..SeismicCfg::default()
-        },
-        t,
+        &gravity_terms,
+        StrengthBasis::MaterialStrength,
+        [&ex, &ey],
     )
-    .map_err(|e| PushoverError::InvalidInput(e.to_string()))?;
+    .map_err(PushoverError::Analysis)?;
+    let mut load_case = match dir {
+        SeismicDir::X => ex,
+        SeismicDir::Y => ey,
+    };
     for load in &mut load_case.nodal {
         load.values = load.values.map(|v| v * sign.factor());
     }

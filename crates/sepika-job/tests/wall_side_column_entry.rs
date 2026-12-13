@@ -205,6 +205,7 @@ fn pure_steel_walls_are_rejected_and_unloaded_frames_stay_at_rest() {
                 input,
                 AnalysisSettings {
                     th_nonlinear: nonlinear,
+                    c0: 0.1,
                     th_apply_long_term: false,
                     th_damping: 0.0,
                     th_record_every: 1,

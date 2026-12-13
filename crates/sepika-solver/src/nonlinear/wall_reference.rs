@@ -1,9 +1,6 @@
 //! 同じ展開済みrun入力から耐震壁の初期Quを解決する静的一次参照。
 
-use crate::statics::analysis::{
-    build_seismic_load_case_from_model, building_height_mm, steel_height_ratio, Analysis,
-    SeismicCfg, SeismicDir,
-};
+use crate::statics::analysis::Analysis;
 use sepika_core::ids::{ElemId, LoadCaseId};
 use sepika_core::model::{ElementKind, LoadCase, LoadCaseKind, Model};
 use sepika_element::factory::StrengthBasis;
@@ -14,6 +11,7 @@ pub(crate) fn resolve_with_gravity_terms(
     model: &Model,
     terms: &[(LoadCaseId, f64)],
     basis: StrengthBasis,
+    seismic: [&LoadCase; 2],
 ) -> Result<Vec<(ElemId, [f64; 2])>, String> {
     use sepika_core::model::MemberLoadKind;
     let mut work = model.clone();
@@ -36,7 +34,7 @@ pub(crate) fn resolve_with_gravity_terms(
             }
         }
     }
-    resolve(&work, !terms.is_empty(), basis)
+    resolve_reference(&work, !terms.is_empty(), basis, Some(seismic))
 }
 
 /// 対象壁がなければ静的求解・Ai生成を行わない。全壁の正負が成功した場合だけ値を返す。
@@ -45,15 +43,29 @@ pub(crate) fn resolve(
     apply_long_term: bool,
     basis: StrengthBasis,
 ) -> Result<Vec<(ElemId, [f64; 2])>, String> {
-    let walls: Vec<_> = model
-        .elements
-        .iter()
-        .filter(|w| {
-            w.kind == ElementKind::Wall
-                && sepika_element::wall::misc_wall::is_rc_wall(w, model)
-                && sepika_element::wall::misc_wall::wall_is_seismic(w, model)
-        })
-        .collect();
+    resolve_reference(model, apply_long_term, basis, None)
+}
+
+fn reference_walls(model: &Model) -> impl Iterator<Item = &sepika_core::model::ElementData> {
+    model.elements.iter().filter(|w| {
+        w.kind == ElementKind::Wall
+            && sepika_element::wall::misc_wall::is_rc_wall(w, model)
+            && sepika_element::wall::misc_wall::wall_is_seismic(w, model)
+    })
+}
+
+/// 壁展開後のモデルに初期耐力の静的一次参照を要するRC耐力壁があるか。
+pub fn needs_wall_reference(model: &Model) -> bool {
+    reference_walls(model).next().is_some()
+}
+
+fn resolve_reference(
+    model: &Model,
+    apply_long_term: bool,
+    basis: StrengthBasis,
+    seismic: Option<[&LoadCase; 2]>,
+) -> Result<Vec<(ElemId, [f64; 2])>, String> {
+    let walls: Vec<_> = reference_walls(model).collect();
     if walls.is_empty() {
         return Ok(Vec::new());
     }
@@ -100,28 +112,14 @@ pub(crate) fn resolve(
             ));
         }
     }
-    let t = sepika_load::ai::approx_t(
-        building_height_mm(model) / 1000.0,
-        steel_height_ratio(model),
-    );
-    let ex = build_seismic_load_case_from_model(
-        model,
-        SeismicCfg {
-            dir: SeismicDir::X,
-            ..Default::default()
-        },
-        t,
-    )
-    .map_err(|e| format!("{wall_kind}一次参照EX: {e}"))?;
-    let ey = build_seismic_load_case_from_model(
-        model,
-        SeismicCfg {
-            dir: SeismicDir::Y,
-            ..Default::default()
-        },
-        t,
-    )
-    .map_err(|e| format!("{wall_kind}一次参照EY: {e}"))?;
+    let reference_cases;
+    let [ex, ey] = if let Some(cases) = seismic {
+        cases
+    } else {
+        reference_cases =
+            super::seismic_cases(model).map_err(|e| format!("{wall_kind}一次参照: {e}"))?;
+        reference_cases.each_ref()
+    };
     let mut reference_model = model.clone();
     reference_model.combinations.clear();
     reference_model.load_cases = vec![gravity];
@@ -136,7 +134,7 @@ pub(crate) fn resolve(
                 nodal: Vec::new(),
                 member: Vec::new(),
             };
-            for (base, factor) in [(&ex, sign * g.ex_bottom[0]), (&ey, sign * g.ex_bottom[1])] {
+            for (base, factor) in [(ex, sign * g.ex_bottom[0]), (ey, sign * g.ex_bottom[1])] {
                 for load in &base.nodal {
                     let mut load = load.clone();
                     load.values = load.values.map(|v| v * factor);
@@ -223,6 +221,10 @@ pub(crate) mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::statics::analysis::{
+        build_seismic_load_case_from_model, building_height_mm, steel_height_ratio, SeismicCfg,
+        SeismicDir,
+    };
     use sepika_core::model::{MemberLoad, MemberLoadKind, NodalLoad};
     fn close(actual: f64, expected: f64) {
         assert!(
@@ -387,6 +389,28 @@ mod tests {
         )
         .unwrap_err();
         assert!(error.contains("縦筋比"), "{error}");
+    }
+
+    #[test]
+    fn wall_reference_uses_supplied_pair_and_rejects_partial_seismic_cases() {
+        use crate::statics::analysis::build_standard_seismic_cases;
+        let mut model = fixture::expanded_model();
+        assert!(needs_wall_reference(&model));
+        let cfg = SeismicCfg {
+            c0: 0.3,
+            z: 0.8,
+            ..Default::default()
+        };
+        let pair = build_standard_seismic_cases(&model, cfg, 0.06).unwrap();
+        model.load_cases.extend(pair);
+        // 生成済みの参照荷重を使えば、壁脚の静的求解に階重量の再読込は不要。
+        model.stories[1].seismic_weight = None;
+        let capacity = resolve(&model, true, StrengthBasis::Nominal).unwrap();
+        assert_eq!(capacity.len(), 1);
+        assert!(capacity[0].1.iter().all(|q| *q > 0.0));
+        model.load_cases.pop();
+        let error = resolve(&model, true, StrengthBasis::Nominal).unwrap_err();
+        assert!(error.contains("EX・EY"), "{error}");
     }
 
     #[test]

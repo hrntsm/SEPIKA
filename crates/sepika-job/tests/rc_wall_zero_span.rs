@@ -2,6 +2,36 @@
 mod fixture;
 
 #[test]
+fn 壁側柱の適用外理由を保ち線形時刻歴に標準地震荷重は要求しない() {
+    use sepika_job::{
+        compute::compute_time_history, prepare_model_for_analysis, AnalysisSettings, JobError,
+    };
+    use sepika_solver::dynamic::timehistory::GroundMotion;
+    let mut model = fixture::input_model();
+    let mut cfg = AnalysisSettings {
+        th_nonlinear: true,
+        th_apply_long_term: false,
+        ..Default::default()
+    };
+    prepare_model_for_analysis(&mut model, &cfg, None).unwrap();
+    let wave = || GroundMotion {
+        dt: 0.01,
+        accel_x: vec![0.0; 3],
+        accel_y: None,
+        accel_theta: None,
+    };
+    cfg.c0 = 0.1;
+    let error = compute_time_history(model.clone(), cfg, wave()).unwrap_err();
+    assert!(
+        matches!(&error, JobError::InvalidInput(s) if s.contains("従属回転の慣性")),
+        "{error}"
+    );
+    cfg.th_nonlinear = false;
+    let linear = compute_time_history(model, cfg, wave()).unwrap();
+    assert!(linear.wall_capacities.is_empty());
+}
+
+#[test]
 fn preparation_and_pushover_accept_wall_with_reference_moment_near_zero() {
     use sepika_core::dof::{Dof, Dof6Mask};
     use sepika_core::model::{ElementKind, EndCondition};

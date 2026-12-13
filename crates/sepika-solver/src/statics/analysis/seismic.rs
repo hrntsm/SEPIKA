@@ -16,6 +16,45 @@ use super::config::{AiMode, SeismicCfg, SeismicDir};
 use super::Analysis;
 use crate::statics::linear::StaticOnce;
 
+/// 建物高さと鋼造高さ比から求める地震力用の略算周期 [s]。
+pub fn approximate_period_s(model: &Model) -> f64 {
+    sepika_load::ai::approx_t(
+        building_height_mm(model) / 1000.0,
+        steel_height_ratio(model),
+    )
+}
+
+/// 標準地震荷重をX、Yの順に返す。両方未生成ならNone、片方向の欠落や不正な荷重はエラー。
+pub fn standard_seismic_cases(model: &Model) -> Result<Option<[&LoadCase; 2]>, String> {
+    use sepika_core::model::{EX_CASE_NAME, EY_CASE_NAME};
+    model.validate_standard_seismic_cases()?;
+    let cases = [EX_CASE_NAME, EY_CASE_NAME].map(|name| {
+        model
+            .load_cases
+            .iter()
+            .find(|case| case.name == name && !case.nodal.is_empty())
+    });
+    let [ex, ey] = match cases {
+        [Some(x), Some(y)] => [x, y],
+        [None, None] => return Ok(None),
+        _ => return Err("標準EX・EYのAi地震力が両方向に必要です。".into()),
+    };
+    validate_standard_seismic_diaphragms(model).map_err(|e| e.to_string())?;
+    for (axis, case) in [ex, ey].into_iter().enumerate() {
+        if !case.nodal.iter().any(|l| l.values[axis] > 0.0)
+            || case.nodal.iter().any(|l| {
+                model
+                    .nodes
+                    .get(l.node.index())
+                    .is_none_or(|n| n.id != l.node)
+            })
+        {
+            return Err(format!("{}の水平力または載荷先が不正です。", case.name));
+        }
+    }
+    Ok(Some([ex, ey]))
+}
+
 /// 標準 EX/EY は各床レベルの Ai 分布を採用する。
 pub fn validate_standard_seismic_diaphragms(model: &Model) -> Result<(), SolveError> {
     if model.stories.iter().any(|story| {
@@ -420,11 +459,7 @@ impl Analysis<'_> {
     /// - `AiMode::SemiPrecise`: 固有値解析（1 次モード）による周期。
     pub fn seismic_period(&self, mode: AiMode) -> Result<f64, SolveError> {
         match mode {
-            AiMode::Approx => {
-                let height_m = building_height_mm(self.model) / 1000.0;
-                let steel_ratio = steel_height_ratio(self.model);
-                Ok(sepika_load::ai::approx_t(height_m, steel_ratio))
-            }
+            AiMode::Approx => Ok(approximate_period_s(self.model)),
             AiMode::SemiPrecise => {
                 if let Some(&t) = self.semi_precise_t.get() {
                     return Ok(t);
@@ -796,37 +831,27 @@ pub fn build_seismic_load_case_from_model(
     Ok(lc)
 }
 
-/// 標準 EX/EY 荷重ケースと、その生成時点の層せん断力の合力位置を返す。
-pub fn build_seismic_load_case_with_resultants(
+/// 同一の階水平力と節点配分から標準EX・EYを順に作る。方向は両軸、周期は秒。
+pub fn build_standard_seismic_cases(
     model: &Model,
     cfg: SeismicCfg,
     t: f64,
-) -> Result<(LoadCase, Vec<SeismicLayerResultant>), SolveError> {
+) -> Result<[LoadCase; 2], SolveError> {
     validate_standard_seismic_diaphragms(model)?;
-    let mut case = build_seismic_load_case_from_model(model, cfg, t)?;
-    case.name = match cfg.dir {
-        SeismicDir::X => sepika_core::model::EX_CASE_NAME,
-        SeismicDir::Y => sepika_core::model::EY_CASE_NAME,
+    let mut ex = build_seismic_load_case_from_model(
+        model,
+        SeismicCfg {
+            dir: SeismicDir::X,
+            ..cfg
+        },
+        t,
+    )?;
+    ex.name = sepika_core::model::EX_CASE_NAME.into();
+    let mut ey = ex.clone();
+    ey.name = sepika_core::model::EY_CASE_NAME.into();
+    ey.id = LoadCaseId(1002);
+    for load in &mut ey.nodal {
+        load.values.swap(0, 1);
     }
-    .into();
-    let resultants =
-        collect_seismic_layer_resultants(model, &case.nodal, Ok(cfg.dir.horizontal_index()));
-    Ok((case, resultants))
-}
-
-impl Analysis<'_> {
-    /// 各節点の地震静的水平力の大きさ P `[N]`（`model.nodes` と同順）。
-    /// 主軸の計算 `tan2Θ = −Pᵗ(uy+vx)/Pᵗ(vy−ux)` の P ベクトル用
-    /// （Ai 分布は加力方向によらないため、X・Y 加力とも同じ分布）。
-    pub fn seismic_nodal_force_magnitudes(&self, cfg: SeismicCfg) -> Result<Vec<f64>, SolveError> {
-        let lc = self.build_seismic_load_case(cfg)?;
-        let mut p = vec![0.0_f64; self.model.nodes.len()];
-        for nl in &lc.nodal {
-            let i = nl.node.index();
-            if i < p.len() {
-                p[i] += (nl.values[0].powi(2) + nl.values[1].powi(2)).sqrt();
-            }
-        }
-        Ok(p)
-    }
+    Ok([ex, ey])
 }

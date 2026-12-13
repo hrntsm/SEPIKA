@@ -416,34 +416,22 @@ pub fn compute_seismic_auto_load_cases(
     }
 
     let t = match settings.ai_mode {
-        AiMode::Approx => {
-            let height_m = analysis::building_height_mm(model) / 1000.0;
-            let steel_ratio = analysis::steel_height_ratio(model);
-            Some(sepika_load::ai::approx_t(height_m, steel_ratio))
-        }
+        AiMode::Approx => Some(analysis::approximate_period_s(model)),
         AiMode::SemiPrecise => design_period,
     };
 
     let Some(t) = t else {
         notices.push(
-            "精算周期(固有値解析)が選択されていますが固有値解析が未実行です。\
-             解析タブの固有値解析を先に実行してください\
-             (EX/EY の旧 Auto 水平力は除去されます)。"
-                .to_string(),
+            "固有値解析の周期を用いる標準地震力は未対応です。略算を選択してください。".into(),
         );
         return AutoLoadComputeResult { cases, notices };
     };
 
-    for (dir, name) in STANDARD_SEISMIC_AUTO_CASES {
-        let cfg = analysis::SeismicCfg {
-            dir,
-            mode: settings.ai_mode,
-            z: settings.z,
-            soil: settings.soil,
-            c0: settings.c0,
-        };
-        match analysis::build_seismic_load_case_with_resultants(model, cfg, t) {
-            Ok((lc, resultants)) => {
+    let cfg = settings.seismic_cfg(SeismicDir::X);
+    match analysis::build_standard_seismic_cases(model, cfg, t) {
+        Ok(pair) => {
+            for ((_, name), lc) in STANDARD_SEISMIC_AUTO_CASES.into_iter().zip(pair) {
+                let resultants = analysis::seismic_layer_resultants(model, &lc);
                 notices.extend(resultants.into_iter().filter_map(|row| {
                     row.resultant.err().map(|reason| {
                         format!(
@@ -454,12 +442,16 @@ pub fn compute_seismic_auto_load_cases(
                 }));
                 cases.push(AutoLoadCaseContent {
                     name,
-                    kind: LoadCaseKind::Seismic,
+                    kind: lc.kind,
                     nodal: lc.nodal,
                     member: lc.member,
                 });
             }
-            Err(error) => notices.push(format!("{name} の Ai 地震力を再生成できません: {error}")),
+        }
+        Err(error) => {
+            for (_, name) in STANDARD_SEISMIC_AUTO_CASES {
+                notices.push(format!("{name} の Ai 地震力を再生成できません: {error}"));
+            }
         }
     }
 
