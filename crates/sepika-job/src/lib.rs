@@ -9,6 +9,7 @@
 //! - [`error`] — ジョブのエラー型（[`error::JobError`]）
 
 pub mod auto_loads;
+pub mod brittle;
 pub mod compute;
 pub mod design_q0;
 pub mod error;

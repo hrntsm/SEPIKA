@@ -69,6 +69,11 @@ pub struct RcWallShearStep {
 /// 増分解析のRC壁せん断照査と適用条件。
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct RcWallShearHistory {
+    /// 壁と同じ載荷経路で最初にせん断終局に達した指定RC線材。
+    #[serde(default)]
+    pub brittle_members: Vec<ElemId>,
+    #[serde(default)]
+    pub(super) selection: Option<Box<sepika_core::model::RcBrittleSelection>>,
     pub checks: Vec<RcWallShearStep>,
     pub eligible_walls: Vec<ElemId>,
     pub issues: Vec<(ElemId, String)>,
@@ -94,6 +99,8 @@ pub(super) struct RcWallFaceTrial {
 /// 終局超過側の未確定試行における壁脚の元応答と層切断面。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct RcWallShearUpper {
+    #[serde(default)]
+    pub(super) members: Vec<super::PushoverMemberResponse>,
     pub(super) run_id: String,
     pub(super) lambda: f64,
     pub(super) axial_tolerance_n: f64,
@@ -101,7 +108,157 @@ pub struct RcWallShearUpper {
     pub(super) cuts: Vec<StoryCut>,
 }
 
+/// 指定RC梁・柱の終局せん断耐力への初到達。層番号は下から0始まり、水平力は加力軸の符号付き [N]。
+#[derive(Debug)]
+pub struct BrittleQu {
+    pub step: u32,
+    pub members: Vec<ElemId>,
+    pub forces_n: Vec<(usize, f64)>,
+    pub restriction: Option<String>,
+}
+
 impl PushoverResult {
+    pub fn has_brittle_break(&self) -> bool {
+        matches!(self.termination, PushoverTermination::RcBrittleBreak { .. })
+            || self
+                .rc_wall_shear
+                .as_ref()
+                .is_some_and(|h| !h.brittle_members.is_empty())
+    }
+
+    /// 確定履歴と超過側試行から初到達・層の釣合いを再照合する。
+    pub fn brittle_qu(
+        &self,
+        model: &Model,
+        dir: SeismicDir,
+        check: super::BrittleCheck,
+    ) -> Result<Option<BrittleQu>, String> {
+        let invalid = || "指定RC梁・柱の初到達と確定履歴が不整合です".to_owned();
+        if !self.has_brittle_break() {
+            return Ok(None);
+        }
+        let history = self.rc_wall_shear.as_ref().ok_or_else(invalid)?;
+        let sign = self.wall_run.as_ref().ok_or_else(invalid)?.sign;
+        let selection = &model.stress_cfg.rc_brittle[super::brittle_index(dir, sign)];
+        if history.selection.as_deref() != Some(selection) {
+            return Err("解析時の脆性部材・対象層・確認根拠が現在の指定と異なります".into());
+        }
+        let step = u32::try_from(self.steps.len())
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .ok_or_else(invalid)?;
+        let load = match self.termination {
+            PushoverTermination::RcBrittleBreak { load_factor }
+            | PushoverTermination::RcWallShearBreak { load_factor } => load_factor,
+            _ => return Err(invalid()),
+        };
+        if selection.members.is_empty()
+            || !load.is_finite()
+            || load <= 0.
+            || self.steps[step as usize].load_factor != load
+            || self
+                .confirmed_history
+                .as_ref()
+                .is_none_or(|h| h.len() != self.steps.len())
+        {
+            return Err(invalid());
+        }
+        for n in 0..step {
+            let record = self.reference_response(dir, n)?;
+            let lambda = self.steps[n as usize].load_factor;
+            if !lambda.is_finite()
+                || lambda < 0.
+                || lambda >= self.steps[n as usize + 1].load_factor
+                || check(model, &record.members, selection)?
+                    .iter()
+                    .any(|r| *r >= 1.)
+            {
+                return Err(invalid());
+            }
+        }
+        let record = self.reference_response(dir, step)?;
+        let ratios = check(model, &record.members, selection)?;
+        let upper = history.upper.as_ref();
+        let upper_ratios = upper
+            .map(|u| check(model, &u.members, selection))
+            .transpose()?;
+        let mut members = Vec::new();
+        let mut layers = std::collections::BTreeSet::new();
+        for (i, item) in selection.members.iter().enumerate() {
+            let r = *ratios.get(i).ok_or_else(invalid)?;
+            if !r.is_finite() || r > 1. {
+                return Err(invalid());
+            }
+            if super::driver::reached_brittle(
+                r,
+                upper_ratios.as_ref().and_then(|u| u.get(i).copied()),
+            ) {
+                members.push(item.elem);
+                layers.insert(item.layer);
+            }
+        }
+        if members.is_empty() || members != history.brittle_members {
+            return Err(invalid());
+        }
+        let mut forces_n = Vec::new();
+        for layer in layers {
+            let cut = record
+                .cuts
+                .get(layer)
+                .filter(|c| c.layer == layer)
+                .ok_or_else(invalid)?;
+            let (q, tol) = cut.balanced_shear()?;
+            if let Some(u) = upper {
+                let hi = u
+                    .cuts
+                    .get(layer)
+                    .filter(|c| c.layer == layer)
+                    .ok_or_else(invalid)?;
+                let (q_upper, upper_tol) = hi.balanced_shear()?;
+                if u.run_id != record.run_id
+                    || !u.lambda.is_finite()
+                    || u.lambda <= load
+                    || !same_force(hi.reference_n, cut.reference_n)
+                    || !same_force(
+                        hi.external_n + hi.support_n,
+                        cut.external_n + cut.support_n + (u.lambda - load) * cut.reference_n,
+                    )
+                    || (q_upper - q).abs() > tol.min(upper_tol)
+                {
+                    return Err(invalid());
+                }
+            }
+            forces_n.push((layer, q));
+        }
+        let mut restriction = self
+            .member_design_unavailable_at(step)
+            .or_else(|| self.steel_design_issue.clone());
+        if record.cuts.len() != model.layers().len()
+            || record
+                .cuts
+                .iter()
+                .enumerate()
+                .any(|(i, c)| c.layer != i || c.balanced_shear().is_err())
+        {
+            restriction.get_or_insert("全層の釣合いを確認できません".into());
+        }
+        self.validated_rc_wall_shear_break_reference(model)?;
+        for wall in model.elements.iter().filter(|e| is_seismic_wall(e, model)) {
+            if let Err(reason) = self
+                .rc_wall_check_input(model, wall.id)
+                .and_then(|input| self.verify_rc_wall_path(&input, step))
+            {
+                restriction.get_or_insert(reason);
+            }
+        }
+        Ok(Some(BrittleQu {
+            step,
+            members,
+            forces_n,
+            restriction,
+        }))
+    }
+
     /// 終了時に記録した破壊候補。採用条件の判定は検証付きAPIで行う。
     pub fn rc_wall_shear_break(&self) -> Option<&RcWallShearBreak> {
         self.rc_wall_shear.as_ref()?.first_break.as_ref()

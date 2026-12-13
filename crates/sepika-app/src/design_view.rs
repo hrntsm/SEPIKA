@@ -894,11 +894,14 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
             Err(reason) => vec![("別途照査した崩壊の照合は保留".into(), reason)],
         };
         if !rows.is_empty() {
-            ui.collapsing("RC耐力壁のせん断破壊時の層応答", |ui| {
-                for (label, value) in rows {
-                    ui.label(format!("{label}　{value}"));
-                }
-            });
+            ui.collapsing(
+                "RC梁・柱・耐力壁のせん断破壊時の層応答",
+                |ui| {
+                    for (label, value) in rows {
+                        ui.label(format!("{label}　{value}"));
+                    }
+                },
+            );
         }
     }
     for line in &wall_failure_ds {
@@ -1614,7 +1617,9 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
             .flatten()
             .map(|failure| failure.step)
     });
-    if let Some(step) = wall_failure_step {
+    if po.has_brittle_break() {
+        ui.label("指定RC梁・柱の初到達に対するDsは、Ds判定用の解析を保持し、同時点または先行する崩壊形を別途確認してください。");
+    } else if let Some(step) = wall_failure_step {
         ui.label(format!("目的別に評価点を指定してください。RC耐力壁のせん断破壊を確認したrunでは、破壊時点 step {step} を使います。"));
     } else {
         ui.label("目的別に確定stepと選定理由を指定してください。法的な停止点は自動選択しません。");

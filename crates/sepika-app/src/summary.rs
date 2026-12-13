@@ -1667,7 +1667,8 @@ fn holding_evaluation_rows(
         .filter(|layer| is_above_ground(layer))
         .map(|layer| layer.index)
         .collect();
-    let has_wall_break = po.rc_wall_shear_break().is_some()
+    let has_wall_break = po.has_brittle_break()
+        || po.rc_wall_shear_break().is_some()
         || matches!(po.termination, PushoverTermination::RcWallShearBreak { .. });
     for (purpose, point, label) in [
         (EvaluationPurpose::Ds, &po.ds_evaluation, "Ds判定"),
@@ -1740,6 +1741,76 @@ pub(crate) fn rc_wall_shear_failure_rows(
         rows.push(("Ds・保有耐力の評価は保留".into(), reason));
         return rows;
     }
+    let mut reported_layers = Vec::new();
+    if run.has_brittle_break() {
+        let Some(record) = run.confirmed_history.as_ref().and_then(|h| h.last()) else {
+            rows.push(("指定RC梁・柱のQu保留".into(), "確定履歴がありません".into()));
+            return rows;
+        };
+        let evaluation_model = crate::app::holding_analysis_model(model);
+        let event = match sepika_job::brittle::brittle_qu(&evaluation_model, run, record.direction)
+        {
+            Ok(Some(event)) => event,
+            Err(reason) => {
+                rows.push(("指定RC梁・柱のQu保留".into(), reason));
+                return rows;
+            }
+            Ok(None) => return rows,
+        };
+        let selection = &model.stress_cfg.rc_brittle
+            [sepika_solver::nonlinear::pushover::brittle_index(record.direction, record.sign)];
+        rows.push((
+            "RC梁・柱のせん断破壊".into(),
+            format!(
+                "run={} 方向={:?} 符号={:?} step={} 指定範囲の根拠={}",
+                record.run_id, record.direction, record.sign, event.step, selection.coverage
+            ),
+        ));
+        for item in selection
+            .members
+            .iter()
+            .filter(|m| event.members.contains(&m.elem))
+        {
+            rows.push((
+                format!("脆性部材 ID {} 層{}", item.elem.0, item.layer + 1),
+                item.basis.clone(),
+            ));
+        }
+        let earlier = earlier_other.is_some_and(|other| other.point.step < event.step);
+        let reference = earlier || event.restriction.is_some();
+        if let Some(reason) = event.restriction {
+            rows.push(("指定RC梁・柱の設計採用保留".into(), reason));
+        }
+        if let Some(other) = earlier_other {
+            rows.push(("別途確認した崩壊形".into(), other.describe()));
+        } else {
+            rows.push((
+                "指定RC梁・柱のDs連携保留".into(),
+                "同時点の崩壊形が未確認です".into(),
+            ));
+        }
+        for (layer, force) in event.forces_n {
+            let label = if reference {
+                "参考層せん断力"
+            } else {
+                "Qu"
+            };
+            rows.push((
+                format!("層{} 指定RC部材破壊時の{label}", layer + 1),
+                format!(
+                    "{label}={:.3} kN 符号付き層切断面力={:.3} kN",
+                    force_kn(force.abs()),
+                    force_kn(force)
+                ),
+            ));
+            reported_layers.push(layer);
+        }
+        if reference && !earlier {
+            return rows;
+        }
+    }
+    let earlier_other =
+        earlier_other.filter(|other| other.point.step as usize + 1 < run.steps.len());
     if run.rc_wall_shear_break().is_none()
         && !matches!(
             run.termination,
@@ -1838,6 +1909,9 @@ pub(crate) fn rc_wall_shear_failure_rows(
         .map(|layer| layer.index)
         .collect();
     for layer in indices {
+        if reported_layers.contains(&layer) {
+            continue;
+        }
         let failed = failure.layers.contains(&layer);
         let label = if earlier_other.is_some() {
             format!("層{} 後行する壁せん断終局の参考値", layer + 1)

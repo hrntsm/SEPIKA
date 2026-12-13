@@ -234,6 +234,16 @@ impl BalancedStoryCut<'_> {
 impl PushoverResult {
     /// 指定した確定ステップを部材の適用範囲から設計に採用できない理由。
     pub fn member_design_unavailable_at(&self, step: u32) -> Option<String> {
+        if self
+            .rc_wall_shear
+            .as_ref()
+            .and_then(|h| h.selection.as_ref())
+            .is_some_and(|s| s.coverage.trim().is_empty())
+        {
+            return Some(
+                "指定範囲の確認根拠がないため、未指定部材の先行破壊を除外できません".into(),
+            );
+        }
         self.shear_design_unavailable_at(step).or_else(|| {
             self.steel_limit_checks
                 .iter()

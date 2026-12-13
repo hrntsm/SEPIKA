@@ -101,6 +101,8 @@ pub enum PushoverTermination {
     Unknown,
     /// RC壁の最初のせん断終局時点を確定した。
     RcWallShearBreak { load_factor: f64 },
+    /// 指定RC梁・柱の終局せん断耐力への初到達。崩壊形は別途確認する。
+    RcBrittleBreak { load_factor: f64 },
     /// RC壁のせん断終局時点を確定できず、直前の確定応答で停止した。
     RcWallShearLimit { load_factor: f64, reason: String },
 }
@@ -155,6 +157,9 @@ impl PushoverTermination {
                 format!("鋼材端の塑性補正が収束せず打切り（最終確定 λ={load_factor:.5}）: {reason}")
             }
             PushoverTermination::Unknown => "終了理由未記録（旧形式の結果）".into(),
+            PushoverTermination::RcBrittleBreak { load_factor } => {
+                format!("指定RC梁・柱のせん断終局に到達（λ={load_factor:.6}）")
+            }
             PushoverTermination::RcWallShearBreak { load_factor } => {
                 format!("RC壁のせん断終局に到達（λ={load_factor:.5}）")
             }

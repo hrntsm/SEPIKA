@@ -669,8 +669,8 @@ impl App {
         let model = holding_analysis_model(&self.core.model);
         let point = holding_point_at_wall_failure(&model, po, point, purpose)?.into_owned();
         let mut run = po.clone();
-        // 最初の壁せん断破壊を照合できるよう、破壊ありのrunは経路を保持する。
-        if run.rc_wall_shear_break().is_none() {
+        // 最初のRC部材せん断破壊を照合できるよう、破壊ありのrunは経路を保持する。
+        if run.rc_wall_shear_break().is_none() && !run.has_brittle_break() {
             if let Some(history) = &mut run.confirmed_history {
                 history.retain(|r| {
                     r.step == point.step
@@ -793,6 +793,19 @@ impl App {
             relevant.ductility_method = cfg.ductility_method;
         }
         let mut model = self.calculation_model();
+        let selected = if let ResultInputKey::Pushover(dir) = key {
+            Some(sepika_solver::nonlinear::pushover::brittle_index(
+                *dir,
+                cfg.push_sign,
+            ))
+        } else {
+            None
+        };
+        for (i, selection) in model.stress_cfg.rc_brittle.iter_mut().enumerate() {
+            if Some(i) != selected {
+                *selection = Default::default();
+            }
+        }
         if !matches!(key, ResultInputKey::LumpedTimeHistory(_)) {
             model.lumped_skeleton_intervals.clear();
         }
@@ -1203,7 +1216,20 @@ pub(crate) fn holding_point_at_wall_failure<'a>(
         return Err(reason);
     }
     run.confirmed_response(point, purpose)?;
-    if let Some(failure) = run.validated_rc_wall_shear_break(model)? {
+    if run.has_brittle_break() {
+        let step = validated_shear_step(model, run, point.direction)?
+            .ok_or("指定部材の初到達時点を確認できません")?;
+        let mut effective = run.evaluation_point(
+            purpose,
+            point.direction,
+            step,
+            "指定RC梁・柱の初回せん断破壊".into(),
+        )?;
+        effective
+            .member_capacities_n
+            .clone_from(&point.member_capacities_n);
+        Ok(std::borrow::Cow::Owned(effective))
+    } else if let Some(failure) = run.validated_rc_wall_shear_break(model)? {
         let mut effective = rc_wall_failure_evaluation_point(run, failure, purpose)?;
         if effective.direction != point.direction {
             return Err("壁のせん断破壊時点と目的別評価点の方向が不整合です".into());
@@ -1215,6 +1241,22 @@ pub(crate) fn holding_point_at_wall_failure<'a>(
     } else {
         Ok(std::borrow::Cow::Borrowed(point))
     }
+}
+
+pub(in crate::app) fn validated_shear_step(
+    model: &sepika_core::model::Model,
+    run: &sepika_solver::nonlinear::pushover::PushoverResult,
+    dir: SeismicDir,
+) -> Result<Option<u32>, String> {
+    if run.has_brittle_break() {
+        let event = sepika_job::brittle::brittle_qu(model, run, dir)?
+            .ok_or("指定RC梁・柱の初到達時点がありません")?;
+        if let Some(reason) = event.restriction {
+            return Err(reason);
+        }
+        return Ok(Some(event.step));
+    }
+    Ok(run.validated_rc_wall_shear_break(model)?.map(|w| w.step))
 }
 
 pub(crate) fn rc_wall_shear_limit_reason(

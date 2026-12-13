@@ -120,6 +120,40 @@ impl<'a> StepRecorder<'a> {
         }
     }
 
+    pub(super) fn last_members(&self) -> &[super::PushoverMemberResponse] {
+        &self
+            .confirmed_history
+            .last()
+            .expect("初期載荷の確定応答")
+            .members
+    }
+
+    pub(super) fn trial_members(
+        &self,
+        lambda: f64,
+        model: &Model,
+        dofmap: &DofMap,
+        behaviors: &[Box<dyn ElementBehavior>],
+        disp: &[f64],
+    ) -> Result<Vec<super::PushoverMemberResponse>, String> {
+        let responses = super::geom::member_recording_responses(model, behaviors)?;
+        Ok(super::member_response::compute_member_response(
+            model,
+            dofmap,
+            behaviors,
+            disp,
+            self.dir,
+            &responses,
+            (
+                &self.physical_loads.case_at(lambda),
+                self.force_scale(dofmap, lambda),
+                self.physical_loads.gravity.nodal.is_empty()
+                    && self.physical_loads.gravity.member.is_empty(),
+            ),
+        )
+        .0)
+    }
+
     pub(super) fn trial_cuts(
         &self,
         load_factor: f64,

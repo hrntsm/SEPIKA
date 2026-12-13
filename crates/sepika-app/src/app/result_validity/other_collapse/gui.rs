@@ -20,7 +20,8 @@ impl App {
                     saved.point.purpose == EvaluationPurpose::Ds
                         && saved.point.direction == dir
                         && saved.conditions.push_sign == sign
-                        && saved.run.rc_wall_shear_break().is_some()
+                        && (saved.run.rc_wall_shear_break().is_some()
+                            || saved.run.has_brittle_break())
                         && self.holding_evaluation_is_current(saved)
                 })
         }) else {
@@ -29,8 +30,8 @@ impl App {
         let mut action = None;
         ui.collapsing("別途確認した他の崩壊形", |ui| {
             let model = holding_analysis_model(&self.core.model);
-            let Ok(Some(wall)) = saved.run.validated_rc_wall_shear_break(&model) else {
-                ui.label("同じrunのRC耐力壁せん断破壊時点を確認できません。");
+            let Ok(Some(failure_step)) = super::super::validated_shear_step(&model, &saved.run, dir) else {
+                ui.label("同じrunのRC部材せん断破壊時点を確認できません。");
                 return;
             };
             let Some(first_step) = saved.run.steps.iter()
@@ -47,8 +48,8 @@ impl App {
                 }
             }
             ui.label(format!(
-                "同じrunで最初に成立した他の崩壊形を、別途照査した場合に登録します。RC耐力壁のせん断破壊はstep {}です。",
-                wall.step
+                "最初に成立した崩壊形を別途照査し、登録します。指定RC梁・柱では初到達と同じ時点の確認も対象です。RC部材のせん断破壊はstep {}です。",
+                failure_step
             ));
             let id = ui.make_persistent_id(("confirmed_other_collapse", &saved.point.run_id));
             let mut draft = ui.data(|data| data.get_temp::<CollapseInput>(id)).unwrap_or_else(|| {
@@ -63,7 +64,7 @@ impl App {
             });
             ui.horizontal(|ui| {
                 ui.label("確定step");
-                ui.add(egui::DragValue::new(&mut draft.step).range(first_step..=wall.step));
+                ui.add(egui::DragValue::new(&mut draft.step).range(first_step..=failure_step));
                 egui::ComboBox::from_id_salt("other_collapse_scope")
                     .selected_text(draft.scope.label())
                     .show_ui(ui, |ui| {

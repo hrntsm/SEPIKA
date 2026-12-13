@@ -200,6 +200,35 @@ fn actual_axial_load_on_rc_beam_keeps_the_shear_adoption_restriction() {
 }
 
 #[test]
+fn brittle_beam_does_not_adopt_failure_under_initial_gravity() {
+    let mut input = model(false);
+    input.nodes[1].restraint.set_fixed(Dof::Ux);
+    input.stress_cfg.rc_brittle[2]
+        .members
+        .push(sepika_core::model::RcBrittleMember {
+            elem: ElemId(1),
+            layer: 0,
+            basis: "梁のせん断先行".into(),
+        });
+    input.load_cases[0].member = [100., 3900.]
+        .map(|a| {
+            MemberLoad::manual(
+                ElemId(1),
+                [0., 0., -1.],
+                MemberLoadKind::Point { a, p: 800_000. },
+            )
+        })
+        .to_vec();
+    let mut app = solve_beam_model(input);
+    app.generate_stories_action();
+    app.run_seismic(SeismicDir::Y);
+    app.core.analysis_cfg.push_dir = SeismicDir::Y;
+    app.run_pushover();
+    let error = app.core.scoped.last_error.as_deref().unwrap();
+    assert!(error.contains("初期重力"), "{error}");
+}
+
+#[test]
 fn shear_capacity_reached_by_an_axially_free_rc_beam_prevents_adoption() {
     let mut input = model(false);
     input.load_cases[0].member = [100.0, 3_900.0]

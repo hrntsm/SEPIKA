@@ -34,12 +34,12 @@ mod types;
 pub mod wall_response;
 
 pub use driver::{
-    pushover_analysis, pushover_analysis_recording, pushover_analysis_recording_signed,
-    PushoverError,
+    brittle_index, pushover_analysis, pushover_analysis_recording,
+    pushover_analysis_recording_signed, pushover_with_brittle_check, BrittleCheck, PushoverError,
 };
 pub use rc_wall_shear::{
-    RcWallShearBreak, RcWallShearCheck, RcWallShearHistory, RcWallShearStep, RcWallShearUpper,
-    RcWallSideColumnFaces,
+    BrittleQu, RcWallShearBreak, RcWallShearCheck, RcWallShearHistory, RcWallShearStep,
+    RcWallShearUpper, RcWallSideColumnFaces,
 };
 pub use response::story_reference_node;
 pub use steel_limits::{SteelLimitCheck, SteelLimitKind};

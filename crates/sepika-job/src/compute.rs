@@ -201,7 +201,7 @@ pub fn compute_pushover_signed(
     cfg: AnalysisSettings,
     sign: sepika_solver::nonlinear::pushover::PushoverSign,
 ) -> JobResult<sepika_solver::nonlinear::pushover::PushoverResult> {
-    use sepika_solver::nonlinear::pushover::{pushover_analysis_recording_signed, PushoverError};
+    use sepika_solver::nonlinear::pushover::{pushover_with_brittle_check, PushoverError};
 
     model
         .validate_load_case_ids()
@@ -219,7 +219,7 @@ pub fn compute_pushover_signed(
             .push_use_drift_angle
             .then_some(1.0 / cfg.push_drift_denom.max(1.0)),
     };
-    let mut result = pushover_analysis_recording_signed(
+    let mut result = pushover_with_brittle_check(
         &work,
         &dofmap,
         &reducer,
@@ -229,6 +229,7 @@ pub fn compute_pushover_signed(
         target,
         cfg.push_apply_long_term,
         cfg.ductility_method,
+        Some(crate::brittle::ratios),
     )
     .map_err(|error| match error {
         PushoverError::InvalidInput(reason) => JobError::InvalidInput(reason),
