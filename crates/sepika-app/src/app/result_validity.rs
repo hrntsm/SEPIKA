@@ -653,6 +653,9 @@ impl App {
         if let Some(reason) = rc_wall_shear_limit_reason(po) {
             return Err(reason);
         }
+        if purpose == EvaluationPurpose::HoldingCapacity {
+            po.target_qu_step(&self.core.model)?;
+        }
         let point = if purpose == EvaluationPurpose::Ds {
             &po.ds_evaluation
         } else {
@@ -1214,6 +1217,11 @@ pub(crate) fn holding_point_at_wall_failure<'a>(
 > {
     if let Some(reason) = rc_wall_shear_limit_reason(run) {
         return Err(reason);
+    }
+    if purpose
+        == sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::HoldingCapacity
+    {
+        run.validate_target_qu_step(model, point.step)?;
     }
     run.confirmed_response(point, purpose)?;
     if run.has_brittle_break() {
@@ -1970,6 +1978,77 @@ mod purpose_tests {
         app
     }
     #[test]
+    fn 許容変形量内の水平加力点で不足を示し終了点への差し替えを拒否する() {
+        let mut app = ready();
+        app.core.analysis_cfg.push_max_disp = 0.5;
+        app.run_pushover();
+        let po = app.displayed_pushover().unwrap();
+        let point = po.capacity_evaluation.as_ref().unwrap();
+        let step = point.step;
+        let end = po.capacity_curve.last().unwrap();
+        assert_eq!(end.step, step + 1);
+        assert!(end.roof_disp > 0.5);
+        assert!(po.steps[step as usize].load_factor > 0.0);
+        assert!(po.steps[step as usize].top_disp <= 0.5);
+        assert!(po.ds_evaluation.is_none());
+        assert!(point.selection_reason.contains("最大層間変形角"));
+        let end_step = end.step;
+        super::super::tests::select_holding_points(&mut app);
+        app.core.design_rank_auto = false;
+        let (candidate, _) = app.compute_unconfirmed_holding_capacity().unwrap();
+        let story = &candidate.stories[0];
+        assert!(story.qu < story.qun);
+        let reason = app.compute_holding_capacity().err().unwrap();
+        let csv = crate::summary::build_report_csv(&app);
+        for text in [reason, csv] {
+            assert!(text.contains("層1 許容変形量で耐力不足"), "{text}");
+            assert!(text.contains(&format!("Qu評価step {step}")));
+            assert!(text.contains("不足量="));
+        }
+        let po = app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .pushover_x
+            .as_mut()
+            .unwrap();
+        po.capacity_evaluation.as_mut().unwrap().step = end_step;
+        assert!(app
+            .adopt_holding_evaluation(EvaluationPurpose::HoldingCapacity)
+            .unwrap_err()
+            .contains("Quに使えません"));
+        assert!(app
+            .compute_unconfirmed_holding_capacity()
+            .err()
+            .unwrap()
+            .contains("Quに使えません"));
+        assert!(crate::summary::build_report_csv(&app).contains("指定点が一致しません"));
+    }
+
+    #[test]
+    fn 初回超過では重力点を採用せず再設定を求める() {
+        let mut app = ready();
+        app.core.analysis_cfg.push_max_disp = 0.001;
+        app.run_pushover();
+        let po = app.displayed_pushover().unwrap();
+        assert_eq!(po.steps[0].load_factor, 0.0);
+        assert_eq!(po.steps.len(), 2);
+        assert!(po.capacity_evaluation.is_none());
+        for text in [
+            app.adopt_holding_evaluation(EvaluationPurpose::HoldingCapacity)
+                .unwrap_err(),
+            app.compute_holding_capacity().err().unwrap(),
+            crate::summary::build_report_csv(&app),
+        ] {
+            assert!(text.contains("Qu未算定。初回"), "{text}");
+            assert!(text.contains("地震荷重・基準分割数・終了目標を確認し、再設定"));
+            assert!(!text.contains("許容変形量で耐力不足"));
+        }
+    }
+
+    #[test]
     fn 拒否した層力の数値と採用識別を共通入口csvとguiへ保持する() {
         use sepika_solver::nonlinear::pushover::story_response::{CutForce, ForceGroup};
         for (wall, brace, frame, external, reason, beta, residual) in [
@@ -2133,7 +2212,7 @@ mod purpose_tests {
             .unwrap()
             .story_shear
             .fill(150_000.0);
-        let step = po.capacity_curve.last().unwrap().step;
+        let step = po.capacity_evaluation.as_ref().unwrap().step;
         let response = po
             .confirmed_history
             .as_mut()
@@ -2322,7 +2401,7 @@ mod purpose_tests {
             .as_mut()
             .unwrap();
         let ds_step = po.capacity_curve.first().unwrap().step;
-        let capacity_step = po.capacity_curve.last().unwrap().step;
+        let capacity_step = po.capacity_evaluation.as_ref().unwrap().step;
         assert_ne!(ds_step, capacity_step);
         po.ds_evaluation = Some(
             po.evaluation_point(
@@ -2330,15 +2409,6 @@ mod purpose_tests {
                 SeismicDir::X,
                 ds_step,
                 "Ds部材応答を初回確定点から採用".into(),
-            )
-            .unwrap(),
-        );
-        po.capacity_evaluation = Some(
-            po.evaluation_point(
-                EvaluationPurpose::HoldingCapacity,
-                SeismicDir::X,
-                capacity_step,
-                "比較変形を最終確定点から採用".into(),
             )
             .unwrap(),
         );
@@ -2393,7 +2463,9 @@ mod purpose_tests {
         assert!(!labels.contains(&"0.40"));
         assert!(labels.iter().any(|text| text.contains("Ds判定保留")));
         assert!(labels.contains(&"Ds判定"));
-        assert!(labels.contains(&"保有耐力比較"));
+        assert!(labels.iter().any(|text| text
+            .starts_with(&format!("保有耐力比較 step {capacity_step}"))
+            && text.contains("終了点")));
         assert!(!labels
             .iter()
             .any(|text| text.contains("採用方向: X、Ds部材応答の採用ステップ")));

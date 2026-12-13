@@ -1679,6 +1679,10 @@ fn diagonal_wall_response_is_preserved_when_directional_coupling_holds_required_
     );
     let po = app.displayed_pushover().unwrap();
     let last = po.wall_history.as_ref().unwrap().last().unwrap();
+    let qu_step = po.capacity_evaluation.as_ref().unwrap().step;
+    assert_eq!(qu_step + 1, last.step);
+    assert!(po.steps[qu_step as usize].top_disp <= 1.0);
+    assert!(po.steps[last.step as usize].top_disp > 1.0);
     let wall = po.wall_response_at(last.elem, last.step).unwrap();
     assert!(
         wall.qw_n.abs() > 100.0,
@@ -1761,6 +1765,11 @@ fn select_holding_points(app: &mut sepika_app::app::App) {
             }
             ds.member_capacities_n = ids.into_iter().map(|id| (id, 1_000_000.0)).collect();
             po.ds_evaluation = Some(ds);
+            if po.termination
+                == sepika_solver::nonlinear::pushover::PushoverTermination::TargetReached
+            {
+                continue;
+            }
             po.capacity_evaluation = po
                 .evaluation_point(
                     EvaluationPurpose::HoldingCapacity,

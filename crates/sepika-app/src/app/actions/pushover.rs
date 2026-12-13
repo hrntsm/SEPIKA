@@ -130,13 +130,22 @@ impl App {
                     return;
                 }
                 result.identify_wall_input(input.clone());
+                let dir = self.core.analysis_cfg.push_dir;
+                match result.target_qu_evaluation(&self.core.model, dir) {
+                    Ok(Some(point)) => result.capacity_evaluation = Some(point),
+                    Ok(None) => {}
+                    Err(reason) => {
+                        result.capacity_evaluation = None;
+                        let sign = self.core.analysis_cfg.push_sign.label();
+                        self.append_analysis_notice(format!("{dir:?}{sign} {reason}"));
+                    }
+                }
                 if result.termination.is_premature() {
                     self.append_analysis_notice(format!(
                         "⚠ 増分解析を途中で打ち切りました（{}）。最大ベースシアはその時点までの最大値です。",
                         result.termination.describe()
                     ));
                 }
-                let dir = self.core.analysis_cfg.push_dir;
                 let mut bundle = self.take_results_for_analysis();
                 bundle.record_scoped_input(input_key, input, self.result_source_reference());
                 let previous = match dir {

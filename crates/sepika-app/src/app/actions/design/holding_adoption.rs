@@ -136,7 +136,7 @@ impl App {
             ),
             (
                 "全体・部分・局部崩壊形",
-                "必要な崩壊形の網羅と各耐力の最小値の確認がありません。他の先行崩壊形は別途照査してください。評価点と選定理由は照査の証拠に使えません",
+                "先行する抵抗喪失の有無を評価点や選定理由だけでは確認できません。未崩壊時は確認済耐力の採用条件を別途確認してください",
             ),
             (
                 "非崩壊階の別途Ds応力",
@@ -392,6 +392,13 @@ mod tests {
                         "全条件確認済み、全体崩壊、Qu>=Qun、壁脚拘束、性能確認済み".into();
                 }
                 let reason = app.compute_holding_capacity().err().expect("採用条件不足");
+                if termination == PushoverTermination::TargetReached {
+                    assert!(
+                        reason.contains("終了目標と変形の確定履歴が不整合"),
+                        "{reason}"
+                    );
+                    continue;
+                }
                 assert!(
                     reason.contains("全体・部分・局部崩壊形は採用保留"),
                     "{reason}"

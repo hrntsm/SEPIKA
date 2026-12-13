@@ -10210,6 +10210,11 @@ pub(super) fn select_holding_points(app: &mut App) {
             }
             ds.member_capacities_n = ids.into_iter().map(|id| (id, 1_000_000.0)).collect();
             po.ds_evaluation = Some(ds);
+            if po.termination
+                == sepika_solver::nonlinear::pushover::PushoverTermination::TargetReached
+            {
+                continue;
+            }
             po.capacity_evaluation = po
                 .evaluation_point(
                     EvaluationPurpose::HoldingCapacity,

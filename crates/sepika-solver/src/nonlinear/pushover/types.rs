@@ -54,6 +54,11 @@ impl PushoverTarget {
         self.max_drift_angle
             .is_some_and(|a| max_drift_angle_now >= a)
     }
+
+    pub(super) fn exceeded(&self, roof_disp: f64, drift_angle: f64) -> bool {
+        self.max_disp.is_some_and(|d| roof_disp > d)
+            || self.max_drift_angle.is_some_and(|a| drift_angle > a)
+    }
 }
 
 /// 増分解析の終了理由。崩壊機構の分類（[`MechanismType`]）とは独立。
@@ -552,6 +557,12 @@ impl PushoverSign {
         match self {
             Self::Positive => 1.0,
             Self::Negative => -1.0,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Positive => "正加力",
+            Self::Negative => "負加力",
         }
     }
 }

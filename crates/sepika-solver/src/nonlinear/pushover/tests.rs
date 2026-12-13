@@ -393,6 +393,62 @@ fn test_pushover_requires_seismic_weight() {
     );
 }
 
+#[test]
+fn target_qu_uses_last_permitted_lateral_step_for_each_sign() {
+    let mut model = spring_column_model(1000.0, None, 100_000.0);
+    model.stories[1].elevation = Some(3120.0);
+    let dofmap = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &dofmap);
+    for sign in [PushoverSign::Positive, PushoverSign::Negative] {
+        let solve = |target| {
+            pushover_analysis_recording_signed(
+                &model,
+                &dofmap,
+                &reducer,
+                SeismicDir::X,
+                sign,
+                4,
+                target,
+                false,
+                DuctilityMethod::default(),
+            )
+            .unwrap()
+        };
+        let full = solve(PushoverTarget::from_max_disp(0.0));
+        assert!((full.steps[0].top_disp - sign.factor() * 5.0).abs() < 1e-12);
+        let exact = solve(PushoverTarget::from_max_disp(full.steps[0].top_disp.abs()));
+        assert_eq!(exact.target_qu_step(&model), Ok(Some(0)));
+        let drift = solve(PushoverTarget {
+            max_disp: None,
+            max_drift_angle: Some(1.0 / 50.0),
+        });
+        assert!(drift.hinges.is_empty());
+        assert_eq!(drift.steps.len(), 13);
+        assert_eq!(drift.target_qu_step(&model), Ok(Some(11)));
+        for (i, denominator, shear_n) in [(11, 52.0, 60_000.0), (12, 48.0, 65_000.0)] {
+            let point = &drift.capacity_curve[i];
+            assert!((3120.0 / point.story_drift[0].abs() - denominator).abs() < 1e-9);
+            assert!((point.story_shear[0].abs() - shear_n).abs() < 1e-6);
+        }
+        let first = solve(PushoverTarget::from_max_disp(4.0));
+        assert_eq!(first.steps.len(), 1);
+        assert!(first.target_qu_step(&model).unwrap_err().contains("再設定"));
+        let mut crossed = solve(PushoverTarget {
+            max_disp: Some(full.steps[1].top_disp.abs()),
+            max_drift_angle: Some(1.0 / 400.0),
+        });
+        assert_eq!(crossed.steps.len(), 2);
+        assert!((crossed.steps[1].top_disp - sign.factor() * 10.0).abs() < 1e-12);
+        assert_eq!(crossed.target_qu_step(&model), Ok(Some(0)));
+        assert!(crossed.validate_target_qu_step(&model, 1).is_err());
+        crossed.steps[0].load_factor = 0.0;
+        assert!(crossed.target_qu_step(&model).unwrap_err().contains("初回"));
+        crossed.steps[0].top_disp = f64::NAN;
+        assert!(crossed.target_qu_step(&model).is_err());
+        assert_eq!(full.target_qu_step(&model), Ok(None));
+    }
+}
+
 /// 支点ばね（`Node::support_spring`）検証用モデル: 零長節点バネ（軸剛性 `kx`）で
 /// 節点0(全固定)-節点1(水平のみ自由)を結ぶ 1 自由度系。節点1 に `support_kx`
 /// （`Some` なら水平支点ばね剛性 [N/mm]）を与える。2 節点を同一座標（零長）に
@@ -1859,6 +1915,12 @@ fn coupled_steel_portal_continues_after_beam_yield_under_changing_axial_force() 
         let first = history.records[first_hinge.step as usize];
         let last = history.records.last().unwrap();
         assert!(first_hinge.step as usize + 1 < history.records.len());
+        let qu_step = result.target_qu_step(&model).unwrap().unwrap();
+        assert!(
+            first_hinge.step < qu_step,
+            "梁端降伏={} Qu={qu_step}",
+            first_hinge.step
+        );
         assert!((last.n - first.n).abs() > 100.0);
         assert!(
             last.spring_rz_i.abs() > first.spring_rz_i.abs()
@@ -3461,6 +3523,10 @@ fn test_pushover_drift_angle_target_forms_hinge_with_stiffness_reduction() {
 
     let curve = &result.capacity_curve;
     assert!(curve.len() >= 3, "剛性比較に十分な点数があること");
+    assert_eq!(
+        result.target_qu_step(&model),
+        Ok(Some(curve[curve.len() - 2].step))
+    );
     let first = curve
         .iter()
         .find(|p| p.roof_disp > 1e-9)

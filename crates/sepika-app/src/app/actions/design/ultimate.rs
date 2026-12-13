@@ -156,6 +156,7 @@ impl App {
         if point.direction != dir {
             return Err("ultimate_direction_mismatch: 採用方向が不一致です".into());
         }
+        po.validate_target_qu_step(&self.core.model, point.step)?;
         let response = po.confirmed_response(point, EvaluationPurpose::HoldingCapacity)?;
         if point.input_generation
             != self

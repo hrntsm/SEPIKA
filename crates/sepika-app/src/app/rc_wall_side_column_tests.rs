@@ -63,7 +63,7 @@ fn ready() -> App {
 pub(crate) fn wall_app(model: sepika_core::model::Model) -> App {
     let mut app = App::default();
     app.load_model(crate::app::tests::with_explicit_pushover_gravity(model));
-    app.core.analysis_cfg.push_steps = 2;
+    app.core.analysis_cfg.push_steps = 5;
     app.core.analysis_cfg.push_use_max_disp = true;
     app.core.analysis_cfg.push_use_drift_angle = false;
     app.core.analysis_cfg.push_max_disp = 0.2;
