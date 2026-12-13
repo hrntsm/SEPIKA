@@ -90,7 +90,11 @@ impl App {
                         SectionShape::RcColumnCircle { rebar, .. }
                             if rebar.hoop.kind == CircleColumnHoopKind::SingleSpiral
                     );
-                    let existing = input.rc_column_confirmations.0.get(&elem);
+                    let existing = input
+                        .rc_column_confirmations
+                        .0
+                        .get(&point.step)
+                        .and_then(|columns| columns.get(&elem));
                     let default = <[RcColumnConfirmation; 2]>::default();
                     let original = existing.unwrap_or(&default);
                     let mut directions = original.clone();
@@ -127,10 +131,15 @@ impl App {
                         return;
                     }
                     changed = true;
+                    let columns = input
+                        .rc_column_confirmations
+                        .0
+                        .entry(point.step)
+                        .or_default();
                     if directions == default {
-                        input.rc_column_confirmations.0.remove(&elem);
+                        columns.remove(&elem);
                     } else {
-                        input.rc_column_confirmations.0.insert(elem, directions);
+                        columns.insert(elem, directions);
                     }
                 });
         }

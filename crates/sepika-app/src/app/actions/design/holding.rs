@@ -2630,6 +2630,42 @@ mod tests {
     }
 
     #[test]
+    fn removing_earlier_collapse_restores_the_original_column_bond_failure() {
+        use crate::app::result_validity::OtherCollapseScope;
+        use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::Ds;
+        let mut app = wall_shear_app(500.0);
+        app.adopt_holding_evaluation(Ds).unwrap();
+        app.confirm_test_rc_bonds();
+        let elem = ElemId(0);
+        let saved = &mut app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .holding_evaluations[0];
+        saved.test_column_bond_failure(elem);
+        let step = saved.point.step;
+        app.set_other_collapse(
+            0,
+            Some((step - 1, OtherCollapseScope::Whole, "先行崩壊確認表".into())),
+        )
+        .unwrap();
+        let check = |app: &App| {
+            app.rc_bond_adoptions(SeismicDir::X, app.core.analysis_cfg.push_sign)
+                .for_member(elem)
+        };
+        assert!(matches!(check(&app), RcBondAdoption::Pending(_)));
+        app.set_other_collapse(0, None).unwrap();
+        assert!(matches!(check(&app), RcBondAdoption::Failed(_)));
+        let reason = app.compute_holding_capacity().err().unwrap();
+        assert!(
+            reason.contains("付着不適合・設計上FD") && reason.contains("Quの採用保留"),
+            "{reason}"
+        );
+    }
+
+    #[test]
     fn independently_confirmed_collapse_uses_earlier_same_run_for_both_evaluations() {
         use crate::app::result_validity::OtherCollapseScope;
         use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::Ds;

@@ -140,6 +140,76 @@ fn external_failure_cannot_be_replaced_by_an_exemption_or_disabling_the_check() 
 }
 
 #[test]
+fn restoring_the_same_point_after_a_save_preserves_column_bond_failure_over_an_exemption() {
+    let mut app = wall_app(input_model());
+    app.run_seismic(X);
+    app.run_pushover();
+    crate::app::tests::select_holding_points(&mut app);
+    let elem = ElemId(0);
+    let ds = EvaluationPurpose::Ds;
+    app.adopt_holding_evaluation(ds).unwrap();
+    app.confirm_test_rc_bonds();
+    assert_eq!(
+        app.rc_bond_adoptions(X, Positive).for_member(elem),
+        Confirmed
+    );
+    let saved = &mut app
+        .core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .holding_evaluations[0];
+    saved.test_column_bond_failure(elem);
+    let original = saved.point.clone();
+    let run = app
+        .core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .pushover_x
+        .as_mut()
+        .unwrap();
+    let other = run
+        .capacity_curve
+        .iter()
+        .find(|point| point.step != original.step)
+        .unwrap()
+        .step;
+    run.ds_evaluation = Some(
+        run.evaluation_point(ds, X, other, "別の評価点".into())
+            .unwrap(),
+    );
+    app.adopt_holding_evaluation(ds).unwrap();
+    let mut app = reopen(app);
+    assert!(matches!(
+        app.rc_bond_adoptions(X, Positive).for_member(elem),
+        Pending(_)
+    ));
+    app.core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .pushover_x
+        .as_mut()
+        .unwrap()
+        .ds_evaluation = Some(original);
+    app.adopt_holding_evaluation(ds).unwrap();
+    let app = reopen(app);
+    let checks = app.rc_bond_adoptions(X, Positive);
+    assert!(matches!(checks.for_member(elem), Failed(_)));
+    assert!(checks.record(elem, evidence(Finding::Omitted)).is_none());
+    let report = crate::summary::build_report_csv(&app);
+    assert!(
+        report.contains("設計上FD")
+            && report.contains("Qu採用保留")
+            && report.contains("付着割裂の別途照査表 A-6 不適合")
+    );
+}
+
+#[test]
 fn changing_the_adopted_step_or_local_column_conditions_requires_reconfirmation() {
     let mut app = wall_app(input_model());
     app.run_seismic(X);

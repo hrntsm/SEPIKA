@@ -715,16 +715,20 @@ impl App {
         let mut existing = adoptions
             .iter()
             .filter(|input| same_purpose_direction(input));
-        let existing = existing
+        let same_run = existing
             .next()
             .filter(|_| existing.next().is_none())
             .filter(|input| {
                 input.point.run_id == point.run_id
-                    && input.point.step == point.step
                     && input.point.input_generation == point.input_generation
             });
-        let rc_column_confirmations = existing.map_or_else(Default::default, |input| {
-            input.rc_column_confirmations.clone()
+        let existing = same_run.filter(|input| input.point.step == point.step);
+        let rc_column_confirmations = same_run.map_or_else(Default::default, |input| {
+            let mut confirmations = input.rc_column_confirmations.clone();
+            if existing.is_none() {
+                confirmations.retain_bond_inputs(input.column_step());
+            }
+            confirmations
         });
         let input = HoldingEvaluationInput {
             point,
