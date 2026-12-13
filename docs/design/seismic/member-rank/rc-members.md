@@ -145,7 +145,9 @@ Q_{su}=b j \left(
 
 ### 柱の付着割裂と圧縮破壊
 
-全主筋が通し筋で、採用Ds点の検討方向で塑性ヒンジが生じないことを確認した矩形柱は、同じ方向のせん断の保証設計に適合する場合、付着割裂防止の確認を兼ねます。圧縮破壊防止は、崩壊形までの軸力・曲げと横補強筋による拘束を考慮して、設計者が別途照査します。FA〜FCの確定には、付着割裂と圧縮破壊の防止を確認する必要があります。
+全主筋が通し筋で、採用Ds点の検討方向で塑性ヒンジが生じないことを確認した矩形柱は、同じ方向のせん断の保証設計に適合する場合、種別候補を求める際に付着割裂防止の確認を兼ねます。圧縮破壊防止は、崩壊形までの軸力・曲げと横補強筋による拘束を考慮して、設計者が別途照査します。FA〜FCの確定には、付着割裂と圧縮破壊の防止を確認する必要があります。
+
+[部材種別とQuの設計採用](../../ultimate/02_02_RC梁_柱の大地震時の付着照査.md#sepikaでの部材種別とquの採用条件)には、Ds判定用と保有耐力比較用の両採用点で、局所二方向の全段が付着の詳細照査に適合していることを確認します。せん断照査との兼用や「RC柱の設計者確認」の根拠だけでは、RC規準16条の確認を省けません。未確認の範囲には「終局検定」で別途照査の結果又は省略根拠を記録してください。この記録だけで引張鉄筋比の条件をFA相当とはしません。段別照査又は別途照査に不適合が一つでもあれば、部材種別はFDで、影響するQuの採用を保留します。
 
 付着割裂の詳細照査で防止を確認した矩形柱では、種別表の引張鉄筋比に関する条件をFA相当とします。軸応力度比、せん断応力度比、内法高さ比、破壊形式もあわせて確認します。この扱いの根拠は『2025年版 建築物の構造関係技術基準解説書』p.424です。
 
@@ -168,6 +170,6 @@ Q_{su}=b j \left(
 
 <div class="impl-ref">
 
-**実装参照**：RC柱の採用点と結果は `evaluate_current_columns`（`crates/sepika-app/src/app/actions/design/holding/rc_column.rs`）、確定内力の記録は `crates/sepika-solver/src/nonlinear/pushover/member_response.rs`、部材種別・せん断と段別付着の計算は `crates/sepika-design-jp/src/secondary/rc_column_ds.rs`・`crates/sepika-design-jp/src/secondary/rc_column_ds_bond.rs`、矩形梁の候補は `rank_new_rc_beam`（`crates/sepika-app/src/app/actions/design/holding.rs`）。
+**実装参照**：RC柱の採用点と結果は `crates/sepika-app/src/app/actions/design/holding/rc_column.rs`、確定内力の記録は `crates/sepika-solver/src/nonlinear/pushover/member_response.rs`、部材種別・せん断と段別付着の計算は `crates/sepika-design-jp/src/secondary/rc_column_ds.rs`・`crates/sepika-design-jp/src/secondary/rc_column_ds_bond.rs`、矩形梁の候補は `rank_new_rc_beam`（`crates/sepika-app/src/app/actions/design/holding.rs`）。
 
 </div>
