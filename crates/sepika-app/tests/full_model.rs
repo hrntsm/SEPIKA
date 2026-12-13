@@ -16,6 +16,7 @@
 //! FL と SL を一致させた階入力を解析用 fixture として明示する。実建物の ΔSL を推測した検証とはしない。
 //! 解析用fixtureの矩形RC梁は床上面へ梁上端を揃え、節点材軸から-D/2 mmと明示する。
 //! その他の梁は節点材軸から0 mmと明示する。
+//! 解析用の鋼小梁は片端2本とし、実建物の摩擦面処理・偏心等は未確認とする。
 //! 標準荷重ケースを持ち、最下レベルの柱脚12箇所をピン支点とする。
 //!
 //! # 検証の三層構造
@@ -49,7 +50,9 @@
 use sepika_app::app::{App, StaticCaseKey, ThDampingModel, ThDir, DL_CASE_NAME};
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::SectionId;
-use sepika_core::model::{ElementKind, EndCondition, FrameSectionUse};
+use sepika_core::model::{
+    ElementKind, EndCondition, FrameSectionUse, MaterialCategory, SecondaryBeamBoltConnection,
+};
 use sepika_solver::statics::analysis::SeismicDir;
 
 #[path = "support/frame_gravity.rs"]
@@ -420,6 +423,20 @@ fn imported() -> App {
     declare_analysis_story_levels(&mut app.core.model);
     declare_analysis_beam_placements(&mut app.core.model);
     declare_analysis_slab_placements(&mut app.core.model);
+    let model = &mut app.core.model;
+    model.secondary_beam_bolts = model
+        .beams()
+        .filter(|beam| model.secondary_material(beam).unwrap().category == MaterialCategory::Steel)
+        .map(|beam| {
+            (
+                model.section(beam.section.unwrap()).unwrap().name.clone(),
+                SecondaryBeamBoltConnection {
+                    count: 2,
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
     app
 }
 
