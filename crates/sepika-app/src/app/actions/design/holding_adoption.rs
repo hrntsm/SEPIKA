@@ -109,8 +109,19 @@ impl App {
         Some(run)
     }
 
+    pub(crate) fn uses_first_collapse_ds(&self) -> bool {
+        use sepika_design_jp::secondary::holding_capacity::FrameType;
+        matches!(
+            self.core.design_frame,
+            FrameType::RcFrame | FrameType::RcWall
+        ) && self
+            .current_rc_wall_report_run()
+            .is_some_and(|run| run.rc_wall_shear_break().is_some())
+    }
+
     pub(crate) fn holding_adoption_unavailable_reasons(&self) -> Vec<String> {
         let wall_failure_confirmed = self.current_rc_wall_failure_run().is_some();
+        let first_collapse_ds = self.uses_first_collapse_ds();
         [
             (
                 "Ai/Qun外力分布",
@@ -158,7 +169,11 @@ impl App {
             ),
         ]
         .into_iter()
-        .filter(|(condition, _)| *condition != "壁せん断破壊時のβu" || !wall_failure_confirmed)
+        .filter(|(condition, _)| match *condition {
+            "壁せん断破壊時のβu" => !wall_failure_confirmed,
+            "非崩壊階の別途Ds応力" => !first_collapse_ds,
+            _ => true,
+        })
         .map(|(condition, evidence)| format!("{condition}は採用保留。{evidence}"))
         .collect()
     }

@@ -208,6 +208,18 @@ pub fn check_holding_capacity(
     )
 }
 
+/// 層の必要保有水平耐力 [N]。Ds・Fes・Qud [N] と積は有限、Fesは1以上が必要。
+pub fn required_capacity_n(ds: f64, fes: f64, qud_n: f64) -> Result<f64, String> {
+    let qun_n = ds * fes * qud_n;
+    if fes < 1.0 {
+        return Err("Fesが1未満です".into());
+    }
+    if !qun_n.is_finite() {
+        return Err("必要保有水平耐力を算定できません".into());
+    }
+    Ok(qun_n)
+}
+
 /// 明示採用した同一状態の層力 `[N]`・層間変位 `[mm]` で判定する。
 /// 全層の入力長・有限性・正の階高が必要。欠損や不正値は Err。
 #[allow(clippy::too_many_arguments)]
@@ -235,12 +247,10 @@ pub fn check_holding_capacity_at_state(
     let mut stories = Vec::with_capacity(n);
     for i in 0..n {
         self::fes(rs[i], re[i]).map_err(|reason| format!("下から{}層: {reason}", i + 1))?;
-        if fes[i] < 1.0 {
-            return Err(format!("下から{}層: Fesが1未満です", i + 1));
-        }
-        let qun = ds[i] * fes[i] * qud_n[i];
+        let qun = required_capacity_n(ds[i], fes[i], qud_n[i])
+            .map_err(|reason| format!("下から{}層: {reason}", i + 1))?;
         let drift_angle = story_drifts_mm[i] / heights_mm[i];
-        if !qun.is_finite() || !drift_angle.is_finite() {
+        if !drift_angle.is_finite() {
             return Err(format!(
                 "下から{}層: 必要耐力又は層間変形角を算定できません",
                 i + 1
@@ -269,6 +279,13 @@ pub fn check_holding_capacity_at_state(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 設計用dsとfesからquを仮定せず必要耐力を求める() {
+        assert_eq!(required_capacity_n(0.30, 1.25, 100_000.0), Ok(37_500.0));
+        assert!(required_capacity_n(0.30, 0.99, 100_000.0).is_err());
+        assert!(required_capacity_n(0.30, 1.25, f64::NAN).is_err());
+    }
 
     #[test]
     fn 明示状態のqu120と変位30を直接判定し欠損非有限を拒否する() {

@@ -469,6 +469,29 @@ impl PushoverResult {
         purpose: EvaluationPurpose,
         layers: &[usize],
     ) -> Result<Vec<StoryForceEvaluation>, String> {
+        let results = self.evaluate_stories_by_layer(point, purpose)?;
+        let mut selected = std::collections::HashSet::new();
+        layers
+            .iter()
+            .map(|&layer| {
+                if !selected.insert(layer) {
+                    return Err(format!("指定層番号 {layer} が重複しています"));
+                }
+                results
+                    .get(layer)
+                    .ok_or_else(|| format!("指定層番号 {layer} が範囲外です"))?
+                    .clone()
+            })
+            .collect()
+    }
+
+    /// 全層の確定状態・釣合いが成立した場合に限り、下階から順に層力とβuを返す。
+    /// βuを評価できない場合は該当層の結果だけをエラーとする。
+    pub fn evaluate_stories_by_layer(
+        &self,
+        point: &EvaluationPoint,
+        purpose: EvaluationPurpose,
+    ) -> Result<Vec<Result<StoryForceEvaluation, String>>, String> {
         let cuts = self.confirmed_story_cuts(point, purpose)?;
         if self
             .capacity_curve
@@ -478,25 +501,14 @@ impl PushoverResult {
         {
             return Err("採用 step の層数と層切断面の記録件数が一致しません".into());
         }
-        let balanced = cuts
-            .iter()
+        cuts.iter()
             .map(|cut| {
-                cut.check_balance()
-                    .map_err(|reason| story_evaluation_diagnostic(point, &reason))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut selected = std::collections::HashSet::new();
-        layers
-            .iter()
-            .map(|&layer| {
-                if !selected.insert(layer) {
-                    return Err(format!("指定層番号 {layer} が重複しています"));
-                }
-                let cut = balanced
-                    .get(layer)
-                    .ok_or_else(|| format!("指定層番号 {layer} が範囲外です"))?;
-                cut.evaluate()
-                    .map_err(|reason| story_evaluation_diagnostic(point, &reason))
+                let balanced = cut
+                    .check_balance()
+                    .map_err(|reason| story_evaluation_diagnostic(point, &reason))?;
+                Ok(balanced
+                    .evaluate()
+                    .map_err(|reason| story_evaluation_diagnostic(point, &reason)))
             })
             .collect()
     }
