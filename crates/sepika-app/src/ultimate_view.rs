@@ -181,6 +181,7 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
     } else {
         "静的・両端ヒンジ略算では終局せん断は未算定です。算定には増分解析の確定総応答を指定してください。"
     });
+    app.rc_beam_hinge_shear_ui(ui);
     match app.compute_ultimate_checks() {
         Err(msg) => {
             ui.colored_label(crate::theme::UI_MUTED, format!("未検定（{msg}）"));

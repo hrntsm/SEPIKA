@@ -347,30 +347,51 @@ impl PushoverResult {
                 "{cause}: member=unresolved 評価目的・run・入力世代・選定理由が不整合です"
             ));
         }
+        let record = self.reference_response(point.direction, point.step)?;
+        if let Some(reason) = self.member_design_unavailable_at(point.step) {
+            return Err(reason);
+        }
+        Ok(record)
+    }
+
+    /// 同一 run・入力世代・方向・確定 step の応答を参照する。欠落・重複・不整合なら理由を返す。
+    /// 設計への採用可否は判定しない。保有耐力比較・Ds 判定には `confirmed_response` を用いる。
+    pub fn reference_response(
+        &self,
+        direction: SeismicDir,
+        step: u32,
+    ) -> Result<&ConfirmedStepResponse, String> {
+        let run = self
+            .wall_run
+            .as_ref()
+            .ok_or("confirmed_run_missing: 解析runの入力識別情報がありません")?;
+        if run.run_id.trim().is_empty() || run.input_generation.is_none() {
+            return Err("confirmed_generation_mismatch: run・入力世代を確認できません".into());
+        }
         let mut records = self
             .confirmed_history
             .as_ref()
             .ok_or("confirmed_history_missing: member=unresolved 線材・層切断面の確定履歴がありません。再解析してください")?
             .iter()
-            .filter(|r| r.step == point.step);
+            .filter(|r| r.step == step);
         let record = records
             .next()
             .ok_or("confirmed_step_missing: member=unresolved 採用stepの確定履歴がありません")?;
         let record_mismatch = if records.next().is_some() {
             Some("confirmed_step_duplicate")
-        } else if record.run_id != point.run_id {
+        } else if record.run_id != run.run_id {
             Some("confirmed_run_mismatch")
-        } else if record.input_generation.as_ref() != Some(&point.input_generation) {
+        } else if record.input_generation != run.input_generation {
             Some("confirmed_generation_mismatch")
-        } else if record.direction != point.direction || record.sign != run.sign {
+        } else if record.direction != direction || record.sign != run.sign {
             Some("confirmed_direction_mismatch")
         } else if self
             .capacity_curve
             .iter()
-            .filter(|p| p.step == point.step)
+            .filter(|p| p.step == step)
             .count()
             != 1
-            || point.step as usize >= self.steps.len()
+            || step as usize >= self.steps.len()
         {
             Some("confirmed_step_mismatch")
         } else {
@@ -380,9 +401,6 @@ impl PushoverResult {
             return Err(format!(
                 "{cause}: member=unresolved 確定履歴のrun・入力世代・方向・stepが不整合です"
             ));
-        }
-        if let Some(reason) = self.member_design_unavailable_at(point.step) {
-            return Err(reason);
         }
         let mut seen = std::collections::HashSet::new();
         if let Some(member) = record.members.iter().find(|r| {

@@ -41,8 +41,8 @@ pub use rc_bond::{
     RcUltimateBeamBondDirectionDemand, RcUltimateBeamBondSection, RcUltimateBeamBondTensionSide,
     RcUltimateBondAxis, RcUltimateBondBar, RcUltimateBondConfinement, RcUltimateBondDemand,
     RcUltimateBondElasticStress, RcUltimateBondInput, RcUltimateBondMomentDistribution,
-    RcUltimateBondPlacement, RcUltimateBondStress, RcUltimateBondTransverseRebar,
-    RcUltimateCutoffBarStress, RcUltimateThroughBarYield,
+    RcUltimateBondPlacement, RcUltimateBondRow, RcUltimateBondStress,
+    RcUltimateBondTransverseRebar, RcUltimateCutoffBarStress, RcUltimateThroughBarYield,
 };
 pub use rc_check::{collect_rc_ultimate_checks, UltimateCheck};
 pub use rc_strength::biaxial_margin;

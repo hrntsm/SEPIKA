@@ -3,6 +3,8 @@ use super::*;
 use sepika_core::result_contract::{ANALYSIS_CONTRACT_VERSION, DESIGN_CONTRACT_VERSION};
 use sepika_design_jp::CheckOutcome;
 
+mod rc_beam_confirmations;
+pub(crate) use rc_beam_confirmations::RcBeamConfirmation;
 mod rc_column_confirmations;
 mod rc_joint_ds;
 use rc_column_confirmations::RcColumnConfirmations;

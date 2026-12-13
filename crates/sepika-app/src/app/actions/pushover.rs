@@ -139,9 +139,33 @@ impl App {
                 let dir = self.core.analysis_cfg.push_dir;
                 let mut bundle = self.take_results_for_analysis();
                 bundle.record_scoped_input(input_key, input, self.result_source_reference());
-                match dir {
-                    SeismicDir::X => bundle.pushover_x = Some(result),
-                    SeismicDir::Y => bundle.pushover_y = Some(result),
+                let previous = match dir {
+                    SeismicDir::X => bundle.pushover_x.replace(result),
+                    SeismicDir::Y => bundle.pushover_y.replace(result),
+                };
+                let opposite = &mut bundle.rc_beam_opposite_runs[usize::from(dir == SeismicDir::Y)];
+                if let Some(previous) = previous.filter(|run| {
+                    run.wall_run
+                        .as_ref()
+                        .is_some_and(|r| r.sign != self.core.analysis_cfg.push_sign)
+                }) {
+                    *opposite = self
+                        .core
+                        .model
+                        .sections
+                        .iter()
+                        .any(|s| {
+                            matches!(
+                                s.shape,
+                                Some(sepika_core::section_shape::SectionShape::RcBeamRect { .. })
+                            )
+                        })
+                        .then(|| Box::new(previous));
+                } else if opposite.as_ref().is_some_and(|run| {
+                    crate::app::result_validity::holding_run_sign(run)
+                        == self.core.analysis_cfg.push_sign
+                }) {
+                    *opposite = None;
                 }
                 self.core.scoped.results = Some(bundle);
                 self.core.scoped.pushover_view_dir = dir;

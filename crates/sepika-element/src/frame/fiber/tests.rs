@@ -1694,6 +1694,45 @@ pub(super) fn rc_fiber_model() -> Model {
 }
 
 #[test]
+fn rc_beam_requires_every_tension_bar_and_checks_the_compressed_corner() {
+    let section = FiberSection {
+        fibers: [
+            (0, 0.0, 0.0),
+            (1, 240.0, -120.0),
+            (1, 240.0, 120.0),
+            (1, -240.0, 0.0),
+        ]
+        .map(|(material, y, z)| Fiber {
+            material,
+            y,
+            z,
+            area: 400.0,
+        })
+        .into(),
+    };
+    let steel = || steel_fiber_material(205000.0, Some(345.0));
+    let mut gp = GaussPoint::new(
+        -1.0,
+        section,
+        vec![
+            concrete_fiber_material(Some(24.0), 23000.0, HysteresisModel::Retrograde),
+            steel(),
+            steel(),
+            steel(),
+        ],
+    );
+    let state = |gp: &GaussPoint, ky| gp.rc_beam_state([0.001, ky, -0.000009], 400.0, 600.0);
+    gp.trial_stress = vec![0.0, 350.0, 344.9, -200.0];
+    assert_eq!(state(&gp, 0.0), RcBeamEndState::BeforeYield);
+    gp.trial_stress[2] = 345.0;
+    assert_eq!(state(&gp, 0.0), RcBeamEndState::TopYield);
+    // 二軸曲げで圧縮縁の中央は1.70‰、角は2.10‰。Fc24の圧縮強度時は約2.074‰。
+    for ky in [-0.000002, 0.000002] {
+        assert_eq!(state(&gp, ky), RcBeamEndState::CompressionLimit);
+    }
+}
+
+#[test]
 fn test_rc_fiber_section_includes_separated_rebar() {
     let model = rc_fiber_model();
     let fb = FiberBeam::with_plastic_zone(

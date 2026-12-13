@@ -319,6 +319,16 @@ pub(crate) fn beam_supports_slab(model: &Model, elem: &ElementData) -> bool {
         })
 }
 
+pub(crate) fn beam_slab_unassigned(model: &Model, elem: &ElementData) -> bool {
+    model.floor_assignment_regions.regions.iter().any(|region| {
+        region.assignment.is_unset()
+            && region
+                .boundary
+                .iter()
+                .any(|edge| edge.support == SupportMemberId::Primary(elem.id))
+    })
+}
+
 pub(crate) fn transmits_bending(condition: EndCondition) -> bool {
     match condition {
         EndCondition::Fixed => true,

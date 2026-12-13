@@ -35,8 +35,8 @@ pub use beam_short_shear::RcBeamShortShear;
 pub use beam_short_shear::ShearExtrema as RcBeamShearExtrema;
 pub(crate) mod beam_short_shear;
 pub(crate) use beam::{
-    beam_column_bending_connections, beam_supports_slab, column_transmits_bending,
-    frame_end_positions, restrains_direction, transmits_bending,
+    beam_column_bending_connections, beam_slab_unassigned, beam_supports_slab,
+    column_transmits_bending, frame_end_positions, restrains_direction, transmits_bending,
 };
 pub use beam_bending_slab::RcBeamBending;
 pub(crate) use beam_slab_qd1::beam_qd1_slab_contribution;

@@ -191,7 +191,15 @@ pub(super) fn draw_hinge(
         }
     }
 
-    draw_hinge_legend(painter, &counts);
+    draw_hinge_legend(
+        painter,
+        &counts,
+        app.core
+            .model
+            .sections
+            .iter()
+            .any(|sec| matches!(sec.shape, Some(SectionShape::RcBeamRect { .. }))),
+    );
 }
 
 /// ヒンジ図のホバー詳細ツールチップ。部材 `elem_id` にヒンジがあれば
@@ -219,6 +227,17 @@ pub(super) fn show_hinge_tooltip(
         egui::Id::new("hinge_tooltip"),
         |ui| {
             ui.label(format!("部材 #{}", elem_id.0));
+            if let Some(elem) = app.core.model.element(elem_id) {
+                if matches!(
+                    app.core
+                        .model
+                        .element_section(elem)
+                        .and_then(|s| s.shape.as_ref()),
+                    Some(SectionShape::RcBeamRect { .. })
+                ) {
+                    ui.label("RC梁の降伏・終局は略算による目安です。断面応答はヒンジ詳細で確認してください。");
+                }
+            }
             for m in &rows {
                 let end_label = if m.end_j { "j端" } else { "i端" };
                 ui.colored_label(
@@ -251,7 +270,7 @@ fn draw_no_result_legend(painter: &egui::Painter) {
 }
 
 /// ビュー左上にヒンジ図の凡例（タイトル・レベル別の色見本＋件数）を描く。
-fn draw_hinge_legend(painter: &egui::Painter, counts: &[usize; 3]) {
+fn draw_hinge_legend(painter: &egui::Painter, counts: &[usize; 3], has_rc_beams: bool) {
     let rect = painter.clip_rect();
     let x0 = rect.min.x + 10.0;
     let mut y = rect.min.y + 10.0;
@@ -261,7 +280,11 @@ fn draw_hinge_legend(painter: &egui::Painter, counts: &[usize; 3]) {
     let title_rect = painter.text(
         egui::pos2(x0, y),
         egui::Align2::LEFT_TOP,
-        "ヒンジ図（増分解析）",
+        if has_rc_beams {
+            "ヒンジ図（RC梁の降伏・終局は参考）"
+        } else {
+            "ヒンジ図（増分解析）"
+        },
         egui::FontId::proportional(14.0),
         theme::GRAY_700,
     );
@@ -725,6 +748,18 @@ fn draw_hinge_detail_content(
     let dominant_z = dominant_bend_axis_z(&records[records.len() - 1]);
 
     let step = hinge_step_selector(ui, &mut viewport.hinge_step, &records);
+    if matches!(
+        display
+            .element_section(&elem_snapshot)
+            .and_then(|s| s.shape.as_ref()),
+        Some(SectionShape::RcBeamRect { .. })
+    ) {
+        ui.label("RC梁の降伏・終局表示は二軸の最大値と上下の小さい側の略算耐力による目安です。");
+        let [i, j] = records[step].rc_beam_ends.map(rc_beam_state_label);
+        ui.label(format!(
+            "選択時点の可撓端の断面応答（局所軸） i端 {i} ／ j端 {j}"
+        ));
+    }
     let axial_force_n = records[step].n as f64;
     let key = hinge_view_key(
         display.as_ref(),
@@ -876,6 +911,17 @@ fn analysis_model_label(model: AnalysisHingeModel) -> &'static str {
         }
         AnalysisHingeModel::Fiber => "ファイバー（マルチファイバー）",
         AnalysisHingeModel::Other => "その他（非線形ヒンジなし）",
+    }
+}
+
+fn rc_beam_state_label(state: sepika_element::behavior::RcBeamEndState) -> &'static str {
+    use sepika_element::behavior::RcBeamEndState::*;
+    match state {
+        Unavailable => "確認不能",
+        BeforeYield => "片側全数の引張降伏未到達",
+        TopYield => "上端筋全数が引張降伏",
+        BottomYield => "下端筋全数が引張降伏",
+        CompressionLimit => "圧縮縁が圧縮強度時ひずみに到達",
     }
 }
 
@@ -1584,12 +1630,7 @@ mod tests {
             mz_i,
             my_j,
             mz_j,
-            ry_i: 0.0,
-            rz_i: 0.0,
-            ry_j: 0.0,
-            rz_j: 0.0,
-            spring_rz_i: 0.0,
-            spring_rz_j: 0.0,
+            ..Default::default()
         }
     }
 

@@ -1,6 +1,6 @@
 # RC柱梁接合部のDs算定時の保証設計にRC規準の許容せん断力を用いる
 
-Status: accepted
+Status: partially superseded by [ADR 0236](0236-rc-beam-end-yield-evidence.md)（Q234の梁降伏時点に断面応答の条件を追加）
 
 Related: [ADR 0147](0147-rc-calculation-sources.md), [ADR 0216](0216-rc-joint-assumed-through-reinforcement.md)
 

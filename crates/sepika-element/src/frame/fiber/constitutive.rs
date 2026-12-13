@@ -26,6 +26,53 @@ struct SectionTrial {
     scales: [f64; 6],
 }
 
+impl GaussPoint {
+    pub(super) fn update_trial(
+        &mut self,
+        eta: &[f64],
+        end: usize,
+    ) -> Result<(), ElementUpdateError> {
+        for (i, fiber) in self.section.fibers.iter().enumerate() {
+            let strain = eta[0] + eta[1] * fiber.z - eta[2] * fiber.y;
+            if !strain.is_finite() {
+                return Err("ファイバーのひずみが非有限です".into());
+            }
+            let material = &mut self.mats[i];
+            if let Some(limit) = material.compression_strain_limit() {
+                if -strain > limit {
+                    let end_name = if end == 0 { "i" } else { "j" };
+                    return Err(ElementUpdateError::ConcreteCompressionLimit(format!(
+                            "{end_name}端のコンクリートファイバーが圧縮強度時ひずみを超えました（圧縮ひずみの大きさ {:e}、上限 {limit:e}）",
+                            -strain
+                        )));
+                }
+            }
+            material.revert();
+            let (stress, tangent) = material.trial(strain);
+            self.trial_stress[i] = stress;
+            self.trial_et[i] = tangent;
+        }
+        self.refresh_response();
+        Ok(())
+    }
+
+    pub(super) fn force_scale(&self, component: usize) -> f64 {
+        self.section
+            .fibers
+            .iter()
+            .zip(&self.trial_stress)
+            .map(|(fiber, stress)| {
+                let lever = match component {
+                    0 => 1.0,
+                    1 => fiber.z,
+                    _ => fiber.y,
+                };
+                (stress * fiber.area * lever).abs()
+            })
+            .sum()
+    }
+}
+
 impl FiberBeam {
     pub(super) fn constitutive_failure(&self, error: &str) -> ! {
         panic!(
@@ -34,7 +81,7 @@ impl FiberBeam {
         )
     }
 
-    fn initial_section_lu(d: &[[f64; 3]; 3]) -> Result<([f64; 3], CheckedDenseLu), String> {
+    pub(super) fn section_lu(d: &[[f64; 3]; 3]) -> Result<([f64; 3], CheckedDenseLu), String> {
         let scales: [f64; 3] = std::array::from_fn(|a| d[a][a].abs().sqrt());
         if scales.iter().any(|s| !s.is_finite() || *s == 0.0) {
             return Err("断面剛性の尺度が非正または非有限です".into());
@@ -48,7 +95,7 @@ impl FiberBeam {
 
     pub(crate) fn validate_initial_section_stiffness(&self) -> Result<(), String> {
         for (end, point) in self.gauss_points.iter().enumerate() {
-            Self::initial_section_lu(&point.cached_stiff)
+            Self::section_lu(&point.cached_stiff)
                 .map_err(|reason| format!("内側端{end}の初期断面剛性: {reason}"))?;
         }
         Ok(())
@@ -57,27 +104,7 @@ impl FiberBeam {
     fn update_hinge_trial_sections(&mut self, eta: &[f64; 6]) -> Result<(), ElementUpdateError> {
         for (end, gp) in self.gauss_points.iter_mut().enumerate() {
             let eta = &eta[end * 3..end * 3 + 3];
-            for (i, fiber) in gp.section.fibers.iter().enumerate() {
-                let strain = eta[0] + eta[1] * fiber.z - eta[2] * fiber.y;
-                if !strain.is_finite() {
-                    return Err("ファイバーのひずみが非有限です".into());
-                }
-                let material = &mut gp.mats[i];
-                if let Some(limit) = material.compression_strain_limit() {
-                    if -strain > limit {
-                        let end_name = if end == 0 { "i" } else { "j" };
-                        return Err(ElementUpdateError::ConcreteCompressionLimit(format!(
-                            "{end_name}端のコンクリートファイバーが圧縮強度時ひずみを超えました（圧縮ひずみの大きさ {:e}、上限 {limit:e}）",
-                            -strain
-                        )));
-                    }
-                }
-                material.revert();
-                let (stress, tangent) = material.trial(strain);
-                gp.trial_stress[i] = stress;
-                gp.trial_et[i] = tangent;
-            }
-            gp.refresh_response();
+            gp.update_trial(eta, end)?;
         }
         Ok(())
     }
@@ -108,7 +135,7 @@ impl FiberBeam {
         };
         for end in 0..2 {
             let gp = &self.gauss_points[end];
-            let (scales, lu) = Self::initial_section_lu(&h.d0[end])
+            let (scales, lu) = Self::section_lu(&h.d0[end])
                 .map_err(|error| format!("内側端{end}の初期断面剛性: {error}"))?;
             let force: [f64; 3] = std::array::from_fn(|a| gp.cached_force[a] / scales[a]);
             let elastic = lu
@@ -150,20 +177,7 @@ impl FiberBeam {
                 - HINGE_SIGN[a] * qf[HINGE_SLOTS[a]];
             result.residual[a] = result.force[a] - demand;
             let gp = &self.gauss_points[a / 3];
-            let section_scale: f64 = gp
-                .section
-                .fibers
-                .iter()
-                .zip(&gp.trial_stress)
-                .map(|(fiber, stress)| {
-                    let lever = match a % 3 {
-                        0 => 1.0,
-                        1 => fiber.z,
-                        _ => fiber.y,
-                    };
-                    (stress * fiber.area * lever).abs()
-                })
-                .sum();
+            let section_scale = gp.force_scale(a % 3);
             let demand_scale: f64 = (0..12)
                 .map(|j| (h.k_el.get(HINGE_SLOTS[a], j) * uhat[j]).abs())
                 .sum();

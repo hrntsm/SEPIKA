@@ -2310,27 +2310,25 @@ fn test_axial_force_signed_sign_and_representative_value() {
     );
 }
 
-/// 旧結果（`spring_rz_i`／`spring_rz_j` を持たない）はフィールド欠落で
-/// デシリアライズに失敗し、再解析が必要になる。
 #[test]
-fn test_member_step_state_requires_spring_rotation_fields() {
-    let old_json = r#"{
-        "n": 1000.0, "my_i": 0.0, "mz_i": 0.0, "my_j": 0.0, "mz_j": 0.0,
-        "ry_i": 0.0, "rz_i": 0.0, "ry_j": 0.0, "rz_j": 0.0
-    }"#;
-    assert!(
-        serde_json::from_str::<MemberStepState>(old_json).is_err(),
-        "旧結果は spring_rz_i/j 欠落でデシリアライズに失敗する"
-    );
+fn test_member_step_state_requires_spring_rotation_fields_and_rc_beam_faces() {
+    let json = serde_json::to_value(MemberStepState {
+        spring_rz_i: 0.01,
+        spring_rz_j: 0.02,
+        ..Default::default()
+    })
+    .unwrap();
+    let state: MemberStepState = serde_json::from_value(json.clone()).unwrap();
+    assert_eq!([state.spring_rz_i, state.spring_rz_j], [0.01, 0.02]);
 
-    let new_json = r#"{
-        "n": 1000.0, "my_i": 0.0, "mz_i": 0.0, "my_j": 0.0, "mz_j": 0.0,
-        "ry_i": 0.0, "rz_i": 0.0, "ry_j": 0.0, "rz_j": 0.0,
-        "spring_rz_i": 0.01, "spring_rz_j": 0.02
-    }"#;
-    let state: MemberStepState = serde_json::from_str(new_json).expect("新結果は読める");
-    assert!((state.spring_rz_i - 0.01).abs() < 1e-9);
-    assert!((state.spring_rz_j - 0.02).abs() < 1e-9);
+    for field in ["spring_rz_i", "spring_rz_j", "rc_beam_faces"] {
+        let mut incomplete = json.clone();
+        incomplete.as_object_mut().unwrap().remove(field).unwrap();
+        assert!(
+            serde_json::from_value::<MemberStepState>(incomplete).is_err(),
+            "{field}"
+        );
+    }
 }
 
 /// `ElementBehavior::internal_force` が固定のグローバル材端力を返すだけのテスト
@@ -3721,6 +3719,65 @@ pub(super) fn prepared_wall_story_model_with(lw: f64, seismic_weight: f64) -> Mo
         assert_eq!(model.element(id).unwrap().rigid_zone.face_i, Some(face));
     }
     model
+}
+
+#[test]
+fn rc_beam_faces_preserve_gravity_before_horizontal_steps_and_roundtrip() {
+    use sepika_core::model::{MemberLoad, MemberLoadKind};
+    let mut model = prepared_wall_story_model_with(4000.0, 100_000.0);
+    model.elements.remove(0);
+    for (i, e) in model.elements.iter_mut().enumerate() {
+        e.id = ElemId(i as u32);
+        e.rigid_zone = Default::default();
+    }
+    model.elements[1].rigid_zone.length_j = 300.;
+    model.stress_cfg.consider_rigid_zones = true;
+    model.load_cases[0].member.push(MemberLoad::manual(
+        ElemId(1),
+        [0., 0., -1.],
+        MemberLoadKind::Distributed {
+            a: 0.,
+            b: 4000.,
+            w1: 2.,
+            w2: 2.,
+        },
+    ));
+    let map = DofMap::build(&model);
+    let reducer = Reducer::build(&model, &map);
+    let result = pushover_analysis_recording(
+        &model,
+        &map,
+        &reducer,
+        SeismicDir::X,
+        2,
+        PushoverTarget::from_max_disp(0.),
+        true,
+        DuctilityMethod::default(),
+    )
+    .unwrap();
+    assert_eq!(result.steps.len(), 3);
+    assert_eq!(result.steps[0].load_factor, 0.);
+    let records = &result
+        .member_history
+        .iter()
+        .find(|h| h.elem == ElemId(1))
+        .unwrap()
+        .records;
+    let encoded = bincode::serialize(records).unwrap();
+    let restored: Vec<MemberStepState> = bincode::deserialize(&encoded).unwrap();
+    assert_eq!(bincode::serialize(&restored).unwrap(), encoded);
+    assert_eq!(restored.len(), 3);
+    for (step, record) in restored.iter().enumerate() {
+        let [i, j] = record.rc_beam_faces.map(Result::unwrap);
+        assert_eq!((i.step, j.step), (step as u32, step as u32));
+        assert_eq!([i.position_mm, j.position_mm], [300., 3700.]);
+        assert_eq!(j.state, record.rc_beam_ends[1]);
+        assert_eq!(j.mz as f32, record.mz_j);
+        if step == 0 {
+            assert!(i.mz < 0. && j.mz < 0.);
+            assert!(i.mz > -f64::from(record.mz_i));
+        }
+    }
 }
 
 #[test]

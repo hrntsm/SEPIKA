@@ -22,6 +22,7 @@ mod loads;
 mod mechanism;
 pub(crate) mod member_response;
 pub(crate) mod physical_response;
+mod rc_beam_faces;
 mod rc_beam_shear;
 mod rc_wall_shear;
 mod response;
@@ -46,7 +47,8 @@ pub use types::{
     CapacityPoint, DuctilityMethod, HingeEvent, HingeLevel, MechanismType, MemberHistory,
     MemberShearDiagnostic, MemberShearYield, MemberStepState, PushoverMemberResponse,
     PushoverResult, PushoverSign, PushoverStep, PushoverTarget, PushoverTermination,
-    RcColumnConfirmedActions, RcColumnForceIssue, ShearYieldEvent, SteelLimitRecord,
+    RcBeamFaceIssue, RcBeamFaceState, RcColumnConfirmedActions, RcColumnForceIssue,
+    ShearYieldEvent, SteelLimitRecord,
 };
 
 #[cfg(test)]

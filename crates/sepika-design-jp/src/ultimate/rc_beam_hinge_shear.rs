@@ -7,7 +7,9 @@ use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::dof::Dof;
 use sepika_core::face_distance::girder_column_faces;
 use sepika_core::geom::vec3::local_frame_axes;
+use sepika_core::ids::ElemId;
 use sepika_core::model::{ElementData, MaterialCategory, Model};
+use sepika_core::section_shape::SectionShape;
 use sepika_solver::statics::analysis::SeismicDir;
 
 use crate::rc::{
@@ -100,14 +102,50 @@ impl RcUltimateBeamHingeShearChecks {
 pub(super) const BOND_HINGE_CONFLICT: &str =
     "同じ地震荷重方向で梁の曲げ非降伏と両端曲げ降伏が指定され、矛盾します";
 
+impl RcUltimateBeamHingeShearDirectionDemand {
+    /// 確認済みの一方向を単独で照査する。実柱面位置 [mm] と単純支持常時せん断 [N] は i/j 順。
+    /// 内法全体の符号付き常時せん断が両端値の範囲内と確認できない場合や直接支持の不成立時は理由を返す。
+    pub fn check(
+        self,
+        model: &Model,
+        id: ElemId,
+        face_positions_mm: [f64; 2],
+        q0_n: [f64; 2],
+        end_envelope_confirmed: bool,
+    ) -> Result<RcUltimateBeamHingeShear, String> {
+        let elem = model.element(id).ok_or("対象の大梁がありません")?;
+        if crate::rc::beam_slab_unassigned(model, elem) {
+            return Err("床の割当てが未設定で、スラブ筋の寄与なしを確認できません".into());
+        }
+        let faces = verified_faces(
+            model,
+            elem,
+            MemberKind::try_of_element(elem, model)?,
+            face_positions_mm,
+            q0_n,
+            end_envelope_confirmed,
+            &OnceCell::new(),
+        )?;
+        calculate(faces, q0_n, self)
+    }
+}
+
 fn verified_faces(
     model: &Model,
     elem: &ElementData,
     kind: MemberKind,
-    input: RcUltimateBeamHingeShearDemand,
+    face_positions_mm: [f64; 2],
+    q0_n: [f64; 2],
+    end_envelope_confirmed: bool,
     adjacency: &OnceCell<NodeAdjacency>,
 ) -> Result<[f64; 2], String> {
-    if kind != MemberKind::Girder || !elem.kind.is_primary_frame_support() || elem.nodes.len() != 2
+    if kind != MemberKind::Girder
+        || !elem.kind.is_primary_frame_support()
+        || elem.nodes.len() != 2
+        || !matches!(
+            model.element_section(elem).and_then(|s| s.shape.as_ref()),
+            Some(SectionShape::RcBeamRect { .. })
+        )
     {
         return Err("両端降伏のせん断需要は矩形RC大梁の主架構線材に限ります".into());
     }
@@ -125,8 +163,8 @@ fn verified_faces(
     if beam_supports_slab(model, elem) {
         return Err("スラブ付きRC梁は適用外です".into());
     }
-    let [input_i_mm, input_j_mm] = input.face_positions_mm;
-    for (name, position_mm) in ["i端", "j端"].into_iter().zip(input.face_positions_mm) {
+    let [input_i_mm, input_j_mm] = face_positions_mm;
+    for (name, position_mm) in ["i端", "j端"].into_iter().zip(face_positions_mm) {
         if !position_mm.is_finite() {
             return Err(format!("{name}の確認済みフェース位置が非有限です"));
         }
@@ -141,7 +179,7 @@ fn verified_faces(
     let faces = [i?, j?];
     let [i, j] = frame_end_positions(model, elem).ok_or("梁の実材軸を確認できません")?;
     let [_, _, strong_axis] = local_frame_axes(i, j, elem.local_axis.ref_vector)?;
-    for (side, (face, input_position_mm)) in faces.iter().zip(input.face_positions_mm).enumerate() {
+    for (side, (face, input_position_mm)) in faces.iter().zip(face_positions_mm).enumerate() {
         let name = ["i端", "j端"][side];
         let near = model
             .node(elem.nodes[side])
@@ -180,15 +218,15 @@ fn verified_faces(
             ));
         }
     }
-    if !input.end_envelope_confirmed {
+    if !end_envelope_confirmed {
         return Err(
             "内法区間の符号付き常時せん断力が両端の Q0 の範囲内にあると確認できません".into(),
         );
     }
-    if input.q0_n.iter().any(|value| !value.is_finite()) {
+    if q0_n.iter().any(|value| !value.is_finite()) {
         return Err("常時荷重による端別せん断力 Q0 が非有限です".into());
     }
-    Ok(input.face_positions_mm)
+    Ok(face_positions_mm)
 }
 
 fn scale_to_n(value: &BigRational) -> Result<f64, String> {
@@ -259,7 +297,15 @@ pub(super) fn check(
     let bond = demand
         .beam_bond
         .filter(|bond| bond.seismic_axis == input.seismic_axis);
-    let checked_faces = verified_faces(model, elem, kind, input, adjacency);
+    let checked_faces = verified_faces(
+        model,
+        elem,
+        kind,
+        input.face_positions_mm,
+        input.q0_n,
+        input.end_envelope_confirmed,
+        adjacency,
+    );
     let direction = |value: Option<_>, conflict: bool| {
         let value = value.ok_or("この方向の両端曲げ降伏と端別曲げ耐力を確認できません")?;
         if conflict {

@@ -428,6 +428,14 @@ impl App {
             }
         });
         ui.strong("ヒンジ発生履歴");
+        if self.core.model.sections.iter().any(|s| {
+            matches!(
+                s.shape,
+                Some(sepika_core::section_shape::SectionShape::RcBeamRect { .. })
+            )
+        }) {
+            ui.label("RC梁の降伏・終局は略算による目安です。引張主筋の降伏先行は断面応答で別途照合します。");
+        }
         egui::ScrollArea::vertical().show(ui, |ui| {
             for h in po.hinges.iter().take(20) {
                 let level = match h.level {

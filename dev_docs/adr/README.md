@@ -218,7 +218,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0148](0148-steel-calculation-sources.md) | accepted | S造・SRC造の算定根拠を指定の5資料にそろえる |
 | [0149](0149-src-shear-wall-scope.md) | superseded by ADR-0183 | SRC耐震壁は両側SRC柱付きの壁を対象にする |
 | [0150](0150-rc-beam-directional-bond-stress.md) | accepted | 非降伏RC梁の大地震時付着照査は確認済みの方向別応力度から行う |
-| [0151](0151-rc-column-qd1-mechanism-comparison.md) | partially superseded by ADR-0155 / ADR-0165 / ADR-0180（時刻歴の断面検定のみ廃止） | 一般階のRC柱のQD1は適用条件を満たす片側梁降伏を係数適用後に比較する |
+| [0151](0151-rc-column-qd1-mechanism-comparison.md) | partially superseded by ADR-0155 / ADR-0165 / ADR-0180（時刻歴の断面検定のみ廃止） / ADR-0237 | 一般階のRC柱のQD1は適用条件を満たす片側梁降伏を係数適用後に比較する |
 | [0152](0152-rc-beam-directional-hinge-shear-demand.md) | accepted | RC梁の方向別両端降伏による要求せん断力は独立した直接入力で求める |
 | [0153](0153-rc-column-ductility-advisory.md) | accepted | RC柱の短期圧縮靱性推奨は設計者の適用判断と独立した付記で扱う |
 | [0154](0154-src-column-route21-shear-evidence.md) | superseded by ADR-0183 | SRC柱のルート2-1設計用せん断力には組合せと方向に対応する確認済み入力を用いる |
@@ -297,7 +297,10 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0232](0232-rc-wall-ds-shear-adopted-step.md) | accepted | RC耐力壁のせん断終局を照査してからDs算定時の応力を選定する |
 | [0233](0233-rc-wall-safety-route-shear.md) | accepted | RC耐力壁の短期安全性には計算ルートに従う割増し方式を維持する |
 | [0234](0234-continuous-rc-wall-allowable-shear.md) | accepted | スパン方向に連続するRC耐震壁の許容せん断力を一体算定する |
-| [0235](0235-rc-joint-ds-shear.md) | accepted | RC柱梁接合部のDs算定時の保証設計にRC規準の許容せん断力を用いる |
+| [0235](0235-rc-joint-ds-shear.md) | partially superseded by ADR-0236（梁降伏時点） | RC柱梁接合部のDs算定時の保証設計にRC規準の許容せん断力を用いる |
+| [0236](0236-rc-beam-end-yield-evidence.md) | accepted | RC梁の引張降伏先行はヒンジ表示と梁端断面応答を併せて確認する |
+| [0237](0237-rc-column-qd1-girder-pairing.md) | accepted | RC柱の短期せん断では同一加力の梁端曲げを組み合わせ、柱頭は片側一本も対象とする |
+| [0238](0238-rc-bond-common-splitting-plane.md) | accepted | 一段配筋の通し筋とカットオフ筋の併用照査は共通の付着割裂面に限る |
 
 ## 規約
 

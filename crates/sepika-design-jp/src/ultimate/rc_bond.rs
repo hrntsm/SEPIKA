@@ -1,3 +1,6 @@
+use super::rc_props::RcBarProps;
+use sepika_core::rc_rebar_geom::RectEdge;
+use sepika_core::section_shape::RebarSize;
 use sepika_core::units::ConcreteClass;
 use sepika_solver::statics::analysis::SeismicDir;
 
@@ -69,7 +72,7 @@ pub enum RcUltimateBondPlacement {
 }
 
 /// 想定付着割裂面で確認したあき・かぶり [mm] と横補強筋。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RcUltimateBondConfinement {
     pub clear_spacing_mm: f64,
     pub minimum_cover_mm: f64,
@@ -79,10 +82,165 @@ pub struct RcUltimateBondConfinement {
 }
 
 /// 想定付着割裂面を横切る一組の横補強筋の全断面積 [mm²] とその間隔 [mm]。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RcUltimateBondTransverseRebar {
     pub area_mm2: f64,
     pub spacing_mm: f64,
+}
+
+/// 同一の検定断面・対象辺で配筋詳細と照合した一段の内訳。
+#[derive(Clone, Copy, Debug)]
+pub struct RcUltimateBondRow {
+    pub edge: RectEdge,
+    /// i端内法面から検定断面までの距離 [mm]。
+    pub distance_from_i_face_mm: f64,
+    /// 検定断面から不要断面・打切り位置を測る向き。j端側なら true、i端側なら false。
+    pub cutoff_toward_j: bool,
+    /// 両組の全主筋と補強が一つの割裂面に対応することを確認した場合だけ true。
+    pub common_plane_confirmed: bool,
+    count: Result<u32, &'static str>,
+    first_cutoff: Option<u32>,
+}
+
+impl RcUltimateBondRow {
+    /// 検定断面の各主筋を左から右（左右辺は上から下）に1から採番し、配筋詳細で区分・延長を確認した番号を組別に渡す。
+    /// 未確認の筋は含めない。番号の重複・欠落や空の組は照査時に未算定とする。
+    pub fn from_detail(
+        edge: RectEdge,
+        distance_from_i_face_mm: f64,
+        cutoff_toward_j: bool,
+        through: &[u32],
+        cutoff: &[u32],
+        common_plane_confirmed: bool,
+    ) -> Self {
+        let mut positions: Vec<_> = through
+            .iter()
+            .map(|&n| (n, false))
+            .chain(cutoff.iter().map(|&n| (n, true)))
+            .collect();
+        positions.sort_unstable();
+        let first_cutoff = positions
+            .chunk_by(|a, b| a.0 == b.0)
+            .find_map(|group| match group {
+                [(n, true)] if *n > 0 => Some(*n),
+                _ => None,
+            });
+        let count = if through.is_empty() || cutoff.is_empty() {
+            Err("配筋詳細で通し筋とカットオフ筋の両組を確認できません")
+        } else if positions.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            Err("配筋詳細の主筋番号が重複しています")
+        } else if positions
+            .iter()
+            .enumerate()
+            .any(|(i, &(n, _))| n as usize != i + 1)
+        {
+            Err("配筋詳細の主筋番号に漏れまたは範囲外の番号があります")
+        } else {
+            Ok(positions.len() as u32)
+        };
+        Self {
+            edge,
+            distance_from_i_face_mm,
+            cutoff_toward_j,
+            common_plane_confirmed,
+            count,
+            first_cutoff,
+        }
+    }
+
+    pub(super) fn check_location(
+        self,
+        input: RcUltimateBondInput,
+        section: Option<RcUltimateBeamBondSection>,
+        clear_span_mm: f64,
+    ) -> Result<(), &'static str> {
+        let x = self.distance_from_i_face_mm;
+        if !(0.0..=clear_span_mm).contains(&x)
+            || !matches!(
+                (input.axis, self.edge),
+                (RcUltimateBondAxis::Strong, RectEdge::Top | RectEdge::Bottom)
+                    | (RcUltimateBondAxis::Weak, RectEdge::Left | RectEdge::Right)
+            )
+            || section.is_some_and(|s| {
+                s.distance_from_i_face_mm != x
+                    || (s.tension_side == RcUltimateBeamBondTensionSide::Top)
+                        != (self.edge == RectEdge::Top)
+            })
+        {
+            return Err("配筋詳細の検定断面の位置・対象辺が照査条件と一致しません");
+        }
+        let available = if self.cutoff_toward_j {
+            clear_span_mm - x
+        } else {
+            x
+        };
+        match input.bar {
+            RcUltimateBondBar::Through {
+                cutoff_unnecessary_distance_mm: Some(distance),
+                ..
+            } if distance > available => {
+                Err("通し筋の不要断面までの距離が指定側の内法区間を外れています")
+            }
+            RcUltimateBondBar::Cutoff {
+                development_length_mm,
+                unnecessary_distance_mm,
+                ..
+            } if development_length_mm > available || unnecessary_distance_mm > available => Err(
+                "カットオフ筋の付着長さまたは不要断面までの距離が指定側の内法区間を外れています",
+            ),
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) fn check_groups(self, model_count: u32) -> Result<(), &'static str> {
+        if model_count < 2 {
+            return Err("引張側の主筋が2本未満のため、通し筋とカットオフ筋を別々に確認できません");
+        }
+        if self.count? != model_count {
+            return Err("通し筋とカットオフ筋の合計本数が検定断面の対象列と一致しません");
+        }
+        Ok(())
+    }
+
+    pub(super) fn has_cutoff(self, model_count: u32) -> bool {
+        self.first_cutoff.is_some_and(|n| n <= model_count)
+    }
+
+    pub(super) fn check_plane(
+        self,
+        confinement: Option<RcUltimateBondConfinement>,
+        props: RcBarProps,
+    ) -> Result<RcUltimateBondConfinement, &'static str> {
+        if !self.common_plane_confirmed {
+            return Err("一段全体に共通の付着割裂面を確認できません");
+        }
+        let mut plane = confinement.ok_or("付着割裂面のあき・かぶり・横補強筋を確認できません")?;
+        if plane.splitting_plane_bar_count != props.n_tension {
+            return Err("共通の付着割裂面の鉄筋本数が対象列の総本数と一致しません");
+        }
+        if let RebarSize::Standard(size) = props.main_dia {
+            let diameter = size.nominal_diameter_mm();
+            let spacing =
+                (props.b_dir - 2.0 * props.dt) / f64::from(props.n_tension - 1) - diameter;
+            let cover = props.dt - diameter / 2.0;
+            if plane.clear_spacing_mm > spacing + 1e-9 || plane.minimum_cover_mm > cover + 1e-9 {
+                return Err("共通の付着割裂面のあき・かぶりがモデルの配筋を上回っています");
+            }
+            if plane.clear_spacing_mm > spacing {
+                plane.clear_spacing_mm = spacing;
+            }
+            if plane.minimum_cover_mm > cover {
+                plane.minimum_cover_mm = cover;
+            }
+        }
+        if plane.transverse_rebar.is_some_and(|rebar| {
+            rebar.area_mm2 > props.shear_dia.area_mm2() * f64::from(props.shear_legs)
+                || rebar.spacing_mm < props.shear_pitch
+        }) {
+            return Err("共通の付着割裂面の横補強筋がモデルの断面積・間隔と整合しません");
+        }
+        Ok(plane)
+    }
 }
 
 /// 検討断面の付着照査を代表する一段配筋の組。
@@ -90,10 +248,12 @@ pub struct RcUltimateBondTransverseRebar {
 pub enum RcUltimateBondDemand {
     /// 一組で必要な照査をすべて代表できる場合に指定する。
     Single(RcUltimateBondInput),
-    /// 同じ検討断面・曲げ軸で別々に実在する鉄筋組と、共通の曲げ降伏条件・不要断面までの距離を確認して指定する。
+    /// 各組の全筋を代表する応力度・長さと、共通の曲げ降伏条件・不要断面までの距離を指定する。
+    /// 両組の補強条件は共通の割裂面について同じ値を指定する。
     ThroughAndCutoff {
         through: RcUltimateBondInput,
         cutoff: RcUltimateBondInput,
+        row: RcUltimateBondRow,
     },
 }
 
@@ -128,7 +288,9 @@ impl RcUltimateBondDemand {
                     incomplete.then_some("通し筋に併用するカットオフ筋の照査入力を確認できません"),
                 )
             }
-            Self::ThroughAndCutoff { through, cutoff } => {
+            Self::ThroughAndCutoff {
+                through, cutoff, ..
+            } => {
                 let issue = match (through.bar, cutoff.bar) {
                     (
                         RcUltimateBondBar::Through {
@@ -242,7 +404,7 @@ impl RcUltimateBeamBondDirectionCheck {
         check_input: impl Fn(
             RcUltimateBondInput,
             bool,
-            bool,
+            Option<RcUltimateBondRow>,
         ) -> Result<RcUltimateBondCheck, &'static str>,
     ) -> Self {
         let (inputs, grouping_issue) = bars.inputs();
@@ -269,13 +431,34 @@ impl RcUltimateBeamBondDirectionCheck {
                 .map(|_| "同じ地震荷重方向の通し筋とカットオフ筋で水平荷重の割増が一致しません"),
             _ => None,
         };
-        let is_pair = matches!(bars, RcUltimateBondDemand::ThroughAndCutoff { .. });
-        let inconsistent_pair = is_pair && (grouping_issue.is_some() || factor_issue.is_some());
+        let (row, plane_issue) = match bars {
+            RcUltimateBondDemand::Single(_) => (None, None),
+            RcUltimateBondDemand::ThroughAndCutoff {
+                through,
+                cutoff,
+                row,
+            } => {
+                use RcUltimateBondPlacement::{Other, TopCast};
+                let issue = if through.confinement != cutoff.confinement {
+                    Some("両組で共通の付着割裂面の本数・あき・かぶり・横補強筋を確認できません")
+                } else if matches!(
+                    (through.placement, cutoff.placement),
+                    (TopCast, Other) | (Other, TopCast)
+                ) {
+                    Some("同じ対象列の打込み時の上端筋区分が一致しません")
+                } else {
+                    None
+                };
+                (Some(row), issue)
+            }
+        };
+        let is_pair = row.is_some();
+        let inconsistent_pair = grouping_issue.is_some() || factor_issue.is_some();
         let can_share_tension_side = section.is_some() && !inconsistent_pair && is_pair;
         let mut through_side = None;
         let mut result = Self {
             section,
-            unchecked_reason: grouping_issue.or(factor_issue).or(directional_conflict),
+            unchecked_reason: factor_issue.or(grouping_issue).or(directional_conflict),
             ..Self::default()
         };
         for input in inputs.into_iter().flatten() {
@@ -289,7 +472,7 @@ impl RcUltimateBeamBondDirectionCheck {
                         ..
                     }
                 );
-            let check = match check_input(input, shared_side, is_pair) {
+            let check = match check_input(input, shared_side, row) {
                 Ok(check) => check,
                 Err(reason) => {
                     result.unchecked_reason.get_or_insert(reason);
@@ -337,7 +520,10 @@ impl RcUltimateBeamBondDirectionCheck {
             if inconsistent_pair || directional_conflict.is_some() {
                 continue;
             }
-            match check.stress {
+            match check
+                .stress
+                .and_then(|stress| plane_issue.map_or(Ok(stress), Err))
+            {
                 Ok(stress) => {
                     if result
                         .stress
