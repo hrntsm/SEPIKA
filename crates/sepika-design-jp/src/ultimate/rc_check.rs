@@ -1412,6 +1412,8 @@ fn check_member(
 }
 
 /// RC梁・柱の終局検定。必須需要・材料・配筋・寸法の不足は部材ID付きのエラーを返す。
+/// 確定総応答の直接入力では、同じ正常な解析実行・初期重力・方向・確定評価点の内力であることを呼び出し側で確認する。
+/// 確定総応答には両軸のせん断力が必須。部材変形角を用いない照査では `MemberDemand::rp` に `None` を指定できる。
 /// 上限強度倍率は静的・両端ヒンジ略算で有限の正値、確定総応答で 1.0 を要し、違反時は部材ID付きのエラーを返す。
 /// 鉄筋の材料区分や内法長さ等の適用条件を満たさない部材は、未検定理由を保持する。
 /// 梁の確認済み両端降伏による方向別せん断需要は `UltimateCheck::beam_hinge_shear` に返す。
@@ -1517,12 +1519,11 @@ pub fn collect_rc_ultimate_checks(
             UltimateDemandMode::ConfirmedTotal
                 if demand.shear.is_none()
                     || demand.shear_weak.is_none()
-                    || demand.rp.is_none()
                     || demand.q_long.is_some()
                     || demand.q_long_weak.is_some()
                     || opts.upper_strength_factor != 1.0 =>
             {
-                return Err(diagnose(format!("ultimate_total_unsupported: RC部材 ID {} の確定総応答は追加QLなし・倍率1の完全な応答が必要です", elem.id.0)));
+                return Err(diagnose(format!("ultimate_total_unsupported: RC部材 ID {} の確定総応答は両軸のせん断力が必須で、追加QLなし・倍率1に限ります", elem.id.0)));
             }
             _ => {}
         }

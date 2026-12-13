@@ -14,7 +14,7 @@ use sepika_design_jp::ultimate::{
     RcUltimateBondConfinement, RcUltimateBondDemand, RcUltimateBondElasticStress,
     RcUltimateBondInput, RcUltimateBondMomentDistribution, RcUltimateBondPlacement,
     RcUltimateBondRow, RcUltimateBondTransverseRebar, RcUltimateCutoffBarStress,
-    RcUltimateThroughBarYield, UltimateCheck, UltimateShearOptions,
+    RcUltimateThroughBarYield, UltimateCheck, UltimateDemandMode, UltimateShearOptions,
 };
 
 fn member(is_beam: bool) -> Model {
@@ -89,10 +89,15 @@ fn check(model: &Model, bond: RcUltimateBondInput) -> UltimateCheck {
 
 fn check_bond_demand(model: &Model, bond: RcUltimateBondDemand) -> UltimateCheck {
     let demand = MemberDemand {
+        mode: UltimateDemandMode::ConfirmedTotal,
+        mz: 10e6,
+        shear: Some(1000.0),
+        shear_weak: Some(0.0),
+        rp: None,
         bond: Some(bond),
         min_axial_for_shear_n: Some(0.0),
         rc_column_axial_range_n: Some([0.0; 2]),
-        ..MemberDemand::from_pushover(0.0, 10e6, 0.0, 1000.0, 0.0, 0.0)
+        ..Default::default()
     };
     let [result] = collect_rc_ultimate_checks(
         model,

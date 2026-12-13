@@ -162,4 +162,19 @@ fn pushover_ultimate_adopts_confirmed_capacity_step_and_never_static_fallback() 
     app.core.ultimate_upper_factor = 1.0;
     app.core.scoped.pushover_view_dir = SeismicDir::Y;
     assert!(app.ultimate_demand_by_elem().is_err());
+    app.core.scoped.pushover_view_dir = SeismicDir::X;
+    for (applied, cause) in [
+        (false, "ultimate_gravity_missing"),
+        (true, "ultimate_gravity_stale"),
+    ] {
+        let bundle = app.core.scoped.results.as_mut().unwrap();
+        let po = bundle.pushover_x.as_mut().unwrap();
+        let run = po.wall_run.as_mut().unwrap();
+        run.gravity_applied = applied;
+        if applied {
+            run.gravity_terms[0].1 += 1.0;
+        }
+        let reason = app.ultimate_demand_by_elem().unwrap_err();
+        assert!(reason.contains(cause), "{reason}");
+    }
 }

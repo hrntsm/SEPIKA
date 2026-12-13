@@ -534,6 +534,12 @@ mod tests {
         let (id, d) = &demand[0];
         assert_eq!(*id, ElemId(3));
         assert!((d.n_axial - 2000.0).abs() < 1e-12);
+        assert_eq!(d.rp, Some(0.01));
+        let invalid_rp = PushoverMemberResponse {
+            rp: f64::NAN,
+            ..resp[0]
+        };
+        assert!(member_demand_from_pushover(&[invalid_rp], None).is_none());
         assert_eq!(d.q_long, Some(8_000.0));
         assert_eq!(d.rc_column_axial_range_n, Some([-5_000.0, 3_000.0]));
         let mut invalid_span = resp[0];

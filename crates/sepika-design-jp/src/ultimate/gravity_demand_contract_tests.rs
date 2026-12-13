@@ -85,14 +85,8 @@ fn static_biaxial_shear_keeps_independently_failed_bending_check() {
     assert!(check.biaxial_bending_margin.unwrap() < 1.0);
 }
 
-#[test]
-fn direct_rc_total_uses_total_q_once_and_rejects_nonunit_amplification_and_added_ql() {
-    let model = super::tests::column_and_beam_model();
-    let mut opts = UltimateShearOptions {
-        biaxial_shear: true,
-        ..Default::default()
-    };
-    let mut demand: Vec<_> = model
+fn confirmed_demands(model: &Model) -> Vec<(sepika_core::ids::ElemId, MemberDemand)> {
+    model
         .elements
         .iter()
         .map(|e| {
@@ -104,7 +98,52 @@ fn direct_rc_total_uses_total_q_once_and_rejects_nonunit_amplification_and_added
                 },
             )
         })
-        .collect();
+        .collect()
+}
+
+#[test]
+fn direct_rc_total_preserves_beam_and_column_checks_without_rp() {
+    let model = super::tests::column_and_beam_model();
+    let opts = UltimateShearOptions {
+        biaxial_shear: true,
+        ..Default::default()
+    };
+    let mut demand = confirmed_demands(&model);
+    demand[0].1.rc_column_axial_range_n = Some([150000.0; 2]);
+    let expected = collect_rc_ultimate_checks(&model, &demand, &opts).unwrap();
+    let axial_margins = |column: &UltimateCheck| match &column.axial_check {
+        Some(Ok(check)) => check.margins(),
+        other => panic!("柱の軸終局照査を算定できません: {other:?}"),
+    };
+    for rp in [None, Some(0.01)] {
+        for (_, member) in &mut demand {
+            member.rp = rp;
+        }
+        let actual = collect_rc_ultimate_checks(&model, &demand, &opts).unwrap();
+        assert_eq!(actual.len(), 2);
+        assert_eq!(actual[0].qsu, expected[0].qsu);
+        assert_eq!(actual[0].shear_margin, expected[0].shear_margin);
+        assert_eq!(actual[0].weak_shear_margin, expected[0].weak_shear_margin);
+        assert_eq!(axial_margins(&actual[0]), axial_margins(&expected[0]));
+        assert!(actual[1].qsu.is_nan());
+        for (check, reference) in actual.iter().zip(&expected) {
+            assert_eq!(check.mu, reference.mu);
+            assert_eq!(check.qmu, reference.qmu);
+            assert_eq!(check.ok, reference.ok);
+            assert_eq!(check.unchecked_reason, reference.unchecked_reason);
+            assert_eq!(check.bond_unchecked_reason, reference.bond_unchecked_reason);
+        }
+    }
+}
+
+#[test]
+fn direct_rc_total_uses_total_q_once_and_rejects_nonunit_amplification_and_added_ql() {
+    let model = super::tests::column_and_beam_model();
+    let mut opts = UltimateShearOptions {
+        biaxial_shear: true,
+        ..Default::default()
+    };
+    let mut demand = confirmed_demands(&model);
     let forward = collect_rc_ultimate_checks(&model, &demand, &opts).unwrap();
     let column = &forward[0];
     assert_eq!(column.qmu, 92000.0);
@@ -162,28 +201,42 @@ fn assert_resolved_demand_context(reason: &str, cause: &str, member: u32) {
 fn direct_rc_rejection_identifies_member_frame_purpose_cases_coefficients_and_cause() {
     let model = super::tests::column_and_beam_model();
     let opts = UltimateShearOptions::default();
-    let complete = static_demands(&model);
+    let complete = confirmed_demands(&model);
     let mut missing = complete.clone();
     missing.pop();
     let mut duplicate = complete.clone();
     duplicate.push(complete[0]);
     let mut nonfinite = complete.clone();
     nonfinite[0].1.my = f64::INFINITY;
-    let mut missing_ql = complete.clone();
+    let mut missing_ql = static_demands(&model);
     missing_ql[0].1.q_long = None;
-    let mut incomplete_total = complete;
-    incomplete_total[0].1 = MemberDemand::from_pushover(150000.0, 0.0, 0.0, 92000.0, 0.0, 0.0);
-    incomplete_total[0].1.rp = None;
+    let mut missing_strong = complete.clone();
+    missing_strong[0].1.shear = None;
+    let mut missing_weak = complete.clone();
+    missing_weak[0].1.shear_weak = None;
+    let mut invalid_axial = complete.clone();
+    invalid_axial[0].1.n_axial = f64::NAN;
+    let mut invalid_moment = complete.clone();
+    invalid_moment[0].1.mz = f64::NAN;
     for (demand, cause, member) in [
         (missing, "ultimate_demand_missing", 1),
         (duplicate, "ultimate_demand_duplicate", 0),
         (nonfinite, "ultimate_demand_nonfinite", 0),
         (missing_ql, "ultimate_gravity_missing", 0),
-        (incomplete_total, "ultimate_total_unsupported", 0),
+        (invalid_axial, "ultimate_demand_nonfinite", 0),
+        (invalid_moment, "ultimate_demand_nonfinite", 0),
+        (missing_strong, "ultimate_total_unsupported", 0),
+        (missing_weak, "ultimate_total_unsupported", 0),
     ] {
         let reason = collect_rc_ultimate_checks(&model, &demand, &opts).unwrap_err();
         assert_resolved_demand_context(&reason, cause, member);
         println!("direct RC rejection: {reason}");
+    }
+    let mut total = complete;
+    for rp in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        total[0].1.rp = Some(rp);
+        let reason = collect_rc_ultimate_checks(&model, &total, &opts).unwrap_err();
+        assert_resolved_demand_context(&reason, "ultimate_demand_nonfinite", 0);
     }
 }
 
