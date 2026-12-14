@@ -8,7 +8,7 @@ use sepika_element::frame::beam::MemberForces;
 use sepika_solver::common::member_response::StaticMemberLoads;
 
 use super::beam::{alpha_from_extrema, BeamQd1Geometry};
-use super::beam_flexure::flexure_at;
+use super::beam_flexure::{depth_from_compression_mm, flexure_at};
 use super::beam_short_shear::ShearExtrema;
 use super::beam_slab_qd1::BeamQd1Slab;
 use super::{axis_props_from_shape, rc_member_clear_span, RcAllow};
@@ -276,7 +276,7 @@ pub(super) fn check(
     }
     let (flexure, note) = flexure_at(forces, ctx, shape, allow)?;
     let (depth_mm, stress) = flexure
-        .tension_stress_at(moment_nmm)
+        .signed_stress_at(moment_nmm)
         .ok_or("段別配筋の引張応力度を求められません")?;
     let response = span.map(|span| &span.response);
     let shear_cracking_excluded = response.is_some_and(|value| {
@@ -308,10 +308,10 @@ pub(super) fn check(
             }
         }
         prev_bar = Some(bar);
-        let depth_from_compression_mm = d / 2.0 + if moment_nmm < 0.0 { bar.y } else { -bar.y };
-        let Some(stress_mpa) = stress(depth_from_compression_mm) else {
+        let stress_mpa = stress(depth_from_compression_mm(*d, moment_nmm, bar));
+        if stress_mpa <= 0.0 {
             continue;
-        };
+        }
         let cover = cover_mm(bar, b / 2.0, d / 2.0, diameter_mm / 2.0, slabs);
         let upper = casting_depth_mm(bar, cast_down, [b / 2.0, d / 2.0], slabs) >= 300.0;
         let allowance_mpa = concrete_allowable_bond(fc_mpa, upper, long_term)

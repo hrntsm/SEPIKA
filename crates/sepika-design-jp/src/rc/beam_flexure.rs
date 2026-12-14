@@ -1,4 +1,4 @@
-use sepika_core::section_shape::SectionShape;
+use sepika_core::section_shape::{RebarPoint, SectionShape};
 
 use super::beam_bending_slab::{BeamFlange, SlabBending};
 use super::RcAllow;
@@ -64,10 +64,7 @@ impl BeamFlexure {
         self.solve(tension_area_scale, ft, false)
     }
 
-    pub(super) fn tension_stress_at(
-        &self,
-        moment_nmm: f64,
-    ) -> Option<(f64, impl Fn(f64) -> Option<f64>)> {
+    pub(super) fn signed_stress_at(&self, moment_nmm: f64) -> Option<(f64, impl Fn(f64) -> f64)> {
         let (xn_mm, icr_mm4) = self.neutral_axis(&self.layers)?;
         let tolerance_mm = self.neutral_tolerance_mm();
         let tension_moment = self
@@ -88,9 +85,13 @@ impl BeamFlexure {
         let gradient = self.n_ratio * moment_nmm.abs() / icr_mm4;
         (d_mm.is_finite() && d_mm > 0.0 && gradient.is_finite()).then_some((
             d_mm,
-            move |depth_mm| {
+            move |depth_mm: f64| {
                 let lever_mm = depth_mm - xn_mm;
-                (lever_mm > tolerance_mm).then_some(gradient * lever_mm)
+                if lever_mm.abs() <= tolerance_mm {
+                    0.0
+                } else {
+                    gradient * lever_mm
+                }
             },
         ))
     }
@@ -247,14 +248,33 @@ pub(crate) fn flexure_at(
             None => (None, None),
         }
     };
+    let bars = rebar
+        .bar_positions(*b, *d)
+        .map_err(|_| "梁の段別の主筋配置を求められません")?;
+    let flexure = beam_section(
+        *b,
+        *d,
+        &bars,
+        rebar.main_dia.area_mm2(),
+        tension_is_top,
+        flange,
+        allow,
+    )?;
+    Ok((flexure, note))
+}
+
+fn beam_section(
+    width_mm: f64,
+    depth_mm: f64,
+    bars: &[RebarPoint],
+    area_mm2: f64,
+    tension_is_top: bool,
+    flange: Option<BeamFlange>,
+    allow: &RcAllow,
+) -> Result<BeamFlexure, &'static str> {
     let n_ratio = allow
         .n_ratio
         .ok_or(super::allowable::UNSUPPORTED_YOUNG_RATIO)?;
-    let depth_mm = *d;
-    let area_mm2 = rebar.main_dia.area_mm2();
-    let bars = rebar
-        .bar_positions(*b, depth_mm)
-        .map_err(|_| "梁の段別の主筋配置を求められません")?;
     let mut layers: Vec<SteelLayer> = Vec::new();
     for bar in bars {
         let y_mm = if tension_is_top { -bar.y } else { bar.y };
@@ -275,15 +295,71 @@ pub(crate) fn flexure_at(
     if !layers.iter().any(|layer| layer.on_tension_face) {
         return Err("引張側の主筋がありません");
     }
-    Ok((
-        BeamFlexure {
-            width_mm: *b,
-            depth_mm,
-            flange,
-            layers,
-            fc: allow.fc,
-            n_ratio,
-        },
-        note,
-    ))
+    Ok(BeamFlexure {
+        width_mm,
+        depth_mm,
+        flange,
+        layers,
+        fc: allow.fc,
+        n_ratio,
+    })
+}
+
+/// 梁の断面中心に対する主筋位置 [mm] と鉄筋応力度 [N/mm²]。引張正・圧縮負。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RcBeamBarStress {
+    pub position_mm: RebarPoint,
+    pub stress_mpa: f64,
+}
+
+/// 矩形梁本体の軸力（引張正）[N] と強軸曲げ（下端引張正）[N·mm] による主筋応力度を配筋座標順に返す。
+/// Fc [N/mm²] を用い、弱軸曲げ、断面力の欠落、全断面引張・全断面圧縮はエラーとする。
+pub fn rc_beam_bar_stresses(
+    shape: &SectionShape,
+    fc_mpa: f64,
+    forces: &MemberForcesAt,
+) -> Result<Vec<RcBeamBarStress>, String> {
+    let SectionShape::RcBeamRect { b, d, rebar } = shape else {
+        return Err("矩形RC梁の断面形状を確認できません".into());
+    };
+    let (Some(axial_n), Some(my), Some(mz)) = (forces.n, forces.my, forces.mz) else {
+        return Err("RC梁の軸力または曲げが欠落しています".into());
+    };
+    if my != 0.0 || !axial_n.is_finite() || !mz.is_finite() {
+        return Err("RC梁の軸力と強軸単軸曲げの条件を確認できません".into());
+    }
+    let bars = rebar.bar_positions(*b, *d).map_err(|e| e.to_string())?;
+    if bars.is_empty() {
+        return Err("RC梁の主筋が未入力です".into());
+    }
+    let area = rebar.main_dia.area_mm2();
+    let stresses = if axial_n == 0.0 {
+        let allow = super::rc_allow(fc_mpa, super::ConcreteClass::Normal, None, true);
+        let flexure = beam_section(*b, *d, &bars, area, mz < 0.0, None, &allow)?;
+        let (_, stress) = flexure
+            .signed_stress_at(mz)
+            .ok_or("梁主筋の応力度を確認できません")?;
+        bars.iter()
+            .map(|bar| stress(depth_from_compression_mm(*d, mz, *bar)))
+            .collect()
+    } else {
+        let ratio =
+            super::young_ratio_n(fc_mpa).ok_or(super::allowable::UNSUPPORTED_YOUNG_RATIO)?;
+        super::section_stress::beam_axial_stresses(*b, *d, &bars, area, ratio, axial_n, mz)?
+    };
+    if !stresses.iter().all(|s| s.is_finite()) {
+        return Err("梁主筋の応力度が有限ではありません".into());
+    }
+    Ok(bars
+        .into_iter()
+        .zip(stresses)
+        .map(|(position_mm, stress_mpa)| RcBeamBarStress {
+            position_mm,
+            stress_mpa,
+        })
+        .collect())
+}
+
+pub(super) fn depth_from_compression_mm(depth_mm: f64, mz_nmm: f64, bar: RebarPoint) -> f64 {
+    depth_mm / 2.0 + if mz_nmm < 0.0 { bar.y } else { -bar.y }
 }

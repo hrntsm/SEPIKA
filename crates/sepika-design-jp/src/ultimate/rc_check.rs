@@ -767,8 +767,6 @@ fn check_member(
     } else if let Some(reason) = &round_bond_reason {
         (None, Some(reason.as_str()), None)
     } else if let Some(by_direction) = demand.beam_bond.filter(|_| is_beam) {
-        let scope_issue = supports_slab()
-            .then_some("スラブ付きRC梁は、矩形単独断面として付着照査の条件を確認できません");
         let conflict = if demand.bond.is_some() {
             Some("方向別の非降伏RC梁の付着照査入力に、方向を指定しない付着照査入力が併用されています")
         } else if demand.static_beam_hinge_mechanism.is_some() {
@@ -794,13 +792,6 @@ fn check_member(
                 };
             };
             let section = Some(input.section);
-            if let Some(reason) = scope_issue {
-                return RcUltimateBeamBondDirectionCheck {
-                    section,
-                    unchecked_reason: Some(reason),
-                    ..Default::default()
-                };
-            }
             let conflict = conflict.or(hinge_conflict.then_some(BOND_HINGE_CONFLICT));
             let mut result = RcUltimateBeamBondDirectionCheck::from_bars(
                 input.bars,
@@ -836,13 +827,11 @@ fn check_member(
             && [by_direction.positive, by_direction.negative]
                 .into_iter()
                 .all(|input| input.is_some_and(|input| input.represents_all_bond_checks));
-        bond_cutoff_absent = scope_issue.is_none()
-            && all_directions_represented
+        bond_cutoff_absent = all_directions_represented
             && directions.iter().all(|direction| direction.cutoff_absent);
-        let legacy_length_ng = scope_issue.is_none()
-            && demand
-                .bond
-                .is_some_and(|bond| check_legacy_bond(bond).development_length_ok == Some(false));
+        let legacy_length_ng = demand
+            .bond
+            .is_some_and(|bond| check_legacy_bond(bond).development_length_ok == Some(false));
         let developmental = if legacy_length_ng
             || directions
                 .iter()
@@ -861,11 +850,20 @@ fn check_member(
         } else {
             None
         };
-        let issue = scope_issue
-            .or(conflict)
+        let issue = conflict
             .or(positive.unchecked_reason)
             .or(negative.unchecked_reason);
         (stress, issue, developmental)
+    } else if let Some(RcUltimateBondDemand::BeamGroups(groups)) = demand.bond {
+        if !is_beam || groups.id != elem.id {
+            (None, Some("主筋別の付着照査の対象梁が一致しません"), None)
+        } else {
+            bond_cutoff_absent = groups.cutoff_absent;
+            let conflict = (demand.static_beam_hinge_mechanism.is_some()
+                || demand.beam_hinge_shear.is_some())
+            .then_some("非降伏梁の付着照査と梁端曲げ降伏機構が矛盾します");
+            (groups.stress, conflict.or(groups.issue()), groups.length_ok)
+        }
     } else if let Some(RcUltimateBondDemand::BeamThroughLayers(input)) = demand.bond {
         match input.check(
             model,
@@ -1050,7 +1048,10 @@ fn check_member(
             return if beam_bond.is_some()
                 || matches!(
                     demand.bond,
-                    Some(RcUltimateBondDemand::BeamThroughLayers(_))
+                    Some(
+                        RcUltimateBondDemand::BeamThroughLayers(_)
+                            | RcUltimateBondDemand::BeamGroups(_)
+                    )
                 ) {
                 unchecked_bending(reason)
             } else {

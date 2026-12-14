@@ -16,7 +16,9 @@ mod rc_bond;
 
 mod demand_diagnostic;
 mod options;
+mod rc_beam_bond_groups;
 mod rc_beam_bond_layers;
+mod rc_beam_bond_stresses;
 mod rc_beam_hinge_shear;
 mod rc_check;
 #[allow(dead_code)]
@@ -33,10 +35,12 @@ pub use options::{
 pub use rc_axial::{
     rc_axial_margin, rc_column_axial_ultimate, RcAxialUltimate, RcColumnAxialCheck,
 };
+pub use rc_beam_bond_groups::*;
 pub use rc_beam_bond_layers::{
     RcUltimateBeamBondLayer, RcUltimateBeamBondLayerCheck, RcUltimateBeamThroughBond,
     RcUltimateBeamThroughBondCheck,
 };
+pub use rc_beam_bond_stresses::{rc_beam_bond_stresses, RcBeamBondBarStress, RcBeamBondStation};
 pub use rc_beam_hinge_shear::{
     RcUltimateBeamHingeShear, RcUltimateBeamHingeShearChecks, RcUltimateBeamHingeShearDemand,
     RcUltimateBeamHingeShearDirectionDemand,

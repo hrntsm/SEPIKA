@@ -22,7 +22,7 @@ pub struct RcUltimateBeamBondLayer {
     pub confinement: RcUltimateBondConfinement,
 }
 
-/// 全数通し筋の矩形単独梁。強軸曲げ降伏を確認した最大曲げ断面について指定する。
+/// 全数通し筋の矩形梁。スラブ付きは上下各一段に限る。強軸曲げ降伏を確認した最大曲げ断面について指定する。
 #[derive(Clone, Copy, Debug)]
 pub struct RcUltimateBeamThroughBond {
     /// i端内法面からの距離 [mm]。
@@ -141,8 +141,10 @@ impl RcUltimateBeamThroughBond {
         let SectionShape::RcBeamRect { b, d, rebar } = shape else {
             return Err("通し筋の段別付着照査は矩形RC梁に限ります");
         };
-        if beam_supports_slab(model, elem) || beam_slab_unassigned(model, elem) {
-            return Err("スラブのない矩形単独梁であることを確認できません");
+        if (rebar.top.len() != 1 || rebar.bottom.len() != 1)
+            && (beam_supports_slab(model, elem) || beam_slab_unassigned(model, elem))
+        {
+            return Err("二段配筋ではスラブのない矩形単独梁であることを確認してください");
         }
         if !matches!(
             self.yielding,

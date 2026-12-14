@@ -415,4 +415,26 @@ fn slab_and_inclined_beams_do_not_use_the_standalone_horizontal_section() {
     let result = check(&m, input());
     assert!(result.bond_stress.is_none());
     assert!(result.bond_unchecked_reason.unwrap().contains("スラブ"));
+
+    use sepika_core::model::PlateAssignment;
+    let plain = model(350., &[2]);
+    let single = RcUltimateBeamThroughBond {
+        effective_depth_mm: 290.5,
+        layers: [layer(2, 59.5, 321.9), None],
+        ..input()
+    };
+    let reference = check(&plain, single);
+    assert!(reference.bond_margin.is_finite());
+    m.sections[0] = plain.sections[0].clone();
+    let assigned = m.floor_assignment_regions.regions[0].assignment;
+    for assignment in [assigned, PlateAssignment::Unset, PlateAssignment::NoPlate] {
+        m.floor_assignment_regions.regions[0].assignment = assignment;
+        if assignment.is_unset() {
+            m.slabs.clear();
+        }
+        m.validate().unwrap();
+        let result = check(&m, single);
+        assert_eq!(result.bond_margin, reference.bond_margin);
+        assert_eq!(result.bond_adoption(), reference.bond_adoption());
+    }
 }

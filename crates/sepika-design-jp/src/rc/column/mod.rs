@@ -14,7 +14,7 @@ use crate::{
 use sepika_core::model::Material;
 use sepika_core::section_shape::SectionShape;
 
-mod section_stress;
+use super::section_stress;
 
 const MAX_SHEAR_ALPHA: f64 = 1.5;
 
