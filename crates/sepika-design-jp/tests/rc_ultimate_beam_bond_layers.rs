@@ -7,10 +7,16 @@ use sepika_core::section_shape::{RebarSize, SectionShape, StandardRebar};
 use sepika_design_jp::ultimate::{
     collect_rc_ultimate_checks, MemberDemand, RcBondAdoption, RcUltimateBeamBondLayer,
     RcUltimateBeamBondTensionSide::{Bottom, Top},
-    RcUltimateBeamThroughBond, RcUltimateBondConfinement, RcUltimateBondDemand,
-    RcUltimateBondPlacement, RcUltimateBondTransverseRebar,
+    RcUltimateBeamThroughBond, RcUltimateBondAxis, RcUltimateBondBar, RcUltimateBondConfinement,
+    RcUltimateBondDemand, RcUltimateBondInput, RcUltimateBondPlacement,
+    RcUltimateBondTransverseRebar,
     RcUltimateThroughBarYield::{BothEnds, OneEndWithOtherElastic, Unverified},
     StaticBeamHingeMechanism, UltimateCheck, UltimateShearOptions,
+};
+use sepika_design_jp::ultimate::{
+    collect_rc_ultimate_checks_with_cutoffs, RcBeamCutoffBond, RcBondIntersection,
+    RcSecondLayerBar::{Cutoff, Through, Unconfirmed},
+    RcSecondLayerCutoff,
 };
 
 fn model(depth_mm: f64, counts: &[u32]) -> Model {
@@ -82,6 +88,300 @@ fn check_demand(m: &Model, demand: MemberDemand) -> UltimateCheck {
     )
     .unwrap()
     .remove(0)
+}
+
+#[test]
+fn second_layer_cutoff_uses_the_longer_verified_distance_and_keeps_both_sources() {
+    let (m, mut input) = cutoff_case();
+    let result = cutoff_check(&m, &input);
+    assert_eq!(
+        result.bond_adoption(),
+        RcBondAdoption::Confirmed,
+        "{result:?}"
+    );
+    assert_abs_diff_eq!(result.bond_margin, 1.157842, epsilon = 5e-7);
+    assert!(result.qsu.is_nan() && !result.bond_cutoff_absent);
+    assert!(result.detail.contains("外周側"));
+    input.second_layer.intersection = Some(RcBondIntersection {
+        position_mm: 600.,
+        allowable_kn_m: 60.,
+        moment_kn_m: 60.,
+        reference: "照査表 M-2".into(),
+        same_conditions: true,
+    });
+    let result = cutoff_check(&m, &input);
+    assert!(matches!(result.bond_adoption(), RcBondAdoption::Failed(_)));
+    assert_abs_diff_eq!(result.bond_margin, 0.968368, epsilon = 5e-7);
+    let layers = result.beam_through_bond.unwrap();
+    assert_abs_diff_eq!(
+        layers.layers[0].stress.unwrap().demand_mpa,
+        2.354476,
+        epsilon = 5e-7
+    );
+    let c = layers.cutoff.unwrap();
+    assert_eq!(
+        (
+            c.area_ratio_mm,
+            c.distribution_mm,
+            c.adopted_mm,
+            c.required_mm
+        ),
+        (300., Some(600.), 600., 866.75)
+    );
+    assert_abs_diff_eq!(
+        c.inner_through.unwrap().unwrap().demand_mpa,
+        1.765857,
+        epsilon = 5e-7
+    );
+    assert_abs_diff_eq!(
+        c.cutoffs[0].stress.unwrap().demand_mpa,
+        1.450576,
+        epsilon = 5e-7
+    );
+    input.section.distance_from_i_face_mm = 2400.;
+    input.second_layer.toward_j = Some(false);
+    input
+        .second_layer
+        .intersection
+        .as_mut()
+        .unwrap()
+        .position_mm = 2200.;
+    let result = cutoff_check(&m, &input);
+    let c = result.beam_through_bond.unwrap().cutoff.unwrap();
+    assert_eq!((c.distribution_mm, c.adopted_mm), (Some(200.), 300.));
+}
+
+fn cutoff_case() -> (Model, RcBeamCutoffBond) {
+    let mut m = model(350., &[2, 2]);
+    m.nodes[1].coord[0] = 2600.;
+    let section = RcUltimateBeamThroughBond {
+        clear_span_mm: 2400.,
+        mz_nmm: 80e6,
+        ..input()
+    };
+    (
+        m,
+        RcBeamCutoffBond {
+            section,
+            second_layer: RcSecondLayerCutoff {
+                bars: vec![Cutoff { length_mm: 1200. }, Through],
+                single_stage_confirmed: true,
+                toward_j: Some(true),
+                common_plane_confirmed: true,
+                intersection: None,
+            },
+        },
+    )
+}
+
+fn cutoff_check(m: &Model, input: &RcBeamCutoffBond) -> UltimateCheck {
+    let id = m.elements[0].id;
+    let demand = MemberDemand {
+        min_axial_for_shear_n: Some(0.),
+        ..MemberDemand::from_pushover(0., input.section.mz_nmm, 0., 10000., 0., 0.)
+    };
+    collect_rc_ultimate_checks_with_cutoffs(
+        m,
+        &[(id, demand)],
+        &UltimateShearOptions::default(),
+        &[(id, input.clone())].into(),
+    )
+    .unwrap()
+    .remove(0)
+}
+
+#[test]
+fn second_layer_cutoff_at_the_center_uses_all_tension_bars_and_the_top_moment_sign() {
+    let mut m = model(350., &[2, 3]);
+    m.nodes[1].coord[0] = 2600.;
+    let (_, mut bond) = cutoff_case();
+    bond.section.tension_side = Top;
+    bond.section.mz_nmm = -80e6;
+    bond.section.effective_depth_mm = 262.;
+    bond.section.layers[1] = layer(3, 107., 151.4);
+    bond.second_layer.bars = vec![Through, Cutoff { length_mm: 1200. }, Through];
+    bond.second_layer.intersection = Some(RcBondIntersection {
+        position_mm: 240.,
+        allowable_kn_m: 60.,
+        moment_kn_m: -60.,
+        reference: "上端M-3".into(),
+        same_conditions: true,
+    });
+    let check = cutoff_check(&m, &bond);
+    let c = check
+        .beam_through_bond
+        .as_ref()
+        .unwrap_or_else(|| panic!("{check:?}"))
+        .cutoff
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        (c.area_ratio_mm, c.distribution_mm, c.adopted_mm),
+        (240., Some(240.), 240.)
+    );
+    assert_eq!(c.cutoffs[0].number, 2);
+    assert!(!c.outer_cutoff && !check.detail.contains("外周側"));
+    assert_abs_diff_eq!(
+        c.cutoffs[0].stress.unwrap().demand_mpa,
+        1.44323028,
+        epsilon = 5e-9
+    );
+}
+
+#[test]
+fn second_layer_cutoff_distinguishes_strength_failure_from_extension_failure() {
+    let (m, mut input) = cutoff_case();
+    input.second_layer.bars[1] = Cutoff { length_mm: 1200.01 };
+    input.second_layer.common_plane_confirmed = false;
+    let check = cutoff_check(&m, &input);
+    assert!(matches!(check.bond_adoption(), RcBondAdoption::Failed(_)));
+    assert_eq!(check.bond_development_length_ok, Some(true));
+    assert_abs_diff_eq!(check.bond_margin, 0.884141, epsilon = 5e-7);
+    let c = check.beam_through_bond.unwrap().cutoff.unwrap();
+    assert!(c.inner_through.is_none() && !c.outer_cutoff);
+    assert_eq!((c.cutoffs[0].alpha2, c.cutoffs[1].alpha2), (0.75, 1.));
+    input.section.yielding = OneEndWithOtherElastic;
+    input.second_layer.bars.fill(Cutoff { length_mm: 1466.75 });
+    assert_eq!(
+        cutoff_check(&m, &input).bond_adoption(),
+        RcBondAdoption::Confirmed
+    );
+    input.second_layer.bars[0] = Cutoff { length_mm: 1466.74 };
+    let check = cutoff_check(&m, &input);
+    assert!(check.bond_margin > 1.);
+    assert_eq!(check.bond_development_length_ok, Some(false));
+    assert!(matches!(check.bond_adoption(), RcBondAdoption::Failed(_)));
+    input.section.layers = [None, None];
+    let check = cutoff_check(&m, &input);
+    assert!(
+        check.bond_stress.is_none() && matches!(check.bond_adoption(), RcBondAdoption::Failed(_))
+    );
+}
+
+#[test]
+fn second_layer_cutoff_does_not_credit_an_unverified_common_plane_or_discard_short_bars() {
+    let (m, mut input) = cutoff_case();
+    input.section.yielding = OneEndWithOtherElastic;
+    input.second_layer.common_plane_confirmed = false;
+    let result = cutoff_check(&m, &input);
+    assert!(matches!(result.bond_adoption(), RcBondAdoption::Pending(_)));
+    let layers = result.beam_through_bond.unwrap();
+    assert!(layers.layers[0].stress.is_ok());
+    let c = layers.cutoff.unwrap();
+    assert!(c.inner_through.unwrap().is_err() && c.cutoffs[0].stress.is_err());
+    input.second_layer.bars[0] = Cutoff { length_mm: 866.74 };
+    let result = cutoff_check(&m, &input);
+    assert!(matches!(result.bond_adoption(), RcBondAdoption::Failed(_)));
+    assert_eq!(result.bond_development_length_ok, Some(false));
+    input.second_layer.bars[0] = Cutoff { length_mm: 1200. };
+    input.second_layer.common_plane_confirmed = true;
+    input.section.represents_all_bond_checks = false;
+    assert!(matches!(
+        cutoff_check(&m, &input).bond_adoption(),
+        RcBondAdoption::Pending(_)
+    ));
+}
+
+#[test]
+fn second_layer_cutoff_rejects_mismatched_lengths_or_evidence() {
+    let (m, input) = cutoff_case();
+    let invalid = |layout: &RcSecondLayerCutoff| {
+        assert!(input
+            .section
+            .check_member_with_layout(&m, m.elements[0].id, Some(layout))
+            .is_err())
+    };
+    let mut layout = input.second_layer.clone();
+    layout.single_stage_confirmed = false;
+    invalid(&layout);
+    layout.single_stage_confirmed = true;
+    layout.toward_j = Some(false);
+    invalid(&layout);
+    layout.toward_j = Some(true);
+    for bar in [
+        Unconfirmed,
+        Through,
+        Cutoff { length_mm: 2400.01 },
+        Cutoff {
+            length_mm: f64::NAN,
+        },
+    ] {
+        layout.bars[0] = bar;
+        invalid(&layout);
+    }
+    layout.bars.pop();
+    layout.bars[0] = Cutoff { length_mm: 1200. };
+    invalid(&layout);
+    layout.bars.push(Through);
+    for (same_conditions, reference, moment_kn_m, position_mm) in [
+        (false, "M", 60., 600.),
+        (true, " ", 60., 600.),
+        (true, "M", 59., 600.),
+        (true, "M", -60., 600.),
+        (true, "M", 60., 2401.),
+    ] {
+        layout.intersection = Some(RcBondIntersection {
+            same_conditions,
+            reference: reference.into(),
+            moment_kn_m,
+            position_mm,
+            allowable_kn_m: 60.,
+        });
+        invalid(&layout);
+    }
+}
+
+#[test]
+fn a_single_row_cannot_certify_a_beam_with_second_layer_cutoffs() {
+    use sepika_core::rc_rebar_geom::RectEdge;
+    use sepika_design_jp::ultimate::{RcUltimateBondRow, RcUltimateCutoffBarStress};
+
+    let m = model(350., &[2, 2]);
+    let through = RcUltimateBondInput {
+        bar: RcUltimateBondBar::Through {
+            clear_span_mm: 1800.,
+            cutoff_unnecessary_distance_mm: Some(225.),
+            yielding: BothEnds,
+        },
+        axis: RcUltimateBondAxis::Strong,
+        bar_designation_mm: 19.,
+        effective_depth_mm: 266.75,
+        design_yield_stress_mpa: Some(380.),
+        placement: RcUltimateBondPlacement::Other,
+        confinement: Some(input().layers[1].unwrap().confinement),
+    };
+    let cutoff = RcUltimateBondInput {
+        bar: RcUltimateBondBar::Cutoff {
+            clear_span_mm: 1800.,
+            development_length_mm: 900.,
+            unnecessary_distance_mm: 225.,
+            stress: RcUltimateCutoffBarStress::FlexuralYield,
+        },
+        ..through
+    };
+    for demand in [
+        RcUltimateBondDemand::Single(cutoff),
+        RcUltimateBondDemand::ThroughAndCutoff {
+            through,
+            cutoff,
+            row: RcUltimateBondRow::from_detail(RectEdge::Bottom, 0., true, &[1], &[2], true),
+        },
+    ] {
+        let result = check_demand(
+            &m,
+            MemberDemand {
+                bond: Some(demand),
+                min_axial_for_shear_n: Some(0.),
+                ..MemberDemand::from_pushover(0., 49.5e6, 0., 10000., 0., 0.)
+            },
+        );
+        assert!(
+            matches!(result.bond_adoption(), RcBondAdoption::Pending(_)),
+            "{result:?}"
+        );
+        assert!(result.bond_stress.is_none() && !result.bond_cutoff_absent);
+        assert!(result.bond_unchecked_reason.unwrap().contains("一段配筋"));
+    }
 }
 
 #[test]
@@ -379,7 +679,7 @@ fn hinge_evidence_must_agree_with_the_specified_end_and_tension_side() {
 }
 
 #[test]
-fn slab_and_inclined_beams_do_not_use_the_standalone_horizontal_section() {
+fn slab_assignment_does_not_change_layered_bond_but_inclination_still_blocks_it() {
     use sepika_core::ids::{MaterialId, NodeId, SectionId};
     use sepika_core::model::{FrameSectionUse, SlabPlate};
 
@@ -412,29 +712,83 @@ fn slab_and_inclined_beams_do_not_use_the_standalone_horizontal_section() {
         },
     );
     m.validate().unwrap();
-    let result = check(&m, input());
-    assert!(result.bond_stress.is_none());
-    assert!(result.bond_unchecked_reason.unwrap().contains("スラブ"));
-
     use sepika_core::model::PlateAssignment;
-    let plain = model(350., &[2]);
+    let two = m.sections[0].clone();
+    let bare = model(350., &[2, 2]);
+    let plain = model(350., &[4]);
     let single = RcUltimateBeamThroughBond {
         effective_depth_mm: 290.5,
-        layers: [layer(2, 59.5, 321.9), None],
+        layers: [layer(4, 59.5, 94.56666666666666), None],
         ..input()
     };
-    let reference = check(&plain, single);
-    assert!(reference.bond_margin.is_finite());
-    m.sections[0] = plain.sections[0].clone();
     let assigned = m.floor_assignment_regions.regions[0].assignment;
     for assignment in [assigned, PlateAssignment::Unset, PlateAssignment::NoPlate] {
+        m.sections[0] = two.clone();
         m.floor_assignment_regions.regions[0].assignment = assignment;
         if assignment.is_unset() {
             m.slabs.clear();
         }
         m.validate().unwrap();
-        let result = check(&m, single);
-        assert_eq!(result.bond_margin, reference.bond_margin);
-        assert_eq!(result.bond_adoption(), reference.bond_adoption());
+        let through = check(&m, input());
+        assert_abs_diff_eq!(through.bond_margin, 0.968368, epsilon = 5e-7);
+        assert!(matches!(through.bond_adoption(), RcBondAdoption::Failed(_)));
+        let (_, mut cutoff) = cutoff_case();
+        cutoff.section = RcUltimateBeamThroughBond {
+            yielding: OneEndWithOtherElastic,
+            ..input()
+        };
+        for (second, length, length_ok, confirmed) in [
+            (Through, 1400., true, true),
+            (Cutoff { length_mm: 1400. }, 1400., true, false),
+            (Cutoff { length_mm: 1400. }, 1166.74, false, false),
+        ] {
+            cutoff.second_layer.bars = vec![Cutoff { length_mm: length }, second];
+            let expected = cutoff_check(&bare, &cutoff);
+            let actual = cutoff_check(&m, &cutoff);
+            assert_eq!(actual.bond_adoption(), expected.bond_adoption());
+            assert_eq!(
+                actual.bond_adoption() == RcBondAdoption::Confirmed,
+                confirmed
+            );
+            if length_ok && !confirmed {
+                assert_abs_diff_eq!(actual.bond_margin, 0.9998684, epsilon = 5e-8);
+            }
+            assert_eq!(actual.bond_margin, expected.bond_margin);
+            assert_eq!(actual.bond_development_length_ok, Some(length_ok));
+            assert_eq!(
+                actual.beam_through_bond.unwrap().detail(),
+                expected.beam_through_bond.unwrap().detail()
+            );
+        }
+        m.sections[0] = plain.sections[0].clone();
+        m.validate().unwrap();
+        for (yielding, margin) in [(BothEnds, 1.187419), (OneEndWithOtherElastic, 2.374838)] {
+            let bar = RcUltimateBondInput {
+                bar: RcUltimateBondBar::Through {
+                    clear_span_mm: 1800.,
+                    cutoff_unnecessary_distance_mm: None,
+                    yielding,
+                },
+                axis: RcUltimateBondAxis::Strong,
+                bar_designation_mm: 19.,
+                effective_depth_mm: 290.5,
+                design_yield_stress_mpa: Some(380.),
+                placement: RcUltimateBondPlacement::Other,
+                confinement: Some(single.layers[0].unwrap().confinement),
+            };
+            let direct = check_demand(
+                &m,
+                MemberDemand {
+                    bond: Some(RcUltimateBondDemand::Single(bar)),
+                    min_axial_for_shear_n: Some(0.),
+                    ..MemberDemand::from_pushover(0., 49.5e6, 0., 10000., 0., 0.)
+                },
+            );
+            let layered = check(&m, RcUltimateBeamThroughBond { yielding, ..single });
+            for result in [direct, layered] {
+                assert_abs_diff_eq!(result.bond_margin, margin, epsilon = 5e-7);
+                assert_eq!(result.bond_adoption(), RcBondAdoption::Confirmed);
+            }
+        }
     }
 }

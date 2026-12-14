@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "../../tests/support/holding_clear_span.rs"]
+pub(super) mod holding_clear_span;
+
 pub(super) fn explicit_story_inputs(fls: &[f64]) -> Vec<sepika_core::model::Story> {
     fls.iter()
         .enumerate()

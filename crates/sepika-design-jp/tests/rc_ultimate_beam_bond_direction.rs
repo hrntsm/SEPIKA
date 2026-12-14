@@ -645,8 +645,13 @@ fn cutoff_length_pass_requires_the_design_tension_side_but_not_a_calculated_stre
 
 #[test]
 fn paired_direction_requires_the_declared_row_and_checks_factors_before_lengths() {
+    for model in [model(), with_slab(model())] {
+        check_paired_direction(&model);
+    }
+}
+
+fn check_paired_direction(model: &Model) {
     use RcUltimateBeamBondTensionSide::Top;
-    let model = model();
     let both = demand();
     let through = input(
         RcUltimateBondBar::Through {
@@ -676,7 +681,7 @@ fn paired_direction_requires_the_declared_row_and_checks_factors_before_lengths(
             Top,
         );
         directional(
-            &model,
+            model,
             RcUltimateBeamBondDemand {
                 positive: Some(RcUltimateBeamBondDirectionDemand {
                     bars: RcUltimateBondDemand::ThroughAndCutoff {
@@ -1727,52 +1732,9 @@ fn reaching_yield_before_amplification_contradicts_non_yielding_without_hiding_l
     }
 }
 
-#[test]
-fn directional_bond_retains_stress_and_short_cutoff_with_a_slab() {
-    use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
+fn with_slab(mut slab: Model) -> Model {
+    use sepika_core::ids::{MaterialId, NodeId, SectionId};
     use sepika_core::model::SlabPlate;
-    use RcUltimateBeamBondTensionSide::{Bottom, Top};
-
-    let plain = model();
-    let mut beam = demand();
-    let cutoff = |length_mm, stress, side| {
-        RcUltimateBondDemand::Single(input(
-            RcUltimateBondBar::Cutoff {
-                development_length_mm: length_mm,
-                clear_span_mm: 3000.0,
-                unnecessary_distance_mm: 200.0,
-                stress,
-            },
-            side,
-        ))
-    };
-    let mut positive = beam.positive.unwrap();
-    positive.bars = cutoff(
-        1700.0,
-        RcUltimateCutoffBarStress::WithoutFlexuralYield(RcUltimateBondElasticStress {
-            lateral_factor: 4.0,
-            ..top_stress()
-        }),
-        Top,
-    );
-    beam.positive = Some(positive);
-
-    let accepted = directional(&plain, beam);
-    let at_plain_i = accepted.beam_bond.unwrap().positive;
-    let stress = at_plain_i.stress.unwrap();
-    assert!((stress.demand_mpa - 1.2805959560127704).abs() < 1e-12);
-    assert!(stress.demand_mpa < stress.capacity_mpa && at_plain_i.unchecked_reason.is_none());
-    assert_eq!(at_plain_i.development_length_ok, Some(true));
-
-    let mut negative = beam.negative.unwrap();
-    negative.bars = cutoff(310.0, RcUltimateCutoffBarStress::Unverified, Bottom);
-    beam.negative = Some(negative);
-    assert_eq!(
-        directional(&plain, beam).bond_development_length_ok,
-        Some(false)
-    );
-
-    let mut slab = plain.clone();
     let mut section =
         SectionShape::RcSlab { thickness: 150.0 }.to_section(SectionId(1), "S15".into());
     section.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
@@ -1794,33 +1756,53 @@ fn directional_bond_retains_stress_and_short_cutoff_with_a_slab() {
             ..Default::default()
         },
     );
+    slab.validate().unwrap();
+    slab
+}
+
+#[test]
+fn directional_bond_retains_stress_and_short_cutoff_with_a_slab() {
+    use RcUltimateBeamBondTensionSide::{Bottom, Top};
+
+    let plain = model();
+    let mut beam = demand();
+    let cutoff = |length_mm, stress, side| {
+        RcUltimateBondDemand::Single(input(
+            RcUltimateBondBar::Cutoff {
+                development_length_mm: length_mm,
+                clear_span_mm: 3000.0,
+                unnecessary_distance_mm: 200.0,
+                stress,
+            },
+            side,
+        ))
+    };
+    let mut positive = beam.positive.unwrap();
+    let elastic = RcUltimateCutoffBarStress::WithoutFlexuralYield(RcUltimateBondElasticStress {
+        lateral_factor: 4.0,
+        ..top_stress()
+    });
+    positive.bars = cutoff(1700.0, elastic, Top);
+    beam.positive = Some(positive);
+
+    let accepted = directional(&plain, beam);
+    let at_plain_i = accepted.beam_bond.unwrap().positive;
+    let stress = at_plain_i.stress.unwrap();
+    assert!((stress.demand_mpa - 1.2805959560127704).abs() < 1e-12);
+    assert!(stress.demand_mpa < stress.capacity_mpa && at_plain_i.unchecked_reason.is_none());
+    assert_eq!(at_plain_i.development_length_ok, Some(true));
+
+    let mut negative = beam.negative.unwrap();
+    negative.bars = cutoff(310.0, RcUltimateCutoffBarStress::Unverified, Bottom);
+    beam.negative = Some(negative);
+    assert_eq!(
+        directional(&plain, beam).bond_development_length_ok,
+        Some(false)
+    );
 
     {
-        let model = slab;
-        model.validate().unwrap();
-        let checks = |demand| {
-            let demands = model
-                .elements
-                .iter()
-                .map(|elem| {
-                    (
-                        elem.id,
-                        if elem.id == ElemId(0) {
-                            demand
-                        } else {
-                            total()
-                        },
-                    )
-                })
-                .collect::<Vec<_>>();
-            collect_rc_ultimate_checks(&model, &demands, &UltimateShearOptions::default())
-                .unwrap()
-                .remove(0)
-        };
-        let result = checks(MemberDemand {
-            beam_bond: Some(beam),
-            ..total()
-        });
+        let model = with_slab(plain.clone());
+        let result = directional(&model, beam);
         let directions = result.beam_bond.unwrap();
         assert_eq!(
             directions.positive.stress.unwrap().demand_mpa,
@@ -1840,21 +1822,35 @@ fn directional_bond_retains_stress_and_short_cutoff_with_a_slab() {
             directional(&plain, beam).bond_adoption()
         );
         assert!(!result.ok);
-        let legacy = checks(MemberDemand {
-            bond: Some(RcUltimateBondDemand::Single(input(
-                RcUltimateBondBar::Cutoff {
-                    development_length_mm: 1700.0,
-                    clear_span_mm: 3000.0,
-                    unnecessary_distance_mm: 200.0,
-                    stress: RcUltimateCutoffBarStress::FlexuralYield,
-                },
-                Top,
-            ))),
-            ..total()
-        });
+        let legacy = check(
+            &model,
+            MemberDemand {
+                bond: Some(RcUltimateBondDemand::Single(input(
+                    RcUltimateBondBar::Cutoff {
+                        development_length_mm: 1700.0,
+                        clear_span_mm: 3000.0,
+                        unnecessary_distance_mm: 200.0,
+                        stress: RcUltimateCutoffBarStress::FlexuralYield,
+                    },
+                    Top,
+                ))),
+                ..total()
+            },
+        );
         assert!(legacy.beam_bond.is_none() && legacy.bond_stress.is_some());
         assert_eq!(legacy.bond_development_length_ok, Some(true));
         assert!(legacy.qsu.is_nan() && result.qsu.is_nan());
+        for (length_mm, ok) in [(490.50, true), (490.49, false)] {
+            let mut boundary = demand();
+            boundary.positive.as_mut().unwrap().bars = cutoff(length_mm, elastic, Top);
+            for check in [directional(&plain, boundary), directional(&model, boundary)] {
+                let pos = check.beam_bond.as_ref().unwrap().positive;
+                assert_eq!(pos.development_length_ok, Some(ok));
+                let stress = pos.stress.unwrap();
+                assert!(stress.demand_mpa > stress.capacity_mpa);
+                assert!(matches!(check.bond_adoption(), RcBondAdoption::Failed(_)));
+            }
+        }
     }
 }
 

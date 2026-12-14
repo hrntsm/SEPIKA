@@ -1458,8 +1458,7 @@ fn rank_new_rc_beam_side(
 }
 
 #[cfg(test)]
-#[path = "../../../../tests/support/holding_clear_span.rs"]
-mod holding_clear_span;
+use crate::app::tests::holding_clear_span;
 #[cfg(test)]
 mod tests {
     use super::*;

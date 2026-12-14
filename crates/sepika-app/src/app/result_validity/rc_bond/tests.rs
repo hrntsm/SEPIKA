@@ -368,6 +368,7 @@ fn beam_app() -> App {
 fn through() -> beam::BeamInput {
     beam::BeamInput {
         through: true,
+        cutoff: None,
         both_ends: Some(true),
         top: Some(false),
         distance_mm: 0.,
@@ -382,6 +383,294 @@ fn through() -> beam::BeamInput {
             count: 2,
             ..Default::default()
         }; 2],
+    }
+}
+
+#[test]
+fn second_layer_cutoff_preserves_evidence_and_failure_across_reopening() {
+    use sepika_design_jp::ultimate::{
+        RcBondIntersection,
+        RcSecondLayerBar::{Cutoff, Through},
+        RcSecondLayerCutoff,
+    };
+    let mut app = beam_app();
+    for node in &mut app.core.model.nodes {
+        if node.coord[0] == 2400. {
+            node.coord[0] = 3000.;
+        }
+    }
+    for i in 0..app.core.model.load_cases.len() {
+        app.run_linear_static(sepika_core::ids::LoadCaseId(i as u32));
+        assert_eq!(app.core.scoped.last_error, None);
+    }
+    let mut input = beam::BeamInput {
+        through: false,
+        mz_kn_m: 80.,
+        cutoff: Some(RcSecondLayerCutoff {
+            bars: vec![Cutoff { length_mm: 1200. }, Through],
+            single_stage_confirmed: true,
+            toward_j: Some(true),
+            common_plane_confirmed: false,
+            intersection: None,
+        }),
+        ..through()
+    };
+    app.save_beam_bond(BEAM, X, Positive, input.clone())
+        .unwrap();
+    let mut app = reopen(app);
+    assert!(matches!(
+        app.rc_bond_adoptions(X, Positive).for_member(BEAM),
+        Pending(_)
+    ));
+    input.cutoff.as_mut().unwrap().common_plane_confirmed = true;
+    #[cfg(feature = "gui")]
+    {
+        let labels = edit_bond_tab(
+            &mut app,
+            &[
+                ("RC梁・柱の付着照査と設計採用", None),
+                ("部材 ID 0 S0", None),
+                ("部材 ID 2 S1", None),
+                ("曲げ降伏梁の段別付着照査", None),
+                ("二段目の通し筋・打切り筋に共通の最不利面を確認", None),
+                ("段別照査を記録", None),
+            ],
+        );
+        assert!(
+            labels.iter().any(|s| s.contains("記録済みの段別照査")),
+            "{labels:?}"
+        );
+        assert_eq!(
+            app.rc_bond_adoptions(X, Positive).beam_input(BEAM),
+            Some(&input)
+        );
+    }
+    #[cfg(not(feature = "gui"))]
+    app.save_beam_bond(BEAM, X, Positive, input.clone())
+        .unwrap();
+    let mut app = reopen(app);
+    assert_eq!(
+        app.rc_bond_adoptions(X, Positive).for_member(BEAM),
+        Confirmed
+    );
+    let checks = app.compute_ultimate_checks().unwrap();
+    let beam = checks.iter().find(|c| c.elem == BEAM).unwrap();
+    assert_eq!(beam.bond_adoption(), Confirmed);
+    assert!(!beam.bond_cutoff_absent && beam.bond_development_length_ok == Some(true));
+    input.cutoff.as_mut().unwrap().intersection = Some(RcBondIntersection {
+        position_mm: 600.,
+        allowable_kn_m: 60.,
+        moment_kn_m: 60.,
+        reference: "検証用曲げ分布M-09".into(),
+        same_conditions: true,
+    });
+    app.save_beam_bond(BEAM, X, Positive, input.clone())
+        .unwrap();
+    let mut app = reopen(reopen(app));
+    assert_eq!(
+        app.rc_bond_adoptions(X, Positive).beam_input(BEAM),
+        Some(&input)
+    );
+    let checks = app.compute_ultimate_checks().unwrap();
+    let beam = checks.iter().find(|c| c.elem == BEAM).unwrap();
+    assert!((beam.bond_margin - 0.968368).abs() < 5e-7);
+    assert!(matches!(beam.bond_adoption(), Failed(_)));
+    let csv = crate::summary::build_report_csv(&app);
+    for key in [
+        "検証用曲げ分布M-09",
+        "許容曲げ 60",
+        "打切り筋1番",
+        "面積比式 300",
+        "曲げ分布 600",
+        "必要延長 866.75",
+        "外周側",
+        "設計上FD",
+        "Qu採用保留",
+    ] {
+        assert!(csv.contains(key), "{key}");
+    }
+    assert!(matches!(
+        app.rc_bond_adoptions(X, Negative).for_member(BEAM),
+        Pending(_)
+    ));
+    assert!(app.save_beam_bond(BEAM, X, Positive, through()).is_err());
+    app.core.ultimate_include_bond = false;
+    let mut app = reopen(app);
+    assert!(matches!(
+        app.rc_bond_adoptions(X, Positive).for_member(BEAM),
+        Failed(_)
+    ));
+    app.core.model.materials[0].fc = Some(27.);
+    assert!(matches!(
+        app.rc_bond_adoptions(X, Positive).for_member(BEAM),
+        Pending(_)
+    ));
+}
+
+#[test]
+fn second_layer_cutoff_controls_design_rank_and_qu_in_both_rank_modes() {
+    use crate::app::tests::holding_clear_span;
+    use sepika_design_jp::ultimate::{RcSecondLayerBar::Cutoff, RcSecondLayerCutoff};
+    let mut model = crate::app::rc_wall_side_column_tests::fixture::expanded_model();
+    model.sections[1] = beam_app().core.model.sections[1].clone();
+    let mut app = holding_clear_span::rc_rank_portal(model, false, 3000.);
+    app.core.ultimate_include_bond = true;
+    app.confirm_test_rc_bonds();
+    let mut input = beam::BeamInput {
+        through: false,
+        cutoff: Some(RcSecondLayerCutoff {
+            bars: vec![Cutoff { length_mm: 1700. }; 2],
+            single_stage_confirmed: true,
+            toward_j: Some(true),
+            ..Default::default()
+        }),
+        ..through()
+    };
+    input.layers[1].plane = beam::Plane::Unconfirmed;
+    app.save_beam_bond(BEAM, X, Positive, input.clone())
+        .unwrap();
+    let reason = app.compute_holding_capacity().err().unwrap();
+    assert!(
+        reason.contains("付着未確認") && reason.contains("Quの採用保留"),
+        "{reason}"
+    );
+    input.layers[1] = through().layers[1];
+    app.save_beam_bond(BEAM, X, Positive, input.clone())
+        .unwrap();
+    assert_eq!(
+        app.rc_bond_adoptions(X, Positive).for_member(BEAM),
+        Confirmed
+    );
+    input.cutoff.as_mut().unwrap().bars[0] = Cutoff { length_mm: 1000. };
+    app.save_beam_bond(BEAM, X, Positive, input).unwrap();
+    let mut app = reopen(app);
+    for auto in [true, false] {
+        app.core.design_rank_auto = auto;
+        let reason = app.compute_holding_capacity().err().unwrap();
+        assert!(
+            reason.contains("RC部材 ID 2")
+                && reason.contains("設計上FD")
+                && reason.contains("延長不足")
+                && reason.contains("Quの採用保留"),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
+fn second_layer_cutoff_records_shortage_even_without_stress_results() {
+    use sepika_design_jp::ultimate::{RcSecondLayerBar::Cutoff, RcSecondLayerCutoff};
+    let mut app = beam_app();
+    let input = beam::BeamInput {
+        through: false,
+        both_ends: Some(false),
+        layers: Default::default(),
+        cutoff: Some(RcSecondLayerCutoff {
+            bars: vec![Cutoff { length_mm: 1166.75 }, Cutoff { length_mm: 1166.74 }],
+            single_stage_confirmed: true,
+            toward_j: Some(true),
+            ..Default::default()
+        }),
+        ..through()
+    };
+    app.save_beam_bond(BEAM, X, Negative, input).unwrap();
+    let app = reopen(app);
+    let checks = app.rc_bond_adoptions(X, Negative);
+    assert!(matches!(checks.for_member(BEAM),Failed(reason) if reason.contains("延長不足")));
+    assert!(checks.record(BEAM, evidence(Finding::Passed)).is_none());
+    assert!(checks.description(BEAM).contains("打切り筋2番"));
+}
+
+#[test]
+fn rc_frame_faces_reach_ultimate_checks_for_both_force_regimes() {
+    use sepika_core::model::ForceRegime;
+    use sepika_design_jp::rc::rc_member_clear_span;
+
+    for regime in [ForceRegime::Fiber, ForceRegime::ConcentratedSpring] {
+        let mut app = beam_app();
+        for elem in &mut app.core.model.elements {
+            elem.force_regime = regime;
+            elem.rigid_zone = Default::default();
+        }
+        let model = &app.core.model;
+        assert!(rc_member_clear_span(model.element(BEAM).unwrap(), model).is_err());
+        app.run_preparation();
+        assert_eq!(app.core.scoped.last_error, None);
+        let model = &app.core.model;
+        for (id, face, rigid, span) in [(BEAM, 300., 212.5, 1800.), (ElemId(0), 175., 25., 2650.)] {
+            let elem = model.element(id).unwrap();
+            let zone = elem.rigid_zone;
+            assert_eq!(elem.force_regime, regime);
+            assert_eq!(
+                (zone.face_i, zone.face_j),
+                (Some(face), Some(face)),
+                "{zone:?}"
+            );
+            assert_eq!((zone.length_i, zone.length_j), (rigid, rigid));
+            assert_eq!(rc_member_clear_span(elem, model).unwrap(), span);
+        }
+        for i in 0..app.core.model.load_cases.len() {
+            app.run_linear_static(sepika_core::ids::LoadCaseId(i as u32));
+            assert_eq!(app.core.scoped.last_error, None);
+        }
+        app.save_beam_bond(BEAM, X, Positive, through()).unwrap();
+        let checks = app.compute_ultimate_checks().unwrap();
+        let beam = checks.iter().find(|r| r.elem == BEAM).unwrap();
+        assert!((beam.bond_margin - 0.968368).abs() < 5e-7, "{beam:?}");
+        let column = checks.iter().find(|r| r.elem == ElemId(0)).unwrap();
+        assert!((column.qmu - 259277.667).abs() < 0.001, "{column:?}");
+        assert!(column.qsu.is_nan() && beam.qsu.is_nan());
+        if regime == ForceRegime::ConcentratedSpring {
+            for id in [BEAM, ElemId(3)] {
+                app.core.model.set_member_rc_beam_reference(id,
+                    Some(sepika_core::model::RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce));
+            }
+        }
+        app.core.analysis_cfg.push_apply_long_term = true;
+        app.core.analysis_cfg.push_use_max_disp = false;
+        app.run_seismic(X);
+        app.run_pushover();
+        if regime == ForceRegime::ConcentratedSpring {
+            assert!(app
+                .core
+                .scoped
+                .last_error
+                .as_deref()
+                .unwrap()
+                .contains("中間部材荷重"));
+            app.core.analysis_cfg.push_apply_long_term = false;
+            app.run_pushover();
+        }
+        assert_eq!(app.core.scoped.last_error, None);
+        let point = app
+            .displayed_pushover()
+            .unwrap()
+            .capacity_curve
+            .last()
+            .unwrap();
+        assert!(point.step > 0 && point.base_shear > 0.);
+        if regime == ForceRegime::Fiber {
+            let reason = app
+                .displayed_pushover()
+                .unwrap()
+                .evaluation_point(
+                    EvaluationPurpose::HoldingCapacity,
+                    X,
+                    point.step,
+                    "フェース距離の照合".into(),
+                )
+                .unwrap_err();
+            assert!(
+                reason.contains("部材ID 2") && reason.contains("RC梁に軸力"),
+                "{reason}"
+            );
+        } else {
+            app.core.ultimate_use_pushover = true;
+            assert!(app
+                .compute_ultimate_checks()
+                .unwrap_err()
+                .contains("ultimate_gravity_missing"));
+        }
     }
 }
 
@@ -506,17 +795,7 @@ fn editing_yield_in_the_beam_panel_shows_and_records_inner_failure() {
         app.rc_bond_adoptions(X, Positive).for_member(BEAM),
         Confirmed
     );
-    let labels = edit_bond_tab(
-        &mut app,
-        &[
-            ("RC梁・柱の付着照査と設計採用", None),
-            ("部材 ID 0 S0", None),
-            ("部材 ID 2 S1", None),
-            ("梁の通し筋の段別付着照査", None),
-            ("両端降伏", None),
-            ("段別照査を記録", None),
-        ],
-    );
+    let labels = record_both_ends_yielding(&mut app);
     for expected in [
         "記録済みの段別照査",
         "1段目（その他の鉄筋） OK",
@@ -704,4 +983,172 @@ fn one_layer_through_bond_uses_the_beam_section_with_slab_or_unset_plate() {
             reference
         );
     }
+}
+
+#[cfg(feature = "gui")]
+fn record_both_ends_yielding(app: &mut App) -> Vec<String> {
+    edit_bond_tab(
+        app,
+        &[
+            ("RC梁・柱の付着照査と設計採用", None),
+            ("部材 ID 0 S0", None),
+            ("部材 ID 2 S1", None),
+            ("曲げ降伏梁の段別付着照査", None),
+            ("両端降伏", None),
+            ("段別照査を記録", None),
+        ],
+    )
+}
+
+fn slab_frame(two_layers: bool) -> App {
+    use sepika_core::ids::{MaterialId, NodeId, SectionId};
+    use sepika_core::model::{FrameSectionUse, SlabPlate};
+    use sepika_design_jp::secondary::holding_capacity::FrameType;
+
+    let mut app = beam_app();
+    let m = &mut app.core.model;
+    let Some(SectionShape::RcBeamRect { rebar, .. }) = &mut m.sections[1].shape else {
+        unreachable!()
+    };
+    if !two_layers {
+        rebar.top = vec![2];
+        rebar.bottom = vec![2];
+    }
+    crate::app::rc_wall_side_column_tests::add_parallel_columns(m);
+    for nodes in [[3, 7], [7, 6], [6, 2]] {
+        let mut beam = m.elements[BEAM.index()].clone();
+        beam.id = ElemId(m.elements.len() as u32);
+        beam.nodes = nodes.map(NodeId).into_iter().collect();
+        m.elements.push(beam);
+    }
+    let id = SectionId(m.sections.len() as u32);
+    let mut slab = SectionShape::RcSlab { thickness: 150. }.to_section(id, "S15".into());
+    slab.frame_use = Some(FrameSectionUse::Slab);
+    slab.material = Some(MaterialId(0));
+    m.sections.push(slab);
+    m.add_enclosed_slab_from_nodes(
+        &[NodeId(2), NodeId(3), NodeId(7), NodeId(6)],
+        SlabPlate {
+            section: Some(id),
+            ..Default::default()
+        },
+    );
+    m.slabs[0].reference_story = Some(m.stories[1].id);
+    m.slabs[0].vertical_eccentricity_mm = Some(175.);
+    app.core.design_frame = FrameType::RcFrame;
+    app.core.analysis_cfg.push_apply_long_term = true;
+    app.core.analysis_cfg.push_use_max_disp = false;
+    app.run_preparation();
+    assert_eq!(app.core.scoped.last_error, None);
+    app.run_seismic(X);
+    assert_eq!(app.core.scoped.last_error, None);
+    app.run_seismic(Y);
+    assert_eq!(app.core.scoped.last_error, None);
+    app.core.scoped.pushover_view_dir = X;
+    app.run_pushover();
+    assert_eq!(app.core.scoped.last_error, None);
+    app
+}
+
+#[test]
+fn slab_frame_preserves_second_layer_cutoff_adoption_without_slab_reinforcement() {
+    use sepika_design_jp::ultimate::{
+        RcSecondLayerBar::{Cutoff, Through},
+        RcSecondLayerCutoff,
+    };
+    let mut app = slab_frame(true);
+    let mut input = beam::BeamInput {
+        through: false,
+        both_ends: Some(false),
+        cutoff: Some(RcSecondLayerCutoff {
+            bars: vec![Cutoff { length_mm: 1400. }, Through],
+            single_stage_confirmed: true,
+            toward_j: Some(true),
+            common_plane_confirmed: true,
+            intersection: None,
+        }),
+        ..through()
+    };
+    let bare = beam_app();
+    let reference = input.check(&bare.core.model, BEAM).unwrap().detail();
+    app.save_beam_bond(BEAM, X, Positive, input.clone())
+        .unwrap();
+    input.cutoff.as_mut().unwrap().bars[1] = Cutoff { length_mm: 1166.74 };
+    app.save_beam_bond(BEAM, X, Negative, input).unwrap();
+    let app = reopen(app);
+    let positive = app.rc_bond_adoptions(X, Positive);
+    assert_eq!(positive.for_member(BEAM), Confirmed);
+    assert_eq!(
+        positive.beam_check(BEAM).unwrap().unwrap().detail(),
+        reference
+    );
+    let negative = app.rc_bond_adoptions(X, Negative);
+    assert!(matches!(negative.for_member(BEAM),Failed(reason) if reason.contains("延長不足")));
+    let report = crate::summary::build_report_csv(&app);
+    assert!(report.contains("負加力　付着不適合・設計上FD") && report.contains("Qu採用保留"));
+}
+
+#[test]
+fn slab_frame_preserves_directional_bond_rank_and_capacity_holds_after_reopening() {
+    use sepika_design_jp::ultimate::{RcBeamBondLayout, RcUltimateBondMomentDistribution};
+    let mut app = slab_frame(false);
+    let input = elastic::ElasticInput {
+        nonyielding: true,
+        basis: "試験用一段通し筋・代表性未確認".into(),
+        representative: false,
+        yield_mpa: 380.,
+        factor: 1.5,
+        distribution: Some(RcUltimateBondMomentDistribution::NearAntisymmetric),
+        layouts: std::array::from_fn(|_| [RcBeamBondLayout::Through, RcBeamBondLayout::Through]),
+        layers: [through().layers; 3],
+    };
+    for sign in [Positive, Negative] {
+        let record = app
+            .preview_elastic_bond(BEAM, X, sign, input.clone())
+            .unwrap();
+        assert!(matches!(record.summary.bond_adoption(), Pending(_)));
+        app.save_elastic_bond(BEAM, X, sign, record).unwrap();
+    }
+    let verify = |app: &mut App, expected: &str| {
+        let report = crate::summary::build_report_csv(app);
+        assert!(
+            report.contains(&format!("部材 ID 2 S1 X軸 正加力　{expected}")),
+            "{expected}"
+        );
+        assert!(app
+            .rc_bond_adoptions(X, Negative)
+            .elastic_record(BEAM)
+            .is_some());
+        assert!(report.contains("部材 ID 2 S1 X軸 負加力　付着未確認・部材種別とQu採用保留"));
+        let po = app.displayed_pushover().unwrap();
+        let step = po.capacity_curve.last().unwrap().step;
+        assert!(step > 0);
+        for purpose in [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity] {
+            let reason = po
+                .evaluation_point(purpose, X, step, "確定ステップ".into())
+                .unwrap_err();
+            assert!(reason.contains("スラブ付きRC梁の非線形せん断"), "{reason}");
+        }
+        assert!(app.compute_holding_capacity().is_err());
+    };
+    let round_trip = |mut app: App, expected: &str| {
+        verify(&mut app, expected);
+        let mut loaded = reopen(app);
+        verify(&mut loaded, expected);
+        loaded
+    };
+    let mut app = round_trip(app, "付着未確認・部材種別とQu採用保留");
+    let mut bars = through();
+    bars.fy_mpa = 500.;
+    bars.both_ends = Some(false);
+    app.save_beam_bond(BEAM, X, Positive, bars.clone()).unwrap();
+    let mut app = round_trip(app, "付着による制約なし");
+    #[cfg(feature = "gui")]
+    record_both_ends_yielding(&mut app);
+    #[cfg(not(feature = "gui"))]
+    {
+        bars.both_ends = Some(true);
+        app.save_beam_bond(BEAM, X, Positive, bars).unwrap();
+    }
+    round_trip(app, "付着不適合・設計上FD、破壊時点未確認のためQu採用保留");
 }

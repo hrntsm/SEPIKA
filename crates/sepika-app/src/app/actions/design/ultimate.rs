@@ -10,15 +10,14 @@ impl App {
         self.apply_rigid_zones_for_analysis()?;
 
         let mut demand = self.ultimate_demand_by_elem()?;
-        if self.core.ultimate_include_bond && !self.core.scoped.rc_bond_records.is_empty() {
+        let mut cutoffs = std::collections::HashMap::new();
+        if !self.core.scoped.rc_bond_records.is_empty() {
             let bonds = self.rc_bond_adoptions(
                 self.core.scoped.pushover_view_dir,
                 self.core.analysis_cfg.push_sign,
             );
             for (id, member) in &mut demand {
-                if let Some(input) = bonds.beam_demand(*id) {
-                    member.bond = Some(input);
-                }
+                bonds.apply_beam_demand(*id, member, &mut cutoffs);
             }
         }
 
@@ -28,10 +27,11 @@ impl App {
             biaxial_shear: self.core.ultimate_biaxial_shear,
             biaxial_bending: self.core.ultimate_biaxial_bending,
         };
-        let checks = sepika_design_jp::ultimate::collect_rc_ultimate_checks(
+        let checks = sepika_design_jp::ultimate::collect_rc_ultimate_checks_with_cutoffs(
             &self.core.model,
             &demand,
             &opts,
+            &cutoffs,
         )?;
 
         let has_rc_rect = self.core.model.elements.iter().any(|e| {

@@ -67,7 +67,7 @@ pub struct UltimateCheck {
     pub bond_unchecked_reason: Option<String>,
     /// 方向別入力に対する非降伏RC梁の照査。付着無効または方向別入力なしでは None。
     pub beam_bond: Option<RcUltimateBeamBondChecks>,
-    /// 全数通し筋の曲げ降伏梁の段別付着照査。共通条件を満たさない場合は None。
+    /// 曲げ降伏梁の段別付着照査。二段目に打切りがある場合は鉄筋別の内訳を含む。
     pub beam_through_bond: Option<super::RcUltimateBeamThroughBondCheck>,
     /// 両端曲げ降伏の方向別せん断需要。入力なしは None。従来の需要・耐力・適否には反映しない。
     pub beam_hinge_shear: Option<RcUltimateBeamHingeShearChecks>,
@@ -430,11 +430,11 @@ fn beam_mu_applicability_reason(
 /// せん断補強筋の不備はせん断を未算定とし、確認済みの独立した照査結果を保持する。
 fn check_member(
     elem: &ElementData,
-    sec: &Section,
-    mat: &Material,
+    (sec, mat): (&Section, &Material),
     model: &Model,
     connection_counts: &HashMap<NodeId, usize>,
     demand: MemberDemand,
+    cutoff: Option<&super::RcBeamCutoffBond>,
     opts: &UltimateShearOptions,
 ) -> Result<Option<UltimateCheck>, String> {
     let Some(shape) = sec.shape.as_ref() else {
@@ -762,6 +762,11 @@ fn check_member(
     let mut beam_through_bond = None;
     let mut legacy_length_reason = None;
     let mut bond_cutoff_absent = false;
+    let layered = match (cutoff, demand.bond) {
+        (Some(input), _) => Some((input.section, Some(&input.second_layer))),
+        (None, Some(RcUltimateBondDemand::BeamThroughLayers(input))) => Some((input, None)),
+        _ => None,
+    };
     let (bond_stress, bond_issue, bond_development_length_ok) = if !opts.include_bond {
         (None, None, None)
     } else if let Some(reason) = &round_bond_reason {
@@ -864,22 +869,22 @@ fn check_member(
             .then_some("非降伏梁の付着照査と梁端曲げ降伏機構が矛盾します");
             (groups.stress, conflict.or(groups.issue()), groups.length_ok)
         }
-    } else if let Some(RcUltimateBondDemand::BeamThroughLayers(input)) = demand.bond {
+    } else if let Some((input, layout)) = layered {
         match input.check(
             model,
             elem,
-            shape,
-            mat,
             l_clear.as_ref().ok().copied(),
             demand.static_beam_hinge_mechanism,
+            layout,
         ) {
             Err(reason) => (None, Some(reason), None),
             Ok(check) => {
                 let stress = check.controlling_layer().map(|(_, s)| s);
                 let issue = check.unchecked_reason;
-                bond_cutoff_absent = true;
+                bond_cutoff_absent = check.cutoff.is_none();
+                let length = check.cutoff.as_ref().map(|c| c.length_ok());
                 beam_through_bond = Some(check);
-                (stress, issue, None)
+                (stress, issue, length)
             }
         }
     } else if let Some(bond) = demand.bond {
@@ -1046,6 +1051,7 @@ fn check_member(
         Err(span_reason) => {
             let reason = span_reason;
             return if beam_bond.is_some()
+                || cutoff.is_some()
                 || matches!(
                     demand.bond,
                     Some(
@@ -1137,7 +1143,8 @@ fn check_member(
         .unwrap_or_default();
     let strong_action = mz != 0.0 || qz != 0.0;
     let weak_action = my != 0.0 || qy != 0.0;
-    let has_cutoff = demand.bond.is_some_and(RcUltimateBondDemand::has_cutoff)
+    let has_cutoff = cutoff.is_some()
+        || demand.bond.is_some_and(RcUltimateBondDemand::has_cutoff)
         || (is_beam
             && demand.beam_bond.is_some_and(|bond| {
                 [bond.positive, bond.negative]
@@ -1498,6 +1505,31 @@ pub fn collect_rc_ultimate_checks(
     demand_by_elem: &[(ElemId, MemberDemand)],
     opts: &UltimateShearOptions,
 ) -> Result<Vec<UltimateCheck>, String> {
+    collect_rc_ultimate_checks_with_cutoffs(model, demand_by_elem, opts, &HashMap::new())
+}
+
+/// 二段目に打切りがある曲げ降伏梁を含む終局検定。対象梁は他の付着入力と併用できない。
+/// 需要と算定条件は [`collect_rc_ultimate_checks`] と同じ。配筋詳細は部材ごとに指定する。
+pub fn collect_rc_ultimate_checks_with_cutoffs(
+    model: &Model,
+    demand_by_elem: &[(ElemId, MemberDemand)],
+    opts: &UltimateShearOptions,
+    cutoffs: &HashMap<ElemId, super::RcBeamCutoffBond>,
+) -> Result<Vec<UltimateCheck>, String> {
+    for &id in cutoffs.keys() {
+        if !matches!(
+            model
+                .element(id)
+                .and_then(|e| model.element_section(e))
+                .and_then(|s| s.shape.as_ref()),
+            Some(SectionShape::RcBeamRect { .. })
+        ) {
+            return Err(format!(
+                "部材 ID {} の二段目打切りは矩形RC梁に限ります",
+                id.0
+            ));
+        }
+    }
     let connection_counts = node_connection_counts(model);
     let hinge_adjacency = OnceCell::new();
     let gravity_resolution = OnceCell::new();
@@ -1602,9 +1634,22 @@ pub fn collect_rc_ultimate_checks(
             }
             _ => {}
         }
-        if let Some(mut check) =
-            check_member(elem, sec, mat, model, &connection_counts, demand, opts)?
-        {
+        let cutoff = cutoffs.get(&elem.id);
+        if cutoff.is_some() && (demand.bond.is_some() || demand.beam_bond.is_some()) {
+            return Err(diagnose(format!(
+                "部材 ID {} の二段目打切りと他の付着入力が重複しています",
+                elem.id.0
+            )));
+        }
+        if let Some(mut check) = check_member(
+            elem,
+            (sec, mat),
+            model,
+            &connection_counts,
+            demand,
+            cutoff,
+            opts,
+        )? {
             if let Some(shape) = sec.shape.as_ref().filter(|_| {
                 check.kind == MemberKind::Column
                     && demand.mode == UltimateDemandMode::ConfirmedTotal

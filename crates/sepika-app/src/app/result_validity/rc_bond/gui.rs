@@ -6,7 +6,7 @@ use sepika_design_jp::ultimate::{RcUltimateBeamThroughBondCheck, RcUltimateBondP
 impl App {
     pub(crate) fn rc_bond_inputs(&mut self, ui: &mut egui::Ui) {
         ui.collapsing("RC梁・柱の付着照査と設計採用", |ui| {
-            ui.label("矩形RC梁の全数通し筋は「梁の通し筋の段別付着照査」で計算できます。別途照査・省略の記録は採用保留にだけ反映し、計算値や他の検定結果を変更しません。");
+            ui.label("曲げ降伏する矩形RC梁は全数通し筋と二段目の打切りを段別に照査できます。別途照査・省略の記録は採用保留にだけ反映し、計算値や他の検定結果を変更しません。");
             let Some((first, _)) = self.bond_members().next() else {
                 ui.label("対象となるRC梁・柱がありません");
                 return;
@@ -50,7 +50,7 @@ impl App {
             if matches!(model.element(id).and_then(|e| model.element_section(e)).and_then(|s| s.shape.as_ref()), Some(SectionShape::RcBeamRect { .. })) {
                 let beam_key = draft.with("beam");
                 let mut save = None;
-                egui::CollapsingHeader::new("梁の通し筋の段別付着照査")
+                egui::CollapsingHeader::new("曲げ降伏梁の段別付着照査")
                     .id_salt(key.with("beam"))
                     .show(ui, |ui| {
                         egui::ScrollArea::vertical().id_salt("beam_bond").max_height((ui.available_height()*0.7).clamp(280.,720.)).show(ui, |ui| {
@@ -140,7 +140,7 @@ impl RcBondAdoptions<'_> {
         }
         let model = &self.app.core.model;
         ui.label(format!(
-            "部材 ID {}　{:?}軸 {}　水平な矩形梁・強軸曲げ（スラブ付きは上下各一段、梁本体のみ）",
+            "部材 ID {}　{:?}軸 {}　水平な矩形梁・強軸曲げ（スラブの効果を含めず梁本体で照査）",
             id.0,
             self.dir,
             self.sign.label()
@@ -152,7 +152,21 @@ impl RcBondAdoptions<'_> {
         }
         ui.push_id(key, |ui| {
             ui.add_enabled_ui(!locked && enabled, |ui| {
-                ui.checkbox(&mut input.through, "上下の全主筋が内法全長で通し筋と確認");
+                let previous = (input.both_ends,input.distance_mm,input.mz_kn_m,input.fy_mpa);
+                ui.horizontal_wrapped(|ui| {
+                    if ui.radio(input.through,"上下の全主筋が内法全長で通し筋と確認").clicked() && !input.through {
+                        input.through = true;
+                        input.cutoff = None;
+                        input.layers[1] = Default::default();
+                        input.representative = false;
+                    }
+                    if ui.radio(input.cutoff.is_some(),"二段目にカットオフ筋あり").clicked() && input.cutoff.is_none() {
+                        input.through=false;
+                        input.cutoff=Some(Default::default());
+                        input.layers[1] = Default::default();
+                        input.representative=false;
+                    }
+                });
                 ui.horizontal_wrapped(|ui| {
                     ui.label("曲げ降伏");
                     ui.radio_value(&mut input.both_ends, Some(true), "両端降伏");
@@ -165,6 +179,7 @@ impl RcBondAdoptions<'_> {
                     ui.radio_value(&mut input.top, Some(false), "下端引張（正曲げ）");
                     if previous != input.top {
                         input.layers = Default::default();
+                        if let Some(layout) = &mut input.cutoff { *layout = Default::default(); }
                         input.representative = false;
                         input.mz_kn_m = 0.;
                     }
@@ -179,12 +194,28 @@ impl RcBondAdoptions<'_> {
                         Err(reason) => { ui.label(reason); }
                         Ok(section) => {
                             ui.label(format!("内法 {:.3} mm　有効せい {:.3} mm　主筋 D{}", section.span_mm, section.depth_mm, section.diameter_mm));
+                            if let Some(layout) = &mut input.cutoff {
+                                if let [_,(count,_)] = section.rows.as_slice() {
+                                    let changed = previous != (input.both_ends,input.distance_mm,input.mz_kn_m,input.fy_mpa);
+                                    if edit_cutoff(ui, layout, *count as usize, changed) {
+                                        input.representative = false;
+                                    }
+                                } else {
+                                    ui.label("引張側に二段配筋を指定してください。");
+                                }
+                            }
                             for (i, &(count, center)) in section.rows.iter().enumerate() {
                                 ui.push_id(i, |ui| {
                                     ui.separator();
                                     let name = if i == 0 {"外側"} else {"内側"};
                                     ui.strong(format!("{}段目（{name}）　{count}本　引張縁から中心まで {center:.3} mm",i+1));
+                                    let old = input.layers[i];
                                     edit_plane(ui, &mut input.layers[i]);
+                                    if i == 1 && old != input.layers[i] {
+                                        if let Some(layout) = &mut input.cutoff {
+                                            layout.common_plane_confirmed = false;
+                                        }
+                                    }
                                 });
                             }
                         }
@@ -208,7 +239,8 @@ impl RcBondAdoptions<'_> {
             }
             Ok(check) => {
                 show_layers(ui, &check);
-                check.controlling_layer().is_some() && !input.basis.trim().is_empty()
+                (check.controlling_layer().is_some() || check.cutoff.is_some())
+                    && !input.basis.trim().is_empty()
             }
         };
         if locked || !enabled {
@@ -249,6 +281,103 @@ fn number(ui: &mut egui::Ui, label: &str, value: &mut f64, unit: &str) {
             .max_decimals(6)
             .suffix(unit),
     );
+}
+
+fn edit_cutoff(
+    ui: &mut egui::Ui,
+    layout: &mut sepika_design_jp::ultimate::RcSecondLayerCutoff,
+    count: usize,
+    mut changed: bool,
+) -> bool {
+    use sepika_design_jp::ultimate::RcSecondLayerBar::{Cutoff, Through, Unconfirmed};
+    ui.strong("二段目の配筋詳細（左から順に指定）");
+    ui.label("実長は検定断面から鉄筋端（標準フックは折曲げ開始点）までです。");
+    let previous = layout.toward_j;
+    ui.horizontal_wrapped(|ui| {
+        ui.label("打切り方向");
+        ui.radio_value(&mut layout.toward_j, Some(false), "i端側");
+        ui.radio_value(&mut layout.toward_j, Some(true), "j端側");
+    });
+    changed |= previous != layout.toward_j;
+    layout.bars.resize(count, Unconfirmed);
+    for (i, bar) in layout.bars.iter_mut().enumerate() {
+        let previous = *bar;
+        ui.push_id(i, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("{}番", i + 1));
+                ui.radio_value(bar, Unconfirmed, "未確認");
+                ui.radio_value(bar, Through, "通し筋");
+                if ui.radio(matches!(bar, Cutoff { .. }), "打切り筋").clicked()
+                    && !matches!(bar, Cutoff { .. })
+                {
+                    *bar = Cutoff { length_mm: 0. };
+                }
+                if let Cutoff { length_mm } = bar {
+                    number(ui, "実長", length_mm, " mm");
+                }
+            })
+        });
+        changed |= previous != *bar;
+    }
+    if changed {
+        layout.single_stage_confirmed = false;
+        layout.common_plane_confirmed = false;
+        if let Some(p) = &mut layout.intersection {
+            p.same_conditions = false;
+        }
+    }
+    ui.checkbox(
+        &mut layout.single_stage_confirmed,
+        "一段目は全数通し、二段目の打切りは1段階と確認",
+    );
+    if layout.bars.contains(&Through) {
+        ui.checkbox(
+            &mut layout.common_plane_confirmed,
+            "二段目の通し筋・打切り筋に共通の最不利面を確認",
+        );
+    }
+    let mut use_distribution = layout.intersection.is_some();
+    if ui
+        .checkbox(
+            &mut use_distribution,
+            "面積比式に加えて曲げ分布からも ℓ′ を確認",
+        )
+        .changed()
+    {
+        layout.intersection = use_distribution.then(Default::default);
+        changed = true;
+    }
+    if let Some(point) = &mut layout.intersection {
+        let old = point.clone();
+        ui.horizontal_wrapped(|ui| {
+            number(
+                ui,
+                "通し筋だけの許容曲げ（絶対値）",
+                &mut point.allowable_kn_m,
+                " kN·m",
+            );
+            number(
+                ui,
+                "交点のi端内法面からの位置",
+                &mut point.position_mm,
+                " mm",
+            );
+            number(ui, "交点の符号付き曲げ", &mut point.moment_kn_m, " kN·m");
+        });
+        ui.add(
+            egui::TextEdit::singleline(&mut point.reference)
+                .hint_text("曲げ分布の参照資料・該当箇所"),
+        );
+        if old != *point {
+            point.same_conditions = false;
+            changed = true;
+        }
+        ui.checkbox(
+            &mut point.same_conditions,
+            "同じ検定断面・主筋・降伏条件の交点と確認",
+        );
+    }
+    changed
 }
 
 fn edit_plane(ui: &mut egui::Ui, layer: &mut Layer) {
@@ -313,6 +442,9 @@ fn show_layers(ui: &mut egui::Ui, check: &RcUltimateBeamThroughBondCheck) {
                 ui.colored_label(SECONDARY_AMBER, format!("{title} 未算定　{reason}"));
             }
         }
+    }
+    if let Some(cutoff) = &check.cutoff {
+        ui.label(cutoff.detail());
     }
     if let Some((n, _)) = check.controlling_layer() {
         ui.label(format!("算定済みの最小余裕度は{n}段目"));

@@ -323,6 +323,7 @@ impl RcBondAdoptions<'_> {
                 .check(&self.app.core.model, id)
                 .map_or_else(str::to_owned, |check| check.detail());
             text.push_str(&format!("。梁の段別付着（{}）　{result}", input.basis));
+            text.push_str(&input.cutoff_basis());
         }
         if let Some(record) = self.elastic_record(id) {
             text.push_str(&format!(
