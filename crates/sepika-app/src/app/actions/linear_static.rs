@@ -948,7 +948,10 @@ impl App {
             .map(|case| case.id)
     }
 
-    fn check_seismic_period_for_synced_case(&self, id: LoadCaseId) -> Result<(), String> {
+    pub(crate) fn check_seismic_period_for_synced_case(
+        &self,
+        id: LoadCaseId,
+    ) -> Result<(), String> {
         if self.core.analysis_cfg.ai_mode == AiMode::SemiPrecise
             && self
                 .core

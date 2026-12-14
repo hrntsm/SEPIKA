@@ -41,7 +41,7 @@ pub(super) struct BeamInput {
 pub(super) struct BeamRecord {
     input: BeamInput,
     digest: String,
-    failed: bool,
+    pub(super) failed: bool,
 }
 
 #[derive(Serialize)]
@@ -89,6 +89,27 @@ impl BeamSection {
     }
 }
 
+impl Layer {
+    pub(super) fn confinement(self) -> Option<RcUltimateBondConfinement> {
+        if self.clear_mm <= 0. || self.cover_mm <= 0. {
+            return None;
+        }
+        Some(RcUltimateBondConfinement {
+            clear_spacing_mm: self.clear_mm,
+            minimum_cover_mm: self.cover_mm,
+            splitting_plane_bar_count: self.count,
+            transverse_rebar: match self.plane {
+                Plane::Unconfirmed => return None,
+                Plane::Unreinforced => None,
+                Plane::Reinforced => Some(RcUltimateBondTransverseRebar {
+                    area_mm2: self.area_mm2,
+                    spacing_mm: self.spacing_mm,
+                }),
+            },
+        })
+    }
+}
+
 impl BeamInput {
     fn demand(&self, model: &Model, id: ElemId) -> Result<RcUltimateBeamThroughBond, &'static str> {
         if !self.through {
@@ -98,28 +119,13 @@ impl BeamInput {
         let section = BeamSection::read(model, id, top)?;
         let mut layers = [None; 2];
         for (i, &(bar_count, center_from_edge_mm)) in section.rows.iter().enumerate() {
-            let layer = self.layers[i];
-            if layer.clear_mm <= 0. || layer.cover_mm <= 0. {
-                continue;
-            }
-            let transverse_rebar = match layer.plane {
-                Plane::Unconfirmed => continue,
-                Plane::Unreinforced => None,
-                Plane::Reinforced => Some(RcUltimateBondTransverseRebar {
-                    area_mm2: layer.area_mm2,
-                    spacing_mm: layer.spacing_mm,
-                }),
-            };
-            layers[i] = Some(RcUltimateBeamBondLayer {
-                bar_count,
-                center_from_edge_mm,
-                confinement: RcUltimateBondConfinement {
-                    clear_spacing_mm: layer.clear_mm,
-                    minimum_cover_mm: layer.cover_mm,
-                    splitting_plane_bar_count: layer.count,
-                    transverse_rebar,
-                },
-            });
+            layers[i] = self.layers[i]
+                .confinement()
+                .map(|confinement| RcUltimateBeamBondLayer {
+                    bar_count,
+                    center_from_edge_mm,
+                    confinement,
+                });
         }
         Ok(RcUltimateBeamThroughBond {
             distance_from_i_face_mm: self.distance_mm,
@@ -175,6 +181,9 @@ impl RcBondAdoptions<'_> {
     }
 
     pub(crate) fn beam_demand(&self, id: ElemId) -> Option<RcUltimateBondDemand> {
+        if let Some(record) = self.elastic_record(id) {
+            return Some(RcUltimateBondDemand::BeamGroups(record.summary));
+        }
         let demand = self.beam_input(id)?.demand(&self.app.core.model, id).ok()?;
         Some(RcUltimateBondDemand::BeamThroughLayers(demand))
     }
@@ -211,6 +220,9 @@ impl App {
         let entries =
             &mut self.core.scoped.rc_bond_records.entry(id).or_default()[brittle_index(dir, sign)];
         entries.beams.retain(|r| r.failed);
+        entries
+            .elastic
+            .retain(|r| matches!(r.summary.bond_adoption(), RcBondAdoption::Failed(_)));
         entries.beams.push(record);
         entries
             .external

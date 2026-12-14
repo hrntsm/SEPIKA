@@ -33,6 +33,15 @@ impl App {
             if !self.bond_members().any(|(member, _)| member == id) {
                 return;
             }
+            if let [Ok(top),Ok(bottom)] = [true,false].map(|top| BeamSection::read(&self.core.model,id,top)) {
+                if let ([(nt,_)],[(nb,_)])=(top.rows.as_slice(),bottom.rows.as_slice()) {
+                    ui.collapsing("非降伏梁の主筋別付着照査",|ui| {
+                        egui::ScrollArea::vertical().id_salt("elastic_bond").max_height((ui.available_height()*0.7).clamp(280.,720.)).show(ui,|ui|{
+                            self.elastic_editor(ui,id,dir,sign,[*nt,*nb]);
+                        });
+                    });
+                }
+            }
             let checks = self.rc_bond_adoptions(dir, sign);
             ui.label(checks.description(id));
             let locked = matches!(checks.for_member(id), RcBondAdoption::Failed(_)) || !self.study_is_main();
@@ -131,7 +140,7 @@ impl RcBondAdoptions<'_> {
         }
         let model = &self.app.core.model;
         ui.label(format!(
-            "部材 ID {}　{:?}軸 {}　スラブのない水平な矩形梁・強軸曲げ",
+            "部材 ID {}　{:?}軸 {}　水平な矩形梁・強軸曲げ（スラブ付きは上下各一段、梁本体のみ）",
             id.0,
             self.dir,
             self.sign.label()
@@ -321,5 +330,193 @@ fn show_layers(ui: &mut egui::Ui, check: &RcUltimateBeamThroughBondCheck) {
                 "付着不適合・設計上FD、Qu採用保留。記録後は同じ条件で上書きできません。",
             );
         }
+    }
+}
+
+use super::elastic::{ElasticInput, ElasticRecord};
+use sepika_design_jp::ultimate::{RcBeamBondLayout, RcUltimateBondMomentDistribution};
+
+impl App {
+    fn elastic_editor(
+        &mut self,
+        ui: &mut egui::Ui,
+        id: ElemId,
+        dir: SeismicDir,
+        sign: PushoverSign,
+        counts: [u32; 2],
+    ) {
+        let checks = self.rc_bond_adoptions(dir, sign);
+        if !self.study_is_main() || !self.core.ultimate_include_bond {
+            ui.label("本案で大地震時の付着照査を有効にしてください。");
+            return;
+        }
+        if matches!(checks.for_member(id), RcBondAdoption::Failed(_)) {
+            ui.label("この方向の付着不適合は上書きできません。");
+            return;
+        }
+        let key = ui.id().with(checks.digest(id, &"elastic"));
+        let mut input = ui
+            .data(|d| d.get_temp::<ElasticInput>(key))
+            .or_else(|| checks.elastic_record(id).map(|r| r.input.clone()))
+            .unwrap_or_else(|| ElasticInput {
+                factor: 1.5,
+                ..Default::default()
+            });
+        ui.label(format!(
+            "部材 ID {}　{dir:?}軸 {}　保存長期と選択軸の地震荷重を別々に線形解析します。",
+            id.0,
+            sign.label()
+        ));
+        ui.label("一段配筋の梁本体で軸力と強軸曲げを考慮します。スラブの寄与、指定3点以外の最大曲げ、除荷時のひび割れ状態によっては付着応力度を過小評価します。");
+        ui.checkbox(&mut input.nonyielding, "この加力方向で曲げ非降伏を確認済み");
+        ui.horizontal_wrapped(|ui| {
+            number(ui, "設計用降伏応力度", &mut input.yield_mpa, " N/mm²");
+            number(ui, "水平割増 n（1.5以上）", &mut input.factor, "");
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label("地震時曲げ分布");
+            ui.radio_value(
+                &mut input.distribution,
+                Some(RcUltimateBondMomentDistribution::NearAntisymmetric),
+                "逆対称に近い",
+            );
+            ui.radio_value(
+                &mut input.distribution,
+                Some(RcUltimateBondMomentDistribution::NearPinnedEnd),
+                "一端ピンに近い",
+            );
+        });
+        ui.label("引張となる列ごとに配筋と一段全体の最不利な割裂面を確認してください。主筋番号は断面の左から順に1始まりです。");
+        for (k, label) in ["i端フェース", "材中央", "j端フェース"].iter().enumerate() {
+            for (side, count) in counts.into_iter().enumerate() {
+                let layout = &mut input.layouts[k][side];
+                let layer = &mut input.layers[k][side];
+                ui.push_id((id.0, k, side), |ui| {
+                    ui.strong(format!(
+                        "{label}　{}端筋 {count}本",
+                        if side == 0 { "上" } else { "下" }
+                    ));
+                    ui.horizontal_wrapped(|ui| {
+                        ui.radio_value(layout, RcBeamBondLayout::Unconfirmed, "未確認");
+                        ui.radio_value(layout, RcBeamBondLayout::Through, "全数通し筋");
+                        if ui
+                            .radio(
+                                matches!(layout, RcBeamBondLayout::Mixed { .. }),
+                                "カットオフ筋併用",
+                            )
+                            .clicked()
+                            && !matches!(layout, RcBeamBondLayout::Mixed { .. })
+                        {
+                            *layout = RcBeamBondLayout::Mixed {
+                                cutoff: vec![],
+                                toward_j: k != 2,
+                                unnecessary_mm: 0.,
+                                development_mm: 0.,
+                                common_plane: false,
+                                lengths_confirmed: false,
+                            };
+                        }
+                    });
+                    if let RcBeamBondLayout::Mixed {
+                        cutoff,
+                        toward_j,
+                        unnecessary_mm,
+                        development_mm,
+                        common_plane,
+                        lengths_confirmed,
+                    } = layout
+                    {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("カットオフ筋を選択（残りは通し筋）");
+                            for n in 1..=count {
+                                let mut selected = cutoff.contains(&n);
+                                if ui.checkbox(&mut selected, n.to_string()).changed() {
+                                    if selected {
+                                        cutoff.push(n);
+                                        cutoff.sort_unstable();
+                                    } else {
+                                        cutoff.retain(|&m| m != n);
+                                    }
+                                }
+                            }
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("検定断面から");
+                            ui.radio_value(toward_j, false, "i端へ");
+                            ui.radio_value(toward_j, true, "j端へ");
+                            number(ui, "不要断面まで l′", unnecessary_mm, " mm");
+                            number(ui, "打切りまでの実長", development_mm, " mm");
+                        });
+                        ui.checkbox(lengths_confirmed, "主筋番号・計測方向・両距離を確認済み");
+                        ui.checkbox(common_plane, "両組が同じ割裂面・補強に対応");
+                    }
+                    if *layout != RcBeamBondLayout::Unconfirmed {
+                        edit_plane(ui, layer);
+                    }
+                });
+            }
+        }
+        ui.checkbox(
+            &mut input.representative,
+            "指定3点で必要な照査を代表できることを確認済み",
+        );
+        ui.add(
+            egui::TextEdit::singleline(&mut input.basis)
+                .hint_text("非降伏・配筋図・荷重条件の確認根拠"),
+        );
+        let preview_key = key.with("preview");
+        let mut preview = ui.data(|d| d.get_temp::<Result<ElasticRecord, String>>(preview_key));
+        if preview
+            .as_ref()
+            .is_some_and(|res| res.as_ref().is_ok_and(|r| r.input != input))
+        {
+            preview = None;
+        }
+        if ui.button("長期・水平を再解析して試算").clicked() {
+            preview = Some(self.preview_elastic_bond(id, dir, sign, input.clone()));
+        }
+        match &preview {
+            Some(Ok(record)) => {
+                for line in &record.details {
+                    ui.label(line);
+                }
+                let (color,label)=match record.summary.bond_adoption(){
+                    RcBondAdoption::Confirmed=>(crate::theme::GOOD_GREEN,"全対象組が適合".into()),
+                    RcBondAdoption::Pending(reason)=>(crate::theme::SECONDARY_AMBER,format!("採用保留　{reason}")),
+                    RcBondAdoption::Failed(reason)=>(crate::theme::ERROR_RED,format!("不適合・設計上FD・Qu保留　{reason}。記録後は同じ条件で上書きできません。")),
+                };
+                ui.colored_label(color, label);
+                if ui.button("この方向の主筋別照査を記録").clicked() {
+                    match self.save_elastic_bond(id, dir, sign, record.clone()) {
+                        Ok(()) => {
+                            ui.data_mut(|d| {
+                                d.remove::<ElasticInput>(key);
+                                d.remove::<Result<ElasticRecord, String>>(preview_key);
+                            });
+                            ui.ctx().request_discard("主筋別照査を反映");
+                            return;
+                        }
+                        Err(reason) => {
+                            ui.colored_label(crate::theme::ERROR_RED, reason);
+                        }
+                    }
+                }
+            }
+            Some(Err(reason)) => {
+                ui.colored_label(crate::theme::ERROR_RED, reason);
+            }
+            None => {}
+        }
+        let key = ui
+            .id()
+            .with(self.rc_bond_adoptions(dir, sign).digest(id, &"elastic"));
+        ui.data_mut(|d| {
+            d.insert_temp(key, input);
+            if let Some(result) = preview {
+                d.insert_temp(key.with("preview"), result);
+            } else {
+                d.remove::<Result<ElasticRecord, String>>(key.with("preview"));
+            }
+        });
     }
 }

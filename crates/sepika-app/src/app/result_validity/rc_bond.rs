@@ -12,6 +12,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 
 mod beam;
+mod elastic;
 #[cfg(feature = "gui")]
 mod gui;
 #[cfg(test)]
@@ -23,6 +24,8 @@ pub(in crate::app) type RcBondRecords = BTreeMap<ElemId, [RcBondEntries; 4]>;
 pub(in crate::app) struct RcBondEntries {
     external: Vec<RcBondRecord>,
     beams: Vec<beam::BeamRecord>,
+    #[serde(default)]
+    elastic: Vec<elastic::ElasticRecord>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +80,7 @@ pub(crate) struct RcBondAdoptions<'a> {
     dir: SeismicDir,
     sign: PushoverSign,
     generation: OnceCell<String>,
+    static_generation: OnceCell<String>,
     points: [Option<&'a EvaluationPoint>; 2],
     saved: [Option<&'a HoldingEvaluationInput>; 2],
     columns: HashMap<ElemId, RcBondAdoption>,
@@ -135,6 +139,7 @@ impl App {
             dir,
             sign,
             generation: OnceCell::new(),
+            static_generation: OnceCell::new(),
             points: [ds_point, qu_point],
             saved: [ds, qu].map(|source| source.map(|(saved, _)| saved)),
             columns: self.rc_column_bond_checks([ds, qu]),
@@ -257,6 +262,10 @@ impl RcBondAdoptions<'_> {
         if let Some(Failed(reason)) = beam {
             return Failed(reason);
         }
+        let elastic = self.elastic_record(id).map(|r| r.summary.bond_adoption());
+        if let Some(Failed(reason)) = elastic {
+            return Failed(reason);
+        }
         if let Some(evidence) = self.current(id) {
             return if evidence.finding == Some(Finding::Failed) {
                 Failed(evidence.description())
@@ -267,16 +276,16 @@ impl RcBondAdoptions<'_> {
         if let Some(checked) = self.columns.get(&id) {
             return checked.clone();
         }
-        if let Some(checked) = beam {
+        if let Some(checked) = beam.or(elastic) {
             return if self.app.core.ultimate_include_bond {
                 checked
             } else {
-                Pending("梁の段別付着照査が無効です".into())
+                Pending("梁の付着照査が無効です".into())
             };
         }
         let reason = if self
             .entries(id)
-            .is_some_and(|e| !e.external.is_empty() || !e.beams.is_empty())
+            .is_some_and(|e| !e.external.is_empty() || !e.beams.is_empty() || !e.elastic.is_empty())
         {
             "配筋・計算条件または根拠が確認時と一致しません。再確認が必要です"
         } else if !self.app.core.ultimate_include_bond {
@@ -292,7 +301,9 @@ impl RcBondAdoptions<'_> {
             RcBondAdoption::Confirmed => format!(
                 "付着による制約なし　{}",
                 self.current(id).map_or_else(
-                    || if self.beam_input(id).is_some() {
+                    || if self.elastic_record(id).is_some() {
+                        "非降伏梁の主筋別付着照査に適合".into()
+                    } else if self.beam_input(id).is_some() {
                         "梁の段別付着照査に適合".into()
                     } else {
                         "柱の段別付着照査に適合".into()
@@ -312,6 +323,13 @@ impl RcBondAdoptions<'_> {
                 .check(&self.app.core.model, id)
                 .map_or_else(str::to_owned, |check| check.detail());
             text.push_str(&format!("。梁の段別付着（{}）　{result}", input.basis));
+        }
+        if let Some(record) = self.elastic_record(id) {
+            text.push_str(&format!(
+                "。非降伏梁の主筋別付着（{}）　{}",
+                record.input.basis,
+                record.details.join("。")
+            ));
         }
         text
     }

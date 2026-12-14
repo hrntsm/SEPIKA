@@ -240,7 +240,7 @@ impl App {
     /// 解析前に剛域を自動算定してモデルへ反映する（解析前に1回適用する）。`sepika_element::frame::beam::apply_auto_rigid_zones`
     /// は `ZoneSource::Auto` の端のみ更新し `Manual` 端を保護するため、
     /// 各解析エントリの先頭で毎回呼んでも冪等で安全。
-    fn apply_rigid_zones_for_analysis(&mut self) -> Result<(), String> {
+    pub(crate) fn apply_rigid_zones_for_analysis(&mut self) -> Result<(), String> {
         self.core.scoped.generated_panels =
             sepika_job::prepare::apply_rigid_zones_and_panels(&mut self.core.model)?;
         Ok(())
@@ -275,7 +275,7 @@ impl App {
 
     /// バックグラウンドジョブ共通の入口ガード＋前処理。
     /// ジョブ実行中なら案内を出して `false` を返す（呼び出し側は即 return）。
-    fn begin_analysis_job(&mut self) -> bool {
+    pub(crate) fn begin_analysis_job(&mut self) -> bool {
         if self.core.scoped.job.is_some() || self.studies.running.is_some() {
             self.report_error("解析実行中です");
             return false;
