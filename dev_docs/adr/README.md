@@ -316,6 +316,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0251](0251-rc-beam-bond-design-sections.md) | accepted | 非降伏RC梁の付着照査で荷重別応力度を自動取得する位置を両端と材中央に限る |
 | [0252](0252-rc-beam-signed-bond-stress.md) | accepted | 非降伏RC梁の付着照査で同じ主筋の荷重別応力度を符号付きで加算する |
 | [0253](0253-continuous-rc-wall-openings.md) | accepted | 開口を含む連続RC耐震壁の許容せん断力を一体算定する範囲 |
+| [0254](0254-rc-beam-second-layer-cutoff.md) | accepted | 曲げ降伏する二段配筋RC梁の打切り筋を鉄筋ごとに照査する |
 
 ## 規約
 

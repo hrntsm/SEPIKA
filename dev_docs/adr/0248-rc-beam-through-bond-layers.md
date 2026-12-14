@@ -2,6 +2,8 @@
 
 Status: accepted
 
+スラブ付き梁への適用は[ADR 0254](0254-rc-beam-second-layer-cutoff.md#スラブ付き梁と適用限界)で拡張した。段ごとの最不利面の確認は引き続き必要とする。
+
 関連 [#1500](https://github.com/hrntsm/SEPIKA/issues/1500) ・ [一段での通し筋とカットオフ筋の併用](0238-rc-bond-common-splitting-plane.md) ・ [設計採用](0247-rc-bond-design-adoption.md)
 
 ## 原典の適用条件
