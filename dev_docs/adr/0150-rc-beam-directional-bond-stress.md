@@ -1,6 +1,6 @@
 # 非降伏RC梁の大地震時付着照査は確認済みの方向別応力度から行う
 
-- Status: accepted
+- Status: partially superseded by [ADR-0252](0252-rc-beam-signed-bond-stress.md)（自動取得時の圧縮成分と対象主筋の選別。確認済み直接入力には本判断を適用）
 - Date: 2026-11-25
 - Related: [#1872](https://github.com/hrntsm/SEPIKA/issues/1872)、[#1894](https://github.com/hrntsm/SEPIKA/issues/1894)
 
