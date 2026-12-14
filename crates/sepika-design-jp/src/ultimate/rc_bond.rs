@@ -214,7 +214,7 @@ impl RcUltimateBondRow {
         if !self.common_plane_confirmed {
             return Err("一段全体に共通の付着割裂面を確認できません");
         }
-        let mut plane = confinement.ok_or("付着割裂面のあき・かぶり・横補強筋を確認できません")?;
+        let plane = confinement.ok_or("付着割裂面のあき・かぶり・横補強筋を確認できません")?;
         if plane.splitting_plane_bar_count != props.n_tension {
             return Err("共通の付着割裂面の鉄筋本数が対象列の総本数と一致しません");
         }
@@ -223,29 +223,17 @@ impl RcUltimateBondRow {
             let spacing =
                 (props.b_dir - 2.0 * props.dt) / f64::from(props.n_tension - 1) - diameter;
             let cover = props.dt - diameter / 2.0;
-            if plane.clear_spacing_mm > spacing + 1e-9 || plane.minimum_cover_mm > cover + 1e-9 {
-                return Err("共通の付着割裂面のあき・かぶりがモデルの配筋を上回っています");
-            }
-            if plane.clear_spacing_mm > spacing {
-                plane.clear_spacing_mm = spacing;
-            }
-            if plane.minimum_cover_mm > cover {
-                plane.minimum_cover_mm = cover;
-            }
+            return plane.checked_limits(props, spacing, cover);
         }
-        if plane.transverse_rebar.is_some_and(|rebar| {
-            rebar.area_mm2 > props.shear_dia.area_mm2() * f64::from(props.shear_legs)
-                || rebar.spacing_mm < props.shear_pitch
-        }) {
-            return Err("共通の付着割裂面の横補強筋がモデルの断面積・間隔と整合しません");
-        }
-        Ok(plane)
+        Err("共通の付着割裂面の鉄筋呼び名を確認できません")
     }
 }
 
-/// 検討断面の付着照査を代表する一段配筋の組。
+/// 検討断面の付着照査を代表する配筋組、または曲げ降伏梁の段別照査。
 #[derive(Clone, Copy, Debug)]
 pub enum RcUltimateBondDemand {
+    /// 矩形単独梁で全主筋が通し筋と確認した場合に `MemberDemand::bond` に指定する。
+    BeamThroughLayers(super::RcUltimateBeamThroughBond),
     /// 一組で必要な照査をすべて代表できる場合に指定する。
     Single(RcUltimateBondInput),
     /// 各組の全筋を代表する応力度・長さと、共通の曲げ降伏条件・不要断面までの距離を指定する。
@@ -275,6 +263,10 @@ impl RcUltimateBondDemand {
 
     pub(super) fn inputs(self) -> ([Option<RcUltimateBondInput>; 2], Option<&'static str>) {
         match self {
+            Self::BeamThroughLayers(_) => (
+                [None, None],
+                Some("曲げ降伏梁の段別付着入力は非降伏梁の方向別照査に使用できません"),
+            ),
             Self::Single(input) => {
                 let incomplete = matches!(
                     input.bar,
@@ -432,7 +424,9 @@ impl RcUltimateBeamBondDirectionCheck {
             _ => None,
         };
         let (row, plane_issue) = match bars {
-            RcUltimateBondDemand::Single(_) => (None, None),
+            RcUltimateBondDemand::Single(_) | RcUltimateBondDemand::BeamThroughLayers(_) => {
+                (None, None)
+            }
             RcUltimateBondDemand::ThroughAndCutoff {
                 through,
                 cutoff,
@@ -709,12 +703,26 @@ pub struct RcUltimateBondStress {
 }
 
 impl RcUltimateBondStress {
-    pub(super) fn margin(self) -> f64 {
+    /// 付着余裕度。需要が0の場合は正の無限大。
+    pub fn margin(self) -> f64 {
         if self.demand_mpa == 0.0 {
             f64::INFINITY
         } else {
             self.capacity_mpa / self.demand_mpa
         }
+    }
+
+    pub(super) fn detail(self) -> String {
+        let margin = self.margin();
+        let status = if margin < 1.0 {
+            "（応力度NG）"
+        } else {
+            ""
+        };
+        format!(
+            "τD={:.3} N/mm², Kfb={:.3} N/mm², 付着余裕度={margin:.3}{status}",
+            self.demand_mpa, self.capacity_mpa
+        )
     }
 }
 
@@ -800,7 +808,7 @@ impl RcUltimateBondInput {
         Ok((check.stress, check.development_length_ok))
     }
 
-    fn check_for_layer(
+    pub(super) fn check_for_layer(
         self,
         fc_mpa: f64,
         concrete_class: ConcreteClass,
@@ -948,8 +956,12 @@ impl RcUltimateBondInput {
             .coefficient(self.bar_designation_mm)?;
         let demand_mpa =
             factored_tensile_stress_mpa? * (self.bar_designation_mm / effective_length) / 4.0;
-        let layer_factor = if outermost { 1.0 } else { 0.6 };
-        let capacity_mpa = confinement * fb_mpa * layer_factor;
+        let layer_fb_mpa = if outermost {
+            fb_mpa
+        } else {
+            fb_mpa * 3.0 / 5.0
+        };
+        let capacity_mpa = confinement * layer_fb_mpa;
         if !demand_mpa.is_finite() || demand_mpa < 0.0 || !positive(capacity_mpa) {
             return Err("終局付着の応力度または許容値を算定できません");
         }
@@ -990,6 +1002,32 @@ impl RcUltimateBondPlacement {
 }
 
 impl RcUltimateBondConfinement {
+    pub(super) fn checked_limits(
+        mut self,
+        props: RcBarProps,
+        spacing_mm: f64,
+        cover_mm: f64,
+    ) -> Result<Self, &'static str> {
+        if !self.clear_spacing_mm.is_finite()
+            || !self.minimum_cover_mm.is_finite()
+            || self.clear_spacing_mm > spacing_mm + 1e-9
+            || self.minimum_cover_mm > cover_mm + 1e-9
+        {
+            return Err("付着割裂面のあき・かぶりがモデルの配筋と整合しません");
+        }
+        self.clear_spacing_mm = self.clear_spacing_mm.min(spacing_mm);
+        self.minimum_cover_mm = self.minimum_cover_mm.min(cover_mm);
+        if self.transverse_rebar.is_some_and(|r| {
+            !props.shear_pitch.is_finite()
+                || props.shear_pitch <= 0.0
+                || r.area_mm2 > props.shear_dia.area_mm2() * f64::from(props.shear_legs)
+                || r.spacing_mm < props.shear_pitch
+        }) {
+            return Err("付着割裂面の横補強筋がモデルの断面積・間隔と整合しません");
+        }
+        Ok(self)
+    }
+
     fn coefficient(self, bar_designation_mm: f64) -> Result<f64, &'static str> {
         if self.splitting_plane_bar_count == 0
             || ![self.clear_spacing_mm, self.minimum_cover_mm]
