@@ -4701,6 +4701,10 @@ fn continuous_wall_sums_aligned_storeys_and_holds_partial_overlap() {
     );
     m.wall_attrs[1].openings[0].offset = Some([1401.0, 1500.0]);
     assert!(matches!(run(&m),CheckOutcome::Skipped{reason} if reason.contains("水平範囲")));
+    m.wall_attrs.remove(0);
+    assert!(matches!(run(&m),CheckOutcome::Skipped{reason} if reason.contains("無開口階")));
+    m.wall_attrs.clear();
+    assert!(matches!(run(&m), CheckOutcome::Checked(_)));
 }
 
 #[test]

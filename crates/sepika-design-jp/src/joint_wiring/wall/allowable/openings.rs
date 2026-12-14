@@ -109,6 +109,64 @@ fn horizontal_ranges(rects: &[[f64; 4]]) -> Vec<[f64; 2]> {
     ranges
 }
 
+/// 無開口階でも、上下に続く壁に開口があれば開口の対応が成立しない。
+pub(super) fn check_solid_storey(model: &Model, panels: &[Panel]) -> Result<(), String> {
+    if !model.wall_attrs.iter().any(|a| !a.openings.is_empty()) {
+        return Ok(());
+    }
+    let mut visited = std::collections::BTreeSet::new();
+    let mut pending: Vec<_> = panels.iter().map(|p| p.id).collect();
+    let axis = panels[0].geometry.ex_bottom;
+    let normal = cross(axis, [0.0, 0.0, 1.0]);
+    let tol = DIAPHRAGM_LEVEL_TOL_MM;
+    let walls: Vec<_> = model
+        .elements
+        .iter()
+        .filter(|e| e.kind == ElementKind::Wall)
+        .filter_map(|e| Some((e, wall_element_geometry(e, model)?)))
+        .filter(|(_, g)| dot(axis, g.ex_bottom).abs() >= 1.0 - 1e-9)
+        .collect();
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        let Some((_, g)) = walls.iter().find(|(e, _)| e.id == id) else {
+            continue;
+        };
+        for (e, other) in &walls {
+            if visited.contains(&e.id) {
+                continue;
+            }
+            let (delta, width) = if (g.top_center[2] - other.bottom_center[2]).abs() <= tol {
+                (
+                    sub(g.top_center, other.bottom_center),
+                    g.lw_top + other.lw_bottom,
+                )
+            } else if (g.bottom_center[2] - other.top_center[2]).abs() <= tol {
+                (
+                    sub(g.bottom_center, other.top_center),
+                    g.lw_bottom + other.lw_top,
+                )
+            } else {
+                continue;
+            };
+            if dot(normal, delta).abs() > tol || dot(axis, delta).abs() >= width / 2.0 - tol {
+                continue;
+            }
+            if !openings(model, e.id).is_empty() {
+                return Err(format!(
+                    "無開口階と壁 ID {} の開口水平範囲が上下階で一致しません",
+                    e.id.0
+                ));
+            }
+            if wall_is_seismic(e, model) {
+                pending.push(e.id);
+            }
+        }
+    }
+    Ok(())
+}
+
 type Storey = Vec<(ElemId, WallElementGeometry)>;
 
 fn adjacent(model: &Model, row: &Storey, above: bool) -> Result<Storey, String> {
@@ -348,7 +406,7 @@ impl Report {
         self.components.push(CheckComponent {
             kind,
             ratio,
-            detail,
+            detail: format!("{detail} 検定比={ratio:.4}"),
         });
     }
 
@@ -376,7 +434,7 @@ impl Report {
                         row.detail,
                         row.components
                             .iter()
-                            .map(|c| format!("{} 比={:.4}", c.detail, c.ratio))
+                            .map(|c| c.detail.as_str())
                             .collect::<Vec<_>>()
                             .join("、")
                     ),

@@ -143,6 +143,7 @@ fn evaluate(
             context, &panels, &mut input,
         )?)
     } else {
+        super::openings::check_solid_storey(model, &panels)?;
         None
     };
     let group = Span {
