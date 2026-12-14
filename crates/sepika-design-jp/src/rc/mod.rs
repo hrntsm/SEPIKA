@@ -28,6 +28,7 @@ pub mod wall_nonlinear;
 mod allowable;
 mod design_shear;
 pub(crate) mod section_props;
+mod section_stress;
 mod shear_capacity;
 
 pub use beam::{beam_qd1_clear_span, beam_qd1_geometry, BeamQd1Geometry};
@@ -39,6 +40,7 @@ pub(crate) use beam::{
     column_transmits_bending, frame_end_positions, restrains_direction, transmits_bending,
 };
 pub use beam_bending_slab::RcBeamBending;
+pub use beam_flexure::{rc_beam_bar_stresses, RcBeamBarStress};
 pub(crate) use beam_slab_qd1::beam_qd1_slab_contribution;
 pub use beam_slab_qd1::beam_qd1_slab_end_moments;
 pub use bond::RcBeamBondSpan;

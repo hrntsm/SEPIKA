@@ -1728,7 +1728,7 @@ fn reaching_yield_before_amplification_contradicts_non_yielding_without_hiding_l
 }
 
 #[test]
-fn directional_bond_requires_a_standalone_section() {
+fn directional_bond_retains_stress_and_short_cutoff_with_a_slab() {
     use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
     use sepika_core::model::SlabPlate;
     use RcUltimateBeamBondTensionSide::{Bottom, Top};
@@ -1795,7 +1795,8 @@ fn directional_bond_requires_a_standalone_section() {
         },
     );
 
-    for (model, reason) in [(slab, "スラブ付きRC梁")] {
+    {
+        let model = slab;
         model.validate().unwrap();
         let checks = |demand| {
             let demands = model
@@ -1821,21 +1822,24 @@ fn directional_bond_requires_a_standalone_section() {
             ..total()
         });
         let directions = result.beam_bond.unwrap();
-        for (direction, expected_side) in
-            [(directions.positive, Top), (directions.negative, Bottom)]
-        {
-            assert_eq!(direction.section.unwrap().tension_side, expected_side);
-            assert!(
-                direction.unchecked_reason.unwrap().contains(reason),
-                "{result:?}"
-            );
-            assert!(direction.cutoff_sigma_d_mpa.is_none() && direction.stress.is_none());
-            assert!(direction.development_length_ok.is_none());
-        }
-        assert!(result.unchecked_reason.unwrap().contains(reason));
-        assert!(result.bond_stress.is_none() && result.bond_development_length_ok.is_none());
+        assert_eq!(
+            directions.positive.stress.unwrap().demand_mpa,
+            stress.demand_mpa
+        );
+        assert_eq!(
+            directions.positive.stress.unwrap().capacity_mpa,
+            stress.capacity_mpa
+        );
+        assert_eq!(directions.positive.development_length_ok, Some(true));
+        assert!(directions.positive.unchecked_reason.is_none());
+        assert!(directions.negative.stress.is_none());
+        assert_eq!(directions.negative.development_length_ok, Some(false));
+        assert_eq!(result.bond_development_length_ok, Some(false));
+        assert_eq!(
+            result.bond_adoption(),
+            directional(&plain, beam).bond_adoption()
+        );
         assert!(!result.ok);
-
         let legacy = checks(MemberDemand {
             bond: Some(RcUltimateBondDemand::Single(input(
                 RcUltimateBondBar::Cutoff {

@@ -111,10 +111,20 @@ impl Section {
             ),
             _ => return Err("RC柱の断面形状を確認できません".into()),
         };
-        let mut bars =
-            bars.map_err(|error| format!("RC柱の主筋位置を確認できません（{error}）"))?;
+        let bars = bars.map_err(|error| format!("RC柱の主筋位置を確認できません（{error}）"))?;
+        Self::new(concrete, scale_mm, bars, bar_area, modulus_ratio, "RC柱")
+    }
+
+    fn new(
+        concrete: ConcreteSection,
+        scale_mm: f64,
+        mut bars: Vec<RebarPoint>,
+        bar_area: f64,
+        modulus_ratio: f64,
+        member: &str,
+    ) -> Result<Self, String> {
         if !scale_mm.is_finite() || scale_mm <= 0.0 || bars.is_empty() {
-            return Err("RC柱の断面寸法または主筋位置を確認できません".into());
+            return Err(format!("{member}の断面寸法または主筋位置を確認できません"));
         }
         let bar_area = bar_area / scale_mm / scale_mm;
         if !bar_area.is_finite()
@@ -122,7 +132,9 @@ impl Section {
             || !modulus_ratio.is_finite()
             || modulus_ratio <= 1.0
         {
-            return Err("RC柱の主筋面積またはヤング係数比を確認できません".into());
+            return Err(format!(
+                "{member}の主筋面積またはヤング係数比を確認できません"
+            ));
         }
         for bar in &mut bars {
             bar.x /= scale_mm;
@@ -200,6 +212,44 @@ impl Section {
         }
         None
     }
+}
+
+pub(super) fn beam_axial_stresses(
+    width_mm: f64,
+    depth_mm: f64,
+    bars: &[RebarPoint],
+    area_mm2: f64,
+    modulus_ratio: f64,
+    axial_n: f64,
+    mz_nmm: f64,
+) -> Result<Vec<f64>, String> {
+    let scale = width_mm.max(depth_mm) / 2.0;
+    let section = Section::new(
+        ConcreteSection::Rectangle {
+            half_width: width_mm / 2.0 / scale,
+            half_depth: depth_mm / 2.0 / scale,
+        },
+        scale,
+        bars.to_vec(),
+        area_mm2,
+        modulus_ratio,
+        "RC梁",
+    )?;
+    // 断面の釣合いは圧縮正、解析軸力と梁主筋の応力度は引張正。
+    let target = [-axial_n, 0.0, mz_nmm / scale];
+    let norm = max_abs(target);
+    let state = section
+        .equilibrium(target.map(|value| value / norm))
+        .ok_or("RC梁の軸力と強軸曲げの釣合いを確認できません")?;
+    if state[0].abs() >= section.edge_offset(state) {
+        return Err("RC梁の全断面引張・全断面圧縮は応力度の自動取得の対象外です".into());
+    }
+    let factor = -modulus_ratio * (norm / scale / scale);
+    Ok(section
+        .bars
+        .iter()
+        .map(|bar| dot(state, [1.0, bar.x, bar.y]) * factor)
+        .collect())
 }
 
 fn rectangle_stiffness(state: Vector, w: f64, h: f64) -> Matrix {

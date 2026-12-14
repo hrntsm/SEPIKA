@@ -34,7 +34,7 @@ pub enum RcUltimateThroughBarYield {
 }
 
 /// 非降伏の通し筋で確認した地震時曲げモーメント分布。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum RcUltimateBondMomentDistribution {
     NearAntisymmetric,
     NearPinnedEnd,
@@ -72,7 +72,7 @@ pub enum RcUltimateBondPlacement {
 }
 
 /// 想定付着割裂面で確認したあき・かぶり [mm] と横補強筋。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RcUltimateBondConfinement {
     pub clear_spacing_mm: f64,
     pub minimum_cover_mm: f64,
@@ -82,7 +82,7 @@ pub struct RcUltimateBondConfinement {
 }
 
 /// 想定付着割裂面を横切る一組の横補強筋の全断面積 [mm²] とその間隔 [mm]。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct RcUltimateBondTransverseRebar {
     pub area_mm2: f64,
     pub spacing_mm: f64,
@@ -232,7 +232,9 @@ impl RcUltimateBondRow {
 /// 検討断面の付着照査を代表する配筋組、または曲げ降伏梁の段別照査。
 #[derive(Clone, Copy, Debug)]
 pub enum RcUltimateBondDemand {
-    /// 矩形単独梁で全主筋が通し筋と確認した場合に `MemberDemand::bond` に指定する。
+    /// 同じ部材・加力方向の荷重別解析から照査した非降伏梁の全組。
+    BeamGroups(super::RcBeamBondSummary),
+    /// 矩形梁で全主筋が通し筋と確認した場合に `MemberDemand::bond` に指定する。
     BeamThroughLayers(super::RcUltimateBeamThroughBond),
     /// 一組で必要な照査をすべて代表できる場合に指定する。
     Single(RcUltimateBondInput),
@@ -247,6 +249,9 @@ pub enum RcUltimateBondDemand {
 
 impl RcUltimateBondDemand {
     pub(super) fn has_cutoff(self) -> bool {
+        if let Self::BeamGroups(summary) = self {
+            return summary.has_cutoff;
+        }
         matches!(
             self,
             Self::ThroughAndCutoff { .. }
@@ -263,6 +268,10 @@ impl RcUltimateBondDemand {
 
     pub(super) fn inputs(self) -> ([Option<RcUltimateBondInput>; 2], Option<&'static str>) {
         match self {
+            Self::BeamGroups(_) => (
+                [None, None],
+                Some("主筋別の集約結果は方向別の直接入力に併用できません"),
+            ),
             Self::BeamThroughLayers(_) => (
                 [None, None],
                 Some("曲げ降伏梁の段別付着入力は非降伏梁の方向別照査に使用できません"),
@@ -321,7 +330,7 @@ impl RcUltimateBondDemand {
 }
 
 /// 同じ水平載荷軸の正・負地震荷重ごとの非降伏RC梁の照査入力。
-/// 内法で一定の矩形単独断面を持ち、1要素で表す梁に限る。
+/// 内法で一定の梁本体の矩形断面を持ち、1要素で表す梁に限る。
 #[derive(Clone, Copy, Debug)]
 pub struct RcUltimateBeamBondDemand {
     /// 地震荷重の全体座標系の軸。梁の局所曲げ軸・符号とは異なる。
@@ -424,9 +433,9 @@ impl RcUltimateBeamBondDirectionCheck {
             _ => None,
         };
         let (row, plane_issue) = match bars {
-            RcUltimateBondDemand::Single(_) | RcUltimateBondDemand::BeamThroughLayers(_) => {
-                (None, None)
-            }
+            RcUltimateBondDemand::Single(_)
+            | RcUltimateBondDemand::BeamThroughLayers(_)
+            | RcUltimateBondDemand::BeamGroups(_) => (None, None),
             RcUltimateBondDemand::ThroughAndCutoff {
                 through,
                 cutoff,
@@ -696,7 +705,7 @@ pub struct RcUltimateBondInput {
 }
 
 /// 大地震時の付着応力度 [N/mm²] と許容値 [N/mm²]。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct RcUltimateBondStress {
     pub demand_mpa: f64,
     pub capacity_mpa: f64,
@@ -815,6 +824,23 @@ impl RcUltimateBondInput {
         model_effective_depth_mm: f64,
         outermost: bool,
     ) -> Result<RcUltimateBondCheck, &'static str> {
+        self.check_with_tension(
+            fc_mpa,
+            concrete_class,
+            model_effective_depth_mm,
+            outermost,
+            None,
+        )
+    }
+
+    pub(super) fn check_with_tension(
+        self,
+        fc_mpa: f64,
+        concrete_class: ConcreteClass,
+        model_effective_depth_mm: f64,
+        outermost: bool,
+        signed_tension_mpa: Option<Result<f64, &'static str>>,
+    ) -> Result<RcUltimateBondCheck, &'static str> {
         let positive = |value: f64| value.is_finite() && value > 0.0;
         if !positive(self.effective_depth_mm) {
             return Err("終局付着の有効せいを確認できません");
@@ -827,10 +853,11 @@ impl RcUltimateBondInput {
             .design_yield_stress_mpa
             .filter(|value| positive(*value))
             .ok_or("付着照査の実降伏強度または強度上昇を見込んだ設計用降伏応力度を確認できません");
-        let elastic_sigma_d_mpa = self
-            .bar
-            .elastic_stress()
-            .map(|stress| design_yield_stress_mpa.and_then(|fy| stress.limited_stress_mpa(fy)));
+        let elastic_sigma_d_mpa = signed_tension_mpa.or_else(|| {
+            self.bar
+                .elastic_stress()
+                .map(|stress| design_yield_stress_mpa.and_then(|fy| stress.limited_stress_mpa(fy)))
+        });
         let antisymmetric_factor = if outermost { 2.0 } else { 1.5 };
         let (length, development_length_ok, tensile) = match self.bar {
             RcUltimateBondBar::Through {
@@ -1058,7 +1085,7 @@ impl RcUltimateBondConfinement {
     }
 }
 
-const YIELD_BEFORE_AMPLIFICATION: &str =
+pub(super) const YIELD_BEFORE_AMPLIFICATION: &str =
     "割増前の鉄筋応力度が設計用降伏応力度に達し、曲げ非降伏の条件と矛盾します";
 
 impl RcUltimateBondElasticStress {

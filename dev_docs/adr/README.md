@@ -217,7 +217,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0147](0147-rc-calculation-sources.md) | accepted | RCの算定根拠を技術基準解説書とRC規準にそろえる |
 | [0148](0148-steel-calculation-sources.md) | accepted | S造・SRC造の算定根拠を指定の5資料にそろえる |
 | [0149](0149-src-shear-wall-scope.md) | superseded by ADR-0183 | SRC耐震壁は両側SRC柱付きの壁を対象にする |
-| [0150](0150-rc-beam-directional-bond-stress.md) | accepted | 非降伏RC梁の大地震時付着照査は確認済みの方向別応力度から行う |
+| [0150](0150-rc-beam-directional-bond-stress.md) | partially superseded by ADR-0252（自動取得時の圧縮成分と対象主筋の選別） | 非降伏RC梁の大地震時付着照査は確認済みの方向別応力度から行う |
 | [0151](0151-rc-column-qd1-mechanism-comparison.md) | partially superseded by ADR-0155 / ADR-0165 / ADR-0180（時刻歴の断面検定のみ廃止） / ADR-0237 | 一般階のRC柱のQD1は適用条件を満たす片側梁降伏を係数適用後に比較する |
 | [0152](0152-rc-beam-directional-hinge-shear-demand.md) | accepted | RC梁の方向別両端降伏による要求せん断力は独立した直接入力で求める |
 | [0153](0153-rc-column-ductility-advisory.md) | accepted | RC柱の短期圧縮靱性推奨は設計者の適用判断と独立した付記で扱う |
@@ -311,6 +311,10 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0246](0246-rc-ultimate-demand-rotation.md) | accepted | RC終局検定の直接入力で部材変形角を必要とする条件 |
 | [0247](0247-rc-bond-design-adoption.md) | accepted | RC梁・柱の付着照査と部材種別・Quの設計採用 |
 | [0248](0248-rc-beam-through-bond-layers.md) | accepted | 曲げ降伏するRC梁の通し筋は各段の最不利な割裂面を設計者が確認する |
+| [0249](0249-rc-beam-bond-with-slab.md) | accepted | スラブ付き一段配筋RC梁の大地震時付着は梁本体で照査する |
+| [0250](0250-rc-bond-development-length-comparison.md) | accepted | カットオフ筋の必要延長は内部値の直接比較を維持する |
+| [0251](0251-rc-beam-bond-design-sections.md) | accepted | 非降伏RC梁の付着照査で荷重別応力度を自動取得する位置を両端と材中央に限る |
+| [0252](0252-rc-beam-signed-bond-stress.md) | accepted | 非降伏RC梁の付着照査で同じ主筋の荷重別応力度を符号付きで加算する |
 
 ## 規約
 

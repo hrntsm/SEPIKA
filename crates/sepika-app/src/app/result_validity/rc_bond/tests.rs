@@ -535,3 +535,173 @@ fn editing_yield_in_the_beam_panel_shows_and_records_inner_failure() {
         Failed(_)
     ));
 }
+
+#[test]
+fn signed_bond_preview_requires_current_evidence_and_keeps_length_failure_after_reopen() {
+    use sepika_core::model::{MemberLoad, MemberLoadKind};
+    use sepika_design_jp::ultimate::{RcBeamBondLayout, RcUltimateBondMomentDistribution};
+    let mut app = beam_app();
+    let model = &mut app.core.model;
+    let Some(SectionShape::RcBeamRect { rebar, .. }) = &mut model.sections[1].shape else {
+        unreachable!()
+    };
+    rebar.top = vec![2];
+    rebar.bottom = vec![2];
+    model.load_cases[0].nodal.clear();
+    model.load_cases[0].member.push(MemberLoad::manual(
+        BEAM,
+        [0., 0., -1.],
+        MemberLoadKind::Distributed {
+            a: 0.,
+            b: 2400.,
+            w1: 10.,
+            w2: 10.,
+        },
+    ));
+    let mut input = elastic::ElasticInput {
+        nonyielding: true,
+        basis: "S-11 非降伏・配筋詳細・荷重表".into(),
+        representative: true,
+        yield_mpa: 380.,
+        factor: 1.5,
+        distribution: Some(RcUltimateBondMomentDistribution::NearAntisymmetric),
+        layouts: std::array::from_fn(|_| [RcBeamBondLayout::Through, RcBeamBondLayout::Through]),
+        layers: [through().layers; 3],
+    };
+    #[cfg(feature = "gui")]
+    {
+        let labels = edit_bond_tab(
+            &mut app,
+            &[
+                ("RC梁・柱の付着照査と設計採用", None),
+                ("部材 ID 0 S0", None),
+                ("部材 ID 2 S1", None),
+                ("非降伏梁の主筋別付着照査", None),
+                ("この加力方向で曲げ非降伏を確認済み", None),
+                ("逆対称に近い", None),
+            ],
+        );
+        assert!(
+            labels.iter().any(|l| l.contains("材中央　上端筋 2本")),
+            "{labels:?}"
+        );
+    }
+    let old = app
+        .preview_elastic_bond(BEAM, X, Positive, input.clone())
+        .unwrap();
+    assert!(old.details.iter().any(|s| s.contains("σL=")), "{old:?}");
+    assert!(app
+        .save_elastic_bond(BEAM, X, Negative, old.clone())
+        .is_err());
+    app.core.model.load_cases[0].member.clear();
+    assert!(app.save_elastic_bond(BEAM, X, Positive, old).is_err());
+    for row in &mut input.layouts {
+        for layout in row {
+            *layout = RcBeamBondLayout::Mixed {
+                cutoff: vec![2],
+                toward_j: true,
+                unnecessary_mm: 20.,
+                development_mm: 100.,
+                common_plane: false,
+                lengths_confirmed: false,
+            };
+        }
+    }
+    let pending = app
+        .preview_elastic_bond(BEAM, X, Positive, input.clone())
+        .unwrap();
+    assert!(matches!(pending.summary.bond_adoption(), Pending(_)));
+    for layout in input.layouts.iter_mut().flatten() {
+        if let RcBeamBondLayout::Mixed {
+            lengths_confirmed, ..
+        } = layout
+        {
+            *lengths_confirmed = true;
+        }
+    }
+    let record = app.preview_elastic_bond(BEAM, X, Positive, input).unwrap();
+    assert_eq!(
+        record.summary.development_length_ok(),
+        Some(false),
+        "{record:?}"
+    );
+    app.save_elastic_bond(BEAM, X, Positive, record).unwrap();
+    let mut app = reopen(app);
+    assert!(matches!(
+        app.rc_bond_adoptions(X, Positive).for_member(BEAM),
+        Failed(_)
+    ));
+    assert!(matches!(
+        app.rc_bond_adoptions(X, Negative).for_member(BEAM),
+        Pending(_)
+    ));
+    assert!(crate::summary::build_report_csv(&app).contains("S-11 非降伏"));
+    app.core.ultimate_include_bond = false;
+    assert!(matches!(
+        app.rc_bond_adoptions(X, Positive).for_member(BEAM),
+        Failed(_)
+    ));
+}
+
+#[test]
+fn one_layer_through_bond_uses_the_beam_section_with_slab_or_unset_plate() {
+    use sepika_core::ids::{MaterialId, NodeId, SectionId};
+    use sepika_core::model::{FrameSectionUse, PlateAssignment, SlabPlate};
+    let mut app = beam_app();
+    let m = &mut app.core.model;
+    let Some(SectionShape::RcBeamRect { rebar, .. }) = &mut m.sections[1].shape else {
+        unreachable!()
+    };
+    rebar.top = vec![2];
+    rebar.bottom = vec![2];
+    let mut input = through();
+    input.both_ends = Some(false);
+    let reference = input
+        .check(m, BEAM)
+        .unwrap()
+        .controlling_layer()
+        .unwrap()
+        .1
+        .margin();
+    let id = SectionId(m.sections.len() as u32);
+    let mut section = SectionShape::RcSlab { thickness: 150. }.to_section(id, "S15".into());
+    section.frame_use = Some(FrameSectionUse::Slab);
+    section.material = Some(MaterialId(0));
+    m.sections.push(section);
+    for (i, source) in [(4, 3), (5, 2)] {
+        let mut node = m.nodes[source].clone();
+        node.id = NodeId(i);
+        node.coord[1] = 1500.;
+        m.nodes.push(node);
+    }
+    m.add_enclosed_slab_from_nodes(
+        &[NodeId(2), NodeId(3), NodeId(4), NodeId(5)],
+        SlabPlate {
+            section: Some(id),
+            ..Default::default()
+        },
+    );
+    let index = m.floor_assignment_regions.regions.len() - 1;
+    for unset in [false, true] {
+        if unset {
+            app.core.model.floor_assignment_regions.regions[index].assignment =
+                PlateAssignment::Unset;
+            app.core.model.slabs.clear();
+        }
+        app.save_beam_bond(BEAM, X, Positive, input.clone())
+            .unwrap();
+        let checks = app.rc_bond_adoptions(X, Positive);
+        assert_eq!(checks.for_member(BEAM), Confirmed);
+        assert_eq!(
+            checks
+                .beam_check(BEAM)
+                .unwrap()
+                .unwrap()
+                .controlling_layer()
+                .unwrap()
+                .1
+                .margin(),
+            reference
+        );
+    }
+}
