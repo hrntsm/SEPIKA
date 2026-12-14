@@ -9967,6 +9967,7 @@ fn wall_opening_edit_undo_and_preparation_refresh_independent_band_weight() {
     model.wall_weight_generation = None;
     model.wall_plates[0].dl_support = Some(WallDlSupport::LowerBeam);
     model.wall_plates[0].openings = vec![WallOpening {
+        reinforcement: None,
         width: 1000.0,
         height: 1000.0,
         offset: Some([2000.0, 1600.0]),
@@ -10016,6 +10017,7 @@ fn wall_opening_edit_undo_and_preparation_refresh_independent_band_weight() {
             self_weight_shares: p.self_weight_shares,
             opening_weight: p.opening_weight,
             openings: vec![WallOpening {
+                reinforcement: None,
                 width: 1000.0,
                 height: 1000.0,
                 offset: Some([2800.0, 400.0]),

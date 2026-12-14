@@ -1088,6 +1088,7 @@ fn rotated_column_with_an_isotropic_section_needs_evaluation_when_a_wing_wall_ch
     wall.nodes = boundary.into_iter().collect();
     model.elements.push(wall);
     let openings = vec![WallOpening {
+        reinforcement: None,
         width: 4800.0,
         height: 2500.0,
         offset: Some([900.0, 250.0]),

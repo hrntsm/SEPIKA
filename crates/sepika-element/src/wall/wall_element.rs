@@ -2153,6 +2153,7 @@ mod tests {
             slit: Default::default(),
             finish_intensity: 0.0,
             openings: vec![WallOpening {
+                reinforcement: None,
                 width: 1000.0,
                 height: 900.0,
                 offset: Some([700.0, 600.0]),
@@ -2185,6 +2186,7 @@ mod tests {
             opening_weight: 0.0,
             slit: Default::default(),
             openings: vec![sepika_core::model::WallOpening {
+                reinforcement: None,
                 width: 1000.0,
                 height: 900.0,
                 offset: Some([700.0, 600.0]),

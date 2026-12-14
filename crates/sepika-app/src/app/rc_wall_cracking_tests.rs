@@ -272,6 +272,7 @@ fn opening_edit_crack_invalidates_saved_reference_and_recalculation_keeps_reason
         self_weight_shares: plate.self_weight_shares.clone(),
         opening_weight: 0.0,
         openings: vec![sepika_core::model::WallOpening {
+            reinforcement: None,
             width: 200.0,
             height: 200.0,
             offset: Some([800.0, 500.0]),

@@ -18,12 +18,49 @@ pub enum MultiOpeningMode {
     Auto,
 }
 
+/// 開口補強に有効な同径・同材種の異形鉄筋。
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OpeningBar {
+    pub size: crate::section_shape::StandardRebar,
+    pub count: u32,
+    pub grade: String,
+}
+
+impl OpeningBar {
+    /// 短期許容引張力 [N]。本数または材種が不正なら None。
+    pub fn tension_n(&self) -> Option<f64> {
+        if self.count == 0 || !self.grade.starts_with("SD") {
+            return None;
+        }
+        let (_, ft) = crate::material_grade::rebar_tension_limits(
+            &self.grade,
+            self.size.nominal_diameter_mm(),
+        )?;
+        Some(self.size.area_mm2() * f64::from(self.count) * ft)
+    }
+}
+
+/// 有効範囲と定着を確認した開口補強筋。辺は左・右・下・上、隅は左下・右下・左上・右上の順。
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OpeningReinforcement {
+    pub double_layer: bool,
+    /// 付加曲げに算入する各辺の追加筋。
+    pub edges: [Vec<OpeningBar>; 4],
+    /// 各隅の斜め筋。
+    pub diagonals: [Vec<OpeningBar>; 4],
+    /// 斜張力に算入する各隅の縦横筋の合計（有効な追加筋を含む）。
+    pub corner_bars: [Vec<OpeningBar>; 4],
+}
+
 /// 壁の個別開口（耐震壁の複数開口の取り扱い。RC 規準）。
 ///
 /// 寸法は壁面内で定義する: `width`=壁長さ方向の開口長さ l0 `[mm]`、
 /// `height`=壁高さ方向の開口高さ h0 `[mm]`。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WallOpening {
+    /// 設計者が指定した有効筋。未指定と明示的な補強なしを区別する。
+    #[serde(default)]
+    pub reinforcement: Option<Box<OpeningReinforcement>>,
     /// 開口長さ l0 `[mm]`（壁長さ方向）。
     pub width: f64,
     /// 開口高さ h0 `[mm]`（壁高さ方向）。
@@ -35,8 +72,19 @@ pub struct WallOpening {
 }
 
 impl WallOpening {
-    /// 正の有限寸法と有限な左下位置・右上位置があれば Ok。
+    /// 正の有限寸法、有限な左下・右上位置と、指定した補強筋の本数・材種を確認する。
     pub fn validate(&self) -> Result<(), &'static str> {
+        if let Some(r) = &self.reinforcement {
+            if r.edges
+                .iter()
+                .chain(&r.diagonals)
+                .chain(&r.corner_bars)
+                .flatten()
+                .any(|bar| bar.tension_n().is_none())
+            {
+                return Err("開口補強筋の本数または異形鉄筋の材種が不正です");
+            }
+        }
         if self.offset.is_none() {
             return Err("開口の左下位置を入力してください");
         }
@@ -52,7 +100,7 @@ impl WallOpening {
     }
 
     /// 壁面内の矩形 (x0, z0, x1, z1)。位置不明（offset=None）は None。
-    pub(super) fn rect(&self) -> Option<[f64; 4]> {
+    pub fn rect(&self) -> Option<[f64; 4]> {
         let [x, z] = self.offset?;
         let rect = [x, z, x + self.width, z + self.height];
         (self.width > 0.0 && self.height > 0.0 && rect.iter().all(|v| v.is_finite()))
@@ -68,6 +116,7 @@ impl WallOpening {
         let x1 = a[2].max(b[2]);
         let z1 = a[3].max(b[3]);
         Some(WallOpening {
+            reinforcement: None,
             width: x1 - x0,
             height: z1 - z0,
             offset: Some([x0, z0]),

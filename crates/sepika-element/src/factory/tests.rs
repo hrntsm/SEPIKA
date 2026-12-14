@@ -552,6 +552,7 @@ fn accepted_opening_does_not_change_wall_girder_composite_bending() {
         opening_weight: 0.0,
         slit: Default::default(),
         openings: vec![WallOpening {
+            reinforcement: None,
             width: 600.0,
             height: 600.0,
             offset: Some([1200.0, 400.0]),
@@ -1084,6 +1085,7 @@ fn test_build_behavior_wall_opening_reduces_shear_stiffness() {
         opening_weight: 0.0,
         slit: Default::default(),
         openings: vec![sepika_core::model::WallOpening {
+            reinforcement: None,
             width: 1500.0,
             height: 800.0,
             offset: Some([400.0, 500.0]),
@@ -1102,11 +1104,13 @@ fn test_build_behavior_wall_opening_reduces_shear_stiffness() {
         finish_intensity: 0.0,
         openings: vec![
             sepika_core::model::WallOpening {
+                reinforcement: None,
                 width: 1000.0,
                 height: 800.0,
                 offset: Some([400.0, 500.0]),
             },
             sepika_core::model::WallOpening {
+                reinforcement: None,
                 width: 500.0,
                 height: 800.0,
                 offset: Some([1800.0, 500.0]),

@@ -1523,6 +1523,7 @@ mod tests {
             opening_weight: 0.0,
             slit: Default::default(),
             openings: vec![sepika_core::model::WallOpening {
+                reinforcement: None,
                 width: 1000.0,
                 height: 1000.0,
                 offset: Some([1500.0, 1000.0]),

@@ -464,9 +464,9 @@ fn continuous_wall_safety_amplifies_only_the_signed_seismic_sum() {
         (ElemId(0), response(-40_000.0)),
         (ElemId(5), response(-10_000.0)),
     ];
-    let checks = |g: &[(ElemId, MemberForces)]| {
+    let checks = |model: &Model, g: &[(ElemId, MemberForces)]| {
         collect_wall_safety_checks(
-            &model,
+            model,
             &[
                 (ElemId(5), response(60_000.0)),
                 (ElemId(0), response(210_000.0)),
@@ -481,7 +481,7 @@ fn continuous_wall_safety_amplifies_only_the_signed_seismic_sum() {
             Ok(g),
         )
     };
-    let rows = checks(&gravity);
+    let rows = checks(&model, &gravity);
     assert_eq!(rows.len(), 2);
     for row in rows {
         let CheckOutcome::Checked(result) = row.outcome else {
@@ -493,9 +493,23 @@ fn continuous_wall_safety_amplifies_only_the_signed_seismic_sum() {
         );
         assert!(result.components[0].detail.contains("QD=330000.0 N"));
     }
-    assert!(checks(&gravity[..1]).iter().all(
+    assert!(checks(&model, &gravity[..1]).iter().all(
         |w| matches!(&w.outcome,CheckOutcome::Skipped { reason } if reason.contains("長期応答不足"))
     ));
+    let mut opened = reinforced_wall_group();
+    opened.elements[5].nodes = model.elements[5].nodes.clone();
+    let rows = checks(&opened, &gravity);
+    let CheckOutcome::Checked(row) = &rows[0].outcome else {
+        panic!("{rows:?}")
+    };
+    assert!(row
+        .components
+        .iter()
+        .any(|c| c.detail.contains("全体 QD=330000.0 N")));
+    assert!(row
+        .components
+        .iter()
+        .any(|c| c.detail.contains("スパン QD=460000.0 N")));
 }
 
 #[test]
@@ -636,6 +650,7 @@ fn allowable_shear_uses_rc_standard_opening_projections() {
 
 fn opening_at(width: f64, height: f64, x: f64, z: f64) -> WallOpening {
     WallOpening {
+        reinforcement: None,
         width,
         height,
         offset: Some([x, z]),
@@ -3310,6 +3325,7 @@ fn bulk_design_wall_crack_reference_matches_independent_geometry_and_points() {
         .iter()
         .all(|w| w.reference_skeleton.is_none()));
     model.wall_attrs[0].openings.push(WallOpening {
+        reinforcement: None,
         width: 200.0,
         height: 200.0,
         offset: Some([800.0, 800.0]),
@@ -4507,5 +4523,216 @@ fn steel_panel_uses_both_signed_column_face_forces() {
     let checks = panel_758_checks(&model, &[[0.0; 6]], demand);
     assert!(
         matches!(&checks[..], [CheckOutcome::Skipped { reason }, CheckOutcome::Skipped { .. }] if reason.contains("軸力") || reason.contains("応力が未取得"))
+    );
+}
+
+fn reinforced_wall_group() -> Model {
+    use sepika_core::model::{OpeningBar, OpeningReinforcement};
+    use sepika_core::section_shape::StandardRebar;
+    let mut model = continuous_wall_model(&[4000.0]);
+    for node in &mut model.nodes {
+        if node.coord[2] > 0.0 {
+            node.coord[2] = 4000.0
+        } else {
+            node.restraint = Dof6Mask::FIXED
+        }
+    }
+    model.stories[1].elevation = Some(4000.0);
+    model.materials[0].fc = Some(24.0);
+    model.sections[0].thickness = Some(200.0);
+    if let Some(SectionShape::RcWall { thickness, .. }) = &mut model.sections[0].shape {
+        *thickness = 200.0;
+    }
+    let mut opening = opening_at(1200.0, 1000.0, 1400.0, 1500.0);
+    let bars = |count| {
+        vec![OpeningBar {
+            size: StandardRebar::D16,
+            count,
+            grade: "SD345".into(),
+        }]
+    };
+    opening.reinforcement = Some(Box::new(OpeningReinforcement {
+        double_layer: true,
+        edges: std::array::from_fn(|_| bars(2)),
+        corner_bars: std::array::from_fn(|_| bars(4)),
+        ..Default::default()
+    }));
+    set_wall_openings(&mut model, vec![opening]);
+    model
+}
+
+#[test]
+fn continuous_wall_projects_once_and_checks_limits_before_grouping() {
+    let mut m = reinforced_wall_group();
+    let verify = |m: &Model, qa: f64| {
+        let checks = continuous_wall_checks(m, LoadTerm::Long, &[500000.0, 400000.0]);
+        assert_eq!(checks.len(), 2);
+        for check in checks {
+            let CheckOutcome::Checked(row) = check else {
+                panic!("{check:?}")
+            };
+            assert!((row.ratio() - 900000.0 / qa).abs() < 1e-5, "{row:?}");
+        }
+    };
+    verify(&m, 941700.0);
+    let mut other = m.wall_attrs[0].clone();
+    other.elem = ElemId(5);
+    m.wall_attrs.push(other);
+    verify(&m, 870160.0);
+    for attr in &mut m.wall_attrs {
+        attr.openings[0].width = 1500.0;
+        attr.openings[0].height = 1600.0;
+    }
+    verify(&m, 739680.0);
+    m.wall_attrs[0].openings[0].height = 1700.0;
+    let checks = continuous_wall_checks(&m, LoadTerm::Long, &[500000.0, 400000.0]);
+    assert!(
+        !checks.is_empty()
+            && checks
+                .iter()
+                .all(|r| matches!(r, CheckOutcome::Skipped { .. })),
+        "{checks:?}"
+    );
+}
+
+#[test]
+fn continuous_wall_keeps_both_reinforcement_checks_when_shears_cancel() {
+    let mut m = reinforced_wall_group();
+    let bars = m.wall_attrs[0].openings[0].reinforcement.as_mut().unwrap();
+    bars.corner_bars[0][0].count = 1;
+    let mut section = m.sections[0].clone();
+    section.id = SectionId(3);
+    if let Some(SectionShape::RcWall { pwv_ratio, .. }) = &mut section.shape {
+        *pwv_ratio = Some(0.004);
+    }
+    m.sections.push(section);
+    m.elements[5].section = Some(SectionId(3));
+    let verify = |m: &Model| {
+        let rows = continuous_wall_checks(m, LoadTerm::Short, &[460000.0, -130000.0]);
+        let CheckOutcome::Checked(row) = &rows[0] else {
+            panic!("{rows:?}")
+        };
+        let find = |scope: &str, expr: &str| {
+            row.components
+                .iter()
+                .find(|c| c.detail.contains(scope) && c.detail.contains(expr))
+                .unwrap()
+        };
+        let whole = find("全体", "(19.13)");
+        let span = find("スパン", "(19.13)");
+        assert!((whole.ratio - 0.61608).abs() < 0.001, "{whole:?}");
+        assert!((span.ratio - 1.60548).abs() < 0.001, "{span:?}");
+        assert!(!row.ok());
+        row.clone()
+    };
+    let row = verify(&m);
+    assert!(row
+        .components
+        .iter()
+        .any(|c| c.detail.contains("全体") && c.detail.contains("p・ft=1.38000")));
+    assert!(row
+        .components
+        .iter()
+        .any(|c| c.detail.contains("スパン") && c.detail.contains("p・ft=2.07000")));
+    m.sections[3].rebar_material = None;
+    assert!(verify(&m).detail.contains("未確認"));
+}
+
+#[test]
+fn continuous_wall_requires_consistent_layers_and_checks_near_column_at_299_mm() {
+    let mut m = reinforced_wall_group();
+    let check = |m: &Model| continuous_wall_checks(m, LoadTerm::Short, &[100.0, 100.0]).remove(0);
+    m.wall_attrs[0].openings[0].offset = Some([599.0, 1500.0]);
+    assert!(
+        matches!(check(&m),CheckOutcome::Checked(row) if !row.ok() && row.components.iter().any(|c|c.detail.contains("近接柱")))
+    );
+    m.wall_attrs[0].openings[0].offset = Some([600.0, 1500.0]);
+    assert!(matches!(check(&m), CheckOutcome::Checked(_)));
+    m.wall_attrs[0].openings[0]
+        .reinforcement
+        .as_mut()
+        .unwrap()
+        .double_layer = false;
+    assert!(
+        matches!(check(&m),CheckOutcome::Checked(row) if !row.ok() && row.components.iter().any(|c|c.detail.contains("単配筋")))
+    );
+}
+
+#[test]
+fn continuous_wall_sums_aligned_storeys_and_holds_partial_overlap() {
+    use sepika_core::ids::StoryId;
+    let mut m = reinforced_wall_group();
+    m.stories.push(sepika_core::model::Story::new(
+        StoryId(2),
+        "F2".into(),
+        Some(8000.0),
+        Some(0.0),
+    ));
+    for n in [3, 2, 5] {
+        let mut node = m.nodes[n].clone();
+        node.id = NodeId(m.nodes.len() as u32);
+        node.coord[2] = 8000.0;
+        m.nodes.push(node);
+    }
+    for (source, nodes) in [
+        (0, vec![3, 2, 7, 6]),
+        (5, vec![2, 5, 8, 7]),
+        (2, vec![6, 7]),
+        (2, vec![7, 8]),
+        (3, vec![3, 6]),
+        (3, vec![2, 7]),
+        (3, vec![5, 8]),
+    ] {
+        let mut e = m.elements[source].clone();
+        e.id = ElemId(m.elements.len() as u32);
+        e.nodes = nodes.into_iter().map(NodeId).collect();
+        m.elements.push(e);
+    }
+    let mut upper = m.wall_attrs[0].clone();
+    upper.elem = ElemId(9);
+    upper.openings[0].height = 1400.0;
+    m.wall_attrs.push(upper);
+    let run =
+        |m: &Model| continuous_wall_checks(m, LoadTerm::Long, &[500000.0, 400000.0]).remove(0);
+    let result = run(&m);
+    assert!(
+        matches!(&result,CheckOutcome::Checked(row) if (row.ratio()-900000.0/878920.0).abs()<1e-8),
+        "{result:?}"
+    );
+    m.wall_attrs[1].openings[0].offset = Some([1401.0, 1500.0]);
+    assert!(matches!(run(&m),CheckOutcome::Skipped{reason} if reason.contains("水平範囲")));
+    m.wall_attrs.remove(0);
+    assert!(matches!(run(&m),CheckOutcome::Skipped{reason} if reason.contains("無開口階")));
+    m.wall_attrs.clear();
+    assert!(matches!(run(&m), CheckOutcome::Checked(_)));
+}
+
+#[test]
+fn continuous_wall_distinguishes_missing_bars_from_zero_resistance_and_counts_irregular_rows() {
+    let mut m = reinforced_wall_group();
+    let mut right = m.wall_attrs[0].clone();
+    right.elem = ElemId(5);
+    right.openings[0].offset = Some([1400.0, 2000.0]);
+    m.wall_attrs.push(right);
+    let run =
+        |m: &Model| continuous_wall_checks(m, LoadTerm::Short, &[460000.0, -130000.0]).remove(0);
+    let result = run(&m);
+    let CheckOutcome::Checked(row) = result else {
+        panic!("{result:?}")
+    };
+    assert!(row.detail.contains("2400.0×1500.0"));
+    assert!(row.components.iter().any(|c| c.detail.contains("全体")
+        && c.detail.contains("(19.15)")
+        && c.detail.contains("分母係数=3")));
+    m.wall_attrs[1].openings[0].reinforcement = None;
+    assert!(matches!(run(&m),CheckOutcome::Skipped{reason} if reason.contains("未入力")));
+    m.wall_attrs[0].openings[0]
+        .reinforcement
+        .as_mut()
+        .unwrap()
+        .corner_bars[0]
+        .clear();
+    assert!(
+        matches!(run(&m),CheckOutcome::Checked(row) if !row.ok() && row.detail.contains("未入力") && row.components.iter().any(|c|c.detail.contains("抵抗なし")))
     );
 }

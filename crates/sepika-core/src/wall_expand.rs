@@ -339,6 +339,7 @@ mod tests {
             },
         ];
         plate.openings = vec![crate::model::WallOpening {
+            reinforcement: None,
             width: 1000.0,
             height: 1000.0,
             offset: Some([500.0, 400.0]),

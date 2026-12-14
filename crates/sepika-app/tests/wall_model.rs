@@ -369,6 +369,7 @@ fn wall_bay_model() -> Model {
             section: Some(SectionId(2)),
             opening_weight: 0.0,
             openings: vec![WallOpening {
+                reinforcement: None,
                 width: 900.0,
                 height: 1200.0,
                 offset: Some([1550.0, 500.0]),
