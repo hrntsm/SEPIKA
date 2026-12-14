@@ -9,7 +9,18 @@ impl App {
 
         self.apply_rigid_zones_for_analysis()?;
 
-        let demand = self.ultimate_demand_by_elem()?;
+        let mut demand = self.ultimate_demand_by_elem()?;
+        if self.core.ultimate_include_bond && !self.core.scoped.rc_bond_records.is_empty() {
+            let bonds = self.rc_bond_adoptions(
+                self.core.scoped.pushover_view_dir,
+                self.core.analysis_cfg.push_sign,
+            );
+            for (id, member) in &mut demand {
+                if let Some(input) = bonds.beam_demand(*id) {
+                    member.bond = Some(input);
+                }
+            }
+        }
 
         let opts = sepika_design_jp::ultimate::UltimateShearOptions {
             upper_strength_factor: self.core.ultimate_upper_factor.max(0.0),
