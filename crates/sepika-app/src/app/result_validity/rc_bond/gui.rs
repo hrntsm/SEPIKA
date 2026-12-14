@@ -1,10 +1,12 @@
+use super::beam::{BeamInput, BeamSection, Layer, Plane};
 use super::*;
 use sepika_design_jp::ultimate::UltimateCheck;
+use sepika_design_jp::ultimate::{RcUltimateBeamThroughBondCheck, RcUltimateBondPlacement};
 
 impl App {
     pub(crate) fn rc_bond_inputs(&mut self, ui: &mut egui::Ui) {
         ui.collapsing("RC梁・柱の付着照査と設計採用", |ui| {
-            ui.label("各方向で応力度とカットオフ筋の必要延長を確認します。別途照査・省略の記録は付着による採用保留にだけ反映し、計算値や他の検定結果を変更しません。");
+            ui.label("矩形RC梁の全数通し筋は「梁の通し筋の段別付着照査」で計算できます。別途照査・省略の記録は採用保留にだけ反映し、計算値や他の検定結果を変更しません。");
             let Some((first, _)) = self.bond_members().next() else {
                 ui.label("対象となるRC梁・柱がありません");
                 return;
@@ -33,10 +35,32 @@ impl App {
             }
             let checks = self.rc_bond_adoptions(dir, sign);
             ui.label(checks.description(id));
-            if matches!(checks.for_member(id), RcBondAdoption::Failed(_)) || !self.study_is_main() {
-                return;
-            }
+            let locked = matches!(checks.for_member(id), RcBondAdoption::Failed(_)) || !self.study_is_main();
             let draft = key.with(checks.digest(id, &Evidence::default()));
+            let model = &self.core.model;
+            if matches!(model.element(id).and_then(|e| model.element_section(e)).and_then(|s| s.shape.as_ref()), Some(SectionShape::RcBeamRect { .. })) {
+                let beam_key = draft.with("beam");
+                let mut save = None;
+                egui::CollapsingHeader::new("梁の通し筋の段別付着照査")
+                    .id_salt(key.with("beam"))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical().id_salt("beam_bond").max_height((ui.available_height()*0.7).clamp(280.,720.)).show(ui, |ui| {
+                            save = checks.beam_editor(ui, id, beam_key, locked);
+                        });
+                    });
+                if let Some(input) = save {
+                    match self.save_beam_bond(id, dir, sign, input) {
+                        Ok(()) => {
+                            ui.data_mut(|data| data.remove::<BeamInput>(beam_key));
+                            ui.ctx().request_discard("梁の段別照査を反映");
+                        }
+                        Err(reason) => {ui.colored_label(crate::theme::ERROR_RED, reason);}
+                    }
+                    return;
+                }
+            }
+            if locked {return;}
+            ui.strong("別途照査・省略の記録");
             let mut input = ui.data(|data| data.get_temp::<Evidence>(draft))
                 .or_else(|| checks.current(id).cloned())
                 .unwrap_or_default();
@@ -82,5 +106,220 @@ impl RcBondAdoptions<'_> {
             _ => self.description(check.elem),
         };
         ui.colored_label(color, label).on_hover_text(detail);
+    }
+}
+
+impl RcBondAdoptions<'_> {
+    fn beam_editor(
+        &self,
+        ui: &mut egui::Ui,
+        id: ElemId,
+        key: egui::Id,
+        locked: bool,
+    ) -> Option<BeamInput> {
+        let saved = self.beam_input(id);
+        let enabled = self.app.core.ultimate_include_bond;
+        if !enabled {
+            ui.label("入力を記録するには「大地震時の付着を照査」を有効にしてください。");
+        }
+        if (locked || !enabled) && saved.is_none() {
+            return None;
+        }
+        let mut input = saved.cloned().unwrap_or_default();
+        if !locked && enabled {
+            input = ui.data(|d| d.get_temp(key)).unwrap_or(input);
+        }
+        let model = &self.app.core.model;
+        ui.label(format!(
+            "部材 ID {}　{:?}軸 {}　スラブのない水平な矩形梁・強軸曲げ",
+            id.0,
+            self.dir,
+            self.sign.label()
+        ));
+        if self.dir != self.app.core.scoped.pushover_view_dir
+            || self.sign != self.app.core.analysis_cfg.push_sign
+        {
+            ui.label("終局検定表とは別の加力方向を表示しています。");
+        }
+        ui.push_id(key, |ui| {
+            ui.add_enabled_ui(!locked && enabled, |ui| {
+                ui.checkbox(&mut input.through, "上下の全主筋が内法全長で通し筋と確認");
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("曲げ降伏");
+                    ui.radio_value(&mut input.both_ends, Some(true), "両端降伏");
+                    ui.radio_value(&mut input.both_ends, Some(false), "一端降伏・他端弾性");
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("最大曲げの検定断面");
+                    let previous = input.top;
+                    ui.radio_value(&mut input.top, Some(true), "上端引張（負曲げ）");
+                    ui.radio_value(&mut input.top, Some(false), "下端引張（正曲げ）");
+                    if previous != input.top {
+                        input.layers = Default::default();
+                        input.representative = false;
+                        input.mz_kn_m = 0.;
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    number(ui, "i端内法面から", &mut input.distance_mm, " mm");
+                    number(ui, "符号付き曲げ", &mut input.mz_kn_m, " kN·m");
+                    number(ui, "設計用降伏応力度", &mut input.fy_mpa, " N/mm²");
+                });
+                if let Some(top) = input.top {
+                    match BeamSection::read(model, id, top) {
+                        Err(reason) => { ui.label(reason); }
+                        Ok(section) => {
+                            ui.label(format!("内法 {:.3} mm　有効せい {:.3} mm　主筋 D{}", section.span_mm, section.depth_mm, section.diameter_mm));
+                            for (i, &(count, center)) in section.rows.iter().enumerate() {
+                                ui.push_id(i, |ui| {
+                                    ui.separator();
+                                    let name = if i == 0 {"外側"} else {"内側"};
+                                    ui.strong(format!("{}段目（{name}）　{count}本　引張縁から中心まで {center:.3} mm",i+1));
+                                    edit_plane(ui, &mut input.layers[i]);
+                                });
+                            }
+                        }
+                    }
+                }
+                ui.separator();
+                ui.checkbox(&mut input.representative, "指定断面・引張側でこの方向の必要な付着照査をすべて代表できる");
+                ui.add(egui::TextEdit::singleline(&mut input.basis).hint_text("配筋図・応力・降伏条件の確認根拠").desired_width(380.));
+            });
+        });
+        let dirty = Some(&input) != saved;
+        ui.strong(if dirty {
+            "試算（未記録）"
+        } else {
+            "記録済みの段別照査"
+        });
+        let can_save = match input.check(model, id) {
+            Err(reason) => {
+                ui.label(format!("未算定　{reason}"));
+                false
+            }
+            Ok(check) => {
+                show_layers(ui, &check);
+                check.controlling_layer().is_some() && !input.basis.trim().is_empty()
+            }
+        };
+        if locked || !enabled {
+            return None;
+        }
+        if self.current(id).is_some() {
+            ui.label("段別照査を記録すると、この方向の別途適合・省略記録を置き換えます。");
+        }
+        let mut save = false;
+        let mut reset = false;
+        ui.horizontal_wrapped(|ui| {
+            save = ui
+                .add_enabled(dirty && can_save, egui::Button::new("段別照査を記録"))
+                .clicked();
+            reset = ui
+                .add_enabled(dirty, egui::Button::new("編集を取り消す"))
+                .clicked();
+        });
+        if save {
+            return Some(input);
+        }
+        ui.data_mut(|d| {
+            if reset || !dirty {
+                d.remove::<BeamInput>(key);
+            } else {
+                d.insert_temp(key, input);
+            }
+        });
+        None
+    }
+}
+
+fn number(ui: &mut egui::Ui, label: &str, value: &mut f64, unit: &str) {
+    ui.label(label);
+    ui.add(
+        egui::DragValue::new(value)
+            .speed(0.1)
+            .max_decimals(6)
+            .suffix(unit),
+    );
+}
+
+fn edit_plane(ui: &mut egui::Ui, layer: &mut Layer) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label("最不利な割裂面");
+        ui.radio_value(&mut layer.plane, Plane::Unconfirmed, "未確認");
+        ui.radio_value(&mut layer.plane, Plane::Unreinforced, "確認済・横補強なし");
+        ui.radio_value(&mut layer.plane, Plane::Reinforced, "確認済・横補強あり");
+    });
+    if layer.plane == Plane::Unconfirmed {
+        return;
+    }
+    ui.horizontal_wrapped(|ui| {
+        number(ui, "あき", &mut layer.clear_mm, " mm");
+        number(ui, "最小かぶり", &mut layer.cover_mm, " mm");
+        ui.label("面上の主筋");
+        ui.add(egui::DragValue::new(&mut layer.count).suffix(" 本"));
+    });
+    if layer.clear_mm <= 0. || layer.cover_mm <= 0. || layer.count == 0 {
+        ui.label("あき・最小かぶり・面上の本数を正の値で入力してください。");
+    }
+    if layer.plane == Plane::Reinforced {
+        ui.horizontal_wrapped(|ui| {
+            number(
+                ui,
+                "面を横切る横補強筋の全断面積",
+                &mut layer.area_mm2,
+                " mm²",
+            );
+            number(ui, "間隔", &mut layer.spacing_mm, " mm");
+        });
+    }
+}
+
+fn show_layers(ui: &mut egui::Ui, check: &RcUltimateBeamThroughBondCheck) {
+    use crate::theme::{ERROR_RED, GOOD_GREEN, SECONDARY_AMBER};
+    for (i, layer) in check.layers.iter().enumerate() {
+        let placement = match layer.placement {
+            RcUltimateBondPlacement::TopCast => "打込み時の上端筋",
+            RcUltimateBondPlacement::Other => "その他の鉄筋",
+            RcUltimateBondPlacement::Unverified => "打込み区分未確認",
+        };
+        let title = format!("{}段目（{placement}）", i + 1);
+        match layer.stress {
+            Ok(s) => {
+                let (color, status) = if s.margin() < 1. {
+                    (ERROR_RED, "NG")
+                } else {
+                    (GOOD_GREEN, "OK")
+                };
+                ui.colored_label(
+                    color,
+                    format!(
+                        "{title} {status}　τD {:.3} / Kfb {:.3} N/mm²　余裕度 {:.6}",
+                        s.demand_mpa,
+                        s.capacity_mpa,
+                        s.margin()
+                    ),
+                );
+            }
+            Err(reason) => {
+                ui.colored_label(SECONDARY_AMBER, format!("{title} 未算定　{reason}"));
+            }
+        }
+    }
+    if let Some((n, _)) = check.controlling_layer() {
+        ui.label(format!("算定済みの最小余裕度は{n}段目"));
+    }
+    match check.bond_adoption() {
+        RcBondAdoption::Confirmed => {
+            ui.colored_label(GOOD_GREEN, "付着照査に適合");
+        }
+        RcBondAdoption::Pending(reason) => {
+            ui.colored_label(SECONDARY_AMBER, format!("採用保留　{reason}"));
+        }
+        RcBondAdoption::Failed(_) => {
+            ui.colored_label(
+                ERROR_RED,
+                "付着不適合・設計上FD、Qu採用保留。記録後は同じ条件で上書きできません。",
+            );
+        }
     }
 }

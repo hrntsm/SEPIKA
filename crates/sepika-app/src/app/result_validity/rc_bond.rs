@@ -11,12 +11,19 @@ use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 
+mod beam;
 #[cfg(feature = "gui")]
 mod gui;
 #[cfg(test)]
 mod tests;
 
-pub(in crate::app) type RcBondRecords = BTreeMap<ElemId, [Vec<RcBondRecord>; 4]>;
+pub(in crate::app) type RcBondRecords = BTreeMap<ElemId, [RcBondEntries; 4]>;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(in crate::app) struct RcBondEntries {
+    external: Vec<RcBondRecord>,
+    beams: Vec<beam::BeamRecord>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum Finding {
@@ -200,7 +207,7 @@ impl RcBondAdoptions<'_> {
         })
     }
 
-    fn digest(&self, id: ElemId, evidence: &Evidence) -> String {
+    fn digest(&self, id: ElemId, evidence: &impl Serialize) -> String {
         let confirmations = self.saved.map(|saved| {
             [RcColumnLocalDirection::Y, RcColumnLocalDirection::Z]
                 .map(|axis| saved?.rc_column_confirmation(id, axis)?.bond_conditions())
@@ -218,17 +225,18 @@ impl RcBondAdoptions<'_> {
         )
     }
 
-    fn records(&self, id: ElemId) -> &[RcBondRecord] {
+    fn entries(&self, id: ElemId) -> Option<&RcBondEntries> {
         self.app
             .core
             .scoped
             .rc_bond_records
             .get(&id)
-            .map_or(&[], |records| &records[brittle_index(self.dir, self.sign)])
+            .map(|records| &records[brittle_index(self.dir, self.sign)])
     }
 
     fn current(&self, id: ElemId) -> Option<&Evidence> {
-        self.records(id)
+        self.entries(id)?
+            .external
             .iter()
             .filter(|record| {
                 record.evidence.complete() && record.digest == self.digest(id, &record.evidence)
@@ -242,6 +250,13 @@ impl RcBondAdoptions<'_> {
         if let Some(Failed(reason)) = self.columns.get(&id) {
             return Failed(reason.clone());
         }
+        let beam = self.beam_check(id).map(|result| match result {
+            Ok(check) => check.bond_adoption(),
+            Err(reason) => Pending(reason.into()),
+        });
+        if let Some(Failed(reason)) = beam {
+            return Failed(reason);
+        }
         if let Some(evidence) = self.current(id) {
             return if evidence.finding == Some(Finding::Failed) {
                 Failed(evidence.description())
@@ -252,7 +267,17 @@ impl RcBondAdoptions<'_> {
         if let Some(checked) = self.columns.get(&id) {
             return checked.clone();
         }
-        let reason = if !self.records(id).is_empty() {
+        if let Some(checked) = beam {
+            return if self.app.core.ultimate_include_bond {
+                checked
+            } else {
+                Pending("梁の段別付着照査が無効です".into())
+            };
+        }
+        let reason = if self
+            .entries(id)
+            .is_some_and(|e| !e.external.is_empty() || !e.beams.is_empty())
+        {
             "配筋・計算条件または根拠が確認時と一致しません。再確認が必要です"
         } else if !self.app.core.ultimate_include_bond {
             "付着照査が無効で、別途照査・省略の根拠なし"
@@ -263,11 +288,17 @@ impl RcBondAdoptions<'_> {
     }
 
     fn description(&self, id: ElemId) -> String {
-        match self.for_member(id) {
+        let mut text = match self.for_member(id) {
             RcBondAdoption::Confirmed => format!(
                 "付着による制約なし　{}",
-                self.current(id)
-                    .map_or_else(|| "柱の段別付着照査に適合".into(), Evidence::description)
+                self.current(id).map_or_else(
+                    || if self.beam_input(id).is_some() {
+                        "梁の段別付着照査に適合".into()
+                    } else {
+                        "柱の段別付着照査に適合".into()
+                    },
+                    Evidence::description
+                )
             ),
             RcBondAdoption::Failed(reason) => {
                 format!("付着不適合・設計上FD、破壊時点未確認のためQu採用保留（{reason}）")
@@ -275,7 +306,14 @@ impl RcBondAdoptions<'_> {
             RcBondAdoption::Pending(reason) => {
                 format!("付着未確認・部材種別とQu採用保留（{reason}）")
             }
+        };
+        if let Some(input) = self.beam_input(id) {
+            let result = input
+                .check(&self.app.core.model, id)
+                .map_or_else(str::to_owned, |check| check.detail());
+            text.push_str(&format!("。梁の段別付着（{}）　{result}", input.basis));
         }
+        text
     }
 
     #[cfg(any(feature = "gui", test))]
@@ -299,8 +337,9 @@ impl App {
         sign: PushoverSign,
         record: RcBondRecord,
     ) {
-        let records =
-            &mut self.core.scoped.rc_bond_records.entry(id).or_default()[brittle_index(dir, sign)];
+        let records = &mut self.core.scoped.rc_bond_records.entry(id).or_default()
+            [brittle_index(dir, sign)]
+        .external;
         // 以前の配筋・条件に戻したとき、当時の確定NGを別条件の記録で上書きしない。
         records.retain(|r| r.evidence.finding == Some(Finding::Failed));
         records.push(record);

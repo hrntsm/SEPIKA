@@ -67,6 +67,8 @@ pub struct UltimateCheck {
     pub bond_unchecked_reason: Option<String>,
     /// 方向別入力に対する非降伏RC梁の照査。付着無効または方向別入力なしでは None。
     pub beam_bond: Option<RcUltimateBeamBondChecks>,
+    /// 全数通し筋の曲げ降伏梁の段別付着照査。共通条件を満たさない場合は None。
+    pub beam_through_bond: Option<super::RcUltimateBeamThroughBondCheck>,
     /// 両端曲げ降伏の方向別せん断需要。入力なしは None。従来の需要・耐力・適否には反映しない。
     pub beam_hinge_shear: Option<RcUltimateBeamHingeShearChecks>,
     /// 応力度とは独立したカットオフ筋の必要延長の適否。対象外または適否未確認は None。
@@ -113,20 +115,37 @@ pub enum RcBondAdoption {
 impl UltimateCheck {
     /// 入力した照査範囲の付着の適否を返す。他の未算定や不適合から独立して判定する。
     pub fn bond_adoption(&self) -> RcBondAdoption {
+        RcBondAdoption::from_checks(
+            self.bond_stress.map(|_| self.bond_margin),
+            self.bond_unchecked_reason.as_deref(),
+            self.bond_cutoff_absent,
+            self.bond_development_length_ok,
+        )
+    }
+}
+
+impl RcBondAdoption {
+    pub(super) fn from_checks(
+        margin: Option<f64>,
+        reason: Option<&str>,
+        cutoff_absent: bool,
+        length_ok: Option<bool>,
+    ) -> Self {
         if let Some(reason) = combine_incomplete_reasons(
-            (self.bond_margin < 1.0).then(|| "付着余裕度が1未満".into()),
-            (self.bond_development_length_ok == Some(false))
-                .then_some("カットオフ筋の必要延長不足"),
+            margin
+                .is_some_and(|m| m < 1.0)
+                .then(|| "付着余裕度が1未満".into()),
+            (length_ok == Some(false)).then_some("カットオフ筋の必要延長不足"),
         ) {
             return RcBondAdoption::Failed(reason);
         }
-        if let Some(reason) = &self.bond_unchecked_reason {
-            return RcBondAdoption::Pending(reason.clone());
+        if let Some(reason) = reason {
+            return RcBondAdoption::Pending(reason.to_owned());
         }
-        if self.bond_stress.is_none() || self.bond_margin.is_nan() {
+        if margin.is_none_or(f64::is_nan) {
             return RcBondAdoption::Pending("付着照査が無効または応力度が未算定".into());
         }
-        if !self.bond_cutoff_absent && self.bond_development_length_ok.is_none() {
+        if !cutoff_absent && length_ok.is_none() {
             return RcBondAdoption::Pending("カットオフ筋の有無・必要延長が未確認".into());
         }
         RcBondAdoption::Confirmed
@@ -202,6 +221,7 @@ fn unchecked_member(elem: ElemId, kind: MemberKind, reason: &str) -> UltimateChe
         bond_stress: None,
         bond_unchecked_reason: None,
         beam_bond: None,
+        beam_through_bond: None,
         beam_hinge_shear: None,
         bond_development_length_ok: None,
         bond_cutoff_absent: false,
@@ -427,24 +447,16 @@ fn check_member(
         _ => return Ok(None),
     };
     let shear_symbol = "Qsu";
-    let bond_detail = |stress: Option<super::rc_bond::RcUltimateBondStress>, margin: f64| {
+    let bond_detail = |stress: Option<RcUltimateBondStress>| {
         if !opts.include_bond {
             "τD=無効, Kfb=無効, 付着余裕度=無効".into()
         } else if let Some(stress) = stress {
-            let status = if margin < 1.0 {
-                "（応力度NG）"
-            } else {
-                ""
-            };
-            format!(
-                "τD={:.3} N/mm², Kfb={:.3} N/mm², 付着余裕度={margin:.3}{status}",
-                stress.demand_mpa, stress.capacity_mpa
-            )
+            stress.detail()
         } else {
             "τD=未算定, Kfb=未算定, 付着余裕度=未算定".into()
         }
     };
-    let unavailable_bond_detail = || bond_detail(None, f64::NAN);
+    let unavailable_bond_detail = || bond_detail(None);
     let unchecked_without_bond_values = |reason: &str| {
         let mut check = unchecked_member(elem.id, kind, reason);
         check.bond_unchecked_reason = opts.include_bond.then(|| reason.to_owned());
@@ -585,7 +597,7 @@ fn check_member(
             _ => return Err("終局付着は矩形断面のRC梁・柱に限ります"),
         };
         if !one_layer {
-            return Err("終局付着は一段配筋に限ります");
+            return Err("この付着入力による終局付着は一段配筋に限ります");
         }
         let direction = match input.axis {
             RcUltimateBondAxis::Strong => RcDirection::Strong,
@@ -747,6 +759,7 @@ fn check_member(
         })
     };
     let mut beam_bond = None;
+    let mut beam_through_bond = None;
     let mut legacy_length_reason = None;
     let mut bond_cutoff_absent = false;
     let (bond_stress, bond_issue, bond_development_length_ok) = if !opts.include_bond {
@@ -853,6 +866,24 @@ fn check_member(
             .or(positive.unchecked_reason)
             .or(negative.unchecked_reason);
         (stress, issue, developmental)
+    } else if let Some(RcUltimateBondDemand::BeamThroughLayers(input)) = demand.bond {
+        match input.check(
+            model,
+            elem,
+            shape,
+            mat,
+            l_clear.as_ref().ok().copied(),
+            demand.static_beam_hinge_mechanism,
+        ) {
+            Err(reason) => (None, Some(reason), None),
+            Ok(check) => {
+                let stress = check.controlling_layer().map(|(_, s)| s);
+                let issue = check.unchecked_reason;
+                bond_cutoff_absent = true;
+                beam_through_bond = Some(check);
+                (stress, issue, None)
+            }
+        }
     } else if let Some(bond) = demand.bond {
         let result = check_legacy_bond(bond);
         legacy_length_reason = result
@@ -878,8 +909,12 @@ fn check_member(
             checks.negative.detail("負")
         )
     });
-    let bond_detail = |stress, margin| {
-        let detail = bond_detail(stress, margin);
+    let bond_detail = || {
+        let mut detail = bond_detail(bond_stress);
+        if let Some(check) = &beam_through_bond {
+            detail.push('。');
+            detail.push_str(&check.detail());
+        }
         if let Some(by_direction) = &directional_detail {
             format!("{detail}。{by_direction}")
         } else if let Some(reason) = legacy_length_reason {
@@ -900,12 +935,11 @@ fn check_member(
         check.bond_stress = bond_stress;
         check.bond_unchecked_reason = bond_issue.map(str::to_owned);
         check.beam_bond = beam_bond;
+        check.beam_through_bond = beam_through_bond.clone();
         check.bond_development_length_ok = bond_development_length_ok;
         check.bond_cutoff_absent = bond_cutoff_absent;
         check.bond_margin = bond_margin;
-        check
-            .detail
-            .push_str(&format!("。{}", bond_detail(bond_stress, bond_margin)));
+        check.detail.push_str(&format!("。{}", bond_detail()));
         for issue in [bond_issue, bond_length_issue].into_iter().flatten() {
             check.detail.push('。');
             check.detail.push_str(issue);
@@ -1013,7 +1047,11 @@ fn check_member(
         }
         Err(span_reason) => {
             let reason = span_reason;
-            return if beam_bond.is_some() {
+            return if beam_bond.is_some()
+                || matches!(
+                    demand.bond,
+                    Some(RcUltimateBondDemand::BeamThroughLayers(_))
+                ) {
                 unchecked_bending(reason)
             } else {
                 unchecked(reason)
@@ -1176,13 +1214,14 @@ fn check_member(
             static_beam_reasons.push("大地震時の付着の照査条件を満たしません".into());
         }
         let reason = static_beam_reasons.join("。");
-        let bond_detail = bond_detail(bond_stress, bond_margin);
+        let bond_detail = bond_detail();
         return Ok(Some(UltimateCheck {
             mu,
             qsu,
             bond_stress,
             bond_unchecked_reason: bond_issue.map(str::to_owned),
             beam_bond,
+            beam_through_bond,
             bond_development_length_ok,
             bond_cutoff_absent,
             bond_margin,
@@ -1389,7 +1428,7 @@ fn check_member(
         _ if legacy_span_issue.is_some() => "Mu=未算定".into(),
         _ => format!("Mu={mu:.0} N·mm"),
     };
-    let bond_detail = bond_detail(bond_stress, bond_margin);
+    let bond_detail = bond_detail();
     let span_detail = legacy_span_mm.map_or_else(
         || "L=未算定（従来の内法）".into(),
         |span_mm| format!("L={span_mm} mm"),
@@ -1430,6 +1469,7 @@ fn check_member(
         bond_stress,
         bond_unchecked_reason: bond_issue.map(str::to_owned),
         beam_bond,
+        beam_through_bond,
         bond_development_length_ok,
         bond_cutoff_absent,
         shear_margin,

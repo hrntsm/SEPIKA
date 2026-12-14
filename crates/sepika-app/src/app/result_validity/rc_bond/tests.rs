@@ -245,10 +245,8 @@ fn changing_the_adopted_step_or_local_column_conditions_requires_reconfirmation(
 }
 
 #[cfg(feature = "gui")]
-#[test]
-fn recording_a_negative_direction_exemption_in_the_design_tab_is_visible_in_the_report() {
+fn edit_bond_tab(app: &mut App, actions: &[(&str, Option<&str>)]) -> Vec<String> {
     use egui::{Event, PointerButton, Shape};
-    let mut app = wall_app(input_model());
     let ctx = egui::Context::default();
     ctx.global_style_mut(|style| style.animation_time = 0.);
     let mut draw = |events| {
@@ -261,18 +259,11 @@ fn recording_a_negative_direction_exemption_in_the_design_tab_is_visible_in_the_
                 )),
                 ..Default::default()
             },
-            |ui| crate::ultimate_view::ultimate_table(ui, &mut app),
+            |ui| crate::ultimate_view::ultimate_table(ui, app),
         )
         .shapes
     };
-    for (label, text) in [
-        ("RC梁・柱の付着照査と設計採用", None),
-        ("負加力", None),
-        ("省略", None),
-        ("検討範囲と判断根拠", Some("付着割裂なしを全段で確認")),
-        ("照査表や配筋図の出典", Some("S-15 改訂3")),
-        ("この条件で記録", None),
-    ] {
+    for &(label, text) in actions {
         draw(vec![]);
         let pos = draw(vec![])
             .into_iter()
@@ -295,6 +286,30 @@ fn recording_a_negative_direction_exemption_in_the_design_tab_is_visible_in_the_
             draw(vec![Event::Text(value.into())]);
         }
     }
+    draw(vec![])
+        .into_iter()
+        .filter_map(|s| match s.shape {
+            Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(feature = "gui")]
+#[test]
+fn recording_a_negative_direction_exemption_in_the_design_tab_is_visible_in_the_report() {
+    let mut app = wall_app(input_model());
+    edit_bond_tab(
+        &mut app,
+        &[
+            ("RC梁・柱の付着照査と設計採用", None),
+            ("負加力", None),
+            ("省略", None),
+            ("検討範囲と判断根拠", Some("付着割裂なしを全段で確認")),
+            ("照査表や配筋図の出典", Some("S-15 改訂3")),
+            ("この条件で記録", None),
+        ],
+    );
     let app = reopen(app);
     let csv = crate::summary::build_report_csv(&app);
     assert!(
@@ -306,5 +321,217 @@ fn recording_a_negative_direction_exemption_in_the_design_tab_is_visible_in_the_
     assert!(matches!(
         app.rc_bond_adoptions(X, Positive).for_member(ElemId(0)),
         Pending(_)
+    ));
+}
+
+const BEAM: ElemId = ElemId(2);
+
+fn beam_app() -> App {
+    use sepika_core::model::{FrameSectionUse, ZoneSource};
+    use sepika_core::section_shape::{RebarSize, StandardRebar};
+    let mut model = crate::app::rc_wall_side_column_tests::fixture::expanded_model();
+    model.elements.pop();
+    for node in &mut model.nodes {
+        if node.coord[0] > 0. {
+            node.coord[0] = 2400.;
+        }
+    }
+    for elem in &mut model.elements {
+        elem.rigid_zone.source_i = ZoneSource::Manual;
+        elem.rigid_zone.source_j = ZoneSource::Manual;
+    }
+    let section = &mut model.sections[1];
+    let Some(SectionShape::RcBeamRect { rebar, .. }) = &mut section.shape else {
+        unreachable!()
+    };
+    rebar.top = vec![2, 2];
+    rebar.bottom = vec![2, 2];
+    rebar.main_dia = RebarSize::Standard(StandardRebar::D19);
+    rebar.stirrup.dia = RebarSize::Standard(StandardRebar::D10);
+    let mut beam = SectionShape::RcBeamRect {
+        b: 460.,
+        d: 350.,
+        rebar: rebar.clone(),
+    }
+    .to_section(section.id, section.name.clone());
+    beam.material = section.material;
+    beam.rebar_material = section.rebar_material;
+    beam.shear_rebar_material = section.shear_rebar_material;
+    beam.frame_use = Some(FrameSectionUse::Girder);
+    *section = beam;
+    let mut app = wall_app(model);
+    app.core.ultimate_include_bond = true;
+    app.core.ultimate_use_pushover = false;
+    app
+}
+
+fn through() -> beam::BeamInput {
+    beam::BeamInput {
+        through: true,
+        both_ends: Some(true),
+        top: Some(false),
+        distance_mm: 0.,
+        mz_kn_m: 49.5,
+        fy_mpa: 380.,
+        representative: true,
+        basis: "配筋図S-21・終局応力表B1".into(),
+        layers: [beam::Layer {
+            plane: beam::Plane::Unreinforced,
+            clear_mm: 321.9,
+            cover_mm: 49.95,
+            count: 2,
+            ..Default::default()
+        }; 2],
+    }
+}
+
+#[test]
+fn beam_planes_reach_the_ultimate_table_and_report_only_in_the_recorded_direction() {
+    let mut app = beam_app();
+    for i in 0..app.core.model.load_cases.len() {
+        app.run_linear_static(sepika_core::ids::LoadCaseId(i as u32));
+        assert!(
+            app.core.scoped.last_error.is_none(),
+            "{:?}",
+            app.core.scoped.last_error
+        );
+    }
+    app.save_beam_bond(BEAM, X, Positive, through()).unwrap();
+    let mut app = reopen(app);
+    let checks = app.compute_ultimate_checks().unwrap();
+    let beam = checks.iter().find(|r| r.elem == BEAM).unwrap();
+    assert!(matches!(beam.bond_adoption(), Failed(_)), "{beam:?}");
+    let layers = beam.beam_through_bond.as_ref().unwrap();
+    assert_eq!(layers.controlling_layer().unwrap().0, 2);
+    assert!((beam.bond_margin - 0.968368).abs() < 5e-7);
+    assert!(beam.detail.contains("2段目") && beam.detail.contains("応力度NG"));
+    let report = crate::summary::build_report_csv(&app);
+    assert!(report.contains("配筋図S-21") && report.contains("算定済みの最小余裕度は2段目"));
+    app.core.analysis_cfg.push_sign = Negative;
+    assert!(app
+        .compute_ultimate_checks()
+        .unwrap()
+        .iter()
+        .all(|c| c.beam_through_bond.is_none()));
+    for (dir, sign, id) in [
+        (X, Negative, BEAM),
+        (Y, Positive, BEAM),
+        (X, Positive, ElemId(3)),
+    ] {
+        assert!(matches!(
+            app.rc_bond_adoptions(dir, sign).for_member(id),
+            Pending(_)
+        ));
+    }
+}
+
+#[test]
+fn a_partial_beam_failure_survives_disabling_reopening_and_restoring_the_section() {
+    let mut app = beam_app();
+    let mut partial = through();
+    partial.layers[0].plane = beam::Plane::Unconfirmed;
+    app.save_beam_bond(BEAM, X, Positive, partial).unwrap();
+    let mut passing = through();
+    passing.both_ends = Some(false);
+    assert!(app
+        .save_beam_bond(BEAM, X, Positive, passing.clone())
+        .is_err());
+    app.core.ultimate_include_bond = false;
+    let mut app = reopen(app);
+    let checks = app.rc_bond_adoptions(X, Positive);
+    assert!(matches!(checks.for_member(BEAM), Failed(_)));
+    assert!(checks.record(BEAM, evidence(Finding::Omitted)).is_none());
+    app.core.ultimate_include_bond = true;
+    app.core.model.materials[0].fc = Some(27.);
+    assert!(matches!(
+        app.rc_bond_adoptions(X, Positive).for_member(BEAM),
+        Pending(_)
+    ));
+    app.save_beam_bond(BEAM, X, Positive, passing).unwrap();
+    assert_eq!(
+        app.rc_bond_adoptions(X, Positive).for_member(BEAM),
+        Confirmed
+    );
+    app.core.model.materials[0].fc = Some(24.);
+    assert!(matches!(
+        app.rc_bond_adoptions(X, Positive).for_member(BEAM),
+        Failed(_)
+    ));
+}
+
+#[test]
+fn an_unknown_inner_plane_is_pending_until_separately_confirmed() {
+    let mut app = beam_app();
+    let mut input = through();
+    input.through = false;
+    assert!(app
+        .save_beam_bond(BEAM, X, Positive, input.clone())
+        .is_err());
+    input.through = true;
+    input.layers[1].plane = beam::Plane::Unconfirmed;
+    app.save_beam_bond(BEAM, X, Positive, input.clone())
+        .unwrap();
+    let mut app = reopen(app);
+    let checks = app.rc_bond_adoptions(X, Positive);
+    assert!(matches!(checks.for_member(BEAM), Pending(_)));
+    assert!(checks.beam_check(BEAM).unwrap().unwrap().layers[1]
+        .stress
+        .is_err());
+    input.layers[1].plane = beam::Plane::Reinforced;
+    input.layers[1].area_mm2 = 142.66;
+    input.layers[1].spacing_mm = 100.;
+    app.save_beam_bond(BEAM, X, Positive, input).unwrap();
+    let mut app = reopen(app);
+    let checks = app.rc_bond_adoptions(X, Positive);
+    assert_eq!(checks.for_member(BEAM), Confirmed);
+    let check = checks.beam_check(BEAM).unwrap().unwrap();
+    assert_eq!(check.controlling_layer().unwrap().0, 1);
+    assert!((check.layers[1].stress.unwrap().capacity_mpa - 2.25).abs() < 1e-12);
+    app.core.ultimate_include_bond = false;
+    assert!(matches!(
+        app.rc_bond_adoptions(X, Positive).for_member(BEAM),
+        Pending(_)
+    ));
+}
+
+#[cfg(feature = "gui")]
+#[test]
+fn editing_yield_in_the_beam_panel_shows_and_records_inner_failure() {
+    let mut app = beam_app();
+    edit_bond_tab(&mut app, &[]);
+    let mut input = through();
+    input.both_ends = Some(false);
+    app.save_beam_bond(BEAM, X, Positive, input).unwrap();
+    assert_eq!(
+        app.rc_bond_adoptions(X, Positive).for_member(BEAM),
+        Confirmed
+    );
+    let labels = edit_bond_tab(
+        &mut app,
+        &[
+            ("RC梁・柱の付着照査と設計採用", None),
+            ("部材 ID 0 S0", None),
+            ("部材 ID 2 S1", None),
+            ("梁の通し筋の段別付着照査", None),
+            ("両端降伏", None),
+            ("段別照査を記録", None),
+        ],
+    );
+    for expected in [
+        "記録済みの段別照査",
+        "1段目（その他の鉄筋） OK",
+        "2段目（その他の鉄筋） NG",
+        "余裕度 0.968368",
+    ] {
+        assert!(
+            labels.iter().any(|label| label.contains(expected)),
+            "{expected}: {labels:?}"
+        );
+    }
+    let mut app = reopen(app);
+    edit_bond_tab(&mut app, &[]);
+    assert!(matches!(
+        app.rc_bond_adoptions(X, Positive).for_member(BEAM),
+        Failed(_)
     ));
 }

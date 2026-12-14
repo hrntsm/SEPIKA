@@ -1,0 +1,221 @@
+use super::*;
+use sepika_core::model::Model;
+use sepika_design_jp::ultimate::{
+    RcUltimateBeamBondLayer, RcUltimateBeamBondTensionSide, RcUltimateBeamThroughBond,
+    RcUltimateBeamThroughBondCheck, RcUltimateBondConfinement, RcUltimateBondDemand,
+    RcUltimateBondTransverseRebar, RcUltimateThroughBarYield,
+};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(super) enum Plane {
+    #[default]
+    Unconfirmed,
+    Unreinforced,
+    Reinforced,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(super) struct Layer {
+    pub plane: Plane,
+    pub clear_mm: f64,
+    pub cover_mm: f64,
+    pub count: u32,
+    pub area_mm2: f64,
+    pub spacing_mm: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(super) struct BeamInput {
+    pub through: bool,
+    pub both_ends: Option<bool>,
+    pub top: Option<bool>,
+    pub distance_mm: f64,
+    pub mz_kn_m: f64,
+    pub fy_mpa: f64,
+    pub layers: [Layer; 2],
+    pub representative: bool,
+    pub basis: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct BeamRecord {
+    input: BeamInput,
+    digest: String,
+    failed: bool,
+}
+
+#[derive(Serialize)]
+pub(super) struct BeamSection {
+    pub span_mm: f64,
+    pub depth_mm: f64,
+    pub diameter_mm: f64,
+    pub rows: Vec<(u32, f64)>,
+}
+
+impl BeamSection {
+    pub(super) fn read(model: &Model, id: ElemId, top: bool) -> Result<Self, &'static str> {
+        let elem = model.element(id).ok_or("梁を確認できません")?;
+        let Some(SectionShape::RcBeamRect { b, d, rebar }) =
+            model.element_section(elem).and_then(|s| s.shape.as_ref())
+        else {
+            return Err("矩形RC梁を選択してください");
+        };
+        if [&rebar.top, &rebar.bottom]
+            .iter()
+            .any(|v| !(1..=2).contains(&v.len()))
+        {
+            return Err("上下各一段又は二段の配筋を指定してください");
+        }
+        let span_mm = sepika_design_jp::rc::rc_member_clear_span(elem, model)
+            .map_err(|_| "両端のフェースと内法長さを確認してください")?;
+        let bars = rebar
+            .bar_positions(*b, *d)
+            .map_err(|_| "主筋配置を確認できません")?;
+        let rows = bars
+            .chunk_by(|a, b| a.y == b.y)
+            .filter(|row| (row[0].y > 0.) == top)
+            .map(|row| (row.len() as u32, d / 2. - row[0].y.abs()))
+            .collect();
+        Ok(Self {
+            span_mm,
+            depth_mm: if top {
+                rebar.top_effective_depth(*d)
+            } else {
+                rebar.bottom_effective_depth(*d)
+            },
+            diameter_mm: rebar.main_dia.designation_or_diameter_mm(),
+            rows,
+        })
+    }
+}
+
+impl BeamInput {
+    fn demand(&self, model: &Model, id: ElemId) -> Result<RcUltimateBeamThroughBond, &'static str> {
+        if !self.through {
+            return Err("全数通し筋であることを確認してください");
+        }
+        let top = self.top.ok_or("引張側を選択してください")?;
+        let section = BeamSection::read(model, id, top)?;
+        let mut layers = [None; 2];
+        for (i, &(bar_count, center_from_edge_mm)) in section.rows.iter().enumerate() {
+            let layer = self.layers[i];
+            if layer.clear_mm <= 0. || layer.cover_mm <= 0. {
+                continue;
+            }
+            let transverse_rebar = match layer.plane {
+                Plane::Unconfirmed => continue,
+                Plane::Unreinforced => None,
+                Plane::Reinforced => Some(RcUltimateBondTransverseRebar {
+                    area_mm2: layer.area_mm2,
+                    spacing_mm: layer.spacing_mm,
+                }),
+            };
+            layers[i] = Some(RcUltimateBeamBondLayer {
+                bar_count,
+                center_from_edge_mm,
+                confinement: RcUltimateBondConfinement {
+                    clear_spacing_mm: layer.clear_mm,
+                    minimum_cover_mm: layer.cover_mm,
+                    splitting_plane_bar_count: layer.count,
+                    transverse_rebar,
+                },
+            });
+        }
+        Ok(RcUltimateBeamThroughBond {
+            distance_from_i_face_mm: self.distance_mm,
+            mz_nmm: self.mz_kn_m * 1e6,
+            tension_side: if top {
+                RcUltimateBeamBondTensionSide::Top
+            } else {
+                RcUltimateBeamBondTensionSide::Bottom
+            },
+            yielding: match self.both_ends.ok_or("曲げ降伏条件を選択してください")? {
+                true => RcUltimateThroughBarYield::BothEnds,
+                false => RcUltimateThroughBarYield::OneEndWithOtherElastic,
+            },
+            clear_span_mm: section.span_mm,
+            effective_depth_mm: section.depth_mm,
+            bar_designation_mm: section.diameter_mm,
+            design_yield_stress_mpa: self.fy_mpa,
+            layers,
+            represents_all_bond_checks: self.representative,
+        })
+    }
+
+    pub(super) fn check(
+        &self,
+        model: &Model,
+        id: ElemId,
+    ) -> Result<RcUltimateBeamThroughBondCheck, &'static str> {
+        self.demand(model, id)?.check_member(model, id)
+    }
+}
+
+impl RcBondAdoptions<'_> {
+    fn beam_digest(&self, id: ElemId, input: &BeamInput) -> String {
+        let section = input
+            .top
+            .and_then(|top| BeamSection::read(&self.app.core.model, id, top).ok());
+        self.digest(id, &(input, section))
+    }
+
+    pub(super) fn beam_input(&self, id: ElemId) -> Option<&BeamInput> {
+        self.entries(id)?
+            .beams
+            .iter()
+            .find(|r| r.digest == self.beam_digest(id, &r.input))
+            .map(|r| &r.input)
+    }
+
+    pub(super) fn beam_check(
+        &self,
+        id: ElemId,
+    ) -> Option<Result<RcUltimateBeamThroughBondCheck, &'static str>> {
+        Some(self.beam_input(id)?.check(&self.app.core.model, id))
+    }
+
+    pub(crate) fn beam_demand(&self, id: ElemId) -> Option<RcUltimateBondDemand> {
+        let demand = self.beam_input(id)?.demand(&self.app.core.model, id).ok()?;
+        Some(RcUltimateBondDemand::BeamThroughLayers(demand))
+    }
+}
+
+#[cfg(any(feature = "gui", test))]
+impl App {
+    pub(super) fn save_beam_bond(
+        &mut self,
+        id: ElemId,
+        dir: SeismicDir,
+        sign: PushoverSign,
+        input: BeamInput,
+    ) -> Result<(), &'static str> {
+        if !self.study_is_main() || !self.core.ultimate_include_bond {
+            return Err("本案で大地震時の付着照査を有効にしてください");
+        }
+        let checks = self.rc_bond_adoptions(dir, sign);
+        if matches!(checks.for_member(id), RcBondAdoption::Failed(_)) {
+            return Err("同じ条件の付着不適合は上書きできません");
+        }
+        let check = input.check(&self.core.model, id)?;
+        if input.basis.trim().is_empty() {
+            return Err("配筋図・応力の確認根拠を入力してください");
+        }
+        if check.controlling_layer().is_none() {
+            return Err("少なくとも一段の最不利面を確認してください");
+        }
+        let record = BeamRecord {
+            digest: checks.beam_digest(id, &input),
+            input,
+            failed: matches!(check.bond_adoption(), RcBondAdoption::Failed(_)),
+        };
+        let entries =
+            &mut self.core.scoped.rc_bond_records.entry(id).or_default()[brittle_index(dir, sign)];
+        entries.beams.retain(|r| r.failed);
+        entries.beams.push(record);
+        entries
+            .external
+            .retain(|r| r.evidence.finding == Some(Finding::Failed));
+        self.core.scoped.staleness.unsaved_changes = true;
+        Ok(())
+    }
+}

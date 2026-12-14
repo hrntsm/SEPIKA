@@ -70,6 +70,17 @@ struct BarCheck {
     cover: f64,
 }
 
+pub(crate) fn beam_cast_down(model: &Model, elem: &ElementData) -> Result<[f64; 2], &'static str> {
+    let [i, j] = super::frame_end_positions(model, elem)
+        .ok_or("主筋の下側を求める梁の実材軸を確認できません")?;
+    let [ex, ey, ez] = local_frame_axes(i, j, elem.local_axis.ref_vector)?;
+    if ex[2].abs() > 32.0 * f64::EPSILON {
+        return Err("傾斜梁の主筋は水平鉄筋の打込み深さを確認できません");
+    }
+    let vertical_projection = ey[2].hypot(ez[2]);
+    Ok([-ez[2] / vertical_projection, -ey[2] / vertical_projection])
+}
+
 pub(crate) fn recover(
     model: &Model,
     elem: &ElementData,
@@ -81,16 +92,7 @@ pub(crate) fn recover(
         || rc_member_clear_span(elem, model).map_err(|reason| reason.to_string()),
         |geometry| Ok(geometry.clear_span_mm),
     );
-    let cast_down = (|| {
-        let [i, j] = super::frame_end_positions(model, elem)
-            .ok_or("主筋の下側を求める梁の実材軸を確認できません")?;
-        let [ex, ey, ez] = local_frame_axes(i, j, elem.local_axis.ref_vector)?;
-        if ex[2].abs() > 32.0 * f64::EPSILON {
-            return Err("傾斜梁の主筋は水平鉄筋の打込み深さを確認できません");
-        }
-        let vertical_projection = ey[2].hypot(ez[2]);
-        Ok([-ez[2] / vertical_projection, -ey[2] / vertical_projection])
-    })();
+    let cast_down = beam_cast_down(model, elem);
     let response = (|| {
         clear_length_mm.as_ref().map_err(Clone::clone)?;
         let length_mm = geometry.map_or_else(
@@ -184,7 +186,7 @@ fn cover_mm(
     distance - radius
 }
 
-fn casting_depth_mm(
+pub(crate) fn casting_depth_mm(
     RebarPoint { x, y }: RebarPoint,
     [down_x, down_y]: [f64; 2],
     [half_width, half_depth]: [f64; 2],
