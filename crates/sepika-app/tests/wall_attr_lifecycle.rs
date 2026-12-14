@@ -93,6 +93,7 @@ fn adjacent_walls() -> Model {
                 opening_area: 200_000.0,
                 opening_weight: 100.0,
                 openings: vec![WallOpening {
+                    reinforcement: None,
                     width: 800.0,
                     height: 1000.0,
                     offset: Some([100.0, 300.0]),
@@ -108,6 +109,7 @@ fn adjacent_walls() -> Model {
                 opening_area: 400_000.0,
                 opening_weight: 125.0,
                 openings: vec![WallOpening {
+                    reinforcement: None,
                     width: 500.0,
                     height: 500.0,
                     offset: Some([250.0, 1400.0]),

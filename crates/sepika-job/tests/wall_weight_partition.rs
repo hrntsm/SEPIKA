@@ -572,6 +572,7 @@ fn fixture(top: f64) -> Model {
 }
 fn opening(x: f64, z: f64) -> WallOpening {
     WallOpening {
+        reinforcement: None,
         width: 2000.0,
         height: 1000.0,
         offset: Some([x, z]),
@@ -720,6 +721,7 @@ fn opening_weight_without_position_keeps_totals_and_blocks_required_partition() 
 fn missing_opening_position_fails_weight_and_preparation() {
     let mut model = fixture(6000.0);
     model.wall_plates[0].openings = vec![WallOpening {
+        reinforcement: None,
         width: 2000.0,
         height: 1000.0,
         offset: None,
@@ -738,6 +740,7 @@ fn invalid_geometry_and_nonfinite_input_are_diagnostics() {
     for value in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         let mut model = fixture(6000.0);
         model.wall_plates[0].openings = vec![WallOpening {
+            reinforcement: None,
             width: value,
             height: 1000.0,
             offset: Some([0.0, 0.0]),
@@ -785,6 +788,7 @@ fn real_assembly_preserves_physical_wall_mass_in_both_routes_and_methods() {
     let rc_unit_weight = 24e-6;
     let finish_intensity = 0.001;
     let wall_opening = WallOpening {
+        reinforcement: None,
         width: 1500.0,
         ..opening(1000.0, 1000.0)
     };

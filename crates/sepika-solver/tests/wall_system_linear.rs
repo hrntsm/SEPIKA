@@ -465,6 +465,7 @@ fn diagonal_opening_pair_changes_static_displacement_at_horizontal_gap_boundary(
         linear_static_once(&expanded, LoadCaseId(0)).unwrap().disp[2][0]
     };
     let opening = |width, height, x, z| WallOpening {
+        reinforcement: None,
         width,
         height,
         offset: Some([x, z]),
@@ -490,6 +491,7 @@ fn diagonal_opening_pair_changes_static_displacement_at_horizontal_gap_boundary(
 #[test]
 fn opening_wall_classification_uses_individual_openings_and_side_columns() {
     let make_opening = |width, height, x, z| WallOpening {
+        reinforcement: None,
         width,
         height,
         offset: Some([x, z]),
@@ -641,6 +643,7 @@ fn rc_opening_threshold_model(column_size_mm: f64, width_mm: f64, height_mm: f64
         opening_weight: 0.0,
         slit: Default::default(),
         openings: vec![WallOpening {
+            reinforcement: None,
             width: width_mm,
             height: height_mm,
             offset: Some([600.0, 650.0]),
@@ -659,6 +662,7 @@ fn opening_reaching_the_offset_slab_and_upper_girder_is_misc_wall() {
         opening_weight: 0.0,
         slit: Default::default(),
         openings: vec![WallOpening {
+            reinforcement: None,
             width: 500.0,
             height: 2450.0,
             offset: Some([900.0, 350.0]),
@@ -710,6 +714,7 @@ fn beam_top_height_uses_the_wall_plates_setting() {
         opening_weight: 0.0,
         slit: Default::default(),
         openings: vec![WallOpening {
+            reinforcement: None,
             width: 1600.0,
             height: 1250.0,
             offset: Some([500.0, 500.0]),
@@ -752,6 +757,7 @@ fn beam_top_height_uses_the_wall_plates_setting() {
 #[ignore = "Issue821の現行モデル監査。開口モデルの妥当性を保証する回帰試験ではない"]
 fn audit_rc_wall_opening_linear_response() {
     let opening = |width, height, x, z| WallOpening {
+        reinforcement: None,
         width,
         height,
         offset: Some([x, z]),
@@ -1719,6 +1725,7 @@ fn rc_opening_reduces_shear_stiffness_while_linear_wall_uses_gross_ea_and_ei() {
             opening_weight: 0.0,
             slit: Default::default(),
             openings: vec![WallOpening {
+                reinforcement: None,
                 width: 1000.0,
                 height: 1200.0,
                 offset: Some([1500.0, 900.0]),
@@ -1743,6 +1750,7 @@ fn rc_opening_without_side_columns_keeps_the_non_seismic_wall_stiffness() {
         opening_weight: 0.0,
         slit: Default::default(),
         openings: vec![WallOpening {
+            reinforcement: None,
             width: 1000.0,
             height: 1200.0,
             offset: Some([1500.0, 900.0]),

@@ -365,11 +365,13 @@ fn test_wall_attr_total_opening_area_prefers_openings() {
         finish_intensity: 0.0,
         openings: vec![
             WallOpening {
+                reinforcement: None,
                 width: 1000.0,
                 height: 2000.0,
                 offset: None,
             },
             WallOpening {
+                reinforcement: None,
                 width: 500.0,
                 height: 800.0,
                 offset: Some([3000.0, 500.0]),
@@ -387,6 +389,7 @@ fn test_wall_attr_total_opening_area_prefers_openings() {
     assert_eq!(attr.opening_dims(), None);
 
     attr.openings.push(WallOpening {
+        reinforcement: None,
         width: 0.0,
         height: 1000.0,
         offset: None,

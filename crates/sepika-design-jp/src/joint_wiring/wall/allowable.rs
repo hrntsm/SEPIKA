@@ -9,6 +9,7 @@ use sepika_core::model::{
 use sepika_core::section_shape::SectionShape;
 
 mod continuous;
+mod openings;
 
 pub(super) fn check(
     context: &WallCheckContext<'_>,
@@ -19,6 +20,11 @@ pub(super) fn check(
     batch: &[(ElemId, ForcesAt<'_>)],
 ) -> CheckOutcome {
     let index = context.side_columns.get().expect("解決済みの側柱接続");
+    if let Some(id) = openings::excluded_neighbor(context.model, index, bindings) {
+        return CheckOutcome::Skipped {
+            reason: format!("連続耐震壁の壁 ID {} が開口の成立条件を満たしません", id.0),
+        };
+    }
     if bindings.iter().any(|b| {
         index
             .replacement_bindings(b.column)
@@ -157,8 +163,8 @@ fn prepare(
         .map_err(|reason| reason.to_string())?;
     let trapezoid = (g.lw_top - g.lw_bottom).abs() > 1e-8 * g.lw_bottom.max(g.lw_top);
     if continuous {
-        if opening.is_some() || trapezoid {
-            return Err("開口または台形を含む連続耐震壁は未対応です".into());
+        if trapezoid {
+            return Err("台形を含む連続耐震壁は未対応です".into());
         }
         if let Some(reason) = &geometry_issue {
             return Err(format!("連続耐震壁の柱寸法が不足しています（{reason}）"));
@@ -200,7 +206,7 @@ fn prepare(
     if trapezoid && opening.is_some() {
         return Err("開口がある台形壁は区間内の支配断面を確認できません".into());
     }
-    let opening_reduction = if let Some(assessment) = opening {
+    let opening_reduction = if let Some(assessment) = opening.filter(|_| !continuous) {
         let s = assessment.standard;
         let r1 = 1.0 - 1.1 * s.opening_width_mm / s.wall_length_mm;
         let r3 = opening_height_reduction(context, wall, g, s.opening_height_mm)?;
@@ -273,7 +279,7 @@ fn evaluate(
     forces: ForcesAt<'_>,
 ) -> Result<CheckOutcome, String> {
     let span = prepare(context, wall, g, bindings, forces, false)?;
-    finish(context, g, span, &[])
+    finish(context, g, span, &[], None)
 }
 
 struct Panel {
@@ -287,6 +293,7 @@ fn finish(
     g: &WallElementGeometry,
     span: Span,
     panels: &[Panel],
+    layout: Option<openings::Layout>,
 ) -> Result<CheckOutcome, String> {
     let Span {
         input,
@@ -389,6 +396,9 @@ fn finish(
         match &mut result {
             CheckOutcome::Checked(row) => row.detail = detail,
             CheckOutcome::Skipped { reason } => reason.insert_str(0, &format!("{detail}: ")),
+        }
+        if let Some(layout) = &layout {
+            result = layout.check(context, panels, &inp, end, result);
         }
         results.push(result);
     }
@@ -513,6 +523,37 @@ fn column_range(
     }
 }
 
+fn column_properties(
+    model: &Model,
+    column: &ElementData,
+    axis: [f64; 3],
+) -> Result<(f64, f64, f64), String> {
+    let fail = |reason: &str| format!("側柱 ID {}: {reason}", column.id.0);
+    let placement = model.calculation_beam_placement(SupportMemberId::Primary(column.id))?;
+    use crate::ultimate::rc_props::{rc_bar_props, RcDirection};
+    let direction = match &placement.section_shape {
+        SectionShape::RcColumnRect { .. } => {
+            if dot(axis, placement.axes[1]).abs() >= 1.0 - 1e-9 {
+                RcDirection::Strong
+            } else if dot(axis, placement.axes[2]).abs() >= 1.0 - 1e-9 {
+                RcDirection::Weak
+            } else {
+                return Err(fail("壁面内方向と柱断面主軸が一致しません"));
+            }
+        }
+        SectionShape::RcColumnCircle { .. } => RcDirection::Strong,
+        _ => return Err(fail("側柱の断面と配筋を確認できません")),
+    };
+    let props = rc_bar_props(&placement.section_shape, direction, false)
+        .filter(|props| props.n_tension > 0)
+        .ok_or_else(|| fail("面内方向の主筋配筋が不足または不正で、有効せい d を確認できません"))?;
+    let (b, d_eff, pw) = (props.b_dir, props.d_eff, props.pw);
+    if ![b, d_eff, pw].iter().all(|v| v.is_finite() && *v > 0.0) {
+        return Err(fail("幅・有効せい・帯筋比の有限な正値が不足しています"));
+    }
+    Ok((b, d_eff, pw))
+}
+
 fn reinforcement(
     model: &Model,
     wall: &ElementData,
@@ -532,30 +573,7 @@ fn reinforcement(
     let mut columns = Vec::with_capacity(sides.len());
     for &column in sides {
         let fail = |reason: &str| format!("側柱 ID {}: {reason}", column.id.0);
-        let placement = model.calculation_beam_placement(SupportMemberId::Primary(column.id))?;
-        use crate::ultimate::rc_props::{rc_bar_props, RcDirection};
-        let direction = match &placement.section_shape {
-            SectionShape::RcColumnRect { .. } => {
-                if dot(axis, placement.axes[1]).abs() >= 1.0 - 1e-9 {
-                    RcDirection::Strong
-                } else if dot(axis, placement.axes[2]).abs() >= 1.0 - 1e-9 {
-                    RcDirection::Weak
-                } else {
-                    return Err(fail("壁面内方向と柱断面主軸が一致しません"));
-                }
-            }
-            SectionShape::RcColumnCircle { .. } => RcDirection::Strong,
-            _ => return Err(fail("側柱の断面と配筋を確認できません")),
-        };
-        let props = rc_bar_props(&placement.section_shape, direction, false)
-            .filter(|props| props.n_tension > 0)
-            .ok_or_else(|| {
-                fail("面内方向の主筋配筋が不足または不正で、有効せい d を確認できません")
-            })?;
-        let (b, d_eff, pw) = (props.b_dir, props.d_eff, props.pw);
-        if ![b, d_eff, pw].iter().all(|v| v.is_finite() && *v > 0.0) {
-            return Err(fail("幅・有効せい・帯筋比の有限な正値が不足しています"));
-        }
+        let (b, d_eff, pw) = column_properties(model, column, axis)?;
         let hoops = model.element_shear_rebar_material(column);
         wall_rebar_strength(hoops, "側柱帯筋").map_err(|reason| fail(&reason))?;
         let concrete = model
@@ -634,6 +652,17 @@ fn opening_height_reduction(
         top_edge = upper.top;
         top_center = upper.top_center;
     }
+    height_reduction(model, g, top_edge, top_center, sum_opening_height).map(|(r, _)| r)
+}
+
+fn height_reduction(
+    model: &Model,
+    g: &WallElementGeometry,
+    top_edge: [sepika_core::ids::NodeId; 2],
+    top_center: [f64; 3],
+    sum_opening_height: f64,
+) -> Result<(f64, bool), String> {
+    let tol = sepika_core::model::DIAPHRAGM_LEVEL_TOL_MM;
     let bottom = frame_girder(model, g.bottom)?;
     let top = frame_girder(model, top_edge)?;
     let bottom_xy = [g.bottom_center[0], g.bottom_center[1]];
@@ -713,5 +742,5 @@ fn opening_height_reduction(
     if !height.is_finite() || height <= 0.0 || sum_opening_height >= height {
         return Err("高さ低減に用いる上下枠の総高さまたは開口高さを確認できません".into());
     }
-    Ok(1.0 - sum_opening_height / height)
+    Ok((1.0 - sum_opening_height / height, is_base))
 }

@@ -459,6 +459,7 @@ fn only_the_slit_at_the_examined_column_removes_the_wall_hold() {
             self_weight_shares: Vec::new(),
             opening_weight: 0.0,
             openings: vec![WallOpening {
+                reinforcement: None,
                 width: 2000.0,
                 height: 500.0,
                 offset: Some([1000.0, 500.0]),

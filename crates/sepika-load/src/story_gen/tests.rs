@@ -1436,6 +1436,7 @@ fn test_wall_mass_consistent_between_density_and_case_paths() {
         value: 5.0e-4,
     }];
     model.wall_plates[0].openings = vec![sepika_core::model::WallOpening {
+        reinforcement: None,
         width: 1000.0,
         height: 500.0,
         offset: Some([1000.0, 2000.0]),
@@ -2828,6 +2829,7 @@ fn test_synced_self_weight_rejects_case_without_self_weight() {
 fn test_wall_opening_deduction_and_opening_weight() {
     let mut model = wall_model();
     model.wall_plates[0].openings = vec![sepika_core::model::WallOpening {
+        reinforcement: None,
         width: 1000.0,
         height: 1000.0,
         offset: Some([1000.0, 500.0]),
@@ -2844,6 +2846,7 @@ fn test_wall_opening_deduction_and_opening_weight() {
 fn test_wall_opening_larger_than_body_is_rejected() {
     let mut model = wall_model();
     model.wall_plates[0].openings = vec![sepika_core::model::WallOpening {
+        reinforcement: None,
         width: 6000.0,
         height: 4000.0,
         offset: Some([0.0, 0.0]),

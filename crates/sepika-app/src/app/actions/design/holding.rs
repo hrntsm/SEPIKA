@@ -2198,6 +2198,7 @@ mod tests {
         model.wall_plates[0]
             .openings
             .push(sepika_core::model::WallOpening {
+                reinforcement: None,
                 width: 100.0,
                 height: 100.0,
                 offset: Some([500.0, 400.0]),

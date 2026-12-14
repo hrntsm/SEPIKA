@@ -105,10 +105,54 @@ impl WallAreaLoadDraft {
     }
 }
 
+use sepika_core::model::{OpeningBar, OpeningReinforcement};
+
+fn parse_bar_group(text: &str) -> Result<[Vec<OpeningBar>; 4], String> {
+    use sepika_core::section_shape::StandardRebar;
+    let parse = |item: &str| {
+        let invalid = || {
+            format!("開口補強筋「{item}」は本数-呼び径:材種（例 2-D16:SD345）で指定してください")
+        };
+        let (count, spec) = item.split_once('-').ok_or_else(invalid)?;
+        let (size, grade) = spec.split_once(':').ok_or_else(invalid)?;
+        let size = StandardRebar::ALL
+            .into_iter()
+            .find(|s| s.to_string() == size)
+            .ok_or_else(invalid)?;
+        Ok(OpeningBar {
+            count: count.parse().map_err(|_| invalid())?,
+            size,
+            grade: grade.into(),
+        })
+    };
+    text.split_whitespace()
+        .map(|entry| {
+            if entry == "-" {
+                Ok(Vec::new())
+            } else {
+                entry.split('+').map(parse).collect()
+            }
+        })
+        .collect::<Result<Vec<_>, String>>()?
+        .try_into()
+        .map_err(|_| "各組に4箇所を指定してください（鉄筋なしは -）".into())
+}
+
 /// 個別開口の入力バッファ1件分の書式エラー。
 /// `parse_openings` が返すメッセージには不正箇所の文字列を含める。
 fn parse_single_opening(entry: &str) -> Result<WallOpening, String> {
-    let (dims, position) = entry.split_once('@').ok_or_else(|| {
+    let parts: Vec<_> = entry.split('|').collect();
+    let reinforcement = match parts.as_slice() {
+        [_] => None,
+        [_, layers, edges, diagonals, corner_bars] => Some(Box::new(OpeningReinforcement {
+            double_layer: match layers.trim() { "単" => false, "複" => true, _=>return Err("壁筋は単または複で指定してください".into()) },
+            edges: parse_bar_group(edges)?,
+            diagonals: parse_bar_group(diagonals)?,
+            corner_bars: parse_bar_group(corner_bars)?,
+        })),
+        _ => return Err("開口寸法・位置 | 単または複 | 辺の追加筋 | 隅の斜め筋 | 隅の有効縦横筋 の順に指定してください".into()),
+    };
+    let (dims, position) = parts[0].split_once('@').ok_or_else(|| {
         format!("開口「{entry}」の左下位置が未入力です。幅x高さ@x,z の形式で入力してください")
     })?;
     let (w_str, h_str) = dims
@@ -149,6 +193,7 @@ fn parse_single_opening(entry: &str) -> Result<WallOpening, String> {
         ));
     }
     let opening = WallOpening {
+        reinforcement,
         width,
         height,
         offset: Some([x, z]),
@@ -195,9 +240,32 @@ pub fn parse_openings(s: &str) -> Result<Vec<WallOpening>, String> {
 pub fn format_openings(openings: &[WallOpening]) -> String {
     openings
         .iter()
-        .map(|o| match o.offset {
-            Some([x, z]) => format!("{}x{}@{},{}", o.width, o.height, x, z),
-            None => format!("{}x{}", o.width, o.height),
+        .map(|o| {
+            let mut line = match o.offset {
+                Some([x, z]) => format!("{}x{}@{},{}", o.width, o.height, x, z),
+                None => format!("{}x{}", o.width, o.height),
+            };
+            if let Some(r) = &o.reinforcement {
+                line.push_str(if r.double_layer { " | 複" } else { " | 単" });
+                for group in [&r.edges, &r.diagonals, &r.corner_bars] {
+                    line.push_str(" |");
+                    for bars in group {
+                        line.push(' ');
+                        if bars.is_empty() {
+                            line.push('-');
+                        } else {
+                            line.push_str(
+                                &bars
+                                    .iter()
+                                    .map(|b| format!("{}-{}:{}", b.count, b.size, b.grade))
+                                    .collect::<Vec<_>>()
+                                    .join("+"),
+                            );
+                        }
+                    }
+                }
+            }
+            line
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -828,7 +896,13 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
         .small(),
     );
 
-    ui.label("個別開口 [mm]");
+    ui.label("個別開口 [mm]・連続耐震壁の開口補強筋");
+    ui.collapsing("補強筋の入力方法", |ui| {
+        ui.label("幅x高さ@x,z | 単または複 | 辺の追加筋 | 隅の斜め筋 | 隅の有効縦横筋（有効な追加筋を含む合計）");
+        ui.label("辺は左・右・下・上、隅は左下・右下・左上・右上。各組は空白区切り。定着と有効範囲を確認してください。");
+        ui.label("本数-呼び径:材種。混在は + で連結、なしは - 。配筋指定を省略すると連続壁は未確認です。");
+        ui.code("800x900@800,500 | 複 | 2-D16:SD345 2-D16:SD345 2-D16:SD345 2-D16:SD345 | - - - - | 4-D16:SD345 4-D16:SD345 4-D16:SD345 4-D16:SD345");
+    });
     ui.add(
         egui::TextEdit::multiline(&mut app.ui.scoped.wall_plate_draft.openings)
             .desired_rows(3)
@@ -1205,6 +1279,7 @@ mod tests {
         ];
         if individual_openings {
             plate.openings = vec![WallOpening {
+                reinforcement: parse_single_opening("800x900@300,500 | 複 | 2-D16:SD345 2-D16:SD345 2-D16:SD345 2-D16:SD345 | - - - - | 2-D16:SD345+1-D13:SD295 - - -").unwrap().reinforcement,
                 width: 800.1234567891234,
                 height: 900.9876543219876,
                 offset: Some([300.1234567891234, 500.9876543219876]),
@@ -1524,6 +1599,22 @@ mod tests {
         assert!(not_element_reason(&m.wall_plates[0], &m).contains("断面が割り当たっていません"));
     }
 
+    #[test]
+    fn opening_rebar_requires_four_positions_and_valid_deformed_bars() {
+        for group in [
+            "- - -",
+            "0-D16:SD345 - - -",
+            "2-D12:SD345 - - -",
+            "2-D16:SR235 - - -",
+            "2-D16:SD999 - - -",
+        ] {
+            assert!(parse_openings(&format!(
+                "800x900@700,600 | 単 | {group} | - - - - | - - - -"
+            ))
+            .is_err());
+        }
+    }
+
     /// 空文字列は「個別開口なし」を表し、空の Vec になること。
     #[test]
     fn test_parse_openings_empty_is_empty_vec() {
@@ -1535,11 +1626,13 @@ mod tests {
     fn test_parse_openings_accepts_comma_or_newline_between_openings() {
         let expected = vec![
             WallOpening {
+                reinforcement: None,
                 width: 1000.0,
                 height: 2000.0,
                 offset: Some([600.0, 300.0]),
             },
             WallOpening {
+                reinforcement: None,
                 width: 800.0,
                 height: 900.0,
                 offset: Some([3000.0, 500.0]),
@@ -1560,6 +1653,7 @@ mod tests {
         assert_eq!(
             openings,
             vec![WallOpening {
+                reinforcement: None,
                 width: 1000.0,
                 height: 2000.0,
                 offset: Some([600.0, 300.0])
@@ -1601,11 +1695,13 @@ mod tests {
     fn test_format_openings_roundtrip() {
         let openings = vec![
             WallOpening {
+                reinforcement: None,
                 width: 1000.0,
                 height: 2000.0,
                 offset: Some([600.0, 300.0]),
             },
             WallOpening {
+                reinforcement: None,
                 width: 800.0,
                 height: 900.0,
                 offset: Some([3000.0, 500.0]),

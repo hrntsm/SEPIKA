@@ -170,7 +170,8 @@ impl RcWallOpeningAssessment {
         1.0 - 1.1 * area_ratio.sqrt()
     }
 
-    fn meets_thresholds(self) -> bool {
+    /// 告示とRC規準の両方の開口制限を満たすか。
+    pub fn meets_thresholds(self) -> bool {
         self.r0() <= 0.4 && self.r2() >= 0.6
     }
 
@@ -539,18 +540,20 @@ fn rc_wall_opening_projection(
     })
 }
 
-fn combined_opening_projection_mm(rectangles: &[[f64; 4]], direction: usize) -> f64 {
-    let start = direction;
-    let end = direction + 2;
-    let span = |rect: &[f64; 4]| rect[end] - rect[start];
-    match rectangles {
-        [a, b] => {
-            let overlap = (a[end].min(b[end]) - a[start].max(b[start])).max(0.0);
-            span(a) + span(b) - overlap
-        }
-        [one] => span(one),
-        _ => unreachable!(),
+/// 個別開口 [左, 下, 右, 上] の水平方向（0）または鉛直方向（1）の投影の和集合長 [mm]。
+pub fn combined_opening_projection_mm(rectangles: &[[f64; 4]], direction: usize) -> f64 {
+    let mut ranges: Vec<_> = rectangles
+        .iter()
+        .map(|r| (r[direction], r[direction + 2]))
+        .collect();
+    ranges.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut end = f64::NEG_INFINITY;
+    let mut length = 0.0;
+    for (a, b) in ranges {
+        length += (b - a.max(end)).max(0.0);
+        end = end.max(b);
     }
+    length
 }
 
 fn adjacent_floor_tops(
@@ -736,6 +739,7 @@ mod opening_tests {
 
     fn opening(width: f64, height: f64, x_mm: f64, z_mm: f64) -> WallOpening {
         WallOpening {
+            reinforcement: None,
             width,
             height,
             offset: Some([x_mm, z_mm]),

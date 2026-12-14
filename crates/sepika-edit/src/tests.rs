@@ -2883,6 +2883,7 @@ fn test_set_wall_plate_attrs_roundtrip() {
             id,
             opening_weight: 80.0,
             openings: vec![WallOpening {
+                reinforcement: None,
                 width: 900.0,
                 height: 1800.0,
                 offset: Some([500.0, 350.0]),

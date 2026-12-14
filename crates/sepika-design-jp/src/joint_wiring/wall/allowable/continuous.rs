@@ -66,6 +66,9 @@ fn evaluate(
         if bindings.len() != 2 || bindings[0].side == bindings[1].side {
             return Err(format!("壁 ID {} の両側の柱が不足しています", id.0));
         }
+        if let Some(other) = super::openings::excluded_neighbor(model, index, &bindings) {
+            return Err(format!("壁 ID {} が開口の成立条件を満たしません", other.0));
+        }
         let forces = batch
             .iter()
             .find(|(key, _)| *key == id)
@@ -135,12 +138,19 @@ fn evaluate(
                 .sum()
         })
     });
+    let layout = if panels.iter().any(|p| p.span.opening_detail.is_some()) {
+        Some(super::openings::Layout::resolve(
+            context, &panels, &mut input,
+        )?)
+    } else {
+        None
+    };
     let group = Span {
         input,
         total,
         gravity_forces,
         geometry_issue: None,
-        opening_detail: None,
+        opening_detail: layout.as_ref().map(|l| l.detail.clone()),
         ratio_confirmed: panels.iter().all(|p| p.span.ratio_confirmed),
         q2_issue: panels.iter().find_map(|p| {
             p.span
@@ -149,5 +159,5 @@ fn evaluate(
                 .map(|why| format!("壁 ID {}: {why}", p.id.0))
         }),
     };
-    finish(context, &first.geometry, group, &panels)
+    finish(context, &first.geometry, group, &panels, layout)
 }

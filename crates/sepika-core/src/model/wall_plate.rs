@@ -527,6 +527,7 @@ mod tests {
         );
         assign_zero_boundary_dimensions(&mut m);
         m.wall_plates[0].openings = vec![WallOpening {
+            reinforcement: None,
             width: 2000.0,
             height: 1000.0,
             offset: Some([500.0, 300.0]),
@@ -550,6 +551,7 @@ mod tests {
         assign_zero_boundary_dimensions(&mut m);
         m.wall_plates[0].section = Some(SectionId(0));
         m.wall_plates[0].openings = vec![WallOpening {
+            reinforcement: None,
             width: 900.0,
             height: 1200.0,
             offset: Some([1550.0, 0.0]),

@@ -574,6 +574,7 @@ mod tests {
             });
         }
         let openings = vec![WallOpening {
+            reinforcement: None,
             width: 2400.0,
             height: 1500.0,
             offset: Some([800.0, 750.0]),
