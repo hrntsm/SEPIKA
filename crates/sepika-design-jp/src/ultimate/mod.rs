@@ -19,6 +19,7 @@ mod options;
 mod rc_beam_bond_groups;
 mod rc_beam_bond_layers;
 mod rc_beam_bond_stresses;
+mod rc_beam_cutoff;
 mod rc_beam_hinge_shear;
 mod rc_check;
 #[allow(dead_code)]
@@ -41,6 +42,7 @@ pub use rc_beam_bond_layers::{
     RcUltimateBeamThroughBondCheck,
 };
 pub use rc_beam_bond_stresses::{rc_beam_bond_stresses, RcBeamBondBarStress, RcBeamBondStation};
+pub use rc_beam_cutoff::*;
 pub use rc_beam_hinge_shear::{
     RcUltimateBeamHingeShear, RcUltimateBeamHingeShearChecks, RcUltimateBeamHingeShearDemand,
     RcUltimateBeamHingeShearDirectionDemand,
@@ -53,7 +55,10 @@ pub use rc_bond::{
     RcUltimateBondPlacement, RcUltimateBondRow, RcUltimateBondStress,
     RcUltimateBondTransverseRebar, RcUltimateCutoffBarStress, RcUltimateThroughBarYield,
 };
-pub use rc_check::{collect_rc_ultimate_checks, RcBondAdoption, UltimateCheck};
+pub use rc_check::{
+    collect_rc_ultimate_checks, collect_rc_ultimate_checks_with_cutoffs, RcBondAdoption,
+    UltimateCheck,
+};
 pub use rc_strength::biaxial_margin;
 
 #[cfg(test)]

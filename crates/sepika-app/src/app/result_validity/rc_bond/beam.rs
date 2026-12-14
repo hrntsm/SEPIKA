@@ -1,9 +1,9 @@
 use super::*;
 use sepika_core::model::Model;
 use sepika_design_jp::ultimate::{
-    RcUltimateBeamBondLayer, RcUltimateBeamBondTensionSide, RcUltimateBeamThroughBond,
-    RcUltimateBeamThroughBondCheck, RcUltimateBondConfinement, RcUltimateBondDemand,
-    RcUltimateBondTransverseRebar, RcUltimateThroughBarYield,
+    RcBeamCutoffBond, RcSecondLayerCutoff, RcUltimateBeamBondLayer, RcUltimateBeamBondTensionSide,
+    RcUltimateBeamThroughBond, RcUltimateBeamThroughBondCheck, RcUltimateBondConfinement,
+    RcUltimateBondDemand, RcUltimateBondTransverseRebar, RcUltimateThroughBarYield,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -27,6 +27,7 @@ pub(super) struct Layer {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct BeamInput {
     pub through: bool,
+    pub cutoff: Option<RcSecondLayerCutoff>,
     pub both_ends: Option<bool>,
     pub top: Option<bool>,
     pub distance_mm: f64,
@@ -112,8 +113,8 @@ impl Layer {
 
 impl BeamInput {
     fn demand(&self, model: &Model, id: ElemId) -> Result<RcUltimateBeamThroughBond, &'static str> {
-        if !self.through {
-            return Err("全数通し筋であることを確認してください");
+        if self.through == self.cutoff.is_some() {
+            return Err("全数通し筋又は二段目の打切りを選択してください");
         }
         let top = self.top.ok_or("引張側を選択してください")?;
         let section = BeamSection::read(model, id, top)?;
@@ -153,7 +154,23 @@ impl BeamInput {
         model: &Model,
         id: ElemId,
     ) -> Result<RcUltimateBeamThroughBondCheck, &'static str> {
-        self.demand(model, id)?.check_member(model, id)
+        self.demand(model, id)?
+            .check_member_with_layout(model, id, self.cutoff.as_ref())
+    }
+
+    pub(super) fn cutoff_basis(&self) -> String {
+        let Some(layout) = &self.cutoff else {
+            return String::new();
+        };
+        let mut text = format!(
+            "。一段目全数通し・二段目1段階、検定断面の曲げ {} kN·m、設計用降伏応力度 {} N/mm²",
+            self.mz_kn_m, self.fy_mpa
+        );
+        if let Some(point) = &layout.intersection {
+            text.push_str(&format!("。通し筋だけの許容曲げ {} kN·m、交点 i端内法面から {} mm、曲げ {} kN·m、参照資料 {}",
+                point.allowable_kn_m,point.position_mm,point.moment_kn_m,point.reference));
+        }
+        text
     }
 }
 
@@ -180,12 +197,33 @@ impl RcBondAdoptions<'_> {
         Some(self.beam_input(id)?.check(&self.app.core.model, id))
     }
 
-    pub(crate) fn beam_demand(&self, id: ElemId) -> Option<RcUltimateBondDemand> {
+    pub(crate) fn apply_beam_demand(
+        &self,
+        id: ElemId,
+        member: &mut sepika_design_jp::ultimate::MemberDemand,
+        cutoffs: &mut HashMap<ElemId, RcBeamCutoffBond>,
+    ) {
         if let Some(record) = self.elastic_record(id) {
-            return Some(RcUltimateBondDemand::BeamGroups(record.summary));
+            member.bond = Some(RcUltimateBondDemand::BeamGroups(record.summary));
+            return;
         }
-        let demand = self.beam_input(id)?.demand(&self.app.core.model, id).ok()?;
-        Some(RcUltimateBondDemand::BeamThroughLayers(demand))
+        let Some(input) = self.beam_input(id) else {
+            return;
+        };
+        let Ok(demand) = input.demand(&self.app.core.model, id) else {
+            return;
+        };
+        if let Some(layout) = &input.cutoff {
+            cutoffs.insert(
+                id,
+                RcBeamCutoffBond {
+                    section: demand,
+                    second_layer: layout.clone(),
+                },
+            );
+        } else {
+            member.bond = Some(RcUltimateBondDemand::BeamThroughLayers(demand));
+        }
     }
 }
 
@@ -209,7 +247,7 @@ impl App {
         if input.basis.trim().is_empty() {
             return Err("配筋図・応力の確認根拠を入力してください");
         }
-        if check.controlling_layer().is_none() {
+        if check.controlling_layer().is_none() && check.cutoff.is_none() {
             return Err("少なくとも一段の最不利面を確認してください");
         }
         let record = BeamRecord {

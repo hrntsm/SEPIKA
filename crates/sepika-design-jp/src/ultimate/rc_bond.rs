@@ -905,11 +905,7 @@ impl RcUltimateBondInput {
                 {
                     return Err("カットオフ筋の付着長さが適用範囲外です");
                 }
-                let stress_factor = if !outermost && development_length_mm <= clear_span_mm / 2.0 {
-                    0.75
-                } else {
-                    1.0
-                };
+                let stress_factor = cutoff_factor(outermost, development_length_mm, clear_span_mm);
                 let tensile = match stress {
                     RcUltimateCutoffBarStress::FlexuralYield => design_yield_stress_mpa,
                     RcUltimateCutoffBarStress::WithoutFlexuralYield(_) => {
@@ -996,6 +992,14 @@ impl RcUltimateBondInput {
             demand_mpa,
             capacity_mpa,
         })
+    }
+}
+
+pub(super) fn cutoff_factor(outermost: bool, length_mm: f64, span_mm: f64) -> f64 {
+    if !outermost && length_mm <= span_mm / 2.0 {
+        0.75
+    } else {
+        1.0
     }
 }
 
@@ -1127,6 +1131,88 @@ impl RcUltimateBondElasticStress {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn layer_input(bar: RcUltimateBondBar) -> RcUltimateBondInput {
+        RcUltimateBondInput {
+            bar,
+            axis: RcUltimateBondAxis::Strong,
+            bar_designation_mm: 19.,
+            effective_depth_mm: 266.75,
+            design_yield_stress_mpa: Some(380.),
+            placement: RcUltimateBondPlacement::Other,
+            confinement: Some(RcUltimateBondConfinement {
+                clear_spacing_mm: 321.9,
+                minimum_cover_mm: 49.95,
+                splitting_plane_bar_count: 2,
+                transverse_rebar: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn second_layer_cutoff_shortens_through_bond_in_both_layers() {
+        use RcUltimateThroughBarYield::{BothEnds, OneEndWithOtherElastic};
+        for (yielding, distance, outer, inner) in [
+            (BothEnds, 300., 1.96918042, Some(1.47688531)),
+            (BothEnds, 600., 2.35447579, Some(1.76585684)),
+            (OneEndWithOtherElastic, 600., 1.17723789, Some(1.17723789)),
+            (OneEndWithOtherElastic, 1200., 1.93410126, None),
+        ] {
+            let input = layer_input(RcUltimateBondBar::Through {
+                clear_span_mm: 2400.,
+                cutoff_unnecessary_distance_mm: Some(distance),
+                yielding,
+            });
+            let check = |outermost| {
+                input
+                    .check_for_layer(24., ConcreteClass::Normal, 266.75, outermost)
+                    .unwrap()
+                    .stress
+                    .unwrap()
+            };
+            let first = check(true);
+            assert!((first.demand_mpa - outer).abs() < 5e-9);
+            assert!((first.capacity_mpa - 2.85).abs() < 1e-12);
+            if let Some(expected) = inner {
+                let second = check(false);
+                assert!((second.demand_mpa - expected).abs() < 5e-9);
+                assert!((second.capacity_mpa - 1.71).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn each_inner_cutoff_uses_its_own_length_at_half_span_and_at_required_extension() {
+        for (distance, length, adequate, demand) in [
+            (300., 1200., true, 1.45057594),
+            (600., 866.74, false, 2.25628760),
+            (600., 866.75, true, 2.25625000),
+            (600., 1200., true, 1.45057594),
+            (600., 1200.01, true, 1.93408053),
+            (1200., 1466.75, true, 1.50416667),
+            (1200., 1466.74, false, 1.50417920),
+        ] {
+            let mut input = layer_input(RcUltimateBondBar::Cutoff {
+                clear_span_mm: 2400.,
+                development_length_mm: length,
+                unnecessary_distance_mm: distance,
+                stress: RcUltimateCutoffBarStress::FlexuralYield,
+            });
+            let check = |bar: RcUltimateBondInput| {
+                bar.check_for_layer(24., ConcreteClass::Normal, 266.75, false)
+                    .unwrap()
+            };
+            let result = check(input);
+            assert_eq!(result.development_length_ok, Some(adequate));
+            let stress = result.stress.unwrap();
+            assert!((stress.demand_mpa - demand).abs() < 5e-9, "{stress:?}");
+            assert!((stress.capacity_mpa - 1.71).abs() < 1e-12);
+            input.confinement = None;
+            let unresolved = check(input);
+            assert!(unresolved.stress.unwrap_err().contains("割裂面"));
+            assert_eq!(unresolved.development_length_ok, Some(adequate));
+        }
+    }
 
     #[test]
     fn through_and_cutoff_use_distinct_effective_bond_lengths() {
