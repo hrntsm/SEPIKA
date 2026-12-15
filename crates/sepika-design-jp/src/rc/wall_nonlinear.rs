@@ -97,12 +97,10 @@ pub fn wall_shear_beta_s(inp: &WallShearTrilinearInput) -> Result<f64, String> {
 pub fn wall_shear_trilinear(inp: &WallShearTrilinearInput) -> Result<WallShearTrilinear, String> {
     let qc = wall_shear_crack(inp)?;
     let beta_s = wall_shear_beta_s(inp)?;
-    if !inp.wall_height_mm.is_finite()
-        || !inp.wall_length_mm.is_finite()
-        || inp.wall_height_mm <= 0.0
-        || inp.wall_length_mm <= 0.0
-        || !(0.33..=1.63).contains(&(inp.wall_height_mm / inp.wall_length_mm))
-    {
+    if !sepika_section::rc_wall_capacity::wall_shear_beta_s_geometry_supported(
+        inp.wall_height_mm,
+        inp.wall_length_mm,
+    ) {
         return Err("壁高さ/壁長が原研究範囲 0.33〜1.63 外です".into());
     }
     if [

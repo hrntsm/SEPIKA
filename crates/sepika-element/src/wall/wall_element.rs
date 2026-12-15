@@ -672,7 +672,10 @@ impl WallElement {
         if data.opening.is_some() {
             return Err(issue("無開口壁が必要です"));
         }
-        if !(0.33..=1.63).contains(&((data.h - wall_foot_offset_mm) / data.lw)) {
+        if !sepika_section::rc_wall_capacity::wall_shear_beta_s_geometry_supported(
+            data.h - wall_foot_offset_mm,
+            data.lw,
+        ) {
             return Err(issue(
                 "壁脚から上梁心までの高さ/側柱中心間距離が原研究範囲外です",
             ));

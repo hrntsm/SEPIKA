@@ -23,6 +23,11 @@ pub fn wall_shear_crack(fc: f64, thickness_mm: f64, wall_length_mm: f64) -> Resu
     Ok(crack_n)
 }
 
+/// 終局割線剛性比の適用範囲にある壁高さ・壁長 [mm] かを返す。
+pub fn wall_shear_beta_s_geometry_supported(height_mm: f64, length_mm: f64) -> bool {
+    height_mm > 0.0 && length_mm > 0.0 && (0.33..=1.63).contains(&(height_mm / length_mm))
+}
+
 /// 無開口壁の終局割線剛性比。Fc・横筋強度 [N/mm²]、横筋比は実壁厚基準。
 pub fn wall_shear_beta_s(fc: f64, sigma_wh: f64, pwh_ratio: f64) -> Result<f64, String> {
     if !fc.is_finite()
@@ -149,6 +154,22 @@ pub fn wall_shear_ultimate(inp: &RcWallShearInput) -> Result<f64, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn beta_s_includes_both_aspect_ratio_limits_and_requires_positive_dimensions() {
+        for h in [330.0, 1630.0] {
+            assert!(super::wall_shear_beta_s_geometry_supported(h, 1000.0));
+        }
+        for (h, l) in [
+            (329.0, 1000.0),
+            (1631.0, 1000.0),
+            (-1.0, -1.0),
+            (1.0, 0.0),
+            (f64::NAN, 1.0),
+        ] {
+            assert!(!super::wall_shear_beta_s_geometry_supported(h, l));
+        }
+    }
+
     use super::*;
 
     fn sample() -> RcWallShearInput {

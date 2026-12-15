@@ -472,7 +472,7 @@ fn check_walls_selected(
                 continue;
             }
         };
-        if !(0.33..=1.63).contains(&(h / l)) {
+        if !sepika_section::rc_wall_capacity::wall_shear_beta_s_geometry_supported(h, l) {
             out.push((
                 elem.nodes[0],
                 WallCheckKind::ReferenceSkeleton,
