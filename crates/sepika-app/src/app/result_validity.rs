@@ -155,7 +155,7 @@ pub fn displayed_wall_checks(
                     let mut ng = check.clone();
                     if let sepika_design_jp::CheckOutcome::Checked(cr) = &mut ng.outcome {
                         cr.components
-                            .retain(|c| c.ratio.is_finite() && c.ratio >= 0.0);
+                            .retain(|c| sepika_design_jp::ratio_verdict(c.ratio).is_some());
                         cr.basis = format!("確認済みNG（未評価あり）: {}", cr.basis);
                     }
                     displayed.push(ng);

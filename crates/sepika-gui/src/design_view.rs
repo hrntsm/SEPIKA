@@ -480,11 +480,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                                 },
                                 detail: cr.detail.clone(),
                                 components: if ratio.is_some() || slenderness_reason.is_some() {
-                                    cr.components
-                                        .iter()
-                                        .filter(|c| c.ratio.is_finite() && c.ratio >= 0.0)
-                                        .cloned()
-                                        .collect()
+                                    cr.valid_components().cloned().collect()
                                 } else {
                                     Vec::new()
                                 },

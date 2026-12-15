@@ -206,8 +206,54 @@ pub struct MemberDesignInput<'a> {
     pub steel_beam_input: Result<SavedSteelBeamInput, String>,
 }
 
-/// 必要な重力ケースだけを求解し、荷重状態と応答の不足は検定ごとに報告する。
-pub fn check_members(
+/// 架構の入力を確認して剛域と仕口パネルを反映する。床だけを検定する場合は架構の検証を省く。
+pub fn prepare_design(
+    model: &mut Model,
+    check_frame: bool,
+) -> Result<Vec<sepika_element::springs::panel_gen::GeneratedPanel>, String> {
+    if check_frame {
+        model.validate_local_frames()?;
+        sepika_design_jp::validate_model_steel_inputs(model)?;
+    }
+    crate::prepare::apply_rigid_zones_and_panels(model)
+}
+
+/// 架構と床の検定結果。床の個別の未検定理由は床の結果に含む。
+pub struct DesignChecks {
+    pub frame: MemberDesignCheckReport,
+    pub floor: sepika_design_jp::floor::FloorDesignChecks,
+}
+
+/// 選択した応答の架構と床を検定する。架構の入力がなければ床だけを検定する。
+pub fn check_design(
+    model: &Model,
+    settings: &AnalysisSettings,
+    frame: Option<MemberDesignInput<'_>>,
+) -> Result<DesignChecks, String> {
+    check_design_with_gravity(model, settings, frame, |model, lc| {
+        crate::compute::compute_linear_static(model.clone(), lc).ok()
+    })
+}
+
+/// 補足の重力応答が得られない場合も、独立に評価できる検定結果を返す。
+pub fn check_design_with_gravity(
+    model: &Model,
+    settings: &AnalysisSettings,
+    frame: Option<MemberDesignInput<'_>>,
+    solve_gravity: impl FnMut(&Model, LoadCaseId) -> Option<StaticOnce>,
+) -> Result<DesignChecks, String> {
+    let supports = sepika_design_jp::floor::check_floor_supports(model)?;
+    let frame = match frame {
+        Some(input) => check_members(model, settings, input, solve_gravity)?,
+        None => MemberDesignCheckReport::default(),
+    };
+    Ok(DesignChecks {
+        frame,
+        floor: supports.design()?,
+    })
+}
+
+fn check_members(
     model: &Model,
     settings: &AnalysisSettings,
     input: MemberDesignInput<'_>,

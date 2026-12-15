@@ -44,7 +44,11 @@ fn check_csv_fields(check: &sepika_design_jp::CheckResult) -> (String, &'static 
         let ratio = evaluation.valid_max.unwrap();
         (
             format!("{ratio:.4}"),
-            if ratio <= 1.0 { "OK" } else { "NG" },
+            if sepika_design_jp::ratio_verdict(ratio) == Some(true) {
+                "OK"
+            } else {
+                "NG"
+            },
             check.basis.clone(),
         )
     } else {

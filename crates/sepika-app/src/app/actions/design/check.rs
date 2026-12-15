@@ -2,7 +2,8 @@ use super::super::*;
 
 use crate::app::result_validity::decode_recorded_input;
 use sepika_job::member_design::{
-    check_members, DesignLoad, MemberDesignInput, MemberDesignLoad, SavedSteelBeamInput,
+    check_design, prepare_design, DesignChecks, DesignLoad, MemberDesignInput, MemberDesignLoad,
+    SavedSteelBeamInput,
 };
 use sepika_solver::statics::linear::StaticOnce;
 
@@ -103,17 +104,34 @@ impl App {
 
     /// 選択した静的解析結果と床の検定結果を更新する。失敗した場合は以前の検定結果を残さない。
     pub fn run_design_check(&mut self) {
-        self.run_design_check_with_gravity(|model, lc| {
-            sepika_job::compute::compute_linear_static(model.clone(), lc).ok()
-        });
+        self.run_design_check_using(check_design);
     }
 
+    #[cfg(test)]
     pub(in crate::app) fn run_design_check_with_gravity(
         &mut self,
         solve_gravity: impl FnMut(
             &sepika_core::model::Model,
             sepika_core::ids::LoadCaseId,
-        ) -> Option<sepika_solver::statics::linear::StaticOnce>,
+        ) -> Option<StaticOnce>,
+    ) {
+        self.run_design_check_using(|model, settings, input| {
+            sepika_job::member_design::check_design_with_gravity(
+                model,
+                settings,
+                input,
+                solve_gravity,
+            )
+        });
+    }
+
+    fn run_design_check_using(
+        &mut self,
+        check: impl FnOnce(
+            &sepika_core::model::Model,
+            &AnalysisSettings,
+            Option<MemberDesignInput<'_>>,
+        ) -> Result<DesignChecks, String>,
     ) {
         self.retain_study_view_references();
         if self.core.scoped.staleness.results_stale && self.reject_unsupported_panel_results(false)
@@ -130,19 +148,12 @@ impl App {
         if let Some(bundle) = self.core.scoped.results.as_mut() {
             bundle.clear_design_results();
         }
-        if frame_design_requested {
-            if let Err(reason) = self.core.model.validate_local_frames() {
+        match prepare_design(&mut self.core.model, frame_design_requested) {
+            Ok(panels) => self.core.scoped.generated_panels = panels,
+            Err(reason) => {
                 self.report_error(reason);
                 return;
             }
-            if let Err(reason) = sepika_design_jp::validate_model_steel_inputs(&self.core.model) {
-                self.report_error(reason);
-                return;
-            }
-        }
-        if let Err(reason) = self.apply_rigid_zones_for_analysis() {
-            self.report_error(reason);
-            return;
         }
         let has_frame_forces = self
             .core
@@ -156,68 +167,59 @@ impl App {
                 return;
             }
         }
-        let floor_supports = match sepika_design_jp::floor::check_floor_supports(&self.core.model) {
-            Ok(supports) => supports,
-            Err(error) => {
-                self.report_error(error);
-                return;
-            }
-        };
-        self.core
-            .scoped
-            .results
-            .get_or_insert_with(ResultsBundle::default);
         let load = MemberDesignLoad::resolve(
             &self.core.model,
             self.core.scoped.selected_design_load(),
             self.core.design_term,
         );
         self.core.design_term = load.term;
-        let results = self.core.scoped.results.as_ref().unwrap();
-        let wall_case = match self.core.scoped.last_static {
-            Some(StaticKey::Case(StaticCaseKey::User(id))) => format!("case:{}", id.0),
-            Some(StaticKey::Case(key)) => format!("case:{key:?}"),
-            Some(StaticKey::Combo(idx)) => results
-                .combos
-                .get(idx)
-                .map(|(name, _)| format!("combo:{idx}:{name}"))
-                .unwrap_or_else(|| format!("combo:{idx}")),
-            None => "未選択".into(),
-        };
-        let selected_response = match self.core.scoped.last_static {
-            Some(StaticKey::Case(key)) => results
-                .statics
-                .iter()
-                .find(|(stored_key, _)| *stored_key == key)
-                .map(|(_, response)| response),
-            Some(StaticKey::Combo(index)) => {
-                results.combos.get(index).map(|(_, response)| response)
-            }
-            None => None,
-        };
-        let report = if frame_design_requested {
-            let input = MemberDesignInput {
+        let wall_case;
+        let frame = if frame_design_requested {
+            let Some(results) = self.core.scoped.results.as_ref() else {
+                self.report_error("選択した荷重状態の保存解析結果がありません");
+                return;
+            };
+            wall_case = match self.core.scoped.last_static {
+                Some(StaticKey::Case(StaticCaseKey::User(id))) => format!("case:{}", id.0),
+                Some(StaticKey::Case(key)) => format!("case:{key:?}"),
+                Some(StaticKey::Combo(idx)) => results
+                    .combos
+                    .get(idx)
+                    .map(|(name, _)| format!("combo:{idx}:{name}"))
+                    .unwrap_or_else(|| format!("combo:{idx}")),
+                None => "未選択".into(),
+            };
+            let selected_response = match self.core.scoped.last_static {
+                Some(StaticKey::Case(key)) => results
+                    .statics
+                    .iter()
+                    .find(|(stored_key, _)| *stored_key == key)
+                    .map(|(_, response)| response),
+                Some(StaticKey::Combo(index)) => {
+                    results.combos.get(index).map(|(_, response)| response)
+                }
+                None => None,
+            };
+            Some(MemberDesignInput {
                 load,
                 wall_case: &wall_case,
                 selected_response,
                 member_forces: &results.member_forces,
                 panel_moments: &results.panel_moments,
                 steel_beam_input: self.saved_steel_beam_input(),
-            };
-            match check_members(
-                &self.core.model,
-                &self.core.analysis_cfg,
-                input,
-                solve_gravity,
-            ) {
-                Ok(report) => report,
-                Err(reason) => {
-                    self.report_error(reason);
-                    return;
-                }
-            }
+            })
         } else {
-            sepika_design_jp::MemberDesignCheckReport::default()
+            None
+        };
+        let DesignChecks {
+            frame: report,
+            floor: (beam_checks, slab_checks, support_errors),
+        } = match check(&self.core.model, &self.core.analysis_cfg, frame) {
+            Ok(checks) => checks,
+            Err(reason) => {
+                self.report_error(reason);
+                return;
+            }
         };
         let joint_checks = report
             .joint_checks
@@ -228,28 +230,23 @@ impl App {
                 outcome,
             })
             .collect();
-        let (beam_checks, slab_checks, support_errors) = match floor_supports.design() {
-            Ok(checks) => checks,
-            Err(reason) => {
-                self.report_error(reason);
-                return;
-            }
-        };
-
         let member_checks = group_member_checks(report.member_checks);
 
-        if let Some(bundle) = self.core.scoped.results.as_mut() {
-            bundle.member_checks = member_checks;
-            bundle.rc_column_ductility_advisories = report.rc_column_ductility_advisories;
-            bundle.joint_checks = joint_checks;
-            bundle.wall_checks = report.wall_checks;
-            bundle.beam_checks = beam_checks;
-            bundle.slab_checks = slab_checks;
-            bundle.design_contract_version =
-                Some(sepika_core::result_contract::DESIGN_CONTRACT_VERSION);
-            self.core.scoped.staleness.design_stale = false;
-            self.clear_result_contract_notice();
-        }
+        let bundle = self
+            .core
+            .scoped
+            .results
+            .get_or_insert_with(ResultsBundle::default);
+        bundle.member_checks = member_checks;
+        bundle.rc_column_ductility_advisories = report.rc_column_ductility_advisories;
+        bundle.joint_checks = joint_checks;
+        bundle.wall_checks = report.wall_checks;
+        bundle.beam_checks = beam_checks;
+        bundle.slab_checks = slab_checks;
+        bundle.design_contract_version =
+            Some(sepika_core::result_contract::DESIGN_CONTRACT_VERSION);
+        self.core.scoped.staleness.design_stale = false;
+        self.clear_result_contract_notice();
         self.record_design_input();
         if !support_errors.is_empty() {
             self.report_error(format!("床板・小梁検定: {}", support_errors.join(" / ")));
