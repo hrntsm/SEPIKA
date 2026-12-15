@@ -9,7 +9,10 @@ use sepika_core::model::{Material, PropertyBasis, Section};
 use sepika_core::section_shape::SectionShape;
 
 use super::section::{
-    effective_h::{resolved_lateral_buckling_j, EffectiveHSection},
+    effective_h::{
+        flange_width_limit, resolved_lateral_buckling_j, web_width_limit, EffectiveHSection,
+        WebCheck,
+    },
     end_and_mid_parameters, steel_fb_h_asd2019, steel_warping_constant,
 };
 use super::{
@@ -185,22 +188,6 @@ pub(super) fn check_h_plate_slenderness(
             compressed_web,
         )
     };
-    let web_limit_coefficient = |f_mpa: f64| {
-        Ok(if my != 0.0 {
-            1.6
-        } else if n == 0.0 || (kind == crate::MemberKind::Girder && n > 0.0) {
-            2.4
-        } else if n < 0.0 && mz != 0.0 {
-            let web_area_mm2 = web_flat_mm * web_thick_mm;
-            if !web_area_mm2.is_finite() || web_area_mm2 <= 0.0 {
-                return Err("局部座屈の幅厚比照査に必要なウェブ平板部の面積を確定できません");
-            }
-            let compression_ratio = -n / web_area_mm2 / f_mpa;
-            (2.4 - 0.8 * compression_ratio).max(1.6)
-        } else {
-            1.6
-        })
-    };
     let mut reasons = Vec::new();
     let compressed_plates = compressed_flanges
         .into_iter()
@@ -209,14 +196,20 @@ pub(super) fn check_h_plate_slenderness(
     for (label, width_mm, thick_mm, is_flange) in compressed_plates {
         let f_mpa = resolve_steel_f(Some(mat), Some(thick_mm))
             .map_err(|reason| format!("{label} の幅厚比の限界値を算定できません。{reason}"))?;
-        let coefficient = if is_flange {
-            0.53
+        let limit = if is_flange {
+            flange_width_limit(mat.young, f_mpa, label)?
         } else {
-            web_limit_coefficient(f_mpa)?
+            web_width_limit(
+                forces,
+                kind,
+                WebCheck::AxialBending,
+                web_flat_mm * web_thick_mm,
+                mat.young,
+                f_mpa,
+            )?
         };
-        let limit = coefficient * (mat.young / f_mpa).sqrt();
         let ratio = width_mm / thick_mm;
-        if !ratio.is_finite() || !limit.is_finite() || limit <= 0.0 {
+        if !ratio.is_finite() {
             return Err(format!(
                 "{label} の幅厚比または限界値を有限値で算定できません"
             ));
