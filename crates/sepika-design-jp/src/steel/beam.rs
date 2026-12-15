@@ -184,7 +184,7 @@ pub(crate) fn check_beam(
 mod tests {
     use super::*;
     use crate::material_strength::steel_fc;
-    use crate::steel::section::steel_p_lambda_b;
+    use crate::steel::section::end_and_mid_parameters;
     use crate::steel::test_support::{h_section, mat, rect_section};
     use crate::steel::{SteelBeamMomentDiagram, SteelDesign};
     use crate::{DesignCheck, MemberKind};
@@ -564,7 +564,7 @@ mod tests {
             g,
             sec.iy / (sec.depth / 2.0),
             1.0,
-            steel_p_lambda_b(&ctx, false),
+            end_and_mid_parameters(&ctx).1,
         );
         assert!(
             crate::full_detail(&result).contains(&format!("fb={:.4}", fb_expected)),
@@ -603,7 +603,7 @@ mod tests {
         let iw = steel_warping_constant(&sec, 13.0);
         let e = mat_v.young;
         let g = 79_000.0;
-        let p_lambda_b = steel_p_lambda_b(&ctx, false);
+        let p_lambda_b = end_and_mid_parameters(&ctx).1;
         let lb = 300.0_f64;
 
         let my = f * z_strong;
@@ -712,7 +712,7 @@ mod tests {
             length: 20_000.0,
             ..Default::default()
         };
-        let p_lambda_b = steel_p_lambda_b(&ctx, false);
+        let p_lambda_b = end_and_mid_parameters(&ctx).1;
         let lb = 20_000.0;
         let fb = steel_fb_h_asd2019(
             f,
@@ -763,7 +763,7 @@ mod tests {
             end_moments_z: Some((100.0, 100.0)),
             ..Default::default()
         };
-        let p = steel_p_lambda_b(&ctx, false);
+        let p = end_and_mid_parameters(&ctx).1;
         assert!((p - 0.3).abs() < 1e-9, "p={}", p);
     }
 
@@ -774,7 +774,7 @@ mod tests {
             end_moments_z: Some((100.0, -100.0)),
             ..Default::default()
         };
-        let p = steel_p_lambda_b(&ctx, false);
+        let p = end_and_mid_parameters(&ctx).1;
         assert!((p - 0.9).abs() < 1e-9, "p={}", p);
     }
 

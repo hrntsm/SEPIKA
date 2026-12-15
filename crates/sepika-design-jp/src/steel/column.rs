@@ -10,7 +10,7 @@ use sepika_core::section_shape::SectionShape;
 
 use super::section::{
     effective_h::{resolved_lateral_buckling_j, EffectiveHSection},
-    steel_fb_h_asd2019, steel_lateral_buckling_c, steel_p_lambda_b, steel_warping_constant,
+    end_and_mid_parameters, steel_fb_h_asd2019, steel_warping_constant,
 };
 use super::{
     nonzero, safe_denom, section_modulus, shape_of, shear_component, strong_axis_h_tension,
@@ -745,8 +745,7 @@ pub(crate) fn column_allowables(
             let j = resolved_lateral_buckling_j(sec, require_shape_agreement)?;
             let e = mat.young;
             let g = mat.shear_modulus();
-            let (c, p_lambda_b) = span_parameters
-                .unwrap_or_else(|| (steel_lateral_buckling_c(ctx), steel_p_lambda_b(ctx, false)));
+            let (c, p_lambda_b) = span_parameters.unwrap_or_else(|| end_and_mid_parameters(ctx));
             if span_parameters.is_some()
                 && [lb_mm, iz, iw, j, e, g, z_strong, f]
                     .into_iter()
@@ -1026,8 +1025,7 @@ mod tests {
         let iw = steel_warping_constant(&sec, 13.0);
         let e = mat_v.young;
         let g = 79_000.0;
-        let p_lambda_b = steel_p_lambda_b(&ctx, false);
-        let c = steel_lateral_buckling_c(&ctx);
+        let (c, p_lambda_b) = end_and_mid_parameters(&ctx);
         let fb_expected = steel_fb_h_asd2019(
             f,
             LoadTerm::Long,
