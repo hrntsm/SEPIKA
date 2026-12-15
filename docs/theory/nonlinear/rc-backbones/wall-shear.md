@@ -189,6 +189,6 @@ Qcが大きいほど同じ初期剛性で参考ひび割れ点の変形は大き
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_element::rc_beam_backbone`（`crates/sepika-element/src/rc_beam_backbone.rs`）、`sepika_element::factory::springs`（`crates/sepika-element/src/factory/springs.rs`）、`sepika_design_jp::rc::wall_nonlinear`（`crates/sepika-design-jp/src/rc/wall_nonlinear.rs`）。
+**実装参照**：壁高さと柱心距離の適用範囲は `wall_shear_beta_s_geometry_supported`（`crates/sepika-section/src/rc_wall_capacity.rs`）。`sepika_element::rc_beam_backbone`（`crates/sepika-element/src/rc_beam_backbone.rs`）、`sepika_element::factory::springs`（`crates/sepika-element/src/factory/springs.rs`）、`sepika_design_jp::rc::wall_nonlinear`（`crates/sepika-design-jp/src/rc/wall_nonlinear.rs`）。
 
 </div>
