@@ -12,7 +12,7 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_app::app::App::compute_holding_capacity`（`crates/sepika-app/src/app/actions/design/holding.rs`）と `app::result_validity`（`crates/sepika-app/src/app/result_validity.rs`）が保存結果と現在の入力を照合します。`HoldingDemand::evaluate`（`crates/sepika-job/src/holding/mod.rs`） が採用点と対象の応答を照合します。
+**実装参照**：`sepika_app::app::App::holding_review` と `App::compute_holding_capacity`（`crates/sepika-app/src/app/actions/design/holding.rs`）と `app::result_validity`（`crates/sepika-app/src/app/result_validity.rs`）が保存結果と現在の入力を照合します。`HoldingDemand::evaluate`（`crates/sepika-job/src/holding/mod.rs`） が採用点と対象の応答を照合します。
 
 </div>
 
