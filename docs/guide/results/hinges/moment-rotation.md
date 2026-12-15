@@ -17,3 +17,9 @@ i端・j端それぞれの応答を折れ線で示します（ヒンジが記録
 独立回転ばねでは、初期載荷の M-θ 骨格（バイリニア／トリリニア等）を背景に重ねます。
 応答経路と骨格は、非線形ばねが作用する強軸（\\( M_z \\)・\\( \\theta_z \\)）で統一します。
 鋼材端 N–M 連成ばねとファイバーでは、応答経路を表示します。
+
+<div class="impl-ref">
+
+**実装参照**：曲げ軸と材端応答は `sepika_solver::nonlinear::pushover::MemberStepState`（`crates/sepika-solver/src/nonlinear/pushover/types.rs`）、表示は `sepika_app::viewer::hinge`（`crates/sepika-app/src/viewer/hinge.rs`）です。
+
+</div>
