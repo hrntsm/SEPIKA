@@ -10,6 +10,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-app/src/app/panels/preparation.rs`、`crates/sepika-job/src/settings.rs`。
+**実装参照**：`crates/sepika-gui/src/app/panels/preparation.rs`、`crates/sepika-job/src/settings.rs`。
 
 </div>

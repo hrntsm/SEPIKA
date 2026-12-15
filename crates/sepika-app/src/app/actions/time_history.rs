@@ -4,7 +4,7 @@ use super::*;
 use crate::app::vibration::vibration_th_dir_from_th;
 
 impl App {
-    pub(crate) fn time_history_input(
+    pub fn time_history_input(
         &self,
         wave: sepika_solver::dynamic::timehistory::GroundMotion,
         wave_name: String,
@@ -55,7 +55,7 @@ impl App {
         })
     }
 
-    pub(crate) fn apply_time_history_result(
+    pub(in crate::app) fn apply_time_history_result(
         &mut self,
         res: Result<sepika_solver::dynamic::timehistory::ResponseResult, String>,
         source: TimeHistorySource,
@@ -145,7 +145,7 @@ impl App {
         self.start_time_history_input_job(input);
     }
 
-    pub(crate) fn start_time_history_input_job(
+    pub fn start_time_history_input_job(
         &mut self,
         input: TimeHistoryInput<sepika_solver::dynamic::timehistory::GroundMotion>,
     ) {
@@ -189,7 +189,7 @@ impl App {
         true
     }
 
-    pub(crate) fn sample_wave(
+    pub fn sample_wave(
         cfg: &AnalysisSettings,
     ) -> sepika_job::JobResult<sepika_solver::dynamic::timehistory::GroundMotion> {
         sepika_job::sample_ground_motion(cfg)

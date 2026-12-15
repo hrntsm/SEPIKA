@@ -42,7 +42,7 @@ impl RcBondAdoptions<'_> {
         )
     }
 
-    pub(super) fn elastic_record(&self, id: ElemId) -> Option<&ElasticRecord> {
+    pub fn elastic_record(&self, id: ElemId) -> Option<&ElasticRecord> {
         self.entries(id)?
             .elastic
             .iter()

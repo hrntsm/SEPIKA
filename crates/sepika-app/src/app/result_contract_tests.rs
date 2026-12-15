@@ -1,42 +1,7 @@
 use super::*;
 use sepika_core::result_contract::{ANALYSIS_CONTRACT_VERSION, DESIGN_CONTRACT_VERSION};
 
-fn calculated() -> App {
-    let mut app = App::default();
-    let mut model = crate::sample::portal_frame();
-    model.panel_zone = sepika_core::model::PanelZoneMode::None;
-    app.load_model(crate::app::tests::with_explicit_pushover_gravity(model));
-    app.core.analysis_cfg.threads = 1;
-    app.run_linear_static(LoadCaseId(0));
-    assert!(
-        app.core.scoped.last_error.is_none(),
-        "{:?}",
-        app.core.scoped.last_error
-    );
-    assert!(!app
-        .core
-        .scoped
-        .results
-        .as_ref()
-        .unwrap()
-        .member_checks
-        .is_empty());
-    assert!(!app
-        .core
-        .model
-        .elements
-        .iter()
-        .any(|element| matches!(element.kind, sepika_core::model::ElementKind::PanelZone)));
-    assert!(app
-        .core
-        .scoped
-        .results
-        .as_ref()
-        .unwrap()
-        .panel_moments
-        .is_empty());
-    app
-}
+include!("../../tests/support/result_contract_fixtures.rs");
 
 #[test]
 fn 旧解析契約39の成果は読込時に失効し再計算で現行版になる() {
@@ -138,55 +103,6 @@ impl serde::Serialize for ContractFixture<'_> {
         map.serialize_entry("last_run", &self.0.last_run)?;
         map.end()
     }
-}
-
-pub(super) fn restore(
-    app: &App,
-    analysis: Option<u32>,
-    design: Option<u32>,
-    name: &str,
-) -> (App, std::path::PathBuf) {
-    let mut bundle = app.core.scoped.results.clone().unwrap();
-    bundle.analysis_contract_version = analysis;
-    bundle.design_contract_version = design;
-    let saved = SavedResults {
-        bundle,
-        last_static: app.core.scoped.last_static,
-        pushover_view_dir: None,
-        view_vibration_case: None,
-        view_lumped_vibration_case: None,
-        last_run: app.core.scoped.staleness.last_run,
-    };
-    let results = rmp_serde::to_vec_named(&ContractFixture(&saved)).unwrap();
-    let settings = rmp_serde::to_vec_named(&SavedAnalysisSettings {
-        design_settings: None,
-        references: None,
-        cfg: app.core.analysis_cfg,
-        wave_name: None,
-        wave_sha256: None,
-        lumped_wave_name: None,
-        lumped_wave_sha256: None,
-    })
-    .unwrap();
-    let path = std::env::temp_dir().join(format!("sepika-587-{}-{name}.ovika", std::process::id()));
-    sepika_io::ovika::save_ovika(
-        &path,
-        &app.core.model,
-        sepika_io::ovika::OvikaExtras {
-            results: Some(&results),
-            analysis_settings: Some(&settings),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let mut loaded = App::default();
-    loaded.open_project_from(path.clone());
-    assert!(
-        loaded.core.scoped.last_error.is_none(),
-        "{:?}",
-        loaded.core.scoped.last_error
-    );
-    (loaded, path)
 }
 
 #[test]
@@ -794,29 +710,6 @@ fn empty_bundle_is_not_an_unknown_result_and_direct_floor_design_survives_stale_
     }
 }
 
-pub(super) fn direct_secondary_beam_app() -> App {
-    let mut model = super::tests::make_floor_secondary_beam_test_model();
-    let material_id = sepika_core::ids::MaterialId(model.materials.len() as u32);
-    let mut concrete = crate::sample::portal_frame().materials[0].clone();
-    concrete.id = material_id;
-    concrete.category = sepika_core::model::MaterialCategory::Concrete;
-    concrete.fc = Some(24.0);
-    concrete.density = 2.4e-9;
-    model.materials.push(concrete);
-    let section_id = SectionId(model.sections.len() as u32);
-    let mut slab_section = sepika_core::section_shape::SectionShape::RcSlab { thickness: 100.0 }
-        .to_section(section_id, "床検定用スラブ".into());
-    slab_section.frame_use = Some(sepika_core::model::FrameSectionUse::Slab);
-    slab_section.material = Some(material_id);
-    model.sections.push(slab_section);
-    for slab in &mut model.slabs {
-        slab.plate.section = Some(section_id);
-    }
-    let mut app = App::default();
-    app.load_model(model);
-    app
-}
-
 #[test]
 fn direct_secondary_beam_design_rejects_invalid_young_and_overflowed_rigidity() {
     for (young, inertia, reason) in [
@@ -1143,96 +1036,6 @@ fn direct_secondary_beam_design_rejects_used_finite_unresolvable_local_frame() {
     );
 }
 
-#[cfg(feature = "gui")]
-#[test]
-fn gui_reports_old_contract_and_explicit_recheck_button_recovers_without_reanalysis() {
-    fn text_position(shape: &egui::epaint::Shape, needle: &str, exact: bool) -> Option<egui::Pos2> {
-        match shape {
-            egui::epaint::Shape::Text(text)
-                if if exact {
-                    text.galley.text() == needle
-                } else {
-                    text.galley.text().contains(needle)
-                } =>
-            {
-                Some(text.pos + text.galley.size() * 0.5)
-            }
-            egui::epaint::Shape::Vec(parts) => parts
-                .iter()
-                .find_map(|part| text_position(part, needle, exact)),
-            _ => None,
-        }
-    }
-    let app = calculated();
-    let (mut loaded, path) = restore(
-        &app,
-        Some(ANALYSIS_CONTRACT_VERSION),
-        Some(0),
-        "gui-recheck",
-    );
-    let forces = loaded
-        .core
-        .scoped
-        .results
-        .as_ref()
-        .unwrap()
-        .member_forces
-        .clone();
-    let context = egui::Context::default();
-    let rendered = context.run_ui(Default::default(), |ui| {
-        crate::design_view::design_table(ui, &mut loaded)
-    });
-    assert!(rendered
-        .shapes
-        .iter()
-        .any(|s| text_position(&s.shape, "旧契約", false).is_some()));
-    let button = rendered
-        .shapes
-        .iter()
-        .find_map(|s| text_position(&s.shape, "検定を再実行", true))
-        .unwrap();
-    assert_eq!(
-        loaded
-            .core
-            .scoped
-            .results
-            .as_ref()
-            .unwrap()
-            .design_contract_version,
-        None
-    );
-    for pressed in [true, false] {
-        let input = egui::RawInput {
-            events: vec![
-                egui::Event::PointerMoved(button),
-                egui::Event::PointerButton {
-                    pos: button,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Default::default(),
-                },
-            ],
-            ..Default::default()
-        };
-        let _ = context.run_ui(input, |ui| {
-            crate::design_view::design_table(ui, &mut loaded)
-        });
-    }
-    assert!(
-        loaded.core.scoped.last_error.is_none(),
-        "{:?}",
-        loaded.core.scoped.last_error
-    );
-    let recovered = loaded.core.scoped.results.as_ref().unwrap();
-    assert_eq!(
-        recovered.design_contract_version,
-        Some(DESIGN_CONTRACT_VERSION)
-    );
-    assert!(!recovered.member_checks.is_empty());
-    assert_eq!(recovered.member_forces, forces);
-    std::fs::remove_file(path).unwrap();
-}
-
 #[test]
 fn ovika_preserves_girder_column_face_and_column_end_forces_for_case_and_combination() {
     use sepika_core::model::{LoadCombination, MemberLoad, MemberLoadKind, PanelZoneMode};
@@ -1556,6 +1359,7 @@ fn sm520_app(thickness: f64, fy: Option<f64>) -> App {
     );
     app
 }
+
 #[test]
 fn sm520_gui_recheck_save_read_report_and_holding_keep_out_of_range_reasons() {
     for fy in [None, Some(177.0), Some(235.0), Some(335.0), Some(999.0)] {
@@ -1615,6 +1419,7 @@ fn sm520_gui_recheck_save_read_report_and_holding_keep_out_of_range_reasons() {
         std::fs::remove_file(path).unwrap();
     }
 }
+
 #[test]
 fn sm520_old_335_success_expires_without_save_or_display_reauthentication() {
     use sepika_design_jp::{CheckComponent, CheckKind, CheckOutcome, CheckResult};
@@ -2458,77 +2263,12 @@ fn steel601_failed_recheck_clears_old_design_and_keeps_valid_analysis() {
     }
 }
 
-#[test]
-#[cfg(feature = "gui")]
-fn beam_eccentricity_edit_and_saved_reload_reject_results_from_previous_connection() {
-    use result_validity::ResultInputKey;
-    let mut app = calculated();
-    let key = ResultInputKey::Static(StaticCaseKey::User(LoadCaseId(0)));
-    app.require_result_input(key.clone()).unwrap();
-    let original = app.result_input(&key);
-    assert!(
-        app.apply_model_edit(Box::new(sepika_edit::SetMemberEndOffsets {
-            member: sepika_core::model::SupportMemberId::Primary(ElemId(2)),
-            value: [[0.0, 0.0, 100.0]; 2]
-        }))
-    );
-    assert_ne!(app.result_input(&key), original);
-    assert!(app.require_result_input(key.clone()).is_err());
-    let (mut loaded, path) = restore(
-        &app,
-        Some(ANALYSIS_CONTRACT_VERSION),
-        Some(DESIGN_CONTRACT_VERSION),
-        "734-eccentric-old-input",
-    );
-    assert_eq!(
-        loaded.core.model.elements[2].end_offsets_mm,
-        [[0.0, 0.0, 100.0]; 2]
-    );
-    assert!(loaded.require_result_input(key.clone()).is_err());
-    loaded.run_linear_static(LoadCaseId(0));
-    assert!(
-        loaded.core.scoped.last_error.is_none(),
-        "{:?}",
-        loaded.core.scoped.last_error
-    );
-    loaded.require_result_input(key.clone()).unwrap();
-    app.undo_action();
-    assert_eq!(app.result_input(&key), original);
-    assert!(app.core.scoped.staleness.results_stale);
-    std::fs::remove_file(path).unwrap();
-}
-
-fn issue901_calculated() -> App {
-    let mut model = crate::sample::portal_frame();
-    model.panel_zone = sepika_core::model::PanelZoneMode::None;
-    model.steel_design_attrs = model
-        .elements
-        .iter()
-        .map(|e| sepika_core::model::SteelDesignAttr {
-            elem: e.id,
-            lb_direct: None,
-            lateral_brace_count: None,
-            column_lateral_buckling_end_supports: None,
-            lk_y_direct: Some(1000000.0),
-            lk_z_direct: Some(1000000.0),
-        })
-        .collect();
-    let mut app = App::default();
-    app.load_model(model);
-    app.core.analysis_cfg.threads = 1;
-    app.run_linear_static(LoadCaseId(0));
-    assert!(
-        app.core.scoped.last_error.is_none(),
-        "{:?}",
-        app.core.scoped.last_error
-    );
-    app
-}
 fn issue901_assert_failure(app: &App) {
     use sepika_design_jp::{CheckKind, CheckOutcome};
     let results = app.current_design_results().unwrap();
     assert!(results.member_checks.iter().flat_map(|m| &m.positions).any(|p| matches!(&p.outcome, CheckOutcome::Checked(r) if !r.ok() && r.components.iter().any(|c| c.kind == CheckKind::Provision && c.detail.contains("法定上限") && c.detail.contains("応力度比ではありません")))));
 }
+
 #[test]
 fn issue901_ovika_current_failure_roundtrips_and_old_design38_39_and40_expire_until_recheck() {
     let mut app = issue901_calculated();
@@ -2592,28 +2332,6 @@ fn issue901_ovika_current_failure_roundtrips_and_old_design38_39_and40_expire_un
         reopened.open_project_from(path.clone());
         issue901_assert_failure(&reopened);
         std::fs::remove_file(path).unwrap();
-    }
-}
-#[cfg(feature = "gui")]
-#[test]
-fn issue901_egui_table_displays_statutory_failure() {
-    fn contains(shape: &egui::epaint::Shape, needle: &str) -> bool {
-        match shape {
-            egui::epaint::Shape::Text(t) => t.galley.text().contains(needle),
-            egui::epaint::Shape::Vec(parts) => parts.iter().any(|p| contains(p, needle)),
-            _ => false,
-        }
-    }
-    let mut app = issue901_calculated();
-    let context = egui::Context::default();
-    let rendered = context.run_ui(Default::default(), |ui| {
-        crate::design_view::design_table(ui, &mut app)
-    });
-    for needle in ["有効細長比上限", "構造規定", "NG"] {
-        assert!(
-            rendered.shapes.iter().any(|s| contains(&s.shape, needle)),
-            "{needle}"
-        );
     }
 }
 
@@ -2718,284 +2436,4 @@ fn secondary_beam_invalid_section_clears_previous_design_with_reason() {
             assert!(app.current_design_results().is_none());
         }
     }
-}
-
-#[cfg(feature = "gui")]
-#[test]
-fn secondary_beam_design_button_event_rejects_invalid_section() {
-    let mut app = direct_secondary_beam_app();
-    app.run_design_check();
-    assert!(app.current_design_results().is_some());
-    let section_id = app.core.model.beams().next().unwrap().section.unwrap();
-    app.core.model.sections[section_id.index()].iy = 0.0;
-    let context = egui::Context::default();
-    let render = |app: &mut App, events| {
-        context.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(4000.0, 4000.0),
-                )),
-                events,
-                ..Default::default()
-            },
-            |ui| crate::design_view::design_table(ui, app),
-        )
-    };
-    let output = render(&mut app, vec![]);
-    let pointer = output
-        .shapes
-        .iter()
-        .find_map(|shape| match &shape.shape {
-            egui::Shape::Text(text) if text.galley.text() == "検定を再実行" => {
-                Some(text.pos + text.galley.size() / 2.0)
-            }
-            _ => None,
-        })
-        .expect("本番の検定ボタン");
-    for pressed in [true, false] {
-        render(
-            &mut app,
-            vec![
-                egui::Event::PointerMoved(pointer),
-                egui::Event::PointerButton {
-                    pos: pointer,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-        );
-    }
-    let error = app.core.scoped.last_error.as_deref().unwrap();
-    assert!(
-        error.contains("小梁 0") && error.contains("断面二次モーメント"),
-        "{error}"
-    );
-    assert!(app.current_design_results().is_none());
-    let bundle = app.core.scoped.results.as_ref().unwrap();
-    assert!(bundle.beam_checks.is_empty() && bundle.slab_checks.is_empty());
-    assert_eq!(bundle.design_contract_version, None);
-}
-
-#[test]
-fn rc_joint_1377_skipped_survives_json_ovika_and_report_and_design51_expires() {
-    mod fixture {
-        include!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../sepika-design-jp/tests/fixtures/rc_joint_model.rs"
-        ));
-    }
-    let mut app = App::default();
-    app.load_model(fixture::model());
-    let joint_checks = sepika_design_jp::joint_wiring::collect_joint_checks(
-        &app.core.model,
-        &[],
-        sepika_design_jp::LoadTerm::Short,
-    )
-    .into_iter()
-    .map(|(node, label, outcome)| JointCheck {
-        node,
-        label,
-        outcome,
-    })
-    .collect();
-    app.core.scoped.results = Some(ResultsBundle {
-        joint_checks,
-        ..Default::default()
-    });
-    app.certify_design_fixture();
-    let original = &app.core.scoped.results.as_ref().unwrap().joint_checks;
-    assert!(original.iter().any(|check| {
-        check.node == NodeId(0)
-            && check.label.starts_with("接合部(RC)")
-            && matches!(&check.outcome, sepika_design_jp::CheckOutcome::Skipped { reason }
-                if reason.contains("柱"))
-    }));
-    let json = serde_json::to_value(original).unwrap();
-    let ultimate = json
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|check| check["label"] == "接合部終局(RC)")
-        .unwrap();
-    assert_eq!(ultimate["node"], 0);
-    assert!(ultimate["outcome"]["Skipped"]["reason"]
-        .as_str()
-        .unwrap()
-        .contains("検討目的・設計状態"));
-    assert!(ultimate["outcome"].get("Checked").is_none());
-    let (loaded, path) = restore(
-        &app,
-        Some(ANALYSIS_CONTRACT_VERSION),
-        Some(DESIGN_CONTRACT_VERSION),
-        "rc-joint-1377-current",
-    );
-    assert_eq!(
-        serde_json::to_value(&loaded.core.scoped.results.as_ref().unwrap().joint_checks).unwrap(),
-        json
-    );
-    let csv = crate::summary::build_report_csv(&loaded);
-    assert!(
-        csv.contains("接合部終局(RC),-,検定不能,静的検定では接合部終局を判定しません。"),
-        "{csv}"
-    );
-    #[cfg(feature = "gui")]
-    {
-        let mut loaded = loaded;
-        fn contains(shape: &egui::epaint::Shape, needle: &str) -> bool {
-            match shape {
-                egui::epaint::Shape::Text(text) => text.galley.text().contains(needle),
-                egui::epaint::Shape::Vec(parts) => parts.iter().any(|part| contains(part, needle)),
-                _ => false,
-            }
-        }
-        let context = egui::Context::default();
-        let rendered = context.run_ui(Default::default(), |ui| {
-            crate::design_view::design_table(ui, &mut loaded)
-        });
-        let counts = format!("検定済み 0 面・項目、検定不能 {} 面・項目", original.len());
-        for needle in [
-            "接合部終局(RC)",
-            &counts,
-            "静的検定では接合部終局を判定しません",
-        ] {
-            assert!(
-                rendered
-                    .shapes
-                    .iter()
-                    .any(|shape| contains(&shape.shape, needle)),
-                "{needle}"
-            );
-        }
-    }
-    std::fs::remove_file(path).unwrap();
-    let (loaded, path) = restore(
-        &app,
-        Some(ANALYSIS_CONTRACT_VERSION),
-        Some(51),
-        "rc-joint-1377-design51",
-    );
-    assert!(loaded.current_design_results().is_none());
-    assert!(!crate::summary::build_report_csv(&loaded).contains("接合部終局(RC),0"));
-    std::fs::remove_file(path).unwrap();
-}
-
-#[test]
-fn rc_joint_reference_ratio_stays_visible_without_a_pass_verdict() {
-    use sepika_design_jp::{CheckComponent, CheckKind, CheckOutcome, CheckResult};
-
-    let mut app = App::default();
-    let label = "接合部(RC)（参考）";
-    let reason = "偏心の影響は別途照査";
-    let hoop = "接合部帯筋(RC)（算定値）";
-    let hoop_basis = "接合部帯筋 D10、間隔 120 mm 以下";
-    app.core.scoped.results = Some(ResultsBundle {
-        joint_checks: vec![
-            JointCheck {
-                node: NodeId(0),
-                label: label.into(),
-                outcome: CheckOutcome::Checked(CheckResult {
-                    basis: reason.into(),
-                    detail: String::new(),
-                    components: vec![
-                        CheckComponent {
-                            kind: CheckKind::Shear,
-                            ratio: 0.4,
-                            detail: "正加力".into(),
-                        },
-                        CheckComponent {
-                            kind: CheckKind::Shear,
-                            ratio: 0.6,
-                            detail: "負加力".into(),
-                        },
-                    ],
-                }),
-            },
-            JointCheck {
-                node: NodeId(0),
-                label: "接合部(RC) 別途照査".into(),
-                outcome: CheckOutcome::Skipped {
-                    reason: reason.into(),
-                },
-            },
-            JointCheck {
-                node: NodeId(0),
-                label: hoop.into(),
-                outcome: CheckOutcome::Skipped {
-                    reason: hoop_basis.into(),
-                },
-            },
-        ],
-        ..Default::default()
-    });
-    app.certify_design_fixture();
-
-    let (loaded, path) = restore(
-        &app,
-        Some(ANALYSIS_CONTRACT_VERSION),
-        Some(DESIGN_CONTRACT_VERSION),
-        "rc-joint-reference-current",
-    );
-    let csv = crate::summary::build_report_csv(&loaded);
-    assert!(csv.contains(&format!("{label},0.6000,参考,{reason}")));
-    assert!(csv.contains(&format!("接合部(RC) 別途照査,-,検定不能,{reason}")));
-    assert!(csv.contains(&format!("{hoop},-,算定値,{hoop_basis}")));
-    #[cfg(feature = "gui")]
-    {
-        fn text(shape: &egui::epaint::Shape, output: &mut Vec<String>) {
-            match shape {
-                egui::epaint::Shape::Text(text) => output.push(text.galley.text().to_string()),
-                egui::epaint::Shape::Vec(parts) => {
-                    for part in parts {
-                        text(part, output);
-                    }
-                }
-                _ => {}
-            }
-        }
-        let mut loaded = loaded;
-        let context = egui::Context::default();
-        let rendered = context.run_ui(Default::default(), |ui| {
-            crate::design_view::design_table(ui, &mut loaded);
-        });
-        let mut labels = Vec::new();
-        for shape in &rendered.shapes {
-            text(&shape.shape, &mut labels);
-        }
-        assert!(labels.iter().any(|label| label == "0.6000"));
-        assert!(labels.iter().any(|label| label == "参考"));
-        assert!(labels.iter().any(|label| label == "参考 1 面・項目"));
-        assert!(labels.iter().any(|label| label.contains(reason)));
-        assert!(labels.iter().any(|label| label == "算定値"));
-        assert!(labels.iter().any(|label| label.contains(hoop_basis)));
-        assert!(labels
-            .iter()
-            .all(|label| label != "OK" && label != "1.0000"));
-    }
-    std::fs::remove_file(path).unwrap();
-
-    let (old, path) = restore(
-        &app,
-        Some(ANALYSIS_CONTRACT_VERSION),
-        Some(154),
-        "rc-joint-reference-design154",
-    );
-    assert!(old.current_design_results().is_none());
-    let old_csv = crate::summary::build_report_csv(&old);
-    assert!(!old_csv.contains(label));
-    assert!(!old_csv.contains(hoop));
-    std::fs::remove_file(path).unwrap();
-
-    app.core
-        .scoped
-        .results
-        .as_mut()
-        .unwrap()
-        .input_records
-        .clear();
-    let stale_csv = crate::summary::build_report_csv(&app);
-    assert!(!stale_csv.contains(label));
-    assert!(!stale_csv.contains(hoop));
-    assert!(stale_csv.contains(&format!("接合部(RC) 別途照査,-,検定不能,{reason}")));
 }

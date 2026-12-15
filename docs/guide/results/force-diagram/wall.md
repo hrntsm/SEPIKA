@@ -9,6 +9,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_app::viewer::diagram`（`crates/sepika-app/src/viewer/diagram.rs`）、`sepika_app::viewer::controls::view_controls`（`crates/sepika-app/src/viewer/controls.rs`）。
+**実装参照**：`sepika_gui::viewer::diagram`（`crates/sepika-gui/src/viewer/diagram.rs`）、`sepika_gui::viewer::controls::view_controls`（`crates/sepika-gui/src/viewer/controls.rs`）。
 
 </div>

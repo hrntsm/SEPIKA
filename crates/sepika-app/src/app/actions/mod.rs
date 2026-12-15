@@ -20,8 +20,6 @@ mod loads;
 mod lumped_mass;
 mod pushover;
 mod time_history;
-#[cfg(feature = "gui")]
-mod view;
 mod wave_library;
 #[cfg(test)]
 pub(crate) use io::{needs_recording_confirm, SAVE_RECORDING_CONFIRM_BYTES};
@@ -55,12 +53,7 @@ impl App {
             if previous_lumped_intervals != self.core.model.lumped_skeleton_intervals {
                 self.invalidate_lumped_mass_view();
             }
-            #[cfg(feature = "gui")]
-            {
-                self.remap_model_focus();
-                self.clear_geometry_selection();
-                self.ui.scoped.boundary_node = None;
-            }
+            self.notify(Change::HistoryChanged);
             self.mark_edit();
         }
     }
@@ -80,12 +73,7 @@ impl App {
                 return;
             }
             self.core.scoped.last_error = None;
-            #[cfg(feature = "gui")]
-            {
-                self.remap_model_focus();
-                self.clear_geometry_selection();
-                self.ui.scoped.boundary_node = None;
-            }
+            self.notify(Change::HistoryChanged);
             self.mark_edit();
         }
     }
@@ -140,7 +128,6 @@ impl App {
 
     fn apply_confirmed_model_edit(&mut self, command: Box<dyn sepika_edit::EditCommand>) -> bool {
         let previous_lumped_intervals = self.core.model.lumped_skeleton_intervals.clone();
-        #[cfg(feature = "gui")]
         let changes_boundaries = command.changes_assignment_boundaries();
         let applied = self.core.scoped.undo.run(&mut self.core.model, command);
         if let Some(reason) = self.core.scoped.undo.last_error() {
@@ -150,38 +137,20 @@ impl App {
             if previous_lumped_intervals != self.core.model.lumped_skeleton_intervals {
                 self.invalidate_lumped_mass_view();
             }
-            #[cfg(feature = "gui")]
-            if changes_boundaries {
-                self.clear_generated_member_selection();
-            }
-            #[cfg(feature = "gui")]
-            self.remap_model_focus();
+            self.notify(Change::Edited {
+                boundaries: changes_boundaries,
+            });
             self.mark_edit();
         }
         applied
     }
 
     /// エラーを `last_error`（ステータスバー表示）とログの両方へ反映する。
-    /// エラーはユーザーが気づかないまま埋もれると解析結果を誤って信頼しかねない
-    /// ため、GUI ではログパネルを自動的に開く。
     pub fn report_error(&mut self, msg: impl Into<String>) {
         let msg = msg.into();
         self.core.log.push(LogLevel::Error, msg.clone());
         self.core.scoped.last_error = Some(msg);
-        #[cfg(feature = "gui")]
-        {
-            self.open_log_dock();
-        }
-    }
-
-    /// 下ドックを開き、ログタブを前面にする。
-    ///
-    /// ステータスバーのエラー行クリックと [`Self::report_error`] が同じ導線を使う。
-    /// 別タブ（診断・テーブル）が表示中でもエラー本文が見えるようにする。
-    #[cfg(feature = "gui")]
-    pub(crate) fn open_log_dock(&mut self) {
-        self.ui.view.bottom_dock_open = true;
-        self.ui.view.bottom_tab = BottomTab::Log;
+        self.notify(Change::Error);
     }
 
     /// エラーではないが利用者に知らせたい注意事項を `last_notice` とログの
@@ -258,20 +227,6 @@ impl App {
             self.report_notice(format!(
                 "通り芯を生成しました（自動 {n_auto} 本・保持 {n_manual} 本）"
             ));
-        }
-    }
-
-    /// 節点編集バッファを model.nodes に同期する。
-    /// 編集中でない（フォーカス外）セルのみ model 値で更新する。
-    pub fn sync_node_edit(&mut self) {
-        self.ui.scoped.node_edit.resize(
-            self.core.model.nodes.len(),
-            ["0".to_string(), "0".to_string(), "0".to_string()],
-        );
-        for (i, node) in self.core.model.nodes.iter().enumerate() {
-            for (k, slot) in self.ui.scoped.node_edit[i].iter_mut().enumerate().take(3) {
-                *slot = format!("{:.3}", node.coord[k]);
-            }
         }
     }
 
@@ -438,21 +393,7 @@ impl App {
 
                 // 古い無関係のエラーが残ると、成功結果を適用しても完了ログが抑止される。
                 self.core.scoped.last_error = None;
-                match result {
-                    JobResult::Pushover(res) => self.apply_pushover_result(*res),
-                    JobResult::Modal(res) => self.apply_eigen_result(res),
-                    JobResult::TimeHistory(res, source) => {
-                        self.apply_time_history_result(*res, *source)
-                    }
-                    JobResult::LumpedMass(res, source, identity) => self
-                        .apply_lumped_mass_result_with_identity(*res, source.map(|s| *s), identity),
-                    JobResult::LumpedMassUnidentified(failure) => {
-                        self.apply_lumped_identification_failure(*failure)
-                    }
-                    JobResult::StaticCase { key, res } => self.apply_static_case_result(key, res),
-                    JobResult::Combo { name, res } => self.apply_combo_result(name, res),
-                    JobResult::StaticAll(computed) => self.apply_static_all_result(computed),
-                }
+                self.apply_job_result(result);
                 self.core.scoped.applying_result_source = None;
                 // 失敗ログは各apply処理で記録済みなので、ここでも記録すると二重になる。
                 if self.core.scoped.last_error.is_none() {
@@ -466,45 +407,6 @@ impl App {
                 self.report_error("解析スレッドが異常終了しました（結果を受信できませんでした）。");
                 true
             }
-        }
-    }
-
-    /// 工程を初めて開くとき、または推奨配置へ戻すときの補助領域を設定する。
-    #[cfg(feature = "gui")]
-    pub(crate) fn apply_tab_preset(&mut self, tab: Tab) {
-        match tab {
-            Tab::Model => {
-                self.ui.view.left_dock_open = true;
-                self.ui.view.left_panel = LeftPanel::Navigator;
-                self.ui.view.bottom_dock_open = true;
-                self.ui.view.bottom_tab = BottomTab::Model;
-                self.ui.view.right_dock_open = true;
-                self.ui.view.right_panel = RightPanel::Inspector;
-            }
-            Tab::Loads => {
-                self.ui.view.left_dock_open = true;
-                self.ui.view.left_panel = LeftPanel::Navigator;
-                self.ui.view.bottom_dock_open = true;
-                self.ui.view.bottom_tab = BottomTab::Loads;
-                self.ui.view.right_dock_open = true;
-                self.ui.view.right_panel = RightPanel::Inspector;
-            }
-            Tab::Analysis => {
-                self.ui.view.right_dock_open = true;
-                self.ui.view.right_panel = RightPanel::Preparation;
-                self.ui.view.bottom_tab = BottomTab::Log;
-            }
-            Tab::Results => {
-                self.ui.view.left_dock_open = true;
-                self.ui.view.left_panel = LeftPanel::Navigator;
-                self.ui.view.right_dock_open = true;
-                self.ui.view.right_panel = RightPanel::Inspector;
-            }
-            Tab::Design => {
-                self.ui.view.right_dock_open = true;
-                self.ui.view.right_panel = RightPanel::Inspector;
-            }
-            Tab::Report => {}
         }
     }
 
@@ -722,5 +624,24 @@ fn push_issue_diagnostics(
             ),
             target: None,
         });
+    }
+}
+
+impl App {
+    pub(super) fn apply_job_result(&mut self, result: JobResult) {
+        match result {
+            JobResult::Pushover(res) => self.apply_pushover_result(*res),
+            JobResult::Modal(res) => self.apply_eigen_result(res),
+            JobResult::TimeHistory(res, source) => self.apply_time_history_result(*res, *source),
+            JobResult::LumpedMass(res, source, identity) => {
+                self.apply_lumped_mass_result_with_identity(*res, source.map(|s| *s), identity)
+            }
+            JobResult::LumpedMassUnidentified(failure) => {
+                self.apply_lumped_identification_failure(*failure)
+            }
+            JobResult::StaticCase { key, res } => self.apply_static_case_result(key, res),
+            JobResult::Combo { name, res } => self.apply_combo_result(name, res),
+            JobResult::StaticAll(computed) => self.apply_static_all_result(computed),
+        }
     }
 }

@@ -1,6 +1,6 @@
 # アーキテクチャ
 
-SEPIKA は 12 のクレートから成る階層型アーキテクチャで構成されています。
+SEPIKA は 13 のクレートから成る階層型アーキテクチャで構成されています。
 
 ```
 Layer 0: sepika-core（基本データ構造・DOF 管理・荷重組合せ・壁解析モデル生成）、sepika-math（疎行列・ソルバ）、
@@ -11,7 +11,8 @@ Layer 3: sepika-element（梁・板・仕口パネル要素）
 Layer 4: sepika-solver（各種解析）、sepika-io（結果 I/O）
 Layer 5: sepika-design-jp（日本仕様設計計算）
 Layer 6: sepika-job（解析前処理・解析条件・解析の純粋計算）
-Layer 7: sepika-app（アプリケーションと任意の GUI）
+Layer 7: sepika-app（アプリケーション）
+Layer 8: sepika-gui（GUI）
 ```
 
 ## UI と計算の分担
@@ -19,14 +20,14 @@ Layer 7: sepika-app（アプリケーションと任意の GUI）
 | クレート | 担当する処理 |
 | --- | --- |
 | `sepika-app` | 解析の実行と確認待ち、保存結果と入力の照合、結果の採用・破棄、検討案の比較、保存と出力 |
-| `sepika-app` の `gui` 機能 | 入力、画面選択、描画、ダイアログ |
+| [`sepika-gui`](../crates/sepika-gui/src/app/mod.rs) | 入力、画面選択、描画、ダイアログ |
 | `sepika-job` | 解析条件の適用、波形の読取、準備計算の集計、解析対象の選別、求解と検定の組み立て |
 | `sepika-design-jp` | 床の支持条件と検定、層指標・主軸角、部材種別、検定位置の判定 |
 | `sepika-solver` | 時刻歴と増分解析の部材応答、代表波形のピークと繰返し計数 |
 | `sepika-section` | 断面の降伏曲面と比較用の材端骨格曲線の算定 |
 | `sepika-core` | 入力モデルの材軸方向、間柱の下端、壁版の自重負担率の判定 |
 
-[アプリケーションの公開 API](../crates/sepika-app/src/app/mod.rs) は `gui` を有効にせずに利用できます。
+[アプリケーションの公開 API](../crates/sepika-app/src/app/mod.rs) は GUI に依存しません。
 別のフロントエンドからは `App::request_analysis` で解析を要求し、未設定の割当領域がある場合は
 `resume_pending_analysis` または `cancel_pending_analysis` で応答します。
 `poll_job` で結果を受け取り、`run_design_check` で検定し、`current_design_results` で現入力との一致を確認します。
@@ -38,12 +39,13 @@ Layer 7: sepika-app（アプリケーションと任意の GUI）
 [RC 梁の段別付着照査の入力](../crates/sepika-design-jp/src/ultimate/beam_bond_input.rs)と
 [CMQ の部材応答](../crates/sepika-job/src/cmq.rs)は画面を介さず取得できます。
 
-[公開 API の結合テスト](../crates/sepika-app/tests/application.rs)は GUI の有無を切り替えて同じ手順で実行します。
-依存方向とテスト範囲は [ADR 0255](adr/0255-headless-application.md) を参照してください。
+[公開 API の結合テスト](../crates/sepika-app/tests/application.rs)は画面なしで実行します。画面状態の復元や描画は `sepika-gui` で検証します。
+依存方向とテスト範囲は [ADR 0256](adr/0256-gui-session.md) を参照してください。
 
 ```bash
 cargo test -p sepika-app --no-default-features --locked --test application
-cargo test -p sepika-app --features gui --locked --test application
+cargo test -p sepika-gui --locked
+cargo run -p sepika-gui --locked
 ```
 
 荷重組合せを単体で実行するときは [CombinationJob](../crates/sepika-job/src/static_analysis.rs) が
@@ -98,7 +100,8 @@ cargo run -p xtask -- check-deps
 | `sepika-io` | 結果 I/O |
 | `sepika-edit` | 編集トランザクション |
 | `sepika-job` | 解析前処理・解析条件・解析の純粋計算 |
-| `sepika-app` | アプリケーションと任意の GUI |
+| `sepika-app` | アプリケーション |
+| `sepika-gui` | 画面状態と描画、実行ファイル `sepika` |
 
 ## 関連情報
 

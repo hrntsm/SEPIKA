@@ -48,6 +48,7 @@ fn run_check_deps() -> anyhow::Result<()> {
         &["sepika-design-jp"],
         &["sepika-job"],
         &["sepika-app"],
+        &["sepika-gui"],
     ];
 
     let layer_map: BTreeMap<&str, usize> = layers

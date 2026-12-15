@@ -30,7 +30,7 @@ impl App {
             .collect()
     }
 
-    pub(crate) fn holding_rank_member_ids(
+    pub fn holding_rank_member_ids(
         model: &sepika_core::model::Model,
     ) -> std::collections::HashSet<ElemId> {
         let expanded = holding_analysis_model(model);
@@ -65,7 +65,7 @@ impl App {
         report.output.shortfalls
     }
 
-    pub(crate) fn compute_holding_capacity_with_wall_failure(
+    pub fn compute_holding_capacity_with_wall_failure(
         &mut self,
     ) -> (HoldingCalculation, Vec<String>) {
         let (candidate, stories, shortfalls) = self.compute_holding_with_stories();
@@ -159,8 +159,8 @@ impl App {
         Ok(report.output.noncollapsed)
     }
 
-    #[cfg(test)]
-    pub(in crate::app) fn compute_unconfirmed_holding_capacity(&mut self) -> HoldingCalculation {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn compute_unconfirmed_holding_capacity(&mut self) -> HoldingCalculation {
         self.compute_holding_with_stories().0
     }
 

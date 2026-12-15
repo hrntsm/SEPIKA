@@ -8,7 +8,7 @@
 
 <div class="impl-ref">
 
-**実装参照**：ドロップダウンは `sepika_app` の解析パネル（`crates/sepika-app/src/app/panels/analysis.rs`）が表示し、実行は `sepika_app::app::App::run_time_history_from_library` と `App::start_lumped_mass_library_th_job`（`crates/sepika-app/src/app/actions/`）が担います。
+**実装参照**：ドロップダウンは `sepika_app` の解析パネル（`crates/sepika-gui/src/app/panels/analysis.rs`）が表示し、実行は `sepika_app::app::App::run_time_history_from_library` と `App::start_lumped_mass_library_th_job`（`crates/sepika-app/src/app/actions/`）が担います。
 
 </div>
 

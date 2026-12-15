@@ -19,35 +19,7 @@ fn diagnostics_show_a_damper_attr_with_the_number_used_by_an_expanded_wall() {
     }));
 }
 
-pub(crate) fn add_parallel_columns(model: &mut sepika_core::model::Model) {
-    use sepika_core::ids::NodeId;
-    use sepika_core::model::Constraint;
-
-    // 面内曲げを解放した壁側柱だけでは、X方向の偏心率に使う柱の水平剛性を確保できない。
-    for (source, id) in [
-        (0, NodeId(4)),
-        (1, NodeId(5)),
-        (2, NodeId(6)),
-        (3, NodeId(7)),
-    ] {
-        let mut node = model.nodes[source].clone();
-        node.id = id;
-        node.coord[1] = 3000.0;
-        model.stories[node.story.unwrap().index()].node_ids.push(id);
-        model.nodes.push(node);
-    }
-    for (source, id, nodes) in [(0, ElemId(4), [4, 6]), (1, ElemId(5), [5, 7])] {
-        let mut column = model.elements[source].clone();
-        column.id = id;
-        column.nodes = nodes.map(NodeId).into_iter().collect();
-        model.elements.push(column);
-    }
-    model.constraints.push(Constraint::rigid_diaphragm(
-        model.stories[1].id,
-        NodeId(2),
-        vec![NodeId(3), NodeId(6), NodeId(7)],
-    ));
-}
+include!("../../tests/support/rc_wall_side_column_fixtures.rs");
 
 fn ready() -> App {
     let mut app = wall_app(fixture::input_model());
@@ -60,46 +32,9 @@ fn ready() -> App {
     app
 }
 
-pub(crate) fn wall_app(model: sepika_core::model::Model) -> App {
-    let mut app = App::default();
-    app.load_model(crate::app::tests::with_explicit_pushover_gravity(model));
-    app.core.analysis_cfg.push_steps = 5;
-    app.core.analysis_cfg.push_use_max_disp = true;
-    app.core.analysis_cfg.push_use_drift_angle = false;
-    app.core.analysis_cfg.push_max_disp = 0.2;
-    app.core.analysis_cfg.th_nonlinear = true;
-    app.core.analysis_cfg.th_duration = 0.04;
-    app
-}
-
 fn ledger(app: &App) -> Vec<u8> {
     let r = app.core.scoped.results.as_ref().unwrap();
     serde_json::to_vec(&(&r.statics, &r.combos)).unwrap()
-}
-
-fn reject_wall_time_history_without_mutating_recorded_runs(app: &mut App) {
-    let before = bincode::serialize(&app.core.scoped.results).unwrap();
-    let cases = bincode::serialize(&app.core.model.vibration_cases).unwrap();
-    let view = app.core.scoped.view_vibration_case;
-    app.run_time_history_sample();
-    let reason = app.core.scoped.last_error.as_deref().unwrap();
-    for expected in [
-        "非線形時刻歴解析",
-        "部材 ID 0",
-        "壁 ID [4]",
-        "従属回転の慣性の連成は未定式化",
-    ] {
-        assert!(reason.contains(expected), "{reason}");
-    }
-    assert_eq!(
-        bincode::serialize(&app.core.scoped.results).unwrap(),
-        before
-    );
-    assert_eq!(
-        bincode::serialize(&app.core.model.vibration_cases).unwrap(),
-        cases
-    );
-    assert_eq!(app.core.scoped.view_vibration_case, view);
 }
 
 #[test]
@@ -132,95 +67,6 @@ fn pushover_preserves_static_ledger_and_wall_time_history_gate_keeps_recorded_ca
     assert_eq!(
         app.displayed_pushover().unwrap().wall_capacities,
         capacities
-    );
-}
-
-#[cfg(feature = "gui")]
-#[test]
-fn rejected_wall_time_history_keeps_adopted_pushover_capacity_and_input_across_save_and_model_changes(
-) {
-    use super::result_validity::ResultInputKey;
-    use crate::viewer::ModelingAnalysis;
-    let mut app = ready();
-    app.run_linear_static(LoadCaseId(0));
-    assert!(app.core.scoped.last_error.is_none());
-    let static_ledger = ledger(&app);
-    let (expanded, _, _) = sepika_core::wall_expand::expand_wall_elements(&app.core.model);
-    let wall = expanded
-        .elements
-        .iter()
-        .find(|e| e.kind == sepika_core::model::ElementKind::Wall)
-        .unwrap();
-    assert!(app
-        .adopted_wall_capacity(wall, ModelingAnalysis::TimeHistory)
-        .is_err());
-    let key = ResultInputKey::Pushover(SeismicDir::X);
-    let mut capacities = vec![];
-    for (name, fy) in [("caseA", 295.0), ("caseB", 345.0)] {
-        app.core.model.materials[2].fy = Some(fy);
-        app.core.scoped.wave_library_selection = Some(name.into());
-        assert!(app.require_result_input(key.clone()).is_err());
-        app.run_pushover();
-        assert!(
-            app.core.scoped.last_error.is_none(),
-            "{:?}",
-            app.core.scoped.last_error
-        );
-        capacities.push(
-            app.adopted_wall_capacity(wall, ModelingAnalysis::Incremental)
-                .unwrap(),
-        );
-        reject_wall_time_history_without_mutating_recorded_runs(&mut app);
-        assert!(app
-            .adopted_wall_capacity(wall, ModelingAnalysis::TimeHistory)
-            .is_err());
-        assert!(app.require_result_input(key.clone()).is_ok());
-        assert_eq!(ledger(&app), static_ledger);
-    }
-    assert!(capacities[1][0] > capacities[0][0]);
-    let path = std::env::temp_dir().join(format!(
-        "sepika617-wall-th-gate-{}.ovika",
-        std::process::id()
-    ));
-    app.save_project_to(path.clone());
-    assert!(
-        app.core.scoped.last_error.is_none(),
-        "{:?}",
-        app.core.scoped.last_error
-    );
-    let mut loaded = App::default();
-    loaded.open_project_from(path.clone());
-    std::fs::remove_file(path).unwrap();
-    assert!(
-        loaded.core.scoped.last_error.is_none(),
-        "{:?}",
-        loaded.core.scoped.last_error
-    );
-    assert_eq!(
-        loaded
-            .adopted_wall_capacity(wall, ModelingAnalysis::Incremental)
-            .unwrap(),
-        capacities[1]
-    );
-    assert!(loaded
-        .adopted_wall_capacity(wall, ModelingAnalysis::TimeHistory)
-        .is_err());
-    assert!(loaded
-        .core
-        .scoped
-        .results
-        .as_ref()
-        .unwrap()
-        .statics
-        .is_empty());
-    loaded.core.model.materials[2].fy = Some(390.0);
-    assert!(loaded.require_result_input(key).is_err());
-    assert!(loaded
-        .adopted_wall_capacity(wall, ModelingAnalysis::Incremental)
-        .is_err());
-    assert_eq!(
-        loaded.displayed_pushover().unwrap().wall_capacities[0].1,
-        capacities[1]
     );
 }
 
@@ -346,54 +192,6 @@ fn selected_static_case_and_combo_reach_common_face_and_reject_missing_or_old_re
         .unwrap()
         .wall_checks
         .is_empty());
-}
-
-#[cfg(feature = "gui")]
-#[test]
-fn incremental_modeling_reads_adopted_run_numbers_and_rejects_missing_invalid_or_old_capacity() {
-    use crate::viewer::ModelingAnalysis;
-    let mut app = ready();
-    let (expanded, _, _) = sepika_core::wall_expand::expand_wall_elements(&app.core.model);
-    let wall = expanded
-        .elements
-        .iter()
-        .find(|e| e.kind == sepika_core::model::ElementKind::Wall)
-        .unwrap();
-    assert!(app
-        .adopted_wall_capacity(wall, ModelingAnalysis::Incremental)
-        .is_err());
-    app.run_pushover();
-    assert!(
-        app.core.scoped.last_error.is_none(),
-        "{:?}",
-        app.core.scoped.last_error
-    );
-    let before = ledger(&app);
-    let expected = app.displayed_pushover().unwrap().wall_capacities[0].1;
-    assert_eq!(
-        app.adopted_wall_capacity(wall, ModelingAnalysis::Incremental)
-            .unwrap(),
-        expected
-    );
-    assert_eq!(ledger(&app), before);
-    let bundle = app.core.scoped.results.as_mut().unwrap();
-    let po = bundle.pushover_x.as_mut().unwrap();
-    po.wall_capacities.clear();
-    assert!(app
-        .adopted_wall_capacity(wall, ModelingAnalysis::Incremental)
-        .unwrap_err()
-        .contains("未解決"));
-    let bundle = app.core.scoped.results.as_mut().unwrap();
-    let po = bundle.pushover_x.as_mut().unwrap();
-    po.wall_capacities.push((wall.id, [f64::NAN, expected[1]]));
-    assert!(app
-        .adopted_wall_capacity(wall, ModelingAnalysis::Incremental)
-        .unwrap_err()
-        .contains("不正"));
-    app.core.model.materials[2].fy = Some(345.0);
-    assert!(app
-        .adopted_wall_capacity(wall, ModelingAnalysis::Incremental)
-        .is_err());
 }
 
 #[test]
@@ -615,39 +413,5 @@ fn wall_method_default_runs_save_undo_and_reject_old_results_and_jobs() {
             .results
             .as_ref()
             .is_none_or(|r| r.pushover_x.is_none() && r.time_history.is_none()));
-    }
-}
-
-#[cfg(feature = "gui")]
-#[test]
-fn wall_method_modeling_uses_selected_run_and_no_display_recalculation() {
-    use crate::viewer::ModelingAnalysis;
-    use sepika_core::model::RcWallShearMethod::{ArakawaMean, ArakawaMin};
-    let mut app = ready();
-    let (expanded, _, _) = sepika_core::wall_expand::expand_wall_elements(&app.core.model);
-    let wall = expanded
-        .elements
-        .iter()
-        .find(|e| e.kind == sepika_core::model::ElementKind::Wall)
-        .unwrap();
-    for method in [ArakawaMean, ArakawaMin] {
-        app.set_rc_wall_shear_method(method);
-        assert!(app
-            .adopted_wall_capacity(wall, ModelingAnalysis::Incremental)
-            .is_err());
-        app.run_pushover();
-        assert!(
-            app.core.scoped.last_error.is_none(),
-            "{:?}",
-            app.core.scoped.last_error
-        );
-        let before = ledger(&app);
-        let qu = app.displayed_pushover().unwrap().wall_capacities[0].1;
-        assert_eq!(
-            app.adopted_wall_capacity(wall, ModelingAnalysis::Incremental)
-                .unwrap(),
-            qu
-        );
-        assert_eq!(ledger(&app), before);
     }
 }

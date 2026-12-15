@@ -18,7 +18,7 @@ impl RcBondAdoptions<'_> {
         self.digest(id, &(input, section))
     }
 
-    pub(super) fn beam_input(&self, id: ElemId) -> Option<&BeamInput> {
+    pub fn beam_input(&self, id: ElemId) -> Option<&BeamInput> {
         self.entries(id)?
             .beams
             .iter()

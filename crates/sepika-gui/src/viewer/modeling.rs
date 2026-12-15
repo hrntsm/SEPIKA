@@ -1,0 +1,2078 @@
+//! モデル化図（解析上どの要素モデルで部材を扱っているかの可視化）の描画。
+//!
+//! 同じ形状のモデルでも、解析種別によって部材の要素定式化（モデル化）は変わる。
+//! 本ビューは [`ModelingAnalysis`]（静解析＝弾性／増分解析＝弾塑性）を切り替えつつ、
+//! 各部材が解析上どのモデルへ振り分けられるかを色と記号で示し、意図どおりの
+//! モデル化になっているか（例: 耐震壁の側柱が面内両端ピンになっているか、剛床上の
+//! 梁が材端集中塑性で、軸力変動する柱がファイバーになっているか）を視覚的に確認
+//! できるようにする。
+//!
+//! 形状だけでは分からないモデル化の要素も併せて描く。
+//! - **剛域**: 部材端の剛域長 `length_i/j` を、ハッチング入りのブロック（矩形の輪郭
+//!   ＋斜めハッチ）で示す。線材とは図形の種類が違うため弾性材の細い線と紛れない。
+//! - **材端集中塑性**: 材端（剛域フェイス）の塑性ヒンジ位置に塗り円（●）を置く。
+//! - **ファイバー**: 解析上は可撓部の材端（積分点 ξ=∓1、剛域があればその
+//!   フェイス）にファイバー断面を置き、その積分重み＝塑性化域長 Lp の区間だけが
+//!   塑性化する。中央 \[Lp, L'−Lp\] は弾性。よって端部 Lp 区間を太線で強調し、
+//!   中央を弾性色の細線とし、ファイバー断面の位置に断面記号を描く。Lp は要素生成と
+//!   同じ既定（[`sepika_element::factory::plastic_zone_length`]）・同じクランプで
+//!   解決するため、表示は解析のモデル化と一致する。
+//! - **端部接合条件**: ピン（○）・半剛（□）を材端（剛域がある場合は剛域フェイス）に描く。
+//! - **壁エレメント**: 耐震壁は壁エレメント置換モデル（壁柱＋両端ピンの上下剛梁）の
+//!   「エ」状で描く。剛梁は実要素ではなく四隅の並進を壁柱端へ写す拘束のため、実部材と
+//!   重ならないよう四辺とも内側へ寄せ、四隅節点へは破線の引出線でつなぐ。増分解析では
+//!   壁柱の端部 Lp をファイバー色の太線＋断面記号で、面内せん断ばねを
+//!   壁柱に沿うジグザグで示す。フレーム内雑壁（周辺部材へ剛性算入）は半透明ポリゴンで
+//!   区別する。
+//! - **壁の付帯梁**: 耐震壁の上下大梁は、断面性能へ倍率を乗じた剛性で解析へ入る。
+//!   剛梁ではないため線種は分類色のまま保ち、壁エレメント色の細い平行線を添えて
+//!   付帯梁であることを示す。
+//! - **仕口パネル**: モデル化されていれば、接合部が占める領域（幅＝柱せい、
+//!   高さ＝梁せい）を梁の構面ごとに四角形で描く。仕口パネルへ接合する部材は
+//!   パネル分のオフセットが剛域長へ書き込まれている（`panel_gen`）ため、同じ区間に
+//!   剛域のブロックも重なって描かれる。四角形は「この接合部にせん断変形角の
+//!   自由度を持つパネル要素がある」ことを、ハッチは「その部材のこの区間が剛体
+//!   アームである」ことを示す。
+//!
+//! 分類ロジックは要素生成（`sepika_element::factory`）と同じ判定関数
+//! （準備計算の方式判定 / [`wall_is_seismic`]）を
+//! 用いるため、実際に解析へ渡る要素種別と一致する。
+
+use crate::app::App;
+use crate::theme;
+use sepika_core::adjacency::NodeAdjacency;
+use sepika_core::geom::vec3;
+use sepika_core::ids::NodeId;
+use sepika_core::model::{ElementData, ElementKind, EndCondition, Model};
+use sepika_core::units::to_display::force_kn;
+use sepika_element::factory::FrameAnalysisMethod;
+use sepika_element::wall::misc_wall::wall_is_seismic;
+use sepika_element::wall::side_column::SideColumnEdges;
+use sepika_element::wall::wall_element::wall_element_geometry;
+use sepika_job::prepare::PreparedFrameMethod;
+
+use super::{ModelingAnalysis, Projector};
+
+/// 部材の解析モデル分類。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ModelClass {
+    /// 弾性材（断面の降伏を考慮しない。静解析の全部材・増分解析の弾性梁など）。
+    Elastic,
+    /// 材端集中塑性（材端回転ばね）。剛床上で軸力変動が小さい梁のモデル化。
+    ConcentratedPlastic,
+    /// ファイバー要素（端部塑性化域・軸-曲げ連成）。軸力変動する柱などのモデル化。
+    Fiber,
+    /// 線形解析の耐震壁側柱。壁法線まわりの両端回転を解放する。
+    SideColumnPin,
+    /// 壁エレメント（耐震壁。壁エレメント置換モデル）。増分解析ではせん断降伏を考慮。
+    Wall,
+    /// フレーム内雑壁（耐震壁不成立。剛性を周辺の柱・梁へ算入する）。
+    WallMisc,
+    /// 剛性算入なしの壁版（壁エレメントにならず、周辺部材への剛性算入対象外）。
+    WallPlateNoStiffness,
+    /// 仕口パネル（柱梁接合部パネル）。
+    Panel,
+    /// トラス／軸材（ブレースなど軸剛性のみ）。
+    Truss,
+    /// ばね・ダンパー等その他の要素。
+    Other,
+    Unconfirmed,
+}
+
+impl ModelClass {
+    /// 凡例・着色に用いる色。
+    fn color(self) -> egui::Color32 {
+        use egui::Color32;
+        match self {
+            ModelClass::Elastic => theme::GRAY_600,
+            ModelClass::ConcentratedPlastic => Color32::from_rgb(0x16, 0xA3, 0x4A),
+            ModelClass::Fiber => Color32::from_rgb(0xEA, 0x58, 0x0C),
+            ModelClass::SideColumnPin => theme::HILITE_PURPLE,
+            ModelClass::Wall => Color32::from_rgb(0x25, 0x63, 0xEB),
+            ModelClass::WallMisc => theme::SECONDARY_AMBER,
+            ModelClass::WallPlateNoStiffness => Color32::from_rgb(0x78, 0x71, 0x6C),
+            ModelClass::Panel => Color32::from_rgb(0x6D, 0x28, 0xD9),
+            ModelClass::Truss => Color32::from_rgb(0x0D, 0x94, 0x88),
+            ModelClass::Other => theme::GRAY_300,
+            ModelClass::Unconfirmed => theme::GRAY_300,
+        }
+    }
+
+    /// 凡例・ツールチップに表示する短いラベル。
+    fn label(self) -> &'static str {
+        match self {
+            ModelClass::Elastic => "弾性材",
+            ModelClass::ConcentratedPlastic => "材端集中塑性",
+            ModelClass::Fiber => "ファイバー(塑性化域考慮)",
+            ModelClass::SideColumnPin => "側柱(壁法線回転解放)",
+            ModelClass::Wall => "壁エレメント",
+            ModelClass::WallMisc => "フレーム内雑壁(周辺部材へ剛性算入)",
+            ModelClass::WallPlateNoStiffness => "剛性算入なしの壁版",
+            ModelClass::Panel => "仕口パネル",
+            ModelClass::Truss => "トラス/軸材",
+            ModelClass::Other => "その他(ばね/ダンパー)",
+            ModelClass::Unconfirmed => "方式未確認・適用外",
+        }
+    }
+}
+
+fn displayed_class(
+    data: &ElementData,
+    model: &Model,
+    analysis: ModelingAnalysis,
+    prepared: Option<&PreparedFrameMethod>,
+    side_cols: &SideColumnEdges,
+) -> ModelClass {
+    match data.kind {
+        ElementKind::Beam => match prepared.map(|p| p.method) {
+            Some(FrameAnalysisMethod::Elastic)
+                if prepared.is_some_and(|p| p.wall_side_release && !p.elastic_wall_girder) =>
+            {
+                ModelClass::SideColumnPin
+            }
+            Some(FrameAnalysisMethod::Elastic) => ModelClass::Elastic,
+            Some(FrameAnalysisMethod::ConcentratedSpring) => ModelClass::ConcentratedPlastic,
+            Some(FrameAnalysisMethod::Fiber) => ModelClass::Fiber,
+            _ => ModelClass::Unconfirmed,
+        },
+        ElementKind::Wall => {
+            if sepika_element::factory::wall_side_column_input_issue_with_index(
+                data,
+                model,
+                analysis.kind(),
+                side_cols.classification(),
+            )
+            .is_some()
+            {
+                ModelClass::Other
+            } else if wall_is_seismic(data, model) {
+                ModelClass::Wall
+            } else {
+                ModelClass::WallMisc
+            }
+        }
+        ElementKind::PanelZone => ModelClass::Panel,
+        ElementKind::Brace { .. } => ModelClass::Truss,
+        ElementKind::NodalSpring | ElementKind::Damper => ModelClass::Other,
+    }
+}
+
+/// スクリーン座標の線形補間。
+fn lerp(a: egui::Pos2, b: egui::Pos2, t: f32) -> egui::Pos2 {
+    egui::pos2(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+}
+
+/// マーカー中心（節点/材端から材軸方向へ少し内側へ寄せた点）。
+fn inward(at: egui::Pos2, toward: egui::Pos2, off: f32) -> egui::Pos2 {
+    let d = toward - at;
+    let len = d.length();
+    if len > 1e-3 {
+        egui::pos2(at.x + d.x / len * off, at.y + d.y / len * off)
+    } else {
+        at
+    }
+}
+
+/// 端部ピンマーカー（白抜きの円）＝回転自由（ピン）の慣用記号。
+fn draw_pin_marker(
+    painter: &egui::Painter,
+    at: egui::Pos2,
+    toward: egui::Pos2,
+    color: egui::Color32,
+) {
+    let c = inward(at, toward, 9.0);
+    painter.circle_filled(c, 4.0, theme::WHITE);
+    painter.circle_stroke(c, 4.0, egui::Stroke::new(1.5_f32, color));
+}
+
+/// 端部半剛（`SemiRigid`）マーカー（小さな正方形）。
+fn draw_semi_rigid_marker(
+    painter: &egui::Painter,
+    at: egui::Pos2,
+    toward: egui::Pos2,
+    color: egui::Color32,
+) {
+    let c = inward(at, toward, 9.0);
+    let rect = egui::Rect::from_center_size(c, egui::vec2(7.0, 7.0));
+    painter.rect_filled(rect, 1.0, theme::WHITE);
+    painter.rect_stroke(
+        rect,
+        1.0,
+        egui::Stroke::new(1.5_f32, color),
+        egui::StrokeKind::Middle,
+    );
+}
+
+/// 材端集中塑性の塑性ヒンジマーカー（塗り円 ●）。
+fn draw_hinge_marker(
+    painter: &egui::Painter,
+    at: egui::Pos2,
+    toward: egui::Pos2,
+    color: egui::Color32,
+) {
+    let c = inward(at, toward, 9.0);
+    painter.circle_filled(c, 4.0, color);
+}
+
+/// 材軸 `a`→`b` に直交する単位ベクトル（スクリーン座標）。材端チック・ファイバー
+/// 断面記号など、材軸に直交して描く記号の向きに使う。
+fn perpendicular(a: egui::Pos2, b: egui::Pos2) -> egui::Vec2 {
+    let d = b - a;
+    let len = d.length();
+    if len > 1e-3 {
+        egui::vec2(-d.y / len, d.x / len)
+    } else {
+        egui::vec2(0.0, -1.0)
+    }
+}
+
+/// 剛域ブロックの材軸直交半幅（px）。
+const RIGID_HALF_W: f32 = 4.0;
+/// 剛域ブロックのハッチング間隔（px）と、1 区間あたりの最大本数。
+const RIGID_HATCH_STEP: f32 = 4.0;
+const RIGID_HATCH_MAX: usize = 64;
+
+/// 剛域（材端の剛域長区間）を**ハッチング入りのブロック**で描く。
+///
+/// 「線の色を変える」だけの区別では弾性材（細いグレー線）と紛らわしいため、
+/// 材軸に沿った矩形の輪郭（2 本の平行線＋両端のキャップ）とその内部の斜めハッチで
+/// 「面」として描き、線材とは図形の種類そのものが違う表現にする。両端のキャップが
+/// そのまま剛域フェイスの位置を示す。
+///
+/// 白などで下地を塗り潰すと、接合部で他部材の記号を消してしまう（描画順に依存する
+/// 抜けが出る）ため、塗り潰しは行わない。
+fn draw_rigid_zone(painter: &egui::Painter, a: egui::Pos2, b: egui::Pos2) {
+    let d = b - a;
+    let len = d.length();
+    if len < 1e-3 {
+        return;
+    }
+    let u = d / len;
+    let n = egui::vec2(-u.y, u.x) * RIGID_HALF_W;
+    let stroke = egui::Stroke::new(1.5_f32, theme::GRAY_900);
+    painter.line_segment([a - n, b - n], stroke);
+    painter.line_segment([a + n, b + n], stroke);
+    painter.line_segment([a - n, a + n], stroke);
+    painter.line_segment([b - n, b + n], stroke);
+
+    let step = (len / RIGID_HATCH_MAX as f32).max(RIGID_HATCH_STEP);
+    let hatch = egui::Stroke::new(1.0_f32, theme::translucent(theme::GRAY_900, 170));
+    let mut t = 0.0_f32;
+    while t + step <= len {
+        painter.line_segment([a + u * t - n, a + u * (t + step) + n], hatch);
+        t += step;
+    }
+}
+
+/// ファイバー断面（可撓部端の積分点 ξ=∓1）の記号。材軸に直交する短いバーと、
+/// その上に並ぶ 3 点の塗り円で「断面をファイバーへ分割している位置」を表す。
+///
+/// 位置は解析上の積分点（可撓部の材端＝剛域があればそのフェイス）だが、記号が
+/// 剛域ブロックや他部材の記号と重なって判読できないため、材軸方向へわずかに
+/// 内側へ寄せて描く（他の材端記号と同じ描画上のオフセット規約）。
+fn draw_fiber_section_marker(
+    painter: &egui::Painter,
+    at: egui::Pos2,
+    toward: egui::Pos2,
+    color: egui::Color32,
+) {
+    const HALF: f32 = 6.0;
+    let c = inward(at, toward, 8.0);
+    let n = perpendicular(at, toward);
+    painter.line_segment(
+        [c - n * HALF, c + n * HALF],
+        egui::Stroke::new(2.0_f32, color),
+    );
+    for t in [-1.0_f32, 0.0, 1.0] {
+        painter.circle_filled(c + n * (HALF * 0.55 * t), 1.8, color);
+    }
+}
+
+/// 部材線の脇に添える細い平行線の、材軸からの距離（px）。剛域ブロックの半幅
+/// （[`RIGID_HALF_W`]）より外へ出し、ハッチと重ならない位置に置く。
+const PARALLEL_OFFSET: f32 = 7.0;
+
+/// 壁の付帯梁（上下大梁）であることを示す、部材線に沿う細い平行線。
+///
+/// 付帯梁は剛梁ではなく、断面性能へ倍率を乗じた**通常の梁**として解析へ入る。
+/// 分類色（弾性材・ファイバー等）の情報を失わないよう部材線そのものは変えず、
+/// 壁エレメント色の細線を脇に添えて「この梁は壁の付帯梁である」ことだけを示す。
+fn draw_wall_girder_mark(painter: &egui::Painter, a: egui::Pos2, b: egui::Pos2) {
+    let n = perpendicular(a, b) * PARALLEL_OFFSET;
+    painter.line_segment(
+        [a + n, b + n],
+        egui::Stroke::new(1.5_f32, ModelClass::Wall.color()),
+    );
+}
+
+/// せん断ばねのジグザグ 1 本を、`a`→`b` に沿って `offset` px だけ脇へずらして描く。
+///
+/// 壁エレメントの面内せん断は、壁柱が全長で持つ 1 自由度のばね（終局せん断強度 Qu で
+/// 頭打ち）である。特定の断面の応力で判定する量ではないため、材端へ記号を置かず
+/// 材軸に沿わせて「この部材が全長で持つ性質」として描く。
+fn draw_shear_spring(
+    painter: &egui::Painter,
+    a: egui::Pos2,
+    b: egui::Pos2,
+    offset: f32,
+    color: egui::Color32,
+) {
+    const AMPLITUDE: f32 = 3.0;
+    const WAVELENGTH: f32 = 9.0;
+    let d = b - a;
+    let len = d.length();
+    if len < WAVELENGTH * 2.0 {
+        return;
+    }
+    let u = d / len;
+    let n = egui::vec2(-u.y, u.x);
+    let base = |t: f32| a + u * t + n * offset;
+    let steps = ((len / WAVELENGTH).floor() as usize).max(2);
+    let step = len / steps as f32;
+    let stroke = egui::Stroke::new(1.5_f32, color);
+    let mut prev = base(0.0);
+    for i in 1..=steps {
+        let t = step * i as f32;
+        let amp = if i == steps {
+            0.0
+        } else if i % 2 == 1 {
+            AMPLITUDE
+        } else {
+            -AMPLITUDE
+        };
+        let next = base(t) + n * amp;
+        painter.line_segment([prev, next], stroke);
+        prev = next;
+    }
+}
+
+/// 可とう区間の端点フラクション（材軸パラメータ s∈[0,1] の両端）と可とう長 [mm]。
+/// 剛域長の解決は要素側（[`sepika_element::frame::rigid_arm::resolve_lengths`]）と共通で、
+/// 可撓長が残らない入力は剛域なしとして扱う。
+fn flexible_span(elem: &ElementData, l: f64) -> (f32, f32, f64) {
+    if l <= 1e-9 {
+        return (0.0, 1.0, l);
+    }
+    let (li, lj) = sepika_element::frame::rigid_arm::resolve_lengths(
+        elem.rigid_zone.rigid_length_i(),
+        elem.rigid_zone.rigid_length_j(),
+        l,
+    );
+    ((li / l) as f32, 1.0 - (lj / l) as f32, l - li - lj)
+}
+
+/// モデル化図を描く。`pts` は節点スクリーン座標、`coords3` は節点 3D 座標
+/// （いずれも `app.session.core.model.nodes` と同じ順序）、`proj` は投影文脈。基本形状の上に、
+/// 解析モデル分類ごとの色で部材を塗り、剛域・塑性ヒンジ・ファイバー域・端部接合条件
+/// などモデル化の要素を記号で重ねる。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_modeling_with_view(
+    view: &crate::viewer::ViewportState,
+    painter: &egui::Painter,
+    app: &App,
+    model: &Model,
+    pts: &[egui::Pos2],
+    coords3: &[[f64; 3]],
+    proj: &Projector,
+    frame_filter: super::FrameFilter,
+) {
+    let analysis = app.ui.scoped.modeling_analysis;
+    let prepared = app.prepared_frame_analysis();
+
+    let mut present: Vec<ModelClass> = Vec::new();
+    let mut sym = Symbols::default();
+    let mut beam_adjacency: Option<NodeAdjacency> = None;
+    let side_cols = SideColumnEdges::build(model);
+
+    for elem in &model.elements {
+        if !frame_filter.shows(elem.id) {
+            continue;
+        }
+        let data = prepared
+            .ok()
+            .and_then(|report| report.decision(elem.id, analysis.kind()))
+            .and_then(|decision| decision.as_ref().ok());
+        let class = displayed_class(elem, model, analysis, data, &side_cols);
+        if !present.contains(&class) {
+            present.push(class);
+        }
+
+        match class {
+            ModelClass::Wall => draw_wall_element(
+                painter,
+                model,
+                pts,
+                coords3,
+                proj,
+                elem,
+                analysis,
+                app.adopted_wall_capacity_for(
+                    elem,
+                    analysis.kind(),
+                    view.pushover_dir
+                        .unwrap_or(app.session.core.scoped.pushover_view_dir),
+                    view.spatial_case_id(app),
+                )
+                .ok(),
+                class.color(),
+                &mut sym,
+            ),
+            ModelClass::WallMisc => draw_wall_polygon(painter, pts, elem, class.color(), true),
+            ModelClass::Panel => draw_panel_zone(
+                painter,
+                model,
+                beam_adjacency.get_or_insert_with(|| NodeAdjacency::build(model)),
+                pts,
+                coords3,
+                proj,
+                elem,
+                class.color(),
+            ),
+            _ => draw_line_member(painter, model, pts, proj, elem, class, data, &mut sym),
+        }
+    }
+
+    draw_wall_plates_modeling_with_view(
+        view,
+        painter,
+        model,
+        coords3,
+        proj,
+        frame_filter,
+        &mut present,
+    );
+
+    draw_legend(painter, analysis, &present, &sym);
+}
+
+/// 壁エレメントにならない壁版を、フレーム内雑壁と剛性算入なしの壁版に描き分ける。
+/// 周辺部材への剛性算入対象をフレーム内雑壁として描く。
+fn draw_wall_plates_modeling_with_view(
+    view: &crate::viewer::ViewportState,
+    painter: &egui::Painter,
+    model: &Model,
+    coords3: &[[f64; 3]],
+    proj: &Projector,
+    frame_filter: super::FrameFilter,
+    present: &mut Vec<ModelClass>,
+) {
+    if !view.show_floor_secondary {
+        return;
+    }
+    let targets: Vec<_> = model
+        .wall_plates
+        .iter()
+        .filter(|plate| !model.wall_plate_becomes_element(plate))
+        .filter(|plate| super::scene::wall_plate_visible_on_frame(model, plate, frame_filter))
+        .collect();
+    if targets.is_empty() {
+        return;
+    }
+    let misc: std::collections::BTreeSet<_> =
+        sepika_element::wall::misc_wall::misc_stiffness_wall_plates(model)
+            .into_iter()
+            .collect();
+
+    for plate in targets {
+        let Some(coords) = plate.boundary_coords_with(model, |n| coords3.get(n.index()).copied())
+        else {
+            continue;
+        };
+        let class = if misc.contains(&plate.id) {
+            ModelClass::WallMisc
+        } else {
+            ModelClass::WallPlateNoStiffness
+        };
+        if !present.contains(&class) {
+            present.push(class);
+        }
+        let poly: Vec<egui::Pos2> = coords.iter().copied().map(|c| proj.project(c)).collect();
+        draw_polygon_shape(painter, poly, class.color(), true);
+    }
+}
+
+/// 記号凡例に載せるフラグ（描画中に実際に現れた記号のみ凡例へ出す）。
+#[derive(Default)]
+struct Symbols {
+    pin: bool,
+    semi: bool,
+    hinge: bool,
+    rigid: bool,
+    /// ファイバー断面（可撓部端の積分点）の記号を描いた。
+    fiber_section: bool,
+    /// 壁の付帯梁（上下大梁）の平行線を描いた。
+    wall_girder: bool,
+    /// 壁エレメントの面内せん断ばね（ジグザグ）を描いた。
+    wall_shear: bool,
+    /// 壁エレメントの剛梁と四隅節点をつなぐ引出線を描いた。
+    wall_leader: bool,
+}
+
+/// 線材（梁・柱・ファイバー・側柱）のモデル化を描く。
+#[allow(clippy::too_many_arguments)]
+fn draw_line_member(
+    painter: &egui::Painter,
+    model: &Model,
+    pts: &[egui::Pos2],
+    proj: &Projector<'_>,
+    elem: &ElementData,
+    class: ModelClass,
+    prepared: Option<&PreparedFrameMethod>,
+    sym: &mut Symbols,
+) {
+    if elem.nodes.len() < 2 {
+        return;
+    }
+    let n0 = elem.nodes[0].index();
+    let n1 = elem.nodes[1].index();
+    if n0 >= pts.len() || n1 >= pts.len() {
+        return;
+    }
+    let Some([p0, p1]) = super::primary_screen_ends(model, elem, pts, proj) else {
+        return;
+    };
+    let l = model.member_length(elem);
+    let color = class.color();
+    if class == ModelClass::Unconfirmed {
+        painter.line_segment([p0, p1], egui::Stroke::new(2.0_f32, color));
+        return;
+    }
+
+    let plastic_zone_mm = prepared.and_then(|p| p.plastic_zone_mm);
+    let (s_i, s_j, l_flex) = if let Some(data) = prepared.filter(|_| l > 1e-9) {
+        let [li, lj] = data.rigid_lengths_mm;
+        ((li / l) as f32, 1.0 - (lj / l) as f32, l - li - lj)
+    } else {
+        flexible_span(elem, l)
+    };
+
+    let fa = lerp(p0, p1, s_i);
+    let fb = lerp(p0, p1, s_j);
+
+    if let Some(plastic_zone_mm) = plastic_zone_mm {
+        let lp = if l_flex > 1e-9 {
+            (plastic_zone_mm / l_flex) as f32
+        } else {
+            0.0
+        };
+        let a = lerp(fa, fb, lp);
+        let b = lerp(fa, fb, 1.0 - lp);
+        painter.line_segment(
+            [a, b],
+            egui::Stroke::new(3.0_f32, ModelClass::Elastic.color()),
+        );
+        let zone_stroke = egui::Stroke::new(5.0_f32, color);
+        painter.line_segment([fa, a], zone_stroke);
+        painter.line_segment([b, fb], zone_stroke);
+    } else {
+        painter.line_segment([fa, fb], egui::Stroke::new(3.0_f32, color));
+    }
+
+    if prepared.is_some_and(|p| p.elastic_wall_girder) {
+        draw_wall_girder_mark(painter, p0, p1);
+        sym.wall_girder = true;
+    }
+
+    if s_i > 0.0 {
+        draw_rigid_zone(painter, p0, fa);
+        sym.rigid = true;
+    }
+    if s_j < 1.0 {
+        draw_rigid_zone(painter, fb, p1);
+        sym.rigid = true;
+    }
+
+    if plastic_zone_mm.is_some() {
+        draw_fiber_section_marker(painter, fa, fb, color);
+        draw_fiber_section_marker(painter, fb, fa, color);
+        sym.fiber_section = true;
+    }
+
+    if prepared.is_some_and(|p| p.wall_side_release) {
+        draw_pin_marker(painter, fa, fb, color);
+        draw_pin_marker(painter, fb, fa, color);
+        sym.pin = true;
+    }
+    for (end_idx, near, far) in [(0usize, fa, fb), (1usize, fb, fa)] {
+        match elem.end_cond[end_idx] {
+            EndCondition::Pinned => {
+                draw_pin_marker(painter, near, far, color);
+                sym.pin = true;
+            }
+            EndCondition::SemiRigid { .. } => {
+                draw_semi_rigid_marker(painter, near, far, color);
+                sym.semi = true;
+            }
+            EndCondition::Fixed => {
+                if class == ModelClass::ConcentratedPlastic {
+                    draw_hinge_marker(painter, near, far, color);
+                    sym.hinge = true;
+                }
+            }
+        }
+    }
+}
+
+/// 壁エレメント（耐震壁）を壁エレメント置換モデルの「エ」状で描く。
+///
+/// 上下の剛梁は実要素ではなく、四隅節点の並進を壁柱端の並進・回転へ写す拘束である。
+/// 壁の上下辺には実部材（付帯梁）が同じ位置に存在するため、剛梁をそのまま辺上に描くと
+/// 実梁が剛梁でありその端部がピンであるかのように読めてしまう。そこで剛梁は**四辺とも
+/// 内側へ寄せて**描き、剛梁端と四隅節点は破線の引出線でつなぐ。○（ピン）は剛梁端に
+/// 置き、四隅節点の回転自由度に壁エレメントが剛性を与えないことを示す。
+///
+/// 増分解析では、壁柱の軸・曲げはファイバー（端部 Lp が塑性化域、中央は弾性）、
+/// 面内せん断はばねでモデル化される。前者は端部 Lp の太線と
+/// 断面記号で、後者は壁柱に沿うジグザグで示す。
+///
+/// 幾何を取れない場合はポリゴンへフォールバックする。
+#[allow(clippy::too_many_arguments)]
+fn draw_wall_element(
+    painter: &egui::Painter,
+    model: &Model,
+    pts: &[egui::Pos2],
+    coords3: &[[f64; 3]],
+    proj: &Projector,
+    elem: &ElementData,
+    analysis: ModelingAnalysis,
+    adopted_capacity: Option<[f64; 2]>,
+    color: egui::Color32,
+    sym: &mut Symbols,
+) {
+    let Some(g) = wall_element_geometry(elem, model) else {
+        draw_wall_polygon(painter, pts, elem, color, false);
+        return;
+    };
+    let (b0, b1) = (g.bottom[0].index(), g.bottom[1].index());
+    let (t0, t1) = (g.top[0].index(), g.top[1].index());
+    if [b0, b1, t0, t1].iter().any(|&i| i >= coords3.len()) {
+        draw_wall_polygon(painter, pts, elem, color, false);
+        return;
+    }
+    let ex = g.ex_bottom;
+    let Some(ez) = vec3::unit_from(g.bottom_center, g.top_center) else {
+        draw_wall_polygon(painter, pts, elem, color, false);
+        return;
+    };
+
+    let inset = (10.0 / (proj.scale() as f64).max(1e-9)).min(0.15 * g.h);
+
+    let corner = |p: [f64; 3], sx: f64, sz: f64| {
+        proj.project(vec3::add(
+            vec3::add(p, vec3::scale(ex, sx * inset)),
+            vec3::scale(ez, sz * inset),
+        ))
+    };
+    let (sb0, sb1) = (
+        corner(coords3[b0], 1.0, 1.0),
+        corner(coords3[b1], -1.0, 1.0),
+    );
+    let (st0, st1) = (
+        corner(coords3[t0], 1.0, -1.0),
+        corner(coords3[t1], -1.0, -1.0),
+    );
+
+    let leader = egui::Stroke::new(1.0_f32, theme::translucent(theme::GRAY_900, 150));
+    for (from, to) in [(sb0, b0), (sb1, b1), (st0, t0), (st1, t1)] {
+        painter.extend(egui::Shape::dashed_line(
+            &[from, proj.project(coords3[to])],
+            leader,
+            4.0,
+            3.0,
+        ));
+    }
+    sym.wall_leader = true;
+
+    draw_rigid_zone(painter, sb0, sb1);
+    draw_rigid_zone(painter, st0, st1);
+    sym.rigid = true;
+
+    let bc = proj.project(vec3::add(g.bottom_center, vec3::scale(ez, inset)));
+    let tc = proj.project(vec3::add(g.top_center, vec3::scale(ez, -inset)));
+    let lp_ratio = if analysis != ModelingAnalysis::Static && g.h > 1e-9 {
+        sepika_element::wall::wall_element::wall_column_fiber_lp(elem, model)
+            .map(|lp| (lp / g.h) as f32)
+    } else {
+        None
+    };
+    draw_wall_column(painter, bc, tc, lp_ratio, color, sym);
+
+    if analysis != ModelingAnalysis::Static && adopted_capacity.is_some() {
+        draw_shear_spring(painter, bc, tc, PARALLEL_OFFSET, color);
+        sym.wall_shear = true;
+    }
+
+    draw_pin_marker(painter, sb0, sb1, color);
+    draw_pin_marker(painter, sb1, sb0, color);
+    draw_pin_marker(painter, st0, st1, color);
+    draw_pin_marker(painter, st1, st0, color);
+    sym.pin = true;
+}
+
+/// 壁柱（壁エレメントの仮想中央柱）を `bc`→`tc` に描く。
+///
+/// 増分解析でファイバー化される壁柱は、端部 Lp 区間だけがファイバー断面の積分重みで
+/// 塑性化し、中央は弾性である。中央は壁エレメント色の細線として「エ」の形を保ちつつ、
+/// 塑性化を担う端部 Lp と断面記号はファイバー色で描き、塑性化機構がファイバーである
+/// ことを示す。`lp_ratio` が `None`（静解析・ファイバー化されない壁）のときは全長を
+/// 壁エレメント色の線で描く。
+fn draw_wall_column(
+    painter: &egui::Painter,
+    bc: egui::Pos2,
+    tc: egui::Pos2,
+    lp_ratio: Option<f32>,
+    color: egui::Color32,
+    sym: &mut Symbols,
+) {
+    let Some(lp) = lp_ratio else {
+        painter.line_segment([bc, tc], egui::Stroke::new(3.0_f32, color));
+        return;
+    };
+
+    let fiber = ModelClass::Fiber.color();
+    let a = lerp(bc, tc, lp);
+    let b = lerp(bc, tc, 1.0 - lp);
+    painter.line_segment([a, b], egui::Stroke::new(3.0_f32, color));
+    let zone = egui::Stroke::new(5.0_f32, fiber);
+    painter.line_segment([bc, a], zone);
+    painter.line_segment([b, tc], zone);
+    draw_fiber_section_marker(painter, bc, tc, fiber);
+    draw_fiber_section_marker(painter, tc, bc, fiber);
+    sym.fiber_section = true;
+}
+
+/// 壁を半透明ポリゴンで描く（雑壁、または壁エレメント幾何を取れない壁のフォールバック）。
+/// `dashed` が真のとき輪郭を破線にして雑壁であることを示す。
+fn draw_wall_polygon(
+    painter: &egui::Painter,
+    pts: &[egui::Pos2],
+    elem: &ElementData,
+    color: egui::Color32,
+    dashed: bool,
+) {
+    if elem.nodes.len() < 3 {
+        return;
+    }
+    let poly: Vec<egui::Pos2> = elem
+        .nodes
+        .iter()
+        .filter_map(|n| {
+            let idx = n.index();
+            (idx < pts.len()).then(|| pts[idx])
+        })
+        .collect();
+    if poly.len() != elem.nodes.len() {
+        return;
+    }
+    draw_polygon_shape(painter, poly, color, dashed);
+}
+
+/// 面の多角形を、モデル化図の書式（塗り＋実線／破線の輪郭）で描く。
+///
+/// 壁エレメント（要素の節点から引く）と壁版（入力の境界から引く）で書式を
+/// 共有するため、投影済みの点列だけを受け取る。
+fn draw_polygon_shape(
+    painter: &egui::Painter,
+    poly: Vec<egui::Pos2>,
+    color: egui::Color32,
+    dashed: bool,
+) {
+    if poly.len() < 3 {
+        return;
+    }
+    let stroke = egui::Stroke::new(1.5_f32, color);
+    if dashed {
+        painter.add(egui::Shape::convex_polygon(
+            poly.clone(),
+            theme::translucent(color, 35),
+            egui::Stroke::NONE,
+        ));
+        let mut ring = poly;
+        ring.push(ring[0]);
+        painter.extend(egui::Shape::dashed_line(&ring, stroke, 6.0, 4.0));
+    } else {
+        painter.add(egui::Shape::convex_polygon(
+            poly,
+            theme::translucent(color, 45),
+            stroke,
+        ));
+    }
+}
+
+fn panel_face_distances_at(
+    model: &Model,
+    adjacency: &NodeAdjacency,
+    node: NodeId,
+) -> Result<Vec<([f64; 3], f64)>, String> {
+    use sepika_core::panel_zone::{
+        member_orientation, member_unit_axis, panel_connection_offset, select_panel_column,
+        MemberOrientation,
+    };
+    let columns: Vec<_> = adjacency
+        .elements_at(model, node)
+        .filter(|element| member_orientation(model, element) == Some(MemberOrientation::Column))
+        .collect();
+    let column = select_panel_column(model, node, &columns).map_err(|reason| reason.to_string())?;
+    panel_beam_axes(model, adjacency, node)
+        .into_iter()
+        .map(|axis| {
+            let beam = adjacency
+                .elements_at(model, node)
+                .find(|element| {
+                    member_orientation(model, element) == Some(MemberOrientation::Beam)
+                        && member_unit_axis(model, element).is_some_and(|direction| {
+                            sepika_core::geom::vec3::dot(direction, axis).abs() > 1.0 - 1e-12
+                        })
+                })
+                .expect("梁材軸を持つ構面");
+            panel_connection_offset(model, node, column, beam)
+                .map(|distance| (axis, distance))
+                .map_err(|reason| reason.to_string())
+        })
+        .collect()
+}
+
+/// 水平材（はり）の材軸方向を、平行なものをまとめて集める。
+///
+/// 左右の梁は同じ構面を作るため、四角形は構面ごとに 1 枚だけ描く。
+fn panel_beam_axes(model: &Model, adjacency: &NodeAdjacency, node: NodeId) -> Vec<[f64; 3]> {
+    use sepika_core::panel_zone::{member_orientation, member_unit_axis, MemberOrientation};
+    let mut axes: Vec<[f64; 3]> = Vec::new();
+    for e in adjacency.elements_at(model, node) {
+        if member_orientation(model, e) != Some(MemberOrientation::Beam) {
+            continue;
+        }
+        let Some(axis) = member_unit_axis(model, e) else {
+            continue;
+        };
+        let parallel = axes
+            .iter()
+            .any(|a| (a[0] * axis[0] + a[1] * axis[1] + a[2] * axis[2]).abs() > 1.0 - 1e-12);
+        if !parallel {
+            axes.push(axis);
+        }
+    }
+    axes
+}
+
+/// 仕口パネル（柱梁接合部パネル）を、接合部に設ける四角形として描く。
+///
+/// 梁が取り付く構面ごとに、解決した接合面距離と梁半せいで四角形を描く。
+///
+/// 同じ区間には部材側の剛域ブロック（ハッチ）も重なって描かれる。両者は別の
+/// 情報で、ハッチは「その部材のこの区間が剛体アームである」、四角形は
+/// 追加2自由度を持つ仕口パネルの位置を示す。記号の向きは柱主軸を表さない。
+///
+/// 寸法が求まらない接合部（直交材の断面が未割当など）は四角形を描けないため、
+/// 中心のひし形マーカーで位置だけを示す。
+#[allow(clippy::too_many_arguments)]
+fn draw_panel_zone(
+    painter: &egui::Painter,
+    model: &Model,
+    adjacency: &NodeAdjacency,
+    pts: &[egui::Pos2],
+    coords3: &[[f64; 3]],
+    proj: &Projector,
+    elem: &ElementData,
+    color: egui::Color32,
+) {
+    let Some(node) = elem.nodes.first().copied() else {
+        return;
+    };
+    let center = node.index();
+    if center >= pts.len() || center >= coords3.len() {
+        return;
+    }
+    let c = pts[center];
+    let c3 = coords3[center];
+
+    let beam_half = sepika_core::panel_zone::panel_beam_half_extent(model, node);
+    let mut drawn = false;
+    if let Ok(faces) = panel_face_distances_at(model, adjacency, node) {
+        for (axis, distance) in faces
+            .into_iter()
+            .filter(|(_, distance)| *distance > 0.0 && beam_half > 0.0)
+        {
+            let corner = |sw: f64, sh: f64| -> [f64; 3] {
+                [
+                    c3[0] + sw * distance * axis[0],
+                    c3[1] + sw * distance * axis[1],
+                    c3[2] + sh * beam_half,
+                ]
+            };
+            let quad: Vec<egui::Pos2> = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                .iter()
+                .map(|&(sw, sh)| proj.project(corner(sw, sh)))
+                .collect();
+            painter.add(egui::Shape::convex_polygon(
+                quad,
+                theme::translucent(color, 40),
+                egui::Stroke::new(1.5_f32, color),
+            ));
+            drawn = true;
+        }
+    }
+
+    if !drawn {
+        for n in elem.nodes.iter().skip(1) {
+            let i = n.index();
+            if i < pts.len() {
+                painter.line_segment(
+                    [c, lerp(c, pts[i], 0.35)],
+                    egui::Stroke::new(1.5_f32, theme::translucent(color, 160)),
+                );
+            }
+        }
+        const R: f32 = 7.0;
+        let diamond = [
+            egui::pos2(c.x, c.y - R),
+            egui::pos2(c.x + R, c.y),
+            egui::pos2(c.x, c.y + R),
+            egui::pos2(c.x - R, c.y),
+        ];
+        painter.add(egui::Shape::convex_polygon(
+            diamond.to_vec(),
+            theme::translucent(color, 90),
+            egui::Stroke::new(1.5_f32, color),
+        ));
+    }
+}
+
+/// モデル化図の凡例をビュー左上に描く（支持条件凡例は左下のため衝突しない）。
+fn draw_legend(
+    painter: &egui::Painter,
+    analysis: ModelingAnalysis,
+    present: &[ModelClass],
+    sym: &Symbols,
+) {
+    let rect = painter.clip_rect();
+    let x0 = rect.min.x + 10.0;
+    let mut y = rect.min.y + 12.0;
+    const LINE_H: f32 = 16.0;
+    const FONT: f32 = 11.0;
+
+    let title = match analysis {
+        ModelingAnalysis::Static => "モデル化（静解析＝弾性）",
+        ModelingAnalysis::Incremental => "モデル化（増分解析＝弾塑性）",
+        ModelingAnalysis::TimeHistory => "モデル化（非線形時刻歴）",
+    };
+    painter.text(
+        egui::pos2(x0, y),
+        egui::Align2::LEFT_TOP,
+        title,
+        egui::FontId::proportional(13.0),
+        theme::GRAY_700,
+    );
+    y += LINE_H + 2.0;
+
+    for class in present {
+        painter.line_segment(
+            [
+                egui::pos2(x0, y + FONT * 0.5),
+                egui::pos2(x0 + 20.0, y + FONT * 0.5),
+            ],
+            egui::Stroke::new(3.0_f32, class.color()),
+        );
+        painter.text(
+            egui::pos2(x0 + 28.0, y),
+            egui::Align2::LEFT_TOP,
+            class.label(),
+            egui::FontId::proportional(FONT),
+            theme::GRAY_600,
+        );
+        y += LINE_H;
+    }
+
+    let text = |painter: &egui::Painter, y: f32, s: &str| {
+        painter.text(
+            egui::pos2(x0 + 28.0, y),
+            egui::Align2::LEFT_TOP,
+            s,
+            egui::FontId::proportional(FONT),
+            theme::GRAY_600,
+        );
+    };
+    if sym.rigid {
+        draw_rigid_zone(
+            painter,
+            egui::pos2(x0 + 2.0, y + FONT * 0.5),
+            egui::pos2(x0 + 18.0, y + FONT * 0.5),
+        );
+        text(painter, y, "剛域・壁エレメントの剛梁");
+        y += LINE_H;
+    }
+    if sym.wall_leader {
+        painter.extend(egui::Shape::dashed_line(
+            &[
+                egui::pos2(x0, y + FONT * 0.5),
+                egui::pos2(x0 + 20.0, y + FONT * 0.5),
+            ],
+            egui::Stroke::new(1.0_f32, theme::translucent(theme::GRAY_900, 150)),
+            4.0,
+            3.0,
+        ));
+        text(painter, y, "破線 = 剛梁と四隅節点のつながり");
+        y += LINE_H;
+    }
+    if sym.wall_girder {
+        let yc = y + FONT * 0.5;
+        painter.line_segment(
+            [egui::pos2(x0, yc - 2.0), egui::pos2(x0 + 20.0, yc - 2.0)],
+            egui::Stroke::new(3.0_f32, theme::GRAY_600),
+        );
+        painter.line_segment(
+            [egui::pos2(x0, yc + 3.0), egui::pos2(x0 + 20.0, yc + 3.0)],
+            egui::Stroke::new(1.5_f32, ModelClass::Wall.color()),
+        );
+        text(painter, y, "壁の付帯梁（上下大梁。剛性に倍率）");
+        y += LINE_H;
+    }
+    if sym.wall_shear {
+        draw_shear_spring(
+            painter,
+            egui::pos2(x0, y + FONT * 0.5),
+            egui::pos2(x0 + 20.0, y + FONT * 0.5),
+            0.0,
+            ModelClass::Wall.color(),
+        );
+        text(painter, y, "壁の面内せん断ばね");
+        y += LINE_H;
+    }
+    if sym.pin {
+        let c = egui::pos2(x0 + 10.0, y + FONT * 0.5);
+        painter.circle_filled(c, 4.0, theme::WHITE);
+        painter.circle_stroke(c, 4.0, egui::Stroke::new(1.5_f32, theme::GRAY_600));
+        text(painter, y, "○ 端部ピン（回転自由）");
+        y += LINE_H;
+    }
+    if sym.semi {
+        let r = egui::Rect::from_center_size(
+            egui::pos2(x0 + 10.0, y + FONT * 0.5),
+            egui::vec2(7.0, 7.0),
+        );
+        painter.rect_filled(r, 1.0, theme::WHITE);
+        painter.rect_stroke(
+            r,
+            1.0,
+            egui::Stroke::new(1.5_f32, theme::GRAY_600),
+            egui::StrokeKind::Middle,
+        );
+        text(painter, y, "□ 端部半剛（回転ばね）");
+        y += LINE_H;
+    }
+    if sym.hinge {
+        painter.circle_filled(
+            egui::pos2(x0 + 10.0, y + FONT * 0.5),
+            4.0,
+            ModelClass::ConcentratedPlastic.color(),
+        );
+        text(painter, y, "● 材端塑性ヒンジ");
+        y += LINE_H;
+    }
+    if sym.fiber_section {
+        draw_fiber_section_marker(
+            painter,
+            egui::pos2(x0 + 2.0, y + FONT * 0.5),
+            egui::pos2(x0 + 20.0, y + FONT * 0.5),
+            ModelClass::Fiber.color(),
+        );
+        text(painter, y, "ファイバー断面（積分点 ξ=∓1、可撓部の材端）");
+        y += LINE_H;
+        painter.line_segment(
+            [
+                egui::pos2(x0, y + FONT * 0.5),
+                egui::pos2(x0 + 20.0, y + FONT * 0.5),
+            ],
+            egui::Stroke::new(5.0_f32, ModelClass::Fiber.color()),
+        );
+        text(painter, y, "太線 = 塑性化域 Lp／細線 = 中央弾性");
+    }
+}
+
+/// 壁エレメントのモデル化詳細（壁の寸法と、増分解析での降伏機構）。
+///
+/// 壁エレメントの非線形性はファイバー（軸・曲げ）と面内せん断ばねの
+/// 2 機構からなる。図では前者を壁柱端部の Lp、後者を壁柱に沿うジグザグで示すため、
+/// ここではその根拠となる数値を並べる。
+fn show_wall_modeling_detail_with_view(
+    viewport: &crate::viewer::ViewportState,
+    ui: &mut egui::Ui,
+    app: &App,
+    model: &Model,
+    modeling_analysis: ModelingAnalysis,
+    elem: &ElementData,
+) {
+    let Some(g) = sepika_element::wall::wall_element::wall_element_geometry(elem, model) else {
+        ui.label("幾何を取得できないため半透明ポリゴンで表示");
+        return;
+    };
+    ui.label(format!("壁長 lw={:.0} mm ／ 壁高 h={:.0} mm", g.lw, g.h));
+    if modeling_analysis == ModelingAnalysis::Static
+        || !sepika_element::wall::misc_wall::is_rc_wall(elem, model)
+    {
+        return;
+    }
+    match sepika_element::wall::wall_element::wall_column_fiber_lp(elem, model) {
+        Some(lp) => {
+            ui.label("ファイバー断面: 壁柱の材端 2 箇所（積分点 ξ=∓1）");
+            ui.label(format!("塑性化域 Lp={lp:.0} mm（0.5·lw）／中央弾性"));
+        }
+        None => {
+            ui.label("軸・曲げ: 未構築（必要入力を確認してください）");
+        }
+    }
+    let qu = app.adopted_wall_capacity_for(
+        elem,
+        modeling_analysis.kind(),
+        viewport
+            .pushover_dir
+            .unwrap_or(app.session.core.scoped.pushover_view_dir),
+        viewport.spatial_case_id(app),
+    );
+    if let Ok(qu) = qu {
+        ui.label(format!(
+            "面内せん断の初期参照耐力（{}）: 正 Qu={:.0} kN／負 Qu={:.0} kN",
+            model.stress_cfg.rc_wall_shear_method.label(),
+            force_kn(qu[0]),
+            force_kn(qu[1])
+        ));
+    } else {
+        ui.label(format!("面内せん断: 初期Qu未解決（{}）", qu.unwrap_err()));
+    }
+}
+
+/// モデル化図のホバー詳細ツールチップ。部材の解析モデル分類・端条件・剛域・
+/// 塑性化域などのモデル化情報を表示する。
+pub(super) fn show_modeling_tooltip_with_view(
+    view: &crate::viewer::ViewportState,
+    ui: &egui::Ui,
+    app: &App,
+    model: &Model,
+    elem_id: sepika_core::ids::ElemId,
+) {
+    let Some(elem) = model.element(elem_id) else {
+        return;
+    };
+    let analysis = app.ui.scoped.modeling_analysis;
+    let kind = analysis.kind();
+    let prepared = app.prepared_frame_analysis();
+    let decision = prepared
+        .ok()
+        .and_then(|report| report.decision(elem_id, kind));
+    let data = decision.and_then(|decision| decision.as_ref().ok());
+    let class = displayed_class(elem, model, analysis, data, &SideColumnEdges::build(model));
+    let end_label = |c: EndCondition| -> &'static str {
+        match c {
+            EndCondition::Fixed => "剛",
+            EndCondition::Pinned => "ピン",
+            EndCondition::SemiRigid { .. } => "半剛",
+        }
+    };
+
+    #[allow(deprecated)]
+    egui::show_tooltip_at_pointer(
+        ui.ctx(),
+        ui.layer_id(),
+        egui::Id::new("modeling_tooltip"),
+        |ui| {
+            ui.label(format!("部材 #{}", elem_id.0));
+            ui.colored_label(class.color(), class.label());
+            if class == ModelClass::Unconfirmed {
+                let reason = match prepared {
+                    Err(reason) => reason,
+                    Ok(_) => match decision {
+                        Some(Err(issue)) => issue.reason(),
+                        _ => "準備計算にこの部材の方式判定がありません。",
+                    },
+                };
+                ui.label(reason);
+                return;
+            }
+            if elem.kind == ElementKind::Wall {
+                if let Some(reason) =
+                    sepika_element::factory::wall_side_column_input_issue(elem, model, kind)
+                {
+                    ui.label(reason);
+                    return;
+                }
+            }
+            if data.is_some_and(|p| p.wall_side_release) {
+                ui.label("壁側柱: 壁法線まわりの両端回転のみ解放（全回転のピンではありません）");
+                if kind.is_some() {
+                    ui.label("軸・面外応答の材料履歴を保持します");
+                }
+            }
+            if class == ModelClass::Wall {
+                show_wall_modeling_detail_with_view(view, ui, app, model, analysis, elem);
+                return;
+            }
+            if data.is_some_and(|p| p.elastic_wall_girder) {
+                ui.label("壁上下の剛梁（弾性高剛性部材。材料降伏は評価しません）");
+            }
+            if let Some(data) = data {
+                ui.label(format!(
+                    "端条件: i={} / j={}",
+                    end_label(elem.end_cond[0]),
+                    end_label(elem.end_cond[1])
+                ));
+                if data.torsion_released {
+                    ui.label("ねじれ: i 端ピン（部材全長で Mx=0）");
+                }
+                let [li, lj] = data.rigid_lengths_mm;
+                if li > 0.0 || lj > 0.0 {
+                    ui.label(format!("剛域長: i={li:.0} / j={lj:.0} mm"));
+                }
+            }
+            if let Some((lp, [li, lj])) =
+                data.and_then(|p| p.plastic_zone_mm.map(|lp| (lp, p.rigid_lengths_mm)))
+            {
+                let l_flex = model.member_length(elem) - li - lj;
+                let src = if elem.plastic_zone.is_some() {
+                    "指定値"
+                } else {
+                    "既定 0.5D"
+                };
+                ui.label("ファイバー断面: 可撓部の材端 2 箇所（積分点 ξ=∓1）");
+                ui.label(format!("塑性化域 Lp={:.0} mm（{}）／中央弾性", lp, src));
+                if li + lj > 1e-9 {
+                    ui.label(format!("可撓長 L'={:.0} mm（Lp は L' 基準）", l_flex));
+                }
+            }
+        },
+    );
+}
+#[cfg(test)]
+fn show_wall_modeling_detail(
+    ui: &mut egui::Ui,
+    app: &App,
+    model: &sepika_core::model::Model,
+    analysis: ModelingAnalysis,
+    elem: &sepika_core::model::ElementData,
+) {
+    show_wall_modeling_detail_with_view(&app.ui.view.viewport, ui, app, model, analysis, elem);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId};
+    use sepika_core::model::{ForceRegime, FrameSectionUse, LocalAxis, RigidZone};
+    use sepika_core::section_shape::SectionShape;
+    use smallvec::smallvec;
+
+    fn rendered_wall_detail(app: &App, model: &Model, wall: &ElementData) -> Vec<String> {
+        let context = egui::Context::default();
+        crate::app::install_japanese_fonts(&context);
+        let output = context.run_ui(Default::default(), |ui| {
+            show_wall_modeling_detail(ui, app, model, ModelingAnalysis::Incremental, wall);
+        });
+        output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(value) => Some(value.galley.text().to_string()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn modeling_hover_uses_prepared_rigid_lengths_when_global_setting_changes() {
+        let mut app = App::default();
+        let mut model = crate::sample::portal_frame();
+        model.panel_zone = sepika_core::model::PanelZoneMode::None;
+        let member = model.elements[2].id;
+        let zone = &mut model.elements[2].rigid_zone;
+        zone.length_i = 300.0;
+        zone.source_i = sepika_core::model::ZoneSource::Manual;
+        assert!(app.load_model(model));
+        let render = |app: &App| {
+            let context = egui::Context::default();
+            crate::app::install_japanese_fonts(&context);
+            let mut text = Vec::new();
+            for _ in 0..3 {
+                let output = context.run_ui(
+                    egui::RawInput {
+                        events: vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0))],
+                        ..Default::default()
+                    },
+                    |ui| {
+                        show_modeling_tooltip_with_view(
+                            &app.ui.view.viewport,
+                            ui,
+                            app,
+                            &app.session.core.model,
+                            member,
+                        );
+                    },
+                );
+                text.extend(
+                    output
+                        .shapes
+                        .into_iter()
+                        .filter_map(|shape| match shape.shape {
+                            egui::Shape::Text(value) => Some(value.galley.text().to_string()),
+                            _ => None,
+                        }),
+                );
+            }
+            assert!(
+                text.iter().any(|line| line.starts_with("端条件:")),
+                "{text:?}"
+            );
+            text
+        };
+        app.session.core.model.stress_cfg.consider_rigid_zones = true;
+        app.run_preparation();
+        assert!(render(&app)
+            .iter()
+            .any(|line| line == "剛域長: i=300 / j=0 mm"));
+        app.session.core.model.stress_cfg.consider_rigid_zones = false;
+        app.session.core.scoped.staleness.mark_edited();
+        app.run_preparation();
+        assert_eq!(
+            app.session
+                .core
+                .model
+                .element(member)
+                .unwrap()
+                .rigid_zone
+                .length_i,
+            300.0
+        );
+        assert!(!render(&app).iter().any(|line| line.starts_with("剛域長:")));
+    }
+
+    #[test]
+    fn modeling_uses_the_shared_selection_without_preparing_or_solving_again() {
+        let mut app = App::default();
+        assert!(app.load_model(crate::sample::portal_frame()));
+        app.run_preparation();
+        let prepared_at = app
+            .session
+            .core
+            .scoped
+            .preparation
+            .as_ref()
+            .unwrap()
+            .computed_at;
+        let before = app.session.core.model.clone();
+        for (analysis, expected) in [
+            (ModelingAnalysis::Static, ModelClass::Elastic),
+            (ModelingAnalysis::Incremental, ModelClass::Fiber),
+            (ModelingAnalysis::TimeHistory, ModelClass::Fiber),
+        ] {
+            app.ui.scoped.modeling_analysis = analysis;
+            let model = &app.session.core.model;
+            let data = &model.elements[0];
+            let selected = app.ui.scoped.modeling_analysis;
+            let decision = app
+                .prepared_frame_analysis()
+                .unwrap()
+                .decision(data.id, selected.kind());
+            assert_eq!(
+                displayed_class(
+                    data,
+                    model,
+                    selected,
+                    decision.and_then(|value| value.as_ref().ok()),
+                    &SideColumnEdges::build(model),
+                ),
+                expected
+            );
+        }
+        assert_eq!(
+            app.session
+                .core
+                .scoped
+                .preparation
+                .as_ref()
+                .unwrap()
+                .computed_at,
+            prepared_at
+        );
+        assert!(app.session.core.model.eq_ignoring_dofmap(&before));
+        assert!(app.session.core.scoped.results.is_none());
+    }
+
+    #[test]
+    fn eccentric_girder_modeling_and_rigid_zones_use_physical_axis_and_length() {
+        let mut model = crate::sample::portal_frame();
+        model.elements[2].end_offsets_mm = [[0.0, 1000.0, 0.0], [0.0, 1000.0, 300.0]];
+        model.elements[2].rigid_zone.length_i = 300.0;
+        model.elements[2].rigid_zone.length_j = 300.0;
+        let camera = super::super::CameraState::default();
+        let proj =
+            super::super::Projector::new([3000.0, 0.0, 3500.0], &camera, 0.1, [400.0, 300.0]);
+        let pts = model
+            .nodes
+            .iter()
+            .map(|n| proj.project(n.coord))
+            .collect::<Vec<_>>();
+        let expected =
+            super::super::primary_screen_ends(&model, &model.elements[2], &pts, &proj).unwrap();
+        let t = (300.0 / 6007.49531835024) as f32;
+        let ends = [
+            expected[0].lerp(expected[1], t),
+            expected[0].lerp(expected[1], 1.0 - t),
+        ];
+        let ctx = egui::Context::default();
+        let output = ctx.run_ui(Default::default(), |ui| {
+            draw_line_member(
+                ui.painter(),
+                &model,
+                &pts,
+                &proj,
+                &model.elements[2],
+                ModelClass::Elastic,
+                None,
+                &mut Symbols::default(),
+            )
+        });
+        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::LineSegment { points, stroke } if points[0].distance(ends[0]) < 1e-3 && points[1].distance(ends[1]) < 1e-3 && stroke.width == 3.0)), "expected {ends:?}, shapes {:?}", output.shapes);
+    }
+
+    #[test]
+    fn wall_modeling_detail_labels_rc_capacities_and_omits_steel_capacities() {
+        use sepika_core::ids::LoadCaseId;
+        use sepika_core::model::RcWallShearMethod::{ArakawaMean, ArakawaMin};
+        use sepika_core::model::{LoadCase, LoadCaseKind, LoadCombination, DL_CASE_NAME};
+        for method in [ArakawaMin, ArakawaMean] {
+            let mut app = App::default();
+            app.load_model(crate::app::rc_wall_side_column_tests::fixture::input_model());
+            app.session.core.model.stress_cfg.rc_wall_shear_method = method;
+            app.session.core.analysis_cfg.push_steps = 2;
+            app.session.core.analysis_cfg.push_use_max_disp = true;
+            app.session.core.analysis_cfg.push_use_drift_angle = false;
+            app.session.core.analysis_cfg.push_max_disp = 0.2;
+            app.run_preparation();
+            let model = &mut app.session.core.model;
+            let dl = model
+                .load_cases
+                .iter()
+                .find(|case| case.name == DL_CASE_NAME)
+                .unwrap();
+            assert!(!dl.nodal.is_empty() || !dl.member.is_empty());
+            let live_id =
+                LoadCaseId(model.load_cases.iter().map(|case| case.id.0).max().unwrap() + 1);
+            model.load_cases.push(LoadCase {
+                origin: Default::default(),
+                id: live_id,
+                name: "明示P0".into(),
+                kind: LoadCaseKind::Live,
+                nodal: vec![],
+                member: vec![],
+            });
+            let gravity_terms: Vec<_> = model
+                .load_cases
+                .iter()
+                .filter(|case| matches!(case.kind, LoadCaseKind::Dead | LoadCaseKind::Live))
+                .map(|case| (case.id, 1.0))
+                .collect();
+            model.ultimate_gravity_combination = Some(model.combinations.len());
+            model.combinations.push(LoadCombination {
+                name: "保存長期架構G+P".into(),
+                terms: gravity_terms.clone(),
+            });
+            app.run_pushover();
+            assert!(
+                app.session.core.scoped.last_error.is_none(),
+                "{:?}",
+                app.session.core.scoped.last_error
+            );
+            let run = app.displayed_pushover().unwrap().wall_run.as_ref().unwrap();
+            assert!(run.gravity_applied);
+            assert_eq!(run.gravity_terms, gravity_terms);
+            let (model, _, _) =
+                sepika_core::wall_expand::expand_wall_elements(&app.session.core.model);
+            let wall = model
+                .elements
+                .iter()
+                .find(|e| e.kind == ElementKind::Wall)
+                .unwrap();
+            let text = rendered_wall_detail(&app, &model, wall);
+            let prefix = format!("面内せん断の初期参照耐力（{}）: 正 Qu=", method.label());
+            assert!(
+                text.iter()
+                    .any(|text| text.starts_with(&prefix) && text.contains("／負 Qu=")),
+                "{text:?}"
+            );
+        }
+        let (mut model, wall) = wall_model(6.0);
+        model.sections[0].shape = None;
+        model.sections[0].material = Some(MaterialId(0));
+        model.materials[0] = crate::sample::portal_frame().materials[0].clone();
+        let text = rendered_wall_detail(&App::default(), &model, &wall);
+        assert!(text.iter().any(|text| text.starts_with("壁長")), "{text:?}");
+        assert!(text.iter().all(|text| !text.contains("Qu")), "{text:?}");
+    }
+
+    /// 指定した種別・フォースレジームの 2 節点部材を作る（テスト用の最小構成）。
+    fn elem(kind: ElementKind, regime: ForceRegime) -> ElementData {
+        ElementData {
+            id: ElemId(0),
+            kind,
+            nodes: smallvec![NodeId(0), NodeId(1)],
+            section: None,
+            local_axis: LocalAxis {
+                ref_vector: [0.0, 0.0, 1.0],
+            },
+            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
+            force_regime: regime,
+            rigid_zone: RigidZone::default(),
+            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
+            plastic_zone: None,
+            spring: None,
+        }
+    }
+
+    fn prepare_frame_report(model: &Model) -> sepika_job::prepare::PreparedFrameAnalysis {
+        let mut model = model.clone();
+        let settings = Default::default();
+        sepika_job::prepare_model_for_analysis(&mut model, &settings, None)
+            .unwrap()
+            .frame_preparation
+            .analysis(&model, &settings)
+            .unwrap()
+    }
+
+    fn classify(data: &ElementData, model: &Model, analysis: ModelingAnalysis) -> ModelClass {
+        let report = matches!(data.kind, ElementKind::Beam).then(|| prepare_frame_report(model));
+        let view = report
+            .as_ref()
+            .and_then(|report| report.decision(data.id, analysis.kind()))
+            .and_then(|x| x.as_ref().ok());
+        displayed_class(data, model, analysis, view, &SideColumnEdges::build(model))
+    }
+
+    #[test]
+    fn test_static_beam_is_elastic() {
+        let mut model = crate::sample::portal_frame();
+        for regime in [ForceRegime::Fiber, ForceRegime::ConcentratedSpring] {
+            model.elements[2].force_regime = regime;
+            assert_eq!(
+                classify(&model.elements[2], &model, ModelingAnalysis::Static),
+                ModelClass::Elastic
+            );
+        }
+    }
+
+    /// 増分解析では、集中ばね指定の梁は材端集中塑性、軸-曲げ連成指定はファイバー。
+    #[test]
+    fn test_incremental_beam_regime_split() {
+        let mut model = crate::sample::portal_frame();
+        model.elements[2].force_regime = ForceRegime::ConcentratedSpring;
+        assert_eq!(
+            classify(&model.elements[2], &model, ModelingAnalysis::Incremental),
+            ModelClass::ConcentratedPlastic
+        );
+        model.elements[2].force_regime = ForceRegime::Fiber;
+        assert_eq!(
+            classify(&model.elements[2], &model, ModelingAnalysis::Incremental),
+            ModelClass::Fiber
+        );
+    }
+
+    /// 仕口パネルの見付き半寸法は、接合部に取り付く部材のせいから決まる。
+    /// 水平半寸法は柱せいの 1/2、鉛直半寸法は梁せいの 1/2 で、解析側が剛域長へ
+    /// 書き込むオフセットと同じ値になる。
+    #[test]
+    fn test_panel_half_extent_from_member_depths() {
+        let model = cross_joint_model();
+        let adjacency = NodeAdjacency::build(&model);
+        let faces = panel_face_distances_at(&model, &adjacency, NodeId(0)).unwrap();
+        assert_eq!(faces.len(), 1);
+        assert_eq!(faces[0].1, 200.0);
+        assert_eq!(
+            sepika_core::panel_zone::panel_beam_half_extent(&model, NodeId(0)),
+            300.0
+        );
+
+        let axes = panel_beam_axes(&model, &adjacency, NodeId(0));
+        assert_eq!(axes.len(), 1, "左右の梁は同一構面へまとめる: {axes:?}");
+        assert!(axes[0][0].abs() > 0.99, "構面の向きは X 方向");
+    }
+
+    /// 直交する 2 方向に梁が取り付く接合部は、構面ごとに四角形を描くため
+    /// 材軸も 2 本になる。
+    #[test]
+    fn test_panel_beam_axes_has_one_entry_per_frame_plane() {
+        let node = |id: u32, coord: [f64; 3]| sepika_core::model::Node {
+            id: NodeId(id),
+            coord,
+            restraint: sepika_core::dof::Dof6Mask::FREE,
+            mass: None,
+            story: None,
+            support_spring: None,
+        };
+        let mut model = Model {
+            nodes: vec![
+                node(0, [0.0, 0.0, 3000.0]),
+                node(1, [6000.0, 0.0, 3000.0]),
+                node(2, [0.0, 6000.0, 3000.0]),
+                node(3, [0.0, 0.0, 0.0]),
+            ],
+            sections: vec![
+                depth_section(0, 600.0),
+                depth_section_with_use(1, 400.0, FrameSectionUse::Column),
+            ],
+            elements: vec![
+                joint_member(0, 0, 1, 0),
+                joint_member(1, 0, 2, 0),
+                joint_member(2, 0, 3, 1),
+            ],
+            ..Default::default()
+        };
+        model.sections[1].shape = Some(sepika_core::section_shape::SectionShape::SteelBox {
+            height: 400.0,
+            width: 200.0,
+            thick: 12.0,
+            horizontal_thick: 12.0,
+            corner_r: Some(0.0),
+        });
+        model.elements[2].local_axis.ref_vector = [1.0, 0.0, 0.0];
+        let adjacency = NodeAdjacency::build(&model);
+        let faces = panel_face_distances_at(&model, &adjacency, NodeId(0)).unwrap();
+        assert_eq!(
+            faces,
+            vec![([1.0, 0.0, 0.0], 200.0), ([0.0, 1.0, 0.0], 100.0)]
+        );
+        assert_eq!(
+            panel_beam_axes(&model, &adjacency, NodeId(0)).len(),
+            2,
+            "直交 2 構面"
+        );
+        assert_eq!(
+            sepika_core::panel_zone::panel_beam_half_extent(&model, NodeId(0)),
+            300.0
+        );
+    }
+
+    /// 断面が求まらない接合部は四角形を描けないため、見付き半寸法が 0 になる
+    /// （描画側はひし形マーカーへフォールバックする）。
+    #[test]
+    fn test_panel_half_extent_without_sections() {
+        let model = Model::default();
+        let adjacency = NodeAdjacency::build(&model);
+        assert!(panel_face_distances_at(&model, &adjacency, NodeId(0)).is_err());
+        assert_eq!(
+            sepika_core::panel_zone::panel_beam_half_extent(&model, NodeId(0)),
+            0.0
+        );
+        assert!(panel_beam_axes(&model, &adjacency, NodeId(0)).is_empty());
+    }
+
+    /// せいだけを与えた断面（見付き寸法の算定に必要なのはせいのみ）。
+    fn depth_section(id: u32, depth: f64) -> sepika_core::model::Section {
+        depth_section_with_use(id, depth, FrameSectionUse::Girder)
+    }
+
+    fn depth_section_with_use(
+        id: u32,
+        depth: f64,
+        frame_use: FrameSectionUse,
+    ) -> sepika_core::model::Section {
+        sepika_core::model::Section {
+            id: SectionId(id),
+            name: String::new(),
+            frame_use: Some(frame_use),
+            area: 1.0e4,
+            iy: 1.0e8,
+            iz: 1.0e8,
+            j: 1.0e7,
+            depth,
+            width: depth,
+            as_y: 4.0e3,
+            as_z: 4.0e3,
+            floor: None,
+            panel_thickness: None,
+            thickness: None,
+            shape: Some(sepika_core::section_shape::SectionShape::SteelBox {
+                height: depth,
+                width: depth,
+                thick: 12.0,
+                horizontal_thick: 12.0,
+                corner_r: Some(0.0),
+            }),
+            material: Some(MaterialId(0)),
+            rebar_material: None,
+            shear_rebar_material: None,
+            property_basis: Default::default(),
+        }
+    }
+
+    fn joint_member(id: u32, n0: u32, n1: u32, sec: u32) -> ElementData {
+        ElementData {
+            id: ElemId(id),
+            kind: ElementKind::Beam,
+            nodes: smallvec![NodeId(n0), NodeId(n1)],
+            section: Some(SectionId(sec)),
+            local_axis: LocalAxis {
+                ref_vector: [0.0, 1.0, 0.0],
+            },
+            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
+            force_regime: ForceRegime::default(),
+            rigid_zone: RigidZone::default(),
+            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
+            plastic_zone: None,
+            spring: None,
+        }
+    }
+
+    /// 節点 0 を接合部とする十字型（左右に梁せい 600、上下に柱せい 400）。
+    fn cross_joint_model() -> Model {
+        let node = |id: u32, coord: [f64; 3]| sepika_core::model::Node {
+            id: NodeId(id),
+            coord,
+            restraint: sepika_core::dof::Dof6Mask::FREE,
+            mass: None,
+            story: None,
+            support_spring: None,
+        };
+        Model {
+            nodes: vec![
+                node(0, [0.0, 0.0, 3000.0]),
+                node(1, [-6000.0, 0.0, 3000.0]),
+                node(2, [6000.0, 0.0, 3000.0]),
+                node(3, [0.0, 0.0, 0.0]),
+                node(4, [0.0, 0.0, 6000.0]),
+            ],
+            sections: vec![
+                depth_section(0, 600.0),
+                depth_section_with_use(1, 400.0, FrameSectionUse::Column),
+            ],
+            elements: vec![
+                joint_member(0, 1, 0, 0),
+                joint_member(1, 0, 2, 0),
+                joint_member(2, 3, 0, 1),
+                joint_member(3, 0, 4, 1),
+            ],
+            ..Default::default()
+        }
+    }
+
+    /// ブレース・パネルゾーン・その他要素の分類は解析種別に依らず一定。
+    #[test]
+    fn test_brace_panel_other_classes() {
+        let model = Model::default();
+        for analysis in [ModelingAnalysis::Static, ModelingAnalysis::Incremental] {
+            assert_eq!(
+                classify(
+                    &elem(
+                        ElementKind::Brace {
+                            tension_only: false
+                        },
+                        ForceRegime::Fiber
+                    ),
+                    &model,
+                    analysis
+                ),
+                ModelClass::Truss
+            );
+            assert_eq!(
+                classify(
+                    &elem(ElementKind::PanelZone, ForceRegime::Fiber),
+                    &model,
+                    analysis
+                ),
+                ModelClass::Panel
+            );
+            assert_eq!(
+                classify(
+                    &elem(ElementKind::Damper, ForceRegime::Fiber),
+                    &model,
+                    analysis
+                ),
+                ModelClass::Other
+            );
+        }
+    }
+
+    /// 4000×3000 の壁 1 枚と、その四周の柱・梁を持つモデル。
+    /// 耐震壁は四周を柱・梁に囲まれた壁を対象とするため、四周が揃っていないと
+    /// 板厚に依らず雑壁になる。
+    fn wall_model(thickness: f64) -> (Model, ElementData) {
+        let node = |id: u32, coord: [f64; 3]| sepika_core::model::Node {
+            id: NodeId(id),
+            coord,
+            restraint: sepika_core::dof::Dof6Mask::FREE,
+            mass: None,
+            story: None,
+            support_spring: None,
+        };
+        let mut wall = elem(ElementKind::Wall, ForceRegime::Fiber);
+        wall.nodes = smallvec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)];
+        wall.section = Some(SectionId(0));
+
+        let edge = |id: u32, n0: u32, n1: u32| {
+            let mut e = elem(ElementKind::Beam, ForceRegime::Fiber);
+            e.id = ElemId(id);
+            e.nodes = smallvec![NodeId(n0), NodeId(n1)];
+            e.section = Some(SectionId(if n0 == 0 && n1 == 3 || n0 == 1 && n1 == 2 {
+                2
+            } else {
+                1
+            }));
+            e
+        };
+        let shape = SectionShape::RcWall {
+            thickness,
+            pwh_ratio: None,
+            pwv_ratio: None,
+            ps: 0.0025,
+        };
+        let model = Model {
+            nodes: vec![
+                node(0, [0.0, 0.0, 0.0]),
+                node(1, [4000.0, 0.0, 0.0]),
+                node(2, [4000.0, 0.0, 3000.0]),
+                node(3, [0.0, 0.0, 3000.0]),
+            ],
+            elements: vec![
+                wall.clone(),
+                edge(1, 0, 1),
+                edge(2, 3, 2),
+                edge(3, 0, 3),
+                edge(4, 1, 2),
+            ],
+            sections: vec![
+                {
+                    let mut section = shape.to_section(SectionId(0), "W".into());
+                    section.material = Some(MaterialId(0));
+                    section
+                },
+                depth_section(1, 600.0),
+                depth_section_with_use(2, 600.0, FrameSectionUse::Column),
+            ],
+            materials: vec![sepika_core::model::Material {
+                id: MaterialId(0),
+                name: "FC24".into(),
+                category: sepika_core::model::MaterialCategory::Concrete,
+                young: 23000.0,
+                poisson: 0.2,
+                density: 2.4e-9,
+                shear: None,
+                fc: Some(24.0),
+                fy: None,
+                strength_factor: None,
+                concrete_class: Default::default(),
+            }],
+            ..Default::default()
+        };
+        (model, wall)
+    }
+
+    /// 壁は耐震壁成立で壁エレメント、板厚 120mm 未満（耐震壁不成立）で雑壁。
+    #[test]
+    fn test_wall_seismic_vs_misc() {
+        let (model, wall) = wall_model(150.0);
+        assert_eq!(
+            classify(&wall, &model, ModelingAnalysis::Static),
+            ModelClass::Wall
+        );
+
+        let (model, wall) = wall_model(100.0);
+        assert_eq!(
+            classify(&wall, &model, ModelingAnalysis::Static),
+            ModelClass::WallMisc
+        );
+    }
+
+    /// 上下辺の大梁が一方でも欠けた壁は、板厚が足りていても雑壁として描く。
+    /// 着色は要素生成と同じ判定に基づくため、解析側の扱いと一致する。
+    #[test]
+    fn 上下辺の大梁が欠けた壁は雑壁として描く() {
+        for drop_id in 1..=2u32 {
+            let (mut model, wall) = wall_model(150.0);
+            model.elements.retain(|e| e.id != ElemId(drop_id));
+            assert_eq!(
+                classify(&wall, &model, ModelingAnalysis::Static),
+                ModelClass::WallMisc,
+                "上下辺の一方（ElemId {drop_id}）が欠けた壁は雑壁"
+            );
+        }
+    }
+
+    /// 側柱（左右の鉛直辺）がなくても、上下辺の大梁が揃っていれば耐震壁として描く。
+    #[test]
+    fn 側柱がなくても耐震壁として描く() {
+        let (mut model, wall) = wall_model(150.0);
+        model
+            .elements
+            .retain(|e| e.id != ElemId(3) && e.id != ElemId(4));
+        assert_eq!(
+            classify(&wall, &model, ModelingAnalysis::Static),
+            ModelClass::Wall
+        );
+    }
+
+    /// 壁の上下大梁（付帯梁）は、断面性能へ倍率が乗った剛性で解析へ入る。
+    /// 図の弾性分類と平行線が、解析で採る剛梁の役割と一致していること
+    /// （[`sepika_element::frame::beam::stiffness_breakdown`] と同じ結果）を確認する。
+    #[test]
+    fn 壁の上下大梁だけを付帯梁として判定する() {
+        let mut model = crate::app::rc_wall_side_column_tests::fixture::input_model();
+        let report = prepare_frame_report(&model);
+        let girders: Vec<u32> = model
+            .elements
+            .iter()
+            .filter(|e| {
+                report
+                    .decision(e.id, None)
+                    .and_then(|d| d.as_ref().ok())
+                    .is_some_and(|p| p.elastic_wall_girder)
+            })
+            .map(|e| e.id.0)
+            .collect();
+        assert_eq!(
+            girders,
+            vec![2, 3],
+            "付帯梁は上下の水平材のみ（鉛直辺は対象外）"
+        );
+        for regime in [ForceRegime::Fiber, ForceRegime::ConcentratedSpring] {
+            model.elements[2].force_regime = regime;
+            let girder = &model.elements[2];
+            let report = prepare_frame_report(&model);
+            for analysis in [
+                ModelingAnalysis::Static,
+                ModelingAnalysis::Incremental,
+                ModelingAnalysis::TimeHistory,
+            ] {
+                let data = report
+                    .decision(girder.id, analysis.kind())
+                    .unwrap()
+                    .as_ref()
+                    .unwrap();
+                let class = displayed_class(
+                    girder,
+                    &model,
+                    analysis,
+                    Some(data),
+                    &SideColumnEdges::build(&model),
+                );
+                assert_eq!(class, ModelClass::Elastic);
+                assert_eq!(data.plastic_zone_mm, None);
+                assert!(data.elastic_wall_girder);
+            }
+        }
+    }
+
+    /// 端部塑性化域モデル（材端 ξ=∓1 にファイバー断面を置くモデル）の判定。
+    /// 増分解析のファイバー要素のみが該当し、静解析（全部材弾性）や
+    /// 材端回転ばねの梁は該当しない。
+    #[test]
+    fn 端部塑性化域モデルの判定は増分解析のファイバーのみ() {
+        let mut model = crate::sample::portal_frame();
+        model.elements[0].kind = ElementKind::Beam;
+        model.elements[2].force_regime = ForceRegime::ConcentratedSpring;
+        let report = prepare_frame_report(&model);
+        let zone = |id, kind| {
+            report
+                .decision(ElemId(id), kind)
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .plastic_zone_mm
+        };
+        let incremental = ModelingAnalysis::Incremental.kind();
+        assert_eq!(zone(0, None), None);
+        assert_eq!(zone(2, None), None);
+        assert!(zone(0, incremental).is_some());
+        assert_eq!(zone(2, incremental), None);
+    }
+
+    /// 塑性化域長 Lp の表示値は要素生成の既定と一致する
+    /// （`plastic_zone` 指定時はその値、未指定なら断面せいの 0.5 倍）。
+    #[test]
+    fn 塑性化域長は要素生成の既定と一致する() {
+        let mut model = crate::sample::portal_frame();
+        use sepika_core::model::ZoneSource;
+        let zone = &mut model.elements[2].rigid_zone;
+        zone.source_i = ZoneSource::Manual;
+        zone.source_j = ZoneSource::Manual;
+        zone.length_i = 300.0;
+        zone.length_j = 300.0;
+        for (input, expected) in [(None, 200.0), (Some(600.0), 600.0), (Some(3000.0), 2430.0)] {
+            model.elements[2].plastic_zone = input;
+            let report = prepare_frame_report(&model);
+            let data = report
+                .decision(model.elements[2].id, ModelingAnalysis::Incremental.kind())
+                .unwrap()
+                .as_ref()
+                .unwrap();
+            let actual = data.plastic_zone_mm.unwrap();
+            assert!(
+                (actual - expected).abs() < 1e-6,
+                "{input:?}: {actual} != {expected}"
+            );
+        }
+    }
+
+    /// 可とう区間・可撓長の算定は要素側（`rigid_arm::resolve_lengths`）と一致する。
+    /// 剛域長の合計が部材長以上の入力は剛域なしとして扱う。
+    #[test]
+    fn 可とう区間は要素側の剛域解決と一致する() {
+        let mut e = elem(ElementKind::Beam, ForceRegime::Fiber);
+        e.rigid_zone = RigidZone {
+            length_i: 400.0,
+            length_j: 200.0,
+            face_i: Some(400.0),
+            face_j: Some(200.0),
+            ..Default::default()
+        };
+        let (s_i, s_j, l_flex) = flexible_span(&e, 3000.0);
+        assert!((s_i - 400.0 / 3000.0).abs() < 1e-6);
+        assert!((s_j - (1.0 - 200.0 / 3000.0)).abs() < 1e-6);
+        assert!((l_flex - 2400.0).abs() < 1e-9);
+
+        e.rigid_zone = RigidZone {
+            length_i: 2000.0,
+            length_j: 1500.0,
+            ..Default::default()
+        };
+        let (s_i, s_j, l_flex) = flexible_span(&e, 3000.0);
+        assert_eq!((s_i, s_j), (0.0, 1.0));
+        assert!((l_flex - 3000.0).abs() < 1e-9);
+    }
+    #[test]
+    fn 側柱の解放と材料履歴は解析種別に一致する() {
+        let kind = ElementKind::Beam;
+        let mut model = crate::app::rc_wall_side_column_tests::fixture::input_model();
+        model.elements[0].kind = kind;
+        let column = &model.elements[0];
+        assert_eq!(
+            classify(column, &model, ModelingAnalysis::Static),
+            ModelClass::SideColumnPin
+        );
+        let nonlinear = classify(column, &model, ModelingAnalysis::Incremental);
+        assert_eq!(nonlinear, ModelClass::Fiber);
+        assert_eq!(
+            classify(column, &model, ModelingAnalysis::TimeHistory),
+            ModelClass::Unconfirmed
+        );
+        let report = prepare_frame_report(&model);
+        let issue = report
+            .decision(column.id, ModelingAnalysis::TimeHistory.kind())
+            .unwrap()
+            .as_ref()
+            .err()
+            .unwrap()
+            .reason();
+        assert!(issue.contains("部材 ID 0") && issue.contains("非線形時刻歴解析"));
+        for condition in [
+            EndCondition::Pinned,
+            EndCondition::SemiRigid { k_theta: 1e8 },
+        ] {
+            let mut altered = model.clone();
+            altered.elements[0].end_cond[0] = condition;
+            assert_eq!(
+                classify(
+                    &altered.elements[0],
+                    &altered,
+                    ModelingAnalysis::Incremental
+                ),
+                nonlinear
+            );
+        }
+    }
+}

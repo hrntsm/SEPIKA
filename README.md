@@ -3,7 +3,7 @@
 Integrated Structural Analysis
 
 <div align="center">
-<img src="./crates/sepika-app/assets/squid.png" width="25%" alt="SEPIKA ロゴ">
+<img src="./crates/sepika-gui/assets/squid.png" width="25%" alt="SEPIKA ロゴ">
 </div>
 
 ## 概要

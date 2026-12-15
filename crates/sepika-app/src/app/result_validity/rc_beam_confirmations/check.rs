@@ -16,12 +16,12 @@ use sepika_solver::nonlinear::pushover::{
 };
 use sepika_solver::statics::analysis::SeismicDir;
 
-#[cfg(feature = "gui")]
-mod gui;
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixture;
 #[cfg(test)]
 mod tests;
 
-fn face_positions(model: &Model, id: ElemId) -> Result<[f64; 2], String> {
+pub fn face_positions(model: &Model, id: ElemId) -> Result<[f64; 2], String> {
     let elem = model.element(id).ok_or("対象の大梁がありません")?;
     let [i, j] = girder_column_faces(model, elem, &NodeAdjacency::primary_frame(model))
         .ok_or("大梁の実柱面を特定できません")?;
@@ -46,17 +46,21 @@ fn values(inputs: &[String; 2], scale: f64, label: &str) -> Result<[f64; 2], Str
     Ok([number(0)?, number(1)?])
 }
 
-struct Evidence<'a> {
+pub struct Evidence<'a> {
     run: &'a PushoverResult,
     step: u32,
     member: &'a PushoverMemberResponse,
     history: &'a MemberHistory,
     positions_mm: [f64; 2],
-    moments_nmm: [f64; 2],
+    pub moments_nmm: [f64; 2],
 }
 
 impl App {
-    fn beam_run(&self, axis: SeismicDir, sign: PushoverSign) -> Result<&PushoverResult, String> {
+    pub fn beam_run(
+        &self,
+        axis: SeismicDir,
+        sign: PushoverSign,
+    ) -> Result<&PushoverResult, String> {
         let bundle = self
             .core
             .scoped
@@ -79,7 +83,7 @@ impl App {
         Ok(run)
     }
 
-    fn beam_evidence(
+    pub fn beam_evidence(
         &self,
         id: ElemId,
         axis: SeismicDir,
@@ -183,7 +187,7 @@ impl App {
 }
 
 impl Evidence<'_> {
-    fn evaluate(
+    pub fn evaluate(
         &self,
         model: &Model,
         beam: &RcBeamConfirmation,
@@ -355,7 +359,7 @@ impl RcBeamConfirmation {
         self.apply_direction(axis, sign, input, candidate, confirm)
     }
 
-    fn apply_direction(
+    pub fn apply_direction(
         &mut self,
         axis: SeismicDir,
         sign: PushoverSign,

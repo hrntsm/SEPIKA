@@ -19,7 +19,7 @@ impl App {
         })
     }
 
-    pub(crate) fn current_latest_holding_run(&self) -> Result<&PushoverResult, String> {
+    pub fn current_latest_holding_run(&self) -> Result<&PushoverResult, String> {
         let dir = self.core.scoped.pushover_view_dir;
         let key = ResultInputKey::Pushover(dir);
         self.require_result_input(key.clone())?;
@@ -41,7 +41,7 @@ impl App {
         Ok(run)
     }
 
-    pub(crate) fn current_rc_wall_report_run(&self) -> Option<&PushoverResult> {
+    pub fn current_rc_wall_report_run(&self) -> Option<&PushoverResult> {
         if let Some(input) = self.selected_holding_ds_adoption() {
             self.holding_evaluation_is_current(input)
                 .then_some(&input.run)
@@ -50,7 +50,7 @@ impl App {
         }
     }
 
-    pub(crate) fn earlier_other_collapse_for_run(
+    pub fn earlier_other_collapse_for_run(
         &self,
         run: &PushoverResult,
     ) -> Result<Option<&OtherCollapseConfirmation>, String> {
@@ -129,90 +129,12 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
     use sepika_solver::nonlinear::pushover::{MechanismType, PushoverTermination};
     use sepika_solver::statics::analysis::SeismicDir;
 
-    fn ready() -> App {
-        let mut app = App::default();
-        app.load_model(crate::app::tests::with_explicit_pushover_gravity(
-            crate::sample::portal_frame(),
-        ));
-        app.core.analysis_cfg.threads = 1;
-        app.core.analysis_cfg.push_steps = 3;
-        app.generate_stories_action();
-        app.run_seismic(SeismicDir::X);
-        app.run_seismic(SeismicDir::Y);
-        app.run_pushover();
-        crate::app::tests::select_holding_points(&mut app);
-        app.compute_unconfirmed_holding_capacity()
-            .expect("既存数値候補は評価可能");
-        app
-    }
-
-    #[test]
-    fn public_entry_and_csv_report_all_missing_adoption_conditions_for_both_rank_modes() {
-        let mut app = ready();
-        for auto in [false, true] {
-            app.core.design_rank_auto = auto;
-            app.compute_unconfirmed_holding_capacity()
-                .expect("既存数値候補は評価可能");
-            assert!(app.core.scoped.holding_capacity_source.is_some());
-            let reason = app.compute_holding_capacity().err().expect("採用条件不足");
-            let csv = crate::summary::build_report_csv(&app);
-            #[cfg(feature = "gui")]
-            let gui = {
-                let ctx = egui::Context::default();
-                let output = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(4000.0, 10000.0),
-                        )),
-                        ..Default::default()
-                    },
-                    |ui| crate::design_view::design_table(ui, &mut app),
-                );
-                output
-                    .shapes
-                    .iter()
-                    .filter_map(|s| match &s.shape {
-                        egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            };
-            for condition in [
-                "Ai/Qun外力分布",
-                "全体・部分・局部崩壊形",
-                "非崩壊階の別途Ds応力",
-                "壁せん断破壊時のβu",
-                "Ds/Quの脆性部材除外整合",
-                "局部崩壊時の鉛直支持",
-                "未崩壊の確認済耐力Qu",
-                "連層壁脚拘束のDs/Qu対応",
-                "直交梁押さえ効果",
-                "ピロティ設計方針・単独柱変動軸力",
-                "ピロティの性能確認",
-            ] {
-                let expected = format!("{condition}は採用保留。");
-                assert!(reason.contains(&expected), "{reason}");
-                assert!(csv.contains(&expected), "{csv}");
-                #[cfg(feature = "gui")]
-                assert!(gui.contains(&expected), "{gui}");
-            }
-            for expected in ["Ds判定保留", "柱脚の有無・形式"] {
-                assert!(reason.contains(expected), "{reason}");
-                assert!(csv.contains(expected), "{csv}");
-                #[cfg(feature = "gui")]
-                assert!(gui.contains(expected), "{gui}");
-            }
-            assert!(app.core.scoped.holding_capacity_source.is_none());
-            assert!(app.core.scoped.ds_beta_u_by_story.is_empty());
-            assert!(app.core.scoped.ds_wall_details.is_empty());
-        }
-    }
+    include!("../../../../tests/support/holding_adoption_fixtures.rs");
 
     #[test]
     fn public_entry_keeps_run_mixing_rejection_before_adoption_check() {

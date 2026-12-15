@@ -10,6 +10,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_core::model::{VibrationCase, LumpedVibrationCase}`（`crates/sepika-core/src/model/vibration.rs`）が波形・加振方向・線形／非線形（質点系は次元も）を保持し、ナビゲータの表示は `sepika_app::app::App::nav_vibration_cases`（`crates/sepika-app/src/app/nav_vibration.rs`）が行います。
+**実装参照**：`sepika_core::model::{VibrationCase, LumpedVibrationCase}`（`crates/sepika-core/src/model/vibration.rs`）が波形・加振方向・線形／非線形（質点系は次元も）を保持し、ナビゲータの表示は `sepika_gui::app::App::nav_vibration_cases`（`crates/sepika-gui/src/app/nav_vibration.rs`）が行います。
 
 </div>

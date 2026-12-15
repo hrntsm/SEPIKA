@@ -1,7 +1,7 @@
 use super::HoldingEvaluationInput;
 use sepika_core::ids::ElemId;
 use sepika_job::holding::confirmation::{confirmation, ColumnInputs};
-#[cfg(any(feature = "gui", test))]
+#[cfg(test)]
 use sepika_job::holding::confirmation::{
     BondLayerInput, CheckFinding, ConfirmedCheck, RcColumnHinges,
 };
@@ -56,7 +56,7 @@ impl HoldingEvaluationInput {
         confirmation(self.column_inputs()?, elem, direction)
     }
 
-    pub(in crate::app) fn column_inputs(&self) -> Option<&ColumnInputs> {
+    pub fn column_inputs(&self) -> Option<&ColumnInputs> {
         self.rc_column_confirmations.0.get(&self.column_step())
     }
 
@@ -204,9 +204,6 @@ fn rc_column_section(model: &Model, elem_id: ElemId) -> Option<(&str, &SectionSh
         _ => None,
     }
 }
-
-#[cfg(feature = "gui")]
-mod gui;
 
 #[cfg(test)]
 mod tests {

@@ -42,7 +42,7 @@ impl Decision {
             .map_or(self.applied, |v| v.load(Ordering::SeqCst))
     }
 }
-pub(super) fn same_input(a: &StudyInput, b: &StudyInput) -> bool {
+pub fn same_input(a: &StudyInput, b: &StudyInput) -> bool {
     let mut a_model = a.model.clone();
     let mut b_model = b.model.clone();
     a_model.mass_method = a.settings.analysis_cfg.mass_method;
@@ -136,7 +136,7 @@ impl EditCommand for AdoptionCommand {
     }
 }
 impl App {
-    pub(super) fn main_study_input(&self) -> StudyInput {
+    pub fn main_study_input(&self) -> StudyInput {
         StudyInput::capture(if self.study_is_main() {
             &self.core
         } else {
@@ -404,6 +404,7 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+
     use super::super::{comparison::tests::computed, tests::assign};
     use super::*;
     fn confirmation(app: &App) -> Confirmation {
@@ -415,6 +416,7 @@ mod tests {
             .unwrap();
         app.confirm_study_run(0, 1, run).unwrap()
     }
+
     #[test]
     fn adoption_undo_following_edit_redo_and_saved_evidence_remain_independent_of_proposal() {
         let mut app = computed();
@@ -461,6 +463,7 @@ mod tests {
             bincode::serialize(&decision.confirmation.run).unwrap()
         );
     }
+
     #[test]
     fn changed_main_or_proposal_and_failed_or_old_calculations_do_not_apply() {
         for condition in [
@@ -514,6 +517,7 @@ mod tests {
             assert!(app.studies.items[0].decisions.is_empty());
         }
     }
+
     #[test]
     fn save_reload_preserves_main_baseline_equality_and_adoption_cancellation() {
         let mut app = computed();
@@ -547,50 +551,7 @@ mod tests {
         assert!(!restored.core.scoped.undo.can_undo());
         std::fs::remove_file(path).unwrap();
     }
-    #[test]
-    fn main_equality_includes_dynamic_inputs_and_non_static_settings_but_ignores_display() {
-        use sepika_core::model::{
-            LumpedVibrationCase, LumpedVibrationDim, LumpedVibrationDir, VibrationCase,
-            VibrationThDir,
-        };
-        let mut app = super::super::tests::app();
-        app.create_study("入力照合".into(), vec![ElemId(2)])
-            .unwrap();
-        let baseline = app.core.model.clone();
-        app.core.model.vibration_cases.push(VibrationCase {
-            id: sepika_core::ids::VibrationCaseId(0),
-            name: "動的".into(),
-            wave_name: "波形".into(),
-            input_identity: Some("波形条件".into()),
-            dir: VibrationThDir::X,
-            nonlinear: false,
-        });
-        assert!(app.study_main_changed(0));
-        app.core.model = baseline.clone();
-        app.core
-            .model
-            .lumped_vibration_cases
-            .push(LumpedVibrationCase {
-                id: sepika_core::ids::LumpedVibrationCaseId(0),
-                name: "質点系".into(),
-                wave_name: "波形".into(),
-                input_identity: Some("条件".into()),
-                dir: LumpedVibrationDir::Y,
-                nonlinear: false,
-                dim: LumpedVibrationDim::Planar,
-            });
-        assert!(app.study_main_changed(0));
-        app.core.model = baseline;
-        app.core.ultimate_include_bond = !app.core.ultimate_include_bond;
-        assert!(app.study_main_changed(0));
-        app.core.ultimate_include_bond = !app.core.ultimate_include_bond;
-        assert!(!app.study_main_changed(0));
-        app.ui
-            .scoped
-            .selection
-            .select_members(vec![ElemId(0)], Some(ElemId(0)));
-        assert!(!app.study_main_changed(0));
-    }
+
     #[test]
     fn study_save_retains_main_dynamic_case_inputs_without_restoring_any_result() {
         use sepika_core::model::{
@@ -649,6 +610,7 @@ mod tests {
         assert!(loaded.core.scoped.results.is_none());
         std::fs::remove_file(path).unwrap();
     }
+
     #[test]
     fn all_nondefault_design_settings_roundtrip_and_still_allow_adoption() {
         use sepika_design_jp::secondary::holding_capacity::{FrameType, MemberRank};
@@ -699,6 +661,7 @@ mod tests {
             .unwrap();
         std::fs::remove_file(path).unwrap();
     }
+
     #[test]
     fn selecting_long_and_short_results_changes_display_term_without_blocking_adoption() {
         let mut app = super::super::tests::app();
@@ -757,6 +720,7 @@ mod tests {
         let confirmed = confirmation(&app);
         app.decide_study(0, confirmed, true, String::new()).unwrap();
     }
+
     #[test]
     fn pending_mass_method_save_reload_does_not_change_main_baseline_match() {
         let mut app = super::super::tests::app();
@@ -783,6 +747,7 @@ mod tests {
         assert!(!loaded.study_main_changed(0));
         std::fs::remove_file(path).unwrap();
     }
+
     #[test]
     #[ignore = "親エージェントの実機検証用fixtureを明示生成する"]
     fn export_adoption_gui_fixture() {
@@ -798,6 +763,7 @@ mod tests {
             app.core.scoped.last_error
         );
     }
+
     #[test]
     fn partial_assignment_failure_preserves_input_history_and_application_state() {
         let mut app = super::super::tests::app();
@@ -841,6 +807,7 @@ mod tests {
         assert!(!state.load(Ordering::SeqCst));
         assert!(app.core.scoped.undo.can_redo());
     }
+
     #[test]
     fn unchanged_or_duplicate_adoption_does_not_add_edit_or_decision() {
         let mut app = computed();
@@ -861,6 +828,7 @@ mod tests {
         assert_eq!(revision, app.core.scoped.undo.revision());
         assert_eq!(app.studies.items[0].decisions.len(), 1);
     }
+
     #[test]
     fn missing_unselected_static_or_combination_result_is_rejected_without_any_edit_or_record() {
         for remove_combo in [false, true] {
@@ -902,6 +870,7 @@ mod tests {
             assert!(app.studies.items[0].decisions.is_empty());
         }
     }
+
     #[test]
     fn uncalculated_results_and_newer_unreviewed_runs_require_calculation_or_redisplay() {
         let mut app = computed();
@@ -917,6 +886,7 @@ mod tests {
         assert!(assign(&mut app, 1));
         assert!(app.confirm_study_run(0, 1, &run).is_err());
     }
+
     #[test]
     fn rejection_is_saved_with_immutable_input_and_no_main_edit() {
         let mut app = computed();

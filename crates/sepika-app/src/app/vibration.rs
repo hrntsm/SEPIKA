@@ -13,21 +13,21 @@ pub(crate) fn vibration_th_dir_from_th(dir: ThDir) -> VibrationThDir {
     }
 }
 
-pub(crate) fn lumped_vibration_dir_from_seismic(dir: SeismicDir) -> LumpedVibrationDir {
+pub fn lumped_vibration_dir_from_seismic(dir: SeismicDir) -> LumpedVibrationDir {
     match dir {
         SeismicDir::X => LumpedVibrationDir::X,
         SeismicDir::Y => LumpedVibrationDir::Y,
     }
 }
 
-pub(crate) fn lumped_vibration_dim_from_stick(dim: StickDim) -> LumpedVibrationDim {
+pub fn lumped_vibration_dim_from_stick(dim: StickDim) -> LumpedVibrationDim {
     match dim {
         StickDim::Planar => LumpedVibrationDim::Planar,
         StickDim::Spatial => LumpedVibrationDim::Spatial,
     }
 }
 
-pub(crate) fn vibration_identity(value: &impl serde::Serialize) -> String {
+pub fn vibration_identity(value: &impl serde::Serialize) -> String {
     use sha2::{Digest, Sha256};
     format!(
         "{:x}",
@@ -95,7 +95,7 @@ impl App {
     }
 
     /// 選択したケースの結果を表示する。該当する結果がなければ現在の表示を維持する。
-    pub(crate) fn set_spatial_time_history_view(&mut self, case_id: VibrationCaseId) -> bool {
+    pub fn set_spatial_time_history_view(&mut self, case_id: VibrationCaseId) -> bool {
         let Some(bundle) = &mut self.core.scoped.results else {
             return false;
         };
@@ -187,7 +187,7 @@ impl App {
     }
 
     /// 質点系結果の表示窓口を切り替える。
-    pub(crate) fn set_lumped_mass_view(
+    pub fn set_lumped_mass_view(
         &mut self,
         case_id: Option<LumpedVibrationCaseId>,
         result: &sepika_solver::dynamic::lumped_mass::LumpedMassResult,
@@ -196,48 +196,6 @@ impl App {
         self.core.scoped.stick_response = result.response.clone();
         if let Some(bundle) = &mut self.core.scoped.results {
             bundle.lumped = Some(result.clone());
-        }
-    }
-
-    /// 立体振動ケースを選択（ナビ「振動荷重ケース」用）。
-    #[cfg(feature = "gui")]
-    pub(crate) fn focus_spatial_vibration_case(&mut self, id: VibrationCaseId) {
-        self.ui.scoped.nav.focus_vibration_case = Some(id);
-        self.ui.scoped.nav.focus_lumped_vibration_case = None;
-        self.ui.scoped.nav.focus_load_case = None;
-        if self.set_spatial_time_history_view(id) {
-            self.open_result_workspace(ResultsView::TimeHistory);
-            self.bind_spatial_case_to_active_view(id);
-            #[cfg(feature = "gui")]
-            {
-                self.ui.view.results_view = ResultsView::TimeHistory;
-                self.active_viewport_mut().view_mode = crate::viewer::ViewMode::TimeHistory;
-            }
-        }
-    }
-
-    /// 質点系振動ケースを選択（ナビ「振動荷重ケース」用）。
-    #[cfg(feature = "gui")]
-    pub(crate) fn focus_lumped_vibration_case(&mut self, id: LumpedVibrationCaseId) {
-        self.ui.scoped.nav.focus_lumped_vibration_case = Some(id);
-        self.ui.scoped.nav.focus_vibration_case = None;
-        self.ui.scoped.nav.focus_load_case = None;
-        if let Some(res) = self
-            .core
-            .scoped
-            .results
-            .as_ref()
-            .and_then(|b| b.lumped_result_for(id))
-            .cloned()
-        {
-            self.open_result_workspace(ResultsView::LumpedMass);
-            self.set_lumped_mass_view(Some(id), &res);
-            self.bind_lumped_case_to_active_view(id);
-            self.active_viewport_mut().view_mode = crate::viewer::ViewMode::LumpedTimeHistory;
-            #[cfg(feature = "gui")]
-            {
-                self.ui.view.results_view = ResultsView::LumpedMass;
-            }
         }
     }
 }
@@ -296,7 +254,7 @@ impl ResultsBundle {
     }
 
     /// 表示窓口またはケース別スロットに時刻歴の詳細記録があるか。
-    pub(crate) fn has_th_recording(&self) -> bool {
+    pub fn has_th_recording(&self) -> bool {
         self.time_history
             .as_ref()
             .is_some_and(|th| th.recording.is_some())

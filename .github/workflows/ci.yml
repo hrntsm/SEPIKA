@@ -43,13 +43,13 @@ jobs:
       - name: テストビルド
         if: steps.rust-cache.outputs.cache-hit != 'true'
         run: cargo test --workspace --locked --no-run
-      # GUI / Parquet は非デフォルト feature のため --workspace では検証されない。
-      - name: featureテストビルド（GUI/Parquet）
+      # Parquet は非デフォルト feature のため --workspace では検証されない。
+      - name: featureテストビルド（GUI・Parquet）
         if: steps.rust-cache.outputs.cache-hit != 'true'
-        run: cargo test -p sepika-app -p sepika-io --features sepika-app/gui,sepika-io/parquet --locked --no-run
+        run: cargo test -p sepika-gui -p sepika-app -p sepika-io --features sepika-io/parquet --locked --no-run
       - name: ビルド確認（GUI 単体・Parquet なし）
         if: steps.rust-cache.outputs.cache-hit != 'true'
-        run: cargo check -p sepika-app --features sepika-app/gui --locked
+        run: cargo check -p sepika-gui --locked
       - name: ディスク使用量（ビルド後）
         if: always()
         run: |
@@ -68,10 +68,10 @@ jobs:
         include:
           - name: workspace
             command: cargo test --workspace --locked
-          - name: GUI/Parquet feature
-            command: cargo test -p sepika-app -p sepika-io --features sepika-app/gui,sepika-io/parquet --locked
+          - name: GUI・Parquet
+            command: cargo test -p sepika-gui -p sepika-app -p sepika-io --features sepika-io/parquet --locked
           - name: GUI 単体 check
-            command: cargo check -p sepika-app --features sepika-app/gui --locked
+            command: cargo check -p sepika-gui --locked
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -119,15 +119,15 @@ jobs:
       - name: GUI なしのアプリケーション依存関係を確認
         run: |
           dependencies=$(cargo tree -p sepika-app --no-default-features --edges normal --prefix none --locked --color never)
-          if grep -E '^(egui|egui_extras|egui_plot|eframe|rfd) ' <<< "$dependencies"; then
-            echo "GUI 無効時の依存関係に画面用ライブラリが含まれています"
+          if grep -E '^(sepika-gui|egui|egui_extras|egui_plot|eframe|rfd) ' <<< "$dependencies"; then
+            echo "sepika-app の依存関係に画面用ライブラリが含まれています"
             exit 1
           fi
       - name: Clippy実行
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      # GUI / Parquet は非デフォルト feature のため --workspace の Clippy では検証されない。
-      - name: Clippy実行（GUI/Parquet feature）
-        run: cargo clippy -p sepika-app -p sepika-io --all-targets --features sepika-app/gui,sepika-io/parquet --locked -- -D warnings
+      # Parquet は非デフォルト feature のため --workspace の Clippy では検証されない。
+      - name: Clippy実行（GUI・Parquet）
+        run: cargo clippy -p sepika-gui -p sepika-app -p sepika-io --all-targets --features sepika-io/parquet --locked -- -D warnings
       - name: ディスク使用量（ビルド後）
         if: always()
         run: |

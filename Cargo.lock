@@ -4528,12 +4528,7 @@ name = "sepika-app"
 version = "0.0.1"
 dependencies = [
  "bincode",
- "eframe",
- "egui",
- "egui_extras",
- "egui_plot",
  "insta",
- "rfd",
  "rmp-serde",
  "sepika-core",
  "sepika-design-jp",
@@ -4542,7 +4537,6 @@ dependencies = [
  "sepika-io",
  "sepika-job",
  "sepika-load",
- "sepika-section",
  "sepika-solver",
  "serde",
  "serde_json",
@@ -4607,6 +4601,35 @@ dependencies = [
  "serde",
  "smallvec",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "sepika-gui"
+version = "0.0.1"
+dependencies = [
+ "bincode",
+ "eframe",
+ "egui",
+ "egui_extras",
+ "egui_plot",
+ "rfd",
+ "rmp-serde",
+ "sepika-app",
+ "sepika-core",
+ "sepika-design-jp",
+ "sepika-edit",
+ "sepika-element",
+ "sepika-io",
+ "sepika-job",
+ "sepika-load",
+ "sepika-section",
+ "sepika-solver",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "smallvec",
+ "uuid",
+ "zip",
 ]
 
 [[package]]

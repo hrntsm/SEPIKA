@@ -51,6 +51,6 @@ k^{s}\_{p} & (p=q), \\\\
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_element::springs::spring` および `sepika_solver::common::assemble` が算定します。支点ばねの入力・表示は `support_spring_section`（`crates/sepika-app/src/tables/nodes.rs`）が扱います。
+**実装参照**：`sepika_element::springs::spring` および `sepika_solver::common::assemble` が算定します。支点ばねの入力・表示は `support_spring_section`（`crates/sepika-gui/src/tables/nodes.rs`）が扱います。
 
 </div>

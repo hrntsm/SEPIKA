@@ -25,3 +25,7 @@ pub struct DirectionInput {
 }
 
 mod check;
+pub use check::{face_positions, Evidence};
+
+#[cfg(any(test, feature = "test-support"))]
+pub use check::fixture;

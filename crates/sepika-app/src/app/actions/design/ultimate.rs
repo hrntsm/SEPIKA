@@ -65,7 +65,7 @@ impl App {
     }
 
     /// 保存長期組合せまたは指定方向の確定総応答から需要を採用する。不足時は拒否する。
-    pub(crate) fn ultimate_demand_by_elem(
+    pub fn ultimate_demand_by_elem(
         &self,
     ) -> Result<Vec<(ElemId, sepika_design_jp::ultimate::MemberDemand)>, String> {
         if self.core.ultimate_use_pushover {

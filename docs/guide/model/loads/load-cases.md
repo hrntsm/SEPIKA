@@ -19,6 +19,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：左パネルの荷重ツリーは `sepika_app::app::nav_loads`（`crates/sepika-app/src/app/nav_loads.rs`）が描画し、`LoadGroup` が節点荷重・部材荷重の種別グループを表します。荷重ケースの名称編集は `sepika_app::tables::loads::loads_table`（`crates/sepika-app/src/tables/loads.rs`）が行います。
+**実装参照**：左パネルの荷重ツリーは `sepika_gui::app::nav_loads`（`crates/sepika-gui/src/app/nav_loads.rs`）が描画し、`LoadGroup` が節点荷重・部材荷重の種別グループを表します。荷重ケースの名称編集は `sepika_gui::tables::loads::loads_table`（`crates/sepika-gui/src/tables/loads.rs`）が行います。
 
 </div>

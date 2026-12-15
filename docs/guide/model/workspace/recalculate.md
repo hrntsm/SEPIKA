@@ -11,6 +11,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-app/src/app/workspace.rs`、`crates/sepika-app/src/app/references.rs`。
+**実装参照**：`crates/sepika-gui/src/app/workspace.rs`、`crates/sepika-app/src/app/references.rs`。
 
 </div>

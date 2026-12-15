@@ -101,7 +101,7 @@ impl App {
 
     /// 解析前に既存階の重量・自動荷重・準備表示を現在入力へ同期する。
     /// 階を必要とする項目は FL・ΔSL の明示入力を要求する。
-    pub(crate) fn ensure_preparation(&mut self) {
+    pub fn ensure_preparation(&mut self) {
         self.refresh_preparation(None);
     }
 
@@ -250,6 +250,7 @@ pub fn ai_mode_label(m: AiMode) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
     use sepika_core::model::PropertyBasis;
     use sepika_core::section_shape::SectionShape;
@@ -454,43 +455,6 @@ mod tests {
             reopened.prepared_frame_analysis().err(),
             Some(reason.as_str())
         );
-    }
-
-    #[test]
-    fn failed_common_preparation_reports_its_reason_instead_of_a_method() {
-        let mut app = App::default();
-        assert!(app.load_model(crate::sample::portal_frame()));
-        app.run_preparation();
-        assert!(app.prepared_frame_analysis().is_ok());
-        app.core.model.elements[0].nodes[1] = app.core.model.elements[0].nodes[0];
-        app.core.scoped.staleness.mark_edited();
-        app.run_preparation();
-        assert_eq!(
-            app.prepared_frame_analysis().err(),
-            app.core.scoped.last_error.as_deref()
-        );
-        let reason = app.prepared_frame_analysis().err().unwrap().to_owned();
-        #[cfg(feature = "gui")]
-        for analysis in [
-            crate::viewer::ModelingAnalysis::Static,
-            crate::viewer::ModelingAnalysis::Incremental,
-            crate::viewer::ModelingAnalysis::TimeHistory,
-        ] {
-            app.ui.scoped.modeling_analysis = analysis;
-            assert_eq!(app.prepared_frame_analysis().err(), Some(reason.as_str()));
-            assert!(app.core.scoped.preparation.is_none());
-            assert!(app.core.scoped.results.is_none());
-        }
-        app.core.scoped.staleness.mark_edited();
-        let retry = Some("現在の入力で準備計算を実行してください。");
-        assert_eq!(app.prepared_frame_analysis().err(), retry);
-        app.run_preparation();
-        assert_eq!(app.prepared_frame_analysis().err(), Some(reason.as_str()));
-        assert!(app.commit_analysis_settings(AnalysisSettings {
-            mass_method: sepika_core::model::MassMethod::LumpedOnly,
-            ..app.core.analysis_cfg
-        }));
-        assert_eq!(app.prepared_frame_analysis().err(), retry);
     }
 
     #[test]

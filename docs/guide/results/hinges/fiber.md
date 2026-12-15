@@ -45,6 +45,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_app::viewer::hinge`（`crates/sepika-app/src/viewer/hinge.rs`）、`sepika_element::factory::build_hinge_view`（`crates/sepika-element/src/factory/hinge_view.rs`）。
+**実装参照**：`sepika_gui::viewer::hinge`（`crates/sepika-gui/src/viewer/hinge.rs`）、`sepika_element::factory::build_hinge_view`（`crates/sepika-element/src/factory/hinge_view.rs`）。
 
 </div>

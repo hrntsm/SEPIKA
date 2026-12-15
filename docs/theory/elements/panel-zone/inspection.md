@@ -6,6 +6,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：準備計算での仕口パネルの一覧は `sepika_app::prep_view::panel_zone_section`（`crates/sepika-app/src/prep_view.rs`）を参照してください（[仕口パネル](../../../guide/preparation/06_仕口パネル.md)）。
+**実装参照**：準備計算での仕口パネルの一覧は `sepika_gui::prep_view::panel_zone_section`（`crates/sepika-gui/src/prep_view.rs`）を参照してください（[仕口パネル](../../../guide/preparation/06_仕口パネル.md)）。
 
 </div>

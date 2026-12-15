@@ -1,0 +1,585 @@
+use super::finite_input::{parse_finite, EmptyInput};
+use crate::app::node_grid::NodeGridAdapter;
+use crate::app::{App, LogLevel};
+use sepika_core::dof::Dof6Mask;
+use sepika_core::ids::NodeId;
+use sepika_edit::{AddNode, SetNodeRestraint, SetNodeSupportSpring};
+
+pub fn nodes_table(ui: &mut egui::Ui, app: &mut App) {
+    ui.group(|ui| {
+        ui.strong("節点を追加");
+        ui.horizontal_wrapped(|ui| {
+            for (label, k) in [("X", 0), ("Y", 1), ("Z", 2)] {
+                ui.label(label);
+                let slot = &mut app.ui.scoped.node_draft[k];
+                let resp = ui.add(
+                    egui::TextEdit::singleline(slot)
+                        .desired_width(70.0)
+                        .clip_text(false),
+                );
+                if let Err(reason) = parse_finite(slot, EmptyInput::Zero) {
+                    resp.clone()
+                        .on_hover_text(format!("節点追加 {label}: {reason}"));
+                    ui.painter().rect_filled(
+                        resp.rect,
+                        0.0,
+                        crate::theme::translucent(crate::theme::ERROR_RED, 60),
+                    );
+                }
+            }
+            let valid = app
+                .ui
+                .scoped
+                .node_draft
+                .iter()
+                .all(|s| parse_finite(s, EmptyInput::Zero).is_ok());
+            if ui.add_enabled(valid, egui::Button::new("+ 追加")).clicked() {
+                let mut coord = [0.0; 3];
+                for (k, slot) in app.ui.scoped.node_draft.iter().enumerate() {
+                    match parse_finite(slot, EmptyInput::Zero) {
+                        Ok(Some(value)) => coord[k] = value,
+                        Err(reason) => {
+                            app.report_error(format!("節点追加 {}: {reason}", ["X", "Y", "Z"][k]));
+                            return;
+                        }
+                        Ok(None) => unreachable!(),
+                    }
+                }
+                const COORD_TOL: f64 = 1e-9;
+                let dup = app.session.core.model.nodes.iter().any(|n| {
+                    (n.coord[0] - coord[0]).abs() < COORD_TOL
+                        && (n.coord[1] - coord[1]).abs() < COORD_TOL
+                        && (n.coord[2] - coord[2]).abs() < COORD_TOL
+                });
+                if dup {
+                    app.ui.scoped.pending_duplicate_node_coord = Some(coord);
+                } else {
+                    if app.apply_model_edit(Box::new(AddNode {
+                        coord,
+                        restraint: Dof6Mask::FREE,
+                    })) {
+                        app.sync_node_edit();
+                    }
+                }
+            }
+        });
+    });
+    ui.separator();
+
+    let edited = {
+        let mut adapter = NodeGridAdapter {
+            model: &mut app.session.core.model,
+            undo: &mut app.session.core.scoped.undo,
+            edited: false,
+        };
+        app.ui.scoped.node_grid.delete_buttons = true;
+        app.ui
+            .scoped
+            .node_grid
+            .show(ui, &mut adapter, &["X", "Y", "Z"]);
+        adapter.edited
+    };
+    if let Some(reason) = app.session.core.scoped.undo.last_error() {
+        let message = format!("モデル・履歴は未更新: {reason}");
+        if app.session.core.scoped.last_error.as_deref() != Some(message.as_str()) {
+            app.report_error(message);
+        }
+    }
+    for (msg, is_err) in app.ui.scoped.node_grid.take_log() {
+        app.session.core.log.push(
+            if is_err {
+                LogLevel::Error
+            } else {
+                LogLevel::Info
+            },
+            msg,
+        );
+    }
+    if edited {
+        app.clear_generated_member_selection();
+        app.session.core.scoped.staleness.mark_edited();
+        app.sync_node_edit();
+    }
+    let row_selection = app.ui.scoped.node_grid.take_row_selection();
+    if app.ui.scoped.node_grid.take_rows_deleted() {
+        clear_deleted_node_selection(app);
+    } else if let Some((anchor, cursor)) = row_selection {
+        select_node_rows(app, anchor, cursor);
+    }
+
+    if app.ui.scoped.pending_duplicate_node_coord.is_some() {
+        let mut do_add = false;
+        let mut do_cancel = false;
+        let mut open = true;
+        let window = egui::Window::new("節点座標の重複")
+            .title_bar(true)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .open(&mut open)
+            .show(ui.ctx(), |ui| {
+                if let Some(coord) = app.ui.scoped.pending_duplicate_node_coord {
+                    ui.label(format!(
+                        "({:.3}, {:.3}, {:.3}) と同じ座標の節点がすでに存在します。",
+                        coord[0], coord[1], coord[2]
+                    ));
+                }
+                ui.label("本当にこの節点を追加しますか？");
+                ui.horizontal(|ui| {
+                    if ui.button("追加する").clicked() {
+                        do_add = true;
+                    }
+                    if ui.button("キャンセル").clicked() {
+                        do_cancel = true;
+                    }
+                });
+            });
+        if let Some(window) = window {
+            crate::theme::window_outline(&window.response);
+        }
+        if !open || do_cancel {
+            app.ui.scoped.pending_duplicate_node_coord = None;
+        }
+        if do_add {
+            if let Some(coord) = app.ui.scoped.pending_duplicate_node_coord {
+                if let Some(k) = coord.iter().position(|v| !v.is_finite()) {
+                    app.report_error(format!("節点追加 {}: 非有限", ["X", "Y", "Z"][k]));
+                } else if app.apply_model_edit(Box::new(AddNode {
+                    coord,
+                    restraint: Dof6Mask::FREE,
+                })) {
+                    app.ui.scoped.pending_duplicate_node_coord = None;
+                    app.sync_node_edit();
+                }
+            }
+        }
+    }
+}
+
+fn row_geometry_selection(
+    model: &sepika_core::model::Model,
+    anchor: usize,
+    cursor: usize,
+) -> (Vec<NodeId>, Option<NodeId>) {
+    let ids = (anchor.min(cursor)..=anchor.max(cursor))
+        .filter_map(|r| model.nodes.get(r).map(|n| n.id))
+        .collect();
+    let active = model.nodes.get(anchor).map(|n| n.id);
+    (ids, active)
+}
+
+fn select_node_rows(app: &mut App, anchor: usize, cursor: usize) {
+    let (ids, active) = row_geometry_selection(&app.session.core.model, anchor, cursor);
+    app.ui.scoped.boundary_node = None;
+    app.select_nodes(ids, active);
+}
+
+fn boundary_edit_node(
+    model: &sepika_core::model::Model,
+    boundary_node: Option<NodeId>,
+    active_node: Option<NodeId>,
+) -> Option<NodeId> {
+    active_node
+        .filter(|id| model.node(*id).is_some())
+        .or_else(|| boundary_node.filter(|id| model.node(*id).is_some()))
+        .or_else(|| model.nodes.first().map(|node| node.id))
+}
+
+fn clear_deleted_node_selection(app: &mut App) {
+    app.clear_geometry_selection();
+    app.ui.scoped.boundary_node = None;
+}
+
+/// 境界条件（拘束）タブ：節点一覧・追加フォームとは別の独立したサブタブ。
+/// 節点を選んでから 自由／ピン／固定 やチェックボックスで拘束成分を設定する。
+pub fn boundary_condition_panel(ui: &mut egui::Ui, app: &mut App) {
+    if app.session.core.model.nodes.is_empty() {
+        ui.label("節点がありません（先に「節点」タブで節点を追加してください）");
+        return;
+    }
+
+    let node_ids: Vec<NodeId> = app.session.core.model.nodes.iter().map(|n| n.id).collect();
+    let mut selected = boundary_edit_node(
+        &app.session.core.model,
+        app.ui.scoped.boundary_node,
+        app.ui.scoped.selection.active_node(),
+    )
+    .unwrap_or(node_ids[0]);
+
+    let node_label = |id: NodeId| -> String {
+        let has_spring = app
+            .session
+            .core
+            .model
+            .node(id)
+            .is_some_and(|n| n.support_spring.is_some());
+        if has_spring {
+            format!("N{} 🌀ばね", id.0)
+        } else {
+            format!("N{}", id.0)
+        }
+    };
+
+    let mut explicit_node = None;
+    ui.horizontal(|ui| {
+        ui.label("対象節点:");
+        egui::ComboBox::from_id_salt("bc_node_select")
+            .selected_text(node_label(selected))
+            .show_ui(ui, |ui| {
+                for id in &node_ids {
+                    if ui
+                        .selectable_label(selected == *id, node_label(*id))
+                        .clicked()
+                    {
+                        explicit_node = Some(*id);
+                    }
+                }
+            });
+    });
+    if let Some(id) = explicit_node {
+        app.ui.scoped.boundary_node = Some(id);
+        app.select_node(id);
+        selected = id;
+    }
+    ui.separator();
+
+    let Some(node) = app.session.core.model.node(selected) else {
+        return;
+    };
+    let r = node.restraint;
+    let mut pending_restraint: Option<Dof6Mask> = None;
+
+    ui.horizontal(|ui| {
+        if ui.small_button("自由").clicked() {
+            pending_restraint = Some(Dof6Mask::FREE);
+        }
+        if ui.small_button("ピン").clicked() {
+            pending_restraint = Some(Dof6Mask::PINNED);
+        }
+        if ui.small_button("固定").clicked() {
+            pending_restraint = Some(Dof6Mask::FIXED);
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        use sepika_core::dof::Dof;
+        for (d, lbl) in [
+            (Dof::Ux, "X"),
+            (Dof::Uy, "Y"),
+            (Dof::Uz, "Z"),
+            (Dof::Rx, "RX"),
+            (Dof::Ry, "RY"),
+            (Dof::Rz, "RZ"),
+        ] {
+            let mut on = r.is_fixed(d);
+            if ui.checkbox(&mut on, lbl).changed() {
+                let mut new_mask = r;
+                new_mask.set(d, on);
+                pending_restraint = Some(new_mask);
+            }
+        }
+    });
+
+    if let Some(mask) = pending_restraint {
+        app.session.core.scoped.undo.run(
+            &mut app.session.core.model,
+            Box::new(SetNodeRestraint {
+                node: selected,
+                restraint: mask,
+            }),
+        );
+        app.session.core.scoped.staleness.mark_edited();
+    }
+
+    ui.separator();
+    support_spring_section(ui, app, selected);
+}
+
+/// 「ばね支持」節：対象節点の支点ばね（全体座標系6成分）を編集する。
+/// 拘束（`restraint`）で固定済みの成分は入力を無効化し「(固定)」と表示する
+/// （`Node::support_spring` の仕様：固定成分のばね値は解析側で無視されるため）。
+fn support_spring_section(ui: &mut egui::Ui, app: &mut App, node_id: NodeId) {
+    egui::CollapsingHeader::new("ばね支持")
+        .default_open(false)
+        .id_salt("bc_spring_section")
+        .show(ui, |ui| {
+            let Some(node) = app.session.core.model.node(node_id) else {
+                return;
+            };
+            let restraint = node.restraint;
+            let mut enabled = node.support_spring.is_some();
+            let mut spring = node.support_spring.unwrap_or([0.0; 6]);
+
+            if ui.checkbox(&mut enabled, "ばね支持を有効化").changed() {
+                let new_spring = if enabled { Some(spring) } else { None };
+                app.session.core.scoped.undo.run(
+                    &mut app.session.core.model,
+                    Box::new(SetNodeSupportSpring {
+                        node: node_id,
+                        spring: new_spring,
+                    }),
+                );
+                app.session.core.scoped.staleness.mark_edited();
+                return;
+            }
+            if !enabled {
+                ui.colored_label(crate::theme::UI_MUTED, "無効（自由 or 固定のみ）");
+                return;
+            }
+
+            use sepika_core::dof::Dof;
+            let mut commit = false;
+            ui.horizontal_wrapped(|ui| {
+                for (i, (d, label)) in [
+                    (Dof::Ux, "Kx[N/mm]"),
+                    (Dof::Uy, "Ky[N/mm]"),
+                    (Dof::Uz, "Kz[N/mm]"),
+                    (Dof::Rx, "KRx[N·mm/rad]"),
+                    (Dof::Ry, "KRy[N·mm/rad]"),
+                    (Dof::Rz, "KRz[N·mm/rad]"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let fixed = restraint.is_fixed(d);
+                    ui.label(label);
+                    let resp = ui.add_enabled(
+                        !fixed,
+                        egui::DragValue::new(&mut spring[i])
+                            .speed(10.0)
+                            .range(0.0..=1.0e12),
+                    );
+                    if fixed {
+                        ui.colored_label(crate::theme::UI_MUTED, "(固定)");
+                    }
+                    if resp.drag_stopped() || resp.lost_focus() {
+                        commit = true;
+                    }
+                }
+            });
+            if commit {
+                app.session.core.scoped.undo.run(
+                    &mut app.session.core.model,
+                    Box::new(SetNodeSupportSpring {
+                        node: node_id,
+                        spring: Some(spring),
+                    }),
+                );
+                app.session.core.scoped.staleness.mark_edited();
+            }
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sepika_core::dof::Dof6Mask;
+    use sepika_core::model::Model;
+    use sepika_edit::UndoStack;
+
+    #[test]
+    fn grid_cell_and_boundary_default_render_do_not_override_geometry_selection() {
+        let mut app = App::default();
+        app.load_model(crate::sample::portal_frame());
+        let ctx = egui::Context::default();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            boundary_condition_panel(ui, &mut app);
+        });
+        assert_eq!(app.ui.scoped.selection, crate::app::GeometrySelection::None);
+        assert_eq!(app.ui.scoped.boundary_node, None);
+
+        let selected = app.session.core.model.elements[0].id;
+        app.select_member(selected);
+        app.ui.scoped.node_grid.grid =
+            crate::grid::GridState::new(app.session.core.model.nodes.len() + 1, 3);
+        app.ui
+            .scoped
+            .node_grid
+            .grid
+            .click(crate::grid::CellRef { row: 1, col: 0 }, false);
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            nodes_table(ui, &mut app);
+        });
+        assert_eq!(app.ui.scoped.selection.members(), &[selected]);
+        assert_eq!(app.ui.scoped.selection.active_member(), Some(selected));
+        assert_eq!(app.ui.scoped.node_grid.take_row_selection(), None);
+        for key in [egui::Key::A, egui::Key::F2] {
+            let _ = ctx.run_ui(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers {
+                            command: true,
+                            ctrl: true,
+                            ..Default::default()
+                        },
+                    }],
+                    ..Default::default()
+                },
+                |ui| nodes_table(ui, &mut app),
+            );
+            assert_eq!(app.ui.scoped.selection.members(), &[selected]);
+            assert_eq!(app.ui.scoped.selection.active_member(), Some(selected));
+            assert_eq!(app.ui.scoped.node_grid.take_row_selection(), None);
+        }
+        assert!(app.ui.scoped.node_grid.grid.editing.is_some());
+    }
+
+    #[test]
+    fn row_header_range_uses_real_node_ids_and_anchor() {
+        let mut model = Model::default();
+        for id in 0..3 {
+            model.nodes.push(sepika_core::model::Node {
+                id: NodeId(id),
+                coord: [0.0; 3],
+                restraint: Dof6Mask::FREE,
+                mass: None,
+                story: None,
+                support_spring: None,
+            });
+        }
+        assert_eq!(
+            row_geometry_selection(&model, 2, 0),
+            (vec![NodeId(0), NodeId(1), NodeId(2)], Some(NodeId(2)))
+        );
+        assert_eq!(
+            row_geometry_selection(&model, 2, 5),
+            (vec![NodeId(2)], Some(NodeId(2)))
+        );
+        assert_eq!(row_geometry_selection(&model, 3, 4), (vec![], None));
+        model.nodes[1].id = NodeId(7);
+        assert_eq!(
+            row_geometry_selection(&model, 0, 3),
+            (vec![NodeId(0), NodeId(7), NodeId(2)], Some(NodeId(0)))
+        );
+        assert_eq!(
+            row_geometry_selection(&model, 3, 0),
+            (vec![NodeId(0), NodeId(7), NodeId(2)], None)
+        );
+        for (anchor, cursor) in [(0, 3), (3, 0), (3, 3)] {
+            let mut app = App::default();
+            app.session.core.model = model.clone();
+            select_node_rows(&mut app, anchor, cursor);
+            assert!(app.ui.scoped.selection.active_node().is_none_or(|id| app
+                .ui
+                .scoped
+                .selection
+                .nodes()
+                .contains(&id)));
+        }
+        assert_eq!(
+            row_geometry_selection(&Model::default(), 0, 0),
+            (vec![], None)
+        );
+    }
+
+    #[test]
+    fn boundary_edit_tracks_external_node_without_selecting_default_or_cell() {
+        let mut model = Model::default();
+        for id in 0..2 {
+            model.nodes.push(sepika_core::model::Node {
+                id: NodeId(id),
+                coord: [0.0; 3],
+                restraint: Dof6Mask::FREE,
+                mass: None,
+                story: None,
+                support_spring: None,
+            });
+        }
+        assert_eq!(
+            boundary_edit_node(&model, Some(NodeId(9)), Some(NodeId(1))),
+            Some(NodeId(1))
+        );
+        let mut app = App::default();
+        app.session.core.model = model.clone();
+        assert_eq!(boundary_edit_node(&model, None, None), Some(NodeId(0)));
+        assert!(app.ui.scoped.selection.nodes().is_empty());
+        app.ui.scoped.boundary_node = Some(NodeId(0));
+        app.select_node(NodeId(1));
+        assert_eq!(
+            boundary_edit_node(
+                &app.session.core.model,
+                app.ui.scoped.boundary_node,
+                app.ui.scoped.selection.active_node(),
+            ),
+            Some(NodeId(1))
+        );
+        assert_eq!(app.ui.scoped.selection.active_node(), Some(NodeId(1)));
+        app.clear_geometry_selection();
+        assert_eq!(
+            boundary_edit_node(&model, Some(NodeId(0)), None),
+            Some(NodeId(0))
+        );
+        model.nodes.remove(1);
+        assert_eq!(
+            boundary_edit_node(&model, Some(NodeId(1)), Some(NodeId(0))),
+            Some(NodeId(0))
+        );
+    }
+
+    #[test]
+    fn row_header_selection_replaces_boundary_edit_target() {
+        let mut app = App::default();
+        for id in 0..2 {
+            app.session.core.model.nodes.push(sepika_core::model::Node {
+                id: NodeId(id),
+                coord: [0.0; 3],
+                restraint: Dof6Mask::FREE,
+                mass: None,
+                story: None,
+                support_spring: None,
+            });
+        }
+        app.ui.scoped.boundary_node = Some(NodeId(0));
+        app.select_node(NodeId(0));
+        select_node_rows(&mut app, 1, 1);
+        assert_eq!(app.ui.scoped.boundary_node, None);
+        assert_eq!(
+            boundary_edit_node(
+                &app.session.core.model,
+                app.ui.scoped.boundary_node,
+                app.ui.scoped.selection.active_node(),
+            ),
+            Some(NodeId(1))
+        );
+    }
+
+    #[test]
+    fn node_deletion_invalidates_local_boundary_target() {
+        let mut app = App::default();
+        app.ui.scoped.boundary_node = Some(NodeId(1));
+        app.select_node(NodeId(1));
+        clear_deleted_node_selection(&mut app);
+        assert_eq!(app.ui.scoped.boundary_node, None);
+        assert_eq!(app.ui.scoped.selection, crate::app::GeometrySelection::None);
+    }
+
+    /// `SetNodeSupportSpring`: 固定されていない自由度にばね値を設定し、undo で解除できる。
+    #[test]
+    fn test_set_node_support_spring_via_undo() {
+        let mut model = Model::default();
+        model.nodes.push(sepika_core::model::Node {
+            id: NodeId(0),
+            coord: [0.0, 0.0, 0.0],
+            restraint: Dof6Mask::FREE,
+            mass: None,
+            story: None,
+            support_spring: None,
+        });
+        let mut undo = UndoStack::new();
+        let spring = [1.0e5, 1.0e5, 2.0e5, 1.0e9, 1.0e9, 1.0e9];
+        undo.run(
+            &mut model,
+            Box::new(SetNodeSupportSpring {
+                node: NodeId(0),
+                spring: Some(spring),
+            }),
+        );
+        assert_eq!(model.nodes[0].support_spring, Some(spring));
+
+        undo.undo(&mut model);
+        assert_eq!(model.nodes[0].support_spring, None);
+    }
+}

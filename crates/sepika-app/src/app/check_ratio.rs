@@ -79,7 +79,7 @@ where
 }
 
 /// 部材ごとの（フィルタ適用後の）最大検定比・OK フラグを集計する。
-pub(crate) fn max_ratio_by_elem<I: IntoIterator<Item = (ElemId, Option<(f64, bool)>)>>(
+pub fn max_ratio_by_elem<I: IntoIterator<Item = (ElemId, Option<(f64, bool)>)>>(
     items: I,
 ) -> HashMap<ElemId, (f64, bool)> {
     max_ratio_by_key(items)
@@ -162,14 +162,14 @@ pub fn member_ratios_for_filter(
 }
 
 /// 節点ごとの（フィルタ適用後の）最大検定比・OK フラグを集計する。
-pub(crate) fn max_ratio_by_node<I: IntoIterator<Item = (NodeId, Option<(f64, bool)>)>>(
+pub fn max_ratio_by_node<I: IntoIterator<Item = (NodeId, Option<(f64, bool)>)>>(
     items: I,
 ) -> HashMap<NodeId, (f64, bool)> {
     max_ratio_by_key(items)
 }
 
 /// 面別に検定不能を含む節点。適合色の最大値へ集約しない。
-pub(crate) fn incomplete_joint_nodes<'a>(
+pub fn incomplete_joint_nodes<'a>(
     items: impl IntoIterator<Item = (NodeId, &'a CheckOutcome)>,
 ) -> std::collections::HashSet<NodeId> {
     items

@@ -6,100 +6,11 @@ use sepika_core::section_shape::SectionShape;
 use sepika_design_jp::{CheckComponent, CheckKind, CheckResult};
 use sepika_design_jp::{CheckOutcome, MemberDesignCheckOptions, MemberDesignCheckReport};
 use sepika_job::steel_route_two::{
-    apply_steel_route_two, member_scope, SteelRouteTwoDemand, ORDINARY_NOTE, SCOPE,
+    apply_steel_route_two, member_scope, SteelRouteTwoDemand, SCOPE,
 };
 use std::collections::HashMap;
 
-fn portal_with_brace(tension_only: bool) -> Model {
-    let mut model = crate::sample::portal_frame();
-    let mut section = SectionShape::SteelFlatBar {
-        width: 75.0,
-        thick: 10.0,
-    }
-    .to_section(SectionId(2), "筋かい".into());
-    section.frame_use = Some(FrameSectionUse::Brace);
-    section.material = Some(MaterialId(0));
-    model.sections.push(section);
-    let mut brace = model.elements[2].clone();
-    brace.id = ElemId(3);
-    brace.section = Some(SectionId(2));
-    brace.kind = ElementKind::Brace { tension_only };
-    brace.nodes = [NodeId(0), NodeId(3)].into_iter().collect();
-    brace.end_cond = [EndCondition::Pinned; 2];
-    model.elements.push(brace);
-    model.load_cases.push(LoadCase {
-        origin: Default::default(),
-        id: LoadCaseId(2),
-        name: "P".into(),
-        kind: LoadCaseKind::Live,
-        member: Vec::new(),
-        nodal: Vec::new(),
-    });
-    model.stress_cfg.tension_only_iteration = tension_only;
-    model
-}
-
-#[test]
-fn steel_route_two_scope_is_visible_in_seismic_design_and_csv() {
-    let mut model = portal_with_brace(false);
-    model.combinations.push(LoadCombination {
-        name: "G+P+地震X".into(),
-        terms: vec![
-            (LoadCaseId(0), 1.0),
-            (LoadCaseId(2), 1.0),
-            (LoadCaseId(1), 1.0),
-        ],
-    });
-    let mut app = App::default();
-    assert!(app.load_model(model));
-    app.run_combination(0);
-    let results = app.current_design_results().unwrap();
-    let brace = results
-        .member_checks
-        .iter()
-        .find(|check| check.elem == ElemId(3))
-        .unwrap();
-    assert!(brace.positions.iter().any(|row| {
-        matches!(&row.outcome, CheckOutcome::Checked(result) if result.ratio() > 0.0)
-            && member_scope(&row.outcome) == Some(ORDINARY_NOTE)
-    }));
-    assert!(crate::summary::build_report_csv(&app).contains(ORDINARY_NOTE));
-    #[cfg(feature = "gui")]
-    assert_visible_route_two_scope(&mut app, true);
-
-    app.run_linear_static(LoadCaseId(0));
-    assert!(app.current_design_results().is_some());
-    assert!(!crate::summary::build_report_csv(&app).contains(ORDINARY_NOTE));
-    #[cfg(feature = "gui")]
-    assert_visible_route_two_scope(&mut app, false);
-}
-
-#[cfg(feature = "gui")]
-fn assert_visible_route_two_scope(app: &mut App, expected: bool) {
-    app.select_member(ElemId(3));
-    let input = egui::RawInput {
-        screen_rect: Some(egui::Rect::from_min_size(
-            egui::Pos2::ZERO,
-            egui::vec2(1600.0, 1600.0),
-        )),
-        ..Default::default()
-    };
-    let design = egui::Context::default().run_ui(input.clone(), |ui| {
-        crate::design_view::design_table(ui, app)
-    });
-    let inspector = egui::Context::default().run_ui(input, |ui| app.inspector_panel(ui));
-    for output in [design, inspector] {
-        assert_eq!(
-            output.shapes.iter().any(|shape| {
-                crate::app::shear_area_acceptance_tests::design_table_contains(
-                    &shape.shape,
-                    ORDINARY_NOTE,
-                )
-            }),
-            expected
-        );
-    }
-}
+include!("../../../../tests/support/steel_route_two_fixtures.rs");
 
 #[test]
 fn opting_in_saves_the_direct_signed_combination_with_its_own_input() {

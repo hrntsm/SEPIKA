@@ -8,6 +8,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-app/src/tables/axes.rs`、`crates/sepika-core/src/axis_gen.rs`。
+**実装参照**：`crates/sepika-gui/src/tables/axes.rs`、`crates/sepika-core/src/axis_gen.rs`。
 
 </div>

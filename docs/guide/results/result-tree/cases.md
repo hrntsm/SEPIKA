@@ -50,6 +50,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_app::app::nav_results`（`crates/sepika-app/src/app/nav_results.rs`）、`sepika_app::app::nav_vibration`（`crates/sepika-app/src/app/nav_vibration.rs`）。
+**実装参照**：`sepika_gui::app::nav_results`（`crates/sepika-gui/src/app/nav_results.rs`）、`sepika_gui::app::nav_vibration`（`crates/sepika-gui/src/app/nav_vibration.rs`）。
 
 </div>

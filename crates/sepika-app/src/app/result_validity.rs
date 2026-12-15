@@ -11,6 +11,7 @@ mod rc_column_confirmations;
 mod rc_joint_ds;
 use rc_column_confirmations::RcColumnConfirmations;
 pub(crate) use rc_column_confirmations::RcColumnLocalDirection;
+pub use rc_joint_ds::point_label;
 #[cfg(test)]
 pub(crate) use sepika_job::holding::confirmation::RcColumnHinges;
 
@@ -116,32 +117,32 @@ pub struct HoldingEvaluationInput {
     #[serde(default)]
     rc_column_confirmations: RcColumnConfirmations,
     #[serde(default)]
-    pub(crate) other_collapse: Option<OtherCollapseConfirmation>,
+    pub other_collapse: Option<OtherCollapseConfirmation>,
     #[serde(default = "rc_joint_ds::default_alpha")]
-    pub(in crate::app) rc_joint_alpha: f64,
+    pub rc_joint_alpha: f64,
 }
 
 mod other_collapse;
-pub(crate) use other_collapse::OtherCollapseConfirmation;
+pub use other_collapse::OtherCollapseConfirmation;
 #[cfg(test)]
 pub(in crate::app) use other_collapse::OtherCollapseScope;
 
 pub use sepika_job::holding::points::HoldingCapacitySource;
-pub(crate) use sepika_job::holding::points::{
+pub use sepika_job::holding::points::{
     holding_analysis_model, holding_point_at_wall_failure, holding_run_sign,
     rc_wall_failure_evaluation_point, rc_wall_shear_limit_reason, validated_shear_step,
 };
 
-pub(crate) const INVALID_CHECK_COMPONENTS: &str =
+pub const INVALID_CHECK_COMPONENTS: &str =
     "未評価: 検定成分が欠落・非有限・負のため、検定比と合否を確定しません。";
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct CheckEvaluation {
+pub struct CheckEvaluation {
     pub complete: bool,
     pub valid_max: Option<f64>,
     pub known_ng: Option<f64>,
 }
-pub(crate) fn evaluate_check(check: &sepika_design_jp::CheckResult) -> CheckEvaluation {
+pub fn evaluate_check(check: &sepika_design_jp::CheckResult) -> CheckEvaluation {
     let valid = |r: f64| r.is_finite() && r >= 0.0;
     let complete = !check.components.is_empty() && check.components.iter().all(|c| valid(c.ratio));
     let valid_max = check
@@ -172,7 +173,7 @@ pub fn check_is_unrated(outcome: &sepika_design_jp::CheckOutcome) -> bool {
     }
 }
 
-pub(crate) fn displayed_wall_checks(
+pub fn displayed_wall_checks(
     checks: &[sepika_design_jp::wall_check::WallCheck],
 ) -> std::borrow::Cow<'_, [sepika_design_jp::wall_check::WallCheck]> {
     let invalid = |outcome: &sepika_design_jp::CheckOutcome| {
@@ -207,7 +208,7 @@ pub(crate) fn displayed_wall_checks(
     std::borrow::Cow::Owned(displayed)
 }
 
-pub(crate) fn displayed_wall_summary(
+pub fn displayed_wall_summary(
     checks: &[sepika_design_jp::wall_check::WallCheck],
 ) -> sepika_design_jp::wall_check::WallCheckSummary {
     let displayed = displayed_wall_checks(checks);
@@ -267,7 +268,7 @@ impl ResultsBundle {
         self.record_input(key, input);
     }
 
-    pub(super) fn record_input(&mut self, key: ResultInputKey, input: Vec<u8>) {
+    pub(in crate::app) fn record_input(&mut self, key: ResultInputKey, input: Vec<u8>) {
         self.reference_runs.retain(|(k, _)| *k != key);
         self.reference_runs
             .push((key.clone(), uuid::Uuid::new_v4().to_string()));
@@ -293,7 +294,6 @@ impl App {
     pub(crate) fn validate_restored_results(&mut self) {
         if self.core.scoped.results.is_none() {
             self.core.scoped.last_static = None;
-            self.ui.scoped.nav.focus_result = None;
             self.core.scoped.staleness.results_stale = true;
             self.core.scoped.staleness.design_stale = true;
             return;
@@ -344,7 +344,6 @@ impl App {
                     bundle.joint_checks = diagnostics;
                 }
                 self.core.scoped.last_static = None;
-                self.ui.scoped.nav.focus_result = None;
                 self.core.scoped.staleness.results_stale =
                     !self.core.scoped.results.as_ref().is_some_and(|bundle| {
                         bundle.time_history.is_some()
@@ -468,7 +467,6 @@ impl App {
             self.core.scoped.stick_response = None;
             self.hydrate_saved_vibration_views(None, None);
             self.core.scoped.last_static = None;
-            self.ui.scoped.nav.focus_result = None;
             self.core.scoped.staleness.results_stale = true;
             self.core.scoped.staleness.last_run = None;
             self.core.scoped.holding_capacity_source = None;
@@ -703,7 +701,7 @@ impl App {
         Ok(())
     }
 
-    pub(crate) fn holding_evaluation_is_current(&self, input: &HoldingEvaluationInput) -> bool {
+    pub fn holding_evaluation_is_current(&self, input: &HoldingEvaluationInput) -> bool {
         self.core.scoped.results.as_ref().is_some_and(|bundle| {
             bundle.analysis_contract_version == Some(ANALYSIS_CONTRACT_VERSION)
         }) && holding_run_sign(&input.run) == input.conditions.push_sign
@@ -718,7 +716,7 @@ impl App {
         self.core.model.calculation_model()
     }
 
-    pub(super) fn result_input(&self, key: &ResultInputKey) -> Vec<u8> {
+    pub fn result_input(&self, key: &ResultInputKey) -> Vec<u8> {
         self.result_input_with_settings(key, self.core.analysis_cfg)
     }
 
@@ -860,7 +858,7 @@ impl App {
     }
 
     /// 検定が実際に採用した応力源。表示選択は生成証明として扱わない。
-    pub(super) fn selected_design_source(&self) -> Option<ResultInputKey> {
+    pub fn selected_design_source(&self) -> Option<ResultInputKey> {
         match self.core.scoped.last_static {
             Some(StaticKey::Case(key)) => Some(ResultInputKey::Static(key)),
             Some(StaticKey::Combo(index)) => self
@@ -948,8 +946,8 @@ impl App {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn certify_design_fixture(&mut self) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn certify_design_fixture(&mut self) {
         self.core
             .scoped
             .results
@@ -1083,7 +1081,7 @@ impl App {
         before != (bundle.time_histories.len(), bundle.lumped_results.len())
     }
 
-    pub(super) fn job_input(&self) -> Vec<u8> {
+    pub(in crate::app) fn job_input(&self) -> Vec<u8> {
         let period = matches!(self.core.analysis_cfg.ai_mode, AiMode::SemiPrecise)
             .then(|| self.design_seismic_period().ok())
             .flatten();
@@ -1168,6 +1166,7 @@ fn is_standard_seismic_case(case: &sepika_core::model::LoadCase) -> bool {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
     use sepika_core::{dof::Dof6Mask, ids::StoryId};
 
@@ -1273,39 +1272,6 @@ mod tests {
             edit(&mut app);
             assert!(app.compute_holding_capacity().is_err(), "編集 {index}");
         }
-    }
-
-    #[test]
-    fn 表示ステップと表示選択と表示専用通り芯の変更は利用を維持する() {
-        let mut app = ready();
-        let initial = app
-            .compute_unconfirmed_holding_capacity()
-            .unwrap()
-            .0
-            .stories[0]
-            .qun;
-        #[cfg(feature = "gui")]
-        {
-            app.ui.view.hinge_step = Some(1);
-            app.ui.view.camera.yaw += 0.1;
-        }
-        app.ui.scoped.nav.focus_result = Some(StaticKey::Case(StaticCaseKey::User(LoadCaseId(0))));
-        app.core.model.axes.push(sepika_core::model::AxisGroup {
-            name: "表示".into(),
-            kind: sepika_core::model::AxisGroupKind::Other,
-            axes: Vec::new(),
-        });
-        app.core.scoped.staleness.mark_non_calc_edited();
-        app.core.analysis_cfg.th_record_every = 17;
-        app.core.analysis_cfg.seismic_dir = SeismicDir::Y;
-        assert_eq!(
-            app.compute_unconfirmed_holding_capacity()
-                .unwrap()
-                .0
-                .stories[0]
-                .qun,
-            initial
-        );
     }
 
     #[test]
@@ -1514,6 +1480,7 @@ mod tests {
         assert_eq!(app.pushover_for(SeismicDir::X).unwrap().qu, old_qu);
         assert!(app.compute_holding_capacity().is_err());
     }
+
     #[test]
     fn 略算_qudは固有値の参考周期があっても独立略算値を採用する() {
         let mut app = ready();
@@ -1547,6 +1514,7 @@ mod tests {
             .qud;
         assert_eq!(baseline, with_modal);
     }
+
     #[test]
     fn 必要耐力用地震力は未検証精算塔屋と指定_ci副剛床を拒否する() {
         let mut app = ready();
@@ -1804,29 +1772,11 @@ mod tests {
 
 #[cfg(test)]
 mod purpose_tests {
+
     use super::*;
     use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
-    fn ready() -> App {
-        let mut app = App::default();
-        app.load_model(crate::app::tests::with_explicit_pushover_gravity(
-            crate::sample::portal_frame(),
-        ));
-        app.core.analysis_cfg.threads = 1;
-        app.core.analysis_cfg.push_steps = 3;
-        app.core.analysis_cfg.push_use_max_disp = true;
-        app.core.analysis_cfg.push_max_disp = 1.0;
-        app.core.analysis_cfg.push_use_drift_angle = false;
-        app.generate_stories_action();
-        app.run_seismic(SeismicDir::X);
-        app.run_seismic(SeismicDir::Y);
-        app.run_pushover();
-        assert!(
-            app.core.scoped.last_error.is_none(),
-            "{:?}",
-            app.core.scoped.last_error
-        );
-        app
-    }
+    include!("../../tests/support/result_validity_fixtures.rs");
+
     #[test]
     fn 許容変形量内の水平加力点で不足を示し終了点への差し替えを拒否する() {
         let mut app = ready();
@@ -1899,118 +1849,6 @@ mod purpose_tests {
     }
 
     #[test]
-    fn 拒否した層力の数値と採用識別を共通入口csvとguiへ保持する() {
-        use sepika_solver::nonlinear::pushover::story_response::{CutForce, ForceGroup};
-        for (wall, brace, frame, external, reason, beta, residual) in [
-            (90.0, 0.0, 60.0, 120.0, "釣合い残差", "0.6", "30"),
-            (
-                160.0,
-                0.0,
-                -10.0,
-                150.0,
-                "範囲外",
-                "1.0666666666666667",
-                "0",
-            ),
-            (0.0, 0.0, 0.0, 0.0, "分母", "未定義", "0"),
-            (
-                90.0,
-                -10.0,
-                70.0,
-                150.0,
-                "負の負担寄与",
-                "0.5333333333333333",
-                "0",
-            ),
-        ] {
-            let mut app = ready();
-            super::super::tests::select_holding_points(&mut app);
-            let po = app
-                .core
-                .scoped
-                .results
-                .as_mut()
-                .unwrap()
-                .pushover_x
-                .as_mut()
-                .unwrap();
-            let point = po.ds_evaluation.as_ref().unwrap().clone();
-            let cut = &mut po
-                .confirmed_history
-                .as_mut()
-                .unwrap()
-                .iter_mut()
-                .find(|r| r.step == point.step)
-                .unwrap()
-                .cuts[0];
-            cut.forces = [
-                (0, ForceGroup::Wall, wall),
-                (1, ForceGroup::Brace, brace),
-                (2, ForceGroup::Frame, frame),
-            ]
-            .into_iter()
-            .map(|(id, group, force_n)| CutForce {
-                elem: sepika_core::ids::ElemId(id),
-                group,
-                force_n,
-            })
-            .collect();
-            cut.external_n = external;
-            cut.reference_n = 100.0;
-            cut.support_n = 2.0;
-            cut.tolerance_n = 1e-6;
-            let expected = [
-                reason.to_string(),
-                "purpose=Ds".into(),
-                format!("run={}", point.run_id),
-                "direction=X".into(),
-                format!("step={}", point.step),
-                format!("Wall={wall} N"),
-                format!("Brace={brace} N"),
-                format!("Frame={frame} N"),
-                format!("上層外力={external} N"),
-                "基準外力=100 N".into(),
-                "上側支持抵抗=2 N".into(),
-                format!("残差={residual} N"),
-                "許容差=0.000001 N".into(),
-                format!("βu={beta} [-]"),
-                format!("Qu={} N", wall + brace + frame),
-            ];
-            let error = app.compute_holding_capacity().err().unwrap();
-            let csv = crate::summary::build_report_csv(&app);
-            for fragment in &expected {
-                assert!(error.contains(fragment), "{fragment}: {error}");
-                assert!(csv.contains(fragment), "{fragment}: {csv}");
-            }
-            #[cfg(feature = "gui")]
-            {
-                let ctx = egui::Context::default();
-                let output = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(4000.0, 10000.0),
-                        )),
-                        ..Default::default()
-                    },
-                    |ui| crate::design_view::design_table(ui, &mut app),
-                );
-                let text = output
-                    .shapes
-                    .iter()
-                    .filter_map(|s| match &s.shape {
-                        egui::Shape::Text(t) => Some(t.galley.job.text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                for fragment in &expected {
-                    assert!(text.contains(fragment), "{fragment}: {text}");
-                }
-            }
-        }
-    }
-    #[test]
     fn 共通入口は目的別点の未指定を法定既定点で埋めない() {
         let mut app = ready();
         assert!(app
@@ -2019,6 +1857,7 @@ mod purpose_tests {
             .unwrap()
             .contains("評価点を明示"));
     }
+
     #[test]
     fn 手動ランクは未使用の自動耐力入力を検査せず自動ランクは不正入力を拒否する() {
         let mut app = ready();
@@ -2047,280 +1886,7 @@ mod purpose_tests {
             .unwrap()
             .contains("耐力入力"));
     }
-    #[cfg(feature = "gui")]
-    #[test]
-    fn gui未採用のピーク表示と手動切替はds条件保留と両立する() {
-        let mut app = ready();
-        let bundle = app.core.scoped.results.as_mut().unwrap();
-        let po = bundle.pushover_x.as_mut().unwrap();
-        po.qu = 150_000.0;
-        for point in &mut po.capacity_curve {
-            point.story_shear.fill(120_000.0);
-        }
-        po.capacity_curve
-            .first_mut()
-            .unwrap()
-            .story_shear
-            .fill(150_000.0);
-        let step = po.capacity_evaluation.as_ref().unwrap().step;
-        let response = po
-            .confirmed_history
-            .as_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|r| r.step == step)
-            .unwrap();
-        for cut in &mut response.cuts {
-            let count = cut.forces.len() as f64;
-            for force in &mut cut.forces {
-                force.force_n = 120_000.0 / count;
-            }
-            cut.external_n = 120_000.0;
-            cut.reference_n = 120_000.0;
-            cut.support_n = 0.0;
-        }
-        let ctx = egui::Context::default();
-        ctx.global_style_mut(|style| style.animation_time = 0.0);
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            app.pushover_results_panel(ui)
-        });
-        let labels: Vec<_> = output
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert!(labels.contains(&"解析経過の最大ベースシア = 150.0 kN"));
-        assert!(!labels.iter().any(|text| text.contains("保有水平耐力 Qu")));
-        assert!(labels.iter().any(|text| text
-            .starts_with("解析経過の層別最大せん断力（各層のピーク）:")
-            && text.contains("150.0 kN")));
-        assert!(!labels.iter().any(|text| text.contains("層別 Qu:")));
-        let csv = crate::summary::build_report_csv(&app);
-        assert!(csv.contains("解析経過の最大ベースシア[kN],150.00"));
-        assert!(!csv.contains("保有水平耐力Qu[kN]"));
-        super::super::tests::select_holding_points(&mut app);
-        assert_eq!(
-            app.compute_unconfirmed_holding_capacity()
-                .unwrap()
-                .0
-                .stories[0]
-                .qu,
-            120_000.0
-        );
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            app.pushover_results_panel(ui)
-        });
-        let labels: Vec<_> = output
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert!(labels.iter().any(|text| text
-            .starts_with("解析経過の層別最大せん断力（各層のピーク）:")
-            && text.contains("150.0 kN")));
-        assert!(!labels.iter().any(|text| text.contains("層別 Qu:")));
-        let output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(2000.0, 10000.0),
-                )),
-                ..Default::default()
-            },
-            |ui| crate::design_view::design_table(ui, &mut app),
-        );
-        assert!(output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text.contains("Ds判定保留"))));
-        assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.job.text == "120.0")));
-        app.core
-            .scoped
-            .results
-            .as_mut()
-            .unwrap()
-            .pushover_x
-            .as_mut()
-            .unwrap()
-            .ds_evaluation
-            .as_mut()
-            .unwrap()
-            .member_capacities_n
-            .clear();
-        app.core.design_rank_auto = true;
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            crate::design_view::holding_evaluation_inputs(ui, &mut app);
-        });
-        let editor_pos = output
-            .shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text)
-                    if text.galley.job.text == "部材群の耐力入力 [N]（負担力とは別）" =>
-                {
-                    Some(text.visual_bounding_rect().center())
-                }
-                _ => None,
-            })
-            .unwrap();
-        for pressed in [true, false] {
-            let raw = egui::RawInput {
-                events: vec![
-                    egui::Event::PointerMoved(editor_pos),
-                    egui::Event::PointerButton {
-                        pos: editor_pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-                ..Default::default()
-            };
-            let _ = ctx.run_ui(raw, |ui| {
-                crate::design_view::holding_evaluation_inputs(ui, &mut app)
-            });
-        }
-        assert!(app
-            .pushover_for(SeismicDir::X)
-            .unwrap()
-            .ds_evaluation
-            .as_ref()
-            .unwrap()
-            .member_capacities_n
-            .iter()
-            .any(|(_, q)| *q == 0.0));
-        assert!(app
-            .compute_holding_capacity()
-            .err()
-            .unwrap()
-            .contains("非正"));
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            crate::design_view::holding_rank_mode_input(ui, &mut app)
-        });
-        let pos = output
-            .shapes
-            .iter()
-            .find_map(|shape| match &shape.shape {
-                egui::Shape::Text(text)
-                    if text.galley.job.text == "自動判定（鋼=幅厚比・RC矩形=Qsu/Qmu）" =>
-                {
-                    Some(text.visual_bounding_rect().center())
-                }
-                _ => None,
-            })
-            .unwrap();
-        for pressed in [true, false] {
-            let raw = egui::RawInput {
-                events: vec![
-                    egui::Event::PointerMoved(pos),
-                    egui::Event::PointerButton {
-                        pos,
-                        button: egui::PointerButton::Primary,
-                        pressed,
-                        modifiers: egui::Modifiers::NONE,
-                    },
-                ],
-                ..Default::default()
-            };
-            let _ = ctx.run_ui(raw, |ui| {
-                crate::design_view::holding_rank_mode_input(ui, &mut app)
-            });
-        }
-        assert!(!app.core.design_rank_auto);
-        assert!(app.compute_unconfirmed_holding_capacity().is_ok());
-    }
-    #[cfg(feature = "gui")]
-    #[test]
-    fn guiは目的別候補点を維持しても条件未確認のds値を表示しない() {
-        use sepika_design_jp::secondary::holding_capacity::{FrameType, MemberRank};
-        use sepika_solver::nonlinear::pushover::story_response::{CutForce, ForceGroup};
-        let mut app = ready();
-        app.core.design_rank_auto = false;
-        app.core.design_frame = FrameType::RcFrame;
-        app.core.design_rank = MemberRank::FA;
-        let po = app
-            .core
-            .scoped
-            .results
-            .as_mut()
-            .unwrap()
-            .pushover_x
-            .as_mut()
-            .unwrap();
-        let ds_step = po.capacity_curve.first().unwrap().step;
-        let capacity_step = po.capacity_evaluation.as_ref().unwrap().step;
-        assert_ne!(ds_step, capacity_step);
-        po.ds_evaluation = Some(
-            po.evaluation_point(
-                EvaluationPurpose::Ds,
-                SeismicDir::X,
-                ds_step,
-                "Ds部材応答を初回確定点から採用".into(),
-            )
-            .unwrap(),
-        );
-        let response = po
-            .confirmed_history
-            .as_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|r| r.step == ds_step)
-            .unwrap();
-        let cut = &mut response.cuts[0];
-        cut.forces = vec![
-            CutForce {
-                elem: sepika_core::ids::ElemId(0),
-                group: ForceGroup::Wall,
-                force_n: 77_000.0,
-            },
-            CutForce {
-                elem: sepika_core::ids::ElemId(1),
-                group: ForceGroup::Frame,
-                force_n: 23_000.0,
-            },
-        ];
-        cut.external_n = 100_000.0;
-        cut.reference_n = 100_000.0;
-        cut.support_n = 0.0;
-        let (result, _) = app.compute_unconfirmed_holding_capacity().unwrap();
-        assert_eq!(app.core.scoped.ds_beta_u_by_story, vec![0.77]);
-        assert_eq!(result.stories[0].ds, 0.40);
-        let source = app.core.scoped.holding_capacity_source.as_ref().unwrap();
-        assert_eq!(source.ds_point.step, ds_step);
-        assert_eq!(source.capacity_point.step, capacity_step);
-        let ctx = egui::Context::default();
-        let output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(2000.0, 10000.0),
-                )),
-                ..Default::default()
-            },
-            |ui| crate::design_view::design_table(ui, &mut app),
-        );
-        let labels: Vec<_> = output
-            .shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
-                _ => None,
-            })
-            .collect();
-        assert!(!labels.contains(&"0.40"));
-        assert!(labels.iter().any(|text| text.contains("Ds判定保留")));
-        assert!(labels.contains(&"Ds判定"));
-        assert!(labels.iter().any(|text| text
-            .starts_with(&format!("保有耐力比較 step {capacity_step}"))
-            && text.contains("終了点")));
-        assert!(!labels
-            .iter()
-            .any(|text| text.contains("採用方向: X、Ds部材応答の採用ステップ")));
-        assert!(app.core.scoped.holding_capacity_source.is_none());
-    }
+
     fn two_purposes() -> App {
         let mut app = ready();
         super::super::tests::select_holding_points(&mut app);
@@ -2489,6 +2055,7 @@ mod purpose_tests {
         );
         assert!(crate::summary::build_report_csv(&loaded).contains("Qu=150000"));
     }
+
     #[test]
     fn 目的別外力分布条件差は許容し標準名の手入力地震力と他荷重変更を拒否する() {
         use sepika_core::ids::{LoadCaseId, NodeId};
@@ -2571,6 +2138,7 @@ mod purpose_tests {
         assert!(!app.holding_evaluation_is_current(&ds));
         assert!(app.compute_holding_capacity().is_err());
     }
+
     #[test]
     fn 目的別run保持後もモデル材料荷重変更と識別欠落を拒否する() {
         for case in 0..4 {

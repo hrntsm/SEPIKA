@@ -114,59 +114,6 @@ impl App {
         }
     }
 
-    /// 「🌊 波形を保存…」: ファイル選択ダイアログで CSV を選び、波形ライブラリへ
-    /// コピーする（実行はしない）。同名の波形が既にあれば、上書き確認ダイアログの
-    /// 表示待ちにする（`pending_wave_register`。確定は [`Self::confirm_register_wave`]）。
-    #[cfg(feature = "gui")]
-    pub fn register_wave_to_library_dialog(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("波形 (CSV/テキスト)", &["csv", "txt", "dat"])
-            .pick_file()
-        else {
-            return;
-        };
-        let Some(dir) = sepika_io::wave_library::wave_library_dir() else {
-            self.report_error("波形ライブラリの保存先を特定できませんでした。".to_string());
-            return;
-        };
-        let file_name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if sepika_io::wave_library::wave_exists(&dir, &file_name) {
-            self.ui.view.pending_wave_register = Some(path);
-            return;
-        }
-        self.finish_register_wave(&dir, &path);
-    }
-
-    /// 上書き確認ダイアログ「上書きする」。
-    #[cfg(feature = "gui")]
-    pub fn confirm_register_wave(&mut self) {
-        let Some(path) = self.ui.view.pending_wave_register.take() else {
-            return;
-        };
-        let Some(dir) = sepika_io::wave_library::wave_library_dir() else {
-            self.report_error("波形ライブラリの保存先を特定できませんでした。".to_string());
-            return;
-        };
-        self.finish_register_wave(&dir, &path);
-    }
-
-    /// 上書き確認ダイアログ「キャンセル」。
-    #[cfg(feature = "gui")]
-    pub fn cancel_register_wave(&mut self) {
-        self.ui.view.pending_wave_register = None;
-    }
-
-    #[cfg(feature = "gui")]
-    fn finish_register_wave(&mut self, dir: &std::path::Path, src: &std::path::Path) {
-        match sepika_io::wave_library::register_wave(dir, src) {
-            Ok(name) => self.report_notice(format!("波形ライブラリへ保存しました: {name}")),
-            Err(e) => self.report_error(format!("波形ライブラリへの保存に失敗しました: {e}")),
-        }
-    }
-
     /// 指定ディレクトリ内の波形を読み、失敗は通知して `None` を返す。
     pub(crate) fn read_wave_library_file(
         &mut self,
@@ -186,7 +133,7 @@ impl App {
     ///
     /// 解析設定を引数で受けるのは、質点系が `th_dt`・`th_dir` を質点系側の値
     /// （`lumped_th_dt`・`lumped_dir`）へ差し替えた写しを渡すためである。
-    pub(crate) fn ground_motion_or_report(
+    pub fn ground_motion_or_report(
         &mut self,
         cfg: &crate::app::AnalysisSettings,
         content: &str,

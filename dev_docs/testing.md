@@ -36,11 +36,11 @@
 
 ### 実行例
 
-該当する入口ごとに実行する。app の GUI 内の単体テストは既定の feature では有効にならない。
+該当する入口ごとに実行する。画面操作や描画を伴うテストは `sepika-gui` に置き、`sepika-app` 単体では GUI をビルドしない。
 
 ```bash
 cargo test -p sepika-job --locked --test rc_column_long_term_shear
-cargo test -p sepika-app --locked --features gui --lib
+cargo test -p sepika-app -p sepika-gui --locked --lib
 ```
 
 過去の V&V 文書や保存ログのパス・コマンド・ハッシュは記録時点の証跡として扱う。

@@ -4,7 +4,7 @@ use sepika_core::model::Model;
 use sepika_core::units::to_display::{force_kn, length_m};
 #[cfg(test)]
 use sepika_design_jp::secondary::stiffness_ratio::DriftTarget;
-pub(crate) use sepika_design_jp::secondary::story_metrics::is_above_ground;
+pub use sepika_design_jp::secondary::story_metrics::is_above_ground;
 use sepika_design_jp::secondary::story_metrics::{
     compute_story_metrics, drift_target_text, seismic_principal_axis, StoryMetricsCtx,
 };
@@ -114,7 +114,7 @@ fn principal_axis_for_report(app: &App) -> Option<f64> {
     )
 }
 
-pub(crate) fn seismic_wall_shares(
+pub fn seismic_wall_shares(
     app: &App,
     dir: SeismicDir,
 ) -> Result<&[sepika_solver::statics::linear::StoryWallShare], String> {
@@ -136,7 +136,7 @@ pub(crate) fn seismic_wall_shares(
     Ok(&result.wall_shares)
 }
 
-pub(crate) fn drift_cells(m: &StoryMetric) -> [String; 6] {
+pub fn drift_cells(m: &StoryMetric) -> [String; 6] {
     let separate_check = (!m.drift_separate_checks.is_empty())
         .then(|| format!("別途照査: {}", m.drift_separate_checks.join(" / ")));
     match &m.drift {
@@ -196,7 +196,7 @@ pub(crate) fn metric_value_text(value: &Result<f64, String>) -> String {
     }
 }
 
-pub(crate) fn story_design_metric_text(m: &StoryMetric, value: &Result<f64, String>) -> String {
+pub fn story_design_metric_text(m: &StoryMetric, value: &Result<f64, String>) -> String {
     if m.above_ground {
         metric_value_text(value)
     } else {
@@ -204,13 +204,13 @@ pub(crate) fn story_design_metric_text(m: &StoryMetric, value: &Result<f64, Stri
     }
 }
 
-pub(crate) fn reference_eccentricity_text(reference: Option<f64>) -> String {
+pub fn reference_eccentricity_text(reference: Option<f64>) -> String {
     reference
         .map(|value| format!("{value:.3}"))
         .unwrap_or_default()
 }
 
-pub(crate) fn metric_verdict_text(value: Option<bool>) -> &'static str {
+pub fn metric_verdict_text(value: Option<bool>) -> &'static str {
     match value {
         Some(true) => "OK",
         Some(false) => "NG",
@@ -1188,7 +1188,7 @@ pub fn has_report_content(results: &Option<ResultsBundle>) -> bool {
         .unwrap_or(false)
 }
 
-pub(crate) fn member_shear_rows(
+pub fn member_shear_rows(
     po: &sepika_solver::nonlinear::pushover::PushoverResult,
 ) -> Vec<(String, String)> {
     let name =
@@ -1246,7 +1246,7 @@ pub(crate) fn member_shear_rows(
     rows
 }
 
-pub(crate) fn steel_member_limit_rows(
+pub fn steel_member_limit_rows(
     po: &sepika_solver::nonlinear::pushover::PushoverResult,
     step: Option<u32>,
 ) -> Vec<(String, String)> {
@@ -1268,7 +1268,7 @@ pub(crate) fn steel_member_limit_rows(
         .collect()
 }
 
-pub(crate) fn wall_response_rows(
+pub fn wall_response_rows(
     model: &Model,
     po: &sepika_solver::nonlinear::pushover::PushoverResult,
     holding: Result<Option<&crate::app::OtherCollapseConfirmation>, String>,
@@ -1481,7 +1481,7 @@ fn holding_evaluation_rows(
     rows
 }
 
-pub(crate) fn rc_wall_shear_failure_rows(
+pub fn rc_wall_shear_failure_rows(
     model: &Model,
     run: &sepika_solver::nonlinear::pushover::PushoverResult,
     earlier_other: Option<&crate::app::OtherCollapseConfirmation>,
@@ -1716,72 +1716,24 @@ pub(crate) fn rc_wall_shear_failure_rows(
     rows
 }
 
-pub(crate) fn pushover_conditions_text(cfg: &sepika_job::AnalysisSettings) -> String {
+pub fn pushover_conditions_text(cfg: &sepika_job::AnalysisSettings) -> String {
     format!("Ai={:?}, Z={}, C0={}, 地盤={:?}, 加力符号={:?}, 基準分割数={}, 目標変位={:?} mm, 目標層間角={:?}, 長期載荷={}, 塑性率={:?}",
         cfg.ai_mode, cfg.z, cfg.c0, cfg.soil, cfg.push_sign, cfg.push_steps,
         cfg.push_use_max_disp.then_some(cfg.push_max_disp),
         cfg.push_use_drift_angle.then_some(1.0/cfg.push_drift_denom), cfg.push_apply_long_term, cfg.ductility_method)
 }
 
-pub(crate) fn input_generation_hash(input: &[u8]) -> String {
+pub fn input_generation_hash(input: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(input))
 }
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
-    fn incomplete_check_app(ratios: &[f64]) -> App {
-        use crate::app::{JointCheck, MemberChecks, PositionCheck};
-        use sepika_core::ids::{ElemId, NodeId, WallPlateId};
-        use sepika_design_jp::wall_check::{WallCheck, WallCheckKind};
-        use sepika_design_jp::{CheckComponent, CheckKind, CheckOutcome, CheckResult};
-        let outcome = CheckOutcome::Checked(CheckResult {
-            basis: "入力に対応する検定根拠".into(),
-            detail: String::new(),
-            components: ratios
-                .iter()
-                .map(|ratio| CheckComponent {
-                    kind: CheckKind::AxialBending,
-                    ratio: *ratio,
-                    detail: String::new(),
-                })
-                .collect(),
-        });
-        let mut app = App::default();
-        assert!(app.load_model(crate::sample::portal_frame()));
-        app.core.scoped.results = Some(ResultsBundle {
-            member_checks: vec![MemberChecks {
-                elem: ElemId(0),
-                positions: vec![PositionCheck {
-                    xi: 0.5,
-                    outcome: outcome.clone(),
-                }],
-            }],
-            joint_checks: vec![JointCheck {
-                node: NodeId(0),
-                label: "接合部".into(),
-                outcome: outcome.clone(),
-            }],
-            wall_checks: vec![WallCheck {
-                plate: Some(WallPlateId(0)),
-                elem: None,
-                node: None,
-                case: "ケース".into(),
-                kind: WallCheckKind::AllowableShear,
-                shear_method: None,
-                seismic_target: true,
-                skip_kind: None,
-                outcome,
-                reference_skeleton: None,
-            }],
-            ..Default::default()
-        });
-        app.certify_design_fixture();
-        assert!(app.require_design_input().is_ok());
-        app
-    }
+    include!("../tests/support/summary_fixtures.rs");
 
     #[test]
     fn incomplete_checks_csv_preserves_unrated_reasons_and_known_ng() {
@@ -1819,59 +1771,6 @@ mod tests {
                 "{csv}"
             );
             assert!(!csv.contains(crate::app::INVALID_CHECK_COMPONENTS));
-        }
-    }
-
-    #[cfg(feature = "gui")]
-    #[test]
-    fn incomplete_checks_inspector_renders_unrated_reasons_and_known_ng() {
-        for (ratios, expected) in [
-            (vec![], "未評価:"),
-            (vec![f64::NAN], "未評価:"),
-            (vec![f64::INFINITY], "未評価:"),
-            (vec![f64::NEG_INFINITY], "未評価:"),
-            (vec![-0.5], "未評価:"),
-            (vec![0.4, f64::NAN], "未評価:"),
-            (vec![1.25, f64::NAN], "中央 検定比=1.250 NG（未評価あり）"),
-            (vec![0.0], "中央 検定比=0.000"),
-            (vec![0.5], "中央 検定比=0.500"),
-            (vec![1.0], "中央 検定比=1.000"),
-            (vec![1.25], "中央 検定比=1.250 超過"),
-        ] {
-            let mut app = incomplete_check_app(&ratios);
-            app.select_member(sepika_core::ids::ElemId(0));
-            let output = egui::Context::default().run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(2000.0, 10000.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| app.inspector_panel(ui),
-            );
-            let text = output
-                .shapes
-                .iter()
-                .filter_map(|shape| match &shape.shape {
-                    egui::Shape::Text(text) => Some(text.galley.job.text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            assert!(text.contains(expected), "{ratios:?}: {text}");
-            if ratios.is_empty() || ratios.iter().any(|r| !r.is_finite() || *r < 0.0) {
-                assert!(
-                    text.contains(crate::app::INVALID_CHECK_COMPONENTS),
-                    "{text}"
-                );
-                assert!(!text.contains("中央 検定比=0."), "{text}");
-            } else {
-                assert!(
-                    !text.contains(crate::app::INVALID_CHECK_COMPONENTS),
-                    "{text}"
-                );
-            }
         }
     }
 
@@ -2668,6 +2567,7 @@ mod tests {
         assert!(csv.contains("解析結果なし"));
         assert!(!has_report_content(&app.core.scoped.results));
     }
+
     #[test]
     fn panel_505_csv_keeps_incomplete_and_checked_planes_separate() {
         use crate::app::{JointCheck, ResultsBundle};
