@@ -229,13 +229,7 @@ pub(crate) fn fundamental_omega(m: &[f64], k: &[f64]) -> f64 {
     let mut lower = vec![0.0; n];
     let mut upper = vec![0.0; n];
     for i in 0..n {
-        let ki = k[i];
-        let ki1 = if i + 1 < n { k[i + 1] } else { 0.0 };
-        diag[i] = ki + ki1;
-        if i + 1 < n {
-            upper[i] = -ki1;
-            lower[i + 1] = -ki1;
-        }
+        [lower[i], diag[i], upper[i]] = super::shear_stiffness_row(k, i);
     }
     let mut x = vec![1.0; n];
     let mut omega2 = 0.0;
@@ -247,18 +241,7 @@ pub(crate) fn fundamental_omega(m: &[f64], k: &[f64]) -> f64 {
             break;
         }
         let xn: Vec<f64> = y.iter().map(|v| v / ynorm).collect();
-        let kx_diag: Vec<f64> = (0..n)
-            .map(|i| {
-                let mut s = diag[i] * xn[i];
-                if i > 0 {
-                    s += lower[i] * xn[i - 1];
-                }
-                if i + 1 < n {
-                    s += upper[i] * xn[i + 1];
-                }
-                s
-            })
-            .collect();
+        let kx_diag = tridiag_stiffness_matvec(k, &xn, 1.0);
         let num: f64 = (0..n).map(|i| xn[i] * kx_diag[i]).sum();
         let den: f64 = (0..n).map(|i| m[i] * xn[i] * xn[i]).sum();
         omega2 = if den > 0.0 { num / den } else { 0.0 };
@@ -405,19 +388,18 @@ pub fn lumped_mass_time_history(
     Ok(out)
 }
 
-/// せん断型三重対角 `(scale·K)·x` を直接計算する。`scale` は減衰係数 a1。
+/// せん断型三重対角 `(scale·K)·x` を直接計算する。
 fn tridiag_stiffness_matvec(kt: &[f64], x: &[f64], scale: f64) -> Vec<f64> {
     let n = kt.len();
     let mut y = vec![0.0; n];
     for i in 0..n {
-        let ki = kt[i];
-        let ki1 = if i + 1 < n { kt[i + 1] } else { 0.0 };
-        let mut s = (ki + ki1) * x[i];
+        let [lower, diag, upper] = super::shear_stiffness_row(kt, i);
+        let mut s = diag * x[i];
         if i > 0 {
-            s += -ki * x[i - 1];
+            s += lower * x[i - 1];
         }
         if i + 1 < n {
-            s += -ki1 * x[i + 1];
+            s += upper * x[i + 1];
         }
         y[i] = scale * s;
     }
@@ -440,16 +422,11 @@ fn effective_tridiagonal(
     let mut up = vec![0.0; n];
     let cd = c2 * a1;
     for i in 0..n {
-        let kti = kt[i];
-        let kti1 = if i + 1 < n { kt[i + 1] } else { 0.0 };
-        let kdi = k_damp[i];
-        let kdi1 = if i + 1 < n { k_damp[i + 1] } else { 0.0 };
-        diag[i] = c1 * mass[i] + (kti + kti1) + cd * (kdi + kdi1);
-        if i + 1 < n {
-            let off = kti1 + cd * kdi1;
-            up[i] = -off;
-            low[i + 1] = -off;
-        }
+        let [l, d, u] = super::shear_stiffness_row(kt, i);
+        let [dl, dd, du] = super::shear_stiffness_row(k_damp, i);
+        low[i] = l + cd * dl;
+        diag[i] = c1 * mass[i] + d + cd * dd;
+        up[i] = u + cd * du;
     }
     (low, diag, up)
 }
@@ -457,6 +434,20 @@ fn effective_tridiagonal(
 #[cfg(test)]
 mod damping_tests {
     use super::*;
+
+    #[test]
+    fn three_story_stiffness_includes_the_base_and_ends_at_the_roof() {
+        let k = [10.0, 20.0, 40.0];
+        let (lower, diag, upper) =
+            effective_tridiagonal(&[1.0; 3], &k, &[1.0, 2.0, 3.0], 0.5, 2.0, 2.0);
+        assert_eq!(lower, [0.0, -22.0, -43.0]);
+        assert_eq!(diag, [35.0, 67.0, 45.0]);
+        assert_eq!(upper, [-22.0, -43.0, 0.0]);
+        assert_eq!(
+            tridiag_stiffness_matvec(&k, &[1.0, 3.0, 6.0], 1.0),
+            [-30.0, -80.0, 120.0]
+        );
+    }
 
     /// 有効接線の減衰項は初期剛性 k_init から組む（接線 kt ではない）。
     /// 降伏後（kt ≪ k_init）で両者は大きく異なるため、分離を検証する。
