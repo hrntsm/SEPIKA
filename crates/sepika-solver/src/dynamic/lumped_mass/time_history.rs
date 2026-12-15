@@ -333,17 +333,10 @@ pub fn lumped_mass_time_history(
             }
             let (a_tr, v_tr) = newmark.update_kinematics(u_prev, v_prev, a_prev, &u_tr);
             let cv = tridiag_stiffness_matvec(&k_init, &v_tr, a1);
-            let mut r = vec![0.0; n];
-            let mut rnorm = 0.0;
-            for i in 0..n {
-                r[i] = p[i] - mass[i] * a_tr[i] - cv[i] - f_int[i];
-                rnorm += r[i] * r[i];
-            }
-            let ma: Vec<f64> = (0..n).map(|i| mass[i] * a_tr[i]).collect();
-            let scale = crate::common::newton::dynamic_force_scale(&p, &ma, &cv);
-            peak_force_scale = peak_force_scale.max(scale);
-            let ref_norm = crate::common::newton::dynamic_reference_norm(scale, peak_force_scale);
-            if STICK_NEWTON.converged(rnorm.sqrt(), ref_norm) {
+            let ma: Vec<_> = mass.iter().zip(&a_tr).map(|(m, a)| m * a).collect();
+            let (r, converged) =
+                super::dynamic_residual(&p, &ma, &cv, &f_int, &mut peak_force_scale);
+            if converged {
                 step_converged = true;
                 break;
             }

@@ -476,13 +476,8 @@ pub fn bending_shear_time_history(
             let vt: Vec<_> = (0..nd).map(|i| v[i] + dt * 0.5 * (a[i] + at[i])).collect();
             let ma = mul(&mass, &at);
             let cv: Vec<_> = mul(&ki, &vt).into_iter().map(|x| cc * x).collect();
-            let r: Vec<_> = (0..nd).map(|i| p[i] - ma[i] - cv[i] - f[i]).collect();
-            let scale = crate::common::newton::dynamic_force_scale(&p, &ma, &cv);
-            peak_scale = peak_scale.max(scale);
-            if STICK_NEWTON.converged(
-                r.iter().map(|x| x * x).sum::<f64>().sqrt(),
-                crate::common::newton::dynamic_reference_norm(scale, peak_scale),
-            ) {
+            let (r, step_converged) = super::dynamic_residual(&p, &ma, &cv, &f, &mut peak_scale);
+            if step_converged {
                 converged = true;
                 break;
             }

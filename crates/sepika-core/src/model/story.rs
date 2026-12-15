@@ -125,6 +125,14 @@ pub struct StoryDynamicMass {
     pub lumped_mass: Option<StoryLumpedMass>,
 }
 
+impl StoryDynamicMass {
+    /// 物理質量相当重量から換算した質量 [t]。非有限または非正なら None。
+    pub fn positive_mass_t(&self) -> Option<f64> {
+        let mass = self.mass_equiv_weight_n / crate::units::GRAVITY_MM_S2;
+        (mass.is_finite() && mass > 0.0).then_some(mass)
+    }
+}
+
 /// 階生成が算定した代表節点と質量。組立時に反映状態を照合するための生成データ。
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct StoryLumpedMass {

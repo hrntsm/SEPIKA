@@ -5,7 +5,6 @@ use super::model::{LumpedMassModel, StorySpatial};
 use super::time_history::{dir_ductility, story_spring, StickResponse, STICK_NEWTON};
 use crate::dynamic::damping::stiffness_proportional_coefficient;
 use crate::dynamic::timehistory::{NewmarkCfg, NewmarkCoeffs};
-use faer::Side;
 use sepika_material::{HysteresisMaterial, UniaxialMaterial};
 use sepika_math::solver::SolveError;
 
@@ -118,35 +117,18 @@ fn eigen_from_matrices(
 ) -> Result<LumpedMassModal, SolveError> {
     let nd = mass.len();
     let n = nd / 3;
-    let sqrt_m: Vec<f64> = mass.iter().map(|&mi| mi.sqrt()).collect();
-    let a = faer::Mat::from_fn(nd, nd, |i, j| k[i * nd + j] / (sqrt_m[i] * sqrt_m[j]));
-    let eig = a
-        .self_adjoint_eigen(Side::Lower)
-        .map_err(|e| SolveError::NonConvergence(format!("3次元質点系の固有値分解: {e:?}")))?;
-    let s = eig.S();
-    let u = eig.U();
-    let take = n_modes.min(nd);
-    let mut omega2 = Vec::with_capacity(take);
-    let mut period = Vec::with_capacity(take);
-    let mut shapes = Vec::with_capacity(take);
-    let mut shapes_xyz = Vec::with_capacity(take);
-    for j in 0..take {
-        let w2 = s[j].max(0.0);
-        let w = w2.sqrt();
-        omega2.push(w2);
-        period.push(if w > 0.0 {
-            2.0 * std::f64::consts::PI / w
-        } else {
-            f64::INFINITY
-        });
-        let mut xyz = vec![[0.0; 3]; n];
-        for i in 0..n {
-            xyz[i] = [
-                u[(3 * i, j)] / sqrt_m[3 * i],
-                u[(3 * i + 1, j)] / sqrt_m[3 * i + 1],
-                u[(3 * i + 2, j)] / sqrt_m[3 * i + 2],
-            ];
-        }
+    let LumpedMassModal {
+        omega2,
+        period,
+        shapes: raw_shapes,
+        ..
+    } = super::eigen::diagonal_mass_modes(mass, n_modes, "3次元質点系", |sqrt_m| {
+        faer::Mat::from_fn(nd, nd, |i, j| k[i * nd + j] / (sqrt_m[i] * sqrt_m[j]))
+    })?;
+    let mut shapes = Vec::with_capacity(raw_shapes.len());
+    let mut shapes_xyz = Vec::with_capacity(raw_shapes.len());
+    for raw in raw_shapes {
+        let mut xyz = raw.as_chunks::<3>().0.to_vec();
         let top = xyz[n - 1];
         let h = (top[0] * top[0] + top[1] * top[1]).sqrt();
         let scale = if h > 1e-30 {
@@ -326,17 +308,10 @@ pub(crate) fn lumped_mass_time_history_spatial(
             }
             let (a_tr, v_tr) = newmark.update_kinematics(u_prev, v_prev, a_prev, &u_tr);
             let cv = k_matvec(&k_init, &v_tr, nd, a1);
-            let mut r = vec![0.0; nd];
-            let mut rnorm = 0.0;
-            for i in 0..nd {
-                r[i] = p[i] - mass[i] * a_tr[i] - cv[i] - f_int[i];
-                rnorm += r[i] * r[i];
-            }
-            let ma: Vec<f64> = (0..nd).map(|i| mass[i] * a_tr[i]).collect();
-            let scale = crate::common::newton::dynamic_force_scale(&p, &ma, &cv);
-            peak_force_scale = peak_force_scale.max(scale);
-            let ref_norm = crate::common::newton::dynamic_reference_norm(scale, peak_force_scale);
-            if STICK_NEWTON.converged(rnorm.sqrt(), ref_norm) {
+            let ma: Vec<_> = mass.iter().zip(&a_tr).map(|(m, a)| m * a).collect();
+            let (r, converged) =
+                super::dynamic_residual(&p, &ma, &cv, &f_int, &mut peak_force_scale);
+            if converged {
                 step_converged = true;
                 break;
             }

@@ -70,23 +70,40 @@ fn eigen_from_arrays(
     n_modes: usize,
 ) -> Result<LumpedMassModal, SolveError> {
     let n = mass.len();
-    let sqrt_m: Vec<f64> = mass.iter().map(|&m| m.sqrt()).collect();
-
-    let mut a = faer::Mat::<f64>::zeros(n, n);
-    for i in 0..n {
-        let [lower, diag, upper] = super::shear_stiffness_row(k1, i);
-        a[(i, i)] = diag / (sqrt_m[i] * sqrt_m[i]);
-        if i > 0 {
-            a[(i, i - 1)] = lower / (sqrt_m[i] * sqrt_m[i - 1]);
+    let mut modes = diagonal_mass_modes(mass, n_modes, "串団子モデル", |sqrt_m| {
+        let mut a = faer::Mat::zeros(n, n);
+        for i in 0..n {
+            let [lower, diag, _] = super::shear_stiffness_row(k1, i);
+            a[(i, i)] = diag / (sqrt_m[i] * sqrt_m[i]);
+            if i > 0 {
+                a[(i, i - 1)] = lower / (sqrt_m[i] * sqrt_m[i - 1]);
+            }
         }
-        if i + 1 < n {
-            a[(i, i + 1)] = upper / (sqrt_m[i] * sqrt_m[i + 1]);
+        a
+    })?;
+    for shape in &mut modes.shapes {
+        let top = shape[n - 1];
+        if top.abs() > 1e-30 {
+            for v in shape {
+                *v /= top;
+            }
         }
     }
+    Ok(modes)
+}
 
+pub(super) fn diagonal_mass_modes(
+    mass: &[f64],
+    n_modes: usize,
+    model_name: &str,
+    normalized_lower: impl FnOnce(&[f64]) -> faer::Mat<f64>,
+) -> Result<LumpedMassModal, SolveError> {
+    let n = mass.len();
+    let sqrt_m: Vec<_> = mass.iter().map(|m| m.sqrt()).collect();
+    let a = normalized_lower(&sqrt_m);
     let eig = a
         .self_adjoint_eigen(Side::Lower)
-        .map_err(|e| SolveError::NonConvergence(format!("串団子モデルの固有値分解: {e:?}")))?;
+        .map_err(|e| SolveError::NonConvergence(format!("{model_name}の固有値分解: {e:?}")))?;
     let s = eig.S();
     let u = eig.U();
 
@@ -104,14 +121,7 @@ fn eigen_from_arrays(
             f64::INFINITY
         });
 
-        let mut shape: Vec<f64> = (0..n).map(|i| u[(i, j)] / sqrt_m[i]).collect();
-        let top = shape[n - 1];
-        if top.abs() > 1e-30 {
-            for v in shape.iter_mut() {
-                *v /= top;
-            }
-        }
-        shapes.push(shape);
+        shapes.push((0..n).map(|i| u[(i, j)] / sqrt_m[i]).collect());
     }
     Ok(LumpedMassModal {
         bending_rotations: Vec::new(),
