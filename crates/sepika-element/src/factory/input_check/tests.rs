@@ -249,14 +249,14 @@ fn test_issue_when_shear_rebar_grade_unsupported() {
     assert!(ensure_nonlinear_input(&model).is_err());
 }
 
-/// 対応グレード（SR235）でも fy が未設定なら入力不備として停止する。
+/// 対応グレード（SD295）でも fy が未設定なら入力不備として停止する。
 /// 既定 295 で代替すると σwy が 235→295 に増え、耐力を過大評価する（危険側）。
 #[test]
 fn test_issue_when_supported_shear_rebar_fy_missing() {
     let make = |fy: Option<f64>| {
         let mut shear = rebar_material();
         shear.id = MaterialId(3);
-        shear.name = "SR235".into();
+        shear.name = "SD295".into();
         shear.fy = fy;
         let mut sec = rc_section();
         sec.material = Some(MaterialId(0));
@@ -275,7 +275,7 @@ fn test_issue_when_supported_shear_rebar_fy_missing() {
     let model = make(None);
     let issues = nonlinear_input_issues(&model);
     assert_eq!(issues.len(), 1, "{:?}", issues);
-    assert!(issues[0].contains("SR235"), "{}", issues[0]);
+    assert!(issues[0].contains("SD295"), "{}", issues[0]);
     assert!(issues[0].contains("fy"), "{}", issues[0]);
     assert!(ensure_nonlinear_input(&model).is_err());
 

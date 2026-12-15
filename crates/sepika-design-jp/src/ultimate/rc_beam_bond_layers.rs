@@ -233,8 +233,14 @@ impl RcUltimateBeamThroughBond {
                 return Err("検定断面の配筋段と生成した主筋位置が一致しません");
             }
             let center_from_edge_mm = d / 2.0 - row[0].y.abs();
-            let is_upper =
-                |bar| casting_depth_mm(bar, down, [b / 2.0, d / 2.0], [[0.0; 2]; 2]) >= 300.0;
+            let is_upper = |bar| {
+                crate::material_strength::is_top_cast(casting_depth_mm(
+                    bar,
+                    down,
+                    [b / 2.0, d / 2.0],
+                    [[0.0; 2]; 2],
+                ))
+            };
             let upper = is_upper(row[0]);
             let placement = if row.iter().any(|&bar| is_upper(bar) != upper) {
                 RcUltimateBondPlacement::Unverified

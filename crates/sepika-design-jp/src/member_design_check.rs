@@ -820,8 +820,6 @@ fn run_member_design_checks_impl(
                         first_row,
                         elem.id,
                         shape,
-                        model.element_rebar_material(elem),
-                        model.element_shear_rebar_material(elem),
                     );
                     if options.term == LoadTerm::Long {
                         rc_beam_provisions::skip_minimum_tension(
@@ -978,8 +976,6 @@ fn run_member_design_checks_impl(
                         member_first_row,
                         *elem_id,
                         shape,
-                        model.element_rebar_material(elem),
-                        model.element_shear_rebar_material(elem),
                     );
                     if options.term == LoadTerm::Long {
                         rc_beam_provisions::skip_minimum_tension(
@@ -2326,8 +2322,6 @@ fn run_member_design_checks_impl(
                     member_first_row,
                     *elem_id,
                     shape,
-                    rebar_material,
-                    shear_rebar_material,
                 );
                 if let Some(stations) = beam_tension_stations {
                     rc_beam_provisions::include_minimum_tension(

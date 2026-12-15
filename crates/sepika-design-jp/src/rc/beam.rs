@@ -585,7 +585,8 @@ pub(super) fn beam_qd1_end_moments(
     let magnitude = |tension_is_top, side| {
         let props = axis_props_from_shape(shape, RcDirection::Strong, tension_is_top)
             .ok_or_else(|| format!("QD1用の梁端の{side}引張断面を確定できません"))?;
-        let my_nmm = 0.9 * props.at * sigma_y * props.d;
+        let my_nmm =
+            sepika_section::rc_capacity::rc_beam_yield_moment_nmm(props.at * sigma_y, props.d);
         if !my_nmm.is_finite() || my_nmm <= 0.0 {
             return Err(format!(
                 "QD1用の梁端の{side}引張降伏曲げモーメントを確定できません"
@@ -616,20 +617,14 @@ pub(crate) fn beam_check(
         .as_ref()
         .filter(|_| !long_term && !ctx.rc_damage_control);
     let uses_qd1 = seismic_qd.is_some_and(|qd| qd.method != QdMethod::Qd2);
-    let round_main_rebar = main_rebar_valid
-        && ctx.rebar_material.as_ref().is_some_and(|material| {
-            material.category == MaterialCategory::Rebar
-                && matches!(material.name.trim(), "SR235" | "SR295")
-        });
-    let bond_rebar_supported = !round_main_rebar
-        && (matches!(
-            rebar.main_dia,
-            sepika_core::section_shape::RebarSize::Standard(_)
-        ) || (main_rebar_valid
-            && ctx
-                .rebar_material
-                .as_ref()
-                .is_some_and(|m| m.category == MaterialCategory::Rebar)));
+    let bond_rebar_supported = matches!(
+        rebar.main_dia,
+        sepika_core::section_shape::RebarSize::Standard(_)
+    ) || (main_rebar_valid
+        && ctx
+            .rebar_material
+            .as_ref()
+            .is_some_and(|m| m.category == MaterialCategory::Rebar));
     let allow = rc_allow(
         fc_raw,
         mat.concrete_class,
@@ -863,8 +858,6 @@ pub(crate) fn beam_check(
 
     let bond = if bond_rebar_supported {
         super::bond::check(forces, ctx, shape, &allow, fc_raw, mat.concrete_class)
-    } else if round_main_rebar {
-        Err("丸鋼主筋の端部フックと実際の付着長さを確認できません".into())
     } else {
         Err("異形主筋の種類を確認できません".into())
     };
@@ -881,12 +874,9 @@ pub(crate) fn beam_check(
     }
     let basis = "RC 規準13条・15条・16条（梁の曲げ・せん断・付着）".to_string();
     if super::provisions::is_member_level_station(forces.pos) {
-        if let Some(provisions) = super::provisions::beam_provisions(
-            shape,
-            ctx.rebar_material.as_ref(),
-            ctx.shear_rebar_material.as_ref(),
-            ctx.kind == crate::MemberKind::Girder,
-        ) {
+        if let Some(provisions) =
+            super::provisions::beam_provisions(shape, ctx.kind == crate::MemberKind::Girder)
+        {
             components.extend(provisions.determined.provision_component());
             detail.push_str(&provisions.determined.warning_suffix());
             if let Some(reason) = provisions.unverified_detail() {
@@ -949,18 +939,13 @@ mod tests {
             mz: Some(10.0e6),
         };
         let ctx_plain = DesignCtx {
-            term: LoadTerm::Short,
-            kind: crate::MemberKind::Girder,
             length: 6000.0,
+            clear_length: Some(6000.0),
             rc_damage_control: false,
-            ..Default::default()
+            ..ctx_beam(LoadTerm::Short)
         };
         let base = checked_beam(&forces, &mat, &ctx_plain, &shape);
         let ctx_qd = DesignCtx {
-            term: LoadTerm::Short,
-            kind: crate::MemberKind::Girder,
-            length: 6000.0,
-            rc_damage_control: false,
             seismic_qd: Some(SeismicQd {
                 long_at: vec![(
                     0.0,
@@ -979,7 +964,7 @@ mod tests {
                 clear_length: 6000.0,
                 method: QdMethod::Qd2,
             }),
-            ..Default::default()
+            ..ctx_plain
         };
         let with_qd = checked_beam(&forces, &mat, &ctx_qd, &shape);
         // QD=80kN > 解析値 60kN なのでせん断検定比が 4/3 倍になる

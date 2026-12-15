@@ -626,11 +626,15 @@ fn reinforcement(
             b,
             d_eff,
             pw,
-            w_ft: crate::rc::rebar_allowable_shear(&hoops.unwrap().name, false),
+            w_ft: crate::rc::rebar_allowable_shear(&hoops.unwrap().name, false).ok_or_else(
+                || WallSkipKind::InvalidInput.issue("せん断補強筋の許容応力度を確認できません"),
+            )?,
             fs: crate::rc::concrete_allowable_shear_class(fc, concrete.concrete_class, false),
         });
     }
-    let w_ft = crate::rc::rebar_allowable_shear(&shear_material.unwrap().name, false);
+    let w_ft = crate::rc::rebar_allowable_shear(&shear_material.unwrap().name, false).ok_or_else(
+        || WallSkipKind::InvalidInput.issue("せん断補強筋の許容応力度を確認できません"),
+    )?;
     Ok((ps, w_ft, columns))
 }
 

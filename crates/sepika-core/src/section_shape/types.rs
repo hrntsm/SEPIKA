@@ -92,26 +92,26 @@ impl SectionShape {
         }
     }
 
-    /// 標準異形鉄筋の呼び名を丸鋼材種と組み合わせた場合は理由を返す。
+    /// RC鉄筋に対象外の丸鋼材種が指定されていれば理由を返す。
     pub fn validate_rebar_size_materials(
         &self,
         main: Option<&crate::model::Material>,
         shear: Option<&crate::model::Material>,
     ) -> Result<(), String> {
-        if let Some((main_size, shear_size)) = self.rebar_sizes() {
+        if self.is_concrete_like() {
+            let sizes = self.rebar_sizes();
             for (role, size, material) in [
-                ("主筋", main_size, main),
-                ("せん断補強筋", shear_size, shear),
+                ("主筋", sizes.map(|(main, _)| main), main),
+                ("せん断補強筋", sizes.map(|(_, shear)| shear), shear),
             ] {
-                if let super::RebarSize::Standard(size) = size {
-                    if let Some(material) =
-                        material.filter(|m| matches!(m.name.trim(), "SR235" | "SR295"))
-                    {
-                        return Err(format!(
-                            "{role}の標準異形鉄筋 {size} に丸鋼材種 {} が指定されています。",
-                            material.name
-                        ));
-                    }
+                if let Some(material) =
+                    material.filter(|m| crate::material_grade::is_round_rebar(&m.name))
+                {
+                    let size = size.map(|size| format!(" {size}")).unwrap_or_default();
+                    return Err(format!(
+                        "{role}{size} の丸鋼材種 {} はRC鉄筋の対象外です。",
+                        material.name
+                    ));
                 }
             }
         }

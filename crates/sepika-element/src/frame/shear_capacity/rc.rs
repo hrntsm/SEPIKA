@@ -1,7 +1,6 @@
 use super::ShearLimit;
 use sepika_core::material_grade::{
-    has_jis_rebar_strength_limit, is_supported_shear_rebar_grade, rebar_f_value,
-    rebar_material_strength_issue,
+    arakawa_shear_rebar_strength_mpa, has_jis_rebar_strength_limit, rebar_material_strength_issue,
 };
 use sepika_core::model::{ElementData, Material, MaterialCategory, Model};
 use sepika_core::rc_rebar_geom::{RectEdge, SteelSide};
@@ -329,23 +328,8 @@ fn shear_reinforcement(
     if !pitch_mm.is_finite() || pitch_mm <= 0.0 || !pw.is_finite() || pw <= 0.0 {
         return Err("荒川mean式に必要なせん断補強筋比と間隔を確認できません".into());
     }
-    let material = material
-        .filter(|m| {
-            m.category == MaterialCategory::Rebar && is_supported_shear_rebar_grade(&m.name)
-        })
-        .ok_or("荒川mean式に必要なせん断補強筋の材種を確認できません")?;
-    let grade = material.name.trim();
-    let nominal_fy = rebar_f_value(grade).ok_or("せん断補強筋の基準強度を確認できません")?;
-    let max_fy = if grade.starts_with("SR") {
-        295.0
-    } else {
-        490.0
-    };
-    let fy = material
-        .fy
-        .filter(|f| f.is_finite() && (*f > 0.0 && *f <= nominal_fy.min(max_fy)))
-        .ok_or("せん断補強筋の降伏強度が未確定、または荒川mean式の上限外です")?;
-    Ok((pw, fy))
+    let material = material.ok_or("荒川mean式に必要なせん断補強筋の材種を確認できません")?;
+    Ok((pw, arakawa_shear_rebar_strength_mpa(material)?))
 }
 
 #[cfg(test)]

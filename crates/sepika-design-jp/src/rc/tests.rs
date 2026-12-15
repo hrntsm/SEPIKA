@@ -172,10 +172,12 @@ fn legacy_column_design_shear_uses_min_and_fallbacks() {
 
 #[test]
 fn test_rebar_allowable_tension_table() {
-    assert_eq!(rebar_allowable_tension("SR235", 16.0, true), Some(155.0));
-    assert_eq!(rebar_allowable_tension("SR235", 16.0, false), Some(235.0));
-    assert_eq!(rebar_allowable_tension("SR295", 16.0, true), Some(155.0));
-    assert_eq!(rebar_allowable_tension("SR295", 16.0, false), Some(295.0));
+    for grade in ["SR235", "SR295", "SRR235"] {
+        for long in [true, false] {
+            assert_eq!(rebar_allowable_tension(grade, 16.0, long), None);
+            assert_eq!(rebar_allowable_shear(grade, long), None);
+        }
+    }
     assert_eq!(rebar_allowable_tension("SD295A", 16.0, true), Some(195.0));
     assert_eq!(rebar_allowable_tension("SD390", 22.0, true), Some(215.0));
     assert_eq!(rebar_allowable_tension("SD390", 32.0, true), Some(195.0));
@@ -187,17 +189,16 @@ fn test_rebar_allowable_tension_table() {
 
 #[test]
 fn test_rebar_allowable_shear_table() {
-    assert!((rebar_allowable_shear("SR235", true) - 155.0).abs() < 1e-9);
-    // SR235の短期許容応力度は令90条表の基準強度235 N/mm²。
-    assert!((rebar_allowable_shear("SR235", false) - 235.0).abs() < 1e-9);
-    assert!((rebar_allowable_shear("SR295", false) - 295.0).abs() < 1e-9);
-    assert!((rebar_allowable_shear("SD345", true) - 195.0).abs() < 1e-9);
-    assert!((rebar_allowable_shear("SD295A", false) - 295.0).abs() < 1e-9);
-    assert!((rebar_allowable_shear("SD345", false) - 345.0).abs() < 1e-9);
-    assert!((rebar_allowable_shear("SD390", false) - 390.0).abs() < 1e-9);
-    assert!((rebar_allowable_shear("SD490", true) - 195.0).abs() < 1e-9);
-    assert!((rebar_allowable_shear("SD490", false) - 490.0).abs() < 1e-9);
-    assert!((rebar_allowable_shear("UNKNOWN", false) - 295.0).abs() < 1e-9);
+    for (grade, short) in [
+        ("SD295A", 295.0),
+        ("SD345", 345.0),
+        ("SD390", 390.0),
+        ("SD490", 490.0),
+    ] {
+        assert_eq!(rebar_allowable_shear(grade, true), Some(195.0));
+        assert_eq!(rebar_allowable_shear(grade, false), Some(short));
+    }
+    assert_eq!(rebar_allowable_shear("UNKNOWN", false), None);
 }
 
 #[test]
@@ -453,16 +454,13 @@ fn test_rc_unsupported_shear_rebar_grade_skip() {
     match outcome {
         CheckOutcome::Skipped { reason } => {
             assert!(reason.contains("KH785"), "{reason}");
-            assert!(
-                reason.contains("SR235・SR295・SD295・SD345・SD390・SD490"),
-                "{reason}"
-            );
+            assert!(reason.contains("SD295・SD345・SD390・SD490"), "{reason}");
         }
         CheckOutcome::Checked(_) => panic!("未対応グレードは検定不能(Skipped)のはず"),
     }
 }
 
-/// 対応グレード（SR235）でもせん断補強筋の fy が未設定なら検定不能とする。
+/// 対応グレード（SD295）でもせん断補強筋の fy が未設定なら検定不能とする。
 /// fy を設定すれば検定する。
 #[test]
 fn test_rc_supported_shear_rebar_fy_missing_skip() {
@@ -479,7 +477,7 @@ fn test_rc_supported_shear_rebar_fy_missing_skip() {
         my: Some(0.0),
         mz: Some(0.0),
     };
-    let mut shear_mat = make_rebar_material("SR235", 235.0);
+    let mut shear_mat = make_rebar_material("SD295", 295.0);
     shear_mat.fy = None;
     let ctx = DesignCtx {
         shear_rebar_material: Some(shear_mat),
@@ -489,7 +487,7 @@ fn test_rc_supported_shear_rebar_fy_missing_skip() {
     match design.check(&forces, &sec, &mat, &ctx) {
         CheckOutcome::Skipped { reason } => {
             assert!(
-                reason.contains("SR235") && reason.contains("fy"),
+                reason.contains("SD295") && reason.contains("fy"),
                 "{reason}"
             );
         }
@@ -497,7 +495,7 @@ fn test_rc_supported_shear_rebar_fy_missing_skip() {
     }
 
     let ctx = DesignCtx {
-        shear_rebar_material: Some(make_rebar_material("SR235", 235.0)),
+        shear_rebar_material: Some(make_rebar_material("SD295", 295.0)),
         ..ctx_beam(LoadTerm::Short)
     };
     match design.check(&forces, &sec, &mat, &ctx) {

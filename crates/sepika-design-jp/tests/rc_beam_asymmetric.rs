@@ -1658,14 +1658,14 @@ fn direct_zero_bending_beam_reports_unavailable_shear_instead_of_a_pass() {
 }
 
 #[test]
-fn round_main_rebar_holds_bond_but_retains_bending_and_shear_failures() {
+fn round_main_rebar_is_out_of_scope_for_both_terms() {
     let mut model = input::model(false);
     model.nodes[1].coord[0] = 1500.0;
     model.nodes[1].restraint = sepika_core::dof::Dof6Mask::FIXED;
     model.elements[0].rigid_zone.face_i = Some(250.0);
     model.elements[0].rigid_zone.face_j = Some(250.0);
     model.sections[0] = section(400.0, 600.0, 20.0, &[4], &[4]);
-    let mut main = material("SR235", MaterialCategory::Rebar);
+    let mut main = material("SD295", MaterialCategory::Rebar);
     main.id = sepika_core::ids::MaterialId(2);
     model.sections[0].rebar_material = Some(main.id);
     model.materials.push(main);
@@ -1699,41 +1699,13 @@ fn round_main_rebar_holds_bond_but_retains_bending_and_shear_failures() {
             .collect::<Vec<_>>()
         };
         for grade in ["SR235", "SR295"] {
-            model.materials[2] = material(grade, MaterialCategory::Rebar);
-            model.materials[2].id = sepika_core::ids::MaterialId(2);
-            let is_round_bond_reason = |reason: &str| {
-                reason.contains("丸鋼主筋")
-                    && reason.contains("端部フック")
-                    && reason.contains("付着長さ")
-            };
+            model.materials[2].name = grade.into();
+            model.materials[2].fy = Some(if grade == "SR295" { 295.0 } else { 235.0 });
             let reference = outcomes(&model, mz, qy);
             assert!(
-                matches!(reference.last(), Some(CheckOutcome::Skipped { reason }) if is_round_bond_reason(reason)),
-                "{grade} {term:?}: {reference:?}"
+                matches!(reference.as_slice(), [CheckOutcome::Skipped{reason}] if reason.contains(grade) && reason.contains("対象外")),
+                "{reference:?}"
             );
-            assert!(reference.iter().all(|outcome| match outcome {
-                CheckOutcome::Checked(result) =>
-                    !result.ok() && result.components.iter().all(|c| c.kind != CheckKind::Bond),
-                CheckOutcome::Skipped { .. } => true,
-            }));
-
-            let light = outcomes(&model, 1e6, 1_000.0);
-            let heavy = outcomes(&model, 400e6, 600_000.0);
-            assert!(
-                matches!(light.as_slice(), [CheckOutcome::Skipped { reason }] if is_round_bond_reason(reason)),
-                "{grade} {term:?}: {light:?}"
-            );
-            let [CheckOutcome::Checked(ng), CheckOutcome::Skipped { reason }] = heavy.as_slice()
-            else {
-                panic!("{grade} {term:?}: {heavy:?}");
-            };
-            assert!(is_round_bond_reason(reason));
-            assert!(!ng.ok());
-            assert_eq!(
-                ng.components.iter().map(|c| c.kind).collect::<Vec<_>>(),
-                [CheckKind::Bending, CheckKind::Shear],
-            );
-            assert!(ng.components.iter().all(|c| c.ratio > 1.0));
         }
 
         let mut deformed = model.clone();

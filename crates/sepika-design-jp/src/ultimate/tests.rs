@@ -257,18 +257,18 @@ fn test_ultimate_sr235_requires_fy() {
     };
 
     let unavailable =
-        collect_rc_ultimate_checks(&model_with_shear("SR235", None), &demand, &opts).unwrap();
+        collect_rc_ultimate_checks(&model_with_shear("SD295", None), &demand, &opts).unwrap();
     let column = unavailable.iter().find(|c| c.elem == ElemId(0)).unwrap();
     let beam = unavailable.iter().find(|c| c.elem == ElemId(1)).unwrap();
     let reason = beam.unchecked_reason.as_deref().unwrap();
     assert!(
-        reason.contains("SR235") && reason.contains("fy"),
+        reason.contains("SD295") && reason.contains("fy"),
         "{reason}"
     );
     assert!(beam.qsu.is_nan() && beam.mu.is_finite() && column.qsu.is_finite());
 
     let checks =
-        collect_rc_ultimate_checks(&model_with_shear("SR235", Some(235.0)), &demand, &opts)
+        collect_rc_ultimate_checks(&model_with_shear("SD295", Some(295.0)), &demand, &opts)
             .unwrap();
     let beam = checks.iter().find(|c| c.elem == ElemId(1)).unwrap();
     assert!(beam.qsu.is_finite());
@@ -1738,7 +1738,7 @@ fn ultimate_bond_uses_yield_stress_and_keeps_an_independent_cutoff_length_failur
     assert!(incompatible
         .unchecked_reason
         .unwrap()
-        .contains("標準異形鉄筋 D10 に丸鋼材種 SR235"));
+        .contains("せん断補強筋グレード『SR235』は未対応"));
 
     for (invalid_model, diagnostic, hard_error) in [
         (&rebar_without_yield, "主筋の降伏強度を解決できません", true),

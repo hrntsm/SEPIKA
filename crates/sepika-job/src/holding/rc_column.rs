@@ -3,8 +3,7 @@ use super::confirmation::{
 };
 use sepika_core::ids::ElemId;
 use sepika_core::material_grade::{
-    is_supported_shear_rebar_grade, rc_standard_deformed_rebar_fy, rebar_f_value,
-    shear_rebar_yield_strength,
+    arakawa_shear_rebar_strength_mpa, rc_standard_deformed_rebar_fy,
 };
 use sepika_core::model::{ElementData, MaterialCategory, Model};
 use sepika_core::rc_rebar_geom::RectEdge;
@@ -236,16 +235,7 @@ pub fn evaluate_columns(
         });
         let hoop_yield_mpa = model
             .element_shear_rebar_material(elem)
-            .filter(|material| {
-                material.category == MaterialCategory::Rebar
-                    && is_supported_shear_rebar_grade(&material.name)
-            })
-            .and_then(|material| {
-                let yield_mpa = shear_rebar_yield_strength(Some(material))?;
-                (rebar_f_value(&material.name) == Some(yield_mpa)
-                    && (!material.name.trim().starts_with("SR") || yield_mpa <= 295.0))
-                    .then_some(yield_mpa)
-            });
+            .and_then(|material| arakawa_shear_rebar_strength_mpa(material).ok());
         let circular = matches!(shape, SectionShape::RcColumnCircle { .. });
         let hoop_text = match shape {
             SectionShape::RcColumnCircle { rebar, .. } => match rebar.hoop.kind {

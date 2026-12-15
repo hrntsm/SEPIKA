@@ -5,7 +5,7 @@
 //! - [`member_shear_strength`] — 終局せん断強度 Qsu。
 
 use super::rc_props::RcBarProps;
-use sepika_core::material_grade::{rebar_f_value, shear_rebar_yield_strength};
+use sepika_core::material_grade::arakawa_shear_rebar_strength_mpa;
 use sepika_core::model::Material;
 use sepika_section::rc_capacity::{rc_column_mu_simple, RcCapacityInput};
 
@@ -78,25 +78,7 @@ pub(super) fn member_shear_strength(
         return Err("せん断補強筋比を確認できません");
     }
     let material = shear_rebar.ok_or("せん断補強筋の降伏強度を確認できません")?;
-    let fy = shear_rebar_yield_strength(Some(material))
-        .filter(|fy| fy.is_finite())
-        .ok_or("せん断補強筋の降伏強度を確認できません")?;
-    let grade = material.name.trim();
-    let nominal_fy = rebar_f_value(grade).ok_or("せん断補強筋の基準強度を確認できません")?;
-    let limit = if grade.starts_with("SR") {
-        295.0
-    } else {
-        490.0
-    };
-    if fy > limit {
-        return Err("荒川mean式のせん断補強筋の強度上限（丸鋼295・異形490 N/mm²）を超えています");
-    }
-    if fy > nominal_fy {
-        return Err("荒川mean式に用いるせん断補強筋の降伏強度が材種の基準強度を超えています");
-    }
-    if fy < nominal_fy {
-        return Err("荒川mean式に用いるせん断補強筋の降伏強度が材種の基準強度を下回っています");
-    }
+    let nominal_fy = arakawa_shear_rebar_strength_mpa(material)?;
     let shear_span_ratio = if shear_n == 0.0 {
         if moment_nmm == 0.0 {
             return Err("確定総応答のMとQがともにゼロのためせん断スパン比を定められません");

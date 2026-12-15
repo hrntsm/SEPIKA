@@ -1,6 +1,9 @@
 use super::beam::{beam_qd1_face_distance, frame_end_positions};
 use super::{axis_props_from_shape, beam_supports_slab};
-use crate::material_strength::{concrete_allowable_bond, main_rebar_grade, rebar_sigma_y_of};
+use crate::material_strength::{
+    bond_confinement_coefficient, covered_allowable_bond, is_top_cast, main_rebar_grade,
+    rebar_sigma_y_of,
+};
 use crate::ultimate::{rc_props::RcDirection, RcUltimateBondPlacement};
 use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::geom::vec3::{dist, dot, local_frame_axes, sub};
@@ -359,7 +362,7 @@ pub(crate) fn beam_qd1_slab_contribution(
                     if min_side_cover_mm <= 0.0 {
                         return None;
                     }
-                    let mut c_mm = (3.0 * min_side_cover_mm).min(5.0 * db_mm);
+                    let mut clear_spacing_mm = f64::INFINITY;
                     for (other_owner, other) in recorded_layouts.clone().flat_map(|(id, layout)| {
                         layout.straight_bars.iter().map(move |bar| (id, bar))
                     }) {
@@ -397,12 +400,17 @@ pub(crate) fn beam_qd1_slab_contribution(
                         if gap_mm <= 0.0 {
                             return None;
                         }
-                        c_mm = c_mm.min(gap_mm);
+                        clear_spacing_mm = clear_spacing_mm.min(gap_mm);
                     }
-                    let top_bar = a[2] - (rel_top_mm - panel.thickness_mm) >= 300.0;
-                    let cover_factor = (min_side_cover_mm / (1.5 * db_mm)).min(1.0);
+                    let top_bar = is_top_cast(a[2] - (rel_top_mm - panel.thickness_mm));
                     let fa_n_mm2 = |long| {
-                        cover_factor * concrete_allowable_bond(panel.fc_n_mm2, top_bar, long)
+                        covered_allowable_bond(
+                            panel.fc_n_mm2,
+                            top_bar,
+                            long,
+                            min_side_cover_mm,
+                            db_mm,
+                        )
                     };
                     let placement = if top_bar {
                         RcUltimateBondPlacement::TopCast
@@ -413,7 +421,12 @@ pub(crate) fn beam_qd1_slab_contribution(
                         .base_strength(panel.fc_n_mm2, sepika_core::units::ConcreteClass::Normal)
                         .ok()?;
                     // 横補強筋や仕口拘束による強度の増加には依存しない。
-                    let k = 0.3 * (c_mm / db_mm) + 0.4;
+                    let k = bond_confinement_coefficient(
+                        clear_spacing_mm,
+                        min_side_cover_mm,
+                        db_mm,
+                        0.0,
+                    );
                     let (allowable_factor, stress_factor) =
                         if through { (0.8, 2.0) } else { (1.0, 1.0) };
                     let required_at_allowable_mm =
@@ -436,7 +449,10 @@ pub(crate) fn beam_qd1_slab_contribution(
                 contribution.area_mm2 += area_mm2;
                 contribution.first_moment_mm3 += area_mm2 * d_mm;
                 for moment in &mut contribution.end_moments_nmm {
-                    *moment += 0.9 * area_mm2 * sigma_y_n_mm2 * d_mm;
+                    *moment += sepika_section::rc_capacity::rc_beam_yield_moment_nmm(
+                        area_mm2 * sigma_y_n_mm2,
+                        d_mm,
+                    );
                 }
             }
         }

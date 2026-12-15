@@ -1067,9 +1067,6 @@ impl RcUltimateBondConfinement {
         {
             return Err("付着割裂面の鉄筋本数・あき・かぶりを確認できません");
         }
-        let c_ratio = (self.clear_spacing_mm / bar_designation_mm)
-            .min(3.0 * self.minimum_cover_mm / bar_designation_mm)
-            .min(5.0);
         let w_ratio = if let Some(rebar) = self.transverse_rebar {
             if ![rebar.area_mm2, rebar.spacing_mm]
                 .into_iter()
@@ -1085,7 +1082,12 @@ impl RcUltimateBondConfinement {
         } else {
             0.0
         };
-        Ok((0.3 * (c_ratio + w_ratio) + 0.4).min(2.5))
+        Ok(crate::material_strength::bond_confinement_coefficient(
+            self.clear_spacing_mm,
+            self.minimum_cover_mm,
+            bar_designation_mm,
+            w_ratio,
+        ))
     }
 }
 

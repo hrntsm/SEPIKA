@@ -192,12 +192,6 @@ fn ultimate_table_hover(
 #[test]
 fn rc_ultimate_table_and_bond_hover_distinguish_disabled_and_unavailable_bond() {
     let mut app = column();
-    let mut round_bars = app.session.core.model.materials[1].clone();
-    round_bars.id = MaterialId(2);
-    round_bars.name = "SR235".into();
-    round_bars.fy = Some(235.0);
-    app.session.core.model.materials.push(round_bars);
-    app.session.core.model.sections[0].rebar_material = Some(MaterialId(2));
     solve_statics(&mut app);
 
     for (include_bond, status, verdict) in [(false, "無効", "未検定"), (true, "未算定", "未検定")]
@@ -233,15 +227,11 @@ fn rc_ultimate_table_and_bond_hover_distinguish_disabled_and_unavailable_bond() 
         ] {
             assert!(detail.contains(&expected), "{expected}: {detail}");
         }
-        assert_eq!(
-            detail.contains("ultimate_bond_round_bar_unsupported:") && detail.contains("SR235"),
-            include_bond,
-            "{detail}"
-        );
+        let cause = "終局付着を未算定とします。検討軸";
+        assert_eq!(detail.contains(cause), include_bond, "{detail}");
         if include_bond {
-            let reason =
-                ultimate_table_hover(&mut app, status, 3, "ultimate_bond_round_bar_unsupported:");
-            assert!(reason.contains("SR235"), "{reason}");
+            let reason = ultimate_table_hover(&mut app, status, 3, cause);
+            assert!(reason.contains("必要な付着長さと補強条件"), "{reason}");
         }
     }
 }
