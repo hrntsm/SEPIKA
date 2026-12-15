@@ -184,8 +184,13 @@ fn resolve_reference(
             }
             // 回収Qyは下側節点力。ばねの上辺伝達力Qwとは逆符号である。
             let branch = usize::from(f.shear_n > 0.0);
-            let ratio = f.moment_nmm.abs() / (f.shear_n.abs() * f.depth_mm);
-            if !ratio.is_finite() || ratios[branch].replace(ratio).is_some() {
+            let ratio = f.shear_span_ratio().ok_or_else(|| {
+                format!(
+                    "壁 ID {} 局所分岐 {branch}: せん断スパン比を求められません",
+                    w.id.0
+                )
+            })?;
+            if ratios[branch].replace(ratio).is_some() {
                 return Err(format!(
                     "壁 ID {} 局所分岐 {branch}: 参照方向が未解決・重複・非有限です",
                     w.id.0

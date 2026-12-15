@@ -352,10 +352,7 @@ impl WallElement {
         };
         let section_mass_properties =
             sepika_core::model::SectionMassProperties::uniform(mass_density, area, iy, iz);
-        let concrete_g = mat
-            .shear
-            .filter(|shear| shear.is_finite() && *shear > 0.0)
-            .unwrap_or_else(|| young / (2.0 * (1.0 + mat.poisson)));
+        let concrete_g = section.shear_modulus_mpa();
         let (stiffness_scale, axial_flexure_factor) = if is_seismic {
             (1.0, 1.0)
         } else {
@@ -731,7 +728,7 @@ impl WallElement {
         let fc = inputs[0].fc.ok_or("Fcが不足しています")?;
         let sigma_0 = compression_n / properties.area_mm2;
         if !sigma_0.is_finite()
-            || !(0.0..=0.4 * fc).contains(&sigma_0)
+            || !sepika_section::rc_wall_capacity::wall_compression_range_mpa(fc).contains(&sigma_0)
             || span_ratios.iter().any(|v| !v.is_finite() || *v < 0.0)
         {
             return Err(wall_input_error(
@@ -830,7 +827,6 @@ impl WallElement {
                 depth[side] = col.extent[1] - col.extent[0];
             }
         }
-        let d_wall = geom.lw + depth.iter().sum::<f64>() / 2.0;
         let Ok(properties) = section.properties() else {
             return Err(wall_input_error(
                 data,
@@ -838,7 +834,12 @@ impl WallElement {
                 "幾何・断面・側柱配筋を解決できません（主筋を明示したRC矩形・円形側柱が必要です。鋼材側柱は適用外です）",
             ));
         };
-        let te = (properties.area_mm2 / d_wall).min(1.5 * t);
+        let (d_wall, te) = sepika_section::rc_wall_capacity::wall_shear_dimensions_mm(
+            geom.lw,
+            depth,
+            properties.area_mm2,
+            t,
+        );
         let sigma_wh = wall_rebar_strength(data, model, false, basis)?;
         let pwv_ratio = wall_direction_ratio(data, model, true)?;
         let inputs = std::array::from_fn(|tension| WallShearGeometry {
@@ -1008,6 +1009,11 @@ impl WallElement {
         if self.qu_shear.iter().any(|q| *q <= 0.0) {
             return (0.0, false);
         }
+        let (_, k_s) = self.shear_mode_stiffness(k);
+        self.shear_return_map_with_stiffness(k, u24, k_s)
+    }
+
+    fn shear_mode_stiffness(&self, k: &LocalMat) -> ([f64; 24], f64) {
         let kp = Self::mat_vec(k, &self.shear_mode);
         let k_s: f64 = self
             .shear_mode
@@ -1015,6 +1021,15 @@ impl WallElement {
             .zip(kp.iter())
             .map(|(p, v)| p * v)
             .sum();
+        (kp, k_s)
+    }
+
+    fn shear_return_map_with_stiffness(
+        &self,
+        k: &LocalMat,
+        u24: &[f64; 24],
+        k_s: f64,
+    ) -> (f64, bool) {
         if k_s <= 0.0 {
             return (self.committed_slip, false);
         }
@@ -1183,13 +1198,7 @@ impl ElementBehavior for WallElement {
         if self.qu_shear.iter().any(|q| *q <= 0.0) {
             return k;
         }
-        let kp = Self::mat_vec(&k, &self.shear_mode);
-        let k_s: f64 = self
-            .shear_mode
-            .iter()
-            .zip(kp.iter())
-            .map(|(p, v)| p * v)
-            .sum();
+        let (kp, k_s) = self.shear_mode_stiffness(&k);
         if k_s <= 0.0 {
             return k;
         }
@@ -1216,7 +1225,10 @@ impl ElementBehavior for WallElement {
         } else {
             let yielded = match self.inplane_shear_fiber(ctx) {
                 Some(q) => q.abs() >= self.shear_limit(q) * (1.0 - 1e-9),
-                None => self.shear_return_map(&k, &self.trial_disp).1,
+                None => {
+                    self.shear_return_map_with_stiffness(&k, &self.trial_disp, k_s)
+                        .1
+                }
             };
             if yielded {
                 1.0
@@ -1315,13 +1327,7 @@ impl ElementBehavior for WallElement {
                     break;
                 }
                 let k = self.stiffness_24(ctx);
-                let kp = Self::mat_vec(&k, &self.shear_mode);
-                let k_s: f64 = self
-                    .shear_mode
-                    .iter()
-                    .zip(kp.iter())
-                    .map(|(p, v)| p * v)
-                    .sum();
+                let (_, k_s) = self.shear_mode_stiffness(&k);
                 if k_s <= 0.0 {
                     break;
                 }
@@ -2306,6 +2312,10 @@ mod tests {
         let stiffer_columns = WallElement::try_new(&data, &model).unwrap();
         assert!(stiffer_columns.column.as_y > wall_cols.column.as_y);
         assert!(stiffer_columns.column.as_y < 2.0 * wall_cols.column.as_y);
+        for invalid in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            model.materials[column_material_id.index()].shear = Some(invalid);
+            assert!(WallElement::try_new(&data, &model).is_none());
+        }
     }
 
     #[test]
@@ -2537,7 +2547,7 @@ mod shear_yield_tests {
         }
     }
 
-    /// 対応グレード（SR235）でも fy 未設定なら Qu は算定不能（0）・入力不備とし、
+    /// 対応グレード（SD295）でも fy 未設定なら Qu は算定不能（0）・入力不備とし、
     /// fy を設定すれば算定できる。
     #[test]
     fn test_wall_qu_requires_fy_for_supported_grade() {
@@ -2546,7 +2556,7 @@ mod shear_yield_tests {
             strength_factor: Some(1.0),
             concrete_class: Default::default(),
             id: MaterialId(1),
-            name: "SR235".into(),
+            name: "SD295".into(),
             category: MaterialCategory::Rebar,
             young: 205000.0,
             poisson: 0.3,
@@ -2564,9 +2574,9 @@ mod shear_yield_tests {
             crate::factory::StrengthBasis::Nominal,
         )
         .expect("fy 未設定は入力不備");
-        assert!(issue.contains("SR235") && issue.contains("fy"), "{issue}");
+        assert!(issue.contains("SD295") && issue.contains("fy"), "{issue}");
 
-        model.materials[1].fy = Some(235.0);
+        model.materials[1].fy = Some(295.0);
         assert!(fixture_capacity(&data, &model).unwrap() > 0.0);
         assert!(
             WallElement::wall_shear_capacity_issue(

@@ -23,6 +23,27 @@ pub fn wall_shear_crack(fc: f64, thickness_mm: f64, wall_length_mm: f64) -> Resu
     Ok(crack_n)
 }
 
+/// 両側柱付き壁の全長 D と等価壁厚 te [mm]。面積は断面の重複控除後の物理面積 [mm²]。
+pub fn wall_shear_dimensions_mm(
+    length_mm: f64,
+    column_depths_mm: [f64; 2],
+    area_mm2: f64,
+    thickness_mm: f64,
+) -> (f64, f64) {
+    let d_mm = length_mm + column_depths_mm.iter().sum::<f64>() / 2.0;
+    (d_mm, (area_mm2 / d_mm).min(1.5 * thickness_mm))
+}
+
+/// 壁の終局せん断耐力に用いるせん断スパン比を 1〜3 に制限します。
+pub fn wall_shear_span_ratio(ratio: f64) -> f64 {
+    ratio.clamp(1.0, 3.0)
+}
+
+/// 壁脚断面の平均圧縮応力度の適用範囲 [N/mm²]。圧縮を正とします。
+pub fn wall_compression_range_mpa(fc_mpa: f64) -> std::ops::RangeInclusive<f64> {
+    0.0..=0.4 * fc_mpa
+}
+
 /// 終局割線剛性比の適用範囲にある壁高さ・壁長 [mm] かを返す。
 pub fn wall_shear_beta_s_geometry_supported(height_mm: f64, length_mm: f64) -> bool {
     height_mm > 0.0 && length_mm > 0.0 && (0.33..=1.63).contains(&(height_mm / length_mm))
@@ -132,7 +153,7 @@ pub fn wall_shear_ultimate(inp: &RcWallShearInput) -> Result<f64, String> {
     }
     let pte = 100.0 * inp.tension_column_at / (inp.te * d);
     let j = 7.0 / 8.0 * d;
-    let shear_span_ratio = inp.shear_span_ratio.clamp(1.0, 3.0);
+    let shear_span_ratio = wall_shear_span_ratio(inp.shear_span_ratio);
     let pwh = if inp.te > 0.0 {
         (inp.pwh_ratio.max(0.0) * inp.t / inp.te)
             .min(0.012)
@@ -146,7 +167,8 @@ pub fn wall_shear_ultimate(inp: &RcWallShearInput) -> Result<f64, String> {
     };
     let concrete_term = k * pte.powf(0.23) * (inp.fc + 18.0) / denom;
     let hoop_term = 0.85 * (pwh * inp.sigma_wh).max(0.0).sqrt();
-    let sigma_0 = inp.sigma_0.clamp(0.0, 0.4 * inp.fc);
+    let range = wall_compression_range_mpa(inp.fc);
+    let sigma_0 = inp.sigma_0.clamp(*range.start(), *range.end());
     let axial_term = 0.1 * sigma_0;
     let r = wall_opening_reduction_strength(inp.opening);
     Ok((concrete_term + hoop_term + axial_term) * inp.te * j * r)
@@ -154,6 +176,16 @@ pub fn wall_shear_ultimate(inp: &RcWallShearInput) -> Result<f64, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wall_equivalent_thickness_has_only_an_upper_bound() {
+        assert_eq!(
+            super::wall_shear_dimensions_mm(4000.0, [600.0; 2], 1_332_000.0, 180.0),
+            (4600.0, 270.0)
+        );
+        let (d, te) = super::wall_shear_dimensions_mm(4000.0, [200.0; 2], 1_240_000.0, 300.0);
+        assert_eq!(d, 4200.0);
+        assert!((te - 295.238_095_238_095_24).abs() < 1e-10);
+    }
     #[test]
     fn beta_s_includes_both_aspect_ratio_limits_and_requires_positive_dimensions() {
         for h in [330.0, 1630.0] {

@@ -32,6 +32,10 @@ pub(super) struct WallSection {
 }
 
 impl WallSection {
+    pub(super) fn shear_modulus_mpa(&self) -> f64 {
+        self.material.shear
+    }
+
     /// モデルへ登録された壁の断面を返す。壁 ID・節点・断面の所有が一致しなければ失敗する。
     pub fn new(data: &ElementData, model: &Model) -> Result<Self, String> {
         if let Some(issue) = wall_steel_input_issue(data, model) {
@@ -56,10 +60,10 @@ impl WallSection {
             _ => section.thickness.unwrap_or(section.width),
         };
         let wall_young = material.young;
-        let shear = material
-            .shear
-            .filter(|shear| shear.is_finite() && *shear > 0.0)
-            .unwrap_or_else(|| wall_young / (2.0 * (1.0 + material.poisson)));
+        let shear = material.shear_modulus();
+        if !shear.is_finite() || shear <= 0.0 {
+            return Err("壁のせん断弾性係数は正の有限値が必要です".into());
+        }
         let mut result = Self {
             columns: [None, None],
             length: geometry.lw,
@@ -84,25 +88,14 @@ impl WallSection {
             let sec = model.element_section(e).ok_or("側柱の断面が未指定です")?;
             let shape = sec.shape.as_ref().ok_or("側柱の断面形状が未定義です")?;
             let mat = model.element_material(e).ok_or("側柱の材料が未指定です")?;
-            let mut materials = vec![Elasticity {
-                young: mat.young,
-                shear: mat.shear_modulus(),
-            }];
-            match shape {
-                SectionShape::RcBeamRect { .. }
-                | SectionShape::RcColumnRect { .. }
-                | SectionShape::RcColumnCircle { .. } => {
-                    let young = mat.young;
-                    materials[0] = Elasticity {
-                        young,
-                        shear: mat
-                            .shear
-                            .filter(|shear| shear.is_finite() && *shear > 0.0)
-                            .unwrap_or_else(|| young / (2.0 * (1.0 + mat.poisson))),
-                    };
-                }
-                _ => {}
+            let shear = mat.shear_modulus();
+            if !shear.is_finite() || shear <= 0.0 {
+                return Err("側柱のせん断弾性係数は正の有限値が必要です".into());
             }
+            let materials = vec![Elasticity {
+                young: mat.young,
+                shear,
+            }];
             let p0 = model.nodes[e.nodes[0].index()].coord;
             let p1 = model.nodes[e.nodes[1].index()].coord;
             let frame = LocalFrame::from_nodes(p0, p1, e.local_axis.ref_vector)
