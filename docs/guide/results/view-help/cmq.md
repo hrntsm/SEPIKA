@@ -31,6 +31,6 @@ CMQ図は空（部材荷重なし）のまま表示されることがありま�
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_app::viewer::controls::primary::primary_controls_with_view`（`crates/sepika-app/src/viewer/controls/primary.rs`）、`sepika_app::app::result_evidence`（`crates/sepika-app/src/app/result_evidence.rs`）。
+**実装参照**：`sepika_gui::viewer::controls::primary::primary_controls_with_view`（`crates/sepika-gui/src/viewer/controls/primary.rs`）、`sepika_gui::app::result_evidence`（`crates/sepika-gui/src/app/result_evidence.rs`）。
 
 </div>

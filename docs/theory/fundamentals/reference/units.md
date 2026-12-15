@@ -49,7 +49,7 @@
 
 <div class="impl-ref">
 
-**実装参照**：表示単位の換算とラベルは `sepika_core::units::to_display`（`crates/sepika-core/src/units.rs`）、支点ばねの入力・表示は `support_spring_section`（`crates/sepika-app/src/tables/nodes.rs`）が扱います。
+**実装参照**：表示単位の換算とラベルは `sepika_core::units::to_display`（`crates/sepika-core/src/units.rs`）、支点ばねの入力・表示は `support_spring_section`（`crates/sepika-gui/src/tables/nodes.rs`）が扱います。
 
 </div>
 

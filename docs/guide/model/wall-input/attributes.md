@@ -40,6 +40,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：壁版の一覧・入力は `sepika_app::tables::wall_plates::wall_plates_table`（`crates/sepika-app/src/tables/wall_plates.rs`）、壁版の割当は `sepika_edit::AssignWallPlateToRegion`（`crates/sepika-edit/src/wall_misc.rs`）を参照してください。
+**実装参照**：壁版の一覧・入力は `sepika_gui::tables::wall_plates::wall_plates_table`（`crates/sepika-gui/src/tables/wall_plates.rs`）、壁版の割当は `sepika_edit::AssignWallPlateToRegion`（`crates/sepika-edit/src/wall_misc.rs`）を参照してください。
 
 </div>

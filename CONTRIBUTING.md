@@ -43,7 +43,7 @@ cargo clippy -p <changed-crate> --all-targets --locked -- -D warnings
 | --- | --- |
 | 単一クレート内の Rust コード | 上記の整形確認・テスト・静的解析を対象クレートで実行 |
 | 公開 API・共通型・データモデル・解析コア | 変更の影響を受ける利用側のテストも実行 |
-| GUI・非デフォルト feature・workspace 構成 | 各 `Cargo.toml` を確認し、`sepika-app` の `gui` など関連する feature を有効にしてテスト・静的解析 |
+| GUI・非デフォルト feature・workspace 構成 | 各 `Cargo.toml` を確認し、GUI は `sepika-gui` を対象に含め、必要な feature を有効にしてテスト・静的解析 |
 | 保存形式・シリアライズ | 保存・読込・再保存と、変更後の仕様に応じた成果の扱いを確認 |
 | 共有テスト入力・補助コード | [参照元と検証の追跡](dev_docs/testing.md#参照元と検証の追跡)に従い、間接参照を含めた全利用元の該当テストを実行 |
 | クレート間依存の追加 | `cargo run -p xtask -- check-deps` で依存方向を確認 |

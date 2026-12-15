@@ -54,6 +54,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_app::viewer::modeling`（`crates/sepika-app/src/viewer/modeling.rs`）、`sepika_app::viewer::controls::view_controls`（`crates/sepika-app/src/viewer/controls.rs`）。
+**実装参照**：`sepika_gui::viewer::modeling`（`crates/sepika-gui/src/viewer/modeling.rs`）、`sepika_gui::viewer::controls::view_controls`（`crates/sepika-gui/src/viewer/controls.rs`）。
 
 </div>

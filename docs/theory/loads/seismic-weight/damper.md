@@ -40,6 +40,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-app/src/tables/load_cfg.rs`、`crates/sepika-load/src/story_gen/self_weight_calc.rs`。
+**実装参照**：`crates/sepika-gui/src/tables/load_cfg.rs`、`crates/sepika-load/src/story_gen/self_weight_calc.rs`。
 
 </div>

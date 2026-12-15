@@ -21,6 +21,6 @@ DL などの重力荷重ケースに入力した荷重は、準備計算の入�
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_core::model::LoadSource` が荷重の生成元（利用者入力／準備計算）を区別し、`LoadCase::replace_auto_loads`（`crates/sepika-core/src/model/load.rs`）が自動生成分だけを入れ替えます。表示は荷重タブ（`crates/sepika-app/src/tables/loads.rs`）が `AUTO_LOAD_LABEL` で読み取り専用として区別します。
+**実装参照**：`sepika_core::model::LoadSource` が荷重の生成元（利用者入力／準備計算）を区別し、`LoadCase::replace_auto_loads`（`crates/sepika-core/src/model/load.rs`）が自動生成分だけを入れ替えます。表示は荷重タブ（`crates/sepika-gui/src/tables/loads.rs`）が `AUTO_LOAD_LABEL` で読み取り専用として区別します。
 
 </div>

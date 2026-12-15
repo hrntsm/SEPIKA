@@ -32,6 +32,6 @@ J は H の慣用薄肉式、角形鋼管の中心線式を区別します。
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-app/src/tables/sections.rs`、`crates/sepika-app/src/section_editor.rs`。
+**実装参照**：`crates/sepika-gui/src/tables/sections.rs`、`crates/sepika-gui/src/section_editor.rs`。
 
 </div>

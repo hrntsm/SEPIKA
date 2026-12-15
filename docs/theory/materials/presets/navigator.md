@@ -9,6 +9,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：材料一覧は `App::nav_materials`（`crates/sepika-app/src/app/nav_model.rs`）です。
+**実装参照**：材料一覧は `App::nav_materials`（`crates/sepika-gui/src/app/nav_model.rs`）です。
 
 </div>

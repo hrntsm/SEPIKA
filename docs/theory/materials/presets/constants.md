@@ -30,6 +30,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：プリセットの材料定数は `sepika_core::material_grade::material_presets`（`crates/sepika-core/src/material_grade.rs`）、GUIの入力・変更可否は `crates/sepika-app/src/tables/materials.rs` です。
+**実装参照**：プリセットの材料定数は `sepika_core::material_grade::material_presets`（`crates/sepika-core/src/material_grade.rs`）、GUIの入力・変更可否は `crates/sepika-gui/src/tables/materials.rs` です。
 
 </div>

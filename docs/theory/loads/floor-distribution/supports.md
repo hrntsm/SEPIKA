@@ -53,6 +53,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-edit/src/secondary.rs`、`crates/sepika-app/src/tables/slabs.rs`。
+**実装参照**：`crates/sepika-edit/src/secondary.rs`、`crates/sepika-gui/src/tables/slabs.rs`。
 
 </div>

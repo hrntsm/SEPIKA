@@ -21,7 +21,7 @@
 
 <div class="impl-ref">
 
-**実装参照**：断面作成は `sepika_app::section_editor::section_editor_panel`（`crates/sepika-app/src/section_editor.rs`）、架構作成ウィザードは `sepika_core::frame_gen::frame_model`（`crates/sepika-core/src/frame_gen.rs`）を参照してください。
+**実装参照**：断面作成は `sepika_gui::section_editor::section_editor_panel`（`crates/sepika-gui/src/section_editor.rs`）、架構作成ウィザードは `sepika_core::frame_gen::frame_model`（`crates/sepika-core/src/frame_gen.rs`）を参照してください。
 
 </div>
 

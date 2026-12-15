@@ -27,6 +27,6 @@ FL=0mm、実厚150mmでは、偏心0、+100、−100mmの順に、上面Zは0、
 
 <div class="impl-ref">
 
-**実装参照**：実配置は `sepika_core::model::Model::resolved_slab_placement`（`crates/sepika-core/src/model/slab_placement.rs`）、入力編集は `sepika_app::tables::slabs::slab_placements`（`crates/sepika-app/src/tables/slabs.rs`）が扱います。
+**実装参照**：実配置は `sepika_core::model::Model::resolved_slab_placement`（`crates/sepika-core/src/model/slab_placement.rs`）、入力編集は `sepika_gui::tables::slabs::slab_placements`（`crates/sepika-gui/src/tables/slabs.rs`）が扱います。
 
 </div>

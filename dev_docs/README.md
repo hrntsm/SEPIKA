@@ -22,7 +22,7 @@
 | [adr/](adr/README.md) | 設計判断と理由。現在有効かどうかは Status で管理 |
 | [v_and_v/](v_and_v/README.md) | V&V の証拠・未検証項目。目録・要素→テスト索引と更新手順はリンク先で管理 |
 | [architecture.md](architecture.md) | クレート構成・依存方向等のアーキテクチャ |
-| [theme.rs](../crates/sepika-app/src/theme.rs)・[table_util.rs](../crates/sepika-app/src/table_util.rs) | UI のテーマ・frame helper・表の規約と実装 |
+| [theme.rs](../crates/sepika-gui/src/theme.rs)・[table_util.rs](../crates/sepika-gui/src/table_util.rs) | UI のテーマ・frame helper・表の規約と実装 |
 | [full_model.rs](../crates/sepika-app/tests/full_model.rs)・[wall_model.rs](../crates/sepika-app/tests/wall_model.rs) | 実モデル統合テスト固有の情報・実行方法 |
 | [トップ](../docs/index.html)・[使い方](../docs/guide/book.toml)・[解析理論](../docs/theory/book.toml)・[設計](../docs/design/book.toml)・[theme/](../docs/theme/)・[docs workflow](../.github/workflows/docs.yml) | 製品ドキュメントの入口、mdBook 設定、共通ナビゲーション、公開と API リファレンス生成 |
 
@@ -40,7 +40,7 @@ OSS としてコードまで追えるよう、既存の `実装参照` を本文
 
 ## GUIの共通表示
 
-配色・枠・見出しは `sepika-app/src/theme.rs`、表の幅・行高・罫線は
+配色・枠・見出しは `sepika-gui/src/theme.rs`、表の幅・行高・罫線は
 `table_util.rs` と既存の `grid` を正本とする。画面ごとに独自の装飾を追加しない。
 UI用パレットと、モデル・結果の意味を表す配色を分け、UI調整で結果系列やモデル選択色を変えない。
 

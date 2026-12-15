@@ -24,6 +24,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：柱際の節点との対応は `sepika_core::model::WallPlate::column_face_nodes`（`crates/sepika-core/src/model/wall_plate.rs`）、節点番号表示は `sepika_app::tables::wall_plates::wall_plates_table`（`crates/sepika-app/src/tables/wall_plates.rs`）、無効なスリット指定の診断は `sepika_solver::statics::analysis::precheck::model_issues`（`crates/sepika-solver/src/statics/analysis/precheck.rs`）、自重DLの支持比の検証は `sepika_load::wall_plate_load::dl_ratios`（`crates/sepika-load/src/wall_plate_load.rs`）を参照してください。
+**実装参照**：柱際の節点との対応は `sepika_core::model::WallPlate::column_face_nodes`（`crates/sepika-core/src/model/wall_plate.rs`）、節点番号表示は `sepika_gui::tables::wall_plates::wall_plates_table`（`crates/sepika-gui/src/tables/wall_plates.rs`）、無効なスリット指定の診断は `sepika_solver::statics::analysis::precheck::model_issues`（`crates/sepika-solver/src/statics/analysis/precheck.rs`）、自重DLの支持比の検証は `sepika_load::wall_plate_load::dl_ratios`（`crates/sepika-load/src/wall_plate_load.rs`）を参照してください。
 
 </div>

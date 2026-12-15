@@ -23,6 +23,6 @@ RC柱の通常の部材検定は、選択した保存荷重組合せの解析結
 
 <div class="impl-ref">
 
-**実装参照**　切断力と負担割合の集計は `crates/sepika-solver/src/statics/linear/wall_shares.rs`、結果表示とレポート出力は `crates/sepika-app/src/app/panels/results.rs` と `crates/sepika-app/src/summary.rs`。
+**実装参照**　切断力と負担割合の集計は `crates/sepika-solver/src/statics/linear/wall_shares.rs`、結果表示とレポート出力は `crates/sepika-gui/src/app/panels/results.rs` と `crates/sepika-app/src/summary.rs`。
 
 </div>

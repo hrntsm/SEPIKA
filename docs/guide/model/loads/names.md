@@ -12,6 +12,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：名称が未入力のときの自動ラベルは `sepika_app::tables::loads::{member_load_display_name, nodal_load_display_name}`（`crates/sepika-app/src/tables/loads.rs`）が作り、自動生成分は `AUTO_LOAD_LABEL`（「（自動計算）」）と表示します。
+**実装参照**：名称が未入力のときの自動ラベルは `sepika_gui::tables::loads::{member_load_display_name, nodal_load_display_name}`（`crates/sepika-gui/src/tables/loads.rs`）が作り、自動生成分は `AUTO_LOAD_LABEL`（「（自動計算）」）と表示します。
 
 </div>
