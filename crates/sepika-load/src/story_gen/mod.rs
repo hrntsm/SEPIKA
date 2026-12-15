@@ -43,26 +43,22 @@
 //!
 //! - `geom` — 幾何ユーティリティ（距離・鉛直判定）
 //! - `self_weight_calc` — 自重（線材・壁・ダンパー）の列挙と算定
-//! - `reactions` — 単純支持梁の静定反力
 //! - `generate` — 階生成の本体（[`generate_stories_multi`] ほか）
 
 use sepika_core::dof::{Dof, Dof6Mask};
+use sepika_core::geom::LEVEL_TOL_MM;
 use sepika_core::ids::{LoadCaseId, NodeId, StoryId};
 use sepika_core::model::{
-    Constraint, ElementData, ElementKind, KBraceWeightRule, LoadCfg, MassMethod, MemberLoadKind,
-    Model, Node, Story, StoryDynamicMass, DIAPHRAGM_LEVEL_TOL_MM,
+    Constraint, ElementData, ElementKind, KBraceWeightRule, LoadCfg, MassMethod, Model, Node,
+    Story, StoryDynamicMass, DIAPHRAGM_LEVEL_TOL_MM,
 };
 
 /// 重力加速度 [mm/s²]（内部単位系 N-mm-s、質量 ton）。
 /// 値は `sepika-core` の定数を単一情報源とし、クレートごとに再定義しない。
 use sepika_core::units::GRAVITY_MM_S2;
 
-/// 同一階とみなす標高差 [mm]。
-const LEVEL_TOL_MM: f64 = 1.0;
-
 mod generate;
 mod geom;
-mod reactions;
 mod self_weight_calc;
 
 pub use generate::{
@@ -72,7 +68,7 @@ pub use generate::{
 pub(crate) use self_weight_calc::{enumerate_self_weight, SelfWeightItem};
 
 #[cfg(test)]
-use reactions::static_reactions;
+use crate::simple_beam::static_reactions;
 
 #[cfg(test)]
 mod tests;

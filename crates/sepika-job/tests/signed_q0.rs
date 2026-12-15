@@ -1,9 +1,8 @@
 use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId};
 use sepika_core::model::*;
 use sepika_core::section_shape::{BeamStirrup, RcBeamRebar, SectionShape};
-use sepika_job::{
-    simple_beam_q0_by_elem, simple_beam_q0_by_gravity_cases, simple_beam_q0_by_terms,
-};
+use sepika_job::simple_beam_q0_by_gravity_cases;
+use sepika_load::simple_beam::{simple_beam_q0_by_elem, simple_beam_q0_by_terms};
 
 fn model() -> Model {
     let mut model = Model {
@@ -340,6 +339,29 @@ fn rc_q0_is_invariant_under_reversed_ends_and_joint_rotation_of_model_and_load()
     model.elements[0].local_axis.ref_vector = [0.0, 1.0, 0.0];
     model.load_cases[0].member[0].dir = [0.0, -1.0, 0.0];
     all_helpers(&model, 750.0);
+}
+
+#[test]
+fn non_rc_zero_resultant_keeps_the_reaction_couple() {
+    let mut model = model();
+    model.sections[0].shape = None;
+    for w in [-1., 1.] {
+        model.load_cases[0].member = vec![MemberLoad::manual(
+            ElemId(0),
+            [0., 0., -1.],
+            MemberLoadKind::Distributed {
+                a: 0.,
+                b: 6000.,
+                w1: w,
+                w2: -w,
+            },
+        )];
+        // 正負の三角形荷重は各1500 N、重心間隔4000 mm、支間6000 mm。
+        close(
+            simple_beam_q0_by_elem(&model, LoadCaseId(0)).unwrap()[&ElemId(0)],
+            1000.,
+        );
+    }
 }
 
 #[test]
