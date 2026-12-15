@@ -240,13 +240,10 @@ impl FrameDeadLoadMap {
                             (li_mm, face_j, None),
                             (face_j, length_mm, Some((6, length_mm))),
                         ] {
-                            let start = a.max(lo);
-                            let end = b.min(hi);
-                            if start >= end {
+                            let Some([start, end, w1, w2]) = clip_distributed(a, b, w1, w2, lo, hi)
+                            else {
                                 continue;
-                            }
-                            let intensity = |x| w1 * ((b - x) / (b - a)) + w2 * ((x - a) / (b - a));
-                            let (w1, w2) = (intensity(start), intensity(end));
+                            };
                             if let Some((base, origin)) = rigid_end {
                                 add_rigid_load(
                                     &mut map.rigid_node_load,
@@ -885,16 +882,29 @@ fn comp_resultant(comp: &Comp, lo: f64, hi: f64) -> f64 {
             }
         }
         Comp::Dist { a, b, w1, w2 } => {
-            let l = lo.max(a);
-            let h = hi.min(b);
-            if h <= l {
+            let Some([l, h, wl, wh]) = clip_distributed(a, b, w1, w2, lo, hi) else {
                 return 0.0;
-            }
-            let wl = distributed_intensity(a, b, w1, w2, l);
-            let wh = distributed_intensity(a, b, w1, w2, h);
-            (h - l) * (wl * 0.5 + wh * 0.5)
+            };
+            distributed_resultant(h - l, wl, wh)
         }
     }
+}
+
+fn clip_distributed(a: f64, b: f64, w1: f64, w2: f64, lo: f64, hi: f64) -> Option<[f64; 4]> {
+    let start = lo.max(a);
+    let end = hi.min(b);
+    (start < end).then(|| {
+        [
+            start,
+            end,
+            distributed_intensity(a, b, w1, w2, start),
+            distributed_intensity(a, b, w1, w2, end),
+        ]
+    })
+}
+
+fn distributed_resultant(width_mm: f64, wl: f64, wh: f64) -> f64 {
+    width_mm * (wl * 0.5 + wh * 0.5)
 }
 
 fn distributed_intensity(a: f64, b: f64, w1: f64, w2: f64, x: f64) -> f64 {
@@ -914,15 +924,11 @@ fn comp_moment(comp: &Comp, lo: f64, hi: f64, xref: f64) -> f64 {
             }
         }
         Comp::Dist { a, b, w1, w2 } => {
-            let l = lo.max(a);
-            let h = hi.min(b);
-            if h <= l {
+            let Some([l, h, wl, wh]) = clip_distributed(a, b, w1, w2, lo, hi) else {
                 return 0.0;
-            }
-            let wl = w1 * ((b - l) / (b - a)) + w2 * ((l - a) / (b - a));
-            let wh = w1 * ((b - h) / (b - a)) + w2 * ((h - a) / (b - a));
+            };
             let width = h - l;
-            let resultant = width * (wl * 0.5 + wh * 0.5);
+            let resultant = distributed_resultant(width, wl, wh);
             if (xref - l).abs() <= (xref - h).abs() {
                 (xref - l) * resultant - width * (width * (wl / 6.0 + wh / 3.0))
             } else {

@@ -167,12 +167,11 @@ impl LocalFrame {
     ///
     /// `u_elem` が 12 成分に満たない場合は `None`。
     pub(crate) fn local_end_forces(&self, k_local: &LocalMat, u_elem: &[f64]) -> Option<[f64; 12]> {
-        if u_elem.len() < 12 {
-            return None;
-        }
-        let mut arr = [0.0; 12];
-        arr.copy_from_slice(&u_elem[..12]);
-        let u_local = self.rotate_to_local(&arr);
+        Some(self.local_end_forces_12(k_local, u_elem.first_chunk()?))
+    }
+
+    pub(crate) fn local_end_forces_12(&self, k_local: &LocalMat, u_elem: &[f64; 12]) -> [f64; 12] {
+        let u_local = self.rotate_to_local(u_elem);
         let mut f_local = [0.0; 12];
         for (i, fi) in f_local.iter_mut().enumerate() {
             let mut s = 0.0;
@@ -181,7 +180,7 @@ impl LocalFrame {
             }
             *fi = s;
         }
-        Some(f_local)
+        f_local
     }
 }
 
