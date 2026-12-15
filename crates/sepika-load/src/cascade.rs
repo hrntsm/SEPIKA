@@ -12,7 +12,7 @@
 use std::collections::{HashMap, HashSet};
 
 use sepika_core::geom::vec3::dist as dist3;
-use sepika_core::geom::MEMBER_AXIS_TOL_MM;
+use sepika_core::geom::{same_member_endpoint, MEMBER_AXIS_TOL_MM};
 use sepika_core::ids::{NodeId, SecondaryMemberId};
 use sepika_core::model::{
     EndSupport, MemberLoadKind, Model, SecondaryMember, SecondaryMemberKind, Slab,
@@ -246,19 +246,16 @@ impl SecondaryTransfer {
     }
 }
 
-/// 端点座標が一致するか（[`MEMBER_AXIS_TOL_MM`] 以内）。
-fn points_equal(a: [f64; 3], b: [f64; 3]) -> bool {
-    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-    d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= MEMBER_AXIS_TOL_MM * MEMBER_AXIS_TOL_MM
-}
-
 fn primary_receiver(
     model: &Model,
     point: [f64; 3],
     connected: &[bool],
     candidates: &[crate::secondary::BeamSpanCandidate],
 ) -> Option<PrimaryReceiver> {
-    let node = model.nodes.iter().find(|n| points_equal(n.coord, point));
+    let node = model
+        .nodes
+        .iter()
+        .find(|n| same_member_endpoint(n.coord, point));
     if let Some(node) = node {
         if connected.get(node.id.index()).copied().unwrap_or(false) {
             return Some(PrimaryReceiver::Node {
@@ -357,10 +354,9 @@ fn support_of(
     if self_end_is_free {
         return SupportAt::Free;
     }
-    let connected_at_p = model
-        .nodes
-        .iter()
-        .any(|n| points_equal(n.coord, p) && connected.get(n.id.index()).copied().unwrap_or(false));
+    let connected_at_p = model.nodes.iter().any(|n| {
+        same_member_endpoint(n.coord, p) && connected.get(n.id.index()).copied().unwrap_or(false)
+    });
     if connected_at_p
         || crate::secondary::best_span_position(beams, p, MEMBER_AXIS_TOL_MM).is_some()
     {
@@ -371,8 +367,12 @@ fn support_of(
         if other.key == self_key {
             continue;
         }
-        if points_equal(other.a, p) || points_equal(other.b, p) {
-            let end = if points_equal(other.a, p) { 0 } else { 1 };
+        if same_member_endpoint(other.a, p) || same_member_endpoint(other.b, p) {
+            let end = if same_member_endpoint(other.a, p) {
+                0
+            } else {
+                1
+            };
             if other.end_support[end] == EndSupport::Free {
                 let a = if end == 0 { 0.0 } else { other.len };
                 return SupportAt::Secondary { key: other.key, a };
@@ -411,7 +411,7 @@ fn crossings(axes: &[Axis]) -> Vec<(SecondaryKey, SecondaryKey)> {
         for q in axes.iter().skip(i + 1) {
             if [p.a, p.b]
                 .iter()
-                .any(|np| points_equal(*np, q.a) || points_equal(*np, q.b))
+                .any(|np| same_member_endpoint(*np, q.a) || same_member_endpoint(*np, q.b))
             {
                 continue;
             }

@@ -11,27 +11,10 @@ use super::{
     diagram, scene::in_plane_offset_dir, CmqAxes, CmqComponent, DiagramPlane, FrameFilter,
     Projector,
 };
-use sepika_core::model::{DL_CASE_NAME, LL_FRAME_CASE_NAME, LL_SEISMIC_CASE_NAME};
 #[cfg(test)]
 use sepika_core::{ids::ElemId, model::MemberLoadKind};
+use sepika_job::auto_loads::is_gravity_auto_case;
 use sepika_job::cmq::cmq_traces;
-
-/// 名前が「準備計算で `member` が埋まる自動ケース」（DL・LL(架構用)・LL(地震用)）と
-/// 一致するか。**EX・EY は含まない**: これらは水平力を節点（`NodalLoad`）でしか
-/// 表現しない設計（`build_seismic_load_case_from_model`）のため、準備計算を実行しても
-/// `member` は常に空のままであり、「準備計算を実行すると更新される」という案内が
-/// 当てはまらない。
-///
-/// DL・LL(架構用)・LL(地震用) の `member` は準備計算（`sync_gravity_load_cases_action`。
-/// 解析実行の入口 `ensure_preparation` からしか呼ばれない）が書き込む。モデル読込直後・
-/// スラブ編集直後など、準備計算を一度も実行していない状態では中身が空のままになりうる
-/// ため、CMQ図の空表示メッセージでこの可能性を案内する（`draw_cmq_diagram`）。
-fn is_gravity_auto_case_name(name: &str) -> bool {
-    matches!(
-        name,
-        DL_CASE_NAME | LL_FRAME_CASE_NAME | LL_SEISMIC_CASE_NAME
-    )
-}
 
 /// 選択中の軸（`app.ui.view.cmq_axes`）を表す表示ラベル。凡例と空表示メッセージの
 /// 双方で使う（`axes.is_empty()` は呼び出し前に早期 return 済みの前提。
@@ -136,7 +119,7 @@ pub(super) fn draw_cmq_diagram_with_view(
         }
     };
     if traces.is_empty() {
-        let sync_hint = if is_gravity_auto_case_name(&case.name) {
+        let sync_hint = if is_gravity_auto_case(&app.session.core.model, case.id) {
             "。モデル読込直後やスラブ編集直後で「準備計算」タブをまだ実行していない場合、\
              実行すると内容が更新されます"
         } else {
@@ -752,26 +735,6 @@ mod tests {
             ),
             before_undo
         );
-    }
-
-    /// 準備計算で `member` が埋まる自動ケース名（DL・LL(架構用)・LL(地震用)）だけを
-    /// `is_gravity_auto_case_name` が拾うこと。EX・EY は水平力が常に `NodalLoad`
-    /// のみで `member` を持たないため対象外、手入力ケース名も対象外。
-    #[test]
-    fn is_gravity_auto_case_name_matches_only_member_bearing_auto_cases() {
-        for name in [DL_CASE_NAME, LL_FRAME_CASE_NAME, LL_SEISMIC_CASE_NAME] {
-            assert!(is_gravity_auto_case_name(name), "{name} は自動ケースのはず");
-        }
-        assert!(
-            !is_gravity_auto_case_name(sepika_core::model::EX_CASE_NAME),
-            "EXは常にmemberが空のため対象外のはず"
-        );
-        assert!(
-            !is_gravity_auto_case_name(sepika_core::model::EY_CASE_NAME),
-            "EYは常にmemberが空のため対象外のはず"
-        );
-        assert!(!is_gravity_auto_case_name("手入力ケース1"));
-        assert!(!is_gravity_auto_case_name(""));
     }
 
     /// `selected_axis_label` は選択中の軸の組をそのまま表す（凡例・空表示メッセージ

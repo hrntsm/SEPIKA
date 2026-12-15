@@ -3,7 +3,9 @@
 use crate::floor::{self, BeamLoad, LoadShape, LoadTarget};
 use crate::secondary::{beam_span_position, resolve_nodal_to_primary, SPAN_TOL_MM};
 use sepika_core::ids::{ElemId, NodeId};
-use sepika_core::model::{ElementKind, MemberLoad, MemberLoadKind, Model, NodalLoad, Slab};
+use sepika_core::model::{
+    ElementKind, LoadPurpose, MemberLoad, MemberLoadKind, Model, NodalLoad, Slab,
+};
 use std::collections::{HashMap, HashSet};
 
 /// 節点対 (min,max) → 実 `Beam`（2 節点）要素の `ElemId` を引く索引。
@@ -47,6 +49,56 @@ fn push_resolved_loads(
             LoadTarget::Secondary { .. } => out.push(bl),
         }
     }
+}
+
+/// 外周スラブの標準床荷重を支持梁全長の等分布荷重 [N/mm] に変換する。
+/// 用途が未指定なら固定荷重を用いる。対象階や支持部材を確定できなければエラーとする。
+pub fn perimeter_beam_loads(
+    model: &Model,
+    purpose: Option<LoadPurpose>,
+) -> Result<Vec<BeamLoad>, String> {
+    let mut loads = Vec::new();
+    for slab in
+        sepika_core::model::perimeter_slabs_for_load(model, purpose).map_err(|e| e.to_string())?
+    {
+        let Some(story) = model.stories.iter().find(|s| s.id == slab.story) else {
+            return Err(format!("外周スラブの階 {} が未解決です", slab.story.0));
+        };
+        let Some(standard) = story.standard_floor_load else {
+            continue;
+        };
+        let w = standard.intensity(purpose) * slab.extent_mm;
+        if w == 0.0 {
+            continue;
+        }
+        let beam = model.element(slab.beam).expect("外周スラブの境界部材");
+        let invalid = |reason: String| {
+            format!(
+                "外周スラブ（階 {}、支持部材 {}）: {reason}",
+                slab.story.0, slab.beam.0
+            )
+        };
+        model
+            .element_section(beam)
+            .ok_or_else(|| invalid("大梁用途を確認できません（断面なし）".into()))?
+            .require_use(sepika_core::model::FrameSectionUse::Girder)
+            .map_err(invalid)?;
+        loads.push(BeamLoad {
+            elem: slab.beam,
+            target: LoadTarget::Span {
+                nodes: [beam.nodes[0], beam.nodes[1]],
+                t: [0.0, 1.0],
+            },
+            shape: LoadShape::Uniform { w },
+            cmq: floor::Cmq {
+                c_i: 0.0,
+                c_j: 0.0,
+                q_i: 0.0,
+                q_j: 0.0,
+            },
+        });
+    }
+    Ok(loads)
 }
 
 /// 各床板について面荷重強度 `w_of(slab)` を境界へ分配し、`BeamLoad` 列を返す。
@@ -539,4 +591,141 @@ pub(crate) fn accumulate_synced_self_weight(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod perimeter_tests {
+    use super::*;
+    use sepika_core::ids::{FloorRegionId, SectionId, StoryId};
+    use sepika_core::model::{
+        ElementData, EndCondition, FloorRegion, ForceRegime, LocalAxis, Node, Section,
+        StandardFloorLoad, Story,
+    };
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn perimeter_slab_overhang_and_line_load_use_projected_column_dimension() {
+        let mut model = Model::default();
+        model.nodes = [
+            [0.0, 0.0, 3000.0],
+            [6000.0, 0.0, 3000.0],
+            [6000.0, 4000.0, 3000.0],
+            [0.0, 4000.0, 3000.0],
+            [0.0, 0.0, 0.0],
+            [6000.0, 0.0, 0.0],
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, coord)| Node {
+            id: NodeId(index as u32),
+            coord,
+            restraint: Default::default(),
+            mass: None,
+            story: None,
+            support_spring: None,
+        })
+        .collect();
+        let element = |id: u32, nodes: [u32; 2], section: u32, ref_vector: [f64; 3]| ElementData {
+            id: ElemId(id),
+            kind: ElementKind::Beam,
+            nodes: nodes.into_iter().map(NodeId).collect(),
+            section: Some(SectionId(section)),
+            local_axis: LocalAxis { ref_vector },
+            end_cond: [EndCondition::Fixed; 2],
+            force_regime: ForceRegime::default(),
+            rigid_zone: Default::default(),
+            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
+            plastic_zone: None,
+            spring: None,
+        };
+        model.elements = vec![
+            element(0, [0, 1], 0, [0.0, 0.0, 1.0]),
+            element(1, [0, 4], 1, [1.0, 0.0, 0.0]),
+            element(2, [1, 5], 1, [1.0, 0.0, 0.0]),
+        ];
+        model.sections = vec![
+            Section {
+                id: SectionId(0),
+                name: "B".into(),
+                frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
+                depth: 400.0,
+                width: 200.0,
+                ..Section::zero(SectionId(0), "B".into())
+            },
+            Section {
+                id: SectionId(1),
+                name: "C".into(),
+                frame_use: Some(sepika_core::model::FrameSectionUse::Column),
+                depth: 400.0,
+                width: 600.0,
+                ..Section::zero(SectionId(1), "C".into())
+            },
+        ];
+        let mut region = FloorRegion::new(
+            FloorRegionId(0),
+            vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
+        );
+        region.slab_ids.push(sepika_core::ids::SlabId(0));
+        model.floor_regions.push(region);
+        model
+            .stories
+            .push(Story::new(StoryId(0), "基部".into(), Some(0.0), Some(0.0)));
+        model.stories.push(Story {
+            standard_floor_load: Some(StandardFloorLoad {
+                frame: 0.006,
+                ..Default::default()
+            }),
+            ..Story::new(StoryId(1), "1F".into(), Some(3000.0), Some(0.0))
+        });
+
+        let loads = perimeter_beam_loads(&model, Some(LoadPurpose::Frame)).unwrap();
+        assert_eq!(loads.len(), 1);
+        assert_eq!(loads[0].elem, ElemId(0));
+        assert!(matches!(
+            loads[0].target,
+            LoadTarget::Span {
+                nodes: [NodeId(0), NodeId(1)],
+                t: [0.0, 1.0]
+            }
+        ));
+        assert!(matches!(loads[0].shape, LoadShape::Uniform { w } if (w - 1.8).abs() < 1e-12));
+        let mut other = model.elements[1].clone();
+        other.id = ElemId(3);
+        other.section = Some(SectionId(0));
+        model.elements.push(other);
+        let with_other = perimeter_beam_loads(&model, Some(LoadPurpose::Frame)).unwrap();
+        assert!(matches!(with_other[0].shape, LoadShape::Uniform { w } if (w - 1.8).abs() < 1e-12));
+        for section in [None, Some(SectionId(0))] {
+            model.elements[1].section = section;
+            let before = model.clone();
+            assert!(perimeter_beam_loads(&model, None).unwrap().is_empty());
+            let reason = perimeter_beam_loads(&model, Some(LoadPurpose::Frame)).unwrap_err();
+            assert!(
+                reason.contains("支持部材 0") && reason.contains("柱用途"),
+                "{reason}"
+            );
+            assert!(model.eq_ignoring_dofmap(&before));
+        }
+        model.elements.pop();
+        model.elements[1].section = Some(SectionId(1));
+        model.elements[0].section = Some(SectionId(1));
+        let before = model.clone();
+        assert_eq!(
+            sepika_core::model::perimeter_slabs(&model).unwrap().len(),
+            1
+        );
+        assert!(perimeter_beam_loads(&model, None).unwrap().is_empty());
+        let reason = perimeter_beam_loads(&model, Some(LoadPurpose::Frame)).unwrap_err();
+        assert!(
+            reason.contains("外周スラブ")
+                && reason.contains("支持部材 0")
+                && reason.contains("大梁"),
+            "{reason}"
+        );
+        assert!(model.eq_ignoring_dofmap(&before));
+        model.stories[1].standard_floor_load = None;
+        assert!(perimeter_beam_loads(&model, Some(LoadPurpose::Frame))
+            .unwrap()
+            .is_empty());
+    }
 }

@@ -44,6 +44,11 @@ impl LoadSource {
 }
 
 impl NodalLoad {
+    /// 荷重の由来と節点を保ち、力とモーメントの全6成分に係数を掛ける。
+    pub fn scale(&mut self, factor: f64) {
+        self.values = self.values.map(|value| value * factor);
+    }
+
     /// 利用者入力の節点荷重（名称なし）を作る。
     pub fn manual(node: NodeId, values: [f64; 6]) -> Self {
         Self {
@@ -82,6 +87,21 @@ pub enum MemberLoadKind {
     /// 区間分布荷重: [`a`, `b`] 区間に強度 `w1`→`w2` [N/mm] の線形分布。
     /// 等分布は `w1 == w2`、全長は `a = 0, b = L`、三角形は端の強度を 0 にする。
     Distributed { a: f64, b: f64, w1: f64, w2: f64 },
+}
+
+impl MemberLoadKind {
+    /// 位置と区間を保ち、集中荷重 [N] または両端の分布強度 [N/mm] に係数を掛ける。
+    pub fn scaled(&self, factor: f64) -> Self {
+        match *self {
+            Self::Point { a, p } => Self::Point { a, p: p * factor },
+            Self::Distributed { a, b, w1, w2 } => Self::Distributed {
+                a,
+                b,
+                w1: w1 * factor,
+                w2: w2 * factor,
+            },
+        }
+    }
 }
 
 /// 部材荷重の区間指定。既定は i 端からの固定距離 `[mm]`。
@@ -261,6 +281,20 @@ pub enum LoadCaseOrigin {
 }
 
 impl LoadCase {
+    /// ケース定義を変えず、係数を掛けた節点荷重と部材荷重を元の順序で末尾へ追加する。
+    pub fn append_scaled_loads(&mut self, source: &Self, factor: f64) {
+        self.nodal
+            .extend(source.nodal.iter().cloned().map(|mut load| {
+                load.scale(factor);
+                load
+            }));
+        self.member
+            .extend(source.member.iter().map(|load| MemberLoad {
+                kind: load.kind.scaled(factor),
+                ..load.clone()
+            }));
+    }
+
     /// EX/EY は Ai 分布から自動生成される水平節点荷重の専用ケース。
     pub fn validate_standard_seismic_loads(&self) -> Result<(), String> {
         let Some(axis) = standard_seismic_case_axis(&self.name) else {
@@ -652,6 +686,41 @@ impl Model {
         }
         Ok(())
     }
+}
+
+#[test]
+fn append_scaled_loads_preserves_case_definition_order_and_load_sources() {
+    let mut cases = default_load_cases().into_iter();
+    let mut target = cases.next().unwrap();
+    let original = NodalLoad::manual(NodeId(1), [1.0; 6]);
+    target.nodal.push(original.clone());
+    let mut source = cases.next().unwrap();
+    source.nodal.push(NodalLoad::seismic_ai(
+        StoryId(2),
+        NodeId(4),
+        [1.0, -2.0, 3.0, -4.0, 5.0, -6.0],
+    ));
+    let point = |p| {
+        MemberLoad::auto(
+            ElemId(1),
+            [0.0, 1.0, 0.0],
+            MemberLoadKind::Point { a: 800.0, p },
+        )
+    };
+    let uniform = |w| MemberLoad::full_length_uniform(ElemId(2), [0.0, 0.0, -1.0], 1200.0, w);
+    source.member = vec![point(10.0), uniform(-4.0)];
+
+    target.append_scaled_loads(&source, -0.5);
+    assert_eq!(target.name, DL_CASE_NAME);
+    assert_eq!(target.kind, LoadCaseKind::Dead);
+    assert_eq!(
+        target.nodal,
+        [
+            original,
+            NodalLoad::seismic_ai(StoryId(2), NodeId(4), [-0.5, 1.0, -1.5, 2.0, -2.5, 3.0],)
+        ]
+    );
+    assert_eq!(target.member, [point(-5.0), uniform(2.0)]);
 }
 
 #[cfg(test)]
