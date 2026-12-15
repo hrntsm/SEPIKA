@@ -369,7 +369,6 @@ fn design602_failed_analysis_and_rejected_job_do_not_make_design_current() {
             dt: 0.0,
             accel_x: vec![0.0; 3],
             accel_y: None,
-            accel_theta: None,
         });
     assert!(app.session.core.scoped.last_error.is_some());
     assert!(app.require_design_input().is_err());

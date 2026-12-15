@@ -15,7 +15,6 @@ pub fn build_ground_motion(
             dt,
             accel_x: accel,
             accel_y: None,
-            accel_theta: None,
         },
         ThDir::Y => {
             let n = accel.len();
@@ -23,14 +22,12 @@ pub fn build_ground_motion(
                 dt,
                 accel_x: vec![0.0; n],
                 accel_y: Some(accel),
-                accel_theta: None,
             }
         }
         ThDir::Xy => sepika_solver::dynamic::timehistory::GroundMotion {
             dt,
             accel_x: accel.clone(),
             accel_y: Some(accel),
-            accel_theta: None,
         },
     }
 }

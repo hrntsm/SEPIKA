@@ -47,7 +47,6 @@ fn static_modal_and_history_solvers_use_the_same_wall_girder_bending_stiffness()
         dt: 0.01,
         accel_x: vec![0.0; 2],
         accel_y: None,
-        accel_theta: None,
     };
     let initial_rotation = 0.001;
     let history = linear_time_history_analysis(
@@ -89,7 +88,6 @@ fn linear_solvers_accept_wall_girder_offsets_and_diagnose_oblique_section_axes()
         dt: 0.01,
         accel_x: vec![0.0, 1.0, 0.0],
         accel_y: None,
-        accel_theta: None,
     };
     let newmark = NewmarkCfg::average_accel();
     let damping = Damping::MassProportional { h: 0.0, omega: 1.0 };
@@ -409,7 +407,6 @@ fn direct_wall_solves_reject_invalid_wall_attributes() {
         dt: 0.01,
         accel_x: vec![0.0, 1.0, 0.0],
         accel_y: None,
-        accel_theta: None,
     };
     let newmark = NewmarkCfg::average_accel();
     let damping = Damping::MassProportional { h: 0.0, omega: 1.0 };

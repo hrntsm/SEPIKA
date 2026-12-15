@@ -58,11 +58,6 @@ pub(crate) fn vibration_settings(cfg: AnalysisSettings, lumped: bool) -> Analysi
         relevant.th_max_iter = cfg.th_max_iter;
         relevant.th_tol = cfg.th_tol;
         relevant.th_record_every = cfg.th_record_every;
-        relevant.phase_diff_enabled = cfg.phase_diff_enabled;
-        relevant.phase_diff_vs = cfg.phase_diff_vs;
-        relevant.phase_diff_length_m = cfg.phase_diff_length_m;
-        relevant.phase_diff_incidence_deg = cfg.phase_diff_incidence_deg;
-        relevant.phase_diff_dir_y = cfg.phase_diff_dir_y;
     }
     relevant
 }

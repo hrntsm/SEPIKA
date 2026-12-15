@@ -148,7 +148,6 @@ fn public_dynamic_entries_reject_invalid_beam_g() {
         dt: 0.01,
         accel_x: vec![0.0; 3],
         accel_y: None,
-        accel_theta: None,
     };
     let newmark = NewmarkCfg::average_accel();
     let damping = Damping::MassProportional { h: 0.0, omega: 1.0 };

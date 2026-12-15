@@ -122,7 +122,6 @@ fn stationary_wave() -> (AnalysisSettings, GroundMotion) {
             dt: 0.02,
             accel_x: vec![0.0; 3],
             accel_y: None,
-            accel_theta: None,
         },
     )
 }

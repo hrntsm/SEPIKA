@@ -16,7 +16,6 @@ pub fn ground_motion_from_wave_content(
             dt: cfg.th_dt,
             accel_x: first,
             accel_y: second,
-            accel_theta: None,
         },
     })
 }

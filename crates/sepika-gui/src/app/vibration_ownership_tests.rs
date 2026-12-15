@@ -220,17 +220,13 @@ fn lumped_time_history_ownership_distinguishes_current_pushover_generation_condi
 #[test]
 fn time_history_ownership_real_request_waits_then_runs_original_input_after_selection_change() {
     let mut app = ownership_unset_portal();
-    let input_a = app
-        .time_history_input(ownership_wave(1.0, 0.02), "A.csv".into())
-        .unwrap();
+    let input_a = app.time_history_input(ownership_wave(1.0, 0.02), "A.csv".into());
     app.session.apply_test_result(JobResult::TimeHistory(
         Box::new(Ok(ownership_result(11.0))),
         Box::new(input_a.source),
     ));
     let id_a = app.session.core.model.vibration_cases[0].id;
-    let input = app
-        .time_history_input(ownership_wave(0.0, 0.02), "B.csv".into())
-        .unwrap();
+    let input = app.time_history_input(ownership_wave(0.0, 0.02), "B.csv".into());
     let expected_identity = input.source.identity.clone();
     app.request_analysis(PendingAnalysis::TimeHistory(Box::new(input)));
     assert!(app.session.core.scoped.pending_unset_analysis.is_some());
@@ -292,7 +288,6 @@ fn time_history_ownership_real_request_cancellation_preserves_both_result_kinds(
         let mut app = ownership_unset_portal();
         let source = app
             .time_history_input(ownership_wave(1.0, 0.02), "A".into())
-            .unwrap()
             .source;
         app.session.apply_test_result(JobResult::TimeHistory(
             Box::new(Ok(ownership_result(11.0))),
@@ -323,8 +318,7 @@ fn time_history_ownership_real_request_cancellation_preserves_both_result_kinds(
             ))
         } else {
             PendingAnalysis::TimeHistory(Box::new(
-                app.time_history_input(ownership_wave(2.0, 0.02), "B".into())
-                    .unwrap(),
+                app.time_history_input(ownership_wave(2.0, 0.02), "B".into()),
             ))
         };
         app.request_analysis(pending);
@@ -395,7 +389,6 @@ fn time_history_ownership_existing_file_handlers_keep_read_payload_name_and_orig
         } else {
             let source = app
                 .time_history_input(ownership_wave(77.0, 0.02), "A.csv".into())
-                .unwrap()
                 .source;
             app.session.apply_test_result(JobResult::TimeHistory(
                 Box::new(Ok(ownership_result(77.0))),
@@ -518,7 +511,6 @@ fn time_history_ownership_rejection_failure_and_disconnection_preserve_results()
                     .source
             } else {
                 app.time_history_input(ownership_wave(1.0, 0.02), "A".into())
-                    .unwrap()
                     .source
             };
             if lumped {
@@ -542,7 +534,6 @@ fn time_history_ownership_rejection_failure_and_disconnection_preserve_results()
                     .source
             } else {
                 app.time_history_input(ownership_wave(1.0, 0.02), "A".into())
-                    .unwrap()
                     .source
             };
             let result = if failure == 4 {
@@ -650,9 +641,7 @@ fn time_history_ownership_rejection_failure_and_disconnection_preserve_results()
 fn time_history_ownership_pending_freezes_input_and_rejects_setting_changes_or_cancel() {
     for lumped in [false, true] {
         let mut app = ownership_unset_portal();
-        let input = app
-            .time_history_input(ownership_wave(1.0, 0.02), "B.csv".into())
-            .unwrap();
+        let input = app.time_history_input(ownership_wave(1.0, 0.02), "B.csv".into());
         let pending = if lumped {
             PendingAnalysis::LumpedMassTimeHistory(Box::new(
                 app.lumped_time_history_input(vec![0.0, 1.0], "B.csv".into()),
@@ -680,9 +669,7 @@ fn time_history_ownership_pending_freezes_input_and_rejects_setting_changes_or_c
             .contains("波形生成後"));
         assert!(app.session.core.model.vibration_cases.is_empty());
         assert!(app.session.core.model.lumped_vibration_cases.is_empty());
-        let input = app
-            .time_history_input(ownership_wave(1.0, 0.02), "B.csv".into())
-            .unwrap();
+        let input = app.time_history_input(ownership_wave(1.0, 0.02), "B.csv".into());
         app.session.core.scoped.pending_unset_analysis =
             Some(PendingAnalysis::TimeHistory(Box::new(input)));
         app.session.cancel_pending_analysis();
@@ -770,21 +757,17 @@ fn time_history_ownership_asynchronous_sample_entries_preserve_selected_existing
                 vec![0.77]
             );
         } else {
-            let input = app
-                .time_history_input(ownership_wave(77.0, 0.02), "A.csv".into())
-                .unwrap();
+            let input = app.time_history_input(ownership_wave(77.0, 0.02), "A.csv".into());
             app.session.apply_test_result(JobResult::TimeHistory(
                 Box::new(Ok(ownership_result(77.0))),
                 Box::new(input.source),
             ));
             let a = app.session.core.model.vibration_cases[0].clone();
             app.session.core.scoped.wave_library_selection = Some("A.csv".into());
-            let input = app
-                .time_history_input(
-                    Session::sample_wave(&app.session.core.analysis_cfg).unwrap(),
-                    "サンプル".into(),
-                )
-                .unwrap();
+            let input = app.time_history_input(
+                Session::sample_wave(&app.session.core.analysis_cfg).unwrap(),
+                "サンプル".into(),
+            );
             {
                 app.request_analysis(PendingAnalysis::TimeHistory(Box::new(input)));
                 if app.session.core.scoped.pending_unset_analysis.is_some() {
@@ -855,7 +838,7 @@ fn time_history_ownership_csv_parser_keeps_effective_arrays_and_source_name() {
         wave.accel_y.as_deref(),
         Some([10.0, -20.0, 30.0].as_slice())
     );
-    let input = app.time_history_input(wave, "B.csv".into()).unwrap();
+    let input = app.time_history_input(wave, "B.csv".into());
     app.session.apply_test_result(JobResult::TimeHistory(
         Box::new(Ok(ownership_result(22.0))),
         Box::new(input.source),
@@ -877,35 +860,4 @@ fn time_history_ownership_csv_parser_keeps_effective_arrays_and_source_name() {
         app.session.core.model.lumped_vibration_cases[0].wave_name,
         "B.csv"
     );
-}
-
-#[test]
-fn time_history_missing_phase_y_rejects_csv_and_library_before_requesting_analysis() {
-    for library in [false, true] {
-        let dir = test_tmp();
-        let path = dir.join("Yなし.csv");
-        std::fs::write(&path, "0\n1\n-1\n").unwrap();
-        let mut app = ownership_unset_portal();
-        app.session.core.analysis_cfg.phase_diff_enabled = true;
-        app.session.core.analysis_cfg.phase_diff_dir_y = true;
-        app.session
-            .set_wave_library_selection(Some("Yなし.csv".into()));
-        if library {
-            app.session.run_time_history_from_library_in(&dir);
-        } else {
-            app.run_time_history_from_csv_path(&path);
-        }
-        assert!(app
-            .session
-            .core
-            .scoped
-            .last_error
-            .as_ref()
-            .unwrap()
-            .contains("Y方向加速度"));
-        assert!(app.session.core.scoped.pending_unset_analysis.is_none());
-        assert!(app.session.core.scoped.job.is_none());
-        assert!(app.session.core.model.vibration_cases.is_empty());
-        std::fs::remove_file(path).unwrap();
-    }
 }

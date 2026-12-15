@@ -76,7 +76,6 @@ fn wave(accel_x: Vec<f64>) -> GroundMotion {
         dt: 0.02,
         accel_x,
         accel_y: None,
-        accel_theta: None,
     }
 }
 

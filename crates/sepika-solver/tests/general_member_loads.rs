@@ -169,7 +169,6 @@ fn run_with_tolerance(
             dt: 0.001,
             accel_x: vec![0.; 4],
             accel_y: None,
-            accel_theta: None,
         },
         &NewmarkCfg {
             beta: 0.25,
@@ -718,7 +717,6 @@ fn plastic_end_springs_public_time_history_with_tangent_damping_remains_finite()
             dt: 1e-5,
             accel_x: vec![0.; 6],
             accel_y: None,
-            accel_theta: None,
         },
         &NewmarkCfg {
             beta: 0.25,
@@ -807,7 +805,6 @@ fn initial_stiffness_damping_public_time_history_keeps_unloaded_basis_after_plas
                     dt,
                     accel_x: vec![0.; 6],
                     accel_y: None,
-                    accel_theta: None,
                 },
                 &NewmarkCfg {
                     beta: 0.25,

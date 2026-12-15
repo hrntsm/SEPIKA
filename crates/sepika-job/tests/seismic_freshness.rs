@@ -218,7 +218,6 @@ fn multiple_diaphragms_with_ambiguous_ownership_reject_both_directions() {
         dt: 0.01,
         accel_x: vec![0.0; 2],
         accel_y: None,
-        accel_theta: None,
     };
     let error =
         sepika_job::compute::compute_time_history(model.clone(), settings, wave).unwrap_err();

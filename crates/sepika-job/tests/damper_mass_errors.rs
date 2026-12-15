@@ -109,7 +109,6 @@ fn 公開固有値と時刻歴ジョブはダンパー質量不備をinvalid_inp
                     dt: 0.01,
                     accel_x: vec![0.0; 2],
                     accel_y: None,
-                    accel_theta: None,
                 };
                 check(compute_time_history(model.clone(), cfg, wave).unwrap_err());
             }
@@ -223,7 +222,6 @@ fn assert_job_input_error(model: Model) {
             dt: 0.01,
             accel_x: vec![0.0; 2],
             accel_y: None,
-            accel_theta: None,
         };
         assert!(matches!(
             compute_time_history(model.clone(), cfg, wave),

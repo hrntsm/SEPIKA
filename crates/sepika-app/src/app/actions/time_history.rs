@@ -8,29 +8,11 @@ impl App {
         &self,
         wave: sepika_solver::dynamic::timehistory::GroundMotion,
         wave_name: String,
-    ) -> sepika_job::JobResult<TimeHistoryInput<sepika_solver::dynamic::timehistory::GroundMotion>>
-    {
+    ) -> TimeHistoryInput<sepika_solver::dynamic::timehistory::GroundMotion> {
         let cfg = self.core.analysis_cfg;
-        let raw_identity = crate::app::vibration::vibration_identity(&(
-            wave.dt,
-            &wave.accel_x,
-            &wave.accel_y,
-            &wave.accel_theta,
-        ));
-        let effective = sepika_job::compute::effective_time_history_wave(
-            &cfg,
-            sepika_solver::dynamic::timehistory::GroundMotion {
-                dt: wave.dt,
-                accel_x: wave.accel_x.clone(),
-                accel_y: wave.accel_y.clone(),
-                accel_theta: wave.accel_theta.clone(),
-            },
-        )?;
+        let raw_identity = crate::app::vibration::vibration_identity(&wave);
         let analysis_identity = crate::app::vibration::vibration_identity(&(
-            effective.dt,
-            &effective.accel_x,
-            &effective.accel_y,
-            &effective.accel_theta,
+            &raw_identity,
             crate::app::vibration::vibration_settings(cfg, false),
         ));
         let identity = self.time_history_identity(&analysis_identity);
@@ -41,7 +23,7 @@ impl App {
             .iter()
             .find(|c| c.input_identity.as_ref() == Some(&identity))
             .map(|c| c.id.0);
-        Ok(TimeHistoryInput {
+        TimeHistoryInput {
             data: wave,
             source: TimeHistorySource {
                 raw_identity,
@@ -52,7 +34,7 @@ impl App {
                 dependency_identity: None,
                 target,
             },
-        })
+        }
     }
 
     pub(in crate::app) fn apply_time_history_result(
@@ -102,13 +84,7 @@ impl App {
 
     /// 入力波による時刻歴応答解析を実行する。表示名は「入力波」。
     pub fn run_time_history(&mut self, wave: sepika_solver::dynamic::timehistory::GroundMotion) {
-        let input = match self.time_history_input(wave, "入力波".into()) {
-            Ok(input) => input,
-            Err(error) => {
-                self.report_error(error.to_string());
-                return;
-            }
-        };
+        let input = self.time_history_input(wave, "入力波".into());
         self.run_time_history_input(input);
     }
 
@@ -135,13 +111,7 @@ impl App {
         &mut self,
         wave: sepika_solver::dynamic::timehistory::GroundMotion,
     ) {
-        let input = match self.time_history_input(wave, "入力波".into()) {
-            Ok(input) => input,
-            Err(error) => {
-                self.report_error(error.to_string());
-                return;
-            }
-        };
+        let input = self.time_history_input(wave, "入力波".into());
         self.start_time_history_input_job(input);
     }
 
@@ -205,13 +175,7 @@ impl App {
                 return;
             }
         };
-        let input = match self.time_history_input(wave, "サンプル".into()) {
-            Ok(input) => input,
-            Err(error) => {
-                self.report_error(error.to_string());
-                return;
-            }
-        };
+        let input = self.time_history_input(wave, "サンプル".into());
         self.run_time_history_input(input);
     }
 }

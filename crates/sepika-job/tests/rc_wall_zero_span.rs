@@ -18,7 +18,6 @@ fn 壁側柱の適用外理由を保ち線形時刻歴に標準地震荷重は�
         dt: 0.01,
         accel_x: vec![0.0; 3],
         accel_y: None,
-        accel_theta: None,
     };
     cfg.c0 = 0.1;
     let error = compute_time_history(model.clone(), cfg, wave()).unwrap_err();

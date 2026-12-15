@@ -123,7 +123,6 @@ fn loaded_recording_keeps_signed_udl_sections_and_unstored_step_peaks() {
             dt: 1.0,
             accel_x: vec![0.0; 5],
             accel_y: None,
-            accel_theta: None,
         };
         let zeros = vec![0.0; map.n_active()];
         let mut recorder = ThRecorder::new(&model, &map, &wave, [&zeros, &zeros], Some(2), None);

@@ -30,7 +30,6 @@ fn confirmed_bending_response_is_available_at_an_unrecorded_time() {
             16.0 / dt.powi(2) * displacement_mm,
         ],
         accel_y: None,
-        accel_theta: None,
     };
     let column_id = model.elements[0].id;
     let mut confirmed_times = Vec::new();

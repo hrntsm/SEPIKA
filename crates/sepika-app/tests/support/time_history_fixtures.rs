@@ -18,6 +18,5 @@ fn wave() -> GroundMotion {
         dt: 0.02,
         accel_x: vec![0.0, 1000.0, -500.0, 100.0, 0.0, 0.0],
         accel_y: Some(vec![0.0, 0.0, 0.0, 0.0, 2000.0, -2000.0]),
-        accel_theta: None,
     }
 }

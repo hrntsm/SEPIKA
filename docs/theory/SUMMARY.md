@@ -234,7 +234,7 @@
         - [入力時刻と初期状態](analysis/time-history/initial-state.md)
         - [線形時刻歴（Newmark-β）](analysis/time-history/linear.md)
         - [非線形時刻歴（Newmark-β ＋ Newton-Raphson）](analysis/time-history/nonlinear.md)
-        - [入力方向と位相差入力](analysis/time-history/ground-motion.md)
+        - [地震動の入力方向](analysis/time-history/ground-motion.md)
         - [質点系（串団子）非線形時刻歴](analysis/time-history/lumped-mass.md)
         - [層応答の集計](analysis/time-history/story-response.md)
             - [層せん断力（慣性力ベース）](analysis/time-history/results/shear.md)

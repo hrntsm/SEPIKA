@@ -591,34 +591,6 @@ impl App {
                     .range(10.0..=10000.0),
             );
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut cfg.phase_diff_enabled, "位相差入力")
-                .on_hover_text("見かけ速度で地震動が矩形基礎を通過する位相差からねじれ加振を生成");
-            ui.add_enabled_ui(cfg.phase_diff_enabled, |ui| {
-                ui.label("Vs[m/s]");
-                ui.add(
-                    egui::DragValue::new(&mut cfg.phase_diff_vs)
-                        .speed(10.0)
-                        .range(50.0..=2000.0),
-                );
-                ui.label("L[m]");
-                ui.add(
-                    egui::DragValue::new(&mut cfg.phase_diff_length_m)
-                        .speed(1.0)
-                        .range(1.0..=500.0),
-                );
-                ui.label("θ[°]");
-                ui.add(
-                    egui::DragValue::new(&mut cfg.phase_diff_incidence_deg)
-                        .speed(1.0)
-                        .range(0.0..=90.0),
-                );
-                ui.selectable_value(&mut cfg.phase_diff_dir_y, false, "X");
-                ui.selectable_value(&mut cfg.phase_diff_dir_y, true, "Y");
-                let lag = cfg.phase_lag_s();
-                ui.label(format!("位相遅れ {:.4}s", lag));
-            });
-        });
         self.commit_analysis_settings(cfg);
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -630,12 +602,10 @@ impl App {
                 .clicked()
             {
                 match Session::sample_wave(&cfg) {
-                    Ok(wave) => match self.time_history_input(wave, "サンプル".into()) {
-                        Ok(input) => {
-                            self.request_analysis(PendingAnalysis::TimeHistory(Box::new(input)))
-                        }
-                        Err(error) => self.report_error(error.to_string()),
-                    },
+                    Ok(wave) => {
+                        let input = self.time_history_input(wave, "サンプル".into());
+                        self.request_analysis(PendingAnalysis::TimeHistory(Box::new(input)))
+                    }
                     Err(e) => self.report_error(e.to_string()),
                 }
             }
@@ -732,13 +702,7 @@ impl App {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let input = match self.time_history_input(wave, name) {
-            Ok(input) => input,
-            Err(error) => {
-                self.report_error(error.to_string());
-                return;
-            }
-        };
+        let input = self.time_history_input(wave, name);
         self.request_analysis(PendingAnalysis::TimeHistory(Box::new(input)));
     }
 

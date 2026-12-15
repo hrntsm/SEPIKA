@@ -1349,7 +1349,6 @@ mod tests {
             dt: 0.01,
             accel_x: vec![0.0; 3],
             accel_y: None,
-            accel_theta: None,
         });
         assert!(
             app.core.scoped.last_error.is_none(),
