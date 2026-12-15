@@ -30,8 +30,8 @@ pub use nonlinear::{
     nonlinear_time_history_with_prepared_elements, NonlinearThCfg,
 };
 pub use result::{
-    AxialForcePeakSnapshot, AxialForcePeaks, ForcePeakSnapshot, ResponseHistory, ResponseResult,
-    StoryResponse, ThRecording,
+    AxialForcePeakSnapshot, AxialForcePeaks, ForcePeakSnapshot, HistoryChannel, ResponseHistory,
+    ResponseResult, StoryResponse, ThRecording,
 };
 
 #[cfg(test)]

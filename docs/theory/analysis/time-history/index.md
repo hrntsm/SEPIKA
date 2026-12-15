@@ -13,4 +13,3 @@
 - [層応答の集計](story-response.md)
 - [詳細記録のフレーム間引き（record_every）](record-interval.md)
 - [全区間の実行と完了結果の保存](completion.md)
-- [代表応答波形の繰返し計数](cycle-count.md)

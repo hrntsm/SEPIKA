@@ -244,7 +244,6 @@
             - [代表応答記録](analysis/time-history/results/representative.md)
         - [詳細記録のフレーム間引き（record_every）](analysis/time-history/record-interval.md)
         - [全区間の実行と完了結果の保存](analysis/time-history/completion.md)
-        - [代表応答波形の繰返し計数](analysis/time-history/cycle-count.md)
     - [増分解析（プッシュオーバー解析）](analysis/pushover/index.md)
         - [実行条件](analysis/pushover/requirements.md)
         - [採用する水平荷重](analysis/pushover/horizontal-load.md)

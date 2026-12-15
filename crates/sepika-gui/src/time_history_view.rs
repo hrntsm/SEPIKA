@@ -4,13 +4,7 @@ use crate::story_response::{
     StoryResponseKind,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub enum TimeHistorySource {
-    #[default]
-    NodeDisp,
-    StoryShear,
-    StoryDriftAngle,
-}
+use sepika_solver::dynamic::timehistory::HistoryChannel;
 
 /// 結果タブ「時刻歴」の表示モード（波形／層応答分布を排他切替）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -87,11 +81,11 @@ fn waveform_panel(ui: &mut egui::Ui, app: &mut App) {
             .node
             .map(|n| format!("節点 N{} 変位", n.0))
             .unwrap_or_else(|| "節点変位".to_string());
-        ui.selectable_value(&mut source, TimeHistorySource::NodeDisp, node_label);
-        ui.selectable_value(&mut source, TimeHistorySource::StoryShear, "ベースシア");
+        ui.selectable_value(&mut source, HistoryChannel::NodeDisp, node_label);
+        ui.selectable_value(&mut source, HistoryChannel::StoryShear, "ベースシア");
         ui.selectable_value(
             &mut source,
-            TimeHistorySource::StoryDriftAngle,
+            HistoryChannel::StoryDriftAngle,
             "層間変形角(最上階)",
         );
     });
@@ -102,11 +96,7 @@ fn waveform_panel(ui: &mut egui::Ui, app: &mut App) {
         app.ui.view.time_history_source = source;
     }
 
-    let series = match source {
-        TimeHistorySource::NodeDisp => &data.history.node_disp,
-        TimeHistorySource::StoryShear => &data.history.base_shear,
-        TimeHistorySource::StoryDriftAngle => &data.history.top_drift_angle,
-    };
+    let (series, peak_abs) = data.history.series(source);
     let values: Vec<[f64; 2]> = data
         .time
         .iter()
@@ -115,18 +105,12 @@ fn waveform_panel(ui: &mut egui::Ui, app: &mut App) {
         .collect();
 
     let (ylabel, line_color) = match source {
-        TimeHistorySource::NodeDisp => ("変位 [mm]", crate::theme::DATA_BLUE),
-        TimeHistorySource::StoryShear => ("ベースシア [N]", crate::theme::PARETO_RED),
-        TimeHistorySource::StoryDriftAngle => ("層間変形角 [rad]", crate::theme::GOOD_GREEN),
+        HistoryChannel::NodeDisp => ("変位 [mm]", crate::theme::DATA_BLUE),
+        HistoryChannel::StoryShear => ("ベースシア [N]", crate::theme::PARETO_RED),
+        HistoryChannel::StoryDriftAngle => ("層間変形角 [rad]", crate::theme::GOOD_GREEN),
     };
 
-    let summary = sepika_solver::rainflow::rainflow_summary(series);
-    ui.label(format!("最大絶対値: {:.4e}", summary.peak_abs));
-    ui.label(format!(
-        "レインフロー(代表応答): 等価繰返し数 {:.1} 回 / 最大振れ幅 {:.4e}",
-        summary.equivalent_cycles, summary.max_range
-    ))
-    .on_hover_text("選択した代表応答波形の繰返し計数（ASTM E1049 3 点法）。");
+    ui.label(format!("最大絶対値: {peak_abs:.4e}"));
 
     let plot = egui_plot::Plot::new("time_history_plot")
         .legend(egui_plot::Legend::default())
@@ -155,9 +139,9 @@ fn waveform_panel(ui: &mut egui::Ui, app: &mut App) {
                 ui.label(format!("t = {:.3} s", t));
                 ui.separator();
                 ui.label(match source {
-                    TimeHistorySource::NodeDisp => format!("変位 = {:.3} mm", val),
-                    TimeHistorySource::StoryShear => format!("せん断 = {:.3} N", val),
-                    TimeHistorySource::StoryDriftAngle => format!("変形角 = {:.6} rad", val),
+                    HistoryChannel::NodeDisp => format!("変位 = {:.3} mm", val),
+                    HistoryChannel::StoryShear => format!("せん断 = {:.3} N", val),
+                    HistoryChannel::StoryDriftAngle => format!("変形角 = {:.6} rad", val),
                 });
             });
         }

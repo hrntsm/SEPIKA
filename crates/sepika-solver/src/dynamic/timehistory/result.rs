@@ -54,6 +54,45 @@ pub struct ResponseHistory {
     pub top_drift_angle: Vec<f64>,
 }
 
+/// 代表応答時刻歴の記録量。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryChannel {
+    NodeDisp,
+    StoryShear,
+    StoryDriftAngle,
+}
+
+impl ResponseHistory {
+    /// 記録系列と最大絶対値を返す。系列が空の場合は 0 とする。
+    pub fn series(&self, channel: HistoryChannel) -> (&[f64], f64) {
+        let values = match channel {
+            HistoryChannel::NodeDisp => &self.node_disp,
+            HistoryChannel::StoryShear => &self.base_shear,
+            HistoryChannel::StoryDriftAngle => &self.top_drift_angle,
+        };
+        (
+            values,
+            values
+                .iter()
+                .fold(0.0_f64, |max, value| max.max(value.abs())),
+        )
+    }
+}
+
+#[test]
+fn representative_response_preserves_signed_values_and_absolute_peak() {
+    let history = ResponseHistory {
+        node_disp: vec![-4.0, 2.0],
+        base_shear: vec![1.0, 7.0],
+        ..Default::default()
+    };
+    let (values, peak) = history.series(HistoryChannel::NodeDisp);
+    assert_eq!(values, [-4.0, 2.0]);
+    assert_eq!(peak, 4.0);
+    assert_eq!(history.series(HistoryChannel::StoryShear).1, 7.0);
+    assert_eq!(history.series(HistoryChannel::StoryDriftAngle).1, 0.0);
+}
+
 /// 時刻歴応答の詳細記録（3D アニメーション・層応答グラフ・部材履歴用）。
 ///
 /// 開始確定点・絶対 step の `record_every` 倍・最終確定点を記録する。
