@@ -160,3 +160,14 @@ fn default_local_ref_vector_follows_vertical_rule() {
         [0.0, 0.0, 1.0]
     );
 }
+
+#[test]
+fn member_slope_and_projection_use_three_dimensional_coordinates() {
+    let a = [0.0; 3];
+    assert!(!super::is_horizontal_member([a, a]));
+    assert!(super::is_horizontal_member([a, [300.0, 400.0, 25.0]]));
+    assert!(!super::is_horizontal_member([a, [300.0, 400.0, 25.01]]));
+    assert!(super::project_to_axis(a, a, a).is_none());
+    let p = super::project_to_axis([6.0, 5.0, 8.0], a, [3.0, 0.0, 4.0]).unwrap();
+    assert_eq!((p.fraction, p.length_mm, p.distance_mm), (2.0, 5.0, 5.0));
+}

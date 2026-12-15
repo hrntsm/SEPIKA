@@ -111,8 +111,7 @@ impl BeamElement {
         let j = sec.resolved_j().map_err(section_error)?;
         let (iy, iz, as_y, as_z) = (sec.iz, sec.iy, as_z, as_y);
 
-        let lp = ((p1[0] - p0[0]).powi(2) + (p1[1] - p0[1]).powi(2)).sqrt();
-        let is_horizontal = lp > 1e-9 && (p1[2] - p0[2]).abs() <= 0.05 * lp;
+        let is_horizontal = sepika_core::geom::is_horizontal_member([p0, p1]);
         let factors = breakdown_with(model, data, &sec, geom)?;
         let iz = iz * factors.slab;
 

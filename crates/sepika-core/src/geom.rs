@@ -206,5 +206,35 @@ fn jacobi_eigen_sym3(mut a: [[f64; 3]; 3]) -> ([f64; 3], [[f64; 3]; 3]) {
     ([a[0][0], a[1][1], a[2][2]], v)
 }
 
+/// 部材軸の延長線上への正射影。位置比は端点で切り詰めません。
+pub struct AxisProjection {
+    pub fraction: f64,
+    pub length_mm: f64,
+    pub distance_mm: f64,
+}
+
+/// 点と軸端の座標 [mm] から正射影を返します。軸長がゼロまたは非有限なら None。
+pub fn project_to_axis(point: [f64; 3], a: [f64; 3], b: [f64; 3]) -> Option<AxisProjection> {
+    let axis = vec3::sub(b, a);
+    let len2 = vec3::dot(axis, axis);
+    if !len2.is_finite() || len2 <= 0.0 {
+        return None;
+    }
+    let fraction = vec3::dot(vec3::sub(point, a), axis) / len2;
+    let projected = vec3::add(a, vec3::scale(axis, fraction));
+    Some(AxisProjection {
+        fraction,
+        length_mm: len2.sqrt(),
+        distance_mm: vec3::dist(projected, point),
+    })
+}
+
+/// 水平投影長 [mm] が正で勾配が 5% 以下の部材かを判定します。
+pub fn is_horizontal_member([a, b]: [[f64; 3]; 2]) -> bool {
+    let [dx, dy, dz] = vec3::sub(b, a);
+    let plan_mm = dx.hypot(dy);
+    plan_mm > 1e-9 && dz.abs() <= 0.05 * plan_mm
+}
+
 #[cfg(test)]
 mod tests;
