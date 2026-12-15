@@ -41,9 +41,12 @@ pub(crate) fn check_beam(
     let z_weak = nonzero(section_modulus(sec.iz, b / 2.0));
 
     let sigma_ax = n.abs() / area;
-    let sigma_by = mz.abs() / z_strong;
-    let sigma_bz = my.abs() / z_weak;
-    let sigma_b_pipe = (mz.powi(2) + my.powi(2)).sqrt() / z_strong;
+    let bending = super::BendingStresses::new(mz, my, z_strong, z_weak);
+    let super::BendingStresses {
+        strong: sigma_by,
+        weak: sigma_bz,
+        pipe: sigma_b_pipe,
+    } = bending;
 
     let ft_val = steel_ft(f, term);
     let fs_val = steel_fs(f, term);
@@ -86,18 +89,10 @@ pub(crate) fn check_beam(
         _ => (ft_val, None),
     };
 
+    let (ratio_my, ratio_mz) = bending.ratios(shape, fb_strong, fb_weak);
     let tension_with_strong_bending = strong_axis_h_tension(forces, sec);
     let (ratio_comb, axial_basis) = if n < 0.0 {
-        let ratio = match shape {
-            ShapeCategory::Pipe => {
-                sigma_ax / safe_denom(fc_val) + sigma_b_pipe / safe_denom(fb_strong)
-            }
-            _ => {
-                sigma_ax / safe_denom(fc_val)
-                    + sigma_by / safe_denom(fb_strong)
-                    + sigma_bz / safe_denom(fb_weak)
-            }
-        };
+        let ratio = sigma_ax / safe_denom(fc_val) + ratio_my + ratio_mz;
         (ratio, "圧縮+曲げ: σc/fc(座屈考慮)+ΣσB/fb")
     } else if tension_with_strong_bending {
         (
@@ -110,14 +105,6 @@ pub(crate) fn check_beam(
             _ => (sigma_ax + sigma_by + sigma_bz) / safe_denom(ft_val),
         };
         (ratio, "引張+曲げ: (σt+ΣσB)/ft")
-    };
-
-    let (ratio_my, ratio_mz) = match shape {
-        ShapeCategory::Pipe => (sigma_b_pipe / safe_denom(fb_strong), 0.0),
-        _ => (
-            sigma_by / safe_denom(fb_strong),
-            sigma_bz / safe_denom(fb_weak),
-        ),
     };
 
     let term_label = match term {

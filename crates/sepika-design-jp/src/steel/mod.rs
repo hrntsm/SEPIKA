@@ -1756,6 +1756,31 @@ fn h_column_weak_shear_combination_reason(
     })
 }
 
+struct BendingStresses {
+    strong: f64,
+    weak: f64,
+    pipe: f64,
+}
+
+impl BendingStresses {
+    fn new(mz: f64, my: f64, z_strong: f64, z_weak: f64) -> Self {
+        Self {
+            strong: mz.abs() / z_strong,
+            weak: my.abs() / z_weak,
+            pipe: (mz.powi(2) + my.powi(2)).sqrt() / z_strong,
+        }
+    }
+    fn ratios(&self, shape: ShapeCategory, fb_strong: f64, fb_weak: f64) -> (f64, f64) {
+        match shape {
+            ShapeCategory::Pipe => (self.pipe / safe_denom(fb_strong), 0.0),
+            _ => (
+                self.strong / safe_denom(fb_strong),
+                self.weak / safe_denom(fb_weak),
+            ),
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod test_support {
     use sepika_core::ids::{MaterialId, SectionId};
