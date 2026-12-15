@@ -1,7 +1,7 @@
 use super::beam::{beam_qd1_face_distance, frame_end_positions};
 use super::{axis_props_from_shape, beam_supports_slab};
-use crate::material_strength::{main_rebar_grade, rebar_sigma_y_of};
-use crate::ultimate::rc_props::RcDirection;
+use crate::material_strength::{concrete_allowable_bond, main_rebar_grade, rebar_sigma_y_of};
+use crate::ultimate::{rc_props::RcDirection, RcUltimateBondPlacement};
 use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::geom::vec3::{dist, dot, local_frame_axes, sub};
 use sepika_core::ids::SlabId;
@@ -210,11 +210,8 @@ pub(crate) fn beam_qd1_slab_contribution(
         {
             return None;
         }
-        let flange_width_mm = if clear_width_mm < span_mm / 2.0 {
-            (0.5 - 0.6 * clear_width_mm / span_mm) * clear_width_mm
-        } else {
-            0.1 * span_mm
-        };
+        let flange_width_mm =
+            sepika_element::frame::beam::continuous_slab_width_mm(clear_width_mm, span_mm);
         let adjacent: Vec<_> = model
             .slabs
             .iter()
@@ -405,10 +402,16 @@ pub(crate) fn beam_qd1_slab_contribution(
                     let top_bar = a[2] - (rel_top_mm - panel.thickness_mm) >= 300.0;
                     let cover_factor = (min_side_cover_mm / (1.5 * db_mm)).min(1.0);
                     let fa_n_mm2 = |long| {
-                        cover_factor * slab_concrete_allowable_bond(panel.fc_n_mm2, top_bar, long)
+                        cover_factor * concrete_allowable_bond(panel.fc_n_mm2, top_bar, long)
                     };
-                    let fb_n_mm2 =
-                        (if top_bar { 0.8 } else { 1.0 }) * (panel.fc_n_mm2 / 40.0 + 0.9);
+                    let placement = if top_bar {
+                        RcUltimateBondPlacement::TopCast
+                    } else {
+                        RcUltimateBondPlacement::Other
+                    };
+                    let fb_n_mm2 = placement
+                        .base_strength(panel.fc_n_mm2, sepika_core::units::ConcreteClass::Normal)
+                        .ok()?;
                     // 横補強筋や仕口拘束による強度の増加には依存しない。
                     let k = 0.3 * (c_mm / db_mm) + 0.4;
                     let (allowable_factor, stress_factor) =
@@ -495,13 +498,4 @@ fn slab_support_width(
         && d >= slab_thickness_mm
         && (top_z_mm - slab_top_z_mm).abs() <= TOL_MM)
         .then_some(b)
-}
-
-fn slab_concrete_allowable_bond(fc_n_mm2: f64, top_bar: bool, long_term: bool) -> f64 {
-    let long_n_mm2 = if top_bar {
-        (fc_n_mm2 / 15.0).min(0.9 + 2.0 * fc_n_mm2 / 75.0)
-    } else {
-        (fc_n_mm2 / 10.0).min(1.35 + fc_n_mm2 / 25.0)
-    };
-    long_n_mm2 * if long_term { 1.0 } else { 1.5 }
 }

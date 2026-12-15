@@ -13,6 +13,15 @@ pub(super) struct SlabFlange {
     pub(super) thickness_mm: f64,
 }
 
+/// 連続梁の片側のスラブ協力幅 [mm]。内法幅は非負、スパンは正の有限値 [mm]。
+pub fn continuous_slab_width_mm(clear_width_mm: f64, span_mm: f64) -> f64 {
+    if clear_width_mm < 0.5 * span_mm {
+        (0.5 - 0.6 * clear_width_mm / span_mm) * clear_width_mm
+    } else {
+        0.1 * span_mm
+    }
+}
+
 fn flanged_inertia(b_mm: f64, d_mm: f64, sides: &[Option<SlabFlange>; 2]) -> Result<f64, String> {
     if !b_mm.is_finite() || b_mm <= 0.0 || !d_mm.is_finite() || d_mm <= 0.0 {
         return Err("梁幅・せいは正の有限値が必要です".into());
@@ -376,11 +385,7 @@ fn rc_beam_slab_strips_in(
             return Err(format!("床板 {}: 内法距離が非有限です", id.0));
         }
         let a_mm = raw_a_mm.max(0.0);
-        let ba_mm = if a_mm < 0.5 * length_mm {
-            (0.5 - 0.6 * a_mm / length_mm) * a_mm
-        } else {
-            0.1 * length_mm
-        };
+        let ba_mm = continuous_slab_width_mm(a_mm, length_mm);
         strips[side].push(RcBeamSlabStrip {
             slab: id,
             span,
@@ -587,6 +592,18 @@ fn is_horizontal([p0, p1]: [[f64; 3]; 2]) -> bool {
 mod slab_geometry_tests {
     use super::*;
     use sepika_core::ids::SlabId;
+
+    #[test]
+    fn continuous_slab_width_reaches_its_limit_at_half_the_span() {
+        for (clear, expected) in [
+            (0.0, 0.0),
+            (1000.0, 350.0),
+            (2000.0, 400.0),
+            (2500.0, 400.0),
+        ] {
+            assert!((super::continuous_slab_width_mm(clear, 4000.0) - expected).abs() < 1e-10);
+        }
+    }
 
     #[test]
     fn unequal_flange_rectangles_and_exchange_match_independent_inertia() {
