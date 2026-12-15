@@ -223,17 +223,14 @@ fn rc_rebar_sizes_are_retained_in_recorded_calculation_inputs() {
             .result_reference(target, static_key.clone(), DisplayConditions::default())
             .unwrap();
 
-        let input = app
-            .time_history_input(
-                GroundMotion {
-                    dt: 0.02,
-                    accel_x: vec![0.0, 10.0, -10.0],
-                    accel_y: None,
-                    accel_theta: None,
-                },
-                "入力波".into(),
-            )
-            .unwrap();
+        let input = app.time_history_input(
+            GroundMotion {
+                dt: 0.02,
+                accel_x: vec![0.0, 10.0, -10.0],
+                accel_y: None,
+            },
+            "入力波".into(),
+        );
         app.apply_time_history_result(
             Ok(super::tests::dummy_th(vec![0.0, 0.02, 0.04])),
             input.source,

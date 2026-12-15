@@ -6,9 +6,7 @@
 
 use super::geom::{recording_face_force, recording_force};
 use super::types::{HingeEvent, HingeLevel};
-use sepika_core::flexural_strength::{
-    member_flexural_yield_moment, section_elastic_modulus, FlexuralStrengthFactors,
-};
+use sepika_core::ids::ElemId;
 use sepika_core::material_grade::{
     material_strength_factor_main_rebar, resolve_incremental_steel_strength,
 };
@@ -16,6 +14,9 @@ use sepika_core::model::{ElementData, MaterialCategory, Model};
 use sepika_core::section_shape::SectionShape;
 use sepika_core::structure_kind::StructureKind;
 use sepika_element::behavior::{Ctx, ElementBehavior, LoadedFrameResponse};
+use sepika_section::flexural_strength::{
+    member_flexural_yield_moment, section_elastic_modulus, FlexuralStrengthFactors,
+};
 
 /// 部材塑性率の終局ヒンジ判定値（既定値 4.0）。この値以上のヒンジを Ultimate と分類する。
 const ULTIMATE_DUCTILITY: f64 = 4.0;
@@ -63,7 +64,7 @@ fn member_moment_thresholds(elem: &ElementData, model: &Model) -> HingeThreshold
             _,
         ) => {
             let fc = mat.and_then(|m| m.fc).unwrap_or(0.0);
-            let mc = sepika_core::rc_capacity::rc_crack_moment(fc, ze);
+            let mc = sepika_section::rc_capacity::rc_crack_moment(fc, ze);
             let my = member_flexural_yield_moment(elem, model, factors);
             HingeThreshold { mc: mc.min(my), my }
         }
@@ -75,7 +76,7 @@ fn member_moment_thresholds(elem: &ElementData, model: &Model) -> HingeThreshold
             let my = member_flexural_yield_moment(elem, model, factors);
             let fc = mat.and_then(|m| m.fc).unwrap_or(0.0);
             let mc = if fc > 0.0 {
-                sepika_core::rc_capacity::rc_crack_moment(fc, ze).min(my)
+                sepika_section::rc_capacity::rc_crack_moment(fc, ze).min(my)
             } else {
                 my
             };
@@ -165,5 +166,126 @@ pub(crate) fn track_hinges(
                 ductility: mu,
             });
         }
+    }
+}
+
+/// 材端ごとの最高ヒンジレベル・最大塑性率・初出ステップ。
+#[derive(Clone, Debug)]
+pub struct EndHinge {
+    pub elem: ElemId,
+    /// 材軸位置が 0.5 以上なら j 端、それ以外は i 端。
+    pub end_j: bool,
+    pub level: HingeLevel,
+    pub max_ductility: f64,
+    pub first_step: u32,
+}
+
+/// 指定したステップまでの発生履歴を部材番号順、i 端・j 端順に集約する。未指定なら全履歴を使う。
+pub fn aggregate_hinges_at(hinges: &[HingeEvent], step: Option<usize>) -> Vec<EndHinge> {
+    let mut ends = std::collections::BTreeMap::new();
+    for h in hinges
+        .iter()
+        .filter(|h| step.is_none_or(|limit| h.step as usize <= limit))
+    {
+        let end_j = h.pos >= 0.5;
+        let end = ends.entry((h.elem, end_j)).or_insert(EndHinge {
+            elem: h.elem,
+            end_j,
+            level: h.level,
+            max_ductility: h.ductility,
+            first_step: h.step,
+        });
+        end.level = end.level.max(h.level);
+        if h.ductility > end.max_ductility {
+            end.max_ductility = h.ductility;
+        }
+        end.first_step = end.first_step.min(h.step);
+    }
+    ends.into_values().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn event(elem: u32, pos: f64, level: HingeLevel, ductility: f64, step: u32) -> HingeEvent {
+        HingeEvent {
+            step,
+            elem: ElemId(elem),
+            pos,
+            level,
+            ductility,
+        }
+    }
+
+    #[test]
+    fn aggregate_hinges_dedups_same_elem_and_end() {
+        let hinges = vec![
+            event(0, 0.0, HingeLevel::Crack, 1.0, 1),
+            event(0, 0.0, HingeLevel::Crack, 1.2, 2),
+            event(0, 0.0, HingeLevel::Crack, 1.5, 3),
+        ];
+        let markers = aggregate_hinges_at(&hinges, None);
+        assert_eq!(markers.len(), 1);
+    }
+
+    #[test]
+    fn aggregate_hinges_picks_highest_level_and_max_ductility() {
+        let hinges = vec![
+            event(0, 0.0, HingeLevel::Crack, 1.0, 1),
+            event(0, 0.0, HingeLevel::Yield, 1.5, 2),
+            event(0, 0.0, HingeLevel::Crack, 1.8, 3),
+        ];
+        let markers = aggregate_hinges_at(&hinges, None);
+        assert_eq!(markers.len(), 1);
+        assert!(matches!(markers[0].level, HingeLevel::Yield));
+        assert!((markers[0].max_ductility - 1.8).abs() < 1e-9);
+        let early = aggregate_hinges_at(&hinges, Some(1));
+        assert_eq!(early[0].level, HingeLevel::Crack);
+        assert_eq!(early[0].max_ductility, 1.0);
+    }
+
+    #[test]
+    fn aggregate_hinges_keeps_min_step_as_first_step() {
+        let hinges = vec![
+            event(0, 0.0, HingeLevel::Yield, 1.0, 5),
+            event(0, 0.0, HingeLevel::Yield, 1.2, 3),
+            event(0, 0.0, HingeLevel::Yield, 1.1, 8),
+        ];
+        let markers = aggregate_hinges_at(&hinges, None);
+        assert_eq!(markers.len(), 1);
+        assert_eq!(markers[0].first_step, 3);
+    }
+
+    #[test]
+    fn aggregate_hinges_separates_by_end() {
+        let hinges = vec![
+            event(0, 0.2, HingeLevel::Crack, 1.0, 1),
+            event(0, 0.8, HingeLevel::Yield, 1.0, 1),
+            event(0, 0.5, HingeLevel::Ultimate, 1.0, 1),
+        ];
+        let markers = aggregate_hinges_at(&hinges, None);
+        assert_eq!(markers.len(), 2);
+        let i_end = markers.iter().find(|m| !m.end_j).unwrap();
+        let j_end = markers.iter().find(|m| m.end_j).unwrap();
+        assert!(matches!(i_end.level, HingeLevel::Crack));
+        assert!(matches!(j_end.level, HingeLevel::Ultimate));
+    }
+
+    #[test]
+    fn aggregate_hinges_separates_by_elem() {
+        let hinges = vec![
+            event(0, 0.0, HingeLevel::Crack, 1.0, 1),
+            event(1, 0.0, HingeLevel::Yield, 1.0, 1),
+        ];
+        let markers = aggregate_hinges_at(&hinges, None);
+        assert_eq!(markers.len(), 2);
+        assert!(markers.iter().any(|m| m.elem == ElemId(0)));
+        assert!(markers.iter().any(|m| m.elem == ElemId(1)));
+    }
+
+    #[test]
+    fn aggregate_hinges_empty_input() {
+        let markers = aggregate_hinges_at(&[], None);
+        assert!(markers.is_empty());
     }
 }

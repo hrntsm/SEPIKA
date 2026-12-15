@@ -1043,7 +1043,95 @@ pub struct Comparison {
     pub displacements: Vec<Result<(f64, ResultReference), String>>,
     pub impacts: Vec<Vec<MemberImpact>>,
 }
+pub struct SectionChange<'a> {
+    pub member: ElemId,
+    pub story: Option<&'a str>,
+    pub before: Option<&'a str>,
+    pub after: Option<&'a str>,
+}
+
 impl Comparison {
+    /// 固定対象のうち、本案から断面割当が変わった部材を固定順に返す。
+    pub fn section_changes<'a>(
+        &'a self,
+        owner: &'a App,
+        proposal: usize,
+    ) -> Vec<SectionChange<'a>> {
+        let baseline = &owner.studies.items[self.study].baseline.model;
+        let current = &self.entries[proposal].input.model;
+        self.fixed
+            .iter()
+            .filter_map(|&member| {
+                let before = baseline.element(member)?;
+                let after = current.element(member)?;
+                if before.section == after.section {
+                    return None;
+                }
+                Some(SectionChange {
+                    member,
+                    story: baseline
+                        .member_story(before)
+                        .and_then(|id| baseline.stories.iter().find(|story| story.id == id))
+                        .map(|story| story.name.as_str()),
+                    before: before
+                        .section
+                        .and_then(|id| baseline.section(id))
+                        .map(|s| s.name.as_str()),
+                    after: after
+                        .section
+                        .and_then(|id| current.section(id))
+                        .map(|s| s.name.as_str()),
+                })
+            })
+            .collect()
+    }
+
+    /// 表示対象の準備済み荷重を先頭案の同じケース ID と比較する。
+    pub fn auto_loads(
+        &self,
+        proposal: usize,
+    ) -> impl Iterator<Item = (&str, sepika_job::auto_loads::AutoLoadComparison)> {
+        let baseline = &self.entries[0].app.core.model;
+        self.entries[proposal]
+            .app
+            .core
+            .model
+            .load_cases
+            .iter()
+            .map(move |case| {
+                (
+                    case.name.as_str(),
+                    sepika_job::auto_loads::compare_auto_loads(case, baseline),
+                )
+            })
+    }
+
+    /// 階名、地震用階重量、先頭案の同じ階との差を N で返す。重量が欠ける場合は差を返さない。
+    pub fn seismic_weights(
+        &self,
+        proposal: usize,
+    ) -> impl Iterator<Item = (&str, Option<f64>, Option<f64>)> {
+        let baseline = &self.entries[0].app.core.model;
+        self.entries[proposal]
+            .app
+            .core
+            .model
+            .stories
+            .iter()
+            .map(move |story| {
+                let base = baseline
+                    .stories
+                    .iter()
+                    .find(|s| s.id == story.id)
+                    .and_then(|s| s.seismic_weight);
+                (
+                    story.name.as_str(),
+                    story.seismic_weight,
+                    story.seismic_weight.zip(base).map(|(a, b)| a - b),
+                )
+            })
+    }
+
     pub fn new(owner: &App, study: usize) -> Result<Self, String> {
         let item = owner.studies.items.get(study).ok_or("検討なし")?;
         let fixed = fixed_members(item);

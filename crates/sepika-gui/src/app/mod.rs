@@ -511,7 +511,7 @@ pub struct UiViewState {
     /// 時刻歴詳細ウィンドウの梁・柱ループで表示する曲げ軸（true=強軸Mz／false=弱軸My）。
     pub th_detail_axis_z: bool,
     /// 時刻歴グラフの表示項目選択
-    pub time_history_source: crate::time_history_view::TimeHistorySource,
+    pub time_history_source: sepika_solver::dynamic::timehistory::HistoryChannel,
     /// 時刻歴結果タブの表示モード（時刻歴波形／層応答分布）
     pub time_history_view_mode: crate::time_history_view::TimeHistoryViewMode,
     /// 層応答分布グラフの表示項目選択
@@ -544,7 +544,7 @@ impl Default for UiViewState {
             design_view: DesignView::default(),
             hinge_mn_camera: crate::viewer::CameraState::default(),
             th_detail_axis_z: true,
-            time_history_source: crate::time_history_view::TimeHistorySource::default(),
+            time_history_source: sepika_solver::dynamic::timehistory::HistoryChannel::NodeDisp,
             time_history_view_mode: crate::time_history_view::TimeHistoryViewMode::default(),
             story_response_kind: crate::story_response::StoryResponseKind::default(),
             story_response_dir: crate::story_response::StoryRespDir::default(),

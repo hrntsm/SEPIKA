@@ -8,13 +8,15 @@ use sepika_element::frame::beam::BeamElement;
 use sepika_element::springs::spring::NodalSpringElement;
 use sepika_element::transform::LocalFrame;
 use sepika_element::wall::side_column::wall_side_column_release;
-use sepika_solver::statics::analysis::Analysis;
 use sepika_solver::statics::linear::{StaticOnce, StoryRigidityEvaluation};
 
 pub use sepika_solver::statics::linear::RigidFloorStoryRigidity;
 
 use super::eccentricity_analysis::validate_rigidity_column_axes;
 use super::story_columns::story_layer;
+
+/// 壁展開済みモデルと剛床主節点から、記録で補えない層剛性を求める関数。
+pub type FloorResponse = fn(&Model, NodeId) -> Result<RigidFloorStoryRigidity, String>;
 
 const FLOOR_DOFS: [Dof; 3] = [Dof::Ux, Dof::Uy, Dof::Rz];
 pub(super) const ROUND_OFF: f64 = 512.0 * f64::EPSILON;
@@ -35,25 +37,6 @@ fn evaluation_error(story: StoryId, reason: String) -> String {
         "階{}の剛床の剛心・ねじり剛性を算定できません: {reason}",
         story.0
     )
-}
-
-fn rigidity_from_analysis(
-    model: &Model,
-    master: NodeId,
-    analysis: Option<&Analysis<'_>>,
-) -> Result<RigidFloorStoryRigidity, String> {
-    let prepared;
-    let analysis = match analysis {
-        Some(analysis) => analysis,
-        None => {
-            prepared = Analysis::prepare(model).map_err(|error| error.to_string())?;
-            &prepared
-        }
-    };
-    let flexibility = analysis
-        .nodal_planar_flexibility(master)
-        .map_err(|error| error.to_string())?;
-    rigidity_from_flexibility(model.nodes[master.index()].coord, flexibility)
 }
 
 pub(super) fn with_wall_elements(model: &Model) -> Cow<'_, Model> {
@@ -131,13 +114,14 @@ fn validate_rigidity_inputs(model: &Model, story: StoryId) -> Result<(), String>
 /// 独立な X・Y・Mz 荷重から剛心と層剛性を返す。
 /// 単層・上端単一剛床・基部の面内固定を確認できる線形弾性モデルに適用する。
 pub fn rigid_floor_story_rigidity(
+    response: FloorResponse,
     model: &Model,
     story: StoryId,
 ) -> Result<RigidFloorStoryRigidity, String> {
     validate_rigidity_inputs(model, story)?;
     let model = with_wall_elements(model);
     evaluation_master(&model, story)
-        .and_then(|master| rigidity_from_analysis(&model, master, None))
+        .and_then(|master| response(&model, master))
         .map_err(|reason| evaluation_error(story, reason))
 }
 
@@ -252,66 +236,25 @@ pub(super) fn evaluation_master(model: &Model, story: StoryId) -> Result<NodeId,
     Ok(floor.master)
 }
 
-fn rigidity_from_flexibility(
-    origin_mm: [f64; 3],
-    c: [[f64; 3]; 3],
-) -> Result<RigidFloorStoryRigidity, String> {
-    if !(0..3).all(|i| c[i][i].is_finite() && c[i][i] > 0.0) {
-        return Err("3自由度の柔性行列の対角項が正の有限値ではありません".into());
-    }
-    for (i, j) in [(0, 1), (0, 2), (1, 2)] {
-        let scale_i = c[i][i].sqrt();
-        let scale_j = c[j][j].sqrt();
-        let reciprocal_difference = (c[i][j] - c[j][i]) / scale_i / scale_j;
-        if !reciprocal_difference.is_finite() || reciprocal_difference.abs() > ROUND_OFF {
-            return Err("3自由度の柔性応答が相反性を満たしません".into());
-        }
-    }
-    let rz = c[2][2];
-    let [ux_mm, uy_mm] = [c[0][2], c[1][2]];
-    let center_xy_mm = [origin_mm[0] - uy_mm / rz, origin_mm[1] + ux_mm / rz];
-    let torsional_stiffness_nmm = rz.recip();
-    let cxx = c[0][0] - ux_mm * (ux_mm / rz);
-    let cyy = c[1][1] - uy_mm * (uy_mm / rz);
-    let cxy = (0.5 * c[0][1] + 0.5 * c[1][0]) - ux_mm * (uy_mm / rz);
-    let rho = cxy / cxx.sqrt() / cyy.sqrt();
-    let determinant = 1.0 - rho * rho;
-    if !(cxx > c[0][0] * ROUND_OFF && cyy > c[1][1] * ROUND_OFF && determinant > ROUND_OFF) {
-        return Err("回転を除いた並進柔性を正定値として同定できません".into());
-    }
-    let kx = (cxx * determinant).recip();
-    let ky = (cyy * determinant).recip();
-    let kxy = -rho * kx.sqrt() * ky.sqrt();
-    if center_xy_mm
-        .into_iter()
-        .chain([torsional_stiffness_nmm, kx, kxy, ky])
-        .any(|x| !x.is_finite())
-    {
-        return Err("剛心の座標又は層剛性が非有限です".into());
-    }
-    Ok(RigidFloorStoryRigidity {
-        center_xy_mm,
-        torsional_stiffness_nmm,
-        translational_stiffness_n_per_mm: [kx, kxy, ky],
-    })
-}
-
 /// 従来の方向別集計で扱えない層の剛性を剛床応答から同定する。適用外なら階と理由を返す。
 /// `story` は層の上端階。方向別集計を使う層では `Ok(None)`。
 pub fn story_rigidity_requiring_coupled_analysis(
+    response: FloorResponse,
     model: &Model,
     story: StoryId,
     responses: [Option<&StaticOnce>; 2],
 ) -> Result<Option<RigidFloorStoryRigidity>, String> {
-    story_rigidity_from_responses(model, story, responses, RigidityPurpose::General)
+    story_rigidity_from_responses(response, model, story, responses, RigidityPurpose::General)
 }
 
 pub(super) fn story_rigidity_for_eccentricity(
+    response: FloorResponse,
     model: &Model,
     story: StoryId,
     responses: [&StaticOnce; 2],
 ) -> Result<Option<RigidFloorStoryRigidity>, String> {
     story_rigidity_from_responses(
+        response,
         model,
         story,
         responses.map(Some),
@@ -320,6 +263,7 @@ pub(super) fn story_rigidity_for_eccentricity(
 }
 
 fn story_rigidity_from_responses(
+    response: FloorResponse,
     model: &Model,
     story: StoryId,
     responses: [Option<&StaticOnce>; 2],
@@ -347,7 +291,14 @@ fn story_rigidity_from_responses(
         }
     }
     wall_expansion_with_checked_node_ids(model, story)
-        .and_then(|expanded| evaluate_story_rigidity(&expanded, story, None, purpose))
+        .and_then(|expanded| {
+            evaluate_story_rigidity(
+                &expanded,
+                story,
+                |master| response(&expanded, master),
+                purpose,
+            )
+        })
         .or_else(|reason| {
             validate_rigidity_column_axes(model, story)?;
             Err(reason)
@@ -400,7 +351,7 @@ fn recorded_story_rigidity(
 /// 地震静的と同じ壁展開済みモデル・剛性因子で層を評価し、層順に返す。
 pub fn evaluate_story_rigidities(
     model: &Model,
-    analysis: &Analysis<'_>,
+    response: impl Fn(NodeId) -> Result<RigidFloorStoryRigidity, String>,
 ) -> Vec<StoryRigidityEvaluation> {
     let layers = model.layers();
     if layers.is_empty() {
@@ -413,7 +364,7 @@ pub fn evaluate_story_rigidities(
             let story = layer.top;
             let result = match &node_ids {
                 Ok(()) => {
-                    evaluate_story_rigidity(model, story, Some(analysis), RigidityPurpose::General)
+                    evaluate_story_rigidity(model, story, &response, RigidityPurpose::General)
                 }
                 Err(reason) => Err(evaluation_error(story, reason.clone())),
             };
@@ -425,7 +376,7 @@ pub fn evaluate_story_rigidities(
 fn evaluate_story_rigidity(
     model: &Model,
     story: StoryId,
-    analysis: Option<&Analysis<'_>>,
+    response: impl FnOnce(NodeId) -> Result<RigidFloorStoryRigidity, String>,
     purpose: RigidityPurpose,
 ) -> Result<Option<RigidFloorStoryRigidity>, String> {
     let indicator = coupling_indicator_from_expanded(model, story, purpose)?;
@@ -440,8 +391,7 @@ fn evaluate_story_rigidity(
             };
         }
     };
-    let rigidity = rigidity_from_analysis(model, master, analysis)
-        .map_err(|reason| evaluation_error(story, reason))?;
+    let rigidity = response(master).map_err(|reason| evaluation_error(story, reason))?;
     Ok((!matches!(indicator, CouplingIndicator::None)
         || coupling_reason(story, rigidity).is_some())
     .then_some(rigidity))

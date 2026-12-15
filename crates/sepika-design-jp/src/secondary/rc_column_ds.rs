@@ -2,10 +2,10 @@
 
 use std::f64::consts::FRAC_PI_4;
 
-use sepika_core::rc_capacity::{rc_qsu_arakawa_mean, RcCapacityInput};
 use sepika_core::rc_rebar_geom::RectEdge;
 use sepika_core::section_shape::{CircleColumnHoopKind, SectionShape};
 use sepika_element::frame::member_load::quadratic_roots;
+use sepika_section::rc_capacity::{rc_qsu_arakawa_mean, RcCapacityInput};
 
 use super::ds_group::rc_column_type;
 use super::holding_capacity::MemberRank;

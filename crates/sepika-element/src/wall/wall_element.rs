@@ -20,7 +20,7 @@ pub(crate) const NON_SEISMIC_WALL_STIFFNESS_SCALE: f64 = 1e-9;
 pub struct RcWallShearParameters {
     pub crack_n: f64,
     pub beta_s: f64,
-    pub capacity: [sepika_core::rc_wall_capacity::RcWallShearInput; 2],
+    pub capacity: [sepika_section::rc_wall_capacity::RcWallShearInput; 2],
 }
 
 /// 耐震壁（壁エレメントモデル）。
@@ -634,14 +634,14 @@ impl WallElement {
         if d_eff <= 0.0 || inp.col_main_at <= 0.0 {
             return Ok(0.0);
         }
-        sepika_core::rc_wall_capacity::wall_shear_ultimate(&Self::capacity_input(inp, fc))
+        sepika_section::rc_wall_capacity::wall_shear_ultimate(&Self::capacity_input(inp, fc))
     }
 
     fn capacity_input(
         input: &WallShearGeometry,
         fc: f64,
-    ) -> sepika_core::rc_wall_capacity::RcWallShearInput {
-        sepika_core::rc_wall_capacity::RcWallShearInput {
+    ) -> sepika_section::rc_wall_capacity::RcWallShearInput {
+        sepika_section::rc_wall_capacity::RcWallShearInput {
             method: input.method,
             fc,
             te: input.te,
@@ -665,7 +665,7 @@ impl WallElement {
         basis: crate::factory::StrengthBasis,
         wall_foot_offset_mm: f64,
     ) -> Result<RcWallShearParameters, String> {
-        use sepika_core::rc_wall_capacity::{wall_shear_beta_s, wall_shear_crack};
+        use sepika_section::rc_wall_capacity::{wall_shear_beta_s, wall_shear_crack};
         let inputs = Self::shear_inputs(wall, model, basis)?;
         let data = &inputs[0];
         let issue = |reason: &str| wall_input_error(wall, "せん断復元力", reason);
@@ -690,7 +690,7 @@ impl WallElement {
     pub fn opening_strength_reduction(data: &ElementData, model: &Model) -> f64 {
         let opening = sepika_core::model::rc_wall_opening_geometry(data, model)
             .map(|geometry| geometry.strength_dimensions());
-        sepika_core::rc_wall_capacity::wall_opening_reduction_strength(opening)
+        sepika_section::rc_wall_capacity::wall_opening_reduction_strength(opening)
     }
 
     /// 静的一次参照の圧縮正N `[N]`と局所正負のM/(QD)から両側柱付きRC壁のQu `[N]`を求める。

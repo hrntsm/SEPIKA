@@ -139,7 +139,6 @@ fn sine_decay_wave(dt: f64, n_steps: usize, amp: f64, omega: f64, decay: f64) ->
         dt,
         accel_x,
         accel_y: None,
-        accel_theta: None,
     }
 }
 

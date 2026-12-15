@@ -158,15 +158,11 @@ pub fn axes_table(ui: &mut egui::Ui, app: &mut App) {
     if let Some((gi, ai, name)) = pending_commit {
         app.ui.scoped.axis_name_draft.editing = None;
         if !name.is_empty() && app.session.core.model.axes[gi].axes[ai].name != name {
-            app.session.core.scoped.undo.run(
-                &mut app.session.core.model,
-                Box::new(RenameAxis {
-                    group: gi,
-                    axis: ai,
-                    name,
-                }),
-            );
-            app.session.core.scoped.staleness.mark_non_calc_edited();
+            app.apply_model_edit(Box::new(RenameAxis {
+                group: gi,
+                axis: ai,
+                name,
+            }));
         }
     }
 }

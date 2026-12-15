@@ -260,7 +260,7 @@ impl App {
                                         let (color, state) = crate::theme::ratio_status(ratio);
                                         let line = if !evaluation.complete {
                                             format!("{location} 検定比={ratio:.3} NG（未評価あり）")
-                                        } else if ratio > 1.0 {
+                                        } else if evaluation.known_ng.is_some() {
                                             format!("{location} 検定比={ratio:.3} {state}")
                                         } else {
                                             format!("{location} 検定比={ratio:.3}")
@@ -341,11 +341,7 @@ impl App {
         });
 
         if let Some(member) = duplicate_member {
-            self.session.core.scoped.undo.run(
-                &mut self.session.core.model,
-                Box::new(sepika_edit::DuplicateSectionForMember { member }),
-            );
-            self.session.core.scoped.staleness.mark_edited();
+            self.apply_model_edit(Box::new(sepika_edit::DuplicateSectionForMember { member }));
         }
         if let Some(members) = highlight_section_members {
             self.select_members(members, None);

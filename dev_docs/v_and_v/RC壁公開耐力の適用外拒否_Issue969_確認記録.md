@@ -8,7 +8,7 @@
 
 ## 公開契約と回帰証拠
 
-- `sepika_core::rc_wall_capacity::wall_shear_ultimate`は`Result<f64, String>`で返し、圧縮側柱せいの0・負・NaN・正負無限を両方式で拒否する。実際の両側柱形状と引張側柱主筋の対応は呼出側の前提。従来のFc・te・D・主筋面積・有効せい非正の0返却は`Ok(0)`として保持する。
+- `sepika_section::rc_wall_capacity::wall_shear_ultimate`は`Result<f64, String>`で返し、圧縮側柱せいの0・負・NaN・正負無限を両方式で拒否する。実際の両側柱形状と引張側柱主筋の対応は呼出側の前提。従来のFc・te・D・主筋面積・有効せい非正の0返却は`Ok(0)`として保持する。
 - `sepika_design_jp::rc::wall_nonlinear::wall_shear_ultimate`はcoreの拒否を伝播し、参考骨格も算定不能となる。
 - `WallElement::directional_shear_capacity_at_reference`はRC壁の左右両側柱を検査する。無側柱・左右いずれか欠落の片側柱を両方式で理由付き拒否する。鋼板壁の既存経路は維持する。耐力算定へ壁全縦筋をatとして渡す分岐を撤去した。
 - coreの有限正柱せい600 mm・d=3700 mmの固定値は、独立したDecimal50桁計算でmin=1,284,776.426863849 N、mean=1,575,371.113062248 Nを求め、`supported_wall_capacity_matches_independent_values`で照合する。その他入力はcoreのsample（λ=1、N=0）を用い、許容差は絶対1e-6 Nとする。

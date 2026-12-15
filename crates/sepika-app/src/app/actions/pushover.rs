@@ -5,6 +5,26 @@
 use super::*;
 
 impl App {
+    /// 指定部材またはその根拠が変わった場合は範囲の確認根拠を解除する。
+    pub fn set_brittle_selection(
+        &mut self,
+        dir: SeismicDir,
+        sign: sepika_solver::nonlinear::pushover::PushoverSign,
+        mut selection: sepika_core::model::RcBrittleSelection,
+    ) {
+        let slot = sepika_solver::nonlinear::pushover::brittle_index(dir, sign);
+        let current = &self.core.model.stress_cfg.rc_brittle[slot];
+        if current.members != selection.members {
+            selection.coverage.clear();
+        }
+        if current != &selection {
+            self.apply_model_edit(Box::new(sepika_edit::SetRcBrittleSelection {
+                slot,
+                selection,
+            }));
+        }
+    }
+
     pub fn set_rc_wall_shear_method(&mut self, method: sepika_core::model::RcWallShearMethod) {
         if method != self.core.model.stress_cfg.rc_wall_shear_method {
             self.core.scoped.undo.run(
@@ -354,5 +374,29 @@ mod tests {
         assert_eq!(restored.core.scoped.pushover_view_dir, SeismicDir::X);
         assert!(restored.displayed_pushover().is_some());
         std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn changing_brittle_members_invalidates_coverage_and_undo_restores_it() {
+        use sepika_core::model::RcBrittleMember;
+        use sepika_solver::nonlinear::pushover::PushoverSign;
+        let mut app = App::default();
+        let mut selection = app.core.model.stress_cfg.rc_brittle[0].clone();
+        selection.members.push(RcBrittleMember {
+            elem: sepika_core::ids::ElemId(0),
+            layer: 0,
+            basis: "梁".into(),
+        });
+        app.set_brittle_selection(SeismicDir::X, PushoverSign::Positive, selection.clone());
+        selection.coverage = "全層を照査".into();
+        app.set_brittle_selection(SeismicDir::X, PushoverSign::Positive, selection.clone());
+        selection.members.clear();
+        app.set_brittle_selection(SeismicDir::X, PushoverSign::Positive, selection);
+        assert!(app.core.model.stress_cfg.rc_brittle[0].coverage.is_empty());
+        app.undo_action();
+        assert_eq!(
+            app.core.model.stress_cfg.rc_brittle[0].coverage,
+            "全層を照査"
+        );
     }
 }

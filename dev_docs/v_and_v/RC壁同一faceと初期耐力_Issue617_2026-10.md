@@ -21,7 +21,7 @@
 
 ### 容量式の独立算術
 
-`sepika_core::rc_wall_capacity::tests::independent_600_by_180_capacity_arithmetic_is_distinct_from_square_column_entry` はFc=24 N/mm²、te=180 mm、D=4600 mm、A=828000 mm²、ag=3097 mm²、pwh=.004、横fy=295 N/mm²、N=828000 N、λ=6450/4600を入力する。d=4300 mm、pte=.40012919896640825%、j=3762.5 mm、σ0=1 N/mm²、既存min式の期待Quは1495316.044904383 N。独立Decimal算術の結果を照合し、実装手順をテストへ複製しない。600×180側柱は正方形入口ゲート外なので、実入口の成功証拠としない。meanと方式切替は#572で扱う。
+`sepika_section::rc_wall_capacity::tests::independent_600_by_180_capacity_arithmetic_is_distinct_from_square_column_entry` はFc=24 N/mm²、te=180 mm、D=4600 mm、A=828000 mm²、ag=3097 mm²、pwh=.004、横fy=295 N/mm²、N=828000 N、λ=6450/4600を入力する。d=4300 mm、pte=.40012919896640825%、j=3762.5 mm、σ0=1 N/mm²、既存min式の期待Quは1495316.044904383 N。独立Decimal算術の結果を照合し、実装手順をテストへ複製しない。600×180側柱は正方形入口ゲート外なので、実入口の成功証拠としない。meanと方式切替は#572で扱う。
 
 ### 人工断面力の同一face合成
 

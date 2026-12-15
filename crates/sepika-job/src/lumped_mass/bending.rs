@@ -875,7 +875,6 @@ mod tests {
                 dt: 0.002,
                 accel_x: wave,
                 accel_y: None,
-                accel_theta: None,
             },
         )
         .unwrap();

@@ -1273,8 +1273,7 @@ mod grid_headless {
         anchor: CellRef,
     ) -> Result<PastePlan, Vec<String>> {
         let mut adapter = NodeGridAdapter {
-            model: &mut app.session.core.model,
-            undo: &mut app.session.core.scoped.undo,
+            session: &mut app.session,
             edited: false,
         };
         let plan = plan_paste(block, anchor, adapter.rows(), adapter.cols(), |r, c, t| {
@@ -1370,8 +1369,7 @@ mod grid_headless {
         let before = app.session.core.model.clone();
         let n = {
             let mut adapter = NodeGridAdapter {
-                model: &mut app.session.core.model,
-                undo: &mut app.session.core.scoped.undo,
+                session: &mut app.session,
                 edited: false,
             };
             adapter.clear_cells(&[(1, 0), (1, 1), (2, 0)])
@@ -1397,8 +1395,7 @@ mod grid_headless {
         let mut app = app_with_nodes(1);
         let outcome = {
             let mut adapter = NodeGridAdapter {
-                model: &mut app.session.core.model,
-                undo: &mut app.session.core.scoped.undo,
+                session: &mut app.session,
                 edited: false,
             };
             commit_cell_text(&mut adapter, CellRef { row: 1, col: 1 }, "6000")
@@ -1430,8 +1427,7 @@ mod grid_headless {
         let before = app.session.core.model.clone();
         let outcome = {
             let mut adapter = NodeGridAdapter {
-                model: &mut app.session.core.model,
-                undo: &mut app.session.core.scoped.undo,
+                session: &mut app.session,
                 edited: false,
             };
             commit_cell_text(&mut adapter, CellRef { row: 0, col: 0 }, "  ")
@@ -1448,8 +1444,7 @@ mod grid_headless {
         let before = app.session.core.model.clone();
         let outcome = {
             let mut adapter = NodeGridAdapter {
-                model: &mut app.session.core.model,
-                undo: &mut app.session.core.scoped.undo,
+                session: &mut app.session,
                 edited: false,
             };
             commit_cell_text(&mut adapter, CellRef { row: 0, col: 0 }, "abc")
@@ -1467,8 +1462,7 @@ mod grid_headless {
         let before = app.session.core.model.clone();
         {
             let mut adapter = NodeGridAdapter {
-                model: &mut app.session.core.model,
-                undo: &mut app.session.core.scoped.undo,
+                session: &mut app.session,
                 edited: false,
             };
             // widget は昇順で渡す（降順化はアダプタの責務）
@@ -1502,8 +1496,7 @@ mod grid_headless {
         push_beam(&mut app, 0, 1);
         let (blocked, free) = {
             let adapter = NodeGridAdapter {
-                model: &mut app.session.core.model,
-                undo: &mut app.session.core.scoped.undo,
+                session: &mut app.session,
                 edited: false,
             };
             (

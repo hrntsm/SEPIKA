@@ -299,7 +299,6 @@ pub(super) fn handle_click_with_view(
                                     }));
                                 if applied {
                                     app.clear_generated_member_selection();
-                                    app.session.core.scoped.staleness.mark_edited();
                                 } else if app.session.core.scoped.pending_plate_loss_edit.is_none()
                                     && app.session.core.scoped.last_error.is_none()
                                 {

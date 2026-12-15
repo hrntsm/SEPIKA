@@ -19,9 +19,9 @@ use sepika_core::material_grade::{rebar_f_value, MAIN_REBAR_GRADES};
 use sepika_core::model::{
     Constraint, ElementData, ElementKind, EndCondition, Material, Model, Section,
 };
-use sepika_core::rc_capacity::{rc_mu_simple, RcCapacityInput};
 use sepika_core::rc_rebar_geom::RectEdge;
 use sepika_core::section_shape::{RebarSize, SectionShape};
+use sepika_section::rc_capacity::{rc_mu_simple, RcCapacityInput};
 
 use super::options::{
     MemberDemand, StaticBeamBending, StaticBeamHingeMechanism, UltimateDemandMode,
@@ -1125,7 +1125,7 @@ fn check_member(
     let shear_actions = match whole_beam_shear {
         Some(result) => result.ok(),
         None => demand.rc_ultimate_shear.or_else(|| {
-            Some(sepika_core::rc_capacity::RcUltimateShearActions {
+            Some(sepika_section::rc_capacity::RcUltimateShearActions {
                 axial_range_n: [demand.min_axial_for_shear_n?, n_axial],
                 max_mq: direct_mq?,
             })

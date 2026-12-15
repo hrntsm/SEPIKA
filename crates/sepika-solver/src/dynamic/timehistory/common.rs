@@ -1,8 +1,6 @@
 //! 積分スキーム間で共有する下位ルーチン。
 //!
 //! - [`horizontal_influence_m`] — 水平 2 方向の地動入力用 `(M·r_x, M·r_y)`
-//! - [`theta_influence_m`] — 位相差入力（ねじれ加振）の回転影響ベクトル `M·r_θ`
-//! - [`theta_accel_at`] — ステップ `n` のねじれ地動加速度取得
 //! - [`solve_initial_accel`] — 初期加速度 `M·a₀ = rhs` の求解
 //! - [`sparse_matvec_into`] — `sepika_math::sparse::sparse_matvec_into` の再エクスポート
 //! - [`accel_xy_at`] — 水平 2 方向の地動加速度 `(ẍg_x, ẍg_y)` の取得
@@ -49,52 +47,6 @@ fn horizontal_influence_m(
         sparse_matvec(m_free, &r_x_free),
         sparse_matvec(m_free, &r_y_free),
     )
-}
-
-/// 位相差入力（ねじれ加振）用の回転影響ベクトル × 質量 `M·r_θ` を構築する
-/// （多点位相差入力、構造力学）。鉛直（Z）軸まわりの単位角加速度に対し、各節点は
-/// 剛体回転 `ax=−(y−yc)`, `ay=(x−xc)` の並進と、回転自由度 rz=1 の影響を受ける
-/// （`(xc,yc)`＝節点幾何重心）。返り値は自由 DOF 空間の `M·r_θ`。
-fn theta_influence_m(
-    model: &Model,
-    dofmap: &DofMap,
-    m_free: &faer::sparse::SparseColMat<usize, f64>,
-) -> Vec<f64> {
-    let n_free = dofmap.n_active();
-    let (mut cx, mut cy, mut cnt) = (0.0, 0.0, 0.0f64);
-    for node in &model.nodes {
-        cx += node.coord[0];
-        cy += node.coord[1];
-        cnt += 1.0;
-    }
-    if cnt > 0.0 {
-        cx /= cnt;
-        cy /= cnt;
-    }
-    let mut r_theta = vec![0.0; n_free];
-    for (ni, node) in model.nodes.iter().enumerate() {
-        let g_ux = ni * DOF_PER_NODE;
-        let g_uy = ni * DOF_PER_NODE + 1;
-        let g_rz = ni * DOF_PER_NODE + 5;
-        if let Some(a) = dofmap.active(g_ux) {
-            r_theta[a as usize] = -(node.coord[1] - cy);
-        }
-        if let Some(a) = dofmap.active(g_uy) {
-            r_theta[a as usize] = node.coord[0] - cx;
-        }
-        if let Some(a) = dofmap.active(g_rz) {
-            r_theta[a as usize] = 1.0;
-        }
-    }
-    sparse_matvec(m_free, &r_theta)
-}
-
-/// 位相差入力のねじれ地動加速度をステップ `n` で取得（未指定は 0）。
-fn theta_accel_at(wave: &GroundMotion, n: usize) -> f64 {
-    wave.accel_theta
-        .as_ref()
-        .and_then(|a| a.get(n).copied())
-        .unwrap_or(0.0)
 }
 
 /// 水平 2 方向の地動加速度 `(ẍg_x, ẍg_y)` をステップ `n` で取得する。
@@ -204,7 +156,6 @@ impl NewmarkCoeffs {
 pub(crate) struct GroundInfluence {
     pub m_r_x: Vec<f64>,
     pub m_r_y: Vec<f64>,
-    pub m_r_theta: Vec<f64>,
 }
 
 impl GroundInfluence {
@@ -216,7 +167,6 @@ impl GroundInfluence {
         let full = dofmap.including_restrained_node_dofs();
         let mass = assemble_validated_mass(input, &full)?;
         let (x, y) = horizontal_influence_m(model, &full, &mass);
-        let theta = theta_influence_m(model, &full, &mass);
         let active = |values: Vec<f64>| {
             (0..dofmap.n_active())
                 .map(|a| {
@@ -231,7 +181,6 @@ impl GroundInfluence {
         Ok(Self {
             m_r_x: active(x),
             m_r_y: active(y),
-            m_r_theta: active(theta),
         })
     }
 
@@ -245,9 +194,8 @@ impl GroundInfluence {
             "等価地震力の書き込み先は自由 DOF 空間の長さであること"
         );
         let (xg_x, xg_y) = accel_xy_at(wave, n);
-        let xg_theta = theta_accel_at(wave, n);
         for (i, o) in out.iter_mut().enumerate() {
-            *o = -(self.m_r_x[i] * xg_x + self.m_r_y[i] * xg_y + self.m_r_theta[i] * xg_theta);
+            *o = -(self.m_r_x[i] * xg_x + self.m_r_y[i] * xg_y);
         }
     }
 

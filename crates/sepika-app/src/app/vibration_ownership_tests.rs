@@ -40,7 +40,6 @@ fn time_history_ownership_sample_amplitude_changes_actual_input_and_preserves_ot
                     App::sample_wave(&app.core.analysis_cfg).unwrap(),
                     "同名サンプル".into(),
                 )
-                .unwrap()
                 .source
             }
         };
@@ -114,15 +113,11 @@ fn time_history_ownership_sample_amplitude_changes_actual_input_and_preserves_ot
 #[test]
 fn time_history_ownership_fixed_results_follow_input_and_keep_one_slot() {
     let mut app = App::default();
-    let input_a = app
-        .time_history_input(ownership_wave(1.0, 0.02), "A.csv".into())
-        .unwrap();
+    let input_a = app.time_history_input(ownership_wave(1.0, 0.02), "A.csv".into());
     app.apply_time_history_result(Ok(ownership_result(11.0)), input_a.source);
     let id_a = app.core.model.vibration_cases[0].id;
     app.core.scoped.wave_library_selection = Some("A.csv".into());
-    let input_b = app
-        .time_history_input(ownership_wave(2.0, 0.02), "B.csv".into())
-        .unwrap();
+    let input_b = app.time_history_input(ownership_wave(2.0, 0.02), "B.csv".into());
     ownership_job(
         &mut app,
         Some(JobResult::TimeHistory(
@@ -138,9 +133,7 @@ fn time_history_ownership_fixed_results_follow_input_and_keep_one_slot() {
     let bundle = app.core.scoped.results.as_ref().unwrap();
     assert_eq!(bundle.time_history_for(id_a).unwrap().peak_disp[0][0], 11.0);
     assert_eq!(bundle.time_history_for(id_b).unwrap().peak_disp[0][0], 22.0);
-    let rerun = app
-        .time_history_input(ownership_wave(1.0, 0.02), "A.csv".into())
-        .unwrap();
+    let rerun = app.time_history_input(ownership_wave(1.0, 0.02), "A.csv".into());
     assert_eq!(rerun.source.target, Some(id_a.0));
     ownership_job(
         &mut app,
@@ -159,20 +152,36 @@ fn time_history_ownership_fixed_results_follow_input_and_keep_one_slot() {
 }
 
 #[test]
+fn two_direction_inputs_distinguish_y_samples_with_the_same_x_wave() {
+    let mut app = App::default();
+    app.core.analysis_cfg.th_dir = sepika_job::settings::ThDir::Xy;
+    let wave = |y| {
+        let mut wave = ownership_wave(1.0, 0.02);
+        wave.accel_y = Some(vec![0.0, y, -y]);
+        wave
+    };
+    let input = app.time_history_input(wave(2.0), "同名.csv".into());
+    app.apply_time_history_result(Ok(ownership_result(1.0)), input.source);
+    let same = app.time_history_input(wave(2.0), "同名.csv".into());
+    let changed = app.time_history_input(wave(3.0), "同名.csv".into());
+    assert_eq!(
+        same.source.target,
+        Some(app.core.model.vibration_cases[0].id.0)
+    );
+    assert_eq!(changed.source.target, None);
+}
+
+#[test]
 fn time_history_ownership_same_name_distinguishes_samples_dt_and_scale() {
     let mut app = App::default();
     for (value, dt) in [(1.0, 0.02), (2.0, 0.02), (1.0, 0.04), (10.0, 0.02)] {
-        let input = app
-            .time_history_input(ownership_wave(value, dt), "同名.csv".into())
-            .unwrap();
+        let input = app.time_history_input(ownership_wave(value, dt), "同名.csv".into());
         assert!(input.source.target.is_none());
         app.apply_time_history_result(Ok(ownership_result(value)), input.source);
     }
     assert_eq!(app.core.model.vibration_cases.len(), 4);
     let first = app.core.model.vibration_cases[0].id;
-    let input = app
-        .time_history_input(ownership_wave(1.0, 0.02), "同名.csv".into())
-        .unwrap();
+    let input = app.time_history_input(ownership_wave(1.0, 0.02), "同名.csv".into());
     assert_eq!(input.source.target, Some(first.0));
     app.apply_time_history_result(Ok(ownership_result(99.0)), input.source);
     assert_eq!(
@@ -186,9 +195,7 @@ fn time_history_ownership_same_name_distinguishes_samples_dt_and_scale() {
         4
     );
     app.core.analysis_cfg.rc_damage_control = !app.core.analysis_cfg.rc_damage_control;
-    let input = app
-        .time_history_input(ownership_wave(1.0, 0.02), "同名.csv".into())
-        .unwrap();
+    let input = app.time_history_input(ownership_wave(1.0, 0.02), "同名.csv".into());
     assert_eq!(input.source.target, Some(first.0));
 }
 
@@ -292,18 +299,14 @@ fn time_history_ownership_save_reload_and_invalid_identity_are_not_recertified()
         bincode::serialize(&app.core.scoped.results.as_ref().unwrap().statics).unwrap();
     let original_design =
         bincode::serialize(&app.core.scoped.results.as_ref().unwrap().member_checks).unwrap();
-    let input = app
-        .time_history_input(ownership_wave(1.0, 0.02), "A.csv".into())
-        .unwrap();
+    let input = app.time_history_input(ownership_wave(1.0, 0.02), "A.csv".into());
     app.apply_time_history_result(Ok(ownership_result(11.0)), input.source);
     let lumped = app.lumped_time_history_input(vec![0.0, 2.0], "B.csv".into());
     app.apply_lumped_mass_result(Ok(dummy_lumped(0.21, true)), Some(lumped.source));
     for (value, dt) in [(1.0, 0.04), (10.0, 0.02)] {
         app.core.analysis_cfg.th_dt = dt;
         app.core.scoped.staleness.mark_edited();
-        let input = app
-            .time_history_input(ownership_wave(value, dt), "A.csv".into())
-            .unwrap();
+        let input = app.time_history_input(ownership_wave(value, dt), "A.csv".into());
         app.apply_time_history_result(Ok(ownership_result(value * 10.0)), input.source);
         app.core.analysis_cfg.lumped_th_dt = dt;
         app.core.scoped.staleness.mark_edited();
@@ -479,9 +482,7 @@ fn time_history_ownership_sample_entry_ignores_selected_library_name() {
     app.core.analysis_cfg.threads = 1;
     app.core.analysis_cfg.th_duration = 0.04;
     app.generate_stories_action();
-    let input = app
-        .time_history_input(ownership_wave(1.0, 0.02), "A.csv".into())
-        .unwrap();
+    let input = app.time_history_input(ownership_wave(1.0, 0.02), "A.csv".into());
     app.apply_time_history_result(Ok(ownership_result(11.0)), input.source);
     let id = app.core.model.vibration_cases[0].id;
     app.core.scoped.wave_library_selection = Some("A.csv".into());
@@ -578,56 +579,6 @@ fn lumped_model_type_separates_cases_and_survives_project_reload() {
 }
 
 #[test]
-fn time_history_missing_phase_y_rejects_sync_background_and_sample_without_changing_results() {
-    for path in 0..3 {
-        let mut app = ownership_portal();
-        let input = app
-            .time_history_input(ownership_wave(1.0, 0.02), "既存".into())
-            .unwrap();
-        app.apply_time_history_result(Ok(ownership_result(42.0)), input.source);
-        let cases = bincode::serialize(&app.core.model.vibration_cases).unwrap();
-        let results = bincode::serialize(&app.core.scoped.results).unwrap();
-        let freshness = (
-            app.core.scoped.staleness.results_stale,
-            app.core.scoped.staleness.last_run,
-        );
-        app.core.analysis_cfg.phase_diff_enabled = true;
-        app.core.analysis_cfg.phase_diff_dir_y = true;
-        assert!(app
-            .time_history_input(ownership_wave(1.0, 0.02), "不正".into())
-            .is_err());
-        match path {
-            0 => app.run_time_history(ownership_wave(1.0, 0.02)),
-            1 => app.start_time_history_job(ownership_wave(1.0, 0.02)),
-            _ => app.run_time_history_sample(),
-        }
-        assert!(app
-            .core
-            .scoped
-            .last_error
-            .as_ref()
-            .unwrap()
-            .contains("Y方向加速度"));
-        assert!(app.core.scoped.job.is_none());
-        assert_eq!(
-            bincode::serialize(&app.core.model.vibration_cases).unwrap(),
-            cases
-        );
-        assert_eq!(
-            bincode::serialize(&app.core.scoped.results).unwrap(),
-            results
-        );
-        assert_eq!(
-            (
-                app.core.scoped.staleness.results_stale,
-                app.core.scoped.staleness.last_run
-            ),
-            freshness
-        );
-    }
-}
-
-#[test]
 fn removed_multi_spring_in_saved_inputs_keeps_the_main_model_and_unaffected_results() {
     use sepika_io::ovika::{load_ovika, save_ovika, OvikaExtras};
 
@@ -636,9 +587,7 @@ fn removed_multi_spring_in_saved_inputs_keeps_the_main_model_and_unaffected_resu
     let static_key = ResultInputKey::Static(StaticCaseKey::User(LoadCaseId(0)));
     assert!(app.require_result_input(static_key.clone()).is_ok());
     for marker in [11.0, 21.0] {
-        let input = app
-            .time_history_input(ownership_wave(marker, 0.02), format!("{marker}.csv"))
-            .unwrap();
+        let input = app.time_history_input(ownership_wave(marker, 0.02), format!("{marker}.csv"));
         app.apply_time_history_result(Ok(ownership_result(marker)), input.source);
     }
     let [retired, kept] = app

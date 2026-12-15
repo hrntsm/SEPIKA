@@ -521,19 +521,15 @@ impl App {
                 }
             }
             if !state.is_no_plate() && ui.button("版なしにする").clicked() {
-                self.session.core.scoped.undo.run(
-                    &mut self.session.core.model,
-                    Box::new(sepika_edit::SetFloorPlateRegionNoPlate { region: region_id }),
-                );
-                self.session.core.scoped.staleness.mark_edited();
+                self.apply_model_edit(Box::new(sepika_edit::SetFloorPlateRegionNoPlate {
+                    region: region_id,
+                }));
                 close = true;
             }
             if !state.is_unset() && ui.button("未設定へ戻す").clicked() {
-                self.session.core.scoped.undo.run(
-                    &mut self.session.core.model,
-                    Box::new(sepika_edit::UnsetFloorPlateRegion { region: region_id }),
-                );
-                self.session.core.scoped.staleness.mark_edited();
+                self.apply_model_edit(Box::new(sepika_edit::UnsetFloorPlateRegion {
+                    region: region_id,
+                }));
                 close = true;
             }
         });

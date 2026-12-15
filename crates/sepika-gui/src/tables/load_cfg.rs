@@ -52,11 +52,7 @@ fn k_brace_rule_label(rule: KBraceWeightRule) -> &'static str {
 
 /// `SetLoadCfg` を発行して undo 可能に全置換する共通ヘルパー。
 fn commit(app: &mut App, cfg: LoadCfg) {
-    app.session.core.scoped.undo.run(
-        &mut app.session.core.model,
-        Box::new(SetLoadCfg { cfg: Some(cfg) }),
-    );
-    app.session.core.scoped.staleness.mark_edited();
+    app.apply_model_edit(Box::new(SetLoadCfg { cfg: Some(cfg) }));
 }
 
 fn selectable_elem(model: &sepika_core::model::Model, id_salt: &str, id: ElemId) -> bool {
@@ -260,11 +256,7 @@ pub fn load_cfg_panel(ui: &mut egui::Ui, app: &mut App) {
         }
     }
     if let Some((story, conditions)) = fireproof_edit {
-        app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(SetStoryFireproof { story, conditions }),
-        );
-        app.session.core.scoped.staleness.mark_edited();
+        app.apply_model_edit(Box::new(SetStoryFireproof { story, conditions }));
         return;
     }
     ui.label(egui::RichText::new("RC柱の階共通仕上げ面重量 [N/mm²]").strong());
@@ -287,14 +279,10 @@ pub fn load_cfg_panel(ui: &mut egui::Ui, app: &mut App) {
         });
     }
     if let Some((story, weight_n_per_mm2)) = column_edit {
-        app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(SetColumnFinishAreaWeight {
-                story,
-                weight_n_per_mm2,
-            }),
-        );
-        app.session.core.scoped.staleness.mark_edited();
+        app.apply_model_edit(Box::new(SetColumnFinishAreaWeight {
+            story,
+            weight_n_per_mm2,
+        }));
         return;
     }
     ui.label(egui::RichText::new("部材別仕上げ面重量（RC柱は対象外）").strong());

@@ -201,7 +201,9 @@ pub struct HingeEvent {
 }
 
 /// ヒンジレベル
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum HingeLevel {
     Crack,
     Yield,
@@ -362,10 +364,10 @@ pub struct PushoverMemberResponse {
     pub wall_shear_signed: Option<f64>,
     /// 荷重のない内法区間で確認したRC終局せん断検定用内力。梁全体の内力を保証しない。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rc_ultimate_shear: Option<sepika_core::rc_capacity::RcUltimateShearActions>,
+    pub rc_ultimate_shear: Option<sepika_section::rc_capacity::RcUltimateShearActions>,
     /// 同一確定ステップの梁全体の終局せん断用内力または確認できない理由。対象外・未記録は `None`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rc_beam_ultimate_shear: Option<sepika_core::rc_capacity::RcBeamUltimateShearResponse>,
+    pub rc_beam_ultimate_shear: Option<sepika_section::rc_capacity::RcBeamUltimateShearResponse>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rc_column_actions: Option<RcColumnConfirmedActions>,
     /// 柱の実材軸での i・j 端の最大圧縮力 [N]。引張のみの場合は 0。

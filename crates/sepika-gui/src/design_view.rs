@@ -470,7 +470,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                                 pos: p.xi,
                                 ratio,
                                 complete,
-                                ok: ratio.map(|r| r <= 1.0),
+                                ok: ratio.and_then(sepika_design_jp::ratio_verdict),
                                 basis: if let Some(reason) = slenderness_reason {
                                     reason.into()
                                 } else if complete {
@@ -697,7 +697,9 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                             complete,
                             reference,
                             recommendation: false,
-                            ok: ratio.filter(|_| !reference).map(|r| r <= 1.0),
+                            ok: ratio
+                                .filter(|_| !reference)
+                                .and_then(sepika_design_jp::ratio_verdict),
                             basis: if complete {
                                 cr.basis.clone()
                             } else {
@@ -1317,13 +1319,11 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App) {
             "{name} / 断面符号 {} / 曲げ比 {:.4}・たわみ比 {:.4}",
             bolts.symbol, row.bending_ratio, row.deflection_ratio
         ));
-        if let Some(shear) = &row.web_shear {
-            let state = if shear.ratio > 1.0 {
-                "NG"
-            } else if row.web_shear_issue.is_some() {
-                "参考"
-            } else {
-                "OK"
+        if let Some((shear, verdict)) = row.web_shear_check() {
+            let state = match verdict {
+                Some(true) => "OK",
+                Some(false) => "NG",
+                None => "参考",
             };
             ui.label(format!("小梁本体のウェブせん断 {state}　{}", shear.detail));
         }
@@ -1365,12 +1365,10 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App) {
                 .map(|v| {
                     format!(
                         "{v:.4} {}",
-                        if !bolts.complete() {
-                            "参考・未検定"
-                        } else if v <= 1.0 {
-                            "せん断伝達OK"
-                        } else {
-                            "せん断伝達NG"
+                        match bolts.end_verdict(end) {
+                            Some(true) => "せん断伝達OK",
+                            Some(false) => "せん断伝達NG",
+                            None => "参考・未検定",
                         }
                     )
                 })
@@ -1438,7 +1436,7 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App) {
                         .map(|relative| format!("{relative:.6}"))
                         .unwrap_or_else(|| "未算定".into());
                     let ratio = c.deflection_ratio
-                        .map(|r| format!("{r:.4} {}", if r <= 1.0 { "OK" } else { "NG" }))
+                        .map(|r| format!("{r:.4} {}", verdict_label(sepika_design_jp::ratio_verdict(r))))
                         .unwrap_or_else(|| {
                             if c.deflection_limit_exceeded_without_ratio {
                                 "NG（限界超過、比は未算定）".into()
@@ -1469,15 +1467,15 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App) {
                     for v in [p.forces.n/1000.0,p.forces.mz/1e6,p.forces.my/1e6,p.forces.qy/1000.0,p.forces.qz/1000.0]{row.col(|ui|{ui.label(format!("{v:.4}"));});}
                     row.col(|ui|{match &p.check{
                         sepika_design_jp::CheckOutcome::Skipped{reason}=>{ui.label(format!("未検定: {reason}"));}
-                        sepika_design_jp::CheckOutcome::Checked(r)=>{let summary=r.components.iter().map(|component|format!("{} {:.4} {}",component.kind.label(),component.ratio,if component.ratio<=1.0{"OK"}else{"NG"})).collect::<Vec<_>>().join(" / ");
+                        sepika_design_jp::CheckOutcome::Checked(r)=>{let summary=r.components.iter().map(|component|format!("{} {:.4} {}",component.kind.label(),component.ratio,verdict_label(sepika_design_jp::ratio_verdict(component.ratio)))).collect::<Vec<_>>().join(" / ");
                             let details=r.components.iter().map(|component|component.detail.as_str()).collect::<Vec<_>>().join("\n");
                             ui.label(summary).on_hover_text(format!("{}\n{}",r.basis,details));}
                     }});
                 });
             }
-            let has_evaluated=post.combinations.iter().any(|c|c.deflection_ratio.is_some()||c.positions.iter().any(|p|matches!(p.check,sepika_design_jp::CheckOutcome::Checked(_))));
-            let ratio=if has_evaluated{format!("評価済み最大比 {:.4}",post.ratio())}else{"評価済み項目なし".into()};
-            ui.label(format!("総合: {}（{}）",if !post.complete(){"未検定"}else if post.ratio()<=1.0{"OK"}else{"NG"},ratio));
+            let ratio = post.evaluated_ratio()
+                .map_or_else(|| "評価済み項目なし".into(), |value| format!("評価済み最大比 {value:.4}"));
+            ui.label(format!("総合: {}（{}）", verdict_label(post.verdict()), ratio));
         });
     }
 
@@ -1857,6 +1855,14 @@ pub(crate) fn holding_rank_mode_input(ui: &mut egui::Ui, app: &mut App) {
             "鋼は幅厚比、RC はせん断余裕度等から候補ランクを計算します。RC梁・柱の自動判定には、両端のフェース距離と正の内法長さが必要です。破壊形式・非ヒンジ柱・接合部・柱脚の条件不足は手動ランクでも補えず、Ds・必要耐力・合否を保留します。",
         );
     });
+}
+
+fn verdict_label(verdict: Option<bool>) -> &'static str {
+    match verdict {
+        Some(true) => "OK",
+        Some(false) => "NG",
+        None => "未検定",
+    }
 }
 
 #[cfg(test)]

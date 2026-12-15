@@ -286,7 +286,6 @@ impl App {
     ) {
         use sepika_solver::nonlinear::pushover::{brittle_index, PushoverSign};
         let slot = brittle_index(dir, sign);
-        let selection = &mut self.session.core.model.stress_cfg.rc_brittle[slot];
         let label = if sign == PushoverSign::Positive {
             "正"
         } else {
@@ -297,11 +296,11 @@ impl App {
             .id_salt(("brittle", slot))
             .show(ui, |ui| {
                 ui.add_enabled_ui(!running, |ui| {
-                    let before = selection.clone();
-                    Self::edit_brittle_selection(ui, selection, &before.members);
-                    if *selection != before {
-                        self.session.core.scoped.staleness.mark_edited();
-                    }
+                    let mut selection = self.session.core.model.stress_cfg.rc_brittle[slot].clone();
+                    Self::edit_brittle_selection(ui, &mut selection);
+                    self.update_session(|session| {
+                        session.set_brittle_selection(dir, sign, selection)
+                    });
                 });
             });
     }
@@ -309,7 +308,6 @@ impl App {
     fn edit_brittle_selection(
         ui: &mut egui::Ui,
         selection: &mut sepika_core::model::RcBrittleSelection,
-        before: &[sepika_core::model::RcBrittleMember],
     ) {
         ui.label("指定部材が終局せん断耐力に初到達した時点で脆性破壊とみなします。");
         ui.label("対象層の番号は最下層を1とします。");
@@ -342,9 +340,6 @@ impl App {
                 layer: 0,
                 basis: String::new(),
             });
-        }
-        if before != selection.members {
-            selection.coverage.clear();
         }
         if !selection.members.is_empty() {
             ui.label("指定範囲の確認根拠");
@@ -596,38 +591,6 @@ impl App {
                     .range(10.0..=10000.0),
             );
         });
-        ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut cfg.phase_diff_enabled, "位相差入力")
-                .on_hover_text("見かけ速度で地震動が矩形基礎を通過する位相差からねじれ加振を生成");
-            ui.add_enabled_ui(cfg.phase_diff_enabled, |ui| {
-                ui.label("Vs[m/s]");
-                ui.add(
-                    egui::DragValue::new(&mut cfg.phase_diff_vs)
-                        .speed(10.0)
-                        .range(50.0..=2000.0),
-                );
-                ui.label("L[m]");
-                ui.add(
-                    egui::DragValue::new(&mut cfg.phase_diff_length_m)
-                        .speed(1.0)
-                        .range(1.0..=500.0),
-                );
-                ui.label("θ[°]");
-                ui.add(
-                    egui::DragValue::new(&mut cfg.phase_diff_incidence_deg)
-                        .speed(1.0)
-                        .range(0.0..=90.0),
-                );
-                ui.selectable_value(&mut cfg.phase_diff_dir_y, false, "X");
-                ui.selectable_value(&mut cfg.phase_diff_dir_y, true, "Y");
-                let lag = sepika_solver::dynamic::phase_diff::phase_lag_time(
-                    cfg.phase_diff_length_m,
-                    cfg.phase_diff_incidence_deg,
-                    cfg.phase_diff_vs,
-                );
-                ui.label(format!("位相遅れ {:.4}s", lag));
-            });
-        });
         self.commit_analysis_settings(cfg);
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -639,12 +602,10 @@ impl App {
                 .clicked()
             {
                 match Session::sample_wave(&cfg) {
-                    Ok(wave) => match self.time_history_input(wave, "サンプル".into()) {
-                        Ok(input) => {
-                            self.request_analysis(PendingAnalysis::TimeHistory(Box::new(input)))
-                        }
-                        Err(error) => self.report_error(error.to_string()),
-                    },
+                    Ok(wave) => {
+                        let input = self.time_history_input(wave, "サンプル".into());
+                        self.request_analysis(PendingAnalysis::TimeHistory(Box::new(input)))
+                    }
                     Err(e) => self.report_error(e.to_string()),
                 }
             }
@@ -671,11 +632,7 @@ impl App {
         });
         ui.horizontal_wrapped(|ui| {
             ui.label("波形ライブラリ:");
-            let lib_dir = sepika_io::wave_library::wave_library_dir();
-            let names: Vec<String> = lib_dir
-                .as_deref()
-                .and_then(|d| sepika_io::wave_library::list_wave_library(d).ok())
-                .unwrap_or_default();
+            let names = Session::wave_library_names();
             if names.is_empty() {
                 ui.colored_label(crate::theme::UI_MUTED, "登録された波形がありません");
             } else {
@@ -745,13 +702,7 @@ impl App {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let input = match self.time_history_input(wave, name) {
-            Ok(input) => input,
-            Err(error) => {
-                self.report_error(error.to_string());
-                return;
-            }
-        };
+        let input = self.time_history_input(wave, name);
         self.request_analysis(PendingAnalysis::TimeHistory(Box::new(input)));
     }
 
@@ -1024,11 +975,7 @@ impl App {
 
         ui.horizontal_wrapped(|ui| {
             ui.label("波形ライブラリ:");
-            let lib_dir = sepika_io::wave_library::wave_library_dir();
-            let names: Vec<String> = lib_dir
-                .as_deref()
-                .and_then(|d| sepika_io::wave_library::list_wave_library(d).ok())
-                .unwrap_or_default();
+            let names = Session::wave_library_names();
             if names.is_empty() {
                 ui.colored_label(crate::theme::UI_MUTED, "登録された波形がありません");
             } else {

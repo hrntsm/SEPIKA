@@ -140,7 +140,6 @@ fn wall_connection_options_gate_uses_actual_analysis_and_mass_path() {
             dt: 0.01,
             accel_x: vec![0.0, 0.0],
             accel_y: None,
-            accel_theta: None,
         };
         let result = linear_time_history_analysis(
             &model,
@@ -458,7 +457,6 @@ fn assert_public_dynamic_mass_error(model: &Model) {
         dt: 0.01,
         accel_x: vec![0.0; 3],
         accel_y: None,
-        accel_theta: None,
     };
     let newmark = NewmarkCfg::average_accel();
     let damping = Damping::Rayleigh {
@@ -577,7 +575,6 @@ fn public_eigen_and_timehistories_use_projected_common_mass_for_elastic_axial_re
         dt,
         accel_x: vec![0.0; 3],
         accel_y: None,
-        accel_theta: None,
     };
     let newmark = NewmarkCfg::average_accel();
     let damping = Damping::Rayleigh {
@@ -700,7 +697,6 @@ fn linear_time_history_entries_preserve_actual_wall_options_reason() {
         dt: 0.01,
         accel_x: vec![0.0, 0.0],
         accel_y: None,
-        accel_theta: None,
     };
     let damping = Damping::MassProportional { h: 0.0, omega: 1.0 };
     let expected = ensure_wall_side_column_analysis(
@@ -815,7 +811,6 @@ fn eccentric_ground_motion_drives_free_rotation_with_restrained_translations() {
             dt,
             accel_x: vec![0.0, 1.0, 1.0],
             accel_y: None,
-            accel_theta: None,
         };
         let expected =
             -offset_mm * density * area * length / 2.0 / (stiffness + 4.0 * mass / (dt * dt));
@@ -885,7 +880,6 @@ fn consistent_ground_motion_keeps_fixed_end_mass_and_nodal_only_input_is_unchang
             dt,
             accel_x: vec![0.0, 1.0],
             accel_y: None,
-            accel_theta: None,
         };
         let result = linear_time_history_analysis(
             &model,

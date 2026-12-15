@@ -7,6 +7,7 @@ use sepika_job::auto_loads::{apply_auto_load_cases, compute_gravity_auto_load_ca
 use sepika_load::story_gen::{
     generate_stories, generate_stories_with_opts, generate_stories_with_synced_self_weight,
 };
+use sepika_solver::statics::analysis::rigid_floor_response;
 
 #[path = "../../sepika-solver/tests/support/rc_wall_side_column_model.rs"]
 mod rc_wall_side_column_model;
@@ -40,8 +41,12 @@ fn in_memory_inputs_reject_a_wall_attribute_for_a_number_reused_by_expansion() {
             .to_string(),
         sepika_load::self_weight::self_weight_case_content(&model, &LoadCfg::default())
             .unwrap_err(),
-        sepika_design_jp::secondary::story_rigidity::rigid_floor_story_rigidity(&model, story)
-            .unwrap_err(),
+        sepika_design_jp::secondary::story_rigidity::rigid_floor_story_rigidity(
+            rigid_floor_response,
+            &model,
+            story,
+        )
+        .unwrap_err(),
     ];
     for error in errors {
         assert!(error.contains(&expected), "{error}");
@@ -68,7 +73,6 @@ fn nonlinear_jobs_reject_a_hysteresis_ref_to_an_expanded_wall_number() {
         dt: 0.01,
         accel_x: vec![0.0, 1.0, 0.0],
         accel_y: None,
-        accel_theta: None,
     };
 
     let expected = format!("部材の履歴則指定 -> 部材 {}", id.0);
@@ -111,7 +115,6 @@ fn analysis_jobs_reject_a_damper_attr_before_assigning_its_number_to_a_wall() {
         dt: 0.01,
         accel_x: vec![0.0, 1.0, 0.0],
         accel_y: None,
-        accel_theta: None,
     };
     let expected = format!("制振ダンパー属性 -> 部材 {}", id.0);
     for error in [

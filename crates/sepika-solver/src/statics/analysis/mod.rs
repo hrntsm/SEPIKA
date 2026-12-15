@@ -24,7 +24,9 @@ use std::collections::HashSet;
 mod combination;
 mod config;
 pub mod precheck;
+mod rigid_floor;
 mod seismic;
+pub use rigid_floor::rigid_floor_response;
 
 pub use combination::StaticBatch;
 pub use config::{AiMode, SeismicCfg, SeismicDir};

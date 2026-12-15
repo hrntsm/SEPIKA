@@ -348,6 +348,7 @@ pub fn center_of_gravity_from_axial(
 ///
 /// `res_x`/`res_y` は同じ架構の両方向の弾性解析結果。柱の変位・内力は方向別の柱剛性を使う場合に必要。
 pub fn story_eccentricity_from_analysis(
+    response: super::story_rigidity::FloorResponse,
     model: &Model,
     story: StoryId,
     res_x: &StaticOnce,
@@ -357,8 +358,12 @@ pub fn story_eccentricity_from_analysis(
     if !model.stories.iter().any(|item| item.id == story) {
         return Err(format!("Re: 上端階{}に対応する層がありません", story.0));
     }
-    let rigidity =
-        story_rigidity_requiring_coupled_analysis(model, story, [Some(res_x), Some(res_y)])?;
+    let rigidity = story_rigidity_requiring_coupled_analysis(
+        response,
+        model,
+        story,
+        [Some(res_x), Some(res_y)],
+    )?;
     if let Some(reason) = rigidity.and_then(|value| coupling_reason(story, value)) {
         return Err(format!(
             "Re: {reason}。方向間連成がある層の弾力半径の評価条件が確定していません"
@@ -432,6 +437,8 @@ pub fn validate_rigidity_column_sections(model: &Model, story: StoryId) -> Resul
 
 #[cfg(test)]
 mod tests {
+    use sepika_solver::statics::analysis::rigid_floor_response;
+
     use super::*;
     use crate::secondary::eccentricity::test_support::build_symmetric_frame;
     use sepika_core::ids::ElemId;
@@ -481,8 +488,15 @@ mod tests {
             let columns = column_stiffnesses_from_analysis(model, story, &x, &y).unwrap();
             let center = center_of_rigidity(&columns).unwrap();
             let gravity_center = center_of_gravity_from_axial(model, story, &gravity).unwrap();
-            let re =
-                story_eccentricity_from_analysis(model, story, &x, &y, Some(&gravity)).unwrap();
+            let re = story_eccentricity_from_analysis(
+                rigid_floor_response,
+                model,
+                story,
+                &x,
+                &y,
+                Some(&gravity),
+            )
+            .unwrap();
             (columns, center, gravity_center, re)
         };
         let ordinary = evaluate(&model);
@@ -510,22 +524,43 @@ mod tests {
         missing
             .column_end_horizontal_forces
             .retain(|(id, _)| *id != ElemId(0));
-        let expected =
-            story_eccentricity_from_analysis(&model, story, &missing, &y, None).unwrap_err();
+        let expected = story_eccentricity_from_analysis(
+            rigid_floor_response,
+            &model,
+            story,
+            &missing,
+            &y,
+            None,
+        )
+        .unwrap_err();
         assert!(
             expected.contains("X方向の柱0") && expected.contains("上端の負担水平力が欠損"),
             "{expected}"
         );
         model.elements[0].force_regime = ForceRegime::ConcentratedSpring;
         assert_eq!(
-            story_eccentricity_from_analysis(&model, story, &missing, &y, None),
+            story_eccentricity_from_analysis(
+                rigid_floor_response,
+                &model,
+                story,
+                &missing,
+                &y,
+                None
+            ),
             Err(expected)
         );
         gravity
             .column_end_axial_forces
             .retain(|(id, _)| *id != ElemId(0));
-        let reason =
-            story_eccentricity_from_analysis(&model, story, &x, &y, Some(&gravity)).unwrap_err();
+        let reason = story_eccentricity_from_analysis(
+            rigid_floor_response,
+            &model,
+            story,
+            &x,
+            &y,
+            Some(&gravity),
+        )
+        .unwrap_err();
         assert!(
             reason.contains("柱0の長期軸力") && reason.contains("欠損"),
             "{reason}"
@@ -559,7 +594,9 @@ mod tests {
                 copy_column_forces(&mut response, &[ElemId(8), ElemId(9)]);
                 response
             });
-            let reason = story_eccentricity_from_analysis(&model, story, &x, &y, None).unwrap_err();
+            let reason =
+                story_eccentricity_from_analysis(rigid_floor_response, &model, story, &x, &y, None)
+                    .unwrap_err();
             for expected in ["階1", "柱8", "中間節点で分岐", "節点8"] {
                 assert!(reason.contains(expected), "{reason}");
             }
@@ -622,7 +659,15 @@ mod tests {
             Some([3000.0, 3000.0])
         );
         for long_term in [None, Some(&gravity)] {
-            let value = story_eccentricity_from_analysis(&model, story, &x, &y, long_term).unwrap();
+            let value = story_eccentricity_from_analysis(
+                rigid_floor_response,
+                &model,
+                story,
+                &x,
+                &y,
+                long_term,
+            )
+            .unwrap();
             assert_eq!((value.re_x, value.re_y), (Ok(0.0), Ok(0.0)));
         }
 
@@ -643,7 +688,14 @@ mod tests {
         );
         for long_term in [None, Some(&gravity)] {
             assert_eq!(
-                story_eccentricity_from_analysis(&model, story, &x, &y, long_term),
+                story_eccentricity_from_analysis(
+                    rigid_floor_response,
+                    &model,
+                    story,
+                    &x,
+                    &y,
+                    long_term
+                ),
                 Err(reason.clone())
             );
         }
@@ -684,7 +736,7 @@ mod tests {
             assert!(reason.contains(boundary), "{reason}");
             assert!(reason.contains("一意に特定できません"), "{reason}");
             assert_eq!(
-                story_eccentricity_from_analysis(&model, story, &x, &y, None),
+                story_eccentricity_from_analysis(rigid_floor_response, &model, story, &x, &y, None),
                 Err(reason)
             );
         }
@@ -725,7 +777,9 @@ mod tests {
                 branch.nodes = [NodeId(4), NodeId(9)].into_iter().collect();
                 model.elements.push(branch);
             }
-            let reason = story_eccentricity_from_analysis(&model, story, &x, &y, None).unwrap_err();
+            let reason =
+                story_eccentricity_from_analysis(rigid_floor_response, &model, story, &x, &y, None)
+                    .unwrap_err();
             assert!(reason.contains("上階SLの柱8"), "{reason}");
             assert!(reason.contains("層境界のSL節点どうし"), "{reason}");
         }
@@ -733,7 +787,9 @@ mod tests {
         model.elements.retain(|elem| elem.id != ElemId(0));
         let columns = column_stiffnesses_from_analysis(&model, story, &x, &y).unwrap();
         assert_eq!(columns.len(), 3);
-        let eccentricity = story_eccentricity_from_analysis(&model, story, &x, &y, None).unwrap();
+        let eccentricity =
+            story_eccentricity_from_analysis(rigid_floor_response, &model, story, &x, &y, None)
+                .unwrap();
         assert!(eccentricity.re_x.unwrap().is_finite());
         assert!(eccentricity.re_y.unwrap().is_finite());
     }
@@ -785,7 +841,8 @@ mod tests {
                 copy_column_forces(&mut response, &[ElemId(8), ElemId(9)]);
                 response
             });
-            let re = story_eccentricity_from_analysis(&model, story, &x, &y, None);
+            let re =
+                story_eccentricity_from_analysis(rigid_floor_response, &model, story, &x, &y, None);
             let drift = column_drifts(&model, &x.disp, 0, story);
             if top_link || bottom_link {
                 let reason = re.unwrap_err();
@@ -832,13 +889,23 @@ mod tests {
         });
         let mut independent = model.clone();
         independent.elements.truncate(8);
-        let expected = story_eccentricity_from_analysis(&independent, story, &x, &y, None).unwrap();
+        let expected = story_eccentricity_from_analysis(
+            rigid_floor_response,
+            &independent,
+            story,
+            &x,
+            &y,
+            None,
+        )
+        .unwrap();
 
         let old = max_column_drift(&model, &x.disp, 0, story)
             .unwrap()
             .unwrap();
         assert_eq!((old.elem, old.drift), (ElemId(8), 40.0));
-        let ordinary_re = story_eccentricity_from_analysis(&model, story, &x, &y, None).unwrap();
+        let ordinary_re =
+            story_eccentricity_from_analysis(rigid_floor_response, &model, story, &x, &y, None)
+                .unwrap();
         assert_eq!(ordinary_re, expected);
         let ordinary_drifts = column_drifts(&model, &x.disp, 0, story).unwrap();
         model.stories.push(sepika_core::model::Story::new(
@@ -859,7 +926,8 @@ mod tests {
         upper_story_column.nodes = [NodeId(10), NodeId(11)].into_iter().collect();
         model.elements.push(upper_story_column);
         assert_eq!(
-            story_eccentricity_from_analysis(&model, story, &x, &y, None).unwrap(),
+            story_eccentricity_from_analysis(rigid_floor_response, &model, story, &x, &y, None)
+                .unwrap(),
             ordinary_re
         );
         assert_eq!(
@@ -960,11 +1028,26 @@ mod tests {
         let (mut model, story) = build_symmetric_frame(None);
         let res_x = fabricate_static([10.0, 0.0], [[0.0, 0.0, 1000.0]; 4]);
         let res_y = fabricate_static([0.0, 10.0], [[0.0, 1000.0, 0.0]; 4]);
-        let expected =
-            story_eccentricity_from_analysis(&model, story, &res_x, &res_y, None).unwrap();
+        let expected = story_eccentricity_from_analysis(
+            rigid_floor_response,
+            &model,
+            story,
+            &res_x,
+            &res_y,
+            None,
+        )
+        .unwrap();
         model.elements[4].local_axis.ref_vector = [f64::NAN, 0.0, 0.0];
         assert_eq!(
-            story_eccentricity_from_analysis(&model, story, &res_x, &res_y, None).unwrap(),
+            story_eccentricity_from_analysis(
+                rigid_floor_response,
+                &model,
+                story,
+                &res_x,
+                &res_y,
+                None
+            )
+            .unwrap(),
             expected
         );
     }
@@ -975,8 +1058,15 @@ mod tests {
         let res_x = fabricate_static([10.0, 0.0], [[0.0, 0.0, 1000.0]; 4]);
         let res_y = fabricate_static([0.0, 10.0], [[0.0, 1000.0, 0.0]; 4]);
         model.elements[0].local_axis.ref_vector = [f64::NAN, 0.0, 0.0];
-        let error =
-            story_eccentricity_from_analysis(&model, story, &res_x, &res_y, None).unwrap_err();
+        let error = story_eccentricity_from_analysis(
+            rigid_floor_response,
+            &model,
+            story,
+            &res_x,
+            &res_y,
+            None,
+        )
+        .unwrap_err();
         assert!(
             error.contains("部材 ID 0") && error.contains("非有限"),
             "{error}"
@@ -984,8 +1074,15 @@ mod tests {
 
         model.nodes[4].coord = [3000.0, 3000.0, 3000.0];
         model.elements[0].local_axis.ref_vector = [1e308, 1e308, 1e308 - 1e292];
-        let error =
-            story_eccentricity_from_analysis(&model, story, &res_x, &res_y, None).unwrap_err();
+        let error = story_eccentricity_from_analysis(
+            rigid_floor_response,
+            &model,
+            story,
+            &res_x,
+            &res_y,
+            None,
+        )
+        .unwrap_err();
         assert!(
             error.contains("部材 ID 0") && error.contains("単位直交基底"),
             "{error}"
@@ -1038,8 +1135,15 @@ mod tests {
             ],
         );
         let long_term = fabricate_static([0.0, 0.0], [[-200.0, 0.0, 0.0]; 4]);
-        let ecc =
-            story_eccentricity_from_analysis(&model, s0, &res_x, &res_y, Some(&long_term)).unwrap();
+        let ecc = story_eccentricity_from_analysis(
+            rigid_floor_response,
+            &model,
+            s0,
+            &res_x,
+            &res_y,
+            Some(&long_term),
+        )
+        .unwrap();
         assert!((ecc.ex - 1500.0).abs() < 1e-9, "ex={}", ecc.ex);
         assert!(ecc.ey.abs() < 1e-9, "ey={}", ecc.ey);
         // KR = ΣkX·ȳ² + ΣkY·x̄²
@@ -1215,19 +1319,59 @@ mod tests {
         let (model, story) = build_symmetric_frame(None);
         let x = fabricate_static([10.0, 0.0], [[0.0, 0.0, 1000.0]; 4]);
         let y = fabricate_static([0.0, 10.0], [[0.0, 1000.0, 0.0]; 4]);
-        assert!(story_eccentricity_from_analysis(&model, StoryId(99), &x, &y, None).is_err());
+        assert!(story_eccentricity_from_analysis(
+            rigid_floor_response,
+            &model,
+            StoryId(99),
+            &x,
+            &y,
+            None
+        )
+        .is_err());
         let mut missing = x.clone();
         missing.disp.pop();
-        assert!(story_eccentricity_from_analysis(&model, story, &missing, &y, None).is_err());
+        assert!(story_eccentricity_from_analysis(
+            rigid_floor_response,
+            &model,
+            story,
+            &missing,
+            &y,
+            None
+        )
+        .is_err());
         let mut missing = x.clone();
         missing.column_end_horizontal_forces.pop();
-        assert!(story_eccentricity_from_analysis(&model, story, &missing, &y, None).is_err());
+        assert!(story_eccentricity_from_analysis(
+            rigid_floor_response,
+            &model,
+            story,
+            &missing,
+            &y,
+            None
+        )
+        .is_err());
         let mut invalid = x.clone();
         invalid.disp[4][0] = f64::NAN;
-        assert!(story_eccentricity_from_analysis(&model, story, &invalid, &y, None).is_err());
+        assert!(story_eccentricity_from_analysis(
+            rigid_floor_response,
+            &model,
+            story,
+            &invalid,
+            &y,
+            None
+        )
+        .is_err());
         invalid = x.clone();
         invalid.column_end_horizontal_forces[0].1.as_mut().unwrap()[1][0] = f64::INFINITY;
-        assert!(story_eccentricity_from_analysis(&model, story, &invalid, &y, None).is_err());
+        assert!(story_eccentricity_from_analysis(
+            rigid_floor_response,
+            &model,
+            story,
+            &invalid,
+            &y,
+            None
+        )
+        .is_err());
     }
     #[test]
     fn fes718_review_rejects_missing_or_nonfinite_long_term_axial_force() {
@@ -1237,13 +1381,28 @@ mod tests {
         let long_term = fabricate_static([0.0, 0.0], [[-200.0, 0.0, 0.0]; 4]);
         let mut missing = long_term.clone();
         missing.column_end_axial_forces.pop();
-        let mut rejected =
-            vec![story_eccentricity_from_analysis(&model, story, &x, &y, Some(&missing)).is_err()];
+        let mut rejected = vec![story_eccentricity_from_analysis(
+            rigid_floor_response,
+            &model,
+            story,
+            &x,
+            &y,
+            Some(&missing),
+        )
+        .is_err()];
         for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let mut result = long_term.clone();
             result.column_end_axial_forces[0].1 = Ok([0.0, invalid]);
             rejected.push(
-                story_eccentricity_from_analysis(&model, story, &x, &y, Some(&result)).is_err(),
+                story_eccentricity_from_analysis(
+                    rigid_floor_response,
+                    &model,
+                    story,
+                    &x,
+                    &y,
+                    Some(&result),
+                )
+                .is_err(),
             );
         }
         assert_eq!(rejected, vec![true; 4]);
@@ -1256,7 +1415,15 @@ mod tests {
         let y = fabricate_static([0.0, 10.0], [[0.0, 1000.0, 0.0]; 4]);
         x.disp[4][0] = f64::MAX;
         x.disp[0][0] = -f64::MAX;
-        assert!(story_eccentricity_from_analysis(&model, story, &x, &y, None).is_err());
+        assert!(story_eccentricity_from_analysis(
+            rigid_floor_response,
+            &model,
+            story,
+            &x,
+            &y,
+            None
+        )
+        .is_err());
     }
 
     #[test]
@@ -1266,8 +1433,15 @@ mod tests {
         let y = fabricate_static([0.0, 10.0], [[0.0, 1000.0, 0.0]; 4]);
         let tension = fabricate_static([0.0, 0.0], [[200.0, 0.0, 0.0]; 4]);
         for long_term in [None, Some(&tension)] {
-            let result =
-                story_eccentricity_from_analysis(&model, story, &x, &y, long_term).unwrap();
+            let result = story_eccentricity_from_analysis(
+                rigid_floor_response,
+                &model,
+                story,
+                &x,
+                &y,
+                long_term,
+            )
+            .unwrap();
             assert_eq!(result.ex, 0.0);
             assert_eq!(result.ey, 0.0);
             assert_eq!(result.re_x.unwrap(), 0.0);
@@ -1284,7 +1458,14 @@ mod tests {
         let x = fabricate_static([10.0, 0.0], [[0.0, 0.0, 1000.0]; 4]);
         let y = fabricate_static([0.0, 10.0], [[0.0, 1000.0, 0.0]; 4]);
         let long_term = fabricate_static([0.0, 0.0], [[-1e308, 0.0, 0.0]; 4]);
-        let result = story_eccentricity_from_analysis(&model, story, &x, &y, Some(&long_term));
+        let result = story_eccentricity_from_analysis(
+            rigid_floor_response,
+            &model,
+            story,
+            &x,
+            &y,
+            Some(&long_term),
+        );
         assert!(result.is_err(), "{result:?}");
         assert!(center_of_gravity_from_axial(&model, story, &long_term).is_err());
     }
@@ -1304,7 +1485,15 @@ mod tests {
         let rejected: Vec<_> = [None, Some(&tension)]
             .into_iter()
             .map(|long_term| {
-                story_eccentricity_from_analysis(&model, story, &x, &y, long_term).is_err()
+                story_eccentricity_from_analysis(
+                    rigid_floor_response,
+                    &model,
+                    story,
+                    &x,
+                    &y,
+                    long_term,
+                )
+                .is_err()
             })
             .collect();
         assert_eq!(rejected, vec![true; 2]);
@@ -1323,7 +1512,8 @@ mod tests {
         model.nodes.push(mass_node);
         let x = fabricate_static([1.0, 0.0], [[0.0, 0.0, 1.0]; 4]);
         let y = fabricate_static([0.0, 1.0], [[0.0, 1e308, 0.0]; 4]);
-        let result = story_eccentricity_from_analysis(&model, story, &x, &y, None);
+        let result =
+            story_eccentricity_from_analysis(rigid_floor_response, &model, story, &x, &y, None);
         assert!(result.is_err(), "{result:?}");
     }
 }
@@ -1333,6 +1523,7 @@ mod misc620_tests {
     use super::tests::fabricate_static;
     use super::*;
     use crate::secondary::eccentricity::test_support::build_symmetric_frame;
+    use sepika_solver::statics::analysis::rigid_floor_response;
 
     #[test]
     fn misc740_有限な微小変位でも同比例荷重なら柱剛性は不変() {
@@ -1378,13 +1569,26 @@ mod misc620_tests {
         let y = fabricate_static([0.0, 10.0], [[0.0; 3]; 4]);
         let cols = column_stiffnesses_from_analysis(&model, story, &x, &y).unwrap();
         assert!(cols.iter().all(|c| c.dx == 0.0 && c.dy == 0.0));
-        assert!(story_eccentricity_from_analysis(&model, story, &x, &y, None).is_ok());
+        assert!(story_eccentricity_from_analysis(
+            rigid_floor_response,
+            &model,
+            story,
+            &x,
+            &y,
+            None
+        )
+        .is_ok());
         let mut missing = x.clone();
         missing.column_end_horizontal_forces.pop();
-        assert!(
-            story_eccentricity_from_analysis(&model, story, &missing, &y, None)
-                .unwrap_err()
-                .contains("欠損")
-        );
+        assert!(story_eccentricity_from_analysis(
+            rigid_floor_response,
+            &model,
+            story,
+            &missing,
+            &y,
+            None
+        )
+        .unwrap_err()
+        .contains("欠損"));
     }
 }

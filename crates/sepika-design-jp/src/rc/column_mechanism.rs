@@ -11,10 +11,10 @@ use sepika_core::ids::{ElemId, NodeId};
 use sepika_core::model::{
     Constraint, ElementData, ElementKind, EndCondition, Material, MaterialCategory, Model,
 };
-use sepika_core::rc_capacity::{rc_column_mu_simple, rc_mu_simple, RcCapacityInput};
 use sepika_core::section_shape::SectionShape;
 use sepika_element::frame::rigid_arm::resolve_lengths;
 use sepika_element::transform::LocalFrame;
+use sepika_section::rc_capacity::{rc_column_mu_simple, rc_mu_simple, RcCapacityInput};
 use sepika_solver::common::constraint::Reducer;
 use smallvec::SmallVec;
 

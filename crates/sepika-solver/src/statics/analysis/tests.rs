@@ -154,6 +154,10 @@ fn nodal_planar_flexibility_requires_existing_node_and_independent_dofs() {
     let analysis = Analysis::prepare(&model).unwrap();
     let c = analysis.nodal_planar_flexibility(NodeId(1)).unwrap();
     assert!(c[0][0] > 0.0 && c[1][1] > 0.0 && c[2][2] > 0.0);
+    let response = analysis.rigid_floor_response(NodeId(1)).unwrap();
+    assert_eq!(response, rigid_floor_response(&model, NodeId(1)).unwrap());
+    assert!(response.torsional_stiffness_nmm > 0.0);
+    assert!(analysis.rigid_floor_response(NodeId(2)).is_err());
     let missing = analysis.nodal_planar_flexibility(NodeId(2)).unwrap_err();
     assert!(
         matches!(missing, SolveError::InvalidInput(reason) if reason.contains("節点2が存在しません"))
@@ -371,7 +375,6 @@ fn public_dynamic_and_pushover_entries_reject_direction_before_early_returns() {
                 dt: 0.01,
                 accel_x: vec![0.0],
                 accel_y: None,
-                accel_theta: None,
             };
             let newmark = NewmarkCfg::average_accel();
             let damping = Damping::MassProportional { h: 0.0, omega: 1.0 };

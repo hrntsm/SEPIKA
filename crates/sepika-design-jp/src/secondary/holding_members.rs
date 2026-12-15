@@ -338,7 +338,7 @@ fn rank_new_rc_beam_side(
     shear: f64,
 ) -> (MemberRank, f64, f64) {
     use crate::secondary::ds_group::rc_beam_type;
-    use sepika_core::rc_capacity::{rc_qmu_simple, rc_qsu_simple, RcCapacityInput};
+    use sepika_section::rc_capacity::{rc_qmu_simple, rc_qsu_simple, RcCapacityInput};
 
     let bending = rebar.bending_steel(d, tension_is_top);
     let input = RcCapacityInput {
@@ -407,7 +407,7 @@ mod tests {
 
     #[test]
     fn 新型_rc梁の上下引張側を個別評価する() {
-        use sepika_core::rc_capacity::{rc_qmu_simple, RcCapacityInput};
+        use sepika_section::rc_capacity::{rc_qmu_simple, RcCapacityInput};
 
         let rebar = rebar();
         let expected = |top| {

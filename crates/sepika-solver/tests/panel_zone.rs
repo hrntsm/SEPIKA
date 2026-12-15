@@ -1363,7 +1363,6 @@ fn panel_728_public_dynamic_entries() {
             dt: 0.01,
             accel_x: vec![0.0, 1.0, 0.0],
             accel_y: None,
-            accel_theta: None,
         };
         let history = linear_time_history_analysis(
             &model,
@@ -1434,7 +1433,6 @@ fn beam_736_public_dynamic_entries() {
                 dt: 0.01,
                 accel_x: vec![0.0, 1.0, 0.0],
                 accel_y: None,
-                accel_theta: None,
             };
             let damping = Damping::MassProportional { h: 0.0, omega: 1.0 };
             let history = linear_time_history_analysis(
@@ -1572,7 +1570,6 @@ fn public_nonlinear_time_history_accepts_two_sided_panels_and_rejects_one_sided_
                 dt: 0.01,
                 accel_x: vec![0.0, 1.0, -1.0],
                 accel_y: None,
-                accel_theta: None,
             },
             &NewmarkCfg::average_accel(),
             &Damping::MassProportional { h: 0.0, omega: 1.0 },

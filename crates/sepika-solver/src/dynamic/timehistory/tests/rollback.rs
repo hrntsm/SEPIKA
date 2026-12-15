@@ -222,7 +222,6 @@ fn public_entry_stops_at_nonfinite_step_after_a_converged_step() {
                 dt: 0.001,
                 accel_x: vec![0., 0., f64::NAN, 1.],
                 accel_y: None,
-                accel_theta: None,
             },
             &NewmarkCfg {
                 beta: 0.25,

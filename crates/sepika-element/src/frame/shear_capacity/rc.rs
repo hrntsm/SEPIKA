@@ -4,12 +4,12 @@ use sepika_core::material_grade::{
     rebar_material_strength_issue,
 };
 use sepika_core::model::{ElementData, Material, MaterialCategory, Model};
-use sepika_core::rc_capacity::{
-    rc_qsu_arakawa_mean_coefficients, rc_qsu_arakawa_mean_limit, RcCapacityInput,
-};
 use sepika_core::rc_rebar_geom::{RectEdge, SteelSide};
 use sepika_core::section_shape::SectionShape;
 use sepika_core::units::ConcreteClass;
+use sepika_section::rc_capacity::{
+    rc_qsu_arakawa_mean_coefficients, rc_qsu_arakawa_mean_limit, RcCapacityInput,
+};
 
 #[derive(Clone, Debug)]
 pub(super) struct RcSection {

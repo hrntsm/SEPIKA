@@ -102,11 +102,9 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
             });
     });
     if selection != app.session.core.model.ultimate_gravity_combination {
-        app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(sepika_edit::SetUltimateGravityCombination { index: selection }),
-        );
-        app.session.core.scoped.staleness.mark_edited();
+        app.apply_model_edit(Box::new(sepika_edit::SetUltimateGravityCombination {
+            index: selection,
+        }));
     }
     if let Ok(terms) = sepika_core::load_combo::ultimate_gravity_terms(&app.session.core.model) {
         let sources = terms

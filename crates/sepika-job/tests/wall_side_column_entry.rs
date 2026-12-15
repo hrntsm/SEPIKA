@@ -59,7 +59,6 @@ fn time_history_job_preserves_actual_wall_connection_reason_before_damping_eigen
             dt: 0.01,
             accel_x: vec![0.0, 0.0],
             accel_y: None,
-            accel_theta: None,
         },
     );
     let error = result.unwrap_err().to_string();
@@ -95,7 +94,6 @@ fn short_wave() -> sepika_solver::dynamic::timehistory::GroundMotion {
         dt: 0.01,
         accel_x: vec![0.0, 0.0, 0.0],
         accel_y: None,
-        accel_theta: None,
     }
 }
 

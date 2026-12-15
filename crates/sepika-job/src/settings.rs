@@ -60,16 +60,6 @@ pub struct AnalysisSettings {
     pub th_tol: f64,
     /// 時刻歴の詳細記録のフレーム間引き係数。0 は自動決定。
     pub th_record_every: usize,
-    /// 位相差入力（ねじれ加振）を考慮するか。
-    pub phase_diff_enabled: bool,
-    /// せん断波速度 Vs [m/s]。
-    pub phase_diff_vs: f64,
-    /// 矩形基礎長さ L `[m]`。
-    pub phase_diff_length_m: f64,
-    /// 入射角 θ [°]。
-    pub phase_diff_incidence_deg: f64,
-    /// 位相遅れ方向が Y なら true（X なら false）。
-    pub phase_diff_dir_y: bool,
     /// 荷重組合せ自動生成の多雪区域フラグ。
     pub heavy_snow_zone: bool,
     /// 多雪区域の積雪荷重低減係数 δ1（既定 0.7）。
@@ -244,11 +234,6 @@ impl Default for AnalysisSettings {
             th_max_iter: 50,
             th_tol: 1e-6,
             th_record_every: 0,
-            phase_diff_enabled: false,
-            phase_diff_vs: 200.0,
-            phase_diff_length_m: 20.0,
-            phase_diff_incidence_deg: 30.0,
-            phase_diff_dir_y: false,
             heavy_snow_zone: false,
             snow_delta1: 0.7,
             snow_delta3: 0.35,

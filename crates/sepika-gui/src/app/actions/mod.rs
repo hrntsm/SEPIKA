@@ -126,31 +126,15 @@ impl App {
         else {
             return;
         };
-        let Some(dir) = sepika_io::wave_library::wave_library_dir() else {
-            self.report_error("波形ライブラリの保存先を特定できませんでした。".to_string());
-            return;
-        };
-        let file_name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if sepika_io::wave_library::wave_exists(&dir, &file_name) {
-            self.ui.view.pending_wave_register = Some(path);
-            return;
-        }
-        self.finish_register_wave(&dir, &path);
+        self.ui.view.pending_wave_register =
+            self.update_session(|session| session.register_wave(path, false));
     }
 
     /// 上書き確認ダイアログ「上書きする」。
     pub fn confirm_register_wave(&mut self) {
-        let Some(path) = self.ui.view.pending_wave_register.take() else {
-            return;
-        };
-        let Some(dir) = sepika_io::wave_library::wave_library_dir() else {
-            self.report_error("波形ライブラリの保存先を特定できませんでした。".to_string());
-            return;
-        };
-        self.finish_register_wave(&dir, &path);
+        if let Some(path) = self.ui.view.pending_wave_register.take() {
+            self.update_session(|session| session.register_wave(path, true));
+        }
     }
 
     /// 上書き確認ダイアログ「キャンセル」。
@@ -158,14 +142,6 @@ impl App {
         self.ui.view.pending_wave_register = None;
     }
 
-    fn finish_register_wave(&mut self, dir: &std::path::Path, src: &std::path::Path) {
-        match sepika_io::wave_library::register_wave(dir, src) {
-            Ok(name) => self
-                .session
-                .report_notice(format!("波形ライブラリへ保存しました: {name}")),
-            Err(e) => self.report_error(format!("波形ライブラリへの保存に失敗しました: {e}")),
-        }
-    }
     pub(crate) fn focus_spatial_vibration_case(&mut self, id: VibrationCaseId) {
         self.ui.scoped.nav.focus_vibration_case = Some(id);
         self.ui.scoped.nav.focus_lumped_vibration_case = None;

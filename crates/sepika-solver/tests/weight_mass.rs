@@ -506,7 +506,6 @@ fn assert_public_mass_error(model: &Model) {
         dt: 0.01,
         accel_x: vec![0.0; 2],
         accel_y: None,
-        accel_theta: None,
     };
     let newmark = NewmarkCfg::average_accel();
     let damping = Damping::Rayleigh {

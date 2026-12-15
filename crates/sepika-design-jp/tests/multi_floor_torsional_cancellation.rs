@@ -5,6 +5,7 @@ use sepika_design_jp::secondary::eccentricity_analysis::{
 };
 use sepika_design_jp::secondary::holding_capacity::{eccentricity_ratio, fes, stiffness_ratios};
 use sepika_design_jp::secondary::stiffness_ratio::cog_story_drifts;
+use sepika_solver::statics::analysis::rigid_floor_response;
 use sepika_solver::statics::analysis::SeismicDir;
 use sepika_solver::statics::linear::{linear_static_once, StaticOnce};
 
@@ -144,7 +145,14 @@ fn two_diaphragms_allow_local_cancellation_without_a_shared_story_rotation() {
         );
         let drift_x = cog_story_drifts(&model, &response.disp, 0).unwrap();
         let rs_x = stiffness_ratios(&[3000.0], &drift_x).unwrap()[0];
-        let re = story_eccentricity_from_analysis(&model, TOP, response, response_y, None);
+        let re = story_eccentricity_from_analysis(
+            rigid_floor_response,
+            &model,
+            TOP,
+            response,
+            response_y,
+            None,
+        );
         let re_x = re.and_then(|ecc| eccentricity_ratio(ecc.ey, ecc.rex));
         let fes_x = re_x.clone().and_then(|re_x| fes(rs_x, re_x));
         eprintln!("  δx/δy/Rz [mm/mm/rad]={displacements:.12?}\n  Qx/Qy [N]={forces:.9?}");

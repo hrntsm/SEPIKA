@@ -329,6 +329,8 @@ fn section_use_picker(
 pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
     secondary_beam_bolt_panel(ui, app);
     let mut pending_tp: Option<(SectionId, f64)> = None;
+    let mut pending_add = None;
+    let mut pending_rename = None;
     let mut pending_shape = None;
 
     let focused = focused_section_index(
@@ -357,14 +359,10 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
             if radius_field(ui, &mut radius, if is_h { "0で算定" } else { "未知" }) {
                 match app.session.core.model.sections[section.index()].with_surface_radius(radius) {
                     Ok(_) => {
-                        app.session.core.scoped.undo.run(
-                            &mut app.session.core.model,
-                            Box::new(SetSectionSurfaceRadius {
-                                section,
-                                radius_mm: radius,
-                            }),
-                        );
-                        app.session.core.scoped.staleness.mark_edited();
+                        app.apply_model_edit(Box::new(SetSectionSurfaceRadius {
+                            section,
+                            radius_mm: radius,
+                        }));
                     }
                     Err(error) => {
                         ui.colored_label(egui::Color32::RED, error);
@@ -395,16 +393,11 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
                 match new_shape.validate_surface_radius() {
                     Ok(()) => {
                         let frame_use = current.frame_use;
-                        if app.session.core.scoped.undo.run(
-                            &mut app.session.core.model,
-                            Box::new(EditSectionShape {
-                                section,
-                                new_shape,
-                                frame_use,
-                            }),
-                        ) {
-                            app.session.core.scoped.staleness.mark_edited();
-                        }
+                        app.apply_model_edit(Box::new(EditSectionShape {
+                            section,
+                            new_shape,
+                            frame_use,
+                        }));
                     }
                     Err(error) => {
                         ui.colored_label(egui::Color32::RED, error);
@@ -448,7 +441,7 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
         });
         ui.separator();
 
-        let mut predicted_id = SectionId(app.session.core.model.sections.len() as u32);
+        let predicted_id = SectionId(app.session.core.model.sections.len() as u32);
 
         match draft.kind {
             ShapeKind::SteelH => {
@@ -605,22 +598,13 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
                     format!("符号＋階「{key_label}」の断面が既にあります。符号か階を変えてください")
                 });
             } else if add_resp.clicked() {
-                predicted_id = SectionId(app.session.core.model.sections.len() as u32);
-                let applied = app.session.core.scoped.undo.run(
-                    &mut app.session.core.model,
-                    Box::new(AddSectionShape {
-                        shape: shape.clone(),
-                        new_id: predicted_id,
-                        name: draft.name.clone(),
-                        floor: draft_floor.clone(),
-                        frame_use,
-                    }),
-                );
-                if applied {
-                    app.session.core.scoped.staleness.mark_edited();
-                    let n = app.session.core.model.sections.len();
-                    draft.name = format!("断面{}", n + 1);
-                }
+                pending_add = Some(AddSectionShape {
+                    shape: shape.clone(),
+                    new_id: predicted_id,
+                    name: draft.name.clone(),
+                    floor: draft_floor.clone(),
+                    frame_use,
+                });
             }
             ui.separator();
 
@@ -666,15 +650,11 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
                         ))
                         .clicked()
                     {
-                        app.session.core.scoped.undo.run(
-                            &mut app.session.core.model,
-                            Box::new(SetSectionName {
-                                id: sid,
-                                name: draft.name.clone(),
-                                floor: draft_floor.clone(),
-                            }),
-                        );
-                        app.session.core.scoped.staleness.mark_edited();
+                        pending_rename = Some(SetSectionName {
+                            id: sid,
+                            name: draft.name.clone(),
+                            floor: draft_floor.clone(),
+                        });
                     }
                     let section = &app.session.core.model.sections[idx];
                     panel_thickness_field(ui, sid, section, &mut pending_tp);
@@ -689,19 +669,24 @@ pub fn section_editor_panel(ui: &mut egui::Ui, app: &mut App) {
         });
     });
 
+    if let Some(command) = pending_add {
+        if app.apply_model_edit(Box::new(command)) {
+            app.ui.scoped.section_draft.name =
+                format!("断面{}", app.session.core.model.sections.len() + 1);
+        }
+    }
+    if let Some(command) = pending_rename {
+        app.apply_model_edit(Box::new(command));
+    }
     if let Some(command) = pending_shape {
         app.apply_model_edit(Box::new(command));
     }
     if let Some((id, value)) = pending_tp {
-        app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(SetSectionField {
-                id,
-                field: SectionField::PanelThickness,
-                value,
-            }),
-        );
-        app.session.core.scoped.staleness.mark_edited();
+        app.apply_model_edit(Box::new(SetSectionField {
+            id,
+            field: SectionField::PanelThickness,
+            value,
+        }));
     }
 }
 
@@ -735,16 +720,13 @@ pub(crate) fn secondary_beam_bolt_panel(ui: &mut egui::Ui, app: &mut App) {
                 beam_bolt_fields(ui, i);
             }
         });
-    if input != old
-        && app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(sepika_edit::SetSecondaryBeamBolts { symbol, input }),
-        )
-    {
-        app.session.core.scoped.staleness.mark_edited();
+    if input != old {
+        app.apply_model_edit(Box::new(sepika_edit::SetSecondaryBeamBolts {
+            symbol,
+            input,
+        }));
     }
 }
-
 pub(crate) fn beam_bolt_fields(
     ui: &mut egui::Ui,
     i: &mut sepika_core::model::SecondaryBeamBoltConnection,

@@ -86,7 +86,6 @@ fn analyze(model: &Model, load_n: f64) -> ([EndForces; 4], [EndForces; 4]) {
             dt: 0.01,
             accel_x: vec![0.0; 3],
             accel_y: None,
-            accel_theta: None,
         },
     )
     .unwrap();

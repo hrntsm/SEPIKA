@@ -12,9 +12,9 @@ use sepika_core::material_grade::{
     material_strength_factor_main_rebar, material_strength_factor_steel,
 };
 use sepika_core::model::{ElementData, Material, MaterialCategory, Model, Section};
-use sepika_core::rc_capacity::{rc_qsu_simple, RcCapacityInput};
 use sepika_core::section_shape::SectionShape;
 use sepika_element::behavior::{Ctx, ElementBehavior, LoadedFrameResponse};
+use sepika_section::rc_capacity::{rc_qsu_simple, RcCapacityInput};
 
 /// せん断降伏耐力 Qy の判定しきい値（部材ごと、局所 y・z 方向、独立）。
 pub(crate) struct ShearThreshold {

@@ -17,6 +17,12 @@ impl BeamBoltResult {
     pub fn complete(&self) -> bool {
         self.reasons.is_empty() && self.ratios.iter().flatten().count() > 0
     }
+    /// 両端の検定に必要な条件が揃った場合の指定端のせん断伝達判定。
+    pub fn end_verdict(&self, end: usize) -> Option<bool> {
+        let ratio = self.ratios.get(end).copied().flatten()?;
+        crate::ratio_verdict(ratio).filter(|_| self.complete())
+    }
+
     pub fn max_ratio(&self) -> Option<f64> {
         self.ratios.iter().flatten().copied().reduce(f64::max)
     }

@@ -1,30 +1,22 @@
 //! 節点テーブル（座標 3 列）用のグリッドアダプタ（グリッド操作）。
 //!
-//! egui 非依存で、ヘッドレステスト（app/tests.rs）からモデル・undo と
-//! 組み合わせて検証できる。モデル編集はすべて sepika-edit のコマンド
-//! （複数変更は CompositeCommand 1 個）として UndoStack 経由で行い、
-//! ペースト・クリア・行削除が undo 1 回で丸ごと戻る。
+//! ペースト・クリア・行削除はそれぞれ一度の Undo で戻せる単位にまとめる。
 
 use std::collections::BTreeMap;
 
 use crate::grid::GridAdapter;
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::NodeId;
-use sepika_core::model::Model;
-use sepika_edit::{AddNode, CompositeCommand, DeleteNode, EditCommand, SetNodeCoord, UndoStack};
+use sepika_edit::{AddNode, CompositeCommand, DeleteNode, EditCommand, SetNodeCoord};
 
-/// 節点テーブルの [`GridAdapter`] 実装。テーブル描画のフレーム中だけ
-/// モデルと undo スタックを借用する使い捨て構造体。
 pub struct NodeGridAdapter<'a> {
-    pub model: &'a mut Model,
-    pub undo: &'a mut UndoStack,
-    /// この借用中にモデルを変更したか（呼び出し元が staleness.mark_edited する）
+    pub session: &'a mut sepika_app::app::App,
     pub edited: bool,
 }
 
 impl NodeGridAdapter<'_> {
     fn run(&mut self, cmd: Box<dyn EditCommand>) {
-        self.edited |= self.undo.run_preserving_plate_assignments(self.model, cmd);
+        self.edited |= self.session.apply_edit_preserving_assignments(cmd);
     }
 
     /// 0 個 = 何もしない、1 個 = 単独コマンド（固有の undo ラベルを保つ）、
@@ -48,7 +40,7 @@ impl NodeGridAdapter<'_> {
     fn coord_updates(&self, cells: &[(usize, usize, f64)]) -> BTreeMap<usize, [f64; 3]> {
         let mut updates: BTreeMap<usize, [f64; 3]> = BTreeMap::new();
         for (r, c, v) in cells {
-            if let Some(node) = self.model.nodes.get(*r) {
+            if let Some(node) = self.session.core.model.nodes.get(*r) {
                 updates.entry(*r).or_insert(node.coord)[*c] = *v;
             }
         }
@@ -58,7 +50,7 @@ impl NodeGridAdapter<'_> {
 
 impl GridAdapter for NodeGridAdapter<'_> {
     fn rows(&self) -> usize {
-        self.model.nodes.len()
+        self.session.core.model.nodes.len()
     }
 
     fn cols(&self) -> usize {
@@ -70,7 +62,9 @@ impl GridAdapter for NodeGridAdapter<'_> {
     }
 
     fn cell_text(&self, row: usize, col: usize) -> String {
-        self.model
+        self.session
+            .core
+            .model
             .nodes
             .get(row)
             .map(|n| format!("{}", n.coord[col]))
@@ -90,7 +84,7 @@ impl GridAdapter for NodeGridAdapter<'_> {
         cells: &[(usize, usize, String)],
         append_rows: usize,
     ) -> Result<bool, String> {
-        let n0 = self.model.nodes.len();
+        let n0 = self.session.core.model.nodes.len();
         let end = n0.checked_add(append_rows).ok_or("追加行数の上限超過")?;
         let required = cells
             .iter()
@@ -119,7 +113,7 @@ impl GridAdapter for NodeGridAdapter<'_> {
                 Ok((*r, *c, value))
             })
             .collect::<Result<_, String>>()?;
-        let revision = self.undo.revision();
+        let revision = self.session.core.scoped.undo.revision();
         let updates = self.coord_updates(&parsed);
         let mut added = vec![[0.0f64; 3]; append_rows];
         for (r, c, v) in parsed.iter().filter(|(r, _, _)| *r >= n0) {
@@ -141,16 +135,16 @@ impl GridAdapter for NodeGridAdapter<'_> {
             }));
         }
         self.run_all(children, "節点座標の貼り付け");
-        if let Some(reason) = self.undo.last_error() {
+        if let Some(reason) = self.session.core.scoped.undo.last_error() {
             return Err(reason.to_owned());
         }
-        Ok(self.undo.revision() != revision)
+        Ok(self.session.core.scoped.undo.revision() != revision)
     }
 
     fn clear_cells(&mut self, cells: &[(usize, usize)]) -> usize {
         let zeros: Vec<(usize, usize, f64)> = cells
             .iter()
-            .filter(|(r, _)| *r < self.model.nodes.len())
+            .filter(|(r, _)| *r < self.session.core.model.nodes.len())
             .map(|(r, c)| (*r, *c, 0.0))
             .collect();
         let updates = self.coord_updates(&zeros);
@@ -177,7 +171,7 @@ impl GridAdapter for NodeGridAdapter<'_> {
 
     fn validate_row_deletion(&self, row: usize) -> Result<(), String> {
         let id = NodeId(row as u32);
-        if self.model.node_in_use(id) {
+        if self.session.core.model.node_in_use(id) {
             Err(
                 "部材・荷重などから参照されているため削除できません（先に参照を解消してください）"
                     .to_string(),
@@ -191,7 +185,7 @@ impl GridAdapter for NodeGridAdapter<'_> {
         let mut sorted: Vec<usize> = rows
             .iter()
             .copied()
-            .filter(|r| *r < self.model.nodes.len())
+            .filter(|r| *r < self.session.core.model.nodes.len())
             .collect();
         sorted.sort_unstable_by(|a, b| b.cmp(a));
         sorted.dedup();

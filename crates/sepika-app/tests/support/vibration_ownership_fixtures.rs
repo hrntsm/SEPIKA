@@ -3,7 +3,6 @@ fn ownership_wave(value: f64, dt: f64) -> sepika_solver::dynamic::timehistory::G
         dt,
         accel_x: vec![0.0, value, -value],
         accel_y: None,
-        accel_theta: None,
     }
 }
 

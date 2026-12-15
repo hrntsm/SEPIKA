@@ -316,23 +316,15 @@ impl ComparisonView {
                     }
                 });
                 ui.collapsing(format!("{} の断面変更（表示中の計算時入力）", entry.name), |ui| {
-                    let current = &entry.input;
-                    let baseline = &owner.studies.items[self.data.study].baseline.model;
-                    let mut changes = Vec::new();
-                    for id in &self.data.fixed {
-                        if let (Some(before), Some(after)) = (baseline.element(*id), current.model.element(*id)) {
-                            if before.section == after.section { continue; }
-
-                            let old = before.section.and_then(|sid| baseline.section(sid)).map_or("未割当", |s| s.name.as_str());
-                            let new = after.section.and_then(|sid| current.model.section(sid)).map_or("未割当", |s| s.name.as_str());
-                            let story = baseline.member_story(before).and_then(|sid| baseline.stories.iter().find(|s| s.id == sid)).map_or("階未割当", |s| s.name.as_str());
-                            changes.push((*id, old, story, new));
-                        }
-                    }
+                    let changes = self.data.section_changes(owner, p);
                     use crate::table_util::Col;
                     ui.label("部材符号欄は基準案の断面名。部材の識別は部材番号を併記します。");
                     crate::table_util::standard_table(ui, &format!("study_changes_{p}"), &[Col::id_named("部材"), Col::name("符号（基準断面名）"), Col::label("階"), Col::name("変更前断面"), Col::name("変更後断面"), Col::num("対象数")], changes.len(), |row| {
-                        let (id, old, story, new) = changes[row.index()];
+                        let change = &changes[row.index()];
+                        let old = change.before.unwrap_or("未割当");
+                        let new = change.after.unwrap_or("未割当");
+                        let story = change.story.unwrap_or("階未割当");
+                        let id = change.member;
                         row.col(|ui| { if ui.button(id.0.to_string()).clicked() { target = Some(ReferenceTarget::Member(id)); } });
                         row.col(|ui| { ui.label(old); }); row.col(|ui| { ui.label(story); }); row.col(|ui| { ui.label(old); }); row.col(|ui| { ui.label(new); }); row.col(|ui| { ui.label("1"); });
                     });
@@ -341,16 +333,14 @@ impl ComparisonView {
                 ui.collapsing(format!("{} の派生自重・計算条件", entry.name), |ui| {
                     ui.label("入力荷重・支点・設定の一致は計算開始時の明示入力で照合します。断面に応じて再算定した自重・自動荷重・質量の差は条件不一致と区別します。");
                     ui.label(format!("開始時の解析／検定設定: {}", if self.data.differences[p].is_empty() {"一致"} else {"不一致"}));
-                    for case in &entry.app.core.model.load_cases {
-                        let loads = sepika_job::auto_loads::compare_auto_loads(case, &self.data.entries[0].app.core.model);
+                    for (name, loads) in self.data.auto_loads(p) {
                         let difference = loads.nodal_difference_n.map_or_else(|| "比較元欠落".into(), |v| format!("{v:?}"));
-                        ui.label(format!("{} / 派生節点荷重 {} 件 / 合計XYZ {:?} N / 案−基準 {} N", case.name, loads.nodal_count, loads.nodal_force_n, difference));
+                        ui.label(format!("{} / 派生節点荷重 {} 件 / 合計XYZ {:?} N / 案−基準 {} N", name, loads.nodal_count, loads.nodal_force_n, difference));
                         let change = loads.member_changed.map_or("比較元欠落", |changed| if changed {"差あり"} else {"一致"});
                         ui.label(format!("派生部材荷重 {} 件 / 基準からの変更 {}", loads.member_count, change));
                     }
-                    for story in &entry.app.core.model.stories {
-                        let base = self.data.entries[0].app.core.model.stories.iter().find(|s| s.id == story.id).and_then(|s| s.seismic_weight);
-                        ui.label(format!("{} 準備後の地震用階重量 {} N / 案−基準 {} N（手入力優先を含む）", story.name, value_label(story.seismic_weight), value_label(story.seismic_weight.zip(base).map(|(a,b)| a-b))));
+                    for (name, weight, difference) in self.data.seismic_weights(p) {
+                        ui.label(format!("{name} 準備後の地震用階重量 {} N / 案−基準 {} N（手入力優先を含む）", value_label(weight), value_label(difference)));
                     }
                     if ui.button("保持した計算時入力・通常結果を表示").clicked() {
                         if let Some(r) = entry.retained_run {

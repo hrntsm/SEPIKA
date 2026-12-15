@@ -1,10 +1,10 @@
 //! RC壁の終局せん断耐力と開口低減率。
 
-use crate::model::RcWallShearMethod;
+use sepika_core::model::{wall_opening_ratio_r0, RcWallShearMethod};
 
 const N_PER_MM2_PER_KGF_PER_CM2: f64 = 0.0980665;
 
-/// 無開口壁のせん断ひび割れ強度 [N]。Fc [N/mm²]、実壁厚・柱心距離 [mm]。
+/// 無開口壁のせん断ひび割れ強度 `[N]`。Fc [N/mm²]、実壁厚・柱心距離 `[mm]`。
 pub fn wall_shear_crack(fc: f64, thickness_mm: f64, wall_length_mm: f64) -> Result<f64, String> {
     if [fc, thickness_mm, wall_length_mm]
         .iter()
@@ -91,20 +91,12 @@ pub struct RcWallShearInput {
 pub fn wall_opening_reduction_strength(opening: Option<(f64, f64, f64, f64)>) -> f64 {
     match opening {
         Some((l0, h0, h, lw)) if h > 0.0 && lw > 0.0 => {
-            let r0 = (h0 * l0 / (h * lw)).max(0.0).sqrt();
+            let r0 = wall_opening_ratio_r0(h0, l0, h, lw);
             let reduce = r0.max(l0 / lw).max(h0 / h);
             (1.0 - reduce).clamp(0.0, 1.0)
         }
         _ => 1.0,
     }
-}
-
-/// 開口周比 r0 = √(h0·l0/(h·l))。`h`・`l` が 0 以下なら 0。
-pub fn wall_opening_ratio_r0(h0: f64, l0: f64, h: f64, l: f64) -> f64 {
-    if h <= 0.0 || l <= 0.0 {
-        return 0.0;
-    }
-    ((h0 * l0) / (h * l)).max(0.0).sqrt()
 }
 
 /// 耐震壁の**剛性**用開口低減率 r1 = 1 − 1.25·r0（平19国交告第594号第1）。

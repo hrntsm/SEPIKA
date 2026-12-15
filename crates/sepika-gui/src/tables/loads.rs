@@ -2,8 +2,8 @@ use crate::app::App;
 use sepika_core::ids::LoadCaseId;
 use sepika_core::model::{LoadCaseKind, MemberLoad, MemberLoadKind};
 use sepika_edit::{
-    AddCombination, AddLoadCase, DeleteCombination, DeleteMemberLoad, DeleteNodalLoad,
-    SetLoadCaseKind, SetLoadCaseName, SetNodalLoad,
+    DeleteCombination, DeleteMemberLoad, DeleteNodalLoad, SetLoadCaseKind, SetLoadCaseName,
+    SetNodalLoad,
 };
 
 /// `LoadCaseKind` の全種別（UI の選択肢一覧・順序を1箇所に集約する）。
@@ -46,15 +46,7 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
             .on_hover_text("新しい荷重ケースを追加します")
             .clicked()
         {
-            let name = format!("LC{}", app.session.core.model.load_cases.len());
-            app.session
-                .core
-                .scoped
-                .undo
-                .run(&mut app.session.core.model, Box::new(AddLoadCase { name }));
-            app.ui.scoped.nav.focus_load_case =
-                app.session.core.model.load_cases.last().map(|lc| lc.id);
-            app.session.core.scoped.staleness.mark_edited();
+            app.add_load_case_action();
         }
     });
     let n_lc = app.session.core.model.load_cases.len();
@@ -191,25 +183,15 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
         }
     }
     app.ui.scoped.load_case_name_draft = next_name_draft;
-    let had_name = !pending_name.is_empty() || !pending_kind.is_empty();
     for (i, name) in pending_name {
         let lc_id = LoadCaseId(app.session.core.model.load_cases[i].id.0);
-        app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(SetLoadCaseName { id: lc_id, name }),
-        );
+        app.apply_model_edit(Box::new(SetLoadCaseName { id: lc_id, name }));
     }
     for (id, kind) in pending_kind {
-        app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(SetLoadCaseKind { id, kind }),
-        );
+        app.apply_model_edit(Box::new(SetLoadCaseKind { id, kind }));
     }
     if let Some(lc_id) = pending_delete {
         app.delete_load_case_action(lc_id);
-    }
-    if had_name {
-        app.session.core.scoped.staleness.mark_edited();
     }
 
     ui.add_space(8.0);
@@ -349,18 +331,14 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
         },
     );
 
-    let mut had_load = false;
     for (index, values) in pending_load {
         let mut load = app.session.core.model.load_cases[lc_idx].nodal[index].clone();
         load.values = values;
-        had_load |= app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(SetNodalLoad {
-                lc: lc_id,
-                index,
-                load,
-            }),
-        );
+        app.apply_model_edit(Box::new(SetNodalLoad {
+            lc: lc_id,
+            index,
+            load,
+        }));
     }
     for (index, name) in pending_name_edit {
         let mut load = app.session.core.model.load_cases[lc_idx].nodal[index].clone();
@@ -368,23 +346,14 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
             continue;
         }
         load.name = name;
-        had_load |= app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(SetNodalLoad {
-                lc: lc_id,
-                index,
-                load,
-            }),
-        );
+        app.apply_model_edit(Box::new(SetNodalLoad {
+            lc: lc_id,
+            index,
+            load,
+        }));
     }
     if let Some(index) = pending_nodal_delete {
-        had_load |= app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(DeleteNodalLoad { lc: lc_id, index }),
-        );
-    }
-    if had_load {
-        app.session.core.scoped.staleness.mark_edited();
+        app.apply_model_edit(Box::new(DeleteNodalLoad { lc: lc_id, index }));
     }
 
     ui.add_space(8.0);
@@ -431,11 +400,7 @@ pub fn loads_table(ui: &mut egui::Ui, app: &mut App) {
         }
     }
     if let Some(index) = pending_delete {
-        app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(DeleteMemberLoad { lc: lc_id, index }),
-        );
-        app.session.core.scoped.staleness.mark_edited();
+        app.apply_model_edit(Box::new(DeleteMemberLoad { lc: lc_id, index }));
     }
 
     ui.add_space(4.0);
@@ -582,11 +547,7 @@ fn combinations_section(ui: &mut egui::Ui, app: &mut App) {
         }
     }
     if let Some(idx) = pending_delete {
-        app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(DeleteCombination { index: idx }),
-        );
-        app.session.core.scoped.staleness.mark_edited();
+        app.apply_model_edit(Box::new(DeleteCombination { index: idx }));
     }
 
     ui.add_space(4.0);
@@ -669,25 +630,9 @@ fn combinations_section(ui: &mut egui::Ui, app: &mut App) {
             .clicked()
         {
             if let (Some(dl), Some(ll)) = (app.ui.scoped.combo_draft.dl, app.ui.scoped.combo_draft.ll) {
-                let input = sepika_core::load_combo::ComboInput {
-                    dl,
-                    ll,
-                    seismic_x: app.ui.scoped.combo_draft.seismic_x,
-                    seismic_y: app.ui.scoped.combo_draft.seismic_y,
-                    snow: app.ui.scoped.combo_draft.snow,
-                    heavy_snow_zone: app.session.core.analysis_cfg.heavy_snow_zone,
-                    snow_factors: Some(sepika_core::load_combo::SnowFactors {
-                        delta1: app.session.core.analysis_cfg.snow_delta1,
-                        delta3: app.session.core.analysis_cfg.snow_delta3,
-                    }),
-                };
-                let combos = sepika_core::load_combo::standard_combinations(&input);
-                for combo in combos {
-                    app.session.core.scoped.undo
-                        .run(&mut app.session.core.model, Box::new(AddCombination { combo }));
-                }
-                app.session.core.scoped.staleness.mark_edited();
-                app.session.core.scoped.combo_error = None;
+                let draft = &app.ui.scoped.combo_draft;
+                let (x, y, snow) = (draft.seismic_x, draft.seismic_y, draft.snow);
+                app.update_session(|session| session.generate_combinations(dl, ll, x, y, snow));
             }
         }
         if ui

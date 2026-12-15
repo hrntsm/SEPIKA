@@ -1,18 +1,17 @@
 # アーキテクチャ
 
-SEPIKA は 13 のクレートから成る階層型アーキテクチャで構成されています。
+SEPIKA は 13 の製品クレートからなります。アプリケーションが編集、永続化、構造計算の
+各系統を組み合わせます。[ADR 0257](adr/0257-crate-dependencies.md) に依存の方針を定めています。
 
-```
-Layer 0: sepika-core（基本データ構造・DOF 管理・荷重組合せ・壁解析モデル生成）、sepika-math（疎行列・ソルバ）、
-         sepika-material（一軸材料履歴則）
-Layer 1: sepika-section（断面性能算定）、sepika-load（Ai 分布・床/壁/部材の荷重・重量・質量）
-Layer 2: sepika-edit（編集トランザクション）
-Layer 3: sepika-element（梁・板・仕口パネル要素）
-Layer 4: sepika-solver（各種解析）、sepika-io（結果 I/O）
-Layer 5: sepika-design-jp（日本仕様設計計算）
-Layer 6: sepika-job（解析前処理・解析条件・解析の純粋計算）
-Layer 7: sepika-app（アプリケーション）
-Layer 8: sepika-gui（GUI）
+主な処理の呼び出し方向を示します。共通のモデルや結果型の参照は省略しています。
+
+```text
+gui → app ┬→ edit → core
+          ├→ io   → core
+          └→ job  ┬→ design-jp → 解析応答・断面性能・荷重の参照
+                  ├→ solver    → element → section → material
+                  │            → math
+                  └→ load      → core
 ```
 
 ## UI と計算の分担
@@ -22,8 +21,9 @@ Layer 8: sepika-gui（GUI）
 | `sepika-app` | 解析の実行と確認待ち、保存結果と入力の照合、結果の採用・破棄、検討案の比較、保存と出力 |
 | [`sepika-gui`](../crates/sepika-gui/src/app/mod.rs) | 入力、画面選択、描画、ダイアログ |
 | `sepika-job` | 解析条件の適用、波形の読取、準備計算の集計、解析対象の選別、求解と検定の組み立て |
-| `sepika-design-jp` | 床の支持条件と検定、層指標・主軸角、部材種別、検定位置の判定 |
-| `sepika-solver` | 時刻歴と増分解析の部材応答、代表波形のピークと繰返し計数 |
+| `sepika-design-jp` | 検定比の合否と未評価の判定、床の支持条件と検定、層指標・主軸角、部材種別、検定位置の判定 |
+| `sepika-solver` | 時刻歴と増分解析の部材応答、代表波形の最大絶対値、材端別のヒンジ履歴の集計 |
+| `sepika-element` | 要素の応答、断面内のファイバーの降伏判定と集計 |
 | `sepika-section` | 断面の降伏曲面と比較用の材端骨格曲線の算定 |
 | `sepika-core` | 入力モデルの材軸方向、間柱の下端、壁版の自重負担率の判定 |
 
@@ -35,6 +35,7 @@ Layer 8: sepika-gui（GUI）
 
 [検討案の比較](../crates/sepika-app/src/app/study/comparison.rs)は `Comparison::new` で計算時の入力と結果を保持し、
 `results` で現在案との一致を再確認します。再編集や再計算があれば、保持した値を残して差の判定を止めます。
+断面変更は計算時の入力から抽出し、自動荷重と階重量は選択したケースの解析モデルで比較します。
 [検定比の集計](../crates/sepika-app/src/app/check_ratio.rs)は未評価を含む場合も判明した不適合を残します。
 [RC 梁の段別付着照査の入力](../crates/sepika-design-jp/src/ultimate/beam_bond_input.rs)と
 [CMQ の部材応答](../crates/sepika-job/src/cmq.rs)は画面を介さず取得できます。
@@ -74,12 +75,13 @@ cargo run -p sepika-gui --locked
 [準備計算の集計](../crates/sepika-job/src/preparation_result.rs) と
 [層指標の算定](../crates/sepika-design-jp/src/secondary/story_metrics.rs) は、
 アプリから受け取った周期や方向別の解析結果が利用できないときも、独立に評価できる結果と算定不能の理由を返します。
+[地震応答を扱うジョブ](../crates/sepika-job/src/parallel_seismic.rs)が、層剛性の記録と単独照査で必要な補足解析を担当します。
 
 GUIはモデル・解析状態と表示・選択状態を分離します。編集は編集コマンドを通し、
 計算とモデルの処理を画面へ複製しません。所有権と編集経路は
 [ADR 0003](adr/0003-single-writer-edit-commands.md)、断面案の検討の保存と採用は[ADR 0140](adr/0140-remove-mcp-and-local-ai.md)を参照してください。
 
-依存方向は上層から下層のみと定めているため、循環依存が生じていないかを次のコマンドで検出します。
+各クレートの直接依存が[許可した依存先](../xtask/src/check_deps.rs)に収まることを、通常用とテスト用に分けて CI と次のコマンドで確認します。
 
 ```bash
 cargo run -p xtask -- check-deps
@@ -92,15 +94,15 @@ cargo run -p xtask -- check-deps
 | `sepika-core` | 基本データ構造・DOF 管理・荷重組合せ・壁解析モデル生成 |
 | `sepika-math` | 疎行列・ソルバ |
 | `sepika-material` | 一軸材料履歴則 |
-| `sepika-section` | 断面性能算定 |
-| `sepika-element` | 梁・板・仕口パネル要素 |
+| `sepika-section` | 断面性能、曲げ耐力、RC 部材・壁のせん断耐力 |
+| `sepika-element` | 梁・板・仕口パネル要素、RC 梁の材端ばね |
 | `sepika-load` | Ai 分布・床/壁/部材の荷重・重量・質量 |
 | `sepika-solver` | 各種解析 |
 | `sepika-design-jp` | 日本仕様設計計算 |
-| `sepika-io` | 結果 I/O |
+| `sepika-io` | プロジェクト・結果の入出力、波形ライブラリ |
 | `sepika-edit` | 編集トランザクション |
 | `sepika-job` | 解析前処理・解析条件・解析の純粋計算 |
-| `sepika-app` | アプリケーション |
+| `sepika-app` | 操作の実行、編集履歴、解析結果の採用と保存 |
 | `sepika-gui` | 画面状態と描画、実行ファイル `sepika` |
 
 ## 関連情報

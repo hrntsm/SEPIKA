@@ -386,14 +386,7 @@ impl App {
                 });
             }
         }
-        let input = self.input_reference();
-        let fixed = selected
-            .into_iter()
-            .map(|target| self.target_reference_at(target, input.clone()))
-            .collect::<Result<Vec<_>, _>>()?;
-        self.session.core.scoped.references.fixed = fixed;
-        self.session.core.scoped.staleness.mark_non_calc_edited();
-        Ok(())
+        self.session.freeze_references(selected)
     }
 
     pub fn show_reference(
@@ -731,14 +724,7 @@ impl App {
                         match self.result_reference(target, key.clone(), display) {
                             Ok(reference) => match self.validate_reference_display(&reference) {
                                 Ok(()) => {
-                                    self.session
-                                        .core
-                                        .scoped
-                                        .references
-                                        .fixed_results
-                                        .push(reference);
-                                    self.session.core.scoped.staleness.mark_non_calc_edited();
-                                    self.session.retain_study_view_references();
+                                    self.session.pin_result_reference(reference);
                                 }
                                 Err(reason) => self.session.report_notice(reason),
                             },
@@ -1594,17 +1580,14 @@ mod tests {
             .target_reference(ReferenceTarget::Member(ElemId(0)))
             .unwrap();
         for (app, accel) in [(&mut left, 10.0), (&mut right, 20.0)] {
-            let input = app
-                .time_history_input(
-                    GroundMotion {
-                        dt: 0.02,
-                        accel_x: vec![0.0, accel, -accel],
-                        accel_y: None,
-                        accel_theta: None,
-                    },
-                    "同名の波".into(),
-                )
-                .unwrap();
+            let input = app.time_history_input(
+                GroundMotion {
+                    dt: 0.02,
+                    accel_x: vec![0.0, accel, -accel],
+                    accel_y: None,
+                },
+                "同名の波".into(),
+            );
             app.session.accept_test_wave(&input.source, false);
             app.session.apply_test_result(JobResult::TimeHistory(
                 Box::new(Ok(super::super::tests::dummy_th(vec![0.0, 0.02]))),
@@ -1818,17 +1801,14 @@ mod tests {
                 app.ui.view.view_mode = crate::viewer::ViewMode::LumpedTimeHistory;
                 ResultInputKey::LumpedTimeHistory(LumpedVibrationCaseId(0))
             } else {
-                let input = app
-                    .time_history_input(
-                        sepika_solver::dynamic::timehistory::GroundMotion {
-                            dt: 0.02,
-                            accel_x: vec![0.0, 10.0, -10.0],
-                            accel_y: None,
-                            accel_theta: None,
-                        },
-                        "入力波".into(),
-                    )
-                    .unwrap();
+                let input = app.time_history_input(
+                    sepika_solver::dynamic::timehistory::GroundMotion {
+                        dt: 0.02,
+                        accel_x: vec![0.0, 10.0, -10.0],
+                        accel_y: None,
+                    },
+                    "入力波".into(),
+                );
                 let mut result = super::super::tests::dummy_th(times.clone());
                 result.recording = Some(sepika_solver::dynamic::timehistory::ThRecording {
                     frame_time: times.clone(),
@@ -1869,7 +1849,6 @@ mod tests {
             dt: 0.02,
             accel_x: vec![0.0, value, -value],
             accel_y: None,
-            accel_theta: None,
         }
     }
 
@@ -1887,7 +1866,7 @@ mod tests {
         for (app, value) in [(&mut left, 1.0), (&mut right, 2.0)] {
             let mut wave = raw_wave(10.0);
             wave.accel_y = Some(vec![0.0, value, -value]);
-            let input = app.time_history_input(wave, "同名".into()).unwrap();
+            let input = app.time_history_input(wave, "同名".into());
             app.session.accept_test_wave(&input.source, false);
         }
         let reference = left
@@ -1927,7 +1906,6 @@ mod tests {
                         .source
                 } else {
                     app.time_history_input(raw_wave(value), "入力波".into())
-                        .unwrap()
                         .source
                 };
                 app.session.accept_test_wave(&source, lumped);
@@ -2003,9 +1981,7 @@ mod tests {
                 app.lumped_time_history_input(vec![0.0, 10.0, -10.0], "波".into())
                     .source
             } else {
-                app.time_history_input(raw_wave(10.0), "波".into())
-                    .unwrap()
-                    .source
+                app.time_history_input(raw_wave(10.0), "波".into()).source
             };
             app.session.accept_test_wave(&source, lumped);
         }
@@ -2042,22 +2018,11 @@ mod tests {
     }
 
     #[test]
-    fn 受理前の波形と設定拒否では入力版と結果を変えない() {
+    fn 受理前の設定変更で解析を拒否しても入力版と結果を変えない() {
         let mut app = sample();
         calculate(&mut app);
-        app.session.core.analysis_cfg.phase_diff_enabled = true;
-        app.session.core.analysis_cfg.phase_diff_dir_y = true;
-        let initial = app.input_reference();
         let results = rmp_serde::to_vec_named(&app.session.core.scoped.results).unwrap();
-        app.session.start_time_history_job(raw_wave(10.0));
-        assert_eq!(app.input_reference(), initial);
-        assert_eq!(
-            rmp_serde::to_vec_named(&app.session.core.scoped.results).unwrap(),
-            results
-        );
-        app.session.core.analysis_cfg.phase_diff_enabled = false;
-        app.session.core.analysis_cfg.phase_diff_dir_y = false;
-        let input = app.time_history_input(raw_wave(10.0), "波".into()).unwrap();
+        let input = app.time_history_input(raw_wave(10.0), "波".into());
         app.session.core.analysis_cfg.th_dt *= 2.0;
         let changed = app.input_reference();
         app.session.start_time_history_input_job(input);
@@ -2093,11 +2058,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(JobResult::TimeHistory(
             Box::new(Err("計算失敗fixture".into())),
-            Box::new(
-                app.time_history_input(raw_wave(10.0), "波".into())
-                    .unwrap()
-                    .source,
-            ),
+            Box::new(app.time_history_input(raw_wave(10.0), "波".into()).source),
         ))
         .unwrap();
         app.session
@@ -2405,9 +2366,7 @@ mod tests {
                     app.session
                         .apply_lumped_mass_result(Ok(result), Some(input.source));
                 } else {
-                    let input = app
-                        .time_history_input(raw_wave(value), format!("波{value}"))
-                        .unwrap();
+                    let input = app.time_history_input(raw_wave(value), format!("波{value}"));
                     let mut result = super::super::tests::dummy_th(times.clone());
                     result.peak_disp = vec![[value; 6]; app.session.core.model.nodes.len()];
                     result.recording = Some(sepika_solver::dynamic::timehistory::ThRecording {

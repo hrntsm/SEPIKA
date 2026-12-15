@@ -1028,7 +1028,6 @@ mod tests {
     use crate::app::node_grid::NodeGridAdapter;
     use crate::grid::MAX_PASTE_CELLS;
     use sepika_core::model::Model;
-    use sepika_edit::UndoStack;
 
     struct Restricted<'a> {
         node: NodeGridAdapter<'a>,
@@ -1081,19 +1080,17 @@ mod tests {
 
     #[test]
     fn rejected_paste_rectangles_and_stale_plans_do_not_edit_or_touch_history() {
-        let mut model = Model::default();
-        let mut undo = UndoStack::new();
+        let mut session = sepika_app::app::App::default();
         let mut node = NodeGridAdapter {
-            model: &mut model,
-            undo: &mut undo,
+            session: &mut session,
             edited: false,
         };
         node.apply_block(&[(0, 0, "1".into())], 1).unwrap();
         node.apply_block(&[(1, 0, "2".into())], 1).unwrap();
-        node.undo.undo(node.model);
+        node.session.undo_action();
         node.edited = false;
-        let original = rmp_serde::to_vec_named(node.model).unwrap();
-        let revision = node.undo.revision();
+        let original = rmp_serde::to_vec_named(&node.session.core.model).unwrap();
+        let revision = node.session.core.scoped.undo.revision();
         let mut adapter = Restricted {
             node,
             append: false,
@@ -1105,10 +1102,10 @@ mod tests {
         for text in ["4\n ", "4\n\t", "4\t\t\t", "4\tNaN", "4\n \n5"] {
             widget.do_paste(&mut adapter, text, 0.0);
             assert_eq!(
-                rmp_serde::to_vec_named(adapter.node.model).unwrap(),
+                rmp_serde::to_vec_named(&adapter.node.session.core.model).unwrap(),
                 original
             );
-            assert_eq!(adapter.node.undo.revision(), revision);
+            assert_eq!(adapter.node.session.core.scoped.undo.revision(), revision);
             assert!(!adapter.node.edited);
         }
         adapter.append = true;
@@ -1154,13 +1151,13 @@ mod tests {
         );
         widget.do_paste(&mut adapter, "4", 0.0);
         assert_eq!(
-            rmp_serde::to_vec_named(adapter.node.model).unwrap(),
+            rmp_serde::to_vec_named(&adapter.node.session.core.model).unwrap(),
             original
         );
-        assert_eq!(adapter.node.undo.revision(), revision);
+        assert_eq!(adapter.node.session.core.scoped.undo.revision(), revision);
         assert!(!adapter.node.edited);
-        assert!(adapter.node.undo.can_undo());
-        assert!(adapter.node.undo.can_redo());
+        assert!(adapter.node.session.core.scoped.undo.can_undo());
+        assert!(adapter.node.session.core.scoped.undo.can_redo());
         assert!(widget.take_log().iter().filter(|(_, err)| *err).count() >= 10);
     }
 
@@ -1175,10 +1172,10 @@ mod tests {
         events: Vec<egui::Event>,
         shift: bool,
     ) -> Option<(usize, usize)> {
-        let mut undo = UndoStack::new();
+        let mut session = sepika_app::app::App::default();
+        session.core.model = std::mem::take(model);
         let mut adapter = NodeGridAdapter {
-            model,
-            undo: &mut undo,
+            session: &mut session,
             edited: false,
         };
         let _ = ctx.run_ui(
@@ -1204,6 +1201,7 @@ mod tests {
                 }
             },
         );
+        *model = session.core.model;
         widget.take_row_selection()
     }
 

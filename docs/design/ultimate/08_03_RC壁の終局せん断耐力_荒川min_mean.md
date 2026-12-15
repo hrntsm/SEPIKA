@@ -93,7 +93,7 @@ p.716の横筋比上限には1.2%に加えて壁板の鉛直せん断補強筋�
 
 <div class="impl-ref">
 
-**実装参照**：耐力式は `sepika_core::rc_wall_capacity::wall_shear_ultimate`（`crates/sepika-core/src/rc_wall_capacity.rs`）、壁脚内力と初期耐力の参照は `sepika_element::wall::static_face`・`sepika_solver::nonlinear::wall_reference`（`crates/sepika-solver/src/nonlinear/wall_reference.rs`）。
+**実装参照**：耐力式は `sepika_section::rc_wall_capacity::wall_shear_ultimate`（`crates/sepika-section/src/rc_wall_capacity.rs`）、壁脚内力と初期耐力の参照は `sepika_element::wall::static_face`・`sepika_solver::nonlinear::wall_reference`（`crates/sepika-solver/src/nonlinear/wall_reference.rs`）。
 
 </div>
 

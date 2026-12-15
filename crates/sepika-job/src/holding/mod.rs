@@ -21,9 +21,8 @@ use sepika_design_jp::secondary::holding_members::{
 use sepika_design_jp::ultimate::RcBondAdoption;
 use sepika_solver::nonlinear::pushover::story_response::ForceGroup;
 
-use sepika_design_jp::secondary::story_metrics::{
-    compute_story_metrics, is_above_ground, StoryMetric, StoryMetricsCtx,
-};
+use crate::compute_story_metrics;
+use sepika_design_jp::secondary::story_metrics::{is_above_ground, StoryMetric, StoryMetricsCtx};
 use sepika_design_jp::secondary::width_thickness::{s_member_rank_by_kihon, steel_member_use_of};
 use sepika_solver::nonlinear::pushover::{story_response::EvaluationPoint, PushoverResult};
 use sepika_solver::statics::analysis::{AiMode, SeismicDir};

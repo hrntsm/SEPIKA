@@ -319,6 +319,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0254](0254-rc-beam-second-layer-cutoff.md) | accepted | 曲げ降伏する二段配筋RC梁の打切り筋を鉄筋ごとに照査する |
 | [0255](0255-headless-application.md) | partially superseded by ADR-0256 | GUI から独立して解析・検定・保存結果を扱う公開 API |
 | [0256](0256-gui-session.md) | accepted | 画面状態を GUI クレートで所有する |
+| [0257](0257-crate-dependencies.md) | accepted | クレートごとに直接依存を制限する |
 
 ## 規約
 

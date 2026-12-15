@@ -636,7 +636,6 @@ mod tests {
             dt: 1.0,
             accel_x: vec![0.0; 5],
             accel_y: None,
-            accel_theta: None,
         };
         let forces = |n, mz, middle_n| {
             vec![
@@ -869,7 +868,6 @@ mod tests {
                 a
             },
             accel_y: None,
-            accel_theta: None,
         };
         let newmark = super::super::NewmarkCfg {
             beta: 0.25,

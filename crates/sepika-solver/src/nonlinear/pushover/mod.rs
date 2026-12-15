@@ -18,6 +18,7 @@ mod driver;
 mod ductility;
 mod geom;
 mod hinge;
+pub use hinge::{aggregate_hinges_at, EndHinge};
 mod loads;
 mod mechanism;
 pub(crate) mod member_response;
@@ -62,9 +63,9 @@ use mechanism::{compute_static_indeterminacy, determine_mechanism};
 #[cfg(test)]
 use sepika_core::model::{Model, RigidZone};
 #[cfg(test)]
-use sepika_core::rc_capacity::{rc_qsu_simple, RcCapacityInput};
-#[cfg(test)]
 use sepika_element::behavior::{Ctx, ElementBehavior, LocalVec};
+#[cfg(test)]
+use sepika_section::rc_capacity::{rc_qsu_simple, RcCapacityInput};
 #[cfg(test)]
 use shear_yield::{
     build_shear_yield_thresholds, compute_shear_yield_qy, track_shear_yield, DirThreshold,

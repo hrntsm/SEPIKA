@@ -837,12 +837,12 @@ pub(super) fn member_strength_issue(
             if !elastic_wall_girder {
                 for top_tension in [false, true] {
                     let steel = rebar.bending_steel(*d, top_tension).tension;
-                    if let Err(error) = sepika_core::rc_capacity::rc_rebar_ratios(
+                    if let Err(error) = sepika_section::rc_capacity::rc_rebar_ratios(
                         *b,
                         *d,
                         steel.effective_depth_mm,
                         steel.area_mm2,
-                        sepika_core::rc_capacity::RcAlphaSection::Rectangular,
+                        sepika_section::rc_capacity::RcAlphaSection::Rectangular,
                     ) {
                         return Some(format!(
                             "部材 ID {} の{}引張時の鉄筋比入力が不正です: {error}",

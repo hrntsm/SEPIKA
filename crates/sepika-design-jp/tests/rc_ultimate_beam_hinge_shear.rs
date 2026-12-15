@@ -8,13 +8,13 @@ use sepika_core::dof::{Dof, Dof6Mask};
 use sepika_core::face_distance::girder_column_faces;
 use sepika_core::ids::{ElemId, NodeId, SectionId};
 use sepika_core::model::{Constraint, EndCondition, Model};
-use sepika_core::rc_capacity::RcUltimateShearActions;
 use sepika_core::section_shape::SectionShape;
 use sepika_design_jp::ultimate::{
     collect_rc_ultimate_checks, MemberDemand, RcUltimateBeamHingeShearChecks,
     RcUltimateBeamHingeShearDemand, RcUltimateBeamHingeShearDirectionDemand, StaticBeamBending,
     StaticBeamHingeMechanism, UltimateCheck, UltimateShearOptions,
 };
+use sepika_section::rc_capacity::RcUltimateShearActions;
 use sepika_solver::statics::analysis::SeismicDir;
 
 fn model() -> Model {

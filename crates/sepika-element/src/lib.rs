@@ -12,6 +12,7 @@
 pub mod behavior;
 pub mod factory;
 pub mod frame;
+pub mod rc_beam_backbone;
 pub mod springs;
 pub mod transform;
 pub mod wall;

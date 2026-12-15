@@ -1,7 +1,7 @@
 //! RC梁の方向別αy、三角形曲げ分布の総部材角と受動端ばね接続の診断。
 
-use crate::error::CoreError;
-use crate::rc_capacity::{rc_alpha_y_sugano_checked, rc_rebar_ratios, RcAlphaSection};
+use sepika_core::error::CoreError;
+use sepika_section::rc_capacity::{rc_alpha_y_sugano_checked, rc_rebar_ratios, RcAlphaSection};
 
 fn positive(name: &str, value: f64) -> Result<(), CoreError> {
     if value.is_finite() && value > 0.0 {

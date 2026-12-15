@@ -157,34 +157,6 @@ pub fn compute_seismic(
     }
 }
 
-/// 位相差入力（ねじれ加振）を `wave` へ付加する。
-/// 位相差が無効なら入力波をそのまま返す。Y 基準で Y 加速度がなければ入力エラー。
-pub fn effective_time_history_wave(
-    cfg: &AnalysisSettings,
-    mut wave: sepika_solver::dynamic::timehistory::GroundMotion,
-) -> JobResult<sepika_solver::dynamic::timehistory::GroundMotion> {
-    if !cfg.phase_diff_enabled {
-        return Ok(wave);
-    }
-    use sepika_solver::dynamic::phase_diff::{phase_lag_time, torsional_accel_series};
-    let lag = phase_lag_time(
-        cfg.phase_diff_length_m,
-        cfg.phase_diff_incidence_deg,
-        cfg.phase_diff_vs,
-    );
-    let base = if cfg.phase_diff_dir_y {
-        wave.accel_y.as_ref().ok_or_else(|| {
-            JobError::InvalidInput("Y方向の位相差入力にはY方向加速度が必要です".into())
-        })?
-    } else {
-        &wave.accel_x
-    };
-    let l_mm = (cfg.phase_diff_length_m * 1000.0).max(1.0);
-    let theta = torsional_accel_series(base, wave.dt, lag, l_mm);
-    wave.accel_theta = Some(theta);
-    Ok(wave)
-}
-
 fn sync_standard_seismic_cases(
     model: &mut sepika_core::model::Model,
     cfg: &AnalysisSettings,
@@ -303,7 +275,6 @@ pub fn compute_time_history(
     model
         .validate_damper_mass_placement()
         .map_err(JobError::InvalidInput)?;
-    let wave = effective_time_history_wave(&cfg, wave)?;
     let (mut model, _) = expand_walls(model)?;
     sepika_element::factory::ensure_wall_side_column_analysis(
         &model,

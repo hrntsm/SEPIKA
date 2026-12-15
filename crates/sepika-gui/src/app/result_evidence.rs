@@ -182,7 +182,7 @@ impl App {
                             for component in check
                                 .components
                                 .iter()
-                                .filter(|c| c.ratio.is_finite() && c.ratio > 1.0)
+                                .filter(|c| sepika_design_jp::ratio_verdict(c.ratio) == Some(false))
                             {
                                 lines.push(format!(
                                     "{} / 確認済みNG {:.4} / {}",
@@ -322,11 +322,9 @@ impl App {
                             lines.push(result_validity::INVALID_CHECK_COMPONENTS.into());
                             if let Some(ratio) = evaluation.known_ng {
                                 lines.push(format!("確認済みNG: 検定比 {ratio:.4}（未評価あり）"));
-                                for component in check
-                                    .components
-                                    .iter()
-                                    .filter(|c| c.ratio.is_finite() && c.ratio > 1.0)
-                                {
+                                for component in check.components.iter().filter(|c| {
+                                    sepika_design_jp::ratio_verdict(c.ratio) == Some(false)
+                                }) {
                                     lines.push(format!(
                                         "{} / 確認済みNG {:.4} / {}",
                                         component.kind.label(),

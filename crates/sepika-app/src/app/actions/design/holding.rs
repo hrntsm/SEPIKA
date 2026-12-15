@@ -1522,6 +1522,10 @@ mod tests {
         let run = app.current_rc_wall_failure_run().unwrap();
         let failure_step = run.rc_wall_shear_break().unwrap().step;
         assert!(failure_step > 1);
+        let (index, saved) = app.other_collapse_target().unwrap();
+        assert_eq!(index, 0);
+        let options = saved.other_collapse_options(&app.core.model).unwrap();
+        assert_eq!(*options.steps.end(), failure_step);
         let run_id = run.wall_run.as_ref().unwrap().run_id.clone();
         let early_step = failure_step - 1;
         let early_force = run.confirmed_history.as_ref().unwrap()[early_step as usize].cuts[0]

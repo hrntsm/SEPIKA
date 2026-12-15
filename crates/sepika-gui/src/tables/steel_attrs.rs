@@ -215,11 +215,7 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
         app.ui.scoped.steel_attr_draft.sync_from(&attr);
     }
     if let Some(elem) = pending_remove {
-        app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(RemoveSteelDesignAttr { elem }),
-        );
-        app.session.core.scoped.staleness.mark_edited();
+        app.apply_model_edit(Box::new(RemoveSteelDesignAttr { elem }));
     }
 
     ui.separator();
@@ -426,17 +422,10 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
                     lk_z_direct,
                 };
                 if attr.is_empty() {
-                    app.session.core.scoped.undo.run(
-                        &mut app.session.core.model,
-                        Box::new(RemoveSteelDesignAttr { elem }),
-                    );
+                    app.apply_model_edit(Box::new(RemoveSteelDesignAttr { elem }));
                 } else {
-                    app.session.core.scoped.undo.run(
-                        &mut app.session.core.model,
-                        Box::new(SetSteelDesignAttr { attr }),
-                    );
+                    app.apply_model_edit(Box::new(SetSteelDesignAttr { attr }));
                 }
-                app.session.core.scoped.staleness.mark_edited();
             }
         }
         if app.ui.scoped.steel_attr_draft.elem.is_some()
@@ -446,11 +435,7 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
                 .clicked()
         {
             if let Some(elem) = app.ui.scoped.steel_attr_draft.elem {
-                app.session.core.scoped.undo.run(
-                    &mut app.session.core.model,
-                    Box::new(RemoveSteelDesignAttr { elem }),
-                );
-                app.session.core.scoped.staleness.mark_edited();
+                app.apply_model_edit(Box::new(RemoveSteelDesignAttr { elem }));
             }
         }
     });
