@@ -75,7 +75,7 @@ m=\\mu L=0.06\\ \\mathrm{t} \\]
 
 <div class="impl-ref">
 
-**実装参照**：質量は `sepika_element::frame::prismatic`（`crates/sepika-element/src/frame/prismatic.rs`）、材料領域の質量特性は `sepika_core::model::Model::element_mass_properties` です。
+**実装参照**：質量は `sepika_element::frame::prismatic`（`crates/sepika-element/src/frame/prismatic.rs`）、材料領域の質量特性は `sepika_core::model::Model::element_mass_properties` です。せん断変形係数は同モジュールの `bending_shear_factor` です。
 
 </div>
 

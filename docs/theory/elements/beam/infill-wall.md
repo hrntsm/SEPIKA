@@ -25,6 +25,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：RC床板協力剛性は `sepika_element::frame::beam::stiffness_factors::{rc_slab_sides,flanged_inertia}`（`crates/sepika-element/src/frame/beam/stiffness_factors.rs`）、公開算定入口は `sepika_element::frame::beam::stiffness_breakdown` です。
+**実装参照**：RC床板協力剛性は `sepika_element::frame::beam::stiffness_factors::{rc_slab_sides,continuous_slab_width_mm,flanged_inertia}`（`crates/sepika-element/src/frame/beam/stiffness_factors.rs`）、公開算定入口は `sepika_element::frame::beam::stiffness_breakdown` です。
 
 </div>

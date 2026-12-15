@@ -61,6 +61,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_design_jp::rc::beam_slab_qd1`（`crates/sepika-design-jp/src/rc/beam_slab_qd1.rs`）。
+**実装参照**：`sepika_design_jp::rc::beam_slab_qd1`（`crates/sepika-design-jp/src/rc/beam_slab_qd1.rs`）。連続梁の片側協力幅は `sepika_element::frame::beam::continuous_slab_width_mm`、付着の許容応力度は `sepika_design_jp::material_strength::concrete_allowable_bond`、付着割裂の基準強度は `RcUltimateBondPlacement::base_strength` です。
 
 </div>
