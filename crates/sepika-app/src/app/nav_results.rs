@@ -418,17 +418,9 @@ impl App {
                 self.active_viewport_mut().pushover_dir = Some(dir);
             }
             ResultTreeAction::TimeHistoryCase(id) => {
-                if let Some(res) = self
-                    .core
-                    .scoped
-                    .results
-                    .as_ref()
-                    .and_then(|b| b.time_history_for(id))
-                    .cloned()
-                {
+                if self.set_spatial_time_history_view(id) {
                     self.ui.scoped.nav.focus_result = None;
                     self.open_result_workspace(ResultsView::TimeHistory);
-                    self.set_spatial_time_history_view(id, &res);
                     self.bind_spatial_case_to_active_view(id);
                     self.active_viewport_mut().view_mode = crate::viewer::ViewMode::TimeHistory;
                 }

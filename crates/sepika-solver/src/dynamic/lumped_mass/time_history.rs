@@ -160,6 +160,17 @@ impl StickResponse {
         self.ductility_dir = ductility;
     }
 
+    /// 等価層塑性率の最大値（X、Y、45°、全体）。記録が空の成分は 0。
+    pub fn ductility_peaks(&self) -> (f64, f64, f64, f64) {
+        let peak = |values: &[f64]| values.iter().copied().fold(0.0, f64::max);
+        (
+            peak(&self.ductility_dir.x),
+            peak(&self.ductility_dir.y),
+            peak(&self.ductility_dir.deg45),
+            peak(&self.story_ductility),
+        )
+    }
+
     /// 頂部（最上階質量重心）の方向別最大変位 `[mm]`。
     pub fn roof_dir_peaks(&self) -> (f64, f64, f64, f64) {
         let mut p = StickDirPeaks::zeros(1);

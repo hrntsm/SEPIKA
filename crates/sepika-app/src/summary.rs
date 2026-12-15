@@ -845,7 +845,7 @@ fn push_pushover_report(
 /// 時刻歴応答の層応答分布（層せん断力・層せん断力係数・階加速度・階速度・階変位の
 /// 各層最大値）を CSV へ追記する（1 方向分）。値は `StoryResponse::peak_*`
 /// （全ステップ更新・間引きなしのピーク、中-4）を表示単位（kN・gal・m/s）へ
-/// 換算する（フレーム記録からの `story_absmax` は record_every の間引きの合間に
+/// 換算する（フレーム記録からの最大値算定 は record_every の間引きの合間に
 /// 生じたピークを取りこぼすため使わない）。
 fn push_story_response_table(
     out: &mut String,

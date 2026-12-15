@@ -24,6 +24,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_app::viewer::check_ratio::draw_check_ratio`（`crates/sepika-app/src/viewer/check_ratio.rs`）、`sepika_app::design_view::design_table`（`crates/sepika-app/src/design_view.rs`）。
+**実装参照**：検定比の集計は `crates/sepika-app/src/app/check_ratio.rs`。描画は `sepika_app::viewer::check_ratio::draw_check_ratio`（`crates/sepika-app/src/viewer/check_ratio.rs`）、`sepika_app::design_view::design_table`（`crates/sepika-app/src/design_view.rs`）。
 
 </div>

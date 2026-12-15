@@ -193,7 +193,6 @@ pub(in crate::app::study) fn capture_checks(worker: &App) -> Vec<ReferencedResul
     saved
 }
 
-#[cfg(any(feature = "gui", test))]
 pub(in crate::app::study) mod projection {
     use super::*;
     use references::{DisplayConditions, ReferenceTarget, ResultReference};
@@ -331,7 +330,7 @@ pub(in crate::app::study) mod projection {
     }
 
     #[derive(Clone, Debug, PartialEq)]
-    pub(in crate::app::study) struct CheckRow {
+    pub struct CheckRow {
         pub key: String,
         pub case: String,
         pub target: Option<ReferenceTarget>,
@@ -525,7 +524,6 @@ pub(in crate::app::study) mod projection {
         Ok(rows)
     }
 
-    #[cfg(any(feature = "gui", test))]
     pub(in crate::app::study) fn displacement(
         app: &App,
         key: StaticKey,
@@ -619,7 +617,7 @@ pub(in crate::app::study) mod projection {
     }
 
     #[derive(Default)]
-    pub(in crate::app::study) struct Summary {
+    pub struct Summary {
         pub maximum: Option<CheckRow>,
         pub checked: usize,
         pub skipped: usize,
@@ -747,7 +745,7 @@ pub(in crate::app::study) mod projection {
     }
 
     #[derive(Clone)]
-    pub(in crate::app::study) struct MemberImpact {
+    pub struct MemberImpact {
         pub before: Option<CheckRow>,
         pub after: CheckRow,
         pub difference: Option<f64>,
@@ -865,6 +863,475 @@ pub(in crate::app::study) mod projection {
                 let after = row.ratio?;
                 (after > before).then_some((row, after - before, before <= 1.0 && after > 1.0))
             }).collect()
+    }
+}
+
+use projection::*;
+pub use projection::{CheckRow, MemberImpact, Summary};
+use references::ResultReference;
+
+struct Entry {
+    name: String,
+    input: StudyInput,
+    app: App,
+    rows: Vec<CheckRow>,
+    state: String,
+    current: bool,
+    generation: u64,
+    run_time: Option<SystemTime>,
+    retained_run: Option<usize>,
+    case_evidence: Vec<ReferencedResult>,
+    cases: Vec<ResultInputKey>,
+    failures: Vec<String>,
+}
+impl Entry {
+    fn new(owner: &App, study: usize, proposal: usize, fixed: &[ElemId]) -> Self {
+        let input = owner.proposal_input(study, proposal);
+        let retained_run = owner.studies.items[study]
+            .runs
+            .iter()
+            .rposition(|r| r.proposal == input.references.proposal);
+        let run = retained_run.map(|r| &owner.studies.items[study].runs[r]);
+        let mut failures = Vec::new();
+        let mut rows = Vec::new();
+        let (mut app, source, current, state) = if let Some(run) = run {
+            let mut app = App {
+                core: run.prepared.core(),
+                ..Default::default()
+            };
+            app.core.scoped.results = run.results.clone();
+            app.core.scoped.last_static = run.last_static;
+            app.validate_restored_results();
+            let current = App {
+                core: input.core(),
+                ..Default::default()
+            }
+            .input_reference()
+                == App {
+                    core: run.input.core(),
+                    ..Default::default()
+                }
+                .input_reference();
+            let state = if let Some(reason) = &run.error {
+                format!("計算失敗を含む: {reason}")
+            } else if !current {
+                "古い結果（現在案は再編集済み）".into()
+            } else {
+                "保持した計算結果".into()
+            };
+            for evidence in &run.comparison_checks {
+                match fixed_coverage(evidence, fixed).and_then(|()| check_rows(evidence)) {
+                    Ok(values) => rows.extend(values),
+                    Err(reason) => failures.push(format!(
+                        "{}: {reason}",
+                        evidence.bundle.design_source.as_ref().map_or_else(
+                            || "検定ケース不明".into(),
+                            |case| case_label(case, &evidence.input.model)
+                        )
+                    )),
+                }
+            }
+            if run.comparison_checks.is_empty() {
+                failures.push("ケース別検定の保存根拠なし・未計算".into());
+            }
+            (
+                app,
+                run.input.clone(),
+                current && run.error.is_none(),
+                state,
+            )
+        } else {
+            (
+                App {
+                    core: input.core(),
+                    ..Default::default()
+                },
+                input.clone(),
+                false,
+                "未計算".into(),
+            )
+        };
+        let cases: Vec<_> = app
+            .core
+            .model
+            .load_cases
+            .iter()
+            .map(|case| {
+                ResultInputKey::Static(
+                    app.standard_lateral_case(case.id)
+                        .unwrap_or(StaticCaseKey::User(case.id)),
+                )
+            })
+            .chain(
+                app.core
+                    .model
+                    .combinations
+                    .iter()
+                    .map(|combo| ResultInputKey::Combo(combo.name.clone())),
+            )
+            .collect();
+        if let Some(run) = run {
+            for case in &cases {
+                if require_static_result(&app, case).is_err() {
+                    failures.push(format!(
+                        "静的結果の欠落・古い・失敗: {}",
+                        case_label(case, &app.core.model)
+                    ));
+                }
+                if !run
+                    .comparison_checks
+                    .iter()
+                    .any(|e| e.bundle.design_source.as_ref() == Some(case))
+                {
+                    failures.push(format!(
+                        "未評価ケース: {}",
+                        case_label(case, &app.core.model)
+                    ));
+                }
+            }
+        }
+        app.core.scoped.undo.restrict_sections(Vec::new());
+        app.studies.active = Location::Proposal(0, 0);
+        Self {
+            name: owner.studies.items[study].proposals[proposal].name.clone(),
+            input: source,
+            app,
+            rows,
+            state,
+            current,
+            generation: input.references.generation,
+            run_time: run.map(|run| run.created),
+            retained_run,
+            case_evidence: run.map(|r| r.comparison_checks.clone()).unwrap_or_default(),
+            cases,
+            failures,
+        }
+    }
+    fn key(&self, kind: &ResultInputKey) -> Option<StaticKey> {
+        match kind {
+            ResultInputKey::Static(key) => self
+                .app
+                .core
+                .scoped
+                .results
+                .as_ref()?
+                .statics
+                .iter()
+                .any(|(k, _)| k == key)
+                .then_some(StaticKey::Case(*key)),
+            ResultInputKey::Combo(name) => self
+                .app
+                .core
+                .scoped
+                .results
+                .as_ref()?
+                .combos
+                .iter()
+                .position(|(n, _)| n == name)
+                .map(StaticKey::Combo),
+            _ => None,
+        }
+    }
+    fn compatible(&self, baseline: &Self, fixed: &[ElemId]) -> bool {
+        self.current
+            && baseline.current
+            && self.failures.is_empty()
+            && baseline.failures.is_empty()
+            && same_conditions(&baseline.input, &self.input, fixed)
+            && self.cases == baseline.cases
+    }
+}
+
+pub struct Comparison {
+    study: usize,
+    entries: Vec<Entry>,
+    fixed: Vec<ElemId>,
+    node: u32,
+    component: usize,
+    case: Option<ResultInputKey>,
+    comparable: Vec<bool>,
+    differences: Vec<Vec<String>>,
+    displacements: Vec<Result<(f64, ResultReference), String>>,
+    impacts: Vec<Vec<MemberImpact>>,
+}
+impl Comparison {
+    pub fn new(owner: &App, study: usize) -> Result<Self, String> {
+        let item = owner.studies.items.get(study).ok_or("検討なし")?;
+        let fixed = fixed_members(item);
+        for target in &item.fixed {
+            owner.resolve_study_fixed_target(study, target)?;
+        }
+        let entries: Vec<_> = (0..item.proposals.len())
+            .map(|p| Entry::new(owner, study, p, &fixed))
+            .collect();
+        let baseline = entries.first().ok_or("基準案がありません")?;
+        let case = baseline.cases.first().cloned();
+        let node = entries[0].input.model.nodes.last().map_or(0, |n| n.id.0);
+        let comparable = entries
+            .iter()
+            .map(|e| e.compatible(&entries[0], &fixed))
+            .collect();
+        let differences = entries
+            .iter()
+            .map(|e| condition_differences(&entries[0].input, &e.input, &fixed))
+            .collect();
+        let impacts = entries
+            .iter()
+            .map(|e| member_impacts(&entries[0].rows, &e.rows, &fixed))
+            .collect();
+        let mut view = Self {
+            study,
+            entries,
+            fixed,
+            node,
+            component: 0,
+            case,
+            comparable,
+            differences,
+            displacements: Vec::new(),
+            impacts,
+        };
+        view.bind_case();
+        view.refresh_displacements();
+        Ok(view)
+    }
+    fn bind_case(&mut self) {
+        if let Some(case) = &self.case {
+            for entry in &mut self.entries {
+                if let Some(evidence) = entry
+                    .case_evidence
+                    .iter()
+                    .find(|e| e.bundle.design_source.as_ref() == Some(case))
+                {
+                    entry.app = result_app(&evidence.input, &evidence.bundle, evidence.last_static);
+                    if let Err(reason) = fixed_coverage(evidence, &self.fixed)
+                        .and_then(|()| validate_expected_checks(evidence))
+                    {
+                        entry.app.reject_incomplete_study_design(reason);
+                    }
+                } else {
+                    entry.app.core.scoped.last_static = entry.key(case);
+                    if let Some(bundle) = &mut entry.app.core.scoped.results {
+                        bundle.clear_design_results();
+                    }
+                    entry.app.core.scoped.staleness.design_stale = true;
+                }
+            }
+        }
+    }
+    fn refresh_displacements(&mut self) {
+        self.displacements = self
+            .entries
+            .iter()
+            .map(|entry| {
+                let kind = self.case.as_ref().ok_or("指定ケースなし")?;
+                let key = entry.key(kind).ok_or("指定結果欠落")?;
+                displacement(&entry.app, key, NodeId(self.node), self.component)
+            })
+            .collect();
+    }
+
+    /// 表示用に保持した結果と現入力・最新実行を照合し、編集・再計算後の差分を無効にする。
+    fn refresh_validity(&mut self, owner: &App) {
+        if owner.studies.items.get(self.study).is_none() {
+            self.comparable.fill(false);
+            for entry in &mut self.entries {
+                entry.current = false;
+            }
+            return;
+        }
+        for (p, entry) in self.entries.iter_mut().enumerate() {
+            let core = if owner.studies.active == Location::Proposal(self.study, p) {
+                Some(&owner.core)
+            } else {
+                owner.studies.items[self.study]
+                    .proposals
+                    .get(p)
+                    .and_then(|p| p.state.as_ref())
+                    .map(|s| &s.core)
+            };
+            let generation = core
+                .filter(|core| core.scoped.references.proposal == entry.input.references.proposal)
+                .map(|core| {
+                    core.scoped.references.generation + core.scoped.undo.revision()
+                        - core.scoped.reference_preparation_revisions
+                });
+            let run_time = owner.studies.items[self.study]
+                .runs
+                .iter()
+                .rev()
+                .find(|r| r.proposal == entry.input.references.proposal)
+                .map(|r| r.created);
+            if generation != Some(entry.generation) || run_time != entry.run_time {
+                entry.current = false;
+                entry.state = "現在案の編集または新しい計算があります。表示中の保持入力・結果は固定です。再表示してください。".into();
+                self.comparable[p] = false;
+            }
+        }
+        if !self.entries[0].current {
+            self.comparable.fill(false);
+        }
+    }
+
+    /// 静的ケース、節点、全体座標の成分（X/Y/Z の順に 0〜2）を指定する。
+    pub fn select(&mut self, case: ResultInputKey, node: NodeId, component: usize) {
+        self.case = Some(case);
+        self.node = node.0;
+        self.component = component;
+        self.bind_case();
+        self.refresh_displacements();
+    }
+
+    pub fn cases(&self) -> &[ResultInputKey] {
+        &self.entries[0].cases
+    }
+
+    /// 基準案を先頭に、指定ケースまたは全ケースの集計を返す。
+    pub fn results(&mut self, owner: &App, envelope: bool) -> Vec<ProposalResult<'_>> {
+        self.refresh_validity(owner);
+        self.summaries(envelope)
+    }
+
+    fn summaries(&self, envelope: bool) -> Vec<ProposalResult<'_>> {
+        let selected = |entry: &Entry, case: &str| {
+            envelope
+                || self
+                    .case
+                    .as_ref()
+                    .is_some_and(|key| case == case_label(key, &entry.app.core.model))
+        };
+        let selected_rows = |index: usize| {
+            let entry = &self.entries[index];
+            entry
+                .rows
+                .iter()
+                .filter(|row| selected(entry, &row.case))
+                .collect::<Vec<_>>()
+        };
+        let baseline_rows = selected_rows(0);
+        let fixed_baseline = fixed_rows(baseline_rows.iter().copied(), &self.fixed);
+        let baseline = summarize(baseline_rows.iter().copied());
+        let fixed_base = summarize(fixed_baseline.iter().copied());
+        self.entries
+            .iter()
+            .enumerate()
+            .map(|(p, entry)| {
+                let rows = selected_rows(p);
+                let fixed = fixed_rows(rows.iter().copied(), &self.fixed);
+                let compatible = self.comparable[p];
+                let summary = summarize(rows.iter().copied());
+                let fixed_summary = summarize(fixed.iter().copied());
+                let displacement = &self.displacements[p];
+                let displacement_delta_mm = if compatible {
+                    displacement
+                        .as_ref()
+                        .ok()
+                        .zip(self.displacements[0].as_ref().ok())
+                        .map(|(value, base)| value.0 - base.0)
+                } else {
+                    None
+                };
+                let compare = compatible && p > 0;
+                ProposalResult {
+                    name: &entry.name,
+                    compatible,
+                    failures: &entry.failures,
+                    differences: &self.differences[p],
+                    state: &entry.state,
+                    retained_run: entry.retained_run,
+                    displacement,
+                    displacement_delta_mm,
+                    maximum_delta: maximum_delta(
+                        compatible,
+                        &baseline_rows,
+                        &rows,
+                        &baseline,
+                        &summary,
+                    ),
+                    fixed_delta: maximum_delta(
+                        compatible,
+                        &fixed_baseline,
+                        &fixed,
+                        &fixed_base,
+                        &fixed_summary,
+                    ),
+                    fixed_count: fixed.len(),
+                    fixed_summary,
+                    summary,
+                    unmatched: compare.then(|| {
+                        unmatched_positions(baseline_rows.iter().copied(), rows.iter().copied())
+                    }),
+                    impacts: self.impacts[p]
+                        .iter()
+                        .filter(|impact| compare && selected(entry, &impact.after.case))
+                        .collect(),
+                    worsening: if compare {
+                        worsening(&self.entries[0].rows, rows.iter().copied(), &self.fixed)
+                    } else {
+                        Vec::new()
+                    },
+                    rows,
+                }
+            })
+            .collect()
+    }
+}
+
+fn maximum_delta(
+    compatible: bool,
+    original: &[&CheckRow],
+    selected: &[&CheckRow],
+    baseline: &Summary,
+    summary: &Summary,
+) -> Option<(f64, bool)> {
+    if !compatible || !same_evaluation_range(original.iter().copied(), selected.iter().copied()) {
+        return None;
+    }
+    let base = baseline.maximum.as_ref()?;
+    let current = summary.maximum.as_ref()?;
+    Some((current.ratio? - base.ratio?, current.case != base.case))
+}
+
+/// 検定比の差は（案−基準、支配ケース変更）。比較できない差は None。
+pub struct ProposalResult<'a> {
+    pub name: &'a str,
+    pub state: &'a str,
+    pub retained_run: Option<usize>,
+    pub compatible: bool,
+    pub differences: &'a [String],
+    pub failures: &'a [String],
+    pub displacement: &'a Result<(f64, ResultReference), String>,
+    pub displacement_delta_mm: Option<f64>,
+    pub rows: Vec<&'a CheckRow>,
+    pub summary: Summary,
+    pub maximum_delta: Option<(f64, bool)>,
+    pub fixed_count: usize,
+    pub fixed_summary: Summary,
+    pub fixed_delta: Option<(f64, bool)>,
+    pub unmatched: Option<(usize, usize)>,
+    pub impacts: Vec<&'a MemberImpact>,
+    pub worsening: Vec<(&'a CheckRow, f64, bool)>,
+}
+
+impl MemberImpact {
+    pub fn status(&self) -> &'static str {
+        if self.items_changed {
+            "検定項目集合不一致・差／悪化／新規NGは比較不可"
+        } else if self.difference.is_none() {
+            if self.after.ratio.unwrap() > 1.0 {
+                "案側NG・基準未評価あり（評価範囲比較不可）"
+            } else {
+                "未検定・欠落により評価範囲比較不可"
+            }
+        } else if self.new_ng {
+            "新規NG"
+        } else if self.after.ratio.unwrap() > 1.0
+            && (self.positions_changed || self.skipped_before > 0 || self.before.is_none())
+        {
+            "案側NG・基準未評価／未比較あり"
+        } else {
+            "悪化（算定済み範囲）"
+        }
     }
 }
 

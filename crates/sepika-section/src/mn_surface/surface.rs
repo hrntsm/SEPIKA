@@ -79,8 +79,14 @@ pub fn build_simple_spring_surface(
     n_alpha: usize,
     n_beta: usize,
 ) -> MnSurface {
-    let (nc, nt, mp_y, mp_z) = reference_capacities(fibers_fine);
+    simple_surface(reference_capacities(fibers_fine), n_alpha, n_beta)
+}
 
+pub(super) fn simple_surface(
+    (nc, nt, mp_y, mp_z): (f64, f64, f64, f64),
+    n_alpha: usize,
+    n_beta: usize,
+) -> MnSurface {
     let n_tens_ref = nt.max(1.0);
     let n_comp_ref = nc.abs().max(1.0);
     let my_ref = mp_y.abs().max(1.0);

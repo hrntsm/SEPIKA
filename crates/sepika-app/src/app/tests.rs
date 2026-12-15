@@ -828,8 +828,7 @@ fn test_load_model_resets_model_bound_ui_state() {
     assert!(app.ui.scoped.region_assign_dialog.is_none());
 }
 
-/// 未設定の壁割当領域が残る間は、GUI の解析入口が計算を開始せず確認待ちになる。
-#[cfg(feature = "gui")]
+/// 未設定の壁割当領域が残る間は、計算を開始せず確認待ちになる。
 #[test]
 fn test_request_analysis_waits_for_unset_region_confirmation() {
     use sepika_core::ids::{ElemId, NodeId};
@@ -920,7 +919,6 @@ fn test_request_analysis_waits_for_unset_region_confirmation() {
     );
 }
 
-#[cfg(feature = "gui")]
 #[test]
 fn request_analysis_rejects_unset_floor_before_confirmation() {
     let mut model = make_square_slab_test_model();
@@ -9693,8 +9691,8 @@ fn test_hydrate_saved_vibration_views_fills_graph_data() {
             model,
             scoped: ModelScoped {
                 results: Some(ResultsBundle {
-                    time_histories: vec![(id, th.clone())],
-                    time_history: Some(th),
+                    time_histories: vec![(id, th)],
+                    time_history: None,
                     lumped: Some(dummy_lumped(0.4, true)),
                     ..Default::default()
                 }),
@@ -9707,32 +9705,31 @@ fn test_hydrate_saved_vibration_views_fills_graph_data() {
     app.hydrate_saved_vibration_views(Some(id), None);
     assert_eq!(app.core.scoped.view_vibration_case, Some(id));
     assert!(app.core.scoped.stick_response.is_some());
-    #[cfg(feature = "gui")]
-    {
-        assert_eq!(app.ui.scoped.time_history_data.time, vec![0.0, 0.1, 0.2]);
-        app.ui.scoped.time_history_data = crate::time_history_view::TimeHistoryData::default();
-    }
     app.hydrate_saved_vibration_views(None, None);
-    #[cfg(feature = "gui")]
-    {
-        let data = &app.ui.scoped.time_history_data;
-        assert_eq!(data.time, vec![0.0, 0.1, 0.2]);
-        assert_eq!(data.node_disp, vec![0.25, -0.5, 0.75]);
-        assert_eq!(data.story_shear, vec![100.0, -200.0, 300.0]);
-        assert_eq!(data.story_drift_angle, vec![0.001, -0.002, 0.003]);
-        assert_eq!(data.node, Some(NodeId(2)));
-    }
+    let data = app
+        .core
+        .scoped
+        .results
+        .as_ref()
+        .unwrap()
+        .time_history
+        .as_ref()
+        .unwrap();
+    assert_eq!(data.time, vec![0.0, 0.1, 0.2]);
+    assert_eq!(data.history.node_disp, vec![0.25, -0.5, 0.75]);
+    assert_eq!(data.history.base_shear, vec![100.0, -200.0, 300.0]);
+    assert_eq!(data.history.top_drift_angle, vec![0.001, -0.002, 0.003]);
+    assert_eq!(data.history.node, Some(NodeId(2)));
     app.core.scoped.results.as_mut().unwrap().time_history = None;
     app.hydrate_saved_vibration_views(None, None);
-    #[cfg(feature = "gui")]
-    {
-        let data = &app.ui.scoped.time_history_data;
-        assert!(data.time.is_empty());
-        assert!(data.node_disp.is_empty());
-        assert!(data.story_shear.is_empty());
-        assert!(data.story_drift_angle.is_empty());
-        assert_eq!(data.node, None);
-    }
+    assert!(app
+        .core
+        .scoped
+        .results
+        .as_ref()
+        .unwrap()
+        .time_history
+        .is_none());
 }
 
 #[test]

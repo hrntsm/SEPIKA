@@ -430,8 +430,7 @@ impl JointCheck {
     }
 
     /// 検定比と合否の集計対象となる接合部の項目か。
-    #[cfg(any(feature = "gui", test))]
-    pub(crate) fn is_assessment(&self) -> bool {
+    pub fn is_assessment(&self) -> bool {
         !self.is_reference() && !self.is_hoop_recommendation()
     }
 }
@@ -952,7 +951,6 @@ pub struct ModelScoped {
     /// しまうのを防ぐ）。
     pub pending_save_recording: Option<(std::path::PathBuf, u64)>,
     /// 版・入力荷重の除去確認（編集、診断、プレビュー時の revision）。
-    #[cfg(feature = "gui")]
     pub pending_plate_loss_edit: Option<(Box<dyn sepika_edit::EditCommand>, String, u64)>,
     /// stale（要再計算）状態と最終実行時刻
     pub staleness: Staleness,
@@ -1046,7 +1044,6 @@ impl Default for ModelScoped {
             result_contract_notice: None,
             job: None,
             pending_save_recording: None,
-            #[cfg(feature = "gui")]
             pending_plate_loss_edit: None,
             staleness: Staleness::default(),
             diagnostics: Vec::new(),
@@ -1158,9 +1155,6 @@ pub struct UiModelScoped {
         sepika_core::ids::ElemId,
         crate::viewer::th_detail::AxialComponent,
     )>,
-    /// 時刻歴応答データ（描画用）
-    #[cfg(feature = "gui")]
-    pub time_history_data: crate::time_history_view::TimeHistoryData,
     /// 断面作成UI のドラフト（UI-3）
     #[cfg(feature = "gui")]
     pub section_draft: crate::section_editor::SectionEditorDraft,
@@ -1292,8 +1286,6 @@ impl Default for UiModelScoped {
             th_detail_elem: None,
             #[cfg(feature = "gui")]
             th_detail_axial_component: None,
-            #[cfg(feature = "gui")]
-            time_history_data: crate::time_history_view::TimeHistoryData::default(),
             #[cfg(feature = "gui")]
             section_draft: crate::section_editor::SectionEditorDraft::default(),
             #[cfg(feature = "gui")]
@@ -1544,15 +1536,14 @@ pub use sepika_core::model::{
 
 mod check_positions;
 pub(crate) use check_positions::CheckPositionLabels;
+pub mod check_ratio;
 pub mod references;
 #[cfg(feature = "gui")]
 pub mod result_evidence;
 mod result_validity;
 pub mod study;
 pub use result_validity::HoldingCapacitySource;
-pub(crate) use result_validity::ResultInputKey;
-#[cfg(feature = "gui")]
-pub(crate) use result_validity::{check_is_unrated, checked_ratio};
+pub use result_validity::{check_is_unrated, checked_ratio};
 pub(crate) use result_validity::{
     displayed_wall_checks, displayed_wall_summary, evaluate_check, INVALID_CHECK_COMPONENTS,
 };
@@ -1560,6 +1551,7 @@ pub(crate) use result_validity::{
     holding_analysis_model, rc_wall_failure_evaluation_point, rc_wall_shear_limit_reason,
     OtherCollapseConfirmation,
 };
+pub use result_validity::{rc_beam_confirmations, rc_bond, HoldingEvaluationInput, ResultInputKey};
 pub use sepika_job::holding::{NoncollapsedStoryDs, StoryDsDemand};
 mod actions;
 pub(crate) use sepika_job::steel_route_two::member_scope as steel_route_two_member_scope;

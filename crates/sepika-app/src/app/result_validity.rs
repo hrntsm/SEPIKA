@@ -3,9 +3,9 @@ use super::*;
 use sepika_core::result_contract::{ANALYSIS_CONTRACT_VERSION, DESIGN_CONTRACT_VERSION};
 use sepika_design_jp::CheckOutcome;
 
-mod rc_beam_confirmations;
+pub mod rc_beam_confirmations;
 pub(crate) use rc_beam_confirmations::RcBeamConfirmation;
-mod rc_bond;
+pub mod rc_bond;
 pub(super) use rc_bond::RcBondRecords;
 mod rc_column_confirmations;
 mod rc_joint_ds;
@@ -156,8 +156,7 @@ pub(crate) fn evaluate_check(check: &sepika_design_jp::CheckResult) -> CheckEval
         known_ng: valid_max.filter(|r| *r > 1.0),
     }
 }
-#[cfg(any(feature = "gui", test))]
-pub(crate) fn checked_ratio(check: &sepika_design_jp::CheckResult) -> Option<f64> {
+pub fn checked_ratio(check: &sepika_design_jp::CheckResult) -> Option<f64> {
     let evaluation = evaluate_check(check);
     if evaluation.complete {
         evaluation.valid_max
@@ -166,7 +165,7 @@ pub(crate) fn checked_ratio(check: &sepika_design_jp::CheckResult) -> Option<f64
     }
 }
 
-pub(crate) fn check_is_unrated(outcome: &sepika_design_jp::CheckOutcome) -> bool {
+pub fn check_is_unrated(outcome: &sepika_design_jp::CheckOutcome) -> bool {
     match outcome {
         sepika_design_jp::CheckOutcome::Checked(check) => !evaluate_check(check).complete,
         sepika_design_jp::CheckOutcome::Skipped { .. } => true,
@@ -368,27 +367,26 @@ impl App {
             self.core.scoped.staleness.design_stale = self.require_design_input().is_err();
             let bundle = self.core.scoped.results.as_ref().unwrap();
             let model = &self.core.model;
+            let checked_steel_beam = |check: &MemberChecks| {
+                sepika_design_jp::steel::is_saved_steel_beam_target(model, check.elem)
+                    && check
+                        .positions
+                        .iter()
+                        .any(|p| matches!(p.outcome, CheckOutcome::Checked(_)))
+            };
             if !self.core.scoped.staleness.design_stale
                 && self.core.scoped.last_static.is_some()
                 && bundle.design_source == self.selected_design_source()
-                && bundle.member_checks.iter().any(|check| {
-                    Self::is_saved_steel_beam_target(model, check.elem)
-                        && check
-                            .positions
-                            .iter()
-                            .any(|position| matches!(position.outcome, CheckOutcome::Checked(_)))
-                })
+                && bundle.member_checks.iter().any(checked_steel_beam)
             {
                 let verification = self.saved_steel_beam_input();
                 let bundle = self.core.scoped.results.as_mut().unwrap();
                 let mut unavailable = None;
-                for check in bundle.member_checks.iter_mut().filter(|check| {
-                    Self::is_saved_steel_beam_target(model, check.elem)
-                        && check
-                            .positions
-                            .iter()
-                            .any(|p| matches!(p.outcome, CheckOutcome::Checked(_)))
-                }) {
+                for check in bundle
+                    .member_checks
+                    .iter_mut()
+                    .filter(|check| checked_steel_beam(check))
+                {
                     let reason = match &verification {
                         Ok((_, errors)) => errors.get(&check.elem).copied(),
                         Err(reason) => Some(reason.as_str()),
@@ -961,7 +959,7 @@ impl App {
         self.record_design_input();
     }
 
-    pub(crate) fn require_design_input(&self) -> Result<(), String> {
+    pub fn require_design_input(&self) -> Result<(), String> {
         let bundle = self
             .core
             .scoped
@@ -990,8 +988,7 @@ impl App {
         }
     }
 
-    #[cfg(any(feature = "gui", test))]
-    pub(crate) fn current_design_results(&self) -> Option<&ResultsBundle> {
+    pub fn current_design_results(&self) -> Option<&ResultsBundle> {
         self.require_design_input().ok()?;
         self.core.scoped.results.as_ref()
     }
@@ -1094,7 +1091,7 @@ impl App {
             .expect("ジョブ入力の直列化")
     }
 
-    pub(super) fn require_selected_static_input(&self) -> Result<(), String> {
+    pub fn require_selected_static_input(&self) -> Result<(), String> {
         let key = match self.core.scoped.last_static {
             Some(StaticKey::Case(key)) => Some(ResultInputKey::Static(key)),
             Some(StaticKey::Combo(index)) => self
@@ -1110,7 +1107,7 @@ impl App {
         self.require_result_input(key)
     }
 
-    pub(crate) fn require_result_input(&self, key: ResultInputKey) -> Result<(), String> {
+    pub fn require_result_input(&self, key: ResultInputKey) -> Result<(), String> {
         if key == ResultInputKey::Design {
             return self.require_design_input();
         }

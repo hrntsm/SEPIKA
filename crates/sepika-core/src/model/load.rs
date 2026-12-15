@@ -593,6 +593,24 @@ impl LoadCfg {
 }
 
 impl Model {
+    /// 材軸方向の部材荷重に使う i→j の単位ベクトル。節点不足・参照切れ・材長 1e-9 mm 未満は None。
+    pub fn member_load_axis(&self, element: &ElementData) -> Option<[f64; 3]> {
+        use crate::geom::vec3::{norm, sub, ZERO_TOL};
+        let [i, j, ..] = element.nodes.as_slice() else {
+            return None;
+        };
+        let d = sub(
+            self.nodes.get(j.index())?.coord,
+            self.nodes.get(i.index())?.coord,
+        );
+        let length_mm = norm(d);
+        // 部材荷重の材軸は閾値ちょうどを含むため、閾値以下を除外する vec3::unit とは境界が異なる。
+        if length_mm < ZERO_TOL {
+            return None;
+        }
+        Some(d.map(|v| v / length_mm))
+    }
+
     /// 部材別重量の参照先の実在を検査する。入力の完成度は検査しない。
     pub fn validate_member_weight_refs(&self) -> Result<(), crate::error::CoreError> {
         if let Some(cfg) = &self.load_cfg {

@@ -48,9 +48,58 @@ fn analysis_panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 }
 
 impl App {
+    pub fn undo_action(&mut self) {
+        if self.core.scoped.undo.can_undo() {
+            let previous_lumped_intervals = self.core.model.lumped_skeleton_intervals.clone();
+            self.core.scoped.undo.undo(&mut self.core.model);
+            if previous_lumped_intervals != self.core.model.lumped_skeleton_intervals {
+                self.invalidate_lumped_mass_view();
+            }
+            #[cfg(feature = "gui")]
+            {
+                self.remap_model_focus();
+                self.clear_geometry_selection();
+                self.ui.scoped.boundary_node = None;
+            }
+            self.mark_edit();
+        }
+    }
+
+    pub fn redo_action(&mut self) {
+        if self.core.scoped.undo.can_redo() {
+            let revision = self.core.scoped.undo.revision();
+            let previous_lumped_intervals = self.core.model.lumped_skeleton_intervals.clone();
+            self.core.scoped.undo.redo(&mut self.core.model);
+            if previous_lumped_intervals != self.core.model.lumped_skeleton_intervals {
+                self.invalidate_lumped_mass_view();
+            }
+            if self.core.scoped.undo.revision() == revision {
+                if let Some(reason) = self.core.scoped.undo.last_error().map(str::to_owned) {
+                    self.report_error(reason);
+                }
+                return;
+            }
+            self.core.scoped.last_error = None;
+            #[cfg(feature = "gui")]
+            {
+                self.remap_model_focus();
+                self.clear_geometry_selection();
+                self.ui.scoped.boundary_node = None;
+            }
+            self.mark_edit();
+        }
+    }
+
+    fn mark_edit(&mut self) {
+        if self.core.scoped.undo.affects_calculation() {
+            self.core.scoped.staleness.mark_edited();
+        } else {
+            self.core.scoped.staleness.mark_non_calc_edited();
+        }
+    }
+
     /// 編集が適用されたときだけモデル由来の結果と準備計算を陳腐化する。
-    #[cfg(feature = "gui")]
-    pub(crate) fn apply_model_edit(&mut self, command: Box<dyn sepika_edit::EditCommand>) -> bool {
+    pub fn apply_model_edit(&mut self, command: Box<dyn sepika_edit::EditCommand>) -> bool {
         if self.core.scoped.pending_plate_loss_edit.is_some() {
             return false;
         }
@@ -72,8 +121,7 @@ impl App {
         self.apply_confirmed_model_edit(command)
     }
 
-    #[cfg(feature = "gui")]
-    pub(crate) fn resolve_plate_loss_edit(&mut self, confirmed: bool) {
+    pub fn resolve_plate_loss_edit(&mut self, confirmed: bool) {
         let Some((command, message, revision)) = self.core.scoped.pending_plate_loss_edit.take()
         else {
             return;
@@ -90,9 +138,9 @@ impl App {
         }
     }
 
-    #[cfg(feature = "gui")]
     fn apply_confirmed_model_edit(&mut self, command: Box<dyn sepika_edit::EditCommand>) -> bool {
         let previous_lumped_intervals = self.core.model.lumped_skeleton_intervals.clone();
+        #[cfg(feature = "gui")]
         let changes_boundaries = command.changes_assignment_boundaries();
         let applied = self.core.scoped.undo.run(&mut self.core.model, command);
         if let Some(reason) = self.core.scoped.undo.last_error() {
@@ -102,15 +150,13 @@ impl App {
             if previous_lumped_intervals != self.core.model.lumped_skeleton_intervals {
                 self.invalidate_lumped_mass_view();
             }
+            #[cfg(feature = "gui")]
             if changes_boundaries {
                 self.clear_generated_member_selection();
             }
+            #[cfg(feature = "gui")]
             self.remap_model_focus();
-            if self.core.scoped.undo.affects_calculation() {
-                self.core.scoped.staleness.mark_edited();
-            } else {
-                self.core.scoped.staleness.mark_non_calc_edited();
-            }
+            self.mark_edit();
         }
         applied
     }
@@ -546,13 +592,8 @@ impl App {
     }
 }
 
-/// 未設定の割当領域の確認を経て解析を起動する GUI 専用の入口。
-///
-/// 未設定が残る間は `pending_unset_analysis` へ保持し、確認ダイアログの「続行」で
-/// 同じ解析を起動し直す。解析パネルの実行ボタンはここを通る。
-#[cfg(feature = "gui")]
 impl App {
-    /// 解析パネルの実行入口。未設定の割当領域があれば確認待ちにして戻る。
+    /// 未設定の割当領域があれば確認待ちにし、承認後に解析を開始する。
     pub fn request_analysis(&mut self, pending: PendingAnalysis) {
         if !self.study_is_main() || self.studies.running.is_some() {
             self.report_error("検討の計算を使用してください。別の計算中は開始できません");
@@ -592,7 +633,7 @@ impl App {
     }
 
     /// 確認待ちの解析を起動する。確認済みの対象集合を記録してから起動する。
-    pub(crate) fn resume_pending_analysis(&mut self) {
+    pub fn resume_pending_analysis(&mut self) {
         let Some(pending) = self.core.scoped.pending_unset_analysis.take() else {
             return;
         };
@@ -601,7 +642,7 @@ impl App {
     }
 
     /// 確認待ちの解析を取り消す。
-    pub(crate) fn cancel_pending_analysis(&mut self) {
+    pub fn cancel_pending_analysis(&mut self) {
         self.core.scoped.pending_unset_analysis = None;
     }
 

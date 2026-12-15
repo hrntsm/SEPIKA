@@ -268,3 +268,110 @@ impl Direction {
         }
     }
 }
+
+impl App {
+    pub fn rc_beam_hinge_targets(&self) -> Vec<(ElemId, String)> {
+        use sepika_core::section_shape::SectionShape;
+        use sepika_design_jp::MemberKind;
+        let model = &self.core.model;
+        self.core
+            .model
+            .elements
+            .iter()
+            .filter_map(|elem| {
+                let section = model.element_section(elem)?;
+                (matches!(section.shape, Some(SectionShape::RcBeamRect { .. }))
+                    && MemberKind::try_of_element(elem, model).ok()? == MemberKind::Girder)
+                    .then(|| (elem.id, format!("部材 {} · {}", elem.id.0, section.name)))
+            })
+            .collect()
+    }
+
+    pub fn rc_beam_confirmation(&self, id: ElemId) -> Option<&RcBeamConfirmation> {
+        self.core
+            .scoped
+            .results
+            .as_ref()?
+            .rc_beam_confirmations
+            .get(&id)
+    }
+
+    /// 方向別の入力と確認状態を保存する。照合時には採用した増分解析と入力の一致を再確認する。
+    pub fn save_rc_beam_confirmation(
+        &mut self,
+        id: ElemId,
+        beam: RcBeamConfirmation,
+    ) -> Result<(), &'static str> {
+        let bundle = self
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .ok_or("解析結果がありません")?;
+        if bundle.rc_beam_confirmations.get(&id) != Some(&beam) {
+            bundle.rc_beam_confirmations.insert(id, beam);
+            self.core.scoped.staleness.unsaved_changes = true;
+        }
+        Ok(())
+    }
+}
+
+impl RcBeamConfirmation {
+    /// i・j 端の常時せん断力 [kN] と包絡の確認状態。
+    pub fn common_input(&self) -> (&[String; 2], bool) {
+        (&self.q0_kn, self.envelope)
+    }
+
+    /// 常時せん断力 [kN] または包絡の変更時は、全方向を再確認の対象にする。
+    pub fn set_common_input(&mut self, q0_kn: [String; 2], envelope: bool) {
+        if self.q0_kn != q0_kn || self.envelope != envelope {
+            self.q0_kn = q0_kn;
+            self.envelope = envelope;
+            for direction in self.by_axis.iter_mut().flatten() {
+                direction.confirmed = None;
+            }
+        }
+    }
+
+    pub fn direction(&self, axis: SeismicDir, sign: PushoverSign) -> &DirectionInput {
+        &self.by_axis[usize::from(axis == SeismicDir::Y)]
+            [usize::from(sign == PushoverSign::Negative)]
+        .input
+    }
+
+    /// 確定ステップの入力を更新し、確認済みで解析・配筋と一致する場合のみ照査値を返す。
+    pub fn check_direction(
+        &mut self,
+        app: &App,
+        id: ElemId,
+        axis: SeismicDir,
+        sign: PushoverSign,
+        input: DirectionInput,
+        confirm: bool,
+    ) -> Result<RcUltimateBeamHingeShear, String> {
+        let candidate = app
+            .beam_evidence(id, axis, sign, input.step)
+            .and_then(|ev| ev.evaluate(&app.core.model, self, &input));
+        self.apply_direction(axis, sign, input, candidate, confirm)
+    }
+
+    fn apply_direction(
+        &mut self,
+        axis: SeismicDir,
+        sign: PushoverSign,
+        input: DirectionInput,
+        candidate: Result<(RcUltimateBeamHingeShear, String), String>,
+        confirm: bool,
+    ) -> Result<RcUltimateBeamHingeShear, String> {
+        let direction = &mut self.by_axis[usize::from(axis == SeismicDir::Y)]
+            [usize::from(sign == PushoverSign::Negative)];
+        if direction.input != input {
+            direction.confirmed = None;
+            direction.input = input;
+        }
+        if confirm {
+            direction.confirmed = candidate.as_ref().ok().map(|(_, digest)| digest.clone());
+        }
+        direction.checked(candidate)
+    }
+}

@@ -4,6 +4,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_solver::rainflow::rainflow_cycles`（`crates/sepika-solver/src/rainflow.rs`）と `waveform_panel`（`crates/sepika-app/src/time_history_view.rs`）が計数・表示します。
+**実装参照**：`sepika_solver::rainflow::rainflow_summary`（`crates/sepika-solver/src/rainflow.rs`）と `waveform_panel`（`crates/sepika-app/src/time_history_view.rs`）が計数・表示します。
 
 </div>

@@ -6,8 +6,11 @@ use crate::{
     CheckComponent, CheckKind, CheckOutcome, CheckResult, DesignCheck, DesignCtx, MemberForcesAt,
     MemberKind,
 };
-use sepika_core::model::{Material, PropertyBasis, Section};
+use sepika_core::model::{
+    ElementData, ElementKind, FrameSectionUse, Material, Model, PropertyBasis, Section,
+};
 use sepika_core::section_shape::SectionShape;
+use sepika_core::structure_kind::{member_structure_kind, StructureKind};
 
 pub use crate::material_strength::{
     big_lambda, plate_thickness, steel_f_value, steel_f_value_prefix, steel_fc, steel_fs, steel_ft,
@@ -112,6 +115,32 @@ fn shape_of(sec: &Section) -> (ShapeCategory, f64, f64) {
 /// 上下対称H形の形状が明示された断面か。断面符号からは判定しない。
 pub fn is_symmetric_h_section(sec: &Section) -> bool {
     matches!(&sec.shape, Some(SectionShape::SteelH { .. }))
+}
+
+/// S造の大梁として用途を特定できる部材。
+pub fn is_steel_girder(model: &Model, elem: &ElementData) -> bool {
+    MemberKind::try_of_element(elem, model) == Ok(MemberKind::Girder)
+        && member_structure_kind(model, elem) == StructureKind::S
+}
+
+/// 保存応答との照合対象となる対称H形鋼の大梁。
+pub fn is_saved_steel_beam_target(model: &Model, id: sepika_core::ids::ElemId) -> bool {
+    model.element(id).is_some_and(|elem| {
+        matches!(elem.kind, ElementKind::Beam | ElementKind::Brace { .. })
+            && is_steel_girder(model, elem)
+            && model
+                .element_section(elem)
+                .is_some_and(is_symmetric_h_section)
+    })
+}
+
+/// 柱用途の対称H形鋼で、主架構の支持材に該当する部材。
+pub fn is_symmetric_h_column(model: &Model, elem: &ElementData) -> bool {
+    elem.kind.is_primary_frame_support()
+        && model.element_section(elem).is_some_and(|sec| {
+            sec.frame_use == Some(FrameSectionUse::Column) && is_symmetric_h_section(sec)
+        })
+        && member_structure_kind(model, elem) == StructureKind::S
 }
 
 /// H形専用の条件の確認が必要か。名称だけでは条件を満たしたとみなさない。

@@ -408,7 +408,7 @@ pub(super) fn draw_modeling_with_view(
                 analysis,
                 app.adopted_wall_capacity_for(
                     elem,
-                    analysis,
+                    analysis.kind(),
                     view.pushover_dir
                         .unwrap_or(app.core.scoped.pushover_view_dir),
                     view.spatial_case_id(app),
@@ -1123,7 +1123,7 @@ fn show_wall_modeling_detail_with_view(
     }
     let qu = app.adopted_wall_capacity_for(
         elem,
-        modeling_analysis,
+        modeling_analysis.kind(),
         viewport
             .pushover_dir
             .unwrap_or(app.core.scoped.pushover_view_dir),

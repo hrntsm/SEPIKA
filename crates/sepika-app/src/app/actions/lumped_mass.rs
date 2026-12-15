@@ -397,17 +397,13 @@ impl App {
         match sepika_job::lumped_accel_from_wave(&wave, self.core.analysis_cfg.lumped_dir) {
             Ok(accel) => {
                 let input = self.lumped_time_history_input(accel, "サンプル".into());
-                #[cfg(feature = "gui")]
                 self.request_analysis(PendingAnalysis::LumpedMassTimeHistory(Box::new(input)));
-                #[cfg(not(feature = "gui"))]
-                self.start_lumped_mass_th_input_job(input);
             }
             Err(e) => self.report_error(e),
         }
     }
 
     /// 波形ライブラリの選択波形で質点系時刻歴を開始する。
-    #[cfg(feature = "gui")]
     pub fn start_lumped_mass_library_th_job(&mut self) {
         if self.core.scoped.lumped_wave_library_selection.is_none() {
             return;
@@ -419,8 +415,7 @@ impl App {
         self.start_lumped_mass_library_th_job_in(&dir);
     }
 
-    #[cfg(feature = "gui")]
-    pub(crate) fn start_lumped_mass_library_th_job_in(&mut self, dir: &std::path::Path) {
+    pub fn start_lumped_mass_library_th_job_in(&mut self, dir: &std::path::Path) {
         let Some(name) = self.core.scoped.lumped_wave_library_selection.clone() else {
             return;
         };
@@ -447,8 +442,7 @@ impl App {
         }
     }
 
-    #[cfg(feature = "gui")]
-    pub(crate) fn set_lumped_wave_library_selection(&mut self, name: Option<String>) {
+    pub fn set_lumped_wave_library_selection(&mut self, name: Option<String>) {
         if name != self.core.scoped.lumped_wave_library_selection {
             self.core.scoped.lumped_wave_library_selection = name;
             self.core.scoped.lumped_wave_library_selected_sha256 = None;

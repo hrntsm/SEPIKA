@@ -670,8 +670,7 @@ fn old_analysis_is_excluded_before_partial_success_or_failure_without_restamping
     assert!(!old_bundle.has_analysis_results());
     assert!(old_bundle.pushover_x.is_none() && old_bundle.holding_evaluations.is_empty());
     assert_eq!(loaded.core.analysis_cfg.push_steps, 2);
-    #[cfg(feature = "gui")]
-    assert!(loaded.ui.scoped.time_history_data.time.is_empty());
+    assert!(old_bundle.time_history.is_none());
     assert!(loaded.core.scoped.stick_response.is_none());
     loaded.run_linear_static(LoadCaseId(0));
     let recovered = loaded.core.scoped.results.as_ref().unwrap();
@@ -701,8 +700,6 @@ fn old_analysis_is_excluded_before_partial_success_or_failure_without_restamping
             && bundle.time_histories.is_empty()
             && bundle.holding_evaluations.is_empty()
     );
-    #[cfg(feature = "gui")]
-    assert!(app.ui.scoped.time_history_data.time.is_empty());
     assert_eq!(bundle.statics.len(), 1);
     app.core
         .scoped

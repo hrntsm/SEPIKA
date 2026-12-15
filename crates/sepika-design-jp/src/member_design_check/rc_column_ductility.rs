@@ -35,6 +35,41 @@ pub struct RcColumnDuctilityAdvisory {
     pub positions: Vec<(f64, RcColumnDuctilityComparison)>,
 }
 
+impl RcColumnDuctilityAdvisory {
+    /// 比較できた最大圧縮位置 ξ、応力度と標準値 [N/mm²]、標準値超過の有無。
+    pub fn maximum_compression(&self) -> Option<(f64, f64, f64, bool)> {
+        use RcColumnDuctilityComparison::Compared;
+        self.positions
+            .iter()
+            .filter_map(|&(xi, result)| match result {
+                Compared {
+                    compression_n_per_mm2,
+                    standard_n_per_mm2,
+                    exceeds_standard,
+                } => Some((
+                    xi,
+                    compression_n_per_mm2,
+                    standard_n_per_mm2,
+                    exceeds_standard,
+                )),
+                _ => None,
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    pub fn exceeds_standard(&self) -> bool {
+        self.positions.iter().any(|(_, result)| {
+            matches!(
+                result,
+                RcColumnDuctilityComparison::Compared {
+                    exceeds_standard: true,
+                    ..
+                }
+            )
+        })
+    }
+}
+
 /// 1危険断面位置の平均圧縮軸応力度と標準推奨値の比較。
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum RcColumnDuctilityComparison {

@@ -25,7 +25,7 @@ const DIR_CHOICES: [(&str, [f64; 3]); 6] = [
 ];
 
 /// 部材荷重の作用方向が材軸方向であることを示す選択肢の番号
-/// （ブレースはこの選択肢しか選べない。[`brace_axis_dir`] を参照）。
+/// （ブレースはこの選択肢しか選べない。[`Model::member_load_axis`] を参照）。
 const DIR_ALONG_AXIS: usize = DIR_CHOICES.len();
 const DIR_SAVED: usize = DIR_ALONG_AXIS + 1;
 
@@ -248,7 +248,7 @@ impl LoadEditor {
 
     /// 3D でピックした部材を仮選択として反映する（部材荷重のときのみ）。
     /// ブレースを選んだ場合、材軸直交方向の入力は意味を持たないため
-    /// 方向を材軸方向へ切り替える（`brace_axis_dir` を参照）。
+    /// 方向を材軸方向へ切り替える（`Model::member_load_axis` を参照）。
     /// `is_brace` はモデルではなく判定結果で受け取る。ビューア側は不変借用を
     /// 先に終わらせてからエディタを可変借用でき、ピック 1 回ごとにモデルを
     /// 複製する必要がなくなる（大規模モデルではクリックのたびに大きな確保が走る）。
@@ -278,33 +278,6 @@ pub fn is_brace(model: &Model, elem: ElemId) -> bool {
         .elements
         .iter()
         .any(|e| e.id == elem && matches!(e.kind, ElementKind::Brace { .. }))
-}
-
-/// ブレースの材軸方向（i→j の単位ベクトル）。求まらない場合は鉛直下向き。
-fn brace_axis_dir(model: &Model, elem: ElemId) -> [f64; 3] {
-    let Some(e) = model.element(elem) else {
-        return [0.0, 0.0, -1.0];
-    };
-    if e.nodes.len() < 2 {
-        return [0.0, 0.0, -1.0];
-    }
-    let (Some(i), Some(j)) = (
-        model.nodes.get(e.nodes[0].index()),
-        model.nodes.get(e.nodes[1].index()),
-    ) else {
-        return [0.0, 0.0, -1.0];
-    };
-    let d = [
-        j.coord[0] - i.coord[0],
-        j.coord[1] - i.coord[1],
-        j.coord[2] - i.coord[2],
-    ];
-    let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-    if n < 1e-9 {
-        [0.0, 0.0, -1.0]
-    } else {
-        [d[0] / n, d[1] / n, d[2] / n]
-    }
 }
 
 pub(crate) fn parse_load_number(s: &str, field: &str) -> Result<f64, String> {
@@ -745,8 +718,11 @@ impl App {
                 };
                 let dir = if let Some(dir) = preserved_dir {
                     dir
-                } else if is_brace(&self.core.model, elem) {
-                    brace_axis_dir(&self.core.model, elem)
+                } else if matches!(element.kind, ElementKind::Brace { .. }) {
+                    self.core
+                        .model
+                        .member_load_axis(element)
+                        .unwrap_or([0.0, 0.0, -1.0])
                 } else {
                     DIR_CHOICES
                         .get(d.dir)
@@ -1183,6 +1159,19 @@ mod tests {
         assert!((load.dir[0] - 6000.0 / n).abs() < 1e-9, "{:?}", load.dir);
         assert!(load.dir[1].abs() < 1e-9, "{:?}", load.dir);
         assert!((load.dir[2] - 4000.0 / n).abs() < 1e-9, "{:?}", load.dir);
+    }
+
+    #[test]
+    fn brace_load_axis_includes_the_length_threshold() {
+        let mut model = beam_and_brace_model();
+        model.nodes[2].coord = [1e-9, 0.0, 0.0];
+        let brace = model.element(ElemId(1)).unwrap();
+        assert_eq!(model.member_load_axis(brace), Some([1.0, 0.0, 0.0]));
+        model.nodes[2].coord = [0.5e-9, 0.0, 0.0];
+        assert_eq!(
+            model.member_load_axis(model.element(ElemId(1)).unwrap()),
+            None
+        );
     }
 
     /// 編集中に対象の荷重が入れ替わっていたら、別の荷重を書き換えずにエラーにする。

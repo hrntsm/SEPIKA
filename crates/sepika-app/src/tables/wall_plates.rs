@@ -365,14 +365,9 @@ pub fn wall_plates_table(ui: &mut egui::Ui, app: &mut App) {
     ui.collapsing("間柱の自重・重力荷重の伝達先", |ui| {
         let posts: Vec<_> = app.core.model.posts().cloned().collect();
         for post in posts {
-            let model = &app.core.model;
-            let Some((a, b)) = model.secondary_member_end_points(&post) else {
+            let Some(lower) = post.vertical_post_lower_end(&app.core.model) else {
                 continue;
             };
-            if (a[0] - b[0]).hypot(a[1] - b[1]) > sepika_core::geom::MEMBER_AXIS_TOL_MM {
-                continue;
-            }
-            let lower = usize::from(a[2] > b[2]);
             let mut bottom_percent = post
                 .valid_gravity_end_shares()
                 .map(|r| r[lower] * 100.0)
@@ -795,8 +790,7 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
                     }
                 });
             }
-            let sum = shares.iter().sum::<f64>();
-            if (sum - 1.0).abs() > 1e-9 {
+            if let Some(sum) = WallPlate::self_weight_share_sum_error(shares) {
                 ui.colored_label(crate::theme::ERROR_RED, format!("負担率の合計 {:.3}%：この壁が解析要素にならない場合、解析前チェックで止まります。", sum * 100.0));
             }
         }

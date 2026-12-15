@@ -43,3 +43,26 @@ pub(crate) fn member_recording_responses(
         })
         .collect()
 }
+
+/// 弦からの材端回転角 [rad] を (ry_i, rz_i, ry_j, rz_j) 順で返す。材長 [mm] は正。
+pub(crate) fn end_rotations(
+    frame: &sepika_element::transform::LocalFrame,
+    length: f64,
+    d_i: [f64; 6],
+    d_j: [f64; 6],
+) -> (f64, f64, f64, f64) {
+    use sepika_core::geom::vec3::dot as dot3;
+    let ey = frame.rot[1];
+    let ez = frame.rot[2];
+    let u_i = [d_i[0], d_i[1], d_i[2]];
+    let u_j = [d_j[0], d_j[1], d_j[2]];
+    let r_i = [d_i[3], d_i[4], d_i[5]];
+    let r_j = [d_j[3], d_j[4], d_j[5]];
+    let chord_v = (dot3(u_j, ey) - dot3(u_i, ey)) / length;
+    let chord_w = (dot3(u_j, ez) - dot3(u_i, ez)) / length;
+    let ry_i = dot3(r_i, ey) + chord_w;
+    let rz_i = dot3(r_i, ez) - chord_v;
+    let ry_j = dot3(r_j, ey) + chord_w;
+    let rz_j = dot3(r_j, ez) - chord_v;
+    (ry_i, rz_i, ry_j, rz_j)
+}

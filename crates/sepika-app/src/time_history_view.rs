@@ -4,21 +4,6 @@ use crate::story_response::{
     StoryResponseKind,
 };
 
-/// 時刻歴グラフの描画データ。`App::run_time_history` が
-/// ソルバーの `ResponseResult.history` から充填する。
-#[derive(Clone, Default)]
-pub struct TimeHistoryData {
-    pub time: Vec<f64>,
-    /// 記録節点の X 方向相対変位 `[mm]`
-    pub node_disp: Vec<f64>,
-    /// ベースシア(X) `[N]`
-    pub story_shear: Vec<f64>,
-    /// 最上階の層間変形角 `[rad]`
-    pub story_drift_angle: Vec<f64>,
-    /// 記録節点
-    pub node: Option<sepika_core::ids::NodeId>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum TimeHistorySource {
     #[default]
@@ -76,22 +61,27 @@ pub fn time_history_panel(ui: &mut egui::Ui, app: &mut App) {
 
 /// 時刻歴波形（代表応答: 節点変位／ベースシア／層間変形角）。
 fn waveform_panel(ui: &mut egui::Ui, app: &mut App) {
-    if app.ui.scoped.time_history_data.time.is_empty() {
+    let Some(data) = app
+        .core
+        .scoped
+        .results
+        .as_ref()
+        .and_then(|r| r.time_history.as_ref())
+        .filter(|r| !r.time.is_empty())
+    else {
         ui.colored_label(
             crate::theme::UI_MUTED,
             "時刻歴応答データがありません。解析タブの「時刻歴」から実行してください。",
         );
         return;
-    }
+    };
 
     let mut source = app.ui.view.time_history_source;
 
     ui.horizontal(|ui| {
         ui.label("表示項目:");
-        let node_label = app
-            .ui
-            .scoped
-            .time_history_data
+        let node_label = data
+            .history
             .node
             .map(|n| format!("節点 N{} 変位", n.0))
             .unwrap_or_else(|| "節点変位".to_string());
@@ -110,11 +100,10 @@ fn waveform_panel(ui: &mut egui::Ui, app: &mut App) {
         app.ui.view.time_history_source = source;
     }
 
-    let data = &app.ui.scoped.time_history_data;
     let series = match source {
-        TimeHistorySource::NodeDisp => &data.node_disp,
-        TimeHistorySource::StoryShear => &data.story_shear,
-        TimeHistorySource::StoryDriftAngle => &data.story_drift_angle,
+        TimeHistorySource::NodeDisp => &data.history.node_disp,
+        TimeHistorySource::StoryShear => &data.history.base_shear,
+        TimeHistorySource::StoryDriftAngle => &data.history.top_drift_angle,
     };
     let values: Vec<[f64; 2]> = data
         .time
@@ -129,15 +118,11 @@ fn waveform_panel(ui: &mut egui::Ui, app: &mut App) {
         TimeHistorySource::StoryDriftAngle => ("層間変形角 [rad]", crate::theme::GOOD_GREEN),
     };
 
-    let peak = series.iter().cloned().fold(0.0f64, |m, v| m.max(v.abs()));
-    ui.label(format!("最大絶対値: {:.4e}", peak));
-
-    let cycles = sepika_solver::rainflow::rainflow_cycles(series);
-    let neq: f64 = cycles.iter().map(|c| c.count).sum();
-    let max_range = cycles.iter().map(|c| c.range).fold(0.0f64, f64::max);
+    let summary = sepika_solver::rainflow::rainflow_summary(series);
+    ui.label(format!("最大絶対値: {:.4e}", summary.peak_abs));
     ui.label(format!(
         "レインフロー(代表応答): 等価繰返し数 {:.1} 回 / 最大振れ幅 {:.4e}",
-        neq, max_range
+        summary.equivalent_cycles, summary.max_range
     ))
     .on_hover_text("選択した代表応答波形の繰返し計数（ASTM E1049 3 点法）。");
 
@@ -242,7 +227,7 @@ fn story_response_panel(ui: &mut egui::Ui, app: &mut App) {
     ///
     /// いずれも `StoryResponse::peak_*`（全ステップ更新・間引きなしのピーク）を使う
     /// （中-4）。フレーム記録（`story_shear`等、`record_every` で間引き）から
-    /// `story_absmax` で求めると、間引きの合間に生じたピークを取りこぼすため。
+    /// 最大値を求めると、間引きの合間に生じたピークを取りこぼすため。
     type SeriesSpec<'a> = (Vec<f64>, &'a str, &'a str, fn(f64) -> String);
     let (values, xlabel, unit_suffix, value_fmt): SeriesSpec<'_> = match kind {
         StoryResponseKind::Shear => (

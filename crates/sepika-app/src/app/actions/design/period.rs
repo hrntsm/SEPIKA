@@ -1,37 +1,24 @@
 use super::super::*;
 
 impl App {
-    /// 地震荷重(Ai分布)の設計用固有周期 T[s] を、暗黙の解析なしで決定する。
-    ///
-    /// - `AiMode::Approx`: 略算式 T = h(0.02+0.01α)（令88条・昭和55年建設省
-    ///   告示第1793号）。即時計算で解析は不要。
-    /// - `AiMode::SemiPrecise`: 明示実行済みの固有値解析結果
-    ///   （`self.core.scoped.results` の `modal`）の1次周期（`ModalResult::period[0]`）を
-    ///   再利用する。固有値解析が未実行（`results` がない・`modal` がない・
-    ///   `period` が空のいずれか）の場合は `Err`（実行を促す日本語メッセージ）。
-    ///
-    /// `Analysis::prepare`（剛性行列組立+Cholesky分解）や固有値解析を新たに
-    /// 実行することはない（暗黙の重い解析を避けるための入口）。
-    pub(crate) fn design_seismic_period(&self) -> Result<f64, String> {
-        match self.core.analysis_cfg.ai_mode {
-            AiMode::Approx => Ok(sepika_solver::statics::analysis::approximate_period_s(
-                &self.core.model,
-            )),
-            AiMode::SemiPrecise => {
-                self.require_result_input(ResultInputKey::Modal)?;
-                self.core
-                    .scoped
-                    .results
-                    .as_ref()
-                    .and_then(|r| r.modal.as_ref())
-                    .and_then(|m| m.period.first().copied())
-                    .filter(|t| t.is_finite() && *t > 0.0)
-                    .ok_or_else(|| {
-                        "固有値解析の有効な一次周期がありません。固有値解析を再実行してください。"
-                            .into()
-                    })
-            }
+    /// 設計用固有周期 [s]。精算では現入力に一致する固有値解析結果を要求する。
+    pub fn design_seismic_period(&self) -> Result<f64, String> {
+        if self.core.analysis_cfg.ai_mode == AiMode::SemiPrecise {
+            self.require_result_input(ResultInputKey::Modal)?;
         }
+        let period = self
+            .core
+            .scoped
+            .results
+            .as_ref()
+            .and_then(|r| r.modal.as_ref())
+            .and_then(|m| m.period.first().copied());
+        self.core
+            .analysis_cfg
+            .seismic_period_s(&self.core.model, period)
+            .ok_or_else(|| {
+                "固有値解析の有効な一次周期がありません。固有値解析を再実行してください。".into()
+            })
     }
 }
 

@@ -1,7 +1,5 @@
 use super::*;
-use sepika_core::section_shape::SectionShape;
 use sepika_core::units::to_display::{force_kn, moment_kn_m};
-use sepika_design_jp::MemberKind;
 
 impl App {
     pub(crate) fn rc_beam_hinge_shear_ui(&mut self, ui: &mut egui::Ui) {
@@ -16,16 +14,7 @@ impl App {
     pub(super) fn beam_inputs(&mut self, ui: &mut egui::Ui) {
         ui.label("各加力方向の直近の増分解析から確定stepを指定します。保有耐力比較・終局判定・余裕度には反映しません。");
         let model = &self.core.model;
-        let beams: Vec<_> = model
-            .elements
-            .iter()
-            .filter_map(|elem| {
-                let section = model.element_section(elem)?;
-                (matches!(section.shape, Some(SectionShape::RcBeamRect { .. }))
-                    && MemberKind::try_of_element(elem, model).ok()? == MemberKind::Girder)
-                    .then(|| (elem.id, format!("部材 {} · {}", elem.id.0, section.name)))
-            })
-            .collect();
+        let beams = self.rc_beam_hinge_targets();
         let Some(&(first, _)) = beams.first() else {
             ui.label("未算定：矩形RC大梁がありません");
             return;
@@ -88,20 +77,18 @@ impl App {
         let mut beam = original.clone();
         let axis_index = usize::from(axis == SeismicDir::Y);
         ui.push_id(id, |ui| {
+            let (q0, mut envelope) = original.common_input();
+            let mut q0_kn = q0.clone();
             edit_pair(
                 ui,
                 "全方向共通の単純支持 Q0（局所Qy、符号付き）[kN]",
-                &mut beam.q0_kn,
+                &mut q0_kn,
             );
             ui.checkbox(
-                &mut beam.envelope,
+                &mut envelope,
                 "選択長期組合せ・同じ実柱面間で内法全体の常時せん断が両端値の範囲内",
             );
-            if beam.q0_kn != original.q0_kn || beam.envelope != original.envelope {
-                for direction in beam.by_axis.iter_mut().flatten() {
-                    direction.confirmed = None;
-                }
-            }
+            beam.set_common_input(q0_kn, envelope);
             for (side, sign, label) in [
                 (0, PushoverSign::Positive, "正"),
                 (1, PushoverSign::Negative, "負"),
@@ -116,18 +103,18 @@ impl App {
                             return;
                         }
                     };
-                    let mut direction = beam.by_axis[axis_index][side].clone();
+                    let mut input = beam.direction(axis, sign).clone();
                     ui.horizontal_wrapped(|ui| {
                         ui.label(format!(
                             "run {} ・ 確定step",
                             run.wall_run.as_ref().unwrap().run_id
                         ));
                         ui.add(
-                            egui::DragValue::new(&mut direction.input.step)
+                            egui::DragValue::new(&mut input.step)
                                 .range(0..=run.steps.len().saturating_sub(1) as u32),
                         );
                     });
-                    let step = direction.input.step;
+                    let step = input.step;
                     if let Some(issue) = run.member_design_unavailable_at(step) {
                         ui.colored_label(
                             crate::theme::SECONDARY_AMBER,
@@ -165,36 +152,24 @@ impl App {
                             "実柱面の作用 Mz（i / j） {mi:.3} / {mj:.3} kN·m（参考）"
                         ));
                     }
-                    edit_direction(ui, &mut direction.input);
-                    if direction.input != original.by_axis[axis_index][side].input {
-                        direction.confirmed = None;
-                    }
-                    let candidate =
-                        evidence.and_then(|ev| ev.evaluate(model, &beam, &direction.input));
-                    if ui
+                    edit_direction(ui, &mut input);
+                    let candidate = evidence.and_then(|ev| ev.evaluate(model, &beam, &input));
+                    let confirm = ui
                         .add_enabled(candidate.is_ok(), egui::Button::new("この方向を確認"))
-                        .clicked()
-                    {
-                        direction.confirmed =
-                            candidate.as_ref().ok().map(|(_, digest)| digest.clone());
-                    }
-                    ui.label(match direction.checked(candidate) {
-                        Ok(result) => result_text(&result),
-                        Err(reason) => format!("未算定：{reason}"),
-                    });
-                    beam.by_axis[axis_index][side] = direction;
+                        .clicked();
+                    ui.label(
+                        match beam.apply_direction(axis, sign, input, candidate, confirm) {
+                            Ok(result) => result_text(&result),
+                            Err(reason) => format!("未算定：{reason}"),
+                        },
+                    );
                 });
             }
         });
         if beam != original {
-            self.core
-                .scoped
-                .results
-                .as_mut()
-                .unwrap()
-                .rc_beam_confirmations
-                .insert(id, beam);
-            self.core.scoped.staleness.unsaved_changes = true;
+            if let Err(reason) = self.save_rc_beam_confirmation(id, beam) {
+                ui.label(reason);
+            }
         }
     }
 }

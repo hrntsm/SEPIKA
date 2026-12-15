@@ -1,0 +1,94 @@
+use sepika_app::{
+    app::{
+        study::comparison::Comparison, App, PendingAnalysis, ResultInputKey, StaticCaseKey,
+        StaticTarget,
+    },
+    sample::portal_frame,
+};
+use sepika_core::ids::{ElemId, LoadCaseId, NodeId};
+use std::time::{Duration, Instant};
+
+fn frame() -> App {
+    let mut app = App::default();
+    let mut model = portal_frame();
+    model.panel_zone = sepika_core::model::PanelZoneMode::None;
+    assert!(app.load_model(model));
+    app.core.analysis_cfg.threads = 1;
+    app
+}
+
+fn reopen(app: &mut App) -> App {
+    let path = std::env::temp_dir().join(format!("{}.ovika", uuid::Uuid::new_v4()));
+    app.save_project_to(path.clone());
+    assert_eq!(app.core.scoped.last_error, None);
+    let mut restored = App::default();
+    restored.open_project_from(path.clone());
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(restored.core.scoped.last_error, None);
+    restored
+}
+
+fn wait(mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn analysis_design_and_saved_result_validity_use_only_the_public_api() {
+    let mut app = frame();
+    app.request_analysis(PendingAnalysis::StaticTarget(StaticTarget::Case(
+        LoadCaseId(0),
+    )));
+    assert_eq!(app.core.scoped.last_error, None);
+    assert!(app.core.scoped.job.is_some());
+    wait(|| app.poll_job());
+    app.require_selected_static_input().unwrap();
+    app.run_design_check();
+    let checks = &app.current_design_results().unwrap().member_checks;
+    assert!(!checks.is_empty());
+    let expected = bincode::serialize(checks).unwrap();
+    let mut restored = reopen(&mut app);
+    restored.require_selected_static_input().unwrap();
+    assert_eq!(
+        bincode::serialize(&restored.current_design_results().unwrap().member_checks).unwrap(),
+        expected
+    );
+    restored.core.model.materials[0].density *= 0.9;
+    assert!(restored.require_selected_static_input().is_err());
+    assert!(restored.current_design_results().is_none());
+}
+
+#[test]
+fn comparison_survives_reopening_and_a_new_run_invalidates_the_retained_delta() {
+    let mut app = frame();
+    let study = app.create_study("比較".into(), vec![ElemId(2)]).unwrap();
+    let proposal = app.create_comparison(study, "同一断面".into()).unwrap();
+    for index in [0, proposal] {
+        app.start_study_calculation(study, index).unwrap();
+        wait(|| app.poll_study_calculation());
+    }
+    let mut app = reopen(&mut app);
+    let mut comparison = Comparison::new(&app, study).unwrap();
+    comparison.select(
+        ResultInputKey::Static(StaticCaseKey::User(LoadCaseId(0))),
+        NodeId(3),
+        2,
+    );
+    {
+        let results = comparison.results(&app, true);
+        let result = &results[proposal];
+        assert!(result.compatible, "{:?}", result.failures);
+        assert_eq!(result.displacement_delta_mm, Some(0.0));
+        assert_eq!(result.fixed_delta, Some((0.0, false)));
+        assert!(!result.rows.is_empty());
+    }
+    app.start_study_calculation(study, proposal).unwrap();
+    wait(|| app.poll_study_calculation());
+    let results = comparison.results(&app, true);
+    assert!(!results[proposal].compatible);
+    assert_eq!(results[proposal].fixed_delta, None);
+    assert_eq!(results[proposal].displacement_delta_mm, None);
+}

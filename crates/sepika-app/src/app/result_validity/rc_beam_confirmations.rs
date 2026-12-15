@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct RcBeamConfirmation {
+pub struct RcBeamConfirmation {
     q0_kn: [String; 2],
     envelope: bool,
     by_axis: [[Direction; 2]; 2],
@@ -14,15 +14,14 @@ struct Direction {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-struct DirectionInput {
-    step: u32,
-    i_top: Option<bool>,
-    bounds_kn_m: [String; 2],
-    bars_and_anchorage: bool,
-    support_transfer: bool,
-    mechanism: bool,
-    reference: String,
+pub struct DirectionInput {
+    pub step: u32,
+    pub i_top: Option<bool>,
+    pub bounds_kn_m: [String; 2],
+    pub bars_and_anchorage: bool,
+    pub support_transfer: bool,
+    pub mechanism: bool,
+    pub reference: String,
 }
 
-#[cfg(any(feature = "gui", test))]
 mod check;

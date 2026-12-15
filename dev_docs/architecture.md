@@ -11,24 +11,57 @@ Layer 3: sepika-element（梁・板・仕口パネル要素）
 Layer 4: sepika-solver（各種解析）、sepika-io（結果 I/O）
 Layer 5: sepika-design-jp（日本仕様設計計算）
 Layer 6: sepika-job（解析前処理・解析条件・解析の純粋計算）
-Layer 7: sepika-app（GUI アプリケーション）
+Layer 7: sepika-app（アプリケーションと任意の GUI）
 ```
 
 ## UI と計算の分担
 
 | クレート | 担当する処理 |
 | --- | --- |
-| `sepika-app` | 画面入力、実行制御、保存結果と入力の照合、結果の採用・破棄、表示と出力 |
+| `sepika-app` | 解析の実行と確認待ち、保存結果と入力の照合、結果の採用・破棄、検討案の比較、保存と出力 |
+| `sepika-app` の `gui` 機能 | 入力、画面選択、描画、ダイアログ |
 | `sepika-job` | 解析条件の適用、波形の読取、準備計算の集計、解析対象の選別、求解と検定の組み立て |
-| `sepika-design-jp` | 床の支持条件と検定、層指標・主軸角、部材種別などの算定と判定 |
+| `sepika-design-jp` | 床の支持条件と検定、層指標・主軸角、部材種別、検定位置の判定 |
+| `sepika-solver` | 時刻歴と増分解析の部材応答、代表波形のピークと繰返し計数 |
+| `sepika-section` | 断面の降伏曲面と比較用の材端骨格曲線の算定 |
+| `sepika-core` | 入力モデルの材軸方向、間柱の下端、壁版の自重負担率の判定 |
+
+[アプリケーションの公開 API](../crates/sepika-app/src/app/mod.rs) は `gui` を有効にせずに利用できます。
+別のフロントエンドからは `App::request_analysis` で解析を要求し、未設定の割当領域がある場合は
+`resume_pending_analysis` または `cancel_pending_analysis` で応答します。
+`poll_job` で結果を受け取り、`run_design_check` で検定し、`current_design_results` で現入力との一致を確認します。
+画面のフォーカスで検定の応力源は変わりません。対象を変更するときは `select_displayed_result` を使います。
+
+[検討案の比較](../crates/sepika-app/src/app/study/comparison.rs)は `Comparison::new` で計算時の入力と結果を保持し、
+`results` で現在案との一致を再確認します。再編集や再計算があれば、保持した値を残して差の判定を止めます。
+[検定比の集計](../crates/sepika-app/src/app/check_ratio.rs)は未評価を含む場合も判明した不適合を残します。
+[RC 梁の段別付着照査の入力](../crates/sepika-design-jp/src/ultimate/beam_bond_input.rs)と
+[CMQ の部材応答](../crates/sepika-job/src/cmq.rs)は画面を介さず取得できます。
+
+[公開 API の結合テスト](../crates/sepika-app/tests/application.rs)は GUI の有無を切り替えて同じ手順で実行します。
+依存方向とテスト範囲は [ADR 0255](adr/0255-headless-application.md) を参照してください。
+
+```bash
+cargo test -p sepika-app --no-default-features --locked --test application
+cargo test -p sepika-app --features gui --locked --test application
+```
 
 荷重組合せを単体で実行するときは [CombinationJob](../crates/sepika-job/src/static_analysis.rs) が
 水平力を確認してからモデルを保持します。一括解析は同じ判定を用い、成功したケースと組合せ、
 除外・失敗した対象と理由を返します。アプリは荷重ケース番号と組合せ名を使って表示・保存する結果を更新します。
 同期実行とバックグラウンド実行は同じ計算入口を使います。
+[案ごとの自動生成荷重の比較](../crates/sepika-job/src/auto_loads.rs)は同じケース ID を照合し、手入力分を除外します。
 
 [部材検定](../crates/sepika-job/src/member_design.rs) では、アプリから選択中の保存応答と検定対象の断面力を受け取り、
-対応する長期応答を合成します。荷重状態や応答の不足による未検定の判定も計算側で行います。
+対応する長期応答を合成します。荷重状態の判定と、保存した鋼梁の応答の欠落・重複・不一致の確認も計算側で行います。
+画面と CSV は[検定位置の区分](../crates/sepika-design-jp/src/design_position.rs)に表示名を付けます。
+
+時刻歴の波形と層応答分布は、選択中の解析結果を直接参照します。
+[時刻歴の部材履歴](../crates/sepika-solver/src/dynamic/timehistory/member.rs)と増分解析は、
+[弦からの材端回転](../crates/sepika-solver/src/common/member_recording.rs)の算定を共有します。
+増分解析の[部材応答](../crates/sepika-solver/src/nonlinear/pushover/types.rs)では、曲げ軸と履歴の採用端を判定します。
+[断面の比較用曲線](../crates/sepika-section/src/mn_surface/comparison.rs)は同じ断面と強度から算定し、
+解析で使用した復元力特性の表示とは区別します。
 
 [保有水平耐力の評価](../crates/sepika-job/src/holding/mod.rs) では、アプリが方向・加力符号ごとの保存結果と
 現在の入力を照合し、Ds 判定用と Qu 比較用の評価点を渡します。計算側は[崩壊時の評価点と層範囲](../crates/sepika-job/src/holding/points.rs)
@@ -65,7 +98,7 @@ cargo run -p xtask -- check-deps
 | `sepika-io` | 結果 I/O |
 | `sepika-edit` | 編集トランザクション |
 | `sepika-job` | 解析前処理・解析条件・解析の純粋計算 |
-| `sepika-app` | GUI アプリケーション |
+| `sepika-app` | アプリケーションと任意の GUI |
 
 ## 関連情報
 

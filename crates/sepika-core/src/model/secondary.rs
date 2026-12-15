@@ -878,6 +878,18 @@ fn validate_anchor(
 }
 
 impl SecondaryMember {
+    /// 鉛直間柱の下端の添字（始端 0、終端 1）。端点未確定または傾斜している場合は None。
+    pub fn vertical_post_lower_end(&self, model: &Model) -> Option<usize> {
+        if self.kind != SecondaryMemberKind::Post {
+            return None;
+        }
+        let (a, b) = model.secondary_member_end_points(self)?;
+        if (a[0] - b[0]).hypot(a[1] - b[1]) > crate::geom::MEMBER_AXIS_TOL_MM {
+            return None;
+        }
+        Some(usize::from(a[2] > b[2]))
+    }
+
     /// 非負・有限で総和1、自由端への負担が0の端部負担率だけを返す。
     pub fn valid_gravity_end_shares(&self) -> Option<[f64; 2]> {
         let end_support = ends_end_support(&self.ends);

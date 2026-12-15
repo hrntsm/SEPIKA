@@ -9,7 +9,7 @@ pub(super) fn default_alpha() -> f64 {
 }
 
 impl App {
-    fn joint_ds_inputs(&self) -> Vec<usize> {
+    pub fn joint_ds_inputs(&self) -> Vec<usize> {
         let Some(results) = &self.core.scoped.results else {
             return Vec::new();
         };
@@ -33,7 +33,7 @@ impl App {
             .collect()
     }
 
-    fn joint_ds_rows(&self, input: &HoldingEvaluationInput) -> Result<Vec<String>, String> {
+    pub fn joint_ds_rows(&self, input: &HoldingEvaluationInput) -> Result<Vec<String>, String> {
         let model = holding_analysis_model(&self.core.model);
         let run = &input.run;
         let selected =
@@ -91,6 +91,25 @@ impl App {
             .collect()
     }
 
+    pub fn set_joint_ds_alpha(&mut self, index: usize, alpha: f64) -> Result<(), &'static str> {
+        if !alpha.is_finite() || alpha < RC_JOINT_MIN_ALPHA {
+            return Err("接合部の応力割増し係数を確認してください");
+        }
+        if !self.joint_ds_inputs().contains(&index) {
+            return Err("現在のDs判定用の評価点を指定してください");
+        }
+        let input = &mut self
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .holding_evaluations[index];
+        self.core.scoped.staleness.unsaved_changes |= input.rc_joint_alpha != alpha;
+        input.rc_joint_alpha = alpha;
+        Ok(())
+    }
+
     #[cfg(feature = "gui")]
     pub(crate) fn holding_rc_joint_ds_ui(&mut self, ui: &mut egui::Ui) {
         use sepika_core::section_shape::SectionShape;
@@ -112,14 +131,15 @@ impl App {
             }
             for i in indices {
                 ui.push_id(i, |ui| {
-                    let input = &mut self.core.scoped.results.as_mut().unwrap().holding_evaluations[i];
+                    let input = &self.core.scoped.results.as_ref().unwrap().holding_evaluations[i];
+                    let mut alpha = input.rc_joint_alpha;
                     ui.label(point_label(input));
                     let changed = ui.horizontal(|ui| {
                         ui.label("応力割増し係数 α");
-                        ui.add(egui::DragValue::new(&mut input.rc_joint_alpha)
+                        ui.add(egui::DragValue::new(&mut alpha)
                             .speed(0.01).range(RC_JOINT_MIN_ALPHA..=f64::MAX)).changed()
                     }).inner;
-                    self.core.scoped.staleness.unsaved_changes |= changed;
+                    if changed { if let Err(reason) = self.set_joint_ds_alpha(i, alpha) { ui.label(reason); } }
                     let input = &self.core.scoped.results.as_ref().unwrap().holding_evaluations[i];
                     match self.joint_ds_rows(input) {
                         Ok(lines) => for line in lines { ui.label(line); },

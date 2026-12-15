@@ -2,18 +2,146 @@
 
 use crate::AnalysisSettings;
 use sepika_core::ids::{ElemId, LoadCaseId, NodeId};
-use sepika_core::load_combo::DesignLoadState;
+use sepika_core::load_combo::{
+    case_design_state, combination_design_state, effective_combination_terms, DesignLoadState,
+};
 use sepika_core::model::Model;
 use sepika_design_jp::{LoadTerm, MemberDesignCheckReport};
 use sepika_element::frame::beam::MemberForces;
+use sepika_solver::statics::analysis::SeismicDir;
 use sepika_solver::statics::linear::StaticOnce;
 use std::collections::HashMap;
 
 /// 保存時の有効荷重項と、断面力の出所を確認できなかった鋼梁ごとの理由。
 pub type SavedSteelBeamInput = (Vec<(LoadCaseId, f64)>, HashMap<ElemId, &'static str>);
 
+/// 選択した荷重ケースまたは保存結果の組合せ名。組合せの添字は保存時と現在で異なり得る。
+#[derive(Clone, Copy)]
+pub enum DesignLoad<'a> {
+    Case(LoadCaseId),
+    Seismic(SeismicDir),
+    Combination(&'a str),
+}
+
+impl DesignLoad<'_> {
+    /// 現在の荷重条件で判定する。同名の組合せが複数ある場合は判定できない。
+    pub fn state(self, model: &Model) -> Result<DesignLoadState, String> {
+        let id = match self {
+            Self::Case(id) => id,
+            Self::Seismic(dir) => {
+                standard_cases(model, dir)
+                    .next()
+                    .ok_or("荷重ケースの検定用途が未判定です")?
+                    .id
+            }
+            Self::Combination(name) => {
+                let mut combos = model.combinations.iter().filter(|c| c.name == name);
+                let combo = combos.next().ok_or("保存組合せがありません")?;
+                if combos.next().is_some() {
+                    return Err("同名組合せが複数あり対象が未判定です".into());
+                }
+                return combination_design_state(combo, &model.load_cases);
+            }
+        };
+        let case = model
+            .load_cases
+            .iter()
+            .find(|c| c.id == id)
+            .ok_or("荷重ケースがありません")?;
+        case_design_state(case.kind)
+    }
+
+    fn terms(self, model: &Model) -> Option<Vec<(LoadCaseId, f64)>> {
+        match self {
+            Self::Case(id) => Some(vec![(id, 1.0)]),
+            Self::Seismic(dir) => standard_cases(model, dir)
+                .next()
+                .map(|case| vec![(case.id, 1.0)]),
+            Self::Combination(name) => {
+                let combo = model.combinations.iter().find(|c| c.name == name)?;
+                effective_combination_terms(combo, &model.load_cases).ok()
+            }
+        }
+    }
+
+    /// 保存応答の生成入力から荷重項を復元する。対応する地震ケースや組合せが一意でない場合はエラー。
+    pub fn saved_steel_beam_input(
+        self,
+        model: &Model,
+        recorded: &Model,
+        response: &StaticOnce,
+        member_forces: &[(ElemId, MemberForces)],
+    ) -> Result<SavedSteelBeamInput, String> {
+        let terms = match self {
+            Self::Case(id) => vec![(id, 1.0)],
+            Self::Seismic(dir) => {
+                let mut cases = standard_cases(recorded, dir);
+                let case = cases.next().ok_or("生成入力に地震荷重ケースがありません")?;
+                if cases.next().is_some() {
+                    return Err("生成入力の地震荷重ケースが重複しています".into());
+                }
+                vec![(case.id, 1.0)]
+            }
+            Self::Combination(name) => {
+                let mut combos = recorded.combinations.iter().filter(|c| c.name == name);
+                let combo = combos.next().ok_or("生成入力に荷重組合せがありません")?;
+                if combos.next().is_some() {
+                    return Err("生成入力の荷重組合せが重複しています".into());
+                }
+                effective_combination_terms(combo, &recorded.load_cases)?
+            }
+        };
+        let saved = index_member_rows(&response.member_forces);
+        let displayed = index_member_rows(member_forces);
+        let row_error = |id| match (saved.get(&id), displayed.get(&id)) {
+            (None, _) => Some("保存結果に鋼梁の解析断面力がありません"),
+            (_, None) => Some("表示側に鋼梁の解析断面力がありません"),
+            (Some(None), _) | (_, Some(None)) => {
+                Some("鋼梁の解析断面力が重複し、一意の解析応答を確認できません")
+            }
+            (Some(Some(saved)), Some(Some(displayed))) => (!same_saved_member_forces(
+                std::slice::from_ref(*saved),
+                std::slice::from_ref(*displayed),
+            ))
+            .then_some(
+                "表示断面力が選択した荷重状態の保存解析結果と一致しません。選び直してください",
+            ),
+        };
+        let errors = model
+            .elements
+            .iter()
+            .map(|elem| elem.id)
+            .filter(|&id| sepika_design_jp::steel::is_saved_steel_beam_target(model, id))
+            .filter_map(|id| row_error(id).map(|reason| (id, reason)))
+            .collect();
+        Ok((terms, errors))
+    }
+}
+
+fn standard_cases(
+    model: &Model,
+    dir: SeismicDir,
+) -> impl Iterator<Item = &sepika_core::model::LoadCase> {
+    model
+        .load_cases
+        .iter()
+        .filter(move |case| crate::static_analysis::standard_seismic_direction(case) == Some(dir))
+}
+
+fn index_member_rows(
+    forces: &[(ElemId, MemberForces)],
+) -> HashMap<ElemId, Option<&(ElemId, MemberForces)>> {
+    let mut rows = HashMap::with_capacity(forces.len());
+    for row in forces {
+        rows.entry(row.0)
+            .and_modify(|r| *r = None)
+            .or_insert(Some(row));
+    }
+    rows
+}
+
 // NaNを含む同じ保存応答のコピーは、PartialEqだけでは出所の一致を確認できない。
-pub fn same_saved_member_forces(
+fn same_saved_member_forces(
     expected: &[(ElemId, MemberForces)],
     observed: &[(ElemId, MemberForces)],
 ) -> bool {
@@ -33,12 +161,44 @@ pub fn same_saved_member_forces(
         )
 }
 
+/// 同じ検定対象から特定した荷重状態と有効荷重項。
+pub struct MemberDesignLoad<'a> {
+    state: Result<DesignLoadState, String>,
+    selected_combo_name: Option<&'a str>,
+    terms: Option<Vec<(LoadCaseId, f64)>>,
+    pub term: LoadTerm,
+}
+
+impl<'a> MemberDesignLoad<'a> {
+    /// 継続時間が未判定なら指定した期間を維持し、未判定理由を検定に引き継ぐ。
+    pub fn resolve(
+        model: &Model,
+        load: Result<DesignLoad<'a>, String>,
+        fallback: LoadTerm,
+    ) -> Self {
+        let selected_combo_name = match &load {
+            Ok(DesignLoad::Combination(name)) => Some(*name),
+            _ => None,
+        };
+        let terms = load.as_ref().ok().and_then(|l| l.terms(model));
+        let state = load.and_then(|l| l.state(model));
+        let term = match state.as_ref().map(|s| s.duration) {
+            Ok(sepika_core::load_combo::LoadDuration::Long) => LoadTerm::Long,
+            Ok(sepika_core::load_combo::LoadDuration::Short) => LoadTerm::Short,
+            Err(_) => fallback,
+        };
+        Self {
+            state,
+            selected_combo_name,
+            terms,
+            term,
+        }
+    }
+}
+
 /// 同じ荷重状態の保存応答と検定対象。保存応答と一致しない断面力に対応する検定は未検定とする。
 pub struct MemberDesignInput<'a> {
-    pub state: Result<DesignLoadState, String>,
-    pub term: LoadTerm,
-    pub selected_combo_name: Option<&'a str>,
-    pub load_terms: Option<&'a [(LoadCaseId, f64)]>,
+    pub load: MemberDesignLoad<'a>,
     pub wall_case: &'a str,
     pub selected_response: Option<&'a StaticOnce>,
     pub member_forces: &'a [(ElemId, MemberForces)],
@@ -54,16 +214,20 @@ pub fn check_members(
     mut solve_gravity: impl FnMut(&Model, LoadCaseId) -> Option<StaticOnce>,
 ) -> Result<MemberDesignCheckReport, String> {
     let MemberDesignInput {
-        state,
-        term,
-        selected_combo_name,
-        load_terms,
+        load,
         wall_case,
         selected_response,
         member_forces,
         panel_moments,
         steel_beam_input,
     } = input;
+    let MemberDesignLoad {
+        state,
+        term,
+        terms,
+        selected_combo_name,
+    } = load;
+    let load_terms = terms.as_deref();
     let mut load_error = state.as_ref().err().cloned();
     if state
         .as_ref()

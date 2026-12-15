@@ -17,23 +17,7 @@ pub(crate) fn rc_column_ductility_summary(advisory: &RcColumnDuctilityAdvisory) 
         NotApplicable => return "非対象（設計者の明示指定）。".into(),
         ExperimentalException => return "実験根拠による例外。個別上限と適否は別途確認。".into(),
     };
-    let observations = advisory
-        .positions
-        .iter()
-        .filter_map(|&(xi, result)| match result {
-            Compared {
-                compression_n_per_mm2,
-                standard_n_per_mm2,
-                exceeds_standard,
-            } => Some((
-                xi,
-                compression_n_per_mm2,
-                standard_n_per_mm2,
-                exceeds_standard,
-            )),
-            _ => None,
-        });
-    if let Some((xi, stress, limit, exceeds)) = observations.max_by(|a, b| a.1.total_cmp(&b.1)) {
+    if let Some((xi, stress, limit, exceeds)) = advisory.maximum_compression() {
         let comparison = if exceeds {
             "標準値超過"
         } else {
@@ -66,17 +50,7 @@ fn rc_column_ductility_section(ui: &mut egui::Ui, app: &mut App) {
     }
     let exceeds = advisories
         .iter()
-        .filter(|advisory| {
-            advisory.positions.iter().any(|(_, result)| {
-                matches!(
-                    result,
-                    RcColumnDuctilityComparison::Compared {
-                        exceeds_standard: true,
-                        ..
-                    }
-                )
-            })
-        })
+        .filter(|advisory| advisory.exceeds_standard())
         .count();
     let unavailable = advisories
         .iter()

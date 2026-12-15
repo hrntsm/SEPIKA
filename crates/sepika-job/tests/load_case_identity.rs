@@ -256,3 +256,65 @@ fn unique_nonconsecutive_numbers_preserve_static_and_initial_gravity_forces() {
     assert!((base_shear(&combined.member_forces[0].1.at[0].1) - 30_000.0).abs() < 1.0);
     assert!((base_shear(initial) - 30_000.0).abs() < 1.0, "{initial:?}");
 }
+
+#[test]
+fn design_distinguishes_current_conditions_from_ambiguous_recorded_loads() {
+    use sepika_design_jp::LoadTerm;
+    use sepika_job::member_design::{DesignLoad, MemberDesignLoad};
+    let mut model = loaded_column();
+    model.combinations = vec![LoadCombination {
+        name: "長期".into(),
+        terms: vec![(DEAD, 1.0), (LIVE, 1.0)],
+    }];
+    let response = compute_linear_static(model.clone(), DEAD).unwrap();
+    let load = DesignLoad::Combination("長期");
+    assert_eq!(
+        MemberDesignLoad::resolve(&model, Ok(load), LoadTerm::Short).term,
+        LoadTerm::Long
+    );
+    let mut recorded = model.clone();
+    recorded.combinations.push(recorded.combinations[0].clone());
+    assert!(load
+        .saved_steel_beam_input(&model, &recorded, &response, &response.member_forces)
+        .is_err_and(|e| e.contains("生成入力の荷重組合せが重複")));
+    assert!(load
+        .state(&recorded)
+        .is_err_and(|e| e.contains("同名組合せ")));
+    assert_eq!(
+        MemberDesignLoad::resolve(&recorded, Ok(load), LoadTerm::Short).term,
+        LoadTerm::Short
+    );
+}
+
+#[test]
+fn proposal_load_comparison_uses_case_id_and_excludes_manual_loads() {
+    use sepika_core::model::{MemberLoad, MemberLoadKind};
+    use sepika_job::auto_loads::compare_auto_loads;
+    let mut base = loaded_column();
+    let case = base.load_cases.iter_mut().find(|c| c.id == DEAD).unwrap();
+    case.nodal
+        .push(NodalLoad::auto(NodeId(1), [2.0, -1.0, 5.0, 0.0, 0.0, 0.0]));
+    let mut proposal = case.clone();
+    proposal.nodal[0].values[0] = 99.0;
+    proposal
+        .nodal
+        .push(NodalLoad::auto(NodeId(1), [3.0, 1.0, -2.0, 0.0, 0.0, 0.0]));
+    let result = compare_auto_loads(&proposal, &base);
+    assert_eq!(result.nodal_count, 2);
+    assert_eq!(result.nodal_force_n, [5.0, 0.0, 3.0]);
+    assert_eq!(result.nodal_difference_n, Some([3.0, 1.0, -2.0]));
+    assert_eq!(result.member_changed, Some(false));
+    proposal.member.push(MemberLoad::auto(
+        base.elements[0].id,
+        [0.0, 0.0, 1.0],
+        MemberLoadKind::Point { a: 0.0, p: 1.0 },
+    ));
+    assert_eq!(
+        compare_auto_loads(&proposal, &base).member_changed,
+        Some(true)
+    );
+    proposal.id = LoadCaseId(418);
+    let missing = compare_auto_loads(&proposal, &base);
+    assert_eq!(missing.member_changed, None);
+    assert_eq!(missing.nodal_difference_n, None);
+}

@@ -1,27 +1,4 @@
-//! 時刻歴応答の詳細記録（`sepika_solver::dynamic::timehistory::ThRecording`）から
-//! 層応答分布（層せん断力・層せん断力係数・階加速度・階速度・階変位）を
-//! 求める純粋関数群。GUI 非依存（`time_history_view`（グラフ描画、`gui` 機能）と
-//! `summary`（レポート CSV、機能フラグ非依存）の両方から使う。
-//!
-//! 単位はいずれもソルバ内部単位（N・mm・s・rad）を前提とし、表示単位
-//! （kN・gal・m/s）への換算関数をあわせて提供する。
-
-/// 層/階の時系列 `[frame][story]` から、各層(階)の絶対値最大値を層ごとに求める。
-/// `n_story` は結果ベクトルの長さ（`series` の要素数が 0 でもゼロ埋めで返す）。
-/// 各フレームの要素数が `n_story` と異なる場合は短い方までのみ集計する
-/// （層構成が解析中に変わることはないが、防御的に扱う）。
-pub fn story_absmax(series: &[Vec<f64>], n_story: usize) -> Vec<f64> {
-    let mut out = vec![0.0_f64; n_story];
-    for frame in series {
-        for (o, &v) in out.iter_mut().zip(frame.iter()) {
-            let a = v.abs();
-            if a > *o {
-                *o = a;
-            }
-        }
-    }
-    out
-}
+//! 記録済みの層応答分布の表示名・単位換算・プロット座標。
 
 /// 記録済みの階 ID 列（`ThRecording`/`StoryResponse::stories`）と現在の
 /// `model.stories` を `StoryId` で突き合わせ、階の表示名を求める（低）。
@@ -176,18 +153,6 @@ mod tests {
             story_display_names(&model_stories, &recorded),
             vec!["1F".to_string(), "(削除済み階)".to_string()]
         );
-    }
-
-    #[test]
-    fn test_story_absmax() {
-        let series = vec![
-            vec![1.0, -2.0, 0.5],
-            vec![-3.0, 1.0, -0.2],
-            vec![0.0, 0.0, 0.9],
-        ];
-        assert_eq!(story_absmax(&series, 3), vec![3.0, 2.0, 0.9]);
-        assert_eq!(story_absmax(&[], 2), vec![0.0, 0.0], "系列なしはゼロ埋め");
-        assert_eq!(story_absmax(&[vec![1.0]], 3), vec![1.0, 0.0, 0.0]);
     }
 
     #[test]

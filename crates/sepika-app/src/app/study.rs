@@ -1,5 +1,5 @@
 mod adoption;
-mod comparison;
+pub mod comparison;
 use super::*;
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -267,7 +267,6 @@ impl StudyRun {
 pub struct RunningStudy {
     study: usize,
     name: String,
-    #[cfg(feature = "gui")]
     input: std::sync::Arc<StudyInput>,
     worker: Box<App>,
     preparing: Option<std::sync::mpsc::Receiver<Result<StudyWorkerOutcome, String>>>,
@@ -384,16 +383,10 @@ fn prepare_study_worker(
                 .scoped
                 .recorded_diagnostics
                 .get_or_insert_with(Vec::new);
-            #[cfg(feature = "gui")]
             if resume {
                 worker.resume_pending_analysis();
             } else {
                 worker.request_analysis(PendingAnalysis::StaticAll);
-            }
-            #[cfg(not(feature = "gui"))]
-            {
-                let _ = resume;
-                worker.start_static_all_job();
             }
             if worker.core.scoped.pending_unset_analysis.is_some() {
                 return StudyWorkerOutcome::Confirmation(Box::new(worker.core));
@@ -937,7 +930,6 @@ impl App {
         self.studies.running = Some(RunningStudy {
             study: s,
             name,
-            #[cfg(feature = "gui")]
             input,
             worker: Box::default(),
             preparing,
@@ -945,7 +937,16 @@ impl App {
         self.mark_study_dirty();
         Ok(())
     }
-    #[cfg(feature = "gui")]
+    /// 未設定の割当領域を確認する必要がある検討のモデルを返す。
+    pub fn pending_study_confirmation(&self) -> Option<&sepika_core::model::Model> {
+        let running = self.studies.running.as_ref()?;
+        let core = &running.worker.core;
+        core.scoped
+            .pending_unset_analysis
+            .as_ref()
+            .map(|_| &core.model)
+    }
+
     pub fn resume_study_calculation(&mut self) {
         if let Some(running) = &mut self.studies.running {
             if running.preparing.is_none()
@@ -1213,11 +1214,11 @@ impl App {
                     else { Ok(()) };
                 if let Err(reason) = result { self.report_error(reason); }
                 let mut resume=false;
-                if let Some(running) = &mut self.studies.running {
+                if let Some(running) = &self.studies.running {
                     ui.separator();
                     ui.label(format!("{} を計算中です。別の計算は開始できません。", running.name));
-                    if running.worker.core.scoped.pending_unset_analysis.is_some() {
-                        let (floors, walls) = running.worker.core.model.unset_plate_assignment_regions();
+                    if let Some(model) = self.pending_study_confirmation() {
+                        let (floors, walls) = model.unset_plate_assignment_regions();
                         ui.colored_label(crate::theme::WARN_TEXT, "未設定の床板・壁版割当領域が残っています。未設定の領域は床荷重・躯体自重と壁の剛性が解析に入らず、応力・変形を過小評価し得ます。計算前に内容を確認してください。");
                         ui.label(format!("床板割当領域: {floors:?} / 壁版割当領域: {walls:?}"));
                         if ui.button("続行して計算").clicked() { resume=true; }
@@ -1292,7 +1293,6 @@ mod tests {
     pub(super) fn wait(app: &mut App) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while app.studies.running.is_some() {
-            #[cfg(feature = "gui")]
             assert!(app
                 .studies
                 .running
@@ -2115,7 +2115,6 @@ mod tests {
         assert!(restored.studies.items[s].runs.is_empty());
         wait(&mut app);
     }
-    #[cfg(feature = "gui")]
     #[test]
     fn unset_regions_require_confirmation_on_calculation_copy_and_save_prompt_survives_switch() {
         let mut app = app();
@@ -2137,7 +2136,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let worker = &app.studies.running.as_ref().unwrap().worker;
-        assert!(worker.core.scoped.pending_unset_analysis.is_some());
+        assert!(app.pending_study_confirmation().is_some());
         assert!(worker.core.scoped.job.is_none());
         assert!(!app.poll_study_calculation());
         app.switch_study(Location::Proposal(s, 0)).unwrap();

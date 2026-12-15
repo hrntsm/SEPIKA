@@ -318,8 +318,7 @@ impl App {
     }
 
     /// 保存サイズの確認待ちを解消する。`None` は保存せず取り消す。
-    #[cfg(feature = "gui")]
-    pub(crate) fn resolve_pending_save_recording(&mut self, include: Option<bool>) {
+    pub fn resolve_pending_save_recording(&mut self, include: Option<bool>) {
         if let Some((path, _)) = self.core.scoped.pending_save_recording.take() {
             if let Some(include) = include {
                 self.save_project_to_opts(path, Some(include));

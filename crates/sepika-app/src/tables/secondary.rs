@@ -630,9 +630,9 @@ pub(crate) fn secondary_member_list(app: &mut App, ui: &mut egui::Ui, kind: Seco
                         let SupportMemberId::Primary(target) = anchor.support else {
                             continue;
                         };
-                        let is_steel_girder = model
-                            .element(target)
-                            .is_some_and(|elem| super::steel_attrs::is_steel_girder(model, elem));
+                        let is_steel_girder = model.element(target).is_some_and(|elem| {
+                            sepika_design_jp::steel::is_steel_girder(model, elem)
+                        });
                         if !is_steel_girder {
                             continue;
                         }

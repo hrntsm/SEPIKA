@@ -3154,16 +3154,7 @@ mod tests {
                     .clone();
                 app.set_lumped_mass_view(Some(LumpedVibrationCaseId(0)), &result);
             } else {
-                let result = app
-                    .core
-                    .scoped
-                    .results
-                    .as_ref()
-                    .unwrap()
-                    .time_history_for(VibrationCaseId(0))
-                    .unwrap()
-                    .clone();
-                app.set_spatial_time_history_view(VibrationCaseId(0), &result);
+                assert!(app.set_spatial_time_history_view(VibrationCaseId(0)));
             }
             let before = app.input_reference();
             let results_before = rmp_serde::to_vec_named(&app.core.scoped.results).unwrap();
