@@ -60,9 +60,7 @@ impl App {
         sign: PushoverSign,
         input: ElasticInput,
     ) -> Result<ElasticRecord, String> {
-        use sepika_core::model::LoadCombination;
-        use sepika_design_jp::ultimate::{check_rc_beam_bond_groups, RcBeamBondConditions};
-        use sepika_solver::statics::analysis::Analysis;
+        use sepika_design_jp::ultimate::RcBeamBondConditions;
 
         if !input.nonyielding {
             return Err("この加力方向で曲げ非降伏であることを確認してください".into());
@@ -83,34 +81,11 @@ impl App {
             .seismic_case_id(dir)
             .ok_or("選択軸の地震荷重ケースがありません")?;
         self.check_seismic_period_for_synced_case(case)?;
-        let model = &self.core.model;
-        let gravity = model
-            .ultimate_gravity_combination
-            .and_then(|i| model.combinations.get(i))
-            .ok_or("長期架構用組合せを指定してください")?;
-        let seismic = model.load_case(case).ok_or("地震荷重を確認できません")?;
-        if seismic.nodal.is_empty() && seismic.member.is_empty() {
-            return Err("地震荷重ケースに荷重がありません".into());
-        }
-        let direction = match sign {
-            PushoverSign::Positive => 1.,
-            PushoverSign::Negative => -1.,
-        };
-        let horizontal = LoadCombination {
-            name: format!("{} {}", seismic.name, sign.label()),
-            terms: vec![(case, direction)],
-        };
-        let analysis = Analysis::prepare(model).map_err(|e| e.to_string())?;
-        let long = analysis
-            .confirmed_linear_combination(gravity)
-            .map_err(|e| e.to_string())?;
-        let lateral = analysis
-            .confirmed_linear_combination(&horizontal)
-            .map_err(|e| e.to_string())?;
-        let report = check_rc_beam_bond_groups(
-            &long,
-            &lateral,
+        let (report, gravity, horizontal) = sepika_job::ultimate_demand::elastic_beam_bond(
+            &self.core.model,
             id,
+            case,
+            sign,
             &RcBeamBondConditions {
                 yield_mpa: input.yield_mpa,
                 lateral_factor: input.factor,
@@ -125,8 +100,8 @@ impl App {
             0,
             format!(
                 "長期 {}、水平 {}、n={}、設計用降伏応力度 {} N/mm²、{}、梁本体の軸力と強軸曲げ",
-                gravity.name,
-                horizontal.name,
+                gravity,
+                horizontal,
                 input.factor,
                 input.yield_mpa,
                 match distribution {

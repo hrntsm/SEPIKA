@@ -21,7 +21,7 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_solver::nonlinear::pushover::story_response`（`crates/sepika-solver/src/nonlinear/pushover/story_response.rs`）と `sepika_app::app::App::compute_holding_capacity`（`crates/sepika-app/src/app/actions/design/holding.rs`）。
+**実装参照**：`sepika_solver::nonlinear::pushover::story_response`（`crates/sepika-solver/src/nonlinear/pushover/story_response.rs`）と `validate_story_records`（`crates/sepika-job/src/holding/points.rs`）。
 
 </div>
 

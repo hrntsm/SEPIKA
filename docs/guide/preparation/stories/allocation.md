@@ -44,6 +44,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_core::model::Model::story_spans`（`crates/sepika-core/src/model/story.rs`）、`sepika_app::app::App::build_prep_stories`（`crates/sepika-app/src/app/preparation.rs`）。
+**実装参照**：`sepika_core::model::Model::story_spans`（`crates/sepika-core/src/model/story.rs`）、`sepika_job::preparation_result::build_prep_stories`（`crates/sepika-job/src/preparation_result.rs`）。
 
 </div>

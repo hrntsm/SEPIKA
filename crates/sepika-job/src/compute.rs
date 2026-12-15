@@ -10,7 +10,6 @@ use crate::error::{JobError, JobResult};
 use crate::settings::{AnalysisSettings, ThDampingModel};
 use sepika_core::ids::LoadCaseId;
 use sepika_core::model::{standard_seismic_case_axis, LoadCase, LoadCaseKind};
-use sepika_design_jp::secondary::story_rigidity::evaluate_story_rigidities;
 use sepika_solver::statics::analysis::Analysis;
 
 /// 壁展開前に壁の主材料・壁属性・ダンパー特性の参照を検査する。
@@ -95,9 +94,9 @@ pub fn compute_linear_static(
                 .iter()
                 .find(|case| case.id == lc && case.kind == LoadCaseKind::Seismic)
             {
-                result.story_rigidity = evaluate_story_rigidities(&model, &analysis);
-                crate::parallel_seismic::add_parallel_seismic_responses(
+                crate::parallel_seismic::add_seismic_responses(
                     &model,
+                    &analysis,
                     std::iter::once((case, &mut result)),
                 );
             }
@@ -147,9 +146,9 @@ pub fn compute_seismic(
             let (mut result, case) = analysis
                 .seismic_static_with_period_and_case(cfg, t)
                 .map_err(|e| JobError::Solve(format!("{e:?}")))?;
-            result.story_rigidity = evaluate_story_rigidities(&model, &analysis);
-            crate::parallel_seismic::add_parallel_seismic_responses(
+            crate::parallel_seismic::add_seismic_responses(
                 &model,
+                &analysis,
                 std::iter::once((&case, &mut result)),
             );
             Ok(result)

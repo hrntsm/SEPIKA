@@ -10,6 +10,49 @@ use sepika_design_jp::ultimate::{MemberDemand, StaticBeamBending};
 use sepika_element::frame::beam::MemberForces;
 use sepika_solver::nonlinear::pushover::PushoverMemberResponse;
 
+/// 長期架構用組合せと指定符号の地震荷重を独立に解き、非降伏梁の付着を照査する。
+/// 前処理済みモデルを渡す。照査結果と長期・水平の組合せ名を返す。
+pub fn elastic_beam_bond(
+    model: &Model,
+    id: ElemId,
+    case: LoadCaseId,
+    sign: sepika_solver::nonlinear::pushover::PushoverSign,
+    conditions: &sepika_design_jp::ultimate::RcBeamBondConditions,
+) -> Result<(sepika_design_jp::ultimate::RcBeamBondReport, String, String), String> {
+    use sepika_core::model::LoadCombination;
+    use sepika_design_jp::ultimate::check_rc_beam_bond_groups;
+    use sepika_solver::nonlinear::pushover::PushoverSign;
+    use sepika_solver::statics::analysis::Analysis;
+    let gravity = model
+        .ultimate_gravity_combination
+        .and_then(|i| model.combinations.get(i))
+        .ok_or("長期架構用組合せを指定してください")?;
+    let seismic = model.load_case(case).ok_or("地震荷重を確認できません")?;
+    if crate::static_analysis::standard_seismic_direction(seismic).is_none() {
+        return Err("選択軸の地震荷重ケースがありません".into());
+    }
+    if seismic.nodal.is_empty() && seismic.member.is_empty() {
+        return Err("地震荷重ケースに荷重がありません".into());
+    }
+    let direction = match sign {
+        PushoverSign::Positive => 1.,
+        PushoverSign::Negative => -1.,
+    };
+    let horizontal = LoadCombination {
+        name: format!("{} {}", seismic.name, sign.label()),
+        terms: vec![(case, direction)],
+    };
+    let analysis = Analysis::prepare(model).map_err(|e| e.to_string())?;
+    let long = analysis
+        .confirmed_linear_combination(gravity)
+        .map_err(|e| e.to_string())?;
+    let lateral = analysis
+        .confirmed_linear_combination(&horizontal)
+        .map_err(|e| e.to_string())?;
+    let report = check_rc_beam_bond_groups(&long, &lateral, id, conditions)?;
+    Ok((report, gravity.name.clone(), horizontal.name))
+}
+
 /// 静的内力の各部材について、せん断力 `|Q|` の最大値を QL マップにする。
 pub fn q_long_map_from_member_forces(
     member_forces: &[(ElemId, MemberForces)],

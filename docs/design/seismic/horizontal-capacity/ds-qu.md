@@ -92,6 +92,6 @@ RC梁・柱のせん断破壊を伴う部分・局部崩壊を別途確認した
 
 <div class="impl-ref">
 
-**実装参照**：指定部材は `brittle_qu`（`crates/sepika-job/src/brittle.rs`）、`PushoverResult::brittle_qu`（`crates/sepika-solver/src/nonlinear/pushover/rc_wall_shear.rs`）。`App::compute_holding_capacity`、`App::noncollapsed_story_design_ds`（`crates/sepika-app/src/app/actions/design/holding.rs`）と `App::holding_adoption_unavailable_reasons`（`crates/sepika-app/src/app/actions/design/holding_adoption.rs`）。
+**実装参照**：指定部材は `brittle_qu`（`crates/sepika-job/src/brittle.rs`）、`PushoverResult::brittle_qu`（`crates/sepika-solver/src/nonlinear/pushover/rc_wall_shear.rs`）。評価点の照合は `crates/sepika-job/src/holding/points.rs`、層別の比較は `HoldingDemand::evaluate`（`crates/sepika-job/src/holding/mod.rs`）。結果の採用は `App::compute_holding_capacity`、`App::noncollapsed_story_design_ds`（`crates/sepika-app/src/app/actions/design/holding.rs`）、採用保留の判定は `HoldingModel::adoption_reasons`（`crates/sepika-job/src/holding/conditions.rs`）。
 
 </div>

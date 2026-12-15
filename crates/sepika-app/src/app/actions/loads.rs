@@ -328,26 +328,6 @@ impl App {
             })
             .collect()
     }
-
-    /// 組合せが参照する水平力欠損ケースの名前を返す。
-    /// 空の地震・風ケースを含む組合せをそのまま解くと水平力の項が黙って 0 になり、
-    /// 長期と同じ結果を短期の検定に用いてしまうため、実行前のガードに使う
-    /// （`run_combination`/`run_static_all`）。いずれも準備計算が
-    /// EX/EY・WX/WY へ内容を生成するため、空のまま残っていることが異常の合図になる。
-    pub(crate) fn empty_lateral_case_in_combo(
-        &self,
-        combo: &sepika_core::model::LoadCombination,
-    ) -> Option<String> {
-        combo.terms.iter().find_map(|(id, _)| {
-            self.core
-                .model
-                .load_cases
-                .iter()
-                .find(|lc| lc.id == *id)
-                .filter(|lc| is_empty_lateral_case(lc))
-                .map(|lc| lc.name.clone())
-        })
-    }
 }
 
 #[cfg(test)]

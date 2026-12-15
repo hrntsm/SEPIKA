@@ -625,7 +625,7 @@ fn 二次小梁の表示偏心を変えても嵩上げを含む直接設計は�
     let design = |model: Model| {
         let mut app = App::default();
         app.core.model = model;
-        let (checks, _, _) = app.floor_design_checks().unwrap();
+        let (checks, _, _) = sepika_design_jp::floor::floor_design_checks(&app.core.model).unwrap();
         checks
             .into_iter()
             .find(|(_, target, _)| {

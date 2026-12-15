@@ -1,19 +1,96 @@
-use super::super::*;
+//! 保有水平耐力と設計用 Ds の採用に必要な確認事項。
+
+use super::HoldingModel;
 use sepika_core::model::ElementKind;
 use sepika_core::structure_kind::{member_structure_kind, StructureKind};
 use sepika_design_jp::MemberKind;
+use sepika_solver::nonlinear::pushover::PushoverResult;
+use sepika_solver::statics::analysis::SeismicDir;
 
-impl App {
-    pub(crate) fn holding_ds_conditions_unavailable_reason(&self) -> Option<String> {
-        let model = &self.core.model;
-        let analysis_model = crate::app::result_validity::holding_analysis_model(model);
+impl HoldingModel<'_> {
+    /// 解析入力を照合した壁せん断破壊時の run と、初回崩壊時の Ds 採用状況に対応する保留理由。
+    pub fn adoption_reasons(
+        &self,
+        direction: SeismicDir,
+        wall_failure_run: Option<&PushoverResult>,
+        first_collapse_ds: bool,
+    ) -> Vec<String> {
+        let wall_failure_run = wall_failure_run.filter(|run| run.rc_wall_shear_break().is_some());
+        let mut reasons = Vec::new();
+        let mut hold = |condition: &str, evidence: &str| {
+            reasons.push(format!("{condition}は採用保留。{evidence}"))
+        };
+        hold(
+            "Ai/Qun外力分布",
+            "保存加力条件と層外力は照合できますが、Qun分布への変更に必要な全体崩壊形・非崩壊部分の成立証拠はありません",
+        );
+        hold(
+            "全体・部分・局部崩壊形",
+            "先行する抵抗喪失の有無を評価点や選定理由だけでは確認できません。未崩壊時は確認済耐力の採用条件を別途確認してください",
+        );
+        if !first_collapse_ds {
+            hold(
+                "非崩壊階の別途Ds応力",
+                "非崩壊階の識別と別途評価応力の証拠がありません。目的ごとの単一run/stepでは階別の別途評価を保持できません",
+            );
+        }
+        if wall_failure_run.is_none() {
+            hold(
+                "壁せん断破壊時のβu",
+                "対象壁と破壊状態の対応が未確認です。確定点の負担力・βuやせん断降伏履歴だけでは、必要な壁破壊時の応力状態を証明できません",
+            );
+        }
+        hold(
+            "Ds/Quの脆性部材除外整合",
+            "除外対象・除外後のDs/Qu双方の応力と成立条件を対応付ける証拠がありません。部材群耐力入力は除外の証拠ではありません",
+        );
+        hold(
+            "局部崩壊時の鉛直支持",
+            "局部崩壊の対象と崩壊後の鉛直荷重支持力の確認がありません。水平切断面の釣合いでは代替できません",
+        );
+        hold(
+            "未崩壊の確認済耐力Qu",
+            "未崩壊の確認済耐力として利用する適用条件と全層の成立証拠がありません。Qu≥Qunだけでは採用できません",
+        );
+        hold(
+            "連層壁脚拘束のDs/Qu対応",
+            "回転系破壊の連層壁への該当性と、Ds時の浮上り・沈み込み拘束及びQu時の拘束状態との対応が未確認です",
+        );
+        hold(
+            "直交梁押さえ効果",
+            "対象への該当性と作用軸力・負担せん断力・部材種別及びDs採用条件の証拠がありません。立体モデルであることだけでは効果の有無・適切性を確認できません",
+        );
+        hold(
+            "ピロティ設計方針・単独柱変動軸力",
+            "形式への該当性、層崩壊回避又は許容の設計方針、単独柱の変動軸力・外力分布・変形集中等の必要な検討が未確認です",
+        );
+        hold(
+            "ピロティの性能確認",
+            "対象への該当性と設計方針に対応する性能確認の証拠がありません。単独柱未崩壊の機構やDsの割増しでも性能確認を省略できません",
+        );
+        if let Some(reason) = self.ds_conditions(direction, wall_failure_run, first_collapse_ds) {
+            reasons.push(reason);
+        }
+        reasons
+    }
+
+    fn ds_conditions(
+        &self,
+        direction: SeismicDir,
+        wall_failure_run: Option<&PushoverResult>,
+        first_collapse_ds: bool,
+    ) -> Option<String> {
+        let model = self.original;
         let members: Vec<_> = model
             .elements
             .iter()
             .filter(|e| {
                 matches!(e.kind, ElementKind::Beam)
                     && e.nodes.len() == 2
-                    && !super::holding::is_rc_wall_girder(&analysis_model, e)
+                    && !sepika_design_jp::secondary::holding_members::is_rc_wall_girder(
+                        self.expanded(),
+                        e,
+                    )
                     && matches!(
                         MemberKind::try_of_element(e, model),
                         Ok(MemberKind::Column | MemberKind::Girder)
@@ -27,7 +104,6 @@ impl App {
             }
         }
         let mut reasons = Vec::new();
-        let wall_failure_run = self.current_rc_wall_failure_run();
         let wall_failure = wall_failure_run.and_then(|run| run.rc_wall_shear_break());
         for wall in model
             .elements
@@ -71,7 +147,7 @@ impl App {
                 ));
             }
         }
-        let axis = match self.core.scoped.pushover_view_dir {
+        let axis = match direction {
             SeismicDir::X => 0,
             SeismicDir::Y => 1,
         };
@@ -117,7 +193,7 @@ impl App {
                     })
                     .map(|e| e.id.0.to_string())
                     .collect();
-                reasons.push(format!("{}非ヒンジ柱種別: 柱 ID {}、計算方向 {:?} の接続梁 ID [{}]（直交梁を除く）。非ヒンジ柱に該当するか、該当時の接続梁・接合部材の採用種別が未確認です。", if concrete { "RC" } else { "S" }, member.id.0, self.core.scoped.pushover_view_dir, beams.into_iter().collect::<Vec<_>>().join("、")));
+                reasons.push(format!("{}非ヒンジ柱種別: 柱 ID {}、計算方向 {:?} の接続梁 ID [{}]（直交梁を除く）。非ヒンジ柱に該当するか、該当時の接続梁・接合部材の採用種別が未確認です。", if concrete { "RC" } else { "S" }, member.id.0, direction, beams.into_iter().collect::<Vec<_>>().join("、")));
             }
             if concrete && kind == MemberKind::Girder && !steel_columns.is_empty() {
                 reasons.push(format!("S柱を含む架構のRC基礎梁候補: RC梁 ID {}（層外を含む）。基礎梁用途・塑性ヒンジ・限定換算の適用条件・RCのFD回避が未確認です。地域限定のRC→S種別換算を一般適用しません。", member.id.0));
@@ -142,7 +218,7 @@ impl App {
             }
         }
         (!reasons.is_empty()).then(|| {
-            let status = if self.uses_first_collapse_ds() {
+            let status = if first_collapse_ds {
                 "建物全体の合否は判定保留"
             } else {
                 "Ds判定保留（必要保有水平耐力・合否は算定不能）"

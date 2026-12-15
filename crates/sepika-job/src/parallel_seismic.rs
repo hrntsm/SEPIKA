@@ -7,14 +7,21 @@ use sepika_solver::statics::analysis::Analysis;
 use sepika_solver::statics::linear::{ParallelSeismicResponse, StaticOnce};
 use std::collections::HashSet;
 
-/// 壁展開済みモデルの標準 EX/EY と通常ケース結果に、剛床回転拘束時の層応答を付加する。
-/// 複数の標準ケースを渡すと同じ剛性分解を共用する。
-pub fn add_parallel_seismic_responses<'a>(
+pub(crate) fn add_seismic_responses<'a>(
     model: &Model,
+    analysis: &Analysis<'_>,
     results: impl Iterator<Item = (&'a LoadCase, &'a mut StaticOnce)>,
 ) {
+    let mut rigidity = None;
     let mut cases = results
         .filter_map(|(case, result)| {
+            result.story_rigidity = rigidity
+                .get_or_insert_with(|| {
+                    sepika_design_jp::secondary::story_rigidity::evaluate_story_rigidities(
+                        model, analysis,
+                    )
+                })
+                .clone();
             standard_seismic_case_axis(&case.name).map(|axis| (case, result, axis))
         })
         .peekable();

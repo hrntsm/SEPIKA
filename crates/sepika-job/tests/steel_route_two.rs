@@ -167,6 +167,19 @@ fn applies_story_and_boundary_factors_then_transfers_the_upper_column_demand() {
 }
 
 #[test]
+fn single_and_batch_route_two_keep_the_unamplified_negative_brace_response() {
+    use sepika_job::static_analysis::{compute_static_all, CombinationJob};
+    let mut model = braced_upper_story(true);
+    model.combinations = vec![combination(&model, -1.0)];
+    let single = CombinationJob::new(&model, 0, true).unwrap().run().unwrap();
+    let batch = compute_static_all(model, true).unwrap();
+    assert_eq!(batch.combos.len(), 1);
+    assert_eq!(batch.combos[0].1.member_forces, single.member_forces);
+    assert_eq!(axial(&single.member_forces, 6), 0.0);
+    assert!((axial(&single.member_forces, 7) - 1250.0).abs() < 1e-5);
+}
+
+#[test]
 fn opposite_seismic_direction_uses_its_own_brace_state_and_rejects_new_compression() {
     let mut model = braced_upper_story(true);
     let plus = steel_route_two_demand(&model, &combination(&model, 1.0)).unwrap();

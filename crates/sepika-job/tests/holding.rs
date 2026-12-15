@@ -1,0 +1,121 @@
+#[path = "fixtures/steel_panel_model.rs"]
+mod fixture;
+use sepika_core::dof::Dof6Mask;
+use sepika_core::ids::{NodeId, StoryId};
+use sepika_core::model::{default_load_cases, PanelZoneMode};
+use sepika_design_jp::secondary::holding_capacity::{FrameType, MemberRank};
+use sepika_design_jp::secondary::story_metrics::StoryMetricsCtx;
+use sepika_job::compute::{compute_pushover, compute_seismic};
+use sepika_job::holding::{HoldingInput, HoldingModel, HoldingRun};
+use sepika_job::AnalysisSettings;
+use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+use sepika_solver::statics::analysis::{approximate_period_s, SeismicDir};
+
+#[test]
+fn holding_uses_selected_steps_and_rejects_a_different_generation() {
+    let mut model = fixture::steel_panel_model();
+    model.panel_zone = PanelZoneMode::None;
+    model.load_cases = default_load_cases();
+    model.stories.truncate(2);
+    model.nodes[2].coord = [6000.0, 0.0, 0.0];
+    model.elements[1].nodes = [NodeId(2), NodeId(3)].into_iter().collect();
+    for i in [1, 2] {
+        model.nodes[i].restraint = Dof6Mask::FIXED;
+    }
+    for (story, ids) in [[1, 2], [0, 3]].into_iter().enumerate() {
+        for id in ids {
+            model.nodes[id].story = Some(StoryId(story as u32));
+            model.stories[story].node_ids.push(NodeId(id as u32));
+        }
+    }
+    model.stories[1].seismic_weight = Some(20_000.0);
+    let dir = SeismicDir::X;
+    let cfg = AnalysisSettings {
+        push_steps: 3,
+        push_apply_long_term: false,
+        push_use_drift_angle: false,
+        push_dir: dir,
+        c0: 0.2,
+        z: 1.0,
+        ..Default::default()
+    };
+    model
+        .constraints
+        .push(sepika_core::model::Constraint::rigid_diaphragm(
+            StoryId(1),
+            NodeId(0),
+            vec![NodeId(3)],
+        ));
+    let loads = sepika_job::compute_seismic_auto_load_cases(&model, &cfg, None);
+    sepika_job::apply_auto_load_cases(&mut model, &loads.cases);
+    let seismic = |d| {
+        compute_seismic(
+            model.clone(),
+            cfg.seismic_cfg(d),
+            approximate_period_s(&model),
+        )
+        .unwrap()
+    };
+    let x = seismic(dir);
+    let y = seismic(SeismicDir::Y);
+    let mut run = compute_pushover(model.clone(), cfg).unwrap();
+    run.identify_wall_input(vec![42]);
+    let ds = run
+        .evaluation_point(
+            EvaluationPurpose::Ds,
+            dir,
+            run.capacity_curve[0].step,
+            "初回".into(),
+        )
+        .unwrap();
+    let qu = run
+        .evaluation_point(
+            EvaluationPurpose::HoldingCapacity,
+            dir,
+            run.capacity_curve[2].step,
+            "最終".into(),
+        )
+        .unwrap();
+    let evaluate = |generation: &[u8]| {
+        let source = HoldingRun {
+            run: &run,
+            point: Some(&ds),
+            conditions: cfg,
+            expected_generation: &[42],
+        };
+        HoldingModel::new(&model)
+            .demand(&cfg, dir)
+            .unwrap()
+            .evaluate(HoldingInput {
+                ds: source,
+                capacity: Some(HoldingRun {
+                    point: Some(&qu),
+                    expected_generation: generation,
+                    ..source
+                }),
+                other_collapse: None,
+                seismic: StoryMetricsCtx {
+                    seismic_x: Some(&x),
+                    seismic_y: Some(&y),
+                    ..Default::default()
+                },
+                frame: FrameType::SteelFrame,
+                manual_rank: Some(MemberRank::FA),
+                wall_structure: false,
+                column_ranks: &Default::default(),
+                column_unavailable: &[],
+                bond_for: &|_| panic!("鋼部材のみ"),
+            })
+    };
+    let (result, output) = evaluate(&[42]);
+    let (result, ranks) = result.unwrap();
+    assert_eq!(ranks, [MemberRank::FA]);
+    assert!((result.stories[0].qud - 20_000.0).abs() < 1e-6);
+    assert!((result.stories[0].qu - 4000.0).abs() < 1e-5);
+    let source = output.source.unwrap();
+    assert_eq!(source.ds_point.step, ds.step);
+    assert_eq!(source.capacity_point.step, qu.step);
+    let (invalid, output) = evaluate(&[43]);
+    assert!(invalid.is_err_and(|e| e.contains("生成入力")));
+    assert!(output.source.is_none());
+}

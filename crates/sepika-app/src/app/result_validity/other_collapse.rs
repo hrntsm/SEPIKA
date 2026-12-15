@@ -1,158 +1,22 @@
-use sepika_core::{ids::ElemId, model::Model};
-use sepika_solver::nonlinear::pushover::{
-    story_response::{EvaluationPoint, EvaluationPurpose},
-    PushoverSign,
-};
+#[cfg(feature = "gui")]
+use sepika_core::ids::ElemId;
+use sepika_core::model::Model;
+#[cfg(feature = "gui")]
+use sepika_job::holding::points::has_horizontal_load;
+pub(crate) use sepika_job::holding::points::OtherCollapseConfirmation;
+#[cfg(any(feature = "gui", test))]
+pub(in crate::app) use sepika_job::holding::points::OtherCollapseScope;
+#[cfg(any(feature = "gui", test))]
+use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
 
 #[cfg(any(feature = "gui", test))]
 use super::holding_analysis_model;
-use super::{holding_run_sign, HoldingEvaluationInput};
+use super::HoldingEvaluationInput;
 #[cfg(any(feature = "gui", test))]
 use crate::app::App;
 
 #[cfg(feature = "gui")]
 mod gui;
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub(in crate::app) enum OtherCollapseScope {
-    Whole,
-    Stories(Vec<usize>),
-    Local { layer: usize, member: ElemId },
-}
-
-impl OtherCollapseScope {
-    pub(in crate::app) fn includes_layer(&self, layer: usize) -> bool {
-        match self {
-            Self::Whole => true,
-            Self::Stories(indices) => indices.contains(&layer),
-            Self::Local { layer: i, .. } => *i == layer,
-        }
-    }
-
-    fn label(&self) -> String {
-        match self {
-            Self::Whole => "全体崩壊".into(),
-            Self::Stories(indices) => {
-                let numbers: Vec<_> = indices
-                    .iter()
-                    .map(|index| (index + 1).to_string())
-                    .collect();
-                format!("層{}の部分崩壊", numbers.join("・"))
-            }
-            Self::Local { layer, member } => {
-                format!("層{}の局部崩壊（部材ID {}）", layer + 1, member.0)
-            }
-        }
-    }
-
-    fn validate_layers(&self, layers: &[sepika_core::model::Layer]) -> Result<(), String> {
-        let above_ground = |index: usize| {
-            layers
-                .get(index)
-                .is_some_and(crate::summary::is_above_ground)
-        };
-        let valid = match self {
-            Self::Whole => layers.iter().any(crate::summary::is_above_ground),
-            Self::Stories(indices) => {
-                let mut unique = std::collections::BTreeSet::new();
-                !indices.is_empty()
-                    && indices
-                        .iter()
-                        .all(|&index| above_ground(index) && unique.insert(index))
-            }
-            Self::Local { layer, .. } => above_ground(*layer),
-        };
-        if !valid {
-            return Err(
-                "別途確認した崩壊の対象に地上階を指定してください。層の重複は認められません".into(),
-            );
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub(crate) struct OtherCollapseConfirmation {
-    pub(crate) point: EvaluationPoint,
-    sign: PushoverSign,
-    pub(in crate::app) scope: OtherCollapseScope,
-    reference: String,
-}
-
-impl OtherCollapseConfirmation {
-    pub(crate) fn includes_layer(&self, layer: usize) -> bool {
-        self.scope.includes_layer(layer)
-    }
-
-    pub(crate) fn describe(&self) -> String {
-        format!(
-            "別途照査で設計者確認した{}、run={}、方向={:?}、加力={:?}、step={}、根拠資料={}",
-            self.scope.label(),
-            self.point.run_id,
-            self.point.direction,
-            self.sign,
-            self.point.step,
-            self.reference
-        )
-    }
-
-    fn validate(&self, model: &Model, saved: &HoldingEvaluationInput) -> Result<(), String> {
-        let layers = model.layers();
-        if self.reference.trim().is_empty()
-            || self.sign != saved.conditions.push_sign
-            || self.sign != holding_run_sign(&saved.run)
-            || self.point.direction != saved.point.direction
-        {
-            return Err("別途確認した崩壊の根拠資料または確定ステップの識別が不整合です".into());
-        }
-        let record = saved
-            .run
-            .confirmed_response(&self.point, EvaluationPurpose::Ds)?;
-        if !has_horizontal_load(saved.run.steps[self.point.step as usize].load_factor) {
-            return Err("別途確認した崩壊には水平加力後の確定ステップを指定してください".into());
-        }
-        self.scope.validate_layers(&layers)?;
-        if saved.run.has_brittle_break() && self.point.step == saved.point.step {
-            let event = sepika_job::brittle::brittle_qu(model, &saved.run, self.point.direction)?
-                .ok_or("指定部材の初到達時点を確認できません")?;
-            if event
-                .forces_n
-                .iter()
-                .any(|(layer, _)| !self.scope.includes_layer(*layer))
-                || saved.run.rc_wall_shear_break().is_some_and(|wall| {
-                    wall.layers
-                        .iter()
-                        .any(|layer| !self.scope.includes_layer(*layer))
-                })
-            {
-                return Err(
-                    "同時点のせん断破壊が支配する層と確認した崩壊範囲が整合しません".into(),
-                );
-            }
-        }
-        if let OtherCollapseScope::Local { layer, member } = self.scope {
-            let member_present = record.cuts.iter().any(|cut| {
-                cut.layer == layer && cut.forces.iter().any(|force| force.elem == member)
-            }) || model.element(member).is_some_and(|elem| {
-                let bounds = &layers[layer];
-                elem.nodes.iter().all(|node| {
-                    model.nodes.get(node.index()).is_some_and(|node| {
-                        node.coord[2] >= bounds.bottom_elevation
-                            && node.coord[2] <= bounds.top_elevation
-                    })
-                })
-            });
-            if !member_present {
-                return Err("局部崩壊の部材IDが指定層の解析モデルと一致しません".into());
-            }
-        }
-        Ok(())
-    }
-}
-
-fn has_horizontal_load(load_factor: f64) -> bool {
-    load_factor.is_finite() && load_factor > 0.0
-}
 
 impl HoldingEvaluationInput {
     pub(crate) fn earlier_other_collapse(
@@ -163,10 +27,13 @@ impl HoldingEvaluationInput {
         let Some(other) = &self.other_collapse else {
             return Ok(None);
         };
-        other.validate(model, self)?;
-        Ok((other.point.step < wall_step
-            || self.run.has_brittle_break() && other.point.step == wall_step)
-            .then_some(other))
+        other.earlier_than(
+            model,
+            &self.run,
+            &self.point,
+            self.conditions.push_sign,
+            wall_step,
+        )
     }
 }
 
@@ -209,7 +76,7 @@ impl App {
                 scope,
                 reference: reference.trim().into(),
             };
-            other.validate(&model, saved)?;
+            other.validate(&model, &saved.run, &saved.point, saved.conditions.push_sign)?;
             Some(other)
         } else {
             None
