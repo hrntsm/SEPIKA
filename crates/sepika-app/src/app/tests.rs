@@ -1838,13 +1838,13 @@ fn coupled_story_holds_re_fes_and_required_holding_capacity_after_static_analysi
     assert_eq!(metric.rs, Ok(1.0));
     let reference = metric.re_reference.expect("方向間連成層の参考値");
     assert!(reference.is_finite() && reference >= 0.0);
-    let reason = metric.re.unwrap_err();
+    let reason = metric.re.clone().unwrap_err();
     assert!(
         reason.contains("階1") && reason.contains("方向間連成"),
         "{reason}"
     );
     assert_eq!(metric.re_ok, None);
-    assert_eq!(metric.fes, Err(reason.clone()));
+    assert_eq!(metric.fes(), Err(reason.clone()));
 
     let path =
         std::env::temp_dir().join(format!("sepika-coupled-story-{}.ovika", std::process::id()));
@@ -1867,7 +1867,7 @@ fn coupled_story_holds_re_fes_and_required_holding_capacity_after_static_analysi
     let restored = crate::summary::seismic_story_metrics(&loaded).remove(0);
     assert_eq!(restored.re, Err(reason.clone()));
     assert_eq!(restored.re_reference, Some(reference));
-    assert_eq!(restored.fes, Err(reason.clone()));
+    assert_eq!(restored.fes(), Err(reason.clone()));
     loaded.core.analysis_cfg.c0 += 0.01;
     let stale = crate::summary::seismic_story_metrics(&loaded).remove(0);
     assert_eq!(stale.re_reference, None);
@@ -1925,11 +1925,11 @@ fn holding_capacity_uses_parallel_results_when_ordinary_drift_end_is_ambiguous()
         app.core.scoped.last_error
     );
     let metric = crate::summary::seismic_story_metrics(&app).remove(0);
-    let reason = metric.drift.unwrap_err();
+    let reason = metric.drift.as_ref().unwrap_err();
     assert!(reason.contains("上階SLの柱3"), "{reason}");
-    assert!(crate::summary::build_report_csv(&app).contains(&reason));
+    assert!(crate::summary::build_report_csv(&app).contains(reason));
     let result = app.compute_unconfirmed_holding_capacity().unwrap().0;
-    assert_eq!(result.stories[0].fes, metric.fes.unwrap());
+    assert_eq!(result.stories[0].fes, metric.fes().unwrap());
     assert!(result.stories[0].qun > 0.0);
 }
 

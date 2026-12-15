@@ -1247,13 +1247,13 @@ fn wall_bay_uses_rigid_floor_rigidity_when_column_drift_partly_cancels() {
         .sum::<f64>();
     let expected_re = (moment_nmm / total_n - cor[1]).abs() * (force_n / ux / kr).sqrt();
     let metric = seismic_story_metrics(&app).remove(0);
-    let re = metric.re.unwrap();
+    let re = metric.re.as_ref().copied().unwrap();
     assert!(
         (re - expected_re).abs() < 1e-10,
         "Re={re}, expected={expected_re}"
     );
     assert_eq!(metric.re_ok, Some(false));
-    assert_eq!(metric.fes, Ok(1.5));
+    assert_eq!(metric.fes(), Ok(1.5));
     println!("剛心={cor:?}, KR={kr}, Kxx={kx}, Kxy={kxy}, Kyy={ky}, X偏心率={re}");
     let reason = app.compute_holding_capacity().err().unwrap();
     assert!(
@@ -1416,7 +1416,7 @@ fn snapshot_wall_response_and_ds_hold() {
         sepika_solver::nonlinear::pushover::MechanismType::Partial
     ));
     let metrics = sepika_app::summary::seismic_story_metrics_for_dir(&app, SeismicDir::X);
-    assert_eq!(metrics[0].fes, Ok(1.5));
+    assert_eq!(metrics[0].fes(), Ok(1.5));
     let analysis = sepika_solver::statics::analysis::Analysis::prepare(&app.core.model).unwrap();
     let t = analysis
         .seismic_period(app.core.analysis_cfg.ai_mode)
@@ -1436,7 +1436,7 @@ fn snapshot_wall_response_and_ds_hold() {
     assert!((qud.qi[0] - expected_weight_n).abs() < 1e-6);
     assert!(capacity_force.qu_n > 0.0 && capacity_force.qu_n.is_finite());
     line("analysis.qu", sig4(capacity_force.qu_n));
-    line("analysis.fes", sig4(*metrics[0].fes.as_ref().unwrap()));
+    line("analysis.fes", sig4(metrics[0].fes().unwrap()));
     line("ds.status", "保留".into());
 
     insta::assert_snapshot!(out);

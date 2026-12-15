@@ -102,7 +102,7 @@ fn batch_retains_parallel_story_response_and_single_direction_metrics() {
     let metrics = compute_story_metrics(&model, SeismicDir::X, &ctx);
     assert_eq!(metrics[0].rs, Ok(1.0));
     assert_eq!(metrics[0].rs_ok, Some(true));
-    assert!(metrics[0].re.is_err() && metrics[0].fes.is_err());
+    assert!(metrics[0].re.is_err() && metrics[0].fes().is_err());
 }
 
 #[test]

@@ -304,11 +304,11 @@ pub fn build_report_csv(app: &App) -> String {
                     story_design_metric_text(m, &m.re),
                     metric_verdict_text(m.re_ok),
                     reference_eccentricity_text(m.re_reference),
-                    story_design_metric_text(m, &m.fes)
+                    story_design_metric_text(m, &m.fes())
                 ));
             }
             for m in metrics.iter().filter(|m| m.above_ground) {
-                if let Err(reason) = &m.fes {
+                if let Err(reason) = &m.fes() {
                     out.push_str(&format!(
                         "必要保有水平耐力・合否,算定不能,{}\n",
                         reason.replace(',', ";").replace('\n', " ")
@@ -1868,7 +1868,7 @@ mod tests {
                     }),
                     "{reason}"
                 );
-                assert!(m.fes.is_err());
+                assert!(m.fes().is_err());
                 let csv = build_report_csv(&app);
                 assert!(csv.contains(reason));
             }
@@ -1904,7 +1904,7 @@ mod tests {
             assert_eq!(m.rs, Ok(1.0));
             assert!(m.drift.is_ok());
             assert_eq!(m.re, expected.re);
-            assert_eq!(m.fes, expected.fes);
+            assert_eq!(m.fes(), expected.fes());
         }
     }
 
@@ -1921,7 +1921,7 @@ mod tests {
             for dir in [SeismicDir::X, SeismicDir::Y] {
                 app.core.analysis_cfg.seismic_dir = dir;
                 let m = seismic_story_metrics(&app).remove(0);
-                assert_eq!((m.rs, m.fes), (Ok(1.0), Ok(1.0)));
+                assert_eq!((m.rs.clone(), m.fes()), (Ok(1.0), Ok(1.0)));
                 assert!(m.re.unwrap().abs() < 1e-12);
             }
             app.core.analysis_cfg.c0 += 0.1;
@@ -1929,7 +1929,7 @@ mod tests {
             assert!(m.rs.as_ref().unwrap_err().contains("計算設定"));
             assert!(m.re.as_ref().unwrap_err().contains("計算設定"));
             assert_eq!((m.rs_ok, m.re_ok), (None, None));
-            assert!(m.fes.is_err());
+            assert!(m.fes().is_err());
         }
     }
 
@@ -1955,7 +1955,7 @@ mod tests {
             assert!(reason.contains("地震静的 X"));
             assert!(reason.contains("地震静的 Y"));
             assert!(reason.contains("保存版="));
-            assert!(m.fes.is_err());
+            assert!(m.fes().is_err());
             assert!(build_report_csv(&app).contains(&reason.replace(',', ";")));
         }
     }
@@ -2429,12 +2429,12 @@ mod tests {
         let normal = compute_story_metrics(&app.core.model, SeismicDir::X, &ctx);
         assert_eq!(normal[0].rs, Ok(1.0));
         assert_eq!(normal[0].re, Ok(0.0));
-        assert_eq!(normal[0].fes, Ok(1.0));
+        assert_eq!(normal[0].fes(), Ok(1.0));
         let absent =
             compute_story_metrics(&app.core.model, SeismicDir::X, &StoryMetricsCtx::default());
         assert!(absent[0].re.as_ref().unwrap_err().contains("X/Y 方向"));
         assert_eq!(absent[0].re_ok, None);
-        assert!(absent[0].fes.is_err());
+        assert!(absent[0].fes().is_err());
 
         let mut missing = ctx.seismic_x.unwrap().clone();
         missing.disp.truncate(1);
@@ -2459,7 +2459,7 @@ mod tests {
         assert!(invalid[0].re.is_err());
         assert_eq!(invalid[0].rs_ok, None);
         assert_eq!(invalid[0].re_ok, None);
-        assert!(invalid[0].fes.is_err());
+        assert!(invalid[0].fes().is_err());
 
         let mut model = app.core.model.clone();
         model.stories[1].elevation = Some(f64::NAN);

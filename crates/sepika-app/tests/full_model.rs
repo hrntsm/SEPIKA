@@ -1992,7 +1992,7 @@ fn story_metrics_hold_eccentricity_in_every_coupled_layer() {
             }
             assert_eq!(m.re_ok, None);
             assert_eq!(m.re_reference, None);
-            assert_eq!(m.fes.as_ref().unwrap_err(), reason);
+            assert_eq!(m.fes().as_ref().unwrap_err(), reason);
         }
     }
 }
@@ -2074,13 +2074,13 @@ fn fixing_vertical_translation_can_leave_cross_axis_element_forces() {
     app.run_static_all();
     assert_no_error(&app, "鉛直変位を拘束した対照の静的解析");
     let metric = story_metrics(&app, SeismicDir::X).remove(0);
-    let reason = metric.re.unwrap_err();
+    let reason = metric.re.clone().unwrap_err();
     println!("鉛直拘束時の偏心率保留理由: {reason}");
     assert!(
         reason.contains("部材0") && reason.contains("直交方向の水平力"),
         "{reason}"
     );
-    assert_eq!(metric.fes, Err(reason));
+    assert_eq!(metric.fes(), Err(reason));
     assert!(metric.rs.is_ok());
     assert!(metric.drift.is_ok());
 }
@@ -2181,7 +2181,7 @@ fn story_metrics_eccentricity_matches_load_moments_in_an_orthogonal_frame() {
                 "{dir:?} {m:?}, Re={expected}"
             );
             assert_eq!(m.re_ok, Some(expected <= 0.15), "{dir:?} {m:?}");
-            assert!(m.fes.as_ref().is_ok_and(|f| *f >= 1.0), "{dir:?} {m:?}");
+            assert!(m.fes().is_ok_and(|f| f >= 1.0), "{dir:?} {m:?}");
         }
     }
 }
@@ -2273,7 +2273,7 @@ fn steel_portal_holding_adoption_limits_preserve_response_and_imported_rc_checks
     for (force, metric) in forces.iter().zip(&metrics) {
         assert!(force.qu_n > 0.0 && force.qu_n.is_finite());
         assert!(force.residual_n.abs() <= force.tolerance_n);
-        assert!(metric.fes.as_ref().unwrap() >= &1.0);
+        assert!(metric.fes().unwrap() >= 1.0);
     }
     let response_scalars = forces
         .iter()
@@ -2283,7 +2283,7 @@ fn steel_portal_holding_adoption_limits_preserve_response_and_imported_rc_checks
             format!(
                 "story[{i}].shear={}\nstory[{i}].Fes={}",
                 sig4(force.qu_n),
-                sig4(*metric.fes.as_ref().unwrap())
+                sig4(metric.fes().unwrap())
             )
         })
         .collect::<Vec<_>>()
