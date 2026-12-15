@@ -75,39 +75,15 @@ pub fn ai_distribution(
     c0: f64,
     t: f64,
 ) -> AiDistribution {
-    let total_w: f64 = stories_weight_bottom_to_top.iter().sum();
-    let n = stories_weight_bottom_to_top.len();
-    let mut alpha = Vec::with_capacity(n);
-    let mut cumulative = 0.0;
-    for i in (0..n).rev() {
-        cumulative += stories_weight_bottom_to_top[i];
-        alpha.push(if total_w > 0.0 {
-            cumulative / total_w
-        } else {
-            0.0
-        });
-    }
-    alpha.reverse();
-
-    let t_factor = 2.0 * t / (1.0 + 3.0 * t);
-    let ai: Vec<f64> = alpha.iter().map(|a| ai_of_alpha(*a, t_factor)).collect();
-    let ci: Vec<f64> = ai.iter().map(|a| z * rt_val * a * c0).collect();
-    let qi: Vec<f64> = ci
+    let stories: Vec<_> = stories_weight_bottom_to_top
         .iter()
-        .zip(alpha.iter())
-        .map(|(c, a)| c * a * total_w)
+        .map(|&weight| StorySeismicSpec {
+            weight,
+            ci_weight: weight,
+            level_kind: StoryLevelKind::Normal,
+        })
         .collect();
-    let (pi, clamped_negative_pi) = pi_from_qi(&qi);
-
-    AiDistribution {
-        alpha,
-        ai,
-        ci,
-        qi,
-        pi,
-        t_used: t,
-        clamped_negative_pi,
-    }
+    seismic_shear_distribution(&stories, z, rt_val, c0, t)
 }
 
 pub fn approx_t(height_m: f64, steel_ratio: f64) -> f64 {
@@ -139,14 +115,6 @@ pub fn seismic_shear_distribution(
     t: f64,
 ) -> AiDistribution {
     let n = stories_bottom_to_top.len();
-
-    if stories_bottom_to_top
-        .iter()
-        .all(|s| matches!(s.level_kind, StoryLevelKind::Normal) && s.ci_weight == s.weight)
-    {
-        let weights: Vec<f64> = stories_bottom_to_top.iter().map(|s| s.weight).collect();
-        return ai_distribution(&weights, z, rt_val, c0, t);
-    }
 
     #[cfg(debug_assertions)]
     {
@@ -350,24 +318,35 @@ mod tests {
     }
 
     #[test]
-    fn test_seismic_shear_all_normal_matches_ai_distribution() {
-        let weights = vec![1000.0, 1500.0, 800.0];
-        let expected = ai_distribution(&weights, 1.0, 1.0, 0.2, 0.24);
-        let stories: Vec<StorySeismicSpec> = weights
-            .iter()
-            .map(|&w| StorySeismicSpec {
-                weight: w,
-                ci_weight: w,
+    fn general_floors_use_total_weight_for_ci_and_main_weight_for_qi() {
+        let stories = [
+            StorySeismicSpec {
+                weight: 200.0,
+                ci_weight: 300.0,
                 level_kind: StoryLevelKind::Normal,
-            })
-            .collect();
-        let actual = seismic_shear_distribution(&stories, 1.0, 1.0, 0.2, 0.24);
-        assert_eq!(actual.alpha, expected.alpha);
-        assert_eq!(actual.ai, expected.ai);
-        assert_eq!(actual.ci, expected.ci);
-        assert_eq!(actual.qi, expected.qi);
-        assert_eq!(actual.pi, expected.pi);
-        assert_eq!(actual.clamped_negative_pi, expected.clamped_negative_pi);
+            },
+            StorySeismicSpec {
+                weight: 80.0,
+                ci_weight: 100.0,
+                level_kind: StoryLevelKind::Normal,
+            },
+        ];
+        let d = seismic_shear_distribution(&stories, 1.0, 1.0, 1.0, 1.0);
+        assert_eq!(d.alpha, [1.0, 0.25]);
+        assert_eq!(d.ai, [1.0, 1.875]);
+        assert_eq!(d.qi, [280.0, 150.0]);
+        assert_eq!(d.pi, [130.0, 150.0]);
+    }
+
+    #[test]
+    fn equal_weight_stories_scale_with_c0() {
+        let weights = [1.0; 3];
+        let design = ai_distribution(&weights, 1.0, 1.0, 0.2, 0.24);
+        let capacity = ai_distribution(&weights, 1.0, 1.0, 1.0, 0.24);
+        assert_eq!(capacity.qi[0], 3.0);
+        for (q, qud) in design.qi.iter().zip(capacity.qi) {
+            assert!((5.0 * q - qud).abs() < 1e-12);
+        }
     }
 
     #[test]
