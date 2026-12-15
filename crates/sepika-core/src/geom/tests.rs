@@ -2,6 +2,13 @@
 
 use super::*;
 
+#[test]
+fn endpoint_tolerance_includes_the_boundary_in_three_dimensions() {
+    assert!(same_member_endpoint([0.0; 3], [6.0, 0.0, 8.0]));
+    assert!(!same_member_endpoint([0.0; 3], [6.0, 0.1, 8.0]));
+    assert!(!same_member_endpoint([0.0; 3], [0.0, 0.0, f64::NAN]));
+}
+
 /// 法線が期待方向と（符号を問わず）平行か。
 fn assert_parallel(got: [f64; 3], want: [f64; 3], label: &str) {
     let dot = got[0] * want[0] + got[1] * want[1] + got[2] * want[2];

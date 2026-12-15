@@ -37,8 +37,11 @@ gui → app ┬→ edit → core
 
 [モデル編集](../crates/sepika-app/src/app/actions/mod.rs)では、`try_apply_model_edit` が操作ごとに変更の有無、または拒否・確認待ちの理由を返します。
 節点表の一括編集は `apply_edits_preserving_assignments` が一度の Undo で取り消せる単位にまとめ、版や入力荷重を失う編集を拒否します。
-GUI がファイルを選択し、`sepika-app` が[波形の読み込み](../crates/sepika-app/src/app/actions/wave_library.rs)と
-[レポートの保存](../crates/sepika-app/src/app/actions/io.rs)を行います。
+[二次部材の親領域](../crates/sepika-core/src/model/secondary.rs)への一点の包含判定を、表示候補と編集時の取付点の確認で共有します。
+[端別偏心の編集](../crates/sepika-edit/src/beam_placement.rs)と[荷重の編集](../crates/sepika-edit/src/section_material/loads.rs)は、確定時点のモデルで適用条件を検証します。
+GUI がファイルを選び、`sepika-app` が[波形の取り込み](../crates/sepika-app/src/app/actions/wave_library.rs)と
+[レポートの保存](../crates/sepika-app/src/app/actions/io.rs)を管理します。
+[波形ファイルの読み込み](../crates/sepika-io/src/wave_library.rs)では、立体と質点系のいずれも同じ読み込みで得た本文と SHA-256 を使います。
 
 [検討案の比較](../crates/sepika-app/src/app/study/comparison.rs)は `Comparison::new` で計算時の入力と結果を保持し、
 `results` で現在案との一致を再確認します。再編集や再計算があれば、保持した値を残して差の判定を止めます。
@@ -52,7 +55,9 @@ GUI がファイルを選択し、`sepika-app` が[波形の読み込み](../cra
 `sepika-app` と `sepika-gui` から `sepika-load` への直接依存はテストに限ります。
 [梁の変形補間](../crates/sepika-element/src/frame/deflection.rs)は要素側が行います。
 CMQ 図では、`sepika-job` が選択された大梁について同じ断面の曲げとせん断を一度に取得し、
-GUI が表示倍率と構面への投影を決めます。
+[自動荷重の同期先](../crates/sepika-job/src/auto_loads.rs)に応じた案内を GUI が表示します。倍率と構面への投影は GUI が決めます。
+[荷重の同期条件](../crates/sepika-job/src/prepare.rs)は生成処理と同じクレートで特定します。
+[外周スラブの線荷重](../crates/sepika-load/src/slab_load.rs)と[単純梁の反力](../crates/sepika-load/src/simple_beam.rs)は `sepika-load` が求めます。
 
 [公開 API の結合テスト](../crates/sepika-app/tests/application.rs)は画面なしで実行します。画面状態の復元や描画は `sepika-gui` で検証します。
 依存方向とテスト範囲は [ADR 0256](adr/0256-gui-session.md) を参照してください。
@@ -71,6 +76,9 @@ cargo run -p sepika-gui --locked
 
 [部材検定](../crates/sepika-job/src/member_design.rs) では、アプリから選択中の保存応答と検定対象の断面力を受け取り、
 対応する長期応答を合成します。荷重状態の判定と、保存した鋼梁の応答の欠落・重複・不一致の確認も計算側で行います。
+[S 造ルート 2](../crates/sepika-job/src/steel_route_two.rs)では、求解した長期と地震時の応答を
+[割増と検定範囲の判定](../crates/sepika-design-jp/src/steel_route_two.rs)に渡します。
+接合部と壁の集計や検討案の参照には検定対象と種別を使い、表示ラベルから種別を復元しません。
 画面と CSV は[検定位置の区分](../crates/sepika-design-jp/src/design_position.rs)に表示名を付けます。
 
 時刻歴の波形と層応答分布は、選択中の解析結果を直接参照します。
@@ -85,6 +93,11 @@ cargo run -p sepika-gui --locked
 を確認し、同じ壁展開済みモデルを [RC 柱の照査](../crates/sepika-job/src/holding/rc_column.rs) と部材種別の判定に使います。
 画面と CSV は同じ[採用保留の判定](../crates/sepika-job/src/holding/conditions.rs)を使い、
 独立に算定できた非崩壊階の結果や耐力不足も表示します。
+[Ds の決定](../crates/sepika-design-jp/src/secondary/holding_ds.rs)と[指定脆性部材の耐力比](../crates/sepika-design-jp/src/ultimate/brittle.rs)は `sepika-design-jp` が担当します。
+
+[保有水平耐力](../crates/sepika-app/src/app/actions/design/holding.rs)と[終局検定](../crates/sepika-app/src/app/actions/design/ultimate.rs)の表示では、
+`holding_review` と `ultimate_review` が準備済みモデルと記録済みの応答を読み取ります。
+表示によって剛域、生成パネル、採用元を更新しません。表示する βu は照合した採用元の層別応答から取得します。
 
 [準備計算の集計](../crates/sepika-job/src/preparation_result.rs) と
 [層指標の算定](../crates/sepika-design-jp/src/secondary/story_metrics.rs) は、
@@ -115,7 +128,7 @@ cargo run -p xtask -- check-deps
 | `sepika-design-jp` | 日本仕様設計計算 |
 | `sepika-io` | プロジェクト・結果の入出力、波形ライブラリ |
 | `sepika-edit` | 編集トランザクション |
-| `sepika-job` | 解析前処理・解析条件・解析の純粋計算 |
+| `sepika-job` | 解析の前処理、解析条件の適用、求解と検定の実行順序 |
 | `sepika-app` | 操作の実行、編集履歴、解析結果の採用と保存 |
 | `sepika-gui` | 画面状態と描画、実行ファイル `sepika` |
 

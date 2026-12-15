@@ -6,7 +6,8 @@ mod fixture;
 #[test]
 fn guiは除去確認キャンセルで未更新とし確認後に一undoで全入力へ戻す() {
     use sepika_core::ids::{FloorRegionId, WallRegionId};
-    use sepika_edit::{PlaceSecondaryMember, SecondaryParent};
+    use sepika_core::model::SecondaryParent;
+    use sepika_edit::PlaceSecondaryMember;
     for wall in [false, true] {
         let mut app = App::default();
         app.session.core.model = fixture::with_plate(wall);
@@ -68,7 +69,8 @@ fn guiは除去確認キャンセルで未更新とし確認後に一undoで全�
 #[test]
 fn guiは境界衝突の拒否理由と未更新を表示し確認待ちにも履歴にも積まない() {
     use sepika_core::ids::{FloorPlateAssignmentRegionId, FloorRegionId};
-    use sepika_edit::{PlaceSecondaryMember, SecondaryParent};
+    use sepika_core::model::SecondaryParent;
+    use sepika_edit::PlaceSecondaryMember;
     let mut app = App::default();
     app.session.core.model = fixture::with_plate(false);
     let mut duplicate = app.session.core.model.floor_assignment_regions.regions[0].clone();
@@ -202,7 +204,8 @@ fn 節点グリッドの非平面貼付は旧版荷重を診断して未更新�
 #[test]
 fn gui_redo拒否は理由を表示しモデル履歴と選択を維持し正常再試行できる() {
     use sepika_core::ids::*;
-    use sepika_edit::{PlaceSecondaryMember, SecondaryParent};
+    use sepika_core::model::SecondaryParent;
+    use sepika_edit::PlaceSecondaryMember;
     for wall in [false, true] {
         for duplicate_plate in [false, true] {
             let mut app = App::default();

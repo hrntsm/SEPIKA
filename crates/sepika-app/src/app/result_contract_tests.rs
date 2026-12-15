@@ -113,6 +113,7 @@ fn 検定版95の旧水平接合面検定は読込時に失効する() {
     let basis = "PCa 水平接合面（使用限界状態）せん断検定";
     let saved = app.core.scoped.results.as_mut().unwrap();
     saved.member_checks[0].positions.push(PositionCheck {
+        seismic_scope: None,
         xi: 0.5,
         outcome: CheckOutcome::Checked(CheckResult {
             basis: basis.into(),
@@ -332,9 +333,9 @@ fn ovika_old_design_keeps_forces_until_explicit_recheck_without_display_save_or_
         .as_mut()
         .unwrap()
         .design_contract_version = Some(0);
-    in_memory.core.scoped.ds_beta_u_by_story = vec![0.5];
+    in_memory.core.scoped.ds_wall_details = vec!["wall".into()];
     assert!(in_memory.reject_result_contracts());
-    assert_eq!(in_memory.core.scoped.ds_beta_u_by_story, vec![0.5]);
+    assert_eq!(in_memory.core.scoped.ds_wall_details, vec!["wall"]);
     assert_eq!(
         in_memory
             .core
@@ -1392,7 +1393,7 @@ fn sm520_gui_recheck_save_read_report_and_holding_keep_out_of_range_reasons() {
                 .err()
                 .unwrap()
                 .contains("適用範囲"));
-            assert!(app.core.scoped.ds_rank_fallback_stories.is_empty());
+            assert!(app.core.scoped.holding_capacity_source.is_none());
         }
         app.run_preparation();
         assert!(crate::summary::build_preparation_csv(&app).contains("適用範囲"));

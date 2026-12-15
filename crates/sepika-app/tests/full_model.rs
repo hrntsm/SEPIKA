@@ -47,12 +47,14 @@
 //! `#[ignore]` のテストは末尾に `-- --ignored` を付けて実行する。
 //! スナップショットの差分は `cargo insta review` で確認・承認する。
 
-use sepika_app::app::{App, StaticCaseKey, ThDampingModel, ThDir, DL_CASE_NAME};
+use sepika_app::app::{App, StaticCaseKey};
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::SectionId;
+use sepika_core::model::DL_CASE_NAME;
 use sepika_core::model::{
     ElementKind, EndCondition, FrameSectionUse, MaterialCategory, SecondaryBeamBoltConnection,
 };
+use sepika_job::settings::{ThDampingModel, ThDir};
 use sepika_solver::statics::analysis::SeismicDir;
 
 #[path = "support/frame_gravity.rs"]
@@ -1944,7 +1946,10 @@ fn design_check_covers_every_member() {
     assert!(ng.components.iter().all(|c| c.kind != CheckKind::Shear));
 }
 
-fn story_metrics(app: &App, dir: SeismicDir) -> Vec<sepika_app::summary::StoryMetric> {
+fn story_metrics(
+    app: &App,
+    dir: SeismicDir,
+) -> Vec<sepika_design_jp::secondary::story_metrics::StoryMetric> {
     sepika_app::summary::seismic_story_metrics_for_dir(app, dir)
 }
 
@@ -2874,7 +2879,7 @@ fn ovika_reads_defaulted_settings_fields() {
     struct SettingsWithoutLumpedSelection {
         wave_sha256: Option<String>,
         wave_name: Option<String>,
-        cfg: sepika_app::app::AnalysisSettings,
+        cfg: sepika_job::settings::AnalysisSettings,
     }
     let mut app = imported();
     app.core.analysis_cfg.th_damping = 0.043;
@@ -2927,7 +2932,7 @@ fn ovika_corrupt_optional_payloads_report_notices() {
     assert!(reopened.core.scoped.preparation.is_none());
     assert!(reopened.core.scoped.results.is_none());
     assert_eq!(reopened.core.analysis_cfg.th_damping, damping);
-    for label in ["準備計算の結果", "解析結果", "解析タブの設定値"] {
+    for label in ["準備計算の結果", "解析結果", "解析設定"] {
         assert!(reopened
             .core
             .log
@@ -3072,7 +3077,7 @@ fn beam_design_checks_cover_imported_secondary_members() {
     let mut checked = 0;
     let mut checked_on_same_level = 0;
     for (slab_id, target, jr) in &results.beam_checks {
-        let sepika_app::app::BeamCheckTarget::SecondaryBeam { member } = target else {
+        let sepika_design_jp::floor::BeamCheckTarget::SecondaryBeam { member } = target else {
             continue;
         };
         checked += 1;
@@ -3761,7 +3766,7 @@ fn snapshot_key_scalars() {
         .filter(|(_, target, r)| {
             matches!(
                 target,
-                sepika_app::app::BeamCheckTarget::SecondaryBeam { .. }
+                sepika_design_jp::floor::BeamCheckTarget::SecondaryBeam { .. }
             ) && r.bolts.is_some()
         })
         .map(|(_, _, r)| r)

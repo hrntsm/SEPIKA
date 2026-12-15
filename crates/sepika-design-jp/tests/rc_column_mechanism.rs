@@ -2381,7 +2381,7 @@ fn invalid_girder_rebar_category_blocks_only_its_assigned_column_shear_direction
                 "断面「接続大梁」",
                 "主筋材料「SD345」",
                 "材料区分は「鋼材」",
-                "断面タブで主筋に「鉄筋」区分の材料を割り当て",
+                "断面の主筋に「鉄筋」区分の材料を割り当て",
             ] {
                 assert!(reason.contains(expected), "{reason}");
             }

@@ -1,9 +1,10 @@
-use super::{holding_run_sign, HoldingEvaluationInput, RcColumnLocalDirection, ResultInputKey};
+use super::{HoldingEvaluationInput, RcColumnLocalDirection, ResultInputKey};
 use crate::app::App;
 use crate::summary::input_generation_hash;
 use sepika_core::ids::ElemId;
 use sepika_core::section_shape::SectionShape;
 use sepika_design_jp::ultimate::RcBondAdoption;
+use sepika_job::holding::points::holding_run_sign;
 use sepika_solver::nonlinear::pushover::story_response::{EvaluationPoint, EvaluationPurpose};
 use sepika_solver::nonlinear::pushover::{brittle_index, PushoverSign};
 use sepika_solver::statics::analysis::SeismicDir;

@@ -108,7 +108,7 @@ impl App {
             }
         }
         let lines = if reference.kind == ResultInputKey::Design {
-            self.other_design_reference_lines(reference)?
+            self.other_design_reference_lines(reference, &input.model)?
         } else {
             self.static_reference_lines(reference, &input.model)?
         };
@@ -126,6 +126,7 @@ impl App {
     fn other_design_reference_lines(
         &self,
         reference: &ResultReference,
+        model: &sepika_core::model::Model,
     ) -> Result<Vec<String>, String> {
         self.require_design_input()?;
         let bundle = self
@@ -135,11 +136,12 @@ impl App {
             .results
             .as_ref()
             .ok_or("検定結果なし")?;
-        let component = reference
-            .display
-            .component
-            .as_deref()
-            .ok_or("検定項目が欠落")?;
+        let references::DesignCheckEvidence {
+            label: component,
+            outcome,
+            recommendation,
+            scope,
+        } = bundle.design_check_evidence(reference, model)?;
         let target = match reference.target.target {
             ReferenceTarget::Member(id) => format!("部材{}", id.0),
             ReferenceTarget::Node(id) => format!("節点{}", id.0),
@@ -152,65 +154,48 @@ impl App {
         let mut lines = vec![format!(
             "検定対象: {component} / {target} / 応力源 {source}"
         )];
-        let mut outcomes = Vec::new();
-        for joint in &bundle.joint_checks {
-            if component == format!("節点{}/{}", joint.node.0, joint.label) {
-                outcomes.push((&joint.outcome, joint.is_hoop_recommendation()));
-            }
-        }
-        for wall in &bundle.wall_checks {
-            if component == wall.label() {
-                outcomes.push((&wall.outcome, false));
-            }
-        }
-        if outcomes.is_empty() {
-            return Err("参照した検定項目が欠落しています".into());
-        }
-        for (outcome, recommendation) in outcomes {
-            let scope = crate::app::steel_route_two_member_scope(outcome);
-            match outcome {
-                sepika_design_jp::CheckOutcome::Checked(check) => {
-                    let evaluation = result_validity::evaluate_check(check);
-                    if !evaluation.complete {
-                        append_check_scope(&mut lines, scope);
-                        lines.push(
+        append_check_scope(&mut lines, scope);
+        match outcome {
+            sepika_design_jp::CheckOutcome::Checked(check) => {
+                let evaluation = sepika_design_jp::evaluate_check(check);
+                if !evaluation.complete {
+                    lines.push(
                         "未評価: 検定成分が欠落・非有限・負のため、検定比と合否を確定しません。"
                             .into(),
                     );
-                        if let Some(ratio) = evaluation.known_ng {
-                            lines.push(format!("確認済みNG: 検定比 {ratio:.4}（未評価あり）"));
-                            for component in check
-                                .components
-                                .iter()
-                                .filter(|c| sepika_design_jp::ratio_verdict(c.ratio) == Some(false))
-                            {
-                                lines.push(format!(
-                                    "{} / 確認済みNG {:.4} / {}",
-                                    component.kind.label(),
-                                    component.ratio,
-                                    component.detail
-                                ));
-                            }
-                        }
-                    } else {
-                        lines.push(check.basis.clone());
-                        lines.push(check.detail.clone());
-                        for c in &check.components {
+                    if let Some(ratio) = evaluation.known_ng {
+                        lines.push(format!("確認済みNG: 検定比 {ratio:.4}（未評価あり）"));
+                        for component in check
+                            .components
+                            .iter()
+                            .filter(|c| sepika_design_jp::ratio_verdict(c.ratio) == Some(false))
+                        {
                             lines.push(format!(
-                                "{} / 比 {} / {}",
-                                c.kind.label(),
-                                c.ratio,
-                                c.detail
+                                "{} / 確認済みNG {:.4} / {}",
+                                component.kind.label(),
+                                component.ratio,
+                                component.detail
                             ));
                         }
                     }
-                }
-                sepika_design_jp::CheckOutcome::Skipped { reason } => {
-                    if recommendation {
-                        lines.push(format!("算定値 {reason}"));
-                    } else {
-                        lines.push(format!("未検定: {reason}"));
+                } else {
+                    lines.push(check.basis.clone());
+                    lines.push(check.detail.clone());
+                    for c in &check.components {
+                        lines.push(format!(
+                            "{} / 比 {} / {}",
+                            c.kind.label(),
+                            c.ratio,
+                            c.detail
+                        ));
                     }
+                }
+            }
+            sepika_design_jp::CheckOutcome::Skipped { reason } => {
+                if recommendation {
+                    lines.push(format!("算定値 {reason}"));
+                } else {
+                    lines.push(format!("未検定: {reason}"));
                 }
             }
         }
@@ -312,13 +297,17 @@ impl App {
                 .filter(|p| p.xi == position)
             {
                 n_checks += 1;
-                let scope = crate::app::steel_route_two_member_scope(&check.outcome);
+                if !matches!(
+                    check.seismic_scope,
+                    Some(sepika_design_jp::steel_route_two::SeismicScope::Unavailable)
+                ) {
+                    append_check_scope(&mut lines, check.scope_description());
+                }
                 match &check.outcome {
                     sepika_design_jp::CheckOutcome::Checked(check) => {
-                        let evaluation = result_validity::evaluate_check(check);
+                        let evaluation = sepika_design_jp::evaluate_check(check);
                         if !evaluation.complete {
                             complete = false;
-                            append_check_scope(&mut lines, scope);
                             lines.push(result_validity::INVALID_CHECK_COMPONENTS.into());
                             if let Some(ratio) = evaluation.known_ng {
                                 lines.push(format!("確認済みNG: 検定比 {ratio:.4}（未評価あり）"));
@@ -617,6 +606,7 @@ fn load_label(kind: &ResultInputKey, model: Option<&sepika_core::model::Model>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sepika_design_jp::{joint_wiring::JointCheck, steel_route_two::PositionCheck};
 
     fn calculated() -> App {
         let mut app = App::default();
@@ -1390,14 +1380,18 @@ mod tests {
                 .collect();
             let outcome = sepika_design_jp::CheckOutcome::Checked(sepika_design_jp::CheckResult {
                 basis: "不正成分".into(),
-                detail: format!("{scope}\n既存詳細"),
+                detail: "既存詳細".into(),
                 components,
             });
             let bundle = app.session.core.scoped.results.as_mut().unwrap();
             bundle.member_checks[0].positions[0].outcome = outcome.clone();
+            bundle.member_checks[0].positions[0].seismic_scope =
+                Some(sepika_design_jp::steel_route_two::SeismicScope::Ordinary);
             bundle.joint_checks.push(JointCheck {
                 node: NodeId(0),
                 label: "不正成分".into(),
+                kind: sepika_design_jp::joint_wiring::JointKind::RcInput,
+                seismic_scope: Some(sepika_design_jp::steel_route_two::SeismicScope::Ordinary),
                 outcome,
             });
             let before = bytes(&app.session.core.scoped.results);
@@ -1414,7 +1408,11 @@ mod tests {
                     ResultInputKey::Design,
                     ReferenceTarget::Node(NodeId(0)),
                     DisplayConditions {
-                        component: Some("節点0/不正成分".into()),
+                        check: Some(references::DesignCheckKey::Joint(
+                            NodeId(0),
+                            sepika_design_jp::joint_wiring::JointKind::RcInput,
+                        )),
+                        component: Some("保存時の表示名".into()),
                         unit: Some("無次元".into()),
                         ..Default::default()
                     },
@@ -1422,6 +1420,7 @@ mod tests {
                 .unwrap();
             app.open_result_evidence(&reference).unwrap();
             let lines = &app.ui.scoped.result_evidence.as_ref().unwrap().lines;
+            assert!(lines.iter().any(|line| line.contains("節点0/不正成分")));
             assert!(lines.iter().any(|l| l.contains("未評価:")));
             assert!(!lines.iter().any(|l| l.contains(" / OK")));
             assert_eq!(
@@ -1493,6 +1492,7 @@ mod tests {
         member.positions.retain(|p| p.xi != xi);
         for (basis, ratio) in [("RC梁の長期曲げ", 0.6), ("RC梁の短期曲げ", 0.4)] {
             member.positions.push(PositionCheck {
+                seismic_scope: None,
                 xi,
                 outcome: CheckOutcome::Checked(CheckResult {
                     basis: basis.into(),
@@ -1523,6 +1523,7 @@ mod tests {
             .member_checks[0]
             .positions
             .push(PositionCheck {
+                seismic_scope: None,
                 xi,
                 outcome: CheckOutcome::Skipped {
                     reason: "長期たわみ未算定（部材集中荷重は対象外です）".into(),
@@ -1595,6 +1596,8 @@ mod tests {
                 bundle.joint_checks = vec![JointCheck {
                     node: NodeId(0),
                     label: "partial".into(),
+                    kind: sepika_design_jp::joint_wiring::JointKind::RcInput,
+                    seismic_scope: None,
                     outcome,
                 }];
                 let member = bundle.member_checks[0].elem;
@@ -1620,7 +1623,11 @@ mod tests {
                         ResultInputKey::Design,
                         ReferenceTarget::Node(NodeId(0)),
                         DisplayConditions {
-                            component: Some("節点0/partial".into()),
+                            check: Some(references::DesignCheckKey::Joint(
+                                NodeId(0),
+                                sepika_design_jp::joint_wiring::JointKind::RcInput,
+                            )),
+                            component: Some("保存時の表示名".into()),
                             unit: Some("無次元".into()),
                             ..Default::default()
                         },

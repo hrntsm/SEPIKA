@@ -1,15 +1,22 @@
 use super::super::*;
+use sepika_design_jp::ultimate::rc_ultimate_kind;
+use sepika_job::ultimate_demand::{DemandError, UltimateIssue};
 
 impl App {
     /// RC部材の終局検定。必須需要の不足はエラー、内法長さや照査の適用条件の不足は部材別の未検定理由を返す。
     pub fn compute_ultimate_checks(
         &mut self,
     ) -> Result<Vec<sepika_design_jp::ultimate::UltimateCheck>, String> {
-        use sepika_core::section_shape::SectionShape;
-
         self.apply_rigid_zones_for_analysis()?;
 
-        let mut demand = self.ultimate_demand_by_elem()?;
+        self.ultimate_review().map_err(|issue| issue.message)
+    }
+
+    /// 準備済みモデルに対し、入力と採用済みの応答を変更せずに照査する。
+    pub fn ultimate_review(
+        &self,
+    ) -> Result<Vec<sepika_design_jp::ultimate::UltimateCheck>, UltimateIssue> {
+        let mut demand = self.ultimate_demand()?;
         let mut cutoffs = std::collections::HashMap::new();
         if !self.core.scoped.rc_bond_records.is_empty() {
             let bonds = self.rc_bond_adoptions(
@@ -38,27 +45,22 @@ impl App {
             e.section
                 .and_then(|sid| self.core.model.sections.get(sid.index()))
                 .and_then(|s| s.shape.as_ref())
-                .map(|sh| {
-                    matches!(
-                        sh,
-                        SectionShape::RcBeamRect { .. }
-                            | SectionShape::RcColumnRect { .. }
-                            | SectionShape::RcColumnCircle { .. }
-                    )
-                })
-                .unwrap_or(false)
+                .and_then(rc_ultimate_kind)
+                .is_some()
         });
         if checks.is_empty() {
             if has_rc_rect {
                 return Err(
                     "RC 部材の終局検定を算定できませんでした（コンクリート強度 Fc の設定・\
                      有効せいを確認してください）。"
-                        .to_string(),
+                        .to_string()
+                        .into(),
                 );
             }
             return Err(
                 "終局検定の対象となる RC 部材がありません。RC 断面を割り当ててください。"
-                    .to_string(),
+                    .to_string()
+                    .into(),
             );
         }
         Ok(checks)
@@ -68,6 +70,12 @@ impl App {
     pub fn ultimate_demand_by_elem(
         &self,
     ) -> Result<Vec<(ElemId, sepika_design_jp::ultimate::MemberDemand)>, String> {
+        self.ultimate_demand().map_err(|issue| issue.message)
+    }
+
+    fn ultimate_demand(
+        &self,
+    ) -> Result<Vec<(ElemId, sepika_design_jp::ultimate::MemberDemand)>, UltimateIssue> {
         if self.core.ultimate_use_pushover {
             return self.ultimate_demand_from_pushover();
         }
@@ -90,7 +98,7 @@ impl App {
 
     fn ultimate_demand_from_pushover(
         &self,
-    ) -> Result<Vec<(ElemId, sepika_design_jp::ultimate::MemberDemand)>, String> {
+    ) -> Result<Vec<(ElemId, sepika_design_jp::ultimate::MemberDemand)>, UltimateIssue> {
         self.ultimate_demand_from_confirmed_run().map_err(|reason| {
             let dir = self.core.scoped.pushover_view_dir;
             let po = self.pushover_for(dir);
@@ -121,18 +129,13 @@ impl App {
                 ),
                 point.map_or_else(|| "unresolved".into(), |point| point.step.to_string()),
             );
-            let member = if reason.contains("member=") {
-                ""
-            } else {
-                " member=unresolved"
-            };
-            format!("{reason}; {context}{member}")
+            reason.into_issue(&context)
         })
     }
 
     fn ultimate_demand_from_confirmed_run(
         &self,
-    ) -> Result<Vec<(ElemId, sepika_design_jp::ultimate::MemberDemand)>, String> {
+    ) -> Result<Vec<(ElemId, sepika_design_jp::ultimate::MemberDemand)>, DemandError> {
         use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
         let dir = self.core.scoped.pushover_view_dir;
         self.require_result_input(ResultInputKey::Pushover(dir))
@@ -150,22 +153,28 @@ impl App {
                     .into(),
             );
         }
-        if run.gravity_terms != sepika_core::load_combo::ultimate_gravity_terms(&self.core.model)? {
+        if run.gravity_terms
+            != sepika_core::load_combo::ultimate_gravity_terms(&self.core.model)
+                .map_err(DemandError::configuration)?
+        {
             return Err(
                 "ultimate_gravity_stale: runの初期重力termsと現在入力が一致しません".into(),
             );
         }
         if self.core.ultimate_upper_factor != 1.0 {
-            return Err(
-                "ultimate_total_unsupported: 確定総応答の上限強度倍率は1のみ対応しています".into(),
-            );
+            return Err(DemandError::configuration(
+                "ultimate_total_unsupported: 確定総応答の上限強度倍率は1のみ対応しています",
+            ));
         }
-        let point = po
-            .capacity_evaluation
-            .as_ref()
-            .ok_or("ultimate_step_missing: 確定応答の採用stepを明示してください")?;
+        let point = po.capacity_evaluation.as_ref().ok_or_else(|| {
+            DemandError::configuration(
+                "ultimate_step_missing: 確定応答の採用stepを明示してください",
+            )
+        })?;
         if point.direction != dir {
-            return Err("ultimate_direction_mismatch: 採用方向が不一致です".into());
+            return Err(DemandError::configuration(
+                "ultimate_direction_mismatch: 採用方向が不一致です",
+            ));
         }
         po.validate_target_qu_step(&self.core.model, point.step)?;
         let response = po.confirmed_response(point, EvaluationPurpose::HoldingCapacity)?;
@@ -182,26 +191,22 @@ impl App {
             .cloned()
             .collect();
         if let Some(member) = self.core.model.elements.iter().find(|member| {
-            matches!(
-                self.core
-                    .model
-                    .element_section(member)
-                    .and_then(|s| s.shape.as_ref()),
-                Some(
-                    sepika_core::section_shape::SectionShape::RcBeamRect { .. }
-                        | sepika_core::section_shape::SectionShape::RcColumnRect { .. }
-                        | sepika_core::section_shape::SectionShape::RcColumnCircle { .. }
-                )
-            ) && !line_response
-                .iter()
-                .any(|response| response.elem == member.id)
+            self.core
+                .model
+                .element_section(member)
+                .and_then(|s| s.shape.as_ref())
+                .and_then(rc_ultimate_kind)
+                .is_some()
+                && !line_response
+                    .iter()
+                    .any(|response| response.elem == member.id)
         }) {
-            return Err(format!(
-                "ultimate_response_missing: member={} 必要部材の確定総応答がありません",
-                member.id.0
+            return Err(DemandError::member(
+                member.id,
+                "ultimate_response_missing: 必要部材の確定総応答がありません",
             ));
         }
-        sepika_job::member_demand_from_pushover(&line_response, None)
+        sepika_design_jp::ultimate::member_demand_from_pushover(&line_response, None)
             .ok_or_else(|| "ultimate_response_missing: 有限な確定総応答がありません".into())
     }
 }

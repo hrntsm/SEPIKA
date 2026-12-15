@@ -4,16 +4,15 @@ use sepika_core::model::Model;
 use sepika_core::units::to_display::{force_kn, length_m};
 #[cfg(test)]
 use sepika_design_jp::secondary::stiffness_ratio::DriftTarget;
-pub use sepika_design_jp::secondary::story_metrics::is_above_ground;
 use sepika_design_jp::secondary::story_metrics::{
-    drift_target_text, seismic_principal_axis, StoryMetricsCtx,
+    drift_target_text, is_above_ground, seismic_principal_axis, StoryMetric, StoryMetricsCtx,
 };
-pub use sepika_design_jp::secondary::story_metrics::{StoryDrift, StoryMetric};
 use sepika_job::compute_story_metrics;
+use sepika_job::holding::NoncollapsedStoryDs;
 use sepika_solver::statics::analysis::SeismicDir;
 use sepika_solver::statics::linear::StaticOnce;
 
-use crate::app::{App, NoncollapsedStoryDs, ResultsBundle, StaticCaseKey, StaticKey};
+use crate::app::{App, ResultsBundle, StaticCaseKey, StaticKey};
 
 pub(crate) const NONCOLLAPSED_CAUTION: &str = "非崩壊階の設計用Dsは最初の崩壊時点の応力で算定。追加水平力による別途評価を省いているため、Ds・Qunを過小評価する場合があります。非崩壊階のQu・合否は別途確認してください。";
 
@@ -39,7 +38,7 @@ pub(crate) fn noncollapsed_description(story: &NoncollapsedStoryDs) -> String {
 }
 
 fn check_csv_fields(check: &sepika_design_jp::CheckResult) -> (String, &'static str, String) {
-    let evaluation = crate::app::evaluate_check(check);
+    let evaluation = sepika_design_jp::evaluate_check(check);
     if evaluation.complete {
         let ratio = evaluation.valid_max.unwrap();
         (
@@ -567,7 +566,7 @@ pub fn build_report_csv(app: &App) -> String {
             for p in &m.positions {
                 let name = labels.name(m.elem, p.xi).unwrap_or("");
                 let common_scope = sepika_design_jp::MEMBER_TORSION_CHECK_SCOPE;
-                let scope = crate::app::steel_route_two_member_scope(&p.outcome).map_or_else(
+                let scope = p.scope_description().map_or_else(
                     || common_scope.to_owned(),
                     |route| csv_cell(&format!("{common_scope}。{route}")),
                 );
@@ -619,21 +618,9 @@ pub fn build_report_csv(app: &App) -> String {
                 .unwrap_or_default()
         ));
         out.push_str("\n[耐震壁種別集計]\n種別,壁枚数,合格,NG,未検定,対象外\n");
-        for kind in [
-            sepika_design_jp::wall_check::WallCheckKind::AllowableShear,
-            sepika_design_jp::wall_check::WallCheckKind::SafetyShear,
-            sepika_design_jp::wall_check::WallCheckKind::AllowableFlexure,
-            sepika_design_jp::wall_check::WallCheckKind::UltimateShear,
-            sepika_design_jp::wall_check::WallCheckKind::UltimateFlexure,
-            sepika_design_jp::wall_check::WallCheckKind::ReferenceSkeleton,
-        ] {
-            let s = sepika_design_jp::wall_check::WallCheckSummary::for_kind(
-                wall_checks.as_ref(),
-                kind,
-            );
-            if s.n_checks == 0 && s.n_outside == 0 {
-                continue;
-            }
+        for (kind, s) in
+            sepika_design_jp::wall_check::WallCheckSummary::by_kind(wall_checks.as_ref())
+        {
             out.push_str(&format!(
                 "{},{},{},{},{},{}\n",
                 kind.label(),
@@ -672,6 +659,10 @@ pub fn build_report_csv(app: &App) -> String {
                     reason.clone(),
                 ),
             };
+            let reason = match &check.seismic_scope {
+                Some(scope) => format!("{} / {reason}", scope.description()),
+                None => reason,
+            };
             out.push_str(&format!(
                 "{},{},{},{},{},{},{},{}\n",
                 check.plate.map(|id| id.0.to_string()).unwrap_or_default(),
@@ -698,8 +689,12 @@ pub fn build_report_csv(app: &App) -> String {
             {
                 continue;
             }
-            let scope =
-                csv_cell(crate::app::steel_route_two_member_scope(&j.outcome).unwrap_or(""));
+            let scope = csv_cell(
+                j.seismic_scope
+                    .as_ref()
+                    .map(|s| s.description())
+                    .unwrap_or(""),
+            );
             match &j.outcome {
                 sepika_design_jp::CheckOutcome::Checked(cr) => {
                     let (ratio, status, basis) = check_csv_fields(cr);
@@ -745,7 +740,8 @@ pub fn build_report_csv(app: &App) -> String {
             "{:?} {:?}",
             input.point.direction, input.conditions.push_sign
         );
-        let label = if crate::app::rc_wall_shear_limit_reason(&input.run).is_some() {
+        let label = if sepika_job::holding::points::rc_wall_shear_limit_reason(&input.run).is_some()
+        {
             "目的別参照run"
         } else {
             "目的別採用run"
@@ -793,7 +789,7 @@ fn push_pushover_report(
     model: &Model,
     po: &sepika_solver::nonlinear::pushover::PushoverResult,
     case_suffix: &str,
-    holding: Result<Option<&crate::app::OtherCollapseConfirmation>, String>,
+    holding: Result<Option<&sepika_job::holding::points::OtherCollapseConfirmation>, String>,
 ) {
     let sign = po.wall_run.as_ref().map(|run| run.sign);
     out.push_str(&format!(
@@ -895,7 +891,7 @@ fn push_story_response_table(
     }
 }
 
-/// 準備計算の結果（[`crate::app::PreparationResult`]）を CSV 文字列に整形する
+/// 準備計算の結果（[`sepika_job::preparation_result::PreparationResult`]）を CSV 文字列に整形する
 /// （GUI 非依存）。建物概要・階の分布・地震力(Ai分布)・剛域・断面性能・
 /// 幅厚比・部材剛性・荷重集計の各セクションを出力する。
 /// 準備計算が未実行なら空文字列を返す。
@@ -1276,7 +1272,7 @@ pub fn steel_member_limit_rows(
 pub fn wall_response_rows(
     model: &Model,
     po: &sepika_solver::nonlinear::pushover::PushoverResult,
-    holding: Result<Option<&crate::app::OtherCollapseConfirmation>, String>,
+    holding: Result<Option<&sepika_job::holding::points::OtherCollapseConfirmation>, String>,
 ) -> Vec<(String, String)> {
     use sepika_solver::nonlinear::pushover::wall_response::WallUnavailableReason;
     let mut rows = holding_evaluation_rows(model, po, holding);
@@ -1396,7 +1392,7 @@ pub fn wall_response_rows(
 fn holding_evaluation_rows(
     model: &Model,
     po: &sepika_solver::nonlinear::pushover::PushoverResult,
-    holding: Result<Option<&crate::app::OtherCollapseConfirmation>, String>,
+    holding: Result<Option<&sepika_job::holding::points::OtherCollapseConfirmation>, String>,
 ) -> Vec<(String, String)> {
     use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
     use sepika_solver::nonlinear::pushover::PushoverTermination;
@@ -1408,7 +1404,7 @@ fn holding_evaluation_rows(
             return rows;
         }
     }
-    if crate::app::rc_wall_shear_limit_reason(po).is_some() {
+    if sepika_job::holding::points::rc_wall_shear_limit_reason(po).is_some() {
         return rows;
     }
     let above_ground_indices: Vec<_> = model
@@ -1489,7 +1485,7 @@ fn holding_evaluation_rows(
 pub fn rc_wall_shear_failure_rows(
     model: &Model,
     run: &sepika_solver::nonlinear::pushover::PushoverResult,
-    earlier_other: Option<&crate::app::OtherCollapseConfirmation>,
+    earlier_other: Option<&sepika_job::holding::points::OtherCollapseConfirmation>,
 ) -> Vec<(String, String)> {
     use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
     use sepika_solver::nonlinear::pushover::PushoverTermination;
@@ -1505,7 +1501,7 @@ pub fn rc_wall_shear_failure_rows(
             )
         })
         .collect();
-    if let Some(reason) = crate::app::rc_wall_shear_limit_reason(run) {
+    if let Some(reason) = sepika_job::holding::points::rc_wall_shear_limit_reason(run) {
         rows.push(("Ds・保有耐力の評価は保留".into(), reason));
         return rows;
     }
@@ -1515,7 +1511,7 @@ pub fn rc_wall_shear_failure_rows(
             rows.push(("指定RC梁・柱のQu保留".into(), "確定履歴がありません".into()));
             return rows;
         };
-        let evaluation_model = crate::app::holding_analysis_model(model);
+        let evaluation_model = sepika_job::holding::points::holding_analysis_model(model);
         let event = match sepika_job::brittle::brittle_qu(&evaluation_model, run, record.direction)
         {
             Ok(Some(event)) => event,
@@ -1619,7 +1615,7 @@ pub fn rc_wall_shear_failure_rows(
     {
         return rows;
     }
-    let model = crate::app::holding_analysis_model(model);
+    let model = sepika_job::holding::points::holding_analysis_model(model);
     let (failure, reference_only) = match run.validated_rc_wall_shear_break(&model) {
         Ok(Some(failure)) => (failure, earlier_other.is_some()),
         Ok(None) => return rows,
@@ -1634,7 +1630,9 @@ pub fn rc_wall_shear_failure_rows(
             }
         },
     };
-    let point = match crate::app::rc_wall_failure_evaluation_point(run, failure, purpose) {
+    let point = match sepika_job::holding::points::rc_wall_failure_evaluation_point(
+        run, failure, purpose,
+    ) {
         Ok(point) => point,
         Err(reason) => {
             rows.push(("RC耐力壁せん断破壊時点は未確定".into(), reason));
@@ -2575,7 +2573,8 @@ mod tests {
 
     #[test]
     fn panel_505_csv_keeps_incomplete_and_checked_planes_separate() {
-        use crate::app::{JointCheck, ResultsBundle};
+        use crate::app::ResultsBundle;
+        use sepika_design_jp::joint_wiring::JointCheck;
         use sepika_design_jp::{CheckComponent, CheckKind, CheckOutcome, CheckResult};
         let mut app = App::default();
         let results = ResultsBundle {
@@ -2583,6 +2582,11 @@ mod tests {
                 JointCheck {
                     node: sepika_core::ids::NodeId(0),
                     label: "パネルゾーン(S) X-Z".into(),
+                    kind: sepika_design_jp::joint_wiring::JointKind::Panel {
+                        axis: None,
+                        issue: None,
+                    },
+                    seismic_scope: None,
                     outcome: CheckOutcome::Skipped {
                         reason: "接合部 ID 0 db=580/480 上位置差=50 下位置差=-50 段違い".into(),
                     },
@@ -2590,6 +2594,11 @@ mod tests {
                 JointCheck {
                     node: sepika_core::ids::NodeId(0),
                     label: "パネルゾーン(S) Y-Z".into(),
+                    kind: sepika_design_jp::joint_wiring::JointKind::Panel {
+                        axis: None,
+                        issue: None,
+                    },
+                    seismic_scope: None,
                     outcome: CheckOutcome::Checked(CheckResult {
                         basis: "標準形式".into(),
                         detail: String::new(),

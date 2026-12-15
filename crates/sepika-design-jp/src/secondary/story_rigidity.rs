@@ -3,6 +3,7 @@ use std::borrow::Cow;
 use sepika_core::dof::{structural_nodes, Dof, Dof6Mask, DOF_PER_NODE};
 use sepika_core::ids::{NodeId, StoryId};
 use sepika_core::model::{Constraint, ElementData, ElementKind, EndCondition, Model, Node};
+use sepika_core::wall_expand::with_wall_elements;
 use sepika_element::behavior::{Ctx, ElementBehavior};
 use sepika_element::frame::beam::BeamElement;
 use sepika_element::springs::spring::NodalSpringElement;
@@ -37,14 +38,6 @@ fn evaluation_error(story: StoryId, reason: String) -> String {
         "階{}の剛床の剛心・ねじり剛性を算定できません: {reason}",
         story.0
     )
-}
-
-pub(super) fn with_wall_elements(model: &Model) -> Cow<'_, Model> {
-    if model.wall_plates.is_empty() || !model.generated_wall_origins.is_empty() {
-        Cow::Borrowed(model)
-    } else {
-        Cow::Owned(sepika_core::wall_expand::expand_wall_elements(model).0)
-    }
 }
 
 fn wall_expansion_with_checked_node_ids(

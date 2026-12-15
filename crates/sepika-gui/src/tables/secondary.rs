@@ -5,11 +5,11 @@ use crate::table_util::{self, Col};
 use sepika_core::ids::*;
 use sepika_core::model::{
     ElementKind, EndSupport, Model, SecondaryMember, SecondaryMemberAnchor, SecondaryMemberEnds,
-    SecondaryMemberKind, SupportMemberId,
+    SecondaryMemberKind, SecondaryParent, SupportMemberId,
 };
 use sepika_edit::{
-    DeleteSecondaryMember, PlaceSecondaryMember, SecondaryParent,
-    SetSecondaryBeamLateralBracingExclusions, SetSecondaryMemberEndSupport,
+    DeleteSecondaryMember, PlaceSecondaryMember, SetSecondaryBeamLateralBracingExclusions,
+    SetSecondaryMemberEndSupport,
 };
 
 /// 二次部材の配置フォームのドラフト（GUI 専用）。
@@ -112,52 +112,6 @@ pub(crate) fn support_label(model: &Model, support: SupportMemberId) -> String {
                 .unwrap_or("二次部材");
             format!("{kind} SM{}", id.0)
         }
-    }
-}
-
-/// 配置先に選べる支持部材。主架構の有効な 2 節点支持材と、同じ種別の既存二次部材のうち、
-/// 材軸の両端が親領域（作業範囲）の内側または境界上にあるもの。
-fn support_candidates(
-    model: &Model,
-    kind: SecondaryMemberKind,
-    parent: SecondaryParent,
-) -> Vec<SupportMemberId> {
-    let mut out = Vec::new();
-    for e in &model.elements {
-        if e.kind.is_primary_frame_support() && e.nodes.len() == 2 {
-            out.push(SupportMemberId::Primary(e.id));
-        }
-    }
-    match kind {
-        SecondaryMemberKind::Beam => {
-            out.extend(model.beams().map(|sm| SupportMemberId::Secondary(sm.id)));
-        }
-        SecondaryMemberKind::Post => {
-            out.extend(model.posts().map(|sm| SupportMemberId::Secondary(sm.id)));
-        }
-    }
-    out.retain(|support| support_axis_in_parent(model, *support, parent));
-    out
-}
-
-/// 支持部材の材軸が親領域の内側または境界上にあるか。材軸を解決できない場合は `false`。
-fn support_axis_in_parent(
-    model: &Model,
-    support: SupportMemberId,
-    parent: SecondaryParent,
-) -> bool {
-    let Some((a, b)) = model.support_member_axis(support) else {
-        return false;
-    };
-    [a, b].iter().all(|p| parent_contains(model, parent, *p))
-}
-
-/// 点 `p` [mm] が親領域（床領域・壁領域）の内側または境界上にあるか。
-fn parent_contains(model: &Model, parent: SecondaryParent, p: [f64; 3]) -> bool {
-    match parent {
-        SecondaryParent::Floor(id) => model.floor_region_contains_point_including_boundary(id, p),
-        SecondaryParent::Wall(id) => model.wall_region_contains_point_including_boundary(id, p),
-        SecondaryParent::Unassigned => true,
     }
 }
 
@@ -311,7 +265,7 @@ pub(crate) fn secondary_member_placement_form(
             }
         }
     };
-    let candidates = support_candidates(&app.session.core.model, kind, parent);
+    let candidates = parent.support_candidates(&app.session.core.model, kind);
     {
         let draft = &mut app.ui.scoped.secondary_draft;
         if !draft.support_a.is_some_and(|s| candidates.contains(&s)) {
@@ -920,7 +874,7 @@ fn post_design_inputs(app: &mut App, ui: &mut egui::Ui, members: &[SecondaryMemb
 mod tests {
     use super::*;
     use sepika_core::model::{
-        ElementData, EndCondition, FloorRegion, ForceRegime, LocalAxis, Node, WallRegion,
+        ElementData, EndCondition, FloorRegion, ForceRegime, LocalAxis, Node,
     };
 
     fn beam(id: u32, a: u32, b: u32) -> ElementData {
@@ -997,59 +951,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn 支持部材候補は親領域内の材軸に絞る() {
-        let mut model = Model::default();
-        for (i, (x, y)) in [(0.0, 0.0), (4000.0, 0.0), (4000.0, 4000.0), (0.0, 4000.0)]
-            .into_iter()
-            .enumerate()
-        {
-            model.nodes.push(Node {
-                id: NodeId(i as u32),
-                coord: [x, y, 0.0],
-                restraint: Default::default(),
-                mass: None,
-                story: None,
-                support_spring: None,
-            });
-        }
-        for (i, (a, b)) in [(0u32, 1u32), (1, 2), (2, 3), (3, 0)]
-            .into_iter()
-            .enumerate()
-        {
-            model.elements.push(beam(i as u32, a, b));
-        }
-        model.nodes.push(Node {
-            id: NodeId(4),
-            coord: [-4000.0, 0.0, 0.0],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-        model.nodes.push(Node {
-            id: NodeId(5),
-            coord: [-4000.0, 4000.0, 0.0],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        });
-        model.elements.push(beam(4, 4, 5));
-        model.floor_regions.push(FloorRegion::new(
-            FloorRegionId(0),
-            vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
-        ));
-
-        let parent = SecondaryParent::Floor(FloorRegionId(0));
-        let candidates = support_candidates(&model, SecondaryMemberKind::Beam, parent);
-        assert!(candidates.contains(&SupportMemberId::Primary(ElemId(0))));
-        assert!(
-            !candidates.contains(&SupportMemberId::Primary(ElemId(4))),
-            "親領域の外にある大梁は候補にしない"
-        );
-    }
-
     fn support_model(kind: ElementKind) -> Model {
         let mut model = Model::default();
         for (i, coord) in [
@@ -1080,65 +981,6 @@ mod tests {
             vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
         ));
         model
-    }
-
-    #[test]
-    fn 支持候補は解析方式によらず有効な主架構だけを含む() {
-        let element_kind = ElementKind::Beam;
-        for secondary_kind in [SecondaryMemberKind::Beam, SecondaryMemberKind::Post] {
-            let mut model = support_model(element_kind);
-            let parent = match secondary_kind {
-                SecondaryMemberKind::Beam => SecondaryParent::Floor(FloorRegionId(0)),
-                SecondaryMemberKind::Post => {
-                    for node in &mut model.nodes {
-                        node.coord = [node.coord[0], 0.0, node.coord[1]];
-                    }
-                    let boundary = model.floor_regions.remove(0).boundary;
-                    model
-                        .wall_regions
-                        .push(WallRegion::new(WallRegionId(0), boundary));
-                    SecondaryParent::Wall(WallRegionId(0))
-                }
-            };
-            let support = SupportMemberId::Primary(ElemId(0));
-            assert!(support_candidates(&model, secondary_kind, parent).contains(&support));
-            for nodes in [
-                vec![],
-                vec![NodeId(0)],
-                vec![NodeId(0), NodeId(1), NodeId(2)],
-                vec![NodeId(0), NodeId(0)],
-                vec![NodeId(0), NodeId(99)],
-            ] {
-                model.elements[0].nodes = nodes.into_iter().collect();
-                assert!(!support_candidates(&model, secondary_kind, parent).contains(&support));
-            }
-            let mut outside = model.nodes[0].clone();
-            outside.id = NodeId(4);
-            outside.coord = [-1000.0, 0.0, 0.0];
-            model.nodes.push(outside);
-            model.elements[0].nodes = [NodeId(4), NodeId(1)].into_iter().collect();
-            assert!(!support_candidates(&model, secondary_kind, parent).contains(&support));
-        }
-        for kind in [
-            ElementKind::Wall,
-            ElementKind::PanelZone,
-            ElementKind::Brace {
-                tension_only: false,
-            },
-            ElementKind::NodalSpring,
-            ElementKind::Damper,
-        ] {
-            let model = support_model(kind);
-            assert!(
-                support_candidates(
-                    &model,
-                    SecondaryMemberKind::Beam,
-                    SecondaryParent::Unassigned
-                )
-                .is_empty(),
-                "{kind:?}"
-            );
-        }
     }
 
     fn text_center(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {

@@ -2,6 +2,7 @@
 
 mod check;
 mod holding;
+pub use holding::HoldingReview;
 mod holding_adoption;
 mod period;
 #[cfg(test)]

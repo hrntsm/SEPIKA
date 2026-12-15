@@ -13,7 +13,7 @@ fn ownership_job(app: &mut App, result: Option<JobResult>) {
     let (tx, rx) = std::sync::mpsc::channel();
     app.core.scoped.job = Some(AnalysisJob {
         reference_source: app.input_reference(),
-        label: "所属fixture",
+        kind: AnalysisJobKind::TimeHistory { nonlinear: false },
         started: SystemTime::now(),
         input: app.job_input(),
         rx,
@@ -21,6 +21,36 @@ fn ownership_job(app: &mut App, result: Option<JobResult>) {
     if let Some(result) = result {
         tx.send(result).unwrap();
     }
+}
+
+#[test]
+fn lumped_view_only_falls_back_to_the_saved_result_during_restore() {
+    use sepika_core::ids::LumpedVibrationCaseId;
+
+    let id = LumpedVibrationCaseId(4);
+    let missing = LumpedVibrationCaseId(8);
+    let mut app = App::default();
+    app.core.scoped.results = Some(ResultsBundle {
+        lumped_results: vec![(id, dummy_lumped(0.4, true))],
+        lumped: Some(dummy_lumped(0.7, false)),
+        ..Default::default()
+    });
+
+    app.hydrate_saved_vibration_views(None, Some(id));
+    assert!(!app.set_lumped_time_history_view(missing));
+    assert_eq!(app.core.scoped.view_lumped_vibration_case, Some(id));
+    assert!(app.core.scoped.stick_response.is_some());
+    let results = app.core.scoped.results.as_mut().unwrap();
+    assert_eq!(results.lumped.as_ref().unwrap().modal.period, vec![0.4]);
+    results.lumped = Some(dummy_lumped(0.7, false));
+
+    app.hydrate_saved_vibration_views(None, Some(missing));
+    assert!(app.core.scoped.view_lumped_vibration_case.is_none());
+    assert!(app.core.scoped.stick_response.is_none());
+    let results = app.core.scoped.results.as_ref().unwrap();
+    assert_eq!(results.lumped.as_ref().unwrap().modal.period, vec![0.7]);
+    assert!(app.set_lumped_time_history_view(id));
+    assert!(app.core.scoped.stick_response.is_some());
 }
 
 #[test]

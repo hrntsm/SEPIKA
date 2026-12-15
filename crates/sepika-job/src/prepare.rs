@@ -263,9 +263,9 @@ pub fn apply_rigid_zones_and_panels(
     let rule = sepika_element::frame::beam::RigidZoneRule {
         consider_walls: model.stress_cfg.rigid_zone_consider_walls,
     };
-    if sepika_core::wall_expand::model_has_wall_plates_to_expand(model) {
-        let (mut expanded, _wall_index, _wall_report) =
-            sepika_core::wall_expand::expand_wall_elements(model);
+    if let std::borrow::Cow::Owned(mut expanded) =
+        sepika_core::wall_expand::with_wall_elements(model)
+    {
         sepika_core::face_distance::try_face_distances(&expanded)?;
         sepika_element::frame::beam::apply_auto_rigid_zones(&mut expanded, &rule);
         debug_assert!(
@@ -345,6 +345,49 @@ fn validate_inputs(model: &Model, scope: ValidationScope) -> Result<(), String> 
     Ok(())
 }
 
+/// 自動荷重の同期に影響する入力、生成済みの重量と荷重を識別する。
+/// 精算時のみ、現在の入力に有効な設計用固有周期 [s] の有無と値を含む。
+pub fn load_sync_hash(
+    model: &Model,
+    settings: &AnalysisSettings,
+    design_period_s: impl FnOnce() -> Option<f64>,
+) -> u64 {
+    use crate::weight_preparation::{weight_input_key, weight_output_key, weights_are_current};
+    use sepika_solver::statics::analysis::AiMode;
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    let mut hasher = DefaultHasher::new();
+    weight_input_key(model, settings.mass_method).hash(&mut hasher);
+    weight_output_key(model).hash(&mut hasher);
+    weights_are_current(model, settings.mass_method).hash(&mut hasher);
+    for case in &model.load_cases {
+        let generated = (
+            case.id,
+            &case.name,
+            case.kind,
+            case.nodal
+                .iter()
+                .filter(|load| load.source.is_auto())
+                .collect::<Vec<_>>(),
+            case.member
+                .iter()
+                .filter(|load| load.source.is_auto())
+                .collect::<Vec<_>>(),
+        );
+        bincode::serialize(&generated)
+            .expect("生成荷重の直列化")
+            .hash(&mut hasher);
+    }
+    std::mem::discriminant(&settings.ai_mode).hash(&mut hasher);
+    settings.z.to_bits().hash(&mut hasher);
+    (settings.soil as u8).hash(&mut hasher);
+    settings.c0.to_bits().hash(&mut hasher);
+    if settings.ai_mode == AiMode::SemiPrecise {
+        design_period_s().map(f64::to_bits).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 /// 同期元と、その二次部材の取付位置・割当領域を更新した候補を対にして保持する。
 pub struct LoadSync<'a> {
     source: &'a Model,
@@ -357,6 +400,12 @@ impl<'a> LoadSync<'a> {
             source,
             assigned: model_with_assignments(source)?,
         })
+    }
+
+    /// 同期条件が変わらなくても、階が未生成か重量生成に失敗した場合は明示実行で再試行する。
+    pub fn needs_story_generation(&self, previous: Option<&FramePreparation>) -> bool {
+        self.source.stories.is_empty()
+            || previous.is_none_or(|report| report.weight_failure.is_some())
     }
 
     /// 準備に失敗した場合も、元モデルに対する荷重の更新と拒否理由を返す。
@@ -544,7 +593,7 @@ fn prepare_work_model(
     if let Some(warning) = model.unset_plate_assignment_warning() {
         notices.push(warning);
     }
-    let (expanded, _, _) = sepika_core::wall_expand::expand_wall_elements(model);
+    let expanded = sepika_core::wall_expand::with_wall_elements(model);
     notices.extend(
         expanded
             .elements
@@ -644,6 +693,41 @@ mod tests {
     use sepika_core::section_shape::SectionShape;
 
     use super::steel_panel_fixture::steel_panel_model;
+
+    #[test]
+    fn load_sync_tracks_manual_and_generated_loads_and_only_uses_the_precise_period() {
+        use sepika_core::model::NodalLoad;
+        use sepika_solver::statics::analysis::AiMode;
+
+        let mut model = Model::with_default_load_cases();
+        let mut settings = AnalysisSettings {
+            ai_mode: AiMode::Approx,
+            ..Default::default()
+        };
+        let original = load_sync_hash(&model, &settings, || panic!("略算で固有周期を参照"));
+        model.load_cases[0]
+            .nodal
+            .push(NodalLoad::manual(NodeId(0), [1.0; 6]));
+        let manual = load_sync_hash(&model, &settings, || None);
+        assert_ne!(manual, original);
+        model.load_cases[0]
+            .nodal
+            .push(NodalLoad::auto(NodeId(0), [2.0; 6]));
+        let generated = load_sync_hash(&model, &settings, || None);
+        assert_ne!(generated, manual);
+        model.load_cases[0].nodal[1].values[2] = 3.0;
+        let updated = load_sync_hash(&model, &settings, || None);
+        assert_ne!(updated, generated);
+        settings.c0 += 0.1;
+        let seismic = load_sync_hash(&model, &settings, || None);
+        assert_ne!(seismic, updated);
+        settings.ai_mode = AiMode::SemiPrecise;
+        let missing = load_sync_hash(&model, &settings, || None);
+        let precise = load_sync_hash(&model, &settings, || Some(0.5));
+        assert_ne!(missing, seismic);
+        assert_ne!(precise, missing);
+        assert_ne!(precise, load_sync_hash(&model, &settings, || Some(0.6)));
+    }
 
     #[test]
     fn panel_generation_rejects_dangling_attributes_before_numbering_generated_panels() {

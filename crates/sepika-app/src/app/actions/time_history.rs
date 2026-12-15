@@ -133,12 +133,10 @@ impl App {
         self.accept_time_history_reference(&source, false);
         let model = self.core.model.clone();
         let cfg = source.cfg;
-        let label = if cfg.th_nonlinear {
-            "時刻歴応答(非線形)"
-        } else {
-            "時刻歴応答(線形)"
+        let kind = AnalysisJobKind::TimeHistory {
+            nonlinear: cfg.th_nonlinear,
         };
-        self.spawn_analysis_job(label, move || {
+        self.spawn_analysis_job(kind, move || {
             JobResult::TimeHistory(
                 Box::new(Self::run_compute(|| {
                     sepika_job::compute::compute_time_history(model, cfg, wave)

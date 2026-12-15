@@ -5,10 +5,9 @@ use std::collections::HashMap;
 use sepika_core::dof::Dof;
 use sepika_core::ids::{ElemId, LoadCaseId};
 use sepika_core::model::{Constraint, ElementKind, Model};
-use sepika_core::section_shape::SectionShape;
 use sepika_design_jp::ultimate::{MemberDemand, StaticBeamBending};
 use sepika_element::frame::beam::MemberForces;
-use sepika_solver::nonlinear::pushover::PushoverMemberResponse;
+use sepika_solver::nonlinear::pushover::story_response::ConfirmedResponseError;
 
 /// 長期架構用組合せと指定符号の地震荷重を独立に解き、非降伏梁の付着を照査する。
 /// 前処理済みモデルを渡す。照査結果と長期・水平の組合せ名を返す。
@@ -103,54 +102,82 @@ fn max_abs_force(mf: &MemberForces, component: usize) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// 増分解析（プッシュオーバー）応答から終局検定用の部材需要を組み立てる。
-///
-/// 応答が空の場合は `None`。`q_long_by_elem` は `None` なら未設定。
-pub fn member_demand_from_pushover(
-    member_response: &[PushoverMemberResponse],
-    q_long_by_elem: Option<&HashMap<ElemId, f64>>,
-) -> Option<Vec<(ElemId, MemberDemand)>> {
-    if member_response.is_empty()
-        || member_response.iter().any(|r| {
-            r.wall_shear_signed.is_some()
-                || [
-                    r.axial,
-                    r.m_strong,
-                    r.m_weak,
-                    r.shear_strong,
-                    r.shear_weak,
-                    r.rp,
-                ]
-                .iter()
-                .any(|v| !v.is_finite())
-        })
-    {
-        return None;
+#[derive(Debug)]
+pub struct UltimateIssue {
+    pub message: String,
+    pub needs_analysis: bool,
+}
+
+impl From<String> for UltimateIssue {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            needs_analysis: false,
+        }
     }
-    Some(
-        member_response
-            .iter()
-            .map(|r| {
-                let mut d = MemberDemand::from_pushover(
-                    r.axial,
-                    r.m_strong,
-                    r.m_weak,
-                    r.shear_strong,
-                    r.shear_weak,
-                    r.rp,
-                );
-                d.rc_ultimate_shear = r.rc_ultimate_shear;
-                d.rc_column_axial_range_n = r.rc_column_actions.and_then(|actions| {
-                    let [start_mm, end_mm] = actions.face_positions_mm;
-                    (start_mm.is_finite() && end_mm.is_finite() && start_mm < end_mm)
-                        .then_some(actions.axial_range_n)
-                });
-                d.rc_beam_ultimate_shear = r.rc_beam_ultimate_shear;
-                d.q_long = q_long_by_elem.and_then(|m| m.get(&r.elem).copied());
-                (r.elem, d)
-            })
-            .collect(),
-    )
+}
+
+#[derive(Debug)]
+pub struct DemandError {
+    pub needs_analysis: bool,
+    member: Option<ElemId>,
+    reason: String,
+}
+
+impl DemandError {
+    pub fn member(id: ElemId, reason: impl Into<String>) -> Self {
+        Self {
+            needs_analysis: true,
+            member: Some(id),
+            reason: reason.into(),
+        }
+    }
+
+    pub fn configuration(reason: impl Into<String>) -> Self {
+        Self {
+            needs_analysis: false,
+            ..Self::from(reason.into())
+        }
+    }
+
+    pub fn into_issue(self, context: &str) -> UltimateIssue {
+        UltimateIssue {
+            needs_analysis: self.needs_analysis,
+            message: self.with_context(context),
+        }
+    }
+
+    pub fn with_context(self, context: &str) -> String {
+        let member = self
+            .member
+            .map_or_else(|| "unresolved".to_owned(), |id| id.0.to_string());
+        format!("{}; {context} member={member}", self.reason)
+    }
+}
+
+impl From<String> for DemandError {
+    fn from(reason: String) -> Self {
+        Self {
+            needs_analysis: true,
+            member: None,
+            reason,
+        }
+    }
+}
+
+impl From<ConfirmedResponseError> for DemandError {
+    fn from(error: ConfirmedResponseError) -> Self {
+        match error.member {
+            Some(id) => Self::member(id, error.reason),
+            None => Self::from(error.reason),
+        }
+    }
+}
+
+impl From<&str> for DemandError {
+    fn from(reason: &str) -> Self {
+        Self::from(reason.to_owned())
+    }
 }
 
 /// 保存長期termsの同一部材・同一位置6成分から、両軸の QL を含む静的ヒンジ需要を作る。
@@ -159,7 +186,7 @@ pub fn member_demand_from_pushover(
 pub fn complete_ultimate_static_demand<F>(
     model: &sepika_core::model::Model,
     force_of: F,
-) -> Result<Vec<(ElemId, MemberDemand)>, String>
+) -> Result<Vec<(ElemId, MemberDemand)>, UltimateIssue>
 where
     F: FnMut(sepika_core::ids::LoadCaseId) -> Result<Vec<(ElemId, MemberForces)>, String>,
 {
@@ -175,40 +202,39 @@ where
                 .join(", ")
         })
         .unwrap_or_else(|| "unresolved".into());
-    complete_static_demand(model, force_of).map_err(|reason: String| {
-        let member = if reason.contains("member=") { "" } else { " member=unresolved" };
-        format!("{reason}; mode=static_hinge purpose=frame_long selected_terms=[{selected_terms}]{member}")
+    complete_static_demand(model, force_of).map_err(|error| {
+        error.into_issue(&format!(
+            "mode=static_hinge purpose=frame_long selected_terms=[{selected_terms}]"
+        ))
     })
 }
 
 fn complete_static_demand<F>(
     model: &sepika_core::model::Model,
     mut force_of: F,
-) -> Result<Vec<(ElemId, MemberDemand)>, String>
+) -> Result<Vec<(ElemId, MemberDemand)>, DemandError>
 where
     F: FnMut(sepika_core::ids::LoadCaseId) -> Result<Vec<(ElemId, MemberForces)>, String>,
 {
-    let terms = sepika_core::load_combo::ultimate_gravity_terms(model)?;
+    let terms = sepika_core::load_combo::ultimate_gravity_terms(model)
+        .map_err(DemandError::configuration)?;
     if model.stress_cfg.tension_only_iteration
         && model
             .elements
             .iter()
             .any(|elem| matches!(elem.kind, ElementKind::Brace { tension_only: true }))
     {
-        return Err("gravity_superposition_unsupported: 引張専用ブレースの反復解析では、各ケースと長期架構用組合せ荷重に対するブレースの有効状態が同一と確認できないため、重力応力を合成できません".into());
+        return Err(DemandError::configuration("gravity_superposition_unsupported: 引張専用ブレースの反復解析では、各ケースと長期架構用組合せ荷重に対するブレースの有効状態が同一と確認できないため、重力応力を合成できません"));
     }
     let required: Vec<_> = model
         .elements
         .iter()
-        .filter_map(
-            |elem| match model.element_section(elem).and_then(|s| s.shape.as_ref())? {
-                SectionShape::RcBeamRect { .. } => Some((elem.id, true)),
-                SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. } => {
-                    Some((elem.id, false))
-                }
-                _ => None,
-            },
-        )
+        .filter_map(|elem| {
+            let kind = sepika_design_jp::ultimate::rc_ultimate_kind(
+                model.element_section(elem)?.shape.as_ref()?,
+            )?;
+            Some((elem.id, kind == sepika_design_jp::MemberKind::Girder))
+        })
         .collect();
     let mut combined: Option<Vec<(ElemId, MemberForces)>> = None;
     for &(case, factor) in &terms {
@@ -222,9 +248,9 @@ where
         let mut seen = std::collections::HashSet::new();
         for (id, mf) in &forces {
             if !seen.insert(*id) {
-                return Err(format!(
-                    "gravity_member_duplicate: case={} member={}",
-                    case.0, id.0
+                return Err(DemandError::member(
+                    *id,
+                    format!("gravity_member_duplicate: case={}", case.0),
                 ));
             }
             if mf.at.is_empty()
@@ -235,37 +261,37 @@ where
                 || mf.at.first().is_none_or(|r| r.0 != 0.0)
                 || mf.at.last().is_none_or(|r| r.0 != 1.0)
             {
-                return Err(format!(
-                    "gravity_positions_invalid: case={} member={}",
-                    case.0, id.0
+                return Err(DemandError::member(
+                    *id,
+                    format!("gravity_positions_invalid: case={}", case.0),
                 ));
             }
         }
         for (id, _) in &required {
             if !seen.contains(id) {
-                return Err(format!(
-                    "gravity_member_missing: case={} member={} purpose=frame_long",
-                    case.0, id.0
+                return Err(DemandError::member(
+                    *id,
+                    format!("gravity_member_missing: case={} purpose=frame_long", case.0),
                 ));
             }
         }
         if let Some(sum) = &mut combined {
             if sum.len() != forces.len() {
-                return Err(format!("gravity_grid_mismatch: case={}", case.0));
+                return Err(format!("gravity_grid_mismatch: case={}", case.0).into());
             }
             for (id, mf) in sum {
                 let other = forces
                     .iter()
                     .find(|(candidate, _)| candidate == id)
                     .ok_or_else(|| {
-                        format!("gravity_member_missing: case={} member={}", case.0, id.0)
+                        DemandError::member(*id, format!("gravity_member_missing: case={}", case.0))
                     })?;
                 if mf.at.len() != other.1.at.len()
                     || mf.at.iter().zip(&other.1.at).any(|(a, b)| a.0 != b.0)
                 {
-                    return Err(format!(
-                        "gravity_grid_mismatch: case={} member={}",
-                        case.0, id.0
+                    return Err(DemandError::member(
+                        *id,
+                        format!("gravity_grid_mismatch: case={}", case.0),
                     ));
                 }
                 for ((_, a), (_, b)) in mf.at.iter_mut().zip(&other.1.at) {
@@ -291,9 +317,9 @@ where
         .iter()
         .find(|(_, mf)| mf.at.iter().any(|(_, f)| f.iter().any(|v| !v.is_finite())))
     {
-        return Err(format!(
-            "gravity_sum_nonfinite: member={} 重力応力の合成値が非有限です",
-            member.0
+        return Err(DemandError::member(
+            *member,
+            "gravity_sum_nonfinite: 重力応力の合成値が非有限です",
         ));
     }
     Ok(forces
@@ -387,6 +413,32 @@ fn has_moment_free_end(
 mod tests {
     use super::*;
     use sepika_element::frame::beam::MemberForces;
+
+    #[test]
+    fn confirmed_demand_reports_exactly_one_member_field() {
+        for (member, expected) in [(Some(ElemId(17)), "17"), (None, "unresolved")] {
+            let error = ConfirmedResponseError {
+                member,
+                reason: "確定応答エラー".into(),
+            };
+            let message = DemandError::from(error).with_context("mode=confirmed_total");
+            assert_eq!(
+                message,
+                format!("確定応答エラー; mode=confirmed_total member={expected}")
+            );
+        }
+    }
+
+    #[test]
+    fn the_member_id_does_not_come_from_diagnostic_text() {
+        let text = "入力名 member=4";
+        assert!(DemandError::from(text)
+            .with_context("test")
+            .ends_with("member=unresolved"));
+        assert!(DemandError::member(ElemId(7), text)
+            .with_context("test")
+            .ends_with("member=7"));
+    }
 
     fn mf(rows: &[(f64, f64, f64, f64)]) -> MemberForces {
         // (pos, N, Qy, Mz)
@@ -533,112 +585,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn pushover_empty_returns_none() {
-        assert!(member_demand_from_pushover(&[], None).is_none());
-    }
-
-    #[test]
-    fn pushover_maps_response_and_optional_ql() {
-        use sepika_solver::nonlinear::pushover::RcColumnConfirmedActions;
-
-        let resp = [PushoverMemberResponse {
-            elem: ElemId(3),
-            axial: 2000.0,
-            m_strong: 3.0e6,
-            m_weak: 1.0e6,
-            shear_strong: 40_000.0,
-            shear_weak: 5_000.0,
-            rp: 0.01,
-            horizontal_force: 0.0,
-            wall_shear_signed: None,
-            rc_ultimate_shear: None,
-            rc_beam_ultimate_shear: None,
-            rc_column_actions: Some(RcColumnConfirmedActions {
-                face_positions_mm: [100.0, 2_850.0],
-                axial_range_n: [-5_000.0, 3_000.0],
-                path_min_axial_n: Some(-10_000.0),
-                max_shear_n: [40_000.0, 5_000.0],
-                max_moment_nmm: [3.0e6, 1.0e6],
-                max_torsion_nmm: 0.0,
-                path_directions: None,
-                gravity_absent: false,
-            }),
-            rc_column_table_compression_n: None,
-            rc_column_table_shear_n: None,
-            rc_column_force_issue: None,
-        }];
-        let mut ql = HashMap::new();
-        ql.insert(ElemId(3), 8_000.0);
-        let demand = member_demand_from_pushover(&resp, Some(&ql)).unwrap();
-        assert_eq!(demand.len(), 1);
-        let (id, d) = &demand[0];
-        assert_eq!(*id, ElemId(3));
-        assert!((d.n_axial - 2000.0).abs() < 1e-12);
-        assert_eq!(d.rp, Some(0.01));
-        let invalid_rp = PushoverMemberResponse {
-            rp: f64::NAN,
-            ..resp[0]
-        };
-        assert!(member_demand_from_pushover(&[invalid_rp], None).is_none());
-        assert_eq!(d.q_long, Some(8_000.0));
-        assert_eq!(d.rc_column_axial_range_n, Some([-5_000.0, 3_000.0]));
-        let mut invalid_span = resp[0];
-        invalid_span
-            .rc_column_actions
-            .as_mut()
-            .unwrap()
-            .face_positions_mm = [2_850.0, 100.0];
-        assert_eq!(
-            member_demand_from_pushover(&[invalid_span], None).unwrap()[0]
-                .1
-                .rc_column_axial_range_n,
-            None
-        );
-        for axial in [-2000.0, 0.0, 2000.0] {
-            let signed = [PushoverMemberResponse { axial, ..resp[0] }];
-            assert_eq!(
-                member_demand_from_pushover(&signed, None).unwrap()[0]
-                    .1
-                    .n_axial,
-                axial
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-mod wall_availability_tests {
-    use super::*;
-    #[test]
-    fn line_demand_rejects_legacy_wall_zero_and_nonfinite_but_preserves_measured_zero() {
-        let mut response = PushoverMemberResponse {
-            elem: ElemId(0),
-            m_strong: 0.0,
-            m_weak: 0.0,
-            shear_strong: 0.0,
-            shear_weak: 0.0,
-            axial: 0.0,
-            rp: 0.0,
-            horizontal_force: 0.0,
-            wall_shear_signed: None,
-            rc_ultimate_shear: None,
-            rc_beam_ultimate_shear: None,
-            rc_column_actions: None,
-            rc_column_table_compression_n: None,
-            rc_column_table_shear_n: None,
-            rc_column_force_issue: None,
-        };
-        let demand = member_demand_from_pushover(&[response], None).unwrap();
-        assert_eq!(demand.len(), 1);
-        assert_eq!(demand[0].1.n_axial, 0.0);
-        response.wall_shear_signed = Some(0.0);
-        assert!(member_demand_from_pushover(&[response], None).is_none());
-        response.wall_shear_signed = None;
-        response.m_strong = f64::NAN;
-        assert!(member_demand_from_pushover(&[response], None).is_none());
     }
 }
 

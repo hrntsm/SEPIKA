@@ -13,7 +13,6 @@ pub(crate) fn resolve_with_gravity_terms(
     basis: StrengthBasis,
     seismic: [&LoadCase; 2],
 ) -> Result<Vec<(ElemId, [f64; 2])>, String> {
-    use sepika_core::model::MemberLoadKind;
     let mut work = model.clone();
     work.load_cases
         .retain(|case| terms.iter().any(|(id, _)| *id == case.id) || !case.kind.is_long_term());
@@ -22,16 +21,10 @@ pub(crate) fn resolve_with_gravity_terms(
             continue;
         };
         for load in &mut case.nodal {
-            load.values = load.values.map(|value| value * factor);
+            load.scale(*factor);
         }
         for load in &mut case.member {
-            match &mut load.kind {
-                MemberLoadKind::Point { p, .. } => *p *= factor,
-                MemberLoadKind::Distributed { w1, w2, .. } => {
-                    *w1 *= factor;
-                    *w2 *= factor;
-                }
-            }
+            load.kind = load.kind.scaled(*factor);
         }
     }
     resolve_reference(&work, !terms.is_empty(), basis, Some(seismic))
@@ -78,7 +71,7 @@ fn resolve_reference(
     };
     let rc_faces: Vec<_> = walls
         .iter()
-        .map(|wall| StaticWallFace::new(wall, model).map_err(rc_context))
+        .map(|wall| StaticWallFace::new(wall, model).map_err(|error| rc_context(error.to_string())))
         .collect::<Result<_, _>>()?;
     let mut gravity = LoadCase {
         origin: Default::default(),
@@ -137,7 +130,7 @@ fn resolve_reference(
             for (base, factor) in [(ex, sign * g.ex_bottom[0]), (ey, sign * g.ex_bottom[1])] {
                 for load in &base.nodal {
                     let mut load = load.clone();
-                    load.values = load.values.map(|v| v * factor);
+                    load.scale(factor);
                     case.nodal.push(load);
                 }
             }
@@ -165,7 +158,7 @@ fn resolve_reference(
     for (i, (w, face)) in walls.iter().zip(rc_faces).enumerate() {
         let ng = if has_gravity {
             face.recover(&gravity_batch)
-                .map_err(rc_context)?
+                .map_err(|error| rc_context(error.to_string()))?
                 .compression_n
         } else {
             0.0
@@ -180,7 +173,9 @@ fn resolve_reference(
                 .iter()
                 .map(|(id, f)| (*id, f.at.as_slice()))
                 .collect();
-            let f = face.recover(&batch).map_err(rc_context)?;
+            let f = face
+                .recover(&batch)
+                .map_err(|error| rc_context(error.to_string()))?;
             if f.shear_n == 0.0 {
                 return Err(format!(
                     "壁 ID {} 参照分岐 {sign}: Q=0でM/(QD)が未解決です",

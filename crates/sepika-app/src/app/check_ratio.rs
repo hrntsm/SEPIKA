@@ -1,8 +1,7 @@
 //! 検定比と未評価範囲の集計。
 use super::{MemberChecks, PositionCheck};
 use sepika_core::ids::{ElemId, NodeId};
-pub use sepika_design_jp::{dominant_kind, ratio_for_filter, CheckRatioFilter};
-use sepika_design_jp::{CheckComponent, CheckOutcome};
+use sepika_design_jp::{ratio_for_filter, CheckComponent, CheckOutcome, CheckRatioFilter};
 use std::collections::{BTreeMap, HashMap};
 
 /// 部材（または節点）ごとに、フィルタ適用後の検定比・OK フラグを集計する
@@ -67,7 +66,7 @@ pub fn position_marker_ratios(
 pub fn has_unrated_positions(positions: &[PositionCheck]) -> bool {
     positions
         .iter()
-        .any(|p| crate::app::check_is_unrated(&p.outcome))
+        .any(|p| sepika_design_jp::check_is_unrated(&p.outcome))
 }
 
 pub fn governing_column_assumption(positions: &[PositionCheck]) -> Option<&'static str> {
@@ -124,7 +123,7 @@ pub fn incomplete_joint_nodes<'a>(
 ) -> std::collections::HashSet<NodeId> {
     items
         .into_iter()
-        .filter_map(|(node, outcome)| crate::app::check_is_unrated(outcome).then_some(node))
+        .filter_map(|(node, outcome)| sepika_design_jp::check_is_unrated(outcome).then_some(node))
         .collect()
 }
 

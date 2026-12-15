@@ -3,41 +3,17 @@
 //! 実解析要素へ接続されない純せん断参考骨格を算定する。
 //! 長さ `[mm]`、面積 `[mm²]`、応力 `[N/mm²]`、力 `[N]` を用いる。
 
+use sepika_section::rc_wall_capacity::{wall_shear_ultimate, RcWallShearInput};
+
 /// RC 造耐震壁のせん断トリリニア算定の入力。
-///
-/// 単位は SI 系（長さ `[mm]`・面積 `[mm²]`・応力 `[N/mm²]`・軸力 `[N]`）で統一する。
 #[derive(Clone, Copy, Debug)]
 pub struct WallShearTrilinearInput {
-    /// 採用するRC壁終局せん断耐力の算定方式。
-    pub method: sepika_core::model::RcWallShearMethod,
-    /// 壁高さ（上下梁中心間）`[mm]`。
+    /// 壁高さ（上下梁中心間）[mm]。
     pub wall_height_mm: f64,
-    /// 壁長さ（側柱中心間）`[mm]`。
+    /// 壁長さ（側柱中心間）[mm]。
     pub wall_length_mm: f64,
-    /// コンクリート設計基準強度 Fc `[N/mm²]`。
-    pub fc: f64,
-    /// 等価壁厚 te `[mm]`（I 形断面を等価長方形に置換した幅。壁厚 t の 1.5 倍以下）。
-    pub te: f64,
-    /// 壁厚 t `[mm]`（pwh = Pwh·t/te の換算に用いる）。
-    pub t: f64,
-    /// 付帯柱を含めた耐震壁の全長 D `[mm]`。
-    pub d_wall: f64,
-    /// 圧縮側柱のせい Dc `[mm]`（有効せい d = D − Dc/2）。有限の正値が必須。
-    pub dc_compression: f64,
-    /// 引張側柱の主筋断面積 at `[mm²]`（pte = 100·at/(te·d) の分子）。
-    pub tension_column_at: f64,
-    /// 水平せん断補強筋（横筋）の材料強度 σwh `[N/mm²]`。
-    pub sigma_wh: f64,
-    /// 実壁厚に対する横筋比（小数）。βsでは等価壁厚へ換算しない。
-    pub pwh_ratio: f64,
-    /// 壁板の実壁厚基準の鉛直せん断補強筋比（小数）。
-    pub pwv_ratio: f64,
-    /// 平均圧縮軸応力度 `[N/mm²]`。
-    pub sigma_0: f64,
-    /// せん断スパン比 M/(QD)。骨格では有限の正値が必須。
-    pub shear_span_ratio: f64,
-    /// 開口 (幅, 高さ, 壁高さ, 柱心距離) `[mm]`。骨格は None のみ対応。
-    pub opening: Option<(f64, f64, f64, f64)>,
+    /// 断面耐力の入力。参考骨格には無開口かつ有限正のせん断スパン比が必要。
+    pub capacity: RcWallShearInput,
 }
 
 /// 純せん断のひび割れ・終局点の耐力と終局割線剛性比。
@@ -97,46 +73,23 @@ impl WallShearTrilinear {
 /// 無開口壁のせん断ひび割れ耐力 `[N]`。Fc `[N/mm²]`・実壁厚/柱心距離 `[mm]` を用いる。
 /// 有開口、Fcが360 kgf/cm²相当を超える場合、入力・面積・耐力が非有限または非正の場合はエラー。
 pub fn wall_shear_crack(inp: &WallShearTrilinearInput) -> Result<f64, String> {
-    if inp.opening.is_some() {
+    if inp.capacity.opening.is_some() {
         return Err("有開口壁のQc用開口低減率が未確定のため参考骨格は未対応です".into());
     }
-    sepika_section::rc_wall_capacity::wall_shear_crack(inp.fc, inp.t, inp.wall_length_mm)
+    sepika_section::rc_wall_capacity::wall_shear_crack(
+        inp.capacity.fc,
+        inp.capacity.t,
+        inp.wall_length_mm,
+    )
 }
 
 /// 横筋比（実壁厚基準）・横筋降伏強度/Fc `[N/mm²]` から終局割線剛性比を求める。
 /// 強度は有限正、比は有限かつ 0〜0.015。Fc の原研究範囲外はエラー。
 pub fn wall_shear_beta_s(inp: &WallShearTrilinearInput) -> Result<f64, String> {
-    sepika_section::rc_wall_capacity::wall_shear_beta_s(inp.fc, inp.sigma_wh, inp.pwh_ratio)
-}
-
-/// 開口低減率 r（無次元、耐震壁。RC 終局強度設計資料）。
-///
-/// `r = 1 − max(r0, l0/lw, h0/h)`、`r0 = √(h0·l0/(h·lw))`。
-/// 無開口（`opening == None`）は 1.0。極端な開口で負になる場合は 0 にクランプする。
-pub fn wall_shear_opening_reduction(opening: Option<(f64, f64, f64, f64)>) -> f64 {
-    sepika_section::rc_wall_capacity::wall_opening_reduction_strength(opening)
-}
-
-/// 終局せん断耐力 `[N]`。横筋比は実壁厚基準で入力し、耐力式で等価壁厚換算する。
-/// 両側柱付き壁が前提で、圧縮側柱せいが非有限・非正ならエラー。
-/// その他の不正入力・開口低減はcoreの耐力単体評価に従い、骨格の適用条件は一括算定入口で検査する。
-pub fn wall_shear_ultimate(inp: &WallShearTrilinearInput) -> Result<f64, String> {
-    sepika_section::rc_wall_capacity::wall_shear_ultimate(
-        &sepika_section::rc_wall_capacity::RcWallShearInput {
-            method: inp.method,
-            fc: inp.fc,
-            te: inp.te,
-            t: inp.t,
-            d_wall: inp.d_wall,
-            dc_compression: inp.dc_compression,
-            tension_column_at: inp.tension_column_at,
-            sigma_wh: inp.sigma_wh,
-            pwh_ratio: inp.pwh_ratio,
-            pwv_ratio: inp.pwv_ratio,
-            sigma_0: inp.sigma_0,
-            shear_span_ratio: inp.shear_span_ratio,
-            opening: inp.opening,
-        },
+    sepika_section::rc_wall_capacity::wall_shear_beta_s(
+        inp.capacity.fc,
+        inp.capacity.sigma_wh,
+        inp.capacity.pwh_ratio,
     )
 }
 
@@ -153,25 +106,25 @@ pub fn wall_shear_trilinear(inp: &WallShearTrilinearInput) -> Result<WallShearTr
         return Err("壁高さ/壁長が原研究範囲 0.33〜1.63 外です".into());
     }
     if [
-        inp.te,
-        inp.t,
-        inp.d_wall,
-        inp.dc_compression,
-        inp.tension_column_at,
+        inp.capacity.te,
+        inp.capacity.t,
+        inp.capacity.d_wall,
+        inp.capacity.dc_compression,
+        inp.capacity.tension_column_at,
     ]
     .iter()
     .any(|v| !v.is_finite() || *v <= 0.0)
-        || !inp.sigma_0.is_finite()
+        || !inp.capacity.sigma_0.is_finite()
     {
         return Err("せん断耐力の断面・材料入力が有限の有効値ではありません".into());
     }
-    if !inp.shear_span_ratio.is_finite() || inp.shear_span_ratio <= 0.0 {
+    if !inp.capacity.shear_span_ratio.is_finite() || inp.capacity.shear_span_ratio <= 0.0 {
         return Err("せん断スパン比 M/(QD) が有限の正値ではありません".into());
     }
-    if !inp.pwv_ratio.is_finite() || inp.pwv_ratio < 0.0 {
+    if !inp.capacity.pwv_ratio.is_finite() || inp.capacity.pwv_ratio < 0.0 {
         return Err("縦筋比 pwv_ratio は有限の非負値が必要です".into());
     }
-    let qu = wall_shear_ultimate(inp)?;
+    let qu = wall_shear_ultimate(&inp.capacity)?;
     if !qu.is_finite() || !qc.is_finite() || qc <= 0.0 || qu <= qc {
         return Err("Qc < Qu を満たさないためせん断トリリニア骨格を算定できません".into());
     }
@@ -188,28 +141,30 @@ mod tests {
     use super::*;
     fn base_input() -> WallShearTrilinearInput {
         WallShearTrilinearInput {
-            method: sepika_core::model::RcWallShearMethod::ArakawaMin,
             wall_height_mm: 3000.0,
             wall_length_mm: 4000.0,
-            fc: 24.0,
-            te: 180.0,
-            t: 180.0,
-            d_wall: 4600.0,
-            dc_compression: 600.0,
-            tension_column_at: 3097.0,
-            sigma_wh: 295.0,
-            pwh_ratio: 0.002,
-            pwv_ratio: 0.006,
-            sigma_0: 1.0,
-            shear_span_ratio: 1.5,
-            opening: None,
+            capacity: RcWallShearInput {
+                method: sepika_core::model::RcWallShearMethod::ArakawaMin,
+                fc: 24.0,
+                te: 180.0,
+                t: 180.0,
+                d_wall: 4600.0,
+                dc_compression: 600.0,
+                tension_column_at: 3097.0,
+                sigma_wh: 295.0,
+                pwh_ratio: 0.002,
+                pwv_ratio: 0.006,
+                sigma_0: 1.0,
+                shear_span_ratio: 1.5,
+                opening: None,
+            },
         }
     }
     #[test]
     fn ultimate_capacity_rejects_missing_compression_column() {
         let mut input = base_input();
-        input.dc_compression = 0.0;
-        assert!(wall_shear_ultimate(&input)
+        input.capacity.dc_compression = 0.0;
+        assert!(wall_shear_ultimate(&input.capacity)
             .unwrap_err()
             .contains("圧縮側柱せい"));
         assert!(wall_shear_trilinear(&input).is_err());
@@ -218,14 +173,14 @@ mod tests {
     #[test]
     fn reference_skeleton_caps_horizontal_reinforcement_contribution() {
         let mut input = base_input();
-        input.t = 300.0;
-        input.te = 300.0;
-        input.d_wall = 4300.0;
-        input.dc_compression = 300.0;
-        input.tension_column_at = 10.0 * std::f64::consts::PI * 121.0;
-        input.pwh_ratio = 0.012;
-        input.pwv_ratio = 0.002;
-        input.sigma_0 = 0.0;
+        input.capacity.t = 300.0;
+        input.capacity.te = 300.0;
+        input.capacity.d_wall = 4300.0;
+        input.capacity.dc_compression = 300.0;
+        input.capacity.tension_column_at = 10.0 * std::f64::consts::PI * 121.0;
+        input.capacity.pwh_ratio = 0.012;
+        input.capacity.pwv_ratio = 0.002;
+        input.capacity.sigma_0 = 0.0;
         for (method, expected) in [
             (
                 sepika_core::model::RcWallShearMethod::ArakawaMin,
@@ -236,13 +191,13 @@ mod tests {
                 2_866_550.520267919,
             ),
         ] {
-            input.method = method;
-            assert!((wall_shear_ultimate(&input).unwrap() - expected).abs() < 1e-6);
+            input.capacity.method = method;
+            assert!((wall_shear_ultimate(&input.capacity).unwrap() - expected).abs() < 1e-6);
             let skeleton = wall_shear_trilinear(&input).unwrap();
             assert!((skeleton.qu - expected).abs() < 1e-6);
         }
         for invalid in [f64::NAN, f64::INFINITY, -0.001] {
-            input.pwv_ratio = invalid;
+            input.capacity.pwv_ratio = invalid;
             assert!(wall_shear_trilinear(&input).unwrap_err().contains("縦筋比"));
         }
     }
@@ -251,24 +206,24 @@ mod tests {
     fn horizontal_rebar_beta_matches_independent_expected_values() {
         let mut input = base_input();
         assert!((wall_shear_beta_s(&input).unwrap() - 0.1513083333333333).abs() < 1e-12);
-        input.pwh_ratio = 0.006;
+        input.capacity.pwh_ratio = 0.006;
         assert!((wall_shear_beta_s(&input).unwrap() - 0.173925).abs() < 1e-12);
-        input.pwh_ratio = 0.004;
-        input.sigma_wh = 345.0;
+        input.capacity.pwh_ratio = 0.004;
+        input.capacity.sigma_wh = 345.0;
         assert!((wall_shear_beta_s(&input).unwrap() - 0.16645).abs() < 1e-12);
-        input.te = 270.0;
+        input.capacity.te = 270.0;
         assert!((wall_shear_beta_s(&input).unwrap() - 0.16645).abs() < 1e-12);
     }
     #[test]
     fn invalid_horizontal_strength_and_ratio_are_errors() {
         for strength in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             let mut input = base_input();
-            input.sigma_wh = strength;
+            input.capacity.sigma_wh = strength;
             assert!(wall_shear_beta_s(&input).is_err());
         }
         for ratio in [-0.001, f64::NAN, f64::INFINITY, 0.016] {
             let mut input = base_input();
-            input.pwh_ratio = ratio;
+            input.capacity.pwh_ratio = ratio;
             assert!(wall_shear_beta_s(&input).is_err());
         }
     }
@@ -298,13 +253,13 @@ mod tests {
     #[test]
     fn crack_force_uses_real_wall_thickness_and_column_center_length() {
         let mut input = base_input();
-        input.t = 200.0;
+        input.capacity.t = 200.0;
         input.wall_length_mm = 4200.0;
         assert!((wall_shear_crack(&input).unwrap() - 920_218.95).abs() < 1e-6);
-        input.te = 300.0;
-        input.tension_column_at = 100_000.0;
-        input.sigma_0 = 5.0;
-        input.pwh_ratio = 0.015;
+        input.capacity.te = 300.0;
+        input.capacity.tension_column_at = 100_000.0;
+        input.capacity.sigma_0 = 5.0;
+        input.capacity.pwh_ratio = 0.015;
         assert!((wall_shear_crack(&input).unwrap() - 920_218.95).abs() < 1e-6);
         input.wall_length_mm = 2100.0;
         assert!((wall_shear_crack(&input).unwrap() - 460_109.475).abs() < 1e-6);
@@ -312,9 +267,9 @@ mod tests {
     #[test]
     fn full_shear_skeleton_matches_independent_hand_calculation() {
         let mut input = base_input();
-        input.fc = 17.0;
-        input.te = 270.0;
-        input.pwh_ratio = 0.015;
+        input.capacity.fc = 17.0;
+        input.capacity.te = 270.0;
+        input.capacity.pwh_ratio = 0.015;
         let properties = sepika_core::section_shape::wall_rectangular_section_properties(
             4000.0,
             180.0,
@@ -340,8 +295,8 @@ mod tests {
             for field in 0..3 {
                 let mut input = base_input();
                 match field {
-                    0 => input.fc = bad,
-                    1 => input.t = bad,
+                    0 => input.capacity.fc = bad,
+                    1 => input.capacity.t = bad,
                     _ => input.wall_length_mm = bad,
                 }
                 assert!(
@@ -352,15 +307,15 @@ mod tests {
         }
         for (t, l, fc) in [(f64::MAX, 2.0, 24.0), (1e200, 1e200, 1.0)] {
             let mut input = base_input();
-            input.t = t;
+            input.capacity.t = t;
             input.wall_length_mm = l;
-            input.fc = fc;
+            input.capacity.fc = fc;
             assert!(
                 matches!(wall_shear_crack(&input), Err(reason) if reason.contains("算定できません"))
             );
         }
         let mut input = base_input();
-        input.opening = Some((200.0, 200.0, 3000.0, 4000.0));
+        input.capacity.opening = Some((200.0, 200.0, 3000.0, 4000.0));
         assert!(
             matches!(wall_shear_crack(&input), Err(reason) if reason.contains("Qc用開口低減率が未確定"))
         );
@@ -369,16 +324,16 @@ mod tests {
     #[test]
     fn crack_force_accepts_exact_fc_limit_but_not_the_next_value() {
         let mut input = base_input();
-        input.t = 200.0;
+        input.capacity.t = 200.0;
         input.wall_length_mm = 4200.0;
-        input.fc = 35.30394;
+        input.capacity.fc = 35.30394;
         // 原式の単位で 12.9 kgf/cm² × 20 cm × 420 cm を N に換算した値。
         assert!((wall_shear_crack(&input).unwrap() - 1_062_648.594).abs() < 1e-6);
         assert!(wall_shear_trilinear(&input)
             .unwrap_err()
             .contains("剛性低下率の原研究範囲"));
 
-        input.fc = input.fc.next_up();
+        input.capacity.fc = input.capacity.fc.next_up();
         assert!(wall_shear_crack(&input)
             .unwrap_err()
             .contains("360 kgf/cm²"));
@@ -411,10 +366,13 @@ mod tests {
     #[test]
     fn unsupported_skeleton_is_not_rounded_into_success() {
         let mut input = base_input();
-        input.opening = Some((200.0, 200.0, 3000.0, 4000.0));
-        assert!(wall_shear_trilinear(&input).is_err());
-        input.opening = None;
-        input.t = 1e6;
+        input.capacity.opening = Some((200.0, 200.0, 3000.0, 4000.0));
+        assert!(wall_shear_ultimate(&input.capacity).unwrap() > 0.0);
+        assert!(wall_shear_trilinear(&input)
+            .unwrap_err()
+            .contains("有開口壁"));
+        input.capacity.opening = None;
+        input.capacity.t = 1e6;
         assert!(wall_shear_trilinear(&input).is_err());
     }
 
@@ -425,14 +383,14 @@ mod tests {
             sepika_core::model::RcWallShearMethod::ArakawaMean,
         ] {
             let mut input = base_input();
-            input.method = method;
-            input.fc = 17.0;
-            input.te = 270.0;
-            input.pwh_ratio = 0.015;
-            input.shear_span_ratio = 1.0;
+            input.capacity.method = method;
+            input.capacity.fc = 17.0;
+            input.capacity.te = 270.0;
+            input.capacity.pwh_ratio = 0.015;
+            input.capacity.shear_span_ratio = 1.0;
             let accepted = wall_shear_trilinear(&input).unwrap();
-            input.shear_span_ratio = 0.0;
-            assert_eq!(wall_shear_ultimate(&input).unwrap(), accepted.qu);
+            input.capacity.shear_span_ratio = 0.0;
+            assert_eq!(wall_shear_ultimate(&input.capacity).unwrap(), accepted.qu);
             assert!(
                 matches!(wall_shear_trilinear(&input), Err(reason) if reason.contains("せん断スパン比"))
             );
@@ -442,18 +400,18 @@ mod tests {
     #[test]
     fn skeleton_requires_finite_positive_shear_span_ratio() {
         let mut input = base_input();
-        input.fc = 17.0;
-        input.te = 270.0;
-        input.pwh_ratio = 0.015;
+        input.capacity.fc = 17.0;
+        input.capacity.te = 270.0;
+        input.capacity.pwh_ratio = 0.015;
         assert!(wall_shear_trilinear(&input).is_ok());
         for ratio in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-            input.shear_span_ratio = ratio;
+            input.capacity.shear_span_ratio = ratio;
             assert!(matches!(wall_shear_trilinear(&input), Err(reason)
                 if reason.contains("せん断スパン比") && reason.contains("有限の正値")));
         }
-        input.shear_span_ratio = 0.5;
+        input.capacity.shear_span_ratio = 0.5;
         let below_range = wall_shear_trilinear(&input).unwrap();
-        input.shear_span_ratio = 1.0;
+        input.capacity.shear_span_ratio = 1.0;
         let lower_bound = wall_shear_trilinear(&input).unwrap();
         assert_eq!(below_range.qu, lower_bound.qu);
     }

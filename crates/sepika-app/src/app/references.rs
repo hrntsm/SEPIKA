@@ -83,6 +83,113 @@ pub struct TargetReference {
     pub lifetime: String,
 }
 
+/// 節点・壁の同一実行内の根拠。表示名や表示順には依存しない。
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum DesignCheckKey {
+    Joint(NodeId, sepika_design_jp::joint_wiring::JointKind),
+    Wall {
+        plate: Option<sepika_core::ids::WallPlateId>,
+        elem: Option<ElemId>,
+        node: Option<NodeId>,
+        case: String,
+        kind: sepika_design_jp::wall_check::WallCheckKind,
+        method: Option<sepika_core::model::RcWallShearMethod>,
+    },
+}
+
+impl DesignCheckKey {
+    pub(super) fn wall(wall: &sepika_design_jp::wall_check::WallCheck) -> Self {
+        Self::Wall {
+            plate: wall.plate,
+            elem: wall.elem,
+            node: wall.node,
+            case: wall.case.clone(),
+            kind: wall.kind,
+            method: wall.shear_method,
+        }
+    }
+
+    pub(super) fn target(&self, model: &sepika_core::model::Model) -> Option<ReferenceTarget> {
+        match self {
+            Self::Joint(node, _) => Some(ReferenceTarget::Node(*node)),
+            Self::Wall {
+                elem, node, plate, ..
+            } => elem
+                .filter(|id| model.element(*id).is_some())
+                .map(ReferenceTarget::Member)
+                .or_else(|| {
+                    node.filter(|id| model.node(*id).is_some())
+                        .map(ReferenceTarget::Node)
+                })
+                .or_else(|| {
+                    plate
+                        .and_then(|id| model.wall_plates.iter().find(|p| p.id == id))
+                        .and_then(|plate| plate.boundary_nodes(model))
+                        .and_then(|nodes| nodes.first().copied())
+                        .map(ReferenceTarget::Node)
+                }),
+        }
+    }
+}
+
+pub struct DesignCheckEvidence<'a> {
+    pub label: String,
+    pub outcome: &'a sepika_design_jp::CheckOutcome,
+    pub recommendation: bool,
+    pub scope: Option<&'a str>,
+}
+
+impl ResultsBundle {
+    /// 参照した節点または壁の検定を取得する。欠落・重複・対象不一致は拒否する。
+    pub fn design_check_evidence(
+        &self,
+        reference: &ResultReference,
+        model: &sepika_core::model::Model,
+    ) -> Result<DesignCheckEvidence<'_>, String> {
+        let key = reference.display.check.as_ref().ok_or("検定項目が欠落")?;
+        if reference.kind != ResultInputKey::Design
+            || key.target(model) != Some(reference.target.target)
+        {
+            return Err("検定対象が一致しません".into());
+        }
+        fn unique<T>(mut matches: impl Iterator<Item = T>) -> Result<T, String> {
+            let result = matches.next().ok_or("参照した検定項目が欠落しています")?;
+            if matches.next().is_some() {
+                return Err("参照した検定項目が重複しています".into());
+            }
+            Ok(result)
+        }
+        match key {
+            DesignCheckKey::Joint(node, kind) => {
+                let joint = unique(
+                    self.joint_checks
+                        .iter()
+                        .filter(|joint| joint.node == *node && &joint.kind == kind),
+                )?;
+                Ok(DesignCheckEvidence {
+                    label: format!("節点{}/{}", joint.node.0, joint.label),
+                    outcome: &joint.outcome,
+                    recommendation: joint.is_hoop_recommendation(),
+                    scope: joint.seismic_scope.as_ref().map(|s| s.description()),
+                })
+            }
+            DesignCheckKey::Wall { .. } => {
+                let wall = unique(
+                    self.wall_checks
+                        .iter()
+                        .filter(|wall| wall.seismic_target && &DesignCheckKey::wall(wall) == key),
+                )?;
+                Ok(DesignCheckEvidence {
+                    label: wall.label(),
+                    outcome: &wall.outcome,
+                    recommendation: false,
+                    scope: wall.seismic_scope.as_ref().map(|s| s.description()),
+                })
+            }
+        }
+    }
+}
+
 /// 表示条件は計算入力と独立して保存できる。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DisplayConditions {
@@ -91,6 +198,7 @@ pub struct DisplayConditions {
     pub frame: Option<ReferenceTarget>,
     pub direction: Option<String>,
     pub component: Option<String>,
+    pub check: Option<DesignCheckKey>,
     pub unit: Option<String>,
     pub position: Option<f64>,
     pub mode: Option<u32>,

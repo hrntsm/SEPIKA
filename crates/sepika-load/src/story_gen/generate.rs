@@ -1,7 +1,7 @@
 //! 階（Story）生成の本体。
 
-use super::reactions::static_reactions;
 use super::*;
+use crate::simple_beam::static_reactions;
 use std::collections::HashSet;
 use std::ops::Add;
 

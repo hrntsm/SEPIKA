@@ -3,11 +3,9 @@ use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId};
 use sepika_core::model::{ElementKind, Model};
 use sepika_core::model::{EndCondition, FrameSectionUse, LoadCase, LoadCaseKind, LoadCombination};
 use sepika_core::section_shape::SectionShape;
+use sepika_design_jp::steel_route_two::{apply_steel_route_two, SeismicScope, SteelRouteTwoDemand};
 use sepika_design_jp::{CheckComponent, CheckKind, CheckResult};
 use sepika_design_jp::{CheckOutcome, MemberDesignCheckOptions, MemberDesignCheckReport};
-use sepika_job::steel_route_two::{
-    apply_steel_route_two, member_scope, SteelRouteTwoDemand, SCOPE,
-};
 use std::collections::HashMap;
 
 include!("../../../../tests/support/steel_route_two_fixtures.rs");
@@ -64,12 +62,30 @@ fn opting_in_saves_the_direct_signed_combination_with_its_own_input() {
     );
     assert_eq!(brace_n(&app), 0.0);
     let report = app.current_design_results().unwrap();
+    let bytes = rmp_serde::to_vec_named(&report.member_checks).unwrap();
+    let saved: Vec<crate::app::MemberChecks> = rmp_serde::from_slice(&bytes).unwrap();
+    let position = saved
+        .iter()
+        .find(|row| row.elem == ElemId(3))
+        .unwrap()
+        .positions
+        .iter()
+        .find(|p| p.seismic_scope.is_some())
+        .unwrap();
+    assert_eq!(
+        position.seismic_scope.as_ref().unwrap().overview(),
+        sepika_design_jp::steel_route_two::SCOPE
+    );
+    assert!(position
+        .scope_description()
+        .unwrap()
+        .contains("地震成分の倍率"));
     assert!(report.member_checks.iter().any(|member| {
         member.elem == ElemId(3)
             && member
                 .positions
                 .iter()
-                .any(|p| member_scope(&p.outcome).is_some_and(|scope| scope.starts_with(SCOPE)))
+                .any(|p| matches!(p.seismic_scope, Some(SeismicScope::Amplified(_))))
     }));
 }
 
@@ -87,7 +103,7 @@ fn held_direction_reports_incomplete_and_keeps_an_independent_geometry_failure()
             }],
         })
     };
-    let mut report = MemberDesignCheckReport {
+    let report = MemberDesignCheckReport {
         member_checks: vec![
             (
                 ElemId(0),
@@ -106,8 +122,8 @@ fn held_direction_reports_incomplete_and_keeps_an_independent_geometry_failure()
         ],
         ..Default::default()
     };
-    apply_steel_route_two(
-        &mut report,
+    let report = apply_steel_route_two(
+        report,
         &model,
         &MemberDesignCheckOptions::default(),
         Ok(SteelRouteTwoDemand {
@@ -119,6 +135,10 @@ fn held_direction_reports_incomplete_and_keeps_an_independent_geometry_failure()
             direction_issue: Some("筋かいの圧縮,要確認".into()),
         }),
     );
+    assert!(report
+        .member_checks
+        .iter()
+        .any(|(_, row)| matches!(row.seismic_scope, Some(SeismicScope::Unavailable))));
     let mut app = App::default();
     assert!(app.load_model(model));
     app.core.scoped.results = Some(crate::app::ResultsBundle {

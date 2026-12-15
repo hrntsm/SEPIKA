@@ -1,6 +1,68 @@
 //! 二次部材（小梁・間柱）。全体解析（剛性行列）には算入しない。
 
 use super::*;
+use crate::geom::same_member_endpoint;
+
+/// 二次部材を新規に配置する親（作業範囲）。
+///
+/// [`SecondaryParent::Unassigned`] はどの床領域・壁領域にも入れず未割当へ置く。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecondaryParent {
+    Floor(FloorRegionId),
+    Wall(WallRegionId),
+    Unassigned,
+}
+
+impl SecondaryParent {
+    pub fn accepts(self, kind: SecondaryMemberKind) -> bool {
+        match self {
+            SecondaryParent::Floor(_) => kind == SecondaryMemberKind::Beam,
+            SecondaryParent::Wall(_) => kind == SecondaryMemberKind::Post,
+            SecondaryParent::Unassigned => true,
+        }
+    }
+
+    /// 点 `p` [mm] が親領域（床領域・壁領域）の内部または境界上にあるか。
+    /// 親を持たない [`SecondaryParent::Unassigned`] は常に `true`。
+    pub fn contains_point(self, model: &Model, p: [f64; 3]) -> bool {
+        match self {
+            SecondaryParent::Floor(id) => {
+                model.floor_region_contains_point_including_boundary(id, p)
+            }
+            SecondaryParent::Wall(id) => model.wall_region_contains_point_including_boundary(id, p),
+            SecondaryParent::Unassigned => true,
+        }
+    }
+
+    /// 配置先に選べる支持部材。主架構の有効な 2 節点支持材と、同じ種別の既存二次部材のうち、
+    /// 材軸の両端が親領域（作業範囲）の内側または境界上にあるもの。
+    pub fn support_candidates(
+        self,
+        model: &Model,
+        kind: SecondaryMemberKind,
+    ) -> Vec<SupportMemberId> {
+        let mut out = Vec::new();
+        for e in &model.elements {
+            if e.kind.is_primary_frame_support() && e.nodes.len() == 2 {
+                out.push(SupportMemberId::Primary(e.id));
+            }
+        }
+        match kind {
+            SecondaryMemberKind::Beam => {
+                out.extend(model.beams().map(|sm| SupportMemberId::Secondary(sm.id)));
+            }
+            SecondaryMemberKind::Post => {
+                out.extend(model.posts().map(|sm| SupportMemberId::Secondary(sm.id)));
+            }
+        }
+        out.retain(|support| {
+            model.support_member_axis(*support).is_some_and(|(a, b)| {
+                self.contains_point(model, a) && self.contains_point(model, b)
+            })
+        });
+        out
+    }
+}
 
 /// 二次部材の種別。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -180,13 +242,6 @@ pub struct SecondaryBeamAxis {
     pub detached: bool,
 }
 
-/// 端点座標が一致するか（[`crate::geom::MEMBER_AXIS_TOL_MM`] 以内）。
-fn points_equal(a: [f64; 3], b: [f64; 3]) -> bool {
-    let delta = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-    delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]
-        <= crate::geom::MEMBER_AXIS_TOL_MM * crate::geom::MEMBER_AXIS_TOL_MM
-}
-
 /// 片持ち以外は両端支持として扱う（片持ちの自由端は常に端番号 1）。
 fn ends_end_support(ends: &SecondaryMemberEnds) -> [EndSupport; 2] {
     match ends {
@@ -220,7 +275,8 @@ impl Model {
     /// 点 `p` が主架構の幾何にあるか（要素が接続する節点、または水平大梁の材軸上）。
     fn point_on_primary_geometry(&self, p: [f64; 3]) -> bool {
         if self.nodes.iter().any(|n| {
-            points_equal(n.coord, p) && self.elements.iter().any(|e| e.nodes.contains(&n.id))
+            same_member_endpoint(n.coord, p)
+                && self.elements.iter().any(|e| e.nodes.contains(&n.id))
         }) {
             return true;
         }
@@ -469,7 +525,7 @@ impl Model {
                     .iter()
                     .enumerate()
                     .filter(|(j, (_, _, a, b))| {
-                        *j != i && (points_equal(*a, p) || points_equal(*b, p))
+                        *j != i && (same_member_endpoint(*a, p) || same_member_endpoint(*b, p))
                     })
                     .map(|(j, _)| j)
                     .collect();
@@ -1001,6 +1057,95 @@ mod tests {
             end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
             plastic_zone: None,
             spring: None,
+        }
+    }
+
+    #[test]
+    fn 支持部材候補は親領域内の材軸に絞る() {
+        let mut model = two_girder_model();
+        model
+            .nodes
+            .extend([node(6, [-4000., 0., 0.]), node(7, [-4000., 4000., 0.])]);
+        model.elements.push(element_beam(2, 6, 7));
+        model.floor_regions.push(FloorRegion::new(
+            FloorRegionId(0),
+            vec![NodeId(0), NodeId(1), NodeId(3), NodeId(2)],
+        ));
+        let parent = SecondaryParent::Floor(FloorRegionId(0));
+        assert_eq!(
+            parent.support_candidates(&model, SecondaryMemberKind::Beam),
+            [
+                SupportMemberId::Primary(ElemId(0)),
+                SupportMemberId::Primary(ElemId(1))
+            ]
+        );
+    }
+
+    #[test]
+    fn 支持候補は解析方式によらず有効な主架構だけを含む() {
+        for secondary_kind in [SecondaryMemberKind::Beam, SecondaryMemberKind::Post] {
+            let mut model = two_girder_model();
+            model.floor_regions.push(FloorRegion::new(
+                FloorRegionId(0),
+                vec![NodeId(0), NodeId(1), NodeId(3), NodeId(2)],
+            ));
+            let parent = match secondary_kind {
+                SecondaryMemberKind::Beam => SecondaryParent::Floor(FloorRegionId(0)),
+                SecondaryMemberKind::Post => {
+                    for node in &mut model.nodes {
+                        node.coord = [node.coord[0], 0.0, node.coord[1]];
+                    }
+                    let boundary = model.floor_regions.remove(0).boundary;
+                    model
+                        .wall_regions
+                        .push(WallRegion::new(WallRegionId(0), boundary));
+                    SecondaryParent::Wall(WallRegionId(0))
+                }
+            };
+            let support = SupportMemberId::Primary(ElemId(0));
+            assert!(parent
+                .support_candidates(&model, secondary_kind)
+                .contains(&support));
+            for nodes in [
+                vec![],
+                vec![NodeId(0)],
+                vec![NodeId(0), NodeId(1), NodeId(2)],
+                vec![NodeId(0), NodeId(0)],
+                vec![NodeId(0), NodeId(99)],
+            ] {
+                model.elements[0].nodes = nodes.into_iter().collect();
+                assert!(!parent
+                    .support_candidates(&model, secondary_kind)
+                    .contains(&support));
+            }
+            model.nodes[4].coord = [-1000., 0., 0.];
+            model.elements[0].nodes = [NodeId(4), NodeId(1)].into_iter().collect();
+            assert!(SecondaryParent::Unassigned
+                .support_candidates(&model, secondary_kind)
+                .contains(&support));
+            assert!(!parent
+                .support_candidates(&model, secondary_kind)
+                .contains(&support));
+        }
+        for kind in [
+            ElementKind::Wall,
+            ElementKind::PanelZone,
+            ElementKind::Brace {
+                tension_only: false,
+            },
+            ElementKind::NodalSpring,
+            ElementKind::Damper,
+        ] {
+            let mut model = two_girder_model();
+            for member in &mut model.elements {
+                member.kind = kind;
+            }
+            assert!(
+                SecondaryParent::Unassigned
+                    .support_candidates(&model, SecondaryMemberKind::Beam)
+                    .is_empty(),
+                "{kind:?}"
+            );
         }
     }
 

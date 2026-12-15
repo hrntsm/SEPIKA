@@ -21,6 +21,141 @@ use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::ids::{ElemId, NodeId};
 use sepika_core::model::Model;
 
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum PanelAxis {
+    Strong,
+    Weak,
+    Combined,
+}
+
+#[derive(
+    Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub struct PanelIssue {
+    beams: Vec<ElemId>,
+    cause: PanelCause,
+}
+
+#[derive(
+    Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+enum PanelCause {
+    InvalidInput,
+    BeamInapplicable,
+}
+
+impl PanelIssue {
+    pub fn new(
+        plane: &sepika_core::panel_zone::PanelPlane,
+        error: &sepika_core::panel_zone::PanelJointError,
+    ) -> Self {
+        use sepika_core::panel_zone::PanelJointError;
+        let mut beams: Vec<_> = plane.beams.iter().map(|b| b.element).collect();
+        beams.sort_unstable();
+        let cause = match error {
+            PanelJointError::InvalidInput(_) => PanelCause::InvalidInput,
+            PanelJointError::BeamInapplicable(_) => PanelCause::BeamInapplicable,
+        };
+        Self { beams, cause }
+    }
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum RcJointRole {
+    Assessment,
+    Reference,
+    SeparateReview,
+}
+
+/// 同じ節点の構面・梁側・検定用途を区別する。RCの軸は柱局所 y=0、z=1。
+#[derive(
+    Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
+pub enum JointKind {
+    RcShear {
+        axis: usize,
+        positive_side: Option<bool>,
+        role: RcJointRole,
+    },
+    RcInput,
+    RcBeam(ElemId),
+    RcBiaxial,
+    RcHoop,
+    RcHoopRecommendation,
+    RcUltimate,
+    EccentricColumn,
+    Panel {
+        axis: Option<PanelAxis>,
+        issue: Option<PanelIssue>,
+    },
+    PanelSeparateReview(PanelAxis),
+    PanelScope,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct JointCheck {
+    pub node: NodeId,
+    pub kind: JointKind,
+    pub label: String,
+    pub outcome: CheckOutcome,
+    pub seismic_scope: Option<crate::steel_route_two::SeismicScope>,
+}
+
+impl JointCheck {
+    pub fn new(
+        node: NodeId,
+        kind: JointKind,
+        label: impl Into<String>,
+        outcome: CheckOutcome,
+    ) -> Self {
+        Self {
+            node,
+            kind,
+            label: label.into(),
+            outcome,
+            seismic_scope: None,
+        }
+    }
+
+    pub fn is_reference(&self) -> bool {
+        matches!(self.outcome, CheckOutcome::Checked(_))
+            && matches!(
+                self.kind,
+                JointKind::RcShear {
+                    role: RcJointRole::Reference,
+                    ..
+                }
+            )
+    }
+
+    pub fn is_hoop_recommendation(&self) -> bool {
+        matches!(self.outcome, CheckOutcome::Skipped { .. })
+            && self.kind == JointKind::RcHoopRecommendation
+    }
+
+    pub fn is_assessment(&self) -> bool {
+        !self.is_reference() && !self.is_hoop_recommendation()
+    }
+
+    pub fn is_panel(&self) -> bool {
+        matches!(
+            self.kind,
+            JointKind::Panel { .. } | JointKind::PanelSeparateReview(_)
+        )
+    }
+
+    pub fn skipped_panel_issue(&self) -> Option<&PanelIssue> {
+        match (&self.kind, &self.outcome) {
+            (JointKind::Panel { issue, .. }, CheckOutcome::Skipped { .. }) => issue.as_ref(),
+            _ => None,
+        }
+    }
+}
+
 /// 荷重応答に依存しないRC柱梁接合部帯筋の配置間隔算定結果のラベル。
 pub const RC_JOINT_HOOP_RECOMMENDATION_LABEL: &str = "接合部帯筋(RC)（算定値）";
 
@@ -46,13 +181,34 @@ pub fn collect_joint_checks_with_panel_moments(
     panel_moments: &[(NodeId, [f64; 2])],
     term: LoadTerm,
 ) -> Vec<(NodeId, String, CheckOutcome)> {
+    let mut out = Vec::new();
+    wall::check_walls(
+        &wall::WallCheckContext::new(model, term, None),
+        member_forces,
+        member_forces,
+        &mut out,
+    );
+    out.extend(
+        collect_frame_joint_checks(model, member_forces, panel_moments, term)
+            .into_iter()
+            .map(|check| (check.node, check.label, check.outcome)),
+    );
+    out
+}
+
+/// 柱梁接合部とパネルの検定。壁は壁版ごとの検定結果で扱う。
+pub fn collect_frame_joint_checks(
+    model: &Model,
+    member_forces: &[(ElemId, ForcesAt<'_>)],
+    panel_moments: &[(NodeId, [f64; 2])],
+    term: LoadTerm,
+) -> Vec<JointCheck> {
     collect_joint_checks_impl(
         model,
         member_forces,
         panel_moments,
         Default::default(),
         term,
-        true,
     )
 }
 
@@ -62,8 +218,7 @@ pub(crate) fn collect_joint_checks_impl(
     panel_moments: &[(NodeId, [f64; 2])],
     steel_panel_faces: steel_panel::PanelFaceInputs<'_>,
     term: LoadTerm,
-    include_walls: bool,
-) -> Vec<(NodeId, String, CheckOutcome)> {
+) -> Vec<JointCheck> {
     let mut out = Vec::new();
 
     let members = member_infos(model, member_forces);
@@ -71,14 +226,6 @@ pub(crate) fn collect_joint_checks_impl(
     let panel_loads = adjacency
         .as_ref()
         .map(|_| steel_panel::horizontal_point_loads(model, steel_panel_faces.terms));
-    if include_walls {
-        wall::check_walls(
-            &wall::WallCheckContext::new(model, term, None),
-            member_forces,
-            member_forces,
-            &mut out,
-        );
-    }
 
     for node in &model.nodes {
         let nid = node.id;
@@ -104,9 +251,10 @@ pub(crate) fn collect_joint_checks_impl(
             }) {
                 if sepika_core::structure_kind::member_structure_kind(model, column).is_steel_like()
                 {
-                    out.push((
+                    out.push(JointCheck::new(
                         nid,
-                        "柱梁接合部".into(),
+                        JointKind::EccentricColumn,
+                        "柱梁接合部",
                         CheckOutcome::Skipped {
                             reason: format!(
                                 "接合部 ID {}・柱 ID {}: 非0XYZ偏心柱の柱梁接合部式は未対応です",
@@ -209,7 +357,8 @@ pub(crate) struct WallDesignInputs<'a> {
     pub index: Option<&'a sepika_core::wall_expand::WallExpansionIndex>,
     pub case: &'a str,
     pub load_terms: Option<&'a [(sepika_core::ids::LoadCaseId, f64)]>,
-    pub safety: Option<Result<wall::WallSafetyReference<'a>, &'a str>>,
+    pub safety:
+        Option<Result<wall::WallSafetyReference<'a>, (crate::wall_check::WallSkipKind, &'a str)>>,
 }
 
 pub fn collect_wall_safety_checks(
@@ -219,19 +368,23 @@ pub fn collect_wall_safety_checks(
     case: &str,
     load_terms: Option<&[(sepika_core::ids::LoadCaseId, f64)]>,
     settings: crate::wall_check::WallSafetySettings,
-    gravity: Result<&[(ElemId, sepika_element::frame::beam::MemberForces)], &str>,
+    gravity: Result<
+        &[(ElemId, sepika_element::frame::beam::MemberForces)],
+        (crate::wall_check::WallSkipKind, &str),
+    >,
 ) -> Vec<crate::wall_check::WallCheck> {
     let response: Vec<_> = member_forces
         .iter()
         .map(|(id, f)| (*id, f.at.as_slice()))
         .collect();
-    let safety = settings.confirmed().and_then(|(route, factor)| {
-        gravity.map(|forces| wall::WallSafetyReference {
+    let safety = match settings.confirmed() {
+        Ok((route, factor)) => gravity.map(|forces| wall::WallSafetyReference {
             forces,
             route,
             factor,
-        })
-    });
+        }),
+        Err(issue) => Err(issue),
+    };
     collect_wall_design_checks_for_case(
         model,
         &response,

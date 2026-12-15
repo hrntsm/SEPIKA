@@ -107,6 +107,7 @@ fn saved_frame_terms_combine_signed_components_before_demand_conversion() {
     model.combinations[0].terms[2].1 = 0.5;
     assert!(resolve(&model)
         .unwrap_err()
+        .message
         .starts_with("gravity_combination_unsupported:"));
     let arithmetic = crate::complete_design_gravity_forces(
         &[
@@ -140,6 +141,7 @@ fn incomplete_cases_positions_and_nonfinite_components_never_form_partial_demand
             Ok(forces[id.index()].clone())
         })
         .unwrap_err()
+        .message
         .contains("case=1")
     );
     for corruption in 0..9 {
@@ -161,7 +163,8 @@ fn incomplete_cases_positions_and_nonfinite_components_never_form_partial_demand
             _ => broken[1][0].1.at[1].0 = 1.5,
         }
         let error = complete_ultimate_static_demand(&model, |id| Ok(broken[id.index()].clone()))
-            .unwrap_err();
+            .unwrap_err()
+            .message;
         let cause = match corruption {
             0 => "gravity_member_missing:",
             4 => "gravity_member_duplicate:",
@@ -186,8 +189,9 @@ fn incomplete_cases_positions_and_nonfinite_components_never_form_partial_demand
     for case in &mut overflow[..3] {
         case[0].1.at[0].1[0] = f64::MAX;
     }
-    let error =
-        complete_ultimate_static_demand(&model, |id| Ok(overflow[id.index()].clone())).unwrap_err();
+    let error = complete_ultimate_static_demand(&model, |id| Ok(overflow[id.index()].clone()))
+        .unwrap_err()
+        .message;
     for expected in [
         "gravity_sum_nonfinite:",
         "member=0",

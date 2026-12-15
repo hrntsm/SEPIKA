@@ -278,7 +278,7 @@ pub fn pushover_with_brittle_check(
         SeismicDir::Y => ey,
     };
     for load in &mut load_case.nodal {
-        load.values = load.values.map(|v| v * sign.factor());
+        load.scale(sign.factor());
     }
     let physical_loads = PhysicalPushoverLoads::new(model, &gravity_terms, load_case)
         .map_err(PushoverError::InvalidInput)?;

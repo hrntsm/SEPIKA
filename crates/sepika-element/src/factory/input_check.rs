@@ -528,7 +528,7 @@ fn shear_yield_rebar_issue(
     if material.category != MaterialCategory::Rebar {
         return Some(format!(
             "部材 ID {} のせん断補強筋に割り当てた材料「{}」は区分が「{}」のため、\
-             せん断降伏耐力を算定できません。断面タブでせん断補強筋に区分「鉄筋」の材料を\
+             せん断降伏耐力を算定できません。断面のせん断補強筋に区分「鉄筋」の材料を\
              割り当てて、再解析してください。",
             data.id.0,
             material.name,
@@ -722,7 +722,7 @@ fn category_mismatch_issue(
         return Some(format!(
             "部材 ID {} の材料「{}」は区分が鉄筋です。\
              線材の材料には鋼材またはコンクリートを割り当ててください。\
-             RC 断面の配筋は断面タブで主筋の材質として設定します。",
+             主筋の材質は RC 断面に設定してください。",
             data.id.0, mat.name
         ));
     }
@@ -737,7 +737,7 @@ fn category_mismatch_issue(
     if has_rebar && mat.category == MaterialCategory::Steel {
         return Some(format!(
             "部材 ID {} は配筋を持つ RC 断面ですが、材料「{}」の区分が鋼材です。\
-             材料タブで区分をコンクリートに変更してください。\
+             材料の区分をコンクリートに変更してください。\
              区分は構造種別の判定に用い、鋼材のまま検定すると耐力を過大評価します。",
             data.id.0, mat.name
         ));
@@ -761,7 +761,7 @@ pub(super) fn member_strength_issue(
     let Some(sec) = data.section.and_then(|sid| model.sections.get(sid.index())) else {
         return Some(format!(
             "部材 ID {} に断面が設定されていません。\
-             部材タブで断面を割り当ててください。\
+             部材に断面を割り当ててください。\
              非線形解析では断面諸元から部材の剛性・終局耐力を算定します。",
             data.id.0
         ));
@@ -769,7 +769,7 @@ pub(super) fn member_strength_issue(
     let Some(mat) = model.element_material(data) else {
         return Some(format!(
             "部材 ID {} に材料が設定されていません。\
-             材料タブで材料を割り当ててください。\
+             断面に材料を割り当ててください。\
              非線形解析では材料強度から部材の終局耐力を算定します。",
             data.id.0
         ));
@@ -860,7 +860,7 @@ pub(super) fn member_strength_issue(
         if let Err(err) = shape.validate_rebar() {
             return Some(format!(
                 "部材 ID {} の断面「{}」は実配筋の幾何が不整合です（{}）。\
-                 断面タブで段別本数・かぶり・断面寸法を見直してください。\
+                 段別本数・かぶり・断面寸法を見直してください。\
                  非線形解析では実配筋から曲げ降伏・せん断終局の各耐力を算定するため解析を開始できません。",
                 data.id.0,
                 sec.name.as_str(),
@@ -874,7 +874,7 @@ pub(super) fn member_strength_issue(
             None => {
                 return Some(format!(
                     "部材 ID {} はコンクリート系断面ですが、材料「{}」にコンクリート強度 Fc が\
-                     設定されていません。材料タブで Fc を設定してください。\
+                     設定されていません。Fc に正の値を設定してください。\
                      非線形解析では Fc から曲げひび割れ・曲げ降伏・せん断終局の各耐力を算定します。",
                     data.id.0, mat.name
                 ));
@@ -882,7 +882,7 @@ pub(super) fn member_strength_issue(
             Some(fc) if fc <= 0.0 => {
                 return Some(format!(
                     "部材 ID {} の材料「{}」のコンクリート強度 Fc が {} で 0 以下です。\
-                     材料タブで Fc を設定してください。\
+                     Fc に正の値を設定してください。\
                      非線形解析では Fc から曲げひび割れ・曲げ降伏・せん断終局の各耐力を算定します。",
                     data.id.0, mat.name, fc
                 ));
@@ -903,7 +903,7 @@ pub(super) fn member_strength_issue(
         {
             return Some(format!(
                 "部材 ID {} の断面に主筋の材料が割り当てられていません。\
-                 断面タブで主筋の材料（SD295A・SD345 等）を割り当ててください。\
+                 主筋の材料（SD295A・SD345 等）を割り当ててください。\
                  非線形解析では主筋の降伏強度 σy から曲げ降伏耐力を算定します。",
                 data.id.0
             ));
@@ -928,7 +928,7 @@ pub(super) fn member_strength_issue(
         if !mat.fy.is_some_and(|fy| fy > 0.0) {
             return Some(format!(
                 "部材 ID {} は鋼材断面ですが、材料「{}」に降伏強度 fy が設定されていません。\
-                 材料タブで fy を設定してください。\
+                 fy に正の値を設定してください。\
                  ファイバー断面は鋼材の降伏進展を追うため fy が必須です。",
                 data.id.0, mat.name
             ));
@@ -939,14 +939,14 @@ pub(super) fn member_strength_issue(
         Some(fc) if fc > 0.0 => None,
         Some(fc) => Some(format!(
             "部材 ID {} の材料「{}」のコンクリート強度 Fc が {} で 0 以下です。\
-             材料タブで Fc を設定してください。\
+             Fc に正の値を設定してください。\
              非線形解析では Fc から部材の終局耐力を算定します。",
             data.id.0, mat.name, fc
         )),
         None if mat.fy.is_some_and(|fy| fy > 0.0) => None,
         None => Some(format!(
             "部材 ID {} の材料「{}」に正の降伏強度 fy もコンクリート強度 Fc も設定されていません。\
-             材料タブでいずれかを設定してください。\
+             いずれかを設定してください。\
              非線形解析では材料強度から部材の終局耐力を算定します。",
             data.id.0, mat.name
         )),

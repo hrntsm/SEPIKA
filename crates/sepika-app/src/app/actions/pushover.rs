@@ -118,7 +118,7 @@ impl App {
         let input = self.result_input(&input_key);
         match res {
             Ok(mut result) => {
-                if crate::app::result_validity::holding_run_sign(&result)
+                if sepika_job::holding::points::holding_run_sign(&result)
                     != self.core.analysis_cfg.push_sign
                 {
                     self.report_error("増分解析結果の加力符号が実行条件と一致しません");
@@ -166,7 +166,7 @@ impl App {
                         })
                         .then(|| Box::new(previous));
                 } else if opposite.as_ref().is_some_and(|run| {
-                    crate::app::result_validity::holding_run_sign(run)
+                    sepika_job::holding::points::holding_run_sign(run)
                         == self.core.analysis_cfg.push_sign
                 }) {
                     *opposite = None;
@@ -200,7 +200,7 @@ impl App {
         }
         let model = self.core.model.clone();
         let cfg = self.core.analysis_cfg;
-        self.spawn_analysis_job("増分解析", move || {
+        self.spawn_analysis_job(AnalysisJobKind::Pushover, move || {
             JobResult::Pushover(Box::new(Self::run_compute(|| {
                 sepika_job::compute::compute_pushover(model, cfg).map_err(|e| e.to_string())
             })))

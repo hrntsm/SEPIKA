@@ -60,6 +60,38 @@ pub struct StoryCut {
     pub unavailable: Option<String>,
 }
 
+/// 確定応答を参照・採用できない理由。部材を特定できない場合は `member` が `None`。
+#[derive(Debug)]
+pub struct ConfirmedResponseError {
+    pub member: Option<ElemId>,
+    pub reason: String,
+}
+
+impl ConfirmedResponseError {
+    fn member(id: ElemId, reason: impl Into<String>) -> Self {
+        Self {
+            member: Some(id),
+            reason: reason.into(),
+        }
+    }
+
+    fn unresolved(reason: impl Into<String>) -> Self {
+        Self {
+            member: None,
+            reason: reason.into(),
+        }
+    }
+}
+
+impl From<ConfirmedResponseError> for String {
+    fn from(error: ConfirmedResponseError) -> Self {
+        let member = error
+            .member
+            .map_or_else(|| "unresolved".into(), |id| id.0.to_string());
+        format!("{} member={member}", error.reason)
+    }
+}
+
 /// 確定時の非線形内力。最終変位による過去応力の再計算には使わない。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ConfirmedStepResponse {
@@ -248,24 +280,31 @@ impl PushoverResult {
 
     /// 指定した確定ステップを部材の適用範囲から設計に採用できない理由。
     pub fn member_design_unavailable_at(&self, step: u32) -> Option<String> {
+        self.member_design_error(step).map(|error| error.reason)
+    }
+
+    fn member_design_error(&self, step: u32) -> Option<ConfirmedResponseError> {
         if self
             .rc_wall_shear
             .as_ref()
             .and_then(|h| h.selection.as_ref())
             .is_some_and(|s| s.coverage.trim().is_empty())
         {
-            return Some(
-                "指定範囲の確認根拠がないため、未指定部材の先行破壊を除外できません".into(),
-            );
+            return Some(ConfirmedResponseError::unresolved(
+                "指定範囲の確認根拠がないため、未指定部材の先行破壊を除外できません",
+            ));
         }
-        self.shear_design_unavailable_at(step).or_else(|| {
+        self.shear_design_error(step).or_else(|| {
             self.steel_limit_checks
                 .iter()
                 .find(|record| record.step <= step && record.check.prevents_design_adoption())
                 .map(|record| {
-                    format!(
-                        "鋼部材の別途照査: 部材ID {} step {}（{}）。このstep以降は参考結果です",
-                        record.check.member.0, record.step, record.check.detail
+                    ConfirmedResponseError::member(
+                        record.check.member,
+                        format!(
+                            "鋼部材の別途照査: 部材ID {} step {}（{}）。このstep以降は参考結果です",
+                            record.check.member.0, record.step, record.check.detail
+                        ),
                     )
                 })
         })
@@ -273,6 +312,10 @@ impl PushoverResult {
 
     /// RC線材のせん断耐力または適用条件で、指定stepを設計に採用できない理由を返す。
     pub fn shear_design_unavailable_at(&self, step: u32) -> Option<String> {
+        self.shear_design_error(step).map(|error| error.reason)
+    }
+
+    fn shear_design_error(&self, step: u32) -> Option<ConfirmedResponseError> {
         let reached = self
             .shear_yields
             .iter()
@@ -296,21 +339,24 @@ impl PushoverResult {
         if let Some(diagnostic) =
             unconfirmed.filter(|d| reached.is_none_or(|(e, _)| d.step <= e.step))
         {
-            return Some(format!(
+            return Some(ConfirmedResponseError::member(diagnostic.elem, format!(
                 "RC線材せん断適用範囲外: 部材ID {} {} step {}（{}）。このstep以降は設計に採用できません",
                 diagnostic.elem.0,
                 diagnostic.location(),
                 diagnostic.step,
                 diagnostic.reason,
-            ));
+            )));
         }
         reached.map(|(event, detail)| {
-            format!(
+            ConfirmedResponseError::member(
+                event.elem,
+                format!(
                 "RC線材の終局せん断耐力Quに到達: 部材ID {} {}端 step {}。指定step {}は参考結果です",
                 event.elem.0,
                 if detail.at_i { "i" } else { "j" },
                 event.step,
                 step,
+            ),
             )
         })
     }
@@ -447,14 +493,15 @@ impl PushoverResult {
         &self,
         point: &EvaluationPoint,
         purpose: EvaluationPurpose,
-    ) -> Result<&ConfirmedStepResponse, String> {
+    ) -> Result<&ConfirmedStepResponse, ConfirmedResponseError> {
         if let Some(reason) = &self.steel_design_issue {
-            return Err(reason.clone());
+            return Err(ConfirmedResponseError::unresolved(reason.clone()));
         }
-        let run = self
-            .wall_run
-            .as_ref()
-            .ok_or("confirmed_run_missing: member=unresolved 解析runの入力識別情報がありません")?;
+        let run = self.wall_run.as_ref().ok_or_else(|| {
+            ConfirmedResponseError::unresolved(
+                "confirmed_run_missing: 解析runの入力識別情報がありません",
+            )
+        })?;
         let point_mismatch = if point.purpose != purpose {
             Some("confirmed_purpose_mismatch")
         } else if point.selection_reason.trim().is_empty() {
@@ -467,12 +514,12 @@ impl PushoverResult {
             None
         };
         if let Some(cause) = point_mismatch {
-            return Err(format!(
-                "{cause}: member=unresolved 評価目的・run・入力世代・選定理由が不整合です"
-            ));
+            return Err(ConfirmedResponseError::unresolved(format!(
+                "{cause}: 評価目的・run・入力世代・選定理由が不整合です"
+            )));
         }
         let record = self.reference_response(point.direction, point.step)?;
-        if let Some(reason) = self.member_design_unavailable_at(point.step) {
+        if let Some(reason) = self.member_design_error(point.step) {
             return Err(reason);
         }
         Ok(record)
@@ -484,23 +531,28 @@ impl PushoverResult {
         &self,
         direction: SeismicDir,
         step: u32,
-    ) -> Result<&ConfirmedStepResponse, String> {
-        let run = self
-            .wall_run
-            .as_ref()
-            .ok_or("confirmed_run_missing: 解析runの入力識別情報がありません")?;
+    ) -> Result<&ConfirmedStepResponse, ConfirmedResponseError> {
+        let run = self.wall_run.as_ref().ok_or_else(|| {
+            ConfirmedResponseError::unresolved(
+                "confirmed_run_missing: 解析runの入力識別情報がありません",
+            )
+        })?;
         if run.run_id.trim().is_empty() || run.input_generation.is_none() {
-            return Err("confirmed_generation_mismatch: run・入力世代を確認できません".into());
+            return Err(ConfirmedResponseError::unresolved(
+                "confirmed_generation_mismatch: run・入力世代を確認できません",
+            ));
         }
         let mut records = self
             .confirmed_history
             .as_ref()
-            .ok_or("confirmed_history_missing: member=unresolved 線材・層切断面の確定履歴がありません。再解析してください")?
+            .ok_or_else(|| ConfirmedResponseError::unresolved("confirmed_history_missing: 線材・層切断面の確定履歴がありません。再解析してください"))?
             .iter()
             .filter(|r| r.step == step);
-        let record = records
-            .next()
-            .ok_or("confirmed_step_missing: member=unresolved 採用stepの確定履歴がありません")?;
+        let record = records.next().ok_or_else(|| {
+            ConfirmedResponseError::unresolved(
+                "confirmed_step_missing: 採用stepの確定履歴がありません",
+            )
+        })?;
         let record_mismatch = if records.next().is_some() {
             Some("confirmed_step_duplicate")
         } else if record.run_id != run.run_id {
@@ -522,9 +574,9 @@ impl PushoverResult {
             None
         };
         if let Some(cause) = record_mismatch {
-            return Err(format!(
-                "{cause}: member=unresolved 確定履歴のrun・入力世代・方向・stepが不整合です"
-            ));
+            return Err(ConfirmedResponseError::unresolved(format!(
+                "{cause}: 確定履歴のrun・入力世代・方向・stepが不整合です"
+            )));
         }
         let mut seen = std::collections::HashSet::new();
         if let Some(member) = record.members.iter().find(|r| {
@@ -540,15 +592,15 @@ impl PushoverResult {
             .iter()
             .any(|v| !v.is_finite())
         }) {
-            return Err(format!(
-                "confirmed_member_nonfinite: member={} 確定部材応答が非有限です",
-                member.elem.0
+            return Err(ConfirmedResponseError::member(
+                member.elem,
+                "confirmed_member_nonfinite: 確定部材応答が非有限です",
             ));
         }
         if let Some(member) = record.members.iter().find(|r| !seen.insert(r.elem)) {
-            return Err(format!(
-                "confirmed_member_duplicate: member={} 確定部材応答が重複しています",
-                member.elem.0
+            return Err(ConfirmedResponseError::member(
+                member.elem,
+                "confirmed_member_duplicate: 確定部材応答が重複しています",
             ));
         }
         Ok(record)
@@ -1009,6 +1061,7 @@ mod tests {
             assert!(po
                 .confirmed_response(point, purpose)
                 .unwrap_err()
+                .reason
                 .contains("試験材"));
         }
         assert_eq!(po.capacity_curve[0].base_shear, 150.0);
@@ -1277,7 +1330,8 @@ mod tests {
         assert!(po.confirmed_response(&before, purpose).is_ok());
         for step in [first, after] {
             let error = po.confirmed_response(&step, purpose).unwrap_err();
-            assert!(error.contains("部材ID 7 step 1"), "{error}");
+            assert_eq!(error.member, Some(ElemId(7)));
+            assert!(error.reason.contains("部材ID 7 step 1"), "{error:?}");
         }
     }
 
@@ -1308,18 +1362,20 @@ mod tests {
         let error = po
             .confirmed_response(&p, EvaluationPurpose::Ds)
             .unwrap_err();
+        assert_eq!(error.member, Some(ElemId(17)));
         assert!(
-            error.starts_with("confirmed_member_nonfinite: member=17 "),
-            "{error}"
+            error.reason.starts_with("confirmed_member_nonfinite:"),
+            "{error:?}"
         );
-        assert!(error.contains("確定部材応答が非有限です"));
+        assert!(error.reason.contains("確定部材応答が非有限です"));
         po.confirmed_history.as_mut().unwrap()[0].members = vec![member(3), member(17), member(17)];
         let error = po
             .confirmed_response(&p, EvaluationPurpose::Ds)
             .unwrap_err();
+        assert_eq!(error.member, Some(ElemId(17)));
         assert!(
-            error.starts_with("confirmed_member_duplicate: member=17 "),
-            "{error}"
+            error.reason.starts_with("confirmed_member_duplicate:"),
+            "{error:?}"
         );
     }
     #[test]

@@ -5,7 +5,7 @@ use super::holding_capacity::{eccentricity_ratio, fes, stiffness_ratios};
 use super::stiffness_ratio::{max_story_drift, DriftTarget, MemberDrift};
 use sepika_core::ids::StoryId;
 use sepika_core::model::{Layer, LoadCaseKind, Model, StoryLevelKind, EX_CASE_NAME, EY_CASE_NAME};
-use sepika_core::wall_expand::{expand_wall_elements, model_has_wall_plates_to_expand};
+use sepika_core::wall_expand::with_wall_elements;
 use sepika_solver::statics::analysis::{
     seismic_layer_resultants, SeismicDir, SeismicLayerResultant,
 };
@@ -161,9 +161,8 @@ pub fn compute_story_metrics(
         Err("偏心率に必要な X/Y 方向の地震静的解析結果がありません".into())
     };
     let can_evaluate = (seismic.is_some() && ctx.drift_error.is_none()) || re_inputs.is_ok();
-    let expanded = (can_evaluate && model_has_wall_plates_to_expand(model))
-        .then(|| expand_wall_elements(model).0);
-    let evaluation_model = expanded.as_ref().unwrap_or(model);
+    let expanded = can_evaluate.then(|| with_wall_elements(model));
+    let evaluation_model = expanded.as_deref().unwrap_or(model);
 
     layers
         .iter()

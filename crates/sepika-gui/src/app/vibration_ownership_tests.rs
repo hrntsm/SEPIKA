@@ -1,5 +1,6 @@
 use super::tests::{dummy_lumped, dummy_th, test_tmp, wait_for_job};
 use super::*;
+use sepika_job::settings::ThDir;
 
 include!("../../../sepika-app/tests/support/vibration_ownership_fixtures.rs");
 
@@ -11,7 +12,8 @@ fn ownership_result(marker: f64) -> sepika_solver::dynamic::timehistory::Respons
 
 fn ownership_job(app: &mut App, result: Option<JobResult>) {
     let (tx, rx) = std::sync::mpsc::channel();
-    app.session.core.scoped.job = Some(app.test_job("所属fixture", rx));
+    app.session.core.scoped.job =
+        Some(app.test_job(AnalysisJobKind::TimeHistory { nonlinear: false }, rx));
     if let Some(result) = result {
         tx.send(result).unwrap();
     }
@@ -82,8 +84,9 @@ fn lumped_time_history_ownership_distinguishes_current_pushover_generation_condi
         let input = app.lumped_time_history_input(vec![0.0, 1.0, -1.0], "同名.csv".into());
         sources.push(input.source.identity.clone());
         app.session.start_lumped_mass_th_input_job(input);
-        assert!(
-            app.session.core.scoped.job.is_some(),
+        assert_eq!(
+            app.session.core.scoped.job.as_ref().map(|job| job.kind),
+            Some(AnalysisJobKind::LumpedMass { time_history: true }),
             "{:?}",
             app.session.core.scoped.last_error
         );
@@ -405,6 +408,16 @@ fn time_history_ownership_existing_file_handlers_keep_read_payload_name_and_orig
             1 => app.session.run_time_history_from_library_in(&dir),
             _ => app.session.start_lumped_mass_library_th_job_in(&dir),
         }
+        let scoped = &app.session.core.scoped;
+        let digest = "301582995a7a91fc9f11d6024c7c26daff3e789f6766944f8062195faf0db614";
+        assert_eq!(
+            scoped.wave_library_selected_sha256.as_deref(),
+            (entry == 1).then_some(digest)
+        );
+        assert_eq!(
+            scoped.lumped_wave_library_selected_sha256.as_deref(),
+            lumped.then_some(digest)
+        );
         assert!(
             app.session.core.scoped.last_error.is_none(),
             "entry={entry}: {:?}",

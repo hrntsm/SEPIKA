@@ -40,7 +40,7 @@ fn h_girder_web_failure_and_incomplete_weak_shear_survive_report_and_save() {
     std::fs::remove_file(path).unwrap();
     for run in [&app, &reopened] {
         let rows = &run.current_design_results().unwrap().member_checks[0].positions;
-        let free_tip = |row: &&crate::app::PositionCheck| {
+        let free_tip = |row: &&sepika_design_jp::steel_route_two::PositionCheck| {
             matches!(&row.outcome, CheckOutcome::Skipped { reason }
                 if reason.contains("j端に柱・梁との接合または横移動・ねじれの拘束を確認できません"))
         };

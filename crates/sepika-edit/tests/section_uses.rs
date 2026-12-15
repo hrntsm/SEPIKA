@@ -1,9 +1,8 @@
 use sepika_core::{ids::*, model::*};
 use sepika_edit::{
     AddCatalogSection, AddSectionShape, AssignSlabToFloorPlateRegion, AssignWallPlateToRegion,
-    DetectPlacementRegions, EditCommand, PlaceSecondaryMember, RestoreSection, SecondaryParent,
-    SetElementSection, SetFloorRegionBeamSection, SetSecondaryMemberSection,
-    SetWallRegionPostSection, UndoStack,
+    DetectPlacementRegions, EditCommand, PlaceSecondaryMember, RestoreSection, SetElementSection,
+    SetFloorRegionBeamSection, SetSecondaryMemberSection, SetWallRegionPostSection, UndoStack,
 };
 
 #[test]

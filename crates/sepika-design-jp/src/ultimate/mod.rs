@@ -11,12 +11,16 @@ use crate::MemberKind;
 use sepika_core::model::Model;
 
 pub mod beam_bond_input;
+mod brittle;
+pub use brittle::brittle_shear_ratios;
 pub mod joint;
 pub mod rc_axial;
 mod rc_bond;
 
 mod demand_diagnostic;
 mod options;
+mod pushover;
+pub use pushover::member_demand_from_pushover;
 mod rc_beam_bond_groups;
 mod rc_beam_bond_layers;
 mod rc_beam_bond_stresses;
@@ -57,8 +61,8 @@ pub use rc_bond::{
     RcUltimateBondTransverseRebar, RcUltimateCutoffBarStress, RcUltimateThroughBarYield,
 };
 pub use rc_check::{
-    collect_rc_ultimate_checks, collect_rc_ultimate_checks_with_cutoffs, RcBondAdoption,
-    UltimateCheck,
+    collect_rc_ultimate_checks, collect_rc_ultimate_checks_with_cutoffs, rc_ultimate_kind,
+    RcBondAdoption, UltimateCheck,
 };
 pub use rc_strength::biaxial_margin;
 

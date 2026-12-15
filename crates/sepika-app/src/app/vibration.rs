@@ -114,41 +114,14 @@ impl App {
             }
         }
 
-        match view_lumped_vibration_case {
-            Some(id) => {
-                if let Some(res) = self
-                    .core
-                    .scoped
-                    .results
-                    .as_ref()
-                    .and_then(|b| b.lumped_result_for(id))
-                    .cloned()
-                {
-                    self.set_lumped_mass_view(Some(id), &res);
-                } else if let Some(res) = self
-                    .core
-                    .scoped
-                    .results
-                    .as_ref()
-                    .and_then(|b| b.lumped.clone())
-                {
-                    self.set_lumped_mass_view(None, &res);
-                } else {
-                    self.core.scoped.view_lumped_vibration_case = None;
-                    self.core.scoped.stick_response = None;
-                }
-            }
-            None => {
-                if let Some(res) = self
-                    .core
-                    .scoped
-                    .results
-                    .as_ref()
-                    .and_then(|b| b.lumped.clone())
-                {
-                    self.set_lumped_mass_view(None, &res);
-                }
-            }
+        if !view_lumped_vibration_case.is_some_and(|id| self.set_lumped_time_history_view(id)) {
+            let scoped = &mut self.core.scoped;
+            scoped.view_lumped_vibration_case = None;
+            scoped.stick_response = scoped
+                .results
+                .as_ref()
+                .and_then(|bundle| bundle.lumped.as_ref())
+                .and_then(|result| result.response.clone());
         }
     }
 
@@ -181,16 +154,31 @@ impl App {
             .retain(|c| lumped.contains(&c.id));
     }
 
-    /// 質点系結果の表示窓口を切り替える。
-    pub fn set_lumped_mass_view(
+    /// 指定ケースの質点系結果を表示する。見つからない場合は表示を維持する。
+    pub fn set_lumped_time_history_view(&mut self, case_id: LumpedVibrationCaseId) -> bool {
+        let Some(result) = self
+            .core
+            .scoped
+            .results
+            .as_ref()
+            .and_then(|bundle| bundle.lumped_result_for(case_id))
+            .cloned()
+        else {
+            return false;
+        };
+        self.set_lumped_mass_view(Some(case_id), result);
+        true
+    }
+
+    pub(super) fn set_lumped_mass_view(
         &mut self,
         case_id: Option<LumpedVibrationCaseId>,
-        result: &sepika_solver::dynamic::lumped_mass::LumpedMassResult,
+        result: sepika_solver::dynamic::lumped_mass::LumpedMassResult,
     ) {
         self.core.scoped.view_lumped_vibration_case = case_id;
         self.core.scoped.stick_response = result.response.clone();
         if let Some(bundle) = &mut self.core.scoped.results {
-            bundle.lumped = Some(result.clone());
+            bundle.lumped = Some(result);
         }
     }
 }

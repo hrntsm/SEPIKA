@@ -19,7 +19,7 @@ use sepika_core::units::ConcreteClass;
 const JOINT: &str = "接合部(RC)";
 const VERTICAL: [f64; 3] = [0.0, 0.0, 1.0];
 
-type JointRow = (NodeId, String, CheckOutcome);
+use super::{JointCheck, JointKind, RcJointRole};
 
 struct Column<'a> {
     elem: &'a ElementData,
@@ -44,10 +44,17 @@ struct Beam<'a> {
     rebar: &'a RcBeamRebar,
 }
 
-fn push_issue(out: &mut Vec<JointRow>, nid: NodeId, label: &str, reason: impl Into<String>) {
-    out.push((
+fn push_issue(
+    out: &mut Vec<JointCheck>,
+    nid: NodeId,
+    kind: JointKind,
+    label: &str,
+    reason: impl Into<String>,
+) {
+    out.push(JointCheck::new(
         nid,
-        label.into(),
+        kind,
+        label,
         CheckOutcome::Skipped {
             reason: reason.into(),
         },
@@ -598,32 +605,45 @@ fn connected_wall_or_brace(model: &Model, nid: NodeId) -> bool {
 }
 
 fn emit_reference(
-    out: &mut Vec<JointRow>,
+    out: &mut Vec<JointCheck>,
     nid: NodeId,
+    axis: usize,
+    positive_side: Option<bool>,
     label: &str,
     result: Result<CheckResult, String>,
     separate_review: &[&str],
 ) {
+    let kind = |role| JointKind::RcShear {
+        axis,
+        positive_side,
+        role,
+    };
     match result {
         Ok(mut result) => {
-            let name = if separate_review.is_empty() {
-                label.to_string()
+            let (name, role) = if separate_review.is_empty() {
+                (label.to_string(), RcJointRole::Assessment)
             } else {
                 result.basis.push('。');
                 result.basis.push_str(&separate_review.join("。"));
-                format!("{label}（参考）")
+                (format!("{label}（参考）"), RcJointRole::Reference)
             };
-            out.push((nid, name, CheckOutcome::Checked(result)));
+            out.push(JointCheck::new(
+                nid,
+                kind(role),
+                name,
+                CheckOutcome::Checked(result),
+            ));
             if !separate_review.is_empty() {
                 push_issue(
                     out,
                     nid,
+                    kind(RcJointRole::SeparateReview),
                     &format!("{label} 別途照査"),
                     separate_review.join("。"),
                 );
             }
         }
-        Err(reason) => push_issue(out, nid, label, reason),
+        Err(reason) => push_issue(out, nid, kind(RcJointRole::Assessment), label, reason),
     }
 }
 
@@ -632,13 +652,18 @@ fn check_plane(
     beams: &[Beam<'_>],
     axis: usize,
     base_label: &str,
-    out: &mut Vec<JointRow>,
+    out: &mut Vec<JointCheck>,
 ) {
     let nid = context.nid;
     if beams.len() > 2 || matches!(beams, [a, b] if a.positive_side == b.positive_side) {
         push_issue(
             out,
             nid,
+            JointKind::RcShear {
+                axis,
+                positive_side: None,
+                role: RcJointRole::Assessment,
+            },
             base_label,
             "検討構面の片側に複数の梁があり、梁の組合せを確定できません",
         );
@@ -712,6 +737,11 @@ fn check_plane(
             push_issue(
                 out,
                 nid,
+                JointKind::RcShear {
+                    axis,
+                    positive_side: None,
+                    role: RcJointRole::Assessment,
+                },
                 base_label,
                 "左右梁の取付きがそれぞれ対応する柱の半断面に収まりません。偏心の影響は別途照査",
             );
@@ -733,6 +763,8 @@ fn check_plane(
             emit_reference(
                 out,
                 nid,
+                axis,
+                Some(beam.positive_side),
                 &format!("{base_label} {side}"),
                 calculate(std::slice::from_ref(beam), &design),
                 &separate_review,
@@ -749,6 +781,8 @@ fn check_plane(
         emit_reference(
             out,
             nid,
+            axis,
+            None,
             base_label,
             calculate(beams, &design),
             &separate_review,
@@ -801,7 +835,7 @@ pub(super) fn check_rc_joint(
     adjacency: &NodeAdjacency,
     member_forces: &[(ElemId, ForcesAt<'_>)],
     nid: NodeId,
-    out: &mut Vec<JointRow>,
+    out: &mut Vec<JointCheck>,
 ) {
     let Some((cols, mut girders)) = joint_members(model, adjacency, nid) else {
         return;
@@ -816,15 +850,15 @@ pub(super) fn check_rc_joint(
     let mut columns = match columns {
         Ok(columns) => columns,
         Err(reason) => {
-            push_issue(out, nid, "接合部帯筋(RC)", &reason);
-            push_issue(out, nid, JOINT, reason);
+            push_issue(out, nid, JointKind::RcHoop, "接合部帯筋(RC)", &reason);
+            push_issue(out, nid, JointKind::RcInput, JOINT, reason);
             return;
         }
     };
     columns.sort_by_key(|column| (column.above, column.elem.id.0));
     if let Err(reason) = confirm_column_geometry(&columns) {
-        push_issue(out, nid, "接合部帯筋(RC)", reason);
-        push_issue(out, nid, JOINT, reason);
+        push_issue(out, nid, JointKind::RcHoop, "接合部帯筋(RC)", reason);
+        push_issue(out, nid, JointKind::RcInput, JOINT, reason);
         return;
     }
     let first = &columns[0];
@@ -840,7 +874,13 @@ pub(super) fn check_rc_joint(
                 if let Some(axis) = nominal_axis(model, elem, first) {
                     held_planes[axis] = true;
                 }
-                push_issue(out, nid, &format!("{JOINT} 梁 ID {}", elem.id.0), reason);
+                push_issue(
+                    out,
+                    nid,
+                    JointKind::RcBeam(elem.id),
+                    &format!("{JOINT} 梁 ID {}", elem.id.0),
+                    reason,
+                );
             }
         }
     }
@@ -849,10 +889,11 @@ pub(super) fn check_rc_joint(
         Ok(recommendation) => push_issue(
             out,
             nid,
+            JointKind::RcHoopRecommendation,
             RC_JOINT_HOOP_RECOMMENDATION_LABEL,
             format!("{recommendation}。構造規定による配置間隔の上限。実配筋は別途照査"),
         ),
-        Err(reason) => push_issue(out, nid, "接合部帯筋(RC)", reason),
+        Err(reason) => push_issue(out, nid, JointKind::RcHoop, "接合部帯筋(RC)", reason),
     }
     let shear_inputs = joint_concrete(model, &columns).and_then(|concrete| {
         joint_height(&columns)
@@ -862,7 +903,7 @@ pub(super) fn check_rc_joint(
     let (concrete, height_mm) = match shear_inputs {
         Ok(inputs) => inputs,
         Err(reason) => {
-            push_issue(out, nid, JOINT, reason);
+            push_issue(out, nid, JointKind::RcInput, JOINT, reason);
             return;
         }
     };
@@ -870,7 +911,13 @@ pub(super) fn check_rc_joint(
     const BIAXIAL_NOTE: &str =
         "同一の設計加力状態における二方向の需要が確定できないため、解15.38の二軸相関は別途照査";
     if biaxial {
-        push_issue(out, nid, "接合部二軸せん断(RC)", BIAXIAL_NOTE);
+        push_issue(
+            out,
+            nid,
+            JointKind::RcBiaxial,
+            "接合部二軸せん断(RC)",
+            BIAXIAL_NOTE,
+        );
     }
     let mut general_reviews = Vec::new();
     if let Some(reason) = column_axial_issue(&columns, member_forces) {
@@ -913,7 +960,7 @@ pub(super) fn check_rc_joint(
 pub(super) fn check_rc_joint_ultimate(
     model: &sepika_core::model::Model,
     nid: NodeId,
-    out: &mut Vec<(NodeId, String, CheckOutcome)>,
+    out: &mut Vec<JointCheck>,
 ) {
     let mut has_column = false;
     let mut has_beam = false;
@@ -939,8 +986,8 @@ pub(super) fn check_rc_joint_ultimate(
         }
     }
     if has_column && has_beam {
-        out.push((nid, "接合部終局(RC)".to_string(), CheckOutcome::Skipped {
-            reason: "静的検定では接合部終局を判定しません。Ds算定時の保証設計は保有水平耐力の画面で確認してください。静的応力だけでは検討目的・設計状態、検討方向別の梁降伏型、上下柱せん断力と材料・配筋・定着の成立を確認できません。".to_string(),
+        out.push(JointCheck::new(nid, JointKind::RcUltimate,"接合部終局(RC)", CheckOutcome::Skipped {
+            reason: "静的検定では接合部終局を判定しません。Ds算定時の保証設計は保有水平耐力の検討で確認してください。静的応力だけでは検討目的・設計状態、検討方向別の梁降伏型、上下柱せん断力と材料・配筋・定着の成立を確認できません。".to_string(),
         }));
     }
 }

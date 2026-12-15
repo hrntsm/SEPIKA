@@ -443,7 +443,7 @@ impl Analysis<'_> {
         })
     }
 
-    /// 地震静的解析（設定指定版）。Z・地盤種別・C0 を UI から与える。
+    /// 地震静的解析（設定指定版）。Z・地盤種別・C0 を指定する。
     pub fn seismic_static_with(&self, cfg: SeismicCfg) -> Result<StaticOnce, SolveError> {
         validate_standard_seismic_diaphragms(self.model)?;
         let lc = self.build_seismic_load_case(cfg)?;
@@ -488,7 +488,7 @@ impl Analysis<'_> {
     ) -> Result<sepika_core::model::LoadCase, SolveError> {
         if self.model.stories.is_empty() {
             return Err(SolveError::InvalidInput(
-                "階(Story)が定義されていません。地震荷重(Ai分布)には階の定義・地震重量・剛床(ダイアフラム)が必要です。解析タブの「準備計算 実行」を行ってください。".into(),
+                "階(Story)が定義されていません。地震荷重(Ai分布)には階の定義・地震重量・剛床(ダイアフラム)が必要です。準備計算を実行してください。".into(),
             ));
         }
         let t = self.seismic_period(cfg.mode)?;
@@ -614,7 +614,7 @@ pub fn seismic_distribution_and_layers(
     let layers = model.layers();
     if layers.is_empty() {
         return Err(SolveError::InvalidInput(
-                "階(Story)が定義されていません。地震荷重(Ai分布)には階の定義・地震重量・剛床(ダイアフラム)が必要です。解析タブの「準備計算 実行」を行ってください。".into(),
+                "階(Story)が定義されていません。地震荷重(Ai分布)には階の定義・地震重量・剛床(ダイアフラム)が必要です。準備計算を実行してください。".into(),
             ));
     }
 
@@ -841,7 +841,7 @@ pub fn build_seismic_load_case_from_model(
         .any(|load| load.values[dir.horizontal_index()] > 0.0)
     {
         return Err(SolveError::InvalidInput(
-                "地震力を作用させる剛床(ダイアフラム)が階に定義されていません。解析タブの「準備計算 実行」を行ってください。".into(),
+                "地震力を作用させる剛床(ダイアフラム)が階に定義されていません。準備計算を実行してください。".into(),
             ));
     }
 

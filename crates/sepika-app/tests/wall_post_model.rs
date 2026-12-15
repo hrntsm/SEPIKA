@@ -374,7 +374,7 @@ fn test_post_appears_as_unchecked_row() {
         .filter(|(_, target, _)| {
             matches!(
                 target,
-                sepika_app::app::BeamCheckTarget::SecondaryPost { .. }
+                sepika_design_jp::floor::BeamCheckTarget::SecondaryPost { .. }
             )
         })
         .collect();

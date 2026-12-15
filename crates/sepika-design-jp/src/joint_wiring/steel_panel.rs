@@ -34,8 +34,10 @@ pub(super) type PanelInputs<'a> = (
     Option<(&'a NodeAdjacency, &'a HorizontalPointLoads)>,
 );
 
+use super::{JointCheck, JointKind, PanelAxis, PanelIssue};
+
 enum PanelCheckError {
-    Joint(String),
+    Joint(PanelIssue, String),
     Input(String),
 }
 
@@ -59,7 +61,7 @@ pub(super) fn check_s_panel(
     nid: NodeId,
     panel_moment: Option<[f64; 2]>,
     (faces, short_term): PanelInputs<'_>,
-    out: &mut Vec<(NodeId, String, CheckOutcome)>,
+    out: &mut Vec<JointCheck>,
 ) {
     let planes = panel_joint_planes(model, nid, &model.elements);
     if planes.is_empty() {
@@ -84,10 +86,13 @@ pub(super) fn check_s_panel(
         .iter()
         .zip(&joints)
         .filter_map(|(plane, joint)| {
-            joint
-                .as_ref()
-                .err()
-                .map(|reason| (plane.label(), reason.to_string()))
+            joint.as_ref().err().map(|reason| {
+                (
+                    PanelIssue::new(plane, reason),
+                    plane.label(),
+                    reason.to_string(),
+                )
+            })
         })
         .collect::<Vec<_>>();
     let Some(seed) = joints
@@ -163,12 +168,12 @@ pub(super) fn check_s_panel(
     for index in 0..if circular { 1 } else { 2 } {
         let unsupported_axis =
             geometry.is_some_and(|directions| !supported_steel_panel_yield(directions[index]));
-        let axis_label = if circular {
-            "合成"
+        let (axis_kind, axis_label) = if circular {
+            (PanelAxis::Combined, "合成")
         } else if index == 0 {
-            "強軸"
+            (PanelAxis::Strong, "強軸")
         } else {
-            "弱軸"
+            (PanelAxis::Weak, "弱軸")
         };
         let label = format!("パネルゾーン(S) {axis_label}");
         let result = (|| -> Result<_, PanelCheckError> {
@@ -211,7 +216,9 @@ pub(super) fn check_s_panel(
             for &(plane_index, plane) in &sources {
                 joints[plane_index]
                     .as_ref()
-                    .map_err(|reason| PanelCheckError::Joint(reason.to_string()))?
+                    .map_err(|reason| {
+                        PanelCheckError::Joint(PanelIssue::new(plane, reason), reason.to_string())
+                    })?
                     .ok_or("接合部の採用柱が未解決です")?;
                 plane.standard_applicability(nid)?;
                 for beam in &plane.beams {
@@ -395,8 +402,9 @@ pub(super) fn check_s_panel(
                 if best.as_ref().is_none_or(CheckResult::ok) {
                     return Err(reason.into());
                 }
-                out.push((
+                out.push(JointCheck::new(
                     nid,
+                    JointKind::PanelSeparateReview(axis_kind),
                     format!("{label} 別途照査"),
                     CheckOutcome::Skipped { reason },
                 ));
@@ -417,22 +425,34 @@ pub(super) fn check_s_panel(
             }
             continue;
         }
+        let mut issue = None;
         let outcome = match result {
             Ok(Some(result)) => CheckOutcome::Checked(result),
             Ok(None) => continue,
-            Err(PanelCheckError::Joint(reason)) => CheckOutcome::Skipped { reason },
+            Err(PanelCheckError::Joint(error, reason)) => {
+                issue = Some(error);
+                CheckOutcome::Skipped { reason }
+            }
             Err(PanelCheckError::Input(reason)) => CheckOutcome::Skipped {
                 reason: format!("接合部 ID {} 柱{axis_label}: {reason}", nid.0),
             },
         };
-        axis_results.push((nid, label, outcome));
+        axis_results.push(JointCheck::new(
+            nid,
+            JointKind::Panel {
+                axis: Some(axis_kind),
+                issue,
+            },
+            label,
+            outcome,
+        ));
     }
     let combined_demand = panel_moment
         .and_then(|moment| axes.and_then(|axes| principal_moments(moment, axes).ok()))
         .unwrap_or(demands);
     let tolerance = moment_roundoff(combined_demand);
     if square && combined_demand.iter().all(|value| value.abs() > tolerance) {
-        axis_results.retain(|(_, _, outcome)| matches!(outcome, CheckOutcome::Skipped { .. }));
+        axis_results.retain(|check| matches!(check.outcome, CheckOutcome::Skipped { .. }));
         append_scope_diagnostic(
             nid,
             "正方形等厚鋼管の45度または二方向同時作用に対する初降伏検定は標準形式の対象外です",
@@ -763,14 +783,11 @@ fn has_panel_action(
             .any(|f| f[4] != 0.0 || f[5] != 0.0)
 }
 
-fn append_scope_diagnostic(
-    node: NodeId,
-    reason: &str,
-    out: &mut Vec<(NodeId, String, CheckOutcome)>,
-) {
-    out.push((
+fn append_scope_diagnostic(node: NodeId, reason: &str, out: &mut Vec<JointCheck>) {
+    out.push(JointCheck::new(
         node,
-        "仕口パネル（S） 適用範囲".into(),
+        JointKind::PanelScope,
+        "仕口パネル（S） 適用範囲",
         CheckOutcome::Skipped {
             reason: format!("接合部 ID {}: {reason}", node.0),
         },
@@ -829,19 +846,22 @@ fn mean_axial_n(first: f64, second: f64) -> Result<f64, String> {
 
 fn append_input_diagnostics(
     node: NodeId,
-    errors: &[(String, String)],
-    out: &mut Vec<(NodeId, String, CheckOutcome)>,
+    errors: &[(PanelIssue, String, String)],
+    out: &mut Vec<JointCheck>,
 ) {
-    for (plane, reason) in errors {
-        if out.iter().any(|(nid, label, outcome)| {
-            *nid == node
-                && label.starts_with("パネルゾーン(S)")
-                && matches!(outcome,CheckOutcome::Skipped{reason:recorded} if recorded==reason)
-        }) {
+    for (issue, plane, reason) in errors {
+        if out
+            .iter()
+            .any(|check| check.node == node && check.skipped_panel_issue() == Some(issue))
+        {
             continue;
         }
-        out.push((
+        out.push(JointCheck::new(
             node,
+            JointKind::Panel {
+                axis: None,
+                issue: Some(issue.clone()),
+            },
             format!("パネルゾーン(S) 入力診断 {plane}"),
             CheckOutcome::Skipped {
                 reason: reason.clone(),

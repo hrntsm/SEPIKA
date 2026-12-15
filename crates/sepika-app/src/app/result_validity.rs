@@ -123,20 +123,16 @@ pub struct HoldingEvaluationInput {
 }
 
 mod other_collapse;
-#[cfg(test)]
-pub(in crate::app) use other_collapse::OtherCollapseScope;
-pub use other_collapse::{OtherCollapseConfirmation, OtherCollapseOptions};
-
-pub use sepika_job::holding::points::HoldingCapacitySource;
-pub use sepika_job::holding::points::{
+pub use other_collapse::OtherCollapseOptions;
+use sepika_job::holding::points::{
     holding_analysis_model, holding_point_at_wall_failure, holding_run_sign,
-    rc_wall_failure_evaluation_point, rc_wall_shear_limit_reason, validated_shear_step,
+    rc_wall_shear_limit_reason, OtherCollapseConfirmation,
 };
 
 pub const INVALID_CHECK_COMPONENTS: &str =
     "未評価: 検定成分が欠落・非有限・負のため、検定比と合否を確定しません。";
 
-pub use sepika_design_jp::{check_is_unrated, checked_ratio, evaluate_check};
+use sepika_design_jp::{check_is_unrated, evaluate_check};
 
 pub fn displayed_wall_checks(
     checks: &[sepika_design_jp::wall_check::WallCheck],
@@ -184,6 +180,33 @@ pub fn displayed_wall_summary(
 }
 
 impl ResultsBundle {
+    fn records_panel_issue(
+        &self,
+        node: sepika_core::ids::NodeId,
+        issue: &sepika_design_jp::joint_wiring::PanelIssue,
+    ) -> bool {
+        use sepika_design_jp::joint_wiring::JointKind;
+        let mut recorded = false;
+        for check in &self.joint_checks {
+            if check.node != node || check.skipped_panel_issue() != Some(issue) {
+                continue;
+            }
+            let JointKind::Panel { axis, .. } = check.kind else {
+                continue;
+            };
+            if self.joint_checks.iter().any(|other| {
+                other.node == node
+                    && matches!(other.kind, JointKind::Panel { axis: other_axis, .. }
+                        if other_axis.is_none() || other_axis == axis)
+                    && matches!(other.outcome, CheckOutcome::Checked(_))
+            }) {
+                return false;
+            }
+            recorded = true;
+        }
+        recorded
+    }
+
     pub(super) fn has_analysis_results(&self) -> bool {
         !self.statics.is_empty()
             || !self.combos.is_empty()
@@ -279,7 +302,7 @@ impl App {
                     .joint_checks
                     .iter()
                     .filter(|check| {
-                        check.label.starts_with("パネルゾーン(S)")
+                        check.is_panel()
                             && matches!(
                                 check.outcome,
                                 sepika_design_jp::CheckOutcome::Skipped { .. }
@@ -416,10 +439,7 @@ impl App {
                     .unwrap()
                     .joint_checks
                     .iter()
-                    .filter(|c| {
-                        c.label.starts_with("パネルゾーン(S)")
-                            && matches!(c.outcome, CheckOutcome::Skipped { .. })
-                    })
+                    .filter(|c| c.is_panel() && matches!(c.outcome, CheckOutcome::Skipped { .. }))
                     .cloned()
                     .collect()
             };
@@ -435,20 +455,13 @@ impl App {
             self.core.scoped.staleness.results_stale = true;
             self.core.scoped.staleness.last_run = None;
             self.core.scoped.holding_capacity_source = None;
-            self.core.scoped.ds_beta_u_by_story.clear();
             self.core.scoped.ds_wall_details.clear();
             self.core.scoped.ds_column_details.clear();
-            self.core.scoped.ds_column_unavailable.clear();
-            self.core.scoped.ds_beta_u_unavailable = false;
-            self.core.scoped.ds_rank_fallback_stories.clear();
         } else if let Some(bundle) = self.core.scoped.results.as_mut() {
             let rejected = bundle
                 .joint_checks
                 .iter()
-                .filter(|c| {
-                    c.label.starts_with("パネルゾーン(S)")
-                        && matches!(c.outcome, CheckOutcome::Skipped { .. })
-                })
+                .filter(|c| c.is_panel() && matches!(c.outcome, CheckOutcome::Skipped { .. }))
                 .cloned()
                 .collect();
             bundle.clear_design_results();
@@ -485,16 +498,18 @@ impl App {
             return false;
         };
         let has_analysis_results = saved.has_analysis_results();
-        let has_panel_success = saved.joint_checks.iter().any(|check| {
-            check.label.starts_with("パネルゾーン(S)")
-                && matches!(check.outcome, CheckOutcome::Checked(_))
-        });
+        let has_panel_success = saved
+            .joint_checks
+            .iter()
+            .any(|check| check.is_panel() && matches!(check.outcome, CheckOutcome::Checked(_)));
         // 空の結果容器や床板だけの直接設計には、流用を拒否すべき架構解析応力がない。
         if !has_analysis_results && !has_panel_success {
             return false;
         }
         let model = &self.core.model;
         let mut rejected = Vec::new();
+        // 同じ梁・同じエラー分類でも、断面寸法などの入力が異なる診断は再利用できない。
+        let same_input = std::cell::LazyCell::new(|| self.require_selected_static_input().is_ok());
         for node in &model.nodes {
             for plane in
                 sepika_core::panel_zone::panel_joint_planes(model, node.id, &model.elements)
@@ -508,19 +523,25 @@ impl App {
                 if let Err(reason) =
                     sepika_core::panel_zone::resolve_panel_joint(model, node.id, members)
                 {
-                    let reason = reason.to_string();
-                    if allow_recorded_skips && saved.joint_checks.iter().any(|check| {
-                        check.node == node.id && check.label.starts_with("パネルゾーン(S)")
-                            && matches!(&check.outcome, CheckOutcome::Skipped { reason: recorded } if recorded == &reason)
-                            && !saved.joint_checks.iter().any(|other| other.node == node.id
-                                && (other.label == check.label || other.label == "パネルゾーン(S)")
-                                && matches!(other.outcome, CheckOutcome::Checked(_)))
-                    }) { continue; }
-                    rejected.push(JointCheck {
-                        node: node.id,
-                        label: format!("パネルゾーン(S) {}", plane.label()),
-                        outcome: CheckOutcome::Skipped { reason },
-                    });
+                    use sepika_design_jp::joint_wiring::{JointKind, PanelIssue};
+                    let issue = PanelIssue::new(&plane, &reason);
+                    if allow_recorded_skips
+                        && saved.records_panel_issue(node.id, &issue)
+                        && *same_input
+                    {
+                        continue;
+                    }
+                    rejected.push(JointCheck::new(
+                        node.id,
+                        JointKind::Panel {
+                            axis: None,
+                            issue: Some(issue),
+                        },
+                        format!("パネルゾーン(S) {}", plane.label()),
+                        CheckOutcome::Skipped {
+                            reason: reason.to_string(),
+                        },
+                    ));
                 }
             }
         }
@@ -706,7 +727,7 @@ impl App {
             relevant.steel_route_two = cfg.steel_route_two
                 && self.core.model.combinations.iter().any(|combo| {
                     combo.name == *name
-                        && sepika_job::steel_route_two::is_standard_route_two_combination(
+                        && sepika_design_jp::steel_route_two::is_standard_route_two_combination(
                             &self.core.model,
                             combo,
                         )
@@ -1179,8 +1200,7 @@ mod tests {
             reason.contains("増分解析 X") && reason.contains("一致しません"),
             "{reason}"
         );
-        assert!(app.core.scoped.ds_beta_u_by_story.is_empty());
-        assert!(app.core.scoped.ds_rank_fallback_stories.is_empty());
+        assert!(app.core.scoped.holding_capacity_source.is_none());
         app.core.model.materials[0].fy = Some(235.0);
         app.run_seismic(SeismicDir::X);
         app.run_seismic(SeismicDir::Y);

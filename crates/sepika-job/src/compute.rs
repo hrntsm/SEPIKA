@@ -226,7 +226,7 @@ pub fn compute_pushover_signed(
         target,
         cfg.push_apply_long_term,
         cfg.ductility_method,
-        Some(crate::brittle::ratios),
+        Some(sepika_design_jp::ultimate::brittle_shear_ratios),
     )
     .map_err(|error| match error {
         PushoverError::InvalidInput(reason) => JobError::InvalidInput(reason),

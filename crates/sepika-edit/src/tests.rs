@@ -3,6 +3,7 @@ use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::NodeId;
 use sepika_core::ids::*;
 use sepika_core::model::MaterialCategory;
+use sepika_core::model::SecondaryParent;
 use sepika_core::model::{ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Node};
 use sepika_core::model::{FloorRegion, Slab, SlabPlate};
 use smallvec::smallvec;
@@ -445,6 +446,75 @@ fn test_delete_node_in_use_is_noop() {
     stack.run(&mut model, Box::new(DeleteNode { id: NodeId(0) }));
     assert_eq!(model.nodes.len(), 2);
     assert!(model.validate().is_ok());
+}
+
+#[test]
+fn member_load_edit_checks_the_original_row_and_uses_the_current_axis_and_length() {
+    use sepika_core::model::{LoadCase, MemberLoad};
+    let mut model = seeded_model(2, 1);
+    model.elements[0].kind = ElementKind::Brace {
+        tension_only: false,
+    };
+    model.nodes[1].coord = [3000., 4000., 0.];
+    let snapshot = MemberLoad::full_length_uniform(ElemId(0), [0., 0., -1.], 5000., 2.);
+    model.load_cases.push(LoadCase {
+        id: LoadCaseId(5),
+        name: "風".into(),
+        kind: Default::default(),
+        origin: Default::default(),
+        nodal: vec![],
+        member: vec![snapshot.clone()],
+    });
+    let mut stack = UndoStack::new();
+    let request = |direction| {
+        Box::new(EditManualLoad {
+            lc: LoadCaseId(5),
+            target: LoadEditTarget::ExistingMember {
+                index: 0,
+                snapshot: snapshot.clone(),
+            },
+            name: " 風圧 ".into(),
+            input: ManualLoadInput::Member {
+                elem: ElemId(0),
+                direction,
+                loading: MemberLoading::FullLengthUniform { w_n_per_mm: -3. },
+            },
+        })
+    };
+    assert!(stack.run(&mut model, request(MemberLoadDirection::AlongAxis)));
+    let mut expected = MemberLoad::full_length_uniform(ElemId(0), [0.6, 0.8, 0.], 5000., -3.);
+    expected.name = "風圧".into();
+    assert_eq!(model.load_cases[0].member[0], expected);
+    let revision = stack.revision();
+    assert!(!stack.run(&mut model, request(MemberLoadDirection::Saved)));
+    assert!(stack.last_error().unwrap().contains("変更・削除"));
+    assert_eq!(stack.revision(), revision);
+    assert_eq!(model.load_cases[0].member[0], expected);
+    stack.undo(&mut model);
+    assert_eq!(model.load_cases[0].member[0], snapshot);
+    assert!(stack.run(&mut model, request(MemberLoadDirection::Saved)));
+    assert_eq!(model.load_cases[0].member[0].dir, [0., 0., -1.]);
+}
+
+#[test]
+fn primary_offset_target_is_rechecked_when_section_use_changes() {
+    use sepika_core::model::{FrameSectionUse, SupportMemberId};
+    let mut model = beam_offsets_fixture::model();
+    let member = &model.elements[0];
+    assert!(SetMemberEndOffsets::supports_primary(&model, member));
+    let command = SetMemberEndOffsets {
+        member: SupportMemberId::Primary(member.id),
+        value: [[0.; 3], [0., 0., 5.]],
+    };
+    let section = member.section.unwrap();
+    model.sections[section.index()].frame_use = Some(FrameSectionUse::Beam);
+    assert!(!SetMemberEndOffsets::supports_primary(
+        &model,
+        &model.elements[0]
+    ));
+    let before = model.elements[0].end_offsets_mm;
+    assert!(command.apply(&mut model).rejection().is_some());
+    assert_eq!(model.elements[0].end_offsets_mm, before);
 }
 
 #[test]

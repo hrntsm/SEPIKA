@@ -17,6 +17,7 @@ use super::geom::dist3;
 use super::*;
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::{ElemId, FloorRegionId, MaterialId, SectionId, WallPlateId, WallRegionId};
+use sepika_core::model::MemberLoadKind;
 use sepika_core::model::{
     DamperSpec, ElementData, EndCondition, FloorRegion, ForceRegime, FrameSectionUse, LoadCase,
     LoadCaseKind, LoadCfg, LocalAxis, Material, MaterialCategory, MemberLoad, NodalLoad, Node,

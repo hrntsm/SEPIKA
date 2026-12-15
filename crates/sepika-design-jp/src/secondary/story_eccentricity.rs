@@ -5,6 +5,7 @@ use sepika_core::model::{
     wall_element_geometry, wall_is_seismic, ElementData, ElementKind, FrameSectionUse, Model,
     DIAPHRAGM_LEVEL_TOL_MM,
 };
+use sepika_core::wall_expand::with_wall_elements;
 use sepika_solver::statics::linear::StaticOnce;
 
 use super::eccentricity::{
@@ -13,8 +14,8 @@ use super::eccentricity::{
 use super::eccentricity_analysis::validate_rigidity_column_sections;
 use super::story_columns::story_layer;
 use super::story_rigidity::{
-    coupling_reason, evaluation_master, story_rigidity_for_eccentricity, with_wall_elements,
-    RigidFloorStoryRigidity, ROUND_OFF,
+    coupling_reason, evaluation_master, story_rigidity_for_eccentricity, RigidFloorStoryRigidity,
+    ROUND_OFF,
 };
 
 /// 方向間連成層の、直交外力を0とした場合の参考値。設計用Reには採用しない。

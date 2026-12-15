@@ -3,7 +3,19 @@
 //! - [`StressAnalysisCfg`] — 長期応力解析の計算条件（令82条）。
 
 /// 建物共通のRC壁終局せん断耐力の算定方式。既定は荒川mean。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    serde::Serialize,
+    serde::Deserialize,
+)]
 pub enum RcWallShearMethod {
     ArakawaMin,
     #[default]

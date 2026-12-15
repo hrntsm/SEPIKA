@@ -106,12 +106,12 @@ pub fn without_panel_zones(mut model: sepika_core::model::Model) -> sepika_core:
 impl App {
     pub fn test_job(
         &self,
-        label: &'static str,
+        kind: AnalysisJobKind,
         rx: std::sync::mpsc::Receiver<JobResult>,
     ) -> AnalysisJob {
         AnalysisJob {
             reference_source: self.input_reference(),
-            label,
+            kind,
             started: SystemTime::now(),
             input: self.job_input(),
             rx,

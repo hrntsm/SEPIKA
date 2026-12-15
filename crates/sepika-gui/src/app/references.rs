@@ -1,5 +1,6 @@
 use super::*;
 pub use sepika_app::app::references::*;
+use sepika_job::settings::AnalysisSettings;
 pub(crate) fn recorded_member_material_lines(
     model: &sepika_core::model::Model,
     member: &sepika_core::model::ElementData,
@@ -62,6 +63,7 @@ impl App {
             _ => "無次元／形状",
         };
         Ok(DisplayConditions {
+            check: None,
             diagram: Some(diagram),
             force_components,
             frame,
@@ -1022,7 +1024,7 @@ impl App {
                     Ok((route, n)) => {
                         ui.label(format!("RC壁の短期安全性: {}、n={n:.3}", route.label()));
                     }
-                    Err(reason) => {
+                    Err((_, reason)) => {
                         ui.label(reason);
                     }
                 }
@@ -2419,18 +2421,9 @@ mod tests {
             app.ui.view.workspace.secondary = previous;
             app.ui.view.th_playing = true;
             if lumped {
-                let result = app
+                assert!(app
                     .session
-                    .core
-                    .scoped
-                    .results
-                    .as_ref()
-                    .unwrap()
-                    .lumped_result_for(LumpedVibrationCaseId(0))
-                    .unwrap()
-                    .clone();
-                app.session
-                    .set_lumped_mass_view(Some(LumpedVibrationCaseId(0)), &result);
+                    .set_lumped_time_history_view(LumpedVibrationCaseId(0)));
             } else {
                 assert!(app
                     .session

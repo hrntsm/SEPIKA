@@ -612,11 +612,6 @@ pub fn install_japanese_fonts(ctx: &egui::Context) {
 }
 
 mod actions;
-pub mod references;
-pub mod result_evidence;
-pub mod study;
-pub(crate) use sepika_job::steel_route_two::member_scope as steel_route_two_member_scope;
-pub(crate) use sepika_job::steel_route_two::overview_scope as steel_route_two_overview_scope;
 mod nav_loads;
 mod nav_model;
 mod nav_results;
@@ -625,7 +620,10 @@ pub mod node_grid;
 #[cfg(test)]
 mod node_grid_tests;
 pub(crate) mod panels;
+pub mod references;
+pub mod result_evidence;
 mod search;
+pub mod study;
 mod workspace;
 
 /// 保存（Windows/Linux: Ctrl+S、macOS: ⌘S）。
@@ -1191,6 +1189,11 @@ impl App {
                             crate::prep_view::preparation_panel(ui, self);
                         }
                         BottomTab::Diagnostics => {
+                            ui.collapsing("入力の修正先", |ui| {
+                                ui.label("下部の「モデル」で、節点は「節点」、支点は「境界条件」、断面の割当は「部材」または「スラブ」で変更します。");
+                                ui.label("「断面」で断面形状・材料の割当・配筋を、「材料」で材料区分・Fc・Fy を変更します。");
+                                ui.label("荷重ケースは下部の「荷重」で作成します。階の生成と地震力の再計算は、右側の「① 準備計算」で「準備計算 実行」を選びます。");
+                            });
                             if self.session.core.scoped.diagnostics.is_empty() {
                                 ui.colored_label(
                                     crate::theme::GOOD_GREEN,

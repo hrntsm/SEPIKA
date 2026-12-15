@@ -3,6 +3,7 @@ pub mod ds_group;
 pub mod eccentricity;
 pub mod eccentricity_analysis;
 pub mod holding_capacity;
+pub mod holding_ds;
 pub mod holding_members;
 pub mod member_rank;
 pub mod principal_axis;

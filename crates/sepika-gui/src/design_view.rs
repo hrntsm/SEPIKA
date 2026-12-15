@@ -114,7 +114,7 @@ fn story_metrics_section(ui: &mut egui::Ui, app: &mut App) {
     if app.session.core.model.stories.is_empty() {
         ui.colored_label(
             crate::theme::UI_MUTED,
-            "階が未定義です。解析タブの「準備計算 実行」を行ってください。",
+            "階が未定義です。右側の「① 準備計算」で「準備計算 実行」を選んでください。",
         );
     } else {
         let metrics = crate::summary::seismic_story_metrics(app);
@@ -219,7 +219,7 @@ fn story_metrics_section(ui: &mut egui::Ui, app: &mut App) {
 
 /// 柱の積載荷重低減（令85条2項）の参考表示。
 /// `Model.load_cfg.live_load_reduction == true` のときのみ表示する。
-/// 支持床数・低減率の集計は `crate::app::column_live_load_factors` による。
+/// 支持床数・低減率の集計は `sepika_job::preparation_result::column_live_load_factors` による。
 /// **検定の長期軸力への実適用は残課題**（表示のみ。荷重計算条件のツールチップにも明記）。
 fn live_load_reduction_section(ui: &mut egui::Ui, app: &App) {
     if !app
@@ -240,7 +240,7 @@ fn live_load_reduction_section(ui: &mut egui::Ui, app: &App) {
                 crate::theme::UI_MUTED,
                 "支える床の数に応じた低減率の集計値です。断面検定の長期軸力への実適用は未対応（残課題）。",
             );
-            let factors = crate::app::column_live_load_factors(&app.session.core.model);
+            let factors = sepika_job::preparation_result::column_live_load_factors(&app.session.core.model);
             if factors.is_empty() {
                 ui.label("柱要素（鉛直材）がありません。準備計算で階が生成され所属階が設定されると床数を集計できます。");
                 return;
@@ -263,13 +263,15 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         wall_checks_ui(ui, &results.wall_checks);
     }
 
-    ui.strong("部材検定（許容応力度）");
+    ui.strong("部材検定（許容応力度）").on_hover_text(
+        "主筋・せん断補強筋の割当は「モデル」の「断面」で、材料区分と強度は「材料」で修正し、再検定してください。",
+    );
     if let Some(scope) = app.current_design_results().and_then(|results| {
         results
             .member_checks
             .iter()
             .flat_map(|member| &member.positions)
-            .find_map(|position| crate::app::steel_route_two_overview_scope(&position.outcome))
+            .find_map(|position| position.seismic_scope.as_ref().map(|s| s.overview()))
     }) {
         ui.add(egui::Label::new(scope).wrap());
     }
@@ -458,7 +460,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                         .find_map(|p| p.outcome.rc_column_slenderness_reason());
                     m.positions.iter().map(move |p| match &p.outcome {
                         sepika_design_jp::CheckOutcome::Checked(cr) => {
-                            let evaluation = crate::app::evaluate_check(cr);
+                            let evaluation = sepika_design_jp::evaluate_check(cr);
                             let complete = evaluation.complete && slenderness_reason.is_none();
                             let ratio = if complete {
                                 evaluation.valid_max
@@ -478,7 +480,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                                 } else {
                                     crate::app::INVALID_CHECK_COMPONENTS.into()
                                 },
-                                detail: cr.detail.clone(),
+                                detail: scoped_detail(p.seismic_scope.as_ref(), &cr.detail),
                                 components: if ratio.is_some() || slenderness_reason.is_some() {
                                     cr.valid_components().cloned().collect()
                                 } else {
@@ -492,7 +494,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                             ratio: None,
                             complete: false,
                             ok: None,
-                            basis: reason.clone(),
+                            basis: scoped_detail(p.seismic_scope.as_ref(), reason),
                             detail: String::new(),
                             components: Vec::new(),
                         },
@@ -673,10 +675,10 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                 .iter()
                 .map(|j| match &j.outcome {
                     sepika_design_jp::CheckOutcome::Checked(cr) => {
-                        let complete = crate::app::evaluate_check(cr).complete;
+                        let complete = sepika_design_jp::evaluate_check(cr).complete;
                         let reference = complete && j.is_reference();
-                        let ratio = crate::app::checked_ratio(cr);
-                        let mut detail = cr.detail.clone();
+                        let ratio = sepika_design_jp::checked_ratio(cr);
+                        let mut detail = scoped_detail(j.seismic_scope.as_ref(), &cr.detail);
                         for component in &cr.components {
                             if component.detail.is_empty() {
                                 continue;
@@ -712,7 +714,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                         reference: false,
                         recommendation: j.is_hoop_recommendation(),
                         ok: None,
-                        basis: reason.clone(),
+                        basis: scoped_detail(j.seismic_scope.as_ref(), reason),
                         detail: String::new(),
                     },
                 })
@@ -721,7 +723,9 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         .unwrap_or_default();
     if !joint_checks.is_empty() {
         ui.add_space(12.0);
-        ui.strong("接合部・耐震壁の検定");
+        ui.strong("接合部・耐震壁の検定").on_hover_text(
+            "RC接合部のDs算定時の保証設計は「保有水平耐力（ルート3）」で確認してください。",
+        );
         let ng = joint_checks.iter().filter(|j| j.ok == Some(false)).count();
         let checked = joint_checks
             .iter()
@@ -856,10 +860,18 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
             } else {
                 "部材ランク:"
             });
-            ui.selectable_value(&mut app.session.core.design_rank, MemberRank::FA, "FA");
-            ui.selectable_value(&mut app.session.core.design_rank, MemberRank::FB, "FB");
-            ui.selectable_value(&mut app.session.core.design_rank, MemberRank::FC, "FC");
-            ui.selectable_value(&mut app.session.core.design_rank, MemberRank::FD, "FD");
+            for rank in [
+                MemberRank::FA,
+                MemberRank::FB,
+                MemberRank::FC,
+                MemberRank::FD,
+            ] {
+                ui.selectable_value(
+                    &mut app.session.core.design_rank,
+                    rank,
+                    crate::app::member_rank_label(rank),
+                );
+            }
         });
         ui.horizontal(|ui| {
             ui.checkbox(&mut app.session.core.wall_structure, "壁式構造")
@@ -872,7 +884,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
 
         holding_evaluation_inputs(ui, app);
     });
-    let (holding, wall_failure_ds) = app.session.compute_holding_capacity_with_wall_failure();
+    let review = app.session.holding_review();
     if let Some(run) = app.current_rc_wall_report_run() {
         let rows = match app.earlier_other_collapse_for_run(run) {
             Ok(earlier) => {
@@ -891,22 +903,18 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
             );
         }
     }
-    for line in &wall_failure_ds {
+    for line in &review.collapse_details {
         ui.label(line);
     }
-    match holding {
+    match review.calculation {
         Err(msg) => {
             ui.colored_label(crate::theme::UI_MUTED, &msg);
-            let needs_analysis = msg.contains("増分解析")
-                || msg.contains("静的")
-                || msg.contains("固有値解析")
-                || msg.contains("階");
-            if needs_analysis && ui.button("▶ 解析タブへ").clicked() {
+            if review.needs_analysis && ui.button("▶ 解析タブへ").clicked() {
                 app.ui.view.active_tab = crate::app::Tab::Analysis;
             }
         }
         Ok((result, story_ranks)) => {
-            if let Some(source) = &app.session.core.scoped.holding_capacity_source {
+            if let Some(source) = &review.source {
                 let direction = format!("{:?}", source.direction);
                 ui.label(format!(
                     "採用方向: {}、Ds部材応答の採用ステップ: {}、保有耐力比較・変形の採用ステップ: {}",
@@ -916,7 +924,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                 ));
             }
 
-            if let Some(source) = &app.session.core.scoped.holding_capacity_source {
+            if let Some(source) = &review.source {
                 ui.collapsing("目的別採用点・力収支", |ui| {
                     for (label, point, conditions, forces) in [("Ds判定", &source.ds_point, &source.ds_conditions, &source.ds_forces), ("保有耐力比較", &source.capacity_point, &source.capacity_conditions, &source.capacity_forces)] {
                         ui.label(format!("{label}: run {} step {} {:?} / {}", point.run_id, point.step, point.direction, point.selection_reason));
@@ -957,11 +965,8 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                         crate::table_util::text_cell(ui, &name);
                     });
                     row.col(|ui| {
-                        let step = app
-                            .session
-                            .core
-                            .scoped
-                            .holding_capacity_source
+                        let step = review
+                            .source
                             .as_ref()
                             .and_then(|source| source.qu_steps.get(i).copied().flatten());
                         ui.label(format!("{:.1}", force_kn(s.qu)))
@@ -990,11 +995,17 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                         }
                     });
                     row.col(|ui| {
-                        ui.label(story_ranks.get(i).map(|r| rank_label(*r)).unwrap_or("-"));
+                        ui.label(
+                            story_ranks
+                                .get(i)
+                                .copied()
+                                .map(crate::app::member_rank_label)
+                                .unwrap_or("-"),
+                        );
                     });
                 },
             );
-            if let Some(source) = &app.session.core.scoped.holding_capacity_source {
+            if let Some(source) = &review.source {
                 use sepika_solver::nonlinear::pushover::MechanismType;
                 let (mech, warn) = match &source.ds_mechanism {
                     MechanismType::Overall => ("全体崩壊形".to_string(), false),
@@ -1031,39 +1042,25 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                     ),
                 );
             }
-            if !app.session.core.scoped.ds_wall_details.is_empty() {
+            if !review.wall_details.is_empty() {
                 ui.label("RC耐力壁: τu/Fc = |Q_Ds| / (t × l_cc × Fc)、s = min(内法長さ, 内法高さ)。側柱は Ac ≥ st/2、最小径 ≥ √(st/3) かつ ≥ 2t を両側で満たすと適格です。");
                 ui.hyperlink_to(
                     "採用根拠: 2015年版の公開引用（報告書 本文44頁）",
                     "https://www.kenchiku-bosai.or.jp/files/2025/04/r5houkoku20250417.pdf#page=46",
                 );
             }
-            for detail in &app.session.core.scoped.ds_wall_details {
+            for detail in &review.wall_details {
                 ui.label(detail);
             }
-            if app.session.core.scoped.ds_beta_u_unavailable {
-                ui.colored_label(
-                    crate::theme::SECONDARY_AMBER,
-                    "⚠ 架構種別が耐力壁付き／筋かい付きですが、耐力壁・筋かい部材を検出\
-                     できなかったため βu を算定できません。架構種別別の Ds 表で代用して\
-                     います（告示の βu 別の表は適用されていません）。",
-                );
-            } else if !app.session.core.scoped.ds_beta_u_by_story.is_empty()
-                && app
-                    .session
-                    .core
-                    .scoped
-                    .ds_beta_u_by_story
-                    .iter()
-                    .any(|b| *b > 0.0)
+            if let Some(source) = review
+                .source
+                .as_ref()
+                .filter(|src| src.ds_forces.iter().any(|f| f.beta_u > 0.0))
             {
-                let list = app
-                    .session
-                    .core
-                    .scoped
-                    .ds_beta_u_by_story
+                let list = source
+                    .ds_forces
                     .iter()
-                    .map(|b| format!("{:.2}", b))
+                    .map(|f| format!("{:.2}", f.beta_u))
                     .collect::<Vec<_>>()
                     .join(", ");
                 ui.colored_label(
@@ -1071,21 +1068,6 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                     format!(
                         "βu（耐力壁・筋かいの水平耐力比、地上の下階→上階）: {}",
                         list
-                    ),
-                );
-            }
-            if app.session.core.design_rank_auto
-                && !app.session.core.scoped.ds_rank_fallback_stories.is_empty()
-            {
-                ui.colored_label(
-                    crate::theme::SECONDARY_AMBER,
-                    format!(
-                        "⚠ 部材ランクを 1 本も算定できず、選択ランク {:?} を適用した層があります\
-                         （{}）。幅厚比表の対象外形状・断面形状未設定・Fc 未設定などが原因です。\
-                         選択ランクが実状より甘いと Ds を過小評価するため、該当層の部材種別を\
-                         確認してください。",
-                        app.session.core.design_rank,
-                        app.session.core.scoped.ds_rank_fallback_stories.join("、"),
                     ),
                 );
             }
@@ -1100,9 +1082,9 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         }
     }
 
-    if !app.session.core.scoped.ds_column_details.is_empty() {
+    if !review.column_details.is_empty() {
         ui.collapsing("RC柱の部材種別・保証設計", |ui| {
-            for detail in &app.session.core.scoped.ds_column_details {
+            for detail in &review.column_details {
                 ui.label(detail);
             }
         });
@@ -1217,10 +1199,10 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App) {
                 });
                 row.col(|ui| {
                     let label = match ji {
-                        crate::app::BeamCheckTarget::SecondaryBeam { member } => {
+                        sepika_design_jp::floor::BeamCheckTarget::SecondaryBeam { member } => {
                             secondary_label(app.session.core.model.beams(), *member)
                         }
-                        crate::app::BeamCheckTarget::SecondaryPost { member } => {
+                        sepika_design_jp::floor::BeamCheckTarget::SecondaryPost { member } => {
                             format!(
                                 "（間柱）{}",
                                 secondary_label(app.session.core.model.posts(), *member)
@@ -1301,7 +1283,7 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App) {
     }
 
     for (_, target, row) in &r.beam_checks {
-        let crate::app::BeamCheckTarget::SecondaryBeam { member } = target else {
+        let sepika_design_jp::floor::BeamCheckTarget::SecondaryBeam { member } = target else {
             continue;
         };
         let name = secondary_label(app.session.core.model.beams(), *member);
@@ -1387,7 +1369,7 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App) {
         let Some(post) = &row.post else {
             continue;
         };
-        let crate::app::BeamCheckTarget::SecondaryPost { member } = target else {
+        let sepika_design_jp::floor::BeamCheckTarget::SecondaryPost { member } = target else {
             continue;
         };
         let sm = app.session.core.model.posts().find(|sm| sm.id == *member);
@@ -1515,17 +1497,6 @@ fn floor_design_section(ui: &mut egui::Ui, app: &App) {
     }
 }
 
-/// `MemberRank` の表示名（FA〜FD）。
-fn rank_label(r: sepika_design_jp::secondary::holding_capacity::MemberRank) -> &'static str {
-    use sepika_design_jp::secondary::holding_capacity::MemberRank;
-    match r {
-        MemberRank::FA => "FA",
-        MemberRank::FB => "FB",
-        MemberRank::FC => "FC",
-        MemberRank::FD => "FD",
-    }
-}
-
 /// 二次部材の表示名（名前が空なら安定 ID から作る）。
 fn secondary_label<'a>(
     members: impl Iterator<Item = &'a sepika_core::model::SecondaryMember>,
@@ -1557,7 +1528,7 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
                 .map_or(PushoverSign::Positive, |id| id.sign)
                 == sign
     }) {
-        if let Some(reason) = crate::app::rc_wall_shear_limit_reason(&input.run) {
+        if let Some(reason) = sepika_job::holding::points::rc_wall_shear_limit_reason(&input.run) {
             ui.label(format!(
                 "保存参照 {:?} {sign:?}: run {} step {} / {reason}",
                 input.point.purpose, input.point.run_id, input.point.step
@@ -1590,7 +1561,7 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
         ui.label("選択した加力符号の増分解析結果がありません。");
         return;
     }
-    if let Some(reason) = crate::app::rc_wall_shear_limit_reason(po) {
+    if let Some(reason) = sepika_job::holding::points::rc_wall_shear_limit_reason(po) {
         ui.colored_label(crate::theme::SECONDARY_AMBER, reason);
         return;
     }
@@ -1606,7 +1577,7 @@ pub(crate) fn holding_evaluation_inputs(ui: &mut egui::Ui, app: &mut crate::app:
         ui.colored_label(crate::theme::SECONDARY_AMBER, reason);
     }
     let wall_failure_step = po.rc_wall_shear_break().and_then(|_| {
-        let evaluation_model = crate::app::holding_analysis_model(model);
+        let evaluation_model = sepika_job::holding::points::holding_analysis_model(model);
         po.validated_rc_wall_shear_break(&evaluation_model)
             .ok()
             .flatten()
@@ -1754,18 +1725,7 @@ pub(crate) fn wall_checks_ui(
             .unwrap_or_else(|| "-".into())
     ));
     ui.label("NGと未検定は同じ検定行に併存する場合があります。");
-    for kind in [
-        sepika_design_jp::wall_check::WallCheckKind::AllowableShear,
-        sepika_design_jp::wall_check::WallCheckKind::SafetyShear,
-        sepika_design_jp::wall_check::WallCheckKind::AllowableFlexure,
-        sepika_design_jp::wall_check::WallCheckKind::UltimateShear,
-        sepika_design_jp::wall_check::WallCheckKind::UltimateFlexure,
-        sepika_design_jp::wall_check::WallCheckKind::ReferenceSkeleton,
-    ] {
-        let s = sepika_design_jp::wall_check::WallCheckSummary::for_kind(checks, kind);
-        if s.n_checks == 0 && s.n_outside == 0 {
-            continue;
-        }
+    for (kind, s) in sepika_design_jp::wall_check::WallCheckSummary::by_kind(checks) {
         ui.label(format!(
             "{}：合格 {}・NG {}・未検定 {}・対象外 {}",
             kind.label(),
@@ -1776,6 +1736,9 @@ pub(crate) fn wall_checks_ui(
         ));
     }
     for check in checks {
+        if let Some(scope) = &check.seismic_scope {
+            ui.label(scope.description());
+        }
         let (status, ratio, reason) = match &check.outcome {
             sepika_design_jp::CheckOutcome::Checked(cr) => (
                 if cr.ok() { "OK" } else { "NG" },
@@ -1858,6 +1821,17 @@ fn verdict_label(verdict: Option<bool>) -> &'static str {
         Some(true) => "OK",
         Some(false) => "NG",
         None => "未検定",
+    }
+}
+
+fn scoped_detail(
+    scope: Option<&sepika_design_jp::steel_route_two::SeismicScope>,
+    detail: &str,
+) -> String {
+    use sepika_design_jp::steel_route_two::SeismicScope;
+    match scope {
+        Some(SeismicScope::Unavailable) | None => detail.to_owned(),
+        Some(scope) => format!("{}\n{detail}", scope.description()),
     }
 }
 

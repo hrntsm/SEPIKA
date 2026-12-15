@@ -16,6 +16,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：群集計・Ds表は `sepika_design_jp::secondary::ds_group`（`crates/sepika-design-jp/src/secondary/ds_group.rs`）、層別の評価は `HoldingDemand::evaluate`（`crates/sepika-job/src/holding/mod.rs`）、結果の採用と保留は `App::compute_holding_capacity`（`crates/sepika-app/src/app/actions/design/holding.rs`）。
+**実装参照**：群集計・Ds表は `sepika_design_jp::secondary::ds_group`（`crates/sepika-design-jp/src/secondary/ds_group.rs`）、層別の部材種別と Ds の判定は `DsInput::evaluate`（`crates/sepika-design-jp/src/secondary/holding_ds.rs`）、評価点と層の対応付けは `HoldingDemand::evaluate`（`crates/sepika-job/src/holding/mod.rs`）、結果の採用と保留は `App::compute_holding_capacity`（`crates/sepika-app/src/app/actions/design/holding.rs`）。
 
 </div>

@@ -9,8 +9,9 @@ use sepika_core::model::{
     LoadCase, LoadCaseKind, LoadPurpose, MemberLoad, MemberLoadKind, Model, NodalLoad,
     DL_CASE_NAME, EX_CASE_NAME, EY_CASE_NAME, LL_FRAME_CASE_NAME, LL_SEISMIC_CASE_NAME,
 };
-use sepika_load::floor::{self, BeamLoad, LoadShape, LoadTarget};
+use sepika_load::floor::BeamLoad;
 use sepika_load::secondary::{resolve_nodal_to_primary, SPAN_TOL_MM};
+use sepika_load::slab_load::perimeter_beam_loads;
 use sepika_solver::statics::analysis::{self, SeismicDir};
 
 use crate::error::JobError;
@@ -70,6 +71,14 @@ const STANDARD_GRAVITY_CASE_NAMES: [&str; 3] =
 
 fn standard_gravity_case_indices(model: &Model) -> [Option<usize>; 3] {
     STANDARD_GRAVITY_CASE_NAMES.map(|name| auto_load_case_index(model, name))
+}
+
+/// 指定ケースが標準重力荷重の同期先か。同名ケースのうち先頭だけが対象。
+pub fn is_gravity_auto_case(model: &Model, id: LoadCaseId) -> bool {
+    standard_gravity_case_indices(model)
+        .into_iter()
+        .flatten()
+        .any(|index| model.load_cases[index].id == id)
 }
 
 const STANDARD_SEISMIC_AUTO_CASES: [(SeismicDir, &str); 2] =
@@ -146,57 +155,6 @@ pub struct AutoLoadComputeResult {
 }
 
 pub use sepika_load::slab_load::{beam_elem_map, slab_beam_loads_with, slab_load_case_content};
-
-fn perimeter_beam_loads(
-    model: &Model,
-    purpose: Option<LoadPurpose>,
-) -> Result<Vec<BeamLoad>, crate::error::JobError> {
-    let mut loads = Vec::new();
-    for slab in sepika_core::model::perimeter_slabs_for_load(model, purpose)
-        .map_err(|e| crate::error::JobError::InvalidInput(e.to_string()))?
-    {
-        let Some(story) = model.stories.iter().find(|s| s.id == slab.story) else {
-            return Err(crate::error::JobError::InvalidInput(format!(
-                "外周スラブの階 {} が未解決です",
-                slab.story.0
-            )));
-        };
-        let Some(standard) = story.standard_floor_load else {
-            continue;
-        };
-        let w = standard.intensity(purpose) * slab.extent_mm;
-        if w == 0.0 {
-            continue;
-        }
-        let beam = model.element(slab.beam).expect("外周スラブの境界部材");
-        let invalid = |reason| {
-            crate::error::JobError::InvalidInput(format!(
-                "外周スラブ（階 {}、支持部材 {}）: {reason}",
-                slab.story.0, slab.beam.0
-            ))
-        };
-        model
-            .element_section(beam)
-            .ok_or_else(|| invalid("大梁用途を確認できません（断面なし）".into()))?
-            .require_use(sepika_core::model::FrameSectionUse::Girder)
-            .map_err(invalid)?;
-        loads.push(BeamLoad {
-            elem: slab.beam,
-            target: LoadTarget::Span {
-                nodes: [beam.nodes[0], beam.nodes[1]],
-                t: [0.0, 1.0],
-            },
-            shape: LoadShape::Uniform { w },
-            cmq: floor::Cmq {
-                c_i: 0.0,
-                c_j: 0.0,
-                q_i: 0.0,
-                q_j: 0.0,
-            },
-        });
-    }
-    Ok(loads)
-}
 
 /// 床の DL 分配 `BeamLoad` 列。
 /// 荷重ケースの全部材荷重ではない（梁・壁版の自重を含まない）。
@@ -340,7 +298,7 @@ fn compute_gravity_auto_load_cases_impl(model: &Model) -> Result<AutoLoadCompute
         .map_err(crate::error::JobError::InvalidInput)?;
     let mut dl_beam_loads =
         compute_dl_beam_loads(model).map_err(|error| JobError::InvalidInput(error.to_string()))?;
-    dl_beam_loads.extend(perimeter_beam_loads(model, None)?);
+    dl_beam_loads.extend(perimeter_beam_loads(model, None).map_err(JobError::InvalidInput)?);
 
     let (mut dl_nodal, mut dl_member) = slab_load_case_content(model, &dl_beam_loads);
     let load_cfg = model.load_cfg.clone().unwrap_or_default();
@@ -417,7 +375,7 @@ fn compute_live_auto_load_cases(
         let mut loads =
             slab_beam_loads_with(model, |slab| slab.live_intensity(purpose), false, &beam_map)
                 .map_err(|error| JobError::InvalidInput(error.to_string()))?;
-        loads.extend(perimeter_beam_loads(model, Some(purpose))?);
+        loads.extend(perimeter_beam_loads(model, Some(purpose)).map_err(JobError::InvalidInput)?);
         let (nodal, member) = slab_load_case_content(model, &loads);
         Ok(AutoLoadCaseContent {
             name,
@@ -581,13 +539,38 @@ pub fn apply_auto_load_cases(model: &mut Model, cases: &[AutoLoadCaseContent]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sepika_core::ids::{FloorRegionId, NodeId, SectionId, StoryId};
+    use sepika_core::ids::{FloorRegionId, NodeId, SectionId};
+    use sepika_core::model::Section;
     use sepika_core::model::SlabPlate;
     use sepika_core::model::{
         AreaLoad, DistributionMethod, ElementData, ElementKind, EndCondition, FloorRegion,
         ForceRegime, FrameSectionUse, LocalAxis, Node,
     };
-    use sepika_core::model::{Section, StandardFloorLoad, Story};
+
+    #[test]
+    fn only_the_first_standard_gravity_cases_receive_member_loads() {
+        let mut model = Model::with_default_load_cases();
+        for name in [DL_CASE_NAME, "手入力ケース1", ""] {
+            let mut case = model.load_cases[0].clone();
+            case.id = model.next_load_case_id().unwrap();
+            case.name = name.into();
+            model.load_cases.push(case);
+        }
+        let targets: Vec<_> = model
+            .load_cases
+            .iter()
+            .filter(|case| is_gravity_auto_case(&model, case.id))
+            .map(|case| (case.id, case.name.as_str()))
+            .collect();
+        assert_eq!(
+            targets,
+            [
+                (LoadCaseId(0), DL_CASE_NAME),
+                (LoadCaseId(1), LL_FRAME_CASE_NAME),
+                (LoadCaseId(2), LL_SEISMIC_CASE_NAME),
+            ]
+        );
+    }
 
     #[test]
     fn rounded_partial_supplied_gravity_returns_reason_without_partial_cases() {
@@ -984,186 +967,6 @@ mod tests {
     }
 
     #[test]
-    #[allow(clippy::field_reassign_with_default)]
-    fn perimeter_slab_overhang_and_line_load_use_projected_column_dimension() {
-        let mut model = Model::default();
-        model.nodes = vec![
-            Node {
-                id: NodeId(0),
-                coord: [0.0, 0.0, 3000.0],
-                restraint: Default::default(),
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-            Node {
-                id: NodeId(1),
-                coord: [6000.0, 0.0, 3000.0],
-                restraint: Default::default(),
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-            Node {
-                id: NodeId(2),
-                coord: [6000.0, 4000.0, 3000.0],
-                restraint: Default::default(),
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-            Node {
-                id: NodeId(3),
-                coord: [0.0, 4000.0, 3000.0],
-                restraint: Default::default(),
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-            Node {
-                id: NodeId(4),
-                coord: [0.0, 0.0, 0.0],
-                restraint: Default::default(),
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-            Node {
-                id: NodeId(5),
-                coord: [6000.0, 0.0, 0.0],
-                restraint: Default::default(),
-                mass: None,
-                story: None,
-                support_spring: None,
-            },
-        ];
-        let element = |id: u32, nodes: [u32; 2], section: u32, ref_vector: [f64; 3]| ElementData {
-            id: ElemId(id),
-            kind: ElementKind::Beam,
-            nodes: nodes.into_iter().map(NodeId).collect(),
-            section: Some(SectionId(section)),
-            local_axis: LocalAxis { ref_vector },
-            end_cond: [EndCondition::Fixed; 2],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        };
-        model.elements = vec![
-            element(0, [0, 1], 0, [0.0, 0.0, 1.0]),
-            element(1, [0, 4], 1, [1.0, 0.0, 0.0]),
-            element(2, [1, 5], 1, [1.0, 0.0, 0.0]),
-        ];
-        model.sections = vec![
-            Section {
-                id: SectionId(0),
-                name: "B".into(),
-                frame_use: Some(sepika_core::model::FrameSectionUse::Girder),
-                depth: 400.0,
-                width: 200.0,
-                ..Section::zero(SectionId(0), "B".into())
-            },
-            Section {
-                id: SectionId(1),
-                name: "C".into(),
-                frame_use: Some(sepika_core::model::FrameSectionUse::Column),
-                depth: 400.0,
-                width: 600.0,
-                ..Section::zero(SectionId(1), "C".into())
-            },
-        ];
-        let mut region = FloorRegion::new(
-            FloorRegionId(0),
-            vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
-        );
-        region.slab_ids.push(sepika_core::ids::SlabId(0));
-        model.floor_regions.push(region);
-        model.stories.push(Story {
-            wall_weights: Vec::new(),
-            id: StoryId(0),
-            name: "基部".into(),
-            elevation: Some(0.0),
-            sl_offset_mm: Some(0.0),
-            node_ids: Vec::new(),
-            seismic_weight: None,
-            weight_override: None,
-            structure: Default::default(),
-            level_kind: Default::default(),
-            dynamic_mass: None,
-            standard_floor_load: None,
-            column_finish_area_weight: 0.0,
-            fireproof: Default::default(),
-        });
-        model.stories.push(Story {
-            wall_weights: Vec::new(),
-            id: StoryId(1),
-            name: "1F".into(),
-            elevation: Some(3000.0),
-            sl_offset_mm: Some(0.0),
-            node_ids: Vec::new(),
-            seismic_weight: None,
-            weight_override: None,
-            structure: Default::default(),
-            level_kind: Default::default(),
-            dynamic_mass: None,
-            column_finish_area_weight: 0.0,
-            fireproof: Default::default(),
-            standard_floor_load: Some(StandardFloorLoad {
-                frame: 0.006,
-                ..Default::default()
-            }),
-        });
-
-        let loads = perimeter_beam_loads(&model, Some(LoadPurpose::Frame)).unwrap();
-        assert_eq!(loads.len(), 1);
-        assert_eq!(loads[0].elem, ElemId(0));
-        assert!(matches!(loads[0].shape, LoadShape::Uniform { w } if (w - 1.8).abs() < 1e-12));
-        let mut other = model.elements[1].clone();
-        other.id = ElemId(3);
-        other.section = Some(SectionId(0));
-        model.elements.push(other);
-        let with_other = perimeter_beam_loads(&model, Some(LoadPurpose::Frame)).unwrap();
-        assert!(matches!(with_other[0].shape, LoadShape::Uniform { w } if (w - 1.8).abs() < 1e-12));
-        for section in [None, Some(SectionId(0))] {
-            model.elements[1].section = section;
-            let before = model.clone();
-            assert!(perimeter_beam_loads(&model, None).unwrap().is_empty());
-            let reason = perimeter_beam_loads(&model, Some(LoadPurpose::Frame))
-                .unwrap_err()
-                .to_string();
-            assert!(
-                reason.contains("支持部材 0") && reason.contains("柱用途"),
-                "{reason}"
-            );
-            assert!(model.eq_ignoring_dofmap(&before));
-        }
-        model.elements.pop();
-        model.elements[1].section = Some(SectionId(1));
-        model.elements[0].section = Some(SectionId(1));
-        let before = model.clone();
-        assert_eq!(
-            sepika_core::model::perimeter_slabs(&model).unwrap().len(),
-            1
-        );
-        assert!(perimeter_beam_loads(&model, None).unwrap().is_empty());
-        let reason = perimeter_beam_loads(&model, Some(LoadPurpose::Frame))
-            .unwrap_err()
-            .to_string();
-        assert!(
-            reason.contains("外周スラブ")
-                && reason.contains("支持部材 0")
-                && reason.contains("大梁"),
-            "{reason}"
-        );
-        assert!(model.eq_ignoring_dofmap(&before));
-        model.stories[1].standard_floor_load = None;
-        assert!(perimeter_beam_loads(&model, Some(LoadPurpose::Frame))
-            .unwrap()
-            .is_empty());
-    }
-
-    #[test]
     fn square_short_direction_stops_gravity_computation() {
         let mut model = make_square_slab_model();
         model.slabs[0].plate.method = DistributionMethod::OneWay;
@@ -1415,6 +1218,7 @@ mod tests {
 
 #[cfg(test)]
 mod nodal_reaction_tests {
+    use sepika_load::floor::LoadTarget;
 
     use super::*;
     use sepika_core::ids::SectionId;

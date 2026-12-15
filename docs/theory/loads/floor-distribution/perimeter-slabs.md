@@ -17,6 +17,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-core/src/model/perimeter_slab.rs`、`crates/sepika-job/src/auto_loads.rs`。
+**実装参照**：`crates/sepika-core/src/model/perimeter_slab.rs`、`crates/sepika-load/src/slab_load.rs`、`crates/sepika-job/src/auto_loads.rs`。
 
 </div>

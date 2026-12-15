@@ -318,7 +318,7 @@ impl App {
     /// バックグラウンド計算を開始する。完了通知では工程・配置を変更しない。
     fn spawn_analysis_job(
         &mut self,
-        label: &'static str,
+        kind: AnalysisJobKind,
         work: impl FnOnce() -> JobResult + Send + 'static,
     ) {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -327,12 +327,12 @@ impl App {
         });
         self.core.scoped.job = Some(AnalysisJob {
             reference_source: self.input_reference(),
-            label,
+            kind,
             started: std::time::SystemTime::now(),
             input: self.job_input(),
             rx,
         });
-        self.report_info(format!("⏳ {label} を開始"));
+        self.report_info(format!("⏳ {} を開始", kind.label()));
     }
 
     /// 入力済みの FL・ΔSL から重量と自動荷重を Undo 可能な一括更新として採用する。
@@ -440,7 +440,7 @@ impl App {
                     .as_ref()
                     .map(|j| {
                         (
-                            j.label,
+                            j.kind.label(),
                             j.started.elapsed().unwrap_or_default().as_secs_f64(),
                         )
                     })
@@ -488,7 +488,7 @@ impl App {
         {
             model
         } else {
-            expanded = sepika_core::wall_expand::expand_wall_elements(model).0;
+            expanded = sepika_core::wall_expand::with_wall_elements(model);
             &expanded
         };
         for issue in sepika_solver::statics::analysis::precheck::model_issues(diagnostic_model) {
@@ -502,7 +502,7 @@ impl App {
                     severity: DiagSeverity::Warning,
                     message: format!(
                         "荷重組合せ「{}」が参照する荷重ケース「{}」に水平力がありません\
-                         （解析タブの「準備計算 実行」で生成できます）",
+                         （準備計算で生成できます）",
                         combo.name, name
                     ),
                     target: None,
@@ -622,9 +622,7 @@ impl App {
 
 /// 解析前チェックの不備 1 件を診断行へ展開する。
 ///
-/// 対象が特定できる不備は対象 1 件ごとに行を作り、クリックで 3D 選択へ
-/// 飛べるようにする。大モデルで診断リストが溢れないよう
-/// `MAX_ISSUE_TARGETS` 件で打ち切り、超過分は集約 1 行にまとめる。
+/// 対象が特定できる不備は対象ごとに ID を添え、上限を超えた分は 1 行にまとめる。
 ///
 /// 重大度は `ModelIssue` の判定をそのまま引き継ぐ。解析が成立しない不備は
 /// Error、解析は通るが入力の意図を確かめたい事柄は Warning になる。

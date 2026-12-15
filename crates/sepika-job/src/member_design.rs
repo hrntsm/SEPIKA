@@ -6,7 +6,10 @@ use sepika_core::load_combo::{
     case_design_state, combination_design_state, effective_combination_terms, DesignLoadState,
 };
 use sepika_core::model::Model;
-use sepika_design_jp::{LoadTerm, MemberDesignCheckReport};
+use sepika_design_jp::steel_route_two::{
+    apply_steel_route_two, document_ordinary_seismic_scope, ScopedReport,
+};
+use sepika_design_jp::LoadTerm;
 use sepika_element::frame::beam::MemberForces;
 use sepika_solver::statics::analysis::SeismicDir;
 use sepika_solver::statics::linear::StaticOnce;
@@ -220,7 +223,7 @@ pub fn prepare_design(
 
 /// 架構と床の検定結果。床の個別の未検定理由は床の結果に含む。
 pub struct DesignChecks {
-    pub frame: MemberDesignCheckReport,
+    pub frame: ScopedReport,
     pub floor: sepika_design_jp::floor::FloorDesignChecks,
 }
 
@@ -245,7 +248,7 @@ pub fn check_design_with_gravity(
     let supports = sepika_design_jp::floor::check_floor_supports(model)?;
     let frame = match frame {
         Some(input) => check_members(model, settings, input, solve_gravity)?,
-        None => MemberDesignCheckReport::default(),
+        None => ScopedReport::default(),
     };
     Ok(DesignChecks {
         frame,
@@ -258,7 +261,7 @@ fn check_members(
     settings: &AnalysisSettings,
     input: MemberDesignInput<'_>,
     mut solve_gravity: impl FnMut(&Model, LoadCaseId) -> Option<StaticOnce>,
-) -> Result<MemberDesignCheckReport, String> {
+) -> Result<ScopedReport, String> {
     let MemberDesignInput {
         load,
         wall_case,
@@ -294,19 +297,8 @@ fn check_members(
         load_error =
             Some("引張専用ブレースの別ケース合成は同一解を保証できないため未検定です".into());
     }
-    let expanded_storage;
-    let wall_index;
-    let design_model: &sepika_core::model::Model =
-        if sepika_core::wall_expand::model_has_wall_plates_to_expand(model) {
-            let (expanded, index, _wall_report) =
-                sepika_core::wall_expand::expand_wall_elements(model);
-            wall_index = Some(index);
-            expanded_storage = expanded;
-            &expanded_storage
-        } else {
-            wall_index = None;
-            model
-        };
+    let (expanded, wall_index) = sepika_core::wall_expand::with_wall_index(model);
+    let design_model = expanded.as_ref();
     let is_seismic_combo = state
         .as_ref()
         .is_ok_and(|s| s.combination && s.action == sepika_core::load_combo::LoadAction::Seismic);
@@ -515,17 +507,27 @@ fn check_members(
         }
     }
     if is_seismic_combo {
+        use sepika_design_jp::wall_check::WallSkipKind;
         let wall_gravity = if let Some(reason) = load_error.as_deref() {
-            Err(reason)
+            Err((WallSkipKind::InvalidInput, reason))
         } else if !matches_saved_member_forces || verified_member_load_terms.is_none() {
-            Err("選択した地震組合せと検定断面力が一致せず、壁の地震応答を確認できません")
+            Err((
+                WallSkipKind::InvalidInput,
+                "選択した地震組合せと検定断面力が一致せず、壁の地震応答を確認できません",
+            ))
         } else if !wall_standard_seismic {
-            Err("短期安全性には自動生成した Ai 地震力 EX・EY の保存組合せが必要です")
+            Err((
+                WallSkipKind::InvalidInput,
+                "短期安全性には自動生成した Ai 地震力 EX・EY の保存組合せが必要です",
+            ))
         } else {
             gravity_long_owned.as_deref().ok_or_else(|| {
-                gravity_error
-                    .as_deref()
-                    .unwrap_or("壁の対応する長期応答不足")
+                (
+                    WallSkipKind::MissingResponse,
+                    gravity_error
+                        .as_deref()
+                        .unwrap_or("壁の対応する長期応答不足"),
+                )
             })
         };
         report
@@ -552,15 +554,17 @@ fn check_members(
                     .ok_or("地震荷重組合せを確認できません")?;
                 crate::steel_route_two::steel_route_two_demand(design_model, combo)
             })();
-            crate::steel_route_two::apply_steel_route_two(
-                &mut report,
+            return Ok(apply_steel_route_two(
+                report,
                 design_model,
                 &frame_options,
                 response,
-            );
-        } else {
-            crate::steel_route_two::document_ordinary_seismic_scope(&mut report, design_model);
+            ));
         }
+    }
+    let mut report = ScopedReport::from(report);
+    if is_seismic_combo {
+        document_ordinary_seismic_scope(&mut report, design_model);
     }
     Ok(report)
 }

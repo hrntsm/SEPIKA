@@ -140,8 +140,7 @@ pub(crate) fn enumerate_self_weight(
             wall.id.0
         ));
     }
-    let (mut expanded, _wall_index, _wall_expand_report) =
-        sepika_core::wall_expand::expand_wall_elements(model);
+    let mut expanded = sepika_core::wall_expand::with_wall_elements(model).into_owned();
     expanded.load_cfg = Some(load_cfg.clone());
     let model = &expanded;
     let mut items = Vec::new();

@@ -33,7 +33,12 @@ fn assign_main_rebar(model: &mut Model, category: MaterialCategory) {
 }
 
 fn assert_material_diagnostic(reason: &str, category: MaterialCategory) {
-    for text in ["SD345", "主筋", category.label(), "断面タブ", "「鉄筋」"] {
+    for text in [
+        "SD345",
+        "主筋",
+        category.label(),
+        "断面の主筋に「鉄筋」区分の材料を割り当て",
+    ] {
         assert!(reason.contains(text), "{reason}");
     }
 }
@@ -550,7 +555,12 @@ fn static_rc_beam_reports_wrong_main_rebar_and_unverified_capacities() {
         assert!(check.mu.is_nan() && check.qmu.is_nan(), "{check:?}");
         assert!(check.shear_margin.is_nan());
         assert!(check.bond_stress.is_none() && check.bond_margin.is_nan());
-        for text in ["SR235", "主筋", "鋼材", "断面タブ", "「鉄筋」"] {
+        for text in [
+            "SR235",
+            "主筋",
+            "鋼材",
+            "断面の主筋に「鉄筋」区分の材料を割り当て",
+        ] {
             assert!(check.detail.contains(text), "{check:?}");
         }
     }

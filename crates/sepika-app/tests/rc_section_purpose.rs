@@ -1,7 +1,5 @@
 use sepika_core::{dof::Dof6Mask, ids::*, model::*, section_shape::*};
-use sepika_edit::{
-    EditSectionShape, PlaceSecondaryMember, SecondaryParent, SetPostGravityEndShares, UndoStack,
-};
+use sepika_edit::{EditSectionShape, PlaceSecondaryMember, SetPostGravityEndShares, UndoStack};
 use sepika_io::ovika::{load_ovika, save_ovika, OvikaExtras};
 use sepika_solver::statics::analysis::{
     precheck::{model_issues, IssueSeverity},

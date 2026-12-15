@@ -4,7 +4,7 @@ use super::common::ForcesAt;
 mod allowable;
 
 use crate::rc::wall_nonlinear::{wall_shear_trilinear, WallShearTrilinearInput};
-use crate::wall_check::WallShearReference;
+use crate::wall_check::{WallCheckKind, WallIssue, WallResult, WallShearReference, WallSkipKind};
 use crate::{CheckComponent, CheckKind, CheckOutcome, CheckResult, LoadTerm};
 use sepika_core::ids::{ElemId, LoadCaseId, NodeId};
 use sepika_core::model::rc_wall_opening_geometry;
@@ -14,6 +14,29 @@ use sepika_element::frame::beam::MemberForces;
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
+
+impl From<sepika_core::model::RcWallOpeningIssue> for WallIssue {
+    fn from(error: sepika_core::model::RcWallOpeningIssue) -> Self {
+        use sepika_core::model::RcWallOpeningIssue;
+        match error {
+            RcWallOpeningIssue::Outside(reason) => WallSkipKind::NotApplicable.issue(reason),
+            RcWallOpeningIssue::Unresolved(reason) => WallSkipKind::MissingInput.issue(reason),
+        }
+    }
+}
+
+impl From<sepika_element::wall::static_face::WallFaceError> for WallIssue {
+    fn from(error: sepika_element::wall::static_face::WallFaceError) -> Self {
+        use sepika_element::wall::static_face::WallFaceError;
+        match error {
+            WallFaceError::MissingResponse(reason) => WallSkipKind::MissingResponse.issue(reason),
+            WallFaceError::ReleaseResidual(reason) => WallSkipKind::NotApplicable.issue(reason),
+            WallFaceError::MissingInput(reason) => WallSkipKind::MissingInput.issue(reason),
+            WallFaceError::Unsupported(reason) => WallSkipKind::NotImplemented.issue(reason),
+            WallFaceError::Invalid(reason) => WallSkipKind::InvalidInput.issue(reason),
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct WallSafetyReference<'a> {
@@ -27,9 +50,9 @@ pub(super) struct WallCheckContext<'a> {
     term: LoadTerm,
     selected_terms: Option<&'a [(LoadCaseId, f64)]>,
     side_columns: OnceCell<WallSideColumnIndex>,
-    continuous: RefCell<HashMap<ElemId, CheckOutcome>>,
-    safety: Option<Result<WallSafetyReference<'a>, &'a str>>,
-    reference_cases: OnceCell<Result<Cow<'a, [LoadCase]>, &'static str>>,
+    continuous: RefCell<HashMap<ElemId, WallResult>>,
+    safety: Option<Result<WallSafetyReference<'a>, (WallSkipKind, &'a str)>>,
+    reference_cases: OnceCell<Result<Cow<'a, [LoadCase]>, WallIssue>>,
 }
 
 impl<'a> WallCheckContext<'a> {
@@ -49,7 +72,18 @@ impl<'a> WallCheckContext<'a> {
         }
     }
 
-    fn reference_cases(&self) -> Result<&[LoadCase], &'static str> {
+    fn kinds(&self) -> &'static [WallCheckKind] {
+        if self.safety.is_some() {
+            &[WallCheckKind::SafetyShear]
+        } else {
+            &[
+                WallCheckKind::AllowableShear,
+                WallCheckKind::ReferenceSkeleton,
+            ]
+        }
+    }
+
+    fn reference_cases(&self) -> Result<&[LoadCase], WallIssue> {
         self.reference_cases
             .get_or_init(|| match self.selected_terms {
                 Some(terms) => terms
@@ -57,21 +91,25 @@ impl<'a> WallCheckContext<'a> {
                     .filter(|(_, factor)| *factor != 0.0)
                     .map(|(id, factor)| {
                         if !factor.is_finite() {
-                            return Err("参照荷重係数が非有限です");
+                            return Err(
+                                WallSkipKind::InvalidInput.issue("参照荷重係数が非有限です")
+                            );
                         }
                         self.model
                             .load_cases
                             .iter()
                             .find(|case| case.id == *id)
                             .cloned()
-                            .ok_or("参照荷重ケースが不足しています")
+                            .ok_or_else(|| {
+                                WallSkipKind::MissingInput.issue("参照荷重ケースが不足しています")
+                            })
                     })
                     .collect::<Result<Vec<_>, _>>()
                     .map(Cow::Owned),
                 None => Ok(Cow::Borrowed(&self.model.load_cases)),
             })
             .as_deref()
-            .map_err(|&reason| reason)
+            .map_err(Clone::clone)
     }
 }
 
@@ -81,6 +119,31 @@ pub(super) fn check_walls(
     member_forces: &[(ElemId, ForcesAt<'_>)],
     reference_batch: &[(ElemId, ForcesAt<'_>)],
     out: &mut Vec<(NodeId, String, CheckOutcome)>,
+) -> HashMap<ElemId, WallShearReference> {
+    let mut rows = Vec::new();
+    let skeletons = check_rows(context, member_forces, reference_batch, &mut rows);
+    out.extend(rows.into_iter().map(|(node, kind, result)| {
+        let label = if kind == WallCheckKind::ReferenceSkeleton {
+            "耐震壁(RC)せん断非線形"
+        } else {
+            "耐震壁(RC)"
+        };
+        let outcome = match result {
+            Ok(row) => CheckOutcome::Checked(row),
+            Err(issue) => CheckOutcome::Skipped {
+                reason: issue.reason,
+            },
+        };
+        (node, label.into(), outcome)
+    }));
+    skeletons
+}
+
+fn check_rows(
+    context: &WallCheckContext<'_>,
+    member_forces: &[(ElemId, ForcesAt<'_>)],
+    reference_batch: &[(ElemId, ForcesAt<'_>)],
+    out: &mut Vec<(NodeId, WallCheckKind, WallResult)>,
 ) -> HashMap<ElemId, WallShearReference> {
     let model = context.model;
     let mut skeletons = HashMap::new();
@@ -99,13 +162,11 @@ pub(super) fn check_walls(
             continue;
         };
         let method = method.label();
-        for (_, label, outcome) in &mut out[first..] {
-            if label.ends_with("せん断非線形") {
+        for (_, kind, outcome) in &mut out[first..] {
+            if *kind == WallCheckKind::ReferenceSkeleton {
                 match outcome {
-                    CheckOutcome::Checked(result) => {
-                        result.basis = format!("{}（{method}）", result.basis)
-                    }
-                    CheckOutcome::Skipped { reason } => *reason = format!("{method}: {reason}"),
+                    Ok(result) => result.basis = format!("{}（{method}）", result.basis),
+                    Err(issue) => issue.reason.insert_str(0, &format!("{method}: ")),
                 }
             }
         }
@@ -117,7 +178,7 @@ fn check_walls_selected(
     context: &WallCheckContext<'_>,
     member_forces: &[(ElemId, ForcesAt<'_>)],
     reference_batch: &[(ElemId, ForcesAt<'_>)],
-    out: &mut Vec<(NodeId, String, CheckOutcome)>,
+    out: &mut Vec<(NodeId, WallCheckKind, WallResult)>,
 ) -> HashMap<ElemId, WallShearReference> {
     let model = context.model;
     let mut skeletons = HashMap::new();
@@ -142,52 +203,47 @@ fn check_walls_selected(
             continue;
         };
         let Some(mat) = model.element_material(elem) else {
-            for label in ["耐震壁(RC)", "耐震壁(RC)せん断非線形"] {
+            for &kind in context.kinds() {
                 out.push((
                     elem.nodes[0],
-                    label.into(),
-                    CheckOutcome::Skipped {
-                        reason: format!(
-                            "耐震壁 ID {} のコンクリート材料が未割当または解決不能です（Fc不足）",
-                            elem.id.0
-                        ),
-                    },
+                    kind,
+                    Err(WallSkipKind::MissingInput.issue(format!(
+                        "耐震壁 ID {} のコンクリート材料が未割当または解決不能です（Fc不足）",
+                        elem.id.0
+                    ))),
                 ));
             }
             continue;
         };
         if mat.category != sepika_core::model::MaterialCategory::Concrete {
-            for label in ["耐震壁(RC)", "耐震壁(RC)せん断非線形"] {
+            for &kind in context.kinds() {
                 out.push((
                     elem.nodes[0],
-                    label.into(),
-                    CheckOutcome::Skipped {
-                        reason: format!(
+                    kind,
+                    Err(WallSkipKind::InvalidInput.issue(format!(
                             "耐震壁 ID {} のコンクリート主材 ID {} の材料区分 {:?} はコンクリート役割に不適合です",
                             elem.id.0, mat.id.0, mat.category
-                        ),
-                    },
+                        ))),
                 ));
             }
             continue;
         }
         let fc = mat.fc.unwrap_or(0.0);
         if !fc.is_finite() || fc <= 0.0 {
-            for label in ["耐震壁(RC)", "耐震壁(RC)せん断非線形"] {
-                out.push((elem.nodes[0], label.into(), CheckOutcome::Skipped {
-                    reason: format!("耐震壁 ID {} のコンクリート材料 ID {} の Fc が欠落または有限の正値ではありません", elem.id.0, mat.id.0),
-                }));
+            for &kind in context.kinds() {
+                out.push((elem.nodes[0], kind, Err(WallSkipKind::InvalidInput.issue(format!("耐震壁 ID {} のコンクリート材料 ID {} の Fc が欠落または有限の正値ではありません", elem.id.0, mat.id.0))),));
             }
             continue;
         }
         if !thickness.is_finite() || thickness <= 0.0 {
-            for label in ["耐震壁(RC)", "耐震壁(RC)せん断非線形"] {
+            for &kind in context.kinds() {
                 out.push((
                     elem.nodes[0],
-                    label.into(),
-                    CheckOutcome::Skipped {
-                        reason: format!("耐震壁 ID {} の実壁厚は有限の正値が必要です", elem.id.0),
-                    },
+                    kind,
+                    Err(WallSkipKind::InvalidInput.issue(format!(
+                        "耐震壁 ID {} の実壁厚は有限の正値が必要です",
+                        elem.id.0
+                    ))),
                 ));
             }
             continue;
@@ -231,12 +287,12 @@ fn check_walls_selected(
         let bindings = match side_column_index.wall_replacement_bindings(elem.id) {
             Ok(bindings) => bindings,
             Err(issues) => {
-                for label in ["耐震壁(RC)", "耐震壁(RC)せん断非線形"] {
+                for &kind in context.kinds() {
                     out.push((
                         elem.nodes[0],
-                        label.into(),
-                        CheckOutcome::Skipped {
-                            reason: issues
+                        kind,
+                        Err(WallSkipKind::InvalidInput.issue(
+                            issues
                                 .iter()
                                 .map(|issue| {
                                     sepika_element::factory::wall_side_column_issue_message(
@@ -245,7 +301,7 @@ fn check_walls_selected(
                                 })
                                 .collect::<Vec<_>>()
                                 .join("; "),
-                        },
+                        )),
                     ));
                 }
                 continue;
@@ -253,14 +309,12 @@ fn check_walls_selected(
         };
         let wall_geometry = sepika_core::model::wall_element_geometry(elem, model);
         let outcome = wall_geometry.as_ref().map_or_else(
-            || CheckOutcome::Skipped {
-                reason: "壁の検定用幾何が不足しています".into(),
-            },
+            || Err(WallSkipKind::MissingInput.issue("壁の検定用幾何が不足しています")),
             |geometry| {
                 allowable::check(context, elem, geometry, &bindings, forces, reference_batch)
             },
         );
-        out.push((elem.nodes[0], "耐震壁(RC)".into(), outcome));
+        out.push((elem.nodes[0], context.kinds()[0], outcome));
         if context.safety.is_some() {
             continue;
         }
@@ -269,27 +323,27 @@ fn check_walls_selected(
             .map(|(_, f)| f[1].abs().max(f[2].abs()))
             .fold(0.0, f64::max);
         let sigma_wh = match wall_rebar_strength(wall_shear_mat, "横筋") {
-            Ok(strength) => Some(strength),
+            Ok(strength) => strength,
             Err(msg) => {
                 out.push((
                     elem.nodes[0],
-                    "耐震壁(RC)せん断非線形".into(),
-                    CheckOutcome::Skipped {
-                        reason: format!("耐震壁 ID {} の{}", elem.id.0, msg),
-                    },
+                    WallCheckKind::ReferenceSkeleton,
+                    Err(msg.prefixed(&format!("耐震壁 ID {} の", elem.id.0))),
                 ));
                 continue;
             }
         };
         let mut nonlinear_issue = (mat.concrete_class != sepika_core::units::ConcreteClass::Normal)
-            .then(|| "通常コンクリート以外の参考骨格は未対応です".to_string());
+            .then(|| {
+                WallSkipKind::NotImplemented.issue("通常コンクリート以外の参考骨格は未対応です")
+            });
         let mut column_geometry = [None; 2];
         if !wall_geometry.as_ref().is_some_and(|geometry| {
             sepika_core::geom::vec3::unit_from(geometry.bottom_center, geometry.top_center)
                 .is_some_and(|direction| (direction[2].abs() - 1.0).abs() <= 1e-9)
                 && geometry.ex_bottom[2].abs() <= 1e-9
         }) {
-            nonlinear_issue = Some("原研究で適用未確認の傾斜壁または不正な壁幾何の参考骨格は未対応です（鉛直壁のみ対応）".into());
+            nonlinear_issue = Some(WallSkipKind::NotImplemented.issue("原研究で適用未確認の傾斜壁または不正な壁幾何の参考骨格は未対応です（鉛直壁のみ対応）"));
         }
         let mut col_main_area_max = 0.0_f64;
         let mut dc_max = 0.0_f64;
@@ -303,21 +357,24 @@ fn check_walls_selected(
                     .filter_map(|binding| model.element(binding.column))
                     .collect();
                 if columns.len() > 1 {
-                    nonlinear_issue = Some("同じ壁辺に複数の側柱がある参考骨格は未対応です".into());
+                    nonlinear_issue = Some(
+                        WallSkipKind::NotImplemented
+                            .issue("同じ壁辺に複数の側柱がある参考骨格は未対応です"),
+                    );
                 }
                 for column in columns {
                     let Some(section) = model.element_section(column) else {
-                        nonlinear_issue = Some(format!(
+                        nonlinear_issue = Some(WallSkipKind::MissingInput.issue(format!(
                             "側柱 ID {} の断面が未割当または解決不能です",
                             column.id.0
-                        ));
+                        )));
                         continue;
                     };
                     let Some(column_mat) = model.element_material(column) else {
-                        nonlinear_issue = Some(format!(
+                        nonlinear_issue = Some(WallSkipKind::MissingInput.issue(format!(
                             "側柱 ID {} のコンクリート主材が未割当または解決不能です",
                             column.id.0
-                        ));
+                        )));
                         continue;
                     };
                     if column_mat.category != mat.category
@@ -327,28 +384,28 @@ fn check_walls_selected(
                         || column_mat.poisson != mat.poisson
                         || column_mat.shear != mat.shear
                     {
-                        nonlinear_issue = Some(format!("側柱 ID {} のコンクリート主材 ID {} と壁の材料領域・コンクリート種別が異なる参考骨格は未対応です", column.id.0, column_mat.id.0));
+                        nonlinear_issue = Some(WallSkipKind::NotImplemented.issue(format!("側柱 ID {} のコンクリート主材 ID {} と壁の材料領域・コンクリート種別が異なる参考骨格は未対応です", column.id.0, column_mat.id.0)));
                     }
                     let Some(shape @ SectionShape::RcColumnRect { b, d, rebar }) =
                         section.shape.as_ref()
                     else {
-                        nonlinear_issue = Some(format!("側柱 ID {} の主筋量・骨格用有効断面を解決できません（同質の正方形RC側柱のみ対応）", column.id.0));
+                        nonlinear_issue = Some(WallSkipKind::InvalidInput.issue(format!("側柱 ID {} の主筋量・骨格用有効断面を解決できません（同質の正方形RC側柱のみ対応）", column.id.0)));
                         continue;
                     };
                     if b != d {
-                        nonlinear_issue = Some(format!(
+                        nonlinear_issue = Some(WallSkipKind::NotImplemented.issue(format!(
                             "側柱 ID {} の骨格用有効断面は未対応です（正方形RC側柱のみ対応）",
                             column.id.0
-                        ));
+                        )));
                     }
                     if !side_column_section_is_parallel(column, model, geometry) {
-                        nonlinear_issue = Some(format!("側柱 ID {} の断面方向が壁面内方向・壁面法線に平行ではないため、骨格用有効断面は未対応です", column.id.0));
+                        nonlinear_issue = Some(WallSkipKind::NotImplemented.issue(format!("側柱 ID {} の断面方向が壁面内方向・壁面法線に平行ではないため、骨格用有効断面は未対応です", column.id.0)));
                     }
                     if reference_column_shape.is_some_and(|first| first != shape) {
-                        nonlinear_issue = Some(format!(
+                        nonlinear_issue = Some(WallSkipKind::NotImplemented.issue(format!(
                             "側柱 ID {} の断面寸法・配筋が反対側の柱と非対称な参考骨格は未対応です",
                             column.id.0
-                        ));
+                        )));
                     }
                     reference_column_shape = Some(shape);
                     *column_dimensions = Some([*d, *b]);
@@ -360,45 +417,44 @@ fn check_walls_selected(
         }
         if nonlinear_issue.is_none() {
             nonlinear_issue = match column_geometry {
-                [None, None] => Some("両側柱付き壁が参考骨格の適用範囲です（側柱なし）".into()),
-                [Some(_), None] | [None, Some(_)] => {
-                    Some("片側のみ側柱がある非対称な参考骨格は未対応です".into())
-                }
+                [None, None] => Some(
+                    WallSkipKind::NotApplicable
+                        .issue("両側柱付き壁が参考骨格の適用範囲です（側柱なし）"),
+                ),
+                [Some(_), None] | [None, Some(_)] => Some(
+                    WallSkipKind::NotImplemented
+                        .issue("片側のみ側柱がある非対称な参考骨格は未対応です"),
+                ),
                 [Some(_), Some(_)] => None,
             };
         }
         if opening.is_some() {
             out.push((
                 elem.nodes[0],
-                "耐震壁(RC)せん断非線形".into(),
-                CheckOutcome::Skipped {
-                    reason: format!(
-                        "耐震壁 ID {} の有開口壁のQc用開口低減率が未確定のため参考骨格は未対応です",
-                        elem.id.0
-                    ),
-                },
+                WallCheckKind::ReferenceSkeleton,
+                Err(WallSkipKind::NotImplemented.issue(format!(
+                    "耐震壁 ID {} の有開口壁のQc用開口低減率が未確定のため参考骨格は未対応です",
+                    elem.id.0
+                ))),
             ));
             continue;
         }
-        let Some(sigma_wh) = sigma_wh else {
-            continue;
-        };
         let horizontal_ratio = match pwh_ratio {
             Some(ratio) if ratio.is_finite() && ratio >= 0.0 && ps.is_finite() && ratio >= ps => {
                 Ok(ratio)
             }
-            Some(_) => Err("横筋比 pwh_ratio が有限・非負・直交最小筋比以上ではありません"),
-            None => Err("横筋比 pwh_ratio が未入力です（直交最小筋比 ps からは推定しません）"),
+            Some(_) => Err(WallSkipKind::InvalidInput
+                .issue("横筋比 pwh_ratio が有限・非負・直交最小筋比以上ではありません")),
+            None => Err(WallSkipKind::MissingInput
+                .issue("横筋比 pwh_ratio が未入力です（直交最小筋比 ps からは推定しません）")),
         };
         let pwh_ratio = match horizontal_ratio {
             Ok(ratio) => ratio,
             Err(msg) => {
                 out.push((
                     elem.nodes[0],
-                    "耐震壁(RC)せん断非線形".into(),
-                    CheckOutcome::Skipped {
-                        reason: format!("耐震壁 ID {} の{}", elem.id.0, msg),
-                    },
+                    WallCheckKind::ReferenceSkeleton,
+                    Err(msg.prefixed(&format!("耐震壁 ID {} の", elem.id.0))),
                 ));
                 continue;
             }
@@ -410,10 +466,8 @@ fn check_walls_selected(
             _ => {
                 out.push((
                     elem.nodes[0],
-                    "耐震壁(RC)せん断非線形".into(),
-                    CheckOutcome::Skipped {
-                        reason: format!("耐震壁 ID {} の縦筋比 pwv_ratio は明示した有限・非負・直交最小筋比以上の値が必要です（psから推定しません）", elem.id.0),
-                    },
+                    WallCheckKind::ReferenceSkeleton,
+                    Err(WallSkipKind::InvalidInput.issue(format!("耐震壁 ID {} の縦筋比 pwv_ratio は明示した有限・非負・直交最小筋比以上の値が必要です（psから推定しません）", elem.id.0))),
                 ));
                 continue;
             }
@@ -421,13 +475,11 @@ fn check_walls_selected(
         if !(0.33..=1.63).contains(&(h / l)) {
             out.push((
                 elem.nodes[0],
-                "耐震壁(RC)せん断非線形".into(),
-                CheckOutcome::Skipped {
-                    reason: format!(
-                        "耐震壁 ID {} の高さ/壁長が剛性比の原研究範囲 0.33〜1.63 外です",
-                        elem.id.0
-                    ),
-                },
+                WallCheckKind::ReferenceSkeleton,
+                Err(WallSkipKind::NotApplicable.issue(format!(
+                    "耐震壁 ID {} の高さ/壁長が剛性比の原研究範囲 0.33〜1.63 外です",
+                    elem.id.0
+                ))),
             ));
             continue;
         }
@@ -441,10 +493,8 @@ fn check_walls_selected(
         if let Some(msg) = nonlinear_issue {
             out.push((
                 elem.nodes[0],
-                "耐震壁(RC)せん断非線形".into(),
-                CheckOutcome::Skipped {
-                    reason: format!("耐震壁 ID {} の{}", elem.id.0, msg),
-                },
+                WallCheckKind::ReferenceSkeleton,
+                Err(msg.prefixed(&format!("耐震壁 ID {} の", elem.id.0))),
             ));
             continue;
         }
@@ -453,24 +503,21 @@ fn check_walls_selected(
             let te = (qu_physical_area_mm2 / d_wall).clamp(thickness, 1.5 * thickness);
             let resolved = (|| {
                 let face = sepika_element::wall::static_face::StaticWallFace::new(elem, model)?;
-                face.ensure_loads(context.reference_cases()?, false)?;
+                face.ensure_loads(context.reference_cases()?, false)
+                    .map_err(|reason| WallSkipKind::NotImplemented.issue(reason))?;
                 let state = face.recover(reference_batch)?;
                 if state.shear_n == 0.0 {
-                    return Err(format!(
+                    return Err(WallSkipKind::InvalidInput.issue(format!(
                         "壁 ID {}: 壁脚faceのQ=0でM/(QD)が未解決です",
                         elem.id.0
-                    ));
+                    )));
                 }
                 Ok(state)
             })();
             let state = match resolved {
                 Ok(state) => state,
                 Err(reason) => {
-                    out.push((
-                        elem.nodes[0],
-                        "耐震壁(RC)せん断非線形".into(),
-                        CheckOutcome::Skipped { reason },
-                    ));
+                    out.push((elem.nodes[0], WallCheckKind::ReferenceSkeleton, Err(reason)));
                     continue;
                 }
             };
@@ -478,44 +525,43 @@ fn check_walls_selected(
             if !sigma_0.is_finite() || !(0.0..=0.4 * fc).contains(&sigma_0) {
                 out.push((
                     elem.nodes[0],
-                    "耐震壁(RC)せん断非線形".into(),
-                    CheckOutcome::Skipped {
-                        reason: format!(
+                    WallCheckKind::ReferenceSkeleton,
+                    Err(WallSkipKind::NotApplicable.issue(format!(
                             "壁 ID {}: 壁脚faceの圧縮正N/Aが適用範囲外です（{:.3} N/mm²、適用範囲は0〜0.4Fc = {:.3} N/mm²）",
                             elem.id.0, sigma_0, 0.4 * fc
-                        ),
-                    },
+                        ))),
                 ));
                 continue;
             }
             let shear_span_ratio =
                 (state.moment_nmm.abs() / (state.shear_n.abs() * state.depth_mm)).clamp(1.0, 3.0);
             let tri_inp = WallShearTrilinearInput {
-                method: model.stress_cfg.rc_wall_shear_method,
                 wall_height_mm: h,
                 wall_length_mm: l,
-                fc,
-                te,
-                t: thickness,
-                d_wall,
-                dc_compression: dc_max,
-                tension_column_at: col_main_area_max,
-                sigma_wh,
-                pwh_ratio,
-                pwv_ratio,
-                sigma_0,
-                shear_span_ratio,
-                opening,
+                capacity: sepika_section::rc_wall_capacity::RcWallShearInput {
+                    method: model.stress_cfg.rc_wall_shear_method,
+                    fc,
+                    te,
+                    t: thickness,
+                    d_wall,
+                    dc_compression: dc_max,
+                    tension_column_at: col_main_area_max,
+                    sigma_wh,
+                    pwh_ratio,
+                    pwv_ratio,
+                    sigma_0,
+                    shear_span_ratio,
+                    opening,
+                },
             };
             let tri = match wall_shear_trilinear(&tri_inp) {
                 Ok(tri) => tri,
                 Err(msg) => {
                     out.push((
                         elem.nodes[0],
-                        "耐震壁(RC)せん断非線形".into(),
-                        CheckOutcome::Skipped {
-                            reason: format!("耐震壁 ID {} の{}", elem.id.0, msg),
-                        },
+                        WallCheckKind::ReferenceSkeleton,
+                        Err(WallSkipKind::InvalidInput
+                            .issue(format!("耐震壁 ID {} の{}", elem.id.0, msg))),
                     ));
                     continue;
                 }
@@ -526,10 +572,9 @@ fn check_walls_selected(
                 Err(msg) => {
                     out.push((
                         elem.nodes[0],
-                        "耐震壁(RC)せん断非線形".into(),
-                        CheckOutcome::Skipped {
-                            reason: format!("耐震壁 ID {} の{}", elem.id.0, msg),
-                        },
+                        WallCheckKind::ReferenceSkeleton,
+                        Err(WallSkipKind::InvalidInput
+                            .issue(format!("耐震壁 ID {} の{}", elem.id.0, msg))),
                     ));
                     continue;
                 }
@@ -542,11 +587,9 @@ fn check_walls_selected(
             {
                 out.push((
                     elem.nodes[0],
-                    "耐震壁(RC)せん断非線形".into(),
-                    CheckOutcome::Skipped {
-                        reason: "参考骨格のせん断角・第2区間剛性が有限の有効値ではありません"
-                            .into(),
-                    },
+                    WallCheckKind::ReferenceSkeleton,
+                    Err(WallSkipKind::InvalidInput
+                        .issue("参考骨格のせん断角・第2区間剛性が有限の有効値ではありません")),
                 ));
                 continue;
             }
@@ -574,8 +617,8 @@ fn check_walls_selected(
             );
             out.push((
                 elem.nodes[0],
-                "耐震壁(RC)せん断非線形".to_string(),
-                CheckOutcome::Checked(CheckResult {
+                WallCheckKind::ReferenceSkeleton,
+                Ok(CheckResult {
                     basis: "耐震壁せん断参考骨格（横筋βs・終局割線接続）".to_string(),
                     detail: String::new(),
                     components: vec![CheckComponent {
@@ -588,13 +631,11 @@ fn check_walls_selected(
         } else {
             out.push((
                 elem.nodes[0],
-                "耐震壁(RC)せん断非線形".into(),
-                CheckOutcome::Skipped {
-                    reason: format!(
-                        "耐震壁 ID {} の側柱主筋量または有効断面が不足し、参考骨格を算定できません",
-                        elem.id.0
-                    ),
-                },
+                WallCheckKind::ReferenceSkeleton,
+                Err(WallSkipKind::MissingInput.issue(format!(
+                    "耐震壁 ID {} の側柱主筋量または有効断面が不足し、参考骨格を算定できません",
+                    elem.id.0
+                ))),
             ));
         }
     }
@@ -632,24 +673,30 @@ fn side_column_section_is_parallel(
 fn wall_rebar_strength(
     mat: Option<&sepika_core::model::Material>,
     role: &str,
-) -> Result<f64, String> {
-    let mat = mat.ok_or_else(|| format!("{role}材料が未割当です"))?;
+) -> Result<f64, WallIssue> {
+    let mat =
+        mat.ok_or_else(|| WallSkipKind::MissingInput.issue(format!("{role}材料が未割当です")))?;
     if mat.category != sepika_core::model::MaterialCategory::Rebar
         || !sepika_core::material_grade::is_supported_shear_rebar_grade(&mat.name)
     {
-        return Err(format!(
+        return Err(WallSkipKind::InvalidInput.issue(format!(
             "{role}材料 ID {} の{}",
             mat.id.0,
             sepika_core::material_grade::unsupported_shear_rebar_message(&mat.name)
-        ));
+        )));
     }
     mat.fy
         .filter(|fy| fy.is_finite() && *fy > 0.0)
         .ok_or_else(|| {
-            format!(
+            let kind = if mat.fy.is_none() {
+                WallSkipKind::MissingInput
+            } else {
+                WallSkipKind::InvalidInput
+            };
+            kind.issue(format!(
                 "{role}材料 ID {}「{}」の降伏強度 fy が未設定または有限の正値ではありません",
                 mat.id.0, mat.name
-            )
+            ))
         })
 }
 
@@ -675,7 +722,7 @@ pub(super) fn collect_wall_design_checks(
     forces: &[(ElemId, ForcesAt<'_>)],
     inputs: super::WallDesignInputs<'_>,
 ) -> Vec<crate::wall_check::WallCheck> {
-    use crate::wall_check::{WallCheck, WallCheckKind, WallSkipKind};
+    use crate::wall_check::WallCheck;
     let super::WallDesignInputs {
         term,
         index,
@@ -827,7 +874,7 @@ pub(super) fn collect_wall_design_checks(
         let mut computed = Vec::new();
         let mut skeletons = if issue.is_none() {
             let e = elem.unwrap();
-            check_walls(
+            check_rows(
                 &context,
                 &[(e.id, response.unwrap())],
                 forces,
@@ -836,63 +883,37 @@ pub(super) fn collect_wall_design_checks(
         } else {
             HashMap::new()
         };
-        let kinds: &[WallCheckKind] = if context.safety.is_some() {
-            &[WallCheckKind::SafetyShear]
-        } else {
-            &[
-                WallCheckKind::AllowableShear,
-                WallCheckKind::ReferenceSkeleton,
-            ]
-        };
-        for &kind in kinds {
-            let (outcome, skip_kind) = if let Some((why, reason)) = &issue {
-                (
-                    CheckOutcome::Skipped {
-                        reason: reason.clone(),
-                    },
-                    Some(*why),
-                )
-            } else {
-                let row = computed.iter().find(|(_, label, _)| {
-                    label.ends_with("せん断非線形") == (kind == WallCheckKind::ReferenceSkeleton)
-                });
-                match row {
-                    Some((_, _, outcome @ CheckOutcome::Checked(_))) => (outcome.clone(), None),
-                    Some((_, _, outcome @ CheckOutcome::Skipped { reason })) => {
-                        let required_material_issue = elem.and_then(|e| {
-                            if kind == WallCheckKind::ReferenceSkeleton || term != LoadTerm::Long {
-                                wall_rebar_skip_kind(model.element_shear_rebar_material(e))
-                            } else {
-                                None
+        for &kind in context.kinds() {
+            let result = if let Some((why, reason)) = &issue {
+                Err(why.issue(reason.clone()))
+            } else if let Some(i) = computed.iter().position(|(_, k, _)| *k == kind) {
+                computed.swap_remove(i).2.map_err(|failure| {
+                    if kind == WallCheckKind::ReferenceSkeleton || term != LoadTerm::Long {
+                        let rebar = elem.and_then(|e| model.element_shear_rebar_material(e));
+                        if let Err(mut material) = wall_rebar_strength(rebar, "横筋") {
+                            if material.kind != failure.kind
+                                || matches!(context.safety, Some(Err(_)))
+                            {
+                                material.reason.push('、');
+                                material.reason.push_str(&failure.reason);
+                                return material;
                             }
-                        });
-                        let why = if let Some(why) = required_material_issue {
-                            why
-                        } else if reason.contains("応答不足") || reason.contains("face応答が不足")
-                        {
-                            WallSkipKind::MissingResponse
-                        } else if reason.contains("未割当")
-                            || reason.contains("未入力")
-                            || reason.contains("不足")
-                            || reason.contains("未設定")
-                        {
-                            WallSkipKind::MissingInput
-                        } else if reason.contains("未対応") {
-                            WallSkipKind::NotImplemented
-                        } else if reason.contains("範囲") {
-                            WallSkipKind::NotApplicable
-                        } else {
-                            WallSkipKind::InvalidInput
-                        };
-                        (outcome.clone(), Some(why))
+                        }
                     }
-                    None => (
-                        CheckOutcome::Skipped {
-                            reason: "壁幾何・材料役割・参考骨格の必要入力を解決できません".into(),
-                        },
-                        Some(WallSkipKind::MissingInput),
-                    ),
-                }
+                    failure
+                })
+            } else {
+                Err(WallSkipKind::MissingInput
+                    .issue("壁幾何・材料役割・参考骨格の必要入力を解決できません"))
+            };
+            let (outcome, skip_kind) = match result {
+                Ok(row) => (CheckOutcome::Checked(row), None),
+                Err(failure) => (
+                    CheckOutcome::Skipped {
+                        reason: failure.reason,
+                    },
+                    Some(failure.kind),
+                ),
             };
             out.push(WallCheck {
                 plate: plate_id,
@@ -908,6 +929,7 @@ pub(super) fn collect_wall_design_checks(
                     .then(|| reference_shear_method(model, section))
                     .flatten(),
                 seismic_target,
+                seismic_scope: None,
                 skip_kind,
                 reference_skeleton: if kind == WallCheckKind::ReferenceSkeleton
                     && matches!(outcome, CheckOutcome::Checked(_))
@@ -921,23 +943,4 @@ pub(super) fn collect_wall_design_checks(
         }
     }
     out
-}
-
-fn wall_rebar_skip_kind(
-    material: Option<&sepika_core::model::Material>,
-) -> Option<crate::wall_check::WallSkipKind> {
-    use crate::wall_check::WallSkipKind;
-    let Some(material) = material else {
-        return Some(WallSkipKind::MissingInput);
-    };
-    if material.category != sepika_core::model::MaterialCategory::Rebar
-        || !sepika_core::material_grade::is_supported_shear_rebar_grade(&material.name)
-    {
-        return Some(WallSkipKind::InvalidInput);
-    }
-    match material.fy {
-        None => Some(WallSkipKind::MissingInput),
-        Some(fy) if !fy.is_finite() || fy <= 0.0 => Some(WallSkipKind::InvalidInput),
-        _ => None,
-    }
 }

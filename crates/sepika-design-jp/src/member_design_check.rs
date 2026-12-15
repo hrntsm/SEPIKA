@@ -146,10 +146,10 @@ pub struct MemberDesignCheckOptions<'a> {
 
 /// 部材断面検定オーケストレーションの結果。
 #[derive(Clone, Debug, Default)]
-pub struct MemberDesignCheckReport {
+pub struct MemberDesignCheckReport<Members = Vec<(ElemId, f64, CheckOutcome)>> {
     /// 部材断面検定（危険断面位置を含む）。
     /// 材軸ねじりとそれを含む組合せを含まない。
-    pub member_checks: Vec<(ElemId, f64, CheckOutcome)>,
+    pub member_checks: Members,
     /// RC柱の短期圧縮靱性推奨の付記。長期は空で、許容応力度の検定比・合否に含めない。
     pub rc_column_ductility_advisories: Vec<RcColumnDuctilityAdvisory>,
     /// 必要横補剛箇所数の参考結果。検定比・合否には含めない。
@@ -160,7 +160,7 @@ pub struct MemberDesignCheckReport {
     /// 鋼大梁の長期たわみの参考値または理由。検定比・合否には含めない。
     pub steel_deflection_references: Vec<(ElemId, String)>,
     /// 節点単位検定（柱梁接合部・パネルゾーン・冷間成形耐力比）。
-    pub joint_checks: Vec<(NodeId, String, CheckOutcome)>,
+    pub joint_checks: Vec<crate::joint_wiring::JointCheck>,
     /// 元壁版・生成要素・荷重キー・検定種別ごとの壁検定。
     pub wall_checks: Vec<crate::wall_check::WallCheck>,
 }
@@ -232,7 +232,8 @@ impl MemberDesignCheckReport {
             }
         }
         self.member_checks.extend(model_provision_failures);
-        for (_, _, outcome) in &mut self.joint_checks {
+        for check in &mut self.joint_checks {
+            let outcome = &mut check.outcome;
             if matches!(outcome, CheckOutcome::Checked(_)) {
                 *outcome = skipped();
             }
@@ -2538,7 +2539,6 @@ fn run_member_design_checks_impl(
             terms: options.steel_beam_span_load_terms,
         },
         options.term,
-        false,
     );
 
     let wall_checks = crate::joint_wiring::collect_wall_design_checks_for_case(

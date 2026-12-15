@@ -95,7 +95,7 @@ impl App {
         if let Some(reason) = &run.steel_design_issue {
             return Err(reason.clone());
         }
-        if let Some(reason) = crate::app::result_validity::rc_wall_shear_limit_reason(run) {
+        if let Some(reason) = sepika_job::holding::points::rc_wall_shear_limit_reason(run) {
             return Err(reason);
         }
         if let Some(limit) = run

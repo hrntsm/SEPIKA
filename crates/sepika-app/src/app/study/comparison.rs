@@ -1,4 +1,5 @@
 use super::*;
+use references::DesignCheckKey;
 
 pub(super) fn require_static_result(app: &App, key: &ResultInputKey) -> Result<(), String> {
     app.require_result_input(key.clone())?;
@@ -31,14 +32,12 @@ pub(in crate::app::study) struct ExpectedMember {
 }
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(in crate::app::study) struct ExpectedJoint {
-    node: NodeId,
-    label: String,
+    key: DesignCheckKey,
     components: Option<Vec<sepika_design_jp::CheckKind>>,
 }
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(in crate::app::study) struct ExpectedWall {
-    label: String,
-    node: Option<NodeId>,
+    key: DesignCheckKey,
     seismic_target: bool,
     components: Option<Vec<sepika_design_jp::CheckKind>>,
 }
@@ -58,7 +57,7 @@ impl ExpectedChecks {
             match outcome {
                 sepika_design_jp::CheckOutcome::Checked(check) => {
                     let mut kinds: Vec<_> = check.components.iter().map(|c| c.kind).collect();
-                    kinds.sort_by_key(|k| k.label());
+                    kinds.sort_unstable();
                     Some(kinds)
                 }
                 sepika_design_jp::CheckOutcome::Skipped { .. } => None,
@@ -88,25 +87,21 @@ impl ExpectedChecks {
             .joint_checks
             .iter()
             .map(|j| ExpectedJoint {
-                node: j.node,
-                label: j.label.clone(),
+                key: DesignCheckKey::Joint(j.node, j.kind.clone()),
                 components: components(&j.outcome),
             })
             .collect();
-        joints.sort_by(|a, b| (a.node.0, &a.label).cmp(&(b.node.0, &b.label)));
+        joints.sort_by(|a, b| a.key.cmp(&b.key));
         let mut walls: Vec<_> = bundle
             .wall_checks
             .iter()
             .map(|w| ExpectedWall {
-                label: w.label(),
-                node: w.node,
+                key: DesignCheckKey::wall(w),
                 seismic_target: w.seismic_target,
                 components: components(&w.outcome),
             })
             .collect();
-        walls.sort_by(|a, b| {
-            (&a.label, a.node.map(|id| id.0)).cmp(&(&b.label, b.node.map(|id| id.0)))
-        });
+        walls.sort_by(|a, b| a.key.cmp(&b.key));
         Self {
             source: bundle.design_source.clone(),
             run: bundle
@@ -328,6 +323,7 @@ pub mod projection {
     #[derive(Clone, Debug, PartialEq)]
     pub struct CheckRow {
         pub key: String,
+        pub(in crate::app::study) check: Option<DesignCheckKey>,
         pub case: String,
         pub target: Option<ReferenceTarget>,
         pub position: Option<f64>,
@@ -397,10 +393,11 @@ pub mod projection {
         let mut add = |target: Option<ReferenceTarget>,
                        position: Option<f64>,
                        key: String,
+                       check: Option<DesignCheckKey>,
                        outcome: &sepika_design_jp::CheckOutcome| {
             let (mut ratio, mut reason, unrated, invalid_components) = match outcome {
                 sepika_design_jp::CheckOutcome::Checked(check) => {
-                    let evaluation = result_validity::evaluate_check(check);
+                    let evaluation = sepika_design_jp::evaluate_check(check);
                     let ratio = if evaluation.complete {
                         evaluation.valid_max
                     } else {
@@ -444,6 +441,7 @@ pub mod projection {
                         DisplayConditions {
                             position,
                             component: Some(key.clone()),
+                            check: check.clone(),
                             unit: Some("無次元".into()),
                             ..Default::default()
                         },
@@ -452,6 +450,7 @@ pub mod projection {
             });
             rows.push(CheckRow {
                 key: format!("{case}/{key}"),
+                check,
                 case: case.clone(),
                 target,
                 position,
@@ -478,6 +477,7 @@ pub mod projection {
                     Some(ReferenceTarget::Member(member.elem)),
                     Some(p.xi),
                     key,
+                    None,
                     &p.outcome,
                 );
             }
@@ -492,6 +492,7 @@ pub mod projection {
                 Some(ReferenceTarget::Node(joint.node)),
                 None,
                 format!("節点{}/{}", joint.node.0, joint.label),
+                Some(DesignCheckKey::Joint(joint.node, joint.kind.clone())),
                 &joint.outcome,
             );
         }
@@ -499,18 +500,14 @@ pub mod projection {
             if !wall.seismic_target {
                 continue;
             }
-            let target = wall
-                .elem
-                .map(ReferenceTarget::Member)
-                .or_else(|| wall.node.map(ReferenceTarget::Node))
-                .or_else(|| {
-                    wall.plate
-                        .and_then(|id| evidence.input.model.wall_plates.iter().find(|p| p.id == id))
-                        .and_then(|plate| plate.boundary_nodes(&evidence.input.model))
-                        .and_then(|nodes| nodes.first().copied())
-                        .map(ReferenceTarget::Node)
-                });
-            add(target, None, wall.label(), &wall.outcome);
+            let key = DesignCheckKey::wall(wall);
+            add(
+                key.target(&evidence.input.model),
+                None,
+                wall.label(),
+                Some(key),
+                &wall.outcome,
+            );
         }
         Ok(rows)
     }
@@ -614,7 +611,26 @@ pub mod projection {
         pub skipped: usize,
         pub ng: usize,
     }
+    type ScopeKey<'a> = (&'a str, Option<&'a DesignCheckKey>);
+    type ScopeGroup<'a> = (String, Option<&'a DesignCheckKey>);
     impl CheckRow {
+        fn identity(&self) -> ScopeKey<'_> {
+            match &self.check {
+                Some(key) => (&self.case, Some(key)),
+                None => (&self.key, None),
+            }
+        }
+        fn scope_key(&self) -> ScopeGroup<'_> {
+            match (self.target, self.position) {
+                (Some(ReferenceTarget::Member(id)), Some(_)) => {
+                    (format!("{}/部材{}", self.case, id.0), None)
+                }
+                _ => {
+                    let (case, key) = self.identity();
+                    (case.to_owned(), key)
+                }
+            }
+        }
         pub fn verdict(&self) -> Option<bool> {
             self.ratio.and_then(sepika_design_jp::ratio_verdict)
         }
@@ -648,11 +664,11 @@ pub mod projection {
         let rows: Vec<_> = rows.into_iter().collect();
         let before: std::collections::BTreeMap<_, _> = baseline
             .iter()
-            .map(|r| (r.key.as_str(), (r.target, &r.items)))
+            .map(|r| (r.identity(), (r.target, &r.items)))
             .collect();
         let after: std::collections::BTreeMap<_, _> = rows
             .iter()
-            .map(|r| (r.key.as_str(), (r.target, &r.items)))
+            .map(|r| (r.identity(), (r.target, &r.items)))
             .collect();
         baseline.len() == before.len() && rows.len() == after.len() && before == after
     }
@@ -663,25 +679,16 @@ pub mod projection {
     ) -> bool {
         fn scopes<'a>(
             rows: impl IntoIterator<Item = &'a CheckRow>,
-        ) -> std::collections::BTreeMap<String, Vec<&'static str>> {
-            let mut scopes: std::collections::BTreeMap<String, Vec<&'static str>> =
-                Default::default();
+        ) -> std::collections::BTreeMap<
+            ScopeGroup<'a>,
+            std::collections::BTreeSet<sepika_design_jp::CheckKind>,
+        > {
+            let mut scopes = std::collections::BTreeMap::new();
             for row in rows {
-                let key = match (row.target, row.position) {
-                    (Some(ReferenceTarget::Member(id)), Some(_)) => {
-                        format!("{}/部材{}", row.case, id.0)
-                    }
-                    _ => row.key.clone(),
-                };
-                let items = scopes.entry(key).or_default();
-                for item in &row.items {
-                    if !items.contains(&item.label()) {
-                        items.push(item.label());
-                    }
-                }
-            }
-            for items in scopes.values_mut() {
-                items.sort();
+                scopes
+                    .entry(row.scope_key())
+                    .or_insert_with(std::collections::BTreeSet::new)
+                    .extend(row.items.iter().copied());
             }
             scopes
         }
@@ -706,15 +713,10 @@ pub mod projection {
         }
         fn groups<'a>(
             rows: &[&'a CheckRow],
-        ) -> std::collections::BTreeMap<String, Vec<&'a CheckRow>> {
+        ) -> std::collections::BTreeMap<ScopeGroup<'a>, Vec<&'a CheckRow>> {
             let mut groups: std::collections::BTreeMap<_, Vec<_>> = Default::default();
             for row in rows {
-                let key = match (row.target, row.position) {
-                    (Some(ReferenceTarget::Member(id)), Some(_)) => {
-                        format!("{}/部材{}", row.case, id.0)
-                    }
-                    _ => row.key.clone(),
-                };
+                let key = row.scope_key();
                 groups.entry(key).or_default().push(*row);
             }
             groups
@@ -732,10 +734,10 @@ pub mod projection {
                 return false;
             }
             let states: std::collections::HashMap<_, _> =
-                base.iter().map(|r| (r.key.as_str(), r.complete)).collect();
+                base.iter().map(|r| (r.identity(), r.complete)).collect();
             candidate
                 .iter()
-                .all(|r| states.get(r.key.as_str()) == Some(&r.complete))
+                .all(|r| states.get(&r.identity()) == Some(&r.complete))
         })
     }
 
@@ -782,9 +784,9 @@ pub mod projection {
                 continue;
             };
             let before_keys: std::collections::BTreeSet<_> =
-                before.iter().map(|r| r.key.as_str()).collect();
+                before.iter().map(|r| r.identity()).collect();
             let after_keys: std::collections::BTreeSet<_> =
-                values.iter().map(|r| r.key.as_str()).collect();
+                values.iter().map(|r| r.identity()).collect();
             let positions_changed = before_keys != after_keys;
             let items_changed = !same_check_scope(before.iter().copied(), values.iter().copied());
             let comparable_range = !items_changed
@@ -825,20 +827,20 @@ pub mod projection {
         let before: std::collections::HashMap<_, _> = baseline
             .into_iter()
             .filter(|r| r.position.is_some())
-            .map(|r| (r.key.as_str(), &r.items))
+            .map(|r| (r.identity(), &r.items))
             .collect();
         let after: std::collections::HashMap<_, _> = rows
             .into_iter()
             .filter(|r| r.position.is_some())
-            .map(|r| (r.key.as_str(), &r.items))
+            .map(|r| (r.identity(), &r.items))
             .collect();
         let missing_before = before
             .iter()
-            .filter(|(key, items)| after.get(**key) != Some(*items))
+            .filter(|(key, items)| after.get(*key) != Some(*items))
             .count();
         let missing_after = after
             .iter()
-            .filter(|(key, items)| before.get(**key) != Some(*items))
+            .filter(|(key, items)| before.get(*key) != Some(*items))
             .count();
         (missing_before, missing_after)
     }
@@ -849,10 +851,10 @@ pub mod projection {
         fixed: &[ElemId],
     ) -> Vec<(&'a CheckRow, f64, bool)> {
         let baseline: std::collections::HashMap<_, _> =
-            baseline.iter().map(|r| (r.key.as_str(), r)).collect();
+            baseline.iter().map(|r| (r.identity(), r)).collect();
         rows.into_iter().filter(|row| !matches!(row.target, Some(ReferenceTarget::Member(id)) if fixed.contains(&id)))
             .filter_map(|row| {
-                let before = baseline.get(row.key.as_str())?;
+                let before = baseline.get(&row.identity())?;
                 if !before.complete || !row.complete || before.target != row.target || before.items != row.items { return None; }
                 let new_ng = before.verdict() == Some(true) && row.verdict() == Some(false);
                 let before = before.ratio?;

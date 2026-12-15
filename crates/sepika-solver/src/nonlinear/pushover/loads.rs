@@ -1,5 +1,5 @@
 use sepika_core::ids::LoadCaseId;
-use sepika_core::model::{LoadCase, LoadCaseKind, MemberLoadKind, Model};
+use sepika_core::model::{LoadCase, LoadCaseKind, Model};
 
 pub(super) struct PhysicalPushoverLoads {
     pub(super) gravity: LoadCase,
@@ -27,7 +27,7 @@ impl PhysicalPushoverLoads {
                 .iter()
                 .find(|case| case.id == id)
                 .ok_or_else(|| format!("増分解析: 重力荷重ケース {} がありません", id.0))?;
-            append_scaled_loads(&mut gravity, source, factor);
+            gravity.append_scaled_loads(source, factor);
         }
         Ok(Self { gravity, reference })
     }
@@ -35,7 +35,7 @@ impl PhysicalPushoverLoads {
     /// 固定した長期荷重に、荷重係数を掛けた基準水平荷重を加える。
     pub(super) fn case_at(&self, load_factor: f64) -> LoadCase {
         let mut combined = self.gravity.clone();
-        append_scaled_loads(&mut combined, &self.reference, load_factor);
+        combined.append_scaled_loads(&self.reference, load_factor);
         combined
     }
 }
@@ -51,32 +51,11 @@ fn empty_case(name: &str) -> LoadCase {
     }
 }
 
-fn append_scaled_loads(target: &mut LoadCase, source: &LoadCase, factor: f64) {
-    target
-        .nodal
-        .extend(source.nodal.iter().cloned().map(|mut load| {
-            load.values = load.values.map(|value| value * factor);
-            load
-        }));
-    target
-        .member
-        .extend(source.member.iter().cloned().map(|mut load| {
-            match &mut load.kind {
-                MemberLoadKind::Point { p, .. } => *p *= factor,
-                MemberLoadKind::Distributed { w1, w2, .. } => {
-                    *w1 *= factor;
-                    *w2 *= factor;
-                }
-            }
-            load
-        }));
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use sepika_core::ids::{ElemId, NodeId};
-    use sepika_core::model::{MemberLoad, NodalLoad};
+    use sepika_core::model::{MemberLoad, MemberLoadKind, NodalLoad};
 
     #[test]
     fn load_factor_scales_only_the_reference_after_applying_gravity_coefficients() {

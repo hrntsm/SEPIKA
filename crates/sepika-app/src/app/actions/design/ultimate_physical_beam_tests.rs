@@ -258,7 +258,7 @@ fn shear_capacity_reached_by_an_axially_free_rc_beam_prevents_adoption() {
 fn reference_checks(app: &mut App) -> Vec<UltimateCheck> {
     use sepika_design_jp::ultimate::{collect_rc_ultimate_checks, UltimateShearOptions};
     let members = &stored_run(app).confirmed_history.as_ref().unwrap()[1].members;
-    let demand = sepika_job::member_demand_from_pushover(members, None).unwrap();
+    let demand = sepika_design_jp::ultimate::member_demand_from_pushover(members, None).unwrap();
     collect_rc_ultimate_checks(
         &app.core.model,
         &demand,

@@ -21,7 +21,7 @@ impl App {
             return;
         }
         let model = self.core.model.clone();
-        self.spawn_analysis_job("固有値解析", move || {
+        self.spawn_analysis_job(AnalysisJobKind::Eigen, move || {
             JobResult::Modal(Self::run_compute(|| {
                 sepika_job::compute::compute_eigen(model, n_modes).map_err(|e| e.to_string())
             }))

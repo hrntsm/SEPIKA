@@ -496,7 +496,7 @@ fn build_prep_seismic(
     period_s: Result<f64, String>,
 ) -> Result<PrepSeismic, String> {
     if model.stories.is_empty() {
-        return Err("階(Story)が未定義のため地震力(Ai分布)を算定できません。「① 準備計算」パネルの「準備計算 実行」を行ってください。".into());
+        return Err("階(Story)が未定義のため地震力(Ai分布)を算定できません。準備計算で階を生成してください。".into());
     }
     if !crate::weight_preparation::weights_are_current(model, settings.mass_method) {
         return Err(
@@ -760,9 +760,8 @@ fn build_prep_member_stiffness(
     model: &Model,
 ) -> Result<(Vec<PrepMemberStiffnessRow>, usize), String> {
     use sepika_core::model::ElementKind;
-    let expanded = sepika_core::wall_expand::model_has_wall_plates_to_expand(model)
-        .then(|| sepika_core::wall_expand::expand_wall_elements(model).0);
-    let model = expanded.as_ref().unwrap_or(model);
+    let expanded = sepika_core::wall_expand::with_wall_elements(model);
+    let model = expanded.as_ref();
     let candidates = model
         .elements
         .iter()

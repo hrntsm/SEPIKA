@@ -13,6 +13,9 @@ use sepika_core::ids::{ElemId, LoadCaseId, NodeId};
 use sepika_core::model::{ElementKind, MemberLoad, MemberLoadKind, Model, NodalLoad};
 
 use crate::app::App;
+use sepika_edit::{
+    EditManualLoad, LoadEditTarget, ManualLoadInput, MemberLoadDirection, MemberLoading,
+};
 
 /// 部材荷重の作用方向の選択肢（全体座標）。
 const DIR_CHOICES: [(&str, [f64; 3]); 6] = [
@@ -75,18 +78,6 @@ impl Default for MemberDraft {
             p: "0".into(),
         }
     }
-}
-
-/// モーダルが編集している対象。
-#[derive(Clone, Debug, PartialEq)]
-pub enum LoadEditTarget {
-    /// 新規追加。
-    New,
-    /// 既存荷重の編集。`index` は荷重ケース内の添字、`snapshot` は開いた時点の内容。
-    /// ピック待ちの間に他の操作で添字がずれても取り違えないよう、確定時に照合する。
-    ExistingNodal { index: usize, snapshot: NodalLoad },
-    /// 既存の部材荷重の編集（[`LoadEditTarget::ExistingNodal`] と同じ規約）。
-    ExistingMember { index: usize, snapshot: MemberLoad },
 }
 
 /// 荷重の追加・編集モーダルの状態。
@@ -647,188 +638,68 @@ impl App {
     /// 対象が消えている・編集対象の内容が開いた時点と変わっている場合はエラーを返す
     /// （ピック待ちの間にモデルが編集され、添字が別の荷重を指している可能性がある）。
     fn commit_load_editor(&mut self, editor: &LoadEditor) -> Result<(), String> {
-        let lc = editor.lc;
-        let case = self
-            .session
-            .core
-            .model
-            .load_case(lc)
-            .ok_or_else(|| "荷重ケースが見つかりません".to_string())?;
-        if sepika_core::model::standard_seismic_case_axis(&case.name).is_some() {
-            return Err(format!(
-                "荷重ケース「{}」は Ai 地震力の自動生成専用です",
-                case.name
-            ));
-        }
-        match &editor.draft {
+        let (name, input, unchanged) = match &editor.draft {
             LoadDraft::Nodal(d) => {
-                let Some(node) = d.node else {
-                    return Err("対象の節点が選ばれていません".to_string());
-                };
-                if node.index() >= self.session.core.model.nodes.len() {
-                    return Err(format!("節点 N{} は存在しません", node.0));
-                }
+                let node = d.node.ok_or("対象の節点が選ばれていません")?;
                 let mut values = [0.0; 6];
                 for (k, field) in ["Fx", "Fy", "Fz", "Mx", "My", "Mz"].iter().enumerate() {
                     values[k] = parse_load_number(&d.values[k], field)?;
                 }
-                let load = NodalLoad {
-                    node,
-                    values,
-                    name: d.name.trim().to_string(),
-                    source: sepika_core::model::LoadSource::Manual,
-                };
-                let applied = match &editor.target {
-                    LoadEditTarget::New => {
-                        self.try_apply_model_edit(Box::new(sepika_edit::AddNodalLoad { lc, load }))
-                    }
-                    LoadEditTarget::ExistingNodal { index, snapshot } => {
-                        self.verify_nodal_snapshot(lc, *index, snapshot)?;
-                        self.try_apply_model_edit(Box::new(sepika_edit::SetNodalLoad {
-                            lc,
-                            index: *index,
-                            load,
-                        }))
-                    }
-                    LoadEditTarget::ExistingMember { .. } => {
-                        return Err("編集対象の種類が一致しません".to_string())
-                    }
-                }?;
-                if !applied {
-                    return Err("節点荷重を変更できません".into());
-                }
+                (
+                    &d.name,
+                    ManualLoadInput::Nodal { node, values },
+                    "節点荷重を変更できません",
+                )
             }
             LoadDraft::Member(d) => {
-                let Some(elem) = d.elem else {
-                    return Err("対象の部材が選ばれていません".to_string());
+                let elem = d.elem.ok_or("対象の部材が選ばれていません")?;
+                let direction = match d.dir {
+                    DIR_SAVED => MemberLoadDirection::Saved,
+                    i => DIR_CHOICES
+                        .get(i)
+                        .map_or(MemberLoadDirection::AlongAxis, |(_, v)| {
+                            MemberLoadDirection::Global(*v)
+                        }),
                 };
-                let Some(element) = self.session.core.model.element(elem) else {
-                    return Err(format!("部材 #{} は存在しません", elem.0));
-                };
-                let length = self.session.core.model.member_length(element);
-                let preserved_dir = match &editor.target {
-                    LoadEditTarget::ExistingMember { snapshot, .. } if d.dir == DIR_SAVED => {
-                        Some(snapshot.dir)
-                    }
-                    _ => None,
-                };
-                let dir = if let Some(dir) = preserved_dir {
-                    dir
-                } else if matches!(element.kind, ElementKind::Brace { .. }) {
-                    self.session
-                        .core
-                        .model
-                        .member_load_axis(element)
-                        .unwrap_or([0.0, 0.0, -1.0])
-                } else {
-                    DIR_CHOICES
-                        .get(d.dir)
-                        .map(|(_, v)| *v)
-                        .unwrap_or(DIR_CHOICES[0].1)
-                };
-                let kind = match d.kind {
-                    0 => MemberLoadKind::Point {
+                let loading = match d.kind {
+                    0 => MemberLoading::Fixed(MemberLoadKind::Point {
                         a: parse_load_number(&d.a, "a [mm]")?,
                         p: parse_load_number(&d.p, "P [N]")?,
+                    }),
+                    1 => MemberLoading::FullLengthUniform {
+                        w_n_per_mm: parse_load_number(&d.w1, "w [N/mm]")?,
                     },
-                    1 => {
-                        let w = parse_load_number(&d.w1, "w [N/mm]")?;
-                        MemberLoadKind::Distributed {
-                            a: 0.0,
-                            b: length,
-                            w1: w,
-                            w2: w,
-                        }
-                    }
-                    _ => MemberLoadKind::Distributed {
+                    _ => MemberLoading::Fixed(MemberLoadKind::Distributed {
                         a: parse_load_number(&d.a, "a [mm]")?,
                         b: parse_load_number(&d.b, "b [mm]")?,
                         w1: parse_load_number(&d.w1, "w1 [N/mm]")?,
                         w2: parse_load_number(&d.w2, "w2 [N/mm]")?,
-                    },
+                    }),
                 };
-                let load = MemberLoad {
-                    elem,
-                    dir,
-                    kind,
-                    extent: if d.kind == 1 {
-                        sepika_core::model::MemberLoadExtent::FullLengthUniform
-                    } else {
-                        sepika_core::model::MemberLoadExtent::FixedDistance
+                (
+                    &d.name,
+                    ManualLoadInput::Member {
+                        elem,
+                        direction,
+                        loading,
                     },
-                    name: d.name.trim().to_string(),
-                    source: sepika_core::model::LoadSource::Manual,
-                };
-                let applied = match &editor.target {
-                    LoadEditTarget::New => {
-                        self.try_apply_model_edit(Box::new(sepika_edit::AddMemberLoad { lc, load }))
-                    }
-                    LoadEditTarget::ExistingMember { index, snapshot } => {
-                        self.verify_member_snapshot(lc, *index, snapshot)?;
-                        self.try_apply_model_edit(Box::new(sepika_edit::SetMemberLoad {
-                            lc,
-                            index: *index,
-                            load,
-                        }))
-                    }
-                    LoadEditTarget::ExistingNodal { .. } => {
-                        return Err("編集対象の種類が一致しません".to_string())
-                    }
-                }?;
-                if !applied {
-                    return Err("部材荷重を変更できません".into());
-                }
+                    "部材荷重を変更できません",
+                )
             }
+        };
+        let command = EditManualLoad {
+            lc: editor.lc,
+            target: editor.target.clone(),
+            name: name.clone(),
+            input,
+        };
+        if !self.try_apply_model_edit(Box::new(command))? {
+            return Err(unchanged.into());
         }
         Ok(())
     }
-
-    /// 編集対象の節点荷重が、モーダルを開いた時点の内容のままか確認する。
-    fn verify_nodal_snapshot(
-        &self,
-        lc: LoadCaseId,
-        index: usize,
-        snapshot: &NodalLoad,
-    ) -> Result<(), String> {
-        let case = self
-            .session
-            .core
-            .model
-            .load_cases
-            .iter()
-            .find(|c| c.id == lc)
-            .ok_or_else(|| "荷重ケースが見つかりません".to_string())?;
-        match case.nodal.get(index) {
-            Some(cur) if cur == snapshot => Ok(()),
-            _ => Err(STALE_TARGET_MESSAGE.to_string()),
-        }
-    }
-
-    /// 編集対象の部材荷重が、モーダルを開いた時点の内容のままか確認する。
-    fn verify_member_snapshot(
-        &self,
-        lc: LoadCaseId,
-        index: usize,
-        snapshot: &MemberLoad,
-    ) -> Result<(), String> {
-        let case = self
-            .session
-            .core
-            .model
-            .load_cases
-            .iter()
-            .find(|c| c.id == lc)
-            .ok_or_else(|| "荷重ケースが見つかりません".to_string())?;
-        match case.member.get(index) {
-            Some(cur) if cur == snapshot => Ok(()),
-            _ => Err(STALE_TARGET_MESSAGE.to_string()),
-        }
-    }
 }
 
-/// 編集対象が入れ替わっていたときの案内。
-const STALE_TARGET_MESSAGE: &str =
-    "編集中に対象の荷重が変更・削除されました。閉じてから選び直してください";
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1224,7 +1095,10 @@ mod tests {
         );
 
         let err = app.commit_load_editor(&editor).unwrap_err();
-        assert_eq!(err, STALE_TARGET_MESSAGE);
+        assert!(
+            err.contains("編集中に対象の荷重が変更・削除されました"),
+            "{err}"
+        );
         assert_eq!(
             app.session.core.model.load_cases[0].nodal,
             vec![second],

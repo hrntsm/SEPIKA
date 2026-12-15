@@ -140,6 +140,7 @@ fn pushover_ultimate_adopts_confirmed_capacity_step_and_never_static_fallback() 
     app.core.ultimate_use_pushover = true;
     app.core.ultimate_upper_factor = 1.0;
     assert!(app.ultimate_demand_by_elem().unwrap_err().contains("step"));
+    assert!(!app.ultimate_review().unwrap_err().needs_analysis);
     let bundle = app.core.scoped.results.as_mut().unwrap();
     let po = bundle.pushover_x.as_mut().unwrap();
     let step = po.confirmed_history.as_ref().unwrap().last().unwrap().step;
@@ -159,6 +160,7 @@ fn pushover_ultimate_adopts_confirmed_capacity_step_and_never_static_fallback() 
         && d.q_long.is_none()));
     app.core.ultimate_upper_factor = 1.1;
     assert!(app.ultimate_demand_by_elem().unwrap_err().contains("倍率"));
+    assert!(!app.ultimate_review().unwrap_err().needs_analysis);
     app.core.ultimate_upper_factor = 1.0;
     app.core.scoped.pushover_view_dir = SeismicDir::Y;
     assert!(app.ultimate_demand_by_elem().is_err());

@@ -9,8 +9,8 @@ use sepika_design_jp::LoadTerm;
 use sepika_edit::UndoStack;
 use sepika_solver::statics::analysis::{AiMode, SeismicDir};
 
-/// 解析条件。
-pub use sepika_job::settings::{AnalysisSettings, SoilClass, ThDampingModel, ThDir};
+use sepika_job::preparation_result::PreparationResult;
+use sepika_job::settings::{AnalysisSettings, SoilClass, ThDir};
 
 /// 静的解析結果の格納キー。ユーザー荷重ケースと地震静的(Ai)を型で区別し、
 /// LoadCaseId(0) の二重使用(ユーザーケース0と地震結果の同居)を解消する。
@@ -175,15 +175,9 @@ pub struct Diagnostic {
     pub target: Option<DiagTarget>,
 }
 
-pub use sepika_design_jp::floor::{BeamCheck, BeamCheckTarget, SlabCheck};
+use sepika_design_jp::floor::{BeamCheck, SlabCheck};
 
-/// 1 検定位置の結果（部材内の位置 `xi` と検定結果/検定不能）。
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct PositionCheck {
-    /// 部材軸方向の無次元位置 (0.0=始端, 1.0=終端)。
-    pub xi: f64,
-    pub outcome: sepika_design_jp::CheckOutcome,
-}
+use sepika_design_jp::steel_route_two::PositionCheck;
 
 /// 1 部材分の断面検定結果（検定位置の列。`positions` は `xi` 昇順）。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -192,52 +186,23 @@ pub struct MemberChecks {
     pub positions: Vec<PositionCheck>,
 }
 
-/// 節点単位の検定（柱梁接合部・パネルゾーン・耐震壁など）。
-/// `label` は「接合部(RC)」等の種別表示用。
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub struct JointCheck {
-    pub node: sepika_core::ids::NodeId,
-    pub label: String,
-    pub outcome: sepika_design_jp::CheckOutcome,
-}
+use sepika_design_jp::joint_wiring::JointCheck;
 
-impl JointCheck {
-    /// 面内検定比を参考値として表示するRC柱梁接合部か。
-    pub fn is_reference(&self) -> bool {
-        matches!(self.outcome, sepika_design_jp::CheckOutcome::Checked(_))
-            && self.label.starts_with("接合部(RC)")
-            && self.label.ends_with("（参考）")
-    }
-
-    /// 柱梁接合部帯筋の間隔等を表示する算定値か。
-    pub fn is_hoop_recommendation(&self) -> bool {
-        matches!(self.outcome, sepika_design_jp::CheckOutcome::Skipped { .. })
-            && self.label == sepika_design_jp::joint_wiring::RC_JOINT_HOOP_RECOMMENDATION_LABEL
-    }
-
-    /// 検定比と合否の集計対象となる接合部の項目か。
-    pub fn is_assessment(&self) -> bool {
-        !self.is_reference() && !self.is_hoop_recommendation()
-    }
-}
-
-/// フラットな `(部材, 位置, 検定結果)` の列を部材単位にグループ化し、部材内を
+/// フラットな `(部材, 位置別の検定結果)` の列を部材単位にグループ化し、部材内を
 /// `xi` 昇順に並べ替える（`run_design_check` での検定結果組み立てに使う）。
 /// 部材の出現順は入力列での初出順を保つ。
-pub fn group_member_checks(
-    flat: Vec<(ElemId, f64, sepika_design_jp::CheckOutcome)>,
-) -> Vec<MemberChecks> {
+pub fn group_member_checks(flat: Vec<(ElemId, PositionCheck)>) -> Vec<MemberChecks> {
     let mut order: Vec<ElemId> = Vec::new();
     let mut by_elem: std::collections::HashMap<ElemId, Vec<PositionCheck>> =
         std::collections::HashMap::new();
-    for (elem, xi, outcome) in flat {
+    for (elem, position) in flat {
         by_elem
             .entry(elem)
             .or_insert_with(|| {
                 order.push(elem);
                 Vec::new()
             })
-            .push(PositionCheck { xi, outcome });
+            .push(position);
     }
     order
         .into_iter()
@@ -428,12 +393,43 @@ pub enum JobResult {
     StaticAll(Result<StaticAllComputed, String>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnalysisJobKind {
+    LinearStatic,
+    Seismic,
+    Combination,
+    StaticAll,
+    Eigen,
+    Pushover,
+    TimeHistory { nonlinear: bool },
+    LumpedMass { time_history: bool },
+}
+
+impl AnalysisJobKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LinearStatic => "線形静的解析",
+            Self::Seismic => "地震静的解析",
+            Self::Combination => "荷重組合せ解析",
+            Self::StaticAll => "一括解析",
+            Self::Eigen => "固有値解析",
+            Self::Pushover => "増分解析",
+            Self::TimeHistory { nonlinear: false } => "時刻歴応答(線形)",
+            Self::TimeHistory { nonlinear: true } => "時刻歴応答(非線形)",
+            Self::LumpedMass {
+                time_history: false,
+            } => "質点系固有値",
+            Self::LumpedMass { time_history: true } => "質点系時刻歴",
+        }
+    }
+}
+
 /// バックグラウンド解析ジョブ。重い解析(増分解析・時刻歴・静的解析の単体実行と
 /// 一括解析)を UI スレッドから逃がす。
 /// 結果は poll_job で受け取り適用する。
 pub struct AnalysisJob {
     pub reference_source: references::InputReference,
-    pub label: &'static str,
+    pub kind: AnalysisJobKind,
     pub started: std::time::SystemTime,
     input: Vec<u8>,
     rx: std::sync::mpsc::Receiver<JobResult>,
@@ -546,14 +542,9 @@ pub struct AppCore {
     pub log: EventLog,
     /// 保有水平耐力（ルート3）判定の架構種別（Ds 表の行選択）
     pub design_frame: sepika_design_jp::secondary::holding_capacity::FrameType,
-    /// 保有水平耐力（ルート3）判定の部材ランク（Ds 表の列選択）。
-    /// `design_rank_auto == true` の場合はフォールバック用（幅厚比を算定できない
-    /// 層のみに適用される）。
+    /// 手動指定時に用いる部材ランク。
     pub design_rank: sepika_design_jp::secondary::holding_capacity::MemberRank,
-    /// 保有水平耐力（ルート3）の部材ランクを鋼部材の幅厚比から自動判定するか（UI-13）。
-    /// true の場合、鋼部材かつ断面形状(`Section.shape`)を持つ部材について
-    /// 構造規定の幅厚比表（`s_member_rank_by_kihon`）で算定し、
-    /// 算定できなかった層のみ `design_rank`（選択値）にフォールバックする。
+    /// 部材ランクを自動判定する。必要な評価データが不足する場合は採用を保留する。
     pub design_rank_auto: bool,
     /// 耐力壁の種別（WA〜WD）判定で**壁式構造**の列を用いるか。
     /// 告示「耐力壁の種別」表は壁式構造で限界値が厳しい（τu/Fc: WA 0.1・WB 0.125・
@@ -665,21 +656,9 @@ pub struct ModelScoped {
     /// 各解析実行時の `ensure_preparation` で再構築する。
     pub preparation: Option<PreparationResult>,
     prepared_frame_analysis: Option<FramePreparationState>,
-    /// 直近の保有水平耐力算定で用いた層別 βu（耐力壁・筋かいの水平耐力比）。
-    /// `compute_holding_capacity` が設定する（表示用）。
-    pub ds_beta_u_by_story: Vec<f64>,
     pub ds_wall_details: Vec<String>,
     pub ds_column_details: Vec<String>,
-    pub(crate) ds_column_unavailable: Vec<String>,
     pub holding_capacity_source: Option<HoldingCapacitySource>,
-    /// 架構種別が耐力壁付き／筋かい付きなのに耐力壁・筋かいを検出できず、βu を
-    /// 算定できなかったため架構種別別 Ds 表へフォールバックしたか（表示用）。
-    pub ds_beta_u_unavailable: bool,
-    /// 部材ランク自動判定（`design_rank_auto`）で 1 本も算定できず、選択ランク
-    /// （`design_rank`）へフォールバックした層の名前（下階→上階順）。
-    /// `compute_holding_capacity` が設定する（表示用）。選択ランク（既定 FA）が
-    /// 実状より甘い場合に Ds を過小評価する危険側となるため、設計タブで警告する。
-    pub ds_rank_fallback_stories: Vec<String>,
     /// 質点系（串団子）時刻歴応答の結果（結果タブ「質点系」で表示。bundle と同内容）。
     pub stick_response: Option<sepika_solver::dynamic::lumped_mass::StickResponse>,
     /// 質点系時刻歴の波形ライブラリ選択（立体時刻歴とは独立）。
@@ -753,13 +732,9 @@ impl Default for ModelScoped {
             recorded_diagnostics: None,
             preparation: None,
             prepared_frame_analysis: None,
-            ds_beta_u_by_story: Vec::new(),
             ds_wall_details: Vec::new(),
             ds_column_details: Vec::new(),
-            ds_column_unavailable: Vec::new(),
             holding_capacity_source: None,
-            ds_beta_u_unavailable: false,
-            ds_rank_fallback_stories: Vec::new(),
             stick_response: None,
             lumped_wave_library_selection: None,
             lumped_wave_library_selected_sha256: None,
@@ -777,41 +752,20 @@ impl Default for ModelScoped {
     }
 }
 
-/// 標準荷重ケース名（DL・LL(架構用)・LL(地震用)・EX・EY・WX・WY）。
-/// `sepika_core::model` の定数を単一ソースオブトゥルースとして再公開する。
-///
-/// - `DL_CASE_NAME`: `sync_gravity_load_cases_action` がスラブの固定荷重
-///   （仕上げ等）の分配と躯体自重（柱梁・壁・ダンパー・フレーム外雑壁・二次部材）を
-///   合算して同期する。
-/// - `LL_FRAME_CASE_NAME`: スラブ用途（`SlabUsage`）から令別表第1 の
-///   骨組用積載を分配する（長期骨組解析用。令85条1項）。
-/// - `LL_SEISMIC_CASE_NAME`（kind=LiveSeismic）: スラブ用途から令別表第1 の
-///   **地震用**積載を分配する。地震用重量の集計
-///   （`gravity_cases_for_seismic_weight` が LiveSeismic を優先採用）に
-///   用いる（令85条1項・令88条）。
-/// - `EX_CASE_NAME`/`EY_CASE_NAME`（kind=Seismic）:
-///   `sync_seismic_load_cases_action` が階定義から Ai 分布の水平力を同期する。
-pub use sepika_core::model::{
-    DL_CASE_NAME, EX_CASE_NAME, EY_CASE_NAME, LL_FRAME_CASE_NAME, LL_SEISMIC_CASE_NAME,
-};
+#[cfg(test)]
+use sepika_core::model::{EX_CASE_NAME, EY_CASE_NAME};
 
 pub mod check_ratio;
 pub mod references;
 pub mod result_validity;
 pub mod study;
-pub use result_validity::HoldingCapacitySource;
-pub use result_validity::{check_is_unrated, checked_ratio};
 pub use result_validity::{
-    displayed_wall_checks, displayed_wall_summary, evaluate_check, INVALID_CHECK_COMPONENTS,
-};
-pub use result_validity::{
-    holding_analysis_model, rc_wall_failure_evaluation_point, rc_wall_shear_limit_reason,
-    OtherCollapseConfirmation,
+    displayed_wall_checks, displayed_wall_summary, INVALID_CHECK_COMPONENTS,
 };
 pub use result_validity::{rc_beam_confirmations, rc_bond, HoldingEvaluationInput, ResultInputKey};
-pub use sepika_job::holding::{NoncollapsedStoryDs, StoryDsDemand};
+use sepika_job::holding::points::HoldingCapacitySource;
 mod actions;
-pub(crate) use sepika_job::steel_route_two::member_scope as steel_route_two_member_scope;
+pub use actions::design::HoldingReview;
 mod preparation;
 
 pub use preparation::*;

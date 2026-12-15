@@ -2,9 +2,7 @@
 
 use crate::{CheckKind, CheckOutcome, DesignCtx, LoadTerm, MemberForcesAt, MemberKind};
 use sepika_core::load_combo::effective_combination_terms;
-use sepika_core::model::{
-    BeamSupport, LoadCaseKind, LoadPurpose, MemberLoadKind, Model, SecondaryMember,
-};
+use sepika_core::model::{BeamSupport, LoadCaseKind, LoadPurpose, Model, SecondaryMember};
 use sepika_load::floor::response::{beam_response, BeamResponse, Polynomial};
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -101,17 +99,6 @@ impl PostDesignResult {
     }
 }
 
-fn scaled(load: &MemberLoadKind, s: f64) -> MemberLoadKind {
-    match *load {
-        MemberLoadKind::Point { a, p } => MemberLoadKind::Point { a, p: p * s },
-        MemberLoadKind::Distributed { a, b, w1, w2 } => MemberLoadKind::Distributed {
-            a,
-            b,
-            w1: w1 * s,
-            w2: w2 * s,
-        },
-    }
-}
 fn squared_norm(first: &Polynomial, second: &Polynomial) -> Polynomial {
     let scale = first
         .0
@@ -347,7 +334,7 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
                             }
                             if let Some(entry) = t.members.get(&sm.id) {
                                 gravity.extend(
-                                    entry.member_loads.iter().map(|load| scaled(load, factor)),
+                                    entry.member_loads.iter().map(|load| load.scaled(factor)),
                                 );
                                 for (combined, reaction) in
                                     gravity_reactions.iter_mut().zip(entry.reactions)
@@ -381,10 +368,10 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
                 }
                 has_lateral = true;
                 for (axis, d) in [strong, weak].iter().enumerate() {
-                    lateral[axis].push(scaled(
-                        &load.load,
-                        factor * (load.direction[0] * d[0] + load.direction[1] * d[1]),
-                    ));
+                    lateral[axis]
+                        .push(load.load.scaled(
+                            factor * (load.direction[0] * d[0] + load.direction[1] * d[1]),
+                        ));
                 }
             }
         }
@@ -668,6 +655,7 @@ pub fn design_post(model: &Model, sm: &SecondaryMember) -> PostDesignResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sepika_core::model::MemberLoadKind;
     mod fixture {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
