@@ -21,12 +21,12 @@ use sepika_core::ids::{ElemId, NodeId};
 use sepika_core::model::{
     Constraint, ElementData, FrameSectionUse, LoadCase, Model, SupportMemberId,
 };
-use sepika_core::rc_capacity::RcUltimateShearActions;
 use sepika_core::section_shape::SectionShape;
 use sepika_element::behavior::{Ctx, ElementBehavior, LoadedFrameResponse, LocalVec};
 use sepika_element::frame::member_load::{
     FrameForceProfile, InnerSectionForceError, LoadedFrameSection,
 };
+use sepika_section::rc_capacity::RcUltimateShearActions;
 use std::collections::HashSet;
 
 /// 部材の変形角 R [rad]を節点変位から算定する。

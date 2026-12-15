@@ -17,6 +17,7 @@ use sepika_design_jp::secondary::evaluate_story_eccentricity;
 use sepika_design_jp::secondary::story_rigidity::{
     coupling_reason, rigid_floor_story_rigidity, story_rigidity_requiring_coupled_analysis,
 };
+use sepika_solver::statics::analysis::rigid_floor_response;
 use sepika_solver::statics::analysis::{Analysis, SeismicDir};
 use sepika_solver::statics::linear::{
     linear_static_once, superpose_static, ParallelSeismicResponse,
@@ -82,16 +83,33 @@ fn long_term_center_and_eccentricity_use_the_upper_cut_in_both_end_orders() {
             .unwrap();
         assert_relative_eq!(gx, 3000.0, epsilon = 1e-8);
         assert_eq!(gy, 0.0);
-        let re = story_eccentricity_from_analysis(&model, TOP, &x, &y, Some(&combined)).unwrap();
+        let re = story_eccentricity_from_analysis(
+            rigid_floor_response,
+            &model,
+            TOP,
+            &x,
+            &y,
+            Some(&combined),
+        )
+        .unwrap();
         assert_relative_eq!(re.re_y.unwrap(), 0.0, epsilon = 1e-8);
-        let fallback = story_eccentricity_from_analysis(&model, TOP, &x, &y, None).unwrap();
+        let fallback =
+            story_eccentricity_from_analysis(rigid_floor_response, &model, TOP, &x, &y, None)
+                .unwrap();
         assert_relative_eq!(fallback.re_y.unwrap(), 1.0, epsilon = 1e-8);
 
         let mut missing = live.clone();
         missing.column_end_axial_forces.clear();
         let incomplete = superpose_static(&[(&dead, 1.0), (&missing, 1.0)]).unwrap();
-        let reason =
-            story_eccentricity_from_analysis(&model, TOP, &x, &y, Some(&incomplete)).unwrap_err();
+        let reason = story_eccentricity_from_analysis(
+            rigid_floor_response,
+            &model,
+            TOP,
+            &x,
+            &y,
+            Some(&incomplete),
+        )
+        .unwrap_err();
         assert!(
             reason.contains("柱0の長期軸力") && reason.contains("合成対象ケース"),
             "{reason}"
@@ -180,7 +198,8 @@ fn shared_upper_sl_counts_every_independent_column_in_both_directions() {
     assert_relative_eq!(cor_x, b * span_mm, epsilon = 1e-8);
     assert_relative_eq!(cor_y, a * span_mm, epsilon = 1e-8);
     let torsion_factor = 2.0 - a - b;
-    let result = story_eccentricity_from_analysis(&model, TOP, x, y, None).unwrap();
+    let result =
+        story_eccentricity_from_analysis(rigid_floor_response, &model, TOP, x, y, None).unwrap();
     assert_relative_eq!(
         result.re_x.unwrap(),
         (1.0 / 3.0 - a).abs() / (a * torsion_factor).sqrt(),
@@ -260,7 +279,7 @@ fn inclined_ordinary_beam_reactions_and_signed_section_forces_balance_the_applie
 #[test]
 fn rigid_floor_rigidity_matches_independent_responses_and_holds_coupled_eccentricity() {
     let mut model = three_column_rigid_floor([2400.0, 3200.0]);
-    let rigidity = rigid_floor_story_rigidity(&model, TOP).unwrap();
+    let rigidity = rigid_floor_story_rigidity(rigid_floor_response, &model, TOP).unwrap();
     for (actual, expected) in rigidity
         .center_xy_mm
         .into_iter()
@@ -331,14 +350,22 @@ fn rigid_floor_rigidity_matches_independent_responses_and_holds_coupled_eccentri
             );
         }
     }
-    let reason = story_eccentricity_from_analysis(&model, TOP, &res_x, &res_y, None).unwrap_err();
+    let reason =
+        story_eccentricity_from_analysis(rigid_floor_response, &model, TOP, &res_x, &res_y, None)
+            .unwrap_err();
     assert!(
         reason.contains("階1") && reason.contains("方向間連成") && reason.contains("弾力半径"),
         "{reason}"
     );
 
     let load_xy_mm = [2500.0, 3000.0];
-    let evaluated = evaluate_story_eccentricity(&model, TOP, [&res_x, &res_y], load_xy_mm);
+    let evaluated = evaluate_story_eccentricity(
+        rigid_floor_response,
+        &model,
+        TOP,
+        [&res_x, &res_y],
+        load_xy_mm,
+    );
     assert!(evaluated.design.unwrap_err().contains("方向間連成"));
     let reference = evaluated.reference.unwrap();
     let kr = 1_000_000.0 / res_twist.disp[1][Dof::Rz as usize];
@@ -358,15 +385,26 @@ fn rigid_floor_rigidity_matches_independent_responses_and_holds_coupled_eccentri
         Constraint::rigid_diaphragm(TOP, NodeId(1), vec![NodeId(3)]),
         Constraint::rigid_diaphragm(TOP, NodeId(5), Vec::new()),
     ];
-    let outside = evaluate_story_eccentricity(&multiple_floors, TOP, [&res_x, &res_y], load_xy_mm);
+    let outside = evaluate_story_eccentricity(
+        rigid_floor_response,
+        &multiple_floors,
+        TOP,
+        [&res_x, &res_y],
+        load_xy_mm,
+    );
     assert!(outside.design.is_err());
     assert_eq!(outside.reference, None);
     let [mut prior_x, mut prior_y] = [res_x.clone(), res_y.clone()];
     for response in [&mut prior_x, &mut prior_y] {
         response.story_rigidity = vec![(TOP, Ok(Some(rigidity)))];
     }
-    let outside =
-        evaluate_story_eccentricity(&multiple_floors, TOP, [&prior_x, &prior_y], load_xy_mm);
+    let outside = evaluate_story_eccentricity(
+        rigid_floor_response,
+        &multiple_floors,
+        TOP,
+        [&prior_x, &prior_y],
+        load_xy_mm,
+    );
     assert!(outside.design.is_err());
     assert_eq!(outside.reference, None);
 }
@@ -565,8 +603,13 @@ fn orthogonal_story_torsional_stiffness_includes_wall_columns_and_brace() {
         }));
     }
     assert!(wall_force_n > 1.0 && brace_force_n > 1.0);
-    let evaluated =
-        evaluate_story_eccentricity(&model, TOP, [&ordinary[0], &ordinary[1]], [0.0; 2]);
+    let evaluated = evaluate_story_eccentricity(
+        rigid_floor_response,
+        &model,
+        TOP,
+        [&ordinary[0], &ordinary[1]],
+        [0.0; 2],
+    );
     let result = evaluated.design.unwrap();
     assert_eq!(evaluated.reference, None);
     let [[front, back], [left, right]] = directional;
@@ -596,8 +639,13 @@ fn orthogonal_story_torsional_stiffness_includes_wall_columns_and_brace() {
     );
 
     ordinary[0].story_rigidity = vec![(TOP, Ok(None))];
-    let inconsistent =
-        evaluate_story_eccentricity(&model, TOP, [&ordinary[0], &ordinary[1]], [0.0; 2]);
+    let inconsistent = evaluate_story_eccentricity(
+        rigid_floor_response,
+        &model,
+        TOP,
+        [&ordinary[0], &ordinary[1]],
+        [0.0; 2],
+    );
     assert!(inconsistent
         .design
         .unwrap_err()
@@ -608,9 +656,10 @@ fn orthogonal_story_torsional_stiffness_includes_wall_columns_and_brace() {
 fn single_plane_inclination_uses_rigid_floor_torsion_without_cross_translation() {
     let mut model = three_column_rigid_floor([2400.0, 0.0]);
     model.sections[0].j = 0.0;
-    let rigidity = story_rigidity_requiring_coupled_analysis(&model, TOP, [None; 2])
-        .unwrap()
-        .expect("片方向傾斜材がある剛床の剛性を取得できません");
+    let rigidity =
+        story_rigidity_requiring_coupled_analysis(rigid_floor_response, &model, TOP, [None; 2])
+            .unwrap()
+            .expect("片方向傾斜材がある剛床の剛性を取得できません");
     let [kx, kxy, ky] = rigidity.translational_stiffness_n_per_mm;
     assert_relative_eq!(kx, 42_233.858_438_295_02, max_relative = 1e-10);
     assert_relative_eq!(kxy, 0.0, epsilon = 1e-9);
@@ -627,7 +676,8 @@ fn single_plane_inclination_uses_rigid_floor_torsion_without_cross_translation()
     let x = add_case(&mut model, "X", [1000.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
     let y = add_case(&mut model, "Y", [0.0, 1000.0, 0.0, 0.0, 0.0, 0.0]);
     let [x, y] = [x, y].map(|case| linear_static_once(&model, case).unwrap());
-    let re = story_eccentricity_from_analysis(&model, TOP, &x, &y, None).unwrap();
+    let re =
+        story_eccentricity_from_analysis(rigid_floor_response, &model, TOP, &x, &y, None).unwrap();
     assert_relative_eq!(re.kr, 42_285_751_368.032_24, max_relative = 1e-10);
     assert_relative_eq!(re.re_x.unwrap(), 1.899_464_772_228_54, max_relative = 1e-10);
     assert_relative_eq!(
@@ -640,7 +690,7 @@ fn single_plane_inclination_uses_rigid_floor_torsion_without_cross_translation()
 #[test]
 fn orthogonal_rigid_floor_matches_arm_sum_when_column_twist_does_no_work() {
     let mut model = three_column_rigid_floor([0.0; 2]);
-    let rigidity = rigid_floor_story_rigidity(&model, TOP).unwrap();
+    let rigidity = rigid_floor_story_rigidity(rigid_floor_response, &model, TOP).unwrap();
     assert_relative_eq!(
         rigidity.torsional_stiffness_nmm,
         33_893_770_491.803_276,
@@ -659,7 +709,7 @@ fn orthogonal_rigid_floor_matches_arm_sum_when_column_twist_does_no_work() {
         [0.0, 1000.0, 0.0, 0.0, 0.0, 2_000_000.0],
     );
     let [res_x, res_y] = [x, y].map(|case| linear_static_once(&model, case).unwrap());
-    let rigidity = rigid_floor_story_rigidity(&model, TOP).unwrap();
+    let rigidity = rigid_floor_story_rigidity(rigid_floor_response, &model, TOP).unwrap();
     for (actual, expected) in rigidity.translational_stiffness_n_per_mm.into_iter().zip([
         2_098.360_655_737_705,
         0.0,
@@ -671,7 +721,9 @@ fn orthogonal_rigid_floor_matches_arm_sum_when_column_twist_does_no_work() {
         assert_relative_eq!(center, 2000.0, epsilon = 1e-8);
     }
     assert!(coupling_reason(TOP, rigidity).is_none());
-    let ecc = story_eccentricity_from_analysis(&model, TOP, &res_x, &res_y, None).unwrap();
+    let ecc =
+        story_eccentricity_from_analysis(rigid_floor_response, &model, TOP, &res_x, &res_y, None)
+            .unwrap();
     assert_relative_eq!(ecc.kr, 33_573_770_491.803_276, max_relative = 1e-10);
     assert_relative_eq!(
         rigidity.torsional_stiffness_nmm,
@@ -685,9 +737,10 @@ fn orthogonal_rigid_floor_matches_arm_sum_when_column_twist_does_no_work() {
 #[test]
 fn opposite_column_coupling_does_not_cancel_its_moment_about_the_story() {
     let mut model = oppositely_rotated_columns_rigid_floor();
-    let rigidity = story_rigidity_requiring_coupled_analysis(&model, TOP, [None; 2])
-        .unwrap()
-        .expect("柱の連成モーメントを剛床応答で評価");
+    let rigidity =
+        story_rigidity_requiring_coupled_analysis(rigid_floor_response, &model, TOP, [None; 2])
+            .unwrap()
+            .expect("柱の連成モーメントを剛床応答で評価");
     let [kx, kxy, ky] = rigidity.translational_stiffness_n_per_mm;
     assert_relative_eq!(kxy, 0.0, epsilon = 1e-9);
     assert_relative_eq!(kx, 2_775.251_189_846_642, max_relative = 1e-10);
@@ -705,7 +758,8 @@ fn opposite_column_coupling_does_not_cancel_its_moment_about_the_story() {
     let x = add_case(&mut model, "X", [1000.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
     let y = add_case(&mut model, "Y", [0.0, 1000.0, 0.0, 0.0, 0.0, 0.0]);
     let [x, y] = [x, y].map(|id| linear_static_once(&model, id).unwrap());
-    let eccentricity = story_eccentricity_from_analysis(&model, TOP, &x, &y, None).unwrap();
+    let eccentricity =
+        story_eccentricity_from_analysis(rigid_floor_response, &model, TOP, &x, &y, None).unwrap();
     assert_relative_eq!(
         eccentricity.kr,
         rigidity.torsional_stiffness_nmm,
@@ -722,7 +776,7 @@ fn opposite_column_coupling_does_not_cancel_its_moment_about_the_story() {
 fn defined_rigidity_does_not_replace_a_missing_column_cut_for_eccentricity() {
     let mut model = oppositely_rotated_columns_rigid_floor();
     model.elements[2].end_offsets_mm = [[0.0, 0.0, 150.0]; 2];
-    let rigidity = rigid_floor_story_rigidity(&model, TOP).unwrap();
+    let rigidity = rigid_floor_story_rigidity(rigid_floor_response, &model, TOP).unwrap();
     assert!(coupling_reason(TOP, rigidity).is_none());
     assert_relative_eq!(
         rigidity.torsional_stiffness_nmm,
@@ -732,7 +786,8 @@ fn defined_rigidity_does_not_replace_a_missing_column_cut_for_eccentricity() {
     let x = add_case(&mut model, "X", [1000.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
     let y = add_case(&mut model, "Y", [0.0, 1000.0, 0.0, 0.0, 0.0, 0.0]);
     let [x, y] = [x, y].map(|id| linear_static_once(&model, id).unwrap());
-    let reason = story_eccentricity_from_analysis(&model, TOP, &x, &y, None).unwrap_err();
+    let reason = story_eccentricity_from_analysis(rigid_floor_response, &model, TOP, &x, &y, None)
+        .unwrap_err();
     for expected in ["階1", "柱2", "切断位置"] {
         assert!(reason.contains(expected), "{reason}");
     }
@@ -762,7 +817,8 @@ fn unrelated_components_do_not_hold_an_orthogonal_story() {
     column.nodes = smallvec![NodeId(6), NodeId(7)];
     model.elements.push(column);
     let lower_reason =
-        story_rigidity_requiring_coupled_analysis(&model, TOP, [None; 2]).unwrap_err();
+        story_rigidity_requiring_coupled_analysis(rigid_floor_response, &model, TOP, [None; 2])
+            .unwrap_err();
     assert!(
         lower_reason.contains("階1")
             && lower_reason.contains("部材0")
@@ -770,7 +826,13 @@ fn unrelated_components_do_not_hold_an_orthogonal_story() {
         "{lower_reason}"
     );
     assert_eq!(
-        story_rigidity_requiring_coupled_analysis(&model, upper_story, [None; 2]).unwrap(),
+        story_rigidity_requiring_coupled_analysis(
+            rigid_floor_response,
+            &model,
+            upper_story,
+            [None; 2]
+        )
+        .unwrap(),
         None
     );
 }
@@ -797,11 +859,14 @@ fn inclined_plane_requires_evaluation_when_its_perpendicular_plane_is_connected(
     model.elements.push(transverse);
 
     assert_eq!(
-        story_rigidity_requiring_coupled_analysis(&model, TOP, [None; 2]).unwrap(),
+        story_rigidity_requiring_coupled_analysis(rigid_floor_response, &model, TOP, [None; 2])
+            .unwrap(),
         None
     );
     model.elements[3].nodes = smallvec![NodeId(1), NodeId(5)];
-    let reason = story_rigidity_requiring_coupled_analysis(&model, TOP, [None; 2]).unwrap_err();
+    let reason =
+        story_rigidity_requiring_coupled_analysis(rigid_floor_response, &model, TOP, [None; 2])
+            .unwrap_err();
     for expected in ["階1", "傾斜部材0", "直交側の構面材3", "単一剛床"] {
         assert!(reason.contains(expected), "{reason}");
     }
@@ -833,7 +898,9 @@ fn orthogonal_members_need_an_evaluation_when_free_out_of_plane_dofs_connect_the
     let x = add_case(&mut model, "X", [1000.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
     let x = linear_static_once(&model, x).unwrap();
     assert!(x.disp[1][1].abs() > 1e-8, "{:?}", x.disp[1]);
-    let reason = story_rigidity_requiring_coupled_analysis(&model, TOP, [None; 2]).unwrap_err();
+    let reason =
+        story_rigidity_requiring_coupled_analysis(rigid_floor_response, &model, TOP, [None; 2])
+            .unwrap_err();
     assert!(
         reason.contains("直交構面材3・4") && reason.contains("自由なUz"),
         "{reason}"
@@ -843,7 +910,9 @@ fn orthogonal_members_need_an_evaluation_when_free_out_of_plane_dofs_connect_the
         head.restraint.set_fixed(Dof::Uz);
         head.restraint.set_free(Dof::Rz);
     }
-    let reason = story_rigidity_requiring_coupled_analysis(&model, TOP, [None; 2]).unwrap_err();
+    let reason =
+        story_rigidity_requiring_coupled_analysis(rigid_floor_response, &model, TOP, [None; 2])
+            .unwrap_err();
     assert!(
         reason.contains("直交構面材3・4") && reason.contains("自由なRz"),
         "{reason}"
@@ -852,7 +921,8 @@ fn orthogonal_members_need_an_evaluation_when_free_out_of_plane_dofs_connect_the
         head.restraint.set_fixed(Dof::Rz);
     }
     assert_eq!(
-        story_rigidity_requiring_coupled_analysis(&model, TOP, [None; 2]).unwrap(),
+        story_rigidity_requiring_coupled_analysis(rigid_floor_response, &model, TOP, [None; 2])
+            .unwrap(),
         None
     );
 }
@@ -881,14 +951,17 @@ fn transverse_brace_offsets_can_couple_orthogonal_axes_through_nodal_rotation() 
     let independent = linear_static_once(&model, case).unwrap();
     assert_relative_eq!(independent.disp[1][1], 0.0, epsilon = 1e-12);
     assert_eq!(
-        story_rigidity_requiring_coupled_analysis(&model, TOP, [None; 2]).unwrap(),
+        story_rigidity_requiring_coupled_analysis(rigid_floor_response, &model, TOP, [None; 2])
+            .unwrap(),
         None
     );
     model.elements[3].end_offsets_mm = [[0.0, 350.0, 0.0]; 2];
     model.elements[4].end_offsets_mm = [[450.0, 0.0, 0.0]; 2];
     let coupled = linear_static_once(&model, case).unwrap();
     assert!(coupled.disp[1][1].abs() > 1e-8, "{:?}", coupled.disp[1]);
-    let reason = story_rigidity_requiring_coupled_analysis(&model, TOP, [None; 2]).unwrap_err();
+    let reason =
+        story_rigidity_requiring_coupled_analysis(rigid_floor_response, &model, TOP, [None; 2])
+            .unwrap_err();
     for expected in ["階1", "部材3", "端部偏心", "単一剛床"] {
         assert!(reason.contains(expected), "{reason}");
     }
@@ -917,13 +990,16 @@ fn orthogonal_offsets_on_segments_can_couple_through_the_shared_vertical_dof() {
     let independent = linear_static_once(&model, case).unwrap();
     assert_relative_eq!(independent.disp[1][1], 0.0, epsilon = 1e-12);
     assert_eq!(
-        story_rigidity_requiring_coupled_analysis(&model, TOP, [None; 2]).unwrap(),
+        story_rigidity_requiring_coupled_analysis(rigid_floor_response, &model, TOP, [None; 2])
+            .unwrap(),
         None
     );
     model.elements[3].end_offsets_mm = [[0.0, 200.0, 0.0]; 2];
     let coupled = linear_static_once(&model, case).unwrap();
     assert!(coupled.disp[1][1].abs() > 1e-8, "{:?}", coupled.disp[1]);
-    let reason = story_rigidity_requiring_coupled_analysis(&model, TOP, [None; 2]).unwrap_err();
+    let reason =
+        story_rigidity_requiring_coupled_analysis(rigid_floor_response, &model, TOP, [None; 2])
+            .unwrap_err();
     for expected in ["階1", "構面材0・3", "節点6", "自由なUz"] {
         assert!(reason.contains(expected), "{reason}");
     }
@@ -961,7 +1037,8 @@ fn pinned_inclined_brace_and_offset_column_can_couple_through_vertical_displacem
     let independent = linear_static_once(&model, case).unwrap();
     assert_relative_eq!(independent.disp[1][1], 0.0, epsilon = 1e-12);
     assert_eq!(
-        story_rigidity_requiring_coupled_analysis(&model, TOP, [None; 2]).unwrap(),
+        story_rigidity_requiring_coupled_analysis(rigid_floor_response, &model, TOP, [None; 2])
+            .unwrap(),
         None
     );
 
@@ -972,7 +1049,9 @@ fn pinned_inclined_brace_and_offset_column_can_couple_through_vertical_displacem
         0.866_828_388_516_302,
         epsilon = 1e-10
     );
-    let reason = story_rigidity_requiring_coupled_analysis(&model, TOP, [None; 2]).unwrap_err();
+    let reason =
+        story_rigidity_requiring_coupled_analysis(rigid_floor_response, &model, TOP, [None; 2])
+            .unwrap_err();
     for expected in ["階1", "構面材3・0", "節点1", "自由なUz", "単一剛床"] {
         assert!(reason.contains(expected), "{reason}");
     }
@@ -1011,7 +1090,9 @@ fn orthogonal_walls_on_free_vertical_joints_also_require_an_evaluation() {
         wall.section = Some(SectionId(1));
         model.elements.push(wall);
     }
-    let reason = story_rigidity_requiring_coupled_analysis(&model, TOP, [None; 2]).unwrap_err();
+    let reason =
+        story_rigidity_requiring_coupled_analysis(rigid_floor_response, &model, TOP, [None; 2])
+            .unwrap_err();
     assert!(
         reason.contains("直交構面材3・4") && reason.contains("自由なUz"),
         "{reason}"
@@ -1038,18 +1119,23 @@ fn nodal_spring_candidate_depends_on_active_global_cross_stiffness() {
     for stiffness in [[0.0; 6], [1000.0, 1000.0, 0.0, 0.0, 0.0, 0.0]] {
         model.elements[3].spring = Some(stiffness);
         assert_eq!(
-            story_rigidity_requiring_coupled_analysis(&model, TOP, [None; 2]).unwrap(),
+            story_rigidity_requiring_coupled_analysis(rigid_floor_response, &model, TOP, [None; 2])
+                .unwrap(),
             None
         );
     }
     model.elements[3].spring = Some([2000.0, 1000.0, 0.0, 0.0, 0.0, 0.0]);
-    let reason = story_rigidity_requiring_coupled_analysis(&model, TOP, [None; 2]).unwrap_err();
+    let reason =
+        story_rigidity_requiring_coupled_analysis(rigid_floor_response, &model, TOP, [None; 2])
+            .unwrap_err();
     for expected in ["階1", "部材3", "付加ばね", "単一剛床"] {
         assert!(reason.contains(expected), "{reason}");
     }
 
     model.elements[3].spring = Some([f64::NAN, 1000.0, 0.0, 0.0, 0.0, 0.0]);
-    let reason = story_rigidity_requiring_coupled_analysis(&model, TOP, [None; 2]).unwrap_err();
+    let reason =
+        story_rigidity_requiring_coupled_analysis(rigid_floor_response, &model, TOP, [None; 2])
+            .unwrap_err();
     assert!(
         reason.contains("階1") && reason.contains("節点ばね3の有効な方向別剛性"),
         "{reason}"
@@ -1066,7 +1152,8 @@ fn rotated_column_with_an_isotropic_section_needs_evaluation_when_a_wing_wall_ch
     model.sections[0].width = 300.0;
     model.sections[0].depth = 300.0;
     assert_eq!(
-        story_rigidity_requiring_coupled_analysis(&model, TOP, [None; 2]).unwrap(),
+        story_rigidity_requiring_coupled_analysis(rigid_floor_response, &model, TOP, [None; 2])
+            .unwrap(),
         None
     );
 
@@ -1119,14 +1206,18 @@ fn rotated_column_with_an_isotropic_section_needs_evaluation_when_a_wing_wall_ch
         sepika_element::frame::beam::BeamElement::try_new(&model.elements[0], &model).unwrap();
     assert_ne!(beam.iy, beam.iz);
     assert_ne!(beam.as_y, beam.as_z);
-    let reason = story_rigidity_requiring_coupled_analysis(&model, TOP, [None; 2]).unwrap_err();
+    let reason =
+        story_rigidity_requiring_coupled_analysis(rigid_floor_response, &model, TOP, [None; 2])
+            .unwrap_err();
     assert!(
         reason.contains("階1") && reason.contains("部材0の方向別断面剛性"),
         "{reason}"
     );
 
     model.sections[0].material = None;
-    let reason = story_rigidity_requiring_coupled_analysis(&model, TOP, [None; 2]).unwrap_err();
+    let reason =
+        story_rigidity_requiring_coupled_analysis(rigid_floor_response, &model, TOP, [None; 2])
+            .unwrap_err();
     assert!(
         reason.contains("階1") && reason.contains("部材0の実効断面剛性"),
         "{reason}"
@@ -1139,7 +1230,7 @@ fn floor_rigidity_uses_the_existing_sl_tolerance_for_diaphragm_and_support_nodes
     for (index, node) in model.nodes.iter_mut().enumerate() {
         node.coord[2] += if index % 2 == 0 { -0.5 } else { 0.5 };
     }
-    let rigidity = rigid_floor_story_rigidity(&model, TOP).unwrap();
+    let rigidity = rigid_floor_story_rigidity(rigid_floor_response, &model, TOP).unwrap();
     assert!(rigidity.torsional_stiffness_nmm > 0.0);
     assert!(coupling_reason(TOP, rigidity).is_some());
 
@@ -1150,7 +1241,7 @@ fn floor_rigidity_uses_the_existing_sl_tolerance_for_diaphragm_and_support_nodes
         (model, "節点5が上端SLの剛床判定範囲外です"),
         (outside_base, "節点0の高さ又は支持条件が対象外です"),
     ] {
-        let reason = rigid_floor_story_rigidity(&outside, TOP).unwrap_err();
+        let reason = rigid_floor_story_rigidity(rigid_floor_response, &outside, TOP).unwrap_err();
         assert!(
             reason.contains("階1") && reason.contains(expected),
             "{reason}"
@@ -1253,8 +1344,9 @@ fn malformed_node_ids_hold_rigidity_and_eccentricity_with_the_layer() {
         (missing_master, "節点拘束1が参照する節点ID 99"),
     ] {
         for reason in [
-            rigid_floor_story_rigidity(&invalid, TOP).unwrap_err(),
-            story_eccentricity_from_analysis(&invalid, TOP, &x, &y, None).unwrap_err(),
+            rigid_floor_story_rigidity(rigid_floor_response, &invalid, TOP).unwrap_err(),
+            story_eccentricity_from_analysis(rigid_floor_response, &invalid, TOP, &x, &y, None)
+                .unwrap_err(),
         ] {
             assert!(
                 reason.contains("階1") && reason.contains(expected),
@@ -1269,14 +1361,34 @@ fn stored_story_rigidity_requires_consistent_finite_positive_identification() {
     let mut model = three_column_rigid_floor([2400.0, 3200.0]);
     let x = add_case(&mut model, "X", [1000.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
     let y = add_case(&mut model, "Y", [0.0, 1000.0, 0.0, 0.0, 0.0, 0.0]);
-    let value = rigid_floor_story_rigidity(&model, TOP).unwrap();
+    let value = rigid_floor_story_rigidity(rigid_floor_response, &model, TOP).unwrap();
     let [mut x, y] = [x, y].map(|id| linear_static_once(&model, id).unwrap());
-    assert!(story_eccentricity_from_analysis(&model, TOP, &x, &y, None)
-        .unwrap_err()
-        .contains("Kxy"));
+    assert!(
+        story_eccentricity_from_analysis(rigid_floor_response, &model, TOP, &x, &y, None)
+            .unwrap_err()
+            .contains("Kxy")
+    );
+    let missing = story_eccentricity_from_analysis(
+        |_, _| Err("補足応答なし".into()),
+        &model,
+        TOP,
+        &x,
+        &y,
+        None,
+    )
+    .unwrap_err();
+    assert!(missing.contains("補足応答なし"), "{missing}");
     x.story_rigidity = vec![(TOP, Ok(Some(value)))];
     let hold_reason = |other: &sepika_solver::statics::linear::StaticOnce| {
-        story_eccentricity_from_analysis(&model, TOP, &x, other, None).unwrap_err()
+        story_eccentricity_from_analysis(
+            |_, _| panic!("記録がある層の再解析"),
+            &model,
+            TOP,
+            &x,
+            other,
+            None,
+        )
+        .unwrap_err()
     };
     let assert_reason = |reason: String, expected| {
         assert!(
@@ -1311,7 +1423,8 @@ fn stored_story_rigidity_requires_consistent_finite_positive_identification() {
     y.story_rigidity = vec![(TOP, Ok(Some(value)))];
     model.nodes[1].id = NodeId(99);
     assert_reason(
-        story_eccentricity_from_analysis(&model, TOP, &x, &y, None).unwrap_err(),
+        story_eccentricity_from_analysis(rigid_floor_response, &model, TOP, &x, &y, None)
+            .unwrap_err(),
         "節点ID 99",
     );
 }
@@ -1338,9 +1451,15 @@ fn stored_and_unrecorded_rigidity_reject_invalid_wall_attributes() {
         }];
         for [x, y] in [&stored, &results] {
             for reason in [
-                story_rigidity_requiring_coupled_analysis(&invalid, TOP, [Some(x), Some(y)])
+                story_rigidity_requiring_coupled_analysis(
+                    rigid_floor_response,
+                    &invalid,
+                    TOP,
+                    [Some(x), Some(y)],
+                )
+                .unwrap_err(),
+                story_eccentricity_from_analysis(rigid_floor_response, &invalid, TOP, x, y, None)
                     .unwrap_err(),
-                story_eccentricity_from_analysis(&invalid, TOP, x, y, None).unwrap_err(),
             ] {
                 assert!(reason.contains("階1"), "{reason}");
                 assert!(reason.contains("壁属性"), "{reason}");
@@ -1355,12 +1474,17 @@ fn stored_and_unrecorded_rigidity_reject_stories_without_a_layer() {
     let mut model = three_column_rigid_floor([0.0; 2]);
     let case = add_case(&mut model, "X", [1000.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
     let mut result = linear_static_once(&model, case).unwrap();
-    let value = rigid_floor_story_rigidity(&model, TOP).unwrap();
+    let value = rigid_floor_story_rigidity(rigid_floor_response, &model, TOP).unwrap();
     for story in [StoryId(0), StoryId(99)] {
         result.story_rigidity = vec![(story, Ok(Some(value)))];
         for responses in [[None; 2], [Some(&result); 2]] {
-            let reason =
-                story_rigidity_requiring_coupled_analysis(&model, story, responses).unwrap_err();
+            let reason = story_rigidity_requiring_coupled_analysis(
+                rigid_floor_response,
+                &model,
+                story,
+                responses,
+            )
+            .unwrap_err();
             assert!(reason.contains(&format!("階{}", story.0)), "{reason}");
             assert!(
                 reason.contains("上端階に対応する層がありません"),
@@ -1487,8 +1611,15 @@ fn the_upper_inward_cut_accounts_for_end_loads_with_offsets_and_rigid_zones() {
             .unwrap()
             .unwrap();
         assert_relative_eq!(center[0], 3750.0, epsilon = 1e-8);
-        let reason =
-            story_eccentricity_from_analysis(&model, TOP, &sum, &response, None).unwrap_err();
+        let reason = story_eccentricity_from_analysis(
+            rigid_floor_response,
+            &model,
+            TOP,
+            &sum,
+            &response,
+            None,
+        )
+        .unwrap_err();
         assert!(
             reason.contains("柱0") && reason.contains("合成対象ケース"),
             "{reason}"
@@ -1544,8 +1675,15 @@ fn an_interior_segment_load_does_not_change_the_upper_cut_force() {
         ] {
             model.elements[elem].end_offsets_mm[end][2] = offset;
             let shifted = linear_static_once(&model, case).unwrap();
-            let reason = story_eccentricity_from_analysis(&model, TOP, &shifted, &shifted, None)
-                .unwrap_err();
+            let reason = story_eccentricity_from_analysis(
+                rigid_floor_response,
+                &model,
+                TOP,
+                &shifted,
+                &shifted,
+                None,
+            )
+            .unwrap_err();
             assert!(
                 reason.contains("柱1") && reason.contains("切断位置") && reason.contains(detail),
                 "{reason}"

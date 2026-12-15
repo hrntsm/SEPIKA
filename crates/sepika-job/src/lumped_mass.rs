@@ -247,6 +247,7 @@ fn spatial_rigidity(
         .map(|layer| {
             let invalid = |reason| JobError::InvalidInput(format!("階 {}: {reason}", layer.name));
             let rigidity = story_rigidity_requiring_coupled_analysis(
+                sepika_solver::statics::analysis::rigid_floor_response,
                 inp.model,
                 layer.top,
                 [Some(res_x), Some(res_y)],

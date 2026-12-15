@@ -700,7 +700,6 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
         app.apply_model_edit(Box::new(edit));
     }
 
-    let revision_before = app.session.core.scoped.undo.revision();
     for (elem_id, sec_id) in pending_section {
         let section = if sec_id == u32::MAX {
             None
@@ -720,28 +719,19 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
         }
     }
     for (elem_id, rule) in pending_hysteresis {
-        app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(SetMemberHysteresis {
-                elem: elem_id,
-                rule,
-            }),
-        );
+        app.apply_model_edit(Box::new(SetMemberHysteresis {
+            elem: elem_id,
+            rule,
+        }));
     }
     for (elem_id, rule_th) in pending_hysteresis_th {
-        app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(SetMemberHysteresisTh {
-                elem: elem_id,
-                rule_th,
-            }),
-        );
+        app.apply_model_edit(Box::new(SetMemberHysteresisTh {
+            elem: elem_id,
+            rule_th,
+        }));
     }
     for (elem, reference) in pending_rc_reference {
-        app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(SetMemberRcBeamReference { elem, reference }),
-        );
+        app.apply_model_edit(Box::new(SetMemberRcBeamReference { elem, reference }));
     }
     if let Some(edit) = pending_rc_long_shear_cracking {
         app.apply_model_edit(Box::new(edit));
@@ -751,20 +741,13 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
             .as_ref()
             .and_then(|index| index.plate_of(elem_id))
         {
-            app.session.core.scoped.undo.run(
-                &mut app.session.core.model,
-                Box::new(DeleteWallPlate { id: plate_id }),
-            )
+            app.apply_model_edit(Box::new(DeleteWallPlate { id: plate_id }))
         } else {
             delete_frame_member(app, elem_id)
         };
         if applied {
             app.clear_geometry_selection();
         }
-    }
-
-    if app.session.core.scoped.undo.revision() != revision_before {
-        app.session.core.scoped.staleness.mark_edited();
     }
 
     dampers_table(ui, app);
@@ -976,25 +959,16 @@ fn dampers_table(ui: &mut egui::Ui, app: &mut App) {
         },
     );
 
-    let mut changed = false;
     for (elem_id, props) in pending_props {
-        app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(SetDamperProps {
-                elem: elem_id,
-                props: Some(props),
-            }),
-        );
-        changed = true;
+        app.apply_model_edit(Box::new(SetDamperProps {
+            elem: elem_id,
+            props: Some(props),
+        }));
     }
     if let Some(elem_id) = pending_del {
         if app.apply_model_edit(Box::new(DeleteMember { id: elem_id })) {
             app.clear_geometry_selection();
-            changed = true;
         }
-    }
-    if changed {
-        app.session.core.scoped.staleness.mark_edited();
     }
 }
 

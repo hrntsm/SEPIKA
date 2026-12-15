@@ -37,7 +37,7 @@ n=10、pt=.01、d/D=.9、η0=0として、独立十進算術で次を得た。�
 
 ## コード照合と残る判断
 
-`crates/sepika-core/src/rc_capacity.rs`の`rc_alpha_y_sugano`は公開マニュアルの係数・不等号を実装する。`rc_beam_backbone::rc_beam_alpha_evaluation`は数値評価、研究資料域、設計適用を分離し、`design_applicability`は原典/対象Validation未確認のErrを返す。これを設計適用の自動拒否として全consumerへ一般化したとは主張しない。
+`crates/sepika-section/src/rc_capacity.rs`の`rc_alpha_y_sugano`は公開マニュアルの係数・不等号を実装する。`rc_beam_backbone::rc_beam_alpha_evaluation`は数値評価、研究資料域、設計適用を分離し、`design_applicability`は原典/対象Validation未確認のErrを返す。これを設計適用の自動拒否として全consumerへ一般化したとは主張しない。
 
 採用原典・適用域が未確定の状態は既知の制約として維持し、2025年版へ適合済みとも、現行の設計採用を承認済みとも扱わない。次に必要なのは1987年原典本文の確認と、現行の対象・変形定義への適用判断である。具体的な適用不一致が確認された時に、その範囲に絞って範囲制限又は修正を判断する。式の単純置換や新しい安全性不明の近似は導入しない。
 

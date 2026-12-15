@@ -489,7 +489,6 @@ pub(crate) fn secondary_member_placement_form(
         }));
         if applied {
             app.clear_generated_member_selection();
-            app.session.core.scoped.staleness.mark_edited();
         } else if app.session.core.scoped.pending_plate_loss_edit.is_none()
             && app.session.core.scoped.last_error.is_none()
         {
@@ -690,7 +689,6 @@ pub(crate) fn secondary_member_list(app: &mut App, ui: &mut egui::Ui, kind: Seco
     }
     if edited {
         app.clear_generated_member_selection();
-        app.session.core.scoped.staleness.mark_edited();
     }
 }
 

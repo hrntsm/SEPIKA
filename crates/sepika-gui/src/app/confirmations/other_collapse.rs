@@ -1,6 +1,5 @@
 use super::*;
-use sepika_job::holding::points::{has_horizontal_load, OtherCollapseScope};
-use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
+use sepika_job::holding::points::OtherCollapseScope;
 
 #[derive(Clone)]
 struct CollapseInput {
@@ -11,44 +10,21 @@ struct CollapseInput {
 
 impl App {
     pub(crate) fn holding_other_collapse_ui(&mut self, ui: &mut egui::Ui) {
-        let dir = self.session.core.scoped.pushover_view_dir;
-        let sign = self.session.core.analysis_cfg.push_sign;
-        let Some((index, saved)) = self
-            .session
-            .core
-            .scoped
-            .results
-            .as_ref()
-            .and_then(|bundle| {
-                bundle
-                    .holding_evaluations
-                    .iter()
-                    .enumerate()
-                    .find(|(_, saved)| {
-                        saved.point.purpose == EvaluationPurpose::Ds
-                            && saved.point.direction == dir
-                            && saved.conditions.push_sign == sign
-                            && (saved.run.rc_wall_shear_break().is_some()
-                                || saved.run.has_brittle_break())
-                            && self.holding_evaluation_is_current(saved)
-                    })
-            })
-        else {
+        let Some((index, saved)) = self.session.other_collapse_target() else {
             return;
         };
         let mut action = None;
         ui.collapsing("別途確認した他の崩壊形", |ui| {
-            let model = holding_analysis_model(&self.session.core.model);
-            let Ok(Some(failure_step)) = sepika_job::holding::points::validated_shear_step(&model, &saved.run, dir) else {
-                ui.label("同じrunのRC部材せん断破壊時点を確認できません。");
-                return;
+            let options = match saved.other_collapse_options(&self.session.core.model) {
+                Ok(options) => options,
+                Err(reason) => {
+                    ui.label(reason);
+                    return;
+                }
             };
-            let Some(first_step) = saved.run.steps.iter()
-                .position(|step| has_horizontal_load(step.load_factor)) else {
-                ui.label("水平加力後の確定ステップがありません。");
-                return;
-            };
-            let first_step = first_step as u32;
+            let steps = options.steps;
+            let first_step = *steps.start();
+            let failure_step = *steps.end();
             let confirmed = saved.other_collapse.as_ref();
             if let Some(confirmed) = confirmed {
                 ui.label(confirmed.describe());
@@ -73,7 +49,7 @@ impl App {
             });
             ui.horizontal(|ui| {
                 ui.label("確定step");
-                ui.add(egui::DragValue::new(&mut draft.step).range(first_step..=failure_step));
+                ui.add(egui::DragValue::new(&mut draft.step).range(steps));
                 egui::ComboBox::from_id_salt("other_collapse_scope")
                     .selected_text(draft.scope.label())
                     .show_ui(ui, |ui| {
@@ -92,7 +68,7 @@ impl App {
                     OtherCollapseScope::Local { layer, .. } => {
                         ui.label("層番号");
                         let mut number = *layer + 1;
-                        if ui.add(egui::DragValue::new(&mut number).range(1..=model.layers().len())).changed() {
+                        if ui.add(egui::DragValue::new(&mut number).range(1..=options.layer_count)).changed() {
                             *layer = number - 1;
                         }
                     }
@@ -105,7 +81,7 @@ impl App {
             if let OtherCollapseScope::Stories(indices) = &mut draft.scope {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("対象層");
-                    for layer in model.layers().iter().filter(|layer| crate::summary::is_above_ground(layer)) {
+                    for layer in &options.above_ground {
                         let mut selected = indices.contains(&layer.index);
                         if ui.checkbox(&mut selected, format!("{}（層{}）", layer.name, layer.index + 1)).changed() {
                             if selected {

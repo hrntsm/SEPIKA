@@ -1,9 +1,9 @@
 //! 部材の曲げ降伏モーメント My の共通算定。
 
-use crate::material_grade::rebar_yield_strength;
-use crate::model::{ElementData, Material, Model, Section};
 use crate::rc_capacity::{rc_mu_simple, RcCapacityInput};
-use crate::section_shape::SectionShape;
+use sepika_core::material_grade::rebar_yield_strength;
+use sepika_core::model::{ElementData, Material, Model, Section};
+use sepika_core::section_shape::SectionShape;
 
 /// 曲げ降伏 My 算定に用いる材料強度係数。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -74,7 +74,7 @@ pub fn member_flexural_yield_moment(
             my_bottom.min(my_top)
         }
         Some(SectionShape::RcColumnRect { b, d, rebar }) => {
-            let side = rebar.edge_steel(crate::rc_rebar_geom::RectEdge::Top, *b, *d);
+            let side = rebar.edge_steel(sepika_core::rc_rebar_geom::RectEdge::Top, *b, *d);
             rc_flexural_yield_moment(
                 elem,
                 model,
@@ -147,12 +147,12 @@ fn rc_flexural_yield_moment(
 mod tests {
     use super::member_flexural_yield_moment;
     use super::FlexuralStrengthFactors;
-    use crate::ids::{ElemId, MaterialId, SectionId};
-    use crate::model::{
+    use sepika_core::ids::{ElemId, MaterialId, SectionId};
+    use sepika_core::model::{
         ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Material, MaterialCategory,
         Model, RigidZone,
     };
-    use crate::section_shape::SectionShape;
+    use sepika_core::section_shape::SectionShape;
     #[test]
     fn steel_yield_uses_plastic_modulus_and_strength_factor() {
         let mut model = Model::default();
@@ -182,7 +182,7 @@ mod tests {
         let elem = ElementData {
             id: ElemId(0),
             kind: ElementKind::Beam,
-            nodes: smallvec::smallvec![crate::ids::NodeId(0), crate::ids::NodeId(1)],
+            nodes: smallvec::smallvec![sepika_core::ids::NodeId(0), sepika_core::ids::NodeId(1)],
             section: Some(SectionId(0)),
             local_axis: LocalAxis {
                 ref_vector: [0.0, 0.0, 1.0],
@@ -207,7 +207,7 @@ mod tests {
 
     #[test]
     fn rect_column_nominal_yield_matches_strong_axis_handcalc() {
-        use crate::section_shape::{RcRectColumnRebar, RectColumnHoop};
+        use sepika_core::section_shape::{RcRectColumnRebar, RectColumnHoop};
         let mut model = Model::default();
         model.materials.push(Material {
             id: MaterialId(0),
@@ -223,12 +223,12 @@ mod tests {
             strength_factor: None,
         });
         let rebar = RcRectColumnRebar {
-            main_dia: crate::section_shape::RebarSize::DiameterMm(22.0),
+            main_dia: sepika_core::section_shape::RebarSize::DiameterMm(22.0),
             x: vec![4],
             y: vec![2],
             cover: 40.0,
             hoop: RectColumnHoop {
-                dia: crate::section_shape::RebarSize::DiameterMm(10.0),
+                dia: sepika_core::section_shape::RebarSize::DiameterMm(10.0),
                 pitch: 150.0,
                 legs_x: 2,
                 legs_y: 2,
@@ -242,7 +242,7 @@ mod tests {
         let elem = ElementData {
             id: ElemId(0),
             kind: ElementKind::Beam,
-            nodes: smallvec::smallvec![crate::ids::NodeId(0), crate::ids::NodeId(1)],
+            nodes: smallvec::smallvec![sepika_core::ids::NodeId(0), sepika_core::ids::NodeId(1)],
             section: Some(SectionId(0)),
             local_axis: LocalAxis {
                 ref_vector: [0.0, 1.0, 0.0],

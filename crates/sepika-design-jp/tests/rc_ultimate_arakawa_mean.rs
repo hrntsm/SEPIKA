@@ -5,11 +5,11 @@ mod column;
 
 use sepika_core::ids::ElemId;
 use sepika_core::model::{default_combinations, default_load_cases, Model};
-use sepika_core::rc_capacity::RcUltimateShearActions;
 use sepika_core::section_shape::{RebarSize, SectionShape, StandardRebar};
 use sepika_design_jp::ultimate::{
     collect_rc_ultimate_checks, MemberDemand, UltimateCheck, UltimateShearOptions,
 };
+use sepika_section::rc_capacity::RcUltimateShearActions;
 
 fn model(is_beam: bool) -> Model {
     let mut model = if is_beam {

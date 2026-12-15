@@ -8,6 +8,14 @@ use crate::geom::vec3::{dot, sub};
 use crate::ids::NodeId;
 use crate::section_shape::SectionShape;
 
+/// 開口周比 r0 = √(h0·l0/(h·l))。`h`・`l` が 0 以下なら 0。
+pub fn wall_opening_ratio_r0(h0: f64, l0: f64, h: f64, l: f64) -> f64 {
+    if h <= 0.0 || l <= 0.0 {
+        return 0.0;
+    }
+    ((h0 * l0) / (h * l)).max(0.0).sqrt()
+}
+
 impl Model {
     /// 壁断面の主材料が鋼材区分かを返す。内蔵鋼材の割当は含めない。
     pub fn wall_section_uses_steel(&self, section: &Section) -> bool {
@@ -121,7 +129,7 @@ pub struct RcWallOpeningGeometry {
 impl RcWallOpeningGeometry {
     /// 開口周比。
     pub fn r0(self) -> f64 {
-        crate::rc_wall_capacity::wall_opening_ratio_r0(
+        wall_opening_ratio_r0(
             self.opening_height_mm,
             self.opening_width_mm,
             self.wall_height_mm,

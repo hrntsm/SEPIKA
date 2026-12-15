@@ -399,6 +399,23 @@ impl App {
         }
     }
 
+    /// 指定対象がすべて現在の入力に存在するときだけ固定参照を置き換える。
+    pub fn freeze_references(&mut self, selected: Vec<ReferenceTarget>) -> Result<(), String> {
+        let input = self.input_reference();
+        self.core.scoped.references.fixed = selected
+            .into_iter()
+            .map(|target| self.target_reference_at(target, input.clone()))
+            .collect::<Result<_, _>>()?;
+        self.core.scoped.staleness.mark_non_calc_edited();
+        Ok(())
+    }
+
+    pub fn pin_result_reference(&mut self, reference: ResultReference) {
+        self.core.scoped.references.fixed_results.push(reference);
+        self.core.scoped.staleness.mark_non_calc_edited();
+        self.retain_study_view_references();
+    }
+
     pub fn saved_references(&self) -> ProjectReferences {
         let mut saved = self.core.scoped.references.clone();
         let input = self.input_reference();

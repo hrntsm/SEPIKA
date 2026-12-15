@@ -57,6 +57,16 @@ pub struct BeamDesignResult {
     pub unchecked: bool,
 }
 
+impl BeamDesignResult {
+    /// 小梁ウェブの検定成分と合否。未検定理由があっても確認できた超過は不適合とする。
+    pub fn web_shear_check(&self) -> Option<(&crate::CheckComponent, Option<bool>)> {
+        let shear = self.web_shear.as_ref()?;
+        let verdict =
+            crate::ratio_verdict(shear.ratio).filter(|ok| !ok || self.web_shear_issue.is_none());
+        Some((shear, verdict))
+    }
+}
+
 /// 鋼小梁の長期検定。スパン [mm]、指定断面力・最大たわみ [N, mm]、始端・終端の反力 [N] を用いる。
 /// 端部ボルトが未設定・片端0本の場合は入力エラー。接合や断面の適用条件を確認できない場合は総合未検定。
 pub fn design_beam_from_forces(
@@ -382,6 +392,24 @@ mod tests {
             check_bending_and_deflection(4000.0, 10.0, -2.0e7, -2.0e4, -8.0, 1.0e6, 160.0, 250.0)
                 .unwrap();
         assert_eq!(negative, positive);
+    }
+
+    #[test]
+    fn web_shear_keeps_known_failure_when_other_inputs_are_missing() {
+        let mut beam = beam_unchecked(4000.0);
+        assert!(beam.web_shear_check().is_none());
+        beam.web_shear = Some(crate::CheckComponent {
+            kind: crate::CheckKind::Shear,
+            ratio: 1.0,
+            detail: String::new(),
+        });
+        assert_eq!(beam.web_shear_check().unwrap().1, Some(true));
+        beam.web_shear_issue = Some("入力不足".into());
+        assert_eq!(beam.web_shear_check().unwrap().1, None);
+        beam.web_shear.as_mut().unwrap().ratio = 1.01;
+        assert_eq!(beam.web_shear_check().unwrap().1, Some(false));
+        beam.web_shear.as_mut().unwrap().ratio = f64::NAN;
+        assert_eq!(beam.web_shear_check().unwrap().1, None);
     }
 
     #[test]

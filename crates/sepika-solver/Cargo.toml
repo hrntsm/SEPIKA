@@ -5,6 +5,7 @@ edition = "2021"
 license = "MIT"
 
 [dependencies]
+sepika-section = { path = "../sepika-section" }
 sepika-core   = { path = "../sepika-core" }
 sepika-math   = { path = "../sepika-math" }
 sepika-material = { path = "../sepika-material" }

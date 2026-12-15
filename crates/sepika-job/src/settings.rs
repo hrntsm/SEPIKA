@@ -170,6 +170,15 @@ pub enum ThDampingModel {
 }
 
 impl AnalysisSettings {
+    /// 基礎長さ・入射角・伝播速度から求めた入力波の位相遅れ [s]。
+    pub fn phase_lag_s(&self) -> f64 {
+        sepika_solver::dynamic::phase_diff::phase_lag_time(
+            self.phase_diff_length_m,
+            self.phase_diff_incidence_deg,
+            self.phase_diff_vs,
+        )
+    }
+
     /// 設計用固有周期 [s]。精算では呼び出し元が確認した一次周期だけを使う。
     pub fn seismic_period_s(
         &self,

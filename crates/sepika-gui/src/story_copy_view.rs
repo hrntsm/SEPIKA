@@ -159,14 +159,7 @@ pub fn story_copy_window(ctx: &egui::Context, app: &mut App) {
             targets: app.ui.scoped.story_copy.targets,
             overwrite: app.ui.scoped.story_copy.overwrite,
         };
-        if app
-            .session
-            .core
-            .scoped
-            .undo
-            .run(&mut app.session.core.model, Box::new(cmd))
-        {
-            app.session.core.scoped.staleness.mark_edited();
+        if app.apply_model_edit(Box::new(cmd)) {
             app.session
                 .report_notice(format!("階へ複製しました: {}", report.summary()));
             app.ui.scoped.story_copy.report = Some(report);

@@ -3,6 +3,51 @@
 use super::*;
 use sepika_core::ids::*;
 
+/// 部材の剛域と、その算定に壁を含めるかを設定する。
+pub struct SetRigidZones {
+    pub enabled: bool,
+    pub consider_walls: bool,
+}
+
+impl EditCommand for SetRigidZones {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let cfg = &mut model.stress_cfg;
+        Box::new(Self {
+            enabled: std::mem::replace(&mut cfg.consider_rigid_zones, self.enabled),
+            consider_walls: std::mem::replace(
+                &mut cfg.rigid_zone_consider_walls,
+                self.consider_walls,
+            ),
+        })
+    }
+
+    fn label(&self) -> &str {
+        "剛域の設定変更"
+    }
+}
+
+/// 加力方向・符号ごとの脆性部材指定と確認根拠を一緒に変更する。
+pub struct SetRcBrittleSelection {
+    pub slot: usize,
+    pub selection: sepika_core::model::RcBrittleSelection,
+}
+
+impl EditCommand for SetRcBrittleSelection {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let Some(slot) = model.stress_cfg.rc_brittle.get_mut(self.slot) else {
+            return Box::new(Noop);
+        };
+        Box::new(Self {
+            slot: self.slot,
+            selection: std::mem::replace(slot, self.selection.clone()),
+        })
+    }
+
+    fn label(&self) -> &str {
+        "脆性部材の指定変更"
+    }
+}
+
 pub struct SetStandardFloorLoad {
     pub story: StoryId,
     pub load: Option<sepika_core::model::StandardFloorLoad>,

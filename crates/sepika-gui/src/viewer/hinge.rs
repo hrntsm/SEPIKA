@@ -4,7 +4,6 @@
 //! 応答履歴は [`PushoverResult::member_history`]、終局時のファイバー断面状態は
 //! [`PushoverResult::fiber_states`] を用いる。
 
-use std::collections::HashMap;
 use std::time::SystemTime;
 
 use crate::app::{App, Staleness};
@@ -18,7 +17,7 @@ use sepika_core::model::{
 use sepika_core::section_shape::SectionShape;
 use sepika_core::units::to_display::{force_kn, moment_kn_m};
 use sepika_core::units::ConcreteClass;
-use sepika_element::behavior::{FiberSectionState, FiberStateSample};
+use sepika_element::behavior::{FiberSectionState, FiberStateSample, FiberYieldState};
 use sepika_element::factory::{
     build_hinge_view, hinge_history_label, hinge_view_dependencies, AnalysisHingeModel, HingeView,
     HingeViewDependencies, StrengthBasis,
@@ -26,73 +25,9 @@ use sepika_element::factory::{
 use sepika_element::frame::concentrated::MnInteraction;
 use sepika_element::wall::wall_element::wall_element_geometry;
 use sepika_section::mn_surface::MnSurface;
-use sepika_solver::nonlinear::pushover::{HingeEvent, HingeLevel, MemberStepState};
-
-/// (部材, 端) ごとに集約したヒンジ情報。
-#[derive(Clone, Debug)]
-pub(super) struct HingeMarker {
-    pub elem: ElemId,
-    /// 材端: `false` = i端（`elem.nodes[0]` 側、pos<0.5）、`true` = j端（pos≥0.5）。
-    pub end_j: bool,
-    /// 集約後の最高ヒンジレベル。
-    pub level: HingeLevel,
-    /// 集約後の最大塑性率。
-    pub max_ductility: f64,
-    /// 初めてヒンジ（Crack 以上）が記録された step（最小 step）。
-    pub first_step: u32,
-}
-
-/// `HingeLevel` の重大度ランク（Crack < Yield < Ultimate）。
-/// `HingeLevel` は `Ord` を持たないため、比較用に整数へ写像する。
-fn level_rank(level: &HingeLevel) -> u8 {
-    match level {
-        HingeLevel::Crack => 0,
-        HingeLevel::Yield => 1,
-        HingeLevel::Ultimate => 2,
-    }
-}
-
-/// ヒンジ発生履歴 `hinges` を (部材, 端) ごとに集約する（純粋関数）。
-///
-/// 各端について、最高レベル（Crack < Yield < Ultimate）・最大塑性率・初出 step
-/// （最小 step）を保持する 1 件へまとめる。
-#[cfg(test)]
-pub(super) fn aggregate_hinges(hinges: &[HingeEvent]) -> Vec<HingeMarker> {
-    aggregate_hinges_at(hinges, None)
-}
-
-pub(super) fn aggregate_hinges_at(hinges: &[HingeEvent], step: Option<usize>) -> Vec<HingeMarker> {
-    let mut map: HashMap<(ElemId, bool), HingeMarker> = HashMap::new();
-    for h in hinges
-        .iter()
-        .filter(|event| step.is_none_or(|step| event.step as usize <= step))
-    {
-        let end_j = h.pos >= 0.5;
-        let key = (h.elem, end_j);
-        map.entry(key)
-            .and_modify(|m| {
-                if level_rank(&h.level) > level_rank(&m.level) {
-                    m.level = h.level.clone();
-                }
-                if h.ductility > m.max_ductility {
-                    m.max_ductility = h.ductility;
-                }
-                if h.step < m.first_step {
-                    m.first_step = h.step;
-                }
-            })
-            .or_insert_with(|| HingeMarker {
-                elem: h.elem,
-                end_j,
-                level: h.level.clone(),
-                max_ductility: h.ductility,
-                first_step: h.step,
-            });
-    }
-    let mut result: Vec<HingeMarker> = map.into_values().collect();
-    result.sort_by_key(|m| (m.elem.0, m.end_j));
-    result
-}
+use sepika_solver::nonlinear::pushover::{
+    aggregate_hinges_at, EndHinge, HingeLevel, MemberStepState,
+};
 
 /// ヒンジレベルに応じた色（[`theme`] の既存定数を流用）。
 fn hinge_color(level: &HingeLevel) -> egui::Color32 {
@@ -183,7 +118,7 @@ pub(super) fn draw_hinge(
         };
 
         let color = hinge_color(&m.level);
-        counts[level_rank(&m.level) as usize] += 1;
+        counts[m.level as usize] += 1;
 
         painter.circle_filled(center, MARKER_R, color);
         if matches!(m.level, HingeLevel::Ultimate) {
@@ -216,7 +151,7 @@ pub(super) fn show_hinge_tooltip(
         return;
     };
     let markers = aggregate_hinges_at(&po.hinges, viewport.hinge_step);
-    let rows: Vec<&HingeMarker> = markers.iter().filter(|m| m.elem == elem_id).collect();
+    let rows: Vec<&EndHinge> = markers.iter().filter(|m| m.elem == elem_id).collect();
     if rows.is_empty() {
         return;
     }
@@ -293,9 +228,9 @@ fn draw_hinge_legend(painter: &egui::Painter, counts: &[usize; 3], has_rc_beams:
     y = title_rect.max.y + 4.0;
 
     let entries = [
-        (HingeLevel::Crack, counts[0]),
-        (HingeLevel::Yield, counts[1]),
-        (HingeLevel::Ultimate, counts[2]),
+        (HingeLevel::Crack, counts[HingeLevel::Crack as usize]),
+        (HingeLevel::Yield, counts[HingeLevel::Yield as usize]),
+        (HingeLevel::Ultimate, counts[HingeLevel::Ultimate as usize]),
     ];
     for (level, count) in entries {
         let c = egui::pos2(x0 + 6.0, y + FONT * 0.5);
@@ -647,7 +582,7 @@ fn draw_hinge_detail_content(
         (elem.clone(), elem.section)
     };
 
-    let mine: Vec<HingeMarker> = aggregate_hinges_at(&po.hinges, viewport.hinge_step)
+    let mine: Vec<EndHinge> = aggregate_hinges_at(&po.hinges, viewport.hinge_step)
         .into_iter()
         .filter(|m| m.elem == elem_id)
         .collect();
@@ -915,7 +850,7 @@ fn draw_m_theta_plot(
     records: &[MemberStepState],
     view: &HingeView,
     bend_dir_z: bool,
-    mine: &[HingeMarker],
+    mine: &[EndHinge],
     selected_step: usize,
 ) {
     let use_spring_rot = view.model == AnalysisHingeModel::ConcentratedSpring;
@@ -1174,7 +1109,7 @@ fn draw_fiber_maps(
     ui: &mut egui::Ui,
     elem_id: ElemId,
     sections: &[FiberSectionState],
-    mine: &[HingeMarker],
+    mine: &[EndHinge],
     sec: Option<&Section>,
 ) {
     let outline = sec.and_then(fiber_frame_outline);
@@ -1204,7 +1139,7 @@ fn draw_one_fiber_map(
     sec: &FiberSectionState,
     outline: Option<&SectionOutline>,
 ) {
-    let yielded = sec.fibers.iter().filter(|f| f.yield_ratio >= 1.0).count();
+    let yielded = sec.yielded_count();
     ui.label(format!(
         "終局時 ξ={:.2}（{}側）／降伏ファイバー {}/{}",
         sec.xi,
@@ -1268,17 +1203,6 @@ fn fiber_frame_outline(sec: &Section) -> Option<SectionOutline> {
     Some((xform(&outer_raw), inner_raw.as_deref().map(xform)))
 }
 
-/// ファイバーの降伏状態による分類（純粋関数）。0=未降伏、1=引張降伏、2=圧縮降伏。
-fn fiber_category(f: &FiberStateSample) -> usize {
-    if f.yield_ratio < 1.0 {
-        0
-    } else if f.strain > 0.0 {
-        1
-    } else {
-        2
-    }
-}
-
 /// ファイバー材料区分（(material 値, 表示名, 塗り円半径)）。
 /// `sepika_element::behavior::FiberStateSample::material` の規約
 /// （0=コンクリート／1=主筋（鉄筋）／2=鋼材（形鋼・鋼管））に対応する。
@@ -1308,7 +1232,7 @@ fn draw_fiber_scatter(plot_ui: &mut egui_plot::PlotUi<'_>, fibers: &[FiberStateS
 
         let elastic: Vec<[f64; 2]> = of_material
             .iter()
-            .filter(|f| fiber_category(f) == 0)
+            .filter(|f| f.yield_state() == FiberYieldState::Elastic)
             .map(|f| [f.y, f.z])
             .collect();
         if !elastic.is_empty() {
@@ -1325,7 +1249,7 @@ fn draw_fiber_scatter(plot_ui: &mut egui_plot::PlotUi<'_>, fibers: &[FiberStateS
 
         let tension: Vec<[f64; 2]> = of_material
             .iter()
-            .filter(|f| fiber_category(f) == 1)
+            .filter(|f| f.yield_state() == FiberYieldState::Tension)
             .map(|f| [f.y, f.z])
             .collect();
         if !tension.is_empty() {
@@ -1347,7 +1271,7 @@ fn draw_fiber_scatter(plot_ui: &mut egui_plot::PlotUi<'_>, fibers: &[FiberStateS
 
         let compression: Vec<[f64; 2]> = of_material
             .iter()
-            .filter(|f| fiber_category(f) == 2)
+            .filter(|f| f.yield_state() == FiberYieldState::Compression)
             .map(|f| [f.y, f.z])
             .collect();
         if !compression.is_empty() {
@@ -1474,92 +1398,6 @@ mod tests {
             );
         }
         assert_eq!(cam.zoom, 4.5);
-    }
-
-    /// テスト用のヒンジ発生イベントを組み立てる。
-    fn event(elem: u32, pos: f64, level: HingeLevel, ductility: f64, step: u32) -> HingeEvent {
-        HingeEvent {
-            step,
-            elem: ElemId(elem),
-            pos,
-            level,
-            ductility,
-        }
-    }
-
-    /// 同一 (部材, 端) の重複記録（複数ステップに渡る push）は 1 件に集約される。
-    #[test]
-    fn aggregate_hinges_dedups_same_elem_and_end() {
-        let hinges = vec![
-            event(0, 0.0, HingeLevel::Crack, 1.0, 1),
-            event(0, 0.0, HingeLevel::Crack, 1.2, 2),
-            event(0, 0.0, HingeLevel::Crack, 1.5, 3),
-        ];
-        let markers = aggregate_hinges(&hinges);
-        assert_eq!(markers.len(), 1);
-    }
-
-    /// 集約後は最高レベル（Crack < Yield < Ultimate）と、全ステップ中の最大塑性率が採用される。
-    #[test]
-    fn aggregate_hinges_picks_highest_level_and_max_ductility() {
-        let hinges = vec![
-            event(0, 0.0, HingeLevel::Crack, 1.0, 1),
-            event(0, 0.0, HingeLevel::Yield, 1.5, 2),
-            event(0, 0.0, HingeLevel::Crack, 1.8, 3),
-        ];
-        let markers = aggregate_hinges(&hinges);
-        assert_eq!(markers.len(), 1);
-        assert!(matches!(markers[0].level, HingeLevel::Yield));
-        assert!((markers[0].max_ductility - 1.8).abs() < 1e-9);
-    }
-
-    /// 初めてヒンジが記録された step（最小 step）が保持される。
-    #[test]
-    fn aggregate_hinges_keeps_min_step_as_first_step() {
-        let hinges = vec![
-            event(0, 0.0, HingeLevel::Yield, 1.0, 5),
-            event(0, 0.0, HingeLevel::Yield, 1.2, 3),
-            event(0, 0.0, HingeLevel::Yield, 1.1, 8),
-        ];
-        let markers = aggregate_hinges(&hinges);
-        assert_eq!(markers.len(), 1);
-        assert_eq!(markers[0].first_step, 3);
-    }
-
-    /// pos<0.5 は i端、pos≥0.5 は j端として分離集計される。
-    #[test]
-    fn aggregate_hinges_separates_by_end() {
-        let hinges = vec![
-            event(0, 0.2, HingeLevel::Crack, 1.0, 1),
-            event(0, 0.8, HingeLevel::Yield, 1.0, 1),
-            event(0, 0.5, HingeLevel::Ultimate, 1.0, 1),
-        ];
-        let markers = aggregate_hinges(&hinges);
-        assert_eq!(markers.len(), 2);
-        let i_end = markers.iter().find(|m| !m.end_j).unwrap();
-        let j_end = markers.iter().find(|m| m.end_j).unwrap();
-        assert!(matches!(i_end.level, HingeLevel::Crack));
-        assert!(matches!(j_end.level, HingeLevel::Ultimate));
-    }
-
-    /// 異なる部材は分離して集計される。
-    #[test]
-    fn aggregate_hinges_separates_by_elem() {
-        let hinges = vec![
-            event(0, 0.0, HingeLevel::Crack, 1.0, 1),
-            event(1, 0.0, HingeLevel::Yield, 1.0, 1),
-        ];
-        let markers = aggregate_hinges(&hinges);
-        assert_eq!(markers.len(), 2);
-        assert!(markers.iter().any(|m| m.elem == ElemId(0)));
-        assert!(markers.iter().any(|m| m.elem == ElemId(1)));
-    }
-
-    /// 空入力は空の集計結果を返す。
-    #[test]
-    fn aggregate_hinges_empty_input() {
-        let markers = aggregate_hinges(&[]);
-        assert!(markers.is_empty());
     }
 
     fn step(mz_i: f32, mz_j: f32, my_i: f32, my_j: f32, n: f32) -> MemberStepState {
@@ -1775,35 +1613,6 @@ mod tests {
     fn pick_fiber_section_empty_input() {
         assert!(pick_fiber_section(&[], false).is_none());
         assert!(pick_fiber_section(&[], true).is_none());
-    }
-
-    fn fiber_sample(strain: f64, yield_ratio: f64, material: usize) -> FiberStateSample {
-        FiberStateSample {
-            y: 0.0,
-            z: 0.0,
-            area: 1.0,
-            strain,
-            yield_ratio,
-            material,
-        }
-    }
-
-    /// 降伏比 1.0 未満は未降伏(0)。
-    #[test]
-    fn fiber_category_elastic() {
-        assert_eq!(fiber_category(&fiber_sample(0.001, 0.5, 0)), 0);
-    }
-
-    /// 降伏比 1.0 以上・引張ひずみは引張降伏(1)。
-    #[test]
-    fn fiber_category_tension_yield() {
-        assert_eq!(fiber_category(&fiber_sample(0.01, 1.2, 0)), 1);
-    }
-
-    /// 降伏比 1.0 以上・圧縮ひずみは圧縮降伏(2)。
-    #[test]
-    fn fiber_category_compression_yield() {
-        assert_eq!(fiber_category(&fiber_sample(-0.01, 1.2, 0)), 2);
     }
 
     use sepika_core::ids::{MaterialId, SectionId};

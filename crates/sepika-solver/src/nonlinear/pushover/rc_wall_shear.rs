@@ -6,11 +6,11 @@ use super::{PushoverResult, PushoverSign, PushoverTermination};
 use crate::statics::analysis::SeismicDir;
 use sepika_core::ids::ElemId;
 use sepika_core::model::{ElementKind, LoadCase, Model};
-use sepika_core::rc_wall_capacity::wall_shear_ultimate;
 use sepika_element::behavior::{Ctx, ElementBehavior, ElementUpdateError};
 use sepika_element::factory::StrengthBasis;
 use sepika_element::wall::static_face::{StaticWallFace, WallFaceForces};
 use sepika_element::wall::wall_element::{RcWallShearParameters, WallElement};
+use sepika_section::rc_wall_capacity::wall_shear_ultimate;
 
 /// 同じ壁脚共通faceの確定応力と耐力。力は [N]、曲げは [Nmm]。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

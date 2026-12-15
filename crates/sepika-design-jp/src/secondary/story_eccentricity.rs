@@ -34,12 +34,13 @@ pub struct StoryEccentricityEvaluation {
 /// EX・EYの順の通常応答と、Ai荷重の合力座標 `[EYのX, EXのY]` [mm] を用いる。
 /// 設計用Reの算定を保留した方向間連成層のうち、剛床応答を同定できた場合に参考値を返す。
 pub fn evaluate_story_eccentricity(
+    response: super::story_rigidity::FloorResponse,
     model: &Model,
     story: StoryId,
     ordinary: [&StaticOnce; 2],
     load_resultant_xy_mm: [f64; 2],
 ) -> StoryEccentricityEvaluation {
-    let design = match story_rigidity_for_eccentricity(model, story, ordinary) {
+    let design = match story_rigidity_for_eccentricity(response, model, story, ordinary) {
         Err(reason) => Err(reason),
         Ok(None) => orthogonal_eccentricity(model, story, ordinary, load_resultant_xy_mm)
             .map_err(|reason| format!("階{}: {reason}", story.0)),

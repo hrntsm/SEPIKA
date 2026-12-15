@@ -12,14 +12,16 @@
 ///
 /// `h`,`l` のいずれかが 0 以下（壁寸法が未設定など）の場合は 0 除算を避ける
 /// ため 0.0 を返す。
-pub use sepika_core::rc_wall_capacity::wall_opening_ratio_r0 as opening_ratio_r0;
+pub use sepika_core::model::wall_opening_ratio_r0 as opening_ratio_r0;
 
 /// 開口による剛性低減率 r = 1 − 1.25・r0（RC規準）。
 ///
 /// `r0`（[`opening_ratio_r0`]）が大きい場合、計算上 r が負になり得るため
 /// 安全側として 0 に下限クランプする。開口がない場合（h0=l0=0）は r=1。
 pub fn opening_reduction_r(h0: f64, l0: f64, h: f64, l: f64) -> f64 {
-    sepika_core::rc_wall_capacity::wall_opening_reduction_stiffness(opening_ratio_r0(h0, l0, h, l))
+    sepika_section::rc_wall_capacity::wall_opening_reduction_stiffness(opening_ratio_r0(
+        h0, l0, h, l,
+    ))
 }
 
 /// 複数開口の等価開口置換（RC規準）。

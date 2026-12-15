@@ -345,25 +345,15 @@ pub(crate) fn set_wall_plate_section(app: &mut App, id: WallPlateId, section: Op
             .is_some_and(|plate| model.wall_plate_becomes_element(plate))
     };
     let before = becomes_element(&app.session.core.model);
-    app.session.core.scoped.undo.run(
-        &mut app.session.core.model,
-        Box::new(SetWallPlateSection { id, section }),
-    );
+    app.apply_model_edit(Box::new(SetWallPlateSection { id, section }));
     if before != becomes_element(&app.session.core.model) {
         app.clear_generated_member_selection();
     }
 }
 
 pub(crate) fn run_wall_region_command(app: &mut App, command: Box<dyn sepika_edit::EditCommand>) {
-    if app
-        .session
-        .core
-        .scoped
-        .undo
-        .run(&mut app.session.core.model, command)
-    {
+    if app.apply_model_edit(command) {
         app.clear_geometry_selection();
-        app.session.core.scoped.staleness.mark_edited();
     }
 }
 
@@ -411,14 +401,10 @@ pub fn wall_plates_table(ui: &mut egui::Ui, app: &mut App) {
                 let mut shares = [0.0; 2];
                 shares[lower] = percent / 100.0;
                 shares[1 - lower] = 1.0 - shares[lower];
-                app.session.core.scoped.undo.run(
-                    &mut app.session.core.model,
-                    Box::new(sepika_edit::SetPostGravityEndShares {
-                        member: post.id,
-                        shares: Some(shares),
-                    }),
-                );
-                app.session.core.scoped.staleness.mark_edited();
+                app.apply_model_edit(Box::new(sepika_edit::SetPostGravityEndShares {
+                    member: post.id,
+                    shares: Some(shares),
+                }));
             }
         }
     });
@@ -441,9 +427,7 @@ pub fn wall_plates_table(ui: &mut egui::Ui, app: &mut App) {
                         .clicked()
                         && current != mode
                     {
-                        app.session.core.scoped.undo
-                            .run(&mut app.session.core.model, Box::new(SetMultiOpeningMode { mode }));
-                        app.session.core.scoped.staleness.mark_edited();
+                        app.apply_model_edit(Box::new(SetMultiOpeningMode { mode }));
                     }
                 }
             });
@@ -623,21 +607,14 @@ fn wall_plates_list(ui: &mut egui::Ui, app: &mut App) {
         },
     );
 
-    let had_pending = !pending_section.is_empty() || pending_delete.is_some();
     for (id, section) in pending_section {
         set_wall_plate_section(app, id, section);
     }
     if let Some(id) = pending_delete {
-        app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(DeleteWallPlate { id }),
-        );
+        app.apply_model_edit(Box::new(DeleteWallPlate { id }));
         app.clear_geometry_selection();
         app.ui.scoped.wall_plate_draft.target = None;
         app.ui.scoped.wall_plate_draft.synced_for = None;
-    }
-    if had_pending {
-        app.session.core.scoped.staleness.mark_edited();
     }
 }
 
@@ -984,24 +961,20 @@ fn attrs_form(ui: &mut egui::Ui, app: &mut App) {
             (parsed_weight, parsed_openings, parsed_loads)
         {
             let slit = app.ui.scoped.wall_plate_draft.slit;
-            app.session.core.scoped.undo.run(
-                &mut app.session.core.model,
-                Box::new(SetWallPlateAttrs {
-                    dl_support: app.ui.scoped.wall_plate_draft.dl_support,
-                    self_weight_shares: app.ui.scoped.wall_plate_draft.self_weight_shares.clone(),
-                    id: target,
-                    opening_height_uses_beam_tops: app
-                        .ui
-                        .scoped
-                        .wall_plate_draft
-                        .opening_height_uses_beam_tops,
-                    opening_weight,
-                    openings,
-                    loads,
-                    slit,
-                }),
-            );
-            app.session.core.scoped.staleness.mark_edited();
+            app.apply_model_edit(Box::new(SetWallPlateAttrs {
+                dl_support: app.ui.scoped.wall_plate_draft.dl_support,
+                self_weight_shares: app.ui.scoped.wall_plate_draft.self_weight_shares.clone(),
+                id: target,
+                opening_height_uses_beam_tops: app
+                    .ui
+                    .scoped
+                    .wall_plate_draft
+                    .opening_height_uses_beam_tops,
+                opening_weight,
+                openings,
+                loads,
+                slit,
+            }));
         }
     }
 }

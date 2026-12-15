@@ -19,6 +19,7 @@ pub mod holding;
 pub mod lumped_mass;
 pub mod member_design;
 mod parallel_seismic;
+pub use parallel_seismic::compute_story_metrics;
 pub mod preparation_result;
 pub mod prepare;
 pub mod sample_wave;

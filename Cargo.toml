@@ -31,7 +31,6 @@ egui_plot   = "0.35"
 bincode     = "1"
 i_overlay   = "8"
 anyhow      = "1"
-toml        = "0.8"
 dirs        = "5"
 
 [profile.release]

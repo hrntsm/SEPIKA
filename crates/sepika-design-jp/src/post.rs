@@ -60,6 +60,11 @@ pub struct PostDesignResult {
 }
 impl PostDesignResult {
     pub fn ratio(&self) -> f64 {
+        self.evaluated_ratio().unwrap_or(0.0).max(0.0)
+    }
+
+    /// たわみと断面検定の評価済み最大比。評価済み項目がなければ None。
+    pub fn evaluated_ratio(&self) -> Option<f64> {
         self.combinations
             .iter()
             .flat_map(|c| {
@@ -71,8 +76,17 @@ impl PostDesignResult {
                     })
                     .chain(c.deflection_ratio)
             })
-            .fold(0.0, f64::max)
+            .reduce(f64::max)
     }
+
+    /// 必要な組合せと検定位置が揃う場合の総合判定。
+    pub fn verdict(&self) -> Option<bool> {
+        if !self.complete() {
+            return None;
+        }
+        self.evaluated_ratio().and_then(crate::ratio_verdict)
+    }
+
     pub fn complete(&self) -> bool {
         self.reasons.is_empty()
             && !self.combinations.is_empty()
@@ -671,6 +685,8 @@ mod tests {
         let r = run(&m);
         assert!(!r.complete(), "{r:?}");
         assert!(r.ratio().is_finite());
+        assert!(r.evaluated_ratio().is_some());
+        assert_eq!(r.verdict(), None);
         let c = &r.combinations[0];
         assert!(c
             .reasons

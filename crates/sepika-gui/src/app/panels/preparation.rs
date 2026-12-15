@@ -175,11 +175,7 @@ impl App {
                     } else {
                         GirderTorsionMode::Keep
                     };
-                    self.session.core.scoped.undo.run(
-                        &mut self.session.core.model,
-                        Box::new(sepika_edit::SetGirderTorsion { mode }),
-                    );
-                    self.session.core.scoped.staleness.mark_edited();
+                    self.apply_model_edit(Box::new(sepika_edit::SetGirderTorsion { mode }));
                 }
                 ui.colored_label(
                     crate::theme::UI_MUTED,
@@ -205,11 +201,7 @@ impl App {
                     } else {
                         PanelZoneMode::None
                     };
-                    self.session.core.scoped.undo.run(
-                        &mut self.session.core.model,
-                        Box::new(sepika_edit::SetPanelZoneMode { mode }),
-                    );
-                    self.session.core.scoped.staleness.mark_edited();
+                    self.apply_model_edit(Box::new(sepika_edit::SetPanelZoneMode { mode }));
                 }
                 ui.colored_label(
                     crate::theme::UI_MUTED,
@@ -219,10 +211,7 @@ impl App {
 
                 ui.add_space(6.0);
                 let mut enabled = self.session.core.model.stress_cfg.consider_rigid_zones;
-                if ui.checkbox(&mut enabled, "剛域を考慮する").changed() {
-                    self.session.core.model.stress_cfg.consider_rigid_zones = enabled;
-                    self.session.core.scoped.staleness.mark_edited();
-                }
+                let changed = ui.checkbox(&mut enabled, "剛域を考慮する").changed();
                 ui.label(
                     "剛域長を剛性と部材荷重に反映します。OFFでも仕口パネルの偏心は保持します。",
                 );
@@ -236,9 +225,11 @@ impl App {
                      場合は長い方を基準にします。対象は現場打ちコンクリート壁で厚さ\
                      100mm 以上のもので、耐震壁・雑壁を問いません。",
                     );
-                if resp.changed() {
-                    self.session.core.model.stress_cfg.rigid_zone_consider_walls = consider;
-                    self.session.core.scoped.staleness.mark_edited();
+                if changed || resp.changed() {
+                    self.apply_model_edit(Box::new(sepika_edit::SetRigidZones {
+                        enabled,
+                        consider_walls: consider,
+                    }));
                 }
                 ui.colored_label(
                     crate::theme::UI_MUTED,

@@ -121,21 +121,17 @@ pub fn materials_table(ui: &mut egui::Ui, app: &mut App) {
         if let Some(preset) = selected {
             let (name, density) = (preset.name.to_string(), preset.density);
             if ui.button("+ 追加").clicked() {
-                app.session.core.scoped.undo.run(
-                    &mut app.session.core.model,
-                    Box::new(AddMaterial {
-                        name,
-                        category: draft.category,
-                        young: preset.young,
-                        poisson: preset.poisson,
-                        density,
-                        fc: preset.fc,
-                        fy: preset.fy,
-                        strength_factor: None,
-                        concrete_class: Default::default(),
-                    }),
-                );
-                app.session.core.scoped.staleness.mark_edited();
+                app.apply_model_edit(Box::new(AddMaterial {
+                    name,
+                    category: draft.category,
+                    young: preset.young,
+                    poisson: preset.poisson,
+                    density,
+                    fc: preset.fc,
+                    fy: preset.fy,
+                    strength_factor: None,
+                    concrete_class: Default::default(),
+                }));
             }
         }
     });

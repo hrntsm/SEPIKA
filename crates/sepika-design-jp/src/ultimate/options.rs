@@ -77,11 +77,11 @@ pub struct MemberDemand {
     /// 部材荷重がなく、両フェースを含む区間の確定総応答として曲げとせん断を確認し、最小軸力を得た場合にだけ指定できる。
     pub min_axial_for_shear_n: Option<f64>,
     /// 個別部材の終局せん断用内力。直接指定する場合も、同一ステップの実フェース間に正の内法が成立し、範囲を確認済みであること。
-    pub rc_ultimate_shear: Option<sepika_core::rc_capacity::RcUltimateShearActions>,
+    pub rc_ultimate_shear: Option<sepika_section::rc_capacity::RcUltimateShearActions>,
     /// 同じ確定ステップのRC柱の実フェース間全体で確認した軸力 `[N]`。圧縮正で最小、最大の順。
     pub rc_column_axial_range_n: Option<[f64; 2]>,
     /// 実フェース間の梁全体の同一確定ステップの内力または不成立理由。分割梁では各区間で同じ結果が必要。
-    pub rc_beam_ultimate_shear: Option<sepika_core::rc_capacity::RcBeamUltimateShearResponse>,
+    pub rc_beam_ultimate_shear: Option<sepika_section::rc_capacity::RcBeamUltimateShearResponse>,
     /// 大地震時の付着照査の配筋組。非降伏RC梁は `beam_bond` に方向別の入力を指定する。
     pub bond: Option<super::rc_bond::RcUltimateBondDemand>,
     /// 非降伏RC梁の方向別付着照査。確認できない方向は None。梁では `bond` と併用しない。

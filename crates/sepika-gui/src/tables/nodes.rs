@@ -68,8 +68,7 @@ pub fn nodes_table(ui: &mut egui::Ui, app: &mut App) {
 
     let edited = {
         let mut adapter = NodeGridAdapter {
-            model: &mut app.session.core.model,
-            undo: &mut app.session.core.scoped.undo,
+            session: &mut app.session,
             edited: false,
         };
         app.ui.scoped.node_grid.delete_buttons = true;
@@ -97,7 +96,6 @@ pub fn nodes_table(ui: &mut egui::Ui, app: &mut App) {
     }
     if edited {
         app.clear_generated_member_selection();
-        app.session.core.scoped.staleness.mark_edited();
         app.sync_node_edit();
     }
     let row_selection = app.ui.scoped.node_grid.take_row_selection();
@@ -280,14 +278,10 @@ pub fn boundary_condition_panel(ui: &mut egui::Ui, app: &mut App) {
     });
 
     if let Some(mask) = pending_restraint {
-        app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(SetNodeRestraint {
-                node: selected,
-                restraint: mask,
-            }),
-        );
-        app.session.core.scoped.staleness.mark_edited();
+        app.apply_model_edit(Box::new(SetNodeRestraint {
+            node: selected,
+            restraint: mask,
+        }));
     }
 
     ui.separator();
@@ -311,14 +305,10 @@ fn support_spring_section(ui: &mut egui::Ui, app: &mut App, node_id: NodeId) {
 
             if ui.checkbox(&mut enabled, "ばね支持を有効化").changed() {
                 let new_spring = if enabled { Some(spring) } else { None };
-                app.session.core.scoped.undo.run(
-                    &mut app.session.core.model,
-                    Box::new(SetNodeSupportSpring {
-                        node: node_id,
-                        spring: new_spring,
-                    }),
-                );
-                app.session.core.scoped.staleness.mark_edited();
+                app.apply_model_edit(Box::new(SetNodeSupportSpring {
+                    node: node_id,
+                    spring: new_spring,
+                }));
                 return;
             }
             if !enabled {
@@ -357,14 +347,10 @@ fn support_spring_section(ui: &mut egui::Ui, app: &mut App, node_id: NodeId) {
                 }
             });
             if commit {
-                app.session.core.scoped.undo.run(
-                    &mut app.session.core.model,
-                    Box::new(SetNodeSupportSpring {
-                        node: node_id,
-                        spring: Some(spring),
-                    }),
-                );
-                app.session.core.scoped.staleness.mark_edited();
+                app.apply_model_edit(Box::new(SetNodeSupportSpring {
+                    node: node_id,
+                    spring: Some(spring),
+                }));
             }
         });
 }

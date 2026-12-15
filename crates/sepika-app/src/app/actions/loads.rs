@@ -5,6 +5,25 @@
 use super::*;
 
 impl App {
+    /// 新規に追加できた荷重ケースの ID を返す。
+    pub fn add_load_case(&mut self) -> Option<LoadCaseId> {
+        let name = format!("LC{}", self.core.model.load_cases.len());
+        if !self.apply_model_edit(Box::new(sepika_edit::AddLoadCase { name })) {
+            return None;
+        }
+        self.core.model.load_cases.last().map(|case| case.id)
+    }
+
+    pub fn delete_load_case(&mut self, id: LoadCaseId) -> bool {
+        if !self.apply_model_edit(Box::new(sepika_edit::DeleteLoadCase { id })) {
+            return false;
+        }
+        if self.core.scoped.last_static == Some(StaticKey::Case(StaticCaseKey::User(id))) {
+            self.core.scoped.last_static = None;
+        }
+        true
+    }
+
     /// 重力系の標準荷重ケース（DL・LL(架構用)・LL(地震用)）へ自動計算値を同期する。
     ///
     /// - 「DL」（kind=Dead・[`DL_CASE_NAME`]）: スラブの `loads`（仕上げ等の
@@ -138,55 +157,39 @@ impl App {
     }
 
     pub(super) fn sync_prepared_model(&mut self, initialize_stories: bool) {
-        if let Err(reason) =
-            sepika_design_jp::floor_bolt::validate_beam_bolt_inputs(&self.core.model)
-        {
-            self.report_error(reason);
-            return;
-        }
-        if let Err(reason) =
-            sepika_element::springs::panel_gen::validate_panel_generation_references(
-                &self.core.model,
-            )
-        {
-            self.report_error(reason);
-            return;
-        }
-        if let Err(reason) = self.core.model.validate_local_frames() {
+        if let Err(reason) = sepika_job::prepare::validate_load_sync_inputs(&self.core.model) {
             self.report_error(reason);
             return;
         }
         self.notify(Change::AssignmentsRebuilt);
-        let mut assignment_candidate = self.core.model.clone();
-        let _ = assignment_candidate.anchorize_secondary_members();
-        if let Err(reason) = assignment_candidate.rebuild_assignment_regions() {
-            self.report_error(reason);
-            return;
-        }
+        let sync = match sepika_job::prepare::LoadSync::new(&self.core.model) {
+            Ok(sync) => sync,
+            Err(reason) => {
+                self.report_error(reason);
+                return;
+            }
+        };
         let current = self.compute_auto_load_sync_hash();
         if self.core.scoped.auto_load_sync_hash == Some(current)
             && (!initialize_stories || !self.core.model.stories.is_empty())
         {
             return;
         }
-        let period = if matches!(self.core.analysis_cfg.ai_mode, AiMode::SemiPrecise) {
-            match self.design_seismic_period() {
-                Ok(period) => Some(period),
-                Err(error) => {
-                    self.report_notice(error);
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        let mut prepared = self.core.model.clone();
-        let (result, rejected_cases) = sepika_job::prepare::prepare_model_for_load_sync(
-            &mut prepared,
+        let period = matches!(self.core.analysis_cfg.ai_mode, AiMode::SemiPrecise)
+            .then(|| self.design_seismic_period())
+            .transpose();
+        let sepika_job::prepare::LoadSyncResult {
+            model: prepared,
+            report: result,
+            rejected_cases,
+        } = sync.prepare(
             &self.core.analysis_cfg,
-            period,
+            period.as_ref().copied().unwrap_or_default(),
             initialize_stories,
         );
+        if let Err(reason) = period {
+            self.report_notice(reason);
+        }
         if result.as_ref().is_ok_and(|report| report.nodes_renumbered) {
             self.notify(Change::NodesRenumbered);
         }

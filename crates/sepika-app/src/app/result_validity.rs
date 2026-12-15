@@ -123,9 +123,9 @@ pub struct HoldingEvaluationInput {
 }
 
 mod other_collapse;
-pub use other_collapse::OtherCollapseConfirmation;
 #[cfg(test)]
 pub(in crate::app) use other_collapse::OtherCollapseScope;
+pub use other_collapse::{OtherCollapseConfirmation, OtherCollapseOptions};
 
 pub use sepika_job::holding::points::HoldingCapacitySource;
 pub use sepika_job::holding::points::{
@@ -136,42 +136,7 @@ pub use sepika_job::holding::points::{
 pub const INVALID_CHECK_COMPONENTS: &str =
     "未評価: 検定成分が欠落・非有限・負のため、検定比と合否を確定しません。";
 
-#[derive(Clone, Copy, Debug)]
-pub struct CheckEvaluation {
-    pub complete: bool,
-    pub valid_max: Option<f64>,
-    pub known_ng: Option<f64>,
-}
-pub fn evaluate_check(check: &sepika_design_jp::CheckResult) -> CheckEvaluation {
-    let valid = |r: f64| r.is_finite() && r >= 0.0;
-    let complete = !check.components.is_empty() && check.components.iter().all(|c| valid(c.ratio));
-    let valid_max = check
-        .components
-        .iter()
-        .map(|c| c.ratio)
-        .filter(|r| valid(*r))
-        .reduce(f64::max);
-    CheckEvaluation {
-        complete,
-        valid_max,
-        known_ng: valid_max.filter(|r| *r > 1.0),
-    }
-}
-pub fn checked_ratio(check: &sepika_design_jp::CheckResult) -> Option<f64> {
-    let evaluation = evaluate_check(check);
-    if evaluation.complete {
-        evaluation.valid_max
-    } else {
-        evaluation.known_ng
-    }
-}
-
-pub fn check_is_unrated(outcome: &sepika_design_jp::CheckOutcome) -> bool {
-    match outcome {
-        sepika_design_jp::CheckOutcome::Checked(check) => !evaluate_check(check).complete,
-        sepika_design_jp::CheckOutcome::Skipped { .. } => true,
-    }
-}
+pub use sepika_design_jp::{check_is_unrated, checked_ratio, evaluate_check};
 
 pub fn displayed_wall_checks(
     checks: &[sepika_design_jp::wall_check::WallCheck],

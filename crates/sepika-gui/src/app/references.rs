@@ -386,14 +386,7 @@ impl App {
                 });
             }
         }
-        let input = self.input_reference();
-        let fixed = selected
-            .into_iter()
-            .map(|target| self.target_reference_at(target, input.clone()))
-            .collect::<Result<Vec<_>, _>>()?;
-        self.session.core.scoped.references.fixed = fixed;
-        self.session.core.scoped.staleness.mark_non_calc_edited();
-        Ok(())
+        self.session.freeze_references(selected)
     }
 
     pub fn show_reference(
@@ -731,14 +724,7 @@ impl App {
                         match self.result_reference(target, key.clone(), display) {
                             Ok(reference) => match self.validate_reference_display(&reference) {
                                 Ok(()) => {
-                                    self.session
-                                        .core
-                                        .scoped
-                                        .references
-                                        .fixed_results
-                                        .push(reference);
-                                    self.session.core.scoped.staleness.mark_non_calc_edited();
-                                    self.session.retain_study_view_references();
+                                    self.session.pin_result_reference(reference);
                                 }
                                 Err(reason) => self.session.report_notice(reason),
                             },

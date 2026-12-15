@@ -166,12 +166,8 @@ pub fn effective_time_history_wave(
     if !cfg.phase_diff_enabled {
         return Ok(wave);
     }
-    use sepika_solver::dynamic::phase_diff::{phase_lag_time, torsional_accel_series};
-    let lag = phase_lag_time(
-        cfg.phase_diff_length_m,
-        cfg.phase_diff_incidence_deg,
-        cfg.phase_diff_vs,
-    );
+    use sepika_solver::dynamic::phase_diff::torsional_accel_series;
+    let lag = cfg.phase_lag_s();
     let base = if cfg.phase_diff_dir_y {
         wave.accel_y.as_ref().ok_or_else(|| {
             JobError::InvalidInput("Y方向の位相差入力にはY方向加速度が必要です".into())

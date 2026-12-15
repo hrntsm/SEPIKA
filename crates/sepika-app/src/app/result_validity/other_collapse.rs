@@ -7,7 +7,39 @@ use super::holding_analysis_model;
 use super::HoldingEvaluationInput;
 use crate::app::App;
 
+pub struct OtherCollapseOptions {
+    pub steps: std::ops::RangeInclusive<u32>,
+    pub layer_count: usize,
+    pub above_ground: Vec<sepika_core::model::Layer>,
+}
+
 impl HoldingEvaluationInput {
+    /// 別途照査の対象となる確定ステップと地上層を返す。
+    pub fn other_collapse_options(
+        &self,
+        model: &Model,
+    ) -> Result<OtherCollapseOptions, &'static str> {
+        let model = holding_analysis_model(model);
+        let failure = super::validated_shear_step(&model, &self.run, self.point.direction)
+            .ok()
+            .flatten()
+            .ok_or("同じrunのRC部材せん断破壊時点を確認できません。")?;
+        let first = self
+            .run
+            .steps
+            .iter()
+            .position(|step| sepika_job::holding::points::has_horizontal_load(step.load_factor))
+            .ok_or("水平加力後の確定ステップがありません。")?;
+        let layers = model.layers();
+        Ok(OtherCollapseOptions {
+            steps: first as u32..=failure,
+            layer_count: layers.len(),
+            above_ground: layers
+                .into_iter()
+                .filter(sepika_design_jp::secondary::story_metrics::is_above_ground)
+                .collect(),
+        })
+    }
     pub(crate) fn earlier_other_collapse(
         &self,
         model: &Model,
@@ -27,6 +59,24 @@ impl HoldingEvaluationInput {
 }
 
 impl App {
+    /// 現在の加力方向・符号に対応する、別途照査の対象と保存位置を返す。
+    pub fn other_collapse_target(&self) -> Option<(usize, &HoldingEvaluationInput)> {
+        let scoped = &self.core.scoped;
+        scoped
+            .results
+            .as_ref()?
+            .holding_evaluations
+            .iter()
+            .enumerate()
+            .find(|(_, saved)| {
+                saved.point.purpose == EvaluationPurpose::Ds
+                    && saved.point.direction == scoped.pushover_view_dir
+                    && saved.conditions.push_sign == self.core.analysis_cfg.push_sign
+                    && (saved.run.rc_wall_shear_break().is_some() || saved.run.has_brittle_break())
+                    && self.holding_evaluation_is_current(saved)
+            })
+    }
+
     pub fn set_other_collapse(
         &mut self,
         index: usize,

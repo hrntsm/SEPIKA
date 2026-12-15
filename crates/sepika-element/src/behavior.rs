@@ -207,6 +207,60 @@ pub struct FiberStateSample {
     pub material: usize,
 }
 
+/// ファイバーの基準ひずみ比と軸ひずみの符号による区分。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FiberYieldState {
+    Elastic,
+    Tension,
+    Compression,
+}
+
+impl FiberStateSample {
+    /// 基準ひずみ比が 1 以上のとき、引張側と圧縮側を区別する。
+    pub fn yield_state(&self) -> FiberYieldState {
+        if self.yield_ratio < 1.0 {
+            FiberYieldState::Elastic
+        } else if self.strain > 0.0 {
+            FiberYieldState::Tension
+        } else {
+            FiberYieldState::Compression
+        }
+    }
+}
+
+impl FiberSectionState {
+    /// 基準ひずみ比が 1 以上のファイバー数。
+    pub fn yielded_count(&self) -> usize {
+        self.fibers
+            .iter()
+            .filter(|fiber| fiber.yield_ratio >= 1.0)
+            .count()
+    }
+}
+
+#[test]
+fn fiber_yield_uses_reference_strain_and_loading_direction() {
+    let sample = |strain: f64| FiberStateSample {
+        y: 0.0,
+        z: 0.0,
+        area: 1.0,
+        strain,
+        yield_ratio: strain.abs() / 0.002,
+        material: 2,
+    };
+    let section = FiberSectionState {
+        xi: 1.0,
+        fibers: vec![sample(0.001), sample(0.002), sample(-0.003)],
+    };
+    assert_eq!(section.fibers[0].yield_state(), FiberYieldState::Elastic);
+    assert_eq!(section.fibers[1].yield_state(), FiberYieldState::Tension);
+    assert_eq!(
+        section.fibers[2].yield_state(),
+        FiberYieldState::Compression
+    );
+    assert_eq!(section.yielded_count(), 2);
+}
+
 /// 塑性率評価用の危険断面プローブ。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DuctilityProbe {

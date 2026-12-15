@@ -8,13 +8,13 @@ use sepika_core::ids::{ElemId, NodeId};
 use sepika_core::model::{
     ElementData, FrameSectionUse, LoadCase, MemberLoadKind, Model, Node, Section,
 };
-use sepika_core::rc_capacity::{
-    RcBeamUltimateShearIssue as Issue, RcBeamUltimateShearResponse, RcUltimateShearActions,
-};
 use sepika_core::section_shape::SectionShape;
 use sepika_element::behavior::LoadedFrameResponse;
 use sepika_element::frame::member_load::member_load_direction_in_frame;
 use sepika_element::transform::LocalFrame;
+use sepika_section::rc_capacity::{
+    RcBeamUltimateShearIssue as Issue, RcBeamUltimateShearResponse, RcUltimateShearActions,
+};
 
 const AXIS_TOLERANCE: f64 = 32.0 * f64::EPSILON;
 

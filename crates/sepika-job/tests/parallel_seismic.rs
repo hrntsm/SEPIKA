@@ -78,7 +78,8 @@ fn two_lines_with_springs(layer_springs_n_per_mm: &[[f64; 2]]) -> Model {
 
 #[test]
 fn batch_retains_parallel_story_response_and_single_direction_metrics() {
-    use sepika_design_jp::secondary::story_metrics::{compute_story_metrics, StoryMetricsCtx};
+    use sepika_design_jp::secondary::story_metrics::StoryMetricsCtx;
+    use sepika_job::compute_story_metrics;
     use sepika_solver::statics::analysis::SeismicDir;
 
     let model = two_lines_with_springs(&[[150.0, 100.0]]);

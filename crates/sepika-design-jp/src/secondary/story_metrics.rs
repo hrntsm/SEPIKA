@@ -127,6 +127,7 @@ fn resultant_coordinate_mm(rows: &[SeismicLayerResultant], story: StoryId) -> Re
 /// Rs は対応方向、Re は X/Y 双方の有効な地震静的結果が必要。
 /// Rs・Re・Fes の算定不能時は対象と理由を返し、対応する判定は `None` となる。
 pub fn compute_story_metrics(
+    response: super::story_rigidity::FloorResponse,
     model: &Model,
     dir: SeismicDir,
     ctx: &StoryMetricsCtx<'_>,
@@ -188,6 +189,7 @@ pub fn compute_story_metrics(
                             let center_x = resultant_coordinate_mm(&loads[1], l.top)?;
                             let center_y = resultant_coordinate_mm(&loads[0], l.top)?;
                             Ok(evaluate_story_eccentricity(
+                                response,
                                 evaluation_model,
                                 l.top,
                                 *ordinary,

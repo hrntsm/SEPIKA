@@ -721,7 +721,7 @@ pub(super) fn column_check(
                 demand_without_main_rebar(forces.qz, 2),
             )
         } else if ctx.seismic_qd.is_some() {
-            let mu_inp = sepika_core::rc_capacity::RcCapacityInput {
+            let mu_inp = sepika_section::rc_capacity::RcCapacityInput {
                 b: gross_area / d_full,
                 d: d_full,
                 at: props.at,
@@ -734,7 +734,7 @@ pub(super) fn column_check(
                 sigma_0: 0.0,
             };
             let sum_mu_fallback = n_design.map(|n_design| {
-                2.0 * sepika_core::rc_capacity::rc_column_mu_simple(&mu_inp, as_total, n_design)
+                2.0 * sepika_section::rc_capacity::rc_column_mu_simple(&mu_inp, as_total, n_design)
             });
             seismic_column_design_shear(
                 ctx,
@@ -823,7 +823,7 @@ pub(super) fn column_check(
         } else if ctx.seismic_qd.is_some() {
             let sigma_y = rebar_sigma_y_of(ctx.rebar_material.as_ref());
             let mu_of = |b_dir: f64, d_dir: f64, props: &AxisProps, n_design| {
-                let mu_inp = sepika_core::rc_capacity::RcCapacityInput {
+                let mu_inp = sepika_section::rc_capacity::RcCapacityInput {
                     b: b_dir,
                     d: d_dir,
                     at: props.at,
@@ -835,7 +835,7 @@ pub(super) fn column_check(
                     clear_span: 0.0,
                     sigma_0: 0.0,
                 };
-                sepika_core::rc_capacity::rc_column_mu_simple(&mu_inp, as_total, n_design)
+                sepika_section::rc_capacity::rc_column_mu_simple(&mu_inp, as_total, n_design)
             };
             let fallback_z = n_design.map(|n| 2.0 * mu_of(*b, *d, &props_z, n));
             let fallback_y = n_design.map(|n| 2.0 * mu_of(*d, *b, &props_y, n));

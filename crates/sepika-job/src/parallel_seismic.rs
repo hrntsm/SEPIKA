@@ -3,9 +3,19 @@
 use sepika_core::dof::Dof;
 use sepika_core::ids::NodeId;
 use sepika_core::model::{standard_seismic_case_axis, Constraint, ElementKind, LoadCase, Model};
-use sepika_solver::statics::analysis::Analysis;
+use sepika_design_jp::secondary::story_metrics::{self, StoryMetric, StoryMetricsCtx};
+use sepika_solver::statics::analysis::{rigid_floor_response, Analysis, SeismicDir};
 use sepika_solver::statics::linear::{ParallelSeismicResponse, StaticOnce};
 use std::collections::HashSet;
+
+/// 階ごとの層指標を返す。層剛性の記録で評価できない場合に限り剛床応答を補う。
+pub fn compute_story_metrics(
+    model: &Model,
+    dir: SeismicDir,
+    ctx: &StoryMetricsCtx<'_>,
+) -> Vec<StoryMetric> {
+    story_metrics::compute_story_metrics(rigid_floor_response, model, dir, ctx)
+}
 
 pub(crate) fn add_seismic_responses<'a>(
     model: &Model,
@@ -18,7 +28,8 @@ pub(crate) fn add_seismic_responses<'a>(
             result.story_rigidity = rigidity
                 .get_or_insert_with(|| {
                     sepika_design_jp::secondary::story_rigidity::evaluate_story_rigidities(
-                        model, analysis,
+                        model,
+                        |master| analysis.rigid_floor_response(master),
                     )
                 })
                 .clone();

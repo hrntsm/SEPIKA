@@ -175,8 +175,9 @@ mod tests {
             ultimate: (2.0, 20.0),
         };
         let fc = 24.0;
-        let crack_n = sepika_core::rc_wall_capacity::wall_shear_crack(fc, 180.0, 4000.0).unwrap();
-        let beta_s = sepika_core::rc_wall_capacity::wall_shear_beta_s(fc, 295.0, 0.004).unwrap();
+        let crack_n =
+            sepika_section::rc_wall_capacity::wall_shear_crack(fc, 180.0, 4000.0).unwrap();
+        let beta_s = sepika_section::rc_wall_capacity::wall_shear_beta_s(fc, 295.0, 0.004).unwrap();
         let ultimate_n = 2_327_653.633504241;
         let stiffness = 1_000_000.0;
         let expected_crack_n = 788_759.1;

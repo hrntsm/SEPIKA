@@ -51,6 +51,7 @@ fn phase_difference_uses_the_selected_component() {
         phase_diff_incidence_deg: 30.0,
         ..Default::default()
     };
+    assert!((cfg.phase_lag_s() - 0.05).abs() < 1e-12);
     let mut input = wave();
     input.accel_y = Some(vec![0.0, 2.0, 0.0]);
     let x = effective_time_history_wave(&cfg, wave()).unwrap();

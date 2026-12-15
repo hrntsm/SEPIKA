@@ -8,6 +8,46 @@
 use super::*;
 
 impl App {
+    /// 利用可能な登録波形名を返す。保存先を参照できない場合は空とする。
+    pub fn wave_library_names() -> Vec<String> {
+        sepika_io::wave_library::wave_library_dir()
+            .and_then(|dir| sepika_io::wave_library::list_wave_library(&dir).ok())
+            .unwrap_or_default()
+    }
+
+    /// 上書き確認が必要な場合だけ、未登録の入力パスを返す。
+    pub fn register_wave(
+        &mut self,
+        path: std::path::PathBuf,
+        overwrite: bool,
+    ) -> Option<std::path::PathBuf> {
+        let Some(dir) = sepika_io::wave_library::wave_library_dir() else {
+            self.report_error("波形ライブラリの保存先を特定できませんでした。");
+            return None;
+        };
+        self.register_wave_in(&dir, path, overwrite)
+    }
+
+    fn register_wave_in(
+        &mut self,
+        dir: &std::path::Path,
+        path: std::path::PathBuf,
+        overwrite: bool,
+    ) -> Option<std::path::PathBuf> {
+        if !overwrite
+            && path.file_name().is_some_and(|name| {
+                sepika_io::wave_library::wave_exists(dir, &name.to_string_lossy())
+            })
+        {
+            return Some(path);
+        }
+        match sepika_io::wave_library::register_wave(dir, &path) {
+            Ok(name) => self.report_notice(format!("波形ライブラリへ保存しました: {name}")),
+            Err(e) => self.report_error(format!("波形ライブラリへの保存に失敗しました: {e}")),
+        }
+        None
+    }
+
     /// 波形ライブラリの選択を変更する（ドロップダウン UI 用）。選択が実際に
     /// 変わった場合のみ、実行時点のハッシュ（`wave_library_selected_sha256`）を
     /// 破棄する。
@@ -184,4 +224,23 @@ impl App {
         };
         self.request_analysis(PendingAnalysis::TimeHistory(Box::new(input)));
     }
+}
+
+#[test]
+fn wave_registration_waits_for_overwrite_confirmation() {
+    let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    let library = root.join("library");
+    std::fs::create_dir(&root).unwrap();
+    let source = root.join("wave.csv");
+    let saved = library.join("wave.csv");
+    let mut app = App::default();
+    std::fs::write(&source, "first").unwrap();
+    assert_eq!(app.register_wave_in(&library, source.clone(), false), None);
+    std::fs::write(&source, "new").unwrap();
+    let pending = app.register_wave_in(&library, source.clone(), false);
+    assert_eq!(pending.as_ref(), Some(&source));
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), "first");
+    assert_eq!(app.register_wave_in(&library, pending.unwrap(), true), None);
+    assert_eq!(std::fs::read_to_string(&saved).unwrap(), "new");
+    std::fs::remove_dir_all(root).unwrap();
 }

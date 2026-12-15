@@ -52,7 +52,7 @@ pub struct RcCapacityInput {
     pub d: f64,
     /// 引張側主筋の総断面積 at \[mm²\]（片側）
     pub at: f64,
-    /// 有効せい d_e \[mm\]（= D − dt。dt は [`crate::rc_rebar_geom::SteelSide::centroid_from_edge_mm`] と同規約）
+    /// 有効せい d_e \[mm\]（= D − dt。dt は [`sepika_core::rc_rebar_geom::SteelSide::centroid_from_edge_mm`] と同規約）
     pub d_eff: f64,
     /// 主筋降伏強度 σy \[N/mm²\]
     pub sigma_y: f64,
@@ -98,8 +98,8 @@ pub fn rc_rebar_ratios(
     effective_depth_mm: f64,
     tension_area_mm2: f64,
     section: RcAlphaSection,
-) -> Result<RcRebarRatios, crate::error::CoreError> {
-    use crate::error::CoreError;
+) -> Result<RcRebarRatios, sepika_core::error::CoreError> {
+    use sepika_core::error::CoreError;
     for (name, value) in [
         ("b", b_mm),
         ("D", full_depth_mm),
@@ -244,7 +244,7 @@ pub fn rc_qsu_simple(inp: &RcCapacityInput) -> f64 {
     rc_qsu_arakawa_mean(inp, inp.clear_span / (2.0 * inp.d_eff))
 }
 
-/// 終局せん断耐力 [N]。正の幾何・配筋と強度および非負のせん断スパン比を要する。
+/// 終局せん断耐力 `[N]`。正の幾何・配筋と強度および非負のせん断スパン比を要する。
 /// スパン比、せん断補強筋比、圧縮応力度の上限を適用する。
 pub fn rc_qsu_arakawa_mean(inp: &RcCapacityInput, shear_span_ratio: f64) -> f64 {
     let [concrete, hoop, axial] = arakawa_mean_terms(inp);
@@ -262,7 +262,7 @@ fn arakawa_mean_terms(inp: &RcCapacityInput) -> [f64; 3] {
     [concrete_term, hoop_term, axial_term]
 }
 
-/// 荒川mean式の耐力を `a/(λ+0.12)+c` [N] と表すときの係数 `[a,c]` [N]。
+/// 荒川mean式の耐力を `a/(λ+0.12)+c` `[N]` と表すときの係数 `[a,c]` `[N]`。
 /// せん断補強筋比と圧縮応力度には規定上限を適用する。
 pub fn rc_qsu_arakawa_mean_coefficients(inp: &RcCapacityInput) -> [f64; 2] {
     let [concrete, hoop, axial] = arakawa_mean_terms(inp);
@@ -270,7 +270,7 @@ pub fn rc_qsu_arakawa_mean_coefficients(inp: &RcCapacityInput) -> [f64; 2] {
     [concrete * b_j_mm2, (hoop + axial) * b_j_mm2]
 }
 
-/// 与えた曲げモーメント [N·mm] と圧縮応力度で、作用せん断力と荒川mean耐力が一致する正の値 [N]。
+/// 与えた曲げモーメント [N·mm] と圧縮応力度で、作用せん断力と荒川mean耐力が一致する正の値 `[N]`。
 /// 渡す矩形断面と材料の適用条件は呼出側で確認し、算定不能時は `None`。
 pub fn rc_qsu_arakawa_mean_limit(inp: &RcCapacityInput, moment_nmm: f64) -> Option<f64> {
     let [concrete, reinforcement_and_axial] = rc_qsu_arakawa_mean_coefficients(inp);
@@ -304,7 +304,7 @@ pub fn rc_qsu_arakawa_mean_limit(inp: &RcCapacityInput, moment_nmm: f64) -> Opti
 
 /// 幾何・配筋の入力診断後にせん断終局耐力 `[N]` を算定する。
 /// b・D・d・at の不正値はゼロへ置換せず入力エラー。pt は幾何から内部生成する。
-pub fn rc_qsu_simple_checked(inp: &RcCapacityInput) -> Result<f64, crate::error::CoreError> {
+pub fn rc_qsu_simple_checked(inp: &RcCapacityInput) -> Result<f64, sepika_core::error::CoreError> {
     rc_rebar_ratios(inp.b, inp.d, inp.d_eff, inp.at, RcAlphaSection::Rectangular)?;
     Ok(rc_qsu_simple(inp))
 }
@@ -326,7 +326,7 @@ pub fn rc_alpha_y_sugano_checked(
     a_over_d: f64,
     d_over_full: f64,
     n: f64,
-) -> Result<f64, crate::error::CoreError> {
+) -> Result<f64, sepika_core::error::CoreError> {
     for (name, value) in [
         ("pt_alpha_ratio", pt_alpha_ratio),
         ("a/D", a_over_d),
@@ -334,29 +334,29 @@ pub fn rc_alpha_y_sugano_checked(
         ("n", n),
     ] {
         if !value.is_finite() || value <= 0.0 {
-            return Err(crate::error::CoreError::InvalidInput(format!(
+            return Err(sepika_core::error::CoreError::InvalidInput(format!(
                 "{name} は正の有限値が必要です"
             )));
         }
     }
     if d_over_full > 1.0 {
-        return Err(crate::error::CoreError::InvalidInput(
+        return Err(sepika_core::error::CoreError::InvalidInput(
             "有効せい d は全せい D 以下が必要です".into(),
         ));
     }
     if !(1.0..=5.0).contains(&a_over_d) {
-        return Err(crate::error::CoreError::InvalidInput(
+        return Err(sepika_core::error::CoreError::InvalidInput(
             "降伏時剛性低下率に用いるせん断スパン比 a/D は1.0〜5.0に限ります".into(),
         ));
     }
     if a_over_d >= 2.0 && !(0.004..=0.028).contains(&pt_alpha_ratio) {
-        return Err(crate::error::CoreError::InvalidInput(
+        return Err(sepika_core::error::CoreError::InvalidInput(
             "基本式の引張鉄筋比は0.4〜2.8％に限ります".into(),
         ));
     }
     let alpha = rc_alpha_y_sugano(pt_alpha_ratio, a_over_d, d_over_full, n);
     if !alpha.is_finite() || alpha <= 0.0 {
-        return Err(crate::error::CoreError::InvalidInput(
+        return Err(sepika_core::error::CoreError::InvalidInput(
             "αyを正の有限値として算定できません".into(),
         ));
     }

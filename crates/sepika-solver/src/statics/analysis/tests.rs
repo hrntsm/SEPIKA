@@ -154,6 +154,10 @@ fn nodal_planar_flexibility_requires_existing_node_and_independent_dofs() {
     let analysis = Analysis::prepare(&model).unwrap();
     let c = analysis.nodal_planar_flexibility(NodeId(1)).unwrap();
     assert!(c[0][0] > 0.0 && c[1][1] > 0.0 && c[2][2] > 0.0);
+    let response = analysis.rigid_floor_response(NodeId(1)).unwrap();
+    assert_eq!(response, rigid_floor_response(&model, NodeId(1)).unwrap());
+    assert!(response.torsional_stiffness_nmm > 0.0);
+    assert!(analysis.rigid_floor_response(NodeId(2)).is_err());
     let missing = analysis.nodal_planar_flexibility(NodeId(2)).unwrap_err();
     assert!(
         matches!(missing, SolveError::InvalidInput(reason) if reason.contains("節点2が存在しません"))

@@ -116,6 +116,8 @@ jobs:
         run: |
           df -h .
           if [ -d target ]; then du -sh target; fi
+      - name: クレート間の直接依存を確認
+        run: cargo run -p xtask --locked -- check-deps
       - name: GUI なしのアプリケーション依存関係を確認
         run: |
           dependencies=$(cargo tree -p sepika-app --no-default-features --edges normal --prefix none --locked --color never)

@@ -307,50 +307,104 @@ pub fn prepare_model(
     design_period: Option<f64>,
     initialize_stories: bool,
 ) -> Result<PrepareReport, JobError> {
-    prepare_model_for_load_sync(model, settings, design_period, initialize_stories).0
+    prepare_model_for_load_sync(model, settings, design_period, initialize_stories, None).0
 }
 
-fn validate_preparation_inputs(model: &Model) -> Result<(), JobError> {
-    sepika_design_jp::floor_bolt::validate_beam_bolt_inputs(model)
-        .map_err(JobError::InvalidInput)?;
-    model
-        .validate_wall_plate_openings()
-        .map_err(JobError::InvalidInput)?;
-    model
-        .validate_load_case_ids()
-        .map_err(JobError::InvalidInput)?;
-    model
-        .validate_standard_seismic_cases()
-        .map_err(JobError::InvalidInput)?;
-    model
-        .validate_wall_primary_materials()
-        .map_err(JobError::InvalidInput)?;
-    validate_panel_generation_references(model).map_err(JobError::InvalidInput)?;
-    model
-        .validate_member_load_directions()
-        .map_err(JobError::InvalidInput)?;
-    model
-        .validate_frame_node_counts()
-        .map_err(|e| JobError::InvalidInput(e.to_string()))?;
-    model
-        .validate_section_uses()
-        .map_err(|e| JobError::InvalidInput(e.to_string()))?;
-    model
-        .validate_local_frames()
-        .map_err(JobError::InvalidInput)?;
-    model
-        .validate_section_properties()
-        .map_err(|e| JobError::InvalidInput(e.to_string()))
+/// 荷重同期で割当領域の再構築前に必要な入力を検証する。キャッシュ利用時も必要。
+pub fn validate_load_sync_inputs(model: &Model) -> Result<(), String> {
+    validate_inputs(model, ValidationScope::LoadSync)
 }
 
-/// [`prepare_model`] と同じ準備を行い、荷重同期を拒否したケース ID と理由も返す。
-pub fn prepare_model_for_load_sync(
+enum ValidationScope {
+    LoadSync,
+    Analysis,
+}
+
+fn validate_inputs(model: &Model, scope: ValidationScope) -> Result<(), String> {
+    sepika_design_jp::floor_bolt::validate_beam_bolt_inputs(model)?;
+    if matches!(scope, ValidationScope::Analysis) {
+        model.validate_wall_plate_openings()?;
+        model.validate_load_case_ids()?;
+        model.validate_standard_seismic_cases()?;
+        model.validate_wall_primary_materials()?;
+    }
+    validate_panel_generation_references(model)?;
+    if matches!(scope, ValidationScope::Analysis) {
+        model.validate_member_load_directions()?;
+        model
+            .validate_frame_node_counts()
+            .map_err(|e| e.to_string())?;
+        model.validate_section_uses().map_err(|e| e.to_string())?;
+    }
+    model.validate_local_frames()?;
+    if matches!(scope, ValidationScope::Analysis) {
+        model
+            .validate_section_properties()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// 同期元と、その二次部材の取付位置・割当領域を更新した候補を対にして保持する。
+pub struct LoadSync<'a> {
+    source: &'a Model,
+    assigned: Model,
+}
+
+impl<'a> LoadSync<'a> {
+    pub fn new(source: &'a Model) -> Result<Self, String> {
+        Ok(Self {
+            source,
+            assigned: model_with_assignments(source)?,
+        })
+    }
+
+    /// 準備に失敗した場合も、元モデルに対する荷重の更新と拒否理由を返す。
+    pub fn prepare(
+        self,
+        settings: &AnalysisSettings,
+        design_period: Option<f64>,
+        initialize_stories: bool,
+    ) -> LoadSyncResult {
+        let mut model = self.source.clone();
+        let (report, rejected_cases) = prepare_model_for_load_sync(
+            &mut model,
+            settings,
+            design_period,
+            initialize_stories,
+            Some(self.assigned),
+        );
+        LoadSyncResult {
+            model,
+            report,
+            rejected_cases,
+        }
+    }
+}
+
+pub struct LoadSyncResult {
+    pub model: Model,
+    pub report: Result<PrepareReport, JobError>,
+    pub rejected_cases: Vec<(LoadCaseId, String)>,
+}
+
+fn model_with_assignments(model: &Model) -> Result<Model, String> {
+    let mut work = model.clone();
+    let _ = work.anchorize_secondary_members();
+    work.rebuild_assignment_regions()?;
+    Ok(work)
+}
+
+fn prepare_model_for_load_sync(
     model: &mut Model,
     settings: &AnalysisSettings,
     design_period: Option<f64>,
     initialize_stories: bool,
+    assigned: Option<Model>,
 ) -> (Result<PrepareReport, JobError>, Vec<(LoadCaseId, String)>) {
-    if let Err(error) = validate_preparation_inputs(model) {
+    if let Err(error) =
+        validate_inputs(model, ValidationScope::Analysis).map_err(JobError::InvalidInput)
+    {
         return (Err(error), Vec::new());
     }
     let story_inputs = if initialize_stories || !model.stories.is_empty() {
@@ -361,11 +415,10 @@ pub fn prepare_model_for_load_sync(
     let error = if let Err(error) = story_inputs {
         JobError::InvalidInput(error)
     } else {
-        let mut work = model.clone();
-        let _ = work.anchorize_secondary_members();
-        if let Err(error) = work.rebuild_assignment_regions() {
-            return (Err(JobError::InvalidInput(error)), Vec::new());
-        }
+        let mut work = match assigned.map_or_else(|| model_with_assignments(model), Ok) {
+            Ok(work) => work,
+            Err(error) => return (Err(JobError::InvalidInput(error)), Vec::new()),
+        };
         match prepare_work_model(&mut work, settings, design_period, initialize_stories) {
             Ok(report) => {
                 *model = work;
@@ -970,6 +1023,9 @@ mod tests {
             for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
                 let mut candidate = model.clone();
                 candidate.elements[0].local_axis.ref_vector[component] = value;
+                assert!(validate_load_sync_inputs(&candidate)
+                    .unwrap_err()
+                    .contains("非有限"));
                 let before = format!("{candidate:?}");
                 let error =
                     prepare_model_for_analysis(&mut candidate, &AnalysisSettings::default(), None)

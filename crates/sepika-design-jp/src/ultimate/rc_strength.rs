@@ -7,7 +7,7 @@
 use super::rc_props::RcBarProps;
 use sepika_core::material_grade::{rebar_f_value, shear_rebar_yield_strength};
 use sepika_core::model::Material;
-use sepika_core::rc_capacity::{rc_column_mu_simple, RcCapacityInput};
+use sepika_section::rc_capacity::{rc_column_mu_simple, RcCapacityInput};
 
 /// 2 軸相互作用の余裕度 `1/((rx)^α + (ry)^α)^(1/α)`（採用応力）。
 ///
@@ -117,7 +117,7 @@ pub(super) fn member_shear_strength(
         clear_span: 0.0,
         sigma_0: axial_n / (props.b_dir * props.d_dir),
     };
-    let qsu = sepika_core::rc_capacity::rc_qsu_arakawa_mean(&input, shear_span_ratio);
+    let qsu = sepika_section::rc_capacity::rc_qsu_arakawa_mean(&input, shear_span_ratio);
     if !qsu.is_finite() || qsu <= 0.0 {
         return Err("終局せん断耐力を有限の正値として算定できません");
     }

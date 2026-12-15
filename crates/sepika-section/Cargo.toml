@@ -7,6 +7,8 @@ license = "MIT"
 [dependencies]
 sepika-core = { path = "../sepika-core" }
 sepika-material = { path = "../sepika-material" }
+serde = { workspace = true }
 
 [dev-dependencies]
+smallvec = { workspace = true }
 approx = { workspace = true }

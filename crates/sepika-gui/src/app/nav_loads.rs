@@ -224,14 +224,7 @@ impl App {
     fn apply_load_tree_action(&mut self, action: LoadTreeAction) {
         match action {
             LoadTreeAction::AddCase => {
-                let name = format!("LC{}", self.session.core.model.load_cases.len());
-                self.session.core.scoped.undo.run(
-                    &mut self.session.core.model,
-                    Box::new(sepika_edit::AddLoadCase { name }),
-                );
-                self.ui.scoped.nav.focus_load_case =
-                    self.session.core.model.load_cases.last().map(|lc| lc.id);
-                self.session.core.scoped.staleness.mark_edited();
+                self.add_load_case_action();
             }
             LoadTreeAction::AddNodal(lc) => {
                 self.open_load_editor(LoadEditor::new_nodal(
@@ -277,20 +270,18 @@ impl App {
                 self.open_load_editor(editor);
             }
             LoadTreeAction::DeleteNodal(lc, index) => {
-                self.session.core.scoped.undo.run(
-                    &mut self.session.core.model,
-                    Box::new(sepika_edit::DeleteNodalLoad { lc, index }),
-                );
-                self.session.core.scoped.staleness.mark_edited();
+                self.apply_model_edit(Box::new(sepika_edit::DeleteNodalLoad { lc, index }));
             }
             LoadTreeAction::DeleteMember(lc, index) => {
-                self.session.core.scoped.undo.run(
-                    &mut self.session.core.model,
-                    Box::new(sepika_edit::DeleteMemberLoad { lc, index }),
-                );
-                self.session.core.scoped.staleness.mark_edited();
+                self.apply_model_edit(Box::new(sepika_edit::DeleteMemberLoad { lc, index }));
             }
             LoadTreeAction::DeleteCase(lc) => self.delete_load_case_action(lc),
+        }
+    }
+
+    pub(crate) fn add_load_case_action(&mut self) {
+        if let Some(id) = self.update_session(Session::add_load_case) {
+            self.ui.scoped.nav.focus_load_case = Some(id);
         }
     }
 
@@ -302,20 +293,13 @@ impl App {
     /// 削除にあわせてモーダルを閉じる（対象選択の待ち受け中はツリーを操作できるので、
     /// この組み合わせは実際に起こり得る）。
     pub(crate) fn delete_load_case_action(&mut self, lc: LoadCaseId) {
-        if !self.session.core.scoped.undo.run(
-            &mut self.session.core.model,
-            Box::new(sepika_edit::DeleteLoadCase { id: lc }),
-        ) {
+        if !self.update_session(|session| session.delete_load_case(lc)) {
             return;
         }
         self.ui.scoped.load_editor = None;
         if self.ui.scoped.nav.focus_load_case == Some(lc) {
             self.ui.scoped.nav.focus_load_case = None;
         }
-        if self.session.core.scoped.last_static == Some(StaticKey::Case(StaticCaseKey::User(lc))) {
-            self.session.core.scoped.last_static = None;
-        }
-        self.session.core.scoped.staleness.mark_edited();
     }
 
     /// 荷重モーダルを開く。3D ビューが出ないタブにいる場合はモデルタブへ移す

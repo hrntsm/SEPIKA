@@ -21,6 +21,10 @@ pub struct ReplaceAxes {
 }
 
 impl EditCommand for ReplaceAxes {
+    fn affects_calculation(&self) -> bool {
+        false
+    }
+
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
         let all_nodes_exist = self.axes.iter().all(|g| {
             g.axes
@@ -52,6 +56,10 @@ pub struct RenameAxis {
 }
 
 impl EditCommand for RenameAxis {
+    fn affects_calculation(&self) -> bool {
+        false
+    }
+
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
         let Some(axis) = model
             .axes
@@ -84,6 +92,10 @@ pub struct RestoreAxisName {
 }
 
 impl EditCommand for RestoreAxisName {
+    fn affects_calculation(&self) -> bool {
+        false
+    }
+
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
         let Some(axis) = model
             .axes

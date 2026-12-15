@@ -1,7 +1,5 @@
 use super::node_grid::NodeGridAdapter;
 use crate::grid::{parse_tsv, plan_paste, rect_to_tsv, CellRef, GridAdapter, SelRect};
-use sepika_core::model::Model;
-use sepika_edit::UndoStack;
 
 #[test]
 fn exact_node_tsv_round_trip_and_blank_short_rows() {
@@ -9,11 +7,9 @@ fn exact_node_tsv_round_trip_and_blank_short_rows() {
         [1.2345678901234567, -10.0, 3e3],
         [0.0, 1.23456789012345, 7.85e-9],
     ];
-    let mut model = Model::default();
-    let mut undo = UndoStack::new();
+    let mut session = sepika_app::app::App::default();
     let mut adapter = NodeGridAdapter {
-        model: &mut model,
-        undo: &mut undo,
+        session: &mut session,
         edited: false,
     };
     let source = rect_to_tsv(
@@ -33,7 +29,10 @@ fn exact_node_tsv_round_trip_and_blank_short_rows() {
     assert!(adapter.apply_block(&plan.set, plan.extra_rows).unwrap());
     for (r, expected) in values.iter().enumerate() {
         for (c, value) in expected.iter().enumerate() {
-            assert_eq!(adapter.model.nodes[r].coord[c].to_bits(), value.to_bits());
+            assert_eq!(
+                adapter.session.core.model.nodes[r].coord[c].to_bits(),
+                value.to_bits()
+            );
             assert_eq!(
                 adapter.cell_text(r, c).parse::<f64>().unwrap().to_bits(),
                 value.to_bits()
@@ -46,38 +45,42 @@ fn exact_node_tsv_round_trip_and_blank_short_rows() {
     })
     .unwrap();
     adapter.apply_block(&plan.set, 0).unwrap();
-    assert_eq!(adapter.model.nodes[0].coord, [values[0][0], 0.0, 3e3]);
     assert_eq!(
-        adapter.model.nodes[1].coord,
+        adapter.session.core.model.nodes[0].coord,
+        [values[0][0], 0.0, 3e3]
+    );
+    assert_eq!(
+        adapter.session.core.model.nodes[1].coord,
         [4.0, values[1][1], values[1][2]]
     );
 }
 
 #[test]
 fn invalid_node_values_are_rejected_at_apply_preserving_history() {
-    let mut model = Model::default();
-    let mut undo = UndoStack::new();
+    let mut session = sepika_app::app::App::default();
     let mut adapter = NodeGridAdapter {
-        model: &mut model,
-        undo: &mut undo,
+        session: &mut session,
         edited: false,
     };
     adapter.apply_block(&[(0, 0, "1".into())], 1).unwrap();
     adapter.apply_block(&[(1, 0, "2".into())], 1).unwrap();
-    adapter.undo.undo(adapter.model);
+    adapter.session.undo_action();
     adapter.edited = false;
-    let original = rmp_serde::to_vec_named(adapter.model).unwrap();
-    let revision = adapter.undo.revision();
+    let original = rmp_serde::to_vec_named(&adapter.session.core.model).unwrap();
+    let revision = adapter.session.core.scoped.undo.revision();
     for invalid in [
         "NaN", "Infinity", "inf", "-inf", "∞", "1e309", "1,000", "=1+2", "10mm", "abc",
     ] {
         assert!(adapter
             .apply_block(&[(0, 0, "2".into()), (1, 1, invalid.into())], 1)
             .is_err());
-        assert_eq!(rmp_serde::to_vec_named(adapter.model).unwrap(), original);
-        assert_eq!(adapter.undo.revision(), revision);
-        assert!(adapter.undo.can_undo());
-        assert!(adapter.undo.can_redo());
+        assert_eq!(
+            rmp_serde::to_vec_named(&adapter.session.core.model).unwrap(),
+            original
+        );
+        assert_eq!(adapter.session.core.scoped.undo.revision(), revision);
+        assert!(adapter.session.core.scoped.undo.can_undo());
+        assert!(adapter.session.core.scoped.undo.can_redo());
         assert!(!adapter.edited);
     }
     for (cells, append) in [
@@ -92,9 +95,12 @@ fn invalid_node_values_are_rejected_at_apply_preserving_history() {
         ),
     ] {
         assert!(adapter.apply_block(&cells, append).is_err());
-        assert_eq!(rmp_serde::to_vec_named(adapter.model).unwrap(), original);
-        assert_eq!(adapter.undo.revision(), revision);
-        assert!(adapter.undo.can_redo());
+        assert_eq!(
+            rmp_serde::to_vec_named(&adapter.session.core.model).unwrap(),
+            original
+        );
+        assert_eq!(adapter.session.core.scoped.undo.revision(), revision);
+        assert!(adapter.session.core.scoped.undo.can_redo());
         assert!(!adapter.edited);
     }
 }
@@ -230,11 +236,9 @@ fn fifteen_digit_scientific_tsv_fixture_meets_relative_tolerance() {
         "../../../sepika-app/tests/fixtures/tsv/excel_nodes.tsv"
     ));
     assert_eq!(block.len(), 2);
-    let mut model = Model::default();
-    let mut undo = UndoStack::new();
+    let mut session = sepika_app::app::App::default();
     let mut adapter = NodeGridAdapter {
-        model: &mut model,
-        undo: &mut undo,
+        session: &mut session,
         edited: false,
     };
     let plan = plan_paste(&block, CellRef { row: 0, col: 0 }, 0, 3, |r, c, t| {
@@ -242,7 +246,7 @@ fn fifteen_digit_scientific_tsv_fixture_meets_relative_tolerance() {
     })
     .unwrap();
     assert!(adapter.apply_block(&plan.set, plan.extra_rows).unwrap());
-    for (node, values) in adapter.model.nodes.iter().zip(expected) {
+    for (node, values) in adapter.session.core.model.nodes.iter().zip(expected) {
         for (actual, value) in node.coord.iter().zip(values) {
             if value == 0.0 {
                 assert_eq!(*actual, 0.0);

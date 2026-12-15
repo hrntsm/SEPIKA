@@ -6,9 +6,10 @@ use sepika_core::units::to_display::{force_kn, length_m};
 use sepika_design_jp::secondary::stiffness_ratio::DriftTarget;
 pub use sepika_design_jp::secondary::story_metrics::is_above_ground;
 use sepika_design_jp::secondary::story_metrics::{
-    compute_story_metrics, drift_target_text, seismic_principal_axis, StoryMetricsCtx,
+    drift_target_text, seismic_principal_axis, StoryMetricsCtx,
 };
 pub use sepika_design_jp::secondary::story_metrics::{StoryDrift, StoryMetric};
+use sepika_job::compute_story_metrics;
 use sepika_solver::statics::analysis::SeismicDir;
 use sepika_solver::statics::linear::StaticOnce;
 

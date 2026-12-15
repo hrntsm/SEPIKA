@@ -72,6 +72,15 @@ fn comparison_survives_reopening_and_a_new_run_invalidates_the_retained_delta() 
     }
     let mut app = reopen(&mut app);
     let mut comparison = Comparison::new(&app, study).unwrap();
+    assert!(comparison.section_changes(&app, proposal).is_empty());
+    let (_, loads) = comparison.auto_loads(proposal).next().unwrap();
+    assert_eq!(loads.nodal_difference_n, Some([0.0; 3]));
+    assert_eq!(loads.member_changed, Some(false));
+    let weights: Vec<_> = comparison.seismic_weights(proposal).collect();
+    assert_eq!(weights.len(), 2);
+    for (_, weight, delta) in weights {
+        assert_eq!(delta, weight.map(|_| 0.0));
+    }
     comparison.select(
         ResultInputKey::Static(StaticCaseKey::User(LoadCaseId(0))),
         NodeId(3),

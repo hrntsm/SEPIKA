@@ -87,10 +87,7 @@ pub(crate) fn assign_slab_draft(
     region: FloorPlateAssignmentRegionId,
 ) -> Result<(), String> {
     let plate = app.ui.scoped.slab_draft.plate()?;
-    if !app.session.core.scoped.undo.run(
-        &mut app.session.core.model,
-        Box::new(AssignSlabToFloorPlateRegion { region, plate }),
-    ) {
+    if !app.apply_model_edit(Box::new(AssignSlabToFloorPlateRegion { region, plate })) {
         return Err(app
             .session
             .core
@@ -100,7 +97,6 @@ pub(crate) fn assign_slab_draft(
             .unwrap_or("床板を割り当てられません")
             .to_owned());
     }
-    app.session.core.scoped.staleness.mark_edited();
     Ok(())
 }
 
@@ -289,11 +285,7 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
         },
     );
     for (id, name) in pending_region_name {
-        app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(SetFloorRegionName { id, name }),
-        );
-        app.session.core.scoped.staleness.mark_edited();
+        app.apply_model_edit(Box::new(SetFloorRegionName { id, name }));
     }
 
     ui.add_space(8.0);
@@ -498,34 +490,17 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
         },
     );
 
-    let revision_before = app.session.core.scoped.undo.revision();
     for (id, one_way) in pending_one_way {
-        app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(SetSlabOneWay { id, one_way }),
-        );
+        app.apply_model_edit(Box::new(SetSlabOneWay { id, one_way }));
     }
     for (id, usage) in pending_usage {
-        app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(SetSlabUsage { id, usage }),
-        );
+        app.apply_model_edit(Box::new(SetSlabUsage { id, usage }));
     }
     for (id, section) in pending_section {
-        app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(sepika_edit::SetSlabSection { id, section }),
-        );
+        app.apply_model_edit(Box::new(sepika_edit::SetSlabSection { id, section }));
     }
     if let Some(id) = pending_delete {
-        app.session
-            .core
-            .scoped
-            .undo
-            .run(&mut app.session.core.model, Box::new(DeleteSlab { id }));
-    }
-    if app.session.core.scoped.undo.revision() != revision_before {
-        app.session.core.scoped.staleness.mark_edited();
+        app.apply_model_edit(Box::new(DeleteSlab { id }));
     }
 
     ui.add_space(8.0);
@@ -791,26 +766,16 @@ pub fn slabs_table(ui: &mut egui::Ui, app: &mut App) {
             });
         }
     });
-    let pending = !pending_no_plate.is_empty() || !pending_unset.is_empty();
     for &region in &pending_assign {
         if let Err(reason) = assign_slab_draft(app, region) {
             ui.colored_label(crate::theme::ERROR_RED, reason);
         }
     }
     for &region in &pending_no_plate {
-        app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(SetFloorPlateRegionNoPlate { region }),
-        );
+        app.apply_model_edit(Box::new(SetFloorPlateRegionNoPlate { region }));
     }
     for &region in &pending_unset {
-        app.session.core.scoped.undo.run(
-            &mut app.session.core.model,
-            Box::new(UnsetFloorPlateRegion { region }),
-        );
-    }
-    if pending {
-        app.session.core.scoped.staleness.mark_edited();
+        app.apply_model_edit(Box::new(UnsetFloorPlateRegion { region }));
     }
 }
 

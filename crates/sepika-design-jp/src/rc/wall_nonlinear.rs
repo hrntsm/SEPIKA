@@ -100,13 +100,13 @@ pub fn wall_shear_crack(inp: &WallShearTrilinearInput) -> Result<f64, String> {
     if inp.opening.is_some() {
         return Err("有開口壁のQc用開口低減率が未確定のため参考骨格は未対応です".into());
     }
-    sepika_core::rc_wall_capacity::wall_shear_crack(inp.fc, inp.t, inp.wall_length_mm)
+    sepika_section::rc_wall_capacity::wall_shear_crack(inp.fc, inp.t, inp.wall_length_mm)
 }
 
 /// 横筋比（実壁厚基準）・横筋降伏強度/Fc `[N/mm²]` から終局割線剛性比を求める。
 /// 強度は有限正、比は有限かつ 0〜0.015。Fc の原研究範囲外はエラー。
 pub fn wall_shear_beta_s(inp: &WallShearTrilinearInput) -> Result<f64, String> {
-    sepika_core::rc_wall_capacity::wall_shear_beta_s(inp.fc, inp.sigma_wh, inp.pwh_ratio)
+    sepika_section::rc_wall_capacity::wall_shear_beta_s(inp.fc, inp.sigma_wh, inp.pwh_ratio)
 }
 
 /// 開口低減率 r（無次元、耐震壁。RC 終局強度設計資料）。
@@ -114,15 +114,15 @@ pub fn wall_shear_beta_s(inp: &WallShearTrilinearInput) -> Result<f64, String> {
 /// `r = 1 − max(r0, l0/lw, h0/h)`、`r0 = √(h0·l0/(h·lw))`。
 /// 無開口（`opening == None`）は 1.0。極端な開口で負になる場合は 0 にクランプする。
 pub fn wall_shear_opening_reduction(opening: Option<(f64, f64, f64, f64)>) -> f64 {
-    sepika_core::rc_wall_capacity::wall_opening_reduction_strength(opening)
+    sepika_section::rc_wall_capacity::wall_opening_reduction_strength(opening)
 }
 
 /// 終局せん断耐力 `[N]`。横筋比は実壁厚基準で入力し、耐力式で等価壁厚換算する。
 /// 両側柱付き壁が前提で、圧縮側柱せいが非有限・非正ならエラー。
 /// その他の不正入力・開口低減はcoreの耐力単体評価に従い、骨格の適用条件は一括算定入口で検査する。
 pub fn wall_shear_ultimate(inp: &WallShearTrilinearInput) -> Result<f64, String> {
-    sepika_core::rc_wall_capacity::wall_shear_ultimate(
-        &sepika_core::rc_wall_capacity::RcWallShearInput {
+    sepika_section::rc_wall_capacity::wall_shear_ultimate(
+        &sepika_section::rc_wall_capacity::RcWallShearInput {
             method: inp.method,
             fc: inp.fc,
             te: inp.te,

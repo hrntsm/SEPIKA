@@ -163,8 +163,7 @@ fn 節点グリッドの非平面貼付は旧版荷重を診断して未更新�
     app.session.core.model = fixture::with_plate(wall);
     let before = app.session.core.model.clone();
     let mut adapter = node_grid::NodeGridAdapter {
-        model: &mut app.session.core.model,
-        undo: &mut app.session.core.scoped.undo,
+        session: &mut app.session,
         edited: false,
     };
     let rejected = adapter
@@ -332,8 +331,7 @@ fn 床支持節点zのグリッド編集は版入力と支持idを維持し確�
     app.session.core.model = fixture::with_plate(false);
     let before = app.session.core.model.clone();
     let mut adapter = node_grid::NodeGridAdapter {
-        model: &mut app.session.core.model,
-        undo: &mut app.session.core.scoped.undo,
+        session: &mut app.session,
         edited: false,
     };
     assert!(adapter.apply_block(&[(1, 2, "1000".into())], 0).unwrap());

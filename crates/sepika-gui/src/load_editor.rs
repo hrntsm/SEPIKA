@@ -679,20 +679,16 @@ impl App {
                     source: sepika_core::model::LoadSource::Manual,
                 };
                 let applied = match &editor.target {
-                    LoadEditTarget::New => self.session.core.scoped.undo.run(
-                        &mut self.session.core.model,
-                        Box::new(sepika_edit::AddNodalLoad { lc, load }),
-                    ),
+                    LoadEditTarget::New => {
+                        self.apply_model_edit(Box::new(sepika_edit::AddNodalLoad { lc, load }))
+                    }
                     LoadEditTarget::ExistingNodal { index, snapshot } => {
                         self.verify_nodal_snapshot(lc, *index, snapshot)?;
-                        self.session.core.scoped.undo.run(
-                            &mut self.session.core.model,
-                            Box::new(sepika_edit::SetNodalLoad {
-                                lc,
-                                index: *index,
-                                load,
-                            }),
-                        )
+                        self.apply_model_edit(Box::new(sepika_edit::SetNodalLoad {
+                            lc,
+                            index: *index,
+                            load,
+                        }))
                     }
                     LoadEditTarget::ExistingMember { .. } => {
                         return Err("編集対象の種類が一致しません".to_string())
@@ -771,20 +767,16 @@ impl App {
                     source: sepika_core::model::LoadSource::Manual,
                 };
                 let applied = match &editor.target {
-                    LoadEditTarget::New => self.session.core.scoped.undo.run(
-                        &mut self.session.core.model,
-                        Box::new(sepika_edit::AddMemberLoad { lc, load }),
-                    ),
+                    LoadEditTarget::New => {
+                        self.apply_model_edit(Box::new(sepika_edit::AddMemberLoad { lc, load }))
+                    }
                     LoadEditTarget::ExistingMember { index, snapshot } => {
                         self.verify_member_snapshot(lc, *index, snapshot)?;
-                        self.session.core.scoped.undo.run(
-                            &mut self.session.core.model,
-                            Box::new(sepika_edit::SetMemberLoad {
-                                lc,
-                                index: *index,
-                                load,
-                            }),
-                        )
+                        self.apply_model_edit(Box::new(sepika_edit::SetMemberLoad {
+                            lc,
+                            index: *index,
+                            load,
+                        }))
                     }
                     LoadEditTarget::ExistingNodal { .. } => {
                         return Err("編集対象の種類が一致しません".to_string())
@@ -802,7 +794,6 @@ impl App {
                 }
             }
         }
-        self.session.core.scoped.staleness.mark_edited();
         Ok(())
     }
 
@@ -1451,27 +1442,36 @@ mod tests {
         ];
         let before = app.session.core.model.load_cases.clone();
         let mut grid = NodeGridAdapter {
-            model: &mut app.session.core.model,
-            undo: &mut app.session.core.scoped.undo,
+            session: &mut app.session,
             edited: false,
         };
         grid.apply_block(&[(0, 0, "6000".into()), (1, 0, "12000".into())], 0)
             .unwrap();
         assert!(grid.edited);
-        assert_eq!(grid.model.load_cases, before);
-        grid.undo.undo(grid.model);
-        assert_eq!(grid.model.nodes[0].coord, [0.0, 0.0, 0.0]);
-        assert_eq!(grid.model.nodes[1].coord, [6000.0, 0.0, 0.0]);
-        grid.undo.redo(grid.model);
-        let before = rmp_serde::to_vec_named(grid.model).unwrap();
+        assert_eq!(grid.session.core.model.load_cases, before);
+        grid.session.undo_action();
+        assert_eq!(grid.session.core.model.nodes[0].coord, [0.0, 0.0, 0.0]);
+        assert_eq!(grid.session.core.model.nodes[1].coord, [6000.0, 0.0, 0.0]);
+        grid.session.redo_action();
+        let before = rmp_serde::to_vec_named(&grid.session.core.model).unwrap();
         grid.edited = false;
         assert!(grid
             .apply_block(&[(0, 0, "6000".into()), (1, 0, "8000".into())], 0)
             .unwrap_err()
             .contains("member[1]"));
         assert!(!grid.edited);
-        assert_eq!(rmp_serde::to_vec_named(grid.model).unwrap(), before);
-        assert!(grid.undo.last_error().unwrap().contains("member[1]"));
+        assert_eq!(
+            rmp_serde::to_vec_named(&grid.session.core.model).unwrap(),
+            before
+        );
+        assert!(grid
+            .session
+            .core
+            .scoped
+            .undo
+            .last_error()
+            .unwrap()
+            .contains("member[1]"));
     }
     #[test]
     fn rotating_brace_then_reopening_and_committing_preserves_saved_global_direction() {

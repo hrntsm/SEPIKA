@@ -162,9 +162,9 @@ pub fn damper_def_panel(ui: &mut egui::Ui, app: &mut App) {
             }
         }
         if let Some(i) = pending_delete {
-            app.session.core.scoped.undo
-                .run(&mut app.session.core.model, Box::new(RemoveDamperDef { index: i }));
-            app.session.core.scoped.staleness.mark_edited();
+            if !app.apply_model_edit(Box::new(RemoveDamperDef { index: i })) {
+                return;
+            }
             let old_index = app.ui.scoped.damper_def_draft.edit_index;
             app.ui.scoped.damper_def_draft.edit_index = remap_edit_index_after_delete(old_index, i);
             if old_index.is_some() && app.ui.scoped.damper_def_draft.edit_index.is_none() {
@@ -203,17 +203,13 @@ pub fn damper_def_panel(ui: &mut egui::Ui, app: &mut App) {
             if ui
                 .add_enabled(can_add, egui::Button::new("+ 追加"))
                 .clicked()
+                && app.apply_model_edit(Box::new(AddDamperDef {
+                    def: DamperDef {
+                        name: app.ui.scoped.damper_def_draft.name.clone(),
+                        props: app.ui.scoped.damper_def_draft.props,
+                    },
+                }))
             {
-                app.session.core.scoped.undo.run(
-                    &mut app.session.core.model,
-                    Box::new(AddDamperDef {
-                        def: DamperDef {
-                            name: app.ui.scoped.damper_def_draft.name.clone(),
-                            props: app.ui.scoped.damper_def_draft.props,
-                        },
-                    }),
-                );
-                app.session.core.scoped.staleness.mark_edited();
                 app.ui.scoped.damper_def_draft.edit_index = None;
                 app.ui.scoped.damper_def_draft.edit_target_name = None;
             }
@@ -234,9 +230,7 @@ pub fn damper_def_panel(ui: &mut egui::Ui, app: &mut App) {
                         current_name,
                         app.ui.scoped.damper_def_draft.edit_target_name.as_deref(),
                     ) {
-                        app.session.core.scoped.undo.run(
-                            &mut app.session.core.model,
-                            Box::new(UpdateDamperDef {
+                        app.apply_model_edit(Box::new(UpdateDamperDef {
                                 index: i,
                                 def: DamperDef {
                                     name: app.ui.scoped.damper_def_draft.name.clone(),
@@ -244,7 +238,6 @@ pub fn damper_def_panel(ui: &mut egui::Ui, app: &mut App) {
                                 },
                             }),
                         );
-                        app.session.core.scoped.staleness.mark_edited();
                     } else {
                         apply_error = Some(
                             "編集元の定義が変わっているため適用できません。一覧から選び直してください。",

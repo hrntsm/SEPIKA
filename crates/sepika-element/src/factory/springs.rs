@@ -40,10 +40,10 @@ pub(super) fn build_fiber(
 /// それ以外（複合断面・形状不明）は σy·Z弾性でフォールバックする。
 fn flexural_yield_moment(data: &ElementData, model: &Model, basis: StrengthBasis) -> f64 {
     let rebar_mat = model.element_rebar_material(data);
-    sepika_core::flexural_strength::member_flexural_yield_moment(
+    sepika_section::flexural_strength::member_flexural_yield_moment(
         data,
         model,
-        sepika_core::flexural_strength::FlexuralStrengthFactors {
+        sepika_section::flexural_strength::FlexuralStrengthFactors {
             steel_yield_mpa: basis
                 .steel_yield_mpa(data, model)
                 .unwrap_or_else(|reason| panic!("{reason}")),
@@ -188,7 +188,7 @@ fn crack_moment(data: &ElementData, model: &Model, my: f64) -> f64 {
     let ze = if depth > 0.0 { iz / (depth / 2.0) } else { 0.0 };
     match (is_rc_like_section(data, model), mat.and_then(|m| m.fc)) {
         (true, Some(fc)) if fc > 0.0 && ze > 0.0 => {
-            sepika_core::rc_capacity::rc_crack_moment(fc, ze).clamp(my * 0.1, my * 0.9)
+            sepika_section::rc_capacity::rc_crack_moment(fc, ze).clamp(my * 0.1, my * 0.9)
         }
         _ => my / 3.0,
     }
@@ -218,12 +218,12 @@ pub(super) fn flexural_alpha_y_checked(
             let bottom = rebar.bending_steel(*d, false).tension;
             let top = rebar.bending_steel(*d, true).tension;
             for steel in [bottom, top] {
-                sepika_core::rc_capacity::rc_rebar_ratios(
+                sepika_section::rc_capacity::rc_rebar_ratios(
                     *b,
                     *d,
                     steel.effective_depth_mm,
                     steel.area_mm2,
-                    sepika_core::rc_capacity::RcAlphaSection::Rectangular,
+                    sepika_section::rc_capacity::RcAlphaSection::Rectangular,
                 )?;
             }
             let steel = if bottom.area_mm2 <= top.area_mm2 {
@@ -235,19 +235,24 @@ pub(super) fn flexural_alpha_y_checked(
         }
         _ => return Ok(DEFAULT_ALPHA_Y),
     };
-    let pt_alpha_ratio = sepika_core::rc_capacity::rc_rebar_ratios(
+    let pt_alpha_ratio = sepika_section::rc_capacity::rc_rebar_ratios(
         b,
         d,
         d_eff,
         at,
-        sepika_core::rc_capacity::RcAlphaSection::Rectangular,
+        sepika_section::rc_capacity::RcAlphaSection::Rectangular,
     )?
     .pt_alpha_ratio;
     let n = rc_beam_young_ratio(data, model)?;
     let l = model.member_length(data)
         - model.analysis_rigid_zone(data).rigid_length_i()
         - model.analysis_rigid_zone(data).rigid_length_j();
-    sepika_core::rc_capacity::rc_alpha_y_sugano_checked(pt_alpha_ratio, l / (2.0 * d), d_eff / d, n)
+    sepika_section::rc_capacity::rc_alpha_y_sugano_checked(
+        pt_alpha_ratio,
+        l / (2.0 * d),
+        d_eff / d,
+        n,
+    )
 }
 
 fn rc_beam_young_ratio(
@@ -336,7 +341,7 @@ pub(super) fn rc_reference_stiffness(data: &ElementData, model: &Model) -> Resul
                 .into(),
         );
     }
-    sepika_core::rc_beam_backbone::RcBeamMomentDiagram::Antisymmetric {
+    crate::rc_beam_backbone::RcBeamMomentDiagram::Antisymmetric {
         flexible_length_mm: l,
         identical_halves: true,
     }
@@ -397,7 +402,7 @@ fn rc_reference_crack_moment(data: &ElementData, model: &Model) -> Result<f64, S
     let reinforcement_inertia_mm4 =
         bar_area_mm2 * bars.iter().map(|bar| bar.y.powi(2)).sum::<f64>();
     let effective_inertia_mm4 = b * d.powi(3) / 12.0 + (n - 1.0) * reinforcement_inertia_mm4;
-    let mc = sepika_core::rc_capacity::rc_crack_moment(fc, effective_inertia_mm4 / (d / 2.0));
+    let mc = sepika_section::rc_capacity::rc_crack_moment(fc, effective_inertia_mm4 / (d / 2.0));
     if !mc.is_finite() || mc <= 0.0 {
         return Err("RC梁の換算断面によるMcは正の有限値が必要です".into());
     }
@@ -472,19 +477,16 @@ pub(super) fn rc_reference_issue(
         Ok(mc) => mc,
         Err(error) => return Some(error),
     };
-    let result = match sepika_core::rc_beam_backbone::rc_beam_yield_evaluation(my, alpha, s) {
+    let result = match crate::rc_beam_backbone::rc_beam_yield_evaluation(my, alpha, s) {
         Ok(result) => result,
         Err(error) => return Some(error.to_string()),
     };
     if let Err(error) = result.additional_flexibility {
         return Some(error.to_string());
     }
-    if let Err(error) = sepika_core::rc_beam_backbone::rc_beam_second_slope(
-        mc,
-        my,
-        mc / s,
-        result.total_rotation_rad,
-    ) {
+    if let Err(error) =
+        crate::rc_beam_backbone::rc_beam_second_slope(mc, my, mc / s, result.total_rotation_rad)
+    {
         return Some(error.to_string());
     }
     None
@@ -632,19 +634,13 @@ pub(super) fn build_flexural_springs(
     };
     let alpha_y = flexural_alpha_y(data, model);
     let ty = if rc_reference {
-        let evaluation =
-            sepika_core::rc_beam_backbone::rc_beam_yield_evaluation(my, alpha_y, k_rot)
-                .expect("RC降伏角の入力診断が必要です");
+        let evaluation = crate::rc_beam_backbone::rc_beam_yield_evaluation(my, alpha_y, k_rot)
+            .expect("RC降伏角の入力診断が必要です");
         evaluation
             .additional_flexibility
             .expect("RC受動接続の入力診断が必要です");
-        sepika_core::rc_beam_backbone::rc_beam_second_slope(
-            mc,
-            my,
-            tc,
-            evaluation.total_rotation_rad,
-        )
-        .expect("RC折れ点の入力診断が必要です");
+        crate::rc_beam_backbone::rc_beam_second_slope(mc, my, tc, evaluation.total_rotation_rad)
+            .expect("RC折れ点の入力診断が必要です");
         evaluation.total_rotation_rad
     } else {
         (my / (alpha_y * k_rot)).max(tc * 1.5)

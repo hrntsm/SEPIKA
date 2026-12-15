@@ -109,6 +109,25 @@ impl App {
         self.apply_confirmed_model_edit(command)
     }
 
+    /// 一括編集などで確認を挟めない場合、版や入力荷重を失う操作を拒否する。
+    pub fn apply_edit_preserving_assignments(
+        &mut self,
+        command: Box<dyn sepika_edit::EditCommand>,
+    ) -> bool {
+        if self.core.scoped.pending_plate_loss_edit.is_some() {
+            return false;
+        }
+        let applied = self
+            .core
+            .scoped
+            .undo
+            .run_preserving_plate_assignments(&mut self.core.model, command);
+        if applied {
+            self.mark_edit();
+        }
+        applied
+    }
+
     pub fn resolve_plate_loss_edit(&mut self, confirmed: bool) {
         let Some((command, message, revision)) = self.core.scoped.pending_plate_loss_edit.take()
         else {
@@ -214,11 +233,9 @@ impl App {
             .flat_map(|g| &g.axes)
             .filter(|a| a.source == AxisSource::Manual)
             .count();
-        self.core.scoped.undo.run(
-            &mut self.core.model,
-            Box::new(sepika_edit::ReplaceAxes { axes }),
-        );
-        self.core.scoped.staleness.mark_non_calc_edited();
+        if !self.apply_model_edit(Box::new(sepika_edit::ReplaceAxes { axes })) {
+            return;
+        }
         if n_auto == 0 {
             self.report_notice(
                 "柱が見つからないため通り芯を生成できませんでした（自動生成の対象は柱の材端節点です）",
@@ -342,11 +359,30 @@ impl App {
         };
         let snow = find_first(LoadCaseKind::Snow);
 
+        self.generate_combinations(
+            dl,
+            ll,
+            find_named(EX_CASE_NAME, LoadCaseKind::Seismic),
+            find_named(EY_CASE_NAME, LoadCaseKind::Seismic),
+            snow,
+        );
+    }
+
+    /// 選択した荷重ケースと現在の積雪条件から標準組合せを追加する。
+    pub fn generate_combinations(
+        &mut self,
+        dl: LoadCaseId,
+        ll: LoadCaseId,
+        seismic_x: Option<LoadCaseId>,
+        seismic_y: Option<LoadCaseId>,
+        snow: Option<LoadCaseId>,
+    ) {
+        self.core.scoped.combo_error = None;
         let input = sepika_core::load_combo::ComboInput {
             dl,
             ll,
-            seismic_x: find_named(EX_CASE_NAME, LoadCaseKind::Seismic),
-            seismic_y: find_named(EY_CASE_NAME, LoadCaseKind::Seismic),
+            seismic_x,
+            seismic_y,
             snow,
             heavy_snow_zone: self.core.analysis_cfg.heavy_snow_zone,
             snow_factors: Some(sepika_core::load_combo::SnowFactors {
@@ -354,14 +390,9 @@ impl App {
                 delta3: self.core.analysis_cfg.snow_delta3,
             }),
         };
-        let combos = sepika_core::load_combo::standard_combinations(&input);
-        for combo in combos {
-            self.core.scoped.undo.run(
-                &mut self.core.model,
-                Box::new(sepika_edit::AddCombination { combo }),
-            );
+        for combo in sepika_core::load_combo::standard_combinations(&input) {
+            self.apply_model_edit(Box::new(sepika_edit::AddCombination { combo }));
         }
-        self.core.scoped.staleness.mark_edited();
     }
 
     /// 実行中のジョブの完了を確認し、完了していれば結果を適用する。

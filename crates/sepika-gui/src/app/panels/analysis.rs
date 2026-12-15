@@ -286,7 +286,6 @@ impl App {
     ) {
         use sepika_solver::nonlinear::pushover::{brittle_index, PushoverSign};
         let slot = brittle_index(dir, sign);
-        let selection = &mut self.session.core.model.stress_cfg.rc_brittle[slot];
         let label = if sign == PushoverSign::Positive {
             "正"
         } else {
@@ -297,11 +296,11 @@ impl App {
             .id_salt(("brittle", slot))
             .show(ui, |ui| {
                 ui.add_enabled_ui(!running, |ui| {
-                    let before = selection.clone();
-                    Self::edit_brittle_selection(ui, selection, &before.members);
-                    if *selection != before {
-                        self.session.core.scoped.staleness.mark_edited();
-                    }
+                    let mut selection = self.session.core.model.stress_cfg.rc_brittle[slot].clone();
+                    Self::edit_brittle_selection(ui, &mut selection);
+                    self.update_session(|session| {
+                        session.set_brittle_selection(dir, sign, selection)
+                    });
                 });
             });
     }
@@ -309,7 +308,6 @@ impl App {
     fn edit_brittle_selection(
         ui: &mut egui::Ui,
         selection: &mut sepika_core::model::RcBrittleSelection,
-        before: &[sepika_core::model::RcBrittleMember],
     ) {
         ui.label("指定部材が終局せん断耐力に初到達した時点で脆性破壊とみなします。");
         ui.label("対象層の番号は最下層を1とします。");
@@ -342,9 +340,6 @@ impl App {
                 layer: 0,
                 basis: String::new(),
             });
-        }
-        if before != selection.members {
-            selection.coverage.clear();
         }
         if !selection.members.is_empty() {
             ui.label("指定範囲の確認根拠");
@@ -620,11 +615,7 @@ impl App {
                 );
                 ui.selectable_value(&mut cfg.phase_diff_dir_y, false, "X");
                 ui.selectable_value(&mut cfg.phase_diff_dir_y, true, "Y");
-                let lag = sepika_solver::dynamic::phase_diff::phase_lag_time(
-                    cfg.phase_diff_length_m,
-                    cfg.phase_diff_incidence_deg,
-                    cfg.phase_diff_vs,
-                );
+                let lag = cfg.phase_lag_s();
                 ui.label(format!("位相遅れ {:.4}s", lag));
             });
         });
@@ -671,11 +662,7 @@ impl App {
         });
         ui.horizontal_wrapped(|ui| {
             ui.label("波形ライブラリ:");
-            let lib_dir = sepika_io::wave_library::wave_library_dir();
-            let names: Vec<String> = lib_dir
-                .as_deref()
-                .and_then(|d| sepika_io::wave_library::list_wave_library(d).ok())
-                .unwrap_or_default();
+            let names = Session::wave_library_names();
             if names.is_empty() {
                 ui.colored_label(crate::theme::UI_MUTED, "登録された波形がありません");
             } else {
@@ -1024,11 +1011,7 @@ impl App {
 
         ui.horizontal_wrapped(|ui| {
             ui.label("波形ライブラリ:");
-            let lib_dir = sepika_io::wave_library::wave_library_dir();
-            let names: Vec<String> = lib_dir
-                .as_deref()
-                .and_then(|d| sepika_io::wave_library::list_wave_library(d).ok())
-                .unwrap_or_default();
+            let names = Session::wave_library_names();
             if names.is_empty() {
                 ui.colored_label(crate::theme::UI_MUTED, "登録された波形がありません");
             } else {

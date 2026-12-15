@@ -6687,13 +6687,43 @@ fn test_generate_axes_action_does_not_stale_results() {
     app.generate_axes_action();
     assert_eq!(app.core.model.axes, before);
 
-    app.core.scoped.undo.undo(&mut app.core.model);
+    assert!(app.apply_model_edit(Box::new(sepika_edit::RenameAxis {
+        group: 0,
+        axis: 0,
+        name: "変更".to_string(),
+    })));
+    assert!(!app.core.scoped.staleness.results_stale);
+    app.undo_action();
+    assert_eq!(app.core.model.axes, before);
+    assert!(!app.core.scoped.staleness.design_stale);
+    app.undo_action();
+    assert!(!app.core.scoped.staleness.results_stale);
     assert!(app.core.model.axes.is_empty());
     assert!(
         app.core.model.validate().is_ok(),
         "{:?}",
         app.core.model.validate()
     );
+}
+
+#[test]
+fn rigid_zone_edit_and_undo_invalidate_preparation_and_results() {
+    let mut app = App::default();
+    let enabled = app.core.model.stress_cfg.consider_rigid_zones;
+    let walls = app.core.model.stress_cfg.rigid_zone_consider_walls;
+    app.core.scoped.staleness.mark_fresh();
+    app.core.scoped.staleness.preparation_stale = false;
+    assert!(app.apply_model_edit(Box::new(sepika_edit::SetRigidZones {
+        enabled: !enabled,
+        consider_walls: !walls,
+    })));
+    assert!(app.core.scoped.staleness.preparation_stale);
+    assert!(app.core.scoped.staleness.results_stale);
+    app.core.scoped.staleness.mark_fresh();
+    app.undo_action();
+    assert!(app.core.scoped.staleness.results_stale);
+    assert_eq!(app.core.model.stress_cfg.consider_rigid_zones, enabled);
+    assert_eq!(app.core.model.stress_cfg.rigid_zone_consider_walls, walls);
 }
 
 /// 時刻歴応答解析の完了で stale が解消されること。
