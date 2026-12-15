@@ -231,8 +231,7 @@ pub fn member_kind_label(k: sepika_design_jp::MemberKind) -> &'static str {
 }
 
 /// 地盤種別の表示名。
-pub fn soil_class_label(s: sepika_load::ai::SoilClass) -> &'static str {
-    use sepika_load::ai::SoilClass;
+pub fn soil_class_label(s: SoilClass) -> &'static str {
     match s {
         SoilClass::I => "第1種",
         SoilClass::II => "第2種",

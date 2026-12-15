@@ -1,5 +1,6 @@
 //! 解析条件（GUI の「解析」タブの設定値に対応する。GUI 非依存）。
 
+pub use sepika_load::ai::SoilClass;
 use sepika_solver::dynamic::lumped_mass::{LumpedStiffnessSource, StickDim};
 use sepika_solver::statics::analysis::{AiMode, SeismicCfg, SeismicDir};
 
@@ -14,7 +15,7 @@ pub struct AnalysisSettings {
     pub seismic_dir: SeismicDir,
     pub ai_mode: AiMode,
     pub z: f64,
-    pub soil: sepika_load::ai::SoilClass,
+    pub soil: SoilClass,
     pub c0: f64,
     /// 増分解析（プッシュオーバー）: 方向・荷重係数1までの基準分割数・目標変位 `[mm]`
     pub push_dir: SeismicDir,

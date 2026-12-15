@@ -277,7 +277,7 @@ impl App {
                         "地震地域係数 Z（昭55建告1793号 第1の表）。建設地の値を入力します。地域の根拠は利用者が確認してください",
                     );
                     ui.label("地盤:");
-                    use sepika_load::ai::SoilClass;
+                    use sepika_app::app::SoilClass;
                     for (label, soil) in [
                         ("第一種", SoilClass::I),
                         ("第二種", SoilClass::II),

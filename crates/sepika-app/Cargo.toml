@@ -13,7 +13,6 @@ sepika-element = { path = "../sepika-element" }
 sepika-solver = { path = "../sepika-solver" }
 sepika-design-jp = { path = "../sepika-design-jp" }
 sepika-edit = { path = "../sepika-edit" }
-sepika-load = { path = "../sepika-load" }
 sepika-io = { path = "../sepika-io" }
 sepika-job = { path = "../sepika-job" }
 bincode = { workspace = true }
@@ -23,6 +22,7 @@ uuid = { version = "1.23.3", features = ["v4"] }
 rmp-serde = { workspace = true }
 
 [dev-dependencies]
+sepika-load = { path = "../sepika-load" }
 smallvec = { workspace = true }
 serde_json = { workspace = true }
 zip = { workspace = true }
