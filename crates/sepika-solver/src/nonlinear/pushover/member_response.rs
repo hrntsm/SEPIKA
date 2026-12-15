@@ -141,16 +141,12 @@ pub(crate) fn record_member_step(
                     .and_then(|a| total_disp.get(a as usize).copied())
                     .unwrap_or(0.0)
             };
-            let u_i = [get(ni, 0), get(ni, 1), get(ni, 2)];
-            let u_j = [get(nj, 0), get(nj, 1), get(nj, 2)];
-            let r_i = [get(ni, 3), get(ni, 4), get(ni, 5)];
-            let r_j = [get(nj, 3), get(nj, 4), get(nj, 5)];
-            let chord_v = (dot3(u_j, ey) - dot3(u_i, ey)) / length;
-            let chord_w = (dot3(u_j, ez) - dot3(u_i, ez)) / length;
-            let ry_i = dot3(r_i, ey) + chord_w;
-            let rz_i = dot3(r_i, ez) - chord_v;
-            let ry_j = dot3(r_j, ey) + chord_w;
-            let rz_j = dot3(r_j, ez) - chord_v;
+            let (ry_i, rz_i, ry_j, rz_j) = crate::common::member_recording::end_rotations(
+                &frame,
+                length,
+                std::array::from_fn(|i| get(ni, i)),
+                std::array::from_fn(|i| get(nj, i)),
+            );
             let end_spring = b.end_spring_rotations();
             let record = |value, component| {
                 finite_history_value(value).map_err(|reason| {

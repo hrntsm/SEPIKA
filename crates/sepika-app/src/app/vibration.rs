@@ -94,53 +94,17 @@ impl App {
         source.identity = identity;
     }
 
-    /// 立体時刻歴の表示窓口を切り替える（`time_history_data` も更新）。
-    pub(crate) fn set_spatial_time_history_view(
-        &mut self,
-        case_id: VibrationCaseId,
-        res: &sepika_solver::dynamic::timehistory::ResponseResult,
-    ) {
-        self.core.scoped.view_vibration_case = Some(case_id);
-        if let Some(bundle) = &mut self.core.scoped.results {
-            bundle.time_history = Some(res.clone());
-        }
-        Self::fill_time_history_data(&mut self.ui.scoped, res);
-    }
-
-    fn fill_time_history_data(
-        ui: &mut UiModelScoped,
-        res: &sepika_solver::dynamic::timehistory::ResponseResult,
-    ) {
-        #[cfg(feature = "gui")]
-        {
-            ui.time_history_data = crate::time_history_view::TimeHistoryData {
-                time: res.time.clone(),
-                node_disp: res.history.node_disp.clone(),
-                story_shear: res.history.base_shear.clone(),
-                story_drift_angle: res.history.top_drift_angle.clone(),
-                node: res.history.node,
-            };
-        }
-        #[cfg(not(feature = "gui"))]
-        let _ = (ui, res);
-    }
-
-    fn fill_time_history_from_window(&mut self) {
-        let Some(res) = self
-            .core
-            .scoped
-            .results
-            .as_ref()
-            .and_then(|b| b.time_history.as_ref())
-        else {
-            #[cfg(feature = "gui")]
-            {
-                self.ui.scoped.time_history_data =
-                    crate::time_history_view::TimeHistoryData::default();
-            }
-            return;
+    /// 選択したケースの結果を表示する。該当する結果がなければ現在の表示を維持する。
+    pub(crate) fn set_spatial_time_history_view(&mut self, case_id: VibrationCaseId) -> bool {
+        let Some(bundle) = &mut self.core.scoped.results else {
+            return false;
         };
-        Self::fill_time_history_data(&mut self.ui.scoped, res);
+        let Some(result) = bundle.time_history_for(case_id) else {
+            return false;
+        };
+        bundle.time_history = Some(result.clone());
+        self.core.scoped.view_vibration_case = Some(case_id);
+        true
     }
 
     /// 保存済みの表示ケース ID から、時刻歴グラフと質点系窓口を復元する。
@@ -149,23 +113,10 @@ impl App {
         view_vibration_case: Option<VibrationCaseId>,
         view_lumped_vibration_case: Option<LumpedVibrationCaseId>,
     ) {
-        match view_vibration_case {
-            Some(id) => {
-                if let Some(res) = self
-                    .core
-                    .scoped
-                    .results
-                    .as_ref()
-                    .and_then(|b| b.time_history_for(id))
-                    .cloned()
-                {
-                    self.set_spatial_time_history_view(id, &res);
-                } else {
-                    self.core.scoped.view_vibration_case = None;
-                    self.fill_time_history_from_window();
-                }
+        if let Some(id) = view_vibration_case {
+            if !self.set_spatial_time_history_view(id) {
+                self.core.scoped.view_vibration_case = None;
             }
-            None => self.fill_time_history_from_window(),
         }
 
         match view_lumped_vibration_case {
@@ -254,16 +205,8 @@ impl App {
         self.ui.scoped.nav.focus_vibration_case = Some(id);
         self.ui.scoped.nav.focus_lumped_vibration_case = None;
         self.ui.scoped.nav.focus_load_case = None;
-        if let Some(res) = self
-            .core
-            .scoped
-            .results
-            .as_ref()
-            .and_then(|b| b.time_history_for(id))
-            .cloned()
-        {
+        if self.set_spatial_time_history_view(id) {
             self.open_result_workspace(ResultsView::TimeHistory);
-            self.set_spatial_time_history_view(id, &res);
             self.bind_spatial_case_to_active_view(id);
             #[cfg(feature = "gui")]
             {

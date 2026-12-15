@@ -13,6 +13,8 @@ use std::collections::{BTreeMap, HashMap};
 
 mod beam;
 mod elastic;
+pub use elastic::{ElasticInput, ElasticRecord};
+pub use sepika_design_jp::ultimate::beam_bond_input::{BeamInput, BeamSection, Layer, Plane};
 #[cfg(feature = "gui")]
 mod gui;
 #[cfg(test)]
@@ -29,7 +31,7 @@ pub(in crate::app) struct RcBondEntries {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum Finding {
+pub enum Finding {
     Passed,
     Failed,
     Omitted,
@@ -46,10 +48,10 @@ impl Finding {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct Evidence {
-    finding: Option<Finding>,
-    reason: String,
-    reference: String,
+pub struct Evidence {
+    pub finding: Option<Finding>,
+    pub reason: String,
+    pub reference: String,
 }
 
 impl Evidence {
@@ -341,7 +343,6 @@ impl RcBondAdoptions<'_> {
         text
     }
 
-    #[cfg(any(feature = "gui", test))]
     fn record(&self, id: ElemId, evidence: Evidence) -> Option<RcBondRecord> {
         if !evidence.complete() || matches!(self.for_member(id), RcBondAdoption::Failed(_)) {
             return None;
@@ -353,8 +354,29 @@ impl RcBondAdoptions<'_> {
     }
 }
 
-#[cfg(any(feature = "gui", test))]
 impl App {
+    /// 本案の別途照査・省略根拠を記録する。確定済みの不適合は上書きできない。
+    pub fn save_bond_evidence(
+        &mut self,
+        id: ElemId,
+        dir: SeismicDir,
+        sign: PushoverSign,
+        evidence: Evidence,
+    ) -> Result<(), &'static str> {
+        if !self.study_is_main() || !self.core.ultimate_include_bond {
+            return Err("本案で大地震時の付着照査を有効にしてください");
+        }
+        if !self.bond_members().any(|(elem, _)| elem == id) {
+            return Err("付着照査の対象部材を選択してください");
+        }
+        let record = self
+            .rc_bond_adoptions(dir, sign)
+            .record(id, evidence)
+            .ok_or("照査根拠が未入力か、同じ条件で不適合が確定しています")?;
+        self.save_bond_record(id, dir, sign, record);
+        Ok(())
+    }
+
     fn save_bond_record(
         &mut self,
         id: ElemId,

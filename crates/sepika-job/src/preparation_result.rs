@@ -71,6 +71,25 @@ pub struct PreparationResult {
 }
 
 impl PreparationResult {
+    /// 大梁ごとの躯体・スラブ重複・立上り・重複控除後の合計 [N]。
+    pub fn girder_weights_n(
+        &self,
+        w: &sepika_load::self_weight::GirderSelfWeightBreakdown,
+    ) -> [f64; 4] {
+        let upstand: f64 = self
+            .beam_upstands
+            .iter()
+            .filter(|s| s.beam == sepika_core::model::SupportMemberId::Primary(w.element))
+            .map(|s| s.design_weight_n)
+            .sum();
+        [
+            w.body_weight_n,
+            w.slab_overlap_weight_n,
+            upstand,
+            w.body_weight_n - w.slab_overlap_weight_n + upstand,
+        ]
+    }
+
     pub fn is_current_contract(&self) -> bool {
         self.analysis_contract_version == sepika_core::result_contract::ANALYSIS_CONTRACT_VERSION
     }

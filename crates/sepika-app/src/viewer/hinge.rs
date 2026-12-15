@@ -484,26 +484,6 @@ fn ensure_hinge_view(
     *cache = Some(HingeViewCache { key, view });
 }
 
-/// 部材の最終応答レコードから、支配的な曲げ面（強軸 Mz／弱軸 My）を選ぶ
-/// （純粋関数）。i端・j端のうち絶対値が大きい方の成分で比較し、同値なら強軸。
-pub(super) fn dominant_bend_axis_z(last: &MemberStepState) -> bool {
-    let mz_max = last.mz_i.abs().max(last.mz_j.abs());
-    let my_max = last.my_i.abs().max(last.my_j.abs());
-    mz_max >= my_max
-}
-
-/// ヒンジ詳細で表示する採用曲げ面（強軸 Mz=true）を決める（純粋関数）。
-///
-/// 強軸のみの材端集中ばねは強軸に固定する。二軸曲げのモデルは最終ステップの支配軸に従う。
-fn effective_bend_dir_z(model: AnalysisHingeModel, dominant_z: bool) -> bool {
-    match model {
-        AnalysisHingeModel::ConcentratedSpring => true,
-        AnalysisHingeModel::SteelCoupledSpring
-        | AnalysisHingeModel::Fiber
-        | AnalysisHingeModel::Other => dominant_z,
-    }
-}
-
 /// 採用軸に応じた i端・j端の (|θ|[rad], |M|[N·mm]) 点列を全ステップから抽出する
 /// （純粋関数）。`use_spring_rot=true` では端ばね変形 `spring_rz_i`／`spring_rz_j`、
 /// それ以外は弦からの材端回転 `rz_*`（弱軸は `ry_*`）を用いる。
@@ -512,41 +492,13 @@ pub(super) fn m_theta_series(
     bend_dir_z: bool,
     use_spring_rot: bool,
 ) -> (Vec<[f64; 2]>, Vec<[f64; 2]>) {
-    let theta = |r: &MemberStepState, end_j: bool| -> f64 {
-        if bend_dir_z {
-            if use_spring_rot {
-                return if end_j {
-                    r.spring_rz_j as f64
-                } else {
-                    r.spring_rz_i as f64
-                };
-            }
-            if end_j {
-                r.rz_j as f64
-            } else {
-                r.rz_i as f64
-            }
-        } else if end_j {
-            r.ry_j as f64
-        } else {
-            r.ry_i as f64
-        }
-    };
-    let i_pts = records
+    records
         .iter()
         .map(|r| {
-            let m = if bend_dir_z { r.mz_i } else { r.my_i };
-            [theta(r, false).abs(), m.abs() as f64]
+            let [i, j] = r.moment_rotation(bend_dir_z, use_spring_rot);
+            (i.map(f64::abs), j.map(f64::abs))
         })
-        .collect();
-    let j_pts = records
-        .iter()
-        .map(|r| {
-            let m = if bend_dir_z { r.mz_j } else { r.my_j };
-            [theta(r, true).abs(), m.abs() as f64]
-        })
-        .collect();
-    (i_pts, j_pts)
+        .unzip()
 }
 
 /// 採用軸の端最大 |M|（絶対値が大きい方の端の符号付き値）と軸力から、
@@ -555,13 +507,8 @@ pub(super) fn m_theta_series(
 pub(super) fn n_m_response_path(records: &[MemberStepState], bend_dir_z: bool) -> Vec<[f64; 2]> {
     let mut path = vec![[0.0, 0.0]];
     path.extend(records.iter().map(|r| {
-        let (mi, mj) = if bend_dir_z {
-            (r.mz_i, r.mz_j)
-        } else {
-            (r.my_i, r.my_j)
-        };
-        let m = if mi.abs() >= mj.abs() { mi } else { mj };
-        [moment_kn_m(m as f64), force_kn(r.n as f64)]
+        let m = r.governing_moment_nmm(bend_dir_z);
+        [moment_kn_m(m), force_kn(r.n as f64)]
     }));
     path
 }
@@ -576,16 +523,7 @@ pub(super) fn n_m_response_path(records: &[MemberStepState], bend_dir_z: bool) -
 /// [0.0, 0.0, 0.0]（無載荷状態）を前置する（[`n_m_response_path`] と同じ理由）。
 pub(super) fn n_my_mz_response_path_3d(records: &[MemberStepState]) -> Vec<[f64; 3]> {
     let mut path = vec![[0.0, 0.0, 0.0]];
-    path.extend(records.iter().map(|r| {
-        let mag_i = ((r.my_i as f64).powi(2) + (r.mz_i as f64).powi(2)).sqrt();
-        let mag_j = ((r.my_j as f64).powi(2) + (r.mz_j as f64).powi(2)).sqrt();
-        let (my, mz) = if mag_i >= mag_j {
-            (r.my_i, r.mz_i)
-        } else {
-            (r.my_j, r.mz_j)
-        };
-        [my as f64, mz as f64, -(r.n as f64)]
-    }));
+    path.extend(records.iter().map(MemberStepState::mn_surface_point));
     path
 }
 
@@ -745,7 +683,6 @@ fn draw_hinge_detail_content(
         .iter()
         .find(|(id, _)| *id == elem_id)
         .map(|(_, s)| s.clone());
-    let dominant_z = dominant_bend_axis_z(&records[records.len() - 1]);
 
     let step = hinge_step_selector(ui, &mut viewport.hinge_step, &records);
     if matches!(
@@ -785,7 +722,7 @@ fn draw_hinge_detail_content(
         }
         None => return,
     };
-    let bend_dir_z = effective_bend_dir_z(view.model, dominant_z);
+    let bend_dir_z = records[records.len() - 1].bend_axis_z(view.model);
 
     ui.label(format!("解析モデル: {}", analysis_model_label(view.model)));
     if let Some((name, rule)) = hinge_history_label(
@@ -1638,21 +1575,21 @@ mod tests {
     #[test]
     fn dominant_bend_axis_z_picks_larger_axis() {
         let s = step(50.0, -10.0, 5.0, 5.0, 0.0);
-        assert!(dominant_bend_axis_z(&s));
+        assert!(s.bend_axis_z(AnalysisHingeModel::Fiber));
     }
 
     /// 弱軸(My)成分の絶対値が大きければ弱軸を採用する。
     #[test]
     fn dominant_bend_axis_z_picks_weak_axis_when_larger() {
         let s = step(5.0, 5.0, 50.0, -10.0, 0.0);
-        assert!(!dominant_bend_axis_z(&s));
+        assert!(!s.bend_axis_z(AnalysisHingeModel::Fiber));
     }
 
     /// 同値なら強軸を採用する（`>=` 判定）。
     #[test]
     fn dominant_bend_axis_z_ties_favor_strong_axis() {
         let s = step(10.0, 0.0, 10.0, 0.0, 0.0);
-        assert!(dominant_bend_axis_z(&s));
+        assert!(s.bend_axis_z(AnalysisHingeModel::Fiber));
     }
 
     /// 2 点列の近似一致（レコードは f32 格納のため f64 リテラルとの完全一致は
@@ -2723,9 +2660,12 @@ mod tests {
         assert_eq!(concentrated.model, AnalysisHingeModel::ConcentratedSpring);
 
         let weak_dominant = step(50.0, -10.0, 200.0, -150.0, 0.0);
-        assert!(!dominant_bend_axis_z(&weak_dominant), "弱軸支配の前提");
         assert!(
-            effective_bend_dir_z(concentrated.model, dominant_bend_axis_z(&weak_dominant)),
+            !weak_dominant.bend_axis_z(AnalysisHingeModel::Fiber),
+            "弱軸支配の前提"
+        );
+        assert!(
+            weak_dominant.bend_axis_z(concentrated.model),
             "集中ばねは弱軸支配でも強軸(Mz)に固定"
         );
 
@@ -2743,7 +2683,7 @@ mod tests {
         .expect("配筋は妥当");
         assert_eq!(fiber_view.model, AnalysisHingeModel::Fiber);
         assert!(
-            !effective_bend_dir_z(fiber_view.model, dominant_bend_axis_z(&weak_dominant)),
+            !weak_dominant.bend_axis_z(fiber_view.model),
             "ファイバーは支配軸（弱軸 My）に従う"
         );
     }
@@ -3093,7 +3033,7 @@ mod tests {
         );
         assert!(view.backbone.is_none());
         assert!(view.mn_linear.is_none());
-        assert!(!effective_bend_dir_z(view.model, false));
+        assert!(!step(0.0, 0.0, 1.0, 0.0, 0.0).bend_axis_z(view.model));
         let surface = view.mn_surface.unwrap();
         for (bend_dir_z, moment_limit) in [(false, surface.mp_y), (true, surface.mp_z)] {
             let (positive, negative) = mn_beta_columns(mn_draw::N_BETA, bend_dir_z);

@@ -66,6 +66,12 @@ impl WallSlit {
 }
 
 impl WallPlate {
+    /// 自重負担率の合計が 1 から許容差を超えて外れた場合にその合計を返す。個別の値の妥当性は別途確認する。
+    pub fn self_weight_share_sum_error(shares: &[f64]) -> Option<f64> {
+        let total = shares.iter().sum::<f64>();
+        ((total - 1.0).abs() > 1e-9).then_some(total)
+    }
+
     /// 要素にならない囲まれた壁版の自重負担率が指定済みかつ妥当か。
     ///
     /// 負担率の要素数は、支持先の解決に使う壁版割当領域の境界辺数と一致していればよい
@@ -81,7 +87,7 @@ impl WallPlate {
                     .self_weight_shares
                     .iter()
                     .all(|r| r.is_finite() && *r >= 0.0)
-                && (self.self_weight_shares.iter().sum::<f64>() - 1.0).abs() <= 1e-9
+                && Self::self_weight_share_sum_error(&self.self_weight_shares).is_none()
         })
     }
 

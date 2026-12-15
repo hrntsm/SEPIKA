@@ -232,6 +232,20 @@ impl BalancedStoryCut<'_> {
 }
 
 impl PushoverResult {
+    /// 全ヒンジの最大塑性率。ヒンジがない場合は 0。
+    pub fn max_member_ductility(&self) -> f64 {
+        self.hinges.iter().map(|h| h.ductility).fold(0.0, f64::max)
+    }
+
+    /// 下から数えた層（0始まり）の層せん断力絶対値の最大 [N]。記録がなければ 0。
+    pub fn max_abs_story_shear_n(&self, index: usize) -> f64 {
+        self.capacity_curve
+            .iter()
+            .filter_map(|p| p.story_shear.get(index).copied())
+            .map(f64::abs)
+            .fold(0.0, f64::max)
+    }
+
     /// 指定した確定ステップを部材の適用範囲から設計に採用できない理由。
     pub fn member_design_unavailable_at(&self, step: u32) -> Option<String> {
         if self

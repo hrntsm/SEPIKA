@@ -159,19 +159,9 @@ impl ViewportState {
         if self.static_unavailable {
             return None;
         }
-        let Some(key) = self.static_key else {
-            return app.current_static();
-        };
-        let bundle = app.core.scoped.results.as_ref()?;
-        match key {
-            crate::app::StaticKey::Case(key) => bundle
-                .statics
-                .iter()
-                .find(|(entry, _)| *entry == key)
-                .map(|(_, result)| result),
-            crate::app::StaticKey::Combo(index) => {
-                bundle.combos.get(index).map(|(_, result)| result)
-            }
+        match self.static_key {
+            Some(key) => app.static_result(key),
+            None => app.current_static(),
         }
     }
 

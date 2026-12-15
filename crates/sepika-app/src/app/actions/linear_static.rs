@@ -6,8 +6,7 @@ use sepika_job::static_analysis::{
 };
 
 impl App {
-    #[cfg(feature = "gui")]
-    pub(crate) fn rerun_after_steel_route_two_setting_changed(&mut self) {
+    pub fn rerun_after_steel_route_two_setting_changed(&mut self) {
         let combo_index = self.selected_design_source().and_then(|key| {
             let ResultInputKey::Combo(name) = key else {
                 return None;
@@ -523,10 +522,8 @@ impl App {
             }),
             other => other,
         };
-        let invalid_display = self.core.scoped.last_static.is_some()
-            && remap(self.core.scoped.last_static).is_none()
-            || self.ui.scoped.nav.focus_result.is_some()
-                && remap(self.ui.scoped.nav.focus_result).is_none();
+        let invalid_display =
+            self.core.scoped.last_static.is_some() && remap(self.core.scoped.last_static).is_none();
         self.core.scoped.last_static = remap(self.core.scoped.last_static);
         self.ui.scoped.nav.focus_result = remap(self.ui.scoped.nav.focus_result);
         #[cfg(feature = "gui")]
@@ -585,25 +582,30 @@ impl App {
         });
     }
 
-    /// 表示対象の静的解析結果を解決する。優先順: ナビゲータ選択 → 最後に実行した結果。
+    /// 表示用の静的解析結果。ナビゲータの選択が無効なら最後に採用した結果を返す。
     pub fn current_static(&self) -> Option<&sepika_solver::statics::linear::StaticOnce> {
-        let bundle = self.core.scoped.results.as_ref()?;
-        let resolve = |key: StaticKey| -> Option<&sepika_solver::statics::linear::StaticOnce> {
-            match key {
-                StaticKey::Case(case_key) => bundle
-                    .statics
-                    .iter()
-                    .find(|(k, _)| *k == case_key)
-                    .map(|(_, s)| s),
-                StaticKey::Combo(idx) => bundle.combos.get(idx).map(|(_, s)| s),
-            }
-        };
         self.ui
             .scoped
             .nav
             .focus_result
-            .and_then(resolve)
-            .or_else(|| self.core.scoped.last_static.and_then(resolve))
+            .and_then(|key| self.static_result(key))
+            .or_else(|| self.static_result(self.core.scoped.last_static?))
+    }
+
+    /// 指定結果を取得する。現入力との一致は require_result_input で確認する。
+    pub fn static_result(
+        &self,
+        key: StaticKey,
+    ) -> Option<&sepika_solver::statics::linear::StaticOnce> {
+        let bundle = self.core.scoped.results.as_ref()?;
+        match key {
+            StaticKey::Case(case_key) => bundle
+                .statics
+                .iter()
+                .find(|(k, _)| *k == case_key)
+                .map(|(_, s)| s),
+            StaticKey::Combo(idx) => bundle.combos.get(idx).map(|(_, s)| s),
+        }
     }
 
     /// 結果表示の対象を切り替える（ナビゲータ・結果タブの選択ドロップダウン共通）。
@@ -716,17 +718,11 @@ impl App {
     }
 
     pub(crate) fn seismic_case_id(&self, dir: SeismicDir) -> Option<LoadCaseId> {
-        let name = match dir {
-            SeismicDir::X => sepika_core::model::EX_CASE_NAME,
-            SeismicDir::Y => sepika_core::model::EY_CASE_NAME,
-        };
         self.core
             .model
             .load_cases
             .iter()
-            .find(|case| {
-                case.name == name && case.kind == sepika_core::model::LoadCaseKind::Seismic
-            })
+            .find(|case| sepika_job::static_analysis::standard_seismic_direction(case) == Some(dir))
             .map(|case| case.id)
     }
 
@@ -750,6 +746,34 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removing_only_the_navigation_target_preserves_the_selected_design() {
+        let mut app = App::default();
+        let mut model = crate::sample::portal_frame();
+        model.panel_zone = sepika_core::model::PanelZoneMode::None;
+        app.load_model(model);
+        app.run_linear_static(LoadCaseId(1));
+        app.run_linear_static(LoadCaseId(0));
+        app.run_design_check();
+        let selected = app.current_static().unwrap().disp.clone();
+        let checks =
+            bincode::serialize(&app.current_design_results().unwrap().member_checks).unwrap();
+        let other = StaticCaseKey::User(LoadCaseId(1));
+        assert!(app.static_result(StaticKey::Case(other)).is_some());
+        app.ui.scoped.nav.focus_result = Some(StaticKey::Case(other));
+        assert_eq!(
+            app.selected_design_source(),
+            Some(ResultInputKey::Static(StaticCaseKey::User(LoadCaseId(0))))
+        );
+        app.remove_excluded_static_results(&(vec![other], Vec::new()));
+        assert_eq!(app.ui.scoped.nav.focus_result, None);
+        assert_eq!(app.current_static().unwrap().disp, selected);
+        assert_eq!(
+            bincode::serialize(&app.current_design_results().unwrap().member_checks).unwrap(),
+            checks
+        );
+    }
 
     #[test]
     fn connected_beam_keeps_distinct_real_end_and_face_forces_after_reopening() {

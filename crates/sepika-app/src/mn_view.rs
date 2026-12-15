@@ -8,9 +8,6 @@
 //! 材端 M-θ 骨格曲線（材端剛塑性ばねモデルと適合するファイバーモデル化の
 //! 考え方）にも切り替えられる。
 //!
-//! 計算コアは `sepika_section::mn_surface`（既存実装）。本ファイルはその結果を
-//! 可視化するのみで、力学的な計算ロジックは持たない。
-
 use crate::app::App;
 use crate::theme;
 use crate::viewer::CameraState;
@@ -18,8 +15,7 @@ use sepika_core::error::RebarGeometryError;
 use sepika_core::section_shape::SectionShape;
 use sepika_core::units::to_display::{force_kn, moment_kn_m};
 use sepika_section::mn_surface::{
-    build_simple_spring_surface, build_surface, m_phi_curve, m_theta_curve, plastic_fibers,
-    slice_at_n, MnSurface, PlasticFiber, StrengthParams, YieldModelKind,
+    initial_lp_mm, MThetaCurves, MnComparison, StrengthParams, YieldModelKind,
 };
 
 /// 曲面の格子解像度（経線方向・周方向）。
@@ -35,22 +31,13 @@ fn model_color(kind: YieldModelKind) -> egui::Color32 {
     }
 }
 
-/// 断面・材料強度から算定した曲面/ファイバのキャッシュ。
-/// 断面（`section_idx` と、その断面の形状 `shape`）と `strength` が前回と同じ間は
-/// 再利用する。
-///
-/// **`shape` を鍵に含めるのは必須である**。曲面は断面形状そのものから算定するため、
-/// 添字だけを鍵にすると、同じ添字の断面が別物へ変わったとき（断面寸法の編集や、
-/// モデルの差し替え）に前の断面の曲面を有効と判定して表示し続ける。断面と一致しない
-/// 耐力曲面の表示は、実際より大きい耐力を読み取りうる危険側の誤りである。
+// 同じ添字の断面が編集・置換されるため、形状も照合する。
 struct MnCache {
     section_idx: usize,
     shape: SectionShape,
     strength: StrengthParams,
-    simple: MnSurface,
-    fiber: MnSurface,
-    /// マルチファイバー用ファイバ配置（軸力スライス計算・単純バネの耐力算定に使用）
-    fiber_fibers: Vec<PlasticFiber>,
+    comparison: MnComparison,
+    m_theta: Option<(MThetaKey, MThetaCurves)>,
 }
 
 /// 下段2Dプロットの表示モード。
@@ -63,28 +50,12 @@ pub enum SlicePlotMode {
     MTheta,
 }
 
-/// M-θ サブキャッシュのキー。前回と同じ間は `m_phi_curve` の再計算（数十ms）を
-/// 省略する。`MnCache` は断面・強度の変化で作り直されるため、そこに
-/// ぶら下げると `ensure_cache` 後に可変参照が必要になり借用が競合する。
-/// そのため `MnViewState` 側に独立したサブキャッシュとして持たせ、
-/// キーに断面（`section_idx`・`shape`）と `strength` も含めて一致判定する。
-/// `shape` を含める理由は [`MnCache`] と同じ。
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 struct MThetaKey {
-    section_idx: usize,
-    shape: SectionShape,
-    strength: StrengthParams,
     n_target: f64,
     lp: f64,
     span: f64,
     bend_dir_z: bool,
-}
-
-/// M-θ プロット用の計算結果（モデル別の [θ(rad), M(N·mm)] 点列。軸力範囲外は `None`）。
-struct MThetaData {
-    fiber: Option<Vec<[f64; 2]>>,
-    /// 単純降伏バネ（材端剛塑性ばね）: (0,0)→(θy,Mlim)→(θmax,Mlim) の折れ線
-    simple: Option<Vec<[f64; 2]>>,
 }
 
 /// M-N 相関曲面ビューの状態。
@@ -113,8 +84,6 @@ pub struct MnViewState {
     /// 同じ操作感を持たせる）
     pub camera: CameraState,
     cache: Option<MnCache>,
-    /// M-θ プロット用サブキャッシュ（`MThetaKey` が前回と同じなら再利用）。
-    m_theta_cache: Option<(MThetaKey, MThetaData)>,
 }
 
 impl Default for MnViewState {
@@ -131,7 +100,6 @@ impl Default for MnViewState {
             bend_dir_z: false,
             camera: CameraState::default(),
             cache: None,
-            m_theta_cache: None,
         }
     }
 }
@@ -304,9 +272,9 @@ fn control_panel(ui: &mut egui::Ui, app: &mut App) {
 
     ui.add_space(8.0);
     ui.strong("耐力サマリ");
-    if let Some(shape) = shape.cloned() {
+    if let Some(shape) = shape {
         let section_idx = app.ui.scoped.mn_view.section_idx;
-        if let Err(error) = ensure_cache(&mut app.ui.scoped.mn_view, section_idx, &shape) {
+        if let Err(error) = ensure_cache(&mut app.ui.scoped.mn_view, section_idx, shape) {
             ui.colored_label(
                 theme::PARETO_RED,
                 format!("実配筋を生成できないため曲面を算定できません: {error}"),
@@ -314,7 +282,7 @@ fn control_panel(ui: &mut egui::Ui, app: &mut App) {
             return;
         }
         if let Some(cache) = &app.ui.scoped.mn_view.cache {
-            summary_table(ui, cache);
+            summary_table(ui, &cache.comparison);
         }
         if app.ui.scoped.mn_view.slice_mode == SlicePlotMode::MTheta {
             ui.add_space(4.0);
@@ -332,7 +300,7 @@ fn control_panel(ui: &mut egui::Ui, app: &mut App) {
 }
 
 /// 各モデルの Nc/Nt/Mpy/Mpz を並べた数値サマリ表。
-fn summary_table(ui: &mut egui::Ui, cache: &MnCache) {
+fn summary_table(ui: &mut egui::Ui, cache: &MnComparison) {
     egui::Grid::new("mn_view_summary")
         .num_columns(5)
         .striped(true)
@@ -355,138 +323,34 @@ fn summary_table(ui: &mut egui::Ui, cache: &MnCache) {
         });
 }
 
-/// 断面せい D [mm]（Lp 自動設定に用いる）。SteelPipe/RcColumnCircle は径、
-/// SteelAngle は leg_a を D とみなす。
-fn section_depth(shape: &SectionShape) -> f64 {
-    match *shape {
-        SectionShape::SteelH { height, .. }
-        | SectionShape::SteelBox { height, .. }
-        | SectionShape::SteelChannel { height, .. }
-        | SectionShape::SteelTee { height, .. } => height,
-        SectionShape::SteelAngle { leg_a, .. } => leg_a,
-        SectionShape::SteelFlatBar { thick, .. } => thick,
-        SectionShape::SteelRoundBar { dia, .. } => dia,
-        SectionShape::SteelPipe { outer_dia, .. } => outer_dia,
-        SectionShape::RcBeamRect { d, .. }
-        | SectionShape::RcColumnRect { d, .. }
-        | SectionShape::RcColumnCircle { d, .. } => d,
-        SectionShape::RcWall { thickness, .. } | SectionShape::RcSlab { thickness } => thickness,
-    }
-}
-
-/// キャッシュが古ければ再計算する（断面〔添字または形状〕、あるいは `strength` が
-/// 変化した場合）。断面が変わったときは塑性化領域長さ Lp を新断面の 0.5D へ
-/// 自動リセットする（形状の編集で断面せい D が変われば Lp も追随させる）。
-/// 実配筋を生成できない場合は `Err` を返し、古いキャッシュを破棄する。
 fn ensure_cache(
     state: &mut MnViewState,
     section_idx: usize,
     shape: &SectionShape,
 ) -> Result<(), RebarGeometryError> {
-    let section_changed = match &state.cache {
-        Some(c) => c.section_idx != section_idx || &c.shape != shape,
-        None => true,
-    };
-    let stale = section_changed
-        || state
-            .cache
-            .as_ref()
-            .is_none_or(|c| c.strength != state.strength);
-    if !stale {
+    let same_section = state
+        .cache
+        .as_ref()
+        .is_some_and(|c| c.section_idx == section_idx && &c.shape == shape);
+    if !same_section {
+        state.lp = initial_lp_mm(shape);
+    } else if state
+        .cache
+        .as_ref()
+        .is_some_and(|c| c.strength == state.strength)
+    {
         return Ok(());
     }
-
-    if section_changed {
-        state.lp = 0.5 * section_depth(shape);
-    }
-
-    let strength = state.strength;
-    let build = || -> Result<MnCache, RebarGeometryError> {
-        let fiber_fibers = plastic_fibers(shape, &strength)?;
-        let fiber = build_surface(&fiber_fibers, YieldModelKind::MultiFiber, N_ALPHA, N_BETA);
-        let simple = build_simple_spring_surface(&fiber_fibers, N_ALPHA, N_BETA);
-        Ok(MnCache {
-            section_idx,
-            shape: shape.clone(),
-            strength,
-            simple,
-            fiber,
-            fiber_fibers,
-        })
-    };
-    match build() {
-        Ok(cache) => {
-            state.cache = Some(cache);
-            Ok(())
-        }
-        Err(error) => {
-            state.cache = None;
-            Err(error)
-        }
-    }
-}
-
-/// `n_ratio`（-1.0〜1.0）をファイバーモデルの軸耐力基準で実軸力 [N] へ変換する。
-fn n_from_ratio(cache: &MnCache, n_ratio: f64) -> f64 {
-    if n_ratio >= 0.0 {
-        n_ratio * cache.fiber.n_tens
-    } else {
-        n_ratio * cache.fiber.n_comp.abs()
-    }
-}
-
-/// M-θ サブキャッシュが古ければ（`key` が前回と異なれば）再計算する。
-/// `m_phi_curve` は数十msかかりうるため、毎フレーム呼ばないための入口。
-fn ensure_m_theta_cache(
-    slot: &mut Option<(MThetaKey, MThetaData)>,
-    key: MThetaKey,
-    cache: &MnCache,
-) {
-    if let Some((k, _)) = slot {
-        if *k == key {
-            return;
-        }
-    }
-
-    let (ky, kz) = if key.bend_dir_z {
-        (0.0, 1.0)
-    } else {
-        (1.0, 0.0)
-    };
-    const N_STEPS: usize = 60;
-
-    let fiber_mphi = m_phi_curve(&cache.fiber_fibers, ky, kz, key.n_target, N_STEPS);
-    let fiber = fiber_mphi
-        .as_ref()
-        .map(|c| m_theta_curve(c, key.span, key.lp));
-
-    let simple = fiber_mphi.as_ref().and_then(|fc| {
-        let mp = if key.bend_dir_z {
-            cache.simple.mp_z
-        } else {
-            cache.simple.mp_y
-        };
-        let n_ref = if key.n_target >= 0.0 {
-            cache.simple.n_tens.max(1.0)
-        } else {
-            cache.simple.n_comp.abs().max(1.0)
-        };
-        let m_lim = mp * (1.0 - key.n_target.abs() / n_ref);
-        if m_lim <= 0.0 {
-            return None;
-        }
-        let ei0 = fc.ei0.max(1.0);
-        let theta_y = m_lim * key.span / (6.0 * ei0);
-        let theta_max = fiber
-            .as_ref()
-            .and_then(|f| f.last())
-            .map(|p| p[0])
-            .unwrap_or(theta_y * 3.0)
-            .max(theta_y);
-        Some(vec![[0.0, 0.0], [theta_y, m_lim], [theta_max, m_lim]])
+    state.cache = None;
+    let comparison = MnComparison::new(shape, &state.strength, N_ALPHA, N_BETA)?;
+    state.cache = Some(MnCache {
+        section_idx,
+        shape: shape.clone(),
+        strength: state.strength,
+        comparison,
+        m_theta: None,
     });
-
-    *slot = Some((key, MThetaData { fiber, simple }));
+    Ok(())
 }
 
 /// 右ペイン: 断面が未選択・形状未定義の場合は案内、それ以外は 3D + 2D を描画する。
@@ -499,7 +363,7 @@ fn visualization(ui: &mut egui::Ui, app: &mut App) {
     else {
         return;
     };
-    let Some(shape) = sec.shape.clone() else {
+    let Some(shape) = sec.shape.as_ref() else {
         ui.colored_label(
             theme::UI_MUTED,
             "断面形状が未定義です。断面エディタで形状を設定してください。",
@@ -508,14 +372,14 @@ fn visualization(ui: &mut egui::Ui, app: &mut App) {
     };
 
     let section_idx = app.ui.scoped.mn_view.section_idx;
-    if let Err(error) = ensure_cache(&mut app.ui.scoped.mn_view, section_idx, &shape) {
+    if let Err(error) = ensure_cache(&mut app.ui.scoped.mn_view, section_idx, shape) {
         ui.colored_label(
             theme::PARETO_RED,
             format!("実配筋を生成できないため曲面を算定できません: {error}"),
         );
         return;
     }
-    let Some(cache) = app.ui.scoped.mn_view.cache.as_ref() else {
+    let Some(cache) = app.ui.scoped.mn_view.cache.as_mut() else {
         return;
     };
 
@@ -524,7 +388,7 @@ fn visualization(ui: &mut egui::Ui, app: &mut App) {
         app.ui.scoped.mn_view.show_simple,
         app.ui.scoped.mn_view.show_fiber,
     ];
-    let n_target = n_from_ratio(cache, n_ratio);
+    let n_target = cache.comparison.axial_force_n(n_ratio);
 
     let total_h = ui.available_height();
     let (rect, response) = ui.allocate_exact_size(
@@ -535,25 +399,33 @@ fn visualization(ui: &mut egui::Ui, app: &mut App) {
     let mut cam = app.ui.scoped.mn_view.camera.clone();
     cam.apply_pointer_input(ui, &response, true, true);
 
-    draw_3d(ui, &rect, &cam, cache, show, n_target);
+    draw_3d(ui, &rect, &cam, &cache.comparison, show, n_target);
     app.ui.scoped.mn_view.camera = cam;
 
     ui.separator();
 
     match app.ui.scoped.mn_view.slice_mode {
-        SlicePlotMode::MyMz => draw_slice_plot(ui, cache, show, n_target),
+        SlicePlotMode::MyMz => draw_slice_plot(ui, &cache.comparison, show, n_target),
         SlicePlotMode::MTheta => {
             let key = MThetaKey {
-                section_idx: app.ui.scoped.mn_view.section_idx,
-                shape: shape.clone(),
-                strength: app.ui.scoped.mn_view.strength,
                 n_target,
                 lp: app.ui.scoped.mn_view.lp,
                 span: app.ui.scoped.mn_view.span,
                 bend_dir_z: app.ui.scoped.mn_view.bend_dir_z,
             };
-            ensure_m_theta_cache(&mut app.ui.scoped.mn_view.m_theta_cache, key, cache);
-            if let Some((_, data)) = &app.ui.scoped.mn_view.m_theta_cache {
+            if cache
+                .m_theta
+                .as_ref()
+                .is_none_or(|(saved, _)| *saved != key)
+            {
+                cache.m_theta = Some((
+                    key,
+                    cache
+                        .comparison
+                        .m_theta(n_target, key.span, key.lp, key.bend_dir_z),
+                ));
+            }
+            if let Some((_, data)) = &cache.m_theta {
                 draw_m_theta_plot(ui, data, show);
             }
         }
@@ -565,7 +437,7 @@ fn draw_3d(
     ui: &mut egui::Ui,
     rect: &egui::Rect,
     cam: &CameraState,
-    cache: &MnCache,
+    cache: &MnComparison,
     show: [bool; 2],
     n_target: f64,
 ) {
@@ -618,7 +490,7 @@ fn draw_slice_plane(
 }
 
 /// 2D スライスプロット（My–Mz 相関曲線、egui_plot）を描く。
-fn draw_slice_plot(ui: &mut egui::Ui, cache: &MnCache, show: [bool; 2], n_target: f64) {
+fn draw_slice_plot(ui: &mut egui::Ui, cache: &MnComparison, show: [bool; 2], n_target: f64) {
     let height = ui.available_height();
     egui_plot::Plot::new("mn_slice")
         .data_aspect(1.0)
@@ -628,15 +500,8 @@ fn draw_slice_plot(ui: &mut egui::Ui, cache: &MnCache, show: [bool; 2], n_target
         .height(height)
         .show(ui, |plot_ui| {
             if show[0] {
-                let n_ref = if n_target >= 0.0 {
-                    cache.simple.n_tens.max(1.0)
-                } else {
-                    cache.simple.n_comp.abs().max(1.0)
-                };
-                let m_scale = 1.0 - n_target.abs() / n_ref;
-                if m_scale > 0.0 {
-                    let my = m_scale * moment_kn_m(cache.simple.mp_y);
-                    let mz = m_scale * moment_kn_m(cache.simple.mp_z);
+                if let Some([my, mz]) = cache.simple_limits(n_target) {
+                    let [my, mz] = [my, mz].map(moment_kn_m);
                     let pts: Vec<[f64; 2]> = (0..=SLICE_PTS)
                         .map(|k| {
                             let th = 2.0 * std::f64::consts::PI * k as f64 / SLICE_PTS as f64;
@@ -656,8 +521,7 @@ fn draw_slice_plot(ui: &mut egui::Ui, cache: &MnCache, show: [bool; 2], n_target
             if show[1] {
                 plot_slice_curve(
                     plot_ui,
-                    &cache.fiber_fibers,
-                    n_target,
+                    cache.fiber_slice(n_target, SLICE_PTS),
                     YieldModelKind::MultiFiber,
                 );
             }
@@ -665,13 +529,7 @@ fn draw_slice_plot(ui: &mut egui::Ui, cache: &MnCache, show: [bool; 2], n_target
 }
 
 /// 軸力一定でのファイバ集合の My-Mz 相関曲線を Line として描く。
-fn plot_slice_curve(
-    plot_ui: &mut egui_plot::PlotUi<'_>,
-    fibers: &[PlasticFiber],
-    n_target: f64,
-    kind: YieldModelKind,
-) {
-    let pts = slice_at_n(fibers, n_target, SLICE_PTS);
+fn plot_slice_curve(plot_ui: &mut egui_plot::PlotUi<'_>, pts: Vec<[f64; 2]>, kind: YieldModelKind) {
     if pts.is_empty() {
         return;
     }
@@ -689,9 +547,9 @@ fn plot_slice_curve(
 
 /// M-θ 骨格曲線プロット（塑性化領域考慮、egui_plot）を描く。
 /// 単純降伏バネは材端剛塑性ばね（弾性部材+剛塑性ヒンジ）の折れ線として、
-/// マルチファイバーは `MThetaData` にキャッシュ済みの
+/// マルチファイバーは `MThetaCurves` にキャッシュ済みの
 /// 断面 M-φ 由来の骨格曲線として描く。
-fn draw_m_theta_plot(ui: &mut egui::Ui, data: &MThetaData, show: [bool; 2]) {
+fn draw_m_theta_plot(ui: &mut egui::Ui, data: &MThetaCurves, show: [bool; 2]) {
     let height = ui.available_height();
     egui_plot::Plot::new("mn_m_theta")
         .x_axis_label("θ [×10⁻³ rad]")
@@ -813,6 +671,7 @@ mod tests {
             .cache
             .as_ref()
             .expect("初回で作られる")
+            .comparison
             .fiber
             .n_comp
             .abs();
@@ -825,7 +684,7 @@ mod tests {
         let cache = state.cache.as_ref().expect("作り直される");
         assert_eq!(cache.shape, rc_rect(400.0, 900.0), "新しい形状で持ち直す");
         assert!(
-            cache.fiber.n_comp.abs() > n_comp_before,
+            cache.comparison.fiber.n_comp.abs() > n_comp_before,
             "断面せいを増やせばコンクリート断面積が増え、軸圧縮耐力も増える\
              （前の断面の曲面が残っていない）"
         );

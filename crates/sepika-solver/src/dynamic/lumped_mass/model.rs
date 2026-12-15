@@ -228,6 +228,11 @@ pub struct StoryBending {
 }
 
 impl LumpedMassModel {
+    /// 全質点の質量の合計 [t]。
+    pub fn total_mass_t(&self) -> f64 {
+        self.stories.iter().map(|s| s.mass).sum()
+    }
+
     /// 2 次元せん断串（増分 1 方向からの生成）。
     pub fn from_stories(model_type: LumpedMassType, stories: Vec<StoryStick>) -> Self {
         Self {

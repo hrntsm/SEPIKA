@@ -116,6 +116,13 @@ jobs:
         run: |
           df -h .
           if [ -d target ]; then du -sh target; fi
+      - name: GUI なしのアプリケーション依存関係を確認
+        run: |
+          dependencies=$(cargo tree -p sepika-app --no-default-features --edges normal --prefix none --locked --color never)
+          if grep -E '^(egui|egui_extras|egui_plot|eframe|rfd) ' <<< "$dependencies"; then
+            echo "GUI 無効時の依存関係に画面用ライブラリが含まれています"
+            exit 1
+          fi
       - name: Clippy実行
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       # GUI / Parquet は非デフォルト feature のため --workspace の Clippy では検証されない。

@@ -276,3 +276,28 @@ fn test_inconsistent_column_rebar_returns_err() {
     let result = plastic_fibers(&shape, &StrengthParams::default());
     assert!(result.is_err(), "不正配筋は Err を返す: {result:?}");
 }
+
+#[test]
+fn comparison_uses_signed_axial_capacity_for_both_bending_axes() {
+    let model = MnComparison::new(&sample_rc_shape(), &StrengthParams::default(), 4, 8).unwrap();
+    assert_ne!(model.fiber.n_tens, -model.fiber.n_comp);
+    for (ratio, capacity) in [(1.0, model.fiber.n_tens), (-1.0, model.fiber.n_comp)] {
+        let limit = model.axial_force_n(ratio);
+        assert_eq!(limit, capacity);
+        assert!(model.simple_limits(limit).is_none());
+        let curves = model.m_theta(limit, 4000.0, 250.0, false);
+        assert!(curves.fiber.is_none() && curves.simple.is_none());
+        let n = model.axial_force_n(ratio * 0.5);
+        let limits = model.simple_limits(n).unwrap();
+        assert_eq!(limits, [model.simple.mp_y * 0.5, model.simple.mp_z * 0.5]);
+        for z in [false, true] {
+            let curves = model.m_theta(n, 4000.0, 250.0, z);
+            let [origin, yield_point, end] = curves.simple.unwrap();
+            assert_eq!(origin, [0.0, 0.0]);
+            assert_eq!(yield_point[1], limits[usize::from(z)]);
+            assert_eq!(end[1], yield_point[1]);
+            assert!(end[0] >= yield_point[0] && yield_point[0] > 0.0);
+            assert!(curves.fiber.unwrap().len() > 2);
+        }
+    }
+}

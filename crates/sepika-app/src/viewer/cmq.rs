@@ -15,9 +15,11 @@ use super::{
     CmqAxes, CmqComponent, DiagramPlane, FrameFilter, Projector,
 };
 use sepika_core::geom::vec3::dist as member_len3;
-use sepika_core::ids::ElemId;
-use sepika_core::model::{
-    LoadCase, MemberLoadKind, Model, DL_CASE_NAME, LL_FRAME_CASE_NAME, LL_SEISMIC_CASE_NAME,
+use sepika_core::model::{MemberLoadKind, DL_CASE_NAME, LL_FRAME_CASE_NAME, LL_SEISMIC_CASE_NAME};
+#[cfg(test)]
+use sepika_core::{
+    ids::ElemId,
+    model::{LoadCase, Model},
 };
 
 /// 名前が「準備計算で `member` が埋まる自動ケース」（DL・LL(架構用)・LL(地震用)）と
@@ -49,113 +51,7 @@ fn selected_axis_label(axes: CmqAxes) -> &'static str {
     }
 }
 
-fn is_primary_beam_for_cmq(model: &Model, elem: &sepika_core::model::ElementData) -> bool {
-    if elem.kind != sepika_core::model::ElementKind::Beam || elem.nodes.len() != 2 {
-        return false;
-    }
-    let (n0, n1) = (elem.nodes[0], elem.nodes[1]);
-    let (Some(c0), Some(c1)) = (
-        model.nodes.get(n0.index()).map(|n| n.coord),
-        model.nodes.get(n1.index()).map(|n| n.coord),
-    ) else {
-        return true;
-    };
-    let tol = sepika_core::geom::MEMBER_AXIS_TOL_MM;
-    let near = |p: [f64; 3], q: [f64; 3]| sepika_core::geom::vec3::dist(p, q) <= tol;
-    let is_materialized_beam = model.beams().any(|sm| {
-        model
-            .secondary_member_end_points(sm)
-            .is_some_and(|(a, b)| (near(a, c0) && near(b, c1)) || (near(a, c1) && near(b, c0)))
-    });
-    !is_materialized_beam
-}
-
-/// 一つの主架構の大梁（`ElemId`）に載る、表示中荷重ケースの全 `MemberLoad` を束ねた
-/// グループ。荷重は（種別, 世界座標の作用方向）の対で持ち、局所 ey/ez 面への投影は
-/// 描画時に行う（投影に要素の現在の節点座標が要るため）。
-struct CmqElemGroup {
-    /// 対象の大梁。構面表示の絞り込み（`FrameFilter`）で使う。
-    elem: ElemId,
-    n0: usize,
-    n1: usize,
-    ref_vec: [f64; 3],
-    loads: Vec<(MemberLoadKind, [f64; 3])>,
-}
-
-/// 表示中荷重ケースの `member` を要素（大梁）単位でグループ化する。大梁の中間区間
-/// （小梁がとりつく位置）の荷重も同じ `ElemId` に変換済みのため、大梁1本=1グループに
-/// なる。主架構大梁以外の荷重は描画対象から外れる。柱への
-/// 節点集中荷重（`NodalLoad`）はそもそも `member` に含まれないため、同じ理由で
-/// 梁の図に出ない（梁に載らない荷重であり、これは正しい）。
-fn group_member_loads_by_elem(model: &Model, case: &LoadCase) -> Vec<CmqElemGroup> {
-    let mut order: Vec<ElemId> = Vec::new();
-    let mut groups: HashMap<ElemId, CmqElemGroup> = HashMap::new();
-    for ml in &case.member {
-        let Some(elem) = model.element(ml.elem) else {
-            continue;
-        };
-        if !is_primary_beam_for_cmq(model, elem) {
-            continue;
-        }
-        let group = groups.entry(ml.elem).or_insert_with(|| {
-            order.push(ml.elem);
-            CmqElemGroup {
-                elem: ml.elem,
-                n0: elem.nodes[0].index(),
-                n1: elem.nodes[1].index(),
-                ref_vec: elem.local_axis.ref_vector,
-                loads: Vec::new(),
-            }
-        });
-        group.loads.push((ml.kind.clone(), ml.dir));
-    }
-    order
-        .into_iter()
-        .filter_map(|id| groups.remove(&id))
-        .collect()
-}
-
-/// `MemberLoadKind` の大きさ（強度・集中荷重）を、世界座標の作用方向 `dir` から
-/// 局所軸の単位ベクトル `axis`（ey または ez。単位ベクトル前提）へ投影する。
-/// 位置（`a`/`b`）は部材長に沿った値のためそのまま、強度・大きさだけを
-/// `-dot(dir, axis)` 倍する（`dir` は呼び出し前に正規化していなくてもよい。
-/// 内部で正規化する。長さがほぼ 0 の退化した向きは、どの面にも投影できないため
-/// 寄与 0 として扱う）。
-///
-/// **符号は `dot` ではなく `-dot`。** `sepika_load::floor::fem` の固定端モーメント・
-/// 単純梁公式（`fixed_end_moments`/`simple_reactions`/`simple_beam_moment_at`）は、
-/// 正の強度・集中荷重を「`axis` の負方向（重力のように）へ作用する」ものとして
-/// 扱う教科書的な単純梁公式であり、この描画コードの規約（`+ey側=梁上側`、
-/// `sagging正=-ey側=下`）とも整合する。標準的な水平梁（`ref_vector=[0,0,1]` →
-/// 局所 ey は世界 +Z）に鉛直荷重（`dir=[0,0,-1]`）が作用する既定ケースでは
-/// `dot(dir,ey) = -1` になるため、素朴な `dot` を使うと、この改修より前から
-/// 検証済みだった符号（投影なしで `w` をそのまま使っていた）が反転してしまう。
-/// `-dot(dir,axis)` はこの既定ケースで `+1` となり、在来の符号を保ったまま
-/// 傾いた部材・弱軸成分（軸が世界上下と一致しない場合）へ一般化する。
-///
-/// **`dir` の正規化について**: `MemberLoad.dir` は構造体のドキュメントで「内部で
-/// 正規化」と説明されているが、`MemberLoad::manual`/`auto` のコンストラクタ自体は
-/// 正規化しない（呼び出し側が単位ベクトルを渡す前提）。実際の解析で部材荷重を
-/// 局所軸へ分解する `sepika_element::frame::member_load::resolve` は、この前提に
-/// 頼らず明示的に正規化してから内積を取っている。本関数も同じ流儀に揃え、
-/// 呼び出し側の実装詳細（すべて単位ベクトル定数）に暗黙に依存しないようにする。
-fn project_load(kind: MemberLoadKind, dir: [f64; 3], axis: [f64; 3]) -> MemberLoadKind {
-    let dl = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
-    let s = if dl < 1e-12 {
-        0.0
-    } else {
-        -(dir[0] * axis[0] + dir[1] * axis[1] + dir[2] * axis[2]) / dl
-    };
-    match kind {
-        MemberLoadKind::Point { a, p } => MemberLoadKind::Point { a, p: p * s },
-        MemberLoadKind::Distributed { a, b, w1, w2 } => MemberLoadKind::Distributed {
-            a,
-            b,
-            w1: w1 * s,
-            w2: w2 * s,
-        },
-    }
-}
+use sepika_job::cmq::{cmq_m_sample_xis, group_member_loads_by_elem, project_load, CmqElemGroup};
 
 /// グループ内の全荷重の単純梁反力を合算する（Q 図）。
 #[cfg(test)]
@@ -164,34 +60,6 @@ fn sum_simple_reactions(loads: &[MemberLoadKind], l: f64) -> (f64, f64) {
         .iter()
         .map(|ld| sepika_load::floor::simple_reactions(ld, l).unwrap())
         .fold((0.0, 0.0), |(ai, aj), (ri, rj)| (ai + ri, aj + rj))
-}
-
-/// M・Q図の折れ線サンプリング位置 ξ∈[0,1] を返す。
-/// 等分割に加え、`loads` に含まれる区間分布荷重の両端 a/L, b/L・集中荷重の a/L を
-/// 折れ点として正確に出すため追加する。
-fn cmq_m_sample_xis(loads: &[MemberLoadKind], l: f64) -> Vec<f64> {
-    const N: usize = 32;
-    let mut xis: Vec<f64> = (0..=N).map(|k| k as f64 / N as f64).collect();
-    if l > 1e-9 {
-        for load in loads {
-            match *load {
-                MemberLoadKind::Point { a, .. } => {
-                    let xi = (a / l).clamp(0.0, 1.0);
-                    xis.push(xi);
-                    if xi < 1.0 {
-                        xis.push((a.next_up() / l).next_up().min(1.0));
-                    }
-                }
-                MemberLoadKind::Distributed { a, b, .. } => {
-                    xis.push((a / l).clamp(0.0, 1.0));
-                    xis.push((b / l).clamp(0.0, 1.0));
-                }
-            }
-        }
-    }
-    xis.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    xis.dedup_by(|a, b| *a == *b);
-    xis
 }
 
 /// ポリゴンを塗り（`convex_polygon`, `Stroke::NONE`）と輪郭（閉じない折れ線
@@ -235,22 +103,25 @@ struct CmqTrace {
 }
 
 fn trace_max_shear(trace: &CmqTrace) -> f64 {
-    let index = match trace.plane {
-        DiagramPlane::Ey => 1,
-        DiagramPlane::Ez => 2,
-    };
     cmq_m_sample_xis(&trace.loads, trace.l)
         .into_iter()
-        .map(|xi| trace.section.at(xi).expect("CMQの有限な全長比")[index].abs())
+        .map(|xi| {
+            trace
+                .plane
+                .moment_shear(&trace.section, xi)
+                .expect("CMQの有限な全長比")
+                .1
+                .abs()
+        })
         .fold(0.0_f64, f64::max)
 }
 
 fn trace_moment(trace: &CmqTrace, xi: f64) -> f64 {
-    let force = trace.section.at(xi).expect("CMQの有限な全長比");
-    match trace.plane {
-        DiagramPlane::Ey => force[5],
-        DiagramPlane::Ez => -force[4],
-    }
+    trace
+        .plane
+        .moment_shear(&trace.section, xi)
+        .expect("CMQの有限な全長比")
+        .0
 }
 
 /// `CmqTrace::plane` に応じた塗り・輪郭の不透明度倍率（0.0〜1.0）。
@@ -342,38 +213,11 @@ pub(super) fn draw_cmq_diagram_with_view(
     let mut cmq_error = None;
     let responses: HashMap<_, _> = groups
         .iter()
-        .filter_map(|group| {
-            let data = app.core.model.element(group.elem)?;
-            let loads = group
-                .loads
-                .iter()
-                .map(|(kind, dir)| {
-                    sepika_core::model::MemberLoad::manual(group.elem, *dir, kind.clone())
-                })
-                .collect::<Vec<_>>();
-            match sepika_element::frame::member_load::cmq_with_rigid_zone(
-                &app.core.model,
-                data,
-                &loads,
-            ) {
-                Ok(response) => {
-                    let ends = app
-                        .core
-                        .model
-                        .primary_frame_axis_ends(data)
-                        .expect("CMQ応答で検証済みの実材軸")
-                        .unwrap_or_else(|| {
-                            [
-                                app.core.model.nodes[group.n0].coord,
-                                app.core.model.nodes[group.n1].coord,
-                            ]
-                        });
-                    Some((group.elem, (response.section, ends)))
-                }
-                Err(reason) => {
-                    cmq_error = Some(reason);
-                    None
-                }
+        .filter_map(|group| match group.response(&app.core.model) {
+            Ok(response) => Some((group.elem, response)),
+            Err(reason) => {
+                cmq_error = Some(reason);
+                None
             }
         })
         .collect();
@@ -400,19 +244,14 @@ pub(super) fn draw_cmq_diagram_with_view(
                     .map(|(kind, dir)| project_load(kind.clone(), *dir, axis_dir))
                     .collect();
                 let section = section.clone();
-                let (m_index, sign) = match plane {
-                    DiagramPlane::Ey => (5, 1.0),
-                    DiagramPlane::Ez => (4, -1.0),
-                };
-                let fi = section.at(0.0).ok()?;
-                let fj = section.at(1.0).ok()?;
+                let c = plane.fixed_end_moments(&section).ok()?;
                 Some(CmqTrace {
                     ends: *ends,
                     l,
                     offset_dir,
                     loads,
                     plane,
-                    c: (-sign * fi[m_index], sign * fj[m_index]),
+                    c,
                     section,
                 })
             })
@@ -561,11 +400,10 @@ pub(super) fn draw_cmq_diagram_with_view(
                 let samples: Vec<_> = cmq_m_sample_xis(&t.loads, t.l)
                     .into_iter()
                     .map(|xi| {
-                        let force = t.section.at(xi).expect("CMQの有限な全長比");
-                        let value = force[match t.plane {
-                            DiagramPlane::Ey => 1,
-                            DiagramPlane::Ez => 2,
-                        }];
+                        let (_, value) = t
+                            .plane
+                            .moment_shear(&t.section, xi)
+                            .expect("CMQの有限な全長比");
                         (xi, value)
                     })
                     .collect();

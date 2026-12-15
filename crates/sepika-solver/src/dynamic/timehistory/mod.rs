@@ -16,6 +16,7 @@ mod common;
 mod config;
 mod history;
 mod linear;
+mod member;
 mod nonlinear;
 mod recording;
 mod result;
@@ -23,6 +24,7 @@ mod result;
 pub(crate) use common::NewmarkCoeffs;
 pub use config::{GroundMotion, NewmarkCfg};
 pub use linear::{linear_time_history_analysis, linear_time_history_with_force_observer};
+pub use member::{member_axis_endpoints, MemberAxisEndpoints};
 pub use nonlinear::{
     nonlinear_time_history_analysis, nonlinear_time_history_with_force_observer,
     nonlinear_time_history_with_prepared_elements, NonlinearThCfg,

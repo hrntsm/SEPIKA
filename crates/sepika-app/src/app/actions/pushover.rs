@@ -5,11 +5,7 @@
 use super::*;
 
 impl App {
-    #[cfg(any(feature = "gui", test))]
-    pub(crate) fn set_rc_wall_shear_method(
-        &mut self,
-        method: sepika_core::model::RcWallShearMethod,
-    ) {
+    pub fn set_rc_wall_shear_method(&mut self, method: sepika_core::model::RcWallShearMethod) {
         if method != self.core.model.stress_cfg.rc_wall_shear_method {
             self.core.scoped.undo.run(
                 &mut self.core.model,
@@ -27,22 +23,22 @@ impl App {
     ) -> Result<[f64; 2], String> {
         self.adopted_wall_capacity_for(
             elem,
-            analysis,
+            analysis.kind(),
             self.core.scoped.pushover_view_dir,
             self.core.scoped.view_vibration_case,
         )
     }
 
-    #[cfg(feature = "gui")]
-    pub(crate) fn adopted_wall_capacity_for(
+    /// 採用した非線形解析の壁の初期 Qu [N]。線形静解析は None を指定する。
+    pub fn adopted_wall_capacity_for(
         &self,
         elem: &sepika_core::model::ElementData,
-        analysis: crate::viewer::ModelingAnalysis,
+        analysis: Option<sepika_core::model::AnalysisKind>,
         direction: SeismicDir,
         vibration_case: Option<VibrationCaseId>,
     ) -> Result<[f64; 2], String> {
         let capacities = match analysis {
-            crate::viewer::ModelingAnalysis::Incremental => {
+            Some(sepika_core::model::AnalysisKind::Incremental) => {
                 let dir = direction;
                 self.require_result_input(ResultInputKey::Pushover(dir))?;
                 &self
@@ -50,7 +46,7 @@ impl App {
                     .ok_or("採用増分runがありません")?
                     .wall_capacities
             }
-            crate::viewer::ModelingAnalysis::TimeHistory => {
+            Some(sepika_core::model::AnalysisKind::TimeHistory) => {
                 let case = vibration_case.ok_or("表示する非線形時刻歴ケースが未選択です")?;
                 self.require_result_input(ResultInputKey::TimeHistory(case))?;
                 let result = self
@@ -68,9 +64,7 @@ impl App {
                     .ok_or("採用非線形時刻歴runがありません")?;
                 &result.wall_capacities
             }
-            crate::viewer::ModelingAnalysis::Static => {
-                return Err("線形静解析に初期Quはありません".into())
-            }
+            None => return Err("線形静解析に初期Quはありません".into()),
         };
         let qu = capacities
             .iter()
@@ -102,8 +96,7 @@ impl App {
     }
 
     /// 結果タブの増分解析表示方向を切り替える。
-    #[cfg(any(test, feature = "gui"))]
-    pub(crate) fn set_pushover_view_dir(&mut self, dir: SeismicDir) {
+    pub fn set_pushover_view_dir(&mut self, dir: SeismicDir) {
         if self.core.scoped.pushover_view_dir == dir {
             return;
         }

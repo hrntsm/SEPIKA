@@ -18,12 +18,7 @@ impl App {
     /// `.ovika` に残り、再読込時に「内容が変わっている」という事実と異なる
     /// 通知が出る）。ハッシュは [`Self::run_time_history_from_library`] で
     /// 実行したときにだけ結び直す。
-    ///
-    /// 呼び出し元（波形ライブラリのドロップダウン）は gui 機能配下にしかないため、
-    /// gui 機能を無効にしたビルドでは未使用になる。テストからは呼べるよう
-    /// `cfg(any(test, feature = "gui"))` とする。
-    #[cfg(any(test, feature = "gui"))]
-    pub(crate) fn set_wave_library_selection(&mut self, name: Option<String>) {
+    pub fn set_wave_library_selection(&mut self, name: Option<String>) {
         if name != self.core.scoped.wave_library_selection {
             self.core.scoped.wave_library_selection = name;
             self.core.scoped.wave_library_selected_sha256 = None;
@@ -173,7 +168,6 @@ impl App {
     }
 
     /// 指定ディレクトリ内の波形を読み、失敗は通知して `None` を返す。
-    #[cfg(feature = "gui")]
     pub(crate) fn read_wave_library_file(
         &mut self,
         dir: &std::path::Path,
@@ -192,7 +186,6 @@ impl App {
     ///
     /// 解析設定を引数で受けるのは、質点系が `th_dt`・`th_dir` を質点系側の値
     /// （`lumped_th_dt`・`lumped_dir`）へ差し替えた写しを渡すためである。
-    #[cfg(feature = "gui")]
     pub(crate) fn ground_motion_or_report(
         &mut self,
         cfg: &crate::app::AnalysisSettings,
@@ -211,7 +204,6 @@ impl App {
     /// 時刻歴応答解析をジョブ実行する。実行時点のファイル内容の SHA-256 を
     /// `wave_library_selected_sha256` へ記録する（保存時にこれも同梱され、
     /// 次回読込時の内容検証に使われる）。
-    #[cfg(feature = "gui")]
     pub fn run_time_history_from_library(&mut self) {
         if self.core.scoped.wave_library_selection.is_none() {
             return;
@@ -223,8 +215,7 @@ impl App {
         self.run_time_history_from_library_in(&dir);
     }
 
-    #[cfg(feature = "gui")]
-    pub(crate) fn run_time_history_from_library_in(&mut self, dir: &std::path::Path) {
+    pub fn run_time_history_from_library_in(&mut self, dir: &std::path::Path) {
         let Some(name) = self.core.scoped.wave_library_selection.clone() else {
             return;
         };

@@ -71,9 +71,43 @@ pub fn rainflow_cycles(series: &[f64]) -> Vec<RainflowCycle> {
     cycles
 }
 
+/// 代表応答系列の絶対値最大、等価繰返し数、最大振れ幅。振幅の単位は入力と同じ。
+#[derive(Debug, Default, PartialEq)]
+pub struct RainflowSummary {
+    pub peak_abs: f64,
+    pub equivalent_cycles: f64,
+    pub max_range: f64,
+}
+
+/// 空の系列ではすべてゼロ。片振幅の履歴も半サイクルとして数える。
+pub fn rainflow_summary(series: &[f64]) -> RainflowSummary {
+    let mut result = RainflowSummary {
+        peak_abs: series.iter().fold(0.0_f64, |m, v| m.max(v.abs())),
+        ..Default::default()
+    };
+    for cycle in rainflow_cycles(series) {
+        result.equivalent_cycles += cycle.count;
+        result.max_range = result.max_range.max(cycle.range);
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summary_counts_open_cycles_and_preserves_the_negative_peak() {
+        assert_eq!(rainflow_summary(&[]), RainflowSummary::default());
+        assert_eq!(
+            rainflow_summary(&[-4.0, 2.0]),
+            RainflowSummary {
+                peak_abs: 4.0,
+                equivalent_cycles: 0.5,
+                max_range: 6.0
+            }
+        );
+    }
 
     #[test]
     fn test_turning_points_filters_intermediate() {

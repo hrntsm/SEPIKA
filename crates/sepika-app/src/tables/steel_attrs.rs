@@ -6,9 +6,8 @@
 
 use crate::app::App;
 use sepika_core::ids::ElemId;
-use sepika_core::model::{
-    ColumnEndSupports, ElementData, ElementKind, FrameSectionUse, Model, SteelDesignAttr,
-};
+use sepika_core::model::{ColumnEndSupports, ElementKind, SteelDesignAttr};
+use sepika_design_jp::steel::{is_steel_girder, is_symmetric_h_column};
 use sepika_edit::{RemoveSteelDesignAttr, SetSteelDesignAttr};
 
 /// S造検定属性フォームのドラフト状態（GUI 専用）。
@@ -62,27 +61,6 @@ impl SteelAttrDraft {
         self.lk_y_direct = attr.lk_y_direct.map(|v| v.to_string()).unwrap_or_default();
         self.lk_z_direct = attr.lk_z_direct.map(|v| v.to_string()).unwrap_or_default();
     }
-}
-
-fn is_symmetric_h_column(model: &Model, elem: &ElementData) -> bool {
-    let section = model.element_section(elem);
-    let material = model.element_material(elem).map(|mat| mat.category);
-    elem.kind.is_primary_frame_support()
-        && section.is_some_and(|sec| {
-            sec.frame_use == Some(FrameSectionUse::Column)
-                && sepika_design_jp::steel::is_symmetric_h_section(sec)
-        })
-        && sepika_core::structure_kind::structure_kind_of(section, material)
-            == sepika_core::structure_kind::StructureKind::S
-}
-
-pub(super) fn is_steel_girder(model: &Model, elem: &ElementData) -> bool {
-    sepika_design_jp::MemberKind::try_of_element(elem, model)
-        == Ok(sepika_design_jp::MemberKind::Girder)
-        && sepika_core::structure_kind::structure_kind_of(
-            model.element_section(elem),
-            model.element_material(elem).map(|mat| mat.category),
-        ) == sepika_core::structure_kind::StructureKind::S
 }
 
 /// 横座屈長さ lb 直接入力（始端/中央/終端）をパースする。3 欄すべて空欄なら

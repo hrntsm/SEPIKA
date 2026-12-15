@@ -11,10 +11,55 @@ use sepika_core::model::{
 };
 use sepika_load::floor::{self, BeamLoad, LoadShape, LoadTarget};
 use sepika_load::secondary::{resolve_nodal_to_primary, SPAN_TOL_MM};
-use sepika_solver::statics::analysis::{self, AiMode, SeismicDir};
+use sepika_solver::statics::analysis::{self, SeismicDir};
 
 use crate::error::JobError;
 use crate::settings::AnalysisSettings;
+
+/// 同じケース ID の基準案に対する自動生成荷重の差。比較元がない場合は差を返さない。
+pub struct AutoLoadComparison {
+    pub nodal_count: usize,
+    pub nodal_force_n: [f64; 3],
+    pub nodal_difference_n: Option<[f64; 3]>,
+    pub member_count: usize,
+    pub member_changed: Option<bool>,
+}
+
+/// 手入力を除き、節点荷重の合計と案−基準の差を全体座標 XYZ 順 [N] で返す。
+pub fn compare_auto_loads(case: &LoadCase, baseline: &Model) -> AutoLoadComparison {
+    fn nodal(case: &LoadCase) -> (usize, [f64; 3]) {
+        let mut count = 0;
+        let mut sum = [-0.0; 3];
+        for load in case.nodal.iter().filter(|l| l.source.is_auto()) {
+            count += 1;
+            for (total, v) in sum.iter_mut().zip(load.values) {
+                *total += v;
+            }
+        }
+        (count, sum)
+    }
+    fn members(case: &LoadCase) -> Vec<&MemberLoad> {
+        case.member.iter().filter(|l| l.source.is_auto()).collect()
+    }
+    let base = baseline.load_cases.iter().find(|other| other.id == case.id);
+    let (nodal_count, nodal_force_n) = nodal(case);
+    let nodal_difference_n = base.map(|other| {
+        let (_, base_force_n) = nodal(other);
+        std::array::from_fn(|i| nodal_force_n[i] - base_force_n[i])
+    });
+    let current = members(case);
+    // PartialEq では同じビット列の NaN が不一致になり、符号付きゼロの違いも失われる。
+    let member_changed = base.map(|other| {
+        bincode::serialize(&members(other)).unwrap() != bincode::serialize(&current).unwrap()
+    });
+    AutoLoadComparison {
+        nodal_count,
+        nodal_force_n,
+        nodal_difference_n,
+        member_count: current.len(),
+        member_changed,
+    }
+}
 
 pub(crate) fn auto_load_case_index(model: &Model, name: &str) -> Option<usize> {
     model.load_cases.iter().position(|case| case.name == name)
@@ -415,11 +460,7 @@ pub fn compute_seismic_auto_load_cases(
         return AutoLoadComputeResult { cases, notices };
     }
 
-    let t = match settings.ai_mode {
-        AiMode::Approx => Some(analysis::approximate_period_s(model)),
-        AiMode::SemiPrecise => design_period,
-    };
-
+    let t = settings.seismic_period_s(model, design_period);
     let Some(t) = t else {
         notices.push(
             "固有値解析の周期を用いる標準地震力は未対応です。略算を選択してください。".into(),
@@ -1363,7 +1404,7 @@ mod tests {
             fireproof: Default::default(),
         });
         let settings = AnalysisSettings {
-            ai_mode: AiMode::SemiPrecise,
+            ai_mode: analysis::AiMode::SemiPrecise,
             ..Default::default()
         };
         let result = compute_seismic_auto_load_cases(&model, &settings, None);

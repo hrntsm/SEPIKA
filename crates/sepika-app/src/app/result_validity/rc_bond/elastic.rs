@@ -1,11 +1,10 @@
-use super::beam::Layer;
 use super::*;
 use sepika_design_jp::ultimate::{
     RcBeamBondLayout, RcBeamBondSummary, RcUltimateBondMomentDistribution,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub(super) struct ElasticInput {
+pub struct ElasticInput {
     pub nonyielding: bool,
     pub basis: String,
     pub representative: bool,
@@ -17,7 +16,7 @@ pub(super) struct ElasticInput {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub(super) struct ElasticRecord {
+pub struct ElasticRecord {
     pub input: ElasticInput,
     pub summary: RcBeamBondSummary,
     pub details: Vec<String>,
@@ -51,9 +50,8 @@ impl RcBondAdoptions<'_> {
     }
 }
 
-#[cfg(any(feature = "gui", test))]
 impl App {
-    pub(super) fn preview_elastic_bond(
+    pub fn preview_elastic_bond(
         &mut self,
         id: ElemId,
         dir: SeismicDir,
@@ -122,7 +120,7 @@ impl App {
         Ok(record)
     }
 
-    pub(super) fn save_elastic_bond(
+    pub fn save_elastic_bond(
         &mut self,
         id: ElemId,
         dir: SeismicDir,

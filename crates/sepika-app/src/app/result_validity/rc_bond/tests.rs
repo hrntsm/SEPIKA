@@ -365,8 +365,8 @@ fn beam_app() -> App {
     app
 }
 
-fn through() -> beam::BeamInput {
-    beam::BeamInput {
+fn through() -> BeamInput {
+    BeamInput {
         through: true,
         cutoff: None,
         both_ends: Some(true),
@@ -376,8 +376,8 @@ fn through() -> beam::BeamInput {
         fy_mpa: 380.,
         representative: true,
         basis: "配筋図S-21・終局応力表B1".into(),
-        layers: [beam::Layer {
-            plane: beam::Plane::Unreinforced,
+        layers: [Layer {
+            plane: Plane::Unreinforced,
             clear_mm: 321.9,
             cover_mm: 49.95,
             count: 2,
@@ -403,7 +403,7 @@ fn second_layer_cutoff_preserves_evidence_and_failure_across_reopening() {
         app.run_linear_static(sepika_core::ids::LoadCaseId(i as u32));
         assert_eq!(app.core.scoped.last_error, None);
     }
-    let mut input = beam::BeamInput {
+    let mut input = BeamInput {
         through: false,
         mz_kn_m: 80.,
         cutoff: Some(RcSecondLayerCutoff {
@@ -516,7 +516,7 @@ fn second_layer_cutoff_controls_design_rank_and_qu_in_both_rank_modes() {
     let mut app = holding_clear_span::rc_rank_portal(model, false, 3000.);
     app.core.ultimate_include_bond = true;
     app.confirm_test_rc_bonds();
-    let mut input = beam::BeamInput {
+    let mut input = BeamInput {
         through: false,
         cutoff: Some(RcSecondLayerCutoff {
             bars: vec![Cutoff { length_mm: 1700. }; 2],
@@ -526,7 +526,7 @@ fn second_layer_cutoff_controls_design_rank_and_qu_in_both_rank_modes() {
         }),
         ..through()
     };
-    input.layers[1].plane = beam::Plane::Unconfirmed;
+    input.layers[1].plane = Plane::Unconfirmed;
     app.save_beam_bond(BEAM, X, Positive, input.clone())
         .unwrap();
     let reason = app.compute_holding_capacity().err().unwrap();
@@ -561,7 +561,7 @@ fn second_layer_cutoff_controls_design_rank_and_qu_in_both_rank_modes() {
 fn second_layer_cutoff_records_shortage_even_without_stress_results() {
     use sepika_design_jp::ultimate::{RcSecondLayerBar::Cutoff, RcSecondLayerCutoff};
     let mut app = beam_app();
-    let input = beam::BeamInput {
+    let input = BeamInput {
         through: false,
         both_ends: Some(false),
         layers: Default::default(),
@@ -718,7 +718,7 @@ fn beam_planes_reach_the_ultimate_table_and_report_only_in_the_recorded_directio
 fn a_partial_beam_failure_survives_disabling_reopening_and_restoring_the_section() {
     let mut app = beam_app();
     let mut partial = through();
-    partial.layers[0].plane = beam::Plane::Unconfirmed;
+    partial.layers[0].plane = Plane::Unconfirmed;
     app.save_beam_bond(BEAM, X, Positive, partial).unwrap();
     let mut passing = through();
     passing.both_ends = Some(false);
@@ -757,7 +757,7 @@ fn an_unknown_inner_plane_is_pending_until_separately_confirmed() {
         .save_beam_bond(BEAM, X, Positive, input.clone())
         .is_err());
     input.through = true;
-    input.layers[1].plane = beam::Plane::Unconfirmed;
+    input.layers[1].plane = Plane::Unconfirmed;
     app.save_beam_bond(BEAM, X, Positive, input.clone())
         .unwrap();
     let mut app = reopen(app);
@@ -766,7 +766,7 @@ fn an_unknown_inner_plane_is_pending_until_separately_confirmed() {
     assert!(checks.beam_check(BEAM).unwrap().unwrap().layers[1]
         .stress
         .is_err());
-    input.layers[1].plane = beam::Plane::Reinforced;
+    input.layers[1].plane = Plane::Reinforced;
     input.layers[1].area_mm2 = 142.66;
     input.layers[1].spacing_mm = 100.;
     app.save_beam_bond(BEAM, X, Positive, input).unwrap();
@@ -837,7 +837,7 @@ fn signed_bond_preview_requires_current_evidence_and_keeps_length_failure_after_
             w2: 10.,
         },
     ));
-    let mut input = elastic::ElasticInput {
+    let mut input = ElasticInput {
         nonyielding: true,
         basis: "S-11 非降伏・配筋詳細・荷重表".into(),
         representative: true,
@@ -1057,7 +1057,7 @@ fn slab_frame_preserves_second_layer_cutoff_adoption_without_slab_reinforcement(
         RcSecondLayerCutoff,
     };
     let mut app = slab_frame(true);
-    let mut input = beam::BeamInput {
+    let mut input = BeamInput {
         through: false,
         both_ends: Some(false),
         cutoff: Some(RcSecondLayerCutoff {
@@ -1092,7 +1092,7 @@ fn slab_frame_preserves_second_layer_cutoff_adoption_without_slab_reinforcement(
 fn slab_frame_preserves_directional_bond_rank_and_capacity_holds_after_reopening() {
     use sepika_design_jp::ultimate::{RcBeamBondLayout, RcUltimateBondMomentDistribution};
     let mut app = slab_frame(false);
-    let input = elastic::ElasticInput {
+    let input = ElasticInput {
         nonyielding: true,
         basis: "試験用一段通し筋・代表性未確認".into(),
         representative: false,

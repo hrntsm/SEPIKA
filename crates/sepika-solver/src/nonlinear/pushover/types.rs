@@ -459,6 +459,43 @@ pub struct MemberStepState {
     pub spring_rz_j: f32,
 }
 
+impl MemberStepState {
+    /// 集中ばねは強軸、それ以外は両端の最大絶対モーメントが大きい軸を選ぶ。同値は強軸。
+    pub fn bend_axis_z(&self, model: sepika_element::factory::AnalysisHingeModel) -> bool {
+        model == sepika_element::factory::AnalysisHingeModel::ConcentratedSpring
+            || self.mz_i.abs().max(self.mz_j.abs()) >= self.my_i.abs().max(self.my_j.abs())
+    }
+
+    /// i・j 端の [回転角 (rad), モーメント (N·mm)]。強軸に限り集中ばねの変形を選択できる。
+    pub fn moment_rotation(&self, axis_z: bool, spring: bool) -> [[f64; 2]; 2] {
+        let ends = match (axis_z, spring) {
+            (true, true) => [[self.spring_rz_i, self.mz_i], [self.spring_rz_j, self.mz_j]],
+            (true, false) => [[self.rz_i, self.mz_i], [self.rz_j, self.mz_j]],
+            (false, _) => [[self.ry_i, self.my_i], [self.ry_j, self.my_j]],
+        };
+        ends.map(|pair| pair.map(f64::from))
+    }
+
+    /// 指定軸で絶対値が大きい端の符号付きモーメント [N·mm]。同値は i 端。
+    pub fn governing_moment_nmm(&self, axis_z: bool) -> f64 {
+        let [i, j] = if axis_z {
+            [self.mz_i, self.mz_j]
+        } else {
+            [self.my_i, self.my_j]
+        };
+        f64::from(if i.abs() >= j.abs() { i } else { j })
+    }
+
+    /// 合成曲げが大きい端の [My, Mz (N·mm), N (N)]。同値は i 端。降伏曲面に合わせて引張正。
+    pub fn mn_surface_point(&self) -> [f64; 3] {
+        let i = [self.my_i as f64, self.mz_i as f64];
+        let j = [self.my_j as f64, self.mz_j as f64];
+        let mag = |[my, mz]: [f64; 2]| (my.powi(2) + mz.powi(2)).sqrt();
+        let [my, mz] = if mag(i) >= mag(j) { i } else { j };
+        [my, mz, -(self.n as f64)]
+    }
+}
+
 impl Default for MemberStepState {
     fn default() -> Self {
         Self {

@@ -1,4 +1,3 @@
-use super::beam::{BeamInput, BeamSection, Layer, Plane};
 use super::*;
 use sepika_design_jp::ultimate::UltimateCheck;
 use sepika_design_jp::ultimate::{RcUltimateBeamThroughBondCheck, RcUltimateBondPlacement};
@@ -86,8 +85,9 @@ impl App {
                 ui.label("確定した不適合は同じ条件で上書きできません。");
             }
             if ui.add_enabled(input.complete(), egui::Button::new("この条件で記録")).clicked() {
-                if let Some(record) = checks.record(id, input) {
-                    self.save_bond_record(id, dir, sign, record);
+                if let Err(reason) = self.save_bond_evidence(id, dir, sign, input) {
+                    ui.colored_label(crate::theme::ERROR_RED, reason);
+                } else {
                     ui.data_mut(|data| data.remove::<Evidence>(draft));
                 }
             } else {
@@ -465,7 +465,6 @@ fn show_layers(ui: &mut egui::Ui, check: &RcUltimateBeamThroughBondCheck) {
     }
 }
 
-use super::elastic::{ElasticInput, ElasticRecord};
 use sepika_design_jp::ultimate::{RcBeamBondLayout, RcUltimateBondMomentDistribution};
 
 impl App {

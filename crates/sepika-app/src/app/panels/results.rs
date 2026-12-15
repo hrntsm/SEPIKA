@@ -313,11 +313,7 @@ impl App {
                 DuctilityMethod::WeightedAverageJm => "重み付け平均Jm",
                 DuctilityMethod::FirstYield => "降伏時",
             };
-            let max_mu = po
-                .hinges
-                .iter()
-                .map(|h| h.ductility)
-                .fold(0.0_f64, f64::max);
+            let max_mu = po.max_member_ductility();
             ui.label(format!("塑性率方式: {method}"));
             ui.separator();
             ui.label(format!("最大部材塑性率 μmax = {:.2}", max_mu));
@@ -332,15 +328,7 @@ impl App {
                 .unwrap_or_else(|| sepika_core::model::default_story_name(i))
         };
         let story_max_shear_kn: Vec<f64> = (0..n_stories)
-            .map(|i| {
-                force_kn(
-                    po.capacity_curve
-                        .iter()
-                        .filter_map(|p| p.story_shear.get(i).copied())
-                        .map(f64::abs)
-                        .fold(0.0_f64, f64::max),
-                )
-            })
+            .map(|i| force_kn(po.max_abs_story_shear_n(i)))
             .collect();
         if !story_max_shear_kn.is_empty() {
             let line = story_max_shear_kn
@@ -529,7 +517,7 @@ impl App {
         let spatial = lm.is_spatial();
         let layers = self.core.model.layers();
 
-        let total_mass: f64 = lm.stories.iter().map(|s| s.mass).sum();
+        let total_mass = lm.total_mass_t();
         ui.horizontal(|ui| {
             ui.label(lm.model_type.label());
             ui.separator();
@@ -750,15 +738,7 @@ impl App {
                 })
                 .collect();
             let (roof_x, roof_y, roof_45, roof_max) = res.roof_dir_peaks();
-            let mu_x = res.ductility_dir.x.iter().cloned().fold(0.0f64, f64::max);
-            let mu_y = res.ductility_dir.y.iter().cloned().fold(0.0f64, f64::max);
-            let mu_45 = res
-                .ductility_dir
-                .deg45
-                .iter()
-                .cloned()
-                .fold(0.0f64, f64::max);
-            let mu_max = res.story_ductility.iter().cloned().fold(0.0f64, f64::max);
+            let (mu_x, mu_y, mu_45, mu_max) = res.ductility_peaks();
             if res.drift_dir.has_values() {
                 ui.label(format!(
                     "頂部最大変位 [mm]  X: {:.2}  Y: {:.2}  45°: {:.2}  最大: {:.2}",

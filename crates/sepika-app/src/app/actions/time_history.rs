@@ -89,9 +89,9 @@ impl App {
                     input,
                     self.result_source_reference(),
                 );
-                bundle.upsert_time_history(case_id, res.clone());
+                bundle.upsert_time_history(case_id, res);
                 self.core.scoped.results = Some(bundle);
-                self.set_spatial_time_history_view(case_id, &res);
+                self.set_spatial_time_history_view(case_id);
                 self.core.scoped.staleness.mark_non_calc_edited();
                 self.core.scoped.staleness.mark_fresh();
                 self.core.scoped.last_error = None;

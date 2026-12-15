@@ -376,20 +376,7 @@ impl App {
                 before,
                 after,
             };
-            #[cfg(feature = "gui")]
             let applied = self.apply_model_edit(Box::new(command));
-            #[cfg(not(feature = "gui"))]
-            let applied = {
-                let applied = self
-                    .core
-                    .scoped
-                    .undo
-                    .run(&mut self.core.model, Box::new(command));
-                if applied {
-                    self.core.scoped.staleness.mark_edited();
-                }
-                applied
-            };
             if !applied {
                 return Err(self
                     .core
@@ -428,24 +415,6 @@ mod tests {
             .unwrap();
         app.confirm_study_run(0, 1, run).unwrap()
     }
-    fn undo(app: &mut App) {
-        #[cfg(feature = "gui")]
-        app.undo_action();
-        #[cfg(not(feature = "gui"))]
-        {
-            app.core.scoped.undo.undo(&mut app.core.model);
-            app.core.scoped.staleness.mark_edited();
-        }
-    }
-    fn redo(app: &mut App) {
-        #[cfg(feature = "gui")]
-        app.redo_action();
-        #[cfg(not(feature = "gui"))]
-        {
-            app.core.scoped.undo.redo(&mut app.core.model);
-            app.core.scoped.staleness.mark_edited();
-        }
-    }
     #[test]
     fn adoption_undo_following_edit_redo_and_saved_evidence_remain_independent_of_proposal() {
         let mut app = computed();
@@ -461,15 +430,15 @@ mod tests {
         assert!(app.core.scoped.results.is_none());
         assert!(app.studies.items[0].decisions[0].is_applied());
         assert!(assign(&mut app, 1));
-        undo(&mut app);
+        app.undo_action();
         assert!(app.studies.items[0].decisions[0].is_applied());
-        undo(&mut app);
+        app.undo_action();
         assert!(!app.studies.items[0].decisions[0].is_applied());
         assert!(!app.study_main_changed(0));
         app.switch_study(Location::Proposal(0, 1)).unwrap();
         assert!(assign(&mut app, 1));
         app.switch_study(Location::Main).unwrap();
-        redo(&mut app);
+        app.redo_action();
         assert_eq!(
             app.core.model.element(ElemId(2)).unwrap().section,
             Some(SectionId(2))
@@ -569,7 +538,7 @@ mod tests {
         loaded
             .decide_study(0, confirmed, true, String::new())
             .unwrap();
-        undo(&mut loaded);
+        loaded.undo_action();
         loaded.save_project_to(path.clone());
         let mut restored = App::default();
         restored.open_project_from(path.clone());
@@ -833,7 +802,7 @@ mod tests {
     fn partial_assignment_failure_preserves_input_history_and_application_state() {
         let mut app = super::super::tests::app();
         assert!(assign(&mut app, 2));
-        undo(&mut app);
+        app.undo_action();
         assert!(app.core.scoped.undo.can_redo());
         let before = bincode::serialize(&app.core.model).unwrap();
         let state = Arc::new(AtomicBool::new(false));

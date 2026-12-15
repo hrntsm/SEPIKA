@@ -280,14 +280,7 @@ pub enum ForceComponent {
     Mz,
 }
 
-/// 応力図の張り出し面（部材局所座標のどちらの軸へ図を出すか）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum DiagramPlane {
-    /// 局所 ey 面（せい方向。強軸曲げ Mz・強軸せん断 Qy・N・Mx）
-    Ey,
-    /// 局所 ez 面（幅方向。弱軸曲げ My・弱軸せん断 Qz）
-    Ez,
-}
+pub(crate) use sepika_job::cmq::DiagramPlane;
 
 impl ForceComponent {
     /// 表示順（凡例・チェックボックスの並び）。内力ベクトルの添字順と同じ。
@@ -474,20 +467,7 @@ impl Default for CmqAxes {
     }
 }
 
-/// 検定比図の着色対象（最大＝全式の max、または特定の検定式のみ）。
-///
-/// `Kind` を選ぶと、部材・節点の色や中点ラベル・位置別マーカーが当該検定式
-/// だけの検定比（`CheckResult::components` から抽出）に基づいて決まる。
-/// 対象の式が存在しない検定位置は「フィルタ対象外」として着色・マーカー
-/// ともに描かない（詳細は `check_ratio.rs` の `ratio_for_filter` を参照）。
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub enum CheckRatioFilter {
-    /// 全検定式中の最大検定比（既定）
-    #[default]
-    Max,
-    /// 特定の検定式のみ
-    Kind(sepika_design_jp::CheckKind),
-}
+pub use crate::app::check_ratio::CheckRatioFilter;
 
 /// 描画対象の部材の絞り込み（2D 構面表示）。
 ///
@@ -661,49 +641,6 @@ pub(crate) fn wall_expanded_view_model(
     } else {
         std::borrow::Cow::Borrowed(model)
     }
-}
-
-/// 応力図・ヒンジ・時刻歴詳細で共有する材軸端点（2 節点部材または壁柱）。
-pub(super) struct MemberAxisEndpoints {
-    pub p_i: [f64; 3],
-    pub p_j: [f64; 3],
-    pub n0: usize,
-    pub n1: usize,
-}
-
-/// 部材の材軸端点。耐震壁は [`wall_element_geometry`] の壁柱（上下辺中点）を返す。
-pub(super) fn member_axis_endpoints(
-    elem: &sepika_core::model::ElementData,
-    model: &sepika_core::model::Model,
-) -> Option<MemberAxisEndpoints> {
-    use sepika_core::model::ElementKind;
-    use sepika_element::wall::wall_element::wall_element_geometry;
-
-    if matches!(elem.kind, ElementKind::Wall) && elem.nodes.len() >= 4 {
-        let g = wall_element_geometry(elem, model)?;
-        let n0 = g.bottom[0].index();
-        let n1 = g.top[0].index();
-        if model.nodes.get(n0).is_none() || model.nodes.get(n1).is_none() {
-            return None;
-        }
-        if g.h < 1e-9 {
-            return None;
-        }
-        return Some(MemberAxisEndpoints {
-            p_i: g.bottom_center,
-            p_j: g.top_center,
-            n0,
-            n1,
-        });
-    }
-    if elem.nodes.len() < 2 {
-        return None;
-    }
-    let n0 = elem.nodes[0].index();
-    let n1 = elem.nodes[1].index();
-    let p_i = model.nodes.get(n0)?.coord;
-    let p_j = model.nodes.get(n1)?.coord;
-    Some(MemberAxisEndpoints { p_i, p_j, n0, n1 })
 }
 
 pub use camera::CameraState;
@@ -1963,7 +1900,11 @@ mod wall_expanded_view_model_tests {
             .find(|e| e.kind == ElementKind::Wall)
             .expect("壁エレメント");
         let wall_id = wall.id;
-        let axis = member_axis_endpoints(wall, view.as_ref()).expect("axis");
+        let axis = sepika_solver::dynamic::timehistory::member_axis_endpoints(
+            view.elements.iter().position(|e| e.id == wall_id).unwrap(),
+            view.as_ref(),
+        )
+        .expect("axis");
         assert!((axis.p_i[2] - 0.0).abs() < 1e-6);
         assert!((axis.p_j[2] - 3000.0).abs() < 1e-6);
         assert!((axis.p_i[0] - 2000.0).abs() < 1e-6);

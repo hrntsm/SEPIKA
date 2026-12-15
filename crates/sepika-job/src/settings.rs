@@ -170,6 +170,20 @@ pub enum ThDampingModel {
 }
 
 impl AnalysisSettings {
+    /// 設計用固有周期 [s]。精算では呼び出し元が確認した一次周期だけを使う。
+    pub fn seismic_period_s(
+        &self,
+        model: &sepika_core::model::Model,
+        first_period_s: Option<f64>,
+    ) -> Option<f64> {
+        match self.ai_mode {
+            AiMode::Approx => Some(sepika_solver::statics::analysis::approximate_period_s(
+                model,
+            )),
+            AiMode::SemiPrecise => first_period_s.filter(|t| t.is_finite() && *t > 0.0),
+        }
+    }
+
     /// 解析開始前にスレッド数をプロセス全体に反映する。
     pub fn apply_parallelism(&self) {
         use sepika_math::parallelism::{set_parallelism, Parallelism};

@@ -10,6 +10,7 @@ use crate::MemberKind;
 #[cfg(test)]
 use sepika_core::model::Model;
 
+pub mod beam_bond_input;
 pub mod joint;
 pub mod rc_axial;
 mod rc_bond;

@@ -998,21 +998,10 @@ fn loads_section(ui: &mut egui::Ui, prep: &PreparationResult) {
             prep.girder_self_weights.len(),
             |row| {
                 let w = &prep.girder_self_weights[row.index()];
-                let upstand: f64 = prep
-                    .beam_upstands
-                    .iter()
-                    .filter(|s| s.beam == sepika_core::model::SupportMemberId::Primary(w.element))
-                    .map(|s| s.design_weight_n)
-                    .sum();
                 row.col(|ui| {
                     ui.label(w.element.0.to_string());
                 });
-                for n in [
-                    w.body_weight_n,
-                    w.slab_overlap_weight_n,
-                    upstand,
-                    w.body_weight_n - w.slab_overlap_weight_n + upstand,
-                ] {
+                for n in prep.girder_weights_n(w) {
                     row.col(|ui| {
                         ui.label(format!("{:.2}", force_kn(n)));
                     });

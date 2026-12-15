@@ -4,7 +4,101 @@
 //! - [`crate::design_position::is_near_design_position`] — 内力の評価位置が危険断面位置と一致するか
 //!
 
-use sepika_core::model::ElementData;
+use crate::MemberKind;
+use sepika_core::adjacency::NodeAdjacency;
+use sepika_core::ids::ElemId;
+use sepika_core::model::{ElementData, Model};
+use sepika_core::section_shape::SectionShape;
+use sepika_core::structure_kind::{member_structure_kind, StructureKind};
+use std::cell::OnceCell;
+
+/// 検定位置の区分。端部の座標は部材種別とフェース条件に従う。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CheckPosition {
+    IEnd,
+    Center,
+    JEnd,
+}
+
+/// 同じモデルの検定位置を繰り返し照合するための参照。
+pub struct CheckPositions<'a> {
+    model: &'a Model,
+    adjacency: OnceCell<NodeAdjacency>,
+}
+
+impl<'a> CheckPositions<'a> {
+    pub fn new(model: &'a Model) -> Self {
+        Self {
+            model,
+            adjacency: OnceCell::new(),
+        }
+    }
+
+    fn adjacency(&self) -> &NodeAdjacency {
+        self.adjacency
+            .get_or_init(|| NodeAdjacency::primary_frame(self.model))
+    }
+
+    /// 中央と材端が一致する場合は有効な材端を優先する。ξ は材軸全長比。
+    pub fn classify(&self, id: ElemId, xi: f64) -> Option<CheckPosition> {
+        let elem = self.model.element(id)?;
+        let kind = MemberKind::try_of_element(elem, self.model).ok()?;
+        if !matches!(kind, MemberKind::Column | MemberKind::Girder) {
+            return None;
+        }
+        let length_mm = self.model.member_length(elem);
+        let nominal = prepared_end_positions(elem, length_mm);
+        let structure = member_structure_kind(self.model, elem);
+        let shape = self.model.element_section(elem)?.shape.as_ref();
+        let at_end = |ends: [f64; 2]| {
+            ends.into_iter()
+                .zip([CheckPosition::IEnd, CheckPosition::JEnd])
+                .find_map(|(end, label)| {
+                    let matches = if xi == 0.5 || end == 0.5 {
+                        xi == end
+                    } else {
+                        same_qd1_station(end, xi)
+                    };
+                    matches.then_some(label)
+                })
+        };
+        let ends = match (kind, structure, shape) {
+            (MemberKind::Girder, StructureKind::S, _) => [0.0, 1.0],
+            (
+                MemberKind::Column,
+                StructureKind::Rc,
+                Some(SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. }),
+            ) => sepika_core::face_distance::rc_column_girder_faces(
+                self.model,
+                elem,
+                self.adjacency(),
+            )
+            .map_or(nominal, |geometry| {
+                std::array::from_fn(|side| {
+                    geometry.ends[side]
+                        .as_ref()
+                        .and_then(|end| end.as_ref().ok())
+                        .map_or(nominal[side], |face| face.position_mm / face.length_mm)
+                })
+            }),
+            _ => nominal,
+        };
+        if let Some(name) = at_end(ends).filter(|_| ends[0] < ends[1] || xi != 0.5) {
+            return Some(name);
+        }
+        if xi == 0.5 {
+            return Some(CheckPosition::Center);
+        }
+        if kind == MemberKind::Girder && matches!(shape, Some(SectionShape::RcBeamRect { .. })) {
+            let geometry = crate::rc::beam_qd1_geometry(self.model, self.adjacency(), elem).ok()?;
+            if !geometry.uses_material_end.into_iter().any(|v| v) {
+                return None;
+            }
+            return at_end(geometry.end_positions);
+        }
+        None
+    }
+}
 
 /// 公称フェースに基づく危険断面位置を正規化座標 \[0,1\] で返す。
 /// 通常RC柱検定の実材端面や、RC梁QD1の専用検定位置は含まない。
