@@ -366,11 +366,10 @@ pub fn slab_load_case_content(
     fn simple_reactions(shape: &LoadShape, len: f64) -> (f64, f64) {
         match *shape {
             LoadShape::Uniform { w } => {
-                let total = w * len;
-                (total / 2.0, total / 2.0)
+                crate::simple_beam::linear_load_reactions(0.0, len, w, w, len).into()
             }
             LoadShape::Linear { w_i, w_j } => {
-                (len * (2.0 * w_i + w_j) / 6.0, len * (w_i + 2.0 * w_j) / 6.0)
+                crate::simple_beam::linear_load_reactions(0.0, len, w_i, w_j, len).into()
             }
             LoadShape::Triangle { w0 } => {
                 let total = w0 * len / 2.0;
@@ -384,8 +383,7 @@ pub fn slab_load_case_content(
                 if len <= 1e-9 {
                     (p / 2.0, p / 2.0)
                 } else {
-                    let t = (x / len).clamp(0.0, 1.0);
-                    (p * (1.0 - t), p * t)
+                    crate::simple_beam::static_reactions(&MemberLoadKind::Point { p, a: x }, len)
                 }
             }
         }

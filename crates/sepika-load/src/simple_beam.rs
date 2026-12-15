@@ -104,10 +104,8 @@ pub fn rc_beam_q0_by_terms(
             };
             let geometry = rc_beam_geometry(model, elem)?;
             let contribution = geometry.and_then(|(length_mm, ey)| {
-                let (total_n, moment_n_mm, projection) =
-                    rc_q0_load_resultants(load, length_mm, ey)?;
-                let rj_n = moment_n_mm / length_mm;
-                let ri_n = (total_n - rj_n) * projection * factor;
+                let (ri_n, rj_n, projection) = rc_q0_reactions(load, length_mm, ey)?;
+                let ri_n = ri_n * projection * factor;
                 let rj_n = rj_n * projection * factor;
                 (ri_n.is_finite() && rj_n.is_finite()).then_some((ri_n, rj_n))
             });
@@ -123,11 +121,7 @@ pub fn rc_beam_q0_by_terms(
         .collect())
 }
 
-fn rc_q0_load_resultants(
-    load: &MemberLoad,
-    length_mm: f64,
-    ey: [f64; 3],
-) -> Option<(f64, f64, f64)> {
+fn rc_q0_reactions(load: &MemberLoad, length_mm: f64, ey: [f64; 3]) -> Option<(f64, f64, f64)> {
     use sepika_core::geom::vec3;
     if !load.dir.iter().all(|v| v.is_finite()) {
         return None;
@@ -137,33 +131,17 @@ fn rc_q0_load_resultants(
         return None;
     }
     let projection = vec3::dot(vec3::scale(load.dir, 1.0 / dir_norm), ey);
-    let (total_n, moment_n_mm) = match load.kind {
-        MemberLoadKind::Point { a, p } => {
-            if !a.is_finite() || !p.is_finite() {
-                return None;
-            }
-            (p, p * a.clamp(0.0, length_mm))
-        }
+    let valid = match load.kind {
+        MemberLoadKind::Point { a, p } => a.is_finite() && p.is_finite(),
         MemberLoadKind::Distributed { a, b, w1, w2 } => {
-            if ![a, b, w1, w2].iter().all(|v| v.is_finite()) {
-                return None;
-            }
-            let a = a.clamp(0.0, length_mm);
-            let b = b.clamp(0.0, length_mm);
-            if b <= a {
-                return Some((0.0, 0.0, projection));
-            }
-            let h_mm = b - a;
-            let total_n = (w1 + w2) * h_mm / 2.0;
-            let moment_n_mm = a * total_n + h_mm * h_mm * (w1 + 2.0 * w2) / 6.0;
-            (total_n, moment_n_mm)
+            [a, b, w1, w2].into_iter().all(f64::is_finite)
         }
     };
-    (total_n.is_finite() && moment_n_mm.is_finite() && projection.is_finite()).then_some((
-        total_n,
-        moment_n_mm,
-        projection,
-    ))
+    if !valid || !projection.is_finite() {
+        return None;
+    }
+    let (left, right) = static_reactions(&load.kind, length_mm);
+    Some((left, right, projection))
 }
 
 fn other_beam_q0_by_elem(model: &Model, lc: LoadCaseId) -> HashMap<ElemId, f64> {
@@ -231,9 +209,7 @@ pub(crate) fn static_reactions(kind: &MemberLoadKind, len: f64) -> (f64, f64) {
     match *kind {
         MemberLoadKind::Point { a, p } => {
             let a = a.clamp(0.0, len);
-            let ri = p * (len - a) / len;
-            let rj = p * a / len;
-            (ri, rj)
+            point_reactions(a / len, p).into()
         }
         MemberLoadKind::Distributed { a, b, w1, w2 } => {
             let a = a.max(0.0);
@@ -241,12 +217,22 @@ pub(crate) fn static_reactions(kind: &MemberLoadKind, len: f64) -> (f64, f64) {
             if b <= a {
                 return (0.0, 0.0);
             }
-            let span = b - a;
-            let total = (w1 + w2) / 2.0 * span;
-            let first_moment = a * total + span * span * (w1 + 2.0 * w2) / 6.0;
-            let rj = first_moment / len;
-            let ri = total - rj;
-            (ri, rj)
+            linear_load_reactions(a, b, w1, w2, len).into()
         }
     }
+}
+
+/// 支間に対する位置比と荷重 [N] から両端の反力 [N] を i, j の順に返します。
+pub(crate) fn point_reactions(position: f64, p: f64) -> [f64; 2] {
+    let right_n = p * position;
+    [p - right_n, right_n]
+}
+
+pub(crate) fn linear_load_reactions(a: f64, b: f64, w1: f64, w2: f64, span_mm: f64) -> [f64; 2] {
+    let width_mm = b - a;
+    let total_n = width_mm * (w1 / 2.0 + w2 / 2.0);
+
+    let right_n =
+        (a / span_mm) * total_n + (width_mm / span_mm) * (width_mm * (w1 / 6.0 + w2 / 3.0));
+    [total_n - right_n, right_n]
 }

@@ -277,8 +277,7 @@ fn load_changes(loads: &[MemberLoadKind], span_mm: f64) -> Result<LoadChanges, &
                     point_n: p,
                     ..Default::default()
                 });
-                let right_n = p * position;
-                [p - right_n, right_n]
+                crate::simple_beam::point_reactions(position, p)
             }
             MemberLoadKind::Distributed { a, b, w1, w2 }
                 if (0.0..b).contains(&a) && b <= span_mm && w1.is_finite() && w2.is_finite() =>
@@ -291,7 +290,7 @@ fn load_changes(loads: &[MemberLoadKind], span_mm: f64) -> Result<LoadChanges, &
                 let start_n = w1 * span_mm;
                 let end_n = w2 * span_mm;
                 let gradient_n = ((w2 - w1) / (to - from)) * span_mm;
-                let reactions = super::fem::linear_load_reactions(a, b, w1, w2, span_mm);
+                let reactions = crate::simple_beam::linear_load_reactions(a, b, w1, w2, span_mm);
                 if a == 0.0 && b == span_mm && w1 == w2 {
                     uniform_total_n = uniform_total_n.map(|sum| sum + start_n);
                 } else {
