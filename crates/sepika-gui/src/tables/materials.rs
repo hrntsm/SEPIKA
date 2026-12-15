@@ -559,17 +559,9 @@ fn apply_material_text(
         _ => EmptyInput::Optional,
     };
     match parse_finite(text, policy) {
-        Ok(value) => {
-            let changed = app.apply_model_edit(Box::new(SetMaterialField { id, field, value }));
-            if !changed
-                && (app.session.core.scoped.undo.last_error().is_some()
-                    || app.session.core.scoped.pending_plate_loss_edit.is_some())
-            {
-                Err(())
-            } else {
-                Ok(changed)
-            }
-        }
+        Ok(value) => app
+            .try_apply_model_edit(Box::new(SetMaterialField { id, field, value }))
+            .map_err(|_| ()),
         Err(reason) => {
             app.report_error(format!("材料 {} {:?}: {reason}", id.0, field));
             Err(())

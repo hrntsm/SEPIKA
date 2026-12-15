@@ -101,3 +101,58 @@ fn comparison_survives_reopening_and_a_new_run_invalidates_the_retained_delta() 
     assert_eq!(results[proposal].fixed_delta, None);
     assert_eq!(results[proposal].displacement_delta_mm, None);
 }
+
+#[test]
+fn batch_reports_its_own_changes_and_undo_restores_all_nodes() {
+    use sepika_edit::{AddNode, Noop};
+    let mut app = App::default();
+    app.report_error("以前の操作のエラー");
+    assert_eq!(app.try_apply_model_edit(Box::new(Noop)), Ok(false));
+    assert!(!app.core.scoped.undo.can_undo());
+    let add = |x| {
+        Box::new(AddNode {
+            coord: [x, 0., 0.],
+            restraint: sepika_core::dof::Dof6Mask::FREE,
+        })
+    };
+    let count = app.core.model.nodes.len();
+    assert_eq!(
+        app.apply_edits_preserving_assignments(vec![add(0.), add(1.)], "節点追加"),
+        Ok(true)
+    );
+    assert_eq!(app.core.model.nodes.len(), count + 2);
+    assert!(app.core.scoped.staleness.unsaved_changes);
+    app.undo_action();
+    assert_eq!(app.core.model.nodes.len(), count);
+    assert!(!app.core.scoped.undo.can_undo());
+}
+
+#[test]
+fn csv_io_preserves_report_bytes_and_reports_failed_operations_without_starting_a_job() {
+    let mut app = frame();
+    let path = std::env::temp_dir().join(format!("{}.csv", uuid::Uuid::new_v4()));
+    let csv = "名称,結果\r\n梁,未評価\r\n";
+    app.save_report_csv(&path, csv);
+    assert_eq!(std::fs::read(&path).unwrap(), csv.as_bytes());
+    app.run_time_history_from_csv_path(&path);
+    assert!(app.core.scoped.last_error.is_some());
+    assert!(app.core.scoped.job.is_none());
+    std::fs::remove_file(&path).unwrap();
+    app.run_time_history_from_csv_path(&path);
+    assert!(app
+        .core
+        .scoped
+        .last_error
+        .as_deref()
+        .unwrap()
+        .starts_with("波形読込エラー"));
+    assert!(app.core.scoped.job.is_none());
+    app.save_report_csv(&path.join("report.csv"), csv);
+    assert!(app
+        .core
+        .scoped
+        .last_error
+        .as_deref()
+        .unwrap()
+        .starts_with("レポート保存エラー"));
+}

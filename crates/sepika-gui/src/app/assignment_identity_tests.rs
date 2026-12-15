@@ -36,6 +36,13 @@ fn guiは除去確認キャンセルで未更新とし確認後に一undoで全�
             .1
             .contains("0.0025"));
         fixture::assert_inputs_eq(&app.session.core.model, &before);
+        assert!(app
+            .session
+            .apply_edits_preserving_assignments(
+                vec![Box::new(sepika_edit::Noop)],
+                "確認中の一括編集"
+            )
+            .is_err());
         assert_eq!(app.session.core.scoped.undo.revision(), 0);
         app.resolve_plate_loss_edit(false);
         fixture::assert_inputs_eq(&app.session.core.model, &before);

@@ -154,13 +154,8 @@ impl App {
         }
     }
 
-    /// 指定ディレクトリ内の波形を読み、失敗は通知して `None` を返す。
-    pub(crate) fn read_wave_library_file(
-        &mut self,
-        dir: &std::path::Path,
-        name: &str,
-    ) -> Option<String> {
-        match std::fs::read_to_string(dir.join(name)) {
+    pub(super) fn read_wave_file(&mut self, path: &std::path::Path) -> Option<String> {
+        match std::fs::read_to_string(path) {
             Ok(content) => Some(content),
             Err(e) => {
                 self.report_error(format!("波形読込エラー: {e}"));
@@ -206,15 +201,36 @@ impl App {
         let Some(name) = self.core.scoped.wave_library_selection.clone() else {
             return;
         };
-        let Some(content) = self.read_wave_library_file(dir, &name) else {
+        self.request_wave_file(&dir.join(&name), name, Some(dir));
+    }
+
+    /// 外部波形を読み込んで解析を要求する。登録波形の選択と照合情報は変更しない。
+    pub fn run_time_history_from_csv_path(&mut self, path: &std::path::Path) {
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        self.request_wave_file(path, name, None);
+    }
+
+    fn request_wave_file(
+        &mut self,
+        path: &std::path::Path,
+        name: String,
+        library: Option<&std::path::Path>,
+    ) {
+        let Some(content) = self.read_wave_file(path) else {
             return;
         };
         let cfg = self.core.analysis_cfg;
         let Some(wave) = self.ground_motion_or_report(&cfg, &content) else {
             return;
         };
-        self.core.scoped.wave_library_selected_sha256 =
-            sepika_io::wave_library::wave_sha256(dir, &name).ok();
+        if let Some(dir) = library {
+            self.core.scoped.wave_library_selected_sha256 =
+                sepika_io::wave_library::wave_sha256(dir, &name).ok();
+        }
         let input = self.time_history_input(wave, name);
         self.request_analysis(PendingAnalysis::TimeHistory(Box::new(input)));
     }

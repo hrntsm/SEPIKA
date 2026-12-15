@@ -165,17 +165,30 @@ impl App {
         sepika_job::sample_ground_motion(cfg)
     }
 
+    /// 正弦減衰のサンプル地震波で時刻歴解析を要求する。
+    pub fn request_time_history_sample(&mut self) {
+        if let Some(input) = self.sample_time_history_input() {
+            self.request_analysis(PendingAnalysis::TimeHistory(Box::new(input)));
+        }
+    }
+
     /// 正弦減衰のサンプル地震波を生成して時刻歴解析を実行する（同期）。
     pub fn run_time_history_sample(&mut self) {
         self.core.analysis_cfg.apply_parallelism();
-        let wave = match Self::sample_wave(&self.core.analysis_cfg) {
-            Ok(wave) => wave,
+        if let Some(input) = self.sample_time_history_input() {
+            self.run_time_history_input(input);
+        }
+    }
+
+    fn sample_time_history_input(
+        &mut self,
+    ) -> Option<TimeHistoryInput<sepika_solver::dynamic::timehistory::GroundMotion>> {
+        match Self::sample_wave(&self.core.analysis_cfg) {
+            Ok(wave) => Some(self.time_history_input(wave, "サンプル".into())),
             Err(e) => {
                 self.report_error(e.to_string());
-                return;
+                None
             }
-        };
-        let input = self.time_history_input(wave, "サンプル".into());
-        self.run_time_history_input(input);
+        }
     }
 }

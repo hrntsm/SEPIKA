@@ -87,15 +87,8 @@ pub(crate) fn assign_slab_draft(
     region: FloorPlateAssignmentRegionId,
 ) -> Result<(), String> {
     let plate = app.ui.scoped.slab_draft.plate()?;
-    if !app.apply_model_edit(Box::new(AssignSlabToFloorPlateRegion { region, plate })) {
-        return Err(app
-            .session
-            .core
-            .scoped
-            .undo
-            .last_error()
-            .unwrap_or("床板を割り当てられません")
-            .to_owned());
+    if !app.try_apply_model_edit(Box::new(AssignSlabToFloorPlateRegion { region, plate }))? {
+        return Err("床板を割り当てられません".into());
     }
     Ok(())
 }
@@ -977,10 +970,8 @@ fn slab_top_reinforcement(ui: &mut egui::Ui, app: &mut App) {
         }
     });
     for command in pending {
-        if !app.apply_model_edit(Box::new(command)) {
-            if let Some(reason) = app.session.core.scoped.undo.last_error() {
-                ui.colored_label(crate::theme::ERROR_RED, reason);
-            }
+        if let Err(reason) = app.try_apply_model_edit(Box::new(command)) {
+            ui.colored_label(crate::theme::ERROR_RED, reason);
         }
     }
 }

@@ -601,13 +601,7 @@ impl App {
                 .on_hover_text("正弦減衰波を生成して時刻歴解析を実行します")
                 .clicked()
             {
-                match Session::sample_wave(&cfg) {
-                    Ok(wave) => {
-                        let input = self.time_history_input(wave, "サンプル".into());
-                        self.request_analysis(PendingAnalysis::TimeHistory(Box::new(input)))
-                    }
-                    Err(e) => self.report_error(e.to_string()),
-                }
+                self.update_session(Session::request_time_history_sample);
             }
             if ui
                 .add_enabled(
@@ -684,26 +678,7 @@ impl App {
     }
 
     pub(crate) fn run_time_history_from_csv_path(&mut self, path: &std::path::Path) {
-        let content = match std::fs::read_to_string(path) {
-            Ok(c) => c,
-            Err(e) => {
-                self.report_error(format!("波形読込エラー: {}", e));
-                return;
-            }
-        };
-        let cfg = self.session.core.analysis_cfg;
-        let Some(wave) =
-            self.update_session(|session| session.ground_motion_or_report(&cfg, &content))
-        else {
-            return;
-        };
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        let input = self.time_history_input(wave, name);
-        self.request_analysis(PendingAnalysis::TimeHistory(Box::new(input)));
+        self.update_session(|session| session.run_time_history_from_csv_path(path));
     }
 
     /// 右ドック「質点系」パネル。

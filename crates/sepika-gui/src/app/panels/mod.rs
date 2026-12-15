@@ -246,9 +246,7 @@ impl App {
                     .set_file_name("report.csv")
                     .save_file()
                 {
-                    if let Err(e) = std::fs::write(&path, &csv) {
-                        self.report_error(format!("レポート保存エラー: {}", e));
-                    }
+                    self.update_session(|session| session.save_report_csv(&path, &csv));
                 }
             }
             if ui.button("📋 クリップボードへコピー").clicked() {

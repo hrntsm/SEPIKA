@@ -680,11 +680,11 @@ impl App {
                 };
                 let applied = match &editor.target {
                     LoadEditTarget::New => {
-                        self.apply_model_edit(Box::new(sepika_edit::AddNodalLoad { lc, load }))
+                        self.try_apply_model_edit(Box::new(sepika_edit::AddNodalLoad { lc, load }))
                     }
                     LoadEditTarget::ExistingNodal { index, snapshot } => {
                         self.verify_nodal_snapshot(lc, *index, snapshot)?;
-                        self.apply_model_edit(Box::new(sepika_edit::SetNodalLoad {
+                        self.try_apply_model_edit(Box::new(sepika_edit::SetNodalLoad {
                             lc,
                             index: *index,
                             load,
@@ -693,16 +693,9 @@ impl App {
                     LoadEditTarget::ExistingMember { .. } => {
                         return Err("編集対象の種類が一致しません".to_string())
                     }
-                };
+                }?;
                 if !applied {
-                    return Err(self
-                        .session
-                        .core
-                        .scoped
-                        .undo
-                        .last_error()
-                        .unwrap_or("節点荷重を変更できません")
-                        .to_owned());
+                    return Err("節点荷重を変更できません".into());
                 }
             }
             LoadDraft::Member(d) => {
@@ -768,11 +761,11 @@ impl App {
                 };
                 let applied = match &editor.target {
                     LoadEditTarget::New => {
-                        self.apply_model_edit(Box::new(sepika_edit::AddMemberLoad { lc, load }))
+                        self.try_apply_model_edit(Box::new(sepika_edit::AddMemberLoad { lc, load }))
                     }
                     LoadEditTarget::ExistingMember { index, snapshot } => {
                         self.verify_member_snapshot(lc, *index, snapshot)?;
-                        self.apply_model_edit(Box::new(sepika_edit::SetMemberLoad {
+                        self.try_apply_model_edit(Box::new(sepika_edit::SetMemberLoad {
                             lc,
                             index: *index,
                             load,
@@ -781,16 +774,9 @@ impl App {
                     LoadEditTarget::ExistingNodal { .. } => {
                         return Err("編集対象の種類が一致しません".to_string())
                     }
-                };
+                }?;
                 if !applied {
-                    return Err(self
-                        .session
-                        .core
-                        .scoped
-                        .undo
-                        .last_error()
-                        .unwrap_or("部材荷重を変更できません")
-                        .to_owned());
+                    return Err("部材荷重を変更できません".into());
                 }
             }
         }

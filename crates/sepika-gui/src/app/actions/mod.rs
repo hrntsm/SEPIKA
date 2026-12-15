@@ -210,7 +210,7 @@ impl App {
         self.apply_changes(changes);
         result
     }
-    pub(super) fn apply_changes(&mut self, changes: Vec<Change>) {
+    pub(crate) fn apply_changes(&mut self, changes: Vec<Change>) {
         for change in changes {
             match change {
                 Change::Error => self.open_log_dock(),
@@ -340,6 +340,12 @@ impl App {
     }
     pub fn apply_model_edit(&mut self, command: Box<dyn sepika_edit::EditCommand>) -> bool {
         self.update_session(|session| session.apply_model_edit(command))
+    }
+    pub(crate) fn try_apply_model_edit(
+        &mut self,
+        command: Box<dyn sepika_edit::EditCommand>,
+    ) -> Result<bool, String> {
+        self.update_session(|session| session.try_apply_model_edit(command))
     }
     pub fn resolve_plate_loss_edit(&mut self, confirmed: bool) {
         self.update_session(|session| session.resolve_plate_loss_edit(confirmed))
