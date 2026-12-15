@@ -60,6 +60,6 @@ CSV の加速度は **gal（cm/s²）** で指定します。内部の加速度�
 
 <div class="impl-ref">
 
-**実装参照**：CSV の列選択・換算と時間刻みは `sepika_app::app::{parse_wave_csv, ground_motion_from_wave_content}`（`crates/sepika-app/src/app/mod.rs`）、サンプル波の方向割当は `sepika_job::sample_wave::build_ground_motion`（`crates/sepika-job/src/sample_wave.rs`）が実装します。
+**実装参照**：CSV の列選択・換算と時間刻みは `sepika_job::wave_csv::ground_motion_from_wave_content`（`crates/sepika-job/src/wave_csv.rs`）、サンプル波の方向割当は `sepika_job::sample_wave::build_ground_motion`（`crates/sepika-job/src/sample_wave.rs`）が実装します。
 
 </div>

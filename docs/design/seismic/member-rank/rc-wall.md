@@ -60,6 +60,6 @@ Ds 判定用の同じ確定状態における壁脚の局所面内せん断力�
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_design_jp::secondary::ds_group`（`crates/sepika-design-jp/src/secondary/ds_group.rs`）の `rc_wall_tau_over_fc`・`rc_wall_side_column_eligible`・`rc_wall_type` と、`App::compute_holding_capacity`（`crates/sepika-app/src/app/actions/design/holding.rs`）。
+**実装参照**：`sepika_design_jp::secondary::ds_group`（`crates/sepika-design-jp/src/secondary/ds_group.rs`）の `rc_wall_tau_over_fc`・`rc_wall_side_column_eligible`・`rc_wall_type`、壁と側柱の形状確認は `crates/sepika-design-jp/src/secondary/holding_members.rs`、壁の種別判定は `HoldingModel::rc_wall_rank`（`crates/sepika-job/src/holding/mod.rs`）、結果の採用は `App::compute_holding_capacity`（`crates/sepika-app/src/app/actions/design/holding.rs`）。
 
 </div>

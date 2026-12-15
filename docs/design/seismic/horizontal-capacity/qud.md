@@ -14,6 +14,6 @@ C0は1.0を採用します。周期は解析条件で選択した略算式を用
 
 <div class="impl-ref">
 
-**実装参照**：`App::compute_holding_capacity`（`crates/sepika-app/src/app/actions/design/holding.rs`）が `design_seismic_period` と `seismic_distribution_for_model` を用いて Qud を算定します。
+**実装参照**：`HoldingModel::demand`（`crates/sepika-job/src/holding/mod.rs`）が `approximate_period_s` と `seismic_distribution_for_model` を用いて Qud を算定します。
 
 </div>

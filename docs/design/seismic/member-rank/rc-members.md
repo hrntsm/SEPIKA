@@ -174,6 +174,6 @@ Q_{su}=b j \left(
 
 <div class="impl-ref">
 
-**実装参照**：RC柱の採用点と結果は `crates/sepika-app/src/app/actions/design/holding/rc_column.rs`、確定内力の記録は `crates/sepika-solver/src/nonlinear/pushover/member_response.rs`、部材種別・せん断と段別付着の計算は `crates/sepika-design-jp/src/secondary/rc_column_ds.rs`・`crates/sepika-design-jp/src/secondary/rc_column_ds_bond.rs`、矩形梁の候補は `rank_new_rc_beam`（`crates/sepika-app/src/app/actions/design/holding.rs`）。
+**実装参照**：RC柱の採用点の照合は `crates/sepika-app/src/app/actions/design/holding/rc_column.rs`、方向別の確認入力と柱の評価は `crates/sepika-job/src/holding/confirmation.rs`・`crates/sepika-job/src/holding/rc_column.rs`、確定内力の記録は `crates/sepika-solver/src/nonlinear/pushover/member_response.rs`、部材種別・せん断と段別付着の計算は `crates/sepika-design-jp/src/secondary/rc_column_ds.rs`・`crates/sepika-design-jp/src/secondary/rc_column_ds_bond.rs`、矩形梁の候補は `rank_new_rc_beam`（`crates/sepika-design-jp/src/secondary/holding_members.rs`）。
 
 </div>
