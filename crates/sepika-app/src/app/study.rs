@@ -1,4 +1,4 @@
-mod adoption;
+pub mod adoption;
 pub mod comparison;
 use super::*;
 use serde::{Deserialize, Serialize};
@@ -27,7 +27,7 @@ impl StudySettings {
         b.design_term = LoadTerm::Long;
         bincode::serialize(&a).expect("設定") == bincode::serialize(&b).expect("設定")
     }
-    pub(super) fn capture(core: &AppCore) -> Self {
+    pub fn capture(core: &AppCore) -> Self {
         Self {
             rc_bond_records: core.scoped.rc_bond_records.clone(),
             design_term: core.design_term,
@@ -77,7 +77,7 @@ pub struct StudyInput {
     pub references: references::ProjectReferences,
 }
 impl StudyInput {
-    fn capture(core: &AppCore) -> Self {
+    pub fn capture(core: &AppCore) -> Self {
         let mut references = core.scoped.references.clone();
         references.generation +=
             core.scoped.undo.revision() - core.scoped.reference_preparation_revisions;
@@ -88,7 +88,7 @@ impl StudyInput {
             references,
         }
     }
-    fn core(&self) -> AppCore {
+    pub fn core(&self) -> AppCore {
         let mut core = AppCore {
             model: self.model.clone(),
             ..Default::default()
@@ -101,14 +101,10 @@ impl StudyInput {
 
 pub struct Slot {
     pub core: AppCore,
-    pub ui: UiModelScoped,
 }
 impl Slot {
     fn new(input: &StudyInput) -> Self {
-        Self {
-            core: input.core(),
-            ui: UiModelScoped::default(),
-        }
+        Self { core: input.core() }
     }
 }
 
@@ -128,7 +124,7 @@ pub struct Study {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ReferencedResult {
     #[serde(default)]
-    expected_checks: Option<comparison::ExpectedChecks>,
+    pub expected_checks: Option<comparison::ExpectedChecks>,
     pub input: StudyInput,
     pub bundle: ResultsBundle,
     pub last_static: Option<StaticKey>,
@@ -209,7 +205,7 @@ pub struct StudyRun {
     #[serde(default)]
     pub comparison_checks: Vec<ReferencedResult>,
     #[serde(default)]
-    expected_result_checks: Option<comparison::ExpectedChecks>,
+    pub expected_result_checks: Option<comparison::ExpectedChecks>,
     pub preparation: Option<PreparationResult>,
     #[serde(skip)]
     frame_analysis: Option<FramePreparationState>,
@@ -240,12 +236,12 @@ impl StudyRun {
             .find(|e| bundle_contains_reference(&e.bundle, reference))
             .and_then(|e| comparison::validate_expected_checks(e).err())
     }
-    fn original_scope_error(&self) -> Option<String> {
+    pub fn original_scope_error(&self) -> Option<String> {
         self.results.as_ref().and_then(|bundle| {
             comparison::validate_expected_bundle(self.expected_result_checks.as_ref(), bundle).err()
         })
     }
-    fn referenced_result(
+    pub fn referenced_result(
         &self,
         reference: &references::ResultReference,
     ) -> Option<(&StudyInput, &ResultsBundle, Option<StaticKey>)> {
@@ -266,7 +262,7 @@ impl StudyRun {
 }
 pub struct RunningStudy {
     study: usize,
-    name: String,
+    pub name: String,
     input: std::sync::Arc<StudyInput>,
     worker: Box<App>,
     preparing: Option<std::sync::mpsc::Receiver<Result<StudyWorkerOutcome, String>>>,
@@ -278,9 +274,6 @@ pub struct Studies {
     pub main: Option<Slot>,
     pub running: Option<RunningStudy>,
     pub dirty: bool,
-    pub window_open: bool,
-    #[cfg(feature = "gui")]
-    comparison: Option<Box<comparison::ComparisonView>>,
 }
 #[derive(Serialize, Deserialize)]
 pub struct SavedStudies {
@@ -466,7 +459,6 @@ impl App {
             decisions: Vec::new(),
         });
         self.mark_study_dirty();
-        self.studies.window_open = true;
         index
     }
     fn mark_study_dirty(&mut self) {
@@ -476,12 +468,10 @@ impl App {
     fn take_active_slot(&mut self) -> Slot {
         Slot {
             core: std::mem::take(&mut self.core),
-            ui: std::mem::take(&mut self.ui.scoped),
         }
     }
-    pub(crate) fn put_slot(&mut self, slot: Slot) {
+    pub fn put_slot(&mut self, slot: Slot) {
         self.core = slot.core;
-        self.ui.scoped = slot.ui;
     }
     fn store_slot(&mut self, location: Location, slot: Slot) -> Option<Slot> {
         match location {
@@ -494,10 +484,7 @@ impl App {
     pub fn switch_study(&mut self, next: Location) -> Result<(), String> {
         self.switch_study_with_view(next).map(|_| ())
     }
-    pub(crate) fn switch_study_with_view(
-        &mut self,
-        next: Location,
-    ) -> Result<Option<Slot>, String> {
+    pub fn switch_study_with_view(&mut self, next: Location) -> Result<Option<Slot>, String> {
         if self.studies.active == next {
             return Ok(None);
         }
@@ -579,8 +566,6 @@ impl App {
             if let Some(reason) = scope_error {
                 self.reject_incomplete_study_design(reason);
             }
-            #[cfg(feature = "gui")]
-            self.set_study_result_selection(self.core.scoped.last_static);
         }
         Ok(previous_view)
     }
@@ -624,7 +609,8 @@ impl App {
         self.mark_study_dirty();
         Ok(p)
     }
-    pub fn delete_comparison(&mut self, s: usize, p: usize) -> Result<(), String> {
+    /// 削除した案の識別子を返す。
+    pub fn delete_comparison(&mut self, s: usize, p: usize) -> Result<String, String> {
         if p == 0 {
             return Err("基準案は削除できません".into());
         }
@@ -644,9 +630,9 @@ impl App {
         }
         self.studies.items[s].proposals.remove(p);
         self.mark_study_dirty();
-        Ok(())
+        Ok(input.references.proposal)
     }
-    pub(crate) fn retain_study_view_references(&mut self) {
+    pub fn retain_study_view_references(&mut self) {
         let (s, r, history) = match self.studies.active {
             Location::History(s, r) => (s, r, true),
             Location::StartedInput(s, r) => (s, r, false),
@@ -696,21 +682,10 @@ impl App {
             self.studies.dirty = true;
         }
     }
-    #[cfg(feature = "gui")]
-    fn set_study_result_selection(&mut self, last: Option<StaticKey>) {
-        self.core.scoped.last_static = last;
-        self.ui.scoped.nav.focus_result = last;
-        #[cfg(feature = "gui")]
-        {
-            self.active_viewport_mut().static_key = last;
-            self.active_viewport_mut().static_unavailable = last.is_none();
-        }
-    }
-    #[cfg(feature = "gui")]
-    pub(crate) fn activate_study_result_reference(
+    pub fn activate_study_result_reference(
         &mut self,
         reference: &references::ResultReference,
-    ) {
+    ) -> bool {
         let scope_error = self.study_result_location(reference).and_then(|location| {
             if let Location::History(s, r) = location {
                 self.studies.items[s].runs[r].result_scope_error(reference)
@@ -729,13 +704,10 @@ impl App {
             if let Some(reason) = scope_error {
                 self.reject_incomplete_study_design(reason);
             }
-            if reference.kind == ResultInputKey::Design {
-                self.set_study_result_selection(self.core.scoped.last_static);
-            }
-            return;
+            return reference.kind == ResultInputKey::Design;
         }
         let Some(Location::History(s, r)) = self.study_result_location(reference) else {
-            return;
+            return false;
         };
         self.retain_study_view_references();
         let run = &self.studies.items[s].runs[r];
@@ -750,8 +722,9 @@ impl App {
             if let Some(reason) = scope_error {
                 self.reject_incomplete_study_design(reason);
             }
-            self.set_study_result_selection(self.core.scoped.last_static);
+            return true;
         }
+        false
     }
     fn saved_study_runs(&self, s: usize) -> Vec<StudyRun> {
         let mut runs = self.studies.items[s].runs.clone();
@@ -971,7 +944,6 @@ impl App {
                 Ok(Ok(StudyWorkerOutcome::Confirmation(core))) => {
                     running.worker.core = *core;
                     running.preparing = None;
-                    self.studies.window_open = true;
                 }
                 Ok(Ok(StudyWorkerOutcome::Finished(run))) => {
                     self.studies.items[running.study].runs.push(*run);
@@ -988,8 +960,6 @@ impl App {
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
-        } else if running.worker.core.scoped.pending_unset_analysis.is_some() {
-            self.studies.window_open = true;
         }
         self.studies.running = Some(running);
         false
@@ -1039,7 +1009,7 @@ impl App {
                 })
             })
     }
-    pub(crate) fn study_result_view(&self, reference: &references::ResultReference) -> Option<App> {
+    pub fn study_result_view(&self, reference: &references::ResultReference) -> Option<App> {
         let Location::History(s, r) = self.study_result_location(reference)? else {
             unreachable!()
         };
@@ -1094,146 +1064,6 @@ impl App {
     }
 }
 
-#[cfg(feature = "gui")]
-impl App {
-    pub(crate) fn study_display_name(&self) -> String {
-        match self.studies.active {
-            Location::Main => "本案".into(),
-            Location::Proposal(_, 0) => "基準案（読取専用）".into(),
-            Location::Proposal(s, p) => {
-                format!("比較案「{}」", self.studies.items[s].proposals[p].name)
-            }
-            Location::History(s, r) => format!(
-                "{} の準備後入力・結果（読取専用）",
-                self.studies.items[s].runs[r].proposal_name
-            ),
-            Location::StartedInput(s, r) => format!(
-                "{} の計算開始時入力（読取専用）",
-                self.studies.items[s].runs[r].proposal_name
-            ),
-        }
-    }
-    pub(crate) fn study_window(&mut self, ctx: &egui::Context) {
-        if !self.studies.window_open {
-            return;
-        }
-        let mut open = true;
-        let window = egui::Window::new("検討・設計案")
-            .default_width(620.0)
-            .max_width((ctx.content_rect().width()-24.0).max(240.0))
-            .open(&mut open)
-            .collapsible(self.studies.running.is_none())
-            .vscroll(true)
-            .show(ctx, |ui| {
-                let active = self.study_display_name();
-                ui.strong(format!("表示・編集先: {active}"));
-                if ui.button("本案を表示").clicked() {
-                    if let Err(reason) = self.switch_study(Location::Main) { self.report_error(reason); }
-                }
-                let create_button = egui::Button::new("選択した鉄骨大梁・全ケース・全組合せで検討作成");
-                if ui.add_enabled(self.study_is_main(), create_button).clicked() {
-                    let targets = self.ui.scoped.selection.members().to_vec();
-                    if let Err(reason) = self.create_study("断面の検討".into(), targets) { self.report_error(reason); }
-                }
-                ui.label("条件: 作成時の解析・検定設定、全荷重ケース・全組合せを固定して計算します。");
-                let mut switch = None;
-                let mut create = None;
-                let mut delete = None;
-                let mut calculate = None;
-                let mut compare = None;
-                let current_main = self.main_study_input();
-                for s in 0..self.studies.items.len() {
-                    ui.separator();
-                    let main_changed = self.study_main_changed(s);
-                    let study = &mut self.studies.items[s];
-                    let mut changed = ui.text_edit_singleline(&mut study.purpose).changed();
-                    ui.label(format!("固定対象: {} 部材", study.fixed.len()));
-                    changed |= ui.text_edit_multiline(&mut study.notes).changed();
-                    if main_changed {
-                        ui.colored_label(crate::theme::WARN_TEXT, "本案の入力・計算設定が基準案と異なります。本案を表示して新しい検討を作成してください。");
-                    }
-                    if ui.button("変更・結果を比較").clicked() { compare = Some(s); }
-                    if ui.button("基準案から比較案を作成").clicked() { create = Some(s); }
-                    for (p, proposal) in study.proposals.iter_mut().enumerate() {
-                        ui.horizontal(|ui| {
-                            if p == 0 { ui.label(&proposal.name); }
-                            else { changed |= ui.text_edit_singleline(&mut proposal.name).changed(); }
-                            if ui.button("表示").clicked() { switch = Some(Location::Proposal(s, p)); }
-                            if ui.button("計算").clicked() { calculate = Some((s, p)); }
-                            if p > 0 && ui.button("削除").clicked() { delete = Some((s, p)); }
-                        });
-                    }
-                    for (d, decision) in study.decisions.iter().enumerate() {
-                        let status = if !decision.accepted { "不採用" } else if !decision.is_applied() { "採用をUndoで取消" } else { "採用済み（現在の本案との一致は別）" };
-                        ui.collapsing(format!("判断 {} · {} · {}", d+1, decision.confirmation.run.proposal_name, status), |ui| {
-                            ui.label(format!("理由: {}", decision.reason));
-                            if let Some(adopted) = &decision.adopted_input { ui.label(if adoption::same_input(adopted, &current_main) { "現在の本案は採用時入力と一致" } else { "現在の本案は採用時入力から変更されています（Undo取消状態とは別）" }); }
-                            ui.label("採用・計算完了・検定OKは別の状態です。判断時の入力と結果を表示します。");
-                            ui.label(format!("判断時入力世代 {}", decision.confirmation.input.references.generation));
-                            ui.label(format!("判断時の変位: 節点{}・全体{}・{} / 検定: {} / 固定対象 {} 部材", decision.confirmation.node, ["X", "Y", "Z"].get(decision.confirmation.component).unwrap_or(&"方向不明"), comparison::decision_case_label(&decision.confirmation), if decision.confirmation.envelope { "同ケース集合内の最大" } else { "指定ケースのみ" }, decision.confirmation.fixed.len()));
-                            if let Some(r) = study.runs.iter().position(|r| r.created == decision.confirmation.run.created && r.proposal == decision.confirmation.run.proposal) {
-                                if ui.button("判断時の計算開始入力").clicked() { switch = Some(Location::StartedInput(s,r)); }
-                                if ui.button("判断時の準備後入力・結果").clicked() { switch = Some(Location::History(s,r)); }
-                            }
-                        });
-                    }
-                    for (r, run) in study.runs.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            let outcome = if run.error.is_some() { "エラーを含む履歴" } else { "保持した結果" };
-                            ui.label(format!("計算 {} · {} · 入力世代 {}: {outcome}", r + 1, run.proposal_name, run.input.references.generation));
-                            if ui.button("準備後入力・結果を表示").clicked() { switch = Some(Location::History(s, r)); }
-                            if ui.button("計算開始時入力を表示").clicked() { switch = Some(Location::StartedInput(s, r)); }
-                        });
-                        ui.collapsing(format!("計算 {} の注意・診断",r+1),|ui| {
-                            for entry in &run.log {
-                                if entry.level!=LogLevel::Info {ui.colored_label(entry.level.color(),&entry.message);}
-                            }
-                            for diagnostic in &run.diagnostics {
-                                if diagnostic.severity!=DiagSeverity::Info {ui.label(&diagnostic.message);}
-                            }
-                            if let Some(notice)=&run.notice {
-                                if !run.log.iter().any(|e|e.message==*notice) {ui.label(notice);}
-                            }
-                            if let Some(error)=&run.error {
-                                if !run.log.iter().any(|e|e.message==*error) {ui.colored_label(crate::theme::ERROR_RED,error);}
-                            }
-                        });
-                    }
-                    if changed { self.studies.dirty = true; }
-                }
-                if let Some(s) = compare {
-                    match comparison::ComparisonView::new(self, s) {
-                        Ok(view) => self.studies.comparison = Some(Box::new(view)),
-                        Err(reason) => self.report_error(reason),
-                    }
-                }
-                let result = if let Some(next) = switch { self.switch_study(next) }
-                    else if let Some(s) = create { self.create_comparison(s, "比較案".into()).map(|_| ()) }
-                    else if let Some((s, p)) = delete { self.delete_comparison(s, p) }
-                    else if let Some((s, p)) = calculate { self.start_study_calculation(s, p) }
-                    else { Ok(()) };
-                if let Err(reason) = result { self.report_error(reason); }
-                let mut resume=false;
-                if let Some(running) = &self.studies.running {
-                    ui.separator();
-                    ui.label(format!("{} を計算中です。別の計算は開始できません。", running.name));
-                    if let Some(model) = self.pending_study_confirmation() {
-                        let (floors, walls) = model.unset_plate_assignment_regions();
-                        ui.colored_label(crate::theme::WARN_TEXT, "未設定の床板・壁版割当領域が残っています。未設定の領域は床荷重・躯体自重と壁の剛性が解析に入らず、応力・変形を過小評価し得ます。計算前に内容を確認してください。");
-                        ui.label(format!("床板割当領域: {floors:?} / 壁版割当領域: {walls:?}"));
-                        if ui.button("続行して計算").clicked() { resume=true; }
-                        if ui.button("キャンセル").clicked() { self.studies.running = None; }
-                    }
-                }
-                if resume {self.resume_study_calculation();}
-            });
-        if let Some(window) = window {
-            crate::theme::window_outline(&window.response);
-        }
-        self.studies.window_open = open;
-    }
-}
-
 impl App {
     pub fn resolve_study_fixed_target(
         &self,
@@ -1254,10 +1084,12 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
     fn bytes(value: &impl Serialize) -> Vec<u8> {
         rmp_serde::to_vec_named(value).unwrap()
     }
+
     pub(super) fn app() -> App {
         let mut app = App::default();
         let mut model = crate::sample::portal_frame();
@@ -1277,6 +1109,7 @@ mod tests {
         app.core.analysis_cfg.threads = 1;
         app
     }
+
     pub(super) fn assign(app: &mut App, section: u32) -> bool {
         let result = app.core.scoped.undo.run(
             &mut app.core.model,
@@ -1290,6 +1123,7 @@ mod tests {
         }
         result
     }
+
     pub(super) fn wait(app: &mut App) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while app.studies.running.is_some() {
@@ -1309,410 +1143,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "gui")]
-    #[test]
-    fn workspace_search_and_study_headers_name_the_same_active_input_without_editing_it() {
-        fn text(app: &mut App, surface: usize) -> String {
-            let ctx = egui::Context::default();
-            let mut rendered = String::new();
-            for _ in 0..3 {
-                let output = ctx.run_ui(
-                    egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(2600.0, 1800.0),
-                        )),
-                        ..Default::default()
-                    },
-                    |ui| match surface {
-                        0 => app.workspace_panel(ui),
-                        1 => app.study_window(ui.ctx()),
-                        2 => {
-                            app.open_search(ui);
-                            app.search_ui(ui);
-                        }
-                        _ => unreachable!(),
-                    },
-                );
-                rendered = output
-                    .shapes
-                    .iter()
-                    .filter_map(|s| match &s.shape {
-                        egui::Shape::Text(t) => Some(t.galley.text()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-            }
-            rendered
-        }
-        let mut app = app();
-        let s = app.create_study("案表示".into(), vec![ElemId(2)]).unwrap();
-        let p = app.create_comparison(s, "断面比較A".into()).unwrap();
-        app.start_study_calculation(s, 0).unwrap();
-        wait(&mut app);
-        for (location, expected) in [
-            (Location::Main, "本案"),
-            (Location::Proposal(s, 0), "基準案（読取専用）"),
-            (Location::Proposal(s, p), "比較案「断面比較A」"),
-            (
-                Location::History(s, 0),
-                "基準案 の準備後入力・結果（読取専用）",
-            ),
-            (
-                Location::StartedInput(s, 0),
-                "基準案 の計算開始時入力（読取専用）",
-            ),
-        ] {
-            app.switch_study(location).unwrap();
-            app.ui.scoped.reference_snapshot = None;
-            let model = bytes(&app.core.model);
-            let results = bytes(&app.core.scoped.results);
-            let generation = app.input_reference();
-            let revision = app.core.scoped.undo.revision();
-            let workspace = text(&mut app, 0);
-            assert!(
-                workspace.contains(&format!("{expected} · 編集世代")),
-                "{workspace}"
-            );
-            assert!(
-                workspace.contains(&format!("領域1 · {expected}")),
-                "{workspace}"
-            );
-            assert_eq!(
-                workspace.contains("属性・検索・Undo / Redo の対象: 本案"),
-                location == Location::Main
-            );
-            app.studies.window_open = true;
-            let study = text(&mut app, 1);
-            assert!(
-                study.contains(&format!("表示・編集先: {expected}")),
-                "{study}"
-            );
-            let search = text(&mut app, 2);
-            assert!(
-                search.contains(&format!("検索元: {expected} / 領域1")),
-                "{search}"
-            );
-            assert_eq!(bytes(&app.core.model), model);
-            assert_eq!(bytes(&app.core.scoped.results), results);
-            assert_eq!(app.input_reference(), generation);
-            assert_eq!(app.core.scoped.undo.revision(), revision);
-        }
-    }
-    #[test]
-    fn retained_result_views_apply_contract_input_and_panel_gates_without_changing_saved_evidence()
-    {
-        use sepika_core::result_contract::{ANALYSIS_CONTRACT_VERSION, DESIGN_CONTRACT_VERSION};
-        let mut app = app();
-        let s = app
-            .create_study("結果有効性".into(), vec![ElemId(2)])
-            .unwrap();
-        app.start_study_calculation(s, 0).unwrap();
-        wait(&mut app);
-        app.switch_study(Location::History(s, 0)).unwrap();
-        let check = app.core.scoped.results.as_ref().unwrap().member_checks[0].clone();
-        let display = references::DisplayConditions {
-            position: Some(check.positions[0].xi),
-            ..Default::default()
-        };
-        let original = app
-            .recorded_target_result_reference(
-                ResultInputKey::Design,
-                references::ReferenceTarget::Member(check.elem),
-                display.clone(),
-            )
-            .unwrap();
-        app.select_displayed_result(StaticKey::Case(StaticCaseKey::User(LoadCaseId(0))));
-        let extra = app
-            .recorded_target_result_reference(
-                ResultInputKey::Design,
-                references::ReferenceTarget::Member(check.elem),
-                display,
-            )
-            .unwrap();
-        app.core.scoped.references.fixed_results.push(extra.clone());
-        app.retain_study_view_references();
-        assert_eq!(
-            app.studies.items[s].runs[0]
-                .result_view_references
-                .evidence
-                .len(),
-            1
-        );
-        app.switch_study(Location::Main).unwrap();
-        let valid = bytes(&app.saved_studies());
-        let path = std::env::temp_dir().join(format!(
-            "sepika-study-validity-{}.ovika",
-            uuid::Uuid::new_v4()
-        ));
-        for additional in [false, true] {
-            for scenario in [
-                "exact",
-                "analysis-missing",
-                "analysis-old",
-                "analysis-future",
-                "design-missing",
-                "design-old",
-                "design-future",
-                "static-input-missing",
-                "static-input-mismatch",
-                "design-input-missing",
-                "design-input-mismatch",
-                "unsupported-panel",
-            ] {
-                app.restore_studies(rmp_serde::from_slice(&valid).unwrap())
-                    .unwrap();
-                let run = &mut app.studies.items[s].runs[0];
-                let (input, bundle, last) = if additional {
-                    let evidence = &mut run.result_view_references.evidence[0];
-                    (
-                        &mut evidence.input,
-                        &mut evidence.bundle,
-                        evidence.last_static,
-                    )
-                } else {
-                    (
-                        &mut run.prepared,
-                        run.results.as_mut().unwrap(),
-                        run.last_static,
-                    )
-                };
-                let static_key = match last.unwrap() {
-                    StaticKey::Case(key) => ResultInputKey::Static(key),
-                    StaticKey::Combo(index) => {
-                        ResultInputKey::Combo(bundle.combos[index].0.clone())
-                    }
-                };
-                match scenario {
-                    "analysis-missing" => bundle.analysis_contract_version = None,
-                    "analysis-old" => {
-                        bundle.analysis_contract_version = Some(ANALYSIS_CONTRACT_VERSION - 1)
-                    }
-                    "analysis-future" => {
-                        bundle.analysis_contract_version = Some(ANALYSIS_CONTRACT_VERSION + 1)
-                    }
-                    "design-missing" => bundle.design_contract_version = None,
-                    "design-old" => {
-                        bundle.design_contract_version = Some(DESIGN_CONTRACT_VERSION - 1)
-                    }
-                    "design-future" => {
-                        bundle.design_contract_version = Some(DESIGN_CONTRACT_VERSION + 1)
-                    }
-                    "static-input-missing" => {
-                        bundle.input_records.retain(|(key, _)| *key != static_key)
-                    }
-                    "design-input-missing" => bundle
-                        .input_records
-                        .retain(|(key, _)| *key != ResultInputKey::Design),
-                    "static-input-mismatch" => {
-                        let mut other = App {
-                            core: input.core(),
-                            ..Default::default()
-                        };
-                        other.core.model.materials[0].young *= 0.9;
-                        let different = other.result_input(&static_key);
-                        bundle
-                            .input_records
-                            .iter_mut()
-                            .find(|(key, _)| *key == static_key)
-                            .unwrap()
-                            .1 = different;
-                    }
-                    "design-input-mismatch" => {
-                        let mut other = App {
-                            core: input.core(),
-                            ..Default::default()
-                        };
-                        other.core.scoped.results = Some(bundle.clone());
-                        other.core.scoped.last_static = last;
-                        other.core.analysis_cfg.rc_damage_control =
-                            !other.core.analysis_cfg.rc_damage_control;
-                        other.run_design_check();
-                        let different = other
-                            .core
-                            .scoped
-                            .results
-                            .as_ref()
-                            .unwrap()
-                            .input_records
-                            .iter()
-                            .find(|(key, _)| *key == ResultInputKey::Design)
-                            .unwrap()
-                            .1
-                            .clone();
-                        let record = bundle
-                            .input_records
-                            .iter_mut()
-                            .find(|(key, _)| *key == ResultInputKey::Design)
-                            .unwrap();
-                        assert!(record.1 != different, "異なる検定条件の生成入力");
-                        record.1 = different;
-                    }
-                    "unsupported-panel" => {
-                        let mut pipe = sepika_core::section_shape::SectionShape::SteelPipe {
-                            outer_dia: 400.0,
-                            thick: 12.0,
-                        }
-                        .to_section(SectionId(1), "未対応パネルの鋼管大梁".into());
-                        pipe.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
-                        pipe.material = input.model.sections[1].material;
-                        input.model.sections[1] = pipe;
-                    }
-                    "exact" => {}
-                    _ => unreachable!(),
-                }
-                let stored = bytes(&app.studies.items[s].runs[0]);
-                app.save_project_to(path.clone());
-                assert!(app.core.scoped.last_error.is_none());
-                let mut loaded = App::default();
-                loaded.open_project_from(path.clone());
-                assert!(loaded.core.scoped.last_error.is_none());
-                loaded.switch_study(Location::History(s, 0)).unwrap();
-                let reference = if additional { &extra } else { &original };
-                #[cfg(not(feature = "gui"))]
-                let view;
-                let visible = if additional {
-                    #[cfg(feature = "gui")]
-                    {
-                        loaded.activate_study_result_reference(reference);
-                        &loaded
-                    }
-                    #[cfg(not(feature = "gui"))]
-                    {
-                        view = loaded.study_result_view(reference).unwrap();
-                        &view
-                    }
-                } else {
-                    &loaded
-                };
-                if scenario == "exact" {
-                    assert!(!visible.core.scoped.staleness.results_stale);
-                    assert!(!visible.core.scoped.staleness.design_stale);
-                    assert!(visible.require_selected_static_input().is_ok());
-                    assert!(visible.current_design_results().is_some());
-                    assert!(loaded.resolve_result_reference(reference).is_ok());
-                } else {
-                    assert!(
-                        visible.current_design_results().is_none(),
-                        "{additional}/{scenario}"
-                    );
-                    assert!(
-                        visible.core.scoped.staleness.design_stale,
-                        "{additional}/{scenario}"
-                    );
-                    if scenario.starts_with("design-") {
-                        assert!(
-                            visible.require_selected_static_input().is_ok(),
-                            "{additional}/{scenario}"
-                        );
-                        assert!(!visible.core.scoped.staleness.results_stale);
-                    } else {
-                        assert!(
-                            visible.core.scoped.staleness.results_stale,
-                            "{additional}/{scenario}"
-                        );
-                        assert!(
-                            visible.core.scoped.last_static.is_none(),
-                            "{additional}/{scenario}"
-                        );
-                        assert!(visible
-                            .core
-                            .scoped
-                            .results
-                            .as_ref()
-                            .unwrap()
-                            .member_forces
-                            .is_empty());
-                        #[cfg(feature = "gui")]
-                        if !additional || std::ptr::eq(visible, &loaded) {
-                            assert!(visible.ui.scoped.nav.focus_result.is_none());
-                            assert!(visible.active_viewport().static_key.is_none());
-                            assert!(visible.active_viewport().static_unavailable);
-                        }
-                        if scenario == "unsupported-panel" {
-                            assert!(visible
-                                .core
-                                .scoped
-                                .last_notice
-                                .as_ref()
-                                .is_some_and(|n| n.contains("標準パネル")));
-                        } else {
-                            assert!(visible.core.scoped.result_contract_notice.is_some());
-                        }
-                    }
-                    assert!(
-                        loaded.resolve_result_reference(reference).is_err(),
-                        "{additional}/{scenario}"
-                    );
-                }
-                assert_eq!(
-                    bytes(&loaded.studies.items[s].runs[0]),
-                    stored,
-                    "{additional}/{scenario}"
-                );
-                loaded.save_project_to(path.clone());
-                assert!(loaded.core.scoped.last_error.is_none());
-                let mut restored = App::default();
-                restored.open_project_from(path.clone());
-                assert_eq!(
-                    bytes(&restored.studies.items[s].runs[0]),
-                    stored,
-                    "{additional}/{scenario}"
-                );
-            }
-        }
-        std::fs::remove_file(path).unwrap();
-    }
-    #[test]
-    fn proposals_isolate_input_undo_and_incomplete_drafts() {
-        let mut app = app();
-        let main = bytes(&app.core.model);
-        let s = app
-            .create_study("梁断面の検討".into(), vec![ElemId(2)])
-            .unwrap();
-        let fixed = app.studies.items[s].fixed[0].clone();
-        assert_eq!(
-            app.resolve_study_fixed_target(s, &fixed).unwrap(),
-            references::ReferenceTarget::Member(ElemId(2))
-        );
-        let a = app.create_comparison(s, "案A".into()).unwrap();
-        let b = app.create_comparison(s, "案B".into()).unwrap();
-        app.switch_study(Location::Proposal(s, a)).unwrap();
-        app.ui.scoped.node_edit = vec![["-".into(), "".into(), "".into()]];
-        assert!(assign(&mut app, 2));
-        assert!(app.core.scoped.undo.can_undo());
-        assert!(!app.core.scoped.undo.run(
-            &mut app.core.model,
-            Box::new(sepika_edit::SetNodeCoord {
-                node: NodeId(0),
-                coord: [20., 0., 0.]
-            })
-        ));
-        assert!(!app.core.scoped.undo.run(
-            &mut app.core.model,
-            Box::new(sepika_edit::SetElementSection {
-                elem: ElemId(0),
-                section: Some(SectionId(2))
-            })
-        ));
-        assert!(!assign(&mut app, 0));
-        app.switch_study(Location::Proposal(s, b)).unwrap();
-        assert_eq!(bytes(&app.core.model), main);
-        assert!(!app.core.scoped.undo.can_undo());
-        app.switch_study(Location::Proposal(s, 0)).unwrap();
-        assert!(!assign(&mut app, 2));
-        assert_eq!(bytes(&app.core.model), main);
-        app.switch_study(Location::Proposal(s, a)).unwrap();
-        assert_eq!(app.ui.scoped.node_edit[0][0], "-");
-        app.core.scoped.undo.undo(&mut app.core.model);
-        assert_eq!(bytes(&app.core.model), main);
-        app.core.scoped.undo.redo(&mut app.core.model);
-        assert_eq!(app.core.model.elements[2].section, Some(SectionId(2)));
-        app.switch_study(Location::Main).unwrap();
-        assert_eq!(bytes(&app.core.model), main);
-        assert!(!app.core.scoped.undo.can_undo());
-    }
     #[test]
     fn restored_studies_reject_steel_walls_in_proposals_and_run_models() {
         let mut app = app();
@@ -2089,6 +1519,7 @@ mod tests {
         );
         std::fs::remove_file(path).unwrap();
     }
+
     #[test]
     fn failed_save_preserves_current_proposal_and_dirty_and_running_is_not_restored() {
         let mut app = app();
@@ -2115,6 +1546,7 @@ mod tests {
         assert!(restored.studies.items[s].runs.is_empty());
         wait(&mut app);
     }
+
     #[test]
     fn unset_regions_require_confirmation_on_calculation_copy_and_save_prompt_survives_switch() {
         let mut app = app();
@@ -2161,501 +1593,7 @@ mod tests {
             .unwrap()
             .has_unset_regions());
     }
-    #[cfg(feature = "gui")]
-    #[test]
-    fn historical_design_shows_checks_without_quantity_or_input_changes() {
-        fn frame(ctx: &egui::Context, app: &mut App) -> egui::FullOutput {
-            ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::vec2(2200.0, 2000.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| app.design_tab_panel(ui),
-            )
-        }
-        let mut app = app();
-        let s = app.create_study("閲覧".into(), vec![ElemId(2)]).unwrap();
-        app.start_study_calculation(s, 0).unwrap();
-        wait(&mut app);
-        app.switch_study(Location::History(s, 0)).unwrap();
-        let before = bytes(&app.core.model);
-        let cfg = bytes(&app.core.analysis_cfg);
-        let log = app.core.log.entries.len();
-        let generation = app.input_reference();
-        let ctx = egui::Context::default();
-        for _ in 0..3 {
-            let output = frame(&ctx, &mut app);
-            let labels: Vec<_> = output
-                .shapes
-                .iter()
-                .filter_map(|shape| match &shape.shape {
-                    egui::Shape::Text(text) => Some(text.galley.text()),
-                    _ => None,
-                })
-                .collect();
-            assert!(labels.contains(&"検定表"));
-            assert!(labels.contains(&"終局検定"));
-            assert!(!labels.contains(&"数量積算"));
-        }
-        assert_eq!(app.core.log.entries.len(), log);
-        assert!(app.core.scoped.last_error.is_none());
-        assert_eq!(app.input_reference(), generation);
-        assert_eq!(bytes(&app.core.model), before);
-        assert_eq!(bytes(&app.core.analysis_cfg), cfg);
-        assert_eq!(app.core.log.entries.len(), log);
-        assert_eq!(app.input_reference(), generation);
-        let mut changed = app.core.analysis_cfg;
-        changed.threads += 1;
-        assert!(!app.commit_analysis_settings(changed));
-        assert_eq!(bytes(&app.core.analysis_cfg), cfg);
-    }
-    #[cfg(feature = "gui")]
-    #[test]
-    fn annotations_on_both_retained_input_views_survive_switch_save_and_reload_without_mutating_evidence(
-    ) {
-        let mut app = app();
-        let s = app
-            .create_study("参照の保持".into(), vec![ElemId(2)])
-            .unwrap();
-        app.start_study_calculation(s, 0).unwrap();
-        wait(&mut app);
-        let input = bytes(&app.studies.items[s].runs[0].input);
-        let prepared = bytes(&app.studies.items[s].runs[0].prepared);
-        let results = bytes(&app.studies.items[s].runs[0].results);
-        app.switch_study(Location::History(s, 0)).unwrap();
-        app.select_member(ElemId(2));
-        app.freeze_selected_references().unwrap();
-        let target = app.core.scoped.references.fixed[0].clone();
-        let result = app
-            .result_reference(
-                target.clone(),
-                ResultInputKey::Static(StaticCaseKey::User(LoadCaseId(0))),
-                app.current_display_conditions().unwrap(),
-            )
-            .unwrap();
-        app.core
-            .scoped
-            .references
-            .fixed_results
-            .push(result.clone());
-        app.core.scoped.staleness.mark_non_calc_edited();
-        app.switch_study(Location::Main).unwrap();
-        assert!(app.project_unsaved());
-        app.switch_study(Location::History(s, 0)).unwrap();
-        assert_eq!(app.core.scoped.references.fixed, vec![target.clone()]);
-        assert_eq!(
-            app.core.scoped.references.fixed_results,
-            vec![result.clone()]
-        );
-        let path = std::env::temp_dir().join(format!(
-            "sepika-study-annotations-{}.ovika",
-            uuid::Uuid::new_v4()
-        ));
-        app.save_project_to(path.clone());
-        assert!(app.core.scoped.last_error.is_none());
-        assert!(!app.project_unsaved());
-        assert_eq!(
-            app.core.scoped.references.fixed_results,
-            vec![result.clone()]
-        );
-        let mut first = App::default();
-        first.open_project_from(path.clone());
-        first
-            .show_reference(&target, references::ReferenceView::Table, true)
-            .unwrap();
-        assert_eq!(first.studies.active, Location::History(s, 0));
-        assert!(first.resolve_result_reference(&result).is_ok());
-        app.switch_study(Location::StartedInput(s, 0)).unwrap();
-        app.select_member(ElemId(2));
-        app.freeze_selected_references().unwrap();
-        let raw = app.core.scoped.references.fixed[0].clone();
-        app.switch_study(Location::Main).unwrap();
-        assert!(app.project_unsaved());
-        app.switch_study(Location::StartedInput(s, 0)).unwrap();
-        assert_eq!(app.core.scoped.references.fixed, vec![raw.clone()]);
-        app.save_project_to(path.clone());
-        assert!(app.core.scoped.last_error.is_none());
-        assert!(!app.project_unsaved());
-        assert_eq!(app.core.scoped.references.fixed, vec![raw.clone()]);
-        let run = &app.studies.items[s].runs[0];
-        assert_eq!(bytes(&run.input), input);
-        assert_eq!(bytes(&run.prepared), prepared);
-        assert_eq!(bytes(&run.results), results);
-        let mut loaded = App::default();
-        loaded.open_project_from(path.clone());
-        assert!(loaded.core.scoped.last_error.is_none());
-        loaded.switch_study(Location::StartedInput(s, 0)).unwrap();
-        loaded
-            .show_reference(&raw, references::ReferenceView::Table, true)
-            .unwrap();
-        assert_eq!(loaded.studies.active, Location::StartedInput(s, 0));
-        assert!(loaded.resolve_target_reference(&raw).is_ok());
-        loaded
-            .show_result_reference(&result, references::ReferenceView::Table, true)
-            .unwrap();
-        assert_eq!(loaded.studies.active, Location::History(s, 0));
-        assert_eq!(
-            loaded.core.scoped.references.fixed_results,
-            vec![result.clone()]
-        );
-        assert!(loaded.resolve_result_reference(&result).is_ok());
-        let run = &loaded.studies.items[s].runs[0];
-        assert_eq!(bytes(&run.input), input);
-        assert_eq!(bytes(&run.prepared), prepared);
-        assert_eq!(bytes(&run.results), results);
-        std::fs::remove_file(path).unwrap();
-    }
-    #[cfg(feature = "gui")]
-    #[test]
-    fn all_preparation_warnings_and_diagnostics_survive_completion_roundtrip_and_history_display() {
-        let mut app = app();
-        let mut pipe = sepika_core::section_shape::SectionShape::SteelPipe {
-            outer_dia: 400.0,
-            thick: 12.0,
-        }
-        .to_section(SectionId(1), "鋼管大梁".into());
-        pipe.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
-        pipe.material = app.core.model.sections[1].material;
-        app.core.model.sections[1] = pipe;
-        app.core.model.panel_zone = sepika_core::model::PanelZoneMode::Model;
-        app.core
-            .model
-            .load_cases
-            .push(sepika_core::model::LoadCase {
-                id: LoadCaseId(2),
-                name: "未設定の風荷重".into(),
-                kind: sepika_core::model::LoadCaseKind::Wind,
-                origin: Default::default(),
-                nodal: Vec::new(),
-                member: Vec::new(),
-            });
-        app.core
-            .model
-            .combinations
-            .push(sepika_core::model::LoadCombination {
-                name: "空水平力の診断".into(),
-                terms: vec![(LoadCaseId(2), 1.0)],
-            });
-        let s = app
-            .create_study("複数警告の確認".into(), vec![ElemId(2)])
-            .unwrap();
-        app.start_study_calculation(s, 0).unwrap();
-        wait(&mut app);
-        let run = &app.studies.items[s].runs[0];
-        let warnings = run
-            .log
-            .iter()
-            .filter(|e| {
-                e.level == LogLevel::Notice
-                    && e.message.contains("パネルせん断変形をモデル化できません")
-            })
-            .map(|e| e.message.clone())
-            .collect::<Vec<_>>();
-        assert!(
-            warnings.len() >= 2,
-            "保持したログ: {:?}",
-            run.log.iter().map(|e| &e.message).collect::<Vec<_>>()
-        );
-        assert!(warnings.iter().any(|m| m.contains("接合部 ID 2")));
-        assert!(warnings.iter().any(|m| m.contains("接合部 ID 3")));
-        let log = bytes(&run.log);
-        let diagnostics = bytes(&run.diagnostics);
-        assert!(run
-            .diagnostics
-            .iter()
-            .any(|d| d.severity == DiagSeverity::Warning && d.message.contains("未設定の風荷重")));
-        let path = std::env::temp_dir().join(format!(
-            "sepika-study-warnings-{}.ovika",
-            uuid::Uuid::new_v4()
-        ));
-        app.switch_study(Location::History(s, 0)).unwrap();
-        app.save_project_to(path.clone());
-        assert!(app.core.scoped.last_error.is_none());
-        let mut loaded = App::default();
-        loaded.open_project_from(path.clone());
-        assert!(loaded.core.scoped.last_error.is_none());
-        assert_eq!(bytes(&loaded.studies.items[s].runs[0].log), log);
-        assert_eq!(
-            bytes(&loaded.studies.items[s].runs[0].diagnostics),
-            diagnostics
-        );
-        loaded.switch_study(Location::History(s, 0)).unwrap();
-        assert_eq!(bytes(&loaded.core.log.entries), log);
-        assert_eq!(bytes(&loaded.core.scoped.diagnostics), diagnostics);
-        assert!(!loaded.core.scoped.staleness.diagnostics_stale);
-        let ctx = egui::Context::default();
-        let output = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(4000.0, 4000.0),
-                )),
-                ..Default::default()
-            },
-            |ui| loaded.core.log.show(ui),
-        );
-        let rendered = output
-            .shapes
-            .iter()
-            .filter_map(|s| match &s.shape {
-                egui::Shape::Text(t) => Some(t.galley.text()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        for warning in warnings {
-            assert!(rendered.contains(&warning), "表示されない警告: {warning}");
-        }
-        std::fs::remove_file(path).unwrap();
-    }
-    #[cfg(feature = "gui")]
-    #[test]
-    fn saved_design_references_retain_only_their_recomputed_evidence_across_selection_save_and_reload(
-    ) {
-        fn assert_popup(app: &App, reference: &references::ResultReference) {
-            let Some(Location::History(s, r)) = app.study_result_location(reference) else {
-                panic!("参照根拠がない")
-            };
-            let (input, bundle, _) = app.studies.items[s].runs[r]
-                .referenced_result(reference)
-                .unwrap();
-            let before = bytes(&app.core.scoped.results);
-            let generation = app.input_reference();
-            let evidence = bytes(&app.studies.items[s].runs[r]);
-            let popup = app.recorded_result_input(reference).unwrap();
-            assert_eq!(bytes(&popup.model), bytes(&input.model));
-            assert_eq!(
-                bytes(&app.result_input_snapshot(reference).unwrap()),
-                bytes(&input.model)
-            );
-            match popup.settings {
-                references::RecordedSettings::Design {
-                    short_term,
-                    rc_damage_control,
-                    qd_method,
-                    steel_compression_method,
-                    steel_route_two,
-                    wall_safety,
-                    source,
-                } => {
-                    assert_eq!(short_term, input.settings.design_term == LoadTerm::Short);
-                    assert_eq!(
-                        rc_damage_control,
-                        input.settings.analysis_cfg.rc_damage_control
-                    );
-                    assert_eq!(qd_method, input.settings.analysis_cfg.qd_method);
-                    assert_eq!(
-                        steel_compression_method,
-                        input.settings.analysis_cfg.steel_compression_method
-                    );
-                    assert_eq!(steel_route_two, input.settings.analysis_cfg.steel_route_two);
-                    assert_eq!(wall_safety, input.settings.analysis_cfg.rc_wall_safety);
-                    assert_eq!(source.map(|(key, _)| key), bundle.design_source);
-                }
-                _ => panic!("検定条件ではない"),
-            }
-            assert_eq!(bytes(&app.core.scoped.results), before);
-            assert_eq!(app.input_reference(), generation);
-            assert_eq!(bytes(&app.studies.items[s].runs[r]), evidence);
-        }
-        let mut app = app();
-        let s = app
-            .create_study("検定参照".into(), vec![ElemId(2)])
-            .unwrap();
-        app.start_study_calculation(s, 0).unwrap();
-        wait(&mut app);
-        let original = bytes(&app.studies.items[s].runs[0].results);
-        app.switch_study(Location::History(s, 0)).unwrap();
-        let key = StaticKey::Case(StaticCaseKey::User(LoadCaseId(0)));
-        app.select_member(ElemId(2));
-        app.freeze_selected_references().unwrap();
-        let original_reference = app
-            .result_reference(
-                app.core.scoped.references.fixed[0].clone(),
-                ResultInputKey::Design,
-                app.current_display_conditions().unwrap(),
-            )
-            .unwrap();
-        app.core
-            .scoped
-            .references
-            .fixed_results
-            .push(original_reference.clone());
-        app.core.scoped.staleness.mark_non_calc_edited();
-        app.retain_study_view_references();
-        let mut saved = vec![original_reference];
-        for _ in 0..2 {
-            app.select_displayed_result(key);
-            app.select_member(ElemId(2));
-            app.freeze_selected_references().unwrap();
-            let target = app.core.scoped.references.fixed[0].clone();
-            let reference = app
-                .result_reference(
-                    target,
-                    ResultInputKey::Design,
-                    app.current_display_conditions().unwrap(),
-                )
-                .unwrap();
-            app.core
-                .scoped
-                .references
-                .fixed_results
-                .push(reference.clone());
-            app.core.scoped.staleness.mark_non_calc_edited();
-            app.retain_study_view_references();
-            saved.push(reference);
-        }
-        let static_reference = app
-            .result_reference(
-                app.core.scoped.references.fixed[0].clone(),
-                ResultInputKey::Static(StaticCaseKey::User(LoadCaseId(0))),
-                app.current_display_conditions().unwrap(),
-            )
-            .unwrap();
-        app.core
-            .scoped
-            .references
-            .fixed_results
-            .push(static_reference.clone());
-        app.core.scoped.staleness.mark_non_calc_edited();
-        app.retain_study_view_references();
-        assert_ne!(saved[0].run, saved[1].run);
-        assert_eq!(
-            app.studies.items[s].runs[0]
-                .result_view_references
-                .evidence
-                .len(),
-            2
-        );
-        assert!(app.resolve_result_reference(&saved[0]).is_ok());
-        app.switch_study(Location::Main).unwrap();
-        for reference in &saved {
-            assert_popup(&app, reference);
-        }
-        app.switch_study(Location::History(s, 0)).unwrap();
-        for reference in [&saved[0], &saved[1], &saved[0], &saved[2]] {
-            assert_popup(&app, reference);
-            assert!(app.resolve_result_reference(reference).is_ok());
-            app.show_result_reference(reference, references::ReferenceView::Table, true)
-                .unwrap();
-            assert_eq!(
-                app.selected_design_source(),
-                app.core.scoped.results.as_ref().unwrap().design_source
-            );
-            assert_eq!(app.ui.scoped.nav.focus_result, app.core.scoped.last_static);
-            assert_eq!(
-                app.active_viewport().static_key,
-                app.core.scoped.last_static
-            );
-            assert!(app
-                .core
-                .scoped
-                .results
-                .as_ref()
-                .unwrap()
-                .reference_runs
-                .iter()
-                .any(|(key, id)| *key == ResultInputKey::Design && *id == reference.run));
-        }
-        app.show_result_reference(&static_reference, references::ReferenceView::Table, true)
-            .unwrap();
-        assert_eq!(app.core.scoped.last_static, Some(key));
-        assert_eq!(app.ui.scoped.nav.focus_result, Some(key));
-        assert_eq!(app.active_viewport().static_key, Some(key));
-        app.show_result_reference(&saved[0], references::ReferenceView::Table, true)
-            .unwrap();
-        assert!(app
-            .core
-            .scoped
-            .results
-            .as_ref()
-            .unwrap()
-            .reference_runs
-            .iter()
-            .any(|(key, id)| *key == ResultInputKey::Design && *id == saved[0].run));
-        app.select_displayed_result(key);
-        let path = std::env::temp_dir().join(format!(
-            "sepika-study-design-reference-{}.ovika",
-            uuid::Uuid::new_v4()
-        ));
-        app.save_project_to(path.clone());
-        assert!(app.core.scoped.last_error.is_none());
-        assert!(!app.project_unsaved());
-        assert_eq!(
-            app.studies.items[s].runs[0]
-                .result_view_references
-                .evidence
-                .len(),
-            2
-        );
-        assert_eq!(bytes(&app.studies.items[s].runs[0].results), original);
-        let mut loaded = App::default();
-        loaded.open_project_from(path.clone());
-        assert!(loaded.core.scoped.last_error.is_none());
-        assert_eq!(
-            loaded.studies.items[s].runs[0]
-                .result_view_references
-                .evidence
-                .len(),
-            2
-        );
-        for reference in [&saved[0], &saved[1], &saved[0], &saved[2]] {
-            assert_popup(&loaded, reference);
-            assert!(loaded.resolve_result_reference(reference).is_ok());
-            loaded
-                .show_result_reference(reference, references::ReferenceView::Table, true)
-                .unwrap();
-            assert_eq!(
-                loaded.selected_design_source(),
-                loaded.core.scoped.results.as_ref().unwrap().design_source
-            );
-            assert_eq!(
-                loaded.ui.scoped.nav.focus_result,
-                loaded.core.scoped.last_static
-            );
-            assert_eq!(
-                loaded.active_viewport().static_key,
-                loaded.core.scoped.last_static
-            );
-            assert!(loaded
-                .core
-                .scoped
-                .results
-                .as_ref()
-                .unwrap()
-                .reference_runs
-                .iter()
-                .any(|(key, id)| *key == ResultInputKey::Design && *id == reference.run));
-            let (source, input) = loaded
-                .calculation_snapshot(&ResultInputKey::Design)
-                .unwrap();
-            assert_eq!(source, reference.source);
-            assert_eq!(bytes(&input), bytes(&loaded.core.model));
-        }
-        loaded
-            .show_result_reference(&static_reference, references::ReferenceView::Table, true)
-            .unwrap();
-        assert_eq!(loaded.core.scoped.last_static, Some(key));
-        assert_eq!(loaded.ui.scoped.nav.focus_result, Some(key));
-        assert_eq!(loaded.active_viewport().static_key, Some(key));
-        loaded
-            .show_result_reference(&saved[0], references::ReferenceView::Table, true)
-            .unwrap();
-        assert!(loaded
-            .core
-            .scoped
-            .results
-            .as_ref()
-            .unwrap()
-            .reference_runs
-            .iter()
-            .any(|(key, id)| *key == ResultInputKey::Design && *id == saved[0].run));
-        assert_eq!(bytes(&loaded.studies.items[s].runs[0].results), original);
-        std::fs::remove_file(path).unwrap();
-    }
+
     #[test]
     fn rejecting_a_main_background_request_while_study_runs_preserves_main_results() {
         let mut app = app();

@@ -1,14 +1,14 @@
 use sepika_core::{ids::ElemId, model::Model};
 use sepika_design_jp::design_position::{CheckPosition, CheckPositions};
 
-pub(crate) struct CheckPositionLabels<'a>(CheckPositions<'a>);
+pub struct CheckPositionLabels<'a>(CheckPositions<'a>);
 
 impl<'a> CheckPositionLabels<'a> {
-    pub(crate) fn new(model: &'a Model) -> Self {
+    pub fn new(model: &'a Model) -> Self {
         Self(CheckPositions::new(model))
     }
 
-    pub(crate) fn name(&self, id: ElemId, xi: f64) -> Option<&'static str> {
+    pub fn name(&self, id: ElemId, xi: f64) -> Option<&'static str> {
         Some(match self.0.classify(id, xi)? {
             CheckPosition::IEnd => "i端",
             CheckPosition::Center => "中央",
@@ -16,14 +16,12 @@ impl<'a> CheckPositionLabels<'a> {
         })
     }
 
-    #[cfg(feature = "gui")]
-    pub(crate) fn display(&self, id: ElemId, xi: f64) -> String {
+    pub fn display(&self, id: ElemId, xi: f64) -> String {
         self.name(id, xi)
             .map_or_else(|| format!("ξ={xi:.3}"), |name| name.to_owned())
     }
 
-    #[cfg(feature = "gui")]
-    pub(crate) fn detail(&self, id: ElemId, xi: f64) -> String {
+    pub fn detail(&self, id: ElemId, xi: f64) -> String {
         self.name(id, xi).map_or_else(
             || format!("ξ={xi:.3}"),
             |name| format!("{name} (ξ={xi:.3})"),

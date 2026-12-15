@@ -43,7 +43,7 @@ pub(in crate::app::study) struct ExpectedWall {
     components: Option<Vec<sepika_design_jp::CheckKind>>,
 }
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub(in crate::app::study) struct ExpectedChecks {
+pub struct ExpectedChecks {
     source: Option<ResultInputKey>,
     run: Option<String>,
     members: Vec<ExpectedMember>,
@@ -51,7 +51,7 @@ pub(in crate::app::study) struct ExpectedChecks {
     walls: Vec<ExpectedWall>,
 }
 impl ExpectedChecks {
-    pub(in crate::app::study) fn capture(bundle: &ResultsBundle) -> Self {
+    pub fn capture(bundle: &ResultsBundle) -> Self {
         fn components(
             outcome: &sepika_design_jp::CheckOutcome,
         ) -> Option<Vec<sepika_design_jp::CheckKind>> {
@@ -193,7 +193,7 @@ pub(in crate::app::study) fn capture_checks(worker: &App) -> Vec<ReferencedResul
     saved
 }
 
-pub(in crate::app::study) mod projection {
+pub mod projection {
     use super::*;
     use references::{DisplayConditions, ReferenceTarget, ResultReference};
 
@@ -312,11 +312,7 @@ pub(in crate::app::study) mod projection {
         differences
     }
 
-    pub(in crate::app::study) fn result_app(
-        input: &StudyInput,
-        bundle: &ResultsBundle,
-        last: Option<StaticKey>,
-    ) -> App {
+    pub fn result_app(input: &StudyInput, bundle: &ResultsBundle, last: Option<StaticKey>) -> App {
         let mut app = App {
             core: input.core(),
             ..Default::default()
@@ -361,17 +357,14 @@ pub(in crate::app::study) mod projection {
         Ok(())
     }
 
-    pub(in crate::app::study) fn fixed_rows<'a>(
+    pub fn fixed_rows<'a>(
         rows: impl IntoIterator<Item = &'a CheckRow>,
         fixed: &[ElemId],
     ) -> Vec<&'a CheckRow> {
         rows.into_iter().filter(|row| matches!(row.target, Some(ReferenceTarget::Member(id)) if fixed.contains(&id))).collect()
     }
 
-    pub(in crate::app::study) fn case_label(
-        key: &ResultInputKey,
-        model: &sepika_core::model::Model,
-    ) -> String {
+    pub fn case_label(key: &ResultInputKey, model: &sepika_core::model::Model) -> String {
         match key {
             ResultInputKey::Static(StaticCaseKey::User(id)) => {
                 model.load_cases.iter().find(|c| c.id == *id).map_or_else(
@@ -387,9 +380,7 @@ pub(in crate::app::study) mod projection {
         }
     }
 
-    pub(in crate::app::study) fn check_rows(
-        evidence: &ReferencedResult,
-    ) -> Result<Vec<CheckRow>, String> {
+    pub fn check_rows(evidence: &ReferencedResult) -> Result<Vec<CheckRow>, String> {
         validate_expected_checks(evidence)?;
         let app = result_app(&evidence.input, &evidence.bundle, evidence.last_static);
         app.require_design_input()?;
@@ -524,7 +515,7 @@ pub(in crate::app::study) mod projection {
         Ok(rows)
     }
 
-    pub(in crate::app::study) fn displacement(
+    pub fn displacement(
         app: &App,
         key: StaticKey,
         node: NodeId,
@@ -623,9 +614,7 @@ pub(in crate::app::study) mod projection {
         pub skipped: usize,
         pub ng: usize,
     }
-    pub(in crate::app::study) fn summarize<'a>(
-        rows: impl IntoIterator<Item = &'a CheckRow>,
-    ) -> Summary {
+    pub fn summarize<'a>(rows: impl IntoIterator<Item = &'a CheckRow>) -> Summary {
         let mut summary = Summary::default();
         let mut maximum: Option<&CheckRow> = None;
         for row in rows {
@@ -823,7 +812,7 @@ pub(in crate::app::study) mod projection {
         impacts
     }
 
-    pub(in crate::app::study) fn unmatched_positions<'a>(
+    pub fn unmatched_positions<'a>(
         baseline: impl IntoIterator<Item = &'a CheckRow>,
         rows: impl IntoIterator<Item = &'a CheckRow>,
     ) -> (usize, usize) {
@@ -848,7 +837,7 @@ pub(in crate::app::study) mod projection {
         (missing_before, missing_after)
     }
 
-    pub(in crate::app::study) fn worsening<'a>(
+    pub fn worsening<'a>(
         baseline: &[CheckRow],
         rows: impl IntoIterator<Item = &'a CheckRow>,
         fixed: &[ElemId],
@@ -870,22 +859,22 @@ use projection::*;
 pub use projection::{CheckRow, MemberImpact, Summary};
 use references::ResultReference;
 
-struct Entry {
-    name: String,
-    input: StudyInput,
-    app: App,
-    rows: Vec<CheckRow>,
-    state: String,
-    current: bool,
+pub struct Entry {
+    pub name: String,
+    pub input: StudyInput,
+    pub app: App,
+    pub rows: Vec<CheckRow>,
+    pub state: String,
+    pub current: bool,
     generation: u64,
     run_time: Option<SystemTime>,
-    retained_run: Option<usize>,
+    pub retained_run: Option<usize>,
     case_evidence: Vec<ReferencedResult>,
-    cases: Vec<ResultInputKey>,
-    failures: Vec<String>,
+    pub cases: Vec<ResultInputKey>,
+    pub failures: Vec<String>,
 }
 impl Entry {
-    fn new(owner: &App, study: usize, proposal: usize, fixed: &[ElemId]) -> Self {
+    pub fn new(owner: &App, study: usize, proposal: usize, fixed: &[ElemId]) -> Self {
         let input = owner.proposal_input(study, proposal);
         let retained_run = owner.studies.items[study]
             .runs
@@ -1007,7 +996,7 @@ impl Entry {
             failures,
         }
     }
-    fn key(&self, kind: &ResultInputKey) -> Option<StaticKey> {
+    pub fn key(&self, kind: &ResultInputKey) -> Option<StaticKey> {
         match kind {
             ResultInputKey::Static(key) => self
                 .app
@@ -1032,7 +1021,7 @@ impl Entry {
             _ => None,
         }
     }
-    fn compatible(&self, baseline: &Self, fixed: &[ElemId]) -> bool {
+    pub fn compatible(&self, baseline: &Self, fixed: &[ElemId]) -> bool {
         self.current
             && baseline.current
             && self.failures.is_empty()
@@ -1043,16 +1032,16 @@ impl Entry {
 }
 
 pub struct Comparison {
-    study: usize,
-    entries: Vec<Entry>,
-    fixed: Vec<ElemId>,
-    node: u32,
-    component: usize,
-    case: Option<ResultInputKey>,
-    comparable: Vec<bool>,
-    differences: Vec<Vec<String>>,
-    displacements: Vec<Result<(f64, ResultReference), String>>,
-    impacts: Vec<Vec<MemberImpact>>,
+    pub study: usize,
+    pub entries: Vec<Entry>,
+    pub fixed: Vec<ElemId>,
+    pub node: u32,
+    pub component: usize,
+    pub case: Option<ResultInputKey>,
+    pub comparable: Vec<bool>,
+    pub differences: Vec<Vec<String>>,
+    pub displacements: Vec<Result<(f64, ResultReference), String>>,
+    pub impacts: Vec<Vec<MemberImpact>>,
 }
 impl Comparison {
     pub fn new(owner: &App, study: usize) -> Result<Self, String> {
@@ -1095,7 +1084,7 @@ impl Comparison {
         view.refresh_displacements();
         Ok(view)
     }
-    fn bind_case(&mut self) {
+    pub fn bind_case(&mut self) {
         if let Some(case) = &self.case {
             for entry in &mut self.entries {
                 if let Some(evidence) = entry
@@ -1119,7 +1108,7 @@ impl Comparison {
             }
         }
     }
-    fn refresh_displacements(&mut self) {
+    pub fn refresh_displacements(&mut self) {
         self.displacements = self
             .entries
             .iter()
@@ -1132,7 +1121,7 @@ impl Comparison {
     }
 
     /// 表示用に保持した結果と現入力・最新実行を照合し、編集・再計算後の差分を無効にする。
-    fn refresh_validity(&mut self, owner: &App) {
+    pub fn refresh_validity(&mut self, owner: &App) {
         if owner.studies.items.get(self.study).is_none() {
             self.comparable.fill(false);
             for entry in &mut self.entries {
@@ -1192,7 +1181,7 @@ impl Comparison {
         self.summaries(envelope)
     }
 
-    fn summaries(&self, envelope: bool) -> Vec<ProposalResult<'_>> {
+    pub fn summaries(&self, envelope: bool) -> Vec<ProposalResult<'_>> {
         let selected = |entry: &Entry, case: &str| {
             envelope
                 || self
@@ -1335,15 +1324,10 @@ impl MemberImpact {
     }
 }
 
-#[cfg(feature = "gui")]
-mod gui;
-#[cfg(feature = "gui")]
-pub(in crate::app::study) use gui::ComparisonView;
 #[cfg(test)]
 pub(super) mod tests;
 
-#[cfg(feature = "gui")]
-pub(super) fn decision_case_label(confirmation: &super::adoption::Confirmation) -> String {
+pub fn decision_case_label(confirmation: &super::adoption::Confirmation) -> String {
     confirmation.case.as_ref().map_or_else(
         || "指定なし".into(),
         |case| projection::case_label(case, &confirmation.run.prepared.model),

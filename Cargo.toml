@@ -6,6 +6,7 @@ members = [
     "crates/sepika-load", "crates/sepika-solver",
     "crates/sepika-design-jp", "crates/sepika-edit", "crates/sepika-job",
     "crates/sepika-app",
+    "crates/sepika-gui",
     "xtask",
 ]
 

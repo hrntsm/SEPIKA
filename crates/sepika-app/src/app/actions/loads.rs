@@ -5,23 +5,6 @@
 use super::*;
 
 impl App {
-    /// CMQ 図（ビューア）が表示対象とする荷重ケース。
-    ///
-    /// 応力図の `nav.focus_result`（解析結果ケース。解析未実行時は空）とは異なり、
-    /// CMQ 図は解析実行前でも使える診断図であるため、荷重タブ・ナビゲータで
-    /// 選択中の荷重ケース（`nav.focus_load_case`）をそのまま参照する。未選択時は
-    /// 静解析の対象決定（`resolved_analysis_target`）と同じ規約で先頭ケースへ
-    /// フォールバックする。
-    #[cfg(feature = "gui")]
-    pub(crate) fn cmq_display_load_case(&self) -> Option<&sepika_core::model::LoadCase> {
-        self.ui
-            .scoped
-            .nav
-            .focus_load_case
-            .and_then(|id| self.core.model.load_cases.iter().find(|lc| lc.id == id))
-            .or_else(|| self.core.model.load_cases.first())
-    }
-
     /// 重力系の標準荷重ケース（DL・LL(架構用)・LL(地震用)）へ自動計算値を同期する。
     ///
     /// - 「DL」（kind=Dead・[`DL_CASE_NAME`]）: スラブの `loads`（仕上げ等の
@@ -173,8 +156,7 @@ impl App {
             self.report_error(reason);
             return;
         }
-        #[cfg(feature = "gui")]
-        self.clear_generated_member_selection();
+        self.notify(Change::AssignmentsRebuilt);
         let mut assignment_candidate = self.core.model.clone();
         let _ = assignment_candidate.anchorize_secondary_members();
         if let Err(reason) = assignment_candidate.rebuild_assignment_regions() {
@@ -205,9 +187,8 @@ impl App {
             period,
             initialize_stories,
         );
-        #[cfg(feature = "gui")]
         if result.as_ref().is_ok_and(|report| report.nodes_renumbered) {
-            self.handle_prepared_node_renumbering(true);
+            self.notify(Change::NodesRenumbered);
         }
         if !self.adopt_prepared_model(prepared) {
             self.invalidate_unadopted_loads(&rejected_cases);
@@ -277,14 +258,6 @@ impl App {
             "準備結果を採用できません: {}",
             self.core.scoped.undo.last_error().unwrap_or("入力の不整合")
         )
-    }
-
-    #[cfg(feature = "gui")]
-    pub(crate) fn handle_prepared_node_renumbering(&mut self, renumbered: bool) {
-        if renumbered {
-            self.clear_geometry_selection();
-            self.ui.scoped.boundary_node = None;
-        }
     }
 
     #[cfg(test)]

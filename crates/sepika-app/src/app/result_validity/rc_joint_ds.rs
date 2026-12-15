@@ -109,46 +109,6 @@ impl App {
         input.rc_joint_alpha = alpha;
         Ok(())
     }
-
-    #[cfg(feature = "gui")]
-    pub(crate) fn holding_rc_joint_ds_ui(&mut self, ui: &mut egui::Ui) {
-        use sepika_core::section_shape::SectionShape;
-        if !self
-            .core
-            .model
-            .sections
-            .iter()
-            .any(|s| matches!(s.shape, Some(SectionShape::RcBeamRect { .. })))
-        {
-            return;
-        }
-        ui.collapsing("RC柱梁接合部の保証設計（Ds算定時）", |ui| {
-            ui.label("梁降伏型の十字形を対象とします。全主筋が通ると仮定しており、接合部内で止まる筋があると定着不足を見落とすおそれがあります。");
-            ui.label("帯筋は表示した間隔上限に従って配置してください。");
-            let indices = self.joint_ds_inputs();
-            if indices.is_empty() {
-                ui.label("増分解析のDs判定用評価点を採用してください。");
-            }
-            for i in indices {
-                ui.push_id(i, |ui| {
-                    let input = &self.core.scoped.results.as_ref().unwrap().holding_evaluations[i];
-                    let mut alpha = input.rc_joint_alpha;
-                    ui.label(point_label(input));
-                    let changed = ui.horizontal(|ui| {
-                        ui.label("応力割増し係数 α");
-                        ui.add(egui::DragValue::new(&mut alpha)
-                            .speed(0.01).range(RC_JOINT_MIN_ALPHA..=f64::MAX)).changed()
-                    }).inner;
-                    if changed { if let Err(reason) = self.set_joint_ds_alpha(i, alpha) { ui.label(reason); } }
-                    let input = &self.core.scoped.results.as_ref().unwrap().holding_evaluations[i];
-                    match self.joint_ds_rows(input) {
-                        Ok(lines) => for line in lines { ui.label(line); },
-                        Err(reason) => { ui.label(format!("未算定：{reason}")); }
-                    }
-                });
-            }
-        });
-    }
 }
 
 fn joint_result(check: &sepika_design_jp::joint_wiring::RcJointDsCheck) -> String {
@@ -177,7 +137,7 @@ fn joint_result(check: &sepika_design_jp::joint_wiring::RcJointDsCheck) -> Strin
     )
 }
 
-fn point_label(input: &HoldingEvaluationInput) -> String {
+pub fn point_label(input: &HoldingEvaluationInput) -> String {
     let sign = if input.conditions.push_sign == PushoverSign::Positive {
         "正"
     } else {

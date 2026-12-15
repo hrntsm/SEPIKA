@@ -15,8 +15,6 @@ mod beam;
 mod elastic;
 pub use elastic::{ElasticInput, ElasticRecord};
 pub use sepika_design_jp::ultimate::beam_bond_input::{BeamInput, BeamSection, Layer, Plane};
-#[cfg(feature = "gui")]
-mod gui;
 #[cfg(test)]
 mod tests;
 
@@ -38,7 +36,7 @@ pub enum Finding {
 }
 
 impl Finding {
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Passed => "別途照査で適合",
             Self::Failed => "別途照査で不適合",
@@ -55,7 +53,7 @@ pub struct Evidence {
 }
 
 impl Evidence {
-    fn complete(&self) -> bool {
+    pub fn complete(&self) -> bool {
         self.finding.is_some()
             && !self.reason.trim().is_empty()
             && !self.reference.trim().is_empty()
@@ -77,7 +75,7 @@ pub(in crate::app) struct RcBondRecord {
     digest: String,
 }
 
-pub(crate) struct RcBondAdoptions<'a> {
+pub struct RcBondAdoptions<'a> {
     app: &'a App,
     dir: SeismicDir,
     sign: PushoverSign,
@@ -89,11 +87,7 @@ pub(crate) struct RcBondAdoptions<'a> {
 }
 
 impl App {
-    pub(crate) fn rc_bond_adoptions(
-        &self,
-        dir: SeismicDir,
-        sign: PushoverSign,
-    ) -> RcBondAdoptions<'_> {
+    pub fn rc_bond_adoptions(&self, dir: SeismicDir, sign: PushoverSign) -> RcBondAdoptions<'_> {
         let bundle = self.core.scoped.results.as_ref();
         let latest = bundle
             .and_then(|b| b.pushover_for_dir(dir))
@@ -154,7 +148,7 @@ impl App {
         }
     }
 
-    fn bond_members(&self) -> impl Iterator<Item = (ElemId, &str)> {
+    pub fn bond_members(&self) -> impl Iterator<Item = (ElemId, &str)> {
         let model = &self.core.model;
         model.elements.iter().filter_map(|elem| {
             let sec = model.element_section(elem)?;
@@ -220,7 +214,7 @@ impl RcBondAdoptions<'_> {
         })
     }
 
-    fn digest(&self, id: ElemId, evidence: &impl Serialize) -> String {
+    pub fn digest(&self, id: ElemId, evidence: &impl Serialize) -> String {
         let confirmations = self.saved.map(|saved| {
             [RcColumnLocalDirection::Y, RcColumnLocalDirection::Z]
                 .map(|axis| saved?.rc_column_confirmation(id, axis)?.bond_conditions())
@@ -247,7 +241,7 @@ impl RcBondAdoptions<'_> {
             .map(|records| &records[brittle_index(self.dir, self.sign)])
     }
 
-    fn current(&self, id: ElemId) -> Option<&Evidence> {
+    pub fn current(&self, id: ElemId) -> Option<&Evidence> {
         self.entries(id)?
             .external
             .iter()
@@ -258,7 +252,7 @@ impl RcBondAdoptions<'_> {
             .max_by_key(|e| e.finding == Some(Finding::Failed))
     }
 
-    pub(crate) fn for_member(&self, id: ElemId) -> RcBondAdoption {
+    pub fn for_member(&self, id: ElemId) -> RcBondAdoption {
         use RcBondAdoption::*;
         if let Some(Failed(reason)) = self.columns.get(&id) {
             return Failed(reason.clone());
@@ -304,7 +298,7 @@ impl RcBondAdoptions<'_> {
         Pending(reason.into())
     }
 
-    fn description(&self, id: ElemId) -> String {
+    pub fn description(&self, id: ElemId) -> String {
         let mut text = match self.for_member(id) {
             RcBondAdoption::Confirmed => format!(
                 "付着による制約なし　{}",
@@ -391,5 +385,17 @@ impl App {
         records.retain(|r| r.evidence.finding == Some(Finding::Failed));
         records.push(record);
         self.core.scoped.staleness.unsaved_changes = true;
+    }
+}
+
+impl RcBondAdoptions<'_> {
+    pub fn app(&self) -> &App {
+        self.app
+    }
+    pub fn dir(&self) -> SeismicDir {
+        self.dir
+    }
+    pub fn sign(&self) -> PushoverSign {
+        self.sign
     }
 }

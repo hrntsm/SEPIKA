@@ -15,20 +15,6 @@ impl App {
         }
     }
 
-    #[cfg(all(feature = "gui", test))]
-    pub(crate) fn adopted_wall_capacity(
-        &self,
-        elem: &sepika_core::model::ElementData,
-        analysis: crate::viewer::ModelingAnalysis,
-    ) -> Result<[f64; 2], String> {
-        self.adopted_wall_capacity_for(
-            elem,
-            analysis.kind(),
-            self.core.scoped.pushover_view_dir,
-            self.core.scoped.view_vibration_case,
-        )
-    }
-
     /// 採用した非線形解析の壁の初期 Qu [N]。線形静解析は None を指定する。
     pub fn adopted_wall_capacity_for(
         &self,
@@ -101,10 +87,6 @@ impl App {
             return;
         }
         self.core.scoped.pushover_view_dir = dir;
-        #[cfg(feature = "gui")]
-        {
-            self.ui.scoped.hinge_view_cache = None;
-        }
     }
 
     /// `compute_pushover` の結果を適用する（bundle 格納・最終実行時刻更新・エラー設定）。

@@ -1,18 +1,11 @@
-#[cfg(feature = "gui")]
-use sepika_core::ids::ElemId;
 use sepika_core::model::Model;
-#[cfg(feature = "gui")]
-use sepika_job::holding::points::has_horizontal_load;
-pub(crate) use sepika_job::holding::points::OtherCollapseConfirmation;
+pub use sepika_job::holding::points::OtherCollapseConfirmation;
 pub(in crate::app) use sepika_job::holding::points::OtherCollapseScope;
 use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
 
 use super::holding_analysis_model;
 use super::HoldingEvaluationInput;
 use crate::app::App;
-
-#[cfg(feature = "gui")]
-mod gui;
 
 impl HoldingEvaluationInput {
     pub(crate) fn earlier_other_collapse(

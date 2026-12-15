@@ -75,7 +75,7 @@ impl App {
                 bundle.panel_moments = panel_moments;
                 self.core.scoped.results = Some(bundle);
                 self.core.scoped.last_static = Some(StaticKey::Case(key));
-                self.ui.scoped.nav.focus_result = Some(StaticKey::Case(key));
+                self.notify(Change::StaticSelected(StaticKey::Case(key)));
                 self.core.scoped.staleness.mark_fresh();
                 self.run_design_check();
             }
@@ -205,7 +205,7 @@ impl App {
     /// last_static 設定・design_term 自動判定・design_check の実行）。
     /// `name` は組合せ名（`bundle.combos` 内の名前一致検索・再実行時の位置差替に
     /// 使う。`run_combination`/`start_combination_job` 双方から使う）。
-    pub(super) fn apply_combo_result(
+    pub(in crate::app) fn apply_combo_result(
         &mut self,
         name: String,
         res: Result<sepika_solver::statics::linear::StaticOnce, String>,
@@ -232,7 +232,7 @@ impl App {
                 bundle.panel_moments = panel_moments;
                 self.core.scoped.results = Some(bundle);
                 self.core.scoped.last_static = Some(StaticKey::Combo(pos));
-                self.ui.scoped.nav.focus_result = Some(StaticKey::Combo(pos));
+                self.notify(Change::StaticSelected(StaticKey::Combo(pos)));
                 self.core.scoped.staleness.mark_fresh();
                 self.run_design_check();
             }
@@ -373,7 +373,10 @@ impl App {
     }
 
     /// 失敗・除外対象の旧結果を削除し、最後に成功した組合せまたはケースを表示する。
-    pub(super) fn apply_static_all_result(&mut self, computed: Result<StaticAllComputed, String>) {
+    pub(in crate::app) fn apply_static_all_result(
+        &mut self,
+        computed: Result<StaticAllComputed, String>,
+    ) {
         self.reject_result_contracts();
         let items = match computed {
             Ok(items) => items,
@@ -489,7 +492,7 @@ impl App {
         }
         self.core.scoped.results = Some(bundle);
         self.core.scoped.last_static = Some(display);
-        self.ui.scoped.nav.focus_result = Some(display);
+        self.notify(Change::StaticSelected(display));
         self.core.scoped.staleness.mark_fresh();
         self.run_design_check();
 
@@ -508,35 +511,23 @@ impl App {
         let Some(bundle) = self.core.scoped.results.as_mut() else {
             return;
         };
-        let old_names: Vec<_> = bundle.combos.iter().map(|(name, _)| name.clone()).collect();
-        let remap = |key: Option<StaticKey>| match key {
-            Some(StaticKey::Case(key)) if excluded.0.contains(&key) => None,
-            Some(StaticKey::Combo(index)) => old_names.get(index).and_then(|name| {
-                (!excluded.1.contains(name)).then(|| {
-                    let removed_before = old_names[..index]
-                        .iter()
-                        .filter(|name| excluded.1.contains(name))
-                        .count();
-                    StaticKey::Combo(index - removed_before)
+        let mut kept = 0;
+        let remap = StaticRemap {
+            cases: excluded.0.clone(),
+            combos: bundle
+                .combos
+                .iter()
+                .map(|(name, _)| {
+                    (!excluded.1.contains(name)).then(|| {
+                        kept += 1;
+                        kept - 1
+                    })
                 })
-            }),
-            other => other,
+                .collect(),
         };
-        let invalid_display =
-            self.core.scoped.last_static.is_some() && remap(self.core.scoped.last_static).is_none();
-        self.core.scoped.last_static = remap(self.core.scoped.last_static);
-        self.ui.scoped.nav.focus_result = remap(self.ui.scoped.nav.focus_result);
-        #[cfg(feature = "gui")]
-        for view in [
-            &mut self.ui.view.viewport,
-            &mut self.ui.view.workspace.secondary,
-        ] {
-            let remapped = remap(view.static_key);
-            if view.static_key.is_some() && remapped.is_none() {
-                view.static_unavailable = true;
-            }
-            view.static_key = remapped;
-        }
+        let invalid_display = self.core.scoped.last_static.is_some()
+            && remap.resolve(self.core.scoped.last_static).is_none();
+        self.core.scoped.last_static = remap.resolve(self.core.scoped.last_static);
         let excluded_input = |key: &ResultInputKey| match key {
             ResultInputKey::Static(key) => excluded.0.contains(key),
             ResultInputKey::Combo(name) => excluded.1.contains(name),
@@ -556,6 +547,7 @@ impl App {
         if !bundle.has_analysis_results() {
             bundle.analysis_contract_version = None;
         }
+        self.notify(Change::StaticRemoved(remap));
     }
 
     /// 一括解析をバックグラウンドスレッドで実行する。
@@ -582,14 +574,8 @@ impl App {
         });
     }
 
-    /// 表示用の静的解析結果。ナビゲータの選択が無効なら最後に採用した結果を返す。
     pub fn current_static(&self) -> Option<&sepika_solver::statics::linear::StaticOnce> {
-        self.ui
-            .scoped
-            .nav
-            .focus_result
-            .and_then(|key| self.static_result(key))
-            .or_else(|| self.static_result(self.core.scoped.last_static?))
+        self.static_result(self.core.scoped.last_static?)
     }
 
     /// 指定結果を取得する。現入力との一致は require_result_input で確認する。
@@ -611,8 +597,8 @@ impl App {
     /// 結果表示の対象を切り替える（ナビゲータ・結果タブの選択ドロップダウン共通）。
     ///
     /// 応力図と検定対象を選択結果へ差し替え、保存係数・種別で検定状態を再判定する。
-    /// 該当キーの解析結果がない場合は何もしない。
-    pub fn select_displayed_result(&mut self, key: StaticKey) {
+    /// 該当キーの解析結果がない場合は対象を変えずに false を返す。
+    pub fn select_displayed_result(&mut self, key: StaticKey) -> bool {
         let resolved = self
             .core
             .scoped
@@ -630,15 +616,10 @@ impl App {
                     .map(|(_, s)| (s.member_forces.clone(), s.panel_moments.clone())),
             });
         let Some((member_forces, panel_moments)) = resolved else {
-            return;
+            return false;
         };
-        self.ui.scoped.nav.focus_result = Some(key);
-        #[cfg(feature = "gui")]
-        {
-            self.active_viewport_mut().static_key = Some(key);
-            self.active_viewport_mut().static_unavailable = false;
-        }
         self.core.scoped.last_static = Some(key);
+        self.notify(Change::StaticSelected(key));
         if let Some(bundle) = self.core.scoped.results.as_mut() {
             bundle.member_forces = member_forces;
             bundle.panel_moments = panel_moments;
@@ -648,6 +629,7 @@ impl App {
         }) {
             self.run_design_check();
         }
+        true
     }
 
     /// 同期済みの EX/EY ケースを線形静的解析し、結果を格納する。
@@ -717,7 +699,7 @@ impl App {
         });
     }
 
-    pub(crate) fn seismic_case_id(&self, dir: SeismicDir) -> Option<LoadCaseId> {
+    pub fn seismic_case_id(&self, dir: SeismicDir) -> Option<LoadCaseId> {
         self.core
             .model
             .load_cases
@@ -745,35 +727,8 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
-    #[test]
-    fn removing_only_the_navigation_target_preserves_the_selected_design() {
-        let mut app = App::default();
-        let mut model = crate::sample::portal_frame();
-        model.panel_zone = sepika_core::model::PanelZoneMode::None;
-        app.load_model(model);
-        app.run_linear_static(LoadCaseId(1));
-        app.run_linear_static(LoadCaseId(0));
-        app.run_design_check();
-        let selected = app.current_static().unwrap().disp.clone();
-        let checks =
-            bincode::serialize(&app.current_design_results().unwrap().member_checks).unwrap();
-        let other = StaticCaseKey::User(LoadCaseId(1));
-        assert!(app.static_result(StaticKey::Case(other)).is_some());
-        app.ui.scoped.nav.focus_result = Some(StaticKey::Case(other));
-        assert_eq!(
-            app.selected_design_source(),
-            Some(ResultInputKey::Static(StaticCaseKey::User(LoadCaseId(0))))
-        );
-        app.remove_excluded_static_results(&(vec![other], Vec::new()));
-        assert_eq!(app.ui.scoped.nav.focus_result, None);
-        assert_eq!(app.current_static().unwrap().disp, selected);
-        assert_eq!(
-            bincode::serialize(&app.current_design_results().unwrap().member_checks).unwrap(),
-            checks
-        );
-    }
+    use super::*;
 
     #[test]
     fn connected_beam_keeps_distinct_real_end_and_face_forces_after_reopening() {
@@ -826,29 +781,7 @@ mod tests {
         assert_eq!(cuts(&loaded_response), original);
     }
 
-    fn lifecycle_app() -> App {
-        let mut app = App::default();
-        app.load_model(crate::sample::portal_frame());
-        app.core.model.load_cases[1].kind = sepika_core::model::LoadCaseKind::Other;
-        for (name, id) in [("依存", LoadCaseId(0)), ("保持", LoadCaseId(1))] {
-            app.core
-                .model
-                .combinations
-                .push(sepika_core::model::LoadCombination {
-                    name: name.into(),
-                    terms: vec![(id, 1.0)],
-                });
-        }
-        app.run_static_all();
-        assert!(app.core.scoped.last_error.is_none());
-        let bundle = app.core.scoped.results.as_mut().unwrap();
-        let unrelated = bundle.statics[0].1.clone();
-        bundle
-            .statics
-            .push((StaticCaseKey::User(LoadCaseId(99)), unrelated.clone()));
-        bundle.combos.push(("対象外".into(), unrelated));
-        app
-    }
+    include!("../../../tests/support/linear_static_fixtures.rs");
 
     #[test]
     fn case_failure_removes_unexecuted_dependencies_and_selected_cache() {
@@ -875,31 +808,6 @@ mod tests {
         assert!(app.current_static().is_none());
         assert!(bundle.member_forces.is_empty());
         assert!(bundle.member_checks.is_empty());
-    }
-
-    #[test]
-    fn combo_failure_only_removes_that_combo_and_remaps_retained_selection() {
-        let mut app = lifecycle_app();
-        app.select_displayed_result(StaticKey::Combo(1));
-        let before = app.current_static().unwrap().disp.clone();
-        let forces = app
-            .core
-            .scoped
-            .results
-            .as_ref()
-            .unwrap()
-            .member_forces
-            .clone();
-        app.apply_combo_result("依存".into(), Err("組合せ求解失敗".into()));
-        assert_eq!(app.core.scoped.last_static, Some(StaticKey::Combo(0)));
-        assert_eq!(app.ui.scoped.nav.focus_result, Some(StaticKey::Combo(0)));
-        assert_eq!(app.current_static().unwrap().disp, before);
-        let bundle = app.core.scoped.results.as_ref().unwrap();
-        assert_eq!(bundle.member_forces, forces);
-        assert!(bundle
-            .statics
-            .iter()
-            .any(|(key, _)| *key == StaticCaseKey::User(LoadCaseId(0))));
     }
 
     #[test]
@@ -991,45 +899,6 @@ mod tests {
         assert_eq!(bundle.combos.len(), 1);
         assert_eq!(bundle.combos[0].0, "対象外");
         assert!(app.current_static().is_none());
-    }
-
-    #[test]
-    fn excluded_tip_results_clear_selected_cache_even_without_new_success() {
-        let mut app = App::default();
-        app.load_model(crate::sample::portal_frame());
-        for name in ["除外対象", "保持対象"] {
-            app.core
-                .model
-                .combinations
-                .push(sepika_core::model::LoadCombination {
-                    name: name.into(),
-                    terms: vec![(LoadCaseId(0), 1.0)],
-                });
-        }
-        app.run_static_all();
-        app.select_displayed_result(StaticKey::Combo(0));
-        assert!(!app
-            .core
-            .scoped
-            .results
-            .as_ref()
-            .unwrap()
-            .member_forces
-            .is_empty());
-        app.apply_static_all_result(Ok(StaticAllComputed {
-            failures: vec![StaticFailure::Combination(
-                "除外対象".into(),
-                "水平力がありません".into(),
-            )],
-            ..Default::default()
-        }));
-        let bundle = app.core.scoped.results.as_ref().unwrap();
-        assert_eq!(bundle.combos.len(), 1);
-        assert_eq!(bundle.combos[0].0, "保持対象");
-        assert!(bundle.member_forces.is_empty());
-        assert!(bundle.member_checks.is_empty());
-        assert!(app.core.scoped.last_static.is_none());
-        assert!(app.ui.scoped.nav.focus_result.is_none());
     }
 }
 
@@ -1240,69 +1109,5 @@ mod static_analysis_failure_tests {
             );
             std::fs::remove_file(path).unwrap();
         }
-    }
-}
-
-#[cfg(all(test, feature = "gui"))]
-mod workspace_result_tests {
-    use super::*;
-
-    #[test]
-    fn issue975_combination_removal_preserves_each_view_and_never_substitutes_the_next_result() {
-        let mut app = App::default();
-        app.load_model(crate::sample::portal_frame());
-        let make = |value| sepika_solver::statics::linear::StaticOnce {
-            story_shears: None,
-            story_rigidity: Vec::new(),
-            wall_shares: Vec::new(),
-            parallel_seismic: None,
-            disp: vec![[value; 6]; 4],
-            member_forces: Vec::new(),
-            panel_moments: Vec::new(),
-            girder_column_face_forces: Vec::new(),
-            rc_column_face_forces: Vec::new(),
-            steel_panel_column_face_forces: Vec::new(),
-            column_end_axial_forces: Vec::new(),
-            column_end_horizontal_forces: Vec::new(),
-        };
-        app.core.scoped.results = Some(ResultsBundle {
-            combos: vec![
-                ("A".into(), make(1.0)),
-                ("B".into(), make(2.0)),
-                ("C".into(), make(3.0)),
-            ],
-            ..Default::default()
-        });
-        app.ui.view.viewport.static_key = Some(StaticKey::Combo(1));
-        app.ui.view.workspace.secondary.static_key = Some(StaticKey::Combo(2));
-        app.core.scoped.last_static = Some(StaticKey::Combo(2));
-        app.remove_excluded_static_results(&(Vec::new(), vec!["A".into()]));
-        assert_eq!(
-            app.ui.view.viewport.current_static(&app).unwrap().disp[0][0],
-            2.0
-        );
-        assert_eq!(
-            app.ui
-                .view
-                .workspace
-                .secondary
-                .current_static(&app)
-                .unwrap()
-                .disp[0][0],
-            3.0
-        );
-        app.remove_excluded_static_results(&(Vec::new(), vec!["B".into()]));
-        assert!(app.ui.view.viewport.current_static(&app).is_none());
-        assert!(app.ui.view.viewport.static_unavailable);
-        assert_eq!(
-            app.ui
-                .view
-                .workspace
-                .secondary
-                .current_static(&app)
-                .unwrap()
-                .disp[0][0],
-            3.0
-        );
     }
 }

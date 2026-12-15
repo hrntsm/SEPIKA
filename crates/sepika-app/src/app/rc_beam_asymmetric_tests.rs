@@ -2,8 +2,7 @@ use super::*;
 use sepika_core::result_contract::{ANALYSIS_CONTRACT_VERSION, DESIGN_CONTRACT_VERSION};
 use sepika_design_jp::{CheckComponent, CheckKind, CheckOutcome, CheckResult};
 
-#[path = "../../../sepika-design-jp/tests/fixtures/rc_beam_asymmetric_model.rs"]
-pub(crate) mod input;
+pub(crate) use super::rc_beam_confirmations::fixture::input;
 
 #[test]
 fn rc_beam_asymmetric_gui_reports_bending_and_provision_failures() {

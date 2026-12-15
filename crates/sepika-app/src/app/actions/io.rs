@@ -40,32 +40,8 @@ impl App {
         self.core.analysis_cfg.steel_route_two = false;
         self.core.analysis_cfg.steel_compression_method = Default::default();
         self.core.scoped = ModelScoped::default();
-        self.ui.scoped = UiModelScoped::default();
-        #[cfg(feature = "gui")]
-        {
-            self.ui.view.viewport.reset_model_state();
-            self.ui.view.workspace.secondary.reset_model_state();
-        }
-        self.sync_node_edit();
+        self.notify(Change::ModelLoaded);
         true
-    }
-
-    /// 作成モード（梁・壁・スラブ）とその選択バッファをすべて解除する。
-    ///
-    /// 作成パレットが見えていない間にモードが残ると、3D クリックで意図しない部材が
-    /// 無言で生成されるため、パレットの非表示に合わせて呼ぶ。モデル差し替え時の解除は
-    /// これらのフィールドが [`UiModelScoped`] にあることで自動的に行われるので、
-    /// `load_model` からは呼ばない。
-    #[cfg(feature = "gui")]
-    pub(crate) fn reset_draw_modes(&mut self) {
-        self.ui.scoped.beam_draw_mode = false;
-        self.ui.scoped.beam_draw_first = None;
-        self.ui.scoped.wall_draw_mode = false;
-        self.ui.scoped.slab_draw_mode = false;
-        self.ui.scoped.beam_place_mode = false;
-        self.ui.scoped.post_place_mode = false;
-        self.ui.scoped.work_scope = None;
-        self.ui.scoped.member_place_first = None;
     }
 
     /// プロジェクトを指定パスへ保存し、成功時に保存先と未保存フラグを更新する。詳細記録の確認条件は [`Self::save_project_to_opts`] に従う。
