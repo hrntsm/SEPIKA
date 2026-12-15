@@ -113,16 +113,7 @@ impl ElementBehavior for BeamElement {
             MassOption::Consistent => {
                 let (li, lj) = self.rigid_lengths();
                 let flex_length = self.length - li - lj;
-                let phi_y = if flex_length > 0.0 && self.g > 0.0 && self.as_z > 0.0 {
-                    12.0 * self.e * self.iy / (self.g * self.as_z * flex_length.powi(2))
-                } else {
-                    0.0
-                };
-                let phi_z = if flex_length > 0.0 && self.g > 0.0 && self.as_y > 0.0 {
-                    12.0 * self.e * self.iz / (self.g * self.as_y * flex_length.powi(2))
-                } else {
-                    0.0
-                };
+                let [phi_z, phi_y] = self.mass_shear_factors(flex_length);
                 let flex = crate::frame::prismatic::consistent_mass_timoshenko(
                     mass_properties,
                     flex_length,

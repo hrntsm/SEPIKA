@@ -6,6 +6,11 @@ use crate::behavior::LocalMat;
 use sepika_core::model::SectionMassProperties;
 use sepika_math::dense_lu::CheckedDenseLu;
 
+/// Timoshenko 梁の無次元せん断変形係数。曲げ剛性 [N·mm²]、せん断剛性 [N]、可撓長 [mm] を受け取る。
+pub(crate) fn bending_shear_factor(ei_nmm2: f64, gas_n: f64, length_mm: f64) -> f64 {
+    12.0 * ei_nmm2 / (gas_n * length_mm * length_mm)
+}
+
 /// 材端解放を静縮約した局所剛性 12×12。
 ///
 /// `releases` は解放する要素端回転自由度と、節点回転との間に挟む回転ばね剛性
