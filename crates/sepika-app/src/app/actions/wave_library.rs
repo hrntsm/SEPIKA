@@ -198,7 +198,7 @@ impl App {
         cfg: &crate::app::AnalysisSettings,
         content: &str,
     ) -> Option<sepika_solver::dynamic::timehistory::GroundMotion> {
-        match crate::app::ground_motion_from_wave_content(cfg, content) {
+        match sepika_job::wave_csv::ground_motion_from_wave_content(cfg, content) {
             Ok(w) => Some(w),
             Err(e) => {
                 self.report_error(e);

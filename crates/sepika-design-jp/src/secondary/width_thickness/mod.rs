@@ -13,6 +13,23 @@ mod ratio;
 pub use member_rank::{s_member_rank_by_kihon, SteelMemberUse};
 pub use ratio::max_width_thickness;
 
+/// 幅厚比ランク表の行（柱／梁）を部材から選ぶ。柱以外（梁・ブレース）は梁の行を用いる。
+pub fn steel_member_use_of(
+    elem: &sepika_core::model::ElementData,
+    model: &sepika_core::model::Model,
+) -> SteelMemberUse {
+    if matches!(
+        elem.kind,
+        sepika_core::model::ElementKind::Wall | sepika_core::model::ElementKind::PanelZone
+    ) {
+        return SteelMemberUse::Beam;
+    }
+    match crate::MemberKind::of_element(elem, model) {
+        crate::MemberKind::Column => SteelMemberUse::Column,
+        _ => SteelMemberUse::Beam,
+    }
+}
+
 #[cfg(test)]
 use super::holding_capacity::MemberRank;
 

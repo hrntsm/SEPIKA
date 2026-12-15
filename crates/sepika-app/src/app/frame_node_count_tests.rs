@@ -1,5 +1,6 @@
 use super::*;
 use sepika_core::model::*;
+use sepika_solver::statics::analysis::Analysis;
 
 fn test_tmp() -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!("sepika-frame562-{}", std::process::id()));

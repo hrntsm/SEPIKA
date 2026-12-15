@@ -5,7 +5,7 @@ use sepika_core::ids::{
 };
 use sepika_design_jp::LoadTerm;
 use sepika_edit::UndoStack;
-use sepika_solver::statics::analysis::{AiMode, Analysis, SeismicDir};
+use sepika_solver::statics::analysis::{AiMode, SeismicDir};
 
 /// 解析条件。
 pub use sepika_job::settings::{AnalysisSettings, ThDampingModel, ThDir};
@@ -389,33 +389,7 @@ impl GeometrySelection {
     }
 }
 
-/// 小梁設計結果の対象（二次部材の安定 ID）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum BeamCheckTarget {
-    /// 二次部材小梁。安定 ID で識別する（リビルドで走査順が変わっても安定）。
-    SecondaryBeam {
-        member: sepika_core::ids::SecondaryMemberId,
-    },
-    /// 二次部材間柱。現状は常に「未」（軸力・面外曲げの検定が未対応）。
-    /// 表から消すと検定されていないことに気づけないため、行としては残す。
-    SecondaryPost {
-        member: sepika_core::ids::SecondaryMemberId,
-    },
-}
-
-/// 床の中での小梁設計結果1件（`(代表床板 id, 対象, 設計結果)`）。
-///
-/// 所属領域も分配代表も無いときは `None`。
-pub type BeamCheck = (
-    Option<sepika_core::ids::SlabId>,
-    BeamCheckTarget,
-    sepika_design_jp::floor::BeamDesignResult,
-);
-/// スラブ（床板）設計結果1件（`(床板 id, 設計結果)`）。
-pub type SlabCheck = (
-    sepika_core::ids::SlabId,
-    sepika_design_jp::floor::SlabDesignResult,
-);
+pub use sepika_design_jp::floor::{BeamCheck, BeamCheckTarget, SlabCheck};
 
 /// 1 検定位置の結果（部材内の位置 `xi` と検定結果/検定不能）。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -634,21 +608,7 @@ impl ResultsBundle {
     }
 }
 
-/// 一括解析（`App::run_static_all`）の計算結果。荷重ケース単体と、その線形和で
-/// 得た荷重組合せの両方を運ぶ。
-#[derive(Default)]
-pub struct StaticAllComputed {
-    /// 荷重ケース単体の結果（格納キーと結果）。
-    pub cases: Vec<(
-        StaticCaseKey,
-        Result<sepika_solver::statics::linear::StaticOnce, String>,
-    )>,
-    /// 荷重組合せの結果（組合せ名と結果）。
-    pub combos: Vec<(
-        String,
-        Result<sepika_solver::statics::linear::StaticOnce, String>,
-    )>,
-}
+use sepika_job::static_analysis::StaticAllComputed;
 
 /// バックグラウンド解析ジョブ（増分解析／時刻歴／静的解析の単体実行・一括解析）が
 /// 送る結果。
@@ -680,15 +640,8 @@ pub enum JobResult {
         name: String,
         res: Result<sepika_solver::statics::linear::StaticOnce, String>,
     },
-    /// 一括解析（全荷重ケース単体＋全荷重組合せ）。`computed` は
-    /// `Analysis::prepare` 失敗時（全件アボート）と個別解析結果の両方を運ぶ。
-    /// `pre_errors` は UI スレッドで事前フィルタした「空の水平力ケース参照」等の
-    /// エラーメッセージ。
-    StaticAll {
-        computed: Result<StaticAllComputed, String>,
-        pre_errors: Vec<String>,
-        excluded: (Vec<StaticCaseKey>, Vec<String>),
-    },
+    /// 一括解析。共通の準備に失敗した場合だけ全体がエラーになる。
+    StaticAll(Result<StaticAllComputed, String>),
 }
 
 /// バックグラウンド解析ジョブ。重い解析(増分解析・時刻歴・静的解析の単体実行と
@@ -897,7 +850,7 @@ pub struct AppCore {
     pub design_rank: sepika_design_jp::secondary::holding_capacity::MemberRank,
     /// 保有水平耐力（ルート3）の部材ランクを鋼部材の幅厚比から自動判定するか（UI-13）。
     /// true の場合、鋼部材かつ断面形状(`Section.shape`)を持つ部材について
-    /// 構造規定の幅厚比表（`steel_width_thickness_rank`）で算定し、
+    /// 構造規定の幅厚比表（`s_member_rank_by_kihon`）で算定し、
     /// 算定できなかった層のみ `design_rank`（選択値）にフォールバックする。
     pub design_rank_auto: bool,
     /// 耐力壁の種別（WA〜WD）判定で**壁式構造**の列を用いるか。
@@ -1589,173 +1542,6 @@ pub use sepika_core::model::{
     DL_CASE_NAME, EX_CASE_NAME, EY_CASE_NAME, LL_FRAME_CASE_NAME, LL_SEISMIC_CASE_NAME,
 };
 
-use sepika_core::geom::is_vertical_pair;
-
-/// 柱要素ごとの「支持する床数」と「積載荷重低減率」（令85条2項）を一覧する。
-///
-/// `Model.load_cfg.live_load_reduction == true` のときに UI 側で参考表示する
-/// ための集計ヘルパー（`sepika_load::live_load::{floors_supported_by_column,
-/// column_live_load_reduction}` を薄くラップする）。**断面検定の長期軸力への
-/// 実適用はまだ行っていない**（解析パイプラインへの侵襲が大きいため残課題。
-/// 本関数は表示用の集計のみを提供する）。
-///
-/// 現在の割当断面が柱用途で、両端節点の水平距離が 1 mm 未満の曲げ線材を表示する。
-/// 所属階が未設定なら支持床数は 0。
-pub fn column_live_load_factors(model: &sepika_core::model::Model) -> Vec<(ElemId, usize, f64)> {
-    use sepika_core::model::{ElementKind, FrameSectionUse};
-
-    let node_story: Vec<Option<sepika_core::ids::StoryId>> =
-        model.nodes.iter().map(|n| n.story).collect();
-
-    model
-        .elements
-        .iter()
-        .filter(|e| {
-            e.kind == ElementKind::Beam
-                && model.element_section(e).and_then(|s| s.frame_use)
-                    == Some(FrameSectionUse::Column)
-                && e.nodes.len() >= 2
-        })
-        .filter_map(|e| {
-            let ni = e.nodes[0].index();
-            let nj = e.nodes[1].index();
-            if ni >= model.nodes.len() || nj >= model.nodes.len() {
-                return None;
-            }
-            if !is_vertical_pair(model.nodes[ni].coord, model.nodes[nj].coord) {
-                return None;
-            }
-            let floors = sepika_load::live_load::floors_supported_by_column(model, e, &node_story);
-            let factor = sepika_load::live_load::column_live_load_reduction(floors);
-            Some((e.id, floors, factor))
-        })
-        .collect()
-}
-
-/// 波形 CSV/テキストの内容を解析する（ヘッドレステスト可能な純粋関数）。
-///
-/// - `ThDir::X` / `ThDir::Y`: 1 行 1 値（カンマ区切りなら最後の列）を加速度(gal)として
-///   読む。数値化できない行は無視する。戻り値の第 2 要素は常に `None`。
-/// - `ThDir::Xy`: 1 行をカンマ区切り 2 列（1 列目 X、2 列目 Y、ともに gal）として読む。
-///   2 列に満たない行があればエラーを返す（「X+Y には2列のCSVが必要です」）。
-///   数値化できない行（ヘッダ等）は無視する。
-///
-/// いずれも gal → mm/s²（内部単位系）へ ×10 で変換して返す。
-/// 有効なデータ点が 2 点未満の場合はエラーを返す。
-///
-/// 呼び出し元（`run_time_history_from_csv`）は GUI 専用のため、非 GUI ビルドでは
-/// テストからのみ使用される（`cfg(any(test, feature = "gui"))` で dead_code 警告を回避）。
-#[cfg(any(test, feature = "gui"))]
-fn parse_wave_csv(content: &str, dir: ThDir) -> Result<(Vec<f64>, Option<Vec<f64>>), String> {
-    match dir {
-        ThDir::X | ThDir::Y => {
-            let accel: Vec<f64> = content
-                .lines()
-                .filter_map(|l| {
-                    let field = l.split(',').next_back()?.trim();
-                    field.parse::<f64>().ok()
-                })
-                .map(|gal| gal * 10.0)
-                .collect();
-            if accel.len() < 2 {
-                return Err(
-                    "波形データが読み取れませんでした（数値が 2 点未満）。1 行 1 値の CSV を指定してください。"
-                        .to_string(),
-                );
-            }
-            Ok((accel, None))
-        }
-        ThDir::Xy => {
-            let mut xs = Vec::new();
-            let mut ys = Vec::new();
-            for line in content.lines() {
-                let line = line.trim();
-                if line.is_empty() {
-                    continue;
-                }
-                let mut fields = line.split(',');
-                let (Some(x), Some(y)) = (fields.next(), fields.next()) else {
-                    return Err("X+Y には2列のCSVが必要です".to_string());
-                };
-                let (Ok(x), Ok(y)) = (x.trim().parse::<f64>(), y.trim().parse::<f64>()) else {
-                    continue;
-                };
-                xs.push(x * 10.0);
-                ys.push(y * 10.0);
-            }
-            if xs.len() < 2 {
-                return Err(
-                    "波形データが読み取れませんでした（数値が 2 点未満）。X+Y には2列のCSVが必要です。"
-                        .to_string(),
-                );
-            }
-            Ok((xs, Some(ys)))
-        }
-    }
-}
-
-/// 波形 CSV の内容から `GroundMotion` を組み立てる（`cfg.th_dir`・`cfg.th_dt` を使用）。
-///
-/// 失敗を利用者へ通知して `None` を返す薄い包み [`App::ground_motion_or_report`]
-/// を通して使う。ファイル選択・波形ライブラリからの実行・質点系の 3 経路が共有する。
-#[cfg(feature = "gui")]
-pub(crate) fn ground_motion_from_wave_content(
-    cfg: &AnalysisSettings,
-    content: &str,
-) -> Result<sepika_solver::dynamic::timehistory::GroundMotion, String> {
-    let (col1, col2) = parse_wave_csv(content, cfg.th_dir)?;
-    Ok(match cfg.th_dir {
-        ThDir::X | ThDir::Y => sepika_job::build_ground_motion(cfg.th_dt, cfg.th_dir, col1),
-        ThDir::Xy => sepika_solver::dynamic::timehistory::GroundMotion {
-            dt: cfg.th_dt,
-            accel_x: col1,
-            accel_y: col2,
-            accel_theta: None,
-        },
-    })
-}
-
-/// 幅厚比ランク表の行（柱／梁）を部材から選ぶ。柱以外（梁・ブレース）は梁の行を用いる。
-pub(crate) fn steel_member_use_of(
-    elem: &sepika_core::model::ElementData,
-    model: &sepika_core::model::Model,
-) -> sepika_design_jp::secondary::width_thickness::SteelMemberUse {
-    use sepika_design_jp::secondary::width_thickness::SteelMemberUse;
-    if matches!(
-        elem.kind,
-        sepika_core::model::ElementKind::Wall | sepika_core::model::ElementKind::PanelZone
-    ) {
-        return SteelMemberUse::Beam;
-    }
-    match sepika_design_jp::MemberKind::of_element(elem, model) {
-        sepika_design_jp::MemberKind::Column => SteelMemberUse::Column,
-        _ => SteelMemberUse::Beam,
-    }
-}
-
-/// 鋼断面の幅厚比から部材ランク（FA〜FD）を判定する。
-///
-/// 構造規定の幅厚比表（部材種別×断面×部位×鋼種級。
-/// [`sepika_design_jp::secondary::width_thickness::s_member_rank_by_kihon`]）に
-/// よる判定のみを行い、表の対象外形状（溝形・T形・山形・円形鋼管以外の
-/// 幅厚比非対象断面等）は `None`（未判定。層は選択ランクへフォールバック）と
-/// する。表に規範的根拠のない形状へ仮のしきい値で自動ランクを付けると、
-/// 根拠のない値が Ds を決めてしまうため、未判定として手動選択に委ねる。
-///
-/// 保有水平耐力の Ds 算定（`compute_holding_capacity`）と準備計算の表示
-/// （`build_prep_width_thickness`）が同一の判定を用いるための共通関数。
-pub(crate) fn steel_width_thickness_rank(
-    shape: &sepika_core::section_shape::SectionShape,
-    member_use: sepika_design_jp::secondary::width_thickness::SteelMemberUse,
-    material_name: &str,
-) -> Option<sepika_design_jp::secondary::holding_capacity::MemberRank> {
-    sepika_design_jp::secondary::width_thickness::s_member_rank_by_kihon(
-        shape,
-        member_use,
-        material_name,
-    )
-}
-
 mod check_positions;
 pub(crate) use check_positions::CheckPositionLabels;
 pub mod references;
@@ -1763,26 +1549,6 @@ pub mod references;
 pub mod result_evidence;
 mod result_validity;
 pub mod study;
-/// 非崩壊階の設計用Dsと必要保有水平耐力。層番号は下から0始まり。
-#[derive(Debug)]
-pub struct NoncollapsedStoryDs {
-    pub layer: usize,
-    pub step: u32,
-    pub run_id: String,
-    pub direction: sepika_solver::statics::analysis::SeismicDir,
-    pub sign: sepika_solver::nonlinear::pushover::PushoverSign,
-    /// その階の部材種別や負担率が確定できない場合は理由を返す。
-    pub design: Result<StoryDsDemand, String>,
-}
-
-#[derive(Debug)]
-pub struct StoryDsDemand {
-    pub beta_u: f64,
-    pub ds: f64,
-    /// 必要保有水平耐力 [N]。形状係数などの不足はDsと分けて返す。
-    pub qun_n: Result<f64, String>,
-}
-
 pub use result_validity::HoldingCapacitySource;
 pub(crate) use result_validity::ResultInputKey;
 #[cfg(feature = "gui")]
@@ -1794,10 +1560,11 @@ pub(crate) use result_validity::{
     holding_analysis_model, rc_wall_failure_evaluation_point, rc_wall_shear_limit_reason,
     OtherCollapseConfirmation,
 };
+pub use sepika_job::holding::{NoncollapsedStoryDs, StoryDsDemand};
 mod actions;
-pub(crate) use actions::design::steel_route_two::member_scope as steel_route_two_member_scope;
+pub(crate) use sepika_job::steel_route_two::member_scope as steel_route_two_member_scope;
 #[cfg(feature = "gui")]
-pub(crate) use actions::design::steel_route_two::overview_scope as steel_route_two_overview_scope;
+pub(crate) use sepika_job::steel_route_two::overview_scope as steel_route_two_overview_scope;
 pub mod node_grid;
 #[cfg(test)]
 mod node_grid_tests;
@@ -2457,6 +2224,7 @@ impl App {
 ///
 /// 判定は断面と材料から `sepika_core::structure_kind` が行う。断面形状は
 /// 見た目であって力学的な性質ではないため、材料の区分を主体に判定する。
+#[cfg(any(feature = "gui", test))]
 fn elem_is_steel(
     elem: &sepika_core::model::ElementData,
     model: &sepika_core::model::Model,

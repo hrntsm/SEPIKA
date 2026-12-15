@@ -4,9 +4,15 @@
 //!
 //! 荷重は床板分配が材軸へ出した辺荷重・小梁自身の自重・架け側の二次部材から
 //! 渡された集中荷重の重ね合わせで、二次部材の反力の逐次伝達（`sepika_load::cascade`）が
-//! 求める。本モジュールは部材力を受け取って検定するだけである。
+//! 求める。
 //!
 //! 単位は N-mm（面荷重 N/mm²、線荷重 N/mm）。
+
+mod checks;
+pub use checks::{
+    check_floor_supports, floor_design_checks, BeamCheck, BeamCheckTarget, FloorDesignChecks,
+    FloorSupports, SlabCheck,
+};
 
 use sepika_core::model::{BeamSupport, Material, SecondaryBeamBoltConnection, Section};
 use sepika_load::floor::BeamExtremes;

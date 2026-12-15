@@ -4,6 +4,7 @@
 //! - [`prepare`] — 解析前処理（剛域・仕口パネル・荷重ケースの自動同期）
 //! - [`settings`] — 解析条件（[`settings::AnalysisSettings`]）
 //! - [`compute`] — 各解析の純粋計算（所有モデル＋解析条件 → 結果）
+//! - [`holding`] — 保有水平耐力の評価点、部材種別と層別判定
 //! - [`sample_wave`] — 正弦減衰のサンプル地震波（[`sample_wave::sample_ground_motion`]）
 //! - [`ultimate_demand`] — 終局検定用の部材需要組み立て（[`ultimate_demand::member_demand_from_static_forces`] 等）
 //! - [`error`] — ジョブのエラー型（[`error::JobError`]）
@@ -13,13 +14,18 @@ pub mod brittle;
 pub mod compute;
 pub mod design_q0;
 pub mod error;
+pub mod holding;
 pub mod lumped_mass;
-pub mod parallel_seismic;
+pub mod member_design;
+mod parallel_seismic;
+pub mod preparation_result;
 pub mod prepare;
 pub mod sample_wave;
 pub mod settings;
+pub mod static_analysis;
 pub mod steel_route_two;
 pub mod ultimate_demand;
+pub mod wave_csv;
 pub mod weight_preparation;
 
 pub use auto_loads::{

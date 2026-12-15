@@ -142,7 +142,13 @@ impl App {
             static_generation: OnceCell::new(),
             points: [ds_point, qu_point],
             saved: [ds, qu].map(|source| source.map(|(saved, _)| saved)),
-            columns: self.rc_column_bond_checks([ds, qu]),
+            columns: sepika_job::holding::rc_column::rc_column_bond_checks(
+                &self.core.model,
+                [ds, qu].map(|source| {
+                    let (saved, point) = source?;
+                    Some((&saved.run, point, saved.column_inputs()?))
+                }),
+            ),
         }
     }
 

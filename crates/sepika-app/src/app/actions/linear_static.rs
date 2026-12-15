@@ -1,8 +1,9 @@
 //! 線形静的解析（荷重ケース・組合せ・一括・地震静的）と結果の表示切替。
-//!
-//! `actions` からの構造分割。アルゴリズム変更は行わない。
 
 use super::*;
+use sepika_job::static_analysis::{
+    compute_static_all, standard_seismic_direction, CombinationJob, StaticFailure,
+};
 
 impl App {
     #[cfg(feature = "gui")]
@@ -91,13 +92,7 @@ impl App {
     /// （[`StaticCaseKey::Seismic`]）を持つケースであり、
     /// 剛心の精算・保有水平耐力の判定などがその結果を参照する。
     pub(crate) fn standard_lateral_case(&self, lc: LoadCaseId) -> Option<StaticCaseKey> {
-        use sepika_core::model::{LoadCaseKind, EX_CASE_NAME, EY_CASE_NAME};
-        let case = self.core.model.load_cases.iter().find(|c| c.id == lc)?;
-        match (case.name.as_str(), case.kind) {
-            (EX_CASE_NAME, LoadCaseKind::Seismic) => Some(StaticCaseKey::Seismic(SeismicDir::X)),
-            (EY_CASE_NAME, LoadCaseKind::Seismic) => Some(StaticCaseKey::Seismic(SeismicDir::Y)),
-            _ => None,
-        }
+        standard_seismic_direction(self.core.model.load_case(lc)?).map(StaticCaseKey::Seismic)
     }
 
     /// 荷重ケース 1 つの静的解析をバックグラウンドで実行する（解析パネルの
@@ -187,52 +182,27 @@ impl App {
             self.invalidate_static_combo(index);
             return;
         }
-        let Some(combo) = self.core.model.combinations.get(index).cloned() else {
-            self.report_error(format!("荷重組合せ #{} が存在しません", index));
-            return;
-        };
-        if let Some(name) = self.empty_lateral_case_in_combo(&combo) {
-            self.invalidate_static_combo(index);
-            self.report_error(format!(
-                "荷重組合せ「{}」が参照する荷重ケース「{}」に水平力がありません。標準 EX/EY は Ai 地震力の再生成が必要です。それ以外は水平力を設定してください。",
-                combo.name, name
-            ));
-            return;
+        if let Some(job) = self.combination_job(index) {
+            self.apply_combo_result(job.name().to_owned(), job.run());
         }
-        let name = combo.name.clone();
-        let res = Self::compute_combination(
-            self.core.model.clone(),
-            combo,
+    }
+
+    fn combination_job(&mut self, index: usize) -> Option<CombinationJob> {
+        match CombinationJob::new(
+            &self.core.model,
+            index,
             self.core.analysis_cfg.steel_route_two,
-        );
-        self.apply_combo_result(name, res);
-    }
-
-    /// 荷重組合せ解析の純粋計算部分。所有権を取り `&self` を使わないため、
-    /// バックグラウンドジョブ（`start_combination_job`）からも呼び出せる。
-    /// 通常はケース応答を線形合成し、指定されたS造ルート2の標準地震組合せは直接解く。
-    fn compute_combination(
-        model: sepika_core::model::Model,
-        combo: sepika_core::model::LoadCombination,
-        steel_route_two: bool,
-    ) -> Result<sepika_solver::statics::linear::StaticOnce, String> {
-        let model = sepika_core::wall_expand::expand_wall_elements_owned(model).0;
-        if steel_route_two
-            && sepika_job::steel_route_two::is_standard_route_two_combination(&model, &combo)
-        {
-            return sepika_job::steel_route_two::steel_route_two_unamplified_response(
-                &model, &combo,
-            );
-        }
-        match Analysis::prepare(&model) {
-            Ok(analysis) => analysis
-                .linear_combination(&combo)
-                .map_err(|e| format!("荷重組合せ解析エラー: {:?}", e)),
-            Err(e) => Err(format!("解析準備エラー: {:?}", e)),
+        ) {
+            Ok(job) => Some(job),
+            Err(error) => {
+                self.invalidate_static_combo(index);
+                self.report_error(error);
+                None
+            }
         }
     }
 
-    /// `compute_combination` の結果を適用する（bundle.combos への格納・
+    /// 組合せ解析の結果を適用する（bundle.combos への格納・
     /// last_static 設定・design_term 自動判定・design_check の実行）。
     /// `name` は組合せ名（`bundle.combos` 内の名前一致検索・再実行時の位置差替に
     /// 使う。`run_combination`/`start_combination_job` 双方から使う）。
@@ -285,35 +255,17 @@ impl App {
             }
             return;
         }
-        let Some(combo) = self.core.model.combinations.get(index).cloned() else {
-            self.report_error(format!("荷重組合せ #{} が存在しません", index));
+        let Some(job) = self.combination_job(index) else {
             return;
         };
-        if let Some(name) = self.empty_lateral_case_in_combo(&combo) {
-            self.invalidate_static_combo(index);
-            self.report_error(format!(
-                "荷重組合せ「{}」が参照する荷重ケース「{}」に水平力がありません。標準 EX/EY は Ai 地震力の再生成が必要です。それ以外は水平力を設定してください。",
-                combo.name, name
-            ));
-            return;
-        }
-        let model = self.core.model.clone();
-        let name = combo.name.clone();
-        let steel_route_two = self.core.analysis_cfg.steel_route_two;
         self.spawn_analysis_job("荷重組合せ解析", move || JobResult::Combo {
-            name,
-            res: Self::run_compute(|| Self::compute_combination(model, combo, steel_route_two)),
+            name: job.name().to_owned(),
+            res: Self::run_compute(|| job.run()),
         });
     }
 
     /// 一括解析（全荷重ケース単体＋全荷重組合せ）を実行し、結果を `bundle` へ
     /// 格納する（解析パネル「▶▶ 一括解析」の入口）。
-    ///
-    /// 求解は荷重ケース単体のみで行い（`Analysis::prepare` を 1 回だけ行い、
-    /// `analysis_cfg.threads` の並列設定に応じて荷重ケース単位に並列解析する）、
-    /// 荷重組合せはその結果の線形和として組み立てる（重ね合わせの原理。
-    /// `Analysis::linear_static_with_combinations`）。同じ荷重ケースを参照する組合せが
-    /// 何件あっても、求解は荷重ケース数ぶんで済む。
     ///
     /// 個別の解析エラーは処理を止めず、件数と最初のエラー内容を `last_error` に
     /// まとめる。失敗・除外対象の旧結果を削除し、対象外の結果は保持する。
@@ -331,94 +283,11 @@ impl App {
             self.report_error("荷重ケースがありません。荷重タブで作成してください。");
             return;
         }
-        let (case_keys, combos, errors, excluded) = self.static_all_inputs();
-        let computed = Self::compute_static_all(
+        let computed = compute_static_all(
             self.core.model.clone(),
-            case_keys,
-            combos,
             self.core.analysis_cfg.steel_route_two,
         );
-        self.apply_static_all_result(computed, errors, excluded);
-    }
-
-    /// `run_static_all`/`start_static_all_job` 共通の事前準備。UI スレッド側の
-    /// `self.core.model` を参照するため、バックグラウンドジョブでもここで行う。
-    ///
-    /// - 荷重ケース: 結果の格納キー（標準の水平力ケースは方向別の
-    ///   `StaticCaseKey::Seismic`/`Wind`、それ以外は `User`）を対応付ける。
-    ///   空の水平力ケース（未生成の EX/EY 等）は解析対象から外す（水平力が黙って
-    ///   0 の結果を方向別キーへ格納すると、剛心の精算・保有水平耐力の判定が
-    ///   それを正しい地震時応力として扱ってしまうため）。
-    /// - 荷重組合せ: 空の水平力ケースを参照する組合せを除外する（地震・風の項が
-    ///   黙って 0 になるのを防ぐ）。
-    ///
-    /// 戻り値は (荷重ケースと格納キーの対応, 解析対象の組合せ, エラー文一覧)。
-    #[allow(clippy::type_complexity)]
-    fn static_all_inputs(
-        &self,
-    ) -> (
-        Vec<(LoadCaseId, StaticCaseKey)>,
-        Vec<sepika_core::model::LoadCombination>,
-        Vec<String>,
-        (Vec<StaticCaseKey>, Vec<String>),
-    ) {
-        let mut errors: Vec<String> = Vec::new();
-        let mut excluded_ids = Vec::new();
-        let case_keys = self
-            .core.model
-            .load_cases
-            .iter()
-            .filter(|lc| {
-                if is_empty_lateral_case(lc) {
-                    excluded_ids.push(lc.id);
-                    errors.push(format!(
-                        "[{}] 水平力がありません。標準 EX/EY は Ai 地震力の再生成が必要です。それ以外は水平力を設定してください。",
-                        lc.name
-                    ));
-                    return false;
-                }
-                true
-            })
-            .map(|lc| {
-                let key = self
-                    .standard_lateral_case(lc.id)
-                    .unwrap_or(StaticCaseKey::User(lc.id));
-                (lc.id, key)
-            })
-            .collect();
-        let excluded_keys = excluded_ids
-            .iter()
-            .flat_map(|id| {
-                [
-                    self.standard_lateral_case(*id)
-                        .unwrap_or(StaticCaseKey::User(*id)),
-                    StaticCaseKey::User(*id),
-                ]
-            })
-            .collect();
-        let mut excluded_combos = Vec::new();
-        let combos = self
-            .core.model
-            .combinations
-            .iter()
-            .filter(|combo| {
-                if combo.terms.iter().any(|(id, _)| excluded_ids.contains(id)) {
-                    excluded_combos.push(combo.name.clone());
-                }
-                match self.empty_lateral_case_in_combo(combo) {
-                    Some(name) => {
-                        errors.push(format!(
-                            "[{}] 荷重ケース「{}」に水平力がありません。標準 EX/EY は Ai 地震力の再生成が必要です。それ以外は水平力を設定してください。",
-                            combo.name, name
-                        ));
-                        false
-                    }
-                    None => true,
-                }
-            })
-            .cloned()
-            .collect();
-        (case_keys, combos, errors, (excluded_keys, excluded_combos))
+        self.apply_static_all_result(computed);
     }
 
     pub(super) fn invalidate_missing_lateral_results(&mut self, ids: &[LoadCaseId]) {
@@ -504,94 +373,9 @@ impl App {
         self.remove_excluded_static_results(&(Vec::new(), names));
     }
 
-    /// 一括解析の純粋計算部分。所有権を取り `&self` を使わないため、
-    /// バックグラウンドジョブ（`start_static_all_job`）からも呼び出せる。
-    ///
-    /// `Analysis::prepare` を 1 回だけ行い、`case_keys` の荷重ケースを単体で解いて
-    /// （荷重ケース単位の並列）、`combos` をその結果の線形和として組み立てる。
-    /// `Analysis::prepare` 自体が失敗した場合は `Err` で全体を中断する
-    /// （今回実行対象の旧結果は `apply_static_all_result` 側で削除する）。
-    fn compute_static_all(
-        model: sepika_core::model::Model,
-        case_keys: Vec<(LoadCaseId, StaticCaseKey)>,
-        combos: Vec<sepika_core::model::LoadCombination>,
-        steel_route_two: bool,
-    ) -> Result<StaticAllComputed, String> {
-        let model = sepika_core::wall_expand::expand_wall_elements_owned(model).0;
-        let analysis = Analysis::prepare(&model).map_err(|e| format!("解析準備エラー: {:?}", e))?;
-        let ids: Vec<LoadCaseId> = case_keys.iter().map(|(id, _)| *id).collect();
-        let mut batch = analysis.linear_static_with_combinations(&ids, &combos);
-        let mut story_rigidity = None;
-        let mut seismic_results = Vec::new();
-        for ((id, key), result) in case_keys.iter().zip(&mut batch.cases) {
-            if let (StaticCaseKey::Seismic(_), Ok(result)) = (key, result) {
-                result.story_rigidity = story_rigidity
-                    .get_or_insert_with(|| {
-                        sepika_design_jp::secondary::story_rigidity::evaluate_story_rigidities(
-                            &model, &analysis,
-                        )
-                    })
-                    .clone();
-                if let Some(case) = model.load_case(*id) {
-                    seismic_results.push((case, result));
-                }
-            }
-        }
-        sepika_job::parallel_seismic::add_parallel_seismic_responses(
-            &model,
-            seismic_results.into_iter(),
-        );
-        let case_name = |id: LoadCaseId| {
-            model
-                .load_cases
-                .iter()
-                .find(|c| c.id == id)
-                .map(|c| c.name.clone())
-                .unwrap_or_else(|| format!("#{}", id.0))
-        };
-        let cases = case_keys
-            .iter()
-            .zip(batch.cases)
-            .map(|((id, key), res)| {
-                (
-                    *key,
-                    res.map_err(|e| format!("[{}] {:?}", case_name(*id), e)),
-                )
-            })
-            .collect();
-        let combos = combos
-            .iter()
-            .zip(batch.combos)
-            .map(|(combo, res)| {
-                let response = if steel_route_two
-                    && sepika_job::steel_route_two::is_standard_route_two_combination(&model, combo)
-                {
-                    sepika_job::steel_route_two::steel_route_two_unamplified_response(&model, combo)
-                        .map_err(|error| format!("[{}] {error}", combo.name))
-                } else {
-                    res.map_err(|e| format!("[{}] {:?}", combo.name, e))
-                };
-                (combo.name.clone(), response)
-            })
-            .collect();
-        Ok(StaticAllComputed { cases, combos })
-    }
-
-    /// `compute_static_all` の結果を適用する。個別の解析エラーは処理を止めず、
-    /// 件数と最初のエラー内容を `last_error` にまとめる（他の結果は失わない）。
-    /// `pre_errors`（事前フィルタで除外された荷重ケース・組合せのエラー）と合わせて
-    /// 失敗・除外対象の旧結果は削除する。共通前処理失敗時は今回実行対象を削除する。
-    ///
-    /// 表示対象（`last_static`）は最後に成功した荷重組合せ、組合せが 1 件もなければ
-    /// 最後に成功した荷重ケースとする。
-    pub(super) fn apply_static_all_result(
-        &mut self,
-        computed: Result<StaticAllComputed, String>,
-        mut errors: Vec<String>,
-        excluded: (Vec<StaticCaseKey>, Vec<String>),
-    ) {
+    /// 失敗・除外対象の旧結果を削除し、最後に成功した組合せまたはケースを表示する。
+    pub(super) fn apply_static_all_result(&mut self, computed: Result<StaticAllComputed, String>) {
         self.reject_result_contracts();
-        self.remove_excluded_static_results(&excluded);
         let items = match computed {
             Ok(items) => items,
             Err(e) => {
@@ -601,80 +385,81 @@ impl App {
             }
         };
 
-        for (key, res) in &items.cases {
-            if res.is_err() {
-                self.invalidate_static_key(*key);
+        let mut errors = Vec::new();
+        let mut failed_cases = Vec::new();
+        let mut failed_combos = Vec::new();
+        for failure in items.failures {
+            match failure {
+                StaticFailure::Case(id, reason) => {
+                    failed_cases.push(id);
+                    errors.push(reason);
+                }
+                StaticFailure::Combination(name, reason) => {
+                    failed_combos.push(name);
+                    errors.push(reason);
+                }
             }
         }
-        let failed_combos = items
-            .combos
-            .iter()
-            .filter(|(_, res)| res.is_err())
-            .map(|(name, _)| name.clone())
-            .collect();
+        self.invalidate_static_cases(&failed_cases);
         self.remove_excluded_static_results(&(Vec::new(), failed_combos));
-        let case_inputs: Vec<_> = items
+        // 精算周期を使う入力の記録には、取り出す前の固有値解析結果が必要。
+        let cases: Vec<_> = items
             .cases
-            .iter()
-            .filter(|(_, r)| r.is_ok())
-            .map(|(key, _)| {
-                let k = ResultInputKey::Static(*key);
-                let input = self.result_input(&k);
-                (k, input)
+            .into_iter()
+            .map(|(id, res)| {
+                let key = self
+                    .standard_lateral_case(id)
+                    .unwrap_or(StaticCaseKey::User(id));
+                (key, self.result_input(&ResultInputKey::Static(key)), res)
             })
             .collect();
-        let combo_inputs: Vec<_> = items
+        let combos: Vec<_> = items
             .combos
-            .iter()
-            .filter(|(_, r)| r.is_ok())
-            .map(|(name, _)| {
-                let k = ResultInputKey::Combo(name.clone());
-                let input = self.result_input(&k);
-                (k, input)
+            .into_iter()
+            .map(|(name, res)| {
+                let input = self.result_input(&ResultInputKey::Combo(name.clone()));
+                (name, input, res)
             })
             .collect();
         let had_results = self.core.scoped.results.is_some();
-        let mut bundle = if case_inputs.is_empty() && combo_inputs.is_empty() {
+        let mut bundle = if cases.is_empty() && combos.is_empty() {
             self.core.scoped.results.take().unwrap_or_default()
         } else {
             self.take_results_for_analysis()
         };
-        for (key, input) in case_inputs.into_iter().chain(combo_inputs) {
-            bundle.record_scoped_input(key, input, self.result_source_reference());
+        let mut last_case = None;
+        for (key, input, res) in cases {
+            bundle.record_scoped_input(
+                ResultInputKey::Static(key),
+                input,
+                self.result_source_reference(),
+            );
+            bundle.statics.retain(|(k, _)| *k != key);
+            bundle.statics.push((key, res));
+            last_case = Some(key);
         }
-        let mut last_case: Option<StaticCaseKey> = None;
-        for (key, res) in items.cases {
-            match res {
-                Ok(res) => {
-                    bundle.statics.retain(|(k, _)| *k != key);
-                    bundle.statics.push((key, res));
-                    last_case = Some(key);
+        let mut last_combo = None;
+        for (name, input, res) in combos {
+            bundle.record_scoped_input(
+                ResultInputKey::Combo(name.clone()),
+                input,
+                self.result_source_reference(),
+            );
+            let pos = match bundle.combos.iter().position(|(n, _)| *n == name) {
+                Some(pos) => {
+                    bundle.combos[pos].1 = res;
+                    pos
                 }
-                Err(e) => errors.push(e),
-            }
-        }
-        let mut last_combo: Option<(usize, String)> = None;
-        for (name, res) in items.combos {
-            match res {
-                Ok(res) => {
-                    let pos = match bundle.combos.iter().position(|(n, _)| *n == name) {
-                        Some(pos) => {
-                            bundle.combos[pos].1 = res;
-                            pos
-                        }
-                        None => {
-                            bundle.combos.push((name.clone(), res));
-                            bundle.combos.len() - 1
-                        }
-                    };
-                    last_combo = Some((pos, name));
+                None => {
+                    bundle.combos.push((name, res));
+                    bundle.combos.len() - 1
                 }
-                Err(e) => errors.push(e),
-            }
+            };
+            last_combo = Some(pos);
         }
 
-        let display = match &last_combo {
-            Some((pos, _)) => Some(StaticKey::Combo(*pos)),
+        let display = match last_combo {
+            Some(pos) => Some(StaticKey::Combo(pos)),
             None => last_case.map(StaticKey::Case),
         };
         let Some(display) = display else {
@@ -791,15 +576,12 @@ impl App {
             self.report_error("荷重ケースがありません。荷重タブで作成してください。");
             return;
         }
-        let (case_keys, combos, pre_errors, excluded) = self.static_all_inputs();
         let model = self.core.model.clone();
         let steel_route_two = self.core.analysis_cfg.steel_route_two;
-        self.spawn_analysis_job("一括解析", move || JobResult::StaticAll {
-            computed: Self::run_compute(|| {
-                Self::compute_static_all(model, case_keys, combos, steel_route_two)
-            }),
-            pre_errors,
-            excluded,
+        self.spawn_analysis_job("一括解析", move || {
+            JobResult::StaticAll(Self::run_compute(|| {
+                compute_static_all(model, steel_route_two)
+            }))
         });
     }
 
@@ -1104,34 +886,27 @@ mod tests {
             let success = app.core.scoped.results.as_ref().unwrap().statics[1]
                 .1
                 .clone();
-            app.apply_static_all_result(
-                Ok(StaticAllComputed {
-                    cases: vec![
-                        (StaticCaseKey::User(LoadCaseId(0)), Err("単体失敗".into())),
-                        (
-                            StaticCaseKey::User(LoadCaseId(1)),
-                            if partial {
-                                Ok(success.clone())
-                            } else {
-                                Err("単体失敗".into())
-                            },
-                        ),
-                    ],
-                    combos: vec![
-                        ("依存".into(), Err("依存ケース失敗".into())),
-                        (
-                            "保持".into(),
-                            if partial {
-                                Ok(success)
-                            } else {
-                                Err("依存ケース失敗".into())
-                            },
-                        ),
-                    ],
-                }),
-                Vec::new(),
-                (Vec::new(), Vec::new()),
-            );
+            let mut batch = StaticAllComputed::default();
+            batch
+                .failures
+                .push(StaticFailure::Case(LoadCaseId(0), "単体失敗".into()));
+            batch.failures.push(StaticFailure::Combination(
+                "依存".into(),
+                "依存ケース失敗".into(),
+            ));
+            if partial {
+                batch.cases.push((LoadCaseId(1), success.clone()));
+                batch.combos.push(("保持".into(), success));
+            } else {
+                batch
+                    .failures
+                    .push(StaticFailure::Case(LoadCaseId(1), "単体失敗".into()));
+                batch.failures.push(StaticFailure::Combination(
+                    "保持".into(),
+                    "依存ケース失敗".into(),
+                ));
+            }
+            app.apply_static_all_result(Ok(batch));
             let bundle = app.core.scoped.results.as_ref().unwrap();
             assert!(!bundle
                 .statics
@@ -1185,11 +960,7 @@ mod tests {
     fn batch_solver_preparation_failure_removes_execution_targets_only() {
         let mut app = lifecycle_app();
         app.select_displayed_result(StaticKey::Combo(0));
-        app.apply_static_all_result(
-            Err("解析準備失敗".into()),
-            Vec::new(),
-            (Vec::new(), Vec::new()),
-        );
+        app.apply_static_all_result(Err("解析準備失敗".into()));
         let bundle = app.core.scoped.results.as_ref().unwrap();
         assert_eq!(bundle.statics.len(), 1);
         assert_eq!(bundle.statics[0].0, StaticCaseKey::User(LoadCaseId(99)));
@@ -1221,11 +992,13 @@ mod tests {
             .unwrap()
             .member_forces
             .is_empty());
-        app.apply_static_all_result(
-            Ok(StaticAllComputed::default()),
-            vec!["水平力がありません".into()],
-            (Vec::new(), vec!["除外対象".into()]),
-        );
+        app.apply_static_all_result(Ok(StaticAllComputed {
+            failures: vec![StaticFailure::Combination(
+                "除外対象".into(),
+                "水平力がありません".into(),
+            )],
+            ..Default::default()
+        }));
         let bundle = app.core.scoped.results.as_ref().unwrap();
         assert_eq!(bundle.combos.len(), 1);
         assert_eq!(bundle.combos[0].0, "保持対象");

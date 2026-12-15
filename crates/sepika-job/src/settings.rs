@@ -170,6 +170,12 @@ pub enum ThDampingModel {
 }
 
 impl AnalysisSettings {
+    /// 解析開始前にスレッド数をプロセス全体に反映する。
+    pub fn apply_parallelism(&self) {
+        use sepika_math::parallelism::{set_parallelism, Parallelism};
+        set_parallelism(Parallelism::from_threads(self.threads));
+    }
+
     /// 指定方向の標準地震荷重に使う算定条件。
     pub fn seismic_cfg(&self, dir: SeismicDir) -> SeismicCfg {
         SeismicCfg {

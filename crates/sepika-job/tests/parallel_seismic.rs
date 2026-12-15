@@ -77,6 +77,34 @@ fn two_lines_with_springs(layer_springs_n_per_mm: &[[f64; 2]]) -> Model {
 }
 
 #[test]
+fn batch_retains_parallel_story_response_and_single_direction_metrics() {
+    use sepika_design_jp::secondary::story_metrics::{compute_story_metrics, StoryMetricsCtx};
+    use sepika_solver::statics::analysis::SeismicDir;
+
+    let model = two_lines_with_springs(&[[150.0, 100.0]]);
+    let batch = sepika_job::static_analysis::compute_static_all(model.clone(), false).unwrap();
+    assert!(batch.failures.is_empty(), "{:?}", batch.failures);
+    let [(EX, response)] = batch.cases.as_slice() else {
+        panic!("EX の応答が必要")
+    };
+    let parallel = response
+        .parallel_seismic
+        .as_ref()
+        .unwrap()
+        .as_ref()
+        .unwrap();
+    assert!((parallel.story_drifts[0].1 - 4.0).abs() < 1e-9);
+    let ctx = StoryMetricsCtx {
+        seismic_x: Some(response),
+        ..Default::default()
+    };
+    let metrics = compute_story_metrics(&model, SeismicDir::X, &ctx);
+    assert_eq!(metrics[0].rs, Ok(1.0));
+    assert_eq!(metrics[0].rs_ok, Some(true));
+    assert!(metrics[0].re.is_err() && metrics[0].fes.is_err());
+}
+
+#[test]
 fn standard_ex_retains_twist_and_records_parallel_drift_and_element_shear_separately() {
     let model = two_lines_with_springs(&[[150.0, 100.0]]);
     let result = compute_linear_static(model, EX).unwrap();

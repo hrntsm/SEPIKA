@@ -4542,7 +4542,6 @@ dependencies = [
  "sepika-io",
  "sepika-job",
  "sepika-load",
- "sepika-math",
  "sepika-section",
  "sepika-solver",
  "serde",

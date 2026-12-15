@@ -75,7 +75,9 @@ fn symbol_counts_apply_to_all_beams_and_follow_assignment_changes() {
         .model
         .secondary_beam_bolts
         .insert(symbol.clone(), connection(2));
-    let checks = app.floor_design_checks().unwrap().0;
+    let checks = sepika_design_jp::floor::floor_design_checks(&app.core.model)
+        .unwrap()
+        .0;
     assert_eq!(checks.len(), 3);
     let first = checks[0].2.bolts.as_ref().unwrap();
     let second = checks[1].2.bolts.as_ref().unwrap();
@@ -96,7 +98,9 @@ fn symbol_counts_apply_to_all_beams_and_follow_assignment_changes() {
             input: Some(connection(4)),
         }),
     );
-    let changed = app.floor_design_checks().unwrap().0;
+    let changed = sepika_design_jp::floor::floor_design_checks(&app.core.model)
+        .unwrap()
+        .0;
     for ((_, _, before), (_, _, after)) in checks.iter().zip(&changed) {
         let before = before.bolts.as_ref().unwrap();
         let after = after.bolts.as_ref().unwrap();
@@ -113,13 +117,17 @@ fn symbol_counts_apply_to_all_beams_and_follow_assignment_changes() {
         .secondary_beam_bolts
         .insert("b2".into(), connection(1));
     app.core.model.floor_regions[0].secondary_beams[1].section = Some(id);
-    let checks = app.floor_design_checks().unwrap().0;
+    let checks = sepika_design_jp::floor::floor_design_checks(&app.core.model)
+        .unwrap()
+        .0;
     assert_eq!(checks[0].2.bolts.as_ref().unwrap().qa_n, Some(283_200.0));
     assert_eq!(checks[1].2.bolts.as_ref().unwrap().qa_n, Some(70_800.0));
     app.core.model.sections[id.index()].name = symbol;
     app.core.model.sections[id.index()].floor = Some("2F".into());
     assert_eq!(
-        app.floor_design_checks().unwrap().0[1]
+        sepika_design_jp::floor::floor_design_checks(&app.core.model)
+            .unwrap()
+            .0[1]
             .2
             .bolts
             .as_ref()

@@ -47,6 +47,68 @@ fn loaded_column() -> Model {
     model
 }
 
+#[test]
+fn missing_wind_rejects_only_its_case_and_dependent_combinations() {
+    use sepika_job::static_analysis::{compute_static_all, CombinationJob, StaticFailure};
+
+    let mut model = loaded_column();
+    let wind = LoadCaseId(12);
+    model.load_cases.push(LoadCase {
+        id: wind,
+        name: "WX".into(),
+        kind: LoadCaseKind::Wind,
+        origin: Default::default(),
+        nodal: Vec::new(),
+        member: Vec::new(),
+    });
+    model.combinations = vec![
+        LoadCombination {
+            name: "風時".into(),
+            terms: vec![(DEAD, 1.0), (wind, 1.0)],
+        },
+        LoadCombination {
+            name: "長期".into(),
+            terms: vec![(DEAD, 1.0), (LIVE, 1.0)],
+        },
+    ];
+
+    assert!(matches!(CombinationJob::new(&model, 0, false), Err(reason) if reason.contains("WX")));
+    let long = CombinationJob::new(&model, 1, false)
+        .unwrap()
+        .run()
+        .unwrap();
+    let batch = compute_static_all(model, false).unwrap();
+    assert!(matches!(batch.cases.as_slice(), [(LIVE, _), (DEAD, _)]));
+    assert!(matches!(batch.failures.as_slice(),
+        [StaticFailure::Case(id, _), StaticFailure::Combination(name, reason)]
+        if *id == wind && name == "風時" && reason.contains("WX")
+    ));
+    assert_eq!(batch.combos.len(), 1);
+    assert_eq!(batch.combos[0].0, "長期");
+    assert_eq!(batch.combos[0].1.member_forces, long.member_forces);
+    let forces = long.member_forces[0].1.at[0].1;
+    assert!((forces[1].hypot(forces[2]) - 30_000.0).abs() < 1.0);
+}
+
+#[test]
+fn preparation_reports_case_totals_and_diagnostics_without_seismic_weights() {
+    let model = loaded_column();
+    let report = sepika_job::preparation_result::build_preparation_result(
+        &model,
+        &AnalysisSettings::default(),
+        &[],
+        Ok(0.3),
+        (0, 2),
+    )
+    .unwrap();
+    assert!(report.is_ready() && report.is_current_contract());
+    assert_eq!(report.diag_warnings, 2);
+    assert_eq!(report.load_cases[0].sum_force, [0.0, 20_000.0, 0.0]);
+    assert_eq!(report.load_cases[1].sum_force, [0.0, 10_000.0, -50_000.0]);
+    assert!(report.seismic.is_none());
+    assert!(report.seismic_note.is_some());
+}
+
 fn stationary_wave() -> (AnalysisSettings, GroundMotion) {
     (
         AnalysisSettings {

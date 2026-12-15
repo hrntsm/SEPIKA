@@ -26,15 +26,7 @@ mod wave_library;
 #[cfg(test)]
 pub(crate) use io::{needs_recording_confirm, SAVE_RECORDING_CONFIRM_BYTES};
 
-/// 水平力ケースが空、または EX/EY に地震水平力が欠けているか。
-///
-fn is_empty_lateral_case(lc: &sepika_core::model::LoadCase) -> bool {
-    use sepika_core::model::LoadCaseKind;
-    (matches!(lc.kind, LoadCaseKind::Seismic | LoadCaseKind::Wind)
-        && lc.nodal.is_empty()
-        && lc.member.is_empty())
-        || sepika_job::compute::missing_seismic_horizontal_load(lc)
-}
+use sepika_job::static_analysis::{empty_lateral_case_in_combo, is_empty_lateral_case};
 
 /// 解析スレッドの panic（`catch_unwind` の戻り値）を利用者向けエラーメッセージへ
 /// 変換する。`panic!`・`assert` 系のメッセージ（`String`／`&str` ペイロード）が
@@ -246,15 +238,6 @@ impl App {
         Ok(())
     }
 
-    /// `analysis_cfg.threads` を並列度設定（プロセスグローバル）へ反映する。
-    /// 各解析エントリの先頭で呼ぶ（バックグラウンドジョブは thread::spawn 前に
-    /// 呼べばよい。設定はプロセスグローバルのためジョブ側での再設定は不要）。
-    pub(crate) fn apply_parallelism_setting(&self) {
-        sepika_math::parallelism::set_parallelism(
-            sepika_math::parallelism::Parallelism::from_threads(self.core.analysis_cfg.threads),
-        );
-    }
-
     /// 全解析エントリ共通の前処理（同期実行・バックグラウンドジョブ共通）。
     /// 並列度設定 → エラー/通知クリア → 準備計算（剛域・仕口パネルの反映と
     /// 荷重同期。冪等・ハッシュ判定でスキップされる）。
@@ -265,7 +248,7 @@ impl App {
             self.report_error("検討の計算を使用してください。別の計算中は開始できません");
             return false;
         }
-        self.apply_parallelism_setting();
+        self.core.analysis_cfg.apply_parallelism();
         self.core.scoped.last_error = None;
         self.core.scoped.last_notice = None;
         self.reject_result_contracts();
@@ -422,11 +405,7 @@ impl App {
                     }
                     JobResult::StaticCase { key, res } => self.apply_static_case_result(key, res),
                     JobResult::Combo { name, res } => self.apply_combo_result(name, res),
-                    JobResult::StaticAll {
-                        computed,
-                        pre_errors,
-                        excluded,
-                    } => self.apply_static_all_result(computed, pre_errors, excluded),
+                    JobResult::StaticAll(computed) => self.apply_static_all_result(computed),
                 }
                 self.core.scoped.applying_result_source = None;
                 // 失敗ログは各apply処理で記録済みなので、ここでも記録すると二重になる。
@@ -513,7 +492,7 @@ impl App {
 
         // 空の水平力ケースを見逃すと、組合せの水平力項が黙ってゼロになる。
         for combo in &self.core.model.combinations {
-            if let Some(name) = self.empty_lateral_case_in_combo(combo) {
+            if let Some(name) = empty_lateral_case_in_combo(model, combo) {
                 diags.push(Diagnostic {
                     severity: DiagSeverity::Warning,
                     message: format!(

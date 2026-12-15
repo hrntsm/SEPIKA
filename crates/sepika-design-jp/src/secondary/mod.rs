@@ -3,6 +3,7 @@ pub mod ds_group;
 pub mod eccentricity;
 pub mod eccentricity_analysis;
 pub mod holding_capacity;
+pub mod holding_members;
 pub mod member_rank;
 pub mod principal_axis;
 pub mod rc_column_ds;
@@ -10,6 +11,7 @@ pub mod rc_column_ds_bond;
 pub mod stiffness_ratio;
 pub mod story_columns;
 mod story_eccentricity;
+pub mod story_metrics;
 pub mod story_rigidity;
 pub mod width_thickness;
 

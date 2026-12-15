@@ -1,3 +1,9 @@
+mod checks;
+pub use checks::{
+    apply_steel_route_two, document_ordinary_seismic_scope, member_scope, overview_scope,
+    ORDINARY_NOTE, SCOPE,
+};
+
 use std::collections::{HashMap, HashSet};
 
 use sepika_core::dof::Dof;
@@ -71,14 +77,16 @@ pub fn is_standard_route_two_combination(model: &Model, combination: &LoadCombin
     route_two_cases(model, combination).is_ok()
 }
 
-/// S造ルート2を指定した組合せの、未割増しの直接解析応答。
-pub fn steel_route_two_unamplified_response(
+pub(crate) fn unamplified_response(
     model: &Model,
     combination: &LoadCombination,
-) -> Result<StaticOnce, String> {
-    let cases = route_two_cases(model, combination)?;
-    let analysis = Analysis::prepare(model).map_err(|e| e.to_string())?;
-    solve_route_two_components(model, combination, &cases, &analysis).map(|response| response.total)
+    analysis: &Analysis<'_>,
+) -> Option<Result<StaticOnce, String>> {
+    let cases = route_two_cases(model, combination).ok()?;
+    Some(
+        solve_route_two_components(model, combination, &cases, analysis)
+            .map(|response| response.total),
+    )
 }
 
 fn solve_route_two_components(

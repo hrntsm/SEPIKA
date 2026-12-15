@@ -197,7 +197,7 @@ impl App {
 
     /// 正弦減衰のサンプル地震波を生成して時刻歴解析を実行する（同期）。
     pub fn run_time_history_sample(&mut self) {
-        self.apply_parallelism_setting();
+        self.core.analysis_cfg.apply_parallelism();
         let wave = match Self::sample_wave(&self.core.analysis_cfg) {
             Ok(wave) => wave,
             Err(e) => {

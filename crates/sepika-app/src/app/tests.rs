@@ -1768,59 +1768,6 @@ fn test_time_history_y_direction_flow() {
 }
 
 #[test]
-fn test_parse_wave_csv_single_column_x_or_y() {
-    let content = "10.0\n20.0\n30.0\n";
-    let (accel, second) = parse_wave_csv(content, ThDir::X).unwrap();
-    assert_eq!(accel, vec![100.0, 200.0, 300.0]); // gal→mm/s²(×10)
-    assert!(second.is_none());
-
-    let content_csv = "0.0,10.0\n0.01,20.0\n0.02,30.0\n";
-    let (accel, second) = parse_wave_csv(content_csv, ThDir::Y).unwrap();
-    assert_eq!(accel, vec![100.0, 200.0, 300.0]);
-    assert!(second.is_none());
-
-    let (accel, _) = parse_wave_csv("acc\n10.0\n20.0\n", ThDir::X).unwrap();
-    assert_eq!(accel, vec![100.0, 200.0]);
-}
-
-#[test]
-fn test_parse_wave_csv_xy_two_columns() {
-    let content = "10.0,5.0\n20.0,15.0\n30.0,25.0\n";
-    let (xs, ys) = parse_wave_csv(content, ThDir::Xy).unwrap();
-    assert_eq!(xs, vec![100.0, 200.0, 300.0]);
-    assert_eq!(ys, Some(vec![50.0, 150.0, 250.0]));
-
-    let (xs, ys) = parse_wave_csv("x,y\n10.0,5.0\n20.0,15.0\n", ThDir::Xy).unwrap();
-    assert_eq!(xs, vec![100.0, 200.0]);
-    assert_eq!(ys, Some(vec![50.0, 150.0]));
-
-    let (xs, ys) = parse_wave_csv(
-        "\n x,y,ignored\n1, \n ,2\n 1.5, -2.5,unused\n -3,4,999\n",
-        ThDir::Xy,
-    )
-    .unwrap();
-    assert_eq!(xs, vec![15.0, -30.0]);
-    assert_eq!(ys, Some(vec![-25.0, 40.0]));
-}
-
-#[test]
-fn test_parse_wave_csv_errors() {
-    assert!(parse_wave_csv("10.0\n", ThDir::X).is_err());
-    assert!(parse_wave_csv("", ThDir::X).is_err());
-    let err = parse_wave_csv("10.0,5.0\n20.0\n30.0,25.0\n", ThDir::Xy).unwrap_err();
-    assert_eq!(err, "X+Y には2列のCSVが必要です");
-    assert!(parse_wave_csv("10.0,5.0\n", ThDir::Xy).is_err());
-    assert_eq!(
-        parse_wave_csv("header\n1,2\n3,4\n", ThDir::Xy).unwrap_err(),
-        "X+Y には2列のCSVが必要です"
-    );
-    assert_eq!(
-        parse_wave_csv("1,\n,2\n", ThDir::Xy).unwrap_err(),
-        "波形データが読み取れませんでした（数値が 2 点未満）。X+Y には2列のCSVが必要です。"
-    );
-}
-
-#[test]
 fn time_history_sample_and_csv_entries_preserve_instantaneous_sample_times() {
     let mut app = App::default();
     app.load_model(crate::sample::portal_frame());
@@ -1843,8 +1790,10 @@ fn time_history_sample_and_csv_entries_preserve_instantaneous_sample_times() {
         .unwrap();
     assert_eq!(th.time, vec![0.0, 0.02, 0.04, 0.06]);
     assert_eq!(th.recording.as_ref().unwrap().frame_time, th.time);
-    let (accel, _) = parse_wave_csv("10\n0\n", ThDir::X).unwrap();
-    app.run_time_history(sepika_job::build_ground_motion(0.02, ThDir::X, accel));
+    let wave =
+        sepika_job::wave_csv::ground_motion_from_wave_content(&app.core.analysis_cfg, "10\n0\n")
+            .unwrap();
+    app.run_time_history(wave);
     assert!(
         app.core.scoped.last_error.is_none(),
         "{:?}",
@@ -3982,7 +3931,7 @@ fn test_floor_design_checks_slab() {
         ..App::default()
     };
 
-    let (_, slabs, _) = app.floor_design_checks().unwrap();
+    let (_, slabs, _) = sepika_design_jp::floor::floor_design_checks(&app.core.model).unwrap();
     assert_eq!(slabs.len(), 1, "矩形スラブが1件設計される");
     let (_sid, sr) = &slabs[0];
     assert!((sr.span - 4000.0).abs() < 1e-6, "短辺スパン");
@@ -4078,7 +4027,8 @@ fn issue561_floor_design_checks_skip_skew_and_preserve_rotated_rectangle() {
                     0.,
                 ];
             }
-            let (_, checks, _) = app.floor_design_checks().unwrap();
+            let (_, checks, _) =
+                sepika_design_jp::floor::floor_design_checks(&app.core.model).unwrap();
             if polygon {
                 assert!(checks.is_empty());
             } else {
@@ -4180,13 +4130,15 @@ fn test_floor_design_reports_complete_overlap_instead_of_silent_aggregation() {
         ..App::default()
     };
 
-    let (beams, slabs, reasons) = app.floor_design_checks().unwrap();
+    let (beams, slabs, reasons) =
+        sepika_design_jp::floor::floor_design_checks(&app.core.model).unwrap();
     assert!(reasons.iter().any(|reason| reason.contains("重複")));
     assert_eq!(beams.len(), 1);
     assert!(beams.iter().all(|(_, _, result)| result.unchecked));
 
     app.core.model.floor_regions[0].secondary_beams[0].section = None;
-    let (beams, after_release, reasons) = app.floor_design_checks().unwrap();
+    let (beams, after_release, reasons) =
+        sepika_design_jp::floor::floor_design_checks(&app.core.model).unwrap();
     assert!(reasons.is_empty(), "{reasons:?}");
     assert!(beams[0].2.unchecked);
     assert_eq!(after_release[0].1.moment, slabs[0].1.moment);
@@ -4583,7 +4535,7 @@ fn test_floor_design_checks_secondary_member_beam_high_density_steel() {
         ..App::default()
     };
 
-    let (beams, _, _) = app.floor_design_checks().unwrap();
+    let (beams, _, _) = sepika_design_jp::floor::floor_design_checks(&app.core.model).unwrap();
     assert_eq!(beams.len(), 1, "二次部材小梁が1件設計される");
     let (_sid, target, jr) = &beams[0];
     assert!(matches!(
@@ -4883,7 +4835,7 @@ fn test_floor_design_checks_beam_uses_beam_live_load() {
         ..App::default()
     };
 
-    let (beams, slabs, _) = app.floor_design_checks().unwrap();
+    let (beams, slabs, _) = sepika_design_jp::floor::floor_design_checks(&app.core.model).unwrap();
 
     // 小梁検定: 固定 DL 5.0 + 小梁用 2.5 = 7.5e-3 N/mm²。45° 分配の共有辺（4000 スパン）は
     // w_equiv = 1500 × 面荷重 なので 11.25。床用（8.0e-3 → 12.0）ではない。
@@ -4928,7 +4880,8 @@ fn test_floor_design_checks_beam_uses_beam_live_load() {
     let id = app.core.model.load_cases.last().unwrap().id;
     app.core.scoped.last_static = Some(StaticKey::Case(StaticCaseKey::User(id)));
     app.core.design_term = LoadTerm::Short;
-    let (short_beams, short_slabs, _) = app.floor_design_checks().unwrap();
+    let (short_beams, short_slabs, _) =
+        sepika_design_jp::floor::floor_design_checks(&app.core.model).unwrap();
     assert_eq!(short_beams[0].2.m_max, beams[0].2.m_max);
     assert_eq!(short_beams[0].2.ratio, beams[0].2.ratio);
     assert_eq!(short_slabs[0].1.moment, slabs[0].1.moment);
@@ -5065,7 +5018,7 @@ fn test_floor_design_checks_cantilever_beam() {
         ..App::default()
     };
 
-    let (beams, _, _) = app.floor_design_checks().unwrap();
+    let (beams, _, _) = sepika_design_jp::floor::floor_design_checks(&app.core.model).unwrap();
     assert_eq!(beams.len(), 1, "片持ち小梁が1件設計される");
     let (_sid, _target, jr) = &beams[0];
     assert_eq!(jr.deflection_ratio, jr.deflection / (jr.span / 250.0));
@@ -5096,7 +5049,7 @@ fn test_floor_design_checks_cantilever_beam() {
         },
         ..App::default()
     };
-    let (beams2, _, _) = app2.floor_design_checks().unwrap();
+    let (beams2, _, _) = sepika_design_jp::floor::floor_design_checks(&app2.core.model).unwrap();
     assert_eq!(beams2.len(), 1);
     assert!(beams2[0].2.unchecked, "未割当の非片持ち小梁は検定しない");
 }
@@ -5171,7 +5124,8 @@ fn test_floor_design_checks_loaded_secondary_beam_without_section_is_unchecked()
         },
         ..App::default()
     };
-    let (checks, _, errors) = app.floor_design_checks().unwrap();
+    let (checks, _, errors) =
+        sepika_design_jp::floor::floor_design_checks(&app.core.model).unwrap();
     assert_eq!(checks.len(), 1);
     assert!(checks[0].2.unchecked);
     assert!(
@@ -5326,7 +5280,7 @@ fn test_floor_design_checks_secondary_beam_uses_same_level_slab() {
         ..App::default()
     };
 
-    let (beams, _, _) = app.floor_design_checks().unwrap();
+    let (beams, _, _) = sepika_design_jp::floor::floor_design_checks(&app.core.model).unwrap();
     assert_eq!(beams.len(), 1, "二次部材小梁が1件設計される");
     let (sid, _target, jr) = &beams[0];
     assert_eq!(*sid, Some(SlabId(1)), "上階床領域の代表床板で検定される");
@@ -5464,7 +5418,7 @@ fn test_floor_design_checks_secondary_beam_on_shared_edge_averages_width() {
         ..App::default()
     };
 
-    let (beams, _, _) = app.floor_design_checks().unwrap();
+    let (beams, _, _) = sepika_design_jp::floor::floor_design_checks(&app.core.model).unwrap();
     assert_eq!(beams.len(), 1, "境界辺の小梁が1件設計される");
     // 2000 幅 + 4000 幅の 2 枚。三角/台形分配の重ね合わせ（8.75 N/mm）。
     assert!(
@@ -5487,7 +5441,7 @@ fn test_floor_design_checks_secondary_beam_on_slab_edge() {
         ..App::default()
     };
 
-    let (beams, _, _) = app.floor_design_checks().unwrap();
+    let (beams, _, _) = sepika_design_jp::floor::floor_design_checks(&app.core.model).unwrap();
     assert_eq!(beams.len(), 1, "床板境界上の二次部材小梁が1件設計される");
 }
 
@@ -5545,7 +5499,7 @@ fn test_slab_design_span_respects_one_way() {
         },
         ..App::default()
     };
-    let (_, slabs_x, _) = app_x.floor_design_checks().unwrap();
+    let (_, slabs_x, _) = sepika_design_jp::floor::floor_design_checks(&app_x.core.model).unwrap();
     assert!(
         (slabs_x[0].1.span - 6000.0).abs() < 1e-6,
         "X一方向は長辺6000で設計"
@@ -5558,7 +5512,7 @@ fn test_slab_design_span_respects_one_way() {
         },
         ..App::default()
     };
-    let (_, slabs_y, _) = app_y.floor_design_checks().unwrap();
+    let (_, slabs_y, _) = sepika_design_jp::floor::floor_design_checks(&app_y.core.model).unwrap();
     assert!(
         (slabs_y[0].1.span - 3000.0).abs() < 1e-6,
         "Y一方向は短辺3000で設計"
@@ -5571,7 +5525,7 @@ fn test_slab_design_span_respects_one_way() {
         },
         ..App::default()
     };
-    let (_, slabs_n, _) = app_n.floor_design_checks().unwrap();
+    let (_, slabs_n, _) = sepika_design_jp::floor::floor_design_checks(&app_n.core.model).unwrap();
     assert!(
         (slabs_n[0].1.span - 3000.0).abs() < 1e-6,
         "両方向は短辺3000で設計"
@@ -5585,7 +5539,7 @@ fn test_slab_design_span_respects_one_way() {
         },
         ..App::default()
     };
-    let (_, slabs, _) = app.floor_design_checks().unwrap();
+    let (_, slabs, _) = sepika_design_jp::floor::floor_design_checks(&app.core.model).unwrap();
     assert!((slabs[0].1.span - 4000.0).abs() < 1e-6);
     assert_eq!(short_model.slabs[0].one_way(), Some(OneWayDir::Short));
 
@@ -5599,7 +5553,7 @@ fn test_slab_design_span_respects_one_way() {
         },
         ..App::default()
     };
-    let (_, slabs, _) = app.floor_design_checks().unwrap();
+    let (_, slabs, _) = sepika_design_jp::floor::floor_design_checks(&app.core.model).unwrap();
     assert!((slabs[0].1.span - 3500.0).abs() < 1e-6);
     assert_eq!(short_model.slabs[0].one_way(), Some(OneWayDir::Short));
 
@@ -8403,7 +8357,7 @@ fn test_preparation_lists_section_properties() {
 /// まとめて一覧化する。ランクは保有水平耐力の Ds 算定と同じ判定を用いる。
 #[test]
 fn test_preparation_lists_width_thickness() {
-    use sepika_design_jp::secondary::width_thickness::SteelMemberUse;
+    use sepika_design_jp::secondary::width_thickness::{s_member_rank_by_kihon, SteelMemberUse};
 
     let mut app = App::default();
     app.load_model(crate::sample::portal_frame());
@@ -8431,7 +8385,7 @@ fn test_preparation_lists_width_thickness() {
     let shape = app.core.model.sections[1].shape.as_ref().unwrap();
     assert_eq!(
         beam.rank,
-        steel_width_thickness_rank(shape, SteelMemberUse::Beam, "SN400B")
+        s_member_rank_by_kihon(shape, SteelMemberUse::Beam, "SN400B")
     );
 }
 
@@ -12009,11 +11963,12 @@ fn independent_eccentric_beam_remains_in_floor_design_targets() {
         .secondary_beam_bolts
         .insert("H400小梁".into(), super::beam_bolt_tests::connection(2));
     app.core.model.elements[0].end_offsets_mm = [[0.0, 0.0, -300.0]; 2];
-    let (beams, _, _) = app.floor_design_checks().unwrap();
+    let (beams, _, _) = sepika_design_jp::floor::floor_design_checks(&app.core.model).unwrap();
     assert_eq!(beams.len(), 1);
     assert!(beams[0].2.unchecked);
     app.core.model.elements[0].end_offsets_mm = [[0.0; 3]; 2];
-    let (beams, _, reasons) = app.floor_design_checks().unwrap();
+    let (beams, _, reasons) =
+        sepika_design_jp::floor::floor_design_checks(&app.core.model).unwrap();
     assert!(reasons.iter().any(|reason| reason.contains("重複")));
     assert_eq!(beams.len(), 1);
     assert!(beams[0].2.unchecked);
@@ -12416,7 +12371,7 @@ fn ds871_rc_conditions_exclude_orthogonal_beams_and_identify_joint_targets() {
     app.load_model(model);
     for direction in [SeismicDir::X, SeismicDir::Y] {
         app.core.scoped.pushover_view_dir = direction;
-        let reason = app.holding_ds_conditions_unavailable_reason().unwrap();
+        let reason = app.holding_reasons(&[]).join("\n");
         assert!(reason.contains("Ds算定階の崩壊時応力・破壊形式"));
         assert!(reason.contains("RC非ヒンジ柱種別"));
         assert!(reason.contains("対象だけの最低種別"));
@@ -12460,7 +12415,7 @@ fn ds871_s_frame_detects_rc_foundation_beam_outside_layers_without_conversion() 
     model.sections.push(section);
     model.elements.push(beam);
     app.load_model(model);
-    let reason = app.holding_ds_conditions_unavailable_reason().unwrap();
+    let reason = app.holding_reasons(&[]).join("\n");
     assert!(
         reason.contains(&format!("RC梁 ID {beam_id}（層外を含む）")),
         "{reason}"
@@ -12664,7 +12619,7 @@ pub(super) fn install_independent_lumped_backbone(app: &mut App, max_disp_mm: f6
 fn secondary_xyz_display_offsets_preserve_floor_design_demand_results_and_physical_mass_transfer() {
     let mut app = App::default();
     app.core.model = make_floor_secondary_beam_test_model();
-    let baseline = app.floor_design_checks().unwrap();
+    let baseline = sepika_design_jp::floor::floor_design_checks(&app.core.model).unwrap();
     assert_eq!(baseline.0.len(), 1);
     assert!(baseline.0[0].2.m_max > 0.0);
     let baseline_design = baseline
@@ -12689,7 +12644,7 @@ fn secondary_xyz_display_offsets_preserve_floor_design_demand_results_and_physic
     {
         member.end_offsets_mm = [[100.0, 200.0, 300.0], [-400.0, 500.0, -600.0]];
     }
-    let actual = app.floor_design_checks().unwrap();
+    let actual = sepika_design_jp::floor::floor_design_checks(&app.core.model).unwrap();
     assert_eq!(
         baseline_design,
         actual
