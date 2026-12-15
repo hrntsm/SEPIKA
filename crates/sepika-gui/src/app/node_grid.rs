@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use crate::grid::GridAdapter;
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::NodeId;
-use sepika_edit::{AddNode, CompositeCommand, DeleteNode, EditCommand, SetNodeCoord};
+use sepika_edit::{AddNode, DeleteNode, EditCommand, SetNodeCoord};
 
 pub struct NodeGridAdapter<'a> {
     pub session: &'a mut sepika_app::app::App,
@@ -15,24 +15,16 @@ pub struct NodeGridAdapter<'a> {
 }
 
 impl NodeGridAdapter<'_> {
-    fn run(&mut self, cmd: Box<dyn EditCommand>) {
-        self.edited |= self.session.apply_edit_preserving_assignments(cmd);
-    }
-
-    /// 0 個 = 何もしない、1 個 = 単独コマンド（固有の undo ラベルを保つ）、
-    /// 複数 = CompositeCommand 1 個（undo 1 回で丸ごと戻す）として実行する
-    fn run_all(&mut self, mut children: Vec<Box<dyn EditCommand>>, label: &str) {
-        match children.len() {
-            0 => {}
-            1 => {
-                let cmd = children.pop().expect("len==1 を確認済み");
-                self.run(cmd);
-            }
-            _ => self.run(Box::new(CompositeCommand {
-                label: label.to_string(),
-                children,
-            })),
-        }
+    fn run_all(
+        &mut self,
+        children: Vec<Box<dyn EditCommand>>,
+        label: &str,
+    ) -> Result<bool, String> {
+        let applied = self
+            .session
+            .apply_edits_preserving_assignments(children, label)?;
+        self.edited |= applied;
+        Ok(applied)
     }
 
     /// 既存行のセル変更を「1 行 1 SetNodeCoord」へまとめる
@@ -113,7 +105,6 @@ impl GridAdapter for NodeGridAdapter<'_> {
                 Ok((*r, *c, value))
             })
             .collect::<Result<_, String>>()?;
-        let revision = self.session.core.scoped.undo.revision();
         let updates = self.coord_updates(&parsed);
         let mut added = vec![[0.0f64; 3]; append_rows];
         for (r, c, v) in parsed.iter().filter(|(r, _, _)| *r >= n0) {
@@ -134,11 +125,7 @@ impl GridAdapter for NodeGridAdapter<'_> {
                 restraint: Dof6Mask::FREE,
             }));
         }
-        self.run_all(children, "節点座標の貼り付け");
-        if let Some(reason) = self.session.core.scoped.undo.last_error() {
-            return Err(reason.to_owned());
-        }
-        Ok(self.session.core.scoped.undo.revision() != revision)
+        self.run_all(children, "節点座標の貼り付け")
     }
 
     fn clear_cells(&mut self, cells: &[(usize, usize)]) -> usize {
@@ -157,8 +144,11 @@ impl GridAdapter for NodeGridAdapter<'_> {
                 }) as Box<dyn EditCommand>
             })
             .collect();
-        self.run_all(children, "節点座標のクリア");
-        zeros.len()
+        if self.run_all(children, "節点座標のクリア") == Ok(true) {
+            zeros.len()
+        } else {
+            0
+        }
     }
 
     fn can_append_rows(&self) -> bool {
@@ -198,6 +188,6 @@ impl GridAdapter for NodeGridAdapter<'_> {
                 }) as Box<dyn EditCommand>
             })
             .collect();
-        self.run_all(children, &label);
+        let _ = self.run_all(children, &label);
     }
 }

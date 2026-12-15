@@ -325,11 +325,8 @@ impl App {
             .map(|element| element.id)
             .collect();
         input.mass_method = self.core.analysis_cfg.mass_method;
-        let panel_mode = input.panel_zone;
-        input.panel_zone = sepika_core::model::PanelZoneMode::None;
         // 削除を拒否したモデルも、準備計算で診断する前に元のパネルと参照を含めて識別する必要がある。
-        let _ = sepika_element::springs::panel_gen::apply_auto_panel_zones(&mut input);
-        input.panel_zone = panel_mode;
+        let _ = sepika_element::springs::panel_gen::clear_generated_panels(&mut input);
         input.load_cases.retain(|case| {
             case.origin != sepika_core::model::LoadCaseOrigin::Generated
                 || case.nodal.iter().any(|load| !load.source.is_auto())

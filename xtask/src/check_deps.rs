@@ -34,7 +34,6 @@ fn allowed(package: &str) -> anyhow::Result<&'static [&'static str]> {
             "element",
             "io",
             "job",
-            "load",
             "solver",
         ],
         "gui" => &[
@@ -44,7 +43,6 @@ fn allowed(package: &str) -> anyhow::Result<&'static [&'static str]> {
             "edit",
             "element",
             "job",
-            "load",
             "section",
             "solver",
         ],
@@ -71,7 +69,7 @@ fn check(packages: &[Package]) -> anyhow::Result<usize> {
                 None => normal.contains(&to),
                 Some("dev") => matches!(
                     (from, to),
-                    ("edit", "load") | ("io", "element") | ("gui", "app" | "io")
+                    ("edit" | "app" | "gui", "load") | ("io", "element") | ("gui", "app" | "io")
                 ),
                 _ => false,
             };
@@ -114,6 +112,14 @@ mod tests {
     fn disallows_unrelated_lower_layers_and_unregistered_packages() {
         for (from, to) in [("solver", "edit"), ("design-jp", "io"), ("unknown", "core")] {
             assert!(edge(from, to, None).is_err());
+        }
+    }
+
+    #[test]
+    fn load_calculations_are_test_only_for_frontends() {
+        for from in ["app", "gui"] {
+            assert_eq!(edge(from, "load", Some("dev")).unwrap(), 1);
+            assert!(edge(from, "load", None).is_err());
         }
     }
 

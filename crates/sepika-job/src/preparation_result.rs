@@ -507,10 +507,13 @@ fn build_prep_seismic(
         .map_err(|err| err.to_string())?;
     let t = period_s?;
     let cfg = settings.seismic_cfg(SeismicDir::X);
-    let dist = sepika_solver::statics::analysis::seismic_distribution_for_model(model, cfg, t)
+    let sepika_solver::statics::analysis::SeismicDistribution {
+        distribution: dist,
+        layers,
+        tc,
+        rt,
+    } = sepika_solver::statics::analysis::seismic_distribution_and_layers(model, cfg, t)
         .map_err(|err| format!("地震力(Ai分布)の算定エラー: {err}"))?;
-    let tc = sepika_load::ai::tc_of(cfg.soil);
-    let layers = model.layers();
     let weights: Vec<f64> = layers.iter().map(|l| l.weight.unwrap_or(0.0)).collect();
     let rows: Vec<PrepSeismicRow> = layers
         .iter()
@@ -520,11 +523,11 @@ fn build_prep_seismic(
                 name: l.name.clone(),
                 weight: weights[i],
                 cumulative_weight: weights[i..].iter().sum(),
-                alpha: dist.alpha.get(i).copied().unwrap_or(0.0),
-                ai: dist.ai.get(i).copied().unwrap_or(0.0),
-                ci: dist.ci.get(i).copied().unwrap_or(0.0),
-                qi: dist.qi.get(i).copied().unwrap_or(0.0),
-                pi: dist.pi.get(i).copied().unwrap_or(0.0),
+                alpha: dist.alpha[i],
+                ai: dist.ai[i],
+                ci: dist.ci[i],
+                qi: dist.qi[i],
+                pi: dist.pi[i],
                 level_kind: l.level_kind,
             }
         })
@@ -533,7 +536,7 @@ fn build_prep_seismic(
         t,
         t_mode: settings.ai_mode,
         tc,
-        rt: sepika_load::ai::rt(t, tc),
+        rt,
         z: cfg.z,
         c0: cfg.c0,
         soil: cfg.soil,

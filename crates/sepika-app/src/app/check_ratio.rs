@@ -1,59 +1,9 @@
 //! 検定比と未評価範囲の集計。
 use super::{MemberChecks, PositionCheck};
 use sepika_core::ids::{ElemId, NodeId};
-use sepika_design_jp::{CheckComponent, CheckKind, CheckOutcome, CheckResult};
+pub use sepika_design_jp::{dominant_kind, ratio_for_filter, CheckRatioFilter};
+use sepika_design_jp::{CheckComponent, CheckOutcome};
 use std::collections::{BTreeMap, HashMap};
-
-/// 検定比の集計範囲。
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub enum CheckRatioFilter {
-    /// 全検定式中の最大検定比（既定）
-    #[default]
-    Max,
-    /// 特定の検定式のみ
-    Kind(sepika_design_jp::CheckKind),
-}
-
-/// 有効な検定比の最大と合否。未評価を含むときは判明した不適合だけを返す。
-/// 構造規定の不適合は選択した式にかかわらず集計する。
-pub fn ratio_for_filter(outcome: &CheckOutcome, filter: CheckRatioFilter) -> Option<(f64, bool)> {
-    let CheckOutcome::Checked(cr) = outcome else {
-        return None;
-    };
-    match filter {
-        CheckRatioFilter::Max => crate::app::checked_ratio(cr).map(|r| (r, r <= 1.0)),
-        CheckRatioFilter::Kind(k) => {
-            let max_ratio = cr
-                .components
-                .iter()
-                .filter(|c| c.ratio.is_finite() && c.ratio >= 0.0)
-                .filter(|c| c.kind == k || c.kind == CheckKind::Provision && c.ratio > 1.0)
-                .map(|c| c.ratio)
-                .reduce(f64::max);
-            max_ratio
-                .filter(|r| crate::app::evaluate_check(cr).complete || *r > 1.0)
-                .map(|r| (r, r <= 1.0))
-        }
-    }
-}
-
-/// `components` 中の最大検定比を与える `kind`（空なら `None`）。
-fn dominant_kind_of(components: &[CheckComponent]) -> Option<CheckKind> {
-    components
-        .iter()
-        .filter(|c| c.ratio.is_finite() && c.ratio >= 0.0)
-        .max_by(|a, b| {
-            a.ratio
-                .partial_cmp(&b.ratio)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .map(|c| c.kind)
-}
-
-/// `cr.components` 中の最大検定比を与える支配式（空なら `None`）。
-pub fn dominant_kind(cr: &CheckResult) -> Option<CheckKind> {
-    dominant_kind_of(&cr.components)
-}
 
 /// 部材（または節点）ごとに、フィルタ適用後の検定比・OK フラグを集計する
 /// （純粋関数）。`items` は `(キー, フィルタ適用後の (検定比, OK) または None)`。
@@ -97,10 +47,10 @@ pub fn position_marker_ratios(
         if !(0.0..=1.0).contains(&p.xi) {
             continue;
         }
-        let Some((ratio, _)) = ratio_for_filter(&p.outcome, filter) else {
+        let Some((ratio, ok)) = ratio_for_filter(&p.outcome, filter) else {
             continue;
         };
-        if slenderness_unchecked && ratio <= 1.0 {
+        if slenderness_unchecked && ok {
             continue;
         }
         let key = if p.xi == 0.0 { 0 } else { p.xi.to_bits() };
@@ -126,7 +76,7 @@ pub fn governing_column_assumption(positions: &[PositionCheck]) -> Option<&'stat
         .filter_map(|position| ratio_for_filter(&position.outcome, CheckRatioFilter::Max))
         .map(|(ratio, _)| ratio)
         .reduce(f64::max)?;
-    if ratio <= 1.0 && has_unrated_positions(positions) {
+    if sepika_design_jp::ratio_verdict(ratio) == Some(true) && has_unrated_positions(positions) {
         return None;
     }
     positions

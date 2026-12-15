@@ -66,24 +66,17 @@ pub fn nodes_table(ui: &mut egui::Ui, app: &mut App) {
     });
     ui.separator();
 
-    let edited = {
+    let grid = &mut app.ui.scoped.node_grid;
+    let (edited, changes) = app.session.observe(|session| {
         let mut adapter = NodeGridAdapter {
-            session: &mut app.session,
+            session,
             edited: false,
         };
-        app.ui.scoped.node_grid.delete_buttons = true;
-        app.ui
-            .scoped
-            .node_grid
-            .show(ui, &mut adapter, &["X", "Y", "Z"]);
+        grid.delete_buttons = true;
+        grid.show(ui, &mut adapter, &["X", "Y", "Z"]);
         adapter.edited
-    };
-    if let Some(reason) = app.session.core.scoped.undo.last_error() {
-        let message = format!("モデル・履歴は未更新: {reason}");
-        if app.session.core.scoped.last_error.as_deref() != Some(message.as_str()) {
-            app.report_error(message);
-        }
-    }
+    });
+    app.apply_changes(changes);
     for (msg, is_err) in app.ui.scoped.node_grid.take_log() {
         app.session.core.log.push(
             if is_err {

@@ -16,6 +16,13 @@ pub(crate) fn needs_recording_confirm(results_bytes: usize, has_recording: bool)
 }
 
 impl App {
+    /// 表示中のレポートを UTF-8 の CSV として保存し、失敗はログに記録する。
+    pub fn save_report_csv(&mut self, path: &std::path::Path, csv: &str) {
+        if let Err(error) = std::fs::write(path, csv) {
+            self.report_error(format!("レポート保存エラー: {error}"));
+        }
+    }
+
     /// モデルを差し替え、選択・入力ドラフト・表示参照・再生位置を破棄する。配置・視点は保持する。
     /// 構造参照・断面用途などに不備があれば差し替え前に通知し、`false` を返す。
     pub fn load_model(&mut self, model: sepika_core::model::Model) -> bool {

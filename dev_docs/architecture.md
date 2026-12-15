@@ -20,10 +20,10 @@ gui → app ┬→ edit → core
 | --- | --- |
 | `sepika-app` | 解析の実行と確認待ち、保存結果と入力の照合、結果の採用・破棄、検討案の比較、保存と出力 |
 | [`sepika-gui`](../crates/sepika-gui/src/app/mod.rs) | 入力、画面選択、描画、ダイアログ |
-| `sepika-job` | 解析条件の適用、波形の読取、準備計算の集計、解析対象の選別、求解と検定の組み立て |
+| `sepika-job` | 解析条件の適用、波形 CSV の数値変換、準備計算の集計、解析対象の選別、求解と検定の組み立て |
 | `sepika-design-jp` | 検定比の合否と未評価の判定、床の支持条件と検定、層指標・主軸角、部材種別、検定位置の判定 |
-| `sepika-solver` | 時刻歴と増分解析の部材応答、代表波形の最大絶対値、材端別のヒンジ履歴の集計 |
-| `sepika-element` | 要素の応答、断面内のファイバーの降伏判定と集計 |
+| `sepika-solver` | 標準地震力の層別分布と採用係数、時刻歴と増分解析の部材応答、代表波形の最大絶対値、材端別のヒンジ履歴の集計 |
+| `sepika-element` | 要素の応答、梁の変形補間、仕口パネルの生成と除去、断面内のファイバーの降伏判定と集計 |
 | `sepika-section` | 断面の降伏曲面と比較用の材端骨格曲線の算定 |
 | `sepika-core` | 入力モデルの材軸方向、間柱の下端、壁版の自重負担率の判定 |
 
@@ -32,13 +32,27 @@ gui → app ┬→ edit → core
 `resume_pending_analysis` または `cancel_pending_analysis` で応答します。
 `poll_job` で結果を受け取り、`run_design_check` で検定し、`current_design_results` で現入力との一致を確認します。
 画面のフォーカスで検定の応力源は変わりません。対象を変更するときは `select_displayed_result` を使います。
+`sepika-app` が選択中の保存結果と入力の一致を確認し、[`sepika-job` の検定処理](../crates/sepika-job/src/member_design.rs)が
+架構の検定に必要な重力応答を求め、床と架構の検定結果を返します。架構の入力がない場合は床だけを検定します。
+
+[モデル編集](../crates/sepika-app/src/app/actions/mod.rs)では、`try_apply_model_edit` が操作ごとに変更の有無、または拒否・確認待ちの理由を返します。
+節点表の一括編集は `apply_edits_preserving_assignments` が一度の Undo で取り消せる単位にまとめ、版や入力荷重を失う編集を拒否します。
+GUI がファイルを選択し、`sepika-app` が[波形の読み込み](../crates/sepika-app/src/app/actions/wave_library.rs)と
+[レポートの保存](../crates/sepika-app/src/app/actions/io.rs)を行います。
 
 [検討案の比較](../crates/sepika-app/src/app/study/comparison.rs)は `Comparison::new` で計算時の入力と結果を保持し、
 `results` で現在案との一致を再確認します。再編集や再計算があれば、保持した値を残して差の判定を止めます。
 断面変更は計算時の入力から抽出し、自動荷重と階重量は選択したケースの解析モデルで比較します。
-[検定比の集計](../crates/sepika-app/src/app/check_ratio.rs)は未評価を含む場合も判明した不適合を残します。
+[検定式ごとの判定](../crates/sepika-design-jp/src/check_ratio.rs)は、未評価を含む場合も判明した不適合を残します。
+[部材・節点ごとの集計](../crates/sepika-app/src/app/check_ratio.rs)、検討案の比較、レポート出力にはこの判定を使います。
 [RC 梁の段別付着照査の入力](../crates/sepika-design-jp/src/ultimate/beam_bond_input.rs)と
 [CMQ の部材応答](../crates/sepika-job/src/cmq.rs)は画面を介さず取得できます。
+
+準備計算の地震力一覧は、[標準地震力の算定](../crates/sepika-solver/src/statics/analysis/seismic.rs)で使った層と係数をそのまま表示します。
+`sepika-app` と `sepika-gui` から `sepika-load` への直接依存はテストに限ります。
+[梁の変形補間](../crates/sepika-element/src/frame/deflection.rs)は要素側が行います。
+CMQ 図では、`sepika-job` が選択された大梁について同じ断面の曲げとせん断を一度に取得し、
+GUI が表示倍率と構面への投影を決めます。
 
 [公開 API の結合テスト](../crates/sepika-app/tests/application.rs)は画面なしで実行します。画面状態の復元や描画は `sepika-gui` で検証します。
 依存方向とテスト範囲は [ADR 0256](adr/0256-gui-session.md) を参照してください。

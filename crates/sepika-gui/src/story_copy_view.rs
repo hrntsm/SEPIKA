@@ -159,14 +159,16 @@ pub fn story_copy_window(ctx: &egui::Context, app: &mut App) {
             targets: app.ui.scoped.story_copy.targets,
             overwrite: app.ui.scoped.story_copy.overwrite,
         };
-        if app.apply_model_edit(Box::new(cmd)) {
-            app.session
-                .report_notice(format!("階へ複製しました: {}", report.summary()));
-            app.ui.scoped.story_copy.report = Some(report);
-        } else if let Some(reason) = app.session.core.scoped.undo.last_error().map(str::to_owned) {
-            app.report_error(format!("階への複製: {reason}"));
-        } else {
-            app.session.report_notice("複製するものがありませんでした");
+        match app.try_apply_model_edit(Box::new(cmd)) {
+            Ok(true) => {
+                app.session
+                    .report_notice(format!("階へ複製しました: {}", report.summary()));
+                app.ui.scoped.story_copy.report = Some(report);
+            }
+            Err(_) => {}
+            Ok(false) => {
+                app.session.report_notice("複製するものがありませんでした");
+            }
         }
     }
     if !open {

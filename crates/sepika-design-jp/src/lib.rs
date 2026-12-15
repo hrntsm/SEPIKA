@@ -245,47 +245,11 @@ pub const MEMBER_TORSION_CHECK_SCOPE: &str = "材軸ねじりとそれを含む�
 
 pub(crate) const RC_COLUMN_SLENDERNESS_REVIEW: &str = "細長さは別途照査";
 
-/// 有限かつ非負の検定比を 1 以下で適合とする。不正な値は未評価。
-pub fn ratio_verdict(ratio: f64) -> Option<bool> {
-    (ratio.is_finite() && ratio >= 0.0).then_some(ratio <= 1.0)
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct CheckEvaluation {
-    pub complete: bool,
-    pub valid_max: Option<f64>,
-    pub known_ng: Option<f64>,
-}
-pub fn evaluate_check(check: &CheckResult) -> CheckEvaluation {
-    let valid = |r| ratio_verdict(r).is_some();
-    let complete = !check.components.is_empty() && check.components.iter().all(|c| valid(c.ratio));
-    let valid_max = check
-        .components
-        .iter()
-        .map(|c| c.ratio)
-        .filter(|r| valid(*r))
-        .reduce(f64::max);
-    CheckEvaluation {
-        complete,
-        valid_max,
-        known_ng: valid_max.filter(|r| ratio_verdict(*r) == Some(false)),
-    }
-}
-pub fn checked_ratio(check: &CheckResult) -> Option<f64> {
-    let evaluation = evaluate_check(check);
-    if evaluation.complete {
-        evaluation.valid_max
-    } else {
-        evaluation.known_ng
-    }
-}
-
-pub fn check_is_unrated(outcome: &CheckOutcome) -> bool {
-    match outcome {
-        CheckOutcome::Checked(check) => !evaluate_check(check).complete,
-        CheckOutcome::Skipped { .. } => true,
-    }
-}
+mod check_ratio;
+pub use check_ratio::{
+    check_is_unrated, checked_ratio, dominant_kind, evaluate_check, ratio_for_filter,
+    ratio_verdict, CheckEvaluation, CheckRatioFilter,
+};
 
 impl CheckComponent {
     /// 柱の強軸曲げで横座屈修正係数を仮定した場合に、その注記を返す。
@@ -329,7 +293,7 @@ impl CheckResult {
 
     /// 全検定式が許容内か（`ratio() <= 1.0`）。
     pub fn ok(&self) -> bool {
-        self.ratio() <= 1.0
+        ratio_verdict(self.ratio()) == Some(true)
     }
 }
 

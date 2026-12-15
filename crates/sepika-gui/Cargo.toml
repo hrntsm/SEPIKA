@@ -16,7 +16,6 @@ sepika-solver = { path = "../sepika-solver" }
 sepika-design-jp = { path = "../sepika-design-jp" }
 sepika-edit = { path = "../sepika-edit" }
 sepika-section = { path = "../sepika-section" }
-sepika-load = { path = "../sepika-load" }
 sepika-job = { path = "../sepika-job" }
 egui = { workspace = true }
 eframe = { workspace = true }
@@ -27,6 +26,7 @@ serde = { workspace = true }
 rmp-serde = { workspace = true }
 
 [dev-dependencies]
+sepika-load = { path = "../sepika-load" }
 sepika-io = { path = "../sepika-io" }
 smallvec = { workspace = true }
 bincode = { workspace = true }

@@ -277,7 +277,7 @@ impl App {
                         "地震地域係数 Z（昭55建告1793号 第1の表）。建設地の値を入力します。地域の根拠は利用者が確認してください",
                     );
                     ui.label("地盤:");
-                    use sepika_load::ai::SoilClass;
+                    use sepika_app::app::SoilClass;
                     for (label, soil) in [
                         ("第一種", SoilClass::I),
                         ("第二種", SoilClass::II),
@@ -397,15 +397,6 @@ impl App {
                 })) {
                     self.ui.scoped.new_story_draft.0.clear();
                     self.ui.scoped.new_story_draft.1 = elevation + 3500.0;
-                } else if let Some(reason) = self
-                    .session
-                    .core
-                    .scoped
-                    .undo
-                    .last_error()
-                    .map(str::to_owned)
-                {
-                    self.report_error(reason);
                 }
             }
         });

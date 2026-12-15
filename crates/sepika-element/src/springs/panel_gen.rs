@@ -268,6 +268,18 @@ fn apply_panel_offsets(
     Ok(())
 }
 
+/// パネル生成設定を保ち、既存パネルと接合部のオフセットを取り除く。
+/// パネルへの参照を安全に取り除けない場合、モデルを変更せず理由を返す。
+pub fn clear_generated_panels(model: &mut Model) -> Result<(), String> {
+    validate_panel_generation_references(model)?;
+    remove_existing_panels(model);
+    for e in &mut model.elements {
+        e.rigid_zone.panel_offset_i = 0.0;
+        e.rigid_zone.panel_offset_j = 0.0;
+    }
+    Ok(())
+}
+
 /// モデルの仕口パネル要素を再生成する（冪等）。
 ///
 /// `Model::panel_zone` が [`PanelZoneMode::None`] のときは既存のパネルを取り除く
@@ -275,23 +287,17 @@ fn apply_panel_offsets(
 ///
 /// 戻り値は生成したパネルの諸元（節点 index の昇順）。参照の検査に失敗した場合はモデルを変更しない。
 pub fn apply_auto_panel_zones(model: &mut Model) -> Result<Vec<GeneratedPanel>, String> {
-    validate_panel_generation_references(model)?;
-    if model.panel_zone == PanelZoneMode::Model {
-        let adjacency = NodeAdjacency::build(model);
-        for node in &model.nodes {
-            panel_at(model, &adjacency, node.id)?;
-        }
-    }
-    remove_existing_panels(model);
     if model.panel_zone != PanelZoneMode::Model {
-        for e in &mut model.elements {
-            e.rigid_zone.panel_offset_i = 0.0;
-            e.rigid_zone.panel_offset_j = 0.0;
-        }
+        clear_generated_panels(model)?;
         return Ok(Vec::new());
     }
+    validate_panel_generation_references(model)?;
     let adjacency = NodeAdjacency::build(model);
-
+    for node in &model.nodes {
+        panel_at(model, &adjacency, node.id)?;
+    }
+    remove_existing_panels(model);
+    let adjacency = NodeAdjacency::build(model);
     let mut generated = Vec::new();
     let mut new_elements = Vec::new();
     for node in &model.nodes {
@@ -510,6 +516,17 @@ mod tests {
             assert_eq!(a.rigid_zone.panel_offset_j, b.rigid_zone.panel_offset_j);
         }
         model.validate().expect("不変条件");
+
+        let mut input = model.clone();
+        clear_generated_panels(&mut input).unwrap();
+        assert_eq!(input.panel_zone, PanelZoneMode::Model);
+        assert_eq!(input.elements.len(), 2);
+        assert!(input
+            .elements
+            .iter()
+            .all(|e| e.rigid_zone.panel_offset_i == 0.0 && e.rigid_zone.panel_offset_j == 0.0));
+        apply_auto_panel_zones(&mut input).unwrap();
+        assert_eq!(input.elements, model.elements);
 
         model.panel_zone = PanelZoneMode::None;
         let panels = apply_auto_panel_zones(&mut model).unwrap();

@@ -10,7 +10,7 @@ use sepika_edit::UndoStack;
 use sepika_solver::statics::analysis::{AiMode, SeismicDir};
 
 /// 解析条件。
-pub use sepika_job::settings::{AnalysisSettings, ThDampingModel, ThDir};
+pub use sepika_job::settings::{AnalysisSettings, SoilClass, ThDampingModel, ThDir};
 
 /// 静的解析結果の格納キー。ユーザー荷重ケースと地震静的(Ai)を型で区別し、
 /// LoadCaseId(0) の二重使用(ユーザーケース0と地震結果の同居)を解消する。

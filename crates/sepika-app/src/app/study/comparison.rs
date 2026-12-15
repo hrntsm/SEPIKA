@@ -614,13 +614,19 @@ pub mod projection {
         pub skipped: usize,
         pub ng: usize,
     }
+    impl CheckRow {
+        pub fn verdict(&self) -> Option<bool> {
+            self.ratio.and_then(sepika_design_jp::ratio_verdict)
+        }
+    }
+
     pub fn summarize<'a>(rows: impl IntoIterator<Item = &'a CheckRow>) -> Summary {
         let mut summary = Summary::default();
         let mut maximum: Option<&CheckRow> = None;
         for row in rows {
             if let Some(ratio) = row.ratio {
                 summary.checked += usize::from(row.complete);
-                if ratio > 1.0 {
+                if row.verdict() == Some(false) {
                     summary.ng += 1;
                 }
                 if maximum.is_none_or(|r| r.ratio.unwrap() < ratio) {
@@ -791,11 +797,11 @@ pub mod projection {
                 && !positions_changed
                 && same_evaluation_set(before.iter().copied(), values.iter().copied());
             let new_ng = comparable_ng
-                && base.maximum.as_ref().unwrap().ratio.unwrap() <= 1.0
-                && after.ratio.unwrap() > 1.0;
+                && base.maximum.as_ref().and_then(CheckRow::verdict) == Some(true)
+                && after.verdict() == Some(false);
             if difference.is_some_and(|d| d > 0.0)
                 || !comparable_range
-                || after.ratio.unwrap() > 1.0 && !comparable_ng
+                || after.verdict() == Some(false) && !comparable_ng
             {
                 impacts.push(MemberImpact {
                     before: base.maximum,
@@ -848,9 +854,10 @@ pub mod projection {
             .filter_map(|row| {
                 let before = baseline.get(row.key.as_str())?;
                 if !before.complete || !row.complete || before.target != row.target || before.items != row.items { return None; }
+                let new_ng = before.verdict() == Some(true) && row.verdict() == Some(false);
                 let before = before.ratio?;
                 let after = row.ratio?;
-                (after > before).then_some((row, after - before, before <= 1.0 && after > 1.0))
+                (after > before).then_some((row, after - before, new_ng))
             }).collect()
     }
 }
@@ -1395,14 +1402,14 @@ impl MemberImpact {
         if self.items_changed {
             "検定項目集合不一致・差／悪化／新規NGは比較不可"
         } else if self.difference.is_none() {
-            if self.after.ratio.unwrap() > 1.0 {
+            if self.after.verdict() == Some(false) {
                 "案側NG・基準未評価あり（評価範囲比較不可）"
             } else {
                 "未検定・欠落により評価範囲比較不可"
             }
         } else if self.new_ng {
             "新規NG"
-        } else if self.after.ratio.unwrap() > 1.0
+        } else if self.after.verdict() == Some(false)
             && (self.positions_changed || self.skipped_before > 0 || self.before.is_none())
         {
             "案側NG・基準未評価／未比較あり"

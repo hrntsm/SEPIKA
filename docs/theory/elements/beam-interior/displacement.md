@@ -31,6 +31,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`BeamDeflection`（`crates/sepika-gui/src/viewer/deform.rs`）です。
+**実装参照**：`sepika_element::frame::deflection::BeamDeflection`（`crates/sepika-element/src/frame/deflection.rs`）です。
 
 </div>

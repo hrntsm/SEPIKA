@@ -402,7 +402,7 @@ impl App {
         let Some(name) = self.core.scoped.lumped_wave_library_selection.clone() else {
             return;
         };
-        let Some(content) = self.read_wave_library_file(dir, &name) else {
+        let Some(content) = self.read_wave_file(&dir.join(&name)) else {
             return;
         };
         let mut cfg = self.core.analysis_cfg;

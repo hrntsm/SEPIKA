@@ -287,18 +287,7 @@ pub(super) fn build_tooltip_rows(positions: &[PositionCheck]) -> (Vec<CheckKind>
                 verdict: RowVerdict::Skipped(crate::app::INVALID_CHECK_COMPONENTS.into()),
             },
             CheckOutcome::Checked(cr) => {
-                let values = kinds
-                    .iter()
-                    .map(|k| {
-                        cr.components
-                            .iter()
-                            .filter(|c| c.kind == *k && c.ratio.is_finite() && c.ratio >= 0.0)
-                            .map(|c| c.ratio)
-                            .fold(None, |acc: Option<f64>, r| {
-                                Some(acc.map_or(r, |a| a.max(r)))
-                            })
-                    })
-                    .collect();
+                let values = kinds.iter().map(|k| cr.max_ratio_for_kind(*k)).collect();
                 TooltipRow {
                     xi: p.xi,
                     values,
@@ -1812,125 +1801,6 @@ mod tests {
     fn max_ratio_by_node_empty_input() {
         let map = max_ratio_by_node(std::iter::empty::<(NodeId, Option<(f64, bool)>)>());
         assert!(map.is_empty());
-    }
-
-    /// フィルタ=最大は cr.ratio() / cr.ok() をそのまま返す。
-    #[test]
-    fn ratio_for_filter_max_returns_ratio_and_ok() {
-        let c = checked(
-            1.13,
-            vec![CheckComponent {
-                kind: CheckKind::Shear,
-                ratio: 1.13,
-                detail: String::new(),
-            }],
-        );
-        assert_eq!(
-            ratio_for_filter(&c, CheckRatioFilter::Max),
-            Some((1.13, false))
-        );
-    }
-
-    /// フィルタ=特定式は該当式の最大検定比を返し、OK 判定は 1.0 以下かで決まる。
-    #[test]
-    fn ratio_for_filter_kind_picks_matching_component() {
-        let c = checked(
-            1.13,
-            vec![
-                CheckComponent {
-                    kind: CheckKind::Bending,
-                    ratio: 0.82,
-                    detail: String::new(),
-                },
-                CheckComponent {
-                    kind: CheckKind::Shear,
-                    ratio: 1.13,
-                    detail: String::new(),
-                },
-            ],
-        );
-        assert_eq!(
-            ratio_for_filter(&c, CheckRatioFilter::Kind(CheckKind::Bending)),
-            Some((0.82, true))
-        );
-        assert_eq!(
-            ratio_for_filter(&c, CheckRatioFilter::Kind(CheckKind::Shear)),
-            Some((1.13, false))
-        );
-    }
-
-    /// 該当する式が components になければ None（フィルタ対象外）。
-    #[test]
-    fn ratio_for_filter_kind_absent_returns_none() {
-        let c = checked(
-            0.5,
-            vec![CheckComponent {
-                kind: CheckKind::Bending,
-                ratio: 0.5,
-                detail: String::new(),
-            }],
-        );
-        assert_eq!(
-            ratio_for_filter(&c, CheckRatioFilter::Kind(CheckKind::Axial)),
-            None
-        );
-    }
-
-    /// 同一 kind の component が複数ある場合は最大値を採用する。
-    #[test]
-    fn ratio_for_filter_kind_multiple_same_kind_picks_max() {
-        let c = checked(
-            0.9,
-            vec![
-                CheckComponent {
-                    kind: CheckKind::Shear,
-                    ratio: 0.4,
-                    detail: String::new(),
-                },
-                CheckComponent {
-                    kind: CheckKind::Shear,
-                    ratio: 0.9,
-                    detail: String::new(),
-                },
-            ],
-        );
-        assert_eq!(
-            ratio_for_filter(&c, CheckRatioFilter::Kind(CheckKind::Shear)),
-            Some((0.9, true))
-        );
-    }
-
-    /// 検定不能（Skipped）はフィルタ種別によらず常に None。
-    #[test]
-    fn ratio_for_filter_skipped_returns_none() {
-        let s = skipped("Fc 未設定");
-        assert_eq!(ratio_for_filter(&s, CheckRatioFilter::Max), None);
-        assert_eq!(
-            ratio_for_filter(&s, CheckRatioFilter::Kind(CheckKind::Bending)),
-            None
-        );
-    }
-
-    /// 最大検定比を与える component の kind を返す。
-    #[test]
-    fn dominant_kind_picks_max_component() {
-        let cr = CheckResult {
-            basis: String::new(),
-            detail: String::new(),
-            components: vec![
-                CheckComponent {
-                    kind: CheckKind::Bending,
-                    ratio: 0.82,
-                    detail: String::new(),
-                },
-                CheckComponent {
-                    kind: CheckKind::Shear,
-                    ratio: 1.13,
-                    detail: String::new(),
-                },
-            ],
-        };
-        assert_eq!(dominant_kind(&cr), Some(CheckKind::Shear));
     }
 
     /// 出現した kind のみを CheckKind の定義順で返す。

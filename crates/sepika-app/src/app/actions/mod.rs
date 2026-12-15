@@ -26,6 +26,8 @@ pub(crate) use io::{needs_recording_confirm, SAVE_RECORDING_CONFIRM_BYTES};
 
 use sepika_job::static_analysis::{empty_lateral_case_in_combo, is_empty_lateral_case};
 
+const PENDING_PLATE_LOSS: &str = "版・入力荷重の変更について確認を待っています";
+
 /// 解析スレッドの panic（`catch_unwind` の戻り値）を利用者向けエラーメッセージへ
 /// 変換する。`panic!`・`assert` 系のメッセージ（`String`／`&str` ペイロード）が
 /// 取れる場合は本文へ含める。定型文だけでは利用者が原因（入力不備か
@@ -88,44 +90,50 @@ impl App {
 
     /// 編集が適用されたときだけモデル由来の結果と準備計算を陳腐化する。
     pub fn apply_model_edit(&mut self, command: Box<dyn sepika_edit::EditCommand>) -> bool {
+        self.try_apply_model_edit(command).unwrap_or(false)
+    }
+
+    /// 反映済みは真、変更なしは偽、拒否・確認待ちは理由を返す。
+    pub fn try_apply_model_edit(
+        &mut self,
+        command: Box<dyn sepika_edit::EditCommand>,
+    ) -> Result<bool, String> {
         if self.core.scoped.pending_plate_loss_edit.is_some() {
-            return false;
+            return Err(PENDING_PLATE_LOSS.into());
         }
         match sepika_edit::preview_plate_assignment_loss(&self.core.model, command.as_ref()) {
-            Err(reason) => {
-                self.report_error(format!("モデル・履歴は未更新: {reason}"));
-                return false;
-            }
+            Err(reason) => return self.reject_edit(reason),
             Ok(loss) if command.changes_assignment_boundaries() && !loss.is_empty() => {
                 self.core.scoped.pending_plate_loss_edit = Some((
                     command,
                     loss.description(),
                     self.core.scoped.undo.revision(),
                 ));
-                return false;
+                return Err(PENDING_PLATE_LOSS.into());
             }
             Ok(_) => {}
         }
-        self.apply_confirmed_model_edit(command)
+        self.commit_model_edit(command, false)
     }
 
-    /// 一括編集などで確認を挟めない場合、版や入力荷重を失う操作を拒否する。
-    pub fn apply_edit_preserving_assignments(
+    /// 一括編集を一度の Undo で取り消せる単位として適用する。版や入力荷重を失う操作は拒否する。
+    pub fn apply_edits_preserving_assignments(
         &mut self,
-        command: Box<dyn sepika_edit::EditCommand>,
-    ) -> bool {
+        mut children: Vec<Box<dyn sepika_edit::EditCommand>>,
+        label: &str,
+    ) -> Result<bool, String> {
         if self.core.scoped.pending_plate_loss_edit.is_some() {
-            return false;
+            return Err(PENDING_PLATE_LOSS.into());
         }
-        let applied = self
-            .core
-            .scoped
-            .undo
-            .run_preserving_plate_assignments(&mut self.core.model, command);
-        if applied {
-            self.mark_edit();
-        }
-        applied
+        let command = match children.len() {
+            0 => return Ok(false),
+            1 => children.pop().unwrap(),
+            _ => Box::new(sepika_edit::CompositeCommand {
+                label: label.into(),
+                children,
+            }),
+        };
+        self.commit_model_edit(command, true)
     }
 
     pub fn resolve_plate_loss_edit(&mut self, confirmed: bool) {
@@ -138,30 +146,48 @@ impl App {
                 sepika_edit::preview_plate_assignment_loss(&self.core.model, command.as_ref())
                     .is_ok_and(|loss| loss.description() == message);
             if self.core.scoped.undo.revision() == revision && same_loss {
-                self.apply_confirmed_model_edit(command);
+                let _ = self.commit_model_edit(command, false);
             } else {
                 self.apply_model_edit(command);
             }
         }
     }
 
-    fn apply_confirmed_model_edit(&mut self, command: Box<dyn sepika_edit::EditCommand>) -> bool {
+    fn commit_model_edit(
+        &mut self,
+        command: Box<dyn sepika_edit::EditCommand>,
+        preserve_assignments: bool,
+    ) -> Result<bool, String> {
         let previous_lumped_intervals = self.core.model.lumped_skeleton_intervals.clone();
         let changes_boundaries = command.changes_assignment_boundaries();
-        let applied = self.core.scoped.undo.run(&mut self.core.model, command);
-        if let Some(reason) = self.core.scoped.undo.last_error() {
-            self.report_error(format!("モデル・履歴は未更新: {reason}"));
+        let undo = &mut self.core.scoped.undo;
+        let applied = if preserve_assignments {
+            undo.run_preserving_plate_assignments(&mut self.core.model, command)
+        } else {
+            undo.run(&mut self.core.model, command)
+        };
+        if let Some(reason) = undo.last_error().map(str::to_owned) {
+            if preserve_assignments {
+                self.report_error(&reason);
+                return Err(reason);
+            }
+            return self.reject_edit(reason);
         }
         if applied {
+            self.mark_edit();
             if previous_lumped_intervals != self.core.model.lumped_skeleton_intervals {
                 self.invalidate_lumped_mass_view();
             }
             self.notify(Change::Edited {
                 boundaries: changes_boundaries,
             });
-            self.mark_edit();
         }
-        applied
+        Ok(applied)
+    }
+
+    fn reject_edit(&mut self, reason: String) -> Result<bool, String> {
+        self.report_error(format!("モデル・履歴は未更新: {reason}"));
+        Err(reason)
     }
 
     /// エラーを `last_error`（ステータスバー表示）とログの両方へ反映する。
