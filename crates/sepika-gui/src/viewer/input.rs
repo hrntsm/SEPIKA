@@ -221,8 +221,9 @@ pub(super) fn handle_click_with_view(
             }
         } else if app.ui.scoped.beam_place_mode || app.ui.scoped.post_place_mode {
             use crate::app::WorkScope;
+            use sepika_core::model::SecondaryParent;
             use sepika_core::model::{SecondaryMemberEnds, SecondaryMemberKind};
-            use sepika_edit::{PlaceSecondaryMember, SecondaryParent};
+            use sepika_edit::PlaceSecondaryMember;
             let kind = if app.ui.scoped.beam_place_mode {
                 SecondaryMemberKind::Beam
             } else {

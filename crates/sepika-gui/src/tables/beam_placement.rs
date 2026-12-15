@@ -1,5 +1,5 @@
 use crate::app::App;
-use sepika_core::model::{ElementKind, FrameSectionUse, SecondaryMemberKind, SupportMemberId};
+use sepika_core::model::{SecondaryMemberKind, SupportMemberId};
 use sepika_edit::SetMemberEndOffsets;
 
 pub(super) fn beam_eccentricities(
@@ -19,19 +19,7 @@ pub(super) fn beam_eccentricities(
         model
             .elements
             .iter()
-            .filter(|e| {
-                (e.kind.is_primary_frame_support() || matches!(e.kind, ElementKind::Brace { .. }))
-                    && model.element_section(e).is_some_and(|s| {
-                        matches!(
-                            s.frame_use,
-                            Some(
-                                FrameSectionUse::Girder
-                                    | FrameSectionUse::Column
-                                    | FrameSectionUse::Brace
-                            )
-                        )
-                    })
-            })
+            .filter(|e| SetMemberEndOffsets::supports_primary(model, e))
             .map(|e| (SupportMemberId::Primary(e.id), e.end_offsets_mm))
             .collect()
     };

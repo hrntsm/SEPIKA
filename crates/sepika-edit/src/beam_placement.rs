@@ -1,14 +1,29 @@
 use crate::{EditCommand, Noop, RejectedEdit};
 use sepika_core::geom::vec3::{add, dist};
 use sepika_core::model::{
-    ElementKind, FrameSectionUse, LoadSource, MemberLoad, MemberLoadExtent, MemberLoadKind, Model,
-    SupportMemberId,
+    ElementData, ElementKind, FrameSectionUse, LoadSource, MemberLoad, MemberLoadExtent,
+    MemberLoadKind, Model, SupportMemberId,
 };
 
 /// 大梁・柱・ブレースの解析偏心、小梁・間柱の表示偏心を全体XYZ `[mm]`、i端・j端の順で設定する。
 pub struct SetMemberEndOffsets {
     pub member: SupportMemberId,
     pub value: [[f64; 3]; 2],
+}
+
+impl SetMemberEndOffsets {
+    /// 主架構の端別偏心を入力できる部材か。
+    pub fn supports_primary(model: &Model, e: &ElementData) -> bool {
+        (e.kind.is_primary_frame_support() || matches!(e.kind, ElementKind::Brace { .. }))
+            && model.element_section(e).is_some_and(|s| {
+                matches!(
+                    s.frame_use,
+                    Some(
+                        FrameSectionUse::Girder | FrameSectionUse::Column | FrameSectionUse::Brace
+                    )
+                )
+            })
+    }
 }
 
 impl EditCommand for SetMemberEndOffsets {
@@ -30,19 +45,7 @@ impl EditCommand for SetMemberEndOffsets {
                 let Some(e) = model.element(id) else {
                     return reject("部材がありません".into());
                 };
-                if !(e.kind.is_primary_frame_support()
-                    || matches!(e.kind, ElementKind::Brace { .. }))
-                    || !model.element_section(e).is_some_and(|s| {
-                        matches!(
-                            s.frame_use,
-                            Some(
-                                FrameSectionUse::Girder
-                                    | FrameSectionUse::Column
-                                    | FrameSectionUse::Brace
-                            )
-                        )
-                    })
-                {
+                if !Self::supports_primary(model, e) {
                     return reject("大梁・柱・ブレースではありません".into());
                 }
                 let mut candidate = e.clone();

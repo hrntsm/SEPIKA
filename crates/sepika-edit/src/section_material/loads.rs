@@ -2,7 +2,9 @@
 
 use super::*;
 use sepika_core::ids::*;
-use sepika_core::model::{standard_seismic_case_axis, MemberLoad};
+use sepika_core::model::{
+    standard_seismic_case_axis, ElementKind, MemberLoad, MemberLoadKind, NodalLoad,
+};
 
 fn manual_case_edit_rejection(name: &str) -> Option<Box<dyn EditCommand>> {
     standard_seismic_case_axis(name).map(|_| {
@@ -10,6 +12,156 @@ fn manual_case_edit_rejection(name: &str) -> Option<Box<dyn EditCommand>> {
             "荷重ケース「{name}」は Ai 地震力の自動生成専用です"
         ))) as Box<dyn EditCommand>
     })
+}
+
+/// 手入力荷重の編集対象。既存荷重は編集開始時の添字と内容で照合する。
+#[derive(Clone, Debug, PartialEq)]
+pub enum LoadEditTarget {
+    New,
+    ExistingNodal { index: usize, snapshot: NodalLoad },
+    ExistingMember { index: usize, snapshot: MemberLoad },
+}
+
+/// 保存済み全体方向の保持、または現在の部材に対する方向の指定。
+pub enum MemberLoadDirection {
+    Saved,
+    AlongAxis,
+    Global([f64; 3]),
+}
+
+/// 固定位置の荷重または、現在の材長に追従する全長等分布荷重。
+pub enum MemberLoading {
+    Fixed(MemberLoadKind),
+    FullLengthUniform { w_n_per_mm: f64 },
+}
+
+pub enum ManualLoadInput {
+    Nodal {
+        node: NodeId,
+        values: [f64; 6],
+    },
+    Member {
+        elem: ElemId,
+        direction: MemberLoadDirection,
+        loading: MemberLoading,
+    },
+}
+
+/// 節点または部材への手入力荷重。既存の荷重が変更・削除されていれば拒否する。
+pub struct EditManualLoad {
+    pub lc: LoadCaseId,
+    pub target: LoadEditTarget,
+    pub name: String,
+    pub input: ManualLoadInput,
+}
+
+impl EditCommand for EditManualLoad {
+    fn label(&self) -> &str {
+        match (&self.input, &self.target) {
+            (ManualLoadInput::Nodal { .. }, LoadEditTarget::New) => "節点荷重追加",
+            (ManualLoadInput::Nodal { .. }, _) => "節点荷重変更",
+            (ManualLoadInput::Member { .. }, LoadEditTarget::New) => "部材荷重追加",
+            (ManualLoadInput::Member { .. }, _) => "部材荷重変更",
+        }
+    }
+
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let lc = self.lc;
+        let Some(case) = model.load_case(lc) else {
+            return Box::new(RejectedEdit("荷重ケースが見つかりません".into()));
+        };
+        if let Some(rejected) = manual_case_edit_rejection(&case.name) {
+            return rejected;
+        }
+        let stale = match &self.target {
+            LoadEditTarget::New => false,
+            LoadEditTarget::ExistingNodal { index, snapshot } => {
+                case.nodal.get(*index) != Some(snapshot)
+            }
+            LoadEditTarget::ExistingMember { index, snapshot } => {
+                case.member.get(*index) != Some(snapshot)
+            }
+        };
+        if stale {
+            return Box::new(RejectedEdit(
+                "編集中に対象の荷重が変更・削除されました。選び直してください".into(),
+            ));
+        }
+
+        let name = self.name.trim().to_owned();
+        match &self.input {
+            ManualLoadInput::Nodal { node, values } => {
+                if !crate::refs::node_exists(model, *node) {
+                    return Box::new(RejectedEdit(format!("節点 N{} は存在しません", node.0)));
+                }
+                if !values.iter().all(|x| x.is_finite()) {
+                    return Box::new(RejectedEdit("節点荷重には有限な数値が必要です".into()));
+                }
+                let mut load = NodalLoad::manual(*node, *values);
+                load.name = name;
+                match self.target {
+                    LoadEditTarget::New => AddNodalLoad { lc, load }.apply(model),
+                    LoadEditTarget::ExistingNodal { index, .. } => {
+                        SetNodalLoad { lc, index, load }.apply(model)
+                    }
+                    _ => Box::new(RejectedEdit("編集対象の種類が一致しません".into())),
+                }
+            }
+            ManualLoadInput::Member {
+                elem,
+                direction,
+                loading,
+            } => {
+                let Some(element) = crate::refs::element_at_id(model, *elem) else {
+                    return Box::new(RejectedEdit(format!("部材 #{} は存在しません", elem.0)));
+                };
+                let downward = [0., 0., -1.];
+                let dir = match (direction, &self.target) {
+                    (
+                        MemberLoadDirection::Saved,
+                        LoadEditTarget::ExistingMember { snapshot, .. },
+                    ) => snapshot.dir,
+                    _ if matches!(element.kind, ElementKind::Brace { .. }) => {
+                        model.member_load_axis(element).unwrap_or(downward)
+                    }
+                    (MemberLoadDirection::Global(dir), _) => *dir,
+                    _ => downward,
+                };
+                let mut load = match loading {
+                    MemberLoading::FullLengthUniform { w_n_per_mm } => {
+                        MemberLoad::full_length_uniform(
+                            *elem,
+                            dir,
+                            model.member_length(element),
+                            *w_n_per_mm,
+                        )
+                    }
+                    MemberLoading::Fixed(kind) => {
+                        let finite = match kind {
+                            MemberLoadKind::Point { p, .. } => p.is_finite(),
+                            MemberLoadKind::Distributed { w1, w2, .. } => {
+                                w1.is_finite() && w2.is_finite()
+                            }
+                        };
+                        if !finite {
+                            return Box::new(RejectedEdit(
+                                "部材荷重には有限な強度が必要です".into(),
+                            ));
+                        }
+                        MemberLoad::manual(*elem, dir, kind.clone())
+                    }
+                };
+                load.name = name;
+                match self.target {
+                    LoadEditTarget::New => AddMemberLoad { lc, load }.apply(model),
+                    LoadEditTarget::ExistingMember { index, .. } => {
+                        SetMemberLoad { lc, index, load }.apply(model)
+                    }
+                    _ => Box::new(RejectedEdit("編集対象の種類が一致しません".into())),
+                }
+            }
+        }
+    }
 }
 
 /// 荷重ケース名変更。

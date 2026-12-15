@@ -20,6 +20,12 @@ pub const VERTICAL_TOL_MM: f64 = 1.0;
 /// ためで、片方だけ厳しいと「荷重は載るのに診断には出ない」状態が生じる。
 pub const MEMBER_AXIS_TOL_MM: f64 = 10.0;
 
+/// 部材の端点と接続先の座標 [mm] が材軸の許容距離以内か。
+pub fn same_member_endpoint(a: [f64; 3], b: [f64; 3]) -> bool {
+    let delta = vec3::sub(a, b);
+    vec3::dot(delta, delta) <= MEMBER_AXIS_TOL_MM * MEMBER_AXIS_TOL_MM
+}
+
 /// 同じレベル（同じ床の高さ）とみなす Z の差の上限 `[mm]`。
 ///
 /// スラブ境界・二次部材・梁はモデルの同じ節点を参照するため、同じ階なら Z は一致する。

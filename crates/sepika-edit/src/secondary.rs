@@ -4,7 +4,8 @@ use super::*;
 use sepika_core::ids::*;
 use sepika_core::model::{
     EndSupport, FloorPlateAssignmentRegions, FloorRegion, SecondaryMember, SecondaryMemberAnchor,
-    SecondaryMemberEnds, SecondaryMemberKind, WallPlateAssignmentRegions, WallRegion,
+    SecondaryMemberEnds, SecondaryMemberKind, SecondaryParent, WallPlateAssignmentRegions,
+    WallRegion,
 };
 use std::collections::HashSet;
 
@@ -785,40 +786,10 @@ impl EditCommand for SetSecondaryMemberEndSupport {
     }
 }
 
-/// 二次部材を新規に配置する親（作業範囲）。
-///
-/// [`SecondaryParent::Unassigned`] はどの床領域・壁領域にも入れず未割当へ置く。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SecondaryParent {
-    Floor(FloorRegionId),
-    Wall(WallRegionId),
-    Unassigned,
-}
-
-impl SecondaryParent {
-    fn accepts(self, kind: SecondaryMemberKind) -> bool {
-        match self {
-            SecondaryParent::Floor(_) => kind == SecondaryMemberKind::Beam,
-            SecondaryParent::Wall(_) => kind == SecondaryMemberKind::Post,
-            SecondaryParent::Unassigned => true,
-        }
-    }
-}
-
 fn anchor_ok(model: &Model, anchor: &SecondaryMemberAnchor) -> bool {
     anchor.position.is_finite()
         && (0.0..=1.0).contains(&anchor.position)
         && model.support_member_axis(anchor.support).is_some()
-}
-
-/// 点 `p` [mm] が親領域（床領域・壁領域）の内部または境界上にあるか。
-/// 親を持たない [`SecondaryParent::Unassigned`] は常に `true`。
-fn parent_contains_point(model: &Model, parent: SecondaryParent, p: [f64; 3]) -> bool {
-    match parent {
-        SecondaryParent::Floor(id) => model.floor_region_contains_point_including_boundary(id, p),
-        SecondaryParent::Wall(id) => model.wall_region_contains_point_including_boundary(id, p),
-        SecondaryParent::Unassigned => true,
-    }
 }
 
 /// 支持端が親領域（作業範囲）の内部または境界上にあるか。
@@ -836,11 +807,11 @@ fn support_ends_in_parent(
             let (Some(p0), Some(p1)) = (model.anchor_point(*a), model.anchor_point(*b)) else {
                 return false;
             };
-            parent_contains_point(model, parent, p0) && parent_contains_point(model, parent, p1)
+            parent.contains_point(model, p0) && parent.contains_point(model, p1)
         }
         SecondaryMemberEnds::Cantilever { support, .. } => model
             .anchor_point(*support)
-            .is_some_and(|p| parent_contains_point(model, parent, p)),
+            .is_some_and(|p| parent.contains_point(model, p)),
         SecondaryMemberEnds::Detached(_) => false,
     }
 }

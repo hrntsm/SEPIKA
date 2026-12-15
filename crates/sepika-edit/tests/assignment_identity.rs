@@ -1,5 +1,6 @@
 use sepika_core as core_fixture_api;
 use sepika_core::ids::*;
+use sepika_core::model::SecondaryParent;
 use sepika_edit::*;
 #[path = "../../sepika-core/tests/support/assignment_identity_model.rs"]
 mod fixture;
