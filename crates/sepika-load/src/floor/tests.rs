@@ -1122,3 +1122,25 @@ fn issue561_product_entry_preserves_geometry_loads_and_physical_edges() {
         println!("Issue561 polygon={polygon} independent_area_m2={} edge_areas_m2={expected_m2:?} observed_reference_mm2_and_bounds={reference:?} checked_variants=128", expected_m2.iter().sum::<f64>());
     }
 }
+
+#[test]
+fn signed_distributed_load_closes_both_simple_beam_ends() {
+    let loads = [MemberLoadKind::Distributed {
+        a: 0.0,
+        b: 6000.0,
+        w1: 1.0,
+        w2: -1.0,
+    }];
+    assert_eq!(
+        simple_reactions(&loads[0], 6000.0).unwrap(),
+        (1000.0, -1000.0)
+    );
+    for (x, m) in [
+        (0.0, 0.0),
+        (1500.0, 562500.0),
+        (4500.0, -562500.0),
+        (6000.0, 0.0),
+    ] {
+        assert!((simple_beam_moment_at(&loads, 6000.0, x) - m).abs() < 1e-6);
+    }
+}

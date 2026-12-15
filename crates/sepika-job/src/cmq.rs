@@ -3,7 +3,7 @@ use sepika_core::{
     ids::ElemId,
     model::{LoadCase, MemberLoad, MemberLoadKind, Model},
 };
-use sepika_element::frame::member_load::{cmq_with_rigid_zone, LoadedFrameSection};
+use sepika_element::frame::member_load::cmq_with_rigid_zone;
 use std::collections::HashMap;
 
 fn is_primary_beam_for_cmq(model: &Model, elem: &sepika_core::model::ElementData) -> bool {
@@ -27,68 +27,38 @@ fn is_primary_beam_for_cmq(model: &Model, elem: &sepika_core::model::ElementData
     !is_materialized_beam
 }
 
-/// 主架構の大梁1本に作用する荷重。
-pub struct CmqElemGroup {
-    pub elem: ElemId,
-    pub ref_vec: [f64; 3],
-    pub loads: Vec<(MemberLoadKind, [f64; 3])>,
-}
-
-/// 大梁だけを対象に、部材荷重が最初に現れた順で返す。
-pub fn group_member_loads_by_elem(model: &Model, case: &LoadCase) -> Vec<CmqElemGroup> {
-    let mut order: Vec<ElemId> = Vec::new();
-    let mut groups: HashMap<ElemId, CmqElemGroup> = HashMap::new();
-    for ml in &case.member {
-        let Some(elem) = model.element(ml.elem) else {
-            continue;
-        };
-        if !is_primary_beam_for_cmq(model, elem) {
-            continue;
-        }
-        let group = groups.entry(ml.elem).or_insert_with(|| {
-            order.push(ml.elem);
-            CmqElemGroup {
-                elem: ml.elem,
-                ref_vec: elem.local_axis.ref_vector,
-                loads: Vec::new(),
+/// 部材荷重が最初に現れた順で、対象の大梁ごとにまとめる。
+fn grouped_loads(
+    model: &Model,
+    case: &LoadCase,
+    include: impl Fn(ElemId) -> bool,
+) -> Vec<(ElemId, Vec<MemberLoad>)> {
+    let mut groups = Vec::<(ElemId, Vec<MemberLoad>)>::new();
+    let mut indices = HashMap::new();
+    for load in &case.member {
+        let index = indices.entry(load.elem).or_insert_with(|| {
+            let elem = model.element(load.elem)?;
+            if !include(load.elem) || !is_primary_beam_for_cmq(model, elem) {
+                return None;
             }
+            groups.push((load.elem, Vec::new()));
+            Some(groups.len() - 1)
         });
-        group.loads.push((ml.kind.clone(), ml.dir));
+        if let Some(i) = *index {
+            groups[i].1.push(load.clone());
+        }
     }
-    order
-        .into_iter()
-        .filter_map(|id| groups.remove(&id))
-        .collect()
+    groups
 }
-
-/// 部材荷重を局所単位軸へ投影する。軸と逆向きを正とし、荷重位置 [mm] は変えない。
-pub fn project_load(kind: MemberLoadKind, dir: [f64; 3], axis: [f64; 3]) -> MemberLoadKind {
-    let dl = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
-    let s = if dl < 1e-12 {
-        0.0
-    } else {
-        -(dir[0] * axis[0] + dir[1] * axis[1] + dir[2] * axis[2]) / dl
-    };
-    match kind {
-        MemberLoadKind::Point { a, p } => MemberLoadKind::Point { a, p: p * s },
-        MemberLoadKind::Distributed { a, b, w1, w2 } => MemberLoadKind::Distributed {
-            a,
-            b,
-            w1: w1 * s,
-            w2: w2 * s,
-        },
-    }
-}
-
 /// M・Q図の折れ線サンプリング位置 ξ∈[0,1] を返す。
 /// 等分割に加え、`loads` に含まれる区間分布荷重の両端 a/L, b/L・集中荷重の a/L を
 /// 折れ点として正確に出すため追加する。
-pub fn cmq_m_sample_xis(loads: &[MemberLoadKind], l: f64) -> Vec<f64> {
+fn sample_xis(loads: &[MemberLoad], l: f64) -> Vec<f64> {
     const N: usize = 32;
     let mut xis: Vec<f64> = (0..=N).map(|k| k as f64 / N as f64).collect();
     if l > 1e-9 {
         for load in loads {
-            match *load {
+            match load.kind {
                 MemberLoadKind::Point { a, .. } => {
                     let xi = (a / l).clamp(0.0, 1.0);
                     xis.push(xi);
@@ -117,35 +87,36 @@ pub enum DiagramPlane {
     Ez,
 }
 
-impl DiagramPlane {
-    /// 部材の全長比 ξ における曲げ [N·mm]、せん断力 [N]。
-    pub fn moment_shear(self, section: &LoadedFrameSection, xi: f64) -> Result<(f64, f64), String> {
-        let f = section.at(xi)?;
-        Ok(match self {
-            Self::Ey => (f[5], f[1]),
-            Self::Ez => (-f[4], f[2]),
-        })
-    }
-
-    /// 両端固定モーメント [N·mm]。i端、j端の順。
-    pub fn fixed_end_moments(self, section: &LoadedFrameSection) -> Result<(f64, f64), String> {
-        Ok((
-            -self.moment_shear(section, 0.0)?.0,
-            self.moment_shear(section, 1.0)?.0,
-        ))
-    }
+/// 大梁の実材軸両端 [mm] と局所軸ごとの節点変位ゼロの応答。
+pub struct CmqTrace {
+    pub elem: ElemId,
+    pub ends: [[f64; 3]; 2],
+    pub plane: DiagramPlane,
+    pub axis: [f64; 3],
+    /// 両端固定モーメント [N·mm]（i端、j端）。
+    pub c: (f64, f64),
+    /// 全長比 ξ と曲げモーメント [N·mm]。
+    pub moments: Vec<(f64, f64)>,
+    /// 全長比 ξ とせん断力 [N]。
+    pub shears: Vec<(f64, f64)>,
+    /// 標本点での曲げモーメントの最大絶対値 [N·mm]。
+    pub max_m: f64,
+    /// 標本点でのせん断力の最大絶対値 [N]。
+    pub max_q: f64,
 }
 
-impl CmqElemGroup {
-    /// 剛域を考慮した部材応答と実材軸の両端座標 [mm] を返す。
-    pub fn response(&self, model: &Model) -> Result<(LoadedFrameSection, [[f64; 3]; 2]), String> {
-        let data = model.element(self.elem).ok_or("対象の大梁がありません")?;
-        let loads = self
-            .loads
-            .iter()
-            .map(|(kind, dir)| MemberLoad::manual(self.elem, *dir, kind.clone()))
-            .collect::<Vec<_>>();
-        let response = cmq_with_rigid_zone(model, data, &loads)?;
+/// 選択した大梁の CMQ 応答を荷重の出現順、指定面の順で返す。
+/// 対象部材の応答を取得できない場合、部分的な結果は返さない。
+pub fn cmq_traces(
+    model: &Model,
+    case: &LoadCase,
+    planes: &[DiagramPlane],
+    include: impl Fn(ElemId) -> bool,
+) -> Result<Vec<CmqTrace>, String> {
+    let mut traces = Vec::new();
+    for (elem, loads) in grouped_loads(model, case, include) {
+        let data = model.element(elem).ok_or("対象の大梁がありません")?;
+        let section = cmq_with_rigid_zone(model, data, &loads)?.section;
         let ends = model
             .primary_frame_axis_ends(data)
             .map_err(|e| e.to_string())?
@@ -155,6 +126,74 @@ impl CmqElemGroup {
                     model.nodes[data.nodes[1].index()].coord,
                 ]
             });
-        Ok((response.section, ends))
+        let axes = sepika_core::geom::vec3::local_frame_axes(
+            ends[0],
+            ends[1],
+            data.local_axis.ref_vector,
+        )?;
+        let xis = sample_xis(&loads, sepika_core::geom::vec3::dist(ends[0], ends[1]));
+        let start = traces.len();
+        for &plane in planes {
+            traces.push(CmqTrace {
+                elem,
+                ends,
+                plane,
+                axis: match plane {
+                    DiagramPlane::Ey => axes[1],
+                    DiagramPlane::Ez => axes[2],
+                },
+                c: (0.0, 0.0),
+                moments: Vec::with_capacity(xis.len()),
+                shears: Vec::with_capacity(xis.len()),
+                max_m: 0.0,
+                max_q: 0.0,
+            });
+        }
+        for xi in xis {
+            let f = section.at(xi)?;
+            for trace in &mut traces[start..] {
+                let (m, q) = match trace.plane {
+                    DiagramPlane::Ey => (f[5], f[1]),
+                    DiagramPlane::Ez => (-f[4], f[2]),
+                };
+                if xi == 0.0 {
+                    trace.c.0 = -m;
+                } else if xi == 1.0 {
+                    trace.c.1 = m;
+                }
+                trace.moments.push((xi, m));
+                trace.shears.push((xi, q));
+                trace.max_m = trace.max_m.max(m.abs());
+                trace.max_q = trace.max_q.max(q.abs());
+            }
+        }
+    }
+    Ok(traces)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sampling_keeps_the_point_load_jump_and_both_ends_of_a_distributed_load() {
+        let load = |kind| MemberLoad::manual(ElemId(0), [0.0, -1.0, 0.0], kind);
+        let loads = [
+            load(MemberLoadKind::Point {
+                a: 500.0,
+                p: 1000.0,
+            }),
+            load(MemberLoadKind::Distributed {
+                a: 117.0,
+                b: 412.0,
+                w1: 0.0,
+                w2: 1000.0,
+            }),
+        ];
+        let xis = sample_xis(&loads, 1000.0);
+        assert!(xis.contains(&0.117) && xis.contains(&0.412));
+        assert!(xis.contains(&0.5));
+        assert!(xis.iter().any(|&xi| xi > 0.5 && xi < 0.500000000001));
+        assert!(xis.windows(2).all(|pair| pair[0] < pair[1]));
     }
 }

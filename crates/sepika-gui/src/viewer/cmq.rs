@@ -4,23 +4,17 @@
 //! 要しない）の `member`（部材荷重）そのもの。床分配・自重・取り付く壁版の線
 //! アンカー・手入力荷重のいずれも同じ図に重ねて描く。
 
-use std::collections::HashMap;
-
 use crate::app::App;
 use crate::theme;
 
 use super::{
-    diagram,
-    scene::{diagram_offset_dir, in_plane_offset_dir},
-    CmqAxes, CmqComponent, DiagramPlane, FrameFilter, Projector,
+    diagram, scene::in_plane_offset_dir, CmqAxes, CmqComponent, DiagramPlane, FrameFilter,
+    Projector,
 };
-use sepika_core::geom::vec3::dist as member_len3;
-use sepika_core::model::{MemberLoadKind, DL_CASE_NAME, LL_FRAME_CASE_NAME, LL_SEISMIC_CASE_NAME};
+use sepika_core::model::{DL_CASE_NAME, LL_FRAME_CASE_NAME, LL_SEISMIC_CASE_NAME};
 #[cfg(test)]
-use sepika_core::{
-    ids::ElemId,
-    model::{LoadCase, Model},
-};
+use sepika_core::{ids::ElemId, model::MemberLoadKind};
+use sepika_job::cmq::cmq_traces;
 
 /// 名前が「準備計算で `member` が埋まる自動ケース」（DL・LL(架構用)・LL(地震用)）と
 /// 一致するか。**EX・EY は含まない**: これらは水平力を節点（`NodalLoad`）でしか
@@ -51,17 +45,6 @@ fn selected_axis_label(axes: CmqAxes) -> &'static str {
     }
 }
 
-use sepika_job::cmq::{cmq_m_sample_xis, group_member_loads_by_elem, project_load, CmqElemGroup};
-
-/// グループ内の全荷重の単純梁反力を合算する（Q 図）。
-#[cfg(test)]
-fn sum_simple_reactions(loads: &[MemberLoadKind], l: f64) -> (f64, f64) {
-    loads
-        .iter()
-        .map(|ld| sepika_load::floor::simple_reactions(ld, l).unwrap())
-        .fold((0.0, 0.0), |(ai, aj), (ri, rj)| (ai + ri, aj + rj))
-}
-
 /// ポリゴンを塗り（`convex_polygon`, `Stroke::NONE`）と輪郭（閉じない折れ線
 /// `Shape::line`）に分けて描画する。塗り+輪郭を1シェイプ（閉路）にすると、
 /// p0/p1 で軸線と曲線が浅い角度で接する折り返し点の epaint マイター結合が発散し、
@@ -83,48 +66,7 @@ pub(super) fn paint_diagram_polygon(
     ));
 }
 
-/// 1 大梁・1 軸（ey または ez）分の描画対象。荷重は `axis`（局所軸の単位ベクトル。
-/// 世界座標）へ投影済みの `MemberLoadKind` 列で持つ。
-struct CmqTrace {
-    ends: [[f64; 3]; 2],
-    l: f64,
-    /// 描画位置の張り出し方向（構面表示では `in_plane_offset_dir` で構面内へ倒し済み）。
-    offset_dir: [f64; 3],
-    loads: Vec<MemberLoadKind>,
-    section: sepika_element::frame::member_load::LoadedFrameSection,
-    c: (f64, f64),
-    /// 投影元の面（強軸 ey／弱軸 ez）。色は成分（C/M/Q）で決まるため軸では変えないが、
-    /// **2D 構面表示では ey・ez の張り出し方向が同一直線上に潰れる**
-    /// （`in_plane_offset_dir` は材軸と構面法線だけから向きを決め、投影元の面を見ない
-    /// ため。応力図の強軸 Mz・弱軸 My が同じ制約を持つのと同じ理由）。応力図は成分ごとに
-    /// 色そのものが違う（Mz=紫・My=赤）ため重なっても判別できるが、CMQ 図は軸に関わらず
-    /// 成分色が共通のため、区別できるよう ez を半透明で描く（`plane_alpha_scale`）。
-    plane: DiagramPlane,
-}
-
-fn trace_max_shear(trace: &CmqTrace) -> f64 {
-    cmq_m_sample_xis(&trace.loads, trace.l)
-        .into_iter()
-        .map(|xi| {
-            trace
-                .plane
-                .moment_shear(&trace.section, xi)
-                .expect("CMQの有限な全長比")
-                .1
-                .abs()
-        })
-        .fold(0.0_f64, f64::max)
-}
-
-fn trace_moment(trace: &CmqTrace, xi: f64) -> f64 {
-    trace
-        .plane
-        .moment_shear(&trace.section, xi)
-        .expect("CMQの有限な全長比")
-        .0
-}
-
-/// `CmqTrace::plane` に応じた塗り・輪郭の不透明度倍率（0.0〜1.0）。
+/// 表示面に応じた塗り・輪郭の不透明度倍率（0.0〜1.0）。
 /// 2D 構面表示で強軸・弱軸のトレースが同一直線上に重なっても判別できるよう、
 /// 弱軸(ez)を半透明にする（3D 表示では方向自体が分かれるため実害はないが、
 /// 軸ごとに描き分けを変えると挙動が複雑になるため 3D でも同じ規則で統一する）。
@@ -138,10 +80,7 @@ fn plane_alpha_scale(plane: DiagramPlane) -> f32 {
 /// 部材ローカルに沿って CMQ 図（両端固定端モーメント C・荷重込み曲げモーメント M・
 /// せん断 Q）を描く。
 ///
-/// 応力図と同じ「面」の区別（強軸 ey・弱軸 ez。`app.ui.view.cmq_axes`）を持つ。部材の局所軸が
-/// 傾いている（斜め柱・ひねりのある断面等）場合、鉛直荷重でも ey・ez 両方に成分が
-/// 生じうるため、実際に `MemberLoad.dir` を局所軸へ投影して評価する
-/// （[`project_load`]）。両軸を同時表示するときは同一スケールで重ねて描く。
+/// 両軸を同時表示するときは同一スケールで重ねて描く。
 pub(super) fn draw_cmq_diagram_with_view(
     view: &crate::viewer::ViewportState,
     painter: &egui::Painter,
@@ -187,12 +126,16 @@ pub(super) fn draw_cmq_diagram_with_view(
         return;
     }
 
-    let groups: Vec<CmqElemGroup> = group_member_loads_by_elem(&app.session.core.model, case)
-        .into_iter()
-        .filter(|g| filter.shows(g.elem))
-        .collect();
-
-    if groups.is_empty() {
+    let traces = match cmq_traces(&app.session.core.model, case, &axes, |elem| {
+        filter.shows(elem)
+    }) {
+        Ok(traces) => traces,
+        Err(reason) => {
+            info_text(painter, &format!("CMQを計算できません: {reason}"));
+            return;
+        }
+    };
+    if traces.is_empty() {
         let sync_hint = if is_gravity_auto_case_name(&case.name) {
             "。モデル読込直後やスラブ編集直後で「準備計算」タブをまだ実行していない場合、\
              実行すると内容が更新されます"
@@ -210,54 +153,6 @@ pub(super) fn draw_cmq_diagram_with_view(
         return;
     }
 
-    let mut cmq_error = None;
-    let responses: HashMap<_, _> = groups
-        .iter()
-        .filter_map(|group| match group.response(&app.session.core.model) {
-            Ok(response) => Some((group.elem, response)),
-            Err(reason) => {
-                cmq_error = Some(reason);
-                None
-            }
-        })
-        .collect();
-    if let Some(reason) = cmq_error {
-        info_text(painter, &format!("CMQを計算できません: {reason}"));
-        return;
-    }
-    let responses = &responses;
-    let traces: Vec<CmqTrace> = groups
-        .iter()
-        .flat_map(|g| {
-            let (section, ends) = &responses[&g.elem];
-            let [p_i, p_j] = *ends;
-            let l = member_len3(p_i, p_j);
-            axes.iter().filter_map(move |&plane| {
-                let axis_dir = diagram_offset_dir(p_i, p_j, g.ref_vec, plane)?;
-                let offset_dir = match frame_normal {
-                    Some(n) => in_plane_offset_dir(axis_dir, p_i, p_j, n),
-                    None => axis_dir,
-                };
-                let loads = g
-                    .loads
-                    .iter()
-                    .map(|(kind, dir)| project_load(kind.clone(), *dir, axis_dir))
-                    .collect();
-                let section = section.clone();
-                let c = plane.fixed_end_moments(&section).ok()?;
-                Some(CmqTrace {
-                    ends: *ends,
-                    l,
-                    offset_dir,
-                    loads,
-                    plane,
-                    c,
-                    section,
-                })
-            })
-        })
-        .collect();
-
     let max_c = traces
         .iter()
         .map(|t| {
@@ -265,15 +160,8 @@ pub(super) fn draw_cmq_diagram_with_view(
             c_i.abs().max(c_j.abs())
         })
         .fold(0.0_f64, f64::max);
-    let max_q = traces.iter().map(trace_max_shear).fold(0.0_f64, f64::max);
-    let max_m = traces
-        .iter()
-        .map(|t| {
-            cmq_m_sample_xis(&t.loads, t.l)
-                .into_iter()
-                .fold(0.0_f64, |acc, xi| acc.max(trace_moment(t, xi).abs()))
-        })
-        .fold(0.0_f64, f64::max);
+    let max_q = traces.iter().map(|t| t.max_q).fold(0.0_f64, f64::max);
+    let max_m = traces.iter().map(|t| t.max_m).fold(0.0_f64, f64::max);
     if max_c < 1e-12 && max_q < 1e-12 && max_m < 1e-12 {
         info_text(
             painter,
@@ -293,7 +181,7 @@ pub(super) fn draw_cmq_diagram_with_view(
         let [p_i, p_j] = t.ends;
         let p0 = proj.project(p_i);
         let p1 = proj.project(p_j);
-        let ey = t.offset_dir;
+        let ey = frame_normal.map_or(t.axis, |n| in_plane_offset_dir(t.axis, p_i, p_j, n));
         let alpha = plane_alpha_scale(t.plane);
         let fill_alpha = (60.0 * alpha).round() as u8;
         let stroke_alpha = (255.0 * alpha).round() as u8;
@@ -319,17 +207,8 @@ pub(super) fn draw_cmq_diagram_with_view(
                 );
             }
             CmqComponent::M => {
-                let xis = cmq_m_sample_xis(&t.loads, t.l);
-                let mut val_max = 0.0_f64;
-                let samples: Vec<(f64, f64)> = xis
-                    .into_iter()
-                    .map(|xi| {
-                        let val = trace_moment(t, xi);
-                        val_max = val_max.max(val.abs());
-                        (xi, val)
-                    })
-                    .collect();
-                let peak_px = (60.0 * val_max / max_m.max(1e-12)) as f32;
+                let samples = &t.moments;
+                let peak_px = (60.0 * t.max_m / max_m.max(1e-12)) as f32;
                 if peak_px < diagram::MIN_DIAGRAM_PX
                     || samples
                         .iter()
@@ -350,7 +229,7 @@ pub(super) fn draw_cmq_diagram_with_view(
                 {
                     continue;
                 }
-                for poly in diagram::diagram_fill_polygons(&samples, 1) {
+                for poly in diagram::diagram_fill_polygons(samples, 1) {
                     let points: Vec<_> = poly.into_iter().map(project_sample).collect();
                     if points.iter().any(|pt| !pt.is_finite()) {
                         continue;
@@ -393,20 +272,11 @@ pub(super) fn draw_cmq_diagram_with_view(
                 ));
             }
             CmqComponent::Q => {
-                let peak_px = (60.0 * trace_max_shear(t) / max_q.max(1e-12)) as f32;
+                let peak_px = (60.0 * t.max_q / max_q.max(1e-12)) as f32;
                 if peak_px < diagram::MIN_DIAGRAM_PX {
                     continue;
                 }
-                let samples: Vec<_> = cmq_m_sample_xis(&t.loads, t.l)
-                    .into_iter()
-                    .map(|xi| {
-                        let (_, value) = t
-                            .plane
-                            .moment_shear(&t.section, xi)
-                            .expect("CMQの有限な全長比");
-                        (xi, value)
-                    })
-                    .collect();
+                let samples = &t.shears;
                 let project_sample = |(xi, value): (f64, f64)| {
                     let base = std::array::from_fn(|d| p_i[d] + (p_j[d] - p_i[d]) * xi);
                     proj.project_offset(base, ey, value * q_amp)
@@ -418,7 +288,7 @@ pub(super) fn draw_cmq_diagram_with_view(
                 {
                     continue;
                 }
-                for polygon in diagram::diagram_fill_polygons(&samples, 1) {
+                for polygon in diagram::diagram_fill_polygons(samples, 1) {
                     let points: Vec<_> = polygon.into_iter().map(project_sample).collect();
                     let origin = points[0];
                     let area_twice: f64 = points[1..]
@@ -505,70 +375,12 @@ pub(super) fn draw_cmq_diagram(
 }
 
 #[cfg(test)]
+#[path = "../../../sepika-job/tests/fixtures/cmq_model.rs"]
+mod fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use sepika_core::ids::NodeId;
-    use sepika_core::model::{
-        ElementData, ElementKind, EndCondition, ForceRegime, LoadCaseKind, LocalAxis, MemberLoad,
-        Node,
-    };
-
-    #[test]
-    fn signed_cmq_projected_loads_close_both_simple_beam_ends() {
-        let kind = MemberLoadKind::Distributed {
-            a: 0.0,
-            b: 6000.0,
-            w1: 1.0,
-            w2: -1.0,
-        };
-        let loads = [project_load(kind, [0.0, 0.0, -1.0], [0.0, 0.0, 1.0])];
-        assert_eq!(sum_simple_reactions(&loads, 6000.0), (1000.0, -1000.0));
-        for (x, m) in [
-            (0.0, 0.0),
-            (1500.0, 562500.0),
-            (4500.0, -562500.0),
-            (6000.0, 0.0),
-        ] {
-            assert!(
-                (sepika_load::floor::simple_beam_moment_at(&loads, 6000.0, x) - m).abs() < 1e-6
-            );
-        }
-    }
-
-    fn mk_node(id: u32, x: f64, y: f64, z: f64) -> Node {
-        Node {
-            id: NodeId(id),
-            coord: [x, y, z],
-            restraint: Default::default(),
-            mass: None,
-            story: None,
-            support_spring: None,
-        }
-    }
-
-    fn mk_beam(id: u32, i: u32, j: u32, ref_vector: [f64; 3]) -> ElementData {
-        ElementData {
-            id: ElemId(id),
-            kind: ElementKind::Beam,
-            nodes: [NodeId(i), NodeId(j)].into_iter().collect(),
-            section: None,
-            local_axis: LocalAxis { ref_vector },
-            end_cond: [EndCondition::Fixed, EndCondition::Fixed],
-            force_regime: ForceRegime::default(),
-            rigid_zone: Default::default(),
-            end_offsets_mm: [[0.0, 0.0, 0.0]; 2],
-            plastic_zone: None,
-            spring: None,
-        }
-    }
-
-    fn mk_wall(id: u32, i: u32, j: u32) -> ElementData {
-        ElementData {
-            kind: ElementKind::Wall,
-            ..mk_beam(id, i, j, [1.0, 0.0, 0.0])
-        }
-    }
-
     fn drawing_app(loads: Vec<MemberLoadKind>, reverse: bool, plane: DiagramPlane) -> App {
         let mut app = App::default();
         app.ui.view.cmq_component = CmqComponent::M;
@@ -581,51 +393,7 @@ mod tests {
         } else {
             [0.0, 0.0, 1.0]
         };
-        app.session.core.model = Model {
-            nodes: vec![mk_node(0, 0.0, 0.0, 0.0), mk_node(1, 1000.0, 0.0, 0.0)],
-            elements: vec![mk_beam(0, u32::from(reverse), u32::from(!reverse), ref_vec)],
-            load_cases: vec![LoadCase {
-                origin: Default::default(),
-                id: sepika_core::ids::LoadCaseId(0),
-                name: "CMQ fixture".into(),
-                kind: LoadCaseKind::Dead,
-                nodal: Vec::new(),
-                member: loads
-                    .into_iter()
-                    .map(|load| MemberLoad::manual(ElemId(0), [0.0, -1.0, 0.0], load))
-                    .collect(),
-            }],
-            ..Default::default()
-        };
-        let mut section =
-            sepika_core::model::Section::zero(sepika_core::ids::SectionId(0), "CMQ".into());
-        section.frame_use = Some(sepika_core::model::FrameSectionUse::Girder);
-        section.area = 1000.0;
-        section.iy = 1e7;
-        section.iz = 1e7;
-        section.j = 1e6;
-        section.as_y = 800.0;
-        section.as_z = 800.0;
-        section.material = Some(sepika_core::ids::MaterialId(0));
-        app.session.core.model.sections.push(section);
-        app.session
-            .core
-            .model
-            .materials
-            .push(sepika_core::model::Material {
-                id: sepika_core::ids::MaterialId(0),
-                name: "CMQ".into(),
-                category: sepika_core::model::MaterialCategory::Steel,
-                young: 205000.0,
-                poisson: 0.3,
-                density: 0.0,
-                shear: None,
-                fc: None,
-                fy: None,
-                concrete_class: Default::default(),
-                strength_factor: None,
-            });
-        app.session.core.model.elements[0].section = Some(sepika_core::ids::SectionId(0));
+        app.session.core.model = fixture::cmq_model(loads, reverse, ref_vec);
         app
     }
 
@@ -986,163 +754,6 @@ mod tests {
         );
     }
 
-    // 柱もBeam種別なので、種別だけでCMQ表示から柱を除外することはできない。
-    /// 表示中ケースの `member` は、由来を問わず（床分配・自重・
-    /// 手入力のいずれでも）大梁ごとに束ねられる。非 `Beam` 種別（壁等）への
-    /// 部材荷重は対象外（`is_primary_beam_for_cmq`）。
-    #[test]
-    fn group_member_loads_by_elem_merges_any_source_and_excludes_non_beam_kind() {
-        let model = Model {
-            nodes: vec![mk_node(0, 0.0, 0.0, 0.0), mk_node(1, 4000.0, 0.0, 0.0)],
-            elements: vec![mk_beam(0, 0, 1, [0.0, 0.0, 1.0]), mk_wall(1, 0, 1)],
-            ..Default::default()
-        };
-        let case = LoadCase {
-            origin: Default::default(),
-            id: sepika_core::ids::LoadCaseId(0),
-            name: "DL".into(),
-            kind: LoadCaseKind::Dead,
-            nodal: Vec::new(),
-            member: vec![
-                MemberLoad::auto(
-                    ElemId(0),
-                    [0.0, 0.0, -1.0],
-                    MemberLoadKind::Distributed {
-                        a: 0.0,
-                        b: 4000.0,
-                        w1: 1.0,
-                        w2: 1.0,
-                    },
-                ),
-                MemberLoad::manual(
-                    ElemId(0),
-                    [0.0, 0.0, -1.0],
-                    MemberLoadKind::Point {
-                        a: 2000.0,
-                        p: 100.0,
-                    },
-                ),
-                MemberLoad::auto(
-                    ElemId(1),
-                    [0.0, 0.0, -1.0],
-                    MemberLoadKind::Distributed {
-                        a: 0.0,
-                        b: 3000.0,
-                        w1: 1.0,
-                        w2: 1.0,
-                    },
-                ),
-            ],
-        };
-
-        let groups = group_member_loads_by_elem(&model, &case);
-        assert_eq!(groups.len(), 1, "壁(ElemId(1))はグループに現れないはず");
-        assert_eq!(groups[0].elem, ElemId(0));
-        assert_eq!(
-            groups[0].loads.len(),
-            2,
-            "床分配・手入力の両方が同じ大梁のグループへ束ねられるはず"
-        );
-    }
-
-    /// 局所軸へ投影すると、ey（強軸）成分とez（弱軸）成分の二乗和が
-    /// 元の大きさの二乗と一致する（ey・ez は直交単位ベクトルのため）。
-    #[test]
-    fn project_load_splits_into_orthogonal_components() {
-        let dir = [0.6, 0.0, -0.8];
-        let ey = [0.0, 0.0, -1.0];
-        let ez = [1.0, 0.0, 0.0];
-        let kind = MemberLoadKind::Point { a: 100.0, p: 10.0 };
-
-        let proj_ey = project_load(kind.clone(), dir, ey);
-        let proj_ez = project_load(kind, dir, ez);
-        let (MemberLoadKind::Point { p: p_ey, .. }, MemberLoadKind::Point { p: p_ez, .. }) =
-            (proj_ey, proj_ez)
-        else {
-            unreachable!()
-        };
-        assert!(
-            (p_ey * p_ey + p_ez * p_ez - 10.0 * 10.0).abs() < 1e-9,
-            "ey成分・ez成分の二乗和は元の大きさの二乗と一致するはず: p_ey={p_ey} p_ez={p_ez}"
-        );
-        assert!(p_ey.abs() > p_ez.abs());
-    }
-
-    /// 荷重方向が局所軸と直交するとき、その面への投影はゼロになる。
-    #[test]
-    fn project_load_zero_when_orthogonal() {
-        let dir = [0.0, 1.0, 0.0];
-        let ey = [0.0, 0.0, -1.0];
-        let kind = MemberLoadKind::Distributed {
-            a: 0.0,
-            b: 1.0,
-            w1: 5.0,
-            w2: 5.0,
-        };
-        let MemberLoadKind::Distributed { w1, w2, .. } = project_load(kind, dir, ey) else {
-            unreachable!()
-        };
-        assert!(w1.abs() < 1e-12 && w2.abs() < 1e-12);
-    }
-
-    /// `dir` が単位ベクトルでなくても、正規化してから投影するため結果は同じになる
-    /// （`MemberLoad::manual`/`auto` は `dir` を正規化しないため、`project_load` 側で
-    /// 正規化を保証する必要がある。実際の解析側 `resolve` と同じ流儀）。
-    #[test]
-    fn project_load_normalizes_non_unit_dir() {
-        let ey = [0.0, 0.0, 1.0];
-        let kind = MemberLoadKind::Point { a: 0.0, p: 10.0 };
-        let unit = project_load(kind.clone(), [0.0, 0.0, -1.0], ey);
-        let scaled = project_load(kind, [0.0, 0.0, -3.5], ey);
-        let (MemberLoadKind::Point { p: p_unit, .. }, MemberLoadKind::Point { p: p_scaled, .. }) =
-            (unit, scaled)
-        else {
-            unreachable!()
-        };
-        assert!(
-            (p_unit - p_scaled).abs() < 1e-9,
-            "正規化前の長さに関わらず同じ投影結果になるはず: p_unit={p_unit} p_scaled={p_scaled}"
-        );
-    }
-
-    /// `dir` が退化（長さほぼ0）のときは、どの面にも投影できないため寄与0とする
-    /// （パニック・NaN を出さない）。
-    #[test]
-    fn project_load_degenerate_dir_contributes_zero() {
-        let ey = [0.0, 0.0, 1.0];
-        let kind = MemberLoadKind::Point { a: 0.0, p: 10.0 };
-        let MemberLoadKind::Point { p, .. } = project_load(kind, [0.0, 0.0, 0.0], ey) else {
-            unreachable!()
-        };
-        assert_eq!(p, 0.0);
-    }
-
-    /// **回帰テスト**: 既定ケース（強軸のみ表示・標準的な水平梁・鉛直荷重）で
-    /// 投影後の符号・大きさが保たれること。
-    ///
-    /// この既定ケースで `dot(dir,ey) = -1` となるため、素朴な `dot` で投影すると
-    /// 全ての梁の C/M/Q が符号反転する（サギング/ホギングが入れ替わり、逆側に
-    /// 描かれる）。本テストは基準（`s=+1`）を既定ケースで再現し続けることを固定する。
-    #[test]
-    fn project_load_preserves_legacy_sign_for_default_horizontal_beam_under_gravity() {
-        let ey = [0.0, 0.0, 1.0];
-        let dir = [0.0, 0.0, -1.0];
-        let kind = MemberLoadKind::Distributed {
-            a: 0.0,
-            b: 4000.0,
-            w1: 1.0,
-            w2: 1.0,
-        };
-        let MemberLoadKind::Distributed { w1, w2, .. } = project_load(kind, dir, ey) else {
-            unreachable!()
-        };
-        assert!(
-            (w1 - 1.0).abs() < 1e-12 && (w2 - 1.0).abs() < 1e-12,
-            "既定ケースでは投影後も w の符号・大きさが変わらないはず（在来の CMQ 図と\
-             一致させるため）: w1={w1} w2={w2}"
-        );
-    }
-
     /// 準備計算で `member` が埋まる自動ケース名（DL・LL(架構用)・LL(地震用)）だけを
     /// `is_gravity_auto_case_name` が拾うこと。EX・EY は水平力が常に `NodalLoad`
     /// のみで `member` を持たないため対象外、手入力ケース名も対象外。
@@ -1223,13 +834,6 @@ mod tests {
             assert!(!on.is_empty() && !off.is_empty());
             assert_ne!(on, off, "{component:?}");
         }
-        let loads = [MemberLoadKind::Point {
-            a: 500.0,
-            p: 1000.0,
-        }];
-        let xis = cmq_m_sample_xis(&loads, 1000.0);
-        assert!(xis.contains(&0.5));
-        assert!(xis.iter().any(|&xi| xi > 0.5 && xi < 0.500000000001));
     }
     #[test]
     fn cmq_q_fill_stays_inside_signed_curve_and_point_load_jump() {
