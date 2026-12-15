@@ -9,6 +9,9 @@ use sepika_core::steel_beam_bracing::{bracing_positions, pushover_bracing_bounda
 use sepika_element::behavior::LoadedFrameResponse;
 use sepika_element::frame::member_load::{FrameForceProfile, LoadedFrameSection};
 use sepika_element::frame::steel_yield::SteelYieldSurface;
+use sepika_section::steel_buckling::{
+    self, elastic_limit, moment_coefficient, plastic_lateral_limit,
+};
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
 
@@ -141,7 +144,7 @@ impl HSection {
     }
 
     fn warping_mm6(self, iz_mm4: f64) -> f64 {
-        iz_mm4 * (self.height_mm - self.flange_mm).powi(2) / 4.0
+        steel_buckling::warping_mm6(iz_mm4, self.height_mm - self.flange_mm)
     }
 
     fn individual_width_thickness(
@@ -365,13 +368,7 @@ fn is_constant(profile: &FrameForceProfile, axis: usize) -> bool {
 }
 
 fn end_moment_ratio(moments_nmm: [f64; 2]) -> f64 {
-    let [i, j] = moments_nmm;
-    let (major, minor) = if i.abs() >= j.abs() { (i, j) } else { (j, i) };
-    if major == 0.0 {
-        0.0
-    } else {
-        -minor / major
-    }
+    steel_buckling::end_moment_ratio(moments_nmm).unwrap_or(0.0)
 }
 
 fn max_abs(range: [f64; 2]) -> f64 {
@@ -386,23 +383,14 @@ fn ratio(demand: f64, capacity: f64) -> f64 {
     }
 }
 
-fn elastic_limit() -> f64 {
-    1.0 / 0.6_f64.sqrt()
-}
-
-fn moment_coefficient(kappa: f64) -> f64 {
-    (1.75 + 1.05 * kappa + 0.3 * kappa.powi(2)).min(2.3)
-}
-
-fn plastic_lateral_limit(kappa: f64) -> f64 {
-    0.6 + 0.3 * kappa
-}
-
 fn elastic_lateral_moment_nmm(section: &Section, h: HSection, length_mm: f64, kappa: f64) -> f64 {
-    let weak_euler_n = euler_n(section.e_mpa, section.iz_mm4, length_mm);
-    let torsion_nmm2 = section.g_mpa * section.j_mm4
-        + euler_n(section.e_mpa, h.warping_mm6(section.iz_mm4), length_mm);
-    moment_coefficient(kappa) * weak_euler_n.sqrt() * torsion_nmm2.sqrt()
+    steel_buckling::elastic_lateral_moment_nmm(
+        length_mm,
+        section.e_mpa * section.iz_mm4,
+        section.g_mpa * section.j_mm4,
+        section.e_mpa * h.warping_mm6(section.iz_mm4),
+        moment_coefficient(kappa),
+    )
 }
 
 fn lateral_capacity_nmm(mp_nmm: f64, lambda: f64, plastic_limit: f64) -> f64 {

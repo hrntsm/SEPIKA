@@ -19,7 +19,7 @@ use super::{
     distribute_slab_geometry, resolve_edges_to_span, FloorDistributionError,
     PolygonIntegrationOptions,
 };
-use crate::cascade::SupportIssues;
+use crate::cascade::{SelfWeightBasis, SupportIssues};
 use crate::secondary::project_on_segment;
 use sepika_core::model::SecondaryBeamAxis;
 
@@ -393,28 +393,7 @@ pub fn beam_self_weight_udl(
     model: &Model,
     sm: &sepika_core::model::SecondaryMember,
 ) -> Result<Option<f64>, String> {
-    let coating = crate::fireproof::secondary_line_weight(model, sm)?;
-    let (Some(mat), Some(sec)) = (
-        model.secondary_material(sm),
-        sm.section.and_then(|id| model.sections.get(id.index())),
-    ) else {
-        return Ok(None);
-    };
-    let factor = if mat.fc.is_some() {
-        1.0
-    } else {
-        model
-            .load_cfg
-            .as_ref()
-            .map(|c| c.effective_steel_factor())
-            .unwrap_or(1.0)
-    };
-    mat.validate_design_self_weight(
-        &format!("二次部材 {}", sm.id.0),
-        "二次部材のDL・地震用重量・小梁設計",
-    )?;
-    let w = mat.design_unit_weight_n_per_mm3() * sec.resolved_area()? * factor + coating;
-    Ok((w > 0.0).then_some(w))
+    beam_line_weight(model, sm, SelfWeightBasis::Design)
 }
 
 /// 二次部材小梁の物理質量相当の自重 [N/mm]（質量行列・動的解析用）。
@@ -423,6 +402,14 @@ pub fn beam_self_weight_udl(
 pub fn beam_mass_equiv_udl(
     model: &Model,
     sm: &sepika_core::model::SecondaryMember,
+) -> Result<Option<f64>, String> {
+    beam_line_weight(model, sm, SelfWeightBasis::MassEquiv)
+}
+
+fn beam_line_weight(
+    model: &Model,
+    sm: &sepika_core::model::SecondaryMember,
+    basis: SelfWeightBasis,
 ) -> Result<Option<f64>, String> {
     let coating = crate::fireproof::secondary_line_weight(model, sm)?;
     let (Some(mat), Some(sec)) = (
@@ -440,14 +427,27 @@ pub fn beam_mass_equiv_udl(
             .map(|c| c.effective_steel_factor())
             .unwrap_or(1.0)
     };
-    let mass_per_length = sepika_core::model::SectionMassProperties::try_from_section(
-        sec,
-        Some(mat),
-        model.secondary_rebar_material(sm),
-        model.secondary_shear_rebar_material(sm),
-    )?
-    .mass_per_length;
-    let w = mass_per_length * factor * GRAVITY_MM_S2 + coating;
+    let bare_n_per_mm = match basis {
+        SelfWeightBasis::Design => {
+            mat.validate_design_self_weight(
+                &format!("二次部材 {}", sm.id.0),
+                "二次部材のDL・地震用重量・小梁設計",
+            )?;
+            mat.design_unit_weight_n_per_mm3() * sec.resolved_area()? * factor
+        }
+        SelfWeightBasis::MassEquiv => {
+            sepika_core::model::SectionMassProperties::try_from_section(
+                sec,
+                Some(mat),
+                model.secondary_rebar_material(sm),
+                model.secondary_shear_rebar_material(sm),
+            )?
+            .mass_per_length
+                * factor
+                * GRAVITY_MM_S2
+        }
+    };
+    let w = bare_n_per_mm + coating;
     Ok((w > 0.0).then_some(w))
 }
 

@@ -59,8 +59,8 @@ fn eccentricity_requires_matching_parallel_cuts_and_keeps_holding_capacity_adopt
         ..Default::default()
     };
     let metric = seismic_story_metrics(&app).remove(0);
-    assert!(metric.re.unwrap().is_finite());
-    assert!(metric.fes.unwrap().is_finite());
+    assert!(metric.re.as_ref().copied().unwrap().is_finite());
+    assert!(metric.fes().unwrap().is_finite());
     app.session.core.design_rank_auto = false;
     let holding_reason = app.session.compute_holding_capacity().err().unwrap();
     assert!(
@@ -83,12 +83,12 @@ fn eccentricity_requires_matching_parallel_cuts_and_keeps_holding_capacity_adopt
     let forces = parallel.story_element_forces[0].1.as_mut().unwrap();
     forces.retain(|(id, _)| *id != ElemId(0));
     let metric = seismic_story_metrics(&app).remove(0);
-    let reason = metric.re.unwrap_err();
+    let reason = metric.re.clone().unwrap_err();
     assert!(
         reason.contains("部材0") && reason.contains("層切断面"),
         "{reason}"
     );
-    assert_eq!(metric.fes.unwrap_err(), reason);
+    assert_eq!(metric.fes().unwrap_err(), reason);
     assert!(metric.drift.unwrap().is_some());
     assert!(build_report_csv(&app).contains(&reason));
     let holding_reason = app.session.compute_holding_capacity().err().unwrap();

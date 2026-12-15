@@ -1909,7 +1909,7 @@ mod tests {
             assert_eq!(design.ds, 0.30);
             assert_eq!(design.beta_u, 0.0);
             let metrics = crate::summary::seismic_story_metrics_for_dir(&app, row.direction);
-            match &metrics[row.layer].fes {
+            match &metrics[row.layer].fes() {
                 Ok(_) => assert!(*design.qun_n.as_ref().unwrap() > 0.0),
                 Err(reason) => assert_eq!(design.qun_n.as_ref().unwrap_err(), reason),
             }

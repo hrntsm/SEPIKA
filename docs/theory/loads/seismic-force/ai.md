@@ -16,7 +16,7 @@ SEPIKA の地震係数入口は確定した階の地震用重量を使用しま�
 
 <div class="impl-ref">
 
-**実装参照**：`crates/sepika-load/src/ai.rs`。
+**実装参照**：標準地震荷重と必要耐力用地震力の層別分布は `seismic_distribution_and_layers`（`crates/sepika-solver/src/statics/analysis/seismic.rs`）、一般階の Ai と各階の層せん断力は `seismic_shear_distribution`（`crates/sepika-load/src/ai.rs`）。
 
 </div>
 

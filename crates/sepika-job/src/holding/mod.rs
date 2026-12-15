@@ -18,7 +18,7 @@ use sepika_design_jp::secondary::holding_ds::{DsEvaluation, DsInput};
 use sepika_design_jp::ultimate::RcBondAdoption;
 
 use crate::compute_story_metrics;
-use sepika_design_jp::secondary::story_metrics::{is_above_ground, StoryMetric, StoryMetricsCtx};
+use sepika_design_jp::secondary::story_metrics::{is_above_ground, StoryMetricsCtx};
 use sepika_solver::nonlinear::pushover::{story_response::EvaluationPoint, PushoverResult};
 use sepika_solver::statics::analysis::{AiMode, SeismicDir};
 use std::borrow::Cow;
@@ -276,7 +276,7 @@ impl HoldingDemand<'_> {
         }
         if !include_noncollapsed {
             for layer in &above_ground {
-                metrics[layer.index].fes.as_ref().map_err(Clone::clone)?;
+                metrics[layer.index].shape.as_ref().map_err(Clone::clone)?;
             }
         }
         let selected_ds_point = ds.point.ok_or("Ds判定用の評価点を明示してください")?;
@@ -407,7 +407,7 @@ impl HoldingDemand<'_> {
                 let i = layer.index;
                 let design = stories[i].candidate.clone().and_then(|(_, ds)| {
                     let force = layer_forces[i].as_ref().map_err(Clone::clone)?;
-                    let qun_n = metrics[i].fes.clone().and_then(|fes| {
+                    let qun_n = metrics[i].fes().and_then(|fes| {
                         sepika_design_jp::secondary::holding_capacity::required_capacity_n(
                             ds, fes, qud[i],
                         )
@@ -429,15 +429,10 @@ impl HoldingDemand<'_> {
             }
         }
 
-        let collect_design_values = |value: fn(&StoryMetric) -> &Result<f64, String>| {
-            above_ground
-                .iter()
-                .map(|layer| value(&metrics[layer.index]).clone())
-                .collect::<Result<Vec<_>, _>>()
-        };
-        let fes = collect_design_values(|metric| &metric.fes)?;
-        let rs = collect_design_values(|metric| &metric.rs)?;
-        let re = collect_design_values(|metric| &metric.re)?;
+        let shapes = above_ground
+            .iter()
+            .map(|layer| metrics[layer.index].shape.clone())
+            .collect::<Result<Vec<_>, _>>()?;
         use sepika_solver::nonlinear::pushover::story_response::StoryForceEvaluation;
         let forces_at_selected_layers = |forces: &[Result<StoryForceEvaluation, String>]| {
             above_ground_indices
@@ -476,7 +471,9 @@ impl HoldingDemand<'_> {
             {
                 let qu_n = capacity_forces[pos].qu_n.abs();
                 let qun_n = sepika_design_jp::secondary::holding_capacity::required_capacity_n(
-                    ds, fes[pos], qud[i],
+                    ds,
+                    shapes[pos].fes(),
+                    qud[i],
                 )?;
                 if qu_n < qun_n {
                     output.shortfalls.push(format!(
@@ -499,9 +496,7 @@ impl HoldingDemand<'_> {
             &above_ground_values(&capacity_curve.story_drift),
             &above_ground_values(&qud),
             &ds_vec,
-            &fes,
-            &rs,
-            &re,
+            &shapes,
             &heights,
             member_ranks,
         )?;

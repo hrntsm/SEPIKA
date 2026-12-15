@@ -114,7 +114,7 @@ N–M連成ばねは完全弾塑性とし、塑性載荷方向の降伏後剛性
 
 増分解析の第5章照査では、梁自身の明示的な端部ピンはねじれを伝えない接合として扱います。梁端の節点で横移動とねじれが直接拘束される場合、または回転を伝える主架構の接合をたどって両者を拘束する支点に達する場合を補剛端とします。離れた支点の位置と配置から、横移動とねじれに対応する剛体運動が残らないことを確認します。両脚ピン支持でも、門形架構の支点配置により両者を拘束できる場合があります。実際の補剛経路の耐力・剛性は設計者が確認します。建物一律のi端ねじれ解放は解析上の仮定として扱います。
 
-釣合いが得られた試行ステップで、補剛区間全体の強軸曲げ分布を評価します。幅厚比、横座屈曲げ耐力が全塑性モーメントに達する条件、塑性回転を確保するための補剛間隔をそれぞれ自動照査します。確定したステップの照査結果に部材と補剛区間を表示します。
+釣合いが得られた試行ステップで、補剛区間全体の強軸曲げ分布を評価します。直線分布で両端の曲げがともにゼロの場合は端部比が定まらないため、増分解析では係数の算定に限り端部比をゼロとします。幅厚比、横座屈曲げ耐力が全塑性モーメントに達する条件、塑性回転を確保するための補剛間隔をそれぞれ自動照査します。確定したステップの照査結果に部材と補剛区間を表示します。
 
 第5章の自動照査は、補剛区間の強軸曲げが直線分布で、軸力・弱軸曲げ・ねじりがなく、式(C3.6.7)のシアスパン比を満たし、ウェブがせん断降伏していないH形梁を対象とします。横座屈長さは補剛区間長とします。
 
@@ -171,7 +171,7 @@ SEPIKAの増分解析はP–Δ効果を省略します。結果画面とCSVに�
 
 <div class="impl-ref">
 
-**実装参照**：断面の降伏面は `SteelYieldSurface`（`crates/sepika-element/src/frame/steel_yield.rs`）、材端ばねは `SteelConcentratedBeam`（`crates/sepika-element/src/frame/steel_concentrated.rs`）、梁・柱の部材耐力と塑性回転の照査は `SteelLimits`（`crates/sepika-solver/src/nonlinear/pushover/steel_limits.rs`）が扱います。
+**実装参照**：断面の降伏面は `SteelYieldSurface`（`crates/sepika-element/src/frame/steel_yield.rs`）、材端ばねは `SteelConcentratedBeam`（`crates/sepika-element/src/frame/steel_concentrated.rs`）、横座屈係数と弾性横座屈モーメントの算定は `crates/sepika-section/src/steel_buckling.rs`、梁・柱の部材耐力と塑性回転の照査は `SteelLimits`（`crates/sepika-solver/src/nonlinear/pushover/steel_limits.rs`）が扱います。
 
 </div>
 

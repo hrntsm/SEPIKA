@@ -1,7 +1,7 @@
 //! 方向別の地震応答に基づく層指標と主軸角。
 
 use super::evaluate_story_eccentricity;
-use super::holding_capacity::{eccentricity_ratio, fes, stiffness_ratios};
+use super::holding_capacity::{stiffness_ratios, StoryShape};
 use super::stiffness_ratio::{max_story_drift, DriftTarget, MemberDrift};
 use sepika_core::ids::StoryId;
 use sepika_core::model::{Layer, LoadCaseKind, Model, StoryLevelKind, EX_CASE_NAME, EY_CASE_NAME};
@@ -37,7 +37,16 @@ pub struct StoryMetric {
     /// 単層・単一剛床の連成架構における、直交外力ゼロでの参考偏心率。
     pub re_reference: Option<f64>,
     /// 形状係数 Fes = Fs·Fe。Rs 又は Re が算定不能なら同じ理由を返す。
-    pub fes: Result<f64, String>,
+    pub shape: Result<StoryShape, String>,
+}
+
+impl StoryMetric {
+    pub fn fes(&self) -> Result<f64, String> {
+        self.shape
+            .as_ref()
+            .map(|shape| shape.fes())
+            .map_err(Clone::clone)
+    }
 }
 
 /// 柱または壁端の水平方向の変位差とFL間高さによる最大層間変形角。
@@ -206,16 +215,16 @@ pub fn compute_story_metrics(
                 let re = eccentricity
                     .and_then(|evaluation| evaluation.design)
                     .and_then(|ecc| match dir {
-                        SeismicDir::X => eccentricity_ratio(ecc.ey, ecc.rex),
-                        SeismicDir::Y => eccentricity_ratio(ecc.ex, ecc.rey),
+                        SeismicDir::X => ecc.re_x,
+                        SeismicDir::Y => ecc.re_y,
                     })
                     .map_err(|reason| format!("{} {:?}: Re 算定不能: {reason}", l.name, dir));
                 (rs, re, reference)
             } else {
                 (Err("地階は対象外".into()), Err("地階は対象外".into()), None)
             };
-            let fes = match (&rs, &re) {
-                (Ok(rs), Ok(re)) => fes(*rs, *re),
+            let shape = match (&rs, &re) {
+                (Ok(rs), Ok(re)) => StoryShape::new(*rs, *re),
                 (Err(rs), Err(re)) => Err(format!("{rs} / {re}")),
                 (Err(reason), _) | (_, Err(reason)) => Err(reason.clone()),
             };
@@ -268,7 +277,7 @@ pub fn compute_story_metrics(
                 re,
                 re_ok,
                 re_reference,
-                fes,
+                shape,
             }
         })
         .collect()

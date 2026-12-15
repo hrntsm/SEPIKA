@@ -198,13 +198,13 @@ fn story_metrics_section(ui: &mut egui::Ui, app: &mut App) {
                     }
                 });
                 row.col(|ui| {
-                    let text = crate::summary::story_design_metric_text(m, &m.fes);
+                    let text = crate::summary::story_design_metric_text(m, &m.fes());
                     ui.label(&text).on_hover_text(text);
                 });
             },
         );
         for metric in metrics.iter().filter(|metric| metric.above_ground) {
-            if let Err(reason) = &metric.fes {
+            if let Err(reason) = &metric.fes() {
                 ui.colored_label(
                     crate::theme::ERROR_TEXT,
                     format!(
@@ -1938,7 +1938,7 @@ mod tests {
         app.session.core.analysis_cfg.seismic_dir = SeismicDir::X;
         let before = crate::summary::seismic_story_metrics(&app).remove(0);
         assert_eq!(
-            (before.rs, before.re, before.fes),
+            (before.rs.clone(), before.re.clone(), before.fes()),
             (Ok(1.0), Ok(0.0), Ok(1.0))
         );
         app.session.core.model.nodes[2].coord[0] += 10.0;
@@ -2044,7 +2044,7 @@ mod tests {
         coupled.run_seismic(SeismicDir::Y);
         let metric = crate::summary::seismic_story_metrics(&coupled).remove(0);
         let reference = metric.re_reference.expect("方向間連成層の参考値");
-        assert!(metric.re.is_err() && metric.fes.is_err());
+        assert!(metric.re.is_err() && metric.fes().is_err());
         let text = render(&mut coupled);
         assert!(text.contains("偏心率Re（参考）"));
         assert!(text.contains(&format!("{reference:.3}")));

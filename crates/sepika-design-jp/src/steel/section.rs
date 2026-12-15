@@ -7,35 +7,23 @@ use crate::material_strength::steel_ft;
 use crate::{DesignCtx, LoadTerm};
 use sepika_core::model::Section;
 use sepika_core::section_shape::SectionShape;
+use sepika_section::steel_buckling::{self, moment_coefficient, plastic_lateral_limit};
 
 pub(super) mod effective_h;
 
-/// 座屈区間の強軸モーメントから横座屈修正係数Cを返す。自動算定の上限は2.3。
-/// 端部モーメントが未設定、または中央の絶対値が両端より大きい場合は1。
-pub(crate) fn steel_lateral_buckling_c(ctx: &DesignCtx) -> f64 {
-    let Some(m2_over_m1) = end_moment_ratio_m2_m1(ctx) else {
-        return 1.0;
-    };
-    moment_ratio_c(m2_over_m1)
+fn bending_parameters(ratio: f64) -> (f64, f64) {
+    (moment_coefficient(ratio), plastic_lateral_limit(ratio))
 }
 
-fn moment_ratio_c(ratio: f64) -> f64 {
-    (1.75 + 1.05 * ratio + 0.3 * ratio * ratio).min(2.3)
-}
-
-pub(super) fn monotonic_bending_parameters([i, j]: [f64; 2]) -> Option<(f64, f64)> {
-    if !i.is_finite() || !j.is_finite() {
+fn monotonic_bending_parameters(ends: [f64; 2]) -> Option<(f64, f64)> {
+    if !ends.into_iter().all(f64::is_finite) {
         return None;
     }
-    let max = i.abs().max(j.abs());
-    let min = i.abs().min(j.abs());
-    let magnitude = if max == 0.0 { 1.0 } else { min / max };
-    let ratio = if i.is_sign_positive() != j.is_sign_positive() && min > 0.0 {
-        magnitude
-    } else {
-        -magnitude
-    };
-    Some((moment_ratio_c(ratio), 0.6 + 0.3 * ratio))
+    Some(
+        steel_buckling::end_moment_ratio(ends)
+            .map(bending_parameters)
+            .unwrap_or((1.0, 0.3)),
+    )
 }
 
 pub(crate) fn column_span_parameters(
@@ -61,31 +49,18 @@ pub(super) fn steel_beam_lateral_parameters(ctx: &DesignCtx) -> Option<(f64, f64
     }
 }
 
-/// 端部強軸モーメントの絶対値が大きい方をM1、小さい方をM2とした比を返す。
-/// 両端異符号なら正、同符号なら負。端部未設定・中央の絶対値が両端より大きい場合はNone。
-/// 両端とも微小な場合は `Some(0.0)`。
-fn end_moment_ratio_m2_m1(ctx: &DesignCtx) -> Option<f64> {
-    let (m_i, m_j) = ctx.end_moments_z?;
-    let abs_i = m_i.abs();
-    let abs_j = m_j.abs();
-    let m1 = abs_i.max(abs_j);
-    let m2 = abs_i.min(abs_j);
-
-    if let Some(mid) = ctx.mid_moment_z {
-        if mid.abs() > m1 + 1e-9 {
-            return None;
-        }
+pub(super) fn end_and_mid_parameters(ctx: &DesignCtx) -> (f64, f64) {
+    let Some((i, j)) = ctx.end_moments_z else {
+        return (1.0, 0.3);
+    };
+    let max = i.abs().max(j.abs());
+    if ctx.mid_moment_z.is_some_and(|mid| mid.abs() > max + 1e-9) {
+        return (1.0, 0.3);
     }
-    if m1 <= 1e-9 {
-        return Some(0.0);
+    if max <= 1e-9 {
+        return bending_parameters(0.0);
     }
-    let ratio_abs = m2 / m1;
-    let double_curvature = m_i * m_j < 0.0;
-    Some(if double_curvature {
-        ratio_abs
-    } else {
-        -ratio_abs
-    })
+    bending_parameters(steel_buckling::end_moment_ratio([i, j]).unwrap_or(0.0))
 }
 
 /// 2019年版のH形鋼強軸の許容曲げ応力度 `[N/mm²]` を返す。
@@ -111,13 +86,10 @@ pub fn steel_fb_h_asd2019(
     let c = if c > 1e-9 { c } else { 1.0 };
 
     let my = f * z_strong;
-    let pi2 = std::f64::consts::PI.powi(2);
-    let pi4 = std::f64::consts::PI.powi(4);
-    let me_sq = pi4 * e * iz * e * iw / lb.powi(4) + pi2 * e * iz * g * j / lb.powi(2);
-    let me = (c * me_sq.max(0.0).sqrt()).max(1e-9);
+    let me = steel_buckling::elastic_lateral_moment_nmm(lb, e * iz, g * j, e * iw, c).max(1e-9);
 
     let lambda_b = (my / me).max(0.0).sqrt();
-    let e_lambda_b = 1.0 / 0.6_f64.sqrt();
+    let e_lambda_b = steel_buckling::elastic_limit();
     let nu = 1.5 + (2.0 / 3.0) * (lambda_b / e_lambda_b).powi(2);
 
     let fb_long = if lambda_b <= p_lambda_b {
@@ -137,19 +109,6 @@ pub fn steel_fb_h_asd2019(
     }
 }
 
-/// 2019年版の塑性限界細長比pλbを返す。端部比は両端異符号で正、同符号で負。
-/// 部分座屈区間・端部モーメント未設定・中央の絶対値が両端より大きい場合は0.3。
-/// 両端とも微小な場合は0.6。
-pub(crate) fn steel_p_lambda_b(ctx: &DesignCtx, lb_is_partial: bool) -> f64 {
-    if lb_is_partial {
-        return 0.3;
-    }
-    let Some(m2_over_m1) = end_moment_ratio_m2_m1(ctx) else {
-        return 0.3;
-    };
-    0.6 + 0.3 * m2_over_m1
-}
-
 /// H形鋼の曲げねじり定数Iw `[mm⁶]` を返す。tfはmm。
 pub(crate) fn steel_warping_constant(sec: &Section, tf: f64) -> f64 {
     let flange_centroid_distance_mm = match sec.shape {
@@ -160,12 +119,22 @@ pub(crate) fn steel_warping_constant(sec: &Section, tf: f64) -> f64 {
         }) => height - flange_thick,
         _ => sec.depth - tf,
     };
-    sec.iz * flange_centroid_distance_mm.powi(2) / 4.0
+    steel_buckling::warping_mm6(sec.iz, flange_centroid_distance_mm)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verified_zero_diagram_and_zero_end_samples_keep_their_respective_limits() {
+        assert_eq!(monotonic_bending_parameters([0.0, 0.0]), Some((1.0, 0.3)));
+        let ctx = DesignCtx {
+            end_moments_z: Some((0.0, 0.0)),
+            ..Default::default()
+        };
+        assert_eq!(end_and_mid_parameters(&ctx), (1.75, 0.6));
+    }
 
     #[test]
     fn symmetric_h_warping_uses_full_weak_axis_inertia_and_flange_centroid_distance() {
@@ -317,7 +286,7 @@ mod tests {
             end_moments_z: Some((100.0, -100.0)),
             ..Default::default()
         };
-        let c = steel_lateral_buckling_c(&ctx);
+        let c = end_and_mid_parameters(&ctx).0;
         assert!((c - 2.3).abs() < 1e-9, "c={}", c);
     }
 
@@ -329,7 +298,7 @@ mod tests {
             end_moments_z: Some((100.0, 100.0)),
             ..Default::default()
         };
-        let c = steel_lateral_buckling_c(&ctx);
+        let c = end_and_mid_parameters(&ctx).0;
         assert!((c - 1.0).abs() < 1e-9, "c={}", c);
     }
 
@@ -340,7 +309,7 @@ mod tests {
             end_moments_z: Some((100.0, 0.0)),
             ..Default::default()
         };
-        let c = steel_lateral_buckling_c(&ctx);
+        let c = end_and_mid_parameters(&ctx).0;
         assert!((c - 1.75).abs() < 1e-9, "c={}", c);
     }
 
@@ -352,7 +321,7 @@ mod tests {
             mid_moment_z: Some(200.0),
             ..Default::default()
         };
-        let c = steel_lateral_buckling_c(&ctx);
+        let c = end_and_mid_parameters(&ctx).0;
         assert!((c - 1.0).abs() < 1e-9, "c={}", c);
     }
 
@@ -363,7 +332,7 @@ mod tests {
             end_moments_z: None,
             ..Default::default()
         };
-        let c = steel_lateral_buckling_c(&ctx);
+        let c = end_and_mid_parameters(&ctx).0;
         assert!((c - 1.0).abs() < 1e-9, "c={}", c);
     }
 
@@ -381,8 +350,8 @@ mod tests {
             end_moments_z: Some((100.0, 30.0)),
             ..Default::default()
         };
-        let c_diff = steel_lateral_buckling_c(&ctx_diff);
-        let c_same = steel_lateral_buckling_c(&ctx_same);
+        let c_diff = end_and_mid_parameters(&ctx_diff).0;
+        let c_same = end_and_mid_parameters(&ctx_same).0;
         assert!(
             c_diff > c_same,
             "異符号(複曲率)の方が C が大きいはず: c_diff={} c_same={}",

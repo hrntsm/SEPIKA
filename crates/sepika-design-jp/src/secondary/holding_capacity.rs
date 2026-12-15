@@ -122,48 +122,38 @@ pub enum FrameType {
     SteelBrace,
 }
 
-/// 告示1792 の Ds 値。
-pub fn ds_value(frame: FrameType, rank: MemberRank) -> f64 {
-    use FrameType::*;
-    use MemberRank::*;
-    match (frame, rank) {
-        (RcFrame, FA) => 0.30,
-        (RcFrame, FB) => 0.35,
-        (RcFrame, FC) => 0.40,
-        (RcFrame, FD) => 0.45,
-        (RcWall, FA) => 0.35,
-        (RcWall, FB) => 0.40,
-        (RcWall, FC) => 0.45,
-        (RcWall, FD) => 0.55,
-        (SteelFrame, FA) => 0.25,
-        (SteelFrame, FB) => 0.30,
-        (SteelFrame, FC) => 0.35,
-        (SteelFrame, FD) => 0.40,
-        (SteelBrace, FA) => 0.30,
-        (SteelBrace, FB) => 0.35,
-        (SteelBrace, FC) => 0.40,
-        (SteelBrace, FD) => 0.50,
-    }
+/// 同じ層・方向の剛性率、偏心率とそれらから求めた形状係数。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StoryShape {
+    rs: f64,
+    re: f64,
+    fes: f64,
 }
 
-/// 二次設計の地震時層せん断 Qud（C0 = 1.0 の Ai 分布層せん断 Qi）。
-/// 戻り値は層せん断 Qi（下→上インデックス）。
-pub fn qud_by_story(story_weights_bottom_to_top: &[f64], z: f64, rt: f64, t: f64) -> Vec<f64> {
-    sepika_load::ai::ai_distribution(story_weights_bottom_to_top, z, rt, 1.0, t).qi
+impl StoryShape {
+    /// Rs・Re が非有限または負なら Err。
+    pub fn new(rs: f64, re: f64) -> Result<Self, String> {
+        Ok(Self {
+            rs,
+            re,
+            fes: fes(rs, re)?,
+        })
+    }
+
+    pub fn fes(self) -> f64 {
+        self.fes
+    }
 }
 
 use sepika_solver::nonlinear::pushover::PushoverResult;
 
 /// 二次設計（保有水平耐力）の層チェックを統合する。
 /// 判定は `ok = (Qu ≥ Qun)`、`Qun = Ds·Fes·Qud`。
-#[allow(clippy::too_many_arguments)]
 pub fn check_holding_capacity(
     pushover: &PushoverResult,
     qud_by_story: &[f64],
     ds_by_story: &[f64],
-    fes_by_story: &[f64],
-    rs_by_story: &[f64],
-    re_by_story: &[f64],
+    shapes: &[StoryShape],
     story_heights: &[f64],
     member_ranks: Vec<(ElemId, MemberRank)>,
 ) -> Result<HoldingCapacityResult, String> {
@@ -200,9 +190,7 @@ pub fn check_holding_capacity(
         &last_usable.story_drift,
         qud_by_story,
         ds_by_story,
-        fes_by_story,
-        rs_by_story,
-        re_by_story,
+        shapes,
         story_heights,
         member_ranks,
     )
@@ -222,21 +210,19 @@ pub fn required_capacity_n(ds: f64, fes: f64, qud_n: f64) -> Result<f64, String>
 
 /// 明示採用した同一状態の層力 `[N]`・層間変位 `[mm]` で判定する。
 /// 全層の入力長・有限性・正の階高が必要。欠損や不正値は Err。
-#[allow(clippy::too_many_arguments)]
 pub fn check_holding_capacity_at_state(
     qu_n: &[f64],
     story_drifts_mm: &[f64],
     qud_n: &[f64],
     ds: &[f64],
-    fes: &[f64],
-    rs: &[f64],
-    re: &[f64],
+    shapes: &[StoryShape],
     heights_mm: &[f64],
     member_ranks: Vec<(ElemId, MemberRank)>,
 ) -> Result<HoldingCapacityResult, String> {
     let n = qud_n.len();
     if n == 0
-        || [qu_n, story_drifts_mm, ds, fes, rs, re, heights_mm]
+        || shapes.len() != n
+        || [qu_n, story_drifts_mm, ds, heights_mm]
             .iter()
             .any(|v| v.len() != n || v.iter().any(|x| !x.is_finite()))
         || qud_n.iter().any(|x| !x.is_finite())
@@ -246,8 +232,8 @@ pub fn check_holding_capacity_at_state(
     }
     let mut stories = Vec::with_capacity(n);
     for i in 0..n {
-        self::fes(rs[i], re[i]).map_err(|reason| format!("下から{}層: {reason}", i + 1))?;
-        let qun = required_capacity_n(ds[i], fes[i], qud_n[i])
+        let StoryShape { rs, re, fes } = shapes[i];
+        let qun = required_capacity_n(ds[i], fes, qud_n[i])
             .map_err(|reason| format!("下から{}層: {reason}", i + 1))?;
         let drift_angle = story_drifts_mm[i] / heights_mm[i];
         if !drift_angle.is_finite() {
@@ -259,10 +245,10 @@ pub fn check_holding_capacity_at_state(
         let qu = qu_n[i].abs();
         stories.push(StoryCheck {
             story: StoryId(i as u32),
-            rs: rs[i],
-            re: re[i],
+            rs,
+            re,
             ds: ds[i],
-            fes: fes[i],
+            fes,
             qu,
             qud: qud_n[i],
             qun,
@@ -295,9 +281,7 @@ mod tests {
                 drift,
                 &[200_000.0],
                 &[0.3],
-                &[1.0],
-                &[1.0],
-                &[0.0],
+                &[StoryShape::new(1.0, 0.0).unwrap()],
                 heights,
                 vec![],
             )
@@ -397,80 +381,30 @@ mod tests {
     }
 
     #[test]
-    fn fes718_holding_capacity_rejects_invalid_fes_and_overflow() {
-        let run = |f: f64, rs: f64, re: f64, qud: f64| {
+    fn holding_capacity_uses_the_selected_story_shape_and_rejects_missing_or_invalid_inputs() {
+        let run = |shape: &[StoryShape], qud| {
             check_holding_capacity_at_state(
                 &[100.0],
                 &[1.0],
                 &[qud],
-                &[0.3],
-                &[f],
-                &[rs],
-                &[re],
+                &[0.5],
+                shape,
                 &[3000.0],
                 vec![],
             )
         };
-        for invalid in [f64::NAN, f64::INFINITY, -1.0, 0.0] {
-            assert!(run(invalid, 1.0, 0.0, 100.0).is_err());
-        }
-        assert!(run(1.0, f64::NAN, 0.0, 100.0).is_err());
-        assert!(run(1.0, 1.0, f64::NAN, 100.0).is_err());
-        assert!(run(f64::MAX, 1.0, 0.0, f64::MAX).is_err());
-        let pushover = pushover_with_qu(vec![100.0], vec![1.0]);
-        assert!(check_holding_capacity(
-            &pushover,
-            &[100.0],
-            &[0.3],
-            &[],
-            &[1.0],
-            &[0.0],
-            &[3000.0],
-            vec![]
-        )
-        .is_err());
-        assert!(check_holding_capacity(
-            &pushover,
-            &[100.0],
-            &[0.3],
-            &[f64::NAN],
-            &[1.0],
-            &[0.0],
-            &[3000.0],
-            vec![]
-        )
-        .is_err());
-    }
-
-    /// 告示1792 の Ds 値: 架構種別 × 部材ランクの全組合せ。
-    #[test]
-    fn test_ds_value_all_combinations() {
-        use FrameType::*;
-        use MemberRank::*;
-        for (f, r, expected) in [
-            (RcFrame, FA, 0.30),
-            (RcFrame, FB, 0.35),
-            (RcFrame, FC, 0.40),
-            (RcFrame, FD, 0.45),
-            (RcWall, FA, 0.35),
-            (RcWall, FB, 0.40),
-            (RcWall, FC, 0.45),
-            (RcWall, FD, 0.55),
-            (SteelFrame, FA, 0.25),
-            (SteelFrame, FB, 0.30),
-            (SteelFrame, FC, 0.35),
-            (SteelFrame, FD, 0.40),
-            (SteelBrace, FA, 0.30),
-            (SteelBrace, FB, 0.35),
-            (SteelBrace, FC, 0.40),
-            (SteelBrace, FD, 0.50),
-        ] {
-            assert!(
-                (ds_value(f, r) - expected).abs() < 1e-9,
-                "ds_value({f:?}, {r:?}) should be {expected}, got {}",
-                ds_value(f, r)
-            );
-        }
+        let shape = StoryShape::new(0.30, 0.30).unwrap();
+        let result = run(&[shape], 100.0).unwrap();
+        let row = &result.stories[0];
+        assert_eq!(
+            (row.rs, row.re, row.fes, row.qun),
+            (0.30, 0.30, 2.25, 112.5)
+        );
+        assert!(!row.ok);
+        assert!(run(&[], 100.0).is_err());
+        assert!(run(&[shape], f64::MAX).is_err());
+        assert!(StoryShape::new(f64::NAN, 0.0).is_err());
+        assert!(StoryShape::new(1.0, f64::NAN).is_err());
     }
 
     /// Qu を持つ capacity_curve 1点だけの PushoverResult を作る。
@@ -563,9 +497,7 @@ mod tests {
             &pushover,
             &[100.0],
             &[0.3],
-            &[1.0],
-            &[1.0],
-            &[0.0],
+            &[StoryShape::new(1.0, 0.0).unwrap()],
             &[3000.0],
             vec![],
         )
@@ -608,9 +540,7 @@ mod tests {
             &pushover,
             &[400.0],
             &[0.3],
-            &[1.0],
-            &[1.0],
-            &[0.0],
+            &[StoryShape::new(1.0, 0.0).unwrap()],
             &[3000.0],
             vec![],
         )
@@ -625,12 +555,13 @@ mod tests {
         let pushover = pushover_with_qu(vec![100.0, 200.0], vec![15.0, 12.0]);
         let qud = vec![80.0, 180.0];
         let ds = vec![0.30, 0.35];
-        let fes = vec![1.0, 1.0];
-        let rs = vec![1.0, 0.75];
-        let re = vec![0.05, 0.10];
+        let shapes = [
+            StoryShape::new(1.0, 0.05).unwrap(),
+            StoryShape::new(0.75, 0.10).unwrap(),
+        ];
         let heights = vec![3000.0, 3000.0];
         let result =
-            check_holding_capacity(&pushover, &qud, &ds, &fes, &rs, &re, &heights, vec![]).unwrap();
+            check_holding_capacity(&pushover, &qud, &ds, &shapes, &heights, vec![]).unwrap();
         assert_eq!(result.stories.len(), 2);
         assert!(result.stories[0].ok);
         assert!(result.stories[1].ok);
@@ -648,12 +579,10 @@ mod tests {
         let pushover = pushover_with_qu(vec![20.0, 50.0], vec![10.0, 10.0]);
         let qud = vec![80.0, 180.0];
         let ds = vec![0.30, 0.35];
-        let fes = vec![1.0, 1.0];
-        let rs = vec![1.0, 1.0];
-        let re = vec![0.0, 0.0];
+        let shapes = [StoryShape::new(1.0, 0.0).unwrap(); 2];
         let heights = vec![3000.0, 3000.0];
         let result =
-            check_holding_capacity(&pushover, &qud, &ds, &fes, &rs, &re, &heights, vec![]).unwrap();
+            check_holding_capacity(&pushover, &qud, &ds, &shapes, &heights, vec![]).unwrap();
         assert!(!result.stories[0].ok);
         assert!(!result.stories[1].ok);
     }
@@ -665,38 +594,12 @@ mod tests {
         let pushover = pushover_with_qu(vec![50.0], vec![5.0]);
         let qud = vec![100.0];
         let ds = vec![0.5];
-        let fes = vec![1.0];
-        let rs = vec![1.0];
-        let re = vec![0.0];
+        let shapes = [StoryShape::new(1.0, 0.0).unwrap()];
         let heights = vec![3000.0];
         let result =
-            check_holding_capacity(&pushover, &qud, &ds, &fes, &rs, &re, &heights, vec![]).unwrap();
+            check_holding_capacity(&pushover, &qud, &ds, &shapes, &heights, vec![]).unwrap();
         assert!((result.stories[0].qun - 50.0).abs() < 1e-9);
         assert!(result.stories[0].ok, "Qu=Qun は ok（≥）であるべき");
-    }
-
-    /// 等重量3層で qud_by_story の基部層せん断が C0=1.0 版 = C0=0.2 版の 5 倍であること。
-    #[test]
-    fn test_qud_by_story_linearity_in_c0() {
-        use sepika_load::ai::ai_distribution;
-        let weights = &[1.0_f64, 1.0, 1.0];
-        let z = 1.0;
-        let rt = 1.0;
-        let t = 0.24;
-        let qud = qud_by_story(weights, z, rt, t);
-        let qi_c0_02 = ai_distribution(weights, z, rt, 0.2, t).qi;
-        assert!(
-            (qud[0] - 5.0 * qi_c0_02[0]).abs() < 1e-9,
-            "qud[0]={} vs 5×qi0.2[0]={}",
-            qud[0],
-            5.0 * qi_c0_02[0]
-        );
-        // 基部層せん断 ≈ C0·Ai0·総重量 = 1.0·1.0·3.0 = 3.0。
-        assert!(
-            (qud[0] - 3.0).abs() < 1e-9,
-            "qud[0]={} (expected ≈3.0)",
-            qud[0]
-        );
     }
 
     /// 部材ランクが出力に格納される。
@@ -708,9 +611,7 @@ mod tests {
             &pushover,
             &[80.0],
             &[0.3],
-            &[1.0],
-            &[1.0],
-            &[0.0],
+            &[StoryShape::new(1.0, 0.0).unwrap()],
             &[3000.0],
             ranks,
         )
