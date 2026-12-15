@@ -262,36 +262,8 @@ fn generate_stories_impl(
     };
     let mut wall_bands = vec![Vec::new(); story_levels.len()];
     for w in &wall_weights {
-        if story_levels.len() < 2
-            || w.z_range_mm[0] < story_levels[0] - LEVEL_TOL_MM
-            || w.z_range_mm[1] > story_levels[story_levels.len() - 1] + LEVEL_TOL_MM
-        {
-            return Err(format!(
-                "壁版 {}: 実領域を覆う上下端の階帯が未定義です",
-                w.plate.0
-            ));
-        }
-        let mut sum = 0.0;
-        for si in 0..story_levels.len() {
-            let lo = if si == 0 {
-                story_levels[0]
-            } else {
-                (story_levels[si - 1] + story_levels[si]) / 2.0
-            };
-            let hi = if si + 1 == story_levels.len() {
-                story_levels[si]
-            } else {
-                (story_levels[si] + story_levels[si + 1]) / 2.0
-            };
-            let b = w.story_band(lo, hi)?;
-            sum += b.band.design_n;
-            wall_bands[si].push(b);
-        }
-        if (sum - w.totals.design_n).abs() > 1e-6 * w.totals.design_n.max(1.0) {
-            return Err(format!(
-                "壁版 {}: 階帯が実領域の全量を覆いません",
-                w.plate.0
-            ));
+        for (rows, band) in wall_bands.iter_mut().zip(w.story_bands(&story_levels)?) {
+            rows.push(band);
         }
     }
 
