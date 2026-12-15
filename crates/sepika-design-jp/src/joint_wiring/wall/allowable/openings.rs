@@ -345,8 +345,13 @@ impl Layout {
                 WallSkipKind::InvalidInput.issue("スパン間で上下枠の高さ基準が一致しません")
             );
         }
-        let r1 = 1.0 - 1.1 * all.width / input.l;
-        let r2 = 1.0 - 1.1 * (all.width * all.height / (input.l * h)).sqrt();
+        let (r1, r2) = sepika_core::model::RcWallOpeningProjection {
+            opening_width_mm: all.width,
+            opening_height_mm: all.height,
+            wall_length_mm: input.l,
+            wall_height_mm: h,
+        }
+        .reduction_factors();
         input.opening_reduction = r1.min(r2).min(r3);
         let detail=format!("{}、全体投影 {:.1}×{:.1} mm、Σhop={sum:.1} mm、r1={r1:.6} r2={r2:.6} r3={r3:.6}、有効範囲・定着・壁筋の径と間隔等は設計者確認",descriptions.join("、"),all.width,all.height);
         Ok(Self {

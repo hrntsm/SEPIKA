@@ -2,6 +2,7 @@
 
 use super::element::BeamElement;
 use crate::behavior::LocalMat;
+use crate::frame::prismatic::bending_shear_factor;
 use sepika_core::model::EndCondition;
 use smallvec::SmallVec;
 
@@ -17,8 +18,20 @@ impl BeamElement {
 
     pub(super) fn bending_shear_factors(&self, l: f64) -> [f64; 2] {
         [
-            12.0 * self.e * self.iz / (self.g * self.as_y * l * l),
-            12.0 * self.e * self.iy / (self.g * self.as_z * l * l),
+            bending_shear_factor(self.e * self.iz, self.g * self.as_y, l),
+            bending_shear_factor(self.e * self.iy, self.g * self.as_z, l),
+        ]
+    }
+
+    /// 整合質量用の [φz, φy]。せん断剛性を持たない方向は 0。
+    pub(crate) fn mass_shear_factors(&self, length_mm: f64) -> [f64; 2] {
+        if !(length_mm > 0.0 && self.g > 0.0) {
+            return [0.0; 2];
+        }
+        let [phi_z, phi_y] = self.bending_shear_factors(length_mm);
+        [
+            if self.as_y > 0.0 { phi_z } else { 0.0 },
+            if self.as_z > 0.0 { phi_y } else { 0.0 },
         ]
     }
 
@@ -215,7 +228,7 @@ impl BeamElement {
 
         beam.a = self.a * (l / self.length);
         beam.j = self.j * (l / self.length);
-        let phi_y = 12.0 * beam.e * beam.iy / (beam.g * beam.as_z * l * l);
+        let [_, phi_y] = beam.bending_shear_factors(l);
         beam.local_stiffness_with_shear_factors(0.0, phi_y)
     }
 

@@ -169,6 +169,14 @@ pub(crate) fn fiber_young_moduli(
     (e, e)
 }
 
+fn fiber_shear_factor(ei_nmm2: f64, gas_n: f64, length_mm: f64) -> f64 {
+    if gas_n > 0.0 && ei_nmm2 > 0.0 && length_mm > 0.0 {
+        crate::frame::prismatic::bending_shear_factor(ei_nmm2, gas_n, length_mm)
+    } else {
+        0.0
+    }
+}
+
 /// 解決済みの [`FiberYield`] を渡す内部版。呼び出し元が [`resolve_fiber_yield`] を
 /// 再実行せずに [`fiber_strength_params`] と同じ値を得るために用いる。
 fn fiber_strength_params_from_yield(
@@ -761,15 +769,8 @@ impl FiberBeam {
         sections: [(FiberSection, Vec<Box<dyn UniaxialMaterial>>); 2],
     ) -> Self {
         let flex_length = length;
-        let phi_of = |ei: f64, gas: f64| {
-            if gas > 0.0 && ei > 0.0 && flex_length > 0.0 {
-                12.0 * ei / (gas * flex_length * flex_length)
-            } else {
-                0.0
-            }
-        };
-        let phi_y = phi_of(e * iz_elem, g * as_y_elem);
-        let phi_z = phi_of(e * iy_elem, g * as_z_elem);
+        let phi_y = fiber_shear_factor(e * iz_elem, g * as_y_elem, flex_length);
+        let phi_z = fiber_shear_factor(e * iy_elem, g * as_z_elem, flex_length);
         let k_shear =
             Self::compute_shear_stiffness(flex_length, phi_y, phi_z, g * as_y_elem, g * as_z_elem);
         let lp = clamp_plastic_zone(lp, flex_length);
@@ -896,15 +897,8 @@ impl FiberBeam {
         let sec_iz = beam_props.iy;
         let sec_as_y = beam_props.as_z;
         let sec_as_z = beam_props.as_y;
-        let phi_of = |ei: f64, gas: f64| {
-            if gas > 0.0 && ei > 0.0 && flex_length > 0.0 {
-                12.0 * ei / (gas * flex_length * flex_length)
-            } else {
-                0.0
-            }
-        };
-        let phi_y = phi_of(e * sec_iy, g * sec_as_z);
-        let phi_z = phi_of(e * sec_iz, g * sec_as_y);
+        let phi_y = fiber_shear_factor(e * sec_iy, g * sec_as_z, flex_length);
+        let phi_z = fiber_shear_factor(e * sec_iz, g * sec_as_y, flex_length);
         let k_shear =
             Self::compute_shear_stiffness(flex_length, phi_y, phi_z, g * sec_as_z, g * sec_as_y);
 

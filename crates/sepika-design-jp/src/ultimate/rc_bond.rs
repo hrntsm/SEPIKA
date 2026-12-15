@@ -1004,7 +1004,7 @@ pub(super) fn cutoff_factor(outermost: bool, length_mm: f64, span_mm: f64) -> f6
 }
 
 impl RcUltimateBondPlacement {
-    fn base_strength(
+    pub(crate) fn base_strength(
         self,
         fc_mpa: f64,
         concrete_class: ConcreteClass,

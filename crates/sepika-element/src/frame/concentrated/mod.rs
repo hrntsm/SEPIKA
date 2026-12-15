@@ -514,23 +514,10 @@ impl ElementBehavior for ConcentratedSpringBeam {
                     });
                 let (li, lj) = self.elastic.rigid_lengths();
                 let flex_length = self.elastic.length - li - lj;
-                let phi_y = if flex_length > 0.0 && self.elastic.g > 0.0 && self.elastic.as_z > 0.0
-                {
-                    12.0 * self.elastic.e * self.elastic.iy
-                        / (self.elastic.g * self.elastic.as_z * flex_length.powi(2))
-                } else {
-                    0.0
-                };
-                let phi_z = if self.total_rotation_reference.is_none()
-                    && flex_length > 0.0
-                    && self.elastic.g > 0.0
-                    && self.elastic.as_y > 0.0
-                {
-                    12.0 * self.elastic.e * self.elastic.iz
-                        / (self.elastic.g * self.elastic.as_y * flex_length.powi(2))
-                } else {
-                    0.0
-                };
+                let [mut phi_z, phi_y] = self.elastic.mass_shear_factors(flex_length);
+                if self.total_rotation_reference.is_some() {
+                    phi_z = 0.0;
+                }
                 let flex = crate::frame::prismatic::consistent_mass_timoshenko(
                     mass_properties,
                     flex_length,

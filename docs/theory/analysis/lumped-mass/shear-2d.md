@@ -19,3 +19,9 @@
 
 時刻歴は Newmark 平均加速度と Newton 反復、減衰は初期剛性比例 \\( a\_1 = 2h/\omega\_1 \\) です。
 三重対角の連立方程式は Thomas 法で解きます。収束と記録は後述の条件に従います。
+
+<div class="impl-ref">
+
+**実装参照**：固有値解析と時刻歴応答解析の三重対角剛性は `shear_stiffness_row`（`crates/sepika-solver/src/dynamic/lumped_mass/mod.rs`）で組み立てます。
+
+</div>

@@ -101,9 +101,9 @@ pub(super) fn member_shear_strength(
         if moment_nmm == 0.0 {
             return Err("確定総応答のMとQがともにゼロのためせん断スパン比を定められません");
         }
-        3.0
+        f64::INFINITY
     } else {
-        (moment_nmm.abs() / shear_n.abs() / props.d_eff).clamp(1.0, 3.0)
+        moment_nmm.abs() / shear_n.abs() / props.d_eff
     };
     let input = RcCapacityInput {
         b: props.b_dir,

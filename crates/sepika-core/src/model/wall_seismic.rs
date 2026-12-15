@@ -157,6 +157,15 @@ pub struct RcWallOpeningProjection {
     pub wall_height_mm: f64,
 }
 
+impl RcWallOpeningProjection {
+    /// RC規準の損傷制御で用いる開口幅と見付面積の低減率 (r1, r2)。壁長と階高は正とする。
+    pub fn reduction_factors(self) -> (f64, f64) {
+        let width_ratio = self.opening_width_mm / self.wall_length_mm;
+        let area_ratio = width_ratio * (self.opening_height_mm / self.wall_height_mm);
+        (1.0 - 1.1 * width_ratio, 1.0 - 1.1 * area_ratio.sqrt())
+    }
+}
+
 /// 開口付きRC壁の成立判定に用いる、告示とRC規準それぞれの幾何 [mm]。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RcWallOpeningAssessment {
@@ -172,10 +181,7 @@ impl RcWallOpeningAssessment {
 
     /// RC規準19条の損傷制御で用いる見付面積の低減率。
     pub fn r2(self) -> f64 {
-        let geometry = self.standard;
-        let area_ratio = (geometry.opening_width_mm / geometry.wall_length_mm)
-            * (geometry.opening_height_mm / geometry.wall_height_mm);
-        1.0 - 1.1 * area_ratio.sqrt()
+        self.standard.reduction_factors().1
     }
 
     /// 告示とRC規準の両方の開口制限を満たすか。
@@ -734,6 +740,19 @@ pub(crate) fn wall_thickness(data: &ElementData, model: &Model) -> Option<f64> {
 #[cfg(test)]
 mod opening_tests {
     use super::*;
+
+    #[test]
+    fn opening_width_and_area_reductions_use_their_respective_projections() {
+        let projection = RcWallOpeningProjection {
+            opening_width_mm: 1000.0,
+            opening_height_mm: 187.5,
+            wall_length_mm: 4000.0,
+            wall_height_mm: 3000.0,
+        };
+        let (r1, r2) = projection.reduction_factors();
+        assert!((r1 - 0.725).abs() < 1e-12);
+        assert!((r2 - 0.8625).abs() < 1e-12);
+    }
 
     #[test]
     fn combined_projection_counts_overlap_once_and_omits_gaps() {

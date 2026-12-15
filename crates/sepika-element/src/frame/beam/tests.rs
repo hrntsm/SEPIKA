@@ -38,6 +38,23 @@ fn make_test_beam() -> BeamElement {
     }
 }
 
+#[test]
+fn mass_shear_factors_keep_the_bending_axes_and_skip_missing_shear_area() {
+    let mut beam = BeamElement {
+        e: 200_000.0,
+        g: 80_000.0,
+        iz: 100_000_000.0,
+        iy: 20_000_000.0,
+        as_y: 10_000.0,
+        as_z: 5000.0,
+        ..make_test_beam()
+    };
+    assert_eq!(beam.mass_shear_factors(1000.0), [0.3, 0.12]);
+    beam.as_y = 0.0;
+    assert_eq!(beam.mass_shear_factors(1000.0), [0.0, 0.12]);
+    assert!(beam.bending_shear_factors(1000.0)[0].is_infinite());
+}
+
 /// 変位増分の長さが自由度数と食い違ったら、要素名を名指しして落とす。
 ///
 /// 短い方へ黙って合わせると、変位の一部が欠けたまま解析が続行して誤った内力を返す。

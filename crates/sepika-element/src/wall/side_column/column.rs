@@ -73,16 +73,7 @@ impl InPlaneReleasedColumn {
         let properties = self.inner.mass_properties;
         let (li, lj) = self.inner.rigid_lengths();
         let length = self.inner.length - li - lj;
-        let phi_y = if self.inner.g > 0.0 && self.inner.as_z > 0.0 {
-            12.0 * self.inner.e * self.inner.iy / (self.inner.g * self.inner.as_z * length.powi(2))
-        } else {
-            0.0
-        };
-        let phi_z = if self.inner.g > 0.0 && self.inner.as_y > 0.0 {
-            12.0 * self.inner.e * self.inner.iz / (self.inner.g * self.inner.as_y * length.powi(2))
-        } else {
-            0.0
-        };
+        let [phi_z, phi_y] = self.inner.mass_shear_factors(length);
         let raw_mass =
             crate::frame::prismatic::consistent_mass_timoshenko(properties, length, phi_z, phi_y);
         let mass = self

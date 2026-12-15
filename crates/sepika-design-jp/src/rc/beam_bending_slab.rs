@@ -9,7 +9,9 @@ use sepika_core::model::{
     SupportMemberId,
 };
 use sepika_core::section_shape::SectionShape;
-use sepika_element::frame::beam::{i_end_torsion_release, rc_beam_slab_strips_at, RcBeamSlabStrip};
+use sepika_element::frame::beam::{
+    continuous_slab_width_mm, i_end_torsion_release, rc_beam_slab_strips_at, RcBeamSlabStrip,
+};
 
 const POSITION_TOL: f64 = 32.0 * f64::EPSILON;
 const DISTANCE_TOL_MM: f64 = 1e-6;
@@ -86,14 +88,7 @@ enum WidthSpan {
 impl WidthSpan {
     fn side_width_mm(self, clear_width_mm: f64) -> f64 {
         match self {
-            Self::Continuous(length_mm) => {
-                let ratio = clear_width_mm / length_mm;
-                if ratio < 0.5 {
-                    (0.5 - 0.6 * ratio) * clear_width_mm
-                } else {
-                    0.1 * length_mm
-                }
-            }
+            Self::Continuous(length_mm) => continuous_slab_width_mm(clear_width_mm, length_mm),
             Self::SimpleEquivalent(length_mm) => {
                 let ratio = clear_width_mm / length_mm;
                 if ratio < 1.0 {

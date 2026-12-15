@@ -7,9 +7,7 @@ use sepika_core::model::{ElementData, Material, MaterialCategory, Model};
 use sepika_core::rc_rebar_geom::{RectEdge, SteelSide};
 use sepika_core::section_shape::SectionShape;
 use sepika_core::units::ConcreteClass;
-use sepika_section::rc_capacity::{
-    rc_qsu_arakawa_mean_coefficients, rc_qsu_arakawa_mean_limit, RcCapacityInput,
-};
+use sepika_section::rc_capacity::{ArakawaDemand, RcCapacityInput};
 
 #[derive(Clone, Debug)]
 pub(super) struct RcSection {
@@ -19,67 +17,18 @@ pub(super) struct RcSection {
     axial_roundoff_n: f64,
 }
 
-struct ArakawaDemand {
-    concrete_n: f64,
-    reinforcement_and_axial_n: f64,
-    moment_over_depth_n: f64,
-}
-
-impl ArakawaDemand {
-    fn new(input: &RcCapacityInput, moment_nmm: f64) -> Result<Self, String> {
-        let [concrete_n, reinforcement_and_axial_n] = rc_qsu_arakawa_mean_coefficients(input);
-        let moment_over_depth_n = moment_nmm.abs() / input.d_eff;
-        if !concrete_n.is_finite()
-            || concrete_n <= 0.0
-            || !reinforcement_and_axial_n.is_finite()
-            || reinforcement_and_axial_n < 0.0
-            || !moment_over_depth_n.is_finite()
-            || !(concrete_n / 1.12 + reinforcement_and_axial_n).is_finite()
-        {
-            return Err("荒川mean式の終局せん断耐力の入力を確認できません".into());
-        }
-        Ok(Self {
-            concrete_n,
-            reinforcement_and_axial_n,
-            moment_over_depth_n,
-        })
-    }
-
-    fn resistance(&self, shear_n: f64) -> (f64, f64) {
-        let span_ratio = if self.moment_over_depth_n == 0.0 {
-            0.0
-        } else {
-            self.moment_over_depth_n / shear_n.abs()
-        };
-        let denominator = span_ratio.clamp(1.0, 3.0) + 0.12;
-        let strength_n = self.concrete_n / denominator + self.reinforcement_and_axial_n;
-        let ratio_gradient = if span_ratio > 1.0 && span_ratio < 3.0 {
-            // d(|Q|/Qu)/d|Q|の分子 Qu - |Q|・dQu/d|Q| は、中間枝でも正。
-            (self.concrete_n * (0.12 / denominator) / denominator + self.reinforcement_and_axial_n)
-                / strength_n
-        } else {
-            1.0
-        };
-        (strength_n, ratio_gradient)
-    }
-}
-
 struct RcDemand {
-    axes: [Option<[ArakawaDemand; 2]>; 2],
+    axes: [smallvec::SmallVec<[ArakawaDemand; 2]>; 2],
 }
 
 impl RcDemand {
     fn resistances(&self, shear_n: [f64; 2]) -> [(f64, f64); 2] {
         std::array::from_fn(|axis| {
-            let Some(sides) = &self.axes[axis] else {
-                return (f64::INFINITY, 0.0);
-            };
-            let [a, b] = sides.each_ref().map(|side| side.resistance(shear_n[axis]));
-            if a.0 <= b.0 {
-                a
-            } else {
-                b
-            }
+            self.axes[axis]
+                .iter()
+                .map(|side| side.resistance(shear_n[axis]))
+                .reduce(|a, b| if a.0 <= b.0 { a } else { b })
+                .unwrap_or((f64::INFINITY, 0.0))
         })
     }
 
@@ -294,25 +243,15 @@ impl RcSection {
         unknown_sign: [bool; 2],
     ) -> Result<RcDemand, String> {
         let axis = |i: usize| -> Result<_, String> {
-            let Some(inputs) = self.tension_inputs(i, moments_nmm[i], unknown_sign[i]) else {
-                return Ok(None);
-            };
-            Ok(Some([
-                ArakawaDemand::new(
-                    &RcCapacityInput {
-                        sigma_0,
-                        ..inputs[0]
-                    },
-                    moments_nmm[i],
-                )?,
-                ArakawaDemand::new(
-                    &RcCapacityInput {
-                        sigma_0,
-                        ..inputs[inputs.len() - 1]
-                    },
-                    moments_nmm[i],
-                )?,
-            ]))
+            let inputs = self
+                .tension_inputs(i, moments_nmm[i], unknown_sign[i])
+                .unwrap_or_default();
+            inputs
+                .iter()
+                .map(|input| {
+                    ArakawaDemand::new(&RcCapacityInput { sigma_0, ..*input }, moments_nmm[i])
+                })
+                .collect()
         };
         Ok(RcDemand {
             axes: [axis(0)?, axis(1)?],
@@ -339,16 +278,15 @@ impl RcSection {
             [false, false] => [0.0; 2],
             [true, false] | [false, true] => {
                 let axis = usize::from(shear_n[1] != 0.0);
-                let inputs = self
-                    .tension_inputs(axis, moments_nmm[axis], false)
-                    .ok_or("せん断方向の荒川mean式の入力がありません")?;
+                let sides = &demand.axes[axis];
+                if sides.is_empty() {
+                    return Err("せん断方向の荒川mean式の入力がありません".into());
+                }
                 let mut limit_n = f64::INFINITY;
-                for input in inputs {
-                    let resistance_n = rc_qsu_arakawa_mean_limit(
-                        &RcCapacityInput { sigma_0, ..*input },
-                        moments_nmm[axis],
-                    )
-                    .ok_or("荒川mean式の終局せん断耐力を正の有限値として算定できません")?;
+                for side in sides {
+                    let resistance_n = side
+                        .limit_n()
+                        .ok_or("荒川mean式の終局せん断耐力を正の有限値として算定できません")?;
                     limit_n = limit_n.min(resistance_n);
                 }
                 let mut q = [0.0; 2];

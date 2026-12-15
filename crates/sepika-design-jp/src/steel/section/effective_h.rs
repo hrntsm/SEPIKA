@@ -72,20 +72,69 @@ impl HPlateDimensions {
         forces: &MemberForcesAt,
         mat: &Material,
         kind: MemberKind,
+        check: WebCheck,
     ) -> Result<f64, String> {
         let f_mpa = resolve_steel_f(Some(mat), Some(self.web_thick_mm))?;
-        let coefficient = match (kind, forces.n, forces.my, forces.mz, forces.qy) {
-            (_, Some(n), Some(0.0), _, _) if n >= 0.0 => 2.4,
-            (MemberKind::Girder | MemberKind::Column, Some(n), Some(0.0), mz, qy)
-                if n < 0.0 && [mz, qy].into_iter().flatten().any(|v| v != 0.0) =>
-            {
-                let web_area_mm2 = self.web_flat_mm * self.web_thick_mm;
-                (2.4 - 0.8 * (-n / web_area_mm2 / f_mpa)).max(1.6)
-            }
-            _ => 1.6,
-        };
-        width_limit(coefficient, mat.young, f_mpa, "ウェブ d/t")
+        web_width_limit(
+            forces,
+            kind,
+            check,
+            self.web_flat_mm * self.web_thick_mm,
+            mat.young,
+            f_mpa,
+        )
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::steel) enum WebCheck {
+    AxialBending,
+    Shear,
+}
+
+pub(in crate::steel) fn web_width_limit(
+    forces: &MemberForcesAt,
+    kind: MemberKind,
+    check: WebCheck,
+    web_area_mm2: f64,
+    e_mpa: f64,
+    f_mpa: f64,
+) -> Result<f64, String> {
+    let combined = match check {
+        WebCheck::AxialBending => forces.mz.is_some_and(|m| m != 0.0),
+        WebCheck::Shear => {
+            matches!(kind, MemberKind::Girder | MemberKind::Column)
+                && [forces.mz, forces.qy]
+                    .into_iter()
+                    .flatten()
+                    .any(|v| v != 0.0)
+        }
+    };
+    let coefficient = match (forces.n, forces.my) {
+        (Some(n), Some(0.0))
+            if n == 0.0 || n > 0.0 && (kind == MemberKind::Girder || check == WebCheck::Shear) =>
+        {
+            2.4
+        }
+        (Some(n), Some(0.0)) if n < 0.0 && combined => {
+            if !web_area_mm2.is_finite() || web_area_mm2 <= 0.0 {
+                return Err(
+                    "局部座屈の幅厚比照査に必要なウェブ平板部の面積を確定できません".into(),
+                );
+            }
+            (2.4 - 0.8 * (-n / web_area_mm2 / f_mpa)).max(1.6)
+        }
+        _ => 1.6,
+    };
+    width_limit(coefficient, e_mpa, f_mpa, "ウェブ d/t")
+}
+
+pub(in crate::steel) fn flange_width_limit(
+    e_mpa: f64,
+    f_mpa: f64,
+    label: &str,
+) -> Result<f64, String> {
+    width_limit(0.53, e_mpa, f_mpa, label)
 }
 
 fn width_limit(coefficient: f64, e_mpa: f64, f_mpa: f64, plate: &str) -> Result<f64, String> {
@@ -108,7 +157,7 @@ pub(in crate::steel) fn web_shear_issue(
     let Some(plate) = HPlateDimensions::from_section(sec)? else {
         return Ok(());
     };
-    let limit = plate.web_limit(forces, mat, kind)?;
+    let limit = plate.web_limit(forces, mat, kind, WebCheck::Shear)?;
     let ratio = plate.web_flat_mm / plate.web_thick_mm;
     if ratio <= limit {
         Ok(())
@@ -191,8 +240,8 @@ pub(in crate::steel) fn resolve_effective_h_section(
         return Err(INVALID_SECTION.into());
     }
     let flange_f_mpa = resolve_steel_f(Some(mat), Some(plate.flange_thick_mm))?;
-    let flange_limit = width_limit(0.53, mat.young, flange_f_mpa, "フランジ b/t")?;
-    let web_limit = plate.web_limit(forces, mat, kind)?;
+    let flange_limit = flange_width_limit(mat.young, flange_f_mpa, "フランジ b/t")?;
+    let web_limit = plate.web_limit(forces, mat, kind, WebCheck::AxialBending)?;
     let ineffective_flange_width_mm =
         (plate.width_mm - 2.0 * flange_limit * plate.flange_thick_mm).max(0.0);
     let ineffective_web_depth_mm = (plate.web_flat_mm - web_limit * plate.web_thick_mm).max(0.0);
@@ -313,5 +362,25 @@ impl EffectiveHSection {
             inertia_mm4,
             half_depth_mm: self.half_depth_mm,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn column_web_limits_distinguish_axial_bending_from_shear() {
+        let limits = |n, qy, my, mz| {
+            let forces = MemberForcesAt::from_local(0.0, [n, qy, 0.0, 0.0, my, mz]).unwrap();
+            [WebCheck::AxialBending, WebCheck::Shear].map(|check| {
+                web_width_limit(&forces, MemberKind::Column, check, 100.0, 200_000.0, 500.0)
+                    .unwrap()
+            })
+        };
+        assert_eq!(limits(100.0, 0.0, 0.0, 100.0), [32.0, 48.0]);
+        assert_eq!(limits(-25_000.0, 100.0, 0.0, 0.0), [32.0, 40.0]);
+        assert_eq!(limits(-25_000.0, 0.0, 0.0, 100.0), [40.0, 40.0]);
+        assert_eq!(limits(-25_000.0, 0.0, 100.0, 100.0), [32.0, 32.0]);
     }
 }

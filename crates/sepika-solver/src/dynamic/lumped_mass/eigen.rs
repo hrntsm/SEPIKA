@@ -72,17 +72,17 @@ fn eigen_from_arrays(
     let n = mass.len();
     let sqrt_m: Vec<f64> = mass.iter().map(|&m| m.sqrt()).collect();
 
-    let a = faer::Mat::from_fn(n, n, |i, j| {
-        let k_ij = if i == j {
-            let ki1 = if i + 1 < n { k1[i + 1] } else { 0.0 };
-            k1[i] + ki1
-        } else if i + 1 == j || j + 1 == i {
-            -k1[i.max(j)]
-        } else {
-            0.0
-        };
-        k_ij / (sqrt_m[i] * sqrt_m[j])
-    });
+    let mut a = faer::Mat::<f64>::zeros(n, n);
+    for i in 0..n {
+        let [lower, diag, upper] = super::shear_stiffness_row(k1, i);
+        a[(i, i)] = diag / (sqrt_m[i] * sqrt_m[i]);
+        if i > 0 {
+            a[(i, i - 1)] = lower / (sqrt_m[i] * sqrt_m[i - 1]);
+        }
+        if i + 1 < n {
+            a[(i, i + 1)] = upper / (sqrt_m[i] * sqrt_m[i + 1]);
+        }
+    }
 
     let eig = a
         .self_adjoint_eigen(Side::Lower)

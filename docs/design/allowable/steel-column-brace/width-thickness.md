@@ -39,6 +39,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：`sepika_design_jp::steel::column` の `check_symmetric_h_plate_slenderness` と `weak_axis_compressed_plates`（`crates/sepika-design-jp/src/steel/column.rs`）。
+**実装参照**：`sepika_design_jp::steel::column` の `check_symmetric_h_plate_slenderness` と `weak_axis_compressed_plates`（`crates/sepika-design-jp/src/steel/column.rs`）。フランジとウェブの制限値は `flange_width_limit` と `web_width_limit`（`crates/sepika-design-jp/src/steel/section/effective_h.rs`）です。
 
 </div>

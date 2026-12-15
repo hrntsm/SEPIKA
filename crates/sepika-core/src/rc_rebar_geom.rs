@@ -515,10 +515,7 @@ impl RcRectColumnRebar {
             }
         }
 
-        let expected = 2 * self.x.iter().map(|&c| c as usize).sum::<usize>()
-            + 2 * self.y.iter().map(|&c| c as usize).sum::<usize>()
-            - 4 * nx * ny;
-        if unique.len() != expected {
+        if unique.len() != self.main_count() {
             return Err(RebarGeometryError::CountMismatch);
         }
         ensure_min_spacing(&unique, s)?;
@@ -528,14 +525,18 @@ impl RcRectColumnRebar {
 }
 
 impl RcRectColumnRebar {
-    /// 重複のない実鉄筋本数を主筋総面積へ換算した値 `[mm²]`。未入力なら 0。
-    pub fn total_main_area(&self) -> f64 {
+    /// X・Y 方向の交点を一度だけ数えた主筋本数。
+    pub fn main_count(&self) -> usize {
         let nx = self.x.len();
         let ny = self.y.len();
         let sx: usize = self.x.iter().map(|&c| c as usize).sum();
         let sy: usize = self.y.iter().map(|&c| c as usize).sum();
-        let unique = (2 * sx + 2 * sy).saturating_sub(4 * nx * ny);
-        unique as f64 * self.main_dia.area_mm2()
+        (2 * sx + 2 * sy).saturating_sub(4 * nx * ny)
+    }
+
+    /// 重複のない主筋総面積 [mm²]。未入力なら 0。
+    pub fn total_main_area(&self) -> f64 {
+        self.main_count() as f64 * self.main_dia.area_mm2()
     }
 
     /// X 方向段に載る主筋の総面積 `[mm²]`（`2・Σx・A1`）。未入力なら 0。
@@ -870,6 +871,7 @@ mod tests {
     #[test]
     fn test_rect_column_multi() {
         let r = rect_column(vec![4, 2], vec![4]);
+        assert_eq!(r.main_count(), 12);
         let pts = r.bar_positions(500.0, 500.0).unwrap();
         assert_eq!(pts.len(), 12);
         assert_eq!(count_at_y(&pts, 177.5), 4);

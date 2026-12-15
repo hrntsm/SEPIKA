@@ -221,9 +221,9 @@ fn prepare(
     }
     let opening_reduction = if let Some(assessment) = opening.filter(|_| !continuous) {
         let s = assessment.standard;
-        let r1 = 1.0 - 1.1 * s.opening_width_mm / s.wall_length_mm;
+        let (r1, r2) = s.reduction_factors();
         let r3 = opening_height_reduction(context, wall, g, s.opening_height_mm)?;
-        r1.min(assessment.r2()).min(r3)
+        r1.min(r2).min(r3)
     } else {
         1.0
     };

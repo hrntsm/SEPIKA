@@ -18,6 +18,12 @@ pub use model::{
 };
 pub use time_history::{lumped_mass_time_history, StickDirPeaks, StickResponse, STICK_NEWTON};
 
+/// 下層から並ぶ層剛性のせん断型剛性行列の第 i 行を [下対角, 主対角, 上対角] で返す。
+fn shear_stiffness_row(k: &[f64], i: usize) -> [f64; 3] {
+    let above = k.get(i + 1).copied().unwrap_or(0.0);
+    [if i == 0 { 0.0 } else { -k[i] }, k[i] + above, -above]
+}
+
 /// 質点系解析の保存用結果（モデル・固有値・時刻歴）。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct LumpedMassResult {
