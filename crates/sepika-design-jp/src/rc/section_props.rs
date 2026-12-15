@@ -134,11 +134,7 @@ pub(crate) fn rebar_info_from_shape(
                 return None;
             }
             rebar.validate(*b, *d).ok()?;
-            let nx = rebar.x.len() as u32;
-            let ny = rebar.y.len() as u32;
-            let sx: u32 = rebar.x.iter().sum();
-            let sy: u32 = rebar.y.iter().sum();
-            let main_count = (2 * sx + 2 * sy).saturating_sub(4 * nx * ny);
+            let main_count = u32::try_from(rebar.main_count()).ok()?;
             Some(RcRebarInfo {
                 cover: rebar.cover,
                 main_dia: rebar.main_dia,
