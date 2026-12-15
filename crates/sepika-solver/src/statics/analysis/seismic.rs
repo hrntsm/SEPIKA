@@ -553,15 +553,23 @@ pub fn seismic_distribution_for_model(
     cfg: SeismicCfg,
     t: f64,
 ) -> Result<sepika_load::ai::AiDistribution, SolveError> {
-    let (distribution, _) = seismic_distribution_and_layers(model, cfg, t)?;
-    Ok(distribution)
+    Ok(seismic_distribution_and_layers(model, cfg, t)?.distribution)
 }
 
-fn seismic_distribution_and_layers(
+/// 標準地震力の層別分布と算定に用いた層（下層から上層）、地盤の特性周期 [s]、振動特性係数。
+pub struct SeismicDistribution {
+    pub distribution: sepika_load::ai::AiDistribution,
+    pub layers: Vec<Layer>,
+    pub tc: f64,
+    pub rt: f64,
+}
+
+/// 周期 T [s] に対して地震荷重生成と同じ検証を行い、採用した係数と層別分布を返す。
+pub fn seismic_distribution_and_layers(
     model: &Model,
     cfg: SeismicCfg,
     t: f64,
-) -> Result<(sepika_load::ai::AiDistribution, Vec<Layer>), SolveError> {
+) -> Result<SeismicDistribution, SolveError> {
     model
         .validate_rc_section_usage()
         .map_err(|e| sepika_math::solver::SolveError::InvalidInput(e.to_string()))?;
@@ -734,7 +742,12 @@ fn seismic_distribution_and_layers(
             "地震力が非有限値、または ΣPi と基部層せん断力が不一致です。".into(),
         ));
     }
-    Ok((distribution, layers))
+    Ok(SeismicDistribution {
+        distribution,
+        layers,
+        tc,
+        rt: rt_val,
+    })
 }
 
 /// 地震静的解析の水平力（Ai 分布）荷重ケースを、モデルと設計用固有周期 T から
@@ -748,7 +761,11 @@ pub fn build_seismic_load_case_from_model(
     t: f64,
 ) -> Result<sepika_core::model::LoadCase, SolveError> {
     let SeismicCfg { dir, mode, .. } = cfg;
-    let (ai, layers) = seismic_distribution_and_layers(model, cfg, t)?;
+    let SeismicDistribution {
+        distribution: ai,
+        layers,
+        ..
+    } = seismic_distribution_and_layers(model, cfg, t)?;
 
     let lc_id = LoadCaseId(1001);
     let dir_vec = match dir {

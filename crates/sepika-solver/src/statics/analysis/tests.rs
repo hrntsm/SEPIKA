@@ -2663,6 +2663,16 @@ fn test_model_issues_warns_ignored_slit_without_boundary_nodes() {
 }
 
 #[test]
+fn seismic_distribution_reports_the_coefficients_used_for_the_layer_shear() {
+    let model = make_two_story_diaphragm_model(1, Dof6Mask::FREE, Some(100_000.0), Some(100_000.0));
+    let result = seismic_distribution_and_layers(&model, SeismicCfg::default(), 1.2).unwrap();
+    assert_eq!(result.layers.len(), 1);
+    assert_eq!(result.tc, 0.6);
+    assert!((result.rt - 0.8).abs() < 1e-12);
+    assert!((result.distribution.qi[0] - 16_000.0).abs() < 1e-8);
+}
+
+#[test]
 fn seismic_standard_entry_rejects_invalid_inputs_and_unsupported_routes() {
     let original =
         make_two_story_diaphragm_model(1, Dof6Mask::FREE, Some(100_000.0), Some(100_000.0));
