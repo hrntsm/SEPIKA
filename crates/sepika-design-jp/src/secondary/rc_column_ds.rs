@@ -5,7 +5,7 @@ use std::f64::consts::FRAC_PI_4;
 use sepika_core::rc_rebar_geom::RectEdge;
 use sepika_core::section_shape::{CircleColumnHoopKind, SectionShape};
 use sepika_element::frame::member_load::quadratic_roots;
-use sepika_section::rc_capacity::{rc_qsu_arakawa_mean, RcCapacityInput};
+use sepika_section::rc_capacity::{arakawa_mean_span_ratio, rc_qsu_arakawa_mean, RcCapacityInput};
 
 use super::ds_group::rc_column_type;
 use super::holding_capacity::MemberRank;
@@ -341,7 +341,11 @@ fn shear_check(
     if geometry.circular && !within_closed_range(raw_ratio, 1.85, 2.45) {
         return Err("円形RC柱のせん断スパン比が自動照査範囲の1.85〜2.45を外れています");
     }
-    let shear_span_ratio = raw_ratio.clamp(1.0, 3.0);
+    let shear_span_ratio = if geometry.circular {
+        raw_ratio
+    } else {
+        arakawa_mean_span_ratio(raw_ratio)
+    };
     let factor = if actions.both_ends_hinged { 1.10 } else { 1.25 };
     let zero_axial_n = if geometry.circular {
         circular_arakawa_min(geometry, input.fc_mpa, hoop_yield, shear_span_ratio)?

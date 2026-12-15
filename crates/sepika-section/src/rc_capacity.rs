@@ -247,59 +247,108 @@ pub fn rc_qsu_simple(inp: &RcCapacityInput) -> f64 {
 /// 終局せん断耐力 `[N]`。正の幾何・配筋と強度および非負のせん断スパン比を要する。
 /// スパン比、せん断補強筋比、圧縮応力度の上限を適用する。
 pub fn rc_qsu_arakawa_mean(inp: &RcCapacityInput, shear_span_ratio: f64) -> f64 {
-    let [concrete, hoop, axial] = arakawa_mean_terms(inp);
-    let j = 7.0 * inp.d_eff / 8.0;
-    (concrete / (shear_span_ratio.clamp(1.0, 3.0) + 0.12) + hoop + axial) * inp.b * j
+    let [concrete_n, other_n] = arakawa_mean_coefficients(inp);
+    arakawa_strength_n(concrete_n, other_n, shear_span_ratio)
 }
 
-fn arakawa_mean_terms(inp: &RcCapacityInput) -> [f64; 3] {
+const MIN_SPAN_RATIO: f64 = 1.0;
+const MAX_SPAN_RATIO: f64 = 3.0;
+const SPAN_OFFSET: f64 = 0.12;
+
+/// 荒川mean式の矩形梁・柱に用いるせん断スパン比。非負の値を適用範囲に収める。
+pub fn arakawa_mean_span_ratio(raw_ratio: f64) -> f64 {
+    raw_ratio.clamp(MIN_SPAN_RATIO, MAX_SPAN_RATIO)
+}
+
+fn arakawa_strength_n(concrete_n: f64, other_n: f64, span_ratio: f64) -> f64 {
+    concrete_n / (arakawa_mean_span_ratio(span_ratio) + SPAN_OFFSET) + other_n
+}
+
+fn arakawa_mean_coefficients(inp: &RcCapacityInput) -> [f64; 2] {
     let pt_shear_percent = 100.0 * inp.at / (inp.b * inp.d_eff);
     let pw_ratio = inp.pw.clamp(0.0, 0.012);
     let concrete_term = 0.068 * pt_shear_percent.powf(0.23) * (inp.fc + 18.0);
     let hoop_term = 0.85 * (pw_ratio * inp.sigma_wy).max(0.0).sqrt();
     let sigma_0 = inp.sigma_0.clamp(0.0, 0.4 * inp.fc);
     let axial_term = 0.1 * sigma_0;
-    [concrete_term, hoop_term, axial_term]
-}
-
-/// 荒川mean式の耐力を `a/(λ+0.12)+c` `[N]` と表すときの係数 `[a,c]` `[N]`。
-/// せん断補強筋比と圧縮応力度には規定上限を適用する。
-pub fn rc_qsu_arakawa_mean_coefficients(inp: &RcCapacityInput) -> [f64; 2] {
-    let [concrete, hoop, axial] = arakawa_mean_terms(inp);
     let b_j_mm2 = inp.b * (7.0 * inp.d_eff / 8.0);
-    [concrete * b_j_mm2, (hoop + axial) * b_j_mm2]
+    [concrete_term * b_j_mm2, (hoop_term + axial_term) * b_j_mm2]
 }
 
-/// 与えた曲げモーメント [N·mm] と圧縮応力度で、作用せん断力と荒川mean耐力が一致する正の値 `[N]`。
-/// 渡す矩形断面と材料の適用条件は呼出側で確認し、算定不能時は `None`。
-pub fn rc_qsu_arakawa_mean_limit(inp: &RcCapacityInput, moment_nmm: f64) -> Option<f64> {
-    let [concrete, reinforcement_and_axial] = rc_qsu_arakawa_mean_coefficients(inp);
-    let moment_over_depth_n = moment_nmm.abs() / inp.d_eff;
-    if !moment_over_depth_n.is_finite()
-        || !concrete.is_finite()
-        || concrete <= 0.0
-        || !reinforcement_and_axial.is_finite()
-        || reinforcement_and_axial < 0.0
-    {
-        return None;
-    }
-    let upper_limit_n = concrete / 1.12 + reinforcement_and_axial;
-    let lower_limit_n = concrete / 3.12 + reinforcement_and_axial;
-    let limit_n = if moment_over_depth_n <= upper_limit_n {
-        upper_limit_n
-    } else if moment_over_depth_n >= 3.0 * lower_limit_n {
-        lower_limit_n
-    } else {
-        let b = moment_over_depth_n - 0.12 * reinforcement_and_axial - concrete;
-        let c = moment_over_depth_n.sqrt() * reinforcement_and_axial.sqrt();
-        let discriminant = b.hypot(0.48_f64.sqrt() * c);
-        if b > 0.0 {
-            2.0 * c * (c / (discriminant + b))
-        } else {
-            (discriminant - b) / 0.24
+/// 曲げモーメントを固定した荒川mean式のせん断耐力評価。
+pub struct ArakawaDemand {
+    concrete_n: f64,
+    reinforcement_and_axial_n: f64,
+    moment_over_depth_n: f64,
+}
+
+impl ArakawaDemand {
+    /// 断面と曲げモーメント [N·mm] から作る。耐力係数が不正な場合はエラー。
+    pub fn new(input: &RcCapacityInput, moment_nmm: f64) -> Result<Self, String> {
+        let [concrete_n, reinforcement_and_axial_n] = arakawa_mean_coefficients(input);
+        let moment_over_depth_n = moment_nmm.abs() / input.d_eff;
+        if !concrete_n.is_finite()
+            || concrete_n <= 0.0
+            || !reinforcement_and_axial_n.is_finite()
+            || reinforcement_and_axial_n < 0.0
+            || !moment_over_depth_n.is_finite()
+            || !arakawa_strength_n(concrete_n, reinforcement_and_axial_n, MIN_SPAN_RATIO)
+                .is_finite()
+        {
+            return Err("荒川mean式の終局せん断耐力の入力を確認できません".into());
         }
-    };
-    (limit_n.is_finite() && limit_n > 0.0).then_some(limit_n)
+        Ok(Self {
+            concrete_n,
+            reinforcement_and_axial_n,
+            moment_over_depth_n,
+        })
+    }
+
+    /// せん断力 [N] に対する耐力 [N] と、耐力を掛けた検定比の絶対せん断力による微分値を返す。
+    pub fn resistance(&self, shear_n: f64) -> (f64, f64) {
+        let span_ratio = if self.moment_over_depth_n == 0.0 {
+            0.0
+        } else {
+            self.moment_over_depth_n / shear_n.abs()
+        };
+        let strength_n =
+            arakawa_strength_n(self.concrete_n, self.reinforcement_and_axial_n, span_ratio);
+        let ratio_gradient = if span_ratio > MIN_SPAN_RATIO && span_ratio < MAX_SPAN_RATIO {
+            let denominator = span_ratio + SPAN_OFFSET;
+            (self.concrete_n * (SPAN_OFFSET / denominator) / denominator
+                + self.reinforcement_and_axial_n)
+                / strength_n
+        } else {
+            1.0
+        };
+        (strength_n, ratio_gradient)
+    }
+
+    /// 作用せん断力と耐力が一致する正の値 [N]。算定不能時は None。
+    pub fn limit_n(&self) -> Option<f64> {
+        let Self {
+            concrete_n: concrete,
+            reinforcement_and_axial_n: reinforcement_and_axial,
+            moment_over_depth_n,
+        } = *self;
+        let upper_limit_n = arakawa_strength_n(concrete, reinforcement_and_axial, MIN_SPAN_RATIO);
+        let lower_limit_n = arakawa_strength_n(concrete, reinforcement_and_axial, MAX_SPAN_RATIO);
+        let limit_n = if moment_over_depth_n <= MIN_SPAN_RATIO * upper_limit_n {
+            upper_limit_n
+        } else if moment_over_depth_n >= MAX_SPAN_RATIO * lower_limit_n {
+            lower_limit_n
+        } else {
+            let b = moment_over_depth_n - SPAN_OFFSET * reinforcement_and_axial - concrete;
+            let c = moment_over_depth_n.sqrt() * reinforcement_and_axial.sqrt();
+            let discriminant = b.hypot((4.0 * SPAN_OFFSET).sqrt() * c);
+            if b > 0.0 {
+                2.0 * c * (c / (discriminant + b))
+            } else {
+                (discriminant - b) / (2.0 * SPAN_OFFSET)
+            }
+        };
+        (limit_n.is_finite() && limit_n > 0.0).then_some(limit_n)
+    }
 }
 
 /// 幾何・配筋の入力診断後にせん断終局耐力 `[N]` を算定する。
@@ -532,21 +581,47 @@ mod tests {
     }
 
     #[test]
+    fn arakawa_gradient_uses_the_constant_branches_at_both_limits() {
+        let input = sample_input();
+        let demand = ArakawaDemand::new(&input, 159_000_000.0).unwrap();
+        for (shear_n, expected_n) in [
+            (0.0, 287_387.443_170_048),
+            (100_000.0, 287_387.443_170_048),
+            (300_000.0, 584_307.046_010_279_6),
+        ] {
+            let (strength_n, gradient) = demand.resistance(shear_n);
+            assert!((strength_n - expected_n).abs() < 1e-7);
+            assert_eq!(gradient, 1.0);
+        }
+    }
+
+    #[test]
     fn arakawa_limit_matches_the_shear_demand_at_each_span_ratio_branch() {
         let input = sample_input();
-        for (moment_nmm, limit_n) in [
-            (0.0, 584_307.046_010_279_6),
-            (387_768_178.555_515_7, 365_819.036_373_128),
-            (800_000_000.0, 287_387.443_170_048),
+        for (moment_nmm, limit_n, expected_gradient) in [
+            (0.0, 584_307.046_010_279_6, 1.0),
+            (
+                387_768_178.555_515_7,
+                365_819.036_373_128,
+                0.368_935_914_996_502,
+            ),
+            (800_000_000.0, 287_387.443_170_048, 1.0),
         ] {
-            let actual = rc_qsu_arakawa_mean_limit(&input, moment_nmm).unwrap();
+            let demand = ArakawaDemand::new(&input, moment_nmm).unwrap();
+            let actual = demand.limit_n().unwrap();
+            let (resistance_n, gradient) = demand.resistance(-limit_n);
+            assert!((resistance_n - limit_n).abs() < 1e-7);
+            assert!((gradient - expected_gradient).abs() < 1e-12);
             assert!((actual - limit_n).abs() < 1e-7, "{actual} at {moment_nmm}");
         }
         let compressed = RcCapacityInput {
             sigma_0: 5.0,
             ..input
         };
-        let actual = rc_qsu_arakawa_mean_limit(&compressed, 486_083_178.555_515_7).unwrap();
+        let actual = ArakawaDemand::new(&compressed, 486_083_178.555_515_7)
+            .unwrap()
+            .limit_n()
+            .unwrap();
         assert!((actual - 458_569.036_373_128).abs() < 1e-7);
     }
 
