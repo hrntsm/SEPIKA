@@ -267,7 +267,7 @@ pub fn rc_wall_shear_limit_reason(run: &PushoverResult) -> Option<String> {
 pub fn holding_analysis_model(
     model: &sepika_core::model::Model,
 ) -> std::borrow::Cow<'_, sepika_core::model::Model> {
-    super::HoldingModel::new(model).expanded
+    sepika_core::wall_expand::with_wall_elements(model)
 }
 
 pub fn rc_wall_failure_evaluation_point(

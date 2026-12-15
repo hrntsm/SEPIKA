@@ -12,6 +12,25 @@ mod physical_beam;
 include!("../../../../tests/support/ultimate565_rc_fixtures.rs");
 
 #[test]
+fn review_uses_the_prepared_beam_and_reports_missing_analysis_separately() {
+    let mut app = solve_beam_model(beam_model(&[4], &[2]));
+    let before = app.core.model.clone();
+    let review = app.ultimate_review().unwrap();
+    assert!(review.iter().any(|c| c.elem == ElemId(1)));
+    assert!(app.core.model.eq_ignoring_dofmap(&before));
+    let committed = app.compute_ultimate_checks().unwrap();
+    assert_eq!(review.len(), committed.len());
+    for (a, b) in review.iter().zip(committed) {
+        assert_eq!(a.elem, b.elem);
+        assert_eq!(a.unchecked_reason, b.unchecked_reason);
+        assert_eq!(a.ok, b.ok);
+        assert_eq!(a.mu.to_bits(), b.mu.to_bits());
+    }
+    app.core.scoped.results = None;
+    assert!(app.ultimate_review().unwrap_err().needs_analysis);
+}
+
+#[test]
 fn actual_rc_beam_reports_reference_strengths_from_signed_gravity_without_passing_a_free_end() {
     // b/D=400/600、dt=61 mm、SD295・Fc24。
     for (direction, top, bottom, expected_mu) in [
@@ -311,6 +330,7 @@ fn actual_rc_beam_shear_uses_a_valid_physical_span_even_if_legacy_span_is_negati
         .as_mut()
         .unwrap();
     let selected = &mut saved.confirmed_history.as_mut().unwrap()[1];
+    let confirmed_members = selected.members.clone();
     selected
         .members
         .iter_mut()
@@ -320,6 +340,30 @@ fn actual_rc_beam_shear_uses_a_valid_physical_span_even_if_legacy_span_is_negati
     let checks = app.compute_ultimate_checks().unwrap();
     let beam = checks.iter().find(|check| check.elem == ElemId(1)).unwrap();
     assert!(beam.qsu.is_nan() && beam.shear_margin.is_nan(), "{beam:?}");
+
+    for cause in ["confirmed_member_duplicate", "confirmed_member_nonfinite"] {
+        let run = app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .pushover_y
+            .as_mut()
+            .unwrap();
+        let members = &mut run.confirmed_history.as_mut().unwrap()[1].members;
+        members.clone_from(&confirmed_members);
+        let beam = members.iter().position(|m| m.elem == ElemId(1)).unwrap();
+        if cause == "confirmed_member_duplicate" {
+            members.push(members[beam]);
+        } else {
+            members[beam].rp = f64::NAN;
+        }
+        let error = app.compute_ultimate_checks().unwrap_err();
+        assert!(error.contains(cause), "{error}");
+        assert_eq!(error.matches("member=").count(), 1, "{error}");
+        assert!(error.ends_with("member=1"), "{error}");
+    }
 }
 
 #[test]

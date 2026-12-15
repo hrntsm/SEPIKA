@@ -1,5 +1,5 @@
 use super::{column_range, finish, prepare, ForcesAt, Panel, Span, WallCheckContext};
-use crate::CheckOutcome;
+use crate::wall_check::{WallResult, WallSkipKind};
 use sepika_core::geom::vec3::dot;
 use sepika_core::ids::ElemId;
 use sepika_core::model::{wall_element_geometry, WallSideColumnIndex};
@@ -9,7 +9,7 @@ pub(super) fn check(
     context: &WallCheckContext<'_>,
     wall: ElemId,
     batch: &[(ElemId, ForcesAt<'_>)],
-) -> CheckOutcome {
+) -> WallResult {
     if let Some(outcome) = context.continuous.borrow().get(&wall) {
         return outcome.clone();
     }
@@ -24,20 +24,16 @@ pub(super) fn check(
             match index.replacement_bindings(side.column) {
                 Ok(sides) => pending.extend(sides.iter().map(|b| b.wall)),
                 Err(_) => {
-                    return CheckOutcome::Skipped {
-                        reason: format!(
-                            "連続耐震壁の側柱 ID {} の接続を確認できません",
-                            side.column.0
-                        ),
-                    }
+                    return Err(WallSkipKind::InvalidInput.issue(format!(
+                        "連続耐震壁の側柱 ID {} の接続を確認できません",
+                        side.column.0
+                    )));
                 }
             }
         }
     }
-    let result =
-        evaluate(context, index, &ids, batch).unwrap_or_else(|reason| CheckOutcome::Skipped {
-            reason: format!("連続耐震壁の一体検定: {reason}"),
-        });
+    let result = evaluate(context, index, &ids, batch)
+        .map_err(|issue| issue.prefixed("連続耐震壁の一体検定: "));
     context
         .continuous
         .borrow_mut()
@@ -50,7 +46,7 @@ fn evaluate(
     index: &WallSideColumnIndex,
     ids: &BTreeSet<ElemId>,
     batch: &[(ElemId, ForcesAt<'_>)],
-) -> Result<CheckOutcome, String> {
+) -> WallResult {
     let model = context.model;
     let mut panels: Vec<Panel> = Vec::with_capacity(ids.len());
     let mut columns = BTreeSet::new();
@@ -58,27 +54,35 @@ fn evaluate(
     let mut depth = 0.0;
     let mut side_columns = Vec::new();
     for &id in ids {
-        let wall = model.element(id).ok_or("壁要素が不足しています")?;
-        let g = wall_element_geometry(wall, model).ok_or("壁の検定用幾何が不足しています")?;
-        let bindings = index
-            .wall_replacement_bindings(id)
-            .map_err(|_| format!("壁 ID {} の側柱接続を確認できません", id.0))?;
+        let wall = model
+            .element(id)
+            .ok_or_else(|| WallSkipKind::MissingInput.issue("壁要素が不足しています"))?;
+        let g = wall_element_geometry(wall, model)
+            .ok_or_else(|| WallSkipKind::MissingInput.issue("壁の検定用幾何が不足しています"))?;
+        let bindings = index.wall_replacement_bindings(id).map_err(|_| {
+            WallSkipKind::InvalidInput.issue(format!("壁 ID {} の側柱接続を確認できません", id.0))
+        })?;
         if bindings.len() != 2 || bindings[0].side == bindings[1].side {
-            return Err(format!("壁 ID {} の両側の柱が不足しています", id.0));
+            return Err(WallSkipKind::MissingInput
+                .issue(format!("壁 ID {} の両側の柱が不足しています", id.0)));
         }
         if let Some(other) = super::openings::excluded_neighbor(model, index, &bindings) {
-            return Err(format!("壁 ID {} が開口の成立条件を満たしません", other.0));
+            return Err(WallSkipKind::InvalidInput
+                .issue(format!("壁 ID {} が開口の成立条件を満たしません", other.0)));
         }
         let forces = batch
             .iter()
             .find(|(key, _)| *key == id)
             .map(|(_, f)| *f)
-            .ok_or_else(|| format!("壁 ID {} の応答不足", id.0))?;
+            .ok_or_else(|| {
+                WallSkipKind::MissingResponse.issue(format!("壁 ID {} の応答不足", id.0))
+            })?;
         if forces.iter().any(|(_, v)| v.iter().any(|x| !x.is_finite())) {
-            return Err(format!("壁 ID {} の応答に非有限値があります", id.0));
+            return Err(WallSkipKind::InvalidInput
+                .issue(format!("壁 ID {} の応答に非有限値があります", id.0)));
         }
         let mut span = prepare(context, wall, &g, &bindings, forces, true)
-            .map_err(|reason| format!("壁 ID {}: {reason}", id.0))?;
+            .map_err(|reason| reason.prefixed(&format!("壁 ID {}: ", id.0)))?;
         let axis = panels.first().map_or(g.ex_bottom, |p| p.geometry.ex_bottom);
         let alignment = dot(axis, g.ex_bottom);
         if let Some(first) = panels.first() {
@@ -90,7 +94,7 @@ fn evaluate(
                 || span.input.fc != input.fc
                 || span.input.concrete_class != input.concrete_class
             {
-                return Err(format!("壁 ID {} の面内方向・上下端高さ・壁厚・Fc・コンクリート種類が共通でない場合は未対応です", id.0));
+                return Err(WallSkipKind::NotImplemented.issue(format!("壁 ID {} の面内方向・上下端高さ・壁厚・Fc・コンクリート種類が共通でない場合は未対応です", id.0)));
             }
         }
         let reversed = alignment < 0.0;
@@ -101,13 +105,15 @@ fn evaluate(
         for (i, binding) in bindings.iter().enumerate() {
             let column = binding.column;
             if !sides.insert((column, (binding.side == 0) ^ reversed)) {
-                return Err(format!(
+                return Err(WallSkipKind::InvalidInput.issue(format!(
                     "側柱 ID {} の同じ側に壁板が重複しています",
                     column.0
-                ));
+                )));
             }
             if columns.insert(column) {
-                let member = model.element(column).ok_or("側柱が不足しています")?;
+                let member = model
+                    .element(column)
+                    .ok_or_else(|| WallSkipKind::MissingInput.issue("側柱が不足しています"))?;
                 let [min, max] = column_range(model, member, axis)?;
                 depth += max - min;
                 if let Some(col) = span.input.side_columns.get(i) {
@@ -122,7 +128,7 @@ fn evaluate(
         });
     }
     if columns.len() != panels.len() + 1 {
-        return Err("両外端の柱を確定できません".into());
+        return Err(WallSkipKind::InvalidInput.issue("両外端の柱を確定できません"));
     }
     let first = &panels[0];
     let mut input = first.span.input.clone();
@@ -157,7 +163,7 @@ fn evaluate(
             p.span
                 .q2_issue
                 .as_ref()
-                .map(|why| format!("壁 ID {}: {why}", p.id.0))
+                .map(|why| why.clone().prefixed(&format!("壁 ID {}: ", p.id.0)))
         }),
     };
     finish(context, &first.geometry, group, &panels, layout)

@@ -1545,14 +1545,7 @@ pub fn collect_rc_ultimate_checks_with_cutoffs(
         let Some(sec) = elem.section.and_then(|sid| model.sections.get(sid.index())) else {
             continue;
         };
-        let is_rc = matches!(
-            sec.shape.as_ref(),
-            Some(
-                SectionShape::RcBeamRect { .. }
-                    | SectionShape::RcColumnRect { .. }
-                    | SectionShape::RcColumnCircle { .. }
-            )
-        );
+        let is_rc = sec.shape.as_ref().and_then(rc_ultimate_kind).is_some();
         let Some(mat) = model.element_material(elem) else {
             if is_rc {
                 return Err(format!("部材 ID {} の材料が未設定です", elem.id.0));
@@ -1674,4 +1667,15 @@ pub fn collect_rc_ultimate_checks_with_cutoffs(
         }
     }
     Ok(out)
+}
+
+/// 終局検定の対象断面に対応する部材種別。
+pub fn rc_ultimate_kind(shape: &SectionShape) -> Option<MemberKind> {
+    match shape {
+        SectionShape::RcBeamRect { .. } => Some(MemberKind::Girder),
+        SectionShape::RcColumnRect { .. } | SectionShape::RcColumnCircle { .. } => {
+            Some(MemberKind::Column)
+        }
+        _ => None,
+    }
 }

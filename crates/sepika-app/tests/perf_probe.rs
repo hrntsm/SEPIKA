@@ -22,13 +22,14 @@
 
 use std::time::Instant;
 
-use sepika_app::app::{App, DL_CASE_NAME, LL_FRAME_CASE_NAME};
+use sepika_app::app::App;
 use sepika_core::dof::Dof6Mask;
 use sepika_core::ids::{ElemId, FloorRegionId, LoadCaseId, MaterialId, NodeId, SectionId};
 use sepika_core::model::{
     AreaLoad, DistributionMethod, ElementData, ElementKind, EndCondition, FloorRegion, ForceRegime,
     LoadCaseKind, LocalAxis, Material, MaterialCategory, Model, Node, Section, SlabPlate,
 };
+use sepika_core::model::{DL_CASE_NAME, LL_FRAME_CASE_NAME};
 use sepika_element::frame::beam::{apply_auto_rigid_zones, RigidZoneRule};
 
 /// 節点格子: nx * ny 本の通り芯 x n_stories 階 (+ 基部レベル)。

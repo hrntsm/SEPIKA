@@ -622,16 +622,9 @@ fn frame_bending_response_mm(
     }
     let loads = loads
         .iter()
-        .map(|&(factor, load)| {
-            let mut load = load.clone();
-            match &mut load.kind {
-                MemberLoadKind::Point { p, .. } => *p *= factor,
-                MemberLoadKind::Distributed { w1, w2, .. } => {
-                    *w1 *= factor;
-                    *w2 *= factor;
-                }
-            }
-            load
+        .map(|&(factor, load)| MemberLoad {
+            kind: load.kind.scaled(factor),
+            ..load.clone()
         })
         .collect::<Vec<_>>();
     let map = FrameDeadLoadMap::new(&loads, frame, length_mm, 0.0, 0.0)?;

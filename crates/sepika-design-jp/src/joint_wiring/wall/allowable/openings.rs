@@ -2,7 +2,8 @@ use super::{
     column_range, height_reduction, verify_concrete_only_applicability, Panel, RcWallInput,
     WallCheckContext,
 };
-use crate::{CheckComponent, CheckKind, CheckOutcome, CheckResult};
+use crate::wall_check::{WallIssue, WallResult, WallSkipKind};
+use crate::{CheckComponent, CheckKind, CheckResult};
 use sepika_core::geom::vec3::{cross, dot, sub};
 use sepika_core::ids::ElemId;
 use sepika_core::model::{
@@ -87,13 +88,21 @@ fn rectangles(
     id: ElemId,
     g: &WallElementGeometry,
     axis: [f64; 3],
-) -> Result<Vec<[f64; 4]>, String> {
+) -> Result<Vec<[f64; 4]>, WallIssue> {
     let forward = dot(axis, g.ex_bottom) > 0.0;
-    let x = dot(axis, model.node(g.bottom[0]).ok_or("壁始端不足")?.coord);
+    let x = dot(
+        axis,
+        model
+            .node(g.bottom[0])
+            .ok_or_else(|| WallSkipKind::MissingInput.issue("壁始端不足"))?
+            .coord,
+    );
     openings(model, id)
         .iter()
         .map(|o| {
-            let [a, z, b, t] = o.rect().ok_or("開口位置・寸法が不足しています")?;
+            let [a, z, b, t] = o.rect().ok_or_else(|| {
+                WallSkipKind::MissingInput.issue("開口位置・寸法が不足しています")
+            })?;
             Ok(if forward {
                 [x + a, z, x + b, t]
             } else {
@@ -110,7 +119,7 @@ fn horizontal_ranges(rects: &[[f64; 4]]) -> Vec<[f64; 2]> {
 }
 
 /// 無開口階でも、上下に続く壁に開口があれば開口の対応が成立しない。
-pub(super) fn check_solid_storey(model: &Model, panels: &[Panel]) -> Result<(), String> {
+pub(super) fn check_solid_storey(model: &Model, panels: &[Panel]) -> Result<(), WallIssue> {
     if !model.wall_attrs.iter().any(|a| !a.openings.is_empty()) {
         return Ok(());
     }
@@ -154,10 +163,10 @@ pub(super) fn check_solid_storey(model: &Model, panels: &[Panel]) -> Result<(), 
                 continue;
             }
             if !openings(model, e.id).is_empty() {
-                return Err(format!(
+                return Err(WallSkipKind::NotApplicable.issue(format!(
                     "無開口階と壁 ID {} の開口水平範囲が上下階で一致しません",
                     e.id.0
-                ));
+                )));
             }
             if wall_is_seismic(e, model) {
                 pending.push(e.id);
@@ -169,7 +178,7 @@ pub(super) fn check_solid_storey(model: &Model, panels: &[Panel]) -> Result<(), 
 
 type Storey = Vec<(ElemId, WallElementGeometry)>;
 
-fn adjacent(model: &Model, row: &Storey, above: bool) -> Result<Storey, String> {
+fn adjacent(model: &Model, row: &Storey, above: bool) -> Result<Storey, WallIssue> {
     let axis = row[0].1.ex_bottom;
     let normal = cross(axis, [0.0, 0.0, 1.0]);
     let origin = if above {
@@ -219,7 +228,7 @@ fn adjacent(model: &Model, row: &Storey, above: bool) -> Result<Storey, String> 
             .find(|(_, p)| edge(p) == near || edge(p) == [near[1], near[0]]);
         let Some((id, p)) = paired else {
             if x.min(y) < high - tol && x.max(y) > low + tol {
-                return Err("上下階で外端・中柱が一致しません".into());
+                return Err(WallSkipKind::InvalidInput.issue("上下階で外端・中柱が一致しません"));
             }
             if wall_is_seismic(wall, model) {
                 found.push((wall.id, g));
@@ -233,15 +242,17 @@ fn adjacent(model: &Model, row: &Storey, above: bool) -> Result<Storey, String> 
             || (dot(axis, sub(g.top_center, g.bottom_center))).abs() > 1e-8 * g.h
             || dot(normal, sub(g.top_center, g.bottom_center)).abs() > 1e-8 * g.h
         {
-            return Err("上下階の連続壁の範囲・形状を確認できません".into());
+            return Err(
+                WallSkipKind::NotApplicable.issue("上下階の連続壁の範囲・形状を確認できません")
+            );
         }
         if horizontal_ranges(&rectangles(model, *id, p, axis)?)
             != horizontal_ranges(&rectangles(model, wall.id, &g, axis)?)
         {
-            return Err(format!(
+            return Err(WallSkipKind::NotApplicable.issue(format!(
                 "壁 ID {} と {} の開口水平範囲が上下階で一致しません",
                 id.0, wall.id.0
-            ));
+            )));
         }
         found.push((wall.id, g));
     }
@@ -252,7 +263,7 @@ fn adjacent(model: &Model, row: &Storey, above: bool) -> Result<Storey, String> 
         || found.len() != row.len()
         || found.iter().any(|(_, g)| (g.h - found[0].1.h).abs() > tol)
     {
-        return Err("上下階で連続壁の外端・中柱が一致しません".into());
+        return Err(WallSkipKind::InvalidInput.issue("上下階で連続壁の外端・中柱が一致しません"));
     }
     Ok(found)
 }
@@ -262,7 +273,7 @@ impl Layout {
         context: &WallCheckContext<'_>,
         panels: &[Panel],
         input: &mut RcWallInput,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, WallIssue> {
         let model = context.model;
         let axis = panels[0].geometry.ex_bottom;
         let mut row = Vec::new();
@@ -271,10 +282,12 @@ impl Layout {
         let mut height = None;
         for p in panels {
             let wall = model.element(p.id).unwrap();
-            let g = wall_element_geometry(wall, model).ok_or("壁幾何不足")?;
-            if let Some(a) = rc_wall_opening_assessment(wall, model).map_err(|e| e.to_string())? {
+            let g = wall_element_geometry(wall, model)
+                .ok_or_else(|| WallSkipKind::MissingInput.issue("壁幾何不足"))?;
+            if let Some(a) = rc_wall_opening_assessment(wall, model)? {
                 if !a.meets_thresholds() || height.is_some_and(|h| h != a.standard.wall_height_mm) {
-                    return Err(format!("壁 ID {} の開口条件または階高が不整合です", p.id.0));
+                    return Err(WallSkipKind::InvalidInput
+                        .issue(format!("壁 ID {} の開口条件または階高が不整合です", p.id.0)));
                 }
                 height = Some(a.standard.wall_height_mm);
                 descriptions.push(format!("壁 ID {} {}", p.id.0, a.description()));
@@ -282,10 +295,12 @@ impl Layout {
             rects.extend(rectangles(model, p.id, &g, axis)?);
             row.push((p.id, g));
         }
-        let h = height.ok_or("開口の階高が未確定です")?;
+        let h = height.ok_or_else(|| WallSkipKind::InvalidInput.issue("開口の階高が未確定です"))?;
         let all = Projection::new(&rects);
         if all.width >= input.l || all.height >= h {
-            return Err("開口投影後の残り長さ・高さが正となりません".into());
+            return Err(
+                WallSkipKind::InvalidInput.issue("開口投影後の残り長さ・高さが正となりません")
+            );
         }
         let mut lower = adjacent(model, &row, false)?;
         let no_lower = lower.is_empty();
@@ -312,7 +327,7 @@ impl Layout {
             let (_, top) = row
                 .iter()
                 .find(|(_, g)| dot(axis, sub(g.top_center, p.geometry.bottom_center)).abs() < 1e-7)
-                .ok_or("最上階の枠梁を特定できません")?;
+                .ok_or_else(|| WallSkipKind::InvalidInput.issue("最上階の枠梁を特定できません"))?;
             ratios.push(height_reduction(
                 model,
                 &p.geometry,
@@ -326,7 +341,9 @@ impl Layout {
             .iter()
             .any(|&(r, b)| (r - r3).abs() > 1e-10 || b != base)
         {
-            return Err("スパン間で上下枠の高さ基準が一致しません".into());
+            return Err(
+                WallSkipKind::InvalidInput.issue("スパン間で上下枠の高さ基準が一致しません")
+            );
         }
         let r1 = 1.0 - 1.1 * all.width / input.l;
         let r2 = 1.0 - 1.1 * (all.width * all.height / (input.l * h)).sqrt();
@@ -371,7 +388,7 @@ fn products(model: &Model, id: ElemId) -> Products {
 #[derive(Default)]
 struct Report {
     components: Vec<CheckComponent>,
-    issues: Vec<String>,
+    issues: Vec<WallIssue>,
     provisions: crate::rc::ProvisionCheck,
 }
 
@@ -390,7 +407,8 @@ impl Report {
             format!("{label} 必要={demand:.2} {unit} 許容={resistance:.2} {unit}")
         };
         if !demand.is_finite() || !resistance.is_finite() || resistance < 0.0 {
-            self.issues.push(format!("{label} の値が不正です"));
+            self.issues
+                .push(WallSkipKind::InvalidInput.issue(format!("{label} の値が不正です")));
             return;
         }
         let ratio = if demand == 0.0 {
@@ -410,10 +428,21 @@ impl Report {
         });
     }
 
-    fn finish(self, outcome: CheckOutcome) -> CheckOutcome {
+    fn finish(self, outcome: WallResult) -> WallResult {
+        let mut kind = outcome
+            .as_ref()
+            .err()
+            .map_or(WallSkipKind::InvalidInput, |issue| issue.kind);
+        if self
+            .issues
+            .iter()
+            .any(|issue| issue.kind == WallSkipKind::MissingInput)
+        {
+            kind = WallSkipKind::MissingInput;
+        }
         let mut row = match outcome {
-            CheckOutcome::Checked(row) => row,
-            CheckOutcome::Skipped { reason } => CheckResult {
+            Ok(row) => row,
+            Err(WallIssue { reason, .. }) => CheckResult {
                 basis: "RC規準19条 開口補強".into(),
                 detail: reason,
                 components: vec![],
@@ -425,23 +454,25 @@ impl Report {
         if !self.issues.is_empty() || shear_missing {
             row.detail.push_str(&format!(
                 "、開口付き連続壁の未確認事項 {}",
-                self.issues.join("、")
+                self.issues
+                    .iter()
+                    .map(|issue| issue.reason.as_str())
+                    .collect::<Vec<_>>()
+                    .join("、")
             ));
             if row.ok() {
-                return CheckOutcome::Skipped {
-                    reason: format!(
-                        "{}、{}",
-                        row.detail,
-                        row.components
-                            .iter()
-                            .map(|c| c.detail.as_str())
-                            .collect::<Vec<_>>()
-                            .join("、")
-                    ),
-                };
+                return Err(kind.issue(format!(
+                    "{}、{}",
+                    row.detail,
+                    row.components
+                        .iter()
+                        .map(|c| c.detail.as_str())
+                        .collect::<Vec<_>>()
+                        .join("、")
+                )));
             }
         }
-        CheckOutcome::Checked(row)
+        Ok(row)
     }
 }
 
@@ -508,8 +539,8 @@ impl Layout {
         panels: &[Panel],
         input: &RcWallInput,
         end: usize,
-        outcome: CheckOutcome,
-    ) -> CheckOutcome {
+        outcome: WallResult,
+    ) -> WallResult {
         let mut report = Report::default();
         let model = context.model;
         let all_products = panels
@@ -522,12 +553,12 @@ impl Layout {
             let label = format!("壁 ID {}", p.id.0);
             let bars = products(model, p.id);
             if !p.span.ratio_confirmed || bars.contains(&None) {
-                report.issues.push(format!(
+                report.issues.push(WallSkipKind::InvalidInput.issue(format!(
                     "{label} の縦横筋比・材種または下限を確認できません"
-                ));
+                )));
             }
             if let Err(issue) = verify_concrete_only_applicability(model, &p.geometry, input.t) {
-                report.issues.push(format!("{label} {issue}"));
+                report.issues.push(issue.prefixed(&format!("{label} ")));
             }
             let list = openings(model, p.id);
             let local = Projection::new(
@@ -540,14 +571,18 @@ impl Layout {
             for (i, o) in list.iter().enumerate() {
                 let label = format!("{label} 開口{}", i + 1);
                 if let Err(reason) = check_columns(context, p, o, &mut report) {
-                    report.issues.push(format!("{label} {reason}"));
+                    report.issues.push(reason.prefixed(&format!("{label} ")));
                 }
                 let Some(r) = &o.reinforcement else {
-                    report.issues.push(format!("{label} の補強筋未入力"));
+                    report
+                        .issues
+                        .push(WallSkipKind::MissingInput.issue(format!("{label} の補強筋未入力")));
                     continue;
                 };
                 if let Err(reason) = o.validate() {
-                    report.issues.push(format!("{label} {reason}"));
+                    report
+                        .issues
+                        .push(WallSkipKind::InvalidInput.issue(format!("{label} {reason}")));
                     continue;
                 }
                 if input.t >= 200.0 && !r.double_layer {
@@ -560,9 +595,10 @@ impl Layout {
                     .replace(r.double_layer)
                     .is_some_and(|v| v != r.double_layer)
                 {
-                    report
-                        .issues
-                        .push(format!("{label} 単配筋・複配筋の指定と壁厚が不整合"));
+                    report.issues.push(
+                        WallSkipKind::InvalidInput
+                            .issue(format!("{label} 単配筋・複配筋の指定と壁厚が不整合")),
+                    );
                 }
                 let count = if r.double_layer { 2 } else { 1 };
                 for (side, edge) in r.edges.iter().enumerate() {
@@ -583,7 +619,9 @@ impl Layout {
                     (Some(ql), Some(Ok(source))) => ql[end] + source.factor * (total - ql[end]),
                     (None, None) => total,
                     _ => {
-                        report.issues.push(format!("{label} 長期成分不足"));
+                        report.issues.push(
+                            WallSkipKind::MissingInput.issue(format!("{label} 長期成分不足")),
+                        );
                         continue;
                     }
                 };
@@ -616,12 +654,16 @@ fn check_columns(
     panel: &Panel,
     o: &WallOpening,
     report: &mut Report,
-) -> Result<(), String> {
+) -> Result<(), WallIssue> {
     let model = context.model;
     let g = &panel.geometry;
-    let [left, _, right, _] = o.rect().ok_or("開口位置不足")?;
+    let [left, _, right, _] = o
+        .rect()
+        .ok_or_else(|| WallSkipKind::MissingInput.issue("開口位置不足"))?;
     for binding in context.side_columns.get().unwrap().wall_bindings(panel.id) {
-        let column = model.element(binding.column).ok_or("柱不足")?;
+        let column = model
+            .element(binding.column)
+            .ok_or_else(|| WallSkipKind::MissingInput.issue("柱不足"))?;
         let [a, b] = column_range(model, column, g.ex_bottom)?;
         let distance = if binding.side == 0 {
             left - b
@@ -629,7 +671,7 @@ fn check_columns(
             g.lw_bottom + a - right
         };
         if distance < 0.0 {
-            return Err("開口が側柱と重なります".into());
+            return Err(WallSkipKind::InvalidInput.issue("開口が側柱と重なります"));
         }
         if distance < 300.0 {
             let (_, _, pw) = super::column_properties(model, column, g.ex_bottom)?;

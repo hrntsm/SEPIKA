@@ -1,6 +1,6 @@
 //! 準備計算ビュー（下ドック「準備計算」タブ）。
 //!
-//! [`crate::app::PreparationResult`] を表として表示し、解析前に階の分布・剛域・
+//! [`PreparationResult`] を表として表示し、解析前に階の分布・剛域・
 //! Ai 分布・荷重集計を確認できるようにする。CSV エクスポート
 //! （[`crate::summary::build_preparation_csv`]）にも対応する。
 
@@ -11,8 +11,9 @@ use sepika_core::units::to_display::{area_cm2, force_kn, inertia_cm4, length_m, 
 use crate::app::{
     ai_mode_label, load_case_kind_label, member_kind_label, member_rank_label, soil_class_label,
     steel_member_use_label, story_level_kind_label, story_structure_label, zone_source_label, App,
-    PreparationResult, RIGID_ZONE_RATIO_WARN,
+    RIGID_ZONE_RATIO_WARN,
 };
+use sepika_job::preparation_result::PreparationResult;
 
 /// 準備計算ビュー内の表示切替。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

@@ -44,7 +44,7 @@ impl App {
 
     /// 質点系固有値（時刻歴なし）をバックグラウンドで実行する。
     pub fn start_lumped_mass_eigen_job(&mut self) {
-        self.start_lumped_mass_job(None, None, "質点系固有値");
+        self.start_lumped_mass_job(None, None);
     }
 
     /// 質点系時刻歴をバックグラウンドで実行する（固有値も同時に算定する）。
@@ -92,14 +92,13 @@ impl App {
         if !self.time_history_source_is_unchanged(&input.source) {
             return;
         }
-        self.start_lumped_mass_job(Some(input.data), Some(input.source), "質点系時刻歴");
+        self.start_lumped_mass_job(Some(input.data), Some(input.source));
     }
 
     fn start_lumped_mass_job(
         &mut self,
         accel: Option<Vec<f64>>,
         mut source: Option<TimeHistorySource>,
-        label: &'static str,
     ) {
         if !self.begin_analysis_job() {
             return;
@@ -132,7 +131,10 @@ impl App {
         let model = self.core.model.clone();
         let cfg = self.core.analysis_cfg;
         let (res_x, res_y, po_x, po_y) = self.lumped_static_and_pushover();
-        self.spawn_analysis_job(label, move || {
+        let kind = AnalysisJobKind::LumpedMass {
+            time_history: accel.is_some(),
+        };
+        self.spawn_analysis_job(kind, move || {
             let computed = Self::run_compute(|| {
                 match sepika_job::compute::compute_lumped_mass(
                     model,
@@ -353,12 +355,12 @@ impl App {
                     bundle.record_scoped_input(key, input, self.result_source_reference());
                     bundle.upsert_lumped_result(case_id, result.clone());
                     self.core.scoped.results = Some(bundle);
-                    self.set_lumped_mass_view(Some(case_id), &result);
+                    self.set_lumped_mass_view(Some(case_id), result);
                     self.core.scoped.staleness.mark_non_calc_edited();
                     self.core.scoped.staleness.mark_fresh();
                 } else {
                     self.core.scoped.results = Some(bundle);
-                    self.set_lumped_mass_view(None, &result);
+                    self.set_lumped_mass_view(None, result);
                     self.core.scoped.staleness.mark_non_calc_edited();
                     self.core.scoped.staleness.last_run = Some(SystemTime::now());
                 }
@@ -402,7 +404,7 @@ impl App {
         let Some(name) = self.core.scoped.lumped_wave_library_selection.clone() else {
             return;
         };
-        let Some(content) = self.read_wave_file(&dir.join(&name)) else {
+        let Some(file) = self.read_wave_file(&dir.join(&name)) else {
             return;
         };
         let mut cfg = self.core.analysis_cfg;
@@ -411,11 +413,10 @@ impl App {
             SeismicDir::X => ThDir::X,
             SeismicDir::Y => ThDir::Y,
         };
-        let Some(wave) = self.ground_motion_or_report(&cfg, &content) else {
+        let Some(wave) = self.ground_motion_or_report(&cfg, &file.content) else {
             return;
         };
-        self.core.scoped.lumped_wave_library_selected_sha256 =
-            sepika_io::wave_library::wave_sha256(dir, &name).ok();
+        self.core.scoped.lumped_wave_library_selected_sha256 = Some(file.sha256);
         match sepika_job::lumped_accel_from_wave(&wave, self.core.analysis_cfg.lumped_dir) {
             Ok(accel) => {
                 let input = self.lumped_time_history_input(accel, name);

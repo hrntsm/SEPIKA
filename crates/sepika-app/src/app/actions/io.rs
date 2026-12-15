@@ -215,7 +215,7 @@ impl App {
         }));
         let prep_bytes = self.encoded_or_notice(prep, "準備計算の結果");
         let results_bytes = self.encoded_or_notice(results, "解析結果");
-        let analysis_settings_bytes = self.encoded_or_notice(analysis_settings, "解析タブの設定値");
+        let analysis_settings_bytes = self.encoded_or_notice(analysis_settings, "解析設定");
 
         if include_recording.is_none() {
             let has_recording = self
@@ -333,12 +333,12 @@ impl App {
 
     /// プロジェクトを指定パスから読み込む。成功時はモデルを差し替える。
     ///
-    /// 準備計算の結果・解析結果・解析タブの設定値が同梱されていれば復元し、
+    /// 準備計算の結果・解析結果・解析設定が同梱されていれば復元し、
     /// 実行済み扱いにする。ただし現在の標準パネル適用条件を満たさない旧成功成果は、
     /// 共通理由の未算定記録を確認して利用不可にする。準備計算・解析結果は、同梱がない・復号に失敗した場合は
-    /// 未実行のままとし、解析実行時または「準備計算 実行」で再計算する。解析タブの
-    /// 設定値は、同梱がない・復号に失敗した場合はモデル差し替え直後の値を用いる。ただし質量モデルの方式
-    /// （`mass_method`）だけは、解析タブの設定値の同梱有無によらず、読み込んだ
+    /// 未実行のままとし、解析または準備計算の実行時に再計算する。
+    /// 解析設定は同梱がない・復号に失敗した場合はモデル差し替え直後の値を用いる。ただし質量モデルの方式
+    /// （`mass_method`）だけは、解析設定の同梱有無によらず、読み込んだ
     /// モデル側の値へ必ず同期する（単一情報源の原則。詳細は本体側のコメント参照）。
     pub fn open_project_from(&mut self, path: std::path::PathBuf) {
         self.core.scoped.last_error = None;
@@ -352,10 +352,9 @@ impl App {
                 if !self.load_model(contents.model) {
                     return;
                 }
-                if let Some(saved) = self.decode_on_load::<SavedAnalysisSettings>(
-                    contents.analysis_settings,
-                    "解析タブの設定値",
-                ) {
+                if let Some(saved) = self
+                    .decode_on_load::<SavedAnalysisSettings>(contents.analysis_settings, "解析設定")
+                {
                     if let Some(settings) = saved.design_settings {
                         settings.apply(&mut self.core);
                     }

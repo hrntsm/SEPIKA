@@ -3,6 +3,7 @@
 //! `panels` からの構造分割。アルゴリズム変更は行わない。
 
 use super::*;
+use sepika_job::settings::{ThDampingModel, ThDir};
 
 impl App {
     /// 解析パネル共通ヘッダ（最終実行・stale 表示）。
@@ -449,7 +450,7 @@ impl App {
                 .scoped
                 .job
                 .as_ref()
-                .is_some_and(|j| j.label == "増分解析")
+                .is_some_and(|j| j.kind == AnalysisJobKind::Pushover)
             {
                 ui.spinner();
             }
@@ -619,7 +620,7 @@ impl App {
                 .scoped
                 .job
                 .as_ref()
-                .is_some_and(|j| j.label.starts_with("時刻歴応答"))
+                .is_some_and(|j| matches!(j.kind, AnalysisJobKind::TimeHistory { .. }))
             {
                 ui.spinner();
             }
@@ -942,7 +943,7 @@ impl App {
                 .scoped
                 .job
                 .as_ref()
-                .is_some_and(|j| j.label.starts_with("質点系"))
+                .is_some_and(|j| matches!(j.kind, AnalysisJobKind::LumpedMass { .. }))
             {
                 ui.spinner();
             }

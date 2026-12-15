@@ -6,7 +6,7 @@ use sepika_core::model::{
 };
 use sepika_core::units::to_display::{force_kn, stiffness_kn_per_mm, viscous_c0_kn};
 use sepika_core::units::to_internal;
-use sepika_core::wall_expand::{self, WallExpansionIndex};
+use sepika_core::wall_expand::with_wall_index;
 use sepika_edit::{
     AddDamper, AddMember, DeleteMember, DeleteWallPlate, SetDamperProps, SetElementSection,
     SetMemberForceRegime, SetMemberHysteresis, SetMemberHysteresisTh,
@@ -14,7 +14,6 @@ use sepika_edit::{
 };
 use sepika_element::factory::FrameAnalysisMethod;
 use sepika_job::prepare::PreparedFrameAnalysis;
-use std::borrow::Cow;
 
 /// 要素の節点 ID をカンマ区切りで並べたセル文字列。
 /// 要素が見つからない場合は空文字列。
@@ -94,28 +93,6 @@ fn force_regime_label(method: ForceRegime) -> &'static str {
     match method {
         ForceRegime::Fiber => "ファイバー",
         ForceRegime::ConcentratedSpring => "材端集中ばね",
-    }
-}
-
-/// 部材表の表示用モデル。壁版から生成された `ElementKind::Wall` を含めるため、
-/// 壁版を持つモデルでは [`wall_expand::expand_wall_elements`] の結果を使う。
-struct MembersTableView<'a> {
-    model: Cow<'a, Model>,
-    wall_index: Option<WallExpansionIndex>,
-}
-
-fn members_table_view<'a>(model: &'a Model) -> MembersTableView<'a> {
-    if wall_expand::model_has_wall_plates_to_expand(model) {
-        let (expanded, index, _) = wall_expand::expand_wall_elements(model);
-        MembersTableView {
-            model: Cow::Owned(expanded),
-            wall_index: Some(index),
-        }
-    } else {
-        MembersTableView {
-            model: Cow::Borrowed(model),
-            wall_index: None,
-        }
     }
 }
 
@@ -325,12 +302,8 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
         pending_delete,
         selected_member,
     ) = {
-        let view = members_table_view(&app.session.core.model);
-        if view
-            .wall_index
-            .as_ref()
-            .is_some_and(|index| !index.is_empty())
-        {
+        let (view, wall_index) = with_wall_index(&app.session.core.model);
+        if wall_index.as_ref().is_some_and(|index| !index.is_empty()) {
             ui.label(
                 egui::RichText::new(
                     "耐震壁（Wall）は壁版から生成された解析要素です。断面の変更は「壁版」タブ、\
@@ -361,7 +334,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
             ui.separator();
         }
 
-        let n = view.model.elements.len();
+        let n = view.elements.len();
         let mut pending_section: Vec<(ElemId, u32)> = Vec::new();
         let mut pending_force_regime = None;
         let mut pending_hysteresis: Vec<(ElemId, HysteresisModel)> = Vec::new();
@@ -391,8 +364,8 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
             n,
             |row| {
                 let i = row.index();
-                let elem = &view.model.elements[i];
-                let steel_nm_end_spring = view.model.uses_steel_nm_end_springs(elem);
+                let elem = &view.elements[i];
+                let steel_nm_end_spring = view.uses_steel_nm_end_springs(elem);
                 let steel_elastic_wall_girder = steel_nm_end_spring
                     && matches!(
                         prepared.ok().and_then(|report| {
@@ -400,8 +373,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                         }),
                         Some(Ok(decision)) if decision.method == FrameAnalysisMethod::Elastic
                     );
-                let generated_wall = view
-                    .wall_index
+                let generated_wall = wall_index
                     .as_ref()
                     .and_then(|index| index.plate_of(elem.id));
                 let is_focus = app.ui.scoped.selection.active_member() == Some(elem.id);
@@ -532,7 +504,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                     .response
                     .on_hover_text(hover);
                 });
-                row.col(|ui| match view.model.element_material(elem) {
+                row.col(|ui| match view.element_material(elem) {
                     Some(m) => {
                         let name = m.name.clone();
                         ui.label(&name).on_hover_text(format!(
@@ -556,7 +528,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                     }
                     let current = app.session.core.model.member_hysteresis(elem.id);
                     let selected_text = match current {
-                        None | Some(HysteresisModel::Auto) => auto_hysteresis_label(elem, view.model.as_ref(), AnalysisKind::Incremental, prepared.ok()),
+                        None | Some(HysteresisModel::Auto) => auto_hysteresis_label(elem, view.as_ref(), AnalysisKind::Incremental, prepared.ok()),
                         Some(r) => r.label().to_string(),
                     };
                     let enabled = member_hysteresis_editable(generated_wall.is_some(), elem.kind);
@@ -596,7 +568,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                     let current_th_raw = app.session.core.model.member_hysteresis_th_raw(elem.id);
                     let selected_text = match current_th_raw {
                         None if !steel_nm_end_spring => "増分と同じ".to_string(),
-                        None | Some(HysteresisModel::Auto) => auto_hysteresis_label(elem, view.model.as_ref(), AnalysisKind::TimeHistory, prepared.ok()),
+                        None | Some(HysteresisModel::Auto) => auto_hysteresis_label(elem, view.as_ref(), AnalysisKind::TimeHistory, prepared.ok()),
                         Some(r) => r.label().to_string(),
                     };
                     let enabled = member_hysteresis_editable(generated_wall.is_some(), elem.kind);
@@ -636,7 +608,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
                     });
                 });
                 row.col(|ui| {
-                    let enabled = generated_wall.is_none() && elem.kind == ElementKind::Beam && matches!(view.model.element_section(elem).and_then(|section| section.shape.as_ref()), Some(sepika_core::section_shape::SectionShape::RcBeamRect { .. }));
+                    let enabled = generated_wall.is_none() && elem.kind == ElementKind::Beam && matches!(view.element_section(elem).and_then(|section| section.shape.as_ref()), Some(sepika_core::section_shape::SectionShape::RcBeamRect { .. }));
                     use sepika_core::model::RcBeamReference;
                     let current = app.session.core.model.member_rc_beam_reference(elem.id);
                     let reference = RcBeamReference::AntisymmetricHalfMemberWithoutAxialForce;
@@ -681,7 +653,7 @@ pub fn members_table(ui: &mut egui::Ui, app: &mut App) {
         );
 
         (
-            view.wall_index,
+            wall_index,
             pending_section,
             pending_force_regime,
             pending_hysteresis,
@@ -1448,23 +1420,19 @@ mod tests {
         });
 
         let base = model.elements.len();
-        let view = members_table_view(&model);
-        assert_eq!(view.model.elements.len(), base + 1);
+        let (view, wall_index) = with_wall_index(&model);
+        assert_eq!(view.elements.len(), base + 1);
         assert!(
-            view.model
-                .elements
-                .iter()
-                .any(|e| e.kind == ElementKind::Wall),
+            view.elements.iter().any(|e| e.kind == ElementKind::Wall),
             "生成壁が部材表ビューに含まれる"
         );
         let wall = view
-            .model
             .elements
             .iter()
             .find(|e| e.kind == ElementKind::Wall)
             .expect("wall");
         assert_eq!(
-            view.wall_index.as_ref().and_then(|i| i.plate_of(wall.id)),
+            wall_index.as_ref().and_then(|i| i.plate_of(wall.id)),
             Some(WallPlateId(0))
         );
     }
@@ -1473,9 +1441,9 @@ mod tests {
     #[test]
     fn members_table_view_borrows_without_wall_plates() {
         let model = Model::default();
-        let view = members_table_view(&model);
-        assert!(matches!(view.model, Cow::Borrowed(_)));
-        assert!(view.wall_index.is_none());
+        let (view, wall_index) = with_wall_index(&model);
+        assert!(matches!(view, std::borrow::Cow::Borrowed(_)));
+        assert!(wall_index.is_none());
     }
 
     /// 生成壁の履歴則コンボは編集不可（`SetMemberHysteresis` が入力モデル上で Noop）。

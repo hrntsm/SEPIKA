@@ -24,6 +24,7 @@ pub mod material_strength;
 pub mod member_design_check;
 pub mod rc;
 pub mod steel;
+pub mod steel_route_two;
 /// 部材の終局せん断・曲げ・軸力と大地震時の付着を照査する。
 pub mod ultimate;
 pub mod wall_opening;
@@ -193,7 +194,9 @@ pub(crate) fn available_components(forces: [f64; 6]) -> [Option<f64>; 6] {
 }
 
 /// 検定式の種別（検定比の内訳表示用）。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum CheckKind {
     /// 曲げ
     Bending,

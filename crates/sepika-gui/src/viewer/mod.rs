@@ -467,7 +467,7 @@ impl Default for CmqAxes {
     }
 }
 
-pub use crate::app::check_ratio::CheckRatioFilter;
+pub use sepika_design_jp::CheckRatioFilter;
 
 /// 描画対象の部材の絞り込み（2D 構面表示）。
 ///
@@ -623,25 +623,7 @@ use support::{
     draw_support_legend, draw_support_symbol, support_kind, supports_visible, SupportKind,
 };
 
-/// ビューア表示用に、壁の解析要素（`ElementKind::Wall`。D5により生成専用）を
-/// 含むモデルを返す。壁の解析要素は `model` 自体には存在せず、`WallRegion`/
-/// `WallPlate` から都度生成する（D5・`sepika_core::wall_expand`）。
-///
-/// ビューアは毎フレーム呼ばれるため、壁版を1つも持たないモデルでは `expand_wall_elements` が伴う
-/// `model.clone()` を払わずそのまま借用する
-/// （`model_has_wall_plates_to_expand` によるガード。
-/// `sepika_job::prepare::apply_rigid_zones_and_panels` と同じ性能ガード）。
-/// 壁版を持つモデルでは毎フレーム展開し直す（展開処理自体は壁版数に比例し
-/// 軽いため許容する。境界検出（`rebuild_wall_regions`）は都度実行しない）。
-pub(crate) fn wall_expanded_view_model(
-    model: &sepika_core::model::Model,
-) -> std::borrow::Cow<'_, sepika_core::model::Model> {
-    if sepika_core::wall_expand::model_has_wall_plates_to_expand(model) {
-        std::borrow::Cow::Owned(sepika_core::wall_expand::expand_wall_elements(model).0)
-    } else {
-        std::borrow::Cow::Borrowed(model)
-    }
-}
+pub(crate) use sepika_core::wall_expand::with_wall_elements as wall_expanded_view_model;
 
 pub use camera::CameraState;
 pub use deform::TimeHistoryScaleCache;

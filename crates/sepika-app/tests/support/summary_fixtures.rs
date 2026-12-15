@@ -1,5 +1,6 @@
 fn incomplete_check_app(ratios: &[f64]) -> App {
-    use crate::app::{JointCheck, MemberChecks, PositionCheck};
+    use crate::app::MemberChecks;
+    use sepika_design_jp::{joint_wiring::JointCheck, steel_route_two::PositionCheck};
     use sepika_core::ids::{ElemId, NodeId, WallPlateId};
     use sepika_design_jp::wall_check::{WallCheck, WallCheckKind};
     use sepika_design_jp::{CheckComponent, CheckKind, CheckOutcome, CheckResult};
@@ -20,7 +21,7 @@ fn incomplete_check_app(ratios: &[f64]) -> App {
     app.session_mut().core.scoped.results = Some(ResultsBundle {
         member_checks: vec![MemberChecks {
             elem: ElemId(0),
-            positions: vec![PositionCheck {
+            positions: vec![PositionCheck {seismic_scope:None,
                 xi: 0.5,
                 outcome: outcome.clone(),
             }],
@@ -28,6 +29,8 @@ fn incomplete_check_app(ratios: &[f64]) -> App {
         joint_checks: vec![JointCheck {
             node: NodeId(0),
             label: "接合部".into(),
+            kind: sepika_design_jp::joint_wiring::JointKind::RcInput,
+            seismic_scope:None,
             outcome: outcome.clone(),
         }],
         wall_checks: vec![WallCheck {
@@ -38,6 +41,7 @@ fn incomplete_check_app(ratios: &[f64]) -> App {
             kind: WallCheckKind::AllowableShear,
             shear_method: None,
             seismic_target: true,
+            seismic_scope: None,
             skip_kind: None,
             outcome,
             reference_skeleton: None,

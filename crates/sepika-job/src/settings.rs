@@ -1,10 +1,10 @@
-//! 解析条件（GUI の「解析」タブの設定値に対応する。GUI 非依存）。
+//! 解析条件。
 
 pub use sepika_load::ai::SoilClass;
 use sepika_solver::dynamic::lumped_mass::{LumpedStiffnessSource, StickDim};
 use sepika_solver::statics::analysis::{AiMode, SeismicCfg, SeismicDir};
 
-/// 解析タブの設定値（GUI 非依存）。
+/// 解析の設定値。
 ///
 /// `.ovika`（`sepika-io` の `OvikaExtras::analysis_settings`）へ同梱される。
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]

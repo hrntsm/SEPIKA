@@ -374,7 +374,7 @@ fn design602_failed_analysis_and_rejected_job_do_not_make_design_current() {
     assert!(app.require_design_input().is_err());
     let (sender, receiver) = std::sync::mpsc::channel();
     drop(sender);
-    app.session.core.scoped.job = Some(app.test_job("異常終了fixture", receiver));
+    app.session.core.scoped.job = Some(app.test_job(AnalysisJobKind::LinearStatic, receiver));
     assert!(app.poll_job());
     assert!(app.session.core.scoped.last_error.is_some());
     assert!(app.require_design_input().is_err());

@@ -1,6 +1,7 @@
 use super::super::*;
-use crate::app::result_validity::holding_analysis_model;
 use sepika_design_jp::secondary::holding_members::holding_rank_members;
+use sepika_job::holding::points::{holding_analysis_model, holding_run_sign};
+use sepika_job::holding::NoncollapsedStoryDs;
 use sepika_job::holding::{
     HoldingCalculation, HoldingInput, HoldingModel, HoldingOutput, HoldingRun,
 };
@@ -12,6 +13,16 @@ struct HoldingReport {
     output: HoldingOutput,
     column_details: Vec<String>,
     column_unavailable: Vec<String>,
+    needs_analysis: bool,
+}
+
+pub struct HoldingReview {
+    pub calculation: HoldingCalculation,
+    pub collapse_details: Vec<String>,
+    pub source: Option<HoldingCapacitySource>,
+    pub wall_details: Vec<String>,
+    pub column_details: Vec<String>,
+    pub needs_analysis: bool,
 }
 
 impl App {
@@ -68,7 +79,41 @@ impl App {
     pub fn compute_holding_capacity_with_wall_failure(
         &mut self,
     ) -> (HoldingCalculation, Vec<String>) {
-        let (candidate, stories, shortfalls) = self.compute_holding_with_stories();
+        let preparation = self.apply_rigid_zones_for_analysis();
+        let review = self.review_holding(preparation);
+        let scoped = &mut self.core.scoped;
+        scoped.holding_capacity_source = review.source;
+        scoped.ds_wall_details = review.wall_details;
+        scoped.ds_column_details = review.column_details;
+        (review.calculation, review.collapse_details)
+    }
+
+    /// 準備済みのモデルと記録済みの解析結果から現在の判定を返し、採用状態を変更しない。
+    pub fn holding_review(&self) -> HoldingReview {
+        self.review_holding(Ok(()))
+    }
+
+    fn review_holding(&self, preparation: Result<(), String>) -> HoldingReview {
+        let mut report = HoldingReport::default();
+        let candidate = preparation.and_then(|()| self.evaluate_holding(&mut report));
+        let (calculation, collapse_details) = self.holding_verdict(candidate, &mut report);
+        HoldingReview {
+            calculation,
+            collapse_details,
+            source: report.output.source,
+            wall_details: report.output.wall_details,
+            column_details: report.column_details,
+            needs_analysis: report.needs_analysis || report.output.needs_analysis,
+        }
+    }
+
+    fn holding_verdict(
+        &self,
+        candidate: HoldingCalculation,
+        report: &mut HoldingReport,
+    ) -> (HoldingCalculation, Vec<String>) {
+        let stories = &report.output.noncollapsed;
+        let shortfalls = std::mem::take(&mut report.output.shortfalls);
         let mut details = Vec::new();
         if !stories.is_empty() {
             details.push(crate::summary::NONCOLLAPSED_CAUTION.to_owned());
@@ -81,22 +126,15 @@ impl App {
                 return (Err(reasons.join("\n")), details);
             }
         };
-        let same_step = self
-            .core
-            .scoped
-            .holding_capacity_source
-            .as_ref()
-            .is_some_and(|source| {
-                source.other_collapse.is_some()
-                    && self.current_rc_wall_report_run().is_some_and(|run| {
-                        run.has_brittle_break()
-                            && run.steps.len() == source.ds_point.step as usize + 1
-                    })
-            });
-        let wall_failure_ds: Vec<_> = self
-            .core
-            .scoped
-            .holding_capacity_source
+        let same_step = report.output.source.as_ref().is_some_and(|source| {
+            source.other_collapse.is_some()
+                && self.current_rc_wall_report_run().is_some_and(|run| {
+                    run.has_brittle_break() && run.steps.len() == source.ds_point.step as usize + 1
+                })
+        });
+        let wall_failure_ds: Vec<_> = report
+            .output
+            .source
             .iter()
             .flat_map(|source| {
                 candidate
@@ -126,14 +164,13 @@ impl App {
             })
             .collect();
         details.extend(wall_failure_ds);
-        let mut reasons = self.holding_reasons(&self.core.scoped.ds_column_unavailable);
+        let mut reasons = self.holding_reasons(&report.column_unavailable);
         if reasons.is_empty() {
             (Ok(candidate), details)
         } else {
             reasons.splice(0..0, shortfalls);
-            self.core.scoped.holding_capacity_source = None;
-            self.core.scoped.ds_beta_u_by_story.clear();
-            self.core.scoped.ds_wall_details.clear();
+            report.output.source = None;
+            report.output.wall_details.clear();
             (Err(reasons.join("\n")), details)
         }
     }
@@ -161,33 +198,15 @@ impl App {
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn compute_unconfirmed_holding_capacity(&mut self) -> HoldingCalculation {
-        self.compute_holding_with_stories().0
-    }
-
-    fn compute_holding_with_stories(
-        &mut self,
-    ) -> (HoldingCalculation, Vec<NoncollapsedStoryDs>, Vec<String>) {
         let mut report = HoldingReport::default();
         let candidate = self
             .apply_rigid_zones_for_analysis()
             .and_then(|()| self.evaluate_holding(&mut report));
         let scoped = &mut self.core.scoped;
         scoped.holding_capacity_source = report.output.source;
-        scoped.ds_beta_u_by_story = scoped
-            .holding_capacity_source
-            .as_ref()
-            .map(|source| source.ds_forces.iter().map(|force| force.beta_u).collect())
-            .unwrap_or_default();
-        scoped.ds_beta_u_unavailable = false;
-        scoped.ds_rank_fallback_stories.clear();
         scoped.ds_wall_details = report.output.wall_details;
         scoped.ds_column_details = report.column_details;
-        scoped.ds_column_unavailable = report.column_unavailable;
-        (
-            candidate,
-            report.output.noncollapsed,
-            report.output.shortfalls,
-        )
+        candidate
     }
 
     fn evaluate_holding(&self, report: &mut HoldingReport) -> HoldingCalculation {
@@ -214,18 +233,20 @@ impl App {
             .into_iter()
             .chain(column_qu.unavailable)
             .collect();
+        report.needs_analysis = self.core.model.stories.is_empty();
         let demand = model.demand(&self.core.analysis_cfg, view_dir)?;
         let results = self.core.scoped.results.as_ref();
         let saved_for = |purpose| {
             results?.holding_evaluations.iter().find(|entry| {
                 entry.point.direction == view_dir
                     && entry.point.purpose == purpose
-                    && result_validity::holding_run_sign(&entry.run) == sign
+                    && holding_run_sign(&entry.run) == sign
             })
         };
         let saved_ds = saved_for(EvaluationPurpose::Ds);
         let saved_capacity = saved_for(EvaluationPurpose::HoldingCapacity);
         if saved_ds.is_some_and(|entry| !self.holding_evaluation_is_current(entry)) {
+            report.needs_analysis = true;
             return Err("Ds判定用の評価点の方向・生成入力が現在の計算入力と一致しません".into());
         }
         let mut dependencies = vec![
@@ -244,15 +265,16 @@ impl App {
             .filter_map(|key| self.require_result_input(key).err())
             .collect();
         if !reasons.is_empty() {
+            report.needs_analysis = true;
             return Err(reasons.join("\n"));
         }
         let latest = results
             .and_then(|r| r.pushover_for_dir(view_dir))
-            .filter(|run| result_validity::holding_run_sign(run) == sign);
-        let po = saved_ds
-            .map(|e| &e.run)
-            .or(latest)
-            .ok_or("対象方向・符号の増分解析結果がありません。増分解析を実行してください")?;
+            .filter(|run| holding_run_sign(run) == sign);
+        let po = saved_ds.map(|e| &e.run).or(latest).ok_or_else(|| {
+            report.needs_analysis = true;
+            "対象方向・符号の増分解析結果がありません。増分解析を実行してください"
+        })?;
         let ds_conditions = saved_ds.map_or(self.core.analysis_cfg, |e| e.conditions);
         let capacity_conditions = saved_capacity.map_or(self.core.analysis_cfg, |e| e.conditions);
         let key = ResultInputKey::Pushover(view_dir);
@@ -1198,8 +1220,25 @@ mod tests {
         assert!((story.qu - baseline.qu).abs() < 1e-6);
         assert!((story.qun - baseline.qun).abs() < 1e-6);
         assert_eq!(
-            app.core.scoped.ds_beta_u_by_story,
-            reference.core.scoped.ds_beta_u_by_story
+            app.core
+                .scoped
+                .holding_capacity_source
+                .as_ref()
+                .unwrap()
+                .ds_forces
+                .iter()
+                .map(|f| f.beta_u)
+                .collect::<Vec<_>>(),
+            reference
+                .core
+                .scoped
+                .holding_capacity_source
+                .as_ref()
+                .unwrap()
+                .ds_forces
+                .iter()
+                .map(|f| f.beta_u)
+                .collect::<Vec<_>>()
         );
         let csv = crate::summary::build_report_csv(&app);
         let row = csv
@@ -1400,6 +1439,46 @@ mod tests {
     }
 
     #[test]
+    fn a_shortened_story_record_requests_analysis_before_selecting_a_layer() {
+        let mut app = wall_shear_app_with_layers(500.0, true, 3);
+        let review = app.holding_review();
+        assert!(!review.needs_analysis, "{:?}", review.calculation.err());
+        let run = app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .pushover_x
+            .as_mut()
+            .unwrap();
+        let step = run.ds_evaluation.as_ref().unwrap().step;
+        let record = run
+            .confirmed_history
+            .as_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|r| r.step == step)
+            .unwrap();
+        assert_eq!(record.cuts.len(), 3);
+        record.cuts.pop();
+        run.capacity_curve
+            .iter_mut()
+            .find(|r| r.step == step)
+            .unwrap()
+            .story_shear
+            .pop()
+            .unwrap();
+        let review = app.holding_review();
+        assert!(
+            review.needs_analysis,
+            "{:?}",
+            review.calculation.as_ref().err()
+        );
+        assert!(review.calculation.is_err());
+    }
+
+    #[test]
     fn current_wall_failure_csv_holds_when_loading_settings_change() {
         let mut app = wall_shear_app(500.0);
         let csv = crate::summary::build_report_csv(&app);
@@ -1414,7 +1493,7 @@ mod tests {
 
     #[test]
     fn wall_failure_with_same_step_confirmation_keeps_column_bond_ng() {
-        use crate::app::result_validity::OtherCollapseScope;
+        use sepika_job::holding::points::OtherCollapseScope;
         use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::Ds;
         let mut app = wall_shear_app(500.0);
         app.adopt_holding_evaluation(Ds).unwrap();
@@ -1479,7 +1558,7 @@ mod tests {
 
     #[test]
     fn removing_earlier_collapse_restores_the_original_column_bond_failure() {
-        use crate::app::result_validity::OtherCollapseScope;
+        use sepika_job::holding::points::OtherCollapseScope;
         use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::Ds;
         let mut app = wall_shear_app(500.0);
         app.adopt_holding_evaluation(Ds).unwrap();
@@ -1515,7 +1594,7 @@ mod tests {
 
     #[test]
     fn independently_confirmed_collapse_uses_earlier_same_run_for_both_evaluations() {
-        use crate::app::result_validity::OtherCollapseScope;
+        use sepika_job::holding::points::OtherCollapseScope;
         use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::Ds;
         let mut app = wall_shear_app(500.0);
         app.adopt_holding_evaluation(Ds).unwrap();
@@ -1623,8 +1702,8 @@ mod tests {
 
     #[test]
     fn brittle_qu_needs_a_separate_collapse_for_ds_and_survives_save() {
-        use crate::app::result_validity::OtherCollapseScope;
         use sepika_core::model::RcBrittleMember;
+        use sepika_job::holding::points::OtherCollapseScope;
         use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::Ds;
         let mut model = crate::app::rc_wall_side_column_tests::fixture::expanded_model();
         model.elements.pop();
@@ -1727,7 +1806,7 @@ mod tests {
 
     #[test]
     fn first_lateral_step_can_be_confirmed_when_gravity_is_omitted() {
-        use crate::app::result_validity::OtherCollapseScope;
+        use sepika_job::holding::points::OtherCollapseScope;
         use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::Ds;
         let mut app = wall_shear_app_with_layers(500.0, false, 1);
         let run = app.displayed_pushover().unwrap();
@@ -1752,7 +1831,7 @@ mod tests {
 
     #[test]
     fn partial_collapse_report_uses_earlier_step_for_collapsed_and_other_layers() {
-        use crate::app::result_validity::OtherCollapseScope;
+        use sepika_job::holding::points::OtherCollapseScope;
         use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose::Ds;
         let mut app = wall_shear_app_with_layers(500.0, true, 3);
         app.adopt_holding_evaluation(Ds).unwrap();

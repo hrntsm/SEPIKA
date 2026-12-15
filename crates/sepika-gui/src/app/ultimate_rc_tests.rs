@@ -701,7 +701,7 @@ fn rc_ultimate_ovika_rejects_nonfinite_rp_retired_settings_and_old_response_cont
     assert!(reopened.session.core.log.entries.iter().any(|entry| {
         entry
             .message
-            .contains("保存された解析タブの設定値を読み込めませんでした")
+            .contains("保存された解析設定を読み込めませんでした")
             && entry.message.contains("ultimate_")
     }));
     assert!(reopened.pushover_for(SeismicDir::X).is_none());

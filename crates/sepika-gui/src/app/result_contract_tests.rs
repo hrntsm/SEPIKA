@@ -1,5 +1,6 @@
 use super::*;
 use sepika_core::result_contract::{ANALYSIS_CONTRACT_VERSION, DESIGN_CONTRACT_VERSION};
+use sepika_design_jp::joint_wiring::JointCheck;
 
 include!("../../../sepika-app/tests/support/result_contract_fixtures.rs");
 
@@ -276,18 +277,12 @@ fn rc_joint_1377_skipped_survives_json_ovika_and_report_and_design51_expires() {
     }
     let mut app = App::default();
     app.load_model(fixture::model());
-    let joint_checks = sepika_design_jp::joint_wiring::collect_joint_checks(
+    let joint_checks = sepika_design_jp::joint_wiring::collect_frame_joint_checks(
         &app.session.core.model,
         &[],
+        &[],
         sepika_design_jp::LoadTerm::Short,
-    )
-    .into_iter()
-    .map(|(node, label, outcome)| JointCheck {
-        node,
-        label,
-        outcome,
-    })
-    .collect();
+    );
     app.session.core.scoped.results = Some(ResultsBundle {
         joint_checks,
         ..Default::default()
@@ -399,6 +394,12 @@ fn rc_joint_reference_ratio_stays_visible_without_a_pass_verdict() {
             JointCheck {
                 node: NodeId(0),
                 label: label.into(),
+                kind: sepika_design_jp::joint_wiring::JointKind::RcShear {
+                    axis: 0,
+                    positive_side: None,
+                    role: sepika_design_jp::joint_wiring::RcJointRole::Reference,
+                },
+                seismic_scope: None,
                 outcome: CheckOutcome::Checked(CheckResult {
                     basis: reason.into(),
                     detail: String::new(),
@@ -419,6 +420,12 @@ fn rc_joint_reference_ratio_stays_visible_without_a_pass_verdict() {
             JointCheck {
                 node: NodeId(0),
                 label: "接合部(RC) 別途照査".into(),
+                kind: sepika_design_jp::joint_wiring::JointKind::RcShear {
+                    axis: 0,
+                    positive_side: None,
+                    role: sepika_design_jp::joint_wiring::RcJointRole::SeparateReview,
+                },
+                seismic_scope: None,
                 outcome: CheckOutcome::Skipped {
                     reason: reason.into(),
                 },
@@ -426,6 +433,8 @@ fn rc_joint_reference_ratio_stays_visible_without_a_pass_verdict() {
             JointCheck {
                 node: NodeId(0),
                 label: hoop.into(),
+                kind: sepika_design_jp::joint_wiring::JointKind::RcHoopRecommendation,
+                seismic_scope: None,
                 outcome: CheckOutcome::Skipped {
                     reason: hoop_basis.into(),
                 },

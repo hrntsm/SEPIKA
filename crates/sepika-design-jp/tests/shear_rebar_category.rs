@@ -38,7 +38,7 @@ fn assert_diagnostic(reason: &str, model: &Model, member: &str, category: Materi
         &format!("断面「{}」", model.sections[0].name),
         "せん断補強筋材料「SD345」",
         &format!("材料区分は「{}」", category.label()),
-        "断面タブでせん断補強筋に「鉄筋」区分の材料を割り当て",
+        "断面のせん断補強筋に「鉄筋」区分の材料を割り当て",
     ] {
         assert!(reason.contains(text), "{text}: {reason}");
     }
@@ -495,7 +495,7 @@ fn assert_fy_diagnostic(reason: &str, member: &str) {
         "部材 ID 0",
         "せん断補強筋材料「SD345」",
         "降伏強度 Fy",
-        "材料タブ",
+        "[N/mm²]",
         "正の有限値",
     ] {
         assert!(reason.contains(text), "{member} {text}: {reason}");
@@ -740,7 +740,7 @@ fn both_invalid_rebar_assignments_keep_independent_failures_and_both_diagnostics
         assert_diagnostic(reason, model, member, MaterialCategory::Concrete);
         for expected in [
             "主筋材料「SD345」の材料区分は「鋼材」",
-            "断面タブで主筋に「鉄筋」区分の材料を割り当て",
+            "断面の主筋に「鉄筋」区分の材料を割り当て",
         ] {
             assert!(reason.contains(expected), "{reason}");
         }

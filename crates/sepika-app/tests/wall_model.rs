@@ -1481,10 +1481,7 @@ fn test_holding_capacity_auto_rank_detects_wall_before_ds_hold() {
     assert!(reason.contains("壁せん断破壊時のβuは採用保留"), "{reason}");
     assert!(reason.contains("RC壁版 ID 0"), "{reason}");
 
-    assert!(
-        !app.core.scoped.ds_beta_u_unavailable,
-        "壁専用応答を利用して壁を検出し βu を算定する"
-    );
+    assert!(app.core.scoped.holding_capacity_source.is_none());
 }
 
 #[test]

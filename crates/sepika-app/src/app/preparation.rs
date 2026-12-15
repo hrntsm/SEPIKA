@@ -2,7 +2,6 @@
 
 use super::*;
 use sepika_core::model::{LoadCaseKind, StoryLevelKind, StoryStructure, ZoneSource};
-pub use sepika_job::preparation_result::*;
 
 /// 剛域比がこの値を超える部材を「剛域が大きい」として注意喚起する
 /// （可とう長が材長の半分を切ると応力・剛性が剛域の設定に強く支配されるため、
@@ -454,6 +453,23 @@ mod tests {
             reopened.prepared_frame_analysis().err(),
             Some(reason.as_str())
         );
+        let previous = reopened.core.log.entries.len();
+        reopened.generate_stories_action();
+        let entries = &reopened.core.log.entries[previous..];
+        let error = reopened.core.scoped.last_error.as_deref().unwrap();
+        assert!(error.contains("一意に帰属できません"), "{error}");
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry.level == LogLevel::Error)
+                .count(),
+            1
+        );
+        for name in [EX_CASE_NAME, EY_CASE_NAME] {
+            assert!(entries.iter().any(|entry| entry.level == LogLevel::Notice
+                && entry.message.contains(name)
+                && entry.message.contains("一意に帰属できません")));
+        }
     }
 
     #[test]
@@ -471,7 +487,8 @@ mod tests {
             "effective_area": 28_000_000.0
         });
         let packed = rmp_serde::to_vec_named(&stored).unwrap();
-        let row: super::PrepMemberStiffnessRow = rmp_serde::from_slice(&packed).unwrap();
+        let row: sepika_job::preparation_result::PrepMemberStiffnessRow =
+            rmp_serde::from_slice(&packed).unwrap();
         assert_eq!(row.elem, ElemId(7));
         assert_eq!(row.wall_girder_axial_factor, 100.0);
         assert_eq!(row.section_inertia, 11_400_000_000.0);

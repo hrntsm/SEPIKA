@@ -1,4 +1,5 @@
 use super::*;
+use sepika_job::settings::AnalysisSettings;
 
 #[test]
 fn failed_common_preparation_reports_its_reason_instead_of_a_method() {

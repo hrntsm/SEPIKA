@@ -126,7 +126,9 @@ impl App {
             .enumerate()
             .filter(|(_, input)| input.point.direction == dir)
             .filter(|(_, input)| self.holding_evaluation_is_current(input))
-            .filter(|(_, input)| crate::app::rc_wall_shear_limit_reason(&input.run).is_none())
+            .filter(|(_, input)| {
+                sepika_job::holding::points::rc_wall_shear_limit_reason(&input.run).is_none()
+            })
             .map(|(index, input)| {
                 let point = self
                     .earlier_other_collapse_for_run(&input.run)

@@ -1,12 +1,11 @@
 //! 上下階SL節点の層間変位と、応答比較用の重心位置変位を算定する。
 //! 設計用の剛性率Rsには、剛床の回転を拘束した専用解析の並進変位を用いる。
 
-use std::borrow::Cow;
 use std::collections::HashSet;
 
 use sepika_core::ids::{ElemId, NodeId, StoryId, WallPlateId};
 use sepika_core::model::{wall_element_geometry, wall_is_seismic, ElementKind, Model};
-use sepika_core::wall_expand::{expand_wall_elements, model_has_wall_plates_to_expand};
+use sepika_core::wall_expand::with_wall_elements;
 
 use super::story_columns::{drift_story_columns, story_layer, StoryColumn};
 
@@ -140,12 +139,7 @@ pub fn max_story_drift(
             });
         }
     }
-    let wall_model =
-        if model.generated_wall_origins.is_empty() && model_has_wall_plates_to_expand(model) {
-            Cow::Owned(expand_wall_elements(model).0)
-        } else {
-            Cow::Borrowed(model)
-        };
+    let wall_model = with_wall_elements(model);
     let story_label = format!("上端階{}", story.0);
     for wall in wall_model
         .elements

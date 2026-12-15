@@ -221,15 +221,7 @@ impl App {
                 return;
             }
         };
-        let joint_checks = report
-            .joint_checks
-            .into_iter()
-            .map(|(node, label, outcome)| JointCheck {
-                node,
-                label,
-                outcome,
-            })
-            .collect();
+
         let member_checks = group_member_checks(report.member_checks);
 
         let bundle = self
@@ -239,7 +231,7 @@ impl App {
             .get_or_insert_with(ResultsBundle::default);
         bundle.member_checks = member_checks;
         bundle.rc_column_ductility_advisories = report.rc_column_ductility_advisories;
-        bundle.joint_checks = joint_checks;
+        bundle.joint_checks = report.joint_checks;
         bundle.wall_checks = report.wall_checks;
         bundle.beam_checks = beam_checks;
         bundle.slab_checks = slab_checks;

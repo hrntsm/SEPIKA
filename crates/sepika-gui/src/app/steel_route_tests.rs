@@ -3,8 +3,8 @@ use sepika_core::ids::{ElemId, LoadCaseId, MaterialId, NodeId, SectionId};
 use sepika_core::model::{ElementKind, Model};
 use sepika_core::model::{EndCondition, FrameSectionUse, LoadCase, LoadCaseKind, LoadCombination};
 use sepika_core::section_shape::SectionShape;
+use sepika_design_jp::steel_route_two::{SeismicScope, ORDINARY_NOTE};
 use sepika_design_jp::CheckOutcome;
-use sepika_job::steel_route_two::{member_scope, ORDINARY_NOTE};
 
 include!("../../../sepika-app/tests/support/steel_route_two_fixtures.rs");
 
@@ -30,7 +30,7 @@ fn steel_route_two_scope_is_visible_in_seismic_design_and_csv() {
         .unwrap();
     assert!(brace.positions.iter().any(|row| {
         matches!(&row.outcome, CheckOutcome::Checked(result) if result.ratio() > 0.0)
-            && member_scope(&row.outcome) == Some(ORDINARY_NOTE)
+            && row.seismic_scope == Some(SeismicScope::Ordinary)
     }));
     assert!(crate::summary::build_report_csv(&app).contains(ORDINARY_NOTE));
     assert_visible_route_two_scope(&mut app, true);

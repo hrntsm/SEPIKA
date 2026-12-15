@@ -34,10 +34,31 @@ pub struct StaticWallFace {
     pub depth_mm: f64,
 }
 
+/// 壁脚共通断面の成立条件または内力回収に失敗した理由。
+#[derive(Debug, thiserror::Error)]
+pub enum WallFaceError {
+    #[error("{0}")]
+    Invalid(String),
+    #[error("{0}")]
+    MissingInput(String),
+    #[error("{0}")]
+    Unsupported(String),
+    #[error("{0}")]
+    MissingResponse(String),
+    #[error("{0}")]
+    ReleaseResidual(String),
+}
+
+impl From<String> for WallFaceError {
+    fn from(reason: String) -> Self {
+        Self::Invalid(reason)
+    }
+}
+
 impl StaticWallFace {
     /// 内力バッチと同じ検証・壁展開済みModelの壁を渡す。
     /// 共通face・対応側柱の条件が未解決の場合、壁ID付きのErrを返す。
-    pub fn new(wall: &ElementData, model: &Model) -> Result<Self, String> {
+    pub fn new(wall: &ElementData, model: &Model) -> Result<Self, WallFaceError> {
         let fail = |reason: &str| format!("壁 ID {}: {reason}", wall.id.0);
         let g = sepika_core::model::wall_element_geometry(wall, model)
             .ok_or_else(|| fail("壁幾何が不明です"))?;
@@ -45,14 +66,16 @@ impl StaticWallFace {
             || unit(sub(g.top_center, g.bottom_center)).is_none_or(|x| x[2] < 1.0 - 1e-9)
             || (g.lw_bottom - g.lw_top).abs() > 1e-9 * g.lw
         {
-            return Err(fail("矩形鉛直壁以外は未対応です"));
+            return Err(WallFaceError::Unsupported(fail(
+                "矩形鉛直壁以外は未対応です",
+            )));
         }
         if model
             .wall_attrs
             .iter()
             .any(|a| a.elem == wall.id && a.total_opening_area() != 0.0)
         {
-            return Err(fail("開口壁は未対応です"));
+            return Err(WallFaceError::Unsupported(fail("開口壁は未対応です")));
         }
         let beams: Vec<_> = model
             .elements
@@ -64,14 +87,18 @@ impl StaticWallFace {
             })
             .collect();
         if beams.len() != 1 {
-            return Err(fail("壁脚支持梁を一意に解決できません"));
+            return Err(WallFaceError::Invalid(fail(
+                "壁脚支持梁を一意に解決できません",
+            )));
         }
         if model
             .element_section(beams[0])
             .and_then(|s| s.shape.as_ref())
             .is_none()
         {
-            return Err(fail("壁脚支持梁の断面形状が不足しています"));
+            return Err(WallFaceError::MissingInput(fail(
+                "壁脚支持梁の断面形状が不足しています",
+            )));
         }
         let face_mm = sepika_core::face_distance::wall_support_face(
             model,
@@ -80,7 +107,7 @@ impl StaticWallFace {
         )
         .map_err(|e| fail(&e))?;
         if !face_mm.is_finite() || face_mm < 0.0 || face_mm >= g.h / 2.0 {
-            return Err(fail("壁脚支持梁のfaceが不正です"));
+            return Err(WallFaceError::Invalid(fail("壁脚支持梁のfaceが不正です")));
         }
         let mut columns = [ElemId(0); 2];
         let mut positions = [0.0; 2];
@@ -103,11 +130,13 @@ impl StaticWallFace {
                 .filter(|binding| binding.side == side)
                 .collect();
             if matches.len() != 1 {
-                return Err(fail("必要な両側柱を一意に解決できません"));
+                return Err(WallFaceError::Invalid(fail(
+                    "必要な両側柱を一意に解決できません",
+                )));
             }
-            let col = model
-                .element(matches[0].column)
-                .ok_or_else(|| fail("側柱の部材参照が不足しています"))?;
+            let col = model.element(matches[0].column).ok_or_else(|| {
+                WallFaceError::MissingInput(fail("側柱の部材参照が不足しています"))
+            })?;
             let col_fail = |reason: &str| fail(&format!("側柱 ID {}: {reason}", col.id.0));
             for support in model.elements.iter().filter(|e| {
                 e.kind.is_primary_frame_support()
@@ -133,17 +162,21 @@ impl StaticWallFace {
                     )
                     .map_err(|e| col_fail(&e))?;
                     if other_face > face_mm {
-                        return Err(col_fail(&format!(
+                        return Err(WallFaceError::Invalid(col_fail(&format!(
                             "接続梁 ID {} の別faceが支配します",
                             support.id.0
-                        )));
+                        ))));
                     }
                 } else if unit(delta).is_none_or(|axis| axis[2].abs() < 1.0 - 1e-9) {
-                    return Err(col_fail("接続材のface平面・方向を同定できません"));
+                    return Err(WallFaceError::Invalid(col_fail(
+                        "接続材のface平面・方向を同定できません",
+                    )));
                 }
             }
             if col.end_cond != [EndCondition::Fixed; 2] {
-                return Err(col_fail("元端条件が両端固定の面内解放経路以外は未対応です"));
+                return Err(WallFaceError::Unsupported(col_fail(
+                    "元端条件が両端固定の面内解放経路以外は未対応です",
+                )));
             }
             let shared = model
                 .elements
@@ -155,25 +188,29 @@ impl StaticWallFace {
                 })
                 .count();
             if shared != 1 {
-                return Err(col_fail("共有側柱は未対応です"));
+                return Err(WallFaceError::Unsupported(col_fail("共有側柱は未対応です")));
             }
             let shape = model
                 .element_section(col)
                 .and_then(|s| s.shape.as_ref())
-                .ok_or_else(|| col_fail("断面形状が不足しています"))?;
+                .ok_or_else(|| WallFaceError::MissingInput(col_fail("断面形状が不足しています")))?;
             let SectionShape::RcColumnRect { b, d, .. } = shape else {
-                return Err(col_fail("正方形RC側柱以外は未対応です"));
+                return Err(WallFaceError::Unsupported(col_fail(
+                    "正方形RC側柱以外は未対応です",
+                )));
             };
             if b != d || first_shape.is_some_and(|s| s != shape) {
-                return Err(col_fail("対称な同質正方形RC側柱以外は未対応です"));
+                return Err(WallFaceError::Unsupported(col_fail(
+                    "対称な同質正方形RC側柱以外は未対応です",
+                )));
             }
             first_shape = Some(shape);
             let mat = model
                 .element_material(col)
-                .ok_or_else(|| col_fail("材料が不足しています"))?;
+                .ok_or_else(|| WallFaceError::MissingInput(col_fail("材料が不足しています")))?;
             let wall_mat = model
                 .element_material(wall)
-                .ok_or_else(|| fail("壁材料が不足しています"))?;
+                .ok_or_else(|| WallFaceError::MissingInput(fail("壁材料が不足しています")))?;
             if mat.category != wall_mat.category
                 || mat.fc != wall_mat.fc
                 || mat.concrete_class != wall_mat.concrete_class
@@ -181,7 +218,9 @@ impl StaticWallFace {
                 || mat.poisson != wall_mat.poisson
                 || mat.shear != wall_mat.shear
             {
-                return Err(col_fail("壁と同質の材料ではありません"));
+                return Err(WallFaceError::Invalid(col_fail(
+                    "壁と同質の材料ではありません",
+                )));
             }
             let lower_i = col.nodes[0] == edge[0];
             let face = if lower_i {
@@ -190,7 +229,9 @@ impl StaticWallFace {
                 col.rigid_zone.face_j
             };
             if face.is_none_or(|f| (f - face_mm).abs() > 1e-9 * g.h) {
-                return Err(col_fail("共通壁脚faceと側柱faceが不一致または由来不明です"));
+                return Err(WallFaceError::Invalid(col_fail(
+                    "共通壁脚faceと側柱faceが不一致または由来不明です",
+                )));
             }
             let frame = crate::transform::LocalFrame::from_nodes(
                 model.nodes[col.nodes[0].index()].coord,
@@ -203,7 +244,9 @@ impl StaticWallFace {
                 .max(dot(frame.rot[2], g.ex_bottom).abs())
                 < 1.0 - 1e-9
             {
-                return Err(col_fail("断面方向が壁面内軸に平行ではありません"));
+                return Err(WallFaceError::Invalid(col_fail(
+                    "断面方向が壁面内軸に平行ではありません",
+                )));
             }
             columns[side] = col.id;
             positions[side] = if lower_i {
@@ -217,7 +260,11 @@ impl StaticWallFace {
         }
         let t = match model.element_section(wall).and_then(|s| s.shape.as_ref()) {
             Some(SectionShape::RcWall { thickness, .. }) => *thickness,
-            _ => return Err(fail("RC壁断面が不足しています")),
+            _ => {
+                return Err(WallFaceError::MissingInput(fail(
+                    "RC壁断面が不足しています",
+                )))
+            }
         };
         let p =
             sepika_core::section_shape::wall_rectangular_section_properties(g.lw, t, dimensions)
@@ -258,14 +305,17 @@ impl StaticWallFace {
     }
 
     /// 中央は梁心行から一度輸送し、側柱は由来を照合したface行をそのまま使う。
-    pub fn recover(&self, batch: &[(ElemId, ForcesAt<'_>)]) -> Result<WallFaceForces, String> {
-        let row = |id: ElemId, pos: f64| -> Result<[f64; 6], String> {
+    pub fn recover(
+        &self,
+        batch: &[(ElemId, ForcesAt<'_>)],
+    ) -> Result<WallFaceForces, WallFaceError> {
+        let row = |id: ElemId, pos: f64| -> Result<[f64; 6], WallFaceError> {
             let matches: Vec<_> = batch.iter().filter(|(eid, _)| *eid == id).collect();
             if matches.len() != 1 {
-                return Err(format!(
+                return Err(WallFaceError::MissingResponse(format!(
                     "壁 ID {}: 部材 ID {} の応答不足または重複です",
                     self.wall.0, id.0
-                ));
+                )));
             }
             let rows: Vec<_> = matches[0]
                 .1
@@ -273,10 +323,10 @@ impl StaticWallFace {
                 .filter(|(p, _)| (*p - pos).abs() <= 16.0 * f64::EPSILON)
                 .collect();
             if rows.len() != 1 || rows[0].1.iter().any(|v| !v.is_finite()) {
-                return Err(format!(
+                return Err(WallFaceError::MissingResponse(format!(
                     "壁 ID {}: 部材 ID {} の必要face応答が不足・重複・非有限です",
                     self.wall.0, id.0
-                ));
+                )));
             }
             Ok(rows[0].1)
         };
@@ -304,13 +354,16 @@ impl StaticWallFace {
         &self,
         central: [f64; 6],
         columns: [[f64; 6]; 2],
-    ) -> Result<WallFaceForces, String> {
+    ) -> Result<WallFaceForces, WallFaceError> {
         if central
             .iter()
             .chain(columns.iter().flatten())
             .any(|v| !v.is_finite())
         {
-            return Err(format!("壁 ID {}: 必要face応答が非有限です", self.wall.0));
+            return Err(WallFaceError::Invalid(format!(
+                "壁 ID {}: 必要face応答が非有限です",
+                self.wall.0
+            )));
         }
         let mut compression_n = -central[0];
         let mut compression_scale_n = central[0].abs();
@@ -324,10 +377,10 @@ impl StaticWallFace {
             let force_scale = central[1].abs().max(f[0].abs()).max(1.0);
             let moment_scale = central[5].abs().max(force_scale * self.depth_mm).max(1.0);
             if q.abs() > 1e-9 * force_scale || m.abs() > 1e-9 * moment_scale {
-                return Err(format!(
+                return Err(WallFaceError::ReleaseResidual(format!(
                     "壁 ID {}: 側柱 ID {} の面内解放残差が許容範囲外です",
                     self.wall.0, self.columns[side].0
-                ));
+                )));
             }
             compression_n -= f[0];
             compression_scale_n += f[0].abs();
@@ -335,7 +388,10 @@ impl StaticWallFace {
         }
         if !compression_n.is_finite() || !compression_scale_n.is_finite() || !moment_nmm.is_finite()
         {
-            return Err(format!("壁 ID {}: 合成内力が非有限です", self.wall.0));
+            return Err(WallFaceError::Invalid(format!(
+                "壁 ID {}: 合成内力が非有限です",
+                self.wall.0
+            )));
         }
         if compression_n.abs() <= 32.0 * f64::EPSILON * compression_scale_n {
             compression_n = 0.0;
@@ -382,7 +438,9 @@ mod tests {
             .iter()
             .map(|(id, rows)| (*id, rows.as_slice()))
             .collect();
-        StaticWallFace::new(&model.elements[4], model)?.recover(&batch)
+        StaticWallFace::new(&model.elements[4], model)
+            .and_then(|face| face.recover(&batch))
+            .map_err(|e| e.to_string())
     }
     #[test]
     fn axial_cancellation_uses_relative_machine_precision_and_preserves_real_and_single_tiny_forces(

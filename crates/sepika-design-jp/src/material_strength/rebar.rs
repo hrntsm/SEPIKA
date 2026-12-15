@@ -5,7 +5,7 @@ use sepika_core::model::{Material, MaterialCategory};
 pub(crate) fn main_rebar_category_issue(material: Option<&Material>) -> Option<String> {
     let material = material.filter(|material| material.category != MaterialCategory::Rebar)?;
     Some(format!(
-        "主筋材料「{}」の材料区分は「{}」です。断面タブで主筋に「鉄筋」区分の材料を割り当ててください",
+        "主筋材料「{}」の材料区分は「{}」です。断面の主筋に「鉄筋」区分の材料を割り当ててください",
         material.name,
         material.category.label()
     ))
@@ -23,7 +23,7 @@ pub(crate) fn shear_rebar_category_issue(
     };
     let material = material.filter(|material| material.category != MaterialCategory::Rebar)?;
     Some(format!(
-        "{member}検定: 断面「{}」のせん断補強筋材料「{}」の材料区分は「{}」です。断面タブでせん断補強筋に「鉄筋」区分の材料を割り当ててください",
+        "{member}検定: 断面「{}」のせん断補強筋材料「{}」の材料区分は「{}」です。断面のせん断補強筋に「鉄筋」区分の材料を割り当ててください",
         sec.name,
         material.name,
         material.category.label()

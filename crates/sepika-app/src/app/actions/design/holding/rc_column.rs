@@ -1,11 +1,10 @@
-use crate::app::result_validity::{
-    holding_point_at_wall_failure, holding_run_sign, ResultInputKey,
-};
+use crate::app::result_validity::ResultInputKey;
 use crate::app::App;
 use sepika_core::ids::ElemId;
 use sepika_core::model::Model;
 use sepika_core::section_shape::SectionShape;
 use sepika_design_jp::ultimate::RcBondAdoption;
+use sepika_job::holding::points::{holding_point_at_wall_failure, holding_run_sign};
 use sepika_job::holding::rc_column::{evaluate_columns, ColumnChecks};
 use sepika_solver::nonlinear::pushover::story_response::{EvaluationPoint, EvaluationPurpose};
 use sepika_solver::statics::analysis::SeismicDir;
@@ -65,7 +64,7 @@ pub(super) fn evaluate_columns_for_direction(
         source.map(|(run, point)| (run, point, saved))
     };
     let wall_failure = source_for(EvaluationPurpose::Ds).filter(|(run, _, _)| {
-        crate::app::result_validity::validated_shear_step(evaluation_model, run, view_dir)
+        sepika_job::holding::points::validated_shear_step(evaluation_model, run, view_dir)
             .is_ok_and(|failure| failure.is_some())
     });
     [EvaluationPurpose::Ds, EvaluationPurpose::HoldingCapacity].map(|purpose| {

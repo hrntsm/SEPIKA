@@ -1,4 +1,6 @@
 use super::*;
+use sepika_core::model::{DL_CASE_NAME, LL_FRAME_CASE_NAME};
+use sepika_job::settings::ThDampingModel;
 
 #[path = "../../tests/support/holding_clear_span.rs"]
 pub(super) mod holding_clear_span;
@@ -247,9 +249,7 @@ fn test_load_model_resets_model_bound_core_state() {
     app.core.scoped.lumped_wave_library_selection = Some("旧波形.csv".into());
     app.core.scoped.lumped_wave_library_selected_sha256 = Some("dummy".into());
     app.core.scoped.project_path = Some(std::path::PathBuf::from("/tmp/旧.ovika"));
-    app.core.scoped.ds_beta_u_by_story = vec![0.5, 0.6];
-    app.core.scoped.ds_beta_u_unavailable = true;
-    app.core.scoped.ds_rank_fallback_stories = vec!["2F".into()];
+    app.core.scoped.ds_wall_details.push("旧モデルの壁".into());
 
     app.load_model(crate::sample::portal_frame());
 
@@ -260,9 +260,7 @@ fn test_load_model_resets_model_bound_core_state() {
         .lumped_wave_library_selected_sha256
         .is_none());
     assert!(app.core.scoped.project_path.is_none());
-    assert!(app.core.scoped.ds_beta_u_by_story.is_empty());
-    assert!(!app.core.scoped.ds_beta_u_unavailable);
-    assert!(app.core.scoped.ds_rank_fallback_stories.is_empty());
+    assert!(app.core.scoped.ds_wall_details.is_empty());
 }
 
 /// 剛域自動算定が解析パイプラインへ接続されていること。
@@ -1301,8 +1299,8 @@ fn test_async_time_history_job_flow() {
     app.start_time_history_job(wave);
     assert!(app.core.scoped.job.is_some());
     assert_eq!(
-        app.core.scoped.job.as_ref().unwrap().label,
-        "時刻歴応答(線形)"
+        app.core.scoped.job.as_ref().unwrap().kind,
+        AnalysisJobKind::TimeHistory { nonlinear: false }
     );
 
     wait_for_job(&mut app);
@@ -1333,8 +1331,8 @@ fn test_async_time_history_job_flow() {
     app.core.analysis_cfg.th_duration = 1.0;
     app.start_time_history_job(App::sample_wave(&app.core.analysis_cfg).unwrap());
     assert_eq!(
-        app.core.scoped.job.as_ref().unwrap().label,
-        "時刻歴応答(非線形)"
+        app.core.scoped.job.as_ref().unwrap().kind,
+        AnalysisJobKind::TimeHistory { nonlinear: true }
     );
     wait_for_job(&mut app);
     assert!(
@@ -1356,7 +1354,10 @@ fn test_start_job_while_running_is_rejected() {
 
     app.start_time_history_job(App::sample_wave(&app.core.analysis_cfg).unwrap());
     assert!(app.core.scoped.job.is_some());
-    assert_eq!(app.core.scoped.job.as_ref().unwrap().label, "増分解析");
+    assert_eq!(
+        app.core.scoped.job.as_ref().unwrap().kind,
+        AnalysisJobKind::Pushover
+    );
 
     wait_for_job(&mut app);
 
@@ -1405,7 +1406,10 @@ fn test_async_linear_static_job_flow() {
     app.load_model(crate::sample::portal_frame());
     app.start_linear_static_job(LoadCaseId(0));
     assert!(app.core.scoped.job.is_some());
-    assert_eq!(app.core.scoped.job.as_ref().unwrap().label, "線形静的解析");
+    assert_eq!(
+        app.core.scoped.job.as_ref().unwrap().kind.label(),
+        "線形静的解析"
+    );
 
     wait_for_job(&mut app);
 
@@ -1449,7 +1453,7 @@ fn test_async_combination_job_flow() {
     app.start_combination_job(0);
     assert!(app.core.scoped.job.is_some());
     assert_eq!(
-        app.core.scoped.job.as_ref().unwrap().label,
+        app.core.scoped.job.as_ref().unwrap().kind.label(),
         "荷重組合せ解析"
     );
 
@@ -1514,7 +1518,10 @@ fn test_async_static_all_job_flow() {
     }
     app.start_static_all_job();
     assert!(app.core.scoped.job.is_some());
-    assert_eq!(app.core.scoped.job.as_ref().unwrap().label, "一括解析");
+    assert_eq!(
+        app.core.scoped.job.as_ref().unwrap().kind.label(),
+        "一括解析"
+    );
 
     wait_for_job(&mut app);
 
@@ -1552,7 +1559,10 @@ fn test_async_seismic_job_flow() {
 
     app.start_seismic_job(SeismicDir::X);
     assert!(app.core.scoped.job.is_some());
-    assert_eq!(app.core.scoped.job.as_ref().unwrap().label, "地震静的解析");
+    assert_eq!(
+        app.core.scoped.job.as_ref().unwrap().kind.label(),
+        "地震静的解析"
+    );
 
     wait_for_job(&mut app);
 
@@ -1951,7 +1961,7 @@ fn test_holding_capacity_rejects_declared_brace_when_undetected() {
         reason.contains("宣言した壁・筋かい架構の負担力がありません"),
         "{reason}"
     );
-    assert!(!app.core.scoped.ds_beta_u_unavailable);
+    assert!(app.core.scoped.holding_capacity_source.is_none());
 }
 
 /// UI-13: `design_rank_auto = true` で鋼部材の幅厚比から部材ランクを自動判定する。
@@ -2029,11 +2039,6 @@ fn test_holding_capacity_rank_auto_from_width_thickness() {
     }
     assert_eq!(story_ranks.len(), 1);
     assert_eq!(story_ranks[0], worst_rank(&[col_rank, beam_rank]).unwrap());
-    assert!(
-        app.core.scoped.ds_rank_fallback_stories.is_empty(),
-        "{:?}",
-        app.core.scoped.ds_rank_fallback_stories
-    );
 }
 
 /// 自動ランクの欠損は明示ランクで覆い隠さず失敗し、手動指定は設計入力として扱う。
@@ -2083,7 +2088,7 @@ fn test_holding_capacity_rank_auto_rejects_missing_rank() {
     let _ = app
         .compute_unconfirmed_holding_capacity()
         .expect("Ok のはず");
-    assert!(app.core.scoped.ds_rank_fallback_stories.is_empty());
+    assert!(app.core.scoped.holding_capacity_source.is_some());
 }
 
 /// RC矩形門型の梁・柱の部材種別候補を、各部材の表条件と照合する。
@@ -3093,7 +3098,7 @@ fn test_floor_design_checks_secondary_member_beam_high_density_steel() {
     let (_sid, target, jr) = &beams[0];
     assert!(matches!(
         target,
-        crate::app::BeamCheckTarget::SecondaryBeam {
+        sepika_design_jp::floor::BeamCheckTarget::SecondaryBeam {
             member: sepika_core::ids::SecondaryMemberId(0)
         }
     ));
@@ -4143,7 +4148,7 @@ fn test_column_live_load_factors_three_story() {
         spring: None,
     });
 
-    let factors = column_live_load_factors(&model);
+    let factors = sepika_job::preparation_result::column_live_load_factors(&model);
     assert_eq!(
         factors,
         vec![
@@ -4385,7 +4390,10 @@ fn test_load_case_job_routes_standard_lateral_cases() {
     assert_eq!(app.standard_lateral_case(dl), None, "DL は通常の線形静的");
 
     app.start_load_case_job(ex);
-    assert_eq!(app.core.scoped.job.as_ref().unwrap().label, "地震静的解析");
+    assert_eq!(
+        app.core.scoped.job.as_ref().unwrap().kind.label(),
+        "地震静的解析"
+    );
     wait_for_job(&mut app);
     assert!(
         app.core.scoped.last_error.is_none(),
@@ -4398,7 +4406,10 @@ fn test_load_case_job_routes_standard_lateral_cases() {
     );
 
     app.start_load_case_job(dl);
-    assert_eq!(app.core.scoped.job.as_ref().unwrap().label, "線形静的解析");
+    assert_eq!(
+        app.core.scoped.job.as_ref().unwrap().kind.label(),
+        "線形静的解析"
+    );
     wait_for_job(&mut app);
     assert!(
         app.core.scoped.last_error.is_none(),
@@ -7896,6 +7907,11 @@ fn panel_505_ovika_old_checked_is_unavailable_but_current_gated_results_are_reta
     old.joint_checks = vec![JointCheck {
         node: NodeId(2),
         label: "パネルゾーン(S)".into(),
+        kind: sepika_design_jp::joint_wiring::JointKind::Panel {
+            axis: None,
+            issue: None,
+        },
+        seismic_scope: None,
         outcome: CheckOutcome::Checked(CheckResult {
             basis: "旧標準形式成功".into(),
             detail: String::new(),
@@ -8053,7 +8069,16 @@ fn panel_505_ovika_old_checked_is_unavailable_but_current_gated_results_are_reta
     assert!(gated.joint_checks.iter().any(|c| c.node == NodeId(2)
         && c.label == "パネルゾーン(S) 弱軸"
         && matches!(c.outcome, CheckOutcome::Checked(_))));
-    save(&path, &current.core.model, gated.clone());
+    let mut renamed = gated.clone();
+    for check in &mut renamed.joint_checks {
+        check.label = "同名の検定".into();
+        if check.skipped_panel_issue().is_some() {
+            check.outcome = CheckOutcome::Skipped {
+                reason: "新しい説明".into(),
+            };
+        }
+    }
+    save(&path, &current.core.model, renamed);
     reopened.open_project_from(path.clone());
     assert!(!reopened.core.scoped.staleness.results_stale);
     assert_eq!(
@@ -8071,6 +8096,17 @@ fn panel_505_ovika_old_checked_is_unavailable_but_current_gated_results_are_reta
             .len(),
         gated.joint_checks.len()
     );
+    let mut changed = current.core.model.clone();
+    let shape = h(400.0);
+    changed.sections[2].area = shape.calc_area();
+    changed.sections[2].shape = Some(shape);
+    save(&path, &changed, gated.clone());
+    reopened.open_project_from(path.clone());
+    let rejected = reopened.core.scoped.results.as_ref().unwrap();
+    assert!(rejected.statics.is_empty());
+    assert!(rejected.joint_checks.iter().any(|check| matches!(
+        &check.outcome, CheckOutcome::Skipped { reason } if reason.contains("db=380")
+    )));
     let mut old_gated = gated.clone();
     old_gated.analysis_contract_version = Some(1);
     save(&path, &current.core.model, old_gated);
@@ -9139,7 +9175,7 @@ fn ds871_public_entry_holds_both_rank_modes_and_clears_candidate_source() {
                 assert!(reason.contains(text), "auto={auto} rank={rank:?}: {reason}");
             }
             assert!(app.core.scoped.holding_capacity_source.is_none());
-            assert!(app.core.scoped.ds_beta_u_by_story.is_empty());
+            assert!(app.core.scoped.holding_capacity_source.is_none());
             let csv = crate::summary::build_report_csv(&app);
             assert!(csv.contains("必要保有水平耐力・合否,算定不能"));
             assert!(csv.contains(&reason));

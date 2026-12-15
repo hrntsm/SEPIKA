@@ -242,7 +242,7 @@ impl App {
                             .unwrap_or(&[]);
                         ui.label(format!("検定結果（{} 件）", positions.len()));
                         if let Some(scope) = positions.iter().find_map(|position| {
-                            crate::app::steel_route_two_overview_scope(&position.outcome)
+                            position.seismic_scope.as_ref().map(|s| s.overview())
                         }) {
                             ui.add(egui::Label::new(scope).wrap());
                         }
@@ -251,7 +251,7 @@ impl App {
                             let location = labels.display(elem_id, p.xi);
                             match &p.outcome {
                                 sepika_design_jp::CheckOutcome::Checked(cr) => {
-                                    let evaluation = crate::app::evaluate_check(cr);
+                                    let evaluation = sepika_design_jp::evaluate_check(cr);
                                     if let Some(ratio) = if evaluation.complete {
                                         evaluation.valid_max
                                     } else {

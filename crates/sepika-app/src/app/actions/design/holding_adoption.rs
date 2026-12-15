@@ -1,9 +1,9 @@
-use crate::app::result_validity::{
-    holding_analysis_model, holding_point_at_wall_failure, holding_run_sign,
-    rc_wall_failure_evaluation_point, HoldingEvaluationInput, OtherCollapseConfirmation,
-    ResultInputKey,
-};
+use crate::app::result_validity::{HoldingEvaluationInput, ResultInputKey};
 use crate::app::App;
+use sepika_job::holding::points::{
+    holding_analysis_model, holding_point_at_wall_failure, holding_run_sign,
+    rc_wall_failure_evaluation_point, OtherCollapseConfirmation,
+};
 use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
 use sepika_solver::nonlinear::pushover::PushoverResult;
 
@@ -71,7 +71,7 @@ impl App {
         };
         let model = holding_analysis_model(&self.core.model);
         let Some(failure_step) =
-            crate::app::result_validity::validated_shear_step(&model, run, saved.point.direction)?
+            sepika_job::holding::points::validated_shear_step(&model, run, saved.point.direction)?
         else {
             return Ok(None);
         };
@@ -135,6 +135,71 @@ mod tests {
     use sepika_solver::statics::analysis::SeismicDir;
 
     include!("../../../../tests/support/holding_adoption_fixtures.rs");
+
+    #[test]
+    fn reviewing_a_held_result_preserves_the_model_and_the_last_selection() {
+        let app = ready();
+        let before = app.core.model.clone();
+        let selected = app.core.scoped.holding_capacity_source.as_ref().unwrap();
+        let step = selected.ds_point.step;
+        for _ in 0..2 {
+            let report = app.holding_review();
+            assert!(report.calculation.is_err());
+            assert!(!report.needs_analysis);
+            assert!(report.source.is_none());
+            assert!(app.core.model.eq_ignoring_dofmap(&before));
+            assert_eq!(
+                app.core
+                    .scoped
+                    .holding_capacity_source
+                    .as_ref()
+                    .unwrap()
+                    .ds_point
+                    .step,
+                step
+            );
+        }
+        let missing = App::default().holding_review();
+        assert!(missing.calculation.is_err());
+        assert!(missing.needs_analysis);
+    }
+
+    #[test]
+    fn missing_history_or_incomplete_capacity_step_requires_analysis() {
+        let mut app = ready();
+        let run = app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .pushover_x
+            .as_mut()
+            .unwrap();
+        run.confirmed_history = None;
+        assert!(app.holding_review().needs_analysis);
+        let mut app = ready();
+        let run = app
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .pushover_x
+            .as_mut()
+            .unwrap();
+        let ds_step = run.ds_evaluation.as_ref().unwrap().step;
+        let state = run
+            .capacity_curve
+            .iter_mut()
+            .find(|p| p.step != ds_step && p.step > 0)
+            .unwrap();
+        run.capacity_evaluation.as_mut().unwrap().step = state.step;
+        state.story_shear.clear();
+        let review = app.holding_review();
+        assert!(review.needs_analysis);
+        assert!(review.calculation.is_err());
+    }
 
     #[test]
     fn public_entry_keeps_run_mixing_rejection_before_adoption_check() {
@@ -256,6 +321,7 @@ mod tests {
                 }
                 let reason = app.compute_holding_capacity().err().expect("採用条件不足");
                 if termination == PushoverTermination::TargetReached {
+                    assert!(app.holding_review().needs_analysis);
                     assert!(
                         reason.contains("終了目標と変形の確定履歴が不整合"),
                         "{reason}"

@@ -125,7 +125,7 @@ impl App {
                     let elapsed = job.started.elapsed().unwrap_or_default().as_secs_f64();
                     ui.colored_label(
                         crate::theme::UI_TEXT,
-                        format!("⏳ {} 実行中… {:.0}s", job.label, elapsed),
+                        format!("⏳ {} 実行中… {:.0}s", job.kind.label(), elapsed),
                     );
                     ui.separator();
                 }
@@ -148,7 +148,7 @@ impl App {
                             .truncate()
                             .sense(egui::Sense::click()),
                         )
-                        .on_hover_text(format!("{}\n\nクリックでログを開く", err))
+                        .on_hover_text(format!("{err}\n\nクリックでログを開く。入力の修正先は下部の「診断」で確認できます。"))
                         .clicked();
                     if clicked {
                         self.open_log_dock();

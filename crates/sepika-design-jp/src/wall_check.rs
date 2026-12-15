@@ -2,7 +2,9 @@
 use crate::CheckOutcome;
 use sepika_core::ids::{ElemId, NodeId, WallPlateId};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum WallCheckKind {
     AllowableShear,
     SafetyShear,
@@ -12,6 +14,16 @@ pub enum WallCheckKind {
     ReferenceSkeleton,
 }
 impl WallCheckKind {
+    /// 検定種別の集計順。
+    const ALL: [Self; 6] = [
+        Self::AllowableShear,
+        Self::SafetyShear,
+        Self::AllowableFlexure,
+        Self::UltimateShear,
+        Self::UltimateFlexure,
+        Self::ReferenceSkeleton,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             Self::AllowableShear => "許容せん断",
@@ -62,17 +74,25 @@ pub struct WallSafetySettings {
 }
 
 impl WallSafetySettings {
-    pub fn confirmed(self) -> Result<(WallSafetyRoute, f64), &'static str> {
-        let route = self
-            .route
-            .ok_or("RC壁の短期安全性照査に適用するルートが未指定です")?;
+    /// 適用ルートと割増係数、または未算定の区分と理由を返す。
+    pub fn confirmed(self) -> Result<(WallSafetyRoute, f64), (WallSkipKind, &'static str)> {
+        let route = self.route.ok_or((
+            WallSkipKind::MissingInput,
+            "RC壁の短期安全性照査に適用するルートが未指定です",
+        ))?;
         let minimum = route.minimum_factor()
-            .ok_or("ルート3の一次照査はRC規準19条3(3)の安全性照査と条件が異なります。設計者が別途照査してください")?;
+            .ok_or((
+WallSkipKind::NotApplicable,
+"ルート3の一次照査はRC規準19条3(3)の安全性照査と条件が異なります。設計者が別途照査してください",
+))?;
         let factor = self.factor.unwrap_or(minimum);
         if factor.is_finite() && factor >= minimum {
             Ok((route, factor))
         } else {
-            Err("RC壁の地震せん断力割増係数 n が適用ルートの下限未満または非有限です")
+            Err((
+                WallSkipKind::InvalidInput,
+                "RC壁の地震せん断力割増係数 n が適用ルートの下限未満または非有限です",
+            ))
         }
     }
 }
@@ -85,7 +105,35 @@ pub enum WallSkipKind {
     MissingResponse,
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct WallIssue {
+    pub kind: WallSkipKind,
+    pub reason: String,
+}
+
+pub(crate) type WallResult = Result<crate::CheckResult, WallIssue>;
+
+impl WallIssue {
+    pub fn prefixed(mut self, prefix: &str) -> Self {
+        self.reason.insert_str(0, prefix);
+        self
+    }
+}
+
+impl std::fmt::Display for WallIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.reason)
+    }
+}
+
 impl WallSkipKind {
+    pub(crate) fn issue(self, reason: impl Into<String>) -> WallIssue {
+        WallIssue {
+            kind: self,
+            reason: reason.into(),
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::MissingInput => "入力不足",
@@ -123,6 +171,7 @@ pub struct WallCheck {
     /// 参考骨格の採用方式。許容せん断ではNone。
     pub shear_method: Option<sepika_core::model::RcWallShearMethod>,
     pub seismic_target: bool,
+    pub seismic_scope: Option<crate::steel_route_two::SeismicScope>,
     pub skip_kind: Option<WallSkipKind>,
     pub outcome: CheckOutcome,
     /// 成立した参考骨格のみ保持し、未算定・許容せん断ではNone。
@@ -161,6 +210,14 @@ pub struct WallCheckSummary {
     pub max_ratio: Option<f64>,
 }
 impl WallCheckSummary {
+    /// 検定対象外を含め、結果がある種別だけを集計順に返す。
+    pub fn by_kind(checks: &[WallCheck]) -> impl Iterator<Item = (WallCheckKind, Self)> + '_ {
+        WallCheckKind::ALL.into_iter().filter_map(|kind| {
+            let summary = Self::for_kind(checks, kind);
+            (summary.n_checks > 0 || summary.n_outside > 0).then_some((kind, summary))
+        })
+    }
+
     pub fn for_kind(checks: &[WallCheck], kind: WallCheckKind) -> Self {
         Self::from_iter(checks.iter().filter(|w| w.kind == kind))
     }

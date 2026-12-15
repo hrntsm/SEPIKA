@@ -227,6 +227,7 @@ fn conditions_compare_actual_definitions_not_names_ids_or_governing_case() {
 
 fn row(case: &str, elem: u32, value: Option<f64>) -> CheckRow {
     CheckRow {
+        check: None,
         key: format!("{case}/部材{elem}/位置0"),
         case: case.into(),
         target: Some(ReferenceTarget::Member(ElemId(elem))),
@@ -507,7 +508,7 @@ fn saved_expected_targets_positions_and_component_multisets_reject_missing_resul
                     .unwrap()
                     .0;
                 check.components.remove(index);
-                assert!(result_validity::checked_ratio(check).is_some());
+                assert!(sepika_design_jp::checked_ratio(check).is_some());
                 assert!(check.ratio() < before);
             }
             5 => {
@@ -552,6 +553,7 @@ fn comparison_keeps_strength_and_skipped_deflection_at_the_same_position() {
     };
     member.positions[0].outcome = strength(0.6);
     member.positions.push(crate::app::PositionCheck {
+        seismic_scope: None,
         xi,
         outcome: CheckOutcome::Skipped {
             reason: "長期たわみ未算定".into(),
@@ -582,6 +584,93 @@ fn comparison_keeps_strength_and_skipped_deflection_at_the_same_position() {
 }
 
 #[test]
+fn generated_wall_check_reopens_from_saved_comparison_at_boundary_node() {
+    use crate::app::rc_wall_side_column_tests::{fixture, wall_app};
+    let mut app = wall_app(fixture::input_model());
+    app.run_preparation();
+    app.run_linear_static(LoadCaseId(0));
+    let saved = rmp_serde::to_vec_named(&capture_checks(&app)).unwrap();
+    let checks: Vec<ReferencedResult> = rmp_serde::from_slice(&saved).unwrap();
+    let evidence = checks.first().unwrap();
+    let wall = evidence
+        .bundle
+        .wall_checks
+        .iter()
+        .find(|wall| wall.seismic_target && wall.plate.is_some() && wall.elem.is_some())
+        .unwrap();
+    assert!(evidence.input.model.element(wall.elem.unwrap()).is_none());
+    let key = DesignCheckKey::wall(wall);
+    let rows = check_rows(evidence).unwrap();
+    let reference = rows
+        .iter()
+        .find(|r| r.check.as_ref() == Some(&key))
+        .unwrap()
+        .evidence
+        .as_ref()
+        .unwrap();
+    let view = result_app(&evidence.input, &evidence.bundle, evidence.last_static);
+    let target = view.resolve_result_reference(reference).unwrap();
+    assert_eq!(target, ReferenceTarget::Node(wall.node.unwrap()));
+    let input = view.recorded_result_input(reference).unwrap();
+    assert_eq!(
+        evidence
+            .bundle
+            .design_check_evidence(reference, &input.model)
+            .unwrap()
+            .label,
+        wall.label()
+    );
+}
+
+#[test]
+fn wall_check_evidence_distinguishes_same_label_and_target_but_rejects_duplicates() {
+    use sepika_design_jp::{
+        wall_check::{WallCheck, WallCheckKind},
+        CheckOutcome,
+    };
+    let app = computed();
+    let mut evidence = app.studies.items[0].runs[0].comparison_checks[0].clone();
+    let wall = |node| WallCheck {
+        plate: None,
+        elem: Some(ElemId(2)),
+        node: Some(NodeId(node)),
+        case: "長期".into(),
+        kind: WallCheckKind::AllowableShear,
+        shear_method: None,
+        seismic_target: true,
+        seismic_scope: None,
+        skip_kind: None,
+        outcome: CheckOutcome::Skipped {
+            reason: format!("節点{node}"),
+        },
+        reference_skeleton: None,
+    };
+    evidence.bundle.wall_checks = vec![wall(0), wall(1)];
+    evidence.expected_checks = Some(ExpectedChecks::capture(&evidence.bundle));
+    let rows = check_rows(&evidence).unwrap();
+    let walls: Vec<_> = rows
+        .iter()
+        .filter(|row| matches!(row.check, Some(DesignCheckKey::Wall { .. })))
+        .collect();
+    assert_eq!(walls.len(), 2);
+    assert_eq!(walls[0].key, walls[1].key);
+    assert_eq!(walls[0].target, walls[1].target);
+    assert!(same_evaluation_set(&rows, &rows));
+    let reference = walls[1].evidence.as_ref().unwrap();
+    evidence.bundle.wall_checks.reverse();
+    let result = evidence
+        .bundle
+        .design_check_evidence(reference, &evidence.input.model)
+        .unwrap();
+    assert!(matches!(result.outcome, CheckOutcome::Skipped { reason } if reason == "節点1"));
+    evidence.bundle.wall_checks.push(wall(1));
+    assert!(evidence
+        .bundle
+        .design_check_evidence(reference, &evidence.input.model)
+        .is_err());
+}
+
+#[test]
 fn rc_joint_reference_and_hoop_recommendation_do_not_enter_study_verdicts() {
     use sepika_design_jp::{CheckComponent, CheckKind, CheckOutcome, CheckResult};
     let app = computed();
@@ -591,6 +680,12 @@ fn rc_joint_reference_and_hoop_recommendation_do_not_enter_study_verdicts() {
         crate::app::JointCheck {
             node: NodeId(0),
             label: "接合部(RC)（参考）".into(),
+            kind: sepika_design_jp::joint_wiring::JointKind::RcShear {
+                axis: 0,
+                positive_side: None,
+                role: sepika_design_jp::joint_wiring::RcJointRole::Reference,
+            },
+            seismic_scope: None,
             outcome: CheckOutcome::Checked(CheckResult {
                 basis: "偏心の影響は別途照査".into(),
                 detail: String::new(),
@@ -604,6 +699,8 @@ fn rc_joint_reference_and_hoop_recommendation_do_not_enter_study_verdicts() {
         crate::app::JointCheck {
             node: NodeId(0),
             label: "接合部帯筋(RC)（算定値）".into(),
+            kind: sepika_design_jp::joint_wiring::JointKind::RcHoopRecommendation,
+            seismic_scope: None,
             outcome: CheckOutcome::Skipped {
                 reason: "D10 間隔 120 mm 以下".into(),
             },
@@ -611,6 +708,12 @@ fn rc_joint_reference_and_hoop_recommendation_do_not_enter_study_verdicts() {
         crate::app::JointCheck {
             node: NodeId(0),
             label: "接合部(RC) 別途照査".into(),
+            kind: sepika_design_jp::joint_wiring::JointKind::RcShear {
+                axis: 0,
+                positive_side: None,
+                role: sepika_design_jp::joint_wiring::RcJointRole::SeparateReview,
+            },
+            seismic_scope: None,
             outcome: CheckOutcome::Skipped {
                 reason: "偏心の影響は別途照査".into(),
             },
@@ -619,6 +722,11 @@ fn rc_joint_reference_and_hoop_recommendation_do_not_enter_study_verdicts() {
     evidence.expected_checks = Some(ExpectedChecks::capture(&evidence.bundle));
     let rows = check_rows(&evidence).unwrap();
     assert_eq!(rows.len(), baseline.len() + 1);
+    for joint in &mut evidence.bundle.joint_checks {
+        joint.label = "同じ表示名".into();
+    }
+    let renamed = check_rows(&evidence).unwrap();
+    assert!(same_evaluation_set(&rows, &renamed));
     assert!(rows.iter().any(|row| row.reason == "偏心の影響は別途照査"));
     let baseline = summarize(&baseline);
     let summary = summarize(&rows);

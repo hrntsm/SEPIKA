@@ -426,18 +426,9 @@ impl App {
                 self.select_lumped_eigen_mode(i);
             }
             ResultTreeAction::LumpedTimeHistoryCase(id) => {
-                if let Some(res) = self
-                    .session
-                    .core
-                    .scoped
-                    .results
-                    .as_ref()
-                    .and_then(|b| b.lumped_result_for(id))
-                    .cloned()
-                {
+                if self.session.set_lumped_time_history_view(id) {
                     self.ui.scoped.nav.focus_result = None;
                     self.open_result_workspace(ResultsView::LumpedMass);
-                    self.session.set_lumped_mass_view(Some(id), &res);
                     self.bind_lumped_case_to_active_view(id);
                     self.active_viewport_mut().view_mode =
                         crate::viewer::ViewMode::LumpedTimeHistory;

@@ -359,7 +359,6 @@ fn guiは目的別候補点を維持しても条件未確認のds値を表示し
     cut.reference_n = 100_000.0;
     cut.support_n = 0.0;
     let (result, _) = app.session.compute_unconfirmed_holding_capacity().unwrap();
-    assert_eq!(app.session.core.scoped.ds_beta_u_by_story, vec![0.77]);
     assert_eq!(result.stories[0].ds, 0.40);
     let source = app
         .session
@@ -368,6 +367,7 @@ fn guiは目的別候補点を維持しても条件未確認のds値を表示し
         .holding_capacity_source
         .as_ref()
         .unwrap();
+    assert_eq!(source.ds_forces[0].beta_u, 0.77);
     assert_eq!(source.ds_point.step, ds_step);
     assert_eq!(source.capacity_point.step, capacity_step);
     let ctx = egui::Context::default();
@@ -398,5 +398,15 @@ fn guiは目的別候補点を維持しても条件未確認のds値を表示し
     assert!(!labels
         .iter()
         .any(|text| text.contains("採用方向: X、Ds部材応答の採用ステップ")));
-    assert!(app.session.core.scoped.holding_capacity_source.is_none());
+    assert_eq!(
+        app.session
+            .core
+            .scoped
+            .holding_capacity_source
+            .as_ref()
+            .unwrap()
+            .ds_point
+            .step,
+        ds_step
+    );
 }

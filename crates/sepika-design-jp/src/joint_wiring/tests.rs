@@ -514,10 +514,10 @@ fn continuous_wall_safety_amplifies_only_the_signed_seismic_sum() {
 
 #[test]
 fn wall_safety_uses_same_section_signed_gravity_and_seismic_shear() {
-    use crate::wall_check::{WallCheckKind, WallSafetyRoute, WallSafetySettings};
+    use crate::wall_check::{WallCheckKind, WallSafetyRoute, WallSafetySettings, WallSkipKind};
     use sepika_element::frame::beam::MemberForces;
 
-    let model = wall_model(None);
+    let mut model = wall_model(None);
     let response = |q| MemberForces {
         at: vec![
             (0.0, [0.0, q, 0.0, 0.0, 0.0, 0.0]),
@@ -546,18 +546,48 @@ fn wall_safety_uses_same_section_signed_gravity_and_seismic_shear() {
         assert!(result.components[0].detail.contains(expected), "{result:?}");
         assert!(result.detail.contains("QL=-40000.0 N"), "{result:?}");
     }
-    let rows = collect_wall_safety_checks(
-        &model,
-        &[(ElemId(0), response(210_000.0))],
-        None,
-        "G+P+E",
-        None,
-        settings,
-        Err("対応する長期応答不足"),
-    );
-    assert!(
-        matches!(&rows[0].outcome, CheckOutcome::Skipped {reason} if reason.contains("長期応答不足"))
-    );
+    for (fy, gravity_issue, expected) in [
+        (
+            model.materials[1].fy,
+            WallSkipKind::MissingResponse,
+            WallSkipKind::MissingResponse,
+        ),
+        (
+            None,
+            WallSkipKind::MissingResponse,
+            WallSkipKind::MissingInput,
+        ),
+        (
+            Some(-1.0),
+            WallSkipKind::MissingResponse,
+            WallSkipKind::InvalidInput,
+        ),
+        (
+            Some(-1.0),
+            WallSkipKind::InvalidInput,
+            WallSkipKind::InvalidInput,
+        ),
+    ] {
+        model.materials[1].fy = fy;
+        let rows = collect_wall_safety_checks(
+            &model,
+            &[(ElemId(0), response(210_000.0))],
+            None,
+            "G+P+E",
+            None,
+            settings,
+            Err((gravity_issue, "長期ケースを参照できません")),
+        );
+        assert_eq!(rows[0].skip_kind, Some(expected));
+        let CheckOutcome::Skipped { reason } = &rows[0].outcome else {
+            panic!("未算定理由が必要: {:?}", rows[0]);
+        };
+        assert!(reason.contains("長期ケースを参照できません"));
+        assert_eq!(
+            reason.contains("降伏強度 fy"),
+            expected != WallSkipKind::MissingResponse
+        );
+    }
 }
 
 #[test]
@@ -1692,6 +1722,12 @@ fn attach_base_column(model: &mut Model, head: NodeId) {
 }
 
 fn joint_design_results(model: &Model) -> Vec<(NodeId, String, CheckOutcome)> {
+    frame_joint_results(model)
+        .into_iter()
+        .map(|row| (row.node, row.label, row.outcome))
+        .collect()
+}
+fn frame_joint_results(model: &Model) -> Vec<JointCheck> {
     let forces = [
         (0.0, [-100_000.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
         (1.0, [-100_000.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
@@ -1701,9 +1737,9 @@ fn joint_design_results(model: &Model) -> Vec<(NodeId, String, CheckOutcome)> {
         .iter()
         .map(|elem| (elem.id, forces.as_slice()))
         .collect();
-    collect_joint_checks(model, &responses, LoadTerm::Short)
+    collect_frame_joint_checks(model, &responses, &[], LoadTerm::Short)
         .into_iter()
-        .filter(|(id, _, _)| *id == NodeId(0))
+        .filter(|row| row.node == NodeId(0))
         .collect()
 }
 
@@ -1811,21 +1847,31 @@ fn rc_joint_hoop_recommendation_survives_unavailable_shear_concrete() {
 #[test]
 fn rc_joint_load_state_hold_preserves_hoop_recommendation_and_withholds_shear() {
     let mut report = crate::MemberDesignCheckReport {
-        joint_checks: joint_design_results(&joint_design_model()),
+        joint_checks: frame_joint_results(&joint_design_model()),
         ..Default::default()
     };
-    let proposed = hoop_recommendation(&report.joint_checks)
-        .unwrap()
-        .to_string();
-    assert!(primary_joint_result(&report.joint_checks).ratio() > 0.0);
-
+    let recommendation = |report: &crate::MemberDesignCheckReport| {
+        report
+            .joint_checks
+            .iter()
+            .find(|c| c.is_hoop_recommendation())
+            .and_then(|c| match &c.outcome {
+                CheckOutcome::Skipped { reason } => Some(reason.clone()),
+                _ => None,
+            })
+    };
+    let proposed = recommendation(&report).unwrap();
+    assert!(report
+        .joint_checks
+        .iter()
+        .any(|c| matches!(c.kind, JointKind::RcShear { .. })
+            && matches!(&c.outcome, CheckOutcome::Checked(result) if result.ratio()>0.0)));
+    for row in &mut report.joint_checks {
+        row.label.clear();
+    }
     report.skip_for_load_state("荷重状態の応答が不足しています");
-    assert_eq!(
-        hoop_recommendation(&report.joint_checks),
-        Some(proposed.as_str())
-    );
-    assert!(report.joint_checks.iter().any(|(_, label, outcome)| label == "接合部(RC)"
-        && matches!(outcome, CheckOutcome::Skipped { reason } if reason == "荷重状態の応答が不足しています")));
+    assert_eq!(recommendation(&report), Some(proposed));
+    assert!(report.joint_checks.iter().any(|c| matches!(c.kind,JointKind::RcShear{..}) && matches!(&c.outcome, CheckOutcome::Skipped{reason} if reason=="荷重状態の応答が不足しています")));
 }
 
 #[test]
@@ -2726,14 +2772,21 @@ fn wall_status_candidates_keep_plate_case_kind_and_independent_counts() {
     assert!(report
         .joint_checks
         .iter()
-        .all(|(_, l, _)| !l.contains("耐震壁")));
+        .all(|row| !row.label.contains("耐震壁")));
     assert_eq!(report.wall_checks.len(), 4);
     for check in &report.wall_checks {
         assert_eq!(check.case, "combo:7:DL+E");
         assert_eq!(index.plate_of(check.elem.unwrap()), check.plate);
     }
-    let s = WallCheckSummary::for_kind(&report.wall_checks, WallCheckKind::AllowableShear);
+    let mut summaries = WallCheckSummary::by_kind(&report.wall_checks);
+    let (kind, s) = summaries.next().unwrap();
+    assert_eq!(kind, WallCheckKind::AllowableShear);
     assert_eq!((s.n_walls, s.n_ok, s.n_skipped), (2, 1, 1));
+    assert_eq!(
+        summaries.next().unwrap().0,
+        WallCheckKind::ReferenceSkeleton
+    );
+    assert!(summaries.next().is_none());
     assert_eq!(
         report
             .wall_checks
@@ -2925,7 +2978,7 @@ fn reference_skeleton_for_frame_representation(kind: ElementKind) {
     tension[1].1.at[0].1[0] = 28_000.0;
     tension[2].1.at[0].1[0] = -28_000.0;
     let report = crate::run_member_design_checks(&m, &tension, &[], &Default::default()).unwrap();
-    assert!(report.wall_checks.iter().any(|wall| wall.kind == WallCheckKind::ReferenceSkeleton && matches!(&wall.outcome, CheckOutcome::Skipped { reason } if reason.contains("壁脚faceの圧縮正N/Aが適用範囲外"))));
+    assert!(report.wall_checks.iter().any(|wall| wall.kind == WallCheckKind::ReferenceSkeleton && wall.skip_kind == Some(crate::wall_check::WallSkipKind::NotApplicable) && matches!(&wall.outcome, CheckOutcome::Skipped { reason } if reason.contains("壁脚faceの圧縮正N/Aが適用範囲外"))));
     forces.pop();
     let report = crate::run_member_design_checks(&m, &forces, &[], &Default::default()).unwrap();
     assert!(report
@@ -2933,7 +2986,7 @@ fn reference_skeleton_for_frame_representation(kind: ElementKind) {
         .iter()
         .filter(|w| w.kind == WallCheckKind::ReferenceSkeleton)
         .all(|w| w.shear_method == Some(sepika_core::model::RcWallShearMethod::ArakawaMean)));
-    assert!(report.wall_checks.iter().any(|w| w.kind == WallCheckKind::ReferenceSkeleton && matches!(&w.outcome, CheckOutcome::Skipped { reason } if reason.contains("部材 ID 1"))));
+    assert!(report.wall_checks.iter().any(|w| w.kind == WallCheckKind::ReferenceSkeleton && w.skip_kind == Some(crate::wall_check::WallSkipKind::MissingResponse) && matches!(&w.outcome, CheckOutcome::Skipped { reason } if reason.contains("部材 ID 1"))));
     assert!(report
         .wall_checks
         .iter()
@@ -3807,12 +3860,18 @@ fn panel_2128_saved_short_term_faces_preserve_the_governing_sides_and_load_state
         .unwrap()
         .joint_checks
         .into_iter()
-        .filter(|(node, label, _)| {
-            *node == NodeId(0)
-                && (label.starts_with("パネルゾーン(S) 強軸")
-                    || label == "仕口パネル（S） 適用範囲")
+        .filter(|row| {
+            row.node == NodeId(0)
+                && matches!(
+                    row.kind,
+                    JointKind::Panel {
+                        axis: Some(PanelAxis::Strong),
+                        ..
+                    } | JointKind::PanelSeparateReview(PanelAxis::Strong)
+                        | JointKind::PanelScope
+                )
         })
-        .map(|(_, _, outcome)| outcome)
+        .map(|row| row.outcome)
         .collect::<Vec<_>>()
     };
 

@@ -1,10 +1,6 @@
 //! 材料グレード名（`SS400`・`SD345`・`Fc21` 等）から規格値を解決する対応表。
 //!
-//! 鋼材の基準強度 F・鉄筋の基準強度・コンクリート設計基準強度 Fc の
-//! 「名称 → 数値」対応は本モジュールに一本化する（H12 建告第2464号、
-//! JIS 規格、大臣認定品の基準強度）。設計計算（sepika-design-jp）・
-//! UI プリセット（sepika-app）は
-//! いずれも本対応表を参照し、独立の表を持たない。
+//! 鋼材の基準強度 F・鉄筋の基準強度・コンクリート設計基準強度 Fc を扱う。
 //!
 //! - [`steel_f_value`] — 鋼材の基準強度 F（完全一致、板厚区分対応）
 //! - [`steel_f_value_prefix`] — 同（対応する種別記号付き名称。`SN490B` → `SN490` 等）
@@ -15,7 +11,7 @@
 //! - [`is_supported_shear_rebar_grade`] — せん断補強筋として対応するグレードかどうかの判定
 //! - [`shear_rebar_material_issue`] — 未対応グレード・`fy` 未設定をまとめた材料不備の判定
 //! - [`parse_concrete_fc`] — コンクリート `FcXX` 名称の解釈
-//! - [`material_presets`] — UI に提示する標準材料プリセット一覧
+//! - [`material_presets`] — 標準材料プリセット一覧
 
 use crate::model::{Material, MaterialCategory, Section};
 use crate::section_shape::{concrete_young_modulus_gamma, SectionShape, E_STEEL};
@@ -633,7 +629,7 @@ pub fn shear_rebar_material_issue(mat: Option<&crate::model::Material>) -> Optio
     }
     if !mat.fy.is_some_and(|fy| fy > 0.0) {
         return Some(format!(
-            "せん断補強筋材料「{}」に降伏強度 fy が設定されていません。材料タブで fy を設定してください。",
+            "せん断補強筋材料「{}」に降伏強度 fy が設定されていません。fy を設定してください。",
             mat.name.trim()
         ));
     }
@@ -646,13 +642,13 @@ pub fn shear_rebar_fy_issue(mat: &crate::model::Material) -> Option<String> {
         && mat.fy.is_some_and(|fy| !fy.is_finite() || fy <= 0.0))
     .then(|| {
         format!(
-            "せん断補強筋材料「{}」の降伏強度 Fy が不正です。材料タブで Fy に正の有限値 [N/mm²] を入力してください。",
+            "せん断補強筋材料「{}」の降伏強度 Fy が不正です。Fy に正の有限値 [N/mm²] を設定してください。",
             mat.name.trim()
         )
     })
 }
 
-/// UI で選択できる主筋のグレード（表示順。JIS G 3112 の異形棒鋼と高強度異形棒鋼）。
+/// 主筋のグレード（表示順。JIS G 3112 の異形棒鋼と高強度異形棒鋼）。
 pub const MAIN_REBAR_GRADES: &[&str] = &["SD295A", "SD295B", "SD345", "SD390", "SD490", "USD685"];
 
 /// コンクリートのグレード名 `FcXX` から設計基準強度 Fc [N/mm²] を取り出す。
@@ -670,7 +666,7 @@ pub fn parse_concrete_fc(name: &str) -> Option<f64> {
     digits.parse::<f64>().ok().filter(|v| *v > 0.0)
 }
 
-/// UI に提示する標準材料プリセット（内部単位系 N-mm-s。密度は ton/mm³）。
+/// 標準材料プリセット（内部単位系 N-mm-s。密度は ton/mm³）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct MaterialPreset {
     pub name: &'static str,
@@ -687,10 +683,10 @@ pub struct MaterialPreset {
     pub fy: Option<f64>,
 }
 
-/// UI プリセットとして提示する鉄筋グレード（表示順）。
+/// 標準材料の鉄筋グレード（表示順）。
 const PRESET_REBAR: &[&str] = &["SD295", "SD345", "SD390"];
 
-/// UI プリセットとして提示するコンクリート強度（表示順）。
+/// 標準材料のコンクリート強度（表示順）。
 const PRESET_CONCRETE_FC: &[f64] = &[
     18.0, 21.0, 24.0, 27.0, 30.0, 33.0, 36.0, 40.0, 42.0, 45.0, 50.0, 55.0, 60.0,
 ];

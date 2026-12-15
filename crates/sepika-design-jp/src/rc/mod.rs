@@ -51,8 +51,8 @@ pub use column_mechanism::{
     ColumnMechanismTopology,
 };
 pub use wall_nonlinear::{
-    wall_shear_beta_s, wall_shear_crack, wall_shear_trilinear, wall_shear_ultimate,
-    WallShearTrilinear, WallShearTrilinearInput,
+    wall_shear_beta_s, wall_shear_crack, wall_shear_trilinear, WallShearTrilinear,
+    WallShearTrilinearInput,
 };
 
 pub use crate::material_strength::{
@@ -365,12 +365,12 @@ impl RcDesign {
 
         if ctx.rebar_material.is_none() {
             return Err(
-                "RC 検定: 主筋の材料が未割当（断面タブで主筋の材料を割り当ててください）".into(),
+                "RC 検定: 主筋の材料が未割当（断面に主筋の材料を割り当ててください）".into(),
             );
         }
         if ctx.shear_rebar_material.is_none() {
             return Err("RC 検定: せん断補強筋の材料が未割当\
-                         （断面タブでせん断補強筋の材料を割り当ててください）"
+                         （断面にせん断補強筋の材料を割り当ててください）"
                 .into());
         }
         if let Err(reason) = shape.validate_rebar_size_materials(

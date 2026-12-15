@@ -18,7 +18,6 @@
 //! 未検定位置を含む部材は、他位置の適合値へ集約せずグレーで表示する。
 //! 確認済みのNGがある場合は、そのNGと未検定位置の存在を表示する。
 
-pub(super) use crate::app::check_ratio::{dominant_kind, ratio_for_filter};
 use crate::app::check_ratio::{
     governing_column_assumption, has_unrated_positions, joint_ratios_for_filter,
     member_ratios_for_filter, position_marker_ratios,
@@ -27,11 +26,13 @@ use crate::app::check_ratio::{
 use crate::app::check_ratio::{incomplete_joint_nodes, max_ratio_by_elem, max_ratio_by_node};
 #[cfg(test)]
 use sepika_design_jp::CheckResult;
+use sepika_design_jp::{dominant_kind, ratio_for_filter};
 use std::collections::HashMap;
 
-use crate::app::{App, MemberChecks, PositionCheck};
+use crate::app::{App, MemberChecks};
 use crate::theme;
 use sepika_core::ids::{ElemId, NodeId};
+use sepika_design_jp::{joint_wiring::JointCheck, steel_route_two::PositionCheck};
 use sepika_design_jp::{CheckComponent, CheckKind, CheckOutcome};
 
 use super::CheckRatioFilter;
@@ -134,7 +135,7 @@ pub(super) fn show_node_check_tooltip(ui: &egui::Ui, app: &App, node: NodeId) {
     let Some(results) = app.current_design_results() else {
         return;
     };
-    let rows: Vec<&crate::app::JointCheck> = results
+    let rows: Vec<&JointCheck> = results
         .joint_checks
         .iter()
         .filter(|j| j.node == node)
@@ -168,15 +169,18 @@ pub(super) fn show_node_check_tooltip(ui: &egui::Ui, app: &App, node: NodeId) {
                         ui.label(&j.label);
                         match &j.outcome {
                             CheckOutcome::Checked(cr)
-                                if crate::app::checked_ratio(cr).is_none() =>
+                                if sepika_design_jp::checked_ratio(cr).is_none() =>
                             {
                                 ui.label("-");
                                 ui.colored_label(theme::GRAY_600, "未評価");
                                 ui.label(crate::app::INVALID_CHECK_COMPONENTS);
                             }
                             CheckOutcome::Checked(cr) => {
-                                ui.label(format!("{:.2}", crate::app::checked_ratio(cr).unwrap()));
-                                if !crate::app::evaluate_check(cr).complete {
+                                ui.label(format!(
+                                    "{:.2}",
+                                    sepika_design_jp::checked_ratio(cr).unwrap()
+                                ));
+                                if !sepika_design_jp::evaluate_check(cr).complete {
                                     ui.colored_label(theme::PARETO_RED, "NG（未評価あり）");
                                 } else if j.is_reference() {
                                     ui.colored_label(theme::GRAY_600, "参考");
@@ -187,7 +191,7 @@ pub(super) fn show_node_check_tooltip(ui: &egui::Ui, app: &App, node: NodeId) {
                                 }
                                 let mut detail = cr.basis.clone();
                                 if let Some(scope) =
-                                    crate::app::steel_route_two_member_scope(&j.outcome)
+                                    j.seismic_scope.as_ref().map(|s| s.description())
                                 {
                                     detail.push_str(" / ");
                                     detail.push_str(scope);
@@ -208,7 +212,11 @@ pub(super) fn show_node_check_tooltip(ui: &egui::Ui, app: &App, node: NodeId) {
                                     "検定不能"
                                 };
                                 ui.colored_label(theme::GRAY_600, status);
-                                ui.label(reason);
+                                if let Some(scope) = &j.seismic_scope {
+                                    ui.label(format!("{}\n{reason}", scope.description()));
+                                } else {
+                                    ui.label(reason);
+                                }
                             }
                         }
                         ui.end_row();
@@ -272,7 +280,7 @@ pub(super) fn build_tooltip_rows(positions: &[PositionCheck]) -> (Vec<CheckKind>
         .iter()
         .find_map(|p| p.outcome.rc_column_slenderness_reason());
     let kinds = available_check_kinds(positions.iter().filter_map(|p| match &p.outcome {
-        CheckOutcome::Checked(cr) if crate::app::checked_ratio(cr).is_some() => {
+        CheckOutcome::Checked(cr) if sepika_design_jp::checked_ratio(cr).is_some() => {
             Some(cr.components.as_slice())
         }
         CheckOutcome::Checked(_) => None,
@@ -281,11 +289,13 @@ pub(super) fn build_tooltip_rows(positions: &[PositionCheck]) -> (Vec<CheckKind>
     let rows = positions
         .iter()
         .map(|p| match &p.outcome {
-            CheckOutcome::Checked(cr) if crate::app::checked_ratio(cr).is_none() => TooltipRow {
-                xi: p.xi,
-                values: vec![None; kinds.len()],
-                verdict: RowVerdict::Skipped(crate::app::INVALID_CHECK_COMPONENTS.into()),
-            },
+            CheckOutcome::Checked(cr) if sepika_design_jp::checked_ratio(cr).is_none() => {
+                TooltipRow {
+                    xi: p.xi,
+                    values: vec![None; kinds.len()],
+                    verdict: RowVerdict::Skipped(crate::app::INVALID_CHECK_COMPONENTS.into()),
+                }
+            }
             CheckOutcome::Checked(cr) => {
                 let values = kinds.iter().map(|k| cr.max_ratio_for_kind(*k)).collect();
                 TooltipRow {
@@ -297,7 +307,7 @@ pub(super) fn build_tooltip_rows(positions: &[PositionCheck]) -> (Vec<CheckKind>
                         } else {
                             RowVerdict::NgUnrated
                         }
-                    } else if !crate::app::evaluate_check(cr).complete {
+                    } else if !sepika_design_jp::evaluate_check(cr).complete {
                         RowVerdict::NgUnrated
                     } else if cr.ok() {
                         RowVerdict::Ok
@@ -363,7 +373,7 @@ pub(super) fn draw_check_ratio_with_view(
             continue;
         }
         let status = match &wall.outcome {
-            CheckOutcome::Checked(cr) => crate::app::checked_ratio(cr)
+            CheckOutcome::Checked(cr) => sepika_design_jp::checked_ratio(cr)
                 .map_or_else(|| "未評価".into(), |ratio| format!("{ratio:.2}")),
             CheckOutcome::Skipped { .. } => {
                 if wall.seismic_target {
@@ -638,7 +648,7 @@ pub(super) fn show_check_tooltip(ui: &egui::Ui, app: &App, elem_id: ElemId) {
             }
             let mut scopes = std::collections::BTreeSet::new();
             for position in positions {
-                if let Some(scope) = crate::app::steel_route_two_member_scope(&position.outcome) {
+                if let Some(scope) = position.scope_description() {
                     if scopes.insert(scope) {
                         ui.add(egui::Label::new(scope).wrap());
                     }
@@ -855,7 +865,7 @@ fn draw_legend(
                 .member_checks
                 .iter()
                 .flat_map(|member| &member.positions)
-                .find_map(|position| crate::app::steel_route_two_overview_scope(&position.outcome))
+                .find_map(|position| position.seismic_scope.as_ref().map(|s| s.overview()))
             {
                 let scope = painter.text(
                     egui::pos2(x0, y),
@@ -1484,6 +1494,7 @@ mod tests {
     fn shared_brace_marker_uses_the_filtered_maximum_in_either_row_order() {
         let mut app = crate::app::design_input_tests::pure_bending();
         let rows = [(1.16253, 0.2), (0.90352, 0.6)].map(|(bending, shear)| PositionCheck {
+            seismic_scope: None,
             xi: 0.5,
             outcome: checked(
                 bending,
@@ -1679,6 +1690,7 @@ mod tests {
     #[test]
     fn assumed_column_factor_only_labels_the_maximum_when_it_governs() {
         let assumed = PositionCheck {
+            seismic_scope: None,
             xi: 0.0,
             outcome: checked(
                 0.0,
@@ -1697,6 +1709,7 @@ mod tests {
             let positions = [
                 assumed.clone(),
                 PositionCheck {
+                    seismic_scope: None,
                     xi: 0.5,
                     outcome: checked(ratio, vec![]),
                 },
@@ -1881,10 +1894,12 @@ mod tests {
                 elem: a,
                 positions: vec![
                     PositionCheck {
+                        seismic_scope: None,
                         xi: 0.0,
                         outcome: checked(0.5, vec![]),
                     },
                     PositionCheck {
+                        seismic_scope: None,
                         xi: 1.0,
                         outcome: checked(0.9, vec![]),
                     },
@@ -1893,6 +1908,7 @@ mod tests {
             MemberChecks {
                 elem: b,
                 positions: vec![PositionCheck {
+                    seismic_scope: None,
                     xi: 0.0,
                     outcome: checked(1.5, vec![]),
                 }],
@@ -1917,6 +1933,7 @@ mod tests {
     fn build_tooltip_rows_builds_table() {
         let positions = vec![
             PositionCheck {
+                seismic_scope: None,
                 xi: 0.0,
                 outcome: checked(
                     0.5,
@@ -1935,6 +1952,7 @@ mod tests {
                 ),
             },
             PositionCheck {
+                seismic_scope: None,
                 xi: 0.5,
                 outcome: checked(
                     1.13,
@@ -1959,6 +1977,7 @@ mod tests {
     #[test]
     fn build_tooltip_rows_skipped_position() {
         let positions = vec![PositionCheck {
+            seismic_scope: None,
             xi: 0.0,
             outcome: skipped("Fc 未設定"),
         }];
@@ -1984,7 +2003,6 @@ mod tests {
     /// 検定結果を持たない節点は、より近くても候補にならない。
     #[test]
     fn pick_nearest_checked_node_ignores_unchecked_nodes() {
-        use crate::app::JointCheck;
         use sepika_core::model::Node;
 
         let mut app = App::default();
@@ -2003,6 +2021,11 @@ mod tests {
             results.joint_checks.push(JointCheck {
                 node: NodeId(id),
                 label: "パネルゾーン(S)".into(),
+                kind: sepika_design_jp::joint_wiring::JointKind::Panel {
+                    axis: None,
+                    issue: None,
+                },
+                seismic_scope: None,
                 outcome: checked(0.5, vec![]),
             });
         }
@@ -2066,9 +2089,11 @@ mod tests {
         }];
         let mut results = crate::app::ResultsBundle::default();
         for id in 0..8 {
-            results.joint_checks.push(crate::app::JointCheck {
+            results.joint_checks.push(JointCheck {
                 node: NodeId(id),
                 label: format!("検討面{id}"),
+                kind: sepika_design_jp::joint_wiring::JointKind::RcInput,
+                seismic_scope: None,
                 outcome: match id % 4 {
                     0 => checked(0.6, vec![]),
                     1 | 3 => checked(1.2, vec![]),
@@ -2076,9 +2101,11 @@ mod tests {
                 },
             });
             if id % 4 == 3 {
-                results.joint_checks.push(crate::app::JointCheck {
+                results.joint_checks.push(JointCheck {
                     node: NodeId(id),
                     label: format!("未評価面{id}"),
+                    kind: sepika_design_jp::joint_wiring::JointKind::RcInput,
+                    seismic_scope: None,
                     outcome: skipped("接合部の入力不足"),
                 });
             }
@@ -2260,6 +2287,7 @@ mod tests {
             reference_skeleton: None,
             shear_method: None,
             seismic_target: true,
+            seismic_scope: None,
             skip_kind: None,
             outcome: checked(
                 1.25,
@@ -2318,6 +2346,7 @@ mod tests {
                 reference_skeleton: None,
                 shear_method: None,
                 seismic_target: true,
+                seismic_scope: None,
                 skip_kind: Some(WallSkipKind::NotImplemented),
                 outcome: skipped("純鋼板の国内検定式未確定"),
             });
@@ -2401,9 +2430,15 @@ mod tests {
     #[test]
     fn rc_joint_reference_and_hoop_recommendation_have_no_verdict_in_the_viewer() {
         let checks = vec![
-            crate::app::JointCheck {
+            JointCheck {
                 node: NodeId(0),
                 label: "接合部(RC)（参考）".into(),
+                kind: sepika_design_jp::joint_wiring::JointKind::RcShear {
+                    axis: 0,
+                    positive_side: None,
+                    role: sepika_design_jp::joint_wiring::RcJointRole::Reference,
+                },
+                seismic_scope: None,
                 outcome: CheckOutcome::Checked(CheckResult {
                     basis: "偏心の影響は別途照査".into(),
                     detail: String::new(),
@@ -2414,9 +2449,11 @@ mod tests {
                     }],
                 }),
             },
-            crate::app::JointCheck {
+            JointCheck {
                 node: NodeId(0),
                 label: "接合部帯筋(RC)（算定値）".into(),
+                kind: sepika_design_jp::joint_wiring::JointKind::RcHoopRecommendation,
+                seismic_scope: None,
                 outcome: skipped("D10 間隔 120 mm 以下"),
             },
         ];
@@ -2503,14 +2540,17 @@ mod issue901_tests {
                 elem: ElemId(0),
                 positions: vec![
                     PositionCheck {
+                        seismic_scope: None,
                         xi: 0.0,
                         outcome: success.clone(),
                     },
                     PositionCheck {
+                        seismic_scope: None,
                         xi: 0.5,
                         outcome: failure.clone(),
                     },
                     PositionCheck {
+                        seismic_scope: None,
                         xi: 1.0,
                         outcome: CheckOutcome::Skipped {
                             reason: "主軸未確認".into(),
@@ -2656,7 +2696,9 @@ mod issue901_tests {
             .results
             .as_mut()
             .unwrap()
-            .member_checks = crate::app::group_member_checks(report.member_checks);
+            .member_checks = crate::app::group_member_checks(
+            sepika_design_jp::steel_route_two::ScopedReport::from(report).member_checks,
+        );
         let checks = &app.current_design_results().unwrap().member_checks;
         assert_eq!(
             checks[0]
@@ -2777,7 +2819,11 @@ mod incomplete_evidence_tests {
                 ratio_for_filter(&outcome, CheckRatioFilter::Kind(CheckKind::AxialBending)),
                 None
             );
-            let (_, rows) = build_tooltip_rows(&[PositionCheck { xi: 0.5, outcome }]);
+            let (_, rows) = build_tooltip_rows(&[PositionCheck {
+                seismic_scope: None,
+                xi: 0.5,
+                outcome,
+            }]);
             assert!(matches!(rows[0].verdict, RowVerdict::Skipped(_)));
             assert!(rows[0].values.iter().all(Option::is_none));
         }
@@ -2809,6 +2855,7 @@ mod incomplete_evidence_tests {
                     .into_iter()
                     .enumerate()
                     .map(|(i, r)| PositionCheck {
+                        seismic_scope: None,
                         xi: i as f64,
                         outcome: outcome(r),
                     })
@@ -2825,9 +2872,11 @@ mod incomplete_evidence_tests {
                 let joints: Vec<_> = checks[0]
                     .positions
                     .iter()
-                    .map(|p| crate::app::JointCheck {
+                    .map(|p| JointCheck {
                         node: NodeId(3),
                         label: String::new(),
+                        kind: sepika_design_jp::joint_wiring::JointKind::RcInput,
+                        seismic_scope: None,
                         outcome: p.outcome.clone(),
                     })
                     .collect();
@@ -2866,24 +2915,30 @@ mod incomplete_evidence_tests {
                     elem: ElemId(2),
                     positions: vec![
                         PositionCheck {
+                            seismic_scope: None,
                             xi: 0.0,
                             outcome: outcome(first),
                         },
                         PositionCheck {
+                            seismic_scope: None,
                             xi: 1.0,
                             outcome: outcome(invalid),
                         },
                     ],
                 }];
                 bundle.joint_checks = vec![
-                    crate::app::JointCheck {
+                    JointCheck {
                         node: NodeId(3),
                         label: "面A".into(),
+                        kind: sepika_design_jp::joint_wiring::JointKind::RcInput,
+                        seismic_scope: None,
                         outcome: outcome(first),
                     },
-                    crate::app::JointCheck {
+                    JointCheck {
                         node: NodeId(3),
                         label: "面B".into(),
+                        kind: sepika_design_jp::joint_wiring::JointKind::RcInput,
+                        seismic_scope: None,
                         outcome: outcome(invalid),
                     },
                 ];
@@ -2942,6 +2997,7 @@ mod incomplete_evidence_tests {
                         kind: WallCheckKind::AllowableShear,
                         shear_method: None,
                         seismic_target: true,
+                        seismic_scope: None,
                         skip_kind: None,
                         outcome: outcome(ratio),
                         reference_skeleton: None,
@@ -3028,6 +3084,7 @@ mod incomplete_evidence_tests {
                     components,
                 });
                 let positions = vec![PositionCheck {
+                    seismic_scope: None,
                     xi: 0.5,
                     outcome: outcome.clone(),
                 }];
@@ -3047,9 +3104,11 @@ mod incomplete_evidence_tests {
                 );
                 assert_eq!(members.get(&ElemId(2)).copied(), expected);
                 let (nodes, incomplete) = joint_ratios_for_filter(
-                    &[crate::app::JointCheck {
+                    &[JointCheck {
                         node: NodeId(3),
                         label: String::new(),
+                        kind: sepika_design_jp::joint_wiring::JointKind::RcInput,
+                        seismic_scope: None,
                         outcome: outcome.clone(),
                     }],
                     CheckRatioFilter::Max,
@@ -3074,9 +3133,11 @@ mod incomplete_evidence_tests {
                     elem: ElemId(2),
                     positions: positions.clone(),
                 }];
-                bundle.joint_checks = vec![crate::app::JointCheck {
+                bundle.joint_checks = vec![JointCheck {
                     node: NodeId(3),
                     label: String::new(),
+                    kind: sepika_design_jp::joint_wiring::JointKind::RcInput,
+                    seismic_scope: None,
                     outcome: outcome.clone(),
                 }];
                 let ctx = egui::Context::default();
@@ -3119,6 +3180,7 @@ mod incomplete_evidence_tests {
                     kind: WallCheckKind::AllowableShear,
                     shear_method: None,
                     seismic_target: true,
+                    seismic_scope: None,
                     skip_kind: None,
                     outcome,
                     reference_skeleton: None,
@@ -3180,6 +3242,7 @@ mod incomplete_evidence_tests {
                         kind: WallCheckKind::AllowableShear,
                         shear_method: None,
                         seismic_target: target,
+                        seismic_scope: None,
                         skip_kind: None,
                         outcome: result,
                         reference_skeleton: None,

@@ -3,15 +3,14 @@
 //! よくあるモデリングミス（節点・部材・拘束の欠如、断面/材料未割当、孤立節点）を
 //! 特異行列エラーの前に検出し、「何をすれば直るか」を含む日本語メッセージで返す。
 //!
-//! 判定の本体は [`model_issues`] にあり、解析前チェック `precheck_model` と
-//! UI のモデル整合性チェック（診断タブ）はどちらもこれを呼ぶ。
+//! [`model_issues`] は解析を止める不備と、入力の確認を促す警告を区別する。
 
 use sepika_core::ids::{ElemId, NodeId};
 use sepika_core::model::Model;
 use sepika_core::section_shape::SectionShape;
 use sepika_math::solver::SolveError;
 
-/// 不備の対象。診断一覧がクリックで 3D 選択・インスペクタへ結びつけるために持つ。
+/// 不備の対象。複数の部材・節点で同じ不備があれば該当する ID を列挙する。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum IssueTargets {
     /// 対象を特定できない不備（節点・部材・拘束が 1 つもない等）。
@@ -30,7 +29,7 @@ pub enum IssueSeverity {
     /// 解析が成立しない不備。解析前チェック（`precheck_model`）はこれで止める。
     Error,
     /// 解析は成立するが、入力の取り違えである可能性が高いもの。
-    /// 診断タブには警告として並べ、解析は止めない。
+    /// 解析を止めず警告を返す。
     Warning,
 }
 
@@ -42,7 +41,7 @@ pub struct ModelIssue {
     /// 解析前チェックはこれをそのままエラーメッセージにする。
     pub message: String,
     /// 対象 1 件ごとに添える短い説明（例: 「断面が未割当です」）。
-    /// 診断タブが対象単位の行に並べるときに使う。
+    /// 対象別の診断に使う。
     pub short: String,
     pub targets: IssueTargets,
 }
@@ -161,7 +160,7 @@ pub fn model_issues(model: &Model) -> Vec<ModelIssue> {
 
     if model.nodes.is_empty() {
         issues.push(ModelIssue::model(
-            "節点がありません。モデルタブで節点を追加してください。",
+            "節点がありません。節点を追加してください。",
         ));
     }
     let unresolved_start = issues.len();
@@ -175,12 +174,12 @@ pub fn model_issues(model: &Model) -> Vec<ModelIssue> {
     }
     if model.elements.is_empty() {
         issues.push(ModelIssue::model(
-            "部材がありません。モデルタブで部材を追加してください。",
+            "部材がありません。部材を追加してください。",
         ));
     }
     if !model.nodes.iter().any(|n| n.restraint.0 != 0) {
         issues.push(ModelIssue::model(
-            "拘束(支点)が 1 つもありません。境界条件タブで支点を設定してください\
+            "拘束(支点)が 1 つもありません。境界条件に支点を設定してください\
              (拘束がないと構造全体が剛体移動し、剛性行列が特異になります)。",
         ));
     }
@@ -268,7 +267,7 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
             "ID ",
             no_section,
             MissingMemberAssignment::Section.reason(),
-            "部材タブで断面を割り当ててください。",
+            "部材に断面を割り当ててください。",
         ));
     }
     let no_material = collect_ids(MissingMemberAssignment::Material);
@@ -278,7 +277,7 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
             "ID ",
             no_material,
             MissingMemberAssignment::Material.reason(),
-            "断面タブで材料を割り当ててください。",
+            "断面に材料を割り当ててください。",
         ));
     }
 
@@ -289,7 +288,7 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
             "ID ",
             no_rebar,
             MissingMemberAssignment::MainRebar.reason(),
-            "断面タブで主筋の材料を割り当ててください。",
+            "断面に主筋の材料を割り当ててください。",
         ));
     }
     let no_shear_rebar = collect_ids(MissingMemberAssignment::ShearRebar);
@@ -299,7 +298,7 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
             "ID ",
             no_shear_rebar,
             MissingMemberAssignment::ShearRebar.reason(),
-            "断面タブでせん断補強筋の材料を割り当ててください。",
+            "断面にせん断補強筋の材料を割り当ててください。",
         ));
     }
     {
@@ -325,7 +324,7 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
                 message: format!(
                     "実配筋の幾何が不整合な断面を使う部材 ID {} があります\
                      （断面 ID {section_id}({section_name}) の配筋: {reason}）。\
-                     断面タブで段別本数・かぶり・断面寸法を見直してください。",
+                     段別本数・かぶり・断面寸法を見直してください。",
                     id.0
                 ),
                 short: format!(
@@ -353,7 +352,7 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
             "ID ",
             zero_shear,
             "断面の有効せん断断面積 As が 0 です",
-            "断面タブで As（Asy・Asz）を設定してください。\
+            "断面に As（Asy・Asz）を設定してください。\
              As は正の値が必要です。As=0 はせん断剛直の指定値には使えません。",
         ));
     }
@@ -385,7 +384,7 @@ fn member_section_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
             "ID ",
             invalid_concrete_fc,
             "コンクリート Fc が未設定、0 以下、または非有限値です",
-            "材料タブで RC のコンクリート Fc に正の有限値を設定してください。",
+            "RC のコンクリート Fc に正の有限値を設定してください。",
         ));
     }
 }
@@ -406,7 +405,7 @@ fn member_wall_issues(model: &Model, issues: &mut Vec<ModelIssue>) {
             "耐震壁の側柱に断面形状が未定義の部材があります",
             "ID ", undefined_side_shapes,
             "側柱の断面形状が未定義です",
-            "断面タブで側柱の断面形状を指定してください。断面積・幅・せいだけでは壁との重複領域を確定できません。",
+            "側柱の断面形状を指定してください。断面積・幅・せいだけでは壁との重複領域を確定できません。",
         ));
     }
 }
@@ -766,7 +765,7 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
             "断面が未割当の床があります",
             "ID ",
             &no_slab_section,
-            "床タブで断面を割り当ててください。板厚が定まらないと自重が算定できません。",
+            "床に断面を割り当ててください。板厚が定まらないと自重が算定できません。",
         )));
     }
     let no_slab_material = slab_ids(|m, s| {
@@ -779,7 +778,7 @@ fn remaining_model_issues(model: &Model, mut issues: Vec<ModelIssue>) -> Vec<Mod
             "断面の材料または板厚が定まらない床があります",
             "ID ",
             &no_slab_material,
-            "断面タブで床の断面へ材料を割り当て、板厚を持つ形状にしてください。",
+            "床の断面へ材料を割り当て、板厚を持つ形状にしてください。",
         )));
     }
 

@@ -26,7 +26,7 @@ impl App {
 
     /// 重力系の標準荷重ケース（DL・LL(架構用)・LL(地震用)）へ自動計算値を同期する。
     ///
-    /// - 「DL」（kind=Dead・[`DL_CASE_NAME`]）: スラブの `loads`（仕上げ等の
+    /// - 「DL」（kind=Dead・[`sepika_core::model::DL_CASE_NAME`]）: スラブの `loads`（仕上げ等の
     ///   固定荷重）の分配と、躯体自重（柱梁・壁・ダンパー。
     ///   `sepika_load::self_weight::self_weight_case_content`）の合算。
     ///   **二次部材（小梁・間柱）が受け持つ床荷重とその自重は、逐次伝達
@@ -97,54 +97,9 @@ impl App {
 
     /// 入力・生成出力・地震設定の変更を検出する。表示名は重量入力から除く。
     pub(crate) fn compute_auto_load_sync_hash(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        sepika_job::weight_preparation::weight_input_key(
-            &self.core.model,
-            self.core.analysis_cfg.mass_method,
-        )
-        .hash(&mut hasher);
-        sepika_job::weight_preparation::weight_output_key(&self.core.model).hash(&mut hasher);
-        sepika_job::weight_preparation::weights_are_current(
-            &self.core.model,
-            self.core.analysis_cfg.mass_method,
-        )
-        .hash(&mut hasher);
-        let generated_cases: Vec<_> = self
-            .core
-            .model
-            .load_cases
-            .iter()
-            .map(|case| {
-                (
-                    case.id,
-                    &case.name,
-                    case.kind,
-                    case.nodal
-                        .iter()
-                        .filter(|load| load.source != sepika_core::model::LoadSource::Manual)
-                        .collect::<Vec<_>>(),
-                    case.member
-                        .iter()
-                        .filter(|load| load.source != sepika_core::model::LoadSource::Manual)
-                        .collect::<Vec<_>>(),
-                )
-            })
-            .collect();
-        bincode::serialize(&generated_cases)
-            .expect("生成荷重の直列化")
-            .hash(&mut hasher);
-        std::mem::discriminant(&self.core.analysis_cfg.ai_mode).hash(&mut hasher);
-        self.core.analysis_cfg.z.to_bits().hash(&mut hasher);
-        (self.core.analysis_cfg.soil as u8).hash(&mut hasher);
-        self.core.analysis_cfg.c0.to_bits().hash(&mut hasher);
-        if matches!(self.core.analysis_cfg.ai_mode, AiMode::SemiPrecise) {
-            self.design_seismic_period()
-                .ok()
-                .map(f64::to_bits)
-                .hash(&mut hasher);
-        }
-        hasher.finish()
+        sepika_job::prepare::load_sync_hash(&self.core.model, &self.core.analysis_cfg, || {
+            self.design_seismic_period().ok()
+        })
     }
 
     /// 現在入力から重量と自動荷重を一括同期する。無変更時は Undo を追加しない。
@@ -170,9 +125,9 @@ impl App {
             }
         };
         let current = self.compute_auto_load_sync_hash();
-        if self.core.scoped.auto_load_sync_hash == Some(current)
-            && (!initialize_stories || !self.core.model.stories.is_empty())
-        {
+        let needs_stories = initialize_stories
+            && sync.needs_story_generation(self.core.scoped.auto_load_frame_preparation.as_ref());
+        if self.core.scoped.auto_load_sync_hash == Some(current) && !needs_stories {
             return;
         }
         let period = matches!(self.core.analysis_cfg.ai_mode, AiMode::SemiPrecise)
@@ -204,12 +159,13 @@ impl App {
         match result {
             Ok(report) => {
                 self.core.scoped.generated_panels = report.panels;
+                if initialize_stories {
+                    if let Some(reason) = report.frame_preparation.weight_failure() {
+                        self.report_error(format!("階の生成エラー: {reason}"));
+                    }
+                }
                 self.core.scoped.auto_load_frame_preparation = Some(report.frame_preparation);
                 for notice in report.notices {
-                    if initialize_stories && notice.contains("地震用重量を再生成できません")
-                    {
-                        self.report_error(format!("階の生成エラー: {notice}"));
-                    }
                     self.report_notice(notice);
                 }
                 self.core.scoped.auto_load_sync_hash = Some(self.compute_auto_load_sync_hash());

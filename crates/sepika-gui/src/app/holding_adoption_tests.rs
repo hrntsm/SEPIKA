@@ -64,7 +64,6 @@ fn public_entry_and_csv_report_all_missing_adoption_conditions_for_both_rank_mod
             assert!(gui.contains(expected), "{gui}");
         }
         assert!(app.session.core.scoped.holding_capacity_source.is_none());
-        assert!(app.session.core.scoped.ds_beta_u_by_story.is_empty());
         assert!(app.session.core.scoped.ds_wall_details.is_empty());
     }
 }

@@ -78,14 +78,25 @@ pub fn register_wave(dir: &Path, src_path: &Path) -> io::Result<String> {
     Ok(file_name)
 }
 
-/// ライブラリ内の波形ファイルの内容から SHA-256 を求める（16進小文字）。
-/// 保存時に記録したハッシュと突き合わせ、ライブラリ側のファイルが後から
-/// 差し替えられていないかを検証するために使う。
+/// 読み込んだ波形の UTF-8 本文とそのバイト列の SHA-256（16進小文字）。
+pub struct WaveFile {
+    pub content: String,
+    pub sha256: String,
+}
+
+pub fn read_wave_file(path: &Path) -> io::Result<WaveFile> {
+    let content = std::fs::read_to_string(path)?;
+    let sha256 = digest(content.as_bytes());
+    Ok(WaveFile { content, sha256 })
+}
+
+fn digest(data: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(data))
+}
+
+/// ライブラリ内の現在のファイルの SHA-256（16進小文字）。UTF-8 以外も照合できる。
 pub fn wave_sha256(dir: &Path, file_name: &str) -> io::Result<String> {
-    let data = std::fs::read(dir.join(file_name))?;
-    let mut hasher = Sha256::new();
-    hasher.update(&data);
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok(digest(&std::fs::read(dir.join(file_name))?))
 }
 
 #[cfg(test)]
@@ -121,14 +132,13 @@ mod tests {
         let name = register_wave(&lib_dir, &src).unwrap();
         assert_eq!(name, "elcentro.csv");
         assert!(wave_exists(&lib_dir, "elcentro.csv"));
+        let wave = read_wave_file(&lib_dir.join(&name)).unwrap();
+        assert_eq!(wave.content, "1.0\n2.0\n3.0\n");
         assert_eq!(
-            std::fs::read_to_string(lib_dir.join(&name)).unwrap(),
-            "1.0\n2.0\n3.0\n"
-        );
-        assert_eq!(
-            wave_sha256(&lib_dir, &name).unwrap(),
+            wave.sha256,
             "a932ce8aee84b1b20cf8849bf3a596676b0fd98c1b56bd4dcfddc3127c73370d"
         );
+        assert_eq!(wave_sha256(&lib_dir, &name).unwrap(), wave.sha256);
 
         let names = list_wave_library(&lib_dir).unwrap();
         assert_eq!(names, vec!["elcentro.csv".to_string()]);
@@ -143,13 +153,14 @@ mod tests {
 
         std::fs::write(&src, "1.0\n").unwrap();
         register_wave(&lib_dir, &src).unwrap();
-        let hash1 = wave_sha256(&lib_dir, "wave.csv").unwrap();
+        let wave = read_wave_file(&lib_dir.join("wave.csv")).unwrap();
 
         std::fs::write(&src, "2.0\n3.0\n").unwrap();
         register_wave(&lib_dir, &src).unwrap();
         let hash2 = wave_sha256(&lib_dir, "wave.csv").unwrap();
 
-        assert_ne!(hash1, hash2, "上書き後は内容もハッシュも変わっているはず");
+        assert_eq!(wave.content, "1.0\n");
+        assert_ne!(wave.sha256, hash2, "上書き後も読込時点の波形を識別できる");
         assert_eq!(
             list_wave_library(&lib_dir).unwrap().len(),
             1,

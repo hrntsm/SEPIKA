@@ -90,6 +90,7 @@ use crate::ids::{ElemId, WallPlateId};
 use crate::model::{
     ElementData, ElementKind, EndCondition, ForceRegime, LocalAxis, Model, WallAttr,
 };
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 /// 壁展開モデル中の生成要素 `ElemId` → 由来する `WallPlateId` の対応表。
@@ -133,19 +134,37 @@ pub struct WallExpansionReport {
     pub skipped_steel: Vec<WallPlateId>,
 }
 
-/// 壁展開で 1 件でも要素が生成され得るか（安価な事前判定）。
-///
-/// [`expand_wall_elements`] は `model.clone()`（要素数に比例するコスト）を
-/// 無条件に行うため、壁を持たないモデルに対して都度呼ぶ消費者（解析の入口ではなく、`ensure_preparation`
-/// のように呼び出し頻度が高い箇所）は、呼ぶ前にこの判定で複製を避けるとよい。
-/// `model.wall_plates` が空でなくても、どの `WallRegion` にも帰属していない
-/// （`rebuild_wall_regions` で未割当と報告された）壁版からは要素を生成しない
-/// ため、判定は `wall_regions.wall_plate_ids` 側で行う。
-pub fn model_has_wall_plates_to_expand(model: &Model) -> bool {
+fn model_has_wall_plates_to_expand(model: &Model) -> bool {
     model
         .wall_regions
         .iter()
         .any(|r| !r.wall_plate_ids.is_empty())
+}
+
+fn expansion_for_view(model: &Model) -> Option<(Model, WallExpansionIndex)> {
+    if !model.generated_wall_origins.is_empty() || !model_has_wall_plates_to_expand(model) {
+        return None;
+    }
+    let (expanded, index, _) = expand_wall_elements(model);
+    Some((expanded, index))
+}
+
+/// 参照用の壁展開モデル。既に生成壁がある場合と壁領域に割当がない場合は入力を借用する。
+pub fn with_wall_elements(model: &Model) -> Cow<'_, Model> {
+    match expansion_for_view(model) {
+        Some((expanded, _)) => Cow::Owned(expanded),
+        None => Cow::Borrowed(model),
+    }
+}
+
+/// 参照用の壁展開モデルと壁版対応を返す。割当があり生成数がゼロなら空の対応表を返す。
+pub fn with_wall_index(model: &Model) -> (Cow<'_, Model>, Option<WallExpansionIndex>) {
+    if let Some((expanded, index)) = expansion_for_view(model) {
+        return (Cow::Owned(expanded), Some(index));
+    }
+    let index = (!model.generated_wall_origins.is_empty())
+        .then(|| WallExpansionIndex(model.generated_wall_origins.clone()));
+    (Cow::Borrowed(model), index)
 }
 
 /// `model` から壁展開モデル（壁の解析要素を追加した `Model` の複製）を組み立てる。
@@ -322,6 +341,35 @@ mod tests {
         }
         m.sections.push(section(0));
         m
+    }
+
+    #[test]
+    fn read_only_wall_views_preserve_assignment_and_generated_ids() {
+        let mut model = base_model();
+        push_quad(&mut model, quad_plate(0, Some(SectionId(0))));
+        assert!(matches!(with_wall_elements(&model), Cow::Borrowed(_)));
+        assert!(with_wall_index(&model).1.is_none());
+
+        model.wall_regions.push(WallRegion {
+            id: WallRegionId(0),
+            name: String::new(),
+            boundary: vec![NodeId(0), NodeId(1), NodeId(2), NodeId(3)],
+            wall_plate_ids: vec![WallPlateId(0)],
+            posts: Vec::new(),
+        });
+        let (view, index) = with_wall_index(&model);
+        let id = view.elements.last().unwrap().id;
+        assert_eq!(index.unwrap().plate_of(id), Some(WallPlateId(0)));
+        assert_eq!(view.elements.len(), model.elements.len() + 1);
+        assert!(model.generated_wall_origins.is_empty());
+
+        let (again, origins) = with_wall_index(&view);
+        assert!(matches!(again, Cow::Borrowed(_)));
+        assert_eq!(origins.unwrap().plate_of(id), Some(WallPlateId(0)));
+        assert!(matches!(with_wall_elements(&view), Cow::Borrowed(_)));
+
+        model.wall_plates[0].section = None;
+        assert!(with_wall_index(&model).1.unwrap().is_empty());
     }
 
     #[test]

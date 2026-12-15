@@ -5,8 +5,8 @@ include!("../../../sepika-app/tests/support/application_fixtures.rs");
 pub(crate) use sepika_app::app::test_support::*;
 
 use sepika_core::ids::StoryId;
-use sepika_core::model::MaterialCategory;
 use sepika_core::model::{FloorRegion, SlabPlate};
+use sepika_core::model::{MaterialCategory, DL_CASE_NAME, EX_CASE_NAME, EY_CASE_NAME};
 
 fn close_story_levels_model() -> sepika_core::model::Model {
     use sepika_core::model::{Model, Node};
@@ -2392,6 +2392,16 @@ fn fes_718_gui_draws_target_reason_without_normal_verdict() {
     for (_, result) in &mut app.session.core.scoped.results.as_mut().unwrap().statics {
         result.parallel_seismic = None;
     }
+    let before = app
+        .session
+        .core
+        .scoped
+        .holding_capacity_source
+        .as_ref()
+        .unwrap()
+        .ds_point
+        .run_id
+        .clone();
     let context = egui::Context::default();
     let output = context.run_ui(
         egui::RawInput {
@@ -2417,7 +2427,19 @@ fn fes_718_gui_draws_target_reason_without_normal_verdict() {
     assert!(text.contains("必要保有水平耐力・合否は算定不能"), "{text}");
     assert!(!text.contains("算定不能 NG"));
     assert!(!text.contains("Qun[kN]"), "{text}");
-    assert!(app.session.core.scoped.holding_capacity_source.is_none());
+    assert!(app.session.holding_review().source.is_none());
+    assert_eq!(
+        before,
+        app.session
+            .core
+            .scoped
+            .holding_capacity_source
+            .as_ref()
+            .unwrap()
+            .ds_point
+            .run_id
+            .clone()
+    );
 }
 
 #[test]

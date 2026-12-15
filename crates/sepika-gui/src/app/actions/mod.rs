@@ -1,4 +1,5 @@
 use super::*;
+use sepika_job::settings::AnalysisSettings;
 mod view;
 impl App {
     /// 下ドックを開き、ログタブを前面にする。
@@ -161,22 +162,10 @@ impl App {
         self.ui.scoped.nav.focus_lumped_vibration_case = Some(id);
         self.ui.scoped.nav.focus_vibration_case = None;
         self.ui.scoped.nav.focus_load_case = None;
-        if let Some(res) = self
-            .session
-            .core
-            .scoped
-            .results
-            .as_ref()
-            .and_then(|b| b.lumped_result_for(id))
-            .cloned()
-        {
+        if self.session.set_lumped_time_history_view(id) {
             self.open_result_workspace(ResultsView::LumpedMass);
-            self.session.set_lumped_mass_view(Some(id), &res);
             self.bind_lumped_case_to_active_view(id);
             self.active_viewport_mut().view_mode = crate::viewer::ViewMode::LumpedTimeHistory;
-            {
-                self.ui.view.results_view = ResultsView::LumpedMass;
-            }
         }
     }
     /// 表示用の静的解析結果。ナビゲータの選択が無効なら最後に採用した結果を返す。

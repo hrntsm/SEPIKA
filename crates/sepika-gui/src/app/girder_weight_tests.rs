@@ -633,7 +633,7 @@ fn 二次小梁の表示偏心を変えても嵩上げを含む直接設計は�
             .into_iter()
             .find(|(_, target, _)| {
                 *target
-                    == BeamCheckTarget::SecondaryBeam {
+                    == sepika_design_jp::floor::BeamCheckTarget::SecondaryBeam {
                         member: SecondaryMemberId(0),
                     }
             })

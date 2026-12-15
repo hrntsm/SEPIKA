@@ -1,6 +1,7 @@
-use super::{holding_analysis_model, holding_point_at_wall_failure, HoldingEvaluationInput};
+use super::HoldingEvaluationInput;
 use crate::app::App;
 use sepika_design_jp::joint_wiring::{rc_joint_ds_checks, RcJointDsHistory, RC_JOINT_MIN_ALPHA};
+use sepika_job::holding::points::{holding_analysis_model, holding_point_at_wall_failure};
 use sepika_solver::nonlinear::pushover::{story_response::EvaluationPurpose, PushoverSign};
 use sepika_solver::statics::analysis::SeismicDir;
 

@@ -13,7 +13,7 @@ impl App {
             };
             self.core.model.combinations.iter().position(|combo| {
                 combo.name == name
-                    && sepika_job::steel_route_two::is_standard_route_two_combination(
+                    && sepika_design_jp::steel_route_two::is_standard_route_two_combination(
                         &self.core.model,
                         combo,
                     )
@@ -94,8 +94,7 @@ impl App {
         standard_seismic_direction(self.core.model.load_case(lc)?).map(StaticCaseKey::Seismic)
     }
 
-    /// 荷重ケース 1 つの静的解析をバックグラウンドで実行する（解析パネルの
-    /// 「荷重ケース」実行ボタンの入口）。
+    /// 荷重ケース 1 つの静的解析をバックグラウンドで実行する。
     ///
     /// 標準の水平力ケース（EX/EY）は、同期済み荷重ケースを解き、結果を方向別の
     /// `StaticCaseKey::Seismic` へ格納する（剛心の精算・保有水平耐力の
@@ -126,11 +125,13 @@ impl App {
         let key = self
             .standard_lateral_case(lc)
             .unwrap_or(StaticCaseKey::User(lc));
-        self.spawn_analysis_job("線形静的解析", move || JobResult::StaticCase {
-            key,
-            res: Self::run_compute(|| {
-                sepika_job::compute::compute_linear_static(model, lc).map_err(|e| e.to_string())
-            }),
+        self.spawn_analysis_job(AnalysisJobKind::LinearStatic, move || {
+            JobResult::StaticCase {
+                key,
+                res: Self::run_compute(|| {
+                    sepika_job::compute::compute_linear_static(model, lc).map_err(|e| e.to_string())
+                }),
+            }
         });
     }
 
@@ -257,7 +258,7 @@ impl App {
         let Some(job) = self.combination_job(index) else {
             return;
         };
-        self.spawn_analysis_job("荷重組合せ解析", move || JobResult::Combo {
+        self.spawn_analysis_job(AnalysisJobKind::Combination, move || JobResult::Combo {
             name: job.name().to_owned(),
             res: Self::run_compute(|| job.run()),
         });
@@ -279,7 +280,7 @@ impl App {
         }
         if self.core.model.load_cases.is_empty() {
             self.invalidate_static_all_targets();
-            self.report_error("荷重ケースがありません。荷重タブで作成してください。");
+            self.report_error("荷重ケースがありません。解析する荷重ケースを作成してください。");
             return;
         }
         let computed = compute_static_all(
@@ -562,12 +563,12 @@ impl App {
         }
         if self.core.model.load_cases.is_empty() {
             self.invalidate_static_all_targets();
-            self.report_error("荷重ケースがありません。荷重タブで作成してください。");
+            self.report_error("荷重ケースがありません。解析する荷重ケースを作成してください。");
             return;
         }
         let model = self.core.model.clone();
         let steel_route_two = self.core.analysis_cfg.steel_route_two;
-        self.spawn_analysis_job("一括解析", move || {
+        self.spawn_analysis_job(AnalysisJobKind::StaticAll, move || {
             JobResult::StaticAll(Self::run_compute(|| {
                 compute_static_all(model, steel_route_two)
             }))
@@ -691,7 +692,7 @@ impl App {
             return;
         }
         let model = self.core.model.clone();
-        self.spawn_analysis_job("地震静的解析", move || JobResult::StaticCase {
+        self.spawn_analysis_job(AnalysisJobKind::Seismic, move || JobResult::StaticCase {
             key: StaticCaseKey::Seismic(dir),
             res: Self::run_compute(|| {
                 sepika_job::compute::compute_linear_static(model, lc).map_err(|e| e.to_string())

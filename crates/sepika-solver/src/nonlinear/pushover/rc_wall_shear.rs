@@ -428,7 +428,8 @@ impl PushoverResult {
         let upper_cut = upper.cuts.get(input.layer).ok_or_else(invalid)?;
         let forces = input
             .face
-            .recover_sections(witness.center, witness.side_columns)?;
+            .recover_sections(witness.center, witness.side_columns)
+            .map_err(|error| error.to_string())?;
         let trial = input
             .evaluate(forces, upper.axial_tolerance_n)?
             .filter(|trial| trial.issue.is_none() && trial.check.excess_n() > 0.0)
@@ -540,7 +541,10 @@ impl PushoverResult {
         if origins.next().is_some() || rows.next().is_some() {
             return Err(invalid());
         }
-        let forces = input.face.recover_sections(*center, *columns)?;
+        let forces = input
+            .face
+            .recover_sections(*center, *columns)
+            .map_err(|error| error.to_string())?;
         let evaluated = input.evaluate(forces, faces.axial_tolerance_n)?;
         match (check, evaluated) {
             (None, None) if same_force(wall.qw_n, 0.0) => Ok(None),
@@ -603,7 +607,7 @@ struct FaceCheck {
 
 impl WallCheckInput {
     fn new(model: &Model, elem: &sepika_core::model::ElementData) -> Result<Self, String> {
-        let face = StaticWallFace::new(elem, model)?;
+        let face = StaticWallFace::new(elem, model).map_err(|error| error.to_string())?;
         let parameters = WallElement::rc_wall_shear_parameters(
             elem,
             model,
@@ -802,7 +806,11 @@ impl RcWallShearSystem {
                     trial_center = Some(center);
                     trial = None;
                     issue = None;
-                    let forces = wall.input.face.recover_sections(center, columns)?;
+                    let forces = wall
+                        .input
+                        .face
+                        .recover_sections(center, columns)
+                        .map_err(|error| error.to_string())?;
                     let Some(evaluated) = wall.input.evaluate(forces, axial_tolerance_n)? else {
                         return Ok(wall.initial_n);
                     };

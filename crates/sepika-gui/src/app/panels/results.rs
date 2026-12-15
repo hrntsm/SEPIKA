@@ -219,15 +219,14 @@ impl App {
         });
         ui.separator();
 
-        let (hc_verdict, collapse_details) =
-            self.session.compute_holding_capacity_with_wall_failure();
-        for line in collapse_details {
+        let review = self.session.holding_review();
+        for line in review.collapse_details {
             ui.label(line);
         }
 
         let po = self.displayed_pushover().expect("checked above");
 
-        match &hc_verdict {
+        match &review.calculation {
             Ok((res, _)) if !res.stories.is_empty() => {
                 let ng = res.stories.iter().filter(|s| !s.ok).count();
                 if ng == 0 {

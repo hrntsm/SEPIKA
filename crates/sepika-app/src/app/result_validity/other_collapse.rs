@@ -1,9 +1,9 @@
 use sepika_core::model::Model;
-pub use sepika_job::holding::points::OtherCollapseConfirmation;
-pub(in crate::app) use sepika_job::holding::points::OtherCollapseScope;
+use sepika_job::holding::points::{
+    holding_analysis_model, validated_shear_step, OtherCollapseConfirmation, OtherCollapseScope,
+};
 use sepika_solver::nonlinear::pushover::story_response::EvaluationPurpose;
 
-use super::holding_analysis_model;
 use super::HoldingEvaluationInput;
 use crate::app::App;
 
@@ -20,7 +20,7 @@ impl HoldingEvaluationInput {
         model: &Model,
     ) -> Result<OtherCollapseOptions, &'static str> {
         let model = holding_analysis_model(model);
-        let failure = super::validated_shear_step(&model, &self.run, self.point.direction)
+        let failure = validated_shear_step(&model, &self.run, self.point.direction)
             .ok()
             .flatten()
             .ok_or("同じrunのRC部材せん断破壊時点を確認できません。")?;
@@ -94,7 +94,7 @@ impl App {
             })
             .ok_or("現在のDs判定用runを保存してください")?;
         let model = holding_analysis_model(&self.core.model);
-        let failure_step = super::validated_shear_step(&model, &saved.run, saved.point.direction)?
+        let failure_step = validated_shear_step(&model, &saved.run, saved.point.direction)?
             .ok_or("同じrunのRC部材せん断破壊時点を確認できません")?;
         let previous_step = saved
             .earlier_other_collapse(&model, failure_step)

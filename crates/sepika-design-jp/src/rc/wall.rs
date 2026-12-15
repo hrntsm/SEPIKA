@@ -1,5 +1,6 @@
 //! RC 造壁部材の面内せん断検定。
 
+use crate::wall_check::{WallIssue, WallResult, WallSkipKind};
 use crate::{CheckComponent, CheckKind, CheckOutcome, CheckResult};
 use sepika_core::units::ConcreteClass;
 
@@ -51,34 +52,37 @@ pub fn rc_wall_shear_check(
     safety: bool,
     q2_issue: Option<&str>,
 ) -> CheckOutcome {
-    check_with_panels(inp, safety, q2_issue, std::iter::once(inp))
+    let issue = q2_issue.map(|s| WallSkipKind::MissingInput.issue(s));
+    match check_with_panels(inp, safety, issue.as_ref(), std::iter::once(inp)) {
+        Ok(row) => CheckOutcome::Checked(row),
+        Err(issue) => CheckOutcome::Skipped {
+            reason: issue.reason,
+        },
+    }
 }
 
 /// 全体断面の柱は各1本、各壁板の筋比制限にはその壁板に接する柱を用いる。
 pub(crate) fn check_with_panels<'a>(
     inp: &RcWallInput,
     safety: bool,
-    q2_issue: Option<&str>,
+    q2_issue: Option<&WallIssue>,
     panels: impl Iterator<Item = &'a RcWallInput>,
-) -> CheckOutcome {
+) -> WallResult {
     let fs = crate::rc::concrete_allowable_shear_class(inp.fc, inp.concrete_class, inp.long_term);
     let r = inp.opening_reduction;
     let q1 = r * inp.t * inp.l * fs;
     if !q1.is_finite() || q1 <= 0.0 || !inp.q_design.is_finite() {
-        return CheckOutcome::Skipped {
-            reason: "壁の許容せん断力 Q1 または面内せん断力を確認できません".into(),
-        };
+        return Err(WallSkipKind::InvalidInput
+            .issue("壁の許容せん断力 Q1 または面内せん断力を確認できません"));
     }
     let (qa, q2_detail) = if inp.long_term {
         (q1, String::new())
     } else if let Some(reason) = q2_issue {
         if safety || inp.q_design.abs() > q1 {
-            return CheckOutcome::Skipped {
-                reason: format!(
-                    "Q2を算定できません（{reason}、QD={:.1} N、Q1={q1:.1} N）",
-                    inp.q_design,
-                ),
-            };
+            return Err(reason.kind.issue(format!(
+                "Q2を算定できません（{reason}、QD={:.1} N、Q1={q1:.1} N）",
+                inp.q_design,
+            )));
         }
         (q1, format!(", Q1に基づく適合（Q2未算定: {reason}）"))
     } else {
@@ -120,9 +124,8 @@ pub(crate) fn check_with_panels<'a>(
             .sum();
         let q2 = r * (sum_qw + sum_qc);
         if !q2.is_finite() {
-            return CheckOutcome::Skipped {
-                reason: "壁筋・側柱負担による許容せん断力 Q2 が有限範囲を超えています".into(),
-            };
+            return Err(WallSkipKind::NotApplicable
+                .issue("壁筋・側柱負担による許容せん断力 Q2 が有限範囲を超えています"));
         }
         (
             q1.max(q2),
@@ -134,9 +137,7 @@ pub(crate) fn check_with_panels<'a>(
     };
     let ratio = inp.q_design.abs() / qa;
     if !ratio.is_finite() {
-        return CheckOutcome::Skipped {
-            reason: "壁のせん断検定比が有限範囲を超えています".into(),
-        };
+        return Err(WallSkipKind::NotApplicable.issue("壁のせん断検定比が有限範囲を超えています"));
     }
     let clear_depth = if inp.l_clear > 0.0 {
         format!("{:.1} mm", inp.l_clear)
@@ -150,7 +151,7 @@ pub(crate) fn check_with_panels<'a>(
     } else {
         "RC規準19条3(2) 短期損傷制御"
     };
-    CheckOutcome::Checked(CheckResult {
+    Ok(CheckResult {
         basis: basis.into(),
         detail: String::new(),
         components: vec![CheckComponent {
