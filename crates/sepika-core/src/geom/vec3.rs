@@ -12,6 +12,10 @@
 /// 座標が mm であるため、これを下回る長さの部材軸・面法線は縮退している
 /// （方向を定義できない）とみなす。
 pub const ZERO_TOL: f64 = 1e-9;
+/// a を 0、b を 1 とする直線上の位置。区間外も外挿する。
+pub fn lerp(a: [f64; 3], b: [f64; 3], fraction: f64) -> [f64; 3] {
+    add(a, scale(sub(b, a), fraction))
+}
 
 /// 差 `a − b`。
 pub fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

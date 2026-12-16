@@ -1,7 +1,11 @@
 //! 床面荷重の支持部材への分配と、重力荷重ケース内容への変換。
 
 use crate::floor::{self, BeamLoad, LoadShape, LoadTarget};
-use crate::secondary::{beam_span_position, resolve_nodal_to_primary, SPAN_TOL_MM};
+use crate::secondary::{
+    beam_span_candidates, best_span_position, resolve_nodal_to_primary, BeamSpanCandidate,
+    SPAN_TOL_MM,
+};
+use sepika_core::geom::vec3::{dist, lerp};
 use sepika_core::ids::{ElemId, NodeId};
 use sepika_core::model::{
     ElementKind, LoadPurpose, MemberLoad, MemberLoadKind, Model, NodalLoad, Slab,
@@ -291,20 +295,29 @@ pub fn slab_load_case_content(
     /// 線分 `p0`→`p1` に載る荷重を、それを覆う大梁へ割り付ける。
     /// 線分の全長を覆えなかった場合は `false` を返す。
     fn emit_along_segment(
-        model: &Model,
+        candidates: &[BeamSpanCandidate],
         member: &mut Vec<MemberLoad>,
         p0: [f64; 3],
         p1: [f64; 3],
         shape: &LoadShape,
     ) -> bool {
-        let len = {
-            let d = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
-            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
-        };
+        if let (Some((e0, a0)), Some((e1, a1))) = (
+            best_span_position(candidates, p0, SPAN_TOL_MM),
+            best_span_position(candidates, p1, SPAN_TOL_MM),
+        ) {
+            if e0 == e1 {
+                let len = (a1 - a0).abs();
+                if len > 1e-9 {
+                    emit_shape(member, e0, a0.min(a1), len, a0 > a1, shape);
+                }
+                return true;
+            }
+        }
+        let len = dist(p0, p1);
         if len <= 1e-9 {
             return false;
         }
-        let cover = crate::secondary::beams_along_segment(model, p0, p1, SPAN_TOL_MM);
+        let cover = crate::secondary::beams_along_segment_with(candidates, p0, p1, SPAN_TOL_MM);
         if cover.is_empty() {
             return false;
         }
@@ -388,7 +401,15 @@ pub fn slab_load_case_content(
             }
         }
     }
-
+    let candidates = std::cell::LazyCell::new(|| beam_span_candidates(model));
+    let emit_nodal = |nodal: &mut Vec<NodalLoad>, n0, n1, p0, p1, shape: &LoadShape| {
+        let (r0, r1) = simple_reactions(shape, dist(p0, p1));
+        for (n, r) in [(n0, r0), (n1, r1)] {
+            if r.abs() > 1e-9 {
+                nodal.push(NodalLoad::auto(n, [0., 0., -r, 0., 0., 0.]));
+            }
+        }
+    };
     for bl in beam_loads {
         match bl.target {
             LoadTarget::Node(n) => {
@@ -428,13 +449,6 @@ pub fn slab_load_case_content(
                 else {
                     continue;
                 };
-                let lerp = |c0: [f64; 3], c1: [f64; 3], f: f64| {
-                    [
-                        c0[0] + (c1[0] - c0[0]) * f,
-                        c0[1] + (c1[1] - c0[1]) * f,
-                        c0[2] + (c1[2] - c0[2]) * f,
-                    ]
-                };
                 let (p0, p1) = if full {
                     (node0.coord, node1.coord)
                 } else {
@@ -443,30 +457,8 @@ pub fn slab_load_case_content(
                         lerp(node0.coord, node1.coord, t[1]),
                     )
                 };
-                let hit0 = beam_span_position(model, p0, SPAN_TOL_MM);
-                let hit1 = beam_span_position(model, p1, SPAN_TOL_MM);
-                if let (Some((e0, a0)), Some((e1, a1))) = (hit0, hit1) {
-                    if e0 == e1 {
-                        let start = a0.min(a1);
-                        let len_e = (a1 - a0).abs();
-                        if len_e > 1e-9 {
-                            emit_shape(&mut member, e0, start, len_e, a0 > a1, &bl.shape);
-                        }
-                        continue;
-                    }
-                }
-                if emit_along_segment(model, &mut member, p0, p1, &bl.shape) {
-                    continue;
-                }
-                let len = {
-                    let (a, b) = (p0, p1);
-                    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
-                };
-                let (r0, r1) = simple_reactions(&bl.shape, len);
-                for (n, r) in [(n0, r0), (n1, r1)] {
-                    if r.abs() > 1e-9 {
-                        nodal.push(NodalLoad::auto(n, [0.0, 0.0, -r, 0.0, 0.0, 0.0]));
-                    }
+                if !emit_along_segment(&candidates, &mut member, p0, p1, &bl.shape) {
+                    emit_nodal(&mut nodal, n0, n1, p0, p1, &bl.shape);
                 }
             }
             LoadTarget::Secondary { member: sm_id, t } => {
@@ -476,28 +468,9 @@ pub fn slab_load_case_content(
                 let Some((a, b, _)) = model.secondary_member_axis(sm) else {
                     continue;
                 };
-                let lerp = |c0: [f64; 3], c1: [f64; 3], f: f64| {
-                    [
-                        c0[0] + (c1[0] - c0[0]) * f,
-                        c0[1] + (c1[1] - c0[1]) * f,
-                        c0[2] + (c1[2] - c0[2]) * f,
-                    ]
-                };
                 let p0 = lerp(a, b, t[0]);
                 let p1 = lerp(a, b, t[1]);
-                let hit0 = beam_span_position(model, p0, SPAN_TOL_MM);
-                let hit1 = beam_span_position(model, p1, SPAN_TOL_MM);
-                if let (Some((e0, a0)), Some((e1, a1))) = (hit0, hit1) {
-                    if e0 == e1 {
-                        let start = a0.min(a1);
-                        let len_e = (a1 - a0).abs();
-                        if len_e > 1e-9 {
-                            emit_shape(&mut member, e0, start, len_e, a0 > a1, &bl.shape);
-                        }
-                        continue;
-                    }
-                }
-                if emit_along_segment(model, &mut member, p0, p1, &bl.shape) {
+                if emit_along_segment(&candidates, &mut member, p0, p1, &bl.shape) {
                     continue;
                 }
                 let find = |p: [f64; 3]| {
@@ -510,13 +483,7 @@ pub fn slab_load_case_content(
                 let (Some(n0), Some(n1)) = (find(p0), find(p1)) else {
                     continue;
                 };
-                let len = sepika_core::geom::vec3::dist(p0, p1);
-                let (r0, r1) = simple_reactions(&bl.shape, len);
-                for (n, r) in [(n0, r0), (n1, r1)] {
-                    if r.abs() > 1e-9 {
-                        nodal.push(NodalLoad::auto(n, [0.0, 0.0, -r, 0.0, 0.0, 0.0]));
-                    }
-                }
+                emit_nodal(&mut nodal, n0, n1, p0, p1, &bl.shape);
             }
         }
     }

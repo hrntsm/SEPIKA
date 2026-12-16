@@ -1008,13 +1008,7 @@ impl Model {
             .iter()
             .map(|edge| {
                 let (a, b) = self.support_member_axis(edge.support)?;
-                let at = |t: f64| {
-                    [
-                        a[0] + (b[0] - a[0]) * t,
-                        a[1] + (b[1] - a[1]) * t,
-                        a[2] + (b[2] - a[2]) * t,
-                    ]
-                };
+                let at = |t| crate::geom::vec3::lerp(a, b, t);
                 Some((at(edge.span[0]), at(edge.span[1])))
             })
             .collect()
