@@ -26,6 +26,7 @@ impl ProvisionCheck {
             return None;
         }
         Some(CheckComponent {
+            section: None,
             kind: CheckKind::Provision,
             ratio: 1.0 + self.errors.len() as f64 * 0.01,
             detail: format!("{MODEL_PROVISION_ERROR}{}", self.errors.join(" / ")),

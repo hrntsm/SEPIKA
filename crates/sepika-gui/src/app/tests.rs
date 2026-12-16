@@ -758,10 +758,14 @@ fn test_select_displayed_result_switches_forces_and_term() {
         });
     for combo in [
         sepika_core::model::LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
             name: "DL + LL".into(),
             terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(2), 1.0)],
         },
         sepika_core::model::LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(1),
+            display_only: false,
             name: "DL + LL + EX".into(),
             terms: vec![
                 (LoadCaseId(0), 1.0),
@@ -788,10 +792,10 @@ fn test_select_displayed_result_switches_forces_and_term() {
     assert_eq!(app.session.core.design_term, LoadTerm::Short);
     {
         let b = app.session.core.scoped.results.as_ref().unwrap();
-        assert!(!b.member_forces.is_empty());
+        assert!(!app.current_static().unwrap().member_forces.is_empty());
         assert_ne!(
-            b.combos[0].1.member_forces[0].1.at,
-            b.combos[1].1.member_forces[0].1.at
+            b.combo_response(0).unwrap().member_forces[0].1.at,
+            b.combo_response(1).unwrap().member_forces[0].1.at
         );
     }
 
@@ -804,14 +808,20 @@ fn test_select_displayed_result_switches_forces_and_term() {
     assert_eq!(app.session.core.design_term, LoadTerm::Long);
     {
         let b = app.session.core.scoped.results.as_ref().unwrap();
-        assert_eq!(b.member_forces[0].1.at, b.combos[0].1.member_forces[0].1.at);
+        assert_eq!(
+            app.current_static().unwrap().member_forces[0].1.at,
+            b.combo_response(0).unwrap().member_forces[0].1.at
+        );
     }
 
     app.select_displayed_result(StaticKey::Combo(1));
     assert_eq!(app.session.core.design_term, LoadTerm::Short);
     {
         let b = app.session.core.scoped.results.as_ref().unwrap();
-        assert_eq!(b.member_forces[0].1.at, b.combos[1].1.member_forces[0].1.at);
+        assert_eq!(
+            app.current_static().unwrap().member_forces[0].1.at,
+            b.combo_response(1).unwrap().member_forces[0].1.at
+        );
     }
 
     app.select_displayed_result(StaticKey::Combo(99));
@@ -1133,10 +1143,14 @@ fn tip_ex_ey_failure_invalidates_previous_case_combo_and_display() {
             app.session.core.model.load_cases[2].name = EY_CASE_NAME.into();
         }
         app.session.core.model.combinations.push(LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
             name: "G+EX".into(),
             terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(2), 1.0)],
         });
         app.session.core.model.combinations.push(LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(1),
+            display_only: false,
             name: "G".into(),
             terms: vec![(LoadCaseId(0), 1.0)],
         });
@@ -1155,6 +1169,8 @@ fn tip_ex_ey_failure_invalidates_previous_case_combo_and_display() {
             .scoped
             .results
             .as_ref()
+            .unwrap()
+            .combo_response(0)
             .unwrap()
             .member_forces
             .is_empty());
@@ -1184,8 +1200,8 @@ fn tip_ex_ey_failure_invalidates_previous_case_combo_and_display() {
             "経路 {path}"
         );
         assert!(bundle.combos.iter().any(|(name, _)| name == "G"));
-        assert!(bundle.member_forces.is_empty());
-        assert!(bundle.panel_moments.is_empty());
+        assert!(app.current_static().is_none());
+
         assert!(bundle.member_checks.is_empty());
         assert!(bundle.joint_checks.is_empty());
         assert!(bundle.beam_checks.is_empty());
@@ -1810,13 +1826,7 @@ fn test_apply_static_result_updates_focus_result() {
     );
     let displayed = app.current_static().unwrap().member_forces.clone();
     assert_eq!(
-        app.session
-            .core
-            .scoped
-            .results
-            .as_ref()
-            .unwrap()
-            .member_forces,
+        app.current_static().unwrap().member_forces,
         displayed,
         "変位図と応力図・検定の参照元は一致すべき"
     );
@@ -1909,6 +1919,7 @@ fn dummy_static_once() -> sepika_solver::statics::linear::StaticOnce {
         story_rigidity: Vec::new(),
         wall_shares: Vec::new(),
         parallel_seismic: None,
+        seismic_forces: None,
         disp: vec![],
         member_forces: vec![],
         panel_moments: vec![],
@@ -1945,10 +1956,29 @@ fn test_build_result_tree_sections_and_labels() {
             (StaticCaseKey::Seismic(SeismicDir::Y), s.clone()),
             (StaticCaseKey::Seismic(SeismicDir::X), s.clone()),
             (StaticCaseKey::User(LoadCaseId(1)), s),
-        ],
+        ]
+        .into(),
         combos: vec![
-            ("G+P".into(), dummy_static_once()),
-            ("G+P+EX".into(), dummy_static_once()),
+            (
+                "G+P".into(),
+                sepika_app::app::StoredCombination::new(
+                    sepika_core::ids::LoadCombinationId(0),
+                    vec![(
+                        sepika_app::app::StaticCaseKey::User(sepika_core::ids::LoadCaseId(0)),
+                        1.0,
+                    )],
+                ),
+            ),
+            (
+                "G+P+EX".into(),
+                sepika_app::app::StoredCombination::new(
+                    sepika_core::ids::LoadCombinationId(1),
+                    vec![(
+                        sepika_app::app::StaticCaseKey::User(sepika_core::ids::LoadCaseId(0)),
+                        1.0,
+                    )],
+                ),
+            ),
         ],
         modal: Some(sepika_solver::dynamic::eigen::ModalResult {
             omega2: vec![1.0],
@@ -2007,7 +2037,7 @@ fn test_build_result_tree_empty_or_static_only() {
     assert!(tree.is_empty());
 
     let bundle = ResultsBundle {
-        statics: vec![(StaticCaseKey::User(LoadCaseId(0)), dummy_static_once())],
+        statics: vec![(StaticCaseKey::User(LoadCaseId(0)), dummy_static_once())].into(),
         ..Default::default()
     };
     let tree = super::nav_results::build_result_tree(Some(&bundle), &model, |_| "DL".to_string());
@@ -2389,7 +2419,15 @@ fn fes_718_gui_draws_target_reason_without_normal_verdict() {
     app.session
         .compute_unconfirmed_holding_capacity()
         .expect("有効な方向別結果");
-    for (_, result) in &mut app.session.core.scoped.results.as_mut().unwrap().statics {
+    for (_, result) in app
+        .session
+        .core
+        .scoped
+        .results
+        .as_mut()
+        .unwrap()
+        .statics_mut()
+    {
         result.parallel_seismic = None;
     }
     let before = app

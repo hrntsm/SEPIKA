@@ -82,6 +82,8 @@ pub fn short_point_combination() -> Model {
         },
     ]);
     model.combinations = vec![LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "G+P+S".into(),
         terms: vec![(DEAD, 1.0), (live, 1.0), (snow, 1.0)],
     }];

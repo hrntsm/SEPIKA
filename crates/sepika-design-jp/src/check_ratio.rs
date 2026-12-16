@@ -23,21 +23,41 @@ impl CheckEvaluation {
     }
 }
 
-fn evaluate(check: &CheckResult, filter: CheckRatioFilter) -> CheckEvaluation {
+impl CheckRatioFilter {
+    pub fn includes(self, component: &CheckComponent) -> bool {
+        ratio_verdict(component.ratio).is_some_and(|ok| match self {
+            Self::Max => true,
+            Self::Kind(kind) => {
+                component.kind == kind || (component.kind == CheckKind::Provision && !ok)
+            }
+        })
+    }
+}
+
+pub(crate) fn governing_component(
+    check: &CheckResult,
+    filter: CheckRatioFilter,
+) -> (Option<&CheckComponent>, bool) {
     let mut complete = !check.components.is_empty();
-    let mut valid_max: Option<f64> = None;
+    let mut best: Option<&CheckComponent> = None;
     for component in &check.components {
-        let Some(ok) = ratio_verdict(component.ratio) else {
+        let Some(_) = ratio_verdict(component.ratio) else {
             complete = false;
             continue;
         };
-        if let CheckRatioFilter::Kind(kind) = filter {
-            if component.kind != kind && (component.kind != CheckKind::Provision || ok) {
-                continue;
-            }
+        if !filter.includes(component) {
+            continue;
         }
-        valid_max = Some(valid_max.map_or(component.ratio, |r| r.max(component.ratio)));
+        if best.is_none_or(|prev| component.ratio > prev.ratio) {
+            best = Some(component);
+        }
     }
+    (best, complete)
+}
+
+fn evaluate(check: &CheckResult, filter: CheckRatioFilter) -> CheckEvaluation {
+    let (best, complete) = governing_component(check, filter);
+    let valid_max = best.map(|component| component.ratio);
     CheckEvaluation {
         complete,
         valid_max,
@@ -124,6 +144,7 @@ mod tests {
             components: ratios
                 .iter()
                 .map(|&(kind, ratio)| CheckComponent {
+                    section: None,
                     kind,
                     ratio,
                     detail: String::new(),

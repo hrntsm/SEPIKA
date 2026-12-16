@@ -1,11 +1,8 @@
 use sepika_app::{
-    app::{
-        study::comparison::Comparison, App, PendingAnalysis, ResultInputKey, StaticCaseKey,
-        StaticTarget,
-    },
+    app::{App, PendingAnalysis, StaticTarget},
     sample::portal_frame,
 };
-use sepika_core::ids::{ElemId, LoadCaseId, NodeId};
+use sepika_core::ids::LoadCaseId;
 use std::time::{Duration, Instant};
 
 fn frame() -> App {
@@ -62,44 +59,39 @@ fn analysis_design_and_saved_result_validity_use_only_the_public_api() {
 }
 
 #[test]
-fn comparison_survives_reopening_and_a_new_run_invalidates_the_retained_delta() {
+fn project_persists_one_model_and_one_set_of_analysis_settings() {
     let mut app = frame();
-    let study = app.create_study("比較".into(), vec![ElemId(2)]).unwrap();
-    let proposal = app.create_comparison(study, "同一断面".into()).unwrap();
-    for index in [0, proposal] {
-        app.start_study_calculation(study, index).unwrap();
-        wait(|| app.poll_study_calculation());
-    }
-    let mut app = reopen(&mut app);
-    let mut comparison = Comparison::new(&app, study).unwrap();
-    assert!(comparison.section_changes(&app, proposal).is_empty());
-    let (_, loads) = comparison.auto_loads(proposal).next().unwrap();
-    assert_eq!(loads.nodal_difference_n, Some([0.0; 3]));
-    assert_eq!(loads.member_changed, Some(false));
-    let weights: Vec<_> = comparison.seismic_weights(proposal).collect();
-    assert_eq!(weights.len(), 2);
-    for (_, weight, delta) in weights {
-        assert_eq!(delta, weight.map(|_| 0.0));
-    }
-    comparison.select(
-        ResultInputKey::Static(StaticCaseKey::User(LoadCaseId(0))),
-        NodeId(3),
-        2,
-    );
+    app.core.ultimate_upper_factor = 1.37;
+    app.run_static_all();
+    let path = std::env::temp_dir().join(format!("{}.ovika", uuid::Uuid::new_v4()));
+    app.save_project_to(path.clone());
+    assert_eq!(app.core.scoped.last_error, None);
     {
-        let results = comparison.results(&app, true);
-        let result = &results[proposal];
-        assert!(result.compatible, "{:?}", result.failures);
-        assert_eq!(result.displacement_delta_mm, Some(0.0));
-        assert_eq!(result.fixed_delta, Some((0.0, false)));
-        assert!(!result.rows.is_empty());
+        let archive = zip::ZipArchive::new(std::fs::File::open(&path).unwrap()).unwrap();
+        let mut names: Vec<_> = archive.file_names().collect::<Result<_, _>>().unwrap();
+        names.sort_unstable();
+        assert_eq!(
+            names,
+            [
+                "analysis_settings.msgpack",
+                "manifest.json",
+                "model.msgpack",
+                "preparation.msgpack",
+                "results.msgpack"
+            ]
+        );
     }
-    app.start_study_calculation(study, proposal).unwrap();
-    wait(|| app.poll_study_calculation());
-    let results = comparison.results(&app, true);
-    assert!(!results[proposal].compatible);
-    assert_eq!(results[proposal].fixed_delta, None);
-    assert_eq!(results[proposal].displacement_delta_mm, None);
+    let saved = sepika_io::ovika::load_ovika(&path).unwrap();
+    let settings: serde_json::Value =
+        rmp_serde::from_slice(&saved.analysis_settings.unwrap()).unwrap();
+    assert!(settings["cfg"].is_object());
+    assert!(settings["design_settings"].get("analysis_cfg").is_none());
+    assert!(settings["references"].get("proposal").is_none());
+    let mut restored = App::default();
+    restored.open_project_from(path.clone());
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(restored.core.ultimate_upper_factor, 1.37);
+    assert!(restored.current_design_results().is_some());
 }
 
 #[test]

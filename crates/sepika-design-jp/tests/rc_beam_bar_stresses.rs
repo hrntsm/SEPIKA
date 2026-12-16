@@ -47,6 +47,8 @@ fn frame() -> Model {
 
 fn seismic(factor: f64) -> LoadCombination {
     LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "地震".into(),
         terms: vec![(LoadCaseId(2), factor)],
     }

@@ -9,9 +9,7 @@ use crate::dynamic::damping::Damping;
 use crate::dynamic::eigen::{self, ModalResult};
 use crate::dynamic::timehistory::{GroundMotion, NewmarkCfg, ResponseResult};
 use crate::statics::linear::{
-    has_tension_only_brace, solve_static_case, uses_long_axial_stiffness,
-    ShortTermComponentSolution, SignedAiStorySolution, StaticOnce, StaticSolveExtras,
-    StaticStiffness, StoryElementForces, TENSION_ONLY_MAX_ITER,
+    solve_static_case, uses_long_axial_stiffness, StaticOnce, StaticStiffness, StoryElementForces,
 };
 
 pub type StaticResult = StaticOnce;
@@ -28,7 +26,6 @@ mod rigid_floor;
 mod seismic;
 pub use rigid_floor::rigid_floor_response;
 
-pub use combination::StaticBatch;
 pub use config::{AiMode, SeismicCfg, SeismicDir};
 pub use seismic::{
     approximate_period_s, base_elevation, build_seismic_load_case_from_model,
@@ -43,7 +40,7 @@ pub use seismic::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConfirmedStaticSource {
     Case(LoadCaseId),
-    Combination(String),
+    Combination(sepika_core::ids::LoadCombinationId),
 }
 
 /// 計算モデル・実効係数と一体の線形静的解析結果。
@@ -126,29 +123,8 @@ impl<'m> Analysis<'m> {
         })
     }
 
-    fn zero_result(&self) -> StaticOnce {
-        let layer_count = self.model.layers().len();
-        StaticOnce {
-            story_shears: Some(std::array::from_fn(|_| vec![0.0; layer_count])),
-            disp: vec![[0.0; 6]; self.model.nodes.len()],
-            ..StaticOnce::empty()
-        }
-    }
-
     fn solve_and_recover(&self, load_case: &LoadCase) -> Result<StaticOnce, SolveError> {
-        self.solve_with_extras(load_case, StaticSolveExtras::None)
-    }
-
-    fn solve_with_extras(
-        &self,
-        load_case: &LoadCase,
-        extras: StaticSolveExtras<'_>,
-    ) -> Result<StaticOnce, SolveError> {
-        let iterative =
-            self.model.stress_cfg.tension_only_iteration && has_tension_only_brace(self.model);
-        let fixed = if iterative {
-            None
-        } else if uses_long_axial_stiffness(self.model, load_case.kind) {
+        let fixed = if uses_long_axial_stiffness(self.model, load_case.kind) {
             let stiffness = self.long_stiffness.get_or_init(|| {
                 StaticStiffness::build(self.model, &self.dofmap, &self.reducer, true)
             });
@@ -156,15 +132,7 @@ impl<'m> Analysis<'m> {
         } else {
             Some(&self.reference_stiffness)
         };
-        solve_static_case(
-            self.model,
-            &self.dofmap,
-            &self.reducer,
-            load_case,
-            fixed,
-            TENSION_ONLY_MAX_ITER,
-            extras,
-        )
+        solve_static_case(self.model, &self.dofmap, &self.reducer, load_case, fixed)
     }
 
     /// 標準 EX/EY を解き、壁負担割合の代わりに各層下端を横切る要素の水平力を返す。
@@ -172,99 +140,12 @@ impl<'m> Analysis<'m> {
         &self,
         load_case: &LoadCase,
     ) -> Result<(StaticOnce, Vec<StoryElementForces>), SolveError> {
-        let solved = self.ai_story_element_forces(load_case, false, false)?;
-        Ok((solved.response, solved.cuts))
-    }
-
-    /// 標準 EX/EY の指定方向を独立に解き、符号付きの層切断力を返す。
-    /// 無効な引張専用筋かいの軸剛性はゼロとし、架構が不安定ならエラーを返す。
-    pub fn signed_ai_story_element_forces(
-        &self,
-        load_case: &LoadCase,
-        reverse: bool,
-    ) -> Result<SignedAiStorySolution, SolveError> {
-        self.ai_story_element_forces(load_case, reverse, true)
-    }
-
-    fn ai_story_element_forces(
-        &self,
-        load_case: &LoadCase,
-        reverse: bool,
-        strict: bool,
-    ) -> Result<SignedAiStorySolution, SolveError> {
-        let axis =
-            sepika_core::model::standard_seismic_case_axis(&load_case.name).ok_or_else(|| {
-                SolveError::InvalidInput(
-                    "要素の層切断力を取得できるのは標準 EX・EY のみです".into(),
-                )
-            })?;
-        load_case
-            .validate_standard_seismic_loads()
-            .map_err(SolveError::InvalidInput)?;
-        validate_standard_seismic_diaphragms(self.model)?;
-        let reversed;
-        let load_case = if reverse {
-            reversed = LoadCase {
-                name: format!("{} 負方向", load_case.name),
-                nodal: load_case
-                    .nodal
-                    .iter()
-                    .cloned()
-                    .map(|mut row| {
-                        row.values[axis] = -row.values[axis];
-                        row
-                    })
-                    .collect(),
-                ..load_case.clone()
-            };
-            &reversed
-        } else {
-            load_case
-        };
-        let mut cuts = Vec::new();
-        let mut inactive_braces = Vec::new();
-        let response = self.solve_with_extras(
-            load_case,
-            StaticSolveExtras::StoryCuts(axis, &mut cuts, &mut inactive_braces, strict),
-        )?;
-        Ok(SignedAiStorySolution {
-            response,
-            cuts,
-            inactive_braces,
-        })
-    }
-
-    /// 短期成分を合成して解き、無効筋かいを軸剛性ゼロとする同じ系で成分を回収する。
-    pub fn short_term_load_components(
-        &self,
-        name: &str,
-        components: &[LoadCase],
-    ) -> Result<ShortTermComponentSolution, SolveError> {
-        let combined = LoadCase {
-            id: LoadCaseId(0),
-            origin: Default::default(),
-            name: format!("荷重組合せ {name}"),
-            kind: sepika_core::model::LoadCaseKind::Seismic,
-            nodal: components
-                .iter()
-                .flat_map(|case| case.nodal.iter().cloned())
-                .collect(),
-            member: components
-                .iter()
-                .flat_map(|case| case.member.iter().cloned())
-                .collect(),
-        };
-        let mut results = Vec::with_capacity(components.len());
-        let mut inactive_braces = Vec::new();
-        let total = self.solve_with_extras(
-            &combined,
-            StaticSolveExtras::Components(components, &mut results, &mut inactive_braces),
-        )?;
-        Ok(ShortTermComponentSolution {
-            total,
-            components: results,
-            inactive_braces,
-        })
+        let mut result = self.solve_and_recover(load_case)?;
+        let forces = result.seismic_forces.take().ok_or_else(|| {
+            SolveError::InvalidInput("層切断力を取得できるのは標準 EX・EY のみです".into())
+        })?;
+        result.wall_shares.clear();
+        Ok((result, forces.story_cuts))
     }
 
     /// 不存在の荷重ケース ID は、拘束状態に関係なく ID を含む `SolveError::InvalidInput` を返す。
@@ -301,11 +182,6 @@ impl<'m> Analysis<'m> {
                 "節点{}が存在しません",
                 node.0
             )));
-        }
-        if self.model.stress_cfg.tension_only_iteration && has_tension_only_brace(self.model) {
-            return Err(SolveError::InvalidInput(
-                "引張専用ブレースの活動状態が加力によって変わります".into(),
-            ));
         }
         let indices = [Dof::Ux, Dof::Uy, Dof::Rz].map(|dof| {
             let active =

@@ -366,9 +366,7 @@ fn physical_story_shear_includes_wall_brace_and_support_conditions() {
                 let mut diagonal = model.elements[0].clone();
                 diagonal.id = ElemId(model.elements.len() as u32);
                 diagonal.nodes = [NodeId(0), NodeId(3)].into_iter().collect();
-                diagonal.kind = ElementKind::Brace {
-                    tension_only: false,
-                };
+                diagonal.kind = ElementKind::Brace;
                 diagonal.section = Some(model.sections.last().unwrap().id);
                 model.elements.push(diagonal);
             }

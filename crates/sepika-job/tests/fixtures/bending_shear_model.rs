@@ -236,6 +236,7 @@ pub fn bending_shear_response(dir: SeismicDir, reverse: bool, split: bool) -> (M
             story_rigidity: Vec::new(),
             wall_shares: Vec::new(),
             parallel_seismic: None,
+            seismic_forces: None,
             disp,
             member_forces,
             panel_moments: Vec::new(),

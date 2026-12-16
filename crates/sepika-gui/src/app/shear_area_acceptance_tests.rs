@@ -161,6 +161,7 @@ fn flat_bar_shear_reason_reaches_report_gui_and_saved_project() {
         basis: legacy_basis.into(),
         detail: String::new(),
         components: vec![CheckComponent {
+            section: None,
             kind: CheckKind::Shear,
             ratio: 0.884_451_476_205_384,
             detail: String::new(),
@@ -313,6 +314,7 @@ fn check_h_column_combination_report(
         basis: legacy_basis.into(),
         detail: String::new(),
         components: vec![CheckComponent {
+            section: None,
             kind: CheckKind::Shear,
             ratio: 0.992_447,
             detail: String::new(),

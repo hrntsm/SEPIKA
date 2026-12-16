@@ -192,27 +192,6 @@ fn switching_to_an_earlier_row_commits_the_previous_name() {
 }
 
 #[test]
-fn study_switch_keeps_main_name_draft_out_of_the_other_model() {
-    use crate::app::study::Location;
-    let ctx = egui::Context::default();
-    let mut app = App::default();
-    app.load_model(crate::sample::portal_frame());
-    let s = app
-        .create_study("名称入力の分離".into(), vec![sepika_core::ids::ElemId(2)])
-        .unwrap();
-    let original = app.session.core.model.load_cases[0].name.clone();
-    begin(&ctx, &mut app, "本案で入力中");
-    app.switch_study(Location::Proposal(s, 0)).unwrap();
-    frame(&ctx, &mut app, vec![key(egui::Key::Enter)]);
-    assert_eq!(app.session.core.model.load_cases[0].name, original);
-    assert_displayed(&ctx, &mut app, &original);
-    app.switch_study(Location::Main).unwrap();
-    frame(&ctx, &mut app, vec![key(egui::Key::Enter)]);
-    assert_eq!(app.session.core.model.load_cases[0].name, "本案で入力中");
-    assert_displayed(&ctx, &mut app, "本案で入力中");
-}
-
-#[test]
 fn scrolling_the_active_name_out_of_view_preserves_the_edit() {
     let ctx = egui::Context::default();
     let mut app = App::default();

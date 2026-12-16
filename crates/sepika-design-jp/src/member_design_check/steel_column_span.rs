@@ -160,7 +160,7 @@ pub(super) fn check(
     let check_section = |xi,
                          x_mm: f64,
                          force: [Option<f64>; 6],
-                         cut_side: &str,
+                         cut_side: Option<crate::CutSide>,
                          scope: StaticColumnSectionCheck,
                          local_issue: Option<&str>|
      -> Vec<CheckOutcome> {
@@ -208,8 +208,13 @@ pub(super) fn check(
                 section_reason = combine_incomplete_reasons(incomplete, Some(&reason));
             }
         }
+        let label = match cut_side {
+            Some(crate::CutSide::I) => "（集中荷重の左側）",
+            Some(crate::CutSide::J) => "（集中荷重の右側）",
+            _ => "",
+        };
         let location = format!(
-            "実材軸i端から x={x_mm:.6} mm{cut_side}。N={}, Mz={}",
+            "実材軸i端から x={x_mm:.6} mm{label}。N={}, Mz={}",
             f.n.map_or_else(|| "未算定".into(), |n| format!("{:.6} kN", n / 1e3)),
             f.mz.map_or_else(|| "未算定".into(), |mz| format!("{:.6} kN·m", mz / 1e6)),
         );
@@ -219,6 +224,9 @@ pub(super) fn check(
         };
         match &mut outcome {
             CheckOutcome::Checked(result) => {
+                if let Some(side) = cut_side {
+                    result.set_cut_side(side);
+                }
                 if result
                     .components
                     .iter()
@@ -382,7 +390,7 @@ pub(super) fn check(
                 xi,
                 xi * ctx.length,
                 crate::available_components(force),
-                "",
+                None,
                 section_scope,
                 None,
             )
@@ -406,11 +414,7 @@ pub(super) fn check(
             paired_positions.push(xi);
         }
         if !i_boundary || matches!(cut.right, Ok(None)) {
-            let side = if right.is_some() {
-                "（集中荷重の左側）"
-            } else {
-                ""
-            };
+            let side = right.is_some().then_some(crate::CutSide::I);
             outcomes.extend(
                 check_same_cut(
                     xi,
@@ -428,7 +432,7 @@ pub(super) fn check(
             continue;
         }
         if let Some(&force) = right {
-            let side = "（集中荷重の右側）";
+            let side = Some(crate::CutSide::J);
             let mut checked = check_same_cut(
                 xi,
                 cut.x_mm,
@@ -438,7 +442,10 @@ pub(super) fn check(
                 right_zero_limit,
             );
             if let Err(reason) = &section.saved_right {
-                let reason = format!("実材軸i端から x={:.6} mm{side}。{reason}", cut.x_mm);
+                let reason = format!(
+                    "実材軸i端から x={:.6} mm（集中荷重の右側）。{reason}",
+                    cut.x_mm
+                );
                 if let Some(CheckOutcome::Skipped { reason: prior }) = checked
                     .iter_mut()
                     .find(|row| matches!(row, CheckOutcome::Skipped { .. }))

@@ -113,11 +113,8 @@ fn steel_beam_designated_sections_survive_save_and_old_design_recheck_without_re
             &format!("steel-beam-span-{version}"),
         );
         std::fs::remove_file(path).unwrap();
-        let analysis = &loaded.core.scoped.results.as_ref().unwrap().member_forces;
-        assert_eq!(
-            *analysis,
-            app.core.scoped.results.as_ref().unwrap().member_forces
-        );
+        let analysis = &loaded.current_static().unwrap().member_forces;
+        assert_eq!(*analysis, app.current_static().unwrap().member_forces);
         if version != DESIGN_CONTRACT_VERSION {
             assert!(loaded.current_design_results().is_none());
             loaded.run_design_check();
@@ -208,8 +205,8 @@ fn steel_beam_middle_brace_preserves_distinct_checks_at_the_same_position_after_
             Some([true, false])
         );
         assert_eq!(
-            loaded.core.scoped.results.as_ref().unwrap().member_forces,
-            app.core.scoped.results.as_ref().unwrap().member_forces
+            loaded.current_static().unwrap().member_forces,
+            app.current_static().unwrap().member_forces
         );
         if version != DESIGN_CONTRACT_VERSION {
             assert!(loaded.current_design_results().is_none());
@@ -280,8 +277,8 @@ fn steel_beam_span_missing_saved_end_leaves_bending_unchecked() {
             .unwrap();
         member.at.retain(|(xi, _)| *xi != 1.0);
     };
-    remove_end(&mut bundle.member_forces);
-    remove_end(&mut bundle.statics[0].1.member_forces);
+
+    remove_end(&mut bundle.statics_mut()[0].1.member_forces);
     app.run_design_check();
     let rows = &app
         .current_design_results()
@@ -357,7 +354,7 @@ fn saved_beam_does_not_check_an_unspecified_j_face() {
         .unwrap()
         .positions;
     let face_xi = 1.0 - 498.3 / 8_395.6;
-    let saved_face = bundle.member_forces[0]
+    let saved_face = bundle.statics[0].1.member_forces[0]
         .1
         .at
         .iter()
@@ -437,7 +434,14 @@ fn duplicated_beam_source_preserves_the_steel_column_bending_distribution() {
         "{original:?}"
     );
     let bundle = app.core.scoped.results.as_mut().unwrap();
-    bundle.statics.push(bundle.statics[0].clone());
+    let forces = &mut bundle.statics_mut()[0].1.member_forces;
+    forces.push(
+        forces
+            .iter()
+            .find(|(id, _)| *id == input::BEAM)
+            .unwrap()
+            .clone(),
+    );
     app.run_design_check();
     assert_eq!(column_rows(&app), original);
     assert!(app
@@ -451,7 +455,7 @@ fn duplicated_beam_source_preserves_the_steel_column_bending_distribution() {
         .iter()
         .any(
             |row| matches!(&row.outcome, CheckOutcome::Skipped { reason }
-            if reason.contains("保存解析結果が重複しています"))
+            if reason.contains("解析断面力が重複"))
         ));
 }
 
@@ -500,8 +504,15 @@ fn beam_survives_a_missing_display_row_for_an_independent_column() {
             && component.ratio > 0.0 && component.detail.contains("lb=8000 mm")))
     ));
     let bundle = app.core.scoped.results.as_mut().unwrap();
-    assert!(bundle.member_forces.iter().any(|(id, _)| *id == ElemId(1)));
-    bundle.member_forces.retain(|(id, _)| *id != ElemId(1));
+    assert!(bundle.statics[0]
+        .1
+        .member_forces
+        .iter()
+        .any(|(id, _)| *id == ElemId(1)));
+    bundle.statics_mut()[0]
+        .1
+        .member_forces
+        .retain(|(id, _)| *id != ElemId(1));
 
     let (restored, path) = super::result_contract_tests::restore(
         &app,
@@ -522,8 +533,8 @@ fn beam_reports_its_missing_saved_force_row_with_obsolete_zero_span_input() {
         .iter()
         .any(|(_, outcome)| matches!(outcome, CheckOutcome::Checked(_))));
     let bundle = app.core.scoped.results.as_mut().unwrap();
-    bundle.member_forces.retain(|(id, _)| *id != input::BEAM);
-    bundle.statics[0]
+
+    bundle.statics_mut()[0]
         .1
         .member_forces
         .retain(|(id, _)| *id != input::BEAM);
@@ -566,12 +577,8 @@ fn steel_beam_check_does_not_use_the_unloaded_case_for_a_loaded_selection() {
         "{:?}",
         app.core.scoped.last_error
     );
-    let unloaded = app
-        .core
-        .scoped
-        .results
-        .as_ref()
-        .unwrap()
+    let unloaded = app.core.scoped.results.as_ref().unwrap().statics[0]
+        .1
         .member_forces
         .clone();
     assert!(!unloaded.is_empty());
@@ -603,7 +610,7 @@ fn steel_beam_check_does_not_use_the_unloaded_case_for_a_loaded_selection() {
     let (small_beams, slabs) = (original.beam_checks.clone(), original.slab_checks.clone());
     assert!(small_beams.iter().any(|(_, _, beam)| beam.m_max > 0.0));
     assert!(slabs.iter().any(|(_, slab)| slab.moment > 0.0));
-    app.core.scoped.results.as_mut().unwrap().member_forces = unloaded;
+
     let (mut restored, path) = super::result_contract_tests::restore(
         &app,
         Some(ANALYSIS_CONTRACT_VERSION),
@@ -614,27 +621,10 @@ fn steel_beam_check_does_not_use_the_unloaded_case_for_a_loaded_selection() {
     let current = restored.current_design_results().unwrap();
     assert_eq!(current.beam_checks, small_beams);
     assert_eq!(current.slab_checks, slabs);
-    assert!(beam_rows(&restored).iter().all(|row| matches!(&row.outcome,
-        CheckOutcome::Skipped { reason } if reason.contains("表示断面力が選択した荷重状態の保存解析結果と一致しません")
-    )));
-    assert_eq!(
-        restored.core.scoped.last_static,
-        app.core.scoped.last_static
-    );
+    assert_eq!(beam_rows(&restored), loaded);
+    assert_ne!(restored.current_static().unwrap().member_forces, unloaded);
     restored.run_design_check();
-    assert!(beam_rows(&restored).iter().any(|row| matches!(&row.outcome,
-        CheckOutcome::Skipped { reason } if reason.contains("表示断面力が選択した荷重状態の保存解析結果と一致しません")
-    )));
-
-    app.run_design_check();
-    let rows = beam_rows(&app);
-    assert!(
-        rows.iter().all(
-            |row| matches!(&row.outcome, CheckOutcome::Skipped { reason }
-        if reason.contains("表示断面力が選択した荷重状態の保存解析結果と一致しません"))
-        ),
-        "{rows:?}"
-    );
+    assert_eq!(beam_rows(&restored), loaded);
     let case = StaticCaseKey::User(input::DEAD);
     assert_eq!(app.core.scoped.last_static, Some(StaticKey::Case(case)));
     app.select_displayed_result(StaticKey::Case(case));
@@ -649,14 +639,14 @@ fn steel_beam_check_does_not_use_the_unloaded_case_for_a_loaded_selection() {
         .find(|row| row.0 == case)
         .unwrap()
         .clone();
-    bundle.statics.push(duplicate);
+    bundle.statics_mut().push(duplicate);
     app.run_design_check();
-    let rows = beam_rows(&app);
-    assert!(
-        rows.iter().all(
-            |row| matches!(&row.outcome, CheckOutcome::Skipped { reason }
-        if reason.contains("保存解析結果が重複しています"))
-        ),
-        "{rows:?}"
-    );
+    assert!(app.current_design_results().is_none());
+    assert!(app
+        .core
+        .scoped
+        .last_error
+        .as_deref()
+        .unwrap()
+        .contains("保存解析結果が重複しています"));
 }

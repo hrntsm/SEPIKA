@@ -47,14 +47,14 @@ pub(crate) struct RcDeflectionLoads<'a> {
 impl<'a> RcDeflectionLoads<'a> {
     pub(crate) fn new(
         model: &'a Model,
-        combination_name: &str,
+        combination_id: sepika_core::ids::LoadCombinationId,
         solved_terms: Result<&'a [(LoadCaseId, f64)], &str>,
     ) -> Self {
         Self {
             floor_girders: floor_girders(model),
             member_loads: solved_terms
                 .map_err(str::to_owned)
-                .and_then(|terms| confirmed_combination_loads(model, combination_name, terms)),
+                .and_then(|terms| confirmed_combination_loads(model, combination_id, terms)),
         }
     }
 
@@ -153,25 +153,15 @@ fn floor_girders(model: &Model) -> Result<HashSet<ElemId>, String> {
 
 fn confirmed_combination_loads<'a>(
     model: &'a Model,
-    combination_name: &str,
+    combination_id: sepika_core::ids::LoadCombinationId,
     solved_terms: &'a [(LoadCaseId, f64)],
 ) -> Result<StaticMemberLoads<'a>, String> {
-    let mut combinations = model
-        .combinations
-        .iter()
-        .filter(|combo| combo.name == combination_name);
-    let combination = combinations
-        .next()
-        .ok_or("選択した長期荷重組合せがありません")?;
-    if combinations.next().is_some() {
-        return Err("選択した長期荷重組合せが重複しています".into());
-    }
-    if load_combo::combination_design_state(combination, &model.load_cases)?.duration
-        != LoadDuration::Long
+    let combination = load_combo::combination(model, combination_id)?;
+    let terms = load_combo::effective_combination_terms(combination, &model.load_cases)?;
+    if load_combo::effective_design_state(&terms, &model.load_cases)?.duration != LoadDuration::Long
     {
         return Err("選択した荷重組合せは長期ではありません".into());
     }
-    let terms = load_combo::effective_combination_terms(combination, &model.load_cases)?;
     if solved_terms != terms.as_slice() {
         return Err(
             "選択した長期荷重組合せと保存した断面力の荷重ケース・係数が一致しません".into(),

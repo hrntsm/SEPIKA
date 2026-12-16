@@ -4369,9 +4369,7 @@ fn 接線剛性による終了理由は数値的な打切りとして説明す�
 fn xyz_brace_public_pushover_rejects_invalid_geometry_without_panicking() {
     for case in 0..5 {
         let mut model = single_column_model(235.0, 80000.0);
-        model.elements[0].kind = ElementKind::Brace {
-            tension_only: false,
-        };
+        model.elements[0].kind = ElementKind::Brace;
         model.sections[0].frame_use = Some(sepika_core::model::FrameSectionUse::Brace);
         let map = DofMap::build(&model);
         let reducer = Reducer::build(&model, &map);

@@ -126,7 +126,7 @@ pub fn is_steel_girder(model: &Model, elem: &ElementData) -> bool {
 /// 保存応答との照合対象となる対称H形鋼の大梁。
 pub fn is_saved_steel_beam_target(model: &Model, id: sepika_core::ids::ElemId) -> bool {
     model.element(id).is_some_and(|elem| {
-        matches!(elem.kind, ElementKind::Beam | ElementKind::Brace { .. })
+        matches!(elem.kind, ElementKind::Beam | ElementKind::Brace)
             && is_steel_girder(model, elem)
             && model
                 .element_section(elem)
@@ -287,11 +287,20 @@ fn shear_component(
         }
         _ => return None,
     };
-    Some(shear_stress_component(tau_mpa, fs_mpa, basis))
+    let mut component = shear_stress_component(tau_mpa, fs_mpa, basis);
+    component.section = crate::SectionCheck::at(
+        forces,
+        crate::SectionComparison::SteelStress {
+            demand_mpa: tau_mpa,
+            allowable_mpa: fs_mpa,
+        },
+    );
+    Some(component)
 }
 
 fn shear_stress_component(tau_mpa: f64, fs_mpa: f64, basis: &str) -> CheckComponent {
     CheckComponent {
+        section: None,
         kind: CheckKind::Shear,
         ratio: tau_mpa / fs_mpa,
         detail: format!(
@@ -460,7 +469,18 @@ fn check_same_point_shear(
         let fs = crate::material_strength::steel_fs(f, ctx.term);
         let ratio = (sigma / ft).hypot(tau / fs);
         if ratio.is_finite() {
-            shear.ratio = shear.ratio.max(ratio);
+            if ratio > shear.ratio {
+                shear.ratio = ratio;
+                shear.section = crate::SectionCheck::at(
+                    forces,
+                    crate::SectionComparison::SteelCombinedShear {
+                        normal_mpa: sigma,
+                        shear_mpa: tau,
+                        normal_limit_mpa: ft,
+                        shear_limit_mpa: fs,
+                    },
+                );
+            }
             shear.detail.push_str(&format!(
                 "。{SAME_POINT_SHEAR_FORMULA} σ={sigma:.4} N/mm², τ={tau:.4} N/mm², 組合せ応力度比={ratio:.4}"
             ));
@@ -567,6 +587,7 @@ fn static_column_tension_edge_failure(
     let ft_mpa = crate::material_strength::steel_ft(f, ctx.term);
     let ratio = strong_axis_tension_edge_ratio(sigma_t_mpa, sigma_b_mpa, ft_mpa);
     (ratio.is_finite() && ratio > 1.0).then(|| CheckComponent {
+        section: crate::SectionCheck::at(forces, crate::SectionComparison::SteelStress { demand_mpa: sigma_t_mpa + sigma_b_mpa, allowable_mpa: ft_mpa }),
         kind: CheckKind::AxialBending,
         ratio,
         detail: format!("式(6.3) 引張側={ratio:.4}。σt={sigma_t_mpa:.4} N/mm², σbt={sigma_b_mpa:.4} N/mm², ft={ft_mpa:.4} N/mm²"),
@@ -600,12 +621,12 @@ fn nonzero(z: f64) -> f64 {
 }
 
 fn axial_material_limit_failure(
-    axial_n: f64,
+    forces: &MemberForcesAt,
     area_mm2: f64,
     term: crate::LoadTerm,
     f: f64,
 ) -> Option<CheckComponent> {
-    axial_limit_failure(axial_n, area_mm2, steel_ft(f, term), "材料許容上限")
+    axial_limit_failure(forces, area_mm2, steel_ft(f, term), "材料許容上限")
 }
 
 fn symmetric_h_material_cap_mpa(sec: &Section, mat: &Material) -> Option<f64> {
@@ -619,7 +640,7 @@ fn symmetric_h_material_cap_mpa(sec: &Section, mat: &Material) -> Option<f64> {
 }
 
 fn axial_limit_failure(
-    axial_n: f64,
+    forces: &MemberForcesAt,
     area_mm2: f64,
     limit_mpa: f64,
     limit_label: &str,
@@ -630,9 +651,11 @@ fn axial_limit_failure(
     {
         return None;
     }
+    let axial_n = forces.n?;
     let stress_mpa = axial_n.abs() / area_mm2;
     let ratio = stress_mpa / limit_mpa;
     (ratio.is_finite() && ratio > 1.0).then(|| CheckComponent {
+        section: crate::SectionCheck::at(forces,crate::SectionComparison::SteelStress {demand_mpa: stress_mpa, allowable_mpa: limit_mpa}),
         kind: CheckKind::Axial,
         ratio,
         detail: format!(
@@ -642,7 +665,7 @@ fn axial_limit_failure(
 }
 
 fn independent_h_column_compression_failure(
-    axial_n: f64,
+    forces: &MemberForcesAt,
     section: (&Section, f64),
     mat: &Material,
     ctx: &DesignCtx,
@@ -656,9 +679,9 @@ fn independent_h_column_compression_failure(
         .ok()
         .and_then(|curve| slenderness.allowable_compression_limit(curve, ctx.term))
     else {
-        return axial_material_limit_failure(axial_n, area_mm2, ctx.term, f_mpa);
+        return axial_material_limit_failure(forces, area_mm2, ctx.term, f_mpa);
     };
-    let mut check = axial_limit_failure(axial_n, area_mm2, fc_mpa, label)?;
+    let mut check = axial_limit_failure(forces, area_mm2, fc_mpa, label)?;
     check.detail.push_str("、許容圧縮応力度は");
     check.detail.push_str(ctx.steel_compression_method.label());
     if slenderness.reason().is_some() {
@@ -741,10 +764,17 @@ fn check_compression_slenderness(
     if lambda <= limit {
         return Ok(Some(lambda));
     }
-    Err(compression_slenderness_failure(lambda, limit, false))
+    Err(compression_slenderness_failure(
+        forces, lambda, limit, false,
+    ))
 }
 
-fn compression_slenderness_failure(lambda: f64, limit: f64, lower_bound: bool) -> CheckOutcome {
+fn compression_slenderness_failure(
+    forces: &MemberForcesAt,
+    lambda: f64,
+    limit: f64,
+    lower_bound: bool,
+) -> CheckOutcome {
     let label = if lower_bound {
         "有効細長比の下限"
     } else {
@@ -758,6 +788,14 @@ fn compression_slenderness_failure(lambda: f64, limit: f64, lower_bound: bool) -
         basis: "建築基準法施行令第65条 有効細長比上限".into(),
         detail: String::new(),
         components: vec![CheckComponent {
+            section: crate::SectionCheck::at(
+                forces,
+                crate::SectionComparison::SteelSlenderness {
+                    lambda,
+                    limit,
+                    lower_bound,
+                },
+            ),
             kind: CheckKind::Provision,
             ratio: lambda / limit,
             detail,
@@ -964,14 +1002,7 @@ impl SteelDesign {
                     steel_compression_curve(ctx.steel_compression_method, f, mat, sec).ok()?;
                 verified.allowable_compression_limit(&curve, ctx.term)?;
             }
-            independent_h_column_compression_failure(
-                forces.n?,
-                (sec, area_mm2),
-                mat,
-                ctx,
-                f,
-                verified,
-            )
+            independent_h_column_compression_failure(forces, (sec, area_mm2), mat, ctx, f, verified)
         };
         let web_shear_failure = || {
             scope.same_cut_component(forces, |force| {
@@ -1016,9 +1047,12 @@ impl SteelDesign {
             let mut components = Vec::new();
             if let Some(verified) = compression_slenderness() {
                 if let Some(lambda) = verified.lower_bound().filter(|lambda| *lambda > 200.0) {
-                    if let CheckOutcome::Checked(slenderness) =
-                        compression_slenderness_failure(lambda, 200.0, verified.reason().is_some())
-                    {
+                    if let CheckOutcome::Checked(slenderness) = compression_slenderness_failure(
+                        forces,
+                        lambda,
+                        200.0,
+                        verified.reason().is_some(),
+                    ) {
                         components.extend(slenderness.components);
                     }
                 }
@@ -1031,7 +1065,7 @@ impl SteelDesign {
                         .any(|component| component.kind == CheckKind::Axial)
                 {
                     components.extend(sec.resolved_area().ok().and_then(|area| {
-                        axial_material_limit_failure(forces.n?, area, ctx.term, f_cap_mpa)
+                        axial_material_limit_failure(forces, area, ctx.term, f_cap_mpa)
                     }));
                 }
                 if let Some(CheckOutcome::Checked(bending)) =
@@ -1254,6 +1288,7 @@ impl SteelDesign {
                     h_slenderness_reason,
                 );
                 Err(compression_slenderness_failure(
+                    forces,
                     lambda,
                     limit,
                     h_slenderness_reason.is_some(),
@@ -1315,7 +1350,7 @@ impl SteelDesign {
                         .and_then(|(area_mm2, f)| {
                             if let Some(verified) = &h_slenderness {
                                 independent_h_column_compression_failure(
-                                    forces.n?,
+                                    forces,
                                     (sec, area_mm2),
                                     mat,
                                     ctx,
@@ -1323,7 +1358,7 @@ impl SteelDesign {
                                     verified,
                                 )
                             } else {
-                                axial_material_limit_failure(forces.n?, area_mm2, ctx.term, f)
+                                axial_material_limit_failure(forces, area_mm2, ctx.term, f)
                             }
                         })
                 } else {
@@ -1360,9 +1395,11 @@ impl SteelDesign {
                 let f = h_cap
                     .or_else(|| crate::material_strength::section_steel_f(sec, Some(mat)).ok());
                 let mut components = Vec::new();
-                components.extend(f.zip(sec.resolved_area().ok()).and_then(|(f, area)| {
-                    axial_material_limit_failure(forces.n?, area, ctx.term, f)
-                }));
+                components.extend(
+                    f.zip(sec.resolved_area().ok()).and_then(|(f, area)| {
+                        axial_material_limit_failure(forces, area, ctx.term, f)
+                    }),
+                );
                 if matches!(ctx.kind, MemberKind::Girder | MemberKind::Column) {
                     if let Some(CheckOutcome::Checked(bending)) = h_cap.and_then(|cap| {
                         column::strong_bending_material_failure(forces, sec, mat, ctx, cap)
@@ -1432,7 +1469,7 @@ impl SteelDesign {
             }
         };
         let term = ctx.term;
-        let fc_mpa = if let Some(n) = forces.n.filter(|n| *n < 0.0) {
+        let fc_mpa = if forces.n.is_some_and(|n| n < 0.0) {
             match steel_compression_curve(ctx.steel_compression_method, f, mat, sec) {
                 Ok(curve) => curve.allowable(lambda, term),
                 Err(mut reason) => {
@@ -1463,7 +1500,7 @@ impl SteelDesign {
                     let components: Vec<_> = sec
                         .resolved_area()
                         .ok()
-                        .and_then(|area| axial_material_limit_failure(n, area, term, f))
+                        .and_then(|area| axial_material_limit_failure(forces, area, term, f))
                         .into_iter()
                         .chain(
                             shear
@@ -1514,7 +1551,7 @@ impl SteelDesign {
                 .and_then(|area_mm2| {
                     if let Some(verified) = &h_slenderness {
                         independent_h_column_compression_failure(
-                            forces.n?,
+                            forces,
                             (sec, area_mm2),
                             mat,
                             ctx,
@@ -1523,9 +1560,9 @@ impl SteelDesign {
                         )
                     } else if forces.n.is_some_and(|n| n < 0.0) {
                         // 局部座屈で有効面積が減っても、全断面で算定する許容圧縮応力度は変わらない。
-                        axial_limit_failure(forces.n?, area_mm2, fc_mpa, "fc")
+                        axial_limit_failure(forces, area_mm2, fc_mpa, "fc")
                     } else {
-                        axial_material_limit_failure(forces.n?, area_mm2, term, f)
+                        axial_material_limit_failure(forces, area_mm2, term, f)
                     }
                 })
                 .into_iter()
@@ -1549,7 +1586,7 @@ impl SteelDesign {
                 return None;
             }
             let area_mm2 = sec.resolved_area().ok()?;
-            axial_limit_failure(forces.n?, area_mm2, fc_mpa, "fc")
+            axial_limit_failure(forces, area_mm2, fc_mpa, "fc")
         };
         let cr = match ctx.kind {
             MemberKind::Girder => {
@@ -1606,7 +1643,11 @@ impl SteelDesign {
             }),
             MemberKind::Brace => forces
                 .n
-                .map(|n| CheckOutcome::Checked(brace::check_brace(n, sec, ctx, f, lambda, fc_mpa)))
+                .map(|n| {
+                    CheckOutcome::Checked(brace::check_brace(
+                        forces, n, sec, ctx, f, lambda, fc_mpa,
+                    ))
+                })
                 .ok_or_else(|| "軸力Nが欠落しています".into()),
         };
         let cr = cr.map_err(|reason| format!("鋼横座屈検定: {reason}"));

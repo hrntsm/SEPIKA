@@ -151,9 +151,7 @@ impl WallSideColumnIndex {
         let mut members: Vec<_> = model
             .elements
             .iter()
-            .filter(|e| {
-                e.kind.is_primary_frame_support() || matches!(e.kind, ElementKind::Brace { .. })
-            })
+            .filter(|e| e.kind.is_primary_frame_support() || matches!(e.kind, ElementKind::Brace))
             .collect();
         members.sort_by_key(|e| e.id);
         for wall in walls {

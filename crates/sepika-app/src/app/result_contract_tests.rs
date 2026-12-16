@@ -72,11 +72,11 @@ impl serde::Serialize for ContractFixture<'_> {
                 map.serialize_entry("statics", &self.0.statics)?;
                 map.serialize_entry("combos", &self.0.combos)?;
                 map.serialize_entry("modal", &self.0.modal)?;
-                map.serialize_entry("member_forces", &self.0.member_forces)?;
-                map.serialize_entry("panel_moments", &self.0.panel_moments)?;
-                map.serialize_entry("member_checks", &self.0.member_checks)?;
-                map.serialize_entry("joint_checks", &self.0.joint_checks)?;
-                map.serialize_entry("wall_checks", &self.0.wall_checks)?;
+
+                map.serialize_entry("unassigned", &self.0.unassigned)?;
+                map.serialize_entry("check_all_combinations", &self.0.check_all_combinations)?;
+                map.serialize_entry("design_rows", &self.0.design_rows)?;
+                map.serialize_entry("detail_index", &self.0.detail_index)?;
                 map.serialize_entry("beam_checks", &self.0.beam_checks)?;
                 map.serialize_entry("slab_checks", &self.0.slab_checks)?;
 
@@ -87,7 +87,6 @@ impl serde::Serialize for ContractFixture<'_> {
                 map.serialize_entry("lumped", &self.0.lumped)?;
                 map.serialize_entry("lumped_results", &self.0.lumped_results)?;
                 map.serialize_entry("input_records", &self.0.input_records)?;
-                map.serialize_entry("design_source", &self.0.design_source)?;
                 if let Some(version) = self.0.analysis_contract_version {
                     map.serialize_entry("analysis_contract_version", &version)?;
                 }
@@ -119,13 +118,14 @@ fn 検定版95の旧水平接合面検定は読込時に失効する() {
             basis: basis.into(),
             detail: String::new(),
             components: vec![CheckComponent {
+                section: None,
                 kind: CheckKind::Shear,
                 ratio: 1.2,
                 detail: String::new(),
             }],
         }),
     });
-    let forces = saved.member_forces.clone();
+    let forces = saved.statics[0].1.member_forces.clone();
 
     let (mut loaded, path) = restore(
         &app,
@@ -134,7 +134,7 @@ fn 検定版95の旧水平接合面検定は読込時に失効する() {
         "1790-design95",
     );
     let bundle = loaded.core.scoped.results.as_ref().unwrap();
-    assert_eq!(bundle.member_forces, forces);
+    assert_eq!(bundle.statics[0].1.member_forces, forces);
     assert!(bundle.member_checks.is_empty());
     assert!(loaded.core.scoped.staleness.design_stale);
     assert!(!crate::summary::build_report_csv(&loaded).contains(basis));
@@ -277,7 +277,7 @@ fn ovika_old_analysis_is_unavailable_until_explicit_reanalysis() {
         loaded.run_design_check();
         let design_only = loaded.core.scoped.results.as_ref().unwrap();
         assert!(!design_only.has_analysis_results());
-        assert!(design_only.member_forces.is_empty() && design_only.member_checks.is_empty());
+        assert!(design_only.statics.is_empty() && design_only.member_checks.is_empty());
         assert!(loaded.require_selected_static_input().is_err());
         loaded.run_linear_static(LoadCaseId(0));
         assert!(loaded.core.scoped.last_error.is_none());
@@ -337,14 +337,12 @@ fn ovika_old_design_keeps_forces_until_explicit_recheck_without_display_save_or_
     assert!(in_memory.reject_result_contracts());
     assert_eq!(in_memory.core.scoped.ds_wall_details, vec!["wall"]);
     assert_eq!(
-        in_memory
-            .core
-            .scoped
-            .results
-            .as_ref()
-            .unwrap()
+        in_memory.core.scoped.results.as_ref().unwrap().statics[0]
+            .1
             .member_forces,
-        app.core.scoped.results.as_ref().unwrap().member_forces
+        app.core.scoped.results.as_ref().unwrap().statics[0]
+            .1
+            .member_forces
     );
     for (name, version) in [
         ("design-missing", None),
@@ -372,17 +370,15 @@ fn ovika_old_design_keeps_forces_until_explicit_recheck_without_display_save_or_
             rmp_serde::to_vec_named(&loaded.core.model).unwrap(),
             rmp_serde::to_vec_named(&app.core.model).unwrap()
         );
-        let forces = loaded
-            .core
-            .scoped
-            .results
-            .as_ref()
-            .unwrap()
+        let forces = loaded.core.scoped.results.as_ref().unwrap().statics[0]
+            .1
             .member_forces
             .clone();
         assert_eq!(
             forces,
-            app.core.scoped.results.as_ref().unwrap().member_forces
+            app.core.scoped.results.as_ref().unwrap().statics[0]
+                .1
+                .member_forces
         );
         assert!(!loaded.core.scoped.staleness.results_stale);
         assert!(loaded.core.scoped.staleness.design_stale);
@@ -405,7 +401,7 @@ fn ovika_old_design_keeps_forces_until_explicit_recheck_without_display_save_or_
         let mut reopened = App::default();
         reopened.open_project_from(path.clone());
         let bundle = reopened.core.scoped.results.as_ref().unwrap();
-        assert_eq!(bundle.member_forces, forces);
+        assert_eq!(bundle.statics[0].1.member_forces, forces);
         assert!(bundle.member_checks.is_empty());
         assert_eq!(bundle.design_contract_version, None);
         reopened.run_design_check();
@@ -436,6 +432,8 @@ fn selected_case_and_saved_combo_name_require_matching_input_but_ignore_display_
                     .model
                     .combinations
                     .push(sepika_core::model::LoadCombination {
+                        id: sepika_core::ids::LoadCombinationId(combo_index as u32),
+                        display_only: false,
                         name: "照合対象".into(),
                         terms: vec![(LoadCaseId(0), 1.0)],
                     });
@@ -807,7 +805,7 @@ fn ovika_old_direct_secondary_beam_design_requires_explicit_recheck() {
         (1, 2)
     );
     assert_eq!(original.analysis_contract_version, None);
-    assert_eq!(original.design_source, None);
+    assert_eq!(original.design_source(), None);
     assert_eq!(
         original.design_contract_version,
         Some(DESIGN_CONTRACT_VERSION)
@@ -827,7 +825,7 @@ fn ovika_old_direct_secondary_beam_design_requires_explicit_recheck() {
         );
         let old = loaded.core.scoped.results.as_ref().unwrap();
         assert_eq!(old.analysis_contract_version, None);
-        assert_eq!(old.design_source, None);
+        assert_eq!(old.design_source(), None);
         assert!(old.beam_checks.is_empty() && old.slab_checks.is_empty());
         assert!(loaded.current_design_results().is_none());
         assert!(loaded.require_design_input().is_err());
@@ -851,7 +849,7 @@ fn ovika_old_direct_secondary_beam_design_requires_explicit_recheck() {
             (1, 2)
         );
         assert_eq!(current.analysis_contract_version, None);
-        assert_eq!(current.design_source, None);
+        assert_eq!(current.design_source(), None);
         assert_eq!(
             current.design_contract_version,
             Some(DESIGN_CONTRACT_VERSION)
@@ -1053,6 +1051,8 @@ fn ovika_preserves_girder_column_face_and_column_end_forces_for_case_and_combina
         },
     ));
     model.combinations.push(LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "実柱面の保存".into(),
         terms: vec![(LoadCaseId(0), 2.0)],
     });
@@ -1082,9 +1082,9 @@ fn ovika_preserves_girder_column_face_and_column_end_forces_for_case_and_combina
         let combo = bundle
             .combos
             .iter()
-            .find(|(name, _)| name == "実柱面の保存")
+            .position(|(name, _)| name == "実柱面の保存")
             .unwrap();
-        [&case.1, &combo.1].map(|result| {
+        [&case.1, bundle.combined(combo).unwrap()].map(|result| {
             (
                 result.girder_column_face_forces.clone(),
                 result.column_end_axial_forces.clone(),
@@ -1162,15 +1162,18 @@ fn ovika_current_selected_input_missing_or_mismatched_is_excluded_without_losing
     for combo in [false, true] {
         for missing in [false, true] {
             let mut app = calculated();
+            let combo_index = app.core.model.combinations.len();
             if combo {
                 app.core
                     .model
                     .combinations
                     .push(sepika_core::model::LoadCombination {
+                        id: sepika_core::ids::LoadCombinationId(combo_index as u32),
+                        display_only: false,
                         name: "保存照合".into(),
                         terms: vec![(LoadCaseId(0), 1.0)],
                     });
-                app.run_combination(0);
+                app.run_combination(combo_index);
             }
             app.run_eigen(1);
             if missing {
@@ -1193,8 +1196,8 @@ fn ovika_current_selected_input_missing_or_mismatched_is_excluded_without_losing
                 &format!("input-{combo}-{missing}"),
             );
             let bundle = loaded.core.scoped.results.as_ref().unwrap();
-            assert!(bundle.member_checks.is_empty() && bundle.member_forces.is_empty());
-            assert!(bundle.panel_moments.is_empty());
+            assert!(bundle.member_checks.is_empty());
+            assert!(loaded.current_static().is_none());
             assert!(
                 bundle.modal.is_some(),
                 "非選択の固有値成果まで一括除外しない"
@@ -1211,7 +1214,7 @@ fn ovika_current_selected_input_missing_or_mismatched_is_excluded_without_losing
             };
             assert!(crate::summary::build_report_csv(&loaded).contains(expected));
             if combo {
-                loaded.run_combination(0);
+                loaded.run_combination(combo_index);
             } else {
                 loaded.run_linear_static(LoadCaseId(0));
             }
@@ -1236,7 +1239,9 @@ fn ovika_current_selected_input_missing_or_mismatched_is_excluded_without_losing
         "missing-selected-combo",
     );
     let bundle = loaded.core.scoped.results.as_ref().unwrap();
-    assert!(bundle.member_forces.is_empty() && bundle.panel_moments.is_empty());
+    let source = invalid_selection.core.scoped.results.as_ref().unwrap();
+    assert_eq!(bundle.statics.len(), source.statics.len());
+    assert_eq!(bundle.combos.len(), source.combos.len());
     assert!(bundle.member_checks.is_empty());
     assert!(loaded.core.scoped.last_static.is_none());
     std::fs::remove_file(path).unwrap();
@@ -1430,6 +1435,7 @@ fn sm520_old_335_success_expires_without_save_or_display_reauthentication() {
             basis: "旧SM520成功335".into(),
             detail: String::new(),
             components: vec![CheckComponent {
+                section: None,
                 kind: CheckKind::Axial,
                 ratio: 0.5,
                 detail: "F=335".into(),
@@ -1530,8 +1536,9 @@ fn panel_757_calculated() -> App {
         app.core.scoped.last_error
     );
     let bundle = app.core.scoped.results.as_ref().unwrap();
-    assert!(!bundle.panel_moments.is_empty());
-    assert!(bundle
+    assert!(!bundle.statics[0].1.panel_moments.is_empty());
+    assert!(bundle.statics[0]
+        .1
         .panel_moments
         .iter()
         .any(|(_, m)| m.iter().any(|x| x.abs() > 1.0)));
@@ -1587,11 +1594,17 @@ fn panel_758_design21_expires_checks_and_display_but_keeps_current_analysis_unti
             results.analysis_contract_version,
             Some(ANALYSIS_CONTRACT_VERSION)
         );
-        assert_eq!(results.panel_moments, original.panel_moments);
-        assert_eq!(results.member_forces, original.member_forces);
+        assert_eq!(
+            results.statics[0].1.panel_moments,
+            original.statics[0].1.panel_moments
+        );
+        assert_eq!(
+            results.statics[0].1.member_forces,
+            original.statics[0].1.member_forces
+        );
         assert_eq!(results.statics[0].1.disp, original.statics[0].1.disp);
         assert!(!results.has_design_results());
-        assert!(results.design_source.is_none());
+        assert!(results.design_source().is_none());
         assert!(!results
             .input_records
             .iter()
@@ -1638,7 +1651,10 @@ fn panel_758_design21_expires_checks_and_display_but_keeps_current_analysis_unti
         results.design_contract_version,
         Some(DESIGN_CONTRACT_VERSION)
     );
-    assert_eq!(results.panel_moments, original.panel_moments);
+    assert_eq!(
+        results.statics[0].1.panel_moments,
+        original.statics[0].1.panel_moments
+    );
     assert_eq!(
         rmp_serde::to_vec_named(&results.joint_checks).unwrap(),
         expected_checks
@@ -1661,8 +1677,14 @@ fn panel_892_old_design_expires_checks_but_keeps_analysis_until_explicit_recheck
             &format!("panel892-design{old_version}"),
         );
         let results = loaded.core.scoped.results.as_ref().unwrap();
-        assert_eq!(results.panel_moments, original.panel_moments);
-        assert_eq!(results.member_forces, original.member_forces);
+        assert_eq!(
+            results.statics[0].1.panel_moments,
+            original.statics[0].1.panel_moments
+        );
+        assert_eq!(
+            results.statics[0].1.member_forces,
+            original.statics[0].1.member_forces
+        );
         assert_eq!(results.statics[0].1.disp, original.statics[0].1.disp);
         assert!(!results.has_design_results());
         assert!(loaded.require_selected_static_input().is_ok());
@@ -1677,8 +1699,14 @@ fn panel_892_old_design_expires_checks_but_keeps_analysis_until_explicit_recheck
             results.design_contract_version,
             Some(DESIGN_CONTRACT_VERSION)
         );
-        assert_eq!(results.member_forces, original.member_forces);
-        assert_eq!(results.panel_moments, original.panel_moments);
+        assert_eq!(
+            results.statics[0].1.member_forces,
+            original.statics[0].1.member_forces
+        );
+        assert_eq!(
+            results.statics[0].1.panel_moments,
+            original.statics[0].1.panel_moments
+        );
         assert_eq!(
             rmp_serde::to_vec_named(&results.joint_checks).unwrap(),
             expected_checks
@@ -1720,8 +1748,14 @@ fn panel_758_current_design_save_open_display_and_recheck_preserve_both_principa
             results.design_contract_version,
             Some(DESIGN_CONTRACT_VERSION)
         );
-        assert_eq!(results.panel_moments, original.panel_moments);
-        assert_eq!(results.member_forces, original.member_forces);
+        assert_eq!(
+            results.statics[0].1.panel_moments,
+            original.statics[0].1.panel_moments
+        );
+        assert_eq!(
+            results.statics[0].1.member_forces,
+            original.statics[0].1.member_forces
+        );
         assert_eq!(
             rmp_serde::to_vec_named(&results.joint_checks).unwrap(),
             expected_checks
@@ -1821,7 +1855,10 @@ fn panel_758_rotated_column_retains_distinct_invalid_plane_reasons_across_curren
     assert!(!loaded.core.scoped.staleness.results_stale);
     assert!(!loaded.core.scoped.staleness.design_stale);
     let restored = loaded.current_design_results().unwrap();
-    assert_eq!(restored.member_forces, original.member_forces);
+    assert_eq!(
+        restored.statics[0].1.member_forces,
+        original.statics[0].1.member_forces
+    );
     assert_eq!(restored.statics[0].1.disp, original.statics[0].1.disp);
     assert_eq!(
         rmp_serde::to_vec_named(&restored.joint_checks).unwrap(),
@@ -1851,10 +1888,13 @@ fn panel_757_rotated_panel_results_expire_analysis36_and_survive_current_roundtr
         assert_eq!(loaded.core.scoped.staleness.results_stale, !keep);
         assert_eq!(loaded.core.scoped.staleness.design_stale, !keep);
         if keep {
-            assert_eq!(results.panel_moments, original.panel_moments);
+            assert_eq!(
+                results.statics[0].1.panel_moments,
+                original.statics[0].1.panel_moments
+            );
             assert_eq!(results.statics[0].1.disp, original.statics[0].1.disp);
         } else {
-            assert!(results.panel_moments.is_empty());
+            assert!(results.combos.is_empty());
             assert!(loaded.core.scoped.last_static.is_none());
             assert!(loaded.core.scoped.staleness.last_run.is_none());
         }
@@ -1874,8 +1914,10 @@ fn panel_757_rotated_panel_results_expire_analysis36_and_survive_current_roundtr
         );
         if keep {
             assert_eq!(
-                reopened.core.scoped.results.as_ref().unwrap().panel_moments,
-                original.panel_moments
+                reopened.core.scoped.results.as_ref().unwrap().statics[0]
+                    .1
+                    .panel_moments,
+                original.statics[0].1.panel_moments
             );
         }
         reopened.run_linear_static(LoadCaseId(0));
@@ -1893,7 +1935,10 @@ fn panel_757_rotated_panel_results_expire_analysis36_and_survive_current_roundtr
             recalculated.design_contract_version,
             Some(DESIGN_CONTRACT_VERSION)
         );
-        assert_eq!(recalculated.panel_moments, original.panel_moments);
+        assert_eq!(
+            recalculated.statics[0].1.panel_moments,
+            original.statics[0].1.panel_moments
+        );
         std::fs::remove_file(path).unwrap();
     }
 }
@@ -1962,7 +2007,7 @@ fn panel_1504_ovika_restores_the_model_before_requiring_a_corrected_panel_thickn
     app.run_linear_static(LoadCaseId(0));
     assert!(app.core.scoped.last_error.is_none());
     let bundle = app.core.scoped.results.as_mut().unwrap();
-    assert!(bundle.has_analysis_results() && !bundle.panel_moments.is_empty());
+    assert!(bundle.has_analysis_results() && !bundle.statics[0].1.panel_moments.is_empty());
     bundle.analysis_contract_version = Some(77);
     let preparation = app.core.scoped.preparation.as_mut().unwrap();
     assert!(!preparation.panels.is_empty());
@@ -1989,7 +2034,7 @@ fn panel_1504_ovika_restores_the_model_before_requiring_a_corrected_panel_thickn
     assert!(loaded.core.scoped.preparation.is_none());
     assert!(loaded.core.scoped.staleness.preparation_stale);
     let results = loaded.core.scoped.results.as_ref().unwrap();
-    assert!(!results.has_analysis_results() && results.panel_moments.is_empty());
+    assert!(!results.has_analysis_results() && results.combos.is_empty());
     assert!(loaded.core.scoped.staleness.results_stale);
     assert!(loaded
         .core
@@ -2029,7 +2074,7 @@ fn panel_1504_ovika_restores_the_model_before_requiring_a_corrected_panel_thickn
         loaded.core.scoped.last_error
     );
     let results = loaded.core.scoped.results.as_ref().unwrap();
-    assert!(results.has_analysis_results() && !results.panel_moments.is_empty());
+    assert!(results.has_analysis_results() && !results.statics[0].1.panel_moments.is_empty());
     assert_eq!(
         results.analysis_contract_version,
         Some(ANALYSIS_CONTRACT_VERSION)
@@ -2143,7 +2188,10 @@ fn steel601_old_design22_preserves_current_analysis_and_requires_explicit_rechec
         "steel601-old-design22",
     );
     let result = loaded.core.scoped.results.as_ref().unwrap();
-    assert_eq!(result.member_forces, original.member_forces);
+    assert_eq!(
+        result.statics[0].1.member_forces,
+        original.statics[0].1.member_forces
+    );
     assert_eq!(result.statics[0].1.disp, original.statics[0].1.disp);
     assert!(!result.has_design_results());
     assert!(loaded.current_design_results().is_none());
@@ -2157,8 +2205,10 @@ fn steel601_old_design22_preserves_current_analysis_and_requires_explicit_rechec
     assert!(reopened.core.scoped.last_error.is_none());
     assert!(reopened.current_design_results().is_none());
     assert_eq!(
-        reopened.core.scoped.results.as_ref().unwrap().member_forces,
-        original.member_forces
+        reopened.core.scoped.results.as_ref().unwrap().statics[0]
+            .1
+            .member_forces,
+        original.statics[0].1.member_forces
     );
     reopened.run_design_check();
     assert!(
@@ -2187,7 +2237,10 @@ fn steel601_old_design22_preserves_current_analysis_and_requires_explicit_rechec
         current.design_contract_version,
         Some(DESIGN_CONTRACT_VERSION)
     );
-    assert_eq!(current.member_forces, original.member_forces);
+    assert_eq!(
+        current.statics[0].1.member_forces,
+        original.statics[0].1.member_forces
+    );
     assert_eq!(
         rmp_serde::to_vec_named(&current.member_checks).unwrap(),
         checks
@@ -2227,10 +2280,13 @@ fn steel601_failed_recheck_clears_old_design_and_keeps_valid_analysis() {
             "{reason}"
         );
         let result = loaded.core.scoped.results.as_ref().unwrap();
-        assert_eq!(result.member_forces, original.member_forces);
+        assert_eq!(
+            result.statics[0].1.member_forces,
+            original.statics[0].1.member_forces
+        );
         assert!(!result.has_design_results());
         assert_eq!(result.design_contract_version, None);
-        assert!(result.design_source.is_none());
+        assert!(result.design_source().is_none());
         loaded.core.scoped.staleness.mark_fresh();
         assert!(loaded.current_design_results().is_none());
         assert!(!crate::summary::build_report_csv(&loaded).contains("全適合"));
@@ -2283,6 +2339,7 @@ fn issue901_ovika_current_failure_roundtrips_and_old_design38_39_and40_expire_un
                             basis: "法定上限未判定の旧適合".into(),
                             detail: String::new(),
                             components: vec![sepika_design_jp::CheckComponent {
+                                section: None,
                                 kind: sepika_design_jp::CheckKind::Axial,
                                 ratio: 0.2,
                                 detail: String::new(),
@@ -2304,12 +2361,8 @@ fn issue901_ovika_current_failure_roundtrips_and_old_design38_39_and40_expire_un
             .as_ref()
             .unwrap()
             .has_analysis_results());
-        let forces = loaded
-            .core
-            .scoped
-            .results
-            .as_ref()
-            .unwrap()
+        let forces = loaded.core.scoped.results.as_ref().unwrap().statics[0]
+            .1
             .member_forces
             .clone();
         if design != Some(DESIGN_CONTRACT_VERSION) {
@@ -2325,7 +2378,9 @@ fn issue901_ovika_current_failure_roundtrips_and_old_design38_39_and40_expire_un
         );
         issue901_assert_failure(&loaded);
         assert_eq!(
-            loaded.core.scoped.results.as_ref().unwrap().member_forces,
+            loaded.core.scoped.results.as_ref().unwrap().statics[0]
+                .1
+                .member_forces,
             forces
         );
         loaded.save_project_to(path.clone());
@@ -2357,6 +2412,8 @@ fn issue901_load_combinations_keep_tension_and_compression_outcomes_separate() {
         model
             .combinations
             .push(sepika_core::model::LoadCombination {
+                id: sepika_core::ids::LoadCombinationId(model.combinations.len() as u32),
+                display_only: false,
                 name: name.into(),
                 terms: vec![
                     (LoadCaseId(0), 1.0),

@@ -71,6 +71,8 @@ pub fn column_with_girder(mut model: Model) -> Model {
         member: Vec::new(),
     });
     model.combinations.push(LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: GRAVITY.into(),
         terms: vec![(model.load_cases[0].id, 1.0), (live, 1.0)],
     });
@@ -135,6 +137,8 @@ pub fn column_with_opposing_head_girders(model: Model, opposite_kind: ElementKin
         member: Vec::new(),
     });
     model.combinations.push(LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(1),
+        display_only: false,
         name: "X方向短期".into(),
         terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0), (seismic, 1.0)],
     });

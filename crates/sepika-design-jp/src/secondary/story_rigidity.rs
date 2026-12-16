@@ -172,14 +172,6 @@ pub(super) fn evaluation_master(model: &Model, story: StoryId) -> Result<NodeId,
                     element.id.0
                 ));
             }
-            ElementKind::Brace { tension_only: true }
-                if model.stress_cfg.tension_only_iteration =>
-            {
-                return Err(format!(
-                    "部材{}の引張専用ブレースの活動状態が加力によって変わります",
-                    element.id.0
-                ));
-            }
             _ => {}
         }
     }
@@ -418,7 +410,7 @@ fn is_orthogonal_braced_story(model: &Model, story: StoryId) -> Result<bool, Str
     if !model
         .elements
         .iter()
-        .any(|element| matches!(element.kind, ElementKind::Brace { .. }))
+        .any(|element| matches!(element.kind, ElementKind::Brace))
     {
         return Ok(false);
     }
@@ -577,7 +569,7 @@ fn coupling_indicator_from_expanded(
                 // 偏心率の方向別集計では、曲げに抵抗しない筋かいに傾斜曲げ材の判定を適用しない。
                 if z_span
                     && (matches!(purpose, RigidityPurpose::General)
-                        || !matches!(kind, ElementKind::Brace { .. }))
+                        || !matches!(kind, ElementKind::Brace))
                 {
                     sloped[axis].push(element);
                 }
@@ -599,7 +591,7 @@ fn coupling_indicator_from_expanded(
                 element.id.0
             )));
         }
-        if matches!(kind, ElementKind::Brace { .. }) {
+        if matches!(kind, ElementKind::Brace) {
             continue;
         }
         let mixed_axis = (0..2).any(|i| significant(y[i]) && significant(z[i]));
@@ -779,7 +771,7 @@ fn transmits_shared_displacement(
     if member.kind == ElementKind::Wall {
         return dof == Dof::Uz;
     }
-    if dof == Dof::Rz && matches!(member.kind, ElementKind::Brace { .. }) {
+    if dof == Dof::Rz && matches!(member.kind, ElementKind::Brace) {
         return false;
     }
     let rotation = if dof == Dof::Uz { bending } else { Dof::Rz };

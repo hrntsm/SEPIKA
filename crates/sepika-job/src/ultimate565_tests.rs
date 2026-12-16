@@ -44,6 +44,8 @@ fn fixture() -> (Model, Vec<Vec<(ElemId, MemberForces)>>) {
         })
         .collect(),
         combinations: vec![LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
             name: "任意組合せ".into(),
             terms: vec![
                 (LoadCaseId(0), 1.0),
@@ -109,7 +111,7 @@ fn saved_frame_terms_combine_signed_components_before_demand_conversion() {
         .unwrap_err()
         .message
         .starts_with("gravity_combination_unsupported:"));
-    let arithmetic = crate::complete_design_gravity_forces(
+    let arithmetic = sepika_solver::statics::linear::complete_design_gravity_forces(
         &[
             (LoadCaseId(0), 1.0),
             (LoadCaseId(1), 0.5),
@@ -263,6 +265,8 @@ fn actual_vertical_column_frame_gravity_preserves_compression_and_tension_in_all
                     member: vec![],
                 });
                 model.combinations = vec![LoadCombination {
+                    id: sepika_core::ids::LoadCombinationId(0),
+                    display_only: false,
                     name: "架構".into(),
                     terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)],
                 }];

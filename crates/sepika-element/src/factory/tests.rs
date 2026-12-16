@@ -929,7 +929,7 @@ fn test_build_nonlinear_behavior_concentrated_spring_uses_spring_beam() {
 }
 
 /// ブレース要素の生成モデル用（2 節点・軸方向 4000mm・断面積 2000mm2）。
-fn make_brace_model(tension_only: bool) -> (Model, ElementData) {
+fn make_brace_model() -> (Model, ElementData) {
     let model = Model {
         nodes: vec![
             Node {
@@ -987,7 +987,7 @@ fn make_brace_model(tension_only: bool) -> (Model, ElementData) {
     };
     let elem = ElementData {
         id: ElemId(0),
-        kind: ElementKind::Brace { tension_only },
+        kind: ElementKind::Brace,
         nodes: smallvec::smallvec![NodeId(0), NodeId(1)],
         section: Some(SectionId(0)),
         local_axis: LocalAxis {
@@ -1003,25 +1003,17 @@ fn make_brace_model(tension_only: bool) -> (Model, ElementData) {
     (model, elem)
 }
 
-/// ブレース: 線形・非線形のどちらの生成でも要素側の特別扱いはせず、全剛性
-/// E·A/L の TrussElement を生成する。引張専用の圧縮側無効化は線形応力解析の
-/// active-set 反復で扱う。
 #[test]
 fn test_build_behavior_brace_uses_full_truss_stiffness() {
     let ea_l = 205000.0 * 2000.0 / 4000.0;
-    for tension_only in [false, true] {
-        let (model, elem) = make_brace_model(tension_only);
-        let ctx = crate::behavior::Ctx { model: &model };
-        let k = build_behavior(&elem, &model).tangent_stiffness(&ctx);
-        assert!(
-            (k.get(0, 0) - ea_l).abs() < 1e-6,
-            "線形 tension_only={tension_only}: k00={}",
-            k.get(0, 0)
-        );
-    }
-
-    let (model, elem) = make_brace_model(true);
+    let (model, elem) = make_brace_model();
     let ctx = crate::behavior::Ctx { model: &model };
+    let k = build_behavior(&elem, &model).tangent_stiffness(&ctx);
+    assert!(
+        (k.get(0, 0) - ea_l).abs() < 1e-6,
+        "線形 k00={}",
+        k.get(0, 0)
+    );
     let k = build_nonlinear_behavior(
         &elem,
         &model,
@@ -1032,7 +1024,7 @@ fn test_build_behavior_brace_uses_full_truss_stiffness() {
     .tangent_stiffness(&ctx);
     assert!(
         (k.get(0, 0) - ea_l).abs() < 1e-6,
-        "非線形 tension_only: k00={}",
+        "非線形 k00={}",
         k.get(0, 0)
     );
 }
@@ -2527,9 +2519,7 @@ fn eccentric_axis_uses_node_level_and_reports_each_unresolved_input() {
         .primary_frame_axis_ends(&model.elements[0])
         .unwrap()
         .is_none());
-    model.elements[0].kind = ElementKind::Brace {
-        tension_only: false,
-    };
+    model.elements[0].kind = ElementKind::Brace;
     model.sections[0].frame_use = Some(FrameSectionUse::Girder);
     assert!(model
         .primary_frame_axis_ends(&model.elements[0])

@@ -217,7 +217,7 @@ pub fn holding_rank_members<'a>(
     model.elements.iter().filter_map(move |elem| {
         if !matches!(
             elem.kind,
-            ElementKind::Wall | ElementKind::Beam | ElementKind::Brace { .. }
+            ElementKind::Wall | ElementKind::Beam | ElementKind::Brace
         ) || is_rc_wall_girder(model, elem)
         {
             return None;

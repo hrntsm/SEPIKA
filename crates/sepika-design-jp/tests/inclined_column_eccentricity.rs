@@ -508,9 +508,7 @@ fn orthogonal_story_torsional_stiffness_includes_wall_columns_and_brace() {
     }
     let mut brace = model.elements[0].clone();
     brace.id = ElemId(6);
-    brace.kind = ElementKind::Brace {
-        tension_only: false,
-    };
+    brace.kind = ElementKind::Brace;
     brace.nodes = smallvec![NodeId(4), NodeId(7)];
     brace.section = Some(SectionId(3));
     model.elements.push(brace);
@@ -942,9 +940,7 @@ fn transverse_brace_offsets_can_couple_orthogonal_axes_through_nodal_rotation() 
         brace.id = id;
         brace.nodes = smallvec![NodeId(1), end];
         brace.section = Some(SectionId(1));
-        brace.kind = ElementKind::Brace {
-            tension_only: false,
-        };
+        brace.kind = ElementKind::Brace;
         model.elements.push(brace);
     }
     let case = add_case(&mut model, "X", [1000.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
@@ -1027,9 +1023,7 @@ fn pinned_inclined_brace_and_offset_column_can_couple_through_vertical_displacem
     brace.id = ElemId(3);
     brace.nodes[0] = NodeId(6);
     brace.section = Some(SectionId(1));
-    brace.kind = ElementKind::Brace {
-        tension_only: false,
-    };
+    brace.kind = ElementKind::Brace;
     brace.end_cond = [EndCondition::Pinned; 2];
     model.elements.push(brace);
 

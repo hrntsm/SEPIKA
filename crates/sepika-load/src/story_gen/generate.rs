@@ -224,7 +224,7 @@ fn generate_stories_impl(
 
     let mut is_base_node = vec![false; model.nodes.len()];
     for e in &model.elements {
-        if !matches!(e.kind, ElementKind::Brace { .. }) {
+        if !matches!(e.kind, ElementKind::Brace) {
             for n in &e.nodes {
                 if let Some(slot) = is_base_node.get_mut(n.index()) {
                     *slot = true;
@@ -318,7 +318,7 @@ fn generate_stories_impl(
                 let (top, bottom) = if ci[2] <= cj[2] { (nj, ni) } else { (ni, nj) };
                 target[top] += total / 2.0;
                 target[bottom] += total / 2.0 + extra;
-            } else if matches!(elem.kind, ElementKind::Brace { .. })
+            } else if matches!(elem.kind, ElementKind::Brace)
                 && load_cfg.k_brace_rule == KBraceWeightRule::BaseNodesOnly
             {
                 k_brace_redistribute(target, ni, nj, total / 2.0, total / 2.0);
@@ -411,7 +411,7 @@ fn generate_stories_impl(
             let len = model.member_length(elem);
             let (ri, rj) = static_reactions(&ml.kind, len);
             let scale = -dz;
-            if matches!(elem.kind, ElementKind::Brace { .. })
+            if matches!(elem.kind, ElementKind::Brace)
                 && load_cfg.k_brace_rule == KBraceWeightRule::BaseNodesOnly
             {
                 k_brace_redistribute(&mut gravity_weight, ni, nj, ri * scale, rj * scale);

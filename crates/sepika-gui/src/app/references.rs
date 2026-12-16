@@ -63,6 +63,7 @@ impl App {
             _ => "無次元／形状",
         };
         Ok(DisplayConditions {
+            combination_id: None,
             check: None,
             diagram: Some(diagram),
             force_components,
@@ -104,12 +105,6 @@ impl App {
         view: ReferenceView,
         reveal: bool,
     ) -> Result<(), String> {
-        if let Some(location) = self.study_result_location(reference) {
-            if self.session.studies.active != location {
-                self.switch_study(location)?;
-            }
-        }
-        self.activate_study_result_reference(reference);
         self.resolve_result_reference(reference)?;
         self.validate_reference_display(reference)?;
         if let Some(frame) = reference.display.frame {
@@ -135,13 +130,13 @@ impl App {
         }
         let static_key = match &reference.kind {
             ResultInputKey::Static(key) => Some(StaticKey::Case(*key)),
-            ResultInputKey::Combo(name) => Some(StaticKey::Combo(
+            ResultInputKey::Combo(id) => Some(StaticKey::Combo(
                 self.session
                     .core
                     .scoped
                     .results
                     .as_ref()
-                    .and_then(|b| b.combos.iter().position(|(n, _)| n == name))
+                    .and_then(|b| b.combos.iter().position(|(_, c)| &c.id == id))
                     .ok_or("組合せ結果は取得不能です。")?,
             )),
             _ => None,
@@ -220,6 +215,20 @@ impl App {
             self.ui.view.th_frame = frame;
             self.ui.view.th_play_time = time;
             self.ui.view.th_playing = false;
+        }
+        if let Some(id) = reference.display.combination_id {
+            let i = self
+                .session
+                .core
+                .scoped
+                .results
+                .as_ref()
+                .ok_or("検定結果なし")?
+                .check_index(id)?;
+            if !self.session.select_check_detail(i) {
+                return Err("検定組合せが欠落しています".into());
+            }
+            self.ui.view.viewport.check_scope = crate::app::CheckScope::Combination(id);
         }
         if let Some(key) = static_key {
             self.ui.view.viewport.static_key = Some(key);
@@ -397,12 +406,6 @@ impl App {
         view: ReferenceView,
         reveal: bool,
     ) -> Result<(), String> {
-        if let Some(location) = self.study_target_location(reference) {
-            if self.session.studies.active != location {
-                self.switch_study(location)?;
-            }
-        }
-
         let destination = if matches!(
             reference.target,
             ReferenceTarget::Vibration(_) | ReferenceTarget::LumpedVibration(_)
@@ -528,14 +531,14 @@ impl App {
             }
             ReferenceTarget::LoadCase(id) => self.ui.scoped.nav.focus_load_case = Some(id),
             ReferenceTarget::Combination(index) => {
-                let name = &self.session.core.model.combinations[index].name;
+                let id = &self.session.core.model.combinations[index].id;
                 let result = self
                     .session
                     .core
                     .scoped
                     .results
                     .as_ref()
-                    .and_then(|b| b.combos.iter().position(|(n, _)| n == name));
+                    .and_then(|b| b.combos.iter().position(|(_, c)| &c.id == id));
                 self.ui.scoped.nav.focus_result = result.map(StaticKey::Combo);
             }
             ReferenceTarget::Vibration(id) => {
@@ -630,17 +633,8 @@ impl App {
         }
         ui.collapsing("共通参照・固定対象", |ui| {
             let input = self.input_reference();
-            ui.label(format!(
-                "{} / 編集世代 {}",
-                if self.study_is_main() {
-                    "本案"
-                } else {
-                    "表示中の検討入力"
-                },
-                input.generation
-            ));
+            ui.label(format!("編集世代 {}", input.generation));
             ui.label(format!("プロジェクト: {}", input.project));
-            ui.label(format!("案: {}", input.proposal));
             ui.label(format!(
                 "読込セッション（保存しない）: {}",
                 self.session.core.scoped.reference_session
@@ -739,8 +733,8 @@ impl App {
                         Ok((source, model)) => {
                             self.ui.scoped.reference_snapshot = Some((
                                 format!(
-                                    "計算時入力 / 案 {} / 世代 {} / {:?}",
-                                    source.proposal, source.generation, key
+                                    "計算時入力 / プロジェクト {} / 世代 {} / {:?}",
+                                    source.project, source.generation, key
                                 ),
                                 model,
                             ))
@@ -780,7 +774,7 @@ impl App {
                     }
                 }
             }
-            ui.label("現在の入力を編集するには、この閲覧を閉じて現在案の図・入力表を使用します。");
+            ui.label("現在の入力を編集するには、この閲覧を閉じて現在の図・入力表を使用します。");
         });
     }
 
@@ -871,14 +865,14 @@ impl App {
                 .max_height(450.0)
                 .show(ui, |ui| Self::recorded_input_contents_ui(ui, input));
             ui.label(format!(
-                "現在表示の入力: 案 {} / 入力世代 {}（編集への移動先は本案です）",
-                current.proposal, current.generation
+                "現在表示の入力: プロジェクト {} / 入力世代 {}",
+                current.project, current.generation
             ));
             if ui.button("元の結果へ戻る（閲覧を閉じる）").clicked() {
                 edit_current = true;
             }
             if ui
-                .button("現在の本案の入力表へ移動（計算時入力の閲覧は保持）")
+                .button("現在の入力表へ移動（計算時入力の閲覧は保持）")
                 .clicked()
             {
                 move_to_current = true;
@@ -888,14 +882,11 @@ impl App {
             crate::theme::window_outline(&window.response);
         }
         if move_to_current {
-            match self.enter_evidence_editor(self.ui.view.model_tab) {
-                Ok(return_to) => {
-                    if self.ui.scoped.reference_snapshot_return.is_none() {
-                        self.ui.scoped.reference_snapshot_return = Some(return_to);
-                    }
-                }
-                Err(reason) => self.report_error(reason),
-            }
+            let return_to = self.enter_evidence_editor(self.ui.view.model_tab);
+            self.ui
+                .scoped
+                .reference_snapshot_return
+                .get_or_insert(return_to);
         }
         if !open || edit_current {
             self.ui.scoped.reference_snapshot = None;
@@ -1117,25 +1108,18 @@ mod tests {
     }
 
     #[test]
-    fn 同整数idでも別プロジェクトと別案を解決しない() {
-        let app = sample();
+    fn 同整数idでも別プロジェクトと別入力版を解決しない() {
+        let mut app = sample();
         let reference = app
             .target_reference(ReferenceTarget::Member(ElemId(0)))
             .unwrap();
-        let mut other = sample();
+        let other = sample();
         assert!(other
             .resolve_target_reference(&reference)
             .unwrap_err()
             .contains("別プロジェクト"));
-        other.session.core.scoped.references.project =
-            app.session.core.scoped.references.project.clone();
-        assert!(other
-            .resolve_target_reference(&reference)
-            .unwrap_err()
-            .contains("別案"));
-        other.session.core.scoped.references = app.session.core.scoped.references.clone();
-        other.session.core.model.nodes[0].coord[0] += 1.0;
-        assert!(other
+        app.session.core.model.nodes[0].coord[0] += 1.0;
+        assert!(app
             .resolve_target_reference(&reference)
             .unwrap_err()
             .contains("入力版"));
@@ -1300,7 +1284,7 @@ mod tests {
     }
 
     #[test]
-    fn 非計算編集後に古い結果の案版を現在版へ付け替えない() {
+    fn 非計算編集後に古い結果の入力版を現在版へ付け替えない() {
         let mut app = sample();
         let reference = calculate(&mut app);
         let axes = sepika_core::axis_gen::generate_axes(&app.session.core.model);
@@ -1422,6 +1406,8 @@ mod tests {
             .model
             .combinations
             .push(sepika_core::model::LoadCombination {
+                id: sepika_core::ids::LoadCombinationId(0),
+                display_only: false,
                 name: "確認".into(),
                 terms: vec![(LoadCaseId(0), 1.0)],
             });
@@ -1432,7 +1418,7 @@ mod tests {
         let reference = app
             .result_reference(
                 target,
-                ResultInputKey::Combo("確認".into()),
+                ResultInputKey::Combo(sepika_core::ids::LoadCombinationId(0)),
                 DisplayConditions::default(),
             )
             .unwrap();
@@ -1445,7 +1431,7 @@ mod tests {
         let changed = app
             .result_reference(
                 target,
-                ResultInputKey::Combo("確認".into()),
+                ResultInputKey::Combo(sepika_core::ids::LoadCombinationId(0)),
                 DisplayConditions::default(),
             )
             .unwrap();
@@ -1527,7 +1513,7 @@ mod tests {
     }
 
     #[test]
-    fn 同じ保存案から同数の独立編集をしても異なる入力を一致させない() {
+    fn 同じ保存モデルから同数の独立編集をしても異なる入力を一致させない() {
         let app = sample();
         let path = std::env::temp_dir().join(format!(
             "sepika-branch-reference-{}.ovika",
@@ -1558,10 +1544,6 @@ mod tests {
         assert_eq!(
             left.input_reference().project,
             right.input_reference().project
-        );
-        assert_eq!(
-            left.input_reference().proposal,
-            right.input_reference().proposal
         );
         assert!(right
             .resolve_target_reference(&reference)

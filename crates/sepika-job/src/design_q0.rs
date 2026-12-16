@@ -4,8 +4,13 @@ use std::collections::HashMap;
 
 use sepika_core::ids::{ElemId, LoadCaseId};
 use sepika_core::model::{ElementData, LoadCaseKind, Model, LL_FRAME_CASE_NAME};
+#[cfg(test)]
+use sepika_design_jp::design_load::design_gravity_terms;
+#[cfg(test)]
 use sepika_element::frame::beam::MemberForces;
 use sepika_load::simple_beam::{rc_beam_q0_by_terms, simple_beam_q0_by_terms};
+#[cfg(test)]
+use sepika_solver::statics::linear::complete_design_gravity_forces;
 
 /// 地震用重量に使う重力ケース ID 列。検定用QL・QD1用Q0とは区別する。
 /// 骨組用積載ケースは除外し、種別未設定なら先頭ケースのみを用いる。
@@ -56,167 +61,6 @@ pub fn gravity_case_ids_for_design(model: &Model) -> Vec<LoadCaseId> {
         .collect()
 }
 
-/// 全指定ケースの解析済み内力を加算する。1件でも欠落すれば不足ケースを返す。
-pub fn complete_gravity_member_forces<F>(
-    ids: &[LoadCaseId],
-    mut force_of: F,
-) -> Result<Vec<(ElemId, MemberForces)>, Vec<LoadCaseId>>
-where
-    F: FnMut(LoadCaseId) -> Option<Vec<(ElemId, MemberForces)>>,
-{
-    let mut lists = Vec::new();
-    let mut missing = Vec::new();
-    for id in ids {
-        match force_of(*id) {
-            Some(forces) => lists.push(forces),
-            None => missing.push(*id),
-        }
-    }
-    if ids.is_empty() || !missing.is_empty() {
-        return Err(missing);
-    }
-    let complete = |list: &Vec<(ElemId, MemberForces)>| {
-        !list.is_empty()
-            && list.iter().all(|(_, mf)| {
-                !mf.at.is_empty()
-                    && mf
-                        .at
-                        .iter()
-                        .all(|(p, f)| p.is_finite() && f.iter().all(|v| v.is_finite()))
-            })
-    };
-    let signature_matches = |list: &Vec<(ElemId, MemberForces)>| {
-        list.len() == lists[0].len()
-            && lists[0].iter().all(|(id, mf)| {
-                list.iter()
-                    .find(|(candidate, _)| candidate == id)
-                    .is_some_and(|(_, other)| {
-                        mf.at.len() == other.at.len()
-                            && mf
-                                .at
-                                .iter()
-                                .all(|(p, _)| other.at.iter().any(|(q, _)| (p - q).abs() <= 1e-9))
-                    })
-            })
-    };
-    let incomplete: Vec<_> = lists
-        .iter()
-        .zip(ids)
-        .filter_map(|(list, id)| (!complete(list) || !signature_matches(list)).then_some(*id))
-        .collect();
-    if incomplete.is_empty() {
-        Ok(sum_member_forces_lists(&lists))
-    } else {
-        Err(incomplete)
-    }
-}
-
-/// 選択組合せの有効係数から非ゼロのG/P/S項を返す。地震・風は対象外。
-pub fn design_gravity_terms(model: &Model, terms: &[(LoadCaseId, f64)]) -> Vec<(LoadCaseId, f64)> {
-    terms
-        .iter()
-        .copied()
-        .filter(|(id, factor)| {
-            *factor != 0.0
-                && model.load_cases.iter().any(|c| {
-                    c.id == *id
-                        && matches!(
-                            c.kind,
-                            LoadCaseKind::Dead | LoadCaseKind::Live | LoadCaseKind::Snow
-                        )
-                })
-        })
-        .collect()
-}
-
-/// 全有効荷重項に一意に記録された同じ部材・断面の重力内力を合成する。
-/// 欠落ケースはエラー。断面の欠落・重複はその断面を除き、非有限の成分はNaNで示す。
-pub fn complete_design_gravity_forces<F>(
-    terms: &[(LoadCaseId, f64)],
-    mut force_of: F,
-) -> Result<Vec<(ElemId, MemberForces)>, String>
-where
-    F: FnMut(LoadCaseId) -> Option<Vec<(ElemId, MemberForces)>>,
-{
-    type Cuts = HashMap<u64, [f64; 6]>;
-    let mut combined: Option<HashMap<ElemId, Cuts>> = None;
-    let mut missing = Vec::new();
-    for &(id, factor) in terms.iter().filter(|(_, factor)| *factor != 0.0) {
-        if !factor.is_finite() {
-            return Err(format!("荷重ケース {} の検定用重力係数が非有限です", id.0));
-        }
-        let Some(forces) = force_of(id).filter(|forces| !forces.is_empty()) else {
-            missing.push(id);
-            continue;
-        };
-        let mut members: HashMap<ElemId, Option<Cuts>> = HashMap::new();
-        for (elem, forces) in forces {
-            members
-                .entry(elem)
-                .and_modify(|cuts| *cuts = None)
-                .or_insert_with(|| {
-                    let mut cuts = Cuts::new();
-                    for (xi, components) in forces.at {
-                        if xi.is_finite() {
-                            let position = if xi == 0.0 { 0.0 } else { xi }.to_bits();
-                            cuts.entry(position)
-                                .and_modify(|values| *values = [f64::NAN; 6])
-                                .or_insert_with(|| components.map(|value| value * factor));
-                        }
-                    }
-                    Some(cuts)
-                });
-        }
-        if let Some(combined) = &mut combined {
-            combined.retain(|elem, cuts| {
-                let Some(Some(next)) = members.get(elem) else {
-                    return false;
-                };
-                cuts.retain(|position, sum| {
-                    let Some(components) = next.get(position) else {
-                        return false;
-                    };
-                    for (sum, component) in sum.iter_mut().zip(components) {
-                        *sum += component;
-                    }
-                    true
-                });
-                !cuts.is_empty()
-            });
-        } else {
-            combined = Some(
-                members
-                    .into_iter()
-                    .filter_map(|(elem, cuts)| Some((elem, cuts?)))
-                    .collect(),
-            );
-        }
-    }
-    let combined = combined
-        .filter(|_| missing.is_empty())
-        .ok_or_else(|| format!("検定用重力応力が不足しています: {missing:?}"))?;
-    let mut result: Vec<_> = combined
-        .into_iter()
-        .filter_map(|(elem, cuts)| {
-            let mut at: Vec<_> = cuts
-                .into_iter()
-                .filter_map(|(position, values)| {
-                    let values =
-                        values.map(|value| if value.is_finite() { value } else { f64::NAN });
-                    values
-                        .iter()
-                        .any(|value| value.is_finite())
-                        .then_some((f64::from_bits(position), values))
-                })
-                .collect();
-            at.sort_by(|(a, _), (b, _)| a.total_cmp(b));
-            (!at.is_empty()).then_some((elem, MemberForces { at }))
-        })
-        .collect();
-    result.sort_by_key(|(elem, _)| *elem);
-    Ok(result)
-}
-
 /// 検定用G+Pの全長単純梁端せん断 `[N]`。RC 梁は端別合成後に最大絶対値、他はケース別の和。
 /// 算定対象の RC 梁で局所基底を解決できなければ、部材 ID と理由を含む `Err` を返す。
 pub fn simple_beam_q0_by_gravity_cases(model: &Model) -> Result<HashMap<ElemId, f64>, String> {
@@ -244,86 +88,10 @@ fn design_gravity_unit_terms(model: &Model) -> Vec<(LoadCaseId, f64)> {
         .collect()
 }
 
-/// 複数ケースの部材内力を位置ごとに加算する（線形重ね合わせ）。
-/// 近傍位置（絶対差 1e-9 以内）は足し合わせ、欠ける側は 0 とみなす。
-pub fn sum_member_forces_lists(
-    lists: &[Vec<(ElemId, MemberForces)>],
-) -> Vec<(ElemId, MemberForces)> {
-    let mut by_elem: HashMap<ElemId, Vec<(f64, [f64; 6])>> = HashMap::new();
-    const POS_EPS: f64 = 1e-9;
-    for list in lists {
-        for (id, mf) in list {
-            let entry = by_elem.entry(*id).or_default();
-            for (p, f) in &mf.at {
-                if let Some((_, acc)) = entry.iter_mut().find(|(q, _)| (*q - *p).abs() <= POS_EPS) {
-                    for i in 0..6 {
-                        acc[i] += f[i];
-                    }
-                } else {
-                    entry.push((*p, *f));
-                }
-            }
-        }
-    }
-    let mut out: Vec<(ElemId, MemberForces)> = by_elem
-        .into_iter()
-        .map(|(id, mut at)| {
-            at.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-            (id, MemberForces { at })
-        })
-        .collect();
-    out.sort_by_key(|(id, _)| id.0);
-    out
-}
-
-/// [`gravity_case_ids_for_seismic_weight`] と同じ集合の解析済み内力を加算する。
-///
-/// `force_of` が `None` を返すケースは飛ばす。1 件も取れなければ `None`。
-pub fn sum_analyzed_gravity_member_forces<F>(
-    model: &Model,
-    mut force_of: F,
-) -> Option<Vec<(ElemId, MemberForces)>>
-where
-    F: FnMut(LoadCaseId) -> Option<Vec<(ElemId, MemberForces)>>,
-{
-    let lists: Vec<_> = gravity_case_ids_for_seismic_weight(model)
-        .into_iter()
-        .filter_map(&mut force_of)
-        .collect();
-    if lists.is_empty() {
-        None
-    } else {
-        Some(sum_member_forces_lists(&lists))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn sum_member_forces_merges_near_positions() {
-        let a = vec![(
-            ElemId(1),
-            MemberForces {
-                at: vec![(0.0, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0])],
-            },
-        )];
-        let b = vec![(
-            ElemId(1),
-            MemberForces {
-                at: vec![(1e-12, [2.0, 0.0, 0.0, 0.0, 0.0, 0.0])],
-            },
-        )];
-        let sum = sum_member_forces_lists(&[a, b]);
-        assert_eq!(sum.len(), 1);
-        assert_eq!(sum[0].1.at.len(), 1);
-        assert!((sum[0].1.at[0].1[0] - 3.0).abs() < 1e-12);
-    }
-
-    /// 地震用重量に使う重力ケースの選択が、並び順ではなく
-    /// `LoadCaseKind` に基づくこと。Dead+LiveSeismic 優先、LiveSeismic がなければ
-    /// Dead+Live、種別が一つも設定されていなければ後方互換で先頭ケースのみ。
     /// 骨組用積載ケースは除外する。
     #[test]
     fn test_gravity_case_ids_for_seismic_weight_selection() {
@@ -427,6 +195,8 @@ mod load_contract_tests {
             ..Default::default()
         };
         let combo = LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
             name: "常時という名前".into(),
             terms: vec![
                 (LoadCaseId(0), 1.0),
@@ -466,7 +236,7 @@ mod load_contract_tests {
             "検定用重力応力が不足しています: [LoadCaseId(1)]"
         );
         assert_eq!(
-            complete_design_gravity_forces(&terms, |_| None).unwrap_err(),
+            complete_design_gravity_forces(&terms, |_| None::<Vec<_>>).unwrap_err(),
             "検定用重力応力が不足しています: [LoadCaseId(0), LoadCaseId(1), LoadCaseId(3)]"
         );
         let frame =
@@ -638,15 +408,16 @@ mod q0_contract_tests {
                 .1[1],
             14_000.0
         );
-        assert!(
-            complete_gravity_member_forces(&[LoadCaseId(0), LoadCaseId(1)], |id| {
+        assert!(complete_design_gravity_forces(
+            &[(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)],
+            |id| {
                 if id == LoadCaseId(0) {
                     fem(id)
                 } else {
                     Some(vec![])
                 }
-            })
-            .is_err()
-        );
+            }
+        )
+        .is_err());
     }
 }

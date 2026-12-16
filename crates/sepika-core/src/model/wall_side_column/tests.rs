@@ -288,9 +288,7 @@ fn general_section_geometry_does_not_override_explicit_primary_material() {
 #[test]
 fn brace_and_wrong_girder_usage_are_reported_without_discarding_candidates() {
     let mut model = fixture(ElementKind::Beam);
-    model.elements[3].kind = ElementKind::Brace {
-        tension_only: false,
-    };
+    model.elements[3].kind = ElementKind::Brace;
     model.sections[1].frame_use = Some(FrameSectionUse::Column);
     let result = classify(&model, 3);
     assert_eq!(result.bindings.len(), 1);

@@ -63,7 +63,7 @@ pub fn build_behavior(data: &ElementData, model: &Model) -> Box<dyn ElementBehav
     build_behavior_with_axial_factor(data, model, 1.0)
 }
 
-/// Beam・Brace の軸剛性だけに有限な正の係数を乗じる。引張専用Braceは0も指定できる。
+/// Beam・Brace の軸剛性だけに有限な正の係数を乗じる。
 /// 他種別の係数は1。形状・質量・曲げ・せん断剛性は保持する。
 /// `model` は `Model::validate_local_frames` 済みを前提とする。
 pub fn build_behavior_with_axial_factor(
@@ -71,15 +71,8 @@ pub fn build_behavior_with_axial_factor(
     model: &Model,
     axial_factor: f64,
 ) -> Box<dyn ElementBehavior> {
-    assert!(
-        axial_factor.is_finite()
-            && (axial_factor > 0.0
-                || axial_factor == 0.0
-                    && matches!(data.kind, ElementKind::Brace { tension_only: true }))
-    );
-    assert!(
-        matches!(data.kind, ElementKind::Beam | ElementKind::Brace { .. }) || axial_factor == 1.0
-    );
+    assert!(axial_factor.is_finite() && axial_factor > 0.0);
+    assert!(matches!(data.kind, ElementKind::Beam | ElementKind::Brace) || axial_factor == 1.0);
     let index = WallSideColumnIndex::build(model);
     let wall_normal = input_check::wall_side_column_normal_with_index(data, model, None, &index)
         .unwrap_or_else(|issue| panic!("{issue}"));
@@ -109,7 +102,7 @@ pub fn build_behavior_with_axial_factor(
                 }
             }
         }
-        ElementKind::Brace { .. } => {
+        ElementKind::Brace => {
             let mut elem = crate::frame::truss::TrussElement::new(data, model);
             elem.a *= axial_factor;
             crate::frame::eccentric::connect(Box::new(elem), data, model)
@@ -415,7 +408,7 @@ fn build_nonlinear_element(
             };
             with_panel_offset(inner, data, model)
         }
-        ElementKind::Brace { .. } => crate::frame::eccentric::connect(
+        ElementKind::Brace => crate::frame::eccentric::connect(
             Box::new(crate::frame::truss::TrussElement::new(data, model)),
             data,
             model,

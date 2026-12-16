@@ -992,6 +992,8 @@ mod tests {
             member: Vec::new(),
         });
         model.combinations.push(LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
             name: "G + P".into(),
             terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)],
         });

@@ -127,8 +127,8 @@ impl App {
         sign: PushoverSign,
         record: ElasticRecord,
     ) -> Result<(), &'static str> {
-        if !self.study_is_main() || !self.core.ultimate_include_bond {
-            return Err("本案で大地震時の付着照査を有効にしてください");
+        if !self.core.ultimate_include_bond {
+            return Err("大地震時の付着照査を有効にしてください");
         }
         let checks = self.rc_bond_adoptions(dir, sign);
         if matches!(checks.for_member(id), RcBondAdoption::Failed(_)) {

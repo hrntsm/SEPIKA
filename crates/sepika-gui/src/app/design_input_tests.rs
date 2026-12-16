@@ -30,13 +30,8 @@ pub(crate) fn edit_steel_grade(app: &mut App) {
 fn design602_pure_bending_th_save_undo_and_explicit_recheck() {
     let mut app = pure_bending();
     assert!((bending(&app) - 0.8).abs() < 1e-10);
-    let forces = &app
-        .session
-        .core
-        .scoped
-        .results
-        .as_ref()
-        .unwrap()
+    let forces = &app.session.core.scoped.results.as_ref().unwrap().statics[0]
+        .1
         .member_forces[0]
         .1;
     let moment = (0.8 * 355.0 / 1.5) * (100.0 * 40.0_f64.powi(2) / 6.0);
@@ -316,6 +311,8 @@ fn design602_combo_source_and_independent_selected_display() {
         .model
         .combinations
         .push(sepika_core::model::LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
             name: "独立長期".into(),
             terms: vec![(LoadCaseId(0), 1.0), (live, 1.0)],
         });
@@ -323,8 +320,10 @@ fn design602_combo_source_and_independent_selected_display() {
     app.run_combination(0);
     assert!((bending(&app) - 0.8).abs() < 1e-10);
     assert_eq!(
-        app.current_design_results().unwrap().design_source,
-        Some(ResultInputKey::Combo("独立長期".into()))
+        app.current_design_results().unwrap().design_source(),
+        Some(ResultInputKey::Combo(sepika_core::ids::LoadCombinationId(
+            0
+        )))
     );
     app.ui.scoped.nav.focus_result = Some(StaticKey::Case(StaticCaseKey::User(LoadCaseId(0))));
     assert!(app.require_design_input().is_ok());

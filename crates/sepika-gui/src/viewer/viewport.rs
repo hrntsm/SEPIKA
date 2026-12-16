@@ -21,6 +21,7 @@ pub struct ViewportState {
     pub diagram_values: bool,
     pub cmq_component: crate::viewer::CmqComponent,
     pub cmq_axes: crate::viewer::CmqAxes,
+    pub check_scope: crate::app::CheckScope,
     pub check_ratio_filter: crate::viewer::CheckRatioFilter,
     pub check_ratio_markers: bool,
     pub check_ratio_label_all: bool,
@@ -65,6 +66,7 @@ impl Default for ViewportState {
             diagram_values: false,
             cmq_component: crate::viewer::CmqComponent::default(),
             cmq_axes: crate::viewer::CmqAxes::default(),
+            check_scope: Default::default(),
             check_ratio_filter: crate::viewer::CheckRatioFilter::default(),
             check_ratio_markers: true,
             check_ratio_label_all: false,
@@ -172,18 +174,8 @@ impl ViewportState {
         sepika_core::ids::ElemId,
         sepika_element::frame::beam::MemberForces,
     )] {
-        if let Some(result) = self.current_static(app) {
-            return &result.member_forces;
-        }
-        if self.static_unavailable || self.static_key.is_some() {
-            return &[];
-        }
-        app.session
-            .core
-            .scoped
-            .results
-            .as_ref()
-            .map_or(&[], |bundle| &bundle.member_forces)
+        self.current_static(app)
+            .map_or(&[], |result| &result.member_forces)
     }
 
     pub(crate) fn cmq_load_case<'a>(

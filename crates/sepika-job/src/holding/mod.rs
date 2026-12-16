@@ -119,8 +119,7 @@ impl<'a> HoldingModel<'a> {
         for elem in &model.elements {
             if !matches!(
                 elem.kind,
-                sepika_core::model::ElementKind::Beam
-                    | sepika_core::model::ElementKind::Brace { .. }
+                sepika_core::model::ElementKind::Beam | sepika_core::model::ElementKind::Brace
             ) {
                 continue;
             }

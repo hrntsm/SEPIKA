@@ -83,7 +83,7 @@ fn batch_retains_parallel_story_response_and_single_direction_metrics() {
     use sepika_solver::statics::analysis::SeismicDir;
 
     let model = two_lines_with_springs(&[[150.0, 100.0]]);
-    let batch = sepika_job::static_analysis::compute_static_all(model.clone(), false).unwrap();
+    let batch = sepika_job::static_analysis::compute_static_all(model.clone()).unwrap();
     assert!(batch.failures.is_empty(), "{:?}", batch.failures);
     let [(EX, response)] = batch.cases.as_slice() else {
         panic!("EX の応答が必要")

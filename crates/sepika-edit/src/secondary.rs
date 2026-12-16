@@ -1701,6 +1701,8 @@ mod post_design_tests {
         for name in ["A", "B", "C"] {
             AddCombination {
                 combo: LoadCombination {
+                    id: sepika_core::ids::LoadCombinationId(0),
+                    display_only: false,
                     name: name.into(),
                     terms: Vec::new(),
                 },

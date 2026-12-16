@@ -40,13 +40,13 @@ pub(crate) fn rc_column_ductility_summary(advisory: &RcColumnDuctilityAdvisory) 
     text
 }
 
-fn rc_column_ductility_section(ui: &mut egui::Ui, app: &mut App) {
-    let Some(bundle) = app.current_design_results() else {
-        return;
-    };
+fn rc_column_ductility_section(
+    ui: &mut egui::Ui,
+    bundle: &crate::app::ResultsBundle,
+) -> Option<sepika_core::ids::ElemId> {
     let advisories = &bundle.rc_column_ductility_advisories;
     if advisories.is_empty() {
-        return;
+        return None;
     }
     let exceeds = advisories
         .iter()
@@ -83,9 +83,7 @@ fn rc_column_ductility_section(ui: &mut egui::Ui, app: &mut App) {
                 });
         },
     );
-    if let Some(elem) = focus {
-        app.select_member(elem);
-    }
+    focus
 }
 
 fn story_metrics_section(ui: &mut egui::Ui, app: &mut App) {
@@ -93,16 +91,14 @@ fn story_metrics_section(ui: &mut egui::Ui, app: &mut App) {
     use crate::table_util::Col;
     ui.add_space(12.0);
     ui.strong("層指標（二次設計: 層間変形角・剛性率・偏心率）");
-    ui.add_enabled_ui(app.study_is_main(), |ui| {
-        ui.horizontal(|ui| {
-            use sepika_solver::statics::analysis::SeismicDir;
-            ui.label("加力方向:").on_hover_text(
-                "層指標と必要保有水平耐力の判定を評価する方向。\
+    ui.horizontal(|ui| {
+        use sepika_solver::statics::analysis::SeismicDir;
+        ui.label("加力方向:").on_hover_text(
+            "層指標と必要保有水平耐力の判定を評価する方向。\
              剛心の精算には対応する向きの EX／EY の解析結果を用いる",
-            );
-            ui.selectable_value(&mut cfg.seismic_dir, SeismicDir::X, "X");
-            ui.selectable_value(&mut cfg.seismic_dir, SeismicDir::Y, "Y");
-        });
+        );
+        ui.selectable_value(&mut cfg.seismic_dir, SeismicDir::X, "X");
+        ui.selectable_value(&mut cfg.seismic_dir, SeismicDir::Y, "Y");
     });
     app.commit_analysis_settings(cfg);
     for reason in app.session.core.model.story_level_diagnostics() {
@@ -255,18 +251,197 @@ fn live_load_reduction_section(ui: &mut egui::Ui, app: &App) {
     ui.add_space(6.0);
 }
 
+fn combination_summary(ui: &mut egui::Ui, app: &mut App) {
+    use crate::app::CheckStatus;
+    let Some(bundle) = app
+        .session
+        .core
+        .scoped
+        .results
+        .as_ref()
+        .filter(|b| b.check_all_combinations)
+    else {
+        return;
+    };
+    let (all, maxima) = sepika_design_jp::design_batch::batch_summary(&bundle.design_rows);
+    let mut select = None;
+    let mut evidence = None;
+    ui.strong(format!(
+        "全組合せの断面検定　対象 {} 組合せ　{}",
+        all.included,
+        all.overall.verdict()
+    ));
+    if let Some(g) = all.overall.governing {
+        ui.label(format!(
+            "算定済み最大 {:.4}　{}　{}　{}",
+            g.component.ratio,
+            g.target.label(),
+            g.component.kind.label(),
+            bundle.check_name(g.index)
+        ));
+    }
+    ui.collapsing("組合せ別の結果・検定詳細の選択", |ui| {
+        for (i, row) in bundle.design_rows.iter().enumerate() {
+            match &row.status {
+                CheckStatus::DisplayOnly => {
+                    ui.label(format!(
+                        "{}　表示専用",
+                        crate::app::combination_label(
+                            &app.session.core.model,
+                            &app.session.core.model.combinations[i]
+                        )
+                    ));
+                }
+                CheckStatus::Failed(reason) => {
+                    ui.colored_label(
+                        crate::theme::WARN_TEXT,
+                        format!(
+                            "{}　未検定　{reason}",
+                            crate::app::combination_label(
+                                &app.session.core.model,
+                                &app.session.core.model.combinations[i]
+                            )
+                        ),
+                    );
+                }
+                CheckStatus::Checked(_) => {
+                    let max = maxima[i];
+                    let ratio = max.governing.map_or_else(String::new, |g| {
+                        format!("算定済み最大 {:.4}", g.component.ratio)
+                    });
+                    if ui
+                        .selectable_label(
+                            bundle.detail_index == Some(i),
+                            format!(
+                                "{}　{ratio}　{}",
+                                crate::app::combination_label(
+                                    &app.session.core.model,
+                                    &app.session.core.model.combinations[i]
+                                ),
+                                max.verdict()
+                            ),
+                        )
+                        .clicked()
+                    {
+                        select = Some(i);
+                    }
+                }
+            }
+        }
+    });
+    ui.collapsing(
+        "部材・位置別の最大検定比と支配組合せ",
+        |ui| {
+            let labels = crate::app::CheckPositionLabels::new(&app.session.core.model);
+            for (target, max) in &all.targets {
+                let value = max
+                    .governing
+                    .map(|g| {
+                        format!(
+                            "{:.4}　{}　{}",
+                            g.component.ratio,
+                            g.component.kind.label(),
+                            bundle.check_name(g.index)
+                        )
+                    })
+                    .unwrap_or_default();
+                let title = format!("{}　{value}　{}", target.label(), max.verdict());
+                let crate::app::design_batch::CheckTarget::Member(id) = *target else {
+                    if ui.link(title).clicked() {
+                        select = max.governing.and_then(|g| g.index);
+                    }
+                    continue;
+                };
+                ui.collapsing(title, |ui| {
+                    let mut comparisons =
+                        sepika_design_jp::design_batch::compare_positions(&bundle.design_rows, id);
+                    for (&bits, pos) in all.positions.get(&id).into_iter().flatten() {
+                        let xi = f64::from_bits(bits);
+                        ui.strong(format!("{}　{}", labels.detail(id, xi), pos.verdict()));
+                        let Some(comparison) = comparisons.remove(&bits) else {
+                            continue;
+                        };
+                        for (index, reason) in comparison.missing {
+                            let label = reason.map_or_else(
+                                || "未評価成分あり".to_string(),
+                                |r| format!("未検定　{r}"),
+                            );
+                            ui.label(format!("{}　{label}", bundle.check_name(index)));
+                        }
+                        for (kind, entry) in comparison.components {
+                            let Some(g) = entry.maximum.governing else {
+                                continue;
+                            };
+                            let (index, component, items) = (g.index, g.component, entry.items);
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .link(format!(
+                                        "{}　{:.4}　{}",
+                                        kind.label(),
+                                        component.ratio,
+                                        bundle.check_name(index)
+                                    ))
+                                    .on_hover_text(&component.detail)
+                                    .clicked()
+                                {
+                                    select = index;
+                                    evidence = Some((id, xi));
+                                }
+                                ui.push_id((bits, kind), |ui| {
+                                    ui.collapsing("比較", |ui| {
+                                        for (index, c) in items {
+                                            if ui
+                                                .link(format!(
+                                                    "{}　{:.4}",
+                                                    bundle.check_name(index),
+                                                    c.ratio
+                                                ))
+                                                .on_hover_text(&c.detail)
+                                                .clicked()
+                                            {
+                                                select = index;
+                                                evidence = Some((id, xi));
+                                            }
+                                        }
+                                    })
+                                });
+                            });
+                        }
+                    }
+                });
+            }
+        },
+    );
+    ui.label(format!(
+        "以下の検定詳細　{}",
+        bundle.check_name(bundle.detail_index)
+    ));
+    if let Some(i) = select {
+        app.update_session(|s| s.select_check_detail(i));
+    }
+    if let Some((elem, xi)) = evidence {
+        app.open_member_check_evidence(elem, xi);
+    }
+}
+
 pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
     use crate::table_util::Col;
 
     live_load_reduction_section(ui, app);
-    if let Some(results) = app.current_design_results() {
+    let state = app.require_design_input();
+    let valid = state.is_ok();
+    if valid {
+        combination_summary(ui, app);
+    }
+    let current = app.session.core.scoped.results.as_ref().filter(|_| valid);
+    if let Some(results) = current {
         wall_checks_ui(ui, &results.wall_checks);
     }
 
     ui.strong("部材検定（許容応力度）").on_hover_text(
         "主筋・せん断補強筋の割当は「モデル」の「断面」で、材料区分と強度は「材料」で修正し、再検定してください。",
     );
-    if let Some(scope) = app.current_design_results().and_then(|results| {
+    if let Some(scope) = current.and_then(|results| {
         results
             .member_checks
             .iter()
@@ -275,7 +450,8 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
     }) {
         ui.add(egui::Label::new(scope).wrap());
     }
-    app.result_origin_ui(ui, crate::app::references::ResultInputKey::Design);
+    let mut rechecked = false;
+    app.result_origin_ui(ui, crate::app::references::ResultInputKey::Design, state);
     ui.collapsing("保持された検定結果の位置・根拠（履歴を含む）", |ui| {
         let recorded_model = app.calculation_snapshot(&crate::app::references::ResultInputKey::Design).ok().map(|(_, model)| model);
         let positions = app.member_check_positions(None);
@@ -289,142 +465,153 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
     });
     if ui
         .add_enabled(
-            app.study_is_main() && app.session.core.scoped.job.is_none(),
+            app.session.core.scoped.job.is_none(),
             egui::Button::new("検定を再実行"),
         )
         .clicked()
     {
         app.run_design_check();
+        rechecked = true;
     }
-    ui.add_enabled_ui(app.study_is_main(), |ui| {
-        ui.horizontal(|ui| {
-            let mut cfg = app.session.core.analysis_cfg;
-            let mut changed = false;
-            changed |= ui
-                .checkbox(&mut cfg.rc_damage_control, "RC短期せん断: 損傷制御")
-                .on_hover_text(
-                    "ON: 損傷制御（長期＋水平、割増しなし）。OFF: 安全確保（地震時はQD方式を使用）",
-                )
-                .changed();
-            ui.label("QD:");
-            for (m, label) in [
-                (sepika_design_jp::QdMethod::Min, "min(QD1,QD2)"),
-                (sepika_design_jp::QdMethod::Qd1, "QD1"),
-                (sepika_design_jp::QdMethod::Qd2, "QD2"),
-            ] {
-                if ui
-                    .selectable_label(cfg.qd_method == m, label)
-                    .on_hover_text(
-                        "地震時短期の設計用せん断力の決定方法。RC梁・柱の損傷制御には適用しません。\
-                     QD1は降伏曲げに基づき、QD2はQL+n・QEで算定します。",
-                    )
-                    .clicked()
-                {
-                    cfg.qd_method = m;
-                    changed = true;
-                }
-            }
-            if changed {
-                app.commit_analysis_settings(cfg);
-                app.run_design_check();
-            }
-        });
-        ui.horizontal(|ui| {
-            use sepika_design_jp::SteelCompressionMethod;
-            let mut cfg = app.session.core.analysis_cfg;
-            ui.label("鋼材の許容圧縮応力度");
-            egui::ComboBox::from_id_salt("steel_compression_method")
-                .selected_text(cfg.steel_compression_method.label())
-                .show_ui(ui, |ui| {
-                    for method in [
-                        SteelCompressionMethod::Aij,
-                        SteelCompressionMethod::Notice1024,
-                    ] {
-                        ui.selectable_value(
-                            &mut cfg.steel_compression_method,
-                            method,
-                            method.label(),
-                        );
-                    }
-                });
-            if cfg.steel_compression_method
-                != app.session.core.analysis_cfg.steel_compression_method
-            {
-                app.commit_analysis_settings(cfg);
-                app.run_design_check();
-            }
-        });
-        let mut cfg = app.session.core.analysis_cfg;
-        if ui
-            .add_enabled(
-                app.session.core.scoped.job.is_none(),
-                egui::Checkbox::new(&mut cfg.steel_route_two, "S造ルート2の応力割増し"),
-            )
-            .on_hover_text("適用ルートを設計者が確認し、地震荷重組合せを選択してください")
-            .changed()
-        {
-            app.commit_analysis_settings(cfg);
-            app.rerun_after_steel_route_two_setting_changed();
-        }
-        ui.horizontal(|ui| {
-            use sepika_design_jp::wall_check::WallSafetyRoute;
-            let mut cfg = app.session.core.analysis_cfg;
-            let mut changed = false;
-            ui.label("RC壁の短期安全性");
-            egui::ComboBox::from_id_salt("rc_wall_safety_route")
-                .selected_text(
-                    cfg.rc_wall_safety
-                        .route
-                        .map_or("適用ルート未指定", WallSafetyRoute::label),
-                )
-                .show_ui(ui, |ui| {
-                    for route in [
-                        None,
-                        Some(WallSafetyRoute::Route1),
-                        Some(WallSafetyRoute::Route2),
-                        Some(WallSafetyRoute::Route3),
-                    ] {
-                        if ui
-                            .selectable_value(
-                                &mut cfg.rc_wall_safety.route,
-                                route,
-                                route.map_or("未指定", WallSafetyRoute::label),
-                            )
-                            .changed()
-                        {
-                            cfg.rc_wall_safety.factor = None;
-                            changed = true;
-                        }
-                    }
-                });
-            if let Some(minimum) = cfg
-                .rc_wall_safety
-                .route
-                .and_then(WallSafetyRoute::minimum_factor)
-            {
-                let mut factor = cfg.rc_wall_safety.factor.unwrap_or(minimum);
-                ui.label("地震せん断力割増係数 n");
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut factor)
-                            .range(minimum..=f64::MAX)
-                            .speed(0.05),
-                    )
-                    .changed()
-                {
-                    cfg.rc_wall_safety.factor = Some(factor);
-                    changed = true;
-                }
-            }
-            if changed {
-                app.commit_analysis_settings(cfg);
-                app.run_design_check();
-            }
-        });
-    });
-    if app.require_design_input().is_err()
-        || app.session.core.scoped.result_contract_notice.is_some()
+    if ui
+        .add_enabled(
+            app.session.core.scoped.job.is_none()
+                && !app.session.core.model.combinations.is_empty(),
+            egui::Button::new("全組合せを再検定"),
+        )
+        .clicked()
     {
+        app.update_session(|s| s.run_all_design_checks());
+        rechecked = true;
+    }
+    ui.horizontal(|ui| {
+        let mut cfg = app.session.core.analysis_cfg;
+        let mut changed = false;
+        changed |= ui
+            .checkbox(&mut cfg.rc_damage_control, "RC短期せん断: 損傷制御")
+            .on_hover_text(
+                "ON: 損傷制御（長期＋水平、割増しなし）。OFF: 安全確保（地震時はQD方式を使用）",
+            )
+            .changed();
+        ui.label("QD:");
+        for (m, label) in [
+            (sepika_design_jp::QdMethod::Min, "min(QD1,QD2)"),
+            (sepika_design_jp::QdMethod::Qd1, "QD1"),
+            (sepika_design_jp::QdMethod::Qd2, "QD2"),
+        ] {
+            if ui
+                .selectable_label(cfg.qd_method == m, label)
+                .on_hover_text(
+                    "地震時短期の設計用せん断力の決定方法。RC梁・柱の損傷制御には適用しません。\
+                     QD1は降伏曲げに基づき、QD2はQL+n・QEで算定します。",
+                )
+                .clicked()
+            {
+                cfg.qd_method = m;
+                changed = true;
+            }
+        }
+        if changed {
+            app.commit_analysis_settings(cfg);
+            app.run_design_check();
+            rechecked = true;
+        }
+    });
+    ui.horizontal(|ui| {
+        use sepika_design_jp::SteelCompressionMethod;
+        let mut cfg = app.session.core.analysis_cfg;
+        ui.label("鋼材の許容圧縮応力度");
+        egui::ComboBox::from_id_salt("steel_compression_method")
+            .selected_text(cfg.steel_compression_method.label())
+            .show_ui(ui, |ui| {
+                for method in [
+                    SteelCompressionMethod::Aij,
+                    SteelCompressionMethod::Notice1024,
+                ] {
+                    ui.selectable_value(&mut cfg.steel_compression_method, method, method.label());
+                }
+            });
+        if cfg.steel_compression_method != app.session.core.analysis_cfg.steel_compression_method {
+            app.commit_analysis_settings(cfg);
+            app.run_design_check();
+            rechecked = true;
+        }
+    });
+    let mut cfg = app.session.core.analysis_cfg;
+    if ui
+        .add_enabled(
+            app.session.core.scoped.job.is_none(),
+            egui::Checkbox::new(&mut cfg.steel_route_two, "S造ルート2の応力割増し"),
+        )
+        .on_hover_text("適用ルートを設計者が確認し、地震荷重組合せを選択してください")
+        .changed()
+    {
+        app.commit_analysis_settings(cfg);
+        app.run_design_check();
+        rechecked = true;
+    }
+    ui.horizontal(|ui| {
+        use sepika_design_jp::wall_check::WallSafetyRoute;
+        let mut cfg = app.session.core.analysis_cfg;
+        let mut changed = false;
+        ui.label("RC壁の短期安全性");
+        egui::ComboBox::from_id_salt("rc_wall_safety_route")
+            .selected_text(
+                cfg.rc_wall_safety
+                    .route
+                    .map_or("適用ルート未指定", WallSafetyRoute::label),
+            )
+            .show_ui(ui, |ui| {
+                for route in [
+                    None,
+                    Some(WallSafetyRoute::Route1),
+                    Some(WallSafetyRoute::Route2),
+                    Some(WallSafetyRoute::Route3),
+                ] {
+                    if ui
+                        .selectable_value(
+                            &mut cfg.rc_wall_safety.route,
+                            route,
+                            route.map_or("未指定", WallSafetyRoute::label),
+                        )
+                        .changed()
+                    {
+                        cfg.rc_wall_safety.factor = None;
+                        changed = true;
+                    }
+                }
+            });
+        if let Some(minimum) = cfg
+            .rc_wall_safety
+            .route
+            .and_then(WallSafetyRoute::minimum_factor)
+        {
+            let mut factor = cfg.rc_wall_safety.factor.unwrap_or(minimum);
+            ui.label("地震せん断力割増係数 n");
+            if ui
+                .add(
+                    egui::DragValue::new(&mut factor)
+                        .range(minimum..=f64::MAX)
+                        .speed(0.05),
+                )
+                .changed()
+            {
+                cfg.rc_wall_safety.factor = Some(factor);
+                changed = true;
+            }
+        }
+        if changed {
+            app.commit_analysis_settings(cfg);
+            app.run_design_check();
+            rechecked = true;
+        }
+    });
+    let current = if rechecked {
+        app.current_design_results()
+    } else {
+        app.session.core.scoped.results.as_ref().filter(|_| valid)
+    };
+    if current.is_none() || app.session.core.scoped.result_contract_notice.is_some() {
         ui.colored_label(
             crate::theme::WARN_TEXT,
             app.session
@@ -437,7 +624,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
     }
     ui.label(sepika_design_jp::MEMBER_TORSION_CHECK_SCOPE);
 
-    struct CheckRow {
+    struct CheckRow<'a> {
         elem: sepika_core::ids::ElemId,
         pos: f64,
         ratio: Option<f64>,
@@ -446,10 +633,9 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         basis: String,
         /// 全検定式に共通の数値根拠（根拠セルのホバー表示用）。
         detail: String,
-        components: Vec<sepika_design_jp::CheckComponent>,
+        components: Vec<&'a sepika_design_jp::CheckComponent>,
     }
-    let checks: Vec<CheckRow> = app
-        .current_design_results()
+    let checks: Vec<CheckRow> = current
         .map(|r| {
             r.member_checks
                 .iter()
@@ -482,7 +668,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                                 },
                                 detail: scoped_detail(p.seismic_scope.as_ref(), &cr.detail),
                                 components: if ratio.is_some() || slenderness_reason.is_some() {
-                                    cr.valid_components().cloned().collect()
+                                    cr.valid_components().collect()
                                 } else {
                                     Vec::new()
                                 },
@@ -503,19 +689,14 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                 .collect()
         })
         .unwrap_or_default();
-    let recorded_model = app
-        .calculation_snapshot(&crate::app::references::ResultInputKey::Design)
-        .ok()
-        .map(|(_, model)| model);
+    let model = &app.session.core.model;
     let section_of: Vec<Option<(sepika_core::ids::SectionId, String)>> = checks
         .iter()
         .map(|row| {
-            recorded_model.as_ref().and_then(|model| {
-                model
-                    .element(row.elem)
-                    .and_then(|e| e.section)
-                    .and_then(|sid| model.section(sid).map(|s| (sid, s.name.clone())))
-            })
+            model
+                .element(row.elem)
+                .and_then(|e| e.section)
+                .and_then(|sid| model.section(sid).map(|s| (sid, s.name.clone())))
         })
         .collect();
 
@@ -525,6 +706,21 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
             "検定結果がありません。現行応力がある場合は「検定を再実行」、応力が利用不可の場合は解析タブから静的解析を実行してください（部材に断面と材料の割当が必要です）。",
         );
     } else {
+        if let Some(results) = current {
+            let terms = results
+                .design_load_terms(model, results.detail_index)
+                .iter()
+                .map(|&(id, factor)| {
+                    let name = model
+                        .load_case(id)
+                        .map_or("参照欠落", |case| case.name.as_str());
+                    format!("{factor:+} × {name} (ID {})", id.0)
+                })
+                .collect::<Vec<_>>();
+            if !terms.is_empty() {
+                ui.label(format!("検定荷重項  {}", terms.join("  ")));
+            }
+        }
         let ng_count = checks.iter().filter(|row| row.ok == Some(false)).count();
         let checked_count = checks.iter().filter(|row| row.complete).count();
         let skipped_count = checks.len() - checked_count;
@@ -534,13 +730,11 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         ));
     }
 
-    rc_column_ductility_section(ui, app);
+    let advisory_focus = current.and_then(|r| rc_column_ductility_section(ui, r));
 
-    let labels = crate::app::CheckPositionLabels::new(
-        recorded_model.as_ref().unwrap_or(&app.session.core.model),
-    );
+    let labels = crate::app::CheckPositionLabels::new(model);
     let n = checks.len();
-    let mut focus: Option<sepika_core::ids::ElemId> = None;
+    let mut focus = advisory_focus;
     let mut evidence = None;
     crate::table_util::standard_table(
         ui,
@@ -649,13 +843,6 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
             });
         },
     );
-    if let Some((elem, position)) = evidence {
-        app.open_member_check_evidence(elem, position);
-    }
-    if let Some(id) = focus {
-        app.select_member(id);
-    }
-
     struct JointCheckRow {
         node: sepika_core::ids::NodeId,
         label: String,
@@ -668,8 +855,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         /// 根拠セルのホバー表示用。共通の根拠と検定成分すべての詳細。
         detail: String,
     }
-    let joint_checks: Vec<JointCheckRow> = app
-        .current_design_results()
+    let joint_checks: Vec<JointCheckRow> = current
         .map(|r| {
             r.joint_checks
                 .iter()
@@ -721,6 +907,13 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                 .collect()
         })
         .unwrap_or_default();
+    if let Some((elem, position)) = evidence {
+        app.open_member_check_evidence(elem, position);
+    }
+    if let Some(id) = focus {
+        app.select_member(id);
+    }
+
     if !joint_checks.is_empty() {
         ui.add_space(12.0);
         ui.strong("接合部・耐震壁の検定").on_hover_text(
@@ -827,63 +1020,61 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
 
     ui.add_space(12.0);
     ui.strong("保有水平耐力（ルート3）");
-    ui.add_enabled_ui(app.study_is_main(), |ui| {
-        ui.horizontal(|ui| {
-            use sepika_design_jp::secondary::holding_capacity::FrameType;
-            ui.label("架構種別:");
-            ui.selectable_value(
-                &mut app.session.core.design_frame,
-                FrameType::RcFrame,
-                "RCラーメン",
-            );
-            ui.selectable_value(
-                &mut app.session.core.design_frame,
-                FrameType::RcWall,
-                "RC壁式",
-            );
-            ui.selectable_value(
-                &mut app.session.core.design_frame,
-                FrameType::SteelFrame,
-                "Sラーメン",
-            );
-            ui.selectable_value(
-                &mut app.session.core.design_frame,
-                FrameType::SteelBrace,
-                "Sブレース",
-            );
+    ui.horizontal(|ui| {
+        use sepika_design_jp::secondary::holding_capacity::FrameType;
+        ui.label("架構種別:");
+        ui.selectable_value(
+            &mut app.session.core.design_frame,
+            FrameType::RcFrame,
+            "RCラーメン",
+        );
+        ui.selectable_value(
+            &mut app.session.core.design_frame,
+            FrameType::RcWall,
+            "RC壁式",
+        );
+        ui.selectable_value(
+            &mut app.session.core.design_frame,
+            FrameType::SteelFrame,
+            "Sラーメン",
+        );
+        ui.selectable_value(
+            &mut app.session.core.design_frame,
+            FrameType::SteelBrace,
+            "Sブレース",
+        );
+    });
+    holding_rank_mode_input(ui, app);
+    ui.horizontal(|ui| {
+        use sepika_design_jp::secondary::holding_capacity::MemberRank;
+        ui.label(if app.session.core.design_rank_auto {
+            "部材ランク（手動判定時）:"
+        } else {
+            "部材ランク:"
         });
-        holding_rank_mode_input(ui, app);
-        ui.horizontal(|ui| {
-            use sepika_design_jp::secondary::holding_capacity::MemberRank;
-            ui.label(if app.session.core.design_rank_auto {
-                "部材ランク（手動判定時）:"
-            } else {
-                "部材ランク:"
-            });
-            for rank in [
-                MemberRank::FA,
-                MemberRank::FB,
-                MemberRank::FC,
-                MemberRank::FD,
-            ] {
-                ui.selectable_value(
-                    &mut app.session.core.design_rank,
-                    rank,
-                    crate::app::member_rank_label(rank),
-                );
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut app.session.core.wall_structure, "壁式構造")
-                .on_hover_text(
-                    "耐力壁の種別（WA〜WD）判定に壁式構造の列を用います。告示「耐力壁の種別」表は\
+        for rank in [
+            MemberRank::FA,
+            MemberRank::FB,
+            MemberRank::FC,
+            MemberRank::FD,
+        ] {
+            ui.selectable_value(
+                &mut app.session.core.design_rank,
+                rank,
+                crate::app::member_rank_label(rank),
+            );
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut app.session.core.wall_structure, "壁式構造")
+            .on_hover_text(
+                "耐力壁の種別（WA〜WD）判定に壁式構造の列を用います。告示「耐力壁の種別」表は\
                  壁式構造で限界値が厳しく（τu/Fc: WA 0.1・WB 0.125・WC 0.15）、\
                  壁式構造以外（WA 0.20・WB 0.25）とは別の列になります。",
-                );
-        });
-
-        holding_evaluation_inputs(ui, app);
+            );
     });
+
+    holding_evaluation_inputs(ui, app);
     let review = app.session.holding_review();
     if let Some(run) = app.current_rc_wall_report_run() {
         let rows = match app.earlier_other_collapse_for_run(run) {
@@ -2013,7 +2204,15 @@ mod tests {
         app.run_seismic(SeismicDir::X);
         assert!(app.session.core.scoped.last_error.is_none());
         app.session.core.analysis_cfg.seismic_dir = SeismicDir::X;
-        let response = &mut app.session.core.scoped.results.as_mut().unwrap().statics[0].1;
+        let response = &mut app
+            .session
+            .core
+            .scoped
+            .results
+            .as_mut()
+            .unwrap()
+            .statics_mut()[0]
+            .1;
         response.disp[2][0] = 18.0;
         response.disp[3][0] = 10.0;
         let expected = crate::summary::drift_cells(&crate::summary::seismic_story_metrics(&app)[0]);

@@ -120,6 +120,8 @@ pub fn model(asymmetric: bool) -> Model {
             },
         ],
         combinations: vec![LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
             name: "長期".into(),
             terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)],
         }],

@@ -86,21 +86,19 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
     );
     ui.add_space(4.0);
     let mut selection = app.session.core.model.ultimate_gravity_combination;
-    ui.add_enabled_ui(app.study_is_main(), |ui| {
-        egui::ComboBox::from_id_salt("ultimate_gravity_combination")
-            .selected_text(
-                selection
-                    .and_then(|i| app.session.core.model.combinations.get(i))
-                    .map(|c| c.name.as_str())
-                    .unwrap_or("長期架構用組合せを選択"),
-            )
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut selection, None, "未指定（未検定）");
-                for (index, combo) in app.session.core.model.combinations.iter().enumerate() {
-                    ui.selectable_value(&mut selection, Some(index), &combo.name);
-                }
-            });
-    });
+    egui::ComboBox::from_id_salt("ultimate_gravity_combination")
+        .selected_text(
+            selection
+                .and_then(|i| app.session.core.model.combinations.get(i))
+                .map(|c| c.name.as_str())
+                .unwrap_or("長期架構用組合せを選択"),
+        )
+        .show_ui(ui, |ui| {
+            ui.selectable_value(&mut selection, None, "未指定（未検定）");
+            for (index, combo) in app.session.core.model.combinations.iter().enumerate() {
+                ui.selectable_value(&mut selection, Some(index), &combo.name);
+            }
+        });
     if selection != app.session.core.model.ultimate_gravity_combination {
         app.apply_model_edit(Box::new(sepika_edit::SetUltimateGravityCombination {
             index: selection,
@@ -125,22 +123,24 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
             .join(" + ");
         ui.label(format!("長期架構用: {sources}"));
     }
-    ui.add_enabled_ui(app.study_is_main(), |ui| {
-        ui.horizontal(|ui| {
-            ui.label("上限強度倍率:");
-            ui.add(
-                egui::DragValue::new(&mut app.session.core.ultimate_upper_factor)
-                    .speed(0.05)
-                    .range(0.1..=2.0)
-                    .fixed_decimals(2),
-            )
-            .on_hover_text("Qmu = 上限強度倍率·2·Mu/内法 の倍率。");
-        });
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut app.session.core.ultimate_include_bond, "大地震時の付着を照査")
-                .on_hover_text("付着長さや補強条件などを通常の解析結果からは決定できません。");
-        });
-        ui.horizontal(|ui| {
+    ui.horizontal(|ui| {
+        ui.label("上限強度倍率:");
+        ui.add(
+            egui::DragValue::new(&mut app.session.core.ultimate_upper_factor)
+                .speed(0.05)
+                .range(0.1..=2.0)
+                .fixed_decimals(2),
+        )
+        .on_hover_text("Qmu = 上限強度倍率·2·Mu/内法 の倍率。");
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(
+            &mut app.session.core.ultimate_include_bond,
+            "大地震時の付着を照査",
+        )
+        .on_hover_text("付着長さや補強条件などを通常の解析結果からは決定できません。");
+    });
+    ui.horizontal(|ui| {
             ui.checkbox(&mut app.session.core.ultimate_biaxial_shear, "柱の弱軸単独せん断も検定")
                 .on_hover_text(
                     "増分解析の確定総応答で、柱の弱軸単独のせん断余裕度も算定します。二軸同時作用は未算定です。",
@@ -151,26 +151,25 @@ pub fn ultimate_table(ui: &mut egui::Ui, app: &mut App) {
                  （採用応力）。需要曲げは応答（増分解析／静的）の値を用います。",
                 );
         });
-        ui.horizontal(|ui| {
-            ui.checkbox(
-                &mut app.session.core.ultimate_use_pushover,
-                "設計用応力を増分解析応答から反映",
-            )
-            .on_hover_text(
-                "総せん断力・需要曲げ・軸力を、明示した採用stepの\
+    ui.horizontal(|ui| {
+        ui.checkbox(
+            &mut app.session.core.ultimate_use_pushover,
+            "設計用応力を増分解析応答から反映",
+        )
+        .on_hover_text(
+            "総せん断力・需要曲げ・軸力を、明示した採用stepの\
              確定総応答から直接反映します。不足時は未検定です。",
-            );
-            if app.session.core.ultimate_use_pushover {
-                let has_po = app.ultimate_demand_by_elem().is_ok();
-                if has_po {
-                    ui.colored_label(crate::theme::GOOD_GREEN, "● 応答反映中");
-                } else {
-                    ui.colored_label(crate::theme::UI_MUTED, "（確定総応答が不足・未検定）");
-                }
+        );
+        if app.session.core.ultimate_use_pushover {
+            let has_po = app.ultimate_demand_by_elem().is_ok();
+            if has_po {
+                ui.colored_label(crate::theme::GOOD_GREEN, "● 応答反映中");
+            } else {
+                ui.colored_label(crate::theme::UI_MUTED, "（確定総応答が不足・未検定）");
             }
-        });
-        ui.separator();
+        }
     });
+    ui.separator();
     ui.label(
         demand_source_note(app).unwrap_or_else(|reason| format!("需要由来は未検定: {reason}")),
     );
@@ -438,6 +437,8 @@ mod tests {
             member: vec![],
         });
         model.combinations = vec![LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
             name: "保存架構用".into(),
             terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(2), 1.0)],
         }];

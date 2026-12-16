@@ -979,6 +979,7 @@ mod tests {
             story_rigidity: Vec::new(),
             wall_shares: Vec::new(),
             parallel_seismic: None,
+            seismic_forces: None,
             disp,
             member_forces,
             panel_moments: Vec::new(),
@@ -1275,6 +1276,7 @@ mod tests {
             story_rigidity: Vec::new(),
             wall_shares: Vec::new(),
             parallel_seismic: None,
+            seismic_forces: None,
             disp: disp_x,
             member_forces: vec![(
                 ElemId(0),
@@ -1296,6 +1298,7 @@ mod tests {
             story_rigidity: Vec::new(),
             wall_shares: Vec::new(),
             parallel_seismic: None,
+            seismic_forces: None,
             disp: disp_y,
             member_forces: vec![(
                 ElemId(0),

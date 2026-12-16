@@ -156,7 +156,7 @@ pub fn steel_attrs_table(ui: &mut egui::Ui, app: &mut App) {
     let target_elems: Vec<ElemId> = model
         .elements
         .iter()
-        .filter(|e| matches!(e.kind, ElementKind::Beam | ElementKind::Brace { .. }))
+        .filter(|e| matches!(e.kind, ElementKind::Beam | ElementKind::Brace))
         .map(|e| e.id)
         .collect();
 

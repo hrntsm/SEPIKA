@@ -49,8 +49,6 @@ fn complete_overlap_of_a_post_does_not_depend_on_registration_or_offset_display(
     post.section = None;
     post.end_offsets_mm = [[100.0, 200.0, 300.0], [-400.0, 500.0, -600.0]];
     assert_eq!(model.secondary_primary_overlap(&post), Some(ElemId(0)));
-    model.elements[0].kind = ElementKind::Brace {
-        tension_only: false,
-    };
+    model.elements[0].kind = ElementKind::Brace;
     assert_eq!(model.secondary_primary_overlap(&post), None);
 }

@@ -27,6 +27,7 @@ impl Deflection {
             return None;
         }
         Some(CheckComponent {
+            section: None,
             kind: CheckKind::Deflection,
             ratio,
             detail: format!(

@@ -14,7 +14,7 @@ pub struct SetMemberEndOffsets {
 impl SetMemberEndOffsets {
     /// 主架構の端別偏心を入力できる部材か。
     pub fn supports_primary(model: &Model, e: &ElementData) -> bool {
-        (e.kind.is_primary_frame_support() || matches!(e.kind, ElementKind::Brace { .. }))
+        (e.kind.is_primary_frame_support() || matches!(e.kind, ElementKind::Brace))
             && model.element_section(e).is_some_and(|s| {
                 matches!(
                     s.frame_use,

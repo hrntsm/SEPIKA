@@ -842,7 +842,7 @@ pub(super) fn record_cuts_with_responses(
                 } else if matches!(elem.kind, ElementKind::Wall) {
                     sepika_core::model::wall_element_geometry(elem, model)
                         .map_or(ForceGroup::Frame, |g| wall_cut_group(g.ex_bottom[d]))
-                } else if matches!(elem.kind, ElementKind::Brace { .. }) {
+                } else if matches!(elem.kind, ElementKind::Brace) {
                     ForceGroup::Brace
                 } else {
                     ForceGroup::Frame
@@ -1460,9 +1460,7 @@ mod tests {
                     }
                     for element in &mut m.elements {
                         if brace {
-                            element.kind = ElementKind::Brace {
-                                tension_only: false,
-                            };
+                            element.kind = ElementKind::Brace;
                         }
                         element.end_offsets_mm = offsets;
                     }

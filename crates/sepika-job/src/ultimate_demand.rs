@@ -27,7 +27,7 @@ pub fn elastic_beam_bond(
         .and_then(|i| model.combinations.get(i))
         .ok_or("長期架構用組合せを指定してください")?;
     let seismic = model.load_case(case).ok_or("地震荷重を確認できません")?;
-    if crate::static_analysis::standard_seismic_direction(seismic).is_none() {
+    if sepika_solver::statics::analysis::SeismicDir::from_standard_case(seismic).is_none() {
         return Err("選択軸の地震荷重ケースがありません".into());
     }
     if seismic.nodal.is_empty() && seismic.member.is_empty() {
@@ -38,6 +38,8 @@ pub fn elastic_beam_bond(
         PushoverSign::Negative => -1.,
     };
     let horizontal = LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: format!("{} {}", seismic.name, sign.label()),
         terms: vec![(case, direction)],
     };
@@ -182,7 +184,7 @@ impl From<&str> for DemandError {
 
 /// 保存長期termsの同一部材・同一位置6成分から、両軸の QL を含む静的ヒンジ需要を作る。
 /// RC矩形梁の強軸曲げは最大絶対値をとる位置の符号と、両符号の有無を保持する。
-/// 必要な応力が不完全な場合や、引張専用ブレースを反復解析する場合は理由付きで拒否する。
+/// 必要な応力が不完全な場合は理由付きで拒否する。
 pub fn complete_ultimate_static_demand<F>(
     model: &sepika_core::model::Model,
     force_of: F,
@@ -218,14 +220,6 @@ where
 {
     let terms = sepika_core::load_combo::ultimate_gravity_terms(model)
         .map_err(DemandError::configuration)?;
-    if model.stress_cfg.tension_only_iteration
-        && model
-            .elements
-            .iter()
-            .any(|elem| matches!(elem.kind, ElementKind::Brace { tension_only: true }))
-    {
-        return Err(DemandError::configuration("gravity_superposition_unsupported: 引張専用ブレースの反復解析では、各ケースと長期架構用組合せ荷重に対するブレースの有効状態が同一と確認できないため、重力応力を合成できません"));
-    }
     let required: Vec<_> = model
         .elements
         .iter()

@@ -20,14 +20,6 @@ pub trait EditCommand: Send {
     }
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand>;
     fn label(&self) -> &str;
-    /// 単一部材の断面割当である場合の対象と割当先。
-    fn section_assignment(&self) -> Option<(sepika_core::ids::ElemId, Option<SectionId>)> {
-        None
-    }
-    /// 全変更が断面割当だけである場合に、対象と割当先を返す。
-    fn section_assignments(&self) -> Option<Vec<(sepika_core::ids::ElemId, Option<SectionId>)>> {
-        self.section_assignment().map(|assignment| vec![assignment])
-    }
     /// この逆コマンドを生成した編集の ID 変更を、適用順に返す。材料・断面の挿入・削除がなければ空。
     fn inverse_id_changes(&self) -> Vec<IdChange> {
         Vec::new()
@@ -66,14 +58,8 @@ fn with_id_changes(command: Box<dyn EditCommand>, changes: Vec<IdChange>) -> Box
 }
 
 impl EditCommand for CommandWithIdChanges {
-    fn section_assignments(&self) -> Option<Vec<(sepika_core::ids::ElemId, Option<SectionId>)>> {
-        self.command.section_assignments()
-    }
     fn committed(&self) {
         self.command.committed();
-    }
-    fn section_assignment(&self) -> Option<(sepika_core::ids::ElemId, Option<SectionId>)> {
-        self.command.section_assignment()
     }
     fn affects_calculation(&self) -> bool {
         self.command.affects_calculation()
@@ -143,28 +129,6 @@ pub fn preview_plate_assignment_loss(
     Ok(model.assignment_plate_loss(&candidate))
 }
 
-/// 検討で割当可能な、鋼材と有限な正の剛性を持つ既存大梁断面か。
-pub fn valid_study_section(model: &Model, section: &sepika_core::model::Section) -> bool {
-    section.frame_use == Some(sepika_core::model::FrameSectionUse::Girder)
-        && section
-            .material
-            .and_then(|id| model.materials.iter().find(|m| m.id == id))
-            .is_some_and(|m| {
-                m.category == sepika_core::model::MaterialCategory::Steel
-                    && m.young.is_finite()
-                    && m.young > 0.0
-            })
-        && [section.area, section.iy, section.iz, section.j]
-            .iter()
-            .all(|x| x.is_finite() && *x > 0.0)
-        && section.ensure_properties_resolved().is_ok()
-        && section.resolved_area().is_ok_and(|v| v > 0.0)
-        && section.resolved_j().is_ok_and(|v| v > 0.0)
-        && [section.property_basis.iy, section.property_basis.iz]
-            .iter()
-            .all(|v| *v != sepika_core::model::PropertyBasis::PendingShape)
-}
-
 pub struct UndoStack {
     done: Vec<Box<dyn EditCommand>>,
     undone: Vec<Box<dyn EditCommand>>,
@@ -173,7 +137,7 @@ pub struct UndoStack {
     last_error: Option<String>,
     id_changes: Vec<IdChange>,
     affects_calculation: bool,
-    restriction: Option<Vec<sepika_core::ids::ElemId>>,
+    combinations_changed: bool,
 }
 
 enum EditRequest {
@@ -184,6 +148,7 @@ enum EditRequest {
 struct AppliedEdit {
     inverse: Box<dyn EditCommand>,
     affects_calculation: bool,
+    combinations_changed: bool,
 }
 
 impl UndoStack {
@@ -196,7 +161,7 @@ impl UndoStack {
             last_error: None,
             id_changes: Vec::new(),
             affects_calculation: true,
-            restriction: None,
+            combinations_changed: false,
         }
     }
 
@@ -206,11 +171,6 @@ impl UndoStack {
     /// 毎フレーム計算し直さずに済むよう、キャッシュのキーとして使う。
     /// undo・redo でも増えるため、このスタックを通した変更であれば、値が同じことが
     /// モデルが同じことを意味する。
-    /// 空集合は読取専用。指定時は既存鉄骨大梁への有効断面割当だけを許可する。
-    pub fn restrict_sections(&mut self, targets: Vec<sepika_core::ids::ElemId>) {
-        self.restriction = Some(targets);
-    }
-
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -224,7 +184,7 @@ impl UndoStack {
     pub fn run(&mut self, model: &mut Model, cmd: Box<dyn EditCommand>) -> bool {
         self.last_error = None;
         self.id_changes.clear();
-        let edit = match self.apply_if_valid(model, cmd.as_ref(), EditRequest::New) {
+        let edit = match Self::apply_if_valid(model, cmd.as_ref(), EditRequest::New) {
             Ok(Some(edit)) => edit,
             Ok(None) => return false,
             Err(reason) => {
@@ -234,6 +194,7 @@ impl UndoStack {
         };
 
         self.affects_calculation = edit.affects_calculation;
+        self.combinations_changed = edit.combinations_changed;
         self.id_changes = edit.inverse.inverse_id_changes();
         self.done.push(edit.inverse);
         if self.done.len() > self.max_undo {
@@ -246,12 +207,10 @@ impl UndoStack {
     }
 
     fn apply_if_valid(
-        &self,
         model: &mut Model,
         command: &dyn EditCommand,
         request: EditRequest,
     ) -> Result<Option<AppliedEdit>, String> {
-        self.check_restriction(model, command)?;
         let (identity_prefix, rejection_prefix) = match request {
             EditRequest::New => ("モデルは未更新: ", ""),
             EditRequest::Redo => ("モデル・履歴は未更新: ", "モデル・履歴は未更新: "),
@@ -279,37 +238,13 @@ impl UndoStack {
             .validate_section_uses()
             .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
 
+        let combinations_changed = model.combinations != candidate.combinations;
         *model = candidate;
         Ok(Some(AppliedEdit {
+            combinations_changed,
             inverse,
             affects_calculation,
         }))
-    }
-
-    fn check_restriction(&self, model: &Model, cmd: &dyn EditCommand) -> Result<(), String> {
-        if let Some(targets) = &self.restriction {
-            let allowed = cmd.section_assignments().is_some_and(|assignments| {
-                !assignments.is_empty()
-                    && assignments.into_iter().all(|(elem, section)| {
-                        targets.contains(&elem)
-                            && model.element(elem).is_some_and(|e| {
-                                e.kind == sepika_core::model::ElementKind::Beam
-                                    && e.section
-                                        .and_then(|id| model.section(id))
-                                        .is_some_and(|s| valid_study_section(model, s))
-                            })
-                            && section
-                                .and_then(|id| model.section(id))
-                                .is_some_and(|s| valid_study_section(model, s))
-                    })
-            });
-            if !allowed {
-                return Err(
-                    "この案では固定対象の鉄骨大梁への既存有効断面割当だけを変更できます".into(),
-                );
-            }
-        }
-        Ok(())
     }
 
     /// 確認を行えない入口では、版・入力荷重が失われる編集を確定せず拒否する。
@@ -344,12 +279,6 @@ impl UndoStack {
 
     pub fn undo(&mut self, model: &mut Model) {
         self.last_error = None;
-        if let Some(cmd) = self.done.last() {
-            if let Err(reason) = self.check_restriction(model, cmd.as_ref()) {
-                self.last_error = Some(reason);
-                return;
-            }
-        }
         self.id_changes.clear();
         if let Some(cmd) = self.done.last() {
             let mut candidate = model.clone();
@@ -359,6 +288,7 @@ impl UndoStack {
                 return;
             }
             self.affects_calculation = cmd.affects_calculation();
+            self.combinations_changed = model.combinations != candidate.combinations;
             *model = candidate;
             let cmd = self.done.pop().expect("Undo対象");
             self.id_changes = redo_cmd.inverse_id_changes();
@@ -374,7 +304,7 @@ impl UndoStack {
         let Some(cmd) = self.undone.last() else {
             return;
         };
-        let edit = match self.apply_if_valid(model, cmd.as_ref(), EditRequest::Redo) {
+        let edit = match Self::apply_if_valid(model, cmd.as_ref(), EditRequest::Redo) {
             Ok(Some(edit)) => edit,
             Ok(None) => return,
             Err(reason) => {
@@ -384,6 +314,7 @@ impl UndoStack {
         };
 
         self.affects_calculation = edit.affects_calculation;
+        self.combinations_changed = edit.combinations_changed;
         let command = self.undone.pop().expect("Redo対象");
         self.id_changes = edit.inverse.inverse_id_changes();
         self.done.push(edit.inverse);
@@ -392,6 +323,10 @@ impl UndoStack {
     }
 
     /// 直前に確定した編集が解析・検定の計算入力を変更したか。
+    pub fn combinations_changed(&self) -> bool {
+        self.combinations_changed
+    }
+
     pub fn affects_calculation(&self) -> bool {
         self.affects_calculation
     }

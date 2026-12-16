@@ -1,22 +1,10 @@
 //! 準備計算済みモデルの荷重組合せと一括解析。
 
 use crate::compute::{expand_walls, missing_seismic_horizontal_load};
-use crate::steel_route_two::unamplified_response;
-use sepika_core::ids::LoadCaseId;
-use sepika_core::model::{
-    LoadCase, LoadCaseKind, LoadCombination, Model, EX_CASE_NAME, EY_CASE_NAME,
-};
+use sepika_core::ids::{LoadCaseId, LoadCombinationId};
+use sepika_core::model::{LoadCase, LoadCaseKind, LoadCombination, Model};
 use sepika_solver::statics::analysis::{Analysis, SeismicDir};
 use sepika_solver::statics::linear::StaticOnce;
-
-/// 地震種別の標準 EX/EY に限り、対応する加力方向を返す。
-pub fn standard_seismic_direction(case: &LoadCase) -> Option<SeismicDir> {
-    match (case.name.as_str(), case.kind) {
-        (EX_CASE_NAME, LoadCaseKind::Seismic) => Some(SeismicDir::X),
-        (EY_CASE_NAME, LoadCaseKind::Seismic) => Some(SeismicDir::Y),
-        _ => None,
-    }
-}
 
 /// 地震・風で荷重が空、または標準 EX/EY の自動水平力が欠けているか。
 pub fn is_empty_lateral_case(case: &LoadCase) -> bool {
@@ -45,12 +33,11 @@ const MISSING_FORCE: &str = "水平力がありません。標準 EX/EY は Ai �
 pub struct CombinationJob {
     model: Model,
     index: usize,
-    steel_route_two: bool,
 }
 
 impl CombinationJob {
     /// 指定位置の組合せとモデルを一緒に保持する。水平力の欠落は実行前に返す。
-    pub fn new(model: &Model, index: usize, steel_route_two: bool) -> Result<Self, String> {
+    pub fn new(model: &Model, index: usize) -> Result<Self, String> {
         let combo = model
             .combinations
             .get(index)
@@ -64,53 +51,47 @@ impl CombinationJob {
         Ok(Self {
             model: model.clone(),
             index,
-            steel_route_two,
         })
     }
 
-    pub fn name(&self) -> &str {
-        &self.model.combinations[self.index].name
+    pub fn id(&self) -> LoadCombinationId {
+        self.model.combinations[self.index].id
     }
 
-    pub fn run(self) -> Result<StaticOnce, String> {
-        let (model, _) = expand_walls(self.model).map_err(|e| e.to_string())?;
-        let combo = &model.combinations[self.index];
-        let analysis = Analysis::prepare(&model).map_err(|e| format!("解析準備エラー: {e:?}"))?;
-        if self.steel_route_two {
-            if let Some(result) = unamplified_response(&model, combo, &analysis) {
-                return result;
-            }
-        }
-        analysis
-            .linear_combination(combo)
-            .map_err(|e| format!("荷重組合せ解析エラー: {e:?}"))
+    pub fn run(self) -> Result<StaticAllComputed, String> {
+        compute_static(self.model, Some(self.index))
     }
 }
 
 #[derive(Debug)]
 pub enum StaticFailure {
     Case(LoadCaseId, String),
-    Combination(String, String),
+    Combination(LoadCombinationId, String),
 }
 
 /// 成功したケースと組合せはモデル順。失敗には水平力不足による除外も含む。
 #[derive(Default)]
 pub struct StaticAllComputed {
     pub cases: Vec<(LoadCaseId, StaticOnce)>,
-    pub combos: Vec<(String, StaticOnce)>,
+    pub combos: Vec<(LoadCombinationId, Vec<(LoadCaseId, f64)>)>,
     pub failures: Vec<StaticFailure>,
 }
 
 /// 全ケースと組合せを解析する。共通の解析準備に失敗した場合は全体を中止する。
-pub fn compute_static_all(
-    model: Model,
-    steel_route_two: bool,
-) -> Result<StaticAllComputed, String> {
+pub fn compute_static_all(model: Model) -> Result<StaticAllComputed, String> {
+    compute_static(model, None)
+}
+
+fn compute_static(model: Model, selected: Option<usize>) -> Result<StaticAllComputed, String> {
     let (model, _) = expand_walls(model).map_err(|e| e.to_string())?;
     let analysis = Analysis::prepare(&model).map_err(|e| format!("解析準備エラー: {e:?}"))?;
     let mut out = StaticAllComputed::default();
     let mut cases = Vec::new();
+    let selected = selected.map(|i| &model.combinations[i]);
     for case in &model.load_cases {
+        if selected.is_some_and(|combo| !combo.terms.iter().any(|(id, _)| *id == case.id)) {
+            continue;
+        }
         if is_empty_lateral_case(case) {
             out.failures.push(StaticFailure::Case(
                 case.id,
@@ -121,19 +102,22 @@ pub fn compute_static_all(
         }
     }
     let mut combos = Vec::new();
-    for combo in &model.combinations {
-        if let Some(name) = empty_lateral_case_in_combo(&model, combo) {
+    for combo in selected.map_or(model.combinations.as_slice(), std::slice::from_ref) {
+        if let Err(reason) = sepika_core::load_combo::combination(&model, combo.id) {
+            out.failures
+                .push(StaticFailure::Combination(combo.id, reason));
+        } else if let Some(name) = empty_lateral_case_in_combo(&model, combo) {
             out.failures.push(StaticFailure::Combination(
-                combo.name.clone(),
+                combo.id,
                 format!("[{}] 荷重ケース「{name}」に{MISSING_FORCE}", combo.name),
             ));
         } else {
-            combos.push(combo.clone());
+            combos.push(combo);
         }
     }
     let ids: Vec<_> = cases.iter().map(|case| case.id).collect();
-    let batch = analysis.linear_static_with_combinations(&ids, &combos);
-    for (case, result) in cases.into_iter().zip(batch.cases) {
+    let responses = analysis.linear_static_batch(&ids);
+    for (case, result) in cases.into_iter().zip(responses) {
         match result {
             Ok(response) => out.cases.push((case.id, response)),
             Err(error) => {
@@ -149,20 +133,59 @@ pub fn compute_static_all(
         &analysis,
         out.cases.iter_mut().filter_map(|(id, result)| {
             let case = model.load_case(*id)?;
-            standard_seismic_direction(case).map(|_| (case, result))
+            SeismicDir::from_standard_case(case).map(|_| (case, result))
         }),
     );
-    for (combo, result) in combos.into_iter().zip(batch.combos) {
-        let direct = steel_route_two
-            .then(|| unamplified_response(&model, &combo, &analysis))
-            .flatten();
-        match direct.unwrap_or_else(|| result.map_err(|e| format!("{e:?}"))) {
-            Ok(response) => out.combos.push((combo.name, response)),
+    for combo in combos {
+        let terms = sepika_core::load_combo::effective_combination_terms(combo, &model.load_cases)
+            .and_then(|terms| {
+                if let Some((id, _)) = terms
+                    .iter()
+                    .find(|(id, _)| !out.cases.iter().any(|(key, _)| key == id))
+                {
+                    return Err(format!("荷重ケース {} の解析結果がありません", id.0));
+                }
+                Ok(terms)
+            });
+        match terms {
+            Ok(terms) => out.combos.push((combo.id, terms)),
             Err(error) => out.failures.push(StaticFailure::Combination(
-                combo.name.clone(),
+                combo.id,
                 format!("[{}] {error}", combo.name),
             )),
         }
     }
     Ok(out)
+}
+
+/// 構成ケースを一意に特定して保存応答を合成する。空の組合せでもモデルに対応するゼロ応答を返す。
+pub fn compose_response<K: Copy + PartialEq + std::fmt::Debug>(
+    terms: &[(K, f64)],
+    cases: &[(K, StaticOnce)],
+    empty_model: impl FnOnce() -> Result<Model, String>,
+) -> Result<StaticOnce, String> {
+    let mut sources = Vec::with_capacity(terms.len());
+    for &(key, factor) in terms {
+        let mut matches = cases.iter().filter(|(id, _)| *id == key);
+        let (_, case) = matches
+            .next()
+            .ok_or_else(|| format!("構成ケース {key:?} の保存応答がありません"))?;
+        if matches.next().is_some() {
+            return Err(format!("構成ケース {key:?} の保存応答が重複しています"));
+        }
+        sources.push((case, factor));
+    }
+    if sources.is_empty() {
+        if let Some((_, first)) = cases.first() {
+            sources.push((first, 0.0));
+        }
+    }
+    if sources.is_empty() {
+        let model = empty_model()?;
+        let (expanded, _) = sepika_core::wall_expand::with_wall_index(&model);
+        Ok(StaticOnce::zero_for_model(&expanded))
+    } else {
+        sepika_solver::statics::linear::superpose_recorded_responses(&sources)
+            .map_err(|err| err.to_string())
+    }
 }

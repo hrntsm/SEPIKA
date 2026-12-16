@@ -217,8 +217,8 @@ fn resisting_element_position(
                 .ok_or_else(|| format!("壁{}の上下辺を確認できません", id))?;
             [geometry.bottom_center, geometry.top_center]
         }
-        ElementKind::Brace { .. } | ElementKind::Beam
-            if matches!(element.kind, ElementKind::Brace { .. })
+        ElementKind::Brace | ElementKind::Beam
+            if matches!(element.kind, ElementKind::Brace)
                 || model
                     .element_section(element)
                     .is_some_and(|section| section.frame_use == Some(FrameSectionUse::Column)) =>

@@ -415,6 +415,8 @@ fn each_seismic_state_keeps_its_direction_and_adopts_qd_at_the_design_section() 
         for sign in [1.0, -1.0] {
             let response = analysis
                 .confirmed_linear_combination(&LoadCombination {
+                    id: sepika_core::ids::LoadCombinationId(0),
+                    display_only: false,
                     name: format!("G {sign:+} EX"),
                     terms: vec![(DEAD, 1.0), (EX, sign)],
                 })
@@ -541,6 +543,8 @@ fn qd1_uses_the_clear_span_supports_for_a_point_load() {
     let gravity = analysis.confirmed_linear_static(DEAD).unwrap();
     let response = analysis
         .confirmed_linear_combination(&LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
             name: "G + E".into(),
             terms: vec![(DEAD, 1.0), (EX, 1.0)],
         })

@@ -42,7 +42,6 @@ impl App {
             self.report_error(format!("読込モデルの検証エラー: {error}"));
             return false;
         }
-        self.studies = study::Studies::default();
         self.core.model = model;
         self.core.analysis_cfg.steel_route_two = false;
         self.core.analysis_cfg.steel_compression_method = Default::default();
@@ -52,13 +51,13 @@ impl App {
     }
 
     /// プロジェクトを指定パスへ保存し、成功時に保存先と未保存フラグを更新する。詳細記録の確認条件は [`Self::save_project_to_opts`] に従う。
-    /// 架構応力不要の直接検定は生成入力・検定版が有効なら解析が古い・未実行でも単独保存できるが、古い自動部材荷重が材長を外れる場合や質量設定が未準備の場合は本案成果を除外する。
-    /// 振動荷重ケースは本案結果を同梱する場合、または検討が1件以上ある場合に保存する。
+    /// 架構応力不要の直接検定は生成入力・検定版が有効なら解析が古い・未実行でも単独保存できるが、古い自動部材荷重が材長を外れる場合や質量設定が未準備の場合は成果を除外する。
+    /// 振動荷重ケースは解析結果を同梱する場合に保存する。
     pub fn save_project_to(&mut self, path: std::path::PathBuf) {
         self.save_project_to_opts(path, None);
     }
 
-    /// [`Self::save_project_to`] と同じ条件で保存し、`include_recording` で本案の時刻歴詳細記録の同梱を指定する。
+    /// [`Self::save_project_to`] と同じ条件で保存し、`include_recording` で時刻歴詳細記録の同梱を指定する。
     /// `None` は詳細記録を含む解析結果が `SAVE_RECORDING_CONFIRM_BYTES` を超える場合に保存を確認待ちとする。
     /// `Some(true)` は詳細記録を含め、`Some(false)` は除外する。メモリ上の記録は保持する。
     pub fn save_project_to_opts(
@@ -66,24 +65,6 @@ impl App {
         path: std::path::PathBuf,
         include_recording: Option<bool>,
     ) {
-        if let Err(error) = self.validate_saved_study_inputs() {
-            self.report_error(format!("検討の保存エラー: {error}"));
-            return;
-        }
-        let active = self.studies.active;
-        if active != study::Location::Main {
-            if let Err(reason) = self.switch_study(study::Location::Main) {
-                self.report_error(reason);
-                return;
-            }
-            self.save_project_to_opts(path, include_recording);
-            let error = self.core.scoped.last_error.clone();
-            let _ = self.switch_study(active);
-            if let Some(error) = error {
-                self.report_error(error);
-            }
-            return;
-        }
         self.core.scoped.last_error = None;
         if let Err(error) = self.core.model.validate_reference_ids() {
             self.report_error(format!("保存エラー: {error}"));
@@ -117,6 +98,7 @@ impl App {
         } else {
             None
         };
+        let valid_design = self.require_design_input().is_ok();
         let persist_results = !discard_auto_loads
             && !pending_mass_method
             && self.core.scoped.results.is_some()
@@ -127,13 +109,13 @@ impl App {
                     .results
                     .as_ref()
                     .is_some_and(|b| b.lumped_identification_failure.is_some())
-                || (self.require_design_input().is_ok()
+                || (valid_design
                     && self
                         .core
                         .scoped
                         .results
                         .as_ref()
-                        .is_some_and(|b| b.design_source.is_none())));
+                        .is_some_and(|b| b.design_source().is_none())));
         let results = self
             .core
             .scoped
@@ -143,7 +125,7 @@ impl App {
             .map(|bundle| SavedResults {
                 bundle: {
                     let mut saved = if self.core.scoped.staleness.results_stale {
-                        ResultsBundle {
+                        std::borrow::Cow::Owned(ResultsBundle {
                             lumped_identification_failure: bundle
                                 .lumped_identification_failure
                                 .clone(),
@@ -160,16 +142,10 @@ impl App {
                                 .filter(|(key, _)| *key == ResultInputKey::Design)
                                 .cloned()
                                 .collect(),
-                            member_checks: bundle.member_checks.clone(),
-                            rc_column_ductility_advisories: bundle
-                                .rc_column_ductility_advisories
-                                .clone(),
-                            joint_checks: bundle.joint_checks.clone(),
-                            wall_checks: bundle.wall_checks.clone(),
+                            unassigned: bundle.unassigned.clone(),
                             beam_checks: bundle.beam_checks.clone(),
                             slab_checks: bundle.slab_checks.clone(),
                             design_contract_version: bundle.design_contract_version,
-                            design_source: bundle.design_source.clone(),
                             input_records: bundle
                                 .input_records
                                 .iter()
@@ -177,15 +153,25 @@ impl App {
                                 .cloned()
                                 .collect(),
                             ..Default::default()
-                        }
+                        })
                     } else {
-                        bundle.clone()
+                        std::borrow::Cow::Borrowed(bundle)
                     };
-                    if self.require_design_input().is_err() {
-                        saved.clear_design_results();
+                    if !valid_design
+                        && (saved.has_design_results()
+                            || saved.design_contract_version.is_some()
+                            || saved
+                                .input_records
+                                .iter()
+                                .any(|(key, _)| *key == ResultInputKey::Design))
+                    {
+                        saved.to_mut().clear_design_results();
                     }
                     self.filter_vibration_results(&mut saved);
-                    if !self.lumped_window_is_current() {
+                    if (saved.lumped.is_some() || saved.lumped_input_identity.is_some())
+                        && !self.lumped_window_is_current()
+                    {
+                        let saved = saved.to_mut();
                         saved.lumped = None;
                         saved.lumped_input_identity = None;
                     }
@@ -206,7 +192,7 @@ impl App {
         }
         let analysis_settings = Some(rmp_serde::to_vec_named(&SavedAnalysisSettings {
             references: Some(self.saved_references()),
-            design_settings: Some(study::StudySettings::capture(&self.core)),
+            design_settings: Some(DesignSettings::capture(&self.core)),
             cfg: self.core.analysis_cfg,
             wave_name: self.core.scoped.wave_library_selection.clone(),
             wave_sha256: self.core.scoped.wave_library_selected_sha256.clone(),
@@ -232,20 +218,12 @@ impl App {
             }
         }
 
-        let study_bytes = match rmp_serde::to_vec_named(&self.saved_studies()) {
-            Ok(bytes) => Some(bytes),
-            Err(error) => {
-                self.report_error(format!("検討の保存エラー: {error}"));
-                return;
-            }
-        };
         let extras = sepika_io::ovika::OvikaExtras {
-            studies: study_bytes.as_deref(),
             preparation: prep_bytes.as_deref(),
             results: results_bytes.as_deref(),
             analysis_settings: analysis_settings_bytes.as_deref(),
         };
-        let taken_vibration_cases = if persist_results || !self.studies.items.is_empty() {
+        let taken_vibration_cases = if persist_results {
             None
         } else {
             Some((
@@ -282,20 +260,12 @@ impl App {
                 self.report_notice(format!("保存しました: {}", name));
                 self.core.scoped.project_path = Some(path);
                 self.core.scoped.staleness.unsaved_changes = false;
-                self.studies.dirty = false;
-                for study in &mut self.studies.items {
-                    for proposal in &mut study.proposals {
-                        if let Some(slot) = &mut proposal.state {
-                            slot.core.scoped.staleness.unsaved_changes = false;
-                        }
-                    }
-                }
             }
             Err(e) => self.report_error(format!("保存エラー: {}", e)),
         }
     }
 
-    /// 本案の時刻歴詳細記録を除外して保存する。メモリ上の記録は保持する。
+    /// 時刻歴詳細記録を除外して保存する。メモリ上の記録は保持する。
     pub fn save_project_without_recording(&mut self, path: std::path::PathBuf) {
         self.save_project_to_opts(path, Some(false));
     }
@@ -348,7 +318,6 @@ impl App {
                     self.report_error(format!("読込モデルの検証エラー: {:?}", e));
                     return;
                 }
-                let saved_studies = contents.studies;
                 if !self.load_model(contents.model) {
                     return;
                 }
@@ -401,13 +370,16 @@ impl App {
                     self.core.scoped.last_static = saved.last_static;
                     self.core.scoped.staleness.last_run = saved.last_run;
                     self.validate_restored_results();
-                    let mut bundle = self.core.scoped.results.as_ref().unwrap().clone();
+                    let mut bundle =
+                        std::borrow::Cow::Owned(self.core.scoped.results.take().unwrap());
                     self.core.scoped.view_vibration_case = saved.view_vibration_case;
                     self.core.scoped.view_lumped_vibration_case = saved.view_lumped_vibration_case;
                     let rejected = self.filter_vibration_results(&mut bundle);
                     if rejected {
                         self.report_notice("保存時刻歴の入力識別が欠落または不一致のため、該当結果を復元しませんでした。時刻歴解析を再実行してください。");
                     }
+                    self.core.scoped.results = Some(bundle.into_owned());
+                    let bundle = self.core.scoped.results.as_ref().unwrap();
                     let only_historical_vibration = (!bundle.time_histories.is_empty()
                         || !bundle.lumped_results.is_empty())
                         && !bundle.input_records.iter().any(|(key, _)| {
@@ -418,22 +390,12 @@ impl App {
                         self.core.scoped.staleness.results_stale = true;
                         self.core.scoped.staleness.last_run = None;
                     }
-                    self.core.scoped.results = Some(bundle);
                     self.hydrate_saved_vibration_views(
                         saved.view_vibration_case,
                         saved.view_lumped_vibration_case,
                     );
                 }
-                if let Some(saved) =
-                    self.decode_on_load::<study::SavedStudies>(saved_studies, "検討")
-                {
-                    if let Err(reason) = self.restore_studies(saved) {
-                        self.report_error(format!("検討の読込エラー: {reason}"));
-                    }
-                }
-                if self.studies.items.is_empty() {
-                    self.prune_orphan_vibration_cases();
-                }
+                self.prune_orphan_vibration_cases();
                 self.core.scoped.project_path = Some(path);
                 if weight_preparation_required {
                     self.report_notice("保存された地震用重量の生成記録が現在の入力または重量と一致しません。準備計算を再実行してください。");

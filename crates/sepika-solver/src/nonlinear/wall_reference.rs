@@ -531,11 +531,10 @@ mod tests {
     }
 
     #[test]
-    fn active_set_gravity_sum_and_both_lateral_signs_match_direct_load_solutions() {
+    fn gravity_sum_and_both_lateral_signs_match_direct_load_solutions() {
         use sepika_core::ids::{MaterialId, NodeId, SectionId};
         use sepika_core::model::{FrameSectionUse, MaterialCategory, Node};
         let mut m = fixture::expanded_model();
-        m.stress_cfg.tension_only_iteration = true;
         for node in &mut m.nodes[2..4] {
             node.coord[2] = 6000.0;
         }
@@ -551,7 +550,7 @@ mod tests {
             flange_thick: 12.0,
             root_r: Some(0.0),
         }
-        .input_section(SectionId(3), "引張専用".into())
+        .input_section(SectionId(3), "一般筋かい".into())
         .unwrap();
         section.material = Some(MaterialId(3));
         section.frame_use = Some(FrameSectionUse::Brace);
@@ -567,7 +566,7 @@ mod tests {
         let mut brace = m.elements[0].clone();
         brace.id = ElemId(5);
         brace.nodes = [NodeId(4), NodeId(3)].into_iter().collect();
-        brace.kind = ElementKind::Brace { tension_only: true };
+        brace.kind = ElementKind::Brace;
         brace.section = Some(SectionId(3));
         brace.rigid_zone = Default::default();
         m.elements.push(brace);
@@ -591,10 +590,7 @@ mod tests {
         assert!(positive.shear_n * negative.shear_n < 0.0);
         let plus_ratio = positive.moment_nmm.abs() / (positive.shear_n.abs() * positive.depth_mm);
         let minus_ratio = negative.moment_nmm.abs() / (negative.shear_n.abs() * negative.depth_mm);
-        assert!(
-            (plus_ratio - minus_ratio).abs() > 1e-6,
-            "正負の直接解が同一になっています"
-        );
+        close(plus_ratio, minus_ratio);
         assert!(positive.shear_n < 0.0 && negative.shear_n > 0.0);
         let ratios = [plus_ratio, minus_ratio];
         let expected = WallElement::directional_shear_capacity_at_reference(
@@ -605,7 +601,7 @@ mod tests {
             ratios,
         )
         .unwrap();
-        assert!((expected[0] - expected[1]).abs() > 1.0);
+        close(expected[0], expected[1]);
         let actual = resolve(&m, true, StrengthBasis::Nominal).unwrap();
         close(actual[0].1[0], expected[0]);
         close(actual[0].1[1], expected[1]);

@@ -1,6 +1,6 @@
 # MCP サーバと GUI の外部 AI 接続を廃止する
 
-Status: accepted
+Status: partially superseded by ADR-0260
 
 ## 判断
 

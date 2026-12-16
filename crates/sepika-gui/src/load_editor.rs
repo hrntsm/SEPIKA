@@ -268,7 +268,7 @@ pub fn is_brace(model: &Model, elem: ElemId) -> bool {
     model
         .elements
         .iter()
-        .any(|e| e.id == elem && matches!(e.kind, ElementKind::Brace { .. }))
+        .any(|e| e.id == elem && matches!(e.kind, ElementKind::Brace))
 }
 
 pub(crate) fn parse_load_number(s: &str, field: &str) -> Result<f64, String> {
@@ -743,14 +743,7 @@ mod tests {
             ],
             elements: vec![
                 elem(0, ElementKind::Beam, 0, 1),
-                elem(
-                    1,
-                    ElementKind::Brace {
-                        tension_only: false,
-                    },
-                    0,
-                    2,
-                ),
+                elem(1, ElementKind::Brace, 0, 2),
             ],
             load_cases: vec![LoadCase {
                 origin: Default::default(),
@@ -915,10 +908,9 @@ mod tests {
     }
 
     #[test]
-    fn rejected_nodal_command_does_not_mark_results_stale() {
+    fn missing_nodal_target_does_not_mark_results_stale() {
         let mut app = history_app();
-        app.session.core.scoped.undo.restrict_sections(Vec::new());
-        let editor = LoadEditor::new_nodal(LoadCaseId(0), Some(NodeId(0)));
+        let editor = LoadEditor::new_nodal(LoadCaseId(0), Some(NodeId(999)));
         let model = rmp_serde::to_vec_named(&app.session.core.model).unwrap();
         let stale = format!("{:?}", app.session.core.scoped.staleness);
         let revision = app.session.core.scoped.undo.revision();

@@ -91,6 +91,7 @@ pub(super) fn gravity_shear_reference_issues<'a>(
 fn seismic_column_design_shear(
     ctx: &DesignCtx,
     forces: &MemberForcesAt,
+    methods: &mut [Option<QdMethod>; 2],
     fallback_qy: Option<f64>,
     fallback_qz: Option<f64>,
     shear_rebar_valid: bool,
@@ -123,7 +124,10 @@ fn seismic_column_design_shear(
             return match super::design_shear::column_design_shear_with_confirmed_mechanism(
                 qd, forces.pos, q_signed, q_index, *sum_my,
             ) {
-                Ok(value) => Some(value),
+                Ok((value, method)) => {
+                    methods[q_index - 1] = Some(method);
+                    Some(value)
+                }
                 Err(reason) => {
                     *incomplete = combine_incomplete_reasons(
                         incomplete.take(),
@@ -164,7 +168,10 @@ fn seismic_column_design_shear(
                 return None;
             }
             match super::column_design_shear(qd, forces.pos, q_signed, q_index, sum_my) {
-                Ok(value) => Some(value),
+                Ok((value, method)) => {
+                    methods[q_index - 1] = Some(method);
+                    Some(value)
+                }
                 Err(reason) => {
                     *incomplete = combine_incomplete_reasons(incomplete.take(), Some(reason));
                     None
@@ -196,7 +203,12 @@ fn shear_input_issue(q_index: usize) -> &'static str {
     }
 }
 
-fn column_axial_overload(n_design_n: f64, na_n: Option<f64>, nt_n: f64) -> Option<CheckComponent> {
+fn column_axial_overload(
+    forces: &MemberForcesAt,
+    n_design_n: f64,
+    na_n: Option<f64>,
+    nt_n: f64,
+) -> Option<CheckComponent> {
     let (label, limit_n) = if n_design_n < 0.0 {
         ("NT", nt_n)
     } else {
@@ -213,6 +225,14 @@ fn column_axial_overload(n_design_n: f64, na_n: Option<f64>, nt_n: f64) -> Optio
         format!("{label}={limit_n:e} N, N={n_design_n:e} N（圧縮正、検定比の下限）")
     };
     Some(CheckComponent {
+        section: crate::SectionCheck::at(
+            forces,
+            crate::SectionComparison::RcAxial {
+                compression_n: n_design_n,
+                allowable_n: limit_n,
+                factor: 1.0,
+            },
+        ),
         kind: CheckKind::Axial,
         ratio: ratio.min(f64::MAX),
         detail,
@@ -315,7 +335,7 @@ fn axial_bending(
         allow.fc.min(ft / n) * ae
     });
     let compression_n = forces.n.map(|n| -n);
-    let independent_axial = || compression_n.and_then(|n| column_axial_overload(n, na, nt));
+    let independent_axial = || compression_n.and_then(|n| column_axial_overload(forces, n, na, nt));
     let full = compression_n.zip(forces.my.zip(forces.mz));
     let Some((compression_n, (my, mz))) = full else {
         let mut results: Vec<_> = independent_axial().into_iter().collect();
@@ -335,6 +355,10 @@ fn axial_bending(
                 .fold(0.0, f64::max);
             if bound > 1.0 {
                 results.push(CheckComponent {
+                    section: crate::SectionCheck::at(
+                        forces,
+                        crate::SectionComparison::RcMomentBounds { limits_nmm: limits },
+                    ),
                     kind: CheckKind::AxialBending,
                     ratio: bound.min(f64::MAX),
                     detail: "許容応力度から得られる曲げモーメントの上限を超過（検定比の下限）"
@@ -356,6 +380,11 @@ fn axial_bending(
             }
             return Ok((
                 compression_n.abs() / limit,
+                crate::SectionComparison::RcAxial {
+                    compression_n,
+                    allowable_n: limit,
+                    factor: 1.0,
+                },
                 format!("{label}={limit:.1} N、N={compression_n:.1} N（圧縮正）"),
             ));
         }
@@ -369,9 +398,11 @@ fn axial_bending(
         let ratio = (concrete / allow.fc)
             .max(steel_compression / ft)
             .max(steel_tension / ft);
-        Ok((ratio, format!("N={compression_n:.1} N（圧縮正）、My={my:.1} N·mm、Mz={mz:.1} N·mm、応力度／許容応力度 [N/mm²] 圧縮縁コンクリート {concrete:.3}/{:.3}、圧縮主筋 {steel_compression:.3}/{ft:.3}、引張主筋 {steel_tension:.3}/{ft:.3}", allow.fc)))
+        Ok((ratio, crate::SectionComparison::RcBiaxial {
+        concrete_mpa: concrete, concrete_limit_mpa: allow.fc, steel_compression_mpa: steel_compression, steel_tension_mpa: steel_tension, steel_limit_mpa: ft, factor: 1.0,
+        }, format!("N={compression_n:.1} N（圧縮正）、My={my:.1} N·mm、Mz={mz:.1} N·mm、応力度／許容応力度 [N/mm²] 圧縮縁コンクリート {concrete:.3}/{:.3}、圧縮主筋 {steel_compression:.3}/{ft:.3}、引張主筋 {steel_tension:.3}/{ft:.3}", allow.fc)))
     })();
-    let (mut ratio, mut detail) = match assessment {
+    let (mut ratio, mut comparison, mut detail) = match assessment {
         Ok(checked) => checked,
         Err(reason) => {
             return (
@@ -389,6 +420,13 @@ fn axial_bending(
     let issue = match stress_amplification(shape, mat.concrete_class, support) {
         Ok(amplification) => {
             ratio *= amplification.factor;
+            match &mut comparison {
+                crate::SectionComparison::RcAxial { factor, .. }
+                | crate::SectionComparison::RcBiaxial { factor, .. } => {
+                    *factor = amplification.factor
+                }
+                _ => unreachable!(),
+            }
             detail.push_str(&amplification.detail);
             None
         }
@@ -413,6 +451,7 @@ fn axial_bending(
     }
     (
         vec![CheckComponent {
+            section: crate::SectionCheck::at(forces, comparison),
             kind: CheckKind::AxialBending,
             ratio,
             detail,
@@ -621,6 +660,7 @@ pub(super) fn column_check(
             if qd.method == QdMethod::Qd2 {
                 return super::column_design_shear(qd, forces.pos, q, index, 0.0)
                     .ok()
+                    .map(|(demand, _)| demand)
                     .filter(|q| q.is_finite());
             }
             return None;
@@ -711,6 +751,11 @@ pub(super) fn column_check(
 
         let boundary_shear_only = ordinary && bending_issue.is_some();
         let confirmed_shear_only = boundary_shear_only || ordinary && (force_issue || span_issue);
+        let mut methods = [ctx
+            .seismic_qd
+            .as_ref()
+            .filter(|_| !short_damage_control)
+            .map(|qd| qd.method); 2];
         let (q_design_y, q_design_z) = if !shear_reference_valid(confirmed_shear_only, incomplete) {
             (None, None)
         } else if short_damage_control {
@@ -739,6 +784,7 @@ pub(super) fn column_check(
             seismic_column_design_shear(
                 ctx,
                 forces,
+                &mut methods,
                 sum_mu_fallback,
                 sum_mu_fallback,
                 shear_rebar_valid,
@@ -770,6 +816,13 @@ pub(super) fn column_check(
             incomplete,
         ) {
             components.push(CheckComponent {
+                section: crate::SectionCheck::rc_shear(
+                    forces,
+                    ctx.seismic_qd.as_ref().filter(|_| !short_damage_control),
+                    [q_design_y, q_design_z],
+                    [qay, qaz],
+                    methods,
+                ),
                 kind: CheckKind::Shear,
                 ratio,
                 detail: format!(
@@ -811,6 +864,11 @@ pub(super) fn column_check(
 
         let boundary_shear_only = ordinary && bending_issue.is_some();
         let confirmed_shear_only = boundary_shear_only || ordinary && (force_issue || span_issue);
+        let mut methods = [ctx
+            .seismic_qd
+            .as_ref()
+            .filter(|_| !short_damage_control)
+            .map(|qd| qd.method); 2];
         let (q_design_y, q_design_z) = if !shear_reference_valid(confirmed_shear_only, incomplete) {
             (None, None)
         } else if short_damage_control {
@@ -842,6 +900,7 @@ pub(super) fn column_check(
             seismic_column_design_shear(
                 ctx,
                 forces,
+                &mut methods,
                 fallback_z,
                 fallback_y,
                 shear_rebar_valid,
@@ -867,6 +926,13 @@ pub(super) fn column_check(
             incomplete,
         ) {
             components.push(CheckComponent {
+                section: crate::SectionCheck::rc_shear(
+                    forces,
+                    ctx.seismic_qd.as_ref().filter(|_| !short_damage_control),
+                    [q_design_y, q_design_z],
+                    [qay, qaz],
+                    methods,
+                ),
                 kind: CheckKind::Shear,
                 ratio,
                 detail: format!(

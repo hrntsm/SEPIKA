@@ -490,7 +490,7 @@ impl ColumnMechanismTopology {
                     unconfirmed_reverse_joints.extend(elem.nodes.iter().copied())
                 }
                 // 軸力要素も、偏心端では軸力により付加曲げを節点へ伝える。
-                ElementKind::Brace { .. } => unconfirmed_reverse_joints.extend(
+                ElementKind::Brace => unconfirmed_reverse_joints.extend(
                     elem.nodes
                         .iter()
                         .zip(elem.end_offsets_mm)

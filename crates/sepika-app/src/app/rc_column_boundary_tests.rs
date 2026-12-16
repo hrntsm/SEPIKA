@@ -54,6 +54,8 @@ fn rc_column_seismic_app(method: sepika_design_jp::QdMethod) -> App {
         member: Vec::new(),
     });
     model.combinations.push(LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "短期地震".into(),
         terms: vec![
             (LoadCaseId(0), 1.0),
@@ -100,13 +102,19 @@ fn 重力参照が不足しても大梁のない柱の曲げ不適合を残す()
 }
 
 #[test]
-fn qd2_does_not_use_displayed_forces_that_differ_from_the_selected_seismic_combination() {
+fn qd2_rejects_duplicate_saved_combinations() {
     let mut app = rc_column_seismic_app(sepika_design_jp::QdMethod::Qd2);
     let bundle = app.core.scoped.results.as_mut().unwrap();
-    bundle.member_forces[0].1.at[0].1[1] += 1_000_000.0;
-    assert!(app.require_selected_static_input().is_ok());
+    bundle.combos.push(bundle.combos[0].clone());
     app.run_design_check();
-    verify_seismic_column_shear_held(&app, "選択した地震組合せの保存応答が一致せず");
+    assert!(app.current_design_results().is_none());
+    assert!(app
+        .core
+        .scoped
+        .last_error
+        .as_deref()
+        .unwrap()
+        .contains("保存解析結果が重複しています"));
 }
 
 #[test]
@@ -123,7 +131,7 @@ fn 回転大梁の柱実面と判定を保存し旧版の成果を区別する()
     let app = rc_column_long_term_shear_app(model);
     let results = app.current_design_results().unwrap();
     let expected = serde_json::to_value(&results.member_checks).unwrap();
-    let expected_faces = &results.combos[0].1.rc_column_face_forces;
+    let expected_faces = &results.combo_response(0).unwrap().rc_column_face_forces;
     let rows = &results
         .member_checks
         .iter()
@@ -156,8 +164,14 @@ fn 回転大梁の柱実面と判定を保存し旧版の成果を区別する()
             design == DESIGN_CONTRACT_VERSION
         );
         assert_eq!(
-            &reopened.core.scoped.results.as_ref().unwrap().combos[0]
-                .1
+            &reopened
+                .core
+                .scoped
+                .results
+                .as_ref()
+                .unwrap()
+                .combo_response(0)
+                .unwrap()
                 .rc_column_face_forces,
             expected_faces
         );
@@ -206,6 +220,8 @@ fn 短期地震の重力再計算だけ失敗なら実面曲げと構造規定�
         [120_000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     )];
     model.combinations = vec![LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "短期地震の試験組合せ".into(),
         terms: vec![
             (LoadCaseId(0), 1.0),
@@ -252,16 +268,18 @@ fn 短期地震の重力再計算だけ失敗なら実面曲げと構造規定�
                 _ => None,
             })
             .unwrap();
-        let capacity_n = shear
-            .detail
-            .split("QAy=")
-            .nth(1)
-            .unwrap()
-            .split(" N")
-            .next()
-            .unwrap()
-            .parse::<f64>()
-            .unwrap();
+        let sepika_design_jp::SectionComparison::RcShear {
+            demand_n,
+            allowable_n,
+            method,
+            ..
+        } = &shear.section.as_ref().unwrap().comparison
+        else {
+            panic!("柱せん断の採用値がありません")
+        };
+        assert_eq!(method[0], Some(sepika_design_jp::QdMethod::Qd2));
+        assert!((demand_n[0].unwrap() - expected_n).abs() < 0.2);
+        let capacity_n = allowable_n[0].unwrap();
         assert!(
             (shear.ratio * capacity_n - expected_n).abs() < 0.2,
             "{rows:?}"
@@ -309,7 +327,7 @@ fn 短期地震の重力再計算だけ失敗なら実面曲げと構造規定�
         .results
         .as_mut()
         .unwrap()
-        .combos
+        .statics_mut()
         .first_mut()
         .unwrap();
     let (_, column) = stored
@@ -327,22 +345,11 @@ fn 短期地震の重力再計算だけ失敗なら実面曲げと構造規定�
         .find(|record| record.elem == long_term_shear_input::COLUMN)
         .unwrap()
         .positions;
-    let checked = rows
-        .iter()
-        .filter_map(|row| match &row.outcome {
-            CheckOutcome::Checked(result) => Some(result),
-            CheckOutcome::Skipped { .. } => None,
-        })
-        .collect::<Vec<_>>();
-    let [result] = checked.as_slice() else {
-        panic!("{rows:?}")
-    };
-    let [provision] = result.components.as_slice() else {
-        panic!("{rows:?}")
-    };
-    assert_eq!(provision.kind, CheckKind::Provision);
-    assert!(provision.ratio > 1.0);
-    assert!(rows.iter().any(|row| matches!(&row.outcome, CheckOutcome::Skipped { reason } if reason.contains("保存応答が一致せず"))), "{rows:?}");
+    assert!(rows.iter().any(|row| matches!(&row.outcome, CheckOutcome::Checked(result)
+        if result.components.iter().any(|part| part.kind == CheckKind::Provision && part.ratio > 1.0))));
+    assert!(rows.iter().any(|row| matches!(&row.outcome, CheckOutcome::Checked(result)
+        if result.components.iter().any(|part| part.kind == CheckKind::AxialBending && part.ratio > 1.0))));
+    assert!(rows.iter().any(|row| matches!(&row.outcome, CheckOutcome::Skipped { reason } if reason.contains("検定用重力応力が不足"))));
 }
 
 #[test]
@@ -371,6 +378,8 @@ fn 実材端面の両側を保存し再検定でも最大検定比を表示す�
         [200_000.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     )];
     model.combinations = vec![LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "短期地震の試験組合せ".into(),
         terms: vec![
             (LoadCaseId(0), 1.0),
@@ -396,11 +405,31 @@ fn 実材端面の両側を保存し再検定でも最大検定比を表示す�
             .find(|record| record.elem == long_term_shear_input::COLUMN)
             .unwrap();
         let assert_face = || column.positions.iter().filter(|row| row.xi == 0.05);
-        assert_eq!(assert_face().count(), 1);
-        assert!(assert_face().any(|row| matches!(&row.outcome, CheckOutcome::Checked(result)
-            if result.components.iter().any(|part| part.kind == CheckKind::Shear && part.ratio > 1.0))));
-        let face = bundle.combos[0]
-            .1
+        let parts = assert_face()
+            .flat_map(|row| {
+                let CheckOutcome::Checked(result) = &row.outcome else {
+                    panic!("{row:?}")
+                };
+                result.components.iter()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(parts.len(), 2);
+        let axial = parts
+            .iter()
+            .find(|part| part.kind == CheckKind::AxialBending)
+            .unwrap();
+        let shear = parts
+            .iter()
+            .find(|part| part.kind == CheckKind::Shear)
+            .unwrap();
+        assert!(shear.ratio > 1.0);
+        assert_ne!(
+            axial.section.as_ref().unwrap().side,
+            shear.section.as_ref().unwrap().side
+        );
+        let face = bundle
+            .combo_response(0)
+            .unwrap()
             .rc_column_face_forces
             .iter()
             .find(|(id, _)| *id == long_term_shear_input::COLUMN)
@@ -455,7 +484,7 @@ fn rc_column_long_term_shear_preserves_current_analysis_and_rechecks_old_ovika()
             );
         }
         let expected = serde_json::to_value(&result.member_checks).unwrap();
-        let expected_forces = result.member_forces.clone();
+        let expected_forces = result.combo_response(0).unwrap().member_forces.clone();
         for version in [143, DESIGN_CONTRACT_VERSION] {
             let (mut reopened, path) = super::result_contract_tests::restore(
                 &app,
@@ -466,7 +495,10 @@ fn rc_column_long_term_shear_preserves_current_analysis_and_rechecks_old_ovika()
             std::fs::remove_file(path).unwrap();
             assert!(reopened.require_selected_static_input().is_ok());
             let bundle = reopened.core.scoped.results.as_ref().unwrap();
-            assert_eq!(bundle.member_forces, expected_forces);
+            assert_eq!(
+                bundle.combo_response(0).unwrap().member_forces,
+                expected_forces
+            );
             assert_eq!(
                 reopened.current_design_results().is_some(),
                 version == DESIGN_CONTRACT_VERSION
@@ -485,7 +517,10 @@ fn rc_column_long_term_shear_preserves_current_analysis_and_rechecks_old_ovika()
                 rechecked.design_contract_version,
                 Some(DESIGN_CONTRACT_VERSION)
             );
-            assert_eq!(rechecked.member_forces, expected_forces);
+            assert_eq!(
+                rechecked.combo_response(0).unwrap().member_forces,
+                expected_forces
+            );
             assert_eq!(
                 serde_json::to_value(&rechecked.member_checks).unwrap(),
                 expected
@@ -499,10 +534,8 @@ fn rc_column_long_term_shear_preserves_current_analysis_and_rechecks_old_ovika()
 fn rc_column_long_term_shear_keeps_independent_failure_with_invalid_saved_axial_force() {
     let mut app = rc_column_long_term_shear_app(rc_column_long_term_shear_model(false));
     let bundle = app.core.scoped.results.as_mut().unwrap();
-    for forces in [
-        &mut bundle.member_forces,
-        &mut bundle.combos[0].1.member_forces,
-    ] {
+    {
+        let forces = &mut bundle.statics_mut()[0].1.member_forces;
         let (_, response) = forces
             .iter_mut()
             .find(|(id, _)| *id == long_term_shear_input::COLUMN)
@@ -574,10 +607,8 @@ fn rc_column_long_term_shear_localizes_invalid_saved_section_position() {
     let expected = serde_json::to_value(&expected.positions).unwrap();
 
     let bundle = app.core.scoped.results.as_mut().unwrap();
-    for forces in [
-        &mut bundle.member_forces,
-        &mut bundle.combos[0].1.member_forces,
-    ] {
+    {
+        let forces = &mut bundle.statics_mut()[0].1.member_forces;
         let (_, response) = forces
             .iter_mut()
             .find(|(id, _)| *id == other_column)
@@ -608,7 +639,7 @@ fn rc_column_long_term_shear_localizes_invalid_saved_section_position() {
     );
 
     let bundle = app.core.scoped.results.as_mut().unwrap();
-    let (_, response) = bundle.combos[0]
+    let (_, response) = bundle.statics_mut()[0]
         .1
         .member_forces
         .iter_mut()
@@ -628,15 +659,10 @@ fn rc_column_long_term_shear_localizes_invalid_saved_section_position() {
         .iter()
         .find(|member| member.elem == long_term_shear_input::COLUMN)
         .unwrap();
-    assert!(unverified
-        .positions
-        .iter()
-        .any(|position| matches!(&position.outcome,
-            CheckOutcome::Skipped { reason } if reason.contains("保存応答が一致しません")
-        )));
-    assert!(!unverified.positions.iter().any(|position| matches!(&position.outcome,
-        CheckOutcome::Checked(result) if result.components.iter().any(|component| component.kind == CheckKind::Shear)
-    )));
+    assert_eq!(
+        serde_json::to_value(&unverified.positions).unwrap(),
+        expected
+    );
 }
 
 #[test]
@@ -658,7 +684,7 @@ fn rc_column_boundary_gui_saves_biaxial_stress_and_shear_ng() {
             design.design_contract_version,
             Some(DESIGN_CONTRACT_VERSION)
         );
-        let expected_forces = design.member_forces.clone();
+        let expected_forces = design.statics[0].1.member_forces.clone();
         let expected = design.member_checks.clone();
         assert_eq!(expected.len(), 1);
         assert_eq!(expected[0].positions.len(), 4);
@@ -716,7 +742,7 @@ fn rc_column_boundary_gui_saves_biaxial_stress_and_shear_ng() {
         let stale_results = stale.core.scoped.results.as_ref().unwrap();
         assert!(stale_results.has_analysis_results());
         assert!(stale_results.member_checks.is_empty());
-        assert_eq!(stale_results.member_forces, expected_forces);
+        assert_eq!(stale_results.statics[0].1.member_forces, expected_forces);
         assert!(stale.require_selected_static_input().is_ok());
         assert!(stale.current_design_results().is_none());
         stale.run_design_check();
@@ -725,7 +751,7 @@ fn rc_column_boundary_gui_saves_biaxial_stress_and_shear_ng() {
             rechecked.design_contract_version,
             Some(DESIGN_CONTRACT_VERSION)
         );
-        assert_eq!(rechecked.member_forces, expected_forces);
+        assert_eq!(rechecked.statics[0].1.member_forces, expected_forces);
         assert_eq!(
             serde_json::to_value(&rechecked.member_checks).unwrap(),
             serde_json::to_value(&expected).unwrap()
@@ -802,4 +828,31 @@ fn rc_column_tension_gui_preserves_ng_and_invalidates_previous_contract() {
             serde_json::to_value(&expected).unwrap()
         );
     }
+}
+
+#[test]
+fn 保存した組合せは構成ケースを共有し表示用応答を再生成する() {
+    let app = rc_column_seismic_app(sepika_design_jp::QdMethod::Qd2);
+    let results = app.current_design_results().unwrap();
+    let input = &results.input_records;
+    let records: Vec<_> = input
+        .iter()
+        .filter(|(k, _)| matches!(k, ResultInputKey::Static(_) | ResultInputKey::Combo(_)))
+        .collect();
+    assert_eq!(records.len(), 4);
+    assert!(records
+        .iter()
+        .all(|r| std::sync::Arc::ptr_eq(&r.1, &records[0].1)));
+    let expected = results.combo_response(0).unwrap();
+    let bytes = rmp_serde::to_vec_named(results).unwrap();
+    let mut restored: ResultsBundle = rmp_serde::from_slice(&bytes).unwrap();
+    let rows = &restored.input_records;
+    assert!(std::sync::Arc::ptr_eq(&rows[0].1, &rows[1].1));
+    assert_eq!(
+        restored.combo_response(0).unwrap().member_forces,
+        expected.member_forces
+    );
+    assert_eq!(rmp_serde::to_vec_named(&restored).unwrap(), bytes);
+    restored.statics_mut().clear();
+    assert!(restored.combo_response(0).is_none());
 }

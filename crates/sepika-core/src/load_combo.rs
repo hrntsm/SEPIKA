@@ -62,6 +62,8 @@ pub fn standard_combinations(input: &ComboInput) -> Vec<LoadCombination> {
     let ll = input.ll;
     let sf = input.snow_factors.unwrap_or_default();
     let mut combos = vec![LoadCombination {
+        id: crate::ids::LoadCombinationId(0),
+        display_only: false,
         name: "DL + LL".into(),
         terms: vec![(dl, 1.0), (ll, 1.0)],
     }];
@@ -69,6 +71,8 @@ pub fn standard_combinations(input: &ComboInput) -> Vec<LoadCombination> {
     if input.heavy_snow_zone {
         if let Some(snow) = input.snow {
             combos.push(LoadCombination {
+                id: crate::ids::LoadCombinationId(combos.len() as u32),
+                display_only: false,
                 name: format!("DL + LL + {}SL", trim_f64(sf.delta1)),
                 terms: vec![(dl, 1.0), (ll, 1.0), (snow, sf.delta1)],
             });
@@ -77,6 +81,8 @@ pub fn standard_combinations(input: &ComboInput) -> Vec<LoadCombination> {
 
     if let Some(snow) = input.snow {
         combos.push(LoadCombination {
+            id: crate::ids::LoadCombinationId(combos.len() as u32),
+            display_only: false,
             name: "DL + LL + SL".into(),
             terms: vec![(dl, 1.0), (ll, 1.0), (snow, 1.0)],
         });
@@ -108,10 +114,14 @@ fn push_directional(
     let dl = input.dl;
     let ll = input.ll;
     combos.push(LoadCombination {
+        id: crate::ids::LoadCombinationId(combos.len() as u32),
+        display_only: false,
         name: format!("DL + LL + {label}"),
         terms: vec![(dl, 1.0), (ll, 1.0), (case, 1.0)],
     });
     combos.push(LoadCombination {
+        id: crate::ids::LoadCombinationId(combos.len() as u32),
+        display_only: false,
         name: format!("DL + LL - {label}"),
         terms: vec![(dl, 1.0), (ll, 1.0), (case, -1.0)],
     });
@@ -119,10 +129,14 @@ fn push_directional(
         if let Some(snow) = input.snow {
             let d = trim_f64(delta);
             combos.push(LoadCombination {
+                id: crate::ids::LoadCombinationId(combos.len() as u32),
+                display_only: false,
                 name: format!("DL + LL + {d}SL + {label}"),
                 terms: vec![(dl, 1.0), (ll, 1.0), (snow, delta), (case, 1.0)],
             });
             combos.push(LoadCombination {
+                id: crate::ids::LoadCombinationId(combos.len() as u32),
+                display_only: false,
                 name: format!("DL + LL + {d}SL - {label}"),
                 terms: vec![(dl, 1.0), (ll, 1.0), (snow, delta), (case, -1.0)],
             });
@@ -154,7 +168,7 @@ pub fn auto_combinations(
 }
 
 /// 許容応力度に用いる荷重継続時間。名称とは独立に判定する。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LoadDuration {
     Long,
@@ -162,7 +176,7 @@ pub enum LoadDuration {
 }
 
 /// 検定対象の作用。地震用重量の積載ケースは検定用重力荷重に含めない。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LoadAction {
     Gravity,
@@ -172,7 +186,7 @@ pub enum LoadAction {
 }
 
 /// 荷重状態の継続時間と作用。単独ケースは法令の組合せ検定を表さない。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DesignLoadState {
     pub duration: LoadDuration,
     pub action: LoadAction,
@@ -251,17 +265,25 @@ pub fn combination_design_state(
     combo: &LoadCombination,
     cases: &[crate::model::LoadCase],
 ) -> Result<DesignLoadState, String> {
-    let mut terms = effective_combination_terms(combo, cases)
+    let terms = effective_combination_terms(combo, cases)
         .map_err(|reason| format!("荷重組合せ「{}」: {reason}", combo.name))?;
-    terms.sort_unstable_by_key(|(id, _)| *id);
-    combination_design_state_for_terms(&terms, cases)
+    effective_design_state(&terms, cases)
 }
 
-fn combination_design_state_for_terms(
+/// 集約済みの実効係数を荷重ケース ID 順に照合し、検定状態を判定する。
+pub fn effective_design_state(
     terms: &[(LoadCaseId, f64)],
     cases: &[crate::model::LoadCase],
 ) -> Result<DesignLoadState, String> {
     use crate::model::LoadCaseKind as K;
+    let mut sorted;
+    let terms = if terms.is_sorted_by_key(|(id, _)| *id) {
+        terms
+    } else {
+        sorted = terms.to_vec();
+        sorted.sort_unstable_by_key(|(id, _)| *id);
+        &sorted
+    };
     let mut dead = false;
     let mut live = false;
     let mut snow = 0.0;
@@ -320,15 +342,30 @@ fn combination_design_state_for_terms(
     })
 }
 
-/// 表示結果名を保存組合せへ照合して常時G+Pを選ぶ。同名が重複すれば未判定。
-pub fn is_gravity_combination(name: &str, model: &crate::model::Model) -> bool {
-    let mut matches = model.combinations.iter().filter(|c| c.name == name);
-    let Some(combo) = matches.next() else {
-        return false;
-    };
-    matches.next().is_none()
-        && combination_design_state(combo, &model.load_cases)
+/// 保存組合せを一意に特定する。登録位置や表示名は照合に使わない。
+pub fn combination(
+    model: &crate::model::Model,
+    id: crate::ids::LoadCombinationId,
+) -> Result<&LoadCombination, String> {
+    let mut rows = model.combinations.iter().filter(|c| c.id == id);
+    let combo = rows
+        .next()
+        .ok_or_else(|| format!("荷重組合せ ID {} がありません", id.0))?;
+    if rows.next().is_some() {
+        return Err(format!("荷重組合せ ID {} が重複しています", id.0));
+    }
+    Ok(combo)
+}
+
+/// 保存組合せの常時G+Pを判定する。
+pub fn is_gravity_combination(
+    id: crate::ids::LoadCombinationId,
+    model: &crate::model::Model,
+) -> bool {
+    combination(model, id).is_ok_and(|combo| {
+        combination_design_state(combo, &model.load_cases)
             .is_ok_and(|s| s.duration == LoadDuration::Long && s.action == LoadAction::Gravity)
+    })
 }
 
 /// 保存した長期架構用組合せを検証し、ケース別の非ゼロ係数へ正規化する。
@@ -349,7 +386,7 @@ pub fn ultimate_gravity_terms(
         )
     })?;
     terms.sort_unstable_by_key(|(id, _)| *id);
-    let state = combination_design_state_for_terms(&terms, &model.load_cases)
+    let state = effective_design_state(&terms, &model.load_cases)
         .map_err(|reason| format!("gravity_combination_unsupported: {reason}"))?;
     if state.duration != LoadDuration::Long
         || !matches!(state.action, LoadAction::Gravity | LoadAction::Snow)
@@ -560,6 +597,8 @@ mod state_tests {
         let half_ulp = f64::EPSILON / 2.0;
         let max = f64::MAX;
         let combo = LoadCombination {
+            id: crate::ids::LoadCombinationId(0),
+            display_only: false,
             name: "係数集約".into(),
             terms: vec![
                 (LoadCaseId(3), 0.0),
@@ -602,6 +641,8 @@ mod state_tests {
             [-max, max, 1.0],
         ] {
             model.combinations = vec![LoadCombination {
+                id: crate::ids::LoadCombinationId(0),
+                display_only: false,
                 name: "長期架構用".into(),
                 terms: factors
                     .map(|factor| (dead, factor))
@@ -651,6 +692,8 @@ mod state_tests {
                 let mut terms = vec![(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)];
                 terms.extend(extra.clone());
                 let combo = LoadCombination {
+                    id: crate::ids::LoadCombinationId(0),
+                    display_only: false,
                     name: name.into(),
                     terms,
                 };
@@ -677,6 +720,8 @@ mod state_tests {
             terms.extend(extra);
             assert!(combination_design_state(
                 &LoadCombination {
+                    id: crate::ids::LoadCombinationId(1),
+                    display_only: false,
                     name: "DL + LL".into(),
                     terms
                 },

@@ -1,6 +1,6 @@
 # 対象参照を入力版内で照合し、計算開始時の案版を保存する
 
-Status: partially superseded by ADR-0141
+Status: partially superseded by ADR-0141 and ADR-0260
 
 ## 判断
 

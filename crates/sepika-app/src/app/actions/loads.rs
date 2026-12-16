@@ -47,10 +47,6 @@ impl App {
     pub fn sync_gravity_load_cases_action(&mut self) {
         use sepika_job::auto_loads::{compute_gravity_auto_load_cases, sync_gravity_loads};
 
-        if !self.study_is_main() {
-            self.report_error("比較案では入力荷重を変更できません");
-            return;
-        }
         let mut prepared = self.core.model.clone();
         let mut errors = Vec::new();
         let gravity = match compute_gravity_auto_load_cases(&prepared) {
@@ -88,10 +84,6 @@ impl App {
     /// SemiPrecise で固有値解析が未実行の場合は `last_notice` に案内する。
     /// 冪等な同期アクション（`sync_gravity_load_cases_action` と同じ規約）。
     pub fn sync_seismic_load_cases_action(&mut self) {
-        if !self.study_is_main() {
-            self.report_error("比較案では入力荷重を変更できません");
-            return;
-        }
         self.sync_prepared_model(false);
     }
 
@@ -104,10 +96,6 @@ impl App {
 
     /// 現在入力から重量と自動荷重を一括同期する。無変更時は Undo を追加しない。
     pub fn sync_auto_load_cases_action(&mut self) {
-        if !self.study_is_main() {
-            self.report_error("比較案では入力荷重を変更できません");
-            return;
-        }
         self.sync_prepared_model(false);
     }
 
@@ -296,14 +284,20 @@ mod tests {
         app.core.model.load_cases[0].nodal.push(manual.clone());
         app.core.model.combinations = vec![
             LoadCombination {
+                id: sepika_core::ids::LoadCombinationId(0),
+                display_only: false,
                 name: "EY依存".into(),
                 terms: vec![(ey, 1.0)],
             },
             LoadCombination {
+                id: sepika_core::ids::LoadCombinationId(1),
+                display_only: false,
                 name: "EX依存".into(),
                 terms: vec![(ex, 1.0)],
             },
             LoadCombination {
+                id: sepika_core::ids::LoadCombinationId(2),
+                display_only: false,
                 name: "無関係".into(),
                 terms: vec![(LoadCaseId(0), 1.0)],
             },

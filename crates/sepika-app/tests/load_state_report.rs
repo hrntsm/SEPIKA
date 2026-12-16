@@ -14,6 +14,8 @@ fn load_state_csv_keeps_selected_target_terms_duration_and_floor_scope() {
         member: vec![],
     });
     model.combinations = vec![LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "常時,\"任意名\"".into(),
         terms: vec![
             (LoadCaseId(0), 1.0),
@@ -67,4 +69,63 @@ fn load_state_csv_keeps_selected_target_terms_duration_and_floor_scope() {
     let csv = sepika_app::summary::build_report_csv(&app);
     assert!(csv.contains("単独ケース"), "{csv}");
     assert!(csv.contains("法令組合せ未検定"), "{csv}");
+}
+
+#[test]
+fn failed_first_combination_stays_in_scope_when_later_combinations_succeed() {
+    use sepika_app::app::{CheckScope, CheckStatus};
+    use sepika_design_jp::CheckRatioFilter;
+    let mut model = sepika_app::sample::portal_frame();
+    for (id, name, kind) in [
+        (2, "積載", LoadCaseKind::Live),
+        (3, "風未入力", LoadCaseKind::Wind),
+    ] {
+        model.load_cases.push(LoadCase {
+            origin: Default::default(),
+            id: LoadCaseId(id),
+            name: name.into(),
+            kind,
+            nodal: vec![],
+            member: vec![],
+        });
+    }
+    model.combinations = vec![
+        LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            name: "風".into(),
+            display_only: false,
+            terms: vec![
+                (LoadCaseId(0), 1.),
+                (LoadCaseId(2), 1.),
+                (LoadCaseId(3), 1.),
+            ],
+        },
+        LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(1),
+            name: "常時".into(),
+            display_only: false,
+            terms: vec![(LoadCaseId(0), 1.), (LoadCaseId(2), 1.)],
+        },
+    ];
+    let mut app = App::default();
+    assert!(app.load_model(model));
+    app.run_static_all();
+    let bundle = app.current_design_results().unwrap();
+    assert_eq!(bundle.combos.len(), 1);
+    assert_eq!(bundle.design_rows.len(), 2);
+    assert!(
+        matches!(&bundle.design_rows[0].status, CheckStatus::Failed(reason) if reason.contains("風未入力"))
+    );
+    assert_eq!(bundle.detail_index, Some(1));
+    let all = bundle.envelope(CheckScope::All, CheckRatioFilter::Max);
+    assert_eq!((all.included, all.failed), (2, 1));
+    assert!(all.overall.incomplete);
+    assert_ne!(all.overall.verdict(), "OK");
+    assert_eq!(
+        bundle
+            .envelope(CheckScope::Long, CheckRatioFilter::Max)
+            .failed,
+        0
+    );
+    assert!(sepika_app::summary::build_report_csv(&app).contains("風未入力"));
 }

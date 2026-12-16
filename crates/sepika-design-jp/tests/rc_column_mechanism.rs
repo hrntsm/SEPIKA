@@ -1437,9 +1437,7 @@ fn qd1_excludes_foot_girder_yield_when_a_brace_has_offset_at_the_column_foot() {
 
     let mut brace = model.elements[COLUMN.index()].clone();
     brace.id = ElemId(model.elements.len() as u32);
-    brace.kind = ElementKind::Brace {
-        tension_only: false,
-    };
+    brace.kind = ElementKind::Brace;
     brace.nodes = [NodeId(9), NodeId(0)].into_iter().collect();
     brace.end_cond = [EndCondition::Pinned; 2];
     brace.section = Some(section);

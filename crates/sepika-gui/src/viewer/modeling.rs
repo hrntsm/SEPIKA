@@ -152,7 +152,7 @@ fn displayed_class(
             }
         }
         ElementKind::PanelZone => ModelClass::Panel,
-        ElementKind::Brace { .. } => ModelClass::Truss,
+        ElementKind::Brace => ModelClass::Truss,
         ElementKind::NodalSpring | ElementKind::Damper => ModelClass::Other,
     }
 }
@@ -1471,6 +1471,8 @@ mod tests {
                 .collect();
             model.ultimate_gravity_combination = Some(model.combinations.len());
             model.combinations.push(LoadCombination {
+                id: sepika_core::ids::LoadCombinationId(0),
+                display_only: false,
                 name: "保存長期架構G+P".into(),
                 terms: gravity_terms.clone(),
             });
@@ -1758,12 +1760,7 @@ mod tests {
         for analysis in [ModelingAnalysis::Static, ModelingAnalysis::Incremental] {
             assert_eq!(
                 classify(
-                    &elem(
-                        ElementKind::Brace {
-                            tension_only: false
-                        },
-                        ForceRegime::Fiber
-                    ),
+                    &elem(ElementKind::Brace, ForceRegime::Fiber),
                     &model,
                     analysis
                 ),

@@ -1010,12 +1010,7 @@ mod tests {
 
     #[test]
     fn frame_node_counts_stop_prepare_before_mutating_input() {
-        for kind in [
-            ElementKind::Beam,
-            ElementKind::Brace {
-                tension_only: false,
-            },
-        ] {
+        for kind in [ElementKind::Beam, ElementKind::Brace] {
             for nodes in [
                 vec![],
                 vec![NodeId(0)],

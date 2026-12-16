@@ -39,9 +39,7 @@ fn brace_model() -> Model {
             .collect(),
         elements: vec![ElementData {
             id: ElemId(0),
-            kind: ElementKind::Brace {
-                tension_only: false,
-            },
+            kind: ElementKind::Brace,
             nodes: vec![NodeId(0), NodeId(1)].into(),
             section: Some(SectionId(0)),
             local_axis: LocalAxis {

@@ -49,6 +49,13 @@ pub(super) fn strong_bending_material_failure(
         basis: "強軸曲げ応力度だけで材料の許容上限を超えるため不適合".into(),
         detail: String::new(),
         components: vec![CheckComponent {
+            section: crate::SectionCheck::at(
+                forces,
+                crate::SectionComparison::SteelStress {
+                    demand_mpa: sigma_b_mpa,
+                    allowable_mpa: ft_mpa,
+                },
+            ),
             kind: CheckKind::Bending,
             ratio,
             detail: format!("σbX={sigma_b_mpa:.4} N/mm², 材料許容上限={ft_mpa:.4} N/mm²"),
@@ -643,6 +650,24 @@ pub(super) fn check_column(
         _ => String::new(),
     };
     let axial_bending = CheckComponent {
+        section: crate::SectionCheck::at(
+            forces,
+            crate::SectionComparison::SteelInteraction {
+                axial_mpa: axial_stress,
+                strong_mpa: sigma_bx,
+                weak_mpa: sigma_by,
+                compression_limit_mpa: (n < 0.0).then_some(fc_val),
+                tension_limit_mpa: ft_val,
+                strong_limit_mpa: (!matches!(
+                    lateral_buckling,
+                    ColumnLateralBuckling::NoStrongAxisBending
+                ))
+                .then_some(fb_strong),
+                weak_limit_mpa: fb_weak,
+                effective_edges_mpa: effective_ratios
+                    .map(|(_, compression, tension, _, _)| [compression, tension]),
+            },
+        ),
         kind: CheckKind::AxialBending,
         ratio: ratio_axial_bend,
         detail: if let Some((

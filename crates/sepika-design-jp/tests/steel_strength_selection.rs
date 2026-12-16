@@ -445,9 +445,7 @@ fn public_batch_records_unsupported_material_and_keeps_supported_checks() {
     other_section.id = SectionId(1);
     other_section.material = Some(MaterialId(1));
     model.sections.push(other_section);
-    model.elements[0].kind = ElementKind::Brace {
-        tension_only: false,
-    };
+    model.elements[0].kind = ElementKind::Brace;
     let mut other_member = model.elements[0].clone();
     other_member.id = ElemId(1);
     other_member.section = Some(SectionId(1));

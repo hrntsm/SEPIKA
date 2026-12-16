@@ -145,6 +145,7 @@ pub(super) fn include_minimum_tension(
             (required_mm2 / actual_mm2).min(f64::MAX)
         };
         let component = CheckComponent {
+            section: None,
             kind: CheckKind::Provision,
             ratio,
             detail,

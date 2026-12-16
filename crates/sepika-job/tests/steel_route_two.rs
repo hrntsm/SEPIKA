@@ -2,14 +2,33 @@ use sepika_core::dof::{Dof, Dof6Mask};
 use sepika_core::ids::{ElemId, MaterialId, NodeId, SectionId, StoryId};
 use sepika_core::model::{
     default_load_cases, ElementData, ElementKind, EndCondition, ForceRegime, FrameSectionUse,
-    LoadCombination, LocalAxis, Material, MaterialCategory, MemberLoad, MemberLoadKind, Model,
-    NodalLoad, Node, Story,
+    LoadCombination, LocalAxis, Material, MaterialCategory, Model, NodalLoad, Node, Story,
 };
 use sepika_core::section_shape::SectionShape;
 use sepika_element::frame::beam::MemberForces;
-use sepika_job::steel_route_two::steel_route_two_demand;
+fn steel_route_two_demand(
+    model: &Model,
+    combo: &LoadCombination,
+) -> Result<sepika_design_jp::steel_route_two::SteelRouteTwoDemand, String> {
+    let mut model = model.clone();
+    model.combinations = vec![combo.clone()];
+    let batch = sepika_job::static_analysis::CombinationJob::new(&model, 0)?.run()?;
+    let response = combined(&batch);
+    let source = |id| batch.cases.iter().find(|row| row.0 == id).map(|(_, r)| r);
+    let gravity = sepika_solver::statics::linear::complete_design_gravity_forces(
+        &sepika_design_jp::design_load::design_gravity_terms(&model, &combo.terms),
+        |id| source(id).map(|r| r.member_forces.as_slice()),
+    )?;
+    sepika_job::steel_route_two::steel_route_two_demand(
+        &model,
+        &sepika_core::load_combo::effective_combination_terms(combo, &model.load_cases)?,
+        &response.member_forces,
+        &gravity,
+        source,
+    )
+}
 
-fn braced_upper_story(tension_only: bool) -> Model {
+fn braced_upper_story() -> Model {
     let mut elements = Vec::new();
     let mut add = |i, j, section, kind, conditions| {
         elements.push(ElementData {
@@ -36,10 +55,7 @@ fn braced_upper_story(tension_only: bool) -> Model {
     add(3, 5, 0, ElementKind::Beam, [pinned; 2]);
     add(2, 3, 1, ElementKind::Beam, [pinned; 2]);
     add(4, 5, 1, ElementKind::Beam, [pinned; 2]);
-    add(2, 5, 2, ElementKind::Brace { tension_only }, [pinned; 2]);
-    if tension_only {
-        add(3, 4, 2, ElementKind::Brace { tension_only }, [pinned; 2]);
-    }
+    add(2, 5, 2, ElementKind::Brace, [pinned; 2]);
     let stories = (0..3)
         .map(|i| {
             let mut story = Story::new(
@@ -121,7 +137,7 @@ fn braced_upper_story(tension_only: bool) -> Model {
             [force, 0.0, 0.0, 0.0, 0.0, 0.0],
         ));
     }
-    let mut model = Model {
+    Model {
         stories,
         nodes,
         elements,
@@ -129,13 +145,13 @@ fn braced_upper_story(tension_only: bool) -> Model {
         materials: vec![material],
         load_cases,
         ..Default::default()
-    };
-    model.stress_cfg.tension_only_iteration = tension_only;
-    model
+    }
 }
 
 fn combination(model: &Model, sign: f64) -> LoadCombination {
     LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(u32::from(sign < 0.)),
+        display_only: false,
         name: format!("DL + LL + {sign}EX"),
         terms: vec![
             (model.load_cases[0].id, 1.0),
@@ -151,7 +167,7 @@ fn axial(rows: &[(ElemId, MemberForces)], id: u32) -> f64 {
 
 #[test]
 fn applies_story_and_boundary_factors_then_transfers_the_upper_column_demand() {
-    let model = braced_upper_story(false);
+    let model = braced_upper_story();
     let result = steel_route_two_demand(&model, &combination(&model, 1.0)).unwrap();
     assert!(result.unconfirmed.is_empty(), "{:?}", result.unconfirmed);
     assert_eq!(result.direction_issue, None);
@@ -169,88 +185,60 @@ fn applies_story_and_boundary_factors_then_transfers_the_upper_column_demand() {
 #[test]
 fn single_and_batch_route_two_keep_the_unamplified_negative_brace_response() {
     use sepika_job::static_analysis::{compute_static_all, CombinationJob};
-    let mut model = braced_upper_story(true);
+    let mut model = braced_upper_story();
     model.combinations = vec![combination(&model, -1.0)];
-    let single = CombinationJob::new(&model, 0, true).unwrap().run().unwrap();
-    let batch = compute_static_all(model, true).unwrap();
+    let single = CombinationJob::new(&model, 0).unwrap().run().unwrap();
+    let single = combined(&single);
+    let batch = compute_static_all(model).unwrap();
     assert_eq!(batch.combos.len(), 1);
-    assert_eq!(batch.combos[0].1.member_forces, single.member_forces);
-    assert_eq!(axial(&single.member_forces, 6), 0.0);
-    assert!((axial(&single.member_forces, 7) - 1250.0).abs() < 1e-5);
+    assert_eq!(combined(&batch).member_forces, single.member_forces);
+    assert!((axial(&single.member_forces, 6) + 1250.0).abs() < 1e-5);
 }
 
 #[test]
-fn opposite_seismic_direction_uses_its_own_brace_state_and_rejects_new_compression() {
-    let mut model = braced_upper_story(true);
-    let plus = steel_route_two_demand(&model, &combination(&model, 1.0)).unwrap();
-    let minus = steel_route_two_demand(&model, &combination(&model, -1.0)).unwrap();
-    assert_eq!(plus.stories[1].factor, 1.5);
-    assert_eq!(minus.stories[1].factor, 1.5);
-    assert!(plus.stories[1].brace_n > 0.0 && minus.stories[1].brace_n < 0.0);
-    assert!(axial(&plus.member_forces, 6) > 1000.0);
-    assert_eq!(axial(&plus.member_forces, 7), 0.0);
-    assert_eq!(axial(&minus.member_forces, 6), 0.0);
-    assert!(axial(&minus.member_forces, 7) > 1000.0);
-
-    model.load_cases[0].nodal[0].values[0] = 1250.0;
-    let reversed = steel_route_two_demand(&model, &combination(&model, -1.0)).unwrap();
-    assert!(reversed
-        .direction_issue
-        .as_deref()
-        .is_some_and(|reason| reason.contains("筋かい 6") && reason.contains("圧縮")));
-    assert!(reversed
-        .member_forces
-        .iter()
-        .all(|(id, _)| *id != ElemId(6)));
-}
-
-#[test]
-fn slack_diagonal_cannot_stabilize_a_pin_jointed_story() {
-    let mut model = braced_upper_story(true);
-    model.elements.pop();
-    assert!(steel_route_two_demand(&model, &combination(&model, 1.0)).is_ok());
-    assert!(steel_route_two_demand(&model, &combination(&model, -1.0)).is_err());
-}
-
-#[test]
-fn loaded_slack_diagonal_reports_unconfirmed_load_transfer() {
-    let mut model = braced_upper_story(true);
-    model.load_cases[0].member.push(MemberLoad::manual(
-        ElemId(6),
-        [0.8, 0.0, 0.6],
-        MemberLoadKind::Point { a: 2500.0, p: 2.0 },
-    ));
-    let result = steel_route_two_demand(&model, &combination(&model, -1.0));
-    assert!(
-        matches!(result, Err(reason) if reason.contains("無効な引張専用筋かい")
-        && reason.contains("部材荷重"))
-    );
-}
-
-#[test]
-fn opposing_axial_point_loads_report_unconfirmed_compression_inside_a_tension_brace() {
-    let mut model = braced_upper_story(true);
-    for (a, p) in [(1250.0, -40.0), (3750.0, 40.0)] {
-        model.load_cases[0].member.push(MemberLoad::manual(
-            ElemId(6),
-            [0.8, 0.0, 0.6],
-            MemberLoadKind::Point { a, p },
-        ));
+fn opposite_seismic_directions_reverse_the_ordinary_brace_force() {
+    let model = braced_upper_story();
+    for sign in [-1.0, 1.0] {
+        let demand = steel_route_two_demand(&model, &combination(&model, sign)).unwrap();
+        assert_eq!(demand.stories[1].factor, 1.5);
+        assert!((axial(&demand.member_forces, 6) - sign * 1875.0).abs() < 1e-5);
     }
-    let result = steel_route_two_demand(&model, &combination(&model, 1.0));
-    assert!(
-        matches!(result, Err(reason) if reason.contains("筋かいに軸方向の部材荷重")
-        && reason.contains("材内の圧縮"))
-    );
 }
 
 #[test]
-fn active_brace_crossing_two_stories_holds_the_direction() {
-    let mut model = braced_upper_story(true);
+fn brace_crossing_two_stories_reports_unconfirmed_story() {
+    let mut model = braced_upper_story();
     model.elements[6].nodes[0] = NodeId(0);
     let result = steel_route_two_demand(&model, &combination(&model, 1.0)).unwrap();
     assert!(result.stories.iter().all(|story| story.brace_n > 0.0));
     let reason = &result.unconfirmed[&ElemId(6)];
-    assert!(reason.contains("引張専用筋かい 6") && reason.contains("所属層"));
-    assert_eq!(result.direction_issue.as_deref(), Some(reason.as_str()));
+    assert!(reason.contains("所属層"));
 }
+
+#[test]
+fn dead_and_live_cases_share_the_long_term_stiffness_in_both_directions() {
+    let mut model = braced_upper_story();
+    model.stress_cfg.no_long_axial_brace = true;
+    let mut gravity = model.load_cases[0].nodal.clone();
+    gravity[0].values[0] = 250.0;
+    model.load_cases[0].nodal.clone_from(&gravity);
+    model.load_cases[1].nodal = gravity;
+    model.combinations = vec![combination(&model, 1.0), combination(&model, -1.0)];
+    let batch = sepika_job::static_analysis::compute_static_all(model.clone()).unwrap();
+    let case = |i: usize| {
+        &batch
+            .cases
+            .iter()
+            .find(|(id, _)| *id == model.load_cases[i].id)
+            .unwrap()
+            .1
+    };
+    assert_eq!(case(0).member_forces, case(1).member_forces);
+    let long_n = axial(&case(0).member_forces, 6);
+    for sign in [-1.0, 1.0] {
+        let demand = steel_route_two_demand(&model, &combination(&model, sign)).unwrap();
+        assert!((axial(&demand.member_forces, 6) - 2.0 * long_n - sign * 1875.0).abs() < 1e-5);
+    }
+}
+
+include!("support/combined.rs");

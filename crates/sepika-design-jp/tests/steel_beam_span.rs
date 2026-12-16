@@ -140,6 +140,8 @@ fn confirmed_static_check_keeps_its_own_nodal_case_and_effective_combination() {
     let a = analysis.confirmed_linear_static(input::DEAD).unwrap();
     let b = analysis.confirmed_linear_static(input::UNLOADED).unwrap();
     let combo = sepika_core::model::LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "節点荷重の線形和".into(),
         terms: vec![
             (input::DEAD, 1e16),
@@ -153,7 +155,7 @@ fn confirmed_static_check_keeps_its_own_nodal_case_and_effective_combination() {
     assert_eq!(b.source(), &ConfirmedStaticSource::Case(input::UNLOADED));
     assert_eq!(
         combined.source(),
-        &ConfirmedStaticSource::Combination(combo.name)
+        &ConfirmedStaticSource::Combination(combo.id)
     );
     assert_eq!(
         combined.effective_terms(),
@@ -529,27 +531,26 @@ fn point_load_at_the_brace_uses_each_intervals_inner_cut() {
     let terms = [(input::DEAD, 1.0)];
     let rows = check(&model, &solved, LoadTerm::Short, Some(&terms));
     let brace = rows.iter().filter(|(xi, _)| *xi == 0.5).collect::<Vec<_>>();
-    let [(_, CheckOutcome::Checked(result))] = brace.as_slice() else {
+    let [(_, CheckOutcome::Checked(left)), (_, CheckOutcome::Checked(right))] = brace.as_slice()
+    else {
         panic!("{rows:?}");
     };
     // 中央は左側Q=55 kN、右側Q=-45 kN、M=220 kN·m。長い右側の区間が曲げで支配する。
     assert!(
-        result.detail.contains("[4000.000, 8000.000]") && result.detail.contains("集中荷重の右側"),
-        "{result:?}"
+        right.detail.contains("[4000.000, 8000.000]") && right.detail.contains("集中荷重の右側"),
+        "{right:?}"
     );
     assert!(
-        result
-            .components
-            .iter()
-            .any(|c| c.kind == CheckKind::Bending && c.detail.contains("fb=216.8745")),
-        "{result:?}"
+        left.detail.contains("[2000.000, 4000.000]") && left.detail.contains("集中荷重の左側"),
+        "{left:?}"
     );
     assert!(
-        result
-            .components
-            .iter()
-            .any(|c| c.kind == CheckKind::Shear && c.detail.contains("τ=14.0625")),
-        "{result:?}"
+        matches!(right.components.as_slice(),[c] if c.kind==CheckKind::Bending && c.detail.contains("fb=216.8745")),
+        "{right:?}"
+    );
+    assert!(
+        matches!(left.components.as_slice(),[c] if c.kind==CheckKind::Shear && c.detail.contains("τ=17.1875")),
+        "{left:?}"
     );
 }
 

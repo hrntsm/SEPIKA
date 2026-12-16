@@ -24,6 +24,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：検定比の集計は `crates/sepika-app/src/app/check_ratio.rs`。描画は `sepika_gui::viewer::check_ratio::draw_check_ratio`（`crates/sepika-gui/src/viewer/check_ratio.rs`）、`sepika_gui::design_view::design_table`（`crates/sepika-gui/src/design_view.rs`）。
+**実装参照**：検定比の集計は `crates/sepika-design-jp/src/design_batch.rs`。描画は `sepika_gui::viewer::check_ratio::draw_check_ratio_with_view`（`crates/sepika-gui/src/viewer/check_ratio.rs`）、`sepika_gui::design_view::design_table`（`crates/sepika-gui/src/design_view.rs`）。
 
 </div>

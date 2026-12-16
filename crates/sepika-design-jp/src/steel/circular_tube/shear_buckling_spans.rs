@@ -325,7 +325,7 @@ fn connected_transfer_end(
     for other in model.elements.iter().filter(|other| {
         other.id != elem.id
             && other.nodes.contains(&node)
-            && matches!(other.kind, ElementKind::Beam | ElementKind::Brace { .. })
+            && matches!(other.kind, ElementKind::Beam | ElementKind::Brace)
             && !model.generated_wall_origins.contains_key(&other.id)
     }) {
         let ends = model.primary_frame_axis_ends(other).ok()?;

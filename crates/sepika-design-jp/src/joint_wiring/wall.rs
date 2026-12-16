@@ -631,6 +631,7 @@ fn check_walls_selected(
                     basis: "耐震壁せん断参考骨格（横筋βs・終局割線接続）".to_string(),
                     detail: String::new(),
                     components: vec![CheckComponent {
+                        section: None,
                         kind: CheckKind::Shear,
                         ratio,
                         detail,

@@ -49,9 +49,7 @@ fn unamplified_route_2_brace_demand_can_pass_when_amplified_demand_fails() {
             .collect(),
         elements: vec![ElementData {
             id: elem_id,
-            kind: ElementKind::Brace {
-                tension_only: false,
-            },
+            kind: ElementKind::Brace,
             nodes: [NodeId(0), NodeId(1)].into_iter().collect(),
             section: Some(SectionId(0)),
             local_axis: LocalAxis {

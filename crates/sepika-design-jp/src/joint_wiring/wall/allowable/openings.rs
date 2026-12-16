@@ -427,6 +427,7 @@ impl Report {
             demand / resistance
         };
         self.components.push(CheckComponent {
+            section: None,
             kind,
             ratio,
             detail: format!("{detail} 検定比={ratio:.4}"),

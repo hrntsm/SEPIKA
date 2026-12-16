@@ -517,6 +517,8 @@ fn combinations_section(ui: &mut egui::Ui, app: &mut App) {
     }
 
     let mut pending_delete: Option<usize> = None;
+    let mut toggle = None;
+    let mut terms_edit = None;
     if app.session.core.model.combinations.is_empty() {
         ui.label("組合せがありません。下の「自動生成」で作成できます。");
     } else {
@@ -535,7 +537,43 @@ fn combinations_section(ui: &mut egui::Ui, app: &mut App) {
                     })
                     .collect::<Vec<_>>()
                     .join(" + ");
-                ui.label(format!("{}: {}", combo.name, terms_str));
+                let mut display_only = combo.display_only;
+                if ui
+                    .checkbox(&mut display_only, "表示専用")
+                    .on_hover_text("主架構の断面検定と最大検定比の集計から除外します")
+                    .changed()
+                {
+                    toggle = Some(sepika_edit::SetCombinationDisplayOnly {
+                        index: i,
+                        display_only,
+                    });
+                }
+                ui.label(format!(
+                    "{}: {}",
+                    crate::app::combination_label(&app.session.core.model, combo),
+                    terms_str
+                ));
+                ui.menu_button("係数", |ui| {
+                    for (j, &(id, k)) in combo.terms.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(load_case_name(&app.session.core.model, id));
+                            let mut value = k;
+                            if ui
+                                .add(egui::DragValue::new(&mut value).speed(0.01))
+                                .changed()
+                                && value.is_finite()
+                            {
+                                let mut terms = combo.terms.clone();
+                                terms[j].1 = value;
+                                terms_edit = Some(sepika_edit::SetCombinationTerms {
+                                    id: combo.id,
+                                    name: combo.name.clone(),
+                                    terms,
+                                });
+                            }
+                        });
+                    }
+                });
                 if ui
                     .button("🗑")
                     .on_hover_text("この荷重組合せを削除")
@@ -545,6 +583,12 @@ fn combinations_section(ui: &mut egui::Ui, app: &mut App) {
                 }
             });
         }
+    }
+    if let Some(command) = terms_edit {
+        app.apply_model_edit(Box::new(command));
+    }
+    if let Some(command) = toggle {
+        app.apply_model_edit(Box::new(command));
     }
     if let Some(idx) = pending_delete {
         app.apply_model_edit(Box::new(DeleteCombination { index: idx }));

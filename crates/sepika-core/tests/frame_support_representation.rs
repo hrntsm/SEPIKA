@@ -20,9 +20,7 @@ fn 再構築しても床壁の物理境界と割当支持idを保持する() {
 fn ブレース壁パネルは床壁の閉領域を支持しない() {
     for wall in [false, true] {
         for excluded in [
-            ElementKind::Brace {
-                tension_only: false,
-            },
+            ElementKind::Brace,
             ElementKind::Wall,
             ElementKind::PanelZone,
         ] {

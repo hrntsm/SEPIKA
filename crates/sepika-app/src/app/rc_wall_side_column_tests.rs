@@ -114,6 +114,8 @@ fn selected_static_case_and_combo_reach_common_face_and_reject_missing_or_old_re
         member: Vec::new(),
     });
     app.core.model.combinations.push(LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(app.core.model.combinations.len() as u32),
+        display_only: false,
         name: "617同一バッチ".into(),
         terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(20), 1.0)],
     });
@@ -136,7 +138,9 @@ fn selected_static_case_and_combo_reach_common_face_and_reject_missing_or_old_re
             .find(|e| e.kind == sepika_core::model::ElementKind::Wall)
             .unwrap();
         let result = app.core.scoped.results.as_ref().unwrap();
-        let batch: Vec<_> = result
+        let batch: Vec<_> = app
+            .current_static()
+            .unwrap()
             .member_forces
             .iter()
             .map(|(id, f)| (*id, f.at.as_slice()))
@@ -167,13 +171,9 @@ fn selected_static_case_and_combo_reach_common_face_and_reject_missing_or_old_re
             assert!(detail.contains(&expected), "{detail}");
         }
     }
-    app.core
-        .scoped
-        .results
-        .as_mut()
-        .unwrap()
-        .member_forces
-        .retain(|(id, _)| *id != ElemId(1));
+    for (_, case) in app.core.scoped.results.as_mut().unwrap().statics_mut() {
+        case.member_forces.retain(|(id, _)| *id != ElemId(1));
+    }
     app.run_design_check();
     let checks = &app.core.scoped.results.as_ref().unwrap().wall_checks;
     assert!(checks.iter().any(|w| w.kind == WallCheckKind::ReferenceSkeleton && matches!(&w.outcome, CheckOutcome::Skipped {reason} if reason.contains("部材 ID 1"))));

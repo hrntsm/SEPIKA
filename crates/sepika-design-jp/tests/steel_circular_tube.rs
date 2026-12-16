@@ -31,9 +31,7 @@ fn pipe(kind: FrameSectionUse) -> Model {
     section.frame_use = Some(kind);
     model.sections[0] = section;
     if kind == FrameSectionUse::Brace {
-        model.elements[0].kind = ElementKind::Brace {
-            tension_only: false,
-        };
+        model.elements[0].kind = ElementKind::Brace;
     }
     model.elements[0].rigid_zone.face_i = Some(0.0);
     model.elements[0].rigid_zone.face_j = Some(0.0);
@@ -357,9 +355,7 @@ fn generated_ai_force_is_used_for_stresses_without_establishing_a_physical_load_
     rigid_model.sections.push(brace_section);
     let mut brace = rigid_model.elements[0].clone();
     brace.id = ElemId(1);
-    brace.kind = ElementKind::Brace {
-        tension_only: false,
-    };
+    brace.kind = ElementKind::Brace;
     brace.nodes = [NodeId(1), NodeId(3)].into_iter().collect();
     brace.section = Some(SectionId(1));
     rigid_model.elements.push(brace);

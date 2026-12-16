@@ -51,12 +51,12 @@ pub(crate) fn column_design_shear(
     q_signed: Option<f64>,
     index: usize,
     sum_mu: f64,
-) -> Result<f64, &'static str> {
+) -> Result<(f64, QdMethod), &'static str> {
     if qd.method != QdMethod::Qd2 {
         return column_design_shear_with_confirmed_mechanism(qd, pos, q_signed, index, sum_mu);
     }
     let ql = gravity_component(qd, pos, index).ok_or_else(|| gravity_shear_reason(index))?;
-    column_qd2(ql, q_signed, qd.n_factor)
+    column_qd2(ql, q_signed, qd.n_factor).map(|q| (q, QdMethod::Qd2))
 }
 
 pub(super) fn column_design_shear_with_confirmed_mechanism(
@@ -65,16 +65,26 @@ pub(super) fn column_design_shear_with_confirmed_mechanism(
     q_signed: Option<f64>,
     index: usize,
     sum_mu: f64,
-) -> Result<f64, &'static str> {
+) -> Result<(f64, QdMethod), &'static str> {
     let qd1 = mechanism_shear(qd, sum_mu)
         .filter(|value| value.is_finite() && *value > 0.0)
         .ok_or("確認済みの候補から有限で正のQD1を算定できません")?;
     if qd.method == QdMethod::Qd1 {
-        return Ok(qd1);
+        return Ok((qd1, QdMethod::Qd1));
     }
     let ql = gravity_component(qd, pos, index).ok_or_else(|| gravity_shear_reason(index))?;
     let qd2 = column_qd2(ql, q_signed, qd.n_factor)?;
-    Ok(qd1.min(qd2))
+    Ok(smaller_demand(qd1, qd2))
+}
+
+fn smaller_demand(qd1: f64, qd2: f64) -> (f64, QdMethod) {
+    if qd1 < qd2 {
+        (qd1, QdMethod::Qd1)
+    } else if qd2 < qd1 {
+        (qd2, QdMethod::Qd2)
+    } else {
+        (qd1, QdMethod::Min)
+    }
 }
 
 fn column_qd2(ql: f64, q_signed: Option<f64>, factor: f64) -> Result<f64, &'static str> {
@@ -153,13 +163,7 @@ pub(super) fn beam_design_shear(
         (Ok(qd1), Ok(_)) if qd.method == QdMethod::Qd1 => Ok((qd1, QdMethod::Qd1)),
         (Ok(qd1), Ok(ql)) => {
             let qd2 = qd2(ql)?;
-            if qd1 < qd2 {
-                Ok((qd1, QdMethod::Qd1))
-            } else if qd2 < qd1 {
-                Ok((qd2, QdMethod::Qd2))
-            } else {
-                Ok((qd1, QdMethod::Min))
-            }
+            Ok(smaller_demand(qd1, qd2))
         }
         (Err(qd1_reason), Err(ql_reason)) => Err(format!("{qd1_reason}。{ql_reason}")),
         (Err(reason), Ok(_)) => Err(reason),

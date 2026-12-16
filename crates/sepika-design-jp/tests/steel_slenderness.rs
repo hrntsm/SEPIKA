@@ -315,9 +315,7 @@ fn ordinary_steel_compression_uses_explicit_lengths_at_the_numerical_cutoff() {
         sec.iy = 4e-14;
         sec.iz = 4e-14;
         if kind == FrameSectionUse::Brace {
-            model.elements[0].kind = ElementKind::Brace {
-                tension_only: false,
-            };
+            model.elements[0].kind = ElementKind::Brace;
         }
         model.steel_design_attrs[0].lk_y_direct = Some(1e-9);
         model.steel_design_attrs[0].lk_z_direct = Some(5e-10);
@@ -359,9 +357,7 @@ fn girder_and_brace_keep_direct_axes_independent_of_eccentricity() {
             let mut model = model();
             model.sections[0].frame_use = Some(kind);
             if kind == FrameSectionUse::Brace {
-                model.elements[0].kind = ElementKind::Brace {
-                    tension_only: false,
-                };
+                model.elements[0].kind = ElementKind::Brace;
             } else {
                 model.elements[0].rigid_zone.face_i = Some(350.0);
             }

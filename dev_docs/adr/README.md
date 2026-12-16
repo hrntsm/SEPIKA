@@ -133,16 +133,16 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0085](0085-misc-wall-methods-and-rs-analysis.md) | superseded by ADR-0185 | 自立壁の基準剛性を二方式から選択し、Rsは付加剛性を反映して再解析する |
 
 | [0086](0086-initial-stiffness-damping.md) | partially superseded by ADR-0104 | 非線形時刻歴の既定減衰を未載荷の初期剛性比例とする |
-| [0087](0087-gui-owned-study-and-local-ai.md) | partially superseded by ADR-0140 | GUIを検討の所有者とし、外部AIは名前付きパイプで比較案を操作する |
+| [0087](0087-gui-owned-study-and-local-ai.md) | superseded by ADR-0260 | GUIを検討の所有者とし、外部AIは名前付きパイプで比較案を操作する |
 
-| [0088](0088-version-scoped-references.md) | partially superseded by ADR-0141 | 対象参照を入力版内で照合し、計算開始時の案版を保存する |
+| [0088](0088-version-scoped-references.md) | partially superseded by ADR-0141 and ADR-0260 | 対象参照を入力版内で照合し、計算開始時の案版を保存する |
 | [0089](0089-recorded-result-and-quantity-evidence.md) | partially superseded by ADR-0187（固定数量根拠を廃止） | 結果と数量の根拠を固定入力の参照から開く |
 
-| [0090](0090-study-calculation-evidence.md) | partially superseded by ADR-0187（数量の出力と固定数量根拠の保存を廃止） | 検討の計算根拠を現在の案入力と分離して保存する |
+| [0090](0090-study-calculation-evidence.md) | superseded by ADR-0260 | 検討の計算根拠を現在の案入力と分離して保存する |
 
-| [0091](0091-study-comparison-evidence.md) | partially superseded by ADR-0141 and ADR-0187（固定数量根拠を廃止） | 比較用のケース別検定根拠を原本から分け、数量の固定対象を保持する |
+| [0091](0091-study-comparison-evidence.md) | superseded by ADR-0260 | 比較用のケース別検定根拠を原本から分け、数量の固定対象を保持する |
 
-| [0092](0092-confirmed-study-adoption.md) | partially superseded by ADR-0141 | 確認済み断面割当を既存Undoで採用し、判断根拠を固定する |
+| [0092](0092-confirmed-study-adoption.md) | superseded by ADR-0260 | 確認済み断面割当を既存Undoで採用し、判断根拠を固定する |
 | [0093](0093-gui-ai-connection-protocol.md) | superseded by ADR-0140 | GUIの検討操作を限定DACLのパイプと保存受理台帳で中継する |
 | [0094](0094-prepared-ai-study-requests.md) | superseded by ADR-0140 | AI依頼を未開始から保存し、確認元入力を編集対象と分離する |
 | [0095](0095-fixed-steel-quantity-evidence.md) | superseded by ADR-0187 | 固定したS造部材の鋼材数量と全体数量の算定状態を分離する |
@@ -207,7 +207,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0137](0137-column-axial-force-gravity-center.md) | accepted | 長期軸力重心には柱頭の層側断面の材軸圧縮力を使う |
 | [0138](0138-common-planar-column-drift.md) | superseded by ADR-0188 | 二次元線形せん断型の柱剛性に加力方向の共通層間変位を求める |
 | [0139](0139-rc-beam-ultimate-shear-demand.md) | accepted | RC矩形梁の要求せん断力の上側評価を静的終局検定の条件とする |
-| [0140](0140-remove-mcp-and-local-ai.md) | accepted | MCP サーバと GUI の外部 AI 接続を廃止する |
+| [0140](0140-remove-mcp-and-local-ai.md) | partially superseded by ADR-0260 | MCP サーバと GUI の外部 AI 接続を廃止する |
 | [0141](0141-remove-st-bridge.md) | accepted | ST-Bridge の入出力と専用情報の保持を廃止する |
 | [0142](0142-remove-pca-members.md) | accepted | PCa 部材への対応を廃止する |
 | [0143](0143-rc-column-head-shear-factor.md) | accepted | RC柱の短期地震時せん断の柱頭係数を接続節点から決める |
@@ -261,7 +261,7 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0195](0195-steel-column-lateral-buckling-reference-value.md) | superseded by ADR-0196 | H形鋼柱の横座屈で曲げ分布が未確認の場合は参考計算とする |
 | [0196](0196-steel-column-lateral-buckling-default-c.md) | accepted | H形鋼柱の横座屈修正係数が求まらない場合は C=1.0 で算定する |
 | [0197](0197-normal-check-center-within-faces.md) | partially superseded by ADR-0198（集中荷重点と検定位置が一致する場合の共通規則のみ） | フェース間の外にある材中央は断面検定に用いない |
-| [0198](0198-section-check-point-load-sides.md) | accepted | 集中荷重点と一致する検定断面では断面力が存在する各側を検定する |
+| [0198](0198-section-check-point-load-sides.md) | partially superseded by ADR-0262（主架構での切断側の採用単位） | 集中荷重点と一致する検定断面では断面力が存在する各側を検定する |
 | [0199](0199-explicit-section-force-availability.md) | accepted | 通常の断面検定は有限な断面力と理由付きの欠落を区別する |
 | [0200](0200-use-consistent-load-projection-cutoff.md) | accepted | 等価節点力と検定用の断面力回復で方向成分の打ち切りを共有する |
 | [0201](0201-rc-beam-zero-axial-force-for-shear.md) | accepted | 荷重と支持条件で確認したRC梁の軸力ゼロをせん断耐力評価に使う |
@@ -317,9 +317,14 @@ SRC造・CFT造に固有の入力・計算・検定は [ADR 0183](0183-remove-sr
 | [0252](0252-rc-beam-signed-bond-stress.md) | accepted | 非降伏RC梁の付着照査で同じ主筋の荷重別応力度を符号付きで加算する |
 | [0253](0253-continuous-rc-wall-openings.md) | accepted | 開口を含む連続RC耐震壁の許容せん断力を一体算定する範囲 |
 | [0254](0254-rc-beam-second-layer-cutoff.md) | accepted | 曲げ降伏する二段配筋RC梁の打切り筋を鉄筋ごとに照査する |
-| [0255](0255-headless-application.md) | partially superseded by ADR-0256 | GUI から独立して解析・検定・保存結果を扱う公開 API |
-| [0256](0256-gui-session.md) | accepted | 画面状態を GUI クレートで所有する |
+| [0255](0255-headless-application.md) | partially superseded by ADR-0256 and ADR-0260 | GUI から独立して解析・検定・保存結果を扱う公開 API |
+| [0256](0256-gui-session.md) | partially superseded by ADR-0260 | 画面状態を GUI クレートで所有する |
 | [0257](0257-crate-dependencies.md) | accepted | クレートごとに直接依存を制限する |
+| [0258](0258-static-case-design.md) | accepted | ケース別の解析応答から検定用の応力を組み立てる |
+| [0259](0259-combination-checks.md) | partially superseded by ADR-0261 | 全組合せの断面検定結果から支配組合せを求める |
+| [0260](0260-single-project-model.md) | accepted | 設計案比較を廃止し、プロジェクトごとに一つの編集モデルを扱う |
+| [0261](0261-design-execution.md) | accepted | 荷重組合せIDで保存応答と架構検定を対応付ける |
+| [0262](0262-section-selection-and-reuse.md) | accepted | 検定項目ごとに切断側を採用し、組合せの編集とケースの再解析を分ける |
 
 ## 規約
 

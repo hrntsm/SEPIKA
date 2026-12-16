@@ -281,6 +281,7 @@ fn deformed_result_selection_keeps_results_and_only_editing_switches_to_rest_sha
                 story_rigidity: Vec::new(),
                 wall_shares: Vec::new(),
                 parallel_seismic: None,
+                seismic_forces: None,
                 disp,
                 member_forces: vec![],
                 panel_moments: vec![],
@@ -290,7 +291,8 @@ fn deformed_result_selection_keeps_results_and_only_editing_switches_to_rest_sha
                 column_end_axial_forces: Vec::new(),
                 column_end_horizontal_forces: Vec::new(),
             },
-        )],
+        )]
+        .into(),
         ..Default::default()
     });
     app.session.core.scoped.last_static = Some(StaticKey::Case(StaticCaseKey::User(LoadCaseId(0))));
@@ -555,6 +557,7 @@ fn eccentric_deformed_curve_selection_reuses_the_rendered_physical_curve() {
                 story_rigidity: Vec::new(),
                 wall_shares: Vec::new(),
                 parallel_seismic: None,
+                seismic_forces: None,
                 disp,
                 member_forces: vec![],
                 panel_moments: vec![],
@@ -564,7 +567,8 @@ fn eccentric_deformed_curve_selection_reuses_the_rendered_physical_curve() {
                 column_end_axial_forces: Vec::new(),
                 column_end_horizontal_forces: Vec::new(),
             },
-        )],
+        )]
+        .into(),
         ..Default::default()
     });
     app.session.core.scoped.last_static = Some(StaticKey::Case(StaticCaseKey::User(LoadCaseId(0))));
@@ -604,9 +608,7 @@ fn eccentric_deformed_curve_selection_reuses_the_rendered_physical_curve() {
 fn xyz_brace_visible_axis_is_selectable_and_rigid_arm_toggle_preserves_body() {
     let mut app = App::default();
     let mut model = crate::sample::portal_frame();
-    model.elements[2].kind = sepika_core::model::ElementKind::Brace {
-        tension_only: false,
-    };
+    model.elements[2].kind = sepika_core::model::ElementKind::Brace;
     model.sections[1].frame_use = Some(sepika_core::model::FrameSectionUse::Brace);
     model.elements[2].end_offsets_mm = [[0.0, 0.0, 500.0]; 2];
     app.load_model(model);

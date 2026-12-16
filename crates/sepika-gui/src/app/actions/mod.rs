@@ -205,7 +205,6 @@ impl App {
                 Change::Error => self.open_log_dock(),
                 Change::ModelLoaded => {
                     self.ui.scoped = UiModelScoped::default();
-                    self.ui.study = study::StudyView::default();
                     self.ui.view.viewport.reset_model_state();
                     self.ui.view.workspace.secondary.reset_model_state();
                     self.sync_node_edit();
@@ -285,9 +284,6 @@ impl App {
     }
     pub fn open_project_from(&mut self, path: std::path::PathBuf) {
         self.update_session(|session| session.open_project_from(path))
-    }
-    pub fn rerun_after_steel_route_two_setting_changed(&mut self) {
-        self.update_session(Session::rerun_after_steel_route_two_setting_changed)
     }
     #[cfg(test)]
     pub(crate) fn run_linear_static(&mut self, lc: LoadCaseId) {

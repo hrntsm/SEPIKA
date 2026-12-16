@@ -155,6 +155,7 @@ pub(crate) fn check_with_panels<'a>(
         basis: basis.into(),
         detail: String::new(),
         components: vec![CheckComponent {
+            section: None,
             kind: CheckKind::Shear,
             ratio,
             detail: format!(

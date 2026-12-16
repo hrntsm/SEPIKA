@@ -156,9 +156,9 @@ impl App {
 
     fn search_unavailable(&self, state: &Search) -> Option<String> {
         if self.ui.scoped.reference_snapshot.is_some() {
-            Some("読み取り専用の過去入力を閲覧中です。検索から本案へ移動できません。閲覧を閉じてから検索してください。".into())
+            Some("読み取り専用の過去入力を閲覧中です。検索から現在のモデルへ移動できません。閲覧を閉じてから検索してください。".into())
         } else if state.source.as_ref() != Some(&self.input_reference()) {
-            Some("検索元の案・入力版が変わりました。取消して検索を開き直してください。".into())
+            Some("検索元の入力版が変わりました。取消して検索を開き直してください。".into())
         } else if state.pane != self.ui.view.workspace.placement.active {
             Some("操作対象の領域が変わりました。検索を開き直してください。".into())
         } else {
@@ -231,12 +231,9 @@ impl App {
         let unavailable = self.search_unavailable(&state);
         egui::CentralPanel::default().frame(crate::theme::content_panel_frame()).show_inside(root, |ui| {
             ui.heading("対象・操作を検索");
-            ui.label(if self.ui.scoped.reference_snapshot.is_some() { "検索元: 過去入力（読み取り専用）・本案の候補は操作不可".into() } else {
-                format!("検索元: {} / 領域{} / 編集世代 {}", self.study_display_name(), state.pane + 1, state.source.as_ref().map_or(0, |source| source.generation))
+            ui.label(if self.ui.scoped.reference_snapshot.is_some() { "検索元: 過去入力（読み取り専用）・現在のモデルの候補は操作不可".into() } else {
+                format!("検索元: 領域{} / 編集世代 {}", state.pane + 1, state.source.as_ref().map_or(0, |source| source.generation))
             });
-            if let Some(source) = &state.source {
-                crate::theme::name_label(ui, &format!("案: {}", source.proposal));
-            }
             ui.label("部材（断面符号・ID）・断面・階・通り・荷重ケース・画面名。上下キーで選択、Enterで詳細／画面へ、Escで取消。");
             let response = ui.add(egui::TextEdit::singleline(&mut state.query).hint_text("例: G1、2階、静的解析").desired_width(f32::INFINITY));
             if state.focus_query { response.request_focus(); state.focus_query = false; }

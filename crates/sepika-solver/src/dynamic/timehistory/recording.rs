@@ -117,8 +117,8 @@ pub(crate) fn member_forces_nonlinear(
                 ))
             };
             let forces = behavior.state_member_forces(&ctx);
-            let required = response.is_some()
-                || matches!(elem.kind, ElementKind::Beam | ElementKind::Brace { .. });
+            let required =
+                response.is_some() || matches!(elem.kind, ElementKind::Beam | ElementKind::Brace);
             let Some(forces) = forces else {
                 return if required {
                     Err(error("部材内力を取得できません"))

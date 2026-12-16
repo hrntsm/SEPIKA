@@ -222,6 +222,95 @@ pub fn metric_verdict_text(value: Option<bool>) -> &'static str {
     }
 }
 
+fn batch_report(out: &mut String, results: &ResultsBundle, model: &sepika_core::model::Model) {
+    use crate::app::{CheckScope, CheckStatus};
+    use sepika_design_jp::CheckRatioFilter;
+    use std::fmt::Write;
+    out.push_str(
+        "\n[断面検定対象組合せ]\n登録順,名称,期間,判定,算定済み最大,荷重ケースID×実効係数,理由\n",
+    );
+    let (all, maxima) = sepika_design_jp::design_batch::batch_summary(&results.design_rows);
+    for (i, row) in results.design_rows.iter().enumerate() {
+        let (verdict, reason) = match &row.status {
+            CheckStatus::DisplayOnly => ("表示専用", ""),
+            CheckStatus::Failed(reason) => ("未検定", reason.as_str()),
+            CheckStatus::Checked(_) => ("", ""),
+        };
+        let term = match row.term() {
+            Some(sepika_design_jp::LoadTerm::Long) => "長期",
+            Some(sepika_design_jp::LoadTerm::Short) => "短期",
+            None => "未判定",
+        };
+        let max = maxima[i];
+        let terms = results
+            .design_load_terms(model, Some(i))
+            .into_iter()
+            .map(|(id, k)| format!("{}×{k}", id.0))
+            .collect::<Vec<_>>()
+            .join(" ");
+        writeln!(
+            out,
+            "{},{},{},{},{},{},{}",
+            i + 1,
+            csv_cell(&crate::app::combination_label(
+                model,
+                &model.combinations[i]
+            )),
+            term,
+            if verdict.is_empty() {
+                max.verdict()
+            } else {
+                verdict
+            },
+            max.governing
+                .map_or_else(String::new, |g| g.component.ratio.to_string()),
+            csv_cell(&terms),
+            csv_cell(reason)
+        )
+        .unwrap();
+    }
+    out.push_str("\n[全組合せの最大検定比]\n集約範囲,対象,位置ξ,検定項目,算定済み最大,判定,採用組合せ,計算根拠\n");
+    for (env, name) in [
+        (all, "全組合せ"),
+        (
+            results.envelope(CheckScope::Long, CheckRatioFilter::Max),
+            "長期",
+        ),
+        (
+            results.envelope(CheckScope::Short, CheckRatioFilter::Max),
+            "短期",
+        ),
+    ] {
+        let mut write = |label: &str, max: &crate::app::design_batch::Maximum| {
+            if let Some(g) = max.governing {
+                writeln!(
+                    out,
+                    "{name},{},{},{},{},{},{},{}",
+                    csv_cell(label),
+                    g.position.map_or_else(String::new, |p| p.xi.to_string()),
+                    g.component.kind.label(),
+                    g.component.ratio,
+                    max.verdict(),
+                    csv_cell(results.check_name(g.index)),
+                    csv_cell(&g.component.detail)
+                )
+                .unwrap();
+            } else {
+                writeln!(out, "{name},{},,,,{},,", csv_cell(label), max.verdict()).unwrap();
+            }
+        };
+        write("主架構全体", &env.overall);
+        for (target, max) in &env.targets {
+            write(&target.label(), max);
+        }
+        for (id, positions) in &env.positions {
+            for (&bits, max) in positions {
+                write(&format!("部材{} ξ={}", id.0, f64::from_bits(bits)), max);
+            }
+        }
+    }
+}
+
 /// 解析・検定結果を CSV テキストにまとめる（レポートタブの出力）。
 pub fn build_report_csv(app: &App) -> String {
     let mut out = String::new();
@@ -423,7 +512,7 @@ pub fn build_report_csv(app: &App) -> String {
         }
     }
 
-    for (key, st) in &results.statics {
+    for (key, st) in results.statics.iter() {
         let label = match key {
             StaticCaseKey::User(lc_id) => model
                 .load_cases
@@ -452,26 +541,23 @@ pub fn build_report_csv(app: &App) -> String {
         ));
     }
 
+    let current = app.current_design_results();
+    let design_available = current.is_some();
     {
         use sepika_core::load_combo::{LoadAction, LoadDuration};
-        let (target, key, name, terms) = match app.core.scoped.last_static {
+        let detail = results.detail_key();
+        let (target, key, name) = match detail {
             Some(StaticKey::Combo(index)) => {
                 let name = results
                     .combos
                     .get(index)
                     .map(|(name, _)| name.as_str())
                     .unwrap_or("");
-                let matches: Vec<_> = model
-                    .combinations
-                    .iter()
-                    .filter(|c| c.name == name)
-                    .collect();
-                let terms = if matches.len() == 1 {
-                    matches[0].terms.clone()
-                } else {
-                    vec![]
-                };
-                ("保存組合せ", format!("combo:{index}"), name, terms)
+                (
+                    "保存組合せ",
+                    format!("combo:{}", results.combos[index].1.id.0),
+                    name,
+                )
             }
             Some(StaticKey::Case(key)) => {
                 let id = match key {
@@ -484,12 +570,21 @@ pub fn build_report_csv(app: &App) -> String {
                     id.map(|id| format!("case:{}", id.0))
                         .unwrap_or_else(|| format!("{key:?}")),
                     case.map(|c| c.name.as_str()).unwrap_or(""),
-                    id.map(|id| vec![(id, 1.0)]).unwrap_or_default(),
                 )
             }
-            None => ("未選択", String::new(), "", vec![]),
+            None => ("未選択", String::new(), ""),
         };
-        let state = app.selected_design_load_state();
+        let state = match detail {
+            Some(StaticKey::Combo(index)) => results
+                .combos
+                .get(index)
+                .ok_or_else(|| "組合せがありません".to_string())
+                .and_then(|(_, c)| {
+                    sepika_job::member_design::DesignLoad::Combination(c.id).state(model)
+                }),
+            Some(StaticKey::Case(case)) => case.design_load().state(model),
+            None => Err("未選択".into()),
+        };
         let (duration, action, diagnostic) = match &state {
             Ok(state) => (
                 match state.duration {
@@ -521,16 +616,19 @@ pub fn build_report_csv(app: &App) -> String {
             csv_cell(&diagnostic)
         ));
         out.push_str("法的全条件,未確認\n");
-        out.push_str(if app.require_design_input().is_err() {
+        out.push_str(if !design_available {
             "結果状態,要再計算（モデル編集前の検定結果）\n"
-        } else if app.core.scoped.last_static.is_none() {
+        } else if detail.is_none() {
             "結果状態,未選択\n"
         } else {
             "結果状態,計算済み\n"
         });
         out.push_str("\n[検定荷重項]\nケースID,名称,種別,係数\n");
-        for (id, factor) in terms {
-            let case = model.load_cases.iter().find(|c| c.id == id);
+        for (id, factor) in current
+            .into_iter()
+            .flat_map(|b| b.design_load_terms(model, b.detail_index))
+        {
+            let case = model.load_case(id);
             out.push_str(&format!(
                 "{},{},{},{}\n",
                 id.0,
@@ -555,7 +653,9 @@ pub fn build_report_csv(app: &App) -> String {
         ));
     }
 
-    let design_available = app.require_design_input().is_ok();
+    if design_available && results.check_all_combinations {
+        batch_report(&mut out, results, model);
+    }
     if !design_available {
         out.push_str("\n[検定結果状態]\n利用不可,検定の生成入力が欠落または不一致です。検定を再実行してください\n");
     }
@@ -596,11 +696,7 @@ pub fn build_report_csv(app: &App) -> String {
     }
 
     if design_available && !results.wall_checks.is_empty() {
-        out.push_str(if app.require_design_input().is_err() {
-            "\n[耐震壁結果状態]\n要再計算,モデル編集前の検定結果です\n"
-        } else {
-            "\n[耐震壁結果状態]\n計算済み\n"
-        });
+        out.push_str("\n[耐震壁結果状態]\n計算済み\n");
         let summary = crate::app::displayed_wall_summary(&results.wall_checks);
         let wall_checks = crate::app::displayed_wall_checks(&results.wall_checks);
         out.push_str("\n[耐震壁検定集計]\n壁枚数,検定件数,合格,NG,未検定,対象外,最大検定比\n");
@@ -1791,6 +1887,8 @@ mod tests {
         model
             .combinations
             .push(sepika_core::model::LoadCombination {
+                id: sepika_core::ids::LoadCombinationId(0),
+                display_only: false,
                 name: "G+P".into(),
                 terms: vec![
                     (sepika_core::ids::LoadCaseId(0), 1.0),
@@ -1834,22 +1932,24 @@ mod tests {
                 let results = app.core.scoped.results.as_mut().unwrap();
                 if failure == "欠測" {
                     results
-                        .statics
+                        .statics_mut()
                         .retain(|(key, _)| *key != StaticCaseKey::Seismic(direction));
                 } else if failure == "識別欠落" {
                     results.input_records.retain(|(key, _)| {
                         *key != ResultInputKey::Static(StaticCaseKey::Seismic(direction))
                     });
                 } else {
-                    results
-                        .input_records
-                        .iter_mut()
-                        .find(|(key, _)| {
-                            *key == ResultInputKey::Static(StaticCaseKey::Seismic(direction))
-                        })
-                        .unwrap()
-                        .1
-                        .push(0);
+                    std::sync::Arc::make_mut(
+                        &mut results
+                            .input_records
+                            .iter_mut()
+                            .find(|(key, _)| {
+                                *key == ResultInputKey::Static(StaticCaseKey::Seismic(direction))
+                            })
+                            .unwrap()
+                            .1,
+                    )
+                    .push(0);
                 }
                 let m = seismic_story_metrics(&app).remove(0);
                 assert_eq!(m.rs_ok.is_none(), direction == SeismicDir::X);
@@ -1883,22 +1983,24 @@ mod tests {
             let expected = seismic_story_metrics(&app).remove(0);
             assert!(expected.re.is_ok());
             let results = app.core.scoped.results.as_mut().unwrap();
-            let name = results.combos[0].0.clone();
+            let id = results.combos[0].1.id;
             assert!(sepika_core::load_combo::is_gravity_combination(
-                &name,
+                id,
                 &app.core.model
             ));
-            let key = ResultInputKey::Combo(name.clone());
+            let key = ResultInputKey::Combo(id);
             if unknown {
                 results.input_records.retain(|(saved, _)| *saved != key);
             } else {
-                results
-                    .input_records
-                    .iter_mut()
-                    .find(|(saved, _)| *saved == key)
-                    .unwrap()
-                    .1
-                    .push(0);
+                std::sync::Arc::make_mut(
+                    &mut results
+                        .input_records
+                        .iter_mut()
+                        .find(|(saved, _)| *saved == key)
+                        .unwrap()
+                        .1,
+                )
+                .push(0);
             }
             let m = seismic_story_metrics(&app).remove(0);
             assert_eq!(m.rs, Ok(1.0));
@@ -1913,9 +2015,13 @@ mod tests {
         for long_term in [false, true] {
             let mut app = metrics_810_app(long_term);
             let results = app.core.scoped.results.as_mut().unwrap();
-            results
-                .combos
-                .push(("無関係な組合せ".into(), results.statics[0].1.clone()));
+            results.combos.push((
+                "無関係な組合せ".into(),
+                crate::app::StoredCombination::new(
+                    sepika_core::ids::LoadCombinationId(99),
+                    vec![(results.statics[0].0, 1.0)],
+                ),
+            ));
             app.core.analysis_cfg.push_steps += 1;
             app.core.analysis_cfg.push_max_disp += 1.0;
             for dir in [SeismicDir::X, SeismicDir::Y] {
@@ -1982,6 +2088,7 @@ mod tests {
                 story_rigidity: Vec::new(),
                 wall_shares: Vec::new(),
                 parallel_seismic: None,
+                seismic_forces: None,
                 disp: vec![[0.0; 6]; 4],
                 member_forces: vec![],
                 panel_moments: vec![],
@@ -2367,7 +2474,7 @@ mod tests {
         app.generate_stories_action();
         app.run_seismic(SeismicDir::X);
         assert!(app.core.scoped.last_error.is_none());
-        let st = &mut app.core.scoped.results.as_mut().unwrap().statics[0].1;
+        let st = &mut app.core.scoped.results.as_mut().unwrap().statics_mut()[0].1;
         st.disp[2][0] = 18.0;
         st.disp[3][0] = 10.0;
         app.core.analysis_cfg.seismic_dir = SeismicDir::X;
@@ -2381,7 +2488,7 @@ mod tests {
             .results
             .as_mut()
             .unwrap()
-            .statics
+            .statics_mut()
             .push((user_case, other_case));
         app.core.scoped.last_static = Some(StaticKey::Case(user_case));
         let metric = seismic_story_metrics(&app).remove(0);
@@ -2578,38 +2685,42 @@ mod tests {
         use sepika_design_jp::{CheckComponent, CheckKind, CheckOutcome, CheckResult};
         let mut app = App::default();
         let results = ResultsBundle {
-            joint_checks: vec![
-                JointCheck {
-                    node: sepika_core::ids::NodeId(0),
-                    label: "パネルゾーン(S) X-Z".into(),
-                    kind: sepika_design_jp::joint_wiring::JointKind::Panel {
-                        axis: None,
-                        issue: None,
+            unassigned: crate::app::FrameChecks {
+                joint_checks: vec![
+                    JointCheck {
+                        node: sepika_core::ids::NodeId(0),
+                        label: "パネルゾーン(S) X-Z".into(),
+                        kind: sepika_design_jp::joint_wiring::JointKind::Panel {
+                            axis: None,
+                            issue: None,
+                        },
+                        seismic_scope: None,
+                        outcome: CheckOutcome::Skipped {
+                            reason: "接合部 ID 0 db=580/480 上位置差=50 下位置差=-50 段違い".into(),
+                        },
                     },
-                    seismic_scope: None,
-                    outcome: CheckOutcome::Skipped {
-                        reason: "接合部 ID 0 db=580/480 上位置差=50 下位置差=-50 段違い".into(),
-                    },
-                },
-                JointCheck {
-                    node: sepika_core::ids::NodeId(0),
-                    label: "パネルゾーン(S) Y-Z".into(),
-                    kind: sepika_design_jp::joint_wiring::JointKind::Panel {
-                        axis: None,
-                        issue: None,
-                    },
-                    seismic_scope: None,
-                    outcome: CheckOutcome::Checked(CheckResult {
-                        basis: "標準形式".into(),
-                        detail: String::new(),
-                        components: vec![CheckComponent {
-                            kind: CheckKind::Shear,
-                            ratio: 0.5,
+                    JointCheck {
+                        node: sepika_core::ids::NodeId(0),
+                        label: "パネルゾーン(S) Y-Z".into(),
+                        kind: sepika_design_jp::joint_wiring::JointKind::Panel {
+                            axis: None,
+                            issue: None,
+                        },
+                        seismic_scope: None,
+                        outcome: CheckOutcome::Checked(CheckResult {
+                            basis: "標準形式".into(),
                             detail: String::new(),
-                        }],
-                    }),
-                },
-            ],
+                            components: vec![CheckComponent {
+                                section: None,
+                                kind: CheckKind::Shear,
+                                ratio: 0.5,
+                                detail: String::new(),
+                            }],
+                        }),
+                    },
+                ],
+                ..Default::default()
+            },
             ..Default::default()
         };
         app.core.scoped.results = Some(results);

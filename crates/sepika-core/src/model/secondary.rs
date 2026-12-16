@@ -1114,9 +1114,7 @@ mod tests {
         for kind in [
             ElementKind::Wall,
             ElementKind::PanelZone,
-            ElementKind::Brace {
-                tension_only: false,
-            },
+            ElementKind::Brace,
             ElementKind::NodalSpring,
             ElementKind::Damper,
         ] {

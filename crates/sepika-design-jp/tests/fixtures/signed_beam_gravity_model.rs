@@ -109,6 +109,8 @@ pub fn model() -> Model {
     });
     model.combinations = vec![
         LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
             name: "独立選択".into(),
             terms: vec![
                 (LoadCaseId(0), 1.0),
@@ -117,6 +119,8 @@ pub fn model() -> Model {
             ],
         },
         LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(1),
+            display_only: false,
             name: "独立重力".into(),
             terms: vec![(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)],
         },

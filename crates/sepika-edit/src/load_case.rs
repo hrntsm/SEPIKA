@@ -182,11 +182,30 @@ fn shift_load_case_ids(model: &mut Model, mut f: impl FnMut(&mut LoadCaseId)) {
     }
 }
 
+/// 組合せIDを維持したまま名称と荷重項を更新する。
+pub struct SetCombinationTerms {
+    pub id: sepika_core::ids::LoadCombinationId,
+    pub name: String,
+    pub terms: Vec<(LoadCaseId, f64)>,
+}
+impl EditCommand for SetCombinationTerms {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let Some(combo) = model.combinations.iter_mut().find(|c| c.id == self.id) else {
+            return Box::new(Noop);
+        };
+        Box::new(Self {
+            id: self.id,
+            name: std::mem::replace(&mut combo.name, self.name.clone()),
+            terms: std::mem::replace(&mut combo.terms, self.terms.clone()),
+        })
+    }
+    fn label(&self) -> &str {
+        "荷重組合せの編集"
+    }
+}
+
 /// 荷重組合せ追加。末尾に追加する。逆操作は末尾の組合せ削除。
 ///
-/// `LoadCombination` は ID を持たず配列インデックスのみで管理されるため、
-/// 他の追加系コマンド（[`AddLoadCase`] 等）と異なり ID 採番は発生しない。
-/// 参照する `LoadCaseId` の存在チェックは行わない（[`Model::validate`] も
 /// 組合せの `LoadCaseId` 参照はダングリングチェックの対象外であり、既存の
 /// [`DeleteLoadCase`] が参照側で削除を防ぐことで整合性を保っている）。
 pub struct AddCombination {
@@ -195,13 +214,47 @@ pub struct AddCombination {
 
 impl EditCommand for AddCombination {
     fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
-        model.combinations.push(self.combo.clone());
+        let mut combo = self.combo.clone();
+        if model.combinations.iter().any(|c| c.id == combo.id) {
+            let ids: std::collections::HashSet<_> =
+                model.combinations.iter().map(|c| c.id).collect();
+            combo.id = (0..=u32::MAX)
+                .map(sepika_core::ids::LoadCombinationId)
+                .find(|id| !ids.contains(id))
+                .expect("荷重組合せIDが枯渇しました");
+        }
+        model.combinations.push(combo);
         let index = model.combinations.len() - 1;
         Box::new(DeleteCombination { index })
     }
 
     fn label(&self) -> &str {
         "荷重組合せ追加"
+    }
+}
+
+pub struct SetCombinationDisplayOnly {
+    pub index: usize,
+    pub display_only: bool,
+}
+
+impl EditCommand for SetCombinationDisplayOnly {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let Some(combo) = model.combinations.get_mut(self.index) else {
+            return Box::new(Noop);
+        };
+        Box::new(Self {
+            index: self.index,
+            display_only: std::mem::replace(&mut combo.display_only, self.display_only),
+        })
+    }
+
+    fn affects_calculation(&self) -> bool {
+        false
+    }
+
+    fn label(&self) -> &str {
+        "組合せの断面検定対象を変更"
     }
 }
 

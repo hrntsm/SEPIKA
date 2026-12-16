@@ -55,6 +55,8 @@ pub fn with_explicit_frame_gravity(
     });
     let index = existing.unwrap_or_else(|| {
         model.combinations.push(LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
             name: "保存長期架構G+P".into(),
             terms: model
                 .load_cases
@@ -124,7 +126,10 @@ impl App {
     pub fn apply_test_result(&mut self, result: JobResult) {
         self.apply_job_result(result);
     }
-    pub fn exclude_test_results(&mut self, excluded: &(Vec<StaticCaseKey>, Vec<String>)) {
+    pub fn exclude_test_results(
+        &mut self,
+        excluded: &(Vec<StaticCaseKey>, Vec<sepika_core::ids::LoadCombinationId>),
+    ) {
         self.remove_excluded_static_results(excluded);
     }
     pub fn accept_test_wave(&mut self, source: &TimeHistorySource, lumped: bool) {

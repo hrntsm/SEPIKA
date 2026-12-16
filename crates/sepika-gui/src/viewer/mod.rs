@@ -68,7 +68,7 @@ fn primary_shape_ends(
     elem: &sepika_core::model::ElementData,
 ) -> Option<[[f64; 3]; 2]> {
     use sepika_core::model::{FrameSectionUse, SupportMemberId};
-    if matches!(elem.kind, sepika_core::model::ElementKind::Brace { .. }) {
+    if matches!(elem.kind, sepika_core::model::ElementKind::Brace) {
         return primary_display_ends(model, elem, None, 0.0);
     }
     if elem.kind.is_primary_frame_support()
@@ -650,8 +650,12 @@ pub fn viewer_panel_with_view(
     view.prepare_coordinate_edit(app);
     let mode = view.view_mode;
     let mode_idx = view.view_mode_idx;
-    let design_source_matches = !view.static_unavailable
-        && (view.static_key.is_none() || view.static_key == app.session.core.scoped.last_static);
+    let design_source_matches = app.session.core.scoped.results.as_ref().is_none_or(|r| {
+        r.matches_check_view(
+            view.static_key.or(app.session.core.scoped.last_static),
+            view.static_unavailable,
+        )
+    });
 
     let frame = view
         .frame_target
@@ -1173,7 +1177,7 @@ pub fn viewer_panel_with_view(
     let checked_node_hover =
         if cube_hover.is_none() && mode == ViewMode::CheckRatio && design_source_matches {
             response.hover_pos().and_then(|pos| {
-                check_ratio::pick_nearest_checked_node(app, &pts, pos, filter)
+                check_ratio::pick_nearest_checked_node(app, &pts, pos, filter, view.check_scope)
                     .filter(|&(_, d)| d <= check_ratio::NODE_HOVER_THRESHOLD)
             })
         } else {
@@ -1316,7 +1320,7 @@ pub fn viewer_panel_with_view(
         );
     }
     if mode == ViewMode::CheckRatio && design_source_matches {
-        check_ratio::draw_check_ratio_with_view(
+        let envelope = check_ratio::draw_check_ratio_with_view(
             view,
             &painter,
             app,
@@ -1325,12 +1329,14 @@ pub fn viewer_panel_with_view(
             &proj,
             filter,
         );
-        if let Some((idx, _)) = checked_node_hover {
-            if let Some(node) = app.session.core.model.nodes.get(idx) {
-                check_ratio::show_node_check_tooltip(ui, app, node.id);
+        if let Some(envelope) = envelope {
+            if let Some((idx, _)) = checked_node_hover {
+                if let Some(node) = app.session.core.model.nodes.get(idx) {
+                    check_ratio::show_node_check_tooltip(ui, app, node.id, &envelope);
+                }
+            } else if let Some(id) = hovered_member {
+                check_ratio::show_check_tooltip(ui, app, id, &envelope);
             }
-        } else if let Some(id) = hovered_member {
-            check_ratio::show_check_tooltip(ui, app, id);
         }
     }
     if mode == ViewMode::Hinge {

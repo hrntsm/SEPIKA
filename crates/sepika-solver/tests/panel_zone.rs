@@ -644,6 +644,8 @@ fn public_pushover_accepts_two_sided_panels_and_rejects_one_sided_panels() {
             member: vec![],
         });
         model.combinations = vec![LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
             name: "重力".into(),
             terms: vec![(LoadCaseId(1), 1.0), (LoadCaseId(2), 1.0)],
         }];

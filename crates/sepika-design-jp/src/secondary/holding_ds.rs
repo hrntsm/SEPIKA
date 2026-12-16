@@ -207,7 +207,7 @@ impl DsInput<'_> {
         };
         let rebar_mat = model.element_rebar_material(elem);
         let shear_mat = model.element_shear_rebar_material(elem);
-        let is_brace_elem = matches!(elem.kind, sepika_core::model::ElementKind::Brace { .. })
+        let is_brace_elem = matches!(elem.kind, sepika_core::model::ElementKind::Brace)
             || (!matches!(elem.kind, sepika_core::model::ElementKind::Wall)
                 && crate::MemberKind::of_element(elem, model) == crate::MemberKind::Brace);
         let elem_steel = member_structure_kind(model, elem).is_steel_like();

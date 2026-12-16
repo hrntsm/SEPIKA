@@ -126,12 +126,7 @@ fn assembled_translation_mass(model: &Model, dof: Dof) -> f64 {
 
 #[test]
 fn nodal_only_mass_ignores_unused_member_reference_but_consistent_mass_rejects_it() {
-    for kind in [
-        ElementKind::Beam,
-        ElementKind::Brace {
-            tension_only: false,
-        },
-    ] {
+    for kind in [ElementKind::Beam, ElementKind::Brace] {
         let mut model = model(kind, false);
         model.nodes[1].mass = Some([2.0, 2.0, 2.0, 0.0, 0.0, 0.0]);
         model.elements[0].local_axis.ref_vector = [f64::NAN, 0.0, 0.0];
@@ -184,9 +179,7 @@ fn ダンパー総重量は全体質量行列へ一度だけ計上し両方式�
     for kind in [
         ElementKind::Damper,
         ElementKind::Beam,
-        ElementKind::Brace {
-            tension_only: false,
-        },
+        ElementKind::Brace,
         ElementKind::Beam,
     ] {
         for method in [MassMethod::CorrectedLumped, MassMethod::LumpedOnly] {
@@ -1052,12 +1045,7 @@ fn 通常部材の階生成後のゼロ重量置換追加は再生成するま�
 #[test]
 fn brace_damper_mass_ignores_unused_section_and_material_but_analysis_requires_them() {
     for method in [MassMethod::CorrectedLumped, MassMethod::LumpedOnly] {
-        let mut source = model(
-            ElementKind::Brace {
-                tension_only: false,
-            },
-            true,
-        );
+        let mut source = model(ElementKind::Brace, true);
         let generated = generate_stories_with_opts(&source, &[], true, method).unwrap();
         apply_stories(&mut source, generated, method);
         let map = DofMap::build(&source);
@@ -1093,12 +1081,7 @@ fn brace_damper_mass_ignores_unused_section_and_material_but_analysis_requires_t
 
 #[test]
 fn brace_element_mass_ignores_unused_young_modulus_but_analysis_rejects_it() {
-    let mut source = model(
-        ElementKind::Brace {
-            tension_only: false,
-        },
-        false,
-    );
+    let mut source = model(ElementKind::Brace, false);
     source.mass_method = MassMethod::CorrectedLumped;
     let map = DofMap::build(&source);
     let reducer = sepika_solver::common::constraint::Reducer::build(&source, &map);

@@ -181,6 +181,8 @@ fn wall_pair(continuous: bool) -> App {
     model
         .combinations
         .push(sepika_core::model::LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(0),
+            display_only: false,
             name: "保存G+P+W".into(),
             terms: vec![
                 (LoadCaseId(0), 1.0),
@@ -214,14 +216,20 @@ fn wall_pair(continuous: bool) -> App {
         app.session.core.scoped.last_static,
         Some(StaticKey::Combo(0))
     );
-    assert!(!results.member_forces.is_empty());
-    assert!(results.member_forces.iter().all(|(_, forces)| forces
-        .at
+    assert!(!app.current_static().unwrap().member_forces.is_empty());
+    assert!(app
+        .current_static()
+        .unwrap()
+        .member_forces
         .iter()
-        .all(|(_, values)| values.iter().all(|value| *value == 0.0))));
-    assert!(!results.combos[0].1.disp.is_empty());
-    assert!(results.combos[0]
-        .1
+        .all(|(_, forces)| forces
+            .at
+            .iter()
+            .all(|(_, values)| values.iter().all(|value| *value == 0.0))));
+    assert!(!results.combo_response(0).unwrap().disp.is_empty());
+    assert!(results
+        .combo_response(0)
+        .unwrap()
         .disp
         .iter()
         .flatten()
@@ -324,6 +332,8 @@ fn wall_status_app_csv_save_and_recalculation_keep_keys_and_none() {
         .model
         .combinations
         .push(sepika_core::model::LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(1),
+            display_only: false,
             name: "DL+E,独立".into(),
             terms: vec![
                 (LoadCaseId(0), 1.0),
@@ -366,6 +376,8 @@ fn wall_status_app_csv_save_and_recalculation_keep_keys_and_none() {
         .model
         .combinations
         .push(sepika_core::model::LoadCombination {
+            id: sepika_core::ids::LoadCombinationId(2),
+            display_only: false,
             name: "DL-E".into(),
             terms: vec![
                 (LoadCaseId(0), 1.0),
@@ -445,7 +457,9 @@ fn wall_status_app_csv_save_and_recalculation_keep_keys_and_none() {
         Some(0.0)
     );
     let bundle = app.session.core.scoped.results.as_mut().unwrap();
-    bundle.member_forces.clear();
+    for (_, case) in bundle.statics_mut() {
+        case.member_forces.clear();
+    }
     app.run_design_check();
     let checks = &app
         .session

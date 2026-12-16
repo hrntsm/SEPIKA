@@ -42,6 +42,8 @@ pub fn select_frame_gravity(model: &mut Model) {
         })
         .unwrap_or_else(|| {
             model.combinations.push(LoadCombination {
+                id: sepika_core::ids::LoadCombinationId(model.combinations.len() as u32),
+                display_only: false,
                 name: "保存長期架構G+P".into(),
                 terms,
             });

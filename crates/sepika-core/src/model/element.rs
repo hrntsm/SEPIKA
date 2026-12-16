@@ -18,12 +18,7 @@ pub enum ElementKind {
     /// 一般ブレース（軸材。軸剛性のみのトラス要素。材料力学）。
     /// 剛性は軸剛性のみのトラス要素（KB=E·A/L）で評価する。
     /// K 型ブレースの重量配分規則（`LoadCfg::k_brace_rule`）の適用対象。
-    /// `tension_only`: 引張専用ブレースか（true の場合、弾性解析では剛性を1/2に
-    /// モデル化する。弾塑性解析では初期剛性は1倍。本実装既定の「引張と圧縮が
-    /// 対で存在するとみなす」モデル化）。
-    Brace {
-        tension_only: bool,
-    },
+    Brace,
     /// 節点バネ要素（ばね要素の変形と自由度。構造力学）。
     ///
     /// 部材の変形と自由度の考え方では、節点バネは θX=―（非考慮）、
@@ -73,7 +68,7 @@ impl ElementKind {
     /// （ワイルドカードを使わない）。
     pub fn requires_section_and_material(self) -> bool {
         match self {
-            ElementKind::Beam | ElementKind::Brace { .. } | ElementKind::Wall => true,
+            ElementKind::Beam | ElementKind::Brace | ElementKind::Wall => true,
             ElementKind::PanelZone | ElementKind::NodalSpring | ElementKind::Damper => false,
         }
     }
@@ -111,44 +106,23 @@ fn deserialize_force_regime<'de, D: serde::Deserializer<'de>>(
 fn deserialize_element_kind<'de, D: serde::Deserializer<'de>>(
     de: D,
 ) -> Result<ElementKind, D::Error> {
-    use serde::de::{Error, IgnoredAny, IntoDeserializer, MapAccess, Visitor};
+    use serde::de::{Error, IntoDeserializer, Visitor};
     use serde::Deserialize;
-
-    #[derive(Deserialize)]
-    struct BraceInput {
-        tension_only: bool,
-    }
 
     struct NamedKind;
     impl<'de> Visitor<'de> for NamedKind {
         type Value = ElementKind;
 
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("an element kind name or a Brace map")
+            f.write_str("an element kind name")
         }
 
         fn visit_str<E: Error>(self, name: &str) -> Result<ElementKind, E> {
             ElementKind::deserialize(name.into_deserializer())
         }
-
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ElementKind, A::Error> {
-            let Some(name) = map.next_key::<String>()? else {
-                return Err(A::Error::missing_field("Brace"));
-            };
-            if name != "Brace" {
-                return Err(A::Error::unknown_variant(&name, &["Brace"]));
-            }
-            let brace: BraceInput = map.next_value()?;
-            if map.next_key::<IgnoredAny>()?.is_some() {
-                return Err(A::Error::custom("expected one element kind"));
-            }
-            Ok(ElementKind::Brace {
-                tension_only: brace.tension_only,
-            })
-        }
     }
 
-    de.deserialize_any(NamedKind)
+    de.deserialize_str(NamedKind)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -430,7 +404,7 @@ pub struct ElementData {
 impl ElementData {
     /// 主架構線材は異なる2節点を必要とし、不正時は入力列を含む診断を返す。
     pub fn validate_frame_node_count(&self) -> Result<(), crate::error::CoreError> {
-        if matches!(self.kind, ElementKind::Beam | ElementKind::Brace { .. })
+        if matches!(self.kind, ElementKind::Beam | ElementKind::Brace)
             && (self.nodes.len() != 2 || self.nodes[0] == self.nodes[1])
         {
             return Err(crate::error::CoreError::InvalidInput(format!(

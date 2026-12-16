@@ -61,9 +61,6 @@ use sepika_solver::statics::analysis::SeismicDir;
 mod frame_gravity;
 use frame_gravity::select_frame_gravity;
 
-#[path = "support/full_model_study.rs"]
-mod full_model_study;
-
 /// 実建物のOVIKAフィクスチャのパス。
 fn fixture_path() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1259,7 +1256,7 @@ fn static_all_solves_every_case_and_combination() {
         "荷重組合せの結果数"
     );
 
-    for (key, once) in &results.statics {
+    for (key, once) in results.statics.iter() {
         assert_eq!(
             once.disp.len(),
             app.core.model.nodes.len(),
@@ -1283,7 +1280,8 @@ fn static_all_solves_every_case_and_combination() {
         }
     }
 
-    for (name, once) in &results.combos {
+    for (index, (name, _)) in results.combos.iter().enumerate() {
+        let once = results.combo_response(index).unwrap();
         assert_eq!(
             once.member_forces.len(),
             n_elems,
@@ -1335,7 +1333,8 @@ fn combination_is_linear_sum_of_load_cases() {
     let results = app.core.scoped.results.as_ref().expect("解析結果");
     assert!(!results.combos.is_empty(), "荷重組合せの結果が空");
 
-    for (name, combo_res) in &results.combos {
+    for (index, (name, _)) in results.combos.iter().enumerate() {
+        let combo_res = results.combo_response(index).unwrap();
         let combo = app
             .core
             .model
@@ -1621,7 +1620,9 @@ fn design_check_covers_every_member() {
             mc.elem
         );
         assert_eq!(positions.len(), 3, "部材 {:?}: {positions:?}", mc.elem);
-        let (_, forces) = results
+        let (_, forces) = app
+            .current_static()
+            .unwrap()
             .member_forces
             .iter()
             .find(|(elem, _)| *elem == mc.elem)
@@ -1701,28 +1702,27 @@ fn design_check_covers_every_member() {
                         CheckOutcome::Skipped { .. } => true,
                     }));
                 } else if mx_nmm == 0.0 {
-                    let [CheckOutcome::Checked(result)] = &outcomes[..] else {
-                        panic!("部材 {:?} 位置 {xi}: {outcomes:?}", mc.elem);
-                    };
-                    assert!(result
-                        .components
-                        .iter()
+                    let components=outcomes.iter().flat_map(|outcome|{
+                        let CheckOutcome::Checked(result)=outcome else{panic!("部材 {:?} 位置 {xi}: {outcomes:?}", mc.elem)};
+                        result.components.iter()
+                    }).collect::<Vec<_>>();
+                    assert_eq!(components.iter().filter(|c|c.kind==CheckKind::Shear).count(),1);
+                    assert_eq!(components.iter().filter(|c|c.kind==CheckKind::Bending).count(),1);
+                    assert!(components.iter()
                         .all(|c| c.ratio.is_finite() && c.ratio >= 0.0));
                     assert!(
-                        result.components.iter().any(|c| c.kind == CheckKind::Shear
+                        components.iter().any(|c| c.kind == CheckKind::Shear
                             && c.detail.contains("QD2・実材軸のi端・j端間")
                             && c.rc_beam_qd1_slab_warning().is_none()),
-                        "部材 {:?} 位置 {xi}: {result:?}",
+                        "部材 {:?} 位置 {xi}: {components:?}",
                         mc.elem
                     );
                     assert!(
-                        result
-                            .components
-                            .iter()
+                        components.iter()
                             .any(|c| c.kind == CheckKind::Bending
                                 && c.detail
                                     .contains(&format!("|mz|={:.1}", local_forces[5].abs()))),
-                        "部材 {:?} 位置 {xi}: {result:?}",
+                        "部材 {:?} 位置 {xi}: {components:?}",
                         mc.elem
                     );
                     slab_girder_checked += 1;
@@ -1882,19 +1882,17 @@ fn design_check_covers_every_member() {
     assert!(rc_beam_provision_unverified > 0);
 
     let beam_id = ElemId(40);
-    let (_, forces) = app
-        .core
-        .scoped
-        .results
-        .as_mut()
-        .unwrap()
-        .member_forces
-        .iter_mut()
-        .find(|(elem, _)| *elem == beam_id)
-        .unwrap();
-    let (_, mid) = forces.at.iter_mut().find(|(xi, _)| *xi == 0.5).unwrap();
-    mid[3] = 0.0;
-    mid[5] = 1e10;
+    let dead = StaticCaseKey::User(dl_case_id(&app));
+    for (case, response) in app.core.scoped.results.as_mut().unwrap().statics_mut() {
+        let (_, forces) = response
+            .member_forces
+            .iter_mut()
+            .find(|(elem, _)| *elem == beam_id)
+            .unwrap();
+        let (_, mid) = forces.at.iter_mut().find(|(xi, _)| *xi == 0.5).unwrap();
+        mid[3] = 0.0;
+        mid[5] = if *case == dead { 1e10 } else { 0.0 };
+    }
     app.run_design_check();
     assert_no_error(&app, "スラブ付き梁の独立した曲げ不適合");
     let beam = app
@@ -1920,7 +1918,7 @@ fn design_check_covers_every_member() {
         panic!("スラブ付き梁 {beam_id:?} 中央: {outcomes:?}");
     };
     assert!(
-        reason.contains("地震時の安全確保に必要な同じ荷重状態の重力参照断面力がありません"),
+        reason.contains("解析断面力と部材荷重の釣合いを確認できません"),
         "{reason}"
     );
     let shape = app
@@ -2306,7 +2304,7 @@ fn steel_portal_holding_adoption_limits_preserve_response_and_imported_rc_checks
     let combination = app.core.model.ultimate_gravity_combination.unwrap();
     app.run_combination(combination);
     assert_no_error(&app, "終局検定用の架構用長期重力組合せ");
-    let forces = &app.core.scoped.results.as_ref().unwrap().member_forces;
+    let forces = &app.current_static().unwrap().member_forces;
     for check in &ultimate {
         let model = &app.core.model;
         let beam = model.element(check.elem).unwrap();
@@ -2918,7 +2916,6 @@ fn ovika_corrupt_optional_payloads_report_notices() {
         &path,
         &app.core.model,
         sepika_io::ovika::OvikaExtras {
-            studies: None,
             preparation: Some(&corrupt),
             results: Some(&corrupt),
             analysis_settings: Some(&corrupt),
@@ -3422,10 +3419,7 @@ fn assert_panel_505_fixture_geometry_and_states(app: &App) {
             "節点{id} X面"
         );
         assert_eq!(
-            app.core
-                .scoped
-                .results
-                .as_ref()
+            app.current_static()
                 .unwrap()
                 .panel_moments
                 .iter()
@@ -3570,40 +3564,16 @@ fn snapshot_key_scalars() {
     app.select_displayed_result(selected);
     app.core.analysis_cfg.qd_method = sepika_design_jp::QdMethod::Qd2;
     // 既存の検定式の数値回帰がMxの丸め残差で左右されるため、この検定への入力だけMxを0にする。
-    let replace_fixture_forces = |app: &mut App, forces| {
-        use sepika_app::app::StaticKey;
-        let results = app.core.scoped.results.as_mut().expect("解析結果");
-        let response = match selected {
-            StaticKey::Case(key) => {
-                &mut results
-                    .statics
-                    .iter_mut()
-                    .find(|(stored_key, _)| *stored_key == key)
-                    .unwrap()
-                    .1
+    let saved_cases = app.core.scoped.results.as_ref().unwrap().statics.to_vec();
+    for (_, response) in app.core.scoped.results.as_mut().unwrap().statics_mut() {
+        for (_, forces) in &mut response.member_forces {
+            for (_, components) in &mut forces.at {
+                components[3] = 0.0;
             }
-            StaticKey::Combo(index) => &mut results.combos[index].1,
-        };
-        // 表示中の内力だけを差し替えると、保存応答と不一致になり鋼梁の荷重の由来を確定できない。
-        response.member_forces.clone_from(&forces);
-        std::mem::replace(&mut results.member_forces, forces)
-    };
-    let mut zero_mx = app
-        .core
-        .scoped
-        .results
-        .as_ref()
-        .unwrap()
-        .member_forces
-        .clone();
-    for (_, forces) in &mut zero_mx {
-        for (_, local_forces) in &mut forces.at {
-            local_forces[3] = 0.0;
         }
     }
-    let original_member_forces = replace_fixture_forces(&mut app, zero_mx);
     app.run_design_check();
-    replace_fixture_forces(&mut app, original_member_forces);
+    *app.core.scoped.results.as_mut().unwrap().statics_mut() = saved_cases;
     clear_error(&mut app);
 
     let mut out = String::new();
@@ -3712,8 +3682,12 @@ fn snapshot_key_scalars() {
         .iter()
         .flat_map(|mc| mc.positions.iter().map(|p| (mc.elem, p)))
         .fold(
-            (0, 0, 0.0_f64),
-            |(checked, unchecked, max_ratio), (elem, p)| match &p.outcome {
+            (
+                std::collections::HashSet::new(),
+                std::collections::HashSet::new(),
+                0.0_f64,
+            ),
+            |(mut checked, mut unchecked, max_ratio), (elem, p)| match &p.outcome {
                 sepika_design_jp::CheckOutcome::Checked(result) => {
                     let ratio = result.ratio();
                     assert!(
@@ -3721,7 +3695,8 @@ fn snapshot_key_scalars() {
                         "{elem:?}/{}: {result:?}",
                         p.xi
                     );
-                    (checked + 1, unchecked, max_ratio.max(ratio))
+                    checked.insert((elem, p.xi.to_bits()));
+                    (checked, unchecked, max_ratio.max(ratio))
                 }
                 sepika_design_jp::CheckOutcome::Skipped { reason } => {
                     let shape = app
@@ -3745,10 +3720,13 @@ fn snapshot_key_scalars() {
                         "Mx=0の部材 {elem:?} 位置 {}: {reason}",
                         p.xi
                     );
-                    (checked, unchecked + 1, max_ratio)
+                    unchecked.insert((elem, p.xi.to_bits()));
+                    (checked, unchecked, max_ratio)
                 }
             },
         );
+    let checked_positions = checked_positions.len();
+    let unchecked_positions = unchecked_positions.len();
     assert!(checked_positions > 0 && unchecked_positions > 0);
     line("design.qd2_zero_mx_max_ratio", sig4(max_ratio));
     line(

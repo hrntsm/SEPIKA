@@ -45,7 +45,7 @@ impl FrameSectionUse {
         matches!(
             (self, kind),
             (Self::Column | Self::Girder, ElementKind::Beam)
-                | (Self::Brace, ElementKind::Brace { .. })
+                | (Self::Brace, ElementKind::Brace)
                 | (Self::Wall, ElementKind::Wall)
         )
     }

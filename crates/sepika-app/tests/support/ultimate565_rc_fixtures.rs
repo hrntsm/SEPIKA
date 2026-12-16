@@ -60,6 +60,8 @@ fn column() -> App {
     })
     .collect();
     model.combinations = vec![LoadCombination {
+        id: sepika_core::ids::LoadCombinationId(0),
+        display_only: false,
         name: "保存架構用".into(),
         terms: vec![
             (LoadCaseId(0), 1.0),

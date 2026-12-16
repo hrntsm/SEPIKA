@@ -82,6 +82,7 @@ fn rc_beam_asymmetric_gui_reports_bending_and_provision_failures() {
         basis: "RC 規準13条".into(),
         detail: String::new(),
         components: vec![CheckComponent {
+            section: None,
             kind: CheckKind::Bending,
             ratio: 45e6 / 45_198_823.354_266,
             detail: "MA=45198823.4 N·mm".into(),

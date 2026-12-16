@@ -415,12 +415,7 @@ fn global_mass_projects_fixed_dofs_and_adds_node_mass() {
 
 #[test]
 fn both_mass_options_reject_invalid_density_with_element_id_and_lumped_only_bypasses_it() {
-    for kind in [
-        ElementKind::Beam,
-        ElementKind::Brace {
-            tension_only: false,
-        },
-    ] {
+    for kind in [ElementKind::Beam, ElementKind::Brace] {
         for density in [-1.0, f64::NAN, f64::INFINITY] {
             let mut model = fixture(None, MaterialCategory::Steel);
             model.elements[0].kind = kind;

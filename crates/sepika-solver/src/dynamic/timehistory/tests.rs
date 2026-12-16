@@ -1490,9 +1490,7 @@ fn concrete_auto_time_history_unloads_and_reloads_like_explicit_origin_oriented(
 #[test]
 fn xyz_brace_ground_inertia_retains_restrained_translation_moment() {
     let mut model = sdof_model();
-    model.elements[0].kind = ElementKind::Brace {
-        tension_only: false,
-    };
+    model.elements[0].kind = ElementKind::Brace;
     model.elements[0].end_offsets_mm = [[0.0, 200.0, 300.0]; 2];
     model.materials[0].density = 0.002;
     model.sections[0].area = 1.0;
@@ -1529,9 +1527,7 @@ fn xyz_brace_ground_inertia_retains_restrained_translation_moment() {
 fn xyz_brace_public_time_history_entries_reject_invalid_geometry_without_panicking() {
     for case in 0..4 {
         let mut model = sdof_model();
-        model.elements[0].kind = ElementKind::Brace {
-            tension_only: false,
-        };
+        model.elements[0].kind = ElementKind::Brace;
         let map = DofMap::build(&model);
         let reducer = Reducer::build(&model, &map);
         match case {
