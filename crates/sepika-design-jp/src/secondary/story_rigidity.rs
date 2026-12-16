@@ -22,10 +22,14 @@ pub type FloorResponse = fn(&Model, NodeId) -> Result<RigidFloorStoryRigidity, S
 const FLOOR_DOFS: [Dof; 3] = [Dof::Ux, Dof::Uy, Dof::Rz];
 pub(super) const ROUND_OFF: f64 = 512.0 * f64::EPSILON;
 
+pub(super) fn coupling_ratio(kx: f64, ky: f64, kxy: f64) -> f64 {
+    (kxy / kx.sqrt() / ky.sqrt()).abs()
+}
+
 /// 対角項から正規化した方向間連成が、丸め誤差の判定範囲を超える場合は理由を返す。
 pub fn coupling_reason(story: StoryId, rigidity: RigidFloorStoryRigidity) -> Option<String> {
     let [kx, kxy, ky] = rigidity.translational_stiffness_n_per_mm;
-    ((kxy / kx.sqrt() / ky.sqrt()).abs() > ROUND_OFF).then(|| {
+    (coupling_ratio(kx, ky, kxy) > ROUND_OFF).then(|| {
         format!(
             "階{}の剛床にX/Y方向間連成があります（Kxy = {kxy:.6e} N/mm）",
             story.0
@@ -324,8 +328,7 @@ fn recorded_story_rigidity(
                 .into_iter()
                 .chain([kx, kxy, ky, kr])
                 .all(f64::is_finite);
-            let positive =
-                kx > 0.0 && ky > 0.0 && kr > 0.0 && (kxy / kx.sqrt() / ky.sqrt()).abs() < 1.0;
+            let positive = kx > 0.0 && ky > 0.0 && kr > 0.0 && coupling_ratio(kx, ky, kxy) < 1.0;
             if !(finite && positive) {
                 return Err(format!(
                     "{direction}方向の層剛性記録に非有限の剛心・剛性又は正定値でない層剛性があります"
@@ -693,8 +696,8 @@ fn independent_horizontal_spring(model: &Model, element: &ElementData) -> Result
             if kxy == 0.0 {
                 continue;
             }
-            let coupling = kxy / stiffness.get(ix, ix).sqrt() / stiffness.get(iy, iy).sqrt();
-            if !coupling.is_finite() || coupling.abs() > ROUND_OFF {
+            let coupling = coupling_ratio(stiffness.get(ix, ix), stiffness.get(iy, iy), kxy);
+            if !coupling.is_finite() || coupling > ROUND_OFF {
                 return Ok(false);
             }
         }

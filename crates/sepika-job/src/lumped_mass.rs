@@ -510,24 +510,9 @@ fn planar_story_stiffness(model: &Model, res: &StaticOnce, dir: SeismicDir) -> J
 }
 
 fn story_drifts(model: &Model, res: &StaticOnce, dir: SeismicDir) -> Vec<f64> {
-    let dir_idx = match dir {
-        SeismicDir::X => 0,
-        SeismicDir::Y => 1,
-    };
-    let disp_of = |sid: sepika_core::ids::StoryId| -> f64 {
-        model
-            .stories
-            .get(sid.index())
-            .and_then(|story| story_reference_node(model, story))
-            .and_then(|nid| res.disp.get(nid.index()))
-            .map(|d| d[dir_idx])
-            .unwrap_or(0.0)
-    };
-    model
-        .layers()
-        .iter()
-        .map(|l| disp_of(l.top) - disp_of(l.bottom))
-        .collect()
+    sepika_solver::nonlinear::pushover::story_drifts_by(model, dir, |nid, axis| {
+        res.disp.get(nid.index()).map(|d| d[axis])
+    })
 }
 
 fn story_shears(model: &Model, res: &StaticOnce, dir: SeismicDir) -> JobResult<Vec<f64>> {
@@ -569,20 +554,16 @@ fn rigid_floor_disp(
     res: &StaticOnce,
     story: sepika_core::ids::StoryId,
     xy: [f64; 2],
-) -> [f64; 3] {
-    let Some(st) = model.stories.get(story.index()) else {
-        return [0.0; 3];
+) -> [f64; 2] {
+    let Some((n, u)) = model
+        .stories
+        .get(story.index())
+        .and_then(|st| story_reference_node(model, st))
+        .and_then(|nid| model.nodes.get(nid.index()).zip(res.disp.get(nid.index())))
+    else {
+        return [0.0; 2];
     };
-    let Some(nid) = story_reference_node(model, st) else {
-        return [0.0; 3];
-    };
-    let Some(n) = model.nodes.get(nid.index()) else {
-        return [0.0; 3];
-    };
-    let u = res.disp.get(nid.index()).copied().unwrap_or([0.0; 6]);
-    let dx = xy[0] - n.coord[0];
-    let dy = xy[1] - n.coord[1];
-    [u[0] - u[5] * dy, u[1] + u[5] * dx, u[5]]
+    sepika_core::geom::rigid_floor_translation([n.coord[0], n.coord[1]], xy, [u[0], u[1], u[5]])
 }
 
 #[cfg(test)]

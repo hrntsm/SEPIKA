@@ -87,7 +87,7 @@ fn reference_eccentricity(
     load_resultant_xy_mm: [f64; 2],
 ) -> Result<ReferenceEccentricity, String> {
     let [kx, kxy, ky] = rigidity.translational_stiffness_n_per_mm;
-    let coupling = (kxy / kx.sqrt() / ky.sqrt()).abs();
+    let coupling = super::story_rigidity::coupling_ratio(kx, ky, kxy);
     let schur_factor = (1.0 - coupling) * (1.0 + coupling);
     let reference = eccentricity_with_stiffness(
         load_resultant_xy_mm,
