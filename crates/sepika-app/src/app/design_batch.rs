@@ -289,6 +289,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn comparisons_propagate_failed_combinations_and_known_ng() {
+        let mut missing = row("欠落", LoadTerm::Short, [0.; 3]);
+        missing.status = CheckStatus::Failed("応答不足".into());
+        let rows = [row("風", LoadTerm::Short, [0.88, 1.13, 0.74]), missing];
+        let comparisons = compare_positions(&rows, ElemId(1));
+        for (xi, expected) in [(0.0_f64, None), (0.5, Some((1.13, false)))] {
+            let pos = &comparisons[&xi.to_bits()];
+            let maximum = pos.components[&CheckKind::Bending].maximum;
+            assert_eq!(maximum.displayed(), expected);
+            assert!(maximum.incomplete);
+            assert_eq!(pos.missing, [(Some(1), Some("応答不足"))]);
+        }
+    }
+
     fn portal() -> App {
         let mut model = crate::sample::portal_frame();
         model.load_cases.push(LoadCase {

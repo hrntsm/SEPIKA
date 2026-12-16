@@ -67,6 +67,14 @@ impl DesignCheck {
             _ => None,
         }
     }
+    fn missing_reason(&self) -> Option<&str> {
+        match &self.status {
+            CheckStatus::Failed(reason) => Some(reason),
+            CheckStatus::Checked(_) if self.state.is_none() => Some("荷重状態が未判定です"),
+            _ => None,
+        }
+    }
+
     pub fn term(&self) -> Option<LoadTerm> {
         use sepika_core::load_combo::LoadDuration;
         Some(match self.state?.duration {
@@ -292,7 +300,7 @@ fn aggregate<'a>(
         let previous = std::mem::take(&mut result.overall);
         if batch {
             result.included += 1;
-            if row.checks().is_none() || row.state.is_none() {
+            if row.missing_reason().is_some() {
                 result.failed += 1;
                 result.overall.incomplete = true;
             }
@@ -422,35 +430,50 @@ pub fn compare_positions(
     id: ElemId,
 ) -> BTreeMap<u64, PositionComparison<'_>> {
     let mut positions = BTreeMap::<u64, PositionComparison>::new();
-    for (index, frame) in frames(rows, true, CheckScope::All) {
-        for p in frame
-            .member_checks
-            .iter()
-            .filter(|m| m.elem == id)
-            .flat_map(|m| &m.positions)
-        {
-            let pos = positions.entry(p.xi.abs().to_bits()).or_default();
-            match &p.outcome {
-                CheckOutcome::Checked(cr) => {
-                    for component in cr.valid_components() {
-                        let entry = pos.components.entry(component.kind).or_default();
-                        entry.items.push((index, component));
-                        entry.maximum.include(Maximum {
-                            incomplete: false,
-                            governing: Some(GoverningCheck {
-                                index,
-                                target: CheckTarget::Member(id),
-                                position: Some(p),
-                                outcome: &p.outcome,
-                                component,
-                            }),
-                        });
+    let mut incomplete = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        if let Some(reason) = row.missing_reason() {
+            incomplete.push((Some(i), Some(reason)));
+        }
+        let Some(frame) = row.checks() else { continue };
+        let index = Some(i);
+
+        for m in frame.member_checks.iter().filter(|m| m.elem == id) {
+            if m.positions.is_empty() {
+                incomplete.push((index, Some("検定位置がありません")));
+            }
+            for p in &m.positions {
+                let pos = positions.entry(p.xi.abs().to_bits()).or_default();
+                match &p.outcome {
+                    CheckOutcome::Checked(cr) => {
+                        for component in cr.valid_components() {
+                            let entry = pos.components.entry(component.kind).or_default();
+                            entry.items.push((index, component));
+                            entry.maximum.include(Maximum {
+                                incomplete: false,
+                                governing: Some(GoverningCheck {
+                                    index,
+                                    target: CheckTarget::Member(id),
+                                    position: Some(p),
+                                    outcome: &p.outcome,
+                                    component,
+                                }),
+                            });
+                        }
+                        if check_is_unrated(&p.outcome) {
+                            pos.missing.push((index, None));
+                        }
                     }
-                    if check_is_unrated(&p.outcome) {
-                        pos.missing.push((index, None));
-                    }
+                    CheckOutcome::Skipped { reason } => pos.missing.push((index, Some(reason))),
                 }
-                CheckOutcome::Skipped { reason } => pos.missing.push((index, Some(reason))),
+            }
+        }
+    }
+    for pos in positions.values_mut() {
+        pos.missing.extend_from_slice(&incomplete);
+        if !pos.missing.is_empty() {
+            for comparison in pos.components.values_mut() {
+                comparison.maximum.incomplete = true;
             }
         }
     }

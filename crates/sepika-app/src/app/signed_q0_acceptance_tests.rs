@@ -532,3 +532,94 @@ fn individual_and_batch_checks_trace_cases_and_reject_missing_sources() {
             .contains("荷重ケース 2"));
     }
 }
+
+#[test]
+fn slab_beam_seismic_end_uses_rectangular_section_without_steel_girders() {
+    use sepika_core::dof::{Dof, Dof6Mask};
+    use sepika_core::ids::ElemId;
+    use sepika_core::ids::{LoadCaseId, MaterialId, StoryId};
+    use sepika_core::model::{LoadCaseKind, MemberLoad, MemberLoadKind, Story};
+    use sepika_design_jp::{CheckKind, CheckOutcome, CheckRatioFilter};
+    let mut model = rc_beam_qd1_model::beam_with_recorded_continuous_slab_rebar();
+    model.sections[0] = asymmetric::section(350.0, 600.0, 25.0, &[4, 4], &[4, 4]);
+    model.sections[1].rebar_material = Some(MaterialId(1));
+    model.sections[1].shear_rebar_material = Some(MaterialId(1));
+    model.stories = vec![
+        Story::new(StoryId(0), "基礎".into(), Some(-3000.0), Some(0.0)),
+        Story::new(StoryId(1), "2F".into(), Some(300.0), Some(-300.0)),
+    ];
+    for slab in &mut model.slabs {
+        slab.reference_story = Some(StoryId(1));
+    }
+    for node in &mut model.nodes {
+        node.restraint = Dof6Mask::FIXED;
+        node.story = Some(StoryId(u32::from(node.coord[2] >= 0.0)));
+    }
+    model.nodes.last_mut().unwrap().restraint.set_free(Dof::Ux);
+    model.load_cases[0].nodal.clear();
+    model.load_cases[0].member.push(MemberLoad::manual(
+        ElemId(0),
+        [0.0, 0.0, 1.0],
+        MemberLoadKind::Distributed {
+            a: 0.0,
+            b: 6500.0,
+            w1: 200.0,
+            w2: 200.0,
+        },
+    ));
+
+    for node in &mut model.nodes {
+        if node.coord[2] >= 0. {
+            for d in [Dof::Ux, Dof::Uy, Dof::Rz] {
+                node.restraint.set_free(d);
+            }
+        }
+    }
+    let mut eq = model.load_cases[1].clone();
+    eq.id = LoadCaseId(2);
+    eq.name = "検証用地震".into();
+
+    eq.nodal.push(sepika_core::model::NodalLoad::manual(
+        model.nodes[0].id,
+        [1000., 0., 0., 0., 0., 0.],
+    ));
+    model.load_cases.push(eq);
+    model.combinations[0].name = "G+P+K".into();
+    model.combinations[0].terms.push((LoadCaseId(2), 1.));
+
+    for (kind, expected, ok) in [
+        (LoadCaseKind::Seismic, 1.071065, false),
+        (LoadCaseKind::Wind, 0.884136, true),
+    ] {
+        model.load_cases[2].kind = kind;
+        for all in [false, true] {
+            let mut app = App::default();
+            assert!(app.load_model(model.clone()));
+            app.core.analysis_cfg.rc_damage_control = true;
+            if all {
+                app.run_static_all();
+            } else {
+                app.run_combination(0);
+            }
+            let check = |app: &App| {
+                let results = app.current_design_results().unwrap();
+                let env =
+                    results.envelope(CheckScope::All, CheckRatioFilter::Kind(CheckKind::Bending));
+                let end = env.positions[&ElemId(0)].first_key_value().unwrap().1;
+                let (ratio, verdict) = end.displayed().unwrap();
+                assert!((ratio - expected).abs() < 1e-5, "{kind:?} {ratio}");
+                assert_eq!(verdict, ok);
+                let adopted = end.governing.unwrap();
+                assert!(matches!(adopted.outcome, CheckOutcome::Checked(_)));
+                assert!(adopted.component.detail.contains(if ok {
+                    "T形断面"
+                } else {
+                    "梁本体の矩形断面"
+                }));
+            };
+            check(&app);
+            app.run_design_check();
+            check(&app);
+        }
+    }
+}

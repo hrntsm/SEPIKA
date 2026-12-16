@@ -366,7 +366,13 @@ fn combination_summary(ui: &mut egui::Ui, app: &mut App) {
                                 || "未評価成分あり".to_string(),
                                 |r| format!("未検定　{r}"),
                             );
-                            ui.label(format!("{}　{label}", bundle.check_name(index)));
+                            let name = index
+                                .and_then(|i| app.session.core.model.combinations.get(i))
+                                .map(|combo| {
+                                    crate::app::combination_label(&app.session.core.model, combo)
+                                })
+                                .unwrap_or_default();
+                            ui.label(format!("{name}　{label}"));
                         }
                         for (kind, entry) in comparison.components {
                             let Some(g) = entry.maximum.governing else {
@@ -377,7 +383,11 @@ fn combination_summary(ui: &mut egui::Ui, app: &mut App) {
                                 if ui
                                     .link(format!(
                                         "{}　{:.4}　{}",
-                                        kind.label(),
+                                        if entry.maximum.incomplete {
+                                            format!("{}（算定済み最大・未検定あり）", kind.label())
+                                        } else {
+                                            kind.label().to_owned()
+                                        },
                                         component.ratio,
                                         bundle.check_name(index)
                                     ))

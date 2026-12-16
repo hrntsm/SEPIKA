@@ -307,7 +307,7 @@ impl App {
             let steel_beam_input = if steel {
                 self.saved_steel_beam_input(&source, &selected, &mut models)
             } else {
-                Ok(Default::default())
+                Ok((terms.to_vec(), Default::default()))
             };
             Ok(VerifiedFrame {
                 selected,
