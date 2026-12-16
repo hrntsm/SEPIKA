@@ -150,7 +150,7 @@ impl<'a> StepRecorder<'a> {
                 self.physical_loads.gravity.nodal.is_empty()
                     && self.physical_loads.gravity.member.is_empty(),
             ),
-        )
+        )?
         .0)
     }
 
@@ -320,7 +320,7 @@ impl<'a> StepRecorder<'a> {
             &self.shear_thresholds,
             step,
             &mut self.shear_yields,
-        );
+        )?;
         let axial_tolerance_n = axial_residual_tolerance_n(force_scale);
         for (elem, behavior) in model.elements.iter().zip(behaviors) {
             if self.zero_axial_shear_beams.contains(&elem.id)
@@ -370,7 +370,7 @@ impl<'a> StepRecorder<'a> {
                     self.physical_loads.gravity.nodal.is_empty()
                         && self.physical_loads.gravity.member.is_empty(),
                 ),
-            );
+            )?;
         if step != 0 {
             let preceding = self
                 .confirmed_history
@@ -940,7 +940,8 @@ mod tests {
                 &shear,
                 0,
                 &mut shear_events,
-            );
+            )
+            .unwrap();
             assert_eq!(
                 hinges.iter().any(|event| event.elem == ElemId(2)),
                 !with_wall

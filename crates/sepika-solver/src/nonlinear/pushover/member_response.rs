@@ -14,6 +14,7 @@ use super::types::{
     MemberStepState, PushoverMemberResponse, RcColumnConfirmedActions, RcColumnForceIssue,
     RcColumnResponseDirections,
 };
+use crate::common::member_recording::MemberAxis;
 use sepika_core::adjacency::NodeAdjacency;
 use sepika_core::dof::DofMap;
 use sepika_core::geom::vec3::{cross, dist, norm, sub, unit};
@@ -29,42 +30,16 @@ use sepika_element::frame::member_load::{
 use sepika_section::rc_capacity::RcUltimateShearActions;
 use std::collections::HashSet;
 
-/// 部材の変形角 R [rad]を節点変位から算定する。
-///
-/// `disp` は `DofMap` アクティブ添字順の全自由節点変位。
-pub(crate) fn member_rp_angle(
-    model: &Model,
-    dofmap: &DofMap,
-    disp: &[f64],
-    elem: &ElementData,
-) -> f64 {
-    if elem.nodes.len() < 2 {
+fn member_rp_angle(axis: &MemberAxis, [di, dj]: [[f64; 6]; 2]) -> f64 {
+    if axis.length_mm <= 0.0 {
         return 0.0;
     }
-    let ni = elem.nodes[0].index();
-    let nj = elem.nodes[1].index();
-    let (Some(pi), Some(pj)) = (model.nodes.get(ni), model.nodes.get(nj)) else {
-        return 0.0;
-    };
-    let length = model.member_length(elem);
-    if length <= 0.0 {
-        return 0.0;
-    }
-    let get = |node_index: usize, dof: usize| -> f64 {
-        let g = node_index * 6 + dof;
-        dofmap
-            .active(g)
-            .and_then(|a| disp.get(a as usize).copied())
-            .unwrap_or(0.0)
-    };
-    let vertical = sepika_core::geom::is_vertical_axis(pi.coord, pj.coord);
-    if vertical {
-        let dux = get(nj, 0) - get(ni, 0);
-        let duy = get(nj, 1) - get(ni, 1);
-        (dux * dux + duy * duy).sqrt() / length
+    let transverse = if sepika_core::geom::is_vertical_axis(axis.ends[0], axis.ends[1]) {
+        (dj[0] - di[0]).hypot(dj[1] - di[1])
     } else {
-        (get(nj, 2) - get(ni, 2)).abs() / length
-    }
+        (dj[2] - di[2]).abs()
+    };
+    transverse / axis.length_mm
 }
 
 /// 部材が伝達する加力方向の水平力 [N] を材端力から求める。
@@ -100,22 +75,13 @@ pub(crate) fn record_member_step(
             if elem.nodes.len() != 2 {
                 return Ok(MemberStepState::default());
             }
-            let ni = elem.nodes[0].index();
-            let nj = elem.nodes[1].index();
-            let (Some(pi), Some(pj)) = (model.nodes.get(ni), model.nodes.get(nj)) else {
-                return Ok(MemberStepState::default());
-            };
-            let dx = [
-                pj.coord[0] - pi.coord[0],
-                pj.coord[1] - pi.coord[1],
-                pj.coord[2] - pi.coord[2],
-            ];
-            let length = (dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2]).sqrt();
+            let axis = MemberAxis::resolve(model, elem)?;
+            let length = axis.length_mm;
             if length <= 0.0 {
                 return Ok(MemberStepState::default());
             }
-            let frame = member_local_frame(elem, pi.coord, pj.coord)
-                .unwrap_or_else(|reason| panic!("部材 ID {} の局所座標: {reason}", elem.id.0));
+            let frame = member_local_frame(elem, axis.ends[0], axis.ends[1])
+                .map_err(|reason| format!("部材 ID {} の局所座標: {reason}", elem.id.0))?;
             let ex = frame.rot[0];
             let ey = frame.rot[1];
             let ez = frame.rot[2];
@@ -134,19 +100,9 @@ pub(crate) fn record_member_step(
             let f_j = [f.data[6], f.data[7], f.data[8]];
             let n = axial_force_signed(f_i, f_j, ex);
 
-            let get = |node_index: usize, dof: usize| -> f64 {
-                let g = node_index * 6 + dof;
-                dofmap
-                    .active(g)
-                    .and_then(|a| total_disp.get(a as usize).copied())
-                    .unwrap_or(0.0)
-            };
-            let (ry_i, rz_i, ry_j, rz_j) = crate::common::member_recording::end_rotations(
-                &frame,
-                length,
-                std::array::from_fn(|i| get(ni, i)),
-                std::array::from_fn(|i| get(nj, i)),
-            );
+            let [di, dj] = axis.displacements(elem, dofmap, total_disp);
+            let (ry_i, rz_i, ry_j, rz_j) =
+                crate::common::member_recording::end_rotations(&frame, length, di, dj);
             let end_spring = b.end_spring_rotations();
             let record = |value, component| {
                 finite_history_value(value).map_err(|reason| {
@@ -178,6 +134,11 @@ pub(crate) fn record_member_step(
         .collect()
 }
 
+type MemberResponses = (
+    Vec<PushoverMemberResponse>,
+    Vec<(ElemId, FrameForceProfile)>,
+);
+
 fn finite_history_value(value: f64) -> Result<f32, &'static str> {
     let recorded = value as f32;
     if recorded.is_finite() {
@@ -198,10 +159,7 @@ pub(crate) fn compute_member_response(
     dir: crate::statics::analysis::SeismicDir,
     responses: &[Option<LoadedFrameResponse>],
     (case, force_scale, gravity_absent): (&LoadCase, f64, bool),
-) -> (
-    Vec<PushoverMemberResponse>,
-    Vec<(ElemId, FrameForceProfile)>,
-) {
+) -> Result<MemberResponses, String> {
     let dir_idx = dir.horizontal_index();
     let ctx = Ctx { model };
     let mut out = Vec::with_capacity(model.elements.len());
@@ -222,8 +180,9 @@ pub(crate) fn compute_member_response(
         ) else {
             continue;
         };
-        let frame = member_local_frame(elem, pi.coord, pj.coord)
-            .unwrap_or_else(|reason| panic!("部材 ID {} の局所座標: {reason}", elem.id.0));
+        let axis = MemberAxis::resolve(model, elem)?;
+        let frame = member_local_frame(elem, axis.ends[0], axis.ends[1])
+            .map_err(|reason| format!("部材 ID {} の局所座標: {reason}", elem.id.0))?;
         let ex = frame.rot[0];
         let ey = frame.rot[1];
         let ez = frame.rot[2];
@@ -327,7 +286,7 @@ pub(crate) fn compute_member_response(
                 gravity_absent,
             })
         });
-        let rp = member_rp_angle(model, dofmap, total_disp, elem);
+        let rp = member_rp_angle(&axis, axis.displacements(elem, dofmap, total_disp));
         let horizontal_force = horizontal_force_in_dir(&f, elem.nodes.len(), dir_idx);
 
         out.push(PushoverMemberResponse {
@@ -348,7 +307,7 @@ pub(crate) fn compute_member_response(
             rc_column_force_issue,
         });
     }
-    (out, column_force_profiles)
+    Ok((out, column_force_profiles))
 }
 
 fn is_rc_design_column(model: &Model, elem: &ElementData) -> bool {
@@ -775,6 +734,7 @@ mod tests {
             &responses,
             (&case, 8_000.0, false),
         )
+        .unwrap()
     }
 
     #[test]

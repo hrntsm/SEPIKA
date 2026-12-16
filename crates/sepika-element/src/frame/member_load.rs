@@ -553,10 +553,7 @@ impl LoadedFrameSection {
         position_mm: f64,
         length_mm: f64,
     ) -> Result<[f64; 6], String> {
-        let tol_mm = 32.0 * f64::EPSILON * self.map.length_mm.max(1.0);
-        if !length_mm.is_finite() || (length_mm - self.map.length_mm).abs() > tol_mm {
-            return Err("実材軸長が部材荷重応答の全長と一致しません".into());
-        }
+        self.check_axis_length(length_mm)?;
         if !position_mm.is_finite() || !(0.0..=self.map.length_mm).contains(&position_mm) {
             return Err("実柱面が部材荷重応答の全長区間外です".into());
         }
@@ -576,16 +573,12 @@ impl LoadedFrameSection {
         length_mm: f64,
         right: bool,
     ) -> Result<[f64; 6], String> {
-        let tol_mm = 32.0 * f64::EPSILON * self.map.length_mm.max(1.0);
-        if !length_mm.is_finite() || (length_mm - self.map.length_mm).abs() > tol_mm {
-            return Err("実材軸長が部材荷重応答の全長と一致しません".into());
-        }
         let mut result = [0.0; 6];
-        for (output, value) in result.iter_mut().zip(self.at_section_face_mm(
-            position_mm,
-            self.map.length_mm,
-            right,
-        )?) {
+        for (output, value) in
+            result
+                .iter_mut()
+                .zip(self.at_section_face_mm(position_mm, length_mm, right)?)
+        {
             *output = value?;
         }
         Ok(result)
@@ -599,10 +592,8 @@ impl LoadedFrameSection {
         length_mm: f64,
         right: bool,
     ) -> Result<[Result<f64, String>; 6], String> {
-        if length_mm != self.map.length_mm {
-            return Err("実材軸長が部材荷重応答の全長と一致しません".into());
-        }
-        if !position_mm.is_finite() || !(0.0..=length_mm).contains(&position_mm) {
+        self.check_axis_length(length_mm)?;
+        if !position_mm.is_finite() || !(0.0..=self.map.length_mm).contains(&position_mm) {
             return Err("実材端面が部材荷重応答の範囲外です".into());
         }
         Ok(self.forces_at_mm(position_mm, right).map(|value| {
@@ -612,6 +603,14 @@ impl LoadedFrameSection {
                 Ok(value)
             }
         }))
+    }
+
+    fn check_axis_length(&self, length_mm: f64) -> Result<(), String> {
+        let tol_mm = 32.0 * f64::EPSILON * self.map.length_mm.max(1.0);
+        if !length_mm.is_finite() || (length_mm - self.map.length_mm).abs() > tol_mm {
+            return Err("実材軸長が部材荷重応答の全長と一致しません".into());
+        }
+        Ok(())
     }
 
     fn at_mm(&self, x: f64) -> Result<[f64; 6], String> {
@@ -1089,6 +1088,27 @@ mod tests {
             100.0,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn section_queries_accept_only_roundoff_in_axis_length() {
+        let map = map_load(MemberLoadKind::Point { a: 500., p: 100. }, [0., 1., 0.]);
+        let section = LoadedFrameSection::new(map, [0.; 12]);
+        for (length, ok) in [
+            (1000.0_f64.next_up(), true),
+            (999.99, false),
+            (f64::NAN, false),
+        ] {
+            assert_eq!(section.at_continuous_section_mm(400., length).is_ok(), ok);
+            assert_eq!(
+                section.at_girder_check_end_mm(400., length, true).is_ok(),
+                ok
+            );
+            assert_eq!(section.at_section_face_mm(400., length, false).is_ok(), ok);
+        }
+        assert!(section
+            .at_continuous_section_mm(500., 1000.0_f64.next_up())
+            .is_err());
     }
 
     #[test]

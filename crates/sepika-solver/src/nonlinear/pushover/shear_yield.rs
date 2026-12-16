@@ -286,7 +286,7 @@ pub(crate) fn track_shear_yield(
     thresholds: &[ShearThreshold],
     step: u32,
     events: &mut Vec<ShearYieldEvent>,
-) {
+) -> Result<(), String> {
     let ctx = Ctx { model };
     for (i, ((elem, b), response)) in model
         .elements
@@ -301,17 +301,12 @@ pub(crate) fn track_shear_yield(
         {
             continue;
         }
-        let (Some(pi), Some(pj)) = (
-            model.nodes.get(elem.nodes[0].index()),
-            model.nodes.get(elem.nodes[1].index()),
-        ) else {
-            continue;
-        };
-        if elem_length(model, elem).is_none() {
+        let [pi, pj] = model.member_axis_coords(elem)?;
+        if sepika_core::geom::vec3::dist(pi, pj) <= 0.0 {
             continue;
         }
-        let frame = member_local_frame(elem, pi.coord, pj.coord)
-            .unwrap_or_else(|reason| panic!("部材 ID {} の局所座標: {reason}", elem.id.0));
+        let frame = member_local_frame(elem, pi, pj)
+            .map_err(|reason| format!("部材 ID {} の局所座標: {reason}", elem.id.0))?;
         let ex = frame.rot[0];
         let ey = frame.rot[1];
         let ez = frame.rot[2];
@@ -334,6 +329,7 @@ pub(crate) fn track_shear_yield(
             });
         }
     }
+    Ok(())
 }
 
 pub(super) fn record_member_shear(

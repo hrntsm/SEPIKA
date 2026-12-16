@@ -455,6 +455,24 @@ impl Model {
         resolve().map_err(|reason| format!("{} の実配置: {reason}", beam_label(member)))
     }
 
+    /// 2節点部材の解析用両端座標 [mm] を i, j の順に返す。材軸の指定がないときは節点位置を使う。
+    pub fn member_axis_coords(&self, data: &ElementData) -> Result<[[f64; 3]; 2], String> {
+        let [i, j] = data.nodes.as_slice() else {
+            return Err(format!("部材 ID {} は2節点ではありません", data.id.0));
+        };
+        if data.end_offsets_mm != [[0.0; 3]; 2] {
+            return self
+                .primary_frame_axis_end_positions(data)?
+                .ok_or_else(|| format!("部材 ID {} の偏心先が未定義です", data.id.0));
+        }
+        let coord = |id: crate::ids::NodeId| {
+            self.node(id)
+                .map(|n| n.coord)
+                .ok_or_else(|| format!("部材 ID {} の節点が未定義です", data.id.0))
+        };
+        Ok([coord(*i)?, coord(*j)?])
+    }
+
     /// 大梁・柱・ブレースの実材軸端 `[mm]` を返し、局所基底も検証する。
     /// 端位置の扱いは [`Self::primary_frame_axis_end_positions`] と同じ。局所基底が不正なら理由付きエラー。
     pub fn primary_frame_axis_ends(

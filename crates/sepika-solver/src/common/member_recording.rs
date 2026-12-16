@@ -1,4 +1,4 @@
-use sepika_core::model::Model;
+use sepika_core::model::{ElementData, Model};
 use sepika_element::behavior::{ElementBehavior, LoadedFrameResponse};
 
 /// 同一試行状態の荷重応答を取得し、所有要素の欠落・不正応答を拒否する。
@@ -42,6 +42,41 @@ pub(crate) fn member_recording_responses(
             Ok(Some(response))
         })
         .collect()
+}
+
+pub(crate) struct MemberAxis {
+    pub ends: [[f64; 3]; 2],
+    pub offsets: [[f64; 3]; 2],
+    pub length_mm: f64,
+}
+
+impl MemberAxis {
+    pub fn resolve(model: &Model, elem: &ElementData) -> Result<Self, String> {
+        let ends = model.member_axis_coords(elem)?;
+        let offsets = sepika_element::frame::eccentric::resolved_offsets(elem, model, ends);
+        Ok(Self {
+            ends,
+            offsets,
+            length_mm: sepika_core::geom::vec3::dist(ends[0], ends[1]),
+        })
+    }
+
+    pub fn displacements(
+        &self,
+        elem: &ElementData,
+        map: &sepika_core::dof::DofMap,
+        disp: &[f64],
+    ) -> [[f64; 6]; 2] {
+        let nodes = std::array::from_fn(|side| {
+            std::array::from_fn(|dof| {
+                let g = elem.nodes[side].index() * 6 + dof;
+                map.active(g)
+                    .and_then(|a| disp.get(a as usize).copied())
+                    .unwrap_or(0.0)
+            })
+        });
+        sepika_element::frame::eccentric::end_displacements(nodes, self.offsets)
+    }
 }
 
 /// 弦からの材端回転角 [rad] を (ry_i, rz_i, ry_j, rz_j) 順で返す。材長 [mm] は正。

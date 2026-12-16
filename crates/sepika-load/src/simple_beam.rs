@@ -12,7 +12,7 @@ pub fn simple_beam_q0_by_terms(
 ) -> Result<HashMap<ElemId, f64>, String> {
     let mut map = HashMap::new();
     for (id, factor) in terms {
-        for (elem, q) in other_beam_q0_by_elem(model, *id) {
+        for (elem, q) in other_beam_q0_by_elem(model, *id)? {
             *map.entry(elem).or_insert(0.0) += q * factor;
         }
     }
@@ -28,7 +28,7 @@ pub fn simple_beam_q0_by_elem(
     model: &Model,
     lc: LoadCaseId,
 ) -> Result<HashMap<ElemId, f64>, String> {
-    let mut map = other_beam_q0_by_elem(model, lc);
+    let mut map = other_beam_q0_by_elem(model, lc)?;
     map.extend(rc_beam_q0_by_terms(model, &[(lc, 1.0)], &model.elements)?);
     Ok(map)
 }
@@ -40,24 +40,21 @@ fn is_rc_beam(model: &Model, elem: &ElementData) -> bool {
     ) && sepika_core::structure_kind::member_structure_kind(model, elem)
         == sepika_core::structure_kind::StructureKind::Rc
 }
+fn reaction_axis(model: &Model, elem: &ElementData) -> Result<Option<[[f64; 3]; 2]>, String> {
+    if elem.nodes.len() != 2 || elem.nodes.iter().any(|&id| model.node(id).is_none()) {
+        return Ok(None);
+    }
+    model.member_axis_coords(elem).map(Some)
+}
 
 fn rc_beam_geometry(model: &Model, elem: &ElementData) -> Result<Option<(f64, [f64; 3])>, String> {
     use sepika_core::geom::vec3;
     if model.element_material(elem).is_none() {
         return Ok(None);
     }
-    if elem.nodes.len() != 2 {
-        return Ok(None);
-    }
-    let Some(ni) = model.nodes.get(elem.nodes[0].index()) else {
+    let Some([p_i, p_j]) = reaction_axis(model, elem)? else {
         return Ok(None);
     };
-    let Some(nj) = model.nodes.get(elem.nodes[1].index()) else {
-        return Ok(None);
-    };
-    let [p_i, p_j] = model
-        .primary_frame_axis_ends(elem)?
-        .unwrap_or([ni.coord, nj.coord]);
     let length_mm = vec3::dist(p_i, p_j);
     if p_i.iter().chain(&p_j).any(|v| !v.is_finite()) || length_mm == 0.0 {
         return vec3::local_frame_axes(p_i, p_j, elem.local_axis.ref_vector)
@@ -144,10 +141,11 @@ fn rc_q0_reactions(load: &MemberLoad, length_mm: f64, ey: [f64; 3]) -> Option<(f
     Some((left, right, projection))
 }
 
-fn other_beam_q0_by_elem(model: &Model, lc: LoadCaseId) -> HashMap<ElemId, f64> {
+fn other_beam_q0_by_elem(model: &Model, lc: LoadCaseId) -> Result<HashMap<ElemId, f64>, String> {
+    use sepika_core::geom::vec3;
     let mut acc: HashMap<ElemId, (f64, f64)> = HashMap::new();
     let Some(case) = model.load_cases.iter().find(|c| c.id == lc) else {
-        return HashMap::new();
+        return Ok(HashMap::new());
     };
     for ml in &case.member {
         let Some(elem) = model.element(ml.elem) else {
@@ -156,31 +154,19 @@ fn other_beam_q0_by_elem(model: &Model, lc: LoadCaseId) -> HashMap<ElemId, f64> 
         if is_rc_beam(model, elem) {
             continue;
         }
-        if elem.nodes.len() < 2 {
-            continue;
-        }
-        let (Some(n0), Some(n1)) = (
-            model.nodes.get(elem.nodes[0].index()),
-            model.nodes.get(elem.nodes[elem.nodes.len() - 1].index()),
-        ) else {
+        let Some([a, b]) = reaction_axis(model, elem)? else {
             continue;
         };
-        let dx = [
-            n1.coord[0] - n0.coord[0],
-            n1.coord[1] - n0.coord[1],
-            n1.coord[2] - n0.coord[2],
-        ];
-        let l = (dx[0] * dx[0] + dx[1] * dx[1] + dx[2] * dx[2]).sqrt();
-        if l <= 0.0 {
+        let l = vec3::dist(a, b);
+        if !l.is_finite() || l <= 0.0 {
             continue;
         }
-        let e = [dx[0] / l, dx[1] / l, dx[2] / l];
-        let dn = (ml.dir[0] * ml.dir[0] + ml.dir[1] * ml.dir[1] + ml.dir[2] * ml.dir[2]).sqrt();
-        if dn <= 0.0 {
+        let e = vec3::scale(vec3::sub(b, a), 1.0 / l);
+        let dn = vec3::norm(ml.dir);
+        if !dn.is_finite() || dn <= 0.0 {
             continue;
         }
-        let d = [ml.dir[0] / dn, ml.dir[1] / dn, ml.dir[2] / dn];
-        let ax = d[0] * e[0] + d[1] * e[1] + d[2] * e[2];
+        let ax = vec3::dot(vec3::scale(ml.dir, 1.0 / dn), e);
         let trans = (1.0 - ax * ax).max(0.0).sqrt();
         if trans <= 1e-12 {
             continue;
@@ -195,9 +181,10 @@ fn other_beam_q0_by_elem(model: &Model, lc: LoadCaseId) -> HashMap<ElemId, f64> 
         entry.0 += trans * ri.abs();
         entry.1 += trans * rj.abs();
     }
-    acc.into_iter()
+    Ok(acc
+        .into_iter()
         .map(|(k, (ri, rj))| (k, ri.max(rj)))
-        .collect()
+        .collect())
 }
 
 /// 符号付き反力 [N] を (i端, j端) の順で返す。位置・支間は [mm]。

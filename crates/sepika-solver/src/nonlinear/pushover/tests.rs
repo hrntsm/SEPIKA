@@ -2476,7 +2476,8 @@ fn test_track_shear_yield_axial_compression_raises_qy_end_to_end() {
         &thresholds,
         0,
         &mut events_comp,
-    );
+    )
+    .unwrap();
     assert!(
         events_comp.is_empty(),
         "compression should raise Qy above the shear demand, suppressing the event"
@@ -2497,7 +2498,8 @@ fn test_track_shear_yield_axial_compression_raises_qy_end_to_end() {
         &thresholds,
         0,
         &mut events_zero,
-    );
+    )
+    .unwrap();
     assert!(
         !events_zero.is_empty(),
         "without axial compression the same Vz demand should still trigger the event"

@@ -11,6 +11,7 @@ pub struct MemberAxisEndpoints {
     pub p_j: [f64; 3],
     n0: usize,
     n1: usize,
+    offsets: [[f64; 3]; 2],
     ref_vector: [f64; 3],
 }
 
@@ -34,6 +35,7 @@ pub fn member_axis_endpoints(
             return None;
         }
         return Some(MemberAxisEndpoints {
+            offsets: [[0.0; 3]; 2],
             elem_idx,
             ref_vector,
             p_i: g.bottom_center,
@@ -47,9 +49,10 @@ pub fn member_axis_endpoints(
     }
     let n0 = elem.nodes[0].index();
     let n1 = elem.nodes[1].index();
-    let p_i = model.nodes.get(n0)?.coord;
-    let p_j = model.nodes.get(n1)?.coord;
+    let axis = crate::common::member_recording::MemberAxis::resolve(model, elem).ok()?;
+    let [p_i, p_j] = axis.ends;
     Some(MemberAxisEndpoints {
+        offsets: axis.offsets,
         elem_idx,
         p_i,
         p_j,
@@ -75,7 +78,10 @@ impl MemberAxisEndpoints {
     pub fn axial_point(&self, rec: &ThRecording, component: usize, f: usize) -> Option<[f64; 2]> {
         let mf = rec.member_forces.get(f)?.get(self.elem_idx)?.as_ref()?;
         let disp = rec.node_disp.get(f)?;
-        let (d_i, d_j) = (*disp.get(self.n0)?, *disp.get(self.n1)?);
+        let [d_i, d_j] = sepika_element::frame::eccentric::end_displacements(
+            [*disp.get(self.n0)?, *disp.get(self.n1)?],
+            self.offsets,
+        );
         let (delta, axis) = if self.is_zero_length() {
             if component >= 3 {
                 return None;
@@ -98,13 +104,12 @@ impl MemberAxisEndpoints {
         let mf = rec.member_forces.get(f)?.get(self.elem_idx)?.as_ref()?;
         let (mi, mj) = end_moments(mf, axis_z)?;
         let disp = rec.node_disp.get(f)?;
-        let (ry_i, rz_i, ry_j, rz_j) = beam_end_rotations(
-            self.p_i,
-            self.p_j,
-            self.ref_vector,
-            *disp.get(self.n0)?,
-            *disp.get(self.n1)?,
-        )?;
+        let [di, dj] = sepika_element::frame::eccentric::end_displacements(
+            [*disp.get(self.n0)?, *disp.get(self.n1)?],
+            self.offsets,
+        );
+        let (ry_i, rz_i, ry_j, rz_j) =
+            beam_end_rotations(self.p_i, self.p_j, self.ref_vector, di, dj)?;
         let (theta_i, theta_j) = if axis_z { (rz_i, rz_j) } else { (ry_i, ry_j) };
         Some(([theta_i, mi], [theta_j, mj]))
     }
@@ -257,6 +262,7 @@ mod tests {
         {
             assert_eq!(
                 MemberAxisEndpoints {
+                    offsets: [[0.0; 3]; 2],
                     elem_idx: 0,
                     n0: 0,
                     n1: 1,
@@ -273,6 +279,7 @@ mod tests {
     #[test]
     fn end_moments_follow_station_order_and_require_both_displacements() {
         let axis = MemberAxisEndpoints {
+            offsets: [[0.0; 3]; 2],
             elem_idx: 0,
             n0: 0,
             n1: 1,
