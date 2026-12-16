@@ -4,7 +4,6 @@
 //!
 //! - [`LumpedMassModal`] — 固有値解析の結果（周期・モード形状）。
 //! - [`lumped_mass_eigen`] — 串団子モデルの固有値解析。
-//! - [`planar_omega1`] — 平面せん断型の減衰算定用の1次固有円振動数。
 
 use super::model::LumpedMassModel;
 use faer::Side;
@@ -40,7 +39,7 @@ pub fn lumped_mass_eigen(
     if n == 0 || n_modes == 0 {
         return Ok(LumpedMassModal::default());
     }
-    if lm.is_spatial() {
+    if lm.dim == super::StickDim::Spatial {
         return super::spatial::lumped_mass_eigen_spatial(lm, n_modes);
     }
 
@@ -51,13 +50,28 @@ pub fn lumped_mass_eigen(
 }
 
 pub(super) fn validate_story_mass(lm: &LumpedMassModel) -> Result<(), SolveError> {
-    if let Some(bad) = lm.stories.iter().find(|s| s.mass <= 0.0) {
-        return Err(SolveError::InvalidInput(format!(
-            "層 {:?} の質量が 0 以下のため固有値解析できません",
-            bad.story
-        )));
+    let spatial = lm.dim == super::StickDim::Spatial;
+    if spatial && lm.spatial.len() != lm.stories.len() {
+        return Err(SolveError::InvalidInput(
+            "3次元質点系の層数と回転慣性のデータ数が一致しません".into(),
+        ));
     }
-
+    for (i, story) in lm.stories.iter().enumerate() {
+        let require_positive = |name: &str, value: f64| {
+            if value.is_finite() && value > 0.0 {
+                Ok(())
+            } else {
+                Err(SolveError::InvalidInput(format!(
+                    "層 {:?} の{name}には正の有限値を指定してください: {value}",
+                    story.story
+                )))
+            }
+        };
+        require_positive("質量", story.mass)?;
+        if spatial {
+            require_positive("回転慣性 J", lm.spatial[i].j)?;
+        }
+    }
     Ok(())
 }
 
@@ -113,13 +127,8 @@ pub(super) fn diagonal_mass_modes(
     let mut shapes = Vec::with_capacity(take);
     for j in 0..take {
         let w2 = s[j].max(0.0);
-        let w = w2.sqrt();
         omega2.push(w2);
-        period.push(if w > 0.0 {
-            2.0 * std::f64::consts::PI / w
-        } else {
-            f64::INFINITY
-        });
+        period.push(super::super::period_s(w2).unwrap_or(f64::INFINITY));
 
         shapes.push((0..n).map(|i| u[(i, j)] / sqrt_m[i]).collect());
     }
@@ -132,34 +141,12 @@ pub(super) fn diagonal_mass_modes(
     })
 }
 
-/// 減衰算定用の1次固有円振動数 ω1。
-///
-/// 質量 0 以下の層は他層の正の質量の平均で置き換えてから固有値分解する。
-/// 全層の質量が 0 以下、固有値分解自体が収束しない、または 1 次モードが特異のときのみ逆反復法へフォールバックする。
-pub(super) fn planar_omega1(lm: &LumpedMassModel) -> f64 {
-    let mass: Vec<f64> = lm.stories.iter().map(|s| s.mass).collect();
-    let k1: Vec<f64> = lm.stories.iter().map(|s| s.skeleton.k1.max(0.0)).collect();
-
-    let (pos_sum, pos_count) = mass
-        .iter()
-        .filter(|&&m| m > 0.0)
-        .fold((0.0, 0usize), |(s, c), &m| (s + m, c + 1));
-    if pos_count > 0 {
-        let substitute = pos_sum / pos_count as f64;
-        let repaired_mass: Vec<f64> = mass
-            .iter()
-            .map(|&m| if m > 0.0 { m } else { substitute })
-            .collect();
-        if let Ok(modal) = eigen_from_arrays(&repaired_mass, &k1, 1) {
-            if let Some(&w2) = modal.omega2.first() {
-                if w2 > 0.0 {
-                    return w2.sqrt();
-                }
-            }
-        }
+pub(super) fn damping_omega(lm: &LumpedMassModel, modal: &LumpedMassModal) -> f64 {
+    let w2 = modal.omega2[0];
+    if w2 > 0.0 {
+        return w2.sqrt();
     }
-
-    let mass_clamped: Vec<f64> = mass.iter().map(|&m| m.max(1e-9)).collect();
-    let k1_clamped: Vec<f64> = k1.iter().map(|&k| k.max(1e-9)).collect();
-    super::time_history::fundamental_omega(&mass_clamped, &k1_clamped)
+    let mass: Vec<_> = lm.stories.iter().map(|s| s.mass).collect();
+    let k1: Vec<_> = lm.stories.iter().map(|s| s.skeleton.k1.max(1e-9)).collect();
+    super::time_history::fundamental_omega(&mass, &k1)
 }

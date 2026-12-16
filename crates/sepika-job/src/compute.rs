@@ -454,9 +454,7 @@ pub fn compute_lumped_mass(
         po_y: po_y.as_ref(),
     })?;
     let n_modes = cfg.lumped_n_modes.max(1);
-    let modal = sepika_solver::dynamic::lumped_mass::lumped_mass_eigen(&lm, n_modes)
-        .map_err(|e| JobError::Solve(e.to_string()))?;
-    let response = if let Some(a) = accel {
+    let (modal, response) = if let Some(a) = accel {
         if a.is_empty() {
             return Err(JobError::InvalidInput(
                 "質点系時刻歴の地動加速度が空です".into(),
@@ -467,33 +465,26 @@ pub fn compute_lumped_mass(
                 "質点系時刻歴の時間刻み dt には正の有限値を指定してください".into(),
             ));
         }
-        let resp = if lm.model_type
-            == sepika_solver::dynamic::lumped_mass::LumpedMassType::EquivalentBendingShear
-        {
-            sepika_solver::dynamic::lumped_mass::bending_shear_time_history(
-                &lm,
-                a,
-                cfg.lumped_th_dt,
-                cfg.lumped_th_damping,
-            )
-            .map_err(|error| JobError::Solve(error.to_string()))?
-        } else {
-            sepika_solver::dynamic::lumped_mass::lumped_mass_time_history(
-                &lm,
-                a,
-                cfg.lumped_th_dt,
-                cfg.lumped_th_damping,
-            )
-            .map_err(|error| JobError::Solve(error.to_string()))?
-        };
+        let (modal, resp) = sepika_solver::dynamic::lumped_mass::lumped_mass_response_with_modes(
+            &lm,
+            n_modes,
+            a,
+            cfg.lumped_th_dt,
+            cfg.lumped_th_damping,
+        )
+        .map_err(|e| JobError::Solve(e.to_string()))?;
         if !lm.stories.is_empty() && resp.time.is_empty() {
             return Err(JobError::Solve(
                 "質点系時刻歴を解けませんでした。質量または回転慣性を確認してください".into(),
             ));
         }
-        Some(resp)
+        (modal, Some(resp))
     } else {
-        None
+        (
+            sepika_solver::dynamic::lumped_mass::lumped_mass_eigen(&lm, n_modes)
+                .map_err(|e| JobError::Solve(e.to_string()))?,
+            None,
+        )
     };
     Ok(sepika_solver::dynamic::lumped_mass::LumpedMassResult {
         model: lm,

@@ -16,7 +16,10 @@ pub use model::{
     build_lumped_mass_model, LumpedMassModel, LumpedMassType, LumpedStiffnessSource, StickDim,
     StoryBending, StoryIdentification, StorySpatial, StoryStick, StoryTrilinear,
 };
-pub use time_history::{lumped_mass_time_history, StickDirPeaks, StickResponse, STICK_NEWTON};
+pub use time_history::{
+    lumped_mass_response_with_modes, lumped_mass_time_history, StickDirPeaks, StickResponse,
+    STICK_NEWTON,
+};
 
 /// 下層から並ぶ層剛性のせん断型剛性行列の第 i 行を [下対角, 主対角, 上対角] で返す。
 fn shear_stiffness_row(k: &[f64], i: usize) -> [f64; 3] {
@@ -74,8 +77,6 @@ impl std::fmt::Display for LumpedMassIdentificationFailure {
     }
 }
 
-#[cfg(test)]
-use eigen::planar_omega1;
 #[cfg(test)]
 use sepika_core::ids::StoryId;
 #[cfg(test)]
@@ -324,11 +325,9 @@ mod tests {
         );
     }
 
-    /// 質量が 0 以下の層があると `SolveError::InvalidInput` を返す（実体のない
-    /// 極端な高周波モードを紛れ込ませず、明示的にエラー報告する）。
     #[test]
-    fn test_lumped_mass_eigen_rejects_non_positive_mass() {
-        let lm = LumpedMassModel {
+    fn planar_modal_and_transient_reject_invalid_mass() {
+        let mut lm = LumpedMassModel {
             identifications: Vec::new(),
             bending: Vec::new(),
             model_type: LumpedMassType::EquivalentShear,
@@ -339,42 +338,17 @@ mod tests {
             spatial: Vec::new(),
             stories: vec![stick(0.0, 1000.0, 0.1, 0.3, 250.0, 1.0, 300.0)],
         };
-        let err = lumped_mass_eigen(&lm, 1).unwrap_err();
-        assert!(matches!(
-            err,
-            sepika_math::solver::SolveError::InvalidInput(_)
-        ));
-    }
-
-    /// 質量 0 以下の層があっても ω1 を桁違いに大きくしないこと。
-    #[test]
-    fn test_stick_omega1_survives_zero_mass_story_without_blowing_up() {
-        let healthy = LumpedMassModel {
-            identifications: Vec::new(),
-            bending: Vec::new(),
-            model_type: LumpedMassType::EquivalentShear,
-            dim: StickDim::Planar,
-            stiffness_source: LumpedStiffnessSource::StoryQd,
-            dir: SeismicDir::X,
-            nonlinear: true,
-            spatial: Vec::new(),
-            stories: vec![
-                stick(2.0, 2000.0, 0.1, 0.3, 250.0, 1.0, 300.0),
-                stick(1.5, 1500.0, 0.1, 0.3, 200.0, 1.0, 260.0),
-            ],
-        };
-        let w_healthy = planar_omega1(&healthy);
-
-        let mut with_zero_mass_story = healthy.clone();
-        with_zero_mass_story.stories[1].mass = 0.0;
-
-        let w_zero_mass = planar_omega1(&with_zero_mass_story);
-
-        assert!(w_zero_mass.is_finite() && w_zero_mass > 0.0);
-        assert!(
-            w_zero_mass < w_healthy * 10.0,
-            "ω1 が異常に大きい（無減衰化の兆候）: zero_mass={w_zero_mass}, healthy={w_healthy}"
-        );
+        for mass in [0., -1., f64::NAN, f64::INFINITY] {
+            lm.stories[0].mass = mass;
+            assert!(matches!(
+                lumped_mass_eigen(&lm, 1),
+                Err(sepika_math::solver::SolveError::InvalidInput(_))
+            ));
+            assert!(matches!(
+                lumped_mass_time_history(&lm, &[0., 1.], 0.01, 0.02),
+                Err(sepika_math::solver::SolveError::InvalidInput(_))
+            ));
+        }
     }
 
     /// 層剛性 K1 が 0 の層があっても ω1 を 0 に潰さないこと。
@@ -394,12 +368,14 @@ mod tests {
                 stick(1.5, 1500.0, 0.1, 0.3, 200.0, 1.0, 260.0),
             ],
         };
-        let w_healthy = planar_omega1(&healthy);
+        let frequency =
+            |lm: &LumpedMassModel| eigen::damping_omega(lm, &lumped_mass_eigen(lm, 1).unwrap());
+        let w_healthy = frequency(&healthy);
 
         let mut with_zero_stiffness_story = healthy.clone();
         with_zero_stiffness_story.stories[0].skeleton.k1 = 0.0;
 
-        let w_zero_k1 = planar_omega1(&with_zero_stiffness_story);
+        let w_zero_k1 = frequency(&with_zero_stiffness_story);
 
         assert!(
             w_zero_k1.is_finite() && w_zero_k1 > 0.0,

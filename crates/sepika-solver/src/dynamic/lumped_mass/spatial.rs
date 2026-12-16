@@ -1,6 +1,6 @@
 //! 3 次元質点系（各階 Ux, Uy, θz）の固有値と時刻歴。
 
-use super::eigen::{planar_omega1, validate_story_mass, LumpedMassModal};
+use super::eigen::{validate_story_mass, LumpedMassModal};
 use super::model::{LumpedMassModel, StorySpatial};
 use super::time_history::{dir_ductility, story_spring, StickResponse, STICK_NEWTON};
 use crate::dynamic::damping::stiffness_proportional_coefficient;
@@ -15,13 +15,7 @@ pub(crate) fn rigidity_translation_coefficients(
     stride: usize,
 ) -> Vec<(usize, f64)> {
     let point = spatial[i].rigidity_xy;
-    let arm = |center: [f64; 2]| {
-        if axis == 0 {
-            -(point[1] - center[1])
-        } else {
-            point[0] - center[0]
-        }
-    };
+    let arm = |center| sepika_core::geom::rigid_floor_arm(center, point)[axis];
     let mut coefficients = vec![
         (i * stride + axis, 1.0),
         (i * stride + 2, arm(spatial[i].mass_xy)),
@@ -80,21 +74,12 @@ fn assemble_spatial_k(spatial: &[StorySpatial], k_scale: impl Fn(usize, usize) -
 
 fn mass_diag(lm: &LumpedMassModel) -> Result<Vec<f64>, SolveError> {
     validate_story_mass(lm)?;
-    let n = lm.stories.len();
-    let mut m = vec![0.0; 3 * n];
-    for i in 0..n {
-        let j = lm.spatial[i].j;
-        if j <= 0.0 {
-            return Err(SolveError::InvalidInput(format!(
-                "層 {:?} の回転慣性 J が 0 以下のため 3 次元質点系の固有値解析できません",
-                lm.stories[i].story
-            )));
-        }
-        m[3 * i] = lm.stories[i].mass;
-        m[3 * i + 1] = lm.stories[i].mass;
-        m[3 * i + 2] = j;
-    }
-    Ok(m)
+    Ok(lm
+        .stories
+        .iter()
+        .zip(&lm.spatial)
+        .flat_map(|(story, spatial)| [story.mass, story.mass, spatial.j])
+        .collect())
 }
 
 pub(crate) fn lumped_mass_eigen_spatial(
@@ -102,7 +87,7 @@ pub(crate) fn lumped_mass_eigen_spatial(
     n_modes: usize,
 ) -> Result<LumpedMassModal, SolveError> {
     let n = lm.stories.len();
-    if n == 0 || n_modes == 0 || !lm.is_spatial() {
+    if n == 0 || n_modes == 0 || lm.dim != super::StickDim::Spatial {
         return Ok(LumpedMassModal::default());
     }
     let mass = mass_diag(lm)?;
@@ -237,20 +222,15 @@ fn add_story_force(f: &mut [f64], i: usize, spatial: &[StorySpatial], fx: f64, f
     }
 }
 
-pub(crate) fn lumped_mass_time_history_spatial(
+pub(super) fn response_with_modes(
     lm: &LumpedMassModel,
+    n_modes: usize,
     accel: &[f64],
     dt: f64,
     h: f64,
-) -> StickResponse {
+) -> Result<(LumpedMassModal, StickResponse), SolveError> {
     let n = lm.stories.len();
-    if n == 0 || !dt.is_finite() || dt <= 0.0 || accel.is_empty() || !lm.is_spatial() {
-        return StickResponse::empty(n);
-    }
-    let mass = match mass_diag(lm) {
-        Ok(m) => m,
-        Err(_) => return StickResponse::empty(n),
-    };
+    let mass = mass_diag(lm)?;
     let nd = mass.len();
     let k_init = assemble_spatial_k(&lm.spatial, |_, _| 1.0);
     let mut springs_x: Vec<HysteresisMaterial> = lm
@@ -264,11 +244,8 @@ pub(crate) fn lumped_mass_time_history_spatial(
         .map(|s| story_spring(&s.skeleton_y))
         .collect();
 
-    let omega1 = eigen_from_matrices(&mass, &k_init, 1)
-        .ok()
-        .and_then(|modal| modal.omega2.first().copied())
-        .filter(|&omega2| omega2 > 0.0)
-        .map_or_else(|| planar_omega1(lm), f64::sqrt);
+    let modal = eigen_from_matrices(&mass, &k_init, n_modes)?;
+    let omega1 = super::eigen::damping_omega(lm, &modal);
     let a1 = stiffness_proportional_coefficient(h, omega1);
     let newmark = NewmarkCoeffs::new(&NewmarkCfg::average_accel(), dt);
     let dir_idx = lm.dir.horizontal_index();
@@ -355,7 +332,7 @@ pub(crate) fn lumped_mass_time_history_spatial(
     let dyx: Vec<f64> = lm.spatial.iter().map(|s| s.skeleton_x.d2).collect();
     let dyy: Vec<f64> = lm.spatial.iter().map(|s| s.skeleton_y.d2).collect();
     out.set_ductility(dir_ductility(&out.drift_dir, &dyx, &dyy));
-    out
+    Ok((modal, out))
 }
 
 #[cfg(test)]
@@ -443,6 +420,19 @@ mod tests {
         for (g, want) in modal.period.iter().zip(expected.iter()) {
             assert!((g - want).abs() / want < 1e-6, "period {g} vs {want}");
         }
+        let (modes, response) =
+            super::super::lumped_mass_response_with_modes(&lm, 3, &[0., 1.], 0.01, 0.02).unwrap();
+        assert_eq!(modes.period, modal.period);
+        assert_eq!(response.time.len(), 2);
+        let mut lm = lm;
+        for invalid in [0., -1., f64::NAN, f64::INFINITY] {
+            lm.spatial[0].j = invalid;
+            assert!(lumped_mass_eigen_spatial(&lm, 1).is_err());
+            assert!(super::super::lumped_mass_time_history(&lm, &[0., 1.], 0.01, 0.02).is_err());
+        }
+        lm.spatial.clear();
+        assert!(super::super::lumped_mass_eigen(&lm, 1).is_err());
+        assert!(super::super::lumped_mass_time_history(&lm, &[0., 1.], 0.01, 0.02).is_err());
     }
 
     #[test]
@@ -478,7 +468,7 @@ mod tests {
         let accel: Vec<f64> = (0..200)
             .map(|i| 500.0 * (2.0 * std::f64::consts::PI * 0.5 * i as f64 * dt).sin())
             .collect();
-        let res = lumped_mass_time_history_spatial(&lm, &accel, dt, 0.02);
+        let res = super::super::lumped_mass_time_history(&lm, &accel, dt, 0.02).unwrap();
         let dx = res.drift_dir.x[0];
         let dy = res.drift_dir.y[0];
         assert!(dx > 1e-3, "X 加振なのに層間Xがほぼ 0: {dx}");

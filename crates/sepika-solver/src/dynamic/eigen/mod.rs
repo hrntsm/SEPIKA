@@ -223,11 +223,7 @@ node.mass や材料の密度(ρ)で並進質量を追加するか、要求モー
     let mut shapes = Vec::with_capacity(n_modes);
 
     for (m, &omega2) in theta_prev.iter().enumerate() {
-        period.push(if omega2 > 0.0 {
-            2.0 * std::f64::consts::PI / omega2.sqrt()
-        } else {
-            0.0
-        });
+        period.push(super::period_s(omega2).unwrap_or(0.0));
 
         let mut phi = vec![0.0; n];
         for i in 0..n {

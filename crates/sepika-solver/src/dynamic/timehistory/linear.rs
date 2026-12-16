@@ -202,7 +202,6 @@ fn run_steps(
         ..
     } = setup;
     let NewmarkCoeffs {
-        gamma,
         c1,
         c2,
         c3,
@@ -260,8 +259,7 @@ fn run_steps(
             solver.solve_into(&p_eff_buf, &mut u_next_buf)?;
 
             for i in 0..n_indep {
-                let a_new = c1 * (u_next_buf[i] - u[i]) - c3 * v[i] - c4 * a[i];
-                let v_new = v[i] + dt * ((1.0 - gamma) * a[i] + gamma * a_new);
+                let (a_new, v_new) = coeffs.update_dof(u[i], v[i], a[i], u_next_buf[i]);
                 v[i] = v_new;
                 a[i] = a_new;
                 u[i] = u_next_buf[i];

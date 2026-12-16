@@ -77,7 +77,8 @@ fn mass(lm: &LumpedMassModel) -> Result<Vec<f64>, SolveError> {
     let n = lm.stories.len();
     let ns = stride(lm);
     let nd = n * ns;
-    if lm.bending.len() != n || (ns == 5 && lm.spatial.len() != n) {
+    super::eigen::validate_story_mass(lm)?;
+    if lm.bending.len() != n {
         return Err(invalid("曲げせん断型の層諸元が不足しています"));
     }
     let mut m = vec![0.0; nd * nd];
@@ -85,10 +86,9 @@ fn mass(lm: &LumpedMassModel) -> Result<Vec<f64>, SolveError> {
         let s = &lm.stories[i];
         let b = lm.bending[i];
         let needed = if ns == 5 {
-            vec![s.mass, s.height, b.ei_x, b.ei_y, b.inertia[0], b.inertia[1]]
+            vec![s.height, b.ei_x, b.ei_y, b.inertia[0], b.inertia[1]]
         } else {
             vec![
-                s.mass,
                 s.height,
                 if lm.dir == SeismicDir::X {
                     b.ei_y
@@ -104,7 +104,7 @@ fn mass(lm: &LumpedMassModel) -> Result<Vec<f64>, SolveError> {
         };
         if needed.iter().any(|v| !v.is_finite() || *v <= 0.0) {
             return Err(invalid(format!(
-                "層 {:?} の質量・階高・EI・曲げ回転慣性が不正です: {:?}",
+                "層 {:?} の階高・EI・曲げ回転慣性が不正です: {:?}",
                 s.story, needed
             )));
         }
@@ -125,7 +125,7 @@ fn mass(lm: &LumpedMassModel) -> Result<Vec<f64>, SolveError> {
                 )));
             }
             let jz = lm.spatial[i].j;
-            if !jz.is_finite() || (jz - jx - jy).abs() > 1e-9 * jz || jz <= 0.0 {
+            if (jz - jx - jy).abs() > 1e-9 * jz {
                 return Err(invalid(format!(
                     "層 {:?} の Jz={} と Jx+Jy={} が整合しません",
                     s.story,
@@ -366,13 +366,8 @@ fn eigen_from_matrices(
     let mut result = LumpedMassModal::default();
     for j in 0..n_modes.min(nd) {
         let w2 = eig.S()[j];
-        if !w2.is_finite() || w2 <= 0.0 {
-            return Err(invalid(format!(
-                "曲げせん断の第 {} 固有値が不正です: {}",
-                j + 1,
-                w2
-            )));
-        }
+        let period = super::super::period_s(w2)
+            .ok_or_else(|| invalid(format!("曲げせん断の第 {} 固有値が不正です: {}", j + 1, w2)))?;
         let scale = if ns == 2 {
             modes[((n - 1) * ns, j)]
         } else {
@@ -405,7 +400,7 @@ fn eigen_from_matrices(
             }
         }
         result.omega2.push(w2);
-        result.period.push(2.0 * std::f64::consts::PI / w2.sqrt());
+        result.period.push(period);
         result.shapes.push(shape);
         result.shapes_xyz.push(xyz);
         result.bending_rotations.push(rotations);
@@ -425,6 +420,17 @@ pub fn bending_shear_time_history(
             "曲げせん断時刻歴には曲げせん断型の質点系を指定してください",
         ));
     }
+    response_with_modes(lm, 1, accel, dt, damping).map(|(_, response)| response)
+}
+
+pub(super) fn response_with_modes(
+    lm: &LumpedMassModel,
+    n_modes: usize,
+    accel: &[f64],
+    dt: f64,
+    damping: f64,
+) -> Result<(LumpedMassModal, StickResponse), SolveError> {
+    use crate::dynamic::timehistory::{NewmarkCfg, NewmarkCoeffs};
     let mass = mass(lm)?;
     let ns = stride(lm);
     let n = lm.stories.len();
@@ -443,10 +449,12 @@ pub fn bending_shear_time_history(
     }
     let mut ax = axes(lm)?;
     let (_, ki) = restoring(lm, &mut ax, &vec![0.0; nd], false)?;
-    let omega = eigen_from_matrices(lm, 1, &mass, &ki)?.omega2[0].sqrt();
-    let cc = 2.0 * damping / omega;
-    let c1 = 4.0 / (dt * dt);
-    let c2 = 2.0 / dt;
+    let modal = eigen_from_matrices(lm, n_modes, &mass, &ki)?;
+    let cc = crate::dynamic::damping::stiffness_proportional_coefficient(
+        damping,
+        modal.omega2[0].sqrt(),
+    );
+    let newmark = NewmarkCoeffs::new(&NewmarkCfg::average_accel(), dt);
     let mut influence = vec![0.0; nd];
     for i in 0..n {
         influence[i * ns
@@ -470,10 +478,7 @@ pub fn bending_shear_time_history(
         let mut converged = false;
         for _ in STICK_NEWTON.iters() {
             let (f, kt) = restoring(lm, &mut ax, &trial, lm.nonlinear)?;
-            let at: Vec<_> = (0..nd)
-                .map(|i| c1 * (trial[i] - u[i]) - 4.0 / dt * v[i] - a[i])
-                .collect();
-            let vt: Vec<_> = (0..nd).map(|i| v[i] + dt * 0.5 * (a[i] + at[i])).collect();
+            let (at, vt) = newmark.update_kinematics(&u, &v, &a, &trial);
             let ma = mul(&mass, &at);
             let cv: Vec<_> = mul(&ki, &vt).into_iter().map(|x| cc * x).collect();
             let (r, step_converged) = super::dynamic_residual(&p, &ma, &cv, &f, &mut peak_scale);
@@ -482,7 +487,7 @@ pub fn bending_shear_time_history(
                 break;
             }
             let ke: Vec<_> = (0..nd * nd)
-                .map(|i| kt[i] + c1 * mass[i] + c2 * cc * ki[i])
+                .map(|i| kt[i] + newmark.c1 * mass[i] + newmark.c2 * cc * ki[i])
                 .collect();
             let du = solve(&ke, &r)?;
             for i in 0..nd {
@@ -495,14 +500,8 @@ pub fn bending_shear_time_history(
                 step as f64 * dt
             )));
         }
-        let anew: Vec<_> = (0..nd)
-            .map(|i| c1 * (trial[i] - u[i]) - 4.0 / dt * v[i] - a[i])
-            .collect();
-        for i in 0..nd {
-            v[i] += dt * 0.5 * (a[i] + anew[i]);
-        }
+        (a, v) = newmark.update_kinematics(&u, &v, &a, &trial);
         u = trial;
-        a = anew;
         for x in &mut ax {
             if lm.nonlinear {
                 x.spring.commit();
@@ -580,7 +579,7 @@ pub fn bending_shear_time_history(
         out.total_ductility_dir = Some(total);
     }
 
-    Ok(out)
+    Ok((modal, out))
 }
 #[cfg(test)]
 mod tests {

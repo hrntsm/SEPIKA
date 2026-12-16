@@ -8,3 +8,7 @@ pub mod damping;
 pub mod eigen;
 pub mod lumped_mass;
 pub mod timehistory;
+
+fn period_s(omega2: f64) -> Option<f64> {
+    (omega2.is_finite() && omega2 > 0.0).then(|| std::f64::consts::TAU / omega2.sqrt())
+}

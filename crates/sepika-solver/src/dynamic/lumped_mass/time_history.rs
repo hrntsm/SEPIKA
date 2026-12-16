@@ -274,21 +274,38 @@ pub fn lumped_mass_time_history(
     dt: f64,
     h: f64,
 ) -> Result<StickResponse, sepika_math::solver::SolveError> {
-    let n = lm.stories.len();
     if lm.model_type != super::model::LumpedMassType::EquivalentShear {
         return Err(sepika_math::solver::SolveError::InvalidInput(
             "せん断型時刻歴にはせん断型の質点系を指定してください".into(),
         ));
     }
-    if n == 0 || !dt.is_finite() || dt <= 0.0 || accel.is_empty() {
-        return Ok(StickResponse::empty(n));
+    lumped_mass_response_with_modes(lm, 1, accel, dt, h).map(|(_, response)| response)
+}
+
+/// 地動加速度 [mm/s²] と刻み [s] から時刻歴と減衰算定に使う固有モード（最低1次）を返す。
+pub fn lumped_mass_response_with_modes(
+    lm: &LumpedMassModel,
+    n_modes: usize,
+    accel: &[f64],
+    dt: f64,
+    h: f64,
+) -> Result<(super::LumpedMassModal, StickResponse), sepika_math::solver::SolveError> {
+    let n_modes = n_modes.max(1);
+    if lm.model_type == super::model::LumpedMassType::EquivalentBendingShear {
+        return super::bending::response_with_modes(lm, n_modes, accel, dt, h);
     }
-    if lm.is_spatial() {
-        return Ok(super::spatial::lumped_mass_time_history_spatial(
-            lm, accel, dt, h,
+    let n = lm.stories.len();
+    if n == 0 || !dt.is_finite() || dt <= 0.0 || accel.is_empty() {
+        return Ok((
+            super::lumped_mass_eigen(lm, n_modes)?,
+            StickResponse::empty(n),
         ));
     }
-    let mass: Vec<f64> = lm.stories.iter().map(|s| s.mass.max(1e-9)).collect();
+    if lm.dim == super::StickDim::Spatial {
+        return super::spatial::response_with_modes(lm, n_modes, accel, dt, h);
+    }
+    let modal = super::lumped_mass_eigen(lm, n_modes)?;
+    let mass: Vec<_> = lm.stories.iter().map(|s| s.mass).collect();
     let k_init: Vec<f64> = lm.stories.iter().map(|s| s.skeleton.k1.max(1e-9)).collect();
     let mut springs: Vec<HysteresisMaterial> = lm
         .stories
@@ -296,7 +313,7 @@ pub fn lumped_mass_time_history(
         .map(|s| story_spring(&s.skeleton))
         .collect();
 
-    let omega1 = super::eigen::planar_omega1(lm);
+    let omega1 = super::eigen::damping_omega(lm, &modal);
     let a1 = stiffness_proportional_coefficient(h, omega1);
 
     let newmark = NewmarkCoeffs::new(&NewmarkCfg::average_accel(), dt);
@@ -378,7 +395,7 @@ pub fn lumped_mass_time_history(
         &yield_drifts[0],
         &yield_drifts[1],
     ));
-    Ok(out)
+    Ok((modal, out))
 }
 
 /// せん断型三重対角 `(scale·K)·x` を直接計算する。
