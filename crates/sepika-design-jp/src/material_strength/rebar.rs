@@ -57,14 +57,8 @@ pub(crate) fn main_rebar_grade_requiring_approval(grade: &str) -> Option<&'stati
 ///
 /// せん断補強筋として対象外の材種では None。
 pub fn rebar_allowable_shear(grade: &str, long_term: bool) -> Option<f64> {
-    if !sepika_core::material_grade::is_supported_shear_rebar_grade(grade) {
-        return None;
-    }
-    if long_term {
-        Some(195.0)
-    } else {
-        sepika_core::material_grade::rebar_f_value(grade.trim())
-    }
+    let fy = sepika_core::material_grade::standard_deformed_rebar_strength(grade)?;
+    Some(if long_term { 195.0 } else { fy })
 }
 
 /// 主筋のグレード名。断面の主筋材料（`Section::rebar_material`）の名前を返す。

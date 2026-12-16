@@ -10,8 +10,7 @@
 | SD345 | 異形鉄筋（JIS G3112） | 345 |
 | SD390 | 異形鉄筋（JIS G3112） | 390 |
 
-- `SD` に続く数値を基準強度として解決するため、プリセット外の
-  `SD490` 等も材料名から解決できます。RC用の丸鋼鉄筋（SR系）は対象外です。
+- 標準異形鉄筋として照合する材種は表の3種とSD490です。SEPIKAではSD295A・SD295BをSD295と同じ基準強度で扱います。RC用の丸鋼鉄筋（SR系）は対象外です。
 - 鉄筋の許容応力度（径区分・せん断補強筋の上限）は
   [鉄筋（径区分に注意）](../../../design/allowable/01_02_鉄筋の許容応力度.md#鉄筋径区分に注意) によります。
 - せん断補強筋として対応するのは `SD295`（`SD295A`・`SD295B` を含む）・
@@ -20,6 +19,6 @@
 
 <div class="impl-ref">
 
-**実装参照**：基準強度（＝規格降伏点）の名称解決は `sepika_core::material_grade::rebar_f_value`（`crates/sepika-core/src/material_grade.rs`）が行います。
+**実装参照**：標準異形鉄筋の材種と基準強度の照合は `sepika_core::material_grade::standard_deformed_rebar_strength`、名称からの強度の読み取りは `sepika_core::material_grade::rebar_f_value`（`crates/sepika-core/src/material_grade.rs`）が行います。
 
 </div>

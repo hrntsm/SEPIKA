@@ -387,7 +387,10 @@ fn standard_asymmetric_beam_fails_at_the_previous_passing_moment() {
     assert!(sepika_core::section_shape::StandardRebar::ALL
         .iter()
         .any(|size| size.designation_number() == case.main_dia_mm));
-    assert!(sepika_core::material_grade::MAIN_REBAR_GRADES.contains(&"SD345"));
+    assert_eq!(
+        sepika_core::material_grade::standard_deformed_rebar_strength("SD345"),
+        Some(345.0)
+    );
     assert!(45e6 / case.ma_t.min(case.expected[0][2]) < 1.0);
     let check = bending(beam_check(case, 0.0, false, 45e6, 0.0));
     close(check.ratio, 45e6 / case.expected[2][2]);

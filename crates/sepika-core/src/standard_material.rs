@@ -79,22 +79,10 @@ pub fn concrete_grade_strength(name: &str) -> Option<f64> {
 /// 対応済み鉄筋名を完全一致で解決する。未知名からの数値推定はしない。
 pub fn rebar_grade_strength(name: &str) -> Option<f64> {
     let n = name.trim();
-    if !matches!(
-        n,
-        "SD295"
-            | "SD295A"
-            | "SD295B"
-            | "SD345"
-            | "SD390"
-            | "SD490"
-            | "USD685"
-            | "KH785"
-            | "UB785"
-            | "SBPD1275"
-    ) {
-        return None;
+    match n {
+        "USD685" | "KH785" | "UB785" | "SBPD1275" => rebar_grade_f_value(n),
+        _ => crate::material_grade::standard_deformed_rebar_strength(n),
     }
-    rebar_grade_f_value(n)
 }
 
 #[cfg(test)]
