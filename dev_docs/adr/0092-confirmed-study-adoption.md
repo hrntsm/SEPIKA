@@ -1,6 +1,6 @@
 # 確認済み断面割当を既存Undoで採用し、判断根拠を固定する
 
-Status: partially superseded by ADR-0141
+Status: superseded by ADR-0260
 
 ## 判断
 

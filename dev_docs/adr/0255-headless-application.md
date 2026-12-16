@@ -1,6 +1,6 @@
 # GUI から独立して解析・検定・保存結果を扱う公開 API
 
-Status: partially superseded by [ADR 0256](0256-gui-session.md)
+Status: partially superseded by ADR-0256 and ADR-0260
 
 ## 判断
 

@@ -64,11 +64,6 @@
 - [床板・壁版の表示](results/15_床板・壁版の表示.md)
 - [壁の確定ステップ応答](results/16_壁の確定ステップ応答.md)
 
-## 断面案の検討
-
-- [断面案の検討](section-study/index.md)
-- [案の作成・比較・採用](section-study/alternatives/index.md)
-
 ## 保存・入出力
 
 - [保存・入出力](files/index.md)

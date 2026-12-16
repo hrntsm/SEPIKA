@@ -213,7 +213,7 @@
     - [線形代数ソルバ](analysis/01_線形代数ソルバ.md)
     - [線形静解析](analysis/02_線形静解析.md)
         - [採用モデルと求解](analysis/static/solution.md)
-        - [長期軸力無効化と引張専用](analysis/static/axial-force.md)
+        - [長期軸力無効化](analysis/static/axial-force.md)
         - [荷重組合せの応答（重ね合わせ）](analysis/static/combinations.md)
     - [固有値解析](analysis/03_固有値解析.md)
         - [実行条件](analysis/eigen/conditions.md)

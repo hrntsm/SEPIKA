@@ -191,16 +191,6 @@
     - [モデル化図の床板・壁版](results/plate-display/model.md)
 - [壁の確定ステップ応答](results/16_壁の確定ステップ応答.md)
 
-# 断面案の検討
-
-- [断面案の検討](section-study/index.md)
-- [案の作成・比較・採用](section-study/alternatives/index.md)
-    - [案の編集と表示](section-study/alternatives/edit.md)
-    - [計算と結果の確認](section-study/alternatives/calculate.md)
-    - [変更と計算結果の比較](section-study/alternatives/compare.md)
-    - [比較案の採用](section-study/alternatives/adopt.md)
-    - [断面案の保存](section-study/alternatives/save.md)
-
 # 保存・入出力
 
 - [保存・入出力](files/index.md)

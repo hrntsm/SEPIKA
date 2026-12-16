@@ -1,6 +1,6 @@
 # 画面状態を GUI クレートで所有する
 
-Status: accepted
+Status: partially superseded by ADR-0260
 
 ## 判断
 
@@ -20,4 +20,4 @@ Status: accepted
 
 CI でクレートの依存方向と `sepika-app` の通常依存を確認する。画面を使わない操作は
 [公開 API の結合テスト](../../crates/sepika-app/tests/application.rs)、
-案ごとの表示と入力途中の値は [GUI の検討案テスト](../../crates/sepika-gui/src/app/study/tests.rs) で確認する。
+表示と入力途中の値は [GUI の入力テスト](../../crates/sepika-gui/src/tables/direct_input_tests.rs) で確認する。

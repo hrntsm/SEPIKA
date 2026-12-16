@@ -22,4 +22,4 @@
 
 [アプリ経路の回帰](../../crates/sepika-app/src/app/rc_column_boundary_tests.rs)では、大梁のない柱で重力参照解析が失敗する場合と、表示中のせん断成分が選択した地震組合せの保存応答と一致しない場合を確認します。いずれもせん断検定を理由付きで保留し、保存応答と一致する軸力・曲げ成分による曲げの不適合を保持します。
 
-[通常断面の重力合成](../../crates/sepika-job/src/design_q0.rs)と[実材端面の合成](../../crates/sepika-solver/src/statics/linear/rc_column_faces.rs)の回帰では、荷重項に含まれる曖昧な位置・重複した部材を外し、有効な荷重項の一意の応答を合成します。荷重係数が1と−0.5の二項で各項のQzが30 N、後者のQyが欠落した場合、Qzは15 Nを保持してQyを未算定とします。
+[通常断面の重力合成](../../crates/sepika-solver/src/statics/linear/mod.rs)と[実材端面の合成](../../crates/sepika-solver/src/statics/linear/rc_column_faces.rs)の回帰では、荷重項に含まれる曖昧な位置・重複した部材を外し、有効な荷重項の一意の応答を合成します。荷重係数が1と−0.5の二項で各項のQzが30 N、後者のQyが欠落した場合、Qzは15 Nを保持してQyを未算定とします。

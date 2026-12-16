@@ -1,6 +1,6 @@
 # GUIを検討の所有者とし、外部AIは名前付きパイプで比較案を操作する
 
-Status: partially superseded by ADR-0140
+Status: superseded by ADR-0260
 
 [ADR 0140](0140-remove-mcp-and-local-ai.md) で外部 AI の接続と操作を廃止した。GUI の所有権と採用の判断は引き継ぐ。
 

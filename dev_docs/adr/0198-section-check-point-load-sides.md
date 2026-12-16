@@ -1,6 +1,6 @@
 # 集中荷重点と一致する検定断面では断面力が存在する各側を検定する
 
-Status: accepted
+Status: partially superseded by [ADR 0262](0262-section-selection-and-reuse.md)（主架構での切断側の採用単位）
 
 Related: [ADR 0171](0171-rc-column-real-girder-face.md)、[ADR 0182](0182-normal-design-check-sections.md)、[ADR 0194](0194-secondary-member-design-check-sections.md)、[ADR 0197](0197-normal-check-center-within-faces.md)
 
