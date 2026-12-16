@@ -715,13 +715,7 @@ fn has_girder(model: &Model, a: NodeId, b: NodeId) -> bool {
         else {
             return false;
         };
-        let (dx, dy, dz) = (
-            p1.coord[0] - p0.coord[0],
-            p1.coord[1] - p0.coord[1],
-            p1.coord[2] - p0.coord[2],
-        );
-        let lp = (dx * dx + dy * dy).sqrt();
-        lp > 1e-9 && dz.abs() <= 0.05 * lp
+        crate::geom::is_horizontal_member([p0.coord, p1.coord])
     })
 }
 

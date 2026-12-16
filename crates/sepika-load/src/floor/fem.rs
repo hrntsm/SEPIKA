@@ -56,31 +56,19 @@ pub fn simple_reactions(load: &MemberLoadKind, l: f64) -> Result<(f64, f64), &'s
     match *load {
         MemberLoadKind::Point { a, p } => {
             let a = a.clamp(0.0, l);
-            let r_j = if l > 1e-9 { p * (a / l) } else { p / 2.0 };
-            Ok((p - r_j, r_j))
+            let position = if l > 1e-9 { a / l } else { 0.5 };
+            Ok(crate::simple_beam::point_reactions(position, p).into())
         }
-        MemberLoadKind::Distributed { a, b, w1, w2 } => {
+        MemberLoadKind::Distributed { a, b, .. } => {
             if !l.is_finite() || !(0.0..=l).contains(&a) || !(0.0..=l).contains(&b) {
                 return Err("分布荷重の区間が支間外または非有限です");
             }
             if b - a <= 1e-9 {
                 return Ok((0.0, 0.0));
             }
-            let [r_i, r_j] = linear_load_reactions(a, b, w1, w2, l);
-            Ok((r_i, r_j))
+            Ok(crate::simple_beam::static_reactions(load, l))
         }
     }
-}
-
-pub(super) fn linear_load_reactions(a: f64, b: f64, w1: f64, w2: f64, span_mm: f64) -> [f64; 2] {
-    let width_mm = b - a;
-    let total_n = width_mm * (w1 / 2.0 + w2 / 2.0);
-    if span_mm <= 1e-9 {
-        return [total_n / 2.0; 2];
-    }
-    let right_n =
-        (a / span_mm) * total_n + (width_mm / span_mm) * (width_mm * (w1 / 6.0 + w2 / 3.0));
-    [total_n - right_n, right_n]
 }
 
 /// 単純梁の位置 x [mm] の曲げ [N·mm]。荷重位置・評価位置は支間内。

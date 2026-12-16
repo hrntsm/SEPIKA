@@ -24,6 +24,24 @@ fn shear_stiffness_row(k: &[f64], i: usize) -> [f64; 3] {
     [if i == 0 { 0.0 } else { -k[i] }, k[i] + above, -above]
 }
 
+fn dynamic_residual(
+    p: &[f64],
+    ma: &[f64],
+    cv: &[f64],
+    internal: &[f64],
+    peak_scale: &mut f64,
+) -> (Vec<f64>, bool) {
+    use crate::common::newton::{dynamic_force_scale, dynamic_reference_norm};
+    let r: Vec<_> = (0..p.len())
+        .map(|i| p[i] - ma[i] - cv[i] - internal[i])
+        .collect();
+    let scale = dynamic_force_scale(p, ma, cv);
+    *peak_scale = peak_scale.max(scale);
+    let reference = dynamic_reference_norm(scale, *peak_scale);
+    let norm = r.iter().map(|v| v * v).sum::<f64>().sqrt();
+    (r, STICK_NEWTON.converged(norm, reference))
+}
+
 /// 質点系解析の保存用結果（モデル・固有値・時刻歴）。
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct LumpedMassResult {

@@ -13,7 +13,7 @@ use super::beam_short_shear::ShearExtrema;
 use super::beam_slab_qd1::BeamQd1Slab;
 use super::{axis_props_from_shape, rc_member_clear_span, RcAllow};
 use crate::design_position::same_qd1_station;
-use crate::material_strength::{concrete_allowable_bond, concrete_allowable_shear};
+use crate::material_strength::{concrete_allowable_shear, covered_allowable_bond, is_top_cast};
 use crate::ultimate::rc_props::RcDirection;
 use crate::{CheckComponent, CheckKind, DesignCtx, LoadTerm, MemberForcesAt};
 
@@ -313,10 +313,9 @@ pub(super) fn check(
             continue;
         }
         let cover = cover_mm(bar, b / 2.0, d / 2.0, diameter_mm / 2.0, slabs);
-        let upper = casting_depth_mm(bar, cast_down, [b / 2.0, d / 2.0], slabs) >= 300.0;
-        let allowance_mpa = concrete_allowable_bond(fc_mpa, upper, long_term)
-            * (cover / (1.5 * diameter_mm)).min(1.0)
-            * 0.8;
+        let upper = is_top_cast(casting_depth_mm(bar, cast_down, [b / 2.0, d / 2.0], slabs));
+        let allowance_mpa =
+            covered_allowable_bond(fc_mpa, upper, long_term, cover, diameter_mm) * 0.8;
         let bond_mpa = stress_mpa * diameter_mm / (4.0 * effective_mm);
         let ratio = bond_mpa / allowance_mpa;
         if !(allowance_mpa > 0.0 && ratio.is_finite()) {

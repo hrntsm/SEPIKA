@@ -58,25 +58,15 @@ pub(crate) fn best_span_position(
 ) -> Option<(ElemId, f64)> {
     let mut best: Option<(ElemId, f64, f64)> = None;
     for c in candidates {
-        let (a, b) = (c.a, c.b);
-        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-        let len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
-        if len2 < 1.0 {
+        let Some(projection) = sepika_core::geom::project_to_axis(coord, c.a, c.b) else {
+            continue;
+        };
+        let len = projection.length_mm;
+        let a_pos = (projection.fraction * len).clamp(0.0, len);
+        if len < 1.0 || a_pos <= tol || a_pos >= len - tol {
             continue;
         }
-        let ap = [coord[0] - a[0], coord[1] - a[1], coord[2] - a[2]];
-        let t = (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / len2;
-        let len = len2.sqrt();
-        // 端点まで対象にすると、節点共有で解決する荷重を梁中間へ重複して割り当てる。
-        let a_pos = (t * len).clamp(0.0, len);
-        if a_pos <= tol || a_pos >= len - tol {
-            continue;
-        }
-        let proj = [a[0] + t * ab[0], a[1] + t * ab[1], a[2] + t * ab[2]];
-        let d = ((coord[0] - proj[0]).powi(2)
-            + (coord[1] - proj[1]).powi(2)
-            + (coord[2] - proj[2]).powi(2))
-        .sqrt();
+        let d = projection.distance_mm;
         if d <= tol && best.map(|(_, _, bd)| d < bd).unwrap_or(true) {
             best = Some((c.id, a_pos, d));
         }
@@ -99,21 +89,11 @@ pub fn beam_span_position(model: &Model, coord: [f64; 3], tol: f64) -> Option<(E
 /// 点 `p` が線分 `a`–`b` の材軸上（距離 `tol` [mm] 以内）なら `a` からの距離 [mm] を返す。
 /// 線分の外側でも端から `tol` 以内なら端点へ丸めた距離を返す。
 pub(crate) fn project_on_segment(p: [f64; 3], a: [f64; 3], b: [f64; 3], tol: f64) -> Option<f64> {
-    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
-    if len2 <= 1.0 {
-        return None;
-    }
-    let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
-    let t = (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / len2;
-    let len = len2.sqrt();
-    let s = t * len;
-    if s < -tol || s > len + tol {
-        return None;
-    }
-    let proj = [a[0] + t * ab[0], a[1] + t * ab[1], a[2] + t * ab[2]];
-    let d = [p[0] - proj[0], p[1] - proj[1], p[2] - proj[2]];
-    ((d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() <= tol).then(|| s.clamp(0.0, len))
+    let projection = sepika_core::geom::project_to_axis(p, a, b)?;
+    let len = projection.length_mm;
+    let s = projection.fraction * len;
+    (len > 1.0 && s >= -tol && s <= len + tol && projection.distance_mm <= tol)
+        .then(|| s.clamp(0.0, len))
 }
 
 /// 線分が載る大梁の 1 区間（[`beams_along_segment`] の結果）。

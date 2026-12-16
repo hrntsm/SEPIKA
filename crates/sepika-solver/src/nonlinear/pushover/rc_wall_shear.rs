@@ -660,14 +660,16 @@ impl WallCheckInput {
         if !input.sigma_0.is_finite() {
             return Err("壁脚の平均圧縮応力度が非有限です".into());
         }
-        let denominator = shear_n.abs() * forces.depth_mm;
-        if !denominator.is_finite() || denominator <= 0.0 {
-            return Err("壁脚のせん断スパン比を求められません".into());
-        }
-        input.shear_span_ratio = (forces.moment_nmm.abs() / denominator).clamp(1.0, 3.0);
+        input.shear_span_ratio = sepika_section::rc_wall_capacity::wall_shear_span_ratio(
+            forces
+                .shear_span_ratio()
+                .ok_or("壁脚のせん断スパン比を求められません")?,
+        );
         // 試行中の適用外は軸力クランプで釣合いを探索し、その状態を確定しない。
         let ultimate_n = wall_shear_ultimate(&input)?;
-        let issue = if !(0.0..=0.4 * input.fc).contains(&input.sigma_0) {
+        let issue = if !sepika_section::rc_wall_capacity::wall_compression_range_mpa(input.fc)
+            .contains(&input.sigma_0)
+        {
             Some(format!(
                 "壁脚の平均圧縮応力度 {} N/mm² が耐力算定の適用範囲外です",
                 input.sigma_0

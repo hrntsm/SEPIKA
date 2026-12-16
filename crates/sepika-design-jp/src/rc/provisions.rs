@@ -1,6 +1,6 @@
 //! RC 部材の構造規定。
 
-use sepika_core::model::{Material, MaterialCategory};
+use sepika_core::model::Material;
 use sepika_core::section_shape::{RebarSize, SectionShape, StandardRebar};
 use sepika_core::units::ConcreteClass;
 
@@ -102,19 +102,7 @@ impl BeamProvisionCheck {
     }
 }
 
-fn round_rebar(material: Option<&Material>) -> bool {
-    material.is_some_and(|material| {
-        material.category == MaterialCategory::Rebar
-            && matches!(material.name.trim(), "SR235" | "SR295")
-    })
-}
-
-pub(crate) fn beam_provisions(
-    shape: &SectionShape,
-    main_rebar: Option<&Material>,
-    shear_rebar: Option<&Material>,
-    girder: bool,
-) -> Option<BeamProvisionCheck> {
+pub(crate) fn beam_provisions(shape: &SectionShape, girder: bool) -> Option<BeamProvisionCheck> {
     let SectionShape::RcBeamRect { b, d, rebar } = shape else {
         return None;
     };
@@ -139,7 +127,7 @@ pub(crate) fn beam_provisions(
                 "上端{top}段・下端{bottom}段。3段以上の配筋は例外条件を別途確認"
             ));
         }
-        if round_rebar(main_rebar) || rebar.main_dia == RebarSize::Standard(StandardRebar::D10) {
+        if rebar.main_dia == RebarSize::Standard(StandardRebar::D10) {
             determined.errors.push(format!(
                 "主筋 {} はD13以上の異形鉄筋の条件を満たしません",
                 rebar.main_dia
@@ -194,14 +182,7 @@ pub(crate) fn beam_provisions(
 
     if rebar.stirrup.legs > 0 {
         match rebar.stirrup.dia {
-            RebarSize::DiameterMm(mm) if mm.is_finite() && mm > 0.0 && round_rebar(shear_rebar) => {
-                if mm < 9.0 {
-                    determined
-                        .errors
-                        .push(format!("丸鋼あばら筋径 {mm:.1} mm < 9 mm"));
-                }
-            }
-            RebarSize::Standard(_) if !round_rebar(shear_rebar) => {}
+            RebarSize::Standard(_) => {}
             diameter => unverified.push(format!(
                 "あばら筋の入力径 {diameter} から鉄筋種類と最小径の条件を確認できません"
             )),
@@ -411,7 +392,7 @@ mod tests {
                 },
             },
         };
-        let provisions = beam_provisions(&shape, None, None, true).unwrap();
+        let provisions = beam_provisions(&shape, true).unwrap();
         let errors = provisions.determined.errors;
         assert!(errors.iter().any(|error| error.contains("かぶり")));
         assert!(errors

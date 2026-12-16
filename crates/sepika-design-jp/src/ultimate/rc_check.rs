@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use num_rational::BigRational;
 use num_traits::ToPrimitive;
 
-use crate::material_strength::{main_rebar_grade, shear_rebar_category_issue};
+use crate::material_strength::shear_rebar_category_issue;
 use crate::member_design_check::combine_incomplete_reasons;
 use crate::rc::{beam_supports_slab, rc_member_clear_span, RcClearSpanError};
 use crate::MemberKind;
@@ -490,21 +490,11 @@ fn check_member(
         }
         _ => None,
     };
-    let grade = main_rebar_grade(main_rebar);
-    let round_bond_reason = (opts.include_bond
-        && main_rebar_issue.is_none()
-        && matches!(grade, "SR235" | "SR295"))
-    .then(|| {
-        format!(
-            "ultimate_bond_round_bar_unsupported: 部材 ID {} の主筋は丸鋼（{grade}）です。大地震時の異形鉄筋の付着照査を適用できないため、付着は未算定です",
-            elem.id.0
-        )
-    });
     let member_incompleteness = |reason: &str| {
         let reason = main_rebar_issue
             .as_ref()
             .map_or_else(|| reason.to_owned(), |issue| format!("{issue}。{reason}"));
-        [&shear_pitch_issue, &shear_rebar_issue, &round_bond_reason]
+        [&shear_pitch_issue, &shear_rebar_issue]
             .into_iter()
             .flatten()
             .fold(reason, |reason, issue| format!("{reason}。{issue}"))
@@ -769,8 +759,6 @@ fn check_member(
     };
     let (bond_stress, bond_issue, bond_development_length_ok) = if !opts.include_bond {
         (None, None, None)
-    } else if let Some(reason) = &round_bond_reason {
-        (None, Some(reason.as_str()), None)
     } else if let Some(by_direction) = demand.beam_bond.filter(|_| is_beam) {
         let conflict = if demand.bond.is_some() {
             Some("方向別の非降伏RC梁の付着照査入力に、方向を指定しない付着照査入力が併用されています")

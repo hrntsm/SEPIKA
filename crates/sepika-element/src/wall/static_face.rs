@@ -19,6 +19,18 @@ pub struct WallFaceForces {
     pub depth_mm: f64,
 }
 
+impl WallFaceForces {
+    /// 壁脚のせん断スパン比の絶対値。分母が非正または計算値が非有限なら None。
+    pub fn shear_span_ratio(&self) -> Option<f64> {
+        let denominator = self.shear_n.abs() * self.depth_mm;
+        if !denominator.is_finite() || denominator <= 0.0 {
+            return None;
+        }
+        let ratio = self.moment_nmm.abs() / denominator;
+        ratio.is_finite().then_some(ratio)
+    }
+}
+
 /// 同質正方形RC側柱を持つ単独無開口鉛直壁の共通faceを解決する。
 pub struct StaticWallFace {
     wall: ElemId,

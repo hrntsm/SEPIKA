@@ -181,39 +181,23 @@ impl SecondaryMember {
 /// 点 `p` が線分 `a`–`b` の材軸上（距離 `tol` [mm] 以内）にあり、両端から `tol` を
 /// 超えた内法にあるか。
 fn point_in_segment_interior(p: [f64; 3], a: [f64; 3], b: [f64; 3], tol: f64) -> bool {
-    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
-    if len2 <= 1.0 {
+    let Some(projection) = crate::geom::project_to_axis(p, a, b) else {
         return false;
-    }
-    let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
-    let t = (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / len2;
-    let len = len2.sqrt();
-    let s = t * len;
-    if s <= tol || s >= len - tol {
-        return false;
-    }
-    let proj = [a[0] + t * ab[0], a[1] + t * ab[1], a[2] + t * ab[2]];
-    let d = ((p[0] - proj[0]).powi(2) + (p[1] - proj[1]).powi(2) + (p[2] - proj[2]).powi(2)).sqrt();
-    d <= tol
+    };
+    let len = projection.length_mm;
+    let s = projection.fraction * len;
+    len > 1.0 && s > tol && s < len - tol && projection.distance_mm <= tol
 }
 
 /// 点 `p` が線分 `a`–`b` の材軸上（距離 `tol` [mm] 以内、端点を含む）にあるとき、
 /// 材軸位置 `t`（0..1）と材軸からの距離 [mm] を返す。
 fn point_on_axis(p: [f64; 3], a: [f64; 3], b: [f64; 3], tol: f64) -> Option<(f64, f64)> {
-    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
-    if len2 <= 1.0 {
-        return None;
-    }
-    let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
-    let t = (ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / len2;
-    if !(-1e-9..=1.0 + 1e-9).contains(&t) {
-        return None;
-    }
-    let proj = [a[0] + t * ab[0], a[1] + t * ab[1], a[2] + t * ab[2]];
-    let d = ((p[0] - proj[0]).powi(2) + (p[1] - proj[1]).powi(2) + (p[2] - proj[2]).powi(2)).sqrt();
-    (d <= tol).then_some((t.clamp(0.0, 1.0), d))
+    let projection = crate::geom::project_to_axis(p, a, b)?;
+    let t = projection.fraction;
+    (projection.length_mm > 1.0
+        && (-1e-9..=1.0 + 1e-9).contains(&t)
+        && projection.distance_mm <= tol)
+        .then_some((t.clamp(0.0, 1.0), projection.distance_mm))
 }
 
 /// [`point_on_axis`] の両端 `tol` を超えた内法だけを返す版。

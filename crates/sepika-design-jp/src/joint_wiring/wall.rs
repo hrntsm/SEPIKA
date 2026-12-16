@@ -348,7 +348,6 @@ fn check_walls_selected(
         let mut col_main_area_max = 0.0_f64;
         let mut dc_max = 0.0_f64;
         let mut reference_column_shape = None;
-        let mut reference_column_depth = 0.0;
         if let Some(geometry) = &wall_geometry {
             for (side, column_dimensions) in column_geometry.iter_mut().enumerate() {
                 let columns: Vec<_> = bindings
@@ -409,7 +408,6 @@ fn check_walls_selected(
                     }
                     reference_column_shape = Some(shape);
                     *column_dimensions = Some([*d, *b]);
-                    reference_column_depth += d;
                     dc_max = dc_max.max(*d);
                     col_main_area_max = col_main_area_max.max(rebar.total_main_area());
                 }
@@ -498,9 +496,13 @@ fn check_walls_selected(
             ));
             continue;
         }
-        let d_wall = l + reference_column_depth / 2.0;
+        let (d_wall, te) = sepika_section::rc_wall_capacity::wall_shear_dimensions_mm(
+            l,
+            column_geometry.map(|col| col.map_or(0.0, |[d, _]| d)),
+            qu_physical_area_mm2,
+            thickness,
+        );
         if col_main_area_max > 0.0 && qu_physical_area_mm2 > 0.0 && d_wall > 0.0 {
-            let te = (qu_physical_area_mm2 / d_wall).clamp(thickness, 1.5 * thickness);
             let resolved = (|| {
                 let face = sepika_element::wall::static_face::StaticWallFace::new(elem, model)?;
                 face.ensure_loads(context.reference_cases()?, false)
@@ -512,9 +514,15 @@ fn check_walls_selected(
                         elem.id.0
                     )));
                 }
-                Ok(state)
+                let ratio = state.shear_span_ratio().ok_or_else(|| {
+                    WallSkipKind::InvalidInput.issue(format!(
+                        "壁 ID {}: 壁脚のせん断スパン比を求められません",
+                        elem.id.0
+                    ))
+                })?;
+                Ok((state, ratio))
             })();
-            let state = match resolved {
+            let (state, ratio) = match resolved {
                 Ok(state) => state,
                 Err(reason) => {
                     out.push((elem.nodes[0], WallCheckKind::ReferenceSkeleton, Err(reason)));
@@ -522,19 +530,20 @@ fn check_walls_selected(
                 }
             };
             let sigma_0 = state.compression_n / state.physical_area_mm2;
-            if !sigma_0.is_finite() || !(0.0..=0.4 * fc).contains(&sigma_0) {
+            let compression_range =
+                sepika_section::rc_wall_capacity::wall_compression_range_mpa(fc);
+            if !sigma_0.is_finite() || !compression_range.contains(&sigma_0) {
                 out.push((
                     elem.nodes[0],
                     WallCheckKind::ReferenceSkeleton,
                     Err(WallSkipKind::NotApplicable.issue(format!(
                             "壁 ID {}: 壁脚faceの圧縮正N/Aが適用範囲外です（{:.3} N/mm²、適用範囲は0〜0.4Fc = {:.3} N/mm²）",
-                            elem.id.0, sigma_0, 0.4 * fc
+                            elem.id.0, sigma_0, compression_range.end()
                         ))),
                 ));
                 continue;
             }
-            let shear_span_ratio =
-                (state.moment_nmm.abs() / (state.shear_n.abs() * state.depth_mm)).clamp(1.0, 3.0);
+            let shear_span_ratio = sepika_section::rc_wall_capacity::wall_shear_span_ratio(ratio);
             let tri_inp = WallShearTrilinearInput {
                 wall_height_mm: h,
                 wall_length_mm: l,
@@ -566,7 +575,7 @@ fn check_walls_selected(
                     continue;
                 }
             };
-            let shear_mpa = mat.shear.unwrap_or(mat.young / (2.0 * (1.0 + mat.poisson)));
+            let shear_mpa = mat.shear_modulus();
             let points = match tri.displacement_points(shear_mpa, shear_area_mm2, h) {
                 Ok(points) => points,
                 Err(msg) => {

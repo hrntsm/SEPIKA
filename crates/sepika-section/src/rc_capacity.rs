@@ -166,7 +166,7 @@ pub fn rc_mu_simple(inp: &RcCapacityInput) -> f64 {
     if inp.at <= 0.0 || inp.d_eff <= 0.0 || inp.sigma_y <= 0.0 {
         return 0.0;
     }
-    0.9 * inp.at * inp.sigma_y * inp.d_eff
+    rc_beam_yield_moment_nmm(inp.at * inp.sigma_y, inp.d_eff)
 }
 
 /// 曲げ終局時せん断力 Qmu = 2・Mu / h0（両端曲げ降伏・反曲点中央を仮定）。
@@ -429,6 +429,11 @@ pub fn rc_crack_moment(fc: f64, ze: f64) -> f64 {
         return 0.0;
     }
     RC_CRACK_COEF * fc.sqrt() * ze
+}
+
+/// 引張鉄筋の降伏力 [N] と有効せい [mm] から梁の降伏曲げモーメント [N·mm] を返します。
+pub fn rc_beam_yield_moment_nmm(tension_n: f64, effective_depth_mm: f64) -> f64 {
+    0.9 * tension_n * effective_depth_mm
 }
 
 #[cfg(test)]

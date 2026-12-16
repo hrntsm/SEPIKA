@@ -3,6 +3,7 @@
 use crate::error::{JobError, JobResult};
 use sepika_core::dof::structural_nodes;
 use sepika_core::model::{Layer, Model};
+#[cfg(test)]
 use sepika_core::units::GRAVITY_MM_S2;
 use sepika_design_jp::secondary::eccentricity::{center_of_rigidity, eccentricity};
 use sepika_design_jp::secondary::eccentricity_analysis::{
@@ -342,13 +343,12 @@ fn build_spatial(
             LumpedStiffnessSource::StoryQd => {
                 let dx = story_drift_at(inp.model, res_x, SeismicDir::X, layer, cor);
                 let dy = story_drift_at(inp.model, res_y, SeismicDir::Y, layer, cor);
-                if dx.abs() < 1e-9 || dy.abs() < 1e-9 {
-                    return Err(JobError::InvalidInput(format!(
-                        "階 {} の剛心位置の層間変位がほぼ 0 のため層剛性 K=Q/δ を算定できません",
-                        layer.name
-                    )));
-                }
-                (qx[i].abs() / dx.abs(), qy[i].abs() / dy.abs())
+                let stiffness = |q, d| {
+                    story_stiffness_n_per_mm(q,d).ok_or_else(||JobError::InvalidInput(format!(
+"階 {} の剛心位置の層間変位がほぼ 0 または応答が非有限のため層剛性 K=Q/δ を算定できません",layer.name
+)))
+                };
+                (stiffness(qx[i], dx)?, stiffness(qy[i], dy)?)
             }
         };
         if kxi <= 0.0 || kyi <= 0.0 {
@@ -452,14 +452,12 @@ fn layer_mass(layer: &Layer) -> JobResult<f64> {
             layer.name
         ))
     })?;
-    let mass = dm.mass_equiv_weight_n / GRAVITY_MM_S2;
-    if !mass.is_finite() || mass <= 0.0 {
-        return Err(JobError::InvalidInput(format!(
-            "階 {} の質量が 0 以下です（物理質量相当重量が 0 以下）",
+    dm.positive_mass_t().ok_or_else(|| {
+        JobError::InvalidInput(format!(
+            "階 {} の質量が 0 以下または非有限です（物理質量相当重量を確認してください）",
             layer.name
-        )));
-    }
-    Ok(mass)
+        ))
+    })
 }
 
 /// 層の質量重心まわりの回転慣性 J [t·mm²]。未算定（`None`）と 0 以下・非有限はエラー。
@@ -480,17 +478,33 @@ fn layer_inertia(layer: &Layer) -> JobResult<f64> {
     Ok(j)
 }
 
+#[test]
+fn story_stiffness_checks_drift_magnitude_and_finiteness() {
+    assert_eq!(story_stiffness_n_per_mm(-300.0, 2.0), Some(150.0));
+    assert_eq!(story_stiffness_n_per_mm(1e-9, -1e-9), Some(1.0));
+    for drift in [0.0, 0.999e-9, f64::NAN, f64::INFINITY] {
+        assert_eq!(story_stiffness_n_per_mm(1.0, drift), None);
+    }
+}
+
+fn story_stiffness_n_per_mm(q_n: f64, drift_mm: f64) -> Option<f64> {
+    if !drift_mm.is_finite() || drift_mm.abs() < 1e-9 {
+        return None;
+    }
+    let stiffness = q_n.abs() / drift_mm.abs();
+    stiffness.is_finite().then_some(stiffness)
+}
+
 fn planar_story_stiffness(model: &Model, res: &StaticOnce, dir: SeismicDir) -> JobResult<Vec<f64>> {
     story_shears(model, res, dir)?
         .into_iter()
         .zip(story_drifts(model, res, dir))
         .map(|(q, d)| {
-            if d.abs() < 1e-9 {
-                return Err(JobError::InvalidInput(
-                    "層間変位がほぼ 0 のため層剛性 K=Q/δ を算定できません".into(),
-                ));
-            }
-            Ok(q.abs() / d.abs())
+            story_stiffness_n_per_mm(q, d).ok_or_else(|| {
+                JobError::InvalidInput(
+                    "層間変位がほぼ 0 または応答が非有限のため層剛性 K=Q/δ を算定できません".into(),
+                )
+            })
         })
         .collect()
 }

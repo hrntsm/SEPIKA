@@ -545,8 +545,8 @@ pub(super) fn check_column(
         fb_weak,
         fs: fs_val,
     } = a;
-    let sigma_bx = mz.abs() / z_strong;
-    let sigma_by = my.abs() / z_weak;
+    let bending = super::BendingStresses::new(mz, my, z_strong, z_weak);
+    let (sigma_bx, sigma_by) = (bending.strong, bending.weak);
     let buckling_note =
         if ctx.lk_y.unwrap_or(ctx.length) == 0.0 && ctx.lk_z.unwrap_or(ctx.length) == 0.0 {
             "（座屈長さ0のため座屈無視 λ=0）"
@@ -554,14 +554,11 @@ pub(super) fn check_column(
             ""
         };
 
-    let sigma_b_pipe = (mz.powi(2) + my.powi(2)).sqrt() / z_strong;
     let sigma_t = n / area;
     let tension_bending = strong_axis_h_tension(forces, sec)
         .then(|| strong_axis_tension_bending_ratios(sigma_t, sigma_bx, ft_val, fb_strong));
-    let combined_ratio = |axial_ratio: f64| match shape {
-        ShapeCategory::Pipe => axial_ratio + sigma_b_pipe / safe_denom(fb_strong),
-        _ => axial_ratio + sigma_bx / safe_denom(fb_strong) + sigma_by / safe_denom(fb_weak),
-    };
+    let (strong_ratio, weak_ratio) = bending.ratios(shape, fb_strong, fb_weak);
+    let combined_ratio = |axial_ratio: f64| axial_ratio + strong_ratio + weak_ratio;
 
     let effective_ratios = effective.map(|effective| {
         let axial_mpa = effective.axial_compression_mpa(n);

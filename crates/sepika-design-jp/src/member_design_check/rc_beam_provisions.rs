@@ -9,10 +9,8 @@ pub(super) fn include_member_provisions(
     first: usize,
     elem: ElemId,
     shape: &SectionShape,
-    main_rebar: Option<&Material>,
-    shear_rebar: Option<&Material>,
 ) {
-    let Some(provisions) = crate::rc::beam_provisions(shape, main_rebar, shear_rebar, true) else {
+    let Some(provisions) = crate::rc::beam_provisions(shape, true) else {
         return;
     };
     let checked_center = rows[first..].iter().any(|(_, pos, outcome)| {

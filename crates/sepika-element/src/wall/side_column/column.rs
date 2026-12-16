@@ -90,16 +90,10 @@ impl InPlaneReleasedColumn {
         &self,
         u_elem_global: &[f64; 12],
     ) -> crate::frame::beam::MemberForces {
-        let u_local = self.inner.axis.rotate_to_local(u_elem_global);
-        let k_local = self.released_local_stiffness();
-        let mut f_local = [0.0; 12];
-        for (i, fi) in f_local.iter_mut().enumerate() {
-            let mut s = 0.0;
-            for (j, &uj) in u_local.iter().enumerate() {
-                s += k_local.get(i, j) * uj;
-            }
-            *fi = s;
-        }
+        let f_local = self
+            .inner
+            .axis
+            .local_end_forces_12(&self.released_local_stiffness(), u_elem_global);
 
         crate::frame::beam::member_forces_from_end_forces(
             &f_local,

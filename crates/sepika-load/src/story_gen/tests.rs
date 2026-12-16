@@ -4647,6 +4647,16 @@ fn sl_assignment_and_diaphragms_preserve_explicit_input_and_exclude_off_plane_no
 }
 
 #[test]
+fn wall_weight_bands_reject_an_uncovered_edge_even_within_the_level_tolerance() {
+    let model = wall_model();
+    let weight = model.wall_weight(&model.wall_plates[0]).unwrap();
+    let [low, high] = weight.z_range_mm;
+    assert!(weight.story_bands(&[low, high]).is_ok());
+    assert!(weight.story_bands(&[low + 0.001, high]).is_err());
+    assert!(weight.story_bands(&[low, high - 0.001]).is_err());
+}
+
+#[test]
 fn saved_wall_geometry_reports_missing_levels_without_dropping_band_boundaries() {
     let mut model = wall_model();
     model.stories = explicit_stories(&[0.0, 3000.0, 6000.0]);

@@ -33,9 +33,11 @@ pub(crate) fn shear_rebar_category_issue(
 /// 鉄筋の許容引張・圧縮応力度 ft [N/mm²]。
 ///
 /// `dia` は正の有限な径 `[mm]`。SD345・SD390・SD490 は長期に径28 mm超で低減する。
-/// USD590系・USD685系は None。その他の表にない材種は SD295 相当値を返す。
+/// 丸鋼・USD590系・USD685系は None。その他の表にない材種は SD295 相当値を返す。
 pub fn rebar_allowable_tension(grade: &str, dia: f64, long_term: bool) -> Option<f64> {
-    if main_rebar_grade_requiring_approval(grade).is_some() {
+    if sepika_core::material_grade::is_round_rebar(grade)
+        || main_rebar_grade_requiring_approval(grade).is_some()
+    {
         return None;
     }
     let (long, short) =
@@ -53,27 +55,15 @@ pub(crate) fn main_rebar_grade_requiring_approval(grade: &str) -> Option<&'stati
 
 /// せん断補強筋の許容引張応力度 w_ft [N/mm²]。
 ///
-/// 対応グレードは普通強度の SR235・SR295・SD295 系・SD345・SD390・SD490。
-pub fn rebar_allowable_shear(grade: &str, long_term: bool) -> f64 {
-    let g = grade.trim();
+/// せん断補強筋として対象外の材種では None。
+pub fn rebar_allowable_shear(grade: &str, long_term: bool) -> Option<f64> {
+    if !sepika_core::material_grade::is_supported_shear_rebar_grade(grade) {
+        return None;
+    }
     if long_term {
-        if g == "SR235" {
-            155.0
-        } else {
-            195.0
-        }
-    } else if g == "SR235" {
-        235.0
-    } else if g == "SR295" || g.starts_with("SD295") {
-        295.0
-    } else if g == "SD345" {
-        345.0
-    } else if g == "SD390" {
-        390.0
-    } else if g == "SD490" {
-        490.0
+        Some(195.0)
     } else {
-        295.0
+        sepika_core::material_grade::rebar_f_value(grade.trim())
     }
 }
 

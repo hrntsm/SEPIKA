@@ -25,20 +25,13 @@ pub(super) fn recommend(
         if !positive(hoop.pitch) || hoop.legs_x < 2 || hoop.legs_y < 2 {
             return Err("隣接柱端の帯筋間隔または両方向の有効脚数を確認できません".into());
         }
-        let round = matches!(grade.map(str::trim), Some("SR235" | "SR295"));
-        match hoop.dia {
-            RebarSize::Standard(_) if round => {
-                return Err("標準異形鉄筋の呼び名と丸鋼の帯筋材種が一致しません".into());
-            }
-            RebarSize::DiameterMm(diameter_mm) if !round => {
-                return Err(format!(
-                    "帯筋の数値径 {diameter_mm} mm から丸鋼または異形鉄筋の呼び名を確定できません"
-                ));
-            }
-            RebarSize::DiameterMm(diameter_mm) if !diameter_mm.is_finite() || diameter_mm < 9.0 => {
-                return Err("接合部の丸鋼帯筋は直径 9 mm 以上が必要です".into());
-            }
-            _ => {}
+        if grade.is_some_and(sepika_core::material_grade::is_round_rebar) {
+            return Err("接合部の丸鋼帯筋は対象外です".into());
+        }
+        if let RebarSize::DiameterMm(mm) = hoop.dia {
+            return Err(format!(
+                "帯筋の数値径 {mm} mm から異形鉄筋の呼び名を確定できません"
+            ));
         }
         pitch_limit_mm = pitch_limit_mm.min(1.5 * hoop.pitch);
     }
@@ -115,12 +108,12 @@ mod tests {
     }
 
     #[test]
-    fn confirms_material_and_diameter_for_round_bars() {
+    fn rejects_round_bars_and_unconfirmed_diameters() {
         let mut hoop = RectColumnHoop {
             dia: RebarSize::DiameterMm(9.0),
             ..d10_hoop(80.0)
         };
-        assert!(recommend(&[(&hoop, Some("SR235"))], [350.0, 350.0]).is_ok());
+        assert!(recommend(&[(&hoop, Some("SR235"))], [350.0, 350.0]).is_err());
         assert!(recommend(&[(&hoop, None)], [350.0, 350.0]).is_err());
         hoop.dia = RebarSize::DiameterMm(8.9);
         assert!(recommend(&[(&hoop, Some("SR235"))], [350.0, 350.0]).is_err());

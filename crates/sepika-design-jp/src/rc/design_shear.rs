@@ -89,6 +89,10 @@ fn column_qd2(ql: f64, q_signed: Option<f64>, factor: f64) -> Result<f64, &'stat
         .ok_or("地震時応力に基づくQD2を有限な値で算定できません")
 }
 
+fn mechanism_shear_n(sum_moment_nmm: f64, clear_length_mm: f64, factor: f64) -> f64 {
+    factor * sum_moment_nmm / clear_length_mm
+}
+
 fn mechanism_shear(qd: &SeismicQd, sum_mu: f64) -> Option<f64> {
     if qd.clear_length.is_finite() && qd.clear_length > 0.0 && sum_mu > 0.0 {
         let n_mech = if qd.n_mechanism > 0.0 {
@@ -96,7 +100,7 @@ fn mechanism_shear(qd: &SeismicQd, sum_mu: f64) -> Option<f64> {
         } else {
             1.0
         };
-        Some(n_mech * sum_mu / qd.clear_length)
+        Some(mechanism_shear_n(sum_mu, qd.clear_length, n_mech))
     } else {
         None
     }
@@ -196,7 +200,7 @@ fn beam_mechanism_shear(qd: &SeismicQd, sum_my_nmm: f64) -> Result<f64, String> 
     if !qd.n_mechanism.is_finite() || qd.n_mechanism < 1.0 {
         return Err("QD1用のメカニズム側割増係数は有限で1.0以上が必要です".into());
     }
-    let q_n = qd.n_mechanism * sum_my_nmm / qd.clear_length;
+    let q_n = mechanism_shear_n(sum_my_nmm, qd.clear_length, qd.n_mechanism);
     if !q_n.is_finite() || q_n <= 0.0 {
         return Err("QD1の両端降伏曲げによるせん断力は有限な正値が必要です".into());
     }

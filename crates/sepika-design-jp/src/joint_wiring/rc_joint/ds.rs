@@ -121,7 +121,8 @@ fn beam_face_capacity(
         return Err("対象側の引張鉄筋比が0を超え2%未満の適用範囲にありません".into());
     }
     let tension_n = steel.area_mm2 * strength_mpa;
-    let moment_nmm = 0.9 * tension_n * steel.effective_depth_mm;
+    let moment_nmm =
+        sepika_section::rc_capacity::rc_beam_yield_moment_nmm(tension_n, steel.effective_depth_mm);
     if !moment_nmm.is_finite() || moment_nmm <= 0.0 || tension_n <= 0.0 {
         return Err("梁端の曲げ耐力・主筋引張力を確認できません".into());
     }

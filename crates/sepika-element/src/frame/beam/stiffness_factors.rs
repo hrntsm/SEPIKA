@@ -520,11 +520,12 @@ pub(super) fn breakdown_with(
     let mut walls = matching_walls(model, geom.nodes)
         .filter(|_| data.kind == ElementKind::Beam)
         .peekable();
-    let wall_girder = if is_horizontal(geom.coords) && walls.peek().is_some() {
-        WALL_GIRDER_STIFF_FACTOR
-    } else {
-        1.0
-    };
+    let wall_girder =
+        if sepika_core::geom::is_horizontal_member(geom.coords) && walls.peek().is_some() {
+            WALL_GIRDER_STIFF_FACTOR
+        } else {
+            1.0
+        };
     let wall_composite = composite_bending(data, model, sec, &flanges, walls)
         .map_err(BeamPropertyError::WallSupport)?;
     Ok(StiffnessBreakdown {
@@ -562,7 +563,7 @@ pub fn is_elastic_wall_girder(model: &Model, data: &sepika_core::model::ElementD
         && matching_walls(model, [*i, *j]).any(|(wall, _, _)| {
             is_rc_wall(wall, model)
                 || EndGeometry::try_of_element(data, model)
-                    .is_ok_and(|geom| is_horizontal(geom.coords))
+                    .is_ok_and(|geom| sepika_core::geom::is_horizontal_member(geom.coords))
         })
 }
 
@@ -581,11 +582,6 @@ pub(super) fn validate_rc_concrete_material(
         return Err("RC 断面のコンクリート Fc が未設定または不正です".into());
     }
     Ok(())
-}
-
-fn is_horizontal([p0, p1]: [[f64; 3]; 2]) -> bool {
-    let lp = (p1[0] - p0[0]).hypot(p1[1] - p0[1]);
-    lp > 1e-9 && (p1[2] - p0[2]).abs() <= 0.05 * lp
 }
 
 #[cfg(test)]

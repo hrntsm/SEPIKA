@@ -4,7 +4,7 @@ mod input;
 use sepika_core::{
     dof::Dof6Mask,
     ids::ElemId,
-    model::{MaterialCategory, Model},
+    model::Model,
     section_shape::{
         RebarSize::{DiameterMm, Standard},
         SectionShape,
@@ -260,7 +260,12 @@ fn rc_column_axial_checks_use_nominal_area_for_all_main_bars() {
 #[test]
 fn standard_deformed_size_with_round_bar_grade_is_not_checked() {
     let mut model = beam_model();
-    model.materials[1] = input::material("SR235", MaterialCategory::Rebar);
+    let mut shear = model.materials[1].clone();
+    shear.id = sepika_core::ids::MaterialId(model.materials.len() as u32);
+    model.sections[0].shear_rebar_material = Some(shear.id);
+    model.materials.push(shear);
+    model.materials[1].name = "SR235".into();
+    model.materials[1].fy = Some(235.0);
     let ctx = beam_ctx(&model);
     let result = RcDesign.check(
         &beam_forces(),
@@ -269,7 +274,7 @@ fn standard_deformed_size_with_round_bar_grade_is_not_checked() {
         &ctx,
     );
     assert!(
-        matches!(&result, CheckOutcome::Skipped { reason } if reason.contains("丸鋼主筋") && reason.contains("端部フック")),
+        matches!(&result, CheckOutcome::Skipped { reason } if reason.contains("丸鋼材種") && reason.contains("対象外")),
         "{result:?}"
     );
 

@@ -698,26 +698,26 @@ fn set_wall_openings(model: &mut Model, openings: Vec<WallOpening>) {
     }];
 }
 
-/// 対応グレード（SR235）でも壁横筋の fy が未設定なら検定不能（Skipped）とし、
+/// 対応グレード（SD295）でも壁横筋の fy が未設定なら検定不能（Skipped）とし、
 /// fy を設定すれば検定する。
 #[test]
 fn wall_shear_rebar_fy_missing_is_skipped() {
     let forces: [(f64, [f64; 6]); 1] = [(0.0, [0.0, 2_000_000.0, 0.0, 0.0, 0.0, 0.0])];
 
     let mut model = wall_model(None);
-    model.materials[1].name = "SR235".into();
+    model.materials[1].name = "SD295".into();
     model.materials[1].fy = None;
     match wall_check_outcome(&model, &forces).expect("耐震壁(RC)の結果") {
         CheckOutcome::Skipped { reason } => {
             assert!(
-                reason.contains("SR235") && reason.contains("fy"),
+                reason.contains("SD295") && reason.contains("fy"),
                 "{reason}"
             );
         }
         CheckOutcome::Checked(_) => panic!("fy 未設定は検定不能(Skipped)のはず"),
     }
 
-    model.materials[1].fy = Some(235.0);
+    model.materials[1].fy = Some(295.0);
     match wall_check_outcome(&model, &forces).expect("耐震壁(RC)の結果") {
         CheckOutcome::Checked(_) => {}
         CheckOutcome::Skipped { reason } => panic!("fy 設定時は検定するはず: {reason}"),
@@ -759,7 +759,7 @@ fn wall_with_unsupported_shear_rebar_grade_is_skipped_with_reason() {
             assert!(reason.contains("耐震壁 ID 0"), "壁要素 ID を含む: {reason}");
             assert!(reason.contains("KH785"), "材料名を含む: {reason}");
             assert!(
-                reason.contains("SR235・SR295・SD295・SD345・SD390・SD490"),
+                reason.contains("SD295・SD345・SD390・SD490"),
                 "対応グレードの一覧を含む: {reason}"
             );
         }
@@ -2661,8 +2661,8 @@ fn changing_vertical_ratio_and_strength_keeps_horizontal_skeleton_unchanged() {
         .2;
     let mut vertical = model.materials[1].clone();
     vertical.id = MaterialId(2);
-    vertical.name = "SR235".into();
-    vertical.fy = Some(235.0);
+    vertical.name = "SD295".into();
+    vertical.fy = Some(295.0);
     model.materials.push(vertical);
     model.sections[0].rebar_material = Some(MaterialId(2));
     if let Some(SectionShape::RcWall { ps, .. }) = &mut model.sections[0].shape {

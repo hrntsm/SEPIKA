@@ -11,7 +11,6 @@
 use crate::statics::analysis::SeismicDir;
 use sepika_core::ids::StoryId;
 use sepika_core::model::Model;
-use sepika_core::units::GRAVITY_MM_S2;
 use sepika_math::solver::SolveError;
 
 /// 質点系の次元。
@@ -275,13 +274,12 @@ pub fn build_lumped_mass_model(
         let dynamic_mass = layer.dynamic_mass.ok_or_else(|| {
             SolveError::InvalidInput(format!("層 {:?} の動的質量が未算定です", layer.bottom))
         })?;
-        let mass = dynamic_mass.mass_equiv_weight_n / GRAVITY_MM_S2;
-        if !mass.is_finite() || mass <= 0.0 {
-            return Err(SolveError::InvalidInput(format!(
-                "層 {:?} の質量が 0 以下です（物理質量相当重量が 0 以下）",
+        let mass = dynamic_mass.positive_mass_t().ok_or_else(|| {
+            SolveError::InvalidInput(format!(
+                "層 {:?} の質量が 0 以下または非有限です（物理質量相当重量を確認してください）",
                 layer.bottom
-            )));
-        }
+            ))
+        })?;
 
         let skeleton = *skeletons
             .get(layer.index)

@@ -395,8 +395,7 @@ fn arakawa_mean_uses_unamplified_shear_rebar_strength_and_checks_its_limits() {
         assign_shear_rebar(&mut model, MaterialCategory::Rebar);
         let material = model.sections[0].shear_rebar_material.unwrap().index();
         for (grade, nominal, expected_reason) in [
-            ("SR295", 295.0_f64, "強度上限"),
-            ("SD490", 490.0, "強度上限"),
+            ("SD490", 490.0_f64, "強度上限"),
             ("SD345", 345.0, "材種の基準強度を超えています"),
         ] {
             model.materials[material].name = grade.into();

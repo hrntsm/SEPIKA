@@ -22,7 +22,7 @@ pub struct StandardMaterialProperties {
 /// グレード名から標準材料物性を解決する。認識できない名前は `None`。
 ///
 /// - コンクリート `FcXX`（`Fc21`・`Fc24` 等）→ 圧縮強度 Fc=XX、Ec は RC 規準式で算定。
-/// - 鉄筋（`SD295A`・`SD345`・`SD390`・`SR235` 等）→ E=205000、規格降伏点。
+/// - 鉄筋（`SD295A`・`SD345`・`SD390` 等）→ E=205000、規格降伏点。
 /// - 構造用鋼材（`SN400B`・`SS400`・`STKR400`・`SM490` 等）→ E=205000、基準強度 F を降伏点に
 ///   （板厚40 mm以下の値）。
 ///
@@ -81,9 +81,7 @@ pub fn rebar_grade_strength(name: &str) -> Option<f64> {
     let n = name.trim();
     if !matches!(
         n,
-        "SR235"
-            | "SR295"
-            | "SD295"
+        "SD295"
             | "SD295A"
             | "SD295B"
             | "SD345"
@@ -106,7 +104,7 @@ mod tests {
 
     #[test]
     fn rebar_standard_properties_preserve_strength_and_mass_density() {
-        for (name, fy) in [("SD345", 345.0), ("SR235", 235.0)] {
+        for (name, fy) in [("SD345", 345.0), ("SD295", 295.0)] {
             let material = standard_material_properties(name).unwrap();
             assert_eq!(material.fy, Some(fy), "{name}");
             assert_eq!(material.density, 7.85e-9, "{name}");

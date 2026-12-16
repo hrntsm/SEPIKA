@@ -37,15 +37,31 @@ pub fn build_ground_motion(
 pub fn sample_ground_motion(
     cfg: &AnalysisSettings,
 ) -> crate::JobResult<sepika_solver::dynamic::timehistory::GroundMotion> {
-    let n = sample_point_count(cfg.th_duration, cfg.th_dt)?;
-    let omega = 2.0 * std::f64::consts::PI / cfg.th_period.max(1e-6);
-    let accel: Vec<f64> = (0..n)
+    damped_sine_wave(
+        cfg.th_duration,
+        cfg.th_dt,
+        cfg.th_period,
+        cfg.th_amp,
+        cfg.th_dir,
+    )
+}
+
+fn damped_sine_wave(
+    duration_s: f64,
+    dt_s: f64,
+    period_s: f64,
+    amplitude: f64,
+    dir: ThDir,
+) -> crate::JobResult<sepika_solver::dynamic::timehistory::GroundMotion> {
+    let n = sample_point_count(duration_s, dt_s)?;
+    let omega = std::f64::consts::TAU / period_s.max(1e-6);
+    let accel = (0..n)
         .map(|i| {
-            let t = i as f64 * cfg.th_dt;
-            cfg.th_amp * (omega * t).sin() * (-0.3 * t).exp()
+            let t = i as f64 * dt_s;
+            amplitude * (omega * t).sin() * (-0.3 * t).exp()
         })
         .collect();
-    Ok(build_ground_motion(cfg.th_dt, cfg.th_dir, accel))
+    Ok(build_ground_motion(dt_s, dir, accel))
 }
 
 /// 質点系時刻歴用の正弦減衰サンプル波。
@@ -53,19 +69,17 @@ pub fn sample_ground_motion(
 pub fn sample_lumped_ground_motion(
     cfg: &AnalysisSettings,
 ) -> crate::JobResult<sepika_solver::dynamic::timehistory::GroundMotion> {
-    let n = sample_point_count(cfg.lumped_th_duration, cfg.lumped_th_dt)?;
-    let omega = 2.0 * std::f64::consts::PI / cfg.lumped_th_period.max(1e-6);
-    let accel: Vec<f64> = (0..n)
-        .map(|i| {
-            let t = i as f64 * cfg.lumped_th_dt;
-            cfg.lumped_th_amp * (omega * t).sin() * (-0.3 * t).exp()
-        })
-        .collect();
     let dir = match cfg.lumped_dir {
         SeismicDir::X => ThDir::X,
         SeismicDir::Y => ThDir::Y,
     };
-    Ok(build_ground_motion(cfg.lumped_th_dt, dir, accel))
+    damped_sine_wave(
+        cfg.lumped_th_duration,
+        cfg.lumped_th_dt,
+        cfg.lumped_th_period,
+        cfg.lumped_th_amp,
+        dir,
+    )
 }
 
 fn sample_point_count(duration_s: f64, dt_s: f64) -> crate::JobResult<usize> {
@@ -118,6 +132,32 @@ mod tests {
         let wave_xy = build_ground_motion(0.01, ThDir::Xy, accel.clone());
         assert_eq!(wave_xy.accel_x, accel);
         assert_eq!(wave_xy.accel_y.as_deref(), Some(accel.as_slice()));
+    }
+
+    #[test]
+    fn sample_wave_matches_at_quarter_period_in_both_models() {
+        let cfg = AnalysisSettings {
+            th_duration: 1.0,
+            th_dt: 0.25,
+            th_period: 1.0,
+            th_amp: 100.0,
+            th_dir: ThDir::Y,
+            lumped_th_duration: 1.0,
+            lumped_th_dt: 0.25,
+            lumped_th_period: 1.0,
+            lumped_th_amp: 100.0,
+            lumped_dir: SeismicDir::Y,
+            ..Default::default()
+        };
+        for wave in [
+            sample_ground_motion(&cfg).unwrap(),
+            sample_lumped_ground_motion(&cfg).unwrap(),
+        ] {
+            assert_eq!(wave.accel_x, vec![0.0; 5]);
+            let y = wave.accel_y.unwrap();
+            assert!((y[1] - 92.774_348_632_86).abs() < 1e-10);
+            assert!((y[3] + 79.851_621_875_94).abs() < 1e-10);
+        }
     }
 
     #[test]

@@ -30,7 +30,7 @@ pub(crate) fn rc_allow(
     RcAllow {
         fc: concrete_allowable_compression(fc_raw, long_term),
         fs: concrete_allowable_shear_class(fc_raw, class, long_term),
-        w_ft: grade.map(|grade| rebar_allowable_shear(grade, long_term)),
+        w_ft: grade.and_then(|grade| rebar_allowable_shear(grade, long_term)),
         n_ratio: young_ratio_n(fc_raw),
     }
 }

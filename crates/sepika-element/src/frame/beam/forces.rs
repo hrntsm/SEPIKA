@@ -41,16 +41,9 @@ pub(crate) fn member_forces_from_end_forces(
 
 impl BeamElement {
     pub fn recover_forces(&self, u_elem_global: &[f64; 12]) -> MemberForces {
-        let u_local = self.axis.rotate_to_local(u_elem_global);
-        let k_local = self.local_stiffness();
-        let mut f_local = [0.0; 12];
-        for (i, fi) in f_local.iter_mut().enumerate() {
-            let mut s = 0.0;
-            for (j, &uj) in u_local.iter().enumerate() {
-                s += k_local.get(i, j) * uj;
-            }
-            *fi = s;
-        }
+        let f_local = self
+            .axis
+            .local_end_forces_12(&self.local_stiffness(), u_elem_global);
 
         member_forces_from_end_forces(&f_local, self.length, &self.eval_sections)
     }

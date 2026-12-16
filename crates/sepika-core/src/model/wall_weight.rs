@@ -410,6 +410,42 @@ struct WallBand {
 }
 
 impl WallWeight {
+    /// 昇順の階高さ [mm] から各階の重量を下階順に返す。実領域を覆わない場合はエラー。
+    pub fn story_bands(&self, levels: &[f64]) -> Result<Vec<WallStoryWeight>, String> {
+        const EDGE_TOL_MM: f64 = 1e-6;
+        if levels.len() < 2
+            || levels.iter().any(|z| !z.is_finite())
+            || levels.windows(2).any(|p| p[0] >= p[1])
+        {
+            return Err(format!("壁版 {}: 階帯境界が不正です", self.plate.0));
+        }
+        if self.z_range_mm[0] < levels[0] - EDGE_TOL_MM
+            || self.z_range_mm[1] > levels[levels.len() - 1] + EDGE_TOL_MM
+        {
+            return Err(format!(
+                "壁版 {}: 実領域を覆う上下端の階帯が未定義です",
+                self.plate.0
+            ));
+        }
+        let mut lo = levels[0];
+        let mut bands = Vec::with_capacity(levels.len());
+        for (i, &z) in levels.iter().enumerate() {
+            let hi = levels.get(i + 1).map_or(z, |next| (z + next) / 2.0);
+            bands.push(self.story_band(lo, hi)?);
+            lo = hi;
+        }
+        let sum: f64 = bands.iter().map(|b| b.band.design_n).sum();
+        if !sum.is_finite()
+            || (sum - self.totals.design_n).abs() > 1e-6 * self.totals.design_n.max(1.0)
+        {
+            return Err(format!(
+                "壁版 {}: 階帯が実領域の全量を覆いません",
+                self.plate.0
+            ));
+        }
+        Ok(bands)
+    }
+
     /// 水平帯`[lower,upper]` `[mm]`との交差重量 `[N]`。位置不足はID付きエラー。
     pub fn band(&self, lower: f64, upper: f64) -> Result<WallWeightTotals, String> {
         Ok(self.band_region(lower, upper)?.weight)
@@ -573,31 +609,9 @@ impl Model {
             .iter()
             .map(|s| s.sl_mm().expect("階情報は検査済み"))
             .collect();
-        if levels.iter().any(|z| !z.is_finite()) || levels.windows(2).any(|p| p[0] >= p[1]) {
-            return Err(format!("壁版 {}: 階帯境界が不正です", id.0));
-        }
         for p in &self.wall_plates {
             let weight = self.wall_weight(p)?;
-            if weight.z_range_mm[0] < levels[0] - 1e-6
-                || weight.z_range_mm[1] > *levels.last().unwrap() + 1e-6
-            {
-                return Err(format!("壁版 {}: 未定義端帯で実領域を覆えません", p.id.0));
-            }
-            for (i, story) in self.stories.iter().enumerate() {
-                let lo = if i == 0 {
-                    levels[0]
-                } else {
-                    (levels[i - 1] + levels[i]) / 2.0
-                };
-                let hi = if i + 1 == levels.len() {
-                    levels[i]
-                } else {
-                    (levels[i] + levels[i + 1]) / 2.0
-                };
-                if lo >= hi {
-                    continue;
-                }
-                let expected = weight.story_band(lo, hi)?;
+            for (story, expected) in self.stories.iter().zip(weight.story_bands(&levels)?) {
                 let rows: Vec<_> = story
                     .wall_weights
                     .iter()

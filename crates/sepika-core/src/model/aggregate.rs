@@ -637,6 +637,19 @@ impl Model {
         self.validate_frame_node_counts()?;
         self.validate_section_uses()?;
         self.validate_section_properties()?;
+        for section in &self.sections {
+            if let Some(shape) = &section.shape {
+                let material = |id: crate::ids::MaterialId| &self.materials[id.index()];
+                shape
+                    .validate_rebar_size_materials(
+                        section.rebar_material.map(material),
+                        section.shear_rebar_material.map(material),
+                    )
+                    .map_err(|reason| {
+                        CoreError::InvalidInput(format!("断面{}の{reason}", section.name))
+                    })?;
+            }
+        }
         self.validate_member_load_extents()
             .map_err(CoreError::InvalidInput)?;
 

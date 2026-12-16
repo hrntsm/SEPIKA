@@ -423,8 +423,6 @@ fn main_rebar_grade(mat: &crate::model::Material) -> Option<&str> {
 pub fn rebar_tension_limits(grade: &str, diameter: f64) -> Option<(f64, f64)> {
     let high_grade_long = if diameter > 28.0 { 195.0 } else { 215.0 };
     match grade.trim() {
-        "SR235" => Some((155.0, 235.0)),
-        "SR295" => Some((155.0, 295.0)),
         "SD295" | "SD295A" | "SD295B" => Some((195.0, 295.0)),
         "SD345" => Some((high_grade_long, 345.0)),
         "SD390" => Some((high_grade_long, 390.0)),
@@ -435,8 +433,8 @@ pub fn rebar_tension_limits(grade: &str, diameter: f64) -> Option<(f64, f64)> {
 
 fn ordinary_jis_rebar_fy(grade: &str) -> Option<f64> {
     match grade {
-        "SR235" | "SRR235" | "SDR235" => Some(235.0),
-        "SR295" | "SD295" | "SD295A" | "SD295B" => Some(295.0),
+        "SDR235" => Some(235.0),
+        "SD295" | "SD295A" | "SD295B" => Some(295.0),
         "SD345" => Some(345.0),
         "SD390" => Some(390.0),
         _ => None,
@@ -480,7 +478,7 @@ pub fn requires_direct_high_strength_main_rebar(mat: &crate::model::Material) ->
 /// 保有水平耐力計算で梁・柱の主筋に使う鉄筋区分の材料について、強度の入力不備を返す。
 /// 高強度鉄筋の直接入力では Fy [N/mm²]、割増係数、その積が正の有限値であることを求める。
 pub fn main_rebar_material_strength_issue(mat: &crate::model::Material) -> Option<String> {
-    if !requires_direct_high_strength_main_rebar(mat) {
+    if is_round_rebar(&mat.name) || !requires_direct_high_strength_main_rebar(mat) {
         return rebar_material_strength_issue(mat);
     }
     let fy = mat.fy.filter(|fy| fy.is_finite() && *fy > 0.0);
@@ -506,6 +504,9 @@ pub fn main_rebar_material_strength_issue(mat: &crate::model::Material) -> Optio
 /// Fy [N/mm²] は材種の基準強度、割増は空欄または材種ごとの許容範囲が必要。
 pub fn rebar_material_strength_issue(mat: &crate::model::Material) -> Option<String> {
     let grade = main_rebar_grade(mat)?;
+    if is_round_rebar(grade) {
+        return Some(format!("丸鋼材種 {grade} はRC鉄筋の対象外です"));
+    }
     if grade == "SD490" {
         return (mat.fy != Some(490.0) || mat.strength_factor.is_some_and(|factor| factor != 1.0))
             .then(|| {
@@ -530,12 +531,18 @@ pub fn rebar_material_strength_issue(mat: &crate::model::Material) -> Option<Str
 
 /// 鉄筋の基準強度 [N/mm²]（H12 建告第2464号）。
 ///
-/// 異形鉄筋 `SD` ・丸鋼 `SR` は続く数値が基準強度を表す
-/// （`SD295A`・`SD345`・`SR235` 等）。未知の名称は `None`。
+/// RC鉄筋の対象外とする丸鋼材種。
+pub fn is_round_rebar(name: &str) -> bool {
+    name.trim().strip_prefix("SR").is_some_and(|suffix| {
+        suffix
+            .trim_start_matches('R')
+            .starts_with(|c: char| c.is_ascii_digit())
+    })
+}
+
+/// SD材種の数値部分による基準強度 [N/mm²]。名称を解決できなければ None。
 pub fn rebar_f_value(name: &str) -> Option<f64> {
-    let rest = name
-        .strip_prefix("SD")
-        .or_else(|| name.strip_prefix("SR"))?;
+    let rest = name.strip_prefix("SD")?;
     let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
     digits.parse::<f64>().ok().filter(|v| *v > 0.0)
 }
@@ -544,13 +551,16 @@ pub fn rebar_f_value(name: &str) -> Option<f64> {
 ///
 /// 規格名・既知の製品名から基準強度を解決する。
 ///
-/// [`rebar_f_value`]（異形鉄筋 `SD`・丸鋼 `SR` の接頭辞規則）で解けない名称は、
+/// [`rebar_f_value`]（異形鉄筋 `SD` の接頭辞規則）で解けない名称は、
 /// 大臣認定品の高強度鉄筋として**名称末尾の数値**を強度とみなす
 /// （`USD685` → 685、`KH785`（スーパーフープ）→ 785、`SBPD1275` → 1275 等。
 /// いずれも製品名の数値が降伏点 [N/mm²] を表す命名規則）。
 /// 数値を含まない名称は `None`。
 pub fn rebar_grade_f_value(name: &str) -> Option<f64> {
     let name = name.trim();
+    if is_round_rebar(name) {
+        return None;
+    }
     if let Some(v) = rebar_f_value(name) {
         return Some(v);
     }
@@ -576,7 +586,10 @@ pub fn rebar_grade_f_value(name: &str) -> Option<f64> {
 /// （[`rebar_grade_f_value`]）、内部では材料テーブルの値だけを見る。名称の
 /// 打ち間違いがそのまま強度として通ることを構造的に防ぐためである。
 pub fn rebar_yield_strength(rebar_mat: Option<&crate::model::Material>) -> Option<f64> {
-    rebar_mat.and_then(|m| m.fy).filter(|v| *v > 0.0)
+    rebar_mat
+        .filter(|m| !is_round_rebar(&m.name))
+        .and_then(|m| m.fy)
+        .filter(|v| *v > 0.0)
 }
 
 /// せん断補強筋の降伏点 σwy [N/mm²] を解決する。
@@ -587,7 +600,7 @@ pub fn rebar_yield_strength(rebar_mat: Option<&crate::model::Material>) -> Optio
 /// 材料を割り当てているのに `fy` が未設定の場合は [`shear_rebar_material_issue`] が
 /// 不備として扱う（無言で既定値を用いない）。
 pub fn shear_rebar_yield_strength(mat: Option<&crate::model::Material>) -> Option<f64> {
-    mat.and_then(|m| m.fy).filter(|v| *v > 0.0)
+    rebar_yield_strength(mat)
 }
 
 /// せん断補強筋の材料が未割当（`None`）のときに用いる降伏点 σwy [N/mm²]。
@@ -597,22 +610,43 @@ pub const SHEAR_REBAR_DEFAULT_FY: f64 = 295.0;
 
 /// せん断補強筋として対応するグレードかどうかを判定する。
 ///
-/// 対応グレードは `SR235`・`SR295`・`SD295`・`SD295A`・`SD295B`・`SD345`・`SD390`・
+/// 対応グレードは `SD295` ・`SD295A`・`SD295B`・`SD345`・`SD390`・
 /// `SD490`（名称の明示一致）。名称は trim のみを行い、許容応力度表の行選択にのみ
 /// 用いる（材料の降伏強度は `Material.fy` から解決する）。
 pub fn is_supported_shear_rebar_grade(name: &str) -> bool {
     let g = name.trim();
     matches!(
         g,
-        "SR235" | "SR295" | "SD295" | "SD295A" | "SD295B" | "SD345" | "SD390" | "SD490"
+        "SD295" | "SD295A" | "SD295B" | "SD345" | "SD390" | "SD490"
     )
+}
+
+/// 矩形RC梁・柱の荒川mean式に用いる補強筋強度 [N/mm²]。材種と入力強度の一致を要する。
+pub fn arakawa_shear_rebar_strength_mpa(mat: &crate::model::Material) -> Result<f64, &'static str> {
+    let grade = main_rebar_grade(mat)
+        .filter(|grade| is_supported_shear_rebar_grade(grade))
+        .ok_or("荒川mean式に必要なせん断補強筋の材種を確認できません")?;
+    let nominal = rebar_f_value(grade).ok_or("せん断補強筋の基準強度を確認できません")?;
+    let fy = shear_rebar_yield_strength(Some(mat))
+        .filter(|fy| fy.is_finite())
+        .ok_or("せん断補強筋の降伏強度を確認できません")?;
+    if fy > 490.0 {
+        return Err("荒川mean式のせん断補強筋の強度上限（異形490 N/mm²）を超えています");
+    }
+    if fy > nominal {
+        return Err("荒川mean式に用いるせん断補強筋の降伏強度が材種の基準強度を超えています");
+    }
+    if fy < nominal {
+        return Err("荒川mean式に用いるせん断補強筋の降伏強度が材種の基準強度を下回っています");
+    }
+    Ok(nominal)
 }
 
 /// 未対応のせん断補強筋グレードに対するエラー文言を組み立てる。
 /// 材料名と対応グレードの一覧を示す。
 pub fn unsupported_shear_rebar_message(name: &str) -> String {
     format!(
-        "せん断補強筋グレード『{}』は未対応です。対応グレードは SR235・SR295・SD295・SD345・SD390・SD490 です。",
+        "せん断補強筋グレード『{}』は未対応です。対応グレードは SD295・SD345・SD390・SD490 です。",
         name.trim()
     )
 }
@@ -999,17 +1033,14 @@ mod tests {
         assert_eq!(rebar_f_value("SD295A"), Some(295.0));
         assert_eq!(rebar_f_value("SD345"), Some(345.0));
         assert_eq!(rebar_f_value("SD390"), Some(390.0));
-        assert_eq!(rebar_f_value("SR235"), Some(235.0));
+        assert_eq!(rebar_f_value("SR235"), None);
         assert_eq!(rebar_f_value("SS400"), None);
     }
 
     #[test]
     fn jis_main_rebar_strength_limits_use_the_grade_reference_strength() {
         for (grade, fy) in [
-            ("SR235", 235.0),
-            ("SRR235", 235.0),
             ("SDR235", 235.0),
-            ("SR295", 295.0),
             ("SD295", 295.0),
             ("SD295A", 295.0),
             ("SD295B", 295.0),
@@ -1083,13 +1114,11 @@ mod tests {
         assert_eq!(SHEAR_REBAR_DEFAULT_FY, 295.0);
     }
 
-    /// せん断補強筋として対応するグレードの判定。対応は SR235・SR295・SD295 系・
+    /// せん断補強筋として対応するグレードの判定。対応は SD295 系・
     /// SD345・SD390・SD490 の明示一致のみで、高強度製品名・`SD295` の未知名は未対応とする。
     #[test]
     fn test_is_supported_shear_rebar_grade() {
         for name in [
-            "SR235",
-            "SR295",
             "SD295",
             "SD295A",
             "SD295B",
@@ -1121,26 +1150,39 @@ mod tests {
     fn test_unsupported_shear_rebar_message() {
         let msg = unsupported_shear_rebar_message("KH785");
         assert!(msg.contains("KH785"), "{msg}");
-        assert!(
-            msg.contains("SR235・SR295・SD295・SD345・SD390・SD490"),
-            "{msg}"
-        );
+        assert!(msg.contains("SD295・SD345・SD390・SD490"), "{msg}");
     }
 
     /// せん断補強筋材料の不備判定: 未割当は不備なし、未対応グレードと
     /// 対応グレードの `fy` 未設定（0 以下を含む）は不備とする。
     #[test]
+    fn arakawa_requires_matching_deformed_bar_strength() {
+        for grade in ["SR235", "SR295", "SRR235"] {
+            assert_eq!(rebar_grade_f_value(grade), None);
+            assert!(!is_supported_shear_rebar_grade(grade));
+            assert!(arakawa_shear_rebar_strength_mpa(&rebar_mat(grade, Some(235.0))).is_err());
+        }
+        assert_eq!(
+            arakawa_shear_rebar_strength_mpa(&rebar_mat("SD490", Some(490.0))),
+            Ok(490.0)
+        );
+        for fy in [294.0, 296.0, f64::NAN] {
+            assert!(arakawa_shear_rebar_strength_mpa(&rebar_mat("SD295", Some(fy))).is_err());
+        }
+    }
+
+    #[test]
     fn test_shear_rebar_material_issue() {
         assert_eq!(shear_rebar_material_issue(None), None);
         assert_eq!(
-            shear_rebar_material_issue(Some(&rebar_mat("SR235", Some(235.0)))),
+            shear_rebar_material_issue(Some(&rebar_mat("SD295", Some(295.0)))),
             None
         );
         let msg = shear_rebar_material_issue(Some(&rebar_mat("KH785", Some(785.0)))).unwrap();
         assert!(msg.contains("KH785"), "{msg}");
         for fy in [None, Some(0.0)] {
-            let msg = shear_rebar_material_issue(Some(&rebar_mat("SR235", fy))).unwrap();
-            assert!(msg.contains("SR235") && msg.contains("fy"), "{msg}");
+            let msg = shear_rebar_material_issue(Some(&rebar_mat("SD295", fy))).unwrap();
+            assert!(msg.contains("SD295") && msg.contains("fy"), "{msg}");
         }
         for name in ["SD295X", "SD295Z", "SD295-FOO"] {
             let msg = shear_rebar_material_issue(Some(&rebar_mat(name, Some(295.0)))).unwrap();
