@@ -15,13 +15,13 @@ fn steel_route_two_demand(
     let batch = sepika_job::static_analysis::CombinationJob::new(&model, 0)?.run()?;
     let response = combined(&batch);
     let source = |id| batch.cases.iter().find(|row| row.0 == id).map(|(_, r)| r);
-    let gravity = sepika_job::complete_design_gravity_forces(
-        &sepika_job::design_gravity_terms(&model, &combo.terms),
+    let gravity = sepika_solver::statics::linear::complete_design_gravity_forces(
+        &sepika_design_jp::design_load::design_gravity_terms(&model, &combo.terms),
         |id| source(id).map(|r| r.member_forces.as_slice()),
     )?;
     sepika_job::steel_route_two::steel_route_two_demand(
         &model,
-        combo,
+        &sepika_core::load_combo::effective_combination_terms(combo, &model.load_cases)?,
         &response.member_forces,
         &gravity,
         source,

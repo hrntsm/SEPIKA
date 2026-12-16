@@ -1702,28 +1702,27 @@ fn design_check_covers_every_member() {
                         CheckOutcome::Skipped { .. } => true,
                     }));
                 } else if mx_nmm == 0.0 {
-                    let [CheckOutcome::Checked(result)] = &outcomes[..] else {
-                        panic!("部材 {:?} 位置 {xi}: {outcomes:?}", mc.elem);
-                    };
-                    assert!(result
-                        .components
-                        .iter()
+                    let components=outcomes.iter().flat_map(|outcome|{
+                        let CheckOutcome::Checked(result)=outcome else{panic!("部材 {:?} 位置 {xi}: {outcomes:?}", mc.elem)};
+                        result.components.iter()
+                    }).collect::<Vec<_>>();
+                    assert_eq!(components.iter().filter(|c|c.kind==CheckKind::Shear).count(),1);
+                    assert_eq!(components.iter().filter(|c|c.kind==CheckKind::Bending).count(),1);
+                    assert!(components.iter()
                         .all(|c| c.ratio.is_finite() && c.ratio >= 0.0));
                     assert!(
-                        result.components.iter().any(|c| c.kind == CheckKind::Shear
+                        components.iter().any(|c| c.kind == CheckKind::Shear
                             && c.detail.contains("QD2・実材軸のi端・j端間")
                             && c.rc_beam_qd1_slab_warning().is_none()),
-                        "部材 {:?} 位置 {xi}: {result:?}",
+                        "部材 {:?} 位置 {xi}: {components:?}",
                         mc.elem
                     );
                     assert!(
-                        result
-                            .components
-                            .iter()
+                        components.iter()
                             .any(|c| c.kind == CheckKind::Bending
                                 && c.detail
                                     .contains(&format!("|mz|={:.1}", local_forces[5].abs()))),
-                        "部材 {:?} 位置 {xi}: {result:?}",
+                        "部材 {:?} 位置 {xi}: {components:?}",
                         mc.elem
                     );
                     slab_girder_checked += 1;
@@ -3683,8 +3682,12 @@ fn snapshot_key_scalars() {
         .iter()
         .flat_map(|mc| mc.positions.iter().map(|p| (mc.elem, p)))
         .fold(
-            (0, 0, 0.0_f64),
-            |(checked, unchecked, max_ratio), (elem, p)| match &p.outcome {
+            (
+                std::collections::HashSet::new(),
+                std::collections::HashSet::new(),
+                0.0_f64,
+            ),
+            |(mut checked, mut unchecked, max_ratio), (elem, p)| match &p.outcome {
                 sepika_design_jp::CheckOutcome::Checked(result) => {
                     let ratio = result.ratio();
                     assert!(
@@ -3692,7 +3695,8 @@ fn snapshot_key_scalars() {
                         "{elem:?}/{}: {result:?}",
                         p.xi
                     );
-                    (checked + 1, unchecked, max_ratio.max(ratio))
+                    checked.insert((elem, p.xi.to_bits()));
+                    (checked, unchecked, max_ratio.max(ratio))
                 }
                 sepika_design_jp::CheckOutcome::Skipped { reason } => {
                     let shape = app
@@ -3716,10 +3720,13 @@ fn snapshot_key_scalars() {
                         "Mx=0の部材 {elem:?} 位置 {}: {reason}",
                         p.xi
                     );
-                    (checked, unchecked + 1, max_ratio)
+                    unchecked.insert((elem, p.xi.to_bits()));
+                    (checked, unchecked, max_ratio)
                 }
             },
         );
+    let checked_positions = checked_positions.len();
+    let unchecked_positions = unchecked_positions.len();
     assert!(checked_positions > 0 && unchecked_positions > 0);
     line("design.qd2_zero_mx_max_ratio", sig4(max_ratio));
     line(

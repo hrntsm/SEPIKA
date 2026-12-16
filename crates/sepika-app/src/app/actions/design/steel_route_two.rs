@@ -139,7 +139,7 @@ fn held_direction_reports_incomplete_and_keeps_an_independent_geometry_failure()
     };
     let report = apply_steel_route_two(
         report,
-        &model,
+        &sepika_design_jp::member_design_check::PreparedMemberDesign::new(&model).unwrap(),
         &MemberDesignCheckOptions::default(),
         &[],
         Ok(SteelRouteTwoDemand {

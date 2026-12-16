@@ -28,8 +28,12 @@ impl App {
         }
     }
 
-    pub(crate) fn result_origin_ui(&mut self, ui: &mut egui::Ui, kind: ResultInputKey) {
-        let recorded = self.recorded_calculation_input(&kind);
+    pub(crate) fn result_origin_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        kind: ResultInputKey,
+        state: Result<(), String>,
+    ) {
         let source = self
             .session
             .core
@@ -53,11 +57,6 @@ impl App {
         } else {
             ui.label("計算元の入力版は取得不能です。");
         }
-        let state = if kind == ResultInputKey::Design {
-            self.require_design_input()
-        } else {
-            self.require_result_input(kind.clone())
-        };
         match state {
             Ok(()) => {
                 ui.label("状態: 現行の生成入力と一致（個々の合否・未検定は結果欄を確認）");
@@ -69,9 +68,9 @@ impl App {
                 );
             }
         }
-        match recorded {
-            Ok((source, input)) => {
-                if ui.button("計算時の入力を見る（読み取り専用）").clicked() {
+        if ui.button("計算時の入力を見る（読み取り専用）").clicked() {
+            match self.recorded_calculation_input(&kind) {
+                Ok((source, input)) => {
                     self.ui.scoped.reference_snapshot = Some((
                         format!(
                             "計算時入力 / プロジェクト {} / 世代 {}",
@@ -80,9 +79,9 @@ impl App {
                         input,
                     ));
                 }
-            }
-            Err(reason) => {
-                ui.label(reason);
+                Err(reason) => {
+                    self.report_error(reason);
+                }
             }
         }
     }
@@ -97,7 +96,19 @@ impl App {
                 self.member_evidence_lines(
                     elem,
                     position,
-                    reference.display.combination_index,
+                    reference
+                        .display
+                        .combination_id
+                        .map(|id| {
+                            self.session
+                                .core
+                                .scoped
+                                .results
+                                .as_ref()
+                                .ok_or("検定結果なし")?
+                                .check_index(id)
+                        })
+                        .transpose()?,
                     Some(&input),
                 )
             } else {
@@ -143,13 +154,17 @@ impl App {
         };
         let source = bundle
             .design_rows
-            .get(reference.display.combination_index.unwrap_or(0))
+            .get(
+                reference
+                    .display
+                    .combination_id
+                    .map(|id| bundle.check_index(id))
+                    .transpose()?
+                    .unwrap_or(0),
+            )
             .map(|row| ResultInputKey::from(row.source))
             .as_ref()
-            .map_or_else(
-                || "取得不能".into(),
-                |key| load_label(key, Some(&self.session.core.model)),
-            );
+            .map_or_else(|| "取得不能".into(), |key| load_label(key, Some(model)));
         let mut lines = vec![format!(
             "検定対象: {component} / {target} / 応力源 {source}"
         )];
@@ -477,7 +492,7 @@ impl App {
             return;
         };
         egui::CollapsingHeader::new("表示結果の計算元・変位の根拠").id_salt("static_result_evidence").show(ui, |ui| {
-            self.result_origin_ui(ui, kind.clone());
+            self.result_origin_ui(ui, kind.clone(),self.require_result_input(kind.clone()));
             let recorded = self.calculation_snapshot(&kind);
             let model = recorded.as_ref().ok().map(|(_, model)| model);
             let same_input = recorded.as_ref().is_ok_and(|(source, _)| *source == self.input_reference());
@@ -634,7 +649,12 @@ fn load_label(kind: &ResultInputKey, model: Option<&sepika_core::model::Model>) 
         ResultInputKey::Static(StaticCaseKey::Seismic(dir)) => format!("地震静的 {dir:?}"),
         ResultInputKey::Combo(id) => model
             .and_then(|model| model.combinations.iter().find(|c| c.id == *id))
-            .map(|combo| format!("組合せ {} / 係数 {:?}", combo.name, combo.terms))
+            .map(|combo| {
+                format!(
+                    "組合せ {}（ID {}） / 係数 {:?}",
+                    combo.name, id.0, combo.terms
+                )
+            })
             .unwrap_or_else(|| format!("組合せ ID {}（係数は取得不能）", id.0)),
         _ => "荷重状態は取得不能です。".into(),
     }

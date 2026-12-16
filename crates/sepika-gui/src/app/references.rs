@@ -63,7 +63,7 @@ impl App {
             _ => "無次元／形状",
         };
         Ok(DisplayConditions {
-            combination_index: None,
+            combination_id: None,
             check: None,
             diagram: Some(diagram),
             force_components,
@@ -216,11 +216,19 @@ impl App {
             self.ui.view.th_play_time = time;
             self.ui.view.th_playing = false;
         }
-        if let Some(i) = reference.display.combination_index {
+        if let Some(id) = reference.display.combination_id {
+            let i = self
+                .session
+                .core
+                .scoped
+                .results
+                .as_ref()
+                .ok_or("検定結果なし")?
+                .check_index(id)?;
             if !self.session.select_check_detail(i) {
                 return Err("検定組合せが欠落しています".into());
             }
-            self.ui.view.viewport.check_scope = crate::app::CheckScope::Combination(i);
+            self.ui.view.viewport.check_scope = crate::app::CheckScope::Combination(id);
         }
         if let Some(key) = static_key {
             self.ui.view.viewport.static_key = Some(key);

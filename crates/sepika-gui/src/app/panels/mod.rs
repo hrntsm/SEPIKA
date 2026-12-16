@@ -177,7 +177,7 @@ impl App {
             }
             if !result_options.is_empty() {
                 ui.separator();
-                ui.label("対象荷重:");
+                ui.label("応力図:");
                 let cur_label = current_key
                     .and_then(|k| result_options.iter().find(|(o, _)| *o == k))
                     .map(|(_, l)| l.clone())
@@ -194,6 +194,18 @@ impl App {
                             }
                         }
                     });
+                let checked = self
+                    .session
+                    .core
+                    .scoped
+                    .results
+                    .as_ref()
+                    .and_then(|r| r.detail_key());
+                let label = result_options
+                    .iter()
+                    .find(|(k, _)| Some(*k) == checked)
+                    .map_or("未選択", |(_, s)| s.as_str());
+                ui.label(format!("検定詳細: {label}"));
                 match self.selected_design_load_state() {
                     Ok(state) => {
                         let term = match state.duration {

@@ -169,6 +169,32 @@ pub struct MemberDesignCheckReport<Members = Vec<(ElemId, f64, CheckOutcome)>> {
 
 impl MemberDesignCheckReport {
     /// 荷重状態・必要応力が不足する場合の理由を表示し、モデルだけで確定する不適合を保持する。
+    pub fn skip_missing_frame_gravity(&mut self, design_model: &Model, reason: &str) {
+        let saved_wall_damage = std::mem::take(&mut self.wall_checks);
+        let affected: std::collections::HashSet<_> = design_model
+            .elements
+            .iter()
+            .filter(|elem| {
+                design_model.element_section(elem).is_some_and(|sec| {
+                    matches!(
+                        sec.shape,
+                        Some(
+                            sepika_core::section_shape::SectionShape::RcBeamRect { .. }
+                                | sepika_core::section_shape::SectionShape::RcColumnRect { .. }
+                                | sepika_core::section_shape::SectionShape::RcColumnCircle { .. }
+                        )
+                    ) && sepika_core::structure_kind::structure_kind_of(
+                        Some(sec),
+                        design_model.element_material(elem).map(|mat| mat.category),
+                    ) == sepika_core::structure_kind::StructureKind::Rc
+                })
+            })
+            .map(|elem| elem.id)
+            .collect();
+        self.skip_except_members(reason, |id| affected.contains(&id), true);
+        self.wall_checks = saved_wall_damage;
+    }
+
     pub fn skip_for_load_state(&mut self, reason: &str) {
         self.skip_except_members(reason, |_| false, false);
     }
@@ -325,19 +351,35 @@ fn retain_governing_section_checks(
     let mut tail = rows.split_off(start);
     let mut keep = vec![true; tail.len()];
     for pos in paired_positions {
-        let mut best: Option<(usize, f64)> = None;
+        let mut best = std::collections::BTreeMap::<crate::CheckKind, (usize, f64)>::new();
         let mut diagnostics: Vec<(usize, String)> = Vec::new();
+        let mut invalid = None;
         for (index, (_, _, outcome)) in tail.iter().enumerate().filter(|(_, row)| row.1 == *pos) {
             match outcome {
                 CheckOutcome::Skipped { reason } => diagnostics.push((index, reason.clone())),
                 CheckOutcome::Checked(result) => {
                     keep[index] = false;
-                    let ratio = result.ratio();
-                    if ratio.is_finite() && best.is_none_or(|(_, highest)| ratio > highest) {
-                        best = Some((index, ratio));
+                    if result.components.is_empty() {
+                        invalid = Some(index);
+                    }
+                    for part in &result.components {
+                        if crate::ratio_verdict(part.ratio).is_none() {
+                            invalid = Some(index);
+                            continue;
+                        }
+                        let entry = best.entry(part.kind).or_insert((index, part.ratio));
+                        if part.ratio > entry.1 {
+                            *entry = (index, part.ratio);
+                        }
                     }
                 }
             }
+        }
+        if let Some(index) = invalid {
+            let reason = "切断側または補剛区間の検定比が欠落または不正です".to_owned();
+            diagnostics.push((tail.len(), reason.clone()));
+            tail.push((tail[index].0, *pos, CheckOutcome::Skipped { reason }));
+            keep.push(true);
         }
         let incomplete = !diagnostics.is_empty();
         if let Some((first, _)) = diagnostics.first() {
@@ -365,14 +407,21 @@ fn retain_governing_section_checks(
                 reason: common.map_or_else(|| reasons.join("。"), str::to_owned),
             };
         }
-        if let Some((index, ratio)) = best {
-            keep[index] = !incomplete || ratio > 1.0;
+        for (index, (_, _, outcome)) in tail.iter_mut().enumerate().filter(|(_, row)| row.1 == *pos)
+        {
+            let CheckOutcome::Checked(result) = outcome else {
+                continue;
+            };
+            result.components.retain(|c| {
+                best.get(&c.kind)
+                    .is_some_and(|&(winner, _)| winner == index)
+                    && (!incomplete || crate::ratio_verdict(c.ratio) == Some(false))
+            });
+            keep[index] = !result.components.is_empty();
             if incomplete && keep[index] {
-                if let CheckOutcome::Checked(result) = &mut tail[index].2 {
-                    result
-                        .detail
-                        .push_str("。最大検定比は未算定（表示値は確認できた検定比の下限）");
-                }
+                result
+                    .detail
+                    .push_str("。最大検定比は未算定（表示値は確認できた検定比の下限）");
             }
         }
     }
@@ -381,6 +430,93 @@ fn retain_governing_section_checks(
             .zip(keep)
             .filter_map(|(row, keep)| keep.then_some(row)),
     );
+}
+
+#[test]
+fn cut_sides_govern_each_component_independently() {
+    use crate::{CheckComponent, CheckKind, CutSide, SectionCheck, SectionComparison};
+    let candidate = |side, moment, shear| {
+        let part = |kind, ratio, comparison| CheckComponent {
+            kind,
+            ratio,
+            detail: String::new(),
+            section: Some(Box::new(SectionCheck {
+                side,
+                forces: [None, Some(shear), None, None, None, Some(moment)],
+                amplified_forces: None,
+                comparison,
+            })),
+        };
+        (
+            ElemId(1),
+            0.5,
+            CheckOutcome::Checked(CheckResult {
+                basis: "試験".into(),
+                detail: String::new(),
+                components: vec![
+                    part(
+                        CheckKind::Bending,
+                        moment / 100.,
+                        SectionComparison::RcBeamBending {
+                            demand_nmm: moment,
+                            allowable_nmm: Some(100.),
+                            lever_arm: None,
+                        },
+                    ),
+                    part(
+                        CheckKind::Shear,
+                        shear / 100.,
+                        SectionComparison::RcShear {
+                            demand_n: [Some(shear), None],
+                            allowable_n: [Some(100.), None],
+                            method: [None, None],
+                            gravity_n: [None, None],
+                        },
+                    ),
+                ],
+            }),
+        )
+    };
+    let mut rows = vec![
+        candidate(CutSide::I, 95., 40.),
+        candidate(CutSide::J, 50., 90.),
+    ];
+    retain_governing_section_checks(&mut rows, 0, &[0.5]);
+    let adopted = rows
+        .iter()
+        .flat_map(|(_, _, outcome)| match outcome {
+            CheckOutcome::Checked(r) => r.components.iter(),
+            _ => panic!(),
+        })
+        .map(|part| {
+            let section = part.section.as_ref().unwrap();
+            (
+                part.kind,
+                part.ratio,
+                section.side,
+                section.forces[1],
+                section.forces[5],
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        adopted,
+        [
+            (CheckKind::Bending, 0.95, CutSide::I, Some(40.), Some(95.)),
+            (CheckKind::Shear, 0.90, CutSide::J, Some(90.), Some(50.))
+        ]
+    );
+
+    let mut partial = vec![
+        candidate(CutSide::I, 95., 110.),
+        candidate(CutSide::J, f64::NAN, 90.),
+    ];
+    retain_governing_section_checks(&mut partial, 0, &[0.5]);
+    assert_eq!(partial.len(), 2);
+    assert!(
+        matches!(&partial[0].2, CheckOutcome::Checked(result) if result.components.len()==1 && result.components[0].kind==CheckKind::Shear && result.components[0].ratio==1.1)
+    );
+    assert!(matches!(partial[1].2, CheckOutcome::Skipped { .. }));
 }
 
 /// 未算定理由がある位置では独立に確定した不適合と理由を返す。理由がなければ元の結果を返す。
@@ -556,13 +692,13 @@ pub fn run_confirmed_static_member_design_checks(
 }
 
 pub(crate) fn check_route_two_members(
-    model: &Model,
+    prepared: &PreparedMemberDesign<'_>,
     member_forces: &[(ElemId, MemberForces)],
     options: &MemberDesignCheckOptions<'_>,
     targets: &HashSet<ElemId>,
 ) -> Result<MemberDesignCheckReport, String> {
     run_member_design_checks_impl(
-        &PreparedMemberDesign::new(model)?,
+        prepared,
         member_forces,
         &[],
         options,
@@ -574,7 +710,7 @@ pub(crate) fn check_route_two_members(
 
 /// 同じ準備済みモデルで複数の荷重状態を検定するための部材・隣接・フェイス情報。
 pub struct PreparedMemberDesign<'a> {
-    model: &'a Model,
+    pub(crate) model: &'a Model,
     elem_by_id: HashMap<ElemId, &'a ElementData>,
     frame_adjacency: sepika_core::adjacency::NodeAdjacency,
     girder_bracing: HashMap<ElemId, Vec<f64>>,

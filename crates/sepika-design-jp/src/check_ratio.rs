@@ -34,9 +34,12 @@ impl CheckRatioFilter {
     }
 }
 
-fn evaluate(check: &CheckResult, filter: CheckRatioFilter) -> CheckEvaluation {
+pub(crate) fn governing_component(
+    check: &CheckResult,
+    filter: CheckRatioFilter,
+) -> (Option<&CheckComponent>, bool) {
     let mut complete = !check.components.is_empty();
-    let mut valid_max: Option<f64> = None;
+    let mut best: Option<&CheckComponent> = None;
     for component in &check.components {
         let Some(_) = ratio_verdict(component.ratio) else {
             complete = false;
@@ -45,8 +48,16 @@ fn evaluate(check: &CheckResult, filter: CheckRatioFilter) -> CheckEvaluation {
         if !filter.includes(component) {
             continue;
         }
-        valid_max = Some(valid_max.map_or(component.ratio, |r| r.max(component.ratio)));
+        if best.is_none_or(|prev| component.ratio > prev.ratio) {
+            best = Some(component);
+        }
     }
+    (best, complete)
+}
+
+fn evaluate(check: &CheckResult, filter: CheckRatioFilter) -> CheckEvaluation {
+    let (best, complete) = governing_component(check, filter);
+    let valid_max = best.map(|component| component.ratio);
     CheckEvaluation {
         complete,
         valid_max,

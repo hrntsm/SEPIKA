@@ -43,6 +43,7 @@ struct DesignRun<'a> {
     settings: &'a AnalysisSettings,
     wall_index: Option<&'a sepika_core::wall_expand::WallExpansionIndex>,
     prepared: Result<PreparedMemberDesign<'a>, String>,
+    requirements: sepika_design_jp::design_load::GravityRequirements,
     gravity: HashMap<GravityKey, GravityResponse>,
 }
 
@@ -59,6 +60,13 @@ pub fn check_frames<'a>(
         settings,
         wall_index: wall_index.as_ref(),
         prepared: PreparedMemberDesign::new(&expanded),
+        requirements: sepika_design_jp::design_load::GravityRequirements::new(
+            &expanded,
+            settings.rc_damage_control,
+            settings.qd_method,
+            settings.rc_wall_safety,
+            settings.steel_route_two,
+        ),
         gravity: HashMap::new(),
     };
     let mut evaluate = |source: DesignLoad, fallback: LoadTerm| {
@@ -132,7 +140,6 @@ impl DesignRun<'_> {
         frame: VerifiedFrame<'_>,
     ) -> Result<ScopedReport, String> {
         let model = self.model;
-        let design_model = model;
         let settings = self.settings;
         let wall_index = self.wall_index;
         let VerifiedFrame {
@@ -143,76 +150,27 @@ impl DesignRun<'_> {
         let case_response = |id| cases.iter().find(|(case, _)| *case == id).map(|(_, r)| *r);
         let member_forces = &selected_response.member_forces;
         let panel_moments = &selected_response.panel_moments;
+        let sepika_design_jp::design_load::DesignRequirements {
+            load_error,
+            is_seismic_combo,
+            needs_frame_gravity,
+            wall_standard_seismic,
+            needs_gravity,
+            capture_qd1_faces,
+            capture_rc_column_faces,
+        } = self.requirements.for_load(model, &load);
+        let wall_safety_settings = settings.rc_wall_safety;
         let MemberDesignLoad {
-            state,
             term,
             terms,
             selected_combo_id,
+            ..
         } = load;
         let load_terms = terms.as_deref();
-        let mut load_error = state.as_ref().err().cloned();
-        if state.as_ref().is_ok_and(|s| {
-            !s.combination && s.duration == sepika_core::load_combo::LoadDuration::Short
-        }) {
-            load_error =
-                Some("単独の雪・風・地震応力です。G+Pを含む保存組合せを選択してください".into());
-        }
-
-        let is_seismic_combo = state.as_ref().is_ok_and(|s| {
-            s.combination && s.action == sepika_core::load_combo::LoadAction::Seismic
-        });
-        let damage_control = settings.rc_damage_control;
-        let needs_frame_gravity = is_seismic_combo && !damage_control;
-        let wall_safety_settings = settings.rc_wall_safety;
-        let wall_standard_seismic = is_seismic_combo
-            && load_terms.is_some_and(|terms| {
-                terms.iter().any(|(id, factor)| {
-                    *factor != 0.0
-                        && design_model.load_cases.iter().any(|case| {
-                            case.id == *id
-                                && case.kind == sepika_core::model::LoadCaseKind::Seismic
-                                && case.validate_standard_seismic_loads().is_ok()
-                                && sepika_core::model::standard_seismic_case_axis(&case.name)
-                                    .is_some_and(|axis| {
-                                        case.nodal.iter().any(|load| load.values[axis] > 0.0)
-                                    })
-                        })
-                })
-            });
-        let needs_wall_gravity = wall_standard_seismic
-            && load_error.is_none()
-            && wall_safety_settings.confirmed().is_ok()
-            && design_model.elements.iter().any(|elem| {
-                elem.kind == sepika_core::model::ElementKind::Wall
-                    && sepika_core::model::is_rc_wall(elem, design_model)
-                    && sepika_core::model::wall_is_seismic(elem, design_model)
-            });
-        let needs_gravity = needs_frame_gravity
-            || needs_wall_gravity
-            || (is_seismic_combo && settings.steel_route_two);
         let gravity_terms = load_terms
             .filter(|_| needs_gravity)
-            .map_or_else(Vec::new, |terms| crate::design_gravity_terms(model, terms));
-        let capture_qd1_faces = needs_frame_gravity
-            && settings.qd_method != sepika_design_jp::QdMethod::Qd2
-            && design_model.elements.iter().any(|e| {
-                e.end_offsets_mm != [[0.0; 3]; 2]
-                    && design_model.element_section(e).is_some_and(|sec| {
-                        matches!(
-                            sec.shape,
-                            Some(sepika_core::section_shape::SectionShape::RcBeamRect { .. })
-                        )
-                    })
-            });
-        let capture_rc_column_faces = needs_frame_gravity
-            && design_model.sections.iter().any(|section| {
-                matches!(
-                    section.shape,
-                    Some(
-                        sepika_core::section_shape::SectionShape::RcColumnRect { .. }
-                            | sepika_core::section_shape::SectionShape::RcColumnCircle { .. }
-                    )
-                )
+            .map_or_else(Vec::new, |terms| {
+                sepika_design_jp::design_load::design_gravity_terms(model, terms)
             });
         let gravity = needs_gravity
             .then(|| {
@@ -222,13 +180,16 @@ impl DesignRun<'_> {
                     .collect();
                 self.gravity.entry(key).or_insert_with(|| {
                     let mut face_terms = Vec::new();
-                    let forces = crate::complete_design_gravity_forces(&gravity_terms, |lc| {
-                        let response = case_response(lc)?;
-                        if capture_qd1_faces || capture_rc_column_faces {
-                            face_terms.push(response);
-                        }
-                        Some(response.member_forces.as_slice())
-                    });
+                    let forces = sepika_solver::statics::linear::complete_design_gravity_forces(
+                        &gravity_terms,
+                        |lc| {
+                            let response = case_response(lc)?;
+                            if capture_qd1_faces || capture_rc_column_faces {
+                                face_terms.push(response);
+                            }
+                            Some(response.member_forces.as_slice())
+                        },
+                    );
                     let face_terms: Vec<_> = face_terms
                         .into_iter()
                         .zip(&gravity_terms)
@@ -300,37 +261,12 @@ impl DesignRun<'_> {
             q_simple_by_elem: None,
             rc_column_ductility_applicability: None,
         };
-        let mut report = self.prepared.as_ref().map_err(Clone::clone)?.check_saved(
-            member_forces,
-            panel_moments,
-            &frame_options,
-        )?;
+        let prepared = self.prepared.as_ref().map_err(Clone::clone)?;
+        let mut report = prepared.check_saved(member_forces, panel_moments, &frame_options)?;
         if let Some(reason) = &load_error {
             report.skip_for_load_state(reason);
         } else if let Some(reason) = gravity_error.as_ref().filter(|_| needs_frame_gravity) {
-            let saved_wall_damage = std::mem::take(&mut report.wall_checks);
-            let affected: std::collections::HashSet<_> = design_model
-                .elements
-                .iter()
-                .filter(|elem| {
-                    design_model.element_section(elem).is_some_and(|sec| {
-                    matches!(
-                        sec.shape,
-                        Some(
-                            sepika_core::section_shape::SectionShape::RcBeamRect { .. }
-                                | sepika_core::section_shape::SectionShape::RcColumnRect { .. }
-                                | sepika_core::section_shape::SectionShape::RcColumnCircle { .. }
-                        )
-                    ) && sepika_core::structure_kind::structure_kind_of(
-                        Some(sec),
-                        design_model.element_material(elem).map(|mat| mat.category),
-                    ) == sepika_core::structure_kind::StructureKind::Rc
-                })
-                })
-                .map(|elem| elem.id)
-                .collect();
-            report.skip_except_members(reason, |id| affected.contains(&id), true);
-            report.wall_checks = saved_wall_damage;
+            report.skip_missing_frame_gravity(model, reason);
         }
         if is_seismic_combo {
             use sepika_design_jp::wall_check::WallSkipKind;
@@ -359,7 +295,7 @@ impl DesignRun<'_> {
             report
                 .wall_checks
                 .extend(sepika_design_jp::joint_wiring::collect_wall_safety_checks(
-                    design_model,
+                    model,
                     member_forces,
                     wall_index,
                     wall_case,
@@ -369,11 +305,11 @@ impl DesignRun<'_> {
                 ));
             if settings.steel_route_two {
                 let response = (|| {
-                    let id = selected_combo_id.ok_or("地震荷重組合せを確認できません")?;
-                    let combo = sepika_core::load_combo::combination(design_model, id)?;
+                    let terms =
+                        verified_member_load_terms.ok_or("地震荷重組合せを確認できません")?;
                     crate::steel_route_two::steel_route_two_demand(
-                        design_model,
-                        combo,
+                        model,
+                        terms,
                         member_forces,
                         gravity_forces.ok_or("長期の保存応答が不足しています")?,
                         case_response,
@@ -381,7 +317,7 @@ impl DesignRun<'_> {
                 })();
                 return Ok(apply_steel_route_two(
                     report,
-                    design_model,
+                    prepared,
                     &frame_options,
                     member_forces,
                     response,
@@ -390,7 +326,7 @@ impl DesignRun<'_> {
         }
         let mut report = ScopedReport::from(report);
         if is_seismic_combo {
-            document_ordinary_seismic_scope(&mut report, design_model);
+            document_ordinary_seismic_scope(&mut report, model);
         }
         Ok(report)
     }

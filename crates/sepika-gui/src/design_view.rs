@@ -252,15 +252,18 @@ fn live_load_reduction_section(ui: &mut egui::Ui, app: &App) {
 }
 
 fn combination_summary(ui: &mut egui::Ui, app: &mut App) {
-    use crate::app::{CheckScope, CheckStatus};
-    use sepika_design_jp::CheckRatioFilter;
+    use crate::app::CheckStatus;
     let Some(bundle) = app
-        .current_design_results()
+        .session
+        .core
+        .scoped
+        .results
+        .as_ref()
         .filter(|b| b.check_all_combinations)
     else {
         return;
     };
-    let all = bundle.envelope(CheckScope::All, CheckRatioFilter::Max);
+    let (all, maxima) = sepika_design_jp::design_batch::batch_summary(&bundle.design_rows);
     let mut select = None;
     let mut evidence = None;
     ui.strong(format!(
@@ -302,9 +305,7 @@ fn combination_summary(ui: &mut egui::Ui, app: &mut App) {
                     );
                 }
                 CheckStatus::Checked(_) => {
-                    let max = bundle
-                        .envelope(CheckScope::Combination(i), CheckRatioFilter::Max)
-                        .overall;
+                    let max = maxima[i];
                     let ratio = max.governing.map_or_else(String::new, |g| {
                         format!("算定済み最大 {:.4}", g.component.ratio)
                     });
@@ -427,8 +428,12 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
     use crate::table_util::Col;
 
     live_load_reduction_section(ui, app);
-    combination_summary(ui, app);
-    let current = app.current_design_results();
+    let state = app.require_design_input();
+    let valid = state.is_ok();
+    if valid {
+        combination_summary(ui, app);
+    }
+    let current = app.session.core.scoped.results.as_ref().filter(|_| valid);
     if let Some(results) = current {
         wall_checks_ui(ui, &results.wall_checks);
     }
@@ -445,7 +450,8 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
     }) {
         ui.add(egui::Label::new(scope).wrap());
     }
-    app.result_origin_ui(ui, crate::app::references::ResultInputKey::Design);
+    let mut rechecked = false;
+    app.result_origin_ui(ui, crate::app::references::ResultInputKey::Design, state);
     ui.collapsing("保持された検定結果の位置・根拠（履歴を含む）", |ui| {
         let recorded_model = app.calculation_snapshot(&crate::app::references::ResultInputKey::Design).ok().map(|(_, model)| model);
         let positions = app.member_check_positions(None);
@@ -465,6 +471,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         .clicked()
     {
         app.run_design_check();
+        rechecked = true;
     }
     if ui
         .add_enabled(
@@ -475,6 +482,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         .clicked()
     {
         app.update_session(|s| s.run_all_design_checks());
+        rechecked = true;
     }
     ui.horizontal(|ui| {
         let mut cfg = app.session.core.analysis_cfg;
@@ -506,6 +514,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         if changed {
             app.commit_analysis_settings(cfg);
             app.run_design_check();
+            rechecked = true;
         }
     });
     ui.horizontal(|ui| {
@@ -525,6 +534,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         if cfg.steel_compression_method != app.session.core.analysis_cfg.steel_compression_method {
             app.commit_analysis_settings(cfg);
             app.run_design_check();
+            rechecked = true;
         }
     });
     let mut cfg = app.session.core.analysis_cfg;
@@ -538,6 +548,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
     {
         app.commit_analysis_settings(cfg);
         app.run_design_check();
+        rechecked = true;
     }
     ui.horizontal(|ui| {
         use sepika_design_jp::wall_check::WallSafetyRoute;
@@ -592,9 +603,14 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         if changed {
             app.commit_analysis_settings(cfg);
             app.run_design_check();
+            rechecked = true;
         }
     });
-    let current = app.current_design_results();
+    let current = if rechecked {
+        app.current_design_results()
+    } else {
+        app.session.core.scoped.results.as_ref().filter(|_| valid)
+    };
     if current.is_none() || app.session.core.scoped.result_contract_notice.is_some() {
         ui.colored_label(
             crate::theme::WARN_TEXT,
@@ -673,19 +689,14 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                 .collect()
         })
         .unwrap_or_default();
-    let recorded_model = app
-        .calculation_snapshot(&crate::app::references::ResultInputKey::Design)
-        .ok()
-        .map(|(_, model)| model);
+    let model = &app.session.core.model;
     let section_of: Vec<Option<(sepika_core::ids::SectionId, String)>> = checks
         .iter()
         .map(|row| {
-            recorded_model.as_ref().and_then(|model| {
-                model
-                    .element(row.elem)
-                    .and_then(|e| e.section)
-                    .and_then(|sid| model.section(sid).map(|s| (sid, s.name.clone())))
-            })
+            model
+                .element(row.elem)
+                .and_then(|e| e.section)
+                .and_then(|sid| model.section(sid).map(|s| (sid, s.name.clone())))
         })
         .collect();
 
@@ -695,7 +706,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
             "検定結果がありません。現行応力がある場合は「検定を再実行」、応力が利用不可の場合は解析タブから静的解析を実行してください（部材に断面と材料の割当が必要です）。",
         );
     } else {
-        if let (Some(results), Some(model)) = (current, recorded_model.as_ref()) {
+        if let Some(results) = current {
             let terms = results
                 .design_load_terms(model, results.detail_index)
                 .iter()
@@ -721,9 +732,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
 
     let advisory_focus = current.and_then(|r| rc_column_ductility_section(ui, r));
 
-    let labels = crate::app::CheckPositionLabels::new(
-        recorded_model.as_ref().unwrap_or(&app.session.core.model),
-    );
+    let labels = crate::app::CheckPositionLabels::new(model);
     let n = checks.len();
     let mut focus = advisory_focus;
     let mut evidence = None;
@@ -834,13 +843,6 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
             });
         },
     );
-    if let Some((elem, position)) = evidence {
-        app.open_member_check_evidence(elem, position);
-    }
-    if let Some(id) = focus {
-        app.select_member(id);
-    }
-
     struct JointCheckRow {
         node: sepika_core::ids::NodeId,
         label: String,
@@ -853,8 +855,7 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
         /// 根拠セルのホバー表示用。共通の根拠と検定成分すべての詳細。
         detail: String,
     }
-    let joint_checks: Vec<JointCheckRow> = app
-        .current_design_results()
+    let joint_checks: Vec<JointCheckRow> = current
         .map(|r| {
             r.joint_checks
                 .iter()
@@ -906,6 +907,13 @@ pub fn design_table(ui: &mut egui::Ui, app: &mut App) {
                 .collect()
         })
         .unwrap_or_default();
+    if let Some((elem, position)) = evidence {
+        app.open_member_check_evidence(elem, position);
+    }
+    if let Some(id) = focus {
+        app.select_member(id);
+    }
+
     if !joint_checks.is_empty() {
         ui.add_space(12.0);
         ui.strong("接合部・耐震壁の検定").on_hover_text(

@@ -202,7 +202,9 @@ pub(super) fn view_controls_with_view(
                         CheckScope::All => "全組合せ最大",
                         CheckScope::Long => "長期最大",
                         CheckScope::Short => "短期最大",
-                        CheckScope::Combination(i) => r.check_name(Some(i)),
+                        CheckScope::Combination(id) => r
+                            .check_index(id)
+                            .map_or("未選択", |i| r.check_name(Some(i))),
                     };
                     egui::ComboBox::from_label("検定比の集約範囲")
                         .selected_text(selected)
@@ -211,10 +213,10 @@ pub(super) fn view_controls_with_view(
                             ui.selectable_value(scope, CheckScope::Long, "長期最大");
                             ui.selectable_value(scope, CheckScope::Short, "短期最大");
                             for (i, row) in r.design_rows.iter().enumerate() {
-                                if row.checks().is_some() {
+                                if let (Some(_), Some(id)) = (row.checks(), row.combination_id()) {
                                     ui.selectable_value(
                                         scope,
-                                        CheckScope::Combination(i),
+                                        CheckScope::Combination(id),
                                         r.check_name(Some(i)),
                                     );
                                 }

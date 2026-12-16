@@ -123,11 +123,12 @@ pub fn document_ordinary_seismic_scope(report: &mut ScopedReport, model: &Model)
 /// 層別割増しと軸力伝達を部材検定へ反映する。算定不能時も独立に確定した不適合を残す。
 pub fn apply_steel_route_two(
     mut report: MemberDesignCheckReport,
-    model: &Model,
+    prepared: &crate::member_design_check::PreparedMemberDesign<'_>,
     options: &MemberDesignCheckOptions<'_>,
     unamplified: &[(ElemId, MemberForces)],
     response: Result<SteelRouteTwoDemand, String>,
 ) -> ScopedReport {
+    let model = prepared.model;
     let checks = std::mem::take(&mut report.member_checks);
     let ordinary: Vec<_> = checks.iter().map(|(id, xi, _)| (*id, *xi)).collect();
     let mut report = ScopedReport::from(report);
@@ -178,7 +179,7 @@ pub fn apply_steel_route_two(
         };
         let evaluate = |forces: &[(ElemId, MemberForces)], targets| {
             crate::member_design_check::check_route_two_members(
-                model,
+                prepared,
                 forces,
                 &route_options,
                 targets,

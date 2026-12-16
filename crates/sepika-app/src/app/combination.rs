@@ -1,7 +1,5 @@
 use super::{ResultsBundle, StaticCaseKey};
-use sepika_solver::statics::linear::{
-    superpose_recorded_responses, validate_combined_forces, StaticOnce,
-};
+use sepika_solver::statics::linear::{validate_combined_forces, StaticOnce};
 use std::sync::{Arc, OnceLock};
 
 /// 同名の荷重組合せを解析・検定・帳票で見分けるための表示名。
@@ -83,37 +81,15 @@ impl StoredCombination {
             .map_err(Clone::clone)
     }
     pub(super) fn compose(&self, bundle: &ResultsBundle) -> Result<StaticOnce, String> {
-        let mut sources = Vec::with_capacity(self.terms.len());
-        for &(key, factor) in &self.terms {
-            let mut matches = bundle.statics.iter().filter(|(id, _)| *id == key);
-            let (_, case) = matches
-                .next()
-                .ok_or_else(|| format!("構成ケース {key:?} の保存応答がありません"))?;
-            if matches.next().is_some() {
-                return Err(format!("構成ケース {key:?} の保存応答が重複しています"));
-            }
-            sources.push((case, factor));
-        }
-        if sources.is_empty() {
-            if let Some((_, first)) = bundle.statics.first() {
-                sources.push((first, 0.0));
-            }
-        }
-        let response = if sources.is_empty() {
+        sepika_job::static_analysis::compose_response(&self.terms, &bundle.statics, || {
             let key = super::ResultInputKey::Combo(self.id);
-            let model = super::result_validity::decode_recorded_input(
+            Ok(super::result_validity::decode_recorded_input(
                 &key,
                 bundle.unique_input(&key)?,
                 None,
             )?
-            .model;
-            let (expanded, _) = sepika_core::wall_expand::with_wall_index(&model);
-            StaticOnce::zero_for_model(&expanded)
-        } else {
-            superpose_recorded_responses(&sources).map_err(|err| err.to_string())?
-        };
-
-        Ok(response)
+            .model)
+        })
     }
 }
 

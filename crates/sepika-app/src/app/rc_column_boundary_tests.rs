@@ -405,9 +405,28 @@ fn 実材端面の両側を保存し再検定でも最大検定比を表示す�
             .find(|record| record.elem == long_term_shear_input::COLUMN)
             .unwrap();
         let assert_face = || column.positions.iter().filter(|row| row.xi == 0.05);
-        assert_eq!(assert_face().count(), 1);
-        assert!(assert_face().any(|row| matches!(&row.outcome, CheckOutcome::Checked(result)
-            if result.components.iter().any(|part| part.kind == CheckKind::Shear && part.ratio > 1.0))));
+        let parts = assert_face()
+            .flat_map(|row| {
+                let CheckOutcome::Checked(result) = &row.outcome else {
+                    panic!("{row:?}")
+                };
+                result.components.iter()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(parts.len(), 2);
+        let axial = parts
+            .iter()
+            .find(|part| part.kind == CheckKind::AxialBending)
+            .unwrap();
+        let shear = parts
+            .iter()
+            .find(|part| part.kind == CheckKind::Shear)
+            .unwrap();
+        assert!(shear.ratio > 1.0);
+        assert_ne!(
+            axial.section.as_ref().unwrap().side,
+            shear.section.as_ref().unwrap().side
+        );
         let face = bundle
             .combo_response(0)
             .unwrap()

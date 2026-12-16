@@ -33,6 +33,45 @@ struct VibrationResultInput {
     identity: String,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+enum DesignModel {
+    Analysis {
+        key: ResultInputKey,
+        digest: String,
+        display_only: Vec<bool>,
+    },
+    Separate(Box<sepika_core::model::Model>),
+}
+
+impl DesignModel {
+    fn restore(self, bundle: Option<&ResultsBundle>) -> Result<sepika_core::model::Model, String> {
+        match self {
+            Self::Separate(model) => Ok(*model),
+            Self::Analysis {
+                key,
+                digest,
+                display_only,
+            } => {
+                if !matches!(key, ResultInputKey::Combo(_) | ResultInputKey::Static(_)) {
+                    return Err("検定の参照先が不正です".into());
+                }
+                let bytes = bundle.ok_or("解析結果なし")?.unique_input(&key)?;
+                if references::digest(bytes) != digest {
+                    return Err("検定時の解析入力が一致しません".into());
+                }
+                let mut model = decode_recorded_input(&key, bytes, None)?.model;
+                if display_only.len() != model.combinations.len() {
+                    return Err("検定対象の組合せ数が一致しません".into());
+                }
+                for (combo, flag) in model.combinations.iter_mut().zip(display_only) {
+                    combo.display_only = flag;
+                }
+                Ok(model)
+            }
+        }
+    }
+}
+
 // RebarSize の数値と文字列を復号するには、入力の型情報を持つ形式が必要。
 pub(super) fn decode_recorded_input(
     key: &ResultInputKey,
@@ -55,7 +94,7 @@ pub(super) fn decode_bundle_input(
     match key {
         ResultInputKey::Design => {
             type DesignInput = (
-                sepika_core::model::Model,
+                DesignModel,
                 bool,
                 bool,
                 sepika_design_jp::QdMethod,
@@ -74,6 +113,7 @@ pub(super) fn decode_bundle_input(
                 wall_safety,
                 sources,
             ): DesignInput = rmp_serde::from_slice(bytes).map_err(unavailable)?;
+            let model = model.restore(bundle)?;
             if bundle.is_some_and(|b| {
                 b.check_all_combinations && b.design_rows.iter().any(|row| row.checks().is_some())
             }) && detail.is_none()
@@ -274,8 +314,13 @@ impl ResultsBundle {
         self.beam_checks.clear();
         self.slab_checks.clear();
         self.design_contract_version = None;
-        self.input_records
-            .retain(|(key, _)| *key != ResultInputKey::Design);
+        self.remove_inputs(|k| *k == ResultInputKey::Design);
+    }
+
+    pub(super) fn remove_inputs(&mut self, remove: impl Fn(&ResultInputKey) -> bool) {
+        self.input_records.retain(|(key, _)| !remove(key));
+        self.reference_runs.retain(|(key, _)| !remove(key));
+        self.reference_sources.retain(|(key, _)| !remove(key));
     }
 
     pub(super) fn unique_input(
@@ -794,11 +839,7 @@ impl App {
         self.result_input_with_settings(key, self.core.analysis_cfg)
     }
 
-    pub(super) fn result_input_with_settings(
-        &self,
-        key: &ResultInputKey,
-        cfg: AnalysisSettings,
-    ) -> Vec<u8> {
+    fn relevant_settings(key: &ResultInputKey, cfg: AnalysisSettings) -> AnalysisSettings {
         let mut relevant = AnalysisSettings {
             ai_mode: cfg.ai_mode,
             z: cfg.z,
@@ -822,6 +863,15 @@ impl App {
             relevant.push_apply_long_term = cfg.push_apply_long_term;
             relevant.ductility_method = cfg.ductility_method;
         }
+        relevant
+    }
+
+    pub(super) fn result_input_with_settings(
+        &self,
+        key: &ResultInputKey,
+        cfg: AnalysisSettings,
+    ) -> Vec<u8> {
+        let relevant = Self::relevant_settings(key, cfg);
         let mut model = self.calculation_model();
         for combo in &mut model.combinations {
             combo.display_only = false;
@@ -991,6 +1041,34 @@ impl App {
                     .clone_from(&input.plate.top_reinforcement);
             }
         }
+        let display_only: Vec<_> = model
+            .combinations
+            .iter_mut()
+            .map(|c| std::mem::take(&mut c.display_only))
+            .collect();
+        let shared = sources
+            .iter()
+            .flatten()
+            .find_map(|(key, digest)| Some((key, digest.as_ref()?)))
+            .and_then(|(key, digest)| {
+                let input = bundle.unique_input(key).ok()?;
+                let settings = Self::relevant_settings(key, self.core.analysis_cfg);
+                let period = self.result_generation_period(key, self.core.analysis_cfg);
+                let candidate = rmp_serde::to_vec_named(&(&model, settings, period)).ok()?;
+                (candidate == **input).then(|| (key.clone(), digest.clone()))
+            });
+        let model = if let Some((key, digest)) = shared {
+            DesignModel::Analysis {
+                key,
+                digest,
+                display_only,
+            }
+        } else {
+            for (combo, flag) in model.combinations.iter_mut().zip(display_only) {
+                combo.display_only = flag;
+            }
+            DesignModel::Separate(Box::new(model))
+        };
         rmp_serde::to_vec_named(&(
             model,
             term,
@@ -1257,6 +1335,41 @@ impl App {
         self.require_input_record(key)
     }
 
+    fn case_input_matches(&self, key: &ResultInputKey, bytes: &[u8]) -> bool {
+        // 組合せの編集ではケースの剛性・外力は変わらない。増分解析等では重力選択を照合から外せない。
+        let Ok((mut saved, settings, period)) =
+            rmp_serde::from_slice::<(sepika_core::model::Model, AnalysisSettings, Option<f64>)>(
+                bytes,
+            )
+        else {
+            return false;
+        };
+        if saved.combinations == self.core.model.combinations
+            || !rmp_serde::to_vec_named(&(&saved, settings, period))
+                .is_ok_and(|original| original == bytes)
+        {
+            return false;
+        }
+        saved.combinations.clone_from(&self.core.model.combinations);
+        for combo in &mut saved.combinations {
+            combo.display_only = false;
+        }
+        saved.ultimate_gravity_combination = self.core.model.ultimate_gravity_combination;
+        for input in &mut saved.post_design_inputs {
+            if let Some(current) = self
+                .core
+                .model
+                .post_design_inputs
+                .iter()
+                .find(|p| p.member == input.member)
+            {
+                input.combinations.clone_from(&current.combinations);
+            }
+        }
+        rmp_serde::to_vec_named(&(saved, settings, period))
+            .is_ok_and(|b| b == self.result_input(key))
+    }
+
     pub(super) fn require_input_record(&self, key: ResultInputKey) -> Result<(), String> {
         if key == ResultInputKey::Design {
             return self.require_design_input();
@@ -1299,7 +1412,10 @@ impl App {
             .as_ref()
             .and_then(|r| r.input_records.iter().find(|(k, _)| *k == key))
             .map(|(_, input)| input);
-        if input.is_some_and(|input| **input == self.result_input(&key)) {
+        if input.is_some_and(|input| {
+            **input == self.result_input(&key)
+                || matches!(key, ResultInputKey::Static(_)) && self.case_input_matches(&key, input)
+        }) {
             return Ok(());
         }
         let label = match &key {

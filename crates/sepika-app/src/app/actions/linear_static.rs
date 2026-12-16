@@ -3,7 +3,117 @@
 use super::*;
 use sepika_job::static_analysis::{compute_static_all, CombinationJob, StaticFailure};
 
+fn store_combination(
+    bundle: &mut ResultsBundle,
+    model: &sepika_core::model::Model,
+    res: StoredCombination,
+    input: std::sync::Arc<Vec<u8>>,
+    reference: crate::app::references::InputReference,
+) -> Option<usize> {
+    let id = res.id;
+    let Ok(combo) = sepika_core::load_combo::combination(model, id) else {
+        return None;
+    };
+    bundle.record_scoped_input(ResultInputKey::Combo(id), input, reference);
+    let label = crate::app::combination_label(model, combo).into_owned();
+    let pos = match bundle.combos.iter().position(|(_, c)| c.id == id) {
+        Some(pos) => {
+            bundle.combos[pos] = (label, res);
+            pos
+        }
+        None => {
+            bundle.combos.push((label, res));
+            bundle.combos.len() - 1
+        }
+    };
+
+    Some(pos)
+}
+
 impl App {
+    pub(in crate::app) fn static_terms<'a>(
+        &'a self,
+        terms: &'a [(LoadCaseId, f64)],
+    ) -> impl Iterator<Item = (StaticCaseKey, f64)> + 'a {
+        terms.iter().map(|&(id, k)| {
+            (
+                self.standard_lateral_case(id)
+                    .unwrap_or(StaticCaseKey::User(id)),
+                k,
+            )
+        })
+    }
+
+    fn static_input(
+        &self,
+        key: ResultInputKey,
+        inputs: &mut std::collections::HashMap<Option<u64>, std::sync::Arc<Vec<u8>>>,
+    ) -> std::sync::Arc<Vec<u8>> {
+        let period = self
+            .result_generation_period(&key, self.core.analysis_cfg)
+            .map(f64::to_bits);
+        inputs
+            .entry(period)
+            .or_insert_with(|| std::sync::Arc::new(self.result_input(&key)))
+            .clone()
+    }
+
+    pub(super) fn refresh_edited_combinations(&mut self) -> bool {
+        let Some(bundle) = self.core.scoped.results.as_ref() else {
+            return false;
+        };
+        if self.core.scoped.staleness.results_stale || bundle.statics.is_empty() {
+            return false;
+        }
+        let mut checked = Vec::new();
+        let mut available = Vec::new();
+        for (key, _) in bundle.statics.iter() {
+            if self
+                .verified_design_cases(&ResultInputKey::Static(*key), &mut checked, &[])
+                .is_err()
+                || available.contains(key)
+            {
+                return false;
+            }
+            available.push(*key);
+        }
+        let model = &self.core.model;
+        let mut inputs = std::collections::HashMap::new();
+        let mut rows = Vec::new();
+        for combo in &model.combinations {
+            let id = combo.id;
+            if sepika_core::load_combo::combination(model, id).is_err()
+                || sepika_job::static_analysis::empty_lateral_case_in_combo(model, combo).is_some()
+            {
+                continue;
+            }
+            let Ok(terms) =
+                sepika_core::load_combo::effective_combination_terms(combo, &model.load_cases)
+            else {
+                continue;
+            };
+            let terms: Vec<_> = self.static_terms(&terms).collect();
+            if !terms.iter().all(|(key, _)| available.contains(key)) {
+                continue;
+            }
+            let input = self.static_input(ResultInputKey::Combo(id), &mut inputs);
+            rows.push((StoredCombination::new(id, terms), input));
+        }
+        let excluded = bundle
+            .combos
+            .iter()
+            .filter(|(_, combo)| !rows.iter().any(|(c, _)| c.id == combo.id))
+            .map(|(_, c)| c.id)
+            .collect();
+        self.remove_excluded_static_results(&(Vec::new(), excluded));
+        let reference = self.input_reference();
+        let bundle = self.core.scoped.results.as_mut().unwrap();
+        for (row, input) in rows {
+            store_combination(bundle, &self.core.model, row, input, reference.clone());
+        }
+        true
+    }
+
     /// 線形静的解析を実行し、結果を `self.core.scoped.results` に格納する。
     /// 指定した荷重ケースが存在しない場合はエラーメッセージをセット。
     ///
@@ -343,15 +453,6 @@ impl App {
         self.remove_excluded_static_results(&(Vec::new(), failed_combos));
         // 精算周期を使う入力の記録には、取り出す前の固有値解析結果が必要。
         let mut inputs = std::collections::HashMap::new();
-        let mut input_for = |key: ResultInputKey| {
-            let period = self
-                .result_generation_period(&key, self.core.analysis_cfg)
-                .map(f64::to_bits);
-            inputs
-                .entry(period)
-                .or_insert_with(|| std::sync::Arc::new(self.result_input(&key)))
-                .clone()
-        };
         let cases: Vec<_> = items
             .cases
             .into_iter()
@@ -359,29 +460,21 @@ impl App {
                 let key = self
                     .standard_lateral_case(id)
                     .unwrap_or(StaticCaseKey::User(id));
-                (key, input_for(ResultInputKey::Static(key)), res)
+                (
+                    key,
+                    self.static_input(ResultInputKey::Static(key), &mut inputs),
+                    res,
+                )
             })
             .collect();
         let combos: Vec<_> = items
             .combos
             .into_iter()
             .map(|(id, res)| {
-                let input = input_for(ResultInputKey::Combo(id));
+                let input = self.static_input(ResultInputKey::Combo(id), &mut inputs);
                 (
-                    id,
                     input,
-                    StoredCombination::new(
-                        id,
-                        res.into_iter()
-                            .map(|(id, factor)| {
-                                (
-                                    self.standard_lateral_case(id)
-                                        .unwrap_or(StaticCaseKey::User(id)),
-                                    factor,
-                                )
-                            })
-                            .collect(),
-                    ),
+                    StoredCombination::new(id, self.static_terms(&res).collect()),
                 )
             })
             .collect();
@@ -406,21 +499,11 @@ impl App {
             statics.extend(cases.into_iter().map(|(key, _, res)| (key, res)));
         }
         let mut last_combo = None;
-        for (id, input, res) in combos {
-            let Ok(combo) = sepika_core::load_combo::combination(&self.core.model, id) else {
+        for (input, res) in combos {
+            let Some(pos) =
+                store_combination(&mut bundle, &self.core.model, res, input, reference.clone())
+            else {
                 continue;
-            };
-            bundle.record_scoped_input(ResultInputKey::Combo(id), input, reference.clone());
-            let label = crate::app::combination_label(&self.core.model, combo).into_owned();
-            let pos = match bundle.combos.iter().position(|(_, c)| c.id == id) {
-                Some(pos) => {
-                    bundle.combos[pos] = (label, res);
-                    pos
-                }
-                None => {
-                    bundle.combos.push((label, res));
-                    bundle.combos.len() - 1
-                }
             };
             last_combo = Some(pos);
         }
@@ -521,8 +604,8 @@ impl App {
             .statics_mut()
             .retain(|(key, _)| !excluded.0.contains(key));
         bundle.combos.retain(|(_, c)| !excluded.1.contains(&c.id));
-        bundle.input_records.retain(|(key, _)| !excluded_input(key));
-        if invalid_display || invalid_design {
+        bundle.remove_inputs(excluded_input);
+        if invalid_design || invalid_display && bundle.design_rows.is_empty() {
             bundle.clear_design_results();
         }
         if !bundle.has_analysis_results() {

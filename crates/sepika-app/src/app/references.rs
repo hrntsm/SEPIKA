@@ -156,10 +156,10 @@ impl ResultsBundle {
             }
             Ok(result)
         }
-        let frame = match reference.display.combination_index {
-            Some(i) => self
+        let frame = match reference.display.combination_id {
+            Some(id) => self
                 .design_rows
-                .get(i)
+                .get(self.check_index(id)?)
                 .and_then(DesignCheck::checks)
                 .ok_or("検定組合せが欠落しています")?,
             None if !self.check_all_combinations => self,
@@ -202,7 +202,7 @@ impl ResultsBundle {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DisplayConditions {
     #[serde(default)]
-    pub combination_index: Option<usize>,
+    pub combination_id: Option<sepika_core::ids::LoadCombinationId>,
     pub diagram: Option<ReferenceDiagram>,
     pub force_components: Option<[bool; 6]>,
     pub frame: Option<ReferenceTarget>,
@@ -269,7 +269,7 @@ pub enum RecordedSettings {
 }
 
 pub(super) struct RecordedResultReferenceSource {
-    combination_index: Option<usize>,
+    combination_id: Option<sepika_core::ids::LoadCombinationId>,
     source: InputReference,
     model: sepika_core::model::Model,
     kind: ResultInputKey,
@@ -311,7 +311,7 @@ impl RecordedResultReferenceSource {
             calculation_input: self.calculation_input.clone(),
             contract: self.contract,
             display: DisplayConditions {
-                combination_index: self.combination_index,
+                combination_id: self.combination_id,
                 ..display
             },
         })
@@ -361,8 +361,8 @@ impl App {
         }
         .ok_or("計算契約は取得不能です。")?;
         Ok(RecordedResultReferenceSource {
-            combination_index: if kind == ResultInputKey::Design {
-                bundle.detail_index
+            combination_id: if kind == ResultInputKey::Design {
+                bundle.detail_id()
             } else {
                 None
             },
@@ -739,8 +739,8 @@ impl App {
             source,
             target,
             display: DisplayConditions {
-                combination_index: if kind == ResultInputKey::Design {
-                    bundle.detail_index
+                combination_id: if kind == ResultInputKey::Design {
+                    bundle.detail_id()
                 } else {
                     None
                 },
@@ -889,7 +889,11 @@ impl App {
             bytes,
             cfg,
             Some(bundle),
-            reference.display.combination_index,
+            reference
+                .display
+                .combination_id
+                .map(|id| bundle.check_index(id))
+                .transpose()?,
         )
     }
 }

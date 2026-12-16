@@ -61,6 +61,12 @@ pub enum CheckStatus {
 }
 
 impl DesignCheck {
+    pub fn combination_id(&self) -> Option<sepika_core::ids::LoadCombinationId> {
+        match self.source {
+            DesignLoad::Combination(id) => Some(id),
+            _ => None,
+        }
+    }
     pub fn term(&self) -> Option<LoadTerm> {
         use sepika_core::load_combo::LoadDuration;
         Some(match self.state?.duration {
@@ -82,11 +88,11 @@ pub enum CheckScope {
     All,
     Long,
     Short,
-    Combination(usize),
+    Combination(sepika_core::ids::LoadCombinationId),
 }
 
 impl CheckScope {
-    pub fn includes(self, index: usize, row: &DesignCheck) -> bool {
+    pub fn includes(self, row: &DesignCheck) -> bool {
         if matches!(row.status, CheckStatus::DisplayOnly) {
             return false;
         }
@@ -94,7 +100,7 @@ impl CheckScope {
             Self::All => true,
             Self::Long => row.term() != Some(LoadTerm::Short),
             Self::Short => row.term() != Some(LoadTerm::Long),
-            Self::Combination(i) => i == index,
+            Self::Combination(id) => row.combination_id() == Some(id),
         }
     }
 }
@@ -202,24 +208,22 @@ impl<'a> Envelope<'a> {
         outcome: &'a CheckOutcome,
         filter: CheckRatioFilter,
     ) {
-        let mut row = Maximum {
-            incomplete: check_is_unrated(outcome),
-            ..Default::default()
-        };
-        if let CheckOutcome::Checked(result) = outcome {
-            for component in result.components.iter().filter(|c| filter.includes(c)) {
-                row.include(Maximum {
-                    governing: Some(GoverningCheck {
-                        index,
-                        target,
-                        position,
-                        outcome,
-                        component,
-                    }),
-                    incomplete: false,
-                });
+        let (best, complete) = match outcome {
+            CheckOutcome::Checked(result) => {
+                crate::check_ratio::governing_component(result, filter)
             }
-        }
+            CheckOutcome::Skipped { .. } => (None, false),
+        };
+        let mut row = Maximum {
+            incomplete: !complete,
+            governing: best.map(|component| GoverningCheck {
+                index,
+                target,
+                position,
+                outcome,
+                component,
+            }),
+        };
         if let (CheckTarget::Member(id), Some(p)) = (target, position) {
             if (0.0..=1.0).contains(&p.xi) {
                 self.positions
@@ -246,7 +250,7 @@ pub fn frames(
     scope: CheckScope,
 ) -> impl Iterator<Item = (Option<usize>, &FrameChecks)> {
     rows.iter().enumerate().filter_map(move |(i, row)| {
-        if batch && !scope.includes(i, row) {
+        if batch && !scope.includes(row) {
             return None;
         }
         Some((batch.then_some(i), row.checks()?))
@@ -260,17 +264,45 @@ pub fn envelope(
     scope: CheckScope,
     filter: CheckRatioFilter,
 ) -> Envelope<'_> {
+    aggregate(rows, batch, scope, filter, |_| {})
+}
+
+/// 登録順に各組合せの最大と全体の包絡を同時に求める。表示専用の行は空欄。
+pub fn batch_summary(rows: &[DesignCheck]) -> (Envelope<'_>, Vec<Maximum<'_>>) {
+    let mut maxima = Vec::with_capacity(rows.len());
+    let all = aggregate(rows, true, CheckScope::All, CheckRatioFilter::Max, |max| {
+        maxima.push(max)
+    });
+    (all, maxima)
+}
+
+fn aggregate<'a>(
+    rows: &'a [DesignCheck],
+    batch: bool,
+    scope: CheckScope,
+    filter: CheckRatioFilter,
+    mut visit: impl FnMut(Maximum<'a>),
+) -> Envelope<'a> {
     let mut result = Envelope::default();
-    for (i, row) in rows.iter().enumerate().filter(|_| batch) {
-        if scope.includes(i, row) {
+    for (i, row) in rows.iter().enumerate() {
+        if batch && !scope.includes(row) {
+            visit(Maximum::default());
+            continue;
+        }
+        let previous = std::mem::take(&mut result.overall);
+        if batch {
             result.included += 1;
             if row.checks().is_none() || row.state.is_none() {
                 result.failed += 1;
+                result.overall.incomplete = true;
             }
         }
-    }
-    for (index, frame) in frames(rows, batch, scope) {
-        result.include_frame(index, frame, filter);
+        if let Some(frame) = row.checks() {
+            result.include_frame(batch.then_some(i), frame, filter);
+        }
+        let maximum = std::mem::replace(&mut result.overall, previous);
+        visit(maximum);
+        result.overall.include(maximum);
     }
     if result.failed > 0 {
         result.overall.incomplete = true;

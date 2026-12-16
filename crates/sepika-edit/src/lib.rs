@@ -137,6 +137,7 @@ pub struct UndoStack {
     last_error: Option<String>,
     id_changes: Vec<IdChange>,
     affects_calculation: bool,
+    combinations_changed: bool,
 }
 
 enum EditRequest {
@@ -147,6 +148,7 @@ enum EditRequest {
 struct AppliedEdit {
     inverse: Box<dyn EditCommand>,
     affects_calculation: bool,
+    combinations_changed: bool,
 }
 
 impl UndoStack {
@@ -159,6 +161,7 @@ impl UndoStack {
             last_error: None,
             id_changes: Vec::new(),
             affects_calculation: true,
+            combinations_changed: false,
         }
     }
 
@@ -191,6 +194,7 @@ impl UndoStack {
         };
 
         self.affects_calculation = edit.affects_calculation;
+        self.combinations_changed = edit.combinations_changed;
         self.id_changes = edit.inverse.inverse_id_changes();
         self.done.push(edit.inverse);
         if self.done.len() > self.max_undo {
@@ -234,8 +238,10 @@ impl UndoStack {
             .validate_section_uses()
             .map_err(|reason| format!("{rejection_prefix}{reason}"))?;
 
+        let combinations_changed = model.combinations != candidate.combinations;
         *model = candidate;
         Ok(Some(AppliedEdit {
+            combinations_changed,
             inverse,
             affects_calculation,
         }))
@@ -282,6 +288,7 @@ impl UndoStack {
                 return;
             }
             self.affects_calculation = cmd.affects_calculation();
+            self.combinations_changed = model.combinations != candidate.combinations;
             *model = candidate;
             let cmd = self.done.pop().expect("Undo対象");
             self.id_changes = redo_cmd.inverse_id_changes();
@@ -307,6 +314,7 @@ impl UndoStack {
         };
 
         self.affects_calculation = edit.affects_calculation;
+        self.combinations_changed = edit.combinations_changed;
         let command = self.undone.pop().expect("Redo対象");
         self.id_changes = edit.inverse.inverse_id_changes();
         self.done.push(edit.inverse);
@@ -315,6 +323,10 @@ impl UndoStack {
     }
 
     /// 直前に確定した編集が解析・検定の計算入力を変更したか。
+    pub fn combinations_changed(&self) -> bool {
+        self.combinations_changed
+    }
+
     pub fn affects_calculation(&self) -> bool {
         self.affects_calculation
     }

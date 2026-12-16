@@ -157,3 +157,35 @@ fn compute_static(model: Model, selected: Option<usize>) -> Result<StaticAllComp
     }
     Ok(out)
 }
+
+/// 構成ケースを一意に特定して保存応答を合成する。空の組合せでもモデルに対応するゼロ応答を返す。
+pub fn compose_response<K: Copy + PartialEq + std::fmt::Debug>(
+    terms: &[(K, f64)],
+    cases: &[(K, StaticOnce)],
+    empty_model: impl FnOnce() -> Result<Model, String>,
+) -> Result<StaticOnce, String> {
+    let mut sources = Vec::with_capacity(terms.len());
+    for &(key, factor) in terms {
+        let mut matches = cases.iter().filter(|(id, _)| *id == key);
+        let (_, case) = matches
+            .next()
+            .ok_or_else(|| format!("構成ケース {key:?} の保存応答がありません"))?;
+        if matches.next().is_some() {
+            return Err(format!("構成ケース {key:?} の保存応答が重複しています"));
+        }
+        sources.push((case, factor));
+    }
+    if sources.is_empty() {
+        if let Some((_, first)) = cases.first() {
+            sources.push((first, 0.0));
+        }
+    }
+    if sources.is_empty() {
+        let model = empty_model()?;
+        let (expanded, _) = sepika_core::wall_expand::with_wall_index(&model);
+        Ok(StaticOnce::zero_for_model(&expanded))
+    } else {
+        sepika_solver::statics::linear::superpose_recorded_responses(&sources)
+            .map_err(|err| err.to_string())
+    }
+}

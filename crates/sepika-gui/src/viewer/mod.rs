@@ -650,16 +650,12 @@ pub fn viewer_panel_with_view(
     view.prepare_coordinate_edit(app);
     let mode = view.view_mode;
     let mode_idx = view.view_mode_idx;
-    let design_source_matches = app
-        .session
-        .core
-        .scoped
-        .results
-        .as_ref()
-        .is_some_and(|r| r.check_all_combinations)
-        || !view.static_unavailable
-            && (view.static_key.is_none()
-                || view.static_key == app.session.core.scoped.last_static);
+    let design_source_matches = app.session.core.scoped.results.as_ref().is_none_or(|r| {
+        r.matches_check_view(
+            view.static_key.or(app.session.core.scoped.last_static),
+            view.static_unavailable,
+        )
+    });
 
     let frame = view
         .frame_target

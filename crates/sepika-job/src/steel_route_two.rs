@@ -1,5 +1,5 @@
 use sepika_core::ids::{ElemId, LoadCaseId};
-use sepika_core::model::{LoadCombination, Model};
+use sepika_core::model::Model;
 use sepika_design_jp::steel_route_two::{route_two_cases, SteelRouteTwoDemand};
 use sepika_element::frame::beam::MemberForces;
 use sepika_solver::statics::linear::StaticOnce;
@@ -7,12 +7,12 @@ use sepika_solver::statics::linear::StaticOnce;
 /// 保存した長期・地震のケース応答から、割増しと軸力伝達後の断面力を求める。
 pub fn steel_route_two_demand<'r>(
     model: &Model,
-    combination: &LoadCombination,
+    terms: &[(LoadCaseId, f64)],
     total: &[(ElemId, MemberForces)],
     gravity: &[(ElemId, MemberForces)],
     case_response: impl FnOnce(LoadCaseId) -> Option<&'r StaticOnce>,
 ) -> Result<SteelRouteTwoDemand, String> {
-    let cases = route_two_cases(model, combination)?;
+    let cases = route_two_cases(model, terms)?;
     let layers = model.layers();
     cases.validate_analysis(&layers)?;
     let earthquake =

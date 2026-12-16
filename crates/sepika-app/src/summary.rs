@@ -229,6 +229,7 @@ fn batch_report(out: &mut String, results: &ResultsBundle, model: &sepika_core::
     out.push_str(
         "\n[断面検定対象組合せ]\n登録順,名称,期間,判定,算定済み最大,荷重ケースID×実効係数,理由\n",
     );
+    let (all, maxima) = sepika_design_jp::design_batch::batch_summary(&results.design_rows);
     for (i, row) in results.design_rows.iter().enumerate() {
         let (verdict, reason) = match &row.status {
             CheckStatus::DisplayOnly => ("表示専用", ""),
@@ -240,9 +241,7 @@ fn batch_report(out: &mut String, results: &ResultsBundle, model: &sepika_core::
             Some(sepika_design_jp::LoadTerm::Short) => "短期",
             None => "未判定",
         };
-        let max = results
-            .envelope(CheckScope::Combination(i), CheckRatioFilter::Max)
-            .overall;
+        let max = maxima[i];
         let terms = results
             .design_load_terms(model, Some(i))
             .into_iter()
@@ -271,12 +270,17 @@ fn batch_report(out: &mut String, results: &ResultsBundle, model: &sepika_core::
         .unwrap();
     }
     out.push_str("\n[全組合せの最大検定比]\n集約範囲,対象,位置ξ,検定項目,算定済み最大,判定,採用組合せ,計算根拠\n");
-    for (scope, name) in [
-        (CheckScope::All, "全組合せ"),
-        (CheckScope::Long, "長期"),
-        (CheckScope::Short, "短期"),
+    for (env, name) in [
+        (all, "全組合せ"),
+        (
+            results.envelope(CheckScope::Long, CheckRatioFilter::Max),
+            "長期",
+        ),
+        (
+            results.envelope(CheckScope::Short, CheckRatioFilter::Max),
+            "短期",
+        ),
     ] {
-        let env = results.envelope(scope, CheckRatioFilter::Max);
         let mut write = |label: &str, max: &crate::app::design_batch::Maximum| {
             if let Some(g) = max.governing {
                 writeln!(
@@ -541,7 +545,7 @@ pub fn build_report_csv(app: &App) -> String {
     let design_available = current.is_some();
     {
         use sepika_core::load_combo::{LoadAction, LoadDuration};
-        let detail = results.detail_key().or(app.core.scoped.last_static);
+        let detail = results.detail_key();
         let (target, key, name) = match detail {
             Some(StaticKey::Combo(index)) => {
                 let name = results
@@ -549,7 +553,11 @@ pub fn build_report_csv(app: &App) -> String {
                     .get(index)
                     .map(|(name, _)| name.as_str())
                     .unwrap_or("");
-                ("保存組合せ", format!("combo:{index}"), name)
+                (
+                    "保存組合せ",
+                    format!("combo:{}", results.combos[index].1.id.0),
+                    name,
+                )
             }
             Some(StaticKey::Case(key)) => {
                 let id = match key {
@@ -610,7 +618,7 @@ pub fn build_report_csv(app: &App) -> String {
         out.push_str("法的全条件,未確認\n");
         out.push_str(if !design_available {
             "結果状態,要再計算（モデル編集前の検定結果）\n"
-        } else if app.core.scoped.last_static.is_none() {
+        } else if detail.is_none() {
             "結果状態,未選択\n"
         } else {
             "結果状態,計算済み\n"

@@ -4,8 +4,13 @@ use std::collections::HashMap;
 
 use sepika_core::ids::{ElemId, LoadCaseId};
 use sepika_core::model::{ElementData, LoadCaseKind, Model, LL_FRAME_CASE_NAME};
+#[cfg(test)]
+use sepika_design_jp::design_load::design_gravity_terms;
+#[cfg(test)]
 use sepika_element::frame::beam::MemberForces;
 use sepika_load::simple_beam::{rc_beam_q0_by_terms, simple_beam_q0_by_terms};
+#[cfg(test)]
+use sepika_solver::statics::linear::complete_design_gravity_forces;
 
 /// 地震用重量に使う重力ケース ID 列。検定用QL・QD1用Q0とは区別する。
 /// 骨組用積載ケースは除外し、種別未設定なら先頭ケースのみを用いる。
@@ -54,113 +59,6 @@ pub fn gravity_case_ids_for_design(model: &Model) -> Vec<LoadCaseId> {
         .filter(|c| matches!(c.kind, LoadCaseKind::Dead | LoadCaseKind::Live))
         .map(|c| c.id)
         .collect()
-}
-
-/// 選択組合せの有効係数から非ゼロのG/P/S項を返す。地震・風は対象外。
-pub fn design_gravity_terms(model: &Model, terms: &[(LoadCaseId, f64)]) -> Vec<(LoadCaseId, f64)> {
-    terms
-        .iter()
-        .copied()
-        .filter(|(id, factor)| {
-            *factor != 0.0
-                && model.load_cases.iter().any(|c| {
-                    c.id == *id
-                        && matches!(
-                            c.kind,
-                            LoadCaseKind::Dead | LoadCaseKind::Live | LoadCaseKind::Snow
-                        )
-                })
-        })
-        .collect()
-}
-
-/// 全有効荷重項に一意に記録された同じ部材・断面の重力内力を合成する。
-/// 欠落ケースはエラー。断面の欠落・重複はその断面を除き、非有限の成分はNaNで示す。
-pub fn complete_design_gravity_forces<F, Rows>(
-    terms: &[(LoadCaseId, f64)],
-    mut force_of: F,
-) -> Result<Vec<(ElemId, MemberForces)>, String>
-where
-    Rows: AsRef<[(ElemId, MemberForces)]>,
-    F: FnMut(LoadCaseId) -> Option<Rows>,
-{
-    type Cuts = HashMap<u64, [f64; 6]>;
-    let mut combined: Option<HashMap<ElemId, Cuts>> = None;
-    let mut missing = Vec::new();
-    for &(id, factor) in terms.iter().filter(|(_, factor)| *factor != 0.0) {
-        if !factor.is_finite() {
-            return Err(format!("荷重ケース {} の検定用重力係数が非有限です", id.0));
-        }
-        let Some(forces) = force_of(id).filter(|forces| !forces.as_ref().is_empty()) else {
-            missing.push(id);
-            continue;
-        };
-        let mut members: HashMap<ElemId, Option<Cuts>> = HashMap::new();
-        for (elem, forces) in forces.as_ref() {
-            members
-                .entry(*elem)
-                .and_modify(|cuts| *cuts = None)
-                .or_insert_with(|| {
-                    let mut cuts = Cuts::new();
-                    for &(xi, components) in &forces.at {
-                        if xi.is_finite() {
-                            let position = if xi == 0.0 { 0.0 } else { xi }.to_bits();
-                            cuts.entry(position)
-                                .and_modify(|values| *values = [f64::NAN; 6])
-                                .or_insert_with(|| components.map(|value| value * factor));
-                        }
-                    }
-                    Some(cuts)
-                });
-        }
-        if let Some(combined) = &mut combined {
-            combined.retain(|elem, cuts| {
-                let Some(Some(next)) = members.get(elem) else {
-                    return false;
-                };
-                cuts.retain(|position, sum| {
-                    let Some(components) = next.get(position) else {
-                        return false;
-                    };
-                    for (sum, component) in sum.iter_mut().zip(components) {
-                        *sum += component;
-                    }
-                    true
-                });
-                !cuts.is_empty()
-            });
-        } else {
-            combined = Some(
-                members
-                    .into_iter()
-                    .filter_map(|(elem, cuts)| Some((elem, cuts?)))
-                    .collect(),
-            );
-        }
-    }
-    let combined = combined
-        .filter(|_| missing.is_empty())
-        .ok_or_else(|| format!("検定用重力応力が不足しています: {missing:?}"))?;
-    let mut result: Vec<_> = combined
-        .into_iter()
-        .filter_map(|(elem, cuts)| {
-            let mut at: Vec<_> = cuts
-                .into_iter()
-                .filter_map(|(position, values)| {
-                    let values =
-                        values.map(|value| if value.is_finite() { value } else { f64::NAN });
-                    values
-                        .iter()
-                        .any(|value| value.is_finite())
-                        .then_some((f64::from_bits(position), values))
-                })
-                .collect();
-            at.sort_by(|(a, _), (b, _)| a.total_cmp(b));
-            (!at.is_empty()).then_some((elem, MemberForces { at }))
-        })
-        .collect();
-    result.sort_by_key(|(elem, _)| *elem);
-    Ok(result)
 }
 
 /// 検定用G+Pの全長単純梁端せん断 `[N]`。RC 梁は端別合成後に最大絶対値、他はケース別の和。

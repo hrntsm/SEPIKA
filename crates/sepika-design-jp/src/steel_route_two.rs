@@ -8,10 +8,10 @@ use std::collections::{HashMap, HashSet};
 
 use sepika_core::dof::Dof;
 use sepika_core::ids::{ElemId, LoadCaseId, NodeId, StoryId};
-use sepika_core::load_combo::{combination_design_state, effective_combination_terms, LoadAction};
+use sepika_core::load_combo::{effective_design_state, LoadAction};
 use sepika_core::model::{
     standard_seismic_case_axis, ElementData, ElementKind, FrameSectionUse, Layer, LoadCase,
-    LoadCaseKind, LoadCombination, Model, StoryLevelKind,
+    LoadCaseKind, Model, StoryLevelKind,
 };
 use sepika_element::frame::beam::MemberForces;
 use sepika_solver::statics::analysis::seismic_layer_resultants;
@@ -36,7 +36,6 @@ pub struct SteelRouteTwoStory {
 }
 
 pub struct RouteTwoCases<'a> {
-    pub terms: Vec<(LoadCaseId, f64)>,
     pub earthquake: &'a LoadCase,
     pub sign: f64,
     axis: usize,
@@ -44,14 +43,13 @@ pub struct RouteTwoCases<'a> {
 
 pub fn route_two_cases<'a>(
     model: &'a Model,
-    combination: &LoadCombination,
+    terms: &[(LoadCaseId, f64)],
 ) -> Result<RouteTwoCases<'a>, String> {
     model.validate_load_case_ids()?;
-    let state = combination_design_state(combination, &model.load_cases)?;
+    let state = effective_design_state(terms, &model.load_cases)?;
     if state.action != LoadAction::Seismic {
         return Err("S造ルート2の応力検定には長期を含む標準 EX・EY の地震組合せが必要です".into());
     }
-    let terms = effective_combination_terms(combination, &model.load_cases)?;
     let (case, sign) = terms
         .iter()
         .filter_map(|&(id, factor)| {
@@ -67,7 +65,6 @@ pub fn route_two_cases<'a>(
         .ok_or("S造ルート2には自動生成した Ai 地震力 EX・EY が必要です")?;
     case.validate_standard_seismic_loads()?;
     Ok(RouteTwoCases {
-        terms,
         earthquake: case,
         sign,
         axis,

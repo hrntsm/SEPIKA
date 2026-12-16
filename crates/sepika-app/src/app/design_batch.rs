@@ -139,6 +139,27 @@ impl ResultsBundle {
         }
     }
 
+    pub fn detail_id(&self) -> Option<sepika_core::ids::LoadCombinationId> {
+        self.design_rows.get(self.detail_index?)?.combination_id()
+    }
+
+    pub fn check_index(&self, id: sepika_core::ids::LoadCombinationId) -> Result<usize, String> {
+        let mut matches = self
+            .design_rows
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.combination_id() == Some(id));
+        let (i, _) = matches.next().ok_or("検定組合せが欠落しています")?;
+        if matches.next().is_some() {
+            return Err("検定組合せIDが重複しています".into());
+        }
+        Ok(i)
+    }
+
+    pub fn matches_check_view(&self, displayed: Option<StaticKey>, unavailable: bool) -> bool {
+        self.check_all_combinations || !unavailable && self.detail_key() == displayed
+    }
+
     pub fn detail_key(&self) -> Option<StaticKey> {
         match self.design_source().as_ref()? {
             ResultInputKey::Static(key) => Some(StaticKey::Case(*key)),
@@ -239,7 +260,17 @@ mod tests {
             }),
             status: CheckStatus::Failed("解析失敗".into()),
         });
-        let env = bundle.envelope(CheckScope::All, CheckRatioFilter::Max);
+        let (env, rows) = batch_summary(&bundle.design_rows);
+        assert_eq!(
+            rows.iter().map(|row| row.displayed()).collect::<Vec<_>>(),
+            [
+                Some((0.85, true)),
+                Some((0.93, true)),
+                Some((1.02, false)),
+                None
+            ]
+        );
+        assert_eq!(rows[3].verdict(), "未検定");
         assert_eq!(env.overall.verdict(), "NG（未検定あり）");
         assert_eq!(env.overall.governing.unwrap().index, Some(2));
         assert_eq!(
@@ -313,6 +344,12 @@ mod tests {
             b.design_rows[3].checks().unwrap().member_checks.len()
         );
         assert!(app.select_check_detail(3));
+        let id = sepika_core::ids::LoadCombinationId(3);
+        let bundle = app.current_design_results().unwrap();
+        assert_eq!(bundle.detail_id(), Some(id));
+        assert_eq!(bundle.check_index(id), Ok(3));
+        let csv = crate::summary::build_report_csv(&app);
+        assert!(csv.contains("保存組合せ,combo:3,\"地震（ID 3）\""));
         assert_eq!(
             app.current_design_results().unwrap().detail_key(),
             Some(StaticKey::Combo(0))
@@ -335,11 +372,116 @@ mod tests {
         app.run_linear_static(LoadCaseId(0));
         assert!(!app.current_design_results().unwrap().check_all_combinations);
         assert!(app.select_displayed_result(StaticKey::Combo(1)));
+        let individual = app.current_design_results().unwrap();
+        assert!(!individual.matches_check_view(app.core.scoped.last_static, false));
+        assert!(individual.matches_check_view(Some(key), false));
+        assert!(!app.selected_design_load_state().unwrap().combination);
         app.run_design_check();
         assert_eq!(
             app.current_design_results().unwrap().detail_key(),
             Some(key)
         );
+    }
+
+    #[test]
+    #[ignore = "組合せ数を増やしたときの集計時間と入力の保存量を計測"]
+    fn measure_batch_summary() {
+        let mut app = portal();
+        for i in 4..32 {
+            let mut combo = app.core.model.combinations[i % 4].clone();
+            combo.id = sepika_core::ids::LoadCombinationId(i as u32);
+            app.core.model.combinations.push(combo);
+        }
+        app.run_static_all();
+        let b = app.current_design_results().unwrap();
+        let (all, maxima) = batch_summary(&b.design_rows);
+        assert_eq!(all.included, 24);
+        for (row, max) in b.design_rows.iter().zip(maxima) {
+            let single = b.envelope(
+                CheckScope::Combination(row.combination_id().unwrap()),
+                CheckRatioFilter::Max,
+            );
+            assert_eq!(single.overall.displayed(), max.displayed());
+            assert_eq!(single.overall.verdict(), max.verdict());
+        }
+        let start = std::time::Instant::now();
+        for _ in 0..200 {
+            std::hint::black_box(b.envelope(CheckScope::All, CheckRatioFilter::Max));
+            for row in &b.design_rows {
+                std::hint::black_box(b.envelope(
+                    CheckScope::Combination(row.combination_id().unwrap()),
+                    CheckRatioFilter::Max,
+                ));
+            }
+        }
+        let separate = start.elapsed();
+        let start = std::time::Instant::now();
+        for _ in 0..200 {
+            std::hint::black_box(batch_summary(&b.design_rows));
+        }
+        eprintln!(
+            "separate={separate:?} batch={:?} design={} source={}",
+            start.elapsed(),
+            b.unique_input(&ResultInputKey::Design).unwrap().len(),
+            b.unique_input(&ResultInputKey::Combo(app.core.model.combinations[0].id))
+                .unwrap()
+                .len()
+        );
+    }
+
+    #[test]
+    fn edited_combinations_reuse_verified_cases_and_keep_their_run_ids() {
+        let mut app = portal();
+        app.run_static_all();
+        let saved_runs = |app: &App| {
+            app.core
+                .scoped
+                .results
+                .as_ref()
+                .unwrap()
+                .reference_runs
+                .iter()
+                .filter(|(k, _)| matches!(k, ResultInputKey::Static(_)))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let runs = saved_runs(&app);
+        let mut combo = app.core.model.combinations[1].clone();
+        combo.name = "手入力".into();
+        assert!(app.apply_model_edit(Box::new(sepika_edit::AddCombination { combo })));
+        assert!(!app.core.scoped.staleness.results_stale);
+        app.run_all_design_checks();
+        assert_eq!(app.current_design_results().unwrap().design_rows.len(), 5);
+        let mut changed = app.core.model.combinations[4].clone();
+        changed.terms[2].1 = -1.;
+        assert!(
+            app.apply_model_edit(Box::new(sepika_edit::SetCombinationTerms {
+                id: changed.id,
+                name: changed.name,
+                terms: changed.terms
+            }))
+        );
+        app.run_design_check();
+        let b = app.current_design_results().unwrap();
+        assert_eq!(
+            b.design_load_terms(&app.core.model, Some(4))[2],
+            (LoadCaseId(1), -1.)
+        );
+        assert_eq!(
+            b.combo_response(4).unwrap().member_forces,
+            b.combo_response(3).unwrap().member_forces
+        );
+        app.undo_action();
+        app.run_design_check();
+        assert_eq!(
+            app.current_design_results()
+                .unwrap()
+                .design_load_terms(&app.core.model, Some(4))[2],
+            (LoadCaseId(1), 1.)
+        );
+        assert_eq!(saved_runs(&app), runs);
+        app.core.model.sections[0].area *= 2.;
+        assert!(app.design_case_response(LoadCaseId(0)).is_err());
     }
 
     #[test]

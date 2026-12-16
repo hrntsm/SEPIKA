@@ -81,7 +81,15 @@ impl App {
     }
 
     fn mark_edit(&mut self) {
-        if self.core.scoped.undo.affects_calculation() {
+        if self.core.scoped.undo.affects_calculation()
+            && self.core.scoped.undo.combinations_changed()
+            && self.refresh_edited_combinations()
+        {
+            let staleness = &mut self.core.scoped.staleness;
+            staleness.mark_non_calc_edited();
+            staleness.diagnostics_stale = true;
+            staleness.design_stale = true;
+        } else if self.core.scoped.undo.affects_calculation() {
             self.core.scoped.staleness.mark_edited();
         } else {
             self.core.scoped.staleness.mark_non_calc_edited();

@@ -144,3 +144,130 @@ impl MemberDesignLoad {
         }
     }
 }
+
+/// 選択組合せの有効係数から非ゼロのG/P/S項を返す。地震・風は対象外。
+pub fn design_gravity_terms(model: &Model, terms: &[(LoadCaseId, f64)]) -> Vec<(LoadCaseId, f64)> {
+    terms
+        .iter()
+        .copied()
+        .filter(|(id, factor)| {
+            *factor != 0.0
+                && model.load_cases.iter().any(|c| {
+                    c.id == *id
+                        && matches!(
+                            c.kind,
+                            sepika_core::model::LoadCaseKind::Dead
+                                | sepika_core::model::LoadCaseKind::Live
+                                | sepika_core::model::LoadCaseKind::Snow
+                        )
+                })
+        })
+        .collect()
+}
+
+/// モデルと設定を固定した一回の検定で必要になる重力応答。
+pub struct GravityRequirements {
+    frame: bool,
+    wall: bool,
+    steel: bool,
+    beam_faces: bool,
+    column_faces: bool,
+}
+
+pub struct DesignRequirements {
+    pub load_error: Option<String>,
+    pub is_seismic_combo: bool,
+    pub wall_standard_seismic: bool,
+    pub needs_frame_gravity: bool,
+    pub needs_gravity: bool,
+    pub capture_qd1_faces: bool,
+    pub capture_rc_column_faces: bool,
+}
+
+impl GravityRequirements {
+    pub fn new(
+        design_model: &Model,
+        damage_control: bool,
+        qd_method: crate::QdMethod,
+        wall_safety_settings: crate::wall_check::WallSafetySettings,
+        steel_route_two: bool,
+    ) -> Self {
+        let needs_wall_gravity = wall_safety_settings.confirmed().is_ok()
+            && design_model.elements.iter().any(|elem| {
+                elem.kind == sepika_core::model::ElementKind::Wall
+                    && sepika_core::model::is_rc_wall(elem, design_model)
+                    && sepika_core::model::wall_is_seismic(elem, design_model)
+            });
+        let capture_qd1_faces = qd_method != crate::QdMethod::Qd2
+            && design_model.elements.iter().any(|e| {
+                e.end_offsets_mm != [[0.0; 3]; 2]
+                    && design_model.element_section(e).is_some_and(|sec| {
+                        matches!(
+                            sec.shape,
+                            Some(sepika_core::section_shape::SectionShape::RcBeamRect { .. })
+                        )
+                    })
+            });
+        let capture_rc_column_faces = design_model.sections.iter().any(|section| {
+            matches!(
+                section.shape,
+                Some(
+                    sepika_core::section_shape::SectionShape::RcColumnRect { .. }
+                        | sepika_core::section_shape::SectionShape::RcColumnCircle { .. }
+                )
+            )
+        });
+
+        Self {
+            frame: !damage_control,
+            wall: needs_wall_gravity,
+            steel: steel_route_two,
+            beam_faces: capture_qd1_faces,
+            column_faces: capture_rc_column_faces,
+        }
+    }
+
+    pub fn for_load(&self, design_model: &Model, load: &MemberDesignLoad) -> DesignRequirements {
+        let state = &load.state;
+        let load_terms = load.terms.as_deref();
+        let mut load_error = state.as_ref().err().cloned();
+        if state.as_ref().is_ok_and(|s| {
+            !s.combination && s.duration == sepika_core::load_combo::LoadDuration::Short
+        }) {
+            load_error =
+                Some("単独の雪・風・地震応力です。G+Pを含む保存組合せを選択してください".into());
+        }
+
+        let is_seismic_combo = state.as_ref().is_ok_and(|s| {
+            s.combination && s.action == sepika_core::load_combo::LoadAction::Seismic
+        });
+        let wall_standard_seismic = is_seismic_combo
+            && load_terms.is_some_and(|terms| {
+                terms.iter().any(|(id, factor)| {
+                    *factor != 0.0
+                        && design_model.load_cases.iter().any(|case| {
+                            case.id == *id
+                                && case.kind == sepika_core::model::LoadCaseKind::Seismic
+                                && case.validate_standard_seismic_loads().is_ok()
+                                && sepika_core::model::standard_seismic_case_axis(&case.name)
+                                    .is_some_and(|axis| {
+                                        case.nodal.iter().any(|load| load.values[axis] > 0.0)
+                                    })
+                        })
+                })
+            });
+
+        let needs_frame_gravity = is_seismic_combo && self.frame;
+        DesignRequirements {
+            load_error,
+            is_seismic_combo,
+            wall_standard_seismic,
+            needs_frame_gravity,
+            needs_gravity: needs_frame_gravity
+                || wall_standard_seismic && self.wall
+                || is_seismic_combo && self.steel,
+            capture_qd1_faces: needs_frame_gravity && self.beam_faces,
+            capture_rc_column_faces: needs_frame_gravity && self.column_faces,
+        }
+    }
+}

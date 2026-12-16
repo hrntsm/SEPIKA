@@ -112,7 +112,7 @@ fn missing_axial_force_keeps_only_an_independent_shear_exceedance() {
 }
 
 #[test]
-fn long_term_center_with_axial_point_load_reports_only_the_larger_ratio() {
+fn long_term_center_with_axial_point_load_keeps_the_governing_axial_bending_side() {
     use sepika_core::ids::LoadCaseId;
     use sepika_core::model::{MemberLoad, MemberLoadKind, NodalLoad};
     use sepika_solver::statics::analysis::Analysis;
@@ -152,13 +152,27 @@ fn long_term_center_with_axial_point_load_reports_only_the_larger_ratio() {
                 .iter()
                 .filter(|(_, xi, _)| *xi == 0.5)
                 .collect();
-            let [(_, _, CheckOutcome::Checked(result))] = center.as_slice() else {
-                panic!("{report:?}");
-            };
+            let parts: Vec<_> = center
+                .iter()
+                .flat_map(|(_, _, outcome)| {
+                    let CheckOutcome::Checked(result) = outcome else {
+                        panic!("{center:?}")
+                    };
+                    result.components.iter().map(move |c| (result, c))
+                })
+                .collect();
+            assert_eq!(parts.len(), 2);
+            assert!(parts
+                .iter()
+                .any(|(_, c)| c.kind == CheckKind::Shear && c.ratio == 0.));
+            let (result, part) = parts
+                .iter()
+                .find(|(_, c)| c.kind == CheckKind::AxialBending)
+                .unwrap();
             assert!(result.detail.contains(governing_side), "{result:?}");
             // 8-D19の一様引張。左右の引張力は100 kNと500 kN、長期の主筋許容応力度は215 N/mm²。
             assert!(
-                (result.ratio() - 500_000.0 / 487_669.428).abs() < 1e-7,
+                (part.ratio - 500_000.0 / 487_669.428).abs() < 1e-7,
                 "{result:?}"
             );
         }
@@ -520,15 +534,19 @@ fn qd2_checks_both_gravity_sides_even_when_the_combined_jump_cancels() {
     };
     let checks = check(Some(&[(LoadCaseId(0), 1.0), (LoadCaseId(1), 1.0)]));
     let center: Vec<_> = checks.iter().filter(|(_, xi, _)| *xi == 0.5).collect();
-    let [(_, _, CheckOutcome::Checked(result))] = center.as_slice() else {
+    let [(_, _, CheckOutcome::Checked(left)), (_, _, CheckOutcome::Checked(right))] =
+        center.as_slice()
+    else {
         panic!("{checks:?}");
     };
-    assert!(result.detail.contains("集中荷重の右側"), "{result:?}");
-    let shear = result
-        .components
-        .iter()
-        .find(|part| part.kind == CheckKind::Shear)
-        .unwrap();
+    assert!(
+        matches!(left.components.as_slice(),[part] if part.kind==CheckKind::AxialBending && part.ratio==0.)
+    );
+    assert!(right.detail.contains("集中荷重の右側"), "{right:?}");
+    let [shear] = right.components.as_slice() else {
+        panic!("{right:?}")
+    };
+    assert_eq!(shear.kind, CheckKind::Shear);
     let qa_n = shear
         .detail
         .split("QAy=")

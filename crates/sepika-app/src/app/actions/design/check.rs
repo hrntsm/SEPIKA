@@ -12,7 +12,7 @@ use sepika_job::member_design::MemberDesignLoad;
 use std::borrow::Cow;
 type RecordedModels =
     std::collections::HashMap<*const Vec<u8>, Result<sepika_core::model::Model, String>>;
-type VerifiedInputs = Vec<(Option<u64>, std::sync::Arc<Vec<u8>>)>;
+type VerifiedInputs = Vec<(bool, Option<u64>, std::sync::Arc<Vec<u8>>)>;
 
 fn unique_static_result<'a>(
     mut responses: impl Iterator<Item = &'a StaticOnce>,
@@ -101,14 +101,14 @@ impl App {
             .saved_steel_beam_input(&self.core.model, recorded, response)
     }
 
-    /// 選択対象の保存係数・種別による状態。単独ケースと組合せを区別する。
+    /// 保存された検定詳細の荷重状態。応力図の選択には依存しない。
     pub fn selected_design_load_state(
         &self,
     ) -> Result<sepika_core::load_combo::DesignLoadState, String> {
-        self.core
-            .scoped
-            .selected_design_load()?
-            .state(&self.core.model)
+        self.current_design_results()
+            .and_then(|b| b.design_rows.get(b.row_index()?))
+            .and_then(|r| r.state)
+            .ok_or_else(|| "検定の荷重状態が未判定です".into())
     }
 
     /// 直前の検定範囲で再検定する。一括検定の範囲は応力図の選択に依存しない。
@@ -197,13 +197,7 @@ impl App {
         if rows.next().is_some() {
             return Err("選択した荷重状態の保存解析結果が重複しています".into());
         }
-        if combo.terms.iter().copied().ne(terms.iter().map(|&(id, k)| {
-            (
-                self.standard_lateral_case(id)
-                    .unwrap_or(StaticCaseKey::User(id)),
-                k,
-            )
-        })) {
+        if combo.terms.iter().copied().ne(self.static_terms(terms)) {
             return Err("組合せの保存ケース・係数が現在の荷重項と一致しません".into());
         }
         Ok(())
@@ -233,12 +227,17 @@ impl App {
             let period = self
                 .result_generation_period(key, self.core.analysis_cfg)
                 .map(f64::to_bits);
-            if !checked
-                .iter()
-                .any(|(p, other)| *p == period && std::sync::Arc::ptr_eq(other, bytes))
-            {
+            if !checked.iter().any(|(case, p, other)| {
+                *case == matches!(key, ResultInputKey::Static(_))
+                    && *p == period
+                    && std::sync::Arc::ptr_eq(other, bytes)
+            }) {
                 self.require_input_record(key.clone())?;
-                checked.push((period, bytes.clone()));
+                checked.push((
+                    matches!(key, ResultInputKey::Static(_)),
+                    period,
+                    bytes.clone(),
+                ));
             }
             Ok(())
         };
@@ -272,10 +271,11 @@ impl App {
             self.core.scoped.selected_design_load(),
             self.core.design_term,
         );
-        let responses: Vec<_> = sepika_job::design_gravity_terms(model, load.terms())
-            .into_iter()
-            .filter_map(|(id, _)| Some((id, gravity(model, id)?)))
-            .collect();
+        let responses: Vec<_> =
+            sepika_design_jp::design_load::design_gravity_terms(model, load.terms())
+                .into_iter()
+                .filter_map(|(id, _)| Some((id, gravity(model, id)?)))
+                .collect();
         let targets = self
             .core
             .scoped

@@ -182,6 +182,28 @@ fn shift_load_case_ids(model: &mut Model, mut f: impl FnMut(&mut LoadCaseId)) {
     }
 }
 
+/// 組合せIDを維持したまま名称と荷重項を更新する。
+pub struct SetCombinationTerms {
+    pub id: sepika_core::ids::LoadCombinationId,
+    pub name: String,
+    pub terms: Vec<(LoadCaseId, f64)>,
+}
+impl EditCommand for SetCombinationTerms {
+    fn apply(&self, model: &mut Model) -> Box<dyn EditCommand> {
+        let Some(combo) = model.combinations.iter_mut().find(|c| c.id == self.id) else {
+            return Box::new(Noop);
+        };
+        Box::new(Self {
+            id: self.id,
+            name: std::mem::replace(&mut combo.name, self.name.clone()),
+            terms: std::mem::replace(&mut combo.terms, self.terms.clone()),
+        })
+    }
+    fn label(&self) -> &str {
+        "荷重組合せの編集"
+    }
+}
+
 /// 荷重組合せ追加。末尾に追加する。逆操作は末尾の組合せ削除。
 ///
 /// 組合せの `LoadCaseId` 参照はダングリングチェックの対象外であり、既存の

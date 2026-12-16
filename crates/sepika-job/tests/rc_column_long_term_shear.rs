@@ -1306,11 +1306,12 @@ fn 回転大梁の実材端面で集中荷重と一致する断面は最大検�
         }
         let solved = analyze(&mut model);
         let rows = check(&model, &solved);
-        assert_eq!(
-            rows.iter().map(|(xi, _)| *xi).collect::<Vec<_>>(),
-            [if rotated { 0.05 } else { 0.1 }, 0.5, 1.0]
-        );
-        let component = shear(&rows[0].1);
+        let mut positions = rows.iter().map(|(xi, _)| *xi).collect::<Vec<_>>();
+        positions.dedup();
+        assert_eq!(positions, [if rotated { 0.05 } else { 0.1 }, 0.5, 1.0]);
+        let mut face=rows.iter().filter(|(xi,outcome)| *xi==positions[0] && matches!(outcome,CheckOutcome::Checked(result) if result.components.iter().any(|c|c.kind==CheckKind::Shear)));
+        let component = shear(&face.next().unwrap().1);
+        assert!(face.next().is_none());
         assert_close(component.ratio, expected_q_n / expected_qa_n, 1e-8);
     }
 }

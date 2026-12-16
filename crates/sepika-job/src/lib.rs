@@ -36,8 +36,8 @@ pub use auto_loads::{
     AutoLoadComputeResult,
 };
 pub use design_q0::{
-    complete_design_gravity_forces, design_gravity_terms, gravity_case_ids_for_design,
-    gravity_case_ids_for_seismic_weight, simple_beam_q0_by_gravity_cases,
+    gravity_case_ids_for_design, gravity_case_ids_for_seismic_weight,
+    simple_beam_q0_by_gravity_cases,
 };
 pub use error::{JobError, JobResult};
 pub use lumped_mass::{build_lumped_mass, LumpedMassBuildInput};
