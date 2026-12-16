@@ -258,7 +258,8 @@ impl Model {
                 material.id.0, slab.id.0, density_t_per_mm3
             ));
         }
-        let weight_n_per_mm2 = thickness_mm * density_t_per_mm3 * crate::units::GRAVITY_MM_S2;
+        let weight_n_per_mm2 =
+            crate::units::to_internal::mass_to_weight_n(thickness_mm * density_t_per_mm3);
         if !weight_n_per_mm2.is_finite() {
             return Err(format!("床板 {}: 物理自重の面荷重が非有限です", slab.id.0));
         }

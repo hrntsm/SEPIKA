@@ -343,9 +343,6 @@ pub(crate) fn beam_qd1_slab_contribution(
                 seen_bars.push((center, a[2], [min_x_mm, max_x_mm]));
                 let d_mm = a[2] + props.d_full / 2.0;
                 let db_mm = bar.size.designation_number();
-                if !matches!(grade, "SD295" | "SD345" | "SD390" | "SD490") {
-                    return None;
-                }
                 let (long_ft_n_mm2, short_ft_n_mm2) = rebar_tension_limits(grade, db_mm)?;
                 let bond_yield_n_mm2 = bar
                     .bond_yield_strength_n_mm2

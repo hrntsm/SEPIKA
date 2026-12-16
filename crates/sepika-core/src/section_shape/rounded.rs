@@ -31,16 +31,22 @@ impl RoundedSectionProperties {
     }
 }
 
+fn corner_moments(r: f64) -> [f64; 3] {
+    [
+        (1.0 - PI / 4.0) * r.powi(2),
+        r.powi(3) / 6.0,
+        (1.0 / 3.0 - PI / 16.0) * r.powi(4),
+    ]
+}
+
 pub(super) fn rounded_rectangle(h: f64, b: f64, r: f64) -> RoundedSectionProperties {
-    let a = (1.0 - PI / 4.0) * r.powi(2);
-    let m = r.powi(3) / 6.0;
-    let q = (1.0 / 3.0 - PI / 16.0) * r.powi(4);
+    let [a, m, q] = corner_moments(r);
     let cy = h / 2.0 - r;
     let cz = b / 2.0 - r;
     RoundedSectionProperties {
         area: h * b - 4.0 * a,
-        iy: b * h.powi(3) / 12.0 - 4.0 * (cy * cy * a + 2.0 * cy * m + q),
-        iz: h * b.powi(3) / 12.0 - 4.0 * (cz * cz * a + 2.0 * cz * m + q),
+        iy: super::rectangle_inertia_mm4(b, h) - 4.0 * (cy * cy * a + 2.0 * cy * m + q),
+        iz: super::rectangle_inertia_mm4(h, b) - 4.0 * (cz * cz * a + 2.0 * cz * m + q),
         plastic_modulus_strong: b * h.powi(2) / 4.0 - 4.0 * (cy * a + m),
     }
 }
@@ -133,9 +139,7 @@ impl SectionShape {
             } => {
                 let r = root_r.unwrap_or(0.0);
                 let hw = h - 2.0 * tf;
-                let a = (1.0 - PI / 4.0) * r.powi(2);
-                let m = r.powi(3) / 6.0;
-                let q = (1.0 / 3.0 - PI / 16.0) * r.powi(4);
+                let [a, m, q] = corner_moments(r);
                 let cy = hw / 2.0 - r;
                 let cz = tw / 2.0 + r;
                 Ok(Some(

@@ -90,7 +90,7 @@ impl Material {
                 0.0
             }
         } else {
-            self.density * crate::units::GRAVITY_MM_S2
+            crate::units::to_internal::mass_to_weight_n(self.density)
         }
     }
 
@@ -110,7 +110,7 @@ impl Material {
         if self.density < 0.0 {
             return Err(format!("{context}: 物理密度が負です"));
         }
-        let physical_n_per_mm3 = self.density * crate::units::GRAVITY_MM_S2;
+        let physical_n_per_mm3 = crate::units::to_internal::mass_to_weight_n(self.density);
         let design_n_per_mm3 =
             crate::units::to_internal::unit_weight_kn_per_m3(crate::units::STEEL_UNIT_WEIGHT_KN_M3);
         if physical_n_per_mm3 > design_n_per_mm3 {

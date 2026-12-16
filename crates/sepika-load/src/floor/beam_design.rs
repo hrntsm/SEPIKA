@@ -10,7 +10,6 @@ use std::collections::{HashMap, HashSet};
 use sepika_core::geom::MEMBER_AXIS_TOL_MM;
 use sepika_core::ids::{NodeId, SecondaryMemberId, SlabId};
 use sepika_core::model::{BeamSupport, ElementKind, MemberLoadKind, Model, Slab, SupportMemberId};
-use sepika_core::units::GRAVITY_MM_S2;
 
 use super::geometry::dist3;
 use super::response::beam_response;
@@ -435,7 +434,7 @@ fn beam_line_weight(
             )?;
             mat.design_unit_weight_n_per_mm3() * sec.resolved_area()? * factor
         }
-        SelfWeightBasis::MassEquiv => {
+        SelfWeightBasis::MassEquiv => sepika_core::units::to_internal::mass_to_weight_n(
             sepika_core::model::SectionMassProperties::try_from_section(
                 sec,
                 Some(mat),
@@ -443,9 +442,8 @@ fn beam_line_weight(
                 model.secondary_shear_rebar_material(sm),
             )?
             .mass_per_length
-                * factor
-                * GRAVITY_MM_S2
-        }
+                * factor,
+        ),
     };
     let w = bare_n_per_mm + coating;
     Ok((w > 0.0).then_some(w))

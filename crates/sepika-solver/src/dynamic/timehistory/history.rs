@@ -85,6 +85,16 @@ fn current_top_drift(model: &Model, dofmap: &DofMap, u_free: &[f64], dir_idx: us
     let Some(layer) = layers.last() else {
         return 0.0;
     };
+    layer_drift_angle(model, layer, dofmap, u_free, dir_idx)
+}
+
+fn layer_drift_angle(
+    model: &Model,
+    layer: &sepika_core::model::Layer,
+    dofmap: &DofMap,
+    u_free: &[f64],
+    dir_idx: usize,
+) -> f64 {
     if layer.height <= 0.0 {
         return 0.0;
     }
@@ -140,17 +150,7 @@ pub(super) fn update_story_drift(
         let Some(slot) = story_drift_angle.get_mut(layer.index) else {
             break;
         };
-        if layer.height <= 0.0 {
-            continue;
-        }
-        let (top, bot) = layer_end_nodes(model, &layer);
-        if let (Some(tn), Some(bn)) = (top, bot) {
-            let du = (node_disp(u_free, dofmap, tn, 0) - node_disp(u_free, dofmap, bn, 0)).abs();
-            let angle = du / layer.height;
-            if angle > *slot {
-                *slot = angle;
-            }
-        }
+        *slot = slot.max(layer_drift_angle(model, &layer, dofmap, u_free, 0).abs());
     }
 }
 

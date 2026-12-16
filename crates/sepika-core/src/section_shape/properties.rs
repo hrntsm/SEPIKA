@@ -3,6 +3,11 @@
 use super::geometry::{angle_centroid, plastic_modulus_strips, rect_torsion_j, tee_centroid};
 use super::types::SectionShape;
 
+/// 矩形断面の図心軸まわりの断面二次モーメント [mm⁴]。depth は軸に直交する寸法 [mm]。
+pub fn rectangle_inertia_mm4(width_mm: f64, depth_mm: f64) -> f64 {
+    width_mm * depth_mm.powi(3) / 12.0
+}
+
 impl SectionShape {
     /// 断面積 `[mm²]`。算定不能なら panic。入力値の検証には `try_calc_area` を用いる。
     pub fn calc_area(&self) -> f64 {
@@ -223,15 +228,15 @@ impl SectionShape {
                 let ri = r - thick;
                 std::f64::consts::PI / 4.0 * (r.powi(4) - ri.powi(4))
             }
-            SectionShape::SteelFlatBar { width, thick } => width * thick.powi(3) / 12.0,
+            SectionShape::SteelFlatBar { width, thick } => rectangle_inertia_mm4(width, thick),
             SectionShape::SteelRoundBar { dia } | SectionShape::RcColumnCircle { d: dia, .. } => {
                 std::f64::consts::PI * dia.powi(4) / 64.0
             }
             SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
-                b * d.powi(3) / 12.0
+                rectangle_inertia_mm4(b, d)
             }
             SectionShape::RcWall { thickness, .. } | SectionShape::RcSlab { thickness } => {
-                1000.0 * thickness.powi(3) / 12.0
+                rectangle_inertia_mm4(1000.0, thickness)
             }
         }
     }
@@ -319,9 +324,9 @@ impl SectionShape {
             | SectionShape::RcColumnCircle { .. }
             | SectionShape::RcWall { .. }
             | SectionShape::RcSlab { .. } => self.calc_iy(),
-            SectionShape::SteelFlatBar { width, thick } => thick * width.powi(3) / 12.0,
+            SectionShape::SteelFlatBar { width, thick } => rectangle_inertia_mm4(thick, width),
             SectionShape::RcBeamRect { b, d, .. } | SectionShape::RcColumnRect { b, d, .. } => {
-                d * b.powi(3) / 12.0
+                rectangle_inertia_mm4(d, b)
             }
         }
     }

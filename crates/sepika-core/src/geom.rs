@@ -8,6 +8,20 @@ pub mod polygon;
 pub mod vec3;
 
 use vec3::{cross, unit};
+/// 剛床の基準点から指定位置への回転に伴う X・Y 変位係数 [mm/rad]。
+pub fn rigid_floor_arm(origin: [f64; 2], point: [f64; 2]) -> [f64; 2] {
+    [-(point[1] - origin[1]), point[0] - origin[0]]
+}
+
+/// 基準点の [ux, uy, rz] (mm, mm, rad) から剛床上の指定位置 [mm] の水平変位 [mm] を返す。
+pub fn rigid_floor_translation(
+    origin: [f64; 2],
+    point: [f64; 2],
+    [ux, uy, rz]: [f64; 3],
+) -> [f64; 2] {
+    let [ax, ay] = rigid_floor_arm(origin, point);
+    [ux + ax * rz, uy + ay * rz]
+}
 
 /// 鉛直材（柱）とみなす両端の水平距離の上限 `[mm]`。
 pub const VERTICAL_TOL_MM: f64 = 1.0;
@@ -221,7 +235,7 @@ pub fn project_to_axis(point: [f64; 3], a: [f64; 3], b: [f64; 3]) -> Option<Axis
         return None;
     }
     let fraction = vec3::dot(vec3::sub(point, a), axis) / len2;
-    let projected = vec3::add(a, vec3::scale(axis, fraction));
+    let projected = vec3::lerp(a, b, fraction);
     Some(AxisProjection {
         fraction,
         length_mm: len2.sqrt(),

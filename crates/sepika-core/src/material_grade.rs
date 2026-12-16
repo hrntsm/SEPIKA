@@ -421,12 +421,22 @@ fn main_rebar_grade(mat: &crate::model::Material) -> Option<&str> {
 /// 対応材種の主筋許容引張・圧縮応力度 `[N/mm²]` を長期、短期の順で返す。径は呼び名または `[mm]`。
 /// 名称だけで許容値を確定できないUSD590系・USD685系などは None。
 pub fn rebar_tension_limits(grade: &str, diameter: f64) -> Option<(f64, f64)> {
-    let high_grade_long = if diameter > 28.0 { 195.0 } else { 215.0 };
+    let fy = standard_deformed_rebar_strength(grade)?;
+    let long = if fy == 295.0 || diameter > 28.0 {
+        195.0
+    } else {
+        215.0
+    };
+    Some((long, fy))
+}
+
+/// 標準異形鉄筋の基準強度 [N/mm²]。未対応の材種名は None。
+pub fn standard_deformed_rebar_strength(grade: &str) -> Option<f64> {
     match grade.trim() {
-        "SD295" | "SD295A" | "SD295B" => Some((195.0, 295.0)),
-        "SD345" => Some((high_grade_long, 345.0)),
-        "SD390" => Some((high_grade_long, 390.0)),
-        "SD490" => Some((high_grade_long, 490.0)),
+        "SD295" | "SD295A" | "SD295B" => Some(295.0),
+        "SD345" => Some(345.0),
+        "SD390" => Some(390.0),
+        "SD490" => Some(490.0),
         _ => None,
     }
 }
@@ -434,10 +444,8 @@ pub fn rebar_tension_limits(grade: &str, diameter: f64) -> Option<(f64, f64)> {
 fn ordinary_jis_rebar_fy(grade: &str) -> Option<f64> {
     match grade {
         "SDR235" => Some(235.0),
-        "SD295" | "SD295A" | "SD295B" => Some(295.0),
-        "SD345" => Some(345.0),
-        "SD390" => Some(390.0),
-        _ => None,
+        "SD490" => None,
+        _ => standard_deformed_rebar_strength(grade),
     }
 }
 
@@ -454,14 +462,10 @@ pub fn rc_standard_deformed_rebar_fy(
     size: crate::section_shape::RebarSize,
 ) -> Option<f64> {
     let grade = main_rebar_grade(mat)?;
-    if !matches!(
-        grade,
-        "SD295" | "SD295A" | "SD295B" | "SD345" | "SD390" | "SD490"
-    ) || !matches!(size, crate::section_shape::RebarSize::Standard(_))
-    {
+    if !matches!(size, crate::section_shape::RebarSize::Standard(_)) {
         return None;
     }
-    let fy = rebar_f_value(grade)?;
+    let fy = standard_deformed_rebar_strength(grade)?;
     (mat.fy == Some(fy)).then_some(fy)
 }
 
@@ -614,19 +618,14 @@ pub const SHEAR_REBAR_DEFAULT_FY: f64 = 295.0;
 /// `SD490`（名称の明示一致）。名称は trim のみを行い、許容応力度表の行選択にのみ
 /// 用いる（材料の降伏強度は `Material.fy` から解決する）。
 pub fn is_supported_shear_rebar_grade(name: &str) -> bool {
-    let g = name.trim();
-    matches!(
-        g,
-        "SD295" | "SD295A" | "SD295B" | "SD345" | "SD390" | "SD490"
-    )
+    standard_deformed_rebar_strength(name).is_some()
 }
 
 /// 矩形RC梁・柱の荒川mean式に用いる補強筋強度 [N/mm²]。材種と入力強度の一致を要する。
 pub fn arakawa_shear_rebar_strength_mpa(mat: &crate::model::Material) -> Result<f64, &'static str> {
-    let grade = main_rebar_grade(mat)
-        .filter(|grade| is_supported_shear_rebar_grade(grade))
+    let nominal = main_rebar_grade(mat)
+        .and_then(standard_deformed_rebar_strength)
         .ok_or("荒川mean式に必要なせん断補強筋の材種を確認できません")?;
-    let nominal = rebar_f_value(grade).ok_or("せん断補強筋の基準強度を確認できません")?;
     let fy = shear_rebar_yield_strength(Some(mat))
         .filter(|fy| fy.is_finite())
         .ok_or("せん断補強筋の降伏強度を確認できません")?;
@@ -681,9 +680,6 @@ pub fn shear_rebar_fy_issue(mat: &crate::model::Material) -> Option<String> {
         )
     })
 }
-
-/// 主筋のグレード（表示順。JIS G 3112 の異形棒鋼と高強度異形棒鋼）。
-pub const MAIN_REBAR_GRADES: &[&str] = &["SD295A", "SD295B", "SD345", "SD390", "SD490", "USD685"];
 
 /// コンクリートのグレード名 `FcXX` から設計基準強度 Fc [N/mm²] を取り出す。
 /// 大文字小文字を問わず `Fc` で始まり、続く数値を Fc とする（`Fc21`→21）。
@@ -1035,6 +1031,17 @@ mod tests {
         assert_eq!(rebar_f_value("SD390"), Some(390.0));
         assert_eq!(rebar_f_value("SR235"), None);
         assert_eq!(rebar_f_value("SS400"), None);
+    }
+
+    #[test]
+    fn standard_deformed_rebar_strength_is_limited_to_supported_designations() {
+        for grade in ["SD295", "SD295A", "SD295B"] {
+            assert_eq!(standard_deformed_rebar_strength(grade), Some(295.));
+        }
+        assert_eq!(standard_deformed_rebar_strength("SD490"), Some(490.));
+        for grade in ["SD295X", "SD400", "SDR235", "USD685"] {
+            assert_eq!(standard_deformed_rebar_strength(grade), None);
+        }
     }
 
     #[test]

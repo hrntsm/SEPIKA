@@ -273,13 +273,7 @@ fn validate_enclosed_boundary(model: &Model, slab: &Slab) -> Result<(), FloorDis
                 )));
             }
         }
-        let at = |t: f64| {
-            [
-                a[0] + (b[0] - a[0]) * t,
-                a[1] + (b[1] - a[1]) * t,
-                a[2] + (b[2] - a[2]) * t,
-            ]
-        };
+        let at = |t| sepika_core::geom::vec3::lerp(a, b, t);
         intervals.push((at(edge.span[0]), at(edge.span[1])));
     }
     let origin = intervals[0].0;

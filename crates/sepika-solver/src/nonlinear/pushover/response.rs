@@ -40,18 +40,26 @@ pub(crate) fn compute_story_drift(
     total_disp: &[f64],
     dir: SeismicDir,
 ) -> Vec<f64> {
+    story_drifts_by(model, dir, |node, axis| {
+        dofmap
+            .active(node.index() * 6 + axis)
+            .and_then(|a| total_disp.get(a as usize).copied())
+    })
+}
+
+/// 各層の上下階の代表節点の変位差 [mm]。指定方向の節点変位 [mm] を取得できない場合は 0 とする。
+pub fn story_drifts_by(
+    model: &Model,
+    dir: SeismicDir,
+    displacement: impl Fn(NodeId, usize) -> Option<f64>,
+) -> Vec<f64> {
     let dir_idx = dir.horizontal_index();
     let disp_of = |sid: sepika_core::ids::StoryId| -> f64 {
         model
             .stories
             .get(sid.index())
             .and_then(|story| story_reference_node(model, story))
-            .and_then(|node| {
-                let g = node.index() * 6 + dir_idx;
-                dofmap
-                    .active(g)
-                    .and_then(|a| total_disp.get(a as usize).copied())
-            })
+            .and_then(|node| displacement(node, dir_idx))
             .unwrap_or(0.0)
     };
     model

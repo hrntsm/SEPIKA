@@ -42,7 +42,7 @@ pub use rc_wall_shear::{
     BrittleQu, RcWallShearBreak, RcWallShearCheck, RcWallShearHistory, RcWallShearStep,
     RcWallShearUpper, RcWallSideColumnFaces,
 };
-pub use response::story_reference_node;
+pub use response::{story_drifts_by, story_reference_node};
 pub use steel_limits::{SteelLimitCheck, SteelLimitKind};
 pub use types::{
     CapacityPoint, DuctilityMethod, HingeEvent, HingeLevel, MechanismType, MemberHistory,

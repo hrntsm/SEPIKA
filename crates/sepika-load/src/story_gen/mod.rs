@@ -55,6 +55,7 @@ use sepika_core::model::{
 
 /// 重力加速度 [mm/s²]（内部単位系 N-mm-s、質量 ton）。
 /// 値は `sepika-core` の定数を単一情報源とし、クレートごとに再定義しない。
+#[cfg(test)]
 use sepika_core::units::GRAVITY_MM_S2;
 
 mod generate;

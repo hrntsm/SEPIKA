@@ -328,8 +328,8 @@ impl WallElement {
         let section = super::shear_section::WallSection::new(data, model).ok()?;
         let shear_rigidity = section.properties().ok()?.shear_rigidity_n;
         let area = t * lw;
-        let iy = lw * t.powi(3) / 12.0;
-        let iz = t * lw.powi(3) / 12.0;
+        let iy = sepika_core::section_shape::rectangle_inertia_mm4(lw, t);
+        let iz = sepika_core::section_shape::rectangle_inertia_mm4(t, lw);
         let rc_density = mat
             .fc
             .filter(|fc| fc.is_finite() && *fc > 0.0)
@@ -453,8 +453,9 @@ impl WallElement {
                     return None;
                 }
                 if let Some(plate) = plate {
-                    model.wall_weight(plate).ok()?.totals.matrix_n
-                        / sepika_core::units::GRAVITY_MM_S2
+                    sepika_core::units::to_internal::weight_n_to_mass(
+                        model.wall_weight(plate).ok()?.totals.matrix_n,
+                    )
                 } else {
                     let attr = model.wall_attrs.iter().find(|a| a.elem == data.id);
                     let opening_area = attr.map(|a| a.total_opening_area()).unwrap_or(0.0);
@@ -487,8 +488,9 @@ impl WallElement {
                     } else {
                         section_mass_properties.mass_per_length / lw
                     };
-                    (mass_per_area * net_area + opening_weight / sepika_core::units::GRAVITY_MM_S2)
-                        .max(0.0)
+                    (mass_per_area * net_area
+                        + sepika_core::units::to_internal::weight_n_to_mass(opening_weight))
+                    .max(0.0)
                 }
             },
             committed_disp: [0.0; 24],
@@ -547,7 +549,7 @@ impl WallElement {
 
         let rebar_factor = 1.0 + (E_STEEL / mat.young - 1.0) * pwv_ratio;
         self.column.a = t * lw * rebar_factor;
-        self.column.iz = t * lw.powi(3) / 12.0 * rebar_factor;
+        self.column.iz = sepika_core::section_shape::rectangle_inertia_mm4(t, lw) * rebar_factor;
         self.column.local_stiffness_cache = std::sync::OnceLock::new();
         let nw = 4;
         let nd = 20;
@@ -1145,7 +1147,10 @@ impl WallElement {
 
     /// 全体系 24×24 剛性 K = Aᵀ·K_col·A。
     fn stiffness_24(&self, ctx: &Ctx) -> LocalMat {
-        let k12 = self.k12_global(ctx);
+        self.transform_column_matrix(&self.k12_global(ctx), 1.0)
+    }
+
+    fn transform_column_matrix(&self, matrix: &LocalMat, scale: f64) -> LocalMat {
         let mut k = LocalMat::zeros(24);
         for p in 0..24 {
             for q in 0..24 {
@@ -1158,12 +1163,12 @@ impl WallElement {
                     for j in 0..12 {
                         let ajq = self.a_mat[j * 24 + q];
                         if ajq != 0.0 {
-                            s += aip * k12.get(i, j) * ajq;
+                            s += aip * matrix.get(i, j) * ajq;
                         }
                     }
                 }
                 if s != 0.0 {
-                    k.set(p, q, s);
+                    k.set(p, q, s * scale);
                 }
             }
         }
@@ -1491,26 +1496,7 @@ impl ElementBehavior for WallElement {
             } else {
                 0.0
             };
-            let mut mass = LocalMat::zeros(24);
-            for p in 0..24 {
-                for q in 0..24 {
-                    let mut value = 0.0;
-                    for i in 0..12 {
-                        let aip = self.a_mat[i * 24 + p];
-                        if aip == 0.0 {
-                            continue;
-                        }
-                        for j in 0..12 {
-                            let ajq = self.a_mat[j * 24 + q];
-                            if ajq != 0.0 {
-                                value += aip * column_mass.get(i, j) * ajq;
-                            }
-                        }
-                    }
-                    mass.set(p, q, value * scale);
-                }
-            }
-            return mass;
+            return self.transform_column_matrix(&column_mass, scale);
         }
         let mut mm = LocalMat::zeros(24);
         let m_node = self.mass_total / 4.0;

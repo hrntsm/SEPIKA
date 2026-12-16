@@ -2,7 +2,7 @@ use sepika_core::ids::{MaterialId, SlabId};
 use sepika_core::model::{
     FrameSectionUse, MemberLoadKind, Model, PlateAssignment, SecondaryMemberKind, SupportMemberId,
 };
-use sepika_core::units::GRAVITY_MM_S2;
+use sepika_core::units::to_internal::mass_to_weight_n;
 
 /// 梁の嵩上げ一区間。位置・幅は mm、体積は mm³、重量は N、物理質量は t。
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -264,7 +264,7 @@ pub fn beam_upstand_segments(
                 let volume_mm3 = (area[0] + area[1]) * (part[1] - part[0]) / 2.0;
                 let design_weight_n = volume_mm3 * c.gamma;
                 let physical_mass_t = volume_mm3 * c.density;
-                let mass_equivalent_weight_n = physical_mass_t * GRAVITY_MM_S2;
+                let mass_equivalent_weight_n = mass_to_weight_n(physical_mass_t);
                 let load = |unit: f64| MemberLoadKind::Distributed {
                     a: part[0],
                     b: part[1],
@@ -300,7 +300,7 @@ pub fn beam_upstand_segments(
                     physical_mass_t,
                     mass_equivalent_weight_n,
                     design_load: load(c.gamma),
-                    mass_equivalent_load: load(c.density * GRAVITY_MM_S2),
+                    mass_equivalent_load: load(mass_to_weight_n(c.density)),
                 });
             }
         }

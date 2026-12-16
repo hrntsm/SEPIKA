@@ -1584,13 +1584,7 @@ impl Model {
         let mut coords = Vec::with_capacity(boundary.len());
         for edge in boundary {
             let (a, b) = self.support_member_axis(edge.support)?;
-            let at = |t: f64| {
-                [
-                    a[0] + (b[0] - a[0]) * t,
-                    a[1] + (b[1] - a[1]) * t,
-                    a[2] + (b[2] - a[2]) * t,
-                ]
-            };
+            let at = |t| crate::geom::vec3::lerp(a, b, t);
             if coords.is_empty() {
                 coords.push(at(edge.span[0]));
             }

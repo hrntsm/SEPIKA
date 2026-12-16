@@ -152,28 +152,19 @@ pub(crate) fn beams_along_segment_with(
     p1: [f64; 3],
     tol: f64,
 ) -> Vec<SegmentCoverage> {
-    let d = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
-    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    let len = sepika_core::geom::vec3::dist(p0, p1);
     if len <= tol {
         return Vec::new();
     }
-    let u = [d[0] / len, d[1] / len, d[2] / len];
-    let perp_dist = |q: [f64; 3]| -> f64 {
-        let v = [q[0] - p0[0], q[1] - p0[1], q[2] - p0[2]];
-        let t = v[0] * u[0] + v[1] * u[1] + v[2] * u[2];
-        let w = [v[0] - t * u[0], v[1] - t * u[1], v[2] - t * u[2]];
-        (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt()
+    let along = |q| {
+        let p = sepika_core::geom::project_to_axis(q, p0, p1)?;
+        (p.distance_mm <= tol).then_some(p.fraction * len)
     };
-    let along = |q: [f64; 3]| -> f64 {
-        (q[0] - p0[0]) * u[0] + (q[1] - p0[1]) * u[1] + (q[2] - p0[2]) * u[2]
-    };
-
     let mut out = Vec::new();
     for c in candidates {
-        if perp_dist(c.a) > tol || perp_dist(c.b) > tol {
+        let (Some(ta), Some(tb)) = (along(c.a), along(c.b)) else {
             continue;
-        }
-        let (ta, tb) = (along(c.a), along(c.b));
+        };
         let (lo, hi) = (ta.min(tb), ta.max(tb));
         let s0 = lo.max(0.0);
         let s1 = hi.min(len);

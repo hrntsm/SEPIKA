@@ -57,19 +57,11 @@ pub(crate) fn member_end_forces_at_face(
     if elem.nodes.len() != 2 || f_global.len() < 12 {
         return None;
     }
-    let pi = model.nodes.get(elem.nodes[0].index())?;
-    let pj = model.nodes.get(elem.nodes[1].index())?;
-    let frame = member_local_frame(elem, pi.coord, pj.coord)
-        .unwrap_or_else(|reason| panic!("部材 ID {} の局所座標: {reason}", elem.id.0));
-    let mut g = [0.0_f64; 12];
-    g.copy_from_slice(&f_global[..12]);
+    let axis = crate::common::member_recording::MemberAxis::resolve(model, elem).ok()?;
+    let frame = member_local_frame(elem, axis.ends[0], axis.ends[1]).ok()?;
+    let g = sepika_element::frame::eccentric::end_forces(f_global.first_chunk()?, axis.offsets);
     let local = frame.rotate_to_local(&g);
-    let d = [
-        pj.coord[0] - pi.coord[0],
-        pj.coord[1] - pi.coord[1],
-        pj.coord[2] - pi.coord[2],
-    ];
-    let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    let length = axis.length_mm;
     let (li, lj) = sepika_element::frame::rigid_arm::resolve_lengths(
         model.analysis_rigid_zone(elem).rigid_length_i(),
         model.analysis_rigid_zone(elem).rigid_length_j(),

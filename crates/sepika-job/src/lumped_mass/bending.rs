@@ -334,11 +334,7 @@ pub(super) fn step_drifts(
                         ),
                     ));
                 }
-                Ok(if axis == 0 {
-                    u[0] - (xy[1] - p[1]) * u[2]
-                } else {
-                    u[1] + (xy[0] - p[0]) * u[2]
-                })
+                Ok(sepika_core::geom::rigid_floor_translation([p[0], p[1]], xy, u)[axis])
             };
             Ok(displacement(layer.top)? - displacement(layer.bottom)?)
         })

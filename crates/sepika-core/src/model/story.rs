@@ -128,7 +128,7 @@ pub struct StoryDynamicMass {
 impl StoryDynamicMass {
     /// 物理質量相当重量から換算した質量 [t]。非有限または非正なら None。
     pub fn positive_mass_t(&self) -> Option<f64> {
-        let mass = self.mass_equiv_weight_n / crate::units::GRAVITY_MM_S2;
+        let mass = crate::units::to_internal::weight_n_to_mass(self.mass_equiv_weight_n);
         (mass.is_finite() && mass > 0.0).then_some(mass)
     }
 }

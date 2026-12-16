@@ -331,12 +331,15 @@ pub(crate) fn enumerate_self_weight(
                     design_per_length * eff_len
                 };
                 let matrix_mass_per_length = analysis_mass_per_length(model, elem)?;
-                let matrix_mass_equiv = matrix_mass_per_length * len * GRAVITY_MM_S2;
+                let matrix_mass_equiv =
+                    sepika_core::units::to_internal::mass_to_weight_n(matrix_mass_per_length * len);
                 let factored_mass_per_length = matrix_mass_per_length * factor;
-                let mass_equiv =
-                    factored_mass_per_length * len * GRAVITY_MM_S2 + extras_per_length * eff_len;
+                let mass_equiv = sepika_core::units::to_internal::mass_to_weight_n(
+                    factored_mass_per_length * len,
+                ) + extras_per_length * eff_len;
                 let physical_per_length =
-                    factored_mass_per_length * GRAVITY_MM_S2 + extras_per_length;
+                    sepika_core::units::to_internal::mass_to_weight_n(factored_mass_per_length)
+                        + extras_per_length;
 
                 let extra_bottom_load = design_per_length * max_depth;
                 let extra_bottom_mass_equiv = physical_per_length * max_depth;

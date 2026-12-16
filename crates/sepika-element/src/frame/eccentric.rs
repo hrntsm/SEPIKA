@@ -7,14 +7,20 @@ fn offsets(data: &ElementData, model: &Model) -> Option<[[f64; 3]; 2]> {
     model
         .primary_frame_axis_ends(data)
         .unwrap_or_else(|reason| panic!("{reason}"))
-        .map(|ends| {
-            std::array::from_fn(|side| {
-                sepika_core::geom::vec3::sub(
-                    ends[side],
-                    model.node(data.nodes[side]).unwrap().coord,
-                )
-            })
-        })
+        .map(|ends| resolved_offsets(data, model, ends))
+}
+
+/// 解決済みの実材軸端から節点に対する偏心 [mm] を i, j 順で返す。両節点が存在すること。
+pub fn resolved_offsets(data: &ElementData, model: &Model, ends: [[f64; 3]; 2]) -> [[f64; 3]; 2] {
+    std::array::from_fn(|side| {
+        sepika_core::geom::vec3::sub(
+            ends[side],
+            model
+                .node(data.nodes[side])
+                .expect("材軸の解決済み節点")
+                .coord,
+        )
+    })
 }
 
 /// 実材軸端の12成分の荷重を接続節点と既存仕口パネル自由度へ写す。
@@ -51,6 +57,24 @@ fn coupling(r: [[f64; 3]; 2]) -> [(usize, usize, f64); 12] {
     })
 }
 
+fn apply_offset_displacement(result: &mut [f64], u: &[f64], offsets: [[f64; 3]; 2]) {
+    for (row, col, value) in coupling(offsets) {
+        result[row] += value * u[col];
+    }
+}
+
+/// 節点変位 [mm, rad] から剛体偏心先の材端変位を i, j の順に求める。偏心は全体座標 [mm]。
+pub fn end_displacements(u: [[f64; 6]; 2], offsets: [[f64; 3]; 2]) -> [[f64; 6]; 2] {
+    let mut result = u;
+    apply_offset_displacement(result.as_flattened_mut(), u.as_flattened(), offsets);
+    result
+}
+
+/// 節点に移した力・モーメント [N, N·mm] を、剛体偏心先の材端に戻す。偏心は全体座標 [mm]。
+pub fn end_forces(force: &[f64; 12], offsets: [[f64; 3]; 2]) -> [f64; 12] {
+    force_to_node(force, offsets.map(|r| r.map(|v| -v)))
+}
+
 fn force_to_node(force: &[f64; 12], r: [[f64; 3]; 2]) -> [f64; 12] {
     let mut result = *force;
     for (row, col, value) in coupling(r) {
@@ -67,9 +91,7 @@ struct EccentricMember {
 impl EccentricMember {
     fn to_inner(&self, u: &[f64]) -> LocalVec {
         let mut result = SmallVec::from_slice(u);
-        for (row, col, value) in coupling(self.r) {
-            result[row] += value * u[col];
-        }
+        apply_offset_displacement(&mut result, u, self.r);
         LocalVec { data: result }
     }
 
@@ -168,6 +190,21 @@ crate::behavior::forward_element_behavior!(EccentricMember, inner, {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recording_recovers_translation_and_moment_at_offset_end() {
+        let offsets = [[0., 100., 0.], [0.; 3]];
+        let mut u = [[0.; 6]; 2];
+        u[0][5] = 0.01;
+        assert_eq!(
+            end_displacements(u, offsets)[0],
+            [-1., 0., 0., 0., 0., 0.01]
+        );
+        let mut force = [0.; 12];
+        force[0] = 10.;
+        force[5] = -1000.;
+        assert_eq!(end_forces(&force, offsets)[5], 0.);
+    }
 
     #[test]
     fn column_gravity_arm_transfers_fifty_kn_with_virtual_work_once() {

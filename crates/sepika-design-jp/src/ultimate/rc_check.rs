@@ -15,7 +15,7 @@ use crate::rc::{beam_supports_slab, rc_member_clear_span, RcClearSpanError};
 use crate::MemberKind;
 use sepika_core::dof::{Dof, Dof6Mask};
 use sepika_core::ids::{ElemId, NodeId};
-use sepika_core::material_grade::{rebar_f_value, MAIN_REBAR_GRADES};
+use sepika_core::material_grade::standard_deformed_rebar_strength;
 use sepika_core::model::{
     Constraint, ElementData, ElementKind, EndCondition, Material, Model, Section,
 };
@@ -408,7 +408,7 @@ fn beam_mu_applicability_reason(
     let grade = main_rebar.name.trim();
     if sigma_y > 490.0 {
         details.push("主筋強度が原典記載のSD490級を超えます".into());
-    } else if !MAIN_REBAR_GRADES.contains(&grade) || rebar_f_value(grade) != Some(sigma_y) {
+    } else if standard_deformed_rebar_strength(grade) != Some(sigma_y) {
         details.push("材料名とfyから原典の通常域に該当する主筋材種を確認できません".into());
     }
     if !mat.is_standard_concrete() {

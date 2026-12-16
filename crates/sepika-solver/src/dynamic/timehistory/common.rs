@@ -140,13 +140,16 @@ impl NewmarkCoeffs {
         a_prev: &[f64],
         u_trial: &[f64],
     ) -> (Vec<f64>, Vec<f64>) {
-        let a: Vec<_> = (0..u_trial.len())
-            .map(|i| self.c1 * (u_trial[i] - u_prev[i]) - self.c3 * v_prev[i] - self.c4 * a_prev[i])
-            .collect();
-        let v = (0..u_trial.len())
-            .map(|i| v_prev[i] + self.dt * ((1.0 - self.gamma) * a_prev[i] + self.gamma * a[i]))
-            .collect();
-        (a, v)
+        (0..u_trial.len())
+            .map(|i| self.update_dof(u_prev[i], v_prev[i], a_prev[i], u_trial[i]))
+            .unzip()
+    }
+    pub(crate) fn update_dof(&self, u: f64, v: f64, a: f64, trial: f64) -> (f64, f64) {
+        let a_next = self.c1 * (trial - u) - self.c3 * v - self.c4 * a;
+        (
+            a_next,
+            v + self.dt * ((1.0 - self.gamma) * a + self.gamma * a_next),
+        )
     }
 }
 

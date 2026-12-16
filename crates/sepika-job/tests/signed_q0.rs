@@ -342,6 +342,17 @@ fn rc_q0_is_invariant_under_reversed_ends_and_joint_rotation_of_model_and_load()
 }
 
 #[test]
+fn rc_and_non_rc_reactions_use_actual_span_between_offset_ends() {
+    let mut model = model();
+    model.sections[0].frame_use = Some(FrameSectionUse::Girder);
+    model.elements[0].end_offsets_mm[1] = [-1000.0, 0., 0.];
+    model.load_cases[0].member = vec![point(2500., 10000.)];
+    all_helpers(&model, 5000.);
+    model.sections[0].shape = None;
+    all_helpers(&model, 5000.);
+}
+
+#[test]
 fn non_rc_zero_resultant_keeps_the_reaction_couple() {
     let mut model = model();
     model.sections[0].shape = None;

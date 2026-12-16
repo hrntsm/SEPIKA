@@ -334,7 +334,7 @@ pub(super) fn rc_reference_stiffness(data: &ElementData, model: &Model) -> Resul
         return Err("剛域控除後の柔部材長Lは正の有限値が必要です。全長へ代用しません".into());
     }
     let beam = crate::frame::beam::BeamElement::try_new(data, model)?;
-    let i0 = b * d.powi(3) / 12.0;
+    let i0 = sepika_core::section_shape::rectangle_inertia_mm4(*b, *d);
     if !beam.iz.is_finite() || (beam.iz - i0).abs() > i0.abs() * 1e-10 {
         return Err(
             "対象曲げ軸の弾性梁Iと矩形コンクリート幾何I0が一致しません。付帯断面の代用は行いません"
@@ -401,7 +401,8 @@ fn rc_reference_crack_moment(data: &ElementData, model: &Model) -> Result<f64, S
     let bars = rebar.bar_positions(*b, *d).map_err(|err| err.to_string())?;
     let reinforcement_inertia_mm4 =
         bar_area_mm2 * bars.iter().map(|bar| bar.y.powi(2)).sum::<f64>();
-    let effective_inertia_mm4 = b * d.powi(3) / 12.0 + (n - 1.0) * reinforcement_inertia_mm4;
+    let effective_inertia_mm4 = sepika_core::section_shape::rectangle_inertia_mm4(*b, *d)
+        + (n - 1.0) * reinforcement_inertia_mm4;
     let mc = sepika_section::rc_capacity::rc_crack_moment(fc, effective_inertia_mm4 / (d / 2.0));
     if !mc.is_finite() || mc <= 0.0 {
         return Err("RC梁の換算断面によるMcは正の有限値が必要です".into());
